@@ -14,6 +14,11 @@ import sys
 import tempfile
 import unittest
 
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "plant_shadows"))
+import trace  # noqa: E402
+
 TOOL = Path(__file__).resolve().parent / "plant_shadows" / "trace.py"
 TO_SUN = [part / math.sqrt(38.0) for part in (-3.0, 5.0, 2.0)]
 # Every plant is 1 m across its mesh and 2 m tall.
@@ -22,13 +27,19 @@ TALL_M = 2.0
 HALF_WIDTH_M = 0.5 + 0.35 * TALL_M
 BOX_SIZE_M = math.ceil(10 * math.sqrt(2 * (2 * HALF_WIDTH_M) ** 2 + TALL_M ** 2)) / 10
 ROOM_M = 1.5
-OPAQUE = {"name": "stone"}
+OPAQUE = {"name": "stone", "doubleSided": True}
+ONE_SIDED = {"name": "stone"}
 
 
 def floor(west, east, up, north=-20.0, south=20.0):
-    """Two triangles, flat."""
+    """Two triangles, flat, their fronts down."""
     a, b, c, d = (west, up, north), (east, up, north), (east, up, south), (west, up, south)
     return [a, b, c, a, c, d]
+
+
+def turned_over(corners):
+    """The same triangles, their fronts on the other side."""
+    return [corner for i in range(0, len(corners), 3) for corner in reversed(corners[i:i + 3])]
 
 
 def wall(east, bottom, top, north=-20.0, south=20.0):
@@ -90,6 +101,8 @@ BETWEEN = {
     "turning-part": (1200, (OPAQUE, "north-flywheel", "wheel")),
 }
 OMITTED, REPLACED = 1300, 1400
+# As above, one-sided: its front to the sun, or its back.
+FRONT, BACK = 1800, 1900
 # A roof at 0 m with a slit in it, over a floor 8 m lower. Where the plant's lines of sun pass the
 # roof they are 5 cm apart, or 2.5 cm on the finer grid, counted from 0.6 m east of the plant; each
 # slit is (its case, its west edge from there, its width).
@@ -122,6 +135,10 @@ def town():
     for east, (material, node_name, mesh_name) in BETWEEN.values():
         pieces.append(stone(floor(east - 20, east + 40, 0)))
         pieces.append((floor(east - 20, east + 40, 5), material, node_name, mesh_name))
+    for east, shelf in ((FRONT, turned_over(floor(FRONT - 20, FRONT + 40, 5))),
+                        (BACK, floor(BACK - 20, BACK + 40, 5))):
+        pieces.append(stone(floor(east - 20, east + 40, 0)))
+        pieces.append((shelf, ONE_SIDED, "shelf", "shelf"))
     for east in (OMITTED, REPLACED):
         pieces.append(stone(floor(east - 20, east + 40, 0)))
     for east, from_the_line, width in SLITS.values():
@@ -152,6 +169,8 @@ PLANTS = [
     *(plant(kind, east, 10) for kind, (east, _) in BETWEEN.items()),
     plant("omitted", OMITTED, 10),
     plant("replaced", REPLACED, 10),
+    plant("one-sided-front", FRONT, 10),
+    plant("one-sided-back", BACK, 10),
     *(plant(kind, east, 0) for kind, (east, _, _) in SLITS.items()),
     plant("sheet-of-moss", OPEN, 0, species="sheet"),
 ]
@@ -282,10 +301,13 @@ class TracedCity(unittest.TestCase):
         self.assertLess(self.length("hanging"), 9.5)
 
     def test_stone_between_ends_the_shadow(self):
-        self.assertGreater(self.end_of_the_length("stone"), 0.0)
+        for ident in ("stone", "one-sided-front"):
+            with self.subTest(ident):
+                self.assertGreater(self.end_of_the_length(ident), 0.0)
 
     def test_what_does_not_stop_the_sun_lets_the_shadow_through(self):
-        for ident in (*(kind for kind in BETWEEN if kind != "stone"), "omitted", "replaced"):
+        for ident in (*(kind for kind in BETWEEN if kind != "stone"), "omitted", "replaced",
+                      "one-sided-back"):
             with self.subTest(ident):
                 self.assertLessEqual(self.end_of_the_length(ident), 0.0)
 
@@ -296,6 +318,36 @@ class TracedCity(unittest.TestCase):
                       "2 wholly in the city's shadow", self.run_of_the_tool.stdout)
         for spacing in (5, 2.5):
             self.assertIn(f"{spacing} cm grid, part 1 of 1", self.run_of_the_tool.stderr)
+
+
+class LinesThatStartByASurface(unittest.TestCase):
+    """The tracer asked about single points round a terrace that ends in the east at 0, over a
+    street 8 m lower."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.scratch = tempfile.TemporaryDirectory()
+        folder = Path(cls.scratch.name)
+        terrace_and_street = np.array(floor(-20, 0, 0) + floor(-20, 40, -8), "f4")
+        trace.write_soup(folder / "soup.bin", terrace_and_street.reshape(-1, 3, 3))
+        cls.program, cls.soup = trace.compile_tracer(folder), folder / "soup.bin"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.scratch.cleanup()
+
+    def shadow_from(self, east, up):
+        return float(trace.trace(self.program, self.soup, np.array([(east, up, 0.0)]))[0])
+
+    def test_a_line_that_starts_close_over_or_under_the_terrace_ends_on_it(self):
+        for up in (0.004, 0.001, -0.001, -0.004):
+            with self.subTest(up):
+                self.assertLess(self.shadow_from(-5.0, up), 0.01)
+
+    def test_a_line_that_starts_just_past_the_edge_goes_down_to_the_street(self):
+        for up in (0.004, 0.0, -0.004):
+            with self.subTest(up):
+                self.assertAlmostEqual(self.shadow_from(0.01, up) * TO_SUN[1], 8.0 + up, places=2)
 
 
 class Refusals(unittest.TestCase):

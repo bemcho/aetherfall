@@ -25,8 +25,8 @@ farthest place its shadow reaches, and some room:
 Not proven: what passes between the lines. A strip of sun thinner than the finer grid, past a gap
 or an edge, can let a shadow go farther than its length, even where the two grids agree.
 
-What stops the sun is what the game draws of the city with the gardens on, but for glass and other
-see-through surfaces, the steam's cards and the turning parts, which are elsewhere a moment later.
+What stops the sun is what the game draws of the city with the gardens on, a one-sided surface only
+where its front is to the sun, but for glass and other see-through surfaces, the steam's cards and the turning parts, which are elsewhere a moment later.
 Plants and people stop nothing, so a shadow is followed down to the ground they stand on.
 
 Any fault in what is read stops the tool with one message, and nothing is written.
@@ -142,8 +142,12 @@ def node_matrix(node: dict) -> np.ndarray:
     return matrix
 
 
+def material_of(document: dict, primitive: dict) -> dict:
+    return document["materials"][primitive["material"]] if "material" in primitive else {}
+
+
 def stops_the_sun(document: dict, mesh: dict, primitive: dict) -> bool:
-    material = document["materials"][primitive["material"]] if "material" in primitive else {}
+    material = material_of(document, primitive)
     see_through = (material.get("alphaMode", "OPAQUE") != "OPAQUE"
                    or "glass" in material.get("name", "").lower())
     drawn_only_afar = any(mark in mesh.get("name", "") for mark in FAR_MESHES)
@@ -159,6 +163,13 @@ def primitive_triangles(document: dict, binary: bytes, primitive: dict,
     if "indices" in primitive:
         points = points[accessor(document, binary, primitive["indices"]).reshape(-1).astype(int)]
     return points.reshape(-1, 3, 3).astype("f4")
+
+
+def facing_the_sun(triangles: np.ndarray) -> np.ndarray:
+    """Those whose front the sun shines on. The game draws a one-sided surface from its front
+    only, into the sun's maps too, so one that has its back to the sun lets the light through."""
+    first, second = triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0]
+    return triangles[np.cross(first, second) @ TO_SUN > 0]
 
 
 def model_triangles(path: Path, place: np.ndarray, turning: set[str]):
@@ -178,8 +189,11 @@ def model_triangles(path: Path, place: np.ndarray, turning: set[str]):
             continue
         mesh = document["meshes"][node["mesh"]]
         for primitive in mesh["primitives"]:
-            if stops_the_sun(document, mesh, primitive):
-                yield primitive_triangles(document, binary, primitive, world)
+            if not stops_the_sun(document, mesh, primitive):
+                continue
+            triangles = primitive_triangles(document, binary, primitive, world)
+            two_sided = material_of(document, primitive).get("doubleSided", False)
+            yield triangles if two_sided else facing_the_sun(triangles)
 
 
 def turning_nodes() -> set[str]:
