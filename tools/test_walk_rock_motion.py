@@ -284,7 +284,8 @@ for step in options["-i"].split():
             draw.rectangle((x - 18, y, x + 18, y + count - 1), fill=(22 + tint, 28 + tint, 37 + tint))
         for row in range(count):
             column = x + round(row * slope)
-            bright = (row % 8 < 4) != flowing
+            changes = flowing and (fault != "few-rows" or 8 <= row < 12)
+            bright = (row % 8 < 4) != changes
             if paused and later and fault == "split-pause-motion" and row == 2:
                 bright = not bright
             if fault == "sparse-noise" and later and row % 2 == 0:
@@ -555,6 +556,14 @@ class RockMotionWalkTests(unittest.TestCase):
         result, _ = self.walk("scene-shift-far")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("{'left': (393, 149, 429, 164), 'right': (850, 141, 886, 164)}", result.stdout)
+
+    def test_a_fall_that_changes_on_four_rows_together_moves(self):
+        # Walk 41 of verify d205e0a8 failed a moving fall whose pairs changed on 4 and 5 rows.
+        result, _ = self.walk("few-rows")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        scores = next(line for line in result.stdout.splitlines()
+                      if line.startswith("Home right waterfall pair scores"))
+        self.assertIn("rows 4)", scores)
 
     def test_rejects_drift_that_moves_streak_and_flanks_together(self):
         result, _ = self.walk("drift")
