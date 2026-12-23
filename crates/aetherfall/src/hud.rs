@@ -1784,7 +1784,7 @@ mod tests {
         FRAME, SKELETON_SCENARIO, Scratch, game_app, game_app_with, launch_app_with,
         sight_scenario, tap,
     };
-    use crate::time_buttons::{BUTTON_PX, COMPACT_BUTTON_HEIGHT_PX};
+    use crate::time_buttons::{BUTTON_PX, COMPACT_BUTTON_HEIGHT_PX, row_px};
     use crate::ui_feedback::Skin;
     use crate::ui_theme::ButtonLook;
     use crate::widgets::{
@@ -2544,10 +2544,16 @@ mod tests {
     #[test]
     fn vigil_labels_clear_the_tide_chip_and_its_shadow_at_both_display_scales() {
         let scratch = Scratch::new("vigil-tide-chip-clearance");
-        for (display_scale, chip_size, expected_top) in [
-            (1.0, Vec2::new(370.0, 29.0), 8.0),
-            (VIGIL_DISPLAY_SCALE, Vec2::new(344.0, 48.0), 25.0),
+        // The retained walks show the words on one line at 1x, 370 px wide, and on two at 2x, 48 px
+        // high. The low time buttons stand beside them at 1x and on a line of their own at 2x.
+        let words_and_buttons = 370.0 + 16.0 + row_px(ButtonRoom::Compact);
+        let button_line = COMPACT_BUTTON_HEIGHT_PX + 2.0;
+        for (display_scale, chip_size) in [
+            (1.0, Vec2::new(words_and_buttons, 30.0)),
+            (VIGIL_DISPLAY_SCALE, Vec2::new(344.0, 48.0 + button_line)),
         ] {
+            // Both reach under the frame rate.
+            let expected_top = crate::frame_rate::BELOW_READOUT_PX;
             let mut app = vigil_labels_app(&scratch, display_scale);
             let view_size = VIGIL_PHYSICAL_SIZE.as_vec2() / display_scale;
             let world = app.world_mut();
@@ -2556,7 +2562,6 @@ mod tests {
                 .single(world)
                 .unwrap()
                 .parent();
-            // The retained walks show a centered one-line chip at 1× and a wrapped chip at 2×.
             let (readout, line) =
                 crate::frame_rate::tests::measure_readout(world, view_size, display_scale);
             assert_ne!(world.get::<Visibility>(readout), Some(&Visibility::Hidden));

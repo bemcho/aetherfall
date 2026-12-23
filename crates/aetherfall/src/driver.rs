@@ -1473,12 +1473,17 @@ mod tests {
             (5 * FRAME, 15),
             (Duration::from_secs(1), 15),
             (FRAME, 3),
+            (FRAME, 3),
         ] {
             let before = tick(&app);
             set_frame(&mut app, frame);
             app.update();
             assert_eq!(tick(&app), before + steps, "a frame of {frame:?}");
         }
+        // The driver notes a hash at tick 40.
+        run_at(&mut app, HomeSpeed::One);
+        app.update();
+        assert_eq!(tick(&app), 40);
         let lines = run_log(GameData::builtin(), &game(&app).log, tick(&app));
         assert_lines_match(&lines, &app.world().resource::<Driver>().hashes);
     }
