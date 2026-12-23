@@ -491,7 +491,10 @@ mod tests {
     #[test]
     fn a_higher_game_speed_does_not_hurry_the_flickers() {
         let scratch = Scratch::new("fog-lightning-speed");
-        let mut app = live_home(&scratch, &["--speed", "4"]);
+        let mut app = live_home(&scratch, &[]);
+        app.world_mut()
+            .resource_mut::<Time<Virtual>>()
+            .set_relative_speed(4.0);
         strike(&mut app);
         let before_s = age_s(&app);
         app.update();
