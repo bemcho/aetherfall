@@ -54,6 +54,8 @@ DECK_MID_M, DECK_SINKS_M, DECK_WAVES_M, DECK_THICK_M = 850.0, 110.0, 330.0, 105.
 OUTLINE_SIDE = 1024
 OUTLINE_HALF_M = 2048.0
 OUTLINE_PLANES_M = (-105.0, -55.0, 2.0, 60.0)
+# The parts of the city that are its rock.
+ROCK = ("island", "cliff", "street-slopes-and-retaining-edges", "understory", "rc-18-front-cliff-seam")
 REGISTER = "release-2c4e6706/parts.json"
 FLOOR = "heights.bin"
 
@@ -711,6 +713,21 @@ def bake_clouds():
     }
 
 
+def lower_edge(city):
+    """The height of the rock's lower edge every 15 degrees from the north by the west, for FOG_LINE_M in
+    home_cloud_sea.wesl: under the outermost 70 metres, where only the lowest twentieth of the corners lies."""
+    parts = json.loads((city / REGISTER).read_text())["parts"]
+    corners = np.concatenate([(triangles + np.array(part["translation"])).reshape(-1, 3)
+                              for part in parts if part["id"] in ROCK
+                              for triangles in Glb(city / "modules/distance" / f"{part['id']}.glb").triangles()])
+    bearing, out = np.degrees(np.arctan2(corners[:, 0], corners[:, 2])), np.hypot(corners[:, 0], corners[:, 2])
+    heights = []
+    for middle in range(-180, 180, 15):
+        near = np.abs((bearing - middle + 180) % 360 - 180) < 7.5
+        heights.append(np.percentile(corners[near & (out > out[near].max() - 70), 1], 5))
+    return np.array(heights)
+
+
 def bake_outline(city):
     return {"outline.ktx2": ktx2(RGBA16_FLOAT, [outline(city)])}
 
@@ -726,6 +743,7 @@ def main():
         print(f"{hashlib.sha256(data).hexdigest()}  {name}")
     if city is not None:
         print(f"OUTLINE_CITY_PIN: {floor_pin(city)}")
+        print("The rock's lower edge, for FOG_LINE_M:", *np.round(lower_edge(city)).astype(int))
 
 
 if __name__ == "__main__":

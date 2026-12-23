@@ -12,8 +12,7 @@
 //! - **Wind.** The drift and the ring's turn are added up over time ([`SeaMotion`]), so a wind that
 //!   freshens never moves what has drifted already. Pause, Settings and Reduce Motion hold them.
 //! - **The outline map** belongs to one city release. With another city the sea is drawn without
-//!   the wisps at the cliff, the mist at the waterfall and the island's shadow, and a warning says
-//!   so once.
+//!   the fog under the island and the island's shadow, and a warning says so once.
 //! - **By hand**, with `--agent-playtest`: [`STORM_KEY`] steps the storm.
 
 use std::f64::consts::TAU;
@@ -601,7 +600,7 @@ pub(super) fn carry_the_sea(
         if !outline_belongs_to(INSTALLED.heights_pin) {
             warn_once!(
                 "Home weather: the cloud sea's outline map belongs to another city release; no \
-                 wisps at the cliff, no mist at the waterfall and no island shadow on the clouds"
+                 fog under the island and no island shadow on the clouds"
             );
         }
         let maps = images.as_ref().map(|_| held.maps(&server));
