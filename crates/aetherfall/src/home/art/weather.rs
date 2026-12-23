@@ -3611,7 +3611,6 @@ mod tests {
         let mut app = launch_app_with(&scratch, &flags, |_| {});
         app.update();
         app.update();
-        report_the_sea(&mut app, SeaFate::Drawn);
         for choice in ["off", "low", "high", "ultra"] {
             choose_clouds(&mut app, choice);
             for visibility in [Visibility::Hidden, Visibility::Inherited] {

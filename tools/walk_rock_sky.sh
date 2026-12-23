@@ -171,6 +171,6 @@ except (OSError, ValueError) as error:
 PY
 
 printf '%s\n' 'Rock City sky captured at the wide zoom clamp and near 200 m, then exited cleanly via F12.' \
-    'Inspect falling water and drifting clouds in the unpanned wide Original pair with a 3 s wait.' \
+    'Inspect drifting clouds in the unpanned wide Original pair with a 3 s wait.' \
     'Compare the fixed wide sky-on frames at Original, Dawn, Night and restored Original by eye.' \
     'Camera framing, fog and the east approach require rendered review.'

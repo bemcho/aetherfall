@@ -6,7 +6,7 @@
 //!
 //! - **The shelves** are one mesh with a standard material. A second one with [`LandMaterial`]
 //!   stands in its place and takes over while the sea is drawn. Until then it looks like the first,
-//!   which lets its pipeline compile unseen.
+//!   which lets its pipeline compile unseen while the islands show.
 //! - **The painted cards** keep their material and change to the entry `fragment_in_weather`.
 //! - **Hidden for now** ([`OutlyingIslands`]) at every setting of the clouds, until islands of real
 //!   rock are built. With `--agent-playtest`, [`ISLANDS_KEY`] brings them back for comparison.
