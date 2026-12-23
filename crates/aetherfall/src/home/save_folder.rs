@@ -16,6 +16,7 @@ use std::{
 use af_home::save::old_save_path_from;
 use bevy::prelude::{info, warn};
 
+use super::saved_games::slots_folder;
 use crate::GAME_ID;
 
 /// The save's place in the data folder, found without a look at the disk: for a run that does not
@@ -61,13 +62,6 @@ impl Places {
             .ok();
         Self::between(data_folder, old)
     }
-}
-
-/// Where a save's slots lie, by the rule of the slot windows (`saved_games`).
-fn slots_folder(save: &Path) -> PathBuf {
-    let mut name = save.file_stem().unwrap_or_default().to_os_string();
-    name.push("-slots");
-    save.with_file_name(name)
 }
 
 /// Brings the old save over and returns the place to use. After a failure that is the old one,
