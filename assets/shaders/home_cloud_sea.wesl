@@ -546,7 +546,8 @@ fn fall_mist(p: vec3<f32>) -> f32 {
     let down = falling(FALL_END_M + 8.0, -125.0, p.y)
         * smoothstep(FALL_MIST_FLOOR_M + 20.0, FALL_END_M - 4.0, p.y + torn * 40.0);
     let spray = 0.095 * down * falling(8.0, 46.0, aside + torn * 60.0);
-    return (mist + spray) * (0.45 + 1.1 * m.a);
+    // Where the real waterfall stands it has mist of its own.
+    return (mist + spray) * (0.45 + 1.1 * m.a) * mix(1.0, 0.08, weather.light.w);
 }
 
 // ---- Light ----------------------------------------------------------------------------------------------

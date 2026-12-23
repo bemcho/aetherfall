@@ -123,9 +123,15 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ## Medium priority
 
+### Real waterfall, what stays open (agent4, 23/12/2026)
+
+- [ ] **[agent4]** **The city archive R8c brings the waterfall's maps.** `water/fall/` with its five KTX2 files, named in `SHA256SUMS` alone; then pin R8c in `home/art/city.rs`. S. In the same commit lower the three quay lamps by 0.31 m, to the light of R8c's lanterns: `LAMPS` in `home/art/waterfall/light.rs` and in `home_waterfall.wesl`. Until then the Game tab has no Real waterfall row, the city keeps its painted fall and the log says `Home waterfall: today's fall, for the real one has no maps`. `pwq verify` → all four games of `tools/walk_home_waterfall.sh` run; without the maps it plays `without-maps` alone. With R8c the maps become mandatory in that walk: a city without `water/fall` fails it. Until then walk 69 with the maps is run alone, `focused-verify --run-indices 69` with `AETHERFALL_CITY_WALK_DIR`; never set that variable for a whole `verify`, where it counts for every walk.
+- [ ] **[agent4]** **Move Apply in the look walk with R8c.** `tools/walk_home_look.sh`, `settings_apply=1280:532`. S. Real waterfall becomes the Game tab's last row, so Apply stands one row (50 px) lower: `1280:582`, calculated. Change it in the commit that pins R8c, not before. needs: the maps.
+- [ ] **[agent4]** **Check the waterfall walk's boxes and limits on its first pictures.** `tools/check_home_waterfall.py`. S. The camera, both boxes and every limit are calculated or guessed; no walk has run yet. needs: the maps, or `AETHERFALL_CITY_WALK_DIR`.
+
 ### Home loading cover
 
-- [ ] **[agent4]** **B126 Set Home's loading cover limit from measured start times.** `scene/cover.rs`. The 10 s limit is an estimate. The longest start seen hit the old limit at 4.2 s. All 120 cold starts on `cce4af73` took 0.7 to 1.2 s and none was slow. Measure time to a complete picture in the new Rock City, then set the limit. Count `Home loading cover expired` warnings before every merge. The new city's cover wait has its own limit, `WAIT_LIMIT_S` of 60 s in `home/art/city.rs`, after which the city fails and the old city shows. It is an estimate until the same measurement sets it. S.
+- [ ] **[agent4]** **B126 Set Home's loading cover limit from measured start times.** `scene/cover.rs`. The limit is 20 s since 23/12/2026, because the cover also waits for the real waterfall: in 10 starts with empty shader caches it stood 8.1 to 10.8 s after `New Rock City shown` (8.08, 8.55, 9.26, 9.41, 9.46, 9.69, 10.03, 10.08, 10.21, 10.83 s), above the old 10 s estimate. Before the new city, the longest start seen hit an older limit at 4.2 s, and all 120 cold starts on `cce4af73` took 0.7 to 1.2 s. Still open: 20 s rests on those 10 starts alone. Measure time to a complete picture in the new Rock City, on slower machines too, then set the limit. Count `Home loading cover expired` warnings before every merge. The new city's cover wait has its own limit, `WAIT_LIMIT_S` of 60 s in `home/art/city.rs`, after which the city fails and the old city shows. It is an estimate until the same measurement sets it. S.
 
 ### [M4](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m4-economy-buildings-lift.md)
 

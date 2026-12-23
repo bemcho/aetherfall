@@ -114,6 +114,6 @@ class WalkFlagsTests(unittest.TestCase):
                 self.assertIn('"${walk_still_flags[@]}"', source)
                 live = script.name.startswith("walk_home_") and script.name not in (
                     "walk_home_default.sh", "walk_home_look.sh", "walk_home_steam.sh",
-                    "walk_home_weather.sh")
+                    "walk_home_waterfall.sh", "walk_home_weather.sh")
                 self.assertEqual('"${walk_live_home_flags[@]}"' in source,
                                  live or script.name in ("walk_frame_rate.sh", "walk_splash.sh"))

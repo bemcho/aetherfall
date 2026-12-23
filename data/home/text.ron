@@ -323,6 +323,13 @@
     "sun_shadows.on": (text: "On", draft: true, source: "owner 2026-12-22"),
     "sun_shadows.off": (text: "Off", draft: true, source: "owner 2026-12-22"),
     "sun_shadows.needs_golden_light_off": (text: "Only with Golden light off", draft: true, source: "lead 2026-12-22"),
+    // The Settings row of the real waterfall and its tooltip (Game tab), only where the city has its maps.
+    "real_waterfall.label": (text: "Real waterfall", draft: true, source: "lead 2026-12-23"),
+    "real_waterfall.on": (text: "On", draft: true, source: "lead 2026-12-23"),
+    "real_waterfall.off": (text: "Off", draft: true, source: "lead 2026-12-23"),
+    "real_waterfall.about": (text: "The canal falls over the city's edge as real water: a clear sheet that tears into foam and mist.", draft: true, source: "lead 2026-12-23"),
+    "real_waterfall.about.on": (text: "Water, spray and wet stone. Uses more graphics power and memory.", draft: true, source: "lead 2026-12-23"),
+    "real_waterfall.about.off": (text: "The simpler painted fall.", draft: true, source: "lead 2026-12-23"),
     "news.field.ENG": (text: "Engineering", source: "NEWS 4"),
     "news.field.MAT": (text: "Materials", source: "NEWS 4"),
     "news.field.PHY": (text: "Physics", source: "NEWS 4"),

@@ -85,6 +85,9 @@ pub(crate) fn picture_pending(world: &mut World) -> Vec<&'static str> {
     if sky::painting_pending(world) {
         pending.push("sky");
     }
+    if sky::waterfall_pending(world) {
+        pending.push("waterfall");
+    }
     if water::border_pending(world) {
         pending.push("city border");
     }

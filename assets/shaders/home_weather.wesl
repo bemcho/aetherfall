@@ -48,6 +48,9 @@ struct Weather {
     light: vec4<f32>,
     // `light` without the clouds' brighter days: the workshop steam keeps the look it has.
     steam_light: vec4<f32>,
+    // The colour the sky gives white mist, of luminance 1, and in w how much the hour is dusk. The
+    // waterfall's spray takes its colour from the same function (`evening_light`, waterfall/light.rs).
+    evening: vec4<f32>,
     low_res: vec4<f32>,
     steps: vec4<u32>,
     sun_steps: vec4<u32>,
@@ -71,6 +74,8 @@ const SUN: vec3<f32> = vec3<f32>(-0.92570, 0.18112, -0.33205);
 const DUSK_SKY: vec3<f32> = vec3<f32>(0.30, 0.20, 0.21);
 // What the night does to every layer's colour: dimmer and bluer.
 const NIGHT_TINT: vec3<f32> = vec3<f32>(0.45, 0.55, 0.85);
+// How bright each linear channel looks.
+const LUMINANCE: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 // The low bank's wind, in metres a second. The workshop steam leans and drifts on it too.
 const BANK_WIND: vec3<f32> = vec3<f32>(1.17, 0.0, -0.43);
 
@@ -783,6 +788,13 @@ fn steam_colour(s: f32, crown: f32, sun_seen: f32) -> vec3<f32> {
     return by_hour + weather.steam_light.z * max(moonlit - by_hour, vec3<f32>(0.0));
 }
 
+// `colour`, as bright as it is, in the evening sky's own colour, as far as the hour is dusk: by day
+// and at night it stays as it is. `shader_mirror::steam_in_the_evening` mirrors it.
+fn steam_in_the_evening(colour: vec3<f32>) -> vec3<f32> {
+    let brightness = dot(colour, LUMINANCE);
+    return mix(colour, brightness * weather.evening.rgb, weather.evening.w);
+}
+
 // The view from above brightens the steam so that it does not vanish into paving about as bright
 // as itself. By night the paving is dark, so that fades out with the day.
 // `shader_mirror::steam_above_light` mirrors it.
@@ -814,8 +826,8 @@ fn steam_plume(vent: Vent, ray: Ray, span: vec2<f32>, time: f32, jitter: f32,
         let probe = STEAM_PROBE_RADII * vent.mouth.w;
         let toward_sun = steam_point(vent, p + SUN * probe, time, footprint).rho;
         let sun_seen = exp(-toward_sun * probe) * (1.0 + STEAM_SIDE * here.sunward);
-        let colour = steam_colour((p.y - vent.mouth.y) / vent.plume.x, here.crown, sun_seen)
-            * steam_above_light();
+        let by_hour = steam_colour((p.y - vent.mouth.y) / vent.plume.x, here.crown, sun_seen);
+        let colour = steam_in_the_evening(by_hour) * steam_above_light();
         let absorb = 1.0 - exp(-ds * here.rho * weather.steam.thinning.z);
         light += trans * absorb * colour;
         trans *= 1.0 - absorb;

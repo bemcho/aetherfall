@@ -12,6 +12,11 @@
 //! A prepass runs a second shader of the flow (`city_flow_prepass.wesl`), so that the screen-space
 //! occlusion reads the normals the water is lit with.
 //!
+//! Where the real waterfall can stand (`waterfall.rs`), the sheets wear a build that can tear
+//! ([`SheetBuild::Tearable`]), and `FlowExtension::tear` tells the shaders where. That build is
+//! watched by itself ([`TornFlow`]): when it fails, the sheets go back to the whole one and the
+//! city stays.
+//!
 //! The watch of a shader's pipelines (`ShaderWatch`) also serves the weathered stone, the metal and the plants.
 //!
 //! The values come from the release's `water/water.json` contract.
@@ -32,10 +37,10 @@ use bevy::{
     render::{
         Render, RenderApp, RenderSystems,
         render_resource::{
-            AsBindGroup, CachedPipelineState, PipelineCache, PipelineDescriptor, ShaderType,
+            AsBindGroup, CachedPipelineState, Face, PipelineCache, PipelineDescriptor, ShaderType,
         },
     },
-    shader::{Shader, ShaderCacheError, ShaderRef},
+    shader::{Shader, ShaderCacheError, ShaderDefVal, ShaderRef},
     world_serialization::WorldAsset,
 };
 use gt_settings::{ReduceMotion, settings_closed};
@@ -100,6 +105,125 @@ pub(in crate::home) type FlowMaterial = ExtendedMaterial<StandardMaterial, FlowE
 pub(in crate::home) struct FlowExtension {
     #[uniform(100)]
     flow: FlowUniform,
+    /// The rest is read only by the build that can tear. The maps are absent, and Bevy binds blank
+    /// ones, until the real waterfall stands.
+    #[uniform(101)]
+    fall: FallSheet,
+    #[texture(102, dimension = "3d")]
+    #[sampler(103)]
+    plumes: Option<Handle<Image>>,
+    #[texture(104, dimension = "3d")]
+    shreds: Option<Handle<Image>>,
+    #[texture(105, dimension = "3d")]
+    web: Option<Handle<Image>>,
+    #[texture(106, dimension = "3d")]
+    #[sampler(107)]
+    stone_distance: Option<Handle<Image>>,
+}
+
+/// What the sheets' shaders read of the real waterfall, in the field order of `FallSheet` in
+/// `city_flow_prepass.wesl`. All zero, the sheets look as the release made them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType, Reflect)]
+struct FallSheet {
+    /// The water's clock and its last step in seconds, the frame's dither or less than zero
+    /// without one, and 1 while the real waterfall stands.
+    clock: Vec4,
+    root: Vec4,
+    zenith: Vec4,
+    horizon: Vec4,
+    nadir: Vec4,
+}
+
+/// The real waterfall at the lip, as `waterfall.rs` tells it to the sheets each frame.
+pub(in crate::home::art) struct FallenSheet {
+    pub clock_s: f32,
+    pub step_s: f32,
+    /// What this frame adds to the dither that TAA gathers. None without TAA.
+    pub dither: Option<f32>,
+    /// The city root in the world.
+    pub root: Vec3,
+    /// The sky's light above, level and below, before the camera's exposure.
+    pub zenith: Vec3,
+    pub horizon: Vec3,
+    pub nadir: Vec3,
+    pub plumes: Handle<Image>,
+    pub shreds: Handle<Image>,
+    pub web: Handle<Image>,
+    pub stone_distance: Handle<Image>,
+}
+
+/// The shader's sign that nothing gathers a dither.
+const NO_DITHER: f32 = -1.0;
+
+impl FlowExtension {
+    /// Tears the sheets past the lip, where the real waterfall takes over.
+    pub(in crate::home::art) fn tear(&mut self, sheet: FallenSheet) {
+        self.fall = FallSheet {
+            clock: Vec4::new(
+                sheet.clock_s,
+                sheet.step_s,
+                sheet.dither.unwrap_or(NO_DITHER),
+                1.0,
+            ),
+            root: sheet.root.extend(0.0),
+            zenith: sheet.zenith.extend(0.0),
+            horizon: sheet.horizon.extend(0.0),
+            nadir: sheet.nadir.extend(0.0),
+        };
+        self.plumes = Some(sheet.plumes);
+        self.shreds = Some(sheet.shreds);
+        self.web = Some(sheet.web);
+        self.stone_distance = Some(sheet.stone_distance);
+    }
+
+    pub(in crate::home::art) fn is_torn(&self) -> bool {
+        self.fall != FallSheet::default()
+    }
+
+    /// Gives the sheets back the whole fall the release made.
+    pub(in crate::home::art) fn mend(&mut self) {
+        self.fall = FallSheet::default();
+        self.plumes = None;
+        self.shreds = None;
+        self.web = None;
+        self.stone_distance = None;
+    }
+}
+
+/// How the sheets' pipelines are built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::home::art) enum SheetBuild {
+    /// As the release made them.
+    Whole,
+    /// A mask that can tear, and whose torn water is seen from behind and from below as well.
+    /// Mended, it looks like [`Self::Whole`].
+    Tearable,
+}
+
+impl SheetBuild {
+    fn alpha_mode(self) -> AlphaMode {
+        match self {
+            Self::Whole => AlphaMode::Opaque,
+            // The shaders cut the water away by themselves, so that any share does.
+            Self::Tearable => AlphaMode::Mask(0.5),
+        }
+    }
+
+    fn culled(self) -> Option<Face> {
+        match self {
+            Self::Whole => Some(Face::Back),
+            Self::Tearable => None,
+        }
+    }
+
+    pub(in crate::home::art) fn differs_from(self, sheet: &FlowMaterial) -> bool {
+        sheet.base.alpha_mode != self.alpha_mode()
+    }
+
+    pub(in crate::home::art) fn make(self, sheet: &mut FlowMaterial) {
+        sheet.base.alpha_mode = self.alpha_mode();
+        sheet.base.cull_mode = self.culled();
+    }
 }
 
 /// What `city_flow.wesl` reads, in its field order. The base `StandardMaterial` carries the
@@ -181,6 +305,7 @@ pub(super) struct FlowReadings<'w, 's> {
     children: Query<'w, 's, &'static Children>,
     sheets: Query<'w, 's, Has<MeshMaterial3d<FlowMaterial>>, With<Mesh3d>>,
     shader: Option<Res<'w, FlowShaderWatch>>,
+    torn_shader: Option<Res<'w, ShaderWatch<TornFlow>>>,
 }
 
 impl FlowReadings<'_, '_> {
@@ -188,10 +313,18 @@ impl FlowReadings<'_, '_> {
     /// the render world says of the flow shader comes first: it holds whatever the scene does.
     pub(super) fn progress(&self) -> FlowProgress {
         let report = self.shader.as_ref().map(|watch| watch.report());
-        match report.unwrap_or_default() {
-            FlowShaderReport::Failed(reason) => FlowProgress::ShaderFailed(reason),
-            FlowShaderReport::Retrying(reason) => FlowProgress::ShaderRetrying(reason),
-            FlowShaderReport::Clear => self.scene_progress(),
+        let torn_report = self.torn_shader.as_ref().map(|watch| watch.report());
+        match (report.unwrap_or_default(), torn_report.unwrap_or_default()) {
+            (FlowShaderReport::Failed(reason), _) => FlowProgress::ShaderFailed(reason),
+            // A torn build that fails is no matter of the city's: the sheets go back to the whole
+            // one. One that waits lacks a file the whole one needs as well.
+            (FlowShaderReport::Retrying(reason), _)
+            | (FlowShaderReport::Clear, FlowShaderReport::Retrying(reason)) => {
+                FlowProgress::ShaderRetrying(reason)
+            }
+            (FlowShaderReport::Clear, FlowShaderReport::Clear | FlowShaderReport::Failed(_)) => {
+                self.scene_progress()
+            }
         }
     }
 
@@ -236,14 +369,43 @@ pub(in crate::home) trait WatchedShader: 'static {
     const PATH: &'static str;
     /// Shaders without a path in that folder whose pipelines are watched with it.
     const FURTHER: &'static [Handle<Shader>] = &[];
+
+    /// Whether the build of the shader under these defs is one of those watched.
+    fn watches_build(_defs: &[ShaderDefVal]) -> bool {
+        true
+    }
 }
 
-/// The flow's shader, for the watch of its pipelines, and with it the sheets' prepass shader.
+/// The flow's shader, for the watch of its pipelines, and with it the sheets' prepass shader: the
+/// build of the whole sheets, without which the city has no water.
 pub(in crate::home) struct Flow;
 
 impl WatchedShader for Flow {
     const PATH: &'static str = SHADER_PATH;
     const FURTHER: &'static [Handle<Shader>] = &[PREPASS_SHADER];
+
+    fn watches_build(defs: &[ShaderDefVal]) -> bool {
+        !can_tear(defs)
+    }
+}
+
+/// The same two shaders, in the build of the sheets that can tear.
+pub(in crate::home) struct TornFlow;
+
+impl WatchedShader for TornFlow {
+    const PATH: &'static str = Flow::PATH;
+    const FURTHER: &'static [Handle<Shader>] = Flow::FURTHER;
+
+    fn watches_build(defs: &[ShaderDefVal]) -> bool {
+        can_tear(defs)
+    }
+}
+
+/// Bevy gives this def to a material that is a mask, in the main pass and in the prepasses.
+const MASK_DEF: &str = "MAY_DISCARD";
+
+fn can_tear(defs: &[ShaderDefVal]) -> bool {
+    defs.contains(&MASK_DEF.into())
 }
 
 pub(in crate::home) type FlowShaderWatch = ShaderWatch<Flow>;
@@ -365,20 +527,22 @@ fn is_watched<S: WatchedShader>(shader: &Handle<Shader>) -> bool {
     is_shader(shader.path(), S::PATH) || S::FURTHER.contains(shader)
 }
 
-/// Whether a pipeline draws with one of `S`'s shaders, as its vertex or its fragment stage. A
-/// depth or shadow pipeline can have the vertex stage alone.
+/// Whether a pipeline draws with one of `S`'s shaders in a build it watches, as its vertex or its
+/// fragment stage. A depth or shadow pipeline can have the vertex stage alone.
 fn draws_with<S: WatchedShader>(descriptor: &PipelineDescriptor) -> bool {
     let (vertex, fragment) = match descriptor {
         PipelineDescriptor::RenderPipelineDescriptor(pipeline) => {
-            (Some(&pipeline.vertex.shader), pipeline.fragment.as_ref())
+            (Some(&pipeline.vertex), pipeline.fragment.as_ref())
         }
         PipelineDescriptor::MeshPipelineDescriptor(pipeline) => (None, pipeline.fragment.as_ref()),
         PipelineDescriptor::ComputePipelineDescriptor(_) => (None, None),
     };
+    let vertex = vertex.map(|stage| (&stage.shader, &stage.shader_defs));
+    let fragment = fragment.map(|stage| (&stage.shader, &stage.shader_defs));
     vertex
         .into_iter()
-        .chain(fragment.map(|fragment| &fragment.shader))
-        .any(is_watched::<S>)
+        .chain(fragment)
+        .any(|(shader, defs)| is_watched::<S>(shader) && S::watches_build(defs))
 }
 
 /// Runs in the render world after its pipeline queue, over every pipeline of the shader.
@@ -449,6 +613,7 @@ impl AetherfallPlugin {
             app.init_asset::<FlowMaterial>();
         }
         add_shader_watch::<Flow>(app);
+        add_shader_watch::<TornFlow>(app);
         app.add_systems(
             Update,
             (
@@ -498,6 +663,11 @@ fn flow_material() -> FlowMaterial {
                 noise: LAYERS,
                 offsets: layer_offsets(Duration::ZERO),
             },
+            fall: FallSheet::default(),
+            plumes: None,
+            shreds: None,
+            web: None,
+            stone_distance: None,
         },
     }
 }
@@ -1223,6 +1393,53 @@ mod tests {
         }
     }
 
+    /// A failed build of the torn sheets must not take the city down, and the city must still hear of
+    /// a failed build of the whole ones.
+    #[test]
+    fn the_torn_sheets_are_watched_apart_from_the_whole_ones() {
+        let sheet = |defs: Vec<ShaderDefVal>| {
+            PipelineDescriptor::RenderPipelineDescriptor(Box::new(RenderPipelineDescriptor {
+                fragment: Some(FragmentState {
+                    shader: PREPASS_SHADER,
+                    shader_defs: defs,
+                    ..default()
+                }),
+                ..default()
+            }))
+        };
+        let whole = sheet(vec!["NORMAL_PREPASS".into()]);
+        let torn = sheet(vec!["NORMAL_PREPASS".into(), MASK_DEF.into()]);
+        assert!(draws_with::<Flow>(&whole) && !draws_with::<TornFlow>(&whole));
+        assert!(draws_with::<TornFlow>(&torn) && !draws_with::<Flow>(&torn));
+    }
+
+    #[test]
+    fn torn_sheets_that_fail_leave_the_city_and_whole_ones_do_not() {
+        let mut world = World::new();
+        world.insert_resource(FlowShaderWatch::default());
+        world.insert_resource(ShaderWatch::<TornFlow>::default());
+        let progress = |world: &mut World| {
+            world
+                .run_system_once(|readings: FlowReadings| readings.progress())
+                .expect("the system runs")
+        };
+        let failed = || FlowShaderReport::Failed("boom".into());
+        let waiting = || FlowShaderReport::Retrying("soon".into());
+
+        world.resource::<ShaderWatch<TornFlow>>().publish(failed());
+        assert_eq!(progress(&mut world), FlowProgress::Loading);
+        world.resource::<ShaderWatch<TornFlow>>().publish(waiting());
+        assert_eq!(
+            progress(&mut world),
+            FlowProgress::ShaderRetrying("soon".into())
+        );
+        world.resource::<FlowShaderWatch>().publish(failed());
+        assert_eq!(
+            progress(&mut world),
+            FlowProgress::ShaderFailed("boom".into())
+        );
+    }
+
     #[test]
     fn a_flow_prepass_that_fails_alone_fails_the_flow() {
         let mut app = App::new();
@@ -1267,6 +1484,58 @@ mod tests {
             source.contains(&format!("const NOISE_PERIOD: i32 = {NOISE_PERIOD_CELLS};")),
             "the shader's noise repeats where the game wraps the layer offsets"
         );
+    }
+
+    #[test]
+    fn the_sheet_shaders_read_the_waterfall_the_material_sends() {
+        let TypeInfo::Struct(sheet) = FallSheet::type_info() else {
+            panic!("FallSheet is a struct");
+        };
+        assert_eq!(
+            shader_build::wgsl_fields(PREPASS_SOURCE, "FallSheet"),
+            sheet.field_names()
+        );
+    }
+
+    #[test]
+    fn a_mended_sheet_is_the_one_the_release_made() {
+        let mut water = flow_material().extension;
+        water.tear(FallenSheet {
+            clock_s: 12.0,
+            step_s: 0.02,
+            dither: None,
+            root: Vec3::ONE,
+            zenith: Vec3::ONE,
+            horizon: Vec3::ONE,
+            nadir: Vec3::ONE,
+            plumes: Handle::default(),
+            shreds: Handle::default(),
+            web: Handle::default(),
+            stone_distance: Handle::default(),
+        });
+        assert_eq!(water.fall.clock, Vec4::new(12.0, 0.02, NO_DITHER, 1.0));
+        assert!(water.is_torn());
+
+        water.mend();
+
+        assert!(!water.is_torn());
+        assert!(water.plumes.is_none() && water.stone_distance.is_none());
+    }
+
+    #[test]
+    fn a_sheet_that_can_tear_goes_back_to_the_releases_build() {
+        let mut sheet = flow_material();
+        assert!(!SheetBuild::Whole.differs_from(&sheet));
+        assert!(SheetBuild::Tearable.differs_from(&sheet));
+
+        SheetBuild::Tearable.make(&mut sheet);
+        assert!(!SheetBuild::Tearable.differs_from(&sheet));
+        assert_eq!(sheet.base.cull_mode, None);
+
+        SheetBuild::Whole.make(&mut sheet);
+        let made = flow_material().base;
+        assert_eq!(sheet.base.alpha_mode, made.alpha_mode);
+        assert_eq!(sheet.base.cull_mode, made.cull_mode);
     }
 
     /// The flow's shaders as Bevy would build them. It proves that they build against Bevy's own
@@ -1331,6 +1600,55 @@ mod tests {
                 &[],
             )
             .unwrap_or_else(|error| panic!("{outputs:?}: {error}"))
+        }
+
+        /// The build of the sheets that can tear.
+        const TORN: &[&str] = &[super::super::MASK_DEF];
+
+        #[test]
+        fn a_torn_sheet_tears_in_the_main_pass_and_in_every_prepass() {
+            for view in [shader_build::PLAIN_VIEW, shader_build::CITY_LOOK] {
+                let wgsl = check(&shader_source(), &[view, TORN].concat())
+                    .unwrap_or_else(|error| panic!("{error}"));
+                assert!(wgsl.contains("discard"), "{view:?}");
+            }
+            for outputs in [
+                &[TORN, NORMALS][..],
+                &[TORN, MOTION][..],
+                &[TORN, NORMALS, MOTION][..],
+            ] {
+                assert!(prepass(outputs).contains("discard"), "{outputs:?}");
+            }
+        }
+
+        #[test]
+        fn a_torn_sheet_has_a_fragment_stage_in_a_prepass_of_the_depth_alone() {
+            let depth_alone: Vec<&str> = SHEET_PREPASS
+                .iter()
+                .copied()
+                .filter(|flag| *flag != "PREPASS_FRAGMENT")
+                .collect();
+
+            let wgsl = shader_build::compile(
+                "shaders/city_flow_prepass.wesl",
+                PREPASS_SOURCE,
+                &[&depth_alone, TORN],
+                &[],
+            )
+            .unwrap_or_else(|error| panic!("{error}"));
+
+            assert!(wgsl.contains("@fragment") && wgsl.contains("discard"));
+        }
+
+        #[test]
+        fn a_whole_sheet_reads_nothing_of_the_waterfall() {
+            for wgsl in [
+                check(&shader_source(), shader_build::PLAIN_VIEW)
+                    .unwrap_or_else(|error| panic!("{error}")),
+                prepass(&[NORMALS, MOTION]),
+            ] {
+                assert!(!wgsl.contains("fall_sheet"));
+            }
         }
 
         fn writes_depth(wgsl: &str) -> bool {

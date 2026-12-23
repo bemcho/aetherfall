@@ -264,6 +264,13 @@ flowers close up where the garden files beside the city hold those meshes, and
 needs more graphics memory. Without them it draws as High. With no garden files
 at all, the city shows its usual trees.
 
+**Settings → Game → Real waterfall** is on by default: the canal falls over the
+city's edge as real water, a clear sheet that tears into foam and mist. Off
+shows the simpler painted fall and uses less graphics power and memory. The row
+is there only when the installed city holds the waterfall's maps
+(`water/fall/`). Without them the city keeps its painted fall and the log says
+why. The file stores it as `game.real_waterfall`.
+
 In Home and Rock City the size of the shadow maps follows the graphics preset:
 4096 texels for Auto, High and Extended, 2048 for Balanced and Reduced, 1024
 for Low. In battle it follows the GPU quality level as measured. A level pinned
