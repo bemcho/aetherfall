@@ -279,6 +279,11 @@ of memory the default is Off, the usual sky. Some drivers report no size (Mesa's
 AMD driver, macOS), and the default stays Ultra there. A value your settings file
 already holds wins. The file stores it as `game.clouds`.
 
+**Settings → Game → Clouds over the city** lets clouds pass over live Home on
+four days in five: their shade drifts over the city with the wind, and by night
+they dim the moon. On is the default. It needs Clouds on Ultra. Reduce Motion
+keeps the shade in its place. The file stores it as `game.gfx_city_clouds`.
+
 **Settings → Game → Gardens** draws trees, bushes and flowers in live Home and
 Rock City: Off, Low, High or Ultra. Ultra is the default. A value your settings
 file already holds wins, so a file that says `game.gardens = high` stays High.

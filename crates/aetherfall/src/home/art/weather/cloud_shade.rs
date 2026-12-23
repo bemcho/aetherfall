@@ -21,17 +21,20 @@ use bevy::{
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
 
-use gt_settings::{Settings, SettingsSystems};
+use gt_settings::{GameChoice, GameRow, GameRows, RowConditions, Settings, SettingsSystems};
 
-use super::{sea::SeaMotion, smoothstep, spells::CityClouds};
+use super::{CLOUDS_SETTING, CloudQuality, sea::SeaMotion, smoothstep, spells::CityClouds};
 use crate::{
     AppState,
     home::{
         HomeMode, TableLight,
         art::storm::{SeaDrawn, Storm},
         driver::HomeGame,
+        game_tab::GameTabRow,
         light::{Moonlight, daylight_fraction},
         preview_light::PreviewSun,
+        row_conditions::RowNeed,
+        text::HomeText,
     },
 };
 
@@ -292,6 +295,13 @@ pub(super) fn add(app: &mut App) {
             read_the_city_clouds_setting.after(SettingsSystems::Apply),
         )
         .add_systems(
+            Startup,
+            register_the_row
+                .in_set(GameTabRow::CityClouds)
+                .run_if(resource_exists::<GameRows>)
+                .run_if(resource_exists::<HomeText>),
+        )
+        .add_systems(
             PostUpdate,
             (
                 follow_the_weather,
@@ -307,6 +317,13 @@ pub(super) fn add(app: &mut App) {
 
 /// The choice's key: `game.gfx_city_clouds` in the settings file.
 const CITY_CLOUDS_SETTING: &str = "gfx_city_clouds";
+
+const CITY_CLOUDS_NEED_THE_SEA: RowNeed = RowNeed {
+    row: CITY_CLOUDS_SETTING,
+    other_row: CLOUDS_SETTING,
+    other_value: CloudQuality::Ultra.word(),
+    reason_key: "city_clouds.needs_ultra",
+};
 
 /// The Game tab's "Clouds over the city" row, as the player chose.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -375,6 +392,31 @@ fn read_the_city_clouds_setting(
     row.set_if_neq(chosen);
 }
 
+fn register_the_row(
+    text: Res<HomeText>,
+    mut rows: ResMut<GameRows>,
+    mut conditions: ResMut<RowConditions>,
+) {
+    rows.register_game_row(city_clouds_row(&text))
+        .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
+    CITY_CLOUDS_NEED_THE_SEA.register(&text, &mut conditions);
+}
+
+fn city_clouds_row(text: &HomeText) -> GameRow {
+    let choice = |setting: CityCloudsRow| GameChoice {
+        value: setting.stored().to_owned(),
+        label: text
+            .line(&format!("city_clouds.{}", setting.stored()))
+            .to_owned(),
+    };
+    GameRow {
+        key: CITY_CLOUDS_SETTING.to_owned(),
+        label: text.line("city_clouds.label").to_owned(),
+        choices: CityCloudsRow::ALL.map(choice).to_vec(),
+        default: CityCloudsRow::default().stored().to_owned(),
+    }
+}
+
 // ---- The clouds' shape -------------------------------------------------------------------------
 
 /// How high the clouds stand at a place of the tile (0 to 1), about -0.9 to 0.9.
@@ -416,7 +458,17 @@ fn slope(corner: u32) -> Vec2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        home::{
+            game_tab::fixtures::open_the_tab_with,
+            live_home_app,
+            row_conditions::fixtures::{choice_value, row_holding, row_is_grey, row_shows},
+            tests::add_headless_visibility,
+        },
+        tests::Scratch,
+    };
 
+    const LABEL: &str = "Clouds over the city";
     const NOON: f32 = 1.0;
     const NIGHT: f32 = 0.0;
     const HALF_DAY: CityClouds = CityClouds {
@@ -550,6 +602,28 @@ mod tests {
             CityCloudsRow::from_stored(Some("dim")),
             Err(UnknownCityClouds("dim".to_owned()))
         );
+    }
+
+    #[test]
+    fn the_row_can_be_changed_only_with_clouds_on_ultra() {
+        for (clouds, grey) in [("ultra", false), ("high", true), ("off", true)] {
+            let scratch = Scratch::new(&format!("city-clouds-row-{clouds}"));
+            std::fs::write(
+                scratch.0.join("settings.txt"),
+                format!("game.clouds = {clouds}\n"),
+            )
+            .expect("a settings file");
+            let mut app = live_home_app(&scratch, add_headless_visibility);
+            open_the_tab_with(&mut app, LABEL);
+            assert_eq!(row_is_grey(&mut app, LABEL), grey, "Clouds {clouds}");
+            assert_eq!(
+                row_shows(&mut app, LABEL, "Only with Clouds on Ultra"),
+                grey,
+                "Clouds {clouds}"
+            );
+            let row = row_holding(&mut app, LABEL);
+            assert_eq!(choice_value(app.world(), row), "On", "Clouds {clouds}");
+        }
     }
 
     #[test]

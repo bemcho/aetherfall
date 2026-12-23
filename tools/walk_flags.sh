@@ -34,14 +34,20 @@ walk_omit_flag() {
 
 # Prints a walk's settings file: the walk's own lines, one an argument, and Clouds and Tooltips off
 # unless one of them names a value. A new player starts with Clouds Ultra and with Tooltips; the
-# walks keep their pictures and times under today's sky, with no box where the pointer rests.
+# walks keep their pictures and times under today's sky, with no box where the pointer rests. A walk
+# with Clouds Ultra has the same sun every day unless it names Clouds over the city, which need Ultra.
 walk_settings() {
     local line todays_sky=('game.clouds = off') no_boxes=('game.tooltips = off')
+    local sunny_days=()
     for line; do
         [[ $line != 'game.clouds = '* ]] || todays_sky=()
+        [[ $line != 'game.clouds = ultra' ]] || sunny_days=('game.gfx_city_clouds = off')
+    done
+    for line; do
+        [[ $line != 'game.gfx_city_clouds = '* ]] || sunny_days=()
         [[ $line != 'game.tooltips = '* ]] || no_boxes=()
     done
-    printf '%s\n' "$@" "${todays_sky[@]}" "${no_boxes[@]}"
+    printf '%s\n' "$@" "${todays_sky[@]}" "${sunny_days[@]}" "${no_boxes[@]}"
 }
 
 # Turns the tooltips off for the walk whose output folder is $1, before the walker starts: a box
