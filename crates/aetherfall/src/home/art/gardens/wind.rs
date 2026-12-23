@@ -79,13 +79,13 @@ pub(super) type GardenMaterial = ExtendedMaterial<StandardMaterial, GardenWind>;
 ///
 /// It must be bindless on the same cards as `StandardMaterial`. Bevy decides that for each half of
 /// an `ExtendedMaterial` alone, and halves that disagree make a bind group that does not fit its
-/// layout, which ends the game. So it may ask of a card neither more nor less than what decides for
-/// the surface:
-/// - No more: an array of buffers is a feature the surface does without (DirectX 12 has none in
-///   wgpu 30), so the clock's times come in an image.
-/// - No less: Bevy wants room for a whole slab of samplers for each texture and each sampler.
+/// layout, which ends the game. So what it asks of a card must turn it off where the surface is off:
+/// - No more than the surface: an array of buffers is a feature the surface does without (DirectX 12
+///   has none in wgpu 30), so the clock's times come in an image.
+/// - Enough: Bevy wants room for a whole slab of samplers for each texture and each sampler.
 ///   DirectX 12 has room for one slab, too little for the surface and enough for an image alone, so
-///   the image comes with a sampler. The shader never samples with it.
+///   the image comes with a sampler. The shader never samples with it. A card with room for two to
+///   eleven slabs would still part the halves; no desktop system is known to have a limit there.
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
 #[data(50, WindUniform, binding_array(101))]
 #[bindless(index_table(range(50..53), binding(100)))]
@@ -697,9 +697,8 @@ mod tests {
     }
 
     /// See `GardenWind`: on DirectX 12 the surface is not bindless, so the wind must not be either.
-    /// The count is that of Bevy's derive, a slab for each texture and each sampler, taken from the
-    /// descriptor: `bindless_supported` itself wants a card, so its answer there is not shown. On
-    /// Apple's systems, which have no DirectX, a slab is smaller.
+    /// Counted from the descriptor as Bevy's derive does, because `bindless_supported` needs a card.
+    /// Apple's slabs are smaller.
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     #[test]
     fn directx_12_has_too_few_samplers_for_the_surface_and_for_the_wind() {
