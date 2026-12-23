@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import resource
 import subprocess
 import tempfile
 import unittest
@@ -11,8 +12,13 @@ WALK = ROOT / "tools/walk_few_threads.sh"
 COMMAND = 'bash "$PWQ_TREE/tools/walk_few_threads.sh"'
 USABLE = sorted(os.sched_getaffinity(0))
 
+GAME = r'''#!/usr/bin/env python3
+import json, resource, sys
+print(json.dumps({"open_files": resource.getrlimit(resource.RLIMIT_NOFILE)[0], "args": sys.argv[1:]}))
+'''
+
 WALKER = r'''#!/usr/bin/env python3
-import json, os, sys
+import json, os, resource, subprocess, sys
 from pathlib import Path
 
 args = sys.argv[1:]
@@ -21,7 +27,7 @@ options = dict(zip(args[:cut:2], args[1:cut:2]))
 game = args[cut + 1:]
 tag = options["-t"]
 out = Path(options["-c"]) / "target/playtest" / ("walk-" + tag)
-assert options["-b"] == "target/playtest/aetherfall"
+assert Path(options["-b"]).name == "aetherfall"
 assert options["-r"] == "Home shown after"
 assert os.environ["ROADSIDE_WALK_OUT"] == ""
 assert os.environ["NO_COLOR"] == "1"
@@ -29,8 +35,13 @@ assert game[-4:-1] == ["--home", "--continue", "--home-save"]
 save = Path(game[-1])
 assert save.parent == out / "scratch" and save.read_text() == "the fixture save"
 threads = len(os.sched_getaffinity(0))
+started = json.loads(subprocess.run([options["-b"], *game], cwd=options["-c"], check=True,
+                                    capture_output=True, text=True).stdout)
+assert started["args"] == game
 (out / "launch.json").write_text(json.dumps({
     "threads": threads, "city": os.environ["AETHERFALL_CITY_DIR"],
+    "game_open_files": started["open_files"],
+    "walker_open_files": resource.getrlimit(resource.RLIMIT_NOFILE)[0],
     "layout": os.environ["AETHERFALL_CITY_LAYOUT_DIR"],
     "settings": (out / "data/aetherfall/settings.txt").read_text().splitlines(),
 }))
@@ -43,6 +54,12 @@ if fault == "threads":
     pools = "io 4, async compute 16, compute 24"
 prefix = "2026-12-23T03:18:28.279128Z  INFO aetherfall: "
 log = [prefix + "Task pool threads: " + pools]
+in_force = max(started["open_files"], 4096)
+if fault == "limit-not-raised":
+    in_force = started["open_files"]
+if fault != "no-limit-line":
+    log.append(prefix.replace(": ", "::open_files: ")
+               + f"Open files limit: {in_force} (was {started['open_files']})")
 if fault != "no-quit-key":
     log.append(prefix + "Agent playtest quit shortcut: F12")
 log.append(prefix + "New Rock City checked: 191 parts, loading")
@@ -58,6 +75,8 @@ extra = {
     "error": "2026-12-23T03:18:28.279128Z ERROR bevy_asset::server: no such file",
     "expired": "2026-12-23T03:18:28.279128Z  WARN aetherfall::scene::cover: "
                "Home loading cover expired after 10s: 5 frames",
+    "hold-given-up": "2026-12-23T03:18:28.279128Z  WARN aetherfall::home::art::city: "
+                     "Home: the city waits no longer for its first picture: the wait for it ran out",
 }
 if fault in extra:
     log.append(extra[fault])
@@ -83,6 +102,10 @@ class FewThreadsWalkTests(unittest.TestCase):
         walker.parent.mkdir(parents=True)
         walker.write_text(WALKER)
         walker.chmod(0o755)
+        game = self.tree / "target/playtest/aetherfall"
+        game.parent.mkdir(parents=True)
+        game.write_text(GAME)
+        game.chmod(0o755)
         self.env = dict(os.environ, PWQ_TREE=str(self.tree), DF_FACTORY=str(scratch / "factory"),
                         AETHERFALL_CITY_WALK_DIR="/other/art", AETHERFALL_CITY_WALK_LAYOUT_DIR="/other/layout")
 
@@ -107,6 +130,25 @@ class FewThreadsWalkTests(unittest.TestCase):
                 self.assertEqual(launch["threads"], threads)
                 self.assertEqual((launch["city"], launch["layout"]), ("/other/art", "/other/layout"))
                 self.assertIn("game.gardens = ultra", launch["settings"])
+
+    def test_only_the_game_starts_with_room_for_256_open_files(self):
+        self.assertEqual(self.walk().returncode, 0)
+        own_limit = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+        for threads in (4, 8):
+            with self.subTest(threads=threads):
+                launch = self.launch(threads)
+                self.assertEqual(launch["game_open_files"], 256)
+                self.assertEqual(launch["walker_open_files"], own_limit)
+
+    def test_fails_when_the_game_does_not_report_a_raised_limit(self):
+        for fault in ("no-limit-line", "limit-not-raised"):
+            for threads in (4, 8):
+                with self.subTest(fault=fault, threads=threads):
+                    self.assert_walk_fails(f"{fault}:{threads}", "no line 'Open files limit: 4096")
+
+    def test_accepts_a_city_that_stopped_waiting_for_its_first_picture(self):
+        result = self.walk("hold-given-up")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_fails_when_the_game_aborts(self):
         for threads in (4, 8):
