@@ -51,6 +51,7 @@ use super::{
     pick::HomeSelection,
     save_slot::{NEW_AFTER_CLOSED_LINE, Opened, SaveJob, loaded_line, open_home, written_line},
     text::{HomeText, save_failed_line, set_aside_line},
+    travel::CradleReached,
 };
 pub use af_home::rate::{HomeRate, HomeSpeed};
 
@@ -531,6 +532,7 @@ pub(crate) fn add_driver(app: &mut App, flags: &Flags) -> bool {
     app.insert_resource(pack)
         .insert_resource(look)
         .add_message::<HomeEventMsg>()
+        .add_message::<CradleReached>()
         .add_systems(
             OnEnter(AppState::Menu),
             drop_a_closed_month.run_if(resource_exists::<HomeGame>),
@@ -670,7 +672,7 @@ fn suppress_replay_preview_shortcuts(mut keys: ResMut<ButtonInput<KeyCode>>) {
 
 /// Home entered with the leads card open, after a load or back from the menu, waits for the player
 /// as it did when the card opened (H23).
-fn pause_on_open_leads(mut game: ResMut<HomeGame>) {
+pub(super) fn pause_on_open_leads(mut game: ResMut<HomeGame>) {
     if game.speed != HomeSpeed::Paused && leads_open(&game.sim) {
         game.pause_for_the_player();
     }
@@ -692,7 +694,9 @@ fn step_home(
     mut alerts: Option<ResMut<HomeAlerts>>,
     look: Res<HomeLook>,
     mut messages: MessageWriter<HomeEventMsg>,
+    mut arrivals: MessageWriter<CradleReached>,
 ) {
+    let logged = game.log.commands.len();
     let called = if game.speed == HomeSpeed::Paused {
         apply_the_held_outbox(&mut game, writer.as_deref_mut(), &mut messages)
     } else {
@@ -700,10 +704,27 @@ fn step_home(
     };
     if called {
         run_to_gate(&mut game, &mut messages);
-        if let Some(writer) = writer.as_deref_mut() {
-            write_the_gate_save(&game, writer, alerts.as_deref_mut(), &look.text);
-        }
     }
+    // The gate card's "Go to the Cradle" raises no `Called`: only the log tells of it.
+    let went = called || starts_again(&game.log.commands[logged..]);
+    let Some(writer) = writer.as_deref_mut().filter(|_| went) else {
+        return;
+    };
+    // The save the Weighing is played from (R6, HA 3.16): written here and now, before anything
+    // can leave Home. A failed write has raised its alert, and Home keeps running at the gate.
+    let written = write_the_save_now(&game, writer, alerts.as_deref_mut(), &look.text);
+    if game.sim.ledger().prompts.contains(&Prompt::AwaitResult) {
+        arrivals.write(match written {
+            Ok(()) => CradleReached::GateSaved,
+            Err(_) => CradleReached::GateNotSaved,
+        });
+    }
+}
+
+fn starts_again(commands: &[HomeCommand]) -> bool {
+    commands
+        .iter()
+        .any(|command| command.action == HomeAction::StartWeighing)
 }
 
 /// M10's held apply: an action given while paused applies at once, with no step and no hash
@@ -767,18 +788,6 @@ fn run_to_gate(game: &mut HomeGame, messages: &mut MessageWriter<HomeEventMsg>) 
             game.sim.ledger().prompts
         );
     }
-}
-
-/// The save the Weighing is played from (R6, HA 3.16): written here and now, before anything can
-/// leave Home. A failed write is an alert and Home keeps running at the gate.
-fn write_the_gate_save(
-    game: &HomeGame,
-    writer: &mut SaveWriter,
-    alerts: Option<&mut HomeAlerts>,
-    text: &HomeText,
-) {
-    // `write_the_save_now` has raised the alert of a failed write; the gate holds either way.
-    let _alerted = write_the_save_now(game, writer, alerts, text);
 }
 
 /// Writes Home's save here and now, after any write in flight. A failed write is one alert, and
@@ -910,7 +919,7 @@ impl HomeGame {
         self.finish_step(tick, messages);
     }
 
-    fn apply_held(&mut self, messages: &mut MessageWriter<HomeEventMsg>) {
+    pub(super) fn apply_held(&mut self, messages: &mut MessageWriter<HomeEventMsg>) {
         let tick = self.sim.tick();
         let first = self.log_outbox(tick);
         self.sim.apply_held(&self.log.commands[first..]);

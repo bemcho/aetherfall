@@ -131,6 +131,7 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 ### Home loading cover
 
 - [ ] **[agent4]** **B126 Set Home's loading cover limit from measured start times.** `scene/cover.rs`. The limit is 20 s since 23/12/2026, because the cover also waits for the real waterfall: in 10 starts with empty shader caches it stood 8.1 to 10.8 s after `New Rock City shown` (8.08, 8.55, 9.26, 9.41, 9.46, 9.69, 10.03, 10.08, 10.21, 10.83 s), above the old 10 s estimate. Before the new city, the longest start seen hit an older limit at 4.2 s, and all 120 cold starts on `cce4af73` took 0.7 to 1.2 s. Still open: 20 s rests on those 10 starts alone. Measure time to a complete picture in the new Rock City, on slower machines too, then set the limit. Count `Home loading cover expired` warnings before every merge. The new city's cover wait has its own limit, `WAIT_LIMIT_S` of 60 s in `home/art/city.rs`, after which the city fails and the old city shows. It is an estimate until the same measurement sets it. S.
+- [ ] **[agent4]** **Count the wait for the close garden plants from the last file that arrived.** `home/art/gardens.rs` (`CLOSE_WAIT_LIMIT_S`), `home/art/gardens/swap.rs`. S. The wait counts from its start, so on 4 threads beside a compile 59 plant models "did not load in time" while files were still arriving. `pwq test` → a slow but steady load keeps every close mesh; a load that stops still gives up.
 
 ### [M4](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m4-economy-buildings-lift.md)
 
@@ -236,6 +237,9 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 - [ ] **[agent4]** **B099 Enable --bot.** `driver.rs`, `args.rs`. `pwq test` → seat ownership. M7 T17. M.
 - [ ] **[agent4]** **B100 Exercise soldiers in bot replay.** `soldiers/formation.rs`. `pwq test` → recorded bot loss parity. M3R T8. M.
 - [ ] **[agent4]** **B101 Measure balance and timing.** `pwq.json`. `pwq verify` → bot-match plus batch and duel report. M7 T18. L. Serial, final measurements.
+- [ ] **[agent4]** **A mortar on a 60 m spire may find no place to go.** `af_bot/src/orders.rs` (`firing_spot`). S. Let the fallback choose among all walkable cells, not among the search points alone. `pwq test` → a mortar there gets an order.
+- [ ] **[agent4]** **A mortar between two standing enemies may swing to and fro.** `af_bot/src/orders.rs`. S. Give no order when its place already reaches any seen enemy. `pwq test` → it stays put.
+- [ ] **[agent4]** **The app's warning about the opponent would repeat if a deck were ever split.** `crates/aetherfall/src/driver.rs` (`Opponent::orders`). S. Warn once a battle.
 
 ### [M8](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m8-interface-playtest.md)
 
@@ -324,6 +328,7 @@ Use deterministic Home reports from R053–R058 for the Say matrix, staged saves
 
 - [ ] **[agent2]** **R-SAVE-1 Save, load and delete a Month in the running game.** On `gt_save` slots and the `gt_settings` `Dialog`: two rows in Pause, a Save and a Load window, six slots and the autosave. `home/saved_games.rs`, `home/driver.rs`, `home/mod.rs`, `pause.rs`. `pwq test` and pictures for the owner. M. needs: R-SAVE-0.
 - [ ] **[agent2]** **R-SAVE-2 Playtest save and load with real clicks.** `tools/walk_home_saves.sh`, `pwq.json`. `pwq verify` → save, change, load, delete and reload at 720x400, 1280x720 and 3200x1800. S. needs: R-SAVE-1.
+- [ ] **[agent4]** **R-SAVE-3 Keep the Month's save in the system's data folder on macOS and Windows.** The save, its slots and the news cache take `$XDG_DATA_HOME`, else `$HOME/.local/share`, on every system (`af_home/src/save.rs:105`). On Windows, where `HOME` is normally not set, they land in the folder the game is started from. Build the path in the app on `gt_settings::data_folder(GAME_ID)`, find and move a save at the old place, and correct "Remove everything" and "Live Home" in `README.md`. An existing save must never be lost. `pwq test`. Source: review of `install-readme`, 23/12/2026; read, not run on either system. S.
 
 ### [M18](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m18-aims-story-sound.md) · 7 Summary
 

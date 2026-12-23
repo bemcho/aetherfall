@@ -586,4 +586,21 @@
     // The Echo line at the dawn of day 35, if Open Almanac is set (V2 L1548, L1574).
     "echo_line": (text: "Table-folk are reading the tide for themselves", source: "V2 L1548"),
     "echo_dismiss": (text: "Dismiss", draft: true, source: "M17 Task 10"),
+
+    // The Weighing and the way there and back.
+    "travel.won": (text: "{faction} won the Weighing", draft: true, source: "A3"),
+    "travel.draw": (text: "Nobody won: a draw", draft: true, source: "A3"),
+    "travel.surrendered": (text: "{faction} laid down its arms", draft: true, source: "A3"),
+    "travel.wiped_out": (text: "No squad of {faction} is left", draft: true, source: "A3"),
+    "travel.core_lost": (text: "{faction} lost its command core", draft: true, source: "A3"),
+    "travel.time_up": (text: "Time: {minutes} minutes are up", draft: true, source: "A3"),
+    "travel.lasted": (text: "It lasted {time}", draft: true, source: "A3"),
+    "travel.back": (text: "Back to the Table", draft: true, source: "A3"),
+    "travel.time_left": (text: "Time left {time}", draft: true, source: "A3"),
+    "travel.surrender": (text: "Surrender", draft: true, source: "A3"),
+    "travel.surrender_question": (text: "Surrender the Weighing?", draft: true, source: "A3"),
+    "travel.surrender_hint": (text: "The other side wins it.", draft: true, source: "A3"),
+    "travel.surrender_yes": (text: "Surrender", draft: true, source: "A3"),
+    "travel.surrender_no": (text: "Fight on", draft: true, source: "A3"),
+    "saves.saved_at_the_call": (text: "The Month was saved at the Call.", draft: true, source: "A3"),
 }

@@ -2,14 +2,18 @@
 
 use bevy::{picking::PickingSystems, prelude::*, state::condition::state_exists};
 use gt_settings::{
-    Actions, Binding, Bindings, Dialog, DialogPlugin, DialogRow, DialogSystems, PauseAction,
-    PauseMenu, PauseMenuAction, PauseMenuPlugin, PausePage, PauseSystems, PauseTexts,
-    SettingsSystems, settings_closed,
+    Actions, AnswerOrder, Binding, Bindings, Dialog, DialogDefaults, DialogPlugin, DialogRow,
+    DialogStyle, DialogSystems, PauseAction, PauseMenu, PauseMenuAction, PauseMenuPlugin,
+    PausePage, PauseStyles, PauseSystems, PauseTexts, Question, SettingsSystems, settings_closed,
 };
 
 use crate::{
     Action, AppState,
-    home::{SaveOffer, SlotList, no_news_panel, open_slot_window, saves_on_offer},
+    driver::Match,
+    home::{
+        SaveOffer, SlotList, driver::HomeLook, no_news_panel, open_slot_window, saves_on_offer,
+        text::HomeText, travel::Weighing,
+    },
     text,
     ui_feedback::settings_closed_at_frame_start,
 };
@@ -24,6 +28,8 @@ pub(crate) enum MatchPhase {
 
 /// What the menu's game rows open, in their order.
 const GAME_ROWS: [SlotList; 2] = [SlotList::Save, SlotList::Load];
+/// A Weighing has one more game row, below those.
+const SURRENDER_ROW: usize = GAME_ROWS.len();
 
 pub(crate) fn add_pause(app: &mut App) {
     app.add_plugins((DialogPlugin, PauseMenuPlugin))
@@ -90,10 +96,22 @@ fn open_pause(
     }
 }
 
-fn spawn_menu(In(offer): In<SaveOffer>, mut commands: Commands) {
-    let game_rows = GAME_ROWS.map(|list| DialogRow {
-        enabled: offer.enables(list),
-        ..DialogRow::new(list.label())
+fn spawn_menu(
+    In(offer): In<SaveOffer>,
+    weighing: Option<Res<Weighing>>,
+    look: Res<HomeLook>,
+    defaults: Res<DialogDefaults>,
+    mut commands: Commands,
+) {
+    let mut game_rows: Vec<_> = GAME_ROWS
+        .map(|list| DialogRow {
+            enabled: offer.enables(list),
+            ..DialogRow::new(list.label())
+        })
+        .into();
+    let styles = weighing.map(|_| {
+        game_rows.push(surrender_row(&look.text));
+        safe_answer_first(&defaults.0)
     });
     let menu = PauseMenu::spawn(
         &mut commands,
@@ -107,12 +125,34 @@ fn spawn_menu(In(offer): In<SaveOffer>, mut commands: Commands) {
             cancel: text::PAUSE_CANCEL.into(),
             confirm_quit: text::PAUSE_QUIT.into(),
         },
-        game_rows.into(),
-        None,
+        game_rows,
+        styles,
     );
     commands
         .entity(menu)
         .insert(DespawnOnExit(MatchPhase::PauseMenu));
+}
+
+fn surrender_row(text: &HomeText) -> DialogRow {
+    DialogRow {
+        confirm: Some(Question {
+            text: text.line("travel.surrender_question").into(),
+            hint: text.line("travel.surrender_hint").into(),
+            yes: text.line("travel.surrender_yes").into(),
+            no: text.line("travel.surrender_no").into(),
+        }),
+        ..DialogRow::new(text.line("travel.surrender"))
+    }
+}
+
+/// The theme's Pause menu, with "no" lit first on its question, so a second Enter gives up nothing.
+fn safe_answer_first(theme: &DialogStyle) -> PauseStyles {
+    let mut menu = theme.clone();
+    menu.answers = AnswerOrder::NoFirst;
+    PauseStyles {
+        menu,
+        confirm_quit: theme.clone(),
+    }
 }
 
 fn set_settings_available(In(available): In<bool>, mut menus: Query<(&PauseMenu, &mut Dialog)>) {
@@ -132,6 +172,7 @@ fn act_on_pause(
     menus: Query<(), With<PauseMenu>>,
     mut next: ResMut<NextState<MatchPhase>>,
     mut exits: MessageWriter<AppExit>,
+    mut battle: ResMut<Match>,
     mut commands: Commands,
 ) {
     for action in actions.read().filter(|action| menus.contains(action.menu)) {
@@ -140,6 +181,10 @@ fn act_on_pause(
             PauseAction::Resume => next.set(MatchPhase::Running),
             PauseAction::Quit => {
                 exits.write(AppExit::Success);
+            }
+            PauseAction::GameRow(SURRENDER_ROW) => {
+                battle.outbox.push(af_sim::Action::Surrender);
+                next.set(MatchPhase::Running);
             }
             PauseAction::GameRow(row) => {
                 commands.run_system_cached_with(open_slot_window, GAME_ROWS[row]);
