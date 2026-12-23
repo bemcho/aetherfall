@@ -112,7 +112,8 @@ lit = stored.get("game.gfx_home_look", "off") == "on" or fault == f"lit-{run}"
 def walk_the_game_tab():
     """Moves one selection through the tab's rows as the keys ask; Apply stores what changed."""
     after = os.environ.get("ROWS_AFTER_STEAM", "").split()
-    rows = ["news-sources", "news-switch", "clouds", "gardens", "steam", *after, "apply", "back"]
+    rows = ["golden-light", "sun-shadows", "clouds", "gardens", "steam", *after, "city-stone",
+            "news-sources", "news-switch", "apply", "back"]
     choices = ["off", "low", "high", "ultra"]
     selected, chosen, inside = 0, {}, False
     for step in steps[:steps.index("shot:settings")]:

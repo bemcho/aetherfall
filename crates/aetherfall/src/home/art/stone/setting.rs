@@ -1,5 +1,5 @@
 //! Whether the city's stone is weathered, and how strongly: the stored `game.gfx_city_stone`
-//! choice, made in Settings, Graphics. Strong is the default.
+//! choice, made in Settings, Game. Strong is the default.
 
 use std::fmt;
 
@@ -8,7 +8,7 @@ use gt_settings::{GameChoice, GameRow, GameRows, Settings};
 use gt_surface::SurfaceDetail;
 
 use super::StoneStrength;
-use crate::home::{art::look::register_home_look_row, text::HomeText};
+use crate::home::{game_tab::GameTabRow, text::HomeText};
 
 /// The choice's key: `game.gfx_city_stone` in the settings file.
 pub(super) const CITY_STONE_SETTING: &str = "gfx_city_stone";
@@ -99,7 +99,7 @@ fn announce(choice: CityStone) {
 }
 
 /// Puts the stored choice in force before anything of the city arrives, and adds the "City stone"
-/// row to the Settings Graphics tab. The settings plugin must have loaded its file by now.
+/// row to the Settings Game tab. The settings plugin must have loaded its file by now.
 pub(super) fn add(app: &mut App) {
     let mut stored = StoredStone::default();
     stored.choice = stored.asked_for(app.world().get_resource::<Settings>());
@@ -108,11 +108,10 @@ pub(super) fn add(app: &mut App) {
     app.insert_resource(detail)
         .insert_resource(strength)
         .insert_resource(stored)
-        // Rows show in the order they are registered: this one stands under "Golden light in Home".
         .add_systems(
-            PostStartup,
+            Startup,
             register_city_stone_row
-                .after(register_home_look_row)
+                .in_set(GameTabRow::CityStone)
                 .run_if(resource_exists::<GameRows>)
                 .run_if(resource_exists::<HomeText>),
         );
@@ -138,7 +137,7 @@ pub(super) fn follow_the_stored_choice(
 }
 
 fn register_city_stone_row(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
-    rows.register_graphics_row(city_stone_row(&text))
+    rows.register_game_row(city_stone_row(&text))
         .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
 }
 
@@ -167,7 +166,7 @@ mod tests {
     };
     use super::*;
     use crate::{
-        home::live_home_app,
+        home::{live_home_app, row_conditions::fixtures::rest_on_row},
         tests::{Scratch, launch_app_with, tap},
         ui_feedback::fixtures::ui_tap,
     };
@@ -372,7 +371,7 @@ mod tests {
     }
 
     #[test]
-    fn the_row_is_under_golden_light_with_strong_shown_and_apply_stores_off() {
+    fn the_row_is_on_the_game_tab_with_strong_shown_and_apply_stores_off() {
         let scratch = Scratch::new("city-stone-row");
         let mut app = launch(&scratch, &["--rock-city"]);
         app.update();
@@ -380,21 +379,19 @@ mod tests {
         app.world_mut().write_message(OpenSettings);
         app.update();
         for _ in 0..8 {
-            if shows(&mut app, "Render scale") {
+            if shows(&mut app, "City stone") {
                 break;
             }
             ui_tap(&mut app, KeyCode::Tab);
         }
-        assert!(shows(&mut app, "City stone"), "on the Graphics tab");
         assert!(shows(&mut app, "Strong"), "the default is shown");
 
-        // Past Render scale, Antialiasing and Golden light, one step round to Off, down to Apply.
+        // One step round to Off, then past the two news rows to Apply.
+        rest_on_row(&mut app, "City stone");
         for code in [
-            KeyCode::ArrowDown,
-            KeyCode::ArrowDown,
-            KeyCode::ArrowDown,
-            KeyCode::ArrowDown,
             KeyCode::ArrowRight,
+            KeyCode::ArrowDown,
+            KeyCode::ArrowDown,
             KeyCode::ArrowDown,
             KeyCode::Enter,
         ] {

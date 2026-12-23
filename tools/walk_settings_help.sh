@@ -45,6 +45,12 @@ layout() {
 value_row() { printf '%s' $((top + 100 + 50 * $1)); }
 binding_row() { printf '%s' $((top + 99 + 48 * $1)); }
 
+# The rows the pointer rests on, counted from 0 at the top of their page: Antialiasing on Graphics,
+# City stone and Clouds on Game.
+antialiasing_row=2
+city_stone_row=5
+clouds_row=2
+
 # A slow game, two others beside it, needed up to 2 s to show a box (23/12/2026).
 box_wait='sleep:2.5'
 # A box leaving needs a slow game's frames too; one that never leaves fails after any wait.
@@ -72,11 +78,11 @@ walk_steps() {
     printf '%s ' "$open_settings $box_wait shot:display-keys" \
         "$(rest "$name_x" "$(value_row 2)" display)" \
         "$next_tab $(rest "$name_x" "$(value_row 1)" audio)" \
-        "$next_tab $(rest "$name_x" "$(value_row 3)" graphics)" \
+        "$next_tab $(rest "$name_x" "$(value_row $antialiasing_row)" graphics)" \
         "$next_tab $(rest "$name_x" "$(binding_row 1)" controls)" \
         "$to_last_row $box_wait shot:last-row-keys $(rest "$name_x" "$last_row_y" last-row)" \
-        "$next_tab $(rest "$name_x" "$(value_row 5)" game)" \
-        "at:$arrow_x:$(value_row 2) $box_wait shot:choice-off" \
+        "$next_tab $(rest "$name_x" "$(value_row $city_stone_row)" game)" \
+        "at:$arrow_x:$(value_row $clouds_row) $box_wait shot:choice-off" \
         "drag:1:0:0:0.1 $box_wait shot:choice-low $away shot:choice-away"
 }
 
@@ -91,14 +97,14 @@ boxes() {
     box display-keys display-away "$keys_box_x" $(($(value_row 0) - 15))
     box display display-away "$under" $(($(value_row 2) + 30))
     box audio audio-away "$under" $(($(value_row 1) + 30))
-    box graphics graphics-away "$under" $(($(value_row 3) + 30))
+    box graphics graphics-away "$under" $(($(value_row $antialiasing_row) + 30))
     box controls controls-away "$under" $(($(binding_row 1) + 30))
     box last-row-keys controls-away "$keys_box_x" $((last_row_y - 14))
     box last-row last-row-away "$under" $((last_row_y + 30))
-    box game game-away "$under" $(($(value_row 5) + 30))
-    box choice-off choice-away "$under_arrow" $(($(value_row 2) + 30))
-    box choice-low choice-away "$under_arrow" $(($(value_row 2) + 30))
-    box choice-low choice-off "$under_arrow" $(($(value_row 2) + 30)) 150 0.02
+    box game game-away "$under" $(($(value_row $city_stone_row) + 30))
+    box choice-off choice-away "$under_arrow" $(($(value_row $clouds_row) + 30))
+    box choice-low choice-away "$under_arrow" $(($(value_row $clouds_row) + 30))
+    box choice-low choice-off "$under_arrow" $(($(value_row $clouds_row) + 30)) 150 0.02
 }
 
 # check_run SIZE CHECK...: the log, and that each box is where it belongs.

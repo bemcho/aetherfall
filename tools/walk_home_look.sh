@@ -104,25 +104,35 @@ click_at() {
 # measured at 1280x720. The Pause menu is centred and Settings, its fourth row, is about 80 px under
 # the middle (walk_home_news_europe.sh). Settings' window is 560 px wide and starts 97 px down
 # (ui_theme/template_surfaces.rs): the tabs are centred at 138, the Game tab 150 px right of the
-# middle, and its rows stand 50 px apart from 197. Sun shadows is the sixth and last, so Apply
-# follows at 532. effects-in-settings will move the row and Apply: change both places with it.
+# middle.
 pause_settings=1280:800
 game_tab=1430:138
-sun_shadows_next=1508:447
-settings_apply=1280:532
+# The Game tab opens on its first row. Sun shadows is this many rows under it.
+sun_shadows_row=1
+
+# press_in_settings KEY TIMES
+press_in_settings() {
+    local press
+    for ((press = 0; press < $2; press++)); do
+        steps+=" key:$1:0.1 sleep:0.2"
+    done
+}
 
 # Opens Pause's Settings and steps the Sun shadows row once. The row's two choices wrap, so the same
-# arrow switches both ways.
+# key switches both ways.
 step_the_sun_shadows_row() {
     steps+=' key:Escape:0.1 sleep:0.5'
     click_at "$pause_settings"
     click_at "$game_tab"
-    click_at "$sun_shadows_next"
+    press_in_settings Down "$sun_shadows_row"
+    press_in_settings Right 1
 }
 
 # Applies the stepped row and returns to the game. $1 is the choice the game must then log, On or Off.
 apply_the_sun_shadows() {
-    click_at "$settings_apply"
+    # Up past the rows above wraps to Back and reaches Apply, however many rows stand below.
+    press_in_settings Up $((sun_shadows_row + 2))
+    steps+=' key:Return:0.1 sleep:0.5'
     wait_for "Home sun shadows: $1"
     steps+=' key:Escape:0.1 sleep:0.5 key:Escape:0.1 sleep:0.5'
 }
@@ -206,7 +216,7 @@ hours=$steps
 # The row is stored Off and each switch is waited for, so every picture's setting is known.
 open_the_bare_table
 shoot_with_the_pointer_away opening-off
-# A click on a wrong row logs nothing: this picture of Settings, before Apply, shows the row it hit.
+# A wrong row logs nothing: this picture of Settings, before Apply, shows the row the keys stepped.
 step_the_sun_shadows_row
 steps+=' shot:settings-row'
 apply_the_sun_shadows On
