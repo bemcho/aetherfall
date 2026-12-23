@@ -45,36 +45,39 @@ layout() {
 value_row() { printf '%s' $((top + 100 + 50 * $1)); }
 binding_row() { printf '%s' $((top + 99 + 48 * $1)); }
 
-away='at:100:100 sleep:0.5'
+# A slow game, two others beside it, needed up to 2 s to show a box (23/12/2026).
+box_wait='sleep:2.5'
+# A box leaving needs a slow game's frames too; one that never leaves fails after any wait.
+away="at:100:100 $box_wait"
 
 # rest X Y NAME: the pointer rests there for NAME, then leaves for NAME-away.
 rest() {
-    printf 'at:%s:%s sleep:1 shot:%s %s shot:%s-away' "$1" "$2" "$3" "$away" "$3"
+    printf 'at:%s:%s %s shot:%s %s shot:%s-away' "$1" "$2" "$box_wait" "$3" "$away" "$3"
 }
 
 next_tab='key:Tab:0.2 sleep:0.5'
 # From Stop, the row the pointer left selected: past the first row to Back, Apply, Reset all and the
 # last action.
 to_last_row='key:Up:0.2 sleep:0.3 key:Up:0.2 sleep:0.3 key:Up:0.2 sleep:0.3 key:Up:0.2 sleep:0.3
-key:Up:0.2 sleep:1'
+key:Up:0.2'
 # F1 and L take the windows and name chips off the city. Settings is the row before Quit, two steps
 # up from a fresh Pause menu.
 open_settings='waitlog:(?:^|:\s)Home:\snew\scity\sready$:300 sleep:1
 key:F1:0.2 waitlog:(?:^|:\s)Home\swindows:\sHidden$:30
 key:L:0.2 waitlog:(?:^|:\s)City\snames:\sHidden$:30
-at:0:0 key:Escape:0.2 sleep:0.5 key:Up:0.2 sleep:0.3 key:Up:0.2 sleep:0.3 key:Return:0.2 sleep:1'
+at:0:0 key:Escape:0.2 sleep:0.5 key:Up:0.2 sleep:0.3 key:Up:0.2 sleep:0.3 key:Return:0.2'
 
 # The steps of one size; layout must have run. Tabs: Display, Audio, Graphics, Controls, Game.
 walk_steps() {
-    printf '%s ' "$open_settings shot:display-keys" \
+    printf '%s ' "$open_settings $box_wait shot:display-keys" \
         "$(rest "$name_x" "$(value_row 2)" display)" \
         "$next_tab $(rest "$name_x" "$(value_row 1)" audio)" \
         "$next_tab $(rest "$name_x" "$(value_row 3)" graphics)" \
         "$next_tab $(rest "$name_x" "$(binding_row 1)" controls)" \
-        "$to_last_row shot:last-row-keys $(rest "$name_x" "$last_row_y" last-row)" \
+        "$to_last_row $box_wait shot:last-row-keys $(rest "$name_x" "$last_row_y" last-row)" \
         "$next_tab $(rest "$name_x" "$(value_row 5)" game)" \
-        "at:$arrow_x:$(value_row 2) sleep:1 shot:choice-off" \
-        "drag:1:0:0:0.1 sleep:1 shot:choice-low $away shot:choice-away"
+        "at:$arrow_x:$(value_row 2) $box_wait shot:choice-off" \
+        "drag:1:0:0:0.1 $box_wait shot:choice-low $away shot:choice-away"
 }
 
 # box SHOT OTHER X Y [HEIGHT LEAST]: at least LEAST of the pixels of that strip differ.
