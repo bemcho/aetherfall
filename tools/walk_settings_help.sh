@@ -171,7 +171,7 @@ capture() {
     layout "$size"
     mkdir -p -- "$out/data/aetherfall" "$out/scratch"
     rm -f -- "$out/game.log" "$out"/*.png
-    printf '%s\n' 'display.mode = windowed' "display.size = $size" 'game.clouds = off' \
+    walk_settings 'display.mode = windowed' "display.size = $size" 'game.clouds = off' \
         'game.gfx_aa = smaa' 'game.gfx_home_look = off' > "$out/data/aetherfall/settings.txt"
     cp -- "$tree/data/home/saves/board_day8.ron" "$save"
     : > "$out/.capture-start"

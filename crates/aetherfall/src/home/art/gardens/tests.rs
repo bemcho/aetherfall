@@ -195,9 +195,11 @@ fn live_app_reading(scratch: &Scratch, folder: PathBuf) -> App {
     live_app_storing(scratch, folder, &settings)
 }
 
-/// Live Home with the given `game.*` lines stored, its gardens to be read from `folder`.
+/// Live Home with the given `game.*` lines stored beside Clouds off (today's sky, so that the
+/// camera has no `Hdr` of the clouds), its gardens to be read from `folder`.
 fn live_app_storing(scratch: &Scratch, folder: PathBuf, settings: &[(&str, &str)]) -> App {
-    write_settings(scratch, settings);
+    let todays_sky: &[(&str, &str)] = &[("clouds", "off")];
+    write_settings(scratch, &[todays_sky, settings].concat());
     let mut app = live_home_app(scratch, |app| {
         app.add_plugins(WorldSerializationPlugin)
             .init_asset::<Mesh>()
@@ -1668,7 +1670,7 @@ fn a_clouds_switch_shows_the_originals_in_the_frame_the_camera_changes() {
     let scratch = Scratch::new("gardens-clouds-switch");
     let mut app = live_gardens_app(&scratch);
     assert_eq!(at_the_places(&mut app), AtThePlaces::Gardens);
-    assert!(!home_camera_has::<Hdr>(&mut app), "Clouds starts Off");
+    assert!(!home_camera_has::<Hdr>(&mut app), "Clouds is stored off");
 
     for (clouds, hdr) in [("high", true), ("off", false)] {
         switch_and_see_the_gardens_come_back::<Hdr>(&mut app, "clouds", clouds, hdr);

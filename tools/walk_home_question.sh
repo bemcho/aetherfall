@@ -152,7 +152,7 @@ cp -- "$staged" "$save"
 # the Tree wall and compares captures.
 for settings_dir in "$out/data/aetherfall" "$reload_out/data/aetherfall"; do
     mkdir -p -- "$settings_dir"
-    printf '%s\n' 'game.gfx_aa = smaa' 'game.gardens = off' > "$settings_dir/settings.txt"
+    walk_settings 'game.gfx_aa = smaa' 'game.gardens = off' > "$settings_dir/settings.txt"
 done
 write_test_pack
 

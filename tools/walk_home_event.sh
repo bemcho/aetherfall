@@ -52,7 +52,7 @@ play() {
     rm -f -- "$settings" "$log" "$out/frames.csv" "$save" "$out/$tag".bad*.ron "$out/$tag"-*.png
     mkdir -p -- "$(dirname -- "$settings")"
     cp -- "$staged" "$save"
-    printf '%s\n' 'display.mode = windowed' "display.size = ${width}x${height}" >"$settings"
+    walk_settings 'display.mode = windowed' "display.size = ${width}x${height}" >"$settings"
 
     # Return closes the Say card, and Return on the untouched Bench panel sends nothing and closes it.
     # At --speed 4 and 3x a Home day lasts 5 s.

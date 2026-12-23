@@ -110,7 +110,7 @@ prepare_launch() {
     tag=${out##*/walk-}
     mkdir "$out/scratch"
     mkdir -p "$out/data/aetherfall"
-    printf '%s\n' 'game.gfx_aa = smaa' 'game.gardens = off' > "$out/data/aetherfall/settings.txt"
+    walk_settings 'game.gfx_aa = smaa' 'game.gardens = off' > "$out/data/aetherfall/settings.txt"
     save="$out/scratch/board_day8.ron"
     cp "$fixture" "$save"
     printf '%s  %s\n' "$fixture_sha" "$save" | sha256sum --check --status ||

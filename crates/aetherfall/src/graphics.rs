@@ -421,10 +421,15 @@ mod tests {
         plan(View::LiveHome, antialiasing, needs)
     }
 
-    /// `lines` in the Settings file, under live Home's golden light turned off: the live Home rows
-    /// here are those of today's light.
+    /// `lines` in the Settings file, under live Home's golden light turned off and, where `lines`
+    /// set no Clouds, Clouds off: the live Home rows here are those of today's light and sky.
     fn store_settings(scratch: &Scratch, lines: &str) {
-        let file = format!("game.gfx_home_look = off\n{lines}");
+        let todays_sky = if lines.contains("game.clouds = ") {
+            ""
+        } else {
+            "game.clouds = off\n"
+        };
+        let file = format!("game.gfx_home_look = off\n{todays_sky}{lines}");
         std::fs::write(scratch.0.join("settings.txt"), file).expect("a settings file");
     }
 
@@ -891,6 +896,19 @@ mod tests {
     }
 
     #[test]
+    fn a_new_players_live_home_has_hdr_for_its_clouds() {
+        let scratch = Scratch::new("graphics-new-player");
+        let mut app = live_home_app(&scratch, |_| {});
+        app.update();
+        let camera = the_camera(&mut app);
+
+        assert_eq!(
+            carried(&app, camera),
+            live_home_under_the_clouds(Antialiasing::Smaa)
+        );
+    }
+
+    #[test]
     fn live_home_under_the_clouds_has_hdr_too() {
         let scratch = Scratch::new("graphics-weather");
         set_clouds_under_taa(&scratch, "high");
@@ -959,7 +977,9 @@ mod tests {
     #[test]
     fn a_switch_of_the_edges_or_the_clouds_reaches_the_renderer_and_f9_is_left_alone() {
         let scratch = Scratch::new("graphics-drawn-switches");
-        let lines = format!("game.gfx_home_look = off\ngame.{ANTIALIASING_SETTING} = taa\n");
+        let lines = format!(
+            "game.clouds = off\ngame.gfx_home_look = off\ngame.{ANTIALIASING_SETTING} = taa\n"
+        );
         let (mut app, camera) = drawn_live_home(&scratch, &lines);
         let steps = [
             (ANTIALIASING_SETTING, "smaa", a_picture(EIGHT_BITS, false)),

@@ -35,7 +35,11 @@ assert not os.environ["ROADSIDE_WALK_OUT"]
 assert "DISPLAY" not in os.environ and "WAYLAND_DISPLAY" not in os.environ
 for variable, folder in (("XDG_DATA_HOME", "data"), ("XDG_CONFIG_HOME", "config")):
     assert Path(os.environ[variable]) == out / folder
-    (out / folder).mkdir()
+    # The data folder already holds the walk's stored settings, and nothing else.
+    (out / folder).mkdir(exist_ok=folder == "data")
+stored = out / "data/aetherfall/settings.txt"
+assert sorted((out / "data").rglob("*")) == [stored.parent, stored]
+assert stored.read_text() == "game.clouds = off\n"
 start = (out / ".capture-start").stat().st_mtime_ns
 mode = os.environ["STUB_MODE"]
 steps = iter(args[-9].split())

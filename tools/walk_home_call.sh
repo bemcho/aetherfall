@@ -33,6 +33,8 @@ fi
 rm -f -- "$out/data/aetherfall/settings.txt" "$log" "$out/frames.csv" \
     "$out/home-call-proved.png" "$out/home-call-nadia.png" "$out/home-call-banner.png" \
     "$out/home-call-gate.png" "$save" "$fixture_report" "$fixture_run"
+mkdir -p -- "$out/data/aetherfall"
+walk_settings >"$out/data/aetherfall/settings.txt"
 
 # Long Count proves at the dusk of day 10 (tick 2340). Home pauses itself at tick 2341 with the
 # Tender card open. A scripted filing at 2341 would close the card within a frame or two, so the

@@ -115,7 +115,7 @@
     ),
     (
         row: Game("clouds"),
-        about: "Extra clouds and mist below, around and over the city in Home.",
+        about: "Extra clouds and mist below, around and over the city in Home. Ultra is the default, Off on a graphics card with under 5 GB.",
         choices: [
             ("off", "No extra clouds: the sky is as usual."),
             ("low", "Rougher clouds, less work for the graphics card."),

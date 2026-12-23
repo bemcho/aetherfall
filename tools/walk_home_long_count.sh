@@ -20,6 +20,8 @@ done
 # The walker gives the game a private XDG_DATA_HOME at $out/data.
 rm -f -- "$out/data/aetherfall/settings.txt" "$out/game.log" "$out/frames.csv" \
     "$out/home-long-count-tender_open.png" "$out/home-long-count-day10_dusk.png"
+mkdir -p -- "$out/data/aetherfall"
+walk_settings >"$out/data/aetherfall/settings.txt"
 
 # The replay pauses at tick 2400, dawn of day 11, where the Tender card opens over the Table.
 # Escape puts the card away without a home action (cards.rs close_card_on_escape), so the
