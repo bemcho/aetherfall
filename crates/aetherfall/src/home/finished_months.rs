@@ -55,9 +55,12 @@ pub(super) fn keep_the_month_left(job: SaveJob) -> Result<(), SaveError> {
 /// Writes `month` to a file of its own beside `save_path` and gives its path, or nothing when a
 /// whole copy lies there already. A damaged copy is written again under its number.
 fn keep(save_path: &Path, month: &ClosedMonth) -> Result<Option<PathBuf>, SaveError> {
-    let months = kept_months(save_path);
+    let months = list(save_path)
+        .map_err(|error| SaveError::NotKept(format!("could not list the kept Months: {error}")))?;
     let same = months.iter().find(|kept| kept.hash == month.hash);
-    if same.is_some_and(KeptMonth::is_whole) {
+    if let Some(whole) = same.filter(|kept| kept.is_whole()) {
+        // The try that wrote it may have ended before its names were safe.
+        keep_names_of(&whole.path)?;
         return Ok(None);
     }
     let kept = match same {
@@ -65,23 +68,23 @@ fn keep(save_path: &Path, month: &ClosedMonth) -> Result<Option<PathBuf>, SaveEr
         None => slots_folder(save_path).join(file_name(next_number(&months), month.hash)),
     };
     write_save_text(&kept, &month.text).map_err(SaveError::NotKept)?;
-    keep_names_of(&kept).map_err(|error| {
-        SaveError::NotKept(format!("could not sync {}: {error}", kept.display()))
-    })?;
+    keep_names_of(&kept)?;
     info!("Home: the finished Month was kept as {}", kept.display());
     Ok(Some(kept))
 }
 
 /// Keeps the names of the file and of its folder through a power cut: only then may the save be
 /// replaced.
-fn keep_names_of(kept: &Path) -> io::Result<()> {
-    keep_name_of(kept)?;
-    if cfg!(unix)
-        && let Some(folder) = kept.parent()
-    {
-        keep_name_of(folder)?;
-    }
-    Ok(())
+fn keep_names_of(kept: &Path) -> Result<(), SaveError> {
+    let folder = kept.parent().filter(|_| cfg!(unix));
+    [Some(kept), folder]
+        .into_iter()
+        .flatten()
+        .try_for_each(|path| {
+            keep_name_of(path).map_err(|error| {
+                SaveError::NotKept(format!("could not sync {}: {error}", path.display()))
+            })
+        })
 }
 
 fn next_number(months: &[KeptMonth]) -> u32 {
@@ -175,29 +178,23 @@ impl KeptMonth {
 
 /// The kept Months beside `save_path`, the last kept first.
 pub(super) fn kept_months(save_path: &Path) -> Vec<KeptMonth> {
-    let folder = slots_folder(save_path);
-    let entries = match fs::read_dir(&folder) {
-        Ok(entries) => entries,
-        Err(error) => {
-            if error.kind() != io::ErrorKind::NotFound {
-                warn!(
-                    "Home: the finished Months in {} cannot be listed: {error}",
-                    folder.display()
-                );
-            }
-            return Vec::new();
-        }
+    list(save_path).unwrap_or_else(|error| {
+        warn!("Home: the finished Months cannot be listed: {error}");
+        Vec::new()
+    })
+}
+
+fn list(save_path: &Path) -> io::Result<Vec<KeptMonth>> {
+    let entries = match fs::read_dir(slots_folder(save_path)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
     };
-    let mut months: Vec<_> = entries
-        .filter_map(|entry| {
-            entry
-                .inspect_err(|error| warn!("Home: a finished Month cannot be listed: {error}"))
-                .ok()
-        })
-        .filter_map(|entry| KeptMonth::at(entry.path()))
-        .collect();
+    let paths = entries
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<io::Result<Vec<_>>>()?;
+    let mut months: Vec<_> = paths.into_iter().filter_map(KeptMonth::at).collect();
     months.sort_by(|a, b| (b.number, &a.path).cmp(&(a.number, &b.path)));
-    months
+    Ok(months)
 }
 
 /// The hash of the closed Month that the save file holds, if it holds one.

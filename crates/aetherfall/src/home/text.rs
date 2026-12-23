@@ -380,6 +380,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("saves.saved_at_the_call", &[]),
     ("saves.finished", &["n"]),
     ("saves.saved_first", &[]),
+    ("saves.save_stays", &[]),
     ("saves.not_saved_first", &[]),
     ("saves.autosave_goes_too", &[]),
     ("saves.save_hint", &[]),

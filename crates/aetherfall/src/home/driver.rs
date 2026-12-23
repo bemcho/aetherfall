@@ -96,7 +96,7 @@ pub struct HomeGame {
     pub save_path: PathBuf,
     /// Nothing of this Month is written to the save: it is a finished one opened from the Load
     /// window, or one whose kept file the player has just deleted.
-    looks_back: bool,
+    is_never_saved: bool,
     recording: Option<HomeRecording>,
 }
 
@@ -357,7 +357,7 @@ fn start_replay(
         speed: HomeSpeed::One,
         rate,
         save_path,
-        looks_back: false,
+        is_never_saved: false,
         recording,
     };
     Ok(HomeStart {
@@ -394,7 +394,7 @@ fn open_month(
         outbox: Vec::new(),
         speed: HomeSpeed::One,
         save_path,
-        looks_back: false,
+        is_never_saved: false,
         recording: new_recording(flags)?,
     };
     let notice = reads_the_save(flags).then_some(OpenedNotice {
@@ -419,7 +419,7 @@ fn paused_game(sim: HomeSim, save_path: PathBuf) -> HomeGame {
         outbox: Vec::new(),
         speed: HomeSpeed::Paused,
         save_path,
-        looks_back: false,
+        is_never_saved: false,
         recording: None,
     }
 }
@@ -428,9 +428,9 @@ fn paused_game(sim: HomeSim, save_path: PathBuf) -> HomeGame {
 /// setup at tick 0, so its log could not be replayed (HA 3.26).
 fn resume_month(flags: &Flags, sim: HomeSim, opened: Opened, save_path: PathBuf) -> HomeStart {
     // Only a kept finished Month is ever loaded closed: `open_home` and the slots refuse one.
-    let looks_back = sim.ledger().closed;
+    let is_never_saved = sim.ledger().closed;
     let game = HomeGame {
-        looks_back,
+        is_never_saved,
         ..paused_game(sim, save_path)
     };
     HomeStart {
@@ -816,7 +816,7 @@ pub(super) fn write_the_save_now(
     alerts: Option<&mut HomeAlerts>,
     text: &HomeText,
 ) -> Result<(), SaveError> {
-    if game.looks_back {
+    if game.is_never_saved {
         return Ok(());
     }
     let tick = game.sim.tick();
@@ -910,13 +910,13 @@ fn step_replay(
 }
 
 impl HomeGame {
-    pub(super) fn looks_back(&self) -> bool {
-        self.looks_back
+    pub(super) fn is_never_saved(&self) -> bool {
+        self.is_never_saved
     }
 
     /// Writes nothing more of this Month, or a deleted one would come back.
     pub(super) fn save_no_more(&mut self) {
-        self.looks_back = true;
+        self.is_never_saved = true;
     }
 
     /// The save of Home as it stands now, ready for the writer.
@@ -1187,7 +1187,7 @@ impl SaveWriter {
     }
 
     /// Waits for the write in flight, if there is one, and logs its line.
-    fn finish_the_write_in_flight(&mut self) {
+    pub(super) fn finish_the_write_in_flight(&mut self) {
         if let Some((job, task)) = self.in_flight.take() {
             log_written(&job, &block_on(task));
         }
@@ -2509,6 +2509,29 @@ mod tests {
         writer.settle();
         assert!(writer.idle());
         assert_eq!(fs::read_to_string(&path).unwrap(), "in flight");
+    }
+
+    #[test]
+    fn a_forgotten_month_is_written_no_more_and_another_still_is() {
+        IoTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+        let scratch = Scratch::new("home-save-forgotten");
+        let job = |hash: u64| SaveJob {
+            path: scratch.0.join("save.ron"),
+            text: format!("the Month {hash}"),
+            tick: 1,
+            hash,
+        };
+        let mut writer = SaveWriter::default();
+        writer.submit(job(1));
+        assert_eq!(writer.start_next(), None);
+
+        writer.submit(job(1));
+        writer.forget(1);
+        assert!(writer.idle());
+
+        writer.submit(job(2));
+        writer.forget(1);
+        assert_eq!(writer.queued, Some(job(2)));
     }
 
     fn saved_line_for(path: &Path, tick: HomeTick) -> String {

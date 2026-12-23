@@ -602,9 +602,18 @@ impl SavedGames<'_> {
         DialogRow {
             enabled: contents.is_ok(),
             detail: contents.unwrap_or_else(|refusal| self.words(refusal.text_key())),
-            confirm: Some(self.load_question(self.words("saves.saved_first"))),
+            confirm: Some(self.load_question(self.words(self.what_a_look_saves()))),
             delete: Some(self.ask_delete_finished(&name, still_in_the_save)),
             name,
+        }
+    }
+
+    /// Only a running Month is saved before a finished one is looked at (`look_at`).
+    fn what_a_look_saves(&self) -> &'static str {
+        if self.game.sim.ledger().closed {
+            "saves.save_stays"
+        } else {
+            "saves.saved_first"
         }
     }
 
@@ -931,22 +940,24 @@ impl Opening<'_, '_> {
         write_the_save_now(left, &mut self.writer, self.alerts.as_deref_mut(), text)
             .map_err(|_alerted| NOT_SAVED_FIRST)
     }
+
+    /// Keeps a finished Month that the player leaves for another one: the save it was closed with
+    /// may have failed, and then it lies in no file. `HomeGame::save_no_more` ends that.
+    fn keep_a_finished_month_left(&mut self, left: &HomeGame) -> Result<(), &'static str> {
+        if !left.sim.ledger().closed || left.is_never_saved() {
+            return Ok(());
+        }
+        // That write may be keeping a Month of its own, which takes the next number.
+        self.writer.finish_the_write_in_flight();
+        finished_months::keep_the_month_left(left.save_job()).map_err(|error: SaveError| {
+            warn!("Home: nothing was loaded: {error}");
+            NOT_SAVED_FIRST
+        })
+    }
 }
 
 /// The line of a load that was given up because the Month to be left could not be saved.
 const NOT_SAVED_FIRST: &str = "saves.not_saved_first";
-
-/// Keeps a finished Month that the player leaves for another one: the save it was closed with may
-/// have failed, and then it lies in no file. `HomeGame::save_no_more` ends that.
-fn keep_a_finished_month_left(left: &HomeGame) -> Result<(), &'static str> {
-    if !left.sim.ledger().closed || left.looks_back() {
-        return Ok(());
-    }
-    finished_months::keep_the_month_left(left.save_job()).map_err(|error: SaveError| {
-        warn!("Home: nothing was loaded: {error}");
-        NOT_SAVED_FIRST
-    })
-}
 
 /// "Back" on the summary of a Month that was only looked at: the saved Month is opened again, or
 /// what a start of the game opens where none runs in the save.
@@ -988,7 +999,7 @@ fn act_on_the_choice(
             } => {
                 let picked = match window.listed(row) {
                     Listed::Slot(slot) => {
-                        pick_a_slot(window.list, slot, &saved.game, &mut requests)
+                        pick_a_slot(window.list, slot, &saved.game, &mut requests, &mut opening)
                     }
                     Listed::Finished(month) => look_at(&month, &saved, &mut opening),
                 };
@@ -1019,9 +1030,10 @@ fn pick_a_slot(
     slot: Slot,
     game: &HomeGame,
     requests: &mut SlotRequests,
+    opening: &mut Opening,
 ) -> Result<(), &'static str> {
     if list == SlotList::Load {
-        keep_a_finished_month_left(game)?;
+        opening.keep_a_finished_month_left(game)?;
     }
     requests.pick(list, slot, &game.save_path);
     Ok(())
@@ -1042,7 +1054,7 @@ fn look_at(
         "saves.load_failed"
     })?;
     if saved.game.sim.ledger().closed {
-        keep_a_finished_month_left(&saved.game)?;
+        opening.keep_a_finished_month_left(&saved.game)?;
     } else {
         opening.save_first(&saved.game, &saved.look.text)?;
     }
@@ -2135,16 +2147,71 @@ mod tests {
 
     #[test]
     fn rule_8_back_with_no_running_month_in_the_save_begins_a_new_one() {
-        let scratch = Scratch::new("slots-finished-back-new");
-        let mut app = live_home(&scratch, &[]);
+        let no_running_month: [fn(&Path); 3] = [
+            |save| write_save(save, &closed_month()).unwrap(),
+            |save| fs::write(save, "not a save").unwrap(),
+            |save| fs::remove_file(save).unwrap(),
+        ];
+        for (case, change) in no_running_month.into_iter().enumerate() {
+            let scratch = Scratch::new(&format!("slots-finished-back-new-{case}"));
+            let mut app = live_home(&scratch, &[]);
+            keep_a_month(&scratch, 1);
+            load_a_finished_month(&mut app);
+            change(&autosave_path(&scratch));
+
+            go_back(&mut app);
+
+            assert!(!game(&app).sim.ledger().closed, "case {case}");
+            assert_eq!(game(&app).sim.day(), 1, "case {case}");
+        }
+    }
+
+    #[test]
+    fn rule_8_back_opens_the_running_month_of_a_launch_with_new_too() {
+        let scratch = Scratch::new("slots-finished-back-flag-new");
+        let mut app = live_home(&scratch, &["--new"]);
+        stand_at(&mut app, evening_of_day_5(), HomeSpeed::Paused);
+        let running = game(&app).sim.state_hash();
         keep_a_month(&scratch, 1);
         load_a_finished_month(&mut app);
-        write_save(&autosave_path(&scratch), &closed_month()).unwrap();
 
         go_back(&mut app);
 
-        assert!(!game(&app).sim.ledger().closed);
-        assert_eq!(game(&app).sim.day(), 1);
+        assert_eq!(game(&app).sim.state_hash(), running);
+    }
+
+    #[test]
+    fn rule_8_nothing_is_looked_at_while_the_running_month_cannot_be_saved() {
+        let scratch = Scratch::new("slots-finished-save-blocked");
+        let mut app = live_home(&scratch, &[]);
+        stand_at(&mut app, evening_of_day_5(), HomeSpeed::Paused);
+        let running = game(&app).sim.state_hash();
+        keep_a_month(&scratch, 1);
+        // No file can take the place of a folder.
+        fs::create_dir(autosave_path(&scratch)).unwrap();
+
+        load_a_finished_month(&mut app);
+
+        assert_eq!(game(&app).sim.state_hash(), running);
+        assert_eq!(
+            window(&mut app).1.hint,
+            "Nothing was loaded: the game you are in could not be saved first."
+        );
+    }
+
+    #[test]
+    fn rule_2_a_finished_month_whose_save_failed_is_kept_when_another_is_looked_at() {
+        let scratch = Scratch::new("slots-finished-left-for-a-look");
+        let mut app = live_home(&scratch, &[]);
+        keep_a_month(&scratch, 1);
+        let closed = stand_at_an_unsaved_close(&mut app);
+
+        load_a_finished_month(&mut app);
+
+        let kept = finished_months::kept_months(&autosave_path(&scratch));
+        assert_eq!((kept.len(), kept[0].number), (2, 2));
+        assert_eq!(kept[0].hash, closed);
+        assert_eq!(hash_in(&kept[0].path), closed);
     }
 
     fn go_back(app: &mut App) {

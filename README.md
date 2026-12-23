@@ -190,7 +190,8 @@ Month and leaves the file alone until that Month's first save point, which saves
 over it. A finished Month is never saved over: it is first kept as
 `home/save-slots/finished-<number>-<state hash>.ron`. **Load** lists the finished
 Months under the slots, opens one to show its summary, and only there the
-player deletes one. A save that cannot be loaded is
+player deletes one. The running Month is saved to the file before a finished one
+is shown, also after `--new`, and **Back** opens it again. A save that cannot be loaded is
 renamed to `<name>.bad.ron` and a new Month begins. The log names each load and
 write as `Home <tick>: loaded <path> hash <16 hex>` and
 `Home <tick>: saved <path> hash <16 hex>`.

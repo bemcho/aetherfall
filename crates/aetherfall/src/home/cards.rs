@@ -2661,7 +2661,7 @@ fn show_the_summary_dialog(
         let mut lines = summary_dialog_lines(&summary, game.sim.data(), &look.text);
         lines.extend(summary_v3_lines(&summary, game.sim.pack(), &look.text));
         let actions = spawn_summary_dialog(&mut commands, &theme, &lines);
-        if game.looks_back() {
+        if game.is_never_saved() {
             commands
                 .spawn((
                     ChildOf(actions),
