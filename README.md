@@ -183,7 +183,9 @@ the screen edge and middle drag pan; the wheel zooms. Escape opens Pause.
 
 Live Home saves to `$XDG_DATA_HOME/aetherfall/home/save.ron` (with
 `XDG_DATA_HOME` unset, `~/.local/share/aetherfall/home/save.ron`), or to
-`--home-save FILE`, at its save points and on quit. A plain launch, `--home` or
+`--home-save FILE`, at its save points and on quit.
+On Windows, where `HOME` is normally not set, the file is
+`aetherfall-home-save.ron` in the folder the game is started from. A plain launch, `--home` or
 `--continue` loads that save, paused where it was saved. `--new` starts a new
 Month without reading the file, and that Month is saved over it at its first
 save point. A save that cannot be loaded is

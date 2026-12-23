@@ -1585,5 +1585,7 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
   game's folder deletes the saves. Found by reading, not run on either system.
 - **Where:** `crates/af_home/src/save.rs:105`, used by `crates/aetherfall/src/home/driver.rs`.
 - **Found:** 23/12/2026, review of task `install-readme`.
-- **Suggested fix:** the folder of `gt_save` (`folder.rs`), as the settings use it. A save at
-  the old place must still be found and moved. Then correct "Remove everything" in `README.md`.
+- **Suggested fix:** in the app, build the default path of the save and the news cache on
+  `gt_settings::data_folder(GAME_ID)`, as the settings and the city do; `af_home` stays free of
+  Bevy. A save at the old place must still be found and moved. Then correct "Remove everything"
+  and "Live Home" in `README.md`.
