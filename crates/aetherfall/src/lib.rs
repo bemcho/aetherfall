@@ -2,6 +2,7 @@
 
 mod ambience;
 pub mod args;
+mod battle_tooltips;
 mod camera;
 pub mod capture;
 mod convert;
@@ -288,6 +289,7 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
     ui_feedback::add_ui_feedback(app, &flags);
     ambience::add_ambience(app, &flags);
     frame_rate::add_frame_rate(app, &flags);
+    battle_tooltips::add(app, &flags);
     app.insert_resource(GameFlags(flags));
     ui_theme::add_ui_theme(app);
     widgets::add_widgets(app);

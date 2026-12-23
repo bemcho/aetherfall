@@ -44,6 +44,13 @@ walk_settings() {
     printf '%s\n' "$@" "${todays_sky[@]}" "${no_boxes[@]}"
 }
 
+# Turns the tooltips off for the walk whose output folder is $1, before the walker starts: a box
+# would stand in the pictures wherever the pointer rests on a sign of the battle.
+walk_without_tooltips() {
+    mkdir -p -- "$1/data/aetherfall"
+    printf '%s\n' 'game.tooltips = off' > "$1/data/aetherfall/settings.txt"
+}
+
 # Python launchers read one argument per line.
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     printf '%s\n' "${walk_still_flags[@]}"

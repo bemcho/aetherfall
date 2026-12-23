@@ -532,7 +532,11 @@ mod tests {
         let game = world.resource::<Match>();
         for (id, about) in readouts {
             let own = game.sim.squad(id).expect("a squad in sight").seat == game.human;
-            let expected = if own { "Your squad." } else { "An enemy squad." };
+            let expected = if own {
+                "Your squad."
+            } else {
+                "An enemy squad."
+            };
             assert_eq!(about, expected);
         }
     }

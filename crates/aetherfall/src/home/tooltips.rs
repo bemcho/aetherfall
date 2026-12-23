@@ -19,6 +19,7 @@ use gt_settings::TooltipPlugin;
 
 pub(crate) use self::{
     describe::{Pen, fixed, fixed_pair, time_about, time_key},
+    setting::TOOLTIPS_SETTING,
     words::Tip,
 };
 
