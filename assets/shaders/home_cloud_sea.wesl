@@ -43,8 +43,8 @@ struct Sea {
     // Extinction per metre in a core of the sea and of the upper cloud, and in the thickest rain; how closed the
     // upper cloud is.
     density: vec4<f32>,
-    // Metres in which the air takes 63 percent of a colour; what a new frame adds to the jitter, 0 without TAA;
-    // 1 where the outline map belongs to the shown city; unused.
+    // Metres in which the air takes 63 percent of a colour; unused; 1 where the outline map belongs to the shown
+    // city; unused.
     air: vec4<f32>,
 }
 
@@ -905,9 +905,10 @@ fn texel_angle(rows: f32) -> f32 {
     return 2.0 * weather.view_from_clip[1][1] / rows;
 }
 
-// The still tile, which the composite averages out; with TAA each frame moves it on.
+// Where in its first step a texel's march starts: the still tile, which the composite averages out. A start that moves
+// on with every frame, for TAA to average, flickers wherever a step is longer than what it looks at.
 fn sea_jitter(texel: vec2<u32>) -> f32 {
-    return fract(tile_jitter(texel) + sea.air.y);
+    return tile_jitter(texel);
 }
 
 // One texel: the pixel of the depth prepass at its centre, marched. The steam goes with it as in `march`.
