@@ -281,7 +281,7 @@ mod tests {
         log_on_this_thread, logged_by, mesh, named_mesh, plain_of, source, stone_app, stone_of,
         switch, weathered,
     };
-    use super::super::{STONE_FAMILIES, Stone, StoneKey};
+    use super::super::{STONE_FAMILIES, Stone, StoneKey, add_compiled_in_shaders, border};
     use super::*;
     use crate::{
         home::{
@@ -594,17 +594,23 @@ mod tests {
         assert_eq!(usages(&app), [released, released], "a later arrival");
     }
 
-    fn defines(attributes: &[MeshVertexAttribute], sheet: JointSheet) -> Vec<ShaderDefVal> {
+    /// The defines of the pipeline that a stone material with `joint_sheet` gives a mesh that has
+    /// `attributes`.
+    fn defines_of(
+        attributes: &[MeshVertexAttribute],
+        bordered: bool,
+        joint_sheet: Option<JointSheet>,
+    ) -> Vec<ShaderDefVal> {
         let mut mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
         )
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0_f32; 3]; 3]);
         for attribute in attributes {
-            let values = if *attribute == Mesh::ATTRIBUTE_TANGENT {
-                VertexAttributeValues::Float32x4(vec![[0.0; 4]; 3])
-            } else {
+            let values = if *attribute == Mesh::ATTRIBUTE_UV_0 {
                 VertexAttributeValues::Float32x2(vec![[0.0; 2]; 3])
+            } else {
+                VertexAttributeValues::Float32x4(vec![[0.0; 4]; 3])
             };
             mesh.insert_attribute(*attribute, values);
         }
@@ -613,8 +619,37 @@ mod tests {
             fragment: Some(FragmentState::default()),
             ..default()
         };
-        specialize(&mut descriptor, &layout, sheet);
-        descriptor.fragment.expect("kept").shader_defs
+        let key = StoneKey {
+            surface: SurfaceDetail::Classic.into(),
+            bordered,
+            joint_sheet,
+        };
+        key.define(&mut descriptor, &layout);
+        let mut defines = descriptor.fragment.expect("kept").shader_defs;
+        // The template also names each detail that is off.
+        defines.retain(|define| !matches!(define, ShaderDefVal::Bool(_, false)));
+        defines
+    }
+
+    fn defines(attributes: &[MeshVertexAttribute], sheet: JointSheet) -> Vec<ShaderDefVal> {
+        defines_of(attributes, false, Some(sheet))
+    }
+
+    #[test]
+    fn a_marked_mesh_keeps_its_border_beside_the_joints_and_no_sheet_gives_no_joints() {
+        let marked = [
+            Mesh::ATTRIBUTE_UV_0,
+            Mesh::ATTRIBUTE_TANGENT,
+            Mesh::ATTRIBUTE_COLOR,
+        ];
+        let depth = ShaderDefVal::from(DEPTH_DEF);
+
+        let flat = defines_of(&marked, true, None);
+        assert!(!flat.is_empty(), "the border has a define");
+        assert!(!flat.contains(&depth));
+
+        let deep = defines_of(&marked, true, Some(JointSheet::TwentyFourMetres));
+        assert_eq!(deep, [flat, vec![depth]].concat());
     }
 
     #[test]
@@ -637,6 +672,18 @@ mod tests {
             for sheet in [JointSheet::TwelveMetres, JointSheet::TwentyFourMetres] {
                 assert!(defines(attributes, sheet).is_empty(), "{attributes:?}");
             }
+        }
+    }
+
+    #[test]
+    fn the_game_registers_every_module_the_stones_shader_imports_from_it() {
+        let mut shaders = Assets::<Shader>::default();
+
+        add_compiled_in_shaders(&mut shaders);
+
+        for (module, import) in [(border::SHADER, border::IMPORT), (SHADER, IMPORT)] {
+            let shader = shaders.get(&module).expect("registered");
+            assert_eq!(shader.import_path, ShaderImport::Custom(import.into()));
         }
     }
 

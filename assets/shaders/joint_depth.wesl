@@ -398,7 +398,8 @@ fn met_by_the_eye(
     let held = min(1.0, LONGEST_M * trench.scale / max(length(way), 1.0e-6));
     let slide = on_the_map(sheet, way) * held;
 
-    let steps = i32(mix(MOST_STEPS, FEWEST_STEPS, facing));
+    // Held to sound numbers, whatever a driver makes of a broken normal.
+    let steps = clamp(i32(mix(MOST_STEPS, FEWEST_STEPS, facing)), 1, i32(MOST_STEPS));
     let stride = 1.0 / f32(steps);
     var above = 0.0;
     var below = 1.0;

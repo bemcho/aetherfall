@@ -307,10 +307,12 @@ impl Arrivals {
         });
     }
 
-    /// The border's second map of a weathered surface: one of the city's shared maps, which the
-    /// city loads and counts, and which leaves the main world once on the card. So it is waited
-    /// for and not weighed.
-    fn note_second_map(&mut self, files: &DrawnFiles, map: &Handle<Image>) {
+    /// A map the weathered stone adds to a surface, the border's second one or the joints' relief:
+    /// one of the city's shared maps, which the city loads and counts, and which leaves the main
+    /// world once on the card. So it is waited for and not weighed, not even when the surface binds
+    /// it like a map of its own.
+    fn note_shared_map(&mut self, files: &DrawnFiles, map: &Handle<Image>) {
+        self.images.remove(&map.id());
         let id = map.id().untyped();
         match files.server.get_load_state(id) {
             Some(state) if state.is_failed() => {
@@ -415,9 +417,10 @@ impl Arrivals {
                     && let Some(stones) = files.stones.as_deref()
                 {
                     self.note_surface(files, stones, stone.id(), |stone| &stone.base);
-                    let weathered = stones.get(stone.id());
-                    if let Some(map) = weathered.and_then(|stone| stone.extension.second_map()) {
-                        self.note_second_map(files, map);
+                    if let Some(weathered) = stones.get(stone.id()) {
+                        for map in weathered.extension.further_maps() {
+                            self.note_shared_map(files, &map);
+                        }
                     }
                 }
             }

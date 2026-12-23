@@ -245,8 +245,8 @@ impl StoneVariation {
         self.relief.as_ref().filter(|_| is_drawn)
     }
 
-    /// The maps the material draws with that no model's own material binds.
-    fn further_maps(&self) -> impl Iterator<Item = Handle<Image>> {
+    /// The city's shared maps the material draws with that no model's own material binds.
+    pub(in crate::home) fn further_maps(&self) -> impl Iterator<Item = Handle<Image>> {
         let relief = self.drawn_relief().map(|relief| &relief.map);
         self.second_map().into_iter().chain(relief).cloned()
     }
@@ -322,6 +322,19 @@ impl From<&StoneVariation> for StoneKey {
     }
 }
 
+impl StoneKey {
+    /// Sets up the pipeline of a mesh laid out as `layout`.
+    fn define(self, descriptor: &mut RenderPipelineDescriptor, layout: &MeshVertexBufferLayoutRef) {
+        self.surface.define(descriptor);
+        if self.bordered {
+            border::specialize(descriptor, layout);
+        }
+        if let Some(sheet) = self.joint_sheet {
+            joints::specialize(descriptor, layout, sheet);
+        }
+    }
+}
+
 impl MaterialExtension for StoneVariation {
     fn fragment_shader() -> ShaderRef {
         SHADER_PATH.into()
@@ -333,18 +346,7 @@ impl MaterialExtension for StoneVariation {
         layout: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        let StoneKey {
-            surface,
-            bordered,
-            joint_sheet,
-        } = key.bind_group_data;
-        surface.define(descriptor);
-        if bordered {
-            border::specialize(descriptor, layout);
-        }
-        if let Some(sheet) = joint_sheet {
-            joints::specialize(descriptor, layout, sheet);
-        }
+        key.bind_group_data.define(descriptor, layout);
         Ok(())
     }
 }
@@ -393,13 +395,17 @@ struct StoneUnavailable;
 #[derive(Resource, Default)]
 struct ShaderRetry(f32);
 
+/// Registers the modules that `city_stone.wesl` imports from the game itself.
+fn add_compiled_in_shaders(shaders: &mut Assets<Shader>) {
+    border::add_shader(shaders);
+    joints::add_shader(shaders);
+}
+
 impl AetherfallPlugin {
     pub(crate) fn add_city_stone(app: &mut App, flags: &Flags) {
         if app.is_plugin_added::<PbrPlugin>() {
             app.add_plugins((SurfacePlugin, MaterialPlugin::<StoneMaterial>::default()));
-            let mut shaders = app.world_mut().resource_mut::<Assets<Shader>>();
-            border::add_shader(&mut shaders);
-            joints::add_shader(&mut shaders);
+            add_compiled_in_shaders(&mut app.world_mut().resource_mut::<Assets<Shader>>());
             let shader = app.world().resource::<AssetServer>().load(SHADER_PATH);
             app.insert_resource(StoneShader(shader));
         } else {
