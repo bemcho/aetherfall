@@ -21,8 +21,12 @@
 use std::time::Duration;
 
 use bevy::{
-    anti_alias::taa::TemporalAntiAliasing, asset::AssetEventSystems, diagnostic::FrameCount,
-    ecs::system::SystemParam, prelude::*, render::view::Msaa,
+    anti_alias::taa::TemporalAntiAliasing,
+    asset::{AssetEventSystems, LoadState},
+    diagnostic::FrameCount,
+    ecs::system::SystemParam,
+    prelude::*,
+    render::view::Msaa,
 };
 
 use super::{DepthSamples, HomeWeather, WeatherClock, follow_the_daylight};
@@ -219,15 +223,37 @@ fn follow_the_row(row: Res<RealWaterfall>, server: Res<AssetServer>, mut held: R
 fn give_up_what_cannot_be_had(
     server: Res<AssetServer>,
     torn_sheets: Res<ShaderWatch<TornFlow>>,
+    weathers: Query<&HomeWeather>,
     mut held: ResMut<HeldFall>,
 ) {
     let Some(maps) = held.maps() else {
         return;
     };
-    if let Some(reason) = maps.failure(&server) {
-        held.give_up(&reason.to_string());
-    } else if let ShaderReport::Failed(reason) = torn_sheets.report() {
-        held.give_up(&format!("the canal's sheets cannot tear: {reason}"));
+    let reason = maps
+        .failure(&server)
+        .map(|failure| failure.to_string())
+        .or_else(|| {
+            weathers
+                .iter()
+                .find_map(|weather| billows_failure(weather, &server))
+        })
+        .or_else(|| match torn_sheets.report() {
+            ShaderReport::Failed(reason) => {
+                Some(format!("the canal's sheets cannot tear: {reason}"))
+            }
+            _ => None,
+        });
+    if let Some(reason) = reason {
+        held.give_up(&reason);
+    }
+}
+
+/// Why the volume of the clouds, whose billows shape the fall's mist too, will never come, if it
+/// will not.
+fn billows_failure(weather: &HomeWeather, server: &AssetServer) -> Option<String> {
+    match server.load_state(weather.billows.as_ref()?) {
+        LoadState::Failed(error) => Some(format!("the billows volume cannot be had: {error}")),
+        _ => None,
     }
 }
 
@@ -422,6 +448,8 @@ impl crate::scene::HomeCover {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use bevy::ecs::system::RunSystemOnce;
 
     use super::*;
@@ -522,6 +550,30 @@ mod tests {
     fn a_fall_that_was_given_up_is_not_asked_for_again() {
         let held = followed(RealWaterfall::On, HeldFall::GivenUp);
         assert!(matches!(held, HeldFall::GivenUp));
+    }
+
+    #[test]
+    fn a_fall_whose_billows_cannot_load_is_given_up() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_resource::<ShaderWatch<TornFlow>>()
+            .insert_resource(awaited());
+        let server = app.world().resource::<AssetServer>().clone();
+        let missing: Handle<Image> = server.load("art/home/no-such-billows.rgba8");
+        app.world_mut().spawn(HomeWeather {
+            billows: Some(missing.clone()),
+            ..weather_asking(Some(FallStage::Awaited))
+        });
+        let until = Instant::now() + Duration::from_secs(10);
+        while !server.load_state(&missing).is_failed() {
+            assert!(Instant::now() < until, "the load neither ends nor fails");
+            app.update();
+        }
+        app.world_mut()
+            .run_system_once(give_up_what_cannot_be_had)
+            .expect("the system runs");
+        assert_eq!(app.world().resource::<HeldFall>().stage(), None);
     }
 
     /// The text of `fn name`, from its signature to its closing brace.

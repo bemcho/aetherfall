@@ -1399,6 +1399,7 @@ mod tests {
             let scratch = Scratch::new(name);
             let mut app = home_awaiting_the_waterfall(&scratch);
             let world = app.world_mut();
+            assert_eq!(entities::<Cover>(world).len(), 1, "{name}");
             end(world);
             extract_ready(world);
             extract_ready(world);
@@ -1429,7 +1430,7 @@ mod tests {
     }
 
     #[test]
-    fn a_return_from_battle_with_a_standing_waterfall_waits_for_nothing() {
+    fn a_standing_waterfall_does_not_hold_the_cover_of_a_return() {
         let scratch = Scratch::new("cover-fall-return");
         let mut app = preview(&scratch);
         HomeCover::ask_for_the_waterfall(app.world_mut());
