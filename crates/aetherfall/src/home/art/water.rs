@@ -48,6 +48,8 @@ use gt_settings::{ReduceMotion, settings_closed};
 use super::city::{CityRoot, NewCity};
 use crate::{AetherfallPlugin, AppState, pause::pause_closed};
 
+#[path = "pond_water.rs"]
+mod pond_water;
 // Moves to `home/mod.rs` once that file is free.
 #[path = "stone.rs"]
 mod stone;
@@ -614,6 +616,7 @@ impl AetherfallPlugin {
         }
         add_shader_watch::<Flow>(app);
         add_shader_watch::<TornFlow>(app);
+        pond_water::add(app);
         app.add_systems(
             Update,
             (
