@@ -4,7 +4,7 @@
 //! the app's `SaveWriter`. No Bevy here.
 
 use std::{
-    fs,
+    fmt, fs,
     path::{Path, PathBuf},
 };
 
@@ -24,7 +24,7 @@ pub enum Opened {
     /// The Month saved at `path`, whose state hashes to `hash`.
     Loaded { path: PathBuf, hash: u64 },
     /// The saved Month was closed, so a new Month began; the file is left as it is until the new
-    /// Month's first save replaces it (H15, HA 3.16).
+    /// Month's first save replaces it (H15, HA 3.16), which keeps the closed one first.
     NewAfterClosed,
     /// The save could not be loaded for `reason`; it was renamed to `bad` and a new Month began.
     SetAside { bad: PathBuf, reason: String },
@@ -38,6 +38,24 @@ pub struct SaveJob {
     pub text: String,
     pub tick: HomeTick,
     pub hash: u64,
+}
+
+/// Why a save was not written. Either way the file holds what it held.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SaveError {
+    /// The finished Month in the file could not be kept, so the file was not replaced.
+    NotKept(String),
+    /// The file itself was not written.
+    NotWritten(String),
+}
+
+impl fmt::Display for SaveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotKept(cause) => write!(f, "the finished Month was not kept: {cause}"),
+            Self::NotWritten(cause) => f.write_str(cause),
+        }
+    }
 }
 
 /// Opens Home on `pack` from the save at `path` when `want_continue`, else starts a new Month and
@@ -145,10 +163,10 @@ pub fn failed_line(tick: HomeTick, path: &Path, error: &str) -> String {
 }
 
 /// The log line of a finished write: `saved_line` or `failed_line`.
-pub fn written_line(job: &SaveJob, result: &Result<(), String>) -> String {
+pub fn written_line(job: &SaveJob, result: &Result<(), SaveError>) -> String {
     match result {
         Ok(()) => saved_line(job.tick, &job.path, job.hash),
-        Err(error) => failed_line(job.tick, &job.path, error),
+        Err(error) => failed_line(job.tick, &job.path, &error.to_string()),
     }
 }
 

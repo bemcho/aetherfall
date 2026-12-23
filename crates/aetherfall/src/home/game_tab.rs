@@ -16,8 +16,9 @@ pub(in crate::home) enum GameTabRow {
     CityStone,
     NewsSources,
     NewsSwitch,
-    /// Last, so that no row that a walk clicks by its place moves.
+    /// This and the next are last, so that no row that a walk clicks by its place moves.
     Tooltips,
+    LeafShadows,
 }
 
 /// Puts the places in their order. Call it once for an app.
@@ -34,26 +35,18 @@ pub(super) fn set_the_order(app: &mut App) {
             GameTabRow::NewsSources,
             GameTabRow::NewsSwitch,
             GameTabRow::Tooltips,
+            GameTabRow::LeafShadows,
         )
             .chain(),
     );
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::home) mod fixtures {
+    use bevy::prelude::*;
     use gt_settings::OpenSettings;
 
-    use crate::{
-        home::{
-            live_home_app,
-            row_conditions::fixtures::{choice_value, row_holding, subtree_has_text, text_entity},
-            tests::add_headless_visibility,
-        },
-        tests::Scratch,
-        ui_feedback::fixtures::ui_tap,
-    };
-
-    use super::*;
+    use crate::ui_feedback::fixtures::ui_tap;
 
     /// The tabs of the Settings screen: Display, Audio, Graphics, Controls, then Game.
     const SETTINGS_TAB_COUNT: usize = 5;
@@ -67,7 +60,7 @@ mod tests {
     }
 
     /// Opens Settings and taps the tabs until the row labelled `row_label` shows.
-    fn open_the_tab_with(app: &mut App, row_label: &str) {
+    pub(in crate::home) fn open_the_tab_with(app: &mut App, row_label: &str) {
         app.world_mut().write_message(OpenSettings);
         app.update();
         for _ in 0..=SETTINGS_TAB_COUNT {
@@ -78,6 +71,20 @@ mod tests {
         }
         panic!("no tab showed {row_label:?}");
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        home::{
+            live_home_app,
+            row_conditions::fixtures::{choice_value, row_holding, subtree_has_text, text_entity},
+            tests::add_headless_visibility,
+        },
+        tests::Scratch,
+    };
+
+    use super::{fixtures::open_the_tab_with, *};
 
     fn children_of(world: &World, node: Entity) -> impl Iterator<Item = Entity> {
         world.get::<Children>(node).into_iter().flatten().copied()
@@ -146,6 +153,7 @@ mod tests {
                 "Science news sources",
                 "Science news from the web",
                 "Tooltips",
+                "Leaf shadows",
             ]
         );
     }
