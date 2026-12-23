@@ -110,7 +110,7 @@ pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
 /// The release the game checks and shows.
 const INSTALLED_ART: &ArtPins<'static> = &INSTALLED.art;
 /// The asset source the city's files load from.
-const SOURCE: &str = "city";
+pub(super) const SOURCE: &str = "city";
 /// The asset source the gardens release's files load from, rooted at its folder.
 pub(super) const GARDENS_SOURCE: &str = "gardens";
 /// The gardens release's folder beside the city folder.

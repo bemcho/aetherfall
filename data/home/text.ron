@@ -337,6 +337,11 @@
     "fog_lightning.on": (text: "On", draft: true, source: "owner 2026-12-23"),
     "fog_lightning.off": (text: "Off", draft: true, source: "owner 2026-12-23"),
     "fog_lightning.needs_ultra": (text: "Only with Clouds on Ultra", draft: true, source: "lead 2026-12-23"),
+    // The Settings row of the deep joints between the city's stones (Game tab, home/art/stone/joints.rs).
+    "deep_joints.label": (text: "Deep stone joints", draft: true, source: "owner 2026-12-23"),
+    "deep_joints.on": (text: "On", draft: true, source: "owner 2026-12-23"),
+    "deep_joints.off": (text: "Off", draft: true, source: "owner 2026-12-23"),
+    "deep_joints.needs_stone": (text: "Only with City stone on", draft: true, source: "owner 2026-12-23"),
     // The Settings row of the real waterfall and its tooltip (Game tab), only where the city has its maps.
     "real_waterfall.label": (text: "Real waterfall", draft: true, source: "lead 2026-12-23"),
     "real_waterfall.on": (text: "On", draft: true, source: "lead 2026-12-23"),
