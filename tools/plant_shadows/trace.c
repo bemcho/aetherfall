@@ -16,6 +16,13 @@
 
 #define CELL_M 2.0f
 #define NEAREST_HIT_M 0.005f
+// The shadow's ray starts this far toward the sun from its point. Each ray passes over what is
+// nearer to its own start than NEAREST_HIT_M: without the overlap both would pass over a surface
+// that close to the point, and the shadow of a line that begins at the ground would go through it.
+#define OVERLAP_M (3 * NEAREST_HIT_M)
+// A ray this little past a triangle's edge, as a share of the triangle, still hits it: rounding
+// must not let a ray through between two triangles that share an edge.
+#define EDGE_SHARE 1e-5f
 #define SHADED -1.0f
 #define CORNER_NUMBERS 9
 
@@ -155,10 +162,10 @@ static float distance_to(const float *corners, const float from[3], const float 
     float determinant = dot(first, across);
     if (fabsf(determinant) < 1e-12f) return INFINITY;
     float u = dot(offset, across) / determinant;
-    if (u < 0 || u > 1) return INFINITY;
+    if (u < -EDGE_SHARE || u > 1 + EDGE_SHARE) return INFINITY;
     cross(offset, first, turned);
     float v = dot(way, turned) / determinant;
-    if (v < 0 || u + v > 1) return INFINITY;
+    if (v < -EDGE_SHARE || u + v > 1 + EDGE_SHARE) return INFINITY;
     float distance = dot(second, turned) / determinant;
     return distance > NEAREST_HIT_M ? distance : INFINITY;
 }
@@ -200,13 +207,24 @@ static float first_hit(const Grid *grid, const float from[3], const float way[3]
     return nearest;
 }
 
+// How far the shadow of a point in the sun goes; `reach` where it meets nothing that near.
+static float shadow_distance(const Grid *grid, const float point[3], const float to_sun[3],
+                             float reach) {
+    float start[3], from_sun[3];
+    for (int axis = 0; axis < 3; axis++) {
+        start[axis] = point[axis] + OVERLAP_M * to_sun[axis];
+        from_sun[axis] = -to_sun[axis];
+    }
+    float hit = first_hit(grid, start, from_sun, reach);
+    return hit < reach ? fmaxf(hit - OVERLAP_M, 0) : reach;
+}
+
 int main(int argc, char **argv) {
     if (argc != 8) fail("usage: trace SOUP RAYS OUT SUN_X SUN_Y SUN_Z REACH");
     Triangles triangles = read_triangles(argv[1]);
     long count = 0;
     float *points = read_points(argv[2], &count);
     const float to_sun[3] = {strtof(argv[4], NULL), strtof(argv[5], NULL), strtof(argv[6], NULL)};
-    const float from_sun[3] = {-to_sun[0], -to_sun[1], -to_sun[2]};
     const float reach = strtof(argv[7], NULL);
     Grid grid = build_grid(&triangles);
     float *found = allocate(count, sizeof(float));
@@ -214,7 +232,7 @@ int main(int argc, char **argv) {
     for (long i = 0; i < count; i++) {
         const float *point = points + 3 * i;
         int shaded = first_hit(&grid, point, to_sun, reach) < reach;
-        found[i] = shaded ? SHADED : first_hit(&grid, point, from_sun, reach);
+        found[i] = shaded ? SHADED : shadow_distance(&grid, point, to_sun, reach);
     }
     FILE *out = open_file(argv[3], "wb");
     if (fwrite(found, sizeof(float), count, out) != (size_t)count || fclose(out))

@@ -90,6 +90,15 @@ BETWEEN = {
     "turning-part": (1200, (OPAQUE, "north-flywheel", "wheel")),
 }
 OMITTED, REPLACED = 1300, 1400
+# A roof at 0 m with a slit in it, over a floor 8 m lower. Where the plant's lines of sun pass the
+# roof they are 5 cm apart, or 2.5 cm on the finer grid, counted from 0.6 m east of the plant; each
+# slit is (its case, its west edge from there, its width).
+SLITS = {
+    "slit-between-the-coarse-lines": (1500, 0.005, 0.04),
+    "slit-under-a-coarse-line": (1600, 0.03, 0.04),
+    "wide-slit": (1700, 0.01, 0.2),
+}
+LINES_PASS_THE_ROOF_EAST_M = 0.6 * TALL_M / 2
 
 
 def town():
@@ -115,6 +124,11 @@ def town():
         pieces.append((floor(east - 20, east + 40, 5), material, node_name, mesh_name))
     for east in (OMITTED, REPLACED):
         pieces.append(stone(floor(east - 20, east + 40, 0)))
+    for east, from_the_line, width in SLITS.values():
+        slit = east + LINES_PASS_THE_ROOF_EAST_M + from_the_line
+        pieces.append(stone(floor(east - 20, slit, 0)))
+        pieces.append(stone(floor(slit + width, east + 40, 0)))
+        pieces.append(stone(floor(east - 20, east + 40, -8)))
     return model(*pieces)
 
 
@@ -138,6 +152,7 @@ PLANTS = [
     *(plant(kind, east, 10) for kind, (east, _) in BETWEEN.items()),
     plant("omitted", OMITTED, 10),
     plant("replaced", REPLACED, 10),
+    *(plant(kind, east, 0) for kind, (east, _, _) in SLITS.items()),
     plant("sheet-of-moss", OPEN, 0, species="sheet"),
 ]
 
@@ -250,8 +265,16 @@ class TracedCity(unittest.TestCase):
     def test_a_shadow_that_meets_nothing_has_no_length(self):
         self.assertNotIn("shadow_m", self.plants["over-the-rim"])
 
-    def test_a_mesh_too_wide_to_sample_has_no_length(self):
+    def test_a_mesh_too_wide_to_be_a_plant_has_no_length(self):
         self.assertNotIn("shadow_m", self.plants["sheet-of-moss"])
+
+    def test_a_narrow_gap_lets_the_shadow_through_or_leaves_no_length(self):
+        # Only the finer grid sees through the first: the two disagree.
+        self.assertNotIn("shadow_m", self.plants["slit-between-the-coarse-lines"])
+        self.assertLessEqual(self.end_of_the_length("slit-under-a-coarse-line"), -8.0)
+
+    def test_past_a_wide_gap_the_shadow_reaches_the_floor_below(self):
+        self.assertLessEqual(self.end_of_the_length("wide-slit"), -8.0)
 
     def test_a_hanging_plant_is_traced_from_where_it_hangs(self):
         self.assertLessEqual(self.end_of_the_length("hanging"), 0.0)
@@ -267,10 +290,12 @@ class TracedCity(unittest.TestCase):
                 self.assertLessEqual(self.end_of_the_length(ident), 0.0)
 
     def test_it_says_what_it_found(self):
-        self.assertIn(f"{len(PLANTS)} plants: {len(PLANTS) - 2} with a length",
+        self.assertIn(f"{len(PLANTS)} plants: {len(PLANTS) - 3} with a length",
                       self.run_of_the_tool.stdout)
-        self.assertIn("2 followed to the keel, 2 wholly in the city's shadow",
-                      self.run_of_the_tool.stdout)
+        self.assertIn("3 followed to the keel (1 of them as the two grids disagree), "
+                      "2 wholly in the city's shadow", self.run_of_the_tool.stdout)
+        for spacing in (5, 2.5):
+            self.assertIn(f"{spacing} cm grid, part 1 of 1", self.run_of_the_tool.stderr)
 
 
 class Refusals(unittest.TestCase):

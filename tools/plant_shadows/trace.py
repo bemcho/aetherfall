@@ -6,16 +6,24 @@ Run: python3 -B tools/plant_shadows/trace.py CITY_RELEASE --out FILE
 CITY_RELEASE holds city/ and gardens/. FILE gets a copy of gardens/garden-layout.json with
 `shadows` and each plant's `shadow_m` (the schema is in tools/check_garden_layout.py). The release
 itself is never written. Needs NumPy and a C compiler with OpenMP (`cc`, or $CC); trace.c is
-compiled on each run, and OMP_NUM_THREADS bounds its threads.
+compiled on each run, and OMP_NUM_THREADS bounds its threads. A whole release is some 1,400
+million rays: over ten minutes on 4 threads, under 5 GB of memory. Which part it is at goes to
+standard error.
 
 A plant's shadow_m is the distance along the sun's ray, from the middle of the plant's box, to the
 farthest place its shadow reaches, and some room:
-- The plant is points through its box, as wide as the breeze can carry it.
-- A point from which the city itself keeps the sun does not count: the plant adds no shadow there.
-- A plant with no point in the sun gets the size of its box.
-- A plant with a point whose shadow meets nothing gets no length: the game follows it to the keel.
-- So does a mesh too wide for the points to stand for it: the sheets of soil and moss.
-- The points are a sample. A shadow that slips between them past a gap or an edge can go farther.
+- The box is round: upright, as wide as the breeze can carry the plant, and as high as the plant.
+- One ray stands for each line of sun through that box, the lines on an even grid. Where a line
+  enters the box from above, either the city keeps the sun from there, and then nothing on the line
+  below is lit, or the first thing the ray hits ends the shadow. So a ray is exact for its line.
+- The lines are traced 5 cm apart and again 2.5 cm apart. A plant is settled if the finer grid
+  makes its shadow longer by no more than half the room; it gets the finer length.
+- A plant with no line in the sun gets the size of its box.
+- A plant gets no length, and the game follows its shadow to the keel, if it is not settled, if a
+  line of it meets nothing, or if it is too wide to be a plant: the sheets of soil and moss.
+
+Not proven: what passes between the lines. A strip of sun thinner than the finer grid, past a gap
+or an edge, can let a shadow go farther than its length, even where the two grids agree.
 
 What stops the sun is what the game draws of the city with the gardens on, but for glass and other
 see-through surfaces, the steam's cards and the turning parts, which are elsewhere a moment later.
@@ -27,6 +35,7 @@ Any fault in what is read stops the tool with one message, and nothing is writte
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import math
 import os
@@ -35,6 +44,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -48,16 +58,21 @@ TURNING = HERE.parents[1] / "data" / "home" / "turning.ron"
 # The sun Home spawns (crates/aetherfall/src/home/mod.rs). Under another sun the game does not use
 # the lengths.
 TO_SUN = np.array([-3.0, 5.0, 2.0]) / math.sqrt(38.0)
+# How far east and south a line of sun goes for each metre it rises.
+SUN_ASIDE = TO_SUN[[0, 2]] / TO_SUN[1]
 FARTHEST_M = 400.0
 ROOM_M = 1.5
-# A box wider than this from its middle is no plant that the points can stand for. The widest
-# plant of release r8b is under 26 m, the narrowest sheet of soil over 60 m.
+# A box wider than this from its middle is no plant. The widest plant of release r8b is under
+# 26 m, the narrowest sheet of soil over 60 m.
 WIDEST_SAMPLED_M = 30.0
-# The breeze carries a plant's points this share of its height aside.
+# The breeze carries a plant this share of its height aside.
 SWAY_SHARE = 0.35
-# (share of the width, points round the ring), and the shares of the height.
-RINGS = ((0.0, 1), (0.35, 6), (0.7, 10), (1.0, 16))
-LEVELS = (0.02, 0.2, 0.4, 0.6, 0.8, 1.0)
+# The distances between the lines of sun of the two grids, and how much longer the finer one may
+# make a plant's shadow for the plant to be settled.
+COARSE_SPACING_M, FINE_SPACING_M = 0.05, 0.025
+SETTLED_M = ROOM_M / 2
+# About how many lines are traced at once: it bounds the memory.
+LINES_IN_A_PART = 30_000_000
 # The tier whose box stands for the plant; the tiers differ by less than the room.
 TIER = "detail"
 # What a node is named that the game always hides, and a mesh that it draws only from afar.
@@ -70,6 +85,11 @@ TRIANGLES_MODE = 4
 
 class TraceError(Exception):
     """What stops the tool."""
+
+
+# Takes points and says, for each, -1 where the city keeps the sun from it, else how far its shadow
+# goes.
+Tracer = Callable[[np.ndarray], np.ndarray]
 
 
 class Boxes(NamedTuple):
@@ -204,20 +224,29 @@ def plant_boxes(layout: dict) -> Boxes:
     return Boxes(np.array(middles), np.array(half_widths), np.array(heights))
 
 
-def sample_offsets():
-    """Points through a box of half width one and height one, from its middle."""
-    for share, count in RINGS:
-        for step in range(count):
-            angle = 2 * math.pi * (step + 0.5 * share) / count
-            for level in LEVELS:
-                yield share * math.cos(angle), level - 0.5, share * math.sin(angle)
+def sun_lines(boxes: Boxes, plant: int, spacing: float) -> np.ndarray:
+    """Where the lines of sun through a plant's round box enter it from above, one row each.
 
-
-def sample_points(boxes: Boxes) -> np.ndarray:
-    """The points of every plant: an array of plants by points by three."""
-    size = np.stack([boxes.half_width, boxes.height, boxes.half_width], axis=1)
-    offsets = np.array(list(sample_offsets()))
-    return boxes.middle[:, None, :] + offsets[None, :, :] * size[:, None, :]
+    The lines are those of an even grid, `spacing` apart where they are level with the box's
+    middle. The line through the middle itself is always among them."""
+    radius, half_height = boxes.half_width[plant], boxes.height[plant] / 2
+    reach_of_the_grid = radius + np.abs(SUN_ASIDE) * half_height
+    steps = [np.arange(-count, count + 1) * spacing
+             for count in np.ceil(reach_of_the_grid / spacing)]
+    at_middle = np.stack(np.meshgrid(*steps, indexing="ij"), axis=-1).reshape(-1, 2)
+    # A line is inside the round of the box between the two heights t, from the box's middle, with
+    # square * t * t + 2 * half_linear * t + rest = 0.
+    square = SUN_ASIDE @ SUN_ASIDE
+    half_linear = at_middle @ SUN_ASIDE
+    under_the_root = half_linear ** 2 - square * ((at_middle ** 2).sum(axis=1) - radius ** 2)
+    round_it = under_the_root >= 0
+    at_middle, half_linear = at_middle[round_it], half_linear[round_it]
+    root = np.sqrt(under_the_root[round_it])
+    lowest, highest = (-half_linear - root) / square, (-half_linear + root) / square
+    through = (lowest <= half_height) & (highest >= -half_height)
+    entry = np.minimum(highest[through], half_height)
+    east_south = at_middle[through] + entry[:, None] * SUN_ASIDE
+    return boxes.middle[plant] + np.stack([east_south[:, 0], entry, east_south[:, 1]], axis=1)
 
 
 def compile_tracer(folder: Path) -> Path:
@@ -228,32 +257,80 @@ def compile_tracer(folder: Path) -> Path:
     return program
 
 
-def trace(triangles: np.ndarray, points: np.ndarray) -> np.ndarray:
-    """For each point: -1 where the city keeps the sun from it, else how far its shadow goes."""
+def write_soup(path: Path, triangles: np.ndarray) -> None:
+    with path.open("wb") as file:
+        file.write(np.int64(len(triangles)).tobytes())
+        triangles.tofile(file)
+
+
+def trace(program: Path, soup: Path, points: np.ndarray) -> np.ndarray:
+    """A Tracer, once the program and the city's triangles are given."""
+    rays, out = soup.with_name("rays.bin"), soup.with_name("out.bin")
+    points.astype("f4").tofile(rays)
+    sun = (str(float(part)) for part in TO_SUN)
+    subprocess.run([program, soup, rays, out, *sun, str(FARTHEST_M)], check=True)
+    return np.fromfile(out, "f4")
+
+
+def parts(boxes: Boxes, plants: np.ndarray, spacing: float) -> list[np.ndarray]:
+    """The plants in runs of about LINES_IN_A_PART lines each."""
+    sides = 2 * (boxes.half_width[plants, None]
+                 + np.abs(SUN_ASIDE) * boxes.height[plants, None] / 2)
+    lines_at_most = (sides / spacing).prod(axis=1)
+    part_of = np.cumsum(lines_at_most) // LINES_IN_A_PART
+    return [plants[part_of == part] for part in np.unique(part_of)]
+
+
+def reaches_of_a_part(boxes: Boxes, plants: np.ndarray, spacing: float, trace_points: Tracer) -> np.ndarray:
+    """For each plant, how far along the sun's ray from the middle of its box its shadow is seen:
+    -inf where the city keeps the sun from all of it, inf where a line of it meets nothing."""
+    lines = [sun_lines(boxes, plant, spacing) for plant in plants]
+    counts = np.array([len(of_plant) for of_plant in lines])
+    points = np.concatenate(lines)
+    del lines
+    found = trace_points(points)
+    # How far each point already lies down the sun's ray from the middle of its plant's box.
+    ahead = np.repeat(boxes.middle[plants] @ TO_SUN, counts) - points @ TO_SUN
+    reach = found + ahead
+    reach[found >= FARTHEST_M] = np.inf
+    reach[found < 0] = -np.inf
+    return np.maximum.reduceat(reach, np.cumsum(counts) - counts)
+
+
+def reaches(boxes: Boxes, spacing: float, trace_points: Tracer) -> np.ndarray:
+    """As reaches_of_a_part, for every plant, part by part; NaN for one too wide to be traced."""
+    reach = np.full(len(boxes.height), np.nan)
+    runs = parts(boxes, np.flatnonzero(boxes.half_width <= WIDEST_SAMPLED_M), spacing)
+    for number, plants in enumerate(runs, 1):
+        print(f"trace: {spacing * 100:g} cm grid, part {number} of {len(runs)}",
+              file=sys.stderr, flush=True)
+        reach[plants] = reaches_of_a_part(boxes, plants, spacing, trace_points)
+    return reach
+
+
+def both_reaches(release: Path, boxes: Boxes) -> tuple[np.ndarray, np.ndarray]:
+    """Every plant's reach through the city of the release, by the coarse grid and the fine."""
     with tempfile.TemporaryDirectory(prefix="plant-shadows-") as temporary:
-        folder = Path(temporary)
-        soup, rays, out = folder / "soup.bin", folder / "rays.bin", folder / "out.bin"
-        with soup.open("wb") as file:
-            file.write(np.int64(len(triangles)).tobytes())
-            triangles.tofile(file)
-        points.astype("f4").tofile(rays)
-        program = compile_tracer(folder)
-        sun = (str(float(part)) for part in TO_SUN)
-        subprocess.run([program, soup, rays, out, *sun, str(FARTHEST_M)], check=True)
-        return np.fromfile(out, "f4").reshape(points.shape[:2])
+        soup = Path(temporary) / "soup.bin"
+        write_soup(soup, city_triangles(release))
+        trace_points = functools.partial(trace, compile_tracer(soup.parent), soup)
+        return (reaches(boxes, COARSE_SPACING_M, trace_points),
+                reaches(boxes, FINE_SPACING_M, trace_points))
 
 
-def shadow_lengths(boxes: Boxes, points: np.ndarray, found: np.ndarray) -> list[float | None]:
+def unsettled(coarse: np.ndarray, fine: np.ndarray) -> np.ndarray:
+    """Which plants the finer grid gives a clearly longer shadow."""
+    return fine > np.maximum(coarse, 0.0) + SETTLED_M
+
+
+def shadow_lengths(boxes: Boxes, coarse: np.ndarray, fine: np.ndarray) -> list[float | None]:
     """Each plant's shadow_m, rounded up to a tenth of a metre; None where it is not known."""
-    # How far a point already lies down the sun's ray from the middle of its plant's box.
-    ahead = (boxes.middle[:, None, :] - points) @ TO_SUN
-    in_the_sun = found >= 0
-    unknown = (found >= FARTHEST_M).any(axis=1) | (boxes.half_width > WIDEST_SAMPLED_M)
-    farthest = np.where(in_the_sun, found + ahead, -np.inf).max(axis=1)
+    # A plant that was not traced has NaN, which is not below infinity.
+    known = (fine < np.inf) & ~unsettled(coarse, fine)
     box_size = np.sqrt(2 * (2 * boxes.half_width) ** 2 + boxes.height ** 2)
-    lengths = np.where(in_the_sun.any(axis=1), np.maximum(farthest, 0.0) + ROOM_M, box_size)
-    return [None if no_length else math.ceil(length * 10) / 10
-            for length, no_length in zip(lengths.tolist(), unknown.tolist())]
+    lengths = np.where(np.isneginf(fine), box_size, np.maximum(fine, 0.0) + ROOM_M)
+    return [math.ceil(length * 10) / 10 if is_known else None
+            for length, is_known in zip(lengths.tolist(), known.tolist())]
 
 
 def with_lengths(layout: dict, city: str, lengths: list[float | None]) -> dict:
@@ -275,20 +352,19 @@ def trace_release(release: Path, out: Path) -> str:
     if layout["city"] != city:
         raise TraceError(f"the gardens fit the city with register {layout['city']}, not {city}")
     boxes = plant_boxes(layout)
-    points = sample_points(boxes)
-    found = trace(city_triangles(release), points)
-    lengths = shadow_lengths(boxes, points, found)
+    coarse, fine = both_reaches(release, boxes)
+    lengths = shadow_lengths(boxes, coarse, fine)
     known = [length for length in lengths if length is not None]
     if not known:
         raise TraceError("no plant has a shadow that ends, so there is nothing to write")
     out.write_text(json.dumps(with_lengths(layout, city, lengths), allow_nan=False,
                               separators=(",", ":")), encoding="utf-8")
-    shaded = sum(length is not None and not (of_plant >= 0).any()
-                 for length, of_plant in zip(lengths, found))
     halves = np.percentile(known, (50, 90, 100))
     return (f"{len(lengths)} plants: {len(known)} with a length (half within {halves[0]:.1f} m, "
             f"nine in ten within {halves[1]:.1f} m, all within {halves[2]:.1f} m), "
-            f"{len(lengths) - len(known)} followed to the keel, {shaded} wholly in the city's shadow")
+            f"{len(lengths) - len(known)} followed to the keel "
+            f"({unsettled(coarse, fine).sum()} of them as the two grids disagree), "
+            f"{np.isneginf(fine).sum()} wholly in the city's shadow")
 
 
 def main(argv: list[str]) -> int:
