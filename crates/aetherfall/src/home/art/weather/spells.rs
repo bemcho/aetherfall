@@ -7,6 +7,7 @@
 //!   stand between two of them. The seed shuffles within these rules.
 
 use af_home::time::{HomeTick, TICKS_PER_DAY, tick_of_day};
+use bevy::prelude::Resource;
 
 use super::smoothstep;
 
@@ -31,12 +32,18 @@ enum Spell {
 }
 
 /// The clouds over the city at one moment.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
 pub(super) struct CityClouds {
     /// How far the clouds have come, from the sunny day (0) to their full shade (1).
     pub(super) strength: f32,
     /// How far they have grown, from half (0) to wide (1).
     pub(super) width: f32,
+}
+
+impl Default for CityClouds {
+    fn default() -> Self {
+        Self::NONE
+    }
 }
 
 impl CityClouds {

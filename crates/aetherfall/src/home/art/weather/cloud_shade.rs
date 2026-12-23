@@ -9,8 +9,11 @@
 //! - **Cost.** The clouds' heights are computed once. The picture is written anew only while the
 //!   weather or the evening changes, and a sunny day has none.
 
+use std::fmt;
+
 use bevy::{
     asset::RenderAssetUsages,
+    ecs::system::SystemParam,
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
     light::DirectionalLightTexture,
     math::DVec2,
@@ -18,7 +21,19 @@ use bevy::{
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
 
-use super::{smoothstep, spells::CityClouds};
+use gt_settings::{Settings, SettingsSystems};
+
+use super::{sea::SeaMotion, smoothstep, spells::CityClouds};
+use crate::{
+    AppState,
+    home::{
+        HomeMode, TableLight,
+        art::storm::{SeaDrawn, Storm},
+        driver::HomeGame,
+        light::{Moonlight, daylight_fraction},
+        preview_light::PreviewSun,
+    },
+};
 
 /// Half the side of the pattern's tile on the ground, in metres: as Bevy scales a sun's pattern.
 const HALF_TILE_M: f32 = 900.0;
@@ -64,34 +79,23 @@ impl Clouds {
     }
 }
 
-/// The share of the moon's light that comes through the clouds, 1 by day and on a clear night.
-#[derive(Resource, Clone, Copy, Debug, PartialEq)]
-pub(in crate::home) struct Moonlight(pub(in crate::home) f32);
-
-impl Default for Moonlight {
-    fn default() -> Self {
-        Self(1.0)
-    }
-}
-
-impl Moonlight {
-    /// What `clouds` leave of it at an hour of `daylight` (0 at night to 1 by day).
-    pub(super) fn under(clouds: CityClouds, daylight: f32) -> Self {
-        let Clouds { takes, shaded, .. } = Clouds::grown(clouds.width);
-        Self(1.0 - takes * shaded * clouds.strength * (1.0 - daylight))
-    }
+/// The share of the moon's light that `clouds` leave at an hour of `daylight` (0 at night to 1 by
+/// day).
+fn moonlight_under(clouds: CityClouds, daylight: f32) -> Moonlight {
+    let Clouds { takes, shaded, .. } = Clouds::grown(clouds.width);
+    Moonlight(1.0 - takes * shaded * clouds.strength * (1.0 - daylight))
 }
 
 /// The pattern at one moment, in the steps its picture can show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Shade {
+struct Shade {
     strength: u8,
     width: u8,
 }
 
 impl Shade {
     /// The drifting shade of `clouds`, or `None` where there is none to see.
-    pub(super) fn of(clouds: CityClouds, daylight: f32) -> Option<Self> {
+    fn of(clouds: CityClouds, daylight: f32) -> Option<Self> {
         let step = |share: f32| (share * f32::from(u8::MAX)).round() as u8;
         let strength = step(clouds.strength * daylight);
         (strength > 0).then_some(Self {
@@ -102,18 +106,15 @@ impl Shade {
 }
 
 /// The clouds' heights over the tile, from which every shade is cut.
-#[derive(Resource)]
-pub(super) struct CloudHeights(Vec<f32>);
+struct CloudHeights(Vec<f32>);
 
-impl FromWorld for CloudHeights {
-    fn from_world(_: &mut World) -> Self {
+impl CloudHeights {
+    fn compute() -> Self {
         let place =
             |texel: u32| UVec2::new(texel % TILE_PX, texel / TILE_PX).as_vec2() / TILE_PX as f32;
         Self((0..TILE_PX * TILE_PX).map(place).map(height).collect())
     }
-}
 
-impl CloudHeights {
     /// What the clouds let through, a byte a texel: 255 in a gap.
     fn let_through(&self, shade: Shade) -> Vec<u8> {
         let share = |step: u8| f32::from(step) / f32::from(u8::MAX);
@@ -128,7 +129,7 @@ impl CloudHeights {
             .collect()
     }
 
-    pub(super) fn picture(&self, shade: Shade) -> Image {
+    fn picture(&self, shade: Shade) -> Image {
         let mut picture = Image::new(
             Extent3d {
                 width: TILE_PX,
@@ -151,18 +152,18 @@ impl CloudHeights {
 
 /// The picture a sun wears, and what it shows.
 #[derive(Component)]
-pub(super) struct WornShade {
+struct WornShade {
     shows: Shade,
     picture: Handle<Image>,
 }
 
 /// Puts `shade` on a sun that wears `worn`, or takes it off. The picture is made anew only for a
 /// shade of another strength or width.
-pub(super) fn dress(
+fn dress(
     sun: &mut EntityCommands,
     worn: Option<&mut WornShade>,
     shade: Option<Shade>,
-    heights: &CloudHeights,
+    heights: &mut Option<CloudHeights>,
     images: &mut Assets<Image>,
 ) {
     match (worn, shade) {
@@ -174,11 +175,20 @@ pub(super) fn dress(
         (Some(worn), Some(shade)) => {
             worn.shows = shade;
             images
-                .insert(&worn.picture, heights.picture(shade))
+                .insert(
+                    &worn.picture,
+                    heights
+                        .get_or_insert_with(CloudHeights::compute)
+                        .picture(shade),
+                )
                 .expect("a picture that the sun holds is still there");
         }
         (None, Some(shows)) => {
-            let picture = images.add(heights.picture(shows));
+            let picture = images.add(
+                heights
+                    .get_or_insert_with(CloudHeights::compute)
+                    .picture(shows),
+            );
             sun.insert((
                 DirectionalLightTexture {
                     image: picture.clone(),
@@ -192,11 +202,177 @@ pub(super) fn dress(
 
 /// Moves a sun so that its pattern lies `drift_m` to the east and south. A sun lights everything alike
 /// from any place, so nothing else changes.
-pub(super) fn drift(sun: &mut Transform, drift_m: DVec2) {
+fn drift(sun: &mut Transform, drift_m: DVec2) {
     let on_the_tile = drift_m.rem_euclid(DVec2::splat(2.0 * f64::from(HALF_TILE_M)));
     let place = on_the_tile.as_vec2();
     sun.translation = Vec3::new(place.x, 0.0, place.y);
     sun.scale = Vec3::splat(HALF_TILE_M);
+}
+
+// ---- The clouds over live Home -----------------------------------------------------------------
+
+/// What decides which clouds stand over the city.
+#[derive(SystemParam)]
+struct CityWeather<'w> {
+    game: Option<Res<'w, HomeGame>>,
+    mode: Option<Res<'w, HomeMode>>,
+    sea: Res<'w, SeaDrawn>,
+    storm: Res<'w, Storm>,
+    row: Res<'w, CityCloudsRow>,
+}
+
+impl CityWeather<'_> {
+    /// None in the preview, without the cloud sea and with the row Off. The storm, whose own clouds
+    /// darken everything, takes them away as it comes.
+    fn clouds(&self) -> CityClouds {
+        let is_live = !self
+            .mode
+            .as_ref()
+            .is_some_and(|mode| **mode == HomeMode::Preview);
+        let game = self
+            .game
+            .as_ref()
+            .filter(|_| is_live && self.sea.0 && *self.row == CityCloudsRow::On);
+        let Some(game) = game else {
+            return CityClouds::NONE;
+        };
+        let clouds = CityClouds::at(game.sim.ledger().age_seed, game.sim.tick());
+        CityClouds {
+            strength: clouds.strength * (1.0 - self.storm.share()),
+            ..clouds
+        }
+    }
+}
+
+fn daylight_of(light: Option<Res<TableLight>>) -> f32 {
+    light.map_or(1.0, |light| daylight_fraction(light.daylight_pm))
+}
+
+fn follow_the_weather(
+    weather: CityWeather,
+    light: Option<Res<TableLight>>,
+    mut clouds: ResMut<CityClouds>,
+    mut moonlight: ResMut<Moonlight>,
+) {
+    clouds.set_if_neq(weather.clouds());
+    moonlight.set_if_neq(moonlight_under(*clouds, daylight_of(light)));
+}
+
+fn shade_the_city(
+    mut commands: Commands,
+    clouds: Res<CityClouds>,
+    light: Option<Res<TableLight>>,
+    motion: Res<SeaMotion>,
+    mut heights: Local<Option<CloudHeights>>,
+    mut images: ResMut<Assets<Image>>,
+    mut suns: Query<(Entity, &mut Transform, Option<&mut WornShade>), With<PreviewSun>>,
+) {
+    let shade = Shade::of(*clouds, daylight_of(light));
+    for (sun, mut place, worn) in &mut suns {
+        let worn = worn.map(Mut::into_inner);
+        dress(
+            &mut commands.entity(sun),
+            worn,
+            shade,
+            &mut heights,
+            &mut images,
+        );
+        if shade.is_some() {
+            drift(&mut place, motion.drift_m);
+        }
+    }
+}
+
+pub(super) fn add(app: &mut App) {
+    app.init_resource::<CityClouds>()
+        .init_resource::<Moonlight>()
+        .init_resource::<CityCloudsRow>()
+        .add_systems(
+            PreUpdate,
+            read_the_city_clouds_setting.after(SettingsSystems::Apply),
+        )
+        .add_systems(
+            PostUpdate,
+            (
+                follow_the_weather,
+                shade_the_city.run_if(resource_exists::<Assets<Image>>),
+            )
+                .chain()
+                .before(TransformSystems::Propagate)
+                .run_if(in_state(AppState::Home)),
+        );
+}
+
+// ---- The row -----------------------------------------------------------------------------------
+
+/// The choice's key: `game.gfx_city_clouds` in the settings file.
+const CITY_CLOUDS_SETTING: &str = "gfx_city_clouds";
+
+/// The Game tab's "Clouds over the city" row, as the player chose.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum CityCloudsRow {
+    #[default]
+    On,
+    Off,
+}
+
+/// A stored `game.gfx_city_clouds` value that is neither `on` nor `off`.
+#[derive(Debug, PartialEq, Eq)]
+struct UnknownCityClouds(String);
+
+impl fmt::Display for UnknownCityClouds {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        write!(
+            formatter,
+            "the Clouds over the city value {:?} is not on or off",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for UnknownCityClouds {}
+
+impl CityCloudsRow {
+    const ALL: [Self; 2] = [Self::On, Self::Off];
+
+    /// The value the settings file stores.
+    fn stored(self) -> &'static str {
+        match self {
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+
+    /// The setting a stored value names; a missing one is the default.
+    fn from_stored(value: Option<&str>) -> Result<Self, UnknownCityClouds> {
+        let Some(value) = value else {
+            return Ok(Self::default());
+        };
+        Self::ALL
+            .into_iter()
+            .find(|setting| setting.stored() == value)
+            .ok_or_else(|| UnknownCityClouds(value.to_owned()))
+    }
+}
+
+/// Keeps [`CityCloudsRow`] at the stored choice. An unknown value counts as the default and is warned
+/// of once.
+fn read_the_city_clouds_setting(
+    settings: Option<Res<Settings>>,
+    mut row: ResMut<CityCloudsRow>,
+    mut has_warned: Local<bool>,
+) {
+    let stored = settings
+        .as_deref()
+        .and_then(|settings| settings.game_value(CITY_CLOUDS_SETTING));
+    let chosen = CityCloudsRow::from_stored(stored).unwrap_or_else(|unknown| {
+        let default = CityCloudsRow::default();
+        if !std::mem::replace(&mut *has_warned, true) {
+            warn!("{unknown}; it counts as {}", default.stored());
+        }
+        default
+    });
+    row.set_if_neq(chosen);
 }
 
 // ---- The clouds' shape -------------------------------------------------------------------------
@@ -253,7 +429,7 @@ mod tests {
     };
 
     fn heights() -> CloudHeights {
-        CloudHeights::from_world(&mut World::new())
+        CloudHeights::compute()
     }
 
     fn let_through(clouds: CityClouds) -> Vec<u8> {
@@ -317,11 +493,70 @@ mod tests {
         assert_eq!(Shade::of(WIDE_DAY, NIGHT), None);
     }
 
+    /// An app whose one sun stands under `clouds` by day.
+    fn sun_under(clouds: CityClouds) -> (App, Entity) {
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>()
+            .insert_resource(clouds)
+            .insert_resource(SeaMotion {
+                drift_m: DVec2::new(-10.0, 2_000.0),
+                ..default()
+            })
+            .add_systems(Update, shade_the_city);
+        let sun = app.world_mut().spawn((PreviewSun, Transform::default()));
+        let sun = sun.id();
+        app.update();
+        (app, sun)
+    }
+
+    fn picture_of(app: &App, sun: Entity) -> Option<AssetId<Image>> {
+        let texture = app.world().get::<DirectionalLightTexture>(sun);
+        texture.map(|texture| texture.image.id())
+    }
+
+    #[test]
+    fn a_sun_wears_one_picture_while_the_clouds_grow_and_takes_it_off_after_them() {
+        let (mut app, sun) = sun_under(HALF_DAY);
+        let half = picture_of(&app, sun).expect("a shade");
+        let place = *app.world().get::<Transform>(sun).unwrap();
+        // The drift is laid on the tile, 1,800 m a side.
+        assert_eq!(place.translation, Vec3::new(1_790.0, 0.0, 200.0));
+
+        app.insert_resource(WIDE_DAY);
+        app.update();
+        assert_eq!(picture_of(&app, sun), Some(half));
+
+        app.insert_resource(CityClouds::NONE);
+        app.update();
+        assert_eq!(picture_of(&app, sun), None);
+        assert!(app.world().get::<WornShade>(sun).is_none());
+    }
+
+    #[test]
+    fn a_sunny_day_leaves_the_sun_as_it_was() {
+        let (app, sun) = sun_under(CityClouds::NONE);
+        assert_eq!(picture_of(&app, sun), None);
+        assert_eq!(app.world().get(sun), Some(&Transform::default()));
+    }
+
+    #[test]
+    fn the_row_is_on_until_the_player_turns_it_off() {
+        assert_eq!(CityCloudsRow::from_stored(None), Ok(CityCloudsRow::On));
+        assert_eq!(
+            CityCloudsRow::from_stored(Some("off")),
+            Ok(CityCloudsRow::Off)
+        );
+        assert_eq!(
+            CityCloudsRow::from_stored(Some("dim")),
+            Err(UnknownCityClouds("dim".to_owned()))
+        );
+    }
+
     #[test]
     fn clouds_dim_the_moon_and_never_the_day() {
-        assert_eq!(Moonlight::under(WIDE_DAY, NOON), Moonlight(1.0));
-        assert_eq!(Moonlight::under(CityClouds::NONE, NIGHT), Moonlight(1.0));
-        let [half, wide] = [HALF_DAY, WIDE_DAY].map(|clouds| Moonlight::under(clouds, NIGHT).0);
+        assert_eq!(moonlight_under(WIDE_DAY, NOON), Moonlight(1.0));
+        assert_eq!(moonlight_under(CityClouds::NONE, NIGHT), Moonlight(1.0));
+        let [half, wide] = [HALF_DAY, WIDE_DAY].map(|clouds| moonlight_under(clouds, NIGHT).0);
         assert!(0.0 < wide && wide < half && half < 1.0, "{wide}, {half}");
     }
 }

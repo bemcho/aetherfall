@@ -46,6 +46,7 @@ use super::{
     follow_the_daylight,
     lightning::{Glow, LightningWorld},
     smoothstep,
+    spells::CityClouds,
 };
 use crate::{
     AppState, GameFlags,
@@ -151,9 +152,9 @@ const TURN_RADPS: f64 = 1.6 / 4_000.0;
 
 /// How far the wind has carried the sea, and the ring has turned, since the game started.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
-struct SeaMotion {
-    drift_m: DVec2,
-    turn: f64,
+pub(super) struct SeaMotion {
+    pub(super) drift_m: DVec2,
+    pub(super) turn: f64,
 }
 
 impl SeaMotion {
@@ -168,18 +169,23 @@ fn blow(
     time: Res<Time<Virtual>>,
     reduced: Option<Res<ReduceMotion>>,
     storm: Res<Storm>,
+    clouds: Res<CityClouds>,
     mut motion: ResMut<SeaMotion>,
 ) {
     if reduced.is_some_and(|reduced| reduced.on()) {
         return;
     }
-    let wind = Weather::at(*storm).wind;
+    let wind = Weather::at(*storm, *clouds).wind;
     motion.advance(time.delta_secs_f64(), f64::from(wind));
 }
 
 // ---- From fair weather to the storm ----------------------------------------------------------
 
-/// What the storm makes of the clouds: every number that shapes them.
+/// How closed the upper cloud is while clouds shade the city: enough to say where the shade comes
+/// from (chosen on pictures, 23/12/2026).
+const CLOSED_OVER_THE_CITY: f32 = 0.35;
+
+/// What the storm, and a clouded day over the city, make of the clouds: every number that shapes them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Weather {
     storm: f32,
@@ -199,9 +205,9 @@ struct Weather {
 }
 
 impl Weather {
-    fn at(storm: Storm) -> Self {
+    fn at(storm: Storm, clouds: CityClouds) -> Self {
         let s = storm.share();
-        let closed = smoothstep(0.1, 1.0, s);
+        let closed = smoothstep(0.1, 1.0, s).max(CLOSED_OVER_THE_CITY * clouds.strength);
         Self {
             storm: s,
             wind: 1.0 + 1.4 * s,
@@ -320,6 +326,7 @@ struct SeaFrame {
     to_sun: Vec3,
     daylight: f32,
     storm: Storm,
+    clouds: CityClouds,
     motion: SeaMotion,
     clock_s: f32,
     knows_the_island: bool,
@@ -329,7 +336,7 @@ struct SeaFrame {
 impl SeaFrame {
     /// The sky behind the clouds of this frame.
     fn clear_sky(&self) -> ClearSkyUniform {
-        let weather = Weather::at(self.storm);
+        let weather = Weather::at(self.storm, self.clouds);
         ClearSkyUniform::at(self.to_sun, self.daylight, self.storm).over_land(
             land_light(self.daylight, self.storm),
             weather.haze_m,
@@ -339,7 +346,7 @@ impl SeaFrame {
 
     fn uniform(&self) -> SeaUniform {
         let light = SeaLight::at(self.daylight, self.storm);
-        let weather = Weather::at(self.storm);
+        let weather = Weather::at(self.storm, self.clouds);
         let drift = self.motion.drift_m.as_vec2();
         let (turn_sin, turn_cos) = self.motion.turn.sin_cos();
         SeaUniform {
@@ -554,6 +561,7 @@ impl CloudSea {
 #[derive(SystemParam)]
 pub(super) struct SeaWorld<'w, 's> {
     storm: Res<'w, Storm>,
+    clouds: Res<'w, CityClouds>,
     motion: Res<'w, SeaMotion>,
     clock: Res<'w, WeatherClock>,
     suns: Query<'w, 's, &'static Transform, With<PreviewSun>>,
@@ -567,6 +575,7 @@ impl SeaWorld<'_, '_> {
             to_sun: self.suns.single().map_or(Vec3::Y, |sun| *sun.back()),
             daylight,
             storm: *self.storm,
+            clouds: *self.clouds,
             motion: *self.motion,
             clock_s: self.clock.seconds(),
             knows_the_island: outline_belongs_to(INSTALLED.heights_pin),
@@ -779,6 +788,7 @@ pub(super) mod tests {
             to_sun: Vec3::Y,
             daylight,
             storm,
+            clouds: CityClouds::NONE,
             motion: SeaMotion::default(),
             clock_s: 0.0,
             knows_the_island: true,
@@ -841,6 +851,26 @@ pub(super) mod tests {
             assert_rgb(light.low, low, "low");
             assert_rgb(light.under, under, "under");
         }
+    }
+
+    #[test]
+    fn a_clouded_day_closes_the_upper_cloud_a_little_and_leaves_the_sea_alone() {
+        let clouded = CityClouds {
+            strength: 1.0,
+            width: 1.0,
+        };
+        let fair = Weather::at(Storm::default(), CityClouds::NONE);
+        let day = Weather::at(Storm::default(), clouded);
+        assert_eq!(day.closed, CLOSED_OVER_THE_CITY);
+        assert_eq!(
+            (day.wind, day.cover_m, day.tall, day.sea_extinction),
+            (fair.wind, fair.cover_m, fair.tall, fair.sea_extinction)
+        );
+        let full = Storm::at(1.0);
+        assert_eq!(
+            Weather::at(full, clouded),
+            Weather::at(full, CityClouds::NONE)
+        );
     }
 
     #[test]
@@ -937,8 +967,8 @@ pub(super) mod tests {
                     let moved = (after.sky - before.sky).abs().max_element();
                     assert!(moved < 0.012, "the sky's light jumps by {moved}");
                 }
-                let [before, after] =
-                    [at(step - 1), at(step)].map(|s| Weather::at(Storm::at(s)).ring_keys());
+                let [before, after] = [at(step - 1), at(step)]
+                    .map(|s| Weather::at(Storm::at(s), CityClouds::NONE).ring_keys());
                 assert!((after.element_sum() - 1.0).abs() < 1.0e-5, "{after}");
                 assert!((after - before).abs().max_element() < 0.02, "{after}");
             }
