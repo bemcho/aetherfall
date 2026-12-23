@@ -74,12 +74,13 @@ const RESOLUTION_KEY: KeyCode = KeyCode::Numpad4;
 /// prints it.
 const OUTLINE_CITY_PIN: &str = "9c9e82f7c53e113a714d51e49fbf792aacc246042755d293ee56c1644c67f6a6";
 
-/// How finely the sea is marched. Full stands until the owner has judged both in the game; the
-/// other goes before the merge.
+/// How finely the sea is marched, against the picture as it is drawn. A march of the full picture
+/// costs nearly three times the whole frame where the horizon shows, and no still tells it from the
+/// half; it stands behind a key to compare the two in motion.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum SeaResolution {
-    #[default]
     Full,
+    #[default]
     Half,
 }
 
@@ -1220,8 +1221,8 @@ pub(super) mod tests {
     #[test]
     fn the_hand_keys_work_only_with_agent_playtest() {
         let scratch = Scratch::new("cloud-sea-keys");
-        let untouched = (Storm::default(), SeaResolution::Full);
-        let stepped_once = (Storm::at(STORM_STEP), SeaResolution::Half);
+        let untouched = (Storm::default(), SeaResolution::Half);
+        let stepped_once = (Storm::at(STORM_STEP), SeaResolution::Full);
         for (flags, expected) in [
             (&["--rock-city"][..], untouched),
             (&["--rock-city", "--agent-playtest"], stepped_once),
@@ -1269,7 +1270,7 @@ pub(super) mod tests {
 
     #[test]
     fn full_and_half_resolution_change_places() {
-        assert_eq!(SeaResolution::default(), SeaResolution::Full);
+        assert_eq!(SeaResolution::default(), SeaResolution::Half);
         assert_eq!(SeaResolution::Full.budget().downscale, 1);
         assert_eq!(SeaResolution::Full.other().budget().downscale, 2);
         assert_eq!(SeaResolution::Full.other().other(), SeaResolution::Full);
