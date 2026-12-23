@@ -34,6 +34,8 @@ give_up() {
 
 finish() {
     status=$?
+    # A closed window sends its signal twice, and the second one would stop this.
+    trap '' HUP INT TERM
     release_lock
     [ -z "$temporary" ] || rm -f -- "${temporary:?}"
     restore_terminal
@@ -564,7 +566,7 @@ install_city() {
     fi
     mkdir -p "$data"
     try_lock ||
-        stop "cannot make the lock folder $lock. If another installation is running, wait for it. If none is, a crash or a power cut left that folder: delete it and run this again."
+        stop "cannot make the lock folder $lock. If another installation is running, wait for it. If none is, a crash or a power cut left that folder: delete it, and any folder $data/.install-city.* too, and run this again."
     find_archive
     run_city_installer "$archive" ||
         give_up $? 'the city was not installed, see the line above. Then run this again.'
@@ -625,9 +627,10 @@ folder_kb() {
     du -sk "$@" | awk '{ total += $1 } END { print total }'
 }
 
-# A city that was unpacked by hand keeps the archive's read-only files, so all are made writable.
+# A city that was unpacked by hand can have read-only folders, and nothing in those can be deleted.
+# The files stay as they are: one may have a second name elsewhere, which shares its permissions.
 remove_folder() {
-    chmod -R u+rwX "$1" && rm -rf -- "${1:?}" ||
+    find "$1" -type d ! -perm -700 -exec chmod u+rwx {} \; && rm -rf -- "${1:?}" ||
         give_up $? "$1 could not be deleted completely. Delete it by hand."
     say "Deleted $1."
 }

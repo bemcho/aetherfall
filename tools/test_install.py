@@ -31,7 +31,7 @@ BASH = shutil.which("bash")
 RELEASE = "release-test-r9"
 ARCHIVE = "aetherfall-city-r9.zip"
 PLAIN_TOOLS = ("sh", "awk", "sed", "cat", "rm", "mkdir", "mv", "cp", "chmod", "mktemp", "dirname",
-               "wc", "du", "sort", "tr", "head", "sha256sum", "sleep", "rmdir")
+               "wc", "du", "sort", "tr", "head", "sha256sum", "sleep", "rmdir", "find")
 
 ARCHIVE_QUESTION = "Delete these downloaded city files"
 OTHER_CITY_QUESTION = "Delete another city version"
@@ -749,6 +749,7 @@ class SafeStops(Installation):
         run = self.install()
         self.assert_stopped(run, str(lock))
         self.assertIn("If none is, a crash or a power cut left that folder: delete it", run.output)
+        self.assertIn(".install-city.", run.output)
         self.assertTrue(lock.is_dir())
         self.assertEqual(self.server.requests, [])
 
@@ -768,6 +769,27 @@ class SafeStops(Installation):
         self.assert_done(self.install())
         self.assert_city_installed()
         self.assertEqual(len(self.server.requests), 1)
+
+    def signal_again_during(self, tool):
+        """A closed window ends its programs twice: the second time may come during the clean-up."""
+        first_on_path = self.scratch / f"signalling {tool}"
+        first_on_path.mkdir()
+        program = first_on_path / tool
+        # It leaves the path before it starts the real tool: that may itself look for the next one.
+        program.write_text(f'#!/bin/sh\nkill -"$FAKE_UNPACK_SIGNAL" 0\nPATH="$PLAIN_PATH"\nexec {tool} "$@"\n')
+        program.chmod(0o755)
+        self.environment["PLAIN_PATH"] = str(self.programs)
+        self.environment["PATH"] = f"{first_on_path}:{self.programs}"
+
+    def test_a_second_signal_does_not_stop_the_clean_up(self):
+        for tool in ("chmod", "rm", "rmdir"):
+            self.signal_again_during(tool)
+            for name, code in (("HUP", 129), ("INT", 130), ("TERM", 143)):
+                with self.subTest(tool=tool, signal=name):
+                    self.environment["FAKE_UNPACK_SIGNAL"] = name
+                    run = self.install()
+                    self.assertEqual(run.code, code, run.output)
+                    self.assertEqual([entry.name for entry in self.data.iterdir()], ["downloads"])
 
     def test_a_script_cut_short_anywhere_does_nothing(self):
         script = SCRIPT.read_bytes().rstrip(b"\n")
@@ -887,6 +909,13 @@ class CleaningUp(Installation):
         self.assertFalse(self.download.exists())
         self.assertFalse(any(path.exists() for path in (*self.old_cities, *self.leftovers)))
         self.assert_city_installed()
+
+    def test_deleting_a_city_leaves_a_shared_file_read_only_under_its_other_name(self):
+        shared = self.scratch / "shared wall"
+        shared.hardlink_to(self.old_cities[0] / "city/wall.glb")
+        self.clean_up({OTHER_CITY_QUESTION: "y"})
+        self.assertFalse(self.old_cities[0].exists())
+        self.assertEqual(shared.stat().st_mode & 0o777, 0o444)
 
     def test_a_yes_to_one_question_deletes_that_alone(self):
         for question in (LEFTOVER_QUESTION, OTHER_CITY_QUESTION, ARCHIVE_QUESTION):

@@ -54,7 +54,11 @@ function Invoke-WithVariable([string]$Name, [string]$Value, [scriptblock]$Action
     $before = [Environment]::GetEnvironmentVariable($Name)
     [Environment]::SetEnvironmentVariable($Name, $Value)
     try { & $Action }
-    finally { [Environment]::SetEnvironmentVariable($Name, $before) }
+    finally {
+        # Newer PowerShell would keep an empty variable instead of none, and Cargo refuses that.
+        if ($null -eq $before) { Remove-Item -LiteralPath "Env:$Name" -ErrorAction SilentlyContinue }
+        else { [Environment]::SetEnvironmentVariable($Name, $before) }
+    }
 }
 
 function Test-Checkout([string]$Folder) {

@@ -69,6 +69,8 @@ mkdir -p "$data"
 unpacked=
 lock_held=
 cleanup() {
+    # A closed window sends its signal twice, and the second one would stop this.
+    trap '' HUP INT TERM
     if [ -n "$unpacked" ]; then
         chmod -R u+rwX "$unpacked"
         rm -rf "${unpacked:?}"
@@ -84,7 +86,7 @@ trap 'exit 143' TERM
 # One run at a time installs into the data folder. install.sh takes this lock itself and says so.
 if [ "${AETHERFALL_LOCK_HELD:-}" != "$lock" ]; then
     mkdir "$lock" 2> /dev/null ||
-        fail "cannot make the lock folder $lock. If another installation is running, wait for it. If none is, a crash or a power cut left that folder: delete it and run this again."
+        fail "cannot make the lock folder $lock. If another installation is running, wait for it. If none is, a crash or a power cut left that folder: delete it, and any folder $data/.install-city.* too, and run this again."
     lock_held=$lock
 fi
 # Unpacked beside its final place, so that the last step is one rename.
