@@ -139,6 +139,11 @@ const FOG_TORN_M: f32 = 230.0;
 const FOG_REACH_M: f32 = 830.0;
 // No hole opens nearer to the rim than this.
 const FOG_CLOSED_M: f32 = 250.0;
+// Nearer than FOG_DIPS_M a hole is only a dip down to FOG_DIP_M with fog at its bottom: through a deeper one the dark
+// under the clouds shows with a hard rim. From FOG_OPEN_M on it goes right through.
+const FOG_DIP_M: f32 = -190.0;
+const FOG_DIPS_M: f32 = 350.0;
+const FOG_OPEN_M: f32 = 520.0;
 // Extinction per metre under its soft top.
 const FOG_EXTINCTION: f32 = 0.2;
 // The share of the height over its highest line that is a safe way to it.
@@ -591,7 +596,8 @@ fn fog_line(place: vec2<f32>) -> f32 {
 fn fog_bank(line: f32, out: f32, hole: f32) -> f32 {
     let level = mix(line, FOG_BANK_M, smoothstep(0.0, FOG_LEVEL_AT_M, out));
     let torn = (out - FOG_TORN_M) / ((FOG_REACH_M - FOG_TORN_M) / 1.5) + hole;
-    return mix(level, FOG_FLOOR_M, smoothstep(0.0, 1.0, torn) * smoothstep(FOG_CLOSED_M, FOG_CLOSED_M + 250.0, out));
+    let bottom = mix(FOG_DIP_M, FOG_FLOOR_M, smoothstep(FOG_DIPS_M, FOG_OPEN_M, out));
+    return mix(level, bottom, smoothstep(0.0, 1.0, torn) * smoothstep(FOG_CLOSED_M, FOG_CLOSED_M + 250.0, out));
 }
 
 // How far it is at least to the next place that could hold fog; 0 where it could be.
@@ -630,12 +636,11 @@ fn fog_top(p: vec3<f32>, ground: FogGround, spot: f32) -> f32 {
 }
 
 // The fog's extinction `under` metres below its top. At the waterfall the top is softer: the water is lost slowly. Outward
-// it grows nearly as sharp as the clouds. Where the top sinks into a hole the fog thins, so that the hole has no hard rim.
+// it grows nearly as sharp as the clouds.
 fn fog_at(p: vec3<f32>, ground: FogGround, under: f32) -> f32 {
     let at_the_rock = mix(22.0, 55.0, ground.fall);
     let soft = mix(at_the_rock, 14.0, smoothstep(150.0, 420.0, ground.out));
-    let whole = mix(0.03, 1.0, smoothstep(-275.0, -185.0, p.y + under));
-    return FOG_EXTINCTION * whole * smoothstep(0.0, soft, under) * smoothstep(FOG_FLOOR_M, FOG_FLOOR_M + 30.0, p.y);
+    return FOG_EXTINCTION * smoothstep(0.0, soft, under) * smoothstep(FOG_FLOOR_M, FOG_FLOOR_M + 30.0, p.y);
 }
 
 // ---- Light ----------------------------------------------------------------------------------------------
