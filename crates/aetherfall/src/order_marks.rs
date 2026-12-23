@@ -32,7 +32,10 @@ use crate::{
 
 /// Each further mark on one spot is this many times as wide as the one before, so that it rings it.
 const NEST_GROWTH: f32 = 1.6;
-/// How high a mark lies over the deck: above the fog of war, which would dim it out of sight.
+/// The widest mark, in those steps. Further ones on the spot fall together with it, or they would
+/// circle squads nobody aimed at.
+const WIDEST_NEST: u16 = 3;
+/// How high a mark lies over the deck: on a level one above the fog of war, which would dim it.
 const MARK_LIFT_M: f32 = FOG_LIFT_M + 0.06;
 /// Each later mark lies this much higher, so that rings which cross do not flicker.
 const STACK_M: f32 = 0.005;
@@ -206,7 +209,7 @@ fn numbered(aims: &[(Intent, Spot)]) -> Vec<OrderMark> {
             .map(|older| older.nest + 1)
             .max()
             .unwrap_or_default()
-            .max(intent.first_nest());
+            .clamp(intent.first_nest(), WIDEST_NEST);
         marks.push(OrderMark {
             intent,
             spot,
@@ -327,7 +330,8 @@ fn place_order_marks(
         let Ok(mut node) = compact_rings.get_mut(compact.node()) else {
             continue;
         };
-        // Not held back by the rim, where the marks on one spot would else fall together.
+        // Not held back by the rim: the marks on one spot would fall together there, and an
+        // attack's would hide behind the enemy's sign.
         let growth = NEST_GROWTH.powi(i32::from(mark.nest));
         let Some(site) = site_of(&game.sim, &sections, mark) else {
             visibility.set_if_neq(Visibility::Hidden);
@@ -1033,5 +1037,9 @@ mod tests {
                 "a gap between {inner} and {outer}"
             );
         }
+
+        let aim = (Intent::Attack, marks[0].mark.spot);
+        let nests: Vec<_> = numbered(&[aim; 5]).iter().map(|mark| mark.nest).collect();
+        assert_eq!(nests, [1, 2, 3, 3, 3]);
     }
 }
