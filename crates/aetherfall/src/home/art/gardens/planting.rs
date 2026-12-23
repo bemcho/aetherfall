@@ -404,6 +404,8 @@ pub(super) fn adopt_surfaces(
             material.base = surface.clone();
             material.base.reflectance = PLANT_REFLECTANCE;
             material.base.diffuse_transmission = meshes.leaf_light;
+            // The shader asks for the sun once for both sides of a leaf, so they lie at one place.
+            material.base.thickness = 0.0;
             meshes.full_glow = surface.emissive;
             meshes.adopted = true;
         }
