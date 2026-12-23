@@ -1181,7 +1181,8 @@ mod tests {
     }
 
     /// A GLB of these `nodes`, the first its root. Mesh 0 is one triangle with its corners at the
-    /// origin, 1 m east and 1 m up, drawn twice: as masonry and as a shrub.
+    /// origin, 1 m east and 1 m up, drawn twice: as masonry and as a shrub. Mesh 1 is the same
+    /// triangle in glass.
     fn glb_of(nodes: &str) -> Vec<u8> {
         glb_with_mesh_named("wall", nodes)
     }
@@ -1194,8 +1195,13 @@ mod tests {
             "meshes": [{"name": "MESH_NAME", "primitives": [
                 {"attributes": {"POSITION": 0}, "indices": 1, "material": 0},
                 {"attributes": {"POSITION": 0}, "indices": 1, "material": 1}
+            ]}, {"name": "window", "primitives": [
+                {"attributes": {"POSITION": 0}, "indices": 1, "material": 2}
             ]}],
-            "materials": [{"name": "Basalt"}, {"name": "Canopy | Heather"}],
+            "materials": [
+                {"name": "Basalt"}, {"name": "Canopy | Heather"},
+                {"name": "Glass", "alphaMode": "BLEND"}
+            ],
             "accessors": [
                 {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
                  "min": [0, 0, 0], "max": [1, 1, 0]},
@@ -1732,6 +1738,8 @@ mod tests {
         };
         assert_eq!(count(r#"[{"mesh": 0}]"#), 2);
         assert_eq!(count(r#"[{"name": "wheel", "mesh": 0}]"#), 0);
+        let with_glass = r#"[{"mesh": 0, "children": [1]}, {"mesh": 1}]"#;
+        assert_eq!(count(with_glass), 2, "a look goes on through glass");
         assert!(ground::island_faces(b"glTF", Affine3A::IDENTITY, &turning).is_none());
     }
 

@@ -3,9 +3,15 @@
 //!
 //! The island is no closed body. Where other parts stand on it, it has only its underside, and
 //! what is seen between those parts lies deeper than the ground beside them. So a cell tells which
-//! of its faces it has, and it is trusted only as far as every half metre of it bears that out.
+//! of its faces it has, and it is trusted only as far as the faces over and under every half metre
+//! of it bear that out.
 //!
-//! Nothing narrower than [`COLUMN_M`] is noticed.
+//! **What goes unnoticed.** In level and sloping faces, a gap narrower than [`COLUMN_M`]. Upright
+//! faces are not looked at, so an opening in an upright wall of the island goes unnoticed at any
+//! size, and a look that enters by it can go on past the end told here. Today's island has such
+//! openings. In today's city other opaque parts, mostly the cliff, stopped every such look that was
+//! tried, but nothing in the game checks that they do. So a new city release needs the check against
+//! the real city again: some opaque part must stop every look before its beam's end.
 
 use std::ops::RangeInclusive;
 

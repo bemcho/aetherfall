@@ -9,8 +9,10 @@
 //!   have an outline of at most five edges, drawn outward only.
 //! - **When in doubt** Bevy's planes stay: with no grid, an eye that is not clear of the city, or an
 //!   outline that cannot be drawn.
-//! - **Which planes.** Bevy tests a caster against the four sides and the far plane, and never
-//!   against the near one. Nothing else of a map changes, so no shadow that is kept looks different.
+//! - **Which planes.** Bevy's processor test takes the four sides and the far plane, never the near
+//!   one. Its test on the card never takes the far one. The processor tests first, so the fifth
+//!   edge, which goes into the far plane, works there. Nothing else of a map changes, so no shadow
+//!   that is kept looks different.
 //! - Plants are kept by the boxes the gardens give them, which already hold their sway.
 //! - **`gt_*`.** None fits: `gt_gpu` sizes the shadow maps, and no template crate culls casters.
 
@@ -37,7 +39,7 @@ const BEAMS_DOWN: u16 = 18;
 const STEP_SHARE: f32 = 0.04;
 const STEP_M: f32 = 0.5;
 
-/// The planes Bevy tests a caster against.
+/// The planes Bevy's processor tests a caster against.
 const TESTED_PLANES: [usize; 5] = [0, 1, 2, 3, ViewFrustum::FAR_PLANE_IDX];
 /// Neighbouring edges closer than this to parallel, as the sine between them, meet too far out.
 const LEAST_TURN: f32 = 1e-5;
@@ -418,7 +420,7 @@ mod tests {
     use bevy::{
         camera::{primitives::Aabb, visibility::CascadesVisibleEntities},
         light::{
-            DirectionalLightShadowMap, cascade::build_directional_light_cascades,
+            DirectionalLightShadowMap, LightPlugin, cascade::build_directional_light_cascades,
             check_dir_light_mesh_visibility, update_directional_light_frusta,
         },
         math::Affine3A,
@@ -542,7 +544,7 @@ mod tests {
         (inside && along > 0.0).then_some(along)
     }
 
-    /// Bevy's own light systems with ours among them, over one city.
+    /// One city with a sun and a camera, under Bevy's own light systems with ours among them.
     struct Scene {
         app: App,
         sun: Entity,
@@ -550,21 +552,38 @@ mod tests {
     }
 
     impl Scene {
+        /// Only the systems a sun needs, in an order of the test's own.
         fn over(city: CoverMap) -> Self {
             let mut app = App::new();
-            app.add_plugins(TaskPoolPlugin::default())
-                .insert_resource(DirectionalLightShadowMap { size: MAP_TEXELS })
-                .insert_resource(city)
-                .add_systems(
-                    Update,
-                    (
-                        build_directional_light_cascades,
-                        update_directional_light_frusta,
-                        leave_out_what_shades_nothing_in_the_picture,
-                        check_dir_light_mesh_visibility,
-                    )
-                        .chain(),
-                );
+            app.add_plugins(TaskPoolPlugin::default()).add_systems(
+                Update,
+                (
+                    build_directional_light_cascades,
+                    update_directional_light_frusta,
+                    leave_out_what_shades_nothing_in_the_picture,
+                    check_dir_light_mesh_visibility,
+                )
+                    .chain(),
+            );
+            Self::in_app(app, city)
+        }
+
+        /// Our system as the game adds it, beside Bevy's light plugin and what that cannot run
+        /// without.
+        fn as_the_game_orders_it(city: CoverMap) -> Self {
+            let mut app = App::new();
+            app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
+                .init_asset::<Image>()
+                .init_asset::<GizmoAsset>()
+                .add_plugins(LightPlugin)
+                .insert_resource(State::new(AppState::Home));
+            add(&mut app);
+            Self::in_app(app, city)
+        }
+
+        fn in_app(mut app: App, city: CoverMap) -> Self {
+            app.insert_resource(DirectionalLightShadowMap { size: MAP_TEXELS })
+                .insert_resource(city);
             let world = app.world_mut();
             let view = world.spawn((Camera3d::default(), lens(USUAL))).id();
             let sun = world
@@ -652,6 +671,12 @@ mod tests {
                     InheritedVisibility::VISIBLE,
                 ))
                 .id()
+        }
+
+        /// Whether Bevy's own planes would keep a caster that is in none of the maps.
+        fn only_bevy_keeps(&self, caster: Entity, at: Vec3, half_m: f32) -> bool {
+            self.maps_with(caster).is_empty()
+                && self.bevys_maps().iter().any(|map| keeps(map, at, half_m))
         }
 
         /// The maps Bevy's own check draws the caster into.
@@ -801,28 +826,54 @@ mod tests {
         }
     }
 
+    fn eye_on_the_middle() -> Transform {
+        Transform::from_xyz(0.0, 30.0, 20.0).looking_at(Vec3::ZERO, Vec3::Y)
+    }
+
+    /// A place 300 m toward the sun, so far aside that its shadow misses what that eye sees.
+    fn far_off_and_aside() -> Vec3 {
+        let to_the_sun = *todays_sun().back();
+        to_the_sun * 300.0 + to_the_sun.cross(Vec3::Y).normalize() * 150.0
+    }
+
     #[test]
     fn a_tower_toward_the_sun_stays_only_while_its_shadow_falls_into_the_picture() {
         let mut scene = Scene::over(level_island());
-        let to_the_sun = *todays_sun().back();
-        let aside = to_the_sun.cross(Vec3::Y).normalize();
-        let eye = Transform::from_xyz(0.0, 30.0, 20.0).looking_at(Vec3::ZERO, Vec3::Y);
-        let far_off = to_the_sun * 300.0;
+        let eye = eye_on_the_middle();
+        let far_off = *todays_sun().back() * 300.0;
         let shading = scene.stand(far_off, 5.0);
-        let missing = scene.stand(far_off + aside * 150.0, 5.0);
+        let missing = scene.stand(far_off_and_aside(), 5.0);
 
         scene.look(eye, lens(USUAL));
 
         assert!(!keeps(&picture_from(&eye), far_off, 5.0), "in sight");
         assert_shades(&scene, shading, &eye, Vec3::ZERO);
-        assert!(scene.maps_with(missing).is_empty());
-        assert!(
-            scene
-                .bevys_maps()
-                .iter()
-                .any(|map| keeps(map, far_off + aside * 150.0, 5.0)),
-            "Bevy alone draws it"
-        );
+        assert!(scene.only_bevy_keeps(missing, far_off_and_aside(), 5.0));
+    }
+
+    /// Without an order between the two, Bevy's check may still come second by chance, so the
+    /// schedule itself is asked too.
+    #[test]
+    fn the_planes_are_laid_before_bevys_check_of_the_same_frame() {
+        let mut scene = Scene::as_the_game_orders_it(level_island());
+        let missing = scene.stand(far_off_and_aside(), 5.0);
+
+        scene.look(eye_on_the_middle(), lens(USUAL));
+
+        assert!(scene.only_bevy_keeps(missing, far_off_and_aside(), 5.0));
+        let world = scene.app.world();
+        let planes = world
+            .component_id::<CascadesFrusta>()
+            .expect("the planes are registered");
+        let unordered = world
+            .resource::<Schedules>()
+            .get(PostUpdate)
+            .expect("the schedule")
+            .graph()
+            .conflicting_systems()
+            .iter()
+            .any(|(.., over)| over.contains(&planes));
+        assert!(!unordered, "nothing orders two systems that use the planes");
     }
 
     #[test]
@@ -842,11 +893,7 @@ mod tests {
 
         assert!((over_the_shoulder - eye.translation).dot(*eye.forward()) < 0.0);
         assert_shades(&scene, shading, &eye, shaded);
-        assert!(scene.maps_with(missing).is_empty());
-        assert!(
-            scene.bevys_maps().iter().any(|map| keeps(map, behind, 0.5)),
-            "Bevy alone draws it"
-        );
+        assert!(scene.only_bevy_keeps(missing, behind, 0.5));
     }
 
     /// What a camera with the usual window has in its picture.
@@ -1021,9 +1068,8 @@ mod tests {
 
     #[test]
     fn without_a_ground_or_from_under_the_surface_bevys_planes_stay() {
-        let over = Transform::from_xyz(0.0, 30.0, 20.0).looking_at(Vec3::ZERO, Vec3::Y);
-        assert_bevys_planes_stay(CoverMap::given_up(), over);
-        assert_bevys_planes_stay(CoverMap::still_reading(), over);
+        assert_bevys_planes_stay(CoverMap::given_up(), eye_on_the_middle());
+        assert_bevys_planes_stay(CoverMap::still_reading(), eye_on_the_middle());
         let under = Transform::from_xyz(0.0, -30.0, 20.0).looking_at(Vec3::ZERO, Vec3::Y);
         assert_bevys_planes_stay(level_island(), under);
     }
