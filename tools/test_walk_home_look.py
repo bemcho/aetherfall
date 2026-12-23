@@ -24,7 +24,7 @@ SHADOW_SHOTS = ("settings-row", "opening-off", "opening-on", "close-on", "close-
                 "close-off-night", "close-off-again-night", "opening-off-night",
                 "opening-on-night", "opening-off-again-night")
 # Where the walk clicks: Pause's Settings row and the Game tab. The keys do the rest.
-PAUSE_SETTINGS, GAME_TAB = "1280:800", "1430:138"
+PAUSE_SETTINGS, GAME_TAB = "1280:800", "1430:114"
 # Down from the tab's first row to Sun shadows and one step of its choice; then up past the first
 # row and Back to Apply.
 STEP_SUN_SHADOWS = "key:Down:0.1 sleep:0.2 key:Right:0.1 sleep:0.2"
@@ -144,7 +144,7 @@ class FakeGame:
         self.date_the_pictures(night)
 
     def run_the_clock(self):
-        self.inputs("key:minus:0.1")
+        self.inputs("key:0:0.1")
         self.wait("Home speed: 1x")
 
     def pause_the_clock(self):

@@ -167,9 +167,9 @@ cargo run -p aetherfall -- --home --new --home-script '1 Dismiss(StartCard);1 As
 
 At Home, Enter presses the start card's Begin. At the Call on day 15, Enter
 passes Nadia's box, and Enter again on the Sealing banner answers the Call: Home
-runs to the Weighing gate and saves. The match that follows is not built yet, so
-Home holds at the gate. Space pauses or resumes, Minus
-sets 1× and Equal sets 3× (locked before day 16 without `--home-debug`). Arrows,
+runs to the Weighing gate, saves and holds there for the battle. Space pauses or
+plays, 0 sets normal speed, Minus 2× and Equal 3× (at Home locked before day 16
+without `--home-debug`), at Home and in a battle. Arrows,
 the screen edge and middle drag pan; the wheel zooms. Escape opens Pause.
 
 | Input | Action at Home |
@@ -230,6 +230,10 @@ opens it in the game.
 layout change, and the staged saves under `data/home/saves/` from their logs.
 
 ### Battle scenarios
+
+A Weighing and an F9 try-out open paused. Play, a faster speed or the first order
+starts time. Orders given in a later pause wait for play. A battle that the flags
+themselves ask for runs from its first frame, unless `--paused-start` is given.
 
 Pass `--scenario` to start in battle. [Skeleton](data/scenarios/skeleton.ron)
 starts with a Bulwark Squad on Stillhold. [Sink Flood and Fall](data/scenarios/sink_flood_and_fall.ron)
@@ -340,6 +344,7 @@ from the environment and drop the old `--show-frame-rate` flag before starting.
 | `--fade-rock` | Fade the island decks and rock to reveal their supports. |
 | `--skip-menu` | Start directly in battle. |
 | `--agent-playtest` | Enable F12 to quit and F3 to show the Rock City preview over live Home, log playtest diagnostics and prevent news fetches and browser launches. |
+| `--paused-start` | Open a battle paused, also where it would run at once, as with `--agent-playtest` or `--scenario`. |
 | `--trace-frames FILE` | Write one CSV row per frame of the state the launch opens: the battle, or Home with `--home`. Without `--home` this flag starts directly in battle. |
 | `--slow-spots DIR` | Record where the City is slow into a new folder under DIR (absolute): every frame in `frames.csv`, and for each slow place a row in `spots.csv`, a picture and a shot file (`--rock-city --capture spot-01.ron --capture-out FOLDER` films it). `elapsed_s` counts seconds spent at Home; `hour_after_dawn` is in hours, of the 24 of the City's day, from the start of its dawn. A picture that cannot be read ends the pictures, not the rows. |
 | `--slow-spots-below FPS` | With `--slow-spots`: the last second, rolling with the frames, is slow under FPS, 5 to 240, default 25. A sudden fall under 60 % of the median of the last 10 s is recorded too, so a fall through the limit is a `drop` first and `below` 5 s later if it lasts. |

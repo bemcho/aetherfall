@@ -69,7 +69,7 @@ cp -- "$log" "$first_log"
 
 # The loaded Month is paused. Run it, so that only the preview can hold the clock.
 steps='waitlog:Home\s[0-9]+:\sloaded\s.*/home/save\.ron\shash\s[0-9a-f]{16}$:60 sleep:2 shot:loaded'
-steps="$steps key:minus:0.1 waitlog:Home\sspeed:\s1x\$:15 sleep:3"
+steps="$steps key:0:0.1 waitlog:Home\sspeed:\s1x\$:15 sleep:3"
 steps="$steps key:F3:0.2 waitlog:Home\sview:\sRock\sCity\sat\stick\s:15 sleep:5 shot:rock-city"
 steps="$steps key:F3:0.2 waitlog:Home\sview:\slive\sHome\sat\stick\s:15 sleep:1 shot:home-again"
 steps="$steps waitlog:Home\s120\shash\s:45"

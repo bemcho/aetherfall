@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use af_home::rate::HomeSpeed;
 use af_sim::{Action as SimAction, Dest, IslandId, Layer, Place, Pos2, Squad, SquadId};
 use bevy::{
     camera::NormalizedRenderTarget,
@@ -20,13 +21,14 @@ use bevy::{
     window::{PrimaryWindow, WindowEvent},
 };
 use gt_camera::OrbitCamera;
+use gt_hud::keys_on_world;
 use gt_select::is_drag;
-use gt_settings::{Actions, Binding, Bindings, settings_closed};
+use gt_settings::{Actions, Binding, Bindings, Dialog, settings_closed};
 
 use crate::{
     Action, AppState, GameFlags, MatchSystems,
     convert::metres,
-    driver::{Driver, Match},
+    driver::{BattlePace, Driver, Match},
     pause::pause_closed,
     pick::{
         Button, Clicked, DeckHit, DeckSurface, OrderMode, order_for, pylon_on, ray_to_deck, to_pos2,
@@ -205,7 +207,33 @@ pub(crate) fn add_input(app: &mut App) {
                 .run_if(in_state(AppState::Match))
                 .run_if(pause_closed)
                 .run_if(settings_closed()),
+        )
+        .add_systems(
+            Update,
+            speed_on_key
+                .in_set(MatchSystems::Input)
+                .run_if(in_state(AppState::Match))
+                .run_if(keys_on_world())
+                .run_if(not(any_with_component::<Dialog>))
+                .run_if(pause_closed)
+                .run_if(settings_closed()),
         );
+}
+
+/// The keys of Home's clock, in the battle too. One that has ended stands.
+fn speed_on_key(actions: Res<Actions<Action>>, game: Res<Match>, mut pace: ResMut<BattlePace>) {
+    if game.sim.outcome().is_some() || actions.just_pressed(Action::Pause) {
+        return;
+    }
+    if actions.just_pressed(Action::HomePause) {
+        pace.toggle_pause();
+    } else if actions.just_pressed(Action::HomeNormal) {
+        pace.run_at(HomeSpeed::One);
+    } else if actions.just_pressed(Action::HomeDouble) {
+        pace.run_at(HomeSpeed::Two);
+    } else if actions.just_pressed(Action::HomeTriple) {
+        pace.run_at(HomeSpeed::Three);
+    }
 }
 
 fn log_battle_presentation(
@@ -3672,5 +3700,210 @@ mod tests {
         assert!((-669.0..arrived.x).contains(&stopped.x));
         frames(&mut app, 5);
         assert_eq!(views.single(app.world()).unwrap().translation, stopped);
+    }
+
+    /// The skeleton battle, waiting for its player.
+    fn waiting_skeleton(scratch: &Scratch) -> App {
+        let mut app = app(
+            scratch,
+            &["--scenario", SKELETON_SCENARIO, "--paused-start"],
+        );
+        freeze_clock(&mut app);
+        app
+    }
+
+    fn speed(app: &App) -> HomeSpeed {
+        app.world().resource::<BattlePace>().speed()
+    }
+
+    #[test]
+    fn the_keys_of_homes_clock_set_the_speed_of_a_battle() {
+        let scratch = Scratch::new("input-speed-keys");
+        let mut app = waiting_skeleton(&scratch);
+        assert_eq!(speed(&app), HomeSpeed::Paused);
+        for (code, wanted) in [
+            (KeyCode::Space, HomeSpeed::One),
+            (KeyCode::Equal, HomeSpeed::Three),
+            (KeyCode::Space, HomeSpeed::Paused),
+            (KeyCode::Space, HomeSpeed::Three),
+            (KeyCode::Digit0, HomeSpeed::One),
+            (KeyCode::Space, HomeSpeed::Paused),
+            (KeyCode::Digit0, HomeSpeed::One),
+            (KeyCode::Minus, HomeSpeed::Two),
+            (KeyCode::Space, HomeSpeed::Paused),
+            (KeyCode::Space, HomeSpeed::Two),
+            (KeyCode::Space, HomeSpeed::Paused),
+            (KeyCode::Minus, HomeSpeed::Two),
+            (KeyCode::Space, HomeSpeed::Paused),
+            (KeyCode::Equal, HomeSpeed::Three),
+        ] {
+            tap(&mut app, code);
+            assert_eq!(speed(&app), wanted, "after {code:?}");
+        }
+    }
+
+    #[test]
+    fn a_battle_reads_the_speed_keys_the_player_chose() {
+        let scratch = Scratch::new("input-speed-rebound");
+        let mut app = waiting_skeleton(&scratch);
+        app.world_mut().write_message(Rebind {
+            action: Action::HomeTriple,
+            binding: Binding::Key(KeyCode::KeyN),
+        });
+        app.update();
+        tap(&mut app, KeyCode::Equal);
+        assert_eq!(speed(&app), HomeSpeed::Paused);
+        tap(&mut app, KeyCode::KeyN);
+        assert_eq!(speed(&app), HomeSpeed::Three);
+    }
+
+    #[test]
+    fn a_settings_file_from_before_the_2x_key_keeps_the_players_own_keys() {
+        let scratch = Scratch::new("input-speed-old-file");
+        // As the game wrote it, with Hold moved to J.
+        let old = "version = 1\nkeys.settings = Escape\nkeys.hold = KeyJ\nkeys.group_9 = Digit9\n\
+                   keys.home_alerts = Tab\nkeys.home_pause = Space\nkeys.home_slower = Minus\n\
+                   keys.home_faster = Equal\nkeys.watch_stair = KeyV\n";
+        std::fs::write(scratch.0.join("settings.txt"), old).unwrap();
+        let app = waiting_skeleton(&scratch);
+        let bindings = app.world().resource::<Bindings<Action>>();
+        for (action, code) in [
+            (Action::Hold, KeyCode::KeyJ),
+            (Action::HomePause, KeyCode::Space),
+            (Action::HomeNormal, KeyCode::Digit0),
+            (Action::HomeDouble, KeyCode::Minus),
+            (Action::HomeTriple, KeyCode::Equal),
+        ] {
+            assert_eq!(bindings.binding(action), Binding::Key(code), "{action:?}");
+        }
+    }
+
+    #[test]
+    fn no_battle_action_has_a_speed_key_by_default() {
+        let scratch = Scratch::new("input-speed-free-keys");
+        let app = waiting_skeleton(&scratch);
+        let bindings = app.world().resource::<Bindings<Action>>();
+        let speed_keys = [
+            (Action::HomePause, KeyCode::Space),
+            (Action::HomeNormal, KeyCode::Digit0),
+            (Action::HomeDouble, KeyCode::Minus),
+            (Action::HomeTriple, KeyCode::Equal),
+        ];
+        for (action, code) in speed_keys {
+            assert_eq!(bindings.binding(action), Binding::Key(code));
+            for order in [
+                Action::Pause,
+                Action::Stop,
+                Action::AttackMove,
+                Action::Hold,
+                Action::Follow,
+                Action::GroupModifier,
+                Action::Group1,
+                Action::Group2,
+                Action::Group3,
+                Action::Group4,
+                Action::Group5,
+                Action::Group6,
+                Action::Group7,
+                Action::Group8,
+                Action::Group9,
+            ] {
+                assert_ne!(bindings.binding(order), Binding::Key(code), "{order:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_speed_keys_do_nothing_behind_the_pause_menu_and_settings() {
+        let scratch = Scratch::new("input-speed-behind-menus");
+        let mut app = waiting_skeleton(&scratch);
+        tap(&mut app, KeyCode::Space);
+        tap(&mut app, KeyCode::Escape);
+        assert_eq!(
+            *app.world().resource::<State<MatchPhase>>().get(),
+            MatchPhase::PauseMenu
+        );
+        for code in [KeyCode::Minus, KeyCode::Equal, KeyCode::Space] {
+            tap(&mut app, code);
+            assert_eq!(speed(&app), HomeSpeed::One, "after {code:?}");
+        }
+        tap(&mut app, KeyCode::Escape);
+
+        app.world_mut().write_message(OpenSettings);
+        app.update();
+        assert!(app.world().contains_resource::<SettingsOpen>());
+        for code in [KeyCode::Minus, KeyCode::Equal, KeyCode::Space] {
+            tap(&mut app, code);
+            assert_eq!(speed(&app), HomeSpeed::One, "after {code:?}");
+        }
+    }
+
+    #[test]
+    fn in_a_pause_squads_can_be_chosen_and_the_camera_moves() {
+        let scratch = Scratch::new("input-in-a-pause");
+        let mut app = waiting_skeleton(&scratch);
+        let focus = |app: &mut App| {
+            let world = app.world_mut();
+            world.query::<&OrbitCamera>().single(world).unwrap().0.focus
+        };
+        select_first(&mut app);
+        let before = focus(&mut app);
+
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        key(&mut app, KeyCode::ArrowRight, ButtonState::Pressed);
+        frames(&mut app, 5);
+        key(&mut app, KeyCode::ArrowRight, ButtonState::Released);
+        frames(&mut app, 5);
+
+        assert_ne!(focus(&mut app), before);
+        assert_eq!(
+            speed(&app),
+            HomeSpeed::Paused,
+            "neither of them is an order"
+        );
+        assert!(!game(&app).has_begun());
+    }
+
+    #[test]
+    fn the_first_order_begins_a_waiting_battle_at_normal_speed() {
+        let scratch = Scratch::new("input-first-order");
+        let mut app = waiting_skeleton(&scratch);
+        select_first(&mut app);
+        assert_eq!(speed(&app), HomeSpeed::Paused);
+        let at_the_start = tick(&app);
+
+        point(&mut app, STILLHOLD, [69.0, -0.5]);
+        click(&mut app, MouseButton::Right);
+        assert_eq!(speed(&app), HomeSpeed::One);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        app.update();
+        assert_eq!(tick(&app), at_the_start + 1);
+        let commands = &game(&app).log.commands;
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].tick, at_the_start + 1);
+    }
+
+    #[test]
+    fn an_order_in_a_later_pause_waits_for_play() {
+        let scratch = Scratch::new("input-later-pause");
+        let mut app = waiting_skeleton(&scratch);
+        select_first(&mut app);
+        tap(&mut app, KeyCode::Equal);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        app.update();
+        tap(&mut app, KeyCode::Space);
+        let paused_at = tick(&app);
+
+        tap(&mut app, KeyCode::KeyH);
+        frames(&mut app, 10);
+        assert_eq!(speed(&app), HomeSpeed::Paused);
+        assert_eq!(tick(&app), paused_at);
+        assert_eq!(game(&app).outbox.len(), 1);
+
+        tap(&mut app, KeyCode::Space);
+        assert_eq!(speed(&app), HomeSpeed::Three);
+        frames(&mut app, 2);
+        assert!(game(&app).outbox.is_empty());
+        assert_eq!(game(&app).log.commands[0].tick, paused_at + 1);
     }
 }

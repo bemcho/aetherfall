@@ -29,7 +29,7 @@ use super::{
 use crate::{
     AppState, GameFlags,
     args::Flags,
-    driver::{self as battle, Driver, Match},
+    driver::{self as battle, BattlePace, Driver, Match},
     text::clock,
 };
 
@@ -125,6 +125,7 @@ fn set_out(
         weighing_battle,
         driver,
         Some(STEWARD.other()),
+        BattlePace::of_flags(&flags.0),
     );
     commands.insert_resource(Weighing::default());
     info!("Home: to the Weighing, seed {seed}");
@@ -293,7 +294,13 @@ fn lay_out_the_try_out(flags: Res<GameFlags>, mut commands: Commands) {
         Ok(game) => {
             let driver = Driver::of_flags(&game.sim, flags);
             let opponent = flags.bot.then(|| flags.seat.other());
-            battle::lay_out_battle(&mut commands, game, driver, opponent);
+            battle::lay_out_battle(
+                &mut commands,
+                game,
+                driver,
+                opponent,
+                BattlePace::of_flags(flags),
+            );
         }
         Err(error) => warn!("Home: F9 keeps the ended Weighing, no try-out can be built: {error}"),
     }
@@ -391,6 +398,10 @@ mod tests {
 
     fn battle(app: &App) -> &Match {
         app.world().resource::<Match>()
+    }
+
+    fn pace(app: &App) -> BattlePace {
+        *app.world().resource::<BattlePace>()
     }
 
     fn in_a_weighing(app: &App) -> bool {
@@ -517,7 +528,7 @@ mod tests {
             frames(&mut app, 10);
 
             assert_eq!(app.world().resource::<Starts>().0.len(), 1, "{name}");
-            assert!(battle(&app).sim.tick() > entered);
+            assert_eq!(battle(&app).sim.tick(), entered, "it waits for the player");
             assert!(in_a_weighing(&app));
             let go = |action: &HomeAction| *action == HomeAction::GoToWeighing;
             assert_eq!(logged(&app, go), 1);
@@ -630,7 +641,8 @@ mod tests {
         let log = CommandLog::new(data.hash(), MatchSetup { seed: 1, scenario });
         let game = Match::new(data, log, STEWARD).unwrap();
         let driver = Driver::fresh(&game.sim, None);
-        battle::lay_out_battle(&mut app.world_mut().commands(), game, driver, None);
+        let commands = &mut app.world_mut().commands();
+        battle::lay_out_battle(commands, game, driver, None, BattlePace::RUNNING);
         app.world_mut().flush();
     }
 
@@ -752,6 +764,7 @@ mod tests {
         let scratch = Scratch::new("travel-no-f9");
         let mut app = month_app(&scratch, "call_planet");
         go_to_the_battle(&mut app);
+        tap(&mut app, KeyCode::Space);
         assert!(texts(&mut app).contains(&"Esc Menu".to_owned()));
         let before = battle(&app).sim.tick();
 
@@ -800,6 +813,7 @@ mod tests {
         let scratch = Scratch::new("travel-surrender-no");
         let mut app = month_app(&scratch, "call_planet");
         go_to_the_battle(&mut app);
+        tap(&mut app, KeyCode::Space);
 
         tap(&mut app, KeyCode::Escape);
         for _ in 0..3 {
@@ -817,6 +831,7 @@ mod tests {
         let scratch = Scratch::new("travel-time-left");
         let mut app = month_app(&scratch, "call_planet");
         go_to_the_battle(&mut app);
+        tap(&mut app, KeyCode::Space);
         while battle(&app).sim.tick() < TICK_HZ + 2 {
             app.update();
         }
@@ -862,6 +877,8 @@ mod tests {
             let mut app = continued_app(&scratch, &save);
             // A try-out before it, so anything it leaves behind would show in the start.
             tap(&mut app, KeyCode::F9);
+            until_state(&mut app, AppState::Match);
+            tap(&mut app, KeyCode::Space);
             frames(&mut app, 20);
             tap(&mut app, KeyCode::F9);
             until_state(&mut app, AppState::Home);
@@ -955,6 +972,7 @@ mod tests {
         until_state(&mut app, AppState::Match);
 
         assert!(!in_a_weighing(&app));
+        assert_eq!(pace(&app), BattlePace::PAUSED);
         assert!(battle(&app).sim.outcome().is_none());
         assert_eq!(count::<TimeLeftText>(&mut app), 0);
         assert_eq!(records(&app), recorded);
@@ -1050,5 +1068,66 @@ mod tests {
             fs::read_to_string(&settings_file).ok(),
         );
         assert_eq!(after, before);
+    }
+
+    #[test]
+    fn a_weighing_waits_for_its_player_and_so_does_the_opponent() {
+        let scratch = Scratch::new("travel-waits");
+        let mut app = month_app(&scratch, "call_planet");
+        go_to_the_battle(&mut app);
+        frames(&mut app, 100);
+        assert_eq!(pace(&app), BattlePace::PAUSED);
+        assert!(!battle(&app).has_begun());
+        assert!(battle(&app).log.commands.is_empty());
+
+        tap(&mut app, KeyCode::Space);
+        frames(&mut app, 40);
+        assert_eq!(pace(&app), BattlePace::RUNNING);
+        let commands = &battle(&app).log.commands;
+        assert!(!commands.is_empty(), "the opponent plays once time runs");
+    }
+
+    #[test]
+    fn a_try_out_keeps_its_speed_over_a_visit_home_and_a_new_battle_opens_paused() {
+        let scratch = Scratch::new("travel-pace-left");
+        let mut app = month_app(&scratch, "gate_planet");
+        let f9_to = |app: &mut App, wanted| {
+            tap(app, KeyCode::F9);
+            until_state(app, wanted);
+            frames(app, 3);
+        };
+        f9_to(&mut app, AppState::Match);
+        assert_eq!(pace(&app), BattlePace::PAUSED);
+        tap(&mut app, KeyCode::Equal);
+        frames(&mut app, 10);
+        f9_to(&mut app, AppState::Home);
+        let left_at = battle(&app).sim.tick();
+        assert!(left_at > 0);
+
+        f9_to(&mut app, AppState::Match);
+        assert_eq!(pace(&app).speed(), HomeSpeed::Three);
+        assert!(battle(&app).sim.tick() > left_at, "it goes on");
+
+        f9_to(&mut app, AppState::Home);
+        tap(&mut app, KeyCode::Enter);
+        until_state(&mut app, AppState::Match);
+        assert!(in_a_weighing(&app));
+        assert_eq!(pace(&app), BattlePace::PAUSED);
+        assert!(!battle(&app).has_begun());
+    }
+
+    #[test]
+    fn a_surrender_in_a_later_pause_ends_the_battle() {
+        let scratch = Scratch::new("travel-surrender-paused");
+        let mut app = month_app(&scratch, "call_planet");
+        go_to_the_battle(&mut app);
+        tap(&mut app, KeyCode::Space);
+        frames(&mut app, 5);
+        tap(&mut app, KeyCode::Space);
+        assert!(pace(&app).is_paused());
+
+        surrender_from_the_pause_menu(&mut app);
+        frames(&mut app, 10);
+        assert!(battle(&app).sim.outcome().is_some());
     }
 }

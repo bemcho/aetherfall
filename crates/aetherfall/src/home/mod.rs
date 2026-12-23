@@ -148,7 +148,7 @@ const PREVIEW_TO_HOME: &str = "L Names · F3 Back to live Home · F6 Sky\nF2 Dis
 const TO_ROCK_CITY: &str = "Esc Menu · F9 for Rock City";
 // A Weighing is left by its card alone, so its hint offers no F9.
 const IN_A_WEIGHING: &str = "Esc Menu";
-const SHORT_VIEW_PX: f32 = 400.;
+pub(crate) const SHORT_VIEW_PX: f32 = 400.;
 // Leave the top row to the battle clock and tide status, or to the Home date line.
 const BELOW_TOP_ROW_PX: f32 = 52.0;
 

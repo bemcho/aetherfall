@@ -255,7 +255,11 @@ fn the_rock_city_launch_waits_then_opens_and_resumes_a_playable_firefight() {
 
         tap(&mut app, KeyCode::F9);
         assert_view(&mut app, AppState::Match, Some(TO_ROCK_CITY));
-        assert!(tick(&app) > initial.0);
+        if flags.contains(&"--agent-playtest") {
+            assert!(tick(&app) > initial.0);
+        } else {
+            assert_eq!(tick(&app), initial.0, "it waits for the player");
+        }
         let world = app.world_mut();
         let fog_count = count::<FogView>(world);
         let mut views = world.query::<(&SquadView, &Visibility)>();
@@ -496,7 +500,8 @@ fn explicit_battle_launches_keep_their_path() {
 #[test]
 fn repeated_f9_round_trips_keep_one_view_and_suspend_the_same_battle() {
     let scratch = Scratch::new("preview-round-trips");
-    let mut app = launch_app_with(&scratch, &["--rock-city"], |app| {
+    let flags = ["--rock-city", "--agent-playtest"];
+    let mut app = launch_app_with(&scratch, &flags, |app| {
         app.init_asset::<AudioSource>();
     });
     app.update();
@@ -1088,6 +1093,8 @@ fn the_live_homes_keys_do_nothing_behind_the_preview() {
     for code in [
         KeyCode::Enter,
         KeyCode::Space,
+        KeyCode::Digit0,
+        KeyCode::Minus,
         KeyCode::Equal,
         KeyCode::Tab,
         KeyCode::KeyB,

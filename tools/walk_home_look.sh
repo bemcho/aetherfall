@@ -58,7 +58,7 @@ open_the_bare_table() {
 }
 
 run_the_clock() {
-    steps+=' key:minus:0.1'
+    steps+=' key:0:0.1'
     wait_for 'Home speed: 1x'
 }
 
@@ -102,11 +102,11 @@ click_at() {
 
 # Settings' places at 2560x1440, computed and not seen at this size; the walks that click here were
 # measured at 1280x720. The Pause menu is centred and Settings, its fourth row, is about 80 px under
-# the middle (walk_home_news_europe.sh). Settings' window is 560 px wide and starts 97 px down
-# (ui_theme/template_surfaces.rs): the tabs are centred at 138, the Game tab 150 px right of the
+# the middle (walk_home_news_europe.sh). Settings' window is 560 px wide and starts 73 px down
+# (ui_theme/template_surfaces.rs): the tabs are centred at 114, the Game tab 150 px right of the
 # middle.
 pause_settings=1280:800
-game_tab=1430:138
+game_tab=1430:114
 # The Game tab opens on its first row. Sun shadows is this many rows under it.
 sun_shadows_row=1
 
