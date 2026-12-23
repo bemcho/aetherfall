@@ -237,6 +237,7 @@
     "battle.cover.low": "Low cover.",
     "battle.cover.harm": "Lets through kinetic {k}%, energy {e}%, blast {x}%.",
     "battle.waiting": "The battle waits for you. Nothing moves yet.",
+    "battle.unreachable": "No squad goes while one of them has no way there.",
     "battle.attack_move": "An order is waiting for your left-click.",
     "battle.frame_rate": "Frames drawn each second, and the time for one.",
 }

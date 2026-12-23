@@ -259,6 +259,7 @@ tips! {
     LowCover = "battle.cover.low" [],
     CoverHarm = "battle.cover.harm" ["k", "e", "x"],
     BattleWaits = "battle.waiting" [],
+    NoWay = "battle.unreachable" [],
     OrderWaits = "battle.attack_move" [],
     FrameRate = "battle.frame_rate" [],
 }
