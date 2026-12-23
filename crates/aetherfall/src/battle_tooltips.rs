@@ -223,12 +223,11 @@ fn percent(per_mille: i32) -> i32 {
     per_mille / 10
 }
 
+type RewrittenCoverSigns<'w, 's> =
+    Query<'w, 's, (Entity, &'static Text), (With<CoverLabel>, Changed<Text>)>;
+
 /// Follows the letter the cover sign shows.
-fn describe_cover(
-    mut pen: Pen,
-    game: Res<Match>,
-    signs: Query<(Entity, &Text), (With<CoverLabel>, Changed<Text>)>,
-) {
+fn describe_cover(mut pen: Pen, game: Res<Match>, signs: RewrittenCoverSigns) {
     let combat = &game.sim.data().balance.combat;
     for (node, shown) in &signs {
         let (about, harm) = match shown.0.as_str() {
@@ -498,12 +497,14 @@ mod tests {
     fn each_part_of_a_readout_has_words_of_its_own() {
         let scratch = Scratch::new("battle-tips-parts");
         let (mut app, _) = battle(&scratch, SKELETON_SCENARIO, &[]);
+        let health = one::<With<HealthBar>>(&mut app);
         assert_eq!(
-            words_of(&app, one::<With<HealthBar>>(&mut app)).about,
+            words_of(&app, health).about,
             "The squad's health, all its soldiers together."
         );
+        let count = one::<With<LivingLabel>>(&mut app);
         assert_eq!(
-            words_of(&app, one::<With<LivingLabel>>(&mut app)).detail,
+            words_of(&app, count).detail,
             Some("Fewer soldiers do less harm.".to_owned())
         );
         assert_says::<SuppressionBar>(
