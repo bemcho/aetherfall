@@ -656,11 +656,9 @@ VIEWS = {
 # The views in which High's plants are looked for.
 PLACEMENT_VIEWS = ("grove", "orchard")
 # tiers.rs: Ultra draws the close mesh of a plant at least as far as its size, rounded up to a step
-# of the square root of two, projects CLOSE_PX, or DENSE_TREE_CLOSE_PX if it is one of the
-# DENSE_TREES; the switch there fades from SWITCH_MARGIN nearer.
-CLOSE_PX = 80.0
-DENSE_TREES = ("cypress", "holm-oak", "shrub-tall")
-DENSE_TREE_CLOSE_PX = 175.0
+# of the square root of two, projects CLOSE_PX; the switch there fades from SWITCH_MARGIN
+# nearer.
+CLOSE_PX = 175.0
 SWITCH_MARGIN = 0.03
 # The share of the square around a close plant that its close mesh and its detail mesh differ in.
 # Two pictures of one scene differ in less than SAME, the two meshes in 32 to 59 % (job 2ef2207d).
@@ -867,17 +865,12 @@ def check_new_player():
     check_placement(NEW_PLAYER)
 
 
-def close_px_of(species):
-    """The size from which Ultra draws a plant of this species from its close mesh."""
-    return DENSE_TREE_CLOSE_PX if species in DENSE_TREES else CLOSE_PX
-
-
 def drawn_from_close(camera, plant):
     """Whether Ultra surely draws a plant of a close species from its close mesh in this view."""
     size_class = 2 ** (math.ceil(2 * math.log2(max(2 * plant["radius"], plant["height"]))) / 2)
     focal_px = camera.focal * projection.SIZE[1] / 2
     root = plant["east"], projection.CITY_ROOT_M + plant["elevation"]["close"], plant["south"]
-    switch = size_class * focal_px / close_px_of(plant["species"])
+    switch = size_class * focal_px / CLOSE_PX
     return math.dist(root, camera.eye) <= switch * (1 - SWITCH_MARGIN)
 
 

@@ -464,7 +464,6 @@ mod tests {
         casting::OWN_SHADE,
         layout::{Tier, discover_gardens_folder, read_release},
         planting::swaying_bounds,
-        tiers::Finest,
     };
     use super::*;
 
@@ -555,10 +554,9 @@ mod tests {
     }
 
     #[test]
-    fn every_crown_is_a_trees_and_no_other_species_has_one() {
+    fn a_species_with_a_crown_is_given_it_and_no_other_is() {
         let plain = WindUniform::new(1.0, BREEZE);
         for (species, crown) in &CROWNS {
-            assert_eq!(Finest::close_of(species), Finest::DenseClose, "{species}");
             assert!(crown.radii.min_element() > 0.0, "{species}");
             assert!((0.0..crown.shade_from).contains(&crown.sun_to), "{species}");
             let shaded = plain.with_crown_of(species);

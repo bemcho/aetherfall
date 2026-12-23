@@ -70,6 +70,7 @@ mod layout;
 mod planting;
 #[cfg(test)]
 mod shader_check;
+mod shadow_maps;
 mod subtractions;
 mod swap;
 #[cfg(test)]
@@ -95,9 +96,9 @@ use bevy::{
 use gt_gpu::PipelineBacklog;
 use gt_settings::{GameChoice, GameRow, GameRows, Settings};
 
-pub(in crate::home) use self::planting::bending_tree_bounds;
 #[cfg(test)]
 pub(in crate::home) use self::planting::swaying_tree_box;
+pub(in crate::home) use self::planting::{GardenDecoration, bending_tree_bounds};
 use self::{
     far::FarGreen,
     layout::{
@@ -326,6 +327,7 @@ fn folder_to_read() -> Result<PathBuf, GardenError> {
 /// The gardens' resources, and the systems that read the release, plant it, fit it into the city
 /// and take it away again, as `GardenRow` asks.
 fn add_planting(app: &mut App) {
+    shadow_maps::add(app);
     ShaderWatch::<Plants>::add_to(app);
     app.insert_resource(GardenRow(GardenChoice::DEFAULT))
         .insert_resource(GardenState {
