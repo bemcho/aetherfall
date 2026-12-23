@@ -109,12 +109,16 @@ const OPEN_TO_M: f32 = 0.008;
 // with each step of this depth, and never less than the last share. The depth is read from a mip of
 // 1.7 cm texels, or the blocks of the compressed height would show as rungs.
 const SHADE_STEP_M: f32 = 0.0065;
-const LEAST_BETWEEN: f32 = 0.34;
-// Stone throws its own light back between the walls: at the bottom of a joint the shade is a darker
-// yellow-brown, half as strong a hue as the reference's. It runs out up the rounded edge with the
-// cube of the depth, so that a pit, which is less deep, keeps about a third of it.
-const SHADE_BY_COLOUR: vec3<f32> = vec3<f32>(0.92, 1.0, 1.20);
-const BOTTOM_M: f32 = 0.042;
+const LEAST_BETWEEN: f32 = 0.20;
+// Between the walls the stone has the slabs' own colour, read from a mip of 37 cm texels, and only
+// the shade makes it dark: the line that the colour map has painted there would darken it twice.
+// Between these two depths the slabs' colour takes the painted one's place.
+const SLAB_COLOUR_LEVEL: f32 = 6.0;
+const PAINTED_TO_M: f32 = 0.005;
+const SLAB_FROM_M: f32 = 0.016;
+// The worn edge of a slab is paler and yellower than its face, and as good as dull.
+const WORN_EDGE: vec3<f32> = vec3<f32>(1.10, 1.05, 0.90);
+const WORN_EDGE_GLOSS: f32 = 0.6;
 const SHADE_LEVEL: f32 = 1.5;
 // The face's own lean, which gets no shade, and the depth over which the shade sets in softly.
 const UNSHADED_M: f32 = 0.0015;
@@ -188,24 +192,24 @@ fn relief_map(slot: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> f32 {
 }
 
 @if(BINDLESS)
-fn colour_map(slot: u32, sheet: Sheet, uv: vec2<f32>) -> vec3<f32> {
+fn colour_map(slot: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec3<f32> {
     return textureSampleGrad(
         bindless_textures_2d[material_indices[slot].base_color_texture],
         bindless_samplers_filtering[material_indices[slot].base_color_sampler],
         uv,
-        sheet.ddx,
-        sheet.ddy,
+        ddx,
+        ddy,
     ).rgb;
 }
 
 @if(!BINDLESS)
-fn colour_map(slot: u32, sheet: Sheet, uv: vec2<f32>) -> vec3<f32> {
+fn colour_map(slot: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec3<f32> {
     return textureSampleGrad(
         pbr_bindings::base_color_texture,
         pbr_bindings::base_color_sampler,
         uv,
-        sheet.ddx,
-        sheet.ddy,
+        ddx,
+        ddy,
     ).rgb;
 }
 
@@ -467,15 +471,22 @@ fn sky_reaching(depth: f32, scale: f32) -> f32 {
     return max(1.0 / sqrt(1.0 + steep * steep), LEAST_OPEN);
 }
 
-// The share of each colour of all light that is left at a place of the map between the walls.
-fn left_between_the_walls(slot: u32, face: f32, uv: vec2<f32>, strength: f32) -> vec3<f32> {
+// The depth of a place of the map that counts for the shade between the walls.
+fn shaded_depth(slot: u32, face: f32, uv: vec2<f32>) -> f32 {
     let under = (face - height_at_level(slot, uv, SHADE_LEVEL)) * HEIGHT_M - UNSHADED_M;
-    let depth = clamp(under, 0.0, FLOOR_M);
-    let drawn = depth * strength;
-    let soft = drawn * drawn / (drawn + SOFT_START_M);
-    let left = max(exp(-soft / SHADE_STEP_M), LEAST_BETWEEN);
-    let bottom = min(depth / BOTTOM_M, 1.0);
-    return pow(vec3<f32>(left), mix(vec3<f32>(1.0), SHADE_BY_COLOUR, bottom * bottom * bottom));
+    return clamp(under, 0.0, FLOOR_M);
+}
+
+// The share of all light that is left at a depth between the walls.
+fn left_between_the_walls(depth: f32) -> f32 {
+    let soft = depth * depth / (depth + SOFT_START_M);
+    return max(exp(-soft / SHADE_STEP_M), LEAST_BETWEEN);
+}
+
+// The colour of the slabs around a place of the map.
+fn slab_colour(slot: u32, uv: vec2<f32>) -> vec3<f32> {
+    let texel = exp2(SLAB_COLOUR_LEVEL) / SHEET_TEXELS;
+    return colour_map(slot, uv, vec2<f32>(texel, 0.0), vec2<f32>(0.0, texel));
 }
 
 // The share of the joints that is drawn at a way from the eye.
@@ -502,8 +513,10 @@ struct Carving {
     // What reaches the place of the sun and of the sky.
     sun: f32,
     sky: f32,
-    // The share of each colour of all light that is left between the walls.
-    left: vec3<f32>,
+    // The share of all light that is left between the walls.
+    left: f32,
+    // The share of the slabs' own colour in the place of the painted one.
+    slab: f32,
     // How the rounded edge rises, along the world's axes.
     slope: vec3<f32>,
 }
@@ -516,7 +529,7 @@ fn carve(slot: u32, sheet: Sheet, normal: vec3<f32>, to_eye: vec3<f32>, kept: f3
     carving.steeper = 1.0;
     carving.sun = 1.0;
     carving.sky = 1.0;
-    carving.left = vec3<f32>(1.0);
+    carving.left = 1.0;
     // How far each of the map's coordinates moves in a pixel.
     let pixel = vec2<f32>(
         length(vec2<f32>(sheet.ddx.x, sheet.ddy.x)),
@@ -550,8 +563,10 @@ fn carve(slot: u32, sheet: Sheet, normal: vec3<f32>, to_eye: vec3<f32>, kept: f3
     carving.sun = sun_reaching(slot, sheet, trench, normal, met.xy, met.z);
     // Plants fill their joint up to the light, and their dark green is their own, no shade.
     carving.sky = mix(1.0, sky_reaching(met.z, carving.scale), bare);
-    let left = left_between_the_walls(slot, point.face, met.xy, strength);
-    carving.left = mix(vec3<f32>(1.0), left, carving.deep * bare);
+    let under = shaded_depth(slot, point.face, met.xy);
+    let between = carving.deep * bare;
+    carving.left = mix(1.0, left_between_the_walls(under * strength), between);
+    carving.slab = smoothstep(PAINTED_TO_M, SLAB_FROM_M, under) * between;
     return carving;
 }
 
@@ -626,7 +641,9 @@ fn carved(
     var out = pbr_input;
     var colour = out.material.base_color.rgb;
     if carving.depth > 0.0 {
-        colour = vertex_tint(in) * colour_factor_of(slot) * colour_map(slot, sheet, carving.uv);
+        let painted = colour_map(slot, carving.uv, sheet.ddx, sheet.ddy);
+        let stone = mix(painted, slab_colour(slot, carving.uv), carving.slab);
+        colour = vertex_tint(in) * colour_factor_of(slot) * stone;
         out.material.perceptual_roughness =
             roughness_factor(slot) * plant_roughness_map(slot, sheet, carving.uv).g;
         let there = normal_there(pbr_input, slot, sheet, carving.uv, in, is_front);
@@ -637,9 +654,13 @@ fn carved(
         // back to the sun, whose own shadow is known. A sun without shadows gets no such factor,
         // and is dimmed like the sky.
         colour *= carving.sky * carving.left;
-        out.material.reflectance *= sqrt(carving.sky);
+        // The walls hide the sky's reflection still more: left as it is, it turns the dark grey.
+        out.material.reflectance *= carving.sky * carving.left;
         out.directional_shadow_factor *= carving.sun / carving.sky;
     }
+    let worn = carving.edge * carving.left * min(length(carving.slope) * EDGE_GAIN / EDGE_STEEPEST, 1.0);
+    colour *= mix(vec3<f32>(1.0), WORN_EDGE, worn);
+    out.material.reflectance *= mix(1.0, WORN_EDGE_GLOSS, worn);
     out.material.base_color = vec4<f32>(colour, out.material.base_color.a);
 
     let upright = dot(out.N, normal);
