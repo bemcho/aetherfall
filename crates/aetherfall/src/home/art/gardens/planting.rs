@@ -17,11 +17,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bevy::{
     asset::AssetPath,
-    bundle::NoBundleEffect,
     camera::{
         primitives::Aabb,
         visibility::{NoAutoAabb, VisibilityRange},
     },
+    ecs::bundle::NoBundleEffect,
     gltf::GltfAssetLabel,
     light::TransmittedShadowReceiver,
     math::Vec3A,

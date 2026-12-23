@@ -24,7 +24,7 @@ use bevy::{
             VisibilitySystems,
         },
     },
-    light::{Cascade, CascadeShadowConfig, Cascades, SimulationLightSystems},
+    light::{CascadeShadowConfig, Cascades, SimulationLightSystems, cascade::Cascade},
     math::{Affine3A, Vec3A},
     prelude::*,
 };
