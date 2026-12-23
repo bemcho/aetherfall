@@ -13,7 +13,7 @@ use super::words::{Tip, TipWords};
 use crate::home::game_tab::GameTabRow;
 
 /// The choice's key: `game.tooltips` in the settings file.
-pub(crate) const TOOLTIPS_SETTING: &str = "tooltips";
+pub(super) const TOOLTIPS_SETTING: &str = "tooltips";
 const ON: &str = "on";
 const OFF: &str = "off";
 

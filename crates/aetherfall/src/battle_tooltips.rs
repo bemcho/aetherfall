@@ -269,7 +269,9 @@ mod tests {
         Action,
         home::live_home_app,
         input::Selection,
-        tests::{FRAME, SKELETON_SCENARIO, Scratch, game_app, game_app_with, mouse},
+        tests::{
+            FRAME, SKELETON_SCENARIO, Scratch, game_app, game_app_with, mouse, sight_scenario,
+        },
         time_buttons::TimeButton,
         widgets::ui_fixtures::{
             add_ui_layout, load_theme_fonts, open_the_screen, queue_motion, rect_on_screen,
@@ -522,14 +524,20 @@ mod tests {
     #[test]
     fn a_readout_says_whose_squad_it_is() {
         let scratch = Scratch::new("battle-tips-whose");
-        let (mut app, _) = battle(&scratch, SKELETON_SCENARIO, &[]);
+        let both_sides = sight_scenario(&scratch);
+        let (mut app, _) = battle(&scratch, both_sides.to_str().unwrap(), &[]);
         let world = app.world_mut();
         let readouts: Vec<_> = world
             .query::<(&ReadoutView, &Tooltip)>()
             .iter(world)
             .map(|(readout, words)| (readout.0, words.about.clone()))
             .collect();
-        assert!(!readouts.is_empty());
+        for side in ["Your squad.", "An enemy squad."] {
+            assert!(
+                readouts.iter().any(|(_, about)| about == side),
+                "{side} is nowhere in {readouts:?}"
+            );
+        }
         let game = world.resource::<Match>();
         for (id, about) in readouts {
             let own = game.sim.squad(id).expect("a squad in sight").seat == game.human;

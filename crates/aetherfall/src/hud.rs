@@ -37,7 +37,7 @@ use crate::{
         ButtonLight, ButtonRoom, LitButtons, TimeButton, TimeButtonNodes, TimeSigns, UnlitButtons,
         button_row, light_buttons, spawn_time_button, speed_name,
     },
-    ui_feedback::UiFeedbackSystems,
+    ui_feedback::{ReduceMotion, UiFeedbackSystems},
     ui_theme::{Elevation, Surface, SurfaceSpec, UiFont, UiTheme, surface},
     widgets::overlaps_columns,
 };
@@ -56,6 +56,8 @@ const WORLD_LABEL_GAP_PX: f32 = 3.0;
 /// How far an island's name steps aside for a squad. Beyond that it lies across the squad, for a
 /// name far from its island says nothing.
 const NAME_REACH_PX: f32 = 160.0;
+/// How fast a name moves to a new spot beside its island.
+const NAME_GLIDE_PX_PER_S: f32 = 600.0;
 // The compact selection ring in sync uses a 16 px logical viewport diameter.
 const SELECTION_MARKER_RADIUS_PX: f32 = 8.0;
 // Space below the squad centre for both selection rings at tactical zooms.
@@ -1568,12 +1570,63 @@ fn sync_badge(
     }
 }
 
+/// How far each island's name on the screen lies from its own place.
+#[derive(Default)]
+struct NameShifts(BTreeMap<IslandId, NameShift>);
+
+#[derive(Clone, Copy)]
+struct NameShift {
+    wanted: Vec2,
+    shown: Vec2,
+}
+
+impl NameShifts {
+    fn wanted(&self, island: IslandId) -> Option<Vec2> {
+        self.0.get(&island).map(|shift| shift.wanted)
+    }
+
+    /// Takes a name's new shift and returns the one it shows this frame, at most `step_px` further
+    /// on its way. A name that was not on the screen stands at once.
+    fn follow(&mut self, island: IslandId, wanted: Vec2, step_px: f32) -> Vec2 {
+        let shown = self
+            .0
+            .get(&island)
+            .map_or(wanted, |last| last.shown.move_towards(wanted, step_px));
+        self.0.insert(island, NameShift { wanted, shown });
+        shown
+    }
+
+    fn keep_only(&mut self, islands: &[IslandId]) {
+        self.0.retain(|island, _| islands.contains(island));
+    }
+}
+
+/// How the names move: where they stood, and how far they may go in this frame.
+#[derive(SystemParam)]
+struct NameMotion<'w, 's> {
+    shifts: Local<'s, NameShifts>,
+    time: Option<Res<'w, Time<Real>>>,
+    reduced: Option<Res<'w, ReduceMotion>>,
+}
+
+impl NameMotion<'_, '_> {
+    fn step_px(&self) -> f32 {
+        if self.reduced.as_ref().is_some_and(|reduced| reduced.on()) {
+            return f32::INFINITY;
+        }
+        self.time.as_ref().map_or(f32::INFINITY, |time| {
+            time.delta_secs() * NAME_GLIDE_PX_PER_S
+        })
+    }
+}
+
 fn project_world_text(
     cameras: Query<(&Camera, &GlobalTransform, &gt_camera::OrbitCamera)>,
     scale: Option<Res<UiScale>>,
     squads: ShownSquads,
     surfaces: Query<(&DeckSurface, &Transform)>,
     (hud, readouts): (EdgeHudViews, Res<ReadoutBounds>),
+    mut motion: NameMotion,
     mut texts: WorldTextQuery,
 ) {
     let Some((camera, eye, viewport)) = cameras
@@ -1585,6 +1638,7 @@ fn project_world_text(
         for (_, _, _, _, _, _, mut visibility) in &mut texts {
             visibility.set_if_neq(Visibility::Hidden);
         }
+        motion.shifts.keep_only(&[]);
         return;
     };
     let scale = scale.as_deref().map_or(1.0, |scale| scale.0);
@@ -1673,6 +1727,8 @@ fn project_world_text(
 
     // Give islands a stable order and move each flood badge with its label.
     labels.sort_unstable_by_key(|(id, _)| *id);
+    let mut placed = Vec::new();
+    let step_px = motion.step_px();
     for (id, label) in labels {
         let flood = floods.remove(&id);
         let size = flood.as_ref().map_or(label.size, |flood| {
@@ -1680,9 +1736,16 @@ fn project_world_text(
                 .size
                 .max(flood.size + (flood.position - label.position))
         });
-        let bounds = place_label(label.position, size, view_size, &occupied)
-            .map(|place| step_aside(place, view_size, &[&occupied[..], &in_sight].concat()));
-        let position = bounds.map(|bounds| Vec2::new(bounds.center().x, bounds.min.y));
+        let bounds = NamePlace::new(label.position, size, view_size).beside(
+            motion.shifts.wanted(id),
+            &occupied,
+            &in_sight,
+        );
+        let position = bounds.map(|bounds| {
+            placed.push(id);
+            let wanted = Vec2::new(bounds.center().x, bounds.min.y) - label.position;
+            label.position + motion.shifts.follow(id, wanted, step_px)
+        });
         let (_, _, _, _, measured, transform, visibility) = texts.get_mut(label.entity).unwrap();
         set_world_text_position(measured, transform, visibility, position);
         if let Some(flood) = flood {
@@ -1697,15 +1760,65 @@ fn project_world_text(
             occupied.push(bounds.inflate(WORLD_LABEL_GAP_PX));
         }
     }
+    motion.shifts.keep_only(&placed);
 }
 
-/// Where a name that would lie at `place` keeps off everything `occupied`, or `place` itself if
-/// there is no room near it.
-fn step_aside(place: Rect, view_size: Vec2, occupied: &[Rect]) -> Rect {
-    let top = Vec2::new(place.center().x, place.min.y);
-    place_label(top, place.size(), view_size, occupied)
-        .filter(|free| free.min.distance(place.min) <= NAME_REACH_PX)
-        .unwrap_or(place)
+/// An island's name of one size on one screen, and its own place above the island.
+#[derive(Clone, Copy)]
+struct NamePlace {
+    top: Vec2,
+    size: Vec2,
+    view_size: Vec2,
+}
+
+impl NamePlace {
+    fn new(top: Vec2, size: Vec2, view_size: Vec2) -> Self {
+        Self {
+            top,
+            size,
+            view_size,
+        }
+    }
+
+    /// Where the name keeps off all signs and squads: its own place, or the spot it has (`last`,
+    /// its shift from that place), or the nearest one within reach. Without any it keeps off the
+    /// signs alone.
+    fn beside(self, last: Option<Vec2>, signs: &[Rect], squads: &[Rect]) -> Option<Rect> {
+        let own = self.at(Vec2::ZERO);
+        let reach = own.inflate(NAME_REACH_PX);
+        let near: Vec<Rect> = signs
+            .iter()
+            .chain(squads)
+            .filter(|other| !other.intersect(reach).is_empty())
+            .copied()
+            .collect();
+        let is_free = |spot: Rect| near.iter().all(|other| other.intersect(spot).is_empty());
+        let within_reach = |spot: &Rect| spot.min.distance(own.min) <= NAME_REACH_PX;
+        let stays = || {
+            last.map(|shift| self.at(shift))
+                .filter(|&spot| self.is_on_screen(spot) && is_free(spot))
+                .filter(within_reach)
+        };
+        let nearest = || self.clear_of(&near).filter(within_reach);
+        self.clear_of(&[])
+            .filter(|&spot| is_free(spot))
+            .or_else(stays)
+            .or_else(nearest)
+            .or_else(|| self.clear_of(signs))
+    }
+
+    fn clear_of(self, occupied: &[Rect]) -> Option<Rect> {
+        place_label(self.top, self.size, self.view_size, occupied)
+    }
+
+    fn at(self, shift: Vec2) -> Rect {
+        let min = self.top + shift - Vec2::X * (self.size.x * 0.5);
+        Rect::from_corners(min, min + self.size)
+    }
+
+    fn is_on_screen(self, spot: Rect) -> bool {
+        spot.min.cmpge(Vec2::ZERO).all() && spot.max.cmple(self.view_size).all()
+    }
 }
 
 /// What a squad itself covers: the marker at `centre` and, seen from afar, its figures.
@@ -1908,6 +2021,18 @@ mod tests {
         assert_eq!(ink.0, color);
     }
 
+    /// Whether a tooltip belongs to the node or to a node above it.
+    fn has_words(world: &World, entity: Entity) -> bool {
+        let mut node = Some(entity);
+        while let Some(at) = node {
+            if world.get::<gt_settings::Tooltip>(at).is_some() {
+                return true;
+            }
+            node = world.get::<ChildOf>(at).map(ChildOf::parent);
+        }
+        false
+    }
+
     /// Nothing below is blocked. A sign with a tooltip is hovered for it, and `see_through` then
     /// takes that hit away again.
     fn assert_ignores_pointer<C: Component>(app: &mut App) {
@@ -1919,7 +2044,10 @@ mod tests {
             for entity in std::iter::once(root).chain(children.iter_descendants(root)) {
                 let pickable = world.get::<Pickable>(entity);
                 assert!(
-                    pickable.is_some_and(|pickable| !pickable.should_block_lower),
+                    pickable.is_some_and(|pickable| {
+                        !pickable.should_block_lower
+                            && (!pickable.is_hoverable || has_words(world, entity))
+                    }),
                     "{entity} takes the pointer: {pickable:?}"
                 );
             }
@@ -2378,24 +2506,60 @@ mod tests {
 
     const VIEW: Vec2 = Vec2::new(1_000.0, 600.0);
 
-    fn at_the_middle(size: Vec2) -> Rect {
-        Rect::from_center_size(VIEW * 0.5, size)
+    const NAME: NamePlace = NamePlace {
+        top: Vec2::new(500.0, 300.0),
+        size: Vec2::new(100.0, 20.0),
+        view_size: VIEW,
+    };
+
+    fn squad_at(x: f32, y: f32) -> Rect {
+        Rect::from_center_size(Vec2::new(x, y), Vec2::splat(40.0))
     }
 
     #[test]
-    fn a_name_steps_aside_for_a_squad() {
-        let name = at_the_middle(Vec2::new(100.0, 20.0));
-        let squad = at_the_middle(Vec2::splat(100.0));
-        let aside = step_aside(name, VIEW, &[squad]);
+    fn a_name_steps_aside_for_a_squad_and_comes_back() {
+        let squad = squad_at(500.0, 310.0);
+        let aside = NAME.beside(None, &[], &[squad]).unwrap();
         assert!(aside.intersect(squad).is_empty(), "{aside:?}");
-        assert_eq!(step_aside(name, VIEW, &[]), name);
+        let shift = aside.min - NAME.at(Vec2::ZERO).min;
+        assert_eq!(
+            NAME.beside(Some(shift), &[], &[]),
+            Some(NAME.at(Vec2::ZERO))
+        );
     }
 
     #[test]
     fn a_name_with_no_room_near_its_island_lies_across_the_squads() {
-        let name = at_the_middle(Vec2::new(100.0, 20.0));
-        let crowd = at_the_middle(Vec2::splat(500.0));
-        assert_eq!(step_aside(name, VIEW, &[crowd]), name);
+        let crowd = Rect::from_center_size(NAME.top, Vec2::splat(500.0));
+        assert_eq!(NAME.beside(None, &[], &[crowd]), Some(NAME.at(Vec2::ZERO)));
+    }
+
+    #[test]
+    fn a_name_keeps_its_spot_while_a_squad_walks_past() {
+        let mut shift = None;
+        let mut moves = 0;
+        for y in 250..370 {
+            let spot = NAME
+                .beside(shift, &[], &[squad_at(500.0, y as f32)])
+                .unwrap();
+            let next = Some(spot.min - NAME.at(Vec2::ZERO).min);
+            moves += u32::from(shift.is_some() && next != shift);
+            shift = next;
+        }
+        assert_eq!(shift, Some(Vec2::ZERO), "back above its island");
+        assert!(moves <= 4, "{moves} moves for one squad");
+    }
+
+    #[test]
+    fn a_name_glides_to_a_new_spot_and_stands_at_once_when_it_appears() {
+        let mut shifts = NameShifts::default();
+        let island = IslandId(0);
+        let far = Vec2::new(100.0, 0.0);
+        assert_eq!(shifts.follow(island, Vec2::ZERO, 10.0), Vec2::ZERO);
+        assert_eq!(shifts.follow(island, far, 10.0), Vec2::new(10.0, 0.0));
+        assert_eq!(shifts.follow(island, far, f32::INFINITY), far);
+        shifts.keep_only(&[]);
+        assert_eq!(shifts.follow(island, Vec2::ZERO, 10.0), Vec2::ZERO);
     }
 
     #[test]

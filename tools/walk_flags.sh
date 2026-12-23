@@ -48,7 +48,7 @@ walk_settings() {
 # would stand in the pictures wherever the pointer rests on a sign of the battle.
 walk_without_tooltips() {
     mkdir -p -- "$1/data/aetherfall"
-    printf '%s\n' 'game.tooltips = off' > "$1/data/aetherfall/settings.txt"
+    walk_settings > "$1/data/aetherfall/settings.txt"
 }
 
 # Python launchers read one argument per line.

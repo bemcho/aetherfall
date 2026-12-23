@@ -24,7 +24,6 @@ use serde::Deserialize;
 use crate::{
     Action,
     args::{Flags, LaunchScene},
-    home::tooltips::TOOLTIPS_SETTING,
 };
 
 const BUILTIN: &str = include_str!("../../../data/home/settings_help.ron");
@@ -104,9 +103,10 @@ struct Entry {
 }
 
 impl Entry {
-    /// Home registers every game row but the tooltips' switch, which the battle has too.
+    /// Home registers every game row told of here. The tooltips' switch, which a battle has too,
+    /// brings its own words.
     fn is_for_a_row_of_home(&self) -> bool {
-        matches!(&self.row, Row::Game(key) if key != TOOLTIPS_SETTING)
+        matches!(self.row, Row::Game(_))
     }
 }
 
