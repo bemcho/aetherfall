@@ -52,9 +52,9 @@ use bevy::{
 use gt_camera::OrbitCameraSystems;
 use gt_settings::{Actions, ReduceMotion, SettingsOpen, SettingsSystems, settings_closed};
 
-pub(in crate::home) use self::weather::LandMaterial;
 use self::weather::{ClearSkyUniform, PassRequest};
 pub(super) use self::weather::{HomeCameraRiding, WeatherClock};
+pub(in crate::home) use self::weather::{LandMaterial, waterfall_pending};
 use crate::{
     Action, AetherfallPlugin, AppState,
     home::{TableLight, driver::HomeLook, light::daylight_fraction, table_light_consumers},

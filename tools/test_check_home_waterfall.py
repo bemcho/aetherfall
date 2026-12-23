@@ -42,12 +42,13 @@ OFF = checker.ROW + "Off"
 NO_MAPS = checker.NO_MAPS + "/city/water/fall/plumes.ktx2 is not there"
 UNKNOWN = checker.UNKNOWN_VALUE
 BATTLE = checker.BATTLE + "812 ms"
+SHOWN = checker.HOME_SHOWN + "9812 ms"
 QUIT = "Home: graphics memory moment=quit peak_mib=9001 first_budget_mib=14000 card_mib=16384"
 LOGS = {
-    "rows": [ON, READY, STANDS, OFF, ON, STANDS, QUIT],
-    "changes": [ON, STANDS, READY, BATTLE, "Home shown after 300 ms", QUIT],
-    "zoom": [UNKNOWN, ON, READY, STANDS, QUIT],
-    "without-maps": [NO_MAPS, READY, QUIT],
+    "rows": [ON, STANDS, SHOWN, READY, OFF, ON, STANDS, QUIT],
+    "changes": [ON, STANDS, SHOWN, READY, BATTLE, checker.HOME_SHOWN + "300 ms", QUIT],
+    "zoom": [UNKNOWN, ON, STANDS, SHOWN, READY, QUIT],
+    "without-maps": [NO_MAPS, SHOWN, READY, QUIT],
 }
 TODAYS_WATER, REAL_WATER, LATER_WATER = 90, 160, 170
 # The brightness of each picture's fall.
@@ -128,6 +129,13 @@ class CheckerTests(unittest.TestCase):
                 self.log(case, lines)
                 self.assertIn(reason, self.judge(case)[0])
 
+    def test_home_shown_before_the_fall_stands_fails_each_case_with_maps(self):
+        self.good(*CASES)
+        for case in ["rows", "changes", "zoom"]:
+            with self.subTest(case=case):
+                self.log(case, [SHOWN, *LOGS[case]])
+                self.assertIn("Home was shown before the real fall stood", self.judge(case)[0])
+
     def test_an_error_a_panic_and_a_given_up_fall_fail_any_case(self):
         self.good(*CASES)
         for case in CASES:
@@ -207,6 +215,9 @@ class LogLineTests(unittest.TestCase):
     def test_the_game_writes_the_lines_the_checker_reads(self):
         fall = FALL_SOURCE.with_suffix(".rs").read_text()
         row = (FALL_SOURCE / "setting.rs").read_text()
+        cover = (REPO / "crates/aetherfall/src/scene/cover.rs").read_text()
+        self.assertIn('info!("{} shown after {} ms"', cover)
+        self.assertEqual(checker.HOME_SHOWN, "Home shown after ")
         self.assertIn(f'info!("{STANDS}")', fall)
         self.assertIn(f'info!("{GAP}")', fall)
         self.assertIn(f'warn!("{checker.TODAYS_FALL}{{reason}}")', fall)

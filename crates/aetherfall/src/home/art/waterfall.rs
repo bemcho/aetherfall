@@ -10,6 +10,8 @@
 //!   it has dressed the next, so either change takes hold in the second frame after: both falls are
 //!   drawn for about two frames when the real one first stands. When a map or a pipeline can never be
 //!   had, the city keeps its own for the launch, and the log says why.
+//! - **The loading cover** waits for its first drawn frame while it can still come
+//!   ([`waterfall_pending`]), so that Home does not open on one fall and change to the other.
 //! - **One clock**, [`WeatherClock`]: Pause, Settings and Reduce Motion hold the water with it.
 //! - **Maps** (`waterfall/maps.rs`) travel with the city's release. Without them there is no row.
 //! - **Its parts:** the water's path (`path.rs`), its light and the quay's lamps (`light.rs`), and the
@@ -20,10 +22,10 @@ use std::time::Duration;
 
 use bevy::{
     anti_alias::taa::TemporalAntiAliasing, asset::AssetEventSystems, diagnostic::FrameCount,
-    ecs::system::SystemParam, prelude::*,
+    ecs::system::SystemParam, prelude::*, render::view::Msaa,
 };
 
-use super::{HomeWeather, WeatherClock, follow_the_daylight};
+use super::{DepthSamples, HomeWeather, WeatherClock, follow_the_daylight};
 use crate::{
     AppState,
     home::{
@@ -139,6 +141,21 @@ impl HeldFall {
         warn!("Home waterfall: today's fall, for {reason}");
         *self = Self::GivenUp;
     }
+}
+
+/// Whether the first picture still lacks the real waterfall: a camera's weather asks for it, and it
+/// is awaited. Nothing asks while the row is Off, without its maps, once it is given up or while no
+/// city is drawn.
+pub(in crate::home) fn waterfall_pending(world: &mut World) -> bool {
+    let stage = world.get_resource::<HeldFall>().and_then(HeldFall::stage);
+    stage == Some(FallStage::Awaited)
+        && world
+            .query::<(&HomeWeather, &Msaa)>()
+            .iter(world)
+            // `choose_fall_pipelines` never draws the fall on a view with several samples a pixel.
+            .any(|(weather, msaa)| {
+                weather.fall.is_some() && DepthSamples::of(msaa) == DepthSamples::Single
+            })
 }
 
 /// The waterfall on the Home camera: what one frame of it needs from the main world.
@@ -342,6 +359,67 @@ fn golden_share(frame: u32) -> f32 {
     (f64::from(frame) * GOLDEN).fract() as f32
 }
 
+/// A weather that asks for the waterfall at `fall`, and for nothing else.
+#[cfg(test)]
+fn weather_asking(fall: Option<FallStage>) -> HomeWeather {
+    HomeWeather {
+        clouds: None,
+        steam: None,
+        fall,
+        clock: Duration::ZERO,
+        daylight: 1.0,
+        weights: super::LayerWeights::FULL,
+        origin: Vec3::ZERO,
+        billows: None,
+        visit: 0,
+        covered: true,
+    }
+}
+
+/// The real waterfall as the loading cover's tests move it: they cannot name its types, and no
+/// renderer of theirs draws it.
+#[cfg(test)]
+impl crate::scene::HomeCover {
+    /// The weather of every 3D camera asks for the waterfall, which is awaited unless a test has
+    /// already moved it.
+    pub(crate) fn ask_for_the_waterfall(world: &mut World) {
+        let stage = world
+            .get_resource_or_insert_with(|| HeldFall::Held {
+                maps: FallMaps::blank(),
+                stage: FallStage::Awaited,
+            })
+            .stage();
+        let cameras: Vec<Entity> = world
+            .query_filtered::<Entity, With<Camera3d>>()
+            .iter(world)
+            .collect();
+        assert!(!cameras.is_empty(), "no camera to ask");
+        for camera in cameras {
+            world
+                .entity_mut(camera)
+                .insert((weather_asking(stage), Msaa::Off));
+        }
+    }
+
+    pub(crate) fn let_the_waterfall_stand(world: &mut World) {
+        world.resource_mut::<HeldFall>().hear_of(FallFate::Drawn);
+    }
+
+    pub(crate) fn give_the_waterfall_up(world: &mut World) {
+        let failed = FallFate::Failed("no pipeline".into());
+        world.resource_mut::<HeldFall>().hear_of(failed);
+    }
+
+    pub(crate) fn switch_the_waterfall_off(world: &mut World) {
+        use bevy::ecs::system::RunSystemOnce;
+
+        world.insert_resource(RealWaterfall::Off);
+        world
+            .run_system_once(follow_the_row)
+            .expect("the system runs");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use bevy::ecs::system::RunSystemOnce;
@@ -385,6 +463,35 @@ mod tests {
         assert_eq!(held.stage(), None);
         held.hear_of(FallFate::Drawn);
         assert_eq!(held.stage(), None);
+    }
+
+    /// Whether the first picture waits, with one camera whose weather asks for `fall`.
+    fn waits(held: HeldFall, fall: Option<FallStage>, msaa: Msaa) -> bool {
+        let mut world = World::new();
+        world.insert_resource(held);
+        world.spawn((weather_asking(fall), msaa));
+        waterfall_pending(&mut world)
+    }
+
+    #[test]
+    fn the_first_picture_waits_only_for_a_fall_that_is_asked_for_and_can_still_come() {
+        let asked = Some(FallStage::Awaited);
+        assert!(waits(awaited(), asked, Msaa::Off));
+        let mut stands = awaited();
+        stands.hear_of(FallFate::Drawn);
+        assert!(!waits(stands, asked, Msaa::Off), "it stands");
+        assert!(!waits(HeldFall::GivenUp, asked, Msaa::Off), "given up");
+        assert!(!waits(HeldFall::Unasked, asked, Msaa::Off), "row Off");
+        assert!(!waits(awaited(), None, Msaa::Off), "no city is drawn");
+        assert!(!waits(awaited(), asked, Msaa::Sample4), "multisampled");
+    }
+
+    #[test]
+    fn a_view_without_the_weather_waits_for_no_fall() {
+        let mut world = World::new();
+        assert!(!waterfall_pending(&mut world), "no renderer, no fall");
+        world.insert_resource(awaited());
+        assert!(!waterfall_pending(&mut world), "no camera asks");
     }
 
     /// A world whose row is `row` and whose waterfall is `held`, after the row was followed.

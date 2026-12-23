@@ -132,6 +132,7 @@ pub(super) use self::clear_sky::{ClearSkyUniform, clear_sky_pending};
 pub(in crate::home) use self::outlying::LandMaterial;
 use self::sea::{CloudSea, HeldSea, SEA_SHADER, SeaBindGroup, SeaFate, SeaResolution};
 pub(super) use self::waterfall::evening_light;
+pub(in crate::home) use self::waterfall::waterfall_pending;
 use self::waterfall::{FallStage, HeldFall, HomeFall};
 use super::{
     SkyDeckAltitude, SkyRoot,

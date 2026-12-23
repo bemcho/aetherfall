@@ -125,8 +125,9 @@ impl View {
 
     fn limit(self) -> Duration {
         match self {
-            // 10 s is an estimate. The longest Home start seen was still incomplete at 4.2 s.
-            Self::Home => Duration::from_secs(10),
+            // The cover waits for the real waterfall. In 10 starts with empty shader caches it
+            // stood 8.1 to 10.8 s after `New Rock City shown`, so this is about twice the worst.
+            Self::Home => Duration::from_secs(20),
             Self::Battle => Duration::from_secs(3),
         }
     }
@@ -431,7 +432,7 @@ mod tests {
                 .single(world)
                 .unwrap()
                 .expiry_message(),
-            "Home loading cover expired after 10s: 5 frames, waiting for one more frame"
+            "Home loading cover expired after 20s: 5 frames, waiting for one more frame"
         );
 
         app.update();
@@ -836,13 +837,13 @@ mod tests {
         extract_ready(app.world_mut());
         extract_ready(app.world_mut());
         app.world_mut().resource_mut::<Time<Virtual>>().pause();
-        let lines = expire_and_read_log::<HomeCover>(&mut app, &scratch, Duration::from_secs(10));
+        let lines = expire_and_read_log::<HomeCover>(&mut app, &scratch, Duration::from_secs(20));
         assert!(app.world().resource::<PictureReady>().0.is_empty());
         assert_warning(
             &lines,
-            "Home loading cover expired after 10s: 2 frames, waiting for first dawn",
+            "Home loading cover expired after 20s: 2 frames, waiting for first dawn",
         );
-        assert!(lines.contains("Home shown after 10000 ms"));
+        assert!(lines.contains("Home shown after 20000 ms"));
     }
 
     #[test]
@@ -864,8 +865,8 @@ mod tests {
     fn unchecked_cover_expires_without_guessing_what_was_missing() {
         let scratch = Scratch::new("cover-unchecked");
         let mut app = home::live_home_app(&scratch, mock_renderer);
-        let lines = expire_and_read_log::<HomeCover>(&mut app, &scratch, Duration::from_secs(10));
-        assert_warning(&lines, "Home loading cover expired after 10s: 0 frames");
+        let lines = expire_and_read_log::<HomeCover>(&mut app, &scratch, Duration::from_secs(20));
+        assert_warning(&lines, "Home loading cover expired after 20s: 0 frames");
     }
 
     #[test]
@@ -1209,7 +1210,7 @@ mod tests {
         home.hold_for_the_city(at_limit + Duration::from_secs(50));
         assert!(
             !home.has_expired(at_limit + Duration::from_secs(50)),
-            "without this the cover would lift at 10 s over a city that is still warming up"
+            "without this the cover would lift at 20 s over a city that is still warming up"
         );
         assert!(
             home.has_expired(at_limit + Duration::from_secs(60)),
@@ -1275,7 +1276,7 @@ mod tests {
         assert_eq!(
             entities::<Cover>(app.world_mut()).len(),
             1,
-            "without this the 10 s limit, counted from the start, ends the cover in this very frame"
+            "without this the 20 s limit, counted from the start, ends the cover in this very frame"
         );
         extract_ready(app.world_mut());
         extract_ready(app.world_mut());
@@ -1296,7 +1297,7 @@ mod tests {
         pass(&mut app, Duration::from_secs(30));
         pass(&mut app, Duration::from_secs(30));
         app.insert_resource(home::NewCity::showing());
-        pass(&mut app, Duration::from_secs(9));
+        pass(&mut app, Duration::from_secs(19));
         assert_eq!(entities::<Cover>(app.world_mut()).len(), 1);
         pass(&mut app, Duration::from_secs(1));
         assert!(
@@ -1363,6 +1364,104 @@ mod tests {
                 .resource::<PictureReady>()
                 .0
                 .contains(&View::Home),
+            "the cover lifted by its picture being ready"
+        );
+    }
+
+    /// Live Home under its cover, with everything there but the real waterfall its weather asks for.
+    fn home_awaiting_the_waterfall(scratch: &Scratch) -> App {
+        let mut app = new_month_without_sky(scratch, mock_renderer);
+        load_theme_fonts(&mut app);
+        home::reach_tick(&mut app, 1);
+        HomeCover::ask_for_the_waterfall(app.world_mut());
+        extract_ready(app.world_mut());
+        extract_ready(app.world_mut());
+        app
+    }
+
+    #[test]
+    fn home_waits_for_the_real_waterfall_and_for_nothing_else() {
+        let scratch = Scratch::new("cover-waterfall");
+        let mut app = home_awaiting_the_waterfall(&scratch);
+        let world = app.world_mut();
+        let cover = world.query::<&Cover>().single(world).unwrap();
+        assert_eq!(cover.missing, ["waterfall"]);
+    }
+
+    #[test]
+    fn home_shows_once_the_waterfall_stands_or_can_no_longer_come() {
+        let ends: [(&str, fn(&mut World)); 3] = [
+            ("cover-fall-stands", HomeCover::let_the_waterfall_stand),
+            ("cover-fall-given-up", HomeCover::give_the_waterfall_up),
+            ("cover-fall-row-off", HomeCover::switch_the_waterfall_off),
+        ];
+        for (name, end) in ends {
+            let scratch = Scratch::new(name);
+            let mut app = home_awaiting_the_waterfall(&scratch);
+            let world = app.world_mut();
+            end(world);
+            extract_ready(world);
+            extract_ready(world);
+            assert!(entities::<Cover>(world).is_empty(), "{name}");
+            let ready = &world.resource::<PictureReady>().0;
+            assert!(ready.contains(&View::Home), "{name}");
+        }
+    }
+
+    #[test]
+    fn home_expires_at_twenty_seconds_naming_the_waterfall() {
+        let scratch = Scratch::new("cover-fall-limit");
+        let mut app = home_awaiting_the_waterfall(&scratch);
+        // The frames up to the first tick aged the cover: count its limit from now.
+        let now = app.world().resource::<Time<Real>>().elapsed();
+        let world = app.world_mut();
+        world
+            .query::<&mut Cover>()
+            .single_mut(world)
+            .unwrap()
+            .limit_from = now;
+        world.resource_mut::<Time<Virtual>>().pause();
+        let lines = expire_and_read_log::<HomeCover>(&mut app, &scratch, Duration::from_secs(20));
+        assert_warning(
+            &lines,
+            "Home loading cover expired after 20s: 2 frames, waiting for waterfall",
+        );
+    }
+
+    #[test]
+    fn a_return_from_battle_with_a_standing_waterfall_waits_for_nothing() {
+        let scratch = Scratch::new("cover-fall-return");
+        let mut app = preview(&scratch);
+        HomeCover::ask_for_the_waterfall(app.world_mut());
+        HomeCover::let_the_waterfall_stand(app.world_mut());
+        tap(&mut app, KeyCode::F9);
+        app.insert_resource(home::NewCity::awaiting());
+        tap(&mut app, KeyCode::F9);
+        assert_eq!(entities::<Cover>(app.world_mut()).len(), 1);
+
+        app.insert_resource(home::NewCity::showing());
+        HomeCover::ask_for_the_waterfall(app.world_mut());
+        extract_ready(app.world_mut());
+        extract_ready(app.world_mut());
+        assert!(entities::<Cover>(app.world_mut()).is_empty());
+    }
+
+    #[test]
+    fn a_battle_cover_never_waits_for_the_waterfall() {
+        let scratch = Scratch::new("cover-fall-battle");
+        let mut app = preview(&scratch);
+        resident_atlas(&mut app);
+        tap(&mut app, KeyCode::F9);
+        HomeCover::ask_for_the_waterfall(app.world_mut());
+        for _ in 0..4 {
+            app.update();
+            extract_ready(app.world_mut());
+        }
+        assert!(
+            app.world()
+                .resource::<PictureReady>()
+                .0
+                .contains(&View::Battle),
             "the cover lifted by its picture being ready"
         );
     }

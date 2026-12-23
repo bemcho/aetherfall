@@ -17,6 +17,9 @@ second is the control: where it differs, the two cameras differ and the fall is 
   without-maps  the log says that the maps are missing, no row is offered and no fall reported; beside
                 `rows`, the fall is the one that Off shows.
 
+rows, changes and zoom also: Home's loading cover waited, so the fall first stood before Home was
+first shown.
+
 Every case: no error, no panic, and the waterfall was not given up. The peak of the graphics memory is
 printed and not judged. How the water looks no number here tells: open the pictures and the film. The
 limits are first guesses, set before any walk ran, and so are the boxes, whose places are calculated.
@@ -49,6 +52,7 @@ NO_MAPS = "Home waterfall: today's fall, for the real one has no maps: "
 ROW = "Home real waterfall: "
 UNKNOWN_VALUE = 'the Real waterfall value "wild" is not on or off; it counts as on'
 BATTLE = "Battle shown after "
+HOME_SHOWN = "Home shown after "
 CITY_READY = "Home: new city ready"
 PEAK = re.compile(r"graphics memory moment=quit peak_mib=(\d+)")
 # The level is in capitals: window systems warn of an "error" that harms nothing.
@@ -121,6 +125,11 @@ def report_memory(run):
     print(f"home-waterfall: {run.case}: peak graphics memory {peaks[-1] if peaks else 'not logged'} MiB")
 
 
+def check_the_cover_waited(run):
+    first = next((line for line in run.lines if STANDS in line or HOME_SHOWN in line), "")
+    require(STANDS in first, "Home was shown before the real fall stood")
+
+
 def check_choices(run, expected):
     choices = [line.partition(ROW)[2] for line in run.having(ROW)]
     require(choices == expected, f"expected the row to go {expected}, saw {choices}")
@@ -130,6 +139,7 @@ def check_rows(run, _others):
     check_choices(run, ["On", "Off", "On"])
     require(len(run.having(STANDS)) == 2, "the fall did not stand once for each On")
     require(not run.having(GAP), "the fall gave way while the row was On")
+    check_the_cover_waited(run)
     held = compared(run, "on", run, "held")
     require(held.fall <= SAME_WATER_MAX, "the water moved under Reduce Motion")
     switched = compared(run, "on", run, "off")
@@ -148,6 +158,7 @@ def check_changes(run, _others):
     require(told, "the fall never stood")
     last = next(line for line in reversed(run.lines) if line in told)
     require(STANDS in last, "the real fall did not come back")
+    check_the_cover_waited(run)
     for shot in ("sky-off", "ultra", "taa", "scaled", "home-again"):
         run.picture(shot)
     back = compared(run, "before", run, "sky-back")
@@ -159,6 +170,7 @@ def check_zoom(run, _others):
     warnings = len(run.having(UNKNOWN_VALUE))
     require(warnings == 1, f"expected one warning of the unknown value, saw {warnings}")
     require(len(run.having(STANDS)) == 1 and not run.having(GAP), "the fall did not stand throughout")
+    check_the_cover_waited(run)
     moments = compared(run, "at93-a", run, "at93-b")
     require(moments.fall >= MOVING_WATER_MIN, "the water does not move")
     for shot in ("at75", "at21", "at17", "at5"):
