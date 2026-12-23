@@ -50,15 +50,16 @@ use crate::{
     scene::{Cover, HomeCover},
 };
 
-use shot::Shot;
 pub use shot::ShotError;
+pub(crate) use shot::{Pose, Shot};
 pub use writer::WriteError;
-use writer::{Frame, FrameSink, PngFolder, Writer, frame_name, write_whole};
+pub(crate) use writer::{Frame, encode as encode_png, write_whole};
+use writer::{FrameSink, PngFolder, Writer, frame_name};
 
 const SHOT_COPY: &str = "shot.ron";
 const REPORT: &str = "capture.txt";
 /// The revision is known only to a build that was told it.
-const REVISION: Option<&str> = option_env!("AETHERFALL_REVISION");
+pub(crate) const REVISION: Option<&str> = option_env!("AETHERFALL_REVISION");
 /// Updates in a row with nothing left to load before the clock starts.
 const READY_UPDATES: u32 = 3;
 const LOAD_TIMEOUT: Duration = Duration::from_secs(300);
