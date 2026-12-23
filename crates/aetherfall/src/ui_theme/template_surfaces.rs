@@ -251,7 +251,10 @@ fn layout_settings(
     let Some((root, _)) = settings_root(&hoverables, &roots) else {
         return;
     };
-    let [panel] = *layout.parts(root) else { return };
+    // gt_settings adds its tooltip box to the root, after the panel.
+    let [panel, ..] = *layout.parts(root) else {
+        return;
+    };
     let [body, note] = *layout.parts(panel) else {
         return;
     };
