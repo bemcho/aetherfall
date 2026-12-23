@@ -307,6 +307,24 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   `home-pause` view of walk 34 is a regression check, not a proof: it flips only in some runs.
 - **Owner:** Agent 4.
 
+## Bevy 0.20.1: the glTF loader nests queued loads on one stack
+
+- **What:** The loader waits for a file's images in `IoTaskPool::scope`, and the waiting thread runs
+  any other queued IO task on the same stack: the next glTF, and so on. With one or two IO threads
+  the city overflowed the default 2 MiB and the game aborted while loading. The game now makes the
+  IO pool itself, with a stack for every load it can queue (`IO_STACK_BYTES`).
+- **Where:** `prepare_task_pools` in `crates/aetherfall/src/main.rs`;
+  `bevy_gltf-0.20.1/src/loader/mod.rs:646`, `bevy_tasks-0.20.1/src/task_pool.rs:519`.
+- **Keep in step:** `GLTF_LOADS_AT_ONCE` is counted by hand from city release `2c4e6706-r8b`. The
+  margin covers three times as many loads. Count again when a release brings many more files.
+- **Not covered:** on Linux `prepare_windows` (`bevy_render-0.20.1/src/view/window/mod.rs:298`) also
+  waits in `IoTaskPool::scope` when the window's surface times out. The thread that prepares the
+  window then runs queued loads on its own 2 MiB. Not seen yet; found by reading the code.
+- **Found:** 23/12/2026, task `few-threads-crash`.
+- **Suggested fix:** Drop the cure when Bevy's loader awaits its images instead of blocking, or its
+  scope runs only its own tasks. Walk `tools/walk_few_threads.sh` must pass without the cure first.
+- **Owner:** Agent 4.
+
 ## City flow water: `FrameReadings` field `flow` is bound as `water` (city-flow-harden NIT-1)
 
 - **What:** The destructuring binds the field `flow` as `water`, and the name `flow` is then
