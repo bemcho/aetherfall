@@ -2,7 +2,9 @@
 # macOS and Linux have tools/install_city.sh.
 #   powershell -ExecutionPolicy Bypass -File tools\install_city.ps1 [ARCHIVE]
 # Without ARCHIVE it takes the one that this version of the game needs from the Downloads folder.
-param([string]$Archive)
+# With -Target it only prints the folder that this version's city belongs in. install.ps1 asks it
+# that way.
+param([string]$Archive, [switch]$Target)
 $ErrorActionPreference = 'Stop'
 
 function Test-Sums([string]$Folder) {
@@ -24,17 +26,22 @@ $source = Get-Content -Raw -LiteralPath (Join-Path $root 'crates\aetherfall\src\
 $pin = [regex]::Match($source, 'folder_in_data: "(release-[A-Za-z0-9._-]+)/city"')
 if (-not $pin.Success) { throw 'cannot read which city this version of the game needs' }
 $release = $pin.Groups[1].Value
+$data = Join-Path $env:APPDATA 'aetherfall'
+# Not named $target: PowerShell ignores case, so that would be the -Target switch.
+$cityFolder = Join-Path $data $release
+if ($Target) {
+    Write-Output $cityFolder
+    exit 0
+}
 if (-not $Archive) {
     $Archive = Join-Path $HOME "Downloads\aetherfall-city-$($release.Split('-')[-1]).zip"
 }
-$data = Join-Path $env:APPDATA 'aetherfall'
-$target = Join-Path $data $release
 
-if (Test-Path -LiteralPath $target) {
-    if (-not (Test-Sums $target)) {
-        throw "$target is incomplete or changed. Move it away and run this again."
+if (Test-Path -LiteralPath $cityFolder) {
+    if (-not (Test-Sums $cityFolder)) {
+        throw "$cityFolder is incomplete or changed. Move it away and run this again."
     }
-    Write-Host "install-city: already installed and complete: $target"
+    Write-Host "install-city: already installed and complete: $cityFolder"
     exit 0
 }
 if (-not (Test-Path -LiteralPath $Archive)) { throw "no archive at $Archive" }
@@ -53,9 +60,9 @@ try {
     if (-not (Test-Sums (Join-Path $unpacked $release))) {
         throw 'the archive is damaged: download it again'
     }
-    Move-Item -LiteralPath (Join-Path $unpacked $release) -Destination $target
+    Move-Item -LiteralPath (Join-Path $unpacked $release) -Destination $cityFolder
 }
 finally {
     if (Test-Path -LiteralPath $unpacked) { Remove-Item -LiteralPath $unpacked -Recurse -Force }
 }
-Write-Host "install-city: installed in $target"
+Write-Host "install-city: installed in $cityFolder"

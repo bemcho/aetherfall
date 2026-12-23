@@ -3,6 +3,8 @@
 # Linux. Windows has tools/install_city.ps1.
 #   sh tools/install_city.sh [ARCHIVE]
 # Without ARCHIVE it takes the one that this version of the game needs from ~/Downloads.
+#   sh tools/install_city.sh --target
+# only prints the folder that this version's city belongs in. install.sh asks it that way.
 set -eu
 
 fail() {
@@ -39,13 +41,17 @@ check_sums() {
     done
 }
 
-[ "$#" -le 1 ] || fail 'usage: sh tools/install_city.sh [ARCHIVE]'
+[ "$#" -le 1 ] || fail 'usage: sh tools/install_city.sh [ARCHIVE | --target]'
 root=$(cd "$(dirname "$0")/.." && pwd)
 release=$(release_of_the_game)
 [ -n "$release" ] || fail 'cannot read which city this version of the game needs'
-archive=${1:-"$HOME/Downloads/aetherfall-city-${release##*-}.zip"}
 data=$(data_folder)
 target="$data/$release"
+if [ "${1:-}" = --target ]; then
+    printf '%s\n' "$target"
+    exit 0
+fi
+archive=${1:-"$HOME/Downloads/aetherfall-city-${release##*-}.zip"}
 
 if [ -e "$target" ]; then
     check_sums "$target" || fail "$target is incomplete or changed. Move it away and run this again."
