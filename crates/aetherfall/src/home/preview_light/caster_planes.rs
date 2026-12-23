@@ -17,10 +17,7 @@
 use std::array;
 
 use bevy::{
-    camera::{
-        CameraProjection,
-        primitives::{CascadesFrusta, Frustum},
-    },
+    camera::primitives::{CascadesFrusta, Frustum},
     light::{CascadeShadowConfig, Cascades, SimulationLightSystems},
     math::Vec3A,
     prelude::*,
