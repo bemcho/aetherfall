@@ -653,7 +653,7 @@ fn near_depth_to_sun(p: vec3<f32>, inside: f32, spot: f32) -> vec2<f32> {
 }
 
 // The optical depth toward the sun beyond those: six samples of the clouds' smooth shapes, far enough for a tower's
-// shadow on the next one and the upper cloud's on both. They take the pixel's jitter: fixed places would draw bands.
+// shadow on the next one and the upper cloud's on both. They take the pixel's jitter: a common start draws bands.
 fn far_depth_to_sun(p: vec3<f32>, jitter: f32, spot: f32) -> f32 {
     var distances = array<f32, 6>(88.0, 165.0, 300.0, 520.0, 880.0, 1450.0);
     var lengths = array<f32, 6>(58.0, 100.0, 170.0, 280.0, 450.0, 700.0);
@@ -905,8 +905,8 @@ fn texel_angle(rows: f32) -> f32 {
     return 2.0 * weather.view_from_clip[1][1] / rows;
 }
 
-// Where in its first step a texel's march starts: the still tile, which the composite averages out. A start that moves
-// on with every frame, for TAA to average, flickers wherever a step is longer than what it looks at.
+// Where in its first step a texel's march starts: the still tile, which the sea's composite averages out. A start that
+// moves on with every frame, for TAA to average, flickers wherever a step is longer than what it looks at.
 fn sea_jitter(texel: vec2<u32>) -> f32 {
     return tile_jitter(texel);
 }

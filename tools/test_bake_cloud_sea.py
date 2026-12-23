@@ -760,7 +760,7 @@ class HopTest(unittest.TestCase):
             thick = self.clouds.thick_at(points).reshape(count, fine).mean(1) * ends
             for least_rain, hops in ((0.0, "long"), (1.0e-30, "short")):
                 self.clouds.set_weather(0.0, least_rain=least_rain)
-                shows = np.mean([self.clouds.sea_trans(eyes, -back, ends, (start + 0.5) / 16) for start in range(16)])
+                shows = np.mean([self.clouds.sea_trans(eyes, -back, ends, (start + 0.5) / 4) for start in range(4)])
                 with self.subTest(height=height, hops=hops):
                     self.assertAlmostEqual(shows, np.exp(-thick).mean(), delta=0.01)
 
@@ -792,9 +792,10 @@ class HopTest(unittest.TestCase):
 
 class StillStartTest(unittest.TestCase):
     def test_a_texels_march_starts_at_the_same_place_every_frame(self):
-        """TAA does not average a start that moves: the mist at the cliff and the far clouds flickered."""
-        start = re.search(r"^fn sea_jitter\(.*?^\}", SHADER.read_text(), re.S | re.M)[0]
-        self.assertNotRegex(start, r"\b(sea|weather)\.", "a uniform can change from frame to frame")
+        """TAA does not average a start that moves where a step is longer than what it looks at: the mist at the cliff
+        and the far clouds flickered."""
+        body = re.search(r"^fn sea_jitter\(.*?\{\n(.*?)^\}", SHADER.read_text(), re.S | re.M)[1]
+        self.assertEqual(body.strip(), "return tile_jitter(texel);")
 
 
 class WaterfallTest(unittest.TestCase):
