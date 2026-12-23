@@ -481,6 +481,7 @@ fn sun_on_either_side(
     }
     return sun_on_the_leaf[place];
 }
+/// At least as many as a light of Bevy's has, `MAX_CASCADES_PER_LIGHT`.
 @if(STANDARD_MATERIAL_DIFFUSE_TRANSMISSION)
 const MOST_CASCADES: u32 = 16u;
 

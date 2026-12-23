@@ -431,8 +431,8 @@ fn own_shade(in: PlantVertexOutput) -> f32 {
     return 1.0;
 }
 
-// The steps of Bevy's `pbr.wesl` in the main pass, with the own shade and the normals set before the light. A test
-// in shader_check.rs fails when that file changes.
+// The steps of Bevy's `pbr.wesl` in the main pass, with the own shade and the normals set before the
+// light. A test in shader_check.rs fails when that file changes.
 @if(!PREPASS_PIPELINE)
 @fragment
 fn fragment(plant: PlantVertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {

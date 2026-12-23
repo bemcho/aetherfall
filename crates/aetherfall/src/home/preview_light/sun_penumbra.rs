@@ -15,8 +15,9 @@
 //!   that the map tells how far off a thrower is, and a cascade holds the points of the one before.
 //! - **A new Bevy.** Only the text whose checksum is [`ENGINE_SHA256`] is changed. With any other, or
 //!   none at the known path, edges and cascades stay Bevy's, and the log has an error.
-//! - **The plants' own shade.** `garden_motion.wesl` says here how much sun a tree's own crown lets
-//!   through, by a function that must be there: a text we do not know gets one that does nothing.
+//! - **What the plants say.** `garden_motion.wesl` tells here how much sun a tree's own crown lets
+//!   through, and how a leaf is turned. The two functions for it must be there: a text we do not know
+//!   gets two that do nothing.
 //! - **`gt_*`.** None fits: `gt_gpu` sizes the shadow maps and `gt_atmos` places its own sun and
 //!   moon. No template crate filters shadows or changes an engine shader.
 
@@ -41,7 +42,7 @@ const ENGINE_FILTER: &str = "fn sample_directional_cascade(";
 const RENAMED_ENGINE_FILTER: &str = "fn sample_cascade_at_fixed_width(";
 pub(super) const PENUMBRA: &str = include_str!("sun_penumbra.wesl");
 /// What the plants' shader calls, for an engine's text without the penumbra.
-const NO_OWN_SHADE: &str = "fn set_plant_own_shade(shade: f32) {}\n\
+const DEAF_TO_THE_PLANTS: &str = "fn set_plant_own_shade(shade: f32) {}\n\
     fn set_plant_normals(lit: vec3<f32>, surface: vec3<f32>) {}\n";
 
 /// How far before a cascade's part of the view its depth starts: the city's highest tower throws
@@ -143,9 +144,10 @@ fn report_a_missing_engine_shader(
     }
 }
 
-/// The engine's shadow shader as it is, for plants that then have no shade of their own.
+/// The engine's shadow shader as it is, for plants that then have no shade of their
+/// own and ask twice for each leaf.
 pub(in crate::home) fn without_own_shade(engine: &str) -> String {
-    format!("{engine}\n{NO_OWN_SHADE}")
+    format!("{engine}\n{DEAF_TO_THE_PLANTS}")
 }
 
 /// The engine's shadow shader with our filter in the place of its own.
@@ -333,7 +335,7 @@ mod tests {
         let shader = world.resource::<Assets<Shader>>().get(&unknown).unwrap();
         assert_eq!(
             shader.source.as_str(),
-            format!("const NEW: u32 = 1u;\n{NO_OWN_SHADE}")
+            format!("const NEW: u32 = 1u;\n{DEAF_TO_THE_PLANTS}")
         );
         assert!(!world.contains_resource::<EngineShadows>());
         assert!(
@@ -479,6 +481,11 @@ mod tests {
     fn the_side_of_a_leaf_that_counts_as_turned_is_just_the_one_without_sun() {
         let rule = "return side * dot(plant_lit_normal, to_sun) < 0.0;";
         assert!(PENUMBRA.contains(rule), "the twin follows another rule");
+        let asked_with = "select(surface_normal, -surface_normal, turned)";
+        assert!(
+            PENUMBRA.contains(asked_with),
+            "the map is asked for another side"
+        );
         let to_sun = Vec3::new(-3.0, 5.0, 2.0).normalize();
         let normals = [
             Vec3::X,

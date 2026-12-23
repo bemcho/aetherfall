@@ -581,6 +581,16 @@ fn a_leaf_that_lets_light_through_compiles_for_the_main_pass() {
     }
 }
 
+/// Without the call every leaf asks twice, and with its normals exchanged a bumpy leaf asks for the
+/// wrong side.
+#[test]
+fn a_plant_says_how_it_is_turned_before_it_is_lit() {
+    let shader = shader_source();
+    let said = shader.find("set_plant_normals(pbr_input.N, pbr_input.world_normal);");
+    let lit = shader.find("apply_pbr_lighting(pbr_input);");
+    assert!(said.is_some() && said < lit, "said at {said:?}, lit at {lit:?}");
+}
+
 /// A far shape has colours and no texture places.
 #[test]
 fn a_mesh_with_colours_alone_compiles_for_every_pass() {
@@ -632,11 +642,12 @@ fn the_main_pass_was_written_after_these_texts_of_bevys() {
     }
 }
 
-/// `sun_penumbra.wesl` gives a leaf's turned side the other side's shadow, as these texts multiply it by 0:
-/// `directional_light` ends on `NdotL`, and the light through a leaf takes the normal turned round.
-/// When this fails, look whether both still hold and then take the new checksum.
+/// `sun_penumbra.wesl` gives a leaf's turned side the other side's shadow, as these texts multiply it
+/// by 0: `directional_light` ends on `NdotL`, without a clear coat, and the light through a leaf takes
+/// the normal turned round. When this fails, look whether both still hold and then take the new
+/// checksum.
 #[test]
-fn half_of_a_leafs_shadows_were_left_out_after_these_texts_of_bevys() {
+fn both_sides_of_a_leaf_were_given_one_shadow_after_these_texts_of_bevys() {
     let render = registry_source("bevy_pbr")
         .expect("Bevy's source")
         .join("render");
