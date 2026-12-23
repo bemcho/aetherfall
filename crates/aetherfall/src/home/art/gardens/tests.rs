@@ -748,7 +748,7 @@ fn assert_the_plants_are_ranged(
     for plant in plants(app) {
         let ((_, species, _, _, height, radius), tier) = fixture_of(&plant.name);
         let finest = if close.contains(&species) {
-            Finest::Close
+            Finest::close_of(species)
         } else {
             Finest::Detail
         };

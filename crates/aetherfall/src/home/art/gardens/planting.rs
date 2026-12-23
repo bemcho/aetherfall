@@ -87,7 +87,7 @@ impl<'a> Ranging<'a> {
 
     fn finest_of(&self, species: &str) -> Finest {
         if self.close.contains(species) {
-            Finest::Close
+            Finest::close_of(species)
         } else {
             Finest::Detail
         }
