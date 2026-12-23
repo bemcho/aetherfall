@@ -342,7 +342,7 @@ fn the_2x_button_names_its_key() {
 
     assert_eq!(
         detail_of(&mut app, TimeButton::Double).as_deref(),
-        Some("Key: Minus")
+        Some("Key: -")
     );
 }
 

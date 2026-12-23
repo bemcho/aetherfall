@@ -18,7 +18,7 @@ use bevy::prelude::*;
 use gt_settings::TooltipPlugin;
 
 pub(crate) use self::{
-    describe::{Pen, fixed, fixed_pair, time_about, time_key},
+    describe::{Pen, fixed, fixed_pair, key_cap, time_about, time_key},
     words::Tip,
 };
 
