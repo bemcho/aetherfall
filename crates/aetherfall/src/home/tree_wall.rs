@@ -205,7 +205,7 @@ struct TreeGhost;
 
 /// The panel's Close button.
 #[derive(Component)]
-struct CloseTreeWall;
+pub(super) struct CloseTreeWall;
 
 /// A pending drag of a card's or the tile's job, shared by the panel drop and the world drag-end
 /// paths.

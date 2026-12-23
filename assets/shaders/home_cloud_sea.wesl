@@ -43,8 +43,8 @@ struct Sea {
     // Extinction per metre in a core of the sea and of the upper cloud, and in the thickest rain; how closed the
     // upper cloud is.
     density: vec4<f32>,
-    // Metres in which the air takes 63 percent of a colour; what a new frame adds to the jitter, 0 without TAA;
-    // 1 where the outline map belongs to the shown city; unused.
+    // Metres in which the air takes 63 percent of a colour; unused; 1 where the outline map belongs to the shown
+    // city; unused.
     air: vec4<f32>,
 }
 
@@ -653,7 +653,7 @@ fn near_depth_to_sun(p: vec3<f32>, inside: f32, spot: f32) -> vec2<f32> {
 }
 
 // The optical depth toward the sun beyond those: six samples of the clouds' smooth shapes, far enough for a tower's
-// shadow on the next one and the upper cloud's on both. They take the pixel's jitter: fixed places would draw bands.
+// shadow on the next one and the upper cloud's on both. They take the pixel's jitter: a common start draws bands.
 fn far_depth_to_sun(p: vec3<f32>, jitter: f32, spot: f32) -> f32 {
     var distances = array<f32, 6>(88.0, 165.0, 300.0, 520.0, 880.0, 1450.0);
     var lengths = array<f32, 6>(58.0, 100.0, 170.0, 280.0, 450.0, 700.0);
@@ -905,9 +905,10 @@ fn texel_angle(rows: f32) -> f32 {
     return 2.0 * weather.view_from_clip[1][1] / rows;
 }
 
-// The still tile, which the composite averages out; with TAA each frame moves it on.
+// Where in its first step a texel's march starts: the still tile, which the sea's composite averages out. A start that
+// moves on with every frame, for TAA to average, flickers wherever a step is longer than what it looks at.
 fn sea_jitter(texel: vec2<u32>) -> f32 {
-    return fract(tile_jitter(texel) + sea.air.y);
+    return tile_jitter(texel);
 }
 
 // One texel: the pixel of the depth prepass at its centre, marched. The steam goes with it as in `march`.

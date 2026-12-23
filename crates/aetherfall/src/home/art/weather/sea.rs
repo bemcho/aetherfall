@@ -19,9 +19,7 @@
 use std::f64::consts::TAU;
 
 use bevy::{
-    anti_alias::taa::TemporalAntiAliasing,
     asset::RenderAssetUsages,
-    diagnostic::FrameCount,
     ecs::{query::QueryItem, system::SystemParam},
     image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
     math::DVec2,
@@ -314,8 +312,6 @@ struct SeaFrame {
     storm: Storm,
     motion: SeaMotion,
     clock_s: f32,
-    /// What this frame adds to the march's jitter.
-    jitter: f32,
     knows_the_island: bool,
 }
 
@@ -353,22 +349,11 @@ impl SeaFrame {
             ),
             air: Vec4::new(
                 weather.haze_m,
-                self.jitter,
+                0.0,
                 f32::from(u8::from(self.knows_the_island)),
                 0.0,
             ),
         }
-    }
-}
-
-/// What frame number `frame` adds to the jitter. TAA gathers the frames, so each takes other
-/// places along the ray, spread by the golden ratio. Without TAA the pattern stands still.
-fn frame_jitter(frame: u32, gathers_frames: bool) -> f32 {
-    const GOLDEN: f64 = 0.618_033_988_75;
-    if gathers_frames {
-        (f64::from(frame) * GOLDEN).fract() as f32
-    } else {
-        0.0
     }
 }
 
@@ -558,13 +543,11 @@ pub(super) struct SeaWorld<'w, 's> {
     storm: Res<'w, Storm>,
     motion: Res<'w, SeaMotion>,
     clock: Res<'w, WeatherClock>,
-    frame: Option<Res<'w, FrameCount>>,
     suns: Query<'w, 's, &'static Transform, With<PreviewSun>>,
 }
 
 impl SeaWorld<'_, '_> {
-    fn frame(&self, daylight: f32, gathers_frames: bool) -> SeaFrame {
-        let frame = self.frame.as_ref().map_or(0, |frame| frame.0);
+    fn frame(&self, daylight: f32) -> SeaFrame {
         SeaFrame {
             // Home spawns its sun with its camera. Without one the light falls from above.
             to_sun: self.suns.single().map_or(Vec3::Y, |sun| *sun.back()),
@@ -572,7 +555,6 @@ impl SeaWorld<'_, '_> {
             storm: *self.storm,
             motion: *self.motion,
             clock_s: self.clock.seconds(),
-            jitter: frame_jitter(frame, gathers_frames),
             knows_the_island: outline_belongs_to(INSTALLED.heights_pin),
         }
     }
@@ -585,7 +567,6 @@ type WeatherCameras<'w, 's> = Query<
         Entity,
         Option<&'static HomeWeather>,
         Option<&'static mut CloudSea>,
-        Has<TemporalAntiAliasing>,
     ),
     Or<(With<HomeWeather>, With<CloudSea>)>,
 >;
@@ -602,7 +583,7 @@ pub(super) fn carry_the_sea(
     mut cameras: WeatherCameras,
 ) {
     let mut is_carried = false;
-    for (camera, weather, sea, gathers_frames) in &mut cameras {
+    for (camera, weather, sea) in &mut cameras {
         let Some(weather) = weather.filter(|weather| shows_the_sea(weather)) else {
             if sea.is_some() {
                 commands.entity(camera).remove::<CloudSea>();
@@ -610,7 +591,7 @@ pub(super) fn carry_the_sea(
             continue;
         };
         is_carried = true;
-        let frame = world.frame(weather.daylight, gathers_frames);
+        let frame = world.frame(weather.daylight);
         let (uniform, clear_sky) = (frame.uniform(), frame.clear_sky());
         if let Some(mut sea) = sea {
             sea.uniform = uniform;
@@ -787,7 +768,6 @@ pub(super) mod tests {
             storm,
             motion: SeaMotion::default(),
             clock_s: 0.0,
-            jitter: 0.0,
             knows_the_island: true,
         }
     }
@@ -938,17 +918,6 @@ pub(super) mod tests {
         });
         app.world_mut().run_system_cached(blow).expect("a system");
         assert_eq!(*app.world().resource::<SeaMotion>(), moved);
-    }
-
-    #[test]
-    fn the_jitter_moves_only_while_taa_gathers_the_frames() {
-        assert_eq!([1, 2, 99].map(|frame| frame_jitter(frame, false)), [0.0; 3]);
-        let mut moved: Vec<f32> = (0..8).map(|frame| frame_jitter(frame, true)).collect();
-        moved.sort_by(f32::total_cmp);
-        assert!(moved.iter().all(|share| (0.0..1.0).contains(share)));
-        for pair in moved.windows(2) {
-            assert!(pair[1] - pair[0] > 0.04, "two frames look at one place");
-        }
     }
 
     #[test]
