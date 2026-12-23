@@ -476,7 +476,7 @@ mod tests {
 
     /// Bevy lights a surface by its normal and the light through it by that normal turned round.
     #[test]
-    fn a_leaf_leaves_out_just_the_side_that_gets_no_sun() {
+    fn the_side_of_a_leaf_that_counts_as_turned_is_just_the_one_without_sun() {
         let rule = "return side * dot(plant_lit_normal, to_sun) < 0.0;";
         assert!(PENUMBRA.contains(rule), "the twin follows another rule");
         let to_sun = Vec3::new(-3.0, 5.0, 2.0).normalize();

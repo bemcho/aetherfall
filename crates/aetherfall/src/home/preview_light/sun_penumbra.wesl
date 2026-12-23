@@ -432,19 +432,57 @@ fn set_plant_own_shade(shade: f32) {
 var<private> plant_lit_normal: vec3<f32> = vec3<f32>(0.0);
 var<private> plant_surface_normal: vec3<f32> = vec3<f32>(0.0);
 
+/// What the map has said of a leaf at this point, in an even and an odd cascade: Bevy mixes two
+/// that follow each other. `asked_of` tells of which.
+const NOT_ASKED: u32 = 0xffffffffu;
+var<private> asked_of: vec2<u32> = vec2<u32>(NOT_ASKED);
+var<private> sun_on_the_leaf: vec2<f32> = vec2<f32>(0.0);
+
 fn set_plant_normals(lit: vec3<f32>, surface: vec3<f32>) {
     plant_lit_normal = lit;
     plant_surface_normal = surface;
+    asked_of = vec2<u32>(NOT_ASKED);
 }
 
 /// Whether this side of a leaf is turned away from the sun: Bevy multiplies what the map says there by
-/// 0, as long as no plant has a clear coat, whose normal is its own. A leaf has two sides and the sun
-/// is on one, so half of all questions need no answer. `tests::is_turned_from_the_sun` is its twin.
+/// 0, as long as no plant has a clear coat, whose normal is its own.
+/// `tests::is_turned_from_the_sun` is its twin.
 fn is_turned_from_the_sun(light_id: u32, surface_normal: vec3<f32>) -> bool {
     let to_sun = view_bindings::lights.directional_lights[light_id].direction_to_light;
     let side = sign(dot(plant_surface_normal, surface_normal));
     return side * dot(plant_lit_normal, to_sun) < 0.0;
 }
+
+/// The sun on the side of the leaf that is turned to it, asked once and given for both sides: on the
+/// other Bevy multiplies it by 0. To leave out just the turned side would save little. The card
+/// draws pixels in groups, and where some of a group ask for the front and some for the light
+/// through the leaf, all of them wait for both. A plant's leaves have no thickness, so both sides
+/// lie at the same place.
+@if(STANDARD_MATERIAL_DIFFUSE_TRANSMISSION)
+fn sun_on_either_side(
+    light_id: u32,
+    cascade_index: u32,
+    frag_position: vec4<f32>,
+    surface_normal: vec3<f32>,
+    frag_coord_xy: vec2<f32>,
+) -> f32 {
+    let place = cascade_index % 2u;
+    let question = light_id * MOST_CASCADES + cascade_index;
+    if (asked_of[place] != question) {
+        let turned = is_turned_from_the_sun(light_id, surface_normal);
+        sun_on_the_leaf[place] = sample_soft_cascade(
+            light_id,
+            cascade_index,
+            frag_position,
+            select(surface_normal, -surface_normal, turned),
+            frag_coord_xy,
+        );
+        asked_of[place] = question;
+    }
+    return sun_on_the_leaf[place];
+}
+@if(STANDARD_MATERIAL_DIFFUSE_TRANSMISSION)
+const MOST_CASCADES: u32 = 16u;
 
 /// What Bevy asks for the sun's light at a point, on a surface and through a leaf alike.
 fn sample_directional_cascade(
@@ -454,7 +492,16 @@ fn sample_directional_cascade(
     surface_normal: vec3<f32>,
     frag_coord_xy: vec2<f32>,
 ) -> f32 {
-    if (plant_own_shade <= 0.0 || is_turned_from_the_sun(light_id, surface_normal)) {
+    if (plant_own_shade <= 0.0) {
+        return 0.0;
+    }
+@if(STANDARD_MATERIAL_DIFFUSE_TRANSMISSION) {
+    if (any(plant_surface_normal != vec3<f32>(0.0))) {
+        return plant_own_shade
+            * sun_on_either_side(light_id, cascade_index, frag_position, surface_normal, frag_coord_xy);
+    }
+}
+    if (is_turned_from_the_sun(light_id, surface_normal)) {
         return 0.0;
     }
     return plant_own_shade

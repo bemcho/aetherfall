@@ -573,6 +573,7 @@ fn a_leaf_that_lets_light_through_compiles_for_the_main_pass() {
             "plant_own_shade",
             "LEAF_ENGINE_EDGE_M",
             "is_turned_from_the_sun",
+            "sun_on_either_side",
             "set_plant_normals",
         ] {
             assert!(wgsl.contains(part), "no {part}");
@@ -631,7 +632,7 @@ fn the_main_pass_was_written_after_these_texts_of_bevys() {
     }
 }
 
-/// `is_turned_from_the_sun` of `sun_penumbra.wesl` gives no shadow where these texts multiply it by 0:
+/// `sun_penumbra.wesl` gives a leaf's turned side the other side's shadow, as these texts multiply it by 0:
 /// `directional_light` ends on `NdotL`, and the light through a leaf takes the normal turned round.
 /// When this fails, look whether both still hold and then take the new checksum.
 #[test]
