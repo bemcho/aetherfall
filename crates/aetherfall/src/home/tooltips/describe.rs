@@ -43,11 +43,13 @@ use crate::{
         },
         news_panel::{NewsButton, NewsClose, NewsOpen, NewsSwitchButton},
         reading::LabelPillKind,
+        saved_games::SlotWindow,
         scene::{
             LampPlate, PlaceLabel, PropLabel, SilhouetteLabel, TallyName, TallyWallLine, VaultCard,
         },
         text::{Pick, faction_name},
         time_buttons::{ClockHold, ClockHolds, TimeButton},
+        travel::ResultCard,
         tree_wall::{CloseTreeWall, FieldColumn, HallTarget, QuestionTile, TagButton, TreeCard},
         views::{HallLabel, ShelfLabel},
     },
@@ -251,10 +253,12 @@ fn fixed_pair<M: Component>(app: &mut App, about: Tip, detail: Tip) {
 fn fixed_on_parent<M: Component>(app: &mut App, about: Tip) {
     app.add_systems(
         Update,
-        move |mut pen: Pen, marked: Query<&ChildOf, With<M>>| {
-            for parent in &marked {
-                let words = pen.about(about);
-                pen.put(parent.parent(), words);
+        move |mut pen: Pen, marked: Query<&ChildOf, With<M>>, bare: Query<(), Without<Tooltip>>| {
+            for parent in marked.iter().map(ChildOf::parent) {
+                if bare.contains(parent) {
+                    let words = pen.about(about);
+                    pen.put(parent, words);
+                }
             }
         },
     );
@@ -305,23 +309,34 @@ fn describe_window_buttons(mut pen: Pen, buttons: Query<(Entity, &WindowAction)>
 fn describe_menu_rows(
     mut pen: Pen,
     rows: Query<(Entity, &DialogRowNode)>,
-    dialogs: Query<(&Dialog, Option<&PauseMenu>)>,
+    dialogs: Query<(
+        &Dialog,
+        Option<&PauseMenu>,
+        Has<SlotWindow>,
+        Has<ResultCard>,
+    )>,
     state: Res<State<AppState>>,
     saves: Option<Res<SaveWriter>>,
 ) {
     let quit = what_quitting_keeps(*state.get(), saves.is_some());
     for (node, row) in &rows {
-        let Ok((dialog, menu)) = dialogs.get(row.dialog) else {
+        let Ok((dialog, menu, saves, result)) = dialogs.get(row.dialog) else {
+            continue;
+        };
+        let Some(shown) = dialog.rows.get(row.row) else {
             continue;
         };
         let words = match menu {
             Some(menu) => {
-                let offered = dialog.rows.get(row.row).is_some_and(|row| row.enabled);
+                let offered = shown.enabled;
                 let place = menu_row(menu.page(), dialog.rows.len(), row.row);
                 menu_words(&pen, place, offered, quit)
             }
-            // The Pause menu's other window: the saved games.
-            None => pen.about(Tip::MenuSlot),
+            // A slot with a save in it asks before it is saved over or loaded.
+            None if saves && shown.confirm.is_none() => pen.about(Tip::MenuEmptySlot),
+            None if saves => pen.about(Tip::MenuSlot),
+            None if result => pen.about(Tip::WeighingBack),
+            None => continue,
         };
         pen.put(node, words);
     }
@@ -348,7 +363,6 @@ fn menu_words(pen: &Pen, row: MenuRow, offered: bool, quit: Option<Tip>) -> Tool
         MenuRow::ConfirmQuit => Tip::MenuQuitYes,
     });
     match row {
-        MenuRow::Resume => pen.keyed(about, Tip::KeyPress, Action::Pause),
         MenuRow::Save | MenuRow::Load if !offered => about.with_detail(pen.line(Tip::MenuNoSave)),
         MenuRow::Quit | MenuRow::ConfirmQuit => match quit {
             Some(kept) => about.with_detail(pen.line(kept)),
@@ -527,7 +541,10 @@ fn time_words(pen: &Pen, game: &HomeGame, button: TimeButton, hold: Option<Clock
         return about.with_detail(pen.filled(Tip::TimeLocked, "day", day));
     }
     if let Some(hold) = hold {
-        return about.with_detail(pen.line(held_tip(hold)));
+        return match held_tip(hold) {
+            Some(held) => about.with_detail(pen.line(held)),
+            None => about,
+        };
     }
     match button {
         TimeButton::PausePlay => pen.keyed(about, Tip::KeyPress, Action::HomePause),
@@ -536,14 +553,14 @@ fn time_words(pen: &Pen, game: &HomeGame, button: TimeButton, hold: Option<Clock
     }
 }
 
-fn held_tip(hold: ClockHold) -> Tip {
+/// The Pause menu and Settings lie over the time buttons, so nobody can ask what holds them then.
+fn held_tip(hold: ClockHold) -> Option<Tip> {
     match hold {
-        ClockHold::Replay => Tip::HeldByReplay,
-        ClockHold::PauseMenu => Tip::HeldByMenu,
-        ClockHold::Settings => Tip::HeldBySettings,
-        ClockHold::ClosedMonth => Tip::HeldByClose,
-        ClockHold::BenchPanel => Tip::HeldByBenches,
-        ClockHold::Card => Tip::HeldByCard,
+        ClockHold::Replay => Some(Tip::HeldByReplay),
+        ClockHold::ClosedMonth => Some(Tip::HeldByClose),
+        ClockHold::BenchPanel => Some(Tip::HeldByBenches),
+        ClockHold::Card => Some(Tip::HeldByCard),
+        ClockHold::PauseMenu | ClockHold::Settings => None,
     }
 }
 
@@ -662,26 +679,17 @@ fn describe_hall_labels(mut pen: Pen, labels: Query<(Entity, &HallLabel), Withou
     }
 }
 
-/// A district's chip does not keep which district it is, so the one is found by its shown name.
 fn describe_district_labels(
     mut pen: Pen,
     look: Res<HomeLook>,
-    labels: Query<(Entity, &Children), (With<SilhouetteLabel>, Without<Tooltip>)>,
-    texts: Query<&Text>,
+    labels: Query<(Entity, &SilhouetteLabel), Without<Tooltip>>,
 ) {
-    for (label, children) in &labels {
-        let shown = children.iter().find_map(|child| texts.get(child).ok());
-        let faction = shown.and_then(|shown| {
-            look.table
-                .silhouettes
-                .iter()
-                .find(|silhouette| {
-                    look.text
-                        .line(&format!("districts.{}", silhouette.district))
-                        == shown.0
-                })
-                .and_then(|silhouette| silhouette.faction)
-        });
+    for (label, &SilhouetteLabel(index)) in &labels {
+        let faction = look
+            .table
+            .silhouettes
+            .get(usize::from(index))
+            .and_then(|silhouette| silhouette.faction);
         let words = match faction {
             Some(faction) => Tooltip::new(pen.filled(
                 Tip::DistrictFaction,

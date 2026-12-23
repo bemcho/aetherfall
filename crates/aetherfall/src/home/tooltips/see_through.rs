@@ -102,12 +102,12 @@ fn stand_in_for_them(
 ) {
     stand_ins.0.retain(|node, &mut stand_in| {
         let wanted = taken.0.iter().any(|(_, taken, _)| taken == node);
-        // A despawned node took its stand-in with it.
-        let alive = living.contains(stand_in);
-        if alive && !wanted {
-            commands.entity(stand_in).despawn();
+        // A despawned node took its stand-in with it, or left one that was still to be its child.
+        let kept = wanted && living.contains(stand_in);
+        if !kept {
+            commands.entity(stand_in).try_despawn();
         }
-        alive && wanted
+        kept
     });
     for (pointer, node, hit) in taken.0.drain(..) {
         let stand_in = *stand_ins

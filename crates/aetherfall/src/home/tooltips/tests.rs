@@ -3,12 +3,17 @@ use std::{collections::BTreeMap, fs};
 use af_home::{sim::HomeSim, time::dawn_of};
 use bevy::{
     ecs::system::RunSystemOnce,
+    input_focus::{InputFocus, InputFocusVisible},
     picking::{hover::HoverMap, pointer::PointerId},
     prelude::*,
     ui_widgets::{Button, ButtonPlugin},
     window::PrimaryWindow,
 };
-use gt_settings::{Binding, DialogRowNode, Rebind, SetGameValue, Tooltip, TooltipsEnabled};
+use gt_save::{SaveTo, Slot};
+use gt_settings::{
+    Binding, Dialog, DialogAnswer, DialogRow, DialogRowNode, Question, Rebind, SetGameValue,
+    Tooltip, TooltipSelection, TooltipsEnabled,
+};
 
 use super::{
     setting::TOOLTIPS_SETTING,
@@ -23,10 +28,13 @@ use crate::{
         hud::{DateText, PurseAether, PurseBenches, PurseHeadroom, PurseIncome},
         library::OpenLibrary,
         live_home_app,
+        saved_games::{SlotList, SlotWindow, open_slot_window},
         time_buttons::TimeButton,
+        travel::ResultCard,
         tree_wall::TreeWallOpen,
     },
     pause::MatchPhase,
+    scene::HomeCover,
     tests::{Scratch, tap},
     ui_feedback::Interactive,
     widgets::ui_fixtures::{
@@ -309,16 +317,12 @@ fn a_grey_triple_names_its_day() {
 #[test]
 fn a_held_clock_says_what_holds_it() {
     let scratch = Scratch::new("tooltips-held");
+    // A new Month waits on its start card.
     let (mut app, _) = table(&scratch);
-    stand(&mut app, staged_save("board_day8"));
-    app.world_mut()
-        .resource_mut::<NextState<MatchPhase>>()
-        .set(MatchPhase::PauseMenu);
-    settle(&mut app);
 
     assert_eq!(
         detail_of(&mut app, TimeButton::PausePlay).as_deref(),
-        Some("The clock waits while this menu is open.")
+        Some("Answer the open card first.")
     );
 }
 
@@ -340,22 +344,130 @@ fn a_key_bound_anew_shows_in_the_box() {
     );
 }
 
+/// The first line of the box of each row of the dialog marked `M`, from the top.
+fn rows_say<M: Component>(app: &mut App) -> Vec<String> {
+    let world = app.world_mut();
+    let dialog = world
+        .query_filtered::<Entity, (With<Dialog>, With<M>)>()
+        .single(world)
+        .expect("one such dialog");
+    let mut rows: Vec<(usize, String)> = world
+        .query::<(&DialogRowNode, &Tooltip)>()
+        .iter(world)
+        .filter(|(row, _)| row.dialog == dialog)
+        .map(|(row, tooltip)| (row.row, tooltip.about.clone()))
+        .collect();
+    rows.sort();
+    rows.into_iter().map(|(_, words)| words).collect()
+}
+
 #[test]
-fn a_pause_key_on_the_menu_row_is_the_bound_one() {
-    let scratch = Scratch::new("tooltips-menu-key");
+fn the_save_window_tells_an_empty_slot_from_a_saved_game() {
+    let scratch = Scratch::new("tooltips-slots");
+    let (mut app, _) = table(&scratch);
+    stand(&mut app, staged_save("board_day8"));
+    app.world_mut().write_message(SaveTo(Slot::Player(1)));
+    tap(&mut app, KeyCode::Escape);
+    app.world_mut()
+        .run_system_cached_with(open_slot_window, SlotList::Save)
+        .expect("the window opens");
+    settle(&mut app);
+
+    assert_eq!(
+        rows_say::<SlotWindow>(&mut app)[..2],
+        ["A saved game.", "An empty place for a save."]
+    );
+}
+
+#[test]
+fn the_result_card_says_that_the_result_counts() {
+    let scratch = Scratch::new("tooltips-result");
+    let (mut app, _) = table(&scratch);
+    let rows = vec![DialogRow::new("Back to the Table")];
+    app.world_mut()
+        .spawn((Dialog { rows, ..default() }, ResultCard));
+    settle(&mut app);
+
+    assert_eq!(
+        rows_say::<ResultCard>(&mut app),
+        ["Goes back to the city. The result counts."]
+    );
+}
+
+fn selected(app: &App) -> Option<Entity> {
+    app.world().resource::<TooltipSelection>().0
+}
+
+fn node_of_row(app: &mut App, wanted: usize) -> Entity {
+    let world = app.world_mut();
+    world
+        .query::<(Entity, &DialogRowNode)>()
+        .iter(world)
+        .find(|(_, row)| row.row == wanted)
+        .expect("the row is drawn")
+        .0
+}
+
+#[test]
+fn the_box_goes_with_the_row_that_the_keys_light() {
+    let scratch = Scratch::new("tooltips-lit-row");
     let (mut app, _) = table(&scratch);
     stand(&mut app, staged_save("board_day8"));
     tap(&mut app, KeyCode::Escape);
     settle(&mut app);
+    assert_eq!(selected(&app), Some(node_of_row(&mut app, 0)));
 
-    let world = app.world_mut();
-    let keys: Vec<String> = world
-        .query_filtered::<&Tooltip, With<DialogRowNode>>()
-        .iter(world)
-        .filter_map(|tooltip| tooltip.detail.clone())
-        .collect();
+    tap(&mut app, KeyCode::ArrowDown);
+    settle(&mut app);
+    assert_eq!(selected(&app), Some(node_of_row(&mut app, 1)));
+}
 
-    assert!(keys.contains(&"Key: Escape".to_owned()), "{keys:?}");
+#[test]
+fn the_box_goes_with_the_lit_answer_of_a_question() {
+    let scratch = Scratch::new("tooltips-lit-answer");
+    let (mut app, _) = table(&scratch);
+    stand(&mut app, staged_save("board_day8"));
+    let sure = Question {
+        text: "Sure?".to_owned(),
+        hint: String::new(),
+        yes: "Yes".to_owned(),
+        no: "No".to_owned(),
+    };
+    let row = DialogRow {
+        confirm: Some(sure),
+        ..DialogRow::new("Ask")
+    };
+    app.world_mut().spawn(Dialog {
+        rows: vec![row],
+        ..default()
+    });
+    settle(&mut app);
+    tap(&mut app, KeyCode::Enter);
+    settle(&mut app);
+
+    let lit = selected(&app).expect("an answer is lit");
+    let answer = app.world().get::<DialogAnswer>(lit);
+    assert!(answer.is_some_and(|answer| !answer.yes), "{answer:?}");
+}
+
+#[test]
+fn the_box_goes_with_the_focus_ring_and_never_through_the_loading_cover() {
+    let scratch = Scratch::new("tooltips-focus");
+    let (mut app, _) = table(&scratch);
+    stand(&mut app, staged_save("board_day8"));
+    let button = app.world_mut().spawn(Node::default()).id();
+    app.insert_resource(InputFocus::from_entity(button));
+    app.insert_resource(InputFocusVisible(false));
+    settle(&mut app);
+    assert_eq!(selected(&app), None, "a focus without its ring");
+
+    app.insert_resource(InputFocusVisible(true));
+    settle(&mut app);
+    assert_eq!(selected(&app), Some(button));
+
+    app.world_mut().spawn(HomeCover);
+    settle(&mut app);
+    assert_eq!(selected(&app), None, "a box over the loading cover");
 }
 
 fn choose(app: &mut App, value: &str) {
