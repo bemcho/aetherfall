@@ -228,7 +228,6 @@ tips! {
     RowAboutOff = "row.about.off" [],
 
     BattleOver = "battle.time.held.over" [],
-    BattleHeldByMenu = "battle.time.held.menu" [],
     BattleClock = "battle.clock" [],
     BattleSea = "battle.clock.sea" ["low", "high"],
     NextPeak = "battle.peak" [],

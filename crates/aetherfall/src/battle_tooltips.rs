@@ -9,7 +9,7 @@
 use af_sim::{TICK_HZ, metres};
 use bevy::prelude::*;
 use gt_hud::FrameRateReadout;
-use gt_settings::{SettingsOpen, Tooltip};
+use gt_settings::Tooltip;
 
 use crate::{
     AppState, MatchSystems,
@@ -19,9 +19,8 @@ use crate::{
     hud::{
         self, AttackMoveHintText, BattleTimeButton, CountdownBadge, CoverLabel, FloodBadge,
         HealthBar, IslandLabel, LivingLabel, NextPeakText, PausedStartText, PinnedLabel,
-        ReadoutView, SuppressionBar, TideClockText, TimeHold, TimeLeftText,
+        ReadoutView, SuppressionBar, TideClockText, TimeLeftText,
     },
-    pause::MatchPhase,
     text,
 };
 
@@ -55,29 +54,22 @@ fn add_fixed_words(app: &mut App) {
     fixed::<FrameRateReadout>(app, Tip::FrameRate);
 }
 
-/// What each button does, and then why it is grey, or else its key.
+/// What each button does, and then its key, or that the battle is over. A menu greys the buttons
+/// too, but lies over them, so no box shows there.
 fn describe_time_buttons(
     mut pen: Pen,
     (game, pace): (Res<Match>, Res<BattlePace>),
-    phase: Option<Res<State<MatchPhase>>>,
-    settings: Option<Res<SettingsOpen>>,
     buttons: Query<(Entity, &BattleTimeButton)>,
 ) {
-    let hold = hud::time_hold(&game, phase.as_deref(), settings.as_deref());
+    let over = game.sim.outcome().is_some();
     for (node, &BattleTimeButton(button)) in &buttons {
         let about = pen.about(time_about(button, pace.is_paused()));
-        let words = match hold {
-            Some(hold) => about.with_detail(pen.line(held_tip(hold))),
-            None => pen.keyed(about, Tip::KeyPress, time_key(button)),
+        let words = if over {
+            about.with_detail(pen.line(Tip::BattleOver))
+        } else {
+            pen.keyed(about, Tip::KeyPress, time_key(button))
         };
         pen.put(node, words);
-    }
-}
-
-fn held_tip(hold: TimeHold) -> Tip {
-    match hold {
-        TimeHold::BattleOver => Tip::BattleOver,
-        TimeHold::Menu => Tip::BattleHeldByMenu,
     }
 }
 
@@ -278,7 +270,7 @@ mod tests {
         Action,
         home::live_home_app,
         input::Selection,
-        tests::{FRAME, SKELETON_SCENARIO, Scratch, game_app, game_app_with, mouse, tap},
+        tests::{FRAME, SKELETON_SCENARIO, Scratch, game_app, game_app_with, mouse},
         time_buttons::TimeButton,
         widgets::ui_fixtures::{
             add_ui_layout, load_theme_fonts, open_the_screen, queue_motion, rect_on_screen,
@@ -361,7 +353,8 @@ mod tests {
         Option<&'static Text>,
         Option<&'static GlobalZIndex>,
         Has<Button>,
-        Has<BackgroundColor>,
+        Has<HealthBar>,
+        Has<SuppressionBar>,
     );
 
     /// Every text, button and bar, but not the marks drawn under the interface.
@@ -370,10 +363,10 @@ mod tests {
         world
             .query_filtered::<Painted, With<Node>>()
             .iter(world)
-            .filter(|&(_, text, layer, button, bar)| {
+            .filter(|&(_, text, layer, button, health, suppression)| {
                 let under_the_interface = layer.is_some_and(|layer| layer.0 < 0);
                 let written = text.is_some_and(|text| !text.0.is_empty());
-                !under_the_interface && (written || button || bar)
+                !under_the_interface && (written || button || health || suppression)
             })
             .map(|(node, ..)| node)
             .collect()
@@ -435,7 +428,7 @@ mod tests {
         let badge = one::<With<FloodBadge>>(&mut app);
         assert_eq!(
             words_of(&app, badge).about,
-            "Under water: Ironcrown loses 10 HP a second."
+            "Under water: Ironcrown squads lose 10 HP a second."
         );
         assert_every_sign_has_words(&mut app);
     }
@@ -473,7 +466,7 @@ mod tests {
         assert_eq!(words.about, "High cover: rock within 3 m.");
         assert_eq!(
             words.detail.as_deref(),
-            Some("Harm taken: kinetic 35%, energy 60%, blast 35%.")
+            Some("Lets through kinetic 35%, energy 60%, blast 35%.")
         );
     }
 
@@ -494,17 +487,91 @@ mod tests {
         assert_eq!(pause.detail.as_deref(), Some("Key: P"));
     }
 
-    #[test]
-    fn a_grey_time_button_says_that_the_menu_holds_the_clock() {
-        let scratch = Scratch::new("battle-tips-menu");
-        let (mut app, _) = battle(&scratch, SKELETON_SCENARIO, &[]);
-        tap(&mut app, KeyCode::Escape);
-        settle(&mut app);
+    fn assert_says<S: Component>(app: &mut App, about: &str, detail: &str) {
+        let sign = one::<With<S>>(app);
+        let words = words_of(app, sign);
+        assert_eq!(words.about, about);
+        assert_eq!(words.detail.as_deref(), Some(detail));
+    }
 
-        let double = button_words(&mut app, TimeButton::Double);
+    #[test]
+    fn each_part_of_a_readout_has_words_of_its_own() {
+        let scratch = Scratch::new("battle-tips-parts");
+        let (mut app, _) = battle(&scratch, SKELETON_SCENARIO, &[]);
         assert_eq!(
-            double.detail.as_deref(),
-            Some("The menu holds the clock. Close it first.")
+            words_of(&app, one::<With<HealthBar>>(&mut app)).about,
+            "The squad's health, all its soldiers together."
+        );
+        assert_eq!(
+            words_of(&app, one::<With<LivingLabel>>(&mut app)).detail,
+            Some("Fewer soldiers do less harm.".to_owned())
+        );
+        assert_says::<SuppressionBar>(
+            &mut app,
+            "Suppression: the bar fills while fired on.",
+            "Pinned at 50%. Eases after 3 quiet seconds.",
+        );
+        assert_says::<PinnedLabel>(
+            &mut app,
+            "Pinned: fires at 50%, walks at 50% speed.",
+            "Until suppression drops below 50%.",
+        );
+    }
+
+    #[test]
+    fn a_readout_says_whose_squad_it_is() {
+        let scratch = Scratch::new("battle-tips-whose");
+        let (mut app, _) = battle(&scratch, SKELETON_SCENARIO, &[]);
+        let world = app.world_mut();
+        let readouts: Vec<_> = world
+            .query::<(&ReadoutView, &Tooltip)>()
+            .iter(world)
+            .map(|(readout, words)| (readout.0, words.about.clone()))
+            .collect();
+        assert!(!readouts.is_empty());
+        let game = world.resource::<Match>();
+        for (id, about) in readouts {
+            let own = game.sim.squad(id).expect("a squad in sight").seat == game.human;
+            let expected = if own { "Your squad." } else { "An enemy squad." };
+            assert_eq!(about, expected);
+        }
+    }
+
+    #[test]
+    fn an_islands_name_says_whether_the_sea_reaches_it() {
+        let scratch = Scratch::new("battle-tips-islands");
+        let (mut app, _) = battle(&scratch, SKELETON_SCENARIO, &[]);
+        let world = app.world_mut();
+        let names: Vec<_> = world
+            .query::<(&IslandLabel, &Tooltip)>()
+            .iter(world)
+            .map(|(name, words)| (name.0, words.detail.clone()))
+            .collect();
+        assert!(!names.is_empty());
+        let islands = world.resource::<Match>().sim.islands();
+        for (id, detail) in names {
+            let expected = if islands[usize::from(id.0)].deck_alt < metres(360) {
+                "The sea floods it when it rises higher."
+            } else {
+                "It stands above the highest tide."
+            };
+            assert_eq!(detail.as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn the_battles_clock_says_how_far_the_sea_swings() {
+        let scratch = Scratch::new("battle-tips-clock");
+        let (mut app, _) = battle(&scratch, SKELETON_SCENARIO, &[]);
+        assert_says::<TideClockText>(
+            &mut app,
+            "The battle's time, and the sea's height now.",
+            "The sea swings between 120 and 360 m.",
+        );
+        assert_says::<NextPeakText>(
+            &mut app,
+            "Time until the sea next stands at its highest.",
+            "It grows large in the last 60 seconds.",
         );
     }
 
@@ -514,7 +581,7 @@ mod tests {
         let (mut app, _) = battle(&scratch, SKELETON_SCENARIO, &[]);
         let mut game = app.world_mut().resource_mut::<Match>();
         let surrender = Command {
-            tick: game.sim.tick() + 1,
+            tick: game.sim.tick(),
             seat: game.human,
             action: SimAction::Surrender,
         };

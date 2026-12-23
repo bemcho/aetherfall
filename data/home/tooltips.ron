@@ -206,7 +206,6 @@
 
     // The battle. Each line says what the rules do: see `battle_tooltips.rs`.
     "battle.time.held.over": "The battle is over.",
-    "battle.time.held.menu": "The menu holds the clock. Close it first.",
     "battle.clock": "The battle's time, and the sea's height now.",
     "battle.clock.sea": "The sea swings between {low} and {high} m.",
     "battle.peak": "Time until the sea next stands at its highest.",
@@ -219,8 +218,8 @@
     "battle.island.dry": "It stands above the highest tide.",
     "battle.sealed": "Sealed: Pylons, Cores and pillars take no harm.",
     "battle.sealed.when": "From {b} s before a flood to {a} s after it.",
-    "battle.flooded": "Under water: Ironcrown loses {hp} HP a second.",
-    "battle.flooded.lost": "At {s} s the island is lost. Its parts are sealed.",
+    "battle.flooded": "Under water: Ironcrown squads lose {hp} HP a second.",
+    "battle.flooded.lost": "An island under water for {s} s is lost.",
     "battle.falls": "This half of the island is about to fall.",
     "battle.falls.squads": "Nothing stops it. Squads still on it are lost.",
     "battle.squad.own": "Your squad.",
@@ -236,7 +235,7 @@
     "battle.pinned.until": "Until suppression drops below {full}%.",
     "battle.cover.high": "High cover: rock within {m} m.",
     "battle.cover.low": "Low cover.",
-    "battle.cover.harm": "Harm taken: kinetic {k}%, energy {e}%, blast {x}%.",
+    "battle.cover.harm": "Lets through kinetic {k}%, energy {e}%, blast {x}%.",
     "battle.waiting": "The battle waits for you. Nothing moves yet.",
     "battle.attack_move": "An order is waiting for your left-click.",
     "battle.frame_rate": "Frames drawn each second, and the time for one.",

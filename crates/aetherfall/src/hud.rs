@@ -27,7 +27,7 @@ use crate::{
     driver::{BattlePace, Match, SimEventMsg},
     home::{SHORT_VIEW_PX, driver::HomeLook, travel::Weighing},
     input::{Selection, has_living_soldier},
-    pause::MatchPhase,
+    pause::{MatchPhase, pause_closed},
     pick::{DeckSurface, OrderMode, ray_to_deck},
     readout::{self, PingLog},
     soldier_proxy::SquadPick,
@@ -53,6 +53,9 @@ const READOUT_ROOT_HEIGHT: f32 = 31.0;
 const READOUT_SEGMENT_GAP: f32 = 1.0;
 const READOUT_SEGMENT_WIDTH: f32 = 7.2;
 const WORLD_LABEL_GAP_PX: f32 = 3.0;
+/// How far an island's name steps aside for a squad. Beyond that it lies across the squad, for a
+/// name far from its island says nothing.
+const NAME_REACH_PX: f32 = 160.0;
 // The compact selection ring in sync uses a 16 px logical viewport diameter.
 const SELECTION_MARKER_RADIUS_PX: f32 = 8.0;
 // Space below the squad centre for both selection rings at tactical zooms.
@@ -1337,28 +1340,6 @@ fn press_time_button(
     }
 }
 
-/// Why the battle's time buttons answer no press.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TimeHold {
-    BattleOver,
-    /// The Pause menu or Settings lie over the battle.
-    Menu,
-}
-
-pub(crate) fn time_hold(
-    game: &Match,
-    phase: Option<&State<MatchPhase>>,
-    settings: Option<&SettingsOpen>,
-) -> Option<TimeHold> {
-    if game.sim.outcome().is_some() {
-        Some(TimeHold::BattleOver)
-    } else if settings.is_some() || phase.is_some_and(|phase| *phase.get() != MatchPhase::Running) {
-        Some(TimeHold::Menu)
-    } else {
-        None
-    }
-}
-
 /// Every button is grey once the battle has ended, and while the Pause menu or Settings hold it.
 fn light_time_buttons(
     (game, pace): (Res<Match>, Res<BattlePace>),
@@ -1367,7 +1348,7 @@ fn light_time_buttons(
     mut buttons: UnlitButtons<BattleTimeButton>,
     mut commands: Commands,
 ) {
-    let held = time_hold(&game, phase.as_deref(), settings.as_deref()).is_some();
+    let held = game.sim.outcome().is_some() || settings.is_some() || !pause_closed(phase);
     light_buttons(&mut buttons, &mut commands, |&BattleTimeButton(button)| {
         ButtonLight {
             lit: !held && button.speed() == pace.speed(),
@@ -1638,7 +1619,8 @@ fn project_world_text(
             .iter()
             .map(|bounds| bounds.inflate(WORLD_LABEL_GAP_PX)),
     );
-    // Every squad in sight, not only a selected one: a name must not lie across it.
+    // Every squad in sight, not only a selected one: a name steps aside for it.
+    let mut in_sight = Vec::new();
     for (transform, visibility, pick) in &squads {
         if *visibility == Visibility::Hidden {
             continue;
@@ -1659,7 +1641,7 @@ fn project_world_text(
         let figures = pick
             .and_then(|pick| pick.glyph)
             .map(|glyph| Rect::from_corners(on_ui(glyph.min), on_ui(glyph.max)));
-        occupied.push(squad_bounds(on_ui(point), figures, scale).inflate(WORLD_LABEL_GAP_PX));
+        in_sight.push(squad_bounds(on_ui(point), figures, scale).inflate(WORLD_LABEL_GAP_PX));
     }
 
     let mut labels = Vec::new();
@@ -1698,7 +1680,8 @@ fn project_world_text(
                 .size
                 .max(flood.size + (flood.position - label.position))
         });
-        let bounds = place_label(label.position, size, view_size, &occupied);
+        let bounds = place_label(label.position, size, view_size, &occupied)
+            .map(|place| step_aside(place, view_size, &[&occupied[..], &in_sight].concat()));
         let position = bounds.map(|bounds| Vec2::new(bounds.center().x, bounds.min.y));
         let (_, _, _, _, measured, transform, visibility) = texts.get_mut(label.entity).unwrap();
         set_world_text_position(measured, transform, visibility, position);
@@ -1714,6 +1697,15 @@ fn project_world_text(
             occupied.push(bounds.inflate(WORLD_LABEL_GAP_PX));
         }
     }
+}
+
+/// Where a name that would lie at `place` keeps off everything `occupied`, or `place` itself if
+/// there is no room near it.
+fn step_aside(place: Rect, view_size: Vec2, occupied: &[Rect]) -> Rect {
+    let top = Vec2::new(place.center().x, place.min.y);
+    place_label(top, place.size(), view_size, occupied)
+        .filter(|free| free.min.distance(place.min) <= NAME_REACH_PX)
+        .unwrap_or(place)
 }
 
 /// What a squad itself covers: the marker at `centre` and, seen from afar, its figures.
@@ -2382,6 +2374,28 @@ mod tests {
                 .single(world)
                 .unwrap(),
         )
+    }
+
+    const VIEW: Vec2 = Vec2::new(1_000.0, 600.0);
+
+    fn at_the_middle(size: Vec2) -> Rect {
+        Rect::from_center_size(VIEW * 0.5, size)
+    }
+
+    #[test]
+    fn a_name_steps_aside_for_a_squad() {
+        let name = at_the_middle(Vec2::new(100.0, 20.0));
+        let squad = at_the_middle(Vec2::splat(100.0));
+        let aside = step_aside(name, VIEW, &[squad]);
+        assert!(aside.intersect(squad).is_empty(), "{aside:?}");
+        assert_eq!(step_aside(name, VIEW, &[]), name);
+    }
+
+    #[test]
+    fn a_name_with_no_room_near_its_island_lies_across_the_squads() {
+        let name = at_the_middle(Vec2::new(100.0, 20.0));
+        let crowd = at_the_middle(Vec2::splat(500.0));
+        assert_eq!(step_aside(name, VIEW, &[crowd]), name);
     }
 
     #[test]
