@@ -10,12 +10,14 @@ air. Read-only, about 5 seconds.
 
 What it does not see:
 - A floor in the air that hangs level with a roof, a rail, a ledge or an arch. Any surface of a
-  ground material holds a cell, whatever it belongs to and whichever way it faces, so single cells
-  can pass by chance. A whole lowered place does not.
-- A floor sunk in the ground, as long as other ground lies under it. The report counts the cells
+  ground material holds a cell, whatever part it belongs to and whichever way it faces, so single
+  cells can pass by chance. A whole lowered place does not. Upright faces and the parts in
+  NOT_WALKED hold nobody.
+- A floor sunk in the ground, as long as other ground lies at most GAP_M under it. Without that it
+  fails like one in the air. The report counts the cells
   with ground between GAP_M and PERSON_M over them, without a limit, because steps and low edges
   beside a path are such cells too. Ground higher than PERSON_M over a cell is not even counted:
-  it may be an arch. With no ground at all under it, a sunk floor fails like one in the air.
+  it may be an arch.
 - Between the cells' points, which stand 1 m apart.
 - The gardens release, whose own models replace some of the city's at the higher settings.
 - Whether a path leads over a cell, and how people look on it. That needs a walk.
@@ -96,6 +98,21 @@ def cells_in_boxes(east, south):
             first_column[triangle].astype(int) + step % wide)
 
 
+def nearest_on_edges(triangles, east, south):
+    """For each triangle and its point the way across to its nearest edge, and the height there."""
+    ways, heights = [], []
+    for start, end in ((0, 1), (1, 2), (2, 0)):
+        begin, run = triangles[:, start], triangles[:, end] - triangles[:, start]
+        length = np.maximum(run[:, 0] ** 2 + run[:, 2] ** 2, 1e-12)
+        along = ((east - begin[:, 0]) * run[:, 0] + (south - begin[:, 2]) * run[:, 2]) / length
+        met = begin + run * along.clip(0, 1)[:, None]
+        ways.append(np.hypot(met[:, 0] - east, met[:, 2] - south))
+        heights.append(met[:, 1])
+    nearest = np.argmin(ways, axis=0)[None]
+    return (np.take_along_axis(np.array(ways), nearest, 0)[0],
+            np.take_along_axis(np.array(heights), nearest, 0)[0])
+
+
 def heights_at_cells(triangles):
     """Where each triangle passes over or under a cell's point, as (row, column, height)."""
     east, south = triangles[..., 0] - WEST, triangles[..., 2] - NORTH
@@ -107,12 +124,12 @@ def heights_at_cells(triangles):
     a = ((bx - column) * (cz - row) - (cx - column) * (bz - row)) / area
     b = ((cx - column) * (az - row) - (ax - column) * (cz - row)) / area
     shares = np.stack([a, b, 1 - a - b], -1)
-    # A corner's share times this is the way to the edge opposite it, negative outside.
-    edges = np.stack([np.hypot(cx - bx, cz - bz), np.hypot(ax - cx, az - cz),
-                      np.hypot(bx - ax, bz - az)], -1)
-    inside = ~upright & (shares * np.abs(area)[:, None] >= -SEAM_M * edges).all(-1)
-    corners = triangles[triangle, :, 1]
-    height = (shares * corners).sum(-1).clip(corners.min(-1), corners.max(-1))
+    inside = ~upright & (shares >= 0).all(-1)
+    height = (shares * triangles[triangle, :, 1]).sum(-1)
+    outside = np.flatnonzero(~upright & ~inside)
+    way, height[outside] = nearest_on_edges(triangles[triangle[outside]],
+                                            column[outside] + WEST, row[outside] + NORTH)
+    inside[outside] = way <= SEAM_M
     return row[inside], column[inside], height[inside]
 
 
@@ -148,7 +165,7 @@ def audit(city, heights=None):
 
 def described(cell):
     metres, east, south = cell
-    return f"({east}, {south}) " + ("no ground" if metres is None else f"{metres:.1f} m")
+    return f"({east}, {south}) " + ("no ground" if metres is None else f"{metres:.2f} m")
 
 
 def main():
