@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, f32::consts::FRAC_PI_2};
 
 use af_sim::{
     CELL_LEN, Faction, IslandId, Layer, Len, Place, Pos2, Pos3, Seat, Sim, Speed, SquadId, Tick,
-    map::{Section, SectionState, section_of},
+    map::{Island, Section, SectionState, section_of},
     tide,
 };
 use bevy::{
@@ -36,16 +36,16 @@ const CAPSULE_RADIUS_M: f32 = 1.5;
 const CAPSULE_LENGTH_M: f32 = 3.0;
 const CAPSULE_LIFT_M: f32 = CAPSULE_RADIUS_M + CAPSULE_LENGTH_M / 2.0;
 const RING_LIFT_M: f32 = 0.05;
-const RING_COLOR: Color = Color::srgb(0.54, 0.96, 0.76);
-const RING_INNER_RADIUS_M: f32 = 2.4;
-const RING_OUTER_RADIUS_M: f32 = 3.3;
+pub(crate) const RING_COLOR: Color = Color::srgb(0.54, 0.96, 0.76);
+pub(crate) const RING_INNER_RADIUS_M: f32 = 2.4;
+pub(crate) const RING_OUTER_RADIUS_M: f32 = 3.3;
 // Allow some headroom for perspective across the ring.
 const RING_STROKE_PX: f32 = 2.5;
-const RING_DIAMETER_PX: f32 = 16.0;
+pub(crate) const RING_DIAMETER_PX: f32 = 16.0;
 const CLOSE_RING_DIAMETER_PX: f32 = 32.0;
 const MAX_DECK_RING_PX: f32 = 96.0;
 const MAX_RING_RADIUS_FRACTION: f32 = 0.2;
-const FOG_LIFT_M: f32 = 0.2;
+pub(crate) const FOG_LIFT_M: f32 = 0.2;
 
 #[derive(Component)]
 pub struct SquadView(pub SquadId);
@@ -56,14 +56,20 @@ pub struct FogView(pub IslandId);
 #[derive(Component)]
 pub(crate) struct SelectionRing;
 
-// The compact ring is a UI root with the same lifetime as the squad view.
+// The compact ring is a UI root with the same lifetime as the view it belongs to.
 #[derive(Component)]
 #[relationship_target(relationship = CompactRingOf, linked_spawn)]
-struct CompactRing(Entity);
+pub(crate) struct CompactRing(Entity);
+
+impl CompactRing {
+    pub(crate) fn node(&self) -> Entity {
+        self.0
+    }
+}
 
 #[derive(Component)]
 #[relationship(relationship_target = CompactRing)]
-struct CompactRingOf(Entity);
+pub(crate) struct CompactRingOf(Entity);
 
 #[derive(Component, Clone, Copy)]
 pub struct FallTrack {
@@ -113,12 +119,55 @@ struct BeforeStep {
 
 #[derive(Resource)]
 struct SquadAssets {
-    compact_color: Color,
     mesh: Handle<Mesh>,
     ironcrown: Handle<StandardMaterial>,
     tidewardens: Handle<StandardMaterial>,
-    ring: Handle<Mesh>,
-    ring_material: Handle<StandardMaterial>,
+}
+
+/// What every ring on a deck is made of: the selection's and the waiting orders'.
+#[derive(Resource)]
+pub(crate) struct RingAssets {
+    mesh: Handle<Mesh>,
+    selection: Handle<StandardMaterial>,
+    deck_only: bool,
+}
+
+impl RingAssets {
+    pub(crate) fn selection_ink(&self) -> Handle<StandardMaterial> {
+        self.selection.clone()
+    }
+
+    /// A ring of `ink` that lies on a deck.
+    pub(crate) fn ground_ring(&self, ink: Handle<StandardMaterial>) -> impl Bundle + use<> {
+        (
+            RenderLayers::default(),
+            Mesh3d(self.mesh.clone()),
+            MeshMaterial3d(ink),
+            NotShadowCaster,
+        )
+    }
+
+    /// The marker that stands in where the ring on the deck is too small to read. It starts hidden.
+    pub(crate) fn compact_ring(&self, colour: Color) -> impl Bundle + use<> {
+        (
+            Node {
+                display: Display::None,
+                ..default()
+            },
+            BorderColor::all(if self.deck_only { Color::NONE } else { colour }),
+            GlobalZIndex(-1),
+            Pickable::IGNORE,
+        )
+    }
+}
+
+pub(crate) fn ring_ink(colour: Color) -> StandardMaterial {
+    StandardMaterial {
+        base_color: colour,
+        unlit: true,
+        depth_bias: 1.0,
+        ..default()
+    }
 }
 
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -137,6 +186,7 @@ pub(crate) fn add_sync(app: &mut App) {
                 commands.remove_resource::<TickPositions>();
                 commands.remove_resource::<BeforeStep>();
                 commands.remove_resource::<SquadAssets>();
+                commands.remove_resource::<RingAssets>();
                 commands.remove_resource::<FigureAssets>();
                 commands.remove_resource::<CasualtyEvents>();
                 losses.clear();
@@ -217,23 +267,15 @@ fn prepare_views(
     commands.init_resource::<CasualtyEvents>();
     commands.insert_resource(FigureAssets::prepare(&mut meshes, &mut materials));
     commands.insert_resource(SquadAssets {
-        // Isolate the deck to check both ground-ring size and absence.
-        compact_color: if flags.0.agent_playtest && std::env::var_os("AF_DECK_RING_ONLY").is_some()
-        {
-            Color::NONE
-        } else {
-            RING_COLOR
-        },
         mesh: meshes.add(Capsule3d::new(CAPSULE_RADIUS_M, CAPSULE_LENGTH_M)),
         ironcrown: materials.add(IRONCROWN_PYLON),
         tidewardens: materials.add(TIDEWARDEN_PYLON),
-        ring: meshes.add(Annulus::new(RING_INNER_RADIUS_M, RING_OUTER_RADIUS_M)),
-        ring_material: materials.add(StandardMaterial {
-            base_color: RING_COLOR,
-            unlit: true,
-            depth_bias: 1.0,
-            ..default()
-        }),
+    });
+    commands.insert_resource(RingAssets {
+        mesh: meshes.add(Annulus::new(RING_INNER_RADIUS_M, RING_OUTER_RADIUS_M)),
+        selection: materials.add(ring_ink(RING_COLOR)),
+        // Isolate the deck to check both ground-ring size and absence.
+        deck_only: flags.0.agent_playtest && std::env::var_os("AF_DECK_RING_ONLY").is_some(),
     });
 }
 
@@ -318,21 +360,16 @@ fn update_selection_rings(
             let cell = game.sim.grid(island, Layer::Deck).cell_at(pos)?;
             let section_id = section_of(deck, cell);
             let section = &game.sim.sections()[usize::from(section_id.0)];
-            let mut max_radius = metres(deck.size.x.min(deck.size.y)) * MAX_RING_RADIUS_FRACTION;
-            let at = if let Some(fit) = footprint {
+            let (at, rim_room) = if let Some(fit) = footprint {
                 // Undo the rendered section lean and translation, including interpolation.
                 let (_, surface, pose) = surfaces.iter().find(|(view, ..)| view.0 == section_id)?;
                 let offset = pose.rotation.inverse() * (fit.centre - pose.translation);
                 let local = surface.centre + offset.xz();
-                let half = Vec2::new(metres(deck.size.x), metres(deck.size.y)) * 0.5;
-                max_radius = max_radius.min((half - local.abs()).min_element().max(0.0));
-                to_pos2(local.to_array())
+                (to_pos2(local.to_array()), room_to_the_rim(deck, local))
             } else {
-                pos
+                (pos, f32::INFINITY)
             };
-            if let Some(distance) = unsupported_edge_distance(&game.sim, section, at) {
-                max_radius = max_radius.min(metres(distance));
-            }
+            let max_radius = ring_room(&game.sim, section, at).min(rim_room);
             let capped = place_ring(camera, eye, squad, footprint, max_radius, &mut ring);
             let figures = footprint.is_none() && !capsule.intersects(&RenderLayers::default());
             if figures {
@@ -350,23 +387,48 @@ fn update_selection_rings(
                 surfaces.iter().map(|(_, surface, pose)| (surface, pose)),
             )
         })();
-        if let Some(position) = position {
-            let diameter = RING_DIAMETER_PX / ui_scale;
-            let min = position / ui_scale - Vec2::splat(diameter * 0.5);
-            node.set_if_neq(Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(min.x),
-                top: Val::Px(min.y),
-                width: Val::Px(diameter),
-                height: Val::Px(diameter),
-                border: UiRect::all(Val::Px(RING_STROKE_PX / ui_scale)),
-                border_radius: BorderRadius::MAX,
-                ..default()
-            });
-        } else if node.display != Display::None {
-            node.display = Display::None;
-        }
+        show_compact_ring(&mut node, position, RING_DIAMETER_PX, ui_scale);
     }
+}
+
+/// Centres the compact ring of `diameter_px` on `position` in the window, or hides it.
+pub(crate) fn show_compact_ring(
+    node: &mut Mut<Node>,
+    position: Option<Vec2>,
+    diameter_px: f32,
+    ui_scale: f32,
+) {
+    if let Some(position) = position {
+        let diameter = diameter_px / ui_scale;
+        let min = position / ui_scale - Vec2::splat(diameter * 0.5);
+        node.set_if_neq(Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(min.x),
+            top: Val::Px(min.y),
+            width: Val::Px(diameter),
+            height: Val::Px(diameter),
+            border: UiRect::all(Val::Px(RING_STROKE_PX / ui_scale)),
+            border_radius: BorderRadius::MAX,
+            ..default()
+        });
+    } else if node.display != Display::None {
+        node.display = Display::None;
+    }
+}
+
+/// The widest ring around `at` on `section` that the deck's size and the edges a fallen section
+/// left allow.
+pub(crate) fn ring_room(sim: &Sim, section: &Section, at: Pos2) -> f32 {
+    let deck = &sim.islands()[usize::from(section.island.0)];
+    let by_size = metres(deck.size.x.min(deck.size.y)) * MAX_RING_RADIUS_FRACTION;
+    unsupported_edge_distance(sim, section, at)
+        .map_or(by_size, |distance| by_size.min(metres(distance)))
+}
+
+/// How far the island-local point `local`, in metres, is from the edge of `deck`.
+pub(crate) fn room_to_the_rim(deck: &Island, local: Vec2) -> f32 {
+    let half = Vec2::new(metres(deck.size.x), metres(deck.size.y)) * 0.5;
+    (half - local.abs()).min_element().max(0.0)
 }
 
 fn unsupported_edge_distance(sim: &Sim, section: &Section, pos: Pos2) -> Option<Len> {
@@ -461,7 +523,7 @@ fn place_ring(
     constrained
 }
 
-fn compact_ring_position<'a>(
+pub(crate) fn compact_ring_position<'a>(
     camera: &Camera,
     eye: &GlobalTransform,
     centre: Vec3,
@@ -493,8 +555,12 @@ fn clear_of_decks<'a>(
 }
 
 fn deck_ring() -> Transform {
-    Transform::from_xyz(0.0, RING_LIFT_M - CAPSULE_LIFT_M, 0.0)
-        .with_rotation(Quat::from_rotation_x(-FRAC_PI_2))
+    Transform::from_xyz(0.0, RING_LIFT_M - CAPSULE_LIFT_M, 0.0).with_rotation(flat_on_deck())
+}
+
+/// Turns the ring mesh from upright to lying.
+pub(crate) fn flat_on_deck() -> Quat {
+    Quat::from_rotation_x(-FRAC_PI_2)
 }
 
 // At eye level the feet leave the frame. Put a small facing annulus just
@@ -516,7 +582,13 @@ fn close_ring(camera: &Camera, eye: &GlobalTransform, squad: &Transform) -> Opti
     })
 }
 
-fn ring_scale(camera: &Camera, eye: &GlobalTransform, at: Vec3, rotation: Quat) -> Option<f32> {
+/// The scale at which a ring around `at` is wide enough to read.
+pub(crate) fn ring_scale(
+    camera: &Camera,
+    eye: &GlobalTransform,
+    at: Vec3,
+    rotation: Quat,
+) -> Option<f32> {
     let project = |point| camera.world_to_viewport(eye, point).ok();
     let centre = project(at)?;
     let east = project(at + rotation * Vec3::X)? - centre;
@@ -570,7 +642,7 @@ fn sync_squad_views(
     mut commands: Commands,
     game: Res<Match>,
     positions: Res<TickPositions>,
-    (assets, figures): (Res<SquadAssets>, Res<FigureAssets>),
+    (assets, rings, figures): (Res<SquadAssets>, Res<RingAssets>, Res<FigureAssets>),
     selection: Res<Selection>,
     views: Query<(Entity, &SquadView)>,
     mut existing: Local<Vec<SquadId>>,
@@ -612,22 +684,11 @@ fn sync_squad_views(
                 ))
                 .with_child((
                     SelectionRing,
-                    RenderLayers::default(),
-                    Mesh3d(assets.ring.clone()),
-                    MeshMaterial3d(assets.ring_material.clone()),
-                    NotShadowCaster,
+                    rings.ground_ring(rings.selection_ink()),
                     deck_ring(),
                     selection.ring_visibility(id),
                 ))
-                .with_related::<CompactRingOf>((
-                    Node {
-                        display: Display::None,
-                        ..default()
-                    },
-                    BorderColor::all(assets.compact_color),
-                    GlobalZIndex(-1),
-                    Pickable::IGNORE,
-                ));
+                .with_related::<CompactRingOf>(rings.compact_ring(RING_COLOR));
         }
     }
 }
@@ -1095,7 +1156,7 @@ fn sync_tide(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::time::Duration;
 
     use af_home::rate::HomeSpeed;
@@ -1484,7 +1545,7 @@ mod tests {
         }
     }
 
-    fn set_viewport(world: &mut World, physical_size: UVec2, scale_factor: f32) {
+    pub(crate) fn set_viewport(world: &mut World, physical_size: UVec2, scale_factor: f32) {
         let (mut camera, projection) = world
             .query_filtered::<(&mut Camera, &Projection), With<OrbitCamera>>()
             .single_mut(world)
