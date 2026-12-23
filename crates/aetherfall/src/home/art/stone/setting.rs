@@ -386,10 +386,11 @@ mod tests {
         }
         assert!(shows(&mut app, "Strong"), "the default is shown");
 
-        // One step round to Off, then past the two news rows to Apply.
+        // One step round to Off, then past the two news rows and Tooltips to Apply.
         rest_on_row(&mut app, "City stone");
         for code in [
             KeyCode::ArrowRight,
+            KeyCode::ArrowDown,
             KeyCode::ArrowDown,
             KeyCode::ArrowDown,
             KeyCode::ArrowDown,
