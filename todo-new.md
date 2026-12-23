@@ -146,6 +146,10 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 - [ ] **[agent4]** **Look at the joints close by again when the colour maps' far levels are repainted.** `slab_colour` in `assets/shaders/joint_depth.wesl` reads levels 3 and 6 of the colour maps at 5 m, and `reports/stone-from-afar/bake.py` repaints those levels. S. Measured on its trial maps: the stone in a joint gets 8 to 16 % darker against the slab, and the shallow edges lose their grain. needs: the repainted maps. `pwq verify` → floor and wall at 5 m beside today's pictures.
 - [ ] **[agent4]** **Test that the gardens do not weigh a map's relief.** `note_shared_map` in `home/art/gardens/swap.rs`: no test's city has a relief, so removing the line fails none. S. `pwq test` → a city with a relief weighs what it weighs without.
 
+### Clouds over the city (agent3, 24/12/2026)
+
+- [ ] **[agent3]** **Clouds over the city without Clouds Ultra.** The row is grey at Off, Low and High: only Ultra's sea of clouds has a wind that the shade can follow. `home/art/weather/cloud_shade.rs`. S. Wanted: the same days and shade at Low and High, with a wind of their own. needs: the owner's word that they want it there.
+
 ### Black water after a Clouds switch (agent3, 23/12/2026)
 
 - [ ] **[agent3]** **The water is black for about a third of a second after Clouds is changed in Settings.** S. Shown in Home at 222 m, Gardens Ultra, TAA, by turning Clouds from High to Off: 8 to 11 frames of a 30 a second film. It is older than `garden-samples-rest`: the build before it shows it too, with an empty and with a filled shader store. Likely the water's pipeline for the camera's new look is still compiling when the gardens and the city are already drawn (`home/art/gardens/warming.rs` waits for the plants alone); not proven. Films and the counting script: `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/garden-samples/`. Wanted: the old water stays until the new one can be drawn.

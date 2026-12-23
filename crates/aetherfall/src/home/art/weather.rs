@@ -44,6 +44,8 @@
 //!   view's picture as it is ([`CompositeTarget`]), the sRGB one or TAA's of 16 bits a colour,
 //!   where no tonemapping follows, so the shader gives it display colour. It is `hdr` of the
 //!   camera that says whether tonemapping follows, never the picture's format.
+//! - **Clouds over the city** at Ultra: most days they shade the city (`cloud_shade.rs`), by an order
+//!   that the Home's seed gives the Month (`spells.rs`).
 //! - **The workshop steam** (FX-07, `steam.rs`) is the pass's second subject. It needs its
 //!   Settings row, "Workshop steam", and a shown city, nothing else, so it shows with Clouds Off
 //!   and with F6 off. With only the steam wanted no layer is marched. [`PassRequest`] is the one
@@ -123,12 +125,16 @@ use gt_settings::{GameChoice, GameRow, GameRows, ReduceMotion, Settings, setting
 
 #[path = "weather/clear_sky.rs"]
 mod clear_sky;
+#[path = "weather/cloud_shade.rs"]
+mod cloud_shade;
 #[path = "weather/lightning.rs"]
 mod lightning;
 #[path = "weather/outlying.rs"]
 mod outlying;
 #[path = "weather/sea.rs"]
 mod sea;
+#[path = "weather/spells.rs"]
+mod spells;
 #[path = "waterfall.rs"]
 mod waterfall;
 
@@ -646,6 +652,7 @@ pub(super) fn add(app: &mut App) {
     steam::add(app);
     sea::add(app);
     lightning::add(app);
+    cloud_shade::add(app);
     clear_sky::add(app);
     outlying::add(app);
     app.init_resource::<WeatherClock>()
