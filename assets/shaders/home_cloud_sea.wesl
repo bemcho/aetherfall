@@ -7,6 +7,9 @@
 // - The cloud is the soft union of the two, so a tower that meets the upper cloud opens into it: its anvil.
 // - Wisps at the cliff, mist at the waterfall, veils between the clouds and the storm's rain are thin air.
 //
+// Round the city the air is clear but in the storm (`is_clear_air`). A ray's way through it costs no march: a
+// pixel of the city has no cloud before it, and any other ray starts where it leaves that air.
+//
 // The march hops through clear air: the maps keep a slope limit, so a height above a top is a safe way. Where
 // there is cloud its steps are a few metres near the camera and a small share of the distance far off. The maps
 // come from tools/bake_cloud_sea.py, whose head says what each channel holds.
@@ -113,6 +116,8 @@ const VAULT_LIFT_M: f32 = 2200.0;
 const SIGHT_MIDDLE_M: vec2<f32> = vec2<f32>(450.0, 0.0);
 const SIGHT_BOX_M: vec2<f32> = vec2<f32>(1050.0, 400.0);
 const LOWEST_SIGHT: f32 = 0.2125;
+// So often `clear_way` halves what it does not know yet: within 13 m at the longest ray.
+const CLEAR_WAY_HALVINGS: i32 = 10;
 // The veils between the clouds end here, and wisps and mist keep between two heights.
 const VEIL_TOP_M: f32 = -170.0;
 const WISP_TOP_M: f32 = -40.0;
@@ -445,8 +450,42 @@ fn under_the_lid(p: vec3<f32>, deck: f32) -> f32 {
     if length(p.xz) > RING_FROM_M {
         return 1.0;
     }
-    let sight = LOWEST_SIGHT * length(max(abs(p.xz - SIGHT_MIDDLE_M) - SIGHT_BOX_M, vec2<f32>(0.0)));
+    let sight = sight_height(p.xz);
     return max(deck, falling(sight - 16.0, sight, p.y));
+}
+
+// The height over a place up to which `under_the_lid` leaves cloud where it asks for the lines of sight.
+fn sight_height(place: vec2<f32>) -> f32 {
+    return LOWEST_SIGHT * length(max(abs(place - SIGHT_MIDDLE_M) - SIGHT_BOX_M, vec2<f32>(0.0)));
+}
+
+// ---- The clear air round the city ------------------------------------------------------------------------
+
+// Whether `p` lies where no cloud, rain, veil, wisp or mist can be: over every line of sight, and so over the lid at
+// the island too, and inside the ring. These places are convex: between two of them all is clear.
+fn is_clear_air(p: vec3<f32>) -> bool {
+    return !has_vault() && length(p.xz) < RING_FROM_M && p.y > sight_height(p.xz);
+}
+
+// How far along `ray`, up to `end`, only clear air lies for sure.
+fn clear_way(ray: Ray, end: f32) -> f32 {
+    if !is_clear_air(ray.eye) {
+        return 0.0;
+    }
+    if is_clear_air(ray.eye + ray.direction * end) {
+        return end;
+    }
+    var clear = 0.0;
+    var beyond = end;
+    for (var halving = 0; halving < CLEAR_WAY_HALVINGS; halving++) {
+        let middle = 0.5 * (clear + beyond);
+        if is_clear_air(ray.eye + ray.direction * middle) {
+            clear = middle;
+        } else {
+            beyond = middle;
+        }
+    }
+    return clear;
 }
 
 // ---- Thin air: rain, veils, wisps and mist ---------------------------------------------------------------
@@ -653,15 +692,17 @@ fn sun_share(p: vec3<f32>, ray: vec3<f32>, toward: vec2<f32>, body: Body, fold: 
 
 // ---- The march ------------------------------------------------------------------------------------------
 
-// Where the ray runs between the lowest and the highest cloud, up to its surface or the end of the world.
+// Where the ray can meet cloud: from the end of the clear air round the city, between the lowest and the highest cloud,
+// up to its surface or the end of the world. Nowhere if the end is not after the start.
 fn sea_reach(ray: Ray, end: f32) -> vec2<f32> {
     let last = min(end, SEA_REACH_M);
     if abs(ray.direction.y) <= 1.0e-5 {
-        return vec2<f32>(0.0, last);
+        return vec2<f32>(clear_way(ray, last), last);
     }
     let a = (SEA_HIGHEST_M - ray.eye.y) / ray.direction.y;
     let b = (SEA_LOWEST_M - ray.eye.y) / ray.direction.y;
-    return vec2<f32>(max(0.0, min(a, b)), min(last, max(a, b)));
+    let leaves = min(last, max(a, b));
+    return vec2<f32>(max(clear_way(ray, max(leaves, 0.0)), min(a, b)), leaves);
 }
 
 // The step in cloud at `t`. `dense` is how many steps were in cloud so far and `left` how many are left for the

@@ -804,6 +804,115 @@ pub(super) mod tests {
             .collect()
     }
 
+    /// The numbers the shader gives the constant `name`.
+    fn in_the_shader<const N: usize>(name: &str) -> [f32; N] {
+        let shader = shader();
+        let line = shader
+            .lines()
+            .find(|line| line.starts_with(&format!("const {name}:")))
+            .unwrap_or_else(|| panic!("no {name} in the shader"));
+        let (_, value) = line.split_once(" = ").expect("a value");
+        let numbers = value
+            .trim_start_matches("vec2<f32>(")
+            .trim_end_matches([')', ';']);
+        let numbers: Vec<f32> = numbers
+            .split(", ")
+            .map(|number| number.parse().expect("a number"))
+            .collect();
+        numbers.try_into().expect("as many numbers as asked for")
+    }
+
+    /// The shader's measures of the clear air and of the clouds under it, in fair weather.
+    struct FairSky {
+        sight_middle: Vec2,
+        sight_box: Vec2,
+        lowest_sight: f32,
+        ring_from: f32,
+        thin_air_top: f32,
+    }
+
+    impl FairSky {
+        fn of_the_shader() -> Self {
+            let [lowest_sight] = in_the_shader("LOWEST_SIGHT");
+            let [ring_from] = in_the_shader("RING_FROM_M");
+            let [veils] = in_the_shader("VEIL_TOP_M");
+            let [wisps] = in_the_shader("WISP_TOP_M");
+            Self {
+                sight_middle: in_the_shader::<2>("SIGHT_MIDDLE_M").into(),
+                sight_box: in_the_shader::<2>("SIGHT_BOX_M").into(),
+                lowest_sight,
+                ring_from,
+                thin_air_top: f32::max(veils, wisps),
+            }
+        }
+
+        fn sight_height(&self, place: Vec2) -> f32 {
+            let aside = (place - self.sight_middle).abs() - self.sight_box;
+            self.lowest_sight * aside.max(Vec2::ZERO).length()
+        }
+
+        /// `is_clear_air` of the shader without a vault.
+        fn is_clear_air(&self, p: Vec3) -> bool {
+            p.xz().length() < self.ring_from && p.y > self.sight_height(p.xz())
+        }
+
+        /// The height over which `under_the_lid`, the wisps and the veils leave nothing.
+        fn highest_cloud(&self, place: Vec2) -> f32 {
+            let out = (place / Vec2::new(500.0, 410.0)).length();
+            let lid = -122.0
+                + 40.0 * smoothstep(1.10, 1.45, out)
+                + 230.0 * smoothstep(1.35, 3.2, out)
+                + 12.0;
+            let cloud = if out < 1.7 {
+                lid
+            } else {
+                self.sight_height(place)
+            };
+            cloud.max(self.thin_air_top)
+        }
+    }
+
+    /// Places all over the clear air and round it, the same in every run.
+    fn places() -> impl Iterator<Item = Vec3> {
+        let share = |step: u32, stride: f32| (step as f32 * stride).fract();
+        (0..4_000_u32).map(move |step| {
+            Vec3::new(
+                5_000.0 * (share(step, 0.754_877_7) - 0.5),
+                2_600.0 * share(step, 0.569_840_3).powi(3) - 60.0,
+                5_000.0 * (share(step, 0.438_579_4) - 0.5),
+            )
+        })
+    }
+
+    #[test]
+    fn no_cloud_stands_between_two_places_in_clear_air() {
+        for line in [
+            "return !has_vault() && length(p.xz) < RING_FROM_M && p.y > sight_height(p.xz);",
+            "return LOWEST_SIGHT * length(max(abs(place - SIGHT_MIDDLE_M) - SIGHT_BOX_M, \
+             vec2<f32>(0.0)));",
+            "return length(place / vec2<f32>(500.0, 410.0));",
+            "return 40.0 * smoothstep(1.10, 1.45, out) + 230.0 * smoothstep(1.35, 3.2, out);",
+            "let lid = -122.0 + lid_rise(out);",
+            "return falling(lid - 4.0, lid + 12.0, p.y);",
+            "return max(deck, falling(sight - 16.0, sight, p.y));",
+        ] {
+            assert!(shader().contains(line), "{line}");
+        }
+        let sky = FairSky::of_the_shader();
+        let clear: Vec<Vec3> = places().filter(|&p| sky.is_clear_air(p)).collect();
+        assert!(clear.len() > 1_000, "only {} places", clear.len());
+
+        for (eye, surface) in clear.iter().zip(clear.iter().rev()) {
+            for step in 0..=50_u8 {
+                let p = eye.lerp(*surface, f32::from(step) / 50.0);
+                assert!(
+                    p.xz().length() < sky.ring_from && p.y >= sky.highest_cloud(p.xz()) - 0.01,
+                    "cloud at {p} between {eye} and {surface}"
+                );
+            }
+        }
+    }
+
     fn frame(daylight: f32, storm: Storm) -> SeaFrame {
         SeaFrame {
             to_sun: Vec3::Y,

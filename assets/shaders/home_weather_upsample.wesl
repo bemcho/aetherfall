@@ -20,7 +20,7 @@ import super::home_weather::{
     camera_ray, surface_distance,
 };
 @if(CLOUD_SEA)
-import super::home_cloud_sea::{cloud_sea, texel_angle};
+import super::home_cloud_sea::{cloud_sea, sea_reach, texel_angle};
 
 @group(0) @binding(2) var marched: texture_2d<f32>;
 @group(0) @binding(3) var marched_depth: texture_2d<f32>;
@@ -146,6 +146,26 @@ fn front_clouds(found: Gathered, ndc: vec2<f32>, surface: f32) -> vec4<f32> {
     return weighed(found.nearest, saturate(cloud_before(ndc, surface) / marched_cover));
 }
 
+// Whether no cloud can stand before the pixel's surface, whatever the texels about it hold.
+@if(CLOUD_SEA)
+fn sees_no_cloud(ndc: vec2<f32>, surface: f32) -> bool {
+    let ray = camera_ray(ndc);
+    let reach = sea_reach(ray, surface_distance(ray, ndc, surface));
+    return reach.x >= reach.y;
+}
+@else
+fn sees_no_cloud(ndc: vec2<f32>, surface: f32) -> bool {
+    return false;
+}
+
+// The clouds of the texels about the pixel.
+fn clouds_at(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4<f32> {
+    if sees_no_cloud(ndc, surface) {
+        return CLEAR;
+    }
+    return cloud_pick(gather(marched, one_tile(texel), depth), ndc, surface);
+}
+
 // In front of every texel only the clouds before the pixel's own surface.
 // `shader_mirror::cloud_pick` mirrors it.
 fn cloud_pick(found: Gathered, ndc: vec2<f32>, surface: f32) -> vec4<f32> {
@@ -167,14 +187,14 @@ fn steam_pick(found: Gathered, ndc: vec2<f32>, surface: f32) -> vec4<f32> {
 // The pixel's weather, `texel` its place among the texels.
 @if(STEAM_APART)
 fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4<f32> {
-    let clouds = cloud_pick(gather(marched, one_tile(texel), depth), ndc, surface);
+    let clouds = clouds_at(texel, ndc, surface, depth);
     let steam = steam_pick(gather(marched_steam, four_texels(texel), depth), ndc, surface);
     return over(steam, clouds);
 }
 @else
 fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4<f32> {
     if any(weather.layer_weights > vec4<f32>(0.0)) {
-        return cloud_pick(gather(marched, one_tile(texel), depth), ndc, surface);
+        return clouds_at(texel, ndc, surface, depth);
     }
     return steam_pick(gather(marched, four_texels(texel), depth), ndc, surface);
 }
