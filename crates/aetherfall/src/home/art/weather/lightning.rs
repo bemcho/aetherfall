@@ -552,21 +552,25 @@ mod tests {
     #[test]
     fn frames_of_any_length_show_every_flash_and_never_jump_to_full() {
         for frame_s in [1.0 / 60.0, 1.0 / 25.0, 0.12, 0.3, 1_000.0] {
-            let mut lightning = FogLightning::default();
-            let mut before = Vec2::ZERO;
-            let mut brightest = 0.0_f32;
-            while lightning.number == 0 {
-                lightning.advance(frame_s, Storm::default());
-                let cores = lightning.glow(DUSK).cores;
-                assert!(
-                    (cores - before).max_element() < 0.75,
-                    "frames of {frame_s} s"
-                );
-                brightest = brightest.max(cores.max_element());
-                before = cores;
+            for number in 0..100 {
+                let mut lightning = FogLightning::before(number);
+                lightning.age_s = 0.0;
+                let mut before = Vec2::ZERO;
+                let mut brightest = 0.0_f32;
+                while lightning.number == number {
+                    lightning.advance(frame_s, Storm::default());
+                    let cores = lightning.glow(DUSK).cores;
+                    let rise = (cores - before).max_element();
+                    assert!(rise < 0.75, "flash {number}, frames of {frame_s} s: {rise}");
+                    brightest = brightest.max(cores.max_element());
+                    before = cores;
+                }
+                assert!(brightest > 0.4, "flash {number}, frames of {frame_s} s");
             }
-            assert!(brightest > 0.4, "frames of {frame_s} s: {brightest}");
         }
+        let mut waits = FogLightning::default();
+        waits.advance(1_000.0, Storm::default());
+        assert_eq!((waits.number, waits.age_s), (0, 0.0), "from its start");
     }
 
     #[test]

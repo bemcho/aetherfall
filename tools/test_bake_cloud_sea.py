@@ -891,8 +891,10 @@ class FogTest(unittest.TestCase):
                 place = np.array([np.sin(bearing) * (450 + out), np.cos(bearing) * (360 + out)])
                 near = place + np.random.default_rng(7).uniform(-150, 150, (300, 2))
                 self.clouds.set_weather(0.0)
-                added = self.fog_added_by_a_flash(self.fogs_top(near), place=place)
+                points = self.fogs_top(near)
+                added = self.fog_added_by_a_flash(points, place=place)
                 with self.subTest(bearing=round(np.degrees(bearing)), out=out):
+                    self.assertGreater(len(points), 150)
                     self.assertGreater(np.percentile(added, 90), 0.35)
 
     def test_nothing_hangs_before_what_is_built_into_the_cliff(self):
