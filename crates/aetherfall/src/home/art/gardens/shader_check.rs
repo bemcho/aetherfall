@@ -565,7 +565,9 @@ fn a_leaf_that_lets_light_through_compiles_for_the_main_pass() {
     for form in FORMS {
         let wgsl = check(&shader_source(), &[FORWARD, form, &[LEAF]].concat())
             .unwrap_or_else(|error| panic!("{form:?}: {error}"));
-        assert!(wgsl.contains("plant_own_shade"));
+        for part in ["plant_own_shade", "LEAF_ENGINE_EDGE_M"] {
+            assert!(wgsl.contains(part), "no {part}");
+        }
     }
 }
 

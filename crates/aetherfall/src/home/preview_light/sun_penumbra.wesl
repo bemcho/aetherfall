@@ -17,8 +17,8 @@
 //    in sight, on an edge hardly wider than a pixel, and far from the eye on leaves that let light
 //    through, which the plants have in the finest gardens only.
 //
-// The looks are the same for every pixel, and the taps change only with the edge's width in pixels,
-// so nothing here can show as grain. Lengths "across" are in the plane square to the sun's rays.
+// The looks are the same for every pixel, and the number of taps changes only with the edge's width
+// in pixels, so nothing here can show as grain. Lengths "across" are in the plane square to the sun's rays.
 
 /// The sun's disc as seen from the ground: 0.53 degrees across.
 const EDGE_M_PER_THROW_M: f32 = 0.0093;
@@ -232,8 +232,8 @@ fn sought_edge_width_m(
     return weighted_width_m / weights;
 }
 
-/// The width of an edge on the surface it falls on, which it crosses at a slant: at most as long as
-/// this.
+/// The width of an edge on the surface it falls on, which it crosses at a slant: its longest, but
+/// where the sun all but grazes.
 fn width_on_the_surface_m(map: SunMap, width_m: f32) -> f32 {
     return width_m / max(map.cos_to_sun, GRAZING_COS);
 }
