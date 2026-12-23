@@ -244,6 +244,30 @@ fn it_thinks_only_on_its_ticks() {
 }
 
 #[test]
+fn it_is_silent_once_the_battle_is_over() {
+    let mut battle = Battle::new(plateau_firefight(), &[]);
+    let last_tick = rules().decide_every_ticks - 1;
+    while battle.sim.tick() < last_tick {
+        battle.step();
+    }
+    battle.sim.step(&[Command {
+        tick: last_tick,
+        seat: Seat::East,
+        action: Action::Surrender,
+    }]);
+    assert!(battle.sim.outcome().is_some());
+
+    let mut bot = Bot::new(Seat::West, rules());
+
+    assert_eq!(bot.think(&battle.sim), []);
+    assert_eq!(
+        bot.withheld(),
+        0,
+        "it asked for orders in a battle that is over"
+    );
+}
+
+#[test]
 fn squads_with_the_same_order_go_into_one_action_towards_the_nearest_seen_enemy() {
     // The Tideline Skirmishers see 45 m and so spot for the Bulwarks, which see 40 m.
     let mut battle = Battle::new(

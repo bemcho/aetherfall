@@ -42,9 +42,11 @@ impl Bot {
         self.withheld
     }
 
-    /// The orders for this tick: none on the ticks it does not think on.
+    /// The orders for this tick: none on the ticks it does not think on, and none once the battle
+    /// is over.
     pub fn think(&mut self, sim: &Sim) -> Vec<Action> {
-        if !sim.tick().is_multiple_of(self.rules.decide_every_ticks) {
+        let over = sim.outcome().is_some();
+        if over || !sim.tick().is_multiple_of(self.rules.decide_every_ticks) {
             return Vec::new();
         }
         let orders = self.decide(sim);
