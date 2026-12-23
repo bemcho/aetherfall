@@ -306,21 +306,24 @@ fn describe_window_buttons(mut pen: Pen, buttons: Query<(Entity, &WindowAction)>
     }
 }
 
+/// A dialog, and the marker that says which of the game's own it is.
+type MarkedDialog = (
+    &'static Dialog,
+    Option<&'static PauseMenu>,
+    Has<SlotWindow>,
+    Has<ResultCard>,
+);
+
 fn describe_menu_rows(
     mut pen: Pen,
     rows: Query<(Entity, &DialogRowNode)>,
-    dialogs: Query<(
-        &Dialog,
-        Option<&PauseMenu>,
-        Has<SlotWindow>,
-        Has<ResultCard>,
-    )>,
+    dialogs: Query<MarkedDialog>,
     state: Res<State<AppState>>,
     saves: Option<Res<SaveWriter>>,
 ) {
     let quit = what_quitting_keeps(*state.get(), saves.is_some());
     for (node, row) in &rows {
-        let Ok((dialog, menu, saves, result)) = dialogs.get(row.dialog) else {
+        let Ok((dialog, menu, slot_window, result)) = dialogs.get(row.dialog) else {
             continue;
         };
         let Some(shown) = dialog.rows.get(row.row) else {
@@ -333,8 +336,8 @@ fn describe_menu_rows(
                 menu_words(&pen, place, offered, quit)
             }
             // A slot with a save in it asks before it is saved over or loaded.
-            None if saves && shown.confirm.is_none() => pen.about(Tip::MenuEmptySlot),
-            None if saves => pen.about(Tip::MenuSlot),
+            None if slot_window && shown.confirm.is_none() => pen.about(Tip::MenuEmptySlot),
+            None if slot_window => pen.about(Tip::MenuSlot),
             None if result => pen.about(Tip::WeighingBack),
             None => continue,
         };

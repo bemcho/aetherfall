@@ -794,5 +794,121 @@ class CheckAgainstCityTests(unittest.TestCase):
         self.assertEqual(self.run_tool(self.release.folder, self.city.folder, "more").returncode, 2)
 
 
+def far_glb(change=lambda document: None):
+    """A far file with two meshes, each a metre round its middle."""
+    document = {
+        "asset": {"version": "2.0"},
+        "accessors": [{"min": [-1.0, -1.0, -1.0], "max": [1.0, 1.0, 1.0]}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 0, "COLOR_0": 0}}]}
+                   for _ in range(2)],
+    }
+    change(document)
+    return pack(document)
+
+
+def far_shape(mesh, east):
+    return {"file": "far/20-19.glb", "mesh": mesh, "from_m": 150, "two_sided": False,
+            "middle": [east, 0.5, -2.0], "half": [1.0, 1.0, 1.0]}
+
+
+def add_far_shapes(release: Release):
+    def change(value):
+        value["far"] = {"leaf_light": 0.2, "shapes": [far_shape(0, 1.0), far_shape(1, 5.0)]}
+        value["far"]["shapes"][1]["glow"] = "dandelion"
+        for number, record in enumerate(value["plants"]):
+            record["far"] = number
+
+    release.write("far/20-19.glb", far_glb())
+    release.edit_json("garden-layout.json", change)
+
+
+class FarShapesTests(unittest.TestCase):
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.release = Release(Path(self.scratch.name))
+        add_far_shapes(self.release)
+        self.release.seal()
+
+    def tearDown(self):
+        self.scratch.cleanup()
+
+    def refused(self, change, expected):
+        """The release, its layout changed, is refused for `expected`."""
+        self.release.edit_json("garden-layout.json", change)
+        self.assert_refused(expected)
+
+    def assert_refused(self, expected):
+        self.release.seal()
+        with self.assertRaises(GardenReleaseInvalid) as caught:
+            check(self.release.folder)
+        self.assertIn(expected, "\n".join(caught.exception.problems))
+
+    def refused_shape(self, expected, **fields):
+        self.refused(lambda value: value["far"]["shapes"][0].update(fields), expected)
+
+    def test_a_release_with_far_shapes_passes_and_says_how_many(self):
+        self.assertIn("2 far shapes", check(self.release.folder))
+
+    def test_a_plant_that_names_no_shape_may_stand(self):
+        def change(value):
+            value["plants"].append(plant("c", "cypress", 90.0))
+            for tier in ("detail", "distance"):
+                value["counts"][tier]["cypress"] = 2
+
+        self.release.edit_json("garden-layout.json", change)
+        self.release.seal()
+        self.assertIn("3 plants", check(self.release.folder))
+
+    def test_a_plant_that_names_a_shape_that_is_not_there_fails(self):
+        for number in (2, -1, "0", True):
+            with self.subTest(number=number):
+                self.refused(lambda value: value["plants"][0].update(far=number), "names no shape")
+
+    def test_a_plant_outside_the_box_of_its_shape_fails(self):
+        self.refused(lambda value: value["plants"][0].update(far=1), "stands outside the box")
+
+    def test_a_shape_without_plants_fails(self):
+        self.refused(lambda value: value["plants"][0].pop("far"), "shape 0 stands for no plant")
+
+    def test_a_shape_with_a_bad_field_fails(self):
+        for expected, fields in (
+            ("is not a GLB in far/", {"file": "far/../x.glb"}),
+            ("mesh is not a number", {"mesh": -1}),
+            ("from_m must be positive", {"from_m": 0}),
+            ("still throw shadows", {"from_m": 59.9}),
+            ("two_sided is neither", {"two_sided": None}),
+            ("needs a middle", {"middle": [1.0, 2.0]}),
+            ("needs a middle", {"half": [1.0, 0.0, 1.0]}),
+            ("not in the species list", {"glow": "rose"}),
+            ("not in the species list", {"glow": ["cypress"]}),
+        ):
+            with self.subTest(fields=fields):
+                self.refused_shape(expected, **fields)
+
+    def test_a_leaf_light_outside_0_to_1_fails(self):
+        self.refused(lambda value: value["far"].update(leaf_light=1.2), "leaf_light within 0 to 1")
+
+    def test_a_far_file_that_is_missing_or_that_no_shape_names_fails(self):
+        (self.release.folder / "far/20-19.glb").rename(self.release.folder / "far/20-20.glb")
+        self.assert_refused("far/20-19.glb: missing")
+        self.assert_refused("far/20-20.glb: no far shape")
+
+    def test_a_far_mesh_of_a_wrong_shape_fails(self):
+        def primitive(document):
+            return document["meshes"][0]["primitives"][0]
+
+        for expected, change in (
+            ("reaches out of its box", lambda document: document["accessors"][0].update(
+                max=[1.0, 1.1, 1.0])),
+            ("reaches out of its box", lambda document: document["accessors"][0].pop("min")),
+            ("alone", lambda document: primitive(document)["attributes"].update(TEXCOORD_0=0)),
+            ("not one for each", lambda document: document["meshes"].append({"primitives": []})),
+            ("holds or names an image", lambda document: document.update(images=[{}])),
+        ):
+            with self.subTest(expected=expected):
+                self.release.write("far/20-19.glb", far_glb(change))
+                self.assert_refused(expected)
+
+
 if __name__ == "__main__":
     unittest.main()

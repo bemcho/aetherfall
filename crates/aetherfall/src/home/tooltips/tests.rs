@@ -184,7 +184,7 @@ fn components_of(world: &World, entity: Entity) -> String {
     world
         .inspect_entity(entity)
         .expect("a living entity")
-        .map(|component| component.name().to_string())
+        .map(|(_, component)| component.name().to_string())
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -317,8 +317,10 @@ fn a_grey_triple_names_its_day() {
 #[test]
 fn a_held_clock_says_what_holds_it() {
     let scratch = Scratch::new("tooltips-held");
-    // A new Month waits on its start card.
     let (mut app, _) = table(&scratch);
+    // A new Month opens its start card on its first step.
+    app.world_mut().resource_mut::<HomeGame>().sim.step(&[]);
+    settle(&mut app);
 
     assert_eq!(
         detail_of(&mut app, TimeButton::PausePlay).as_deref(),
@@ -444,10 +446,34 @@ fn the_box_goes_with_the_lit_answer_of_a_question() {
     settle(&mut app);
     tap(&mut app, KeyCode::Enter);
     settle(&mut app);
+    assert!(is_selected_answer_yes(&app));
 
-    let lit = selected(&app).expect("an answer is lit");
+    tap(&mut app, KeyCode::ArrowRight);
+    settle(&mut app);
+    assert!(!is_selected_answer_yes(&app));
+}
+
+fn is_selected_answer_yes(app: &App) -> bool {
+    let lit = selected(app).expect("an answer is lit");
     let answer = app.world().get::<DialogAnswer>(lit);
-    assert!(answer.is_some_and(|answer| !answer.yes), "{answer:?}");
+    answer.expect("the lit node is an answer").yes
+}
+
+#[test]
+fn resume_names_no_key() {
+    let scratch = Scratch::new("tooltips-resume");
+    let (mut app, _) = table(&scratch);
+    stand(&mut app, staged_save("board_day8"));
+    tap(&mut app, KeyCode::Escape);
+    settle(&mut app);
+
+    let resume = node_of_row(&mut app, 0);
+    let words = app
+        .world()
+        .get::<Tooltip>(resume)
+        .expect("Resume has words");
+    // A Pause key bound anew opens the menu and does not close it.
+    assert_eq!(words.detail, None);
 }
 
 #[test]
