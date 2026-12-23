@@ -43,7 +43,9 @@ use gt_settings::{ReduceMotion, SettingsSystems, settings_closed};
 use super::{
     CloudQuality, CloudsRow, HomeWeather, MarchBudget, WeatherClock,
     clear_sky::{ByHour, ClearSkyUniform, PlainSkyUniform, by_hour, overcast_share},
-    follow_the_daylight, smoothstep,
+    follow_the_daylight,
+    lightning::{Glow, LightningWorld},
+    smoothstep,
 };
 use crate::{
     AppState, GameFlags,
@@ -271,6 +273,13 @@ impl SeaLight {
     }
 }
 
+/// About what the fog under the island sends to the eye in fair weather (`fog_colour`).
+#[cfg(test)]
+pub(super) fn fog_light(daylight: f32) -> Vec3 {
+    let light = SeaLight::at(daylight, Storm::default());
+    0.4 * light.sun + 0.8 * light.sky
+}
+
 /// The light on the land far out as a share of a fair noon's, for which it is painted: that of the
 /// sea's own tops.
 fn land_light(daylight: f32, storm: Storm) -> Vec3 {
@@ -301,6 +310,8 @@ struct SeaUniform {
     time_growth: Vec4,
     density: Vec4,
     air: Vec4,
+    flash: Vec4,
+    flash_rgb: Vec4,
 }
 
 /// What one frame of the sea is made from.
@@ -312,6 +323,7 @@ struct SeaFrame {
     motion: SeaMotion,
     clock_s: f32,
     knows_the_island: bool,
+    glow: Glow,
 }
 
 impl SeaFrame {
@@ -352,6 +364,8 @@ impl SeaFrame {
                 f32::from(u8::from(self.knows_the_island)),
                 0.0,
             ),
+            flash: self.glow.place.extend(self.glow.reach_m),
+            flash_rgb: self.glow.light.extend(0.0),
         }
     }
 }
@@ -538,6 +552,7 @@ pub(super) struct SeaWorld<'w, 's> {
     motion: Res<'w, SeaMotion>,
     clock: Res<'w, WeatherClock>,
     suns: Query<'w, 's, &'static Transform, With<PreviewSun>>,
+    lightning: LightningWorld<'w>,
 }
 
 impl SeaWorld<'_, '_> {
@@ -550,6 +565,7 @@ impl SeaWorld<'_, '_> {
             motion: *self.motion,
             clock_s: self.clock.seconds(),
             knows_the_island: outline_belongs_to(INSTALLED.heights_pin),
+            glow: self.lightning.glow(daylight),
         }
     }
 }
@@ -761,6 +777,7 @@ pub(super) mod tests {
             motion: SeaMotion::default(),
             clock_s: 0.0,
             knows_the_island: true,
+            glow: Glow::NONE,
         }
     }
 
@@ -840,6 +857,22 @@ pub(super) mod tests {
                 .abs_diff_eq(Vec4::new(0.17, 0.07, 0.006, 1.0), 1.0e-6)
         );
         assert_eq!(full.air.x, 18_600.0);
+    }
+
+    #[test]
+    fn the_shader_gets_the_lightnings_place_reach_and_light() {
+        let glow = Glow {
+            place: Vec3::new(1.0, -160.0, 3.0),
+            reach_m: 90.0,
+            light: Vec3::new(0.5, 0.7, 1.0),
+        };
+        let uniform = SeaFrame {
+            glow,
+            ..frame(NOON, Storm::default())
+        }
+        .uniform();
+        assert_eq!(uniform.flash, Vec4::new(1.0, -160.0, 3.0, 90.0));
+        assert_eq!(uniform.flash_rgb, Vec4::new(0.5, 0.7, 1.0, 0.0));
     }
 
     #[test]

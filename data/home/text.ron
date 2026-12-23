@@ -332,6 +332,11 @@
     "skip_hidden.label": (text: "Skip hidden things", draft: true, source: "lead 2026-12-23"),
     "skip_hidden.on": (text: "On", draft: true, source: "lead 2026-12-23"),
     "skip_hidden.off": (text: "Off", draft: true, source: "lead 2026-12-23"),
+    // The Settings row of the lightning inside the fog under the island (Game tab).
+    "fog_lightning.label": (text: "Lightning in the fog", draft: true, source: "owner 2026-12-23"),
+    "fog_lightning.on": (text: "On", draft: true, source: "owner 2026-12-23"),
+    "fog_lightning.off": (text: "Off", draft: true, source: "owner 2026-12-23"),
+    "fog_lightning.needs_ultra": (text: "Only with Clouds on Ultra", draft: true, source: "lead 2026-12-23"),
     // The Settings row of the real waterfall and its tooltip (Game tab), only where the city has its maps.
     "real_waterfall.label": (text: "Real waterfall", draft: true, source: "lead 2026-12-23"),
     "real_waterfall.on": (text: "On", draft: true, source: "lead 2026-12-23"),

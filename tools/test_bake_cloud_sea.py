@@ -186,6 +186,11 @@ void sea_reaches(long n, const float* eyes, const float* directions, const float
   for (long i = 0; i < n; i++) { const float *e = eyes + 3*i, *d = directions + 3*i;
     vec2<f32> reach = sea_reach({vec3<f32>(0.f), {e[0], e[1], e[2]}, {d[0], d[1], d[2]}}, ends[i]);
     reaches[2*i] = reach.x; reaches[2*i+1] = reach.y; } }
+void fog_colours(long n, const float* points, float* colours) {
+  #pragma omp parallel for schedule(dynamic, 1024) num_threads(4)
+  for (long i = 0; i < n; i++) { vec3<f32> p(points[3*i], points[3*i+1], points[3*i+2]);
+    vec3<f32> colour = fog_colour(p, fog_top(p, fog_ground(p.xz_()), 0.f) - p.y, 0.f, 0.f);
+    for (int k = 0; k < 3; k++) colours[3*i+k] = colour[k]; } }
 float fog_gap_at(float x, float y, float z) { return fog_gap({x, y, z}); }
 int sky_size() { return sizeof(ClearSky); }
 void set_sky(const float* values) { clear = *reinterpret_cast<const ClearSky*>(values); }
@@ -348,14 +353,16 @@ class CloudsOnTheCpu:
             pointers = (ctypes.POINTER(ctypes.c_float) * len(levels))(*map(floats, levels))
             self.code.bind(binding, pointers, levels[0].shape[-2], len(levels))
 
-    def set_weather(self, storm, drift_m=(0.0, 0.0), turn=0.0, least_rain=0.0, seconds=0.0):
+    def set_weather(self, storm, drift_m=(0.0, 0.0), turn=0.0, least_rain=0.0, seconds=0.0,
+                    flash=(0.0, 0.0, 0.0, 1.0), flash_rgb=(0.0, 0.0, 0.0)):
         """The shape of the clouds as `Weather` in sea.rs gives it. Their light plays no part here. A `least_rain` too
-        thin to see makes the march hop as it does in rain, only through air it has seen."""
+        thin to see makes the march hop as it does in rain, only through air it has seen. `flash` is the place and the
+        reach of the lightning in the fog, `flash_rgb` its light."""
         weather = weather_at(storm)
         shape = [*drift_m, np.cos(turn), np.sin(turn), *ring_keys(storm),
                  seconds, weather["cover_m"], weather["tall"], weather["storm"],
                  weather["sea_extinction"], weather["deck_extinction"], max(weather["rain_extinction"], least_rain), weather["closed"],
-                 weather["haze_m"], 0, 1, 0]
+                 weather["haze_m"], 0, 1, 0, *flash, *flash_rgb, 0]
         values = np.zeros(self.code.sea_size() // 4, np.float32)
         values[-len(shape):] = shape
         self.code.set_sea(floats(values))
@@ -399,6 +406,13 @@ class CloudsOnTheCpu:
         points = np.ascontiguousarray(points.reshape(-1, 3), np.float32)
         found = np.empty(len(points), np.float32)
         probe(ctypes.c_long(len(points)), floats(points), floats(found))
+        return found
+
+    def fog_colours(self, points):
+        """The fog's own colour at each point, out of the island's shadow."""
+        points = np.ascontiguousarray(points, np.float32)
+        found = np.empty((len(points), 3), np.float32)
+        self.code.fog_colours(ctypes.c_long(len(points)), floats(points), floats(found))
         return found
 
     def fog_gap_at(self, point):
@@ -837,6 +851,22 @@ class FogTest(unittest.TestCase):
                 fog = self.clouds.fog_at(places[:, None] + to_eye[:, None] * along).reshape(len(places), -1)
                 found[i, j] = np.exp(-step * fog.sum(-1))
         return found
+
+    def test_a_flash_lights_only_the_fog_within_its_reach_and_bumps_less_than_hollows(self):
+        place, reach, light = np.array([120.0, -165.0, 520.0]), 110.0, np.array([0.5, 0.75, 1.0])
+        points = place + np.random.default_rng(5).uniform(-160, 160, (20_000, 3)) * (1, 0.4, 1)
+        middle_hollow_bump = place + np.array([(0, 0, 0), (30, 10, 0), (30, 40, 0)])
+        points = np.concatenate([middle_hollow_bump, points])
+
+        dark = self.clouds.fog_colours(points)
+        self.clouds.set_weather(0.0, flash=(*place, reach), flash_rgb=light)
+        added = self.clouds.fog_colours(points) - dark
+
+        self.assertTrue((added[np.linalg.norm(points - place, axis=1) > reach] == 0).all())
+        self.assertTrue((added >= 0).all() and (added <= light + 1e-6).all())
+        middle, hollow, bump = added[:3]
+        np.testing.assert_allclose(middle, light, atol=1e-5)
+        self.assertLess(bump[1], 0.6 * hollow[1])
 
     def test_nothing_hangs_before_what_is_built_into_the_cliff(self):
         lowest, steepest_look, _ = camera_limits()
