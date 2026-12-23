@@ -74,6 +74,7 @@ mod browser;
 pub mod driver;
 mod escape;
 mod event_cards;
+mod game_tab;
 mod hud;
 #[cfg(test)]
 pub(crate) use hud::StartCardPlaceholder;
@@ -381,11 +382,18 @@ fn add_rock_city_key(app: &mut App) {
     );
 }
 
-/// Shares the loaded Home text and registers the news digest's Settings rows on startup, so the
-/// rows are in place before any Settings screen opens (M22 Task 7).
+/// Shares the loaded Home text, states the order of the Game tab's rows and registers the news
+/// digest's two rows on startup, so they are in place before any Settings screen opens (M22 Task
+/// 7). Every Home with a Settings row adds this.
 pub(crate) fn add_news_settings(app: &mut App, text: HomeText) {
-    app.insert_resource(text)
-        .add_systems(Startup, news::register_news_settings);
+    game_tab::set_the_order(app);
+    app.insert_resource(text).add_systems(
+        Startup,
+        (
+            news::register_news_source_row.in_set(game_tab::GameTabRow::NewsSources),
+            news::register_news_switch_row.in_set(game_tab::GameTabRow::NewsSwitch),
+        ),
+    );
 }
 
 fn spawn_home(

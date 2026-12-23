@@ -113,6 +113,7 @@ use crate::{
             water::ShaderWatch,
         },
         driver::HomeGame,
+        game_tab::GameTabRow,
         hud_alerts::HomeAlerts,
         hud_model::{Alert, AlertKind},
         table_light_consumers,
@@ -414,12 +415,12 @@ fn add_planting(app: &mut App) {
         );
 }
 
-/// Registers the Game tab's Gardens row after every startup row, the Clouds row included, so the
-/// tab's order is fixed: the news rows, Clouds, Gardens, then Apply and Back.
+/// Registers the Game tab's Gardens row in its place.
 fn add_gardens_setting(app: &mut App) {
     app.add_systems(
-        PostStartup,
+        Startup,
         register_gardens_setting
+            .in_set(GameTabRow::Gardens)
             .run_if(resource_exists::<GameRows>)
             .run_if(resource_exists::<HomeText>),
     );

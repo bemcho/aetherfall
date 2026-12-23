@@ -1129,15 +1129,6 @@ meets none of these cases.
   the owner switch to TAA in Settings on their own screen. `graphics-tab` of the render scale walk
   shows the row.
 
-## The render scale walk's test does not count the Down steps
-
-- **What and how it shows:** `apply_2x` steps down a fixed number of Settings rows to Apply. A new
-  Graphics row moves Apply, the walk then presses Return on another row, and the test still passes.
-- **Where:** `tools/walk_render_scale.sh` (`apply_2x`), `tools/test_walk_render_scale.py`.
-- **Found:** 22/12/2026, task `city-stone-default-strong`, reading the walks that use Settings.
-- **Fix:** Let the test count the Graphics rows between Render scale and Apply in the source and
-  compare them with the walk's Down keys.
-
 ## The render scale walk's header says its runs draw with TAA
 
 - **What and how it shows:** The header says live Home and Rock City smooth edges with TAA unless
@@ -1572,3 +1563,29 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
 - **Found:** 23/12/2026, making the loading cover wait for the real waterfall.
 - **Suggested fix:** one shared pattern, in a Python module under `tools/` that
   the walks' embedded checks import.
+
+## `tools/install_city.sh` fails under busybox when started by hand
+
+- **What and how it shows:** `busybox sh tools/install_city.sh` uses busybox's own
+  `unzip`, which has no `-Z` option. It prints its usage, and the script then says
+  that the archive does not hold the city, although it does. With `sh` and the
+  usual `unzip` it works.
+- **Where:** `tools/install_city.sh`, the `unzip` calls.
+- **Found:** 23/12/2026, task `install-sh`.
+- **Suggested fix:** none needed for a normal Linux or a Mac. For Alpine, look for a
+  full `unzip` and name the missing package.
+
+## The Month's save does not lie in the data folder on macOS and Windows
+
+- **What and how it shows:** the city and the settings follow the system's data folder, but
+  the Month's save, its slots and the news cache take `$XDG_DATA_HOME`, else
+  `$HOME/.local/share`, on every system. On macOS a player looks for them in the wrong
+  folder. On Windows, where `HOME` is normally not set, the save becomes
+  `aetherfall-home-save.ron` in the folder the game was started from, so deleting the
+  game's folder deletes the saves. Found by reading, not run on either system.
+- **Where:** `crates/af_home/src/save.rs:105`, used by `crates/aetherfall/src/home/driver.rs`.
+- **Found:** 23/12/2026, review of task `install-readme`.
+- **Suggested fix:** in the app, build the default path of the save and the news cache on
+  `gt_settings::data_folder(GAME_ID)`, as the settings and the city do; `af_home` stays free of
+  Bevy. A save at the old place must still be found and moved. Then correct "Remove everything"
+  and "Live Home" in `README.md`.

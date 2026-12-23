@@ -9,47 +9,73 @@ on live Home, where you run the Tidewardens' Month at the Table. Its battle
 preview pits the Ironcrown against the Tidewardens on Cinder Strait. The Rock
 City preview shows the city with a Home overview and the Science Bench.
 
-## Run from source
+## Install and play
 
-Use the Rust toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml).
-On Debian and Ubuntu, install `libasound2-dev` for audio. For a Mac follow
-[macOS](#macos). Put [the city files](#the-city-files) in place once, then
-launch the game from the repository root.
+On macOS and Linux, one command gets the game and its city, builds it and offers to start it:
 
 ```sh
-cargo run -p aetherfall
+curl -fsSL https://raw.githubusercontent.com/bemcho/aetherfall/main/install.sh | sh
 ```
+
+On Debian and Ubuntu, if the terminal says that `curl` is not found, run
+`sudo apt-get install curl` first.
+
+On a new Mac it takes two runs: the first ends when Apple's window for its
+command-line tools opens. Run the command again when that window is done.
+
+If you already have the source, run `sh install.sh` in its folder.
+
+The script says what is missing and asks before it installs any tool. The city is
+a 1.9 GB download (the script counts it as 1.8 GB) and 3.5 GB unpacked. Keep
+about 6 GB free for the city, and several GB more for the first build, which
+takes long. At the end it asks, one by one, whether to delete downloaded city
+archives, other city versions and build leftovers. Enter means no. Saves and
+settings are never touched.
+
+If anything stops, run it again: it goes on where it was. To update, run `git pull`
+in the game's folder and then `sh install.sh`.
+
+`--yes` installs missing tools without asking; the script still asks before it
+deletes. `--into FOLDER` says where to put the game, for example
+`curl -fsSL https://raw.githubusercontent.com/bemcho/aetherfall/main/install.sh | sh -s -- --into Games/aetherfall`.
+
+### By hand
+
+1. Install the tools.
+   - Debian and Ubuntu:
+     `sudo apt-get install git curl unzip build-essential pkg-config libasound2-dev libudev-dev libwayland-dev`
+   - macOS: `xcode-select --install`
+   - Windows: [Git](https://git-scm.com/download/win) and the
+     [Visual Studio C++ build tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/),
+     with "Desktop development with C++" ticked.
+2. Install Rust from <https://rustup.rs>. The version in
+   [rust-toolchain.toml](rust-toolchain.toml) is fetched by the first build.
+   Then close the terminal and open a new one, so that it finds `cargo`.
+3. Get the source: `git clone https://github.com/bemcho/aetherfall.git`, then `cd aetherfall`.
+4. Put [the city files](#the-city-files) in place.
+5. Start the game: `cargo run --release -p aetherfall`.
 
 The game opens [live Home](#live-home): your saved Month, paused where you left
 it, or a new Month at its start card. `--rock-city` starts on the
 [Rock City preview](#rock-city-preview) instead.
-[Cargo's configuration](.cargo/config.toml)
-sets the default asset root to the repository root. You can also launch with
-`cargo dev` for dynamic linking and file watching or `cargo playtest` for the
-optimized playtest profile. Pass game arguments after `--` with any of these
-commands.
+[Cargo's configuration](.cargo/config.toml) sets the default asset root to the
+repository root. You can also launch with `cargo dev` for dynamic linking and file
+watching or `cargo playtest` for the optimized playtest profile. Pass game
+arguments after `--` with any of these commands.
 
 ### The city files
 
 The models of the city and its gardens are not in this repository. They come as
-one archive, `aetherfall-city-r8b.zip` (about 1.9 GB, 3.5 GB unpacked), which the
-author shares separately. Leave it in your Downloads folder and run the install
-script from the repository root. On macOS and Linux:
+one archive. Download `aetherfall-city-r8b.zip` from the
+[city-r8b release](https://github.com/bemcho/aetherfall/releases/tag/city-r8b).
+With the archive in your Downloads folder, run `sh tools/install_city.sh` (Windows:
+`powershell -ExecutionPolicy Bypass -File tools\install_city.ps1`). If it is
+somewhere else, add its path. The script checks every file and refuses a city
+that belongs to another version of the game.
 
-```sh
-sh tools/install_city.sh
-```
-
-On Windows, in PowerShell:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File tools\install_city.ps1
-```
-
-If the archive is somewhere else, add its path to the command. The script picks
-the right folder for your system, checks every file, and refuses a city that
-belongs to another version of the game. Running it again only checks the
-installed city.
+To install without the script, unpack the archive into the data folder below and
+keep the name of its single folder, so that you end up with
+`aetherfall/release-2c4e6706-r8b/city` and `aetherfall/release-2c4e6706-r8b/gardens`.
 
 | System | Data folder |
 |---|---|
@@ -57,64 +83,33 @@ installed city.
 | Linux | `$XDG_DATA_HOME/aetherfall`, or `~/.local/share/aetherfall` when unset |
 | Windows | `%APPDATA%\aetherfall` |
 
-To install by hand, unpack the archive into that folder and keep the name of its
-single folder, so that you end up with
-`aetherfall/release-2c4e6706-r8b/city` and `aetherfall/release-2c4e6706-r8b/gardens`.
-
 The game checks the files at the start. "Rock City unavailable" means that they
 are missing, incomplete or from another version of the game. Their licence is in
 [LICENSE-ASSETS.md](LICENSE-ASSETS.md).
 
 ### macOS
 
-An earlier version ran on a Mac on 22/12/2026: an Apple M5 Max with 128 GB and
-macOS 27.2.1 showed the new city at 46 frames a second. The current version has
-not been tried on a Mac yet. Set it up once, in Terminal:
-
-1. Install Apple's command-line tools, which bring the compiler and Git:
-
-   ```sh
-   xcode-select --install
-   ```
-
-2. Install Rust. The version that the game needs is fetched by the first build.
-
-   ```sh
-   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-   source "$HOME/.cargo/env"
-   ```
-
-3. Get the source:
-
-   ```sh
-   git clone https://github.com/bemcho/aetherfall.git
-   cd aetherfall
-   ```
-
-4. Put the city in place, with `aetherfall-city-r8b.zip` in Downloads:
-
-   ```sh
-   sh tools/install_city.sh
-   ```
-
-5. Start the game from the `aetherfall` folder:
-
-   ```sh
-   cargo run --release -p aetherfall
-   ```
-
-The first build downloads and compiles the engine, so it takes much longer than
-later ones. Your saves and settings are kept beside the city files, in
-`~/Library/Application Support/aetherfall`.
-
-To update later, run `git pull` in the `aetherfall` folder and start the game
-again. A new version of the city comes as a new archive; install it the same way.
+The current version has not been tried on a Mac yet.
 
 | Problem | What to do |
 |---|---|
-| "Rock City unavailable" | Run `sh tools/install_city.sh` again. It says what is missing or wrong. |
+| "Rock City unavailable" | Run `sh install.sh` again. It says what is missing or wrong. |
 | The game runs slowly | Choose a lower preset under Settings, Graphics. The full city is made for a graphics card with 16 GB. |
 | F1 to F12 change brightness or sound instead | Hold Fn, or turn on the standard function keys in the Mac's keyboard settings. |
+
+### Remove everything
+
+1. Delete the game's folder. It holds the source and the build. **On Windows it
+   also holds your saves.**
+2. Delete the data folder (table above). It holds the city and your settings, and
+   on Linux your saves. **This deletes them.** On macOS your saves are in
+   `~/.local/share/aetherfall`: delete that folder too.
+3. Delete `aetherfall-city-r8b.zip` from Downloads, if you put it there.
+4. Only if nothing else uses Rust: `rustup self uninstall`. If Rust stays, remove
+   the version the game used with `rustup toolchain uninstall 1.100.0`, unless
+   something else needs it. What Cargo downloaded for the game stays in `~/.cargo`.
+5. The system packages stay. Remove them with your package manager only if
+   nothing else needs them.
 
 ### Rock City preview
 
@@ -188,7 +183,9 @@ the screen edge and middle drag pan; the wheel zooms. Escape opens Pause.
 
 Live Home saves to `$XDG_DATA_HOME/aetherfall/home/save.ron` (with
 `XDG_DATA_HOME` unset, `~/.local/share/aetherfall/home/save.ron`), or to
-`--home-save FILE`, at its save points and on quit. A plain launch, `--home` or
+`--home-save FILE`, at its save points and on quit.
+On Windows, where `HOME` is normally not set, the file is
+`aetherfall-home-save.ron` in the folder the game is started from. A plain launch, `--home` or
 `--continue` loads that save, paused where it was saved. `--new` starts a new
 Month without reading the file, and that Month is saved over it at its first
 save point. A save that cannot be loaded is
@@ -252,7 +249,7 @@ the row and its current choice.
 **Settings → Game → Sun shadows** is on by default. In live Home it lets
 buildings, trees and lamps cast shadows in the sun, with a softer shade. Off
 gives even light without shadows. It has no effect while Golden light in Home
-(Graphics tab) is on, since that light has its own shadows, and it does not
+(on the same tab) is on, since that light has its own shadows, and it does not
 change Rock City or battle. The file stores it as `game.gfx_sun_shadows`, and
 the log says `Home sun shadows: On` or `Off`.
 
@@ -310,6 +307,7 @@ from the environment and drop the old `--show-frame-rate` flag before starting.
 | `--continue` | Open live Home on the saved Month, as a launch without flags does. |
 | `--rock-city` | Temporary. Open the Rock City preview on a sample Month, without reading or writing the Home save. |
 | `--seat west` or `--seat east` | Choose the human seat. Defaults to west. |
+| `--bot` | Let the seat you do not play give its own orders. Cannot be combined with `--replay`. |
 | `--seed N` | Set the match seed. Defaults to 1. |
 | `--scenario FILE` | Start directly in battle with a RON scenario. |
 | `--data DIR` | Load battle data from a directory in place of the embedded data. |

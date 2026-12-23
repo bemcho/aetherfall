@@ -108,7 +108,9 @@ class InstallCity(unittest.TestCase):
         write_archive(self.archive)
         lock = self.data / ".install-lock"
         lock.mkdir(parents=True)
-        self.assert_refused(self.install(), str(lock))
+        run = self.install()
+        self.assert_refused(run, str(lock))
+        self.assertIn(f"{self.data}/.install-city.*", run.stderr)
         self.assertEqual(list(self.data.iterdir()), [lock])
 
     def test_the_city_of_another_version_is_refused(self):

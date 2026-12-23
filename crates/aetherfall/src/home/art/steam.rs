@@ -35,7 +35,7 @@ use gt_settings::{GameChoice, GameRow, GameRows};
 use serde::Deserialize;
 
 use super::weather::{CompositeTarget, smoothstep};
-use crate::home::{art::city::CityRoot, text::HomeText};
+use crate::home::{art::city::CityRoot, game_tab::GameTabRow, text::HomeText};
 
 /// The Settings row's key: `game.steam` in the settings file.
 pub(super) const STEAM_SETTING: &str = "steam";
@@ -381,17 +381,14 @@ fn add_card_hiding(app: &mut App) {
     );
 }
 
-/// Registers the Game tab's Workshop steam row in the first frame, after every startup row (the
-/// Clouds and Gardens rows included), so the tab keeps its order whichever plugin comes first.
+/// Registers the Game tab's Workshop steam row in its place.
 fn add_steam_setting(app: &mut App) {
-    // `and_then` short-circuits: `run_once` is not used up before the row can be registered.
     app.add_systems(
-        First,
-        register_steam_setting.run_if(
-            resource_exists::<GameRows>
-                .and_then(resource_exists::<HomeText>)
-                .and_then(run_once),
-        ),
+        Startup,
+        register_steam_setting
+            .in_set(GameTabRow::WorkshopSteam)
+            .run_if(resource_exists::<GameRows>)
+            .run_if(resource_exists::<HomeText>),
     );
 }
 

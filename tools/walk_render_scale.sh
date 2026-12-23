@@ -32,10 +32,10 @@ city_shown='waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s191\sparts$:300'
 # before Quit, two steps up from a fresh Pause menu, and Graphics is two tabs after Display.
 open_graphics_tab='at:0:0 key:Escape:0.2 sleep:0.5 key:Up:0.2 sleep:0.3 key:Up:0.2 sleep:0.3
 key:Return:0.2 sleep:0.5 key:Tab:0.2 sleep:0.3 key:Tab:0.2 sleep:0.5'
-# Down to Render scale, two steps to 2x, down past Antialiasing, Golden light and City stone to Apply.
+# Down to Render scale, two steps to 2x, then up past Preset and Back to Apply, however many rows
+# stand under Render scale.
 apply_2x='key:Down:0.2 sleep:0.3 key:Right:0.2 sleep:0.3 key:Right:0.2 sleep:0.3
-key:Down:0.2 sleep:0.3 key:Down:0.2 sleep:0.3 key:Down:0.2 sleep:0.3
-key:Down:0.2 sleep:0.3 key:Return:0.2
+key:Up:0.2 sleep:0.3 key:Up:0.2 sleep:0.3 key:Up:0.2 sleep:0.3 key:Return:0.2
 waitlog:Render\sscale:\s2x,\spicture\s2560x1440,\swindow\s1280x720$:30 sleep:1'
 # Off every row, so that no tooltip covers the picture. The keys keep their row.
 no_tooltip='at:4:4 sleep:0.2'
