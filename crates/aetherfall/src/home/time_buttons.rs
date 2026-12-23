@@ -4,21 +4,21 @@
 
 use af_home::sim::HomeSim;
 use bevy::{
-    ecs::system::SystemParam,
-    picking::events::PointerClick,
-    prelude::*,
-    text::LineHeight,
-    ui::{InteractionDisabled, UiSystems},
+    ecs::system::SystemParam, picking::events::PointerClick, prelude::*, ui::UiSystems,
     ui_widgets::Activate,
 };
 use gt_settings::SettingsOpen;
 
+pub(super) use crate::time_buttons::TimeButton;
 use crate::{
     AppState,
     pause::MatchPhase,
-    ui_feedback::{Skin, UiFeedbackSystems},
-    ui_theme::{ButtonLook, DISABLED_TEXT, UiFont, UiTheme, icons::StrokeIcon},
-    widgets,
+    time_buttons::{
+        ButtonLight, ButtonRoom, LitButtons, TimeButtonNodes, TimeSigns, UnlitButtons, button_row,
+        light_buttons, row_px, spawn_time_button,
+    },
+    ui_feedback::UiFeedbackSystems,
+    ui_theme::UiTheme,
 };
 
 use super::{
@@ -26,77 +26,21 @@ use super::{
     driver::{HomeGame, HomeLook, HomeReplay, HomeSpeed, HomeSystems},
     hud::{self, ClockButtonRow, ClockButtons, ClockPanel, DateText, HomeHud, HomeNotice},
     input::{PreviousSpeed, ask_for_fast, set_speed, toggle_pause},
-    text::{HomeText, longest_clock_line, speed_label},
+    text::{longest_clock_line, speed_label},
 };
 
-const BUTTON_PX: f32 = 40.0;
-/// Room for the arrow, the number and the same margin on both sides.
-const NUMBERED_BUTTON_WIDTH_PX: f32 = 48.0;
-/// The heading font at this size: thinner strokes fade on gold.
-const NUMBER_PX: f32 = 16.0;
-/// Text is blended in linear light, so the thin strokes of a dark number look pale on gold beside the
-/// solid arrows of the same ink. Drawing the ink again this far to the side gives them its weight.
-const THICKEN_ON_GOLD: Vec2 = Vec2::new(0.5, 0.0);
-/// Room for the number without its arrow.
-const SLIM_BUTTON_WIDTH_PX: f32 = 28.0;
-/// On a low window the panel stands above the windows' top row, so the buttons are lower there.
-const COMPACT_BUTTON_HEIGHT_PX: f32 = 20.0;
-const SIGN_PX: f32 = 18.0;
-const SIGN_GAP_PX: f32 = 2.0;
-const BUTTON_GAP_PX: f32 = 4.0;
 /// Every sign of IBM Plex Mono is this part of the font's size wide.
 const MONO_SIGN_WIDTH: f32 = 0.6;
-pub(super) const FULL_ROW_PX: f32 = row_px(ClockButtons::Full);
-pub(super) const SLIM_ROW_PX: f32 = row_px(ClockButtons::Slim);
+pub(super) const FULL_ROW_PX: f32 = row_px(ButtonRoom::Full);
+pub(super) const SLIM_ROW_PX: f32 = row_px(ButtonRoom::Slim);
 
-const fn row_px(room: ClockButtons) -> f32 {
-    TimeButton::PausePlay.width(room)
-        + TimeButton::Double.width(room)
-        + TimeButton::Triple.width(room)
-        + 2.0 * BUTTON_GAP_PX
-}
-
-/// Which of the buttons beside the date an entity is, for a tooltip to find.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum TimeButton {
-    PausePlay,
-    Double,
-    Triple,
-}
-
-impl TimeButton {
-    const ALL: [Self; 3] = [Self::PausePlay, Self::Double, Self::Triple];
-
-    const fn width(self, room: ClockButtons) -> f32 {
-        match (room, self) {
-            (ClockButtons::Slim, _) => SLIM_BUTTON_WIDTH_PX,
-            (_, Self::PausePlay) => BUTTON_PX,
-            (_, Self::Double | Self::Triple) => NUMBERED_BUTTON_WIDTH_PX,
+impl From<ClockButtons> for ButtonRoom {
+    fn from(buttons: ClockButtons) -> Self {
+        match buttons {
+            ClockButtons::Full => Self::Full,
+            ClockButtons::Slim => Self::Slim,
+            ClockButtons::Compact => Self::Compact,
         }
-    }
-
-    /// The speed whose being in force lights the button.
-    fn speed(self) -> HomeSpeed {
-        match self {
-            Self::PausePlay => HomeSpeed::Paused,
-            Self::Double => HomeSpeed::Two,
-            Self::Triple => HomeSpeed::Three,
-        }
-    }
-
-    /// The sign while the game stands at `speed`. Pause/play shows what a press does.
-    fn sign(self, speed: HomeSpeed) -> StrokeIcon {
-        match self {
-            Self::PausePlay if speed == HomeSpeed::Paused => StrokeIcon::Play,
-            Self::PausePlay => StrokeIcon::Pause,
-            Self::Double => StrokeIcon::Fast,
-            Self::Triple => StrokeIcon::Fastest,
-        }
-    }
-
-    /// The number beside the arrows, which alone tells 2x and 3x apart where the arrows have no room.
-    fn number(self, text: &HomeText) -> Option<&str> {
-        (self != Self::PausePlay).then(|| speed_label(text, self.speed()))
     }
 }
 
@@ -212,64 +156,18 @@ fn add_buttons_beside_the_date(
         }
         // The row is pickable, so a click between two buttons does not reach the city.
         let row = commands
-            .spawn((
-                HomeHud,
-                ClockButtonRow,
-                ChildOf(panel),
-                Node {
-                    column_gap: px(BUTTON_GAP_PX),
-                    ..default()
-                },
-            ))
+            .spawn((HomeHud, ClockButtonRow, ChildOf(panel), button_row()))
             .id();
         for button in TimeButton::ALL {
-            spawn_time_button(&mut commands, row, button, &theme, &assets, &look.text);
+            let number = button.number(|speed| speed_label(&look.text, speed));
+            let mut spawned =
+                spawn_time_button(&mut commands, row, button, button, number, &theme, &assets);
+            spawned.insert(HomeHud).observe(press_time_button);
+            if button == TimeButton::Triple {
+                spawned.observe(say_why_fast_is_locked);
+            }
         }
         commands.entity(panel).insert(ClockButtons::default());
-    }
-}
-
-fn spawn_time_button(
-    commands: &mut Commands,
-    row: Entity,
-    button: TimeButton,
-    theme: &UiTheme,
-    assets: &AssetServer,
-    text: &HomeText,
-) {
-    let sign = button
-        .sign(button.speed())
-        .bundle(assets, UiTheme::PRIMARY_TEXT, SIGN_PX);
-    let place = (HomeHud, ChildOf(row));
-    let mut spawned = match button.number(text) {
-        None => commands.spawn((place, widgets::icon_button(button, BUTTON_PX, sign))),
-        Some(number) => {
-            let number = (
-                widgets::label(
-                    theme,
-                    number,
-                    NUMBER_PX,
-                    UiFont::Heading,
-                    UiTheme::PRIMARY_TEXT,
-                ),
-                // No air above and below, or the number would not fit the compact height.
-                LineHeight::Px(NUMBER_PX),
-            );
-            let side_by_side = (
-                Node {
-                    column_gap: px(SIGN_GAP_PX),
-                    align_items: AlignItems::Center,
-                    ..default()
-                },
-                Pickable::IGNORE,
-                children![sign, number],
-            );
-            commands.spawn((place, widgets::icon_button(button, BUTTON_PX, side_by_side)))
-        }
-    };
-    spawned.observe(press_time_button);
-    if button == TimeButton::Triple {
-        spawned.observe(say_why_fast_is_locked);
     }
 }
 
@@ -309,116 +207,32 @@ fn say_why_fast_is_locked(
 fn light_time_buttons(
     game: Res<HomeGame>,
     holds: ClockHolds,
-    mut buttons: Query<(Entity, &TimeButton, &mut Skin, Has<InteractionDisabled>)>,
+    mut buttons: UnlitButtons<TimeButton>,
     mut commands: Commands,
 ) {
     let clock = holds.clock(&game);
-    for (entity, &button, mut skin, was_grey) in &mut buttons {
-        let look = if clock.lights(button) {
-            ButtonLook::Brass
-        } else {
-            ButtonLook::Slate
-        };
-        skin.set_if_neq(Skin::Button(look));
-        let grey = !clock.takes(button, &game.sim);
-        if grey && !was_grey {
-            commands.entity(entity).insert(InteractionDisabled);
-        } else if !grey && was_grey {
-            commands.entity(entity).remove::<InteractionDisabled>();
-        }
-    }
+    light_buttons(&mut buttons, &mut commands, |&button| ButtonLight {
+        lit: clock.lights(button),
+        grey: !clock.takes(button, &game.sim),
+    });
 }
 
-fn draw_time_signs(
-    game: Res<HomeGame>,
-    assets: Res<AssetServer>,
-    buttons: Query<(Entity, &TimeButton, &Skin, Has<InteractionDisabled>)>,
-    children: Query<&Children>,
-    mut images: Query<&mut ImageNode>,
-    mut numbers: Query<(&mut TextColor, Option<&TextShadow>)>,
-    mut commands: Commands,
-) {
+fn draw_time_signs(game: Res<HomeGame>, buttons: LitButtons<TimeButton>, mut signs: TimeSigns) {
     for (entity, &button, &skin, grey) in &buttons {
-        let ink = ink_on(skin, grey);
-        let thickening = thickening_on(skin, grey);
-        let sign: Handle<Image> = assets.load(button.sign(game.speed).path());
-        for part in children.iter_descendants(entity) {
-            if let Ok(mut image) = images.get_mut(part)
-                && (image.image != sign || image.color != ink)
-            {
-                image.image = sign.clone();
-                image.color = ink;
-            }
-            if let Ok((mut color, shadow)) = numbers.get_mut(part) {
-                color.set_if_neq(TextColor(ink));
-                if shadow.copied() != thickening {
-                    match thickening {
-                        Some(thickening) => commands.entity(part).insert(thickening),
-                        None => commands.entity(part).remove::<TextShadow>(),
-                    };
-                }
-            }
-        }
+        signs.draw(entity, button, game.speed, skin, grey);
     }
-}
-
-fn ink_on(skin: Skin, grey: bool) -> Color {
-    if grey {
-        DISABLED_TEXT
-    } else if skin == Skin::Button(ButtonLook::Brass) {
-        UiTheme::ON_ACCENT
-    } else {
-        UiTheme::PRIMARY_TEXT
-    }
-}
-
-/// The number on a lit button is drawn twice, to be as dark as its arrows.
-fn thickening_on(skin: Skin, grey: bool) -> Option<TextShadow> {
-    let lit = !grey && skin == Skin::Button(ButtonLook::Brass);
-    lit.then_some(TextShadow {
-        offset: THICKEN_ON_GOLD,
-        color: UiTheme::ON_ACCENT,
-    })
 }
 
 fn fit_time_buttons(
     panels: Query<&ClockButtons>,
-    buttons: Query<(Entity, &TimeButton, &Children)>,
-    parts: Query<&Children>,
-    signs: Query<(), With<ImageNode>>,
-    mut nodes: Query<&mut Node>,
+    buttons: Query<(Entity, &TimeButton)>,
+    mut nodes: TimeButtonNodes,
 ) {
     let Ok(&room) = panels.single() else {
         return;
     };
-    let height = match room {
-        ClockButtons::Full | ClockButtons::Slim => BUTTON_PX,
-        ClockButtons::Compact => COMPACT_BUTTON_HEIGHT_PX,
-    };
-    for (button, kind, faces) in &buttons {
-        let width = kind.width(room);
-        // The hit target and the face inside it.
-        for part in std::iter::once(button).chain(faces.iter()) {
-            if let Ok(mut node) = nodes.get_mut(part)
-                && (node.min_width, node.min_height) != (px(width), px(height))
-            {
-                (node.min_width, node.min_height) = (px(width), px(height));
-            }
-        }
-        // Where there is no room for both, the number tells more than its arrow.
-        let sign = if room == ClockButtons::Slim && *kind != TimeButton::PausePlay {
-            Display::None
-        } else {
-            Display::Flex
-        };
-        for part in parts.iter_descendants(button) {
-            if signs.contains(part)
-                && let Ok(node) = nodes.get_mut(part)
-            {
-                node.map_unchanged(|node| &mut node.display)
-                    .set_if_neq(sign);
-            }
-        }
+    for (entity, &button) in &buttons {
+        nodes.fit(entity, button, room.into());
     }
 }
 
@@ -435,8 +249,8 @@ mod tests {
         time::dusk_of,
     };
     use bevy::{
-        ecs::schedule::SingleThreadedExecutor, time::TimeUpdateStrategy, ui_widgets::ButtonPlugin,
-        window::PrimaryWindow,
+        ecs::schedule::SingleThreadedExecutor, time::TimeUpdateStrategy, ui::InteractionDisabled,
+        ui_widgets::ButtonPlugin, window::PrimaryWindow,
     };
     use gt_save::{Loaded, Slot};
 
@@ -451,6 +265,9 @@ mod tests {
             texts,
         },
         tests::{Scratch, logged_by, tap},
+        time_buttons::{BUTTON_PX, COMPACT_BUTTON_HEIGHT_PX},
+        ui_feedback::Skin,
+        ui_theme::{ButtonLook, icons::StrokeIcon},
         widgets::{
             Draggable,
             ui_fixtures::{
@@ -1077,7 +894,11 @@ mod tests {
                         ClockButtons::Compact => COMPACT_BUTTON_HEIGHT_PX,
                         _ => BUTTON_PX,
                     };
-                    assert_eq!(hit.size(), Vec2::new(kind.width(room), height), "{at}");
+                    assert_eq!(
+                        hit.size(),
+                        Vec2::new(kind.width(room.into()), height),
+                        "{at}"
+                    );
                 }
             }
         }

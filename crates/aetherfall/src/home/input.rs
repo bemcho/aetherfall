@@ -26,6 +26,7 @@ use gt_settings::{Actions, settings_closed};
 
 use crate::camera::CityFlight;
 use crate::driver::LookAt;
+use crate::time_buttons::speed_name;
 use crate::widgets::{Dragged, WindowPlaces, no_window_is_dragged};
 use crate::{Action, AppState, pause::pause_closed, ui_theme::UiTheme};
 
@@ -527,12 +528,7 @@ pub(super) fn set_speed(game: &mut HomeGame, previous: &mut PreviousSpeed, speed
 }
 
 fn log_speed(speed: HomeSpeed) {
-    match speed {
-        HomeSpeed::Paused => info!("Home speed: paused"),
-        HomeSpeed::One => info!("Home speed: 1x"),
-        HomeSpeed::Two => info!("Home speed: 2x"),
-        HomeSpeed::Three => info!("Home speed: 3x"),
-    }
+    info!("Home speed: {}", speed_name(speed));
 }
 
 type IsUi = Or<(With<Node>, With<TextSpan>)>;
