@@ -30,6 +30,7 @@ use crate::{
     pause::{MatchPhase, pause_closed},
     pick::{DeckSurface, OrderMode, ray_to_deck},
     readout::{self, PingLog},
+    soldier_proxy::SquadPick,
     sync::{SelectionRing, SquadView, ViewSync},
     text,
     time_buttons::{
@@ -209,6 +210,16 @@ type EdgeHudChips<'w, 's> = Query<
 >;
 
 type SquadReadoutQuery<'w, 's> = Query<'w, 's, (&'static SquadView, &'static Transform)>;
+type ShownSquads<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static GlobalTransform,
+        &'static Visibility,
+        Option<&'static SquadPick>,
+    ),
+    (With<SquadView>, Without<WorldText>),
+>;
 type ReadoutRootQuery<'w, 's> = Query<
     'w,
     's,
@@ -1533,8 +1544,7 @@ fn sync_badge(
 fn project_world_text(
     cameras: Query<(&Camera, &GlobalTransform, &gt_camera::OrbitCamera)>,
     scale: Option<Res<UiScale>>,
-    selection: Res<Selection>,
-    squads: Query<(&SquadView, &GlobalTransform, &Visibility), Without<WorldText>>,
+    squads: ShownSquads,
     surfaces: Query<(&DeckSurface, &Transform)>,
     (hud, readouts): (EdgeHudViews, Res<ReadoutBounds>),
     mut texts: WorldTextQuery,
@@ -1582,8 +1592,9 @@ fn project_world_text(
             .iter()
             .map(|bounds| bounds.inflate(WORLD_LABEL_GAP_PX)),
     );
-    for (squad, transform, visibility) in &squads {
-        if *visibility == Visibility::Hidden || !selection.0.contains(&squad.0) {
+    // Every squad in sight, not only a selected one: a name must not lie across it.
+    for (transform, visibility, pick) in &squads {
+        if *visibility == Visibility::Hidden {
             continue;
         }
         let centre = transform.translation();
@@ -1598,11 +1609,11 @@ fn project_world_text(
         {
             continue;
         }
-        let centre = (point - viewport.min) / scale;
-        let radius = SELECTION_MARKER_RADIUS_PX / scale;
-        occupied.push(
-            Rect::from_center_size(centre, Vec2::splat(2.0 * radius)).inflate(WORLD_LABEL_GAP_PX),
-        );
+        let on_ui = |at: Vec2| (at - viewport.min) / scale;
+        let figures = pick
+            .and_then(|pick| pick.glyph)
+            .map(|glyph| Rect::from_corners(on_ui(glyph.min), on_ui(glyph.max)));
+        occupied.push(squad_bounds(on_ui(point), figures, scale).inflate(WORLD_LABEL_GAP_PX));
     }
 
     let mut labels = Vec::new();
@@ -1657,6 +1668,15 @@ fn project_world_text(
             occupied.push(bounds.inflate(WORLD_LABEL_GAP_PX));
         }
     }
+}
+
+/// What a squad itself covers: the marker at `centre` and, seen from afar, its figures.
+fn squad_bounds(centre: Vec2, figures: Option<Rect>, scale: f32) -> Rect {
+    let marker = Rect::from_center_size(
+        centre,
+        Vec2::splat(2.0 * SELECTION_MARKER_RADIUS_PX / scale),
+    );
+    figures.map_or(marker, |figures| marker.union(figures))
 }
 
 fn countdown_position(top: Vec2, size: Vec2, frame_rate: Option<Rect>) -> Vec2 {
@@ -2313,7 +2333,7 @@ mod tests {
     }
 
     #[test]
-    fn selecting_at_vigil_keeps_all_labels_clear_of_the_marker_and_readout() {
+    fn labels_keep_clear_of_a_squad_whether_or_not_it_is_selected() {
         let scratch = Scratch::new("vigil-label-selection");
         let mut app = vigil_labels_app(&scratch, VIGIL_DISPLAY_SCALE);
         let before = measured_label_bounds(&mut app);
@@ -2333,7 +2353,7 @@ mod tests {
         assert!(
             before
                 .values()
-                .any(|label| !label.intersect(marker).is_empty())
+                .all(|label| label.intersect(marker).is_empty())
         );
         let readout = single_projected_chip(world);
         assert!(
@@ -4127,6 +4147,59 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn at_the_battles_start_no_island_name_lies_on_a_squad_or_its_readout() {
+        let scratch = Scratch::new("battle-start-names");
+        let (mut app, screen) = waiting_battle(&scratch);
+        for size in [SCREEN, UVec2::new(720, 400)] {
+            resize_view(&mut app, screen, size, 1.0);
+            settle(&mut app);
+            let names = shown_rects::<With<IslandLabel>>(&mut app);
+            let readouts = shown_rects::<With<ReadoutView>>(&mut app);
+            let figures = squad_figures(&mut app);
+            assert!(!names.is_empty(), "no name in {size:?}");
+            assert!(!readouts.is_empty(), "no readout in {size:?}");
+            assert!(!figures.is_empty(), "no squad figures in {size:?}");
+            for name in &names {
+                for squad in readouts.iter().chain(&figures) {
+                    assert!(
+                        name.intersect(*squad).is_empty(),
+                        "a name at {name:?} over a squad at {squad:?} in {size:?}"
+                    );
+                }
+            }
+            app.update();
+            assert_eq!(
+                shown_rects::<With<IslandLabel>>(&mut app),
+                names,
+                "a name moved while nothing else did"
+            );
+        }
+    }
+
+    fn shown_rects<F: bevy::ecs::query::QueryFilter>(app: &mut App) -> Vec<Rect> {
+        let world = app.world_mut();
+        let found: Vec<Entity> = world
+            .query_filtered::<(Entity, &Visibility), F>()
+            .iter(world)
+            .filter(|&(_, visibility)| *visibility != Visibility::Hidden)
+            .map(|(entity, _)| entity)
+            .collect();
+        found
+            .into_iter()
+            .map(|entity| rect_on_screen(app, entity))
+            .collect()
+    }
+
+    fn squad_figures(app: &mut App) -> Vec<Rect> {
+        let world = app.world_mut();
+        world
+            .query::<&SquadPick>()
+            .iter(world)
+            .filter_map(|pick| pick.glyph)
+            .collect()
     }
 
     /// The height of the paused line's words and of the room its box leaves for them.
