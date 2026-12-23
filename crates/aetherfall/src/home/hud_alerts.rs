@@ -127,7 +127,7 @@ impl SelectionBody {
 
 /// A Bench's progress bar; its fill is the bar's only child.
 #[derive(Component)]
-struct BenchBar;
+pub(super) struct BenchBar;
 
 /// The alerts bar's surface.
 #[derive(Component)]

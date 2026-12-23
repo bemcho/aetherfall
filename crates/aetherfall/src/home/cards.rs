@@ -168,17 +168,17 @@ pub struct OpenTenderCard;
 
 /// One seal's column, a card that picks its area when clicked.
 #[derive(Component)]
-struct SealColumn(Area);
+pub(super) struct SealColumn(Area);
 
 /// The "Selected" badge on a seal's column.
 #[derive(Component)]
 struct SelectedBadge(Area);
 
 #[derive(Component)]
-struct ConfirmButton;
+pub(super) struct ConfirmButton;
 
 #[derive(Component)]
-struct CloseButton;
+pub(super) struct CloseButton;
 
 /// The Say card: it shows while the Say prompt waits to be dismissed.
 #[derive(Component)]
@@ -188,7 +188,7 @@ pub struct SayCard;
 struct SayLamp;
 
 #[derive(Component)]
-struct ContinueButton;
+pub(super) struct ContinueButton;
 
 /// The Bench panel; `picks` are Bench 1's and Bench 2's picks, the defaults at first.
 #[derive(Component)]
@@ -198,13 +198,13 @@ pub struct BenchPanelCard {
 
 /// One pick on the panel: the row of its Bench and what it picks.
 #[derive(Component)]
-struct BenchOption {
+pub(super) struct BenchOption {
     row: usize,
-    pick: Pick,
+    pub(super) pick: Pick,
 }
 
 #[derive(Component)]
-struct AssignButton;
+pub(super) struct AssignButton;
 
 /// The free-use panel: it shows while `Prompt::FreeUse` is open and "Later" has not put it aside.
 #[derive(Component)]
@@ -225,7 +225,7 @@ struct FreeUseRow {
 }
 
 #[derive(Component)]
-struct LaterButton;
+pub(super) struct LaterButton;
 
 /// Whether "Later" has put the free-use panel aside.
 #[derive(Resource, Default)]
@@ -253,7 +253,7 @@ pub struct MainMenuButton;
 pub struct WeighingNotFinishedCard;
 
 #[derive(Component)]
-struct GoToTheCradleButton;
+pub(super) struct GoToTheCradleButton;
 
 /// Whether Home opened on a save made while the gate waited for the result, and the player has not
 /// yet gone back to the Cradle. Only then is the Weighing unfinished; in live play the player who
@@ -277,10 +277,10 @@ pub struct StoryBox;
 pub struct CallBanner;
 
 #[derive(Component)]
-struct StoryContinueButton;
+pub(super) struct StoryContinueButton;
 
 #[derive(Component)]
-struct GoToWeighingButton;
+pub(super) struct GoToWeighingButton;
 
 /// The filing toast, taken down once real time reaches `until`.
 #[derive(Component)]
