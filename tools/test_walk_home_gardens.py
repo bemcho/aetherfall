@@ -1013,9 +1013,13 @@ class TheWalksViews(unittest.TestCase):
     def test_close_plants_are_looked_for_as_the_game_ranges_them(self):
         judge = the_walks_judge()
         ranging = TIERS_RS.read_text()
-        for name in ("CLOSE_PX", "SWITCH_MARGIN"):
+        for name in ("CLOSE_PX", "DENSE_TREE_CLOSE_PX", "SWITCH_MARGIN"):
             found = re.search(rf"const {name}: f32 = ([\d.]+);", ranging)
             self.assertEqual(float(found[1]), judge[name], name)
+        dense = re.search(r"const DENSE_TREES: \[&str; \d+\] = \[([^\]]+)\];", ranging)
+        self.assertEqual(tuple(re.findall(r'"([^"]+)"', dense[1])), judge["DENSE_TREES"])
+        self.assertEqual(judge["close_px_of"]("shrub-tall"), judge["DENSE_TREE_CLOSE_PX"])
+        self.assertEqual(judge["close_px_of"]("olive"), judge["CLOSE_PX"])
         self.assertEqual(judge["VIEWS"]["exchange"], EXCHANGE)
 
     def test_the_judged_views_are_the_games_stops(self):
