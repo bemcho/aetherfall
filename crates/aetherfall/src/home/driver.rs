@@ -3139,9 +3139,8 @@ mod tests {
             .unwrap()
     }
 
-    // M12 Task 11 (R062): the Call on screen and the run to the Weighing gate. The trip to the
-    // match that follows the gate (`MatchRequest::weighing`, `Travel`, `AppState::Match`) is
-    // R064's; until it lands these tests prove that Home reaches the gate once and stays there.
+    // M12 Task 11 (R062): the Call on screen and the run to the Weighing gate. These apps have no
+    // battle to go to (`travel.rs` adds it), so Home reaches the gate once and stays there.
 
     /// The tick the staged `call_planet` log stops at: the dawn of day 15 stepped, the Call open.
     const AT_THE_CALL: HomeTick = 3_361;
@@ -3316,7 +3315,7 @@ mod tests {
         assert_eq!(sim.ledger().weighing_starts, 1);
         assert_eq!(hash_lines_at(&recorded_hashes(&app), the_gate()), 1);
         assert!(game(&app).outbox.is_empty());
-        // R064 starts the match from here; until then Home holds at the gate.
+        // Without `travel.rs` Home holds at the gate.
         assert_still_home(&app);
     }
 
@@ -3349,7 +3348,7 @@ mod tests {
         // The run leaves the speed as it was.
         assert_eq!(game(&app).speed, HomeSpeed::Paused);
 
-        // R064 starts the match from here; until then Home holds at the gate, paused or not.
+        // Without `travel.rs` Home holds at the gate, paused or not.
         frames(&mut app, 80);
         set_speed(&mut app, HomeSpeed::One);
         frames(&mut app, 20);

@@ -1,5 +1,6 @@
 //! The trip from the Table to the Weighing and back. Reaching the Cradle by the player's choice
-//! opens the battle, and when it has ended its result comes home and is recorded once.
+//! opens the battle. When it has ended its result is recorded once and saved at once, before the
+//! player reads the card, so closing the game there takes nothing back.
 
 use af_home::{
     command::HomeAction,
@@ -23,6 +24,7 @@ use super::{
     driver::{self, HomeEventMsg, HomeGame, HomeLook, SaveWriter, write_the_save_now},
     hud_alerts::HomeAlerts,
     text::{HomeText, faction_name, result_name_text},
+    watch::WatchView,
 };
 use crate::{
     AppState, GameFlags,
@@ -47,7 +49,8 @@ pub(crate) enum CradleReached {
 #[derive(Resource, Default)]
 pub(crate) struct Weighing {
     pub(crate) tally: BattleTally,
-    report: Option<WeighingReport>,
+    /// The battle has ended: its result is recorded and its card shown.
+    ended: bool,
 }
 
 /// Where the player left Home's camera before they went to the Cradle.
@@ -70,6 +73,7 @@ pub(crate) fn add_travel(app: &mut App, flags: &Flags) {
                 .in_set(HomeSystems::Sync)
                 .run_if(on_message::<CradleReached>),
             show_the_result
+                .pipe(record_the_result)
                 .after(DialogSystems::Keys)
                 .before(DialogSystems::Input)
                 .run_if(in_state(AppState::Match))
@@ -91,9 +95,8 @@ pub(crate) fn add_travel(app: &mut App, flags: &Flags) {
 
 fn set_out(
     mut arrivals: MessageReader<CradleReached>,
-    flags: Res<GameFlags>,
-    game: Res<HomeGame>,
-    cameras: Query<&OrbitCamera, With<HomeScene>>,
+    (flags, game): (Res<GameFlags>, Res<HomeGame>),
+    (cameras, watch): (Query<&OrbitCamera, With<HomeScene>>, Res<WatchView>),
     mut at_the_gate: ResMut<LoadedAtTheGate>,
     mut next: ResMut<NextState<AppState>>,
     mut commands: Commands,
@@ -114,7 +117,7 @@ fn set_out(
         return;
     };
     if let Ok(camera) = cameras.single() {
-        commands.insert_resource(HomeView(camera.0));
+        commands.insert_resource(HomeView(own_view(camera.0, &watch)));
     }
     let driver = Driver::fresh(&weighing_battle.sim, flags.0.record.clone());
     battle::lay_out_battle(
@@ -126,6 +129,15 @@ fn set_out(
     commands.insert_resource(Weighing::default());
     info!("Home: to the Weighing, seed {seed}");
     next.set(AppState::Match);
+}
+
+/// The player's own view: `orbit`, or while the Watch Stair's key is held the one from before it.
+fn own_view(orbit: Orbit, watch: &WatchView) -> Orbit {
+    watch.saved.map_or(orbit, |(focus, distance)| Orbit {
+        focus,
+        distance,
+        ..orbit
+    })
 }
 
 /// A new battle for the Weighing: Bellwether with this Month's seed, the steward in the east.
@@ -144,23 +156,40 @@ fn show_the_result(
     home: Res<HomeGame>,
     look: Res<HomeLook>,
     mut commands: Commands,
-) {
-    if weighing.report.is_some() {
-        return;
+) -> Option<WeighingReport> {
+    if weighing.ended {
+        return None;
     }
     let rules = &home.sim.data().weighing;
-    let (Some(outcome), Some(report)) = (
-        battle.sim.outcome(),
-        report_from_battle(&battle.sim, &weighing.tally, rules),
-    ) else {
-        return;
-    };
+    let outcome = battle.sim.outcome()?;
+    let report = report_from_battle(&battle.sim, &weighing.tally, rules)?;
     commands.spawn((
         result_card(&battle, outcome, &report, rules, &look.text),
         ResultCard,
         DespawnOnExit(AppState::Match),
     ));
-    weighing.report = Some(report);
+    weighing.ended = true;
+    Some(report)
+}
+
+/// The report goes into the Month and the Month into its save in the frame the battle ends.
+fn record_the_result(
+    In(report): In<Option<WeighingReport>>,
+    mut game: ResMut<HomeGame>,
+    mut writer: ResMut<SaveWriter>,
+    mut alerts: Option<ResMut<HomeAlerts>>,
+    look: Res<HomeLook>,
+    mut events: MessageWriter<HomeEventMsg>,
+) {
+    let Some(report) = report else {
+        return;
+    };
+    game.outbox.push(HomeAction::RecordWeighing(report));
+    game.apply_held(&mut events);
+    info!("Home: the Weighing is recorded");
+    // A failed write has raised its alert, which Home shows; the next dawn and quitting from Home
+    // write the save again.
+    let _alerted = write_the_save_now(&game, &mut writer, alerts.as_deref_mut(), &look.text);
 }
 
 /// What the card says of the end: who won, why, how long the battle took, and the two result lines
@@ -248,27 +277,8 @@ fn leave_on_the_card(
     }
 }
 
-/// Home again: the report is recorded once and saved at once, so quitting right after loses
-/// nothing, and the Month goes on by itself.
-fn come_home(
-    mut weighing: ResMut<Weighing>,
-    mut game: ResMut<HomeGame>,
-    mut writer: ResMut<SaveWriter>,
-    mut alerts: Option<ResMut<HomeAlerts>>,
-    look: Res<HomeLook>,
-    mut events: MessageWriter<HomeEventMsg>,
-) {
-    if let Some(report) = weighing.report.take() {
-        record(&mut game, report, &mut events);
-        // A failed write has raised its alert, and quitting writes the save again.
-        let _alerted = write_the_save_now(&game, &mut writer, alerts.as_deref_mut(), &look.text);
-    }
-}
-
-fn record(game: &mut HomeGame, report: WeighingReport, events: &mut MessageWriter<HomeEventMsg>) {
-    game.outbox.push(HomeAction::RecordWeighing(report));
-    game.apply_held(events);
-    info!("Home: the Weighing is recorded");
+/// Home again: the Month goes on by itself.
+fn come_home(mut game: ResMut<HomeGame>) {
     if game.speed == HomeSpeed::Paused {
         game.speed = HomeSpeed::One;
         info!("Home speed: 1x");
@@ -567,16 +577,16 @@ mod tests {
                 "Hands lost to the storm: 0",
             ]
         );
+        let written = saved(&home(&app).save_path).state.ledger.weighing.unwrap();
         assert_eq!(
-            records(&app),
-            0,
-            "nothing comes home before the player does"
+            written.result,
+            Some(ResultName::SetDown),
+            "saved before the card is read"
         );
+        assert_eq!(home(&app).sim.ledger().day, 15, "Home waits for the player");
 
         tap(&mut app, KeyCode::Enter);
         until_state(&mut app, AppState::Home);
-        let written = saved(&home(&app).save_path).state.ledger.weighing.unwrap();
-        assert_eq!(written.result, Some(ResultName::SetDown), "saved on return");
         assert_eq!(
             home(&app).speed,
             HomeSpeed::One,
@@ -873,6 +883,81 @@ mod tests {
 
         assert_eq!(app.world().resource::<Starts>().0, [first]);
         assert_eq!(records(&app), 0);
+    }
+
+    #[test]
+    fn a_game_closed_on_the_card_keeps_the_result_and_the_month_goes_on_from_it() {
+        let scratch = Scratch::new("travel-closed-on-the-card");
+        let save = staged_copy(&scratch, "call_planet");
+        {
+            let mut app = continued_app(&scratch, &save);
+            go_to_the_battle(&mut app);
+            surrender(&mut app);
+            result_card_words(&mut app);
+        }
+
+        let mut app = continued_app(&scratch, &save);
+        frames(&mut app, 20);
+
+        assert_eq!(count::<WeighingNotFinishedCard>(&mut app), 0);
+        let result = |app: &App| home(app).sim.ledger().weighing.as_ref().unwrap().result;
+        assert_eq!(result(&app), Some(ResultName::SetDown));
+        home_mut(&mut app).speed = HomeSpeed::One;
+        frames(&mut app, 4 * FIXED_STEPS_PER_HOME_TICK);
+        assert_eq!(home(&app).sim.ledger().day, 16);
+        assert_eq!(result(&app), Some(ResultName::SetDown));
+    }
+
+    #[test]
+    fn the_view_kept_for_the_return_is_the_one_from_before_the_watch_stair() {
+        let watched = Orbit {
+            distance: 30.0,
+            ..Orbit::default()
+        };
+        let own = ([4.0, 0.0, 5.0], 400.0);
+
+        let kept = own_view(watched, &WatchView { saved: Some(own) });
+        assert_eq!((kept.focus, kept.distance), own);
+        assert_eq!(own_view(watched, &WatchView::default()), watched);
+    }
+
+    #[test]
+    fn a_result_that_cannot_be_written_is_kept_and_told_at_home() {
+        let scratch = Scratch::new("travel-result-unwritten");
+        let mut app = month_app(&scratch, "call_planet");
+        go_to_the_battle(&mut app);
+        let not_a_folder = scratch.0.join("not-a-folder");
+        fs::write(&not_a_folder, "").unwrap();
+        home_mut(&mut app).save_path = not_a_folder.join("save.ron");
+        let alerts = |app: &App| app.world().resource::<HomeAlerts>().0.list().len();
+        let before = alerts(&app);
+
+        surrender(&mut app);
+        result_card_words(&mut app);
+        assert_eq!(alerts(&app), before + 1);
+        back_to_the_table(&mut app);
+
+        assert_eq!(home(&app).sim.ledger().day, 16);
+        assert_eq!(records(&app), 1);
+    }
+
+    #[test]
+    fn f9_after_a_weighing_opens_a_try_out_that_has_not_begun() {
+        let scratch = Scratch::new("travel-f9-after");
+        let mut app = month_app(&scratch, "call_planet");
+        go_to_the_battle(&mut app);
+        surrender(&mut app);
+        result_card_words(&mut app);
+        back_to_the_table(&mut app);
+        let recorded = records(&app);
+
+        tap(&mut app, KeyCode::F9);
+        until_state(&mut app, AppState::Match);
+
+        assert!(!in_a_weighing(&app));
+        assert!(battle(&app).sim.outcome().is_none());
+        assert_eq!(count::<TimeLeftText>(&mut app), 0);
+        assert_eq!(records(&app), recorded);
     }
 
     #[test]
