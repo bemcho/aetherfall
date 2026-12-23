@@ -1,0 +1,343 @@
+#!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
+. "$(dirname "$0")/walk_flags.sh"
+# The end of the Month walk (A4). pwq verify supplies the playtest binary. A player with a Month saved
+# at the Call plays it to its close by real clicks and keys at 1280x720, with no script in the game:
+#   - continues a scratch copy of the staged save call_planet (day 15, paused, the Call open), passes
+#     Nadia's box and the Sealing banner, and the battle opens from Home;
+#   - surrenders from the Pause menu, the shortest end the game offers, and goes home by one click on
+#     the result card;
+#   - passes the Say of day 16, assigns the Benches, presses 2x, pause and 3x, and runs to the close,
+#     answering the card of each event by its button;
+#   - closes the Month.
+# A second start on the same save must find it closed and begin a new Month: the game never opens a
+# closed Month again (home architecture H15). The closed save is kept beside it.
+# An ERROR line, a panic, or a game that stops before a run's last picture ends the walk at once.
+# The walk reads pictures only for brass and for change: their words are for the reviewer's eye.
+set -eu
+export LC_ALL=C
+
+tree=$(cd "${PWQ_TREE:?run this walk through pwq verify}" && pwd -P)
+cd "$tree"
+walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
+staged=data/home/saves/call_planet.ron
+game_binary=$(realpath -m -- target/playtest/aetherfall)
+month_out="$tree/target/playtest/walk-month-end"
+reload_out="$tree/target/playtest/walk-month-end-reload"
+# A scratch save: the player's own save is never written.
+save="$month_out/month-end.ron"
+closed_save="$month_out/closed-month.ron"
+# A line of the game log that ends the walk.
+trouble=' ERROR |panicked'
+# How many half seconds the walker has to end by itself once the game is gone.
+gone_polls=10
+
+# Places in a window of 1280x720, x:y, from the layout code and the pictures of earlier walks.
+nadia_continue=640:406
+pause_surrender=640:423
+confirm_surrender=850:408
+back_to_the_table=800:450
+say_card=478:360
+say_continue=478:618
+assign_benches=640:619
+pause_play=768:28
+two_times=816:28
+three_times=868:28
+close_the_month=640:517
+
+fail() {
+    printf 'month-end: %s\n' "$*" >&2
+    exit 1
+}
+
+# The walker's steps of the run being planned, and the event answers its log must show.
+steps=
+answers=()
+
+add_steps() { steps="$steps${steps:+ }$*"; }
+
+# Waits at most $2 seconds for a log line matching $1, a pattern with no space.
+await_line() { add_steps "waitlog:$1:$2"; }
+
+press() { add_steps "at:$1 drag:1:0:0:0.1"; }
+
+press_key() { add_steps "key:$1:0.1"; }
+
+# A still named $2, after $1 seconds for the window to draw.
+take_picture() { add_steps "sleep:$1 shot:$2"; }
+
+# Presses the time button at $1 and waits until Home says it runs at $2.
+choose_speed() {
+    press "$1"
+    await_line "Home\\sspeed:\\s$2\$" 15
+}
+
+# The Bench panel pauses Home as it opens. Its one button keeps the jobs it offers.
+assign_the_benches() {
+    await_line 'Home\sspeed:\spaused' 15
+    add_steps sleep:1
+    press "$assign_benches"
+    add_steps sleep:1
+}
+
+# Waits for the card of event $1 and answers it by the button of choice $2, at $3.
+answer_card() {
+    await_line "EventOpened\\s.*$1" 60
+    take_picture 1 "card-$1"
+    press "$3"
+    await_line "EventAnswered\\s.*$1.*$2" 15
+    answers+=("EventAnswered { id: \"$1\", choice: \"$2\" }")
+}
+
+plan_the_battle() {
+    await_line 'Home\s3361:\sloaded\s.*\.ron\shash\s' 60
+    take_picture 1 call
+    press "$nadia_continue"
+    take_picture 1 call-banner
+    # Return presses "Go to the Cradle": the banner stands where the camera puts the Cradle.
+    press_key Return
+    await_line 'Home:\sto\sthe\sWeighing' 15
+    await_line 'Game\sready' 60
+    take_picture 2 battle-start
+    press_key Escape
+    add_steps sleep:1
+    press "$pause_surrender"
+    take_picture 1 surrender-question
+    press "$confirm_surrender"
+    await_line 'Home:\sthe\sWeighing\sis\srecorded' 20
+    take_picture 2 result
+}
+
+plan_the_return() {
+    press "$back_to_the_table"
+    await_line 'Home\s3600:\sDayBegan\s\{\sday:\s16\s\}' 30
+    await_line 'PromptOpened\(Say\)' 15
+    take_picture 2 home-after
+    # Continue lies below the fold of the Say card: the wheel over the card brings it up.
+    add_steps "at:$say_card sleep:0.5 scroll:-30 sleep:0.5"
+    press "$say_continue"
+    assign_the_benches
+    take_picture 1 stores
+}
+
+plan_the_rest_of_the_month() {
+    choose_speed "$two_times" 2x
+    choose_speed "$pause_play" paused
+    choose_speed "$three_times" 3x
+    answer_card proof-hall-failure pay 640:360
+    # The nets are done on day 20, and the panel opens again.
+    await_line 'Bench\spanel\sreopened' 60
+    assign_the_benches
+    choose_speed "$three_times" 3x
+    answer_card fever-on-a-terrace courier 640:259
+    answer_card mist-net-tear mend 640:314
+    answer_card lantern-bloom nets 640:314
+    answer_card old-script-found give 640:405
+    await_line 'PromptOpened\(Close\)' 60
+    take_picture 2 close
+    press "$close_the_month"
+    await_line ':\sMonthClosed' 15
+    take_picture 2 closed
+}
+
+plan_the_second_start() {
+    await_line 'Home:\sthe\ssaved\sMonth\swas\sclosed' 60
+    take_picture 2 second-start
+}
+
+# The names of the pictures the planned steps take, in their order.
+planned_pictures() {
+    local step
+    for step in $steps; do
+        case $step in
+        shot:*) printf '%s\n' "${step#shot:}" ;;
+        esac
+    done
+}
+
+walker=
+stop_walker() {
+    [ -z "$walker" ] || {
+        kill -TERM "$walker" 2>/dev/null || :
+        wait "$walker" 2>/dev/null || :
+    }
+    walker=
+}
+trap stop_walker EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Whether the walker's child that runs the game is alive.
+game_runs() {
+    local child
+    for child in $(pgrep -P "$walker" 2>/dev/null); do
+        [ "$(readlink "/proc/$child/exe" 2>/dev/null)" != "$game_binary" ] || return 0
+    done
+    return 1
+}
+
+# Follows the walker on game log $1 until it ends. The walker's own waits would only time out after
+# an error, or after a game that stopped before the run's last picture $2.
+watch_the_run() {
+    local seen='' gone=0
+    while kill -0 "$walker" 2>/dev/null; do
+        ! grep -Eqs -- "$trouble" "$1" || fail "expected no error and no panic in $1"
+        if game_runs; then
+            seen=1
+        elif [ -n "$seen" ] && [ ! -e "$2" ]; then
+            gone=$((gone + 1))
+            [ "$gone" -lt "$gone_polls" ] || fail "the game stopped before the walk was done; see $1"
+        fi
+        sleep 0.5
+    done
+}
+
+# Starts the game on the scratch save and plays the planned steps, as the walk tagged $1.
+play_run() {
+    local tag=$1 out="$tree/target/playtest/walk-$1" log picture last
+    log="$out/game.log"
+    for picture in $(planned_pictures); do
+        rm -f -- "$out/$tag-$picture.png"
+        last="$out/$tag-$picture.png"
+    done
+    rm -f -- "$log" "$out/frames.csv" "$out/data/aetherfall/settings.txt"
+    mkdir -p -- "$out/data/aetherfall"
+    # Gardens and news Off, plain light and SMAA: the pictures are compared and counted.
+    walk_settings 'game.gardens = off' 'game.news_from_web = off' 'game.gfx_home_look = off' \
+        'game.gfx_aa = smaa' >"$out/data/aetherfall/settings.txt"
+
+    # At 3x the Month's last 30 days take 10 minutes; eight times that pace takes 75 s.
+    ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
+        "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1280x720 -T 90 \
+        -r 'Home shown after' -i "$steps" -- "${walk_still_flags[@]}" "${walk_live_home_flags[@]}" \
+        --home --continue --home-save "$save" --speed 8 &
+    walker=$!
+    watch_the_run "$log" "$last"
+    wait "$walker" || fail "expected the walk $tag to reach its end; the walker's last line names the step, the game log is $log"
+    walker=
+    ! grep -Eq -- "$trouble" "$log" || fail "expected no error and no panic in $log"
+}
+
+# Fails the walk unless exactly one line of game log $1 contains the fixed text $2.
+require_once() {
+    local count
+    count=$(grep -Fc -- "$2" "$1" || true)
+    [ "$count" = 1 ] || fail "expected one line containing $2 in $1, got $count"
+}
+
+check_the_month() {
+    local log="$month_out/game.log" line
+    for line in "Home 3361: loaded $save hash " 'Home: to the Weighing, seed 1' 'Game ready' \
+        'Home: the Weighing is recorded' 'Home 3600: DayBegan { day: 16 }' 'PromptOpened(Say)' \
+        'Bench panel reopened' "${answers[@]}" 'PromptOpened(Close)' ': MonthClosed'; do
+        require_once "$log" "$line"
+    done
+}
+
+check_the_closed_save() {
+    local field
+    for field in 'closed: true' 'result: Some(SetDown)'; do
+        grep -Fqs -- "$field" "$closed_save" || fail "expected $field in the closed save $closed_save"
+    done
+}
+
+check_the_second_start() {
+    local log="$reload_out/game.log"
+    require_once "$log" 'Home: the saved Month was closed; a new Month begins'
+    require_once "$log" 'Home 0: DayBegan { day: 1 }'
+    ! grep -Fq -- "loaded $save hash " "$log" || fail "expected no load of the closed Month in $log"
+}
+
+# Every save either run wrote is the scratch save.
+check_where_it_saved() {
+    local strays
+    strays=$(sed -n 's/^.*Home [0-9]*: saved \(.*\) hash [0-9a-f]\{16\}.*$/\1/p' \
+        "$month_out/game.log" "$reload_out/game.log" | grep -Fvx -- "$save" || true)
+    [ -z "$strays" ] || fail "expected no save but $save, got $strays"
+}
+
+# Every planned picture of the run tagged $1, each the size of the window.
+check_the_pictures() {
+    local tag=$1
+    python3 -B - "$tree/target/playtest/walk-$tag/$tag" $(planned_pictures) <<'PY'
+import sys
+
+from PIL import Image
+
+run, *shots = sys.argv[1:]
+for shot in shots:
+    path = f"{run}-{shot}.png"
+    try:
+        with Image.open(path) as picture:
+            picture.load()
+            size = picture.size
+    except OSError as error:
+        sys.exit(f"month-end: expected a picture in {path}: {error}")
+    if size != (1280, 720):
+        sys.exit(f"month-end: expected a 1280x720 picture in {path}, got {size[0]}x{size[1]}")
+PY
+}
+
+# What the player sees: the result card's lit button, the day and the stores after the return, and
+# the closing page's lit button.
+check_what_is_seen() {
+    python3 -B - "$tree/tools" "$month_out/month-end" <<'PY'
+import sys
+
+from PIL import Image, ImageChops
+
+tools, run = sys.argv[1:]
+sys.path.insert(0, tools)
+from check_rock_preview import brass_pixels
+
+
+def seen(shot):
+    with Image.open(f"{run}-{shot}.png") as picture:
+        return picture.convert("RGB")
+
+
+def expect_brass(shot, box, least, what):
+    brass = brass_pixels(seen(shot), box)
+    if brass < least:
+        sys.exit(f"month-end: expected {what} in {run}-{shot}.png, got {brass} brass pixels of {least}")
+
+
+def expect_change(before, after, box, what):
+    difference = ImageChops.difference(seen(before).crop(box), seen(after).crop(box))
+    if difference.getbbox() is None:
+        sys.exit(f"month-end: expected {what} to change from {run}-{before}.png to {run}-{after}.png")
+
+
+expect_brass("result", (720, 435, 870, 465), 2000, "the result card's Back to the Table")
+expect_change("call", "stores", (480, 20, 720, 36), "the day on the date line")
+expect_change("call", "stores", (16, 16, 193, 87), "the stores")
+expect_brass("closed", (440, 440, 840, 720), 1000, "the closing page's button")
+PY
+}
+
+[ -s "$staged" ] || fail "missing or empty staged save: $staged"
+mkdir -p -- "$month_out"
+# A save the game could not load would be renamed to month-end.bad*.ron, so old ones go too.
+rm -f -- "$save" "$closed_save" "$month_out"/month-end.bad*.ron
+cp -- "$staged" "$save"
+
+plan_the_battle
+plan_the_return
+plan_the_rest_of_the_month
+play_run month-end
+check_the_month
+check_the_pictures month-end
+check_what_is_seen
+# The second run's quit writes its new Month over the save.
+cp -- "$save" "$closed_save"
+check_the_closed_save
+
+steps=
+plan_the_second_start
+play_run month-end-reload
+check_the_second_start
+check_the_pictures month-end-reload
+check_where_it_saved
+
+printf 'month-end: the Call, a surrendered Weighing, day 16 at Home, %s cards and the close; the second start found the Month closed; %s s\n' \
+    "${#answers[@]}" "$SECONDS"
