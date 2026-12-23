@@ -110,10 +110,18 @@ const OPEN_TO_M: f32 = 0.008;
 // 1.7 cm texels, or the blocks of the compressed height would show as rungs.
 const SHADE_STEP_M: f32 = 0.0065;
 const LEAST_BETWEEN: f32 = 0.20;
+// Only along the deepest line is it darker still, so that the walls run down into the dark.
+const DARK_FROM_M: f32 = 0.014;
+const DARK_AT_M: f32 = 0.036;
+const LEAST_AT_THE_BOTTOM: f32 = 0.28;
 // Between the walls the stone has the slabs' own colour, read from a mip of 37 cm texels, and only
 // the shade makes it dark: the line that the colour map has painted there would darken it twice.
 // Between these two depths the slabs' colour takes the painted one's place.
 const SLAB_COLOUR_LEVEL: f32 = 6.0;
+// The grain is what the painted stone differs by from its own mean over 2 cm.
+const GRAIN_LEVEL: f32 = 3.0;
+const LEAST_GRAIN: vec3<f32> = vec3<f32>(0.5);
+const MOST_GRAIN: vec3<f32> = vec3<f32>(1.6);
 const PAINTED_TO_M: f32 = 0.005;
 const SLAB_FROM_M: f32 = 0.016;
 // The worn edge of a slab is paler and yellower than its face, and as good as dull.
@@ -480,12 +488,18 @@ fn shaded_depth(slot: u32, face: f32, uv: vec2<f32>) -> f32 {
 // The share of all light that is left at a depth between the walls.
 fn left_between_the_walls(depth: f32) -> f32 {
     let soft = depth * depth / (depth + SOFT_START_M);
-    return max(exp(-soft / SHADE_STEP_M), LEAST_BETWEEN);
+    let bottom = smoothstep(DARK_FROM_M, DARK_AT_M, depth);
+    return max(exp(-soft / SHADE_STEP_M), LEAST_BETWEEN) * mix(1.0, LEAST_AT_THE_BOTTOM, bottom);
 }
 
-// The colour of the slabs around a place of the map.
-fn slab_colour(slot: u32, uv: vec2<f32>) -> vec3<f32> {
-    let texel = exp2(SLAB_COLOUR_LEVEL) / SHEET_TEXELS;
+// The colour of the slabs around a place of the map, with the grain that is painted at the place.
+fn slab_colour(slot: u32, uv: vec2<f32>, painted: vec3<f32>) -> vec3<f32> {
+    let grain = painted / max(colour_at_level(slot, uv, GRAIN_LEVEL), vec3<f32>(1.0e-3));
+    return colour_at_level(slot, uv, SLAB_COLOUR_LEVEL) * clamp(grain, LEAST_GRAIN, MOST_GRAIN);
+}
+
+fn colour_at_level(slot: u32, uv: vec2<f32>, level: f32) -> vec3<f32> {
+    let texel = exp2(level) / SHEET_TEXELS;
     return colour_map(slot, uv, vec2<f32>(texel, 0.0), vec2<f32>(0.0, texel));
 }
 
@@ -642,7 +656,7 @@ fn carved(
     var colour = out.material.base_color.rgb;
     if carving.depth > 0.0 {
         let painted = colour_map(slot, carving.uv, sheet.ddx, sheet.ddy);
-        let stone = mix(painted, slab_colour(slot, carving.uv), carving.slab);
+        let stone = mix(painted, slab_colour(slot, carving.uv, painted), carving.slab);
         colour = vertex_tint(in) * colour_factor_of(slot) * stone;
         out.material.perceptual_roughness =
             roughness_factor(slot) * plant_roughness_map(slot, sheet, carving.uv).g;
