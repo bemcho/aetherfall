@@ -20,6 +20,22 @@ SHOTS = [
     "controls", "controls-away", "last-row-keys", "last-row", "last-row-away", "game", "game-away",
     "choice-off", "choice-low", "choice-away",
 ]
+# A slow game needed up to 2 s to show a box.
+SLOW_GAME_WAIT = 2.5
+
+
+def waits_before_shots(steps):
+    """The seconds slept between the last other step and each picture."""
+    waits, slept = {}, 0.0
+    for step in steps:
+        kind, _, value = step.partition(":")
+        if kind == "sleep":
+            slept += float(value)
+        elif kind == "shot":
+            waits[value] = slept
+        else:
+            slept = 0.0
+    return waits
 
 WALK = r'''#!/usr/bin/env python3
 import json, os, sys
@@ -112,6 +128,10 @@ class SettingsHelpWalkTests(unittest.TestCase):
                               env=dict(self.env, HELP_FAULT=fault), capture_output=True, text=True,
                               timeout=60)
 
+    def steps_of(self, size):
+        out = self.tree / f"target/playtest/walk-settings-help-{size}"
+        return json.loads((out / "steps.json").read_text())
+
     def test_is_registered_as_its_own_group_that_keeps_its_evidence(self):
         verify = json.loads((ROOT / "pwq.json").read_text())["phases"]["verify"]
         index = verify["run"].index(COMMAND)
@@ -124,7 +144,7 @@ class SettingsHelpWalkTests(unittest.TestCase):
         for size in SIZES:
             with self.subTest(size=size):
                 out = self.tree / f"target/playtest/walk-settings-help-{size}"
-                steps = json.loads((out / "steps.json").read_text())
+                steps = self.steps_of(size)
                 self.assertEqual([step[5:] for step in steps if step.startswith("shot:")], SHOTS)
                 points = [step[3:] for step in steps
                           if step.startswith("at:") and step not in ("at:0:0", "at:100:100")]
@@ -135,13 +155,21 @@ class SettingsHelpWalkTests(unittest.TestCase):
 
     def test_reaches_the_last_row_and_changes_the_choice_by_real_input(self):
         self.assertEqual(self.walk().returncode, 0)
-        out = self.tree / "target/playtest/walk-settings-help-1920x1080"
-        steps = json.loads((out / "steps.json").read_text())
+        steps = self.steps_of("1920x1080")
         before_last = steps[steps.index("shot:controls-away"):steps.index("shot:last-row-keys")]
         self.assertEqual(before_last.count("key:Up:0.2"), 5)
         choice = steps[steps.index("shot:choice-off"):steps.index("shot:choice-low")]
         self.assertIn("drag:1:0:0:0.1", choice)
         self.assertEqual(steps.count("key:Tab:0.2"), 4)
+
+    def test_gives_a_slow_game_time_before_every_picture(self):
+        self.assertEqual(self.walk().returncode, 0)
+        for size in SIZES:
+            with self.subTest(size=size):
+                waits = waits_before_shots(self.steps_of(size))
+                self.assertEqual(list(waits), SHOTS)
+                hurried = {shot: wait for shot, wait in waits.items() if wait < SLOW_GAME_WAIT}
+                self.assertEqual(hurried, {})
 
     def assert_walk_fails(self, fault, message):
         result = self.walk(fault)
