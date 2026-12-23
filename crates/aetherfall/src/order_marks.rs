@@ -1,10 +1,12 @@
 //! A quiet mark on the deck for each order that waits while the battle is paused, so the player
-//! sees that it was taken. The marks are read from the outbox and kept nowhere else.
+//! sees that it was taken. The marks are read from the outbox. An order that the battle's own rule
+//! refuses has none.
 
 use std::collections::BTreeSet;
 
 use af_sim::{
-    Action, CELL_LEN, IslandId, Layer, Place, Pos2, Seat, Sim, SquadId, Target, map::section_of,
+    Action, CELL_LEN, IslandId, Layer, Place, Pos2, Seat, Sim, SquadId, Target, Tick,
+    map::section_of,
 };
 use bevy::{
     camera::CameraUpdateSystems,
@@ -28,8 +30,8 @@ use crate::{
     ui_theme::UiTheme,
 };
 
-/// Each further mark on one spot is this much wider, so that it rings the ones before it.
-const NEST_GROWTH: f32 = 0.5;
+/// Each further mark on one spot is this many times as wide as the one before, so that it rings it.
+const NEST_GROWTH: f32 = 1.5;
 /// Each later mark lies this much higher, and the first one this far above the selection rings,
 /// so that rings which cross do not flicker.
 const STACK_M: f32 = 0.005;
@@ -85,11 +87,39 @@ pub(crate) fn add_order_marks(app: &mut App) {
     );
 }
 
-/// The marks of the orders in the outbox. Of the orders a squad was given only the last counts.
+/// The marks of the orders that waited at the last look. To ask whether the battle takes an order
+/// plans a route for each of its squads, too dear for every frame, and the answer stays the same
+/// while neither the orders nor the battle's step change.
+#[derive(Default)]
+struct Judged {
+    step: Tick,
+    orders: Vec<Action>,
+    marks: Vec<OrderMark>,
+}
+
+impl Judged {
+    fn marks(&mut self, game: &Match) -> &[OrderMark] {
+        let step = game.sim.tick();
+        if self.step != step || self.orders != game.outbox {
+            *self = Self {
+                step,
+                orders: game.outbox.clone(),
+                marks: waiting_marks(game),
+            };
+        }
+        &self.marks
+    }
+}
+
+/// The marks of the orders in the outbox. Of the orders a squad was given only the last counts. A
+/// refused order changes nothing: it has no mark, and the squad's earlier order still counts.
 fn waiting_marks(game: &Match) -> Vec<OrderMark> {
     let mut ordered_later = BTreeSet::new();
     let mut aims = Vec::new();
     for order in game.outbox.iter().rev() {
+        if game.sim.check(game.human, order).is_err() {
+            continue;
+        }
         let squads = ordered_squads(order);
         let still_counts = squads.iter().any(|id| !ordered_later.contains(id));
         ordered_later.extend(squads.iter().copied());
@@ -178,10 +208,11 @@ fn keep_order_marks(
     (game, pace, rings): (Res<Match>, Res<BattlePace>, Res<RingAssets>),
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut attack_ink: Local<Option<Handle<StandardMaterial>>>,
+    mut judged: Local<Judged>,
     shown: Query<(Entity, &OrderMark)>,
 ) {
     let mut missing = if pace.is_paused() {
-        waiting_marks(&game)
+        judged.marks(&game).to_vec()
     } else {
         Vec::new()
     };
@@ -280,7 +311,8 @@ fn place_order_marks(
         let Ok(mut node) = compact_rings.get_mut(compact.node()) else {
             continue;
         };
-        let growth = 1.0 + NEST_GROWTH * f32::from(mark.nest);
+        // Not held back by the rim, where the marks on one spot would else fall together.
+        let growth = NEST_GROWTH.powi(i32::from(mark.nest));
         let Some(site) = site_of(&game.sim, &sections, mark) else {
             visibility.set_if_neq(Visibility::Hidden);
             show_compact_ring(&mut node, None, RING_DIAMETER_PX * growth, ui_scale);
@@ -313,7 +345,7 @@ fn place_order_marks(
 mod tests {
     use std::{path::PathBuf, time::Duration};
 
-    use af_sim::{Cell, Dest};
+    use af_sim::{Cell, Dest, Order};
     use bevy::{
         camera::visibility::RenderLayers,
         input::ButtonState,
@@ -339,9 +371,12 @@ mod tests {
     const SECOND: SquadId = SquadId(2);
     const SEEN: SquadId = SquadId(3);
     const UNSEEN: SquadId = SquadId(4);
+    const ON_VIGIL: SquadId = SquadId(5);
+    const THIRD: SquadId = SquadId(6);
     const WINDOW: UVec2 = UVec2::new(1_280, 720);
 
-    /// Two squads of the player on Bellwether, an enemy 20 m from one and another out of sight.
+    /// Three squads of the player on Bellwether and one on Vigil, an enemy 20 m from the first and
+    /// another out of sight.
     fn scenario(scratch: &Scratch) -> PathBuf {
         let path = scratch.0.join("marks.ron");
         std::fs::write(
@@ -352,6 +387,8 @@ mod tests {
                     (seat: West, unit: "Bulwark Squad", at: (island: 1, layer: Deck, cell: (col: 10, row: 40))),
                     (seat: East, unit: "Tideline Skirmishers", at: (island: 1, layer: Deck, cell: (col: 20, row: 37))),
                     (seat: East, unit: "Tideline Skirmishers", at: (island: 1, layer: Deck, cell: (col: 70, row: 37))),
+                    (seat: West, unit: "Bulwark Squad", at: (island: 2, layer: Deck, cell: (col: 14, row: 17))),
+                    (seat: West, unit: "Bulwark Squad", at: (island: 1, layer: Deck, cell: (col: 10, row: 43))),
                 ],
             )"#,
         )
@@ -551,7 +588,7 @@ mod tests {
         let mut battle = paused_battle(&scratch);
         let app = &mut battle.app;
 
-        give(app, march(&[FIRST], VIGIL, cell(14, 17)));
+        give(app, march(&[ON_VIGIL], VIGIL, cell(18, 17)));
         give(
             app,
             Action::Move {
@@ -565,9 +602,9 @@ mod tests {
             },
         );
 
-        let destination = spot(app, VIGIL, cell(14, 17));
+        let destination = spot(app, VIGIL, cell(18, 17));
         let marks = shown(app);
-        assert_eq!(marks.len(), 1, "the battle draws no underside");
+        assert_eq!(marks.len(), 1, "the way to the underside is refused");
         assert_eq!(marks[0].mark.intent, Intent::Move);
         assert_lies_at(app, &marks[0], destination);
         assert_eq!(
@@ -845,11 +882,45 @@ mod tests {
 
         give(app, attack(FIRST, Target::Squad(UNSEEN)));
 
-        assert_eq!(shown(app).len(), 0, "the earlier march no longer counts");
+        let destination = spot(app, BELLWETHER, cell(30, 30));
+        assert_eq!(aims(app), [(Intent::Move, destination)]);
         let world = app.world_mut();
         assert_eq!(
             world.query::<&CompactRingOf>().iter(world).count(),
-            compact_rings - 1
+            compact_rings
+        );
+    }
+
+    #[test]
+    fn a_refused_order_has_no_mark_and_the_order_before_it_keeps_its_own_and_is_carried_out() {
+        let scratch = Scratch::new("mark-refused");
+        let mut battle = paused_battle(&scratch);
+        let app = &mut battle.app;
+        let taken = march(&[FIRST], BELLWETHER, cell(30, 30));
+        let destination = spot(app, BELLWETHER, cell(30, 30));
+
+        for refused in [
+            march(&[FIRST], VIGIL, cell(18, 17)),
+            march(&[FIRST, ON_VIGIL], BELLWETHER, cell(40, 37)),
+            attack(FIRST, Target::Squad(SECOND)),
+        ] {
+            app.world_mut().resource_mut::<Match>().outbox.clear();
+            give(app, refused.clone());
+            assert!(aims(app).is_empty(), "{refused:?}");
+
+            app.world_mut().resource_mut::<Match>().outbox.clear();
+            give(app, taken.clone());
+            give(app, refused.clone());
+            assert_eq!(aims(app), [(Intent::Move, destination)], "{refused:?}");
+        }
+
+        toggle_pause(app);
+        set_frame(app, FRAME);
+        frames(app, 4);
+        let order = &game(app).sim.squad(FIRST).expect("the first squad").order;
+        assert!(
+            matches!(order, Order::Move { to } if to.island == BELLWETHER && to.cell == cell(30, 30)),
+            "{order:?}"
         );
     }
 
@@ -914,20 +985,23 @@ mod tests {
     }
 
     #[test]
-    fn a_second_mark_on_one_spot_rings_the_first() {
+    fn each_further_mark_on_one_spot_rings_the_one_before() {
         let scratch = Scratch::new("mark-nest");
         let mut battle = paused_battle(&scratch);
         let app = &mut battle.app;
 
         give(app, march(&[FIRST], BELLWETHER, cell(37, 37)));
         give(app, march(&[SECOND], BELLWETHER, cell(37, 37)));
+        give(app, march(&[THIRD], BELLWETHER, cell(37, 37)));
 
         let marks = shown(app);
-        assert_eq!(marks.len(), 2);
-        let [inner, outer] = [marks[0].pose.scale.x, marks[1].pose.scale.x];
-        assert!(
-            outer * crate::sync::RING_INNER_RADIUS_M > inner * RING_OUTER_RADIUS_M,
-            "a gap between {inner} and {outer}"
-        );
+        assert_eq!(marks.len(), 3);
+        for pair in marks.windows(2) {
+            let [inner, outer] = [pair[0].pose.scale.x, pair[1].pose.scale.x];
+            assert!(
+                outer * crate::sync::RING_INNER_RADIUS_M > inner * RING_OUTER_RADIUS_M,
+                "a gap between {inner} and {outer}"
+            );
+        }
     }
 }
