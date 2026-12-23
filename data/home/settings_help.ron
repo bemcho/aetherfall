@@ -150,6 +150,14 @@
             ("off", "No shadows from the sun."),
         ],
     ),
+    (
+        row: Game("gfx_leaf_shadows"),
+        about: "The edge of a shadow where it falls on leaves. Stone, ground, walls and people always have the soft edge. Needs Gardens on Ultra and Sun shadows on.",
+        choices: [
+            ("fast", "A sharper edge where a shadow crosses leaves, and many more frames in the gardens."),
+            ("soft", "A soft edge on leaves too. Needs a much faster graphics card."),
+        ],
+    ),
 
     // Controls.
     (
