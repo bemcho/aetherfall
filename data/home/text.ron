@@ -27,7 +27,9 @@
     "clock.night": (text: "Night"),
     "clock.paused": (text: "Paused"),
     "clock.speed_1x": (text: "1x"),
+    "clock.speed_2x": (text: "2x", draft: true, source: "owner 2026-12-23, time buttons"),
     "clock.speed_3x": (text: "3x"),
+    "clock.fast_locked": (text: "3x works from day {day}", draft: true, source: "owner 2026-12-23, time buttons"),
 
     "placeholder.start_card": (text: "Month 1 begins at the Table.", draft: true, source: "home M9 placeholder; replaced by M18's start card"),
     "placeholder.begin": (text: "Begin", draft: true, source: "home M9 placeholder; replaced by M18's start card"),

@@ -24,6 +24,7 @@ use bevy::{
     ecs::{change_detection::Tick, message::MessageCursor, schedule::ScheduleBuildError},
     input::ButtonState,
     light::{NotShadowCaster, TransmittedShadowReceiver},
+    mesh::MeshTag,
     picking::{backend::HitData, hover::HoverMap, pointer::PointerId},
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
     window::PrimaryWindow,
@@ -1236,6 +1237,24 @@ fn a_species_that_hangs_below_its_origin_is_given_the_wind_of_one() {
 }
 
 #[test]
+fn a_dense_tree_is_planted_with_its_crown_and_a_flower_without() {
+    let scratch = Scratch::new("gardens-crowns");
+    let mut app = planted_app(&scratch, "high");
+
+    let crowned: BTreeSet<(String, bool)> = plants(&mut app)
+        .into_iter()
+        .map(|plant| {
+            let wind = the_garden_material(&app, plant.material).extension.wind;
+            let id = plant.name.split(' ').next().expect("`<id> <tier>`");
+            (id.to_owned(), wind.shade_from > 0.0)
+        })
+        .collect();
+
+    let trees = fixtures::PLANTS.map(|(id, species, ..)| (id.to_owned(), species == "cypress"));
+    assert_eq!(crowned, BTreeSet::from(trees));
+}
+
+#[test]
 fn the_wind_runs_on_the_weather_clock_and_holds_under_reduce_motion() {
     let scratch = Scratch::new("gardens-clock");
     let mut app = gardens_under_a_running_clock(&scratch, "high");
@@ -1705,12 +1724,16 @@ fn an_antialiasing_switch_shows_the_originals_in_the_frame_the_camera_changes() 
     }
 }
 
-/// Each standing plant's place, and whether it throws a shadow.
+/// Each standing plant's place, and whether it throws a shadow. One that does not is tagged for the
+/// shade of its own crown.
 fn plants_and_their_shadows(app: &mut App) -> Vec<(Vec3, bool)> {
     app.world_mut()
-        .query_filtered::<(&GlobalTransform, Has<NotShadowCaster>), With<GardenDecoration>>()
+        .query_filtered::<(&GlobalTransform, Has<NotShadowCaster>, Has<MeshTag>), With<GardenDecoration>>()
         .iter(app.world())
-        .map(|(stands, casts_none)| (stands.translation(), !casts_none))
+        .map(|(stands, casts_none, tagged)| {
+            assert_eq!(casts_none, tagged, "both shades or none");
+            (stands.translation(), !casts_none)
+        })
         .collect()
 }
 

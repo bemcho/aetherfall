@@ -22,13 +22,14 @@ use bevy::{
         visibility::{NoAutoAabb, VisibilityRange},
     },
     gltf::GltfAssetLabel,
-    light::{NotShadowCaster, TransmittedShadowReceiver},
+    light::TransmittedShadowReceiver,
     math::Vec3A,
     prelude::*,
 };
 
 use super::{
     GardenChoice,
+    casting::ThrowsNoShadow,
     far::FarGreen,
     layout::{GardenRelease, PerTier, Plant, SpeciesBounds, Tier, species_file},
     tiers::{
@@ -310,7 +311,7 @@ impl MeshRequests<'_> {
         else {
             return;
         };
-        let wind = WindUniform::of_species(bounds, self.choice.breeze());
+        let wind = WindUniform::of_species(bounds, self.choice.breeze()).with_crown_of(name);
         let meshes = self
             .species
             .0
@@ -622,7 +623,7 @@ type PlantBundle = (
     Ranged,
     Aabb,
     NoAutoAabb,
-    NotShadowCaster,
+    ThrowsNoShadow,
     Pickable,
 );
 
@@ -639,7 +640,7 @@ fn plant_bundle(chunk: Entity, planted: PlantedMesh<'_>, meshes: &SpeciesMeshes)
         planted.aabb,
         NoAutoAabb,
         // Until the camera is near (`casting.rs`).
-        NotShadowCaster,
+        ThrowsNoShadow::default(),
         Pickable::IGNORE,
     )
 }

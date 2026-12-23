@@ -4,7 +4,7 @@
 
 use std::f32::consts::TAU;
 
-use af_home::{ids::BenchId, time::tick_of_day};
+use af_home::{ids::BenchId, rate::DOUBLE_MULTIPLIER, time::tick_of_day};
 use bevy::{
     asset::RenderAssetUsages,
     light::NotShadowCaster,
@@ -238,6 +238,7 @@ fn walking_pace(game: &HomeGame) -> f32 {
     match game.speed {
         HomeSpeed::Paused => 0.0,
         HomeSpeed::One => 1.0,
+        HomeSpeed::Two => DOUBLE_MULTIPLIER as f32,
         HomeSpeed::Three => sim.data().clock.fast_multiplier as f32,
     }
 }
@@ -677,7 +678,7 @@ mod tests {
     }
 
     #[test]
-    fn three_times_speed_walks_three_times_as_far() {
+    fn the_faster_speeds_walk_twice_and_three_times_as_far() {
         let mut app = day_one_app();
         let mut walked_at = |speed| {
             set_speed(&mut app, speed);
@@ -686,9 +687,11 @@ mod tests {
             walked_s(&app) - before
         };
         let slow = walked_at(HomeSpeed::One);
-        let fast = walked_at(HomeSpeed::Three);
         assert!(slow > 0.0);
-        assert!((fast - slow * 3.0).abs() < 1e-4, "{slow} then {fast}");
+        for (speed, times) in [(HomeSpeed::Two, 2.0), (HomeSpeed::Three, 3.0)] {
+            let fast = walked_at(speed);
+            assert!((fast - slow * times).abs() < 1e-4, "{slow} then {fast}");
+        }
     }
 
     #[test]
