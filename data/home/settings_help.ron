@@ -234,15 +234,19 @@
     ),
     (
         row: Action("home_pause"),
-        about: "In Home, pauses the clock, or takes the pause off at the speed it had. Some cards hold the clock until you answer them.",
+        about: "In Home and in battle, pauses the clock, or takes the pause off at the speed it had. In Home, some cards hold the clock until you answer them.",
+    ),
+    (
+        row: Action("home_normal"),
+        about: "In Home and in battle, sets the clock to normal speed and ends a pause.",
     ),
     (
         row: Action("home_slower"),
-        about: "In Home, sets the clock to 1x and ends a pause.",
+        about: "In Home and in battle, sets the clock to 2x and ends a pause.",
     ),
     (
         row: Action("home_faster"),
-        about: "In Home, sets the clock to 3x and ends a pause. This speed unlocks on day 16.",
+        about: "In Home and in battle, sets the clock to 3x and ends a pause. In Home this speed unlocks on day 16.",
     ),
     (
         row: Action("watch_stair"),
