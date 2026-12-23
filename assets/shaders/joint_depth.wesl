@@ -106,28 +106,31 @@ const LEAST_OPEN: f32 = 0.60;
 // The rounded edge above this depth sees the whole sky.
 const OPEN_TO_M: f32 = 0.008;
 // The shade between the walls, on the sun's, the sky's and the lamps' light alike: a third is left
-// with each step of this depth, and never less than the last share. The depth is read from a mip of
-// 1.7 cm texels, or the blocks of the compressed height would show as rungs.
+// with each step of this depth, and never less than the last share.
 const SHADE_STEP_M: f32 = 0.0065;
 const LEAST_BETWEEN: f32 = 0.20;
+// The shade's depth is read from a mip of 1.7 cm texels, or the blocks of the compressed height
+// would show as rungs.
+const SHADE_LEVEL: f32 = 1.5;
 // Only along the deepest line is it darker still, so that the walls run down into the dark.
 const DARK_FROM_M: f32 = 0.014;
 const DARK_AT_M: f32 = 0.036;
 const LEAST_AT_THE_BOTTOM: f32 = 0.28;
-// Between the walls the stone has the slabs' own colour, read from a mip of 37 cm texels, and only
-// the shade makes it dark: the line that the colour map has painted there would darken it twice.
-// Between these two depths the slabs' colour takes the painted one's place.
+// Between the walls the stone has the slabs' own colour, read from a mip of texels wide enough to
+// take in little of a joint: 37 cm on the 24 m sheet, 19 cm on the 12 m one. Between these two
+// depths it takes the painted colour's place.
 const SLAB_COLOUR_LEVEL: f32 = 6.0;
-// The grain is what the painted stone differs by from its own mean over 2 cm.
+const PAINTED_TO_M: f32 = 0.005;
+const SLAB_FROM_M: f32 = 0.016;
+// The grain is what the painted stone differs by from its own mean over 4.7 cm (2.3 cm on the 12 m
+// sheet). The line that is painted along a joint is as narrow, so part of it stays in the grain and
+// deepens the shade, by half at most.
 const GRAIN_LEVEL: f32 = 3.0;
 const LEAST_GRAIN: vec3<f32> = vec3<f32>(0.5);
 const MOST_GRAIN: vec3<f32> = vec3<f32>(1.6);
-const PAINTED_TO_M: f32 = 0.005;
-const SLAB_FROM_M: f32 = 0.016;
 // The worn edge of a slab is paler and yellower than its face, and as good as dull.
 const WORN_EDGE: vec3<f32> = vec3<f32>(1.10, 1.05, 0.90);
 const WORN_EDGE_GLOSS: f32 = 0.6;
-const SHADE_LEVEL: f32 = 1.5;
 // The face's own lean, which gets no shade, and the depth over which the shade sets in softly.
 const UNSHADED_M: f32 = 0.0015;
 const SOFT_START_M: f32 = 0.006;
@@ -531,6 +534,8 @@ struct Carving {
     left: f32,
     // The share of the slabs' own colour in the place of the painted one.
     slab: f32,
+    // The share of the surface that is stone and no plant.
+    bare: f32,
     // How the rounded edge rises, along the world's axes.
     slope: vec3<f32>,
 }
@@ -544,6 +549,7 @@ fn carve(slot: u32, sheet: Sheet, normal: vec3<f32>, to_eye: vec3<f32>, kept: f3
     carving.sun = 1.0;
     carving.sky = 1.0;
     carving.left = 1.0;
+    carving.bare = 1.0;
     // How far each of the map's coordinates moves in a pixel.
     let pixel = vec2<f32>(
         length(vec2<f32>(sheet.ddx.x, sheet.ddy.x)),
@@ -581,6 +587,7 @@ fn carve(slot: u32, sheet: Sheet, normal: vec3<f32>, to_eye: vec3<f32>, kept: f3
     let between = carving.deep * bare;
     carving.left = mix(1.0, left_between_the_walls(under * strength), between);
     carving.slab = smoothstep(PAINTED_TO_M, SLAB_FROM_M, under) * between;
+    carving.bare = mix(1.0, bare, carving.deep);
     return carving;
 }
 
@@ -655,8 +662,10 @@ fn carved(
     var out = pbr_input;
     var colour = out.material.base_color.rgb;
     if carving.depth > 0.0 {
-        let painted = colour_map(slot, carving.uv, sheet.ddx, sheet.ddy);
-        let stone = mix(painted, slab_colour(slot, carving.uv, painted), carving.slab);
+        var stone = colour_map(slot, carving.uv, sheet.ddx, sheet.ddy);
+        if carving.slab > 0.0 {
+            stone = mix(stone, slab_colour(slot, carving.uv, stone), carving.slab);
+        }
         colour = vertex_tint(in) * colour_factor_of(slot) * stone;
         out.material.perceptual_roughness =
             roughness_factor(slot) * plant_roughness_map(slot, sheet, carving.uv).g;
@@ -672,7 +681,8 @@ fn carved(
         out.material.reflectance *= carving.sky * carving.left;
         out.directional_shadow_factor *= carving.sun / carving.sky;
     }
-    let worn = carving.edge * carving.left * min(length(carving.slope) * EDGE_GAIN / EDGE_STEEPEST, 1.0);
+    let steep = min(length(carving.slope) * EDGE_GAIN / EDGE_STEEPEST, 1.0);
+    let worn = carving.edge * carving.left * carving.bare * steep;
     colour *= mix(vec3<f32>(1.0), WORN_EDGE, worn);
     out.material.reflectance *= mix(1.0, WORN_EDGE_GLOSS, worn);
     out.material.base_color = vec4<f32>(colour, out.material.base_color.a);

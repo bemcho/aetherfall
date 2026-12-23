@@ -143,6 +143,8 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 - [ ] **[agent4]** **Give the stairs a stone family of their own (reference 9).** The city release's maps, `STONE_FAMILIES` in `home/art/stone.rs`, `JointSheet` in `home/art/stone/joints.rs`. M. Until then the stairs wear the shared families, with their joints: those of a floor, laid smaller. needs: maps of the new family with a relief. `pwq verify` → a stair close to the camera shows the joints of reference 9.
 - [ ] **[agent4]** **Give the canal's stone deep joints.** Its colour maps are embedded in the models (`EMBEDDED_STONE` in `home/art/stone.rs`), so it has no relief and its joints stay flat beside the deep ones of the quays. M. needs: a relief for those maps, or the canal's models on the shared families. `pwq verify` → the canal's walls close to the camera.
+- [ ] **[agent4]** **Look at the joints close by again when the colour maps' far levels are repainted.** `slab_colour` in `assets/shaders/joint_depth.wesl` reads levels 3 and 6 of the colour maps at 5 m, and `reports/stone-from-afar/bake.py` repaints those levels. S. Measured on its trial maps: the stone in a joint gets 8 to 16 % darker against the slab, and the shallow edges lose their grain. needs: the repainted maps. `pwq verify` → floor and wall at 5 m beside today's pictures.
+- [ ] **[agent4]** **Test that the gardens do not weigh a map's relief.** `note_shared_map` in `home/art/gardens/swap.rs`: no test's city has a relief, so removing the line fails none. S. `pwq test` → a city with a relief weighs what it weighs without.
 
 ### Black water after a Clouds switch (agent3, 23/12/2026)
 
