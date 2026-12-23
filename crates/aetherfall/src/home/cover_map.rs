@@ -32,8 +32,11 @@ use bevy::{
 };
 
 use super::{
-    art::city::HiddenByGardens, art::gardens::bending_tree_bounds,
-    art::lanterns::is_in_the_height_map, art::turning::TurningParts, city_ready,
+    art::city::HiddenByGardens,
+    art::gardens::{GardenDecoration, bending_tree_bounds},
+    art::lanterns::is_in_the_height_map,
+    art::turning::TurningParts,
+    city_ready,
 };
 use crate::{AppState, convert::mix};
 
@@ -624,7 +627,7 @@ fn standing_parts(standing: &Query<Standing>) -> Vec<PartFile> {
     parts
 }
 
-/// The plant meshes and the roots they hang from: a plant under a cell, the cell under the root.
+/// The plants, without the stand-ins that only throw their shadows, and the roots they hang from: a plant under a cell, the cell under the root.
 #[derive(SystemParam)]
 struct Plants<'w, 's> {
     meshes: Query<
@@ -636,6 +639,7 @@ struct Plants<'w, 's> {
             &'static Aabb,
             &'static GlobalTransform,
         ),
+        With<GardenDecoration>,
     >,
     parents: Query<'w, 's, &'static ChildOf>,
     shown: Query<'w, 's, Ref<'static, Visibility>>,
@@ -751,10 +755,10 @@ async fn read_map(
 #[derive(SystemParam)]
 struct Changes<'w, 's> {
     state: Option<Res<'w, State<AppState>>>,
-    meshes: Query<'w, 's, (), Added<Mesh3d>>,
+    plants: Query<'w, 's, (), Added<GardenDecoration>>,
     parts: Query<'w, 's, (), Added<WorldAssetRoot>>,
     hidden: Query<'w, 's, (), Added<HiddenByGardens>>,
-    meshes_gone: RemovedComponents<'w, 's, Mesh3d>,
+    plants_gone: RemovedComponents<'w, 's, GardenDecoration>,
     parts_gone: RemovedComponents<'w, 's, WorldAssetRoot>,
     given_back: RemovedComponents<'w, 's, HiddenByGardens>,
 }
@@ -763,13 +767,13 @@ impl Changes<'_, '_> {
     /// Whether anything did since this was last asked.
     fn any(&mut self) -> bool {
         // Every reader is drained, so that none tells its news a second time.
-        let gone = self.meshes_gone.read().count()
+        let gone = self.plants_gone.read().count()
             + self.parts_gone.read().count()
             + self.given_back.read().count();
         // A battle stops the systems here, its removals are forgotten, and Settings can still take
         // the gardens away there.
         let came_back = self.state.as_ref().is_some_and(|state| state.is_changed());
-        let came = !(self.meshes.is_empty() && self.parts.is_empty() && self.hidden.is_empty());
+        let came = !(self.plants.is_empty() && self.parts.is_empty() && self.hidden.is_empty());
         gone > 0 || came_back || came
     }
 }
@@ -1147,6 +1151,7 @@ mod tests {
         world.spawn((
             ChildOf(cell),
             Mesh3d(mesh),
+            GardenDecoration("cypress".to_owned()),
             swaying_tree_box(0.15, scale),
             GlobalTransform::from(Transform::from_scale(scale)),
         ));
@@ -1571,6 +1576,7 @@ mod tests {
             world.spawn((
                 ChildOf(cell),
                 Mesh3d(cypress),
+                GardenDecoration("cypress".to_owned()),
                 Aabb::from_min_max(Vec3::NEG_ONE, Vec3::ONE),
                 GlobalTransform::IDENTITY,
             ));
@@ -1652,6 +1658,30 @@ mod tests {
         gardens.assert_reads(REPLACED, 2);
         gardens.uproot();
         gardens.assert_reads(ORIGINALS, 0);
+    }
+
+    /// It comes and goes with the camera.
+    #[test]
+    fn what_only_throws_a_trees_shadow_starts_no_reading() {
+        let mut gardens = Gardens::planted();
+        gardens.show();
+        gardens.assert_reads(REPLACED, 2);
+        let world = gardens.app.world_mut();
+        let cypress = "gardens://species/detail/cypress.glb#Mesh0/Primitive0";
+        let cypress = world.resource::<AssetServer>().load::<Mesh>(cypress);
+        let cell = world.get::<Children>(gardens.planting).unwrap()[0];
+        let stand_in = world
+            .spawn((
+                ChildOf(cell),
+                Mesh3d(cypress),
+                Aabb::from_min_max(Vec3::NEG_ONE, Vec3::ONE),
+                GlobalTransform::from_xyz(5.0, 0.0, 5.0),
+            ))
+            .id();
+        assert_eq!(gardens.reading(), None, "read as it came");
+
+        gardens.app.world_mut().despawn(stand_in);
+        assert_eq!(gardens.reading(), None, "read as it went");
     }
 
     #[test]

@@ -241,12 +241,15 @@ mod tests {
     fn a_plant_with_a_form_for_it_has_a_stand_in_just_while_it_casts() {
         let mut world = World::new();
         let middle = Vec3::Z * 10.0;
+        let plant_stands = Transform::from_translation(Vec3::X)
+            .with_rotation(Quat::from_rotation_y(0.7))
+            .with_scale(Vec3::new(22.4, 15.9, 22.4));
         let camera = camera_at(&mut world, Vec3::ZERO);
         let plants = chunk_of(&mut world, middle, &[middle + Vec3::X, middle + Vec3::Z]);
         world.entity_mut(plants[0]).insert(StandInForm {
             mesh: Handle::default(),
             material: Handle::default(),
-            transform: Transform::from_translation(Vec3::X),
+            transform: plant_stands,
             aabb: Aabb::default(),
         });
         for _ in 0..2 {
@@ -267,8 +270,11 @@ mod tests {
                 "the loading cover waits for a kind of material it does not know"
             );
             assert_eq!(stands_in.get::<Visibility>(), Some(&Visibility::Hidden));
-            let stands = stands_in.get::<GlobalTransform>().unwrap().translation();
-            assert_eq!(stands, middle + Vec3::X);
+            assert_eq!(
+                stands_in.get::<GlobalTransform>(),
+                Some(&(GlobalTransform::from_translation(middle) * plant_stands)),
+                "Bevy works its place out again only in the next frame"
+            );
         }
         move_to(&mut world, camera, Vec3::X * 5000.0);
         assert_eq!(casting(&mut world, &plants), [false, false]);

@@ -244,7 +244,7 @@ mod tests {
     use bevy::{
         camera::visibility::{RenderLayers, VisibleMeshEntities},
         ecs::system::RunSystemOnce,
-        light::NotShadowCaster,
+        light::{LightPlugin, NotShadowCaster},
     };
 
     use super::*;
@@ -495,6 +495,49 @@ mod tests {
             assert_eq!(lists_of(&mut world, view)[map], [stand_in], "map {map}");
         }
         assert!(the_renderer_draws(&world, sun, stand_in));
+    }
+
+    /// Bevy makes its lists anew in every frame, so what we change before it does is lost.
+    #[test]
+    fn as_the_game_orders_it_bevys_lists_come_first() {
+        let mut app = App::new();
+        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<GizmoAsset>()
+            .add_plugins(LightPlugin)
+            .insert_resource(State::new(AppState::Home));
+        add(&mut app);
+        let world = app.world_mut();
+        let view = world
+            .spawn((
+                Camera3d::default(),
+                camera(),
+                Projection::Perspective(lens()),
+            ))
+            .id();
+        world.spawn((
+            DirectionalLight {
+                shadow_maps_enabled: true,
+                ..default()
+            },
+            GlobalTransform::from(Transform::from_rotation(Quat::from_rotation_x(-FRAC_PI_2))),
+            config(),
+            ViewVisibility::VISIBLE,
+        ));
+        // Where the first two maps overlap.
+        let plant = plant_at(world, Vec3::NEG_Z * 11.0);
+        let stand_in = world.spawn((StandIn, ViewVisibility::default())).id();
+        world.entity_mut(plant).insert((
+            Mesh3d(Handle::default()),
+            InheritedVisibility::VISIBLE,
+            ShadowedBy(stand_in),
+        ));
+
+        for _ in 0..2 {
+            app.update();
+            let lists = lists_of(app.world_mut(), view);
+            assert_eq!(lists[..2], [vec![plant], vec![stand_in]]);
+        }
     }
 
     #[test]

@@ -177,7 +177,7 @@ pub(in crate::home) struct GardenDecoration(
             reason = "only tests and a debugger tell one plant from another"
         )
     )]
-    pub(super) String,
+    pub(in crate::home) String,
 );
 
 /// The shared handles of one species in one tier.
@@ -404,7 +404,7 @@ pub(super) fn adopt_surfaces(
             material.base = surface.clone();
             material.base.reflectance = PLANT_REFLECTANCE;
             material.base.diffuse_transmission = meshes.leaf_light;
-            // The shader asks for the sun once for both sides of a leaf, so they lie at one place.
+            // Both sides of a leaf lie at one place, where one look at the sun does for both.
             material.base.thickness = 0.0;
             meshes.full_glow = surface.emissive;
             meshes.adopted = true;
