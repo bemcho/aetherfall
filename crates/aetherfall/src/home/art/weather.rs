@@ -2589,6 +2589,20 @@ mod shader_mirror {
         window(IVec2::new(first_column, first_row), &columns, &rows)
     }
 
+    /// The texels of `gather_farther`, four blocks of four, away from the screen's edges.
+    pub(super) fn farther_texels(texel: Vec2) -> [[IVec2; 4]; 4] {
+        let near = texel.floor().as_ivec2();
+        [
+            IVec2::new(-4, 0),
+            IVec2::new(3, 0),
+            IVec2::new(0, -4),
+            IVec2::new(0, 3),
+        ]
+        .map(|block| {
+            [IVec2::ZERO, IVec2::X, IVec2::Y, IVec2::ONE].map(|corner| near + block + corner)
+        })
+    }
+
     /// One axis of `one_tile`, over a march `texels` wide: its first texel and the weight of
     /// each it holds.
     fn tile_side(texel: f32, texels: i32) -> (i32, Vec<f32>) {
@@ -2673,7 +2687,14 @@ mod shader_mirror {
     fn farther_pick(depth: f32, farther_depths: &[f32]) -> UpsamplePick {
         let shares: Vec<f32> = farther_depths
             .iter()
-            .map(|farther| (-DEPTH_SHARPNESS * (farther - depth).abs() / depth.max(1.0)).exp())
+            .map(|farther| (farther - depth) / depth.max(1.0))
+            .map(|gap| {
+                if gap > FRONT_GAP_BOUND {
+                    0.0
+                } else {
+                    (-DEPTH_SHARPNESS * gap.abs()).exp()
+                }
+            })
             .collect();
         let weight: f32 = shares.iter().sum();
         if weight < FARTHER_LEAST_WEIGHT {
@@ -4614,6 +4635,36 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn a_thin_vine_takes_no_cloud_from_the_rock_a_little_behind_it() {
+        // One texel marched to the vine, fifteen to rock 11% behind it: near enough in depth to
+        // weigh two texels together, and too far to share the vine's clouds.
+        let rock = taps([888.0; 4], [0.25; 4]);
+        let mut farther = [888.0; 16];
+        farther[0] = 800.0;
+        assert_eq!(
+            sea_pick(800.0, &rock, &farther),
+            UpsamplePick::CloudsBeforeIt
+        );
+    }
+
+    #[test]
+    fn the_farther_texels_lie_outside_the_window_and_every_block_holds_each_start_once() {
+        for (x, y) in (0_u8..64).map(|at| (at % 8, at / 8)) {
+            let texel = Vec2::new(40.0, 30.0) + Vec2::new(f32::from(x), f32::from(y)) / 8.0;
+            let window = one_tile(texel, WIDE);
+            for block in farther_texels(texel) {
+                let mut starts = block.map(|place| tile_jitter(place.as_uvec2()));
+                starts.sort_by(f32::total_cmp);
+                assert_eq!(starts, [0.125, 0.375, 0.625, 0.875], "{texel}: {block:?}");
+                assert!(
+                    window.iter().all(|(place, _)| !block.contains(place)),
+                    "{texel}: {block:?} is in the window"
+                );
+            }
+        }
+    }
+
     const TILE_JITTER_SOURCE: &str = r"fn tile_jitter(pixel: vec2<u32>) -> f32 {
     let cell = pixel % 2u;
     return 0.25 * (f32((2u * cell.x + 3u * cell.y) % 4u) + 0.5);
@@ -4654,10 +4705,28 @@ mod tests {
             let gap = abs(signed_gap);
             let share = window_share(window, offset) * exp(-DEPTH_SHARPNESS * gap);";
 
+    const GATHER_FARTHER_SOURCE: &str = r"fn gather_farther(texel: vec2<f32>, depth: f32) -> Farther {
+    let last = vec2<i32>(textureDimensions(marched)) - vec2<i32>(1);
+    var blocks = array<vec2<i32>, 4>(vec2<i32>(-4, 0), vec2<i32>(3, 0), vec2<i32>(0, -4), vec2<i32>(0, 3));
+    let near = vec2<i32>(floor(texel));
+    var found = Farther(vec4<f32>(0.0), 0.0);
+    for (var i = 0; i < 16; i++) {
+        let tap = clamp(near + blocks[i / 4] + vec2<i32>(i % 2, (i / 2) % 2), vec2<i32>(0), last);
+        let signed_gap = (textureLoad(marched_depth, tap, 0).r - depth) / max(depth, 1.0);
+        if signed_gap > FRONT_GAP_BOUND {
+            continue;
+        }
+        let share = exp(-DEPTH_SHARPNESS * abs(signed_gap));
+        found.blended += textureLoad(marched, tap, 0) * share;
+        found.weight += share;
+    }
+    return found;
+}";
+
     const SEA_PICK_SOURCE: &str = r"@if(CLOUD_SEA)
-fn cloud_pick(found: Gathered, texel: vec2<f32>, ndc: vec2<f32>, surface: f32) -> vec4<f32> {
+fn cloud_pick(found: Gathered, texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4<f32> {
     if found.front_gap > FRONT_GAP_BOUND || found.weight < LEAST_WEIGHT {
-        let farther = gather_farther(texel, view_depth(ndc, surface));
+        let farther = gather_farther(texel, depth);
         if farther.weight >= FARTHER_LEAST_WEIGHT {
             return farther.blended / farther.weight;
         }
@@ -4677,7 +4746,7 @@ fn sees_no_cloud(ndc: vec2<f32>, surface: f32) -> bool {
     if sees_no_cloud(ndc, surface) {
         return CLEAR;
     }
-    return cloud_pick(gather(marched, one_tile(texel), depth), texel, ndc, surface);
+    return cloud_pick(gather(marched, one_tile(texel), depth), texel, ndc, surface, depth);
 }";
 
     const COMPOSITE_SOURCE: &str = r"@if(STEAM_APART)
@@ -4721,6 +4790,7 @@ fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4
             ONE_TILE_SOURCE,
             WINDOW_SHARE_SOURCE,
             TAP_AND_WEIGHT_SOURCE,
+            GATHER_FARTHER_SOURCE,
             SEA_PICK_SOURCE,
             SEES_NO_CLOUD_SOURCE,
             CLOUDS_AT_SOURCE,
