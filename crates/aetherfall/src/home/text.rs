@@ -2190,7 +2190,7 @@ fn bench_row(
 }
 
 /// An offered job's words on the panel: those of every list, and under a job that takes Aether
-/// what it takes, since the panel may open with that job picked.
+/// what it takes, since the player may pick that job.
 fn panel_job_words(sim: &HomeSim, job: &JobChoice, t: &HomeText) -> PickWords {
     let words = offered_job_words(sim, job, t);
     let cost_line = match job {

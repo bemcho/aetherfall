@@ -15,9 +15,10 @@
 //! The Bench panel (M13 Task 11, MOCK SayCard "Both Benches are free"; V2 L1569, R58): it opens
 //! on day 16 when Continue dismisses the Say, unless both Benches work (owner decision 2026-12-16),
 //! and again whenever a Bench finishes its job from then on (owner decision 2026-12-15, R-HALL). It
-//! holds the clock paused (H23). Each Bench takes one pick, and a free Bench opens on its first
-//! job (owner 23/12/2026). "Assign both Benches" sends the picks' commands, which the driver applies
-//! at the held tick. Esc closes it with no commands.
+//! holds the clock paused (H23). Each Bench takes one pick, and a free Bench opens on the first
+//! job that costs nothing (owner 24/12/2026). Where there is none, nothing is picked and the button
+//! waits, saying "Pick a job". "Assign both Benches" sends the picks' commands, which the driver
+//! applies at the held tick. Esc closes it with no commands.
 //!
 //! The free-use panel once the lamp is out (M14 Task 9; no mockup, V2 L1550, L1578): one row per
 //! free-use button, its price and what it moves; a button the purse cannot pay for is disabled.
@@ -359,7 +360,7 @@ pub fn add_cards(app: &mut App) {
                 open_say_card,
                 reopen_the_bench_panel_when_a_job_ends.run_if(not(replaying)),
                 show_the_bench_picks,
-                name_the_assign_button,
+                (name_the_assign_button, enable_the_assign_button),
                 hold_the_clock_while_the_bench_panel_is_open
                     .run_if(any_with_component::<BenchPanelCard>),
                 show_the_free_use_panel_again,
@@ -851,10 +852,8 @@ fn show_the_bench_picks(
     }
 }
 
-/// "Assign both Benches" waits, disabled and saying "Pick a job", until each Bench has its pick
-/// (owner 24/12/2026).
+/// "Assign both Benches" says "Pick a job" until each Bench has its pick (owner 24/12/2026).
 fn name_the_assign_button(
-    mut commands: Commands,
     look: Res<HomeLook>,
     panels: Query<&BenchPanelCard, Changed<BenchPanelCard>>,
     buttons: Query<Entity, With<AssignButton>>,
@@ -864,18 +863,31 @@ fn name_the_assign_button(
     let Ok(panel) = panels.single() else {
         return;
     };
-    let ready = panel.chosen().is_some();
-    let words = look.text.line(if ready {
+    let words = look.text.line(if panel.chosen().is_some() {
         "bench_panel.assign"
     } else {
         "bench_panel.pick_a_job"
     });
     for button in &buttons {
-        match ready {
-            true => commands.entity(button).remove::<InteractionDisabled>(),
-            false => commands.entity(button).insert(InteractionDisabled),
-        };
         relabel(button, words, &children, &mut texts);
+    }
+}
+
+/// The button waits, disabled, for the same.
+fn enable_the_assign_button(
+    mut commands: Commands,
+    panels: Query<&BenchPanelCard, Changed<BenchPanelCard>>,
+    buttons: Query<Entity, With<AssignButton>>,
+) {
+    let Ok(panel) = panels.single() else {
+        return;
+    };
+    for button in &buttons {
+        if panel.chosen().is_some() {
+            commands.entity(button).remove::<InteractionDisabled>();
+        } else {
+            commands.entity(button).insert(InteractionDisabled);
+        }
     }
 }
 

@@ -758,9 +758,9 @@ fn cards_row() -> impl Bundle {
     )
 }
 
-/// One card: id, name, Long Count's fiction label (R114), state, the common use's text
-/// and the areas in words. Only the card node takes the pointer, so a drag that begins anywhere on
-/// it drags the card.
+/// One card: id, name, a research topic's fiction label (R114), state, the common use's text and
+/// what each area gets or the areas in words. Only the card node takes the pointer, so a drag that
+/// begins anywhere on it drags the card.
 fn spawn_card(row: &mut ChildSpawnerCommands, wall: WallLook, card: &CardView) {
     let node = Node {
         width: px(CARD_WIDTH_PX),

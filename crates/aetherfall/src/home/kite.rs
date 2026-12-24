@@ -1,4 +1,5 @@
-//! Track Long Count and question Trials until the next dawn, independent of the scene.
+//! Track the Trials of research topics and questions until the next dawn, independent of the
+//! scene.
 
 use af_home::{
     command::HomeEvent,
