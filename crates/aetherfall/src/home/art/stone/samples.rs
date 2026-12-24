@@ -29,8 +29,8 @@ use super::{
 /// How small a sample stands: the corners of a floor of 1 km are a millimetre apart.
 const SAMPLE_SCALE: f32 = 1e-6;
 
-/// What tells the pipelines of one piece of stone from those of another, whatever the player's
-/// choices are: those reach every stone material alike.
+/// What tells one pair of samples from another: what picks a piece's pipelines, apart from the
+/// player's choices, and whether the cover waits for the piece.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Kind {
     /// The same ones for every mesh of one vertex layout.
