@@ -2230,34 +2230,40 @@ mod tests {
         }
     }
 
-    /// The middle colour that `material` gives its map: its factor times the mean corner tint of
-    /// the first mesh in `model` that wears it.
+    /// The middle colour that `material` gives its map in `model`: its factor times the mean of its
+    /// corner tints.
     fn mean_tint(model: &Path, material: &str) -> [f64; 3] {
         let json = glb_json(model);
         let glb = fs::read(model).expect("read before");
-        let number = |value: &Value| value.as_u64().unwrap_or(0) as usize;
-        let worn = |mesh: &&Value| json["materials"][number(&mesh["material"])]["name"] == material;
-        let meshes = json["meshes"].as_array().expect("meshes").iter();
-        let mesh = meshes
-            .flat_map(|mesh| mesh["primitives"].as_array().expect("primitives"))
-            .find(worn)
-            .unwrap_or_else(|| panic!("no {material}"));
-        let tints = &json["accessors"][number(&mesh["attributes"]["COLOR_0"])];
-        assert_eq!(tints["componentType"], 5123, "four 16-bit shares");
-        let view = &json["bufferViews"][number(&tints["bufferView"])];
         let json_length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
-        let start = 28 + json_length + number(&view["byteOffset"]) + number(&tints["byteOffset"]);
-        let (corners, _) = glb[start..start + 8 * number(&tints["count"])].as_chunks::<8>();
-        let factor = &json["materials"][number(&mesh["material"])]["pbrMetallicRoughness"]["baseColorFactor"];
+        let number = |value: &Value| value.as_u64().unwrap_or(0) as usize;
+        let materials = json["materials"].as_array().expect("materials");
+        let worn = materials.iter().position(|one| one["name"] == material);
+        let worn = worn.unwrap_or_else(|| panic!("no {material}"));
+
+        let (mut sum, mut corners) = ([0.0; 3], 0);
+        let meshes = json["meshes"].as_array().expect("meshes").iter();
+        for mesh in meshes
+            .flat_map(|mesh| mesh["primitives"].as_array().expect("primitives"))
+            .filter(|mesh| number(&mesh["material"]) == worn)
+        {
+            let tints = &json["accessors"][number(&mesh["attributes"]["COLOR_0"])];
+            assert_eq!(tints["componentType"], 5123, "four 16-bit shares");
+            let view = &json["bufferViews"][number(&tints["bufferView"])];
+            let start =
+                28 + json_length + number(&view["byteOffset"]) + number(&tints["byteOffset"]);
+            let count = number(&tints["count"]);
+            for corner in glb[start..start + 8 * count].as_chunks::<8>().0 {
+                for (channel, total) in sum.iter_mut().enumerate() {
+                    let share = [corner[2 * channel], corner[2 * channel + 1]];
+                    *total += f64::from(u16::from_le_bytes(share)) / f64::from(u16::MAX);
+                }
+            }
+            corners += count;
+        }
+        let factor = &materials[worn]["pbrMetallicRoughness"]["baseColorFactor"];
         std::array::from_fn(|channel| {
-            let share = |corner: &[u8; 8]| {
-                f64::from(u16::from_le_bytes([
-                    corner[2 * channel],
-                    corner[2 * channel + 1],
-                ]))
-            };
-            let mean = corners.iter().map(share).sum::<f64>() / corners.len() as f64;
-            mean / f64::from(u16::MAX) * factor[channel].as_f64().unwrap_or(1.0)
+            sum[channel] / corners as f64 * factor[channel].as_f64().unwrap_or(1.0)
         })
     }
 
