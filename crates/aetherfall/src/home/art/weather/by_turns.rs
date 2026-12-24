@@ -24,7 +24,8 @@ const PLACES: [UVec2; 4] = [
 const OLDEST_S: f32 = 0.201;
 /// So far may the wind have carried the clouds meanwhile: the fair wind's way in that time.
 const FARTHEST_M: f32 = 0.76;
-/// So much may the light or the upper cloud have changed meanwhile, as a share of the whole: about two of 255 levels.
+/// So much may the clouds' own light or the upper cloud have changed meanwhile, as a share of the whole: about
+/// two of 255 levels. The haze before far clouds is not asked: at dawn it may be a picture behind.
 const MOST_CHANGE: f32 = 0.02;
 
 /// A block's size for `low_res` marched texels, the greater half where a side is odd.
@@ -331,11 +332,12 @@ mod tests {
     /// The shaders' two addresses, as `marched_texel` and `kept_at` have them.
     #[test]
     fn every_texel_is_found_where_it_was_marched() {
+        const BLOCK: &str = "let block = (vec2<u32>(weather.low_res.xy) + 1u) / 2u;";
         const MARCHED: &str = "return (at % block) * 2u + at / block;";
         const KEPT: &str = "return (tap % 2) * ((low_size() + 1) / 2) + tap / 2;";
         let march = include_str!("../../../../../../assets/shaders/home_weather.wesl");
         let upsample = include_str!("../../../../../../assets/shaders/home_weather_upsample.wesl");
-        assert!(march.contains(MARCHED) && upsample.contains(KEPT));
+        assert!(march.contains(BLOCK) && march.contains(MARCHED) && upsample.contains(KEPT));
         for low_res in [UVec2::new(8, 6), UVec2::new(7, 5), UVec2::new(1, 1)] {
             let block = block_size(low_res);
             for tap in (0..low_res.y).flat_map(|y| (0..low_res.x).map(move |x| UVec2::new(x, y))) {

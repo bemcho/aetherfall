@@ -37,6 +37,8 @@
 //!   their edges are smooth; beside the cloud sea a pixel whose surface none of them shares asks
 //!   texels a little farther off. The steam keeps its own jitter and four texels. Where both are drawn
 //!   the march writes the steam into a third target of its own ([`SteamTexels`]).
+//!   With the camera at rest the cloud sea marches only a part of its texels in each picture and
+//!   keeps the others ([`by_turns`]); a pass between the two then marches all the steam beside them.
 //! - **HDR.** The composite blends in linear light. The clouds need the HDR target, so the camera
 //!   carries `Hdr` while they show, with [`WeatherNeedsHdr`] to tell the graphics owner, which
 //!   then keeps the `Hdr` when the look that shares it leaves. Both come off together, the `Hdr`
@@ -1407,8 +1409,8 @@ fn has_failed_for_good(state: &CachedPipelineState) -> bool {
     )
 }
 
-/// The view's low-resolution targets, from Bevy's texture cache, which frees them a few frames
-/// after the weather stops asking.
+/// The view's low-resolution targets: the sea's are its own ([`KeptTargets`]), all others come from
+/// Bevy's texture cache, which frees them a few frames after the weather stops asking.
 #[derive(Component, Clone)]
 struct ViewWeatherTargets {
     radiance: CachedTexture,
@@ -1683,7 +1685,7 @@ enum WeatherPipelineKey {
     },
 }
 
-/// A march target of `format`, written whole.
+/// A march target of `format`: every texel that is marched replaces what stood there.
 fn march_target(format: TextureFormat) -> Option<ColorTargetState> {
     Some(ColorTargetState {
         format,
@@ -2240,7 +2242,7 @@ type WeatherView<'w, 's> = ViewQuery<
     ),
 >;
 
-/// What both passes of one view's frame bind.
+/// What the passes of one view's frame bind.
 struct WeatherFrame<'a> {
     cache: &'a PipelineCache,
     layouts: &'a WeatherLayouts,
@@ -2252,7 +2254,7 @@ struct WeatherFrame<'a> {
     sea: Option<&'a BindGroup>,
 }
 
-/// The march into the low-resolution targets, then the depth-aware upsample into the view's target.
+/// The march into the low-resolution targets, beside kept clouds the steam alone, then the depth-aware upsample into the view's target.
 /// A frame that cannot draw returns here; [`watch_the_weather`] reports one that stays so.
 fn draw_home_weather(
     view: WeatherView,
@@ -2442,6 +2444,7 @@ fn record_steam_alone(
     billows: &GpuImage,
 ) {
     let (Some(steam), Some(depth)) = (&frame.targets.steam, &frame.targets.steam_depth) else {
+        error_once!("Home weather: the steam beside kept clouds has no targets; it stands still");
         return;
     };
     let group = march_group(ctx, frame, billows);
