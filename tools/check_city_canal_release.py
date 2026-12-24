@@ -1,7 +1,7 @@
 """Read-only canal substitution check. Run with CITY_DIR ASSEMBLY_JSON for 51e4bd78,
 or --version 2c4e6706 CITY_DIR for the full separate-flow release, or --version
-2c4e6706-r8-ktx2 CITY_DIR for the installed compressed release (2c4e6706-r6-ktx2 and
-2c4e6706-r7-ktx2 for the retired ones). --version 2c4e6706-r8-draft CITY_DIR judges an unsealed
+2c4e6706-r8e1-ktx2 CITY_DIR for the installed compressed release (2c4e6706-r6-ktx2,
+2c4e6706-r7-ktx2 and 2c4e6706-r8-ktx2 for the retired ones). --version 2c4e6706-r8-draft CITY_DIR judges an unsealed
 draft by R8's form and its own bytes and approves nothing.
 
 Contract for a release-relative proposal (not a runtime manifest):

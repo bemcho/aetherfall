@@ -895,8 +895,8 @@ mod tests {
     }
 
     #[test]
-    fn the_cypress_gives_way_to_its_lean_mesh_sooner() {
-        let close: BTreeSet<String> = ["cypress", "holm-oak"].map(str::to_owned).into();
+    fn the_cypress_gives_way_to_its_lean_mesh_sooner_than_the_other_trees() {
+        let close: BTreeSet<String> = ["cypress", "holm-oak", "olive"].map(str::to_owned).into();
         let ranging = Ranging {
             choice: GardenChoice::Ultra,
             lines: ViewLines::default(),
@@ -904,6 +904,7 @@ mod tests {
         };
         assert_eq!(ranging.finest_of("cypress"), Finest::CloseOnlyNear);
         assert_eq!(ranging.finest_of("holm-oak"), Finest::Close);
+        assert_eq!(ranging.finest_of("olive"), Finest::Close);
     }
 
     fn plant_at(east: f32, south: f32) -> Plant {

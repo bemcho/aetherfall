@@ -452,12 +452,12 @@ pub(super) mod tests {
     #[test]
     fn a_map_embedded_in_its_model_has_flat_joints() {
         let mut app = city_app();
-        let material = source(&mut app, "city://modules/detail/rc-70-quays.glb#Texture1");
-        let quay = named_mesh(&mut app, &material, "Canal | Sunstone");
+        let material = source(&mut app, "city://modules/detail/understory.glb#Texture1");
+        let rock = named_mesh(&mut app, &material, "RC17 | stone");
 
         switch(&mut app, SurfaceDetail::Procedural);
 
-        assert_flat(&app, quay, "the canal's stone");
+        assert_flat(&app, rock, "the rock under the trees");
     }
 
     #[test]

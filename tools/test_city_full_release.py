@@ -2359,14 +2359,10 @@ class InstalledR7Ktx2(SealedCompressedRelease, unittest.TestCase):
     ORIGINAL_REFUSAL = "unexpected"  # Its 38th map is one file more than the original has.
 
 
-class InstalledR8Ktx2(SealedCompressedRelease, unittest.TestCase):
-    VERSION = release.R8_KTX2
-    PACKAGE = "release-2c4e6706-r8b"  # R8's city, file for file, with new gardens beside it.
-    LABEL = "R8"
-    ORIGINAL_REFUSAL = "unexpected"  # Its 51 maps are more files than the original has.
+class SealedWithASeal(SealedCompressedRelease):
+    """A release that was sealed with SEAL.json, which names the digest of its SHA256SUMS."""
 
     def test_the_sealed_pins_record_matches_the_version(self):
-        """The release was sealed with SEAL.json, which names the digest of its SHA256SUMS."""
         seal_path = self.city.parent / "SEAL.json"
         if not seal_path.is_file():
             self.skipTest(f"seal missing: {seal_path}")
@@ -2374,7 +2370,14 @@ class InstalledR8Ktx2(SealedCompressedRelease, unittest.TestCase):
         self.assertEqual((seal["release"], seal["city_sums"]), (self.PACKAGE, self.VERSION.sums))
 
 
-class InstalledR8e1Ktx2(SealedCompressedRelease, unittest.TestCase):
+class InstalledR8Ktx2(SealedWithASeal, unittest.TestCase):
+    VERSION = release.R8_KTX2
+    PACKAGE = "release-2c4e6706-r8b"  # R8's city, file for file, with new gardens beside it.
+    LABEL = "R8"
+    ORIGINAL_REFUSAL = "unexpected"  # Its 51 maps are more files than the original has.
+
+
+class InstalledR8e1Ktx2(SealedWithASeal, unittest.TestCase):
     VERSION = release.R8E1_KTX2
     PACKAGE = "release-2c4e6706-r8e1"
     LABEL = "R8E1"

@@ -327,7 +327,6 @@ mod tests {
         (0..=312).map(|step| 0.1 + 0.1 * step as f32)
     }
 
-    /// How Ultra ranges one plant, and which plant that is, for a failed assertion.
     const EVERY_FINEST: [Finest; 4] = [
         Finest::Close,
         Finest::CloseForLonger,
@@ -335,6 +334,7 @@ mod tests {
         Finest::Detail,
     ];
 
+    /// How Ultra ranges one plant, and which plant that is, for a failed assertion.
     struct UltraRanging {
         of: String,
         class: SizeClass,

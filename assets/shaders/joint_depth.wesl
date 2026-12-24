@@ -118,7 +118,9 @@ const DARK_AT_M: f32 = 0.036;
 const LEAST_AT_THE_BOTTOM: f32 = 0.28;
 // Between the walls the stone has the slabs' own colour, read from a mip of texels wide enough to
 // take in little of a joint: 53 cm on the 24 m sheet, 27 cm on the 12 m one. Between these two
-// depths it takes the painted colour's place.
+// depths it takes the painted colour's place. This level and the grain's were measured on the
+// maps that release 2c4e6706-r8e1 took its joint lines from (lines-12), and fit those lines only:
+// measure again when the joints are painted anew.
 const SLAB_COLOUR_LEVEL: f32 = 6.5;
 const PAINTED_TO_M: f32 = 0.005;
 const SLAB_FROM_M: f32 = 0.016;
