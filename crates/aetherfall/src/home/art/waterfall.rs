@@ -10,8 +10,9 @@
 //!   it has dressed the next, so either change takes hold in the second frame after: both falls are
 //!   drawn for about two frames when the real one first stands. When a map or a pipeline can never be
 //!   had, the city keeps its own for the launch, and the log says why.
-//! - **The loading cover** waits for its first drawn frame while it can still come
+//! - **The loading cover** waits for its first ready frame while it can still come
 //!   ([`waterfall_pending`]), so that Home does not open on one fall and change to the other.
+//! - **Out of sight** it costs the card nothing, and it stands all the same (`render.rs`).
 //! - **One clock**, [`WeatherClock`]: Pause, Settings and Reduce Motion hold the water with it.
 //! - **Maps** (`waterfall/maps.rs`) travel with the city's release. Without them there is no row.
 //! - **Its parts:** the water's path (`path.rs`), its light and the quay's lamps (`light.rs`), and the
@@ -80,6 +81,7 @@ enum FallFate {
     Unasked,
     /// A view asked for it, and something of it is still to come.
     Missing,
+    /// Everything it needs was there: it was painted, or the view could show none of it.
     Drawn,
     /// A pipeline of it can never be made, for this reason.
     Failed(String),

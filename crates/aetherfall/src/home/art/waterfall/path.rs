@@ -1,5 +1,6 @@
 //! The path of the falling water: what the water of each fall does at each height, computed once for a
-//! wind and read by the shaders as a table. After the waterfall study's `fall.py`.
+//! wind and read by the shaders as a table. After the waterfall study's `fall.py`. And the boxes that
+//! hold all that the passes paint of it, so that a view that can show none of them costs nothing.
 //!
 //! Lengths are metres and places are from the city root: x east, y up, z south.
 
@@ -222,14 +223,111 @@ pub(super) fn wind_gain(storm: f32) -> f32 {
     FAIR_WIND_GAIN * (1.0 + STORM_WIND * storm)
 }
 
+// ---- Where the fall can be seen ----------------------------------------------------------------
+
+/// A box from the city root that the paint of a pass stays in.
+#[derive(Clone, Copy, Debug)]
+struct PaintBox {
+    low: Vec3,
+    high: Vec3,
+}
+
+/// What the march, the upsampling and the water's depth stay in (`BOX_LOW` and `BOX_HIGH` in
+/// `home_waterfall.wesl`). The loose drops fly inside it too.
+const MARCH_BOX: PaintBox = PaintBox {
+    low: Vec3::new(186.0, -330.0, 274.0),
+    high: Vec3::new(353.0, 1.5, 350.0),
+};
+/// Where `soak` in `home_waterfall_upsample.wesl` lays the fall's shadow on stone. It reaches past
+/// the march's box; the wet stone (`WET_LOW` to `WET_HIGH`) lies inside it.
+const SHADE_BOX: PaintBox = PaintBox {
+    low: Vec3::new(120.0, -200.0, 220.0),
+    high: Vec3::new(330.0, 2.5, 350.0),
+};
+/// How far each box grows on each side before it is looked for. Paint ends on the boxes' faces; a
+/// few metres keep a drop's streak or a rounding there from popping while the camera turns.
+const MARGIN_M: f32 = 4.0;
+/// How far each side of the view is widened: TAA moves the picture by part of a pixel.
+const SIDE_SLACK_PX: f32 = 4.0;
+
+/// Whether a view can show any part of what the fall paints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Sight {
+    OutOfView,
+    InView,
+}
+
+/// What a view sees of the fall. `clip_from_root` takes a place from the city root into the clip
+/// space of a perspective view with reversed, endless depth; `picture` is its size in pixels.
+pub(super) fn sight_of(clip_from_root: Mat4, picture: UVec2) -> Sight {
+    let widened = Vec2::ONE + 2.0 * SIDE_SLACK_PX / picture.as_vec2();
+    let shows_a_box = [MARCH_BOX, SHADE_BOX].into_iter().any(|paint| {
+        !paint
+            .grown(MARGIN_M)
+            .is_outside_one_side(clip_from_root, widened)
+    });
+    if shows_a_box {
+        Sight::InView
+    } else {
+        Sight::OutOfView
+    }
+}
+
+impl PaintBox {
+    fn grown(self, by: f32) -> Self {
+        Self {
+            low: self.low - by,
+            high: self.high + by,
+        }
+    }
+
+    fn corners(self) -> [Vec3; 8] {
+        std::array::from_fn(|corner| {
+            let is_high = BVec3::new(corner & 1 != 0, corner & 2 != 0, corner & 4 != 0);
+            Vec3::select(is_high, self.high, self.low)
+        })
+    }
+
+    /// Whether all corners lie beyond one and the same side of the view. It may say no for a box
+    /// that is out of view, and never yes for one that is in it.
+    fn is_outside_one_side(self, clip_from_root: Mat4, widened: Vec2) -> bool {
+        let shared = self
+            .corners()
+            .into_iter()
+            .map(|corner| sides_beyond(clip_from_root * corner.extend(1.0), widened))
+            .fold(u8::MAX, |shared, sides| shared & sides);
+        shared != 0
+    }
+}
+
+/// One bit for each side of the view that a place in clip space lies beyond: left, right, bottom,
+/// top and behind the near plane, which reversed depth puts where `z` is `w`. Never divided by `w`,
+/// which is negative behind the eye.
+fn sides_beyond(clip: Vec4, widened: Vec2) -> u8 {
+    let reach = widened * clip.w;
+    [
+        clip.x < -reach.x,
+        clip.x > reach.x,
+        clip.y < -reach.y,
+        clip.y > reach.y,
+        clip.z > clip.w,
+    ]
+    .into_iter()
+    .fold(0, |sides, is_beyond| sides << 1 | u8::from(is_beyond))
+}
+
 #[cfg(test)]
 mod tests {
+    use bevy::camera::CameraProjection;
+
     use super::*;
 
     const MARCH_SOURCE: &str = include_str!("../../../../../../assets/shaders/home_waterfall.wesl");
     const WEATHER_SOURCE: &str = include_str!("../../../../../../assets/shaders/home_weather.wesl");
     const SHEET_SOURCE: &str =
         include_str!("../../../../../../assets/shaders/city_flow_prepass.wesl");
+    const SCREEN_SOURCE: &str =
+        include_str!("../../../../../../assets/shaders/home_waterfall_upsample.wesl");
 
     /// Metres fallen after `age` seconds: `age_at` turned round.
     fn fallen_after(age: f64, terminal_mps: f64) -> f64 {
@@ -356,6 +454,126 @@ mod tests {
             let width = format!("const HALF_WIDTH_M: f32 = {:?};", fall.half_width);
             for source in [SHEET_SOURCE, MARCH_SOURCE] {
                 assert!(source.contains(&width), "a shader lost: {width}");
+            }
+        }
+    }
+
+    fn shader_vector(Vec3 { x, y, z }: Vec3) -> String {
+        format!("vec3<f32>({x:?}, {y:?}, {z:?})")
+    }
+
+    #[test]
+    fn the_shaders_keep_the_boxes_the_paint_stays_in() {
+        for (name, corner) in [("BOX_LOW", MARCH_BOX.low), ("BOX_HIGH", MARCH_BOX.high)] {
+            let line = format!("const {name}: vec3<f32> = {};", shader_vector(corner));
+            assert!(MARCH_SOURCE.contains(&line), "the march lost: {line}");
+        }
+        let shade = format!(
+            "any(p < {}) || any(p > {})",
+            shader_vector(SHADE_BOX.low),
+            shader_vector(SHADE_BOX.high)
+        );
+        assert!(SCREEN_SOURCE.contains(&shade), "the shade lost: {shade}");
+    }
+
+    #[test]
+    fn the_wet_stone_lies_in_the_shades_box() {
+        let wet = PaintBox {
+            low: Vec3::new(184.0, -92.0, 262.0),
+            high: Vec3::new(256.0, 2.5, 304.0),
+        };
+        for (name, corner) in [("WET_LOW", wet.low), ("WET_HIGH", wet.high)] {
+            let line = format!("const {name}: vec3<f32> = {};", shader_vector(corner));
+            assert!(SCREEN_SOURCE.contains(&line), "the wet stone lost: {line}");
+        }
+        assert!(wet.low.cmpge(SHADE_BOX.low).all(), "{wet:?}");
+        assert!(wet.high.cmple(SHADE_BOX.high).all(), "{wet:?}");
+    }
+
+    const PICTURE: UVec2 = UVec2::new(2560, 1440);
+    /// Well beyond what the margin and the slack at the sides add to a box.
+    const BEYOND_M: f32 = 3.0 * MARGIN_M;
+    /// Far enough north of the falls that a view to the south has all of both boxes ahead.
+    const NORTH_Z_M: f32 = -100.0;
+
+    fn lens() -> PerspectiveProjection {
+        PerspectiveProjection {
+            aspect_ratio: PICTURE.x as f32 / PICTURE.y as f32,
+            ..default()
+        }
+    }
+
+    fn sight_from(eye: Vec3, direction: Vec3) -> Sight {
+        let camera = Transform::from_translation(eye).looking_to(direction, Vec3::Y);
+        let clip_from_root = lens().get_clip_from_view() * camera.to_matrix().inverse();
+        sight_of(clip_from_root, PICTURE)
+    }
+
+    #[test]
+    fn a_view_of_the_falls_sees_them_and_a_view_away_does_not() {
+        let eye = Vec3::new(222.0, 60.0, 150.0);
+        assert_eq!(sight_from(eye, LIP - eye), Sight::InView);
+        assert_eq!(sight_from(eye, Vec3::NEG_Z), Sight::OutOfView);
+        let west_of_both = Vec3::new(100.0, 60.0, 150.0);
+        assert_eq!(sight_from(west_of_both, Vec3::NEG_X), Sight::OutOfView);
+    }
+
+    /// A view to the south has east on its left. Each side is met by the box edge that reaches
+    /// farthest into it, at the far end of the boxes, where the view is widest.
+    #[test]
+    fn a_fall_just_inside_a_side_is_seen_and_one_just_beyond_it_is_not() {
+        let half_height = (lens().fov / 2.0).tan();
+        let half_width = half_height * lens().aspect_ratio;
+        let deepest = 350.0 - NORTH_Z_M;
+        let middle_x = 237.0;
+        // The side, the eye with the fall exactly on it, and the way out of view from there.
+        let sides = [
+            (
+                "left",
+                Vec3::new(120.0 - half_width * deepest, 0.0, 0.0),
+                Vec3::NEG_X,
+            ),
+            (
+                "right",
+                Vec3::new(353.0 + half_width * deepest, 0.0, 0.0),
+                Vec3::X,
+            ),
+            (
+                "top",
+                Vec3::new(middle_x, -330.0 - half_height * deepest, 0.0),
+                Vec3::NEG_Y,
+            ),
+            (
+                "bottom",
+                Vec3::new(middle_x, 2.5 + half_height * deepest, 0.0),
+                Vec3::Y,
+            ),
+        ];
+        for (side, on_it, outward) in sides {
+            let eye = on_it + NORTH_Z_M * Vec3::Z;
+            let inside = sight_from(eye - outward, Vec3::Z);
+            let beyond = sight_from(eye + outward * BEYOND_M, Vec3::Z);
+            assert_eq!(inside, Sight::InView, "{side}");
+            assert_eq!(beyond, Sight::OutOfView, "{side}");
+        }
+    }
+
+    #[test]
+    fn a_fall_behind_the_camera_is_not_seen() {
+        let eye = Vec3::new(237.0, 0.0, 350.0 + BEYOND_M);
+        assert_eq!(sight_from(eye, Vec3::Z), Sight::OutOfView);
+    }
+
+    #[test]
+    fn a_camera_in_a_box_sees_the_fall_whichever_way_it_looks() {
+        let eyes = [
+            Vec3::new(250.0, -100.0, 300.0),
+            // Against a face of the march's box, deep below the shade's.
+            Vec3::new(352.9, -329.9, 349.9),
+        ];
+        for eye in eyes {
+            for way in [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z, Vec3::ONE] {
+                assert_eq!(sight_from(eye, way), Sight::InView, "{eye} toward {way}");
             }
         }
     }

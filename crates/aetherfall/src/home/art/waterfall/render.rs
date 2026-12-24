@@ -8,6 +8,9 @@
 //! - **Whole or not at all.** Nothing is drawn before every pipeline is there that any setting of
 //!   Home can ask for, so that a changed setting leaves no gap. Each frame tells the main world what
 //!   became of the fall ([`FallFate`]), and that one keeps the city's own fall where this one is not.
+//! - **Nothing out of sight.** A view that can show no part of the fall records none of its passes
+//!   ([`sight_of`]). Nothing of the fall is kept from frame to frame, so the first frame that can
+//!   show it draws it whole.
 
 use std::iter;
 
@@ -73,7 +76,7 @@ use super::{
         sea::{self, SeaBindGroup},
     },
     FallFate, HeldFall, HomeFall, golden_share,
-    path::{LIP, PathRow, path_table},
+    path::{LIP, PathRow, Sight, path_table, sight_of},
     wrapped_seconds,
 };
 
@@ -208,7 +211,7 @@ impl FallUniform {
         } = camera;
         let full = full.as_vec2();
         let view_from_world = view.world_from_view.to_matrix().inverse();
-        let clip_now = view.clip_from_view * view_from_world;
+        let clip_now = unjittered_clip_from_world(view);
         let mut jittered = view.clip_from_view;
         if let Some(jitter) = jitter {
             jitter.jitter_projection(&mut jittered, full);
@@ -253,6 +256,11 @@ impl FallUniform {
             forward: view.world_from_view.forward().extend(0.0),
         }
     }
+}
+
+/// The view's camera without TAA's jitter.
+fn unjittered_clip_from_world(view: &ExtractedView) -> Mat4 {
+    view.clip_from_view * view.world_from_view.to_matrix().inverse()
 }
 
 /// Which pixel of its block a texel marches: another one each `gathered` frame of TAA, so that the
@@ -922,6 +930,12 @@ impl FallViewItem<'_, '_> {
         let eye = self.view.world_from_view.translation() - self.fall.root;
         eye.distance(LIP) < DROPS_WITHIN_M
     }
+
+    fn sight(&self) -> Sight {
+        let clip_from_root =
+            unjittered_clip_from_world(self.view) * Mat4::from_translation(self.fall.root);
+        sight_of(clip_from_root, self.view.viewport.zw())
+    }
 }
 
 /// Everything of the render world that a frame of the waterfall binds.
@@ -1102,6 +1116,9 @@ fn soak_the_stone(view: ViewQuery<FallView>, resources: FallResources, mut ctx: 
     else {
         return;
     };
+    if view.sight() == Sight::OutOfView {
+        return;
+    }
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let time_span = diagnostics.time_span(ctx.command_encoder(), "home_waterfall_stone");
@@ -1111,7 +1128,7 @@ fn soak_the_stone(view: ViewQuery<FallView>, resources: FallResources, mut ctx: 
     time_span.end(ctx.command_encoder());
 }
 
-/// The water over everything drawn so far, the drops, and what TAA has to know of both.
+/// Paints the fall where the view can see it, once everything it needs is there.
 fn draw_the_fall(
     view: ViewQuery<FallView>,
     resources: FallResources,
@@ -1122,20 +1139,32 @@ fn draw_the_fall(
     let Some(frame) = resources.frame(&view) else {
         return;
     };
+    in_frame.0 = show_the_fall(view.sight(), || paint_the_fall(&mut ctx, &view, &frame));
+}
+
+/// A ready fall stands, in the picture or not: a view that looks away must not bring the city's own
+/// fall back, and the loading cover must not wait for a fall nobody looks at.
+fn show_the_fall(sight: Sight, paint: impl FnOnce()) -> FallFate {
+    if sight == Sight::InView {
+        paint();
+    }
+    FallFate::Drawn
+}
+
+/// The water over everything drawn so far, the drops, and what TAA has to know of both.
+fn paint_the_fall(ctx: &mut RenderContext, view: &FallViewItem, frame: &FallFrame) {
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let time_span = diagnostics.time_span(ctx.command_encoder(), "home_waterfall");
-    march_the_fall(&mut ctx, view.targets, &frame);
-    paint(&mut ctx, &view, &frame, frame.upsample);
+    march_the_fall(ctx, view.targets, frame);
+    paint(ctx, view, frame, frame.upsample);
     if view.is_near_the_lip() {
-        scatter_the_drops(&mut ctx, &view, &frame);
+        scatter_the_drops(ctx, view, frame);
     }
     if view.pipelines.motion == Motion::Read {
-        hold_the_depth(&mut ctx, view.prepass, &frame);
+        hold_the_depth(ctx, view.prepass, frame);
     }
     time_span.end(ctx.command_encoder());
-
-    in_frame.0 = FallFate::Drawn;
 }
 
 fn fill_grid(ctx: &mut RenderContext, pipeline: &ComputePipeline, group: &BindGroup) {
@@ -1255,7 +1284,10 @@ fn hold_the_depth(ctx: &mut RenderContext, prepass: &ViewPrepassTextures, frame:
 mod tests {
     use bevy::{platform::collections::HashSet, shader::ShaderCacheError};
 
-    use super::*;
+    use super::{
+        super::{FallMaps, FallStage},
+        *,
+    };
 
     const MARCH_SOURCE: &str = include_str!("../../../../../../assets/shaders/home_waterfall.wesl");
 
@@ -1282,6 +1314,16 @@ mod tests {
             .filter_map(|line| line.split_once(':').map(|(name, _)| name))
             .collect();
         assert_eq!(fields, FallUniform::FIELDS);
+    }
+
+    #[test]
+    fn a_fall_out_of_sight_is_not_painted_and_still_stands() {
+        let mut held = HeldFall::Held {
+            maps: FallMaps::blank(),
+            stage: FallStage::Awaited,
+        };
+        held.hear_of(show_the_fall(Sight::OutOfView, || panic!("painted")));
+        assert!(held.stands());
     }
 
     #[test]
