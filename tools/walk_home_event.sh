@@ -55,9 +55,9 @@ play() {
     cp -- "$staged" "$save"
     walk_settings 'display.mode = windowed' "display.size = ${width}x${height}" >"$settings"
 
-    # Return closes the Say card. A free Bench opens on its first job, so a click leaves Bench 1
-    # idle (cards.rs tests the point); Return then closes the panel with no command. At --speed 4 and
-    # 3x a Home day lasts 5 s.
+    # Return closes the Say card. A free Bench opens on its first job that costs nothing, so a click
+    # leaves Bench 1 idle (cards.rs tests the point); Return then closes the panel with no command.
+    # At --speed 4 and 3x a Home day lasts 5 s.
     steps='waitlog:Home\s3601:\sloaded\s.*\.ron\shash\s[0-9a-f]{16}:60'
     steps="$steps resize:roadside:$width:$height sleep:2 key:Return:0.1 sleep:1"
     steps="$steps at:$((width / 2)):$idle_y drag:1:0:0:0.1 sleep:0.5 key:Return:0.1 sleep:1"
