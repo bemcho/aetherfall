@@ -13,7 +13,8 @@
 //! A node that turns (`art/turning.rs`) is not taken in the pose its file holds it in but as the
 //! round space it sweeps over a whole turn, so the map stands for every angle of it.
 //!
-//! Of a lantern's levels (`art/lanterns.rs`), which stand in one place, one alone is read.
+//! Of the levels of a lantern or a window (`art/levels.rs`), which stand in one place, one alone is
+//! read.
 //!
 //! `ground.rs` keeps from the same reading where the island ends a look.
 

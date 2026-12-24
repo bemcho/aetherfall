@@ -124,36 +124,59 @@ fn all_panes_share_one_material_and_each_carries_its_windows_tag() {
     assert_eq!(cover_misses(&mut app), [""; 0]);
 }
 
-/// The city loads its shared maps held in main memory, and only what a model's own material binds
-/// is released for it. No model binds the rooms.
-#[test]
-fn the_pictures_of_the_rooms_go_to_the_graphics_card() {
-    let mut app = pane_app();
+/// Puts the pictures of the rooms into main memory only, as the city loads its shared maps.
+fn hold_the_pictures(app: &mut App) -> [Handle<Image>; 2] {
     let pictures = room_pictures(app.world().get_resource::<NewCity>()).expect("both are listed");
+    let mut images = app.world_mut().resource_mut::<Assets<Image>>();
     for picture in &pictures {
         let held = Image {
             asset_usage: RenderAssetUsages::MAIN_WORLD,
             ..default()
         };
-        app.world_mut()
-            .resource_mut::<Assets<Image>>()
-            .insert(picture.id(), held)
-            .expect("a loading handle");
+        images.insert(picture.id(), held).expect("a known handle");
     }
-    let usages = |app: &App| {
-        let images = app.world().resource::<Assets<Image>>();
-        pictures
-            .each_ref()
-            .map(|picture| images.get(picture).expect("the picture").asset_usage)
-    };
+    pictures
+}
+
+fn usages(app: &App, pictures: &[Handle<Image>; 2]) -> [RenderAssetUsages; 2] {
+    let images = app.world().resource::<Assets<Image>>();
+    pictures
+        .each_ref()
+        .map(|picture| images.get(picture).expect("the picture").asset_usage)
+}
+
+/// Only what a model's own material binds is released for it, and no model binds the rooms.
+#[test]
+fn the_pictures_of_the_rooms_go_to_the_graphics_card() {
+    let mut app = pane_app();
+    let pictures = hold_the_pictures(&mut app);
     app.update();
-    assert_eq!(usages(&app), [RenderAssetUsages::MAIN_WORLD; 2], "no pane");
+    let held = [RenderAssetUsages::MAIN_WORLD; 2];
+    assert_eq!(usages(&app, &pictures), held, "no pane");
 
     let plain = source(&mut app);
     pane(&mut app, &plain, &window(0));
     app.update();
 
-    assert_eq!(usages(&app), [RenderAssetUsages::RENDER_WORLD; 2]);
+    assert_eq!(
+        usages(&app, &pictures),
+        [RenderAssetUsages::RENDER_WORLD; 2]
+    );
+}
+
+#[test]
+fn the_pictures_wait_until_the_city_draws() {
+    let mut app = pane_app();
+    let plain = source(&mut app);
+    pane(&mut app, &plain, &window(0));
+    app.update();
+    let pictures = hold_the_pictures(&mut app);
+    app.insert_resource(NewCity::awaiting());
+
+    app.update();
+
+    let held = [RenderAssetUsages::MAIN_WORLD; 2];
+    assert_eq!(usages(&app, &pictures), held);
 }
 
 #[test]
