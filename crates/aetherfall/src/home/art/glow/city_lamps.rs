@@ -78,12 +78,12 @@ fn model_of(material: &Handle<StandardMaterial>) -> Option<&str> {
     material.path()?.path().file_stem()?.to_str()
 }
 
+/// The meshes of the model that have just arrived, without the fans of the roofs.
+type Arrived = (Added<GltfMaterialName>, Without<Fan>);
+
 fn note_lamp_parts(
     mut commands: Commands,
-    arrived: Query<
-        (Entity, &GltfMaterialName, &MeshMaterial3d<StandardMaterial>),
-        (Added<GltfMaterialName>, Without<Fan>),
-    >,
+    arrived: Query<(Entity, &GltfMaterialName, &MeshMaterial3d<StandardMaterial>), Arrived>,
 ) {
     for (mesh, name, MeshMaterial3d(material)) in &arrived {
         if is_lamp(&name.0, model_of(material)) {
