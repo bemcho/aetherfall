@@ -1,11 +1,11 @@
 //! The city's copper barrel roofs. The part `barrel-roofs` holds a node for each, in three levels,
 //! with a fan of amber glass in its two ends.
 //!
-//! - **Its name.** A roof's node is called `HOUSE.roof-N`. From that comes the evening of its fans:
-//!   they light up and go dark at the hours of a window of that house, never all together, and none
-//!   burns through the night. Both fans of a roof are one lamp.
-//! - **The glow.** The model gives the glow of full light. Each roof's fans wear a copy of the
-//!   model's material of their own, because a material has one glow for all that wear it.
+//! - **Its name.** A roof's node is called `HOUSE.roof-N`. From that comes the evening of its fans
+//!   ([`Lamp::of_fan`]), one of those the windows have: they light up and go dark house by house,
+//!   some stay dark, and none burns into the dawn. Both fans of a roof are one lamp.
+//! - **The glow.** The model gives the glow of full light. Each mesh of fans wears a copy of the
+//!   model's material of its own, because a material has one glow for all that wear it.
 //! - **`gt_*`.** None fits: the template sets no model's glow by the hour.
 
 use bevy::{asset::AssetEventSystems, gltf::GltfMaterialName, prelude::*};
@@ -13,7 +13,7 @@ use bevy::{asset::AssetEventSystems, gltf::GltfMaterialName, prelude::*};
 use super::{
     glow::UpdateGlow,
     levels::{Family, Level},
-    windows::{self, BurningLamps, Lamp},
+    windows::{BurnLamps, BurningLamps, Lamp},
 };
 
 /// The middle level's outline lies up to 4 cm beside the near one's, less than a drawn point from
@@ -29,7 +29,8 @@ pub(super) const FAMILY: Family = Family {
     far_from_m: 320.0,
 };
 
-/// The model's name for the glass of the fans. The lanterns wear it too.
+/// What the model's name for the glass of the fans begins with; Blender numbers a copy. The lanterns
+/// wear it too.
 const FAN: &str = "Lantern | Glass";
 /// Between a house's name and the number of its roof.
 const ROOF_MARK: &str = ".roof-";
@@ -44,7 +45,7 @@ pub(super) struct Fan {
 pub(in crate::home) fn add(app: &mut App) {
     app.add_systems(
         PostUpdate,
-        (note_fans, light_the_fans.after(windows::burn_the_lamps))
+        (note_fans, light_the_fans.after(BurnLamps))
             .chain()
             // The lanterns leave out what is noted here.
             .before(UpdateGlow)
@@ -76,7 +77,10 @@ fn note_fans(
     names: Query<&Name>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    for (mesh, _, MeshMaterial3d(shared)) in arrived.iter().filter(|(_, name, _)| name.0 == FAN) {
+    for (mesh, _, MeshMaterial3d(shared)) in arrived
+        .iter()
+        .filter(|(_, name, _)| name.0.starts_with(FAN))
+    {
         let mut nodes = parents.iter_ancestors(mesh);
         let Some(lamp) = nodes.find_map(|node| lamp_of(names.get(node).ok()?)) else {
             continue;
@@ -186,6 +190,39 @@ mod tests {
             app.update();
             assert_eq!(glow_of(&app, fan), GLOW * share);
         }
+    }
+
+    #[test]
+    fn a_numbered_copy_of_the_glass_is_a_fan_too() {
+        let mut app = roof_app();
+        let shared = glass(&mut app);
+        let copy = format!("{FAN}.001");
+        let fan = spawn(&mut app, "rc-16-northwest-courtyard.roof-0", &copy, &shared);
+
+        app.update();
+
+        assert!(app.world().get::<Fan>(fan).is_some());
+    }
+
+    #[test]
+    fn lamps_that_stand_still_write_no_material() {
+        let mut app = roof_app();
+        let shared = glass(&mut app);
+        spawn(&mut app, "rc-16-northwest-courtyard.roof-0", FAN, &shared);
+        let written = |app: &mut App| {
+            app.update();
+            let mut events = app
+                .world_mut()
+                .resource_mut::<Messages<AssetEvent<StandardMaterial>>>();
+            let is_write = |event: &AssetEvent<_>| matches!(event, AssetEvent::Modified { .. });
+            events.drain().filter(is_write).count()
+        };
+        written(&mut app);
+        written(&mut app);
+
+        assert_eq!(written(&mut app), 0, "the lamps stand still");
+        app.insert_resource(BurningLamps::all_at(0.5));
+        assert_eq!(written(&mut app), 1, "the lamps have moved");
     }
 
     #[test]

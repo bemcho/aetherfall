@@ -55,7 +55,7 @@ const WAKING_PACE: Pace = Pace {
 const NEXT_LAMP: usize = 113;
 /// The tick by which the fan of a barrel roof begins to go out, its house's delay not counted. A
 /// fan is as large as a whole room, and one that burned all night would be all there is to see.
-const FANS_OUT_BY: f32 = 236.0;
+const FANS_OUT_BY: f32 = 234.0;
 /// From one window of a house to the next, so that each house has some of every kind.
 const NEXT_WINDOW: usize = 25;
 /// Spreads the hours of going out evenly, whatever the order of coming on.
@@ -186,7 +186,8 @@ impl Lamp {
         Self::of_house(house, evening)
     }
 
-    /// The lamp behind the fans of the roof `number` of `house`: dark before midnight, or all night.
+    /// The lamp behind the fans of the roof `number` of `house`. Its evening ends before the dawn, or
+    /// it has none; as any lamp it may wake for a while late in a night ([`wakings`]).
     pub(in crate::home::art) fn of_fan(house: &str, number: usize) -> Self {
         let early: Vec<usize> = evenings()
             .enumerate()
@@ -407,8 +408,8 @@ mod tests {
         let at_their_most = (180_u16..230).map(|tick| burning(f32::from(tick))).max();
         let at_their_most = at_their_most.expect("fifty ticks");
         assert!((12..=27).contains(&at_their_most), "{at_their_most} burn");
-        // The latest begins to go out at 236, up to five ticks later in a late house.
-        assert!(hours(3, 150).all(|Hour(tick)| burning(tick) == 0));
+        // The latest begins to go out at 234, up to five ticks later in a late house.
+        assert!(hours(0, 150).all(|Hour(tick)| burning(tick) == 0));
     }
 
     #[test]

@@ -250,7 +250,11 @@ pub(in crate::home) fn add(app: &mut App) {
             drop_panes_without_a_source,
             swap_in_panes.run_if(available()),
             release_the_rooms.run_if(city::drawn),
-            (glide_to_the_clock, burn_the_lamps, follow_the_hour)
+            (
+                glide_to_the_clock,
+                burn_the_lamps.in_set(BurnLamps),
+                follow_the_hour,
+            )
                 .chain()
                 .run_if(in_state(AppState::Home))
                 .run_if(resource_exists::<HomeGame>),
@@ -472,6 +476,10 @@ fn glide_to_the_clock(game: Res<HomeGame>, time: Res<Time>, mut shown: ResMut<Sh
     shown.0 = Some(hour);
 }
 
+/// When [`BurningLamps`] takes the hour of this picture.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct BurnLamps;
+
 /// How far each lamp burns at the shown hour, for what glows without being a pane.
 #[derive(Resource, PartialEq)]
 pub(super) struct BurningLamps([f32; LAMPS]);
@@ -492,11 +500,7 @@ impl BurningLamps {
     }
 }
 
-pub(super) fn burn_the_lamps(
-    game: Res<HomeGame>,
-    shown: Res<ShownHour>,
-    mut lamps: ResMut<BurningLamps>,
-) {
+fn burn_the_lamps(game: Res<HomeGame>, shown: Res<ShownHour>, mut lamps: ResMut<BurningLamps>) {
     if let Some(hour) = shown.0 {
         lamps.set_if_neq(BurningLamps(evening::shares(hour, night_of(&game))));
     }
