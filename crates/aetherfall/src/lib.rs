@@ -7,6 +7,7 @@ mod camera;
 pub mod capture;
 mod convert;
 pub mod driver;
+mod engine_shader;
 mod fog;
 mod frame_rate;
 mod graphics;
