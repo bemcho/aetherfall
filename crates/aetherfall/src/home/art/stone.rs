@@ -949,14 +949,14 @@ fn swap_in_stone(
         let border = additions.borders.of(source, material, name);
         let family = map.and_then(|map| map.family);
         let relief = additions.reliefs.of(material, family);
-        let grain = (map.is_some() || border.is_some())
+        let grain_maps = (map.is_some() || border.is_some())
             .then(|| {
                 let grain = Grain::of_stone(family, name);
                 additions.grains.of(material, grain)
             })
             .flatten();
         let laying = map.map(|map| map.laying);
-        let Some(variation) = look.variation(laying, border, relief, grain) else {
+        let Some(variation) = look.variation(laying, border, relief, grain_maps) else {
             // Other code may have replaced a weathered mesh's material: that one wins.
             commands.entity(mesh).remove::<(
                 MeshMaterial3d<StoneMaterial>,

@@ -43,8 +43,11 @@ pub(super) const SOURCE: &str = include_str!("../../../../../../assets/shaders/n
 /// Set for a stone that wears the grain.
 pub(super) const GRAIN_DEF: &str = "STONE_GRAIN";
 
-/// The stone family that is paving, in `STONE_FAMILIES`.
-const PAVING: &str = "flags";
+/// The stone families that are walked on: the paving, and the bare rock between the alleys.
+const FLOOR_FAMILIES: [&str; 2] = ["flags", "rock-floor"];
+/// The stones with maps of their own that are walked on: the compass, under its names in both tiers,
+/// and the canal's quay.
+const FLOORS_OF_THEIR_OWN: [&str; 3] = ["Limestone", "Limestone.001", "Canal | Floor"];
 /// How the names of the great stairs' materials begin. Their steps wear the maps of walls.
 const STAIRS: &str = "Stairs |";
 
@@ -58,10 +61,16 @@ pub(super) enum Grain {
 }
 
 impl Grain {
+    const ALL: [Self; 2] = [Self::Floor, Self::Building];
+
     /// The grain of a stone with the shared maps of `family` whose material is called `name`.
     pub(super) fn of_stone(family: Option<&str>, name: Option<&str>) -> Self {
+        let is_floor = match family {
+            Some(family) => FLOOR_FAMILIES.contains(&family),
+            None => name.is_some_and(|name| FLOORS_OF_THEIR_OWN.contains(&name)),
+        };
         let is_stairs = name.is_some_and(|name| name.starts_with(STAIRS));
-        if family == Some(PAVING) || is_stairs {
+        if is_floor || is_stairs {
             Self::Floor
         } else {
             Self::Building
@@ -138,22 +147,35 @@ pub(super) fn lift_off(stone: &mut StandardMaterial) {
 #[derive(SystemParam)]
 pub(super) struct Grains<'w, 's> {
     city: Option<Res<'w, NewCity>>,
-    has_told_of_a_city_without: Local<'s, bool>,
+    has_told_what_is_missing: Local<'s, bool>,
 }
 
 impl Grains<'_, '_> {
-    /// What `grain` can be drawn by on `material`: both its slots have to be free. The first time
-    /// that the city lists no maps for any grain is told of.
+    /// What `grain` can be drawn by on `material`: both its slots have to be free. What the
+    /// city's list lacks is told once.
     pub(super) fn of(&mut self, material: &StandardMaterial, grain: Grain) -> Option<GrainMaps> {
         if material.occlusion_texture.is_some() || material.depth_map.is_some() {
             return None;
         }
         let city = self.city.as_ref()?;
-        let maps = GrainMaps::of_release(grain, |path| city.shared_map(&in_the_city(path)));
-        if maps.is_none() && !std::mem::replace(&mut *self.has_told_of_a_city_without, true) {
-            info!("City grain: the city lists no maps for it, its stone stays plain up close");
+        if !std::mem::replace(&mut *self.has_told_what_is_missing, true) {
+            tell_what_is_missing(city);
         }
-        maps
+        GrainMaps::of_release(grain, |path| city.shared_map(&in_the_city(path)))
+    }
+}
+
+/// A city with one grain is whole. One without any is an older one, one with half a pair is broken.
+fn tell_what_is_missing(city: &NewCity) {
+    let lists = |path: &str| city.shared_map(&in_the_city(path)).is_some();
+    let listed = Grain::ALL.map(|grain| (grain, lists(grain.relief()), lists(grain.surface())));
+    for (grain, has_relief, has_surface) in listed {
+        if has_relief != has_surface {
+            warn!("City grain: the city lists only one of the two maps of {grain:?}");
+        }
+    }
+    if !listed.iter().any(|&(_, relief, surface)| relief && surface) {
+        info!("City grain: the city lists no maps for it, its stone stays plain up close");
     }
 }
 
@@ -333,27 +355,30 @@ mod tests {
         "modules/maps/floor-stone-relief.ktx2",
         "modules/maps/floor-stone-surface.ktx2",
     ];
-    const RELIEF_MAP: Handle<Image> = uuid_handle!("7c1d3c52-93a8-4a9e-8b1e-54f0b7d2c6a9");
-    const SURFACE_MAP: Handle<Image> = uuid_handle!("1f0a6a5e-6d0b-4c12-8d27-0c4b9a1e7f31");
+    /// A stand-in for each of [`ALL_MAPS`].
+    const STAND_INS: [Handle<Image>; 4] = [
+        uuid_handle!("7c1d3c52-93a8-4a9e-8b1e-54f0b7d2c6a9"),
+        uuid_handle!("1f0a6a5e-6d0b-4c12-8d27-0c4b9a1e7f31"),
+        uuid_handle!("c4e0b9d6-2f57-4d83-a1c9-7be35a08f642"),
+        uuid_handle!("5a92e7f1-0d3c-46b8-b75e-e1d4c82a9f07"),
+    ];
 
     #[test]
     fn a_release_has_a_grain_only_with_both_its_maps_and_lends_it_to_the_other() {
         use Grain::{Building, Floor};
-        let maps_of = |grain: Grain, listed: &[&str]| {
-            let shared_map = |path: &str| {
-                let map = if path.ends_with("relief.ktx2") {
-                    RELIEF_MAP
-                } else {
-                    SURFACE_MAP
-                };
-                listed.contains(&path).then_some(map)
-            };
-            GrainMaps::of_release(grain, shared_map)
+        let stand_in = |path: &str| {
+            let place = ALL_MAPS.iter().position(|map| *map == path);
+            STAND_INS[place.expect("a map of a grain")].clone()
         };
-        let both = Some(GrainMaps {
-            relief: RELIEF_MAP,
-            surface: SURFACE_MAP,
-        });
+        let maps_of = |grain: Grain, listed: &[&str]| {
+            GrainMaps::of_release(grain, |path| listed.contains(&path).then(|| stand_in(path)))
+        };
+        let whole = |grain: Grain| {
+            Some(GrainMaps {
+                relief: stand_in(grain.relief()),
+                surface: stand_in(grain.surface()),
+            })
+        };
 
         for grain in [Floor, Building] {
             assert_eq!(maps_of(grain, &[]), None);
@@ -363,13 +388,14 @@ mod tests {
             assert_eq!(maps_of(grain, &mixed), None, "halves of two grains");
             for listed in [grain, grain.other()] {
                 let maps = [listed.relief(), listed.surface()];
-                assert_eq!(maps_of(grain, &maps), both, "{grain:?} from {listed:?}");
+                assert_eq!(maps_of(grain, &maps), whole(listed), "{grain:?}");
             }
+            assert_eq!(maps_of(grain, &ALL_MAPS), whole(grain), "its own first");
         }
     }
 
     #[test]
-    fn paving_and_the_great_stairs_are_floors_and_all_other_stone_is_building() {
+    fn what_is_walked_on_is_floor_and_all_other_stone_is_building() {
         let table = [
             (Some("flags"), Some("Houses | Paving"), Grain::Floor),
             (Some("flags"), None, Grain::Floor),
@@ -382,7 +408,13 @@ mod tests {
             (Some("coping"), Some("Houses | Lime"), Grain::Building),
             (Some("ashlar"), Some("Retaining stone"), Grain::Building),
             (Some("bank-rock"), None, Grain::Building),
-            (None, Some("Limestone"), Grain::Building),
+            (Some("rock-floor"), None, Grain::Floor),
+            (Some("house-rift"), None, Grain::Building),
+            (None, Some("Limestone"), Grain::Floor),
+            (None, Some("Limestone.001"), Grain::Floor),
+            (Some("coping"), Some("Limestone"), Grain::Building),
+            (None, Some("Canal | Floor"), Grain::Floor),
+            (None, Some("Canal | Tide"), Grain::Building),
         ];
         for (family, name, expected) in table {
             assert_eq!(
@@ -578,6 +610,28 @@ mod tests {
             }
             assert_eq!(log.matches("City grain:").count(), 0, "{log}");
         }
+    }
+
+    #[test]
+    fn a_city_with_half_a_grain_warns_once_and_wears_the_whole_one() {
+        let scratch = Scratch::new("city-grain-half-listed");
+        let mut app = stone_app(&[]);
+        log_on_this_thread(&mut app);
+        let whole = Grain::Building;
+        list_maps(
+            &mut app,
+            &[whole.relief(), whole.surface(), Grain::Floor.relief()],
+        );
+        let stones = ["flags", "ashlar"].map(|family| wall(&mut app, family));
+
+        let log = logged_by(&scratch, || switch(&mut app, SurfaceDetail::Procedural));
+
+        for stone in stones {
+            assert_grained(&app, stone, whole, "the whole one");
+        }
+        let told = "only one of the two maps of Floor";
+        assert_eq!(log.matches(told).count(), 1, "{log}");
+        assert_eq!(log.matches("City grain:").count(), 1, "{log}");
     }
 
     #[test]
