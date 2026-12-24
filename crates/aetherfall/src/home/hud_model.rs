@@ -222,15 +222,16 @@ pub fn purse_view(
     headroom_lp: i32,
     income_per_day: Aether60,
 ) -> PurseView {
-    let discovery = &data.jobs.long_count.discovery;
     // Pausing research frees the bench while the discovery stays Running.
-    let holding_lp = if ledger.discoveries.get(discovery) == Some(&DiscoveryState::Running) {
-        data.entry(discovery)
-            .and_then(|entry| entry.cost)
-            .map(|cost| cost.headroom_lp)
-    } else {
-        None
-    };
+    let holding_lp = data
+        .jobs
+        .research
+        .topics
+        .iter()
+        .find(|topic| ledger.discoveries.get(&topic.discovery) == Some(&DiscoveryState::Running))
+        .and_then(|topic| data.entry(&topic.discovery))
+        .and_then(|entry| entry.cost)
+        .map(|cost| cost.headroom_lp);
 
     PurseView {
         aether: purse_aether(ledger.aether),
@@ -455,7 +456,7 @@ fn shown_project<'a>(ledger: &'a Ledger, data: &HomeData, bench: &Bench) -> Opti
     if let Some(id) = bench.project {
         return ledger.projects.get(&id);
     }
-    let research_bench = BenchId(data.jobs.long_count.bench);
+    let research_bench = BenchId(data.jobs.research.bench);
     if bench.id != research_bench {
         return None;
     }
@@ -725,7 +726,9 @@ pub fn alert_for(
         | HomeEvent::EventOpened { .. }
         | HomeEvent::EventAnswered { .. }
         | HomeEvent::BenchAway { .. }
-        | HomeEvent::BenchBack { .. } => None,
+        | HomeEvent::BenchBack { .. }
+        // The card's alert comes from its `PromptOpened`.
+        | HomeEvent::QuietSayNamed { .. } => None,
     }
 }
 
@@ -788,6 +791,8 @@ fn prompt_parts<'a>(
         Prompt::FreeUse => ("free_use", Some(Place::CovenantLamp), None),
         Prompt::Event { id } => ("event", Some(event_place(id, layout)), Some(id.as_str())),
         Prompt::Leads { project } => ("leads", project_hall(ledger, *project), None),
+        // Its card and words come with the screen of the Quiet Say.
+        Prompt::QuietSay { .. } => return None,
     };
     Some(parts)
 }
@@ -873,7 +878,7 @@ mod tests {
     fn paused_research_holds_lp_and_frees_the_bench() {
         let mut sim = home();
         start_day1(&mut sim);
-        let bench = BenchId(sim.data().jobs.long_count.bench);
+        let bench = BenchId(sim.data().jobs.research.bench);
         act(&mut sim, HomeAction::Stop { bench });
 
         let purse = purse_view(sim.ledger(), sim.data(), 250, sim.income_per_day());

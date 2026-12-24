@@ -71,10 +71,10 @@ impl KiteLifetime {
     }
 }
 
-/// The kite is the Trial of Long Count and of a question.
+/// The kite is the Trial of a research topic and of a question.
 fn flies_the_kite(job: &Job, data: &HomeData) -> bool {
     match job {
-        Job::Research { discovery } => *discovery == data.jobs.long_count.discovery,
+        Job::Research { discovery } => data.jobs.research.topic(discovery).is_some(),
         Job::AskQuestion => true,
         Job::MendingNets | Job::ReadyUse { .. } => false,
     }
@@ -106,7 +106,7 @@ mod tests {
     }
 
     fn long_count_project(sim: &HomeSim) -> ProjectId {
-        let bench = usize::from(sim.data().jobs.long_count.bench);
+        let bench = usize::from(sim.data().jobs.research.bench);
         sim.ledger().benches[bench].project.unwrap()
     }
 

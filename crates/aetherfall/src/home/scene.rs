@@ -460,7 +460,7 @@ type Cases<'w, 's> =
 fn sealed_case_spot(game: &HomeGame) -> Option<CaseSpot> {
     case_spot(
         game.sim.ledger(),
-        &game.sim.data().jobs.long_count.discovery,
+        &game.sim.data().jobs.research.topics[0].discovery,
     )
 }
 

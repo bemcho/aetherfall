@@ -863,12 +863,14 @@ mod tests {
         sim
     }
 
-    /// Puts `bench`, when it is free, on the first job its hall offers.
+    /// Puts `bench`, when it is free, on the first job its hall offers, the second topic left
+    /// alone.
     fn put_to_work(sim: &mut HomeSim, bench: BenchId) {
         if sim.ledger().benches[usize::from(bench.0)].project.is_some() {
             return;
         }
-        let job = sim.offers(bench).into_iter().next();
+        let mut offers = sim.offers(bench).into_iter();
+        let job = offers.find(|job| !matches!(job, JobChoice::Research { .. }));
         let job = job.expect("the hall offers a free Bench a job");
         act_accepted(sim, HomeAction::Assign { bench, job });
     }

@@ -8,7 +8,10 @@ use crate::{
     question::{self, QuestionJob},
     time::BenchDays,
 };
-use af_cards::pack::SlicePack;
+use af_cards::{
+    pack::SlicePack,
+    tree::{Cost, TreeEntry},
+};
 use af_sim::fixed::{Aether60, aether};
 use serde::{Deserialize, Serialize};
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
@@ -52,7 +55,7 @@ pub fn offers(
     if b.away.is_some() || b.project.is_some() {
         return vec![];
     }
-    let mut choices: Vec<_> = research_offer(state, data).into_iter().collect();
+    let mut choices: Vec<_> = research_offers(state, data).collect();
     if l.day > data.jobs.mending_nets.fixed_to_day {
         choices.push(JobChoice::MendingNets);
     }
@@ -62,18 +65,30 @@ pub fn offers(
     choices.retain(|choice| data.jobs.hall_does(bench, choice.kind()));
     choices
 }
-/// Long Count while it is not started, or paused.
-fn research_offer(state: &HomeState, data: &HomeData) -> Option<JobChoice> {
-    let discovery = data.jobs.long_count.discovery.clone();
+/// Each research topic that is not started yet, or paused, in the data's order.
+fn research_offers<'a>(
+    state: &'a HomeState,
+    data: &'a HomeData,
+) -> impl Iterator<Item = JobChoice> + 'a {
+    data.jobs
+        .research
+        .topics
+        .iter()
+        .map(|topic| &topic.discovery)
+        .filter(move |discovery| is_open_to_research(state, discovery))
+        .map(|discovery| JobChoice::Research {
+            discovery: discovery.clone(),
+        })
+}
+fn is_open_to_research(state: &HomeState, discovery: &str) -> bool {
     let job = Job::Research {
-        discovery: discovery.clone(),
+        discovery: discovery.to_owned(),
     };
-    let offered = match state.ledger.discoveries[&discovery] {
+    match state.ledger.discoveries[discovery] {
         DiscoveryState::Open => true,
         DiscoveryState::Running => paused(state, &job).is_some(),
         _ => false,
-    };
-    offered.then_some(JobChoice::Research { discovery })
+    }
 }
 /// Ready a use for each locked use, from `jobs.ready_use.from_day` while a covenant stands, in
 /// the tree row's use order (H7). A paused Ready project is offered again, so it resumes.
@@ -101,9 +116,12 @@ fn is_being_readied(ledger: &Ledger, use_id: &str) -> bool {
             && matches!(&project.job, Job::ReadyUse { use_id: readying } if readying == use_id)
     })
 }
-fn research_cost(data: &HomeData, id: &str) -> af_cards::tree::Cost {
-    data.entry(id)
-        .and_then(|e| e.cost)
+fn research_entry<'a>(data: &'a HomeData, id: &str) -> &'a TreeEntry {
+    data.entry(id).expect("validated research row")
+}
+fn research_cost(data: &HomeData, id: &str) -> Cost {
+    research_entry(data, id)
+        .cost
         .expect("validated research cost")
 }
 pub fn needed(data: &HomeData, job: &Job, tables: bool) -> BenchDays {
@@ -135,15 +153,20 @@ pub fn needed(data: &HomeData, job: &Job, tables: bool) -> BenchDays {
         }
     }
 }
+/// The Aether `choice` costs to start now; a paused job is paid for already.
 fn price(state: &HomeState, data: &HomeData, choice: &JobChoice) -> Aether60 {
     match choice {
         JobChoice::Research { discovery }
             if state.ledger.discoveries[discovery] == DiscoveryState::Open =>
         {
-            aether(research_cost(data, discovery).aether.into())
+            let entry = research_entry(data, discovery);
+            let full = aether(research_cost(data, discovery).aether.into());
+            covenant::discounted(state, data, entry.field, entry.tier, full)
         }
         JobChoice::AskQuestion { .. } if state.ledger.question.is_none() => {
-            aether(data.jobs.question.aether.into())
+            let question = &data.jobs.question;
+            let full = aether(question.aether.into());
+            covenant::discounted(state, data, question.field, question.tier, full)
         }
         _ => 0,
     }
@@ -220,7 +243,7 @@ pub(crate) fn assign(
 /// The bench-days a job has done when its Trial comes: the Trial's bench-day minus one (HA 3.6).
 fn trial_after(state: &HomeState, data: &HomeData, job: &Job) -> Option<BenchDays> {
     let trial_bench_day = match job {
-        Job::Research { .. } => data.jobs.long_count.trial_bench_day,
+        Job::Research { .. } => data.jobs.research.trial_bench_day,
         Job::AskQuestion => question::trial_bench_day(state, data),
         Job::MendingNets | Job::ReadyUse { .. } => return None,
     };
@@ -320,14 +343,11 @@ pub(crate) fn complete_at_dusk(
         });
         match p.job {
             Job::Research { discovery } => {
-                let proves_long_count = discovery == data.jobs.long_count.discovery;
                 state
                     .ledger
                     .discoveries
                     .insert(discovery, DiscoveryState::Proved);
-                if proves_long_count {
-                    crate::tender::open_at_proof(state, data, events);
-                }
+                crate::tender::open_at_proof(state, data, events);
             }
             Job::MendingNets => {
                 let nets = &data.jobs.mending_nets;
@@ -415,6 +435,17 @@ mod tests {
     use crate::{ledger::BuiltUse, measures::BuildFrom};
     use af_cards::{testkit::test_pack, use_row::Area};
     use af_sim::{ids::Faction, outcome::EndReason};
+    fn research_choice(discovery: &str) -> JobChoice {
+        JobChoice::Research {
+            discovery: discovery.into(),
+        }
+    }
+    fn assign_research(discovery: &str) -> HomeAction {
+        HomeAction::Assign {
+            bench: BenchId(0),
+            job: research_choice(discovery),
+        }
+    }
     fn research(id: u8) -> HomeAction {
         HomeAction::Assign {
             bench: BenchId(id),
@@ -561,35 +592,68 @@ mod tests {
         assert_eq!(sim.ledger().aether, aether(400));
     }
     #[test]
-    fn long_count_is_researched_once() {
-        assert_eq!(
-            refusal(&act(&mut proved(), research(0))),
-            Some(HomeRefusal::NotOffered)
-        );
+    fn a_topic_is_researched_once() {
+        let mut sim = home();
+        to_covenant(&mut sim, Area::People, carried(Faction::Tidewardens));
+        act(&mut sim, assign_research("PLA-2d"));
+        run_quietly_to_tick(&mut sim, dusk_of(25) + 1);
+        assert_eq!(sim.ledger().discoveries["PLA-2d"], DiscoveryState::Proved);
+        for discovery in ["PLA-2c", "PLA-2d"] {
+            let again = research_choice(discovery);
+            assert!(!sim.offers(BenchId(0)).contains(&again), "{discovery}");
+        }
+    }
+    #[test]
+    fn either_topic_can_be_first() {
+        for first in ["PLA-2c", "PLA-2d"] {
+            let mut sim = idle();
+            assert_eq!(
+                sim.offers(BenchId(0)),
+                [research_choice("PLA-2c"), research_choice("PLA-2d")]
+            );
+            assert_eq!(refusal(&act(&mut sim, assign_research(first))), None);
+            assert_eq!(sim.ledger().aether, aether(200)); // both cost 200, V2 L3378 and L3381
+            run_to_tick(&mut sim, dusk_of(10) + 1);
+            assert_eq!(sim.ledger().discoveries[first], DiscoveryState::Proved);
+            assert!(sim.ledger().prompts.contains(&Prompt::Tender), "{first}");
+        }
+    }
+    #[test]
+    fn the_other_topic_is_offered_the_day_after_the_first_proof() {
+        let mut sim = proved();
+        assert_eq!(sim.offers(BenchId(0)), [research_choice("PLA-2d")]);
+        run_to_tick(&mut sim, dawn_of(11) + 1);
+        assert_eq!(refusal(&act(&mut sim, assign_research("PLA-2d"))), None);
+        assert_eq!(sim.ledger().discoveries["PLA-2d"], DiscoveryState::Running);
     }
     /// The Keepers file for the player on day 11, so day 16 is reached through the Call and the
     /// Weighing gate (V2 L1542, Decision M12-2).
     #[test]
-    fn bench_1_has_no_offer_from_its_proof_to_day_15() {
+    fn bench_1_offers_only_the_other_topic_from_the_first_proof_to_day_15() {
         let mut sim = proved();
-        assert!(sim.offers(BenchId(0)).is_empty());
+        let other = [research_choice("PLA-2d")];
+        assert_eq!(sim.offers(BenchId(0)), other);
         run_to_block(&mut sim, TICKS_PER_DAY * 5);
         assert!(
             sim.ledger().prompts.contains(&Prompt::Call),
             "not at the Call"
         );
-        assert!(sim.offers(BenchId(0)).is_empty());
+        assert_eq!(sim.offers(BenchId(0)), other);
         act(&mut sim, HomeAction::GoToWeighing);
         run_to_block(&mut sim, TICKS_PER_DAY);
         assert_eq!(sim.tick(), dawn_of(16));
-        assert!(sim.offers(BenchId(0)).is_empty());
+        assert_eq!(sim.offers(BenchId(0)), other);
         let draw = weighing_report(None, EndReason::Timeout, 600, 600);
         act(&mut sim, HomeAction::RecordWeighing(draw));
         assert_eq!(sim.ledger().day, 16);
         // The draw builds the finder's Planet use, so the other two may be readied (H7).
         assert_eq!(
             sim.offers(BenchId(0)),
-            [ready("PLA-2c.People"), ready("PLA-2c.Science")]
+            [
+                research_choice("PLA-2d"),
+                ready("PLA-2c.People"),
+                ready("PLA-2c.Science")
+            ]
         );
     }
     #[test]
@@ -661,8 +725,12 @@ mod tests {
     fn invalid_job_rules_name_the_offending_field() {
         let text = include_str!("../../../data/home/home.ron");
         for (old, new, field) in [
-            ("PLA-2c", "PLA-2d", "long_count.discovery"),
-            ("bench: 0", "bench: 2", "long_count.bench"),
+            (
+                "discovery: \"PLA-2c\"",
+                "discovery: \"PLA-1a\"",
+                "research.topics.PLA-1a.discovery",
+            ),
+            ("bench: 0", "bench: 2", "research.bench"),
             (
                 "fixed_bench: 1",
                 "fixed_bench: 0",
@@ -843,6 +911,7 @@ mod tests {
         assert_eq!(
             sim.offers(BenchId(0)),
             [
+                research_choice("PLA-2d"),
                 ready("PLA-2c.Planet"),
                 ready("PLA-2c.Science"),
                 question("weather"),

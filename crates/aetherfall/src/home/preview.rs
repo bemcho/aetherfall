@@ -209,10 +209,10 @@ pub(super) fn seed_rock_city(mut game: ResMut<HomeGame>, mut events: MessageWrit
         HomeAction::Dismiss(Prompt::StartCard),
     );
 
-    let rules = &game.sim.data().jobs.long_count;
+    let rules = &game.sim.data().jobs.research;
     let bench = BenchId(rules.bench);
     let job = JobChoice::Research {
-        discovery: rules.discovery.clone(),
+        discovery: rules.topics[0].discovery.clone(),
     };
     preview_action(&mut game, &mut events, HomeAction::Assign { bench, job });
     preview_action(
@@ -572,7 +572,7 @@ fn bench_progress_caption(sim: &HomeSim, bench: BenchId, filled: u16) -> Option<
     let Some(project_id) = bench.project else {
         // hall_lines projects the first unassigned research onto the research bench.
         // Its fill already comes from that project.
-        let paused_research = bench.id.0 == sim.data().jobs.long_count.bench
+        let paused_research = bench.id.0 == sim.data().jobs.research.bench
             && ledger.projects.values().any(|project| {
                 project.bench.is_none() && matches!(project.job, Job::Research { .. })
             });
@@ -623,11 +623,10 @@ fn completed_job(sim: &HomeSim, bench: BenchId, labels: &text::HomeText) -> Opti
     }
 
     let data = sim.data();
-    let research = &data.jobs.long_count;
-    if bench.id.0 == research.bench && is_proved(ledger, &research.discovery) {
-        let entry = data
-            .entry(&research.discovery)
-            .expect("validated research row");
+    let research = &data.jobs.research;
+    let first_topic = &research.topics[0].discovery;
+    if bench.id.0 == research.bench && is_proved(ledger, first_topic) {
+        let entry = data.entry(first_topic).expect("validated research row");
         return Some(format!("{} proved", entry.name));
     }
 
@@ -1105,7 +1104,7 @@ mod tests {
         let data = sim.data().clone();
         let setup = sim.setup().clone();
         let mut active = testkit::state_of(sim);
-        let bench = usize::from(data.jobs.long_count.bench);
+        let bench = usize::from(data.jobs.research.bench);
         let project = active.ledger.benches[bench].project.unwrap();
         active.ledger.projects.get_mut(&project).unwrap().needed = 6;
 
@@ -1298,7 +1297,7 @@ mod tests {
         let size = UVec2::new(720, 400);
         let (mut app, _) = layout_app(&scratch, size);
         app.insert_resource(UiScale(2.0));
-        let bench = BenchId(home_sim(&app).data().jobs.long_count.bench);
+        let bench = BenchId(home_sim(&app).data().jobs.research.bench);
         app.world_mut()
             .resource_mut::<HomeGame>()
             .outbox

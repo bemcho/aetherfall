@@ -48,7 +48,7 @@ pub struct HallLine {
 pub fn hall_lines(sim: &HomeSim, text: &HomeText, segments: u16) -> [HallLine; 2] {
     let ledger = sim.ledger();
     let data = sim.data();
-    let research_bench = BenchId(data.jobs.long_count.bench);
+    let research_bench = BenchId(data.jobs.research.bench);
 
     ledger.benches.map(|bench| {
         let project = bench.project.map(|id| &ledger.projects[&id]).or_else(|| {
@@ -370,7 +370,7 @@ pub fn is_locked(data: &HomeData, discovery: &str) -> bool {
 /// The Tier 2 header, with Long Count's price and length from its tree row.
 pub fn tier2_header(data: &HomeData, text: &HomeText) -> String {
     let long_count = data
-        .entry(&data.jobs.long_count.discovery)
+        .entry(&data.jobs.research.topics[0].discovery)
         .expect("validated research row");
     let cost = long_count.cost.expect("a researched discovery has a cost");
     text.line("tree_wall.tier2")

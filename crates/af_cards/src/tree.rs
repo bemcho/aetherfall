@@ -140,12 +140,12 @@ mod tests {
         );
     }
     #[test]
-    fn storm_salt_is_open_data_only_with_the_salt_packed_seals_pattern() {
+    fn storm_salt_is_open_and_researchable_with_the_salt_packed_seals_pattern() {
         let tree = parse_tree(TREE).unwrap();
         let salt = &tree[6];
         assert_eq!(
             (salt.kind, salt.first_playable, salt.cost),
-            (DiscoveryKind::Open, Playable::DataOnly, tree[5].cost)
+            (DiscoveryKind::Open, Playable::Researchable, tree[5].cost)
         );
         let war = &salt.uses[0];
         let pattern = PatternRef::Named("P-PLA-2d".into());

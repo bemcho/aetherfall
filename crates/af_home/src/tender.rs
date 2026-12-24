@@ -1,17 +1,15 @@
-//! Tender filing, the Keepers' Tender and the scripted rival; the Call is in `weighing`.
+//! Tender filing, the Keepers' Tender and the scripted rival; the Call is in `weighing`. A proved
+//! finding that the Weighing does not take is settled by the Quiet Say, in `covenant`.
 
 use crate::{
     command::{HomeEvent, HomeRefusal, Prompt},
     covenant::{SliceEffect, slice_effect},
-    data::{HomeData, TenderRules},
+    data::{HomeData, TopicRules},
     ledger::{Arena, DiscoveryState, HomeState, Lane, Tender, Weighing, WeighingKind},
     measures::BuildFrom,
     time::Day,
 };
-use af_cards::use_row::Area;
-
-/// The areas the Tender card offers, in column order (R62).
-const TENDER_AREAS: [Area; 3] = [Area::People, Area::Planet, Area::Science];
+use af_cards::use_row::{Area, Use};
 
 /// One column of the Tender card: the use the finder would name and what it moves at the Say.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -22,52 +20,90 @@ pub struct TenderOption {
     pub mark: Option<String>,
 }
 
-/// The Tender card's three columns, offered only once Long Count is Proved.
-pub fn options(state: &HomeState, data: &HomeData) -> Vec<TenderOption> {
-    if long_count_state(state, data) != Some(DiscoveryState::Proved) {
-        return Vec::new();
-    }
-    let discovery = &data.jobs.long_count.discovery;
-    TENDER_AREAS
+/// The research topics that are proved and wait for their use, in the data's order.
+pub(crate) fn proved_topics<'a>(
+    state: &'a HomeState,
+    data: &'a HomeData,
+) -> impl Iterator<Item = &'a str> {
+    data.jobs
+        .research
+        .topics
         .iter()
-        .filter_map(|&area| option(data, discovery, area))
-        .collect()
+        .map(|topic| topic.discovery.as_str())
+        .filter(move |id| state.ledger.discoveries.get(*id) == Some(&DiscoveryState::Proved))
 }
 
-fn option(data: &HomeData, discovery: &str, area: Area) -> Option<TenderOption> {
-    let use_id = format!("{discovery}.{area:?}");
-    let row = data.use_row(&use_id)?;
-    Some(TenderOption {
-        area,
+/// The finding the open Tender card is for. Loading makes sure that no second proof can fall
+/// while the card is open.
+fn card_topic<'a>(state: &'a HomeState, data: &'a HomeData) -> Option<&'a str> {
+    if !state.ledger.prompts.contains(&Prompt::Tender) {
+        return None;
+    }
+    proved_topics(state, data).next()
+}
+
+/// The Tender card's columns, one for each use of its finding in the tree row's order (R62);
+/// empty with no card open.
+pub fn options(state: &HomeState, data: &HomeData) -> Vec<TenderOption> {
+    card_topic(state, data)
+        .and_then(|discovery| data.entry(discovery))
+        .map(|entry| entry.uses.iter().map(|row| option(data, row)).collect())
+        .unwrap_or_default()
+}
+
+fn option(data: &HomeData, row: &Use) -> TenderOption {
+    TenderOption {
+        area: row.area,
         effect: slice_effect(row, BuildFrom::Say, &data.free_use),
         mark: row
             .mark
             .clone()
             .filter(|mark| data.mark.slice_marks.contains(mark)),
-        use_id,
-    })
+        use_id: row.id.clone(),
+    }
 }
 
-/// Opens the Tender card when Long Count is proved before the Weighing's day (R62, H-late).
+/// Whether this Month's Weighing takes a finding proved at the dusk of `proof_day`: the first one
+/// proved before the Weighing's day, and no other (owner 24/12/2026).
+pub(crate) fn weighing_takes(state: &HomeState, data: &HomeData, proof_day: Day) -> bool {
+    proof_day < data.tender.weighing_day
+        && state.ledger.tenders.is_empty()
+        && !state.ledger.prompts.contains(&Prompt::Tender)
+}
+
+/// Opens the Tender card at the proof of a finding the Weighing takes (R62, H-late).
 pub(crate) fn open_at_proof(state: &mut HomeState, data: &HomeData, events: &mut Vec<HomeEvent>) {
-    if state.ledger.day < data.tender.weighing_day {
+    if weighing_takes(state, data, state.ledger.day) {
         state.ledger.prompts.push(Prompt::Tender);
         events.push(HomeEvent::PromptOpened(Prompt::Tender));
     }
 }
 
-/// Why the finder cannot file a Tender now, if they cannot.
-pub(crate) fn check_file(state: &HomeState, data: &HomeData) -> Result<(), HomeRefusal> {
+/// The finding a Tender naming `area` would be for, or why the finder cannot file it now.
+fn filable_topic<'a>(
+    state: &'a HomeState,
+    data: &'a HomeData,
+    area: Area,
+) -> Result<&'a str, HomeRefusal> {
     if finders_tender(state, data).is_some() {
         return Err(HomeRefusal::AlreadyFiled);
     }
-    if long_count_state(state, data) != Some(DiscoveryState::Proved) {
+    if proved_topics(state, data).next().is_none() {
         return Err(HomeRefusal::NotProved);
     }
-    if !state.ledger.prompts.contains(&Prompt::Tender) {
-        return Err(HomeRefusal::TenderClosed);
-    }
-    Ok(())
+    let discovery = card_topic(state, data).ok_or(HomeRefusal::TenderClosed)?;
+    data.area_use(discovery, area)
+        .ok_or(HomeRefusal::NotOffered)?;
+    Ok(discovery)
+}
+
+/// Why the finder cannot file a Tender naming `area` now, if they cannot.
+pub(crate) fn check_file(
+    state: &HomeState,
+    data: &HomeData,
+    area: Area,
+) -> Result<(), HomeRefusal> {
+    filable_topic(state, data, area).map(drop)
 }
 
 /// The player's Tender naming `area` (R62, R64).
@@ -77,24 +113,26 @@ pub(crate) fn file(
     events: &mut Vec<HomeEvent>,
     area: Area,
 ) -> Result<(), HomeRefusal> {
-    check_file(state, data)?;
-    let tender = finder_names(state, data, area);
-    seal(state, data, events, tender);
+    let discovery = filable_topic(state, data, area)?.to_owned();
+    let tender = finder_names(state, data, discovery, area);
+    seal(state, events, tender);
     Ok(())
 }
 
 /// The Keepers file their area for an idle finder, at the first dawn from `keepers_by_day`
-/// at which Long Count is proved and nothing is filed (V2 L1540, R63, H-late).
+/// at which the Tender card is still open (V2 L1540, R63, H-late).
 pub(crate) fn keepers_at_dawn(state: &mut HomeState, data: &HomeData, events: &mut Vec<HomeEvent>) {
     let rules = &data.tender;
     let due = (rules.keepers_by_day..=rules.weighing_day).contains(&state.ledger.day);
-    let proved = long_count_state(state, data) == Some(DiscoveryState::Proved);
-    if due && proved && state.ledger.tenders.is_empty() {
+    let Some(discovery) = card_topic(state, data).map(str::to_owned) else {
+        return;
+    };
+    if due && state.ledger.tenders.is_empty() {
         let tender = Tender {
             by_keepers: true,
-            ..finder_names(state, data, rules.keepers_area)
+            ..finder_names(state, data, discovery, rules.keepers_area)
         };
-        seal(state, data, events, tender);
+        seal(state, events, tender);
     }
 }
 
@@ -109,7 +147,7 @@ pub(crate) fn rival_at_dawn(state: &mut HomeState, data: &HomeData, events: &mut
         return;
     };
     let finders = finders.clone();
-    let rivals = rival_answers(&finders, rules, state.ledger.day);
+    let rivals = rival_answers(&finders, data, state.ledger.day);
     state.ledger.tenders.push(rivals.clone());
     state
         .ledger
@@ -119,11 +157,17 @@ pub(crate) fn rival_at_dawn(state: &mut HomeState, data: &HomeData, events: &mut
     state.ledger.weighing = Some(discovery_weighing(data, [finders, rivals]));
 }
 
-fn rival_answers(finders: &Tender, rules: &TenderRules, today: Day) -> Tender {
+/// Loading a save refuses a Tender for anything but a research topic.
+fn rival_answers(finders: &Tender, data: &HomeData, today: Day) -> Tender {
+    let topic = data
+        .jobs
+        .research
+        .topic(&finders.discovery)
+        .unwrap_or_else(|| panic!("{} is not a research topic", finders.discovery));
     Tender {
         discovery: finders.discovery.clone(),
-        faction: rules.rival,
-        area: rival_area(finders.area, rules),
+        faction: data.tender.rival,
+        area: rival_area(finders.area, topic),
         day_filed: today,
         by_keepers: false,
     }
@@ -143,12 +187,13 @@ fn discovery_weighing(data: &HomeData, tenders: [Tender; 2]) -> Weighing {
     }
 }
 
-/// The area the rival names: its usual one, or its other if the finder took it (V2 L1541).
-pub fn rival_area(finder: Area, rules: &TenderRules) -> Area {
-    if finder == rules.rival_names {
-        rules.rival_if_people
+/// The area the rival names for `topic`: its usual one, or its other if the finder took it
+/// (V2 L1541).
+pub fn rival_area(finder: Area, topic: &TopicRules) -> Area {
+    if finder == topic.rival_names {
+        topic.rival_if_named
     } else {
-        rules.rival_names
+        topic.rival_names
     }
 }
 
@@ -161,18 +206,10 @@ pub(crate) fn finders_tender<'a>(state: &'a HomeState, data: &HomeData) -> Optio
         .find(|tender| tender.faction == data.tender.finder)
 }
 
-fn long_count_state(state: &HomeState, data: &HomeData) -> Option<DiscoveryState> {
-    state
-        .ledger
-        .discoveries
-        .get(&data.jobs.long_count.discovery)
-        .copied()
-}
-
-/// The finder's Tender naming `area`, dated today.
-fn finder_names(state: &HomeState, data: &HomeData, area: Area) -> Tender {
+/// The finder's Tender of `discovery` naming `area`, dated today.
+fn finder_names(state: &HomeState, data: &HomeData, discovery: String, area: Area) -> Tender {
     Tender {
-        discovery: data.jobs.long_count.discovery.clone(),
+        discovery,
         faction: data.tender.finder,
         area,
         day_filed: state.ledger.day,
@@ -180,14 +217,14 @@ fn finder_names(state: &HomeState, data: &HomeData, area: Area) -> Tender {
     }
 }
 
-/// Files the finder's Tender: Long Count is sealed and the Tender card closes (R64).
-fn seal(state: &mut HomeState, data: &HomeData, events: &mut Vec<HomeEvent>, tender: Tender) {
+/// Files the finder's Tender: its finding is sealed and the Tender card closes (R64).
+fn seal(state: &mut HomeState, events: &mut Vec<HomeEvent>, tender: Tender) {
     events.push(filed_event(&tender));
+    state
+        .ledger
+        .discoveries
+        .insert(tender.discovery.clone(), DiscoveryState::Sealed);
     state.ledger.tenders.push(tender);
-    state.ledger.discoveries.insert(
-        data.jobs.long_count.discovery.clone(),
-        DiscoveryState::Sealed,
-    );
     state
         .ledger
         .prompts
@@ -335,16 +372,59 @@ mod tests {
     }
 
     #[test]
-    fn the_rival_names_people_or_science_if_the_finder_named_people() {
-        let r = &HomeData::builtin().unwrap().tender;
+    fn the_rival_names_an_area_the_topic_has() {
+        use Area::{People, Planet, Science, War};
+        let data = HomeData::builtin().unwrap();
+        for (discovery, answers) in [
+            (
+                "PLA-2c",
+                [(People, Science), (Planet, People), (Science, People)],
+            ),
+            ("PLA-2d", [(War, Science), (Science, War), (Planet, War)]),
+        ] {
+            let row = data.entry(discovery).unwrap();
+            let the_player_can_name: Vec<_> = row.uses.iter().map(|row| row.area).collect();
+            assert_eq!(
+                answers.map(|(finder, _)| finder).to_vec(),
+                the_player_can_name
+            );
+            let topic = data.jobs.research.topic(discovery).unwrap();
+            for (finder, rival) in answers {
+                assert_eq!(rival_area(finder, topic), rival, "{discovery} {finder:?}");
+                assert!(data.area_use(discovery, rival).is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn storm_salt_proved_first_goes_to_the_weighing_with_its_own_areas() {
+        let mut s = home();
+        dismiss_start_card(&mut s);
+        let assign = HomeAction::Assign {
+            bench: BenchId(0),
+            job: JobChoice::Research {
+                discovery: "PLA-2d".into(),
+            },
+        };
+        assert_eq!(refusal(&act(&mut s, assign)), None);
+        run_to_tick(&mut s, dusk_of(10) + 1);
+        let offered = options(&state_of(&s), s.data());
         assert_eq!(
-            [
-                rival_area(Area::People, r),
-                rival_area(Area::Planet, r),
-                rival_area(Area::Science, r)
-            ],
-            [Area::Science, Area::People, Area::People]
+            offered.iter().map(|x| x.area).collect::<Vec<_>>(),
+            [Area::War, Area::Science, Area::Planet]
         );
+        assert_eq!(
+            refusal(&act(&mut s, HomeAction::FileTender { area: Area::People })),
+            Some(HomeRefusal::NotOffered)
+        );
+        act(&mut s, HomeAction::FileTender { area: Area::War });
+        run_to_tick(&mut s, dawn_of(11) + 1);
+        let weighed = &s.ledger().weighing.as_ref().unwrap().tenders;
+        assert_eq!(
+            (weighed[0].discovery.as_str(), weighed[1].discovery.as_str()),
+            ("PLA-2d", "PLA-2d")
+        );
+        assert_eq!(weighed[1].area, Area::Science);
     }
 
     #[test]
@@ -422,12 +502,8 @@ mod tests {
         let mut s = long_count_from_the_dawn_of(6); // proved at dusk_of(15)
         run_to_tick(&mut s, dawn_of(16) + 1);
         assert!(s.ledger().weighing.is_none() && s.ledger().tenders.is_empty());
-        assert!(
-            !s.ledger()
-                .prompts
-                .iter()
-                .any(|p| matches!(p, Prompt::Tender | Prompt::Call | Prompt::AwaitResult))
-        );
+        let discovery = "PLA-2c".into();
+        assert_eq!(s.ledger().prompts, [Prompt::QuietSay { discovery }]);
         assert_eq!(s.ledger().day, 16);
     }
 }

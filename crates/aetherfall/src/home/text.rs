@@ -8,7 +8,7 @@ use af_cards::{
 use af_home::{
     command::{HomeAction, HomeCommand, Prompt},
     covenant::{SliceEffect, UseButton, slice_effect, tables_in_effect},
-    data::{CalendarRules, HomeData, WeighRules},
+    data::{CalendarRules, HomeData, TopicRules, WeighRules},
     docket::PegMark,
     events::{
         ChoiceNeeds, EventChoice, EventEffect, ScriptedEvent, most_progress, running_projects,
@@ -724,7 +724,8 @@ pub fn peg_label(marks: &[PegMark], t: &HomeText, data: &HomeData) -> String {
 fn event_words(mark: PegMark, t: &HomeText, data: &HomeData) -> Option<String> {
     let plain = |key: &str| t.line(key).to_owned();
     let words = match mark {
-        PegMark::Today | PegMark::Past => return None,
+        // The words of the quiet Say's peg come with its screen.
+        PegMark::Today | PegMark::Past | PegMark::QuietSay => return None,
         PegMark::Weighing => plain("pegs.weighing"),
         PegMark::Covenant => plain("pegs.covenant"),
         PegMark::LampOut => plain("pegs.lamp_out"),
@@ -1268,28 +1269,38 @@ pub struct TenderCardText {
     pub footer: [String; 2],
 }
 
-/// The Tender card for `options`, Long Count having been proved at the dusk of `proved_on`.
+/// The Tender card for `options`, their topic having been proved at the dusk of `proved_on`.
 pub fn tender_card_text(
     options: &[TenderOption],
     proved_on: Day,
     data: &HomeData,
     t: &HomeText,
 ) -> TenderCardText {
+    let topic = topic_of(options, data);
     TenderCardText {
         title: t.line("tender_card.title").to_owned(),
-        header: tender_header(proved_on, data, t),
+        header: tender_header(topic, proved_on, data, t),
         prompt: t.line("tender_card.prompt").to_owned(),
         columns: options
             .iter()
             .map(|option| tender_column(option, data, t))
             .collect(),
-        footer: tender_footer(data, t),
+        footer: tender_footer(topic, data, t),
     }
 }
 
+/// The research topic whose uses `options` offer.
+fn topic_of<'a>(options: &[TenderOption], data: &'a HomeData) -> &'a TopicRules {
+    options
+        .first()
+        .and_then(|option| data.use_row(&option.use_id))
+        .and_then(|row| data.jobs.research.topic(&row.discovery))
+        .expect("the Tender card offers the uses of a research topic")
+}
+
 /// "PLA-2c Long Count", "Proved at dusk, day 10", "Finder: Tidewardens - files free".
-fn tender_header(proved_on: Day, data: &HomeData, t: &HomeText) -> [String; 3] {
-    let discovery = &data.jobs.long_count.discovery;
+fn tender_header(topic: &TopicRules, proved_on: Day, data: &HomeData, t: &HomeText) -> [String; 3] {
+    let discovery = &topic.discovery;
     [
         t.line("tender_card.discovery")
             .replace("{id}", discovery)
@@ -1302,7 +1313,7 @@ fn tender_header(proved_on: Day, data: &HomeData, t: &HomeText) -> [String; 3] {
 }
 
 /// Who files if the finder does not, and what the rival answers (V2 L1540 to L1542).
-fn tender_footer(data: &HomeData, t: &HomeText) -> [String; 2] {
+fn tender_footer(topic: &TopicRules, data: &HomeData, t: &HomeText) -> [String; 2] {
     let rules = &data.tender;
     let keepers = t
         .line("tender_card.keepers")
@@ -1312,8 +1323,8 @@ fn tender_footer(data: &HomeData, t: &HomeText) -> [String; 2] {
         .line("tender_card.rival")
         .replace("{day}", &rules.rival_day.to_string())
         .replace("{rival}", faction_name(rules.rival, t))
-        .replace("{names}", area_name(rules.rival_names, t))
-        .replace("{if_named}", area_name(rules.rival_if_people, t))
+        .replace("{names}", area_name(topic.rival_names, t))
+        .replace("{if_named}", area_name(topic.rival_if_named, t))
         .replace("{weighing_day}", &rules.weighing_day.to_string())
         .replace("{ground}", &data.weighing.ground);
     [keepers, rival]
@@ -4212,6 +4223,7 @@ mod tests {
                 measures: vec![(Measure::Hearth, 1), (Measure::Guard, -1)],
                 glean_per_day: 3,
                 bench_cut: false,
+                study_discounts: vec![],
             },
         };
         let l = use_button_lines(&board, "Season Board", aether(0), &t);
@@ -4237,6 +4249,7 @@ mod tests {
                 measures: vec![(Measure::Guard, 1), (Measure::Hearth, -1)],
                 glean_per_day: -2,
                 bench_cut: false,
+                study_discounts: vec![],
             },
         };
         let short = use_button_lines(&trim, "Fallow Trim", aether(100) - 1, &t);
@@ -4281,7 +4294,7 @@ mod tests {
                 "Aims",
                 "Hearth 58 or more: 57, missed",
                 "Guard 60 or more: 61, met",
-                "300 Aether in the purse: 910, met",
+                "800 Aether in the purse: 910, met",
                 "Aether: 910",
             ]
         ); // its purse has paid the 120 of the quiet answers (V2 L1570 to L1576)
@@ -4449,7 +4462,7 @@ mod tests {
         assert!(
             lines
                 .iter()
-                .any(|l| l.starts_with("300 Aether in the purse: ")),
+                .any(|l| l.starts_with("800 Aether in the purse: ")),
             "{lines:?}"
         );
     }
@@ -4598,6 +4611,7 @@ mod tests {
                 measures: vec![],
                 glean_per_day: 0,
                 bench_cut: true,
+                study_discounts: vec![],
             },
         };
         assert_eq!(
@@ -4711,7 +4725,9 @@ mod tests {
 
     fn long_count_tender(faction: Faction, area: Area, by_keepers: bool) -> Tender {
         Tender {
-            discovery: HomeData::builtin().unwrap().jobs.long_count.discovery,
+            discovery: HomeData::builtin().unwrap().jobs.research.topics[0]
+                .discovery
+                .clone(),
             faction,
             area,
             day_filed: 11,

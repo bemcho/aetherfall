@@ -783,7 +783,7 @@ fn spawn_card(row: &mut ChildSpawnerCommands, wall: WallLook, card: &CardView) {
             if is_locked(wall.sim.data(), &card.id) {
                 name.insert(TextColor(DISABLED_TEXT));
             }
-            if card.id == wall.sim.data().jobs.long_count.discovery {
+            if wall.sim.data().jobs.research.topic(&card.id).is_some() {
                 let words = wall.text.line("fiction_label");
                 spawn_label_pill(
                     face,
@@ -920,19 +920,14 @@ fn spawn_question_tags(face: &mut ChildSpawnerCommands, wall: WallLook, tile: &Q
         });
 }
 
-/// What asking changes: the purse Aim, and the last day to ask without and with Season Tables.
-fn question_terms(wall: WallLook) -> [String; 2] {
+/// The last day to ask without and with Season Tables.
+fn question_terms(wall: WallLook) -> [String; 1] {
     let data = wall.sim.data();
-    [
-        wall.text
-            .line("tile_purse")
-            .replace("{from}", &data.aims.purse_aether.to_string())
-            .replace("{to}", &data.aims.purse_with_question_aether.to_string()),
-        wall.text
-            .line("tile_last_day")
-            .replace("{day}", &last_day_to_ask(data, false).to_string())
-            .replace("{tables_day}", &last_day_to_ask(data, true).to_string()),
-    ]
+    [wall
+        .text
+        .line("tile_last_day")
+        .replace("{day}", &last_day_to_ask(data, false).to_string())
+        .replace("{tables_day}", &last_day_to_ask(data, true).to_string())]
 }
 
 /// What asking costs, its length under Season Tables, and how to fund it.
@@ -2134,11 +2129,10 @@ mod tests {
     }
 
     #[test]
-    fn the_tile_shows_the_purse_aim_note_and_the_last_day() {
+    fn the_tile_shows_the_last_day_and_the_costs() {
         let (mut app, _) = question_wall(day16(Some(test_pack())));
         let words = tile_words(&mut app);
         for part in [
-            "from 300 to 200 Aether. (slice only)",
             "day 36 (day 38 under Season Tables). (slice only)",
             "200 Aether, 10 bench-days, one Bench",
             "8 bench-days under Season Tables",

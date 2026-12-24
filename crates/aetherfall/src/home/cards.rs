@@ -1734,7 +1734,10 @@ fn open_tender_card(
     let words = tender_card_text(&options, proved_on, game.sim.data(), &look.text);
     let areas: Vec<Area> = options.iter().map(|option| option.area).collect();
     let data = game.sim.data();
-    let discovery = data.entry(&data.jobs.long_count.discovery);
+    let discovery = options
+        .first()
+        .and_then(|option| data.use_row(&option.use_id))
+        .and_then(|row| data.entry(&row.discovery));
     spawn_tender_card(
         &mut commands,
         &theme,
@@ -4673,7 +4676,7 @@ mod tests {
             "Hearth 58 or more: 57, missed",
             "Guard 60 or more: 61, met",
             // The staged save has paid the 120 of the quiet answers (V2 L1570 to L1576).
-            "300 Aether in the purse: 945, met",
+            "800 Aether in the purse: 945, met",
             "Aether: 945",
             "A question asked and answered: missed",
             "Age seed: 0x0000000000000001",

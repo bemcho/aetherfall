@@ -9,8 +9,8 @@ use std::{
 };
 
 /// The plan's Appendix A, "The two CSV rows".
-const WIN_LINE: &str = "app,0x0000000000000007,tidewardens,carried,tidewardens,people,0,7200,7200,0,1040,55,60,60,60,50,4,4,answered,0,1,2,1";
-const LOSS_LINE: &str = "app,0x0000000000000007,ironcrown,weighed_close,ironcrown,science,1,3600,3600,0,1080,55,57,60,60,50,2,4,none,1,0,3,1";
+const WIN_LINE: &str = "app,0x0000000000000007,tidewardens,carried,tidewardens,people,0,7200,7200,0,1040,55,60,60,60,50,4,4,answered,0,1,2,1,none";
+const LOSS_LINE: &str = "app,0x0000000000000007,ironcrown,weighed_close,ironcrown,science,1,3600,3600,0,1080,55,57,60,60,50,2,4,none,1,0,3,1,none";
 
 /// A fresh folder under the system's temporary directory, removed when dropped.
 struct Scratch(PathBuf);

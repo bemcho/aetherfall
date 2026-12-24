@@ -2,7 +2,11 @@
 //! is written whole, outlives a change of the rules' numbers, and refuses saves of another format,
 //! game or pack and those that the loaded rules do not fit.
 
-use af_cards::{testkit::test_pack, use_row::Area};
+use af_cards::{
+    pack::{SlicePack, builtin_slice},
+    testkit::test_pack,
+    use_row::Area,
+};
 use af_home::{
     command::{HomeAction, Prompt},
     data::HomeData,
@@ -260,6 +264,14 @@ fn load(rules: HomeData, save: SaveFile) -> HomeSim {
     HomeSim::from_save(rules, save, None).unwrap_or_else(|e| panic!("{e}"))
 }
 
+fn rules_without_storm_salt() -> HomeData {
+    rules_with(|rules| {
+        rules.tree.retain(|entry| entry.id != "PLA-2d");
+        let topics = &mut rules.jobs.research.topics;
+        topics.retain(|topic| topic.discovery != "PLA-2d");
+    })
+}
+
 /// Long Count proved and People filed at the dusk of day 10, before the rival answers.
 fn filed_on_day_10() -> HomeSim {
     let mut sim = testkit::home();
@@ -370,9 +382,8 @@ fn an_event_moved_to_a_day_already_past_is_not_held() {
 
 #[test]
 fn a_discovery_the_save_does_not_know_yet_starts_as_in_a_new_month() {
-    let before_storm_salt = rules_with(|rules| rules.tree.retain(|entry| entry.id != "PLA-2d"));
     let setup = testkit::home().setup().clone();
-    let old = testkit::home_with(before_storm_salt, setup, None);
+    let old = testkit::home_with(rules_without_storm_salt(), setup, None);
     assert!(!old.ledger().discoveries.contains_key("PLA-2d"));
     let back = load(HomeData::builtin().unwrap(), old.save());
     assert_eq!(back.ledger(), testkit::home().ledger());
@@ -380,9 +391,8 @@ fn a_discovery_the_save_does_not_know_yet_starts_as_in_a_new_month() {
 
 #[test]
 fn a_save_is_refused_naming_the_discovery_the_rules_lost() {
-    let rules = rules_with(|rules| rules.tree.retain(|entry| entry.id != "PLA-2d"));
     assert_eq!(
-        refusal(rules, testkit::home().save()),
+        refusal(rules_without_storm_salt(), testkit::home().save()),
         "the save holds discovery PLA-2d, which this game does not have"
     );
 }
@@ -551,14 +561,45 @@ fn a_save_is_refused_when_its_tender_can_no_longer_be_weighed() {
 }
 
 #[test]
-fn a_save_is_refused_when_the_month_works_on_another_discovery() {
+fn a_save_is_refused_when_the_month_no_longer_researches_its_discovery() {
     let mut sim = testkit::home();
     testkit::start_day1(&mut sim);
-    let rules = rules_with(|rules| rules.jobs.long_count.discovery = "PLA-2d".into());
+    let rules = rules_with(|rules| {
+        let topics = &mut rules.jobs.research.topics;
+        topics.retain(|topic| topic.discovery != "PLA-2c");
+    });
     assert_eq!(
         refusal(rules, sim.save()),
-        "the save has worked on discovery PLA-2c, and this game's Month works on PLA-2d"
+        "the save has worked on discovery PLA-2c, which this game's Month does not research"
     );
+}
+
+/// The staged saves as layout 8 wrote them, copied before the rules of the second topic.
+#[test]
+fn a_layout_8_save_opens() {
+    let saves = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/saves_layout8");
+    let builtin = HomeData::builtin().unwrap();
+    let mut opened = 0;
+    for file in std::fs::read_dir(saves).unwrap() {
+        let path = file.unwrap().path();
+        let save = read_save(&path).unwrap();
+        assert!(save.made_with_other_rules(&builtin), "{}", path.display());
+        let sim = HomeSim::from_save(builtin.clone(), save, Some(pack_of(&path)))
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        assert!(sim.ledger().quiet_says.is_empty(), "{}", path.display());
+        opened += 1;
+    }
+    assert_eq!(opened, 9);
+}
+
+/// The pack a staged save was made with, told by its name.
+fn pack_of(save: &Path) -> SlicePack {
+    let name = save.file_stem().and_then(|stem| stem.to_str()).unwrap();
+    if name.ends_with("_test_pack") {
+        test_pack()
+    } else {
+        builtin_slice().unwrap()
+    }
 }
 
 #[test]

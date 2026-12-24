@@ -220,7 +220,7 @@ fn home_run_summary_appends_the_month_summary_once_closed() {
             "summary: accord 50 50",
             "summary: aim hearth 57 of 58 missed",
             "summary: aim guard 61 of 60 met",
-            "summary: aim purse 910 of 300 met",
+            "summary: aim purse 910 of 800 met",
             "summary: aether 910",
             "summary: dissents tidewardens 0 ironcrown 1",
             "summary: hands tidewardens 2 ironcrown 3",

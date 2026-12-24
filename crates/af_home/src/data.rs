@@ -47,6 +47,7 @@ pub struct HomeData {
     pub clamp: ClampRules,
     pub income: IncomeRules,
     pub jobs: JobRules,
+    pub quiet_say: QuietSayRules,
     pub shelf: ShelfRules,
     pub board_fixed: BoardFixedRules,
     pub pattern_check: PatternCheckRules,
@@ -305,10 +306,12 @@ impl HomeData {
         data.weighing.validate(&data.tender)?;
         data.free_use.validate()?;
         data.covenant.validate()?;
+        data.quiet_say.validate()?;
         data.echo.validate(&data.mark)?;
         data.lit_boxes.validate()?;
         data.tree = parse_tree(tree).map_err(|e| HomeDataError::at(TREE_FILE, "(parse)", e))?;
         data.validate_tree()?;
+        data.validate_research()?;
         data.validate_jobs()?;
         if data.shelf.aether < 0 {
             return Err(HomeDataError::new(
@@ -395,6 +398,13 @@ impl HomeData {
             .flat_map(TreeEntry::rows)
             .find(|u| u.id == use_id)
     }
+    /// The use that `discovery` has for `area`, if its row has one.
+    pub fn area_use(&self, discovery: &str, area: Area) -> Option<&Use> {
+        self.entry(discovery)?
+            .uses
+            .iter()
+            .find(|row| row.area == area)
+    }
     pub fn hash(&self) -> u64 {
         let text = ron::to_string(self).expect("serializable home rules");
         af_sim::hash::fnv1a(text.as_bytes())
@@ -404,7 +414,7 @@ impl HomeData {
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JobRules {
-    pub long_count: LongCountRules,
+    pub research: ResearchRules,
     pub mending_nets: NetsRules,
     pub ready_use: ReadyRules,
     pub question: QuestionRules,
@@ -431,8 +441,8 @@ impl JobRules {
         if self.hall_jobs.len() != BENCH_HALLS || self.hall_jobs.iter().any(Vec::is_empty) {
             return error("expected one list of jobs for each Bench");
         }
-        if !self.hall_does(BenchId(self.long_count.bench), JobKind::Research) {
-            return error("expected Research in the hall of jobs.long_count.bench");
+        if !self.hall_does(BenchId(self.research.bench), JobKind::Research) {
+            return error("expected Research in the hall of jobs.research.bench");
         }
         if !self.hall_does(BenchId(self.mending_nets.fixed_bench), JobKind::MendingNets) {
             return error("expected MendingNets in the hall of jobs.mending_nets.fixed_bench");
@@ -440,12 +450,30 @@ impl JobRules {
         Ok(())
     }
 }
+/// The findings a Month can research, all on one Bench.
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct LongCountRules {
-    pub discovery: String,
+pub struct ResearchRules {
+    /// In the order the Bench offers them.
+    pub topics: Vec<TopicRules>,
     pub bench: u8,
-    pub trial_bench_day: u16,
+    pub trial_bench_day: BenchDays,
+}
+/// One discovery to research and the areas the rival names when it goes to the Weighing.
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TopicRules {
+    pub discovery: String,
+    pub rival_names: Area,
+    /// Named instead when the finder's Tender already names `rival_names`.
+    pub rival_if_named: Area,
+}
+impl ResearchRules {
+    pub fn topic(&self, discovery: &str) -> Option<&TopicRules> {
+        self.topics
+            .iter()
+            .find(|topic| topic.discovery == discovery)
+    }
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -522,35 +550,106 @@ impl QuestionRules {
     }
 }
 impl HomeData {
-    fn validate_jobs(&self) -> Result<(), HomeDataError> {
-        let long = &self.jobs.long_count;
-        let nets = &self.jobs.mending_nets;
-        let ready = &self.jobs.ready_use;
-        let question = &self.jobs.question;
-        let cost = self
-            .entry(&long.discovery)
-            .filter(|e| e.first_playable == af_cards::tree::Playable::Researchable)
-            .and_then(|e| e.cost)
-            .filter(|c| c.aether >= 0 && c.bench_days > 0)
-            .ok_or_else(|| {
-                HomeDataError::new(
-                    "jobs.long_count.discovery",
-                    "expected a researchable entry with a valid cost",
-                )
-            })?;
-        if !(1..=cost.bench_days).contains(&long.trial_bench_day) {
+    fn validate_research(&self) -> Result<(), HomeDataError> {
+        let research = &self.jobs.research;
+        if research.bench > 1 {
             return Err(HomeDataError::new(
-                "jobs.long_count.trial_bench_day",
-                "outside the project",
-            ));
-        }
-        if long.bench > 1 {
-            return Err(HomeDataError::new(
-                "jobs.long_count.bench",
+                "jobs.research.bench",
                 "expected Bench 0 or 1",
             ));
         }
-        if nets.fixed_bench > 1 || nets.fixed_bench == long.bench {
+        if research.topics.is_empty() {
+            return Err(HomeDataError::new(
+                "jobs.research.topics",
+                "expected one or more topics",
+            ));
+        }
+        let mut listed = BTreeSet::new();
+        let mut lengths = Vec::new();
+        for topic in &research.topics {
+            if !listed.insert(&topic.discovery) {
+                return Err(HomeDataError::new(
+                    "jobs.research.topics",
+                    format!("{} is listed twice", topic.discovery),
+                ));
+            }
+            lengths.push(self.validate_topic(topic)?);
+        }
+        self.check_one_proof_before_the_weighing(lengths)
+    }
+
+    /// A researchable entry that the Trial falls inside, whose row has every area the rival and
+    /// the Keepers may name. Returns its bench-days.
+    fn validate_topic(&self, topic: &TopicRules) -> Result<BenchDays, HomeDataError> {
+        let error = |field: &str, message: String| {
+            let field = format!("jobs.research.topics.{}.{field}", topic.discovery);
+            HomeDataError::new(&field, message)
+        };
+        let unresearchable = || {
+            let message = "expected a researchable entry with a valid cost";
+            error("discovery", message.into())
+        };
+        let entry = self
+            .entry(&topic.discovery)
+            .filter(|e| e.first_playable == af_cards::tree::Playable::Researchable)
+            .ok_or_else(unresearchable)?;
+        let cost = entry
+            .cost
+            .filter(|c| c.aether >= 0 && c.bench_days > 0)
+            .ok_or_else(unresearchable)?;
+        if !(1..=cost.bench_days).contains(&self.jobs.research.trial_bench_day) {
+            return Err(HomeDataError::new(
+                "jobs.research.trial_bench_day",
+                format!("outside the project of {}", topic.discovery),
+            ));
+        }
+        let has_use = |area| entry.uses.iter().any(|row| row.area == area);
+        for (field, area) in [
+            ("rival_names", topic.rival_names),
+            ("rival_if_named", topic.rival_if_named),
+        ] {
+            if !has_use(area) {
+                return Err(error(field, format!("no use for {area:?} in its row")));
+            }
+        }
+        if topic.rival_names == topic.rival_if_named {
+            return Err(error(
+                "rival_if_named",
+                "must differ from rival_names".into(),
+            ));
+        }
+        if !has_use(self.tender.keepers_area) {
+            return Err(HomeDataError::new(
+                "tender.keepers_area",
+                format!("{} has no use for it", topic.discovery),
+            ));
+        }
+        Ok(cost.bench_days)
+    }
+
+    /// One Bench proves the topics in turn, so no two proofs can both fall before the Weighing,
+    /// and the Tender card is open for one proved topic at most.
+    fn check_one_proof_before_the_weighing(
+        &self,
+        mut lengths: Vec<BenchDays>,
+    ) -> Result<(), HomeDataError> {
+        lengths.sort_unstable();
+        let two_shortest: u32 = lengths.iter().take(2).map(|&days| u32::from(days)).sum();
+        if lengths.len() > 1 && two_shortest < u32::from(self.tender.weighing_day) {
+            return Err(HomeDataError::new(
+                "jobs.research.topics",
+                "two topics must take tender.weighing_day bench-days or more together",
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate_jobs(&self) -> Result<(), HomeDataError> {
+        let research_bench = self.jobs.research.bench;
+        let nets = &self.jobs.mending_nets;
+        let ready = &self.jobs.ready_use;
+        let question = &self.jobs.question;
+        if nets.fixed_bench > 1 || nets.fixed_bench == research_bench {
             return Err(HomeDataError::new(
                 "jobs.mending_nets.fixed_bench",
                 "expected the other Bench",
@@ -589,8 +688,6 @@ pub struct TenderRules {
     pub keepers_by_day: Day,
     pub keepers_area: Area,
     pub rival_day: Day,
-    pub rival_names: Area,
-    pub rival_if_people: Area,
     pub weighing_day: Day,
     pub impostors_from_day: Day,
 }
@@ -614,12 +711,6 @@ impl TenderRules {
                     "must fall between day 1 and tender.weighing_day inclusive",
                 ));
             }
-        }
-        if self.rival_names == self.rival_if_people {
-            return Err(HomeDataError::new(
-                "tender.rival_if_people",
-                "must differ from tender.rival_names",
-            ));
         }
         if self.finder == self.rival {
             return Err(HomeDataError::new(
@@ -733,6 +824,26 @@ pub struct TrustRules {
     pub kept_covenant: i32,
 }
 
+/// A finding that no Weighing takes is settled with no battle: a Quiet Say (V2 L402).
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuietSayRules {
+    /// The dividend the Keepers pay at the reading (V2 L2055).
+    pub aether: i32,
+}
+
+impl QuietSayRules {
+    fn validate(&self) -> Result<(), HomeDataError> {
+        if self.aether < 0 {
+            return Err(HomeDataError::new(
+                "quiet_say.aether",
+                "expected a nonnegative dividend",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// The covenant lamp: its length, the Shorten rider's length and the dawn its rings start burning.
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -786,8 +897,6 @@ pub struct AimRules {
     pub hearth: i32,
     pub guard: i32,
     pub purse_aether: i32,
-    /// Replaces `purse_aether` once the question is funded (V3 L6060).
-    pub purse_with_question_aether: i32,
 }
 
 /// How many of the Table's window boxes Hearth lights at night: a fixed number in its Low and in
@@ -1015,8 +1124,6 @@ mod tests {
                 keepers_by_day: 11,
                 keepers_area: Area::Planet,
                 rival_day: 11,
-                rival_names: Area::People,
-                rival_if_people: Area::Science,
                 weighing_day: 15,
                 impostors_from_day: 11,
             }
@@ -1117,9 +1224,83 @@ mod tests {
         assert_eq!(d.trust.kept_covenant, 1); // V2 L1975, owner call F2
         assert_eq!(
             (d.aims.hearth, d.aims.guard, d.aims.purse_aether),
-            (58, 60, 300)
-        ); // V2 L1552
-        assert_eq!(d.aims.purse_with_question_aether, 200); // V3 L6060
+            (58, 60, 800)
+        ); // V2 L1552; the purse aim is the owner's of 24/12/2026
+    }
+
+    #[test]
+    fn home_data_holds_both_research_topics_and_the_quiet_dividend() {
+        let d = HomeData::builtin().unwrap();
+        let topics = d.jobs.research.topics.iter().map(|topic| {
+            let discovery = topic.discovery.as_str();
+            (discovery, topic.rival_names, topic.rival_if_named)
+        });
+        assert_eq!(
+            topics.collect::<Vec<_>>(),
+            [
+                ("PLA-2c", Area::People, Area::Science),
+                ("PLA-2d", Area::War, Area::Science),
+            ]
+        );
+        assert_eq!(
+            (d.jobs.research.bench, d.jobs.research.trial_bench_day),
+            (0, 5)
+        );
+        assert_eq!(d.quiet_say.aether, 100); // V2 L402, L2055
+    }
+
+    #[test]
+    fn broken_research_rules_name_the_field() {
+        const SALT_ROW: &str = "(discovery: \"PLA-2d\", rival_names: War, rival_if_named: Science)";
+        let salt = |row: &str| (SALT_ROW, row.to_owned());
+        for ((old, new), field) in [
+            (
+                salt("(discovery: \"PLA-2d\", rival_names: People, rival_if_named: Science)"),
+                "jobs.research.topics.PLA-2d.rival_names",
+            ),
+            (
+                salt("(discovery: \"PLA-2d\", rival_names: War, rival_if_named: Horizon)"),
+                "jobs.research.topics.PLA-2d.rival_if_named",
+            ),
+            (
+                salt("(discovery: \"PLA-2d\", rival_names: War, rival_if_named: War)"),
+                "jobs.research.topics.PLA-2d.rival_if_named",
+            ),
+            (
+                salt("(discovery: \"PLA-2c\", rival_names: People, rival_if_named: Science)"),
+                "jobs.research.topics",
+            ),
+            (
+                salt("(discovery: \"PLA-1a\", rival_names: War, rival_if_named: Science)"),
+                "jobs.research.topics.PLA-1a.discovery",
+            ),
+            (
+                (
+                    "trial_bench_day: 5,  //",
+                    "trial_bench_day: 11,  //".to_owned(),
+                ),
+                "jobs.research.trial_bench_day",
+            ),
+            (
+                ("weighing_day: 15", "weighing_day: 21".to_owned()),
+                "jobs.research.topics",
+            ),
+            (
+                ("keepers_area: Planet", "keepers_area: People".to_owned()),
+                "tender.keepers_area",
+            ),
+        ] {
+            let err = data_with("home.ron", old, &new).unwrap_err();
+            assert_eq!((err.file.as_str(), err.field.as_str()), ("home.ron", field));
+        }
+    }
+
+    #[test]
+    fn a_month_with_no_topic_is_refused() {
+        let mut data = HomeData::builtin().unwrap();
+        data.jobs.research.topics.clear();
+        let error = data.validate_research().unwrap_err();
+        assert_eq!(error.field, "jobs.research.topics");
     }
 
     #[test]
