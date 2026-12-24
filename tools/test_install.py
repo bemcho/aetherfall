@@ -25,10 +25,6 @@ from test_install_city import CITY_SOURCE, FILES, ROOT, write_archive
 
 SCRIPT = ROOT / "install.sh"
 ARCHIVE_LIST = ROOT / "tools/city_archive.txt"
-# The release whose archive the players can download, and the one the game pins. While they differ,
-# main must not be pushed: a player's install would leave the game without its city.
-PUBLIC_RELEASE = "r8b"
-PINNED_RELEASE = "r8e1"
 BUSYBOX = shutil.which("busybox")
 BASH = shutil.which("bash")
 
@@ -1068,12 +1064,9 @@ class TheRepositorysList(unittest.TestCase):
         self.values = {line[0]: int(line[1]) for line in lines if len(line) == 2}
         self.files = [(line[0], int(line[1]), line[2]) for line in lines if len(line) == 3]
 
-    def test_the_game_and_the_public_archive_are_of_the_two_releases_named_here(self):
+    def test_the_archive_belongs_to_the_release_that_the_game_pins(self):
         release = re.search(r'folder_in_data: "([^"/]+)/city"', CITY_SOURCE.read_text())[1]
-        rule = (f"main must not be pushed before the public archive is that of {release}; "
-                "name both releases here when one of them changes")
-        self.assertEqual(release.rsplit("-", 1)[1], PINNED_RELEASE, rule)
-        self.assertEqual(self.files[0][0], f"aetherfall-city-{PUBLIC_RELEASE}.zip", rule)
+        self.assertEqual(self.files[0][0], f"aetherfall-city-{release.rsplit('-', 1)[1]}.zip")
 
     def test_every_file_has_a_whole_sum_and_the_pieces_add_up(self):
         for _, size, total in self.files:

@@ -24,7 +24,7 @@ data_folder() {
     esac
 }
 
-# The folder that this version of the game reads, such as release-2c4e6706-r8b.
+# The folder that this version of the game reads, such as release-2c4e6706-r8e1.
 release_of_the_game() {
     sed -n 's|^ *folder_in_data: "\(release-[A-Za-z0-9._-]*\)/city",$|\1|p' "$root/crates/aetherfall/src/home/art/city.rs"
 }
