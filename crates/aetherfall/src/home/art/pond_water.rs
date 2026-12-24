@@ -56,11 +56,12 @@ const LAMPS: [(&str, Vec3); 2] = [
 ];
 /// How much brighter than its drawn panes the lamp counts in the water at full night. Water
 /// mirrors 2 to 5 % from above and the ripples spread that, so the panes' own brightness would
-/// not show. To be set beside reference 48.
+/// not show. Set by eye beside reference 48.
 const LAMP_STRENGTH: f32 = 450.0;
 
-/// How fast each reading of the ripples moves, in repeats of the map a second: about 5 cm a second,
-/// one against the other, so that the ripples change shape and run nowhere.
+/// How fast each reading of the ripples moves, in repeats of the map a second: near the eye about
+/// 5 cm a second (the swell 13), farther out faster with the ripples' size. One goes against the
+/// other, so that the ripples change shape and run nowhere.
 const DRIFT_PER_S: [f64; 4] = [0.0055, 0.0030, -0.0115, 0.0088];
 
 /// Bevy's standard surface with the pond's ripples and mirrors on top.

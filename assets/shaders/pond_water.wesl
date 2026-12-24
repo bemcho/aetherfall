@@ -27,7 +27,8 @@ struct PondUniform {
     // How much of the mirrored sky the water adds itself: none where the view brings its own.
     sky_share: f32,
     horizon: vec3<f32>,
-    // How far each of the two readings of the ripples has moved, in repeats of the map.
+    // How far the broad (xy) and the fine (zw) reading of the ripples have moved, in repeats of the
+    // map. The swell moves with the broad one.
     drift: vec4<f32>,
 }
 
@@ -197,8 +198,8 @@ fn lamp_path(
     ripples_here: LampRipples,
 ) -> vec3<f32> {
     let foot = place.y + COLUMN_FOOT_M;
-    // Unlit, unknown or below the water: there is nothing to mirror.
-    if pond.lamp_strength <= 0.0 || pond.lamp.y <= foot || eye_ray.y <= 0.0 {
+    // Unknown or below the water: there is nothing to mirror.
+    if pond.lamp.y <= foot || eye_ray.y <= 0.0 {
         return vec3<f32>(0.0);
     }
     // The point of the column that still water would show here.
@@ -269,13 +270,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let mirror = fresnel(dot(normal, pbr_input.V));
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);
-    let light = out.color.rgb
-        + mirrored_sky(pbr_input.V, normal) * mirror
-        + lamp_path(
+    var light = out.color.rgb + mirrored_sky(pbr_input.V, normal) * mirror;
+    // By day the lamp is out, and its ripples would be read for nothing.
+    if pond.lamp_strength > 0.0 {
+        light += lamp_path(
             in.world_position.xyz,
             pbr_input.V,
             lamp_ripples(at, across, down, tilt, pixel_m),
         );
+    }
     out.color = vec4<f32>(light, mix(murk, 1.0, mirror));
     // Bevy's fog adds its whole colour, but the bed under clear water has its own fog already: the
     // water takes only its share.
