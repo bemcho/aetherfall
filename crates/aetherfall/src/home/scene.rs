@@ -477,7 +477,7 @@ pub(super) fn proved_findings<'a>(
         .topics
         .iter()
         .map(|topic| &topic.discovery)
-        .filter(|&id| ledger.discoveries.get(id) == Some(&DiscoveryState::Proved));
+        .filter(move |&id| ledger.discoveries.get(id) == Some(&DiscoveryState::Proved));
     filed
         .into_iter()
         .chain(settled)
