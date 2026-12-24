@@ -13,6 +13,8 @@
 //!   is read from it. `caster_planes.rs` leaves out whatever stands beside that part as the sun sees
 //!   it. This leaves out as well what stands behind it, and works where that rule has no ground to
 //!   go by. A shadow is followed down to the island's keel, or only as far as it is known to go.
+//!   A map that stays standing (`preview_light/far_maps.rs`) takes every plant Bevy lists for it: it
+//!   is still read when the view has moved.
 //!
 //! No `gt_*` crate has casters.
 
@@ -30,8 +32,13 @@ use bevy::{
 };
 
 use super::{planting::GardenDecoration, wind::GardenMaterial};
-use crate::AppState;
-use crate::home::art::city::HeldForFirstPicture;
+use crate::{
+    AppState,
+    home::{
+        art::city::HeldForFirstPicture,
+        preview_light::far_maps::{FarMaps, FarMapsDecided},
+    },
+};
 
 /// The first map drawn with the stand-ins. The one before it shows a leaf's own edge.
 const FIRST_COARSE_MAP: usize = 1;
@@ -52,6 +59,7 @@ pub(super) fn add(app: &mut App) {
         PostUpdate,
         choose_the_casters
             .after(SimulationLightSystems::CheckLightVisibility)
+            .after(FarMapsDecided)
             .before(VisibilitySystems::MarkNewlyHiddenEntitiesInvisible)
             .run_if(in_state(AppState::Home)),
     );
@@ -137,6 +145,7 @@ fn choose_the_casters(
         &mut CascadesVisibleEntities,
     )>,
     cameras: Query<(&GlobalTransform, &Projection)>,
+    far_maps: Option<Res<FarMaps>>,
     plants: Plants,
     mut stand_ins: Query<&mut ViewVisibility, With<StandIn>>,
 ) {
@@ -149,8 +158,10 @@ fn choose_the_casters(
                 continue;
             };
             for (map, (list, cascade)) in lists.iter_mut().zip(maps).enumerate() {
-                let read = ReadPart::of_map(map, cascade, config, camera, lens);
-                leave_out_what_shades_nothing(&mut list.entities, &read, to_sun, &plants);
+                if !far_maps.as_ref().is_some_and(|far| far.keeps(map)) {
+                    let read = ReadPart::of_map(map, cascade, config, camera, lens);
+                    leave_out_what_shades_nothing(&mut list.entities, &read, to_sun, &plants);
+                }
                 if map >= FIRST_COARSE_MAP {
                     put_in_the_stand_ins(&mut list.entities, &plants, &mut stand_ins);
                 }
@@ -734,6 +745,19 @@ mod tests {
             let traced = mesh.starts_with("sky-0 ").then_some(7.5);
             assert_eq!(length_m, traced, "{mesh}");
         }
+    }
+
+    /// A kept map outlives the view it was drawn in, so what the eye sees now does not choose its
+    /// casters.
+    #[test]
+    fn a_kept_map_keeps_the_plant_that_the_present_view_has_no_use_for() {
+        let mut world = World::new();
+        world.insert_resource(FarMaps::keeping_the_far_ones());
+        let behind = plant_at(&mut world, Vec3::new(0.0, 2.0, 500.0));
+        let view = sun_over(&mut world, &[behind]);
+        world.run_system_once(choose_the_casters).unwrap();
+        let lists = lists_of(&mut world, view);
+        assert_eq!(lists, [vec![], vec![], vec![behind], vec![behind]]);
     }
 
     #[test]

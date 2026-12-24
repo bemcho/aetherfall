@@ -133,7 +133,7 @@ pub(super) fn is_todays_sun(cascades: &CascadeShadowConfig) -> bool {
 }
 
 /// Bevy lays the cascades of a sun with shadows anew each frame, so each is stretched once.
-fn stretch_the_cascades_along_the_rays(
+pub(super) fn stretch_the_cascades_along_the_rays(
     mut suns: Query<(&DirectionalLight, &CascadeShadowConfig, &mut Cascades), With<PreviewSun>>,
 ) {
     for (sun, config, mut cascades) in &mut suns {

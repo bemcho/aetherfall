@@ -421,6 +421,18 @@ impl NewCity {
             .map(|part| part.bounds)
     }
 
+    /// The box in the world round every part where the checked placement has it, for a city root
+    /// at `root`. None until the parts are known.
+    pub(in crate::home) fn box_round_its_parts(&self, root: Vec3) -> Option<bevy::shape::Aabb3d> {
+        self.parts
+            .iter()
+            .map(|part| bevy::shape::Aabb3d {
+                min: (root + Vec3::from(part.bounds.min)).into(),
+                max: (root + Vec3::from(part.bounds.max)).into(),
+            })
+            .reduce(|round, part| bevy::shape::BoundingVolume::merge(&round, &part))
+    }
+
     /// The new city is complete and the old one is hidden. `Shown` is left in the very frame a
     /// part goes missing, before anything is drawn.
     fn shows(&self) -> bool {
@@ -1406,12 +1418,12 @@ fn show_the_root(city: Res<NewCity>, mut roots: Query<&mut Visibility, With<City
 
 /// A city for the gardens' tests: the made-up city, streaming under the city's own systems.
 #[cfg(test)]
-pub(super) mod stand_in {
+pub(in crate::home) mod stand_in {
     use super::*;
     use crate::home::{layout::builtin_table, text::HomeText};
 
     /// Streams the made-up city written into `folder`, with every part's scene on the card.
-    pub(in crate::home::art) fn stream_into(app: &mut App, folder: &Path) {
+    pub(in crate::home) fn stream_into(app: &mut App, folder: &Path) {
         files::fixtures::write_city(folder);
         let parts = files::check_fixture(folder).expect("the made-up city");
         let scene = app

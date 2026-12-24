@@ -40,6 +40,7 @@ use bevy::{
     core_pipeline::{core_3d::DEPTH_PREPASS_TEXTURE_SUPPORTED, prepass::DepthPrepass},
     ecs::system::SystemParam,
     input::keyboard::KeyboardInput,
+    light::NotShadowCaster,
     mesh::MeshVertexBufferLayoutRef,
     pbr::{
         Material, MaterialPipeline, MaterialPipelineKey, MaterialPlugin, MeshPipelineKey,
@@ -559,6 +560,7 @@ fn spawn_sky(
         ChildOf(root),
         Mesh3d(card.clone()),
         MeshMaterial3d(materials.add(SkyMaterial::new(LayerKind::Storm))),
+        NotShadowCaster,
         Pickable::IGNORE,
     ));
 
@@ -585,6 +587,7 @@ fn spawn_sky(
         commands.spawn((
             Mesh3d(card.clone()),
             MeshMaterial3d(materials.add(rock)),
+            NotShadowCaster,
             Transform::from_scale(island.size.extend(1.0)),
             ChildOf(island_root),
             Pickable::IGNORE,
@@ -606,6 +609,7 @@ fn spawn_sky(
                 Name::new("Distant waterfall"),
                 Mesh3d(card.clone()),
                 MeshMaterial3d(materials.add(water)),
+                NotShadowCaster,
                 Transform::from_xyz(
                     (x - 0.5) * island.size.x,
                     (0.5 - FALL_CARD_TOP_V) * island.size.y - FALL_CARD_HEIGHT_M * 0.5,
@@ -634,6 +638,7 @@ fn spawn_sky(
             Name::new("Table cloud plane"),
             Mesh3d(plane.clone()),
             MeshMaterial3d(materials.add(material)),
+            NotShadowCaster,
             parallax.pose(Vec3::ZERO, Vec3::new(cloud.size_m, 1.0, cloud.size_m)),
             parallax,
             CloudPlane,
@@ -864,10 +869,30 @@ mod tests {
 
     /// A test folder whose Settings file keeps today's sky: the painted one, with no clouds.
     fn todays_sky(name: &str) -> Scratch {
+        sky_of_clouds(name, "off")
+    }
+
+    /// A test folder whose Settings file has this choice of Clouds.
+    fn sky_of_clouds(name: &str, choice: &str) -> Scratch {
         let scratch = Scratch::new(name);
         let settings = scratch.0.join("settings.txt");
-        std::fs::write(settings, "game.clouds = off\n").expect("a settings file");
+        std::fs::write(settings, format!("game.clouds = {choice}\n")).expect("a settings file");
         scratch
+    }
+
+    /// Bevy would list a card for the sun's shadow maps though its material draws none there.
+    #[test]
+    fn no_card_of_the_sky_is_a_shadow_caster() {
+        let scratch = sky_of_clouds("sky-cards-cast-nothing", "ultra");
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
+        app.update();
+        app.update();
+        let world = app.world_mut();
+        let mut cards =
+            world.query_filtered::<Has<NotShadowCaster>, With<MeshMaterial3d<SkyMaterial>>>();
+        let cast_nothing: Vec<bool> = cards.iter(world).collect();
+        // The nine painted cards and the clear one.
+        assert_eq!(cast_nothing, [true; 10]);
     }
 
     fn assert_sky(app: &mut App, enabled: bool) {
