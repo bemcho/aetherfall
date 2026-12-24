@@ -567,7 +567,7 @@ pub(super) mod tests {
             (FLAGS, true),
             (ROCK, true),
             ("city://modules/detail/understory.glb#Texture0", true),
-            ("city://modules/maps/hall-stone-colour.ktx2", false),
+            ("city://modules/maps/hall-stone-colour.ktx2", true),
             ("city://modules/maps/roof-colour.ktx2", false),
         ] {
             let mut app = streaming_app();
