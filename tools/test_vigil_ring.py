@@ -493,5 +493,47 @@ class VigilRingTests(unittest.TestCase):
                     check_rings(frame({}), frame(deck), combined, *view)
 
 
+class NameOverTheRingTests(unittest.TestCase):
+    """The island's name rests on the squad's chip, and may follow it by 5 px when it is selected."""
+
+    VIEW = 720, 400, 2, 55
+    RING = {(x, y + 5): MINT for x, y in annulus(29, 21)}
+    # The four samples of the failed walk of c488aef6: ring below the name's last letter, whose
+    # soft edge makes it a brighter mint than without the letter.
+    BARE_RING = {(-27, y): bytes.fromhex(rgb) for y, rgb in ((9, "86bea0"), (10, "7cbe9d"), (11, "7cbe9d"), (12, "7cbf9d"))}
+    BELOW_LETTER = {(-27, y): bytes.fromhex(rgb) for y, rgb in ((9, "9cc8ad"), (10, "9cc7ad"), (11, "9cc7ad"), (12, "9cc8ad"))}
+
+    @staticmethod
+    def letter(top):
+        """The three stems of the name's last letter."""
+        columns = (-38, -37, -36, -32, -31, -30, -26, -25)
+        return {(x, y): (232, 228, 218) for x in columns for y in range(top, top + 13)}
+
+    def check(self, selected, deck=None):
+        deck = self.RING | self.BARE_RING | self.letter(-4) if deck is None else deck
+        return check_rings(frame({}), frame(deck), frame(selected), *self.VIEW)
+
+    def moved(self):
+        return self.RING | self.BELOW_LETTER | self.letter(1)
+
+    def test_a_name_that_moved_over_the_ring_is_no_marker(self):
+        self.assertIn("compact marker expected hidden", self.check(self.moved()))
+
+    def test_a_marker_beside_the_name_still_fails(self):
+        for radius in (8, 16):
+            with self.subTest(radius=radius), self.assertRaisesRegex(ValueError, "should be hidden"):
+                self.check(self.moved() | annulus(radius, radius))
+
+    def test_a_single_new_mint_sample_beside_the_letter_still_fails(self):
+        for beside in ((-24, 0), (-30, 14), (-30, -6)):
+            deck = self.RING | self.BARE_RING | self.letter(-4) | {beside: BACKGROUND}
+            with self.subTest(beside=beside), self.assertRaisesRegex(ValueError, "should be hidden"):
+                self.check(self.moved() | {beside: MINT}, deck)
+
+    def test_the_same_samples_without_a_name_still_fail(self):
+        with self.assertRaisesRegex(ValueError, "should be hidden"):
+            self.check(self.RING | self.BELOW_LETTER, self.RING | self.BARE_RING)
+
+
 if __name__ == "__main__":
     unittest.main()
