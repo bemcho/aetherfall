@@ -94,7 +94,7 @@ impl EngineShaderChange for EngineOcclusionTest {
     const ENGINE: EngineText = EngineText {
         path: ENGINE_PATH,
         sha256: ENGINE_SHA256,
-        written_for: "hidden_tiles.wesl",
+        game_file: "hidden_tiles.wesl",
         kept: "Skip hidden things keeps Bevy's test",
     };
 
@@ -277,6 +277,35 @@ mod tests {
         assert_eq!(culling.matches(ENGINE_TEST).count(), 1);
         assert_eq!(culling.matches(RENAMED_ENGINE_TEST).count(), 1);
         assert!(!app.world().contains_resource::<EngineOcclusionTest>());
+    }
+
+    /// The texts of Bevy 0.20.1 that `hidden_tiles.wesl` relies on and does not change: which pixels
+    /// a tile counts and which levels are whole, and what the test is called with.
+    const RELIED_ON: [(&str, &str); 2] = [
+        (
+            "embedded://bevy_core_pipeline/mip_generation/experimental/downsample_depth.wesl",
+            "b6af6beaee45da0968df79aac22b72588c77cdcdd52c558af81ed89e8c009f34",
+        ),
+        (
+            "embedded://bevy_pbr/render/mesh_preprocess.wesl",
+            "aeeed30d74bbc88f1037113b6385ab8002c15245a9a2a1b2157d370e01dd26ea",
+        ),
+    ];
+
+    #[test]
+    fn what_the_test_relies_on_in_bevy_is_as_it_was() {
+        let mut app = testing::engine_app(add);
+        for (path, sha256) in RELIED_ON {
+            let _kept: Handle<Shader> = app.world().resource::<AssetServer>().load(path);
+
+            let text = run_until(&mut app, |world| testing::engine_text(world, path));
+
+            assert_eq!(
+                format!("{:x}", Sha256::digest(text)),
+                sha256,
+                "a new Bevy: check hidden_tiles.wesl against its {path}"
+            );
+        }
     }
 
     #[test]
@@ -571,6 +600,21 @@ fn call_the_test() {
                 }
             }
         }
+    }
+
+    /// Twenty rows of tiles in the coarsest level, and `columns` of them.
+    fn coarse_tiles(columns: u32, pyramid: UVec2) -> Rect {
+        let size = mirror::level_size(pyramid, mirror::COARSEST_LEVEL as u32).as_vec2();
+        let last = Vec2::new(columns as f32, 20.0) - 0.5;
+        Rect::from_corners(Vec2::splat(0.5) / size, last / size)
+    }
+
+    #[test]
+    fn four_hundred_tiles_are_read_and_a_column_more_is_not() {
+        let pyramid = mirror::pyramid_of(UVec2::new(5120, 2880));
+
+        assert!(mirror::tiles_read(coarse_tiles(20, pyramid), pyramid).is_some());
+        assert!(mirror::tiles_read(coarse_tiles(21, pyramid), pyramid).is_none());
     }
 
     #[test]

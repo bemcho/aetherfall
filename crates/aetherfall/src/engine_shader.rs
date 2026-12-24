@@ -21,7 +21,7 @@ pub(crate) struct EngineText {
     /// The checksum of the text in the Bevy that the workspace pins.
     pub(crate) sha256: &'static str,
     /// The game's file that was written against that text.
-    pub(crate) written_for: &'static str,
+    pub(crate) game_file: &'static str,
     /// What stays Bevy's when the change is not made.
     pub(crate) kept: &'static str,
 }
@@ -62,7 +62,7 @@ impl fmt::Display for EngineShaderError {
             Self::UnknownText { engine, sha256 } => write!(
                 formatter,
                 "{}: {} has the checksum {sha256}, and {} was written for {}",
-                engine.kept, engine.path, engine.written_for, engine.sha256
+                engine.kept, engine.path, engine.game_file, engine.sha256
             ),
             Self::NotLoaded { engine, reason } => {
                 write!(

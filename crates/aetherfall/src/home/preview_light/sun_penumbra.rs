@@ -58,7 +58,7 @@ impl EngineShaderChange for EngineShadows {
     const ENGINE: EngineText = EngineText {
         path: ENGINE_PATH,
         sha256: ENGINE_SHA256,
-        written_for: "sun_penumbra.wesl",
+        game_file: "sun_penumbra.wesl",
         kept: "Home sun shadows keep Bevy's edges",
     };
 

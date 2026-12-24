@@ -1,7 +1,7 @@
 // The game's test for "Skip hidden things", appended to Bevy's occlusion_culling.wesl in the place
 // of its `get_occluder_depth` (`skip_hidden.rs`, which also mirrors the tile choice in its tests).
 //
-// Bevy reads four tiles of a level whose tiles are at least as large as the box: up to four times
+// Bevy reads four tiles of a level whose tiles are at least as large as the box: at least four times
 // the box's area, and one gap there draws what is hidden. This test reads finer tiles, every one
 // that the box touches, and takes the farthest depth of them (depth is reversed: the least).
 //
