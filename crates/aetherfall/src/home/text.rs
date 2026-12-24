@@ -1327,10 +1327,12 @@ pub struct TenderCardText {
     pub footer: [String; 2],
 }
 
-/// The Tender card for `options`, their topic having been proved at the dusk of `proved_on`.
+/// The Tender card for `options`, their topic having been proved at the dusk of `proved_on` and
+/// `income` coming in a day before the use.
 pub fn tender_card_text(
     options: &[TenderOption],
     proved_on: Day,
+    income: Aether60,
     data: &HomeData,
     t: &HomeText,
 ) -> TenderCardText {
@@ -1341,8 +1343,8 @@ pub fn tender_card_text(
         prompt: t
             .line("tender_card.prompt")
             .replace("{topic}", discovery_name(&topic.discovery, data)),
-        columns: seal_columns(options, data, t),
-        footer: tender_footer(topic, proved_on, options, data, t),
+        columns: seal_columns(options, income, data, t),
+        footer: tender_footer(topic, proved_on, options, income, data, t),
     }
 }
 
@@ -1357,9 +1359,10 @@ pub struct QuietSayCardText {
     pub gain: String,
 }
 
-/// The quiet Say card for `options`.
+/// The quiet Say card for `options`, `income` coming in a day before the use.
 pub fn quiet_say_card_text(
     options: &[TenderOption],
+    income: Aether60,
     data: &HomeData,
     t: &HomeText,
 ) -> QuietSayCardText {
@@ -1370,17 +1373,22 @@ pub fn quiet_say_card_text(
         prompt: t
             .line("quiet_say.prompt")
             .replace("{topic}", discovery_name(discovery, data)),
-        columns: seal_columns(options, data, t),
+        columns: seal_columns(options, income, data, t),
         gain: t
             .line("quiet_say.gain")
             .replace("{aether}", &data.quiet_say.aether.to_string()),
     }
 }
 
-fn seal_columns(options: &[TenderOption], data: &HomeData, t: &HomeText) -> Vec<TenderColumn> {
+fn seal_columns(
+    options: &[TenderOption],
+    income: Aether60,
+    data: &HomeData,
+    t: &HomeText,
+) -> Vec<TenderColumn> {
     options
         .iter()
-        .map(|option| tender_column(option, data, t))
+        .map(|option| tender_column(option, income, data, t))
         .collect()
 }
 
@@ -1418,11 +1426,12 @@ fn tender_footer(
     topic: &TopicRules,
     proved_on: Day,
     options: &[TenderOption],
+    income: Aether60,
     data: &HomeData,
     t: &HomeText,
 ) -> [String; 2] {
     let rules = &data.tender;
-    let keepers = keepers_warning(proved_on, options, data, t);
+    let keepers = keepers_warning(proved_on, options, income, data, t);
     let rival_day = first_dawn_from(rules.rival_day, proved_on);
     let rival = t
         .line("tender_card.rival")
@@ -1445,6 +1454,7 @@ fn first_dawn_from(from_day: Day, proved_on: Day) -> Day {
 fn keepers_warning(
     proved_on: Day,
     options: &[TenderOption],
+    income: Aether60,
     data: &HomeData,
     t: &HomeText,
 ) -> String {
@@ -1453,7 +1463,7 @@ fn keepers_warning(
         .iter()
         .find(|option| option.area == rules.keepers_area)
         .expect("every research topic has a use in the Keepers' area");
-    let filed = tender_column(option, data, t);
+    let filed = tender_column(option, income, data, t);
     t.line("tender_card.keepers")
         .replace("{area}", &filed.area)
         .replace("{use}", &filed.use_name)
@@ -1465,7 +1475,12 @@ fn keepers_warning(
         )
 }
 
-fn tender_column(option: &TenderOption, data: &HomeData, t: &HomeText) -> TenderColumn {
+fn tender_column(
+    option: &TenderOption,
+    income: Aether60,
+    data: &HomeData,
+    t: &HomeText,
+) -> TenderColumn {
     let row = data
         .use_row(&option.use_id)
         .unwrap_or_else(|| panic!("tree: {}: no such use", option.use_id));
@@ -1475,7 +1490,7 @@ fn tender_column(option: &TenderOption, data: &HomeData, t: &HomeText) -> Tender
         object: object_kind(&row.object, t).to_owned(),
         text: what_it_brings(row, data, t),
         measures: tender_measures(option, row, data, t),
-        aether: tender_aether(option.effect.glean_per_day, data, t),
+        aether: tender_aether(option.effect.glean_per_day, income, t),
         mark: option
             .mark
             .clone()
@@ -1572,9 +1587,9 @@ fn bench_cut_words(row: &Use, data: &HomeData, t: &HomeText) -> String {
         )
 }
 
-/// The Aether gleaned a day before and after the use: "15 -> 18 a day", "15 a day, unchanged".
-fn tender_aether(glean_change: i32, data: &HomeData, t: &HomeText) -> String {
-    let today = data.income.glean_per_day_aether;
+/// The Aether coming in a day before and after the use: "15 -> 18 a day", "15 a day, unchanged".
+fn tender_aether(glean_change: i32, income: Aether60, t: &HomeText) -> String {
+    let today = whole_aether(income);
     if glean_change == 0 {
         return t
             .line("tender_card.aether_same")
@@ -1582,7 +1597,7 @@ fn tender_aether(glean_change: i32, data: &HomeData, t: &HomeText) -> String {
     }
     t.line("tender_card.aether_change")
         .replace("{from}", &today.to_string())
-        .replace("{to}", &(today + glean_change).to_string())
+        .replace("{to}", &(today + i64::from(glean_change)).to_string())
 }
 
 /// A Tender card on the Vault, in the Tally Wall's "Faction: Area, Use" wording: "Ironcrown:
@@ -3675,7 +3690,13 @@ mod tests {
         let sim = proved_sim();
         let data = sim.data();
         let text = HomeText::builtin().unwrap();
-        let t = tender_card_text(&options(&state_of(&sim), data), 10, data, &text);
+        let t = tender_card_text(
+            &options(&state_of(&sim), data),
+            10,
+            sim.income_per_day(),
+            data,
+            &text,
+        );
         assert_eq!(t.columns[0].measures, "Hearth +3, Guard -1");
         assert_eq!(
             (t.columns[0].aether.as_str(), t.columns[0].mark.as_str()),
@@ -3713,7 +3734,13 @@ mod tests {
         let sim = proved_sim();
         let data = sim.data();
         let options = options(&state_of(&sim), data);
-        let t = tender_card_text(&options, 10, data, &HomeText::builtin().unwrap());
+        let t = tender_card_text(
+            &options,
+            10,
+            aether(15),
+            data,
+            &HomeText::builtin().unwrap(),
+        );
         assert_eq!(t.title, "Tender at the Vault - break one seal");
         assert_eq!(
             t.header,
@@ -3774,6 +3801,7 @@ mod tests {
             let card = tender_card_text(
                 &offered,
                 sim.ledger().day,
+                sim.income_per_day(),
                 &data,
                 &HomeText::builtin().unwrap(),
             );
@@ -5115,7 +5143,7 @@ mod tests {
         state.ledger.discoveries.extend([proved]);
         state.ledger.prompts = vec![Prompt::Tender];
 
-        let card = tender_card_text(&options(&state, &data), 10, &data, &text);
+        let card = tender_card_text(&options(&state, &data), 10, aether(15), &data, &text);
 
         assert_eq!(card.header[0], "PLA-2d Storm Salt");
         assert!(card.prompt.contains("Storm Salt"), "{}", card.prompt);

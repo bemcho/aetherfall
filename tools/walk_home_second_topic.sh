@@ -12,7 +12,7 @@
 #   4. Season Tables: a new Month, Long Count named for the People and its battle surrendered, so
 #      that Ironcrown's Science use is built. Storm Salt begins on day 16 and is proved at the dusk
 #      of day 23; day 24 asks its event first, then the Quiet Say, and the clock runs on.
-# The click places marked PLACE TO CHECK were worked out from the layout code and have not been seen.
+# The click places were worked out from the layout code and seen in the shots they name on 24/12/2026.
 # Each names the picture that settles it, and every click has a log line that fails a miss.
 set -eu
 export LC_ALL=C
@@ -27,24 +27,24 @@ quiet_run=home-second-quiet
 tables_run=home-second-tables
 
 # Screen points at 1280x720, as X:Y.
-# PLACE TO CHECK: shot choice. Long Count and Storm Salt are the third and fourth cards of the tier 2
+# See shot choice. Long Count and Storm Salt are the third and fourth cards of the tier 2
 # row (tree_wall.rs: held cards 108 px and topics 192 px wide, 12 px apart, from x 78);
 # y is inside a card, below the heading.
 long_count_card=414:340
 storm_salt_card=618:340
-# PLACE TO CHECK: shot choice. walk_home_question.sh drops its tile on this point of the wall's header.
+# See shot choice. walk_home_question.sh drops its tile on this point of the wall's header.
 bench_1_target=220:207
-# PLACE TO CHECK: shot tender of run 2. The middle seal and Confirm of walk_home_call.sh's Tender card;
+# See shot tender of run 2. The middle seal and Confirm of walk_home_call.sh's Tender card;
 # Storm Salt's longer columns may move the seal. Its middle area is Science.
 middle_seal=640:412
 tender_confirm=1100:616
-# PLACE TO CHECK: shot bench-panel. Bench 1's second option, under Idle (walk_home_say.sh).
+# See shot bench-panel. Bench 1's second option, under Idle (walk_home_say.sh).
 bench_1_storm_salt=640:296
 pay_for_the_repair=640:360 # walk_home_free_use.sh
 send_the_courier=640:255   # walk_home_free_use.sh
-# PLACE TO CHECK: shot tender of run 4. The left seal, the People, of the same Tender card.
+# See shot tender of run 4. The left seal, the People, of the same Tender card.
 people_seal=296:412
-# PLACE TO CHECK: shots surrender-question and result of run 4. walk_month_end.sh's places.
+# See shots surrender-question and result of run 4. walk_month_end.sh's places.
 pause_surrender=640:423
 confirm_surrender=850:408
 back_to_the_table=800:450

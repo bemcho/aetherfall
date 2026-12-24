@@ -1810,7 +1810,13 @@ fn open_tender_card(
     let options = tender_options(&game.sim);
     // The prompt is open only from the proof at dusk to the next dawn's Keepers' filing.
     let proved_on = game.sim.ledger().day;
-    let words = tender_card_text(&options, proved_on, game.sim.data(), &look.text);
+    let words = tender_card_text(
+        &options,
+        proved_on,
+        game.sim.income_per_day(),
+        game.sim.data(),
+        &look.text,
+    );
     let areas: Vec<Area> = options.iter().map(|option| option.area).collect();
     let data = game.sim.data();
     let discovery = options
@@ -2111,7 +2117,7 @@ fn open_quiet_say_card(
     }
     let data = game.sim.data();
     let options = quiet_options(&home_state(&game.sim), data);
-    let words = quiet_say_card_text(&options, data, &look.text);
+    let words = quiet_say_card_text(&options, game.sim.income_per_day(), data, &look.text);
     let areas: Vec<Area> = options.iter().map(|option| option.area).collect();
     spawn_quiet_say_card(
         &mut commands,

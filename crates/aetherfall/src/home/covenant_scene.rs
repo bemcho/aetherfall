@@ -281,6 +281,7 @@ mod tests {
         tender::{self, TenderOption},
         testkit::{home, state_of},
     };
+    use af_sim::fixed::aether;
 
     use super::{
         super::{
@@ -465,10 +466,10 @@ mod tests {
         let table = builtin_table();
         for topic in &data.jobs.research.topics {
             let options = tender_columns_of(&topic.discovery);
-            let card = tender_card_text(&options, 10, &data, &text());
+            let card = tender_card_text(&options, 10, aether(15), &data, &text());
             assert_eq!(card.columns.len(), 3, "{}", topic.discovery);
             let quiet_columns = quiet_columns_of(&topic.discovery);
-            let quiet = quiet_say_card_text(&quiet_columns, &data, &text());
+            let quiet = quiet_say_card_text(&quiet_columns, aether(15), &data, &text());
             assert_eq!(quiet.columns, card.columns, "{}", topic.discovery);
             for option in &options {
                 assert_eq!(props_with_built(&option.use_id).len(), 1);
@@ -491,10 +492,26 @@ mod tests {
                 assert!(both, "{prefix}: {line}");
             }
             let columns = quiet_columns_of("PLA-2d");
-            let card = quiet_say_card_text(&columns, &data, &text());
+            let card = quiet_say_card_text(&columns, aether(15), &data, &text());
             let shown = use_line("card_lines", row, &data, &text());
             assert!(card.columns.iter().any(|column| column.text == shown));
         }
+    }
+
+    #[test]
+    fn a_use_named_quietly_is_counted_from_the_income_of_that_day() {
+        let data = HomeData::builtin().unwrap();
+        // Long Count's Season Board brings 3 Aether a day on top of the 15.
+        let card = quiet_say_card_text(&quiet_columns_of("PLA-2d"), aether(18), &data, &text());
+        let shown: Vec<&str> = card.columns.iter().map(|c| c.aether.as_str()).collect();
+        assert_eq!(
+            shown,
+            [
+                "18 a day, unchanged",
+                "18 a day, unchanged",
+                "18 -> 17 a day"
+            ]
+        );
     }
 
     #[test]

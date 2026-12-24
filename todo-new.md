@@ -125,13 +125,12 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ### The second topic's screens, what stays open (agent4, 24/12/2026)
 
-- [ ] **[agent4]** **Play the second topic's walk and settle its places.** `tools/walk_home_second_topic.sh`,
-  `walk_home_{free_use,say,question}.sh`, `walk_month_end.sh`. S. No walk has run: every `PLACE TO CHECK` was worked
-  out from the layout code. `pwq verify` on the integration build → the walks pass and the pictures go to the owner.
 - [ ] **[agent4]** **Look at the new words in place.** S. Two names can stand over one place (Weighed Salt and Season
-  Tables over Bench 1's hall, Salt-packed Seals over the Watch Stair), the Storm Salt and Long Count cards are taller
-  on the Tree wall, and the Tender card's footer is longer. The walk's pictures and the laid-out tests → nothing is
-  cut and the owner approves the draft texts in `data/home/text.ron`.
+  Tables over Bench 1's hall, Salt-packed Seals over the Watch Stair), and the Tender card's footer is longer and
+  stands below the fold at 1280x720. No picture of the walk shows either. A picture of both → nothing is cut and the
+  owner approves the draft texts in `data/home/text.ron`.
+- [ ] **[agent4]** **"A finding waits for its use" stays as the newest alert after the use is named.** `hud_alerts.rs`.
+  S. Seen in the walk of 24/12/2026 (shot war-built, day 26). `pwq test` → the line goes, or a named use answers it.
 - [ ] **[agent4]** **The Library still names Storm Salt's War use by its pattern id.** `home/reading.rs`. S. It shows
   "Pattern P-PLA-2d" where the screens of H2 say Salt-packed Seals. `pwq test` → the page shows the name.
 - [ ] **[agent4]** **The arrows on the Quiet Say card also move the camera.** `camera.rs`, `home/cards.rs`. S. The
