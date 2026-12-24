@@ -109,8 +109,8 @@ const OPEN_TO_M: f32 = 0.008;
 // with each step of this depth, and never less than the last share.
 const SHADE_STEP_M: f32 = 0.0065;
 const LEAST_BETWEEN: f32 = 0.20;
-// The shade's depth is read from a mip of 1.7 cm texels, or the blocks of the compressed height
-// would show as rungs.
+// The shade's depth is read from a mip of 1.7 cm texels (0.8 cm on the 12 m sheet), or the blocks
+// of the compressed height would show as rungs.
 const SHADE_LEVEL: f32 = 1.5;
 // Only along the deepest line is it darker still, so that the walls run down into the dark.
 const DARK_FROM_M: f32 = 0.014;
@@ -134,8 +134,6 @@ const WORN_EDGE_GLOSS: f32 = 0.6;
 // The face's own lean, which gets no shade, and the depth over which the shade sets in softly.
 const UNSHADED_M: f32 = 0.0015;
 const SOFT_START_M: f32 = 0.006;
-// The share of the depth that is left where plants fill a joint.
-const PLANTED_DEPTH: f32 = 0.35;
 
 // How steep the rounded edge is for each unit of the coarse height's slope, and at most.
 const EDGE_GAIN: f32 = 2.0;
@@ -224,27 +222,27 @@ fn colour_map(slot: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec3<
     ).rgb;
 }
 
-// Red is 0 where plants stand in a joint and 1 elsewhere, green is the roughness.
+// The roughness is the metallic-roughness map's green.
 @if(BINDLESS)
-fn plant_roughness_map(slot: u32, sheet: Sheet, uv: vec2<f32>) -> vec2<f32> {
+fn roughness_map(slot: u32, sheet: Sheet, uv: vec2<f32>) -> f32 {
     return textureSampleGrad(
         bindless_textures_2d[material_indices[slot].metallic_roughness_texture],
         bindless_samplers_filtering[material_indices[slot].metallic_roughness_sampler],
         uv,
         sheet.ddx,
         sheet.ddy,
-    ).rg;
+    ).g;
 }
 
 @if(!BINDLESS)
-fn plant_roughness_map(slot: u32, sheet: Sheet, uv: vec2<f32>) -> vec2<f32> {
+fn roughness_map(slot: u32, sheet: Sheet, uv: vec2<f32>) -> f32 {
     return textureSampleGrad(
         pbr_bindings::metallic_roughness_texture,
         pbr_bindings::metallic_roughness_sampler,
         uv,
         sheet.ddx,
         sheet.ddy,
-    ).rg;
+    ).g;
 }
 
 @if(BINDLESS)
@@ -378,7 +376,7 @@ fn joint_point(slot: u32, sheet: Sheet, uv: vec2<f32>) -> JointPoint {
 struct Trench {
     // The slab's face on the relief's scale.
     face: f32,
-    // What a depth on the sheet is multiplied with: the sheet's scale, plants and the fading.
+    // What a depth on the sheet is multiplied with: the sheet's scale and the fading.
     deeper: f32,
     // How large the sheet lies here.
     scale: f32,
@@ -525,8 +523,6 @@ struct Carving {
     // The share of the joint's depth, and of its rounded edge, that is drawn.
     deep: f32,
     edge: f32,
-    // How many times steeper than their maps the walls are.
-    steeper: f32,
     // What reaches the place of the sun and of the sky.
     sun: f32,
     sky: f32,
@@ -534,8 +530,6 @@ struct Carving {
     left: f32,
     // The share of the slabs' own colour in the place of the painted one.
     slab: f32,
-    // The share of the surface that is stone and no plant.
-    bare: f32,
     // How the rounded edge rises, along the world's axes.
     slope: vec3<f32>,
 }
@@ -545,11 +539,9 @@ struct Carving {
 fn carve(slot: u32, sheet: Sheet, normal: vec3<f32>, to_eye: vec3<f32>, kept: f32) -> Carving {
     var carving: Carving;
     carving.uv = sheet.uv;
-    carving.steeper = 1.0;
     carving.sun = 1.0;
     carving.sky = 1.0;
     carving.left = 1.0;
-    carving.bare = 1.0;
     // How far each of the map's coordinates moves in a pixel.
     let pixel = vec2<f32>(
         length(vec2<f32>(sheet.ddx.x, sheet.ddy.x)),
@@ -573,21 +565,15 @@ fn carve(slot: u32, sheet: Sheet, normal: vec3<f32>, to_eye: vec3<f32>, kept: f3
     if carving.deep <= 0.0 {
         return carving;
     }
-    let bare = plant_roughness_map(slot, sheet, sheet.uv).r;
-    let strength = mix(PLANTED_DEPTH, 1.0, bare);
-    let trench = Trench(point.face, carving.scale * strength * carving.deep, carving.scale);
+    let trench = Trench(point.face, carving.scale * carving.deep, carving.scale);
     let met = met_by_the_eye(slot, sheet, trench, normal, to_eye);
     carving.uv = met.xy;
     carving.depth = met.z;
-    carving.steeper = mix(1.0, strength, carving.deep);
     carving.sun = sun_reaching(slot, sheet, trench, normal, met.xy, met.z);
-    // Plants fill their joint up to the light, and their dark green is their own, no shade.
-    carving.sky = mix(1.0, sky_reaching(met.z, carving.scale), bare);
+    carving.sky = sky_reaching(met.z, carving.scale);
     let under = shaded_depth(slot, point.face, met.xy);
-    let between = carving.deep * bare;
-    carving.left = mix(1.0, left_between_the_walls(under * strength), between);
-    carving.slab = smoothstep(PAINTED_TO_M, SLAB_FROM_M, under) * between;
-    carving.bare = mix(1.0, bare, carving.deep);
+    carving.left = mix(1.0, left_between_the_walls(under), carving.deep);
+    carving.slab = smoothstep(PAINTED_TO_M, SLAB_FROM_M, under) * carving.deep;
     return carving;
 }
 
@@ -668,7 +654,7 @@ fn carved(
         }
         colour = vertex_tint(in) * colour_factor_of(slot) * stone;
         out.material.perceptual_roughness =
-            roughness_factor(slot) * plant_roughness_map(slot, sheet, carving.uv).g;
+            roughness_factor(slot) * roughness_map(slot, sheet, carving.uv);
         let there = normal_there(pbr_input, slot, sheet, carving.uv, in, is_front);
         out.N = normalize(mix(out.N, there, carving.deep));
     }
@@ -682,7 +668,7 @@ fn carved(
         out.directional_shadow_factor *= carving.sun / carving.sky;
     }
     let steep = min(length(carving.slope) * EDGE_GAIN / EDGE_STEEPEST, 1.0);
-    let worn = carving.edge * carving.left * carving.bare * steep;
+    let worn = carving.edge * carving.left * steep;
     colour *= mix(vec3<f32>(1.0), WORN_EDGE, worn);
     out.material.reflectance *= mix(1.0, WORN_EDGE_GLOSS, worn);
     out.material.base_color = vec4<f32>(colour, out.material.base_color.a);
@@ -694,7 +680,7 @@ fn carved(
     let in_joint = smoothstep(0.0, SUNK_FULL_M * carving.scale, carving.depth);
     let mapped = normal - out.N / upright;
     let rounded = mapped + edge_slope(carving, mapped);
-    var slope = mix(rounded, mapped * carving.steeper, in_joint);
+    var slope = mix(rounded, mapped, in_joint);
     slope *= min(1.0, WALL_STEEPEST / max(length(slope), 1.0e-5));
     out.N = normalize(normal - slope);
     return out;
