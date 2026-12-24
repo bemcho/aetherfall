@@ -16,7 +16,7 @@ use bevy::{
     ecs::system::SystemParam,
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
     light::DirectionalLightTexture,
-    math::DVec2,
+    math::{DVec2, DVec3},
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
@@ -38,7 +38,8 @@ use crate::{
     },
 };
 
-/// Half the side of the pattern's tile on the ground, in metres: as Bevy scales a sun's pattern.
+/// Half the side of the pattern's tile across the sun's rays, in metres: as Bevy scales a sun's pattern.
+/// On the ground the tile is longer the way the sun shines.
 const HALF_TILE_M: f32 = 900.0;
 /// The pattern's texels a side: one is 7 m, less than the soft edge of a cloud.
 const TILE_PX: u32 = 256;
@@ -153,62 +154,70 @@ impl CloudHeights {
     }
 }
 
-/// The picture a sun wears, and what it shows.
+/// The picture a sun wears, what it shows, and how the sun stood without it.
 #[derive(Component)]
 struct WornShade {
     shows: Shade,
     picture: Handle<Image>,
+    unmoved: Transform,
 }
 
-/// Puts `shade` on a sun that wears `worn`, or takes it off. The picture is made anew only for a
-/// shade of another strength or width.
+/// Puts `shade` on a sun that wears `worn`, or takes it off and puts the sun back in its `place`. The
+/// picture is made anew only for a shade of another strength or width.
 fn dress(
     sun: &mut EntityCommands,
     worn: Option<&mut WornShade>,
+    place: &mut Mut<Transform>,
     shade: Option<Shade>,
     heights: &mut Option<CloudHeights>,
     images: &mut Assets<Image>,
 ) {
+    let mut paint = |shade| {
+        heights
+            .get_or_insert_with(CloudHeights::compute)
+            .picture(shade)
+    };
     match (worn, shade) {
         (None, None) => {}
-        (Some(_), None) => {
+        (Some(worn), None) => {
+            place.translation = worn.unmoved.translation;
+            place.scale = worn.unmoved.scale;
             sun.remove::<(WornShade, DirectionalLightTexture)>();
         }
         (Some(worn), Some(shade)) if worn.shows == shade => {}
         (Some(worn), Some(shade)) => {
             worn.shows = shade;
             images
-                .insert(
-                    &worn.picture,
-                    heights
-                        .get_or_insert_with(CloudHeights::compute)
-                        .picture(shade),
-                )
+                .insert(&worn.picture, paint(shade))
                 .expect("a picture that the sun holds is still there");
         }
         (None, Some(shows)) => {
-            let picture = images.add(
-                heights
-                    .get_or_insert_with(CloudHeights::compute)
-                    .picture(shows),
-            );
+            let picture = images.add(paint(shows));
             sun.insert((
                 DirectionalLightTexture {
                     image: picture.clone(),
                     tiled: true,
                 },
-                WornShade { shows, picture },
+                WornShade {
+                    shows,
+                    picture,
+                    unmoved: **place,
+                },
             ));
         }
     }
 }
 
 /// Moves a sun so that its pattern lies `drift_m` to the east and south. A sun lights everything alike
-/// from any place, so nothing else changes.
+/// from any place, so nothing else changes. Bevy repeats the pattern along the sun's own right and up,
+/// so only a whole tile along these can be left out unseen.
 fn drift(sun: &mut Transform, drift_m: DVec2) {
-    let on_the_tile = drift_m.rem_euclid(DVec2::splat(2.0 * f64::from(HALF_TILE_M)));
-    let place = on_the_tile.as_vec2();
-    sun.translation = Vec3::new(place.x, 0.0, place.y);
+    let drift_m = DVec3::new(drift_m.x, 0.0, drift_m.y);
+    let on_the_tile = |way: Dir3| {
+        let along_m = drift_m.dot(way.as_dvec3());
+        way * along_m.rem_euclid(2.0 * f64::from(HALF_TILE_M)) as f32
+    };
+    sun.translation = on_the_tile(sun.right()) + on_the_tile(sun.up());
     sun.scale = Vec3::splat(HALF_TILE_M);
 }
 
@@ -228,10 +237,7 @@ impl CityWeather<'_> {
     /// None in the preview, without the cloud sea and with the row Off. The storm, whose own clouds
     /// darken everything, takes them away as it comes.
     fn clouds(&self) -> CityClouds {
-        let is_live = !self
-            .mode
-            .as_ref()
-            .is_some_and(|mode| **mode == HomeMode::Preview);
+        let is_live = self.mode.as_deref() != Some(&HomeMode::Preview);
         let game = self
             .game
             .as_ref()
@@ -276,6 +282,7 @@ fn shade_the_city(
         dress(
             &mut commands.entity(sun),
             worn,
+            &mut place,
             shade,
             &mut heights,
             &mut images,
@@ -457,6 +464,9 @@ fn slope(corner: u32) -> Vec2 {
 
 #[cfg(test)]
 mod tests {
+    use af_home::{data::HomeData, sim::HomeSetup, testkit};
+    use bevy::ecs::system::RunSystemOnce;
+
     use super::*;
     use crate::{
         home::{
@@ -570,9 +580,6 @@ mod tests {
     fn a_sun_wears_one_picture_while_the_clouds_grow_and_takes_it_off_after_them() {
         let (mut app, sun) = sun_under(HALF_DAY);
         let half = picture_of(&app, sun).expect("a shade");
-        let place = *app.world().get::<Transform>(sun).unwrap();
-        // The drift is laid on the tile, 1,800 m a side.
-        assert_eq!(place.translation, Vec3::new(1_790.0, 0.0, 200.0));
 
         app.insert_resource(WIDE_DAY);
         app.update();
@@ -582,6 +589,83 @@ mod tests {
         app.update();
         assert_eq!(picture_of(&app, sun), None);
         assert!(app.world().get::<WornShade>(sun).is_none());
+        assert_eq!(app.world().get(sun), Some(&Transform::default()));
+    }
+
+    /// Where on the pattern the ground at the city's middle lies, in tiles, as Bevy's
+    /// `directional_light` finds it.
+    fn place_on_the_pattern(sun: &Transform) -> Vec2 {
+        let local = sun.compute_affine().inverse().transform_point3(Vec3::ZERO);
+        local.truncate() * Vec2::new(-0.5, 0.5) + 0.5
+    }
+
+    #[test]
+    fn the_shade_never_jumps_as_it_drifts() {
+        const STEP_M: f64 = 5.0;
+        let standing = Transform::from_xyz(-3.0, 5.0, 2.0).looking_at(Vec3::ZERO, Vec3::Y);
+        for way in [DVec2::X, DVec2::NEG_Y, DVec2::new(0.9, -0.4).normalize()] {
+            let place_after = |step: u32| {
+                let mut sun = standing;
+                drift(&mut sun, way * (STEP_M * f64::from(step)));
+                place_on_the_pattern(&sun)
+            };
+            // Ten kilometres: several tiles along each of the sun's axes.
+            for step in 0..2_000 {
+                let moved = place_after(step + 1) - place_after(step);
+                let seen_m = (moved - moved.round()).length() * 2.0 * HALF_TILE_M;
+                assert!(
+                    (0.5..STEP_M as f32 + 0.1).contains(&seen_m),
+                    "{way}, step {step}: {seen_m} m"
+                );
+            }
+        }
+    }
+
+    /// Live Home on a clouded day with everything there that the clouds need.
+    fn clouded_home(scratch: &Scratch) -> App {
+        let age_seed = (0..)
+            .find(|seed| CityClouds::at(*seed, 0).strength == 1.0)
+            .expect("a Home that begins under clouds");
+        let setup = HomeSetup {
+            age_seed,
+            fast_from_start: false,
+        };
+        let mut app = live_home_app(scratch, add_headless_visibility);
+        app.world_mut().resource_mut::<HomeGame>().sim =
+            testkit::home_with(HomeData::builtin().unwrap(), setup, None);
+        app.insert_resource(SeaDrawn(true));
+        app
+    }
+
+    /// How strong the clouds are that the weather's rules give `app` as it stands.
+    fn strength_in(app: &mut App) -> f32 {
+        app.world_mut().run_system_once(follow_the_weather).unwrap();
+        app.world().resource::<CityClouds>().strength
+    }
+
+    #[test]
+    fn clouds_stand_over_live_home_with_the_sea_and_the_row_on() {
+        let scratch = Scratch::new("city-clouds-rules");
+        let mut app = clouded_home(&scratch);
+        assert_eq!(strength_in(&mut app), 1.0);
+
+        app.insert_resource(HomeMode::Preview);
+        assert_eq!(strength_in(&mut app), 0.0, "the preview");
+        app.insert_resource(HomeMode::Live);
+        assert_eq!(strength_in(&mut app), 1.0, "back from the preview");
+
+        app.insert_resource(CityCloudsRow::Off);
+        assert_eq!(strength_in(&mut app), 0.0, "the row Off");
+        app.insert_resource(CityCloudsRow::On);
+
+        app.insert_resource(SeaDrawn(false));
+        assert_eq!(strength_in(&mut app), 0.0, "no cloud sea");
+        app.insert_resource(SeaDrawn(true));
+
+        app.insert_resource(Storm::at(0.5));
+        assert_eq!(strength_in(&mut app), 0.5, "half a storm");
+        app.insert_resource(Storm::at(1.0));
+        assert_eq!(strength_in(&mut app), 0.0, "the storm");
     }
 
     #[test]
@@ -589,6 +673,22 @@ mod tests {
         let (app, sun) = sun_under(CityClouds::NONE);
         assert_eq!(picture_of(&app, sun), None);
         assert_eq!(app.world().get(sun), Some(&Transform::default()));
+    }
+
+    #[test]
+    fn on_a_sunny_day_the_sun_does_not_count_as_moved() {
+        #[derive(Resource, Default)]
+        struct Moved(usize);
+        let (mut app, _) = sun_under(CityClouds::NONE);
+        app.init_resource::<Moved>().add_systems(
+            PostUpdate,
+            |suns: Query<(), Changed<Transform>>, mut moved: ResMut<Moved>| {
+                moved.0 = suns.iter().count();
+            },
+        );
+        app.update();
+        app.update();
+        assert_eq!(app.world().resource::<Moved>().0, 0);
     }
 
     #[test]
