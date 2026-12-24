@@ -149,11 +149,11 @@ class PlacedNodes(unittest.TestCase):
                 glb_triangles(level_glb(**node))
 
 
-def window_glb(*nodes):
+def window_glb(*nodes, level=None):
     """The LEVEL triangle of node 0 under node 1: a quarter turn about up, wide by 2, then moved."""
     matrix = [0, 0, -2, 0, 0, 1, 0, 0, 1, 0, 0, 0, 5, 7, 9, 1]
     return triangle(corners=LEVEL, nodes=[
-        {"mesh": 0}, {"name": "hall.window-00", "matrix": matrix, "children": [0]}, *nodes])
+        {"mesh": 0, **(level or {})}, {"name": "hall.window-00", "matrix": matrix, "children": [0]}, *nodes])
 
 
 class TurnedWindows(unittest.TestCase):
@@ -162,6 +162,17 @@ class TurnedWindows(unittest.TestCase):
     def test_a_mesh_under_a_matrix_is_turned_and_moved_once(self):
         np.testing.assert_allclose(glb_triangles(window_glb(), (100, 0, 0)),
                                    [[(105, 7, 9), (105, 7, -11), (115, 7, 9)]], atol=1e-6)
+
+    def test_a_mesh_takes_its_own_place_before_the_matrix_above_it(self):
+        raw = window_glb(level=dict(translation=[1, 2, 3]))
+        np.testing.assert_allclose(glb_triangles(raw), [[(8, 9, 7), (8, 9, -13), (18, 9, 7)]],
+                                   atol=1e-6)
+
+    def test_a_node_with_a_matrix_holds_nothing_but_children(self):
+        moved = {"matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], "children": [],
+                 "translation": [1, 0, 0]}
+        with self.assertRaisesRegex(ValueError, "unexpected node transform"):
+            glb_triangles(window_glb(moved))
 
     def test_a_matrix_under_a_matrix_is_refused(self):
         upper = {"matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], "children": [1]}

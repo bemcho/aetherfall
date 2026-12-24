@@ -53,7 +53,7 @@ CLOCK_DAY_WAIT = r"waitlog:(?:^|:\s)Home\s[0-9]+\x3a\sBenchDay\s\{\sbench\x3a\sB
 # A return re-warms the city under a cover and logs Home ready once, when
 # the cover clears.
 HOME_RETURN_WAITS = [
-    r"waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s191\sparts$:30",
+    r"waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s192\sparts$:30",
     r"waitlog:Home\sready:30",
 ]
 MARKERS = (

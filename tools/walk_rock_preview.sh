@@ -20,7 +20,7 @@ return_wait='waitlog:(?:^|:\s)(Game\sready|Battle\sshown\safter\s0\sms)$:30'
 # Every return to Home re-warms the 192-part city under a cover and logs
 # `Home ready` once, when that cover clears. Wait for both in order so input
 # never lands under the cover.
-home_return_wait='waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s191\sparts$:30
+home_return_wait='waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s192\sparts$:30
 waitlog:Home\sready:30'
 
 # Shadows and lighting can still move a second after a scene change, so each shot

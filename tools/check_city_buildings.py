@@ -2,7 +2,7 @@
 
   check_city_buildings.py audit CITY CROWNS   the 76 buildings of the 51e4bd78 control (CONTROL)
                                               against the archived building map in CROWNS
-  check_city_buildings.py canal CITY          the installed compressed R8e1 (CANAL): static
+  check_city_buildings.py canal CITY          the installed compressed R8e2 (CANAL): static
                                               canal surfaces closer to the flowing water than
                                               Z_FIGHT_M
 
