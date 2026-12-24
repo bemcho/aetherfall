@@ -34,7 +34,8 @@
 //!   radiance and transmittance, and the view depth it marched to. The upsample blends texels by
 //!   depth into the view's target: scene * transmittance + radiance. The clouds start their steps
 //!   in a 2x2 tile of four and are blended over exactly one tile, two or three texels a side, so
-//!   their edges are smooth; the steam keeps its own jitter and four texels. Where both are drawn
+//!   their edges are smooth; beside the cloud sea a pixel whose surface none of them shares asks
+//!   texels a little farther off. The steam keeps its own jitter and four texels. Where both are drawn
 //!   the march writes the steam into a third target of its own ([`SteamTexels`]).
 //! - **HDR.** The composite blends in linear light. The clouds need the HDR target, so the camera
 //!   carries `Hdr` while they show, with [`WeatherNeedsHdr`] to tell the graphics owner, which
@@ -44,6 +45,8 @@
 //!   view's picture as it is ([`CompositeTarget`]), the sRGB one or TAA's of 16 bits a colour,
 //!   where no tonemapping follows, so the shader gives it display colour. It is `hdr` of the
 //!   camera that says whether tonemapping follows, never the picture's format.
+//! - **Clouds over the city** at Ultra: most days they shade the city (`cloud_shade.rs`), by an order
+//!   that the Home's seed gives the Month (`spells.rs`).
 //! - **The workshop steam** (FX-07, `steam.rs`) is the pass's second subject. It needs its
 //!   Settings row, "Workshop steam", and a shown city, nothing else, so it shows with Clouds Off
 //!   and with F6 off. With only the steam wanted no layer is marched. [`PassRequest`] is the one
@@ -123,12 +126,16 @@ use gt_settings::{GameChoice, GameRow, GameRows, ReduceMotion, Settings, setting
 
 #[path = "weather/clear_sky.rs"]
 mod clear_sky;
+#[path = "weather/cloud_shade.rs"]
+mod cloud_shade;
 #[path = "weather/lightning.rs"]
 mod lightning;
 #[path = "weather/outlying.rs"]
 mod outlying;
 #[path = "weather/sea.rs"]
 mod sea;
+#[path = "weather/spells.rs"]
+mod spells;
 #[path = "waterfall.rs"]
 mod waterfall;
 
@@ -646,6 +653,7 @@ pub(super) fn add(app: &mut App) {
     steam::add(app);
     sea::add(app);
     lightning::add(app);
+    cloud_shade::add(app);
     clear_sky::add(app);
     outlying::add(app);
     app.init_resource::<WeatherClock>()
@@ -2377,6 +2385,7 @@ mod shader_mirror {
     const DEPTH_SHARPNESS: f32 = 24.0;
     const LEAST_WEIGHT: f32 = 1.0e-4;
     const FRONT_GAP_BOUND: f32 = 0.1;
+    const FARTHER_LEAST_WEIGHT: f32 = 2.0;
 
     /// Every `const NAME: f32` of the march shader, with its Rust value.
     pub(super) const MARCH_CONSTANTS: [(&str, f32); 36] = [
@@ -2419,10 +2428,11 @@ mod shader_mirror {
     ];
 
     /// Every `const NAME: f32` of the upsample shader, with its Rust value.
-    pub(super) const UPSAMPLE_CONSTANTS: [(&str, f32); 3] = [
+    pub(super) const UPSAMPLE_CONSTANTS: [(&str, f32); 4] = [
         ("DEPTH_SHARPNESS", DEPTH_SHARPNESS),
         ("LEAST_WEIGHT", LEAST_WEIGHT),
         ("FRONT_GAP_BOUND", FRONT_GAP_BOUND),
+        ("FARTHER_LEAST_WEIGHT", FARTHER_LEAST_WEIGHT),
     ];
 
     /// The stretch of a ray, in metres from the eye, from `first` to `last` where a layer can
@@ -2580,6 +2590,20 @@ mod shader_mirror {
         window(IVec2::new(first_column, first_row), &columns, &rows)
     }
 
+    /// The texels of `gather_farther`, four blocks of four, away from the screen's edges.
+    pub(super) fn farther_texels(texel: Vec2) -> [[IVec2; 4]; 4] {
+        let near = texel.floor().as_ivec2();
+        [
+            IVec2::new(-4, 0),
+            IVec2::new(3, 0),
+            IVec2::new(0, -4),
+            IVec2::new(0, 3),
+        ]
+        .map(|block| {
+            [IVec2::ZERO, IVec2::X, IVec2::Y, IVec2::ONE].map(|corner| near + block + corner)
+        })
+    }
+
     /// One axis of `one_tile`, over a march `texels` wide: its first texel and the weight of
     /// each it holds.
     fn tile_side(texel: f32, texels: i32) -> (i32, Vec<f32>) {
@@ -2630,6 +2654,8 @@ mod shader_mirror {
         /// The clouds before the pixel's own surface alone: the shader's `front_clouds`, or its
         /// `own_clouds` in the cloud sea.
         CloudsBeforeIt,
+        /// The texels a little farther off, blended with these weights, which sum to 1.
+        BlendFarther(Vec<f32>),
         /// The nearest tap, weighed by the share of its steam that lies before the pixel.
         BehindSteam { tap: usize, share: f32 },
     }
@@ -2648,12 +2674,34 @@ mod shader_mirror {
         }
     }
 
-    /// `gather` and the cloud sea's `cloud_pick`: no texel stands in for a surface it did not see.
-    pub(super) fn sea_pick(depth: f32, taps: &[Tap]) -> UpsamplePick {
+    /// `gather`, `gather_farther` over texels at `farther_depths` and the cloud sea's `cloud_pick`:
+    /// no texel stands in for a surface it did not see.
+    pub(super) fn sea_pick(depth: f32, taps: &[Tap], farther_depths: &[f32]) -> UpsamplePick {
         match cloud_pick(depth, taps) {
-            UpsamplePick::Nearest(_) => UpsamplePick::CloudsBeforeIt,
+            UpsamplePick::Nearest(_) | UpsamplePick::CloudsBeforeIt => {
+                farther_pick(depth, farther_depths)
+            }
             pick => pick,
         }
+    }
+
+    fn farther_pick(depth: f32, farther_depths: &[f32]) -> UpsamplePick {
+        let shares: Vec<f32> = farther_depths
+            .iter()
+            .map(|farther| (farther - depth) / depth.max(1.0))
+            .map(|gap| {
+                if gap > FRONT_GAP_BOUND {
+                    0.0
+                } else {
+                    (-DEPTH_SHARPNESS * gap.abs()).exp()
+                }
+            })
+            .collect();
+        let weight: f32 = shares.iter().sum();
+        if weight < FARTHER_LEAST_WEIGHT {
+            return UpsamplePick::CloudsBeforeIt;
+        }
+        UpsamplePick::BlendFarther(shares.iter().map(|share| share / weight).collect())
     }
 
     /// `gather` and `steam_pick`, for a pixel with `steam_share` of the steam before it.
@@ -4542,12 +4590,80 @@ mod tests {
     #[test]
     fn sky_through_a_railing_has_its_own_cloud_sea() {
         let rails = taps([40.0, 42.0, 41.0, 39.0], [0.25; 4]);
-        assert_eq!(sea_pick(NO_SURFACE, &rails), UpsamplePick::CloudsBeforeIt);
+        let more_rails = [40.0; 16];
+        assert_eq!(
+            sea_pick(NO_SURFACE, &rails, &more_rails),
+            UpsamplePick::CloudsBeforeIt
+        );
         let one_texel_sees_it = taps([40.0, NO_SURFACE, 41.0, 39.0], [0.25; 4]);
         assert!(matches!(
-            sea_pick(NO_SURFACE, &one_texel_sees_it),
+            sea_pick(NO_SURFACE, &one_texel_sees_it, &more_rails),
             UpsamplePick::Blend(_)
         ));
+    }
+
+    #[test]
+    fn sky_through_a_railing_takes_the_farther_texels_that_see_it_once_there_are_two() {
+        let rails = taps([40.0, 42.0, 41.0, 39.0], [0.25; 4]);
+        for (seeing, takes_them) in [(0, false), (1, false), (2, true), (16, true)] {
+            let mut farther = [40.0; 16];
+            farther[..seeing].fill(NO_SURFACE);
+
+            let pick = sea_pick(NO_SURFACE, &rails, &farther);
+
+            if !takes_them {
+                assert_eq!(pick, UpsamplePick::CloudsBeforeIt, "{seeing} see the sky");
+                continue;
+            }
+            let UpsamplePick::BlendFarther(weights) = pick else {
+                panic!("{seeing} see the sky: {pick:?}");
+            };
+            let from_the_sky: f32 = weights[..seeing].iter().sum();
+            assert!((from_the_sky - 1.0).abs() < 1.0e-6, "{seeing}: {weights:?}");
+        }
+    }
+
+    #[test]
+    fn a_rail_takes_no_farther_texel_of_the_bank_behind_it() {
+        let bank = taps([130.0; 4], [0.25; 4]);
+        assert_eq!(
+            sea_pick(100.0, &bank, &[130.0; 16]),
+            UpsamplePick::CloudsBeforeIt
+        );
+        assert!(matches!(
+            sea_pick(100.0, &bank, &[100.0; 16]),
+            UpsamplePick::BlendFarther(_)
+        ));
+    }
+
+    #[test]
+    fn a_thin_vine_takes_no_cloud_from_the_rock_a_little_behind_it() {
+        // One texel marched to the vine, fifteen to rock 11% behind it: near enough in depth to
+        // weigh two texels together, and too far to share the vine's clouds.
+        let rock = taps([888.0; 4], [0.25; 4]);
+        let mut farther = [888.0; 16];
+        farther[0] = 800.0;
+        assert_eq!(
+            sea_pick(800.0, &rock, &farther),
+            UpsamplePick::CloudsBeforeIt
+        );
+    }
+
+    #[test]
+    fn the_farther_texels_lie_outside_the_window_and_every_block_holds_each_start_once() {
+        for (x, y) in (0_u8..64).map(|at| (at % 8, at / 8)) {
+            let texel = Vec2::new(40.0, 30.0) + Vec2::new(f32::from(x), f32::from(y)) / 8.0;
+            let window = one_tile(texel, WIDE);
+            for block in farther_texels(texel) {
+                let mut starts = block.map(|place| tile_jitter(place.as_uvec2()));
+                starts.sort_by(f32::total_cmp);
+                assert_eq!(starts, [0.125, 0.375, 0.625, 0.875], "{texel}: {block:?}");
+                assert!(
+                    window.iter().all(|(place, _)| !block.contains(place)),
+                    "{texel}: {block:?} is in the window"
+                );
+            }
+        }
     }
 
     const TILE_JITTER_SOURCE: &str = r"fn tile_jitter(pixel: vec2<u32>) -> f32 {
@@ -4590,9 +4706,31 @@ mod tests {
             let gap = abs(signed_gap);
             let share = window_share(window, offset) * exp(-DEPTH_SHARPNESS * gap);";
 
+    const GATHER_FARTHER_SOURCE: &str = r"fn gather_farther(texel: vec2<f32>, depth: f32) -> Farther {
+    let last = vec2<i32>(textureDimensions(marched)) - vec2<i32>(1);
+    var blocks = array<vec2<i32>, 4>(vec2<i32>(-4, 0), vec2<i32>(3, 0), vec2<i32>(0, -4), vec2<i32>(0, 3));
+    let near = vec2<i32>(floor(texel));
+    var found = Farther(vec4<f32>(0.0), 0.0);
+    for (var i = 0; i < 16; i++) {
+        let tap = clamp(near + blocks[i / 4] + vec2<i32>(i % 2, (i / 2) % 2), vec2<i32>(0), last);
+        let signed_gap = (textureLoad(marched_depth, tap, 0).r - depth) / max(depth, 1.0);
+        if signed_gap > FRONT_GAP_BOUND {
+            continue;
+        }
+        let share = exp(-DEPTH_SHARPNESS * abs(signed_gap));
+        found.blended += textureLoad(marched, tap, 0) * share;
+        found.weight += share;
+    }
+    return found;
+}";
+
     const SEA_PICK_SOURCE: &str = r"@if(CLOUD_SEA)
-fn cloud_pick(found: Gathered, ndc: vec2<f32>, surface: f32) -> vec4<f32> {
+fn cloud_pick(found: Gathered, texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4<f32> {
     if found.front_gap > FRONT_GAP_BOUND || found.weight < LEAST_WEIGHT {
+        let farther = gather_farther(texel, depth);
+        if farther.weight >= FARTHER_LEAST_WEIGHT {
+            return farther.blended / farther.weight;
+        }
         return own_clouds(ndc, surface);
     }
     return found.blended / found.weight;
@@ -4609,7 +4747,7 @@ fn sees_no_cloud(ndc: vec2<f32>, surface: f32) -> bool {
     if sees_no_cloud(ndc, surface) {
         return CLEAR;
     }
-    return cloud_pick(gather(marched, one_tile(texel), depth), ndc, surface);
+    return cloud_pick(gather(marched, one_tile(texel), depth), texel, ndc, surface, depth);
 }";
 
     const COMPOSITE_SOURCE: &str = r"@if(STEAM_APART)
@@ -4653,6 +4791,7 @@ fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4
             ONE_TILE_SOURCE,
             WINDOW_SHARE_SOURCE,
             TAP_AND_WEIGHT_SOURCE,
+            GATHER_FARTHER_SOURCE,
             SEA_PICK_SOURCE,
             SEES_NO_CLOUD_SOURCE,
             CLOUDS_AT_SOURCE,

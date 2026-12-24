@@ -11,6 +11,10 @@
 //
 // A marked mesh (`BORDER_BLEND`) has rock and paving mixed first (city_border.wesl), and then
 // each side weathered by its own blocks.
+//
+// Close to the camera the joints between laid blocks are really deep (`JOINT_DEPTH`,
+// joint_depth.wesl), and the finished stone has the grain of rock (`STONE_GRAIN`,
+// near_stone.wesl).
 
 import bevy_pbr::{
     decal::clustered::apply_decals,
@@ -38,6 +42,12 @@ import aetherfall::city_border::{StoneUniform, stone_values};
 import aetherfall::city_border::{
     PAVING_REPEAT_M, border_amount, border_rock, city_metres, face_normal, incoming_colour,
 };
+
+@if(JOINT_DEPTH)
+import aetherfall::joint_depth::jointed;
+
+@if(STONE_GRAIN)
+import aetherfall::near_stone::{near_stone, place_of, slot_of};
 
 // Each noise has this many octaves: its own width and about half of it.
 const OCTAVES: i32 = 2;
@@ -244,10 +254,30 @@ fn weathered_border(
     return pbr_input;
 }
 
+// The finished stone with its grain. `gloss` is what the stone had before the joints took some.
+@if(STONE_GRAIN)
+fn from_close_by(pbr_input: PbrInput, in: VertexOutput, gloss: f32) -> PbrInput {
+    // Derivatives come first, before any branch.
+    let place = place_of(in.position, in.world_position.xyz);
+    let authored = normalize(in.world_normal);
+    let face = select(-authored, authored, dot(pbr_input.N, authored) >= 0.0);
+    let gloss_left = pbr_input.material.reflectance.x / max(gloss, 1.0e-4);
+    return near_stone(pbr_input, slot_of(instance_of(in)), place, face, gloss_left);
+}
+
+@if(!STONE_GRAIN)
+fn from_close_by(pbr_input: PbrInput, in: VertexOutput, gloss: f32) -> PbrInput {
+    return pbr_input;
+}
+
 // The mesh's surface, weathered.
 @if(!BORDER_BLEND)
 fn surface(in: VertexOutput, is_front: bool) -> PbrInput {
-    return weathered(pbr_input_from_standard_material(in, is_front), in);
+    var pbr_input = pbr_input_from_standard_material(in, is_front);
+    let gloss = pbr_input.material.reflectance.x;
+@if(JOINT_DEPTH)
+    pbr_input = jointed(pbr_input, in, instance_of(in), 1.0, is_front);
+    return from_close_by(weathered(pbr_input, in), in, gloss);
 }
 
 // The mesh's own surface with the other side of the border mixed over it, then weathered.
@@ -257,6 +287,7 @@ fn surface(in: VertexOutput, is_front: bool) -> PbrInput {
     var own = in;
     own.color = vec4<f32>(in.color.rgb, 1.0);
     var pbr_input = pbr_input_from_standard_material(own, is_front);
+    let gloss = pbr_input.material.reflectance.x;
 
     let instance = instance_of(in);
     let stone = stone_values(instance);
@@ -269,13 +300,15 @@ fn surface(in: VertexOutput, is_front: bool) -> PbrInput {
     let rock = border_rock(instance, stone, metres, ddx, ddy, authored);
     let amount = border_amount(stone, rock, authored, in.color.a);
     let incoming = incoming_colour(instance, stone, rock, metres, ddx, ddy);
+@if(JOINT_DEPTH)
+    pbr_input = jointed(pbr_input, own, instance, 1.0 - amount, is_front);
     let colour = pbr_input.material.base_color.rgb;
     pbr_input.material.base_color = vec4<f32>(mix(colour, incoming, amount), 1.0);
     // A camera with a normal prepass brings normals that are faded already.
 @if(!LOAD_PREPASS_NORMALS)
     pbr_input.N = normalize(mix(face, pbr_input.N, 1.0 - amount));
 
-    return weathered_border(pbr_input, in, stone, metres, amount);
+    return from_close_by(weathered_border(pbr_input, in, stone, metres, amount), in, gloss);
 }
 
 @fragment

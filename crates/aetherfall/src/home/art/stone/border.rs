@@ -186,13 +186,14 @@ pub(super) fn specialize(
     }
 }
 
-/// The other side's maps of the materials made so far that may still be held back.
+/// The maps that the city's stone adds to the materials made so far, the other side's of a border,
+/// the joints' reliefs and the grain's two, that may still be held back.
 #[derive(Resource, Default)]
 pub(super) struct IncomingMaps(pub(super) Vec<Handle<Image>>);
 
 /// The city loads its shared maps held back in the main world, and `gt_stream` releases to the
 /// graphics card those a model's materials bind. The release checker only asks each tier's models to
-/// name every shared map, bound or not, so a second map that no material of the loaded tier binds
+/// name every shared map, bound or not, so an added map that no material of the loaded tier binds
 /// would stay held and its mesh never be drawn. Once the city draws, every model's maps are
 /// released, so whatever is still held is released here.
 pub(super) fn release_incoming_maps(

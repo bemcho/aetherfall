@@ -717,6 +717,17 @@ MAP_SLOTS = (("baseColorTexture", BC7_COLOUR), ("emissiveTexture", BC7_COLOUR),
              ("metallicRoughnessTexture", BC7_DATA), ("occlusionTexture", BC7_DATA),
              ("normalTexture", BC5_NORMAL))
 COLOUR_SLOTS = ("baseColorTexture", "emissiveTexture")
+BC4, R8_UNORM, RG8_UNORM = 139, 9, 16
+STONE_FAMILIES = ("ashlar", "worn-ashlar", "flags", "coping", "worn-coping")
+RELIEF_BINDING = {"reliefTexture": "linear"}
+# Each waterfall map: its format, the bytes of one texel and its mip levels.
+FALL_LAYOUTS = {
+    "water/fall/lamp-reach.ktx2": (RGBA8, 4, 1),
+    "water/fall/plumes.ktx2": (RGBA8, 4, 5),
+    "water/fall/shreds.ktx2": (RGBA8, 4, 5),
+    "water/fall/stone-distance.ktx2": (R8_UNORM, 1, 1),
+    "water/fall/web.ktx2": (RG8_UNORM, 2, 5),
+}
 
 
 def positioned(extent, maps=(), embedded=None, mime="image/png", vertices=None,
@@ -798,13 +809,14 @@ def roof_row(part, translation, extent=1, foot=None, alt=None):
             f"{high[1]})), foot_alt_m: {foot:.2f}, alt_m: {alt:.2f}), // {part}")
 
 
-def block_bytes(width, height, level):
-    """One mip level's BC blocks: 16 bytes per 4 x 4 texels, rounded up."""
+def block_bytes(width, height, level, block=16):
+    """One mip level's BC blocks: `block` bytes per 4 x 4 texels, rounded up."""
     across, down = ((max(1, side >> level) + 3) // 4 for side in (width, height))
-    return 16 * across * down
+    return block * across * down
 
 
-def ktx2(vk_format, width=8, height=4, *, levels=None, depth=0, layers=0, faces=1, scheme=2):
+def ktx2(vk_format, width=8, height=4, *, levels=None, depth=0, layers=0, faces=1, scheme=2,
+         block=16):
     """A KTX2 header, level index and one placeholder block per level, smallest level first as
     KTX2 stores them. The index declares each level's uncompressed size. Nothing decompresses
     it."""
@@ -813,7 +825,7 @@ def ktx2(vk_format, width=8, height=4, *, levels=None, depth=0, layers=0, faces=
     header = struct.pack("<12s9I", KTX2_SIGNATURE, vk_format, 1, width, height, depth, layers,
                          faces, levels, scheme)
     index = b"".join(struct.pack("<3Q", start + 16 * (levels - 1 - level), 16,
-                                 block_bytes(width, height, level))
+                                 block_bytes(width, height, level, block))
                      for level in range(levels))
     return header + bytes(32) + index + bytes(16 * levels)
 
@@ -862,10 +874,45 @@ def embedded_ktx2(raw, *slots, materials=None):
     return positioned(1, embedded=raw, mime="image/ktx2", materials=materials or [{}])
 
 
+def relief(vk_format=BC4, width=4096, height=4096, **header):
+    """A relief map in little: a real one's header and level index over placeholder bytes."""
+    return ktx2(vk_format, width, height, block=8, **header)
+
+
+def relief_maps():
+    return {f"{family}-relief.ktx2": relief() for family in STONE_FAMILIES}
+
+
+def stone_maps():
+    """R6's 37 shared maps, the first five of them the stones' colour maps."""
+    names = [f"{family}-colour.ktx2" for family in STONE_FAMILIES]
+    names += [f"map-{i}.ktx2" for i in range(len(names), 37)]
+    return {name: ktx2(MAP_SLOTS[i % len(MAP_SLOTS)][1]) for i, name in enumerate(names)}
+
+
+def volume(vk_format, texel, levels, *, width=16, height=8, depth=4, layers=0, faces=1,
+           scheme=0):
+    """A 3D KTX2 whose levels are stored as they are, each `texel` bytes a texel."""
+    sizes = [texel * max(1, width >> level) * max(1, height >> level) * max(1, depth >> level)
+             for level in range(levels)]
+    header = struct.pack("<12s9I", KTX2_SIGNATURE, vk_format, 1, width, height, depth, layers,
+                         faces, levels, scheme)
+    offsets = itertools.accumulate(sizes[:-1], initial=80 + 24 * levels)
+    index = b"".join(struct.pack("<3Q", offset, size, size)
+                     for offset, size in zip(offsets, sizes))
+    return header + bytes(32) + index + bytes(sum(sizes))
+
+
+def fall_maps():
+    return {name: volume(*layout) for name, layout in FALL_LAYOUTS.items()}
+
+
 class SyntheticCity(unittest.TestCase):
     """Builds a complete synthetic release in the shape of a compressed one: KTX2 maps and
     images, and maps.json naming each map's colour space. Its steam plume images are PNG, which
     the audits allow."""
+
+    DRAFT = "2c4e6706-r8-draft"
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -873,13 +920,15 @@ class SyntheticCity(unittest.TestCase):
         self.root = Path(temp.name).resolve()
 
     def build(self, *, rc04=None, registered_rc04=None, maps=None, bindings=None, first=None,
-              models=None, roofs=None, exclusions=None, sums=None, form=None):
+              models=None, roofs=None, exclusions=None, sums=None, form=None, reliefs=None,
+              fall=None):
         """Writes the city and returns its Version, pinned on its own bytes. `rc04` is the detail
         file on disk (a KTX2 one by default); the register names `registered_rc04`, which
         defaults to those same bytes. `maps` names the shared maps and their bytes (R6 has 37),
         `bindings` replaces what maps.json declares for a map, `first` replaces the tiers of the
         part that binds every map, and `models` replaces part files by path. `form` is the Version
-        whose rules judge the city (R6's by default)."""
+        whose rules judge the city (R6's by default). `reliefs` names the maps that maps.json lists
+        and no model names, and `fall` the files of water/fall."""
         city = self.root / f"city-{len(list(self.root.iterdir()))}"
         self.city = city
         pins = {}
@@ -899,7 +948,13 @@ class SyntheticCity(unittest.TestCase):
             declared = (bindings or {}).get(key, {slot: declared_space(slot)})
             manifest[key] = dict(put("modules/maps/" + key, raw), file="maps/" + key,
                                  bindings=declared)
+        for key, raw in (reliefs or {}).items():
+            declared = (bindings or {}).get(key, RELIEF_BINDING)
+            manifest[key] = dict(put("modules/maps/" + key, raw), file="maps/" + key,
+                                 bindings=declared)
         put(release.MAPS, manifest)
+        for name, raw in (fall or {}).items():
+            put(name, raw)
         ids = ["rc-70-quays", "island", "rc-04-reservoir-towers",
                *(f"part-{i}" for i in range(186)), *STEAM_PARTS]
         bound = [*map_materials(len(maps)), material("baseColorTexture", len(maps))]
@@ -960,9 +1015,10 @@ class SyntheticCity(unittest.TestCase):
         put(release.SUMS, release.checksum_bytes(dict(pins)))
         form = form or release.R6_KTX2
         return form._replace(
-            map_count=form.map_count or len(maps),
+            map_count=form.map_count or len(manifest),
             pins={k: pins[k] for k in (release.PLACEMENT, release.FLOW, release.MAPS,
-                                       release.WATER, release.CHECKPOINTS, "heights.bin")},
+                                       release.WATER, release.CHECKPOINTS, "heights.bin",
+                                       *(name for name in form.fall_maps if name in pins))},
             register=register["sha256"], register_size=register["bytes"],
             readme=readme["sha256"], table=table["sha256"],
             distance_bounds=digest(json.dumps(distance, sort_keys=True).encode()),
@@ -974,6 +1030,19 @@ class SyntheticCity(unittest.TestCase):
         version = version or self.build()
         with self.assertRaisesRegex(ValueError, reason):
             release.check_rc09(self.city, version=version)
+
+    def check_draft(self):
+        return release.check_rc09(self.city, version=release.draft_version(self.city))
+
+    def refuse_draft(self, reason):
+        with self.assertRaisesRegex(ValueError, reason):
+            self.check_draft()
+
+    def run_main(self, *options):
+        argv = ["check", str(self.city), "--version", self.DRAFT, *options]
+        with patch("sys.argv", argv), patch("sys.stdout", new_callable=io.StringIO) as out, \
+                patch("sys.stderr", new_callable=io.StringIO) as errors:
+            return release.main(), out.getvalue(), errors.getvalue()
 
 
 class R6Ktx2Release(SyntheticCity):
@@ -1649,25 +1718,10 @@ class R8Draft(SyntheticCity):
     """`--version 2c4e6706-r8-draft` takes its pins from the city's own bytes and judges the rest
     by R8's form. It approves nothing."""
 
-    DRAFT = "2c4e6706-r8-draft"
-
     def build_draft(self, **changes):
         changes.setdefault("maps", sized_maps(9 * 1024**2))
         changes.setdefault("models", standing_part("part-3"))
         return self.build(form=release.R8_FORM, **changes)
-
-    def check_draft(self):
-        return release.check_rc09(self.city, version=release.draft_version(self.city))
-
-    def refuse_draft(self, reason):
-        with self.assertRaisesRegex(ValueError, reason):
-            self.check_draft()
-
-    def run_main(self, *options):
-        argv = ["check", str(self.city), "--version", self.DRAFT, *options]
-        with patch("sys.argv", argv), patch("sys.stdout", new_callable=io.StringIO) as out, \
-                patch("sys.stderr", new_callable=io.StringIO) as errors:
-            return release.main(), out.getvalue(), errors.getvalue()
 
     def rewrite_sums(self, change):
         path = self.city / release.SUMS
@@ -1780,6 +1834,189 @@ class R8Draft(SyntheticCity):
         placement["parts"][0]["id"] = "../../elsewhere"
         (self.city / release.PLACEMENT).write_bytes(json.dumps(placement).encode())
         self.refuse_draft("unsafe part id")
+
+
+class R8eForm(SyntheticCity):
+    """R8e is R8 with the stones' relief maps and the waterfall's maps. A draft is judged as one
+    by what the copy holds."""
+
+    def build_r8e(self, **changes):
+        changes.setdefault("maps", stone_maps())
+        changes.setdefault("reliefs", relief_maps())
+        changes.setdefault("fall", fall_maps())
+        return self.build(form=release.R8E_FORM, **changes)
+
+    def refuse_r8e(self, reason, **changes):
+        self.build_r8e(**changes)
+        self.refuse_draft(reason)
+
+    def refuse_one_map(self, name, raw, reason):
+        """A copy whose relief or waterfall map `name` holds `raw` is refused for `reason`."""
+        kind, maps = ("fall", fall_maps()) if name in FALL_LAYOUTS else ("reliefs", relief_maps())
+        self.refuse_r8e(reason, **{kind: maps | {name: raw}})
+
+    def test_a_copy_with_both_new_things_passes_and_is_pinned_by_its_own_bytes(self):
+        pinned = self.build_r8e()
+        self.assertEqual(release.draft_version(self.city), pinned._replace(sums=None))
+        self.assertEqual(self.check_draft(), pinned.sums)
+        # 382 models, 42 shared maps, 6 pinned files, 5 waterfall maps and 4 more.
+        self.assertEqual(pinned.file_count, 439)
+
+    def test_the_command_names_r8es_form_and_prints_the_waterfall_maps_sums(self):
+        self.build_r8e()
+        status, out, _ = self.run_main()
+        self.assertEqual(status, 0)
+        verdict, found = out.split("\n", 1)
+        self.assertIn("by R8e's form", verdict)
+        printed = json.loads(found)["pins"]
+        self.assertEqual({name: printed.get(name) for name in FALL_LAYOUTS},
+                         {name: digest(raw) for name, raw in fall_maps().items()})
+
+    def test_half_an_r8e_is_told_what_it_lacks(self):
+        self.refuse_r8e("missing water/fall/lamp-reach.ktx2", fall={})
+        self.refuse_r8e("missing relief map ashlar-relief.ktx2", reliefs={})
+
+    def test_each_of_the_five_relief_maps_is_required(self):
+        for family in STONE_FAMILIES:
+            reliefs = relief_maps()
+            del reliefs[f"{family}-relief.ktx2"]
+            with self.subTest(family=family):
+                self.refuse_r8e(f"missing relief map {family}-relief.ktx2", reliefs=reliefs)
+
+    def test_a_relief_map_of_another_name_is_refused(self):
+        for name in ("basalt-relief.ktx2", "ashlar-height.ktx2"):
+            with self.subTest(name=name):
+                self.refuse_r8e(f"not BC7 or BC5 modules/maps/{name}",
+                                reliefs=relief_maps() | {name: relief()})
+
+    def test_a_relief_map_is_bound_as_a_linear_relief_and_nothing_else(self):
+        for binding in ({"reliefTexture": "sRGB"}, {**RELIEF_BINDING, "normalTexture": "linear"},
+                        {"normalTexture": "linear"}, {}):
+            with self.subTest(binding=binding):
+                self.refuse_r8e("binding of relief map ashlar-relief.ktx2",
+                                bindings={"ashlar-relief.ktx2": binding})
+
+    def test_a_relief_map_is_bc4_under_zstd(self):
+        for reason, raw in (("not BC4", relief(BC5_NORMAL)), ("not BC4", relief(BC7_DATA)),
+                            ("not zstd", relief(scheme=0))):
+            with self.subTest(reason=reason):
+                self.refuse_one_map("flags-relief.ktx2", raw, reason)
+
+    def test_a_relief_map_has_every_level_of_4096_texels_in_bc4s_size(self):
+        for reason, raw in (
+                ("not 4096 x 4096", relief(width=2048, height=2048)),
+                ("not 4096 x 4096", relief(height=2048)),
+                ("mip chain", relief(levels=12)),
+                ("level size", with_level(relief(), 0, uncompressed=16 * 1024**2)),
+                ("level size", with_level(relief(), 12, uncompressed=16))):
+            with self.subTest(reason=reason):
+                self.refuse_one_map("coping-relief.ktx2", raw, reason)
+
+    def test_a_relief_map_needs_its_colour_map_among_the_maps(self):
+        maps = {("map-0.ktx2" if name == "ashlar-colour.ktx2" else name): raw
+                for name, raw in stone_maps().items()}
+        self.refuse_r8e("ashlar-relief.ktx2 without ashlar-colour.ktx2", maps=maps)
+
+    def test_a_relief_maps_colour_map_is_used_in_each_tier(self):
+        names = list(stone_maps())
+        others = names[1:]  # All but ashlar-colour.
+        materials = [material(map_slot(names.index(name)), i) for i, name in enumerate(others)]
+        for tier, extent in TIER_EXTENTS:
+            first = {tier: positioned(extent, others, materials=materials)}
+            with self.subTest(tier=tier):
+                self.refuse_r8e(f"ashlar-relief.ktx2 without ashlar-colour.ktx2 in the {tier}",
+                                first=first)
+
+    def test_a_model_that_names_a_relief_map_is_refused(self):
+        names = [*stone_maps(), "ashlar-relief.ktx2"]
+        for reason, binding in (("relief map named by modules/{}/rc-70-quays.glb", {}),
+                                ("wrong format for normal",
+                                 material("normalTexture", len(names) - 1))):
+            for tier, extent in TIER_EXTENTS:
+                materials = [*map_materials(len(names) - 1), binding]
+                first = {tier: positioned(extent, names, materials=materials)}
+                with self.subTest(reason=reason, tier=tier), patch("sys.stderr", io.StringIO()):
+                    self.refuse_r8e(reason.format(tier), first=first)
+
+    def test_a_map_of_another_kind_that_no_model_uses_is_still_refused(self):
+        self.refuse_r8e("wrong detail maps",
+                        reliefs=relief_maps() | {"spare.ktx2": ktx2(BC7_COLOUR)})
+
+    def test_a_missing_extra_or_renamed_waterfall_map_is_named(self):
+        for reason, change in (
+                ("missing water/fall/web.ktx2", lambda fall: (fall / "web.ktx2").unlink()),
+                ("unexpected water/fall/spray.ktx2",
+                 lambda fall: (fall / "spray.ktx2").write_bytes(b"spray")),
+                ("missing water/fall/web.ktx2, unexpected water/fall/webs.ktx2",
+                 lambda fall: (fall / "web.ktx2").rename(fall / "webs.ktx2"))):
+            with self.subTest(reason=reason):
+                pinned = self.build_r8e()
+                change(self.city / "water/fall")
+                self.refuse(reason, pinned)
+                self.refuse_draft(reason)
+
+    def test_a_link_in_place_of_a_waterfall_map_is_refused(self):
+        pinned = self.build_r8e()
+        path = self.city / "water/fall/web.ktx2"
+        path.unlink()
+        path.symlink_to("shreds.ktx2")
+        self.refuse("symlink water/fall/web.ktx2", pinned)
+
+    def test_each_waterfall_map_keeps_its_format_and_levels(self):
+        for name, (vk_format, texel, levels) in FALL_LAYOUTS.items():
+            other_format = RG8_UNORM if vk_format == R8_UNORM else R8_UNORM
+            other_levels = 2 if levels == 1 else levels - 1
+            for reason, raw in (
+                    (f"not VkFormat {vk_format} {name}", volume(other_format, texel, levels)),
+                    (f"not {levels} mip levels {name}", volume(vk_format, texel, other_levels))):
+                with self.subTest(reason=reason):
+                    self.refuse_one_map(name, raw, reason)
+
+    def test_a_waterfall_map_is_one_3d_image_stored_as_it_is(self):
+        plumes = (RGBA8, 4, 5)
+        for reason, raw in (("not a KTX2", PNG + bytes(80)),
+                            ("supercompressed", volume(*plumes, scheme=2)),
+                            ("not one 3D image", volume(*plumes, depth=0)),
+                            ("not one 3D image", volume(*plumes, layers=2)),
+                            ("not one 3D image", volume(*plumes, faces=6))):
+            with self.subTest(reason=reason):
+                self.refuse_one_map("water/fall/plumes.ktx2", raw, reason)
+
+    def test_every_level_of_a_waterfall_map_has_its_size(self):
+        whole = volume(RGBA8, 4, 5)
+        short = level_entry(whole, 1)[1] - 4
+        for reason, raw in (("level range", whole[:-1]),
+                            ("level size", with_level(whole, 0, uncompressed=8)),
+                            ("level size", with_level(whole, 1, length=short)),
+                            ("level size", with_level(whole, 1, length=short, uncompressed=short))):
+            with self.subTest(reason=reason):
+                self.refuse_one_map("water/fall/shreds.ktx2", raw, reason)
+
+    def test_a_waterfall_map_may_hold_48_mib_and_no_more(self):
+        fall = fall_maps()
+        name = "water/fall/plumes.ktx2"
+        limit = 48 * 1024**2
+        largest = fall[name] + bytes(limit - len(fall[name]))
+        pinned = self.build_r8e(fall=fall | {name: largest})
+        self.assertEqual(self.check_draft(), pinned.sums)
+        self.refuse_r8e("size limit .*plumes.ktx2", fall=fall | {name: largest + b"0"})
+
+    def test_r8s_form_still_refuses_a_relief_map(self):
+        self.refuse("not BC7 or BC5", self.build(form=release.R8_FORM, maps=stone_maps(),
+                                                 reliefs=relief_maps()))
+
+    def test_r8s_form_still_refuses_water_fall(self):
+        self.refuse("unexpected water/fall", self.build(form=release.R8_FORM, fall=fall_maps()))
+
+    def test_only_r8es_form_holds_the_new_things_and_it_holds_no_pins(self):
+        for version in (release.original(), release.R6_KTX2, release.R7_KTX2, release.R8_KTX2,
+                        release.R8_FORM):
+            with self.subTest(version=version.name):
+                self.assertEqual((version.relief_families, dict(version.fall_maps)), ((), {}))
+        form, r8 = release.R8E_FORM, release.R8_FORM
+        self.assertEqual({field for field in form._fields
+                          if getattr(form, field) != getattr(r8, field)},
+                         {"relief_families", "fall_maps"})
 
 
 def data_home():

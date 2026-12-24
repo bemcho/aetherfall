@@ -173,9 +173,14 @@ fn contact_push(wind: WindUniform, p: vec3<f32>, h: f32, tree: f32,
     return soft * contact * min(0.75, h * 1.6);
 }
 
-// A point `h` metres from its root is pushed at most this share of `h`, so the plant keeps its shape.
-fn capped(push: vec2<f32>, h: f32) -> vec2<f32> {
-    return push * min(1.0, 0.51 * h / max(0.0001, length(push)));
+// The most that `gust` gives: both of its parts at their strongest together.
+const GUST_AT_MOST: f32 = 2.41;
+
+// A point `h` metres from its root, in a plant of this `strength`, is pushed no farther than the
+// strongest gust at a breeze of 1 takes it. The wind alone never reaches this; a stronger breeze
+// or a body is held here, inside the box that planting.rs gives the plant for culling.
+fn capped(push: vec2<f32>, strength: f32, h: f32) -> vec2<f32> {
+    return push * min(1.0, GUST_AT_MOST * strength * h / max(0.000001, length(push)));
 }
 
 // The study's deformation of an upright plant: a world point moved by the wind and the bodies.
@@ -183,9 +188,10 @@ fn garden_position(wind: WindUniform, p: vec3<f32>, root: vec3<f32>, plant_heigh
                    weights: vec2<f32>, seconds: f32) -> vec3<f32> {
     let h = max(0.0, p.y - root.y);
     let tree = smoothstep(1.8, 3.8, plant_height);
+    let strength = mix(0.134, 0.022, tree);
     let drift = gust(p, root, weights, seconds) * clamp(wind.breeze, 0.0, 2.0)
-                * mix(0.134, 0.022, tree) * h * weights.x;
-    let d = capped(drift + contact_push(wind, p, h, tree, weights), h);
+                * strength * h * weights.x;
+    let d = capped(drift + contact_push(wind, p, h, tree, weights), strength, h);
     return p + vec3<f32>(d.x, sqrt(max(0.0, h * h - dot(d, d))) - h, d.y);
 }
 
@@ -222,7 +228,7 @@ fn hanging_position(wind: WindUniform, p: vec3<f32>, root: vec3<f32>, plant_heig
     let drift = gust(p, root, weights, seconds - lag) * clamp(wind.breeze, 0.0, 2.0)
                 * strength * h * weights.x;
     let push = off_the_rock(drift + contact_push(wind, p, h, tree, weights), outward);
-    let d = capped(push, h);
+    let d = capped(push, strength, h);
     let kept = h - sqrt(max(0.0, h * h - dot(d, d)));
     return p + vec3<f32>(d.x, sign(root.y - p.y) * kept, d.y);
 }

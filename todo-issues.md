@@ -1588,6 +1588,19 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
 - **Suggested fix:** a lock on the save in use for the whole run; a second game says so
   and does not save.
 
+## Golden light: plants, bushes and boulders throw no shadow
+
+- **What and how it shows:** with Golden light on, near things have no shadow on lit ground;
+  houses do. With today's light all are there. Seen at 2560x1440, render scale 2, in three
+  places of the city.
+- **Where and why:** `city_cascades` in `crates/aetherfall/src/home/preview_light.rs`. It gives
+  that light two shadow maps, the first of them reaching 1,300 m, so one dot is wider than half
+  a metre. Today's light has four, the first reaching 12 to 90 m (`todays_cascades`).
+- **Found:** 23/12/2026, pictures for task `plant-shadow-casters`. There since 14/12/2026
+  (`2e0b58ce`).
+- **Suggested fix:** give Golden light today's near maps. It costs that light two more shadow
+  maps: show the owner a pair first, after the speed work.
+
 ## Clouds Ultra: the far clouds still flicker a little while the camera turns
 
 - **What and how it shows:** with a still camera they are calm (0.10). While the camera turns 4 degrees a second and closes
@@ -1599,10 +1612,28 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
 
 ## Clouds Ultra: a look at the clouds rarely takes a trace of cloud for clear air
 
-- **What and how it shows:** `cloud_gap` says "clear" for up to 72 m where a trace (about 0.0001 a metre, not to be seen)
-  stands, about once in 10,000 looks. The fog's short steps hide it. A shortcut for far rays in `fog_gap` (the larger
-  of the height over the fog and the way to its reach) lays it bare: `HopTest.test_a_look_vouches_for_the_air_in_every_direction`
-  fails then.
-- **Where:** `cloud_gap` and `fog_gap` in `assets/shaders/home_cloud_sea.wesl`.
-- **Found:** 23/12/2026, task `under-fog`, its first review's finding 6.
-- **Suggested fix:** time the shortcut first. Only if it gives 0.5 ms or more, mend `cloud_gap` and take it.
+- **What and how it shows:** `cloud_gap` says "clear" for up to about 60 m where a trace (about 0.0001 a metre, not to be
+  seen) stands, up to once in 100,000 looks. Far rays no longer hide it under the fog's short steps, since `fog_gap` takes the
+  longer of its two ways (task `cheaper-clouds`). `HopTest.test_a_look_vouches_for_the_air_in_every_direction` allows fewer
+  than one in 20,000 and less than 50 m: it is green, also with ten other random draws, but a new draw or new cloud maps
+  could turn it red without any new fault.
+- **Where:** `cloud_gap` in `assets/shaders/home_cloud_sea.wesl`.
+- **Found:** 23/12/2026, task `under-fog`, its first review's finding 6; counted again 24/12/2026.
+- **Suggested fix:** mend `cloud_gap` when the test turns red or the clouds are baked anew. Never loosen the 50 m.
+
+## Bevy 0.20.1 leaves the upper levels of its depth pyramid half unwritten from 4096 pixels on
+
+- **What and how it shows:** the pyramid's side is the picture's rounded down to a power of two,
+  and `downsample_depth_second` runs once, over 64x64 texels of level 5. From a picture 4096 wide
+  or high (4095 gives 2048 and is whole) level 5 is 128 long or longer, so levels 6 and up are
+  written only in their first 32x32, 16x16, ... texels. The rest stay 0, "nothing in front". At
+  5120x2880 (pyramid 4096x2048, level 5 128x64) every box wider than about 40 pixels then counts
+  as visible in the right half of the picture. The last level of a 4096 pyramid, level 12, is not
+  written at all.
+- **Where:** `bevy_core_pipeline/src/mip_generation/experimental/downsample_depth.wesl` and
+  `depth.rs`; `get_occluder_depth` in `bevy_pbr/src/render/occlusion_culling.wesl` reads there.
+- **Found:** 24/12/2026, task `finer-hiding-test`, at the owner's 5120x2880.
+- **What we do instead:** `crates/aetherfall/src/graphics/hidden_tiles.wesl` stands in for Bevy's
+  test and never reads above level 5 (`COARSEST_LEVEL`).
+- **Suggested fix:** nothing is sent to Bevy without the owner. When Bevy mends it, look at the
+  limit of 5 again: without it a large box could be read from fewer, coarser tiles.

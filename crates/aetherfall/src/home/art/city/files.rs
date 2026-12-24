@@ -241,7 +241,7 @@ pub(super) struct SharedMap {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MapFormat {
     Png,
-    /// Block compressed (BC7 or BC5), which not every graphics card can read.
+    /// Block compressed (BC7, BC5 or BC4), which not every graphics card can read.
     Ktx2,
 }
 
