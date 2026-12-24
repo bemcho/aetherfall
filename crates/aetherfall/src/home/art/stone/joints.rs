@@ -27,6 +27,7 @@ use gt_settings::{
 use super::{
     MAP_FOLDERS,
     setting::{CITY_STONE_SETTING, CityStone},
+    stone_map_at,
 };
 use crate::home::{
     art::city::{self, NewCity},
@@ -64,6 +65,14 @@ impl JointSheet {
             _ => None,
         }
     }
+}
+
+/// Whether the colour map at `colour` belongs to a family whose joints are drawn deep.
+pub(super) fn has_a_sheet(colour: &AssetPath) -> bool {
+    stone_map_at(colour, None)
+        .and_then(|map| map.family)
+        .and_then(JointSheet::of_family)
+        .is_some()
 }
 
 /// The height of a family's stone: 1 on the slabs, less in the joints.

@@ -61,6 +61,8 @@ mod border;
 mod grain;
 #[path = "stone/joints.rs"]
 mod joints;
+#[path = "stone/near.rs"]
+mod near;
 #[path = "stone/setting.rs"]
 mod setting;
 
@@ -439,6 +441,7 @@ impl AetherfallPlugin {
         setting::add(app);
         joints::add(app);
         grain::add(app);
+        near::add(app);
         app.init_resource::<Arrivals>()
             .init_resource::<StoneMaterials>()
             .init_resource::<IncomingMaps>()
