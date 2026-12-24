@@ -19,6 +19,7 @@ import bevy_pbr::{
     },
 };
 import aetherfall::city_metal::{mirrored, surroundings};
+import aetherfall::home_clear_sky::fbm;
 
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
@@ -95,6 +96,23 @@ const POOL_SQUEEZE: vec2<f32> = vec2(1.0, 0.62);
 // it the panes turn grey-blue at noon.
 const GLASS_REFLECTANCE: f32 = 0.05;
 const SKY_SHARE: f32 = 0.52;
+
+// The soft clouds in the mirrored sky: how many to how much of it, where in the noise they begin
+// and are full, how thick and how bright against the horizon they are, and how fast they rise from
+// it. They stand still, and move over the glass with the one who looks.
+const CLOUDS_ACROSS: vec2<f32> = vec2(2.3, 5.06);
+const CLOUDS_FROM: f32 = 0.4875;
+const CLOUDS_FULL: f32 = 0.644;
+const CLOUD_THICKNESS: f32 = 0.7;
+const CLOUD_BRIGHTNESS: f32 = 1.35;
+const CLOUD_RISE: f32 = 5.0;
+const CLOUD_OCTAVES: i32 = 3;
+// The most that so many octaves add up to.
+const CLOUD_NOISE_TOP: f32 = 0.875;
+// From here on they go over into their mean, which is all there is beyond the middle level.
+const CLOUDS_FADE_FROM_M: f32 = 100.0;
+const CLOUDS_GONE_M: f32 = 160.0;
+const MEAN_CLOUDS: f32 = 0.337;
 
 const LEAST_DEPTH: f32 = 0.001;
 
@@ -233,6 +251,27 @@ fn room_behind(
     return light;
 }
 
+// How much of the mirrored sky at `ray` is cloud. Each window mirrors another piece of it.
+fn clouds_at(ray: vec3<f32>, tag: u32, camera_m: f32) -> f32 {
+    let gone = smoothstep(CLOUDS_FADE_FROM_M, CLOUDS_GONE_M, camera_m);
+    var cover = MEAN_CLOUDS;
+    if gone < 1.0 {
+        let piece = vec2(f32(tag >> LAMP_SHIFT), f32(tag & ROOM_MASK) * 7.0);
+        let noise = fbm(ray.xy * CLOUDS_ACROSS + piece, CLOUD_OCTAVES) / CLOUD_NOISE_TOP;
+        let own = saturate((noise - CLOUDS_FROM) / (CLOUDS_FULL - CLOUDS_FROM));
+        cover = mix(own, MEAN_CLOUDS, gone);
+    }
+    return cover * saturate(ray.y * CLOUD_RISE);
+}
+
+// What the glass mirrors in the direction `ray` of the window's axes, in cd/m².
+fn mirrored_sky(ray: vec3<f32>, roughness: f32, tag: u32, camera_m: f32) -> vec3<f32> {
+    let cloud = surroundings.horizon * CLOUD_BRIGHTNESS;
+    let share = CLOUD_THICKNESS * clouds_at(ray, tag, camera_m);
+    let sky = mix(mirrored(ray.y, roughness), cloud, share);
+    return sky * surroundings.sky_light_cd_m2 * surroundings.strength * SKY_SHARE;
+}
+
 @fragment
 fn fragment(
     vertex_output: VertexOutput,
@@ -251,14 +290,13 @@ fn fragment(
     let direction = normalize((to_window * vec4(-pbr_input.V, 0.0)).xyz);
     let normal = normalize((to_window * vec4(pbr_input.N, 0.0)).xyz);
     let camera_m = distance(view.world_position, vertex_output.world_position.xyz);
-    let room = room_behind(
-        get_tag(vertex_output.instance_index), at.xy, direction, normal, camera_m);
+    let tag = get_tag(vertex_output.instance_index);
+    let room = room_behind(tag, at.xy, direction, normal, camera_m);
 
     let straight = saturate(dot(pbr_input.N, pbr_input.V));
     let reflectance = GLASS_REFLECTANCE + (1.0 - GLASS_REFLECTANCE) * pow(1.0 - straight, 5.0);
-    let mirror_ray = reflect(-pbr_input.V, pbr_input.N);
-    let sky = mirrored(mirror_ray.y, pbr_input.material.perceptual_roughness)
-        * surroundings.sky_light_cd_m2 * surroundings.strength * SKY_SHARE;
+    let roughness = pbr_input.material.perceptual_roughness;
+    let sky = mirrored_sky(reflect(direction, normal), roughness, tag, camera_m);
     let glass = mix(room * amber, sky, reflectance);
 
     var out: FragmentOutput;
