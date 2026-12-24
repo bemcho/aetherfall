@@ -5,10 +5,10 @@
 //! module's roof, the middle of the one roof the table gives a Place (for a module that holds more
 //! than its building), the middle of a free court, or a spot of the Tally Wall the table measures
 //! (its slab's top, the Library marker over it, a line of its plaque). The modules' roofs come
-//! from `bounds` of
-//! each module in the city's `threshold/placement.json`, which the city's own check has read into
-//! `NewCity`, and the Tally Wall from the city's table; this module reads no file. The points are worked out once, when the names first stand. A row whose
-//! module the city does not have is one clear message in the log, and no name stands.
+//! from `bounds` of each module in the city's `threshold/placement.json`, which the city's own check
+//! has read into `NewCity`, the others and the Tally Wall from the city's table; this module reads
+//! no file. The points are worked out once, when the names first stand. A row whose module the city
+//! does not have is one clear message in the log, and no name stands.
 //!
 //! Both previews spawn read-only names. Live Home keeps its interactive labels, the Library button
 //! among them, and moves only their anchors onto the same points. Every one of these is `Fanned`:
