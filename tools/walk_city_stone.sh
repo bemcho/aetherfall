@@ -63,6 +63,7 @@ MARKS = [
     ("island.glb", "Warm paving | bank"),
     ("street-slopes-and-retaining-edges.glb", "Warm paving | bank"),
     ("island.glb", "Sunwarmed rift | bank"),
+    ("island.glb", "Basalt | sand"),
 ]
 
 
