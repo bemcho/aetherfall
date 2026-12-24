@@ -299,7 +299,10 @@ mod tests {
         },
         *,
     };
-    use crate::{home::art::city::installed_register_digest, tests::Scratch};
+    use crate::{
+        home::art::city::{NewCity, installed_register_digest, stand_in},
+        tests::Scratch,
+    };
 
     const EYE: Vec3 = Vec3::new(0.0, 1_610.0, 0.0);
     const PLANT_RADIUS_M: f32 = 1.0;
@@ -745,6 +748,38 @@ mod tests {
             let traced = mesh.starts_with("sky-0 ").then_some(7.5);
             assert_eq!(length_m, traced, "{mesh}");
         }
+    }
+
+    /// A kept map outlives the view it was drawn in, so what the eye sees now does not choose its
+    /// casters.
+    #[test]
+    fn a_kept_map_keeps_the_plant_that_the_present_view_has_no_use_for() {
+        let mut world = World::new();
+        world.insert_resource(FarMaps::keeping_the_far_ones());
+        let behind = plant_at(&mut world, Vec3::new(0.0, 2.0, 500.0));
+        let view = sun_over(&mut world, &[behind]);
+        world.run_system_once(choose_the_casters).unwrap();
+        let lists = lists_of(&mut world, view);
+        assert_eq!(lists, [vec![], vec![], vec![behind], vec![behind]]);
+    }
+
+    /// Here and not beside the function: only `art` can make a city with parts.
+    #[test]
+    fn the_box_the_far_maps_take_for_the_city_is_round_its_parts_from_its_root() {
+        let scratch = Scratch::new("gardens-shadow-maps-city-box");
+        let mut app = App::new();
+        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
+            .init_asset::<WorldAsset>();
+        stand_in::stream_into(&mut app, &scratch.0.join("city"));
+        let root = Vec3::new(0.0, 1_600.0, 0.0);
+        let round = app.world().resource::<NewCity>().box_round_its_parts(root);
+        let round = round.expect("the parts are known");
+        let [min, max] = [
+            Vec3A::new(0.0, 1_600.0, -40.0),
+            Vec3A::new(130.0, 1_628.9, 180.0),
+        ];
+        assert!(round.min.abs_diff_eq(min, 1e-3), "{}", round.min);
+        assert!(round.max.abs_diff_eq(max, 1e-3), "{}", round.max);
     }
 
     #[test]

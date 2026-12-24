@@ -16,14 +16,11 @@ use super::{
     },
     FIRST_KEPT, FarMap, FarMaps, Redraw, SunAndView,
 };
+use crate::home::{art::city::NewCity, driver::HomeLook};
 
-/// All that throws or takes a shadow in Home, as boxes in the world (east, up, south).
-const SCENE_M: [[Vec3; 2]; 8] = [
-    // The city with its island.
-    [
-        Vec3::new(-490.0, 1_446.0, -380.0),
-        Vec3::new(493.0, 1_781.0, 396.0),
-    ],
+/// What throws or takes a shadow in Home and is no part of the city, as boxes in the world (east,
+/// up, south). The city's own box comes from its register.
+const BESIDE_THE_CITY_M: [[Vec3; 2]; 7] = [
     // The waterfall, down to where it fades.
     [
         Vec3::new(186.0, 1_270.0, 274.0),
@@ -57,6 +54,20 @@ const SCENE_M: [[Vec3; 2]; 8] = [
 ];
 /// Room round the scene for what sways, turns or rises.
 const SPARE_M: f32 = 10.0;
+
+/// Asks the city for its box until it has one; its parts do not change after that.
+pub(super) fn learn_the_citys_box(
+    city: Option<Res<NewCity>>,
+    look: Option<Res<HomeLook>>,
+    mut far: ResMut<FarMaps>,
+) {
+    if far.city.is_some() {
+        return;
+    }
+    if let (Some(city), Some(look)) = (city, look) {
+        far.city = city.box_round_its_parts(Vec3::Y * look.table.root_height_m());
+    }
+}
 
 impl FarMap {
     /// Keeps the map where it is if it still serves, and else lays it anew for this view.
@@ -94,6 +105,15 @@ pub(super) struct Kept {
 }
 
 impl Kept {
+    #[cfg(test)]
+    pub(super) fn anywhere() -> Self {
+        Self {
+            sun: Quat::IDENTITY,
+            square: Rect::default(),
+            cascade: Cascade::default(),
+        }
+    }
+
     /// A map as wide and as fine as Bevy's round what is read. It hangs over the scene's edge as
     /// little as it can, for nothing is read out there. None if it cannot hold all that is read.
     fn for_view(wanted: &Wanted) -> Option<Self> {
@@ -193,9 +213,11 @@ fn box_round(points: impl IntoIterator<Item = Vec3A>) -> Aabb3d {
     })
 }
 
-/// The scene with its spare room, along the axes of a light.
-fn scene_along(light_from_world: Mat3A) -> Aabb3d {
-    let corners = SCENE_M.into_iter().flat_map(|[from, to]| {
+/// The city and what is beside it, with spare room, along the axes of a light.
+fn scene_along(light_from_world: Mat3A, city: Aabb3d) -> Aabb3d {
+    let city = [city.min, city.max].map(Vec3::from);
+    let boxes = std::iter::once(city).chain(BESIDE_THE_CITY_M);
+    let corners = boxes.flat_map(|[from, to]| {
         (0..8_u8).map(move |corner| {
             let far_side = BVec3::new(corner & 1 != 0, corner & 2 != 0, corner & 4 != 0);
             light_from_world * Vec3A::from(Vec3::select(far_side, to, from))
@@ -245,6 +267,10 @@ pub(super) fn lay_the_far_maps(
         far.let_go();
         return;
     };
+    let Some(city) = far.city else {
+        far.let_go();
+        return;
+    };
     let is_kept = light.shadow_maps_enabled && is_todays_sun(config);
     let Some(maps) = cascades
         .cascades
@@ -262,7 +288,7 @@ pub(super) fn lay_the_far_maps(
 
     let turn = placed.rotation();
     let light_from_world = Mat3A::from_quat(turn).transpose();
-    let scene = scene_along(light_from_world);
+    let scene = scene_along(light_from_world, city);
     let texels_m: Vec<f32> = maps.iter().map(|map| map.texel_size).collect();
     let far_ones = maps
         .iter_mut()
@@ -290,10 +316,11 @@ mod tests {
     use super::{
         super::{
             super::{
+                NEAREST_FIRST_BOUND_M,
                 caster_planes::tests::{Chance, todays_sun},
                 first_bound_m, todays_cascades,
             },
-            tests::{BOTH, NOTHING, Scene, both, lens},
+            tests::{BOTH, CITY, NOTHING, Scene, both, eye_on_the_middle, lens},
         },
         *,
     };
@@ -341,10 +368,15 @@ mod tests {
         assert_eq!(scene.picture(), both(Redraw::Sun));
     }
 
+    fn is_in_one_of(boxes: impl IntoIterator<Item = [Vec3; 2]>, place: Vec3) -> bool {
+        boxes
+            .into_iter()
+            .any(|[from, to]| place.cmpge(from).all() && place.cmple(to).all())
+    }
+
     fn is_in_the_scene(place: Vec3) -> bool {
-        SCENE_M
-            .iter()
-            .any(|[from, to]| place.cmpge(*from).all() && place.cmple(*to).all())
+        let city = [CITY.min, CITY.max].map(Vec3::from);
+        is_in_one_of(std::iter::once(city).chain(BESIDE_THE_CITY_M), place)
     }
 
     /// An eye as the camera orbits, over any part of the scene, and its distance from its focus.
@@ -401,7 +433,9 @@ mod tests {
     }
 
     /// Each eye stays for some pictures and drifts, so that maps kept from an earlier picture are
-    /// asked too.
+    /// asked too. The near and far ends of each part and the room beside it are those of `slices`, as
+    /// in the game, so a wrong margin there would pass here: the tests of `caster_planes.rs` tie
+    /// these numbers to the shader.
     #[test]
     fn a_kept_map_holds_every_place_the_picture_can_read_from_it() {
         let mut scene = Scene::at_rest();
@@ -423,6 +457,28 @@ mod tests {
         assert!(stood > 1_000, "only {stood} of 2,400 maps stood");
     }
 
+    /// Some close and steep views read from a wider part than a map as wide as Bevy's can cover.
+    #[test]
+    fn a_view_that_no_square_holds_gets_bevys_map_and_one_that_fits_is_kept_again() {
+        let mut scene = Scene::at_rest();
+        let mut chance = Chance(24_122_026);
+        let found = (0..2_000).any(|_| {
+            let (eye, distance_m) = random_eye(&mut chance);
+            scene.give(scene.sun, todays_cascades(first_bound_m(distance_m)));
+            scene.look_from(eye);
+            scene.picture().contains(&(2, Redraw::DoesNotFit))
+        });
+        assert!(found, "a square held every view");
+        assert!(!scene.keeps(2));
+        assert!(scene.picture().contains(&(2, Redraw::DoesNotFit)));
+
+        scene.give(scene.sun, todays_cascades(NEAREST_FIRST_BOUND_M));
+        scene.look_from(eye_on_the_middle());
+        assert!(scene.picture().contains(&(2, Redraw::NothingStood)));
+        assert!(scene.keeps(2));
+        assert!(scene.picture().iter().all(|&(_, why)| why == Redraw::Turn));
+    }
+
     /// F2's districts throw shadows too.
     #[test]
     fn the_scene_holds_every_district() {
@@ -434,7 +490,11 @@ mod tests {
                 Vec3::new(x - width, bottom, z - depth),
                 Vec3::new(x + width, top, z + depth),
             ] {
-                assert!(is_in_the_scene(corner), "{}: {corner}", district.district);
+                assert!(
+                    is_in_one_of(BESIDE_THE_CITY_M, corner),
+                    "{}: {corner}",
+                    district.district
+                );
             }
         }
     }

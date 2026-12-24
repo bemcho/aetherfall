@@ -421,6 +421,18 @@ impl NewCity {
             .map(|part| part.bounds)
     }
 
+    /// The box in the world round every part where the checked placement has it, for a city root
+    /// at `root`. None until the parts are known.
+    pub(in crate::home) fn box_round_its_parts(&self, root: Vec3) -> Option<bevy::shape::Aabb3d> {
+        self.parts
+            .iter()
+            .map(|part| bevy::shape::Aabb3d {
+                min: (root + Vec3::from(part.bounds.min)).into(),
+                max: (root + Vec3::from(part.bounds.max)).into(),
+            })
+            .reduce(|round, part| bevy::shape::BoundingVolume::merge(&round, &part))
+    }
+
     /// The new city is complete and the old one is hidden. `Shown` is left in the very frame a
     /// part goes missing, before anything is drawn.
     fn shows(&self) -> bool {

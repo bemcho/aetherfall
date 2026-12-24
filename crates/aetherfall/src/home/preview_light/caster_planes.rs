@@ -902,6 +902,23 @@ pub(super) mod tests {
         assert!(scene.only_bevy_keeps(missing, behind, 0.5));
     }
 
+    /// A kept map is still read when the view has moved, so what is seen now lays no planes for it.
+    #[test]
+    fn a_kept_map_keeps_the_caster_that_the_present_view_has_no_use_for() {
+        let mut scene = Scene::over(level_island());
+        scene.app.insert_resource(FarMaps::keeping_the_far_ones());
+        let aside = scene.stand(far_off_and_aside(), 5.0);
+        let eye = eye_on_the_middle();
+
+        scene.look(eye, lens(USUAL));
+
+        assert!(
+            !keeps(&picture_from(&eye), far_off_and_aside(), 5.0),
+            "in sight"
+        );
+        assert_eq!(scene.maps_with(aside), [2, 3]);
+    }
+
     /// What a camera with the usual window has in its picture.
     fn picture_from(eye: &Transform) -> Frustum {
         lens(USUAL).compute_frustum(&GlobalTransform::from(*eye))

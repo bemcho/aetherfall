@@ -14,8 +14,8 @@
 //! - **The whole square.** A kept map outlives the view it was drawn in, so what the picture sees must
 //!   not choose its casters: `caster_planes.rs` and `gardens/shadow_maps.rs` ask [`FarMaps::keeps`]
 //!   and leave such a map alone.
-//! - **When in doubt** Bevy's own way: with a second 3D camera or none, another sun than today's, or
-//!   a square that cannot hold all that the picture reads.
+//! - **When in doubt** Bevy's own way: with a second 3D camera or none, another sun than today's, a
+//!   city whose parts are not known yet, or a square that cannot hold all that the picture reads.
 //! - **Hidden things.** Bevy's hiding test never reads a kept map's old depth: it runs in a shadow map
 //!   only when the light carries `OcclusionCulling`, and here only cameras do.
 //! - **Faster movers**, such as walkers and birds one day, would show their steps in a kept map: such
@@ -43,10 +43,11 @@ use bevy::{
     pbr::prepare_lights,
     prelude::*,
     render::{ExtractSchedule, Render, RenderApp, RenderSystems},
+    shape::Aabb3d,
 };
 
 use self::{
-    square::{Kept, lay_the_far_maps},
+    square::{Kept, lay_the_far_maps, learn_the_citys_box},
     standing::{Standing, leave_standing_maps_alone, take_over_which_maps_stand},
     throwers::{Throwers, decide_which_maps_stand},
 };
@@ -73,6 +74,7 @@ pub(super) fn add(app: &mut App) {
         .add_systems(
             PostUpdate,
             (
+                learn_the_citys_box.before(lay_the_far_maps),
                 lay_the_far_maps
                     .after(SimulationLightSystems::UpdateDirectionalLightCascades)
                     .after(stretch_the_cascades_along_the_rays)
@@ -160,6 +162,8 @@ pub(in crate::home) struct FarMaps {
     drawn_for: Option<SunAndView>,
     /// Counted from the city's arrival.
     pictures: u32,
+    /// The box round the city's parts in the world, made once when they are known.
+    city: Option<Aabb3d>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -214,6 +218,27 @@ impl FarMaps {
     }
 }
 
+#[cfg(test)]
+impl FarMaps {
+    /// With a made-up box for the city. The game learns it from the city's parts, which only the
+    /// city can make.
+    fn over_a_city(city: Aabb3d) -> Self {
+        Self {
+            city: Some(city),
+            ..default()
+        }
+    }
+
+    /// Far maps that are kept wherever they are, for the tests of those who ask [`Self::keeps`].
+    pub(in crate::home) fn keeping_the_far_ones() -> Self {
+        let mut far = Self::default();
+        for map in &mut far.maps {
+            map.kept = Some(Kept::anywhere());
+        }
+        far
+    }
+}
+
 /// Another state's sun may draw into the same texture.
 fn forget_the_far_maps(mut far: ResMut<FarMaps>) {
     *far = default();
@@ -224,6 +249,7 @@ mod tests {
     use bevy::{
         camera::primitives::Aabb,
         light::{Cascades, DirectionalLightShadowMap, LightPlugin, cascade::Cascade},
+        math::Vec3A,
     };
 
     use super::{
@@ -233,9 +259,14 @@ mod tests {
         },
         *,
     };
-    use crate::home::art::gardens::GardenDecoration;
+    use crate::home::art::{city::NewCity, gardens::GardenDecoration};
 
     pub(super) const BOTH: [usize; KEPT] = [2, 3];
+    /// The installed city's box in the world, to the metre.
+    pub(super) const CITY: Aabb3d = Aabb3d {
+        min: Vec3A::new(-490.0, 1_446.0, -380.0),
+        max: Vec3A::new(493.0, 1_781.0, 396.0),
+    };
     const EVERY_REASON: [Redraw; REASONS] = [
         Redraw::NothingStood,
         Redraw::DoesNotFit,
@@ -270,6 +301,7 @@ mod tests {
                 .insert_resource(State::new(state))
                 .insert_resource(DirectionalLightShadowMap { size: 4_096 });
             add(&mut app);
+            app.insert_resource(FarMaps::over_a_city(CITY));
             let world = app.world_mut();
             let view = world
                 .spawn((
@@ -396,7 +428,7 @@ mod tests {
         })
     }
 
-    fn eye_on_the_middle() -> Transform {
+    pub(super) fn eye_on_the_middle() -> Transform {
         Transform::from_xyz(0.0, 1_650.0, 100.0).looking_at(MIDDLE, Vec3::Y)
     }
 
@@ -460,6 +492,19 @@ mod tests {
         // Bevy's own start at the part of the view they cover, and the kept ones at the scene's edge.
         let depths = |scene: &Scene| BOTH.map(|map| scene.maps()[map].clip_from_cascade.z_axis.z);
         assert_ne!(depths(&scene), depths(&Scene::at_rest()));
+    }
+
+    #[test]
+    fn until_the_citys_parts_are_known_the_maps_are_bevys() {
+        let mut scene = Scene::at_rest();
+        scene
+            .app
+            .insert_resource(NewCity::awaiting())
+            .insert_resource(FarMaps::default());
+        assert_eq!(scene.picture(), NOTHING);
+        assert!(BOTH.iter().all(|&map| !scene.keeps(map)));
+        scene.app.insert_resource(FarMaps::over_a_city(CITY));
+        assert_eq!(scene.picture(), both(Redraw::NothingStood));
     }
 
     #[test]

@@ -11,6 +11,11 @@ use crate::home::art::{
     gardens::GardenDecoration,
 };
 
+/// A drawing at once needs at least so many plants come and gone together. With a few in a square,
+/// one at the end of its shadow's reach is already most of them, and a slow look along a garden's
+/// edge would draw the map in picture after picture. So few missing or left over wait for its turn.
+const LEAST_PLANTS_CHANGED: usize = 8;
+
 type Kinds<'w, 's> = Query<
     'w,
     's,
@@ -27,8 +32,9 @@ type Kinds<'w, 's> = Query<
 /// reach and change their models, and so do lanterns. So there are three kinds.
 ///
 /// It cannot see what changes in its place: a thing that moves, another material, or another mesh on
-/// the same entity. Nor does it tell a few plants that come or go from a flight. All of that waits
-/// for the map's turn, at most eight pictures.
+/// the same entity. Nor what was listed but not ready when the map was drawn: a material, a texture
+/// or a pipeline still on its way. Nor does it tell a few plants that come or go from a flight. All
+/// of that waits for the map's turn, at most eight pictures.
 #[derive(Default)]
 pub(super) struct Throwers {
     /// Each of them counts.
@@ -64,15 +70,16 @@ impl Throwers {
             || self.plants_are_others_than(drawn)
     }
 
-    /// Whether most plants are others. A setting plants all of them anew in one step, while a flight
-    /// changes a few in each picture and never as many before the map's next turn.
+    /// Whether most plants are others, and not only a few. A setting plants all of them anew in one
+    /// step, while a flight changes a few in each picture and never most before the map's next turn.
     fn plants_are_others_than(&self, drawn: &Self) -> bool {
         let shared = self
             .plants
             .iter()
             .filter(|plant| drawn.plants.binary_search(plant).is_ok())
             .count();
-        2 * shared < self.plants.len().max(drawn.plants.len())
+        let changed = self.plants.len() + drawn.plants.len() - 2 * shared;
+        changed >= LEAST_PLANTS_CHANGED && 2 * shared < self.plants.len().max(drawn.plants.len())
     }
 }
 
@@ -167,6 +174,33 @@ mod tests {
             scene.remove(*plant);
             *plant = scene.plant();
         }
+        assert_eq!(scene.picture(), both(Redraw::Throwers));
+        for plant in plants {
+            scene.remove(plant);
+        }
+        assert_eq!(scene.picture(), both(Redraw::Throwers));
+    }
+
+    /// The one of two that goes first is not most of them. The second is all that the maps were
+    /// drawn with, and still too few.
+    #[test]
+    fn one_plant_of_two_that_goes_waits_for_the_maps_turn() {
+        let mut scene = Scene::at_rest();
+        let plants = [scene.plant(), scene.plant()];
+        // Both maps have their turn, and with it the two plants.
+        for _ in 0..PICTURES_A_ROUND {
+            scene.picture();
+        }
+        for plant in plants {
+            scene.remove(plant);
+            assert!(scene.picture().iter().all(|&(_, why)| why == Redraw::Turn));
+        }
+    }
+
+    #[test]
+    fn as_many_plants_as_the_least_that_come_or_go_draw_both() {
+        let mut scene = Scene::at_rest();
+        let plants: Vec<Entity> = (0..LEAST_PLANTS_CHANGED).map(|_| scene.plant()).collect();
         assert_eq!(scene.picture(), both(Redraw::Throwers));
         for plant in plants {
             scene.remove(plant);

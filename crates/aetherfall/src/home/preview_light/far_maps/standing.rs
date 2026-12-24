@@ -54,6 +54,14 @@ pub(super) fn take_over_which_maps_stand(
     *standing = far.standing();
 }
 
+/// Whether this view of a light is a map that stands.
+fn is_left_standing(light: &LightEntity, standing: Standing) -> bool {
+    matches!(
+        *light,
+        LightEntity::Directional { cascade_index, .. } if standing.has(cascade_index)
+    )
+}
+
 /// Bevy clears and draws the maps on this list. The queues of a map that is not on it go on being
 /// kept, so its next drawing has every caster.
 pub(super) fn leave_standing_maps_alone(
@@ -69,17 +77,39 @@ pub(super) fn leave_standing_maps_alone(
     };
     let texture = bindings.directional_light_depth_texture.id();
     let standing = last.standing_in(texture, *standing, &redraws);
-    view.lights.retain(|&light| {
-        !matches!(
-            lights.get(light),
-            Ok(&LightEntity::Directional { cascade_index, .. }) if standing.has(cascade_index)
-        )
+    view.lights.retain(|&view_light| {
+        !lights
+            .get(view_light)
+            .is_ok_and(|light| is_left_standing(light, standing))
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::{super::tests::BOTH, *};
+
+    #[test]
+    fn only_the_suns_standing_maps_come_off_the_list() {
+        let standing = Standing([true, false]);
+        let light_entity = Entity::PLACEHOLDER;
+        let sun_map = |cascade_index| LightEntity::Directional {
+            light_entity,
+            cascade_index,
+        };
+        assert!(is_left_standing(&sun_map(2), standing));
+        for drawn in [0, 1, 3] {
+            assert!(!is_left_standing(&sun_map(drawn), standing), "map {drawn}");
+        }
+        let lamp = LightEntity::Point {
+            light_entity,
+            face_index: 2,
+        };
+        assert!(!is_left_standing(&lamp, standing));
+        assert!(!is_left_standing(
+            &LightEntity::Spot { light_entity },
+            standing
+        ));
+    }
 
     #[test]
     fn another_shadow_texture_leaves_no_map_standing_for_that_picture() {
