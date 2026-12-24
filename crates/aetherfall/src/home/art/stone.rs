@@ -143,8 +143,9 @@ const MODEL_FOLDERS: [&str; 2] = ["modules/detail", "modules/distance"];
 /// the detail tier and `Limestone.001` in the distance tier, and the rock under the trees. The
 /// canal's stone and the island's sunwarmed rift are not here: they wear shared maps. Left out are
 /// the compass pavement, whose one map holds painted brass with the paving and brass stays as it is,
-/// and the release's other embedded maps: metal, plants, earth, silt, steam and one baked model of
-/// mixed materials.
+/// the stone that only the far houses and halls embed, as the distance tier is not drawn, and the
+/// release's other embedded maps: metal, plants, earth, silt, steam and one baked model of mixed
+/// materials.
 const EMBEDDED_STONE: [&str; 5] = [
     "Limestone",
     "Limestone.001",
@@ -2147,19 +2148,25 @@ mod tests {
         };
 
         for tier in MODEL_FOLDERS {
-            let quays = colour_maps(&city, &city.join(tier).join("rc-70-quays.glb"));
-            for (material, laying) in [
-                ("Canal | Sunstone", Some(blocks(6, 12))),
-                ("Canal | Tide", Some(blocks(6, 12))),
-                ("Canal | Crown", Some(blocks(4, 4))),
-                ("Canal | Ochre", Some(blocks(4, 4))),
-                ("Canal | Floor", Some(blocks(7, 8))),
-                ("Canal | Silt", None),
+            for (model, material, laying) in [
+                ("rc-70-quays.glb", "Canal | Sunstone", Some(blocks(6, 12))),
+                ("rc-70-quays.glb", "Canal | Tide", Some(blocks(6, 12))),
+                ("rc-70-quays.glb", "Canal | Crown", Some(blocks(4, 4))),
+                ("rc-70-quays.glb", "Canal | Ochre", Some(blocks(4, 4))),
+                ("rc-70-quays.glb", "Canal | Floor", Some(blocks(7, 8))),
+                ("rc-70-quays.glb", "Canal | Silt", None),
+                ("cliff.glb", "Canal | Sunstone", Some(blocks(6, 12))),
+                ("cliff.glb", "Canal | Crown", Some(blocks(4, 4))),
+                ("cliff.glb", "Canal | Ochre", Some(blocks(4, 4))),
             ] {
-                let maps: Vec<_> = quays.iter().filter(|(name, _)| name == material).collect();
-                assert!(!maps.is_empty(), "no {material} in {tier}");
+                let maps: Vec<_> = colour_maps(&city, &city.join(tier).join(model))
+                    .into_iter()
+                    .filter(|(name, _)| name == material)
+                    .collect();
+                assert!(!maps.is_empty(), "no {material} in {tier}/{model}");
                 for (name, map) in maps {
-                    assert_eq!(map_laying(map, Some(name)), laying, "{material} in {tier}");
+                    let found = map_laying(&map, Some(&name));
+                    assert_eq!(found, laying, "{material} in {tier}/{model}");
                 }
             }
         }

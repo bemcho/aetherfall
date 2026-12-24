@@ -31,7 +31,8 @@ const IO_STACK_BYTES: usize =
     (GLTF_LOADS_AT_ONCE * GLTF_LOAD_STACK_BYTES * IO_STACK_MARGIN).next_multiple_of(1 << 20);
 
 /// Every glTF load that waits for another keeps its file open, at most 430 with city release
-/// `2c4e6706-r8b` (`2c4e6706-r8e1` has 46 files more, not measured yet), and macOS starts a program with room for 256.
+/// `2c4e6706-r8b` (`2c4e6706-r8e1` has 46 files more, not measured yet), and macOS starts a program
+/// with room for 256.
 #[cfg(unix)]
 mod open_files {
     use bevy::prelude::*;
