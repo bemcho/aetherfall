@@ -1,0 +1,320 @@
+//! Samples of the stone whose joints can be drawn deep, so that a mesh that comes near the camera
+//! never waits for a pipeline.
+//!
+//! Bevy asks for a pipeline only when an entity is visible to a camera, and draws nothing of the
+//! entity until it is built. Which pipeline that is depends on the camera's look as well: the splash,
+//! Home and every new antialiasing need their own. So each kind of stone ([`Kind`]) has two samples
+//! under the city's root for as long as the joints are drawn, one in the near material and one in
+//! the far one. No camera and no light ever leaves them out, so whatever look comes, the pipelines
+//! of both materials are asked for at once, with the city's own, and the loading cover waits for all.
+//!
+//! The player cannot see a sample: at `SAMPLE_SCALE` it covers no pixel.
+
+use std::mem::{Discriminant, discriminant};
+
+use bevy::{
+    camera::visibility::NoFrustumCulling, ecs::system::SystemParam, pbr::StandardMaterialKey,
+    platform::collections::HashSet, prelude::*,
+};
+
+use super::{
+    Look, PlainMaterial, StoneMaterial, cells::KnownMeshes, city::CityRoot, joints::JointSheet,
+    near::NearAndFar,
+};
+
+/// How small a sample stands: the corners of a floor of 1 km are a millimetre apart.
+const SAMPLE_SCALE: f32 = 1e-6;
+
+/// What tells the pipelines of one piece of stone from those of another, whatever the player's
+/// choices are: those reach every stone material alike.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Kind {
+    /// The same ones for every mesh of one vertex layout.
+    corners: Handle<Mesh>,
+    surface: StandardMaterialKey,
+    alpha: Discriminant<AlphaMode>,
+    is_bordered: bool,
+    sheet: Option<JointSheet>,
+    has_grain_maps: bool,
+}
+
+impl Kind {
+    fn of(corners: &Handle<Mesh>, stone: &StoneMaterial) -> Self {
+        let variation = &stone.extension;
+        Self {
+            corners: corners.clone(),
+            surface: StandardMaterialKey::from(&stone.base),
+            alpha: discriminant(&stone.base.alpha_mode),
+            is_bordered: variation.seam.is_some(),
+            sheet: variation.relief.as_ref().map(|relief| relief.sheet),
+            has_grain_maps: variation.grain_maps.is_some(),
+        }
+    }
+}
+
+/// What a piece's kind is read from.
+#[derive(SystemParam)]
+pub(super) struct Kinds<'w> {
+    known: Res<'w, KnownMeshes>,
+    stones: Res<'w, Assets<StoneMaterial>>,
+}
+
+impl Kinds<'_> {
+    /// The kind of a piece, or `None` while nothing is known of its mesh.
+    fn of(&self, mesh: &Mesh3d, both: &NearAndFar) -> Option<Kind> {
+        let mesh = self.known.of(mesh.0.id())?;
+        Some(Kind::of(&mesh.corners, self.stones.get(&both.far)?))
+    }
+}
+
+/// One of the two samples of a kind.
+#[derive(Component)]
+pub(super) struct Sample {
+    kind: Kind,
+    #[expect(
+        dead_code,
+        reason = "held: a change of look reaches only the stone of sources that are still there"
+    )]
+    source: Handle<StandardMaterial>,
+}
+
+/// The meshes that may be of a kind without samples.
+type Newcomers<'w, 's> =
+    Query<'w, 's, (), (With<NearAndFar>, Or<(Changed<NearAndFar>, Changed<Mesh3d>)>)>;
+
+/// Keeps two samples of each kind of stone while the joints are drawn, and none while they are not.
+pub(super) fn keep_drawn(
+    mut commands: Commands,
+    look: Look,
+    root: Single<Entity, With<CityRoot>>,
+    kinds: Kinds,
+    newcomers: Newcomers,
+    pieces: Query<(&NearAndFar, &Mesh3d, &PlainMaterial)>,
+    samples: Query<(Entity, &Sample)>,
+) {
+    if !look.joints_are_drawn() {
+        for (sample, _) in &samples {
+            commands.entity(sample).despawn();
+        }
+        return;
+    }
+    if newcomers.is_empty() && !look.joints_switched() {
+        return;
+    }
+    let mut sampled: HashSet<Kind> = samples
+        .iter()
+        .map(|(_, sample)| sample.kind.clone())
+        .collect();
+    for (both, mesh, source) in &pieces {
+        let Some(kind) = kinds.of(mesh, both) else {
+            continue;
+        };
+        if sampled.insert(kind.clone()) {
+            for material in [&both.near, &both.far] {
+                commands.spawn(sample(*root, kind.clone(), material, &source.0));
+            }
+        }
+    }
+}
+
+fn sample(
+    root: Entity,
+    kind: Kind,
+    material: &Handle<StoneMaterial>,
+    source: &Handle<StandardMaterial>,
+) -> impl Bundle {
+    let size = Vec3::splat(SAMPLE_SCALE);
+    (
+        Name::new("stone sample"),
+        ChildOf(root),
+        Mesh3d(kind.corners.clone()),
+        MeshMaterial3d(material.clone()),
+        Sample {
+            kind,
+            source: source.clone(),
+        },
+        Transform::from_scale(size),
+        // Spawned after transform propagation: without it the sample is full size for a frame.
+        GlobalTransform::from_scale(size),
+        NoFrustumCulling,
+        Pickable::IGNORE,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::any::TypeId;
+
+    use bevy::{
+        asset::RenderAssetUsages,
+        camera::{Hdr, visibility::VisibleEntities},
+        core_pipeline::prepass::DepthPrepass,
+        light::NotShadowCaster,
+        mesh::{MeshVertexBufferLayoutRef, MeshVertexBufferLayouts},
+        render::view::Msaa,
+    };
+    use gt_surface::SurfaceDetail;
+
+    use super::super::cells::tests::{mesh_of, patch};
+    use super::super::near::tests::{camera_at, near_app, piece, piece_of, set_joints};
+    use super::super::tests::switch;
+    use super::super::{ShaderReport, ShaderWatch, Stone, StoneKey, StoneStrength, joints};
+    use super::*;
+    use crate::home::tests::add_headless_visibility;
+
+    /// The stone on and one piece of the flags, the camera far off.
+    fn sampled_app() -> (App, Entity) {
+        let mut app = near_app();
+        add_headless_visibility(&mut app);
+        let piece = piece(&mut app, &[patch(0.0)]);
+        camera_at(&mut app, Vec3::new(500.0, 0.0, 0.0));
+        switch(&mut app, SurfaceDetail::Procedural);
+        (app, piece)
+    }
+
+    fn samples(app: &mut App) -> Vec<Entity> {
+        let mut drawn = app.world_mut().query_filtered::<Entity, With<Sample>>();
+        drawn.iter(app.world()).collect()
+    }
+
+    fn stone_worn_by(app: &App, entity: Entity) -> Handle<StoneMaterial> {
+        let worn = app.world().get::<MeshMaterial3d<StoneMaterial>>(entity);
+        worn.expect("a stone material").0.clone()
+    }
+
+    fn stone<'a>(app: &'a App, handle: &Handle<StoneMaterial>) -> &'a StoneMaterial {
+        let stones = app.world().resource::<Assets<StoneMaterial>>();
+        stones.get(handle).expect("the stone material")
+    }
+
+    #[test]
+    fn a_kind_has_one_sample_in_each_of_its_two_materials_however_many_pieces_it_has() {
+        let (mut app, first) = sampled_app();
+        piece(&mut app, &[patch(40.0)]);
+        app.update();
+
+        let both = app.world().get::<NearAndFar>(first).expect("two").clone();
+        let drawn = samples(&mut app);
+        let mut worn: Vec<_> = drawn.iter().map(|&one| stone_worn_by(&app, one)).collect();
+        worn.sort_unstable_by_key(|handle| *handle != both.near);
+        assert_eq!(worn, [both.near, both.far]);
+
+        let usage = RenderAssetUsages::default();
+        let coloured = mesh_of(&[patch(80.0)], usage)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0_f32; 4]; 3]);
+        piece_of(&mut app, "flags", coloured);
+        app.update();
+        assert_eq!(samples(&mut app).len(), 4, "another vertex layout");
+
+        piece_of(&mut app, "coping", mesh_of(&[patch(120.0)], usage));
+        app.update();
+        assert_eq!(samples(&mut app).len(), 6, "another sheet");
+    }
+
+    fn layout_of(
+        app: &App,
+        entity: Entity,
+        layouts: &mut MeshVertexBufferLayouts,
+    ) -> MeshVertexBufferLayoutRef {
+        let mesh = app.world().get::<Mesh3d>(entity).expect("a mesh");
+        let meshes = app.world().resource::<Assets<Mesh>>();
+        let mesh = meshes.get(&mesh.0).expect("its data");
+        mesh.get_mesh_vertex_buffer_layout(layouts)
+    }
+
+    #[test]
+    fn a_sample_asks_for_the_pipelines_of_its_pieces_in_every_pass() {
+        let (mut app, piece) = sampled_app();
+        app.update();
+        let mut layouts = MeshVertexBufferLayouts::default();
+        let of_piece = layout_of(&app, piece, &mut layouts);
+
+        for sample in samples(&mut app) {
+            // The material is the piece's own, so its half of the key is the same.
+            assert_eq!(layout_of(&app, sample, &mut layouts), of_piece);
+            assert!(app.world().get::<NotShadowCaster>(sample).is_none());
+            assert!(app.world().get::<NoFrustumCulling>(sample).is_some());
+        }
+    }
+
+    /// The materials of what `camera` is to draw, the piece's left out.
+    fn sampled_for(app: &mut App, camera: Entity) -> HashSet<Handle<StoneMaterial>> {
+        let samples = samples(app);
+        let seen = app.world().get::<VisibleEntities>(camera);
+        seen.expect("a camera")
+            .iter(TypeId::of::<Mesh3d>())
+            .filter(|entity| samples.contains(entity))
+            .map(|&entity| stone_worn_by(app, entity))
+            .collect()
+    }
+
+    #[test]
+    fn a_new_camera_with_another_look_asks_for_both_sets_again_wherever_it_looks() {
+        let (mut app, piece) = sampled_app();
+        app.update();
+        let both = app.world().get::<NearAndFar>(piece).expect("two").clone();
+        let both = HashSet::from_iter([both.near, both.far]);
+        let away_from_the_city = GlobalTransform::from(
+            Transform::from_xyz(900.0, 50.0, 0.0).looking_to(Vec3::X, Vec3::Y),
+        );
+        let looks = [
+            app.world_mut().spawn(Msaa::Sample4).id(),
+            app.world_mut().spawn((Msaa::Off, DepthPrepass)).id(),
+            app.world_mut().spawn((Msaa::Off, Hdr)).id(),
+        ];
+
+        for camera in looks {
+            app.world_mut()
+                .entity_mut(camera)
+                .insert((Camera3d::default(), away_from_the_city));
+            app.update();
+
+            assert_eq!(sampled_for(&mut app, camera), both);
+        }
+    }
+
+    #[test]
+    fn no_sample_stands_while_the_joints_are_not_drawn() {
+        let (mut app, _) = sampled_app();
+
+        set_joints(&mut app, joints::DeepJoints::Off);
+        assert_eq!(samples(&mut app), []);
+        set_joints(&mut app, joints::DeepJoints::On);
+        assert_eq!(samples(&mut app).len(), 2);
+
+        switch(&mut app, SurfaceDetail::Classic);
+        assert_eq!(samples(&mut app), []);
+        switch(&mut app, SurfaceDetail::Procedural);
+        assert_eq!(samples(&mut app).len(), 2);
+    }
+
+    #[test]
+    fn a_change_of_look_reaches_a_sample_whose_pieces_are_gone() {
+        let (mut app, piece) = sampled_app();
+        app.world_mut().despawn(piece);
+        app.update();
+        app.update();
+
+        app.insert_resource(StoneStrength::Medium);
+        app.insert_resource(super::super::StoneGrain::Off);
+        app.update();
+
+        for sample in samples(&mut app) {
+            let stone = stone(&app, &stone_worn_by(&app, sample));
+            assert_eq!(stone.extension.strength, StoneStrength::Medium);
+            assert!(!StoneKey::from(&stone.extension).grained);
+        }
+    }
+
+    #[test]
+    fn a_shader_given_up_on_takes_the_samples_along() {
+        let (mut app, _) = sampled_app();
+
+        app.world()
+            .resource::<ShaderWatch<Stone>>()
+            .publish(ShaderReport::Failed("boom".into()));
+        app.update();
+
+        assert_eq!(samples(&mut app), []);
+    }
+}

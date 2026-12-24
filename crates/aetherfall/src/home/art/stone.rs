@@ -60,12 +60,16 @@ use near::NearAndFar;
 
 #[path = "stone/border.rs"]
 mod border;
+#[path = "stone/cells.rs"]
+mod cells;
 #[path = "stone/grain.rs"]
 mod grain;
 #[path = "stone/joints.rs"]
 mod joints;
 #[path = "stone/near.rs"]
 mod near;
+#[path = "stone/samples.rs"]
+mod samples;
 #[path = "stone/setting.rs"]
 mod setting;
 
@@ -480,8 +484,8 @@ impl AetherfallPlugin {
         setting::add(app);
         joints::add(app);
         grain::add(app);
-        near::add_cells(app);
-        near::add_following(app);
+        cells::add(app);
+        near::add(app);
         app.init_resource::<Arrivals>()
             .init_resource::<StoneMaterials>()
             .init_resource::<IncomingMaps>()
@@ -646,17 +650,15 @@ fn time_the_retry(
     retry.0 = watch.report().retried_s(retry.0, time.delta_secs());
 }
 
-/// Whether Home's cover has to wait for the stone: for a noted mesh that still wears plain what the
-/// stone material is to replace (a marked material's border, and while the stone is on a stone
-/// map), or for the pipelines of the deep joints. A shader given up on notes no mesh and warms
-/// nothing.
+/// Whether a noted mesh still wears plain what the stone material is to replace, so that Home's
+/// cover waits for it: a marked material's border, and while the stone is on a stone map. A shader
+/// given up on notes no mesh.
 pub(in crate::home) fn border_pending(world: &World) -> bool {
-    let is_still_plain = world.get_resource::<Arrivals>().is_some_and(|arrivals| {
+    world.get_resource::<Arrivals>().is_some_and(|arrivals| {
         still_plain(world, &arrivals.0, |source, name| {
             border::is_marked(source, name) || is_to_be_weathered(world, source, name)
         })
-    });
-    is_still_plain || near::is_warming(world)
+    })
 }
 
 /// Whether the stone is on and `source` shows stone.
@@ -748,6 +750,7 @@ fn give_up_on_a_broken_shader(
     mut commands: Commands,
     shader: ShaderState,
     weathered: Weathered,
+    samples: Query<Entity, With<samples::Sample>>,
     mut stones: ResMut<StoneMaterials>,
     mut arrivals: ResMut<Arrivals>,
     backlog: Option<Res<PipelineBacklog>>,
@@ -758,7 +761,9 @@ fn give_up_on_a_broken_shader(
     warn!("City stone: the shader cannot be built, the city keeps its plain materials: {reason}");
     // Before the plain materials return, so that their arrival is not noted again.
     commands.insert_resource(StoneUnavailable);
-    commands.insert_resource(near::Phase::default());
+    for sample in &samples {
+        commands.entity(sample).despawn();
+    }
     for (mesh, plain, replaced, _) in &weathered {
         restore_plain(&mut commands, mesh, plain, replaced);
     }

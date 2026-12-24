@@ -226,7 +226,7 @@ fn sample_mesh(whole: &Handle<Mesh>, meshes: &Assets<Mesh>, server: &AssetServer
 /// all of a mesh of loose triangles that picks its pipelines. `None` where it has morph targets,
 /// fewer corners, an attribute of a format no plant has, or no corners left to read, as a mesh kept
 /// for the card alone.
-pub(super) fn three_corners(mesh: &Mesh) -> Option<Mesh> {
+pub(in crate::home::art) fn three_corners(mesh: &Mesh) -> Option<Mesh> {
     if mesh.try_has_morph_targets().ok()? {
         return None;
     }

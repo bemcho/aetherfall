@@ -79,12 +79,12 @@ impl JointSheet {
     }
 }
 
-/// Whether the colour map at `colour` belongs to a family whose joints are drawn deep.
-pub(super) fn has_a_sheet(colour: &AssetPath) -> bool {
+/// Whether the colour map at `colour` belongs to a family whose joints `city` can draw deep.
+pub(super) fn has_a_relief(city: &NewCity, colour: &AssetPath) -> bool {
     stone_map_at(colour, None)
         .and_then(|map| map.family)
-        .and_then(JointSheet::of_family)
-        .is_some()
+        .filter(|family| JointSheet::of_family(family).is_some())
+        .is_some_and(|family| city.shared_map(&relief_path(family)).is_some())
 }
 
 /// The height of a family's stone: 1 on the slabs, less in the joints.
