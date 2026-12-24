@@ -182,6 +182,14 @@
             ("off", "Flat joints. Saves some graphics work."),
         ],
     ),
+    (
+        row: Game("gfx_city_clouds"),
+        about: "In Home, clouds pass over the city on four days in five, and their shade drifts over roofs and gardens. By night they dim the moon. Needs Clouds on Ultra.",
+        choices: [
+            ("on", "Cloudy days, with a sunny one now and then."),
+            ("off", "The sun shines on the city every day."),
+        ],
+    ),
 
     // Controls.
     (

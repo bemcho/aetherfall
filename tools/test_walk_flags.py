@@ -120,7 +120,7 @@ class WalkFlagsTests(unittest.TestCase):
                                  live or script.name in (
                                      "walk_frame_rate.sh", "walk_month_end.sh", "walk_splash.sh"))
 
-    def test_walk_settings_stores_clouds_and_tooltips_off_unless_the_walk_names_them(self):
+    def test_walk_settings_stores_clouds_shade_and_tooltips_off_unless_the_walk_names_them(self):
         for lines, expected in [
             ([], ["game.clouds = off", "game.tooltips = off"]),
             (["game.gardens = off"],
@@ -129,7 +129,11 @@ class WalkFlagsTests(unittest.TestCase):
              ["game.clouds = high", "game.steam = off", "game.tooltips = off"]),
             (["game.tooltips = on"], ["game.tooltips = on", "game.clouds = off"]),
             (["game.tooltips = on", "game.clouds = ultra"],
-             ["game.tooltips = on", "game.clouds = ultra"]),
+             ["game.tooltips = on", "game.clouds = ultra", "game.gfx_city_clouds = off"]),
+            (["game.clouds = ultra", "game.gfx_city_clouds = on"],
+             ["game.clouds = ultra", "game.gfx_city_clouds = on", "game.tooltips = off"]),
+            (["game.gfx_city_clouds = on", "game.clouds = ultra"],
+             ["game.gfx_city_clouds = on", "game.clouds = ultra", "game.tooltips = off"]),
         ]:
             with self.subTest(lines=lines):
                 output = subprocess.check_output(

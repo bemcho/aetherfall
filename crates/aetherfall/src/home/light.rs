@@ -2,7 +2,8 @@
 //! the fill in the shade, the Home camera's sky and [`TableLight`], which the Table glow follows;
 //! the Rock City preview, F3's too, keeps F4's fixed samples. With the look, the hour also colours
 //! the sun, the sky light and the haze, by the shares here (`art/look.rs`). It never turns the sun.
-//! While the cloud sea of Clouds Ultra is on the screen, its storm darkens the sun and the fill.
+//! While the cloud sea of Clouds Ultra is on the screen, its storm darkens the sun and the fill, and
+//! by night the clouds over the city take a share of the moon.
 //!
 //! Home spawns its own sun and camera and despawns them on exit, and the battle spawns its own,
 //! so leaving Home needs no restore and the global `ClearColor` is never written.
@@ -188,11 +189,23 @@ impl WeatheredLight {
     }
 }
 
+/// The share of the moon's light that comes through the clouds over the city, 1 by day
+/// and on a clear night (`art/weather/cloud_shade.rs`).
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub(in crate::home) struct Moonlight(pub(in crate::home) f32);
+
+impl Default for Moonlight {
+    fn default() -> Self {
+        Self(1.0)
+    }
+}
+
 /// The weather that lights the city.
 #[derive(SystemParam)]
 struct Weather<'w> {
     storm: Res<'w, Storm>,
     sea: Res<'w, SeaDrawn>,
+    moonlight: Res<'w, Moonlight>,
     global_fill: Res<'w, GlobalAmbientLight>,
 }
 
@@ -203,8 +216,12 @@ impl Weather<'_> {
     }
 
     fn on(&self, fair: &SunAndFill, sun_height: f32) -> WeatheredLight {
+        let under_the_clouds = SunAndFill {
+            sun_lux: fair.sun_lux * self.moonlight.0,
+            ..*fair
+        };
         WeatheredLight::in_storm(
-            fair,
+            &under_the_clouds,
             self.global_fill.brightness,
             sun_height,
             self.storm_in_sight(),
@@ -221,6 +238,7 @@ pub(crate) fn add_light(app: &mut App) {
         .init_resource::<HomeLookSetting>()
         .init_resource::<Storm>()
         .init_resource::<SeaDrawn>()
+        .init_resource::<Moonlight>()
         .init_resource::<GlobalAmbientLight>()
         .add_systems(
             Update,
