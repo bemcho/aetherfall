@@ -351,7 +351,7 @@ pub fn add_cards(app: &mut App) {
             (
                 open_tender_card,
                 close_card_when_the_prompt_closes,
-                close_quiet_say_card_once_answered,
+                close_the_quiet_say_card_once_it_may_not_ask,
                 open_quiet_say_card,
                 show_the_picked_seal,
                 name_the_picked_seal_on_confirm,
@@ -2081,8 +2081,8 @@ fn spawn_seal_actions(commands: &mut Commands, card: Entity) -> Entity {
         .id()
 }
 
-/// The card shows while a quiet finding waits for its area, after a load too; not once the pick
-/// has been sent, so it does not open again before the command applies.
+/// The card shows while a quiet finding waits for its area and no event asks, after a load too;
+/// not once the pick has been sent, so it does not open again before the command applies.
 fn open_quiet_say_card(
     mut commands: Commands,
     cards: Query<(), With<QuietSayCard>>,
@@ -2094,7 +2094,7 @@ fn open_quiet_say_card(
         .outbox
         .iter()
         .any(|action| matches!(action, HomeAction::NameQuietArea { .. }));
-    if !cards.is_empty() || sent || !quiet_say_open(&game.sim) {
+    if !cards.is_empty() || sent || !quiet_say_may_ask(&game.sim) {
         return;
     }
     let data = game.sim.data();
@@ -2118,12 +2118,22 @@ fn quiet_say_open(sim: &HomeSim) -> bool {
         .any(|prompt| matches!(prompt, Prompt::QuietSay { .. }))
 }
 
-fn close_quiet_say_card_once_answered(
+/// One question at a time: an event's card is answered first.
+fn quiet_say_may_ask(sim: &HomeSim) -> bool {
+    let event_asks = sim
+        .ledger()
+        .prompts
+        .iter()
+        .any(|prompt| matches!(prompt, Prompt::Event { .. }));
+    quiet_say_open(sim) && !event_asks
+}
+
+fn close_the_quiet_say_card_once_it_may_not_ask(
     mut commands: Commands,
     game: Res<HomeGame>,
     cards: Query<Entity, With<QuietSayCard>>,
 ) {
-    if !quiet_say_open(&game.sim) {
+    if !quiet_say_may_ask(&game.sim) {
         for card in &cards {
             commands.entity(card).despawn();
         }
@@ -2874,7 +2884,8 @@ fn close_open(sim: &HomeSim) -> bool {
 }
 
 /// The close dialog shows while "Close the Month" waits, after a load too, and is rebuilt when a
-/// build or the purse changes its rows; "Later" does not put it aside.
+/// build or the purse changes its rows; "Later" does not put it aside. It waits while a quiet
+/// finding asks, for the sim refuses the close until then.
 fn show_the_close_dialog(
     mut commands: Commands,
     game: Res<HomeGame>,
@@ -2882,7 +2893,8 @@ fn show_the_close_dialog(
     theme: Res<UiTheme>,
     shown: Query<(Entity, &FreeUseRows), With<CloseDialog>>,
 ) {
-    let wanted = close_open(&game.sim).then(|| FreeUseRows(free_use_rows(&game.sim, &look.text)));
+    let wanted = (close_open(&game.sim) && !quiet_say_open(&game.sim))
+        .then(|| FreeUseRows(free_use_rows(&game.sim, &look.text)));
     if shown.iter().any(|(_, rows)| Some(rows) == wanted.as_ref()) {
         return;
     }
@@ -3140,8 +3152,8 @@ mod tests {
         jobs::JobChoice,
         ledger::DiscoveryState,
         testkit::{
-            act, close, from_state, home, quiet_answer, refusal, run_quietly_to_tick, run_to_tick,
-            state_of, to_covenant,
+            act, close, dismiss_start_card, from_state, home, quiet_answer, refusal,
+            run_quietly_to_tick, run_to_tick, state_of, to_covenant,
         },
         time::{dawn_of, dusk_of},
     };
@@ -3173,6 +3185,7 @@ mod tests {
         Action,
         home::{
             covenant_scene::say_homes::{SAY_FIXTURES, at_the_say, staged_save},
+            event_cards::{EventCard, add_event_cards},
             ground::StreetGrid,
             home_app_mounting, home_app_with,
             layout::builtin_table,
@@ -3268,6 +3281,68 @@ mod tests {
         assert_eq!(game(&app).log.commands, [named]);
         assert_eq!(count::<QuietSayCard>(&mut app), 0);
         assert!(!game(&app).sim.blocked());
+    }
+
+    /// Long Count given to Bench 1 at the dawn of `from_day`: proved nine dusks later, too late
+    /// for the Weighing.
+    fn long_count_given_at(from_day: af_home::time::Day) -> HomeSim {
+        let mut sim = home();
+        dismiss_start_card(&mut sim);
+        run_quietly_to_tick(&mut sim, dawn_of(from_day) + 1);
+        let long_count = JobChoice::Research {
+            discovery: "PLA-2c".to_owned(),
+        };
+        assign_on(&mut sim, BenchId(0), long_count);
+        sim
+    }
+
+    fn name_the_quiet_area(app: &mut App, area: Area) {
+        let seal = seal(app, area);
+        app.world_mut().trigger(Activate { entity: seal });
+        app.update();
+        let confirm = the_one::<ConfirmButton>(app);
+        app.world_mut().trigger(Activate { entity: confirm });
+        frames(app, 3);
+    }
+
+    #[test]
+    fn the_quiet_say_card_waits_while_an_event_asks() {
+        // Proved at the dusk of day 18, the dusk before the Proof Hall's day.
+        let mut sim = long_count_given_at(9);
+        run_to_tick(&mut sim, dawn_of(19) + 1);
+        assert!(matches!(
+            sim.ledger().prompts.as_slice(),
+            [Prompt::Event { .. }, Prompt::QuietSay { .. }]
+        ));
+        let mut app = home_app_with(sim);
+        add_cards(&mut app);
+        add_event_cards(&mut app);
+        app.update();
+        let tick = game(&app).sim.tick();
+        assert_eq!(count::<EventCard>(&mut app), 1);
+        assert_eq!(count::<QuietSayCard>(&mut app), 0);
+
+        answer_the_event_quietly(&mut app);
+        frames(&mut app, 3);
+
+        assert_eq!(count::<EventCard>(&mut app), 0);
+        assert_eq!(count::<QuietSayCard>(&mut app), 1);
+        assert_eq!(game(&app).sim.tick(), tick);
+    }
+
+    #[test]
+    fn the_close_dialog_waits_while_a_quiet_finding_asks() {
+        // Proved at the dusk of day 45, the Month's last.
+        let mut sim = long_count_given_at(38);
+        run_quietly_to_tick(&mut sim, dawn_of(46) + 1);
+        let mut app = quiet_app(sim);
+        assert_eq!(count::<QuietSayCard>(&mut app), 1);
+        assert_eq!(count::<CloseDialog>(&mut app), 0);
+
+        name_the_quiet_area(&mut app, Area::People);
+
+        assert_eq!(count::<QuietSayCard>(&mut app), 0);
+        assert_eq!(count::<CloseDialog>(&mut app), 1);
     }
 
     #[test]
