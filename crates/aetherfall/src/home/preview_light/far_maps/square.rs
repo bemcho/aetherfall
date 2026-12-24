@@ -1,8 +1,6 @@
 //! Where a kept map lies: a square of the scene as wide and as fine as Bevy's own map, and the part
 //! of the scene that a picture reads from it.
 
-use std::mem;
-
 use bevy::{
     light::{CascadeShadowConfig, Cascades, cascade::Cascade},
     math::{BVec3, Mat3A, Vec3A},
@@ -16,7 +14,7 @@ use super::{
         caster_planes::{Slice, slices},
         sun_penumbra::is_todays_sun,
     },
-    FIRST_KEPT, FarMap, FarMaps, Redraw, SunAndView,
+    FIRST_KEPT, FarMap, FarMaps, PICTURES_AT_REST, Redraw, SunAndView,
 };
 use crate::home::{art::city::NewCity, driver::HomeLook};
 
@@ -72,31 +70,12 @@ pub(super) fn learn_the_citys_box(
 }
 
 impl FarMap {
-    /// Keeps the map where it is if it still serves. Else it is laid anew, but kept only if the
-    /// view rests: if the square of the picture before serves this one too. A view on the move
-    /// gets Bevy's own map.
+    /// Keeps the map where it is if it still serves, and else has it laid anew.
     fn lay(&mut self, wanted: &Wanted) {
         self.stands = false;
-        let for_this_view = Kept::for_view(wanted);
-        let for_the_view_before = mem::replace(&mut self.for_the_last_view, for_this_view.clone());
-        let Some(outdated) = self.outdated_by(wanted) else {
-            self.laid_anew = None;
-            return;
-        };
-        let why = self.waits_to_be_laid.take().unwrap_or(outdated);
-        let view_rests =
-            for_the_view_before.is_some_and(|square| square.outdated_by(wanted).is_none());
-        self.kept = None;
-        self.laid_anew = Some(match for_this_view {
-            None => Redraw::DoesNotFit,
-            Some(square) if view_rests => {
-                self.kept = Some(square);
-                why
-            }
-            Some(_) => {
-                self.waits_to_be_laid = Some(why);
-                Redraw::OnTheMove
-            }
+        self.laid_anew = self.outdated_by(wanted).map(|outdated| {
+            self.kept = None;
+            self.lay_anew(wanted, outdated)
         });
     }
 
@@ -105,6 +84,44 @@ impl FarMap {
             Some(kept) => kept.outdated_by(wanted),
             None => Some(Redraw::NothingStood),
         }
+    }
+
+    /// Keeps the candidate once the view rests in it. Until then the picture has Bevy's own map.
+    /// Tells why the map is drawn.
+    fn lay_anew(&mut self, wanted: &Wanted, outdated: Redraw) -> Redraw {
+        let before = self.candidate.take();
+        let why = before.as_ref().map_or(outdated, |candidate| candidate.why);
+        let Some(mut candidate) = before
+            .filter(|candidate| candidate.square.outdated_by(wanted).is_none())
+            .or_else(|| Candidate::for_view(wanted, why))
+        else {
+            return Redraw::DoesNotFit;
+        };
+        if candidate.pictures_served == PICTURES_AT_REST {
+            self.kept = Some(candidate.square);
+            return why;
+        }
+        candidate.pictures_served += 1;
+        self.candidate = Some(candidate);
+        Redraw::OnTheMove
+    }
+}
+
+/// A square that is kept if it goes on serving the view.
+pub(super) struct Candidate {
+    square: Kept,
+    /// Why the map before it was given up.
+    why: Redraw,
+    pictures_served: u32,
+}
+
+impl Candidate {
+    fn for_view(wanted: &Wanted, why: Redraw) -> Option<Self> {
+        Some(Self {
+            square: Kept::for_view(wanted)?,
+            why,
+            pictures_served: 0,
+        })
     }
 }
 
@@ -120,7 +137,6 @@ struct Wanted<'a> {
 }
 
 /// A map that stays in its place.
-#[derive(Clone)]
 pub(super) struct Kept {
     sun: Quat,
     square: Rect,
@@ -346,7 +362,7 @@ mod tests {
             PICTURES_A_ROUND,
             tests::{
                 BOTH, CITY, FAR_EAST, FAR_WEST, MIDDLE, NOTHING, Scene,
-                assert_both_are_kept_after_one_picture, both, eye_on, eye_on_the_middle, lens,
+                assert_both_are_kept_once_at_rest, both, eye_on, eye_on_the_middle, lens,
             },
         },
         *,
@@ -356,27 +372,32 @@ mod tests {
         tests::Scratch,
     };
 
-    /// The jump takes Bevy's own map for one picture, and the square is kept in the next.
+    /// The jump takes Bevy's own map, and a square is kept once the view is seen to rest.
     #[test]
     fn a_jump_of_the_camera_draws_the_map_it_leaves_in_that_picture() {
         let mut scene = Scene::at_rest();
         scene.look_from(eye_on(FAR_EAST));
         // The last map's square holds the whole scene, so no jump leaves it.
-        assert_eq!(scene.picture_but_turns(), [(2, Redraw::OnTheMove)]);
-        assert!(!scene.keeps(2));
+        assert_the_third_map_is_bevys_until_the_view_rests(&mut scene);
         assert_eq!(scene.picture_but_turns(), [(2, Redraw::View)]);
         assert!(scene.keeps(2));
         assert_eq!(scene.picture_but_turns(), NOTHING);
     }
 
+    fn assert_the_third_map_is_bevys_until_the_view_rests(scene: &mut Scene) {
+        for _ in 0..PICTURES_AT_REST {
+            assert_eq!(scene.picture_but_turns(), [(2, Redraw::OnTheMove)]);
+            assert!(!scene.keeps(2));
+        }
+    }
+
     /// Only the third map: the last one's square serves wherever the view goes, so it may be kept.
     #[test]
-    fn a_view_that_moves_far_in_every_picture_never_gets_a_kept_map_until_it_rests() {
+    fn a_view_that_leaves_every_square_after_a_few_pictures_never_gets_a_kept_map() {
         let mut scene = Scene::at_rest();
         for place in [FAR_EAST, FAR_WEST, MIDDLE].repeat(4) {
             scene.look_from(eye_on(place));
-            assert_eq!(scene.picture_but_turns(), [(2, Redraw::OnTheMove)]);
-            assert!(!scene.keeps(2));
+            assert_the_third_map_is_bevys_until_the_view_rests(&mut scene);
         }
         assert_eq!(scene.picture_but_turns(), [(2, Redraw::View)]);
         assert_eq!(scene.picture_but_turns(), NOTHING);
@@ -408,24 +429,26 @@ mod tests {
     }
 
     #[test]
-    fn a_small_move_past_the_edge_costs_one_picture_of_bevys_and_one_kept_drawing() {
+    fn a_small_move_past_the_edge_costs_a_few_of_bevys_maps_and_one_kept_drawing() {
         let mut scene = Scene::at_rest();
         assert_eq!(
             move_just_past_the_edge(&mut scene),
             [(2, Redraw::OnTheMove)]
         );
+        for _ in 1..PICTURES_AT_REST {
+            assert_eq!(scene.picture_but_turns(), [(2, Redraw::OnTheMove)]);
+        }
         assert_eq!(scene.picture_but_turns(), [(2, Redraw::View)]);
         for _ in 0..PICTURES_A_ROUND {
             assert_eq!(scene.picture_but_turns(), NOTHING);
         }
     }
 
-    /// Each map's square is kept in the second picture of the new view, and drawn for the lens.
     #[test]
     fn another_lens_draws_both() {
         let mut scene = Scene::at_rest();
         scene.give(scene.view, lens(4.0 / 3.0));
-        assert_both_are_kept_after_one_picture(&mut scene, Redraw::Size);
+        assert_both_are_kept_once_at_rest(&mut scene, Redraw::Size);
     }
 
     #[test]
@@ -438,9 +461,8 @@ mod tests {
         }
     }
 
-    /// Two pictures of the resting view keep both maps again.
     #[test]
-    fn after_a_quick_movement_both_maps_are_kept_in_the_second_picture_at_rest() {
+    fn after_a_quick_movement_both_maps_are_kept_once_the_view_rests() {
         let mut scene = Scene::at_rest();
         for (place, aspect_ratio) in [(FAR_EAST, 4.0 / 3.0), (MIDDLE, 16.0 / 9.0)].repeat(3) {
             scene.look_from(eye_on(place));
@@ -450,37 +472,34 @@ mod tests {
         }
         scene.look_from(eye_on(FAR_WEST));
         scene.give(scene.view, lens(4.0 / 3.0));
-        assert_both_are_kept_after_one_picture(&mut scene, Redraw::Size);
+        assert_both_are_kept_once_at_rest(&mut scene, Redraw::Size);
         assert_eq!(scene.picture_but_turns(), NOTHING);
     }
 
-    /// As with another lens, the new size is kept from the second picture on.
     #[test]
     fn another_size_of_the_shadow_maps_draws_both() {
         let mut scene = Scene::at_rest();
         scene
             .app
             .insert_resource(DirectionalLightShadowMap { size: 2_048 });
-        assert_both_are_kept_after_one_picture(&mut scene, Redraw::Size);
+        assert_both_are_kept_once_at_rest(&mut scene, Redraw::Size);
     }
 
-    /// The last map is as wide with either, so it still is what it would be drawn as. The other
-    /// takes Bevy's own for one picture.
+    /// The last map is as wide with either, so it still is what it would be drawn as.
     #[test]
     fn other_cascades_draw_the_map_they_change() {
         let mut scene = Scene::at_rest();
         scene.give(scene.sun, todays_cascades(first_bound_m(33.0)));
-        assert_eq!(scene.picture(), [(2, Redraw::OnTheMove)]);
-        assert_eq!(scene.picture(), [(2, Redraw::Size)]);
+        assert_the_third_map_is_bevys_until_the_view_rests(&mut scene);
+        assert_eq!(scene.picture_but_turns(), [(2, Redraw::Size)]);
     }
 
-    /// A sun that turns once: kept again as soon as it holds still for a picture.
     #[test]
     fn a_sun_that_turns_draws_both() {
         let mut scene = Scene::at_rest();
         let turned = Transform::from_rotation(Quat::from_rotation_y(0.001)) * todays_sun();
         scene.give(scene.sun, GlobalTransform::from(turned));
-        assert_both_are_kept_after_one_picture(&mut scene, Redraw::Sun);
+        assert_both_are_kept_once_at_rest(&mut scene, Redraw::Sun);
     }
 
     fn is_in_one_of(boxes: impl IntoIterator<Item = [Vec3; 2]>, place: Vec3) -> bool {
@@ -548,7 +567,7 @@ mod tests {
     }
 
     /// Each eye stays for some pictures and drifts, so that maps kept from an earlier picture are
-    /// asked too: the first picture of an eye mostly takes Bevy's own map. The near and far ends of
+    /// asked too: the first pictures of an eye mostly have Bevy's own map. The near and far ends of
     /// each part and the room beside it are those of `slices`, as in the game, so a wrong margin
     /// there would pass here: the tests of `caster_planes.rs` tie these numbers to the shader.
     #[test]
@@ -560,7 +579,7 @@ mod tests {
             let (mut eye, distance_m) = random_eye(&mut chance);
             let config = todays_cascades(first_bound_m(distance_m));
             scene.give(scene.sun, config.clone());
-            for _ in 0..5 {
+            for _ in 0..PICTURES_AT_REST + 4 {
                 scene.look_from(eye);
                 scene.app.update();
                 stood += BOTH.iter().filter(|&&map| scene.stands(map)).count();
@@ -569,7 +588,7 @@ mod tests {
             }
         }
         assert!(places > 10_000, "only {places} places were asked");
-        assert!(stood > 1_000, "only {stood} of 3,000 maps stood");
+        assert!(stood > 1_000, "only {stood} of 4,800 maps stood");
     }
 
     /// Some close and steep views read from a wider part than a map as wide as Bevy's can cover.
@@ -590,8 +609,7 @@ mod tests {
         // Back to a view that fits: Bevy's map until it is seen to rest.
         scene.give(scene.sun, todays_cascades(NEAREST_FIRST_BOUND_M));
         scene.look_from(eye_on_the_middle());
-        assert!(scene.picture().contains(&(2, Redraw::OnTheMove)));
-        assert!(!scene.keeps(2));
+        assert_the_third_map_is_bevys_until_the_view_rests(&mut scene);
         assert!(scene.picture().contains(&(2, Redraw::NothingStood)));
         assert!(scene.keeps(2));
         assert!(scene.picture().iter().all(|&(_, why)| why == Redraw::Turn));

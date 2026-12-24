@@ -137,10 +137,9 @@ pub(super) fn decide_which_maps_stand(
 mod tests {
     use super::{
         super::{
-            FIRST_PICTURES, PICTURES_A_ROUND,
+            FIRST_PICTURES, PICTURES_A_ROUND, PICTURES_AT_REST,
             tests::{
-                BOTH, FAR_EAST, NOTHING, Scene, assert_both_are_kept_after_one_picture, both,
-                eye_on,
+                BOTH, FAR_EAST, NOTHING, Scene, assert_both_are_kept_once_at_rest, both, eye_on,
             },
         },
         *,
@@ -267,7 +266,9 @@ mod tests {
         }
         new.sort_unstable();
 
-        assert_eq!(scene.picture_but_turns(), [(2, Redraw::OnTheMove)]);
+        for _ in 0..PICTURES_AT_REST {
+            assert_eq!(scene.picture_but_turns(), [(2, Redraw::OnTheMove)]);
+        }
         assert_eq!(scene.picture_but_turns(), [(2, Redraw::View)]);
         assert_eq!(scene.far_maps().maps[0].thrown_by.plants, new);
     }
@@ -301,13 +302,12 @@ mod tests {
         assert_eq!(drawn.len(), 20);
     }
 
-    /// The first picture has none before it, so it takes Bevy's own map; from then on both are
-    /// kept and drawn.
+    /// At first they are Bevy's own, then both are kept and still drawn.
     #[test]
     fn while_the_city_arrives_and_a_little_after_both_are_drawn_in_every_picture() {
         let mut scene = Scene::in_state(AppState::Home);
         scene.app.insert_resource(NewCity::awaiting());
-        assert_both_are_kept_after_one_picture(&mut scene, Redraw::NothingStood);
+        assert_both_are_kept_once_at_rest(&mut scene, Redraw::NothingStood);
         for _ in 0..3 * PICTURES_A_ROUND {
             assert_eq!(scene.picture(), both(Redraw::Arriving));
         }
