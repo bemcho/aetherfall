@@ -280,12 +280,14 @@ impl StoneVariation {
     }
 }
 
-/// What tells one stone pipeline from another: the detail, whether its material has a border, the
-/// sheet of the joints it draws deep, and whether it draws the grain.
+/// What tells one stone pipeline from another: the detail, whether its material has a border and
+/// whether that is the grey rock's, the sheet of the joints it draws deep, and whether it draws
+/// the grain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::home) struct StoneKey {
     surface: SurfaceKey,
     bordered: bool,
+    on_grey_rock: bool,
     joint_sheet: Option<JointSheet>,
     grained: bool,
 }
@@ -346,6 +348,9 @@ impl From<&StoneVariation> for StoneKey {
         Self {
             surface: variation.detail.into(),
             bordered: variation.seam.is_some(),
+            on_grey_rock: variation
+                .seam
+                .is_some_and(|seam| seam.side == Side::GreyRock),
             joint_sheet: variation.drawn_relief().map(|relief| relief.sheet),
             grained: variation.drawn_grain().is_some(),
         }
@@ -358,6 +363,9 @@ impl StoneKey {
         self.surface.define(descriptor);
         if self.bordered {
             border::specialize(descriptor, layout);
+        }
+        if self.on_grey_rock {
+            border::warn_if_sand_cannot_be_laid(layout);
         }
         if let Some(sheet) = self.joint_sheet {
             joints::specialize(descriptor, layout, sheet);
@@ -2469,8 +2477,12 @@ mod tests {
         #[test]
         fn rock_that_knows_its_jumps_compiles_plain_and_marked_with_and_without_the_grain() {
             for mesh in plain_and_marked() {
-                for grain in [&[][..], &[grain::GRAIN_DEF][..]] {
-                    let rock = [&mesh[..], grain, &[JUMPS_DEF]].concat();
+                for close_by in [
+                    &[][..],
+                    &[grain::GRAIN_DEF][..],
+                    &[joints::DEPTH_DEF, grain::GRAIN_DEF][..],
+                ] {
+                    let rock = [&mesh[..], close_by, &[JUMPS_DEF]].concat();
                     let marked = mesh.contains(&border::BLEND_DEF);
                     for wgsl in each_build(&rock) {
                         assert!(wgsl.contains("apply_pbr_lighting"));
@@ -2504,8 +2516,9 @@ mod tests {
             border::BLEND_DEF,
         ];
         /// With motion vectors, for TAA, and the depth emulation of cards without depth clip.
-        const PREPASS_EXTRAS: [&[&str]; 3] = [
+        const PREPASS_EXTRAS: [&[&str]; 4] = [
             &[],
+            &[JUMPS_DEF],
             &["MOTION_VECTOR_PREPASS"],
             &["UNCLIPPED_DEPTH_ORTHO_EMULATION", "VISIBILITY_RANGE_DITHER"],
         ];

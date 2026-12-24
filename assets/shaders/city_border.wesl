@@ -193,6 +193,10 @@ fn border_rock(
     ddy: vec3<f32>,
     normal: vec3<f32>,
 ) -> vec3<f32> {
+    // The grey rock takes nothing from here, neither its mix nor its relief.
+    if stone.side == GREY_SIDE {
+        return vec3<f32>(0.0);
+    }
 @if(BINDLESS)
     let slot = stone_slot(instance);
 @else

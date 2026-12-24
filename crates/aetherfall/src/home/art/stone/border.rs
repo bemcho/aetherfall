@@ -5,8 +5,8 @@
 //! side's colour map beside its own, and `city_border.wesl` and `city_stone.wesl` mix the two.
 //!
 //! A release without marks (R6 and before) loads and draws nothing more. A marked mesh that cannot
-//! be blended (no vertex colour, no city root, or the city does not list the other map) keeps the
-//! hard seam and says so once.
+//! be blended (no vertex colour, no city root, the city does not list the other map, or grey rock
+//! has no second texture coordinate) keeps the hard seam and says so once.
 
 use std::path::Path;
 
@@ -196,6 +196,13 @@ pub(super) fn specialize(
     // The prepass writes the normals the main pass and the occlusion read.
     if has("PREPASS_PIPELINE") && has("NORMAL_PREPASS") {
         fragment.shader = SHADER;
+    }
+}
+
+/// The sand rock is laid on the grey by the coordinates that also hide the jumps of its picture.
+pub(super) fn warn_if_sand_cannot_be_laid(layout: &MeshVertexBufferLayoutRef) {
+    if !layout.0.contains(Mesh::ATTRIBUTE_UV_1) {
+        warn_once!("City border: grey rock has no second texture coordinate, its seam stays hard");
     }
 }
 
@@ -808,7 +815,8 @@ mod tests {
             "return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);",
             "return faded(paving, rock) * clamp((authored.y - 0.15) * 1.75, 0.0, 1.0);",
             "return faded(1.0 - paving, rock);",
-            "if stone.side == GREY_SIDE {",
+            "if stone.side == GREY_SIDE {\n        return 0.0;",
+            "return select(1.0 - amount, 1.0, stone.side == GREY_SIDE);",
         ] {
             assert!(SOURCE.contains(line), "{line}");
         }
@@ -823,7 +831,9 @@ mod tests {
             "let face = face_normal(authored, pbr_input.flags, pbr_input.material.flags, is_front);",
             "let rock = border_rock(instance, stone, metres, ddx, ddy, authored);",
             "let amount = border_amount(stone, rock, authored, in.color.a);",
-            "pbr_input.N = normalize(mix(face, pbr_input.N, relief_left(stone, over.amount)));",
+            "let rock_left = relief_left(stone, over.amount);",
+            "pbr_input.N = normalize(mix(face, pbr_input.N, rock_left));",
+            "pbr_input.N = normalize(mix(plain.N, pbr_input.N, rock_left));",
         ] {
             assert!(main.contains(line), "{line}");
         }
@@ -870,5 +880,45 @@ mod tests {
             near(amount(Side::Rock, rock, 0.0, 1.0), 0.0),
             "a wall stays"
         );
+        assert!(
+            near(amount(Side::GreyRock, rock, 1.0, 1.0), 0.0),
+            "the grey rock takes no paving"
+        );
+    }
+
+    /// `patch_share` of city_stone.wesl.
+    fn patch_share(nearness: f32, light: f32) -> f32 {
+        let light = (2.0 * (light - 0.5)).clamp(-1.0, 1.0);
+        let open = 4.0 * nearness * (1.0 - nearness);
+        let t = ((nearness + light * 0.9 * 0.5 * open - 0.25) / 0.5).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    #[test]
+    fn the_sand_is_whole_on_the_line_and_gone_past_its_reach_on_light_and_dark_rock() {
+        const REACH_M: f32 = 1.2;
+        const ALPHA_M: f32 = 16.0;
+        let sand_at = |metres: f32, light: f32| {
+            let alpha = 1.0 - metres / ALPHA_M;
+            patch_share((1.0 - (1.0 - alpha) * ALPHA_M / REACH_M).max(0.0), light)
+        };
+        for light in [0.0, 0.5, 1.0] {
+            assert!(near(sand_at(0.0, light), 1.0), "on the line, {light}");
+            assert!(near(sand_at(REACH_M, light), 0.0), "at its reach, {light}");
+        }
+        assert!(sand_at(0.6, 0.9) > sand_at(0.6, 0.1), "light rock first");
+
+        let main = include_str!("../../../../../../assets/shaders/city_stone.wesl");
+        for line in [
+            "const SAND_REACH_M: f32 = 1.2;",
+            "const SAND_ALPHA_M: f32 = 16.0;",
+            "const PATCH_RAGGED: f32 = 0.9;",
+            "const ROCK_GREY: f32 = 0.5;",
+            "let nearness = 1.0 - (1.0 - in.color.a) * SAND_ALPHA_M / SAND_REACH_M;",
+            "let light = clamp(2.0 * (dot(rock, LUMINANCE) - ROCK_GREY), -1.0, 1.0);",
+            "return smoothstep(0.25, 0.75, nearness + light * PATCH_RAGGED * 0.5 * open);",
+        ] {
+            assert!(main.contains(line), "{line}");
+        }
     }
 }
