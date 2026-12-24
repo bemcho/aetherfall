@@ -360,6 +360,7 @@ impl Shape<'_> {
     fn distance_m(&self, eye: Vec3, enough_m: f32) -> Option<f32> {
         let scale = self.placed.scale().abs().min_element();
         if !scale.is_normal() {
+            warn_once!("City joints: a mesh has no usable scale ({scale}), its joints stay deep");
             return None;
         }
         let point = self.placed.affine().inverse().transform_point3(eye);
