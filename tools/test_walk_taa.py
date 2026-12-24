@@ -19,13 +19,16 @@ REPO = WALK.parent.parent
 # Where the walk reads the default of the Antialiasing row from.
 ANTIALIASING_SOURCE = Path("crates/aetherfall/src/graphics/antialiasing.rs")
 RUNS = ["smaa-1x", "taa-1x", "taa-15x"]
-# Live Home in today's light: the run, its antialiasing, its clouds and what it holds still.
+# Live Home in today's light: the run, its antialiasing, its clouds, what it holds still and its
+# Render scale.
 LIVE_RUNS = {
-    "live-smaa": ("smaa", "off", "held"),
-    "live-taa": ("taa", "off", "held"),
-    "live-moving": ("taa", "off", "moving"),
-    "live-clouds": ("taa", "high", "moving"),
+    "live-smaa": ("smaa", "off", "held", "1"),
+    "live-taa": ("taa", "off", "held", "1"),
+    "live-truth": ("smaa", "off", "held", "2"),
+    "live-moving": ("taa", "off", "moving", "1"),
+    "live-clouds": ("taa", "high", "moving", "1"),
 }
+TRUTH_STILLS = ["canal", "pan-settled", "orbit-settled", "at-40"]
 # The still flags of walk_flags.sh without --reduce-motion.
 MOVING = ["--no-frame-rate", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound"]
 PAIRS = ["steam", "water-near", "garden-wind", "cloud-sea"]
@@ -86,10 +89,11 @@ FAKE_GAME = textwrap.dedent(
             "city": str(city),
         }), file=calls)
 
-    faulty, _, fault = os.environ.get("FAKE_FAULT", ":").partition(":")
-    fault = fault if faulty == run else ""
+    # RUN:FAULT, or several with a comma between them, one a run.
+    faults = dict(each.split(":") for each in os.environ.get("FAKE_FAULT", ":").split(","))
+    fault = faults.get(run, "")
     taa = stored["game.gfx_aa"] == "taa"
-    drawn = os.environ.get("FAKE_DRAWN") or ("Taa" if taa else "Smaa")
+    drawn = os.environ.get("FAKE_DRAWN") or ("Taa" if taa or fault == "draws-taa" else "Smaa")
     passes = os.environ.get("FAKE_TAA_PASS", "as-asked")
     scale = stored.get("game.gfx_scale", "1")
 
@@ -101,7 +105,7 @@ FAKE_GAME = textwrap.dedent(
     if stored.get("game.clouds") == "high":
         log.append("Home weather: first frame drawn quality=High clock=1.00s")
     log.append(f"Home golden light: {'On' if fault == 'golden' else 'Off'}")
-    taa_drawn = passes == "always" or (passes == "as-asked" and taa)
+    taa_drawn = passes == "always" or (passes == "as-asked" and taa) or fault == "taa-pass"
     if fault != "msaa":
         log.append(f"City look antialiasing: {drawn}")
     if taa_drawn and fault not in ("msaa", "no-taa-pass"):
@@ -297,8 +301,9 @@ FAKE_GAME = textwrap.dedent(
                 image.putpixel(spot, tuple(level + int(asked[3]) for level in image.getpixel(spot)))
 
     def lifted(image, name):
-        # lift-SHOT-by-LEVELS brightens those pictures all over, tile-lift-SHOT-by-LEVELS in TILE.
-        asked = re.fullmatch(r"(tile-)?lift-([a-z0-9-]+)-by-(\d+)", fault)
+        # lift-SHOT-by-LEVELS brightens those pictures all over, tile-lift-SHOT-by-LEVELS in TILE. Below
+        # zero it darkens them.
+        asked = re.fullmatch(r"(tile-)?lift-([a-z0-9-]+)-by-(-?\d+)", fault)
         if asked and name.startswith(asked[2]):
             box = TILE if asked[1] else (0, 0, *SIZE)
             image.paste(image.crop(box).point(lambda value: value + int(asked[3])), box)
@@ -306,7 +311,7 @@ FAKE_GAME = textwrap.dedent(
 
     # The view before the pan, much brighter than the one after it, as a ghost of it shows.
     GHOSTS = {"ghost-fades-late": (("pan-after-1", "pan-after-2"), 0.5),
-              "ghost-stays": (("pan-",), 0.3)}
+              "ghost-stays": (("pan-",), 0.3), "tenth-ghost-stays": (("pan-",), 0.1)}
 
     def with_the_view_before(image, name):
         shots, share = GHOSTS.get(fault, ((), 0))
@@ -363,6 +368,7 @@ FAKE_GAME = textwrap.dedent(
         if fault in SKY_OFF and taa and name.startswith("opening"):
             image = off_in_the_sky(image, SKY_OFF[fault])
         if not taa:
+            image = lifted(image, name)
             raise_pixels(image, name)
             return image
         seed = f"{view_of(name)} {name}" if fault != "frozen" else view_of(name)
@@ -397,7 +403,7 @@ FAKE_GAME = textwrap.dedent(
 
     taken = live_picture_of if run.startswith("live-") else picture_of
     for name in names:
-        if name != os.environ.get("FAKE_LOST_PICTURE"):
+        if name != os.environ.get("FAKE_LOST_PICTURE") and fault != f"lost-{name}":
             taken(name).save(out / f"{tag}-{name}.png")
     """
 )
@@ -802,7 +808,7 @@ class TheLiveRunsTest(WalkTaaCase):
 
     def test_each_runs_in_todays_light_at_1440_with_its_antialiasing_and_clouds(self):
         for name, run in self.live_runs().items():
-            choice, clouds, held = LIVE_RUNS[name]
+            choice, clouds, held, scale = LIVE_RUNS[name]
             with self.subTest(run=name):
                 self.assertEqual(
                     run["settings"],
@@ -811,7 +817,7 @@ class TheLiveRunsTest(WalkTaaCase):
                         "display.size = 2560x1440",
                         "display.vsync = off",
                         f"game.gfx_aa = {choice}",
-                        "game.gfx_scale = 1",
+                        f"game.gfx_scale = {scale}",
                         "game.gfx_home_look = off",
                         f"game.clouds = {clouds}",
                         "game.gardens = high",
@@ -825,7 +831,7 @@ class TheLiveRunsTest(WalkTaaCase):
 
     def test_each_waits_for_its_antialiasing_and_stays_in_live_home(self):
         for name, run in self.live_runs().items():
-            steps = run["steps"]
+            steps = run["steps"][1:] if name == "live-truth" else run["steps"]
             with self.subTest(run=name):
                 self.assertNotIn("key:F3:0.2", steps)
                 self.assertIn("antialiasing", steps[0])
@@ -880,10 +886,21 @@ class TheLiveRunsTest(WalkTaaCase):
         self.assertEqual(steps[steps.index("shot:pan-moving") - 2], "down:Left")
         self.assertAlmostEqual(rig_at(steps, "pan-moving").distance, 41, delta=1)
 
-    def test_every_live_run_keeps_a_video_and_stays_short(self):
+    def test_the_truth_is_smaa_at_twice_the_scale_at_the_held_runs_own_places(self):
+        runs = self.live_runs()
+        truth, held = runs["live-truth"]["steps"], runs["live-taa"]["steps"]
+
+        self.assertIn(r"2x,\spicture\s5120x2880", truth[0])
+        self.assertEqual([step[5:] for step in truth if step.startswith("shot:")], TRUTH_STILLS)
+        for still in TRUTH_STILLS:
+            with self.subTest(still=still):
+                self.assertEqual(vars(rig_at(truth, still)), vars(rig_at(held, still)))
+                self.assertGreaterEqual(seconds_of(truth[truth.index(f"shot:{still}") - 1]), 3)
+
+    def test_every_live_run_stays_short_and_all_but_the_truth_keep_a_video(self):
         for name, run in self.live_runs().items():
             with self.subTest(run=name):
-                self.assertIn("-V", run["walker"])
+                self.assertEqual("-V" in run["walker"], name != "live-truth")
                 self.assertLess(sum(seconds_of(step) for step in run["steps"]), 100)
 
 
@@ -1258,6 +1275,58 @@ class TheColourOfTheViewsTest(WalkTaaCase):
 
         self.assert_colour_fails("tile-lift-at-222-by-6", r"at-222: mean colour .*, over 5\.00")
         self.good_walk(FAKE_FAULT="live-taa:tile-lift-at-222-by-4")
+
+
+class TheTruthTest(WalkTaaCase):
+    """Where SMAA itself is off, TAA may be near the truth instead: SMAA at Render scale 2."""
+
+    # SMAA at 1x draws the new paving up to 6 levels lighter than the truth.
+    LIGHT_SMAA = "live-smaa:tile-lift-{shot}-by-{levels}"
+
+    def of_the_truth(self, fault):
+        return self.walk(FAKE_FAULT=f"live-truth:{fault}")
+
+    def test_a_tile_far_from_smaa_and_near_the_truth_passes_and_is_counted(self):
+        for shot in (*TRUTH_STILLS, "pan-still", "orbit-still"):
+            with self.subTest(shot=shot):
+                output = self.good_walk(FAKE_FAULT=self.LIGHT_SMAA.format(shot=shot, levels=6)).stdout
+
+                self.assertRegex(output, rf"walk-taa: {shot}: mean colour .* 1 more tile .* at most 3\.00 from the truth")
+
+    def test_a_tile_far_from_smaa_in_a_view_without_a_truth_fails(self):
+        result = self.walk(FAKE_FAULT=self.LIGHT_SMAA.format(shot="opening", levels=6))
+
+        self.assert_fails_for_that_alone(result, r"opening: mean colour .* in the tile at 1600:320, over 5\.00")
+
+    def test_taa_2_or_3_percent_darker_than_the_truth_fails(self):
+        # On the kept paving, about 175 levels light, TAA is 1 level darker than the truth. 2 % more
+        # is 4 to 5 levels, 3 % is 6; there SMAA is 3 levels and more lighter than the truth.
+        for shot, darker in itertools.product(("canal", "at-40", "pan-settled", "orbit-settled"), (4, 6)):
+            with self.subTest(shot=shot, darker=darker):
+                light = self.LIGHT_SMAA.format(shot=shot, levels=3)
+                result = self.walk(FAKE_FAULT=f"{light},live-taa:tile-lift-{shot}-by--{darker}")
+
+                self.assert_fails_for_that_alone(
+                    result, rf"{shot}: mean colour .* in the tile at 1600:320, over 5\.00 .* the truth")
+
+    def test_a_ghost_of_a_tenth_that_stays_fails_in_its_tiles(self):
+        self.assert_fails(self.walk(FAKE_FAULT="live-taa:tenth-ghost-stays"),
+                          "pan-settled: mean colour differs by")
+
+    def test_a_truth_that_did_not_draw_with_smaa_at_twice_the_scale_fails(self):
+        for fault, reason in (("draws-taa", "the walker failed"), ("taa-pass", "TAA drew in the SMAA run"),
+                              ("no-scale-line", "the walker failed"), ("golden", "not in today's light")):
+            with self.subTest(fault=fault):
+                self.assert_fails(self.of_the_truth(fault), reason)
+
+    def test_a_missing_truth_picture_fails_though_every_tile_is_near_smaas(self):
+        for still in TRUTH_STILLS:
+            with self.subTest(still=still):
+                self.assert_fails(self.of_the_truth(f"lost-{still}"), f"missing picture {still}")
+
+    def test_a_truth_of_another_camera_fails(self):
+        self.assert_fails_for_that_alone(self.of_the_truth("turned-all"),
+                                         "the truth of pan-settled shows another camera than SMAA's")
 
 
 class TheHeldViewOutsideTheStairsTest(WalkTaaCase):
