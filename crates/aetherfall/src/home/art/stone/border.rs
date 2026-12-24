@@ -894,6 +894,7 @@ mod tests {
         for line in [
             "let both = 0.5 * (map_light(pbr_input, in) + dot(rock.colour, LUMINANCE));",
             "let share = patch_share(nearness, both);",
+            "/ max(dot(tint, LUMINANCE), 1.0e-4);",
         ] {
             assert!(main.contains(line), "{line}");
         }
