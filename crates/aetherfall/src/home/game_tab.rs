@@ -26,6 +26,7 @@ pub(in crate::home) enum GameTabRow {
     FogLightning,
     DeepJoints,
     CityClouds,
+    StoneGrain,
 }
 
 /// Puts the places in their order. Call it once for an app.
@@ -47,6 +48,7 @@ pub(super) fn set_the_order(app: &mut App) {
             GameTabRow::FogLightning,
             GameTabRow::DeepJoints,
             GameTabRow::CityClouds,
+            GameTabRow::StoneGrain,
         )
             .chain(),
     )
@@ -174,6 +176,7 @@ mod tests {
                 "Lightning in the fog",
                 "Deep stone joints",
                 "Clouds over the city",
+                "Fine stone grain",
             ]
         );
     }

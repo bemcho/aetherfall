@@ -433,6 +433,7 @@ mod tests {
             surface: SurfaceDetail::Procedural.into(),
             bordered: false,
             joint_sheet: None,
+            grained: false,
         };
         for wall in walls {
             assert_eq!(slot_of(&app, wall), None);
@@ -623,6 +624,7 @@ mod tests {
             surface: SurfaceDetail::Classic.into(),
             bordered,
             joint_sheet,
+            grained: false,
         };
         key.define(&mut descriptor, &layout);
         let mut defines = descriptor.fragment.expect("kept").shader_defs;

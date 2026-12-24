@@ -13,7 +13,8 @@
 //! border is soft and the stone does not vary.
 //!
 //! Close to the camera the joints between laid stones are really deep (`joints`), while the stone is
-//! on and the player wants them.
+//! on and the player wants them, and in the same way every stone has the fine grain of rock
+//! (`grain`).
 //!
 //! A stone shader that cannot be built puts every mesh back on its plain material and logs one
 //! warning: unlike the water, the stone is not worth failing the city for.
@@ -51,10 +52,13 @@ use crate::{
     pause::pause_closed,
 };
 use border::{Border, Borders, IncomingMaps, Seam, Side, WearsBorderMaterial};
+use grain::{GrainMaps, Grains, StoneGrain};
 use joints::{DeepJoints, JointSheet, Relief, Reliefs};
 
 #[path = "stone/border.rs"]
 mod border;
+#[path = "stone/grain.rs"]
+mod grain;
 #[path = "stone/joints.rs"]
 mod joints;
 #[path = "stone/setting.rs"]
@@ -203,12 +207,12 @@ impl StoneStrength {
 pub(in crate::home) type StoneMaterial = ExtendedMaterial<StandardMaterial, StoneVariation>;
 
 /// The stone's shader, for the watch of its pipelines, and with it the border's, which a marked
-/// mesh's normal prepass runs, and the joints'.
+/// mesh's normal prepass runs, the joints' and the grain's.
 struct Stone;
 
 impl WatchedShader for Stone {
     const PATH: &'static str = SHADER_PATH;
-    const FURTHER: &'static [Handle<Shader>] = &[border::SHADER, joints::SHADER];
+    const FURTHER: &'static [Handle<Shader>] = &[border::SHADER, joints::SHADER, grain::SHADER];
 }
 
 /// Bindless like `StandardMaterial`, so that stone materials keep sharing draws as the plain ones
@@ -230,6 +234,9 @@ pub(in crate::home) struct StoneVariation {
     joints: DeepJoints,
     /// What the joints can be drawn deep by, known whether they are or not.
     relief: Option<Relief>,
+    grain: StoneGrain,
+    /// What the grain can be drawn by, known whether it is or not.
+    grain_maps: Option<GrainMaps>,
 }
 
 impl StoneVariation {
@@ -245,20 +252,32 @@ impl StoneVariation {
         self.relief.as_ref().filter(|_| is_drawn)
     }
 
+    /// The maps the grain is drawn by: none while the grain or the stone is off.
+    fn drawn_grain(&self) -> Option<&GrainMaps> {
+        let is_drawn = self.grain == StoneGrain::On && self.detail != SurfaceDetail::Classic;
+        self.grain_maps.as_ref().filter(|_| is_drawn)
+    }
+
     /// The city's shared maps the material draws with that no model's own material binds.
     pub(in crate::home) fn further_maps(&self) -> impl Iterator<Item = Handle<Image>> {
         let relief = self.drawn_relief().map(|relief| &relief.map);
-        self.second_map().into_iter().chain(relief).cloned()
+        let grain = self.drawn_grain().into_iter().flat_map(GrainMaps::both);
+        self.second_map()
+            .into_iter()
+            .chain(relief)
+            .chain(grain)
+            .cloned()
     }
 }
 
-/// What tells one stone pipeline from another: the detail, whether its material has a border, and
-/// the sheet of the joints it draws deep.
+/// What tells one stone pipeline from another: the detail, whether its material has a border, the
+/// sheet of the joints it draws deep, and whether it draws the grain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::home) struct StoneKey {
     surface: SurfaceKey,
     bordered: bool,
     joint_sheet: Option<JointSheet>,
+    grained: bool,
 }
 
 /// What `city_stone.wesl` reads, in its field order.
@@ -318,6 +337,7 @@ impl From<&StoneVariation> for StoneKey {
             surface: variation.detail.into(),
             bordered: variation.seam.is_some(),
             joint_sheet: variation.drawn_relief().map(|relief| relief.sheet),
+            grained: variation.drawn_grain().is_some(),
         }
     }
 }
@@ -331,6 +351,9 @@ impl StoneKey {
         }
         if let Some(sheet) = self.joint_sheet {
             joints::specialize(descriptor, layout, sheet);
+        }
+        if self.grained {
+            grain::specialize(descriptor);
         }
     }
 }
@@ -399,6 +422,7 @@ struct ShaderRetry(f32);
 fn add_compiled_in_shaders(shaders: &mut Assets<Shader>) {
     border::add_shader(shaders);
     joints::add_shader(shaders);
+    grain::add_shader(shaders);
 }
 
 impl AetherfallPlugin {
@@ -414,6 +438,7 @@ impl AetherfallPlugin {
         add_shader_watch::<Stone>(app);
         setting::add(app);
         joints::add(app);
+        grain::add(app);
         app.init_resource::<Arrivals>()
             .init_resource::<StoneMaterials>()
             .init_resource::<IncomingMaps>()
@@ -643,7 +668,8 @@ impl Stones<'_> {
                 material.extension.detail = *look.detail;
                 material.extension.strength = *look.strength;
                 material.extension.joints = *look.joints;
-                bind_the_drawn_relief(&mut material);
+                material.extension.grain = *look.grain;
+                bind_the_drawn_maps(&mut material);
                 self.incoming.0.extend(material.extension.further_maps());
             }
         }
@@ -685,22 +711,25 @@ fn restore_plain(commands: &mut Commands, mesh: Entity, plain: &PlainMaterial, r
     }
 }
 
-/// What the stone is drawn with: off or on, faded or not, how strongly, and with which joints.
+/// What the stone is drawn with: off or on, faded or not, how strongly, with which joints, and with
+/// the grain or not.
 #[derive(SystemParam)]
 struct Look<'w> {
     detail: Res<'w, SurfaceDetail>,
     strength: Res<'w, StoneStrength>,
     joints: Res<'w, DeepJoints>,
+    grain: Res<'w, StoneGrain>,
 }
 
 impl Look<'_> {
-    /// The variation of the material of a mesh with this laying, border and relief, if it wears the
-    /// stone material at all: with the detail off only a marked mesh does.
+    /// The variation of the material of a mesh with this laying, border, relief and grain, if it
+    /// wears the stone material at all: with the detail off only a marked mesh does.
     fn variation(
         &self,
         laying: Option<Laying>,
         border: Option<Border>,
         relief: Option<Relief>,
+        grain_maps: Option<GrainMaps>,
     ) -> Option<StoneVariation> {
         let plain = border.is_none() && *self.detail == SurfaceDetail::Classic;
         let stone = laying.or(border.as_ref().map(|_| Laying::Unbroken));
@@ -713,12 +742,17 @@ impl Look<'_> {
             incoming,
             joints: *self.joints,
             relief,
+            grain: *self.grain,
+            grain_maps,
         })
     }
 }
 
 fn look_changed(look: Look) -> bool {
-    look.detail.is_changed() || look.strength.is_changed() || look.joints.is_changed()
+    look.detail.is_changed()
+        || look.strength.is_changed()
+        || look.joints.is_changed()
+        || look.grain.is_changed()
 }
 
 /// Switching on notes every mesh there is, switching off gives each unmarked one its own material
@@ -795,11 +829,13 @@ struct Arrived<'w, 's> {
     materials: Res<'w, Assets<StandardMaterial>>,
 }
 
-/// What the city adds to a material's own maps: the border at a seam and the relief of the joints.
+/// What the city adds to a material's own maps: the border at a seam, the relief of the joints and
+/// the grain.
 #[derive(SystemParam)]
 struct CityAdditions<'w, 's> {
     borders: Borders<'w, 's>,
     reliefs: Reliefs<'w, 's>,
+    grains: Grains<'w, 's>,
 }
 
 /// Gives each noted mesh of a stone map its source's stone material. Until the shader has loaded the
@@ -829,8 +865,11 @@ fn swap_in_stone(
         let border = additions.borders.of(source, material, name);
         let family = map.and_then(|map| map.family);
         let relief = additions.reliefs.of(material, family);
+        let grain = (map.is_some() || border.is_some())
+            .then(|| additions.grains.of(material))
+            .flatten();
         let laying = map.map(|map| map.laying);
-        let Some(variation) = look.variation(laying, border, relief) else {
+        let Some(variation) = look.variation(laying, border, relief, grain) else {
             // Other code may have replaced a weathered mesh's material: that one wins.
             commands.entity(mesh).remove::<(
                 MeshMaterial3d<StoneMaterial>,
@@ -856,8 +895,14 @@ fn weathered_copy(source: &StandardMaterial, variation: StoneVariation) -> Stone
         base: source.clone(),
         extension: variation,
     };
-    bind_the_drawn_relief(&mut stone);
+    bind_the_drawn_maps(&mut stone);
     stone
+}
+
+/// Puts the maps of what is drawn close by into the slots that the stone's own maps leave free.
+fn bind_the_drawn_maps(stone: &mut StoneMaterial) {
+    bind_the_drawn_relief(stone);
+    bind_the_drawn_grain(stone);
 }
 
 /// Fills the emissive slot with the relief while the joints are drawn deep, and empties it while
@@ -866,6 +911,16 @@ fn bind_the_drawn_relief(stone: &mut StoneMaterial) {
     if stone.extension.relief.is_some() {
         let drawn = stone.extension.drawn_relief();
         stone.base.emissive_texture = drawn.map(|relief| relief.map.clone());
+    }
+}
+
+/// The same for the grain's two slots.
+fn bind_the_drawn_grain(stone: &mut StoneMaterial) {
+    if stone.extension.grain_maps.is_some() {
+        match stone.extension.drawn_grain() {
+            Some(maps) => maps.lay_on(&mut stone.base),
+            None => grain::lift_off(&mut stone.base),
+        }
     }
 }
 
@@ -985,6 +1040,8 @@ pub(in crate::home) fn test_stone_material() -> StoneMaterial {
         incoming: None,
         joints: DeepJoints::default(),
         relief: None,
+        grain: StoneGrain::default(),
+        grain_maps: None,
     };
     weathered_copy(&StandardMaterial::default(), variation)
 }
@@ -1498,6 +1555,8 @@ mod tests {
             incoming: None,
             joints: DeepJoints::default(),
             relief: None,
+            grain: StoneGrain::default(),
+            grain_maps: None,
         })
     }
 
@@ -2059,7 +2118,7 @@ mod tests {
         use gt_surface::SHADER_LIBRARY;
 
         use super::super::super::shader_build;
-        use super::super::{SHADER_PATH, StoneUniform, border, joints};
+        use super::super::{SHADER_PATH, StoneUniform, border, grain, joints};
         use bevy::reflect::{TypeInfo, Typed};
 
         /// The forward pass of a city mesh: positions, normals, UVs, tangents, vertex colours and
@@ -2092,6 +2151,7 @@ mod tests {
                 .chain([
                     (border::IMPORT, border::SOURCE),
                     (joints::IMPORT, joints::SOURCE),
+                    (grain::IMPORT, grain::SOURCE),
                 ])
                 .collect();
             shader_build::compile(
@@ -2189,6 +2249,25 @@ mod tests {
                 for wgsl in each_build(&mesh) {
                     for word in JOINT_WORDS {
                         assert!(!wgsl.contains(word), "{mesh:?} has {word}");
+                    }
+                }
+            }
+        }
+
+        /// Names of `near_stone.wesl` that neither the stone nor Bevy has any like.
+        const GRAIN_WORDS: [&str; 3] = ["near_stone", "grain_at", "grain_spread"];
+
+        #[test]
+        fn the_grain_compiles_in_every_detail_with_and_without_joints_plain_and_marked() {
+            const NO_JOINTS: &[&str] = &[];
+            for mesh in plain_and_marked() {
+                for joints in [NO_JOINTS, JOINTS[0], JOINTS[1]] {
+                    let smooth = [&mesh[..], joints].concat();
+                    let grained = [&smooth[..], &[grain::GRAIN_DEF]].concat();
+                    let (with_grain, without) = (each_build(&grained), each_build(&smooth));
+                    for word in GRAIN_WORDS {
+                        assert!(with_grain.iter().all(|wgsl| wgsl.contains(word)));
+                        assert!(!without.iter().any(|wgsl| wgsl.contains(word)));
                     }
                 }
             }
