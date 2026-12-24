@@ -38,6 +38,16 @@ pub struct StudyDiscount {
     pub amount: Discount,
 }
 
+impl SliceEffect {
+    /// What a study of `field` and `tier` costs once this use has taken its share off `price`.
+    pub fn study_price(&self, field: Field, tier: u8, price: Aether60) -> Aether60 {
+        self.study_discounts
+            .iter()
+            .filter(|discount| discount.covers(field, tier))
+            .fold(price, |price, discount| discount.taken_off(price))
+    }
+}
+
 impl StudyDiscount {
     fn covers(&self, field: Field, tier: u8) -> bool {
         self.fields.contains(&field) && self.tiers.contains(&tier)
@@ -93,10 +103,9 @@ pub(crate) fn discounted(
     tier: u8,
     price: Aether60,
 ) -> Aether60 {
-    built_effects(state, data)
-        .flat_map(|effect| effect.study_discounts)
-        .filter(|discount| discount.covers(field, tier))
-        .fold(price, |price, discount| discount.taken_off(price))
+    built_effects(state, data).fold(price, |price, effect| {
+        effect.study_price(field, tier, price)
+    })
 }
 
 /// Whether Season Tables is in effect: some built use cuts the Bench jobs' lengths, whatever it

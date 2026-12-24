@@ -13,7 +13,7 @@ use super::{
     layout::{CovenantPropLayout, Place, TableLayout},
     text::{
         HomeText, area_name, date_line, discovery_name, faction_name, grouped, result_name_text,
-        use_object_name,
+        use_line, use_object_name,
     },
 };
 
@@ -40,7 +40,12 @@ pub struct PropView {
 }
 
 /// One prop per built use, in build order.
-pub fn props(ledger: &Ledger, layout: &TableLayout, text: &HomeText) -> Vec<PropView> {
+pub fn props(
+    ledger: &Ledger,
+    data: &HomeData,
+    layout: &TableLayout,
+    text: &HomeText,
+) -> Vec<PropView> {
     ledger
         .built
         .iter()
@@ -48,7 +53,7 @@ pub fn props(ledger: &Ledger, layout: &TableLayout, text: &HomeText) -> Vec<Prop
             let (at_m, foot_alt_m) = prop_spot(&built.use_id, layout);
             PropView {
                 use_id: built.use_id.clone(),
-                kind: prop_kind(built, ledger.day, layout, text),
+                kind: prop_kind(built, ledger.day, data, layout, text),
                 at_m,
                 foot_alt_m,
                 ribbon: ribbon(ledger.covenant.as_ref(), &built.use_id),
@@ -57,7 +62,13 @@ pub fn props(ledger: &Ledger, layout: &TableLayout, text: &HomeText) -> Vec<Prop
         .collect()
 }
 
-fn prop_kind(built: &BuiltUse, today: Day, layout: &TableLayout, text: &HomeText) -> PropKind {
+fn prop_kind(
+    built: &BuiltUse,
+    today: Day,
+    data: &HomeData,
+    layout: &TableLayout,
+    text: &HomeText,
+) -> PropKind {
     match *layout.covenant_prop(&built.use_id) {
         CovenantPropLayout::SeasonBoard { tiles, .. } => PropKind::SeasonBoard {
             tiles,
@@ -67,8 +78,11 @@ fn prop_kind(built: &BuiltUse, today: Day, layout: &TableLayout, text: &HomeText
             PropKind::FallowTrim { raised, step_m }
         }
         CovenantPropLayout::SeasonTables { .. } | CovenantPropLayout::Label { .. } => {
+            let row = data
+                .use_row(&built.use_id)
+                .unwrap_or_else(|| panic!("built use {} is not in the tree", built.use_id));
             PropKind::Line {
-                line: text.line(&format!("use_lines.{}", built.use_id)).to_owned(),
+                line: use_line("use_lines", row, data, text),
             }
         }
     }
@@ -282,7 +296,7 @@ mod tests {
     }
 
     fn props_of(sim: &HomeSim) -> Vec<PropView> {
-        props(sim.ledger(), &builtin_table(), &text())
+        props(sim.ledger(), sim.data(), &builtin_table(), &text())
     }
 
     #[test]
@@ -351,7 +365,7 @@ mod tests {
         let sim = after_the_say("say_people_tidewardens");
         let mut ledger = sim.ledger().clone();
         ledger.covenant.as_mut().unwrap().out = true;
-        let p = props(&ledger, &builtin_table(), &text());
+        let p = props(&ledger, sim.data(), &builtin_table(), &text());
         assert_eq!(p.len(), 1, "the prop stays");
         assert!(matches!(p[0].kind, PropKind::SeasonBoard { .. }));
         assert_eq!(p[0].ribbon, None);
@@ -440,7 +454,8 @@ mod tests {
             from: BuildFrom::Say,
             day: 16,
         }];
-        props(&ledger, &builtin_table(), &text())
+        let data = HomeData::builtin().unwrap();
+        props(&ledger, &data, &builtin_table(), &text())
     }
 
     /// No use of any topic may crash the Tender card, the quiet Say's, its place or its label.
@@ -460,6 +475,25 @@ mod tests {
                 table.place_box(table.use_place(&option.use_id));
                 assert!(!use_object_name(&option.use_id, &data).is_empty());
             }
+        }
+    }
+
+    #[test]
+    fn weighed_salts_prices_on_its_cards_and_label_come_from_the_data() {
+        let shipped = HomeData::builtin().unwrap();
+        let mut dearer = shipped.clone();
+        dearer.jobs.question.aether = 300;
+        for (data, prices) in [(shipped, ["180", "200"]), (dearer, ["270", "300"])] {
+            let row = data.use_row("PLA-2d.Science").unwrap();
+            for prefix in ["card_lines", "tree_brings", "use_lines"] {
+                let line = use_line(prefix, row, &data, &text());
+                let both = prices.iter().all(|price| line.contains(price));
+                assert!(both, "{prefix}: {line}");
+            }
+            let columns = quiet_columns_of("PLA-2d");
+            let card = quiet_say_card_text(&columns, &data, &text());
+            let shown = use_line("card_lines", row, &data, &text());
+            assert!(card.columns.iter().any(|column| column.text == shown));
         }
     }
 

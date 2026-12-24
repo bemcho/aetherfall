@@ -778,7 +778,8 @@ fn show_prop_labels(
     labels: Query<(Entity, &PropLabel)>,
 ) {
     let mut stale: Vec<_> = labels.iter().collect();
-    for wanted in prop_labels(game.sim.ledger(), &look.table, &look.text) {
+    let sim = &game.sim;
+    for wanted in prop_labels(sim.ledger(), sim.data(), &look.table, &look.text) {
         if let Some(index) = stale.iter().position(|(_, label)| **label == wanted) {
             stale.swap_remove(index);
         } else {
@@ -797,9 +798,14 @@ fn show_prop_labels(
 
 /// One label per place: the lines of the uses that stand there, one under the other in the order
 /// they were built.
-fn prop_labels(ledger: &Ledger, table: &TableLayout, text: &HomeText) -> Vec<PropLabel> {
+fn prop_labels(
+    ledger: &Ledger,
+    data: &HomeData,
+    table: &TableLayout,
+    text: &HomeText,
+) -> Vec<PropLabel> {
     let mut labels: Vec<PropLabel> = Vec::new();
-    for prop in props(ledger, table, text) {
+    for prop in props(ledger, data, table, text) {
         let line = match prop.kind {
             PropKind::SeasonBoard { .. } => continue,
             PropKind::FallowTrim { raised, .. } => {
@@ -1619,7 +1625,9 @@ mod tests {
                 day: 16,
             })
             .collect();
-        prop_labels(&ledger, &builtin_table(), &HomeText::builtin().unwrap())
+        let data = HomeData::builtin().unwrap();
+        let text = HomeText::builtin().unwrap();
+        prop_labels(&ledger, &data, &builtin_table(), &text)
     }
 
     fn lines_of(labels: &[PropLabel]) -> Vec<String> {

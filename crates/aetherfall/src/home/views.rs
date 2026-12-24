@@ -10,7 +10,7 @@ use super::{
         CaseSpot, PROP_GREY, box_size, grounded_box, label_at, mesh_box, outline_bars, place_roof,
         plot_top, sealed_case_spot,
     },
-    text::{HomeText, area_name},
+    text::{HomeText, area_name, use_line},
 };
 use crate::{AppState, ui_theme::UiTheme};
 use af_cards::{
@@ -406,7 +406,7 @@ fn card_view(sim: &HomeSim, entry: &TreeEntry, text: &HomeText) -> CardView {
         body: entry.common_use.first_use.clone(),
         areas: card_areas(entry, state),
         brings: if can_pick_up {
-            area_brings(entry, text)
+            area_brings(entry, sim.data(), text)
         } else {
             Vec::new()
         },
@@ -415,12 +415,12 @@ fn card_view(sim: &HomeSim, entry: &TreeEntry, text: &HomeText) -> CardView {
 }
 
 /// "War: Guard +2, counted in battles later", one line for each of the card's uses.
-fn area_brings(entry: &TreeEntry, text: &HomeText) -> Vec<(Area, String)> {
+fn area_brings(entry: &TreeEntry, data: &HomeData, text: &HomeText) -> Vec<(Area, String)> {
     entry
         .uses
         .iter()
         .map(|row| {
-            let gets = text.line(&format!("tree_brings.{}", row.id));
+            let gets = use_line("tree_brings", row, data, text);
             (row.area, format!("{}: {gets}", area_name(row.area, text)))
         })
         .collect()

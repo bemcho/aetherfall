@@ -3060,6 +3060,8 @@ pub(crate) mod card_homes {
         data::HomeData,
         ids::BenchId,
         jobs::JobChoice,
+        ledger::BuiltUse,
+        measures::BuildFrom,
         sim::HomeSim,
         testkit::{
             act_accepted, carried, from_state, home, home_with, run_quietly_to_tick, run_to_tick,
@@ -3069,7 +3071,19 @@ pub(crate) mod card_homes {
     };
     use af_sim::{fixed::aether, ids::Faction};
 
-    use crate::home::covenant_scene::say_homes::staged_save;
+    use crate::home::{covenant_scene::say_homes::staged_save, library::question_homes::day16};
+
+    /// Day 16 of the People Month with Storm Salt's Science use, Weighed Salt, built.
+    pub(crate) fn weighed_salt_sim() -> HomeSim {
+        let sim = day16(Some(test_pack()));
+        let mut save = sim.save();
+        save.state.ledger.built.push(BuiltUse {
+            use_id: "PLA-2d.Science".to_owned(),
+            from: BuildFrom::Say,
+            day: 16,
+        });
+        HomeSim::from_save(sim.data().clone(), save, Some(test_pack())).unwrap()
+    }
 
     /// Home after the start card and Long Count's start, run to `tick`. Long Count is proved at the
     /// dusk of day 10, and the Tender card can be filed from the next tick.
@@ -3259,6 +3273,46 @@ mod tests {
             let mut app = quiet_app(waiting_on(&discovery, quiet));
             assert_eq!(count::<SealColumn>(&mut app), 3, "{discovery}");
         }
+    }
+
+    #[test]
+    fn a_reload_with_the_quiet_card_open_asks_again_and_pays_once() {
+        let asked = quiet_say_sim();
+        let save = asked.save();
+        let reloaded =
+            HomeSim::from_save(asked.data().clone(), save, asked.pack().cloned()).unwrap();
+        let purse = reloaded.ledger().aether;
+        let mut app = quiet_app(reloaded);
+        assert_eq!(count::<QuietSayCard>(&mut app), 1);
+
+        name_the_quiet_area(&mut app, Area::War);
+
+        assert_eq!(count::<QuietSayCard>(&mut app), 0);
+        let ledger = game(&app).sim.ledger();
+        assert_eq!(ledger.quiet_says.len(), 1);
+        assert_eq!(ledger.aether - purse, aether(100));
+    }
+
+    #[test]
+    fn the_quiet_card_hidden_with_f1_takes_no_key() {
+        let mut app = quiet_app(quiet_say_sim());
+        add_ui_toggle(&mut app);
+        tap(&mut app, KeyCode::ArrowRight);
+        let sent = game(&app).log.commands.len();
+
+        tap(&mut app, KeyCode::F1);
+        tap(&mut app, KeyCode::ArrowRight);
+        tap(&mut app, KeyCode::Enter);
+        frames(&mut app, 2);
+
+        assert_eq!(quiet_pick(&mut app), Some(Area::War));
+        assert_eq!(game(&app).log.commands.len(), sent);
+
+        tap(&mut app, KeyCode::F1);
+        tap(&mut app, KeyCode::Enter);
+        frames(&mut app, 2);
+
+        assert_eq!(count::<QuietSayCard>(&mut app), 0);
     }
 
     #[test]

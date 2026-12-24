@@ -1372,6 +1372,7 @@ mod tests {
     use super::*;
     use crate::{
         home::{
+            cards::card_homes::weighed_salt_sim,
             driver::HomePack,
             home_app_mounting,
             hud::{HomeNotice, add_hud},
@@ -2166,6 +2167,14 @@ mod tests {
             ]
         );
         assert!(tag_buttons(&mut app).is_empty());
+    }
+
+    #[test]
+    fn the_tile_says_180_under_weighed_salt() {
+        let (mut app, _) = question_wall(weighed_salt_sim());
+        let words = tile_words(&mut app);
+        let cost = "180 Aether, 10 bench-days, one Bench".to_owned();
+        assert!(words.contains(&cost), "{words:?}");
     }
 
     #[test]

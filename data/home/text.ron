@@ -396,7 +396,7 @@
     // What a use brings, on the Tender card and the quiet Say's, where the Month's rules count
     // something else than the tree's first use says.
     "card_lines.PLA-2d.War": (text: "Engineers' packed seals: Guard +2, counted in battles later", draft: true, source: "lead 24/12/2026, H2 texts; V2 L3396"),
-    "card_lines.PLA-2d.Science": (text: "Weighed Salt: a question costs 180 Aether instead of 200", draft: true, source: "lead 24/12/2026, H2 texts; V2 L3397"),
+    "card_lines.PLA-2d.Science": (text: "Weighed Salt: a question costs {discounted} Aether instead of {full}", draft: true, source: "lead 24/12/2026, H2 texts; V2 L3397"),
     "card_lines.PLA-2d.Planet": (text: "Salt the Race: 1 Aether a day less, Hearth -1. The relics are battered less, counted later: Ground +3", draft: true, source: "lead 24/12/2026, H2 texts; V2 L3398"),
 
     // What each area gets, on a tree card that can still be picked up.
@@ -404,7 +404,7 @@
     "tree_brings.PLA-2c.Planet": (text: "Guard +2, Hearth -1, Aether -2 a day, counted later: Ground +2", draft: true, source: "H2 screens; tree_pla.ron V2 L3394"),
     "tree_brings.PLA-2c.Science": (text: "Guard +1, Bench jobs 20% shorter", draft: true, source: "H2 screens; tree_pla.ron V2 L3395"),
     "tree_brings.PLA-2d.War": (text: "Guard +2, counted in battles later", draft: true, source: "lead 24/12/2026, H2 texts; V2 L3396"),
-    "tree_brings.PLA-2d.Science": (text: "A question costs 180 Aether, not 200", draft: true, source: "lead 24/12/2026, H2 texts; V2 L3397"),
+    "tree_brings.PLA-2d.Science": (text: "A question costs {discounted} Aether, not {full}", draft: true, source: "lead 24/12/2026, H2 texts; V2 L3397"),
     "tree_brings.PLA-2d.Planet": (text: "Hearth -1, Aether -1 a day, counted later: Ground +3", draft: true, source: "lead 24/12/2026, H2 texts; V2 L3398"),
     "objects.method": (text: "Method", source: "V2 L3395; MOCK TenderCard"),
     "objects.work": (text: "Work", source: "V2 L3394; MOCK TenderCard"),
@@ -464,7 +464,7 @@
     // The covenant use props on the Table and the board's line (M13 Task 12; tree B 4.4, V2 L1547).
     "use_lines.PLA-2c.Science": (text: "Count House tables: Planetary research 20% faster", source: "V2 L3426"),
     "use_lines.PLA-2d.War": (text: "Engineers' packed seals: Guard +2, counted in battles later", draft: true, source: "lead 24/12/2026, H2 texts; V2 L3396"),
-    "use_lines.PLA-2d.Science": (text: "Weighed Salt: a question costs 180 Aether instead of 200", draft: true, source: "lead 24/12/2026, H2 texts; V2 L3397"),
+    "use_lines.PLA-2d.Science": (text: "Weighed Salt: a question costs {discounted} Aether instead of {full}", draft: true, source: "lead 24/12/2026, H2 texts; V2 L3397"),
     "use_lines.PLA-2d.Planet": (text: "Salt the Race: 1 Aether a day less, Hearth -1. The relics are battered less", draft: true, source: "lead 24/12/2026, H2 texts; V2 L3398"),
     "trim_number": (text: "Relics trimmed this Month: {n}", draft: true, source: "V2 L3425; the number's meaning (n is the raised impostors) is M13 Task 12's"),
     "board_lines.Open Almanac": (text: "Tide tables: posted", source: "V2 L1547"),

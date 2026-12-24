@@ -27,7 +27,10 @@ use af_home::{
     time::{BenchDays, Day, DayPhase},
     weighing::{ResultName, WeighingReport, aether_home, dissent_to},
 };
-use af_sim::{fixed::Aether60, ids::Faction};
+use af_sim::{
+    fixed::{Aether60, aether},
+    ids::Faction,
+};
 use bevy::prelude::Resource;
 use serde::Deserialize;
 use std::{
@@ -267,13 +270,13 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("quiet_say.prompt", &["topic"]),
     ("quiet_say.gain", &["aether"]),
     ("card_lines.PLA-2d.War", &[]),
-    ("card_lines.PLA-2d.Science", &[]),
+    ("card_lines.PLA-2d.Science", &["discounted", "full"]),
     ("card_lines.PLA-2d.Planet", &[]),
     ("tree_brings.PLA-2c.People", &[]),
     ("tree_brings.PLA-2c.Planet", &[]),
     ("tree_brings.PLA-2c.Science", &[]),
     ("tree_brings.PLA-2d.War", &[]),
-    ("tree_brings.PLA-2d.Science", &[]),
+    ("tree_brings.PLA-2d.Science", &["discounted", "full"]),
     ("tree_brings.PLA-2d.Planet", &[]),
     ("objects.method", &[]),
     ("objects.work", &[]),
@@ -289,7 +292,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     // The lines over the Table for the built uses that show as words.
     ("use_lines.PLA-2c.Science", &[]),
     ("use_lines.PLA-2d.War", &[]),
-    ("use_lines.PLA-2d.Science", &[]),
+    ("use_lines.PLA-2d.Science", &["discounted", "full"]),
     ("use_lines.PLA-2d.Planet", &[]),
     // M13 Task 10's Say card, the Cantor's box and the Tally line (MOCK SayCard; HA 4.7).
     ("say_card.title", &[]),
@@ -622,7 +625,20 @@ impl HomeText {
                 catalog.validate_line(&format!("{prefix}.{index}"), &[])?;
             }
         }
+        catalog.refuse_unread_card_lines()?;
         Ok(catalog)
+    }
+
+    /// A card's own words are looked up only where the catalog has them, so a mistyped key would
+    /// be passed over without a word: every one must be a key that is read.
+    fn refuse_unread_card_lines(&self) -> Result<(), HomeTextError> {
+        let unread = self.entries.keys().find(|&key| {
+            key.starts_with("card_lines.") && !HUD_LINES.iter().any(|(read, _)| key == read)
+        });
+        match unread {
+            Some(key) => Err(invalid_line(key.as_str(), "no card reads this key")),
+            None => Ok(()),
+        }
     }
 
     fn validate_line(&self, key: &str, placeholders: &[&str]) -> Result<(), HomeTextError> {
@@ -1454,7 +1470,7 @@ fn tender_column(option: &TenderOption, data: &HomeData, t: &HomeText) -> Tender
         area: area_name(option.area, t).to_owned(),
         use_name: use_object_name(&option.use_id, data).to_owned(),
         object: object_kind(&row.object, t).to_owned(),
-        text: what_it_brings(row, t).to_owned(),
+        text: what_it_brings(row, data, t),
         measures: tender_measures(option, row, data, t),
         aether: tender_aether(option.effect.glean_per_day, data, t),
         mark: option
@@ -1469,9 +1485,31 @@ fn tender_column(option: &TenderOption, data: &HomeData, t: &HomeText) -> Tender
 
 /// What a use brings, as its column says it: the tree's first use, unless the catalog words it for
 /// what the Month's rules count (lead 24/12/2026).
-fn what_it_brings<'a>(row: &'a Use, t: &'a HomeText) -> &'a str {
-    t.optional_line(&format!("card_lines.{}", row.id))
-        .unwrap_or(&row.first_use)
+fn what_it_brings(row: &Use, data: &HomeData, t: &HomeText) -> String {
+    let words = t
+        .optional_line(&format!("card_lines.{}", row.id))
+        .unwrap_or(&row.first_use);
+    with_question_prices(words, row, data)
+}
+
+/// The catalog's `{prefix}.{use id}` line for `row`, its prices filled in.
+pub fn use_line(prefix: &str, row: &Use, data: &HomeData, t: &HomeText) -> String {
+    with_question_prices(t.line(&format!("{prefix}.{}", row.id)), row, data)
+}
+
+/// `words` about `row`'s use with the question's prices from the data: `{full}` what asking costs
+/// by itself, `{discounted}` what it costs once this use is built.
+fn with_question_prices(words: &str, row: &Use, data: &HomeData) -> String {
+    let question = &data.jobs.question;
+    let full = aether(question.aether.into());
+    let discounted = slice_effect(row, BuildFrom::Say, &data.free_use).study_price(
+        question.field,
+        question.tier,
+        full,
+    );
+    words
+        .replace("{full}", &whole_aether(full).to_string())
+        .replace("{discounted}", &whole_aether(discounted).to_string())
 }
 
 /// What kind of use a built use is: "Service", "Work", "Method", "Pattern".
@@ -2595,6 +2633,7 @@ fn runs(running: &Job, job: &JobChoice) -> bool {
 mod tests {
     use super::*;
     use crate::home::{
+        cards::card_homes::weighed_salt_sim,
         covenant_scene::say_homes::{SAY_FIXTURES, at_the_say, staged_save},
         hud_model::alert_for,
         layout::builtin_table,
@@ -4991,6 +5030,90 @@ mod tests {
             .weighing
             .clone()
             .expect("the Call save holds its Weighing")
+    }
+
+    #[test]
+    fn the_header_and_the_panel_say_180_under_weighed_salt_and_the_question_takes_180() {
+        let text = HomeText::builtin().unwrap();
+        let mut sim = weighed_salt_sim();
+        assert_eq!(
+            crate::home::views::tier2_header(&sim, &text),
+            "Tier 2 - an open card costs 180 Aether, 10 bench-days"
+        );
+        let panel = bench_panel(&sim, &text).expect("a Bench is free");
+        let weather = Pick::Job(JobChoice::AskQuestion {
+            tag: "weather".into(),
+        });
+        assert_eq!(
+            words_of(&panel.rows[0], &weather).meta.as_deref(),
+            Some("Ask a question costs 180 Aether, once per save; it changes no measure.")
+        );
+
+        let purse = sim.ledger().aether;
+        ask(&mut sim, "weather");
+
+        assert_eq!(purse - sim.ledger().aether, aether(180));
+    }
+
+    #[test]
+    fn a_card_line_no_card_reads_is_refused_by_name() {
+        let mistyped = TEXT_RON.replacen(
+            "\"card_lines.PLA-2d.War\":",
+            "\"card_lines.PLA-2c.Peple\": (text: \"x\", source: \"test\"),\n    \
+             \"card_lines.PLA-2d.War\":",
+            1,
+        );
+        let error = HomeText::parse_catalog(&mistyped).unwrap_err().to_string();
+        assert!(error.contains("card_lines.PLA-2c.Peple"), "{error}");
+    }
+
+    fn storm_salt_tender(faction: Faction, area: Area) -> Tender {
+        Tender {
+            discovery: "PLA-2d".into(),
+            ..long_count_tender(faction, area, false)
+        }
+    }
+
+    #[test]
+    fn the_tender_card_and_the_rivals_line_name_storm_salt_and_its_uses() {
+        use af_home::{ledger::DiscoveryState, tender::options};
+        let (data, text) = (HomeData::builtin().unwrap(), HomeText::builtin().unwrap());
+        let mut state = testkit::state_of(&testkit::home());
+        let proved = ("PLA-2d".to_owned(), DiscoveryState::Proved);
+        state.ledger.discoveries.extend([proved]);
+        state.ledger.prompts = vec![Prompt::Tender];
+
+        let card = tender_card_text(&options(&state, &data), 10, &data, &text);
+
+        assert_eq!(card.header[0], "PLA-2d Storm Salt");
+        assert!(card.prompt.contains("Storm Salt"), "{}", card.prompt);
+        assert!(!card.prompt.contains("Long Count"), "{}", card.prompt);
+        assert!(
+            card.footer[0].contains("for the Planet: Salt the Race."),
+            "{}",
+            card.footer[0]
+        );
+        assert!(
+            card.footer[1].contains("War, or Science if you name War."),
+            "{}",
+            card.footer[1]
+        );
+        let rival = storm_salt_tender(Faction::Ironcrown, Area::War);
+        assert_eq!(
+            filed_line(&rival, &data, &text).as_deref(),
+            Some("Ironcrown files a rival Tender: Storm Salt for War, Salt-packed Seals.")
+        );
+    }
+
+    #[test]
+    fn the_sealing_asks_about_storm_salt_at_its_weighing() {
+        let text = HomeText::builtin().unwrap();
+        let mut weighed = weighing();
+        for tender in &mut weighed.tenders {
+            tender.discovery = "PLA-2d".into();
+        }
+        let lines = sealing_lines(&weighed, &HomeData::builtin().unwrap(), &text);
+        assert_eq!(lines[2], "What is Storm Salt first used for?");
     }
 
     #[test]
