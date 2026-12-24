@@ -407,20 +407,20 @@ fn a_room_grows_dark_faster_than_the_street() {
 fn the_shader_borrows_only_from_bevy_and_from_files_beside_it() {
     let assets = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets");
     let source = std::fs::read_to_string(format!("{assets}/{SHADER_PATH}")).unwrap();
-    let imports = Shader::from_wesl(source, SHADER_PATH).imports;
-    let files: Vec<_> = imports
-        .iter()
-        .filter_map(|import| match import {
-            ShaderImport::AssetPath(path) => Some(path.as_str()),
+    let is_shader = |name: &str| std::path::Path::new(&format!("{assets}{name}.wesl")).is_file();
+    let mut files = 0;
+    for import in Shader::from_wesl(source, SHADER_PATH).imports {
+        match import {
+            // Bevy lists a file, and what is taken from it as if that were a file inside it.
+            ShaderImport::AssetPath(path) if is_shader(&path) => files += 1,
+            ShaderImport::AssetPath(path) => {
+                let file = path.rsplit_once('/').map(|(file, _)| file);
+                assert!(file.is_some_and(is_shader), "there is no shader {path}");
+            }
             ShaderImport::Custom(name) => {
                 assert!(name.starts_with("bevy_"), "nobody registers {name}");
-                None
             }
-        })
-        .collect();
-    assert_eq!(files.len(), 2, "{files:?}");
-    for file in files {
-        let path = format!("{assets}{file}.wesl");
-        assert!(std::path::Path::new(&path).is_file(), "{path} is missing");
+        }
     }
+    assert_eq!(files, 2);
 }
