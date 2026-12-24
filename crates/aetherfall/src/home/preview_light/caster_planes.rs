@@ -13,6 +13,7 @@
 //!   one. Its test on the card never takes the far one. The processor tests first, so the fifth
 //!   edge, which goes into the far plane, works there. Nothing else of a map changes, so no shadow
 //!   that is kept looks different.
+//! - **Not for a map that stays standing** (`far_maps.rs`): it is still read when the view has moved.
 //! - Plants are kept by the boxes the gardens give them, which already hold their sway.
 //! - **`gt_*`.** None fits: `gt_gpu` sizes the shadow maps, and no template crate culls casters.
 
@@ -26,7 +27,7 @@ use bevy::{
     shape::{Aabb3d, BoundingVolume, HalfSpace, ViewFrustum},
 };
 
-use super::{FARTHEST_FIRST_BOUND_M, PreviewSun, sun_penumbra::is_todays_sun};
+use super::{FARTHEST_FIRST_BOUND_M, PreviewSun, far_maps::FarMaps, sun_penumbra::is_todays_sun};
 use crate::{
     AppState,
     convert::mix,
@@ -77,6 +78,7 @@ type ShadowMaps = (
 /// Bevy lays the planes of a sun with shadows anew each frame, so these start from Bevy's each time.
 fn leave_out_what_shades_nothing_in_the_picture(
     cover: Res<CoverMap>,
+    far_maps: Option<Res<FarMaps>>,
     cameras: Query<(&GlobalTransform, &Projection), With<Camera3d>>,
     mut suns: Query<ShadowMaps, With<PreviewSun>>,
 ) {
@@ -97,7 +99,11 @@ fn leave_out_what_shades_nothing_in_the_picture(
             };
             let sight = Sight::of(camera, projection, ground, reach_m);
             let texels_m: Vec<f32> = cascades.iter().map(|cascade| cascade.texel_size).collect();
-            for (map, slice) in maps.iter_mut().zip(slices(config, &texels_m)) {
+            for (index, (map, slice)) in maps.iter_mut().zip(slices(config, &texels_m)).enumerate()
+            {
+                if far_maps.as_ref().is_some_and(|far| far.keeps(index)) {
+                    continue;
+                }
                 if let Some(planes) = caster_planes(&sight, slice, placed) {
                     put_in(map, planes);
                 }
@@ -115,13 +121,13 @@ fn put_in(map: &mut Frustum, planes: [HalfSpace; TESTED_PLANES.len()]) {
 /// The part of the view, by its distance from the eye, for which the shader reads one map, and how
 /// far aside of a place it may read there.
 #[derive(Clone, Copy, Debug)]
-struct Slice {
-    near_m: f32,
-    far_m: f32,
-    margin_m: f32,
+pub(super) struct Slice {
+    pub(super) near_m: f32,
+    pub(super) far_m: f32,
+    pub(super) margin_m: f32,
 }
 
-fn slices(config: &CascadeShadowConfig, texels_m: &[f32]) -> Vec<Slice> {
+pub(super) fn slices(config: &CascadeShadowConfig, texels_m: &[f32]) -> Vec<Slice> {
     let first_read_m = |map: usize| {
         map.checked_sub(1).map_or(0.0, |before| {
             (1.0 - config.overlap_proportion) * config.bounds[before]
@@ -416,7 +422,7 @@ fn corner_without_the_middle_edge([a, b, c, d]: [Vec2; 4]) -> Option<(Vec2, f32)
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use bevy::{
         camera::{primitives::Aabb, visibility::CascadesVisibleEntities},
         light::{
@@ -440,7 +446,7 @@ mod tests {
     const VERY_WIDE: f32 = 32.0 / 9.0;
 
     /// Where Home spawns its sun.
-    fn todays_sun() -> Transform {
+    pub(in crate::home::preview_light) fn todays_sun() -> Transform {
         Transform::from_xyz(-3.0, 5.0, 2.0).looking_at(Vec3::ZERO, Vec3::Y)
     }
 
@@ -452,10 +458,10 @@ mod tests {
     }
 
     /// Random numbers that are the same in every run.
-    struct Chance(u64);
+    pub(in crate::home::preview_light) struct Chance(pub(in crate::home::preview_light) u64);
 
     impl Chance {
-        fn between(&mut self, low: f32, high: f32) -> f32 {
+        pub(in crate::home::preview_light) fn between(&mut self, low: f32, high: f32) -> f32 {
             self.0 = self
                 .0
                 .wrapping_mul(6_364_136_223_846_793_005)
