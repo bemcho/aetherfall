@@ -3,13 +3,15 @@
 --version 2c4e6706-r8e1-ktx2.
 --version 2c4e6706-r8-draft judges an unsealed draft by R8's form and its own bytes and approves
 nothing. A draft that holds relief maps or water/fall is judged by R8e's form, which also takes
-the stone's grain maps and holds every base colour factor to 0 to 1."""
+the stone's grain maps and holds every base colour factor to 0 to 1. One that holds the part
+tall-windows is judged by that form with the tall windows, the only part whose nodes are turned."""
 
 import argparse
 from array import array
 from collections import defaultdict
 from functools import partial
 import hashlib
+import itertools
 import json
 import math
 from pathlib import Path
@@ -172,6 +174,14 @@ FLOOR_GRAIN = MappingProxyType({"floor-stone-relief.ktx2": GRAIN_RELIEF,
 GRAIN_MAPS = MappingProxyType({**BUILDING_GRAIN, **FLOOR_GRAIN})
 # How many files too many R8e's form still lists, to name them.
 NAMED_EXTRAS = 100
+# The one part whose nodes are turned, the tall windows, and what each window may stand.
+WINDOW_PART = "tall-windows"
+WINDOW_NAME = re.compile(r"(?P<house>[a-z0-9_-]+)\.window-\d{2}")
+NEAR_LEVELS = ("tall-window-near-a", "tall-window-near-b", "tall-window-near-c")
+MIDDLE_LEVEL, FAR_LEVEL = "tall-window-middle", "tall-window-far"
+WINDOW_LEVELS = frozenset((*NEAR_LEVELS, MIDDLE_LEVEL, FAR_LEVEL))
+WINDOW_SIZES = ((1.0, 1.0, 1.0), (1.0426, 1.0078, 1.0))  # Wide, high and deep.
+MATRIX_TOLERANCE = 1e-4
 
 
 class VolumeLayout(NamedTuple):
@@ -204,9 +214,17 @@ ROOF = re.compile(
     r"foot_alt_m: (-?\d+(?:\.\d+)?), alt_m: (-?\d+(?:\.\d+)?)\), // ([a-z0-9_-]+)")
 
 
+class PartRules(NamedTuple):
+    """How the model of one part is judged."""
+    model_audit: Callable  # As Version.model_audit.
+    boxes: Callable        # As Version.part_boxes.
+    places: Callable       # As Version.tier_places.
+    indices: Callable      # (GLB JSON): the indices its registered triangle count stands for.
+
+
 class Version(NamedTuple):
     """One RC-09 release this checker knows: the pins of its own bytes and the rules of its form.
-    R8_FORM and R8E_FORM hold the rules alone, their pins being None."""
+    R8_FORM, R8E_FORM and R8E_WINDOWS_FORM hold the rules alone, their pins being None."""
     name: str
     # placement, flow, maps, water, checkpoints and heights; a draft of R8e's form pins the
     # waterfall's maps too.
@@ -228,12 +246,24 @@ class Version(NamedTuple):
     tier_places: Callable    # (raw GLB, name): what the two tiers of a part must have alike
     relief_families: tuple = ()  # each has a relief map that no model names
     fall_maps: Mapping = MappingProxyType({})  # by name from the city's root, their layouts
+    window_part: Optional[str] = None  # the one part of turned windows, beside the RC_PARTS
+
+    @property
+    def part_count(self):
+        return RC_PARTS + (self.window_part is not None)
+
+    def rules_of(self, part, houses):
+        """The rules for the model of `part` in a register whose part IDs are `houses`."""
+        if part == self.window_part:
+            return PartRules(ktx2_model, partial(window_boxes, houses=houses), window_places,
+                             placed_indices)
+        return PartRules(self.model_audit, self.part_boxes, self.tier_places, mesh_indices)
 
     @property
     def file_count(self):
         """Every file of the release, SHA256SUMS included: its manifest lists all the others."""
         beside_the_pins = (RC_REGISTER, RC_README, TABLE, SUMS)
-        return (len(TIERS) * RC_PARTS + self.map_count + len(self.pins)
+        return (len(TIERS) * self.part_count + self.map_count + len(self.pins)
                 + len(beside_the_pins))
 
     @property
@@ -241,6 +271,12 @@ class Version(NamedTuple):
         """R8e's form is the one with relief maps. Beyond its fields it takes the grain maps,
         holds base colour factors to glTF's range and names each file missing or too many."""
         return bool(self.relief_families)
+
+    @property
+    def form_name(self):
+        if self.window_part:
+            return "R8e's form with tall windows"
+        return "R8e's form" if self.is_r8e else "R8's form"
 
     @property
     def grain_maps(self):
@@ -364,6 +400,116 @@ def node_boxes(doc, name):
     return boxes
 
 
+def turned_matrix(turn, size, place):
+    """The column-major matrix of a window of `size`, turned by `turn` about the upright axis and
+    stood at `place`. It is right-handed."""
+    wide, high, deep = size
+    cos, sin = math.cos(turn), math.sin(turn)
+    return (wide * cos, 0, wide * sin, 0, 0, high, 0, 0, -deep * sin, 0, deep * cos, 0, *place, 1)
+
+
+def require_window_matrix(matrix, window):
+    require(isinstance(matrix, list) and len(matrix) == 16
+            and all(type(value) in (int, float) and math.isfinite(value) for value in matrix),
+            f"window {window}: matrix is not 16 finite numbers")
+    turn = math.atan2(matrix[2], matrix[0])
+    require(any(all(abs(found - wanted) <= MATRIX_TOLERANCE for found, wanted
+                    in zip(matrix, turned_matrix(turn, size, matrix[12:15])))
+                for size in WINDOW_SIZES),
+            f"window {window}: not an upright turn of a known size")
+
+
+def require_level(node, meshes, window):
+    require(set(node) == {"name", "mesh"},
+            f"window {window}: a level node holds more or less than a name and a mesh")
+    require(type(node["mesh"]) is int and 0 <= node["mesh"] < len(meshes),
+            f"window {window}: no mesh {node['mesh']}")
+    mesh = meshes[node["mesh"]].get("name")
+    require(mesh in WINDOW_LEVELS, f"window {window}: {mesh} is no level")
+    require(node["name"] == mesh, f"window {window}: node {node['name']} places mesh {mesh}")
+
+
+def require_window(top, nodes, meshes, houses):
+    """A window's top node: its house's name, its matrix, and one level for each distance."""
+    window = top.get("name")
+    require(set(top) == {"name", "matrix", "children"},
+            f"window {window}: its node does not hold just a name, a matrix and children")
+    named = WINDOW_NAME.fullmatch(window)
+    require(named and named["house"] in houses,
+            f"window {window}: not HOUSE.window-NN of a house of the register")
+    require_window_matrix(top["matrix"], window)
+    levels = [nodes[child] for child in top["children"]]
+    for level in levels:
+        require_level(level, meshes, window)
+    distances = sorted("near" if level["name"] in NEAR_LEVELS else level["name"]
+                       for level in levels)
+    require(distances == sorted(("near", MIDDLE_LEVEL, FAR_LEVEL)),
+            f"window {window}: not one near, the middle and the far level")
+
+
+def scene_nodes(doc):
+    """The indices of the nodes that the scene the game shows holds itself."""
+    return doc["scenes"][doc.get("scene", 0)]["nodes"]
+
+
+def require_windows(doc, name, houses):
+    """The scene holds each window's top node, every other node is a level of exactly one window,
+    and every mesh is a level, placed or not."""
+    nodes, meshes = doc["nodes"], doc["meshes"]
+    shown = scene_nodes(doc)
+    held, named = list(shown), set()
+    for index in shown:
+        top = nodes[index]
+        require_window(top, nodes, meshes, houses)
+        require(top["name"] not in named, f"window {top['name']}: named twice")
+        named.add(top["name"])
+        held += top["children"]
+    require(all(type(index) is int for index in held) and sorted(held) == list(range(len(nodes))),
+            f"nodes are not each one window or one level of it {name}")
+    for mesh in meshes:
+        require(mesh.get("name") in WINDOW_LEVELS, f"{name}: mesh {mesh.get('name')} is no level")
+
+
+def transformed(matrix, point):
+    """`point` through the column-major `matrix`."""
+    return [sum(matrix[4 * column + axis] * value for column, value in enumerate((*point, 1)))
+            for axis in range(3)]
+
+
+def box_through(matrix, box):
+    """The box of the eight corners of `box` through `matrix`."""
+    vector(box["min"])
+    vector(box["max"])
+    corners = [transformed(matrix, corner)
+               for corner in itertools.product(*zip(box["min"], box["max"]))]
+    return {side: [extreme(values) for values in zip(*corners)]
+            for side, extreme in (("min", min), ("max", max))}
+
+
+def window_boxes(doc, name, houses):
+    """The window part's form: each level mesh stands where its window's matrix puts it."""
+    require_windows(doc, name, houses)
+    nodes = doc["nodes"]
+    return [box_through(nodes[index]["matrix"], box)
+            for index in scene_nodes(doc) for child in nodes[index]["children"]
+            for box in primitive_boxes(doc, doc["meshes"][nodes[child]["mesh"]])]
+
+
+def index_count(doc, mesh):
+    return sum(doc["accessors"][primitive["indices"]]["count"] for primitive in mesh["primitives"])
+
+
+def mesh_indices(doc):
+    """The indices of every mesh, each counted once."""
+    return sum(index_count(doc, mesh) for mesh in doc["meshes"])
+
+
+def placed_indices(doc):
+    """The indices of the placed meshes, each as often as nodes place it."""
+    return sum(index_count(doc, doc["meshes"][node["mesh"]])
+               for node in doc["nodes"] if "mesh" in node)
+
+
 def placed_bounds(boxes, translation):
     """The bounds of a part whose boxes stand at its `translation`."""
     return {side: [extreme(box[side][axis] for box in boxes) + offset
@@ -371,13 +517,11 @@ def placed_bounds(boxes, translation):
             for side, extreme in (("min", min), ("max", max))}
 
 
-def geometry(doc, entry, part_boxes=mesh_boxes):
+def geometry(doc, entry, part_boxes=mesh_boxes, drawn_indices=mesh_indices):
     """A model against its registered entry. The default is the strict form, up to R7."""
     name = entry["file"]
     boxes = part_boxes(doc, name)
-    indices = sum(doc["accessors"][primitive["indices"]]["count"]
-                  for mesh in doc["meshes"] for primitive in mesh["primitives"])
-    require(indices == 3 * entry["triangles"] > 0, f"triangle count {name}")
+    require(drawn_indices(doc) == 3 * entry["triangles"] > 0, f"triangle count {name}")
     if "bounds" not in entry:
         return  # Separate water has no registered bounds.
     for side in ("min", "max"):
@@ -412,7 +556,7 @@ def warn_unbound_images(doc, name):
                   file=sys.stderr)
 
 
-def glb(raw, entry, used, part_boxes):
+def glb(raw, entry, used, part_boxes, drawn_indices=mesh_indices):
     name = entry["file"]
     magic, version, total, length, kind = struct.unpack_from("<4sIII4s", raw)
     require((magic, version, total, kind) == (b"glTF", 2, len(raw), b"JSON")
@@ -426,7 +570,7 @@ def glb(raw, entry, used, part_boxes):
     (buffer,) = doc["buffers"]
     require("uri" not in buffer and 0 <= size - buffer["byteLength"] <= 3,
             f"external or invalid buffer {name}")
-    geometry(doc, entry, part_boxes)
+    geometry(doc, entry, part_boxes, drawn_indices)
     images = dict(enumerate(doc.get("images", [])))
     for ref in entry["external"]:
         image = images.pop(ref["image"])
@@ -955,6 +1099,12 @@ def r8_model(raw, name, map_formats):
             f"default scene does not hold each node once {name}")
 
 
+def window_places(raw, name):
+    """Each node of the window part by its name and its matrix."""
+    doc, _ = glb_chunks(raw, name)
+    return sorted((node["name"], node.get("matrix", [])) for node in doc["nodes"])
+
+
 def node_places(raw, name):
     """Each node of a model by its name, without its tier's mark, and its translation."""
     doc, _ = glb_chunks(raw, name)
@@ -1055,7 +1205,7 @@ def rc_files(city, version=None):
     return files
 
 
-def rc_model(raw, row, tier, used, part_boxes):
+def rc_model(raw, row, tier, used, part_boxes, drawn_indices=mesh_indices):
     # Both the GLB and placement are byte-pinned. Derive image references
     # directly from the GLB rather than trusting an older assembly.
     length, = struct.unpack_from("<I", raw, 12)
@@ -1074,7 +1224,7 @@ def rc_model(raw, row, tier, used, part_boxes):
                                           sha256=hashlib.sha256(data).hexdigest()))
     bounds = placed_bounds(part_boxes(doc, entry["file"]), row["translation"])
     entry["bounds"] = row["bounds"] if tier == "detail" else bounds
-    glb(raw, entry, used, part_boxes)
+    glb(raw, entry, used, part_boxes, drawn_indices)
     return bounds
 
 
@@ -1165,8 +1315,9 @@ def rc_payloads(paths, version=None):
     retired = {*RETIRED, "east-threshold", "rc-06-east-plaza-wall-and-steps",
                "rc-11-west-plaza-wall", "rc-21-inner-terrace-edge",
                "rc-27-weigh-house-steps", "rc-64-inner-terrace-fragment", "south-stairs"}
-    require(len(ids) == len(rows) == RC_PARTS
-            and ids.keys().isdisjoint(retired | {"flow", "water"}),
+    require(len(ids) == len(rows) == version.part_count
+            and ids.keys().isdisjoint(retired | {"flow", "water"})
+            and (version.window_part is None or version.window_part in ids),
             "RC-09 paired inventory")
     for name, pin in version.canal.items():
         require(ids[name]["detail"]["sha256"] == pin, f"wrong {name}")
@@ -1201,15 +1352,16 @@ def rc_payloads(paths, version=None):
             require(re.fullmatch("[a-z0-9_-]+", name) and spec["file"] == "../" + key,
                     f"unsafe tier path {name}")
             raw = read(paths[key], spec["sha256"], spec["bytes"])
-            version.model_audit(raw, key, map_formats)
+            rules = version.rules_of(name, ids.keys())
+            rules.model_audit(raw, key, map_formats)
             colour_space_audit(raw, key, maps)
             if version.is_r8e:
                 require_colour_factors(raw, key)
-            bounds[name] = rc_model(raw, row, tier, used, version.part_boxes)
+            bounds[name] = rc_model(raw, row, tier, used, rules.boxes, rules.indices)
             base_colours |= base_colour_maps(raw, key)
             require(used.isdisjoint(reliefs), f"relief map named by {key}")
             require(used.isdisjoint(version.grain_maps), f"grain map named by {key}")
-            found = version.tier_places(raw, key)
+            found = rules.places(raw, key)
             require(places.setdefault(name, found) == found,
                     f"nodes differ between the tiers {name}")
             pins[key] = spec["sha256"]
@@ -1318,6 +1470,8 @@ R8_FORM = R7_KTX2._replace(
     distance_bounds=None, canal=None, sums=None, map_count=None)
 # R8 with deep stone joints and the real waterfall.
 R8E_FORM = R8_FORM._replace(relief_families=RELIEF_FAMILIES, fall_maps=FALL_MAPS)
+# R8e with the tall windows in their cut walls.
+R8E_WINDOWS_FORM = R8E_FORM._replace(window_part=WINDOW_PART)
 R8_KTX2 = R8_FORM._replace(
     name="2c4e6706-r8-ktx2", pins=R8_KTX2_PINS,
     register="1897f39a470192e59a3c69fb91b1ee9c5e355cb9d58e07860ed2326a4a5b31d1",
@@ -1344,21 +1498,26 @@ REFUSALS = (OSError, ValueError, LookupError, TypeError, OverflowError, Recursio
             struct.error, AttributeError)
 
 
-def draft_distance_bounds(city, rows):
+def draft_distance_bounds(city, rows, form):
     """The placed bounds of every distance model, which no record of a release holds."""
+    houses = {row["id"] for row in rows}
     bounds = {}
     for row in rows:
         name = row["id"]
         require(re.fullmatch("[a-z0-9_-]+", name), f"unsafe part id {name}")
         key = f"modules/distance/{name}.glb"
         doc, _ = glb_chunks(load(city / key), key)
-        bounds[name] = placed_bounds(R8_FORM.part_boxes(doc, key), row["translation"])
+        boxes = form.rules_of(name, houses).boxes(doc, key)
+        bounds[name] = placed_bounds(boxes, row["translation"])
     return bounds
 
 
 def draft_form(city, maps):
-    """R8e's form where the copy holds anything only R8e has, so that half an R8e is judged as
-    one and told what it lacks; otherwise R8's."""
+    """R8e's form with tall windows where the copy holds their part. Otherwise R8e's form where
+    the copy holds anything only R8e has, so that half an R8e is judged as one and told what it
+    lacks; otherwise R8's."""
+    if any((city / f"modules/{tier}/{WINDOW_PART}.glb").exists() for tier in TIERS):
+        return R8E_WINDOWS_FORM
     holds_new = (city / FALL_FOLDER).exists() or any(
         relief_map_name(family) in maps for family in RELIEF_FAMILIES)
     return R8E_FORM if holds_new else R8_FORM
@@ -1387,7 +1546,7 @@ def pinned_on(city, form, maps):
         pins={name: found(name) for name in (*R7_KTX2.pins, *form.fall_maps)},
         register=hashlib.sha256(register).hexdigest(), register_size=len(register),
         readme=found(RC_README), table=found(TABLE),
-        distance_bounds=bounds_digest(draft_distance_bounds(city, rows)),
+        distance_bounds=bounds_digest(draft_distance_bounds(city, rows, form)),
         canal={name: ids[name]["detail"]["sha256"] for name in R7_KTX2.canal},
         map_count=len(maps))
 
@@ -1397,19 +1556,18 @@ def draft_report(city):
     city = Path(city).absolute()
     maps = decode(load(city / MAPS))
     form = draft_form(city, maps)
-    judged_by = f"{'R8e' if form.is_r8e else 'R8'}'s form"
     try:
         version = pinned_on(city, form, maps)
         sums = check_rc09(city, version=version)
     except REFUSALS as error:
-        raise ValueError(f"{error}, judged by {judged_by}") from error
+        raise ValueError(f"{error}, judged by {form.form_name}") from error
     pinned = ("pins", "register", "register_size", "readme", "table", "distance_bounds", "canal",
               "map_count")
     found = {field: getattr(version, field) for field in pinned} | {"sums": sums}
-    return (f"Offline form OK, {DRAFT}: draft, not pinned, no approval. {RC_PARTS} paired rows by "
-            f"{judged_by}; the pins below are this city's own bytes. Recorded, not judged: the "
-            "floor grid (heights.bin), the water checkpoints, the README and the distance bounds "
-            "beyond the places of their nodes. No navigation approval.\n"
+    return (f"Offline form OK, {DRAFT}: draft, not pinned, no approval. {form.part_count} paired "
+            f"rows by {form.form_name}; the pins below are this city's own bytes. Recorded, not "
+            "judged: the floor grid (heights.bin), the water checkpoints, the README and the "
+            "distance bounds beyond the places of their nodes. No navigation approval.\n"
             + json.dumps(found, indent=2))
 
 
@@ -1432,8 +1590,10 @@ def main():
             print(draft_report(args.city))
             return 0
         if args.version in COMPRESSED:
-            sums = check_rc09(args.city, version=COMPRESSED[args.version])
-            print(f"Offline integrity OK: {args.version}, SHA256SUMS {sums}. 191 paired rows, "
+            version = COMPRESSED[args.version]
+            sums = check_rc09(args.city, version=version)
+            print(f"Offline integrity OK: {args.version}, SHA256SUMS {sums}. "
+                  f"{version.part_count} paired rows, "
                   "each file by its own registered bytes; every embedded, external and map "
                   "image of both tiers a KTX2 in the format of its role with every mip level "
                   "(a steam plume colour image may be PNG); each shared map declared in the "
