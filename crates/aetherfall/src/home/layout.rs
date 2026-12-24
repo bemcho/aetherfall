@@ -179,11 +179,11 @@ static BUILTIN_LABELS: LazyLock<BTreeMap<String, CovenantPropLayout>> = LazyLock
         .collect()
 });
 
-/// The uses a Month can build, from the tree's data.
-fn buildable_use_ids() -> BTreeSet<String> {
+/// The uses a Month can build, from the tree's data, read once for every table check.
+static BUILDABLE_USE_IDS: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
     let data = HomeData::builtin().unwrap_or_else(|error| panic!("{error}"));
     data.topic_uses().map(|row| row.id.clone()).collect()
-}
+});
 
 /// The Open Almanac notice board's spot on the deck (V2 L1547).
 #[derive(Debug, PartialEq, Eq, Deserialize)]
@@ -713,7 +713,7 @@ impl TableLayout {
 
     /// Every use that is not a label has its Place here.
     fn validate_use_props(&self) -> Result<(), TableLayoutError> {
-        let ids = buildable_use_ids();
+        let ids = &*BUILDABLE_USE_IDS;
         let is_label = |id: &str| {
             let prop = self.covenant_prop_entry(id);
             matches!(prop, Some(CovenantPropLayout::Label { .. }))
@@ -1014,10 +1014,10 @@ impl TableLayout {
     /// Every use a Month can build has a prop or a label that stands on the deck, here or in the
     /// built-in table, and the notice board stands there too.
     fn validate_covenant_props(&self, deck: &Footprint) -> Result<(), TableLayoutError> {
-        let ids = buildable_use_ids();
-        self.validate_prop_ids(&ids)?;
+        let ids = &*BUILDABLE_USE_IDS;
+        self.validate_prop_ids(ids)?;
         require_positive(&[("prop_label_height_m", self.prop_label_height_m)])?;
-        for id in &ids {
+        for id in ids {
             let field = format!("covenant_props[{id}]");
             self.validate_covenant_prop(&field, self.covenant_prop(id), deck)?;
         }
@@ -2061,6 +2061,17 @@ mod tests {
         );
         assert_eq!(city.use_place("PLA-2d.Planet"), Place::Vault);
         assert_eq!(city.use_place("PLA-2c.People"), Place::WeighHouse);
+    }
+
+    #[test]
+    fn a_use_with_a_place_in_neither_table_is_refused() {
+        let mut ids = BUILDABLE_USE_IDS.clone();
+        ids.insert("PLA-2d.Nowhere".to_owned());
+        let error = builtin_table().validate_prop_ids(&ids).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "table.ron: covenant_props: missing PLA-2d.Nowhere"
+        );
     }
 
     #[test]
