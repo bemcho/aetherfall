@@ -3,8 +3,6 @@
 
 use super::levels::{Family, Level};
 
-pub(in crate::home) use super::levels::is_in_the_height_map;
-
 /// The distances are a first choice: pictures decide both.
 pub(super) const FAMILY: Family = Family {
     prefix: "stair-lantern-",

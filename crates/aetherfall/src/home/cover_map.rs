@@ -34,7 +34,7 @@ use bevy::{
 use super::{
     art::city::HiddenByGardens,
     art::gardens::{GardenDecoration, bending_tree_bounds, is_soil_sheet},
-    art::lanterns::is_in_the_height_map,
+    art::levels::is_in_the_height_map,
     art::turning::TurningParts,
     city_ready,
 };

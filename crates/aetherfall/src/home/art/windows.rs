@@ -33,7 +33,7 @@ use super::{
     levels::{Family, Level},
     look::{HomeLookSetting, ViewDaylight, view_carries_the_look},
     metal::{self, Surroundings},
-    water::{ShaderWatch, WatchedShader},
+    water::{ShaderWatch, WatchedShader, release_held_map},
 };
 use crate::{
     AppState,
@@ -243,6 +243,7 @@ pub(in crate::home) fn add(app: &mut App) {
             give_up_on_a_broken_shader.run_if(available()),
             drop_panes_without_a_source,
             swap_in_panes.run_if(available()),
+            release_the_rooms.run_if(city::drawn),
             (glide_to_the_clock, follow_the_hour)
                 .chain()
                 .run_if(in_state(AppState::Home))
@@ -436,6 +437,20 @@ fn swap_in_panes(
                 MeshTag::new(tag),
                 PlainSource(source.clone()),
             ));
+    }
+}
+
+/// No model binds the pictures of the rooms, so nobody else sends them to the graphics card. As the
+/// stone's own maps they go once the city draws, when every model's maps are on their way.
+fn release_the_rooms(
+    panes: Res<Panes>,
+    materials: Res<Assets<PaneMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    for pane in panes.0.values().filter_map(|pane| materials.get(pane)) {
+        for picture in pane.extension.pictures() {
+            release_held_map(picture, &mut images);
+        }
     }
 }
 
