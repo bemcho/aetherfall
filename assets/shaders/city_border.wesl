@@ -92,9 +92,10 @@ fn stone_values(instance: u32) -> StoneUniform {
 // One repeat of the rock, box-projected, and of the paving, in metres.
 const ROCK_REPEAT_M: f32 = 7.5;
 const PAVING_REPEAT_M: f32 = 24.0;
-// What the other side's map is tinted with, on the paving side and on the rock side.
-const ROCK_ON_PAVING: vec3<f32> = vec3<f32>(0.48, 0.35, 0.23);
-const PAVING_ON_ROCK: vec3<f32> = vec3<f32>(0.432, 0.317, 0.215);
+// What the other side's map is tinted with, on the paving side and on the rock side. The installed
+// city decides it: each is the other side's material factor times its mean corner tint.
+const ROCK_ON_PAVING: vec3<f32> = vec3<f32>(0.368, 0.275, 0.190);
+const PAVING_ON_ROCK: vec3<f32> = vec3<f32>(0.695, 0.690, 0.488);
 // How sharply the box projection passes from one face to the next.
 const BOX_BLEND: f32 = 0.28;
 const ROCK_LUMINANCE: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);

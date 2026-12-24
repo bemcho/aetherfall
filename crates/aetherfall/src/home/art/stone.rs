@@ -2230,6 +2230,86 @@ mod tests {
         }
     }
 
+    /// The middle colour that `material` gives its map in `model`: its factor times the mean of its
+    /// corner tints, which must be 16-bit shares.
+    fn mean_tint(model: &Path, material: &str) -> [f64; 3] {
+        const SHARES_16_BIT: u64 = 5123;
+        const CORNER_BYTES: usize = 8;
+        let json = glb_json(model);
+        let glb = fs::read(model).expect("read before");
+        let json_length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let data = &glb[28 + json_length..];
+        let number = |value: &Value| value.as_u64().unwrap_or(0) as usize;
+
+        let mut factor = [1.0; 3];
+        let (mut sum, mut corners) = ([0.0; 3], 0.0);
+        let meshes = json["meshes"].as_array().expect("meshes");
+        for primitive in meshes
+            .iter()
+            .flat_map(|mesh| mesh["primitives"].as_array().expect("primitives"))
+        {
+            let worn = &json["materials"][number(&primitive["material"])];
+            let Some(colours) = primitive["attributes"]["COLOR_0"].as_u64() else {
+                continue;
+            };
+            if worn["name"] != material {
+                continue;
+            }
+            let accessor = &json["accessors"][colours as usize];
+            assert_eq!(accessor["componentType"], SHARES_16_BIT, "{material}");
+            let view = &json["bufferViews"][number(&accessor["bufferView"])];
+            let from = number(&view["byteOffset"]) + number(&accessor["byteOffset"]);
+            let bytes = &data[from..from + number(&accessor["count"]) * CORNER_BYTES];
+            for corner in bytes.chunks_exact(CORNER_BYTES) {
+                for (channel, total) in sum.iter_mut().enumerate() {
+                    let share = u16::from_le_bytes([corner[2 * channel], corner[2 * channel + 1]]);
+                    *total += f64::from(share) / f64::from(u16::MAX);
+                }
+                corners += 1.0;
+            }
+            let factors = &worn["pbrMetallicRoughness"]["baseColorFactor"];
+            factor = std::array::from_fn(|channel| factors[channel].as_f64().unwrap_or(1.0));
+        }
+        assert!(corners > 0.0, "no {material} in {}", model.display());
+        std::array::from_fn(|channel| sum[channel] / corners * factor[channel])
+    }
+
+    fn tint_in_border_shader(name: &str) -> [f64; 3] {
+        let start = format!("const {name}: vec3<f32> = vec3<f32>(");
+        let (_, rest) = border::SOURCE.split_once(&start).expect("the constant");
+        let (numbers, _) = rest.split_once(')').expect("its end");
+        let numbers: Vec<f64> = numbers
+            .split(',')
+            .map(|number| number.trim().parse().expect("a number"))
+            .collect();
+        numbers.try_into().expect("three numbers")
+    }
+
+    #[test]
+    fn the_border_tints_each_sides_map_as_the_installed_city_does() {
+        const MOST_APART: f64 = 0.05;
+        let city = match installed_city() {
+            Ok(city) => city,
+            Err(reason) => {
+                eprintln!("skipped: {reason}");
+                return;
+            }
+        };
+        let island = city.join(MODEL_FOLDERS[0]).join("island.glb");
+        for (name, material) in [
+            ("ROCK_ON_PAVING", "Sunwarmed rift | bank"),
+            ("PAVING_ON_ROCK", "Warm paving | bank"),
+        ] {
+            let (drawn, worn) = (tint_in_border_shader(name), mean_tint(&island, material));
+            for (drawn, worn) in drawn.into_iter().zip(worn) {
+                assert!(
+                    (drawn / worn - 1.0).abs() < MOST_APART,
+                    "{name} is {drawn}, but {material} wears {worn:.3}"
+                );
+            }
+        }
+    }
+
     /// The shader as Bevy would build it: see `shader_build` in water.rs.
     mod shader {
         use gt_surface::SHADER_LIBRARY;
