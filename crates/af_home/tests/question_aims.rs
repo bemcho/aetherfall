@@ -1,5 +1,5 @@
 //! The question at the close of the Month (HA 3.12, V3 L6060 and L6061): the fourth Aim, the purse
-//! Aim's target, the sealed card and the Age seed.
+//! Aim beside it, the sealed card and the Age seed.
 
 use af_cards::{testkit::test_pack, use_row::Area};
 use af_home::{
@@ -66,22 +66,22 @@ fn an_answered_question_meets_the_fourth_aim_and_seals_its_card() {
         s.aims.iter().map(|a| a.aim).collect::<Vec<_>>(),
         [Aim::Hearth, Aim::Guard, Aim::Purse, Aim::Question]
     );
-    assert_eq!((s.aims[2].target, s.aims[3].met), (200, true));
+    assert_eq!((s.aims[2].target, s.aims[3].met), (800, true));
     assert_eq!(s.sealed.as_deref(), Some("test:w2")); // the first lead, taken by default
     assert_eq!(s.age_seed, 1);
 }
 
 #[test]
-fn a_month_with_no_question_keeps_the_purse_at_300_and_misses_the_fourth_aim() {
+fn a_month_with_no_question_keeps_the_purse_at_800_and_misses_the_fourth_aim() {
     let s = closed_summary(day16(Area::Science));
     assert_eq!(
         (s.aims[2].target, s.aims[3].met, s.sealed),
-        (300, false, None)
+        (800, false, None)
     );
 }
 
 #[test]
-fn a_question_funded_too_late_lowers_the_purse_aim_and_leaves_the_fourth_unticked() {
+fn a_question_funded_too_late_leaves_the_fourth_aim_unticked() {
     let mut sim = day16(Area::People); // no Season Tables: the last day to ask is 36
     past_dawn(&mut sim, 37);
     // The older job takes the 2 bench-days of day 42's Old script (V2 L1576).
@@ -92,7 +92,7 @@ fn a_question_funded_too_late_lowers_the_purse_aim_and_leaves_the_fourth_unticke
     assert_accepted(&mut sim, mend_the_nets);
     ask_about_weather(&mut sim);
     let s = closed_summary(sim);
-    assert_eq!((s.aims[2].target, s.aims[3].met), (200, false)); // H21
+    assert_eq!((s.aims[2].target, s.aims[3].met), (800, false)); // H21
     assert_eq!(s.sealed, None); // a lead is picked by default, but never proved
 }
 

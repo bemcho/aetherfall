@@ -5,7 +5,7 @@ use super::usage_of;
 use af_cards::use_row::Area;
 use af_home::{
     ids::PerFaction,
-    playtest::{MONTH_HEADER, MonthRow, QuestionState},
+    playtest::{MONTH_HEADER, MonthRow, QuestionState, QuietRow},
     summary::format_seed,
     time::Day,
     weighing::ResultName,
@@ -236,6 +236,7 @@ pub fn from_csv(line: &str) -> Result<MonthRow, RowError> {
         },
         hands_lost: columns.number("hands_lost")?,
         weighing_starts: columns.number("weighing_starts")?,
+        quiet_says: columns.value("quiet_says", quiet_rows)?,
     })
 }
 
@@ -243,6 +244,25 @@ pub fn from_csv(line: &str) -> Result<MonthRow, RowError> {
 fn number<T: FromStr + ToString>(text: &str) -> Option<T> {
     let number: T = text.parse().ok()?;
     (number.to_string() == text).then_some(number)
+}
+
+/// `none`, or `use_id@day` for each Quiet Say, `;` between them.
+fn quiet_rows(text: &str) -> Option<Vec<QuietRow>> {
+    if text == NONE {
+        return Some(Vec::new());
+    }
+    text.split(';').map(quiet_row).collect()
+}
+
+fn quiet_row(text: &str) -> Option<QuietRow> {
+    let (use_id, day) = text.split_once('@')?;
+    if use_id.is_empty() {
+        return None;
+    }
+    Some(QuietRow {
+        use_id: use_id.to_owned(),
+        day: number(day)?,
+    })
 }
 
 fn age_seed(text: &str) -> Option<u64> {
@@ -500,8 +520,8 @@ mod tests {
     use super::*;
 
     /// The plan's Appendix A, "The two CSV rows".
-    const WIN_LINE: &str = "app,0x0000000000000007,tidewardens,carried,tidewardens,people,0,7200,7200,0,1040,55,60,60,60,50,4,4,answered,0,1,2,1";
-    const LOSS_LINE: &str = "app,0x0000000000000007,ironcrown,weighed_close,ironcrown,science,1,3600,3600,0,1080,55,57,60,60,50,2,4,none,1,0,3,1";
+    const WIN_LINE: &str = "app,0x0000000000000007,tidewardens,carried,tidewardens,people,0,7200,7200,0,1040,55,60,60,60,50,4,4,answered,0,1,2,1,none";
+    const LOSS_LINE: &str = "app,0x0000000000000007,ironcrown,weighed_close,ironcrown,science,1,3600,3600,0,1080,55,57,60,60,50,2,4,none,1,0,3,1,none";
 
     fn win_row() -> MonthRow {
         from_csv(WIN_LINE).unwrap()
@@ -650,6 +670,31 @@ mod tests {
     }
 
     #[test]
+    fn quiet_says_round_trip() {
+        let quiet = |use_id: &str, day| QuietRow {
+            use_id: use_id.into(),
+            day,
+        };
+        assert_round_trip(MonthRow {
+            quiet_says: vec![quiet("PLA-2d.War", 21), quiet("PLA-2c.People", u16::MAX)],
+            ..win_row()
+        });
+    }
+
+    #[test]
+    fn a_quiet_say_without_its_use_or_its_day_is_refused() {
+        for value in ["@21", "PLA-2d.War@", "PLA-2d.War@021", "PLA-2d.War@21;"] {
+            assert_eq!(
+                from_csv(&win_line_with("quiet_says", value)),
+                Err(RowError::BadValue {
+                    column: "quiet_says",
+                    value: value.to_owned()
+                })
+            );
+        }
+    }
+
+    #[test]
     fn the_largest_and_smallest_numbers_round_trip() {
         assert_round_trip(MonthRow {
             source: "headless".into(),
@@ -710,7 +755,7 @@ mod tests {
         let short = without_last_column(LOSS_LINE);
         let error = read_text(&format!("{MONTH_HEADER}\n{WIN_LINE}\n{short}\n")).unwrap_err();
         assert!(
-            error.ends_with("home.csv:3: the line ends before column weighing_starts"),
+            error.ends_with("home.csv:3: the line ends before column quiet_says"),
             "{error}"
         );
     }
@@ -719,7 +764,7 @@ mod tests {
     fn a_row_with_an_extra_column_is_refused() {
         let error = read_text(&format!("{MONTH_HEADER}\n{WIN_LINE},9\n")).unwrap_err();
         assert!(
-            error.ends_with(":2: extra value \"9\" after the last column, weighing_starts"),
+            error.ends_with(":2: extra value \"9\" after the last column, quiet_says"),
             "{error}"
         );
     }
@@ -734,10 +779,10 @@ mod tests {
                 renamed.as_str(),
                 "the header has \"victor\" in place of winner",
             ),
-            (short, "the line ends before column weighing_starts"),
+            (short, "the line ends before column quiet_says"),
             (
                 long.as_str(),
-                "extra value \"notes\" after the last column, weighing_starts",
+                "extra value \"notes\" after the last column, quiet_says",
             ),
             (WIN_LINE, "the header has \"app\" in place of source"),
             ("", "the header has \"\" in place of source"),

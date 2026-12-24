@@ -1,4 +1,5 @@
 use crate::{
+    command::Prompt,
     data::HomeData,
     ids::{BenchId, PlotId, ProjectId},
     ledger::{Covenant, HomeState, Job, Project, Rider},
@@ -26,6 +27,7 @@ pub enum PegMark {
     Trial { bench: BenchId },
     NetsPay { bench: BenchId },
     ShelfReady { plot: PlotId },
+    QuietSay,
 }
 
 /// What the covenant stack and lamp draw (HOME 3.13, Addition A3).
@@ -121,7 +123,7 @@ pub fn covenant_view(state: &HomeState, data: &HomeData) -> Option<CovenantView>
 }
 
 /// The Weighing peg on `weighing_day` from the moment the finder's Tender is filed (R64), then
-/// the covenant days and the lamp-out peg (R34).
+/// the covenant days and the lamp-out peg (R34), then the quiet Says.
 pub(crate) fn later_marks(state: &HomeState, data: &HomeData) -> Vec<(Day, PegMark)> {
     let weighing = crate::tender::finders_tender(state, data)
         .map(|_| (data.tender.weighing_day, PegMark::Weighing));
@@ -134,6 +136,7 @@ pub(crate) fn later_marks(state: &HomeState, data: &HomeData) -> Vec<(Day, PegMa
     weighing
         .into_iter()
         .chain(covenant)
+        .chain(quiet_say_marks(state, data))
         .filter(|(day, _)| (1..=data.clock.month_days).contains(day))
         .collect()
 }
@@ -146,6 +149,47 @@ fn covenant_marks(covenant: &Covenant) -> Vec<(Day, PegMark)> {
         .map(|day| (day, PegMark::Covenant))
         .chain([(lamp_out, PegMark::LampOut)])
         .collect()
+}
+
+/// `QuietSay` on the day each finding was settled without a Weighing, on the day of the card of
+/// each proved finding that waits for one, and on the dawn after a research at work that ends too
+/// late for a Weighing.
+fn quiet_say_marks(state: &HomeState, data: &HomeData) -> Vec<(Day, PegMark)> {
+    let settled = state.ledger.quiet_says.iter().map(|quiet| quiet.day);
+    let waiting = crate::covenant::quiet_findings(state, data)
+        .map(|discovery| quiet_card_day(state, discovery));
+    let coming = state
+        .ledger
+        .benches
+        .iter()
+        .filter_map(|bench| bench.project)
+        .filter(|id| is_research(state, *id))
+        .filter_map(|id| projected_end(state, data, id))
+        .filter(|end| !crate::tender::weighing_takes(state, data, *end))
+        .map(|end| end.saturating_add(1));
+    settled
+        .chain(waiting)
+        .chain(coming)
+        .map(|day| (day, PegMark::QuietSay))
+        .collect()
+}
+
+/// Today once the card of `discovery` is open. Until then the next dawn, which opens it, so that
+/// the peg stays through the night after the proof.
+fn quiet_card_day(state: &HomeState, discovery: &str) -> Day {
+    let card = Prompt::QuietSay {
+        discovery: discovery.to_owned(),
+    };
+    if state.ledger.prompts.contains(&card) {
+        state.ledger.day
+    } else {
+        state.ledger.day.saturating_add(1)
+    }
+}
+
+fn is_research(state: &HomeState, id: ProjectId) -> bool {
+    let project = state.ledger.projects.get(&id);
+    project.is_some_and(|project| matches!(project.job, Job::Research { .. }))
 }
 
 /// Ask a question never marks the strip (R109, HA 3.11).
@@ -715,6 +759,34 @@ mod tests {
             later_marks(&state_of(&sim), sim.data()),
             [(15, PegMark::Weighing)]
         );
+    }
+    #[test]
+    fn the_quiet_say_is_pegged_on_the_dawn_after_a_late_proof_and_stays() {
+        let mut sim = home();
+        to_covenant(&mut sim, Area::People, carried(Tw));
+        act_accepted(
+            &mut sim,
+            HomeAction::Assign {
+                bench: BenchId(0),
+                job: JobChoice::Research {
+                    discovery: "PLA-2d".into(),
+                },
+            },
+        );
+        assert_eq!(days_marked(&sim.docket(), PegMark::QuietSay), [26]);
+
+        run_quietly_to_tick(&mut sim, dusk_of(25) + 1); // proved, its card not yet open
+        assert_eq!(days_marked(&sim.docket(), PegMark::QuietSay), [26]);
+        run_quietly_to_tick(&mut sim, dawn_of(26) + 1); // the card is open
+        assert_eq!(days_marked(&sim.docket(), PegMark::QuietSay), [26]);
+        act_accepted(&mut sim, HomeAction::NameQuietArea { area: Area::War });
+        assert_eq!(days_marked(&sim.docket(), PegMark::QuietSay), [26]);
+    }
+    #[test]
+    fn a_finding_on_the_tender_card_gets_no_quiet_say_peg() {
+        let mut sim = started();
+        run_to_tick(&mut sim, dusk_of(10) + 1);
+        assert!(days_marked(&sim.docket(), PegMark::QuietSay).is_empty());
     }
     #[test]
     fn a_state_survives_the_testkit_round_trip() {

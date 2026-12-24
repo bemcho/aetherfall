@@ -2429,7 +2429,6 @@ mod tests {
         use std::{f32::consts::FRAC_PI_2, path::PathBuf};
 
         use super::*;
-        use crate::home::layout::parse_city_table;
 
         const FRAMES_PER_SECOND: f32 = 60.0;
         const FRAME_S: f32 = 1.0 / FRAMES_PER_SECOND;
@@ -2942,9 +2941,7 @@ mod tests {
         fn at_the_reviewed_places_the_eye_keeps_over_the_installed_city_and_never_spins() {
             let city = folder_from("AETHERFALL_CITY_DIR").expect("AETHERFALL_CITY_DIR");
             let layout = folder_from("AETHERFALL_CITY_LAYOUT_DIR").unwrap_or_else(|| city.clone());
-            let table = std::fs::read_to_string(layout.join("table_city.ron")).unwrap();
-            let heights = std::fs::read(layout.join("heights.bin")).unwrap();
-            let table = parse_city_table(&table, &heights).unwrap();
+            let table = TableLayout::of_installed_city(&layout).unwrap();
             let scratch = Scratch::new("camera-eye-city");
             let mut app = framed_home_app(&scratch);
             app.insert_resource(CoverMap::of_installed_city(&city, table.root_height_m()))

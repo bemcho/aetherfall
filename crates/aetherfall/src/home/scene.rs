@@ -2,6 +2,7 @@
 
 use af_home::{
     command::HomeEvent,
+    data::HomeData,
     ids::{BenchId, PlotId},
     ledger::{DiscoveryState, Ledger},
 };
@@ -378,10 +379,10 @@ pub(super) enum CaseSpot {
     VaultDoor,
 }
 
-/// The case stands at Bench 1's hall once Long Count is proved and at the Vault door once a
+/// The case stands at Bench 1's hall once its finding is proved and at the Vault door once a
 /// Tender is filed (Decision M12-10). Before the proof there is no case.
-pub(super) fn case_spot(ledger: &Ledger, long_count: &str) -> Option<CaseSpot> {
-    let state = ledger.discoveries.get(long_count)?;
+pub(super) fn case_spot(ledger: &Ledger, discovery: &str) -> Option<CaseSpot> {
+    let state = ledger.discoveries.get(discovery)?;
     if case_at_vault(state) {
         Some(CaseSpot::VaultDoor)
     } else if *state == DiscoveryState::Proved {
@@ -457,14 +458,34 @@ pub(super) fn add_sealed_case(app: &mut App) {
 type Cases<'w, 's> =
     Query<'w, 's, (Entity, &'static mut Transform, Has<CaseMove>), With<SealedCase>>;
 
-fn sealed_case_spot(game: &HomeGame) -> Option<CaseSpot> {
-    case_spot(
-        game.sim.ledger(),
-        &game.sim.data().jobs.long_count.discovery,
-    )
+/// Where the Month's one sealed case stands, if it has one yet. It holds the first finding proved.
+pub(super) fn sealed_case_spot(ledger: &Ledger, data: &HomeData) -> Option<CaseSpot> {
+    case_spot(ledger, proved_findings(ledger, data).next()?)
 }
 
-/// A proved Long Count puts the case on the Table, standing where the ledger puts it: on
+/// The findings proved this Month, oldest first: the one a Tender names, each a quiet Say
+/// settled, then each that still waits.
+pub(super) fn proved_findings<'a>(
+    ledger: &'a Ledger,
+    data: &'a HomeData,
+) -> impl DoubleEndedIterator<Item = &'a str> {
+    let filed = ledger.tenders.first().map(|tender| &tender.discovery);
+    let settled = ledger.quiet_says.iter().map(|say| &say.discovery);
+    let waiting = data
+        .jobs
+        .research
+        .topics
+        .iter()
+        .map(|topic| &topic.discovery)
+        .filter(move |&id| ledger.discoveries.get(id) == Some(&DiscoveryState::Proved));
+    filed
+        .into_iter()
+        .chain(settled)
+        .chain(waiting)
+        .map(String::as_str)
+}
+
+/// A proved finding puts the case on the Table, standing where the ledger puts it: on
 /// entering Home as on the proof.
 fn spawn_missing_case(
     mut commands: Commands,
@@ -472,7 +493,7 @@ fn spawn_missing_case(
     look: Res<HomeLook>,
     cases: Query<(), With<SealedCase>>,
 ) {
-    let Some(spot) = sealed_case_spot(&game) else {
+    let Some(spot) = sealed_case_spot(game.sim.ledger(), game.sim.data()) else {
         return;
     };
     if cases.is_empty() {
@@ -500,7 +521,7 @@ fn place_sealed_case(
         .filter(|message| matches!(message.event, HomeEvent::TenderFiled { .. }))
         .count()
         > 0;
-    let Some(spot) = sealed_case_spot(&game) else {
+    let Some(spot) = sealed_case_spot(game.sim.ledger(), game.sim.data()) else {
         for (case, ..) in &cases {
             commands.entity(case).despawn();
         }
@@ -599,7 +620,7 @@ fn hang_vault_cards(
 }
 
 /// Keep the source position even when L or F3 removes the projection anchor.
-#[derive(Component, PartialEq)]
+#[derive(Component, PartialEq, Debug)]
 pub struct PropLabel(Vec3, String);
 
 fn add_covenant_props(app: &mut App) {
@@ -757,27 +778,15 @@ fn show_prop_labels(
     labels: Query<(Entity, &PropLabel)>,
 ) {
     let mut stale: Vec<_> = labels.iter().collect();
-    for prop in props(game.sim.ledger(), &look.table, &look.text) {
-        let line = match prop.kind {
-            PropKind::SeasonBoard { .. } => continue,
-            PropKind::FallowTrim { raised, .. } => look
-                .text
-                .line("trim_number")
-                .replace("{n}", &raised.to_string()),
-            PropKind::SeasonTables { line } => line,
-        };
-        let point = map_point(
-            prop.at_m,
-            prop.foot_alt_m + look.table.prop_label_height_m as f32,
-        );
-        let wanted = PropLabel(point, line);
+    let sim = &game.sim;
+    for wanted in prop_labels(sim.ledger(), sim.data(), &look.table, &look.text) {
         if let Some(index) = stale.iter().position(|(_, label)| **label == wanted) {
             stale.swap_remove(index);
         } else {
             commands.spawn((
                 HomeScene,
                 LiveLabel,
-                label_at(point, &theme, &wanted.1, UiTheme::PRIMARY_TEXT),
+                label_at(wanted.0, &theme, &wanted.1, UiTheme::PRIMARY_TEXT),
                 wanted,
             ));
         }
@@ -785,6 +794,38 @@ fn show_prop_labels(
     for (entity, _) in stale {
         commands.entity(entity).despawn();
     }
+}
+
+/// One label per place: the lines of the uses that stand there, one under the other in the order
+/// they were built.
+fn prop_labels(
+    ledger: &Ledger,
+    data: &HomeData,
+    table: &TableLayout,
+    text: &HomeText,
+) -> Vec<PropLabel> {
+    let mut labels: Vec<PropLabel> = Vec::new();
+    for prop in props(ledger, data, table, text) {
+        let line = match prop.kind {
+            PropKind::SeasonBoard { .. } => continue,
+            PropKind::FallowTrim { raised, .. } => {
+                text.line("trim_number").replace("{n}", &raised.to_string())
+            }
+            PropKind::Line { line } => line,
+        };
+        let point = map_point(
+            prop.at_m,
+            prop.foot_alt_m + table.prop_label_height_m as f32,
+        );
+        match labels.iter_mut().find(|label| label.0 == point) {
+            Some(PropLabel(_, lines)) => {
+                lines.push('\n');
+                lines.push_str(&line);
+            }
+            None => labels.push(PropLabel(point, line)),
+        }
+    }
+    labels
 }
 
 /// Show the selected footprints only in live Home.
@@ -972,6 +1013,8 @@ mod tests {
     use af_cards::use_row::Area;
     use af_home::{
         command::{HomeAction, Prompt},
+        ledger::BuiltUse,
+        measures::BuildFrom,
         sim::HomeSim,
         testkit::{Staged, act, home, refusal, run_to_tick, staged},
         time::{TICKS_PER_DAY, dawn_of},
@@ -1569,6 +1612,75 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// The labels of a Month with `use_ids` built, in that order.
+    fn labels_with_built(use_ids: &[&str]) -> Vec<PropLabel> {
+        let mut ledger = home().ledger().clone();
+        ledger.built = use_ids
+            .iter()
+            .map(|&use_id| BuiltUse {
+                use_id: use_id.to_owned(),
+                from: BuildFrom::Say,
+                day: 16,
+            })
+            .collect();
+        let data = HomeData::builtin().unwrap();
+        let text = HomeText::builtin().unwrap();
+        prop_labels(&ledger, &data, &builtin_table(), &text)
+    }
+
+    fn lines_of(labels: &[PropLabel]) -> Vec<String> {
+        labels
+            .iter()
+            .flat_map(|label| label.1.lines().map(str::to_owned))
+            .collect()
+    }
+
+    #[test]
+    fn no_two_labels_share_a_point_for_any_pair_of_uses() {
+        let data = HomeData::builtin().unwrap();
+        let uses: Vec<&str> = data
+            .jobs
+            .research
+            .topics
+            .iter()
+            .flat_map(|topic| &data.entry(&topic.discovery).unwrap().uses)
+            .map(|row| row.id.as_str())
+            .collect();
+        assert_eq!(uses.len(), 6);
+        for &first in &uses {
+            for &second in uses.iter().filter(|&&second| second != first) {
+                let labels = labels_with_built(&[first, second]);
+                for (index, label) in labels.iter().enumerate() {
+                    let apart = labels[index + 1..].iter().all(|other| other.0 != label.0);
+                    assert!(apart, "{first} and {second}: {labels:?}");
+                }
+                let mut wanted = lines_of(&labels_with_built(&[first]));
+                wanted.extend(lines_of(&labels_with_built(&[second])));
+                let mut shown = lines_of(&labels);
+                wanted.sort();
+                shown.sort();
+                assert_eq!(shown, wanted, "{first} and {second}");
+            }
+        }
+    }
+
+    #[test]
+    fn two_uses_of_one_place_share_one_label_in_the_order_built() {
+        let tables = "PLA-2c.Science";
+        let weighed_salt = "PLA-2d.Science";
+        let first_lines = lines_of(&labels_with_built(&[tables]));
+        let second_lines = lines_of(&labels_with_built(&[weighed_salt]));
+        for (order, lines) in [
+            ([tables, weighed_salt], [&first_lines, &second_lines]),
+            ([weighed_salt, tables], [&second_lines, &first_lines]),
+        ] {
+            let labels = labels_with_built(&order);
+            assert_eq!(labels.len(), 1, "{order:?}");
+            let wanted: Vec<String> = lines.into_iter().flatten().cloned().collect();
+            assert_eq!(lines_of(&labels), wanted, "{order:?}");
+        }
     }
 
     #[test]

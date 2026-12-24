@@ -317,11 +317,11 @@ fn the_last_day_to_ask_is_36_or_38_under_season_tables() {
 }
 
 #[test]
-fn the_purse_aim_drops_to_200_once_the_question_is_funded() {
+fn the_purse_aim_stays_800_once_the_question_is_funded() {
     let mut sim = day16_science(Some(test_pack()));
-    assert_eq!(sim.purse_target(), 300);
+    assert_eq!(sim.purse_target(), 800);
     assert_accepted(&mut sim, ask("weather"));
-    assert_eq!(sim.purse_target(), 200);
+    assert_eq!(sim.purse_target(), 800);
 }
 
 #[test]

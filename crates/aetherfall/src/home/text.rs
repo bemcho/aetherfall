@@ -3,12 +3,12 @@
 use af_cards::{
     pack::SlicePack,
     tree::TreeEntry,
-    use_row::{Area, Effect, Field, Measure, Object, Use},
+    use_row::{Area, Effect, Field, Measure, Object, PatternRef, Use},
 };
 use af_home::{
     command::{HomeAction, HomeCommand, Prompt},
     covenant::{SliceEffect, UseButton, slice_effect, tables_in_effect},
-    data::{CalendarRules, HomeData, WeighRules},
+    data::{CalendarRules, HomeData, TopicRules, WeighRules},
     docket::PegMark,
     events::{
         ChoiceNeeds, EventChoice, EventEffect, ScriptedEvent, most_progress, running_projects,
@@ -27,7 +27,10 @@ use af_home::{
     time::{BenchDays, Day, DayPhase},
     weighing::{ResultName, WeighingReport, aether_home, dissent_to},
 };
-use af_sim::{fixed::Aether60, ids::Faction};
+use af_sim::{
+    fixed::{Aether60, aether},
+    ids::Faction,
+};
 use bevy::prelude::Resource;
 use serde::Deserialize;
 use std::{
@@ -76,6 +79,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("pegs.job_done", &["n"]),
     ("pegs.nets_pay", &["aether"]),
     ("pegs.shelf_ready", &[]),
+    ("pegs.quiet_say", &[]),
     ("areas.war", &[]),
     ("areas.science", &[]),
     ("areas.planet", &[]),
@@ -123,6 +127,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("alerts.echo", &["measure", "delta", "d"]),
     ("alerts.prompt.free_use", &["d"]),
     ("alerts.prompt.close", &["d"]),
+    ("alerts.prompt.quiet_say", &["d"]),
     ("faction_cards.tidewardens.name", &[]),
     ("faction_cards.tidewardens.field", &[]),
     ("faction_cards.tidewardens.method", &[]),
@@ -152,7 +157,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("place_lines.tally_wall", &[]),
     ("place_lines.vault", &[]),
     ("vault.by_keepers", &["faction"]),
-    ("rival_line", &["area", "use"]),
+    ("rival_line", &["topic", "area", "use"]),
     ("keepers_line", &[]),
     ("place_lines.bench_hall_1", &[]),
     ("place_lines.bench_hall_2", &[]),
@@ -171,6 +176,8 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("tree_wall.running", &["bench", "done", "needed"]),
     ("tree_wall.paused", &["done", "needed"]),
     ("tree_wall.proved", &[]),
+    ("tree_wall.proved_used_for", &["area"]),
+    ("tree_wall.proved_use_at_dawn", &[]),
     ("tree_wall.locked", &[]),
     ("tree_wall.no_areas", &[]),
     ("tree_wall.target", &["bench"]),
@@ -178,7 +185,6 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     // M16 Task 11's question tile and leads card (MOCK TreeWall, TrialLeads).
     ("tile_subtitle", &["tier"]),
     ("tile_opens", &["day"]),
-    ("tile_purse", &["from", "to"]),
     ("tile_last_day", &["day", "tables_day"]),
     ("tile_cost", &["aether", "days"]),
     ("tile_tables", &["days"]),
@@ -234,7 +240,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("tender_card.discovery", &["id", "name"]),
     ("tender_card.proved", &["day"]),
     ("tender_card.finder", &["faction"]),
-    ("tender_card.prompt", &[]),
+    ("tender_card.prompt", &["topic"]),
     ("tender_card.measures_label", &[]),
     ("tender_card.aether_label", &[]),
     ("tender_card.mark_label", &[]),
@@ -244,7 +250,10 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("tender_card.bench_cut", &["percent", "nets", "ready"]),
     ("tender_card.none", &[]),
     ("tender_card.selected", &[]),
-    ("tender_card.keepers", &["day", "area"]),
+    (
+        "tender_card.keepers",
+        &["area", "use", "measures", "aether", "day"],
+    ),
     (
         "tender_card.rival",
         &[
@@ -259,13 +268,34 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("tender_card.confirm", &["area"]),
     ("tender_card.confirm_unpicked", &[]),
     ("tender_card.close", &[]),
+    ("quiet_say.title", &[]),
+    ("quiet_say.prompt", &["topic"]),
+    ("quiet_say.gain", &["aether"]),
+    ("card_lines.PLA-2d.War", &[]),
+    ("card_lines.PLA-2d.Science", &["discounted", "full"]),
+    ("card_lines.PLA-2d.Planet", &[]),
+    ("tree_brings.PLA-2c.People", &[]),
+    ("tree_brings.PLA-2c.Planet", &[]),
+    ("tree_brings.PLA-2c.Science", &[]),
+    ("tree_brings.PLA-2d.War", &[]),
+    ("tree_brings.PLA-2d.Science", &["discounted", "full"]),
+    ("tree_brings.PLA-2d.Planet", &[]),
     ("objects.method", &[]),
     ("objects.work", &[]),
     ("objects.service", &[]),
     ("objects.venture", &[]),
-    ("use_home_lines.People", &[]),
-    ("use_home_lines.Planet", &[]),
-    ("use_home_lines.Science", &[]),
+    ("objects.pattern", &[]),
+    ("use_home_lines.PLA-2c.People", &[]),
+    ("use_home_lines.PLA-2c.Planet", &[]),
+    ("use_home_lines.PLA-2c.Science", &[]),
+    ("use_home_lines.PLA-2d.War", &[]),
+    ("use_home_lines.PLA-2d.Science", &[]),
+    ("use_home_lines.PLA-2d.Planet", &[]),
+    // The lines over the Table for the built uses that show as words.
+    ("use_lines.PLA-2c.Science", &[]),
+    ("use_lines.PLA-2d.War", &[]),
+    ("use_lines.PLA-2d.Science", &["discounted", "full"]),
+    ("use_lines.PLA-2d.Planet", &[]),
     // M13 Task 10's Say card, the Cantor's box and the Tally line (MOCK SayCard; HA 4.7).
     ("say_card.title", &[]),
     ("say_card.subtitle", &["day", "id", "name", "ground"]),
@@ -322,6 +352,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("bench_panel.keep", &[]),
     ("bench_panel.idle", &[]),
     ("bench_panel.assign", &[]),
+    ("bench_panel.pick_a_job", &[]),
     ("bench_panel.notes.mending_nets", &["aether"]),
     ("bench_panel.notes.ready_use", &["aether"]),
     ("bench_panel.notes.ask_question", &["aether"]),
@@ -349,6 +380,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("aim_met", &[]),
     ("aim_missed", &[]),
     ("summary_say", &["discovery", "area", "holder"]),
+    ("summary_quiet_say", &["topic", "area"]),
     ("summary_measures_head", &[]),
     ("summary_aims_head", &[]),
     ("main_menu", &[]),
@@ -430,7 +462,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("story_box.continue", &[]),
     ("sealing.0", &["ground"]),
     ("sealing.1", &[]),
-    ("sealing.2", &[]),
+    ("sealing.2", &["topic"]),
     ("call_button", &[]),
     ("call_hint", &[]),
     // M17 Task 10's event cards, their rows' effects and the Echo line (V2 L1548, L1570 to L1576).
@@ -596,7 +628,20 @@ impl HomeText {
                 catalog.validate_line(&format!("{prefix}.{index}"), &[])?;
             }
         }
+        catalog.refuse_unread_card_lines()?;
         Ok(catalog)
+    }
+
+    /// A card's own words are looked up only where the catalog has them, so a mistyped key would
+    /// be passed over without a word: every one must be a key that is read.
+    fn refuse_unread_card_lines(&self) -> Result<(), HomeTextError> {
+        let unread = self.entries.keys().find(|&key| {
+            key.starts_with("card_lines.") && !HUD_LINES.iter().any(|(read, _)| key == read)
+        });
+        match unread {
+            Some(key) => Err(invalid_line(key.as_str(), "no card reads this key")),
+            None => Ok(()),
+        }
     }
 
     fn validate_line(&self, key: &str, placeholders: &[&str]) -> Result<(), HomeTextError> {
@@ -615,6 +660,11 @@ impl HomeText {
 
     pub fn line(&self, key: &str) -> &str {
         &self.entry(key).text
+    }
+
+    /// The line of `key`, for a key that the catalog need not have.
+    fn optional_line(&self, key: &str) -> Option<&str> {
+        self.entries.get(key).map(|entry| entry.text.as_str())
     }
 
     pub fn list(&self, prefix: &str) -> Vec<&str> {
@@ -724,6 +774,7 @@ pub fn peg_label(marks: &[PegMark], t: &HomeText, data: &HomeData) -> String {
 fn event_words(mark: PegMark, t: &HomeText, data: &HomeData) -> Option<String> {
     let plain = |key: &str| t.line(key).to_owned();
     let words = match mark {
+        PegMark::QuietSay => plain("pegs.quiet_say"),
         PegMark::Today | PegMark::Past => return None,
         PegMark::Weighing => plain("pegs.weighing"),
         PegMark::Covenant => plain("pegs.covenant"),
@@ -822,7 +873,8 @@ fn use_words(use_id: &str, from: BuildFrom, t: &HomeText, data: &HomeData) -> St
     words.replace("{use}", use_object_name(use_id, data))
 }
 
-/// The name a built Use goes by in the tree: "Season Board", "Fallow Trim".
+/// The name a built Use goes by in the tree or the Pattern book: "Season Board", "Fallow Trim",
+/// "Salt-packed Seals".
 pub fn use_object_name<'a>(use_id: &str, data: &'a HomeData) -> &'a str {
     let row = data
         .use_row(use_id)
@@ -832,10 +884,17 @@ pub fn use_object_name<'a>(use_id: &str, data: &'a HomeData) -> &'a str {
         | Object::Work(name)
         | Object::Service(name)
         | Object::Venture(name) => name.as_str(),
-        Object::Pattern(_) | Object::Common => {
+        Object::Pattern(PatternRef::Named(id)) => pattern_name(id, data),
+        Object::Pattern(PatternRef::Field) | Object::Common => {
             panic!("tree: {use_id}: a built use has an object name")
         }
     }
+}
+
+fn pattern_name<'a>(id: &str, data: &'a HomeData) -> &'a str {
+    let row = data.patterns.iter().find(|row| row.id == id);
+    &row.unwrap_or_else(|| panic!("pattern_book: {id}: no such Pattern"))
+        .name
 }
 
 /// "<event title>: <detail>", the detail being a choice label or "over".
@@ -1268,32 +1327,92 @@ pub struct TenderCardText {
     pub footer: [String; 2],
 }
 
-/// The Tender card for `options`, Long Count having been proved at the dusk of `proved_on`.
+/// The Tender card for `options`, their topic having been proved at the dusk of `proved_on` and
+/// `income` coming in a day before the use.
 pub fn tender_card_text(
     options: &[TenderOption],
     proved_on: Day,
+    income: Aether60,
     data: &HomeData,
     t: &HomeText,
 ) -> TenderCardText {
+    let topic = topic_of(options, data);
     TenderCardText {
         title: t.line("tender_card.title").to_owned(),
-        header: tender_header(proved_on, data, t),
-        prompt: t.line("tender_card.prompt").to_owned(),
-        columns: options
-            .iter()
-            .map(|option| tender_column(option, data, t))
-            .collect(),
-        footer: tender_footer(data, t),
+        header: tender_header(topic, proved_on, data, t),
+        prompt: t
+            .line("tender_card.prompt")
+            .replace("{topic}", discovery_name(&topic.discovery, data)),
+        columns: seal_columns(options, income, data, t),
+        footer: tender_footer(topic, proved_on, options, income, data, t),
     }
 }
 
+/// The quiet Say card's words: its title, the finding, the prompt, one column per use and what
+/// every faction receives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuietSayCardText {
+    pub title: String,
+    pub name: String,
+    pub prompt: String,
+    pub columns: Vec<TenderColumn>,
+    pub gain: String,
+}
+
+/// The quiet Say card for `options`, `income` coming in a day before the use.
+pub fn quiet_say_card_text(
+    options: &[TenderOption],
+    income: Aether60,
+    data: &HomeData,
+    t: &HomeText,
+) -> QuietSayCardText {
+    let discovery = &topic_of(options, data).discovery;
+    QuietSayCardText {
+        title: t.line("quiet_say.title").to_owned(),
+        name: discovery_title(discovery, data, t),
+        prompt: t
+            .line("quiet_say.prompt")
+            .replace("{topic}", discovery_name(discovery, data)),
+        columns: seal_columns(options, income, data, t),
+        gain: t
+            .line("quiet_say.gain")
+            .replace("{aether}", &data.quiet_say.aether.to_string()),
+    }
+}
+
+fn seal_columns(
+    options: &[TenderOption],
+    income: Aether60,
+    data: &HomeData,
+    t: &HomeText,
+) -> Vec<TenderColumn> {
+    options
+        .iter()
+        .map(|option| tender_column(option, income, data, t))
+        .collect()
+}
+
+/// "PLA-2c Long Count".
+fn discovery_title(discovery: &str, data: &HomeData, t: &HomeText) -> String {
+    t.line("tender_card.discovery")
+        .replace("{id}", discovery)
+        .replace("{name}", discovery_name(discovery, data))
+}
+
+/// The research topic whose uses `options` offer.
+fn topic_of<'a>(options: &[TenderOption], data: &'a HomeData) -> &'a TopicRules {
+    options
+        .first()
+        .and_then(|option| data.use_row(&option.use_id))
+        .and_then(|row| data.jobs.research.topic(&row.discovery))
+        .expect("a card of seals offers the uses of a research topic")
+}
+
 /// "PLA-2c Long Count", "Proved at dusk, day 10", "Finder: Tidewardens - files free".
-fn tender_header(proved_on: Day, data: &HomeData, t: &HomeText) -> [String; 3] {
-    let discovery = &data.jobs.long_count.discovery;
+fn tender_header(topic: &TopicRules, proved_on: Day, data: &HomeData, t: &HomeText) -> [String; 3] {
+    let discovery = &topic.discovery;
     [
-        t.line("tender_card.discovery")
-            .replace("{id}", discovery)
-            .replace("{name}", discovery_name(discovery, data)),
+        discovery_title(discovery, data, t),
         t.line("tender_card.proved")
             .replace("{day}", &proved_on.to_string()),
         t.line("tender_card.finder")
@@ -1301,25 +1420,67 @@ fn tender_header(proved_on: Day, data: &HomeData, t: &HomeText) -> [String; 3] {
     ]
 }
 
-/// Who files if the finder does not, and what the rival answers (V2 L1540 to L1542).
-fn tender_footer(data: &HomeData, t: &HomeText) -> [String; 2] {
+/// What the Keepers file if the finder names nothing, and what the rival answers (V2 L1540 to
+/// L1542).
+fn tender_footer(
+    topic: &TopicRules,
+    proved_on: Day,
+    options: &[TenderOption],
+    income: Aether60,
+    data: &HomeData,
+    t: &HomeText,
+) -> [String; 2] {
     let rules = &data.tender;
-    let keepers = t
-        .line("tender_card.keepers")
-        .replace("{day}", &rules.keepers_by_day.to_string())
-        .replace("{area}", area_name(rules.keepers_area, t));
+    let keepers = keepers_warning(proved_on, options, income, data, t);
+    let rival_day = first_dawn_from(rules.rival_day, proved_on);
     let rival = t
         .line("tender_card.rival")
-        .replace("{day}", &rules.rival_day.to_string())
+        .replace("{day}", &rival_day.to_string())
         .replace("{rival}", faction_name(rules.rival, t))
-        .replace("{names}", area_name(rules.rival_names, t))
-        .replace("{if_named}", area_name(rules.rival_if_people, t))
+        .replace("{names}", area_name(topic.rival_names, t))
+        .replace("{if_named}", area_name(topic.rival_if_named, t))
         .replace("{weighing_day}", &rules.weighing_day.to_string())
         .replace("{ground}", &data.weighing.ground);
     [keepers, rival]
 }
 
-fn tender_column(option: &TenderOption, data: &HomeData, t: &HomeText) -> TenderColumn {
+/// The dawn on which a filing the rules hold until `from_day` falls for a finding proved at the
+/// dusk of `proved_on` (af_home `tender`).
+fn first_dawn_from(from_day: Day, proved_on: Day) -> Day {
+    from_day.max(proved_on + 1)
+}
+
+/// "If you name nothing, the Keepers file for the Planet: {use}.", with what that use moves.
+fn keepers_warning(
+    proved_on: Day,
+    options: &[TenderOption],
+    income: Aether60,
+    data: &HomeData,
+    t: &HomeText,
+) -> String {
+    let rules = &data.tender;
+    let option = options
+        .iter()
+        .find(|option| option.area == rules.keepers_area)
+        .expect("every research topic has a use in the Keepers' area");
+    let filed = tender_column(option, income, data, t);
+    t.line("tender_card.keepers")
+        .replace("{area}", &filed.area)
+        .replace("{use}", &filed.use_name)
+        .replace("{measures}", &filed.measures)
+        .replace("{aether}", &filed.aether)
+        .replace(
+            "{day}",
+            &first_dawn_from(rules.keepers_by_day, proved_on).to_string(),
+        )
+}
+
+fn tender_column(
+    option: &TenderOption,
+    income: Aether60,
+    data: &HomeData,
+    t: &HomeText,
+) -> TenderColumn {
     let row = data
         .use_row(&option.use_id)
         .unwrap_or_else(|| panic!("tree: {}: no such use", option.use_id));
@@ -1327,32 +1488,62 @@ fn tender_column(option: &TenderOption, data: &HomeData, t: &HomeText) -> Tender
         area: area_name(option.area, t).to_owned(),
         use_name: use_object_name(&option.use_id, data).to_owned(),
         object: object_kind(&row.object, t).to_owned(),
-        text: row.first_use.clone(),
+        text: what_it_brings(row, data, t),
         measures: tender_measures(option, row, data, t),
-        aether: tender_aether(option.effect.glean_per_day, data, t),
+        aether: tender_aether(option.effect.glean_per_day, income, t),
         mark: option
             .mark
             .clone()
             .unwrap_or_else(|| t.line("tender_card.none").to_owned()),
         at_home: t
-            .line(&format!("use_home_lines.{:?}", option.area))
+            .line(&format!("use_home_lines.{}", option.use_id))
             .to_owned(),
     }
 }
 
-/// What kind of use a built use is: "Service", "Work", "Method".
+/// What a use brings, as its column says it: the tree's first use, unless the catalog words it for
+/// what the Month's rules count (lead 24/12/2026).
+fn what_it_brings(row: &Use, data: &HomeData, t: &HomeText) -> String {
+    let words = t
+        .optional_line(&format!("card_lines.{}", row.id))
+        .unwrap_or(&row.first_use);
+    with_question_prices(words, row, data)
+}
+
+/// The catalog's `{prefix}.{use id}` line for `row`, its prices filled in.
+pub fn use_line(prefix: &str, row: &Use, data: &HomeData, t: &HomeText) -> String {
+    with_question_prices(t.line(&format!("{prefix}.{}", row.id)), row, data)
+}
+
+/// `words` about `row`'s use with the question's prices from the data: `{full}` what asking costs
+/// by itself, `{discounted}` what it costs once this use is built.
+fn with_question_prices(words: &str, row: &Use, data: &HomeData) -> String {
+    let question = &data.jobs.question;
+    let full = aether(question.aether.into());
+    let discounted = slice_effect(row, BuildFrom::Say, &data.free_use).study_price(
+        question.field,
+        question.tier,
+        full,
+    );
+    words
+        .replace("{full}", &whole_aether(full).to_string())
+        .replace("{discounted}", &whole_aether(discounted).to_string())
+}
+
+/// What kind of use a built use is: "Service", "Work", "Method", "Pattern".
 fn object_kind<'a>(object: &Object, t: &'a HomeText) -> &'a str {
     t.line(match object {
         Object::Method(_) => "objects.method",
         Object::Work(_) => "objects.work",
         Object::Service(_) => "objects.service",
         Object::Venture(_) => "objects.venture",
-        Object::Pattern(_) | Object::Common => panic!("a Tender names a built use"),
+        Object::Pattern(_) => "objects.pattern",
+        Object::Common => panic!("a Tender names a built use"),
     })
 }
 
 /// The slice's measure changes, then the Bench jobs' cut where the use makes one:
-/// "Hearth +3, Guard -1", "Guard +1, and every Bench job takes 20% fewer bench-days (...)".
+/// "Hearth +3, Guard -1", "Guard +1, and new Bench jobs take 20% less time (...)".
 fn tender_measures(option: &TenderOption, row: &Use, data: &HomeData, t: &HomeText) -> String {
     let parts = effect_words(&option.effect, row, data, t);
     if parts.is_empty() {
@@ -1396,9 +1587,9 @@ fn bench_cut_words(row: &Use, data: &HomeData, t: &HomeText) -> String {
         )
 }
 
-/// The Aether gleaned a day before and after the use: "15 -> 18 a day", "15 a day, unchanged".
-fn tender_aether(glean_change: i32, data: &HomeData, t: &HomeText) -> String {
-    let today = data.income.glean_per_day_aether;
+/// The Aether coming in a day before and after the use: "15 -> 18 a day", "15 a day, unchanged".
+fn tender_aether(glean_change: i32, income: Aether60, t: &HomeText) -> String {
+    let today = whole_aether(income);
     if glean_change == 0 {
         return t
             .line("tender_card.aether_same")
@@ -1406,7 +1597,7 @@ fn tender_aether(glean_change: i32, data: &HomeData, t: &HomeText) -> String {
     }
     t.line("tender_card.aether_change")
         .replace("{from}", &today.to_string())
-        .replace("{to}", &(today + glean_change).to_string())
+        .replace("{to}", &(today + i64::from(glean_change)).to_string())
 }
 
 /// A Tender card on the Vault, in the Tally Wall's "Faction: Area, Use" wording: "Ironcrown:
@@ -1425,9 +1616,14 @@ pub fn vault_line(t: &Tender, data: &HomeData, text: &HomeText) -> String {
 }
 
 /// The Sealing on the call banner (V2 L5479): the ground, the tide table and the question, in
-/// `text.ron`'s `sealing` order, the Weighing's ground filled in.
-pub fn sealing_lines(w: &Weighing, text: &HomeText) -> [String; 3] {
-    ["sealing.0", "sealing.1", "sealing.2"].map(|key| text.line(key).replace("{ground}", &w.ground))
+/// `text.ron`'s `sealing` order, the Weighing's ground and finding filled in.
+pub fn sealing_lines(w: &Weighing, data: &HomeData, text: &HomeText) -> [String; 3] {
+    let topic = discovery_name(&w.tenders[0].discovery, data);
+    ["sealing.0", "sealing.1", "sealing.2"].map(|key| {
+        text.line(key)
+            .replace("{ground}", &w.ground)
+            .replace("{topic}", topic)
+    })
 }
 
 /// The line the Table tells when the Keepers or the rival file a Tender (V2 L1540, L1541); the
@@ -1438,6 +1634,7 @@ pub fn filed_line(t: &Tender, data: &HomeData, text: &HomeText) -> Option<String
     } else if t.faction == data.tender.rival {
         let line = text
             .line("rival_line")
+            .replace("{topic}", discovery_name(&t.discovery, data))
             .replace("{area}", area_name(t.area, text))
             .replace("{use}", tender_use_name(t, data));
         Some(line)
@@ -1830,7 +2027,7 @@ pub struct BenchRow {
     pub now: String,
     pub was_fixed: bool,
     pub options: Vec<(Pick, PickWords)>,
-    opens_on: Pick,
+    opens_on: Option<Pick>,
 }
 
 /// A pick's label, and the line under it where the pick has one: a Ready a use row's bench-days
@@ -1851,10 +2048,10 @@ impl PickWords {
 }
 
 impl BenchRow {
-    /// Keep for a busy Bench; for a free one its first job it can be given, Idle when it has none
-    /// (owner, 23/12/2026).
-    pub fn default_pick(&self) -> &Pick {
-        &self.opens_on
+    /// Keep for a busy Bench; for a free one the first job it can be given that costs nothing,
+    /// and nothing where it has none (owner 24/12/2026, question 177c650c).
+    pub fn default_pick(&self) -> Option<&Pick> {
+        self.opens_on.as_ref()
     }
 }
 
@@ -1904,59 +2101,59 @@ fn bench_panel_title(benches: &[Bench; 2], text: &HomeText) -> Option<String> {
     }
 }
 
-/// The job each free Bench opens on: the first it is offered that the sim lets it take once the
-/// Benches before it have theirs. None for a busy Bench, which is offered nothing.
+/// The free job each free Bench opens on once the Benches before it have theirs. None for a busy
+/// Bench, which is offered nothing.
 fn first_jobs(sim: &HomeSim) -> [Option<JobChoice>; 2] {
-    let mut scratch = scratch_home(sim, sim.ledger().aether);
+    let mut scratch = scratch_home(sim);
     std::array::from_fn(|index| {
         let bench = sim.ledger().benches[index].id;
-        give_first_job(&mut scratch, bench, sim.offers(bench))
+        give_first_free_job(sim, &mut scratch, bench)
     })
 }
 
 /// The panel's picks once the player has picked `pick` for the Bench of `row`. The other Bench keeps
 /// its pick, unless that job can no longer be given beside the new one: then it takes its next that
-/// costs nothing, as a click on one Bench must not spend Aether on the other.
-pub fn picks_after(sim: &HomeSim, picks: &[Pick; 2], row: usize, pick: &Pick) -> [Pick; 2] {
+/// costs nothing, or none, as a click on one Bench must not spend Aether on the other.
+pub fn picks_after(
+    sim: &HomeSim,
+    picks: &[Option<Pick>; 2],
+    row: usize,
+    pick: &Pick,
+) -> [Option<Pick>; 2] {
     let benches = &sim.ledger().benches;
-    let mut scratch = scratch_home(sim, sim.ledger().aether);
+    let mut scratch = scratch_home(sim);
     if let Pick::Job(job) = pick {
         give_if_allowed(&mut scratch, benches[row].id, job);
     }
     std::array::from_fn(|index| {
         if index == row {
-            return pick.clone();
+            return Some(pick.clone());
         }
         let bench = benches[index].id;
-        let Pick::Job(job) = &picks[index] else {
+        let Some(Pick::Job(job)) = &picks[index] else {
             return picks[index].clone();
         };
         if give_if_allowed(&mut scratch, bench, job) {
             return picks[index].clone();
         }
-        let mut free = sim.offers(bench);
-        free.retain(|job| cost_of(sim, bench, job) == 0);
-        give_first_job(&mut scratch, bench, free).map_or(Pick::Idle, Pick::Job)
+        give_first_free_job(sim, &mut scratch, bench).map(Pick::Job)
     })
 }
 
-/// Gives `bench` the first of its `offers` that `scratch` allows, and names it.
-fn give_first_job(
-    scratch: &mut HomeSim,
-    bench: BenchId,
-    offers: Vec<JobChoice>,
-) -> Option<JobChoice> {
-    offers
+/// Gives `bench` the first job it is offered that costs nothing and that `scratch` allows, and
+/// names it.
+fn give_first_free_job(sim: &HomeSim, scratch: &mut HomeSim, bench: BenchId) -> Option<JobChoice> {
+    sim.offers(bench)
         .into_iter()
+        .filter(|job| sim.price(job) == 0)
         .find(|job| give_if_allowed(scratch, bench, job))
 }
 
-/// A copy of `sim` holding `purse`, to try orders on, so that the sim's own rules answer. The Say
-/// card's Continue opens the panel before its dismissal reaches the sim, so the copy dismisses the
-/// Say first; with no Say open that order changes nothing.
-fn scratch_home(sim: &HomeSim, purse: Aether60) -> HomeSim {
-    let mut save = sim.save();
-    save.state.ledger.aether = purse;
+/// A copy of `sim` to try orders on, so that the sim's own rules answer. The Say card's Continue
+/// opens the panel before its dismissal reaches the sim, so the copy dismisses the Say first; with
+/// no Say open that order changes nothing.
+fn scratch_home(sim: &HomeSim) -> HomeSim {
+    let save = sim.save();
     let mut scratch = HomeSim::from_save(sim.data().clone(), save, sim.pack().cloned())
         .expect("a running home loads from its own save");
     order(&mut scratch, HomeAction::Dismiss(Prompt::Say));
@@ -1981,15 +2178,6 @@ fn give_if_allowed(scratch: &mut HomeSim, bench: BenchId, job: &JobChoice) -> bo
     allowed
 }
 
-/// What giving `job` to `bench` takes from the purse: a copy with a deep purse takes the job, and
-/// what is missing from it then is the cost, whether or not the player's own purse could pay.
-fn cost_of(sim: &HomeSim, bench: BenchId, job: &JobChoice) -> Aether60 {
-    const DEEP_PURSE: Aether60 = Aether60::MAX / 2;
-    let mut scratch = scratch_home(sim, DEEP_PURSE);
-    give_if_allowed(&mut scratch, bench, job);
-    DEEP_PURSE - scratch.ledger().aether
-}
-
 fn bench_row(
     sim: &HomeSim,
     bench: &Bench,
@@ -2003,27 +2191,23 @@ fn bench_row(
         .map(|_| (Pick::Keep, PickWords::one_line(t.line("bench_panel.keep"))));
     let idle = (Pick::Idle, PickWords::one_line(t.line("bench_panel.idle")));
     let jobs = sim.offers(bench.id).into_iter().map(|job| {
-        let words = panel_job_words(sim, bench.id, &job, t);
+        let words = panel_job_words(sim, &job, t);
         (Pick::Job(job), words)
     });
     let nets = &data.jobs.mending_nets;
-    let unchanged = if bench.project.is_some() {
-        Pick::Keep
-    } else {
-        Pick::Idle
-    };
+    let kept = bench.project.map(|_| Pick::Keep);
     BenchRow {
         bench: bench.id,
         now: now.to_owned(),
         was_fixed: bench.id.0 == nets.fixed_bench && sim.ledger().day > nets.fixed_to_day,
         options: keep.into_iter().chain([idle]).chain(jobs).collect(),
-        opens_on: first_job.map_or(unchanged, Pick::Job),
+        opens_on: first_job.map(Pick::Job).or(kept),
     }
 }
 
 /// An offered job's words on the panel: those of every list, and under a job that takes Aether
-/// what it takes, since the panel may open with that job picked.
-fn panel_job_words(sim: &HomeSim, bench: BenchId, job: &JobChoice, t: &HomeText) -> PickWords {
+/// what it takes, since the player may pick that job.
+fn panel_job_words(sim: &HomeSim, job: &JobChoice, t: &HomeText) -> PickWords {
     let words = offered_job_words(sim, job, t);
     let cost_line = match job {
         JobChoice::Research { discovery } => research_cost_line(sim, discovery, t),
@@ -2031,7 +2215,7 @@ fn panel_job_words(sim: &HomeSim, bench: BenchId, job: &JobChoice, t: &HomeText)
         // Neither takes Aether; a Ready a use row's second line states its bench-days.
         JobChoice::MendingNets | JobChoice::ReadyUse { .. } => return words,
     };
-    let cost = cost_of(sim, bench, job);
+    let cost = sim.price(job);
     PickWords {
         meta: (cost > 0).then(|| cost_line.replace("{aether}", &whole_aether(cost).to_string())),
         ..words
@@ -2048,8 +2232,9 @@ fn research_cost_line(sim: &HomeSim, discovery: &str, t: &HomeText) -> String {
 }
 
 /// The plain summary after "Close the Month" (M14 Task 10, MOCK SummaryCard's order and words): the
-/// Say, the measures at day 1 and at the close, V2's three Aims each met or missed, and the purse.
-/// A Month closed with no Say has no Say line. The fourth Aim is `summary_v3_lines`'s.
+/// Say, each finding settled quietly, the measures at day 1 and at the close, V2's three Aims each
+/// met or missed, and the purse. A Month closed with no Say has no Say line. The fourth Aim is
+/// `summary_v3_lines`'s.
 pub fn summary_dialog_lines(s: &Summary, data: &HomeData, text: &HomeText) -> Vec<String> {
     let say = s.say.as_ref().map(|(holder, area, use_id)| {
         text.line("summary_say")
@@ -2061,6 +2246,11 @@ pub fn summary_dialog_lines(s: &Summary, data: &HomeData, text: &HomeText) -> Ve
             .replace("{holder}", faction_name(*holder, text))
     });
     let mut lines: Vec<String> = say.into_iter().collect();
+    lines.extend(s.quiet_says.iter().map(|quiet| {
+        text.line("summary_quiet_say")
+            .replace("{topic}", discovery_name(&quiet.discovery, data))
+            .replace("{area}", area_name(quiet.area, text))
+    }));
     lines.push(text.line("summary_measures_head").to_owned());
     lines.extend(measure_rows(&s.start, &s.end, text));
     lines.push(text.line("summary_aims_head").to_owned());
@@ -2467,6 +2657,7 @@ fn runs(running: &Job, job: &JobChoice) -> bool {
 mod tests {
     use super::*;
     use crate::home::{
+        cards::card_homes::weighed_salt_sim,
         covenant_scene::say_homes::{SAY_FIXTURES, at_the_say, staged_save},
         hud_model::alert_for,
         layout::builtin_table,
@@ -2931,6 +3122,7 @@ mod tests {
             label(PegMark::ShelfReady { plot: PlotId(0) }),
             "Garden shelf ready"
         );
+        assert_eq!(label(PegMark::QuietSay), "Quiet Say");
     }
 
     #[test]
@@ -3498,7 +3690,13 @@ mod tests {
         let sim = proved_sim();
         let data = sim.data();
         let text = HomeText::builtin().unwrap();
-        let t = tender_card_text(&options(&state_of(&sim), data), 10, data, &text);
+        let t = tender_card_text(
+            &options(&state_of(&sim), data),
+            10,
+            sim.income_per_day(),
+            data,
+            &text,
+        );
         assert_eq!(t.columns[0].measures, "Hearth +3, Guard -1");
         assert_eq!(
             (t.columns[0].aether.as_str(), t.columns[0].mark.as_str()),
@@ -3521,7 +3719,8 @@ mod tests {
         assert_eq!(t.columns[2].aether, "15 a day, unchanged");
         assert_eq!(
             t.footer[0],
-            "If none is filed by dawn of day 11, the Keepers file Planet."
+            "If you name nothing, the Keepers file for the Planet: Fallow Trim. Measures: Guard +2, \
+             Hearth -1. Aether: 15 -> 13 a day. They file at dawn of day 11."
         );
         assert_eq!(
             confirm_label(Area::People, &text),
@@ -3535,7 +3734,13 @@ mod tests {
         let sim = proved_sim();
         let data = sim.data();
         let options = options(&state_of(&sim), data);
-        let t = tender_card_text(&options, 10, data, &HomeText::builtin().unwrap());
+        let t = tender_card_text(
+            &options,
+            10,
+            aether(15),
+            data,
+            &HomeText::builtin().unwrap(),
+        );
         assert_eq!(t.title, "Tender at the Vault - break one seal");
         assert_eq!(
             t.header,
@@ -3561,7 +3766,7 @@ mod tests {
         }
         assert_eq!(
             t.columns[2].measures,
-            "Guard +1, and every Bench job takes 20% fewer bench-days (Mending nets 8, Ready a use 4)"
+            "Guard +1, and new Bench jobs take 20% less time (Mending nets 8, Ready a use 4)"
         );
         assert_eq!(
             t.columns[1].at_home,
@@ -3571,6 +3776,48 @@ mod tests {
             t.footer[1],
             "On day 11 Ironcrown files a rival Tender for a different area: People, or Science if you name People. The Weighing is on day 15 at Cinder Strait."
         );
+    }
+
+    #[test]
+    fn the_tender_card_names_the_days_the_sim_files_on() {
+        use af_home::{ids::BenchId, tender::options, time::dusk_of};
+        for (from_day, proof_day, filing_day) in [(1, 10, 11), (4, 13, 14)] {
+            let mut sim = testkit::home();
+            testkit::dismiss_start_card(&mut sim);
+            testkit::run_quietly_to_tick(&mut sim, dawn_of(from_day) + 1);
+            let long_count = JobChoice::Research {
+                discovery: "PLA-2c".into(),
+            };
+            testkit::act_accepted(
+                &mut sim,
+                HomeAction::Assign {
+                    bench: BenchId(0),
+                    job: long_count,
+                },
+            );
+            testkit::run_to_tick(&mut sim, dusk_of(proof_day) + 1);
+            let data = sim.data().clone();
+            let offered = options(&testkit::state_of(&sim), &data);
+            let card = tender_card_text(
+                &offered,
+                sim.ledger().day,
+                sim.income_per_day(),
+                &data,
+                &HomeText::builtin().unwrap(),
+            );
+
+            testkit::run_to_tick(&mut sim, dawn_of(proof_day + 1) + 1);
+
+            let filed = &sim.ledger().tenders;
+            assert_eq!(
+                [filed[0].day_filed, filed[1].day_filed],
+                [filing_day, filing_day]
+            );
+            let keepers = format!("They file at dawn of day {filing_day}.");
+            assert!(card.footer[0].ends_with(&keepers), "{}", card.footer[0]);
+            let rival = format!("On day {filing_day} Ironcrown files");
+            assert!(card.footer[1].starts_with(&rival), "{}", card.footer[1]);
+        }
     }
 
     fn say_people_win_card() -> SayCardText {
@@ -3862,6 +4109,7 @@ mod tests {
             labels(&p.rows[0]),
             [
                 "Idle",
+                "Storm Salt",
                 "Ready a use: Fallow Trim",
                 "Ready a use: Season Tables",
                 "Ask a question: weather",
@@ -3881,7 +4129,15 @@ mod tests {
         assert_eq!(p.hint, "Choose one job for each Bench, then press Assign.");
         // V2 L1569 writes the title of two free Benches; the rest is the mockup's or our wording.
         assert!(!text.entry("bench_panel.title").draft);
-        for key in ["title_one", "hint", "was_fixed", "keep", "idle", "assign"] {
+        for key in [
+            "title_one",
+            "hint",
+            "was_fixed",
+            "keep",
+            "idle",
+            "assign",
+            "pick_a_job",
+        ] {
             assert!(text.entry(&format!("bench_panel.{key}")).draft, "{key}");
         }
         assert_eq!(
@@ -3904,6 +4160,7 @@ mod tests {
             labels(&p.rows[0]),
             [
                 "Idle",
+                "Storm Salt",
                 "Ready a use: Fallow Trim",
                 "Ready a use: Season Tables"
             ]
@@ -3911,7 +4168,7 @@ mod tests {
         assert_eq!(labels(&p.rows[1]), ["Keep its job", "Idle"]);
         assert_eq!(
             (p.rows[0].default_pick(), p.rows[1].default_pick()),
-            (&ready_pick("PLA-2c.Planet"), &Pick::Keep)
+            (Some(&ready_pick("PLA-2c.Planet")), Some(&Pick::Keep))
         );
         assert_eq!(
             p.notes,
@@ -3944,7 +4201,7 @@ mod tests {
                 (Pick::Idle, PickWords::default()),
                 (Pick::Job(job), PickWords::default()),
             ],
-            opens_on: Pick::Idle,
+            opens_on: None,
         };
         let nets_only = [row(JobChoice::MendingNets), row(JobChoice::MendingNets)];
         assert_eq!(job_notes(&nets_only, &data, &text).len(), 1);
@@ -4037,13 +4294,13 @@ mod tests {
         })
     }
 
-    fn defaults_of(sim: &HomeSim) -> [Pick; 2] {
+    fn defaults_of(sim: &HomeSim) -> [Option<Pick>; 2] {
         let panel = bench_panel(sim, &HomeText::builtin().unwrap()).expect("a Bench is free");
-        panel.rows.each_ref().map(|row| row.default_pick().clone())
+        panel.rows.each_ref().map(|row| row.default_pick().cloned())
     }
 
     /// Day 1 with the start card put away and `purse` whole Aether: Bench 1 is free and offered
-    /// Long Count alone, Bench 2 mends its nets.
+    /// the two topics, Bench 2 mends its nets.
     fn day_one_with(purse: i64) -> HomeSim {
         let mut sim = testkit::home();
         testkit::dismiss_start_card(&mut sim);
@@ -4065,7 +4322,10 @@ mod tests {
         // The Say card's Continue opens the panel before the dismissal reaches the sim.
         let sim = staged_save("say_people_win");
         assert!(sim.blocked());
-        assert_eq!(defaults_of(&sim), [ready_pick("PLA-2c.Planet"), Pick::Keep]);
+        assert_eq!(
+            defaults_of(&sim),
+            [Some(ready_pick("PLA-2c.Planet")), Some(Pick::Keep)]
+        );
     }
 
     #[test]
@@ -4073,12 +4333,15 @@ mod tests {
         let sim = both_free(None);
         let mut data = sim.data().clone();
         // Both halls ready uses and nothing else, so both lists start on the same use.
-        data.jobs.hall_jobs[1] = vec![JobKind::ReadyUse];
+        data.jobs.hall_jobs = vec![vec![JobKind::ReadyUse], vec![JobKind::ReadyUse]];
         let sim = testkit::from_state(data, sim.setup().clone(), testkit::state_of(&sim));
         assert_eq!(sim.offers(BenchId(1))[0], sim.offers(BenchId(0))[0]);
         assert_eq!(
             defaults_of(&sim),
-            [ready_pick("PLA-2c.Planet"), ready_pick("PLA-2c.Science")]
+            [
+                Some(ready_pick("PLA-2c.Planet")),
+                Some(ready_pick("PLA-2c.Science"))
+            ]
         );
     }
 
@@ -4092,10 +4355,13 @@ mod tests {
         let opened = defaults_of(&sim);
 
         let taken = picks_after(&sim, &opened, 1, &planet);
-        assert_eq!(taken, [science, planet.clone()]);
+        assert_eq!(taken, [Some(science), Some(planet.clone())]);
         // A pick that takes nothing from the other Bench leaves it alone, Idle included.
-        let idle = [Pick::Idle, opened[1].clone()];
-        assert_eq!(picks_after(&sim, &idle, 1, &planet), [Pick::Idle, planet]);
+        let idle = [Some(Pick::Idle), opened[1].clone()];
+        assert_eq!(
+            picks_after(&sim, &idle, 1, &planet),
+            [Some(Pick::Idle), Some(planet)]
+        );
     }
 
     #[test]
@@ -4111,14 +4377,14 @@ mod tests {
         let sim = HomeSim::from_save(data, save, Some(test_pack())).unwrap();
         let planet = ready_pick("PLA-2c.Planet");
         let opened = defaults_of(&sim);
-        assert_eq!(opened, [planet.clone(), Pick::Idle]);
+        assert_eq!(opened, [Some(planet.clone()), None]);
         assert!(matches!(
             sim.offers(BenchId(0))[1],
             JobChoice::AskQuestion { .. }
         ));
 
         let taken = picks_after(&sim, &opened, 1, &planet);
-        assert_eq!(taken, [Pick::Idle, planet]);
+        assert_eq!(taken, [None, Some(planet)]);
     }
 
     #[test]
@@ -4128,7 +4394,7 @@ mod tests {
         data.jobs.hall_jobs[0] = vec![JobKind::MendingNets];
         let sim = testkit::from_state(data, sim.setup().clone(), testkit::state_of(&sim));
         let nets = Pick::Job(JobChoice::MendingNets);
-        assert_eq!(defaults_of(&sim), [nets.clone(), nets]);
+        assert_eq!(defaults_of(&sim), [Some(nets.clone()), Some(nets)]);
     }
 
     /// `sim`, waiting at the Say, run on until Bench 2's nets round has ended too.
@@ -4150,7 +4416,8 @@ mod tests {
         ];
         homes.extend(SAY_FIXTURES.map(|name| (name, run_on_until_both_free(at_the_say(name)))));
         for (name, mut sim) in homes {
-            let commands: Vec<HomeCommand> = panel_commands(&sim, &defaults_of(&sim))
+            let picks = defaults_of(&sim).map(|pick| pick.expect("a free job on each Bench"));
+            let commands: Vec<HomeCommand> = panel_commands(&sim, &picks)
                 .into_iter()
                 .map(|action| HomeCommand {
                     tick: sim.tick(),
@@ -4164,9 +4431,34 @@ mod tests {
     }
 
     #[test]
-    fn a_job_the_purse_cannot_pay_is_not_picked() {
-        assert_eq!(defaults_of(&day_one_with(199)), [Pick::Idle, Pick::Keep]);
-        assert_eq!(defaults_of(&day_one_with(200)), [long_count(), Pick::Keep]);
+    fn on_day_1_neither_topic_is_marked_whatever_the_purse() {
+        for purse in [199, 200, 800] {
+            let sim = day_one_with(purse);
+            assert_eq!(sim.offers(BenchId(0)).len(), 2, "{purse}");
+            assert_eq!(defaults_of(&sim), [None, Some(Pick::Keep)], "{purse}");
+        }
+    }
+
+    #[test]
+    fn on_day_15_the_second_topic_is_not_marked() {
+        let mut sim = testkit::home();
+        testkit::start_day1(&mut sim);
+        testkit::run_quietly_to_tick(&mut sim, af_home::time::dawn_of(15));
+        let storm_salt = JobChoice::Research {
+            discovery: "PLA-2d".into(),
+        };
+        assert_eq!(sim.offers(BenchId(0)), [storm_salt]);
+        assert_eq!(defaults_of(&sim), [None, Some(Pick::Keep)]);
+    }
+
+    #[test]
+    fn a_bench_without_a_free_job_has_nothing_marked() {
+        let sim = both_free(None);
+        let mut data = sim.data().clone();
+        data.jobs.hall_jobs[1] = vec![JobKind::Research];
+        let sim = testkit::from_state(data, sim.setup().clone(), testkit::state_of(&sim));
+        assert_eq!(sim.offers(BenchId(1)).len(), 1);
+        assert_eq!(defaults_of(&sim), [Some(ready_pick("PLA-2c.Planet")), None]);
     }
 
     #[test]
@@ -4198,7 +4490,7 @@ mod tests {
         }
         let panel = bench_panel(&sim, &HomeText::builtin().unwrap()).unwrap();
         assert_eq!(words_of(&panel.rows[0], &long_count()).meta, None);
-        assert_eq!(panel.rows[0].default_pick(), &long_count());
+        assert_eq!(panel.rows[0].default_pick(), Some(&long_count()));
     }
 
     #[test]
@@ -4212,6 +4504,7 @@ mod tests {
                 measures: vec![(Measure::Hearth, 1), (Measure::Guard, -1)],
                 glean_per_day: 3,
                 bench_cut: false,
+                study_discounts: vec![],
             },
         };
         let l = use_button_lines(&board, "Season Board", aether(0), &t);
@@ -4237,6 +4530,7 @@ mod tests {
                 measures: vec![(Measure::Guard, 1), (Measure::Hearth, -1)],
                 glean_per_day: -2,
                 bench_cut: false,
+                study_discounts: vec![],
             },
         };
         let short = use_button_lines(&trim, "Fallow Trim", aether(100) - 1, &t);
@@ -4281,10 +4575,33 @@ mod tests {
                 "Aims",
                 "Hearth 58 or more: 57, missed",
                 "Guard 60 or more: 61, met",
-                "300 Aether in the purse: 910, met",
+                "800 Aether in the purse: 910, met",
                 "Aether: 910",
             ]
         ); // its purse has paid the 120 of the quiet answers (V2 L1570 to L1576)
+    }
+
+    #[test]
+    fn the_summary_names_the_finding_settled_quietly() {
+        let mut s = free_use_close_summary();
+        s.quiet_says = vec![af_home::ledger::QuietSay {
+            discovery: "PLA-2d".into(),
+            area: Area::War,
+            use_id: "PLA-2d.War".into(),
+            day: 26,
+        }];
+        let lines = summary_dialog_lines(
+            &s,
+            &HomeData::builtin().unwrap(),
+            &HomeText::builtin().unwrap(),
+        );
+        assert_eq!(
+            lines[..2],
+            [
+                "The Say: Long Count, named for Science (Tidewardens)",
+                "Storm Salt: first used for War. Nobody objected.",
+            ]
+        );
     }
 
     /// `free_use_close`'s summary as if its Month had proved `test:w1`.
@@ -4377,7 +4694,8 @@ mod tests {
                     "A question asked and answered".into(),
                 ],
                 first_step:
-                    "First: pick up Long Count on the tree wall and drop it on Bench 1's hall."
+                    "First: choose a topic on the tree wall, Long Count or Storm Salt, and drop it \
+                     on Bench 1's hall."
                         .into(),
                 begin: "Begin".into(),
             }
@@ -4449,7 +4767,7 @@ mod tests {
         assert!(
             lines
                 .iter()
-                .any(|l| l.starts_with("300 Aether in the purse: ")),
+                .any(|l| l.starts_with("800 Aether in the purse: ")),
             "{lines:?}"
         );
     }
@@ -4598,11 +4916,12 @@ mod tests {
                 measures: vec![],
                 glean_per_day: 0,
                 bench_cut: true,
+                study_discounts: vec![],
             },
         };
         assert_eq!(
             use_button_lines(&tables, "Season Tables", aether(100), &t).effect,
-            "No measure moves. Every Bench job takes 20% fewer bench-days. No Mark."
+            "No measure moves. New Bench jobs take 20% less time. No Mark."
         );
     }
 
@@ -4711,7 +5030,9 @@ mod tests {
 
     fn long_count_tender(faction: Faction, area: Area, by_keepers: bool) -> Tender {
         Tender {
-            discovery: HomeData::builtin().unwrap().jobs.long_count.discovery,
+            discovery: HomeData::builtin().unwrap().jobs.research.topics[0]
+                .discovery
+                .clone(),
             faction,
             area,
             day_filed: 11,
@@ -4772,9 +5093,93 @@ mod tests {
     }
 
     #[test]
+    fn the_header_and_the_panel_say_180_under_weighed_salt_and_the_question_takes_180() {
+        let text = HomeText::builtin().unwrap();
+        let mut sim = weighed_salt_sim();
+        assert_eq!(
+            crate::home::views::tier2_header(&sim, &text),
+            "Tier 2 - an open card costs 180 Aether, 10 bench-days"
+        );
+        let panel = bench_panel(&sim, &text).expect("a Bench is free");
+        let weather = Pick::Job(JobChoice::AskQuestion {
+            tag: "weather".into(),
+        });
+        assert_eq!(
+            words_of(&panel.rows[0], &weather).meta.as_deref(),
+            Some("Ask a question costs 180 Aether, once per save; it changes no measure.")
+        );
+
+        let purse = sim.ledger().aether;
+        ask(&mut sim, "weather");
+
+        assert_eq!(purse - sim.ledger().aether, aether(180));
+    }
+
+    #[test]
+    fn a_card_line_no_card_reads_is_refused_by_name() {
+        let mistyped = TEXT_RON.replacen(
+            "\"card_lines.PLA-2d.War\":",
+            "\"card_lines.PLA-2c.Peple\": (text: \"x\", source: \"test\"),\n    \
+             \"card_lines.PLA-2d.War\":",
+            1,
+        );
+        let error = HomeText::parse_catalog(&mistyped).unwrap_err().to_string();
+        assert!(error.contains("card_lines.PLA-2c.Peple"), "{error}");
+    }
+
+    fn storm_salt_tender(faction: Faction, area: Area) -> Tender {
+        Tender {
+            discovery: "PLA-2d".into(),
+            ..long_count_tender(faction, area, false)
+        }
+    }
+
+    #[test]
+    fn the_tender_card_and_the_rivals_line_name_storm_salt_and_its_uses() {
+        use af_home::{ledger::DiscoveryState, tender::options};
+        let (data, text) = (HomeData::builtin().unwrap(), HomeText::builtin().unwrap());
+        let mut state = testkit::state_of(&testkit::home());
+        let proved = ("PLA-2d".to_owned(), DiscoveryState::Proved);
+        state.ledger.discoveries.extend([proved]);
+        state.ledger.prompts = vec![Prompt::Tender];
+
+        let card = tender_card_text(&options(&state, &data), 10, aether(15), &data, &text);
+
+        assert_eq!(card.header[0], "PLA-2d Storm Salt");
+        assert!(card.prompt.contains("Storm Salt"), "{}", card.prompt);
+        assert!(!card.prompt.contains("Long Count"), "{}", card.prompt);
+        assert!(
+            card.footer[0].contains("for the Planet: Salt the Race."),
+            "{}",
+            card.footer[0]
+        );
+        assert!(
+            card.footer[1].contains("War, or Science if you name War."),
+            "{}",
+            card.footer[1]
+        );
+        let rival = storm_salt_tender(Faction::Ironcrown, Area::War);
+        assert_eq!(
+            filed_line(&rival, &data, &text).as_deref(),
+            Some("Ironcrown files a rival Tender: Storm Salt for War, Salt-packed Seals.")
+        );
+    }
+
+    #[test]
+    fn the_sealing_asks_about_storm_salt_at_its_weighing() {
+        let text = HomeText::builtin().unwrap();
+        let mut weighed = weighing();
+        for tender in &mut weighed.tenders {
+            tender.discovery = "PLA-2d".into();
+        }
+        let lines = sealing_lines(&weighed, &HomeData::builtin().unwrap(), &text);
+        assert_eq!(lines[2], "What is Storm Salt first used for?");
+    }
+
+    #[test]
     fn the_sealing_is_the_ground_the_tide_table_and_the_question() {
         let text = HomeText::builtin().unwrap();
-        let s = sealing_lines(&weighing(), &text);
+        let s = sealing_lines(&weighing(), &HomeData::builtin().unwrap(), &text);
         assert_eq!(
             (s[0].as_str(), s[2].as_str()),
             (

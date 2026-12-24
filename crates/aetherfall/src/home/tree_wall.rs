@@ -5,7 +5,10 @@
 //! Beside the cards hangs the "Ask a question" tile (M16 Task 11; V3 L6054, L6060): a pressed tag
 //! makes it a job to drag or right-click onto a Bench, exactly as a card's research.
 
-use af_cards::tags::{builtin_tags, tag as tag_row};
+use af_cards::{
+    tags::{builtin_tags, tag as tag_row},
+    use_row::Area,
+};
 use af_home::{
     command::HomeAction, ids::BenchId, jobs::JobChoice, ledger::Bench, question::last_day_to_ask,
     sim::HomeSim,
@@ -24,6 +27,7 @@ use super::{
     BELOW_TOP_ROW_PX, HomeScene,
     driver::{HomeGame, HomeLook, HomeReplay, HomeSystems},
     hud::area_ink,
+    hud_format::whole_aether,
     input::{ClickSolids, place_under},
     layout::Place,
     library::spawn_label_pill,
@@ -54,7 +58,11 @@ const KEY_LINE_ROOM_PX: f32 = 50.0;
 const MIN_VIEWPORT_PX: f32 = 160.;
 const SCROLL_LINE_PX: f32 = 40.;
 const PANEL_MAX_WIDTH_PERCENT: f32 = 96.0;
-const CARD_WIDTH_PX: f32 = 150.0;
+const TIER_1_CARD_WIDTH_PX: f32 = 150.0;
+/// A card a Bench can research says what each area gets, so it takes the room its held neighbours
+/// can spare: the row is as wide as four equal cards.
+const TOPIC_CARD_WIDTH_PX: f32 = 192.0;
+const HELD_CARD_WIDTH_PX: f32 = 108.0;
 const FIELD_WIDTH_PX: f32 = 120.0;
 /// Leave two lines for the hint between Close and the first target.
 const TARGET_WIDTH_PX: f32 = 284.0;
@@ -67,10 +75,9 @@ const TARGET_HEIGHT_PX: f32 = 52.0;
 const TAG_HEIGHT_PX: f32 = 32.0;
 const GAP_PX: f32 = 8.0;
 const COLUMN_GAP_PX: f32 = CARD_INSET_PX;
-/// Tier 2 has the most cards of the two tiers.
-const CARDS_IN_WIDEST_TIER: f32 = 4.0;
+/// Tier 2, the wider of the two tiers: two held cards and two topics.
 const PLANETARY_WIDTH_PX: f32 =
-    CARDS_IN_WIDEST_TIER * CARD_WIDTH_PX + (CARDS_IN_WIDEST_TIER - 1.0) * SECTION_GAP_PX;
+    2.0 * HELD_CARD_WIDTH_PX + 2.0 * TOPIC_CARD_WIDTH_PX + 3.0 * SECTION_GAP_PX;
 const CARDS_AND_TILE_WIDTH_PX: f32 = PLANETARY_WIDTH_PX + COLUMN_GAP_PX + TILE_WIDTH_PX;
 /// The three columns side by side, inside the panel's padding and border.
 const PANEL_WIDTH_PX: f32 = CARDS_AND_TILE_WIDTH_PX
@@ -723,7 +730,7 @@ fn spawn_planetary_column(columns: &mut ChildSpawnerCommands, wall: WallLook, ca
                     ));
                     row.spawn(styled_text(
                         wall.theme,
-                        tier2_header(wall.sim.data(), wall.text),
+                        tier2_header(wall.sim, wall.text),
                         TextStyle::Note,
                     ));
                 });
@@ -754,12 +761,45 @@ fn cards_row() -> impl Bundle {
     )
 }
 
-/// One card: id, name, Long Count's fiction label (R114), state, the common use's text
-/// and the areas in words. Only the card node takes the pointer, so a drag that begins anywhere on
-/// it drags the card.
+fn card_width_px(card: &CardView, is_topic: bool) -> f32 {
+    match (card.tier, is_topic) {
+        (_, true) => TOPIC_CARD_WIDTH_PX,
+        (2, false) => HELD_CARD_WIDTH_PX,
+        _ => TIER_1_CARD_WIDTH_PX,
+    }
+}
+
+/// The card's id and its name, on one line where both fit.
+fn spawn_card_heading(face: &mut ChildSpawnerCommands, wall: WallLook, card: &CardView) {
+    let row = Node {
+        flex_wrap: FlexWrap::Wrap,
+        align_items: AlignItems::Center,
+        column_gap: px(TITLE_TEXT_GAP_PX),
+        row_gap: px(TITLE_TEXT_GAP_PX),
+        ..default()
+    };
+    face.spawn((row, Pickable::IGNORE)).with_children(|row| {
+        row.spawn(styled_text(wall.theme, card.id.clone(), TextStyle::Figure))
+            .insert((TextLayout::no_wrap(), LineHeight::Px(CAPTION_LINE_PX)));
+        let mut name = row.spawn(styled_text(
+            wall.theme,
+            card.name.clone(),
+            TextStyle::CardTitle,
+        ));
+        name.insert(TextLayout::linebreak(LineBreak::WordBoundary));
+        if is_locked(wall.sim.data(), &card.id) {
+            name.insert(TextColor(DISABLED_TEXT));
+        }
+    });
+}
+
+/// One card: id, name, a research topic's fiction label (R114), state, the common use's text and
+/// what each area gets or the areas in words. Only the card node takes the pointer, so a drag that
+/// begins anywhere on it drags the card.
 fn spawn_card(row: &mut ChildSpawnerCommands, wall: WallLook, card: &CardView) {
+    let is_topic = wall.sim.data().jobs.research.topic(&card.id).is_some();
     let node = Node {
-        width: px(CARD_WIDTH_PX),
+        width: px(card_width_px(card, is_topic)),
         flex_shrink: 0.0,
         flex_direction: FlexDirection::Column,
         row_gap: px(TITLE_TEXT_GAP_PX),
@@ -772,18 +812,8 @@ fn spawn_card(row: &mut ChildSpawnerCommands, wall: WallLook, card: &CardView) {
         .observe(release_card)
         .observe(assign_on_secondary_click)
         .with_children(|face| {
-            face.spawn(styled_text(wall.theme, card.id.clone(), TextStyle::Figure))
-                .insert((TextLayout::no_wrap(), LineHeight::Px(CAPTION_LINE_PX)));
-            let mut name = face.spawn(styled_text(
-                wall.theme,
-                card.name.clone(),
-                TextStyle::CardTitle,
-            ));
-            name.insert(TextLayout::linebreak(LineBreak::WordBoundary));
-            if is_locked(wall.sim.data(), &card.id) {
-                name.insert(TextColor(DISABLED_TEXT));
-            }
-            if card.id == wall.sim.data().jobs.long_count.discovery {
+            spawn_card_heading(face, wall, card);
+            if is_topic {
                 let words = wall.text.line("fiction_label");
                 spawn_label_pill(
                     face,
@@ -803,8 +833,13 @@ fn spawn_card(row: &mut ChildSpawnerCommands, wall: WallLook, card: &CardView) {
         });
 }
 
-/// The areas in words, each in its area's colour as a second cue; a held card names none.
+/// The areas in words, each in its area's colour as a second cue; a held card names none. A card
+/// that can be picked up says what each area gets, a line each.
 fn spawn_areas(face: &mut ChildSpawnerCommands, wall: WallLook, card: &CardView) {
+    if !card.brings.is_empty() {
+        spawn_area_brings(face, wall, &card.brings);
+        return;
+    }
     if card.areas.is_empty() {
         face.spawn(styled_text(
             wall.theme,
@@ -829,6 +864,16 @@ fn spawn_areas(face: &mut ChildSpawnerCommands, wall: WallLook, card: &CardView)
                 .insert(TextColor(area_ink(area)));
         }
     });
+}
+
+fn spawn_area_brings(face: &mut ChildSpawnerCommands, wall: WallLook, brings: &[(Area, String)]) {
+    for (area, line) in brings {
+        face.spawn(styled_text(wall.theme, line.clone(), TextStyle::Body))
+            .insert((
+                TextColor(area_ink(*area)),
+                TextLayout::linebreak(LineBreak::WordBoundary),
+            ));
+    }
 }
 
 /// A card that can be picked up reads in brass; the words say which.
@@ -892,7 +937,8 @@ fn spawn_question_lines(
             spawn_tile_line(face, wall, opens);
         }
         QuestionStage::Open => {
-            for line in question_terms(wall).into_iter().chain(question_costs(wall)) {
+            let terms = std::iter::once(question_terms(wall));
+            for line in terms.chain(question_costs(wall)) {
                 spawn_tile_line(face, wall, line);
             }
         }
@@ -920,28 +966,26 @@ fn spawn_question_tags(face: &mut ChildSpawnerCommands, wall: WallLook, tile: &Q
         });
 }
 
-/// What asking changes: the purse Aim, and the last day to ask without and with Season Tables.
-fn question_terms(wall: WallLook) -> [String; 2] {
+/// The last day to ask without and with Season Tables.
+fn question_terms(wall: WallLook) -> String {
     let data = wall.sim.data();
-    [
-        wall.text
-            .line("tile_purse")
-            .replace("{from}", &data.aims.purse_aether.to_string())
-            .replace("{to}", &data.aims.purse_with_question_aether.to_string()),
-        wall.text
-            .line("tile_last_day")
-            .replace("{day}", &last_day_to_ask(data, false).to_string())
-            .replace("{tables_day}", &last_day_to_ask(data, true).to_string()),
-    ]
+    wall.text
+        .line("tile_last_day")
+        .replace("{day}", &last_day_to_ask(data, false).to_string())
+        .replace("{tables_day}", &last_day_to_ask(data, true).to_string())
 }
 
 /// What asking costs, its length under Season Tables, and how to fund it.
 fn question_costs(wall: WallLook) -> [String; 3] {
     let question = &wall.sim.data().jobs.question;
+    // The price does not hang on the tag.
+    let price = wall
+        .sim
+        .price(&JobChoice::AskQuestion { tag: String::new() });
     [
         wall.text
             .line("tile_cost")
-            .replace("{aether}", &question.aether.to_string())
+            .replace("{aether}", &whole_aether(price).to_string())
             .replace("{days}", &question.bench_days.to_string()),
         wall.text
             .line("tile_tables")
@@ -1329,7 +1373,7 @@ mod tests {
     use af_home::{
         command::HomeRefusal,
         data::HomeData,
-        testkit::{home_with, run_to_tick, start_day1},
+        testkit::{home, home_with, run_to_tick, start_day1},
         time::dawn_of,
     };
     use bevy::{
@@ -1354,6 +1398,7 @@ mod tests {
     use super::*;
     use crate::{
         home::{
+            cards::card_homes::weighed_salt_sim,
             driver::HomePack,
             home_app_mounting,
             hud::{HomeNotice, add_hud},
@@ -1575,6 +1620,8 @@ mod tests {
     // and no test sets `WorldInput` by hand. Pointer events are triggered on the panel's entities.
 
     const STORM_SALT: &str = "PLA-2d";
+    /// A card the Month holds from its start: never picked up.
+    const HELD: &str = "PLA-1a";
     // A deck point between the two halls that is no place's footprint (input.rs's tests).
     const TABLE_GAP_M: [i32; 2] = [45, 270];
 
@@ -1590,7 +1637,7 @@ mod tests {
         let window = test_view(&mut app);
         let sim = &app.world().resource::<HomeGame>().sim;
         assert!(can_pick_up(sim, LONG_COUNT), "Long Count starts open");
-        assert!(!can_pick_up(sim, STORM_SALT), "Storm Salt starts locked");
+        assert!(can_pick_up(sim, STORM_SALT), "Storm Salt starts open");
         (app, window)
     }
 
@@ -1885,10 +1932,25 @@ mod tests {
     }
 
     #[test]
-    fn a_drag_of_storm_salt_spawns_nothing_and_pushes_nothing() {
+    fn releasing_storm_salt_over_bench_1s_hall_box_pushes_its_assign() {
         let scratch = Scratch::new("tree-wall-storm-salt");
         let (mut app, window) = wall_app(&scratch);
         let card = card_entity(&mut app, STORM_SALT);
+        let hall = hall_screen_point(&mut app, BENCH_1);
+        clear_outbox(&mut app);
+
+        drag_start(&mut app, window, card);
+        hover(&mut app, &[window]);
+        drag_end(&mut app, window, card, hall);
+        let storm_salt = assign_job(BENCH_1, research(STORM_SALT));
+        assert_eq!(outbox(&app), [storm_salt]);
+    }
+
+    #[test]
+    fn a_drag_of_a_held_card_spawns_nothing_and_pushes_nothing() {
+        let scratch = Scratch::new("tree-wall-held");
+        let (mut app, window) = wall_app(&scratch);
+        let card = card_entity(&mut app, HELD);
         let target = target_entity(&mut app, BENCH_1);
         let hall = hall_screen_point(&mut app, BENCH_1);
         clear_outbox(&mut app);
@@ -1927,16 +1989,16 @@ mod tests {
     }
 
     #[test]
-    fn a_right_click_with_no_bench_selected_or_on_storm_salt_pushes_nothing() {
+    fn a_right_click_with_no_bench_selected_or_on_a_held_card_pushes_nothing() {
         let scratch = Scratch::new("tree-wall-right-click-none");
         let (mut app, window) = wall_app(&scratch);
         let long_count = card_entity(&mut app, LONG_COUNT);
-        let storm_salt = card_entity(&mut app, STORM_SALT);
+        let held = card_entity(&mut app, HELD);
         clear_outbox(&mut app);
 
         secondary_click(&mut app, window, long_count);
         select_one_bench(&mut app, BENCH_1);
-        secondary_click(&mut app, window, storm_salt);
+        secondary_click(&mut app, window, held);
         assert!(outbox(&app).is_empty());
     }
 
@@ -2134,11 +2196,18 @@ mod tests {
     }
 
     #[test]
-    fn the_tile_shows_the_purse_aim_note_and_the_last_day() {
+    fn the_tile_says_180_under_weighed_salt() {
+        let (mut app, _) = question_wall(weighed_salt_sim());
+        let words = tile_words(&mut app);
+        let cost = "180 Aether, 10 bench-days, one Bench".to_owned();
+        assert!(words.contains(&cost), "{words:?}");
+    }
+
+    #[test]
+    fn the_tile_shows_the_last_day_and_the_costs() {
         let (mut app, _) = question_wall(day16(Some(test_pack())));
         let words = tile_words(&mut app);
         for part in [
-            "from 300 to 200 Aether. (slice only)",
             "day 36 (day 38 under Season Tables). (slice only)",
             "200 Aether, 10 bench-days, one Bench",
             "8 bench-days under Season Tables",
@@ -2668,6 +2737,18 @@ mod tests {
     }
 
     #[test]
+    fn on_day_1_both_topics_are_read_whole_before_any_scrolling() {
+        let mut app = laid_out_wall(home());
+        let wall = panel_entity(&mut app);
+        let mut clear = bounds(&app, children(&app, wall)[1]);
+        clear.max.y = bounds(&app, children(&app, wall)[2]).min.y;
+        for id in ["PLA-2c", "PLA-2d"] {
+            let card = card_entity(&mut app, id);
+            assert_inside(bounds(&app, card), clear);
+        }
+    }
+
+    #[test]
     fn the_first_layout_at_the_end_restores_the_line_hidden_by_the_fade() {
         let mut app = laid_out_wall(day16(Some(test_pack())));
         let wall = panel_entity(&mut app);
@@ -2835,10 +2916,11 @@ mod tests {
         ] {
             let card = card_entity(&mut app, id);
             let face = children(&app, card);
-            assert_eq!(app.world().get::<Text>(face[0]).unwrap().0, id);
-            assert_eq!(bounds(&app, face[0]).height(), 18.0);
+            let shown_id = children(&app, face[0])[0];
+            assert_eq!(app.world().get::<Text>(shown_id).unwrap().0, id);
+            assert_eq!(bounds(&app, shown_id).height(), 18.0);
             if id == "PLA-2a" {
-                let body = bounds(&app, face[3]);
+                let body = bounds(&app, face[2]);
                 let two_lines = 2.0 * crate::ui_theme::CARD_BODY_LINE_PX;
                 assert!(body.height() >= two_lines);
                 assert_inside(
@@ -2942,17 +3024,24 @@ mod tests {
             let mut right = None;
             for &entity in children(&app, parent) {
                 let outer = bounds(&app, entity);
-                assert_eq!(outer.width(), 150.0);
+                let id = &app.world().get::<TreeCard>(entity).unwrap().0;
+                let width = match id.as_str() {
+                    "PLA-2a" | "PLA-2b" => 108.0,
+                    "PLA-2c" | "PLA-2d" => 192.0,
+                    _ => 150.0,
+                };
+                assert_eq!(outer.width(), width);
                 if let Some(edge) = right {
                     assert_eq!(outer.min.x - edge, 12.0);
                 }
                 right = Some(outer.max.x);
                 let face = children(&app, entity);
-                let name = bounds(&app, face[1]);
+                let shown_name = children(&app, face[0])[1];
+                let name = bounds(&app, shown_name);
                 assert!(matches!(name.height() as u32, 20..=21 | 40..=42));
-                let layout = app.world().get::<TextLayout>(face[1]).unwrap();
+                let layout = app.world().get::<TextLayout>(shown_name).unwrap();
                 assert_eq!(layout.linebreak, LineBreak::WordBoundary);
-                assert_eq!(bounds(&app, face[2]).min.y - name.max.y, 6.0);
+                assert_eq!(bounds(&app, face[1]).min.y - name.max.y, 6.0);
                 for &child in face {
                     assert_inside(bounds(&app, child), outer);
                     if let Some(parts) = app.world().get::<Children>(child) {
@@ -2964,7 +3053,7 @@ mod tests {
             }
         }
         let count = card_entity(&mut app, LONG_COUNT);
-        let badge = bounds(&app, children(&app, count)[2]);
+        let badge = bounds(&app, children(&app, count)[1]);
         assert!((20.0..=21.0).contains(&badge.height()));
     }
 

@@ -61,7 +61,7 @@ def fake(args):
     assert (out / "data/aetherfall/settings.txt").read_text() == (
         "game.gfx_aa = smaa\ngame.gardens = off\ngame.clouds = off\ngame.tooltips = off\n")
     steps = value("-i").split()
-    digest = "43696610d6c33818"
+    digest = "ff1ac78a6bc92b18"
     lines = ["Agent playtest quit shortcut: F12", f"Home 1800: loaded {save} hash {digest}",
              "Home shown after 432 ms", f"Home view: live Home at tick 1800 hash {digest}",
              "Home: new city ready", "Home windows: Hidden"]

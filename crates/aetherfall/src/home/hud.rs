@@ -3694,14 +3694,16 @@ mod tests {
     /// The purse's Headroom: the board's, holding Long Count's LP while its research runs.
     fn held_headroom(ledger: &Ledger, data: &HomeData) -> String {
         let headroom = format!("Headroom {}", data.board_fixed.headroom_lp);
-        let long_count = &data.jobs.long_count.discovery;
-        if ledger.discoveries.get(long_count) != Some(&DiscoveryState::Running) {
+        let running = data.jobs.research.topics.iter().find(|topic| {
+            ledger.discoveries.get(&topic.discovery) == Some(&DiscoveryState::Running)
+        });
+        let Some(topic) = running else {
             return headroom;
-        }
+        };
         let cost = data
-            .entry(long_count)
+            .entry(&topic.discovery)
             .and_then(|entry| entry.cost)
-            .expect("Long Count has a cost");
+            .expect("a research topic has a cost");
         format!("{headroom}, holding {} LP", cost.headroom_lp)
     }
 
@@ -3997,7 +3999,7 @@ mod tests {
         if let Some(id) = bench.project {
             return ledger.projects.get(&id);
         }
-        if bench.id != BenchId(data.jobs.long_count.bench) {
+        if bench.id != BenchId(data.jobs.research.bench) {
             return None;
         }
         ledger
