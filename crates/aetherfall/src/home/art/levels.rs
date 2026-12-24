@@ -1,5 +1,5 @@
-//! The levels of what stands in the city many times over, lanterns and windows: which mesh draws at
-//! which camera distance.
+//! The levels of what stands in the city many times over, lanterns, windows and barrel roofs: which
+//! mesh draws at which camera distance.
 //!
 //! - **What.** A [`Family`] is one thing in several meshes (near, middle, far, and what always
 //!   draws), all at the same spot. A mesh is known by the name its model gives it.
@@ -25,10 +25,10 @@ use bevy::{
     transform::TransformSystems,
 };
 
-use super::{lanterns, windows};
+use super::{barrel_roofs, lanterns, windows};
 
 /// Everything in the city that has levels.
-const FAMILIES: [&Family; 2] = [&lanterns::FAMILY, &windows::FAMILY];
+const FAMILIES: [&Family; 3] = [&lanterns::FAMILY, &windows::FAMILY, &barrel_roofs::FAMILY];
 /// Sizes are told apart by hundredths: a turned node's size reads a little differently from node
 /// to node, and Bevy keeps every distinct range for good.
 const SIZE_STEPS: f32 = 100.0;
@@ -154,8 +154,9 @@ mod tests {
     use crate::home::tests::add_headless_visibility;
 
     const WINDOW: &Family = &windows::FAMILY;
+    const ROOF: &Family = &barrel_roofs::FAMILY;
     /// Every mesh with levels as the city's models name it, told here once more on its own.
-    const CITY_MESHES: [(&str, &Family, Level); 12] = [
+    const CITY_MESHES: [(&str, &Family, Level); 15] = [
         ("stair-lantern-near", LANTERN, Level::Near),
         ("stair-lantern-middle", LANTERN, Level::Middle),
         ("stair-lantern-far", LANTERN, Level::Far),
@@ -168,6 +169,9 @@ mod tests {
         ("tall-window-near-c", WINDOW, Level::Near),
         ("tall-window-middle", WINDOW, Level::Middle),
         ("tall-window-far", WINDOW, Level::Far),
+        ("barrel-roof-near", ROOF, Level::Near),
+        ("barrel-roof-middle", ROOF, Level::Middle),
+        ("barrel-roof-far", ROOF, Level::Far),
     ];
 
     const LEVELS: [Level; 3] = [Level::Near, Level::Middle, Level::Far];
@@ -337,6 +341,7 @@ mod tests {
         let others = [
             "stair-lantern",
             "tall-window",
+            "barrel-roofs",
             "great-stair",
             "Lantern | Glass",
         ]

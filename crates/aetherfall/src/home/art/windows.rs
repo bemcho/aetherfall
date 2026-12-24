@@ -27,7 +27,8 @@ use bevy::{
 };
 use gt_gpu::PipelineBacklog;
 
-use self::evening::{Hour, LAMPS, Lamp, Night};
+pub(super) use self::evening::Lamp;
+use self::evening::{Hour, LAMPS, Night};
 use super::{
     city::{self, NewCity},
     levels::{Family, Level},
@@ -239,6 +240,7 @@ pub(in crate::home) fn add(app: &mut App) {
     app.init_resource::<Arrivals>()
         .init_resource::<Panes>()
         .init_resource::<ShownHour>()
+        .insert_resource(BurningLamps([0.0; LAMPS]))
         .add_observer(note_arrival);
     let available = || not(resource_exists::<RoomsUnavailable>);
     app.add_systems(
@@ -248,7 +250,11 @@ pub(in crate::home) fn add(app: &mut App) {
             drop_panes_without_a_source,
             swap_in_panes.run_if(available()),
             release_the_rooms.run_if(city::drawn),
-            (glide_to_the_clock, follow_the_hour)
+            (
+                glide_to_the_clock,
+                burn_the_lamps.in_set(BurnLamps),
+                follow_the_hour,
+            )
                 .chain()
                 .run_if(in_state(AppState::Home))
                 .run_if(resource_exists::<HomeGame>),
@@ -468,6 +474,36 @@ fn glide_to_the_clock(game: Res<HomeGame>, time: Res<Time>, mut shown: ResMut<Sh
         .0
         .map_or(clock, |shown| glided(shown, clock, time.delta_secs()));
     shown.0 = Some(hour);
+}
+
+/// When [`BurningLamps`] takes the hour of this picture.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct BurnLamps;
+
+/// How far each lamp burns at the shown hour, for what glows without being a pane.
+#[derive(Resource, PartialEq)]
+pub(super) struct BurningLamps([f32; LAMPS]);
+
+impl BurningLamps {
+    pub(super) fn share(&self, lamp: Lamp) -> f32 {
+        self.0[lamp.index()]
+    }
+
+    #[cfg(test)]
+    pub(super) fn all_at(share: f32) -> Self {
+        Self([share; LAMPS])
+    }
+
+    #[cfg(test)]
+    pub(super) fn set(&mut self, lamp: Lamp, share: f32) {
+        self.0[lamp.index()] = share;
+    }
+}
+
+fn burn_the_lamps(game: Res<HomeGame>, shown: Res<ShownHour>, mut lamps: ResMut<BurningLamps>) {
+    if let Some(hour) = shown.0 {
+        lamps.set_if_neq(BurningLamps(evening::shares(hour, night_of(&game))));
+    }
 }
 
 /// Keeps the lamps, the day in the rooms and the mirrored sky at the hour. A material is written
