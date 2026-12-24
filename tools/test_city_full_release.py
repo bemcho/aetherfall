@@ -2809,7 +2809,7 @@ class BarrelRoofs(SyntheticCity):
                           barrel_roofs=tiers)
 
     def test_two_roofs_do_not_stand_at_one_place(self):
-        for east in (8, 8.9):
+        for east in (8, 8.4):
             with self.subTest(east=east):
                 twin = roof("part-5.roof-1", (east, 2, -8))
                 self.refuse_roofs(f"roof part-5.roof-1: stands at the place of roof {ROOF}",

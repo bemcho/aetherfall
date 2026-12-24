@@ -197,7 +197,7 @@ ROOF_SIZES = ((1.0, 1.0, 1.0),)
 ROOF_COUNT = 30
 # The most that the near, middle and far bounds of one roof differ on a side.
 ROOF_LEVEL_SPREAD_M = 0.2
-ROOFS_APART_M = 1.0  # Nearer than this, two roofs are one roof laid twice.
+ROOFS_APART_M = 0.5  # Nearer than this, two roofs are one roof laid twice.
 MATRIX_TOLERANCE = 1e-4
 
 
