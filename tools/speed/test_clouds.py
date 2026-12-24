@@ -35,8 +35,18 @@ stills_of = walk_test.stills_of
 # The walk test's fake walker, which for a traced run also writes its frame trace: FAKE_<RUN>_MS, or
 # FAKE_<RUN>_<VIEW>_MS, in each view's counted span and 9 ms more outside. FAKE_GAP=run:view leaves
 # that view's span all but empty of frames. FAKE_WALKER_FAILS=run ends that run as a failed walker.
+# A traced run ends, well or not, only once its card sampler has written all its samples: the sampler starts
+# beside the walker, and the script stops it as the walker ends.
 FAKE_WALKER = walk_test.FAKE_WALKER + textwrap.dedent(
     r'''
+    if "-f" in options:
+        import time
+        sampled, give_up_s = out / "card-sampled", time.monotonic() + 60
+        while not sampled.exists():
+            if time.monotonic() > give_up_s:
+                sys.exit(f"fake walker: no card samples for {run}")
+            time.sleep(0.01)
+        sampled.unlink()
     if run == os.environ.get("FAKE_WALKER_FAILS"):
         sys.exit(1)
     epoch = float(os.environ["FAKE_EPOCH"])
@@ -72,7 +82,8 @@ FAKE_SMI = textwrap.dedent(
     from datetime import datetime
     from pathlib import Path
 
-    run = Path(os.readlink("/proc/self/fd/1")).parent.name.removeprefix("walk-home-weather-")
+    out = Path(os.readlink("/proc/self/fd/1")).parent
+    run = out.name.removeprefix("walk-home-weather-")
     key = "FAKE_" + run.upper().replace("-", "_")
     with open(os.environ["FAKE_RECORD"] + ".smi", "a") as record:
         record.write(json.dumps({"run": run, "arguments": sys.argv[1:]}) + "\n")
@@ -91,9 +102,12 @@ FAKE_SMI = textwrap.dedent(
         stamp = f"{datetime.fromtimestamp(epoch + elapsed):%Y/%m/%d %H:%M:%S.%f}"
         print(f"{stamp}, {graphics}, {memory}, {used if counted else 100}")
     sys.stdout.flush()
-    if os.environ.get("FAKE_SMI_STAYS"):
+    stays = os.environ.get("FAKE_SMI_STAYS")
+    if stays:
         with open(Path(os.environ["FAKE_RECORD"]).parent / "smi-pids", "a") as record:
             record.write(f"{os.getpid()}\n")
+    (out / "card-sampled").touch()
+    if stays:
         os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
         time.sleep(60)
     '''
@@ -203,7 +217,8 @@ class Launches(unittest.TestCase):
                 self.assertEqual(self.records[run]["settings"].splitlines(), [
                     "game.steam = high", "game.gardens = off", f"game.gfx_aa = {antialiasing}",
                     f"game.gfx_home_look = {light}", f"game.clouds = {clouds}",
-                    "display.mode = windowed", "display.size = 2560x1440", "display.vsync = off"])
+                    "display.mode = windowed", "display.size = 2560x1440", "game.tooltips = off",
+                    "display.vsync = off"])
 
     def test_each_run_traces_live_home_in_motion_at_2560x1440(self):
         for run, entry in self.records.items():

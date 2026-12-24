@@ -1,9 +1,11 @@
 //! The Home sun's setting for each view (as spawned, with shadows in today's light, or the city's
 //! for the views that carry the look), and F4's fixed lighting samples for the Rock City preview.
 //! `sun_penumbra.rs` gives the shadows of today's light their soft edges, and `caster_planes.rs`
-//! leaves out of the shadow maps what shades nothing in the picture.
+//! leaves out of the shadow maps what shades nothing in the picture. `far_maps.rs` keeps the two far
+//! maps standing from picture to picture.
 
 mod caster_planes;
+pub(super) mod far_maps;
 pub(super) mod sun_penumbra;
 
 use af_home::time::DUSK_TICK;
@@ -221,6 +223,7 @@ pub(super) fn add(app: &mut App) {
             .run_if(in_state(AppState::Home)),
     );
     sun_penumbra::add(app);
+    far_maps::add(app);
     caster_planes::add(app);
     add_samples(app);
 }
