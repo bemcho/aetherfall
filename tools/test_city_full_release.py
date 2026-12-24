@@ -723,7 +723,7 @@ RETIRED_R8E1 = {"c714d59311f9904ce129e258aa8880fb45ec448de0ba62c9597bc4f941da358
                 "1557caca2d2294f56873bbd959e3703ce6924d3e709faeb0eeff3f9bedad18b1",
                 "326b51d51221eca953d69a953b7498fc7812253173e35592e077a984df7cd9f1",
                 "f7877101b06e3be7ce123e0c433386b5753f0c1014d910da48fd0f38c65b8401"}
-R8E2_DISTANCE_BOUNDS = "6a848cf5d7f112a34967a9461856e3e327c38351d45c48c71824bab55939443d"
+R8E2_DISTANCE_BOUNDS = "153792ad8542daedad77631a6b45fe6535b2d3602c17de71ecfef7c03ccbc94c"
 KTX2_SIGNATURE = b"\xabKTX 20\xbb\r\n\x1a\n"
 BC5_NORMAL, BC7_DATA, BC7_COLOUR, RGBA8 = 141, 145, 146, 37
 MAP_SLOTS = (("baseColorTexture", BC7_COLOUR), ("emissiveTexture", BC7_COLOUR),
@@ -1405,15 +1405,15 @@ class R6Ktx2Release(SyntheticCity):
         self.assertEqual(r8e2.name, "2c4e6706-r8e2-ktx2")
         self.assertEqual({name: r8e2.pins[name] for name in r8e2.pins
                           if r8e2.pins[name] != release.R8E1_KTX2.pins.get(name)}, {
-            release.PLACEMENT: "aeda7d5789fc6288f94296781da54116b9cd6553645bd25545137335817b644b",
+            release.PLACEMENT: "6f3a938e74028045f88062e33d83dcc30fc2eae8e4a1acbd66275bce17e97c07",
             release.MAPS: "d4fec0c44df7a3c27e6162bf02b43a4df58f0907ba05edae5a1e988e551474ea",
         })
         self.assertEqual((r8e2.register, r8e2.register_size),
-                         ("ae6594f95e52dabf5ad136bb792c3469db933de18c78ab25f6e5bb8a63e91b38",
+                         ("5ead398bf5f1306ffae9055895a3619a72b81fed4028a3b1d60c972946cd68e3",
                           159731))
         self.assertEqual(r8e2.distance_bounds, R8E2_DISTANCE_BOUNDS)
         self.assertEqual(r8e2.sums,
-                         "53b334db2e9090b1010f4ae13f71a2f4a2304d3fa7450148e2b270ec7af49d0c")
+                         "1774c570cc68419ea28d93a9a4ececb03fd543b3e001b8efd28e7aebd0342965")
         self.assertEqual((r8e2.map_count, r8e2.part_count, r8e2.file_count), (75, 192, 474))
 
     def test_r8e2_keeps_the_canal_floor_and_table_of_r8e1_and_is_judged_with_tall_windows(self):

@@ -120,7 +120,7 @@ R8E1_KTX2_CANAL = MappingProxyType({
 # R8e2 differs from R8e1 in the houses that hold tall windows, their part and its maps.
 R8E2_KTX2_PINS = MappingProxyType({
     **R8E1_KTX2_PINS,
-    "threshold/placement.json": "aeda7d5789fc6288f94296781da54116b9cd6553645bd25545137335817b644b",
+    "threshold/placement.json": "6f3a938e74028045f88062e33d83dcc30fc2eae8e4a1acbd66275bce17e97c07",
     "modules/maps.json": "d4fec0c44df7a3c27e6162bf02b43a4df58f0907ba05edae5a1e988e551474ea",
 })
 TIERS = ("detail", "distance")
@@ -1497,12 +1497,12 @@ R8E1_KTX2 = R8E_FORM._replace(
     map_count=64)
 R8E2_KTX2 = R8E_WINDOWS_FORM._replace(
     name="2c4e6706-r8e2-ktx2", pins=R8E2_KTX2_PINS,
-    register="ae6594f95e52dabf5ad136bb792c3469db933de18c78ab25f6e5bb8a63e91b38",
+    register="5ead398bf5f1306ffae9055895a3619a72b81fed4028a3b1d60c972946cd68e3",
     register_size=159731, readme=RC_README_PIN,
     table=R8_KTX2.table,
-    distance_bounds="6a848cf5d7f112a34967a9461856e3e327c38351d45c48c71824bab55939443d",
+    distance_bounds="153792ad8542daedad77631a6b45fe6535b2d3602c17de71ecfef7c03ccbc94c",
     canal=R8E1_KTX2_CANAL,
-    sums="53b334db2e9090b1010f4ae13f71a2f4a2304d3fa7450148e2b270ec7af49d0c",
+    sums="1774c570cc68419ea28d93a9a4ececb03fd543b3e001b8efd28e7aebd0342965",
     map_count=75)
 COMPRESSED = MappingProxyType(
     {version.name: version
