@@ -8,9 +8,11 @@
 //! - **Whole or not at all.** Nothing is drawn before every pipeline is there that any setting of
 //!   Home can ask for, so that a changed setting leaves no gap. Each frame tells the main world what
 //!   became of the fall ([`FallFate`]), and that one keeps the city's own fall where this one is not.
-//! - **Nothing out of sight.** A view that can show no part of the fall records none of its passes
-//!   ([`sight_of`]). Nothing of the fall is kept from frame to frame, so the first frame that can
-//!   show it draws it whole. In view, the march and the two paints keep to its rectangle.
+//! - **Nothing out of sight.** The fall paints in two boxes, the water's and the shaded stone's
+//!   ([`sight_of`]). A view that can show none of a box records no pass that paints there, and the
+//!   light grid is filled while it can show either. Nothing of the fall is kept from frame to
+//!   frame, so the first frame that can show a part draws it whole. Each paint keeps to the
+//!   rectangle of its box.
 
 use std::iter;
 
@@ -76,7 +78,7 @@ use super::{
         sea::{self, SeaBindGroup},
     },
     FallFate, HeldFall, HomeFall, golden_share,
-    path::{LIP, PathRow, Sight, path_table, sight_of},
+    path::{FallSight, LIP, PathRow, Sight, path_table, sight_of},
     wrapped_seconds,
 };
 
@@ -793,8 +795,8 @@ impl FallPipelineCache<'_> {
 }
 
 /// Gives each view its pipelines once every one is compiled, and says so when one can never be made.
-/// Until [`draw_the_fall`] draws, the frame counts as one that misses the waterfall. A view with
-/// several samples a pixel, which Home has none of, is left to today's fall.
+/// Until [`draw_the_fall`] finds the fall ready, the frame counts as one that misses the waterfall.
+/// A view with several samples a pixel, which Home has none of, is left to today's fall.
 fn choose_fall_pipelines(
     mut commands: Commands,
     mut pipelines: FallPipelineCache,
@@ -933,7 +935,7 @@ impl FallViewItem<'_, '_> {
         eye.distance(LIP) < DROPS_WITHIN_M
     }
 
-    fn sight(&self) -> Sight {
+    fn sight(&self) -> FallSight {
         let clip_from_root =
             unjittered_clip_from_world(self.view) * Mat4::from_translation(self.fall.root);
         sight_of(clip_from_root, self.view.viewport.zw())
@@ -1108,7 +1110,8 @@ impl FallResources<'_> {
     }
 }
 
-/// Fills the light grid, and wets the stone before the weather covers it.
+/// Fills the light grid for itself and for the march, and wets the stone before the weather covers
+/// it.
 fn soak_the_stone(view: ViewQuery<FallView>, resources: FallResources, mut ctx: RenderContext) {
     let view = view.into_inner();
     let Some(frame) = resources.frame(&view) else {
@@ -1118,15 +1121,18 @@ fn soak_the_stone(view: ViewQuery<FallView>, resources: FallResources, mut ctx: 
     else {
         return;
     };
-    let Sight::InView(within) = view.sight() else {
+    let sight = view.sight();
+    if !sight.reads_the_light_grid() {
         return;
-    };
+    }
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let time_span = diagnostics.time_span(ctx.command_encoder(), "home_waterfall_stone");
     fill_grid(&mut ctx, frame.fill_matter, &matter);
     fill_grid(&mut ctx, frame.fill_light, &light);
-    paint(&mut ctx, &view, &frame, frame.soak, within);
+    if let Sight::InView(within) = sight.stone {
+        paint(&mut ctx, &view, &frame, frame.soak, within);
+    }
     time_span.end(ctx.command_encoder());
 }
 
@@ -1141,7 +1147,7 @@ fn draw_the_fall(
     let Some(frame) = resources.frame(&view) else {
         return;
     };
-    in_frame.0 = show_the_fall(view.sight(), |within| {
+    in_frame.0 = show_the_fall(view.sight().water, |within| {
         paint_the_fall(&mut ctx, &view, &frame, within);
     });
 }

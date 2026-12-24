@@ -5,8 +5,8 @@
 //! - **Four layers.** The city's own sheets, torn open past the lip (`water.rs`, `city_flow.wesl`); the
 //!   body, the torn water, the splashes and the mist in one march (`home_waterfall.wesl`); loose drops
 //!   near by, and wet stone with strings of water beside the fall (`home_waterfall_upsample.wesl`).
-//! - **Whole or not at all.** The city keeps the fall it has until the real one was drawn, and has it
-//!   back when a frame lacks the real one ([`HeldFall`]). The main world hears of a frame only after
+//! - **Whole or not at all.** The city keeps the fall it has until the real one is ready, and has it
+//!   back when a frame finds it not ready ([`HeldFall`]). The main world hears of a frame only after
 //!   it has dressed the next, so either change takes hold in the second frame after: both falls are
 //!   drawn for about two frames when the real one first stands. When a map or a pipeline can never be
 //!   had, the city keeps its own for the launch, and the log says why.
