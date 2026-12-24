@@ -306,7 +306,7 @@ pub(super) fn add_cells(app: &mut App) {
         .add_systems(
             Update,
             (
-                forget_unused.run_if(resource_exists::<Assets<Mesh>>),
+                forget_unused.run_if(resource_exists::<Messages<AssetEvent<Mesh>>>),
                 make_cells.before(gt_stream::StreamSystems).run_if(
                     resource_exists::<Assets<Gltf>>
                         .and_then(resource_exists::<Assets<GltfMesh>>)
