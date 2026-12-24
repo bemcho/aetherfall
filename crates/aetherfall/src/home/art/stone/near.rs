@@ -1,8 +1,8 @@
-//! Which stone is near the camera, and what it wears for that: a mesh with two materials
-//! ([`NearAndFar`]) wears the near one while a camera is near one of its cells ([`Band`]).
+//! Which stone is near the camera, and what it wears for that: a mesh with a material for each
+//! [`Reach`] ([`NearAndFar`]) wears the one of its cell that is nearest to a camera ([`Band`]).
 //!
 //! Bevy leaves a mesh out while its pipeline is built. So that a change of material never waits for
-//! one, samples keep the pipelines of both materials ready for every look of the camera
+//! one, samples keep the pipelines of all three materials ready for every look of the camera
 //! (`samples`). A mesh that nothing is known of has no sample and wears the near one everywhere.
 
 use bevy::{
@@ -13,19 +13,36 @@ use bevy::{
 use super::{
     Look, StoneMaterial, StoneUnavailable,
     cells::{self, Cells, KnownMeshes, distance_to_box},
-    joints, samples, swap_in_stone,
+    grain, joints, samples, swap_in_stone,
 };
 use crate::{AppState, home::art::city::CityRoot};
 
-/// Whether a mesh is near a camera.
+/// How near a mesh is to a camera, by what can be seen of its stone from there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Reach {
+    /// The joints are deep and the grain shows.
     Near,
+    /// The joints are flat and the grain still shows.
+    Middle,
+    /// Neither shows.
     Far,
 }
 
-/// Near at `near_m` or less, far from `far_m` on, and in between as before, so that a camera that
-/// hovers at one distance changes nothing back and forth.
+impl Reach {
+    /// The reach at `distance_m` of a mesh that had `before`.
+    fn at(distance_m: f32, before: Self) -> Self {
+        if joints::DEEP_WITHIN.holds(distance_m, before == Self::Near) {
+            Self::Near
+        } else if grain::SEEN_WITHIN.holds(distance_m, before != Self::Far) {
+            Self::Middle
+        } else {
+            Self::Far
+        }
+    }
+}
+
+/// Inside at `near_m` or less, outside from `far_m` on, and in between as before, so that a camera
+/// that hovers at one distance changes nothing back and forth.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Band {
     pub(super) near_m: f32,
@@ -33,14 +50,8 @@ pub(super) struct Band {
 }
 
 impl Band {
-    pub(super) fn reach(self, distance_m: f32, before: Reach) -> Reach {
-        if distance_m <= self.near_m {
-            Reach::Near
-        } else if distance_m >= self.far_m {
-            Reach::Far
-        } else {
-            before
-        }
+    fn holds(self, distance_m: f32, was_inside: bool) -> bool {
+        distance_m <= self.near_m || (was_inside && distance_m < self.far_m)
     }
 }
 
@@ -72,10 +83,11 @@ impl Shape<'_> {
     }
 }
 
-/// The two materials of a mesh whose source has two.
+/// The materials of a mesh whose source has one for each reach.
 #[derive(Component, Clone, Debug)]
 pub(super) struct NearAndFar {
     pub(super) near: Handle<StoneMaterial>,
+    pub(super) middle: Handle<StoneMaterial>,
     pub(super) far: Handle<StoneMaterial>,
 }
 
@@ -83,6 +95,7 @@ impl NearAndFar {
     fn of(&self, reach: Reach) -> &Handle<StoneMaterial> {
         match reach {
             Reach::Near => &self.near,
+            Reach::Middle => &self.middle,
             Reach::Far => &self.far,
         }
     }
@@ -90,6 +103,8 @@ impl NearAndFar {
     fn reach_of(&self, worn: &Handle<StoneMaterial>) -> Reach {
         if *worn == self.near {
             Reach::Near
+        } else if *worn == self.middle {
+            Reach::Middle
         } else {
             Reach::Far
         }
@@ -125,17 +140,16 @@ impl Eyes<'_, '_> {
         if self.seen.is_empty() {
             return None;
         }
-        let band = joints::DEEP_WITHIN;
         let nearest = self
             .seen
             .iter()
-            .filter_map(|&eye| shape.distance_m(eye, band.far_m))
+            .filter_map(|&eye| shape.distance_m(eye, grain::SEEN_WITHIN.far_m))
             .reduce(f32::min);
-        Some(nearest.map_or(Reach::Near, |metres| band.reach(metres, before)))
+        Some(nearest.map_or(Reach::Near, |metres| Reach::at(metres, before)))
     }
 }
 
-/// The meshes with two materials. A plain material that other code put on one wins.
+/// The meshes with a material for each reach. A plain material that other code put on one wins.
 type Wearers<'w, 's> = Query<
     'w,
     's,
@@ -160,8 +174,9 @@ type Restless = (
     )>,
 );
 
-/// Gives each mesh with two materials the one of its reach, and writes only to those that change.
-/// While the joints are not drawn the two show the same, and the meshes keep what they wear.
+/// Gives each mesh with a material for each reach the one of its own, and writes only to those that
+/// change. While neither the joints nor the grain are drawn all three show the same, and the meshes
+/// keep what they wear.
 fn wear_by_nearness(
     look: Look,
     known: Res<KnownMeshes>,
@@ -170,8 +185,8 @@ fn wear_by_nearness(
     mut wearers: Wearers,
 ) {
     let have_moved = eyes.have_moved();
-    let is_settled = !have_moved && !look.joints_switched() && restless.is_empty();
-    if is_settled || !look.joints_are_drawn() {
+    let is_settled = !have_moved && !look.close_detail_switched() && restless.is_empty();
+    if is_settled || !look.close_detail_is_drawn() {
         return;
     }
     for (both, mut worn, mesh, placed, bounds) in &mut wearers {
@@ -193,8 +208,8 @@ fn wear_by_nearness(
     }
 }
 
-/// Adds the samples and what gives each mesh with two materials the one it is to wear, once its
-/// place is known and before the change is told of. A battle's camera sees no city.
+/// Adds the samples and what gives each mesh with a material for each reach the one it is to wear,
+/// once its place is known and before the change is told of. A battle's camera sees no city.
 pub(super) fn add(app: &mut App) {
     app.add_systems(
         PostUpdate,
@@ -221,7 +236,7 @@ pub(super) mod tests {
     use super::super::cells::tests::{mesh_of, patch};
     use super::super::joints::tests::{city_app, wall};
     use super::super::tests::{plain_of, source, stone_of, switch, weathered};
-    use super::super::{StoneKey, StoneUniform};
+    use super::super::{StoneKey, StoneUniform, city::NewCity};
     use super::*;
 
     #[test]
@@ -245,21 +260,28 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_mesh_is_near_at_20_far_from_25_and_in_between_as_before() {
-        use Reach::{Far, Near};
+    fn a_mesh_changes_its_reach_at_20_25_50_and_55_metres_and_in_between_keeps_it() {
+        use Reach::{Far, Middle, Near};
 
         let table = [
             (19.9, Far, Near),
             (20.0, Far, Near),
-            (20.1, Far, Far),
+            (20.1, Far, Middle),
             (22.0, Near, Near),
-            (22.0, Far, Far),
+            (22.0, Middle, Middle),
             (24.9, Near, Near),
-            (25.0, Near, Far),
+            (25.0, Near, Middle),
+            (50.0, Far, Middle),
+            (50.1, Far, Far),
+            (52.0, Middle, Middle),
+            (52.0, Far, Far),
+            (54.9, Near, Middle),
+            (55.0, Middle, Far),
+            (55.0, Near, Far),
         ];
 
         for (metres, before, after) in table {
-            let reach = joints::DEEP_WITHIN.reach(metres, before);
+            let reach = Reach::at(metres, before);
             assert_eq!(reach, after, "{metres} m after {before:?}");
         }
     }
@@ -326,6 +348,29 @@ pub(super) mod tests {
         key.joint_sheet.is_some()
     }
 
+    fn is_grained(app: &App, mesh: Entity) -> bool {
+        StoneKey::from(&weathered(app, mesh).extension).grained
+    }
+
+    /// A city that lists the relief of the flags and the maps of a grain.
+    pub(in super::super) fn list_the_grain(app: &mut App) {
+        let server = app.world().resource::<AssetServer>().clone();
+        let maps = ["flags-relief", "near-stone-relief", "near-stone-surface"]
+            .map(|map| server.load(format!("city://modules/maps/{map}.ktx2")));
+        app.insert_resource(NewCity::holding(maps.to_vec()));
+    }
+
+    /// Its triangle begins at x = 10, so from [`before_it`] it is 10 - x metres away.
+    const ENDING_AT_TEN: [Vec3; 3] = [
+        Vec3::new(10.0, 2.0, 2.0),
+        Vec3::new(12.0, 2.0, 2.0),
+        Vec3::new(10.0, 2.0, 4.0),
+    ];
+
+    fn before_it(x: f32) -> Vec3 {
+        Vec3::new(x, 2.0, 3.0)
+    }
+
     pub(in super::super) fn set_joints(app: &mut App, joints: joints::DeepJoints) {
         app.insert_resource(joints);
         app.update();
@@ -355,14 +400,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_mesh_goes_deep_at_20_metres_and_flat_again_only_from_25() {
-        // Its triangle begins at x = 10, so from (x, 2, 3) it is 10 - x metres away.
-        let triangle = [
-            Vec3::new(10.0, 2.0, 2.0),
-            Vec3::new(12.0, 2.0, 2.0),
-            Vec3::new(10.0, 2.0, 4.0),
-        ];
-        let from = |x: f32| Vec3::new(x, 2.0, 3.0);
-        let (mut app, piece, camera) = scene(&[triangle], from(-20.0));
+        let (mut app, piece, camera) = scene(&[ENDING_AT_TEN], before_it(-20.0));
         assert!(!is_deep(&app, piece), "30 m");
 
         for (x, deep, why) in [
@@ -371,9 +409,38 @@ pub(super) mod tests {
             (-12.0, true, "22 m on the way out"),
             (-16.0, false, "26 m"),
         ] {
-            move_camera(&mut app, camera, from(x));
+            move_camera(&mut app, camera, before_it(x));
 
             assert_eq!(is_deep(&app, piece), deep, "{why}");
+        }
+    }
+
+    #[test]
+    fn a_mesh_takes_the_grain_at_50_metres_and_drops_it_with_its_maps_only_from_55() {
+        for joints in [joints::DeepJoints::On, joints::DeepJoints::Off] {
+            let mut app = near_app();
+            list_the_grain(&mut app);
+            app.insert_resource(joints);
+            let piece = piece(&mut app, &[ENDING_AT_TEN]);
+            let camera = camera_at(&mut app, before_it(-60.0));
+            switch(&mut app, SurfaceDetail::Procedural);
+            assert!(!is_grained(&app, piece), "70 m, {joints:?}");
+
+            for (x, grained, why) in [
+                (-43.0, false, "53 m on the way in"),
+                (-39.0, true, "49 m"),
+                (-43.0, true, "53 m on the way out"),
+                (-46.0, false, "56 m"),
+                (0.0, true, "10 m at once"),
+                (-60.0, false, "70 m at once"),
+            ] {
+                move_camera(&mut app, camera, before_it(x));
+
+                assert_eq!(is_grained(&app, piece), grained, "{why}, {joints:?}");
+                let base = &weathered(&app, piece).base;
+                assert_eq!(base.occlusion_texture.is_some(), grained, "{why}");
+                assert_eq!(base.depth_map.is_some(), grained, "{why}");
+            }
         }
     }
 
@@ -393,42 +460,42 @@ pub(super) mod tests {
         );
     }
 
-    /// The two materials of `piece`.
+    /// The near and the middle material of `piece`.
     fn materials_of(app: &App, piece: Entity) -> [&StoneMaterial; 2] {
-        let both = app.world().get::<NearAndFar>(piece).expect("two materials");
+        let both = app.world().get::<NearAndFar>(piece).expect("materials");
         let made = app.world().resource::<Assets<StoneMaterial>>();
-        [&both.near, &both.far].map(|handle| made.get(handle).expect("the material"))
+        [&both.near, &both.middle].map(|handle| made.get(handle).expect("the material"))
     }
 
     #[test]
-    fn the_far_material_is_the_one_made_with_the_row_off() {
+    fn the_middle_material_is_the_one_made_with_the_joints_row_off() {
         let mut app = near_app();
         let piece = piece(&mut app, &[patch(0.0)]);
         app.insert_resource(joints::DeepJoints::Off);
         switch(&mut app, SurfaceDetail::Procedural);
 
-        let [made_off, far] = materials_of(&app, piece);
+        let [made_off, middle] = materials_of(&app, piece);
         assert_eq!(
-            StoneKey::from(&far.extension),
+            StoneKey::from(&middle.extension),
             StoneKey::from(&made_off.extension)
         );
         assert_eq!(
-            StoneUniform::from(&far.extension),
+            StoneUniform::from(&middle.extension),
             StoneUniform::from(&made_off.extension)
         );
-        assert_eq!(far.base.emissive_texture, None);
+        assert_eq!(middle.base.emissive_texture, None);
         assert_eq!(made_off.base.emissive_texture, None);
         assert_eq!(
-            far.base.base_color_texture,
+            middle.base.base_color_texture,
             made_off.base.base_color_texture
         );
 
         set_joints(&mut app, joints::DeepJoints::On);
 
-        let [near, far] = materials_of(&app, piece);
+        let [near, middle] = materials_of(&app, piece);
         assert!(near.base.emissive_texture.is_some(), "the relief");
-        assert_eq!(far.base.emissive_texture, None);
-        assert_eq!(StoneKey::from(&far.extension).joint_sheet, None);
+        assert_eq!(middle.base.emissive_texture, None);
+        assert_eq!(StoneKey::from(&middle.extension).joint_sheet, None);
     }
 
     #[test]

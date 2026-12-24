@@ -263,7 +263,7 @@ impl StoneVariation {
 
     /// The maps the grain is drawn by: none while the grain or the stone is off.
     fn drawn_grain(&self) -> Option<&GrainMaps> {
-        let is_drawn = self.grain == StoneGrain::On && self.detail != SurfaceDetail::Classic;
+        let is_drawn = self.grain.is_drawn_on(self.detail);
         self.grain_maps.as_ref().filter(|_| is_drawn)
     }
 
@@ -394,11 +394,11 @@ struct Arrivals(Vec<Entity>);
 /// The stone materials of one plain source material.
 #[derive(Clone)]
 enum SourceStone {
-    /// A source without a relief has one.
+    /// A source without a relief and without a grain has one.
     One(Handle<StoneMaterial>),
-    /// A source with a relief has two: the near one draws the joints as the row says, the far one
-    /// never does.
-    Two(NearAndFar),
+    /// Any other has one for each reach: the near one draws the joints and the grain as their rows
+    /// say, the middle one only the grain, the far one neither.
+    ByReach(NearAndFar),
 }
 
 impl SourceStone {
@@ -406,24 +406,30 @@ impl SourceStone {
     fn full(&self) -> &Handle<StoneMaterial> {
         match self {
             Self::One(stone) => stone,
-            Self::Two(both) => &both.near,
+            Self::ByReach(both) => &both.near,
         }
     }
 
     fn both(&self) -> Option<&NearAndFar> {
         match self {
             Self::One(_) => None,
-            Self::Two(both) => Some(both),
+            Self::ByReach(both) => Some(both),
         }
     }
 
-    /// Each material with the joints it takes while the row says `chosen`.
-    fn with_joints(
+    /// Each material with the joints and the grain it takes while the rows say `joints` and `grain`.
+    fn with_close_detail(
         &self,
-        chosen: DeepJoints,
-    ) -> impl Iterator<Item = (&Handle<StoneMaterial>, DeepJoints)> {
-        let far = self.both().map(|both| (&both.far, DeepJoints::Off));
-        std::iter::once((self.full(), chosen)).chain(far)
+        joints: DeepJoints,
+        grain: StoneGrain,
+    ) -> impl Iterator<Item = (&Handle<StoneMaterial>, DeepJoints, StoneGrain)> {
+        let farther = self.both().into_iter().flat_map(move |both| {
+            [
+                (&both.middle, DeepJoints::Off, grain),
+                (&both.far, DeepJoints::Off, StoneGrain::Off),
+            ]
+        });
+        std::iter::once((self.full(), joints, grain)).chain(farther)
     }
 }
 
@@ -702,16 +708,21 @@ impl Stones<'_> {
     }
 
     fn made_for(&mut self, material: &StandardMaterial, variation: StoneVariation) -> SourceStone {
-        if variation.relief.is_none() {
+        if variation.relief.is_none() && variation.grain_maps.is_none() {
             return SourceStone::One(self.add(material, variation));
         }
         let flat = StoneVariation {
             joints: DeepJoints::Off,
             ..variation.clone()
         };
-        SourceStone::Two(NearAndFar {
+        let bare = StoneVariation {
+            grain: StoneGrain::Off,
+            ..flat.clone()
+        };
+        SourceStone::ByReach(NearAndFar {
             near: self.add(material, variation),
-            far: self.add(material, flat),
+            middle: self.add(material, flat),
+            far: self.add(material, bare),
         })
     }
 
@@ -732,12 +743,12 @@ impl Stones<'_> {
 
     fn set_look(&mut self, look: &Look) {
         for stone in self.by_source.0.values() {
-            for (handle, joints) in stone.with_joints(*look.joints) {
+            for (handle, joints, grain) in stone.with_close_detail(*look.joints, *look.grain) {
                 if let Some(mut material) = self.assets.get_mut(handle) {
                     material.extension.detail = *look.detail;
                     material.extension.strength = *look.strength;
                     material.extension.joints = joints;
-                    material.extension.grain = *look.grain;
+                    material.extension.grain = grain;
                     bind_the_drawn_maps(&mut material);
                     self.incoming.0.extend(material.extension.further_maps());
                 }
@@ -797,13 +808,14 @@ struct Look<'w> {
 }
 
 impl Look<'_> {
-    fn joints_are_drawn(&self) -> bool {
-        self.joints.is_drawn_on(*self.detail)
+    /// Whether a mesh shows more from close by: its joints, its grain or both.
+    fn close_detail_is_drawn(&self) -> bool {
+        self.joints.is_drawn_on(*self.detail) || self.grain.is_drawn_on(*self.detail)
     }
 
-    /// Whether what says that the joints are drawn may have changed.
-    fn joints_switched(&self) -> bool {
-        self.joints.is_changed() || self.detail.is_changed()
+    /// Whether what says so may have changed.
+    fn close_detail_switched(&self) -> bool {
+        self.joints.is_changed() || self.grain.is_changed() || self.detail.is_changed()
     }
 
     /// The variation of the material of a mesh with this laying, border, relief and grain, if it

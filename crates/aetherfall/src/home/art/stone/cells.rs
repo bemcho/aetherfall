@@ -1,12 +1,12 @@
-//! What is known of the meshes whose joints can be drawn deep, taken from their data while the main
-//! world still has it ([`KnownMeshes`]).
+//! What is known of the meshes that show more from close by, deep joints or the grain, taken from
+//! their data while the main world still has it ([`KnownMeshes`]).
 //!
 //! - **Cells.** The cells of 8 m in which a mesh has triangles ([`Cells`]). A mesh of the city is
 //!   one piece, however far it reaches, so its box is no measure of how near its stone is (`near`).
 //! - **Corners.** Three corners laid out as the mesh is, to draw a sample of (`samples`). Meshes
 //!   laid out alike share them.
 //!
-//! A mesh that nothing is known of keeps its deep joints at every distance.
+//! A mesh that nothing is known of keeps its joints and its grain at every distance.
 
 use std::{collections::BTreeMap, fmt, time::Duration};
 
@@ -23,7 +23,7 @@ use bevy::{
     render::render_resource::VertexFormat,
 };
 
-use super::{joints, near::NearAndFar};
+use super::{grain, joints, near::NearAndFar, stone_map_at};
 use crate::home::art::{
     city::{self, NewCity},
     gardens::three_corners,
@@ -209,7 +209,7 @@ pub(super) struct KnownMesh {
     pub(super) corners: Handle<Mesh>,
 }
 
-/// What is known of the city's meshes whose joints can be drawn deep.
+/// What is known of the city's meshes that show more from close by.
 #[derive(Resource, Default)]
 pub(super) struct KnownMeshes {
     by_mesh: BTreeMap<AssetId<Mesh>, KnownMesh>,
@@ -252,7 +252,7 @@ impl KnownMeshes {
     }
 }
 
-/// The assets of a loaded model that say which of its meshes can have deep joints.
+/// The assets of a loaded model that say which of its meshes show more from close by.
 #[derive(SystemParam)]
 struct Models<'w> {
     gltfs: Res<'w, Assets<Gltf>>,
@@ -262,28 +262,38 @@ struct Models<'w> {
 }
 
 impl Models<'_> {
-    /// The meshes of `gltf` whose joints can be drawn deep.
-    fn jointed_meshes(&self, gltf: &Gltf) -> impl Iterator<Item = AssetId<Mesh>> {
+    /// The meshes of `gltf` whose joints can be drawn deep or that wear the grain.
+    fn detailed_meshes(&self, gltf: &Gltf) -> impl Iterator<Item = AssetId<Mesh>> {
         gltf.meshes
             .iter()
             .filter_map(|mesh| self.gltf_meshes.get(mesh))
             .flat_map(|mesh| &mesh.primitives)
-            .filter(|primitive| self.has_a_relief(primitive))
+            .filter(|primitive| self.shows_more_from_close_by(gltf, primitive))
             .map(|primitive| primitive.mesh.id())
     }
 
-    fn has_a_relief(&self, primitive: &GltfPrimitive) -> bool {
-        let colour = primitive
-            .material
-            .as_ref()
-            .and_then(|material| self.materials.get(material))
+    fn shows_more_from_close_by(&self, gltf: &Gltf, primitive: &GltfPrimitive) -> bool {
+        let Some((city, worn)) = self.city.as_deref().zip(primitive.material.as_ref()) else {
+            return false;
+        };
+        let colour = self
+            .materials
+            .get(worn)
             .and_then(|material| material.base_color_texture.as_ref())
             .and_then(Handle::path);
-        self.city
-            .as_deref()
-            .zip(colour)
-            .is_some_and(|(city, colour)| joints::has_a_relief(city, colour))
+        colour.is_some_and(|colour| {
+            let is_stone = || stone_map_at(colour, name_in(gltf, worn)).is_some();
+            joints::has_a_relief(city, colour) || (grain::is_listed(city) && is_stone())
+        })
     }
+}
+
+/// The name of `material` in the release.
+fn name_in<'a>(gltf: &'a Gltf, material: &Handle<GltfMaterial>) -> Option<&'a str> {
+    let mut named = gltf.named_materials.iter();
+    named
+        .find(|(_, one)| *one == material)
+        .map(|(name, _)| name.as_ref())
 }
 
 /// Looks at the meshes of each model as it finishes loading. `gt_stream` hands a mesh to the card
@@ -303,7 +313,7 @@ fn note_loaded_models(
         let Some(gltf) = models.gltfs.get(id) else {
             continue;
         };
-        for mesh in models.jointed_meshes(gltf) {
+        for mesh in models.detailed_meshes(gltf) {
             if let Some(data) = meshes.get(mesh) {
                 known.note(mesh, data, &server);
             }
@@ -311,7 +321,7 @@ fn note_loaded_models(
     }
 }
 
-/// A mesh that has just taken two materials, or another shape.
+/// A mesh that has just taken its materials, or another shape.
 type NewlyWorn = (With<NearAndFar>, Or<(Changed<NearAndFar>, Changed<Mesh3d>)>);
 
 /// Looks at the meshes that came another way than as a streamed model, as the gardens'
@@ -379,6 +389,7 @@ pub(super) mod tests {
     use bevy::{asset::RenderAssetUsages, mesh::Indices, state::app::StatesPlugin};
     use gt_stream::{StreamPlugin, StreamedModels};
 
+    use super::super::near::tests::list_the_grain;
     use super::super::{
         joints::tests::list_reliefs,
         tests::{log_on_this_thread, logged_by},
@@ -443,7 +454,10 @@ pub(super) mod tests {
         }
     }
 
-    /// A model of one primitive: `mesh` with the shared colour map at `map`.
+    /// What the material of a model's one mesh is called.
+    const MATERIAL: &str = "Canal | Floor";
+
+    /// A model of one primitive: `mesh` with the colour map at `map`.
     fn model_of(app: &mut App, mesh: Handle<Mesh>, map: &'static str) -> Gltf {
         let colour = app.world().resource::<AssetServer>().load(map);
         let material = app
@@ -476,8 +490,8 @@ pub(super) mod tests {
             named_scenes: default(),
             meshes: vec![gltf_mesh],
             named_meshes: default(),
-            materials: vec![material],
-            named_materials: default(),
+            materials: vec![material.clone()],
+            named_materials: HashMap::from_iter([(MATERIAL.into(), material)]),
             nodes: Vec::new(),
             named_nodes: default(),
             skins: Vec::new(),
@@ -534,7 +548,25 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn only_a_mesh_whose_family_has_a_relief_in_the_city_is_looked_at() {
+    fn in_a_city_with_a_grain_every_stone_is_looked_at_and_nothing_else_is() {
+        for (map, is_stone) in [
+            (FLAGS, true),
+            (ROCK, true),
+            ("city://modules/detail/canal.glb#Texture0", true),
+            ("city://modules/maps/roof-colour.ktx2", false),
+        ] {
+            let mut app = streaming_app();
+            list_the_grain(&mut app);
+
+            let mesh = streamed_mesh(&mut app, map);
+
+            let known = app.world().resource::<KnownMeshes>();
+            assert_eq!(known.of(mesh.id()).is_some(), is_stone, "{map}");
+        }
+    }
+
+    #[test]
+    fn without_a_grain_only_a_mesh_whose_family_has_a_relief_in_the_city_is_looked_at() {
         for (map, reliefs) in [(ROCK, ["flags"]), (FLAGS, ["ashlar"])] {
             let mut app = streaming_app();
             list_reliefs(&mut app, &reliefs);

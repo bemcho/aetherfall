@@ -24,8 +24,12 @@ use bevy::{
 use gt_settings::{
     GameChoice, GameRow, GameRows, RowCondition, RowConditions, RowId, Settings, SettingsSystems,
 };
+use gt_surface::SurfaceDetail;
 
-use super::setting::{CITY_STONE_SETTING, CityStone};
+use super::{
+    near::Band,
+    setting::{CITY_STONE_SETTING, CityStone},
+};
 use crate::home::{
     art::city::{self, NewCity},
     game_tab::GameTabRow,
@@ -47,6 +51,14 @@ pub(super) const GRAIN_DEF: &str = "STONE_GRAIN";
 const PAVING: &str = "flags";
 /// How the names of the great stairs' materials begin. Their steps wear the maps of walls.
 const STAIRS: &str = "Stairs |";
+
+/// How near a camera has to be for a mesh to wear a material with the grain. From the shader's
+/// `COARSE_FAR_M` on the grain is nothing, so a mesh that changes past it changes nothing in the
+/// picture; but Bevy would go on reading the map in the occlusion slot for every pixel.
+pub(super) const SEEN_WITHIN: Band = Band {
+    near_m: 50.0,
+    far_m: 55.0,
+};
 
 /// Which grain a stone wears.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,6 +127,10 @@ impl GrainMaps {
         maps_of(grain).or_else(|| maps_of(grain.other()))
     }
 
+    fn of_city(grain: Grain, city: &NewCity) -> Option<Self> {
+        Self::of_release(grain, |path| city.shared_map(&in_the_city(path)))
+    }
+
     /// Bevy reads the occlusion slot itself and finds 1. It would march through the depth slot, so
     /// that march is turned off.
     pub(super) fn lay_on(&self, stone: &mut StandardMaterial) {
@@ -149,12 +165,17 @@ impl Grains<'_, '_> {
             return None;
         }
         let city = self.city.as_ref()?;
-        let maps = GrainMaps::of_release(grain, |path| city.shared_map(&in_the_city(path)));
+        let maps = GrainMaps::of_city(grain, city);
         if maps.is_none() && !std::mem::replace(&mut *self.has_told_of_a_city_without, true) {
             info!("City grain: the city lists no maps for it, its stone stays plain up close");
         }
         maps
     }
+}
+
+/// Whether `city` lists the maps of a grain, which every stone wears then.
+pub(super) fn is_listed(city: &NewCity) -> bool {
+    GrainMaps::of_city(Grain::Building, city).is_some()
 }
 
 fn in_the_city(path: &str) -> AssetPath<'static> {
@@ -206,6 +227,11 @@ impl std::error::Error for UnknownStoneGrain {}
 
 impl StoneGrain {
     const ALL: [Self; 2] = [Self::On, Self::Off];
+
+    /// Whether any grain is drawn: the player wants it and the stone is on.
+    pub(super) fn is_drawn_on(self, detail: SurfaceDetail) -> bool {
+        self == Self::On && detail != SurfaceDetail::Classic
+    }
 
     /// The value the settings file stores.
     fn stored(self) -> &'static str {
@@ -308,7 +334,6 @@ mod tests {
         shader::ShaderImport,
     };
     use gt_settings::SetGameValue;
-    use gt_surface::SurfaceDetail;
 
     use super::super::super::is_watched;
     use super::super::tests::{
@@ -335,6 +360,23 @@ mod tests {
     ];
     const RELIEF_MAP: Handle<Image> = uuid_handle!("7c1d3c52-93a8-4a9e-8b1e-54f0b7d2c6a9");
     const SURFACE_MAP: Handle<Image> = uuid_handle!("1f0a6a5e-6d0b-4c12-8d27-0c4b9a1e7f31");
+
+    /// The distance from which the shader draws no grain.
+    fn gone_at_m() -> f32 {
+        SOURCE
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("const COARSE_FAR_M: f32 = ")?
+                    .strip_suffix(';')
+            })
+            .and_then(|metres| metres.parse().ok())
+            .expect("COARSE_FAR_M in the shader")
+    }
+
+    #[test]
+    fn a_mesh_drops_the_grain_only_where_the_shader_draws_none() {
+        assert!(SEEN_WITHIN.near_m > gone_at_m() + 3.0);
+    }
 
     #[test]
     fn a_release_has_a_grain_only_with_both_its_maps_and_lends_it_to_the_other() {
