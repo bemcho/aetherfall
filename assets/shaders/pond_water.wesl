@@ -66,7 +66,7 @@ const ZENITH_EASE: f32 = 0.6;
 // The lit panes of the lamp room as seen from one side, and how far their size alone spreads the
 // tilts that show them.
 const PANES_M2: f32 = 36.0;
-const LAMP_SPREAD: f32 = 0.04;
+const LAMP_SPREAD: f32 = 0.022;
 // The lamp's light where a ripple shows little of it, and where one shows it whole. Brighter than
 // the screen's white and almost without blue: the city's tone curve pales whatever is bright, and
 // this comes out as the orange gold of the owner's reference 48.
@@ -83,7 +83,7 @@ const PATH_REPEAT_M: f32 = 21.0;
 const PATH_LENGTH: f32 = 3.0;
 const PATH_WIDTH: f32 = 0.2;
 const RIPPLES_ACROSS: f32 = 0.3;
-const SHEEN_SHARE: f32 = 0.04;
+const SHEEN_SHARE: f32 = 0.01;
 // The widest pixel that still shows the bars at their own size. Farther out the ripples that carry
 // the lamp's light grow with the pixel, as steep as before: bars finer than a pixel average out to
 // a brown smear.
