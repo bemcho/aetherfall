@@ -6,8 +6,8 @@
 //!   is in the mesh's [`MeshTag`]: its room and its lamp.
 //! - **Its name.** A window's node, or one above it, is called `HOUSE.window-NN`. From that come its
 //!   room and its evening ([`evening`]), so both stay the same whatever the camera does.
-//! - **The hour.** [`clock_of`] and [`night_of`] alone say which clock the lamps follow. It steps four times a
-//!   second, so the panes glide after it ([`glided`]) and stand still when it stands.
+//! - **The hour.** [`clock_of`] and [`night_of`] alone say which clock the lamps follow. It steps
+//!   four times a second, so the panes glide after it ([`glided`]) and stand still when it stands.
 //! - **The way back.** A city without the rooms' pictures, or a shader that cannot be built, leaves
 //!   the panes on their plain amber material.
 //! - **`gt_*`.** None fits: the template has no room behind a pane.
