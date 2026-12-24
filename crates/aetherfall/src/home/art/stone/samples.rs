@@ -6,7 +6,8 @@
 //! Home and every new antialiasing need their own. So each kind of stone ([`Kind`]) has two samples
 //! under the city's root for as long as the joints are drawn, one in the near material and one in
 //! the far one. No camera and no light ever leaves them out, so whatever look comes, the pipelines
-//! of both materials are asked for at once, with the city's own, and the loading cover waits for all.
+//! of both materials are asked for at once, with the city's own, and the loading cover waits for all
+//! but those of pieces that it does not wait for either.
 //!
 //! The player cannot see a sample: at `SAMPLE_SCALE` it is smaller than a pixel.
 
@@ -39,10 +40,12 @@ struct Kind {
     is_bordered: bool,
     sheet: Option<JointSheet>,
     has_grain_maps: bool,
+    /// Home's cover waits for neither the piece nor its samples.
+    is_held: bool,
 }
 
 impl Kind {
-    fn of(corners: &Handle<Mesh>, stone: &StoneMaterial) -> Self {
+    fn of(corners: &Handle<Mesh>, stone: &StoneMaterial, is_held: bool) -> Self {
         let variation = &stone.extension;
         Self {
             corners: corners.clone(),
@@ -51,6 +54,7 @@ impl Kind {
             is_bordered: variation.seam.is_some(),
             sheet: variation.relief.as_ref().map(|relief| relief.sheet),
             has_grain_maps: variation.grain_maps.is_some(),
+            is_held,
         }
     }
 }
@@ -64,9 +68,10 @@ pub(super) struct Kinds<'w> {
 
 impl Kinds<'_> {
     /// The kind of a piece, or `None` while nothing is known of its mesh.
-    fn of(&self, mesh: &Mesh3d, both: &NearAndFar) -> Option<Kind> {
+    fn of(&self, mesh: &Mesh3d, both: &NearAndFar, is_held: bool) -> Option<Kind> {
         let mesh = self.known.of(mesh.0.id())?;
-        Some(Kind::of(&mesh.corners, self.stones.get(&both.far)?))
+        let stone = self.stones.get(&both.far)?;
+        Some(Kind::of(&mesh.corners, stone, is_held))
     }
 }
 
@@ -115,7 +120,7 @@ pub(super) fn keep_drawn(
         .map(|(_, sample)| sample.kind.clone())
         .collect();
     for (both, mesh, source, is_held) in &pieces {
-        let Some(kind) = kinds.of(mesh, both) else {
+        let Some(kind) = kinds.of(mesh, both, is_held) else {
             continue;
         };
         if sampled.insert(kind.clone()) {
@@ -399,27 +404,38 @@ mod tests {
     #[test]
     fn a_marked_stone_is_of_another_kind_than_a_plain_one() {
         let corners = Handle::default();
-        let plain = Kind::of(&corners, &test_stone_material());
-        let bordered = Kind::of(&corners, &test_bordered_stone_material(Handle::default()));
+        let plain = Kind::of(&corners, &test_stone_material(), false);
+        let bordered = Kind::of(
+            &corners,
+            &test_bordered_stone_material(Handle::default()),
+            false,
+        );
 
         assert!(plain != bordered);
     }
 
     #[test]
-    fn the_cover_waits_for_no_sample_of_a_piece_that_it_does_not_wait_for() {
+    fn the_cover_waits_for_the_samples_of_those_pieces_alone_that_it_waits_for() {
         let mut app = near_app();
-        let piece = piece(&mut app, &[patch(0.0)]);
-        app.world_mut()
-            .entity_mut(piece)
-            .insert(HeldForFirstPicture);
-
+        let held = piece(&mut app, &[patch(0.0)]);
+        app.world_mut().entity_mut(held).insert(HeldForFirstPicture);
         switch(&mut app, SurfaceDetail::Procedural);
+        assert_eq!(held_samples(&mut app), [true; 2]);
 
-        let samples = samples(&mut app);
-        assert_eq!(samples.len(), 2);
-        for sample in samples {
-            assert!(app.world().get::<HeldForFirstPicture>(sample).is_some());
-        }
+        piece(&mut app, &[patch(40.0)]);
+        app.update();
+
+        let mut held = held_samples(&mut app);
+        held.sort_unstable();
+        assert_eq!(held, [false, false, true, true]);
+    }
+
+    /// Whether the cover leaves out each sample.
+    fn held_samples(app: &mut App) -> Vec<bool> {
+        let mut held = app
+            .world_mut()
+            .query_filtered::<Has<HeldForFirstPicture>, With<Sample>>();
+        held.iter(app.world()).collect()
     }
 
     #[test]
