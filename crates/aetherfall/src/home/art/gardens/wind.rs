@@ -267,7 +267,7 @@ impl MaterialExtension for GardenWind {
 }
 
 /// The shader def under which `garden_motion.wesl` has the thinned shadow maps' fragment.
-const THINNED_SHADOW: &str = "THINNED_SHADOW";
+pub(super) const THINNED_SHADOW: &str = "THINNED_SHADOW";
 
 /// The fragment stages that the gardens add to Bevy's pipelines.
 fn add_the_gardens_stages(
@@ -343,6 +343,14 @@ pub(super) fn thinned_twin(plain: &GardenMaterial) -> GardenMaterial {
     let mut twin = plain.clone();
     twin.extension.in_shadow_maps = InShadowMaps::Thinned;
     twin
+}
+
+/// Whether `plain` is no longer as it was when `twin` was made from it, in what a new planting or
+/// the hour writes: the wind, the light through the leaves and the glow.
+pub(super) fn has_fallen_behind(twin: &GardenMaterial, plain: &GardenMaterial) -> bool {
+    twin.extension.wind != plain.extension.wind
+        || twin.base.diffuse_transmission != plain.base.diffuse_transmission
+        || twin.base.emissive != plain.base.emissive
 }
 
 /// The two times the sway is drawn with. The clock's image holds each in a texel of its own, which

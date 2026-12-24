@@ -15,8 +15,10 @@
 //! the sun on a leaf is the one multiplied by the other.
 //!
 //! For that time the plant and its stand-in wear the twins of their materials (`warming.rs`), so
-//! that no plant at rest pays for it. A shadow still switches at once where no twin is ready, at a
-//! planting and for a camera that has only just opened.
+//! that no plant at rest pays for it. A twin is made anew from its plain material where a new
+//! planting or the hour has changed that one, in the picture in which a plant on its way asks for
+//! it. A shadow still switches at once where no twin is ready, at a planting and for a camera that
+//! has only just opened.
 //!
 //! While a close mesh throws a shadow it has a stand-in for the coarser shadow maps
 //! (`shadow_maps.rs`).
@@ -30,6 +32,7 @@ use bevy::{
     ecs::{query::QueryData, system::SystemParam},
     light::NotShadowCaster,
     mesh::MeshTag,
+    platform::collections::HashMap,
     prelude::*,
 };
 
@@ -38,7 +41,7 @@ use super::{
     planting::{CELL_M, GardenChunk},
     shadow_maps::{ShadowedBy, StandIn, StandInForm},
     warming::{TwinSample, Warmth},
-    wind::GardenMaterial,
+    wind::{GardenMaterial, has_fallen_behind, thinned_twin},
 };
 
 /// No plant farther from the camera throws a shadow.
@@ -119,10 +122,6 @@ impl PlantItem<'_, '_> {
         let worn = self.wears.map(|worn| &worn.0);
         self.fade.map(|fade| &fade.plain).or(worn)
     }
-
-    fn is_wearing(&self, material: Option<&Handle<GardenMaterial>>) -> bool {
-        self.wears.map(|worn| &worn.0) == material
-    }
 }
 
 /// The materials of a plant and of its stand-in.
@@ -131,11 +130,27 @@ struct Materials {
     stand_in: Option<Handle<GardenMaterial>>,
 }
 
-/// The twins for a plant and its stand-in.
-struct ReadyTwins {
-    materials: Materials,
-    /// One of them has been written in this frame, and goes to the card with it.
-    just_written: bool,
+/// The twins, by the plain material each is the twin of. They are gathered from the samples for a
+/// picture in which a plant on its way asks for one, and for no other.
+#[derive(Resource, Default)]
+pub(super) struct TwinsAtHand {
+    by_plain: HashMap<AssetId<GardenMaterial>, TwinAtHand>,
+    #[cfg(test)]
+    work: TwinWork,
+}
+
+struct TwinAtHand {
+    material: Handle<GardenMaterial>,
+    /// It has been compared with its plain material in this picture.
+    is_compared: bool,
+}
+
+/// How often the samples have been looked through, and a twin compared with its plain material.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct TwinWork {
+    gathered: usize,
+    compared: usize,
 }
 
 /// The twins that can be worn: drawn by their samples until their pipelines were made.
@@ -144,68 +159,87 @@ pub(super) struct Twins<'w, 's> {
     warmth: Res<'w, Warmth>,
     samples: Query<'w, 's, (&'static TwinSample, &'static MeshMaterial3d<GardenMaterial>)>,
     materials: ResMut<'w, Assets<GardenMaterial>>,
-    /// The twins written in this frame.
-    written: Local<'s, Vec<AssetId<GardenMaterial>>>,
+    at_hand: ResMut<'w, TwinsAtHand>,
 }
 
 impl Twins<'_, '_> {
+    /// Lets go of what was gathered: in another picture there can be other samples, and the plain
+    /// materials can have changed.
+    fn forget(&mut self) {
+        self.at_hand.by_plain.clear();
+    }
+
     /// `None` where there is no twin to wear, as while the gardens' pipelines are being made.
     fn for_a_plant(
         &mut self,
         plain: &Handle<GardenMaterial>,
         form: Option<&StandInForm>,
-    ) -> Option<ReadyTwins> {
+    ) -> Option<Materials> {
         let plant = self.of(plain)?;
         let stand_in = match form {
             Some(form) => Some(self.of(&form.material)?),
             None => None,
         };
-        let just_written = [Some(&plant), stand_in.as_ref()]
-            .into_iter()
-            .flatten()
-            .any(|twin| self.written.contains(&twin.id()));
-        Some(ReadyTwins {
-            materials: Materials {
-                plant: Some(plant),
-                stand_in,
-            },
-            just_written,
+        Some(Materials {
+            plant: Some(plant),
+            stand_in,
         })
     }
 
-    /// The twin of `plain`, with the glow that `plain` has in this hour.
+    /// The twin of `plain`, as `plain` is in this picture.
     fn of(&mut self, plain: &Handle<GardenMaterial>) -> Option<Handle<GardenMaterial>> {
         if !self.warmth.is_warm() {
             return None;
         }
-        let twin = self
-            .samples
-            .iter()
-            .find(|(sample, _)| sample.plain == plain.id())
-            .map(|(_, worn)| worn.0.clone())?;
-        self.give_the_glow(plain, &twin);
-        Some(twin)
+        self.gather();
+        let at_hand = &mut *self.at_hand;
+        let twin = at_hand.by_plain.get_mut(&plain.id())?;
+        if !twin.is_compared {
+            keep_up(&mut self.materials, plain.id(), twin.material.id());
+            twin.is_compared = true;
+            #[cfg(test)]
+            {
+                at_hand.work.compared += 1;
+            }
+        }
+        Some(twin.material.clone())
     }
 
-    /// Writes the twin only where the two glow differently: a written material goes to the card
-    /// again.
-    fn give_the_glow(&mut self, plain: &Handle<GardenMaterial>, twin: &Handle<GardenMaterial>) {
-        let Some(glow) = self
-            .materials
-            .get(plain)
-            .map(|material| material.base.emissive)
-        else {
+    fn gather(&mut self) {
+        if !self.at_hand.by_plain.is_empty() {
             return;
-        };
-        if self
-            .materials
-            .get(twin)
-            .is_some_and(|material| material.base.emissive != glow)
-            && let Some(mut material) = self.materials.get_mut(twin)
-        {
-            material.base.emissive = glow;
-            self.written.push(twin.id());
         }
+        let drawn = self.samples.iter().map(|(sample, worn)| {
+            let twin = TwinAtHand {
+                material: worn.0.clone(),
+                is_compared: false,
+            };
+            (sample.plain, twin)
+        });
+        self.at_hand.by_plain.extend(drawn);
+        #[cfg(test)]
+        {
+            self.at_hand.work.gathered += 1;
+        }
+    }
+}
+
+/// Makes the twin anew where it has fallen behind its plain material, and only there: a written
+/// material goes to the card again.
+fn keep_up(
+    materials: &mut Assets<GardenMaterial>,
+    plain: AssetId<GardenMaterial>,
+    twin: AssetId<GardenMaterial>,
+) {
+    let (Some(plain), Some(worn)) = (materials.get(plain), materials.get(twin)) else {
+        return;
+    };
+    if !has_fallen_behind(worn, plain) {
+        return;
+    }
+    let anew = thinned_twin(plain);
+    if let Some(mut worn) = materials.get_mut(twin) {
+        *worn = anew;
     }
 }
 
@@ -351,7 +385,7 @@ pub(super) fn cast_only_near_the_camera(
     let eyes = active_eyes(&sight.cameras);
     // A camera that has only just opened has shown nothing that a shadow could pop against.
     let first_look = !sight.opened.is_empty();
-    twins.written.clear();
+    twins.forget();
     for (chunk, middle, chunk_plants, was_near, planted) in &chunks {
         let is_near = chunk_is_near(middle.translation(), &eyes);
         if !(is_near || was_near) {
@@ -400,24 +434,16 @@ fn take_a_step(
         dresser.settle(plant, wanted);
         return;
     };
-    let Some(ready) = twins.for_a_plant(plain, plant.form) else {
+    let Some(twin_materials) = twins.for_a_plant(plain, plant.form) else {
         dresser.settle(plant, wanted);
         return;
     };
-    // A twin is on the card before a plant wears it: until then the plant stays as it is.
-    let waits = ready.just_written && !plant.is_wearing(ready.materials.plant.as_ref());
-    let done = if waits {
-        plant.done()
-    } else {
-        stepped(plant.done(), wanted, passed)
-    };
+    let done = stepped(plant.done(), wanted, passed);
     if done == wanted {
         dresser.settle(plant, done);
         return;
     }
-    if !waits {
-        dresser.show(plant, done, ready.materials);
-    }
+    dresser.show(plant, done, twin_materials);
     let plain = plain.clone();
     dresser
         .commands
@@ -472,18 +498,29 @@ fn limit_m(at: Vec3) -> f32 {
 #[cfg(test)]
 mod tests {
     use bevy::{
+        asset::AssetEventSystems,
         camera::{
             primitives::Aabb,
             visibility::{RenderLayers, VisibilityRange},
         },
-        ecs::system::RunSystemOnce,
+        ecs::{
+            schedule::{InternedSystemSet, ScheduleBuildError},
+            system::RunSystemOnce,
+        },
     };
 
     use super::{
-        super::wind::{BREEZE, WindUniform, garden_material, thinned_twin},
+        super::{
+            light_the_plants,
+            planting::GardenDecoration,
+            wind::{BREEZE, InShadowMaps, WindUniform, garden_material},
+        },
         *,
     };
-    use crate::home::art::{city::HeldForFirstPicture, gardens::planting::GardenDecoration};
+    use crate::{
+        home::{art::city::HeldForFirstPicture, live_home_app},
+        tests::Scratch,
+    };
 
     const NEAREST_LIMIT_M: f32 = REACH_M * (1.0 - SPREAD);
     const FAR_AWAY: Vec3 = Vec3::new(5000.0, 0.0, 0.0);
@@ -525,6 +562,7 @@ mod tests {
         world.init_resource::<Time<Real>>();
         world.init_resource::<Assets<GardenMaterial>>();
         world.init_resource::<Warmth>();
+        world.init_resource::<TwinsAtHand>();
         world.run_system_once(cast_only_near_the_camera).unwrap();
         plants
             .iter()
@@ -733,6 +771,7 @@ mod tests {
             world.init_resource::<Time<Real>>();
             world.init_resource::<Assets<GardenMaterial>>();
             world.insert_resource(Warmth::already_warm());
+            world.init_resource::<TwinsAtHand>();
             let mut materials = world.resource_mut::<Assets<GardenMaterial>>();
             let wind = WindUniform::new(1.0, BREEZE);
             let surface = garden_material(StandardMaterial::default(), wind, Handle::default());
@@ -925,16 +964,99 @@ mod tests {
     }
 
     #[test]
-    fn a_twin_that_has_just_taken_the_hours_glow_is_worn_from_the_next_frame() {
+    fn a_twin_takes_what_has_changed_in_its_plain_material_in_the_picture_it_is_worn() {
         let mut scene = Scene::seen_from(FAR_AWAY);
+        let wind = WindUniform::new(2.0, 0.0);
         let glow = LinearRgba::rgb(0.5, 0.25, 0.125);
         let mut materials = scene.world.resource_mut::<Assets<GardenMaterial>>();
-        materials.get_mut(&scene.plain).unwrap().base.emissive = glow;
+        let mut plain = materials.get_mut(&scene.plain).unwrap();
+        plain.extension.wind = wind;
+        plain.base.diffuse_transmission = 0.25;
+        plain.base.emissive = glow;
+        drop(plain);
+
         scene.look_from(Vec3::ZERO);
-        assert_eq!(scene.quarters(1), [NO_SHADOW], "while it goes to the card");
-        let materials = scene.world.resource::<Assets<GardenMaterial>>();
-        assert_eq!(materials.get(&scene.twin).unwrap().base.emissive, glow);
+
         assert_eq!(scene.quarters(1), [on_its_way(24)]);
+        let materials = scene.world.resource::<Assets<GardenMaterial>>();
+        let twin = materials.get(&scene.twin).unwrap();
+        assert_eq!(twin.extension.wind, wind);
+        assert_eq!(twin.base.diffuse_transmission, 0.25);
+        assert_eq!(twin.base.emissive, glow);
+        assert_eq!(twin.extension.in_shadow_maps, InShadowMaps::Thinned);
+    }
+
+    #[test]
+    fn many_plants_on_their_way_look_the_twins_through_once_in_a_picture() {
+        const MORE: usize = 100;
+        let mut scene = Scene::seen_from(FAR_AWAY);
+        let places: Vec<Vec3> = (0..MORE).map(|step| Vec3::X * step as f32 * 0.01).collect();
+        for tree in chunk_of(&mut scene.world, Vec3::ZERO, &places) {
+            let plain = MeshMaterial3d(scene.plain.clone());
+            scene.world.entity_mut(tree).insert(plain);
+        }
+        scene.frame(Duration::ZERO);
+        scene.look_from(Vec3::ZERO);
+
+        for picture in 1..=3 {
+            scene.world.resource_mut::<TwinsAtHand>().work = TwinWork::default();
+            scene.frame(QUARTER);
+            assert_eq!(scene.twins_worn(), MORE + 1, "picture {picture}");
+            let work = scene.world.resource::<TwinsAtHand>().work;
+            let once = TwinWork {
+                gathered: 1,
+                compared: 1,
+            };
+            assert_eq!(work, once, "picture {picture}");
+        }
+        scene.frame(QUARTER);
+        scene.world.resource_mut::<TwinsAtHand>().work = TwinWork::default();
+        scene.frame(QUARTER);
+        let work = scene.world.resource::<TwinsAtHand>().work;
+        assert_eq!(work, TwinWork::default(), "nothing fades");
+    }
+
+    #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+    struct Between;
+
+    /// Whether `wanted`, added to the game's `PostUpdate`, asks for the opposite of an order that
+    /// is set there already. It must name a system of the game, for then Bevy's error says so.
+    fn contradicts_the_games_order<M>(
+        wanted: impl IntoScheduleConfigs<InternedSystemSet, M>,
+    ) -> bool {
+        let scratch = Scratch::new("gardens-casting-order");
+        std::fs::write(scratch.0.join("settings.txt"), "game.gardens = off\n")
+            .expect("a settings file");
+        let mut app = live_home_app(&scratch, |_| {});
+        app.configure_sets(PostUpdate, wanted);
+        let built = app
+            .world_mut()
+            .try_schedule_scope(PostUpdate, |world, schedule| {
+                schedule.initialize(world).map(|_| ())
+            })
+            .expect("the game has a PostUpdate schedule");
+        match built {
+            Ok(()) => false,
+            Err(ScheduleBuildError::CrossDependency(_)) => true,
+            Err(other) => panic!("another fault: {other:?}"),
+        }
+    }
+
+    /// Bevy lists the entities with a changed material after the asset events (`material.rs`).
+    #[test]
+    fn the_materials_are_swapped_before_bevy_looks_for_the_changed_ones() {
+        assert!(contradicts_the_games_order(
+            AssetEventSystems.before(cast_only_near_the_camera)
+        ));
+    }
+
+    #[test]
+    fn the_twins_are_compared_after_the_hour_has_lit_the_plain_materials() {
+        assert!(contradicts_the_games_order(
+            Between
+                .after(cast_only_near_the_camera)
+                .before(light_the_plants)
+        ));
     }
 
     #[test]

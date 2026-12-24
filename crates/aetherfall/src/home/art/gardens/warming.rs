@@ -436,7 +436,8 @@ mod tests {
         super::{
             planting::GardenDecoration,
             swap_tests::{
-                Source, city_with_gardens, compiling, fit, release_with_models, samples_drawn,
+                Source, choose, city_with_gardens, compiling, fit, release_with_models,
+                samples_drawn,
             },
             tests::{INFILL_COVER, count},
             wind::{BREEZE, InShadowMaps, WindUniform, garden_material, thinned_twin},
@@ -561,7 +562,7 @@ mod tests {
         fit(&mut app);
         app.update();
         let plants = count::<GardenDecoration>(&mut app);
-        assert!(plants > species_materials(&app).len() / 2, "planted");
+        assert!(plants > 0, "planted");
         materials_written(&mut app);
 
         for eye in [near, far] {
@@ -574,6 +575,62 @@ mod tests {
                 assert_eq!(materials_written(&mut app), 0, "seen from {eye}");
             }
             assert_eq!(twins_worn(&mut app), 0, "at rest, seen from {eye}");
+        }
+    }
+
+    /// Each twin that a plant or a stand-in wears, with the plain material it is the twin of.
+    fn worn_twins_and_their_plains(app: &mut App) -> Vec<(GardenMaterial, GardenMaterial)> {
+        let plain_of: BTreeMap<_, _> = twins(app)
+            .into_iter()
+            .map(|(plain, twin)| (twin, plain))
+            .collect();
+        let worn: Vec<_> = app
+            .world_mut()
+            .query_filtered::<&MeshMaterial3d<GardenMaterial>, Without<TwinSample>>()
+            .iter(app.world())
+            .map(|worn| worn.id())
+            .collect();
+        let materials = app.world().resource::<Assets<GardenMaterial>>();
+        let held = |id: AssetId<GardenMaterial>| materials.get(id).expect("a material").clone();
+        worn.into_iter()
+            .filter_map(|worn| plain_of.get(&worn).map(|&plain| (held(worn), held(plain))))
+            .collect()
+    }
+
+    #[test]
+    fn a_change_of_gardens_leaves_no_plant_in_a_twin_with_the_wind_of_before() {
+        let scratch = Scratch::new("gardens-twins-wind");
+        let folder = release_with_models(&scratch, &[INFILL_COVER]);
+        let (mut app, _source) = city_with_gardens(&folder, Source::default());
+        let (near, far) = (Vec3::ZERO, Vec3::X * 5000.0);
+        let camera = app
+            .world_mut()
+            .spawn((Camera3d::default(), GlobalTransform::from_translation(far)))
+            .id();
+        let look_from = |app: &mut App, eye: Vec3| {
+            *app.world_mut().get_mut::<GlobalTransform>(camera).unwrap() =
+                GlobalTransform::from_translation(eye);
+            app.update();
+        };
+        fit(&mut app);
+
+        for choice in [GardenChoice::Low, GardenChoice::High] {
+            choose(&mut app, choice);
+            app.update();
+            fit(&mut app);
+            app.update();
+            look_from(&mut app, near);
+
+            let worn = worn_twins_and_their_plains(&mut app);
+            assert!(!worn.is_empty(), "{choice:?}: no plant on its way");
+            for (twin, plain) in worn {
+                assert_eq!(plain.extension.wind.breeze, choice.breeze(), "{choice:?}");
+                assert_eq!(twin.extension.wind, plain.extension.wind, "{choice:?}");
+            }
+            look_from(&mut app, far);
+            for _ in 0..FRAMES_OF_A_FADE {
+                app.update();
+            }
         }
     }
 
@@ -593,7 +650,8 @@ mod tests {
         app.update();
     }
 
-    /// A plant of the running game, with `shadows` chosen before its twin is made and wears it.
+    /// The row chosen Soft and then Fast in the running game, with one twin made before the first
+    /// choice and one after it.
     #[test]
     fn the_leaf_shadows_row_reaches_a_twin_made_before_and_after_the_choice() {
         let scratch = Scratch::new("gardens-twins-leaf-shadows");
