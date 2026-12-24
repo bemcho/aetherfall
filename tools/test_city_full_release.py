@@ -2145,6 +2145,12 @@ class R8eForm(SyntheticCity):
                 with self.subTest(factor=factor, tier=tier):
                     self.refuse_r8e(reason, models=models)
 
+    def test_a_colour_factor_that_is_not_four_numbers_is_refused(self):
+        for factor in ([], [1, 1, 1], [1, 1, 1, 1, 1], [1, 1, 1, "1"], [1, 1, 1, True], 1, None):
+            with self.subTest(factor=factor):
+                self.refuse_r8e("baseColorFactor is not four numbers: .* material Moss$",
+                                models=self.tinted_part(factor, name="Moss"))
+
     def test_a_material_without_a_name_is_named_by_its_number(self):
         self.refuse_r8e("part-3.glb material 0$", models=self.tinted_part([2, 1, 1, 1]))
 

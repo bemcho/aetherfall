@@ -1118,12 +1118,16 @@ def require_colour_maps_shown(families, base_colours, tier):
 
 
 def require_colour_factors(raw, name):
-    """glTF allows a base colour factor from 0 to 1 and nothing beyond."""
+    """glTF allows a base colour factor of four numbers from 0 to 1 and nothing else."""
     doc, _ = glb_chunks(raw, name)
     for index, material in enumerate(doc.get("materials", [])):
-        factor = material.get("pbrMetallicRoughness", {}).get("baseColorFactor", [])
+        factor = material.get("pbrMetallicRoughness", {}).get("baseColorFactor", [1, 1, 1, 1])
+        whose = f"{name} material {material.get('name', index)}"
+        require(isinstance(factor, list) and len(factor) == 4
+                and all(type(value) in (int, float) for value in factor),
+                f"baseColorFactor is not four numbers: {whose}")
         require(all(0 <= value <= 1 for value in factor),
-                f"baseColorFactor outside 0 to 1: {name} material {material.get('name', index)}")
+                f"baseColorFactor outside 0 to 1: {whose}")
 
 
 def require_listed_files(paths, version, maps, part_ids):
