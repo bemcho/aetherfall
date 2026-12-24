@@ -115,7 +115,8 @@ pub(in crate::home) struct FarMapsDecided;
 /// Why a far map is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Redraw {
-    /// There was no map to keep: at the start, or shadows or today's light came back.
+    /// There was no map to keep: at the start, or shadows, today's light or a view that fits came
+    /// back.
     NothingStood,
     /// No square of its size holds all that the picture reads, so Bevy's own map serves this one.
     DoesNotFit,
@@ -184,8 +185,8 @@ struct SunAndView {
 #[derive(Default)]
 struct FarMap {
     kept: Option<Kept>,
-    /// Why it was laid anew, or left to Bevy, in this picture, if it was.
-    laid_anew: Option<Redraw>,
+    /// Why this picture cannot do with the map as it stood, if so.
+    drawn_anew: Option<Redraw>,
     /// The square that will be kept if the view rests.
     candidate: Option<Candidate>,
     thrown_by: Throwers,

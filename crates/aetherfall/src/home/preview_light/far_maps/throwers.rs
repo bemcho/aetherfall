@@ -121,7 +121,7 @@ pub(super) fn decide_which_maps_stand(
             .differ_from(&map.thrown_by)
             .then_some(Redraw::Throwers);
         let why = map
-            .laid_anew
+            .drawn_anew
             .or(new_mesh)
             .or(others_throw)
             .or(routine[kept]);

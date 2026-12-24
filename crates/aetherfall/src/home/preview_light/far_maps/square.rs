@@ -70,12 +70,12 @@ pub(super) fn learn_the_citys_box(
 }
 
 impl FarMap {
-    /// Keeps the map where it is if it still serves, and else has it laid anew.
+    /// Keeps the map where it is if it still serves, and else has one drawn for this picture.
     fn lay(&mut self, wanted: &Wanted) {
         self.stands = false;
-        self.laid_anew = self.outdated_by(wanted).map(|outdated| {
+        self.drawn_anew = self.outdated_by(wanted).map(|outdated| {
             self.kept = None;
-            self.lay_anew(wanted, outdated)
+            self.draw_anew(wanted, outdated)
         });
     }
 
@@ -88,7 +88,7 @@ impl FarMap {
 
     /// Keeps the candidate once the view rests in it. Until then the picture has Bevy's own map.
     /// Tells why the map is drawn.
-    fn lay_anew(&mut self, wanted: &Wanted, outdated: Redraw) -> Redraw {
+    fn draw_anew(&mut self, wanted: &Wanted, outdated: Redraw) -> Redraw {
         let before = self.candidate.take();
         let why = before.as_ref().map_or(outdated, |candidate| candidate.why);
         let Some(mut candidate) = before
@@ -574,7 +574,7 @@ mod tests {
     fn a_kept_map_holds_every_place_the_picture_can_read_from_it() {
         let mut scene = Scene::at_rest();
         let mut chance = Chance(24_122_026);
-        let (mut places, mut stood) = (0, 0);
+        let (mut places, mut stood) = (0, [0; 2]);
         for _ in 0..300 {
             let (mut eye, distance_m) = random_eye(&mut chance);
             let config = todays_cascades(first_bound_m(distance_m));
@@ -582,13 +582,18 @@ mod tests {
             for _ in 0..PICTURES_AT_REST + 4 {
                 scene.look_from(eye);
                 scene.app.update();
-                stood += BOTH.iter().filter(|&&map| scene.stands(map)).count();
+                for (count, map) in stood.iter_mut().zip(BOTH) {
+                    *count += usize::from(scene.stands(map));
+                }
                 places += assert_the_maps_hold_what_is_read(&scene, &mut chance, &eye, &config);
                 eye.translation += eye.right() * chance.between(0.0, 0.1) * distance_m;
             }
         }
         assert!(places > 10_000, "only {places} places were asked");
-        assert!(stood > 1_000, "only {stood} of 4,800 maps stood");
+        assert!(
+            stood.iter().all(|&count| count > 100),
+            "only {stood:?} of 2,400 pictures found the maps standing"
+        );
     }
 
     /// Some close and steep views read from a wider part than a map as wide as Bevy's can cover.
