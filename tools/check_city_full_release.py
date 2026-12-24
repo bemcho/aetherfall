@@ -4,7 +4,8 @@
 --version 2c4e6706-r8-draft judges an unsealed draft by R8's form and its own bytes and approves
 nothing. A draft that holds relief maps or water/fall is judged by R8e's form, which also takes
 the stone's grain maps and holds every base colour factor to 0 to 1. One that holds the part
-tall-windows is judged by that form with the tall windows, the only part whose nodes are turned."""
+tall-windows is judged by that form with the tall windows, and one that holds the part barrel-roofs
+by that form with windows and roofs. Those two are the only parts whose nodes are turned."""
 
 import argparse
 from array import array
@@ -180,13 +181,20 @@ FLOOR_GRAIN = MappingProxyType({"floor-stone-relief.ktx2": GRAIN_RELIEF,
 GRAIN_MAPS = MappingProxyType({**BUILDING_GRAIN, **FLOOR_GRAIN})
 # How many files too many R8e's form still lists, to name them.
 NAMED_EXTRAS = 100
-# The one part whose nodes are turned, the tall windows, and what each window may stand.
+# The parts whose nodes are turned, the tall windows and the barrel roofs, and what each may stand.
 WINDOW_PART = "tall-windows"
 WINDOW_NAME = re.compile(r"(?P<house>[a-z0-9_-]+)\.window-[0-9]{2}")
-NEAR_LEVELS = ("tall-window-near-a", "tall-window-near-b", "tall-window-near-c")
-MIDDLE_LEVEL, FAR_LEVEL = "tall-window-middle", "tall-window-far"
-WINDOW_LEVELS = frozenset((*NEAR_LEVELS, MIDDLE_LEVEL, FAR_LEVEL))
+# Each level mesh by the distance it serves.
+WINDOW_LEVELS = MappingProxyType({
+    **dict.fromkeys(("tall-window-near-a", "tall-window-near-b", "tall-window-near-c"), "near"),
+    "tall-window-middle": "middle", "tall-window-far": "far"})
 WINDOW_SIZES = ((1.0, 1.0, 1.0), (1.0426, 1.0078, 1.0))  # Wide, high and deep.
+DISTANCES = ("near", "middle", "far")  # What each window and roof has one level for.
+ROOF_PART = "barrel-roofs"
+ROOF_NAME = re.compile(r"(?P<house>[a-z0-9_-]+)\.roof-[0-9]")
+ROOF_LEVELS = MappingProxyType({f"barrel-roof-{distance}": distance for distance in DISTANCES})
+ROOF_SIZES = ((1.0, 1.0, 1.0),)
+ROOF_COUNT = 30
 MATRIX_TOLERANCE = 1e-4
 
 
@@ -230,7 +238,8 @@ class PartRules(NamedTuple):
 
 class Version(NamedTuple):
     """One RC-09 release this checker knows: the pins of its own bytes and the rules of its form.
-    R8_FORM, R8E_FORM and R8E_WINDOWS_FORM hold the rules alone, their pins being None."""
+    R8_FORM, R8E_FORM, R8E_WINDOWS_FORM and R8E_ROOFS_FORM hold the rules alone, their pins
+    being None."""
     name: str
     # placement, flow, maps, water, checkpoints and heights; a draft of R8e's form pins the
     # waterfall's maps too.
@@ -252,17 +261,24 @@ class Version(NamedTuple):
     tier_places: Callable    # (raw GLB, name): what the two tiers of a part must have alike
     relief_families: tuple = ()  # each has a relief map that no model names
     fall_maps: Mapping = MappingProxyType({})  # by name from the city's root, their layouts
-    window_part: Optional[str] = None  # the one part of turned windows, beside the RC_PARTS
+    window_part: Optional[str] = None  # the part of turned windows, beside the RC_PARTS
+    roof_part: Optional[str] = None  # the part of turned barrel roofs, beside them too
+
+    @property
+    def turned_parts(self):
+        """The parts beside the RC_PARTS, whose nodes are turned."""
+        return frozenset(filter(None, (self.window_part, self.roof_part)))
 
     @property
     def part_count(self):
-        return RC_PARTS + (self.window_part is not None)
+        return RC_PARTS + len(self.turned_parts)
 
-    def rules_of(self, part, houses):
-        """The rules for the model of `part` in a register whose part IDs are `houses`."""
-        if part == self.window_part:
-            return PartRules(ktx2_model, partial(window_boxes, houses=houses), window_places,
-                             placed_indices)
+    def rules_of(self, part, ids):
+        """The rules for the model of `part` in a register whose part IDs are `ids`."""
+        if part in self.turned_parts:
+            boxes = partial(turned_boxes, kind=TURNED_KINDS[part],
+                            houses=set(ids) - self.turned_parts)
+            return PartRules(ktx2_model, boxes, turned_places, placed_indices)
         return PartRules(self.model_audit, self.part_boxes, self.tier_places, mesh_indices)
 
     @property
@@ -280,6 +296,8 @@ class Version(NamedTuple):
 
     @property
     def form_name(self):
+        if self.roof_part:
+            return "R8e with windows and roofs"
         if self.window_part:
             return "R8e's form with tall windows"
         return "R8e's form" if self.is_r8e else "R8's form"
@@ -407,50 +425,48 @@ def node_boxes(doc, name):
 
 
 def turned_matrix(turn, size, place):
-    """The column-major matrix of a window of `size`, turned by `turn` about the upright axis and
+    """The column-major matrix of a copy of `size`, turned by `turn` about the upright axis and
     stood at `place`. It is right-handed."""
     wide, high, deep = size
     cos, sin = math.cos(turn), math.sin(turn)
     return (wide * cos, 0, wide * sin, 0, 0, high, 0, 0, -deep * sin, 0, deep * cos, 0, *place, 1)
 
 
-def require_window_matrix(matrix, window):
+def require_upright_turn(matrix, sizes, label):
     require(isinstance(matrix, list) and len(matrix) == 16
             and all(type(value) in (int, float) and math.isfinite(value) for value in matrix),
-            f"window {window}: matrix is not 16 finite numbers")
+            f"{label}: matrix is not 16 finite numbers")
     turn = math.atan2(matrix[2], matrix[0])
     require(any(all(abs(found - wanted) <= MATRIX_TOLERANCE for found, wanted
                     in zip(matrix, turned_matrix(turn, size, matrix[12:15])))
-                for size in WINDOW_SIZES),
-            f"window {window}: not an upright turn of a known size")
+                for size in sizes),
+            f"{label}: not an upright turn of a known size")
 
 
-def require_level(node, meshes, window):
+def require_level(node, meshes, levels, label):
     require(set(node) == {"name", "mesh"},
-            f"window {window}: a level node holds more or less than a name and a mesh")
+            f"{label}: a level node holds more or less than a name and a mesh")
     require(type(node["mesh"]) is int and 0 <= node["mesh"] < len(meshes),
-            f"window {window}: no mesh {node['mesh']}")
+            f"{label}: no mesh {node['mesh']}")
     mesh = meshes[node["mesh"]].get("name")
-    require(mesh in WINDOW_LEVELS, f"window {window}: {mesh} is no level")
-    require(node["name"] == mesh, f"window {window}: node {node['name']} places mesh {mesh}")
+    require(mesh in levels, f"{label}: {mesh} is no level")
+    require(node["name"] == mesh, f"{label}: node {node['name']} places mesh {mesh}")
 
 
-def require_window(top, nodes, meshes, houses):
-    """A window's top node: its house's name, its matrix, and one level for each distance."""
-    window = top.get("name")
+def require_top_node(top, nodes, meshes, kind, houses):
+    """A copy's top node: its house's name, its matrix, and one level for each distance."""
+    label = f"{kind.noun} {top.get('name')}"
     require(set(top) == {"name", "matrix", "children"},
-            f"window {window}: its node does not hold just a name, a matrix and children")
-    named = WINDOW_NAME.fullmatch(window)
-    require(named and named["house"] in houses and named["house"] != WINDOW_PART,
-            f"window {window}: not HOUSE.window-NN of a house of the register")
-    require_window_matrix(top["matrix"], window)
+            f"{label}: its node does not hold just a name, a matrix and children")
+    named = kind.name.fullmatch(top["name"])
+    require(named and named["house"] in houses,
+            f"{label}: not {kind.name_form} of a house of the register")
+    require_upright_turn(top["matrix"], kind.sizes, label)
     levels = [nodes[child] for child in top["children"]]
     for level in levels:
-        require_level(level, meshes, window)
-    distances = sorted("near" if level["name"] in NEAR_LEVELS else level["name"]
-                       for level in levels)
-    require(distances == sorted(("near", MIDDLE_LEVEL, FAR_LEVEL)),
-            f"window {window}: not one near, the middle and the far level")
+        require_level(level, meshes, kind.levels, label)
+    require(sorted(kind.levels[level["name"]] for level in levels) == sorted(DISTANCES),
+            f"{label}: not one near, the middle and the far level")
 
 
 def scene_nodes(doc):
@@ -458,22 +474,53 @@ def scene_nodes(doc):
     return doc["scenes"][doc.get("scene", 0)]["nodes"]
 
 
-def require_windows(doc, name, houses):
-    """The scene holds each window's top node, every other node is a level of exactly one window,
+def require_turned_nodes(doc, name, kind, houses):
+    """The scene holds each copy's top node, every other node is a level of exactly one copy,
     and every mesh is a level, placed or not."""
     nodes, meshes = doc["nodes"], doc["meshes"]
     shown = scene_nodes(doc)
     held, named = list(shown), set()
     for index in shown:
         top = nodes[index]
-        require_window(top, nodes, meshes, houses)
-        require(top["name"] not in named, f"window {top['name']}: named twice")
+        require_top_node(top, nodes, meshes, kind, houses)
+        require(top["name"] not in named, f"{kind.noun} {top['name']}: named twice")
         named.add(top["name"])
         held += top["children"]
     require(all(type(index) is int for index in held) and sorted(held) == list(range(len(nodes))),
-            f"nodes are not each one window or one level of it {name}")
+            f"nodes are not each one {kind.noun} or one level of it {name}")
     for mesh in meshes:
-        require(mesh.get("name") in WINDOW_LEVELS, f"{name}: mesh {mesh.get('name')} is no level")
+        require(mesh.get("name") in kind.levels, f"{name}: mesh {mesh.get('name')} is no level")
+
+
+def any_number_of_copies(doc, name):
+    """The windows are as many as the walls take, and they share their meshes."""
+
+
+def require_thirty_roofs(doc, name):
+    """The city has thirty barrel roofs, and each has three meshes of its own."""
+    roofs = len(scene_nodes(doc))
+    require(roofs == ROOF_COUNT, f"{roofs} roofs, not {ROOF_COUNT}: {name}")
+    placed = sorted(node["mesh"] for node in doc["nodes"] if "mesh" in node)
+    require(placed == list(range(len(doc["meshes"]))),
+            f"each mesh is not of exactly one roof {name}")
+
+
+class TurnedKind(NamedTuple):
+    """What a part of turned nodes stands, each copy by a top node with its levels below."""
+    noun: str               # one copy
+    name_form: str          # how a top node's name reads
+    name: re.Pattern        # that form, with the group `house`
+    sizes: tuple            # wide, high and deep
+    levels: Mapping         # each level mesh by the distance it serves
+    require_together: Callable  # (GLB JSON, name): what is asked of all the copies
+
+
+TURNED_KINDS = MappingProxyType({
+    WINDOW_PART: TurnedKind("window", "HOUSE.window-NN", WINDOW_NAME, WINDOW_SIZES,
+                            WINDOW_LEVELS, any_number_of_copies),
+    ROOF_PART: TurnedKind("roof", "HOUSE.roof-N", ROOF_NAME, ROOF_SIZES, ROOF_LEVELS,
+                          require_thirty_roofs),
+})
 
 
 def transformed(matrix, point):
@@ -492,13 +539,19 @@ def box_through(matrix, box):
             for side, extreme in (("min", min), ("max", max))}
 
 
-def window_boxes(doc, name, houses):
-    """The window part's form: each level mesh stands where its window's matrix puts it."""
-    require_windows(doc, name, houses)
-    nodes = doc["nodes"]
-    return [box_through(nodes[index]["matrix"], box)
-            for index in scene_nodes(doc) for child in nodes[index]["children"]
-            for box in primitive_boxes(doc, doc["meshes"][nodes[child]["mesh"]])]
+def stood_boxes(doc, index):
+    """The box of each primitive below the top node `index`, where its matrix puts it."""
+    top = doc["nodes"][index]
+    return [box_through(top["matrix"], box) for child in top["children"]
+            for box in primitive_boxes(doc, doc["meshes"][doc["nodes"][child]["mesh"]])]
+
+
+def turned_boxes(doc, name, kind, houses):
+    """The form of a part of turned nodes: each level mesh stands where its copy's matrix puts
+    it."""
+    require_turned_nodes(doc, name, kind, houses)
+    kind.require_together(doc, name)
+    return [box for index in scene_nodes(doc) for box in stood_boxes(doc, index)]
 
 
 def index_count(doc, mesh):
@@ -1105,8 +1158,8 @@ def r8_model(raw, name, map_formats):
             f"default scene does not hold each node once {name}")
 
 
-def window_places(raw, name):
-    """Each node of the window part by its name and its matrix."""
+def turned_places(raw, name):
+    """Each node of a part of turned nodes by its name and its matrix."""
     doc, _ = glb_chunks(raw, name)
     return sorted((node["name"], node.get("matrix", [])) for node in doc["nodes"])
 
@@ -1164,6 +1217,27 @@ def tile_on_part(footprint, heights, bounds):
             and north < 2 * bounds["max"][2] and south > 2 * bounds["min"][2]
             and abs(foot - bounds["min"][1]) <= ROOF_HEIGHT_M
             and top <= bounds["max"][1] + ROOF_HEIGHT_M)
+
+
+def roofed_rows(rows, doc):
+    """The rows the table's roofs are judged against: a house with barrel roofs in `doc` reaches
+    as far as the house and its roofs together. Every other row is as registered."""
+    roofs = defaultdict(list)
+    for index in scene_nodes(doc):
+        house = ROOF_NAME.fullmatch(doc["nodes"][index]["name"])["house"]
+        roofs[house] += stood_boxes(doc, index)
+    return [dict(row, bounds=placed_bounds([row["bounds"], *roofs[row["id"]]], (0, 0, 0)))
+            if row["id"] in roofs else row for row in rows]
+
+
+def table_rows(paths, rows, version):
+    """The placement rows as the table of `version` stands its roofs on them. The roofs part
+    has passed its own checks by now."""
+    if version.roof_part is None:
+        return rows
+    key = f"modules/detail/{version.roof_part}.glb"
+    doc, _ = glb_chunks(load(paths[key]), key)
+    return roofed_rows(rows, doc)
 
 
 def excluded_parts(exclusions):
@@ -1310,6 +1384,14 @@ def require_listed_files(paths, version, maps, part_ids):
     require_same_names(paths.keys() - {TABLE, SUMS}, listed)
 
 
+def require_roof_row(row):
+    """The roofs' matrices stand them in the world, so their part moves them no further, and
+    one file serves both tiers."""
+    require(row["translation"] == [0, 0, 0], f"{row['id']}: its translation is not 0")
+    require(row["detail"]["sha256"] == row["distance"]["sha256"],
+            f"{row['id']}: the tiers do not hold the same bytes")
+
+
 def rc_payloads(paths, version=None):
     version = version or original()
     data = {key: read(paths[key], pin, limit=size_limit(key, version))
@@ -1323,8 +1405,10 @@ def rc_payloads(paths, version=None):
                "rc-27-weigh-house-steps", "rc-64-inner-terrace-fragment", "south-stairs"}
     require(len(ids) == len(rows) == version.part_count
             and ids.keys().isdisjoint(retired | {"flow", "water"})
-            and (version.window_part is None or version.window_part in ids),
+            and ids.keys() >= version.turned_parts,
             "RC-09 paired inventory")
+    if version.roof_part:
+        require_roof_row(ids[version.roof_part])
     for name, pin in version.canal.items():
         require(ids[name]["detail"]["sha256"] == pin, f"wrong {name}")
     pins = dict(version.pins)
@@ -1441,7 +1525,8 @@ def check_rc09(city, *, candidate=None, version=None):
     pins[RC_README] = version.readme
     if candidate is None:
         table = read(paths[TABLE], version.table)
-        version.table_audit(table, rows, excluded_parts(version.exclusions))
+        version.table_audit(table, table_rows(paths, rows, version),
+                            excluded_parts(version.exclusions))
         pins[TABLE] = version.table
     require(paths.keys() == pins.keys() | {SUMS}, "RC-09 inventory mismatch")
     expected = checksum_bytes(pins)
@@ -1478,6 +1563,8 @@ R8_FORM = R7_KTX2._replace(
 R8E_FORM = R8_FORM._replace(relief_families=RELIEF_FAMILIES, fall_maps=FALL_MAPS)
 # R8e with the tall windows in their cut walls.
 R8E_WINDOWS_FORM = R8E_FORM._replace(window_part=WINDOW_PART)
+# R8e with the tall windows and the copper barrel roofs on its houses.
+R8E_ROOFS_FORM = R8E_WINDOWS_FORM._replace(roof_part=ROOF_PART)
 R8_KTX2 = R8_FORM._replace(
     name="2c4e6706-r8-ktx2", pins=R8_KTX2_PINS,
     register="1897f39a470192e59a3c69fb91b1ee9c5e355cb9d58e07860ed2326a4a5b31d1",
@@ -1516,23 +1603,29 @@ REFUSALS = (OSError, ValueError, LookupError, TypeError, OverflowError, Recursio
 
 def draft_distance_bounds(city, rows, form):
     """The placed bounds of every distance model, which no record of a release holds."""
-    houses = {row["id"] for row in rows}
+    ids = {row["id"] for row in rows}
     bounds = {}
     for row in rows:
         name = row["id"]
         require(re.fullmatch("[a-z0-9_-]+", name), f"unsafe part id {name}")
         key = f"modules/distance/{name}.glb"
         doc, _ = glb_chunks(load(city / key), key)
-        boxes = form.rules_of(name, houses).boxes(doc, key)
+        boxes = form.rules_of(name, ids).boxes(doc, key)
         bounds[name] = placed_bounds(boxes, row["translation"])
     return bounds
 
 
+def holds_part(city, part):
+    return any((city / f"modules/{tier}/{part}.glb").exists() for tier in TIERS)
+
+
 def draft_form(city, maps):
-    """R8e's form with tall windows where the copy holds their part. Otherwise R8e's form where
-    the copy holds anything only R8e has, so that half an R8e is judged as one and told what it
-    lacks; otherwise R8's."""
-    if any((city / f"modules/{tier}/{WINDOW_PART}.glb").exists() for tier in TIERS):
+    """R8e's form with windows and roofs where the copy holds the roofs' part, and with tall
+    windows where it holds theirs alone. Otherwise R8e's form where the copy holds anything only
+    R8e has, so that half an R8e is judged as one and told what it lacks; otherwise R8's."""
+    if holds_part(city, ROOF_PART):
+        return R8E_ROOFS_FORM
+    if holds_part(city, WINDOW_PART):
         return R8E_WINDOWS_FORM
     holds_new = (city / FALL_FOLDER).exists() or any(
         relief_map_name(family) in maps for family in RELIEF_FAMILIES)
