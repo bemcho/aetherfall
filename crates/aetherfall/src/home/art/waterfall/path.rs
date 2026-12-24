@@ -233,8 +233,8 @@ struct PaintBox {
 }
 
 /// What the march, the upsampling and the water's depth stay in (`BOX_LOW` and `BOX_HIGH` in
-/// `home_waterfall.wesl`). The loose drops fly inside it too, which no test holds: a change to where
-/// `drop_at` in that shader throws them has to be checked against this box.
+/// `home_waterfall.wesl`). The loose drops fly inside it too, which no test holds: a change to
+/// `drop_at` in `home_waterfall_upsample.wesl` has to be checked against this box.
 const MARCH_BOX: PaintBox = PaintBox {
     low: Vec3::new(186.0, -330.0, 274.0),
     high: Vec3::new(353.0, 1.5, 350.0),
