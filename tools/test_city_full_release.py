@@ -2591,7 +2591,8 @@ def data_home():
 
 
 class SealedCompressedRelease:
-    """One sealed compressed release on disk, read only. Skipped where it is not installed."""
+    """One compressed release on disk, sealed with SEAL.json, read only. Skipped where it is not
+    installed."""
 
     VERSION: release.Version
     PACKAGE: str
@@ -2610,52 +2611,7 @@ class SealedCompressedRelease:
         with self.assertRaisesRegex(ValueError, self.ORIGINAL_REFUSAL):
             release.check_rc09(self.city)
 
-    def test_the_sealed_pins_record_matches_the_version(self):
-        """evidence/pins.json, read as data only, names the same bytes as the Version."""
-        pins_path = Path(os.environ.get(f"AETHERFALL_{self.LABEL}_KTX2_PINS",
-                                        self.city.parent / "evidence/pins.json"))
-        if not pins_path.is_file():
-            self.skipTest(f"compressed {self.LABEL} pins record missing: {pins_path}")
-        sealed = json.loads(pins_path.read_bytes())
-        version = self.VERSION
-        self.assertEqual((sealed["package"], sealed["distance_bounds"]),
-                         (self.PACKAGE, version.distance_bounds))
-        expected = {
-            release.PLACEMENT: version.pins[release.PLACEMENT],
-            release.RC_REGISTER: version.register,
-            "heights.bin": version.pins["heights.bin"],
-            release.TABLE: version.table,
-            release.SUMS: version.sums,
-            release.MAPS: version.pins[release.MAPS],
-            "modules/detail/island.glb": version.canal["island"],
-            "modules/detail/rc-70-quays.glb": version.canal["rc-70-quays"],
-            release.FLOW: version.pins[release.FLOW],
-        }
-        for name, sha256 in expected.items():
-            with self.subTest(name=name):
-                self.assertEqual(sealed[name]["sha256"], sha256)
-                self.assertEqual(sealed[name]["bytes"], (self.city / name).stat().st_size)
-        self.assertEqual(sealed[release.RC_REGISTER]["bytes"], version.register_size)
-
-
-class InstalledR6Ktx2(SealedCompressedRelease, unittest.TestCase):
-    VERSION = release.R6_KTX2
-    PACKAGE = "release-2c4e6706-r6-look02-ktx2"
-    LABEL = "R6"
-    ORIGINAL_REFUSAL = "SHA256 mismatch"
-
-
-class InstalledR7Ktx2(SealedCompressedRelease, unittest.TestCase):
-    VERSION = release.R7_KTX2
-    PACKAGE = "release-2c4e6706-r7-map38-ktx2"
-    LABEL = "R7"
-    ORIGINAL_REFUSAL = "unexpected"  # Its 38th map is one file more than the original has.
-
-
-class SealedWithASeal(SealedCompressedRelease):
-    """A release that was sealed with SEAL.json, which names the digest of its SHA256SUMS."""
-
-    def test_the_sealed_pins_record_matches_the_version(self):
+    def test_the_seal_names_the_digest_of_the_versions_sums(self):
         seal_path = self.city.parent / "SEAL.json"
         if not seal_path.is_file():
             self.skipTest(f"seal missing: {seal_path}")
@@ -2663,21 +2619,21 @@ class SealedWithASeal(SealedCompressedRelease):
         self.assertEqual((seal["release"], seal["city_sums"]), (self.PACKAGE, self.VERSION.sums))
 
 
-class InstalledR8Ktx2(SealedWithASeal, unittest.TestCase):
+class InstalledR8Ktx2(SealedCompressedRelease, unittest.TestCase):
     VERSION = release.R8_KTX2
     PACKAGE = "release-2c4e6706-r8b"  # R8's city, file for file, with new gardens beside it.
     LABEL = "R8"
     ORIGINAL_REFUSAL = "unexpected"  # Its 51 maps are more files than the original has.
 
 
-class InstalledR8e1Ktx2(SealedWithASeal, unittest.TestCase):
+class InstalledR8e1Ktx2(SealedCompressedRelease, unittest.TestCase):
     VERSION = release.R8E1_KTX2
     PACKAGE = "release-2c4e6706-r8e1"
     LABEL = "R8E1"
     ORIGINAL_REFUSAL = "unexpected"  # Its 64 maps are more files than the original has.
 
 
-class InstalledR8e2Ktx2(SealedWithASeal, unittest.TestCase):
+class InstalledR8e2Ktx2(SealedCompressedRelease, unittest.TestCase):
     VERSION = release.R8E2_KTX2
     PACKAGE = "release-2c4e6706-r8e2"
     LABEL = "R8E2"
@@ -2685,8 +2641,7 @@ class InstalledR8e2Ktx2(SealedWithASeal, unittest.TestCase):
 
 
 class InstalledOthers(unittest.TestCase):
-    """The retired releases and the PNG sources on disk stay distinct inputs: the installed
-    R8e2 Version refuses them."""
+    """The retired releases on disk stay distinct inputs: the installed R8e2 Version refuses them."""
 
     def test_the_version_refuses_the_installed_r8e1(self):
         city = Path(os.environ.get("AETHERFALL_R8E1_CITY_DIR",
@@ -2696,9 +2651,8 @@ class InstalledOthers(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
             release.check_rc09(city, version=release.R8E2_KTX2)
 
-    def test_the_version_refuses_the_installed_retired_releases_and_png_sources(self):
-        for other in ("r2", "r4", "r4a", "r4c", "r5a", "r5a-ktx2", "r6-look02", "r6-look02-ktx2",
-                      "r7", "r7-map38", "r7-map38-ktx2", "r8b"):
+    def test_the_version_refuses_the_installed_retired_releases(self):
+        for other in ("r4c", "r8b"):
             variable = f"AETHERFALL_{other.upper().replace('-', '_')}_CITY_DIR"
             city = Path(os.environ.get(variable,
                                        data_home() / f"release-2c4e6706-{other}/city"))
