@@ -397,21 +397,28 @@ mod tests {
         uuid_handle!("5a92e7f1-0d3c-46b8-b75e-e1d4c82a9f07"),
     ];
 
-    /// The distance from which the shader draws no grain.
-    fn gone_at_m() -> f32 {
+    /// The number the shader calls `name`.
+    fn shader_number(name: &str) -> f32 {
         SOURCE
             .lines()
             .find_map(|line| {
-                line.strip_prefix("const COARSE_FAR_M: f32 = ")?
+                line.strip_prefix(&format!("const {name}: f32 = "))?
                     .strip_suffix(';')
             })
-            .and_then(|metres| metres.parse().ok())
-            .expect("COARSE_FAR_M in the shader")
+            .and_then(|number| number.parse().ok())
+            .unwrap_or_else(|| panic!("{name} in the shader"))
     }
 
     #[test]
     fn a_mesh_drops_the_grain_only_where_the_shader_draws_none() {
-        assert!(SEEN_WITHIN.near_m > gone_at_m() + 3.0);
+        assert!(SEEN_WITHIN.near_m > shader_number("COARSE_FAR_M") + 3.0);
+    }
+
+    /// The shader divides by the weights that are left.
+    #[test]
+    fn every_point_of_the_stone_keeps_a_face_and_a_place_of_the_grain() {
+        assert!(shader_number("LEAST_FACE_WEIGHT") < 1.0 / 3.0 - 0.05);
+        assert!(shader_number("LEAST_PLACE_WEIGHT") < 1.0 / 4.0 - 0.05);
     }
 
     #[test]

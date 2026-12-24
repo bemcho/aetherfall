@@ -51,8 +51,16 @@ const FINE_FAR_M: f32 = 28.0;
 const COARSE_NEAR_M: f32 = 20.0;
 const COARSE_FAR_M: f32 = 45.0;
 
-// Faces of the box projection with less weight are not sampled.
-const LEAST_WEIGHT: f32 = 0.02;
+// The sizes of a pixel on the stone between which the fine layer goes, whatever the distance: a 256th
+// and a 128th of its repeat. Its grains are lost in such pixels.
+const FINE_NEAR_PIXEL_M: f32 = 0.0064;
+const FINE_FAR_PIXEL_M: f32 = 0.0129;
+
+// Faces of the box projection, and places of a repeat, up to this weight are not sampled. It is taken
+// from the others too, so that nothing jumps where one begins to count. The largest of the three
+// faces has at least a third and the largest of the four places a quarter.
+const LEAST_FACE_WEIGHT: f32 = 0.1;
+const LEAST_PLACE_WEIGHT: f32 = 0.05;
 
 // How much lighter a high grain is than the stone, and how much darker a pit.
 const GRAIN_TONE: f32 = 0.2;
@@ -144,13 +152,17 @@ fn grain_texel(slot: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> Grai
 fn grain_spread(slot: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> GrainPoint {
     let cell = floor(uv);
     let t = fract(uv);
-    let weights = lattice_weights(t * t * (3.0 - 2.0 * t));
+    let counted = max(lattice_weights(t * t * (3.0 - 2.0 * t)) - LEAST_PLACE_WEIGHT, vec4<f32>(0.0));
+    let weights = counted / dot(counted, vec4<f32>(1.0));
     var relief = vec4<f32>(0.0);
     var surface = vec4<f32>(0.0);
     for (var j = 0; j < 2; j++) {
         for (var i = 0; i < 2; i++) {
             let lattice = cell + vec2<f32>(f32(i), f32(j));
             let weight = weights[j * 2 + i];
+            if weight <= 0.0 {
+                continue;
+            }
             let texel = grain_texel(slot, uv + lattice_offset(lattice), ddx, ddy);
             relief += texel.relief * weight;
             surface += texel.surface * weight;
@@ -188,11 +200,13 @@ fn slope_of(relief: vec4<f32>) -> vec2<f32> {
     return vec2<f32>(-normal.x, normal.y) / up;
 }
 
-// The shares of the fine and the coarse layer at this distance.
-fn layer_shares(away: f32) -> vec2<f32> {
+// The shares of the fine and the coarse layer at this distance and size of a pixel.
+fn layer_shares(place: Place) -> vec2<f32> {
+    let pixel_m = min(length(place.px), length(place.py)) * exp2(view.mip_bias);
+    let fine_by_pixel = 1.0 - smoothstep(FINE_NEAR_PIXEL_M, FINE_FAR_PIXEL_M, pixel_m);
     return vec2<f32>(
-        1.0 - smoothstep(FINE_NEAR_M, FINE_FAR_M, away),
-        1.0 - smoothstep(COARSE_NEAR_M, COARSE_FAR_M, away),
+        (1.0 - smoothstep(FINE_NEAR_M, FINE_FAR_M, place.away)) * fine_by_pixel,
+        1.0 - smoothstep(COARSE_NEAR_M, COARSE_FAR_M, place.away),
     );
 }
 
@@ -203,8 +217,9 @@ fn face_grain(slot: u32, q: vec2<f32>, qx: vec2<f32>, qy: vec2<f32>, shares: vec
         let scale = bias / FINE_REPEAT_M;
         fine = grain_spread(slot, q / FINE_REPEAT_M, qx * scale, qy * scale);
     }
+    // One reading: the eye does not find the repeat of the flat, turned layer under the fine one.
     let scale = bias / COARSE_REPEAT_M;
-    let coarse = grain_spread(slot, TURN * q / COARSE_REPEAT_M, TURN * qx * scale, TURN * qy * scale);
+    let coarse = grain_texel(slot, TURN * q / COARSE_REPEAT_M, TURN * qx * scale, TURN * qy * scale);
     return FaceGrain(
         slope_of(fine.relief) * shares.x
             + transpose(TURN) * slope_of(coarse.relief) * shares.y * COARSE_SLOPE,
@@ -221,20 +236,21 @@ fn grain_at(slot: u32, place: Place, normal: vec3<f32>, shares: vec2<f32>) -> Gr
     let px = place.px;
     let py = place.py;
     let cut = pow(abs(normal), vec3<f32>(6.0));
-    let weight = cut / (cut.x + cut.y + cut.z);
-    if weight.x > LEAST_WEIGHT {
+    let counted = max(cut / (cut.x + cut.y + cut.z) - LEAST_FACE_WEIGHT, vec3<f32>(0.0));
+    let weight = counted / (counted.x + counted.y + counted.z);
+    if weight.x > 0.0 {
         let face = face_grain(slot, vec2<f32>(p.z, -p.y), vec2<f32>(px.z, -px.y), vec2<f32>(py.z, -py.y), shares);
         grain.slope += weight.x * vec3<f32>(0.0, -face.slope.y, face.slope.x);
         grain.height += weight.x * face.height;
         grain.surface += weight.x * face.surface;
     }
-    if weight.y > LEAST_WEIGHT {
+    if weight.y > 0.0 {
         let face = face_grain(slot, p.xz, px.xz, py.xz, shares);
         grain.slope += weight.y * vec3<f32>(face.slope.x, 0.0, face.slope.y);
         grain.height += weight.y * face.height;
         grain.surface += weight.y * face.surface;
     }
-    if weight.z > LEAST_WEIGHT {
+    if weight.z > 0.0 {
         let face = face_grain(slot, vec2<f32>(p.x, -p.y), vec2<f32>(px.x, -px.y), vec2<f32>(py.x, -py.y), shares);
         grain.slope += weight.z * vec3<f32>(face.slope.x, -face.slope.y, 0.0);
         grain.height += weight.z * face.height;
@@ -279,7 +295,7 @@ fn near_stone(
     if on_the_face <= 0.0 {
         return pbr_input;
     }
-    let shares = layer_shares(place.away) * on_the_face;
+    let shares = layer_shares(place) * on_the_face;
     if shares.y <= 0.0 {
         return pbr_input;
     }
