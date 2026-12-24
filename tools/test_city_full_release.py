@@ -2910,6 +2910,57 @@ class BarrelRoofs(SyntheticCity):
         self.refuse_roofs("table roof part-5 is not on its placement bounds",
                           roof_glb(*roof_nodes(elsewhere)), roofs=tiles)
 
+    # The ponds' lantern towers.
+
+    def build_tower(self, row, **changes):
+        """part-7 as a tower half a metre wide that stands in a pond one metre wide: its points
+        above 1.5 m are the tower's, `row` its row of the table."""
+        pond = positioned(1, vertices=[(0, 0, 0), (1, 0, 0), (0, 0.4, 1),
+                                       (0, 0.6, 0), (0.5, 0.6, 0.5), (0.2, 1, 0.2)])
+        changes.setdefault("models", {"modules/detail/part-7.glb": pond})
+        changes.setdefault("roofs", self.table_roofs(self.part_5_row(alt=1603), row))
+        return self.build_roofs(**changes)
+
+    def tower_row(self, box=(20, -20, 21, -19), foot=1601, alt=1602):
+        west, north, east, south = box
+        return (f"        (place: None, footprint: (min: ({west}, {north}), max: ({east}, "
+                f"{south})), foot_alt_m: {foot:.2f}, alt_m: {alt:.2f}), // part-7")
+
+    def with_pond_tower(self):
+        return patch.multiple(release, POND_TOWERS=frozenset({"part-7"}), TOWER_ABOVE_M=1.5)
+
+    def test_the_row_of_a_pond_with_a_tower_is_the_towers_box(self):
+        with self.with_pond_tower():
+            pinned = self.build_tower(self.tower_row())
+            self.assertEqual(self.check_draft(), pinned.sums)
+
+    def test_a_row_off_the_tower_is_refused(self):
+        reason = "table roof part-7 is not on its placement bounds"
+        for case, row in (("the whole pond", self.tower_row(box=(20, -20, 22, -18))),
+                          ("beside the tower", self.tower_row(box=(21, -20, 22, -19))),
+                          ("a wrong top", self.tower_row(alt=1602.5)),
+                          ("a wrong foot", self.tower_row(foot=1601.6))):
+            with self.subTest(case=case), self.with_pond_tower():
+                self.build_tower(row)
+                self.refuse_draft(reason)
+
+    def test_a_pond_without_a_tower_is_refused(self):
+        with self.with_pond_tower(), patch.object(release, "TOWER_ABOVE_M", 9):
+            self.build_tower(self.tower_row())
+            self.refuse_draft("no tower above 9 m: part-7")
+
+    def test_the_towers_of_the_ponds_are_rc_50_and_rc_58(self):
+        self.assertEqual((release.POND_TOWERS, release.TOWER_ABOVE_M),
+                         ({"rc-50-west-stair-lantern", "rc-58-east-stair-lantern"}, 14))
+
+    def test_the_form_without_roofs_keeps_the_old_rule_for_a_pond(self):
+        whole = roof_row("part-7", [10, 1, -10])
+        with self.with_pond_tower():
+            pinned = self.build(form=release.R8E_WINDOWS_FORM, roofs=[whole], fall=fall_maps(),
+                                windows=both_tiers(window_glb(*two_windows())),
+                                maps=stone_maps(), reliefs=relief_maps())
+            self.assertEqual(self.check_draft(), pinned.sums)
+
     # The other forms.
 
     def test_the_form_with_windows_and_roofs_needs_both(self):

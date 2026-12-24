@@ -224,6 +224,10 @@ TIER_MARK = re.compile(r"\.\d{3}$|\b(?:detail|distance)\b")
 # Roofs of table_city.ron measured from something other than one placement part.
 MEASURED_ROOFS = frozenset({"east-arcade-and-steps", "great-stair-annex", "inner-edge",
                             "inner-fragment", "west-arcade-slab"})
+# The parts that hold a whole pond and the lantern tower in it. Their roof in the table is the
+# tower alone, the box one clicks: the part's points higher than this above the deck.
+POND_TOWERS = frozenset({"rc-50-west-stair-lantern", "rc-58-east-stair-lantern"})
+TOWER_ABOVE_M = 14
 # table_city.ron rounds roof heights to whole centimetres.
 ROOF_HEIGHT_M = 0.01 + 1e-9
 # A tiled part's roofs are cells of a 10 m grid, in the table's half-metres.
@@ -997,25 +1001,31 @@ def embedded_bytes(doc, binary, image):
     return binary[start:start + view["byteLength"]]
 
 
+def read_positions(doc, binary, accessor, name):
+    """The coordinates of a POSITION accessor, one after the other as they stand in the file."""
+    view = doc["bufferViews"][accessor["bufferView"]]
+    offset = accessor.get("byteOffset", 0)
+    count = accessor["count"]
+    require(accessor.get("componentType") == 5126 and accessor.get("type") == "VEC3"
+            and "sparse" not in accessor and view.get("byteStride", 12) == 12
+            and view["buffer"] == 0 and type(count) is int and count > 0 and offset >= 0
+            and offset + 12 * count <= view["byteLength"], f"POSITION layout {name}")
+    start = view.get("byteOffset", 0) + offset
+    require(start + 12 * count <= len(binary), f"POSITION layout {name}")
+    values = array("f")
+    values.frombytes(binary[start:start + 12 * count])
+    if sys.byteorder == "big":
+        values.byteswap()
+    require(all(map(math.isfinite, values)), f"nonfinite POSITION {name}")
+    return values
+
+
 def decoded_positions(doc, binary, name):
     """Every POSITION accessor's min and max are the extremes of the vertices it reads."""
     for mesh in doc["meshes"]:
         for primitive in mesh["primitives"]:
             accessor = doc["accessors"][primitive["attributes"]["POSITION"]]
-            view = doc["bufferViews"][accessor["bufferView"]]
-            offset = accessor.get("byteOffset", 0)
-            count = accessor["count"]
-            require(accessor.get("componentType") == 5126 and accessor.get("type") == "VEC3"
-                    and "sparse" not in accessor and view.get("byteStride", 12) == 12
-                    and view["buffer"] == 0 and type(count) is int and count > 0 and offset >= 0
-                    and offset + 12 * count <= view["byteLength"], f"POSITION layout {name}")
-            start = view.get("byteOffset", 0) + offset
-            require(start + 12 * count <= len(binary), f"POSITION layout {name}")
-            values = array("f")
-            values.frombytes(binary[start:start + 12 * count])
-            if sys.byteorder == "big":
-                values.byteswap()
-            require(all(map(math.isfinite, values)), f"nonfinite POSITION {name}")
+            values = read_positions(doc, binary, accessor, name)
             for axis in range(3):
                 column = values[axis::3]
                 require(abs(min(column) - accessor["min"][axis]) <= 1e-5
@@ -1305,6 +1315,37 @@ def roofed_rows(rows, roofs):
     as the house and its roofs together. Every other row is as registered."""
     return [dict(row, bounds=placed_bounds([row["bounds"], *roofs[row["id"]]], (0, 0, 0)))
             if row["id"] in roofs else row for row in rows]
+
+
+def tower_bounds(doc, binary, row):
+    """The box of the tower in a pond's part: across and at its top that of the points higher than
+    TOWER_ABOVE_M above the deck; its foot is the part's, as every roof's is."""
+    name, stand = row["id"], row["translation"]
+    high = []
+    for node in doc["nodes"]:
+        east, up, south = (sum(pair) for pair in
+                           zip(stand, node.get("translation", (0, 0, 0)), strict=True))
+        for accessor in primitive_boxes(doc, doc["meshes"][node["mesh"]]):
+            values = read_positions(doc, binary, accessor, name)
+            high += [(x + east, y + up, z + south)
+                     for x, y, z in zip(values[::3], values[1::3], values[2::3], strict=True)
+                     if y + up > TOWER_ABOVE_M]
+    require(high, f"no tower above {TOWER_ABOVE_M} m: {name}")
+    low, top = ([extreme(axis) for axis in zip(*high)] for extreme in (min, max))
+    return {"min": [low[0], row["bounds"]["min"][1], low[2]], "max": top}
+
+
+def towered_rows(rows, paths, version):
+    """The rows with each pond's part as small as its tower, in the form with roofs."""
+    if version.roof_part is None:
+        return rows
+    found = []
+    for row in rows:
+        if row["id"] in POND_TOWERS:
+            key = f"modules/detail/{row['id']}.glb"
+            row = dict(row, bounds=tower_bounds(*glb_chunks(load(paths[key]), key), row))
+        found.append(row)
+    return found
 
 
 def require_judged_roofs(raw, houses):
@@ -1605,7 +1646,8 @@ def check_rc09(city, *, candidate=None, version=None):
     if candidate is None:
         table = read(paths[TABLE], version.table)
         roofs = house_roofs(paths, version)
-        version.table_audit(table, roofed_rows(rows, roofs),
+        judged = towered_rows(roofed_rows(rows, roofs), paths, version)
+        version.table_audit(table, judged,
                             excluded_parts(version.exclusions))
         if roofs:
             require_judged_roofs(table, roofs)
