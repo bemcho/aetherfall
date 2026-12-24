@@ -83,14 +83,15 @@ impl Throwers {
     }
 }
 
-/// Comes before anyone changes Bevy's lists for the picture.
+/// Comes before anyone changes Bevy's lists for the picture. Only a test's app has no meshes: this is
+/// skipped there, and no map stands.
 pub(super) fn decide_which_maps_stand(
     city: Option<Res<NewCity>>,
     redraws: Res<Redraws>,
     mut far: ResMut<FarMaps>,
     suns: Query<&CascadesVisibleEntities>,
     kinds: Kinds,
-    mut meshes: MessageReader<AssetEvent<Mesh>>,
+    If(mut meshes): If<MessageReader<AssetEvent<Mesh>>>,
 ) {
     far.count_the_picture(ready(city));
     let new_mesh = meshes
