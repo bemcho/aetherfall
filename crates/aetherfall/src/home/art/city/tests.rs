@@ -1037,6 +1037,21 @@ fn a_city_that_gets_a_picture_a_second_is_not_given_up_while_its_parts_still_arr
 }
 
 #[test]
+fn a_city_whose_part_never_arrives_fails_at_a_picture_a_second_too() {
+    let scratch = Scratch::new("city-dark-screen-limit");
+    let mut app = streaming_app(&scratch, HomeMode::RockCity, PLENTY);
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs(1)));
+    land(&mut app, 0..PARTS.len() - 1);
+
+    run_watched(
+        &mut app,
+        (WAIT_LIMIT_S / MOST_WAIT_PER_FRAME_S) as usize + 10,
+    );
+
+    assert!(matches!(city(&app).phase, Phase::Failed));
+}
+
+#[test]
 fn a_computer_that_slept_while_the_city_loaded_does_not_fail_it() {
     let scratch = Scratch::new("city-slept");
     let mut app = streaming_app(&scratch, HomeMode::RockCity, PLENTY);
@@ -1045,6 +1060,7 @@ fn a_computer_that_slept_while_the_city_loaded_does_not_fail_it() {
         3_600,
     )));
 
+    // Bevy's first frame has no length.
     run_watched(&mut app, 2);
 
     assert!(
@@ -1694,6 +1710,23 @@ fn a_flow_shader_import_that_stays_unresolved_fails_the_city_before_the_wait_lim
     run(&mut app, half + 3);
     assert_failed_naming_the_shader(&app, "Shader import not yet available.");
     const _: () = assert!(FLOW_SHADER_RETRY_LIMIT_S < WAIT_LIMIT_S);
+}
+
+#[test]
+fn a_flow_shader_import_may_take_many_long_frames_behind_a_dark_screen() {
+    let scratch = Scratch::new("city-flow-shader-dark-screen");
+    let mut app = bound_water(&scratch);
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs(1)));
+    report_flow_shader(
+        &mut app,
+        FlowShaderReport::Retrying("Shader import not yet available.".into()),
+    );
+    run(&mut app, 2 * FLOW_SHADER_RETRY_LIMIT_S as usize);
+    assert!(
+        matches!(city(&app).phase, Phase::Warming(_)),
+        "{:?}",
+        city(&app).failure
+    );
 }
 
 #[test]

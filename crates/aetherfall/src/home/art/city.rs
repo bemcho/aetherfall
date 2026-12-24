@@ -122,11 +122,13 @@ pub(super) const GARDENS_FOLDER: &str = "gardens";
 const SHOWN_LINE: &str = "New Rock City shown";
 /// Logged when the city shows without waiting longer for the rest of its first picture.
 pub(super) const HOLD_GIVEN_UP_LINE: &str = "Home: the city waits no longer for its first picture";
-/// Maximum combined check, streaming and warm-up time. Cold starts still need measurement.
+/// Maximum combined check, streaming and warm-up time, as `counted_wait_s` counts it. Cold starts
+/// still need measurement.
 const WAIT_LIMIT_S: f32 = 60.0;
-/// The most waiting one frame may count towards `WAIT_LIMIT_S`: the city loads frame by frame, and a
-/// dark screen, a hidden window or a sleeping computer lets hardly any through.
-const MOST_WAIT_PER_FRAME_S: f32 = 0.25;
+/// The most waiting one frame may count towards `WAIT_LIMIT_S` and `FLOW_SHADER_RETRY_LIMIT_S`: the
+/// city loads frame by frame, and a dark screen, a hidden window or a sleeping computer lets hardly
+/// any through.
+const MOST_WAIT_PER_FRAME_S: f32 = 0.1;
 /// How long Bevy may keep queueing a flow shader pipeline whose shader or import has not loaded
 /// before the city fails naming the shader, well inside `WAIT_LIMIT_S`.
 pub(super) const FLOW_SHADER_RETRY_LIMIT_S: f32 = 10.0;
@@ -584,7 +586,8 @@ impl NewCity {
     }
 
     fn advance(&mut self, progress: &Progress, writer: Option<&mut SaveWriter>) {
-        if let Some(problem) = self.flow_problem(&progress.flow, progress.delta_s) {
+        let counted_s = counted_wait_s(progress.delta_s);
+        if let Some(problem) = self.flow_problem(&progress.flow, counted_s) {
             // Like a missing part: the city fails at once instead of waiting out its limit.
             self.fail(&problem, writer);
             return;
@@ -1061,6 +1064,11 @@ fn warm_on_return(mut city: ResMut<NewCity>, roots: Query<&Visibility, With<City
     }
 }
 
+/// What of a frame that took `frame_s` counts as waiting.
+fn counted_wait_s(frame_s: f32) -> f32 {
+    frame_s.min(MOST_WAIT_PER_FRAME_S)
+}
+
 /// Fails the city when the view has waited for it too long.
 fn limit_the_wait(
     mut city: ResMut<NewCity>,
@@ -1072,7 +1080,7 @@ fn limit_the_wait(
     materials: Option<Res<Assets<StandardMaterial>>>,
 ) {
     if city.awaited() && !matches!(city.phase, Phase::Failed) {
-        let counted_s = time.delta_secs().min(MOST_WAIT_PER_FRAME_S);
+        let counted_s = counted_wait_s(time.delta_secs());
         if city.waited_s + counted_s >= WAIT_LIMIT_S && !city.own_picture_complete() {
             instances.log_wait(&city.parts, &models);
             if let (Some(server), Some(materials)) = (server, materials) {
