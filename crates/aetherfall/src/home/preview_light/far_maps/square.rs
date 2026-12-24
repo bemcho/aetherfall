@@ -311,7 +311,7 @@ pub(super) fn lay_the_far_maps(
 mod tests {
     use std::f32::consts::{FRAC_PI_4, TAU};
 
-    use bevy::light::DirectionalLightShadowMap;
+    use bevy::{ecs::system::RunSystemOnce, light::DirectionalLightShadowMap};
 
     use super::{
         super::{
@@ -324,7 +324,10 @@ mod tests {
         },
         *,
     };
-    use crate::home::layout::builtin_table;
+    use crate::{
+        home::{art::city::stand_in, layout::builtin_table},
+        tests::Scratch,
+    };
 
     #[test]
     fn a_jump_of_the_camera_draws_the_map_it_leaves_in_that_picture() {
@@ -477,6 +480,26 @@ mod tests {
         assert!(scene.picture().contains(&(2, Redraw::NothingStood)));
         assert!(scene.keeps(2));
         assert!(scene.picture().iter().all(|&(_, why)| why == Redraw::Turn));
+    }
+
+    #[test]
+    fn the_far_maps_learn_the_box_round_the_citys_parts_from_its_root() {
+        let scratch = Scratch::new("far-maps-city-box");
+        let mut app = App::new();
+        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
+            .init_asset::<WorldAsset>()
+            .init_resource::<FarMaps>();
+        stand_in::stream_into(&mut app, &scratch.0.join("city"));
+        let world = app.world_mut();
+        world.run_system_once(learn_the_citys_box).unwrap();
+        let round = world.resource::<FarMaps>().city;
+        let round = round.expect("the parts are known");
+        let [min, max] = [
+            Vec3A::new(0.0, 1_600.0, -40.0),
+            Vec3A::new(130.0, 1_628.9, 180.0),
+        ];
+        assert!(round.min.abs_diff_eq(min, 1e-3), "{}", round.min);
+        assert!(round.max.abs_diff_eq(max, 1e-3), "{}", round.max);
     }
 
     /// F2's districts throw shadows too.

@@ -1418,12 +1418,12 @@ fn show_the_root(city: Res<NewCity>, mut roots: Query<&mut Visibility, With<City
 
 /// A city for the gardens' tests: the made-up city, streaming under the city's own systems.
 #[cfg(test)]
-pub(super) mod stand_in {
+pub(in crate::home) mod stand_in {
     use super::*;
     use crate::home::{layout::builtin_table, text::HomeText};
 
     /// Streams the made-up city written into `folder`, with every part's scene on the card.
-    pub(in crate::home::art) fn stream_into(app: &mut App, folder: &Path) {
+    pub(in crate::home) fn stream_into(app: &mut App, folder: &Path) {
         files::fixtures::write_city(folder);
         let parts = files::check_fixture(folder).expect("the made-up city");
         let scene = app
