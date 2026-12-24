@@ -3976,6 +3976,7 @@ mod tests {
             labels(&p.rows[0]),
             [
                 "Idle",
+                "Storm Salt",
                 "Ready a use: Fallow Trim",
                 "Ready a use: Season Tables",
                 "Ask a question: weather",
@@ -4026,6 +4027,7 @@ mod tests {
             labels(&p.rows[0]),
             [
                 "Idle",
+                "Storm Salt",
                 "Ready a use: Fallow Trim",
                 "Ready a use: Season Tables"
             ]
@@ -4198,7 +4200,7 @@ mod tests {
         let sim = both_free(None);
         let mut data = sim.data().clone();
         // Both halls ready uses and nothing else, so both lists start on the same use.
-        data.jobs.hall_jobs[1] = vec![JobKind::ReadyUse];
+        data.jobs.hall_jobs = vec![vec![JobKind::ReadyUse], vec![JobKind::ReadyUse]];
         let sim = testkit::from_state(data, sim.setup().clone(), testkit::state_of(&sim));
         assert_eq!(sim.offers(BenchId(1))[0], sim.offers(BenchId(0))[0]);
         assert_eq!(

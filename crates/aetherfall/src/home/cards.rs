@@ -3135,7 +3135,7 @@ mod tests {
     use af_cards::{pack::SlicePack, testkit::test_pack};
     use af_home::{
         command::HomeCommand,
-        data::HomeData,
+        data::{HomeData, JobKind},
         ids::BenchId,
         jobs::JobChoice,
         ledger::DiscoveryState,
@@ -3147,11 +3147,17 @@ mod tests {
     };
     use af_sim::{fixed::aether, ids::Faction};
     use bevy::{
+        camera::NormalizedRenderTarget,
         input::{
             ButtonState,
             keyboard::{Key, KeyboardInput},
         },
         input_focus::{InputDispatchPlugin, InputFocusPlugin},
+        picking::{
+            backend::HitData,
+            events::{Pointer, PointerClick, PointerPress, PointerRelease},
+            pointer::{Location, PointerButton, PointerId},
+        },
         time::TimeUpdateStrategy,
         ui::UiGlobalTransform,
         ui_widgets::ButtonPlugin,
@@ -3292,35 +3298,111 @@ mod tests {
         assert_eq!(game(&app).log.commands, [named]);
     }
 
-    #[test]
-    fn a_bench_with_no_free_job_waits_for_the_players_pick() {
+    /// The Bench panel after the Say's Continue, on a home loaded as `--continue` loads it, whose
+    /// Bench 1 is offered one paid job and no free one.
+    fn panel_without_a_free_job() -> App {
         let staged = staged_save("say_people_win");
         let mut data = staged.data().clone();
-        data.jobs.hall_jobs[0] = vec![];
-        let sim = from_state(data, staged.setup().clone(), state_of(&staged));
+        data.jobs.hall_jobs[0] = vec![JobKind::Research];
+        let mut save = staged.save();
+        save.data_hash = data.hash();
+        save.state.ledger.aether = aether(400);
+        let sim = HomeSim::from_save(data, save, staged.pack().cloned()).unwrap();
         let mut app = home_app_with(sim);
+        app.add_plugins(ButtonPlugin);
         add_cards(&mut app);
         app.update();
         // The Say card's Continue opens the Bench panel.
         tap(&mut app, KeyCode::Enter);
         app.update();
+        app
+    }
+
+    /// A press, a click and a release on `button`, as the mouse makes them: unlike a bare
+    /// `Activate`, a disabled button ignores it.
+    fn click(app: &mut App, button: Entity) {
+        let pointer = || {
+            let nowhere = NormalizedRenderTarget::None {
+                width: 0,
+                height: 0,
+            };
+            let location = Location {
+                target: nowhere,
+                position: Vec2::ZERO,
+            };
+            Pointer::new(PointerId::Mouse, location)
+        };
+        let hit = || HitData::new(Entity::PLACEHOLDER, 0., None, None);
+        app.world_mut().trigger(PointerPress {
+            entity: button,
+            pointer: pointer(),
+            button: PointerButton::Primary,
+            hit: hit(),
+            count: 1,
+        });
+        app.world_mut().flush();
+        app.world_mut().trigger(PointerClick {
+            entity: button,
+            pointer: pointer(),
+            button: PointerButton::Primary,
+            hit: hit(),
+            duration: Duration::ZERO,
+            count: 1,
+        });
+        app.world_mut().flush();
+        app.world_mut().trigger(PointerRelease {
+            entity: button,
+            pointer: pointer(),
+            button: PointerButton::Primary,
+            hit: hit(),
+        });
+        app.update();
+    }
+
+    #[test]
+    fn a_bench_with_no_free_job_takes_no_enter_and_no_click_before_a_pick() {
+        let mut app = panel_without_a_free_job();
         let assign = the_one::<AssignButton>(&mut app);
         assert!(app.world().get::<InteractionDisabled>(assign).is_some());
         assert!(texts_under::<BenchPanelCard>(&mut app).contains(&"Pick a job".to_owned()));
-        tap(&mut app, KeyCode::Enter);
-        assert_eq!(count::<BenchPanelCard>(&mut app), 1);
+        let sent = game(&app).log.commands.len();
 
-        let idle = bench_option(&mut app, 0, &Pick::Idle);
-        app.world_mut().trigger(Activate { entity: idle });
-        app.update();
-        let words = texts_under::<BenchPanelCard>(&mut app);
-        assert!(
-            words.contains(&"Assign both Benches".to_owned()),
-            "{words:?}"
-        );
         tap(&mut app, KeyCode::Enter);
-        app.update();
-        assert_eq!(count::<BenchPanelCard>(&mut app), 0);
+        click(&mut app, assign);
+        frames(&mut app, 2);
+
+        assert_eq!(count::<BenchPanelCard>(&mut app), 1);
+        assert_eq!(game(&app).log.commands.len(), sent);
+        assert!(game(&app).outbox.is_empty());
+    }
+
+    #[test]
+    fn enter_and_a_click_give_the_picked_job() {
+        let enter: fn(&mut App) = |app| tap(app, KeyCode::Enter);
+        let mouse: fn(&mut App) = |app| {
+            let assign = the_one::<AssignButton>(app);
+            click(app, assign);
+        };
+        let storm_salt = JobChoice::Research {
+            discovery: "PLA-2d".to_owned(),
+        };
+        for give in [enter, mouse] {
+            let mut app = panel_without_a_free_job();
+            let option = bench_option(&mut app, 0, &Pick::Job(storm_salt.clone()));
+            app.world_mut().trigger(Activate { entity: option });
+            app.update();
+
+            give(&mut app);
+            frames(&mut app, 2);
+
+            assert_eq!(count::<BenchPanelCard>(&mut app), 0);
+            let assigned = HomeAction::Assign {
+                bench: BenchId(0),
+                job: storm_salt.clone(),
+            };
+            let commands = &game(&app).log.commands;
+            assert!(commands.iter().any(|command| command.action == assigned));
+        }
     }
 
     #[test]
@@ -3788,7 +3870,7 @@ mod tests {
             }
             if size == ui_fixtures::SCREEN {
                 assert!(the_rect::<BenchPanelCard>(&mut app).min.y >= BELOW_TOP_ROW_PX);
-                check_pick(&mut app, viewport, 0, ready_fallow_trim(), 294.);
+                check_pick(&mut app, viewport, 0, ready_fallow_trim(), 383.);
             }
             check_card::<BenchPanelCard, AssignButton>(&mut app, "Day 20 Bench");
             assert!(rect_of(&app, note).max.y <= viewport.max.y + EDGE_TOLERANCE_PX);

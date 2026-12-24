@@ -155,8 +155,9 @@ mod tests {
         assert!(!kite.is_visible());
 
         let mut ledger = sim.ledger().clone();
-        ledger.projects.get_mut(&nets).unwrap().job = Job::Research {
-            discovery: "PLA-2d".into(),
+        // Every research topic flies the kite, so the job that flies none is not research.
+        ledger.projects.get_mut(&nets).unwrap().job = Job::ReadyUse {
+            use_id: "PLA-2c.Planet".into(),
         };
         kite.apply(&ledger, sim.data(), &unrelated);
         assert!(!kite.is_visible());
