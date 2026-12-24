@@ -44,6 +44,9 @@ const CLOSE_PX: f32 = 175.0;
 /// The same for a plant whose detail mesh looks different from its close mesh
 /// ([`Finest::CloseForLonger`]): it switches only when it is smaller on the screen.
 const CLOSE_FOR_LONGER_PX: f32 = 80.0;
+/// The same for a plant whose detail mesh looks like its close mesh nearer still
+/// ([`Finest::CloseOnlyNear`]). The owner chose this size from pictures.
+const CLOSE_ONLY_NEAR_PX: f32 = 300.0;
 /// Ultra does not draw a plant projecting less in the picture really drawn, though never one that
 /// High still draws. The owner chooses this size from pictures.
 const ULTRA_CULL_PX: f32 = 8.0;
@@ -107,6 +110,8 @@ pub(super) enum Finest {
     Close,
     /// A close mesh that shows farther out, down to [`CLOSE_FOR_LONGER_PX`].
     CloseForLonger,
+    /// A close mesh that gives way sooner, at [`CLOSE_ONLY_NEAR_PX`].
+    CloseOnlyNear,
     Detail,
 }
 
@@ -197,6 +202,7 @@ fn ultra_ranges(
         Finest::Detail => two_levels(clear_of_the_close_views(at(DETAIL_PX)), cull),
         Finest::Close => three_levels(at, CLOSE_PX, cull),
         Finest::CloseForLonger => three_levels(at, CLOSE_FOR_LONGER_PX, cull),
+        Finest::CloseOnlyNear => three_levels(at, CLOSE_ONLY_NEAR_PX, cull),
     }
 }
 
@@ -322,6 +328,13 @@ mod tests {
     }
 
     /// How Ultra ranges one plant, and which plant that is, for a failed assertion.
+    const EVERY_FINEST: [Finest; 4] = [
+        Finest::Close,
+        Finest::CloseForLonger,
+        Finest::CloseOnlyNear,
+        Finest::Detail,
+    ];
+
     struct UltraRanging {
         of: String,
         class: SizeClass,
@@ -331,18 +344,16 @@ mod tests {
     /// Every way Ultra ranges a plant of every size.
     fn every_ultra_ranging() -> impl Iterator<Item = UltraRanging> {
         ViewLines::ALL.into_iter().flat_map(|lines| {
-            [Finest::Close, Finest::CloseForLonger, Finest::Detail]
-                .into_iter()
-                .flat_map(move |finest| {
-                    sizes().map(move |size| {
-                        let class = SizeClass::of(size);
-                        UltraRanging {
-                            of: format!("{size} m, {lines:?}, {finest:?}"),
-                            class,
-                            ranges: tier_ranges(GardenChoice::Ultra, lines, finest, class),
-                        }
-                    })
+            EVERY_FINEST.into_iter().flat_map(move |finest| {
+                sizes().map(move |size| {
+                    let class = SizeClass::of(size);
+                    UltraRanging {
+                        of: format!("{size} m, {lines:?}, {finest:?}"),
+                        class,
+                        ranges: tier_ranges(GardenChoice::Ultra, lines, finest, class),
+                    }
                 })
+            })
         })
     }
 
@@ -520,7 +531,7 @@ mod tests {
         let class = SizeClass::of(4.0);
         for choice in [GardenChoice::Low, GardenChoice::High] {
             for lines in ViewLines::ALL {
-                for finest in [Finest::Close, Finest::CloseForLonger, Finest::Detail] {
+                for finest in EVERY_FINEST {
                     assert!(
                         tier_ranges(choice, lines, finest, class) == high_or_low(choice, class),
                         "{choice:?} {lines:?} {finest:?}"
@@ -562,6 +573,7 @@ mod tests {
         };
         assert_eq!(tiers(Finest::Close), Tier::ALL);
         assert_eq!(tiers(Finest::CloseForLonger), Tier::ALL);
+        assert_eq!(tiers(Finest::CloseOnlyNear), Tier::ALL);
         assert_eq!(tiers(Finest::Detail), Tier::EVERY_PLANT);
     }
 
@@ -617,7 +629,11 @@ mod tests {
         let class = SizeClass::of(32.0);
         for lines in ViewLines::ALL {
             let focal = focal_px(lines.count() as f32, VERTICAL_FOV);
-            for (finest, close_px) in [(Finest::Close, 175.0), (Finest::CloseForLonger, 80.0)] {
+            for (finest, close_px) in [
+                (Finest::Close, 175.0),
+                (Finest::CloseForLonger, 80.0),
+                (Finest::CloseOnlyNear, 300.0),
+            ] {
                 let ranges = tier_ranges(GardenChoice::Ultra, lines, finest, class);
                 for (pixels, (_, range)) in [close_px, DETAIL_PX].into_iter().zip(&ranges) {
                     let switch = distance_for_pixels(32.0, pixels, focal);
