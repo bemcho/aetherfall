@@ -3,8 +3,8 @@
 //! it needs no map of its own for each stone.
 //!
 //! There are two grains: a rough one on what is walked on, and a subtle one on everything built
-//! ([`Grain`]). A release with one of them only wears it on both. The engine halls and the compass
-//! keep their old stone, without any.
+//! ([`Grain`]). A release with one of them only wears it on both. The compass keeps its
+//! old stone, without any.
 //!
 //! The two maps of a grain come with the city's release. They go into two texture slots of the
 //! standard material that no stone of the city fills, so the grain adds no binding; a stone that has
@@ -50,8 +50,6 @@ pub(super) const GRAIN_DEF: &str = "STONE_GRAIN";
 
 /// The stone families that are walked on: the paving, and the bare rock between the alleys.
 const FLOOR_FAMILIES: [&str; 2] = ["flags", "rock-floor"];
-/// The stone families of the two engine halls, which nothing else wears.
-const HALL_FAMILIES: [&str; 2] = ["hall-stone", "hall-slate"];
 /// The compass's stone, which has a map of its own, by its names in both tiers.
 const COMPASS: [&str; 2] = ["Limestone", "Limestone.001"];
 /// How the names of the great stairs' materials begin. Their steps wear the maps of walls.
@@ -78,18 +76,12 @@ impl Grain {
     const ALL: [Self; 2] = [Self::Floor, Self::Building];
 
     /// The grain of a stone with the shared maps of `family`, or with a map of its own, whose
-    /// material is called `name`. The old stone has none.
+    /// material is called `name`. The compass has none.
     pub(super) fn of_stone(family: Option<&str>, name: Option<&str>) -> Option<Self> {
-        let (is_old, is_floor) = match family {
-            Some(family) => (
-                HALL_FAMILIES.contains(&family),
-                FLOOR_FAMILIES.contains(&family),
-            ),
-            None => (name.is_some_and(|name| COMPASS.contains(&name)), false),
-        };
-        if is_old {
+        if family.is_none() && name.is_some_and(|name| COMPASS.contains(&name)) {
             return None;
         }
+        let is_floor = family.is_some_and(|family| FLOOR_FAMILIES.contains(&family));
         let is_stairs = name.is_some_and(|name| name.starts_with(STAIRS));
         Some(if is_floor || is_stairs {
             Self::Floor
@@ -204,7 +196,7 @@ fn tell_what_is_missing(city: &NewCity) {
     }
 }
 
-/// Whether `city` lists the maps of a grain, which all stone but that of the halls and the compass wears then.
+/// Whether `city` lists the maps of a grain, which all stone but the compass's wears then.
 pub(super) fn is_listed(city: &NewCity) -> bool {
     GrainMaps::of_city(Grain::Building, city).is_some()
 }
@@ -397,21 +389,28 @@ mod tests {
         uuid_handle!("5a92e7f1-0d3c-46b8-b75e-e1d4c82a9f07"),
     ];
 
-    /// The distance from which the shader draws no grain.
-    fn gone_at_m() -> f32 {
+    /// The number the shader calls `name`.
+    fn shader_number(name: &str) -> f32 {
         SOURCE
             .lines()
             .find_map(|line| {
-                line.strip_prefix("const COARSE_FAR_M: f32 = ")?
+                line.strip_prefix(&format!("const {name}: f32 = "))?
                     .strip_suffix(';')
             })
-            .and_then(|metres| metres.parse().ok())
-            .expect("COARSE_FAR_M in the shader")
+            .and_then(|number| number.parse().ok())
+            .unwrap_or_else(|| panic!("{name} in the shader"))
     }
 
     #[test]
     fn a_mesh_drops_the_grain_only_where_the_shader_draws_none() {
-        assert!(SEEN_WITHIN.near_m > gone_at_m() + 3.0);
+        assert!(SEEN_WITHIN.near_m > shader_number("COARSE_FAR_M") + 3.0);
+    }
+
+    /// The shader divides by the weights that are left.
+    #[test]
+    fn every_point_of_the_stone_keeps_a_face_and_a_place_of_the_grain() {
+        assert!(shader_number("LEAST_FACE_WEIGHT") < 1.0 / 3.0 - 0.05);
+        assert!(shader_number("LEAST_PLACE_WEIGHT") < 1.0 / 4.0 - 0.05);
     }
 
     #[test]
@@ -446,7 +445,7 @@ mod tests {
     }
 
     #[test]
-    fn what_is_walked_on_is_floor_the_old_stone_has_no_grain_and_the_rest_is_building() {
+    fn what_is_walked_on_is_floor_the_compass_has_no_grain_and_the_rest_is_building() {
         let table = [
             (Some("flags"), Some("Houses | Paving"), Grain::Floor),
             (Some("flags"), None, Grain::Floor),
@@ -464,6 +463,8 @@ mod tests {
             (Some("house-rift"), None, Grain::Building),
             (Some("coping"), Some("Limestone"), Grain::Building),
             (Some("coping"), Some("Works | Stone"), Grain::Building),
+            (Some("hall-stone"), Some("Works | Stone"), Grain::Building),
+            (Some("hall-slate"), Some("Works | Step"), Grain::Building),
         ];
         for (family, name, expected) in table {
             assert_eq!(
@@ -472,13 +473,8 @@ mod tests {
                 "{family:?} {name:?}"
             );
         }
-        for (family, name) in [
-            (Some("hall-stone"), Some("Works | Stone")),
-            (Some("hall-slate"), Some("Works | Step")),
-            (None, Some("Limestone")),
-            (None, Some("Limestone.001")),
-        ] {
-            assert_eq!(Grain::of_stone(family, name), None, "{family:?} {name:?}");
+        for name in COMPASS {
+            assert_eq!(Grain::of_stone(None, Some(name)), None, "{name}");
         }
     }
 
@@ -652,13 +648,15 @@ mod tests {
     }
 
     #[test]
-    fn an_engine_hall_keeps_its_old_stone_in_a_city_with_both_grains() {
+    fn an_engine_halls_stone_and_slate_wear_the_buildings_grain() {
         let mut app = city_app();
-        let hall = wall(&mut app, "hall-stone");
+        let hall = ["hall-stone", "hall-slate"].map(|family| wall(&mut app, family));
 
         switch(&mut app, SurfaceDetail::Procedural);
 
-        assert_plain(&app, hall, "the old stone");
+        for stone in hall {
+            assert_grained(&app, stone, Grain::Building, "a hall");
+        }
     }
 
     #[test]
