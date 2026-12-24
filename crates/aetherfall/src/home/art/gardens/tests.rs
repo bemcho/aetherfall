@@ -22,8 +22,10 @@ use bevy::{
         visibility::{NoAutoAabb, VisibilityRange},
     },
     ecs::{change_detection::Tick, message::MessageCursor, schedule::ScheduleBuildError},
+    gltf::Gltf,
     input::ButtonState,
-    light::TransmittedShadowReceiver,
+    light::{NotShadowCaster, TransmittedShadowReceiver},
+    mesh::MeshTag,
     picking::{backend::HitData, hover::HoverMap, pointer::PointerId},
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
     window::PrimaryWindow,
@@ -32,6 +34,7 @@ use bevy::{
 use gt_settings::{OpenSettings, SetGameValue, SetReduceMotion};
 
 use super::{
+    far::FarGroup,
     layout::{self, Refusal, fixtures},
     planting::{GardenDecoration, PLANT_REFLECTANCE, ULTRA_SHADES_LEAF_BACKS},
     swap::{CloseLoad, GardenBytes},
@@ -39,7 +42,10 @@ use super::{
         REPLACED, SUPERSEDED, garden_root_shown, run_the_logging_schedules_on_this_thread,
         run_until,
     },
-    tiers::{Finest, SizeClass, ViewLines, projected_size, tier_ranges},
+    tiers::{
+        Finest, SizeClass, ViewLines, far_shape_range, gone_to_its_far_shape, projected_size,
+        tier_ranges,
+    },
     *,
 };
 use crate::{
@@ -195,9 +201,11 @@ fn live_app_reading(scratch: &Scratch, folder: PathBuf) -> App {
     live_app_storing(scratch, folder, &settings)
 }
 
-/// Live Home with the given `game.*` lines stored, its gardens to be read from `folder`.
+/// Live Home with the given `game.*` lines stored beside Clouds off (today's sky, so that the
+/// camera has no `Hdr` of the clouds), its gardens to be read from `folder`.
 fn live_app_storing(scratch: &Scratch, folder: PathBuf, settings: &[(&str, &str)]) -> App {
-    write_settings(scratch, settings);
+    let todays_sky: &[(&str, &str)] = &[("clouds", "off")];
+    write_settings(scratch, &[todays_sky, settings].concat());
     let mut app = live_home_app(scratch, |app| {
         app.add_plugins(WorldSerializationPlugin)
             .init_asset::<Mesh>()
@@ -296,6 +304,15 @@ fn hand_over_the_files(app: &mut App) {
         .values()
         .map(Handle::id)
         .collect();
+    let far: Vec<_> = app
+        .world()
+        .resource::<FarGreen>()
+        .meshes()
+        .map(Handle::id)
+        .collect();
+    for mesh in far {
+        hand_over(app, mesh, || Mesh::from(Cuboid::default()));
+    }
     for (mesh, surface) in species {
         hand_over(app, mesh, || Mesh::from(Cuboid::default()));
         hand_over(app, surface, || StandardMaterial::from_color(TEST_SURFACE));
@@ -586,10 +603,10 @@ fn the_gardens_row_sits_after_clouds_and_before_apply() {
     let text = HomeText::builtin().expect("the home text");
     let gardens = text.line("gardens.quality_label").to_owned();
     let expected = [
-        text.line("news.sources_label").to_owned(),
-        text.line("news.switch_label").to_owned(),
         text.line("weather.clouds_label").to_owned(),
         gardens.clone(),
+        text.line("news.sources_label").to_owned(),
+        text.line("news.switch_label").to_owned(),
         "Apply".to_owned(),
         "Back".to_owned(),
     ];
@@ -747,10 +764,10 @@ fn assert_the_plants_are_ranged(
 ) {
     for plant in plants(app) {
         let ((_, species, _, _, height, radius), tier) = fixture_of(&plant.name);
-        let finest = if close.contains(&species) {
-            Finest::Close
-        } else {
-            Finest::Detail
+        let finest = match species {
+            _ if !close.contains(&species) => Finest::Detail,
+            "cypress" => Finest::CloseOnlyNear,
+            _ => Finest::Close,
         };
         let class = SizeClass::of(projected_size(radius, height));
         let (_, expected) = tier_ranges(choice, lines, finest, class)
@@ -1224,6 +1241,24 @@ fn a_species_that_hangs_below_its_origin_is_given_the_wind_of_one() {
 }
 
 #[test]
+fn a_dense_tree_is_planted_with_its_crown_and_a_flower_without() {
+    let scratch = Scratch::new("gardens-crowns");
+    let mut app = planted_app(&scratch, "high");
+
+    let crowned: BTreeSet<(String, bool)> = plants(&mut app)
+        .into_iter()
+        .map(|plant| {
+            let wind = the_garden_material(&app, plant.material).extension.wind;
+            let id = plant.name.split(' ').next().expect("`<id> <tier>`");
+            (id.to_owned(), wind.shade_from > 0.0)
+        })
+        .collect();
+
+    let trees = fixtures::PLANTS.map(|(id, species, ..)| (id.to_owned(), species == "cypress"));
+    assert_eq!(crowned, BTreeSet::from(trees));
+}
+
+#[test]
 fn the_wind_runs_on_the_weather_clock_and_holds_under_reduce_motion() {
     let scratch = Scratch::new("gardens-clock");
     let mut app = gardens_under_a_running_clock(&scratch, "high");
@@ -1668,7 +1703,7 @@ fn a_clouds_switch_shows_the_originals_in_the_frame_the_camera_changes() {
     let scratch = Scratch::new("gardens-clouds-switch");
     let mut app = live_gardens_app(&scratch);
     assert_eq!(at_the_places(&mut app), AtThePlaces::Gardens);
-    assert!(!home_camera_has::<Hdr>(&mut app), "Clouds starts Off");
+    assert!(!home_camera_has::<Hdr>(&mut app), "Clouds is stored off");
 
     for (clouds, hdr) in [("high", true), ("off", false)] {
         switch_and_see_the_gardens_come_back::<Hdr>(&mut app, "clouds", clouds, hdr);
@@ -1691,6 +1726,50 @@ fn an_antialiasing_switch_shows_the_originals_in_the_frame_the_camera_changes() 
         );
         assert!(!home_camera_has::<Hdr>(&mut app), "{edges}: no Hdr");
     }
+}
+
+/// Each standing plant's place, and whether it throws a shadow. One that does not is tagged for the
+/// shade of its own crown.
+fn plants_and_their_shadows(app: &mut App) -> Vec<(Vec3, bool)> {
+    app.world_mut()
+        .query_filtered::<(&GlobalTransform, Has<NotShadowCaster>, Has<MeshTag>), With<GardenDecoration>>()
+        .iter(app.world())
+        .map(|(stands, casts_none, tagged)| {
+            assert_eq!(casts_none, tagged, "both shades or none");
+            (stands.translation(), !casts_none)
+        })
+        .collect()
+}
+
+#[test]
+fn a_planted_plant_throws_a_shadow_from_the_very_frame_a_camera_stands_near_it() {
+    let scratch = Scratch::new("gardens-casting");
+    let mut app = planted_app(&scratch, "high");
+    let from_the_opening = plants_and_their_shadows(&mut app);
+    assert!(!from_the_opening.is_empty());
+    assert!(from_the_opening.iter().all(|(_, casts)| !casts));
+
+    let (plant, _) = from_the_opening[0];
+    let beside_it = plant + Vec3::Y * 5.0;
+    app.world_mut()
+        .spawn((Camera3d::default(), Transform::from_translation(beside_it)));
+    app.update();
+
+    let shadows = plants_and_their_shadows(&mut app);
+    assert!(
+        shadows
+            .iter()
+            .filter(|(at, _)| at.distance(plant) < 0.01)
+            .all(|(_, casts)| *casts),
+        "the plant beside the camera"
+    );
+    assert!(
+        shadows
+            .iter()
+            .filter(|(at, _)| at.distance(beside_it) > 100.0)
+            .all(|(_, casts)| !casts),
+        "the plants far from both cameras"
+    );
 }
 
 /// The frame test above can pass by luck of the schedule; the order itself cannot: a swap that
@@ -1819,7 +1898,10 @@ fn load_a_month(app: &mut App, scratch: &Scratch) {
     let data = HomeData::builtin().expect("the built-in data");
     let sim = HomeSim::new(data, &setup, None).expect("a Month");
     let path = scratch.0.join("loaded-save.ron");
-    app.world_mut().insert_resource(ChosenMonth { sim, path });
+    app.world_mut().insert_resource(ChosenMonth::Read {
+        sim: Box::new(sim),
+        path,
+    });
     enter_home(app);
 }
 
@@ -2377,4 +2459,181 @@ fn without_the_table_light_no_glow_is_written() {
     for glow in glows_of(&mut app, GLOWING_SPECIES) {
         assert_eq!(glow, file_glow(), "the adopted surface as it was copied");
     }
+}
+
+/// The fixture release with far shapes, dressed at `quality`.
+fn gardens_with_far_shapes(scratch: &Scratch, quality: &str) -> App {
+    let folder = scratch.0.join(GARDENS_FOLDER);
+    fixtures::write_far_release(&folder);
+    // No loader is there for the far files: planting waits until that has shown.
+    let mut app = gardens_app_with(scratch, folder, &[(GARDENS_SETTING, quality)], |app| {
+        app.init_asset::<Gltf>();
+    });
+    run_until(&mut app, "the planting", |app| count::<GardenRoot>(app) > 0);
+    hand_over_the_far_glow(&mut app);
+    dress_the_gardens(&mut app);
+    app
+}
+
+/// Hands the glowing species' surfaces over with `file_glow`, in whatever tiers are asked for.
+fn hand_over_the_far_glow(app: &mut App) {
+    let surfaces: Vec<_> = app
+        .world()
+        .resource::<GardenSpecies>()
+        .0
+        .iter()
+        .filter(|((_, species), _)| species == GLOWING_SPECIES)
+        .map(|(_, meshes)| meshes.surface.id())
+        .collect();
+    for surface in surfaces {
+        hand_over(app, surface, || StandardMaterial {
+            emissive: file_glow(),
+            ..StandardMaterial::from_color(TEST_SURFACE)
+        });
+    }
+}
+
+/// The materials of the far shapes, in the release's order.
+fn far_materials(app: &mut App) -> Vec<GardenMaterial> {
+    let world = app.world_mut();
+    let mut shapes: Vec<(String, AssetId<GardenMaterial>)> = world
+        .query_filtered::<(&GardenDecoration, &MeshMaterial3d<GardenMaterial>), With<FarGroup>>()
+        .iter(world)
+        .map(|(shape, material)| (shape.0.clone(), material.id()))
+        .collect();
+    shapes.sort();
+    shapes
+        .into_iter()
+        .map(|(_, id)| the_garden_material(app, id))
+        .collect()
+}
+
+#[test]
+fn far_shapes_stand_at_high_and_ultra_and_not_at_low() {
+    for (quality, expected) in [("low", 0), ("high", 2), ("ultra", 2)] {
+        let scratch = Scratch::new(&format!("gardens-far-{quality}"));
+        let mut app = gardens_with_far_shapes(&scratch, quality);
+        assert_eq!(count::<FarGroup>(&mut app), expected, "{quality}");
+        assert_eq!(count::<Fitted>(&mut app), 1, "{quality}: fitted");
+    }
+}
+
+#[test]
+fn a_far_shape_stands_in_its_box_from_its_distance_on_without_shadow_or_tag() {
+    let scratch = Scratch::new("gardens-far-plain");
+    let mut app = gardens_with_far_shapes(&scratch, "ultra");
+    let world = app.world_mut();
+    let mut shapes: Vec<_> = world
+        .query_filtered::<(
+            &GardenDecoration,
+            &VisibilityRange,
+            &Aabb,
+            &Transform,
+            &Pickable,
+            (Has<NoAutoAabb>, Has<NotShadowCaster>, Has<MeshTag>),
+        ), With<FarGroup>>()
+        .iter(world)
+        .collect();
+    shapes.sort_by_key(|(name, ..)| name.0.clone());
+
+    assert_eq!(shapes.len(), fixtures::FAR_FROM_M.len());
+    for (number, (_, range, bounds, stands, pickable, marks)) in shapes.into_iter().enumerate() {
+        let (_, _, east, south, height, _) = fixtures::PLANTS[number];
+        let expected = far_shape_range(fixtures::FAR_FROM_M[number]);
+        assert_eq!(describe(range), describe(&expected), "shape {number}");
+        assert_eq!(
+            Vec3::from(bounds.half_extents),
+            vec3(2.0, height / 2.0, 2.0)
+        );
+        assert_eq!(Vec3::from(bounds.center), Vec3::ZERO);
+        assert_eq!(stands.translation, vec3(east, 1.0 + height / 2.0, south));
+        assert_eq!(*pickable, Pickable::IGNORE);
+        assert_eq!(marks, (true, true, false), "its own box, no shadow, no tag");
+    }
+}
+
+#[test]
+fn a_plant_with_a_far_shape_ends_and_one_without_draws_as_ever() {
+    let scratch = Scratch::new("gardens-far-ends");
+    let mut with = gardens_with_far_shapes(&scratch, "high");
+    let other = Scratch::new("gardens-far-ends-without");
+    let folder = other.0.join(GARDENS_FOLDER);
+    fixtures::write_close_release(&folder);
+    let mut without = gardens_app(&other, folder, &[(GARDENS_SETTING, "high")]);
+    settle_the_check(&mut without);
+    dress_the_gardens(&mut without);
+
+    let ranges = |app: &mut App| -> BTreeMap<String, VisibilityRange> {
+        plants(app)
+            .into_iter()
+            .filter(|plant| !plant.name.starts_with("far "))
+            .map(|plant| (plant.name, plant.range))
+            .collect()
+    };
+    let (with, without) = (ranges(&mut with), ranges(&mut without));
+    let names = |ranges: &BTreeMap<String, VisibilityRange>| -> Vec<String> {
+        ranges.keys().cloned().collect()
+    };
+    assert_eq!(names(&with), names(&without));
+    for (name, range) in &with {
+        let number = ["sky-0", "sky-1"]
+            .iter()
+            .position(|plant| name.starts_with(plant));
+        let Some(number) = number.filter(|_| name.ends_with("distance")) else {
+            if number.is_none() {
+                assert_eq!(describe(range), describe(&without[name]), "{name}");
+            }
+            continue;
+        };
+        let half_height = fixtures::PLANTS[number].4 / 2.0;
+        let radius_m = vec3(2.0, half_height, 2.0).length();
+        let gone = gone_to_its_far_shape(fixtures::FAR_FROM_M[number], radius_m);
+        assert_eq!(range.end_margin, gone, "{name}");
+    }
+}
+
+#[test]
+fn a_far_shape_glows_with_its_species_and_the_others_do_not() {
+    let scratch = Scratch::new("gardens-far-glow");
+    let mut app = gardens_with_far_shapes(&scratch, "high");
+    for (tick, expected) in [
+        (NIGHT_TICK, colour_of(file_glow())),
+        (NOON_TICK, [0.0; 3]),
+        (NIGHT_TICK, colour_of(file_glow())),
+    ] {
+        turn_to(&mut app, tick);
+        let glows: Vec<_> = far_materials(&mut app)
+            .iter()
+            .map(|material| colour_of(material.base.emissive))
+            .collect();
+        assert_eq!(glows, [expected, [0.0; 3]], "tick {tick}");
+    }
+}
+
+#[test]
+fn far_shapes_stand_still_and_let_light_through_only_at_ultra() {
+    for (quality, light) in [("high", 0.0), ("ultra", fixtures::FAR_LIGHT)] {
+        let scratch = Scratch::new(&format!("gardens-far-light-{quality}"));
+        let mut app = gardens_with_far_shapes(&scratch, quality);
+        for material in far_materials(&mut app) {
+            assert_eq!(material.extension.wind.breeze.to_bits(), 0.0_f32.to_bits());
+            assert_eq!(
+                material.base.diffuse_transmission.to_bits(),
+                light.to_bits(),
+                "{quality}"
+            );
+        }
+    }
+}
+
+#[test]
+fn off_lets_go_of_the_far_shapes() {
+    let scratch = Scratch::new("gardens-far-off");
+    let mut app = gardens_with_far_shapes(&scratch, "high");
+
+    set_gardens(&mut app, "off");
+    app.update();
+
+    assert_eq!(count::<FarGroup>(&mut app), 0);
+    assert!(app.world().resource::<FarGreen>().is_empty());
 }

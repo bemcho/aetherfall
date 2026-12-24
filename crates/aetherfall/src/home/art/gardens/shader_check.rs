@@ -3,10 +3,14 @@
 //! virtual `constants` module, then validated by naga. A copy of `water.rs`'s check, itself a copy
 //! of gt_terrain's `tests/ground_shader.rs` (the template has no shared harness). It proves that
 //! the shader builds against Bevy's own modules for the forward pass, the prepass and the shadow
-//! pass, and that the depth-only prepass has a fragment stage that dithers, not that it looks
-//! right or that the GPU accepts it.
+//! pass, each on a card with bindless resources and on one without, and that the depth-only prepass
+//! has a fragment stage that dithers, not that it looks right or that the GPU accepts it.
 
-use std::{borrow::Cow, env, fs, path::PathBuf};
+use std::{
+    borrow::Cow,
+    env, fs,
+    path::{Path, PathBuf},
+};
 
 use wesl::{
     CompileOptions, Resolver,
@@ -14,7 +18,10 @@ use wesl::{
     syntax::{ModulePath, PathOrigin},
 };
 
-use super::wind::{SHADER_PATH, WindTimes, WindUniform};
+use sha2::{Digest, Sha256};
+
+use super::wind::{SHADER_PATH, WindUniform};
+use crate::home::preview_light::sun_penumbra;
 
 /// The Bevy whose shaders are imported, as `water.rs`'s check holds it to the lock file.
 const BEVY: &str = "0.20.1";
@@ -35,6 +42,9 @@ const FORWARD: &[&str] = &[
     "SHADOW_FILTER_METHOD_GAUSSIAN",
     "VISIBILITY_RANGE_DITHER",
 ];
+
+/// Ultra's leaves, which let light through.
+const LEAF: &str = "STANDARD_MATERIAL_DIFFUSE_TRANSMISSION";
 
 /// The Rock City look's prepass (`home/art/look.rs`): depth and normals for the SSAO, with motion
 /// vectors so the motion branch is checked too.
@@ -79,6 +89,12 @@ const SHADOW: &[&str] = &[
 
 /// Every pass the gardens are drawn in.
 const PASSES: [&[&str]; 5] = [FORWARD, PREPASS, DEPTH_ONLY, MASKED_DEPTH_ONLY, SHADOW];
+
+/// What Bevy adds to a pass on a card with bindless resources, where the plants' materials share
+/// their arrays, and on one without, where each material binds its own.
+const SHARED: &[&str] = &["BINDLESS"];
+const ALONE: &[&str] = &[];
+const FORMS: [&[&str]; 2] = [SHARED, ALONE];
 
 /// The motion vector prepass, as the view's defs name it.
 const MOTION: &[&str] = &[
@@ -126,8 +142,29 @@ fn shader_source() -> String {
     fs::read_to_string(path).expect("the garden shader")
 }
 
+/// What the game has made of Bevy's shadow shader when the plants' shader imports it.
+#[derive(Clone, Copy, Debug)]
+enum EngineShadows {
+    /// `sun_penumbra.rs` knows the text.
+    WithThePenumbra,
+    /// It does not, as after an update of Bevy.
+    Unknown,
+}
+
+impl EngineShadows {
+    fn as_the_game_has_it(self, engine: &str) -> Result<String, String> {
+        match self {
+            Self::WithThePenumbra => {
+                sun_penumbra::with_the_penumbra(engine).map_err(|error| error.to_string())
+            }
+            Self::Unknown => Ok(sun_penumbra::without_own_shade(engine)),
+        }
+    }
+}
+
 /// Finds the garden shader, Bevy's modules and the `constants` module.
 struct Modules<'a> {
+    shadows: EngineShadows,
     root: ModulePath,
     shader: &'a str,
     constants: String,
@@ -160,9 +197,13 @@ impl Resolver for Modules<'_> {
         let mut file = registry_source(package).map_err(missing)?;
         file.extend(&path.components);
         file.set_extension("wesl");
-        fs::read_to_string(&file)
-            .map(Cow::Owned)
-            .map_err(|error| missing(format!("{}: {error}", file.display())))
+        let source = fs::read_to_string(&file)
+            .map_err(|error| missing(format!("{}: {error}", file.display())))?;
+        if file.ends_with("render/shadows.wesl") {
+            let changed = self.shadows.as_the_game_has_it(&source);
+            return changed.map(Cow::Owned).map_err(missing);
+        }
+        Ok(Cow::Owned(source))
     }
 }
 
@@ -197,6 +238,16 @@ fn check(shader: &str, pass: &[&str]) -> Result<String, String> {
 
 /// Compiles `shader` for a mesh with the vertex streams `mesh` under the pass `pass`.
 fn check_mesh(shader: &str, mesh: &[&str], pass: &[&str]) -> Result<String, String> {
+    check_with(shader, mesh, pass, EngineShadows::WithThePenumbra)
+}
+
+/// `check_mesh` against the engine's `shadows`.
+fn check_with(
+    shader: &str,
+    mesh: &[&str],
+    pass: &[&str],
+    shadows: EngineShadows,
+) -> Result<String, String> {
     let mut options = CompileOptions {
         imports: true,
         condcomp: true,
@@ -208,6 +259,7 @@ fn check_mesh(shader: &str, mesh: &[&str], pass: &[&str]) -> Result<String, Stri
         options.features.flags.insert((*flag).into(), true.into());
     }
     let modules = Modules {
+        shadows,
         root: asset_module(),
         shader,
         constants: VALUES
@@ -232,21 +284,27 @@ fn check_mesh(shader: &str, mesh: &[&str], pass: &[&str]) -> Result<String, Stri
 /// The compiled vertex stage moves the plant with the study's deformation. Unused declarations
 /// are stripped, so a function that is in the output is called.
 fn assert_swayed(pass: &[&str]) {
-    let wgsl = compiled(pass);
-    assert!(
-        wgsl.contains("garden_position"),
-        "the vertex stage skips the sway"
-    );
-    assert_eq!(
-        wgsl.contains("get_visibility_range_dither_level"),
-        pass.contains(&"VISIBILITY_RANGE_DITHER"),
-        "the vertex stage and the crossfade disagree"
-    );
+    for wgsl in compiled_in_both_forms(pass) {
+        assert!(
+            wgsl.contains("garden_position"),
+            "the vertex stage skips the sway"
+        );
+        assert_eq!(
+            wgsl.contains("get_visibility_range_dither_level"),
+            pass.contains(&"VISIBILITY_RANGE_DITHER"),
+            "the vertex stage and the crossfade disagree"
+        );
+    }
 }
 
-/// The shipped shader compiled for `pass`.
-fn compiled(pass: &[&str]) -> String {
-    check(&shader_source(), pass).unwrap_or_else(|error| panic!("{error}"))
+/// The shipped shader compiled for `pass` in one of the `FORMS`.
+fn compiled(pass: &[&str], form: &[&str]) -> String {
+    check(&shader_source(), &[pass, form].concat())
+        .unwrap_or_else(|error| panic!("{form:?}: {error}"))
+}
+
+fn compiled_in_both_forms(pass: &[&str]) -> [String; 2] {
+    FORMS.map(|form| compiled(pass, form))
 }
 
 fn has_a_fragment_stage(wgsl: &str) -> bool {
@@ -291,10 +349,15 @@ fn the_wind_uniform_matches_the_shader_struct() {
             "breeze",
             "contact_gain",
             "model_height",
+            "leaf_shadow_softness",
             "resident",
             "dog",
             "human_heading",
             "dog_heading",
+            "crown_middle",
+            "sun_to",
+            "crown_radii",
+            "shade_from",
         ]
     );
     // The Rust struct in the same order: a literal that names every field fails to build when
@@ -303,64 +366,114 @@ fn the_wind_uniform_matches_the_shader_struct() {
         breeze: _,
         contact_gain: _,
         model_height: _,
+        leaf_shadow_softness: _,
         resident: _,
         dog: _,
         human_heading: _,
         dog_heading: _,
+        crown_middle: _,
+        sun_to: _,
+        crown_radii: _,
+        shade_from: _,
     } = WindUniform::new(1.0, 0.0);
-    for binding in [
-        "@binding(100) var<uniform> wind: WindUniform;",
-        "@binding(101) var<storage, read> wind_times: WindTimes;",
-    ] {
-        assert!(source.contains(binding), "{binding}");
-    }
+}
+
+/// The one global variable of `module` whose name contains `name`.
+fn global<'a>(module: &'a naga::Module, name: &str) -> &'a naga::GlobalVariable {
+    let mut named = module.global_variables.iter().filter(|(_, global)| {
+        global
+            .name
+            .as_deref()
+            .is_some_and(|global| global.contains(name))
+    });
+    let (Some((_, global)), None) = (named.next(), named.next()) else {
+        panic!("not one global named {name}");
+    };
+    global
+}
+
+/// The byte offsets of the members of the struct `ty`, and its whole size.
+fn struct_layout(module: &naga::Module, ty: naga::Handle<naga::Type>) -> (Vec<u32>, u32) {
+    let naga::TypeInner::Struct { members, span } = &module.types[ty].inner else {
+        panic!("not a struct");
+    };
+    (members.iter().map(|member| member.offset).collect(), *span)
+}
+
+/// The element type and the stride of the array `ty`.
+fn array_layout(
+    module: &naga::Module,
+    ty: naga::Handle<naga::Type>,
+) -> (naga::Handle<naga::Type>, u32) {
+    let naga::TypeInner::Array { base, stride, .. } = module.types[ty].inner else {
+        panic!("not an array");
+    };
+    (base, stride)
+}
+
+fn binding_of(global: &naga::GlobalVariable) -> u32 {
+    global.binding.as_ref().expect("a bound variable").binding
+}
+
+/// Where `WindUniform`'s fields lie in the bytes Bevy writes, and the bytes of the whole.
+const WIND_OFFSETS: [u32; 12] = [0, 4, 8, 12, 16, 32, 48, 56, 64, 76, 80, 92];
+const WIND_BYTES: u32 = 96;
+
+/// The numbers here are those of `GardenWind`'s attributes.
+#[test]
+fn a_shared_materials_wind_is_found_through_its_slot_in_the_index_table() {
+    let module = naga::front::wgsl::parse_str(&compiled(FORWARD, SHARED)).expect("checked WGSL");
+
+    let indices = global(&module, "wind_indices");
+    assert_eq!(binding_of(indices), 100);
+    let (entry, stride) = array_layout(&module, indices.ty);
+    assert_eq!(stride, 12, "one number for each of the slots 50 to 52");
+    assert_eq!(struct_layout(&module, entry), (vec![0, 4, 8], 12));
+    assert_eq!(
+        wgsl_fields(&shader_source(), "WindIndices"),
+        ["wind", "times", "times_sampler"]
+    );
+
+    let winds = global(&module, "wind_array");
+    assert_eq!(binding_of(winds), 101);
+    let (wind, stride) = array_layout(&module, winds.ty);
+    assert_eq!(stride, WIND_BYTES);
+    assert_eq!(
+        struct_layout(&module, wind),
+        (WIND_OFFSETS.to_vec(), WIND_BYTES)
+    );
 }
 
 #[test]
-fn the_wind_times_buffer_matches_the_shader_struct() {
-    assert_eq!(
-        wgsl_fields(&shader_source(), "WindTimes"),
-        ["now", "before"]
-    );
-    let words = WindTimes {
-        now: 1.0,
-        before: 2.0,
-    }
-    .words();
-    assert_eq!(
-        words,
-        [1.0, 2.0],
-        "the words are in the struct's field order"
-    );
+fn a_material_alone_binds_its_wind_and_the_clocks_image_at_its_slots() {
+    let module = naga::front::wgsl::parse_str(&compiled(FORWARD, ALONE)).expect("checked WGSL");
 
-    let module = naga::front::wgsl::parse_str(&compiled(FORWARD)).expect("checked WGSL");
-    let (_, times) = module
-        .global_variables
-        .iter()
-        .find(|(_, global)| {
-            global
-                .name
-                .as_deref()
-                .is_some_and(|name| name.contains("wind_times"))
-        })
-        .expect("the times' binding");
-    let naga::TypeInner::Struct { members, span } = &module.types[times.ty].inner else {
-        panic!("the times are not a struct");
-    };
-    let offsets: Vec<u32> = members.iter().map(|member| member.offset).collect();
-    assert_eq!(offsets, [0, 4]);
-    assert_eq!(*span as usize, size_of_val(&words));
+    let wind = global(&module, "wind_uniform");
+    assert_eq!(binding_of(wind), 50);
+    assert_eq!(wind.space, naga::AddressSpace::Uniform);
+    assert_eq!(
+        struct_layout(&module, wind.ty),
+        (WIND_OFFSETS.to_vec(), WIND_BYTES)
+    );
+    assert_eq!(binding_of(global(&module, "wind_times")), 51);
+}
+
+/// `WindTimes` of wind.rs writes this frame's time first.
+#[test]
+fn the_shader_finds_this_frames_time_in_the_first_texel_and_the_one_before_in_the_second() {
+    let source = shader_source();
+    for texel in ["const WIND_NOW: i32 = 0;", "const WIND_BEFORE: i32 = 1;"] {
+        assert!(source.contains(texel), "{texel}");
+    }
 }
 
 #[test]
 fn every_pass_compiles_with_and_without_motion_vectors() {
     for pass in PASSES {
         for flags in with_and_without_motion(pass) {
-            let wgsl = compiled(&flags);
-            assert!(
-                wgsl.contains("wind_times.now"),
-                "{flags:?}: no present sway"
-            );
+            for wgsl in compiled_in_both_forms(&flags) {
+                assert!(wgsl.contains("WIND_NOW"), "{flags:?}: no present sway");
+            }
         }
     }
 }
@@ -370,15 +483,16 @@ fn every_pass_compiles_with_and_without_motion_vectors() {
 fn only_a_prepass_with_motion_vectors_sways_the_previous_position() {
     for pass in PASSES {
         let [with, without] = with_and_without_motion(pass);
-        assert_eq!(
-            compiled(&with).contains("wind_times.before"),
-            pass.contains(&"PREPASS_PIPELINE"),
-            "{with:?}"
-        );
-        assert!(
-            !compiled(&without).contains("wind_times.before"),
-            "{without:?}"
-        );
+        for wgsl in compiled_in_both_forms(&with) {
+            assert_eq!(
+                wgsl.contains("WIND_BEFORE"),
+                pass.contains(&"PREPASS_PIPELINE"),
+                "{with:?}"
+            );
+        }
+        for wgsl in compiled_in_both_forms(&without) {
+            assert!(!wgsl.contains("WIND_BEFORE"), "{without:?}");
+        }
     }
 }
 
@@ -400,22 +514,25 @@ fn the_garden_shader_sways_the_shadow_pass() {
 #[test]
 fn the_depth_only_prepass_fragment_dithers_the_crossfade() {
     for pass in [DEPTH_ONLY, MASKED_DEPTH_ONLY] {
-        let wgsl = compiled(pass);
-        assert!(
-            has_a_fragment_stage(&wgsl),
-            "{pass:?}: nothing to discard with"
-        );
-        assert!(
-            wgsl.contains("DITHER_THRESHOLD_MAP"),
-            "{pass:?}: the fragment does not dither"
-        );
+        for wgsl in compiled_in_both_forms(pass) {
+            assert!(
+                has_a_fragment_stage(&wgsl),
+                "{pass:?}: nothing to discard with"
+            );
+            assert!(
+                wgsl.contains("DITHER_THRESHOLD_MAP"),
+                "{pass:?}: the fragment does not dither"
+            );
+        }
     }
 }
 
 #[test]
-fn no_other_pass_takes_a_fragment_stage_from_the_garden_shader() {
-    for pass in [FORWARD, PREPASS, SHADOW] {
-        assert!(!has_a_fragment_stage(&compiled(pass)), "{pass:?}");
+fn no_other_prepass_takes_a_fragment_stage_from_the_garden_shader() {
+    for pass in [PREPASS, SHADOW] {
+        for wgsl in compiled_in_both_forms(pass) {
+            assert!(!has_a_fragment_stage(&wgsl), "{pass:?}");
+        }
     }
 }
 
@@ -427,9 +544,142 @@ fn a_mesh_without_wind_weights_still_compiles() {
         .filter(|flag| *flag != "VERTEX_UVS_B")
         .collect();
     for pass in [FORWARD, PREPASS, DEPTH_ONLY, SHADOW] {
-        check_mesh(&shader_source(), &without_weights, pass)
-            .unwrap_or_else(|error| panic!("{error}"));
+        for form in FORMS {
+            check_mesh(&shader_source(), &without_weights, &[pass, form].concat())
+                .unwrap_or_else(|error| panic!("{form:?}: {error}"));
+        }
     }
+}
+
+#[test]
+fn the_main_pass_shades_a_plant_with_its_own_crown_and_still_dithers() {
+    for wgsl in compiled_in_both_forms(FORWARD) {
+        assert!(has_a_fragment_stage(&wgsl));
+        for step in [
+            "way_through_crown",
+            "plant_own_shade",
+            "sample_soft_cascade",
+            "DITHER_THRESHOLD_MAP",
+        ] {
+            assert!(wgsl.contains(step), "no {step}");
+        }
+    }
+}
+
+#[test]
+fn a_leaf_that_lets_light_through_compiles_for_the_main_pass() {
+    for form in FORMS {
+        let wgsl = check(&shader_source(), &[FORWARD, form, &[LEAF]].concat())
+            .unwrap_or_else(|error| panic!("{form:?}: {error}"));
+        for part in [
+            "plant_own_shade",
+            "LEAF_ENGINE_EDGE_M",
+            "is_turned_from_the_sun",
+            "sun_on_either_side",
+            "set_plant_normals",
+            "set_leaf_shadow_softness",
+        ] {
+            assert!(wgsl.contains(part), "no {part}");
+        }
+    }
+}
+
+/// Without the call every leaf asks twice, and with its normals exchanged a bumpy leaf asks for the
+/// wrong side.
+#[test]
+fn a_plant_says_how_it_is_turned_before_it_is_lit() {
+    let shader = shader_source();
+    let said = shader.find("set_plant_normals(pbr_input.N, pbr_input.world_normal);");
+    let edge = shader.find("set_leaf_shadow_softness(plant.leaf_shadow_softness);");
+    let handed_on = "out.leaf_shadow_softness = wind.leaf_shadow_softness;";
+    assert!(shader.contains(handed_on), "the fragment gets no edge");
+    let lit = shader.find("apply_pbr_lighting(pbr_input);");
+    for told in [said, edge] {
+        assert!(
+            told.is_some() && told < lit,
+            "said at {told:?}, lit at {lit:?}"
+        );
+    }
+}
+
+/// A far shape has colours and no texture places.
+#[test]
+fn a_mesh_with_colours_alone_compiles_for_every_pass() {
+    let coloured = [
+        "VERTEX_POSITIONS",
+        "VERTEX_NORMALS",
+        "VERTEX_COLORS",
+        "VERTEX_OUTPUT_INSTANCE_INDEX",
+    ];
+    for pass in PASSES.into_iter().chain([&[FORWARD, &[LEAF]].concat()[..]]) {
+        for form in FORMS {
+            let flags = [pass, form].concat();
+            check_mesh(&shader_source(), &coloured, &flags)
+                .unwrap_or_else(|error| panic!("{flags:?}: {error}"));
+        }
+    }
+}
+
+/// An update of Bevy costs the plants their own shade, not their picture.
+#[test]
+fn the_plants_compile_against_a_shadow_shader_we_do_not_know() {
+    for pass in PASSES {
+        for form in FORMS {
+            let flags = [pass, form].concat();
+            check_with(&shader_source(), PLANT_MESH, &flags, EngineShadows::Unknown)
+                .unwrap_or_else(|error| panic!("{flags:?}: {error}"));
+        }
+    }
+}
+
+/// The main pass of `garden_motion.wesl` takes the steps of Bevy's `pbr.wesl` and hands on the
+/// fields of its `VertexOutput`. When this fails, compare them and then take the new checksum.
+#[test]
+fn the_main_pass_was_written_after_these_texts_of_bevys() {
+    let render = registry_source("bevy_pbr")
+        .expect("Bevy's source")
+        .join("render");
+    for (file, sha256) in [
+        (
+            "pbr.wesl",
+            "b55b4ce87cddba2fa2ba899490d54e4c21eaea7b85659f57937ca8b2a071525c",
+        ),
+        (
+            "forward_io.wesl",
+            "34102f71b5a4e5b171490d992565eac737864dd088eb53edf31971027c59bdb1",
+        ),
+    ] {
+        assert_text_of_bevys(&render.join(file), sha256);
+    }
+}
+
+/// `sun_penumbra.wesl` gives a leaf's turned side the other side's shadow, as these texts multiply it
+/// by 0: `directional_light` ends on `NdotL`, without a clear coat, and the light through a leaf takes
+/// the normal turned round. When this fails, look whether both still hold and then take the new
+/// checksum.
+#[test]
+fn both_sides_of_a_leaf_were_given_one_shadow_after_these_texts_of_bevys() {
+    let render = registry_source("bevy_pbr")
+        .expect("Bevy's source")
+        .join("render");
+    for (file, sha256) in [
+        (
+            "pbr_lighting.wesl",
+            "f24fdf85625e2463ec89d5a0a868aa96b5cd8af1a721b0e4dc941722a61bee55",
+        ),
+        (
+            "pbr_functions.wesl",
+            "a38760a16001ac6379a38c134f9a2127d0f86fb8f114b40021951655ecff2757",
+        ),
+    ] {
+        assert_text_of_bevys(&render.join(file), sha256);
+    }
+}
+
+fn assert_text_of_bevys(path: &Path, sha256: &str) {
+    let text = fs::read_to_string(path).expect("Bevy's shader");
+    let found = format!("{:x}", Sha256::digest(text));
+    assert_eq!(found, sha256, "{}", path.display());
 }
 
 #[test]

@@ -27,7 +27,9 @@
     "clock.night": (text: "Night"),
     "clock.paused": (text: "Paused"),
     "clock.speed_1x": (text: "1x"),
+    "clock.speed_2x": (text: "2x", draft: true, source: "owner 2026-12-23, time buttons"),
     "clock.speed_3x": (text: "3x"),
+    "clock.fast_locked": (text: "3x works from day {day}", draft: true, source: "owner 2026-12-23, time buttons"),
 
     "placeholder.start_card": (text: "Month 1 begins at the Table.", draft: true, source: "home M9 placeholder; replaced by M18's start card"),
     "placeholder.begin": (text: "Begin", draft: true, source: "home M9 placeholder; replaced by M18's start card"),
@@ -283,11 +285,11 @@
     "antialiasing.label": (text: "Antialiasing", draft: true, source: "GFX-01"),
     "antialiasing.choice.smaa": (text: "SMAA", draft: true, source: "GFX-01"),
     "antialiasing.choice.taa": (text: "TAA", draft: true, source: "GFX-01"),
-    // The Settings row of live Home's look, under Antialiasing (LOOK-02, home/art/look.rs). Off by default.
+    // The Settings row of live Home's look, on the Game tab (LOOK-02, home/art/look.rs). Off by default.
     "home_look.golden_light_label": (text: "Golden light in Home", draft: true, source: "LOOK-02"),
     "home_look.golden_light.on": (text: "On", draft: true, source: "LOOK-02"),
     "home_look.golden_light.off": (text: "Off", draft: true, source: "LOOK-02"),
-    // The Settings row of the weathered city stone, under Golden light in Home (home/art/stone/setting.rs).
+    // The Settings row of the weathered city stone, on the Game tab (home/art/stone/setting.rs).
     "city_stone.label": (text: "City stone", draft: true, source: "LOOK-02"),
     "city_stone.choice.off": (text: "Off", draft: true, source: "LOOK-02"),
     "city_stone.choice.medium": (text: "Medium", draft: true, source: "LOOK-02"),
@@ -323,6 +325,40 @@
     "sun_shadows.on": (text: "On", draft: true, source: "owner 2026-12-22"),
     "sun_shadows.off": (text: "Off", draft: true, source: "owner 2026-12-22"),
     "sun_shadows.needs_golden_light_off": (text: "Only with Golden light off", draft: true, source: "lead 2026-12-22"),
+    "leaf_shadows.label": (text: "Leaf shadows", draft: true, source: "owner 2026-12-23"),
+    "leaf_shadows.fast": (text: "Fast", draft: true, source: "owner 2026-12-23"),
+    "leaf_shadows.soft": (text: "Soft", draft: true, source: "owner 2026-12-23"),
+    "leaf_shadows.needs_ultra": (text: "Only with Gardens on Ultra", draft: true, source: "lead 2026-12-23"),
+    "skip_hidden.label": (text: "Skip hidden things", draft: true, source: "lead 2026-12-23"),
+    "skip_hidden.on": (text: "On", draft: true, source: "lead 2026-12-23"),
+    "skip_hidden.off": (text: "Off", draft: true, source: "lead 2026-12-23"),
+    // The Settings row of the lightning inside the fog under the island (Game tab).
+    "fog_lightning.label": (text: "Lightning in the fog", draft: true, source: "owner 2026-12-23"),
+    "fog_lightning.on": (text: "On", draft: true, source: "owner 2026-12-23"),
+    "fog_lightning.off": (text: "Off", draft: true, source: "owner 2026-12-23"),
+    "fog_lightning.needs_ultra": (text: "Only with Clouds on Ultra", draft: true, source: "lead 2026-12-23"),
+    // The Settings row of the deep joints between the city's stones (Game tab, home/art/stone/joints.rs).
+    "deep_joints.label": (text: "Deep stone joints", draft: true, source: "owner 2026-12-23"),
+    "deep_joints.on": (text: "On", draft: true, source: "owner 2026-12-23"),
+    "deep_joints.off": (text: "Off", draft: true, source: "owner 2026-12-23"),
+    "deep_joints.needs_stone": (text: "Only with City stone on", draft: true, source: "owner 2026-12-23"),
+    // The Settings row of the clouds whose shade drifts over the city (Game tab, home/art/weather/cloud_shade.rs).
+    "city_clouds.label": (text: "Clouds over the city", draft: true, source: "owner 2026-12-23"),
+    "city_clouds.on": (text: "On", draft: true, source: "owner 2026-12-23"),
+    "city_clouds.off": (text: "Off", draft: true, source: "owner 2026-12-23"),
+    "city_clouds.needs_ultra": (text: "Only with Clouds on Ultra", draft: true, source: "lead 2026-12-23"),
+    // The Settings row of the fine grain of the city's stone from close by (Game tab, home/art/stone/grain.rs).
+    "stone_grain.label": (text: "Fine stone grain", draft: true, source: "lead 2026-12-23"),
+    "stone_grain.on": (text: "On", draft: true, source: "lead 2026-12-23"),
+    "stone_grain.off": (text: "Off", draft: true, source: "lead 2026-12-23"),
+    "stone_grain.needs_stone": (text: "Only with City stone on", draft: true, source: "lead 2026-12-23"),
+    // The Settings row of the real waterfall and its tooltip (Game tab), only where the city has its maps.
+    "real_waterfall.label": (text: "Real waterfall", draft: true, source: "lead 2026-12-23"),
+    "real_waterfall.on": (text: "On", draft: true, source: "lead 2026-12-23"),
+    "real_waterfall.off": (text: "Off", draft: true, source: "lead 2026-12-23"),
+    "real_waterfall.about": (text: "The canal falls over the city's edge as real water: a clear sheet that tears into foam and mist.", draft: true, source: "lead 2026-12-23"),
+    "real_waterfall.about.on": (text: "Water, spray and wet stone. Uses more graphics power and memory.", draft: true, source: "lead 2026-12-23"),
+    "real_waterfall.about.off": (text: "The simpler painted fall.", draft: true, source: "lead 2026-12-23"),
     "news.field.ENG": (text: "Engineering", source: "NEWS 4"),
     "news.field.MAT": (text: "Materials", source: "NEWS 4"),
     "news.field.PHY": (text: "Physics", source: "NEWS 4"),
@@ -472,11 +508,16 @@
 
     // M13 Task 9: the save's alerts and the card a gate save opens on (HA 3.16, 3.26).
     "save.failed": (text: "The Table could not be saved: {error}", draft: true, source: "M13"),
+    "save.not_kept": (text: "The finished Month could not be kept, so the Table was not saved: {error}", draft: true, source: "owner 2026-12-23"),
     "save.set_aside": (text: "Your save could not be read and was kept as {bad}. A new Month has begun.", draft: true, source: "M13"),
     "weighing_not_finished.title": (text: "The Weighing was not finished", draft: true, source: "M13"),
     "weighing_not_finished.button": (text: "Go to the Cradle", draft: true, source: "M13"),
 
     // The Save and the Load window over Pause, and why Pause offers neither.
+    "saves.finished": (text: "Finished Month {n}", draft: true, source: "owner 2026-12-23"),
+    "saves.saved_first": (text: "The game you are in is saved first, over the autosave.", draft: true, source: "owner 2026-12-23"),
+    "saves.save_stays": (text: "Your saved game stays as it is.", draft: true, source: "owner 2026-12-23"),
+    "saves.not_saved_first": (text: "Nothing was loaded: the game you are in could not be saved first.", draft: true, source: "owner 2026-12-23"),
     "saves.save_hint": (text: "Pick a slot to save in.", draft: true, source: "owner 2026-12-17"),
     "saves.load_hint": (text: "Pick a saved game.", draft: true, source: "owner 2026-12-17"),
     "saves.save_hint_with_delete": (text: "Pick a slot to save in. Del deletes the lit one.", draft: true, source: "DF-orc-1 for the owner 2026-12-17"),
@@ -505,6 +546,7 @@
     "saves.ask_load_hint": (text: "What you did since your last save is lost.", draft: true, source: "owner 2026-12-17"),
     "saves.autosave_follows": (text: "The autosave then follows the loaded game. To keep the game you are in, save it to a slot first.", draft: true, source: "owner 2026-12-17"),
     "saves.ask_delete": (text: "Delete {save}?", draft: true, source: "owner 2026-12-17"),
+    "saves.autosave_goes_too": (text: "The autosave still holds this Month and is deleted with it.", draft: true, source: "DF-orc-1 for the owner 2026-12-23"),
     "saves.ask_delete_hint": (text: "You cannot get it back.", draft: true, source: "owner 2026-12-17"),
     "saves.save": (text: "Save", draft: true, source: "owner 2026-12-17"),
     "saves.load": (text: "Load", draft: true, source: "owner 2026-12-17"),
@@ -579,4 +621,21 @@
     // The Echo line at the dawn of day 35, if Open Almanac is set (V2 L1548, L1574).
     "echo_line": (text: "Table-folk are reading the tide for themselves", source: "V2 L1548"),
     "echo_dismiss": (text: "Dismiss", draft: true, source: "M17 Task 10"),
+
+    // The Weighing and the way there and back.
+    "travel.won": (text: "{faction} won the Weighing", draft: true, source: "A3"),
+    "travel.draw": (text: "Nobody won: a draw", draft: true, source: "A3"),
+    "travel.surrendered": (text: "{faction} laid down its arms", draft: true, source: "A3"),
+    "travel.wiped_out": (text: "No squad of {faction} is left", draft: true, source: "A3"),
+    "travel.core_lost": (text: "{faction} lost its command core", draft: true, source: "A3"),
+    "travel.time_up": (text: "Time: {minutes} minutes are up", draft: true, source: "A3"),
+    "travel.lasted": (text: "It lasted {time}", draft: true, source: "A3"),
+    "travel.back": (text: "Back to the Table", draft: true, source: "A3"),
+    "travel.time_left": (text: "Time left {time}", draft: true, source: "A3"),
+    "travel.surrender": (text: "Surrender", draft: true, source: "A3"),
+    "travel.surrender_question": (text: "Surrender the Weighing?", draft: true, source: "A3"),
+    "travel.surrender_hint": (text: "The other side wins it.", draft: true, source: "A3"),
+    "travel.surrender_yes": (text: "Surrender", draft: true, source: "A3"),
+    "travel.surrender_no": (text: "Fight on", draft: true, source: "A3"),
+    "saves.saved_at_the_call": (text: "The Month was saved at the Call.", draft: true, source: "A3"),
 }

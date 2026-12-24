@@ -41,6 +41,7 @@ use crate::{
     home::{
         HomeMode, TableLight,
         driver::HomeGame,
+        game_tab::GameTabRow,
         light::{daylight_share, gold_share, noon_share},
         preview_light::PreviewLight,
         table_light_consumers,
@@ -344,21 +345,21 @@ pub(in crate::home) fn add(app: &mut App) {
                 .before(AssetEventSystems)
                 .run_if(in_state(AppState::Home)),
         )
-        // After every startup row, Antialiasing included: rows show in the order they arrive.
         .add_systems(
-            PostStartup,
+            Startup,
             register_home_look_row
+                .in_set(GameTabRow::GoldenLight)
                 .run_if(resource_exists::<GameRows>)
                 .run_if(resource_exists::<HomeText>),
         );
 }
 
-pub(super) fn register_home_look_row(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
-    rows.register_graphics_row(home_look_row(&text))
+fn register_home_look_row(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
+    rows.register_game_row(home_look_row(&text))
         .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
 }
 
-/// The Graphics tab's "Golden light in Home" row: On and Off, Off by default.
+/// The Game tab's "Golden light in Home" row: On and Off, Off by default.
 fn home_look_row(text: &HomeText) -> GameRow {
     let choice = |setting: HomeLookSetting| GameChoice {
         value: setting.stored().to_owned(),
@@ -645,9 +646,11 @@ mod tests {
     /// The Settings file of a player who chose TAA and took the sun shadows off, so that live Home
     /// without the look stands in today's light.
     const TAA_CHOSEN: &str = "game.gfx_aa = taa\ngame.gfx_sun_shadows = off\n";
+    /// Today's sky, which a camera without `Hdr` needs: the clouds bring one.
+    const CLOUDS_OFF: &str = "game.clouds = off\n";
 
     fn store_the_golden_light_under_taa(scratch: &Scratch, value: &str) {
-        let lines = format!("{TAA_CHOSEN}game.{HOME_LOOK_SETTING} = {value}\n");
+        let lines = format!("{TAA_CHOSEN}{CLOUDS_OFF}game.{HOME_LOOK_SETTING} = {value}\n");
         fs::write(scratch.0.join("settings.txt"), lines).expect("a settings file");
     }
 
@@ -802,7 +805,7 @@ mod tests {
         let again = app
             .world_mut()
             .resource_mut::<GameRows>()
-            .register_graphics_row(row);
+            .register_game_row(row);
         assert!(again.is_err(), "the row is not registered");
     }
 
@@ -1030,7 +1033,8 @@ mod tests {
     fn live_home_without_a_stored_choice_is_without_the_look_from_its_first_frame() {
         let scratch = Scratch::new("city-look-live-home");
         // The look's choice is the one left out.
-        fs::write(scratch.0.join("settings.txt"), TAA_CHOSEN).expect("a settings file");
+        let lines = format!("{TAA_CHOSEN}{CLOUDS_OFF}");
+        fs::write(scratch.0.join("settings.txt"), lines).expect("a settings file");
         let mut app = live_home_app(&scratch, add_headless_visibility);
         let camera = the_home_camera(&mut app);
 

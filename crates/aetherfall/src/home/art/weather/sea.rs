@@ -3,7 +3,7 @@
 //! of every layer of `home_weather.wesl` and rides in the same pass (`weather.rs`): this file has
 //! what is the sea's own.
 //!
-//! - **What the sea needs each frame** is one uniform, [`SeaUniform`], and seven maps
+//! - **What the sea needs each frame** is one uniform, [`SeaUniform`], and six maps
 //!   ([`SeaMaps`], baked by `tools/bake_cloud_sea.py`). [`HeldSea`] keeps them from the first sea
 //!   until the Clouds row leaves Ultra, so they are still on the GPU after a battle.
 //! - **One sun.** The light comes from Home's own sun, wherever it stands, with the colours of the
@@ -12,17 +12,13 @@
 //! - **Wind.** The drift and the ring's turn are added up over time ([`SeaMotion`]), so a wind that
 //!   freshens never moves what has drifted already. Pause, Settings and Reduce Motion hold them.
 //! - **The outline map** belongs to one city release. With another city the sea is drawn without
-//!   the wisps at the cliff, the mist at the waterfall and the island's shadow, and a warning says
-//!   so once.
-//! - **By hand**, with `--agent-playtest`: [`STORM_KEY`] steps the storm, [`RESOLUTION_KEY`]
-//!   switches between full and half resolution.
+//!   the fog under the island and the island's shadow, and a warning says so once.
+//! - **By hand**, with `--agent-playtest`: [`STORM_KEY`] steps the storm.
 
 use std::f64::consts::TAU;
 
 use bevy::{
-    anti_alias::taa::TemporalAntiAliasing,
     asset::RenderAssetUsages,
-    diagnostic::FrameCount,
     ecs::{query::QueryItem, system::SystemParam},
     image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
     math::DVec2,
@@ -42,12 +38,15 @@ use bevy::{
         texture::GpuImage,
     },
 };
-use gt_settings::{ReduceMotion, Settings, SettingsSystems, settings_closed};
+use gt_settings::{ReduceMotion, SettingsSystems, settings_closed};
 
 use super::{
-    BILLOWS, CloudQuality, HomeWeather, MarchBudget, WeatherClock, asks_for_the_sea,
+    CloudQuality, CloudsRow, HomeWeather, MarchBudget, WeatherClock,
     clear_sky::{ByHour, ClearSkyUniform, PlainSkyUniform, by_hour, overcast_share},
-    follow_the_daylight, smoothstep,
+    follow_the_daylight,
+    lightning::{Glow, LightningWorld},
+    smoothstep,
+    spells::CityClouds,
 };
 use crate::{
     AppState, GameFlags,
@@ -67,45 +66,30 @@ pub(super) const SEA_SHADER: &str = "shaders/home_cloud_sea.wesl";
 /// With `--agent-playtest`, steps the storm from fair to full by quarters and back to fair.
 const STORM_KEY: KeyCode = KeyCode::Numpad3;
 const STORM_STEP: f32 = 0.25;
-/// With `--agent-playtest`, switches between full and half resolution.
-const RESOLUTION_KEY: KeyCode = KeyCode::Numpad4;
 
 /// The SHA-256 of `heights.bin` in the city release that `outline.ktx2` was baked from. The bake
 /// prints it.
 const OUTLINE_CITY_PIN: &str = "9c9e82f7c53e113a714d51e49fbf792aacc246042755d293ee56c1644c67f6a6";
 
-/// How finely the sea is marched. Full stands until the owner has judged both in the game; the
-/// other goes before the merge.
-#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum SeaResolution {
-    #[default]
-    Full,
-    Half,
-}
-
-impl SeaResolution {
-    /// The march's budget: the sea keeps its steps in its shader.
-    pub(super) fn budget(self) -> MarchBudget {
-        MarchBudget {
-            downscale: match self {
-                Self::Full => 1,
-                Self::Half => 2,
-            },
-            ..default()
-        }
-    }
-
-    fn other(self) -> Self {
-        match self {
-            Self::Full => Self::Half,
-            Self::Half => Self::Full,
-        }
+/// The march's budget for a picture of `picture_scale` pixels per window pixel along each side: the
+/// sea keeps its steps in its shader, and is marched at half the window. A larger picture smooths
+/// the edges of the city; clouds have none to smooth.
+pub(super) fn budget(picture_scale: f32) -> MarchBudget {
+    let downscale = if picture_scale >= 2.0 {
+        4
+    } else if picture_scale >= 1.5 {
+        3
+    } else {
+        2
+    };
+    MarchBudget {
+        downscale,
+        ..default()
     }
 }
 
 pub(super) fn add(app: &mut App) {
     app.init_resource::<Storm>()
-        .init_resource::<SeaResolution>()
         .init_resource::<SeaMotion>()
         .init_resource::<HeldSea>()
         .init_resource::<SeaDrawn>()
@@ -144,18 +128,10 @@ pub(super) fn is_agent_playtest(flags: Option<Res<GameFlags>>) -> bool {
     flags.is_some_and(|flags| flags.0.agent_playtest)
 }
 
-fn change_by_hand(
-    keys: Res<ButtonInput<KeyCode>>,
-    mut storm: ResMut<Storm>,
-    mut resolution: ResMut<SeaResolution>,
-) {
+fn change_by_hand(keys: Res<ButtonInput<KeyCode>>, mut storm: ResMut<Storm>) {
     if keys.just_pressed(STORM_KEY) {
         *storm = stepped(*storm);
         info!("Home weather: storm {:.2}", storm.share());
-    }
-    if keys.just_pressed(RESOLUTION_KEY) {
-        *resolution = resolution.other();
-        info!("Home weather: cloud sea resolution {:?}", *resolution);
     }
 }
 
@@ -176,9 +152,9 @@ const TURN_RADPS: f64 = 1.6 / 4_000.0;
 
 /// How far the wind has carried the sea, and the ring has turned, since the game started.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
-struct SeaMotion {
-    drift_m: DVec2,
-    turn: f64,
+pub(super) struct SeaMotion {
+    pub(super) drift_m: DVec2,
+    pub(super) turn: f64,
 }
 
 impl SeaMotion {
@@ -198,13 +174,18 @@ fn blow(
     if reduced.is_some_and(|reduced| reduced.on()) {
         return;
     }
-    let wind = Weather::at(*storm).wind;
+    // The clouds over the city bring no wind of their own.
+    let wind = Weather::at(*storm, CityClouds::NONE).wind;
     motion.advance(time.delta_secs_f64(), f64::from(wind));
 }
 
 // ---- From fair weather to the storm ----------------------------------------------------------
 
-/// What the storm makes of the clouds: every number that shapes them.
+/// How closed the upper cloud is while clouds shade the city: enough to say where the shade comes
+/// from (chosen on pictures, 23/12/2026).
+const CLOSED_OVER_THE_CITY: f32 = 0.35;
+
+/// What the storm, and a clouded day over the city, make of the clouds: every number that shapes them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Weather {
     storm: f32,
@@ -224,9 +205,9 @@ struct Weather {
 }
 
 impl Weather {
-    fn at(storm: Storm) -> Self {
+    fn at(storm: Storm, clouds: CityClouds) -> Self {
         let s = storm.share();
-        let closed = smoothstep(0.1, 1.0, s);
+        let closed = smoothstep(0.1, 1.0, s).max(CLOSED_OVER_THE_CITY * clouds.strength);
         Self {
             storm: s,
             wind: 1.0 + 1.4 * s,
@@ -298,6 +279,13 @@ impl SeaLight {
     }
 }
 
+/// About what the fog under the island sends to the eye in fair weather (`fog_colour`).
+#[cfg(test)]
+pub(super) fn fog_light(daylight: f32) -> Vec3 {
+    let light = SeaLight::at(daylight, Storm::default());
+    0.4 * light.sun + 0.8 * light.sky
+}
+
 /// The light on the land far out as a share of a fair noon's, for which it is painted: that of the
 /// sea's own tops.
 fn land_light(daylight: f32, storm: Storm) -> Vec3 {
@@ -328,6 +316,8 @@ struct SeaUniform {
     time_growth: Vec4,
     density: Vec4,
     air: Vec4,
+    flash: Vec4,
+    flash_rgb: Vec4,
 }
 
 /// What one frame of the sea is made from.
@@ -336,17 +326,17 @@ struct SeaFrame {
     to_sun: Vec3,
     daylight: f32,
     storm: Storm,
+    clouds: CityClouds,
     motion: SeaMotion,
     clock_s: f32,
-    /// What this frame adds to the march's jitter.
-    jitter: f32,
     knows_the_island: bool,
+    glow: Glow,
 }
 
 impl SeaFrame {
     /// The sky behind the clouds of this frame.
     fn clear_sky(&self) -> ClearSkyUniform {
-        let weather = Weather::at(self.storm);
+        let weather = Weather::at(self.storm, self.clouds);
         ClearSkyUniform::at(self.to_sun, self.daylight, self.storm).over_land(
             land_light(self.daylight, self.storm),
             weather.haze_m,
@@ -356,7 +346,7 @@ impl SeaFrame {
 
     fn uniform(&self) -> SeaUniform {
         let light = SeaLight::at(self.daylight, self.storm);
-        let weather = Weather::at(self.storm);
+        let weather = Weather::at(self.storm, self.clouds);
         let drift = self.motion.drift_m.as_vec2();
         let (turn_sin, turn_cos) = self.motion.turn.sin_cos();
         SeaUniform {
@@ -377,22 +367,18 @@ impl SeaFrame {
             ),
             air: Vec4::new(
                 weather.haze_m,
-                self.jitter,
+                0.0,
                 f32::from(u8::from(self.knows_the_island)),
                 0.0,
             ),
+            flash: Vec4::new(
+                self.glow.place.x,
+                self.glow.cores.x,
+                self.glow.place.y,
+                self.glow.reach_m,
+            ),
+            flash_rgb: self.glow.light.extend(self.glow.cores.y),
         }
-    }
-}
-
-/// What frame number `frame` adds to the jitter. TAA gathers the frames, so each takes other
-/// places along the ray, spread by the golden ratio. Without TAA the pattern stands still.
-fn frame_jitter(frame: u32, gathers_frames: bool) -> f32 {
-    const GOLDEN: f64 = 0.618_033_988_75;
-    if gathers_frames {
-        (f64::from(frame) * GOLDEN).fract() as f32
-    } else {
-        0.0
     }
 }
 
@@ -402,7 +388,6 @@ fn frame_jitter(frame: u32, gathers_frames: bool) -> f32 {
 #[derive(Clone, Debug)]
 struct SeaMaps {
     heads: Handle<Image>,
-    billows: Handle<Image>,
     cloud_map: Handle<Image>,
     tops: Handle<Image>,
     deck: Handle<Image>,
@@ -415,7 +400,6 @@ impl SeaMaps {
         let map = |name, edge| load_map(server, name, edge);
         Self {
             heads: map("heads", ImageAddressMode::Repeat),
-            billows: server.load(BILLOWS),
             cloud_map: map("cloud_map", ImageAddressMode::Repeat),
             tops: map("tops", ImageAddressMode::ClampToEdge),
             deck: map("deck", ImageAddressMode::ClampToEdge),
@@ -424,10 +408,9 @@ impl SeaMaps {
         }
     }
 
-    fn all(&self) -> [&Handle<Image>; 7] {
+    fn all(&self) -> [&Handle<Image>; 6] {
         [
             &self.heads,
-            &self.billows,
             &self.cloud_map,
             &self.tops,
             &self.deck,
@@ -438,11 +421,9 @@ impl SeaMaps {
 
     #[cfg(test)]
     fn all_the_same(map: &Handle<Image>) -> Self {
-        let [heads, billows, cloud_map, tops, deck, extra, outline] =
-            std::array::from_fn(|_| map.clone());
+        let [heads, cloud_map, tops, deck, extra, outline] = std::array::from_fn(|_| map.clone());
         Self {
             heads,
-            billows,
             cloud_map,
             tops,
             deck,
@@ -524,12 +505,8 @@ impl HeldSea {
 }
 
 /// Lets the maps, and the storm's light with them, go as soon as the Clouds row leaves Ultra.
-fn let_the_maps_go(
-    settings: Option<Res<Settings>>,
-    mut held: ResMut<HeldSea>,
-    mut drawn: ResMut<SeaDrawn>,
-) {
-    if held.0.is_some() && !asks_for_the_sea(settings.as_deref()) {
+fn let_the_maps_go(clouds: CloudsRow, mut held: ResMut<HeldSea>, mut drawn: ResMut<SeaDrawn>) {
+    if held.0.is_some() && !clouds.asks_for_the_sea() {
         held.0 = None;
         drawn.set_if_neq(SeaDrawn(false));
     }
@@ -584,24 +561,25 @@ impl CloudSea {
 #[derive(SystemParam)]
 pub(super) struct SeaWorld<'w, 's> {
     storm: Res<'w, Storm>,
+    clouds: Res<'w, CityClouds>,
     motion: Res<'w, SeaMotion>,
     clock: Res<'w, WeatherClock>,
-    frame: Option<Res<'w, FrameCount>>,
     suns: Query<'w, 's, &'static Transform, With<PreviewSun>>,
+    lightning: LightningWorld<'w>,
 }
 
 impl SeaWorld<'_, '_> {
-    fn frame(&self, daylight: f32, gathers_frames: bool) -> SeaFrame {
-        let frame = self.frame.as_ref().map_or(0, |frame| frame.0);
+    fn frame(&self, daylight: f32) -> SeaFrame {
         SeaFrame {
             // Home spawns its sun with its camera. Without one the light falls from above.
             to_sun: self.suns.single().map_or(Vec3::Y, |sun| *sun.back()),
             daylight,
             storm: *self.storm,
+            clouds: *self.clouds,
             motion: *self.motion,
             clock_s: self.clock.seconds(),
-            jitter: frame_jitter(frame, gathers_frames),
             knows_the_island: outline_belongs_to(INSTALLED.heights_pin),
+            glow: self.lightning.glow(daylight),
         }
     }
 }
@@ -613,7 +591,6 @@ type WeatherCameras<'w, 's> = Query<
         Entity,
         Option<&'static HomeWeather>,
         Option<&'static mut CloudSea>,
-        Has<TemporalAntiAliasing>,
     ),
     Or<(With<HomeWeather>, With<CloudSea>)>,
 >;
@@ -630,7 +607,7 @@ pub(super) fn carry_the_sea(
     mut cameras: WeatherCameras,
 ) {
     let mut is_carried = false;
-    for (camera, weather, sea, gathers_frames) in &mut cameras {
+    for (camera, weather, sea) in &mut cameras {
         let Some(weather) = weather.filter(|weather| shows_the_sea(weather)) else {
             if sea.is_some() {
                 commands.entity(camera).remove::<CloudSea>();
@@ -638,7 +615,7 @@ pub(super) fn carry_the_sea(
             continue;
         };
         is_carried = true;
-        let frame = world.frame(weather.daylight, gathers_frames);
+        let frame = world.frame(weather.daylight);
         let (uniform, clear_sky) = (frame.uniform(), frame.clear_sky());
         if let Some(mut sea) = sea {
             sea.uniform = uniform;
@@ -648,7 +625,7 @@ pub(super) fn carry_the_sea(
         if !outline_belongs_to(INSTALLED.heights_pin) {
             warn_once!(
                 "Home weather: the cloud sea's outline map belongs to another city release; no \
-                 wisps at the cliff, no mist at the waterfall and no island shadow on the clouds"
+                 fog under the island and no island shadow on the clouds"
             );
         }
         let maps = images.as_ref().map(|_| held.maps(&server));
@@ -693,7 +670,6 @@ pub(super) fn bind_group_layout() -> BindGroupLayoutDescriptor {
         ShaderStages::FRAGMENT,
         (
             uniform_buffer::<SeaUniform>(false),
-            texture_3d(filterable),
             texture_3d(filterable),
             sampler(SamplerBindingType::Filtering),
             texture_2d(filterable),
@@ -746,7 +722,6 @@ fn sea_bind_group(
         &BindGroupEntries::sequential((
             uniform.binding()?,
             &heads.texture_view,
-            &images.get(&maps.billows)?.texture_view,
             // The first of the maps that repeat, and of those that end, lends its sampler.
             &heads.sampler,
             &images.get(&maps.cloud_map)?.texture_view,
@@ -763,7 +738,7 @@ fn sea_bind_group(
 pub(super) mod tests {
     use std::path::PathBuf;
 
-    use gt_settings::{OpenSettings, SetGameValue};
+    use gt_settings::{OpenSettings, ReduceMotion, SetGameValue};
     use sha2::{Digest, Sha256};
 
     use super::{super::CLOUDS_SETTING, *};
@@ -813,10 +788,11 @@ pub(super) mod tests {
             to_sun: Vec3::Y,
             daylight,
             storm,
+            clouds: CityClouds::NONE,
             motion: SeaMotion::default(),
             clock_s: 0.0,
-            jitter: 0.0,
             knows_the_island: true,
+            glow: Glow::NONE,
         }
     }
 
@@ -878,6 +854,26 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_clouded_day_closes_the_upper_cloud_a_little_and_leaves_the_sea_alone() {
+        let clouded = CityClouds {
+            strength: 1.0,
+            width: 1.0,
+        };
+        let fair = Weather::at(Storm::default(), CityClouds::NONE);
+        let day = Weather::at(Storm::default(), clouded);
+        assert_eq!(day.closed, CLOSED_OVER_THE_CITY);
+        assert_eq!(
+            (day.wind, day.cover_m, day.tall, day.sea_extinction),
+            (fair.wind, fair.cover_m, fair.tall, fair.sea_extinction)
+        );
+        let full = Storm::at(1.0);
+        assert_eq!(
+            Weather::at(full, clouded),
+            Weather::at(full, CityClouds::NONE)
+        );
+    }
+
+    #[test]
     fn the_weather_is_that_of_the_approved_pictures() {
         let fair = frame(NOON, Storm::default()).uniform();
         assert_eq!(fair.storm_keys, Vec4::X);
@@ -899,6 +895,65 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn the_shader_gets_the_lightnings_place_reach_light_and_cores() {
+        let glow = Glow {
+            place: Vec2::new(1.0, 3.0),
+            reach_m: 90.0,
+            light: Vec3::new(0.5, 0.7, 1.0),
+            cores: Vec2::new(0.9, 0.6),
+        };
+        let uniform = SeaFrame {
+            glow,
+            ..frame(NOON, Storm::default())
+        }
+        .uniform();
+        assert_eq!(uniform.flash, Vec4::new(1.0, 0.9, 3.0, 90.0));
+        assert_eq!(uniform.flash_rgb, Vec4::new(0.5, 0.7, 1.0, 0.6));
+    }
+
+    #[test]
+    fn a_flash_reaches_the_cameras_sea_and_leaves_it_again() {
+        let scratch = Scratch::new("cloud-sea-flash");
+        let mut app = launched_at_ultra(&scratch);
+        let cores = |app: &mut App| {
+            let world = app.world_mut();
+            let sea = world.query::<&CloudSea>().single(world).expect("one sea");
+            [sea.uniform.flash.y, sea.uniform.flash_rgb.w]
+        };
+        assert_eq!(cores(&mut app), [0.0; 2]);
+        super::super::lightning::strike(&mut app);
+        app.update();
+        assert!(cores(&mut app)[0] > 0.0);
+
+        app.insert_resource(ReduceMotion {
+            setting: true,
+            ..default()
+        });
+        app.update();
+        assert_eq!(cores(&mut app), [0.0; 2]);
+    }
+
+    /// At Ultra the computed sky hides the distant lightning, at every other setting this one is not
+    /// there: never both at once.
+    #[test]
+    fn the_lightning_in_the_fog_shows_at_no_setting_that_shows_the_distant_one() {
+        for clouds in ["off", "low", "high"] {
+            let scratch = Scratch::new(&format!("cloud-sea-no-flash-{clouds}"));
+            let rows = format!("game.gfx_home_look = off\ngame.clouds = {clouds}\n");
+            std::fs::write(scratch.0.join("settings.txt"), rows).expect("a settings file");
+            let mut app = launched(&scratch, &["--rock-city"]);
+            super::super::lightning::strike(&mut app);
+            app.update();
+            let world = app.world_mut();
+            assert_eq!(
+                world.query::<&CloudSea>().iter(world).count(),
+                0,
+                "{clouds}"
+            );
+        }
+    }
+
+    #[test]
     fn nothing_jumps_from_fair_to_full_and_from_night_to_day() {
         const STEPS: u16 = 200;
         let at = |step: u16| f32::from(step) / f32::from(STEPS);
@@ -912,8 +967,8 @@ pub(super) mod tests {
                     let moved = (after.sky - before.sky).abs().max_element();
                     assert!(moved < 0.012, "the sky's light jumps by {moved}");
                 }
-                let [before, after] =
-                    [at(step - 1), at(step)].map(|s| Weather::at(Storm::at(s)).ring_keys());
+                let [before, after] = [at(step - 1), at(step)]
+                    .map(|s| Weather::at(Storm::at(s), CityClouds::NONE).ring_keys());
                 assert!((after.element_sum() - 1.0).abs() < 1.0e-5, "{after}");
                 assert!((after - before).abs().max_element() < 0.02, "{after}");
             }
@@ -969,17 +1024,6 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_jitter_moves_only_while_taa_gathers_the_frames() {
-        assert_eq!([1, 2, 99].map(|frame| frame_jitter(frame, false)), [0.0; 3]);
-        let mut moved: Vec<f32> = (0..8).map(|frame| frame_jitter(frame, true)).collect();
-        moved.sort_by(f32::total_cmp);
-        assert!(moved.iter().all(|share| (0.0..1.0).contains(share)));
-        for pair in moved.windows(2) {
-            assert!(pair[1] - pair[0] > 0.04, "two frames look at one place");
-        }
-    }
-
-    #[test]
     fn the_land_far_out_is_painted_for_a_fair_noon_and_darkens_from_there() {
         let light = |daylight, storm| land_light(daylight, Storm::at(storm));
         assert_eq!(light(NOON, 0.0), Vec3::ONE);
@@ -1029,16 +1073,16 @@ pub(super) mod tests {
         app.update();
     }
 
-    fn ids(maps: &SeaMaps) -> [AssetId<Image>; 7] {
+    fn ids(maps: &SeaMaps) -> [AssetId<Image>; 6] {
         maps.all().map(Handle::id)
     }
 
-    fn held_maps(app: &App) -> Option<[AssetId<Image>; 7]> {
+    fn held_maps(app: &App) -> Option<[AssetId<Image>; 6]> {
         let held = app.world().resource::<HeldSea>();
         held.0.as_ref().map(|sea| ids(&sea.maps))
     }
 
-    fn carried_maps(app: &mut App) -> [AssetId<Image>; 7] {
+    fn carried_maps(app: &mut App) -> [AssetId<Image>; 6] {
         let world = app.world_mut();
         let mut seas = world.query::<&CloudSea>();
         let sea = seas.single(world).expect("one camera carries the sea");
@@ -1103,9 +1147,8 @@ pub(super) mod tests {
         assert!(held.was_drawn(), "with other pipelines");
     }
 
-    fn set_by_hand(app: &App) -> (Storm, SeaResolution) {
-        let world = app.world();
-        (*world.resource(), *world.resource())
+    fn set_by_hand(app: &App) -> Storm {
+        *app.world().resource()
     }
 
     fn drifted(app: &App) -> SeaMotion {
@@ -1113,17 +1156,16 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_hand_keys_work_only_with_agent_playtest() {
+    fn the_storm_key_works_only_with_agent_playtest() {
         let scratch = Scratch::new("cloud-sea-keys");
-        let untouched = (Storm::default(), SeaResolution::Full);
-        let stepped_once = (Storm::at(STORM_STEP), SeaResolution::Half);
+        let untouched = Storm::default();
+        let stepped_once = Storm::at(STORM_STEP);
         for (flags, expected) in [
             (&["--rock-city"][..], untouched),
             (&["--rock-city", "--agent-playtest"], stepped_once),
         ] {
             let mut app = launched(&scratch, flags);
             tap(&mut app, STORM_KEY);
-            tap(&mut app, RESOLUTION_KEY);
             assert_eq!(set_by_hand(&app), expected, "{flags:?}");
         }
     }
@@ -1135,12 +1177,11 @@ pub(super) mod tests {
         assert_ne!(drifted(app), before, "{when}: the clouds stood");
     }
 
-    /// Neither the wind nor the hand keys reach the clouds.
+    /// Neither the wind nor the storm key reaches the clouds.
     fn assert_the_clouds_hold(app: &mut App, when: &str) {
         app.update();
         let held = (drifted(app), set_by_hand(app));
         tap(app, STORM_KEY);
-        tap(app, RESOLUTION_KEY);
         assert_eq!((drifted(app), set_by_hand(app)), held, "{when}");
     }
 
@@ -1163,11 +1204,10 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn full_and_half_resolution_change_places() {
-        assert_eq!(SeaResolution::default(), SeaResolution::Full);
-        assert_eq!(SeaResolution::Full.budget().downscale, 1);
-        assert_eq!(SeaResolution::Full.other().budget().downscale, 2);
-        assert_eq!(SeaResolution::Full.other().other(), SeaResolution::Full);
+    fn the_sea_is_marched_at_half_the_window_but_never_coarser() {
+        for (picture_scale, divisor) in [(1.0, 2), (1.49, 2), (1.5, 3), (1.99, 3), (2.0, 4)] {
+            assert_eq!(budget(picture_scale).downscale, divisor, "{picture_scale}x");
+        }
     }
 
     /// The shader keeps the sea below the lowest line of sight, so its camera must be Home's.

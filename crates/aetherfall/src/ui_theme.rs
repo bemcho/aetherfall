@@ -1607,6 +1607,9 @@ mod tests {
             ButtonLook::Slate.spec(ButtonState::Rest),
         );
         tap(&mut app, KeyCode::Tab);
+        assert_selected_tab(&mut app, "Game");
+        assert_settings_row(&mut app, "Tooltips", true);
+        tap(&mut app, KeyCode::Tab);
         assert_selected_tab(&mut app, "Display");
     }
 
@@ -1843,8 +1846,8 @@ mod tests {
             let rows = children_of(app, children_of(app, viewport)[0]);
             let visible = assert_whole_rows(app, viewport, footer);
             if tab == "Controls" {
-                assert_eq!(rows.len(), 21);
-                assert_eq!(rect_on_screen(app, rows[20]).height(), 36.);
+                assert_eq!(rows.len(), 22);
+                assert_eq!(rect_on_screen(app, rows[21]).height(), 36.);
                 assert_eq!(
                     visible,
                     match size.y {
@@ -2238,7 +2241,7 @@ mod tests {
             wheel_past_the_end(&mut app, window, view);
             assert_eq!(
                 check_controls(&mut app, body, count, ACTION_HEIGHT_PX, true),
-                21 - count
+                22 - count
             );
         }
     }
@@ -2475,9 +2478,9 @@ mod tests {
         let footer = |app: &App| rect_on_screen(app, children_of(app, body)[2]);
         let fixed = footer(&app);
         visible_control(&app, body, 0);
-        for (key, index) in (1..=20)
+        for (key, index) in (1..=21)
             .map(|i| (KeyCode::ArrowDown, i))
-            .chain((0..20).rev().map(|i| (KeyCode::ArrowUp, i)))
+            .chain((0..21).rev().map(|i| (KeyCode::ArrowUp, i)))
         {
             tap(&mut app, key);
             let row = visible_control(&app, body, index);
@@ -2489,12 +2492,12 @@ mod tests {
         }
         scroll_to_end(&mut app, window, body);
         let binding = |app: &App| {
-            let row = visible_control(app, body, 19);
+            let row = visible_control(app, body, 20);
             let value = children_of(app, children_of(app, row)[2])[0];
             app.world().get::<Text>(value).unwrap().0.clone()
         };
         let original = binding(&app);
-        let last = visible_control(&app, body, 19);
+        let last = visible_control(&app, body, 20);
         settings_click(&mut app, last);
         assert_eq!(binding(&app), original);
         let note = children_of(&app, parent(&app, body))[1];
@@ -2509,9 +2512,9 @@ mod tests {
         assert_eq!(fixed.min.y - footer(&app).min.y, 48. - 36.);
         tap(&mut app, KeyCode::KeyK);
         assert_eq!(binding(&app), "K");
-        let reset = visible_control(&app, body, 20);
+        let reset = visible_control(&app, body, 21);
         settings_click(&mut app, reset);
-        visible_control(&app, body, 20);
+        visible_control(&app, body, 21);
         assert_eq!(binding(&app), original);
     }
 

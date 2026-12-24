@@ -41,6 +41,11 @@ abstract_button=830:544   # library.rs spawn_folded_abstract: test:c1's page, x 
 source_link=465:380       # library.rs spawn_source_link: at the end of test:c1's page, x 431-699, y about 372-388
 library_close=1188:97     # library.rs spawn_library_heading: top right Close, x 1147-1229, y 75-119
 # The event cards' first choices; walk_home_event.sh and walk_home_free_use.sh tell how they come to y.
+# A free Bench opens on its first job, so the walk clicks Idle before each Enter that is to assign
+# nothing (cards.rs tests these points).
+bench_1_idle=640:219          # the Bench panel's first option
+bench_2_idle=640:386          # Bench 2's Idle while Bench 1 keeps its question
+bench_2_idle_at_the_end=640:214 # Bench 2's Idle with both free, the panel scrolled to the end
 pay_for_the_repair=640:360 # Proof Hall, first choice at mid-height
 send_the_courier=640:255   # Fever, first of four choices with wrapping details
 
@@ -152,18 +157,19 @@ cp -- "$staged" "$save"
 # the Tree wall and compares captures.
 for settings_dir in "$out/data/aetherfall" "$reload_out/data/aetherfall"; do
     mkdir -p -- "$settings_dir"
-    printf '%s\n' 'game.gfx_aa = smaa' 'game.gardens = off' > "$settings_dir/settings.txt"
+    walk_settings 'game.gfx_aa = smaa' 'game.gardens = off' > "$settings_dir/settings.txt"
 done
 write_test_pack
 
-# Return closes the Say card, and Return on the untouched Bench panel sends nothing, so Bench 1
-# stays idle. The wall covers Bench 1's hall, so drop the tile on its header target.
+# Return closes the Say card. A click picks Idle for Bench 1 and Return then sends nothing, so
+# Bench 1 stays idle. The wall covers Bench 1's hall, so drop the tile on its header target.
 # At --speed 16 and 3x a Home day takes 1.25 s. The Proof Hall's
 # card opens at the dawn of day 19 (tick 4320) and holds the clock at tick 4321 until the click on its
 # first choice. The Trial is at the dawn of day 20 (tick 4560), where Home pauses on the leads card.
 fund_steps='waitlog:Home\s3601:\sloaded\s.*home-question-save\.ron\shash\s[0-9a-f]{16}:60'
 fund_steps="$fund_steps sleep:2 shot:say"
 fund_steps="$fund_steps key:Return:0.1 sleep:1 shot:bench-panel"
+fund_steps="$fund_steps at:$bench_1_idle drag:1:0:0:0.1 sleep:0.5"
 fund_steps="$fund_steps key:Return:0.1 sleep:1 shot:day16"
 fund_steps="$fund_steps $(tree_wall_pick_steps) sleep:0.5 shot:tree-wall"
 fund_steps="$fund_steps at:$weather_tag drag:1:0:0:0.1 sleep:0.5 shot:weather-pressed"
@@ -194,10 +200,10 @@ printf 'home-question-fund: weather funded, leads %s; quit save tick %s hash %s\
 # The wall stays open behind the leads until quit. Check it is gone on reload before Pick.
 # The save opens paused on the leads card. The Bench panel reopens and pauses Home when Bench 2's
 # nets round ends at the dusk of day 20 (tick 4740) and again at the proof, the dusk of day 25 (tick
-# 5940); Return on the untouched panel sends nothing and closes it, and Home stays paused for the
-# board's click. Between the two, the Fever's card opens at the dawn of day 24 (tick 5520) and holds
-# the clock at tick 5521 until the click on its first choice. The Library opened from the marker shows
-# the first classic, which tells that opening from the proved line's.
+# 5940); each free Bench is picked Idle, so Return sends nothing and closes it, and Home stays
+# paused for the board's click. Between the two, the Fever's card opens at the dawn of day 24 (tick
+# 5520) and holds the clock at tick 5521 until the click on its first choice. The Library opened from
+# the marker shows the first classic, which tells that opening from the proved line's.
 #
 # The game logs nothing when the Library closes and the walker cannot wait on pixels. So after the
 # link the walk sends center:roadside, which the walker turns into centring the pointer on the game
@@ -214,11 +220,14 @@ reload_steps="$reload_steps waitlog:Home\s[0-9]+:\sLeadPicked\s:15 sleep:0.5 sho
 reload_steps="$reload_steps at:$leads_close drag:1:0:0:0.1 sleep:0.5 shot:leads-closed"
 reload_steps="$reload_steps key:equal:0.1 waitlog:Home\sspeed:\s3x\$:15"
 reload_steps="$reload_steps waitlog:Home\s4740:\sBench\spanel\sreopened:60 sleep:1 shot:bench-2-free"
+reload_steps="$reload_steps at:$bench_2_idle drag:1:0:0:0.1 sleep:0.5"
 reload_steps="$reload_steps key:Return:0.1 sleep:1 key:equal:0.1 waitlog:Home\sspeed:\s3x\$:15"
 reload_steps="$reload_steps waitlog:Home\s5520:\sEventOpened\s:60 sleep:1 shot:fever"
 reload_steps="$reload_steps at:$send_the_courier drag:1:0:0:0.1"
 reload_steps="$reload_steps waitlog:Home\s5521:\sEventAnswered\s:15"
 reload_steps="$reload_steps waitlog:Home\s5940:\sBench\spanel\sreopened:60 sleep:1"
+reload_steps="$reload_steps at:$bench_1_idle drag:1:0:0:0.1 sleep:0.5 scroll:-30 sleep:0.5"
+reload_steps="$reload_steps at:$bench_2_idle_at_the_end drag:1:0:0:0.1 sleep:0.5"
 reload_steps="$reload_steps key:Return:0.1 sleep:1 shot:proved"
 reload_steps="$reload_steps at:$proved_line drag:1:0:0:0.1"
 # Capture the preprint's author and review status before scrolling. The marker opens a classic.

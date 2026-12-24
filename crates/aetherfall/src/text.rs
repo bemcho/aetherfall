@@ -19,6 +19,13 @@ pub const COVER_HIGH: &str = "H";
 pub const COVER_LOW: &str = "L";
 pub const ATTACK_MOVE_HINT: &str =
     "Attack-move: left-click a place or a target. Right-click cancels.";
+/// An order the battle refuses because no way leads there.
+pub const CANT_GET_THERE: &str = "They can't get there.";
+
+/// While a battle waits for its player. `play` is the key that starts time.
+pub fn paused_start(play: &str) -> String {
+    format!("Paused. Press {play} or give an order to begin.")
+}
 
 pub fn clock(tick: Tick) -> String {
     let seconds = tick / TICK_HZ;

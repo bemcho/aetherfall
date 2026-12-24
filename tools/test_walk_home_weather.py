@@ -217,7 +217,7 @@ def faults_of(walks):
 # there is one (FAKE_STILL=run:view:fault,... takes faulty ones instead), else a plain colour: one
 # per shot name, except that F4 back to Original gives Original's colour again, the held pictures
 # share one colour, so the clock holds, and the day pictures take one per shot and Clouds value, so
-# that High and Low differ and no Clouds line is Off. FAKE_LIGHT=run:On (or Off) makes a run say, and
+# that Off, Low and High differ. FAKE_LIGHT=run:On (or Off) makes a run say, and
 # show in its log, the other golden light. FAKE_* variables break one part. FAKE_WOVEN and FAKE_BENT
 # give one run's opening and low day pictures a march's texels blended linearly, standing on the
 # march's own columns and rows or between them. FAKE_SKY gives the day-edge pictures a textured sky,
@@ -272,7 +272,7 @@ FAKE_WALKER = textwrap.dedent(
     out = Path(checkout) / "target/playtest" / f"walk-{tag}"
     settings = (out / "data/aetherfall/settings.txt").read_text()
     rows = dict(line.split(" = ") for line in settings.splitlines())
-    clouds = rows.get("game.clouds")
+    clouds = rows["game.clouds"]
     size = tuple(int(side) for side in options[options.index("-S") + 1].split("x"))
     run = tag.removeprefix("home-weather-")
     with open(os.environ["FAKE_RECORD"], "a") as record:
@@ -328,7 +328,7 @@ FAKE_WALKER = textwrap.dedent(
         if shot.startswith("held-"):
             key = "held:moved" if shot == "held-b" and os.environ.get("FAKE_STILLS_MOVE") else "held"
         if shot.startswith("day-"):
-            drawn_as = "off" if clouds is None or os.environ.get("FAKE_DAY_UNCHANGED") == shot else clouds
+            drawn_as = "off" if os.environ.get("FAKE_DAY_UNCHANGED") == shot else clouds
             if os.environ.get("FAKE_LOW_LIKE_HIGH") and drawn_as == "low":
                 drawn_as = "high"
             key = f"{shot}:{drawn_as}"
@@ -343,7 +343,7 @@ FAKE_WALKER = textwrap.dedent(
         if shot in ("day-edge", "plume"):
             picture = seen_from_one_camera(picture, f"{run}:{shot}" in os.environ.get("FAKE_TURNED", "").split(","))
         if shot == "day-edge" and os.environ.get("FAKE_SKY"):
-            picture = sky(size, 0 if clouds is None else 9)
+            picture = sky(size, 0 if clouds == "off" else 9)
         if shot == "day-opening" and os.environ.get("FAKE_PLUMES") and rows["game.steam"] == "high":
             factor = size[0] // 1280
             ImageDraw.Draw(picture).rectangle([factor * side for side in (881, 89, 991, 261)], fill="white")
@@ -828,9 +828,10 @@ class Launches(unittest.TestCase):
                 light = "on" if run in GOLDEN_VIEW_RUNS else "off"
                 expected = [f"game.steam = {steam}", "game.gardens = off", f"game.gfx_aa = {antialiasing}",
                             f"game.gfx_home_look = {light}"]
-                expected += [] if clouds is None else [f"game.clouds = {clouds}"]
+                expected += [f"game.clouds = {'off' if clouds is None else clouds}"]
                 if run in LARGE_RUNS:
                     expected += ["display.mode = windowed", "display.size = 2560x1440"]
+                expected += ["game.tooltips = off"]
                 self.assertEqual(self.records[run]["settings"].splitlines(), expected)
 
     def test_every_run_at_its_size_with_the_sky_on(self):

@@ -235,7 +235,7 @@ list_steps() {
     done
     steps="$steps sleep:0.5 shot:slot-saved$show_the_last_slot"
     # Close the window, then Pause. At --speed 4 and 1x the dawn of day 9 comes after 7.5 s.
-    steps="$steps key:Escape:0.1 sleep:0.5 key:Escape:0.1 sleep:0.5 key:minus:0.1"
+    steps="$steps key:Escape:0.1 sleep:0.5 key:Escape:0.1 sleep:0.5 key:0:0.1"
     steps="$steps waitlog:Home\sspeed:\s1x\$:15 waitlog:Home\s1921:\ssaved\s.*\.ron\shash\s:60"
     # Save over Slot 1, and answer no. Back must lead to Pause: the next click opens the Load window
     # from there. On a Save window that stayed open it would save into another slot, and with Pause
@@ -253,7 +253,7 @@ list_steps() {
     # F3 logs the tick and the hash, and goes back. The clock ran at 1x before the load.
     steps="$steps key:F3:0.2 waitlog:Home\sview:\sRock\sCity\sat\stick\s1800\shash\s:15 sleep:1"
     steps="$steps key:F3:0.2 waitlog:Home\sview:\slive\sHome\sat\stick\s1800\shash\s:15 sleep:1"
-    steps="$steps key:minus:0.1 waitlog:Home\sspeed:\s1x\$:15 waitlog:Home\s1860\shash\s:30"
+    steps="$steps key:0:0.1 waitlog:Home\sspeed:\s1x\$:15 waitlog:Home\s1860\shash\s:30"
     # The pointer 1 px left of Slot 3's Delete lights the row and shows the Delete, at slow frames too.
     # The click there picks the row: the load question, refused with Escape.
     steps="$steps key:Escape:0.1 sleep:0.5$(click_at 0 "$pause_load_dy")"
@@ -451,7 +451,7 @@ play() {
     # SMAA, stored by the walk itself, so the default does not matter: under TAA no two captures of
     # one view are alike. Gardens Off: brass is counted over live Home, where Ultra, the default,
     # plants leaves.
-    printf '%s\n' 'display.mode = windowed' "display.size = ${width}x${height}" 'game.gfx_aa = smaa' \
+    walk_settings 'display.mode = windowed' "display.size = ${width}x${height}" 'game.gfx_aa = smaa' \
         'game.gardens = off' >"$settings"
     : >"$started"
 

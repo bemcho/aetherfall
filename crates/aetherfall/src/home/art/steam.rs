@@ -35,7 +35,7 @@ use gt_settings::{GameChoice, GameRow, GameRows};
 use serde::Deserialize;
 
 use super::weather::{CompositeTarget, smoothstep};
-use crate::home::{art::city::CityRoot, text::HomeText};
+use crate::home::{art::city::CityRoot, game_tab::GameTabRow, text::HomeText};
 
 /// The Settings row's key: `game.steam` in the settings file.
 pub(super) const STEAM_SETTING: &str = "steam";
@@ -381,17 +381,14 @@ fn add_card_hiding(app: &mut App) {
     );
 }
 
-/// Registers the Game tab's Workshop steam row in the first frame, after every startup row (the
-/// Clouds and Gardens rows included), so the tab keeps its order whichever plugin comes first.
+/// Registers the Game tab's Workshop steam row in its place.
 fn add_steam_setting(app: &mut App) {
-    // `and_then` short-circuits: `run_once` is not used up before the row can be registered.
     app.add_systems(
-        First,
-        register_steam_setting.run_if(
-            resource_exists::<GameRows>
-                .and_then(resource_exists::<HomeText>)
-                .and_then(run_once),
-        ),
+        Startup,
+        register_steam_setting
+            .in_set(GameTabRow::WorkshopSteam)
+            .run_if(resource_exists::<GameRows>)
+            .run_if(resource_exists::<HomeText>),
     );
 }
 
@@ -507,6 +504,7 @@ pub(super) mod shader_mirror {
     pub(crate) const STEAM_MOON_SHARE: Vec3 = Vec3::new(0.20, 0.24, 0.30);
     pub(crate) const STEAM_HEARTH_SHARE: Vec3 = Vec3::new(0.25, 0.215, 0.19);
     pub(crate) const NIGHT_TINT: Vec3 = Vec3::new(0.45, 0.55, 0.85);
+    pub(crate) const LUMINANCE: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
     /// The shader's `TAU`, `MIN_FALL` and `MIN_SLOPE`, listed with the march's constants.
     const TAU: f32 = std::f32::consts::TAU;
     const MIN_FALL: f32 = 0.00001;
@@ -591,10 +589,14 @@ pub(super) mod shader_mirror {
     pub(crate) const STEAM_ABOVE_LIGHT_SOURCE: &str =
         "return mix(weather.steam.thinning.w, 1.0, weather.steam_light.z);";
 
-    /// The lines of the shader's march that light a point with [`steam_colour`] and
-    /// [`steam_above_light`].
-    pub(crate) const STEAM_POINT_COLOUR_SOURCE: &str = r"        let colour = steam_colour((p.y - vent.mouth.y) / vent.plume.x, here.crown, sun_seen)
-            * steam_above_light();";
+    /// The lines of the shader's march that light a point with [`steam_colour`],
+    /// [`steam_in_the_evening`] and [`steam_above_light`].
+    pub(crate) const STEAM_POINT_COLOUR_SOURCE: &str = r"        let by_hour = steam_colour((p.y - vent.mouth.y) / vent.plume.x, here.crown, sun_seen);
+        let colour = steam_in_the_evening(by_hour) * steam_above_light();";
+
+    /// The lines of the shader's `steam_in_the_evening` that [`steam_in_the_evening`] repeats.
+    pub(crate) const STEAM_EVENING_SOURCE: &str = r"    let brightness = dot(colour, LUMINANCE);
+    return mix(colour, brightness * weather.evening.rgb, weather.evening.w);";
 
     /// The lines of the shader's `steam_for_display` that [`steam_for_display`] repeats.
     pub(crate) const STEAM_FOR_DISPLAY_SOURCE: &str = r"    if front.a >= 1.0 {
@@ -633,6 +635,11 @@ pub(super) mod shader_mirror {
             crown,
         );
         by_hour + light.z * (moonlit - by_hour).max(Vec3::ZERO)
+    }
+
+    /// `colour`, as bright as it is, in the evening sky's own colour as far as the hour is dusk.
+    pub(crate) fn steam_in_the_evening(colour: Vec3, evening: Vec4) -> Vec3 {
+        colour.lerp(colour.dot(LUMINANCE) * evening.truncate(), evening.w)
     }
 
     /// How much brighter the view from above shows the steam, `night` into the night.
@@ -777,14 +784,16 @@ mod tests {
     use std::ops::RangeInclusive;
 
     use super::{
+        super::weather::evening_light,
         shader_mirror::{
-            BANK_WIND, NIGHT_TINT, STEAM_ABOVE_LIGHT_SOURCE, STEAM_AMBIENT, STEAM_BRIGHT_BEHIND,
-            STEAM_COLOUR_SOURCE, STEAM_EXTINCTION, STEAM_FINISHED_SOURCE, STEAM_FOR_DISPLAY_SOURCE,
-            STEAM_GUST_SHARE, STEAM_HEARTH_SHARE, STEAM_HEARTH_TO, STEAM_MOON_SHARE,
-            STEAM_MOUTH_THICK, STEAM_POINT_COLOUR_SOURCE, STEAM_PROBE_RADII, STEAM_RISE_MS,
-            STEAM_SIDE, STEAM_SPREAD, STEAM_SUNLIGHT, STEAM_SWAY_CROSS_SHARE, STEAM_SWAY_M,
-            STEAM_VEIL_BODY, STEAM_VEIL_CORE, shaded, steam_above_light, steam_axis, steam_chord,
-            steam_colour, steam_cone, steam_for_display, steam_keep, steam_share, steam_shown,
+            BANK_WIND, LUMINANCE, NIGHT_TINT, STEAM_ABOVE_LIGHT_SOURCE, STEAM_AMBIENT,
+            STEAM_BRIGHT_BEHIND, STEAM_COLOUR_SOURCE, STEAM_EVENING_SOURCE, STEAM_EXTINCTION,
+            STEAM_FINISHED_SOURCE, STEAM_FOR_DISPLAY_SOURCE, STEAM_GUST_SHARE, STEAM_HEARTH_SHARE,
+            STEAM_HEARTH_TO, STEAM_MOON_SHARE, STEAM_MOUTH_THICK, STEAM_POINT_COLOUR_SOURCE,
+            STEAM_PROBE_RADII, STEAM_RISE_MS, STEAM_SIDE, STEAM_SPREAD, STEAM_SUNLIGHT,
+            STEAM_SWAY_CROSS_SHARE, STEAM_SWAY_M, STEAM_VEIL_BODY, STEAM_VEIL_CORE, shaded,
+            steam_above_light, steam_axis, steam_chord, steam_colour, steam_cone,
+            steam_for_display, steam_in_the_evening, steam_keep, steam_share, steam_shown,
             steam_span, steam_veil, widest_reach,
         },
         *,
@@ -1208,11 +1217,38 @@ mod tests {
         for (s, crown, sun_seen) in points() {
             let day = steam_colour(s, crown, sun_seen, light_at(0.0));
             for night in times(21, 0.05) {
-                let now = steam_colour(s, crown, sun_seen, light_at(night));
+                let by_hour = steam_colour(s, crown, sun_seen, light_at(night));
+                let now = steam_in_the_evening(by_hour, evening_light(1.0 - night));
                 assert!(
                     now.cmple(day + 1.0e-6).all(),
                     "{s} {crown} {sun_seen} at {night}: {now} over {day}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn at_dusk_the_steam_is_as_bright_as_before_and_warm_where_it_was_lilac() {
+        for (s, crown, sun_seen) in points() {
+            let lilac = steam_colour(s, crown, sun_seen, light_at(0.5));
+            let warm = steam_in_the_evening(lilac, evening_light(0.5));
+            assert!(lilac.z > lilac.y, "{s} {crown} {sun_seen}: {lilac}");
+            assert!(
+                warm.x > warm.y && warm.y > warm.z,
+                "{s} {crown} {sun_seen}: {warm}"
+            );
+            let brightness_kept = warm.dot(LUMINANCE) / lilac.dot(LUMINANCE);
+            assert!((brightness_kept - 1.0).abs() < 1.0e-4, "{brightness_kept}");
+        }
+    }
+
+    #[test]
+    fn at_noon_and_at_night_the_evening_changes_no_steam() {
+        for (s, crown, sun_seen) in points() {
+            for night in [0.0, 1.0] {
+                let by_hour = steam_colour(s, crown, sun_seen, light_at(night));
+                let evening = evening_light(1.0 - night);
+                assert_eq!(steam_in_the_evening(by_hour, evening), by_hour);
             }
         }
     }
@@ -1349,6 +1385,7 @@ mod tests {
         let shader = include_str!("../../../../../assets/shaders/home_weather.wesl");
         for (name, value) in [
             ("NIGHT_TINT", NIGHT_TINT),
+            ("LUMINANCE", LUMINANCE),
             ("STEAM_AMBIENT", STEAM_AMBIENT),
             ("STEAM_SUNLIGHT", STEAM_SUNLIGHT),
             ("STEAM_MOON_SHARE", STEAM_MOON_SHARE),
@@ -1360,6 +1397,7 @@ mod tests {
         }
         for lines in [
             STEAM_COLOUR_SOURCE,
+            STEAM_EVENING_SOURCE,
             STEAM_ABOVE_LIGHT_SOURCE,
             STEAM_POINT_COLOUR_SOURCE,
             STEAM_FOR_DISPLAY_SOURCE,

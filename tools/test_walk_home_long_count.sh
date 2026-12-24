@@ -35,13 +35,13 @@ printf '%s\n' "$@" > "$WALK_TEST_ROOT/actual-args"
 diff -u "$WALK_TEST_ROOT/expected-args" "$WALK_TEST_ROOT/actual-args"
 
 out="$PWQ_TREE/target/playtest/walk-home-long-count"
-for path in data/aetherfall/settings.txt game.log frames.csv home-long-count-tender_open.png \
-    home-long-count-day10_dusk.png; do
+for path in game.log frames.csv home-long-count-tender_open.png home-long-count-day10_dusk.png; do
     if [ -e "$out/$path" ]; then
         printf 'fake walker found stale output: %s\n' "$out/$path" >&2
         exit 1
     fi
 done
+printf '%s\n' 'game.clouds = off' 'game.tooltips = off' | diff -u - "$out/data/aetherfall/settings.txt"
 touch "$WALK_TEST_ROOT/runner-called"
 [ "$RUNNER_STATUS" -eq 0 ] || exit "$RUNNER_STATUS"
 if [ "$WRITE_GAME_LOG" = yes ]; then

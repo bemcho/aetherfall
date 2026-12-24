@@ -2,10 +2,12 @@
 
 mod ambience;
 pub mod args;
+mod battle_tooltips;
 mod camera;
 pub mod capture;
 mod convert;
 pub mod driver;
+mod engine_shader;
 mod fog;
 mod frame_rate;
 mod graphics;
@@ -14,6 +16,7 @@ mod hud;
 mod input;
 mod label_fan;
 pub mod mock_ui;
+mod order_marks;
 mod pause;
 mod pick;
 mod present;
@@ -24,9 +27,11 @@ mod select;
 mod settings_help;
 mod shadow_size;
 mod show;
+mod slow_spots;
 mod splash;
 mod sync;
 mod text;
+mod time_buttons;
 pub mod ui_feedback;
 pub mod ui_theme;
 pub mod widgets;
@@ -113,8 +118,9 @@ pub enum Action {
     Group9,
     HomeAlerts,
     HomePause,
-    HomeSlower,
-    HomeFaster,
+    HomeNormal,
+    HomeDouble,
+    HomeTriple,
     WatchStair,
 }
 
@@ -246,17 +252,22 @@ fn log_display_settings(
     trace.last_sizes = Some(sizes);
 }
 
-pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
+/// The decks the battle camera moves over, with the flagship of the player's seat.
+pub(crate) fn deck_rects(game: &Match) -> DeckRects {
     let islands = game.sim.islands();
     let home = islands
         .iter()
         .find(|island| island.home_of == Some(game.human))
         .expect("the map has a flagship for each seat")
         .id;
-    let decks = DeckRects {
+    DeckRects {
         all: islands.iter().map(pick::deck_rect).collect(),
         home,
-    };
+    }
+}
+
+pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
+    let decks = deck_rects(&game);
     let no_edge_pan = flags.no_edge_pan;
     capture::add_capture(app);
     if !home::add_home(app, &flags) {
@@ -267,16 +278,19 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
     if first_state == AppState::Home {
         splash::add_splash(app, &flags);
         home::add_preview(app, &flags);
+        home::travel::add_travel(app, &flags);
         AetherfallPlugin::add_home_sky(app, &flags);
         AetherfallPlugin::add_city_flow(app);
         AetherfallPlugin::add_city_stone(app, &flags);
     }
     settings_help::add(app, &flags);
+    slow_spots::add_slow_spots(app, &flags);
     app.insert_resource(game).insert_resource(decks);
     add_driver(app, &flags);
     ui_feedback::add_ui_feedback(app, &flags);
     ambience::add_ambience(app, &flags);
     frame_rate::add_frame_rate(app, &flags);
+    battle_tooltips::add(app, &flags);
     app.insert_resource(GameFlags(flags));
     ui_theme::add_ui_theme(app);
     widgets::add_widgets(app);
@@ -286,6 +300,7 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
     scene::add_scene(app);
     input::add_input(app);
     sync::add_sync(app);
+    order_marks::add_order_marks(app);
     hud::add_hud(app);
     show::add_show(app, first_state);
     app.add_systems(
@@ -356,19 +371,27 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
             Action::HomePause,
             Binding::Key(KeyCode::Space),
         )
-        .label("home_pause", "Pause the Home clock")
+        .label("home_pause", "Pause or play")
+        .action(
+            "home_normal",
+            Action::HomeNormal,
+            Binding::Key(KeyCode::Digit0),
+        )
+        .label("home_normal", "Normal speed")
+        // Settings files hold this name with Minus. Under another name 2x would clash with it there,
+        // and a clash resets every key the player chose.
         .action(
             "home_slower",
-            Action::HomeSlower,
+            Action::HomeDouble,
             Binding::Key(KeyCode::Minus),
         )
-        .label("home_slower", "Set the Home clock to 1x")
+        .label("home_slower", "2x speed")
         .action(
             "home_faster",
-            Action::HomeFaster,
+            Action::HomeTriple,
             Binding::Key(KeyCode::Equal),
         )
-        .label("home_faster", "Set the Home clock to 3x")
+        .label("home_faster", "3x speed")
         .action(
             "watch_stair",
             Action::WatchStair,

@@ -11,6 +11,9 @@
 //! close tier, for the species that have a close mesh, and may give a species the share of light
 //! that passes through its leaves. What is half there refuses the release.
 //!
+//! A release may also have far shapes, each one mesh that stands from afar for the plants that name
+//! it (`far.rs`).
+//!
 //! The check opens no file of `species/close/`: Low and High never wait for one. It holds each close
 //! mesh to its line in `SHA256SUMS`, and Ultra reads the file against it (`check_close_file`,
 //! `swap.rs`). A close mesh without a line, or whose file fails later, does not refuse the release:
@@ -21,6 +24,9 @@
 //! those files against their lines before it asks for any close mesh (`check_close_maps`). Which
 //! mesh names which file is not known, so a map that is bad, missing or without a line costs every
 //! species its close mesh.
+//!
+//! A release may say how far each plant's shadow goes (`shadow_m`), and for which city and sun that
+//! was traced (`shadows`). Lengths traced in another city than the installed one are left unused.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -29,9 +35,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use bevy::{
+    log::{info, warn},
+    math::Vec3,
+};
 use serde::{Deserialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
+use super::casting::REACH_M;
 use super::subtractions::{FloweringCover, PlanError, Subtraction};
 use crate::home::art::city::{
     CityProblem, folder_of_this_launch, gardens_folder, installed_register_digest,
@@ -45,6 +56,8 @@ const FLOWERING: &str = "flowering.json";
 const FORMAT: u32 = 1;
 /// A species may not take the name of the study's all-near inspection assemblies.
 const ASSEMBLY_PREFIX: &str = "gardens-";
+/// The folder of the far shapes, relative to the gardens folder.
+const FAR_FOLDER: &str = "far/";
 
 /// The meshes of a species, nearest first: the close one, for a plant that stands large on screen,
 /// which not every species has; the detail one and the distance one, which every species has.
@@ -135,6 +148,69 @@ pub(super) struct Plant {
     pub(super) elevation: PerTier<f32>,
     /// The tier's mesh scale: [horizontal, vertical].
     pub(super) scale: PerTier<[f32; 2]>,
+    /// The number of the far shape that stands for the plant from afar.
+    pub(super) far: Option<usize>,
+    /// How far along the sun's ray, from the middle of the plant's box, its shadow was traced to
+    /// go, on lines 2.5 cm apart.
+    pub(super) shadow_m: Option<f32>,
+}
+
+/// The city and the sun for which the plants' `shadow_m` were traced. The release's
+/// `shadows.gardens`, what else they were traced from, is not read here: the release check
+/// (`tools/check_garden_layout.py`) refuses lengths that are older than that.
+#[derive(Deserialize)]
+struct ShadowTrace {
+    /// The digest of the city's register.
+    city: String,
+    to_sun: [f32; 3],
+}
+
+impl ShadowTrace {
+    /// The direction to the sun, of length one; `None` where the numbers give no direction.
+    fn direction_to_sun(&self) -> Option<Vec3> {
+        Vec3::from(self.to_sun).try_normalize()
+    }
+}
+
+/// One mesh that stands from afar for all plants that name it.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub(super) struct FarShape {
+    pub(super) file: String,
+    /// Which of the file's meshes it is.
+    pub(super) mesh: usize,
+    /// The distance from the shape's middle at which it takes over.
+    pub(super) from_m: f32,
+    /// The middle of its box, in the plants' metres, and half the box's sides. The mesh's points
+    /// count from the middle.
+    pub(super) middle: [f32; 3],
+    pub(super) half: [f32; 3],
+    pub(super) two_sided: bool,
+    /// The species whose glow it has.
+    pub(super) glow: Option<String>,
+}
+
+impl FarShape {
+    /// The farthest from its middle that one of its plants may stand.
+    pub(super) fn radius_m(&self) -> f32 {
+        Vec3::from(self.half).length()
+    }
+
+    /// Whether the mesh of `plant` stands within the box's sphere in every tier.
+    fn holds(&self, plant: &Plant) -> bool {
+        let middle = Vec3::from(self.middle);
+        Tier::ALL
+            .into_iter()
+            .filter_map(|tier| plant.elevation.of(tier))
+            .all(|&up| middle.distance(Vec3::new(plant.east, up, plant.south)) <= self.radius_m())
+    }
+}
+
+/// The far shapes of a release: none, if it gives none.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub(super) struct FarShapes {
+    /// The share of light that passes through the shapes at Ultra, 0 to 1.
+    leaf_light: f32,
+    shapes: Vec<FarShape>,
 }
 
 /// `garden-layout.json` as the release writes it.
@@ -149,6 +225,10 @@ struct LayoutFile {
     /// Species to the share of light that passes through its leaves, 0 to 1.
     #[serde(default)]
     diffuse_transmission: BTreeMap<String, f32>,
+    #[serde(default)]
+    far: FarShapes,
+    #[serde(default)]
+    shadows: Option<ShadowTrace>,
 }
 
 #[derive(Deserialize)]
@@ -163,7 +243,10 @@ pub(super) struct GardenRelease {
     pub(super) plants: Vec<Plant>,
     pub(super) subtractions: Subtractions,
     pub(super) flowering: Vec<FloweringCover>,
+    /// The sun under which the plants' `shadow_m` hold. `None` where they are not to be used.
+    traced_to_sun: Option<Vec3>,
     diffuse_transmission: BTreeMap<String, f32>,
+    far: FarShapes,
     /// The `SHA256SUMS` line of each close mesh that has one, by species.
     close_pins: BTreeMap<String, String>,
     /// The `SHA256SUMS` line of each listed map of the close meshes, by file.
@@ -221,6 +304,30 @@ impl GardenRelease {
         self.lost_close.retain(|species, why| {
             !matches!(why, GardenError::NotInTime { .. }) || !retried.insert(species.clone())
         });
+    }
+
+    /// How far the shadow of `plant` goes, and the direction to the sun for which that holds.
+    pub(super) fn traced_shadow(&self, plant: &Plant) -> Option<(f32, Vec3)> {
+        plant.shadow_m.zip(self.traced_to_sun)
+    }
+
+    pub(super) fn far_shapes(&self) -> &[FarShape] {
+        &self.far.shapes
+    }
+
+    /// The share of light that Ultra lets through the far shapes, 0 to 1: none without a close
+    /// tier, as for the plants (`leaf_light`).
+    pub(super) fn far_leaf_light(&self) -> f32 {
+        if self.has_close_tier() {
+            self.far.leaf_light
+        } else {
+            0.0
+        }
+    }
+
+    /// The far shape that stands for `plant` from afar.
+    pub(super) fn far_shape_of(&self, plant: &Plant) -> Option<&FarShape> {
+        self.far.shapes.get(plant.far?)
     }
 
     /// The share of light that Ultra lets through the leaves of `species`, 0 to 1. A release
@@ -409,18 +516,48 @@ pub(super) fn read_release(folder: &Path) -> Result<GardenRelease, GardenError> 
     let close_map_pins = pin_close_maps(&sums);
     check_subtractions(&subtractions, &sums)?;
     check_flowering(&flowering.keep)?;
+    let traced_to_sun = sun_of_usable_lengths(layout.shadows.as_ref(), &layout.plants);
     Ok(GardenRelease {
         species: layout.species,
         plants: layout.plants,
         subtractions,
         flowering: flowering.keep,
+        traced_to_sun,
         diffuse_transmission: layout.diffuse_transmission,
+        far: layout.far,
         close_pins,
         close_map_pins,
         stray_close,
         lost_close,
         retried_close: BTreeSet::new(),
     })
+}
+
+/// The sun for which the plants' `shadow_m` hold, if they were traced in the installed city.
+/// Lengths of another city, or of no named one, are left unused with a warning.
+fn sun_of_usable_lengths(shadows: Option<&ShadowTrace>, plants: &[Plant]) -> Option<Vec3> {
+    let traced_in = match shadows {
+        Some(trace) if trace.city == installed_register_digest() => {
+            info!(
+                "Home: gardens shadow lengths read, for the traced sun only: {} of {} plants have one",
+                plants
+                    .iter()
+                    .filter(|plant| plant.shadow_m.is_some())
+                    .count(),
+                plants.len()
+            );
+            return trace.direction_to_sun();
+        }
+        Some(trace) => trace.city.as_str(),
+        None if plants.iter().any(|plant| plant.shadow_m.is_some()) => "(none named)",
+        None => return None,
+    };
+    warn!(
+        "Home: gardens shadow lengths unused: traced in the city with register {traced_in}, not \
+         the installed {}",
+        installed_register_digest()
+    );
+    None
 }
 
 /// The folder of the close meshes, relative to the gardens folder.
@@ -636,7 +773,105 @@ fn check_layout(layout: &LayoutFile, sums: &BTreeMap<String, String>) -> Result<
             return refuse(format!("the {} counts differ from the plants", tier.name()));
         }
     }
-    check_leaf_light(&layout.diffuse_transmission, &layout.species)
+    check_leaf_light(&layout.diffuse_transmission, &layout.species)?;
+    check_far_shapes(layout, sums)?;
+    check_shadows(layout)
+}
+
+/// The sun of the trace is a direction, and no shadow has a length below nothing.
+fn check_shadows(layout: &LayoutFile) -> Result<(), GardenError> {
+    let refuse = |reason: String| Err(GardenError::invalid(LAYOUT, reason));
+    if layout
+        .shadows
+        .as_ref()
+        .is_some_and(|trace| trace.direction_to_sun().is_none())
+    {
+        return refuse("shadows.to_sun is no direction".to_owned());
+    }
+    let is_no_length = |metres: f32| !(metres.is_finite() && metres >= 0.0);
+    match layout
+        .plants
+        .iter()
+        .find(|plant| plant.shadow_m.is_some_and(is_no_length))
+    {
+        Some(plant) => refuse(format!(
+            "plant {}: shadow_m is not a length of 0 or more",
+            plant.id
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Every far shape has a listed file, a true box and plants, and every plant that names one stands
+/// in its box: only then is the shape there wherever the plant goes.
+fn check_far_shapes(
+    layout: &LayoutFile,
+    sums: &BTreeMap<String, String>,
+) -> Result<(), GardenError> {
+    if !(0.0..=1.0).contains(&layout.far.leaf_light) {
+        return Err(GardenError::invalid(
+            LAYOUT,
+            "the leaf_light of the far shapes is not within 0 to 1",
+        ));
+    }
+    for (number, shape) in layout.far.shapes.iter().enumerate() {
+        listed(sums, &shape.file)?;
+        if let Some(fault) = fault_of(shape, &layout.species) {
+            return Err(bad_far_shape(number, fault));
+        }
+    }
+    check_the_plants_of_far_shapes(layout)
+}
+
+fn bad_far_shape(number: usize, fault: &str) -> GardenError {
+    GardenError::invalid(LAYOUT, format!("far shape {number}: {fault}"))
+}
+
+/// What is wrong with `shape` by itself.
+fn fault_of(
+    shape: &FarShape,
+    species: &BTreeMap<String, PerTier<SpeciesBounds>>,
+) -> Option<&'static str> {
+    let sizes = shape.half.into_iter().chain([shape.from_m]);
+    if !shape.file.starts_with(FAR_FOLDER) {
+        Some("its file is not in the far folder")
+    } else if !shape.middle.into_iter().all(f32::is_finite) || !sizes.into_iter().all(positive) {
+        Some("a place, size or distance is not a finite positive number")
+    } else if shape.from_m < REACH_M {
+        Some("it takes over where its plants still throw shadows")
+    } else if shape
+        .glow
+        .as_ref()
+        .is_some_and(|glow| !species.contains_key(glow))
+    {
+        Some("no such species as its glow names")
+    } else {
+        None
+    }
+}
+
+fn check_the_plants_of_far_shapes(layout: &LayoutFile) -> Result<(), GardenError> {
+    let mut stood_for = BTreeSet::new();
+    for plant in &layout.plants {
+        let Some(number) = plant.far else {
+            continue;
+        };
+        let Some(shape) = layout.far.shapes.get(number) else {
+            return Err(bad_far_shape(
+                number,
+                &format!("plant {} names it", plant.id),
+            ));
+        };
+        if !shape.holds(plant) {
+            let fault = format!("plant {} stands outside its box", plant.id);
+            return Err(bad_far_shape(number, &fault));
+        }
+        stood_for.insert(number);
+    }
+    match (0..layout.far.shapes.len()).find(|number| !stood_for.contains(number)) {
+        Some(number) => Err(bad_far_shape(number, "it stands for no plant")),
+        None => Ok(()),
+    }
 }
 
 /// What `counts` must say of a release whose plants number `tally` by species.
@@ -1017,6 +1252,45 @@ pub(super) mod fixtures {
         seal(folder);
     }
 
+    /// The file of the far fixture's two shapes, and the distances they take over from.
+    pub(in crate::home) const FAR_FILE: &str = "far/20-20.glb";
+    pub(in crate::home) const FAR_FROM_M: [f32; 2] = [300.0, 60.0];
+    /// The share of light through the far fixture's shapes.
+    pub(in crate::home) const FAR_LIGHT: f32 = 0.2;
+
+    /// `close_layout` with two far shapes: one with the cypress's glow for the first plant, one plain
+    /// for the second. The other two plants have none.
+    pub(in crate::home) fn far_layout() -> Value {
+        let mut layout = close_layout();
+        let shape = |number: usize, two_sided: bool| {
+            let (_, _, east, south, height, _) = PLANTS[number];
+            json!({
+                "file": FAR_FILE, "mesh": number, "from_m": FAR_FROM_M[number],
+                "two_sided": two_sided, "middle": [east, 1.0 + height / 2.0, south],
+                "half": [2.0, height / 2.0, 2.0],
+            })
+        };
+        let (mut glowing, plain) = (shape(0, true), shape(1, false));
+        glowing["glow"] = json!(PLANTS[0].1);
+        layout["far"] = json!({"leaf_light": FAR_LIGHT, "shapes": [glowing, plain]});
+        for number in 0..2 {
+            layout["plants"][number]["far"] = json!(number);
+        }
+        layout
+    }
+
+    /// `write_close_release` with the shapes of `far_layout`.
+    pub(in crate::home) fn write_far_release(folder: &Path) {
+        write_close_release(folder);
+        write(
+            folder,
+            "garden-layout.json",
+            far_layout().to_string().as_bytes(),
+        );
+        write(folder, FAR_FILE, b"far shapes");
+        seal(folder);
+    }
+
     pub(in crate::home) fn subtractions() -> Value {
         let tier = |name: &str| {
             json!([
@@ -1152,6 +1426,178 @@ mod tests {
         read_release(folder).expect_err("the release is refused")
     }
 
+    /// A release with far shapes, its layout changed.
+    fn far_release(name: &str, change: impl FnOnce(&mut Value)) -> (Scratch, PathBuf) {
+        let (scratch, folder) = release_in(name);
+        write_far_release(&folder);
+        let mut value = far_layout();
+        change(&mut value);
+        write(&folder, LAYOUT, value.to_string().as_bytes());
+        seal(&folder);
+        (scratch, folder)
+    }
+
+    #[test]
+    fn a_plant_finds_the_far_shape_it_names() {
+        let (_scratch, folder) = far_release("gardens-layout-far", |_| {});
+        let release = read_release(&folder).expect("a valid release");
+        let from: Vec<Option<f32>> = release
+            .plants
+            .iter()
+            .map(|plant| Some(release.far_shape_of(plant)?.from_m))
+            .collect();
+        assert_eq!(from, [Some(FAR_FROM_M[0]), Some(FAR_FROM_M[1]), None, None]);
+    }
+
+    #[test]
+    fn a_release_that_gives_no_far_shapes_has_none() {
+        let (_scratch, folder) = release_in("gardens-layout-no-far");
+        let release = read_release(&folder).expect("a valid release");
+        assert!(release.far_shapes().is_empty());
+        assert!(release.plants.iter().all(|plant| plant.far.is_none()));
+    }
+
+    #[test]
+    fn a_far_shape_that_could_leave_a_hole_refuses_the_release() {
+        type Change = fn(&mut Value);
+        let changes: [(&str, Change); 10] = [
+            ("no such shape", |layout| {
+                layout["plants"][0]["far"] = 7.into()
+            }),
+            ("plant outside", |layout| {
+                layout["plants"][0]["far"] = 1.into()
+            }),
+            ("a tier outside", |layout| {
+                layout["plants"][1]["elevation"]["detail"] = 90.0.into();
+            }),
+            ("no plant", |layout| {
+                layout["plants"][0]["far"] = Value::Null
+            }),
+            ("no distance", |layout| {
+                layout["far"]["shapes"][0]["from_m"] = 0.0.into();
+            }),
+            ("among the shadows", |layout| {
+                layout["far"]["shapes"][0]["from_m"] = 59.0.into();
+            }),
+            ("no size", |layout| {
+                layout["far"]["shapes"][0]["half"][1] = 0.0.into();
+            }),
+            ("other folder", |layout| {
+                layout["far"]["shapes"][0]["file"] = "species/detail/cypress.glb".into();
+            }),
+            ("no such glow", |layout| {
+                layout["far"]["shapes"][0]["glow"] = "rose".into();
+            }),
+            ("too much light", |layout| {
+                layout["far"]["leaf_light"] = 1.5.into()
+            }),
+        ];
+        for (what, change) in changes {
+            let (_scratch, folder) = far_release("gardens-layout-far-bad", change);
+            assert_eq!(refusal(&folder).refusal(), Refusal::Invalid, "{what}");
+        }
+    }
+
+    /// The sun of the trace in the tests, not of length one.
+    const TO_SUN: [f32; 3] = [-3.0, 5.0, 2.0];
+
+    /// The fixture release with a length for its first plant, traced in the city `traced_in`.
+    fn traced_release(name: &str, traced_in: &str) -> (Scratch, PathBuf) {
+        let (scratch, folder) = release_in(name);
+        edit_layout(&folder, |layout| {
+            layout["shadows"] =
+                json!({"city": traced_in, "gardens": "b".repeat(64), "to_sun": TO_SUN});
+            layout["plants"][0]["shadow_m"] = json!(7.5);
+        });
+        (scratch, folder)
+    }
+
+    fn traced_shadows(release: &GardenRelease) -> Vec<Option<(f32, Vec3)>> {
+        release
+            .plants
+            .iter()
+            .map(|plant| release.traced_shadow(plant))
+            .collect()
+    }
+
+    #[test]
+    fn a_length_of_the_installed_city_comes_with_its_sun() {
+        let (_scratch, folder) =
+            traced_release("gardens-layout-shadows", installed_register_digest());
+        let release = read_release(&folder).expect("a valid release");
+        let sun = Vec3::from(TO_SUN).normalize();
+        assert_eq!(
+            traced_shadows(&release),
+            [Some((7.5, sun)), None, None, None]
+        );
+    }
+
+    #[test]
+    fn a_release_without_shadow_lengths_loads_and_has_none() {
+        let (_scratch, folder) = release_in("gardens-layout-no-shadows");
+        let release = read_release(&folder).expect("a valid release");
+        assert_eq!(traced_shadows(&release), [None; 4]);
+    }
+
+    #[test]
+    fn the_lengths_of_another_city_are_left_unused_and_the_gardens_stand() {
+        let (_scratch, folder) = traced_release("gardens-layout-shadows-stale", &"a".repeat(64));
+        let release = read_release(&folder).expect("the gardens stand");
+        assert_eq!(traced_shadows(&release), [None; 4]);
+    }
+
+    #[test]
+    fn lengths_that_name_no_city_are_left_unused() {
+        let (_scratch, folder) = release_in("gardens-layout-shadows-unnamed");
+        edit_layout(&folder, |layout| {
+            layout["plants"][0]["shadow_m"] = json!(7.5);
+        });
+        let release = read_release(&folder).expect("the gardens stand");
+        assert_eq!(traced_shadows(&release), [None; 4]);
+    }
+
+    #[test]
+    fn a_bad_length_or_sun_refuses_the_release() {
+        type Change = fn(&mut Value);
+        let cases: [(&str, Change, &str); 4] = [
+            (
+                "negative",
+                |layout| layout["plants"][0]["shadow_m"] = json!(-0.1),
+                "shadow_m is not a length",
+            ),
+            (
+                "too-large",
+                |layout| layout["plants"][0]["shadow_m"] = json!(1e39),
+                "shadow_m is not a length",
+            ),
+            (
+                "no-number",
+                |layout| layout["plants"][0]["shadow_m"] = json!("7"),
+                "invalid type",
+            ),
+            (
+                "no-sun",
+                |layout| {
+                    layout["shadows"] =
+                        json!({"city": installed_register_digest(), "to_sun": [0, 0, 0]});
+                },
+                "no direction",
+            ),
+        ];
+        for (name, change, reason) in cases {
+            let (_scratch, folder) = release_in(&format!("gardens-layout-shadow-{name}"));
+            edit_layout(&folder, change);
+            assert_names_the_fault(&refusal(&folder), Refusal::Invalid, reason);
+        }
+    }
+
+    #[test]
+    fn a_far_file_without_a_line_refuses_the_release() {
+        let (_scratch, folder) = far_release("gardens-layout-far-unlisted", |_| {});
+        unlist(&folder, FAR_FILE);
+        assert_eq!(refusal(&folder).refusal(), Refusal::Invalid);
+    }
+
     #[test]
     fn the_gardens_stand_beside_the_city_folder() {
         assert_eq!(
@@ -1161,7 +1607,7 @@ mod tests {
         let data = Path::new("/data/aetherfall");
         assert_eq!(
             gardens_folder(&data.join(INSTALLED.folder_in_data)),
-            data.join("release-2c4e6706-r8b/gardens")
+            data.join("release-2c4e6706-r8e1/gardens")
         );
     }
 

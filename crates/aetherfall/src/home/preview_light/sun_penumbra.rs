@@ -5,8 +5,8 @@
 //! - **How.** `sun_penumbra.wesl` tells how the filter works. Bevy has no hook for one, so the game
 //!   appends it to Bevy's own `shadows.wesl` and renames the one function it stands in for. The
 //!   rest of the engine's text stays, and every other sun goes on through the renamed function.
-//! - **When.** In the frame Bevy's shader arrives, before the render world has seen it: no pipeline
-//!   is ever built twice and no picture shows the other edges.
+//! - **When.** In the frame Bevy's shader arrives (`engine_shader.rs`): no pipeline is ever built
+//!   twice and no picture shows the other edges.
 //! - **Which sun.** The one with today's four cascades out to [`SHADOW_REACH_M`]. The city's sun has
 //!   two, and the battle's four end at 3,000 m.
 //! - **The depth of the cascades.** Bevy starts a cascade's depth at the part of the view it covers
@@ -15,29 +15,34 @@
 //!   that the map tells how far off a thrower is, and a cascade holds the points of the one before.
 //! - **A new Bevy.** Only the text whose checksum is [`ENGINE_SHA256`] is changed. With any other, or
 //!   none at the known path, edges and cascades stay Bevy's, and the log has an error.
+//! - **What the plants say.** `garden_motion.wesl` tells here how much sun a tree's own crown lets
+//!   through, how a leaf is turned and how wide the edge of a shadow on it is. The functions for it
+//!   must be there: a text we do not know gets ones that do nothing.
 //! - **`gt_*`.** None fits: `gt_gpu` sizes the shadow maps and `gt_atmos` places its own sun and
 //!   moon. No template crate filters shadows or changes an engine shader.
 
-use std::fmt;
-
 use bevy::{
-    asset::AssetLoadFailedEvent,
     light::{CascadeShadowConfig, Cascades, SimulationLightSystems, cascade::Cascade},
-    pbr::PbrPlugin,
     prelude::*,
-    shader::{Shader, Source},
+    shader::Shader,
 };
-use sha2::{Digest, Sha256};
 
 use super::{FARTHEST_FIRST_BOUND_M, PreviewSun, SHADOW_REACH_M, TODAYS_CASCADES};
-use crate::AppState;
+use crate::{
+    AppState,
+    engine_shader::{self, EngineShaderChange, EngineText},
+};
 
 const ENGINE_PATH: &str = "embedded://bevy_pbr/render/shadows.wesl";
 /// The `shadows.wesl` of Bevy 0.20.1. With another, check `sun_penumbra.wesl` against it first.
 const ENGINE_SHA256: &str = "b4bc00ab8a5855f6fdf843b7da8315b3b06c6130c6bb79aa502d3798c6ad24b0";
 const ENGINE_FILTER: &str = "fn sample_directional_cascade(";
 const RENAMED_ENGINE_FILTER: &str = "fn sample_cascade_at_fixed_width(";
-const PENUMBRA: &str = include_str!("sun_penumbra.wesl");
+pub(super) const PENUMBRA: &str = include_str!("sun_penumbra.wesl");
+/// What the plants' shader calls, for an engine's text without the penumbra.
+const DEAF_TO_THE_PLANTS: &str = "fn set_plant_own_shade(shade: f32) {}\n\
+    fn set_plant_normals(lit: vec3<f32>, surface: vec3<f32>) {}\n\
+    fn set_leaf_shadow_softness(softness: f32) {}\n";
 
 /// How far before a cascade's part of the view its depth starts: the city's highest tower throws
 /// its shadow less far along the sun's rays.
@@ -45,50 +50,54 @@ const SUNWARD_STRETCH_M: f32 = 400.0;
 /// How far behind it the depth ends: the first cascade's points lie less far behind the second's.
 const LEEWARD_STRETCH_M: f32 = 150.0;
 
-/// Why Bevy's shadow shader keeps its own edges.
-#[derive(Debug, PartialEq, Eq)]
-enum EngineShaderError {
-    /// It is not the text the penumbra was written for.
-    UnknownText { sha256: String },
-    /// It is not where Bevy used to keep it.
-    NotLoaded { reason: String },
-}
-
-impl fmt::Display for EngineShaderError {
-    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        write!(formatter, "Home sun shadows keep Bevy's edges: ")?;
-        match self {
-            Self::UnknownText { sha256 } => write!(
-                formatter,
-                "{ENGINE_PATH} has the checksum {sha256}, and sun_penumbra.wesl was written for \
-                 {ENGINE_SHA256}"
-            ),
-            Self::NotLoaded { reason } => {
-                write!(formatter, "{ENGINE_PATH} did not load: {reason}")
-            }
-        }
-    }
-}
-
-impl std::error::Error for EngineShaderError {}
-
 /// Bevy's shadow shader, until its text is changed or given up.
 #[derive(Resource)]
 struct EngineShadows(Handle<Shader>);
+
+impl EngineShaderChange for EngineShadows {
+    const ENGINE: EngineText = EngineText {
+        path: ENGINE_PATH,
+        sha256: ENGINE_SHA256,
+        game_file: "sun_penumbra.wesl",
+        kept: "Home sun shadows keep Bevy's edges",
+    };
+
+    fn awaiting(shader: Handle<Shader>) -> Self {
+        Self(shader)
+    }
+
+    fn shader(&self) -> &Handle<Shader> {
+        &self.0
+    }
+
+    /// The engine's shadow shader with our filter in the place of its own.
+    fn changed(known: &str) -> String {
+        let engine = known.replacen(ENGINE_FILTER, RENAMED_ENGINE_FILTER, 1);
+        format!(
+            "{engine}\n\
+             const TODAYS_CASCADES: u32 = {TODAYS_CASCADES}u;\n\
+             const SHADOW_REACH_M: f32 = {SHADOW_REACH_M:?};\n\
+             const FARTHEST_FIRST_BOUND_M: f32 = {FARTHEST_FIRST_BOUND_M:?};\n\
+             {PENUMBRA}"
+        )
+    }
+
+    fn stand_in(unknown: &str) -> Option<String> {
+        Some(without_own_shade(unknown))
+    }
+
+    fn report(commands: &mut Commands) {
+        commands.insert_resource(PenumbraInPlace);
+        info!("Home sun shadows: edges as wide as the sun makes them");
+    }
+}
 
 /// Bevy's shadow shader has our filter.
 #[derive(Resource)]
 struct PenumbraInPlace;
 
 pub(super) fn add(app: &mut App) {
-    if app.is_plugin_added::<PbrPlugin>() {
-        let shader = app.world().resource::<AssetServer>().load(ENGINE_PATH);
-        app.insert_resource(EngineShadows(shader)).add_systems(
-            Update,
-            (put_the_penumbra_in_place, report_a_missing_engine_shader)
-                .run_if(resource_exists::<EngineShadows>),
-        );
-    }
+    engine_shader::add::<EngineShadows>(app);
     app.add_systems(
         PostUpdate,
         stretch_the_cascades_along_the_rays
@@ -99,61 +108,23 @@ pub(super) fn add(app: &mut App) {
     );
 }
 
-/// Changes Bevy's shader in the frame it arrives. An asset arrives in `PreUpdate`, and the render
-/// world reads it after `PostUpdate`.
-fn put_the_penumbra_in_place(
-    mut commands: Commands,
-    engine: Res<EngineShadows>,
-    mut shaders: ResMut<Assets<Shader>>,
-) {
-    let Some(shader) = shaders.get(&engine.0) else {
-        return;
-    };
-    let changed = with_the_penumbra(shader.source.as_str());
-    commands.remove_resource::<EngineShadows>();
-    match changed {
-        Ok(text) => {
-            if let Some(mut shader) = shaders.get_mut(&engine.0) {
-                shader.source = Source::Wesl(text.into());
-                commands.insert_resource(PenumbraInPlace);
-                info!("Home sun shadows: edges as wide as the sun makes them");
-            }
-        }
-        Err(unknown) => error!("{unknown}"),
-    }
+/// The engine's shadow shader as it is, for plants that then have no shade of their
+/// own and ask twice for each leaf.
+pub(in crate::home) fn without_own_shade(engine: &str) -> String {
+    format!("{engine}\n{DEAF_TO_THE_PLANTS}")
 }
 
-fn report_a_missing_engine_shader(
-    mut commands: Commands,
-    engine: Res<EngineShadows>,
-    mut failures: MessageReader<AssetLoadFailedEvent<Shader>>,
-) {
-    if let Some(failure) = failures.read().find(|failure| failure.id == engine.0.id()) {
-        let reason = failure.error.to_string();
-        error!("{}", EngineShaderError::NotLoaded { reason });
-        commands.remove_resource::<EngineShadows>();
-    }
-}
-
-/// The engine's shadow shader with our filter in the place of its own.
-fn with_the_penumbra(engine: &str) -> Result<String, EngineShaderError> {
-    let sha256 = format!("{:x}", Sha256::digest(engine));
-    if sha256 != ENGINE_SHA256 {
-        return Err(EngineShaderError::UnknownText { sha256 });
-    }
-    let engine = engine.replacen(ENGINE_FILTER, RENAMED_ENGINE_FILTER, 1);
-    Ok(format!(
-        "{engine}\n\
-         const TODAYS_CASCADES: u32 = {TODAYS_CASCADES}u;\n\
-         const SHADOW_REACH_M: f32 = {SHADOW_REACH_M:?};\n\
-         const FARTHEST_FIRST_BOUND_M: f32 = {FARTHEST_FIRST_BOUND_M:?};\n\
-         {PENUMBRA}"
-    ))
+/// The engine's shadow shader as the game has it, for the offline shader checks.
+#[cfg(test)]
+pub(in crate::home) fn with_the_penumbra(
+    engine: &str,
+) -> Result<String, engine_shader::EngineShaderError> {
+    engine_shader::changed_text::<EngineShadows>(engine)
 }
 
 /// Whether the shader widens the edges of a sun with these cascades: `is_todays_sun` of
 /// sun_penumbra.wesl.
-fn is_todays_sun(cascades: &CascadeShadowConfig) -> bool {
+pub(super) fn is_todays_sun(cascades: &CascadeShadowConfig) -> bool {
     cascades.bounds.len() == TODAYS_CASCADES
         && cascades
             .bounds
@@ -162,7 +133,7 @@ fn is_todays_sun(cascades: &CascadeShadowConfig) -> bool {
 }
 
 /// Bevy lays the cascades of a sun with shadows anew each frame, so each is stretched once.
-fn stretch_the_cascades_along_the_rays(
+pub(super) fn stretch_the_cascades_along_the_rays(
     mut suns: Query<(&DirectionalLight, &CascadeShadowConfig, &mut Cascades), With<PreviewSun>>,
 ) {
     for (sun, config, mut cascades) in &mut suns {
@@ -192,24 +163,14 @@ fn stretch_along_the_rays(cascade: &mut Cascade) {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        borrow::Cow,
-        collections::BTreeMap,
-        thread,
-        time::{Duration, Instant},
-    };
+    use std::{borrow::Cow, collections::BTreeMap};
 
     use bevy::{
-        audio::AudioPlugin,
         ecs::system::RunSystemOnce,
-        gilrs::GilrsPlugin,
         light::{DirectionalLightShadowMap, cascade::build_directional_light_cascades},
-        log::LogPlugin,
-        render::{RenderPlugin, settings::WgpuSettings},
-        shader::ShaderImport,
-        window::ExitCondition,
-        winit::WinitPlugin,
+        shader::{ShaderImport, Source},
     };
+    use sha2::{Digest, Sha256};
     use wesl::{
         CompileOptions, Resolver,
         error::ResolveError,
@@ -221,62 +182,20 @@ mod tests {
         *,
     };
     use crate::{
+        engine_shader::{
+            EngineShaderError, put_the_change_in_place,
+            testing::{self, run_until},
+        },
         home::live_home_app,
         tests::{Scratch, tap},
     };
 
-    /// Bevy as the game builds it, with its real embedded shaders, but without a graphics card, a
-    /// window or a sound.
     fn engine_app() -> App {
-        let mut app = App::new();
-        app.add_plugins(
-            DefaultPlugins
-                .build()
-                .disable::<LogPlugin>()
-                .disable::<WinitPlugin>()
-                .disable::<AudioPlugin>()
-                .disable::<GilrsPlugin>()
-                .set(WindowPlugin {
-                    primary_window: None,
-                    exit_condition: ExitCondition::DontExit,
-                    ..default()
-                })
-                .set(RenderPlugin {
-                    render_creation: WgpuSettings {
-                        backends: None,
-                        ..default()
-                    }
-                    .into(),
-                    ..default()
-                }),
-        )
-        .init_state::<AppState>();
-        add(&mut app);
-        app.finish();
-        app.cleanup();
-        app
-    }
-
-    /// Runs frames until `found` has its answer; Bevy reads its embedded shaders on other threads.
-    fn run_until<T>(app: &mut App, mut found: impl FnMut(&World) -> Result<T, String>) -> T {
-        let start = Instant::now();
-        loop {
-            app.update();
-            match found(app.world()) {
-                Ok(answer) => return answer,
-                Err(missing) => assert!(start.elapsed() < Duration::from_secs(30), "{missing}"),
-            }
-            thread::sleep(Duration::from_millis(1));
-        }
+        testing::engine_app(add)
     }
 
     fn engine_shadows(world: &World) -> Result<String, String> {
-        let shader = world.resource::<AssetServer>().load(ENGINE_PATH);
-        world
-            .resource::<Assets<Shader>>()
-            .get(&shader)
-            .map(|shader| shader.source.as_str().to_owned())
-            .ok_or_else(|| format!("{ENGINE_PATH} did not load"))
+        testing::engine_text(world, ENGINE_PATH)
     }
 
     #[test]
@@ -304,21 +223,26 @@ mod tests {
 
         assert!(error.to_string().contains(&sha256), "{error}");
         assert!(error.to_string().contains(ENGINE_PATH), "{error}");
-        assert_eq!(error, EngineShaderError::UnknownText { sha256 });
+        let engine = EngineShadows::ENGINE;
+        assert_eq!(error, EngineShaderError::UnknownText { engine, sha256 });
     }
 
     #[test]
-    fn a_text_we_do_not_know_stays_as_it_is() {
+    fn a_text_we_do_not_know_only_gets_what_the_plants_call() {
         let mut world = World::new();
         let mut shaders = Assets::<Shader>::default();
         let unknown = shaders.add(Shader::from_wesl("const NEW: u32 = 1u;", ENGINE_PATH));
         world.insert_resource(shaders);
         world.insert_resource(EngineShadows(unknown.clone()));
 
-        world.run_system_once(put_the_penumbra_in_place).unwrap();
+        let put_in_place = put_the_change_in_place::<EngineShadows>;
+        world.run_system_once(put_in_place).unwrap();
 
         let shader = world.resource::<Assets<Shader>>().get(&unknown).unwrap();
-        assert_eq!(shader.source.as_str(), "const NEW: u32 = 1u;");
+        assert_eq!(
+            shader.source.as_str(),
+            format!("const NEW: u32 = 1u;\n{DEAF_TO_THE_PLANTS}")
+        );
         assert!(!world.contains_resource::<EngineShadows>());
         assert!(
             !world.contains_resource::<PenumbraInPlace>(),
@@ -403,9 +327,12 @@ mod tests {
         ("TONEMAPPING_LUT_SAMPLER_BINDING_INDEX", 19),
     ];
 
-    /// Bevy's lit fragment shader as its shader cache builds it from the loaded assets, checked by
-    /// naga.
-    fn lit_fragment(world: &World) -> Result<String, String> {
+    /// What the main pass adds to `FLAGS` for a material that lets light through, as the leaves do.
+    const LEAF: &[&str] = &["STANDARD_MATERIAL_DIFFUSE_TRANSMISSION"];
+
+    /// Bevy's lit fragment shader as its shader cache builds it from the loaded assets for a
+    /// material with these flags too, checked by naga.
+    fn lit_fragment(world: &World, material: &[&str]) -> Result<String, String> {
         let modules = LoadedModules {
             shaders: world
                 .resource::<Assets<Shader>>()
@@ -429,7 +356,7 @@ mod tests {
             ..Default::default()
         };
         let values = VALUES.iter().map(|(name, _)| name);
-        for flag in FLAGS.iter().chain(values) {
+        for flag in FLAGS.iter().chain(material).chain(values) {
             options.features.flags.insert((*flag).into(), true.into());
         }
         let pbr = ModulePath::new(
@@ -450,19 +377,120 @@ mod tests {
         Ok(wgsl)
     }
 
+    #[test]
+    fn a_leaf_takes_the_narrow_edge_unless_the_soft_one_is_chosen() {
+        let choice = "if (leaf_shadow_softness < 0.5) {
+            sun_on_the_leaf[place] = sample_cascade_at_fixed_width(
+                light_id, cascade_index, frag_position, sunny_side, frag_coord_xy);
+        } else {
+            sun_on_the_leaf[place] = sample_soft_cascade(";
+        assert!(PENUMBRA.contains(choice));
+    }
+
+    /// The twin of the shader's function of this name.
+    fn is_turned_from_the_sun(lit: Vec3, surface: Vec3, asked_with: Vec3, to_sun: Vec3) -> bool {
+        surface.dot(asked_with).signum() * lit.dot(to_sun) < 0.0
+    }
+
+    /// Bevy lights a surface by its normal and the light through it by that normal turned round.
+    #[test]
+    fn the_side_of_a_leaf_that_counts_as_turned_is_just_the_one_without_sun() {
+        let rule = "return side * dot(plant_lit_normal, to_sun) < 0.0;";
+        assert!(PENUMBRA.contains(rule), "the twin follows another rule");
+        let asked_with = "select(surface_normal, -surface_normal, turned)";
+        assert!(
+            PENUMBRA.contains(asked_with),
+            "the map is asked for another side"
+        );
+        let to_sun = Vec3::new(-3.0, 5.0, 2.0).normalize();
+        let normals = [
+            Vec3::X,
+            Vec3::Y,
+            Vec3::Z,
+            Vec3::new(1.0, 2.0, -3.0).normalize(),
+        ];
+        for surface in normals.into_iter().flat_map(|normal| [normal, -normal]) {
+            // A normal map bends the light's normal, up to past the surface's edge.
+            for bent in [Vec3::ZERO, Vec3::new(0.3, -0.2, 0.4), to_sun, -to_sun] {
+                let lit = (surface + 1.2 * bent).normalize();
+                for (asked_with, lit_side) in [(surface, lit), (-surface, -lit)] {
+                    let sun = lit_side.dot(to_sun);
+                    let turned = is_turned_from_the_sun(lit, surface, asked_with, to_sun);
+                    assert_eq!(turned, sun < 0.0, "{surface} bent to {lit}: {sun}");
+                }
+            }
+        }
+    }
+
     /// It proves that the text builds within Bevy's own shader, not how the edges look.
     #[test]
     fn bevys_lit_shader_builds_with_the_penumbra() {
         let mut app = engine_app();
 
-        let wgsl = run_until(&mut app, lit_fragment);
+        for (material, is_leaf) in [(&[] as &[&str], false), (LEAF, true)] {
+            let wgsl = run_until(&mut app, |world| lit_fragment(world, material));
 
-        for function in [
-            "sample_cascade_at_fixed_width",
-            "light_over_disc",
-            "light_past_near_throwers",
-        ] {
-            assert!(wgsl.contains(function), "no {function} in the lit shader");
+            for function in [
+                "sample_cascade_at_fixed_width",
+                "far_thrower_in_sight",
+                "light_over_disc",
+                "light_past_near_throwers",
+            ] {
+                assert!(wgsl.contains(function), "no {function} for {material:?}");
+            }
+            assert_eq!(
+                wgsl.contains("LEAF_ENGINE_EDGE_M"),
+                is_leaf,
+                "only a leaf goes over to Bevy's edge with the distance: {material:?}"
+            );
+        }
+    }
+
+    /// The number the shader gives this constant.
+    fn in_the_shader(name: &str) -> f32 {
+        let line = PENUMBRA
+            .lines()
+            .find(|line| line.starts_with(&format!("const {name}:")))
+            .unwrap_or_else(|| panic!("no {name} in the shader"));
+        let value = line.rsplit("= ").next().unwrap();
+        value.trim_end_matches(['u', ';']).parse().unwrap()
+    }
+
+    /// The looks of `far_thrower_in_sight`, for looks that go 1 m aside at the farthest.
+    fn looks_of_the_rings() -> Vec<Vec2> {
+        let turn = std::f32::consts::TAU / in_the_shader("RING_LOOKS");
+        for (name, angle) in [("TURN_IN_RING", turn), ("HALF_TURN_IN_RING", 0.5 * turn)] {
+            let (sine, cosine) = f64::from(angle).sin_cos();
+            let columns = format!("({cosine:.7}, {sine:.7}, -{sine:.7}, {cosine:.7});");
+            assert!(
+                PENUMBRA.contains(&format!("const {name}: mat2x2<f32> = mat2x2<f32>{columns}")),
+                "{name} {columns}"
+            );
+        }
+        (0..in_the_shader("RING_LOOKS") as u16)
+            .flat_map(|look| {
+                let angle = f32::from(look) * turn;
+                [
+                    Vec2::from_angle(angle),
+                    0.5 * Vec2::from_angle(angle + 0.5 * turn),
+                ]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_rings_see_every_wall_whose_edge_reaches_the_point() {
+        let looks = looks_of_the_rings();
+        let farthest_edge = 1.0 / in_the_shader("LOOK_ASIDE");
+        for direction in 0..3_600_u16 {
+            let toward_the_wall = Vec2::from_angle(f32::from(direction).to_radians() / 10.0);
+            assert!(
+                looks
+                    .iter()
+                    .any(|look| look.dot(toward_the_wall) >= farthest_edge),
+                "a wall {farthest_edge} m aside at {} degrees",
+                f32::from(direction) / 10.0
+            );
         }
     }
 

@@ -250,7 +250,7 @@ new_run() {
 # reads its settings there.
 store_settings() {
     mkdir -p "$out/data/aetherfall"
-    printf '%s\n' 'game.gfx_home_look = off' 'game.gfx_aa = smaa' 'game.gardens = off' "$@" \
+    walk_settings 'game.gfx_home_look = off' 'game.gfx_aa = smaa' 'game.gardens = off' "$@" \
         > "$out/data/aetherfall/settings.txt"
 }
 # What the comparing runs start from: KP_1 steps on from the state the stone is in.

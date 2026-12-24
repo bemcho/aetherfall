@@ -1,9 +1,10 @@
 //! Battle HUD, including the tide strip and readouts anchored to the map.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
+use af_home::rate::HomeSpeed;
 use af_sim::{
-    Cover, IslandId, Layer, Place, Pos3, SectionId, SimEvent, Squad, SquadId, TICK_HZ, Target,
+    Cover, IslandId, Layer, Place, Pos3, SectionId, Sim, SimEvent, Squad, SquadId, TICK_HZ, Target,
     Tick, map::SectionState, tide,
 };
 use bevy::{
@@ -16,17 +17,27 @@ use bevy::{
     text::{FontSize, LineHeight},
     transform::TransformSystems,
     ui::{UiScale, UiSystems},
+    ui_widgets::Activate,
 };
+use gt_settings::{Bindings, SettingsOpen};
 
 use crate::{
-    AppState, MatchSystems,
+    Action, AppState, MatchSystems,
     convert::{badge_point, label_point, to_world},
-    driver::{Match, SimEventMsg},
+    driver::{BattlePace, Match, SimEventMsg},
+    home::{SHORT_VIEW_PX, driver::HomeLook, tooltips::key_cap, travel::Weighing},
     input::{Selection, has_living_soldier},
+    pause::{MatchPhase, pause_closed},
     pick::{DeckSurface, OrderMode, ray_to_deck},
     readout::{self, PingLog},
+    soldier_proxy::SquadPick,
     sync::{SelectionRing, SquadView, ViewSync},
     text,
+    time_buttons::{
+        ButtonLight, ButtonRoom, LitButtons, TimeButton, TimeButtonNodes, TimeSigns, UnlitButtons,
+        button_row, light_buttons, spawn_time_button, speed_name,
+    },
+    ui_feedback::{ReduceMotion, UiFeedbackSystems},
     ui_theme::{Elevation, Surface, SurfaceSpec, UiFont, UiTheme, surface},
     widgets::overlaps_columns,
 };
@@ -42,12 +53,35 @@ const READOUT_ROOT_HEIGHT: f32 = 31.0;
 const READOUT_SEGMENT_GAP: f32 = 1.0;
 const READOUT_SEGMENT_WIDTH: f32 = 7.2;
 const WORLD_LABEL_GAP_PX: f32 = 3.0;
+/// A squad that has taken no step for this long stands. Longer than the wait of a squad that found
+/// no way before it tries again (`WAIT_RETRY_TICKS` in `af_sim`, one second), or it would count as
+/// standing for a tick in the middle of its march.
+const STANDS_AFTER: Tick = TICK_HZ * 3 / 2;
+/// A name keeps the spot it has while that is at most this much farther from its own place than the
+/// nearest free one.
+const KEPT_SPOT_SLACK_PX: f32 = 40.0;
+/// How far an island's name steps aside for a squad. Beyond that it lies across the squad, for a
+/// name far from its island says nothing.
+const NAME_REACH_PX: f32 = 160.0;
+/// How fast a name moves to a new spot beside its island.
+const NAME_GLIDE_PX_PER_S: f32 = 600.0;
+/// What is left of a name's ink while a squad walks below it, so that the squad's health can be read.
+const FAINT_NAME_ALPHA: f32 = 0.33;
+/// How long a name takes to turn faint, and to come back.
+const NAME_FADE_S: f32 = 0.25;
 // The compact selection ring in sync uses a 16 px logical viewport diameter.
 const SELECTION_MARKER_RADIUS_PX: f32 = 8.0;
 // Space below the squad centre for both selection rings at tactical zooms.
 const READOUT_RING_CLEARANCE_PX: f32 = 18.0;
 const PING_SIZE: f32 = 24.0;
 const TRACER_SHOWN_S: f32 = 0.15;
+const BOTTOM_HINT_PX: f32 = 16.0;
+/// Clear of the attack-move hint below it, also where that takes two lines.
+const PAUSED_START_BOTTOM_PX: f32 = 72.0;
+/// Clear of the paused line below it, also where that takes two lines.
+const UNREACHABLE_BOTTOM_PX: f32 = 128.0;
+/// How long the line says that an order had no way, in real time.
+const UNREACHABLE_SHOWN: Duration = Duration::from_secs(3);
 
 #[derive(Component)]
 pub struct TideClockText;
@@ -55,10 +89,20 @@ pub struct TideClockText;
 #[derive(Component)]
 pub struct NextPeakText;
 
+/// How long the Weighing has left, in the top bar. F9's battle has no time limit and no such text.
 #[derive(Component)]
-pub struct IslandLabel(pub IslandId);
+pub struct TimeLeftText;
 
 #[derive(Component)]
+#[require(PassedUnder)]
+pub struct IslandLabel(pub IslandId);
+
+/// Whether a squad walks below an island's name or the flood badge that hangs from it.
+#[derive(Component, Default, PartialEq)]
+struct PassedUnder(bool);
+
+#[derive(Component)]
+#[require(PassedUnder)]
 pub struct FloodBadge(pub IslandId);
 
 #[derive(Component)]
@@ -77,20 +121,31 @@ struct ReadoutSegment(SquadId, u8);
 struct SuppressionFill(SquadId);
 
 #[derive(Component)]
-struct PinnedLabel(SquadId);
+pub(crate) struct PinnedLabel(SquadId);
 
 #[derive(Component)]
-struct CoverLabel(SquadId);
+pub(crate) struct CoverLabel(pub(crate) SquadId);
 
 #[derive(Component)]
-struct LivingLabel(u8);
+pub(crate) struct LivingLabel(u8);
 
+/// A readout's row of health segments, for a tooltip to find.
 #[derive(Component)]
+pub(crate) struct HealthBar;
+
+/// A readout's suppression track, for a tooltip to find.
+#[derive(Component)]
+pub(crate) struct SuppressionBar;
+
+#[derive(Component, PartialEq)]
 struct OverlayAnchor(Vec3);
 
 // Projected before UI layout, consumed by island labels after layout.
 #[derive(Resource, Default)]
-struct ReadoutBounds(Vec<Rect>);
+struct ReadoutBounds {
+    standing: Vec<Rect>,
+    walking: Vec<Rect>,
+}
 
 #[derive(Component)]
 struct TracerView {
@@ -116,6 +171,58 @@ struct ProjectedWorldText {
 
 #[derive(Component)]
 struct AttackMoveHint;
+
+/// The attack-move hint's words.
+#[derive(Component)]
+pub(crate) struct AttackMoveHintText;
+
+/// The line that says how to begin, while the battle waits for its player.
+#[derive(Component)]
+struct PausedStart;
+
+#[derive(Component)]
+pub(crate) struct PausedStartText;
+
+/// The line that says that an order had no way.
+#[derive(Component)]
+struct UnreachableLine;
+
+#[derive(Component)]
+pub(crate) struct UnreachableLineText;
+
+/// How much longer that line is shown.
+#[derive(Resource, Default)]
+pub(crate) struct UnreachableNotice {
+    left: Duration,
+}
+
+impl UnreachableNotice {
+    pub(crate) fn show(&mut self) {
+        self.left = UNREACHABLE_SHOWN;
+    }
+
+    pub(crate) fn dismiss(&mut self) {
+        self.left = Duration::ZERO;
+    }
+
+    pub(crate) fn is_shown(&self) -> bool {
+        !self.left.is_zero()
+    }
+
+    fn pass(&mut self, time: Duration) {
+        self.left = self.left.saturating_sub(time);
+    }
+}
+
+/// One of the battle's time buttons, for a tooltip to find. Home's carry `TimeButton` itself, and
+/// with it Home's words.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BattleTimeButton(pub(crate) TimeButton);
+
+/// Seconds for what a step leaves on the screen for a moment: they stand while the player has paused
+/// the battle, so a tracer or a ping is still there when it goes on.
+#[derive(Resource, Default)]
+struct EffectSeconds(f32);
 
 #[derive(Component)]
 struct EdgeHudRow;
@@ -175,6 +282,17 @@ type EdgeHudChips<'w, 's> = Query<
 >;
 
 type SquadReadoutQuery<'w, 's> = Query<'w, 's, (&'static SquadView, &'static Transform)>;
+type ShownSquads<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static SquadView,
+        &'static GlobalTransform,
+        &'static Visibility,
+        Option<&'static SquadPick>,
+    ),
+    Without<WorldText>,
+>;
 type ReadoutRootQuery<'w, 's> = Query<
     'w,
     's,
@@ -314,6 +432,20 @@ struct EdgeHudViews<'w, 's> {
 pub fn add_hud(app: &mut App) {
     app.init_resource::<PingLog>()
         .init_resource::<ReadoutBounds>()
+        .init_resource::<EffectSeconds>()
+        .init_resource::<UnreachableNotice>()
+        .init_resource::<NameShifts>()
+        .add_systems(
+            OnExit(AppState::Match),
+            |mut notice: ResMut<UnreachableNotice>, mut shifts: ResMut<NameShifts>| {
+                notice.dismiss();
+                *shifts = NameShifts::default();
+            },
+        )
+        .add_systems(
+            PreUpdate,
+            count_effect_seconds.run_if(|pace: Res<BattlePace>| !pace.is_paused()),
+        )
         .add_systems(OnEnter(AppState::Match), spawn_hud)
         .add_systems(OnExit(AppState::Match), |mut log: ResMut<PingLog>| {
             *log = PingLog::default();
@@ -325,6 +457,8 @@ pub fn add_hud(app: &mut App) {
                 sync_readouts,
                 read_combat_events,
                 sync_attack_move_hint,
+                sync_paused_start,
+                sync_unreachable_line,
             )
                 .chain()
                 .in_set(MatchSystems::Sync)
@@ -332,7 +466,27 @@ pub fn add_hud(app: &mut App) {
                 .run_if(in_state(AppState::Match)),
         )
         .add_systems(Update, expire_overlays.run_if(in_state(AppState::Match)))
-        .add_systems(PostUpdate, position_top_hud.before(UiSystems::Layout))
+        .add_systems(
+            Update,
+            sync_time_left
+                .in_set(MatchSystems::Sync)
+                .run_if(in_state(AppState::Match))
+                .run_if(resource_exists::<Weighing>),
+        )
+        .add_systems(
+            Update,
+            (
+                light_time_buttons.before(UiFeedbackSystems::Animate),
+                draw_time_signs.after(UiFeedbackSystems::Animate),
+            )
+                .chain()
+                .in_set(MatchSystems::Sync)
+                .run_if(in_state(AppState::Match)),
+        )
+        .add_systems(
+            PostUpdate,
+            (position_top_hud, fit_time_buttons).before(UiSystems::Layout),
+        )
         .add_systems(
             PostUpdate,
             project_overlays
@@ -345,7 +499,8 @@ pub fn add_hud(app: &mut App) {
         .add_systems(
             PostUpdate,
             // Both the camera and wrapped HUD chips must have this frame's bounds.
-            project_world_text
+            (project_world_text, fade_passed_signs)
+                .chain()
                 .after(CameraUpdateSystems)
                 .after(TransformSystems::Propagate)
                 .after(UiSystems::Layout)
@@ -371,7 +526,7 @@ fn sync_readouts(
             commands.entity(entity).despawn();
             continue;
         };
-        anchor.0 = transform.translation;
+        anchor.set_if_neq(OverlayAnchor(transform.translation));
         existing.push(squad.id);
         let paint = ReadoutPaint::new(&game, squad);
         for child in children.iter() {
@@ -382,28 +537,28 @@ fn sync_readouts(
                 label.0 = paint.living.to_string();
             }
         }
-        for (segment, mut node, mut color) in &mut views.segments {
+        for (segment, node, mut color) in &mut views.segments {
             if segment.0 == squad.id {
-                node.width = paint.segment_width(segment.1);
-                color.0 = paint.health_color;
+                set_width(node, paint.segment_width(segment.1));
+                color.set_if_neq(BackgroundColor(paint.health_color));
             }
         }
-        for (fill, mut node, mut color) in &mut views.suppression {
+        for (fill, node, mut color) in &mut views.suppression {
             if fill.0 == squad.id {
-                node.width = paint.suppression_width;
-                color.0 = paint.suppression_color;
+                set_width(node, paint.suppression_width);
+                color.set_if_neq(BackgroundColor(paint.suppression_color));
             }
         }
-        for (label, mut node) in &mut views.pinned_labels {
+        for (label, node) in &mut views.pinned_labels {
             if label.0 == squad.id {
-                node.display = paint.pinned_display;
+                set_display(node, paint.pinned_display);
             }
         }
-        for (label_id, mut node, mut label) in &mut views.cover_labels {
+        for (label_id, node, mut label) in &mut views.cover_labels {
             if label_id.0 != squad.id {
                 continue;
             }
-            node.display = paint.cover_display();
+            set_display(node, paint.cover_display());
             if label.0 != paint.cover_text {
                 label.0 = paint.cover_text.to_owned();
             }
@@ -436,6 +591,16 @@ fn deck_readout_squad(game: &Match, id: SquadId) -> Option<&Squad> {
     ) && game.sim.sees(game.human, id)
         && has_living_soldier(game, squad))
     .then_some(squad)
+}
+
+/// The UI lays out every node that was written, also with the value it had.
+fn set_width(node: Mut<Node>, width: Val) {
+    node.map_unchanged(|node| &mut node.width).set_if_neq(width);
+}
+
+fn set_display(node: Mut<Node>, display: Display) {
+    node.map_unchanged(|node| &mut node.display)
+        .set_if_neq(display);
 }
 
 struct ReadoutPaint {
@@ -555,6 +720,7 @@ fn readout_bundle(id: SquadId, anchor: Vec3, paint: ReadoutPaint, mono: TextFont
                 }
             ),
             (
+                HealthBar,
                 Node {
                     width: Val::Px(READOUT_WIDTH),
                     height: Val::Px(5.0),
@@ -566,6 +732,7 @@ fn readout_bundle(id: SquadId, anchor: Vec3, paint: ReadoutPaint, mono: TextFont
                 children![segment(0), segment(1), segment(2), segment(3), segment(4)]
             ),
             (
+                SuppressionBar,
                 suppression_track,
                 track_surface,
                 Pickable::IGNORE,
@@ -619,10 +786,10 @@ fn read_combat_events(
     game: Res<Match>,
     mut events: MessageReader<SimEventMsg>,
     mut ping_log: ResMut<PingLog>,
-    clock: Res<Time<Virtual>>,
+    seconds: Res<EffectSeconds>,
     roots: Query<&PingView>,
 ) {
-    let now = clock.elapsed_secs();
+    let now = seconds.0;
     for message in events.read() {
         if !message.known_to_human {
             continue;
@@ -714,19 +881,23 @@ fn visible_target_pos(game: &Match, target: Target) -> Option<Pos3> {
     }
 }
 
+fn count_effect_seconds(clock: Res<Time<Virtual>>, mut seconds: ResMut<EffectSeconds>) {
+    seconds.0 += clock.delta_secs();
+}
+
 fn expire_overlays(
     mut commands: Commands,
-    clock: Res<Time<Virtual>>,
+    seconds: Res<EffectSeconds>,
     tracers: Query<(Entity, &TracerView)>,
     pings: Query<(Entity, &ExpiringPing)>,
 ) {
     for (entity, tracer) in &tracers {
-        if clock.elapsed_secs() >= tracer.expires_at {
+        if seconds.0 >= tracer.expires_at {
             commands.entity(entity).despawn();
         }
     }
     for (entity, ping) in &pings {
-        if clock.elapsed_secs() >= ping.0 {
+        if seconds.0 >= ping.0 {
             commands.entity(entity).despawn();
         }
     }
@@ -828,13 +999,13 @@ fn project_overlays(
             visibility.set_if_neq(Visibility::Hidden);
         }
     }
-    bounds.0.clear();
+    *bounds = ReadoutBounds::default();
     if let Some((camera, eye, viewport)) = camera
         && !rows.is_empty()
     {
         let mut occupied = rings.projected_bounds(camera, eye, viewport, scale);
         occupied.extend(frame_rate);
-        bounds.0 = layout_readouts(
+        let painted = layout_readouts(
             &mut rows,
             &rings.selection.0,
             viewport.size() / scale,
@@ -842,10 +1013,19 @@ fn project_overlays(
             occupied,
             |id| game.sim.cover(id) != Cover::None,
         );
+        for ((id, _, _), painted) in rows.iter().zip(painted) {
+            if is_walking(&game, *id) {
+                bounds.walking.push(painted);
+            } else {
+                bounds.standing.push(painted);
+            }
+        }
         for (_, entity, position) in rows {
             let (_, _, _, mut node, _) = readouts.get_mut(entity).unwrap();
-            node.left = Val::Px(position.x);
-            node.top = Val::Px(position.y);
+            let corner = [Val::Px(position.x), Val::Px(position.y)];
+            if [node.left, node.top] != corner {
+                [node.left, node.top] = corner;
+            }
         }
     }
     for (anchor, mut node, mut transform_ui, mut visibility) in &mut pings {
@@ -990,11 +1170,20 @@ fn readout_shadow_extents() -> (Vec2, Vec2) {
     (before, after)
 }
 
-fn spawn_hud(mut commands: Commands, game: Res<Match>, theme: Res<UiTheme>) {
+fn spawn_hud(
+    mut commands: Commands,
+    game: Res<Match>,
+    theme: Res<UiTheme>,
+    assets: Res<AssetServer>,
+    weighing: Option<Res<Weighing>>,
+) {
     let size = UiTheme::HUD_TEXT_PX;
-    commands.spawn((
-        edge_hud_row(Val::Px(HUD_INSET_PX), Val::Auto),
-        children![(
+    let top_row = commands
+        .spawn(edge_hud_row(Val::Px(HUD_INSET_PX), Val::Auto))
+        .id();
+    let tide_chip = commands
+        .spawn((
+            ChildOf(top_row),
             TideChip,
             hud_chip(Node {
                 max_width: Val::Percent(100.0),
@@ -1025,24 +1214,62 @@ fn spawn_hud(mut commands: Commands, game: Res<Match>, theme: Res<UiTheme>) {
                     ),
                 ),
             ],
-        )],
-    ));
+        ))
+        .id();
+    if weighing.is_some() {
+        commands.spawn((
+            ChildOf(tide_chip),
+            TimeLeftText,
+            hud_text(
+                String::new(),
+                theme.font(UiFont::Mono, size),
+                UiTheme::PRIMARY_TEXT,
+            ),
+        ));
+    }
+
+    // The row lets clicks through between the buttons, as the rest of the strip does.
+    let time_row = commands
+        .spawn((ChildOf(tide_chip), button_row(), Pickable::IGNORE))
+        .id();
+    for button in TimeButton::ALL {
+        spawn_time_button(
+            &mut commands,
+            time_row,
+            BattleTimeButton(button),
+            button,
+            button.number(speed_name),
+            &theme,
+            &assets,
+        )
+        .observe(press_time_button);
+    }
 
     commands.spawn((
         AttackMoveHint,
-        edge_hud_row(Val::Auto, Val::Px(16.0)),
+        edge_hud_row(Val::Auto, Val::Px(BOTTOM_HINT_PX)),
         Visibility::Hidden,
         children![(
-            hud_chip(Node {
-                padding: HUD_STRIP_PADDING,
-                max_width: Val::Percent(100.0),
-                ..default()
-            }),
-            Text::new(text::ATTACK_MOVE_HINT),
-            theme.font(UiFont::Body, size),
-            TextColor(UiTheme::PRIMARY_TEXT),
-            TextLayout::justify(Justify::Center),
-            Pickable::IGNORE,
+            AttackMoveHintText,
+            bottom_hint(text::ATTACK_MOVE_HINT, &theme)
+        )],
+    ));
+    commands.spawn((
+        PausedStart,
+        edge_hud_row(Val::Auto, Val::Px(PAUSED_START_BOTTOM_PX)),
+        Visibility::Hidden,
+        children![(PausedStartText, bottom_hint("", &theme))],
+    ));
+    // Not a row the island names step aside for, as it comes and goes: nothing moves for it. It is
+    // drawn over a name instead.
+    commands.spawn((
+        UnreachableLine,
+        screen_row(Val::Auto, Val::Px(UNREACHABLE_BOTTOM_PX)),
+        GlobalZIndex(1),
+        Visibility::Hidden,
+        children![(
+            UnreachableLineText,
+            bottom_hint(text::CANT_GET_THERE, &theme)
         )],
     ));
 
@@ -1094,22 +1321,22 @@ fn position_top_hud(
     mut rows: Query<&mut Node, With<EdgeHudRow>>,
     mut hints: SceneHints,
 ) {
-    let mut obstacle = crate::frame_rate::visible_bounds(&readout);
+    let frame_rate = crate::frame_rate::visible_bounds(&readout);
+    let mut obstacles = Vec::from_iter(frame_rate);
     for (parent, measured, centre) in &chips {
         let Ok(mut row) = rows.get_mut(parent.parent()) else {
             continue;
         };
         let face = crate::widgets::ui_rect(measured, centre);
-        let top = if obstacle.is_some_and(|line| overlaps_columns(face, line)) {
-            let top = crate::frame_rate::BELOW_READOUT_PX;
-            obstacle = Some(Rect::from_corners(
-                Vec2::new(face.min.x, top),
-                Vec2::new(face.max.x, top + face.height()),
-            ));
-            top
+        let top = if frame_rate.is_some_and(|line| overlaps_columns(face, line)) {
+            crate::frame_rate::BELOW_READOUT_PX
         } else {
             HUD_INSET_PX
         };
+        obstacles.push(Rect::from_corners(
+            Vec2::new(face.min.x, top),
+            Vec2::new(face.max.x, top + face.height()),
+        ));
         if row.top != px(top) {
             row.top = px(top);
         }
@@ -1118,20 +1345,25 @@ fn position_top_hud(
     for (node, measured, centre, mut transform) in &mut hints {
         let Val::Px(top) = node.top else { continue };
         let hint = crate::widgets::ui_rect(measured, centre);
-        let offset = obstacle
-            .filter(|&bounds| overlaps_columns(hint, bounds))
-            .map_or(0.0, |bounds| {
-                (bounds.max.y + crate::frame_rate::GAP_PX - top).max(0.0)
-            });
+        let offset = obstacles
+            .iter()
+            .filter(|&&bounds| overlaps_columns(hint, bounds))
+            .map(|bounds| bounds.max.y + crate::frame_rate::GAP_PX - top)
+            .fold(0.0, f32::max);
         if transform.translation.y != px(offset) {
             transform.translation.y = px(offset);
         }
     }
 }
 
+/// A row of the HUD that the island names keep off.
 fn edge_hud_row(top: Val, bottom: Val) -> impl Bundle {
+    (EdgeHudRow, screen_row(top, bottom))
+}
+
+/// A row across the screen that centres what it holds.
+fn screen_row(top: Val, bottom: Val) -> impl Bundle {
     (
-        EdgeHudRow,
         Node {
             position_type: PositionType::Absolute,
             top,
@@ -1151,6 +1383,115 @@ fn hud_chip(mut node: Node) -> (Node, Surface) {
     (node, surface)
 }
 
+/// A line of words at the bottom of the screen that lets clicks through.
+fn bottom_hint(words: &str, theme: &UiTheme) -> impl Bundle {
+    (
+        // No width limit: the row shrinks the line to fit. Bevy would resolve a percentage on a
+        // padded text inside the padding, take the padding off again and size the box for words
+        // that wrap although they do not.
+        hud_chip(Node {
+            padding: HUD_STRIP_PADDING,
+            ..default()
+        }),
+        Text::new(words),
+        theme.font(UiFont::Body, UiTheme::HUD_TEXT_PX),
+        TextColor(UiTheme::PRIMARY_TEXT),
+        TextLayout::justify(Justify::Center),
+        Pickable::IGNORE,
+    )
+}
+
+fn sync_paused_start(
+    (game, pace): (Res<Match>, Res<BattlePace>),
+    bindings: Res<Bindings<Action>>,
+    mut line: Single<&mut Visibility, With<PausedStart>>,
+    mut words: Single<&mut Text, With<PausedStartText>>,
+) {
+    let waits = pace.is_paused() && !game.has_begun();
+    line.set_if_neq(if waits {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    });
+    let play = key_cap(bindings.binding(Action::HomePause));
+    words.set_if_neq(Text::new(text::paused_start(&play)));
+}
+
+/// The time counts in a pause too, and ends with the battle.
+fn sync_unreachable_line(
+    time: Res<Time<Real>>,
+    game: Res<Match>,
+    mut notice: ResMut<UnreachableNotice>,
+    mut line: Single<&mut Visibility, With<UnreachableLine>>,
+) {
+    if game.sim.outcome().is_some() {
+        notice.dismiss();
+    }
+    line.set_if_neq(if notice.is_shown() {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    });
+    notice.pass(time.delta());
+}
+
+/// A press on the lit 2x or 3x goes back to normal speed, as beside Home's date.
+fn press_time_button(
+    activate: On<Activate>,
+    buttons: Query<&BattleTimeButton>,
+    mut pace: ResMut<BattlePace>,
+) {
+    let Ok(&BattleTimeButton(button)) = buttons.get(activate.entity) else {
+        return;
+    };
+    match button {
+        TimeButton::PausePlay => pace.toggle_pause(),
+        lit if lit.speed() == pace.speed() => pace.run_at(HomeSpeed::One),
+        faster => pace.run_at(faster.speed()),
+    }
+}
+
+/// Every button is grey once the battle has ended, and while the Pause menu or Settings hold it.
+fn light_time_buttons(
+    (game, pace): (Res<Match>, Res<BattlePace>),
+    phase: Option<Res<State<MatchPhase>>>,
+    settings: Option<Res<SettingsOpen>>,
+    mut buttons: UnlitButtons<BattleTimeButton>,
+    mut commands: Commands,
+) {
+    let held = game.sim.outcome().is_some() || settings.is_some() || !pause_closed(phase);
+    light_buttons(&mut buttons, &mut commands, |&BattleTimeButton(button)| {
+        ButtonLight {
+            lit: !held && button.speed() == pace.speed(),
+            grey: held,
+        }
+    });
+}
+
+fn draw_time_signs(
+    pace: Res<BattlePace>,
+    buttons: LitButtons<BattleTimeButton>,
+    mut signs: TimeSigns,
+) {
+    for (entity, &BattleTimeButton(button), &skin, grey) in &buttons {
+        signs.draw(entity, button, pace.speed(), skin, grey);
+    }
+}
+
+fn fit_time_buttons(
+    buttons: Query<(Entity, &BattleTimeButton, &ComputedUiRenderTargetInfo)>,
+    mut nodes: TimeButtonNodes,
+) {
+    for (entity, &BattleTimeButton(button), target) in &buttons {
+        let room = if target.logical_size().y <= SHORT_VIEW_PX {
+            ButtonRoom::Compact
+        } else {
+            ButtonRoom::Full
+        };
+        nodes.fit(entity, button, room);
+    }
+}
+
 fn sync_attack_move_hint(
     mode: Res<OrderMode>,
     mut hint: Single<&mut Visibility, With<AttackMoveHint>>,
@@ -1160,6 +1501,29 @@ fn sync_attack_move_hint(
     } else {
         Visibility::Hidden
     });
+}
+
+/// A Weighing ends on time: the top bar says how long is left, to the second still running.
+fn sync_time_left(
+    game: Res<Match>,
+    look: Res<HomeLook>,
+    mut shown: Query<&mut Text, With<TimeLeftText>>,
+) {
+    let scenario = &game.log.setup.scenario;
+    let Some(ending) = scenario.ending else {
+        return;
+    };
+    let end = scenario.start_tick + ending.time_limit_s * TICK_HZ;
+    let left = end
+        .saturating_sub(game.sim.tick())
+        .next_multiple_of(TICK_HZ);
+    let line = look
+        .text
+        .line("travel.time_left")
+        .replace("{time}", &text::clock(left));
+    for mut shown in &mut shown {
+        shown.set_if_neq(Text::new(line.clone()));
+    }
 }
 
 fn hud_text(content: String, font: TextFont, ink: Color) -> impl Bundle {
@@ -1172,15 +1536,22 @@ fn hud_text(content: String, font: TextFont, ink: Color) -> impl Bundle {
     )
 }
 
+/// The tick on which the sea next stands at its highest, if it does before a match must end.
+pub(crate) fn next_peak(sim: &Sim) -> Option<Tick> {
+    let tick = sim.tick();
+    let balance = &sim.data().balance;
+    let hard_stop = balance.match_rules.hard_stop_s.saturating_mul(TICK_HZ);
+    (tick < hard_stop)
+        .then(|| tide::next_peak(&balance.tide, tick))
+        .filter(|&peak| peak < hard_stop)
+}
+
 fn sync_hud(mut commands: Commands, game: Res<Match>, theme: Res<UiTheme>, mut views: HudViews) {
     let sim = &game.sim;
     let tick = sim.tick();
     let balance = &sim.data().balance;
     let tide_rules = &balance.tide;
-    let hard_stop = balance.match_rules.hard_stop_s.saturating_mul(TICK_HZ);
-    let next_peak = (tick < hard_stop)
-        .then(|| tide::next_peak(tide_rules, tick))
-        .filter(|&peak| peak < hard_stop);
+    let next_peak = next_peak(sim);
     let size = UiTheme::HUD_TEXT_PX;
     set_text(
         &mut views.texts,
@@ -1276,7 +1647,8 @@ fn set_text(texts: &mut HudTextQuery, entity: Entity, content: String, size: f32
     if font.font_size != FontSize::Px(size) {
         font.font_size = FontSize::Px(size);
     }
-    color.set_if_neq(TextColor(ink));
+    // Its alpha stays: a flood badge is faint while a squad walks below it.
+    color.set_if_neq(TextColor(ink.with_alpha(color.0.alpha())));
 }
 
 fn sync_badge(
@@ -1308,13 +1680,140 @@ fn sync_badge(
     }
 }
 
+/// Whether a squad is on its march. Nobody is when a battle begins.
+fn is_walking(game: &Match, id: SquadId) -> bool {
+    let since_start = game.sim.tick() - game.log.setup.scenario.start_tick;
+    game.sim
+        .squad(id)
+        .is_some_and(|squad| Tick::from(squad.still_ticks) < since_start.min(STANDS_AFTER))
+}
+
+/// How far each island's name on the screen lies from its own place.
+#[derive(Resource, Default)]
+struct NameShifts(BTreeMap<IslandId, NameShift>);
+
+#[derive(Clone, Copy)]
+struct NameShift {
+    wanted: Vec2,
+    shown: Vec2,
+}
+
+impl NameShifts {
+    fn wanted(&self, island: IslandId) -> Option<Vec2> {
+        self.0.get(&island).map(|shift| shift.wanted)
+    }
+
+    /// Takes a name's new shift and returns the one it shows this frame, at most `step_px` further
+    /// on its way. A name that was not on the screen stands at once.
+    fn follow(&mut self, island: IslandId, wanted: Vec2, step_px: f32) -> Vec2 {
+        let shown = self
+            .0
+            .get(&island)
+            .map_or(wanted, |last| last.shown.move_towards(wanted, step_px));
+        self.0.insert(island, NameShift { wanted, shown });
+        shown
+    }
+
+    fn keep_only(&mut self, islands: &[IslandId]) {
+        self.0.retain(|island, _| islands.contains(island));
+    }
+}
+
+/// The time a soft change has in this frame. With Reduce Motion it is done at once.
+#[derive(SystemParam)]
+struct MotionTime<'w> {
+    time: Option<Res<'w, Time<Real>>>,
+    reduced: Option<Res<'w, ReduceMotion>>,
+}
+
+impl MotionTime<'_> {
+    fn seconds(&self) -> f32 {
+        if self.reduced.as_ref().is_some_and(|reduced| reduced.on()) {
+            return f32::INFINITY;
+        }
+        self.time
+            .as_ref()
+            .map_or(f32::INFINITY, |time| time.delta_secs())
+    }
+}
+
+/// How the names move: where they stood, how long this frame is, and which a squad walks below.
+#[derive(SystemParam)]
+struct NameMotion<'w, 's> {
+    shifts: ResMut<'w, NameShifts>,
+    frame: MotionTime<'w>,
+    passed: Query<'w, 's, &'static mut PassedUnder>,
+}
+
+/// A name's ink on its way to `wanted`.
+fn faded(alpha: f32, wanted: f32, seconds: f32) -> f32 {
+    let step = seconds * (1.0 - FAINT_NAME_ALPHA) / NAME_FADE_S;
+    let way = wanted - alpha;
+    if way.abs() <= step {
+        wanted
+    } else {
+        alpha + step.copysign(way)
+    }
+}
+
+type ChipPaint = (
+    &'static mut BoxShadow,
+    &'static mut BackgroundGradient,
+    &'static mut BorderGradient,
+);
+
+/// Turns the words of every sign a squad walks below faint, and the chip of one that has a chip.
+fn fade_passed_signs(
+    frame: MotionTime,
+    signs: Query<(Entity, &PassedUnder)>,
+    spans: Query<&Children>,
+    mut inks: Query<&mut TextColor>,
+    mut chips: Query<ChipPaint, With<FloodBadge>>,
+) {
+    let seconds = frame.seconds();
+    for (sign, passed) in &signs {
+        let wanted = if passed.0 { FAINT_NAME_ALPHA } else { 1.0 };
+        for part in std::iter::once(sign).chain(spans.iter_descendants(sign)) {
+            let Ok(mut ink) = inks.get_mut(part) else {
+                continue;
+            };
+            let alpha = faded(ink.0.alpha(), wanted, seconds);
+            let faint = TextColor(ink.0.with_alpha(alpha));
+            ink.set_if_neq(faint);
+            if let Ok((mut shadow, mut fill, mut border)) = chips.get_mut(part) {
+                let chip = faint_chip(alpha);
+                shadow.set_if_neq(chip.shadow);
+                fill.set_if_neq(chip.fill);
+                border.set_if_neq(chip.border);
+            }
+        }
+    }
+}
+
+/// A chip's surface with `alpha` of its paint left.
+fn faint_chip(alpha: f32) -> Surface {
+    let mut chip = Elevation::Chip.components(&mut Node::default());
+    let faint = |color: Color| color.with_alpha(color.alpha() * alpha);
+    for shadow in &mut chip.shadow.0 {
+        shadow.color = faint(shadow.color);
+    }
+    for gradient in chip.fill.0.iter_mut().chain(&mut chip.border.0) {
+        if let Gradient::Linear(linear) = gradient {
+            for stop in &mut linear.stops {
+                stop.color = faint(stop.color);
+            }
+        }
+    }
+    chip
+}
+
 fn project_world_text(
     cameras: Query<(&Camera, &GlobalTransform, &gt_camera::OrbitCamera)>,
     scale: Option<Res<UiScale>>,
-    selection: Res<Selection>,
-    squads: Query<(&SquadView, &GlobalTransform, &Visibility), Without<WorldText>>,
+    squads: ShownSquads,
     surfaces: Query<(&DeckSurface, &Transform)>,
-    (hud, readouts): (EdgeHudViews, Res<ReadoutBounds>),
+    (game, hud, readouts): (Res<Match>, EdgeHudViews, Res<ReadoutBounds>),
+    mut motion: NameMotion,
     mut texts: WorldTextQuery,
 ) {
     let Some((camera, eye, viewport)) = cameras
@@ -1326,6 +1825,7 @@ fn project_world_text(
         for (_, _, _, _, _, _, mut visibility) in &mut texts {
             visibility.set_if_neq(Visibility::Hidden);
         }
+        motion.shifts.keep_only(&[]);
         return;
     };
     let scale = scale.as_deref().map_or(1.0, |scale| scale.0);
@@ -1356,12 +1856,16 @@ fn project_world_text(
     }
     occupied.extend(
         readouts
-            .0
+            .standing
             .iter()
             .map(|bounds| bounds.inflate(WORLD_LABEL_GAP_PX)),
     );
-    for (squad, transform, visibility) in &squads {
-        if *visibility == Visibility::Hidden || !selection.0.contains(&squad.0) {
+    // Every standing squad in sight, not only a selected one: a name steps aside for it. One that
+    // walks passes below the name, which would else be pushed along and swing back.
+    let mut in_sight = Vec::new();
+    let mut passing = readouts.walking.clone();
+    for (squad, transform, visibility, pick) in &squads {
+        if *visibility == Visibility::Hidden {
             continue;
         }
         let centre = transform.translation();
@@ -1376,11 +1880,16 @@ fn project_world_text(
         {
             continue;
         }
-        let centre = (point - viewport.min) / scale;
-        let radius = SELECTION_MARKER_RADIUS_PX / scale;
-        occupied.push(
-            Rect::from_center_size(centre, Vec2::splat(2.0 * radius)).inflate(WORLD_LABEL_GAP_PX),
-        );
+        let on_ui = |at: Vec2| (at - viewport.min) / scale;
+        let figures = pick
+            .and_then(|pick| pick.glyph)
+            .map(|glyph| Rect::from_corners(on_ui(glyph.min), on_ui(glyph.max)));
+        let bounds = squad_bounds(on_ui(point), figures, scale);
+        if is_walking(&game, squad.0) {
+            passing.push(bounds);
+        } else {
+            in_sight.push(bounds.inflate(WORLD_LABEL_GAP_PX));
+        }
     }
 
     let mut labels = Vec::new();
@@ -1412,6 +1921,8 @@ fn project_world_text(
 
     // Give islands a stable order and move each flood badge with its label.
     labels.sort_unstable_by_key(|(id, _)| *id);
+    let mut placed = Vec::new();
+    let step_px = motion.frame.seconds() * NAME_GLIDE_PX_PER_S;
     for (id, label) in labels {
         let flood = floods.remove(&id);
         let size = flood.as_ref().map_or(label.size, |flood| {
@@ -1419,10 +1930,37 @@ fn project_world_text(
                 .size
                 .max(flood.size + (flood.position - label.position))
         });
-        let bounds = place_label(label.position, size, view_size, &occupied);
-        let position = bounds.map(|bounds| Vec2::new(bounds.center().x, bounds.min.y));
+        let bounds = NamePlace::new(label.position, size, view_size).beside(
+            motion.shifts.wanted(id),
+            &occupied,
+            &in_sight,
+        );
+        let position = bounds.map(|bounds| {
+            placed.push(id);
+            let wanted = Vec2::new(bounds.center().x, bounds.min.y) - label.position;
+            label.position + motion.shifts.follow(id, wanted, step_px)
+        });
         let (_, _, _, _, measured, transform, visibility) = texts.get_mut(label.entity).unwrap();
         set_world_text_position(measured, transform, visibility, position);
+        let is_passed = position.is_some_and(|top| {
+            let badge = flood
+                .as_ref()
+                .map(|flood| (top + flood.position - label.position, flood.size));
+            std::iter::once((top, label.size))
+                .chain(badge)
+                .map(|(top, size)| NamePlace::new(top, size, view_size).at(Vec2::ZERO))
+                .any(|sign| {
+                    passing
+                        .iter()
+                        .any(|squad| !squad.intersect(sign).is_empty())
+                })
+        });
+        let badge = flood.as_ref().map(|flood| flood.entity);
+        for sign in std::iter::once(label.entity).chain(badge) {
+            if let Ok(mut passed) = motion.passed.get_mut(sign) {
+                passed.set_if_neq(PassedUnder(is_passed));
+            }
+        }
         if let Some(flood) = flood {
             let (_, _, _, _, measured, transform, visibility) =
                 texts.get_mut(flood.entity).unwrap();
@@ -1435,6 +1973,82 @@ fn project_world_text(
             occupied.push(bounds.inflate(WORLD_LABEL_GAP_PX));
         }
     }
+    motion.shifts.keep_only(&placed);
+}
+
+/// An island's name of one size on one screen, and its own place above the island.
+#[derive(Clone, Copy)]
+struct NamePlace {
+    top: Vec2,
+    size: Vec2,
+    view_size: Vec2,
+}
+
+impl NamePlace {
+    fn new(top: Vec2, size: Vec2, view_size: Vec2) -> Self {
+        Self {
+            top,
+            size,
+            view_size,
+        }
+    }
+
+    /// Where the name keeps off all signs and squads: its own place, or the spot it has (`last`,
+    /// its shift from that place) unless a much nearer one is free, or the nearest one within
+    /// reach. Without any it keeps off the signs alone.
+    fn beside(self, last: Option<Vec2>, signs: &[Rect], squads: &[Rect]) -> Option<Rect> {
+        let own = self.at(Vec2::ZERO);
+        let reach = own.inflate(NAME_REACH_PX);
+        let near: Vec<Rect> = signs
+            .iter()
+            .chain(squads)
+            .filter(|other| !other.intersect(reach).is_empty())
+            .copied()
+            .collect();
+        let is_free = |spot: Rect| near.iter().all(|other| other.intersect(spot).is_empty());
+        let from_own = |spot: Rect| spot.min.distance(own.min);
+        let within_reach = |spot: &Rect| from_own(*spot) <= NAME_REACH_PX;
+        let held = || {
+            last.map(|shift| self.at(shift))
+                .filter(|&spot| self.is_on_screen(spot) && is_free(spot))
+                .filter(within_reach)
+        };
+        let nearest = || self.clear_of(&near).filter(within_reach);
+        let aside = || match held() {
+            // No spot can be nearer by more than that.
+            Some(held) if from_own(held) <= KEPT_SPOT_SLACK_PX => Some(held),
+            Some(held) => nearest()
+                .filter(|&spot| from_own(held) > from_own(spot) + KEPT_SPOT_SLACK_PX)
+                .or(Some(held)),
+            None => nearest(),
+        };
+        self.clear_of(&[])
+            .filter(|&spot| is_free(spot))
+            .or_else(aside)
+            .or_else(|| self.clear_of(signs))
+    }
+
+    fn clear_of(self, occupied: &[Rect]) -> Option<Rect> {
+        place_label(self.top, self.size, self.view_size, occupied)
+    }
+
+    fn at(self, shift: Vec2) -> Rect {
+        let min = self.top + shift - Vec2::X * (self.size.x * 0.5);
+        Rect::from_corners(min, min + self.size)
+    }
+
+    fn is_on_screen(self, spot: Rect) -> bool {
+        spot.min.cmpge(Vec2::ZERO).all() && spot.max.cmple(self.view_size).all()
+    }
+}
+
+/// What a squad itself covers: the marker at `centre` and, seen from afar, its figures.
+fn squad_bounds(centre: Vec2, figures: Option<Rect>, scale: f32) -> Rect {
+    let marker = Rect::from_center_size(
+        centre,
+        Vec2::splat(2.0 * SELECTION_MARKER_RADIUS_PX / scale),
+    );
+    figures.map_or(marker, |figures| marker.union(figures))
 }
 
 fn countdown_position(top: Vec2, size: Vec2, frame_rate: Option<Rect>) -> Vec2 {
@@ -1542,21 +2156,44 @@ mod tests {
     use std::time::Duration;
 
     use af_sim::{
-        Action, AnchorId, Cell, Command, Dest, Layer, Seat, Sim, data::GameData, trace::SquadSpawn,
+        Action, AnchorId, Cell, Command, Dest, Layer, Order, Refusal, Seat, Sim, data::GameData,
+        trace::SquadSpawn,
     };
     use bevy::{
         camera::{CameraProjection, RenderTargetInfo, Viewport},
         ecs::system::RunSystemOnce,
+        input::ButtonState,
         mesh::VertexAttributeValues,
+        text::TextLayoutInfo,
         time::TimeUpdateStrategy,
+        ui::InteractionDisabled,
+        ui_widgets::ButtonPlugin,
+        window::PrimaryWindow,
     };
+    use gt_hud::FrameRateReadout;
+    use gt_settings::{Binding, OpenSettings, Rebind};
 
     use super::*;
-    use crate::driver::LookAt;
+    use crate::convert::metres;
+    use crate::driver::{Driver, LookAt};
+    use crate::input::pointer_reaches_scene;
     use crate::pause::MatchPhase;
+    use crate::script::{ScriptAct, ScriptEvent};
     use crate::tests::{
-        FRAME, SKELETON_SCENARIO, Scratch, game_app, launch_app_with, sight_scenario, tap,
+        FRAME, SKELETON_SCENARIO, Scratch, game_app, game_app_with, launch_app_with, mouse,
+        sight_scenario, tap,
     };
+    use crate::time_buttons::{BUTTON_PX, COMPACT_BUTTON_HEIGHT_PX, row_px};
+    use crate::ui_feedback::Skin;
+    use crate::ui_theme::ButtonLook;
+    use crate::widgets::{
+        WorldAnchorExclusion,
+        ui_fixtures::{
+            SCREEN, add_ui_layout, load_theme_fonts, open_the_screen, point_at, press_at,
+            rect_on_screen, release, resize_view,
+        },
+    };
+    use TimeButton::{Double, PausePlay, Triple};
 
     const FALL_SCENARIO: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -1609,6 +2246,20 @@ mod tests {
         assert_eq!(ink.0, color);
     }
 
+    /// Whether `see_through` takes the pointer's hit on `entity` away again: it does for a node
+    /// with a tooltip of its own, and for a later part of such a node's words.
+    fn is_seen_through(world: &World, entity: Entity) -> bool {
+        let has_words = |node| world.get::<gt_settings::Tooltip>(node).is_some();
+        if world.get::<Node>(entity).is_some() {
+            return has_words(entity);
+        }
+        world.get::<TextSpan>(entity).is_some()
+            && world
+                .get::<ChildOf>(entity)
+                .is_some_and(|line| has_words(line.parent()))
+    }
+
+    /// Nothing below is blocked, and a sign that is hovered has its hit taken away again.
     fn assert_ignores_pointer<C: Component>(app: &mut App) {
         let world = app.world_mut();
         let mut nodes = world.query_filtered::<Entity, With<C>>();
@@ -1616,7 +2267,14 @@ mod tests {
         let children = children.query(world);
         for root in nodes.iter(world) {
             for entity in std::iter::once(root).chain(children.iter_descendants(root)) {
-                assert_eq!(world.get::<Pickable>(entity), Some(&Pickable::IGNORE));
+                let pickable = world.get::<Pickable>(entity);
+                assert!(
+                    pickable.is_some_and(|pickable| {
+                        !pickable.should_block_lower
+                            && (!pickable.is_hoverable || is_seen_through(world, entity))
+                    }),
+                    "{entity} takes the pointer: {pickable:?}"
+                );
             }
         }
     }
@@ -1854,6 +2512,8 @@ mod tests {
             game.sim = Sim::new(GameData::builtin(), &game.log.setup).unwrap();
         }
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        // No time passes here, so a name that glides would never arrive.
+        app.world_mut().resource_mut::<ReduceMotion>().setting = true;
         app.update();
         set_test_viewport(&mut app, physical_size, scale_factor);
         app
@@ -2071,8 +2731,320 @@ mod tests {
         )
     }
 
+    const VIEW: Vec2 = Vec2::new(1_000.0, 600.0);
+
+    const NAME: NamePlace = NamePlace {
+        top: Vec2::new(500.0, 300.0),
+        size: Vec2::new(100.0, 20.0),
+        view_size: VIEW,
+    };
+
+    fn squad_at(x: f32, y: f32) -> Rect {
+        Rect::from_center_size(Vec2::new(x, y), Vec2::splat(40.0))
+    }
+
     #[test]
-    fn selecting_at_vigil_keeps_all_labels_clear_of_the_marker_and_readout() {
+    fn a_name_steps_aside_for_a_squad_and_comes_back() {
+        let squad = squad_at(500.0, 310.0);
+        let aside = NAME.beside(None, &[], &[squad]).unwrap();
+        assert!(aside.intersect(squad).is_empty(), "{aside:?}");
+        let shift = aside.min - NAME.at(Vec2::ZERO).min;
+        assert_eq!(
+            NAME.beside(Some(shift), &[], &[]),
+            Some(NAME.at(Vec2::ZERO))
+        );
+    }
+
+    #[test]
+    fn a_name_with_no_room_near_its_island_lies_across_the_squads() {
+        let crowd = Rect::from_center_size(NAME.top, Vec2::splat(500.0));
+        assert_eq!(NAME.beside(None, &[], &[crowd]), Some(NAME.at(Vec2::ZERO)));
+    }
+
+    const LONE_SQUAD: SquadId = SquadId(1);
+    const LONE_ISLAND: IslandId = IslandId(2);
+
+    /// Vigil's name alone, its own place on the one squad, which stands.
+    fn lone_name_over_a_squad(scratch: &Scratch) -> App {
+        let mut app = vigil_labels_app(scratch, 1.0);
+        let world = app.world_mut();
+        // Seen from this far the names crowd, and would push one another about.
+        let neighbours: Vec<Entity> = world
+            .query::<(Entity, &IslandLabel)>()
+            .iter(world)
+            .filter(|(_, label)| label.0 != LONE_ISLAND)
+            .map(|(entity, _)| entity)
+            .collect();
+        for neighbour in neighbours {
+            world.despawn(neighbour);
+        }
+        let start = world
+            .query_filtered::<&GlobalTransform, With<SquadView>>()
+            .single(world)
+            .unwrap()
+            .translation();
+        let mut anchors = world.query::<(&IslandLabel, &mut WorldText)>();
+        let (_, mut anchor) = anchors
+            .iter_mut(world)
+            .find(|(label, _)| label.0 == LONE_ISLAND)
+            .unwrap();
+        anchor.point = start;
+        anchor.offset_y = 0.0;
+        app.update();
+        app
+    }
+
+    fn lone_name(app: &mut App) -> Rect {
+        measured_label_bounds(app)[&LONE_ISLAND]
+    }
+
+    /// The alpha of the name and of its height.
+    fn lone_inks(app: &mut App) -> [f32; 2] {
+        let world = app.world_mut();
+        let (label, spans) = world
+            .query_filtered::<(&TextColor, &Children), With<IslandLabel>>()
+            .single(world)
+            .unwrap();
+        [label.0, world.get::<TextColor>(spans[0]).unwrap().0].map(|ink| ink.alpha())
+    }
+
+    fn lone_marker(app: &mut App) -> Rect {
+        let world = app.world_mut();
+        let (camera, eye) = world
+            .query_filtered::<(&Camera, &GlobalTransform), With<Camera3d>>()
+            .single(world)
+            .unwrap();
+        let (camera, eye) = (camera.clone(), *eye);
+        let squad = world
+            .query_filtered::<&GlobalTransform, With<SquadView>>()
+            .single(world)
+            .unwrap()
+            .translation();
+        let centre = camera.world_to_viewport(&eye, squad).unwrap();
+        squad_bounds(centre, None, 1.0)
+    }
+
+    fn march_away(app: &mut App) {
+        let sim = &mut app.world_mut().resource_mut::<Match>().sim;
+        let away = Command {
+            tick: sim.tick(),
+            seat: Seat::West,
+            action: Action::Move {
+                squads: vec![LONE_SQUAD],
+                to: Dest {
+                    island: LONE_ISLAND,
+                    layer: Layer::Deck,
+                    cell: Cell { col: 14, row: 14 },
+                },
+                attack: false,
+            },
+        };
+        sim.step(&[away]);
+        sim.step(&[]);
+        assert_eq!(sim.squad(LONE_SQUAD).unwrap().still_ticks, 0, "it walks");
+    }
+
+    #[test]
+    fn a_name_stands_while_a_squad_walks_past_and_steps_aside_for_one_that_stops() {
+        let scratch = Scratch::new("name-and-walker");
+        let mut app = lone_name_over_a_squad(&scratch);
+        let beside_it = lone_name(&mut app);
+        assert!(beside_it.intersect(lone_marker(&mut app)).is_empty());
+
+        march_away(&mut app);
+        app.update();
+        let above_it = lone_name(&mut app);
+        assert!(!above_it.intersect(lone_marker(&mut app)).is_empty());
+        assert_eq!(
+            lone_inks(&mut app),
+            [FAINT_NAME_ALPHA; 2],
+            "the squad is read"
+        );
+        for _ in 0..10 {
+            app.world_mut().resource_mut::<Match>().sim.step(&[]);
+            app.update();
+            assert_eq!(
+                lone_name(&mut app),
+                above_it,
+                "the name moved with the squad"
+            );
+        }
+
+        let sim = &mut app.world_mut().resource_mut::<Match>().sim;
+        for _ in 0..60 * TICK_HZ {
+            sim.step(&[]);
+        }
+        let still = sim.squad(LONE_SQUAD).unwrap().still_ticks;
+        assert!(Tick::from(still) >= STANDS_AFTER, "it has arrived");
+        app.update();
+        assert!(
+            lone_name(&mut app)
+                .intersect(lone_marker(&mut app))
+                .is_empty()
+        );
+        assert_eq!(lone_inks(&mut app), [1.0; 2]);
+    }
+
+    #[test]
+    fn with_motion_a_name_glides_and_turns_faint_over_several_frames() {
+        const SHORT_FRAME: Duration = Duration::from_millis(10);
+        let scratch = Scratch::new("name-in-motion");
+        let mut app = lone_name_over_a_squad(&scratch);
+        let beside_it = lone_name(&mut app);
+        app.world_mut().resource_mut::<ReduceMotion>().setting = false;
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(SHORT_FRAME));
+
+        march_away(&mut app);
+        app.update();
+        let on_the_way = lone_name(&mut app);
+        let first_step = on_the_way.min.distance(beside_it.min);
+        let mut inks = vec![lone_inks(&mut app)[0]];
+        for _ in 0..60 {
+            app.update();
+            inks.push(lone_inks(&mut app)[0]);
+        }
+
+        let longest_step = NAME_GLIDE_PX_PER_S * SHORT_FRAME.as_secs_f32();
+        assert!(first_step > 0.0, "it has not set off");
+        assert!(first_step <= longest_step + 0.01, "it jumped {first_step}");
+        assert!(lone_name(&mut app).min.distance(beside_it.min) > first_step);
+        assert!(
+            inks.iter().any(|&ink| ink > FAINT_NAME_ALPHA && ink < 1.0),
+            "no ink between: {inks:?}"
+        );
+        assert_eq!(inks.last(), Some(&FAINT_NAME_ALPHA));
+    }
+
+    #[test]
+    fn a_squad_stands_only_after_a_second_and_a_half_without_a_step() {
+        let scratch = Scratch::new("stands-after");
+        let mut app = lone_name_over_a_squad(&scratch);
+        march_away(&mut app);
+        let mut game = app.world_mut().resource_mut::<Match>();
+        let still = |game: &Match| Tick::from(game.sim.squad(LONE_SQUAD).unwrap().still_ticks);
+        for _ in 0..60 * TICK_HZ {
+            if still(&game) == STANDS_AFTER - 1 {
+                break;
+            }
+            game.sim.step(&[]);
+        }
+        assert_eq!(still(&game), TICK_HZ * 3 / 2 - 1);
+        assert!(is_walking(&game, LONE_SQUAD));
+
+        game.sim.step(&[]);
+        assert!(!is_walking(&game, LONE_SQUAD));
+    }
+
+    /// A squad's sign on its march, where a test puts it.
+    #[derive(Resource)]
+    struct Walker(Rect);
+
+    fn walk_there(walker: Res<Walker>, mut readouts: ResMut<ReadoutBounds>) {
+        readouts.walking.push(walker.0);
+    }
+
+    #[test]
+    fn a_flood_badge_turns_faint_with_its_name_when_a_squad_walks_below_it() {
+        let scratch = Scratch::new("faint-badge");
+        let (mut app, _) = laid_out_scenario(&scratch, FALL_SCENARIO, &[], |_| {});
+        app.world_mut().resource_mut::<ReduceMotion>().setting = true;
+        advance(&mut app, 2_200);
+        let world = app.world_mut();
+        let (badge, island) = world
+            .query::<(Entity, &FloodBadge)>()
+            .single(world)
+            .map(|(entity, badge)| (entity, badge.0))
+            .expect("one sealed island");
+        let name = world
+            .query::<(Entity, &IslandLabel)>()
+            .iter(world)
+            .find_map(|(entity, label)| (label.0 == island).then_some(entity))
+            .unwrap();
+        let centre = world.resource::<Match>().sim.islands()[usize::from(island.0)].centre;
+        world.write_message(LookAt {
+            x_m: metres(centre.x),
+            y_m: metres(centre.y),
+            distance_m: 400.0,
+        });
+        settle(&mut app);
+        let badge_rect = rect_on_screen(&app, badge);
+        let below_it = Rect::from_center_size(
+            Vec2::new(badge_rect.center().x, badge_rect.max.y),
+            Vec2::splat(4.0),
+        );
+        assert!(below_it.intersect(rect_on_screen(&app, name)).is_empty());
+
+        app.insert_resource(Walker(below_it)).add_systems(
+            PostUpdate,
+            walk_there
+                .after(project_overlays)
+                .before(project_world_text),
+        );
+        settle(&mut app);
+
+        let world = app.world();
+        for sign in [name, badge] {
+            let ink = world.get::<TextColor>(sign).unwrap().0;
+            assert_eq!(ink.alpha(), FAINT_NAME_ALPHA);
+        }
+        let faint = faint_chip(FAINT_NAME_ALPHA);
+        assert_eq!(world.get::<BackgroundGradient>(badge), Some(&faint.fill));
+        assert_eq!(world.get::<BorderGradient>(badge), Some(&faint.border));
+        assert_eq!(world.get::<BoxShadow>(badge), Some(&faint.shadow));
+    }
+
+    #[test]
+    fn a_name_keeps_its_spot_only_while_it_is_not_much_farther_than_the_nearest() {
+        let squad = squad_at(500.0, 310.0);
+        let own = NAME.at(Vec2::ZERO);
+        let nearest = NAME.beside(None, &[], &[squad]).unwrap();
+        assert_eq!(nearest.min.distance(own.min), 30.0);
+
+        let held = Vec2::new(0.0, 70.0);
+        assert_eq!(NAME.beside(Some(held), &[], &[squad]), Some(NAME.at(held)));
+        let too_far = Vec2::new(0.0, 71.0);
+        assert_eq!(NAME.beside(Some(too_far), &[], &[squad]), Some(nearest));
+    }
+
+    #[test]
+    fn leaving_a_battle_forgets_where_its_names_stood() {
+        let scratch = Scratch::new("names-forgotten");
+        let mut app = hud_app(&scratch);
+        app.world_mut()
+            .resource_mut::<NameShifts>()
+            .follow(IslandId(0), Vec2::X, 0.0);
+
+        app.world_mut().run_schedule(OnExit(AppState::Match));
+
+        let shifts = app.world().resource::<NameShifts>();
+        assert_eq!(shifts.wanted(IslandId(0)), None);
+    }
+
+    #[test]
+    fn a_name_turns_faint_softly_and_at_once_without_motion() {
+        let half_way = faded(1.0, FAINT_NAME_ALPHA, NAME_FADE_S * 0.5);
+        assert!((half_way - f32::midpoint(1.0, FAINT_NAME_ALPHA)).abs() < 1.0e-6);
+        assert_eq!(faded(half_way, 1.0, NAME_FADE_S), 1.0);
+        assert_eq!(
+            faded(1.0, FAINT_NAME_ALPHA, f32::INFINITY),
+            FAINT_NAME_ALPHA
+        );
+    }
+
+    #[test]
+    fn a_name_glides_to_a_new_spot_and_stands_at_once_when_it_appears() {
+        let mut shifts = NameShifts::default();
+        let island = IslandId(0);
+        let far = Vec2::new(100.0, 0.0);
+        assert_eq!(shifts.follow(island, Vec2::ZERO, 10.0), Vec2::ZERO);
+        assert_eq!(shifts.follow(island, far, 10.0), Vec2::new(10.0, 0.0));
+        assert_eq!(shifts.follow(island, far, f32::INFINITY), far);
+        shifts.keep_only(&[]);
+        assert_eq!(shifts.follow(island, Vec2::ZERO, 10.0), Vec2::ZERO);
+    }
+
+    #[test]
+    fn labels_keep_clear_of_a_squad_whether_or_not_it_is_selected() {
         let scratch = Scratch::new("vigil-label-selection");
         let mut app = vigil_labels_app(&scratch, VIGIL_DISPLAY_SCALE);
         let before = measured_label_bounds(&mut app);
@@ -2092,7 +3064,7 @@ mod tests {
         assert!(
             before
                 .values()
-                .any(|label| !label.intersect(marker).is_empty())
+                .all(|label| label.intersect(marker).is_empty())
         );
         let readout = single_projected_chip(world);
         assert!(
@@ -2306,10 +3278,16 @@ mod tests {
     #[test]
     fn vigil_labels_clear_the_tide_chip_and_its_shadow_at_both_display_scales() {
         let scratch = Scratch::new("vigil-tide-chip-clearance");
-        for (display_scale, chip_size, expected_top) in [
-            (1.0, Vec2::new(370.0, 29.0), 8.0),
-            (VIGIL_DISPLAY_SCALE, Vec2::new(344.0, 48.0), 25.0),
+        // The retained walks show the words on one line at 1x, 370 px wide, and on two at 2x. The
+        // low time buttons stand beside them at 1x and beside the second line at 2x, and set the
+        // height of the line they share.
+        let words_and_buttons = 370.0 + 16.0 + row_px(ButtonRoom::Compact);
+        for (display_scale, chip_size) in [
+            (1.0, Vec2::new(words_and_buttons, 32.0)),
+            (VIGIL_DISPLAY_SCALE, Vec2::new(344.0, 51.0)),
         ] {
+            // Both reach under the frame rate.
+            let expected_top = crate::frame_rate::BELOW_READOUT_PX;
             let mut app = vigil_labels_app(&scratch, display_scale);
             let view_size = VIGIL_PHYSICAL_SIZE.as_vec2() / display_scale;
             let world = app.world_mut();
@@ -2318,7 +3296,6 @@ mod tests {
                 .single(world)
                 .unwrap()
                 .parent();
-            // The retained walks show a centered one-line chip at 1× and a wrapped chip at 2×.
             let (readout, line) =
                 crate::frame_rate::tests::measure_readout(world, view_size, display_scale);
             assert_ne!(world.get::<Visibility>(readout), Some(&Visibility::Hidden));
@@ -2891,6 +3868,21 @@ mod tests {
         assert_text_style::<LivingLabel>(&mut app, UiFont::Mono, 13.0, UiTheme::PRIMARY_TEXT);
         assert_ignores_pointer::<ReadoutView>(&mut app);
 
+        let layout_ticks = |world: &mut World| {
+            let mut nodes = world.query::<(Entity, Ref<Node>)>();
+            let nodes = nodes.iter(world);
+            nodes
+                .map(|(entity, node)| (entity, node.last_changed()))
+                .collect::<Vec<_>>()
+        };
+        app.update();
+        let standing = layout_ticks(app.world_mut());
+        app.update();
+        assert!(
+            layout_ticks(app.world_mut()) == standing,
+            "a held battle under a still camera writes no UI node"
+        );
+
         let text_change_tick = |world: &World| {
             world
                 .entity(label)
@@ -3455,6 +4447,8 @@ mod tests {
             app.world().resource::<State<AppState>>().get(),
             &AppState::Match
         );
+        // The try-out waits for its player.
+        tap(&mut app, KeyCode::Space);
 
         // The ordinary launch has no squads, so use two human-held Pylons.
         let game = app.world().resource::<Match>();
@@ -3617,5 +4611,796 @@ mod tests {
             let mut pings = world.query::<&PingView>();
             assert_eq!(pings.iter(world).count(), 0);
         }
+    }
+
+    #[test]
+    fn a_tracer_stands_while_the_player_pauses() {
+        let scratch = Scratch::new("tracer-in-a-pause");
+        let mut app = squad_volley_app(&scratch);
+        write_squad_volley(&mut app, VOLLEY_OWN, VOLLEY_VISIBLE_ENEMY);
+        app.update();
+        let world = app.world_mut();
+        let tracer = world
+            .query_filtered::<Entity, With<TracerView>>()
+            .single(world)
+            .unwrap();
+
+        app.world_mut().resource_mut::<BattlePace>().toggle_pause();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(4 * FRAME));
+        for _ in 0..10 {
+            app.update();
+        }
+        assert!(app.world().get::<TracerView>(tracer).is_some());
+        app.world_mut().resource_mut::<BattlePace>().toggle_pause();
+        app.update();
+        assert!(app.world().get_entity(tracer).is_err());
+    }
+
+    /// The skeleton battle on a laid-out screen. Its time stands still, so only what a test does
+    /// changes anything.
+    fn laid_out_battle(
+        scratch: &Scratch,
+        flags: &[&str],
+        prepare: impl FnOnce(&mut App),
+    ) -> (App, Entity) {
+        laid_out_scenario(scratch, SKELETON_SCENARIO, flags, prepare)
+    }
+
+    fn laid_out_scenario(
+        scratch: &Scratch,
+        scenario: &str,
+        flags: &[&str],
+        prepare: impl FnOnce(&mut App),
+    ) -> (App, Entity) {
+        let flags = [&["--scenario", scenario][..], flags].concat();
+        let mut app = game_app_with(scratch, &flags, |app| {
+            add_ui_layout(app);
+            app.add_plugins(ButtonPlugin);
+            open_the_screen(app);
+            prepare(app);
+        });
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        // The first frame brings the theme with its fonts.
+        app.update();
+        load_theme_fonts(&mut app);
+        settle(&mut app);
+        let world = app.world_mut();
+        let screen = world
+            .query_filtered::<Entity, With<PrimaryWindow>>()
+            .single(world)
+            .unwrap();
+        (app, screen)
+    }
+
+    fn waiting_battle(scratch: &Scratch) -> (App, Entity) {
+        laid_out_battle(scratch, &["--paused-start"], |_| {})
+    }
+
+    fn settle(app: &mut App) {
+        for _ in 0..4 {
+            app.update();
+        }
+    }
+
+    fn let_time_run(app: &mut App, frames: u32) {
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        for _ in 0..frames {
+            app.update();
+        }
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        settle(app);
+    }
+
+    fn time_button(app: &mut App, wanted: TimeButton) -> Entity {
+        let world = app.world_mut();
+        world
+            .query::<(Entity, &BattleTimeButton)>()
+            .iter(world)
+            .find(|(_, button)| button.0 == wanted)
+            .expect("the button")
+            .0
+    }
+
+    fn click(app: &mut App, screen: Entity, button: TimeButton) {
+        let entity = time_button(app, button);
+        let at = rect_on_screen(app, entity).center();
+        press_at(app, screen, at);
+        release(app, screen);
+    }
+
+    fn speed(app: &App) -> HomeSpeed {
+        app.world().resource::<BattlePace>().speed()
+    }
+
+    fn lit(app: &mut App) -> Vec<TimeButton> {
+        let mut buttons = TimeButton::ALL.to_vec();
+        buttons.retain(|&button| {
+            let entity = time_button(app, button);
+            app.world().get::<Skin>(entity) == Some(&Skin::Button(ButtonLook::Brass))
+        });
+        buttons
+    }
+
+    fn grey(app: &mut App) -> Vec<TimeButton> {
+        let mut buttons = TimeButton::ALL.to_vec();
+        buttons.retain(|&button| {
+            let entity = time_button(app, button);
+            app.world().get::<InteractionDisabled>(entity).is_some()
+        });
+        buttons
+    }
+
+    #[test]
+    fn a_click_sets_the_battles_speed_and_a_press_on_the_lit_one_goes_back_to_normal() {
+        let scratch = Scratch::new("battle-buttons");
+        let (mut app, screen) = waiting_battle(&scratch);
+        assert_eq!(lit(&mut app), [PausePlay], "it opens paused");
+        let presses: [(TimeButton, HomeSpeed, &[TimeButton]); 11] = [
+            (PausePlay, HomeSpeed::One, &[]),
+            (Double, HomeSpeed::Two, &[Double]),
+            (Double, HomeSpeed::One, &[]),
+            (Triple, HomeSpeed::Three, &[Triple]),
+            (Triple, HomeSpeed::One, &[]),
+            (Double, HomeSpeed::Two, &[Double]),
+            (Triple, HomeSpeed::Three, &[Triple]),
+            (PausePlay, HomeSpeed::Paused, &[PausePlay]),
+            (PausePlay, HomeSpeed::Three, &[Triple]),
+            (PausePlay, HomeSpeed::Paused, &[PausePlay]),
+            (Double, HomeSpeed::Two, &[Double]),
+        ];
+        for (button, wanted, now_lit) in presses {
+            click(&mut app, screen, button);
+            assert_eq!(speed(&app), wanted, "after {button:?}");
+            assert_eq!(lit(&mut app), now_lit, "after {button:?}");
+            assert!(grey(&mut app).is_empty(), "3x is never locked in a battle");
+        }
+    }
+
+    #[test]
+    fn each_faster_button_starts_a_waiting_battle_at_its_own_speed() {
+        for (name, button, steps) in [
+            ("battle-starts-play", PausePlay, 10),
+            ("battle-starts-2x", Double, 20),
+            ("battle-starts-3x", Triple, 30),
+        ] {
+            let scratch = Scratch::new(name);
+            let (mut app, screen) = waiting_battle(&scratch);
+            let_time_run(&mut app, 10);
+            assert_eq!(app.world().resource::<Match>().sim.tick(), 0);
+            click(&mut app, screen, button);
+            let_time_run(&mut app, 10);
+            assert_eq!(app.world().resource::<Match>().sim.tick(), steps, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_click_on_the_strip_beside_the_buttons_reaches_the_world() {
+        let scratch = Scratch::new("battle-buttons-strip");
+        let (mut app, screen) = waiting_battle(&scratch);
+        let [play, double, _] = TimeButton::ALL.map(|button| {
+            let entity = time_button(&mut app, button);
+            rect_on_screen(&app, entity)
+        });
+        let world = app.world_mut();
+        let clock = world
+            .query_filtered::<Entity, With<TideClockText>>()
+            .single(world)
+            .unwrap();
+        let clock = rect_on_screen(&app, clock);
+        let gap = Vec2::new((play.max.x + double.min.x) / 2.0, play.center().y);
+        for (at, reaches) in [
+            (play.center(), false),
+            (gap, true),
+            (double.center(), false),
+            (clock.center(), true),
+        ] {
+            point_at(&mut app, screen, at);
+            app.update();
+            let found = app.world_mut().run_system_once(pointer_reaches_scene);
+            assert_eq!(found.unwrap(), reaches, "at {at:?}");
+        }
+    }
+
+    fn rects<F: bevy::ecs::query::QueryFilter>(app: &mut App) -> Vec<Rect> {
+        let world = app.world_mut();
+        let found: Vec<Entity> = world.query_filtered::<Entity, F>().iter(world).collect();
+        found
+            .into_iter()
+            .map(|entity| rect_on_screen(app, entity))
+            .collect()
+    }
+
+    #[test]
+    fn the_buttons_and_the_paused_line_have_room_on_both_window_sizes() {
+        for weighing in [false, true] {
+            let scratch = Scratch::new(&format!("battle-buttons-room-{weighing}"));
+            let (mut app, screen) = laid_out_battle(&scratch, &["--paused-start"], |app| {
+                if weighing {
+                    app.init_resource::<Weighing>();
+                }
+            });
+            // The frame rate shows its first figure after twelve frames.
+            let_time_run(&mut app, 14);
+            for (size, room, height) in [
+                (SCREEN, ButtonRoom::Full, BUTTON_PX),
+                (
+                    UVec2::new(720, 400),
+                    ButtonRoom::Compact,
+                    COMPACT_BUTTON_HEIGHT_PX,
+                ),
+            ] {
+                resize_view(&mut app, screen, size, 1.0);
+                settle(&mut app);
+                let window = Rect::from_corners(Vec2::ZERO, size.as_vec2());
+                let line = rects::<With<PausedStartText>>(&mut app)[0];
+                let mut kept = vec![("the paused line", line)];
+                for button in TimeButton::ALL {
+                    let entity = time_button(&mut app, button);
+                    let hit = rect_on_screen(&app, entity);
+                    assert_eq!(hit.size(), Vec2::new(button.width(room), height));
+                    kept.push(("a button", hit));
+                }
+                let frame_rate = rects::<With<FrameRateReadout>>(&mut app);
+                assert!(!frame_rate[0].is_empty(), "the frame rate is shown");
+                let times_left = rects::<With<TimeLeftText>>(&mut app);
+                assert_eq!(times_left.len(), usize::from(weighing));
+                let others = [
+                    frame_rate,
+                    times_left,
+                    rects::<With<TideClockText>>(&mut app),
+                    rects::<With<NextPeakText>>(&mut app),
+                    rects::<With<WorldAnchorExclusion>>(&mut app),
+                    attack_move_hint(&mut app),
+                ]
+                .concat();
+                for (name, rect) in kept {
+                    assert!(
+                        window.contains(rect.min) && window.contains(rect.max),
+                        "{name} at {rect:?} in {size:?}"
+                    );
+                    for other in &others {
+                        assert!(
+                            rect.intersect(*other).is_empty(),
+                            "{name} at {rect:?} over {other:?} in {size:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn at_the_battles_start_no_island_name_lies_on_a_squad_or_its_readout() {
+        const FRAMES_OF_A_GLIDE: u32 = 20;
+        let scratch = Scratch::new("battle-start-names");
+        let (mut app, screen) = waiting_battle(&scratch);
+        for size in [SCREEN, UVec2::new(720, 400)] {
+            resize_view(&mut app, screen, size, 1.0);
+            settle(&mut app);
+            let_time_run(&mut app, FRAMES_OF_A_GLIDE);
+            let names = shown_rects::<With<IslandLabel>>(&mut app);
+            let readouts = shown_rects::<With<ReadoutView>>(&mut app);
+            let figures = squad_figures(&mut app);
+            assert!(!names.is_empty(), "no name in {size:?}");
+            assert!(!readouts.is_empty(), "no readout in {size:?}");
+            assert!(!figures.is_empty(), "no squad figures in {size:?}");
+            for name in &names {
+                for squad in readouts.iter().chain(&figures) {
+                    assert!(
+                        name.intersect(*squad).is_empty(),
+                        "a name at {name:?} over a squad at {squad:?} in {size:?}"
+                    );
+                }
+            }
+            app.update();
+            assert_eq!(
+                shown_rects::<With<IslandLabel>>(&mut app),
+                names,
+                "a name moved while nothing else did"
+            );
+        }
+    }
+
+    fn shown_rects<F: bevy::ecs::query::QueryFilter>(app: &mut App) -> Vec<Rect> {
+        let world = app.world_mut();
+        let found: Vec<Entity> = world
+            .query_filtered::<(Entity, &Visibility), F>()
+            .iter(world)
+            .filter(|&(_, visibility)| *visibility != Visibility::Hidden)
+            .map(|(entity, _)| entity)
+            .collect();
+        found
+            .into_iter()
+            .map(|entity| rect_on_screen(app, entity))
+            .collect()
+    }
+
+    fn squad_figures(app: &mut App) -> Vec<Rect> {
+        let world = app.world_mut();
+        world
+            .query::<&SquadPick>()
+            .iter(world)
+            .filter_map(|pick| pick.glyph)
+            .collect()
+    }
+
+    /// The height of the paused line's words and of the room its box leaves for them.
+    fn paused_line_heights(app: &mut App) -> (f32, f32) {
+        let world = app.world_mut();
+        let (node, words) = world
+            .query_filtered::<(&ComputedNode, &TextLayoutInfo), With<PausedStartText>>()
+            .single(world)
+            .expect("one paused line");
+        (words.size.y, node.content_box().height())
+    }
+
+    #[test]
+    fn the_paused_lines_box_is_as_high_as_its_words() {
+        let scratch = Scratch::new("battle-paused-box");
+        let (mut app, screen) = waiting_battle(&scratch);
+        let mut heights = Vec::new();
+        // The narrowest one makes the words take a second line.
+        for size in [SCREEN, UVec2::new(720, 400), UVec2::new(300, 400)] {
+            resize_view(&mut app, screen, size, 1.0);
+            settle(&mut app);
+            let (words, room) = paused_line_heights(&mut app);
+            assert!(words > 0.0, "no words in {size:?}");
+            assert!(
+                (room - words).abs() <= 1.0,
+                "a box for {room} px around words of {words} px in {size:?}"
+            );
+            heights.push(words);
+        }
+        assert!(heights[2] > 1.5 * heights[0], "one line only: {heights:?}");
+    }
+
+    /// The words themselves: the row they stand in is as wide as the window.
+    fn attack_move_hint(app: &mut App) -> Vec<Rect> {
+        let world = app.world_mut();
+        let chip = world
+            .query_filtered::<&Children, With<AttackMoveHint>>()
+            .single(world)
+            .unwrap()[0];
+        vec![rect_on_screen(app, chip)]
+    }
+
+    /// The line that says how to begin, while it is shown.
+    fn paused_line(app: &mut App) -> Option<String> {
+        let world = app.world_mut();
+        let visibility = world
+            .query_filtered::<&Visibility, With<PausedStart>>()
+            .single(world)
+            .unwrap();
+        if *visibility == Visibility::Hidden {
+            return None;
+        }
+        text_of::<PausedStartText>(app).pop()
+    }
+
+    #[test]
+    fn a_waiting_battle_names_the_key_that_begins_it_until_time_has_run() {
+        let scratch = Scratch::new("battle-paused-line");
+        let (mut app, _) = waiting_battle(&scratch);
+        let words = |app: &mut App| paused_line(app).expect("the line");
+        assert_eq!(
+            words(&mut app),
+            "Paused. Press Space or give an order to begin."
+        );
+        app.world_mut().write_message(Rebind {
+            action: crate::Action::HomePause,
+            binding: Binding::Key(KeyCode::Equal),
+        });
+        settle(&mut app);
+        assert_eq!(
+            words(&mut app),
+            "Paused. Press = or give an order to begin."
+        );
+
+        tap(&mut app, KeyCode::Equal);
+        assert_eq!(paused_line(&mut app), None);
+        let_time_run(&mut app, 5);
+        tap(&mut app, KeyCode::Equal);
+        assert_eq!(speed(&app), HomeSpeed::Paused);
+        assert_eq!(paused_line(&mut app), None, "a later pause needs no help");
+    }
+
+    #[test]
+    fn the_paused_line_goes_with_the_first_order_and_a_running_start_never_shows_it() {
+        let scratch = Scratch::new("battle-paused-line-order");
+        let (mut app, _) = waiting_battle(&scratch);
+        assert!(paused_line(&mut app).is_some());
+        let order = Action::Stop {
+            squads: vec![SquadId(1)],
+        };
+        app.world_mut().resource_mut::<Match>().outbox.push(order);
+        settle(&mut app);
+        assert_eq!(speed(&app), HomeSpeed::One);
+        assert_eq!(paused_line(&mut app), None);
+
+        let (mut running, _) = laid_out_battle(&scratch, &[], |_| {});
+        assert_eq!(speed(&running), HomeSpeed::One);
+        assert_eq!(paused_line(&mut running), None);
+    }
+
+    #[test]
+    fn the_buttons_are_grey_behind_the_pause_menu_and_settings_and_lit_as_before_after_them() {
+        let scratch = Scratch::new("battle-buttons-held");
+        let (mut app, screen) = waiting_battle(&scratch);
+        click(&mut app, screen, Triple);
+
+        tap(&mut app, KeyCode::Escape);
+        settle(&mut app);
+        assert_eq!(grey(&mut app), TimeButton::ALL);
+        assert!(lit(&mut app).is_empty());
+        tap(&mut app, KeyCode::Escape);
+        settle(&mut app);
+        assert!(grey(&mut app).is_empty());
+        assert_eq!(lit(&mut app), [Triple]);
+
+        app.world_mut().write_message(OpenSettings);
+        settle(&mut app);
+        assert_eq!(grey(&mut app), TimeButton::ALL);
+        tap(&mut app, KeyCode::Escape);
+        settle(&mut app);
+        assert!(grey(&mut app).is_empty());
+        assert_eq!(lit(&mut app), [Triple]);
+    }
+
+    #[test]
+    fn a_battle_that_has_ended_stands_with_grey_buttons() {
+        let scratch = Scratch::new("battle-buttons-ended");
+        let (mut app, screen) = waiting_battle(&scratch);
+        let mut game = app.world_mut().resource_mut::<Match>();
+        game.outbox.push(Action::Surrender);
+        app.update();
+        let_time_run(&mut app, 5);
+        assert!(app.world().resource::<Match>().sim.outcome().is_some());
+        assert_eq!(grey(&mut app), TimeButton::ALL);
+        assert!(lit(&mut app).is_empty());
+
+        let before = *app.world().resource::<BattlePace>();
+        for button in TimeButton::ALL {
+            click(&mut app, screen, button);
+        }
+        for code in [
+            KeyCode::Space,
+            KeyCode::Digit0,
+            KeyCode::Minus,
+            KeyCode::Equal,
+        ] {
+            tap(&mut app, code);
+        }
+        assert_eq!(*app.world().resource::<BattlePace>(), before);
+    }
+
+    const BELLWETHER: IslandId = IslandId(1);
+    const VIGIL: IslandId = IslandId(2);
+    const ON_BELLWETHER: SquadId = SquadId(1);
+    const ON_VIGIL: SquadId = SquadId(2);
+
+    /// A squad of the player on each of two decks, and an enemy on Bellwether.
+    fn two_decks(scratch: &Scratch) -> std::path::PathBuf {
+        let path = scratch.0.join("two-decks.ron");
+        std::fs::write(
+            &path,
+            r#"(
+                squads: [
+                    (seat: West, unit: "Bulwark Squad", at: (island: 1, layer: Deck, cell: (col: 30, row: 37))),
+                    (seat: West, unit: "Bulwark Squad", at: (island: 2, layer: Deck, cell: (col: 14, row: 17))),
+                    (seat: East, unit: "Tideline Skirmishers", at: (island: 1, layer: Deck, cell: (col: 70, row: 37))),
+                ],
+            )"#,
+        )
+        .expect("a scenario file");
+        path
+    }
+
+    fn two_deck_battle(scratch: &Scratch, flags: &[&str]) -> (App, Entity) {
+        let scenario = two_decks(scratch);
+        laid_out_scenario(scratch, scenario.to_str().unwrap(), flags, |_| {})
+    }
+
+    fn select(app: &mut App, squads: &[SquadId]) {
+        app.world_mut().resource_mut::<Selection>().0 = squads.to_vec();
+    }
+
+    /// Turns the camera to `island` and returns the pixel of its `cell`.
+    fn pixel_of(app: &mut App, island: IslandId, cell: Cell) -> Vec2 {
+        let game = app.world().resource::<Match>();
+        let deck = &game.sim.islands()[usize::from(island.0)];
+        let at = game.sim.grid(island, Layer::Deck).centre(cell);
+        let centre = Vec2::new(metres(deck.centre.x), metres(deck.centre.y));
+        let point = Vec3::new(
+            metres(deck.centre.x + at.x),
+            metres(deck.deck_alt),
+            metres(deck.centre.y + at.y),
+        );
+        app.world_mut().write_message(LookAt {
+            x_m: centre.x,
+            y_m: centre.y,
+            distance_m: 400.0,
+        });
+        settle(app);
+        let world = app.world_mut();
+        let (camera, eye) = world
+            .query_filtered::<(&Camera, &GlobalTransform), With<Camera3d>>()
+            .single(world)
+            .unwrap();
+        camera.world_to_viewport(eye, point).expect("on screen")
+    }
+
+    /// A real right click on the deck of `island`.
+    fn right_click(app: &mut App, screen: Entity, island: IslandId, cell: Cell) {
+        let at = pixel_of(app, island, cell);
+        // The order's aim reads the window, which no plugin moves in a test.
+        app.world_mut()
+            .get_mut::<Window>(screen)
+            .expect("the window")
+            .set_cursor_position(Some(at));
+        point_at(app, screen, at);
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            mouse(app, MouseButton::Right, state);
+            app.update();
+        }
+    }
+
+    fn click_the_next_island(app: &mut App, screen: Entity) {
+        right_click(app, screen, VIGIL, Cell { col: 18, row: 17 });
+    }
+
+    fn click_its_own_island(app: &mut App, screen: Entity) {
+        right_click(app, screen, BELLWETHER, Cell { col: 40, row: 37 });
+    }
+
+    /// The line that says that an order had no way, while it is shown.
+    fn no_way_line(app: &mut App) -> Option<String> {
+        let world = app.world_mut();
+        let visibility = world
+            .query_filtered::<&Visibility, With<UnreachableLine>>()
+            .single(world)
+            .unwrap();
+        if *visibility == Visibility::Hidden {
+            return None;
+        }
+        text_of::<UnreachableLineText>(app).pop()
+    }
+
+    const NO_WAY: &str = "They can't get there.";
+
+    fn orders(app: &App) -> &[Action] {
+        &app.world().resource::<Match>().outbox
+    }
+
+    #[test]
+    fn a_click_on_the_next_island_says_at_once_that_they_cannot_get_there() {
+        let scratch = Scratch::new("no-way-running");
+        let (mut app, screen) = two_deck_battle(&scratch, &[]);
+        select(&mut app, &[ON_BELLWETHER]);
+        assert_eq!(no_way_line(&mut app), None);
+
+        click_the_next_island(&mut app, screen);
+
+        assert_eq!(no_way_line(&mut app).as_deref(), Some(NO_WAY));
+        assert!(
+            matches!(orders(&app), [Action::Move { to, .. }] if to.island == VIGIL),
+            "the refused order stays for the log: {:?}",
+            orders(&app)
+        );
+    }
+
+    #[test]
+    fn the_line_shows_in_a_pause_and_goes_there_after_three_seconds() {
+        let scratch = Scratch::new("no-way-paused");
+        let (mut app, screen) = two_deck_battle(&scratch, &[]);
+        select(&mut app, &[ON_BELLWETHER]);
+        app.world_mut().resource_mut::<BattlePace>().toggle_pause();
+
+        click_the_next_island(&mut app, screen);
+        assert_eq!(no_way_line(&mut app).as_deref(), Some(NO_WAY));
+
+        // 2.5 s of the 3 s.
+        let_time_run(&mut app, 50);
+        assert!(no_way_line(&mut app).is_some());
+        let_time_run(&mut app, 12);
+        assert_eq!(no_way_line(&mut app), None);
+    }
+
+    #[test]
+    fn a_further_refused_click_starts_the_lines_time_again() {
+        let scratch = Scratch::new("no-way-again");
+        let (mut app, screen) = two_deck_battle(&scratch, &[]);
+        select(&mut app, &[ON_BELLWETHER]);
+        click_the_next_island(&mut app, screen);
+        let_time_run(&mut app, 50);
+
+        click_the_next_island(&mut app, screen);
+        let_time_run(&mut app, 50);
+
+        assert!(no_way_line(&mut app).is_some());
+    }
+
+    #[test]
+    fn the_lines_time_is_the_players_at_double_speed_too() {
+        let scratch = Scratch::new("no-way-double");
+        let (mut app, screen) = two_deck_battle(&scratch, &[]);
+        select(&mut app, &[ON_BELLWETHER]);
+        app.world_mut()
+            .resource_mut::<Time<Virtual>>()
+            .set_relative_speed(2.0);
+
+        click_the_next_island(&mut app, screen);
+        let_time_run(&mut app, 50);
+
+        assert!(no_way_line(&mut app).is_some());
+    }
+
+    #[test]
+    fn the_line_goes_with_the_battles_end() {
+        let scratch = Scratch::new("no-way-surrender");
+        let (mut app, screen) = two_deck_battle(&scratch, &[]);
+        select(&mut app, &[ON_BELLWETHER]);
+        click_the_next_island(&mut app, screen);
+        assert!(no_way_line(&mut app).is_some());
+
+        let mut game = app.world_mut().resource_mut::<Match>();
+        game.outbox.push(Action::Surrender);
+        let_time_run(&mut app, 5);
+
+        assert_eq!(no_way_line(&mut app), None);
+    }
+
+    #[test]
+    fn the_line_does_not_wait_for_the_next_battle() {
+        let scratch = Scratch::new("no-way-left");
+        let (mut app, screen) = two_deck_battle(&scratch, &[]);
+        select(&mut app, &[ON_BELLWETHER]);
+        click_the_next_island(&mut app, screen);
+        assert!(app.world().resource::<UnreachableNotice>().is_shown());
+
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Home);
+        app.update();
+
+        assert!(!app.world().resource::<UnreachableNotice>().is_shown());
+    }
+
+    #[test]
+    fn an_order_that_is_taken_removes_the_line_at_once() {
+        let scratch = Scratch::new("no-way-taken");
+        let (mut app, screen) = two_deck_battle(&scratch, &[]);
+        select(&mut app, &[ON_BELLWETHER]);
+
+        click_the_next_island(&mut app, screen);
+        click_its_own_island(&mut app, screen);
+        assert_eq!(no_way_line(&mut app), None);
+
+        click_the_next_island(&mut app, screen);
+        tap(&mut app, KeyCode::KeyH);
+        assert_eq!(no_way_line(&mut app), None, "Hold is an order too");
+    }
+
+    #[test]
+    fn the_line_takes_no_pointer_and_lies_clear_of_the_other_lines() {
+        let scratch = Scratch::new("no-way-room");
+        let (mut app, screen) = two_deck_battle(&scratch, &["--paused-start"]);
+        for size in [SCREEN, UVec2::new(720, 400), UVec2::new(300, 400)] {
+            resize_view(&mut app, screen, size, 1.0);
+            settle(&mut app);
+            let line = rects::<With<UnreachableLineText>>(&mut app)[0];
+            let mut others = rects::<With<PausedStartText>>(&mut app);
+            others.extend(attack_move_hint(&mut app));
+            for other in others {
+                assert!(
+                    line.intersect(other).is_empty() && line.max.y <= other.min.y,
+                    "{line:?} against {other:?} in {size:?}"
+                );
+            }
+        }
+        assert_ignores_pointer::<UnreachableLine>(&mut app);
+    }
+
+    #[test]
+    fn an_island_name_does_not_move_for_the_line() {
+        let scratch = Scratch::new("no-way-names");
+        let (mut app, screen) = two_deck_battle(&scratch, &[]);
+        select(&mut app, &[ON_BELLWETHER]);
+        click_the_next_island(&mut app, screen);
+        let line = rects::<With<UnreachableLineText>>(&mut app)[0];
+        let_time_run(&mut app, 70);
+        assert_eq!(no_way_line(&mut app), None);
+        // Puts Vigil's name where the line comes.
+        let world = app.world_mut();
+        let (camera, eye) = world
+            .query_filtered::<(&Camera, &GlobalTransform), With<Camera3d>>()
+            .single(world)
+            .unwrap();
+        let ray = camera.viewport_to_world(eye, line.center()).unwrap();
+        let mut names = world.query::<(Entity, &IslandLabel, &mut WorldText)>();
+        let (name, _, mut anchor) = names
+            .iter_mut(world)
+            .find(|(_, label, _)| label.0 == VIGIL)
+            .unwrap();
+        anchor.point = ray.get_point(200.0);
+        anchor.offset_y = 0.0;
+        let_time_run(&mut app, 20);
+        let before = rect_on_screen(&app, name);
+        assert!(!before.intersect(line).is_empty(), "{before:?} {line:?}");
+
+        app.world_mut().resource_mut::<UnreachableNotice>().show();
+        let_time_run(&mut app, 20);
+
+        assert!(no_way_line(&mut app).is_some());
+        assert_eq!(rect_on_screen(&app, name), before);
+    }
+
+    #[test]
+    fn a_refused_first_order_leaves_the_battle_waiting_and_a_taken_one_begins_it() {
+        let scratch = Scratch::new("no-way-first");
+        let (mut app, screen) = two_deck_battle(&scratch, &["--paused-start"]);
+        select(&mut app, &[ON_BELLWETHER]);
+
+        click_the_next_island(&mut app, screen);
+        let_time_run(&mut app, 5);
+        assert_eq!(speed(&app), HomeSpeed::Paused);
+        assert_eq!(app.world().resource::<Match>().sim.tick(), 0);
+        assert!(no_way_line(&mut app).is_some());
+        assert!(paused_line(&mut app).is_some());
+
+        click_its_own_island(&mut app, screen);
+        assert_eq!(speed(&app), HomeSpeed::One);
+        assert_eq!(no_way_line(&mut app), None);
+    }
+
+    #[test]
+    fn squads_on_two_decks_get_the_line_for_either_deck_as_none_of_them_goes() {
+        for click_a_deck in [click_the_next_island, click_its_own_island] {
+            let scratch = Scratch::new("no-way-some");
+            let (mut app, screen) = two_deck_battle(&scratch, &[]);
+            select(&mut app, &[ON_BELLWETHER, ON_VIGIL]);
+
+            click_a_deck(&mut app, screen);
+            assert!(no_way_line(&mut app).is_some());
+
+            let_time_run(&mut app, 5);
+            let game = app.world().resource::<Match>();
+            for id in [ON_BELLWETHER, ON_VIGIL] {
+                assert_eq!(game.sim.squad(id).unwrap().order, Order::Idle);
+            }
+        }
+    }
+
+    #[test]
+    fn an_order_the_opponent_is_refused_shows_no_line() {
+        let scratch = Scratch::new("no-way-opponent");
+        let (mut app, _) = two_deck_battle(&scratch, &[]);
+        let tick = app.world().resource::<Match>().sim.tick();
+        let order = Action::Move {
+            squads: vec![SquadId(3)],
+            to: Dest {
+                island: VIGIL,
+                layer: Layer::Deck,
+                cell: Cell { col: 18, row: 17 },
+            },
+            attack: false,
+        };
+        let sim = &app.world().resource::<Match>().sim;
+        assert_eq!(sim.check(Seat::East, &order), Err(Refusal::Unreachable));
+        app.world_mut()
+            .resource_mut::<Driver>()
+            .script
+            .push_back(ScriptEvent {
+                tick,
+                act: ScriptAct::Cmd {
+                    seat: Seat::East,
+                    action: order,
+                },
+            });
+
+        let_time_run(&mut app, 3);
+
+        assert!(app.world().resource::<Driver>().script.is_empty());
+        assert_eq!(app.world().resource::<Match>().log.commands.len(), 1);
+        assert_eq!(no_way_line(&mut app), None);
     }
 }

@@ -8,7 +8,7 @@ Game features and bugs, by priority. Work top down within your line, skipping bl
 | --- | ---: | --- | --- |
 | [agent2] | 4 | Delivered R113–R117, R125–R127 and R132, the event cards and Echo line of R123, the Home look fixes R-LOOK-4, 8, 14, 16 and 18, window minimize, hide and drag, the small-window fit of the event cards (`r-event-card-fit`) and the plain Home launch (`r-home-default`). R118, the first half of R119, R129 and the Braid rules R151 to R153 are in main. So are saves from earlier rules, the ground height (R-GROUND-2 is left) and the rules and staged evenings of the Hearth lighting (R120). Next: save and load, then R121. R-LOOK-10 waits for R131 and R-LOOK-17 for B108. Packsmith R035–R037: the owner approved the live run on 2026-12-17 (arXiv, Crossref, at most 15 dollars in AI checks); it is in work, then R040 → R104. | Home rules, saves, interactive Bench, research, digest and Braid. Own the R104 switch, Home fixtures and Packsmith R035–R040 and R148–R149. Keep signed inputs and spend records with one producer. |
 | [agent3] | 4 | Reconcile the M013–M015 pilot with M012 framing. Resume U019 and the M005/U001 reference audit before U003. | Dressed Table M012–M021, Tally R146 and R161–R175, UI comparisons and all U boards. |
-| [agent4] | 3 | Delivered B014 to B017. BT-07 in work. BT-02 waits for DF-orc-1's word. B030 still needs the M3 Task 13 hands-on playtest. | B through B116, M011 and the live battle adapters R012–R013, R059 and R063–R065. |
+| [agent4] | 3 | Delivered B014 to B017. BT-07 in work. BT-02 waits for DF-orc-1's word. B030 still needs the M3 Task 13 hands-on playtest. | B through B116, M011 and the live battle adapters R012–R013, R059 and R065. |
 
 **Claims before assignments.** The owner starts the leads. Each lead runs its own Dark Factory flow. Check the three active manifests, the retired lane and the old controller, live journals, receipts and linked worktrees before dispatch. Preserve each existing branch through delivery, including work staged or verified off main. Never restart a blocked job automatically. For a new scope record one brief, linked task branch and claim beside the tag and in the journal. Remove finished rows and satisfied dependencies together. When a lane runs low, split the next planned work using its source IDs, scope and proof.
 
@@ -30,7 +30,7 @@ Read each arrow as a prerequisite for **completion**. A plus joins all listed in
 | Links | B053 → B054 → B055 → B056 + B057 → B058. B058 + B059 → B060. B058 + B061 → B062. B060 + B062 → B063. B065 → B066. B063 + B064 + B066 + B067 → B068. |
 | Ownership | B068 → B069 → B070 + B071. B071 → B072 → B073. B074 uses ownership and lift. B075 + B076 → B077. B079 → B080. B077 + B078 + B080 + B081 → B082. |
 | Bots and interface | B082 → B083 through B096 in bot order. B097 + B098 + B099 + B100 → B101. Split M8 into B102 + B104 → B105 → B106, B103 measures, B107 → B108 → B109, B110 results and B111 sound. B113 + B114 + B115 → B116 → M011. Retain soldier checks B067/B081/B100. |
-| Live adapters | B107 → R012 → R013. R012 + R062 → R059. B080 + B107 → R063. R059 + R063 → R064. R065 uses the soldier readout. [agent4] owns the live M12 remainder and coordinates the Home observer with [agent2]. |
+| Live adapters | B107 → R012 → R013. R012 + R062 → R059. R065 uses the soldier readout. [agent4] owns the live M12 remainder and coordinates the Home observer with [agent2]. |
 | Grey Table | R014 and both live controls meet at R027. R023 + R024 → R025 + R026 → R027. R027 + R050 → R051. Keep the two writers off each other’s input and view files. |
 | Tender and Say | R050 → R061. R060 + R061 + R062 + R051 → R066. Prepare R075 from landed saves. R076 → R078 + R079. R066 + R075 + R077 + R078 + R079 → R080. |
 | Close Month | R086 → R087 → R088 alongside R077 + R078 → R089. R080 + R088 + R089 → R090. |
@@ -123,9 +123,50 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ## Medium priority
 
+### Stair edge flips from run to run (agent2, 23/12/2026)
+
+- [ ] **[agent2]** In repeated captures of the same pass, pixels at one stair edge differ: up to 226 pixels in a picture,
+  52 of 80 pictures between three runs with the same settings. Not caused by Skip hidden things: the difference is
+  there without it. Cause not proven; one guess is the draw order of two touching surfaces. Films:
+  `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/occlusion/films/stairs-pass-*`.
+
+### Slow spots recorder, what stays open (agent4, 23/12/2026)
+
+- [ ] **[agent4]** **Prove `--slow-spots` in a real run.** `slow_spots.rs`. S. Never played. `pwq` playtest of an integration build → a slow place leaves `spot-01.png` of the window; TraceLab's `load_frames` reads `frames.csv`; `--rock-city --capture spot-01.ron` films the same place; Pause, Settings and a window without focus record nothing. Not seen either: whether 3 s of settling and the drop share of 60 % give too many or too few spots in play, and what the screenshot costs.
+
+### Real waterfall, what stays open (agent4, 23/12/2026)
+
+- [ ] **[agent4]** **The city archive R8c brings the waterfall's maps.** `water/fall/` with its five KTX2 files, named in `SHA256SUMS` alone; then pin R8c in `home/art/city.rs`. S. In the same commit lower the three quay lamps by 0.31 m, to the light of R8c's lanterns: `LAMPS` in `home/art/waterfall/light.rs` and in `home_waterfall.wesl`. Until then the Game tab has no Real waterfall row, the city keeps its painted fall and the log says `Home waterfall: today's fall, for the real one has no maps`. `pwq verify` → all four games of `tools/walk_home_waterfall.sh` run; without the maps it plays `without-maps` alone. With R8c the maps become mandatory in that walk: a city without `water/fall` fails it. Until then walk 69 with the maps is run alone, `focused-verify --run-indices 69` with `AETHERFALL_CITY_WALK_DIR`; never set that variable for a whole `verify`, where it counts for every walk.
+- [ ] **[agent4]** **Check the waterfall walk's boxes and limits on its first pictures.** `tools/check_home_waterfall.py`. S. The camera, both boxes and every limit are calculated or guessed; no walk has run yet. needs: the maps, or `AETHERFALL_CITY_WALK_DIR`.
+
+### Deep stone joints, what stays open (agent4, 23/12/2026)
+
+- [ ] **[agent4]** **Give the stairs a stone family of their own (reference 9).** The city release's maps, `STONE_FAMILIES` in `home/art/stone.rs`, `JointSheet` in `home/art/stone/joints.rs`. M. Until then the stairs wear the shared families, with their joints: those of a floor, laid smaller. needs: maps of the new family with a relief. `pwq verify` → a stair close to the camera shows the joints of reference 9.
+- [ ] **[agent4]** **Give the canal's stone deep joints.** Its colour maps are embedded in the models (`EMBEDDED_STONE` in `home/art/stone.rs`), so it has no relief and its joints stay flat beside the deep ones of the quays. M. needs: a relief for those maps, or the canal's models on the shared families. `pwq verify` → the canal's walls close to the camera.
+- [ ] **[agent4]** **Look at the joints close by again when the colour maps' far levels are repainted.** `slab_colour` in `assets/shaders/joint_depth.wesl` reads levels 3 and 6 of the colour maps at 5 m, and `reports/stone-from-afar/bake.py` repaints those levels. S. Measured on its trial maps: the stone in a joint gets 8 to 16 % darker against the slab, and the shallow edges lose their grain. needs: the repainted maps. `pwq verify` → floor and wall at 5 m beside today's pictures.
+- [ ] **[agent4]** **Test that the gardens do not weigh a map's relief.** `note_shared_map` in `home/art/gardens/swap.rs`: no test's city has a relief, so removing the line fails none. S. `pwq test` → a city with a relief weighs what it weighs without.
+- [ ] **[agent4]** **Finish the proof of the joints drawn only near the camera.** `home/art/stone/near.rs`, `home/art/stone/samples.rs`. S. Pictures and card time are proven (`reports/near-joints-proof/RESULT.md`). Open: the joints close by are still right after F3 and after a Settings Apply in the running game, no stone sample shows, and what measuring the cells costs the processor while the camera moves. `pwq verify` and a playtest of an integration build → pictures after both, and the processor's time in a moving film.
+- [ ] **[agent4]** **Draw the stone's fine grain only near the camera, by the same rule.** `home/art/stone/near.rs`, `home/art/stone/grain.rs`. M. `Band` and the cells know nothing of joints. Read first from which distance `near_stone.wesl` draws no grain. Cells are made only for the families with a `JointSheet`, and the grain lies on more stone than that. `pwq verify` → a film in and out with no change of the picture, and card time far off.
+
+### Clouds over the city (agent3, 24/12/2026)
+
+- [ ] **[agent3]** **Clouds over the city without Clouds Ultra.** The row is grey at Off, Low and High: only Ultra's sea of clouds has a wind that the shade can follow. `home/art/weather/cloud_shade.rs`. S. Wanted: the same days and shade at Low and High, with a wind of their own. needs: the owner's word that they want it there.
+- [ ] **[agent3]** **On macOS the clouds shade nothing, and nothing says so.** `home/art/weather/cloud_shade.rs`. S. Bevy 0.20.1 leaves a sun's pattern out where binding arrays are unusable (`clustered_decals_are_usable` in its `decal/clustered.rs`), but the row stays lit and the moon still dims. From reading, not from a run. Wanted: the row grey there, with its reason.
+- [ ] **[agent3]** **Two small steps of the city's clouds.** `home/art/weather/{sea,cloud_shade}.rs`. S. The upper cloud opens a little (0.35 to 0.26) as a storm begins on a clouded day, which only the playtest key does today; and coming back from F3 on a clouded night can show the moon at its full light for one frame. From reading, not from a run.
+
+### Fine stone grain (agent3, 24/12/2026)
+
+- [ ] **[agent2]** **The grain's two maps come with the city archive.** `modules/maps/near-stone-relief.ktx2` and `near-stone-surface.ktx2`, listed in `modules/maps.json` (bindings `grainReliefTexture`, `grainSurfaceTexture`, linear). S. Until then the installed city's stone stays plain up close and the log says so once. The pair in the accepted pictures is `subtle` of `reports/r8-candidate/evidence/limestone10/near/`: computed by its `src/near.py`, no picture and no scan, so its source text must say so. needs: the lead's choice between `subtle` and `strong` (a real scan, CC0: Poly Haven Rock 05, ambientCG Travertine 006) after two stills at 5 m. `pwq verify` → wall and floor at 5 m with the row on and off.
+- [ ] **[agent3]** **One shared type for the On/Off rows of the Game tab.** `home/art/stone/{joints,grain}.rs` and about seven more repeat the enum, its stored words, the unknown value's warning, the row and its condition almost word for word. M. Found by the review of `stone-grain`.
+
+### Black water after a Clouds switch (agent3, 23/12/2026)
+
+- [ ] **[agent3]** **The water is black for about a third of a second after Clouds is changed in Settings.** S. Shown in Home at 222 m, Gardens Ultra, TAA, by turning Clouds from High to Off: 8 to 11 frames of a 30 a second film. It is older than `garden-samples-rest`: the build before it shows it too, with an empty and with a filled shader store. Likely the water's pipeline for the camera's new look is still compiling when the gardens and the city are already drawn (`home/art/gardens/warming.rs` waits for the plants alone); not proven. Films and the counting script: `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/garden-samples/`. Wanted: the old water stays until the new one can be drawn.
+
 ### Home loading cover
 
-- [ ] **[agent4]** **B126 Set Home's loading cover limit from measured start times.** `scene/cover.rs`. The 10 s limit is an estimate. The longest start seen hit the old limit at 4.2 s. All 120 cold starts on `cce4af73` took 0.7 to 1.2 s and none was slow. Measure time to a complete picture in the new Rock City, then set the limit. Count `Home loading cover expired` warnings before every merge. The new city's cover wait has its own limit, `WAIT_LIMIT_S` of 60 s in `home/art/city.rs`, after which the city fails and the old city shows. It is an estimate until the same measurement sets it. S.
+- [ ] **[agent4]** **B126 Set Home's loading cover limit from measured start times.** `scene/cover.rs`. The limit is 20 s since 23/12/2026, because the cover also waits for the real waterfall: in 10 starts with empty shader caches it stood 8.1 to 10.8 s after `New Rock City shown` (8.08, 8.55, 9.26, 9.41, 9.46, 9.69, 10.03, 10.08, 10.21, 10.83 s), above the old 10 s estimate. Before the new city, the longest start seen hit an older limit at 4.2 s, and all 120 cold starts on `cce4af73` took 0.7 to 1.2 s. Still open: 20 s rests on those 10 starts alone. Measure time to a complete picture in the new Rock City, on slower machines too, then set the limit. Count `Home loading cover expired` warnings before every merge. The new city's cover wait has its own limit, `WAIT_LIMIT_S` of 60 s in `home/art/city.rs`, after which the city fails and the old city shows. It is an estimate until the same measurement sets it. S.
+- [ ] **[agent4]** **Count the wait for the close garden plants from the last file that arrived.** `home/art/gardens.rs` (`CLOSE_WAIT_LIMIT_S`), `home/art/gardens/swap.rs`. S. The wait counts from its start, so on 4 threads beside a compile 59 plant models "did not load in time" while files were still arriving. `pwq test` → a slow but steady load keeps every close mesh; a load that stops still gives up.
 
 ### [M4](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m4-economy-buildings-lift.md)
 
@@ -183,6 +224,8 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ## Low priority
 
+- [ ] **[agent4]** **Tooltips: the F7 and F8 windows and the read-only city names have none.** `home/preview.rs`, `home/art/city/names.rs`. S. Found in task `tooltips-city`.
+
 ### Rock City names and light, follow-ups (agent4, 2026-12-18)
 
 - [ ] **[agent3]** **Hidden district names still take room in the label fan.** `widgets.rs` (where the fan's labels are gathered), `home/districts.rs`. S. The six district blocks start hidden and their names with them, but the fan still places those names, so a visible chip can stand further from its building than it must (in the opening view two hidden ones have a place: The Roots and The Stillworks). Wanted: a hidden district name takes no room, and pressing F2 gives it one without the other names jumping. Then `walk_city_visit.sh` and `walk_home_new_city.sh` expect fewer (`--expect-shown`). Found in `city-blocks-hidden`, 22/12/2026.
@@ -196,8 +239,32 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
   Settings. Then the hint names a key that no longer opens the menu. Show the bound key.
   Found in the review of `task/f3-esc-hints`.
 
+### Time buttons, follow-up (23/12/2026)
+
+- [ ] `clock.fast_locked` in `data/home/text.ron` is not listed in `HUD_LINES` (`home/text.rs`), so a
+  text catalogue without it, or with a wrong placeholder for `{day}`, is not refused at load. S.
+
+### Bench panel and walk tests, follow-up (agent4, 23/12/2026)
+
+- [ ] **[agent4]** The Bench panel judges its picks when it opens, not again at Assign (`home/cards.rs`).
+  Aether spent meanwhile, for example on a shelf, gives an order that the rules refuse. Nothing is lost.
+  Judge them again at Assign, or build the panel anew when the ledger changes. S.
+- [ ] **[agent4]** One shared list of the settings lines a walk is expected to write, instead of a copy in
+  each of seventeen `tools/test_walk_*.py`. A new default setting now changes them all. S.
+
+### Battle clock, follow-up (agent4, 23/12/2026)
+
+- [ ] **[agent4]** In the opening pause of an F9 try-out, enemies in sight are hidden and cannot be targeted. Sight is
+  filled only inside a step (`af_sim/src/vision.rs`), and the player's mortar team sees 90 m while two enemy squads
+  stand 84 and 86 m away. A Weighing is not affected: the nearest enemy there is out of sight. Fill sight when a
+  match is set up; mind the hashes of tick 0. Found in review 1 of `task/battle-clock`. S.
+
 ### Pointer defects found in reviews (agent4, 2026-12-17)
 
+- [ ] **[agent4]** **A click where a destroyed enemy Pylon stood moves nobody.** `pick.rs`, `af_sim/src/command.rs`. S.
+  Found by reading in `task/battle-refused-order` (23/12/2026). The island's `holder` stays after its Pylon is
+  destroyed, so a right click or an attack-move click there becomes an attack, refused as `UnknownId`, and nothing is
+  said. Take it as a move to the ground.
 - [ ] **[agent4]** A battle click aims at the pointer’s final position in the frame. A button click can be lost when motion, press and release share a frame because release uses the previous frame’s hover map. Found by reading the code, only in frames long enough for a whole click (about 9 fps). Fix the slow frames. See `task/press-place` for why holding input back fails. Measured: 0 of 20 clicks on Minimize arrived when motion, press and release fell into one frame, on main `f3e11809` (`pwq verify` 806efe33) and with the new window dragging (5bd2ee80). By the code it concerns every button that acts on a click (windows, cards, notices, Pause, Settings), and only when the pointer reaches the button in that same frame. A pointer already resting on the button is not affected.
 - [ ] **[agent4]** **Two left-button gestures in one frame around Home windows.** S. Found in review of `0d3133c`, unseen in play. (1) A motionless header click followed by motion onto the Table can trigger any Home click, as on main, including selecting a hall, placing a shelf with the tool armed or going to the Weighing with the call banner shown. (2) A window drag loses a following Table click only if the whole click fits in the release frame. (3) Releasing and pressing the same header again frees the camera for that frame.
 - [ ] **[agent4]** **Low priority: at the closest zoom the selection ring leaves the ground too early.** `sync.rs` (`place_ring`, `close_ring`). S. As soon as the ground ring would be wider than 96 px, a 32 px ring facing the camera takes its place on the capsule, also while the feet are still in the picture. Older than BT-07, seen by DF-orc-1 in the march pictures of verify `05339b9d` (`squad-march-step7.png`). On 2026-12-17, DF-orc-1 decided to leave the orange capsule unchanged. The ground ring is 6.6 m wide. At 1280×720 it would be about 230 px wide at 25 m and 720 px wide at 8 m. The line would be 30 to 100 px thick and run into the labels. The real soldiers (B035) have a ring that fits their feet. Check it with B035 and delete this entry then.
@@ -231,6 +298,9 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 - [ ] **[agent4]** **B099 Enable --bot.** `driver.rs`, `args.rs`. `pwq test` → seat ownership. M7 T17. M.
 - [ ] **[agent4]** **B100 Exercise soldiers in bot replay.** `soldiers/formation.rs`. `pwq test` → recorded bot loss parity. M3R T8. M.
 - [ ] **[agent4]** **B101 Measure balance and timing.** `pwq.json`. `pwq verify` → bot-match plus batch and duel report. M7 T18. L. Serial, final measurements.
+- [ ] **[agent4]** **A mortar on a 60 m spire may find no place to go.** `af_bot/src/orders.rs` (`firing_spot`). S. Let the fallback choose among all walkable cells, not among the search points alone. `pwq test` → a mortar there gets an order.
+- [ ] **[agent4]** **A mortar between two standing enemies may swing to and fro.** `af_bot/src/orders.rs`. S. Give no order when its place already reaches any seen enemy. `pwq test` → it stays put.
+- [ ] **[agent4]** **The app's warning about the opponent would repeat if a deck were ever split.** `crates/aetherfall/src/driver.rs` (`Opponent::orders`). S. Warn once a battle.
 
 ### [M8](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m8-interface-playtest.md)
 
@@ -284,11 +354,11 @@ Packsmith T8–9 and the R001–R004 fixes landed at `e56e823`. Packsmith main `
 ### [M12](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m12-tender-call-match.md) · 3 Tender
 
 - [ ] **[agent4]** **R059 Supply weighing request to B.** `flow.rs`. `pwq test` → T5 standard start. M12 T8 · 3 Tender. M. Coordinate Home call sites with [agent2].
-- [ ] **[agent4]** **R063 Add Back to Table and extra lines via B.** `screens.rs`, `menu.rs`. `pwq test` → battle-only results unchanged. M12 T12 · 3 Tender. M. Serial, results adapter. Coordinate Home call sites with [agent2].
-- [ ] **[agent4]** **R064 Record return in Home.** `home/travel.rs`. `pwq test` → observer applies two lines once. M12 T13 · 3 Tender. M. Live observer, capture and application on return require the live return interface.
+- [ ] **[agent4]** **The way into and out of the Weighing has no fade, and the gate reads day 16.** `home/travel.rs`, `home/hud.rs` (`clock_text`). S. The scene cuts from Home to the battle and back. While the result is awaited the date reads "day 16, Dawn", and the Docket agrees; the plan of M12 T13 wanted "day 15, Night". Ask the owner whether the fade is wanted, and keep or drop the date rule. Say on the result card when the result could not be saved. Source: review 2 of `a3-there-and-back`, 23/12/2026.
+- [ ] **[agent4]** **The Home skeleton walk still looks for the hidden walkers.** `tools/walk_home_skeleton.sh` line 206 and the comments at 165 to 168. S. Since `unseen-work-1` nobody is spawned while the old city is hidden: the walk must demand `Home life: concealed, nobody spawned` instead of the line with 200 people. Until then `verify` fails on this walk. Changed right after `clouds-ultra-default`, which holds the file.
 - [ ] **[agent4]** **R065 Expose visor lights and avatar text via B.** `readout.rs`, `data/text.ron`. `pwq verify` → visor. M12 T14 · 3 Tender. M. Coordinate Home call sites with [agent2].
 
-**M12 deferred battle scope.** Retain R053's `af_home/report.rs` work (`AnchorTally` and `report_from_match` on a real finished `Sim`), R058's `home-run --bots SEED` with a real bot Weighing, R059's standard East start and menu-start hash comparison, R062's actual match fade and handover, R063–R065's Results, return/observer and visor work, and R066's full live `home-call` walk through surrender and return. Keep the real end-to-end proofs open, including the two result lines, exactly-once recording at day 16, live app log versus headless replay hashes, and the bot proof through tick 3,840. Test and staged Home reports are explicit fixtures. Never substitute fixture outcomes for a real battle or a live report, including on ordinary startup, at the Call or when continuing a real save.
+**M12 deferred battle scope.** Retain R053's `af_home/report.rs` work (`AnchorTally` and `report_from_match` on a real finished `Sim`), R058's `home-run --bots SEED` with a real bot Weighing, R059's standard East start and menu-start hash comparison, R065's visor work, and R066's full live `home-call` walk through surrender and return. Keep the real end-to-end proofs open, including the two result lines, exactly-once recording at day 16, live app log versus headless replay hashes, and the bot proof through tick 3,840. Test and staged Home reports are explicit fixtures. Never substitute fixture outcomes for a real battle or a live report, including on ordinary startup, at the Call or when continuing a real save.
 
 ### [M13](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-11-home-slice-m13-say-covenant-save.md) · 6 Say
 
@@ -332,6 +402,10 @@ Use deterministic Home reports from R053–R058 for the Say matrix, staged saves
 **M18 deferred battle scope.** Once live match returns work, collect real full-Month playtests and measures including five new testers for T9 and the learning test, T10 coverage from real Months, and the human T11 and T14 verdicts. Retain the planned full-Month listening at 1× and 3×, both battle crossfades, battle bed isolation and live return, and any replay transition proof that requires real battle. Fixture walks can prove Home behavior and the measures format only.
 
 ## Low priority
+
+### Plain green ground in gardens and lawns, close up (agent2, 23/12/2026)
+
+- [ ] **[agent2]** **The ground under the garden plants is one plain green with a hard edge, no blade and no soil; close up it looks drawn.** Seen in the flower bed beside the Weigh House at 20 m and in the two beds beside the great stairs at 40 m. Give it real turf and soil (from the Roadside set, in the city archive, no LFS), after the speed work.
 
 ### Home look defects found in walks and reviews (agent2, 2026-12-15)
 

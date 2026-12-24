@@ -46,7 +46,7 @@ assert {entry.name for entry in out.iterdir()} == {
     "data", "launch-table-pilot", ".capture-start"
 }
 assert (out / "data/aetherfall/settings.txt").read_text() == (
-    "display.mode = windowed\ndisplay.size = 1280x720\ngame.gardens = off\n"
+    "display.mode = windowed\ndisplay.size = 1280x720\ngame.gardens = off\ngame.clouds = off\ngame.tooltips = off\n"
 )
 (out / "steps.txt").write_text(options["-i"])
 

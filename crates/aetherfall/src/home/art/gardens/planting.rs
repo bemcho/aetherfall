@@ -11,7 +11,8 @@
 //!
 //! At Ultra from a release with a close tier a species whose close mesh can be had is planted with
 //! it, and every range follows the lines of the picture drawn (`tiers.rs`). Each plant keeps what its
-//! range was made from, so that another picture rewrites the ranges and nothing else.
+//! range was made from, so that another picture rewrites the ranges and nothing else. A plant whose
+//! release knows how far its shadow goes gives each of its meshes that length (`shadow_maps.rs`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,26 +22,49 @@ use bevy::{
         primitives::Aabb,
         visibility::{NoAutoAabb, VisibilityRange},
     },
+    ecs::bundle::NoBundleEffect,
     gltf::GltfAssetLabel,
     light::TransmittedShadowReceiver,
     math::Vec3A,
     prelude::*,
-    render::storage::ShaderBuffer,
 };
 
 use super::{
     GardenChoice,
-    layout::{GardenRelease, PerTier, Plant, SpeciesBounds, Tier, species_file},
-    tiers::{Finest, SizeClass, ViewLines, projected_size, tier_ranges},
-    wind::{BREEZE, GardenMaterial, SWAY_SHARE, WindUniform, garden_material},
+    casting::ThrowsNoShadow,
+    far::FarGreen,
+    layout::{GardenRelease, Plant, SpeciesBounds, Tier, species_file},
+    shadow_maps::{StandInForm, TracedShadow},
+    tiers::{
+        Finest, SizeClass, ViewLines, ended_by, gone_to_its_far_shape, projected_size, tier_ranges,
+    },
+    wind::{BREEZE, GardenMaterial, WindUniform, farthest_bend_share, garden_material},
 };
 use crate::home::art::city::{GARDENS_SOURCE, HeldForFirstPicture};
 
 /// The side of a chunk's square cell, in metres.
-const CELL_M: f32 = 64.0;
+pub(super) const CELL_M: f32 = 64.0;
 /// Ultra shades the back of a leaf that lets light through by the sun's shadows, in every tier, so
 /// that a switch changes no light. The owner judges it from pictures.
 pub(super) const ULTRA_SHADES_LEAF_BACKS: bool = true;
+/// The kinds whose detail mesh looks different from their close mesh over 80 pixels, or has not been
+/// shown to look the same (judged from pictures of release r8b, 23/12/2026). A release that mends a
+/// kind's detail mesh takes it off this list, as r8e1 did with the olive.
+const DETAIL_MESH_LOOKS_DIFFERENT: [&str; 8] = [
+    "dandelion-broom",
+    "dogrose-lilac-purple",
+    "drygrass",
+    "glowweed",
+    "juniper",
+    "vine-mat",
+    "wisteria-mat",
+    "wormwood",
+];
+/// The kinds whose detail mesh looks like their close mesh at 300 pixels too: the lean cypress of
+/// release r8e1 (the owner saw no difference beside 225, 24/12/2026).
+const DETAIL_MESH_HOLDS_NEARER: [&str; 1] = ["cypress"];
+/// What starts the name of each of the beds' sheets of soil and moss, one kind for each cell.
+const SOIL_SHEET: &str = "bed-";
 /// The reflectance of every garden plant, in place of its file's 0.4 to 0.5, at which the ambient
 /// and sun gloss lies on the leaves as a grey veil.
 pub(super) const PLANT_REFLECTANCE: f32 = 0.2;
@@ -87,26 +111,77 @@ impl<'a> Ranging<'a> {
     }
 
     fn finest_of(&self, species: &str) -> Finest {
-        if self.close.contains(species) {
-            Finest::Close
-        } else {
+        if !self.close.contains(species) {
             Finest::Detail
+        } else if DETAIL_MESH_LOOKS_DIFFERENT.contains(&species) {
+            Finest::CloseForLonger
+        } else if DETAIL_MESH_HOLDS_NEARER.contains(&species) {
+            Finest::CloseOnlyNear
+        } else {
+            Finest::Close
         }
     }
+}
+
+/// Whether `species` is the soil or the moss of one cell's beds. It lies on the terraces, so its box
+/// is as high as they are, and no plant stands up in it.
+pub(in crate::home) fn is_soil_sheet(species: &str) -> bool {
+    species.starts_with(SOIL_SHEET)
 }
 
 /// What a planted mesh's range is made from, besides its root's choice and the picture's lines.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub(super) struct Ranged {
     pub(super) tier: Tier,
+    reach: PlantReach,
+}
+
+/// What of a plant decides how far each of its meshes shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PlantReach {
     finest: Finest,
     class: SizeClass,
+    far_shape: Option<Relief>,
+}
+
+/// Where a plant's far shape takes over from it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Relief {
+    /// From the shape's middle.
+    from_m: f32,
+    /// The farthest from that middle that the plant may stand.
+    radius_m: f32,
+}
+
+impl PlantReach {
+    fn of(plant: &Plant, release: &GardenRelease, ranging: Ranging<'_>) -> Self {
+        Self {
+            finest: ranging.finest_of(&plant.species),
+            class: SizeClass::of(projected_size(plant.radius, plant.height)),
+            far_shape: release.far_shape_of(plant).map(|shape| Relief {
+                from_m: shape.from_m,
+                radius_m: shape.radius_m(),
+            }),
+        }
+    }
+
+    /// The meshes `choice` draws in a picture `lines` high, each with its range, nearest first.
+    fn ranges(self, choice: GardenChoice, lines: ViewLines) -> Vec<(Tier, VisibilityRange)> {
+        let ranges = tier_ranges(choice, lines, self.finest, self.class);
+        match self.far_shape {
+            Some(Relief { from_m, radius_m }) if choice.draws_far_shapes() => {
+                ended_by(&gone_to_its_far_shape(from_m, radius_m), ranges)
+            }
+            _ => ranges,
+        }
+    }
 }
 
 impl Ranged {
     /// The range `choice` shows this mesh over in a picture `lines` high, if it draws its tier.
     fn range(self, choice: GardenChoice, lines: ViewLines) -> Option<VisibilityRange> {
-        tier_ranges(choice, lines, self.finest, self.class)
+        self.reach
+            .ranges(choice, lines)
             .into_iter()
             .find_map(|(tier, range)| (tier == self.tier).then_some(range))
     }
@@ -131,7 +206,7 @@ pub(in crate::home) struct GardenDecoration(
             reason = "only tests and a debugger tell one plant from another"
         )
     )]
-    pub(super) String,
+    pub(in crate::home) String,
 );
 
 /// The shared handles of one species in one tier.
@@ -224,10 +299,30 @@ impl GardenSpecies {
         self.0.remove(&(Tier::Close, species.to_owned()));
     }
 
+    /// The `share` of the glow that `species` has from afar, once its surface is adopted.
+    pub(super) fn far_glow(&self, species: &str, share: f32) -> Option<LinearRgba> {
+        self.0
+            .get(&(Tier::Distance, species.to_owned()))
+            .filter(|meshes| meshes.adopted)
+            .map(|meshes| meshes.glow_at(share))
+    }
+
     /// The meshes `planted` is drawn from, if they have been asked for.
     fn drawing(&self, planted: &PlantedMesh<'_>) -> Option<&SpeciesMeshes> {
         self.0
             .get(&(planted.ranged.tier, planted.species.to_owned()))
+    }
+
+    /// What stands in for `planted` in the coarser shadow maps: a close mesh's detail mesh.
+    fn stand_in_form(&self, planted: &PlantedMesh<'_>) -> Option<StandInForm> {
+        let (transform, aabb) = planted.detail?;
+        let meshes = self.0.get(&(Tier::Detail, planted.species.to_owned()))?;
+        Some(StandInForm {
+            mesh: meshes.mesh.clone(),
+            material: meshes.material.clone(),
+            transform,
+            aabb,
+        })
     }
 }
 
@@ -236,7 +331,7 @@ impl GardenSpecies {
 pub(super) struct MeshRequests<'a> {
     pub(super) release: &'a GardenRelease,
     pub(super) choice: GardenChoice,
-    pub(super) clock: &'a Handle<ShaderBuffer>,
+    pub(super) clock: &'a Handle<Image>,
     pub(super) server: &'a AssetServer,
     pub(super) materials: &'a mut Assets<GardenMaterial>,
     pub(super) species: &'a mut GardenSpecies,
@@ -268,7 +363,7 @@ impl MeshRequests<'_> {
         else {
             return;
         };
-        let wind = WindUniform::of_species(bounds, self.choice.breeze());
+        let wind = WindUniform::of_species(bounds, self.choice.breeze()).with_crown_of(name);
         let meshes = self
             .species
             .0
@@ -289,7 +384,7 @@ fn species_meshes(
     tier: Tier,
     species: &str,
     wind: WindUniform,
-    clock: Handle<ShaderBuffer>,
+    clock: Handle<Image>,
     server: &AssetServer,
     materials: &mut Assets<GardenMaterial>,
 ) -> SpeciesMeshes {
@@ -338,6 +433,8 @@ pub(super) fn adopt_surfaces(
             material.base = surface.clone();
             material.base.reflectance = PLANT_REFLECTANCE;
             material.base.diffuse_transmission = meshes.leaf_light;
+            // Both sides of a leaf lie at one place, where one look at the sun does for both.
+            material.base.thickness = 0.0;
             meshes.full_glow = surface.emissive;
             meshes.adopted = true;
         }
@@ -373,6 +470,10 @@ pub(super) struct PlantedMesh<'a> {
     pub(super) transform: Transform,
     pub(super) range: VisibilityRange,
     pub(super) aabb: Aabb,
+    /// How far the plant's shadow goes, where the release knows it.
+    pub(super) traced: Option<TracedShadow>,
+    /// Where a close mesh's plant has its detail mesh, and that mesh's bounds.
+    detail: Option<(Transform, Aabb)>,
 }
 
 /// The meshes of one cell.
@@ -396,7 +497,7 @@ pub(super) fn chunk_plans<'r>(
     }
     cells
         .into_iter()
-        .map(|((x, y), plants)| chunk_plan(IVec2::new(x, y), &plants, &release.species, ranging))
+        .map(|((x, y), plants)| chunk_plan(IVec2::new(x, y), &plants, release, ranging))
         .collect()
 }
 
@@ -410,7 +511,7 @@ pub(super) fn cell_of(plant: &Plant) -> IVec2 {
 fn chunk_plan<'a>(
     cell: IVec2,
     plants: &[&'a Plant],
-    species: &BTreeMap<String, PerTier<SpeciesBounds>>,
+    release: &GardenRelease,
     ranging: Ranging<'_>,
 ) -> ChunkPlan<'a> {
     let middle = Vec3::new(
@@ -423,29 +524,37 @@ fn chunk_plan<'a>(
     // The release check holds every plant's species to the species list.
     for (plant, bounds) in plants
         .iter()
-        .filter_map(|plant| Some((*plant, species.get(&plant.species)?)))
+        .filter_map(|plant| Some((*plant, release.species.get(&plant.species)?)))
     {
-        let class = SizeClass::of(projected_size(plant.radius, plant.height));
-        let finest = ranging.finest_of(&plant.species);
-        for (tier, range) in tier_ranges(ranging.choice, ranging.lines, finest, class) {
-            // The release check gives every planted tier its place and bounds.
-            let (Some(transform), Some(bounds)) =
-                (plant_transform(plant, tier, middle), bounds.of(tier))
-            else {
+        let reach = PlantReach::of(plant, release, ranging);
+        let traced = release
+            .traced_shadow(plant)
+            .map(|(length_m, to_sun)| TracedShadow {
+                length_m,
+                to_sun: to_sun.into(),
+            });
+        // The release check gives every planted tier its place and bounds.
+        let placed = |tier| {
+            let transform = plant_transform(plant, tier, middle)?;
+            let aabb = swaying_bounds(bounds.of(tier)?, transform.scale);
+            Some((transform, aabb))
+        };
+        for (tier, range) in reach.ranges(ranging.choice, ranging.lines) {
+            let Some((transform, aabb)) = placed(tier) else {
                 continue;
             };
             reach_m = reach_m.max(transform.translation.length() + range.end_margin.end);
             meshes.push(PlantedMesh {
                 name: format!("{} {}", plant.id, tier.name()),
-                ranged: Ranged {
-                    tier,
-                    finest,
-                    class,
-                },
+                ranged: Ranged { tier, reach },
                 species: &plant.species,
-                aabb: swaying_bounds(bounds, transform.scale),
+                aabb,
                 transform,
                 range,
+                traced,
+                detail: (tier == Tier::Close)
+                    .then(|| placed(Tier::Detail))
+                    .flatten(),
             });
         }
     }
@@ -468,36 +577,56 @@ pub(super) fn plant_transform(plant: &Plant, tier: Tier, middle: Vec3) -> Option
     })
 }
 
-/// The mesh's bounds widened by the farthest the wind can push its free end: `SWAY_SHARE` of the
-/// plant's height in metres, in the mesh's horizontal units. The wind bends a point toward the
-/// height of the root and never past it, so the height stays, for a mesh that does not end below
-/// its root (the layout checker refuses one). `scale` is the plant's mesh scale.
+/// The farthest the wind can push a point of the mesh aside, in the mesh's horizontal units:
+/// its bend share at the plant's height in metres, of the end of the mesh farthest from the root.
+/// `scale` is the plant's mesh scale.
+fn farthest_sway(bounds: &SpeciesBounds, scale: Vec3) -> f32 {
+    let farthest_from_root = bounds.base.abs().max((bounds.base + bounds.height).abs());
+    let share = farthest_bend_share(bounds, bounds.height * scale.y);
+    share * farthest_from_root * scale.y / scale.x
+}
+
+/// The mesh's bounds widened by that sway, for culling. The wind bends a point toward the height of
+/// the root and never past it, so the height stays, for a mesh that does not end below its root
+/// (the layout checker refuses one). One that starts above its root may dip under its box, by
+/// about 6 mm in release r8b. Each tier has the box of its own mesh, as the shader bends each by
+/// its own height.
 pub(super) fn swaying_bounds(bounds: &SpeciesBounds, scale: Vec3) -> Aabb {
-    let sway = SWAY_SHARE * bounds.height * scale.y / scale.x;
-    let half_width = bounds.radius + sway;
+    let half_width = bounds.radius + farthest_sway(bounds, scale);
     Aabb::from_min_max(
         Vec3::new(-half_width, bounds.base, -half_width),
         Vec3::new(half_width, bounds.base + bounds.height, half_width),
     )
 }
 
+/// The bounds of the mesh that `swaying_bounds` made `swaying` for, at the same `scale`.
+fn mesh_bounds_of(swaying: &Aabb, scale: Vec3) -> SpeciesBounds {
+    let mut bounds = SpeciesBounds {
+        radius: 0.0,
+        base: swaying.center.y - swaying.half_extents.y,
+        height: 2.0 * swaying.half_extents.y,
+    };
+    bounds.radius = swaying.half_extents.x - farthest_sway(&bounds, scale);
+    bounds
+}
+
 /// The farthest a tree bends in the wind the gardens stand in, as a share of its height:
 /// `garden_motion.wesl`'s strongest gust, 2.4, times its 0.022 for plants of 3.8 m or more. A lower
-/// tree bends up to 0.4 m further, within the room the camera keeps over every crown.
+/// one bends up to about half a metre further, within the room the camera keeps over every crown.
 const TREE_BEND_SHARE: f32 = 2.4 * 0.022 * BREEZE;
 
-/// A tree's bounds as far as it bends in that wind. `swaying` is what `swaying_bounds` made for a
-/// mesh of this `scale`, no other box: it leaves room for the most the shader can push any plant,
-/// right for culling, but about a tree's own height wide.
+/// A tree's crown for the camera: its mesh as far as such a tree bends in that wind. `swaying` is
+/// what `swaying_bounds` made for a mesh of this `scale`, no other box: it holds the farthest any
+/// plant is pushed, right for culling, but up to a third of a low plant's height to each side.
 pub(in crate::home) fn bending_tree_bounds(swaying: &Aabb, scale: Vec3) -> Aabb {
-    let height = 2.0 * swaying.half_extents.y;
-    let spare = (SWAY_SHARE - TREE_BEND_SHARE) * height * scale.y / scale.x;
+    let mesh = mesh_bounds_of(swaying, scale);
     debug_assert!(
-        spare < swaying.half_extents.x,
+        mesh.radius > 0.0,
         "not a box of swaying_bounds: {swaying:?}"
     );
+    let half_width = mesh.radius + TREE_BEND_SHARE * mesh.height * scale.y / scale.x;
     Aabb {
-        half_extents: swaying.half_extents - Vec3A::new(spare, 0.0, spare),
+        half_extents: Vec3A::new(half_width, swaying.half_extents.y, half_width),
         ..*swaying
     }
 }
@@ -513,6 +642,42 @@ pub(in crate::home) fn swaying_tree_box(radius: f32, scale: Vec3) -> Aabb {
     swaying_bounds(&bounds, scale)
 }
 
+/// One mesh of a plant of an installed release, in the bounds and the place it has in the game.
+#[cfg(test)]
+pub(in crate::home) struct InstalledPlant {
+    pub(in crate::home) mesh_file: String,
+    pub(in crate::home) bounds: Aabb,
+    pub(in crate::home) placed: Transform,
+    /// The plant's size as the layout gives it.
+    pub(in crate::home) height_m: f32,
+    pub(in crate::home) radius_m: f32,
+}
+
+/// The meshes of all tiers of the plants of the release in `folder`, the city's origin at the
+/// world's.
+#[cfg(test)]
+pub(in crate::home) fn installed_plants(folder: &std::path::Path) -> Vec<InstalledPlant> {
+    let release = super::layout::read_release(folder).unwrap();
+    let installed = |(plant, tier): (&Plant, Tier)| {
+        let placed = plant_transform(plant, tier, Vec3::ZERO)?;
+        let bounds = release.species[&plant.species].of(tier)?;
+        Some(InstalledPlant {
+            mesh_file: species_file(tier, &plant.species),
+            bounds: swaying_bounds(bounds, placed.scale),
+            placed,
+            height_m: plant.height,
+            radius_m: plant.radius,
+        })
+    };
+    let meshes = |plant| Tier::ALL.map(|tier| (plant, tier));
+    release
+        .plants
+        .iter()
+        .flat_map(meshes)
+        .filter_map(installed)
+        .collect()
+}
+
 /// Spawns `release` as `choice` asks under the city root `city`, ranged for a picture `lines` high.
 /// A mesh not requested is left out. A plant whose leaves let light through takes the sun's shadows
 /// on their backs too, where [`ULTRA_SHADES_LEAF_BACKS`].
@@ -523,6 +688,7 @@ pub(super) fn plant(
     choice: GardenChoice,
     lines: ViewLines,
     species: &GardenSpecies,
+    far: &FarGreen,
 ) {
     let close = species.close_species();
     let ranging = Ranging::new(release, choice, lines, &close);
@@ -551,24 +717,70 @@ pub(super) fn plant(
                 Visibility::Inherited,
             ))
             .id();
-        let (lit_through, opaque): (Vec<_>, Vec<_>) = chunk
-            .meshes
-            .into_iter()
-            .filter_map(|planted| species.drawing(&planted).map(|meshes| (planted, meshes)))
-            .partition(|(_, meshes)| ULTRA_SHADES_LEAF_BACKS && meshes.lets_light_through());
-        let bundles = |drawn: Vec<(PlantedMesh<'_>, &SpeciesMeshes)>| -> Vec<PlantBundle> {
-            drawn
-                .into_iter()
-                .map(|(planted, meshes)| plant_bundle(chunk_entity, planted, meshes))
-                .collect()
-        };
-        commands.spawn_batch(bundles(opaque));
-        let shaded: Vec<_> = bundles(lit_through)
-            .into_iter()
-            .map(|bundle| (bundle, TransmittedShadowReceiver))
-            .collect();
-        commands.spawn_batch(shaded);
+        let mut close = Vec::new();
+        let mut others = Vec::new();
+        for planted in chunk.meshes {
+            let Some(meshes) = species.drawing(&planted) else {
+                continue;
+            };
+            let form = species.stand_in_form(&planted);
+            let parts = OptionalParts {
+                lit_through: ULTRA_SHADES_LEAF_BACKS && meshes.lets_light_through(),
+                traced: planted.traced,
+            };
+            let bundle = plant_bundle(chunk_entity, planted, meshes);
+            match form {
+                Some(form) => close.push((parts, (bundle, form))),
+                None => others.push((parts, bundle)),
+            }
+        }
+        spawn_plants(commands, close);
+        spawn_plants(commands, others);
     }
+    far.plant(commands, root, release);
+}
+
+/// What only some plant meshes spawn with.
+#[derive(Clone, Copy)]
+struct OptionalParts {
+    /// Whether its leaves take the sun's shadows on their backs too.
+    lit_through: bool,
+    traced: Option<TracedShadow>,
+}
+
+/// Spawns `plants`, each with the parts it has. A batch is of one set of components, so they are
+/// parted by what they have.
+fn spawn_plants<B: Bundle<Effect: NoBundleEffect>>(
+    commands: &mut Commands,
+    plants: Vec<(OptionalParts, B)>,
+) {
+    let mut traced = Vec::new();
+    let mut untraced = Vec::new();
+    for (parts, plant) in plants {
+        match parts.traced {
+            Some(shadow) => traced.push((parts.lit_through, (plant, shadow))),
+            None => untraced.push((parts.lit_through, plant)),
+        }
+    }
+    spawn_by_leaf_light(commands, traced);
+    spawn_by_leaf_light(commands, untraced);
+}
+
+/// Spawns `plants`, each told whether its leaves take the sun's shadows on their backs too.
+fn spawn_by_leaf_light<B: Bundle<Effect: NoBundleEffect>>(
+    commands: &mut Commands,
+    plants: Vec<(bool, B)>,
+) {
+    let (lit_through, opaque): (Vec<_>, Vec<_>) = plants
+        .into_iter()
+        .partition(|(lit_through, _)| *lit_through);
+    let shaded: Vec<_> = lit_through
+        .into_iter()
+        .map(|(_, plant)| (plant, TransmittedShadowReceiver))
+        .collect();
+    commands.spawn_batch(shaded);
+    let opaque: Vec<_> = opaque.into_iter().map(|(_, plant)| plant).collect();
+    commands.spawn_batch(opaque);
 }
 
 /// What one plant mesh spawns with.
@@ -583,6 +795,7 @@ type PlantBundle = (
     Ranged,
     Aabb,
     NoAutoAabb,
+    ThrowsNoShadow,
     Pickable,
 );
 
@@ -598,6 +811,8 @@ fn plant_bundle(chunk: Entity, planted: PlantedMesh<'_>, meshes: &SpeciesMeshes)
         planted.ranged,
         planted.aabb,
         NoAutoAabb,
+        // Until the camera is near (`casting.rs`).
+        ThrowsNoShadow::default(),
         Pickable::IGNORE,
     )
 }
@@ -642,9 +857,55 @@ pub(super) fn chunk_in_reach(middle: Vec3, reach_m: f32, cameras: &[Vec3]) -> bo
 
 #[cfg(test)]
 mod tests {
-    use super::super::layout::{GardenError, fixtures, read_release};
+    use super::super::layout::{GardenError, PerTier, fixtures, read_release};
     use super::*;
     use crate::tests::Scratch;
+
+    #[test]
+    fn a_plant_is_ranged_with_a_close_mesh_only_where_its_species_has_one() {
+        let close: BTreeSet<String> = ["boxwood".to_owned()].into();
+        let ranging = Ranging {
+            choice: GardenChoice::Ultra,
+            lines: ViewLines::default(),
+            close: &close,
+        };
+        assert_eq!(ranging.finest_of("boxwood"), Finest::Close);
+        assert_eq!(ranging.finest_of("holm-oak"), Finest::Detail);
+        assert_eq!(ranging.finest_of("olive"), Finest::Detail);
+    }
+
+    #[test]
+    fn a_plant_whose_detail_mesh_looks_different_keeps_its_close_mesh_for_longer() {
+        let kinds = ["glowweed", "wormwood", "wormwood-green", "bed-moss-p1m2"];
+        let close: BTreeSet<String> = kinds.map(str::to_owned).into();
+        let ranging = Ranging {
+            choice: GardenChoice::Ultra,
+            lines: ViewLines::default(),
+            close: &close,
+        };
+        assert_eq!(
+            kinds.map(|species| ranging.finest_of(species)),
+            [
+                Finest::CloseForLonger,
+                Finest::CloseForLonger,
+                Finest::Close,
+                Finest::Close
+            ]
+        );
+    }
+
+    #[test]
+    fn the_cypress_gives_way_to_its_lean_mesh_sooner_than_the_other_trees() {
+        let close: BTreeSet<String> = ["cypress", "holm-oak", "olive"].map(str::to_owned).into();
+        let ranging = Ranging {
+            choice: GardenChoice::Ultra,
+            lines: ViewLines::default(),
+            close: &close,
+        };
+        assert_eq!(ranging.finest_of("cypress"), Finest::CloseOnlyNear);
+        assert_eq!(ranging.finest_of("holm-oak"), Finest::Close);
+        assert_eq!(ranging.finest_of("olive"), Finest::Close);
+    }
 
     fn plant_at(east: f32, south: f32) -> Plant {
         Plant {
@@ -665,6 +926,8 @@ mod tests {
                 detail: [4.0, 10.0],
                 distance: [4.2, 10.5],
             },
+            far: None,
+            shadow_m: None,
         }
     }
 
@@ -725,6 +988,36 @@ mod tests {
     }
 
     #[test]
+    fn a_close_mesh_and_no_other_knows_where_its_plant_has_the_detail_mesh() {
+        let scratch = Scratch::new("gardens-plan-detail-places");
+        fixtures::write_close_release(&scratch.0);
+        let release = read_release(&scratch.0).expect("the close fixture");
+        let close = usable_close(&release);
+        let ranging = Ranging::new(&release, GardenChoice::Ultra, ViewLines::L1440, &close);
+        let meshes: Vec<_> = chunk_plans(&release, ranging)
+            .into_iter()
+            .flat_map(|chunk| chunk.meshes)
+            .collect();
+        let plant_of = |mesh: &PlantedMesh<'_>| mesh.name.rsplit_once(' ').unwrap().0.to_owned();
+        let mut close_meshes = 0;
+        for mesh in &meshes {
+            if mesh.ranged.tier != Tier::Close {
+                assert!(mesh.detail.is_none(), "{}", mesh.name);
+                continue;
+            }
+            close_meshes += 1;
+            let detail = meshes
+                .iter()
+                .find(|other| {
+                    other.ranged.tier == Tier::Detail && plant_of(other) == plant_of(mesh)
+                })
+                .expect("its detail mesh");
+            assert_eq!(mesh.detail, Some((detail.transform, detail.aabb)));
+        }
+        assert!(close_meshes > 0);
+    }
+
+    #[test]
     fn a_release_without_a_close_tier_is_ranged_at_ultra_as_at_high() {
         let scratch = Scratch::new("gardens-plan-two-tiers");
         fixtures::write_release(&scratch.0);
@@ -766,8 +1059,9 @@ mod tests {
             height: 1.0,
         };
         let aabb = swaying_bounds(&bounds, Vec3::new(4.0, 10.0, 4.0));
-        // A 10 m plant sways up to 5.1 m at its top; the mesh is 4x wider than a metre unit.
-        let half_width = 0.5 + 5.1 / 4.0;
+        // The top, 10.02 m over the root, sways up to 0.053 of that; the mesh is 4x wider than a
+        // metre unit.
+        let half_width = 0.5 + 2.41 * 0.022 * 10.02 / 4.0;
         assert!((aabb.half_extents.x - half_width).abs() < 1e-5, "{aabb:?}");
         assert!((aabb.half_extents.z - half_width).abs() < 1e-5);
         assert!((aabb.min().y - 0.002).abs() < 1e-6 && (aabb.max().y - 1.002).abs() < 1e-6);
@@ -789,6 +1083,64 @@ mod tests {
         assert_eq!(bending.half_extents.x, bending.half_extents.z);
         assert_eq!(bending.half_extents.y, swaying.half_extents.y);
         assert_eq!(bending.center, swaying.center);
+    }
+
+    #[test]
+    fn the_box_of_a_10_m_tree_of_radius_1_5_m_is_at_most_2_1_m_to_a_side() {
+        let bounds = SpeciesBounds {
+            radius: 0.15,
+            base: 0.002,
+            height: 1.0,
+        };
+        let aabb = swaying_bounds(&bounds, Vec3::splat(10.0));
+        let half_width_m = 10.0 * aabb.half_extents.x;
+        assert!((1.5..=2.1).contains(&half_width_m), "{half_width_m}");
+    }
+
+    #[test]
+    fn a_point_farther_from_the_root_than_the_mesh_is_high_widens_the_box() {
+        let on_the_root = SpeciesBounds {
+            radius: 0.5,
+            base: 0.0,
+            height: 1.0,
+        };
+        let raised = SpeciesBounds {
+            base: 0.5,
+            ..on_the_root
+        };
+        let sway_of =
+            |bounds| swaying_bounds(&bounds, Vec3::splat(10.0)).half_extents.x - bounds.radius;
+        assert!((sway_of(raised) - 1.5 * sway_of(on_the_root)).abs() < 1e-5);
+    }
+
+    /// A low, a middle and a tall plant, one that dips under its root, and a long hanging one whose
+    /// box is narrower than its crown.
+    #[test]
+    fn the_cameras_crown_is_the_mesh_and_a_trees_bend_whatever_the_plant() {
+        for (base, height_m) in [
+            (0.002, 0.5),
+            (0.002, 2.8),
+            (0.002, 15.0),
+            (-0.08, 15.0),
+            (0.45, 3.0),
+            (-1.0, 12.0),
+        ] {
+            let bounds = SpeciesBounds {
+                radius: 0.15,
+                base,
+                height: 1.0,
+            };
+            let scale = Vec3::new(20.0, height_m, 20.0);
+
+            let crown = bending_tree_bounds(&swaying_bounds(&bounds, scale), scale);
+
+            let half_width_m = 20.0 * crown.half_extents.x;
+            let expected_m = 20.0 * 0.15 + 0.0528 * height_m;
+            assert!(
+                (half_width_m - expected_m).abs() < 1e-4,
+                "base {base}, {height_m} m: {half_width_m}, not {expected_m}"
+            );
+        }
     }
 
     #[test]

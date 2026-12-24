@@ -7,9 +7,8 @@
 # Then af-headless applies an explicit Home report to a committed fixture. That part is
 # deterministic fixture evidence, not a live round trip.
 #
-# Not checked here, because Home holds at the gate until R064 builds the trip to the match. R064
-# and T5's live round trip own these lines of the plan's walk: `Game ready`, `MatchEnded`,
-# `Results ready`, `Weighing report:`, and, live, `WeighingRecorded` and `DayBegan { day: 16 }`.
+# Not checked here: Home holds at the gate because this walk has a `--home-script`, and the trip to
+# the Weighing is built only without one. tools/walk_month_end.sh plays the live round trip.
 set -eu
 export LC_ALL=C
 
@@ -33,6 +32,8 @@ fi
 rm -f -- "$out/data/aetherfall/settings.txt" "$log" "$out/frames.csv" \
     "$out/home-call-proved.png" "$out/home-call-nadia.png" "$out/home-call-banner.png" \
     "$out/home-call-gate.png" "$save" "$fixture_report" "$fixture_run"
+mkdir -p -- "$out/data/aetherfall"
+walk_settings >"$out/data/aetherfall/settings.txt"
 
 # Long Count proves at the dusk of day 10 (tick 2340). Home pauses itself at tick 2341 with the
 # Tender card open. A scripted filing at 2341 would close the card within a frame or two, so the

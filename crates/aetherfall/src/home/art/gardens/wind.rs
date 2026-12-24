@@ -4,15 +4,21 @@
 //! The same vertex shader runs in the forward pass and in the prepass, which draws the depth, the
 //! normals and the shadow maps, so a swaying plant's depth and shadow sway with it. The wind's time
 //! is the weather's (`WeatherClock`): Pause, Settings and Reduce Motion hold it under the clock's
-//! own rules. It reaches the shader through one buffer every garden material binds (`WindClock`).
-//! The buffer holds two times (`WindTimes`): this frame's, which places the plants, and the one of
-//! the frame drawn before, which places them as that frame saw them for the motion vectors the
-//! temporal antialiasing reads. Low draws without wind. Contact with walkers is held until live
-//! walkers come: the gain is 0 and the two bodies stand far outside the gardens.
+//! own rules. It reaches the shader through one tiny image every garden material binds
+//! (`WindClock`). The image holds two times (`WindTimes`): this frame's, which places the plants,
+//! and the one of the frame drawn before, which places them as that frame saw them for the motion
+//! vectors the temporal antialiasing reads. Low draws without wind. Contact with walkers is held
+//! until live walkers come: the gain is 0 and the two bodies stand far outside the gardens.
 //!
 //! A species that hangs below its origin (`SpeciesBounds::hangs`) moves below it too, by its
 //! length down from the hold, with a strength of its own and never toward what it hangs before,
 //! at its local -Z. The shader reads which it is from the sign of the species' height.
+//!
+//! A tree of [`CROWNS`] that throws no shadow is shaded by its own crown in the fragment stage.
+//!
+//! The material is bindless like `StandardMaterial`, so that the plants share their bind groups:
+//! Bevy works once for each group in each pass, and the gardens have a material for every species
+//! and tier.
 
 use super::layout::SpeciesBounds;
 use crate::home::art::water::WatchedShader;
@@ -28,11 +34,11 @@ use bevy::{
         Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
         render_asset::RenderAssets,
         render_resource::{
-            AsBindGroup, FragmentState, RenderPipelineDescriptor, ShaderType,
-            SpecializedMeshPipelineError,
+            AsBindGroup, Extent3d, FragmentState, RenderPipelineDescriptor, ShaderType,
+            SpecializedMeshPipelineError, TexelCopyBufferLayout, TextureDimension, TextureFormat,
         },
         renderer::RenderQueue,
-        storage::{GpuShaderBuffer, ShaderBuffer},
+        texture::GpuImage,
     },
     shader::{Shader, ShaderRef},
 };
@@ -70,13 +76,33 @@ const LEAP_S: f32 = 0.5;
 /// A species surface with the wind.
 pub(super) type GardenMaterial = ExtendedMaterial<StandardMaterial, GardenWind>;
 
+/// Its numbers lie clear of `StandardMaterial`'s: the slots 0 to 30 of the bindless index table,
+/// and the bindings 0 to 10. On a card without bindless resources the slots are the bindings.
+///
+/// It must be bindless on the same cards as `StandardMaterial`. Bevy decides that for each half of
+/// an `ExtendedMaterial` alone, and halves that disagree make a bind group that does not fit its
+/// layout, which ends the game. So what it asks of a card must turn it off where the surface is off:
+/// - No more than the surface: an array of buffers is a feature the surface does without (DirectX 12
+///   has none in wgpu 30), so the clock's times come in an image.
+/// - Enough: Bevy wants room for a whole slab of samplers for each texture and each sampler.
+///   DirectX 12 has room for one slab, too little for the surface and enough for an image alone, so
+///   the image comes with a sampler. The shader never samples with it. A card with room for two to
+///   eleven slabs would still part the halves; no desktop system is known to have a limit there.
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
+#[data(50, WindUniform, binding_array(101))]
+#[bindless(index_table(range(50..53), binding(100)))]
 pub(super) struct GardenWind {
-    #[uniform(100)]
     pub(super) wind: WindUniform,
-    /// `WindClock`'s buffer, the same one for every species.
-    #[storage(101, read_only)]
-    pub(super) times: Handle<ShaderBuffer>,
+    /// `WindClock`'s image, the same one for every species.
+    #[texture(51, visibility(vertex))]
+    #[sampler(52, visibility(vertex))]
+    pub(super) times: Handle<Image>,
+}
+
+impl From<&GardenWind> for WindUniform {
+    fn from(material: &GardenWind) -> Self {
+        material.wind
+    }
 }
 
 /// What `garden_motion.wesl` reads, in its field order.
@@ -87,11 +113,62 @@ pub(super) struct WindUniform {
     /// The species mesh's height in its own units: the world matrix's Y scale makes it metres.
     /// Below zero for a hanging species.
     pub(super) model_height: f32,
+    /// 0 for a narrow edge of the sun's shadows on leaves, 1 for a wide one (`leaf_shadows.rs`).
+    pub(super) leaf_shadow_softness: f32,
     pub(super) resident: Vec3,
     pub(super) dog: Vec3,
     pub(super) human_heading: Vec2,
     pub(super) dog_heading: Vec2,
+    /// The species' [`Crown`]; all zero for one that does not shade itself.
+    pub(super) crown_middle: Vec3,
+    pub(super) sun_to: f32,
+    pub(super) crown_radii: Vec3,
+    pub(super) shade_from: f32,
 }
+
+/// A tree's crown as an ellipsoid in its model's own units, height 1. A tree that throws no shadow
+/// is shaded by it (`casting.rs`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Crown {
+    middle: Vec3,
+    radii: Vec3,
+    /// A leaf has the full sun as long as the ray's way to it through the crown is no longer.
+    sun_to: f32,
+    /// It has no sun from this way on.
+    shade_from: f32,
+}
+
+/// The trees whose dark side can be seen from where they throw no shadow. The numbers are fitted to
+/// the shadow map's shade on the trees as the city stretches them.
+const CROWNS: [(&str, Crown); 3] = [
+    (
+        "cypress",
+        Crown {
+            middle: Vec3::new(0.002, 0.485, 0.0),
+            radii: Vec3::new(0.135, 0.553, 0.136),
+            sun_to: 0.083,
+            shade_from: 0.372,
+        },
+    ),
+    (
+        "holm-oak",
+        Crown {
+            middle: Vec3::new(-0.047, 0.505, -0.077),
+            radii: Vec3::new(0.696, 0.575, 0.796),
+            sun_to: 0.138,
+            shade_from: 0.716,
+        },
+    ),
+    (
+        "shrub-tall",
+        Crown {
+            middle: Vec3::new(0.049, 0.475, 0.014),
+            radii: Vec3::new(0.650, 0.476, 0.596),
+            sun_to: 0.198,
+            shade_from: 0.547,
+        },
+    ),
+];
 
 impl WindUniform {
     /// The wind of a species mesh with `bounds`, blowing at `breeze`.
@@ -111,16 +188,39 @@ impl WindUniform {
             breeze,
             contact_gain: CONTACT_GAIN,
             model_height,
+            leaf_shadow_softness: 0.0,
             resident: NO_BODY,
             dog: NO_BODY,
             human_heading: NO_HEADING,
             dog_heading: NO_HEADING,
+            crown_middle: Vec3::ZERO,
+            sun_to: 0.0,
+            crown_radii: Vec3::ZERO,
+            shade_from: 0.0,
+        }
+    }
+
+    /// The same wind with the crown of `species`, if it is one of the trees that have one.
+    pub(super) fn with_crown_of(self, species: &str) -> Self {
+        let Some((_, crown)) = CROWNS.iter().find(|(name, _)| *name == species) else {
+            return self;
+        };
+        Self {
+            crown_middle: crown.middle,
+            sun_to: crown.sun_to,
+            crown_radii: crown.radii,
+            shade_from: crown.shade_from,
+            ..self
         }
     }
 }
 
 impl MaterialExtension for GardenWind {
     fn vertex_shader() -> ShaderRef {
+        SHADER_PATH.into()
+    }
+
+    fn fragment_shader() -> ShaderRef {
         SHADER_PATH.into()
     }
 
@@ -168,7 +268,7 @@ fn dither_the_depth_prepass(descriptor: &mut RenderPipelineDescriptor, mesh_key:
 pub(super) fn garden_material(
     surface: StandardMaterial,
     wind: WindUniform,
-    clock: Handle<ShaderBuffer>,
+    clock: Handle<Image>,
 ) -> GardenMaterial {
     ExtendedMaterial {
         base: surface,
@@ -176,7 +276,8 @@ pub(super) fn garden_material(
     }
 }
 
-/// The two times the sway is drawn with, as the buffer holds them: `WindTimes` of the shader.
+/// The two times the sway is drawn with. The clock's image holds each in a texel of its own, which
+/// `garden_motion.wesl` finds by `WIND_NOW` and `WIND_BEFORE`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct WindTimes {
     /// The seconds of this frame: where the plants stand.
@@ -194,9 +295,26 @@ impl WindTimes {
         }
     }
 
-    /// The buffer's words, in the shader struct's field order.
-    pub(super) fn words(self) -> [f32; 2] {
-        [self.now, self.before]
+    /// The image's texels: the bytes of each number, lowest in red. A card that filters no 32-bit
+    /// floats can bind them, and the shader puts the number together again to the last bit.
+    fn texels(self) -> [[u8; 4]; 2] {
+        [self.now, self.before].map(f32::to_le_bytes)
+    }
+
+    fn image(self) -> Image {
+        let texels = self.texels();
+        let size = Extent3d {
+            width: texels.len() as u32,
+            height: 1,
+            depth_or_array_layers: 1,
+        };
+        Image::new(
+            size,
+            TextureDimension::D2,
+            texels.as_flattened().to_vec(),
+            TextureFormat::Rgba8Unorm,
+            RenderAssetUsages::default(),
+        )
     }
 }
 
@@ -213,12 +331,12 @@ struct WindFrame {
 struct DrawnWind {
     /// The seconds of the frame drawn last, if it showed swaying plants.
     swayed_at: Option<f32>,
-    /// The times the buffer was last given.
+    /// The times the image was last given.
     held: Option<WindTimes>,
 }
 
 impl DrawnWind {
-    /// Takes the frame about to be drawn and returns the times to write, if the buffer holds
+    /// Takes the frame about to be drawn and returns the times to write, if the image holds
     /// others. The frame before is honest only when it showed swaying plants and the clock has
     /// not leapt since: not on the first frame, nor when the gardens appear, come back from
     /// battle or into Home, or change their quality, as each follows a frame without them.
@@ -235,33 +353,31 @@ impl DrawnWind {
         (self.held.replace(times) != Some(times)).then_some(times)
     }
 
-    /// A frame drawn while the buffer was not on the GPU: no material that binds it could draw,
+    /// A frame drawn while the image was not on the GPU: no material that binds it could draw,
     /// so the next frame has none before it.
     fn miss_a_frame(&mut self) {
         *self = Self::default();
     }
 }
 
-/// The wind's time and the small buffer every garden material binds it from. A clock tick writes
-/// that buffer in the render world and changes no material asset, which would mark every plant
-/// as changed.
+/// The wind's time and the small image every garden material binds it from. A clock tick writes
+/// that image in the render world and changes no asset: a changed material would mark its every
+/// plant as changed.
 #[derive(Resource)]
 pub(super) struct WindClock {
     pub(super) seconds: f32,
     /// Whether the frame about to be drawn shows plants that the wind moves.
     pub(super) sways: bool,
-    pub(super) buffer: Handle<ShaderBuffer>,
+    /// The image. Its name is older than the bindless material, which cannot take a buffer.
+    pub(super) buffer: Handle<Image>,
 }
 
 impl FromWorld for WindClock {
     fn from_world(world: &mut World) -> Self {
         let seconds = 0.0_f32;
         let buffer = world
-            .resource_mut::<Assets<ShaderBuffer>>()
-            .add(ShaderBuffer::new(
-                WindTimes::still(seconds).words().to_vec(),
-                RenderAssetUsages::default(),
-            ));
+            .resource_mut::<Assets<Image>>()
+            .add(WindTimes::still(seconds).image());
         Self {
             seconds,
             sways: false,
@@ -272,12 +388,12 @@ impl FromWorld for WindClock {
 
 /// The frame the render world draws next, as the main world left the clock.
 #[derive(Resource, Default)]
-struct ExtractedWind(Option<(AssetId<ShaderBuffer>, WindFrame)>);
+struct ExtractedWind(Option<(AssetId<Image>, WindFrame)>);
 
 /// The shared clock and, with a renderer, the systems that write it to the GPU.
 pub(super) fn add_wind_clock(app: &mut App) {
-    if !app.world().contains_resource::<Assets<ShaderBuffer>>() {
-        app.init_asset::<ShaderBuffer>();
+    if !app.world().contains_resource::<Assets<Image>>() {
+        app.init_asset::<Image>();
     }
     app.init_resource::<WindClock>();
     if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
@@ -300,45 +416,188 @@ fn extract_the_wind(clock: Extract<Res<WindClock>>, mut wind: ResMut<ExtractedWi
     wind.0 = Some((clock.buffer.id(), frame));
 }
 
-/// Writes the frame's two times into the uploaded buffer in place, so the materials' bind groups
+/// Writes the frame's two times into the uploaded image in place, so the materials' bind groups
 /// stay valid. One extraction comes before each render, also with pipelined rendering, so the
 /// frame this system saw last is the frame drawn before this one.
 fn write_the_times(
     wind: Res<ExtractedWind>,
     mut drawn: Local<DrawnWind>,
-    buffers: Res<RenderAssets<GpuShaderBuffer>>,
+    images: Res<RenderAssets<GpuImage>>,
     queue: Res<RenderQueue>,
 ) {
     let Some((id, frame)) = wind.0 else {
         return;
     };
-    let Some(gpu) = buffers.get(id) else {
+    let Some(gpu) = images.get(id) else {
         drawn.miss_a_frame();
         return;
     };
     if let Some(times) = drawn.next_frame(frame) {
-        let words = times.words().map(f32::to_le_bytes);
-        queue.write_buffer(&gpu.buffer, 0, words.as_flattened());
+        let texels = times.texels();
+        let bytes = texels.as_flattened();
+        queue.write_texture(
+            gpu.texture.as_image_copy(),
+            bytes,
+            TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bytes.len() as u32),
+                rows_per_image: None,
+            },
+            gpu.texture_descriptor.size,
+        );
     }
 }
 
-/// The furthest a plant point moves from where it stands, as a share of the plant's height: the
-/// shader caps the push at `0.51 * h`, `h` the point's height over the root, or in a hanging plant
-/// its distance from it, up or down.
-pub(super) const SWAY_SHARE: f32 = 0.51;
+/// `GUST_AT_MOST` of `garden_motion.wesl`.
+const GUST_AT_MOST: f32 = 2.41;
+/// The shader's constants of the same names.
+const HANGING_SWAY: f32 = 0.063;
+const HANGING_SHORTEST_M: f32 = 0.25;
+
+/// How far a unit of gust at a breeze of 1 bends a point of an upright plant `height_m` tall, as a
+/// share of the point's height over the root.
+fn upright_strength(height_m: f32) -> f32 {
+    let t = ((height_m - 1.8) / (3.8 - 1.8)).clamp(0.0, 1.0);
+    let tree = t * t * (3.0 - 2.0 * t);
+    0.134 + (0.022 - 0.134) * tree
+}
+
+/// The same for a hanging plant `height_m` long, as a share of the point's distance from the hold.
+fn hanging_strength(height_m: f32) -> f32 {
+    HANGING_SWAY / height_m.max(HANGING_SHORTEST_M).sqrt()
+}
+
+fn strength(bounds: &SpeciesBounds, height_m: f32) -> f32 {
+    if bounds.hangs() {
+        hanging_strength(height_m)
+    } else {
+        upright_strength(height_m)
+    }
+}
+
+/// The farthest a point of a mesh with `bounds`, drawn `height_m` tall, is bent, as a share of its
+/// distance from the root: `capped` of `garden_motion.wesl`.
+pub(super) fn farthest_bend_share(bounds: &SpeciesBounds, height_m: f32) -> f32 {
+    GUST_AT_MOST * strength(bounds, height_m)
+}
 
 #[cfg(test)]
 mod tests {
     use bevy::{
         asset::{AssetPath, uuid_handle},
-        render::render_resource::VertexState,
+        render::render_resource::{
+            BindlessDescriptor, BindlessIndex, BindlessResourceType, VertexState,
+            encase::internal::{WriteInto, Writer},
+        },
     };
 
-    use super::super::planting::swaying_bounds;
+    use super::super::{
+        casting::OWN_SHADE,
+        layout::{Tier, discover_gardens_folder, read_release},
+        planting::swaying_bounds,
+    };
     use super::*;
 
     const GARDEN_STAGES: Handle<Shader> = uuid_handle!("0f6f5a52-3f57-4f0c-9a2e-6d3c1a7b9e01");
     const BEVY_FALLBACK: Handle<Shader> = uuid_handle!("0f6f5a52-3f57-4f0c-9a2e-6d3c1a7b9e02");
+
+    /// `way_through_crown` of `garden_motion.wesl`.
+    fn way_through_crown(in_crown: Vec3, radii: Vec3, to_sun: Vec3) -> f32 {
+        let along = to_sun / radii;
+        let a = along.dot(along);
+        let b = in_crown.dot(along);
+        let c = in_crown.dot(in_crown) - 1.0;
+        let inside = b * b - a * c;
+        if inside <= 0.0 {
+            return 0.0;
+        }
+        let half_chord = inside.sqrt();
+        let way = ((half_chord - b).max(0.0) - (-half_chord - b).max(0.0)) / a;
+        way * to_sun.length()
+    }
+
+    /// The share of the sun that `own_shade` of `garden_motion.wesl` leaves at a place given from
+    /// the crown's middle in its radii.
+    fn sun_left(crown: &Crown, in_crown: Vec3, to_sun: Vec3) -> f32 {
+        let way = way_through_crown(in_crown, crown.radii, to_sun);
+        let t = ((way - crown.sun_to) / (crown.shade_from - crown.sun_to)).clamp(0.0, 1.0);
+        1.0 - t * t * (3.0 - 2.0 * t)
+    }
+
+    /// The point of the crown's skin that the sun meets first.
+    fn toward_the_sun(crown: &Crown, to_sun: Vec3) -> Vec3 {
+        (to_sun / crown.radii).normalize()
+    }
+
+    #[test]
+    fn a_crown_has_the_whole_sun_before_it_and_less_behind() {
+        let suns = [Vec3::new(-3.0, 5.0, 2.0), Vec3::new(-3.0, 1.0, 2.0)].map(Vec3::normalize);
+        for (species, crown) in &CROWNS {
+            for to_sun in suns {
+                let front = toward_the_sun(crown, to_sun);
+                let left = [front, Vec3::ZERO, -front].map(|at| sun_left(crown, at, to_sun));
+                assert_eq!(left[0].to_bits(), 1.0_f32.to_bits(), "{species}: {left:?}");
+                assert!(left[1] >= left[2], "{species}: {left:?}");
+                assert!(left[2] < 0.35, "{species}: {left:?}");
+            }
+        }
+    }
+
+    /// `in_model_units` of `garden_motion.wesl`.
+    fn in_model_units(to_sun: Vec3, world_from_local: Mat4) -> Vec3 {
+        let axes = [
+            world_from_local.x_axis,
+            world_from_local.y_axis,
+            world_from_local.z_axis,
+        ];
+        let [x, y, z] = axes.map(Vec4::truncate);
+        vec3(
+            x.dot(to_sun) / x.dot(x),
+            y.dot(to_sun) / y.dot(y),
+            z.dot(to_sun) / z.dot(z),
+        )
+    }
+
+    #[test]
+    fn a_tree_turned_and_stretched_is_shaded_as_its_model_is() {
+        let (_, crown) = &CROWNS[0];
+        let to_sun = Vec3::new(-3.0, 5.0, 2.0).normalize();
+        let at = -toward_the_sun(crown, to_sun) * 0.5;
+        let model = way_through_crown(at, crown.radii, to_sun);
+        for (turn, stretch) in [
+            (0.0, Vec3::ONE),
+            (0.7, Vec3::new(2.2, 1.0, 2.2)),
+            (-2.4, Vec3::new(3.0, 7.0, 5.0)),
+        ] {
+            let stands = Mat4::from_scale_rotation_translation(
+                stretch,
+                Quat::from_rotation_y(turn),
+                Vec3::new(40.0, 1600.0, -30.0),
+            );
+            // The sun that the tree has where the model has `to_sun`.
+            let there = stands.transform_vector3(to_sun).normalize();
+            let way = way_through_crown(at, crown.radii, in_model_units(there, stands));
+            assert!(
+                (way - model).abs() < 1e-5,
+                "{turn} {stretch}: {way}, {model}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_species_with_a_crown_is_given_it_and_no_other_is() {
+        let plain = WindUniform::new(1.0, BREEZE);
+        for (species, crown) in &CROWNS {
+            assert!(crown.radii.min_element() > 0.0, "{species}");
+            assert!((0.0..crown.shade_from).contains(&crown.sun_to), "{species}");
+            let shaded = plain.with_crown_of(species);
+            assert_eq!(shaded.crown_middle, crown.middle, "{species}");
+            assert_eq!(shaded.crown_radii, crown.radii, "{species}");
+            assert_eq!(shaded.shade_from.to_bits(), crown.shade_from.to_bits());
+        }
+        assert_eq!(plain.with_crown_of("olive"), plain);
+        assert_eq!(plain.shade_from.to_bits(), 0.0_f32.to_bits());
+    }
 
     /// A pipeline as Bevy hands it to the material: the gardens' vertex stage under `defs`, and
     /// no fragment stage.
@@ -493,7 +752,7 @@ mod tests {
     }
 
     #[test]
-    fn a_buffer_uploaded_late_starts_with_both_times_alike() {
+    fn an_image_uploaded_late_starts_with_both_times_alike() {
         let mut drawn = DrawnWind::default();
         drawn.miss_a_frame();
         drawn.miss_a_frame();
@@ -505,7 +764,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lost_buffer_is_written_again_without_a_frame_before() {
+    fn a_lost_image_is_written_again_without_a_frame_before() {
         let mut drawn = running_wind();
         drawn.miss_a_frame();
 
@@ -537,19 +796,316 @@ mod tests {
         assert_eq!(drawn.next_frame(swaying(on)), Some(times(on, back)));
     }
 
+    /// The number `wind_seconds` of the shader makes of a texel: each channel arrives as a share of
+    /// 255, and `pack4x8unorm` rounds it back to its byte.
+    fn as_the_shader_reads(texel: [u8; 4]) -> f32 {
+        let channels = texel.map(|byte| f32::from(byte) / 255.0);
+        f32::from_le_bytes(channels.map(|share| (0.5 + 255.0 * share).floor() as u8))
+    }
+
     #[test]
-    fn the_clocks_buffer_is_made_with_two_equal_times() {
+    fn the_clocks_image_is_made_with_two_equal_times() {
         let mut world = World::new();
-        world.init_resource::<Assets<ShaderBuffer>>();
+        world.init_resource::<Assets<Image>>();
 
         let clock = WindClock::from_world(&mut world);
 
-        let buffer = world
-            .resource::<Assets<ShaderBuffer>>()
+        let image = world
+            .resource::<Assets<Image>>()
             .get(&clock.buffer)
-            .expect("the clock's buffer");
-        let words = buffer.cast_slice::<f32>().expect("a buffer made with data");
-        assert_eq!(words, WindTimes::still(clock.seconds).words());
+            .expect("the clock's image");
+        let still = WindTimes::still(clock.seconds).texels();
+        assert_eq!(image.data.as_deref(), Some(still.as_flattened()));
+        assert_eq!(image.size(), UVec2::new(2, 1));
+        assert_eq!(
+            image.texture_descriptor.format,
+            TextureFormat::Rgba8Unorm,
+            "bytes as they are, not as colours"
+        );
+    }
+
+    #[test]
+    fn the_shader_gets_both_times_to_the_last_bit() {
+        for now in [0.0, TICK, 1.0 / 3.0, 10.016, 4_321.987, 1.0e6 + 0.0625] {
+            let before = now - 0.7 * TICK;
+
+            let read = times(now, before).texels().map(as_the_shader_reads);
+
+            assert_eq!(read.map(f32::to_bits), [now, before].map(f32::to_bits));
+        }
+    }
+
+    fn bindless<M: AsBindGroup>() -> BindlessDescriptor {
+        M::bindless_descriptor().expect("a bindless material")
+    }
+
+    #[test]
+    fn the_winds_bindless_slots_and_bindings_lie_clear_of_the_standard_surfaces() {
+        let (surface, wind) = (bindless::<StandardMaterial>(), bindless::<GardenWind>());
+
+        let [surface_table] = &surface.index_tables[..] else {
+            panic!("one index table for the surface");
+        };
+        let [wind_table] = &wind.index_tables[..] else {
+            panic!("one index table for the wind");
+        };
+        assert!(surface_table.indices.end <= wind_table.indices.start);
+        assert!(surface.resources.len() <= wind_table.indices.start.0 as usize);
+
+        let bindings = |material: &BindlessDescriptor| -> Vec<u32> {
+            let tables = material
+                .index_tables
+                .iter()
+                .map(|table| table.binding_number.0);
+            let buffers = material
+                .buffers
+                .iter()
+                .map(|buffer| buffer.binding_number.0);
+            tables.chain(buffers).collect()
+        };
+        let taken = bindings(&surface);
+        assert_eq!(bindings(&wind), [100, 101]);
+        assert!(!taken.contains(&100) && !taken.contains(&101), "{taken:?}");
+    }
+
+    #[test]
+    fn a_garden_material_is_bindless_with_the_winds_values_and_times_in_its_own_slots() {
+        let garden = bindless::<GardenMaterial>();
+
+        let [_, wind_table] = &garden.index_tables[..] else {
+            panic!("the surface's index table and the wind's");
+        };
+        assert_eq!(wind_table.indices, BindlessIndex(50)..BindlessIndex(53));
+        assert_eq!(
+            garden.resources[50..],
+            [
+                BindlessResourceType::DataBuffer,
+                BindlessResourceType::Texture2d,
+                BindlessResourceType::SamplerFiltering,
+            ]
+        );
+    }
+
+    /// See `GardenWind`: a card may have arrays of textures and none of buffers.
+    #[test]
+    fn the_wind_binds_only_what_a_card_that_binds_the_surface_can_bind() {
+        let surface = bindless::<StandardMaterial>();
+
+        for resource in bindless::<GardenWind>().resources.iter() {
+            assert!(
+                *resource == BindlessResourceType::None || surface.resources.contains(resource),
+                "{resource:?}"
+            );
+        }
+    }
+
+    /// See `GardenWind`: on DirectX 12 the surface is not bindless, so the wind must not be either.
+    /// Counted from the descriptor as Bevy's derive does, because `bindless_supported` needs a card.
+    /// Apple's slabs are smaller.
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    #[test]
+    fn directx_12_has_too_few_samplers_for_the_surface_and_for_the_wind() {
+        /// `D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE`, the limit wgpu reports there.
+        const DIRECTX_12_SAMPLERS: usize = 2048;
+
+        fn samplers_needed<M: AsBindGroup>() -> usize {
+            let slab = M::bindless_slot_count().expect("a bindless material");
+            let arrays = bindless::<M>()
+                .resources
+                .iter()
+                .filter(|resource| {
+                    matches!(
+                        resource,
+                        BindlessResourceType::Texture2d | BindlessResourceType::SamplerFiltering
+                    )
+                })
+                .count();
+            arrays * slab.resolve() as usize
+        }
+
+        for (half, needed) in [
+            ("the surface", samplers_needed::<StandardMaterial>()),
+            ("the wind", samplers_needed::<GardenWind>()),
+        ] {
+            assert!(needed > DIRECTX_12_SAMPLERS, "{half} needs only {needed}");
+        }
+    }
+
+    /// The bytes of one value in the array that the plants' materials share.
+    const WIND_BYTES: usize = 96;
+
+    /// The array as the card holds it for `materials`: Bevy's `#[data]` writes each material's
+    /// values this way and sets them one behind the other.
+    fn shared_array(materials: &[GardenWind]) -> Vec<u8> {
+        let mut array = Vec::new();
+        for material in materials {
+            let values = WindUniform::from(material);
+            let start = array.len();
+            let mut writer = Writer::new(&values, &mut array, start).expect("a growing buffer");
+            values.write_into(&mut writer);
+        }
+        array
+    }
+
+    /// Where the numbers of one value lie in its bytes: the breeze, the contact gain, the height,
+    /// the edge of the shadows on leaves, the two bodies and their headings, then the crown's
+    /// middle, `sun_to`, its radii and `shade_from` (`shader_check.rs` holds the places to the shader).
+    const WIND_PLACES: [usize; 22] = [
+        0, 4, 8, 12, 16, 20, 24, 32, 36, 40, 48, 52, 56, 60, 64, 68, 72, 76, 80, 84, 88, 92,
+    ];
+
+    fn numbers(held: &[u8]) -> [f32; 22] {
+        WIND_PLACES.map(|at| f32::from_le_bytes(held[at..at + 4].try_into().expect("four bytes")))
+    }
+
+    /// The numbers the shader must find for a plant without a crown that no walker brushes, written
+    /// out.
+    fn written_out(breeze: f32, height: f32) -> [f32; 22] {
+        let [x, y, z] = [0.0, -100_000.0, 0.0];
+        let wind = [
+            breeze, 0.0, height, 0.0, x, y, z, x, y, z, 1.0, 0.0, 1.0, 0.0,
+        ];
+        let mut numbers = [0.0; 22];
+        numbers[..wind.len()].copy_from_slice(&wind);
+        numbers
+    }
+
+    #[test]
+    fn the_edge_of_shadows_on_leaves_has_its_own_place_in_the_shared_array() {
+        let mut wind = WindUniform::new(2.0, 0.5);
+        wind.leaf_shadow_softness = 1.0;
+        let plant = GardenWind {
+            wind,
+            times: Handle::default(),
+        };
+
+        assert_eq!(numbers(&shared_array(&[plant]))[..4], [0.5, 0.0, 2.0, 1.0]);
+    }
+
+    #[test]
+    fn a_tree_brings_its_crown_into_the_shared_array() {
+        let (species, crown) = &CROWNS[1];
+        let tree = GardenWind {
+            wind: WindUniform::new(1.0, BREEZE).with_crown_of(species),
+            times: Handle::default(),
+        };
+
+        let held = numbers(&shared_array(&[tree]));
+
+        let ([mx, my, mz], [rx, ry, rz]) = (crown.middle.to_array(), crown.radii.to_array());
+        assert_eq!(
+            held[14..],
+            [mx, my, mz, crown.sun_to, rx, ry, rz, crown.shade_from]
+        );
+    }
+
+    /// A kind of plant, and the height the shader must find for it: below zero if it hangs.
+    #[derive(Debug)]
+    struct Kind {
+        bounds: SpeciesBounds,
+        height: f32,
+    }
+
+    /// Every one of `kinds` finds its own numbers in its slot of the shared array.
+    fn assert_every_kind_keeps_its_wind(kinds: &[Kind]) {
+        for breeze in [0.0, 1.0] {
+            let materials: Vec<GardenWind> = kinds
+                .iter()
+                .map(|kind| {
+                    let wind = WindUniform::of_species(&kind.bounds, breeze);
+                    garden_material(StandardMaterial::default(), wind, Handle::default()).extension
+                })
+                .collect();
+
+            let array = shared_array(&materials);
+
+            assert_eq!(array.len(), kinds.len() * WIND_BYTES);
+            for (slot, (kind, held)) in kinds.iter().zip(array.chunks(WIND_BYTES)).enumerate() {
+                assert_eq!(
+                    numbers(held),
+                    written_out(breeze, kind.height),
+                    "slot {slot}: {kind:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn two_species_of_other_heights_one_of_them_hanging_keep_their_own_wind() {
+        let shrub = SpeciesBounds {
+            radius: 0.5,
+            base: 0.0,
+            height: 2.5,
+        };
+        let materials = [(shrub, BREEZE), (CURTAIN, 0.0)].map(|(bounds, breeze)| GardenWind {
+            wind: WindUniform::of_species(&bounds, breeze),
+            times: Handle::default(),
+        });
+
+        let array = shared_array(&materials);
+
+        let held: Vec<_> = array.chunks(WIND_BYTES).map(numbers).collect();
+        assert_eq!(held, [written_out(1.0, 2.5), written_out(0.0, -1.0)]);
+    }
+
+    #[test]
+    fn many_made_kinds_keep_their_wind_in_the_shared_array() {
+        // The share of its height below the origin, and the sign the shader must find: a kind with
+        // more than a fifth below hangs.
+        let dips = [
+            (0.0, 1.0),
+            (0.09, 1.0),
+            (0.18, 1.0),
+            (0.27, -1.0),
+            (1.0, -1.0),
+        ];
+        let kinds: Vec<Kind> = (1..=408_u16)
+            .zip(dips.into_iter().cycle())
+            .map(|(kind, (dip, sign))| {
+                let height = 0.037 * f32::from(kind);
+                Kind {
+                    bounds: SpeciesBounds {
+                        radius: 0.3 * height,
+                        base: -dip * height,
+                        height,
+                    },
+                    height: sign * height,
+                }
+            })
+            .collect();
+
+        assert_every_kind_keeps_its_wind(&kinds);
+    }
+
+    #[test]
+    #[ignore = "reads the installed gardens, or those beside AETHERFALL_CITY_DIR"]
+    fn every_kind_of_the_installed_release_keeps_its_wind_in_the_shared_array() {
+        let folder = discover_gardens_folder().expect("a gardens folder");
+        let release = read_release(&folder).unwrap_or_else(|error| panic!("{error}"));
+        let kinds: Vec<Kind> = release
+            .species
+            .values()
+            .flat_map(|bounds| Tier::ALL.map(|tier| bounds.of(tier).copied()))
+            .flatten()
+            .map(|bounds| Kind {
+                bounds,
+                height: if bounds.base < -0.2 * bounds.height {
+                    -bounds.height
+                } else {
+                    bounds.height
+                },
+            })
+            .collect();
+        assert!(!kinds.is_empty(), "no kinds in {}", folder.display());
+
+        assert_every_kind_keeps_its_wind(&kinds);
+
+        println!(
+            "{} kinds with {} meshes keep their wind, {} meshes hang",
+            release.species.len(),
+            kinds.len(),
+            kinds.iter().filter(|kind| kind.height < 0.0).count()
+        );
     }
 
     #[test]
@@ -562,7 +1118,7 @@ mod tests {
     }
 
     #[test]
-    fn the_wind_reaches_the_vertex_stage_of_every_pass() {
+    fn the_garden_shader_runs_in_the_vertex_stage_of_every_pass_and_lights_the_plants() {
         let path_of = |shader: ShaderRef| match shader {
             ShaderRef::Path(path) => Some(path.to_string()),
             ShaderRef::Default | ShaderRef::Handle(_) => None,
@@ -571,10 +1127,10 @@ mod tests {
             GardenWind::vertex_shader(),
             GardenWind::prepass_vertex_shader(),
             GardenWind::deferred_vertex_shader(),
+            GardenWind::fragment_shader(),
         ] {
             assert_eq!(path_of(shader).as_deref(), Some(SHADER_PATH));
         }
-        assert!(matches!(GardenWind::fragment_shader(), ShaderRef::Default));
         assert!(GardenWind::enable_shadows() && GardenWind::enable_prepass());
     }
 
@@ -593,16 +1149,13 @@ mod tests {
     mod mirror {
         use bevy::prelude::*;
 
-        use super::super::{SWAY_SHARE, WindUniform};
+        use super::super::{GUST_AT_MOST, WindUniform, hanging_strength, upright_strength};
 
-        pub(super) const HANGING_SWAY: f32 = 0.063;
-        pub(super) const HANGING_SHORTEST_M: f32 = 0.25;
         pub(super) const HANGING_LAG_S_PER_M: f32 = 0.35;
 
-        fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
-            let t = ((x - low) / (high - low)).clamp(0.0, 1.0);
-            t * t * (3.0 - 2.0 * t)
-        }
+        /// What holds a push to its farthest, given the plant's strength and the point's distance
+        /// from the root.
+        type Cap = fn(Vec2, f32, f32) -> Vec2;
 
         fn gust(p: Vec3, root: Vec3, weights: Vec2, seconds: f32) -> Vec2 {
             let u = seconds - root.xz().dot(Vec2::new(0.21, 0.11));
@@ -614,11 +1167,12 @@ mod tests {
             air + Vec2::new(fine, -fine)
         }
 
-        fn capped(push: Vec2, h: f32) -> Vec2 {
-            push * (SWAY_SHARE * h / push.length().max(0.0001)).min(1.0)
+        fn capped(push: Vec2, strength: f32, h: f32) -> Vec2 {
+            push * (GUST_AT_MOST * strength * h / push.length().max(0.000001)).min(1.0)
         }
 
         fn upright(
+            cap: Cap,
             p: Vec3,
             root: Vec3,
             plant_height: f32,
@@ -627,13 +1181,10 @@ mod tests {
             seconds: f32,
         ) -> Vec3 {
             let h = (p.y - root.y).max(0.0);
-            let tree = smoothstep(1.8, 3.8, plant_height);
-            let drift = gust(p, root, weights, seconds)
-                * breeze.clamp(0.0, 2.0)
-                * (0.134 + (0.022 - 0.134) * tree)
-                * h
-                * weights.x;
-            let d = capped(drift, h);
+            let strength = upright_strength(plant_height);
+            let drift =
+                gust(p, root, weights, seconds) * breeze.clamp(0.0, 2.0) * strength * h * weights.x;
+            let d = cap(drift, strength, h);
             p + Vec3::new(d.x, (h * h - d.dot(d)).max(0.0).sqrt() - h, d.y)
         }
 
@@ -645,6 +1196,7 @@ mod tests {
         }
 
         fn hanging(
+            cap: Cap,
             p: Vec3,
             world_from_local: Mat4,
             plant_height: f32,
@@ -657,13 +1209,13 @@ mod tests {
             let outward = world_from_local.z_axis.xz().normalize();
             let h = (p.y - root.y).abs();
             let lag = (p.xz() - root.xz()).dot(across) * HANGING_LAG_S_PER_M * weights.x;
-            let strength = HANGING_SWAY / HANGING_SHORTEST_M.max(plant_height).sqrt();
+            let strength = hanging_strength(plant_height);
             let drift = gust(p, root, weights, seconds - lag)
                 * breeze.clamp(0.0, 2.0)
                 * strength
                 * h
                 * weights.x;
-            let d = capped(off_the_rock(drift, outward), h);
+            let d = cap(off_the_rock(drift, outward), strength, h);
             let kept = h - (h * h - d.dot(d)).max(0.0).sqrt();
             let lift = if p.y > root.y { -kept } else { kept };
             p + Vec3::new(d.x, lift, d.y)
@@ -676,10 +1228,34 @@ mod tests {
             weights: Vec2,
             seconds: f32,
         ) -> Vec3 {
+            moved_through(capped, world, world_from_local, wind, weights, seconds)
+        }
+
+        /// The same with nothing to hold the push.
+        pub(super) fn swayed_without_cap(
+            world: Vec3,
+            world_from_local: Mat4,
+            wind: WindUniform,
+            weights: Vec2,
+            seconds: f32,
+        ) -> Vec3 {
+            let free: Cap = |push, _, _| push;
+            moved_through(free, world, world_from_local, wind, weights, seconds)
+        }
+
+        fn moved_through(
+            cap: Cap,
+            world: Vec3,
+            world_from_local: Mat4,
+            wind: WindUniform,
+            weights: Vec2,
+            seconds: f32,
+        ) -> Vec3 {
             let plant_height =
                 wind.model_height.abs() * world_from_local.y_axis.truncate().length();
             if wind.model_height < 0.0 {
                 return hanging(
+                    cap,
                     world,
                     world_from_local,
                     plant_height,
@@ -689,7 +1265,15 @@ mod tests {
                 );
             }
             let root = world_from_local.w_axis.truncate();
-            upright(world, root, plant_height, weights, wind.breeze, seconds)
+            upright(
+                cap,
+                world,
+                root,
+                plant_height,
+                weights,
+                wind.breeze,
+                seconds,
+            )
         }
     }
 
@@ -723,6 +1307,16 @@ mod tests {
 
         fn swayed(&self, point: Vec3, weights: Vec2, seconds: f32) -> Vec3 {
             mirror::swayed(
+                self.rest(point),
+                self.world_from_local,
+                self.wind,
+                weights,
+                seconds,
+            )
+        }
+
+        fn swayed_without_cap(&self, point: Vec3, weights: Vec2, seconds: f32) -> Vec3 {
+            mirror::swayed_without_cap(
                 self.rest(point),
                 self.world_from_local,
                 self.wind,
@@ -820,7 +1414,7 @@ mod tests {
         for (bounds, height_m, breeze, yaw) in [on_the_ground, dipping]
             .into_iter()
             .flat_map(|bounds| [0.6, 3.0, 12.0].map(|height| (bounds, height)))
-            .flat_map(|(bounds, height)| [0.0, 1.0, 2.0].map(|breeze| (bounds, height, breeze)))
+            .flat_map(|(bounds, height)| [0.0, 0.5, BREEZE].map(|breeze| (bounds, height, breeze)))
             .flat_map(|(bounds, height, breeze)| {
                 every_quarter_of_the_compass().map(move |yaw| (bounds, height, breeze, yaw))
             })
@@ -1035,33 +1629,149 @@ mod tests {
         }
     }
 
+    /// Every one of the mesh's `points`, blown about for two minutes, stays in the box that the
+    /// gardens cull the plant by. A mesh that starts over its root is bent down toward the root's
+    /// height, so there the root counts as the box's floor.
+    fn assert_the_box_holds(standing: &Standing, points: impl IntoIterator<Item = (Vec3, Vec2)>) {
+        let bounds = swaying_bounds(&standing.bounds, standing.scale);
+        let local_from_world = standing.world_from_local.inverse();
+        let root = standing.world_from_local.w_axis.truncate();
+        let mut lowest = Vec3::from(bounds.min());
+        lowest.y = lowest.y.min(0.0);
+        let (lowest, highest) = (lowest - 1e-3, Vec3::from(bounds.max()) + 1e-3);
+        for (point, weights) in points {
+            for seconds in two_minutes() {
+                let from_the_root = standing.swayed(point, weights, seconds) - root;
+                let swayed = local_from_world.transform_vector3(from_the_root);
+                assert!(
+                    swayed.cmpge(lowest).all() && swayed.cmple(highest).all(),
+                    "{:?} scaled {}: {point} at {seconds} goes to {swayed}",
+                    standing.bounds,
+                    standing.scale
+                );
+            }
+        }
+    }
+
     #[test]
     fn the_swaying_bounds_hold_a_hanging_plant_in_a_storm() {
         for scale in [SIX_METRES, ONE_METRE, Vec3::splat(0.2)] {
             for yaw in every_quarter_of_the_compass() {
                 let standing = Standing::new(CURTAIN, scale, yaw, 2.0);
-                let bounds = swaying_bounds(&standing.bounds, standing.scale);
-                let local_from_world = standing.world_from_local.inverse();
-                let root = standing.world_from_local.w_axis.truncate();
-                let (lowest, highest) = (
-                    Vec3::from(bounds.min()) - 1e-3,
-                    Vec3::from(bounds.max()) + 1e-3,
-                );
-                for (point, seconds) in [-CURTAIN.radius, CURTAIN.radius]
+                let points = [-CURTAIN.radius, CURTAIN.radius]
                     .into_iter()
                     .flat_map(|x| [-1.0, -0.5, 0.0].map(|y| Vec3::new(x, y, 0.0)))
-                    .flat_map(|point| two_minutes().map(move |at| (point, at)))
-                {
-                    let weights = Vec2::new(-point.y, 1.0);
-                    let from_the_root = standing.swayed(point, weights, seconds) - root;
-                    let swayed = local_from_world.transform_vector3(from_the_root);
-                    assert!(
-                        swayed.cmpge(lowest).all() && swayed.cmple(highest).all(),
-                        "{scale}: {point} at {seconds} goes to {swayed}"
-                    );
-                }
+                    .map(|point| (point, Vec2::new(-point.y, 1.0)));
+                assert_the_box_holds(&standing, points);
             }
         }
+    }
+
+    /// A mesh a unit tall of each habit: on its root, dipping under it, starting well over it, a
+    /// mat with bunches under it and a curtain.
+    const HABITS: [SpeciesBounds; 5] = [
+        SpeciesBounds {
+            radius: 0.5,
+            base: 0.002,
+            height: 1.0,
+        },
+        SpeciesBounds {
+            radius: 0.5,
+            base: -0.08,
+            height: 1.0,
+        },
+        SpeciesBounds {
+            radius: 0.5,
+            base: 0.45,
+            height: 1.0,
+        },
+        SpeciesBounds {
+            radius: 0.5,
+            base: -0.6,
+            height: 1.0,
+        },
+        CURTAIN,
+    ];
+    const HEIGHTS_M: [f32; 6] = [0.2, 0.6, 1.8, 2.8, 6.0, 20.0];
+
+    /// Each habit at each height, turned every way, narrower than it is tall.
+    fn every_plant(breeze: f32) -> impl Iterator<Item = Standing> {
+        HABITS
+            .into_iter()
+            .flat_map(|bounds| HEIGHTS_M.map(|height_m| (bounds, height_m)))
+            .flat_map(move |(bounds, height_m)| {
+                let scale = Vec3::new(0.5 * height_m, height_m, 0.5 * height_m);
+                every_quarter_of_the_compass()
+                    .map(move |yaw| Standing::new(bounds, scale, yaw, breeze))
+            })
+    }
+
+    /// Two far corners of the mesh's box at its foot, middle and top, with the whole bend and
+    /// flutter.
+    fn corners(bounds: SpeciesBounds) -> impl Iterator<Item = (Vec3, Vec2)> {
+        [-bounds.radius, bounds.radius]
+            .into_iter()
+            .flat_map(move |side| {
+                [0.0, 0.5, 1.0].map(|up| {
+                    let point = Vec3::new(side, bounds.base + up * bounds.height, side);
+                    (point, Vec2::ONE)
+                })
+            })
+    }
+
+    #[test]
+    fn the_swaying_bounds_hold_every_plant_in_the_wind_and_in_twice_the_wind() {
+        for standing in [BREEZE, 2.0].into_iter().flat_map(every_plant) {
+            assert_the_box_holds(&standing, corners(standing.bounds));
+        }
+    }
+
+    /// Whether the cap changes where any corner of the plant is at any time.
+    fn the_cap_touches(standing: &Standing) -> bool {
+        corners(standing.bounds).any(|(point, weights)| {
+            two_minutes().any(|seconds| {
+                let held = standing.swayed(point, weights, seconds);
+                let free = standing.swayed_without_cap(point, weights, seconds);
+                held.to_array().map(f32::to_bits) != free.to_array().map(f32::to_bits)
+            })
+        })
+    }
+
+    #[test]
+    fn the_cap_never_touches_the_plain_wind_and_does_hold_a_stronger_one() {
+        for standing in every_plant(BREEZE) {
+            assert!(
+                !the_cap_touches(&standing),
+                "{:?} scaled {}",
+                standing.bounds,
+                standing.scale
+            );
+        }
+        assert!(every_plant(2.0).any(|standing| the_cap_touches(&standing)));
+    }
+
+    /// The box and the mirror share these two, so only written numbers can show a slip in them.
+    #[test]
+    fn a_plants_strength_falls_with_its_height_as_the_shader_has_it() {
+        for (height_m, strength) in [(0.5, 0.134), (1.8, 0.134), (2.8, 0.078), (3.8, 0.022)] {
+            assert!((upright_strength(height_m) - strength).abs() < 1e-6);
+        }
+        for (height_m, strength) in [(0.1, 0.126), (0.25, 0.126), (1.0, 0.063), (4.0, 0.0315)] {
+            assert!((hanging_strength(height_m) - strength).abs() < 1e-6);
+        }
+    }
+
+    /// The times above are samples; this is the most that the gust's numbers can add up to.
+    #[test]
+    fn the_cap_lies_just_over_the_strongest_gust() {
+        let sway_at_most = 0.64 + 0.29 + 0.14 + 0.9;
+        let air = Vec2::new(0.91, 0.34 + 0.3) * sway_at_most;
+        let strongest = air.length() + Vec2::splat(0.15).length();
+
+        assert!(
+            (strongest..strongest + 0.01).contains(&GUST_AT_MOST),
+            "{strongest}"
+        );
     }
 
     #[test]
@@ -1074,10 +1784,31 @@ mod tests {
         assert_eq!(WindUniform::of_species(&upright, BREEZE).model_height, 1.0);
     }
 
-    /// The shader's functions that `mirror` repeats, as they were when it was written. A change
-    /// to one of them is made in `mirror` too, and then here. The constants are checked by their
+    /// The shader's functions that `mirror` and the crown's tests repeat, as they were when those
+    /// were written. A change to one of them is made there too, and then here. The constants are checked by their
     /// values.
-    const MIRRORED_FUNCTIONS: [&str; 6] = [
+    const MIRRORED_FUNCTIONS: [&str; 8] = [
+        r"fn in_model_units(to_sun: vec3<f32>, instance: u32) -> vec3<f32> {
+    let world_from_local = mesh_functions::get_world_from_local(instance);
+    let x = world_from_local[0].xyz;
+    let y = world_from_local[1].xyz;
+    let z = world_from_local[2].xyz;
+    return vec3<f32>(dot(x, to_sun) / dot(x, x), dot(y, to_sun) / dot(y, y),
+                     dot(z, to_sun) / dot(z, z));
+}",
+        r"fn way_through_crown(in_crown: vec3<f32>, crown_radii: vec3<f32>, to_sun: vec3<f32>) -> f32 {
+    let along = to_sun / crown_radii;
+    let a = dot(along, along);
+    let b = dot(in_crown, along);
+    let c = dot(in_crown, in_crown) - 1.0;
+    let inside = b * b - a * c;
+    if inside <= 0.0 {
+        return 0.0;
+    }
+    let half_chord = sqrt(inside);
+    let way = (max(0.0, half_chord - b) - max(0.0, -half_chord - b)) / a;
+    return way * length(to_sun);
+}",
         r"fn gust(p: vec3<f32>, root: vec3<f32>, weights: vec2<f32>, seconds: f32) -> vec2<f32> {
     let u = seconds - dot(root.xz, vec2<f32>(0.21, 0.11));
     let pulse = max(0.0, sin(0.64 * u));
@@ -1086,16 +1817,17 @@ mod tests {
     let fine = sin(5.0 * seconds + dot(p, vec3<f32>(3.2, 1.3, 1.8))) * 0.15 * weights.y;
     return air + vec2<f32>(fine, -fine);
 }",
-        r"fn capped(push: vec2<f32>, h: f32) -> vec2<f32> {
-    return push * min(1.0, 0.51 * h / max(0.0001, length(push)));
+        r"fn capped(push: vec2<f32>, strength: f32, h: f32) -> vec2<f32> {
+    return push * min(1.0, GUST_AT_MOST * strength * h / max(0.000001, length(push)));
 }",
-        r"fn garden_position(p: vec3<f32>, root: vec3<f32>, plant_height: f32, weights: vec2<f32>,
-                   seconds: f32) -> vec3<f32> {
+        r"fn garden_position(wind: WindUniform, p: vec3<f32>, root: vec3<f32>, plant_height: f32,
+                   weights: vec2<f32>, seconds: f32) -> vec3<f32> {
     let h = max(0.0, p.y - root.y);
     let tree = smoothstep(1.8, 3.8, plant_height);
+    let strength = mix(0.134, 0.022, tree);
     let drift = gust(p, root, weights, seconds) * clamp(wind.breeze, 0.0, 2.0)
-                * mix(0.134, 0.022, tree) * h * weights.x;
-    let d = capped(drift + contact_push(p, h, tree, weights), h);
+                * strength * h * weights.x;
+    let d = capped(drift + contact_push(wind, p, h, tree, weights), strength, h);
     return p + vec3<f32>(d.x, sqrt(max(0.0, h * h - dot(d, d))) - h, d.y);
 }",
         r"fn off_the_rock(push: vec2<f32>, outward: vec2<f32>) -> vec2<f32> {
@@ -1104,49 +1836,70 @@ mod tests {
     let folded = away * away / max(0.000001, length(push));
     return push + (folded - outward_part) * outward;
 }",
-        r"fn hanging_position(p: vec3<f32>, root: vec3<f32>, plant_height: f32, weights: vec2<f32>,
-                    seconds: f32, across: vec2<f32>, outward: vec2<f32>) -> vec3<f32> {
+        r"fn hanging_position(wind: WindUniform, p: vec3<f32>, root: vec3<f32>, plant_height: f32,
+                    weights: vec2<f32>, seconds: f32, across: vec2<f32>,
+                    outward: vec2<f32>) -> vec3<f32> {
     let h = abs(p.y - root.y);
     let tree = smoothstep(1.8, 3.8, plant_height);
     let lag = dot(p.xz - root.xz, across) * HANGING_LAG_S_PER_M * weights.x;
     let strength = HANGING_SWAY / sqrt(max(HANGING_SHORTEST_M, plant_height));
     let drift = gust(p, root, weights, seconds - lag) * clamp(wind.breeze, 0.0, 2.0)
                 * strength * h * weights.x;
-    let push = off_the_rock(drift + contact_push(p, h, tree, weights), outward);
-    let d = capped(push, h);
+    let push = off_the_rock(drift + contact_push(wind, p, h, tree, weights), outward);
+    let d = capped(push, strength, h);
     let kept = h - sqrt(max(0.0, h * h - dot(d, d)));
     return p + vec3<f32>(d.x, sign(root.y - p.y) * kept, d.y);
 }",
-        r"fn swayed(world: vec3<f32>, world_from_local: mat4x4<f32>, weights: vec2<f32>,
-          seconds: f32) -> vec3<f32> {
+        r"fn swayed(wind: WindUniform, world: vec3<f32>, world_from_local: mat4x4<f32>,
+          weights: vec2<f32>, seconds: f32) -> vec3<f32> {
     let root = world_from_local[3].xyz;
     let plant_height = abs(wind.model_height) * length(world_from_local[1].xyz);
     if wind.model_height < 0.0 {
-        return hanging_position(world, root, plant_height, weights, seconds,
+        return hanging_position(wind, world, root, plant_height, weights, seconds,
                                 normalize(world_from_local[0].xz),
                                 normalize(world_from_local[2].xz));
     }
-    return garden_position(world, root, plant_height, weights, seconds);
+    return garden_position(wind, world, root, plant_height, weights, seconds);
 }",
     ];
 
-    #[test]
-    fn the_shader_is_the_one_the_mirror_was_written_from() {
+    fn shader_text() -> String {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../assets")
             .join(SHADER_PATH);
-        let shader = std::fs::read_to_string(path).expect("the garden shader");
+        std::fs::read_to_string(path).expect("the garden shader")
+    }
+
+    /// The steps around `way_through_crown`: `sun_left`, the leaf's place in the crown, and the tag.
+    #[test]
+    fn the_shader_takes_the_crowns_steps_as_the_tests_do() {
+        let shader = shader_text();
+        for step in [
+            format!("const OWN_SHADE: u32 = {OWN_SHADE}u;"),
+            "return 1.0 - smoothstep(in.sun_way.x, in.sun_way.y, way);".into(),
+            "out.in_crown = (resting - wind.crown_middle) / out.crown_radii;".into(),
+            "== OWN_SHADE;".into(),
+            "select(vec2<f32>(0.0), vec2<f32>(wind.sun_to, wind.shade_from), shades_itself);"
+                .into(),
+        ] {
+            assert!(shader.contains(&step), "the shader changed: {step}");
+        }
+    }
+
+    #[test]
+    fn the_shader_is_the_one_the_mirror_was_written_from() {
+        let shader = shader_text();
         for function in MIRRORED_FUNCTIONS {
             assert!(shader.contains(function), "the shader changed:\n{function}");
         }
         for (name, value) in [
-            ("HANGING_SWAY", mirror::HANGING_SWAY),
-            ("HANGING_SHORTEST_M", mirror::HANGING_SHORTEST_M),
+            ("GUST_AT_MOST", GUST_AT_MOST),
+            ("HANGING_SWAY", HANGING_SWAY),
+            ("HANGING_SHORTEST_M", HANGING_SHORTEST_M),
             ("HANGING_LAG_S_PER_M", mirror::HANGING_LAG_S_PER_M),
         ] {
             let declared = format!("const {name}: f32 = {value};");
             assert!(shader.contains(&declared), "{declared}");
         }
-        assert_eq!(SWAY_SHARE, 0.51, "the share `capped` is written with");
     }
 }

@@ -14,6 +14,9 @@
 //! workshop steam (`steam.rs`, Settings row "Workshop steam") is drawn by the same pass but follows
 //! the city, not the sky.
 //!
+//! The distant cutouts, painted islands with their falls, are hidden for now at every setting
+//! (`weather/outlying.rs`).
+//!
 //! At Clouds Ultra a computed sky (`weather/clear_sky.rs`) comes before the painted backdrop while
 //! the cloud sea is drawn, and the two painted cloud planes hide. At every other setting nothing of
 //! it is there.
@@ -37,6 +40,7 @@ use bevy::{
     core_pipeline::{core_3d::DEPTH_PREPASS_TEXTURE_SUPPORTED, prepass::DepthPrepass},
     ecs::system::SystemParam,
     input::keyboard::KeyboardInput,
+    light::NotShadowCaster,
     mesh::MeshVertexBufferLayoutRef,
     pbr::{
         Material, MaterialPipeline, MaterialPipelineKey, MaterialPlugin, MeshPipelineKey,
@@ -52,9 +56,9 @@ use bevy::{
 use gt_camera::OrbitCameraSystems;
 use gt_settings::{Actions, ReduceMotion, SettingsOpen, SettingsSystems, settings_closed};
 
-pub(in crate::home) use self::weather::LandMaterial;
 use self::weather::{ClearSkyUniform, PassRequest};
 pub(super) use self::weather::{HomeCameraRiding, WeatherClock};
+pub(in crate::home) use self::weather::{LandMaterial, waterfall_pending};
 use crate::{
     Action, AetherfallPlugin, AppState,
     home::{TableLight, driver::HomeLook, light::daylight_fraction, table_light_consumers},
@@ -556,6 +560,7 @@ fn spawn_sky(
         ChildOf(root),
         Mesh3d(card.clone()),
         MeshMaterial3d(materials.add(SkyMaterial::new(LayerKind::Storm))),
+        NotShadowCaster,
         Pickable::IGNORE,
     ));
 
@@ -582,6 +587,7 @@ fn spawn_sky(
         commands.spawn((
             Mesh3d(card.clone()),
             MeshMaterial3d(materials.add(rock)),
+            NotShadowCaster,
             Transform::from_scale(island.size.extend(1.0)),
             ChildOf(island_root),
             Pickable::IGNORE,
@@ -603,6 +609,7 @@ fn spawn_sky(
                 Name::new("Distant waterfall"),
                 Mesh3d(card.clone()),
                 MeshMaterial3d(materials.add(water)),
+                NotShadowCaster,
                 Transform::from_xyz(
                     (x - 0.5) * island.size.x,
                     (0.5 - FALL_CARD_TOP_V) * island.size.y - FALL_CARD_HEIGHT_M * 0.5,
@@ -631,6 +638,7 @@ fn spawn_sky(
             Name::new("Table cloud plane"),
             Mesh3d(plane.clone()),
             MeshMaterial3d(materials.add(material)),
+            NotShadowCaster,
             parallax.pose(Vec3::ZERO, Vec3::new(cloud.size_m, 1.0, cloud.size_m)),
             parallax,
             CloudPlane,
@@ -859,6 +867,34 @@ mod tests {
         ui_theme::fixtures::light_settings,
     };
 
+    /// A test folder whose Settings file keeps today's sky: the painted one, with no clouds.
+    fn todays_sky(name: &str) -> Scratch {
+        sky_of_clouds(name, "off")
+    }
+
+    /// A test folder whose Settings file has this choice of Clouds.
+    fn sky_of_clouds(name: &str, choice: &str) -> Scratch {
+        let scratch = Scratch::new(name);
+        let settings = scratch.0.join("settings.txt");
+        std::fs::write(settings, format!("game.clouds = {choice}\n")).expect("a settings file");
+        scratch
+    }
+
+    /// Bevy would list a card for the sun's shadow maps though its material draws none there.
+    #[test]
+    fn no_card_of_the_sky_is_a_shadow_caster() {
+        let scratch = sky_of_clouds("sky-cards-cast-nothing", "ultra");
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
+        app.update();
+        app.update();
+        let world = app.world_mut();
+        let mut cards =
+            world.query_filtered::<Has<NotShadowCaster>, With<MeshMaterial3d<SkyMaterial>>>();
+        let cast_nothing: Vec<bool> = cards.iter(world).collect();
+        // The nine painted cards and the clear one.
+        assert_eq!(cast_nothing, [true; 10]);
+    }
+
     fn assert_sky(app: &mut App, enabled: bool) {
         let world = app.world_mut();
         let roots = world.query::<&SkyRoot>().iter(world).count();
@@ -926,7 +962,7 @@ mod tests {
 
     #[test]
     fn f4_updates_enabled_sky_on_the_press_frame() {
-        let scratch = Scratch::new("sky-cycle-light");
+        let scratch = todays_sky("sky-cycle-light");
         let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         app.update();
 
@@ -938,7 +974,7 @@ mod tests {
 
     #[test]
     fn f6_uses_the_current_f4_sample_and_restores_daylight() {
-        let scratch = Scratch::new("sky-enable-after-light");
+        let scratch = todays_sky("sky-enable-after-light");
         let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         app.update();
         tap(&mut app, KeyCode::F6);
@@ -953,7 +989,7 @@ mod tests {
 
     #[test]
     fn f6_toggles_sky_at_the_table_altitude_and_releases_assets() {
-        let scratch = Scratch::new("sky-toggle");
+        let scratch = todays_sky("sky-toggle");
         let mut app = launch_app_with(&scratch, &["--rock-city"], |app| {
             app.init_asset::<Mesh>();
         });
@@ -1000,7 +1036,7 @@ mod tests {
         use crate::home::scene::PlaceLabel;
         use bevy::camera::RenderTargetInfo;
 
-        let scratch = Scratch::new("sky-first-return");
+        let scratch = todays_sky("sky-first-return");
         let mut app = launch_app_with(&scratch, &["--rock-city"], |app| {
             app.init_asset::<bevy::audio::AudioSource>();
             app.add_systems(
@@ -1076,7 +1112,7 @@ mod tests {
 
     #[test]
     fn f9_clears_sky_and_each_home_visit_starts_on() {
-        let scratch = Scratch::new("sky-round-trips");
+        let scratch = todays_sky("sky-round-trips");
         let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         app.update();
         for _ in 0..3 {
@@ -1116,7 +1152,7 @@ mod tests {
 
     #[test]
     fn modal_input_and_key_repeat_do_not_toggle_sky() {
-        let scratch = Scratch::new("sky-modal-input");
+        let scratch = todays_sky("sky-modal-input");
         let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         app.update();
         key(&mut app, KeyCode::F6, ButtonState::Pressed);
@@ -1171,6 +1207,7 @@ mod tests {
         .insert_resource(build_look(&flags).unwrap())
         .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(FRAME));
         AetherfallPlugin::add_home_sky(&mut app, &flags);
+        weather::keep_todays_sky(&mut app);
         app
     }
 
@@ -1360,7 +1397,7 @@ mod tests {
     }
 
     fn assert_table_sky_parallax(zoom: f32) {
-        let scratch = Scratch::new(&format!("sky-parallax-{zoom}"));
+        let scratch = todays_sky(&format!("sky-parallax-{zoom}"));
         let size = UVec2::new(1920, 1080);
         let mut app = launch_app_with(&scratch, &["--rock-city"], |app| {
             app.init_resource::<ManualTextureViews>()
@@ -1789,7 +1826,7 @@ mod tests {
 
     #[test]
     fn rock_city_sky_holds_through_pause_and_settings_then_resumes() {
-        let scratch = Scratch::new("sky-pause-settings");
+        let scratch = todays_sky("sky-pause-settings");
         let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
         app.update();
         assert_eq!(

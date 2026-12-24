@@ -81,11 +81,16 @@ PAUSE_TOP = 164         # the Pause dialog starts at this row at 720p: a box end
 # gain 2.2-4.9, ratio 5.2-10; left fall gain <= -0.07 in Home). Still unmeasured:
 # any 4K frame, the 4K Reduced and Pause control, the 4K spread of either fall. The
 # first live 4K run must record the pair scores printed below and calibrate from them.
+# Run d205e0a8 (walk 41, 23/12/2026) failed Home with 2 of 6 pairs although the fall moved: three
+# pairs had gains of 1.5 to 1.6 and ratios of 5 to 6, but only 4 or 5 rows. MOTION_ROWS was 6, on
+# the weakest moving pair itself. Over the 35 retained complete runs a limit of 3 gives the right
+# fall at least 5 of 6 moving pairs in every phase (6 gave 2 to 6), and all pairs in the 136 still
+# phases of both falls stay at 0.00 and no row.
 # Each limit sits between the weakest moving right-fall pair and the largest still pair.
 MOTION_GAIN = 1.0       # streak change minus flank change (weakest moving 2.1, still 0.0)
 MOTION_RATIO = 2.0      # streak change over flank change (weakest moving 9.8, still 0.0)
 ROW_CHANGE = 3          # contrast change that marks a row as changed
-MOTION_ROWS = 6         # rows in runs of 2+ changed rows, per scale (weakest moving 6); flecks do not count
+MOTION_ROWS = 3         # rows in runs of 2+ changed rows, per scale (still 0); flecks do not count
 FROZEN_MAX_CHANGE = 1.0  # streak change allowed when motion must be off (measured 0.00)
 # A streak that changes against still flanks counts as motion: the check reads the
 # fall's own pixels, not the direction of flow, so the manual review judges the flow.
@@ -427,12 +432,13 @@ if [ "${0##*/}" = launch-rock-banners ]; then
     # Keep the child in the walker's session and launch the preview alone.
     . "$tree/tools/walk_flags.sh"
     walk_omit_flag --reduce-motion
-    "$binary" "${walk_still_flags[@]}" --rock-city || exit "$?"
+    "$binary" "${walk_still_flags[@]}" --rock-city "$@" || exit "$?"
     printf '%s\n' "$clean_exit"
     exit 0
 fi
 
 [ "$#" -eq 0 ] || fail 'The Rock City banner walk takes no launch arguments'
+. "$(dirname "$0")/walk_flags.sh"
 script=$(realpath -e -- "$0")
 walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
 [ -x "$walk" ] || fail "DF walker unavailable at $walk"
@@ -459,7 +465,7 @@ mkdir -p -- "${settings%/*}" "$out/config" "$out/runtime" "$out/cache" "$out/sta
 # The walk stores SMAA itself, so the default does not matter: TAA moves the picture a little
 # every frame, and this walk judges stillness. Gardens Off: Ultra, the default, plants swaying
 # leaves.
-printf '%s\n' 'display.mode = windowed' "display.size = $size" 'game.gfx_aa = smaa' \
+walk_settings 'display.mode = windowed' "display.size = $size" 'game.gfx_aa = smaa' \
     'game.gardens = off' "$motion_setting" > "$settings"
 : > "$out/xauthority"
 install -m 700 -- "$script" "$launcher"
@@ -468,6 +474,9 @@ printf '%s\n' "Retained Rock City banner frames at $out"
 
 # Park the pointer outside both waterfall crops and zoom to the Table limit.
 wait_for_table='waitlog:^M019\sRock\sCity\sTable\svisible$:30'
+# Home hides the painted islands, whose falls prove the motion here: Numpad 6 of an agent playtest
+# shows them.
+islands='key:KP_6:0.2 waitlog:(?:^|:\s)Home\sweather:\sislands\sfar\sout\sShown$:30'
 # F2 shows the districts: the camera check reads two edges of The Skirts block.
 frame='at:3200:1400 sleep:0.5 scroll:-56 sleep:1 key:F2:0.2 waitlog:(?:^|:\s)District\sblocks:\sShown$:30 sleep:1'
 home='shot:home-1 sleep:0.8 shot:home-2 sleep:1.1 shot:home-3 sleep:1.3 shot:home-4'
@@ -478,7 +487,7 @@ quit='key:Escape:0.2 sleep:0.5 key:Up:0.2 sleep:0.5 key:Return:0.2 sleep:0.5 key
 wait_for_exit='waitlog:^M019\sordinary\sRock\sCity\sprocess\sexited\scleanly$:15'
 : > "$started"
 "$walk" -W -t "$tag" -c "$tree" -b "$launcher" -S "$size" -r 'Home shown after' \
-    -i "$wait_for_table $frame $home $pause $resume $quit $wait_for_exit" ||
+    -i "$wait_for_table $islands $frame $home $pause $resume $quit $wait_for_exit" ||
     fail "Rock City banner walker failed in $out"
 
 log="$out/game.log"
@@ -491,7 +500,7 @@ markers=$(sed -nE 's/.*(Home ready|Game ready|M019 Rock City Table visible|M019 
 [ "$markers" = "Home ready
 $visual_ready
 $clean_exit" ] || fail "Expected ordinary Home startup and clean exit in $log"
-if grep -Eq 'Agent playtest quit shortcut| ERROR|panicked at|Settings not saved|Settings cannot be read|settings: display\.reduce_motion' "$log"; then
+if grep -Eq ' ERROR|panicked at|Settings not saved|Settings cannot be read|settings: display\.reduce_motion' "$log"; then
     fail "Unexpected game or settings log in $log"
 fi
 grep -Eq 'Guessed window scale factor: 1$' "$log" || fail "Expected 1x scale in $log"

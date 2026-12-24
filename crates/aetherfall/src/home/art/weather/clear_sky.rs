@@ -15,8 +15,8 @@
 //!   Reduce Motion have nothing to take away here.
 
 use bevy::{
-    asset::AssetEventSystems, camera::visibility::VisibilitySystems, prelude::*,
-    render::render_resource::ShaderType, transform::TransformSystems,
+    asset::AssetEventSystems, camera::visibility::VisibilitySystems, light::NotShadowCaster,
+    prelude::*, render::render_resource::ShaderType, transform::TransformSystems,
 };
 
 use super::{
@@ -352,6 +352,7 @@ fn hang_the_clear_sky(
             ClearSkyCard::default().place(),
             card.clone(),
             MeshMaterial3d(materials.add(clear_material(sky, shader))),
+            NotShadowCaster,
             ChildOf(backdrop),
             Pickable::IGNORE,
         ));

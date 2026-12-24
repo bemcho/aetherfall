@@ -4,7 +4,7 @@
 
 use std::f32::consts::TAU;
 
-use af_home::{ids::BenchId, time::tick_of_day};
+use af_home::{ids::BenchId, rate::DOUBLE_MULTIPLIER, time::tick_of_day};
 use bevy::{
     asset::RenderAssetUsages,
     light::NotShadowCaster,
@@ -119,14 +119,29 @@ impl WalkerAssets {
     }
 }
 
+/// Whether Home has its walkers. These figures belong to the old city: `OldCity` hides them on every
+/// frame, so nobody walks until the new city has people of its own.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Residents {
+    #[default]
+    Concealed,
+    /// Only tests ask for it today; the new city's people will walk by the same code.
+    Walking,
+}
+
 /// Spawns the walkers with the Home scene, then walks them in `HomeSystems::Sync`. The walking
 /// clock stops with the Home clock: while paused, at an open card and behind the menus.
 pub fn add_walkers(app: &mut App) {
     actors::install(app);
     app.init_resource::<WalkClock>()
+        .init_resource::<Residents>()
         .add_systems(
             OnEnter(AppState::Home),
-            spawn_walkers.run_if(resource_exists::<HomeGame>),
+            (
+                spawn_walkers.run_if(resource_equals(Residents::Walking)),
+                spawn_nobody.run_if(resource_equals(Residents::Concealed)),
+            )
+                .run_if(resource_exists::<HomeGame>),
         )
         .add_systems(
             Update,
@@ -143,6 +158,21 @@ pub fn add_walkers(app: &mut App) {
         );
 }
 
+/// The root alone: what a later city hangs on it stays hidden until `OldCity` goes.
+fn spawn_nobody(mut commands: Commands) {
+    commands.spawn(crowd_root());
+    info!("Home life: concealed, nobody spawned");
+}
+
+fn crowd_root() -> impl Bundle {
+    (
+        HomeScene,
+        OldCity,
+        Transform::IDENTITY,
+        Visibility::Inherited,
+    )
+}
+
 fn spawn_walkers(
     mut commands: Commands,
     game: Res<HomeGame>,
@@ -154,33 +184,25 @@ fn spawn_walkers(
     let rules = &table.walkers;
     let assets = WalkerAssets::new(table, &mut meshes, &mut materials);
     let streets = StreetLife::of(table);
-    commands
-        .spawn((
-            HomeScene,
-            OldCity,
-            Transform::IDENTITY,
-            Visibility::Inherited,
-        ))
-        .with_children(|crowd| {
-            for walker in streets.walkers() {
-                let cloak = assets.household_cloak(walker);
-                let state = streets.moment(walker.id, 0.0).state;
-                crowd.spawn((StreetWalker, assets.figure(walker.clone(), cloak, state)));
-            }
-            // The crews' ids follow the street walkers'.
-            let crew_ids = (0..).map(WalkerId).skip(streets.walkers().count());
-            let benches = game.sim.ledger().benches.iter().map(|bench| bench.id);
-            let posts =
-                benches.flat_map(|bench| (0..rules.per_hall).map(move |slot| (bench, slot)));
-            for ((bench, slot), id) in posts.zip(crew_ids) {
-                let state = hall_state(table, bench, false, 0.0);
-                let member = crew_member(id, &rules.life);
-                crowd.spawn((
-                    HallWalker { bench, slot },
-                    assets.figure(member, table.hall_crew_cloak(), state),
-                ));
-            }
-        });
+    commands.spawn(crowd_root()).with_children(|crowd| {
+        for walker in streets.walkers() {
+            let cloak = assets.household_cloak(walker);
+            let state = streets.moment(walker.id, 0.0).state;
+            crowd.spawn((StreetWalker, assets.figure(walker.clone(), cloak, state)));
+        }
+        // The crews' ids follow the street walkers'.
+        let crew_ids = (0..).map(WalkerId).skip(streets.walkers().count());
+        let benches = game.sim.ledger().benches.iter().map(|bench| bench.id);
+        let posts = benches.flat_map(|bench| (0..rules.per_hall).map(move |slot| (bench, slot)));
+        for ((bench, slot), id) in posts.zip(crew_ids) {
+            let state = hall_state(table, bench, false, 0.0);
+            let member = crew_member(id, &rules.life);
+            crowd.spawn((
+                HallWalker { bench, slot },
+                assets.figure(member, table.hall_crew_cloak(), state),
+            ));
+        }
+    });
     let Headcount {
         people,
         dogs,
@@ -216,6 +238,7 @@ fn walking_pace(game: &HomeGame) -> f32 {
     match game.speed {
         HomeSpeed::Paused => 0.0,
         HomeSpeed::One => 1.0,
+        HomeSpeed::Two => DOUBLE_MULTIPLIER as f32,
         HomeSpeed::Three => sim.data().clock.fast_multiplier as f32,
     }
 }
@@ -380,9 +403,14 @@ mod tests {
         tests::Scratch,
     };
 
+    fn add_walking_residents(app: &mut App) {
+        app.insert_resource(Residents::Walking);
+        add_walkers(app);
+    }
+
     /// Home on day 1 with its start card answered and Long Count on Bench 1, paused.
     fn day_one_app() -> App {
-        home_app_mounting(day_one(), add_walkers)
+        home_app_mounting(day_one(), add_walking_residents)
     }
 
     fn day_one() -> HomeSim {
@@ -566,7 +594,7 @@ mod tests {
         let mut sim = home();
         sim.step(&[]);
         assert!(sim.blocked(), "the start card holds the clock");
-        let mut app = home_app_mounting(sim, add_walkers);
+        let mut app = home_app_mounting(sim, add_walking_residents);
         set_speed(&mut app, HomeSpeed::One);
         let clock = walked_s(&app);
         for _ in 0..20 {
@@ -650,7 +678,7 @@ mod tests {
     }
 
     #[test]
-    fn three_times_speed_walks_three_times_as_far() {
+    fn the_faster_speeds_walk_twice_and_three_times_as_far() {
         let mut app = day_one_app();
         let mut walked_at = |speed| {
             set_speed(&mut app, speed);
@@ -659,9 +687,11 @@ mod tests {
             walked_s(&app) - before
         };
         let slow = walked_at(HomeSpeed::One);
-        let fast = walked_at(HomeSpeed::Three);
         assert!(slow > 0.0);
-        assert!((fast - slow * 3.0).abs() < 1e-4, "{slow} then {fast}");
+        for (speed, times) in [(HomeSpeed::Two, 2.0), (HomeSpeed::Three, 3.0)] {
+            let fast = walked_at(speed);
+            assert!((fast - slow * times).abs() < 1e-4, "{slow} then {fast}");
+        }
     }
 
     #[test]
@@ -675,7 +705,7 @@ mod tests {
             pay_on_return: 0,
         });
         let away = from_state(sim.data().clone(), sim.setup().clone(), state);
-        let mut app = home_app_mounting(away, add_walkers);
+        let mut app = home_app_mounting(away, add_walking_residents);
         app.update();
 
         assert_eq!(
@@ -748,7 +778,7 @@ mod tests {
         write_save(&path, &sim.save()).unwrap();
         let save = read_save(&path).unwrap();
         let loaded = HomeSim::from_save(sim.data().clone(), save, sim.pack().cloned()).unwrap();
-        let mut reloaded = home_app_mounting(loaded, add_walkers);
+        let mut reloaded = home_app_mounting(loaded, add_walking_residents);
         reloaded.update();
         reloaded
     }
@@ -815,7 +845,9 @@ mod tests {
     #[test]
     fn home_stands_its_street_walkers_on_the_ground_and_its_crews_on_the_deck() {
         let scratch = Scratch::new("home-walkers");
-        let mut app = live_home_app(&scratch, |_| {});
+        let mut app = live_home_app(&scratch, |app| {
+            app.insert_resource(Residents::Walking);
+        });
         let people = street(&mut app).into_iter();
         assert_eq!(people.filter(|(walker, _)| is_person(walker)).count(), 200);
         assert_eq!(count::<HallWalker>(&mut app), 24);
@@ -1015,7 +1047,7 @@ mod tests {
                 for _ in sim.tick()..20 {
                     sim.step(&[]);
                 }
-                let mut app = home_app_mounting(sim, add_walkers);
+                let mut app = home_app_mounting(sim, add_walking_residents);
                 app.world_mut().resource_mut::<WalkClock>().0 = 1.0;
                 app.update();
                 let world = app.world_mut();
@@ -1141,6 +1173,19 @@ mod tests {
                 assert_eq!(table.ground_height_m(at), root + filled, "at {at:?}");
             }
         }
+    }
+
+    #[test]
+    fn concealed_residents_are_never_spawned_nor_walked() {
+        let mut app = home_app_mounting(day_one(), add_walkers);
+        set_speed(&mut app, HomeSpeed::One);
+        for _ in 0..20 {
+            app.update();
+        }
+        assert_eq!(count::<Walker>(&mut app), 0);
+        assert_eq!(count::<OldCity>(&mut app), 1);
+        assert!(!app.world().contains_resource::<StreetLife>());
+        assert_eq!(walked_s(&app), 0.0);
     }
 
     #[test]

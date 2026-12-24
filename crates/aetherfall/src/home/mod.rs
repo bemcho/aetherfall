@@ -22,6 +22,7 @@ mod art {
         )
     )]
     mod layout;
+    pub(super) mod levels;
     pub(super) mod look;
     pub(super) mod metal;
     pub(super) mod motion;
@@ -38,6 +39,7 @@ mod art {
     pub(super) mod surface;
     pub(super) mod turning;
     pub(super) mod water;
+    pub(super) mod windows;
 }
 #[cfg(test)]
 pub(crate) use art::sky::hold_sky_painting;
@@ -57,6 +59,7 @@ pub(crate) use art::city::{CityWait, ready as city_ready};
 pub(crate) use picture::{picture_pending, picture_prepared};
 mod preview;
 mod preview_light;
+mod save_folder;
 pub mod save_slot;
 mod saved_games;
 pub(crate) use saved_games::{SaveOffer, SlotList, open_slot_window, saves_on_offer};
@@ -65,6 +68,9 @@ pub(crate) mod script;
 mod sounds;
 mod sun_shadows;
 pub mod text;
+mod time_buttons;
+pub(crate) mod tooltips;
+pub(crate) mod travel;
 mod views;
 
 pub(crate) use self::art::glow::TableLight;
@@ -74,6 +80,8 @@ mod browser;
 pub mod driver;
 mod escape;
 mod event_cards;
+mod finished_months;
+mod game_tab;
 mod hud;
 #[cfg(test)]
 pub(crate) use hud::StartCardPlaceholder;
@@ -140,7 +148,9 @@ const LIVE_TO_BATTLE: &str =
 // left 11 px. `L Names` starts line 1, and F3 says "live Home" because F7 is the Home overview.
 const PREVIEW_TO_HOME: &str = "L Names · F3 Back to live Home · F6 Sky\nF2 Districts · F4 Light · F7 Home · F9 Battle\nF8 Science Bench · Right drag to orbit\nWheel to zoom · F1 Hide UI";
 const TO_ROCK_CITY: &str = "Esc Menu · F9 for Rock City";
-const SHORT_VIEW_PX: f32 = 400.;
+// A Weighing is left by its card alone, so its hint offers no F9.
+const IN_A_WEIGHING: &str = "Esc Menu";
+pub(crate) const SHORT_VIEW_PX: f32 = 400.;
 // Leave the top row to the battle clock and tide status, or to the Home date line.
 const BELOW_TOP_ROW_PX: f32 = 52.0;
 
@@ -263,6 +273,7 @@ pub fn add_home(app: &mut App, flags: &Flags) -> bool {
     if mode == HomeMode::Live {
         light::add_light(app);
         hud::add_hud(app);
+        time_buttons::add_time_buttons(app);
         audio::add_home_audio(app, flags);
         input::add_begin_key(app);
         if driver::writes_the_save(flags) {
@@ -318,12 +329,15 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     let text = app.world().resource::<HomeLook>().text.clone();
     add_news_settings(app, text);
     news_panel::add_news(app, flags);
+    tooltips::add_tooltips(app, flags);
     app.add_systems(OnEnter(AppState::Home), spawn_hint)
         .add_systems(OnEnter(AppState::Match), spawn_hint)
         .add_systems(
             PreUpdate,
             toggle_preview
                 .run_if(not(art::city::stopped))
+                // A Weighing is left by its card, never by a key.
+                .run_if(not(resource_exists::<travel::Weighing>))
                 .after(SettingsSystems::Actions)
                 .run_if(pause_closed)
                 .run_if(settings_closed()),
@@ -358,7 +372,8 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     art::metal::add(app);
     art::hall_lights::add(app);
     art::turning::add(app);
-    art::lanterns::add(app);
+    art::levels::add(app);
+    art::windows::add(app);
 }
 
 /// F3, temporary and for `--agent-playtest` only (owner, 2026-12-22: obsolete for players). The
@@ -381,11 +396,18 @@ fn add_rock_city_key(app: &mut App) {
     );
 }
 
-/// Shares the loaded Home text and registers the news digest's Settings rows on startup, so the
-/// rows are in place before any Settings screen opens (M22 Task 7).
+/// Shares the loaded Home text, states the order of the Game tab's rows and registers the news
+/// digest's two rows on startup, so they are in place before any Settings screen opens (M22 Task
+/// 7). Every Home with a Settings row adds this.
 pub(crate) fn add_news_settings(app: &mut App, text: HomeText) {
-    app.insert_resource(text)
-        .add_systems(Startup, news::register_news_settings);
+    game_tab::set_the_order(app);
+    app.insert_resource(text).add_systems(
+        Startup,
+        (
+            news::register_news_source_row.in_set(game_tab::GameTabRow::NewsSources),
+            news::register_news_switch_row.in_set(game_tab::GameTabRow::NewsSwitch),
+        ),
+    );
 }
 
 fn spawn_home(
@@ -394,8 +416,12 @@ fn spawn_home(
     theme: Res<UiTheme>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    left_at: Option<Res<travel::HomeView>>,
 ) {
     let sun = DirectionalLight::default();
+    // Back from the Cradle the camera stands where the player left it.
+    let view = left_at.map_or_else(|| layout::table_orbit(&look.table), |left_at| left_at.0);
+    commands.remove_resource::<travel::HomeView>();
     commands.spawn((
         Camera3d::default(),
         Camera {
@@ -407,7 +433,7 @@ fn spawn_home(
             far: camera::FAR_M,
             ..default()
         }),
-        OrbitCamera(layout::table_orbit(&look.table)),
+        OrbitCamera(view),
         camera::controls(false),
         preview_light::PreviewLight::new(sun.illuminance, camera::SKY),
         camera::HomeEye::default(),
@@ -473,8 +499,16 @@ impl KeyHint {
     }
 
     fn battle() -> Self {
+        Self::in_the_battle(TO_ROCK_CITY)
+    }
+
+    fn weighing() -> Self {
+        Self::in_the_battle(IN_A_WEIGHING)
+    }
+
+    fn in_the_battle(words: &'static str) -> Self {
         Self {
-            words: TO_ROCK_CITY,
+            words,
             text_px: widgets::TEXT_PX,
             node: Node {
                 position_type: PositionType::Absolute,
@@ -498,12 +532,14 @@ fn spawn_hint(
     state: Res<State<AppState>>,
     mode: Res<HomeMode>,
     theme: Res<UiTheme>,
+    weighing: Option<Res<travel::Weighing>>,
 ) {
     let state = *state.get();
     let hint = match (state, *mode) {
         (AppState::Home, HomeMode::RockCity) => KeyHint::rock_city(TO_BATTLE),
         (AppState::Home, HomeMode::Preview) => KeyHint::rock_city(PREVIEW_TO_HOME),
         (AppState::Home, HomeMode::Live) => KeyHint::live_home(),
+        _ if weighing.is_some() => KeyHint::weighing(),
         _ => KeyHint::battle(),
     };
     let mut chip = commands.spawn((

@@ -43,6 +43,8 @@ key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\sdawn$:30 sleep:1 shot:home-l
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\snight$:30 sleep:1 shot:home-light-night
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\soriginal$:30 sleep:1 shot:home-light-original'
 
+mkdir -p -- "$XDG_DATA_HOME/aetherfall"
+walk_settings >"$out/data/aetherfall/settings.txt"
 : > "$out/.capture-start"
 "$walk" -t "$tag" -c "$tree" -b target/playtest/aetherfall -S 1920x1080 \
     -r 'Home ready' -i "$steps" -- "${walk_still_flags[@]}" --rock-city || fail "Rock City lighting walker failed in $out"

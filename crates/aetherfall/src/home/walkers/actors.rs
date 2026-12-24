@@ -21,7 +21,7 @@ use bevy::{
 use gt_settings::ReduceMotion;
 
 use super::{
-    AppState, HomeGame, HomeScene, HomeSystems, WalkClock, WalkerAssets,
+    AppState, HomeGame, HomeScene, HomeSystems, Residents, WalkClock, WalkerAssets,
     life::{Activity, LifeState, Role, Side, Talk, Walker},
 };
 
@@ -69,7 +69,9 @@ pub(super) fn install(app: &mut App) {
     );
     app.add_systems(
         OnEnter(AppState::Home),
-        request.run_if(resource_exists::<HomeGame>),
+        request
+            .run_if(resource_exists::<HomeGame>)
+            .run_if(resource_equals(Residents::Walking)),
     )
     .add_systems(OnExit(AppState::Home), |mut commands: Commands| {
         commands.remove_resource::<Models>();

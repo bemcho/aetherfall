@@ -9,7 +9,7 @@ See the [player guide](README.md) for launch instructions and controls.
 | [`aetherfall`](crates/aetherfall/src/lib.rs) | Bevy startup, input, rendering, UI, audio and playtest wiring. |
 | [`af_sim`](crates/af_sim/src/lib.rs) | Deterministic battle state, rules, events and replays. |
 | [`af_home`](crates/af_home/src/lib.rs) | Integer Home simulation, calendar, Ledger, jobs and replay. |
-| [`af_bot`](crates/af_bot/src/lib.rs) | Reserved for the scripted opponent. The crate is currently a stub. |
+| [`af_bot`](crates/af_bot/src/lib.rs) | The scripted opponent: reads the battle as a player of its seat could and gives only a player's actions. Its settings are in `data/bot.ron`; `--bot` turns it on. |
 | [`af_headless`](crates/af_headless/src/main.rs) | Battle replay and fixture regeneration, plus [Home log commands](crates/af_headless/src/homes.rs). |
 | [`af_cards`](crates/af_cards/src/lib.rs) | Card data, pack loading, pricing, draws and research patterns. |
 | [`af_packsmith`](crates/af_packsmith/src/main.rs) | The offline `packsmith` pack checker and builder. |
@@ -118,6 +118,9 @@ The Weighing has its [report and verdict types](crates/af_home/src/weighing.rs),
 and the module interprets a report into its result name, earned Notes and
 result lines.
 Tender filing and the Call go in the [Tender module](crates/af_home/src/tender.rs).
+The app's [trip to the Weighing](crates/aetherfall/src/home/travel.rs) opens a
+fresh Bellwether battle once the gate save is written, lays the result card over
+the ended battle and records the report when Home is back.
 
 The [Home driver](crates/aetherfall/src/home/driver.rs) advances the shared
 `HomeGame` at 4 Hz at normal speed and suspends the clock during battle. Both

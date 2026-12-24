@@ -16,7 +16,7 @@ use af_home::{
     command::{HomeAction, HomeCommand, HomeEvent, Prompt},
     data::HomeData,
     ledger::Job,
-    save::{default_save_path, read_save, save_text, write_save_text},
+    save::{read_save, save_text, write_save_text},
     sim::{HomeSetup, HomeSim},
     summary::{format_seed, summary_lines},
     time::{Day, HomeTick, TICKS_PER_DAY, day_of},
@@ -42,6 +42,7 @@ use super::{
     HomeMode,
     art::city,
     cards::{FreeUseLater, LoadedAtTheGate},
+    finished_months,
     hud::FlyQueue,
     hud_alerts::HomeAlerts,
     hud_model::{Alert, AlertKind},
@@ -49,8 +50,12 @@ use super::{
     kite::KiteLifetime,
     layout::TableLayout,
     pick::HomeSelection,
-    save_slot::{NEW_AFTER_CLOSED_LINE, Opened, SaveJob, loaded_line, open_home, written_line},
+    save_folder,
+    save_slot::{
+        NEW_AFTER_CLOSED_LINE, Opened, SaveError, SaveJob, loaded_line, open_home, written_line,
+    },
     text::{HomeText, save_failed_line, set_aside_line},
+    travel::CradleReached,
 };
 pub use af_home::rate::{HomeRate, HomeSpeed};
 
@@ -89,6 +94,9 @@ pub struct HomeGame {
     pub speed: HomeSpeed,
     pub rate: HomeRate,
     pub save_path: PathBuf,
+    /// Nothing of this Month is written to the save: it is a finished one opened from the Load
+    /// window, or one whose kept file the player has just deleted.
+    is_never_saved: bool,
     recording: Option<HomeRecording>,
 }
 
@@ -194,19 +202,19 @@ pub(crate) fn check_film_save(flags: &Flags) -> Result<(), String> {
 /// The Age seed of a film's new Month, so that every run films the same one.
 const FILM_AGE_SEED: u64 = 1;
 
-#[cfg(not(test))]
-fn players_save_path(_flags: &Flags) -> PathBuf {
-    default_save_path()
-}
-
-/// No test may open the developer's own save: one that opens live Home names its `--home-save`.
-#[cfg(test)]
+/// The player's save. Only a run that writes it moves one left at the old place.
 fn players_save_path(flags: &Flags) -> PathBuf {
+    // No test may open the developer's own save: one that opens live Home names its `--home-save`.
+    #[cfg(test)]
     assert!(
         !reads_the_save(flags) && !writes_the_save(flags),
         "a test of live Home must name its own --home-save"
     );
-    default_save_path()
+    if writes_the_save(flags) {
+        save_folder::brought_over()
+    } else {
+        save_folder::in_data_folder()
+    }
 }
 
 fn save_path_in_use(flags: &Flags) -> PathBuf {
@@ -349,6 +357,7 @@ fn start_replay(
         speed: HomeSpeed::One,
         rate,
         save_path,
+        is_never_saved: false,
         recording,
     };
     Ok(HomeStart {
@@ -385,6 +394,7 @@ fn open_month(
         outbox: Vec::new(),
         speed: HomeSpeed::One,
         save_path,
+        is_never_saved: false,
         recording: new_recording(flags)?,
     };
     let notice = reads_the_save(flags).then_some(OpenedNotice {
@@ -409,6 +419,7 @@ fn paused_game(sim: HomeSim, save_path: PathBuf) -> HomeGame {
         outbox: Vec::new(),
         speed: HomeSpeed::Paused,
         save_path,
+        is_never_saved: false,
         recording: None,
     }
 }
@@ -416,7 +427,12 @@ fn paused_game(sim: HomeSim, save_path: PathBuf) -> HomeGame {
 /// A loaded Month, paused where it was saved. It is never recorded: a `HomeLog` starts from a fresh
 /// setup at tick 0, so its log could not be replayed (HA 3.26).
 fn resume_month(flags: &Flags, sim: HomeSim, opened: Opened, save_path: PathBuf) -> HomeStart {
-    let game = paused_game(sim, save_path);
+    // Only a kept finished Month is ever loaded closed: `open_home` and the slots refuse one.
+    let is_never_saved = sim.ledger().closed;
+    let game = HomeGame {
+        is_never_saved,
+        ..paused_game(sim, save_path)
+    };
     HomeStart {
         game,
         replay: None,
@@ -531,6 +547,7 @@ pub(crate) fn add_driver(app: &mut App, flags: &Flags) -> bool {
     app.insert_resource(pack)
         .insert_resource(look)
         .add_message::<HomeEventMsg>()
+        .add_message::<CradleReached>()
         .add_systems(
             OnEnter(AppState::Menu),
             drop_a_closed_month.run_if(resource_exists::<HomeGame>),
@@ -605,11 +622,13 @@ fn drop_a_closed_month(mut commands: Commands, game: Res<HomeGame>) {
     }
 }
 
-/// The Month the player chose to load, read from `path`. Home opens on it when it is entered again.
+/// The Month Home opens on when it is entered again from itself.
 #[derive(Resource)]
-pub(super) struct ChosenMonth {
-    pub(super) sim: HomeSim,
-    pub(super) path: PathBuf,
+pub(super) enum ChosenMonth {
+    /// The one the player chose to load, read from `path`.
+    Read { sim: Box<HomeSim>, path: PathBuf },
+    /// The one a start of the game would open.
+    AsAtStart,
 }
 
 /// Home entered from any state with no `HomeGame` (M14 Task 10, HA 3.26): Home is built as at
@@ -625,12 +644,12 @@ fn open_the_month_for_the_table(world: &mut World) {
     }
     let flags = &world.resource::<GameFlags>().0;
     let start = match chosen {
-        Some(ChosenMonth { sim, path }) => {
+        Some(ChosenMonth::Read { sim, path }) => {
             let hash = sim.state_hash();
             let opened = Opened::Loaded { path, hash };
-            resume_month(flags, sim, opened, save_path_in_use(flags))
+            resume_month(flags, *sim, opened, save_path_in_use(flags))
         }
-        None => home_data(flags)
+        Some(ChosenMonth::AsAtStart) | None => home_data(flags)
             .map_err(HomeStartError::from)
             .and_then(|data| {
                 prepare_home(
@@ -670,7 +689,7 @@ fn suppress_replay_preview_shortcuts(mut keys: ResMut<ButtonInput<KeyCode>>) {
 
 /// Home entered with the leads card open, after a load or back from the menu, waits for the player
 /// as it did when the card opened (H23).
-fn pause_on_open_leads(mut game: ResMut<HomeGame>) {
+pub(super) fn pause_on_open_leads(mut game: ResMut<HomeGame>) {
     if game.speed != HomeSpeed::Paused && leads_open(&game.sim) {
         game.pause_for_the_player();
     }
@@ -692,7 +711,9 @@ fn step_home(
     mut alerts: Option<ResMut<HomeAlerts>>,
     look: Res<HomeLook>,
     mut messages: MessageWriter<HomeEventMsg>,
+    mut arrivals: MessageWriter<CradleReached>,
 ) {
+    let logged = game.log.commands.len();
     let called = if game.speed == HomeSpeed::Paused {
         apply_the_held_outbox(&mut game, writer.as_deref_mut(), &mut messages)
     } else {
@@ -700,10 +721,27 @@ fn step_home(
     };
     if called {
         run_to_gate(&mut game, &mut messages);
-        if let Some(writer) = writer.as_deref_mut() {
-            write_the_gate_save(&game, writer, alerts.as_deref_mut(), &look.text);
-        }
     }
+    // The gate card's "Go to the Cradle" raises no `Called`: only the log tells of it.
+    let went = called || starts_again(&game.log.commands[logged..]);
+    let Some(writer) = writer.as_deref_mut().filter(|_| went) else {
+        return;
+    };
+    // The save the Weighing is played from (R6, HA 3.16): written here and now, before anything
+    // can leave Home. A failed write has raised its alert, and Home keeps running at the gate.
+    let written = write_the_save_now(&game, writer, alerts.as_deref_mut(), &look.text);
+    if game.sim.ledger().prompts.contains(&Prompt::AwaitResult) {
+        arrivals.write(match written {
+            Ok(()) => CradleReached::GateSaved,
+            Err(_) => CradleReached::GateNotSaved,
+        });
+    }
+}
+
+fn starts_again(commands: &[HomeCommand]) -> bool {
+    commands
+        .iter()
+        .any(|command| command.action == HomeAction::StartWeighing)
 }
 
 /// M10's held apply: an action given while paused applies at once, with no step and no hash
@@ -769,26 +807,18 @@ fn run_to_gate(game: &mut HomeGame, messages: &mut MessageWriter<HomeEventMsg>) 
     }
 }
 
-/// The save the Weighing is played from (R6, HA 3.16): written here and now, before anything can
-/// leave Home. A failed write is an alert and Home keeps running at the gate.
-fn write_the_gate_save(
-    game: &HomeGame,
-    writer: &mut SaveWriter,
-    alerts: Option<&mut HomeAlerts>,
-    text: &HomeText,
-) {
-    // `write_the_save_now` has raised the alert of a failed write; the gate holds either way.
-    let _alerted = write_the_save_now(game, writer, alerts, text);
-}
-
 /// Writes Home's save here and now, after any write in flight. A failed write is one alert, and
-/// its error is returned so the caller can stay in Home.
+/// its error is returned so the caller can stay in Home. A finished Month that is only looked at
+/// is never written.
 pub(super) fn write_the_save_now(
     game: &HomeGame,
     writer: &mut SaveWriter,
     alerts: Option<&mut HomeAlerts>,
     text: &HomeText,
-) -> Result<(), String> {
+) -> Result<(), SaveError> {
+    if game.is_never_saved {
+        return Ok(());
+    }
     let tick = game.sim.tick();
     writer.flush(game.save_job()).inspect_err(|error| {
         if let Some(alerts) = alerts {
@@ -880,6 +910,15 @@ fn step_replay(
 }
 
 impl HomeGame {
+    pub(super) fn is_never_saved(&self) -> bool {
+        self.is_never_saved
+    }
+
+    /// Writes nothing more of this Month, or a deleted one would come back.
+    pub(super) fn save_no_more(&mut self) {
+        self.is_never_saved = true;
+    }
+
     /// The save of Home as it stands now, ready for the writer.
     pub fn save_job(&self) -> SaveJob {
         SaveJob {
@@ -910,7 +949,7 @@ impl HomeGame {
         self.finish_step(tick, messages);
     }
 
-    fn apply_held(&mut self, messages: &mut MessageWriter<HomeEventMsg>) {
+    pub(super) fn apply_held(&mut self, messages: &mut MessageWriter<HomeEventMsg>) {
         let tick = self.sim.tick();
         let first = self.log_outbox(tick);
         self.sim.apply_held(&self.log.commands[first..]);
@@ -1098,7 +1137,7 @@ impl Drop for RecordingStage {
 #[derive(Resource, Default)]
 pub struct SaveWriter {
     writes: Arc<AtomicU64>,
-    in_flight: Option<(SaveJob, Task<Result<(), String>>)>,
+    in_flight: Option<(SaveJob, Task<Result<(), SaveError>>)>,
     queued: Option<SaveJob>,
     stopped: bool,
 }
@@ -1113,7 +1152,7 @@ impl SaveWriter {
 
     /// Polls the write in flight; once it has ended, returns its job and result and starts the
     /// queued job on the `IoTaskPool`.
-    pub fn start_next(&mut self) -> Option<(SaveJob, Result<(), String>)> {
+    pub fn start_next(&mut self) -> Option<(SaveJob, Result<(), SaveError>)> {
         let finished = self.take_finished();
         if self.in_flight.is_none()
             && let Some(job) = self.queued.take()
@@ -1125,9 +1164,9 @@ impl SaveWriter {
 
     /// Waits for the write in flight, drops `queued` (the job is newer) and writes `job` here and
     /// now, logging both writes' lines before it returns.
-    pub fn flush(&mut self, job: SaveJob) -> Result<(), String> {
+    pub fn flush(&mut self, job: SaveJob) -> Result<(), SaveError> {
         if self.stopped {
-            return Err("Rock City is unavailable".into());
+            return Err(SaveError::NotWritten("Rock City is unavailable".into()));
         }
         self.settle();
         let result = write_home_save(&job.path, &job.text, &self.writes);
@@ -1137,10 +1176,21 @@ impl SaveWriter {
 
     /// Waits for the write in flight, logging its line, and drops `queued`.
     pub(super) fn settle(&mut self) {
+        self.finish_the_write_in_flight();
+        self.queued = None;
+    }
+
+    /// Lets no write of the Month with `hash` come later: the player deletes it.
+    pub(super) fn forget(&mut self, hash: u64) {
+        self.finish_the_write_in_flight();
+        self.queued.take_if(|job| job.hash == hash);
+    }
+
+    /// Waits for the write in flight, if there is one, and logs its line.
+    pub(super) fn finish_the_write_in_flight(&mut self) {
         if let Some((job, task)) = self.in_flight.take() {
             log_written(&job, &block_on(task));
         }
-        self.queued = None;
     }
 
     /// Terminal city loss. Unlike settling a Month change, cancel even a dispatched
@@ -1156,7 +1206,7 @@ impl SaveWriter {
         }
     }
 
-    fn take_finished(&mut self) -> Option<(SaveJob, Result<(), String>)> {
+    fn take_finished(&mut self) -> Option<(SaveJob, Result<(), SaveError>)> {
         let (_, task) = self.in_flight.as_mut()?;
         let result = block_on(poll_once(task))?;
         let (job, _) = self.in_flight.take()?;
@@ -1164,18 +1214,20 @@ impl SaveWriter {
     }
 }
 
-fn start_write(job: SaveJob, writes: Arc<AtomicU64>) -> (SaveJob, Task<Result<(), String>>) {
+fn start_write(job: SaveJob, writes: Arc<AtomicU64>) -> (SaveJob, Task<Result<(), SaveError>>) {
     let (path, text) = (job.path.clone(), job.text.clone());
     let task = IoTaskPool::get().spawn(async move { write_home_save(&path, &text, &writes) });
     (job, task)
 }
 
-fn write_home_save(path: &Path, text: &str, writes: &AtomicU64) -> Result<(), String> {
+/// The one place that replaces the save file, so a finished Month in it is kept here first.
+fn write_home_save(path: &Path, text: &str, writes: &AtomicU64) -> Result<(), SaveError> {
     writes.fetch_add(1, Ordering::Relaxed);
-    write_save_text(path, text)
+    finished_months::keep_before_replacing(path)?;
+    write_save_text(path, text).map_err(SaveError::NotWritten)
 }
 
-fn log_written(job: &SaveJob, result: &Result<(), String>) {
+fn log_written(job: &SaveJob, result: &Result<(), SaveError>) {
     let line = written_line(job, result);
     match result {
         Ok(()) => info!("{line}"),
@@ -1235,13 +1287,12 @@ fn save_on_quit(
         return;
     }
     exits.clear();
-    if let Err(error) = writer.flush(game.save_job()) {
-        alert_save_failed(&mut alerts, &look.text, game.sim.tick(), &error);
-    }
+    // A failed write has raised its alert, and there is no Home left to stay in.
+    let _alerted = write_the_save_now(&game, &mut writer, Some(&mut alerts), &look.text);
 }
 
 /// A failed write is one alert; Home keeps running.
-fn alert_save_failed(alerts: &mut HomeAlerts, text: &HomeText, tick: HomeTick, error: &str) {
+fn alert_save_failed(alerts: &mut HomeAlerts, text: &HomeText, tick: HomeTick, error: &SaveError) {
     raise_alert(alerts, save_failed_line(error, text), day_of(tick));
 }
 
@@ -1767,7 +1818,7 @@ mod tests {
         let paused_at = game(&switched).sim.tick();
         frames(&mut switched, 40);
         assert_eq!(game(&switched).sim.tick(), paused_at);
-        tap(&mut switched, KeyCode::Minus);
+        tap(&mut switched, KeyCode::Digit0);
         assert_eq!(game(&switched).speed, HomeSpeed::One);
         switched.insert_resource(SettingsOpen);
         let settings_at = game(&switched).sim.tick();
@@ -2322,7 +2373,7 @@ mod tests {
     /// `drive_save_writer` does.
     fn start_next_after_the_write(
         writer: &mut SaveWriter,
-    ) -> Option<(SaveJob, Result<(), String>)> {
+    ) -> Option<(SaveJob, Result<(), SaveError>)> {
         wait_for_the_write_in_flight(writer, Instant::now() + WRITER_LIMIT);
         writer.start_next()
     }
@@ -2458,6 +2509,29 @@ mod tests {
         writer.settle();
         assert!(writer.idle());
         assert_eq!(fs::read_to_string(&path).unwrap(), "in flight");
+    }
+
+    #[test]
+    fn a_forgotten_month_is_written_no_more_and_another_still_is() {
+        IoTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+        let scratch = Scratch::new("home-save-forgotten");
+        let job = |hash: u64| SaveJob {
+            path: scratch.0.join("save.ron"),
+            text: format!("the Month {hash}"),
+            tick: 1,
+            hash,
+        };
+        let mut writer = SaveWriter::default();
+        writer.submit(job(1));
+        assert_eq!(writer.start_next(), None);
+
+        writer.submit(job(1));
+        writer.forget(1);
+        assert!(writer.idle());
+
+        writer.submit(job(2));
+        writer.forget(1);
+        assert_eq!(writer.queued, Some(job(2)));
     }
 
     fn saved_line_for(path: &Path, tick: HomeTick) -> String {
@@ -3130,9 +3204,104 @@ mod tests {
             .unwrap()
     }
 
-    // M12 Task 11 (R062): the Call on screen and the run to the Weighing gate. The trip to the
-    // match that follows the gate (`MatchRequest::weighing`, `Travel`, `AppState::Match`) is
-    // R064's; until it lands these tests prove that Home reaches the gate once and stays there.
+    // Finished Months (owner, 23/12/2026): every way in goes through the writer, which keeps them.
+
+    /// One Month is kept beside `save`, and its file holds `finished`.
+    fn assert_kept(save: &Path, finished: &str) {
+        let months = finished_months::kept_months(save);
+        assert_eq!(months.len(), 1, "{months:?}");
+        assert_eq!(fs::read_to_string(&months[0].path).unwrap(), finished);
+    }
+
+    #[test]
+    fn rule_2_a_new_start_keeps_the_finished_month_at_its_first_write() {
+        let scratch = Scratch::new("home-finished-new-start");
+        let save = closed_save(&scratch);
+        let finished = fs::read_to_string(&save).unwrap();
+        let mut app = home_app(&scratch, &[]);
+        assert!(finished_months::kept_months(&save).is_empty());
+
+        stand_at(&mut app, before_the_dawn_of_day_2(), HomeSpeed::One);
+        reach_tick(&mut app, dawn_of(2) + 1);
+        until_the_writer_is_idle(&mut app);
+
+        assert_kept(&save, &finished);
+        assert!(!closed(&save));
+    }
+
+    #[test]
+    fn rule_2_quitting_the_next_month_keeps_the_finished_one_first() {
+        let scratch = Scratch::new("home-finished-quit");
+        let save = closed_save(&scratch);
+        let finished = fs::read_to_string(&save).unwrap();
+        let mut app = home_app_at(&save, &scratch, &["--home", "--continue"], &[]);
+
+        app.world_mut().write_message(AppExit::Success);
+        app.update();
+
+        assert_kept(&save, &finished);
+        assert!(!closed(&save));
+    }
+
+    #[test]
+    fn rule_2_main_menu_after_the_summary_keeps_the_month() {
+        use crate::home::cards::{CloseMonthButton, MainMenuButton};
+
+        let scratch = Scratch::new("home-finished-main-menu");
+        let save = staged_copy(&scratch, "free_use_d46");
+        let args = [
+            "--home",
+            "--continue",
+            "--home-save",
+            save.to_str().unwrap(),
+        ];
+        let mut app = launch_app_with(&scratch, &args, |_| {});
+        frames(&mut app, 2);
+        let close = the_one::<CloseMonthButton>(&mut app);
+        app.world_mut().trigger(Activate { entity: close });
+        frames(&mut app, 2);
+
+        let main_menu = the_one::<MainMenuButton>(&mut app);
+        app.world_mut().trigger(Activate { entity: main_menu });
+        frames(&mut app, 2);
+
+        assert_eq!(state(&app), AppState::Menu);
+        assert!(closed(&save));
+        assert_kept(&save, &fs::read_to_string(&save).unwrap());
+    }
+
+    #[test]
+    fn rule_4_a_month_that_cannot_be_kept_is_not_saved_over_and_the_next_write_tries_again() {
+        let scratch = Scratch::new("home-finished-not-kept");
+        let save = closed_save(&scratch);
+        let finished = fs::read_to_string(&save).unwrap();
+        let slots = scratch.0.join("save-slots");
+        fs::write(&slots, "a file, not a folder").unwrap();
+        let mut app = home_app(&scratch, &[]);
+
+        stand_at(&mut app, before_the_dawn_of_day_2(), HomeSpeed::One);
+        reach_tick(&mut app, dawn_of(2) + 1);
+        until_the_writer_is_idle(&mut app);
+
+        assert_eq!(fs::read_to_string(&save).unwrap(), finished);
+        let not_kept = "The finished Month could not be kept, so the Table was not saved:";
+        assert!(
+            alert_texts(&app)
+                .iter()
+                .any(|alert| alert.starts_with(not_kept)),
+            "{:?}",
+            alert_texts(&app)
+        );
+
+        fs::remove_file(&slots).unwrap();
+        app.world_mut().write_message(AppExit::Success);
+        app.update();
+        assert_kept(&save, &finished);
+        assert!(!closed(&save));
+    }
+
+    // M12 Task 11 (R062): the Call on screen and the run to the Weighing gate. These apps have no
+    // battle to go to (`travel.rs` adds it), so Home reaches the gate once and stays there.
 
     /// The tick the staged `call_planet` log stops at: the dawn of day 15 stepped, the Call open.
     const AT_THE_CALL: HomeTick = 3_361;
@@ -3307,7 +3476,7 @@ mod tests {
         assert_eq!(sim.ledger().weighing_starts, 1);
         assert_eq!(hash_lines_at(&recorded_hashes(&app), the_gate()), 1);
         assert!(game(&app).outbox.is_empty());
-        // R064 starts the match from here; until then Home holds at the gate.
+        // Without `travel.rs` Home holds at the gate.
         assert_still_home(&app);
     }
 
@@ -3340,7 +3509,7 @@ mod tests {
         // The run leaves the speed as it was.
         assert_eq!(game(&app).speed, HomeSpeed::Paused);
 
-        // R064 starts the match from here; until then Home holds at the gate, paused or not.
+        // Without `travel.rs` Home holds at the gate, paused or not.
         frames(&mut app, 80);
         set_speed(&mut app, HomeSpeed::One);
         frames(&mut app, 20);

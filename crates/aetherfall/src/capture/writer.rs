@@ -19,10 +19,10 @@ use std::{
 use bevy::math::UVec2;
 
 /// One picture of the film, 8-bit RGB, rows from the top.
-pub(super) struct Frame {
-    pub(super) number: u32,
-    pub(super) size: UVec2,
-    pub(super) rgb: Vec<u8>,
+pub(crate) struct Frame {
+    pub(crate) number: u32,
+    pub(crate) size: UVec2,
+    pub(crate) rgb: Vec<u8>,
 }
 
 /// Where the frames go. It is called from several threads.
@@ -64,7 +64,7 @@ impl FrameSink for PngFolder {
 
 /// Writes a file under a `.tmp` name and renames it, so that it is never seen
 /// half written.
-pub(super) fn write_whole(
+pub(crate) fn write_whole(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<File>) -> io::Result<()>,
 ) -> Result<(), WriteError> {
@@ -88,7 +88,7 @@ pub(super) fn write_whole(
     })
 }
 
-fn encode(frame: &Frame, file: &mut BufWriter<File>) -> io::Result<()> {
+pub(crate) fn encode(frame: &Frame, file: &mut BufWriter<File>) -> io::Result<()> {
     let mut encoder = png::Encoder::new(file, frame.size.x, frame.size.y);
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Eight);

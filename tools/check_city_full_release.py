@@ -1,11 +1,14 @@
 """Read-only integrity check for f09a4544 (default), --version 2c4e6706, --version
-2c4e6706-r6-ktx2, --version 2c4e6706-r7-ktx2 or --version 2c4e6706-r8-ktx2.
+2c4e6706-r6-ktx2, --version 2c4e6706-r7-ktx2, --version 2c4e6706-r8-ktx2 or
+--version 2c4e6706-r8e1-ktx2.
 --version 2c4e6706-r8-draft judges an unsealed draft by R8's form and its own bytes and approves
-nothing."""
+nothing. A draft that holds relief maps or water/fall is judged by R8e's form, which also takes
+the stone's grain maps and holds every base colour factor to 0 to 1."""
 
 import argparse
 from array import array
 from collections import defaultdict
+from functools import partial
 import hashlib
 import json
 import math
@@ -98,6 +101,20 @@ R8_KTX2_CANAL = MappingProxyType({
     **R7_KTX2_CANAL,
     "island": "722a0fabad2741b76d640b0e6fe5fd57e08882d919b465173e0423c6a3544286",
 })
+R8E1_KTX2_PINS = MappingProxyType({
+    **R8_KTX2_PINS,
+    "threshold/placement.json": "c714d59311f9904ce129e258aa8880fb45ec448de0ba62c9597bc4f941da3588",
+    "modules/maps.json": "326b51d51221eca953d69a953b7498fc7812253173e35592e077a984df7cd9f1",
+    "water/fall/lamp-reach.ktx2": "74a935563ec4287c2e698c5ac80aa6dc72494e5e837ea2a11dabc15678a7f192",
+    "water/fall/plumes.ktx2": "73264b28e06592d15723fca347756f145778f086e0c26f472360e9fec29f8950",
+    "water/fall/shreds.ktx2": "f80ddbd9eeb018802923f2cedbe41609e10371fd8eac5353b942e27052eddc8a",
+    "water/fall/stone-distance.ktx2": "31bfdb4e57187cfe211ecb77c84d6ce041a9d1d58c4b488f1edabda05be59cfa",
+    "water/fall/web.ktx2": "97197155f703d331fcc8f223e10147b1c912aa1e35d782393a9510c772adfe92",
+})
+R8E1_KTX2_CANAL = MappingProxyType({
+    "island": "be237b324ef416b1f5b1e6212cc9ca58183cd2c32343195dcf1e90cfb11bdfa9",
+    "rc-70-quays": "7a183bca0230d003636dbfd534c11a96bef201d077471a4f8a6345285efbf366",
+})
 TIERS = ("detail", "distance")
 # The only models of a compressed release whose images may be PNG.
 STEAM_MODELS = frozenset(
@@ -117,19 +134,62 @@ MAP_LIMIT = 8 * MIB  # One shared map up to R7.
 SIZE_LIMITS = MappingProxyType({".glb": 128 * MIB, ".png": MAP_LIMIT, ".ktx2": MAP_LIMIT})
 OTHER_LIMIT = 2 * MIB
 R8_MAP_LIMIT = 24 * MIB
+FALL_MAP_LIMIT = 48 * MIB  # One waterfall map, stored as it is.
 DRAFT = "2c4e6706-r8-draft"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 KTX2_SIGNATURE = b"\xabKTX 20\xbb\r\n\x1a\n"
 KTX2_LEVEL_INDEX = 80  # The level index follows the identifier, the header and the other index.
 KTX2_LEVEL = struct.Struct("<3Q")  # Byte offset, byte length and uncompressed byte length.
-KTX2_ZSTD = 2
-BC5_UNORM, BC7_UNORM, BC7_SRGB = 141, 145, 146  # VkFormat values.
+KTX2_STORED, KTX2_ZSTD = 0, 2  # Supercompression schemes.
+R8_UNORM, R8G8_UNORM, R8G8B8A8_UNORM = 9, 16, 37  # VkFormat values, as are the BC ones.
+BC4_UNORM, BC5_UNORM, BC7_UNORM, BC7_SRGB = 139, 141, 145, 146
 ROLE_FORMATS = MappingProxyType({"colour": BC7_SRGB, "data": BC7_UNORM, "normal": BC5_UNORM})
 SLOT_ROLES = MappingProxyType({
     "baseColorTexture": "colour", "emissiveTexture": "colour",
     "metallicRoughnessTexture": "data", "occlusionTexture": "data", "normalTexture": "normal",
 })
 MAP_NAME = r"[a-z0-9_-]+\.(?:png|ktx2)"
+# The stones whose joints the game draws deep, by a relief map it finds by the family's name.
+RELIEF_FAMILIES = ("ashlar", "worn-ashlar", "flags", "coping", "worn-coping")
+RELIEF_SIDE = 4096  # joint_depth.wesl reads the reliefs as this wide and high.
+RELIEF_BINDINGS = MappingProxyType({"reliefTexture": "linear"})
+FALL_FOLDER = "water/fall"
+
+
+class GrainMap(NamedTuple):
+    """What one of the two maps of a stone grain is stored as."""
+    side: int
+    binding: str
+
+
+GRAIN_RELIEF = GrainMap(2048, "grainReliefTexture")
+GRAIN_SURFACE = GrainMap(1024, "grainSurfaceTexture")
+# The maps of the stone's fine grain, which the game loads itself (home/art/stone/grain.rs).
+BUILDING_GRAIN = MappingProxyType({"near-stone-relief.ktx2": GRAIN_RELIEF,
+                                   "near-stone-surface.ktx2": GRAIN_SURFACE})
+FLOOR_GRAIN = MappingProxyType({"floor-stone-relief.ktx2": GRAIN_RELIEF,
+                                "floor-stone-surface.ktx2": GRAIN_SURFACE})
+GRAIN_MAPS = MappingProxyType({**BUILDING_GRAIN, **FLOOR_GRAIN})
+# How many files too many R8e's form still lists, to name them.
+NAMED_EXTRAS = 100
+
+
+class VolumeLayout(NamedTuple):
+    """What one of the waterfall's 3D maps is stored as."""
+    vk_format: int
+    texel_bytes: int
+    levels: int
+
+
+# The maps of the real waterfall. No register names them, only SHA256SUMS.
+FALL_MAPS = MappingProxyType({
+    f"{FALL_FOLDER}/{name}.ktx2": layout for name, layout in (
+        ("lamp-reach", VolumeLayout(R8G8B8A8_UNORM, 4, 1)),
+        ("plumes", VolumeLayout(R8G8B8A8_UNORM, 4, 5)),
+        ("shreds", VolumeLayout(R8G8B8A8_UNORM, 4, 5)),
+        ("stone-distance", VolumeLayout(R8_UNORM, 1, 1)),
+        ("web", VolumeLayout(R8G8_UNORM, 2, 5)),
+    )})
 # What an export adds to a node's name to tell the tiers apart: a copy number or the tier's word.
 TIER_MARK = re.compile(r"\.\d{3}$|\b(?:detail|distance)\b")
 # Roofs of table_city.ron measured from something other than one placement part.
@@ -146,9 +206,11 @@ ROOF = re.compile(
 
 class Version(NamedTuple):
     """One RC-09 release this checker knows: the pins of its own bytes and the rules of its form.
-    R8_FORM holds the rules alone, its pins being None."""
+    R8_FORM and R8E_FORM hold the rules alone, their pins being None."""
     name: str
-    pins: Mapping            # placement, flow, maps, water, checkpoints and heights
+    # placement, flow, maps, water, checkpoints and heights; a draft of R8e's form pins the
+    # waterfall's maps too.
+    pins: Mapping
     register: str
     register_size: int
     readme: str
@@ -164,6 +226,8 @@ class Version(NamedTuple):
     map_limit: int           # the largest shared map, in bytes
     part_boxes: Callable     # (GLB JSON, name): each primitive's POSITION box in the part's space
     tier_places: Callable    # (raw GLB, name): what the two tiers of a part must have alike
+    relief_families: tuple = ()  # each has a relief map that no model names
+    fall_maps: Mapping = MappingProxyType({})  # by name from the city's root, their layouts
 
     @property
     def file_count(self):
@@ -171,6 +235,22 @@ class Version(NamedTuple):
         beside_the_pins = (RC_REGISTER, RC_README, TABLE, SUMS)
         return (len(TIERS) * RC_PARTS + self.map_count + len(self.pins)
                 + len(beside_the_pins))
+
+    @property
+    def is_r8e(self):
+        """R8e's form is the one with relief maps. Beyond its fields it takes the grain maps,
+        holds base colour factors to glTF's range and names each file missing or too many."""
+        return bool(self.relief_families)
+
+    @property
+    def grain_maps(self):
+        return GRAIN_MAPS if self.is_r8e else {}
+
+    @property
+    def walk_limit(self):
+        """Where rc_files gives up. R8e's form walks on past its count, so that a file too many
+        is named as such and not whichever file happened to come last."""
+        return self.file_count + (NAMED_EXTRAS if self.is_r8e else 0)
 
 
 def unaudited(*_):
@@ -679,44 +759,128 @@ def decoded_positions(doc, binary, name):
                         f"POSITION extrema {name}")
 
 
-def block_bytes(width, height, level):
-    """The exact size of one mip level in BC7 or BC5: 16 bytes per 4 x 4 block, blocks rounded
-    up, each side at least one texel."""
-    across, down = ((max(1, side >> level) + 3) // 4 for side in (width, height))
-    return 16 * across * down
+class Ktx2Header(NamedTuple):
+    vk_format: int
+    type_size: int
+    width: int
+    height: int
+    depth: int
+    layers: int
+    faces: int
+    levels: int
+    scheme: int
 
 
-def check_levels(data, width, height, levels, name):
-    """Every level lies in its own bytes of the file and declares the size of its blocks."""
-    first_byte = KTX2_LEVEL_INDEX + KTX2_LEVEL.size * levels
+def ktx2_header(data, name):
+    require(len(data) >= KTX2_LEVEL_INDEX and bytes(data[:12]) == KTX2_SIGNATURE,
+            f"not a KTX2 {name}")
+    return Ktx2Header(*struct.unpack_from("<9I", data, 12))
+
+
+def block_sizes(header, block_bytes):
+    """The exact size of each mip level in 4 x 4 blocks of `block_bytes`, blocks rounded up, each
+    side at least one texel."""
+    sizes = []
+    for level in range(header.levels):
+        across, down = ((max(1, side >> level) + 3) // 4
+                        for side in (header.width, header.height))
+        sizes.append(block_bytes * across * down)
+    return sizes
+
+
+def texel_sizes(header, texel_bytes):
+    """The exact size of each mip level of an image of single texels, 2D (depth 0) or 3D."""
+    return [texel_bytes * math.prod(max(1, side >> level)
+                                    for side in (header.width, header.height, header.depth))
+            for level in range(header.levels)]
+
+
+def check_levels(data, sizes, name):
+    """Every level lies in its own bytes of the file and declares its size of `sizes`. Returns
+    how many bytes each takes there."""
+    first_byte = KTX2_LEVEL_INDEX + KTX2_LEVEL.size * len(sizes)
     require(first_byte <= len(data), f"truncated level index {name}")
     index = KTX2_LEVEL.iter_unpack(data[KTX2_LEVEL_INDEX:first_byte])
     ranges = []
-    for level, (offset, length, uncompressed) in enumerate(index):
+    for size, (offset, length, uncompressed) in zip(sizes, index, strict=True):
         require(first_byte <= offset and 0 < length <= len(data) - offset, f"level range {name}")
-        require(uncompressed == block_bytes(width, height, level), f"level size {name}")
+        require(uncompressed == size, f"level size {name}")
         ranges.append((offset, offset + length))
+    lengths = [end - start for start, end in ranges]
     ranges.sort()
     require(all(end <= start for (_, end), (start, _) in zip(ranges, ranges[1:])),
             f"overlapping levels {name}")
+    return lengths
+
+
+def one_2d_header(data, name):
+    header = ktx2_header(data, name)
+    require(header.width > 0 and header.height > 0 and header.depth == 0 and header.layers <= 1
+            and header.faces == 1, f"not one 2D image {name}")
+    return header
+
+
+def require_zstd_mip_chain(header, name):
+    require(header.levels == max(header.width, header.height).bit_length(),
+            f"incomplete mip chain {name}")
+    require(header.scheme == KTX2_ZSTD, f"not zstd supercompressed {name}")
+
+
+def block_compressed_header(data, name):
+    """The header of one 2D KTX2 image in whole blocks with every mip level, zstd
+    supercompressed."""
+    header = one_2d_header(data, name)
+    # wgpu refuses a block-compressed texture of any other size, and the game quits.
+    require(header.width % 4 == 0 and header.height % 4 == 0,
+            f"size not a multiple of 4 {name}")
+    require_zstd_mip_chain(header, name)
+    return header
 
 
 def ktx2_format(data, name):
-    """The format of one 2D BC7 or BC5 KTX2 image in whole blocks with every mip level, zstd
-    supercompressed, by its header and level index. Nothing is decompressed."""
-    require(len(data) >= KTX2_LEVEL_INDEX and bytes(data[:12]) == KTX2_SIGNATURE,
-            f"not a KTX2 {name}")
-    vk_format, _, width, height, depth, layers, faces, levels, scheme = struct.unpack_from(
-        "<9I", data, 12)
-    require(width > 0 and height > 0 and depth == 0 and layers <= 1 and faces == 1,
-            f"not one 2D image {name}")
-    # wgpu refuses a block-compressed texture of any other size, and the game quits.
-    require(width % 4 == 0 and height % 4 == 0, f"size not a multiple of 4 {name}")
-    require(levels == max(width, height).bit_length(), f"incomplete mip chain {name}")
-    require(scheme == KTX2_ZSTD, f"not zstd supercompressed {name}")
-    require(vk_format in ROLE_FORMATS.values(), f"not BC7 or BC5 {name}")
-    check_levels(data, width, height, levels, name)
-    return vk_format
+    """The format of one BC7 or BC5 image, by its header and level index. Nothing is
+    decompressed."""
+    header = block_compressed_header(data, name)
+    require(header.vk_format in ROLE_FORMATS.values(), f"not BC7 or BC5 {name}")
+    check_levels(data, block_sizes(header, 16), name)
+    return header.vk_format
+
+
+def relief_format(data, name):
+    """A relief map: BC4, as wide and high as the shader reads it."""
+    header = block_compressed_header(data, name)
+    require(header.vk_format == BC4_UNORM, f"not BC4 {name}")
+    require((header.width, header.height) == (RELIEF_SIDE, RELIEF_SIDE),
+            f"not {RELIEF_SIDE} x {RELIEF_SIDE} {name}")
+    check_levels(data, block_sizes(header, 8), name)
+    return header.vk_format
+
+
+def grain_format(grain_map, data, name):
+    """A grain map: RGBA8, as wide and high as its kind is, with every mip level."""
+    header = one_2d_header(data, name)
+    require(header.vk_format == R8G8B8A8_UNORM, f"not VkFormat {R8G8B8A8_UNORM} {name}")
+    require((header.width, header.height) == (grain_map.side, grain_map.side),
+            f"not {grain_map.side} x {grain_map.side} {name}")
+    require_zstd_mip_chain(header, name)
+    check_levels(data, texel_sizes(header, 4), name)
+    return header.vk_format
+
+
+def require_volume_map(data, name, layout):
+    """One of the waterfall's maps: a 3D KTX2 image stored as it is, in the format and with the
+    mip levels of its `layout`."""
+    header = ktx2_header(data, name)
+    require(header.vk_format == layout.vk_format, f"not VkFormat {layout.vk_format} {name}")
+    # Bevy makes a 2D texture of a depth of 1, and the waterfall's shader reads a 3D one.
+    require(header.width > 0 and header.height > 0 and header.depth > 1 and header.layers == 0
+            and header.faces == 1, f"not one 3D image {name}")
+    require(header.levels == layout.levels, f"not {layout.levels} mip levels {name}")
+    require(header.levels <= max(header.width, header.height, header.depth).bit_length(),
+            f"too small for {header.levels} mip levels {name}")
+    require(header.scheme == KTX2_STORED, f"supercompressed {name}")
+    sizes = texel_sizes(header, layout.texel_bytes)
+    require(check_levels(data, sizes, name) == sizes, f"stored level size {name}")
 
 
 def ktx2_map(raw, name):
@@ -850,12 +1014,34 @@ def excluded_parts(exclusions):
     return {entry.removeprefix("detail/") for entry in exclusions if entry.startswith("detail/")}
 
 
+def require_same_names(found, expected):
+    faults = [*(f"missing {name}" for name in sorted(expected - found)),
+              *(f"unexpected {name}" for name in sorted(found - expected))]
+    require(not faults, ", ".join(faults))
+
+
+def require_fall_files(city, expected):
+    """water/fall holds the files `expected` names from the city's root, and nothing else."""
+    folder = city / FALL_FOLDER
+    found = ({f"{FALL_FOLDER}/{item.name}" for item in folder.iterdir()}
+             if folder.is_dir() else set())
+    require_same_names(found, expected)
+
+
+def size_limit(name, version):
+    """The size limit of the file `name` where its kind alone does not give it, else None."""
+    return FALL_MAP_LIMIT if name in version.fall_maps else None
+
+
 def rc_files(city, version=None):
     version = version or original()
     city = Path(city).absolute()
     require(city.resolve(strict=True) == city, "unsafe city path")
     dirs = {"modules", "modules/maps", "modules/detail", "modules/distance",
             "threshold", "water", "release-2c4e6706"}
+    if version.fall_maps:
+        require_fall_files(city, set(version.fall_maps))
+        dirs.add(FALL_FOLDER)
     files = {}
     for folder in ["", *sorted(dirs)]:
         path = city / folder
@@ -864,7 +1050,7 @@ def rc_files(city, version=None):
             key = item.relative_to(city).as_posix()
             require(not item.is_symlink(), f"symlink {key}")
             if key not in dirs:
-                require(item.is_file() and len(files) < version.file_count, f"unexpected {key}")
+                require(item.is_file() and len(files) < version.walk_limit, f"unexpected {key}")
                 files[key] = item
     return files
 
@@ -896,9 +1082,84 @@ def bounds_digest(bounds):
     return hashlib.sha256(json.dumps(bounds, sort_keys=True).encode()).hexdigest()
 
 
+def relief_map_name(family):
+    return f"{family}-relief.ktx2"
+
+
+def require_relief_maps(families, maps):
+    """maps.json lists the relief map of each of `families`, bound as a linear relief and nothing
+    else."""
+    for family in families:
+        name = relief_map_name(family)
+        require(name in maps, f"missing relief map {name}")
+        require(maps[name].get("bindings") == RELIEF_BINDINGS, f"binding of relief map {name}")
+
+
+def require_grain_pair(pair, maps):
+    """maps.json lists both maps of a grain or neither, each bound as the linear map it is."""
+    listed = [name for name in pair if name in maps]
+    if not listed:
+        return
+    for name, grain_map in pair.items():
+        require(name in maps, f"half a grain: {listed[0]} without {name}")
+        require(maps[name].get("bindings") == {grain_map.binding: "linear"},
+                f"binding of grain map {name}")
+
+
+def require_grain_maps(maps):
+    """Each grain is whole or absent, and the floor's does not stand without the building's."""
+    for pair in (BUILDING_GRAIN, FLOOR_GRAIN):
+        require_grain_pair(pair, maps)
+    require(BUILDING_GRAIN.keys() <= maps.keys() or not FLOOR_GRAIN.keys() & maps.keys(),
+            "floor grain without the building grain")
+
+
+def base_colour_maps(raw, name):
+    """The shared maps that a model's materials bind as base colour."""
+    doc, _ = glb_chunks(raw, name)
+    images = doc.get("images", [])
+    return {images[index].get("uri", "").removeprefix("../maps/")
+            for slot, index in material_bindings(doc) if slot == "baseColorTexture"}
+
+
+def require_colour_maps_shown(families, base_colours, tier):
+    """A relief only deepens the joints of a stone that shows its family's colour map as its base
+    colour: the game finds the stone by it."""
+    for family in families:
+        colour = f"{family}-colour.ktx2"
+        require(colour in base_colours,
+                f"{relief_map_name(family)} without {colour} in the {tier} tier: no material "
+                "binds it as base colour")
+
+
+def require_colour_factors(raw, name):
+    """glTF allows a base colour factor of four numbers from 0 to 1 and nothing else."""
+    doc, _ = glb_chunks(raw, name)
+    for index, material in enumerate(doc.get("materials", [])):
+        factor = material.get("pbrMetallicRoughness", {}).get("baseColorFactor", [1, 1, 1, 1])
+        whose = f"{name} material {material.get('name', index)}"
+        require(isinstance(factor, list) and len(factor) == 4
+                and all(type(value) in (int, float) for value in factor),
+                f"baseColorFactor is not four numbers: {whose}")
+        require(all(0 <= value <= 1 for value in factor),
+                f"baseColorFactor outside 0 to 1: {whose}")
+
+
+def require_listed_files(paths, version, maps, part_ids):
+    """Every file that the version, maps.json and the placement list is there, and no other."""
+    listed = {*version.pins, RC_REGISTER, RC_README,
+              *(f"modules/maps/{name}" for name in maps),
+              *(f"modules/{tier}/{part}.glb" for tier in TIERS for part in part_ids)}
+    # check_rc09 asks for these two itself, and a candidate stage has no table yet.
+    require_same_names(paths.keys() - {TABLE, SUMS}, listed)
+
+
 def rc_payloads(paths, version=None):
     version = version or original()
-    data = {key: read(paths[key], pin) for key, pin in version.pins.items()}
+    data = {key: read(paths[key], pin, limit=size_limit(key, version))
+            for key, pin in version.pins.items()}
+    for name, layout in version.fall_maps.items():
+        require_volume_map(data[name], name, layout)
     rows = decode(data[PLACEMENT])["parts"]
     ids = {row["id"]: row for row in rows}
     retired = {*RETIRED, "east-threshold", "rc-06-east-plaza-wall-and-steps",
@@ -912,17 +1173,27 @@ def rc_payloads(paths, version=None):
     pins = dict(version.pins)
     maps = decode(data[MAPS])
     require(len(maps) == version.map_count, "map count")
+    require_relief_maps(version.relief_families, maps)
+    if version.is_r8e:
+        require_grain_maps(maps)
+        require_listed_files(paths, version, maps, ids)
+    reliefs = {relief_map_name(family) for family in version.relief_families}
+    # No model names these: the game loads them by their names.
+    own_audits = (dict.fromkeys(reliefs, relief_format)
+                  | {name: partial(grain_format, grain_map)
+                     for name, grain_map in version.grain_maps.items()})
     map_formats = {}
     for name, spec in maps.items():
         key = "modules/maps/" + name
         require(re.fullmatch(MAP_NAME, name) and spec["file"] == "maps/" + name,
                 "unsafe map")
-        map_formats[name] = version.map_audit(
+        audit = own_audits.get(name, version.map_audit)
+        map_formats[name] = audit(
             read(paths[key], spec["sha256"], spec["bytes"], limit=version.map_limit), key)
         pins[key] = spec["sha256"]
     places = {}  # Per part, as its detail model has them.
     for tier in TIERS:
-        used, bounds = set(), {}
+        used, bounds, base_colours = set(), {}, set()
         for name, row in ids.items():
             key = f"modules/{tier}/{name}.glb"
             spec = row[tier]
@@ -932,12 +1203,18 @@ def rc_payloads(paths, version=None):
             raw = read(paths[key], spec["sha256"], spec["bytes"])
             version.model_audit(raw, key, map_formats)
             colour_space_audit(raw, key, maps)
+            if version.is_r8e:
+                require_colour_factors(raw, key)
             bounds[name] = rc_model(raw, row, tier, used, version.part_boxes)
+            base_colours |= base_colour_maps(raw, key)
+            require(used.isdisjoint(reliefs), f"relief map named by {key}")
+            require(used.isdisjoint(version.grain_maps), f"grain map named by {key}")
             found = version.tier_places(raw, key)
             require(places.setdefault(name, found) == found,
                     f"nodes differ between the tiers {name}")
             pins[key] = spec["sha256"]
-        require(used == maps.keys(), f"wrong {tier} maps")
+        require_colour_maps_shown(version.relief_families, base_colours, tier)
+        require(used == maps.keys() - own_audits.keys(), f"wrong {tier} maps")
         if tier == "distance":
             require(bounds_digest(bounds) == version.distance_bounds, "distance bounds")
     water = decode(data[WATER])
@@ -946,6 +1223,8 @@ def rc_payloads(paths, version=None):
     separate_water({"water": dict(water["asset"], file="city/" + FLOW)},
                    {WATER: water, FLOW: data[FLOW]}, version.pins[FLOW])
     version.model_audit(data[FLOW], FLOW, map_formats)
+    if version.is_r8e:
+        require_colour_factors(data[FLOW], FLOW)
     return rows, pins
 
 
@@ -1037,6 +1316,8 @@ R8_FORM = R7_KTX2._replace(
     name=DRAFT, map_limit=R8_MAP_LIMIT, part_boxes=node_boxes, tier_places=node_places,
     model_audit=r8_model, pins=None, register=None, register_size=None, readme=None, table=None,
     distance_bounds=None, canal=None, sums=None, map_count=None)
+# R8 with deep stone joints and the real waterfall.
+R8E_FORM = R8_FORM._replace(relief_families=RELIEF_FAMILIES, fall_maps=FALL_MAPS)
 R8_KTX2 = R8_FORM._replace(
     name="2c4e6706-r8-ktx2", pins=R8_KTX2_PINS,
     register="1897f39a470192e59a3c69fb91b1ee9c5e355cb9d58e07860ed2326a4a5b31d1",
@@ -1046,8 +1327,21 @@ R8_KTX2 = R8_FORM._replace(
     canal=R8_KTX2_CANAL,
     sums="86f68e6f3d46d3e2c1f08d47d2029494050070203d9b4d6114041b459e171e23",
     map_count=51)
+R8E1_KTX2 = R8E_FORM._replace(
+    name="2c4e6706-r8e1-ktx2", pins=R8E1_KTX2_PINS,
+    register="1557caca2d2294f56873bbd959e3703ce6924d3e709faeb0eeff3f9bedad18b1",
+    register_size=158928, readme=RC_README_PIN,
+    table=R8_KTX2.table, distance_bounds=R8_KTX2.distance_bounds,
+    canal=R8E1_KTX2_CANAL,
+    sums="f7877101b06e3be7ce123e0c433386b5753f0c1014d910da48fd0f38c65b8401",
+    map_count=64)
 COMPRESSED = MappingProxyType(
-    {version.name: version for version in (R6_KTX2, R7_KTX2, R8_KTX2)})
+    {version.name: version for version in (R6_KTX2, R7_KTX2, R8_KTX2, R8E1_KTX2)})
+
+
+# What a city that cannot be accepted raises somewhere on its way through the checks.
+REFUSALS = (OSError, ValueError, LookupError, TypeError, OverflowError, RecursionError,
+            struct.error, AttributeError)
 
 
 def draft_distance_bounds(city, rows):
@@ -1062,37 +1356,61 @@ def draft_distance_bounds(city, rows):
     return bounds
 
 
+def draft_form(city, maps):
+    """R8e's form where the copy holds anything only R8e has, so that half an R8e is judged as
+    one and told what it lacks; otherwise R8's."""
+    holds_new = (city / FALL_FOLDER).exists() or any(
+        relief_map_name(family) in maps for family in RELIEF_FAMILIES)
+    return R8E_FORM if holds_new else R8_FORM
+
+
 def draft_version(city):
-    """R8_FORM pinned to the bytes of `city` itself. A city it accepts has the form and records
-    that agree with each other. Nothing about it is approved."""
+    """The draft's form pinned to the bytes of `city` itself. A city it accepts has the form and
+    records that agree with each other. Nothing about it is approved."""
     city = Path(city).absolute()
+    maps = decode(load(city / MAPS))
+    return pinned_on(city, draft_form(city, maps), maps)
+
+
+def pinned_on(city, form, maps):
+    """`form` with its pins taken from the bytes of `city`, whose maps.json holds `maps`."""
+    if form.fall_maps:
+        require_fall_files(city, set(form.fall_maps))
 
     def found(name):
-        return hashlib.sha256(load(city / name)).hexdigest()
+        return hashlib.sha256(load(city / name, size_limit(name, form))).hexdigest()
 
     rows = decode(load(city / PLACEMENT))["parts"]
     ids = {row["id"]: row for row in rows}
     register = load(city / RC_REGISTER)
-    return R8_FORM._replace(
-        pins={name: found(name) for name in R7_KTX2.pins},
+    return form._replace(
+        pins={name: found(name) for name in (*R7_KTX2.pins, *form.fall_maps)},
         register=hashlib.sha256(register).hexdigest(), register_size=len(register),
         readme=found(RC_README), table=found(TABLE),
         distance_bounds=bounds_digest(draft_distance_bounds(city, rows)),
         canal={name: ids[name]["detail"]["sha256"] for name in R7_KTX2.canal},
-        map_count=len(decode(load(city / MAPS))))
+        map_count=len(maps))
 
 
 def draft_report(city):
     """Checks a draft and returns its verdict, followed by the pins a later Version can take."""
-    version = draft_version(city)
-    sums = check_rc09(city, version=version)
+    city = Path(city).absolute()
+    maps = decode(load(city / MAPS))
+    form = draft_form(city, maps)
+    judged_by = f"{'R8e' if form.is_r8e else 'R8'}'s form"
+    try:
+        version = pinned_on(city, form, maps)
+        sums = check_rc09(city, version=version)
+    except REFUSALS as error:
+        raise ValueError(f"{error}, judged by {judged_by}") from error
     pinned = ("pins", "register", "register_size", "readme", "table", "distance_bounds", "canal",
               "map_count")
     found = {field: getattr(version, field) for field in pinned} | {"sums": sums}
     return (f"Offline form OK, {DRAFT}: draft, not pinned, no approval. {RC_PARTS} paired rows by "
-            "R8's form; the pins below are this city's own bytes. Recorded, not judged: the floor "
-            "grid (heights.bin), the water checkpoints, the README and the distance bounds beyond "
-            "the places of their nodes. No navigation approval.\n" + json.dumps(found, indent=2))
+            f"{judged_by}; the pins below are this city's own bytes. Recorded, not judged: the "
+            "floor grid (heights.bin), the water checkpoints, the README and the distance bounds "
+            "beyond the places of their nodes. No navigation approval.\n"
+            + json.dumps(found, indent=2))
 
 
 def main():
@@ -1129,8 +1447,7 @@ def main():
             return 0
         report = check(args.city, require_stair_access=args.require_stair_access,
                        require_west_stair_access=args.require_west_stair_access)
-    except (OSError, ValueError, LookupError, TypeError, OverflowError,
-            RecursionError, struct.error, AttributeError) as error:
+    except REFUSALS as error:
         print(f"Offline integrity failed: {error}", file=sys.stderr)
         return 1
     if report:

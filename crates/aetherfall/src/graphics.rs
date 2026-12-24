@@ -1,8 +1,9 @@
 //! The owner of the camera's graphics components: `Hdr`, `Msaa`, the depth, normal and motion
-//! prepasses, bloom, SSAO, SMAA, and TAA with its jitter and mip bias. A module states a need
-//! through a marker, [`plan`] decides what the camera carries from it, the view and the
-//! antialiasing choice, and one system applies the difference. Home's camera is planned from its
-//! first frame, in today's light or the look's. The battle camera stays as Bevy makes it.
+//! prepasses, bloom, SSAO, SMAA, TAA with its jitter and mip bias, and occlusion culling. A module
+//! states a need through a marker, [`plan`] decides what the camera carries from it, the view and
+//! the player's choices, and one system applies the difference. Home's camera is planned from its
+//! first frame, in today's light or the look's. The battle camera stays as Bevy makes it. No light
+//! is given occlusion culling: what it would save in the shadow maps is not measured.
 //!
 //! TAA's history is its own too: a camera cut, or another size or light of the picture, empties
 //! it, and the log says when TAA has drawn. The 16 bits a colour that history needs are no part
@@ -14,9 +15,11 @@
 
 mod antialiasing;
 mod plan;
+mod skip_hidden;
 
 #[cfg(test)]
 pub(crate) use self::antialiasing::{add_antialiasing_row, renderer};
+pub(crate) use self::skip_hidden::RegisterSkipHiddenRow;
 
 use bevy::{
     anti_alias::{
@@ -33,6 +36,7 @@ use bevy::{
     prelude::*,
     render::{
         camera::{MipBias, TemporalJitter},
+        occlusion_culling::OcclusionCulling,
         view::Msaa,
     },
 };
@@ -41,7 +45,8 @@ use gt_settings::Settings;
 
 use self::{
     antialiasing::{Antialiasing, AntialiasingReader, add_taa_picture_format},
-    plan::{CameraPlan, Needs, View, plan},
+    plan::{CameraPlan, Choices, Needs, View, plan},
+    skip_hidden::SkipHidden,
 };
 use crate::{driver::LookAt, home::HomeScene};
 
@@ -90,6 +95,7 @@ pub(crate) struct ApplyCameraPlans;
 pub(crate) fn add<SkyMark: Component>(app: &mut App) {
     antialiasing::add_antialiasing_row(app);
     add_taa_picture_format(app);
+    skip_hidden::add(app);
     app.add_message::<LookAt>()
         .init_resource::<AwaitedTaaPass>()
         .init_resource::<UnshownCut>()
@@ -132,6 +138,7 @@ struct PlannedCamera<SkyMark: Component> {
     temporal_jitter: Has<TemporalJitter>,
     mip_bias: Has<MipBias>,
     taa: Has<TemporalAntiAliasing>,
+    occlusion_culling: Has<OcclusionCulling>,
 }
 
 impl<SkyMark: Component> PlannedCameraItem<'_, '_, SkyMark> {
@@ -165,6 +172,7 @@ fn apply_camera_plans<SkyMark: Component>(
     mut commands: Commands,
     cameras: PlannedCameras<SkyMark>,
     settings: Option<Res<Settings>>,
+    skip_hidden: Res<SkipHidden>,
     mut reader: Local<AntialiasingReader>,
 ) {
     let antialiasing = reader.read(settings.as_deref()).unwrap_or_else(|unknown| {
@@ -174,9 +182,13 @@ fn apply_camera_plans<SkyMark: Component>(
         );
         Antialiasing::default()
     });
+    let choices = Choices {
+        antialiasing,
+        skip_hidden: *skip_hidden,
+    };
     for camera in &cameras {
         let mut entity = commands.entity(camera.entity);
-        let wanted = plan(camera.view(), antialiasing, camera.needs());
+        let wanted = plan(camera.view(), choices, camera.needs());
         if camera.changes_antialiasing(wanted) {
             // `tools/walk_taa.sh` reads this line to know which picture it filmed.
             info!("City look antialiasing: {antialiasing:?}");
@@ -225,6 +237,11 @@ fn apply_the_difference<SkyMark: Component>(
     // A bias left behind would over-sharpen every texture of the views without TAA.
     reconcile(entity, camera.mip_bias, wanted.taa.then(MipBias::default));
     reconcile(entity, camera.taa, wanted.taa.then(taa));
+    reconcile(
+        entity,
+        camera.occlusion_culling,
+        wanted.occlusion_culling.then_some(OcclusionCulling),
+    );
 }
 
 /// Bloom, SSAO and TAA require other components, but removing them does not take those away, so
@@ -383,6 +400,7 @@ mod tests {
     use super::{
         antialiasing::ANTIALIASING_SETTING,
         renderer::{self, DrawnView},
+        skip_hidden::SKIP_HIDDEN_SETTING,
         *,
     };
     use crate::{
@@ -400,31 +418,45 @@ mod tests {
         CameraPlan::default()
     }
 
+    /// The plan for a player who left "Skip hidden things" at its default, On.
+    fn planned(view: View, antialiasing: Antialiasing, needs: Needs) -> CameraPlan {
+        let choices = Choices {
+            antialiasing,
+            ..Choices::default()
+        };
+        plan(view, choices, needs)
+    }
+
     fn rock_city_with_smaa() -> CameraPlan {
-        plan(View::RockCity, Antialiasing::Smaa, Needs::default())
+        planned(View::RockCity, Antialiasing::Smaa, Needs::default())
     }
 
     fn rock_city_with_taa() -> CameraPlan {
-        plan(View::RockCity, Antialiasing::Taa, Needs::default())
+        planned(View::RockCity, Antialiasing::Taa, Needs::default())
     }
 
     fn live_home_with_smaa() -> CameraPlan {
-        plan(View::LiveHome, Antialiasing::Smaa, Needs::default())
+        planned(View::LiveHome, Antialiasing::Smaa, Needs::default())
     }
 
     fn live_home_with_taa() -> CameraPlan {
-        plan(View::LiveHome, Antialiasing::Taa, Needs::default())
+        planned(View::LiveHome, Antialiasing::Taa, Needs::default())
     }
 
     fn live_home_under_the_clouds(antialiasing: Antialiasing) -> CameraPlan {
         let needs = Needs { weather_hdr: true };
-        plan(View::LiveHome, antialiasing, needs)
+        planned(View::LiveHome, antialiasing, needs)
     }
 
-    /// `lines` in the Settings file, under live Home's golden light turned off: the live Home rows
-    /// here are those of today's light.
+    /// `lines` in the Settings file, under live Home's golden light turned off and, where `lines`
+    /// set no Clouds, Clouds off: the live Home rows here are those of today's light and sky.
     fn store_settings(scratch: &Scratch, lines: &str) {
-        let file = format!("game.gfx_home_look = off\n{lines}");
+        let todays_sky = if lines.contains("game.clouds = ") {
+            ""
+        } else {
+            "game.clouds = off\n"
+        };
+        let file = format!("game.gfx_home_look = off\n{todays_sky}{lines}");
         std::fs::write(scratch.0.join("settings.txt"), file).expect("a settings file");
     }
 
@@ -525,6 +557,7 @@ mod tests {
             ssao: entity.contains::<ScreenSpaceAmbientOcclusion>(),
             smaa: entity.contains::<Smaa>(),
             taa: entity.contains::<TemporalAntiAliasing>(),
+            occlusion_culling: entity.contains::<OcclusionCulling>(),
         }
     }
 
@@ -891,6 +924,19 @@ mod tests {
     }
 
     #[test]
+    fn a_new_players_live_home_has_hdr_for_its_clouds() {
+        let scratch = Scratch::new("graphics-new-player");
+        let mut app = live_home_app(&scratch, |_| {});
+        app.update();
+        let camera = the_camera(&mut app);
+
+        assert_eq!(
+            carried(&app, camera),
+            live_home_under_the_clouds(Antialiasing::Smaa)
+        );
+    }
+
+    #[test]
     fn live_home_under_the_clouds_has_hdr_too() {
         let scratch = Scratch::new("graphics-weather");
         set_clouds_under_taa(&scratch, "high");
@@ -959,7 +1005,9 @@ mod tests {
     #[test]
     fn a_switch_of_the_edges_or_the_clouds_reaches_the_renderer_and_f9_is_left_alone() {
         let scratch = Scratch::new("graphics-drawn-switches");
-        let lines = format!("game.gfx_home_look = off\ngame.{ANTIALIASING_SETTING} = taa\n");
+        let lines = format!(
+            "game.clouds = off\ngame.gfx_home_look = off\ngame.{ANTIALIASING_SETTING} = taa\n"
+        );
         let (mut app, camera) = drawn_live_home(&scratch, &lines);
         let steps = [
             (ANTIALIASING_SETTING, "smaa", a_picture(EIGHT_BITS, false)),
@@ -1107,6 +1155,7 @@ mod tests {
         note_writes_of::<TemporalJitter>(app);
         note_writes_of::<MipBias>(app);
         note_writes_of::<TemporalAntiAliasing>(app);
+        note_writes_of::<OcclusionCulling>(app);
     }
 
     /// Makes `change`, lets two more frames pass, and requires that no component of a camera was
@@ -1261,6 +1310,7 @@ mod tests {
         Changed<TemporalJitter>,
         Changed<MipBias>,
         Changed<TemporalAntiAliasing>,
+        Changed<OcclusionCulling>,
     )>;
 
     #[derive(Resource, Default)]
@@ -1379,6 +1429,78 @@ mod tests {
 
         assert_eq!(row, live_home_with_smaa());
         assert_nothing_of_taa(&app, camera);
+    }
+
+    fn leaves_hidden_things_out(app: &App, camera: Entity) -> bool {
+        app.world().entity(camera).contains::<OcclusionCulling>()
+    }
+
+    #[test]
+    fn a_choice_of_skip_hidden_things_reaches_the_camera_in_the_same_frame() {
+        let scratch = Scratch::new("graphics-skip-hidden-apply");
+        let mut app = live_home_playtest_app(&scratch, |_| {});
+        app.update();
+        let camera = the_camera(&mut app);
+        assert!(leaves_hidden_things_out(&app, camera), "On by default");
+
+        for view in ["live Home", "Rock City"] {
+            choose(&mut app, SKIP_HIDDEN_SETTING, "off");
+            assert!(!leaves_hidden_things_out(&app, camera), "{view}, Off");
+            choose(&mut app, SKIP_HIDDEN_SETTING, "on");
+            assert!(leaves_hidden_things_out(&app, camera), "{view}, On");
+            tap(&mut app, KeyCode::F3);
+        }
+    }
+
+    #[test]
+    fn f9_leaves_the_battle_drawing_everything_and_home_comes_back_with_its_choice() {
+        for (choice, skips) in [("on", true), ("off", false)] {
+            let scratch = Scratch::new(&format!("graphics-skip-hidden-f9-{choice}"));
+            store_settings(
+                &scratch,
+                &format!("game.{SKIP_HIDDEN_SETTING} = {choice}\n"),
+            );
+            let mut app = live_home_playtest_app(&scratch, |_| {});
+            app.update();
+            let home = the_camera(&mut app);
+            assert_eq!(
+                leaves_hidden_things_out(&app, home),
+                skips,
+                "{choice}, first frame"
+            );
+
+            tap(&mut app, KeyCode::F9);
+            let battle = the_camera(&mut app);
+            assert!(!leaves_hidden_things_out(&app, battle), "{choice}");
+
+            tap(&mut app, KeyCode::F9);
+            app.update();
+            let home = the_camera(&mut app);
+            assert_eq!(leaves_hidden_things_out(&app, home), skips, "{choice}");
+        }
+    }
+
+    #[test]
+    fn only_the_camera_leaves_hidden_things_out_and_no_light_does() {
+        let scratch = Scratch::new("graphics-skip-hidden-lights");
+        let mut app = live_home_playtest_app(&scratch, |_| {});
+        app.update();
+        let camera = the_camera(&mut app);
+
+        for view in ["live Home", "Rock City"] {
+            let world = app.world_mut();
+            let suns = world.query::<&DirectionalLight>().iter(world).count();
+            assert!(
+                suns > 0,
+                "{view} must have a sun for this to prove anything"
+            );
+            let carriers: Vec<Entity> = world
+                .query_filtered::<Entity, With<OcclusionCulling>>()
+                .iter(world)
+                .collect();
+            assert_eq!(carriers, [camera], "{view}");
+            tap(&mut app, KeyCode::F3);
+        }
     }
 
     fn owner_app() -> App {

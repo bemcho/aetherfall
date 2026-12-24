@@ -9,47 +9,78 @@ on live Home, where you run the Tidewardens' Month at the Table. Its battle
 preview pits the Ironcrown against the Tidewardens on Cinder Strait. The Rock
 City preview shows the city with a Home overview and the Science Bench.
 
-## Run from source
+## Install and play
 
-Use the Rust toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml).
-On Debian and Ubuntu, install `libasound2-dev` for audio. For a Mac follow
-[macOS](#macos). Put [the city files](#the-city-files) in place once, then
-launch the game from the repository root.
+On macOS and Linux, one command gets the game and its city, builds it and offers to start it:
 
 ```sh
-cargo run -p aetherfall
+curl -fsSL https://raw.githubusercontent.com/bemcho/aetherfall/main/install.sh | sh
 ```
+
+On Debian and Ubuntu, if the terminal says that `curl` is not found, run
+`sudo apt-get install curl` first.
+
+On a new Mac it takes two runs: the first ends when Apple's window for its
+command-line tools opens. Run the command again when that window is done.
+
+If you already have the source, run `sh install.sh` in its folder.
+
+The script says what is missing and asks before it installs any tool. The city is
+a 2.5 GB download and 4.1 GB unpacked. Keep about 10 GB free for the city, as the
+download is also joined and unpacked, and several GB more for the first build,
+which takes long. At the end it asks, one by one, whether to delete downloaded
+city archives, other city versions and build leftovers. Enter means no. Saves and
+settings are never touched.
+
+If anything stops, run it again: it goes on where it was. To update, run `git pull`
+in the game's folder and then `sh install.sh`.
+
+`--yes` installs missing tools without asking; the script still asks before it
+deletes. `--into FOLDER` says where to put the game, for example
+`curl -fsSL https://raw.githubusercontent.com/bemcho/aetherfall/main/install.sh | sh -s -- --into Games/aetherfall`.
+
+### By hand
+
+1. Install the tools.
+   - Debian and Ubuntu:
+     `sudo apt-get install git curl unzip build-essential pkg-config libasound2-dev libudev-dev libwayland-dev`
+   - macOS: `xcode-select --install`
+   - Windows: [Git](https://git-scm.com/download/win) and the
+     [Visual Studio C++ build tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/),
+     with "Desktop development with C++" ticked.
+2. Install Rust from <https://rustup.rs>. The version in
+   [rust-toolchain.toml](rust-toolchain.toml) is fetched by the first build.
+   Then close the terminal and open a new one, so that it finds `cargo`.
+3. Get the source: `git clone https://github.com/bemcho/aetherfall.git`, then `cd aetherfall`.
+4. Put [the city files](#the-city-files) in place.
+5. Start the game: `cargo run --release -p aetherfall`.
 
 The game opens [live Home](#live-home): your saved Month, paused where you left
 it, or a new Month at its start card. `--rock-city` starts on the
 [Rock City preview](#rock-city-preview) instead.
-[Cargo's configuration](.cargo/config.toml)
-sets the default asset root to the repository root. You can also launch with
-`cargo dev` for dynamic linking and file watching or `cargo playtest` for the
-optimized playtest profile. Pass game arguments after `--` with any of these
-commands.
+[Cargo's configuration](.cargo/config.toml) sets the default asset root to the
+repository root. You can also launch with `cargo dev` for dynamic linking and file
+watching or `cargo playtest` for the optimized playtest profile. Pass game
+arguments after `--` with any of these commands.
 
 ### The city files
 
 The models of the city and its gardens are not in this repository. They come as
-one archive, `aetherfall-city-r8b.zip` (about 1.9 GB, 3.5 GB unpacked), which the
-author shares separately. Leave it in your Downloads folder and run the install
-script from the repository root. On macOS and Linux:
+one archive in two pieces. Download `aetherfall-city-r8e1.zip.1` and
+`aetherfall-city-r8e1.zip.2` from the
+[city-r8e1 release](https://github.com/bemcho/aetherfall/releases/tag/city-r8e1)
+and join them in your Downloads folder. On macOS and Linux:
+`cat aetherfall-city-r8e1.zip.1 aetherfall-city-r8e1.zip.2 > aetherfall-city-r8e1.zip`.
+On Windows, in the Command Prompt:
+`copy /b aetherfall-city-r8e1.zip.1+aetherfall-city-r8e1.zip.2 aetherfall-city-r8e1.zip`.
+With the joined archive in your Downloads folder, run `sh tools/install_city.sh` (Windows:
+`powershell -ExecutionPolicy Bypass -File tools\install_city.ps1`). If it is
+somewhere else, add its path. The script checks every file and refuses a city
+that belongs to another version of the game.
 
-```sh
-sh tools/install_city.sh
-```
-
-On Windows, in PowerShell:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File tools\install_city.ps1
-```
-
-If the archive is somewhere else, add its path to the command. The script picks
-the right folder for your system, checks every file, and refuses a city that
-belongs to another version of the game. Running it again only checks the
-installed city.
+To install without the script, unpack the archive into the data folder below and
+keep the name of its single folder, so that you end up with
+`aetherfall/release-2c4e6706-r8e1/city` and `aetherfall/release-2c4e6706-r8e1/gardens`.
 
 | System | Data folder |
 |---|---|
@@ -57,62 +88,35 @@ installed city.
 | Linux | `$XDG_DATA_HOME/aetherfall`, or `~/.local/share/aetherfall` when unset |
 | Windows | `%APPDATA%\aetherfall` |
 
-To install by hand, unpack the archive into that folder and keep the name of its
-single folder, so that you end up with
-`aetherfall/release-2c4e6706-r8b/city` and `aetherfall/release-2c4e6706-r8b/gardens`.
-
 The game checks the files at the start. "Rock City unavailable" means that they
 are missing, incomplete or from another version of the game. Their licence is in
 [LICENSE-ASSETS.md](LICENSE-ASSETS.md).
 
 ### macOS
 
-The current version has not been tried on a Mac yet. Set it up once, in Terminal:
-
-1. Install Apple's command-line tools, which bring the compiler and Git:
-
-   ```sh
-   xcode-select --install
-   ```
-
-2. Install Rust. The version that the game needs is fetched by the first build.
-
-   ```sh
-   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-   source "$HOME/.cargo/env"
-   ```
-
-3. Get the source:
-
-   ```sh
-   git clone https://github.com/bemcho/aetherfall.git
-   cd aetherfall
-   ```
-
-4. Put the city in place, with `aetherfall-city-r8b.zip` in Downloads:
-
-   ```sh
-   sh tools/install_city.sh
-   ```
-
-5. Start the game from the `aetherfall` folder:
-
-   ```sh
-   cargo run --release -p aetherfall
-   ```
-
-The first build downloads and compiles the engine, so it takes much longer than
-later ones. Your saves and settings are kept beside the city files, in
-`~/Library/Application Support/aetherfall`.
-
-To update later, run `git pull` in the `aetherfall` folder and start the game
-again. A new version of the city comes as a new archive; install it the same way.
+The current version has not been tried on a Mac yet.
 
 | Problem | What to do |
 |---|---|
-| "Rock City unavailable" | Run `sh tools/install_city.sh` again. It says what is missing or wrong. |
-| The game runs slowly | Choose a lower preset under Settings, Graphics. The full city is made for a graphics card with 16 GB. |
+| "Rock City unavailable" | Run `sh install.sh` again. It says what is missing or wrong. |
+| The game runs slowly | Choose a lower preset under Settings, Graphics, or set Clouds to High or Off under Settings, Game. The full city is made for a graphics card with 16 GB. |
 | F1 to F12 change brightness or sound instead | Hold Fn, or turn on the standard function keys in the Mac's keyboard settings. |
+
+### Remove everything
+
+1. Delete the game's folder. It holds the source and the build. On Windows it can
+   also hold saves of an earlier version that the game has not moved (see
+   [Live Home](#live-home)).
+2. Delete the data folder (table above). It holds the city, your settings and your
+   saves. **This deletes them.** On macOS an earlier version used
+   `~/.local/share/aetherfall`: delete that folder too, if you have it.
+3. Delete `aetherfall-city-r8e1.zip` and its two pieces from Downloads, if you put
+   them there.
+4. Only if nothing else uses Rust: `rustup self uninstall`. If Rust stays, remove
+   the version the game used with `rustup toolchain uninstall 1.100.0`, unless
+   something else needs it. What Cargo downloaded for the game stays in `~/.cargo`.
+5. The system packages stay. Remove them with your package manager only if
+   nothing else needs them.
 
 ### Rock City preview
 
@@ -134,7 +138,7 @@ These keys work with Pause and Settings closed.
 | F5 | Advance up to one day with the Home overview or Science Bench open. Stops when the simulation holds or the month ends. |
 | Mouse wheel | Zoom from 5 to 2,400 m. Near walls and trees the Home eye climbs over them and comes down again. |
 | Right drag over the scene | Orbit the city and tilt from 12° above the horizon to an almost overhead 86°. |
-| F6 | Toggle the surrounding islands, sky and cloud sea. They start visible in every Home mode unless you use `--no-sky`. |
+| F6 | Toggle the sky and the cloud sea. They start visible in every Home mode unless you use `--no-sky`. |
 | F7 | Toggle the Home overview. |
 | F8 | Toggle the Science Bench. |
 | F9 | Enter Plateau Firefight over Bellwether. Press F9 in the battle to return to the view you left, then press it again to resume the same battle. |
@@ -169,9 +173,9 @@ cargo run -p aetherfall -- --home --new --home-script '1 Dismiss(StartCard);1 As
 
 At Home, Enter presses the start card's Begin. At the Call on day 15, Enter
 passes Nadia's box, and Enter again on the Sealing banner answers the Call: Home
-runs to the Weighing gate and saves. The match that follows is not built yet, so
-Home holds at the gate. Space pauses or resumes, Minus
-sets 1× and Equal sets 3× (locked before day 16 without `--home-debug`). Arrows,
+runs to the Weighing gate, saves and holds there for the battle. Space pauses or
+plays, 0 sets normal speed, Minus 2× and Equal 3× (at Home locked before day 16
+without `--home-debug`), at Home and in a battle. Arrows,
 the screen edge and middle drag pan; the wheel zooms. Escape opens Pause.
 
 | Input | Action at Home |
@@ -184,15 +188,28 @@ the screen edge and middle drag pan; the wheel zooms. Escape opens Pause.
 | Drag a tree-wall card | Drop it on a Bench hall on the Table, or on a hall target at the bottom of the panel, to assign it. |
 | Right click on a tree-wall card | Assign it to the one selected Bench. |
 
-Live Home saves to `$XDG_DATA_HOME/aetherfall/home/save.ron` (with
-`XDG_DATA_HOME` unset, `~/.local/share/aetherfall/home/save.ron`), or to
-`--home-save FILE`, at its save points and on quit. A plain launch, `--home` or
+Live Home saves to `home/save.ron` in the [data folder](#the-city-files), with the
+player's save slots in `home/save-slots` beside it, or to `--home-save FILE`, at
+its save points and on quit. A plain launch, `--home` or
 `--continue` loads that save, paused where it was saved. `--new` starts a new
-Month without reading the file, and that Month is saved over it at its first
-save point. A save that cannot be loaded is
+Month and leaves the file alone until that Month's first save point, which saves
+over it. A finished Month is never saved over: it is first kept as
+`home/save-slots/finished-<number>-<state hash>.ron`. **Load** lists the finished
+Months under the slots, opens one to show its summary, and only there the
+player deletes one. The running Month is saved to the file before a finished one
+is shown, also after `--new`, and **Back** opens it again. A save that cannot be loaded is
 renamed to `<name>.bad.ron` and a new Month begins. The log names each load and
 write as `Home <tick>: loaded <path> hash <16 hex>` and
 `Home <tick>: saved <path> hash <16 hex>`.
+
+Earlier versions saved in `~/.local/share/aetherfall/home` on macOS too, and on
+Windows as `aetherfall-home-save.ron` in the folder the game was started from, or
+in `.local\share\aetherfall\home` under `HOME` where that was set. The game moves
+such a save and its slots to the data folder when it starts, and logs from where
+to where. Close the earlier version first. On Windows, start the new version the
+first time from the same folder as before. It writes over nothing: if the data
+folder has a save already, the old one stays where it is and the log names it. If the move fails, the game goes on with the old files
+and tries again at the next start.
 
 `--home-record FILE` records a new Month's Home commands with a companion
 `.hashes` file. `--home-replay FILE` replays such a log without taking orders
@@ -220,6 +237,10 @@ layout change, and the staged saves under `data/home/saves/` from their logs.
 
 ### Battle scenarios
 
+A Weighing and an F9 try-out open paused. Play, a faster speed or the first order
+starts time. Orders given in a later pause wait for play. A battle that the flags
+themselves ask for runs from its first frame, unless `--paused-start` is given.
+
 Pass `--scenario` to start in battle. [Skeleton](data/scenarios/skeleton.ron)
 starts with a Bulwark Squad on Stillhold. [Sink Flood and Fall](data/scenarios/sink_flood_and_fall.ron)
 stages structural hits, a section fall and a flood.
@@ -245,14 +266,29 @@ cargo run -p aetherfall -- --settings "$PWD/target/aetherfall-preview-settings.t
 ```
 
 Rest the pointer on a row, or choose one with the keys, and a box explains
-the row and its current choice.
+the row and its current choice. At Home and in the Pause menu a box also says
+what a button, value or sign does, and the key bound to it. **Settings → Game →
+Tooltips** turns these boxes off; the Settings screen keeps its own. The file
+stores it as `game.tooltips`.
 
 **Settings → Game → Sun shadows** is on by default. In live Home it lets
 buildings, trees and lamps cast shadows in the sun, with a softer shade. Off
 gives even light without shadows. It has no effect while Golden light in Home
-(Graphics tab) is on, since that light has its own shadows, and it does not
+(on the same tab) is on, since that light has its own shadows, and it does not
 change Rock City or battle. The file stores it as `game.gfx_sun_shadows`, and
 the log says `Home sun shadows: On` or `Off`.
+
+**Settings → Game → Clouds** draws more clouds and mist around the city in live
+Home and Rock City: Off, Low, High or Ultra. Ultra, a sea of clouds with a sky of
+its own, is the default. On a graphics card whose driver reports less than 5 GB
+of memory the default is Off, the usual sky. Some drivers report no size (Mesa's
+AMD driver, macOS), and the default stays Ultra there. A value your settings file
+already holds wins. The file stores it as `game.clouds`.
+
+**Settings → Game → Clouds over the city** lets clouds pass over live Home on
+four days in five: their shade drifts over the city with the wind, and by night
+they dim the moon. On is the default. It needs Clouds on Ultra. Reduce Motion
+keeps the shade in its place. The file stores it as `game.gfx_city_clouds`.
 
 **Settings → Game → Gardens** draws trees, bushes and flowers in live Home and
 Rock City: Off, Low, High or Ultra. Ultra is the default. A value your settings
@@ -261,6 +297,13 @@ Choose Ultra in Settings to change it. Ultra also draws the finest leaves and
 flowers close up where the garden files beside the city hold those meshes, and
 needs more graphics memory. Without them it draws as High. With no garden files
 at all, the city shows its usual trees.
+
+**Settings → Game → Real waterfall** is on by default: the canal falls over the
+city's edge as real water, a clear sheet that tears into foam and mist. Off
+shows the simpler painted fall and uses less graphics power and memory. The row
+is there only when the installed city holds the waterfall's maps
+(`water/fall/`). Without them the city keeps its painted fall and the log says
+why. The file stores it as `game.real_waterfall`.
 
 In Home and Rock City the size of the shadow maps follows the graphics preset:
 4096 texels for Auto, High and Extended, 2048 for Balanced and Reduced, 1024
@@ -291,7 +334,7 @@ position and Focus and follow. Shift + right drag is a fixed gesture.
 
 Finished features are enabled by default, including under `--agent-playtest`.
 Saved settings still apply. Walks pin the features they need for stable pictures.
-Reduce Motion suppresses distant lightning. Remove `AETHERFALL_SKY_FLASHES`
+Reduce Motion suppresses distant lightning and the lightning in the fog. Remove `AETHERFALL_SKY_FLASHES`
 from the environment and drop the old `--show-frame-rate` flag before starting.
 
 | Flag | Effect |
@@ -301,6 +344,7 @@ from the environment and drop the old `--show-frame-rate` flag before starting.
 | `--continue` | Open live Home on the saved Month, as a launch without flags does. |
 | `--rock-city` | Temporary. Open the Rock City preview on a sample Month, without reading or writing the Home save. |
 | `--seat west` or `--seat east` | Choose the human seat. Defaults to west. |
+| `--bot` | Let the seat you do not play give its own orders. Cannot be combined with `--replay`. |
 | `--seed N` | Set the match seed. Defaults to 1. |
 | `--scenario FILE` | Start directly in battle with a RON scenario. |
 | `--data DIR` | Load battle data from a directory in place of the embedded data. |
@@ -311,9 +355,12 @@ from the environment and drop the old `--show-frame-rate` flag before starting.
 | `--fade-rock` | Fade the island decks and rock to reveal their supports. |
 | `--skip-menu` | Start directly in battle. |
 | `--agent-playtest` | Enable F12 to quit and F3 to show the Rock City preview over live Home, log playtest diagnostics and prevent news fetches and browser launches. |
+| `--paused-start` | Open a battle paused, also where it would run at once, as with `--agent-playtest` or `--scenario`. |
 | `--trace-frames FILE` | Write one CSV row per frame of the state the launch opens: the battle, or Home with `--home`. Without `--home` this flag starts directly in battle. |
+| `--slow-spots DIR` | Record where the City is slow into a new folder under DIR (absolute): every frame in `frames.csv`, and for each slow place a row in `spots.csv`, a picture and a shot file (`--rock-city --capture spot-01.ron --capture-out FOLDER` films it). `elapsed_s` counts seconds spent at Home; `hour_after_dawn` is in hours, of the 24 of the City's day, from the start of its dawn. A picture that cannot be read ends the pictures, not the rows. |
+| `--slow-spots-below FPS` | With `--slow-spots`: the last second, rolling with the frames, is slow under FPS, 5 to 240, default 25. A sudden fall under 60 % of the median of the last 10 s is recorded too, so a fall through the limit is a `drop` first and `below` 5 s later if it lasts. |
 | `--no-sky` | Start each Home visit without the sky. F6 still toggles it. |
-| `--no-sky-flashes` | Disable distant lightning. |
+| `--no-sky-flashes` | Disable distant lightning and the lightning in the fog. |
 | `--no-frame-rate` | Hide the frame rate counter. |
 | `--reduce-motion` | Force Reduce Motion for this run. |
 | `--no-edge-pan` | Disable camera panning at screen edges. |

@@ -9,9 +9,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_garden_layout import GardenReleaseInvalid, check  # noqa: E402
+import check_garden_layout  # noqa: E402
+from check_garden_layout import GardenReleaseInvalid, check, gardens_digest, read_sums  # noqa: E402
 
 TOOL = Path(__file__).resolve().parent / "check_garden_layout.py"
 CITY = "a" * 64
@@ -420,6 +422,147 @@ def add_close_tier(release: Release):
     release.edit_json("garden-layout.json", change)
 
 
+TRACE_AGAIN = "trace the shadows again"
+
+
+class ShadowLengthTests(unittest.TestCase):
+    """`shadows` and the plants' `shadow_m`."""
+
+    def setUp(self):
+        self.new_release()
+
+    def new_release(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.release = Release(Path(scratch.name))
+        self.traced = {"city": CITY, "gardens": self.digest_of_the_gardens(),
+                       "to_sun": [-0.487, 0.811, 0.324]}
+
+    def layout_on_disk(self):
+        return json.loads((self.release.folder / "garden-layout.json").read_text())
+
+    def digest_of_the_gardens(self):
+        return gardens_digest(self.release.folder, self.layout_on_disk(),
+                              read_sums(self.release.folder, []))
+
+    def set_layout(self, shadows, length=None):
+        def change(layout):
+            if shadows is not None:
+                layout["shadows"] = shadows
+            if length is not None:
+                layout["plants"][0]["shadow_m"] = length
+
+        self.release.edit_json("garden-layout.json", change)
+
+    def assert_problem(self, words):
+        with self.assertRaises(GardenReleaseInvalid) as raised:
+            check(self.release.folder)
+        self.assertTrue(any(words in problem for problem in raised.exception.problems),
+                        raised.exception.problems)
+
+    def test_lengths_with_their_trace_pass_and_are_counted(self):
+        self.set_layout(self.traced, 4.2)
+        self.assertIn("1 shadow lengths", check(self.release.folder))
+
+    def test_a_length_of_nothing_is_a_length(self):
+        self.set_layout(self.traced, 0)
+        self.assertIn("1 shadow lengths", check(self.release.folder))
+
+    def test_lengths_without_the_trace_fail(self):
+        self.set_layout(None, 4.2)
+        self.assert_problem("there is no shadows")
+
+    def test_a_trace_without_a_length_passes(self):
+        self.set_layout(self.traced)
+        self.assertNotIn("shadow lengths", check(self.release.folder))
+
+    def test_a_length_below_nothing_or_no_number_fails(self):
+        for length in (-0.1, "4", True, 1e39):
+            with self.subTest(length=length):
+                self.set_layout(self.traced, length)
+                self.assert_problem("shadow_m is not a length")
+
+    def test_a_trace_of_another_city_fails(self):
+        self.set_layout({**self.traced, "city": "b" * 64}, 4.2)
+        self.assert_problem("traced in another city")
+
+    def test_a_trace_that_is_broken_fails(self):
+        cases = (
+            ([], "shadows: not an object"),
+            ({**self.traced, "city": "town"}, "city is not a lowercase SHA-256"),
+            ({"city": CITY}, "to_sun is not a direction"),
+            ({**self.traced, "to_sun": [0, 0, 0]}, "to_sun is not a direction"),
+            ({**self.traced, "to_sun": [1, 2]}, "to_sun is not a direction"),
+        )
+        for shadows, words in cases:
+            with self.subTest(words=words, shadows=shadows):
+                self.set_layout(shadows, 4.2)
+                self.assert_problem(words)
+
+    def test_a_trace_that_names_no_gardens_fails(self):
+        del self.traced["gardens"]
+        self.set_layout(self.traced, 4.2)
+        self.assert_problem(TRACE_AGAIN)
+
+    def test_the_layout_counts_whatever_its_form(self):
+        self.set_layout(self.traced, 4.2)
+        rewritten = dict(reversed(self.layout_on_disk().items()))
+        self.release.write("garden-layout.json", json.dumps(rewritten, indent=2).encode())
+        self.release.seal()
+        check(self.release.folder)
+
+    def test_lengths_do_not_outlive_a_change_to_what_they_were_traced_from(self):
+        def edit(name, change):
+            return lambda: self.release.edit_json(name, change)
+
+        def add_a_replacement_map():
+            self.release.write("replacements/maps/leaf.ktx2", b"leaf")
+            self.release.seal()
+
+        def change_a_species_mesh():
+            meshes = self.release.folder.glob("species/detail/*.glb")
+            sums = self.release.folder / "SHA256SUMS"
+            old = check_garden_layout.sha256_of(min(meshes))
+            sums.write_text(sums.read_text().replace(old, "e" * 64))
+
+        another_omit = {"module": "garden-2", "action": "omit", "original_sha256": "d" * 64}
+        changes = {
+            "a plant moved": edit("garden-layout.json",
+                                  lambda value: value["plants"][1].update(east=7.0)),
+            "a plant rescaled": edit("garden-layout.json", lambda value: value["plants"][1].update(
+                scale={"detail": [2.5, 3.0], "distance": [1.6, 3.1]})),
+            "other species bounds": edit("garden-layout.json", lambda value: value["species"][
+                "cypress"].update(detail={"radius": 0.6, "base": 0.0, "height": 1.0})),
+            "a module newly omitted": edit("subtractions.json",
+                                           lambda value: value["detail"].append(another_omit)),
+            "another file among the replacements": add_a_replacement_map,
+            "another mesh of a species": change_a_species_mesh,
+        }
+        for name, change in changes.items():
+            with self.subTest(name):
+                self.new_release()
+                self.set_layout(self.traced, 4.2)
+                check(self.release.folder)
+                change()
+                self.assert_problem(TRACE_AGAIN)
+
+    def with_turning_parts(self, added: bytes):
+        """The game's list of turning parts with a line more, for as long as a test needs it."""
+        turning = self.release.folder.parent / "turning.ron"
+        turning.write_bytes(check_garden_layout.TURNING.read_bytes() + added)
+        return mock.patch.object(check_garden_layout, "TURNING", turning)
+
+    def test_lengths_do_not_outlive_a_change_to_the_turning_parts(self):
+        self.set_layout(self.traced, 4.2)
+        with self.with_turning_parts(b'node: "one-more-wheel"\n'):
+            self.assert_problem(TRACE_AGAIN)
+
+    def test_a_remark_among_the_turning_parts_changes_no_length(self):
+        self.set_layout(self.traced, 4.2)
+        with self.with_turning_parts(b"// a remark\n"):
+            check(self.release.folder)
+
+
 class CloseTierTests(unittest.TestCase):
     def setUp(self):
         self.scratch = tempfile.TemporaryDirectory()
@@ -792,6 +935,122 @@ class CheckAgainstCityTests(unittest.TestCase):
 
     def test_the_command_line_refuses_a_third_argument(self):
         self.assertEqual(self.run_tool(self.release.folder, self.city.folder, "more").returncode, 2)
+
+
+def far_glb(change=lambda document: None):
+    """A far file with two meshes, each a metre round its middle."""
+    document = {
+        "asset": {"version": "2.0"},
+        "accessors": [{"min": [-1.0, -1.0, -1.0], "max": [1.0, 1.0, 1.0]}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 0, "COLOR_0": 0}}]}
+                   for _ in range(2)],
+    }
+    change(document)
+    return pack(document)
+
+
+def far_shape(mesh, east):
+    return {"file": "far/20-19.glb", "mesh": mesh, "from_m": 150, "two_sided": False,
+            "middle": [east, 0.5, -2.0], "half": [1.0, 1.0, 1.0]}
+
+
+def add_far_shapes(release: Release):
+    def change(value):
+        value["far"] = {"leaf_light": 0.2, "shapes": [far_shape(0, 1.0), far_shape(1, 5.0)]}
+        value["far"]["shapes"][1]["glow"] = "dandelion"
+        for number, record in enumerate(value["plants"]):
+            record["far"] = number
+
+    release.write("far/20-19.glb", far_glb())
+    release.edit_json("garden-layout.json", change)
+
+
+class FarShapesTests(unittest.TestCase):
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.release = Release(Path(self.scratch.name))
+        add_far_shapes(self.release)
+        self.release.seal()
+
+    def tearDown(self):
+        self.scratch.cleanup()
+
+    def refused(self, change, expected):
+        """The release, its layout changed, is refused for `expected`."""
+        self.release.edit_json("garden-layout.json", change)
+        self.assert_refused(expected)
+
+    def assert_refused(self, expected):
+        self.release.seal()
+        with self.assertRaises(GardenReleaseInvalid) as caught:
+            check(self.release.folder)
+        self.assertIn(expected, "\n".join(caught.exception.problems))
+
+    def refused_shape(self, expected, **fields):
+        self.refused(lambda value: value["far"]["shapes"][0].update(fields), expected)
+
+    def test_a_release_with_far_shapes_passes_and_says_how_many(self):
+        self.assertIn("2 far shapes", check(self.release.folder))
+
+    def test_a_plant_that_names_no_shape_may_stand(self):
+        def change(value):
+            value["plants"].append(plant("c", "cypress", 90.0))
+            for tier in ("detail", "distance"):
+                value["counts"][tier]["cypress"] = 2
+
+        self.release.edit_json("garden-layout.json", change)
+        self.release.seal()
+        self.assertIn("3 plants", check(self.release.folder))
+
+    def test_a_plant_that_names_a_shape_that_is_not_there_fails(self):
+        for number in (2, -1, "0", True):
+            with self.subTest(number=number):
+                self.refused(lambda value: value["plants"][0].update(far=number), "names no shape")
+
+    def test_a_plant_outside_the_box_of_its_shape_fails(self):
+        self.refused(lambda value: value["plants"][0].update(far=1), "stands outside the box")
+
+    def test_a_shape_without_plants_fails(self):
+        self.refused(lambda value: value["plants"][0].pop("far"), "shape 0 stands for no plant")
+
+    def test_a_shape_with_a_bad_field_fails(self):
+        for expected, fields in (
+            ("is not a GLB in far/", {"file": "far/../x.glb"}),
+            ("mesh is not a number", {"mesh": -1}),
+            ("from_m must be positive", {"from_m": 0}),
+            ("still throw shadows", {"from_m": 59.9}),
+            ("two_sided is neither", {"two_sided": None}),
+            ("needs a middle", {"middle": [1.0, 2.0]}),
+            ("needs a middle", {"half": [1.0, 0.0, 1.0]}),
+            ("not in the species list", {"glow": "rose"}),
+            ("not in the species list", {"glow": ["cypress"]}),
+        ):
+            with self.subTest(fields=fields):
+                self.refused_shape(expected, **fields)
+
+    def test_a_leaf_light_outside_0_to_1_fails(self):
+        self.refused(lambda value: value["far"].update(leaf_light=1.2), "leaf_light within 0 to 1")
+
+    def test_a_far_file_that_is_missing_or_that_no_shape_names_fails(self):
+        (self.release.folder / "far/20-19.glb").rename(self.release.folder / "far/20-20.glb")
+        self.assert_refused("far/20-19.glb: missing")
+        self.assert_refused("far/20-20.glb: no far shape")
+
+    def test_a_far_mesh_of_a_wrong_shape_fails(self):
+        def primitive(document):
+            return document["meshes"][0]["primitives"][0]
+
+        for expected, change in (
+            ("reaches out of its box", lambda document: document["accessors"][0].update(
+                max=[1.0, 1.1, 1.0])),
+            ("reaches out of its box", lambda document: document["accessors"][0].pop("min")),
+            ("alone", lambda document: primitive(document)["attributes"].update(TEXCOORD_0=0)),
+            ("not one for each", lambda document: document["meshes"].append({"primitives": []})),
+            ("holds or names an image", lambda document: document.update(images=[{}])),
+        ):
+            with self.subTest(expected=expected):
+                self.release.write("far/20-19.glb", far_glb(change))
+                self.assert_refused(expected)
 
 
 if __name__ == "__main__":

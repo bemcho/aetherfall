@@ -8,7 +8,8 @@ walk_omit_flag --no-sky-flashes
 # --agent-playtest to the game's command line. The first run starts with no save, shoots the start
 # card, presses Begin with the pointer and plays 60 ticks before F12 quits. The second run uses the
 # same command and the same data folder: it must load that save, then goes to the preview and back
-# with the clock running.
+# with the clock running. No walk settings file is written here: the first run is a new player's, so
+# its log and pictures show what a new player gets, Clouds Ultra.
 set -eu
 export LC_ALL=C
 
@@ -47,18 +48,28 @@ require_shots() {
     done
 }
 
+# The line of a start with no Clouds stored: Ultra's sea, or the plain reason it stayed away.
+require_the_default_clouds() {
+    local ultra='first frame drawn quality=Ultra '
+    local small_card='the graphics card has under 5 GiB of memory, so Clouds starts Off'
+    local cannot_draw='Clouds Ultra[^:]* cannot draw: '
+    grep -Em 1 "Home weather: ($ultra|$small_card|$cannot_draw)" "$log" >&2 ||
+        fail "the new player's log names neither Clouds Ultra nor why it stayed away: $log"
+}
+
 # Begin spans about y 367-411 and still covers (640, 374) on the start card at 1280x720 (hud.rs spawn_start_card).
 steps='waitlog:Home\s0:\sPromptOpened\(StartCard\):30 sleep:1 shot:start-card'
 steps="$steps at:640:374 drag:1:0:0:0.1 waitlog:Home\s60\shash\s:45 sleep:1 shot:playing"
 plain_launch "$steps"
 require_shots start-card playing
+require_the_default_clouds
 [ -s "$save" ] || fail "the first run left no save at $save"
 ! grep -Eq 'Home [0-9]+: loaded ' "$log" || fail "the first run loaded a save in $log"
 cp -- "$log" "$first_log"
 
 # The loaded Month is paused. Run it, so that only the preview can hold the clock.
 steps='waitlog:Home\s[0-9]+:\sloaded\s.*/home/save\.ron\shash\s[0-9a-f]{16}$:60 sleep:2 shot:loaded'
-steps="$steps key:minus:0.1 waitlog:Home\sspeed:\s1x\$:15 sleep:3"
+steps="$steps key:0:0.1 waitlog:Home\sspeed:\s1x\$:15 sleep:3"
 steps="$steps key:F3:0.2 waitlog:Home\sview:\sRock\sCity\sat\stick\s:15 sleep:5 shot:rock-city"
 steps="$steps key:F3:0.2 waitlog:Home\sview:\slive\sHome\sat\stick\s:15 sleep:1 shot:home-again"
 steps="$steps waitlog:Home\s120\shash\s:45"

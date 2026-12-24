@@ -246,7 +246,10 @@ def check_rings(before, deck, selected, width, height, scale, zoom):
         projection = expected_px, sin(pitch), lift * cos(pitch) * pixels_per_m, pixels_per_m, scale
         evidence += check_deck(before, deck, *projection)
         check_deck(before, selected, *projection)
-        if compact_pixels:
+        # The island's name can follow the squad's chip on selection, and the soft edge of its last
+        # letter brightens the ring below it. A marker surrounds the squad, so it shows beside the name.
+        name = label_box(deck, scale) | label_box(selected, scale)
+        if set(compact_pixels) - name:
             raise ValueError(f"{evidence} (compact marker should be hidden)")
         return f"{evidence}, 12 m cap {cap_px:.2f} px, compact marker expected hidden"
 

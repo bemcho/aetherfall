@@ -186,13 +186,14 @@ pub(super) fn specialize(
     }
 }
 
-/// The other side's maps of the materials made so far that may still be held back.
+/// The maps that the city's stone adds to the materials made so far, the other side's of a border,
+/// the joints' reliefs and the grain's two, that may still be held back.
 #[derive(Resource, Default)]
 pub(super) struct IncomingMaps(pub(super) Vec<Handle<Image>>);
 
 /// The city loads its shared maps held back in the main world, and `gt_stream` releases to the
 /// graphics card those a model's materials bind. The release checker only asks each tier's models to
-/// name every shared map, bound or not, so a second map that no material of the loaded tier binds
+/// name every shared map, bound or not, so an added map that no material of the loaded tier binds
 /// would stay held and its mesh never be drawn. Once the city draws, every model's maps are
 /// released, so whatever is still held is released here.
 pub(super) fn release_incoming_maps(
@@ -200,12 +201,21 @@ pub(super) fn release_incoming_maps(
     mut images: ResMut<Assets<Image>>,
 ) {
     for map in incoming.0.drain(..) {
-        let held = images
-            .get(&map)
-            .is_some_and(|image| image.asset_usage == RenderAssetUsages::MAIN_WORLD);
-        if held && let Some(mut image) = images.get_mut(&map) {
-            image.asset_usage = RenderAssetUsages::RENDER_WORLD;
-        }
+        release_held_map(&map, &mut images);
+    }
+}
+
+/// Sends a map that is still held back in the main world to the graphics card. The images count as
+/// changed only when it was.
+pub(in crate::home::art) fn release_held_map(
+    map: &Handle<Image>,
+    images: &mut ResMut<Assets<Image>>,
+) {
+    let held = images
+        .get(map)
+        .is_some_and(|image| image.asset_usage == RenderAssetUsages::MAIN_WORLD);
+    if held && let Some(mut image) = images.get_mut(map) {
+        image.asset_usage = RenderAssetUsages::RENDER_WORLD;
     }
 }
 

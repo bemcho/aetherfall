@@ -130,6 +130,8 @@ esac
 mkdir -p "$out"
 rm -f -- "$out/data/aetherfall/settings.txt" "$out/save.ron" \
     "$log" "$out/frames.csv" "$out"/home-skeleton-*.png
+mkdir -p -- "$out/data/aetherfall"
+walk_settings >"$out/data/aetherfall/settings.txt"
 
 # The app runs on the shipped pack, so the debug log names that pack in place of the fixture's none.
 pack_file=packs/slice/pack.ron
@@ -162,10 +164,10 @@ run_headless "$out/headless.hashes" home-run --log "$out/debug.log" \
     --until-day "$until_day" --print hashes
 require_file "$out/headless.hashes"
 
-# life-plaza-close looks at Compass Plaza, 40 m east and 100 m north of the opening focus, at Dawn,
-# when all 200 people are out. A middle drag moves the ground 0.97 m a pixel at the opening 970 m.
+# life-plaza-close looks at Compass Plaza, 40 m east and 100 m north of the opening focus.
+# A middle drag moves the ground 0.97 m a pixel at the opening 970 m.
 # Each X11 wheel notch is two winit lines, its press and its release, so scroll:7 zooms to 222 m and
-# a second one to 51 m for life-street-close, taken soon after so that Dawn's crowd is still out.
+# a second one to 51 m for life-street-close.
 # Stay inside the 5-2,400 m limits: a clamped zoom would not return to 970 m, and the return drag,
 # which scales with distance, would miss the opening focus. scroll:-14 undoes both zooms and the drag
 # its own before the next shot.
@@ -188,7 +190,7 @@ steps='
     key:equal:0.1 waitlog:Home\sspeed\x3a\s3x$:15
     waitlog:Home\s180\shash\s:45 sleep:2.5 shot:night
     waitlog:Home\s240\x3a\sDayBegan\s\{\sday\x3a\s2\s\}:30 sleep:2 shot:day2
-    key:minus:0.1 waitlog:Home\sspeed\x3a\s1x$:15 sleep:0.5
+    key:0:0.1 waitlog:Home\sspeed\x3a\s1x$:15 sleep:0.5
     key:space:0.1 waitlog:Home\sspeed\x3a\spaused$:15 sleep:1 shot:paused
     key:space:0.1 waitlog:Home\sspeed\x3a\s1x$:15 sleep:2 shot:resumed
     at:640:360 scroll:-9 sleep:0.3 down:Right down:Down sleep:0.7 up:Down up:Right sleep:0.3
@@ -203,8 +205,8 @@ ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall
 
 require_file "$log"
 check_log
-grep -E 'Home life: people 200 dogs [1-9][0-9]* groups [1-9][0-9]*$' "$log" ||
-    fail "missing the Home life line with 200 people, dogs and groups"
+grep -E 'Home life: concealed, nobody spawned$' "$log" ||
+    fail "missing the Home life line of a city without people"
 require_file "$out/frames.csv"
 set -f
 for step in $steps; do

@@ -59,10 +59,9 @@ if [ "${0##*/}" = launch-rock-motion ]; then
     [ "$number" != "${AF_ROCK_MOTION_HOST_DISPLAY:?Missing inherited display guard}" ] &&
         [ -z "${WAYLAND_DISPLAY+x}${WAYLAND_SOCKET+x}" ] ||
         fail 'Refusing a host display'
-    # Keep the ordinary launch. Each private Settings file controls Reduce Motion.
+    # Each private Settings file controls Reduce Motion.
     [ "$#" -eq 1 ] && [ "$1" = --agent-playtest ] ||
         fail 'Expected only the standard walker launch flag'
-    shift
     for path in "$out/data" "$out/data/aetherfall" "$out/config" "$out/runtime" "$out/cache" "$out/state"; do
         [ -d "$path" ] && [ ! -L "$path" ] || fail "Expected a private walk directory at $path"
     done
@@ -101,6 +100,9 @@ umask 077
 
 # Use the same 2400 m wide view as the 4K review.
 wait_for_table='waitlog:^M019\sRock\sCity\sTable\svisible$:30'
+# Home hides the painted islands, whose falls prove the motion here: Numpad 6 of an agent playtest
+# shows them.
+islands='key:KP_6:0.2 waitlog:(?:^|:\s)Home\sweather:\sislands\sfar\sout\sShown$:30'
 # F2 shows the districts: the camera check reads two edges of The Skirts block.
 frame='at:1100:600 sleep:0.5 scroll:-56 sleep:1 key:F2:0.2 waitlog:(?:^|:\s)District\sblocks:\sShown$:30 sleep:1'
 # Four Home samples about 1 s apart give six pairs. Pause has just one pair.
@@ -125,7 +127,7 @@ run_walk() (
     # The walk stores SMAA itself, so the default does not matter: TAA moves the picture a little
     # every frame, and this walk judges stillness. Gardens Off: Ultra, the default, plants swaying
     # leaves.
-    printf '%s\n' 'display.mode = windowed' "display.size = $size" 'game.gfx_aa = smaa' \
+    walk_settings 'display.mode = windowed' "display.size = $size" 'game.gfx_aa = smaa' \
         'game.gardens = off' "display.reduce_motion = $motion" > "$settings"
     : > "$out/xauthority"
     install -m 700 -- "$script" "$launcher"
@@ -136,7 +138,7 @@ run_walk() (
     # The game's private XDG runtime has no desktop audio socket. Give each
     # launch its own playback server and require a connected stream via -A.
     "$walk" -W -A -t "$tag" -c "$tree" -b "$launcher" -S "$size" -r 'Home shown after' \
-        -i "$wait_for_table $frame $captures $quit $wait_for_exit" ||
+        -i "$wait_for_table $islands $frame $captures $quit $wait_for_exit" ||
         fail "Rock City motion walker failed in $out"
 
     log="$out/game.log"
@@ -149,7 +151,7 @@ run_walk() (
     [ "$markers" = "Home ready
 $visual_ready
 $clean_exit" ] || fail "Expected ordinary Home startup and clean exit in $log"
-    if grep -Eq 'Agent playtest quit shortcut| ERROR|panicked at|Settings not saved|Settings cannot be read|settings: display\.reduce_motion' "$log"; then
+    if grep -Eq ' ERROR|panicked at|Settings not saved|Settings cannot be read|settings: display\.reduce_motion' "$log"; then
         fail "Unexpected game or settings log in $log"
     fi
     grep -Eq 'Guessed window scale factor: 1$' "$log" || fail "Expected 1x scale in $log"

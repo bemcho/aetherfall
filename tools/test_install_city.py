@@ -104,6 +104,15 @@ class InstallCity(unittest.TestCase):
         self.assert_refused(self.install(), "the archive is damaged")
         self.assertEqual(list(self.data.iterdir()), [])
 
+    def test_a_held_lock_is_named_and_nothing_is_unpacked(self):
+        write_archive(self.archive)
+        lock = self.data / ".install-lock"
+        lock.mkdir(parents=True)
+        run = self.install()
+        self.assert_refused(run, str(lock))
+        self.assertIn(f"{self.data}/.install-city.*", run.stderr)
+        self.assertEqual(list(self.data.iterdir()), [lock])
+
     def test_the_city_of_another_version_is_refused(self):
         write_archive(self.archive, release="release-2c4e6706-r1")
         self.assert_refused(self.install(), f"does not hold {RELEASE}")

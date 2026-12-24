@@ -44,8 +44,8 @@ pub(in crate::home) mod fixtures {
 
     use crate::ui_feedback::fixtures::ui_tap;
 
-    /// More arrow presses than the Game or the Graphics tab has rows; the cursor wraps.
-    const ROW_PRESS_LIMIT: usize = 16;
+    /// Where the cursor rests below a tab's rows: Apply and Back.
+    const ACTIONS: usize = 2;
 
     pub(in crate::home) fn text_entity(world: &mut World, line: &str) -> Entity {
         let mut texts = world.query::<(Entity, &Text)>();
@@ -122,10 +122,18 @@ pub(in crate::home) mod fixtures {
         subtree_has_text(app.world(), row, line)
     }
 
+    /// How many rows the tab has that shows `label`.
+    fn rows_beside(app: &mut App, label: &str) -> usize {
+        let row = row_holding(app, label);
+        let world = app.world();
+        let page = world.get::<ChildOf>(row).expect("a row on a page").parent();
+        world.get::<Children>(page).map_or(0, |rows| rows.len())
+    }
+
     /// Walks the keyboard cursor up to the row. A grey row wears the outline itself, a normal row
-    /// on its face.
+    /// on its face. The cursor wraps, so once round the tab passes every row.
     pub(in crate::home) fn rest_on_row(app: &mut App, label: &str) {
-        for _ in 0..ROW_PRESS_LIMIT {
+        for _ in 0..rows_beside(app, label) + ACTIONS {
             let row = row_holding(app, label);
             let world = app.world();
             let outlined = |node: Entity| world.get::<Outline>(node).is_some();

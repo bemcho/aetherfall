@@ -67,6 +67,8 @@ resize_steps+=' key:Up:0.1 key:Return:0.1 sleep:0.5 shot:kept'
 resize_steps+=' key:Escape:0.1 sleep:0.5 key:Escape:0.1 sleep:0.5 shot:resumed'
 
 rm -f -- "$resize_settings" "$resize_out/game.log" "${resize_shots[@]}"
+mkdir -p -- "${resize_settings%/*}"
+walk_settings > "$resize_settings"
 walk_home resize "$resize_steps" "$@"
 check_saved_display "$resize_settings"
 for size in 1280x720 1920x1080; do

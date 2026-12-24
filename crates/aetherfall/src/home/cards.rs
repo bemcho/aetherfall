@@ -5,13 +5,15 @@
 //!
 //! The Say card at the Weigh House (M13 Task 10, MOCK SayCard; V2 L1543, L1551, L1569): V2's lines
 //! of the Say, the day-16 consequences and the Cantor's box. It shows while the Say prompt waits,
-//! and Continue dismisses the Say.
+//! and Continue dismisses the Say. Continue never scrolls: the text above it does, when the window
+//! is too small for the card.
 //!
 //! The Bench panel (M13 Task 11, MOCK SayCard "Both Benches are free"; V2 L1569, R58): it opens
 //! on day 16 when Continue dismisses the Say, unless both Benches work (owner decision 2026-12-16),
 //! and again whenever a Bench finishes its job from then on (owner decision 2026-12-15, R-HALL). It
-//! holds the clock paused (H23). Each Bench takes one pick; "Assign both Benches" sends the picks'
-//! commands, which the driver applies at the held tick. Esc closes it with no commands.
+//! holds the clock paused (H23). Each Bench takes one pick, and a free Bench opens on its first
+//! job (owner 23/12/2026). "Assign both Benches" sends the picks' commands, which the driver applies
+//! at the held tick. Esc closes it with no commands.
 //!
 //! The free-use panel once the lamp is out (M14 Task 9; no mockup, V2 L1550, L1578): one row per
 //! free-use button, its price and what it moves; a button the purse cannot pay for is disabled.
@@ -26,15 +28,15 @@
 //!
 //! The card a gate save opens on (M13 Task 9; HA 3.26 "A quit during the match"): while the gate
 //! waits for the Weighing's result, "The Weighing was not finished" offers "Go to the Cradle",
-//! which counts a new start of the Weighing (`StartWeighing`). The trip to the match that follows
-//! (`MatchRequest::weighing` and `Travel`) is M12's live remainder (R064), not built yet.
+//! which counts a new start of the Weighing (`StartWeighing`). The trip that follows is
+//! `travel.rs`'s.
 //!
 //! The Call (M12 Task 11; V2 L1302, L1542, L1551; HA 3.26 "To the match"): while the Call waits,
 //! Nadia's box (`StoryBox`) shows first; its Continue shows the call banner (`CallBanner`) with the
 //! Sealing's three lines, hung under the Cradle door on the screen. "Go to the Cradle", Enter or a
 //! click on the Cradle pushes `GoToWeighing` once. Both views follow the ledger: they show while
 //! the Call is open, after a load too, and close when it closes (Decision M12-10). The driver runs
-//! Home to the Weighing gate on the `Called` that follows; the match trip is R064's.
+//! Home to the Weighing gate on the `Called` that follows; `travel.rs` opens the battle there.
 //!
 //! The filing toast (M12 Task 10; V2 L1540, L1541): when the Keepers or the rival file a Tender,
 //! its line shows at top centre for 10 s of real time. It asks nothing and the clock runs on. It
@@ -63,7 +65,7 @@ use bevy::{
     prelude::*,
     text::{LineBreak, LineHeight},
     transform::TransformSystems,
-    ui::{InteractionDisabled, OverflowClipMargin, UiScale, UiSystems},
+    ui::{InteractionDisabled, UiScale, UiSystems},
     ui_widgets::{Activate, ScrollArea},
 };
 use gt_hud::{HudSystems, keys_on_world};
@@ -78,12 +80,13 @@ use super::{
     hud::fly_to,
     hud_alerts::HomeAlerts,
     layout::{Place, TableLayout},
+    saved_games::go_back_to_the_saved_month,
     scene::map_point,
     text::{
         BenchPanel, BenchRow, HomeText, Pick, PickWords, SayCardText, TenderCardText, TenderColumn,
-        UseButtonText, area_name, bench_panel, field_name, filed_line, panel_commands, say_card,
-        sealing_lines, summary_dialog_lines, summary_v3_lines, tender_card_text, use_button_lines,
-        use_object_name, was_fixed_line,
+        UseButtonText, area_name, bench_panel, field_name, filed_line, panel_commands, picks_after,
+        say_card, sealing_lines, summary_dialog_lines, summary_v3_lines, tender_card_text,
+        use_button_lines, use_object_name, was_fixed_line,
     },
     ui_toggle::{HeaderIsFull, HoldsTheClock, OpenInFull, WindowsInFull, home_ui_shown},
     views::confirm_label,
@@ -95,8 +98,8 @@ use crate::{
     ui_feedback::{Interactive, Lift, Skin},
     ui_theme::{
         ACTION_GAP_PX, ACTION_HEIGHT_PX, ButtonLook, ButtonState, CARD_INSET_PX, DIALOG_INSET_PX,
-        Elevation, FOCUS_RING_OFFSET_PX, FOCUS_RING_PX, FirstLine, SURFACE_BORDER_PX,
-        TITLE_TEXT_GAP_PX, UiFont, UiTheme, icons::ResearchPill, whole_rows,
+        Elevation, FirstLine, SURFACE_BORDER_PX, TITLE_TEXT_GAP_PX, UiFont, UiTheme,
+        icons::ResearchPill, whole_rows,
     },
     widgets::{self, Draggable, MODAL_LAYER, TextStyle, WindowHeader},
 };
@@ -168,17 +171,17 @@ pub struct OpenTenderCard;
 
 /// One seal's column, a card that picks its area when clicked.
 #[derive(Component)]
-struct SealColumn(Area);
+pub(super) struct SealColumn(Area);
 
 /// The "Selected" badge on a seal's column.
 #[derive(Component)]
 struct SelectedBadge(Area);
 
 #[derive(Component)]
-struct ConfirmButton;
+pub(super) struct ConfirmButton;
 
 #[derive(Component)]
-struct CloseButton;
+pub(super) struct CloseButton;
 
 /// The Say card: it shows while the Say prompt waits to be dismissed.
 #[derive(Component)]
@@ -188,7 +191,7 @@ pub struct SayCard;
 struct SayLamp;
 
 #[derive(Component)]
-struct ContinueButton;
+pub(super) struct ContinueButton;
 
 /// The Bench panel; `picks` are Bench 1's and Bench 2's picks, the defaults at first.
 #[derive(Component)]
@@ -198,13 +201,13 @@ pub struct BenchPanelCard {
 
 /// One pick on the panel: the row of its Bench and what it picks.
 #[derive(Component)]
-struct BenchOption {
+pub(super) struct BenchOption {
     row: usize,
-    pick: Pick,
+    pub(super) pick: Pick,
 }
 
 #[derive(Component)]
-struct AssignButton;
+pub(super) struct AssignButton;
 
 /// The free-use panel: it shows while `Prompt::FreeUse` is open and "Later" has not put it aside.
 #[derive(Component)]
@@ -225,7 +228,7 @@ struct FreeUseRow {
 }
 
 #[derive(Component)]
-struct LaterButton;
+pub(super) struct LaterButton;
 
 /// Whether "Later" has put the free-use panel aside.
 #[derive(Resource, Default)]
@@ -243,6 +246,10 @@ pub struct CloseMonthButton;
 #[derive(Component)]
 pub struct SummaryDialog;
 
+/// "Back" on the summary of a Month that is only looked at, in the place of "Main menu".
+#[derive(Component)]
+pub(super) struct BackToTheSavedMonthButton;
+
 /// "Main menu" on the plain summary.
 #[derive(Component)]
 pub struct MainMenuButton;
@@ -253,7 +260,7 @@ pub struct MainMenuButton;
 pub struct WeighingNotFinishedCard;
 
 #[derive(Component)]
-struct GoToTheCradleButton;
+pub(super) struct GoToTheCradleButton;
 
 /// Whether Home opened on a save made while the gate waited for the result, and the player has not
 /// yet gone back to the Cradle. Only then is the Weighing unfinished; in live play the player who
@@ -277,10 +284,10 @@ pub struct StoryBox;
 pub struct CallBanner;
 
 #[derive(Component)]
-struct StoryContinueButton;
+pub(super) struct StoryContinueButton;
 
 #[derive(Component)]
-struct GoToWeighingButton;
+pub(super) struct GoToWeighingButton;
 
 /// The filing toast, taken down once real time reaches `until`.
 #[derive(Component)]
@@ -354,6 +361,7 @@ pub fn add_cards(app: &mut App) {
                 .after(UiSystems::Propagate)
                 .before(UiSystems::Layout),
         )
+        .add_systems(PostUpdate, seat_the_says_continue.after(UiSystems::Layout))
         .add_systems(
             PostUpdate,
             hang_the_call_banner_at_the_door
@@ -641,6 +649,28 @@ fn open_say_card(
     }
 }
 
+/// Seats Continue by what the last layout showed of the Say's text. The card opens with Continue under
+/// the text, where it covers no line in the frame before this can tell.
+fn seat_the_says_continue(
+    footers: Query<(Entity, &SayFooter)>,
+    bodies: Query<&ComputedNode>,
+    mut nodes: Query<&mut Node>,
+) {
+    for (footer, say) in &footers {
+        let seat = bodies.get(say.body).ok().and_then(ContinueSeat::for_text);
+        let Some(seat) = seat else {
+            continue;
+        };
+        let Ok([mut footer, mut ledger]) = nodes.get_many_mut([footer, say.ledger]) else {
+            continue;
+        };
+        if footer.margin.top != seat.footer_margin_top() {
+            footer.margin.top = seat.footer_margin_top();
+            ledger.padding.bottom = seat.ledger_reserve();
+        }
+    }
+}
+
 /// Continue's focus only draws its ring. A focused button would press itself on Enter and Space,
 /// even under a pause dialog, and keep Home's actions from Home, whether a key or a mouse button
 /// is bound to them. So Continue gives the focus up while each frame's input is handed out.
@@ -769,12 +799,13 @@ fn pick_bench_option(
     activate: On<Activate>,
     options: Query<&BenchOption>,
     mut panels: Query<&mut BenchPanelCard>,
+    game: Res<HomeGame>,
 ) {
     let Ok(option) = options.get(activate.entity) else {
         return;
     };
     for mut panel in &mut panels {
-        panel.picks[option.row] = option.pick.clone();
+        panel.picks = picks_after(&game.sim, &panel.picks, option.row, &option.pick);
     }
 }
 
@@ -793,8 +824,8 @@ fn show_the_bench_picks(
     }
 }
 
-/// "Assign both Benches" sends the picks' commands in one frame and closes the panel. Untouched
-/// picks send nothing.
+/// "Assign both Benches" sends the picks' commands in one frame and closes the panel. An untouched
+/// free Bench sends its first job.
 fn assign_the_bench_picks(
     _activate: On<Activate>,
     mut commands: Commands,
@@ -963,7 +994,56 @@ fn choice_card(node: Node, chosen: bool) -> impl Bundle {
     )
 }
 
-/// Continue closes the ledger column, alongside the Cantor.
+/// The row under the Say card's scrolling text that holds Continue. `body` is that text and
+/// `ledger` the column in it beside the Cantor's.
+#[derive(Component)]
+struct SayFooter {
+    body: Entity,
+    ledger: Entity,
+}
+
+/// Continue stands level with the Cantor's foot while the card's text fits, pulled up into room the
+/// ledger column keeps for it. Once the text scrolls, that room would hide lines, so Continue stands
+/// under all of it.
+#[derive(Clone, Copy)]
+enum ContinueSeat {
+    BesideTheCantor,
+    UnderTheText,
+}
+
+impl ContinueSeat {
+    /// `None` while the text is past its view by no more than the pixel rounding may cost, so the
+    /// two seats cannot take turns.
+    fn for_text(body: &ComputedNode) -> Option<Self> {
+        let past_the_view = body.content_size().y - body.size().y;
+        if past_the_view > 1.0 {
+            Some(Self::UnderTheText)
+        } else if past_the_view <= 0.0 {
+            Some(Self::BesideTheCantor)
+        } else {
+            None
+        }
+    }
+
+    /// The footer's margin over the text. It never pulls the footer up by more than its own height:
+    /// the layout counts an item of less than no height as none, and the card would end too low.
+    fn footer_margin_top(self) -> Val {
+        match self {
+            Self::BesideTheCantor => px(-ACTION_HEIGHT_PX),
+            Self::UnderTheText => px(ACTION_HEIGHT_PX),
+        }
+    }
+
+    /// The room the ledger column keeps at its foot for Continue and the gap over it.
+    fn ledger_reserve(self) -> Val {
+        match self {
+            Self::BesideTheCantor => px(2.0 * ACTION_HEIGHT_PX),
+            Self::UnderTheText => px(0),
+        }
+    }
+}
+
+/// The heading, the verdict, the held Say and the ledger beside the Cantor scroll. Continue does not.
 fn spawn_say_card(
     commands: &mut Commands,
     theme: &UiTheme,
@@ -973,18 +1053,15 @@ fn spawn_say_card(
 ) -> Entity {
     let width = SAY_ROWS_WIDTH_PX + COLUMN_GAP_PX + CANTOR_WIDTH_PX + 2.0 * DIALOG_INSET_PX;
     let card = spawn_modal_card(commands, width, FirstLine::heading(28., 34.), SayCard);
-    let card = card_body(commands, card, CARD_GAP_PX);
-    // Continue sits flush with the viewport. Its outline uses the existing inset.
+    // Between the text and Continue stands the footer's margin alone.
     commands
         .entity(card)
         .entry::<Node>()
-        .and_modify(|mut node| {
-            node.overflow_clip_margin =
-                OverflowClipMargin::padding_box().with_margin(FOCUS_RING_OFFSET_PX + FOCUS_RING_PX);
-        });
+        .and_modify(|mut node| node.row_gap = px(0));
+    let body = card_body(commands, card, CARD_GAP_PX);
     let heading = commands
         .spawn((
-            ChildOf(card),
+            ChildOf(body),
             Node {
                 flex_direction: FlexDirection::Column,
                 ..default()
@@ -1021,7 +1098,7 @@ fn spawn_say_card(
     };
     let verdict = commands
         .spawn((
-            ChildOf(card),
+            ChildOf(body),
             Node {
                 column_gap: px(CARD_GAP_PX),
                 ..default()
@@ -1036,11 +1113,11 @@ fn spawn_say_card(
     ] {
         spawn_say_fact(commands, verdict, theme, entry, style);
     }
-    spawn_say_fact(commands, card, theme, held, SayFact::Use(covenant.area));
+    spawn_say_fact(commands, body, theme, held, SayFact::Use(covenant.area));
 
-    let body = commands
+    let columns = commands
         .spawn((
-            ChildOf(card),
+            ChildOf(body),
             Node {
                 column_gap: px(COLUMN_GAP_PX),
                 align_items: AlignItems::End,
@@ -1051,12 +1128,10 @@ fn spawn_say_card(
         .id();
     let ledger = commands
         .spawn((
-            ChildOf(body),
+            ChildOf(columns),
             Node {
-                flex_grow: 1.,
-                flex_basis: Val::ZERO,
-                row_gap: px(ACTION_HEIGHT_PX),
-                ..widgets::action_column()
+                padding: UiRect::bottom(ContinueSeat::UnderTheText.ledger_reserve()),
+                ..ledger_column()
             },
             Pickable::IGNORE,
         ))
@@ -1074,23 +1149,62 @@ fn spawn_say_card(
     )));
 
     let aside = commands
+        .spawn((ChildOf(columns), cantor_column(), Pickable::IGNORE))
+        .id();
+    spawn_cantor_box(commands, aside, theme, text, &words.cantor);
+    spawn_say_footer(commands, card, theme, text, SayFooter { body, ledger })
+}
+
+/// The column of the Say card that takes what the Cantor's leaves.
+fn ledger_column() -> Node {
+    Node {
+        flex_grow: 1.,
+        flex_basis: Val::ZERO,
+        ..widgets::action_column()
+    }
+}
+
+/// The Cantor's column of the Say card.
+fn cantor_column() -> Node {
+    Node {
+        width: px(CANTOR_WIDTH_PX),
+        max_width: percent(32),
+        flex_shrink: 0.0,
+        flex_direction: FlexDirection::Column,
+        row_gap: px(CARD_GAP_PX),
+        ..default()
+    }
+}
+
+/// Continue, outside the scrolling text, in a column as wide as the ledger's: an empty Cantor's
+/// column stands beside it. Returns the button.
+fn spawn_say_footer(
+    commands: &mut Commands,
+    card: Entity,
+    theme: &UiTheme,
+    text: &HomeText,
+    footer: SayFooter,
+) -> Entity {
+    let row = commands
         .spawn((
-            ChildOf(body),
+            ChildOf(card),
+            footer,
             Node {
-                width: px(CANTOR_WIDTH_PX),
-                max_width: percent(32),
-                flex_shrink: 0.0,
-                flex_direction: FlexDirection::Column,
-                row_gap: px(CARD_GAP_PX),
+                column_gap: px(COLUMN_GAP_PX),
+                margin: UiRect::top(ContinueSeat::UnderTheText.footer_margin_top()),
+                flex_shrink: 0.,
                 ..default()
             },
             Pickable::IGNORE,
         ))
         .id();
-    spawn_cantor_box(commands, aside, theme, text, &words.cantor);
+    let slot = commands
+        .spawn((ChildOf(row), ledger_column(), Pickable::IGNORE))
+        .id();
+    commands.spawn((ChildOf(row), cantor_column(), Pickable::IGNORE));
     commands
         .spawn((
-            ChildOf(ledger),
+            ChildOf(slot),
             widgets::button(theme, text.line("say_card.continue"), ContinueButton),
             DefaultButton,
         ))
@@ -2546,16 +2660,33 @@ fn show_the_summary_dialog(
     if let Some(summary) = game.sim.summary() {
         let mut lines = summary_dialog_lines(&summary, game.sim.data(), &look.text);
         lines.extend(summary_v3_lines(&summary, game.sim.pack(), &look.text));
-        spawn_summary_dialog(&mut commands, &theme, &look.text, &lines);
+        let actions = spawn_summary_dialog(&mut commands, &theme, &lines);
+        if game.is_never_saved() {
+            commands
+                .spawn((
+                    ChildOf(actions),
+                    widgets::button(
+                        &theme,
+                        look.text.line("saves.back"),
+                        BackToTheSavedMonthButton,
+                    ),
+                    DefaultButton,
+                ))
+                .observe(go_back_from_a_finished_month);
+        } else {
+            commands
+                .spawn((
+                    ChildOf(actions),
+                    widgets::button(&theme, look.text.line("main_menu"), MainMenuButton),
+                    DefaultButton,
+                ))
+                .observe(go_to_the_main_menu);
+        }
     }
 }
 
-fn spawn_summary_dialog(
-    commands: &mut Commands,
-    theme: &UiTheme,
-    text: &HomeText,
-    lines: &[String],
-) {
+/// Spawns the summary and gives the place of its button.
+fn spawn_summary_dialog(commands: &mut Commands, theme: &UiTheme, lines: &[String]) -> Entity {
     let card = spawn_modal_card(
         commands,
         SUMMARY_DIALOG_WIDTH_PX,
@@ -2575,14 +2706,11 @@ fn spawn_summary_dialog(
             ),
         )));
     }
-    let actions = action_section(commands, card);
-    commands
-        .spawn((
-            ChildOf(actions),
-            widgets::button(theme, text.line("main_menu"), MainMenuButton),
-            DefaultButton,
-        ))
-        .observe(go_to_the_main_menu);
+    action_section(commands, card)
+}
+
+fn go_back_from_a_finished_month(_activate: On<Activate>, mut commands: Commands) {
+    commands.run_system_cached(go_back_to_the_saved_month);
 }
 
 /// "Main menu" writes the closed Month's save here and now, so it is on disk before Home is left
@@ -2700,7 +2828,10 @@ mod tests {
     };
     use af_sim::{fixed::aether, ids::Faction};
     use bevy::{
-        input::ButtonState,
+        input::{
+            ButtonState,
+            keyboard::{Key, KeyboardInput},
+        },
         input_focus::{InputDispatchPlugin, InputFocusPlugin},
         time::TimeUpdateStrategy,
         ui::UiGlobalTransform,
@@ -2716,14 +2847,14 @@ mod tests {
     use crate::{
         Action,
         home::{
-            covenant_scene::say_homes::{at_the_say, staged_save},
+            covenant_scene::say_homes::{SAY_FIXTURES, at_the_say, staged_save},
             ground::StreetGrid,
             home_app_mounting, home_app_with,
             layout::builtin_table,
             library::{
                 LibraryPanel, OpenLibrary,
                 fixtures::mount_library,
-                question_homes::{ask, day16},
+                question_homes::{ask, at_the_trial, day16},
             },
             reach_tick,
             scene::{CaseSpot, SealedCase, add_sealed_case, case_point},
@@ -2732,7 +2863,7 @@ mod tests {
                 fixtures::{Showing, put_away, showing},
             },
         },
-        tests::{mouse, tap},
+        tests::{key, mouse, tap},
         widgets::{
             add_widgets,
             ui_fixtures::{self, drag, header_of, load_theme_fonts, open_the_screen},
@@ -2833,19 +2964,18 @@ mod tests {
                 .unwrap();
         }
         let parent = app.world().get::<ChildOf>(hit).unwrap().parent();
-        let column = if app.world().get::<SayCard>(panel).is_some() {
-            parent
-        } else {
-            panel
-        };
-        let rows = parts(app, column);
-        let scroll: Vec<_> = parts(app, panel)
+        let rows = parts(app, panel);
+        let scroll: Vec<_> = rows
             .iter()
             .filter_map(|&row| card_viewport(app, row))
             .collect();
         let mut content = rows[rows.len() - 2];
         if let Some(body) = card_viewport(app, content) {
             content = *parts(app, body).last().unwrap();
+        }
+        // Continue may stand beside the Cantor: its gap is measured from the ledger's table.
+        if app.world().get::<SayCard>(panel).is_some() {
+            content = say_table(app);
         }
         let tender = app.world().get::<TenderCard>(panel).is_some();
         let free = app.world().get::<FreeUsePanel>(panel).is_some();
@@ -2928,8 +3058,7 @@ mod tests {
         let last_line = if tender {
             parts(app, last)[0]
         } else if app.world().get::<SayCard>(panel).is_some() {
-            let ledger = app.world().get::<ChildOf>(button).unwrap().parent();
-            let table = parts(app, ledger)[0];
+            let table = say_table(app);
             *parts(app, table).last().unwrap()
         } else {
             last
@@ -3002,49 +3131,134 @@ mod tests {
         check_card_wheel::<SummaryDialog, MainMenuButton>(&mut app);
     }
 
-    #[test]
-    fn continue_keeps_its_label_eight_pixels_before_the_end() {
-        let scratch = crate::tests::Scratch::new("say-fade");
-        let mut app = live_card(
-            &scratch,
-            staged_save("say_people_win"),
-            UVec2::new(720, 400),
-            1.,
-        );
-        let panel = the_one::<SayCard>(&mut app);
-        let body = card_viewport(&app, ui_fixtures::parts(&app, panel)[0]).unwrap();
-        let centre = rect_of(&app, body).center();
-        wheel_at(&mut app, centre, -2000.);
-        wheel_at(&mut app, centre, 8.);
+    /// The Say card's footer: the scrolling text above it and the ledger column beside the Cantor.
+    fn say_footer(app: &mut App) -> (Entity, Entity) {
+        let world = app.world_mut();
+        let footer = world.query::<&SayFooter>().single(world).unwrap();
+        (footer.body, footer.ledger)
+    }
+
+    fn say_table(app: &mut App) -> Entity {
+        let (_, ledger) = say_footer(app);
+        ui_fixtures::parts(app, ledger)[0]
+    }
+
+    fn say_cantor_box(app: &mut App) -> Entity {
+        let (_, ledger) = say_footer(app);
+        let columns = app.world().get::<ChildOf>(ledger).unwrap().parent();
+        let aside = ui_fixtures::parts(app, columns)[1];
+        ui_fixtures::parts(app, aside)[0]
+    }
+
+    fn text_scrolls(app: &mut App) -> bool {
+        let (body, _) = say_footer(app);
         let view = app.world().get::<ComputedNode>(body).unwrap();
-        assert_eq!(
-            view.content_size().y - view.size().y - view.scroll_position.y,
-            8.
+        view.content_size().y - view.size().y > EDGE_TOLERANCE_PX
+    }
+
+    /// Continue's ring is on the card and in the window, nothing clips it, and no line of the
+    /// table or of the Cantor lies under it. No scroll holds it.
+    fn assert_continue_is_seen_whole(app: &mut App, size: UVec2, case: &str) {
+        let button = the_one::<ContinueButton>(app);
+        let card = the_rect::<SayCard>(app);
+        let (body, _) = say_footer(app);
+        let table = say_table(app);
+        let cantor = say_cantor_box(app);
+        assert_eq!(focused(app), Some(button), "{case}");
+        let mut above = button;
+        while let Some(parent) = app.world().get::<ChildOf>(above) {
+            above = parent.parent();
+            assert!(app.world().get::<ScrollArea>(above).is_none(), "{case}");
+        }
+        let node = app.world().get::<ComputedNode>(button).unwrap();
+        assert!(node.outline_width() > 0., "{case}");
+        let ring = Rect::from_center_size(rect_of(app, button).center(), node.outlined_node_size());
+        let window = Rect::from_corners(Vec2::ZERO, size.as_vec2());
+        for outer in [card, window] {
+            assert!(
+                outer.contains(ring.min) && outer.contains(ring.max),
+                "{case}: {ring:?} in {outer:?}"
+            );
+        }
+        if let Some(clip) = app.world().get::<CalculatedClip>(button) {
+            assert!(
+                clip.contains_point(ring.min) && clip.contains_point(ring.max),
+                "{case}"
+            );
+        }
+        let lines_end = rect_of(app, table).max.y.min(rect_of(app, body).max.y);
+        assert!(
+            lines_end <= ring.min.y,
+            "{case}: {lines_end} under {ring:?}"
         );
-        let button = the_one::<ContinueButton>(&mut app);
-        ui_fixtures::check_fading_button(&app, button, body);
+        let cantor = rect_of(app, cantor);
+        let cantor_end = cantor.max.y.min(rect_of(app, body).max.y);
+        assert!(
+            ring.max.x <= cantor.min.x || cantor_end <= ring.min.y,
+            "{case}: {cantor:?} under {ring:?}"
+        );
+    }
+
+    /// Every staged Say on a live Home with its HUD, at each of `views`.
+    fn each_say_on(views: &[(UVec2, f32)], mut check: impl FnMut(&mut App, UVec2, &str)) {
+        for name in SAY_FIXTURES {
+            let scratch = crate::tests::Scratch::new(&format!("say-views-{name}-{}", views[0].0.x));
+            let mut app = live_card(&scratch, at_the_say(name), views[0].0, views[0].1);
+            let screen = the_one::<PrimaryWindow>(&mut app);
+            for &(size, scale) in views {
+                ui_fixtures::resize_view(&mut app, screen, size, scale);
+                frames(&mut app, 3);
+                check(&mut app, size, &format!("{name} {size} @{scale}"));
+            }
+        }
     }
 
     #[test]
-    fn the_whole_continue_ring_is_inside_the_scroll_clip() {
-        for scale in [1., 1.25] {
-            let scratch = crate::tests::Scratch::new("say-focus-clip");
-            let mut app = live_card(
-                &scratch,
-                staged_save("say_people_win"),
-                UVec2::new(1920, 1080),
-                scale,
-            );
+    fn every_says_continue_is_seen_whole_without_scrolling_from_1280_by_720_up() {
+        let views = [
+            (ui_fixtures::SCREEN, 1.),
+            (UVec2::new(1920, 1080), 1.),
+            (UVec2::new(1920, 1080), 1.25),
+            (UVec2::new(2560, 1440), 1.),
+        ];
+        each_say_on(&views, assert_continue_is_seen_whole);
+    }
+
+    #[test]
+    fn every_says_continue_stays_while_the_text_scrolls_on_720_by_400() {
+        each_say_on(&[(UVec2::new(720, 400), 1.)], |app, size, case| {
+            assert!(text_scrolls(app), "{case}");
+            assert_continue_is_seen_whole(app, size, case);
+            let (body, _) = say_footer(app);
+            let centre = rect_of(app, body).center();
+            wheel_at(app, centre, -2000.);
+            assert_continue_is_seen_whole(app, size, case);
+        });
+    }
+
+    #[test]
+    fn continue_stands_beside_the_cantor_again_whenever_the_say_card_fits() {
+        let scratch = crate::tests::Scratch::new("say-seats");
+        let large = UVec2::new(1920, 1080);
+        let mut app = live_card(&scratch, staged_save("say_people_win"), large, 1.);
+        let screen = the_one::<PrimaryWindow>(&mut app);
+        for size in [large, UVec2::new(720, 400), large] {
+            ui_fixtures::resize_view(&mut app, screen, size, 1.);
+            frames(&mut app, 3);
             let button = the_one::<ContinueButton>(&mut app);
-            assert_eq!(focused(&app), Some(button));
-            let node = app.world().get::<ComputedNode>(button).unwrap();
-            assert_eq!(node.outline_width(), FOCUS_RING_PX * scale);
-            assert_eq!(node.outline_offset(), FOCUS_RING_OFFSET_PX * scale);
-            let ring =
-                Rect::from_center_size(rect_of(&app, button).center(), node.outlined_node_size());
-            let clip = app.world().get::<CalculatedClip>(button).unwrap();
-            assert!(!clip.rects().unwrap().is_empty());
-            assert!(clip.contains_point(ring.min) && clip.contains_point(ring.max));
+            let button = rect_of(&app, button);
+            let cantor = say_cantor_box(&mut app);
+            let cantor = rect_of(&app, cantor);
+            let (body, _) = say_footer(&mut app);
+            if size == large {
+                assert!(!text_scrolls(&mut app));
+                assert!(button.max.x <= cantor.min.x);
+                assert!((button.max.y - cantor.max.y).abs() <= EDGE_TOLERANCE_PX);
+            } else {
+                assert!(text_scrolls(&mut app));
+                let gap = button.min.y - rect_of(&app, body).max.y;
+                assert!((gap - ACTION_HEIGHT_PX).abs() <= EDGE_TOLERANCE_PX, "{gap}");
+            }
         }
     }
 
@@ -3127,6 +3341,73 @@ mod tests {
                 assert!(the_rect::<AssignButton>(&mut app).contains(Vec2::new(640., 619.)));
             }
         }
+    }
+
+    /// `tools/walk_home_*.sh` click Idle where the panel would otherwise assign a first job.
+    fn assert_idle_at(app: &mut App, row: usize, point: Vec2) {
+        let idle = bench_option(app, row, &Pick::Idle);
+        let hit = rect_of(app, idle);
+        assert!(
+            hit.contains(point),
+            "{point} is not on Idle of row {row}: {hit:?}"
+        );
+        let panel = the_one::<BenchPanelCard>(app);
+        let body = card_viewport(app, ui_fixtures::parts(app, panel)[1]).unwrap();
+        assert!(
+            rect_of(app, body).contains(point),
+            "{point} is scrolled off"
+        );
+    }
+
+    fn scroll_the_bench_panel_to_the_end(app: &mut App) {
+        let panel = the_one::<BenchPanelCard>(app);
+        let body = card_viewport(app, ui_fixtures::parts(app, panel)[1]).unwrap();
+        app.world_mut().get_mut::<ScrollPosition>(body).unwrap().y = 100_000.;
+        frames(app, 2);
+    }
+
+    #[test]
+    fn the_walks_idle_click_after_the_say_lands_on_bench_1s_idle() {
+        for (size, point) in [
+            (ui_fixtures::SCREEN, Vec2::new(640., 219.)),
+            (UVec2::new(720, 400), Vec2::new(360., 194.)),
+        ] {
+            let mut app = card_layout(staged_save("say_people_win"), size, 1.);
+            add_cards(&mut app);
+            frames(&mut app, 3);
+            dismiss_the_say(&mut app);
+            frames(&mut app, 3);
+            assert_idle_at(&mut app, 0, point);
+        }
+    }
+
+    #[test]
+    fn the_question_walks_idle_clicks_land_on_idle_while_it_asks_and_after_the_proof() {
+        let mut sim = at_the_trial(test_pack());
+        let card = sim.ledger().question.as_ref().unwrap().leads[1].clone();
+        let events = act(&mut sim, HomeAction::PickLead { card });
+        assert_eq!(refusal(&events), None);
+        run_quietly_to_tick(&mut sim, dusk_of(20));
+        let mut app = card_layout(sim, ui_fixtures::SCREEN, 1.);
+        add_cards(&mut app);
+        app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
+        reach_tick(&mut app, dusk_of(20) + 1);
+        frames(&mut app, 3);
+        assert_idle_at(&mut app, 1, Vec2::new(640., 386.));
+
+        let idle = bench_option(&mut app, 1, &Pick::Idle);
+        app.world_mut().trigger(Activate { entity: idle });
+        let assign = the_one::<AssignButton>(&mut app);
+        app.world_mut().trigger(Activate { entity: assign });
+        app.update();
+        app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
+        reach_tick(&mut app, dawn_of(24) + 1);
+        answer_the_event_quietly(&mut app);
+        reach_tick(&mut app, dusk_of(25) + 1);
+        frames(&mut app, 3);
+        assert_idle_at(&mut app, 0, Vec2::new(640., 219.));
+        scroll_the_bench_panel_to_the_end(&mut app);
+        assert_idle_at(&mut app, 1, Vec2::new(640., 214.));
     }
 
     #[test]
@@ -3584,11 +3865,48 @@ mod tests {
         assert_eq!(game(&app).speed, HomeSpeed::Paused);
         assert_eq!(game(&app).sim.tick(), tick);
 
-        // Enter on the untouched panel presses "Assign both Benches": nothing is sent.
+        // Enter on the untouched panel presses "Assign both Benches": Bench 1 takes its first
+        // job, and Bench 2 keeps its nets.
         tap(&mut app, KeyCode::Enter);
         app.update();
         assert_eq!(count::<BenchPanelCard>(&mut app), 0);
+        let first_job = HomeCommand {
+            tick,
+            action: HomeAction::Assign {
+                bench: BenchId(0),
+                job: ready_fallow_trim(),
+            },
+        };
+        assert_eq!(game(&app).log.commands, [dismissed_at(tick), first_job]);
+        assert!(refusal(game(&app).sim.events()).is_none());
+    }
+
+    /// One press of Enter that is not let go: the system sends repeats for as long as it is held.
+    fn hold_enter(app: &mut App, for_frames: u32) {
+        key(app, KeyCode::Enter, ButtonState::Pressed);
+        app.update();
+        for _ in 0..for_frames {
+            app.world_mut().write_message(KeyboardInput {
+                key_code: KeyCode::Enter,
+                logical_key: Key::Enter,
+                state: ButtonState::Pressed,
+                text: None,
+                repeat: true,
+                window: Entity::PLACEHOLDER,
+            });
+            app.update();
+        }
+    }
+
+    #[test]
+    fn an_enter_held_on_the_say_card_assigns_nothing() {
+        let mut app = focused_say_app();
+        let tick = game(&app).sim.tick();
+        hold_enter(&mut app, 60);
+        assert_eq!(count::<SayCard>(&mut app), 0);
+        assert_eq!(count::<BenchPanelCard>(&mut app), 1);
         assert_eq!(game(&app).log.commands, [dismissed_at(tick)]);
+        assert!(game(&app).outbox.is_empty());
     }
 
     #[test]
@@ -3803,6 +4121,8 @@ mod tests {
         assert_eq!(game(&app).sim.tick(), tick);
         assert_eq!(count::<BenchPanelCard>(&mut app), 1);
 
+        let option = bench_option(&mut app, 0, &Pick::Idle);
+        app.world_mut().trigger(Activate { entity: option });
         let option = bench_option(&mut app, 1, &Pick::Job(ready_fallow_trim()));
         app.world_mut().trigger(Activate { entity: option });
         tap(&mut app, KeyCode::Enter);
@@ -3823,6 +4143,29 @@ mod tests {
     }
 
     #[test]
+    fn a_job_clicked_for_bench_2_is_taken_from_bench_1_and_assign_is_not_refused() {
+        let mut app = app_over_the_dusk_of(after_the_say_at_dusk(None, 20), 20);
+        let option = bench_option(&mut app, 1, &Pick::Job(ready_fallow_trim()));
+        app.world_mut().trigger(Activate { entity: option });
+        tap(&mut app, KeyCode::Enter);
+        app.update();
+
+        let jobs: Vec<(BenchId, JobChoice)> = game(&app)
+            .log
+            .commands
+            .iter()
+            .filter_map(|command| match &command.action {
+                HomeAction::Assign { bench, job } => Some((*bench, job.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(jobs.len(), 2, "{jobs:?}");
+        assert_eq!(jobs[1], (BenchId(1), ready_fallow_trim()));
+        assert_ne!(jobs[0].1, ready_fallow_trim());
+        assert!(refusal(game(&app).sim.events()).is_none());
+    }
+
+    #[test]
     fn the_bench_panel_that_reopens_by_itself_stays_minimized_or_hidden() {
         for away in [Showing::Minimized, Showing::Hidden] {
             let mut app = app_over_the_dusk_of(after_the_say_at_dusk(None, 20), 20);
@@ -3830,6 +4173,8 @@ mod tests {
             app.update();
             put_away(&mut app, "bench_panel", away);
 
+            let option = bench_option(&mut app, 0, &Pick::Idle);
+            app.world_mut().trigger(Activate { entity: option });
             let option = bench_option(&mut app, 1, &Pick::Job(ready_fallow_trim()));
             app.world_mut().trigger(Activate { entity: option });
             let assign = the_one::<AssignButton>(&mut app);

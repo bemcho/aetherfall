@@ -49,10 +49,11 @@ pause_settings=640:442
 # The Settings window, measured at 1280x720 in pictures of these very clicks. It opens on Display and
 # keeps its top edge and its tabs in place on every page.
 game_tab=790:48         # the fifth tab, x 758-822, y 32-64
-next_source=868:107     # the first row's right arrow, x 856-881, y 94-119
-# Up from the first row wraps to Back, the last row, and once more reaches Apply above it. That holds
-# for any number of rows. The resting pointer takes no selection from the keys: only a move does.
-apply_from_first_row="key:Up:0.1 sleep:0.2 key:Up:0.1 sleep:0.2 key:Return:0.1"
+# The rows of a page are 50 px apart from 107, where the first row's right arrow was measured at
+# x 856-881, y 94-119. "Science news sources" has this many rows above it on the Game tab; its
+# place is computed and not seen.
+rows_above_sources=6
+next_source=868:$((107 + 50 * rows_above_sources))
 
 # X11 sends two 40 px lines per notch. Twenty notches exceed both scroll limits.
 scroll_to_credits=-20
@@ -86,12 +87,23 @@ open_game_tab() {
         " at:$game_tab drag:1:0:0:0.1 sleep:0.5"
 }
 
+# The keys from the sources row to Apply: up past the rows above it wraps to Back, the last row,
+# and reaches Apply above that. That holds however many rows stand below. The resting pointer takes
+# no selection from the keys: only a move does.
+apply_from_sources_row() {
+    local press
+    for ((press = 0; press < rows_above_sources + 2; press++)); do
+        printf ' key:Up:0.1 sleep:0.2'
+    done
+    printf ' key:Return:0.1'
+}
+
 # The steps that choose the next source set, $1, on the Game tab, apply it and return to Home. The
-# click on the arrow also selects its row, the first, from which the keys reach Apply.
+# click on the arrow also selects its row, from which the keys reach Apply.
 # Escape leaves Settings for the Pause menu, and a second one resumes Home.
 apply_next_set() {
     printf '%s' "at:$next_source drag:1:0:0:0.1 sleep:0.5 shot:settings-$1" \
-        " $apply_from_first_row waitlog:Home\\snews:\\ssource\\sset\\s$1\$:15 sleep:0.5" \
+        "$(apply_from_sources_row) waitlog:Home\\snews:\\ssource\\sset\\s$1\$:15 sleep:0.5" \
         " key:Escape:0.1 sleep:0.5 key:Escape:0.1 sleep:0.5"
 }
 
@@ -109,7 +121,7 @@ rm -f -- "$log" "$out/frames.csv" "$out"/home-news-europe-*.png
 # one view are alike. Gardens Off: Ultra, the default, plants over the Table, where the walk clicks
 # the Tree wall and counts the board's ink.
 mkdir -p -- "$(dirname -- "$settings")"
-printf '%s\n' 'game.gfx_aa = smaa' 'game.gardens = off' > "$settings"
+walk_settings 'game.gfx_aa = smaa' 'game.gardens = off' > "$settings"
 "$af_news" stage --out "$cache" "$@" || fail "af-news stage failed"
 
 # Home opens the World panel as it is entered, and logs it before the start card. Escape closes it,

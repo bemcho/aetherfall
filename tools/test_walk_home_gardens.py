@@ -5,6 +5,7 @@ Run: python3 -B tools/test_walk_home_gardens.py"""
 from concurrent.futures import ThreadPoolExecutor
 from itertools import product
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -12,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 from PIL import Image, ImageDraw
@@ -24,6 +26,7 @@ from test_check_garden_layout import City, Release, glb, layout, plant  # noqa: 
 WALK = TOOLS / "walk_home_gardens.sh"
 INPUT_RS = TOOLS.parent / "crates/aetherfall/src/home/input.rs"
 TIERS_RS = TOOLS.parent / "crates/aetherfall/src/home/art/gardens/tiers.rs"
+PLANTING_RS = TIERS_RS.with_name("planting.rs")
 CHECK_LAYOUT = TOOLS / "check_garden_layout.py"
 PWQ_JSON = TOOLS.parent / "pwq.json"
 # The real walker's own step parser, which refuses a run before the game opens.
@@ -112,7 +115,8 @@ lit = stored.get("game.gfx_home_look", "off") == "on" or fault == f"lit-{run}"
 def walk_the_game_tab():
     """Moves one selection through the tab's rows as the keys ask; Apply stores what changed."""
     after = os.environ.get("ROWS_AFTER_STEAM", "").split()
-    rows = ["news-sources", "news-switch", "clouds", "gardens", "steam", *after, "apply", "back"]
+    rows = ["golden-light", "sun-shadows", "clouds", "gardens", "steam", *after, "city-stone",
+            "news-sources", "news-switch", "apply", "back"]
     choices = ["off", "low", "high", "ultra"]
     selected, chosen, inside = 0, {}, False
     for step in steps[:steps.index("shot:settings")]:
@@ -1012,10 +1016,26 @@ class TheWalksViews(unittest.TestCase):
     def test_close_plants_are_looked_for_as_the_game_ranges_them(self):
         judge = the_walks_judge()
         ranging = TIERS_RS.read_text()
-        for name in ("CLOSE_PX", "SWITCH_MARGIN"):
+        for name in ("CLOSE_PX", "CLOSE_ONLY_NEAR_PX", "SWITCH_MARGIN"):
             found = re.search(rf"const {name}: f32 = ([\d.]+);", ranging)
             self.assertEqual(float(found[1]), judge[name], name)
+        nearer = re.search(r"const DETAIL_MESH_HOLDS_NEARER: \[&str; \d+\] = \[([^\]]*)\];",
+                           PLANTING_RS.read_text())
+        self.assertEqual(tuple(re.findall(r'"([^"]+)"', nearer[1])),
+                         judge["DETAIL_MESH_HOLDS_NEARER"])
         self.assertEqual(judge["VIEWS"]["exchange"], EXCHANGE)
+
+    def test_a_close_plant_is_looked_for_as_far_as_its_kind_keeps_the_close_mesh(self):
+        judge = the_walks_judge()
+        # In the walk's 720 lines a plant of 4 m has 175 of them at 19.9 m and 300 at 11.6 m.
+        for species, metres, close in (("olive", 19.0, True), ("olive", 20.0, False),
+                                       ("cypress", 11.0, True), ("cypress", 12.0, False)):
+            plant = {"species": species, "radius": 1.0, "height": 4.0,
+                     "east": 0.0, "south": 0.0, "elevation": {"close": 0.0}}
+            camera = SimpleNamespace(eye=(metres, city_projection.CITY_ROOT_M, 0.0),
+                                     focal=1 / math.tan(math.radians(22.5)))
+            with self.subTest(species=species, metres=metres):
+                self.assertEqual(judge["drawn_from_close"](camera, plant), close)
 
     def test_the_judged_views_are_the_games_stops(self):
         stops = INPUT_RS.read_text()
@@ -1077,7 +1097,7 @@ class TheWalkOnTheInstalledCity(unittest.TestCase):
             self.assertEqual(hit and hit.owner, "tally_wall", (dx, dy, hit))
 
     def test_the_installed_plants_stand_in_both_judged_views(self):
-        release = Path.home() / ".local/share/aetherfall/release-2c4e6706-r8b"
+        release = Path.home() / ".local/share/aetherfall/release-2c4e6706-r8e1"
         if not (release / "gardens/garden-layout.json").is_file():
             self.skipTest(f"the installed gardens are not at {release}")
         judge = the_walks_judge()

@@ -9,13 +9,16 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 COMMAND = 'bash "$PWQ_TREE/tools/walk_settings_help.sh"'
 SIZES = ("1920x1080", "2560x1440")
-# The pointer positions of each size, in the order the walk visits them: a row of Display, Audio,
+# The pointer positions of each size, in the order the walk visits them: 2x in the city for its box
+# and for the click, Headroom, a row of Display, Audio,
 # Graphics and Controls, the last row, a row of Game, and the right arrow of Clouds.
 POINTS = {
-    "1920x1080": ["785:210", "785:160", "785:260", "785:157", "785:830", "785:360", "1188:210"],
-    "2560x1440": ["1105:297", "1105:247", "1105:347", "1105:244", "1105:1108", "1105:447", "1508:297"],
+    "1920x1080": ["1136:28", "1136:28", "80:67", "785:210", "785:160", "785:210", "785:157", "785:830", "785:360", "1188:210"],
+    "2560x1440": ["1456:28", "1456:28", "80:67", "1105:273", "1105:223", "1105:273", "1105:220", "1105:1132",
+                  "1105:423", "1508:273"],
 }
 SHOTS = [
+    "city-2x", "city-2x-away", "city-value", "city-zoomed",
     "display-keys", "display", "display-away", "audio", "audio-away", "graphics", "graphics-away",
     "controls", "controls-away", "last-row-keys", "last-row", "last-row-away", "game", "game-away",
     "choice-off", "choice-low", "choice-away",
@@ -72,7 +75,7 @@ if fault == "unknown-row":
 
 KEYS_BOXES = {
     "1920x1080": {"display-keys": (1227, 92), "last-row-keys": (1227, 812)},
-    "2560x1440": {"display-keys": (1547, 178), "last-row-keys": (1547, 1090)},
+    "2560x1440": {"display-keys": (1547, 154), "last-row-keys": (1547, 1114)},
 }
 width, height = map(int, size.split("x"))
 pointer = None
@@ -95,6 +98,8 @@ for step in steps:
         shown = box
     elif fault == "stays:" + shot:
         box = shown
+    if shot == "city-zoomed" and fault != "no-zoom":
+        ImageDraw.Draw(picture).rectangle((width // 4, height // 4, width, height), fill=(120, 90, 60))
     if box:
         draw = ImageDraw.Draw(picture)
         left, top = box
@@ -162,6 +167,13 @@ class SettingsHelpWalkTests(unittest.TestCase):
         self.assertIn("drag:1:0:0:0.1", choice)
         self.assertEqual(steps.count("key:Tab:0.2"), 4)
 
+    def test_clicks_the_time_button_with_its_box_open(self):
+        self.assertEqual(self.walk().returncode, 0)
+        steps = self.steps_of("1920x1080")
+        after = steps[steps.index("shot:city-2x-away") + 1:]
+        self.assertEqual(after[:3], ["at:1136:28", "sleep:2.5", "drag:1:0:0:0.1"])
+        self.assertRegex(after[3], r"^waitlog:.*speed:\\s2x")
+
     def test_gives_a_slow_game_time_before_every_picture(self):
         self.assertEqual(self.walk().returncode, 0)
         for size in SIZES:
@@ -177,14 +189,17 @@ class SettingsHelpWalkTests(unittest.TestCase):
         self.assertIn(message, result.stderr)
 
     def test_fails_when_a_box_does_not_show(self):
-        for shot in ("display-keys", "audio", "last-row-keys", "game"):
+        for shot in ("city-2x", "city-value", "display-keys", "audio", "last-row-keys", "game"):
             with self.subTest(shot=shot):
                 self.assert_walk_fails(f"no-box:{shot}", "no tooltip change")
 
     def test_fails_when_a_box_does_not_leave(self):
-        for shot in ("graphics-away", "choice-away"):
+        for shot in ("city-2x-away", "graphics-away", "choice-away"):
             with self.subTest(shot=shot):
                 self.assert_walk_fails(f"stays:{shot}", "no tooltip change")
+
+    def test_fails_when_the_wheel_over_a_value_does_not_reach_the_city(self):
+        self.assert_walk_fails("no-zoom", "between city-zoomed and city-value")
 
     def test_fails_when_the_box_does_not_follow_the_choice(self):
         self.assert_walk_fails("same-choice", "between choice-low and choice-off")

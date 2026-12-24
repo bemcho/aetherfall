@@ -4,9 +4,10 @@
 // Bevy's prepass pipeline defines PREPASS_PIPELINE and brings its own vertex structs.
 //
 // World metres, Y up. The root is the plant's origin, the translation of its world matrix. Its
-// height is the species mesh height (the uniform) times the length of the matrix's Y column. The
-// wind weights are TEXCOORD_1: x the share of the bend, y the leaf flutter. The fragment stages are
-// Bevy's standard ones, except in a depth-only prepass (the end of this file).
+// height is the species mesh height (`WindUniform`) times the length of the matrix's Y column. The
+// wind weights are TEXCOORD_1: x the share of the bend, y the leaf flutter. The end of this file has
+// two fragment stages of its own: the depth-only prepass, and the main pass with a plant's own
+// shade. All others are Bevy's.
 //
 // An upright plant grows up from its root. A hanging one (ivy from the rock, a beam's bunches)
 // holds on at its root and hangs below it, with what it hangs before at its local -Z.
@@ -19,6 +20,24 @@ import bevy_pbr::render::{
 @else import bevy_pbr::render::forward_io::{Vertex, VertexOutput, decompress_vertex};
 @if(PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER && !PREPASS_FRAGMENT)
 import bevy_pbr::render::{pbr_functions, pbr_prepass_functions};
+@if(!PREPASS_PIPELINE)
+import bevy_pbr::render::{
+    forward_io::FragmentOutput,
+    mesh_view_bindings as view_bindings,
+    mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
+    pbr_fragment::pbr_input_from_standard_material,
+    pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
+    pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT,
+    // Not Bevy's own: `sun_penumbra.rs` puts them there.
+    shadows::set_leaf_shadow_softness,
+    shadows::set_plant_normals,
+    shadows::set_plant_own_shade,
+};
+@if(!PREPASS_PIPELINE) import bevy_pbr::decal::clustered::apply_decals;
+@if(!PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER)
+import bevy_pbr::render::pbr_functions::visibility_range_dither;
+@if(BINDLESS) import bevy_pbr::render::mesh_bindings::mesh;
+@if(BINDLESS) import bevy_render::bindless::bindless_textures_2d;
 
 // `WindUniform` of wind.rs.
 struct WindUniform {
@@ -29,23 +48,85 @@ struct WindUniform {
     // The species mesh's height in its own units, which the world matrix scales to metres; below
     // zero for a hanging species (wind.rs).
     model_height: f32,
+    // 0 for a narrow edge of the sun's shadows on leaves, 1 for a wide one.
+    leaf_shadow_softness: f32,
     // The two nearby bodies and their headings; held far outside the gardens.
     resident: vec3<f32>,
     dog: vec3<f32>,
     human_heading: vec2<f32>,
     dog_heading: vec2<f32>,
+    // `Crown` of wind.rs: an ellipsoid in the model's own units. `shade_from` is 0 for a species
+    // without own shade.
+    crown_middle: vec3<f32>,
+    sun_to: f32,
+    crown_radii: vec3<f32>,
+    shade_from: f32,
 }
 
-@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> wind: WindUniform;
-// `WindTimes` of wind.rs: the weather clock's seconds (weather.rs `WeatherClock`) of this frame
-// and of the frame drawn before it. One buffer for every species, written without touching the
-// materials (wind.rs `WindClock`).
-struct WindTimes {
-    now: f32,
-    before: f32,
+// Where a material's own things lie in the arrays that the plants' materials share: one entry for
+// each binding of the extension, used or not. The sampler is not used: wind.rs `GardenWind` says
+// why it is bound.
+@if(BINDLESS)
+struct WindIndices {
+    wind: u32,
+    times: u32,
+    times_sampler: u32,
 }
 
-@group(constants::MATERIAL_BIND_GROUP) @binding(101) var<storage, read> wind_times: WindTimes;
+@if(BINDLESS)
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<storage> wind_indices: array<WindIndices>;
+
+@if(BINDLESS)
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var<storage> wind_array: array<WindUniform>;
+
+@if(!BINDLESS)
+@group(constants::MATERIAL_BIND_GROUP) @binding(50) var<uniform> wind_uniform: WindUniform;
+
+@if(!BINDLESS)
+@group(constants::MATERIAL_BIND_GROUP) @binding(51) var wind_times: texture_2d<f32>;
+
+// `WindTimes` of wind.rs: the weather clock's seconds (weather.rs `WeatherClock`) of this frame and
+// of the frame drawn before it, a texel each. One picture for every species, written without
+// touching the materials (wind.rs `WindClock`).
+const WIND_NOW: i32 = 0;
+const WIND_BEFORE: i32 = 1;
+
+// The place of the instance's material in the shared arrays. Without them it is not looked at.
+@if(BINDLESS)
+fn wind_slot(instance: u32) -> u32 {
+    return mesh[instance].material_and_lightmap_bind_group_slot & 0xffffu;
+}
+
+@if(!BINDLESS)
+fn wind_slot(instance: u32) -> u32 {
+    return 0u;
+}
+
+@if(BINDLESS)
+fn wind_values(slot: u32) -> WindUniform {
+    return wind_array[wind_indices[slot].wind];
+}
+
+@if(!BINDLESS)
+fn wind_values(slot: u32) -> WindUniform {
+    return wind_uniform;
+}
+
+// The seconds in one texel of the clock's picture: its four bytes are the number's own, lowest in
+// red, so it arrives to the last bit. The picture is read where it lies in the array: one handed to
+// a function crashed NVIDIA's shader compiler.
+@if(BINDLESS)
+fn wind_seconds(slot: u32, texel: i32) -> f32 {
+    let bytes = textureLoad(
+        bindless_textures_2d[wind_indices[slot].times], vec2<i32>(texel, 0), 0);
+    return bitcast<f32>(pack4x8unorm(bytes));
+}
+
+@if(!BINDLESS)
+fn wind_seconds(slot: u32, texel: i32) -> f32 {
+    let bytes = textureLoad(wind_times, vec2<i32>(texel, 0), 0);
+    return bitcast<f32>(pack4x8unorm(bytes));
+}
 
 // The plants' bend when no weights come with the mesh: the whole bend and no flutter.
 const NO_WEIGHTS: vec2<f32> = vec2<f32>(1.0, 0.0);
@@ -71,7 +152,8 @@ fn gust(p: vec3<f32>, root: vec3<f32>, weights: vec2<f32>, seconds: f32) -> vec2
 }
 
 // The push of the two bodies on a plant point `h` metres from its root; none on a tree.
-fn contact_push(p: vec3<f32>, h: f32, tree: f32, weights: vec2<f32>) -> vec2<f32> {
+fn contact_push(wind: WindUniform, p: vec3<f32>, h: f32, tree: f32,
+                weights: vec2<f32>) -> vec2<f32> {
     var contact = vec2<f32>(0.0);
     if wind.contact_gain > 0.0 && tree < 1.0 {
         let heading = vec3<f32>(wind.human_heading.x, 0.0, wind.human_heading.y);
@@ -91,19 +173,25 @@ fn contact_push(p: vec3<f32>, h: f32, tree: f32, weights: vec2<f32>) -> vec2<f32
     return soft * contact * min(0.75, h * 1.6);
 }
 
-// A point `h` metres from its root is pushed at most this share of `h`, so the plant keeps its shape.
-fn capped(push: vec2<f32>, h: f32) -> vec2<f32> {
-    return push * min(1.0, 0.51 * h / max(0.0001, length(push)));
+// The most that `gust` gives: both of its parts at their strongest together.
+const GUST_AT_MOST: f32 = 2.41;
+
+// A point `h` metres from its root, in a plant of this `strength`, is pushed no farther than the
+// strongest gust at a breeze of 1 takes it. The wind alone never reaches this; a stronger breeze
+// or a body is held here, inside the box that planting.rs gives the plant for culling.
+fn capped(push: vec2<f32>, strength: f32, h: f32) -> vec2<f32> {
+    return push * min(1.0, GUST_AT_MOST * strength * h / max(0.000001, length(push)));
 }
 
 // The study's deformation of an upright plant: a world point moved by the wind and the bodies.
-fn garden_position(p: vec3<f32>, root: vec3<f32>, plant_height: f32, weights: vec2<f32>,
-                   seconds: f32) -> vec3<f32> {
+fn garden_position(wind: WindUniform, p: vec3<f32>, root: vec3<f32>, plant_height: f32,
+                   weights: vec2<f32>, seconds: f32) -> vec3<f32> {
     let h = max(0.0, p.y - root.y);
     let tree = smoothstep(1.8, 3.8, plant_height);
+    let strength = mix(0.134, 0.022, tree);
     let drift = gust(p, root, weights, seconds) * clamp(wind.breeze, 0.0, 2.0)
-                * mix(0.134, 0.022, tree) * h * weights.x;
-    let d = capped(drift + contact_push(p, h, tree, weights), h);
+                * strength * h * weights.x;
+    let d = capped(drift + contact_push(wind, p, h, tree, weights), strength, h);
     return p + vec3<f32>(d.x, sqrt(max(0.0, h * h - dot(d, d))) - h, d.y);
 }
 
@@ -130,36 +218,36 @@ fn off_the_rock(push: vec2<f32>, outward: vec2<f32>) -> vec2<f32> {
 // A world point of a hanging plant moved by the wind and the bodies. `across` and `outward` are the
 // plant's local X and Z over the ground. The bend is measured by the point's distance from the
 // hold, and the correction that keeps its length lifts what hangs below.
-fn hanging_position(p: vec3<f32>, root: vec3<f32>, plant_height: f32, weights: vec2<f32>,
-                    seconds: f32, across: vec2<f32>, outward: vec2<f32>) -> vec3<f32> {
+fn hanging_position(wind: WindUniform, p: vec3<f32>, root: vec3<f32>, plant_height: f32,
+                    weights: vec2<f32>, seconds: f32, across: vec2<f32>,
+                    outward: vec2<f32>) -> vec3<f32> {
     let h = abs(p.y - root.y);
     let tree = smoothstep(1.8, 3.8, plant_height);
     let lag = dot(p.xz - root.xz, across) * HANGING_LAG_S_PER_M * weights.x;
     let strength = HANGING_SWAY / sqrt(max(HANGING_SHORTEST_M, plant_height));
     let drift = gust(p, root, weights, seconds - lag) * clamp(wind.breeze, 0.0, 2.0)
                 * strength * h * weights.x;
-    let push = off_the_rock(drift + contact_push(p, h, tree, weights), outward);
-    let d = capped(push, h);
+    let push = off_the_rock(drift + contact_push(wind, p, h, tree, weights), outward);
+    let d = capped(push, strength, h);
     let kept = h - sqrt(max(0.0, h * h - dot(d, d)));
     return p + vec3<f32>(d.x, sign(root.y - p.y) * kept, d.y);
 }
 
 // A world point of the plant whose world matrix is `world_from_local`, moved by the wind of the
 // time `seconds`.
-fn swayed(world: vec3<f32>, world_from_local: mat4x4<f32>, weights: vec2<f32>,
-          seconds: f32) -> vec3<f32> {
+fn swayed(wind: WindUniform, world: vec3<f32>, world_from_local: mat4x4<f32>,
+          weights: vec2<f32>, seconds: f32) -> vec3<f32> {
     let root = world_from_local[3].xyz;
     let plant_height = abs(wind.model_height) * length(world_from_local[1].xyz);
     if wind.model_height < 0.0 {
-        return hanging_position(world, root, plant_height, weights, seconds,
+        return hanging_position(wind, world, root, plant_height, weights, seconds,
                                 normalize(world_from_local[0].xz),
                                 normalize(world_from_local[2].xz));
     }
-    return garden_position(world, root, plant_height, weights, seconds);
+    return garden_position(wind, world, root, plant_height, weights, seconds);
 }
 
-@vertex
-fn vertex(vertex_in: Vertex) -> VertexOutput {
+fn placed_vertex(vertex_in: Vertex) -> VertexOutput {
     var out: VertexOutput;
     let vertex = decompress_vertex(vertex_in, vertex_in.instance_index);
     let world_from_local = mesh_functions::get_world_from_local(vertex_in.instance_index);
@@ -168,10 +256,12 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 @else
     let weights = NO_WEIGHTS;
 
+    let slot = wind_slot(vertex_in.instance_index);
+    let wind = wind_values(slot);
     let rest = mesh_functions::mesh_position_local_to_world(
         world_from_local, vec4<f32>(vertex.position, 1.0));
     out.world_position = vec4<f32>(
-        swayed(rest.xyz, world_from_local, weights, wind_times.now), 1.0);
+        swayed(wind, rest.xyz, world_from_local, weights, wind_seconds(slot, WIND_NOW)), 1.0);
     out.position = position_world_to_clip(out.world_position.xyz);
 
 @if(PREPASS_PIPELINE && UNCLIPPED_DEPTH_ORTHO_EMULATION) {
@@ -210,7 +300,8 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     let previous_rest = mesh_functions::mesh_position_local_to_world(
         previous_from_local, vec4<f32>(vertex.position, 1.0));
     out.previous_world_position = vec4<f32>(
-        swayed(previous_rest.xyz, previous_from_local, weights, wind_times.before), 1.0);
+        swayed(wind, previous_rest.xyz, previous_from_local, weights,
+               wind_seconds(slot, WIND_BEFORE)), 1.0);
 }
 
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)
@@ -230,4 +321,171 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 fn fragment(in: VertexOutput) {
     pbr_functions::visibility_range_dither(in.position, in.visibility_range_dither);
     pbr_prepass_functions::prepass_sample_color_and_alpha_discard(in);
+}
+
+@if(PREPASS_PIPELINE)
+@vertex
+fn vertex(vertex_in: Vertex) -> VertexOutput {
+    return placed_vertex(vertex_in);
+}
+
+// A plant that throws no shadow keeps the shade of its own crown: the way that the sun's ray runs
+// through the crown to a leaf says how much of the sun is left there. The leaf's place is its
+// resting one, so the wind does not move the shade.
+
+// `OWN_SHADE` of casting.rs.
+@if(!PREPASS_PIPELINE)
+const OWN_SHADE: u32 = 1u;
+
+// Bevy's `VertexOutput` and what the own shade needs.
+@if(!PREPASS_PIPELINE)
+struct PlantVertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) world_position: vec4<f32>,
+    @location(1) world_normal: vec3<f32>,
+    @if(VERTEX_UVS_A)
+    @location(2) uv: vec2<f32>,
+    @if(VERTEX_UVS_B)
+    @location(3) uv_b: vec2<f32>,
+    @if(VERTEX_TANGENTS)
+    @location(4) world_tangent: vec4<f32>,
+    @if(VERTEX_COLORS)
+    @location(5) color: vec4<f32>,
+    @if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    @location(6) @interpolate(flat) instance_index: u32,
+    @if(VISIBILITY_RANGE_DITHER)
+    @location(7) @interpolate(flat) visibility_range_dither: i32,
+    // The resting place from the crown's middle, in its radii.
+    @location(8) in_crown: vec3<f32>,
+    @location(9) @interpolate(flat) crown_radii: vec3<f32>,
+    // `sun_to` and `shade_from`; both 0 on a plant without own shade.
+    @location(10) @interpolate(flat) sun_way: vec2<f32>,
+    @location(11) @interpolate(flat) leaf_shadow_softness: f32,
+}
+
+@if(!PREPASS_PIPELINE)
+@vertex
+fn vertex(vertex_in: Vertex) -> PlantVertexOutput {
+    let placed = placed_vertex(vertex_in);
+    var out: PlantVertexOutput;
+    out.position = placed.position;
+    out.world_position = placed.world_position;
+@if(VERTEX_NORMALS)
+    out.world_normal = placed.world_normal;
+@if(VERTEX_UVS_A)
+    out.uv = placed.uv;
+@if(VERTEX_UVS_B)
+    out.uv_b = placed.uv_b;
+@if(VERTEX_TANGENTS)
+    out.world_tangent = placed.world_tangent;
+@if(VERTEX_COLORS)
+    out.color = placed.color;
+@if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    out.instance_index = placed.instance_index;
+@if(VISIBILITY_RANGE_DITHER)
+    out.visibility_range_dither = placed.visibility_range_dither;
+
+    let wind = wind_values(wind_slot(vertex_in.instance_index));
+    let resting = decompress_vertex(vertex_in, vertex_in.instance_index).position;
+    // A species without a crown has radii of 0.
+    out.crown_radii = max(wind.crown_radii, vec3<f32>(0.001));
+    out.in_crown = (resting - wind.crown_middle) / out.crown_radii;
+    let shades_itself = mesh_functions::get_tag(vertex_in.instance_index) == OWN_SHADE;
+    out.sun_way = select(vec2<f32>(0.0), vec2<f32>(wind.sun_to, wind.shade_from), shades_itself);
+    out.leaf_shadow_softness = wind.leaf_shadow_softness;
+    return out;
+}
+
+// The direction to the sun in the model's own units, a metre long in the world.
+@if(!PREPASS_PIPELINE)
+fn in_model_units(to_sun: vec3<f32>, instance: u32) -> vec3<f32> {
+    let world_from_local = mesh_functions::get_world_from_local(instance);
+    let x = world_from_local[0].xyz;
+    let y = world_from_local[1].xyz;
+    let z = world_from_local[2].xyz;
+    return vec3<f32>(dot(x, to_sun) / dot(x, x), dot(y, to_sun) / dot(y, y),
+                     dot(z, to_sun) / dot(z, z));
+}
+
+// How far the ray `to_sun` runs through the crown from `in_crown` on, in the model's units: a plant
+// stretched wide is no denser for it. `tests::way_through_crown` of wind.rs is its twin.
+@if(!PREPASS_PIPELINE)
+fn way_through_crown(in_crown: vec3<f32>, crown_radii: vec3<f32>, to_sun: vec3<f32>) -> f32 {
+    let along = to_sun / crown_radii;
+    let a = dot(along, along);
+    let b = dot(in_crown, along);
+    let c = dot(in_crown, in_crown) - 1.0;
+    let inside = b * b - a * c;
+    if inside <= 0.0 {
+        return 0.0;
+    }
+    let half_chord = sqrt(inside);
+    let way = (max(0.0, half_chord - b) - max(0.0, -half_chord - b)) / a;
+    return way * length(to_sun);
+}
+
+// The share of the sun, the light that throws shadows, which the plant's own crown lets through.
+@if(!PREPASS_PIPELINE)
+fn own_shade(in: PlantVertexOutput) -> f32 {
+    if in.sun_way.y <= 0.0 {
+        return 1.0;
+    }
+    let lights = &view_bindings::lights;
+    for (var i = 0u; i < (*lights).n_directional_lights; i += 1u) {
+        let light = &(*lights).directional_lights[i];
+        if ((*light).flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
+            let to_sun = in_model_units((*light).direction_to_light, in.instance_index);
+            let way = way_through_crown(in.in_crown, in.crown_radii, to_sun);
+            return 1.0 - smoothstep(in.sun_way.x, in.sun_way.y, way);
+        }
+    }
+    return 1.0;
+}
+
+// The steps of Bevy's `pbr.wesl` in the main pass, with the own shade and the normals set before the
+// light. A test in shader_check.rs fails when that file changes.
+@if(!PREPASS_PIPELINE)
+@fragment
+fn fragment(plant: PlantVertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+    var in: VertexOutput;
+    in.position = plant.position;
+    in.world_position = plant.world_position;
+    in.world_normal = plant.world_normal;
+@if(VERTEX_UVS_A)
+    in.uv = plant.uv;
+@if(VERTEX_UVS_B)
+    in.uv_b = plant.uv_b;
+@if(VERTEX_TANGENTS)
+    in.world_tangent = plant.world_tangent;
+@if(VERTEX_COLORS)
+    in.color = plant.color;
+@if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    in.instance_index = plant.instance_index;
+@if(VISIBILITY_RANGE_DITHER)
+    in.visibility_range_dither = plant.visibility_range_dither;
+
+@if(VISIBILITY_RANGE_DITHER)
+    visibility_range_dither(in.position, in.visibility_range_dither);
+
+    var pbr_input = pbr_input_from_standard_material(in, is_front);
+    pbr_input.material.base_color = alpha_discard(
+        pbr_input.material.flags,
+        pbr_input.material.alpha_cutoff,
+        pbr_input.material.base_color,
+    );
+    apply_decals(&pbr_input);
+
+    var out: FragmentOutput;
+    if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
+        set_plant_own_shade(own_shade(plant));
+        set_plant_normals(pbr_input.N, pbr_input.world_normal);
+        set_leaf_shadow_softness(plant.leaf_shadow_softness);
+        out.color = apply_pbr_lighting(pbr_input);
+        // The fog asks for the sun's shadow too, and for all directions.
+        set_plant_normals(vec3<f32>(0.0), vec3<f32>(0.0));
+    } else {
+        out.color = pbr_input.material.base_color;
+    }
+    out.color = main_pass_post_lighting_processing(pbr_input, out.color);
+    return out;
 }

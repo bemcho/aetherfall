@@ -4,13 +4,20 @@
 //! player's stored choice says otherwise (`setting`).
 //!
 //! A mesh of the city arrives with the glTF loader's `StandardMaterial`. While the detail is on, a
-//! mesh whose colour map is stone takes the one `StoneMaterial` of that source instead, so meshes
-//! that shared a material still share one. While the detail is off (`SurfaceDetail::Classic`) no
-//! mesh wears it and none is made, so the city is drawn as it is without this module.
+//! mesh whose colour map is stone takes the `StoneMaterial` of that source instead, so meshes that
+//! shared a material still share one. A source whose joints can be deep or that has a grain has
+//! three, with both, with the grain alone and with neither, and a mesh wears the one of its
+//! distance from the camera (`near`). While the detail
+//! is off (`SurfaceDetail::Classic`) no mesh wears it and none is made, so the city is drawn as it
+//! is without this module.
 //!
 //! The meshes a release marks at a seam of rock and paving are the exception (`border`): they wear
 //! `StoneMaterial` from the start and always, and `SurfaceDetail::Classic` means for them that the
 //! border is soft and the stone does not vary.
+//!
+//! Close to the camera the joints between laid stones are really deep (`joints`), while the stone is
+//! on and the player wants them, and every stone has the fine grain of rock (`grain`) while the
+//! stone is on and the player wants that.
 //!
 //! A stone shader that cannot be built puts every mesh back on its plain material and logs one
 //! warning: unlike the water, the stone is not worth failing the city for.
@@ -47,10 +54,24 @@ use crate::{
     },
     pause::pause_closed,
 };
+pub(in crate::home::art) use border::release_held_map;
 use border::{Border, Borders, IncomingMaps, Seam, Side, WearsBorderMaterial};
+use grain::{Grain, GrainMaps, Grains, StoneGrain};
+use joints::{DeepJoints, JointSheet, Relief, Reliefs};
+use near::ReachMaterials;
 
 #[path = "stone/border.rs"]
 mod border;
+#[path = "stone/cells.rs"]
+mod cells;
+#[path = "stone/grain.rs"]
+mod grain;
+#[path = "stone/joints.rs"]
+mod joints;
+#[path = "stone/near.rs"]
+mod near;
+#[path = "stone/samples.rs"]
+mod samples;
 #[path = "stone/setting.rs"]
 mod setting;
 
@@ -88,9 +109,20 @@ const fn blocks(columns: u8, rows: u8) -> Laying {
     Laying::Blocks(BlockGrid { columns, rows })
 }
 
+/// A stone colour map: how it is laid, and its family if it is a shared map. One embedded in its
+/// model has none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StoneMap {
+    laying: Laying,
+    family: Option<&'static str>,
+}
+
 /// The map families that are stone or paving, with their blocks as the maps draw them. The `roof`
-/// family is copper. `hall-stone` and `hall-slate` are the engine halls' own stone.
-const STONE_FAMILIES: [(&str, Laying); 10] = [
+/// family is copper. `hall-stone` and `hall-slate` are the engine halls' own stone and
+/// `house-rift` is the rock of the Weigh House. `rock-floor` is the bare rock between the alleys,
+/// which no release has yet. The compass's joint filler wears `compass-flags`, which is left out:
+/// the compass stays as in the pictures the owner liked.
+const STONE_FAMILIES: [(&str, Laying); 12] = [
     ("ashlar", blocks(6, 12)),
     ("worn-ashlar", blocks(4, 8)),
     ("flags", blocks(7, 8)),
@@ -101,31 +133,27 @@ const STONE_FAMILIES: [(&str, Laying); 10] = [
     ("bank-rock", Laying::Unbroken),
     ("hall-stone", Laying::Unbroken),
     ("hall-slate", Laying::Unbroken),
+    ("house-rift", Laying::Unbroken),
+    ("rock-floor", Laying::Unbroken),
 ];
 
 /// The folders of the models whose own maps are looked at.
 const MODEL_FOLDERS: [&str; 2] = ["modules/detail", "modules/distance"];
-/// The stone whose colour map is embedded in its model, by the material's name in the release. The
-/// canal's maps repeat the shared families; the grain and the rock under the trees have no regular
-/// blocks. The compass floor is one stone under two names, `Limestone` in the detail tier and
-/// `Limestone.001` in the distance tier. The island's sunwarmed rift is not here: it wears the
-/// shared `bank-rock` map. Left out are the compass pavement, whose one map holds painted brass with
-/// the paving and brass stays as it is, and the release's other embedded maps: metal, plants, earth,
-/// silt, steam and one baked model of mixed materials.
-const EMBEDDED_STONE: [(&str, Laying); 10] = [
-    ("Canal | Sunstone", blocks(6, 12)),
-    ("Canal | Tide", blocks(6, 12)),
-    ("Canal | Crown", blocks(4, 4)),
-    ("Canal | Ochre", blocks(4, 4)),
-    ("Canal | Floor", blocks(7, 8)),
-    ("Limestone", Laying::Unbroken),
-    ("Limestone.001", Laying::Unbroken),
-    ("RC17 | stone", Laying::Unbroken),
-    ("RC17 | basalt", Laying::Unbroken),
-    ("RC17 | coping", Laying::Unbroken),
+/// The stone whose colour map is embedded in its model, by the material's name in the release. None
+/// of it has regular blocks: the compass floor, which is one stone under two names, `Limestone` in
+/// the detail tier and `Limestone.001` in the distance tier, and the rock under the trees. The
+/// canal's stone and the island's sunwarmed rift are not here: they wear shared maps. Left out are
+/// the compass pavement, whose one map holds painted brass with the paving and brass stays as it is,
+/// the stone that only the far stairs and halls embed, as the distance tier is not drawn, and the
+/// release's other embedded maps: metal, plants, earth, silt, steam and one baked model of mixed
+/// materials.
+const EMBEDDED_STONE: [&str; 5] = [
+    "Limestone",
+    "Limestone.001",
+    "RC17 | stone",
+    "RC17 | basalt",
+    "RC17 | coping",
 ];
-/// The one model whose canal materials wear an irregular quarry sheet instead of the families.
-const QUARRY_MODEL: &str = "cliff.glb";
 
 /// What one strength of the weathering does. The tones are shares of the stone's brightness (linear
 /// colour), lighter and darker alike but for the damp; the warmths are shares moved from blue to
@@ -189,12 +217,12 @@ impl StoneStrength {
 pub(in crate::home) type StoneMaterial = ExtendedMaterial<StandardMaterial, StoneVariation>;
 
 /// The stone's shader, for the watch of its pipelines, and with it the border's, which a marked
-/// mesh's normal prepass runs.
+/// mesh's normal prepass runs, the joints' and the grain's.
 struct Stone;
 
 impl WatchedShader for Stone {
     const PATH: &'static str = SHADER_PATH;
-    const FURTHER: &'static [Handle<Shader>] = &[border::SHADER];
+    const FURTHER: &'static [Handle<Shader>] = &[border::SHADER, joints::SHADER, grain::SHADER];
 }
 
 /// Bindless like `StandardMaterial`, so that stone materials keep sharing draws as the plain ones
@@ -213,6 +241,12 @@ pub(in crate::home) struct StoneVariation {
     #[texture(51)]
     #[sampler(52)]
     incoming: Option<Handle<Image>>,
+    joints: DeepJoints,
+    /// What the joints can be drawn deep by, known whether they are or not.
+    relief: Option<Relief>,
+    grain: StoneGrain,
+    /// What the grain can be drawn by, known whether it is or not.
+    grain_maps: Option<GrainMaps>,
 }
 
 impl StoneVariation {
@@ -221,13 +255,39 @@ impl StoneVariation {
     pub(in crate::home) fn second_map(&self) -> Option<&Handle<Image>> {
         self.incoming.as_ref()
     }
+
+    /// The relief the joints are drawn deep by: none while the joints or the stone are off.
+    fn drawn_relief(&self) -> Option<&Relief> {
+        let is_drawn = self.joints.is_drawn_on(self.detail);
+        self.relief.as_ref().filter(|_| is_drawn)
+    }
+
+    /// The maps the grain is drawn by: none while the grain or the stone is off.
+    fn drawn_grain(&self) -> Option<&GrainMaps> {
+        let is_drawn = self.grain.is_drawn_on(self.detail);
+        self.grain_maps.as_ref().filter(|_| is_drawn)
+    }
+
+    /// The city's shared maps the material draws with that no model's own material binds.
+    pub(in crate::home) fn further_maps(&self) -> impl Iterator<Item = Handle<Image>> {
+        let relief = self.drawn_relief().map(|relief| &relief.map);
+        let grain = self.drawn_grain().into_iter().flat_map(GrainMaps::both);
+        self.second_map()
+            .into_iter()
+            .chain(relief)
+            .chain(grain)
+            .cloned()
+    }
 }
 
-/// What tells one stone pipeline from another: the detail, and whether its material has a border.
+/// What tells one stone pipeline from another: the detail, whether its material has a border, the
+/// sheet of the joints it draws deep, and whether it draws the grain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::home) struct StoneKey {
     surface: SurfaceKey,
     bordered: bool,
+    joint_sheet: Option<JointSheet>,
+    grained: bool,
 }
 
 /// What `city_stone.wesl` reads, in its field order.
@@ -286,6 +346,24 @@ impl From<&StoneVariation> for StoneKey {
         Self {
             surface: variation.detail.into(),
             bordered: variation.seam.is_some(),
+            joint_sheet: variation.drawn_relief().map(|relief| relief.sheet),
+            grained: variation.drawn_grain().is_some(),
+        }
+    }
+}
+
+impl StoneKey {
+    /// Sets up the pipeline of a mesh laid out as `layout`.
+    fn define(self, descriptor: &mut RenderPipelineDescriptor, layout: &MeshVertexBufferLayoutRef) {
+        self.surface.define(descriptor);
+        if self.bordered {
+            border::specialize(descriptor, layout);
+        }
+        if let Some(sheet) = self.joint_sheet {
+            joints::specialize(descriptor, layout, sheet);
+        }
+        if self.grained {
+            grain::specialize(descriptor);
         }
     }
 }
@@ -301,11 +379,7 @@ impl MaterialExtension for StoneVariation {
         layout: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        let StoneKey { surface, bordered } = key.bind_group_data;
-        surface.define(descriptor);
-        if bordered {
-            border::specialize(descriptor, layout);
-        }
+        key.bind_group_data.define(descriptor, layout);
         Ok(())
     }
 }
@@ -318,9 +392,51 @@ const QUIET_STEP_S: f32 = 0.1;
 #[derive(Resource, Default)]
 struct Arrivals(Vec<Entity>);
 
-/// The one stone material of each plain source material.
+/// The stone materials of one plain source material.
+#[derive(Clone)]
+enum SourceStone {
+    /// A source without a relief and without a grain has one.
+    One(Handle<StoneMaterial>),
+    /// Any other has one for each reach: the near one draws the joints and the grain as their rows
+    /// say, the middle one only the grain, the far one neither.
+    ByReach(ReachMaterials),
+}
+
+impl SourceStone {
+    /// The material that shows all there is to show, which a mesh takes first.
+    fn full(&self) -> &Handle<StoneMaterial> {
+        match self {
+            Self::One(stone) => stone,
+            Self::ByReach(stones) => &stones.near,
+        }
+    }
+
+    fn by_reach(&self) -> Option<&ReachMaterials> {
+        match self {
+            Self::One(_) => None,
+            Self::ByReach(stones) => Some(stones),
+        }
+    }
+
+    /// Each material with the joints and the grain it takes while the rows say `joints` and `grain`.
+    fn with_close_detail(
+        &self,
+        joints: DeepJoints,
+        grain: StoneGrain,
+    ) -> impl Iterator<Item = (&Handle<StoneMaterial>, DeepJoints, StoneGrain)> {
+        let farther = self.by_reach().into_iter().flat_map(move |stones| {
+            [
+                (&stones.middle, DeepJoints::Off, grain),
+                (&stones.far, DeepJoints::Off, StoneGrain::Off),
+            ]
+        });
+        std::iter::once((self.full(), joints, grain)).chain(farther)
+    }
+}
+
+/// The stone materials of each plain source material.
 #[derive(Resource, Default)]
-struct StoneMaterials(BTreeMap<AssetId<StandardMaterial>, Handle<StoneMaterial>>);
+struct StoneMaterials(BTreeMap<AssetId<StandardMaterial>, SourceStone>);
 
 /// The plain material a mesh wore before it took stone: the way back.
 #[derive(Component)]
@@ -354,11 +470,18 @@ struct StoneUnavailable;
 #[derive(Resource, Default)]
 struct ShaderRetry(f32);
 
+/// Registers the modules that `city_stone.wesl` imports from the game itself.
+fn add_compiled_in_shaders(shaders: &mut Assets<Shader>) {
+    border::add_shader(shaders);
+    joints::add_shader(shaders);
+    grain::add_shader(shaders);
+}
+
 impl AetherfallPlugin {
     pub(crate) fn add_city_stone(app: &mut App, flags: &Flags) {
         if app.is_plugin_added::<PbrPlugin>() {
             app.add_plugins((SurfacePlugin, MaterialPlugin::<StoneMaterial>::default()));
-            border::add_shader(&mut app.world_mut().resource_mut::<Assets<Shader>>());
+            add_compiled_in_shaders(&mut app.world_mut().resource_mut::<Assets<Shader>>());
             let shader = app.world().resource::<AssetServer>().load(SHADER_PATH);
             app.insert_resource(StoneShader(shader));
         } else {
@@ -366,6 +489,10 @@ impl AetherfallPlugin {
         }
         add_shader_watch::<Stone>(app);
         setting::add(app);
+        joints::add(app);
+        grain::add(app);
+        cells::add(app);
+        near::add(app);
         app.init_resource::<Arrivals>()
             .init_resource::<StoneMaterials>()
             .init_resource::<IncomingMaps>()
@@ -554,7 +681,7 @@ fn is_to_be_weathered(
         && world
             .get_resource::<Assets<StandardMaterial>>()
             .and_then(|materials| materials.get(source))
-            .is_some_and(|material| laying_of(material, name).is_some())
+            .is_some_and(|material| stone_map_of(material, name).is_some())
 }
 
 /// The stone materials in use and the assets that hold them.
@@ -566,21 +693,47 @@ struct Stones<'w> {
 }
 
 impl Stones<'_> {
-    /// The one stone material of `source`, made on first use.
+    /// The stone materials of `source`, made on first use.
     fn of_source(
         &mut self,
         source: &Handle<StandardMaterial>,
         material: &StandardMaterial,
         variation: StoneVariation,
+    ) -> SourceStone {
+        if let Some(stone) = self.by_source.0.get(&source.id()) {
+            return stone.clone();
+        }
+        let stone = self.made_for(material, variation);
+        self.by_source.0.insert(source.id(), stone.clone());
+        stone
+    }
+
+    fn made_for(&mut self, material: &StandardMaterial, variation: StoneVariation) -> SourceStone {
+        if variation.relief.is_none() && variation.grain_maps.is_none() {
+            return SourceStone::One(self.add(material, variation));
+        }
+        let flat = StoneVariation {
+            joints: DeepJoints::Off,
+            ..variation.clone()
+        };
+        let bare = StoneVariation {
+            grain: StoneGrain::Off,
+            ..flat.clone()
+        };
+        SourceStone::ByReach(ReachMaterials {
+            near: self.add(material, variation),
+            middle: self.add(material, flat),
+            far: self.add(material, bare),
+        })
+    }
+
+    fn add(
+        &mut self,
+        material: &StandardMaterial,
+        variation: StoneVariation,
     ) -> Handle<StoneMaterial> {
-        self.by_source
-            .0
-            .entry(source.id())
-            .or_insert_with(|| {
-                self.incoming.0.extend(variation.second_map().cloned());
-                self.assets.add(weathered_copy(material, variation))
-            })
-            .clone()
+        self.incoming.0.extend(variation.further_maps());
+        self.assets.add(weathered_copy(material, variation))
     }
 
     fn is_bordered(&self, stone: &Handle<StoneMaterial>) -> bool {
@@ -589,11 +742,17 @@ impl Stones<'_> {
             .is_some_and(|material| material.extension.seam.is_some())
     }
 
-    fn set_look(&mut self, detail: SurfaceDetail, strength: StoneStrength) {
+    fn set_look(&mut self, look: &Look) {
         for stone in self.by_source.0.values() {
-            if let Some(mut material) = self.assets.get_mut(stone) {
-                material.extension.detail = detail;
-                material.extension.strength = strength;
+            for (handle, joints, grain) in stone.with_close_detail(*look.joints, *look.grain) {
+                if let Some(mut material) = self.assets.get_mut(handle) {
+                    material.extension.detail = *look.detail;
+                    material.extension.strength = *look.strength;
+                    material.extension.joints = joints;
+                    material.extension.grain = grain;
+                    bind_the_drawn_maps(&mut material);
+                    self.incoming.0.extend(material.extension.further_maps());
+                }
             }
         }
     }
@@ -603,6 +762,7 @@ fn give_up_on_a_broken_shader(
     mut commands: Commands,
     shader: ShaderState,
     weathered: Weathered,
+    samples: Query<Entity, With<samples::Sample>>,
     mut stones: ResMut<StoneMaterials>,
     mut arrivals: ResMut<Arrivals>,
     backlog: Option<Res<PipelineBacklog>>,
@@ -613,6 +773,9 @@ fn give_up_on_a_broken_shader(
     warn!("City stone: the shader cannot be built, the city keeps its plain materials: {reason}");
     // Before the plain materials return, so that their arrival is not noted again.
     commands.insert_resource(StoneUnavailable);
+    for sample in &samples {
+        commands.entity(sample).despawn();
+    }
     for (mesh, plain, replaced, _) in &weathered {
         restore_plain(&mut commands, mesh, plain, replaced);
     }
@@ -628,23 +791,43 @@ fn restore_plain(commands: &mut Commands, mesh: Entity, plain: &PlainMaterial, r
         MeshMaterial3d<StoneMaterial>,
         PlainMaterial,
         WearsBorderMaterial,
+        ReachMaterials,
     )>();
     if !replaced {
         mesh.insert(MeshMaterial3d(plain.0.clone()));
     }
 }
 
-/// What the stone is drawn with: off or on, faded or not, and how strongly.
+/// What the stone is drawn with: off or on, faded or not, how strongly, with which joints, and with
+/// the grain or not.
 #[derive(SystemParam)]
 struct Look<'w> {
     detail: Res<'w, SurfaceDetail>,
     strength: Res<'w, StoneStrength>,
+    joints: Res<'w, DeepJoints>,
+    grain: Res<'w, StoneGrain>,
 }
 
 impl Look<'_> {
-    /// The variation of the material of a mesh with this stone and border, if it wears the stone
-    /// material at all: with the detail off only a marked mesh does.
-    fn variation(&self, laying: Option<Laying>, border: Option<Border>) -> Option<StoneVariation> {
+    /// Whether a mesh shows more from close by: its joints, its grain or both.
+    fn close_detail_is_drawn(&self) -> bool {
+        self.joints.is_drawn_on(*self.detail) || self.grain.is_drawn_on(*self.detail)
+    }
+
+    /// Whether what says so may have changed.
+    fn close_detail_switched(&self) -> bool {
+        self.joints.is_changed() || self.grain.is_changed() || self.detail.is_changed()
+    }
+
+    /// The variation of the material of a mesh with this laying, border, relief and grain, if it
+    /// wears the stone material at all: with the detail off only a marked mesh does.
+    fn variation(
+        &self,
+        laying: Option<Laying>,
+        border: Option<Border>,
+        relief: Option<Relief>,
+        grain_maps: Option<GrainMaps>,
+    ) -> Option<StoneVariation> {
         let plain = border.is_none() && *self.detail == SurfaceDetail::Classic;
         let stone = laying.or(border.as_ref().map(|_| Laying::Unbroken));
         let (seam, incoming) = border.map(|border| (border.seam, border.incoming)).unzip();
@@ -654,12 +837,19 @@ impl Look<'_> {
             laying,
             seam,
             incoming,
+            joints: *self.joints,
+            relief,
+            grain: *self.grain,
+            grain_maps,
         })
     }
 }
 
 fn look_changed(look: Look) -> bool {
-    look.detail.is_changed() || look.strength.is_changed()
+    look.detail.is_changed()
+        || look.strength.is_changed()
+        || look.joints.is_changed()
+        || look.grain.is_changed()
 }
 
 /// Switching on notes every mesh there is, switching off gives each unmarked one its own material
@@ -678,7 +868,7 @@ fn follow_look(
         .by_source
         .0
         .retain(|source, _| plain.contains(*source));
-    stones.set_look(*look.detail, *look.strength);
+    stones.set_look(&look);
     if *look.detail == SurfaceDetail::Classic {
         for (mesh, plain, replaced, bordered) in &weathered {
             if !bordered {
@@ -736,6 +926,15 @@ struct Arrived<'w, 's> {
     materials: Res<'w, Assets<StandardMaterial>>,
 }
 
+/// What the city adds to a material's own maps: the border at a seam, the relief of the joints and
+/// the grain.
+#[derive(SystemParam)]
+struct CityAdditions<'w, 's> {
+    borders: Borders<'w, 's>,
+    reliefs: Reliefs<'w, 's>,
+    grains: Grains<'w, 's>,
+}
+
 /// Gives each noted mesh of a stone map its source's stone material. Until the shader has loaded the
 /// meshes stay noted: a stone pipeline would only wait for it, and the city's warm-up with it.
 fn swap_in_stone(
@@ -743,7 +942,7 @@ fn swap_in_stone(
     mut arrivals: ResMut<Arrivals>,
     mut stones: Stones,
     look: Look,
-    borders: Borders,
+    mut additions: CityAdditions,
     shader: ShaderState,
     arrived: Arrived,
 ) {
@@ -759,46 +958,92 @@ fn swap_in_stone(
             continue;
         };
         let name = name.map(|name| name.0.as_str());
-        let border = borders.of(source, material, name);
-        let Some(variation) = look.variation(laying_of(material, name), border) else {
+        let map = stone_map_of(material, name);
+        let border = additions.borders.of(source, material, name);
+        let family = map.and_then(|map| map.family);
+        let relief = additions.reliefs.of(material, family);
+        let grain_maps = (map.is_some() || border.is_some())
+            .then(|| Grain::of_stone(family, name))
+            .flatten()
+            .and_then(|grain| additions.grains.of(material, grain));
+        let laying = map.map(|map| map.laying);
+        let Some(variation) = look.variation(laying, border, relief, grain_maps) else {
             // Other code may have replaced a weathered mesh's material: that one wins.
             commands.entity(mesh).remove::<(
                 MeshMaterial3d<StoneMaterial>,
                 PlainMaterial,
                 WearsBorderMaterial,
+                ReachMaterials,
             )>();
             continue;
         };
         let stone = stones.of_source(source, material, variation);
-        let bordered = stones.is_bordered(&stone);
+        let bordered = stones.is_bordered(stone.full());
         let mut mesh = commands.entity(mesh);
-        mesh.remove::<(MeshMaterial3d<StandardMaterial>, WearsBorderMaterial)>()
-            .insert((MeshMaterial3d(stone), PlainMaterial(source.clone())));
+        mesh.remove::<(
+            MeshMaterial3d<StandardMaterial>,
+            WearsBorderMaterial,
+            ReachMaterials,
+        )>()
+        .insert((
+            MeshMaterial3d(stone.full().clone()),
+            PlainMaterial(source.clone()),
+        ));
         if bordered {
             mesh.insert(WearsBorderMaterial);
+        }
+        if let Some(stones) = stone.by_reach() {
+            mesh.insert(stones.clone());
         }
     }
 }
 
 /// The source's every setting and map, with the weathering over them.
 fn weathered_copy(source: &StandardMaterial, variation: StoneVariation) -> StoneMaterial {
-    ExtendedMaterial {
+    let mut stone = ExtendedMaterial {
         base: source.clone(),
         extension: variation,
+    };
+    bind_the_drawn_maps(&mut stone);
+    stone
+}
+
+/// Puts the maps of what is drawn close by into the slots that the stone's own maps leave free.
+fn bind_the_drawn_maps(stone: &mut StoneMaterial) {
+    bind_the_drawn_relief(stone);
+    bind_the_drawn_grain(stone);
+}
+
+/// Fills the emissive slot with the relief while the joints are drawn deep, and empties it while
+/// they are not. The slot of a stone without a relief is its own.
+fn bind_the_drawn_relief(stone: &mut StoneMaterial) {
+    if stone.extension.relief.is_some() {
+        let drawn = stone.extension.drawn_relief();
+        stone.base.emissive_texture = drawn.map(|relief| relief.map.clone());
+    }
+}
+
+/// The same for the grain's two slots.
+fn bind_the_drawn_grain(stone: &mut StoneMaterial) {
+    if stone.extension.grain_maps.is_some() {
+        match stone.extension.drawn_grain() {
+            Some(maps) => maps.lay_on(&mut stone.base),
+            None => grain::lift_off(&mut stone.base),
+        }
     }
 }
 
 /// What `material` shows if it is stone, by its colour map's place in the release and, for a map
 /// embedded in its model, by the material's name there.
-fn laying_of(material: &StandardMaterial, name: Option<&str>) -> Option<Laying> {
+fn stone_map_of(material: &StandardMaterial, name: Option<&str>) -> Option<StoneMap> {
     let colour = material.base_color_texture.as_ref()?.path()?;
-    map_laying(colour, name)
+    stone_map_at(colour, name)
 }
 
-fn map_laying(colour: &AssetPath, name: Option<&str>) -> Option<Laying> {
+fn stone_map_at(colour: &AssetPath, name: Option<&str>) -> Option<StoneMap> {
     match colour.label() {
-        None => shared_map_laying(colour.path()),
-        Some(_) => embedded_map_laying(colour.path(), name?),
+        None => shared_stone_map(colour.path()),
+        Some(_) => embedded_stone_map(colour.path(), name?),
     }
 }
 
@@ -808,7 +1053,7 @@ fn is_in(file: &Path, folders: [&str; 2]) -> bool {
         .any(|folder| file.parent() == Some(Path::new(folder)))
 }
 
-fn shared_map_laying(map: &Path) -> Option<Laying> {
+fn shared_stone_map(map: &Path) -> Option<StoneMap> {
     if !is_in(map, MAP_FOLDERS) {
         return None;
     }
@@ -816,24 +1061,31 @@ fn shared_map_laying(map: &Path) -> Option<Laying> {
     let family = COLOUR_MAP_ENDS
         .iter()
         .find_map(|end| name.strip_suffix(end))?;
-    family_laying(family)
+    let (family, laying) = stone_family(family)?;
+    Some(StoneMap {
+        laying,
+        family: Some(family),
+    })
+}
+
+/// The stone family called `name`, and how its maps are laid.
+fn stone_family(name: &str) -> Option<(&'static str, Laying)> {
+    STONE_FAMILIES.into_iter().find(|(stone, _)| *stone == name)
 }
 
 /// How the maps of `family` are laid, if it is a stone family.
 fn family_laying(family: &str) -> Option<Laying> {
-    STONE_FAMILIES
-        .iter()
-        .find(|(stone, _)| *stone == family)
-        .map(|&(_, laying)| laying)
+    stone_family(family).map(|(_, laying)| laying)
 }
 
-fn embedded_map_laying(model: &Path, name: &str) -> Option<Laying> {
+fn embedded_stone_map(model: &Path, name: &str) -> Option<StoneMap> {
     if !is_in(model, MODEL_FOLDERS) {
         return None;
     }
-    let &(_, laying) = EMBEDDED_STONE.iter().find(|(stone, _)| *stone == name)?;
-    let quarried = model.file_name().is_some_and(|file| file == QUARRY_MODEL);
-    Some(if quarried { Laying::Unbroken } else { laying })
+    EMBEDDED_STONE.contains(&name).then_some(StoneMap {
+        laying: Laying::Unbroken,
+        family: None,
+    })
 }
 
 /// Logs the frame of each switch, for the walk's matched GPU windows.
@@ -893,6 +1145,10 @@ pub(in crate::home) fn test_stone_material() -> StoneMaterial {
         laying: Laying::Unbroken,
         seam: None,
         incoming: None,
+        joints: DeepJoints::default(),
+        relief: None,
+        grain: StoneGrain::default(),
+        grain_maps: None,
     };
     weathered_copy(&StandardMaterial::default(), variation)
 }
@@ -957,7 +1213,7 @@ mod tests {
     }
 
     /// A source material whose colour map is at `map`.
-    fn source(app: &mut App, map: &str) -> Handle<StandardMaterial> {
+    pub(super) fn source(app: &mut App, map: &str) -> Handle<StandardMaterial> {
         let colour: Handle<Image> = app.world().resource::<AssetServer>().load(map.to_owned());
         app.world_mut()
             .resource_mut::<Assets<StandardMaterial>>()
@@ -967,7 +1223,7 @@ mod tests {
             })
     }
 
-    fn mesh(app: &mut App, material: &Handle<StandardMaterial>) -> Entity {
+    pub(super) fn mesh(app: &mut App, material: &Handle<StandardMaterial>) -> Entity {
         app.world_mut()
             .spawn((Mesh3d::default(), MeshMaterial3d(material.clone())))
             .id()
@@ -1008,7 +1264,11 @@ mod tests {
     }
 
     /// A mesh whose model named its material `name`.
-    fn named_mesh(app: &mut App, material: &Handle<StandardMaterial>, name: &str) -> Entity {
+    pub(super) fn named_mesh(
+        app: &mut App,
+        material: &Handle<StandardMaterial>,
+        name: &str,
+    ) -> Entity {
         let mesh = mesh(app, material);
         app.world_mut()
             .entity_mut(mesh)
@@ -1024,6 +1284,10 @@ mod tests {
         app.update();
         let detail = *app.world().resource::<SurfaceDetail>();
         (detail, *app.world().resource::<StoneStrength>())
+    }
+
+    fn map_laying(colour: &AssetPath, name: Option<&str>) -> Option<Laying> {
+        stone_map_at(colour, name).map(|stone| stone.laying)
     }
 
     fn laying_at(path: &str, name: Option<&str>) -> Option<Laying> {
@@ -1061,7 +1325,7 @@ mod tests {
             assert_eq!(laying_at(other, None), None, "{other}");
         }
         let untextured = StandardMaterial::default();
-        assert_eq!(laying_of(&untextured, Some("Canal | Sunstone")), None);
+        assert_eq!(stone_map_of(&untextured, Some("RC17 | stone")), None);
     }
 
     #[test]
@@ -1084,6 +1348,8 @@ mod tests {
                 ("bank-rock", 0, 0),
                 ("hall-stone", 0, 0),
                 ("hall-slate", 0, 0),
+                ("house-rift", 0, 0),
+                ("rock-floor", 0, 0),
             ]
         );
         // Every second row is shifted, so an odd number would break the courses between repeats.
@@ -1092,27 +1358,23 @@ mod tests {
 
     #[test]
     fn a_stone_map_embedded_in_a_city_model_is_known_by_its_materials_name() {
-        let quays = "city://modules/detail/rc-70-quays.glb#Texture2";
-        let cliff = "city://modules/distance/cliff.glb#Texture2";
+        let understory = "city://modules/detail/understory.glb#Texture2";
 
-        for (name, laying) in [
-            ("Canal | Sunstone", blocks(6, 12)),
-            ("Canal | Tide", blocks(6, 12)),
-            ("Canal | Crown", blocks(4, 4)),
-            ("Canal | Floor", blocks(7, 8)),
-            ("RC17 | stone", Laying::Unbroken),
-        ] {
-            assert_eq!(laying_at(quays, Some(name)), Some(laying), "{name}");
+        for name in ["RC17 | stone", "RC17 | basalt", "RC17 | coping"] {
+            assert_eq!(
+                laying_at(understory, Some(name)),
+                Some(Laying::Unbroken),
+                "{name}"
+            );
+        }
+        for name in ["RC17 | earth", "Canal | Silt", "Canal | Grove1", "Brass"] {
+            assert_eq!(laying_at(understory, Some(name)), None, "{name}");
         }
         assert_eq!(
-            laying_at(cliff, Some("Canal | Sunstone")),
-            Some(Laying::Unbroken),
-            "the quarry sheet has no regular blocks"
+            laying_at(understory, None),
+            None,
+            "a material without a name"
         );
-        for name in ["Canal | Silt", "Canal | Panels", "Canal | Grove1", "Brass"] {
-            assert_eq!(laying_at(quays, Some(name)), None, "{name}");
-        }
-        assert_eq!(laying_at(quays, None), None, "a material without a name");
         let far_compass = "city://modules/distance/compass.glb#Texture0";
         assert_eq!(
             laying_at(far_compass, Some("Limestone.001")),
@@ -1127,17 +1389,17 @@ mod tests {
     }
 
     #[test]
-    fn a_mesh_with_an_embedded_stone_map_takes_the_grid_of_its_name() {
+    fn a_mesh_with_an_embedded_map_is_weathered_only_if_its_name_is_a_stones() {
         let mut app = stone_app(&[]);
-        let tide = source(&mut app, "modules/detail/rc-70-quays.glb#Texture1");
-        let silt = source(&mut app, "modules/detail/rc-70-quays.glb#Texture4");
-        let wall = named_mesh(&mut app, &tide, "Canal | Tide");
-        let bed = named_mesh(&mut app, &silt, "Canal | Silt");
+        let stone = source(&mut app, "modules/detail/understory.glb#Texture1");
+        let earth = source(&mut app, "modules/detail/understory.glb#Texture4");
+        let rock = named_mesh(&mut app, &stone, "RC17 | stone");
+        let bed = named_mesh(&mut app, &earth, "RC17 | earth");
         switch(&mut app, SurfaceDetail::Procedural);
 
-        let uniform = StoneUniform::from(&weathered(&app, wall).extension);
-        assert_eq!((uniform.columns, uniform.rows), (6.0, 12.0));
-        assert_eq!(plain_of(&app, bed), Some(silt.id()));
+        let uniform = StoneUniform::from(&weathered(&app, rock).extension);
+        assert_eq!((uniform.columns, uniform.rows), (0.0, 0.0));
+        assert_eq!(plain_of(&app, bed), Some(earth.id()));
         assert_eq!(stone_of(&app, bed), None);
     }
 
@@ -1396,6 +1658,10 @@ mod tests {
             laying,
             seam: None,
             incoming: None,
+            joints: DeepJoints::default(),
+            relief: None,
+            grain: StoneGrain::default(),
+            grain_maps: None,
         })
     }
 
@@ -1504,7 +1770,7 @@ mod tests {
 
     /// Runs the schedules that log on the test's thread, where `logged_by` listens.
     pub(super) fn log_on_this_thread(app: &mut App) {
-        for schedule in [Update.intern(), PostUpdate.intern()] {
+        for schedule in [PreUpdate.intern(), Update.intern(), PostUpdate.intern()] {
             app.edit_schedule(schedule, |schedule| {
                 schedule.set_executor(SingleThreadedExecutor::new());
             });
@@ -1863,30 +2129,48 @@ mod tests {
                     .iter()
                     .all(|&(name, only)| name != stone || only == tier)
             };
-            for (stone, _) in EMBEDDED_STONE.iter().filter(|(stone, _)| belongs(stone)) {
+            for stone in EMBEDDED_STONE.iter().filter(|stone| belongs(stone)) {
                 assert!(
                     embedded.iter().any(|(name, _)| name == stone),
                     "no embedded {stone} in {tier}"
                 );
             }
         }
-        let embedded = embedded_in(MODEL_FOLDERS[0]);
-        let layings = |model: &str, material: &str| {
-            embedded
-                .iter()
-                .filter(|(name, map)| name == material && file_name(map) == model)
-                .map(|(name, map)| map_laying(map, Some(name)))
-                .collect::<Vec<_>>()
+    }
+
+    #[test]
+    fn the_installed_canals_stone_wears_the_shared_block_maps() {
+        let city = match installed_city() {
+            Ok(city) => city,
+            Err(reason) => {
+                eprintln!("skipped: {reason}");
+                return;
+            }
         };
-        assert_eq!(
-            layings("island.glb", "Canal | Sunstone"),
-            [Some(blocks(6, 12))]
-        );
-        assert_eq!(
-            layings(QUARRY_MODEL, "Canal | Sunstone"),
-            [Some(Laying::Unbroken)]
-        );
-        assert_eq!(layings("rc-70-quays.glb", "Canal | Silt"), [None]);
+
+        for tier in MODEL_FOLDERS {
+            for (model, material, laying) in [
+                ("rc-70-quays.glb", "Canal | Sunstone", Some(blocks(6, 12))),
+                ("rc-70-quays.glb", "Canal | Tide", Some(blocks(6, 12))),
+                ("rc-70-quays.glb", "Canal | Crown", Some(blocks(4, 4))),
+                ("rc-70-quays.glb", "Canal | Ochre", Some(blocks(4, 4))),
+                ("rc-70-quays.glb", "Canal | Floor", Some(blocks(7, 8))),
+                ("rc-70-quays.glb", "Canal | Silt", None),
+                ("cliff.glb", "Canal | Sunstone", Some(blocks(6, 12))),
+                ("cliff.glb", "Canal | Crown", Some(blocks(4, 4))),
+                ("cliff.glb", "Canal | Ochre", Some(blocks(4, 4))),
+            ] {
+                let maps: Vec<_> = colour_maps(&city, &city.join(tier).join(model))
+                    .into_iter()
+                    .filter(|(name, _)| name == material)
+                    .collect();
+                assert!(!maps.is_empty(), "no {material} in {tier}/{model}");
+                for (name, map) in maps {
+                    let found = map_laying(&map, Some(&name));
+                    assert_eq!(found, laying, "{material} in {tier}/{model}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -1898,13 +2182,7 @@ mod tests {
                 return;
             }
         };
-        let expected = [
-            ("Canal | Crown", Some(blocks(4, 4))),
-            ("Canal | Ochre", Some(blocks(4, 4))),
-            ("Canal | Sunstone", Some(blocks(6, 12))),
-            ("Meridian | Compass pavement", None),
-        ]
-        .map(|(name, laying)| (name.to_owned(), laying));
+        let expected = [("Meridian | Compass pavement".to_owned(), None)];
 
         for tier in MODEL_FOLDERS {
             let mut island: Vec<_> = colour_maps_in(&city, tier)
@@ -1957,7 +2235,7 @@ mod tests {
         use gt_surface::SHADER_LIBRARY;
 
         use super::super::super::shader_build;
-        use super::super::{SHADER_PATH, StoneUniform, border};
+        use super::super::{SHADER_PATH, StoneUniform, border, grain, joints};
         use bevy::reflect::{TypeInfo, Typed};
 
         /// The forward pass of a city mesh: positions, normals, UVs, tangents, vertex colours and
@@ -1987,7 +2265,11 @@ mod tests {
             let libraries: Vec<_> = SHADER_LIBRARY
                 .into_iter()
                 .map(|module| (module.import, module.source))
-                .chain([(border::IMPORT, border::SOURCE)])
+                .chain([
+                    (border::IMPORT, border::SOURCE),
+                    (joints::IMPORT, joints::SOURCE),
+                    (grain::IMPORT, grain::SOURCE),
+                ])
                 .collect();
             shader_build::compile(
                 SHADER_PATH,
@@ -2039,6 +2321,82 @@ mod tests {
                     let weathered = !detail.is_empty();
                     assert_eq!(wgsl.contains("fbm"), weathered, "{detail:?}");
                 }
+            }
+        }
+
+        /// The defines of a city mesh whose joints are deep, for either sheet.
+        const JOINTS: [&[&str]; 2] = [
+            &[joints::DEPTH_DEF],
+            &[joints::DEPTH_DEF, joints::SMALL_SHEET_DEF],
+        ];
+        /// Names of `joint_depth.wesl` that neither the stone nor Bevy has any like.
+        const JOINT_WORDS: [&str; 4] = ["jointed", "joint_point", "met_by_the_eye", "carve"];
+
+        /// Every detail of the stone, on a plain mesh and on a marked one.
+        fn plain_and_marked() -> Vec<Vec<&'static str>> {
+            DETAILS
+                .iter()
+                .flat_map(|detail| [detail.to_vec(), [*detail, &[border::BLEND_DEF]].concat()])
+                .collect()
+        }
+
+        #[test]
+        fn deep_joints_compile_in_every_detail_for_both_sheets_plain_and_marked() {
+            for mesh in plain_and_marked() {
+                let [large, small] = JOINTS.map(|sheet| each_build(&[&mesh[..], sheet].concat()));
+                for wgsl in large.iter().chain(&small) {
+                    assert!(wgsl.contains("apply_pbr_lighting"));
+                    for word in JOINT_WORDS {
+                        assert!(wgsl.contains(word), "{mesh:?} lacks {word}");
+                    }
+                }
+                assert!(
+                    large
+                        .iter()
+                        .zip(&small)
+                        .all(|(large, small)| large != small),
+                    "{mesh:?}: the sheet changes nothing"
+                );
+            }
+        }
+
+        #[test]
+        fn without_the_define_no_word_of_the_joints_is_compiled() {
+            for mesh in plain_and_marked() {
+                for wgsl in each_build(&mesh) {
+                    for word in JOINT_WORDS {
+                        assert!(!wgsl.contains(word), "{mesh:?} has {word}");
+                    }
+                }
+            }
+        }
+
+        /// Names of `near_stone.wesl` that neither the stone nor Bevy has any like.
+        const GRAIN_WORDS: [&str; 3] = ["near_stone", "grain_at", "grain_spread"];
+
+        #[test]
+        fn the_grain_compiles_in_every_detail_with_and_without_joints_plain_and_marked() {
+            const NO_JOINTS: &[&str] = &[];
+            for mesh in plain_and_marked() {
+                for joints in [NO_JOINTS, JOINTS[0], JOINTS[1]] {
+                    let smooth = [&mesh[..], joints].concat();
+                    let grained = [&smooth[..], &[grain::GRAIN_DEF]].concat();
+                    let (with_grain, without) = (each_build(&grained), each_build(&smooth));
+                    for word in GRAIN_WORDS {
+                        assert!(with_grain.iter().all(|wgsl| wgsl.contains(word)));
+                        assert!(!without.iter().any(|wgsl| wgsl.contains(word)));
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn each_sheet_is_told_its_own_metres() {
+            for line in [
+                "@if(JOINT_SHEET_12M)\nconst SHEET_M: f32 = 12.0;",
+                "@if(!JOINT_SHEET_12M)\nconst SHEET_M: f32 = 24.0;",
+            ] {
+                assert!(joints::SOURCE.contains(line), "{line}");
             }
         }
 

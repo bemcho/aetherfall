@@ -11,6 +11,9 @@ use crate::{
 };
 
 const MOCK_BOARDS: std::ops::RangeInclusive<u8> = 1..=11;
+/// The frame rates `--slow-spots-below` takes.
+const SLOW_BELOW_FPS: std::ops::RangeInclusive<u32> = 5..=240;
+const DEFAULT_SLOW_BELOW_FPS: u32 = 25;
 /// The flags that ask for live Home, and so cannot stand beside `--rock-city`.
 const HOME_FLAGS: [&str; 9] = [
     "--home",
@@ -34,9 +37,20 @@ pub struct CaptureRequest {
     pub out: PathBuf,
 }
 
+/// `--slow-spots DIR`: record where the City is slow into a new folder under `dir`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SlowSpotsRequest {
+    /// An absolute path.
+    pub dir: PathBuf,
+    /// `--slow-spots-below FPS`: a second with a lower mean is a slow spot.
+    pub below_fps: u32,
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Flags {
     pub seat: Seat,
+    /// `--bot`: the seat that `--seat` does not play gives its own orders.
+    pub bot: bool,
     pub seed: u64,
     pub scenario: Option<PathBuf>,
     pub data: Option<PathBuf>,
@@ -53,6 +67,8 @@ pub struct Flags {
     pub no_edge_pan: bool,
     pub short_splash: bool,
     pub agent_playtest: bool,
+    /// `--paused-start`: a battle waits for its player even where it would run at once.
+    pub paused_start: bool,
     pub fade_rock: bool,
     pub mock_board: Option<u8>,
     /// `--rock-city`, temporary: opens the Rock City preview, which a plain launch opened until
@@ -71,6 +87,7 @@ pub struct Flags {
     pub pack: Option<PathBuf>,
     /// The film this launch makes. It writes nothing of the player's and plays no sound.
     pub capture: Option<CaptureRequest>,
+    pub slow_spots: Option<SlowSpotsRequest>,
     pub(crate) battle_requested: bool,
 }
 
@@ -149,6 +166,7 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
     let mut city_alias = false;
     let mut flags = Flags {
         seat: Seat::West,
+        bot: false,
         seed: 1,
         scenario: None,
         data: None,
@@ -165,6 +183,7 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
         no_edge_pan: false,
         short_splash: false,
         agent_playtest: false,
+        paused_start: false,
         fade_rock: false,
         mock_board: None,
         rock_city: false,
@@ -177,10 +196,13 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
         age_seed: None,
         pack: None,
         capture: None,
+        slow_spots: None,
         battle_requested: false,
     };
     let mut shot = None;
     let mut capture_out = None;
+    let mut slow_spots_dir = None;
+    let mut slow_spots_below = None;
     let mut seed_given = false;
     let mut script_has_commands = false;
     let mut home = false;
@@ -212,6 +234,13 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
             "--rock-city" => {
                 flags.rock_city = true;
                 continue;
+            }
+            "--bot" => {
+                flags.bot = true;
+                continue;
+            }
+            flag if flag.starts_with("--bot=") => {
+                return Err("--bot takes no value".into());
             }
             "--new" => {
                 flags.home_new = true;
@@ -258,6 +287,14 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
             }
             "--capture-out" => {
                 capture_out = Some(PathBuf::from(value()?));
+                continue;
+            }
+            "--slow-spots" => {
+                slow_spots_dir = Some(PathBuf::from(value()?));
+                continue;
+            }
+            "--slow-spots-below" => {
+                slow_spots_below = Some(parse_slow_below(value()?)?);
                 continue;
             }
             "--mock-board" => {
@@ -315,6 +352,10 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
             "--skip-menu" => flags.skip_menu = true,
             "--agent-playtest" => {
                 flags.agent_playtest = true;
+                continue;
+            }
+            "--paused-start" => {
+                flags.paused_start = true;
                 continue;
             }
             "--show-frame-rate" => {
@@ -389,8 +430,14 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
     if flags.mock_board.is_some() && flags.battle_requested {
         return Err("--mock-board: cannot be combined with battle flags".into());
     }
+    if flags.bot && flags.mock_board.is_some() {
+        return Err("--bot cannot be used with --mock-board: a mock board has no battle".into());
+    }
     if flags.replay.is_some() && (seed_given || flags.scenario.is_some() || script_has_commands) {
         return Err("--replay: a replay carries its own setup and commands".into());
+    }
+    if flags.bot && flags.replay.is_some() {
+        return Err("--bot cannot be used with --replay: the log holds the orders already".into());
     }
     flags.battle_requested &= !home;
     if city_alias && flags.scene() != LaunchScene::LiveHome {
@@ -401,7 +448,48 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
         refuse_unfilmable(&flags)?;
         flags.no_sound = true;
     }
+    flags.slow_spots = slow_spots_request(slow_spots_dir, slow_spots_below)?;
+    refuse_unrecordable(&flags)?;
     Ok(flags)
+}
+
+fn parse_slow_below(text: &str) -> Result<u32, String> {
+    text.parse()
+        .ok()
+        .filter(|fps| SLOW_BELOW_FPS.contains(fps))
+        .ok_or_else(|| {
+            format!(
+                "--slow-spots-below: expected an integer from {} to {}, got {text:?}",
+                SLOW_BELOW_FPS.start(),
+                SLOW_BELOW_FPS.end()
+            )
+        })
+}
+
+fn slow_spots_request(
+    dir: Option<PathBuf>,
+    below_fps: Option<u32>,
+) -> Result<Option<SlowSpotsRequest>, String> {
+    match dir {
+        Some(dir) if dir.is_absolute() => Ok(Some(SlowSpotsRequest {
+            dir,
+            below_fps: below_fps.unwrap_or(DEFAULT_SLOW_BELOW_FPS),
+        })),
+        Some(dir) => Err(format!(
+            "--slow-spots: expected an absolute path, got {}",
+            dir.display()
+        )),
+        None if below_fps.is_some() => Err("--slow-spots-below needs --slow-spots DIR".into()),
+        None => Ok(None),
+    }
+}
+
+/// Neither a film's frames nor a mock board's are those of the game in play.
+fn refuse_unrecordable(flags: &Flags) -> Result<(), String> {
+    if flags.slow_spots.is_some() && (flags.capture.is_some() || flags.mock_board.is_some()) {
+        return Err("--slow-spots cannot be used with --capture or --mock-board".into());
+    }
+    Ok(())
 }
 
 fn capture_request(
@@ -511,6 +599,70 @@ mod tests {
         let flags = parse(&argv(["--rock-city"])).unwrap();
         assert_eq!(flags.capture, None);
         assert!(!flags.no_sound);
+    }
+
+    #[test]
+    fn slow_spots_are_off_without_their_flag() {
+        assert_eq!(parse(&argv(["aetherfall"])).unwrap().slow_spots, None);
+    }
+
+    #[test]
+    fn slow_spots_are_recorded_under_25_fps_unless_told_otherwise() {
+        let asked = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            parse(&args).unwrap().slow_spots.unwrap()
+        };
+        let request = asked(&["--slow-spots", "/spots"]);
+        assert_eq!(request.dir, PathBuf::from("/spots"));
+        assert_eq!(request.below_fps, 25);
+        let request = asked(&["--slow-spots-below", "40", "--slow-spots", "/spots"]);
+        assert_eq!(request.below_fps, 40);
+        for limit in ["5", "240"] {
+            asked(&["--slow-spots", "/spots", "--slow-spots-below", limit]);
+        }
+        // Rock City is the City too, and the flag asks for no battle.
+        let request = asked(&["--rock-city", "--slow-spots", "/spots"]);
+        assert_eq!(request.below_fps, 25);
+        let flags = parse(&argv(["--slow-spots", "/spots"])).unwrap();
+        assert_eq!(flags.scene(), LaunchScene::LiveHome);
+    }
+
+    #[test]
+    fn slow_spot_flags_that_cannot_work_are_refused_with_their_name() {
+        for (args, named) in [
+            (&["--slow-spots"][..], "--slow-spots: missing value"),
+            (&["--slow-spots", "spots"], "absolute path"),
+            (&["--slow-spots-below", "30"], "needs --slow-spots"),
+            (
+                &["--slow-spots", "/s", "--slow-spots-below", "4"],
+                "from 5 to 240",
+            ),
+            (
+                &["--slow-spots", "/s", "--slow-spots-below", "241"],
+                "from 5 to 240",
+            ),
+            (
+                &["--slow-spots", "/s", "--slow-spots-below", "fast"],
+                "from 5 to 240",
+            ),
+            (&["--slow-spots", "/s", "--mock-board", "1"], "--mock-board"),
+            (
+                &[
+                    "--slow-spots",
+                    "/s",
+                    "--rock-city",
+                    "--capture",
+                    "s.ron",
+                    "--capture-out",
+                    "/films/one",
+                ],
+                "--capture",
+            ),
+        ] {
+            let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            let error = parse(&args).unwrap_err();
+            assert!(error.contains(named), "{args:?}: {error}");
+        }
     }
 
     #[test]
@@ -875,10 +1027,69 @@ mod tests {
     }
 
     #[test]
+    fn bot_alone_opens_no_battle_and_stands_beside_home_and_rock_city() {
+        for (launch, scene) in [
+            ("--bot", LaunchScene::LiveHome),
+            ("--home --bot", LaunchScene::LiveHome),
+            ("--rock-city --bot", LaunchScene::RockCity),
+            ("--bot --rock-city", LaunchScene::RockCity),
+            ("--scenario a.ron --bot --seat east", LaunchScene::Battle),
+        ] {
+            let args: Vec<String> = launch.split_whitespace().map(str::to_owned).collect();
+            let flags = parse(&args).unwrap_or_else(|error| panic!("{launch:?}: {error}"));
+            assert!(flags.bot, "{launch:?}");
+            assert_eq!(flags.scene(), scene, "{launch:?}");
+        }
+        assert!(!parse(&[]).unwrap().bot);
+    }
+
+    #[test]
+    fn bot_takes_no_value() {
+        assert_eq!(
+            parse(&argv(["--bot=east"])).unwrap_err(),
+            "--bot takes no value"
+        );
+    }
+
+    #[test]
+    fn bot_with_replay_is_refused_for_the_log_holds_the_orders() {
+        for args in [
+            ["--replay", "a.log", "--bot"],
+            ["--bot", "--replay", "a.log"],
+        ] {
+            assert_eq!(
+                parse(&argv(args)).unwrap_err(),
+                "--bot cannot be used with --replay: the log holds the orders already"
+            );
+        }
+    }
+
+    #[test]
+    fn bot_with_a_mock_board_is_refused_for_it_has_no_battle() {
+        for args in [
+            ["--mock-board", "1", "--bot"],
+            ["--bot", "--mock-board", "1"],
+        ] {
+            assert_eq!(
+                parse(&argv(args)).unwrap_err(),
+                "--bot cannot be used with --mock-board: a mock board has no battle"
+            );
+        }
+    }
+
+    #[test]
     fn agent_playtest_does_not_request_battle() {
         let flags = parse(&argv(["aetherfall", "--agent-playtest"])).unwrap();
         assert!(flags.agent_playtest);
         assert!(!flags.battle_requested);
+    }
+
+    #[test]
+    fn paused_start_is_off_by_default_and_keeps_the_launch_scene() {
+        assert!(!parse(&argv(["aetherfall"])).unwrap().paused_start);
+        let flags = parse(&argv(["aetherfall", "--paused-start"])).unwrap();
+        assert!(flags.paused_start);
+        assert_eq!(flags.scene(), LaunchScene::LiveHome);
     }
 
     #[test]

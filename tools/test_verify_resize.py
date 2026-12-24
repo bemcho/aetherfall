@@ -61,7 +61,7 @@ with (tree / "walks.txt").open("a") as calls:
 
 saved = os.environ["FAKE_SAVED"]
 if tag == "resize":
-    assert not settings.exists(), "resize must start with default settings"
+    assert settings.read_text() == "game.clouds = off\ngame.tooltips = off\n", "resize must start with default settings but Clouds"
 else:
     (out / "settings-on-entry.txt").write_bytes(settings.read_bytes())
     assert settings.read_bytes() == saved.encode(), "restart needs the complete resize settings"
@@ -274,7 +274,7 @@ class VerifyResizeTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("Expected saved windowed 1920x1080", result.stderr)
-        self.assertFalse(settings.exists())
+        self.assertEqual(settings.read_text(), "game.clouds = off\ngame.tooltips = off\n")
         self.assertFalse(self.output("restart").exists())
 
     def test_requires_fresh_restart_display_trace(self):

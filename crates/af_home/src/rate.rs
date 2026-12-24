@@ -1,9 +1,12 @@
 use crate::time::HOME_TICK_HZ;
 pub const FIXED_STEPS_PER_HOME_TICK: u32 = af_sim::fixed::TICK_HZ / HOME_TICK_HZ;
+/// How many times the normal pace `HomeSpeed::Two` is.
+pub const DOUBLE_MULTIPLIER: u32 = 2;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum HomeSpeed {
     Paused,
     One,
+    Two,
     Three,
 }
 pub struct HomeRate {
@@ -21,6 +24,7 @@ impl HomeRate {
         let increment = match speed {
             HomeSpeed::Paused => return 0,
             HomeSpeed::One => 1,
+            HomeSpeed::Two => DOUBLE_MULTIPLIER,
             HomeSpeed::Three => self.fast,
         };
         let total = u64::from(self.acc) + u64::from(increment);
@@ -41,6 +45,17 @@ mod tests {
             [One; 10].map(|s| rate.advance(s)),
             [0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
         );
+    }
+    #[test]
+    fn two_home_ticks_per_five_fixed_steps_at_2x() {
+        let mut rate = HomeRate::new(3);
+        assert_eq!([Two; 5].map(|s| rate.advance(s)), [0, 0, 1, 0, 1]);
+    }
+    #[test]
+    fn a_change_of_speed_keeps_the_remainder() {
+        let mut rate = HomeRate::new(3);
+        assert_eq!([Two, Two, One].map(|s| rate.advance(s)), [0, 0, 1]);
+        assert_eq!([Two, Three].map(|s| rate.advance(s)), [0, 1]);
     }
     #[test]
     fn three_home_ticks_per_five_fixed_steps_at_3x() {

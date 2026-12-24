@@ -43,6 +43,11 @@ rm -f -- "$ready_out/data/aetherfall/settings.txt" "$ready_out/game.log" "$ready
     "$save" "$out"/home-free-use.bad*.ron \
     "$reload_out/data/aetherfall/settings.txt" "$reload_out/game.log" "$reload_out/frames.csv" \
     "$reload_out/home-free-use-reload-new-month.png"
+for settings_dir in "$ready_out/data/aetherfall" "$out/data/aetherfall" \
+    "$reload_out/data/aetherfall"; do
+    mkdir -p -- "$settings_dir"
+    walk_settings >"$settings_dir/settings.txt"
+done
 mkdir -p -- "$ready_out" "$out"
 cp -- "$ready_staged" "$ready_save"
 cp -- "$staged" "$save"
@@ -71,8 +76,9 @@ refuse_panics() {
     fi
 }
 
-# Return closes the Say card and Return on the untouched Bench panel sends nothing. Bench 2's nets
-# round ends at the dusk of day 20 (tick 4740), where the panel reopens and pauses Home (cards.rs
+# Return closes the Say card. A free Bench opens on its first job, so a click leaves Bench 1 idle
+# (cards.rs tests the point) and Return then sends nothing. Bench 2's nets round ends at the dusk
+# of day 20 (tick 4740), where the panel reopens and pauses Home (cards.rs
 # reopen_the_bench_panel_when_a_job_ends). Both Benches are idle and the shipped pack has no
 # question, so Bench 1 lists Idle, Ready Fallow Trim and Ready Season Tables, and Bench 2 Idle,
 # Mending nets, Ready Fallow Trim and Ready Season Tables. The three points are read from the layout
@@ -81,13 +87,15 @@ refuse_panics() {
 # lasts 5 s. The event cards of days 19 and 24 hold the clock until a click on their first choice.
 # The Proof Hall's first button straddles mid-height. Fever has four choices;
 # aim near the first centre allowing for wrapping of the explanatory lines.
+bench_1_idle=640:219           # Bench 1's first option in the unscrolled column
 bench_1_fallow_trim=640:294    # Bench 1's second option in the unscrolled column
 bench_2_season_tables=640:453  # Bench 2's fourth option after scrolling to the end
 assign_button=640:619          # 54 px outer margin, 25 border and inset, 22 half-height
 pay_for_the_repair=640:360     # the Proof Hall card's first choice
 send_the_courier=640:255       # the Fever card's first choice
 ready_steps='waitlog:Home\s3601:\sloaded\s.*home-free-use-ready\.ron\shash\s[0-9a-f]{16}:60'
-ready_steps="$ready_steps sleep:2 key:Return:0.1 sleep:1 key:Return:0.1 sleep:1"
+ready_steps="$ready_steps sleep:2 key:Return:0.1 sleep:1"
+ready_steps="$ready_steps at:$bench_1_idle drag:1:0:0:0.1 sleep:0.5 key:Return:0.1 sleep:1"
 ready_steps="$ready_steps key:equal:0.1 waitlog:Home\sspeed:\s3x\$:15"
 ready_steps="$ready_steps waitlog:Home\s4320:\sEventOpened\s:60 sleep:1"
 ready_steps="$ready_steps at:$pay_for_the_repair drag:1:0:0:0.1 waitlog:Home\s4321:\sEventAnswered\s:15"

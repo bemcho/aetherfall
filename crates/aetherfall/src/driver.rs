@@ -6,24 +6,31 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
+use af_bot::{Bot, BotRules};
+use af_home::rate::HomeSpeed;
 use af_sim::{
-    Action, Command, Seat, Sim, SimEvent, Tick,
+    Action, Command, Seat, Sim, SimEvent, TICK_HZ, Tick,
     data::GameData,
     trace::{CommandLog, MatchSetup, Scenario, hash_line, hashes_text},
 };
-use bevy::prelude::*;
+use bevy::{app::RunFixedMainLoopSystems, prelude::*};
 use gt_settings::settings_closed;
 
 use crate::{
     AppState, MatchSystems,
     args::Flags,
     convert::metres,
+    home::travel::Weighing,
     pause::pause_closed,
     script::{ScriptAct, ScriptEvent},
+    time_buttons::speed_name,
 };
+
+/// The time between two steps of the simulation at normal speed, at Home and in a battle.
+const STEP: Duration = Duration::from_millis(1_000 / TICK_HZ as u64);
 
 const PREVIEW_SCENARIO_PATH: &str = "data/scenarios/plateau_firefight.ron";
 const PREVIEW_SCENARIO: &str = include_str!("../../../data/scenarios/plateau_firefight.ron");
@@ -34,6 +41,93 @@ pub struct Match {
     pub human: Seat,
     pub log: CommandLog,
     pub outbox: Vec<Action>,
+}
+
+impl Match {
+    /// A new battle of what `log` sets up, seen from `human`'s seat.
+    pub(crate) fn new(data: GameData, log: CommandLog, human: Seat) -> Result<Self, String> {
+        let sim = Sim::new(data, &log.setup).map_err(|error| error.to_string())?;
+        Ok(Self {
+            sim,
+            human,
+            log,
+            outbox: Vec::new(),
+        })
+    }
+
+    /// Whether time has run in this battle.
+    pub(crate) fn has_begun(&self) -> bool {
+        self.sim.tick() > self.log.setup.scenario.start_tick
+    }
+}
+
+/// How fast the steps of the battle follow each other, as the player chose. It changes when a step
+/// comes and never what it does, so no hash and no command knows of it.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BattlePace {
+    speed: HomeSpeed,
+    /// What play goes back to from a pause.
+    before_pause: HomeSpeed,
+}
+
+impl BattlePace {
+    pub(crate) const RUNNING: Self = Self {
+        speed: HomeSpeed::One,
+        before_pause: HomeSpeed::One,
+    };
+    pub(crate) const PAUSED: Self = Self {
+        speed: HomeSpeed::Paused,
+        before_pause: HomeSpeed::One,
+    };
+
+    /// The pace a new battle opens at.
+    pub(crate) fn of_flags(flags: &Flags) -> Self {
+        if opens_running(flags) {
+            Self::RUNNING
+        } else {
+            Self::PAUSED
+        }
+    }
+
+    pub(crate) fn speed(self) -> HomeSpeed {
+        self.speed
+    }
+
+    pub(crate) fn is_paused(self) -> bool {
+        self.speed == HomeSpeed::Paused
+    }
+
+    pub(crate) fn toggle_pause(&mut self) {
+        if self.is_paused() {
+            self.speed = self.before_pause;
+        } else {
+            self.before_pause = self.speed;
+            self.speed = HomeSpeed::Paused;
+        }
+        self.log();
+    }
+
+    /// Time runs at `speed` from now on.
+    pub(crate) fn run_at(&mut self, speed: HomeSpeed) {
+        *self = Self {
+            speed,
+            before_pause: speed,
+        };
+        self.log();
+    }
+
+    fn log(self) {
+        info!("Battle speed: {}", speed_name(self.speed));
+    }
+}
+
+/// Whether a battle of this launch runs from its first frame instead of waiting for the player.
+/// That is so where nobody is there to press play: in a walk, beside the scripted opponent of
+/// `--bot`, at a raised `--speed`, and in a battle the flags themselves ask for, which every
+/// `--script`, `--replay` and `--record` does. `--paused-start` wins over all of them.
+fn opens_running(flags: &Flags) -> bool {
+    !flags.paused_start
+        && (flags.agent_playtest || flags.bot || flags.speed > 1 || flags.battle_requested)
 }
 
 #[derive(Message, Clone, Debug)]
@@ -74,21 +168,85 @@ pub struct Driver {
     pub sim_ms: f32,
 }
 
+impl Driver {
+    /// The driver of a battle that starts at `sim`: no script, no replay and no hash line yet.
+    pub(crate) fn fresh(sim: &Sim, record: Option<PathBuf>) -> Self {
+        Self {
+            replaying: false,
+            script: VecDeque::new(),
+            record,
+            hashes: Vec::new(),
+            last_hash: sim.state_hash(),
+            sim_ms: 0.0,
+        }
+    }
+
+    /// The driver of the battle the launch flags ask for.
+    pub(crate) fn of_flags(sim: &Sim, flags: &Flags) -> Self {
+        Self {
+            replaying: flags.replay.is_some(),
+            script: flags.script.clone().into(),
+            ..Self::fresh(sim, flags.record.clone())
+        }
+    }
+}
+
+/// The scripted player of the seat the human does not play (`--bot`).
+#[derive(Resource)]
+struct Opponent(Bot);
+
+impl Opponent {
+    fn seated(seat: Seat) -> Self {
+        let rules =
+            BotRules::builtin().unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
+        info!("Opponent: {seat:?} gives its own orders");
+        Self(Bot::new(seat, rules))
+    }
+
+    /// This tick's orders, with a warning when some had to be held back.
+    fn orders(&mut self, sim: &Sim) -> Vec<Action> {
+        let before = self.0.withheld();
+        let orders = self.0.think(sim);
+        let withheld = self.0.withheld();
+        if withheld > before {
+            warn!("Opponent: orders the battle would refuse were not given, {withheld} so far");
+        }
+        orders
+    }
+}
+
+fn add_opponent(app: &mut App, seat: Seat) {
+    app.insert_resource(Opponent::seated(seat));
+}
+
+/// Puts a battle in the place of the last one. Everything a battle is made of besides its views
+/// goes in together, so nothing of the last one is left over.
+pub(crate) fn lay_out_battle(
+    commands: &mut Commands,
+    game: Match,
+    driver: Driver,
+    opponent: Option<Seat>,
+    pace: BattlePace,
+) {
+    commands.insert_resource(crate::deck_rects(&game));
+    commands.insert_resource(game);
+    commands.insert_resource(driver);
+    commands.insert_resource(pace);
+    match opponent {
+        Some(seat) => commands.insert_resource(Opponent::seated(seat)),
+        None => commands.remove_resource::<Opponent>(),
+    }
+}
+
 pub(crate) fn add_driver(app: &mut App, flags: &Flags) {
     let mut virtual_time = Time::<Virtual>::default();
     virtual_time.set_max_delta(virtual_time.max_delta() * flags.speed);
     virtual_time.set_relative_speed_f64(f64::from(flags.speed));
-    let last_hash = app.world().resource::<Match>().sim.state_hash();
-    app.insert_resource(Time::<Fixed>::from_hz(20.0))
+    let driver = Driver::of_flags(&app.world().resource::<Match>().sim, flags);
+    app.insert_resource(Time::<Fixed>::from_duration(STEP))
         .insert_resource(virtual_time)
-        .insert_resource(Driver {
-            replaying: flags.replay.is_some(),
-            script: flags.script.clone().into(),
-            record: flags.record.clone(),
-            hashes: Vec::new(),
-            last_hash,
-            sim_ms: 0.0,
-        })
+        .insert_resource(driver)
+        .insert_resource(BattlePace::of_flags(flags))
         .add_message::<SimEventMsg>()
         .add_message::<LookAt>()
         .add_systems(First, |mut driver: ResMut<Driver>| driver.sim_ms = 0.0)
@@ -97,11 +255,77 @@ pub(crate) fn add_driver(app: &mut App, flags: &Flags) {
             step_match
                 .in_set(MatchSystems::Step)
                 .run_if(in_state(AppState::Match))
+                .run_if(|pace: Res<BattlePace>| !pace.is_paused())
                 .run_if(pause_closed)
                 .run_if(settings_closed()),
+        )
+        .add_systems(OnEnter(AppState::Match), keep_pace)
+        .add_systems(
+            RunFixedMainLoop,
+            keep_pace
+                .in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop)
+                .run_if(in_state(AppState::Match))
+                .run_if(resource_changed::<BattlePace>),
+        )
+        .add_systems(OnExit(AppState::Match), |mut fixed: ResMut<Time<Fixed>>| {
+            set_step(&mut fixed, STEP);
+        })
+        .add_systems(
+            Update,
+            begin_on_the_first_order
+                .after(MatchSystems::Input)
+                .before(MatchSystems::Sync)
+                .run_if(in_state(AppState::Match))
+                // A refused order stays, and to ask about it again may search a whole deck.
+                .run_if(resource_changed::<Match>),
         );
     if !flags.battle_requested {
         app.add_systems(OnEnter(AppState::Match), frame_preview_battle);
+    }
+    if flags.bot {
+        add_opponent(app, flags.seat.other());
+    }
+}
+
+/// The speed shortens the step instead of raising `Time<Virtual>`, which the camera, the sky and Home
+/// follow too. A frame gives at most `Time<Virtual>`'s `max_delta` to the steps: a machine too slow
+/// for 3x gets slower time, and takes each step once.
+fn keep_pace(pace: Res<BattlePace>, mut fixed: ResMut<Time<Fixed>>) {
+    set_step(&mut fixed, step_at(pace.speed()));
+}
+
+/// In a pause the fixed schedule still runs, so that the views come to rest on the last step.
+fn step_at(speed: HomeSpeed) -> Duration {
+    match speed {
+        HomeSpeed::Paused | HomeSpeed::One => STEP,
+        HomeSpeed::Two => STEP / 2,
+        HomeSpeed::Three => STEP / 3,
+    }
+}
+
+/// Keeps the share of a step that has passed, so that nothing on the screen jumps and no step comes
+/// early.
+fn set_step(fixed: &mut Time<Fixed>, step: Duration) {
+    if fixed.timestep() == step {
+        return;
+    }
+    let passed = step.mul_f64(fixed.overstep_fraction_f64());
+    fixed.discard_overstep(Duration::MAX);
+    fixed.accumulate_overstep(passed);
+    fixed.set_timestep(step);
+}
+
+/// The first order the battle takes starts a battle that waits for its player; a refused one does
+/// not. Later an order given in a pause waits for the player to press play.
+fn begin_on_the_first_order(game: Res<Match>, mut pace: ResMut<BattlePace>) {
+    if pace.is_paused()
+        && !game.has_begun()
+        && game
+            .outbox
+            .iter()
+            .any(|order| game.sim.check(game.human, order).is_ok())
+    {
+        pace.run_at(HomeSpeed::One);
     }
 }
 
@@ -134,9 +358,16 @@ fn frame_preview_battle(game: Res<Match>, mut looks: MessageWriter<LookAt>) {
 fn step_match(
     mut game: ResMut<Match>,
     mut driver: ResMut<Driver>,
+    opponent: Option<ResMut<Opponent>>,
+    weighing: Option<ResMut<Weighing>>,
     mut looks: MessageWriter<LookAt>,
     mut events: MessageWriter<SimEventMsg>,
 ) {
+    // A battle that has ended stands still: no step, and nothing more goes into its log.
+    if game.sim.outcome().is_some() {
+        game.outbox.clear();
+        return;
+    }
     let Match {
         sim,
         human,
@@ -175,6 +406,11 @@ fn step_match(
     } else {
         batch.extend(outbox.drain(..).map(|action| (*human, action)));
     }
+    if let Some(mut opponent) = opponent {
+        let seat = opponent.0.seat();
+        let orders = opponent.orders(sim);
+        batch.extend(orders.into_iter().map(|action| (seat, action)));
+    }
     batch.sort_by_key(|(seat, _)| *seat);
     if let Some(stamp) = tick.checked_add(delay) {
         for (seat, action) in batch {
@@ -196,6 +432,9 @@ fn step_match(
         .collect();
     let start = Instant::now();
     sim.step(commands);
+    if let Some(mut weighing) = weighing {
+        weighing.tally.observe(sim);
+    }
     let hash = sim.state_hash();
     driver.sim_ms += start.elapsed().as_secs_f32() * 1_000.0;
     driver.last_hash = hash;
@@ -209,7 +448,8 @@ fn step_match(
     }
 
     let completed = sim.tick();
-    if completed != tick && completed.is_multiple_of(cadence) {
+    let ended = sim.outcome().is_some();
+    if completed != tick && (ended || completed.is_multiple_of(cadence)) {
         driver.hashes.push(hash_line(completed, hash));
         if let Some(path) = &driver.record {
             write_recording(path, log, &driver.hashes);
@@ -322,12 +562,7 @@ fn build_match_with_warning(flags: &Flags) -> Result<(Match, Option<&'static str
             path.display()
         ));
     }
-    let data = match &flags.data {
-        Some(dir) => {
-            GameData::from_dir(dir).map_err(|error| format!("{}: {error}", dir.display()))?
-        }
-        None => GameData::builtin(),
-    };
+    let data = game_data(flags)?;
     let data_hash = data.hash();
     let (source, log) = if let Some(path) = &flags.replay {
         let log = CommandLog::from_text(&read_file(path)?)
@@ -354,20 +589,22 @@ fn build_match_with_warning(flags: &Flags) -> Result<(Match, Option<&'static str
         (source, CommandLog::new(data_hash, setup))
     };
     let warning = (log.data_hash != data_hash).then_some("the log was recorded with other data");
-    let sim = Sim::new(data, &log.setup).map_err(|error| {
+    let game = Match::new(data, log, flags.seat).map_err(|error| {
         // The caller never sees the warning when the setup fails, and it often explains the failure.
         if let Some(warning) = warning {
             warn!("{warning}");
         }
         format!("{source}: {error}")
     })?;
-    let game = Match {
-        sim,
-        human: flags.seat,
-        log,
-        outbox: Vec::new(),
-    };
     Ok((game, warning))
+}
+
+/// The battle's numbers: the built-in ones, or those of `--data`.
+pub(crate) fn game_data(flags: &Flags) -> Result<GameData, String> {
+    match &flags.data {
+        Some(dir) => GameData::from_dir(dir).map_err(|error| format!("{}: {error}", dir.display())),
+        None => Ok(GameData::builtin()),
+    }
 }
 
 fn read_file(path: &Path) -> Result<String, String> {
@@ -389,7 +626,7 @@ mod tests {
     use super::*;
     use crate::{
         args,
-        tests::{FRAME, Scratch, app, tap},
+        tests::{FRAME, Scratch, app, launch_app_with, logged_by, tap},
     };
 
     const SCENARIO: &str = concat!(
@@ -712,6 +949,84 @@ mod tests {
         assert!(events.next().is_none());
     }
 
+    const FIREFIGHT: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../data/scenarios/plateau_firefight.ron"
+    );
+
+    fn ordering_seats(app: &App) -> std::collections::BTreeSet<Seat> {
+        let commands = &game(app).log.commands;
+        commands.iter().map(|command| command.seat).collect()
+    }
+
+    #[test]
+    fn bot_orders_reach_the_log_with_the_seat_the_human_does_not_play() {
+        for (human, opponent) in [("west", Seat::East), ("east", Seat::West)] {
+            let scratch = Scratch::new(&format!("driver-bot-{human}"));
+            let mut app = app(
+                &scratch,
+                &["--scenario", FIREFIGHT, "--seat", human, "--bot"],
+            );
+            frames(&mut app, 40);
+            assert_eq!(
+                ordering_seats(&app),
+                std::collections::BTreeSet::from([opponent])
+            );
+        }
+    }
+
+    #[test]
+    fn without_the_bot_flag_only_the_player_gives_orders() {
+        let scratch = Scratch::new("driver-no-bot");
+        let mut app = app(&scratch, &["--scenario", FIREFIGHT]);
+        frames(&mut app, 40);
+        assert!(game(&app).log.commands.is_empty());
+    }
+
+    #[test]
+    fn the_opponent_gives_no_orders_while_paused() {
+        let scratch = Scratch::new("driver-bot-paused");
+        let mut app = app(&scratch, &["--scenario", FIREFIGHT]);
+        tap(&mut app, KeyCode::Escape);
+        let paused_at = tick(&app);
+        add_opponent(&mut app, Seat::East);
+
+        frames(&mut app, 40);
+        assert_eq!(tick(&app), paused_at);
+        assert!(game(&app).log.commands.is_empty());
+
+        tap(&mut app, KeyCode::Escape);
+        frames(&mut app, 10);
+        assert_eq!(
+            ordering_seats(&app),
+            std::collections::BTreeSet::from([Seat::East])
+        );
+    }
+
+    #[test]
+    fn a_battle_against_the_opponent_replays_without_it() {
+        let scratch = Scratch::new("driver-bot-replay");
+        let mut app = app(&scratch, &["--scenario", FIREFIGHT, "--bot"]);
+        let start = tick(&app);
+        frames(&mut app, (400 - start) as usize);
+
+        let log = &game(&app).log;
+        assert!(!log.commands.is_empty());
+        let hashes = &app.world().resource::<Driver>().hashes;
+        assert_lines_match(&run_log(GameData::builtin(), log, 400), hashes);
+    }
+
+    #[test]
+    fn the_start_names_the_opponent_once() {
+        let scratch = Scratch::new("driver-bot-log");
+        let logged = logged_by(&scratch, || {
+            let mut app = app(&scratch, &["--scenario", FIREFIGHT, "--bot"]);
+            frames(&mut app, 10);
+        });
+        let line = "Opponent: East gives its own orders";
+        assert_eq!(logged.matches(line).count(), 1, "{logged}");
+    }
+
     #[test]
     fn frame_length_does_not_change_the_hashes() {
         let scratch = Scratch::new("driver-frame-length");
@@ -847,6 +1162,38 @@ mod tests {
         assert_lines_match(&lines, &run_log(GameData::builtin(), &log, 80));
     }
 
+    const CLASH: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../data/scenarios/bellwether_clash.ron"
+    );
+
+    #[test]
+    fn the_step_that_ends_a_battle_writes_its_recording_and_nothing_follows_it() {
+        let scratch = Scratch::new("driver-record-end");
+        let record = scratch.0.join("clash.log");
+        let companion = record.with_extension("hashes");
+        let recorded = || CommandLog::from_text(&fs::read_to_string(&record).unwrap()).unwrap();
+        let mut app = app(
+            &scratch,
+            &["--record", record.to_str().unwrap(), "--scenario", CLASH],
+        );
+
+        issue(&mut app, Action::Surrender);
+        frames(&mut app, 10);
+        let end = game(&app).sim.outcome().expect("a surrendered battle").tick;
+        assert!(end < 40, "before the first recording the cadence owes");
+        assert_eq!(tick(&app), end);
+        let log = recorded();
+        let (_, lines) = read_fixture(&fs::read_to_string(&companion).unwrap()).unwrap();
+        assert_lines_match(&lines, &run_log(GameData::builtin(), &log, end));
+
+        issue(&mut app, Action::Surrender);
+        frames(&mut app, 50);
+        assert_eq!(tick(&app), end);
+        assert_eq!(game(&app).log, log);
+        assert_eq!(recorded(), log);
+    }
+
     #[test]
     fn a_failed_hash_publication_keeps_the_last_good_recording_pair() {
         let scratch = Scratch::new("driver-record-publish-failure");
@@ -940,5 +1287,312 @@ mod tests {
                 0
             );
         }
+    }
+
+    /// A battle that waits for its player, with time standing still between the test's frames.
+    fn waiting_app(scratch: &Scratch, flags: &[&str]) -> App {
+        let mut app = app(scratch, &[flags, &["--paused-start"]].concat());
+        assert_eq!(pace(&app), BattlePace::PAUSED);
+        assert!(!game(&app).has_begun());
+        set_frame(&mut app, Duration::ZERO);
+        app
+    }
+
+    fn pace(app: &App) -> BattlePace {
+        *app.world().resource::<BattlePace>()
+    }
+
+    fn run_to(app: &mut App, wanted: Tick) {
+        set_frame(app, FRAME);
+        for _ in 0..2 * wanted {
+            if tick(app) >= wanted {
+                set_frame(app, Duration::ZERO);
+                return;
+            }
+            app.update();
+        }
+        panic!("the battle did not reach tick {wanted}");
+    }
+
+    #[test]
+    fn only_a_launch_without_a_player_at_its_start_opens_a_battle_that_runs() {
+        let running: [&[&str]; 7] = [
+            &["--agent-playtest"],
+            &["--bot"],
+            &["--speed", "2"],
+            &["--script", "4 look 0 205 400"],
+            &["--replay", REPLAY],
+            &["--record", "walk.log"],
+            &["--scenario", SCENARIO],
+        ];
+        for args in running {
+            assert_eq!(BattlePace::of_flags(&flags(args)), BattlePace::RUNNING);
+            let paused = [args, &["--paused-start"]].concat();
+            assert_eq!(BattlePace::of_flags(&flags(&paused)), BattlePace::PAUSED);
+        }
+        let waiting: [&[&str]; 3] = [&[], &["--home"], &["--rock-city"]];
+        for args in waiting {
+            assert_eq!(BattlePace::of_flags(&flags(args)), BattlePace::PAUSED);
+        }
+    }
+
+    fn run_at(app: &mut App, speed: HomeSpeed) {
+        app.world_mut().resource_mut::<BattlePace>().run_at(speed);
+    }
+
+    fn toggle_pause(app: &mut App) {
+        app.world_mut().resource_mut::<BattlePace>().toggle_pause();
+    }
+
+    /// The first western squad of `CLASH` goes for the enemy.
+    fn west_advances() -> Action {
+        Action::Move {
+            squads: vec![SquadId(1)],
+            to: Dest {
+                island: IslandId(1),
+                layer: Layer::Deck,
+                cell: Cell { col: 30, row: 34 },
+            },
+            attack: true,
+        }
+    }
+
+    /// The hash lines up to tick 600, and every command that led there.
+    fn first_600_ticks(app: &App) -> (Vec<String>, Vec<Command>) {
+        let lines = app.world().resource::<Driver>().hashes[..15].to_vec();
+        assert!(lines[14].starts_with("600 "), "{lines:?}");
+        let mut commands = game(app).log.commands.clone();
+        commands.retain(|command| command.tick <= 600);
+        (lines, commands)
+    }
+
+    #[test]
+    fn the_hash_of_tick_600_is_the_same_at_every_speed_and_with_a_pause_in_the_middle() {
+        let battle = |name: &str, speed: HomeSpeed, pause: bool| {
+            let scratch = Scratch::new(name);
+            let mut app = waiting_app(&scratch, &["--scenario", CLASH, "--bot"]);
+            issue(&mut app, west_advances());
+            app.update();
+            run_at(&mut app, speed);
+            run_to(&mut app, 300);
+            if pause {
+                toggle_pause(&mut app);
+                set_frame(&mut app, FRAME);
+                frames(&mut app, 50);
+                assert_eq!(tick(&app), 300);
+                toggle_pause(&mut app);
+            }
+            issue(
+                &mut app,
+                Action::Stop {
+                    squads: vec![SquadId(1)],
+                },
+            );
+            run_to(&mut app, 600);
+            let log = &game(&app).log;
+            let (lines, commands) = first_600_ticks(&app);
+            assert_lines_match(&run_log(GameData::builtin(), log, 600), &lines);
+            (lines, commands)
+        };
+        let normal = battle("pace-hash-1x", HomeSpeed::One, false);
+        assert_eq!(battle("pace-hash-2x", HomeSpeed::Two, false), normal);
+        assert_eq!(battle("pace-hash-3x", HomeSpeed::Three, false), normal);
+        assert_eq!(battle("pace-hash-pause", HomeSpeed::One, true), normal);
+    }
+
+    #[test]
+    fn a_minute_before_the_first_order_loses_nothing_and_the_opponent_orders_nothing_in_it() {
+        let quarter_second = Duration::from_millis(250);
+        let battle = |name: &str, waited_frames: usize| {
+            let scratch = Scratch::new(name);
+            let mut app = waiting_app(&scratch, &["--scenario", CLASH, "--bot"]);
+            set_frame(&mut app, quarter_second);
+            frames(&mut app, waited_frames);
+            assert!(!game(&app).has_begun());
+            assert!(game(&app).log.commands.is_empty());
+            set_frame(&mut app, Duration::ZERO);
+
+            issue(&mut app, west_advances());
+            app.update();
+            assert_eq!(pace(&app), BattlePace::RUNNING);
+            run_to(&mut app, 600);
+            first_600_ticks(&app)
+        };
+        let at_once = battle("pace-at-once", 0);
+        assert!(
+            at_once.1.iter().any(|command| command.seat == Seat::East),
+            "the opponent plays once time runs"
+        );
+        assert_eq!(battle("pace-after-a-minute", 240), at_once);
+    }
+
+    #[test]
+    fn orders_of_a_later_pause_wait_in_their_order_behind_escape_and_settings_too() {
+        let scratch = Scratch::new("pace-later-orders");
+        let mut app = waiting_app(&scratch, &["--scenario", SCENARIO]);
+        run_at(&mut app, HomeSpeed::Two);
+        run_to(&mut app, 10);
+        toggle_pause(&mut app);
+
+        let orders = [
+            move_east(1),
+            Action::Stop {
+                squads: vec![SquadId(1)],
+            },
+            move_east(1),
+        ];
+        set_frame(&mut app, FRAME);
+        for order in &orders {
+            issue(&mut app, order.clone());
+            frames(&mut app, 5);
+        }
+        tap(&mut app, KeyCode::Escape);
+        frames(&mut app, 5);
+        tap(&mut app, KeyCode::Escape);
+        app.world_mut().write_message(OpenSettings);
+        frames(&mut app, 5);
+        assert!(app.world().contains_resource::<SettingsOpen>());
+        tap(&mut app, KeyCode::Escape);
+        assert!(!app.world().contains_resource::<SettingsOpen>());
+        frames(&mut app, 5);
+        assert!(pace(&app).is_paused(), "an order ends no later pause");
+        assert_eq!(tick(&app), 10);
+        assert_eq!(game(&app).outbox, orders);
+        assert!(game(&app).log.commands.is_empty());
+
+        toggle_pause(&mut app);
+        app.update();
+        let went_in = orders.map(|action| Command {
+            tick: 11,
+            seat: Seat::West,
+            action,
+        });
+        assert_eq!(game(&app).log.commands, went_in);
+        assert_eq!(pace(&app).speed(), HomeSpeed::Two, "play goes on as before");
+    }
+
+    #[test]
+    fn a_slow_frame_at_3x_makes_time_slower_and_skips_no_step() {
+        let scratch = Scratch::new("pace-slow-machine");
+        let mut app = waiting_app(&scratch, &["--scenario", SCENARIO]);
+        run_at(&mut app, HomeSpeed::Three);
+        for (frame, steps) in [
+            (FRAME, 3),
+            (5 * FRAME, 15),
+            (Duration::from_secs(1), 15),
+            (FRAME, 3),
+            (FRAME, 3),
+        ] {
+            let before = tick(&app);
+            set_frame(&mut app, frame);
+            app.update();
+            assert_eq!(tick(&app), before + steps, "a frame of {frame:?}");
+        }
+        // The driver notes a hash at tick 40.
+        run_at(&mut app, HomeSpeed::One);
+        app.update();
+        assert_eq!(tick(&app), 40);
+        let lines = run_log(GameData::builtin(), &game(&app).log, tick(&app));
+        assert_lines_match(&lines, &app.world().resource::<Driver>().hashes);
+    }
+
+    #[test]
+    fn a_change_of_speed_keeps_the_share_of_the_step_that_has_passed() {
+        let scratch = Scratch::new("pace-share");
+        let mut app = waiting_app(&scratch, &["--scenario", SCENARIO]);
+        run_at(&mut app, HomeSpeed::One);
+        set_frame(&mut app, FRAME / 2);
+        app.update();
+        set_frame(&mut app, Duration::ZERO);
+        for speed in [HomeSpeed::Two, HomeSpeed::Three, HomeSpeed::One] {
+            run_at(&mut app, speed);
+            app.update();
+            let fixed = app.world().resource::<Time<Fixed>>();
+            assert_eq!(fixed.timestep(), step_at(speed));
+            assert!((fixed.overstep_fraction() - 0.5).abs() < 1e-3);
+            assert!(!game(&app).has_begun(), "no step comes early");
+        }
+    }
+
+    #[test]
+    fn the_speed_flag_multiplies_the_chosen_speed() {
+        let scratch = Scratch::new("pace-times-flag");
+        let mut app = app(&scratch, &["--speed", "4"]);
+        for (speed, steps) in [
+            (HomeSpeed::One, 4),
+            (HomeSpeed::Two, 8),
+            (HomeSpeed::Three, 12),
+        ] {
+            run_at(&mut app, speed);
+            let before = tick(&app);
+            app.update();
+            assert_eq!(tick(&app), before + steps, "{speed:?}");
+        }
+    }
+
+    #[test]
+    fn escape_and_settings_stop_time_and_give_the_speed_back() {
+        let scratch = Scratch::new("pace-behind-menus");
+        let mut app = waiting_app(&scratch, &["--scenario", SCENARIO]);
+        run_at(&mut app, HomeSpeed::Three);
+        run_to(&mut app, 30);
+        let menus: [fn(&mut App); 2] = [
+            |app| tap(app, KeyCode::Escape),
+            |app| {
+                app.world_mut().write_message(OpenSettings);
+                app.update();
+            },
+        ];
+        for open in menus {
+            let before = tick(&app);
+            open(&mut app);
+            set_frame(&mut app, FRAME);
+            frames(&mut app, 20);
+            assert_eq!(tick(&app), before);
+            set_frame(&mut app, Duration::ZERO);
+            tap(&mut app, KeyCode::Escape);
+            assert_eq!(pace(&app).speed(), HomeSpeed::Three);
+            set_frame(&mut app, FRAME);
+            app.update();
+            assert_eq!(tick(&app), before + 3);
+            set_frame(&mut app, Duration::ZERO);
+        }
+    }
+
+    #[test]
+    fn the_speed_of_a_battle_stays_out_of_home_and_is_back_with_the_battle() {
+        let scratch = Scratch::new("pace-and-home");
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
+        app.update();
+        let clocks = |app: &App| {
+            let world = app.world();
+            (
+                *world.resource::<State<AppState>>().get(),
+                world.resource::<Time<Fixed>>().timestep(),
+                world.resource::<Time<Virtual>>().relative_speed(),
+            )
+        };
+        assert_eq!(clocks(&app), (AppState::Home, STEP, 1.0));
+        tap(&mut app, KeyCode::F9);
+        assert_eq!(clocks(&app), (AppState::Match, STEP, 1.0));
+        assert_eq!(pace(&app), BattlePace::PAUSED);
+        run_at(&mut app, HomeSpeed::Three);
+        frames(&mut app, 10);
+        assert_eq!(clocks(&app), (AppState::Match, STEP / 3, 1.0));
+
+        set_frame(&mut app, Duration::ZERO);
+        tap(&mut app, KeyCode::F9);
+        let left_at = tick(&app);
+        assert!(left_at > 0);
+        assert_eq!(clocks(&app), (AppState::Home, STEP, 1.0));
+        set_frame(&mut app, FRAME);
+        frames(&mut app, 10);
+        assert_eq!(clocks(&app), (AppState::Home, STEP, 1.0));
+
+        set_frame(&mut app, Duration::ZERO);
+        tap(&mut app, KeyCode::F9);
+        assert_eq!(clocks(&app), (AppState::Match, STEP / 3, 1.0));
+        assert_eq!(pace(&app).speed(), HomeSpeed::Three);
+        assert_eq!(tick(&app), left_at);
     }
 }

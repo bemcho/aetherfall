@@ -40,6 +40,8 @@
 //!   chunks, decoration only. Each tier shows over the distances its projected size gives it
 //!   (`tiers.rs`), crossfading at the switch. They show in Home's city view only, hide with the
 //!   city and leave with Home.
+//! - **The far shapes** (`far.rs`), if the release has some: from its distance on, one simple mesh
+//!   stands for all plants of a small cell, at High and Ultra.
 //! - **Home's first picture** has them. They are planted and warmed while the city is made ready
 //!   under Home's loading cover, and the city waits for them (`FirstPictureHold`), at most for its
 //!   warm-up's time cap. Past that the city opens whole and they swap in when they are ready.
@@ -58,12 +60,18 @@
 //!   per-species mesh and material handles shared by thousands of instances. Bevy supplies the
 //!   rest: `VisibilityRange`, `ExtendedMaterial` and GPU preprocessing.
 
+mod casting;
+mod far;
+#[cfg(test)]
+mod far_tests;
 #[cfg(test)]
 mod first_picture_tests;
 mod layout;
+mod leaf_shadows;
 mod planting;
 #[cfg(test)]
 mod shader_check;
+mod shadow_maps;
 mod subtractions;
 mod swap;
 #[cfg(test)]
@@ -89,10 +97,12 @@ use bevy::{
 use gt_gpu::PipelineBacklog;
 use gt_settings::{GameChoice, GameRow, GameRows, Settings};
 
-pub(in crate::home) use self::planting::bending_tree_bounds;
+pub(in crate::home) use self::planting::{GardenDecoration, bending_tree_bounds, is_soil_sheet};
 #[cfg(test)]
-pub(in crate::home) use self::planting::swaying_tree_box;
+pub(in crate::home) use self::planting::{InstalledPlant, installed_plants, swaying_tree_box};
+pub(super) use self::warming::three_corners;
 use self::{
+    far::FarGreen,
     layout::{
         GardenError, GardenRelease, Tier, discover_gardens_folder, read_release, species_file,
     },
@@ -113,6 +123,7 @@ use crate::{
             water::ShaderWatch,
         },
         driver::HomeGame,
+        game_tab::GameTabRow,
         hud_alerts::HomeAlerts,
         hud_model::{Alert, AlertKind},
         table_light_consumers,
@@ -162,7 +173,7 @@ impl GardenChoice {
     const DEFAULT: Self = Self::Ultra;
 
     /// The word the settings file stores for this choice.
-    fn word(self) -> &'static str {
+    const fn word(self) -> &'static str {
         match self {
             Self::Off => "off",
             Self::Low => "low",
@@ -190,6 +201,12 @@ impl GardenChoice {
             Self::High => &Tier::EVERY_PLANT,
             Self::Ultra => &Tier::ALL,
         }
+    }
+
+    /// Whether far plants give way to the release's far shapes. Low culls its plants near and draws
+    /// but one mesh of each.
+    fn draws_far_shapes(self) -> bool {
+        matches!(self, Self::High | Self::Ultra)
     }
 
     /// How hard the wind blows: Low holds the plants still.
@@ -225,7 +242,7 @@ struct CloseWaitLimit(f32);
 enum ReleaseCheck {
     NotAsked,
     Checking(Task<Result<GardenRelease, GardenError>>),
-    Ready(GardenRelease),
+    Ready(Box<GardenRelease>),
     Refused(GardenError),
 }
 
@@ -255,6 +272,7 @@ struct GardenSwap;
 
 pub(in crate::home) fn add(app: &mut App) {
     add_gardens_setting(app);
+    leaf_shadows::add(app);
     if !app.world().contains_resource::<GardenFolder>() {
         app.insert_resource(GardenFolder(folder_to_read()));
     }
@@ -312,6 +330,7 @@ fn folder_to_read() -> Result<PathBuf, GardenError> {
 /// The gardens' resources, and the systems that read the release, plant it, fit it into the city
 /// and take it away again, as `GardenRow` asks.
 fn add_planting(app: &mut App) {
+    shadow_maps::add(app);
     ShaderWatch::<Plants>::add_to(app);
     app.insert_resource(GardenRow(GardenChoice::DEFAULT))
         .insert_resource(GardenState {
@@ -327,6 +346,7 @@ fn add_planting(app: &mut App) {
         .insert_resource(CloseWaitLimit(CLOSE_WAIT_LIMIT_S))
         .init_resource::<CloseLoad>()
         .init_resource::<GardenSpecies>()
+        .init_resource::<FarGreen>()
         .init_resource::<GardenScenes>()
         .init_resource::<Warmth>()
         .init_resource::<ViewLines>()
@@ -356,6 +376,7 @@ fn add_planting(app: &mut App) {
                     .run_if(gardens_standing)
                     .run_if(ultra_chosen),
                 uproot_changed_gardens,
+                read_the_far_files.run_if(gardens_standing),
                 (
                     swap::take_over_the_city.run_if(not(any_with_component::<Superseded>)),
                     plant_the_gardens.run_if(not(any_with_component::<GardenRoot>)),
@@ -389,6 +410,7 @@ fn add_planting(app: &mut App) {
                 swap::fit_the_gardens.run_if(any_with_component::<GardenRoot>),
                 swap::tell_the_fit.run_if(any_with_component::<Fitted>),
                 swap::show_the_gardens,
+                casting::cast_only_near_the_camera,
             )
                 .chain()
                 .in_set(GardenSwap)
@@ -414,12 +436,12 @@ fn add_planting(app: &mut App) {
         );
 }
 
-/// Registers the Game tab's Gardens row after every startup row, the Clouds row included, so the
-/// tab's order is fixed: the news rows, Clouds, Gardens, then Apply and Back.
+/// Registers the Game tab's Gardens row in its place.
 fn add_gardens_setting(app: &mut App) {
     app.add_systems(
-        PostStartup,
+        Startup,
         register_gardens_setting
+            .in_set(GameTabRow::Gardens)
             .run_if(resource_exists::<GameRows>)
             .run_if(resource_exists::<HomeText>),
     );
@@ -504,6 +526,7 @@ fn drop_the_files(
     mut commands: Commands,
     mut state: ResMut<GardenState>,
     mut species: ResMut<GardenSpecies>,
+    mut far: ResMut<FarGreen>,
     mut scenes: ResMut<GardenScenes>,
     samples: Query<Entity, With<PipelineSample>>,
 ) {
@@ -515,6 +538,9 @@ fn drop_the_files(
     }
     if !species.0.is_empty() {
         species.0.clear();
+    }
+    if !far.is_empty() {
+        far.let_go();
     }
     if !scenes.0.is_empty() {
         scenes.0.clear();
@@ -698,7 +724,7 @@ fn finish_the_check(mut state: ResMut<GardenState>) {
     state.release = match checked {
         Ok(release) => {
             log_what_the_check_left_out(&release);
-            ReleaseCheck::Ready(release)
+            ReleaseCheck::Ready(Box::new(release))
         }
         Err(error) => refused(error),
     };
@@ -746,6 +772,22 @@ fn uproot_changed_gardens(
     }
 }
 
+/// Asks for the far shapes' files as soon as the release is known: they come in while the city
+/// loads, and planting waits for them.
+fn read_the_far_files(
+    state: Res<GardenState>,
+    row: Res<GardenRow>,
+    server: Res<AssetServer>,
+    mut far: ResMut<FarGreen>,
+) {
+    if let ReleaseCheck::Ready(release) = &state.release
+        && row.0.draws_far_shapes()
+        && far.is_unread(release)
+    {
+        far.read_the_files(release, &server);
+    }
+}
+
 /// What planting reads and writes besides the commands.
 #[derive(SystemParam)]
 struct Planting<'w, 's> {
@@ -755,12 +797,14 @@ struct Planting<'w, 's> {
     server: Res<'w, AssetServer>,
     materials: ResMut<'w, Assets<GardenMaterial>>,
     species: ResMut<'w, GardenSpecies>,
+    far: ResMut<'w, FarGreen>,
     lines: Res<'w, ViewLines>,
     cities: Query<'w, 's, Entity, With<CityRoot>>,
 }
 
 /// Plants the checked release under the city root as the row asks, asking first for the species
-/// meshes it holds, with the wind and the light through the leaves the row asks for.
+/// meshes it holds, with the wind and the light through the leaves the row asks for. It waits for
+/// the far shapes' files.
 fn plant_the_gardens(mut commands: Commands, planting: Planting) {
     let Planting {
         state,
@@ -769,12 +813,16 @@ fn plant_the_gardens(mut commands: Commands, planting: Planting) {
         server,
         mut materials,
         mut species,
+        mut far,
         lines,
         cities,
     } = planting;
     let (ReleaseCheck::Ready(release), Ok(city)) = (&state.release, cities.single()) else {
         return;
     };
+    if row.0.draws_far_shapes() && !far.files_have_answered(&server) {
+        return;
+    }
     MeshRequests {
         release,
         choice: row.0,
@@ -784,7 +832,8 @@ fn plant_the_gardens(mut commands: Commands, planting: Planting) {
         species: &mut species,
     }
     .every_species_meshes();
-    planting::plant(&mut commands, city, release, row.0, *lines, &species);
+    far.ask(release, row.0, &wind.buffer, &server, &mut materials);
+    planting::plant(&mut commands, city, release, row.0, *lines, &species, &far);
 }
 
 fn adopt_the_surfaces(
@@ -799,9 +848,12 @@ fn adopt_the_surfaces(
 fn light_the_plants(
     light: Res<TableLight>,
     species: Res<GardenSpecies>,
+    far: Res<FarGreen>,
     mut materials: ResMut<Assets<GardenMaterial>>,
 ) {
-    planting::light_the_glow(&species, lamp_share(light.daylight_pm), &mut materials);
+    let share = lamp_share(light.daylight_pm);
+    planting::light_the_glow(&species, share, &mut materials);
+    far.light_the_glow(&species, share, &mut materials);
 }
 
 /// Notes the lines of the picture the active 3D camera draws into: the window's pixels times the
@@ -841,16 +893,21 @@ fn note_whether_the_plants_sway(
     wind.sways = row.0.breeze() > 0.0 && gardens.iter().any(|shown| shown.get());
 }
 
+/// Where the active cameras stand.
+fn active_eyes(cameras: &Query<(&Camera, &GlobalTransform), With<Camera3d>>) -> Vec<Vec3> {
+    cameras
+        .iter()
+        .filter(|(camera, _)| camera.is_active)
+        .map(|(_, transform)| transform.translation())
+        .collect()
+}
+
 /// Hides each chunk that no active camera is within reach of.
 fn cull_far_chunks(
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     mut chunks: Query<(&GardenChunk, &GlobalTransform, &mut Visibility)>,
 ) {
-    let eyes: Vec<Vec3> = cameras
-        .iter()
-        .filter(|(camera, _)| camera.is_active)
-        .map(|(_, transform)| transform.translation())
-        .collect();
+    let eyes = active_eyes(&cameras);
     for (chunk, transform, mut visibility) in &mut chunks {
         let near = planting::chunk_in_reach(transform.translation(), chunk.reach_m, &eyes);
         visibility.set_if_neq(if near {

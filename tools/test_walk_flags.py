@@ -5,6 +5,7 @@ import os
 import pwd
 import re
 import subprocess
+import tempfile
 import unittest
 
 
@@ -23,7 +24,7 @@ class WalkFlagsTests(unittest.TestCase):
         env = {"PWQ_TREE": tree, "BEVY_ASSET_ROOT": tree, "HOME": f"{private}/home",
                "XDG_DATA_HOME": f"{private}/data", "XDG_CONFIG_HOME": f"{private}/config"}
         home = pwd.getpwuid(os.getuid()).pw_dir
-        city = f"{home}/.local/share/aetherfall/release-2c4e6706-r8b/city"
+        city = f"{home}/.local/share/aetherfall/release-2c4e6706-r8e1/city"
         for overrides, art, layout in [
             ({}, city, city),
             ({"AETHERFALL_CITY_WALK_DIR": "/other art"}, "/other art", city),
@@ -44,7 +45,7 @@ class WalkFlagsTests(unittest.TestCase):
     def test_sourced_city_inputs_ignore_host_paths_and_preserve_scratch_roots(self):
         # The installed release in the player's own data folder, never the retired city folder
         # and never the walk's scratch XDG root.
-        default = "/player home/.local/share/aetherfall/release-2c4e6706-r8b/city"
+        default = "/player home/.local/share/aetherfall/release-2c4e6706-r8e1/city"
         scratch = {"HOME": "/player home", "XDG_DATA_HOME": "/scratch/data",
                    "XDG_CONFIG_HOME": "/scratch/config"}
         host = {"AETHERFALL_CITY_DIR": "/host/art", "AETHERFALL_CITY_LAYOUT_DIR": "/host/layout"}
@@ -114,6 +115,57 @@ class WalkFlagsTests(unittest.TestCase):
                 self.assertIn('"${walk_still_flags[@]}"', source)
                 live = script.name.startswith("walk_home_") and script.name not in (
                     "walk_home_default.sh", "walk_home_look.sh", "walk_home_steam.sh",
-                    "walk_home_weather.sh")
+                    "walk_home_waterfall.sh", "walk_home_weather.sh")
                 self.assertEqual('"${walk_live_home_flags[@]}"' in source,
-                                 live or script.name in ("walk_frame_rate.sh", "walk_splash.sh"))
+                                 live or script.name in (
+                                     "walk_frame_rate.sh", "walk_month_end.sh", "walk_splash.sh"))
+
+    def test_walk_settings_stores_clouds_shade_and_tooltips_off_unless_the_walk_names_them(self):
+        for lines, expected in [
+            ([], ["game.clouds = off", "game.tooltips = off"]),
+            (["game.gardens = off"],
+             ["game.gardens = off", "game.clouds = off", "game.tooltips = off"]),
+            (["game.clouds = high", "game.steam = off"],
+             ["game.clouds = high", "game.steam = off", "game.tooltips = off"]),
+            (["game.tooltips = on"], ["game.tooltips = on", "game.clouds = off"]),
+            (["game.tooltips = on", "game.clouds = ultra"],
+             ["game.tooltips = on", "game.clouds = ultra", "game.gfx_city_clouds = off"]),
+            (["game.clouds = ultra", "game.gfx_city_clouds = on"],
+             ["game.clouds = ultra", "game.gfx_city_clouds = on", "game.tooltips = off"]),
+            (["game.gfx_city_clouds = on", "game.clouds = ultra"],
+             ["game.gfx_city_clouds = on", "game.clouds = ultra", "game.tooltips = off"]),
+        ]:
+            with self.subTest(lines=lines):
+                output = subprocess.check_output(
+                    ["bash", "-euc", 'source "$1"; shift; walk_settings "$@"', "bash", FLAGS, *lines],
+                    text=True,
+                )
+                self.assertEqual(output.splitlines(), expected)
+
+    def test_a_walk_without_tooltips_starts_with_them_off(self):
+        with tempfile.TemporaryDirectory() as folder:
+            subprocess.check_call(
+                ["bash", "-euc", 'source "$1"; walk_without_tooltips "$2"', "bash", FLAGS, folder])
+            settings = Path(folder, "data/aetherfall/settings.txt").read_text()
+        self.assertIn("game.tooltips = off", settings.splitlines())
+
+    def test_every_walk_of_home_or_rock_city_names_its_clouds(self):
+        # A player with no stored choice starts with Clouds Ultra. A walk that must keep its pictures
+        # and times writes its settings file through walk_settings. Battle walks skip the menu, and
+        # the plain-start walk is the one that shows what a new player gets.
+        writes_settings = re.compile(r'(?<!>)>(?!>)\s*"(?:\$settings|[^"]*/settings\.txt)"')
+        through_walk_settings = re.compile(r"\b(?:walk|steam|waterfall)_settings\b.*(?<!>)>(?!>)")
+        for script in sorted(TOOLS.glob("walk_*.sh")):
+            source = script.read_text()
+            if script == FLAGS or "--skip-menu" in source:
+                continue
+            with self.subTest(script=script.name):
+                if script.name == "walk_home_default.sh":
+                    self.assertNotIn("walk_settings", source)
+                    self.assertRegex(source, r"(?m)^require_the_default_clouds$")
+                    self.assertIn("first frame drawn quality=Ultra", source)
+                    continue
+                self.assertRegex(source, r"(?m)^\s*walk_settings\b")
+                for line in source.replace("\\\n", " ").splitlines():
+                    if writes_settings.search(line):
+                        self.assertRegex(line, through_walk_settings)

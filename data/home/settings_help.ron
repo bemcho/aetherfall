@@ -115,7 +115,7 @@
     ),
     (
         row: Game("clouds"),
-        about: "Extra clouds and mist below, around and over the city in Home.",
+        about: "Extra clouds and mist below, around and over the city in Home. Ultra is the default, Off on a graphics card with under 5 GB.",
         choices: [
             ("off", "No extra clouds: the sky is as usual."),
             ("low", "Rougher clouds, less work for the graphics card."),
@@ -148,6 +148,54 @@
         choices: [
             ("on", "Shadows, with more light in the shade."),
             ("off", "No shadows from the sun."),
+        ],
+    ),
+    (
+        row: Game("gfx_leaf_shadows"),
+        about: "The edge of a shadow where it falls on leaves. Stone, ground, walls and people always have the soft edge. Needs Gardens on Ultra and Sun shadows on.",
+        choices: [
+            ("fast", "A sharper edge where a shadow crosses leaves, and many more frames in the gardens."),
+            ("soft", "A soft edge on leaves too. Needs a much faster graphics card."),
+        ],
+    ),
+    (
+        row: Game("gfx_skip_hidden"),
+        about: "The card leaves out what stands wholly behind houses and rock. The picture stays the same.",
+        choices: [
+            ("on", "Many more frames where much is hidden, as in the west garden."),
+            ("off", "Everything in view is drawn, seen or not."),
+        ],
+    ),
+    (
+        row: Game("gfx_fog_lightning"),
+        about: "Now and then, soft lightning shines through the fog under the city in Home. Needs Clouds on Ultra. Never shown with Reduce Motion on.",
+        choices: [
+            ("on", "A faint glow by day, brighter in the evening and at night."),
+            ("off", "No lightning in the fog."),
+        ],
+    ),
+    (
+        row: Game("gfx_deep_joints"),
+        about: "Close to the camera, the joints between the stones have real depth, rounded edges and their own shadow. Needs City stone.",
+        choices: [
+            ("on", "Depth and shadow in the joints of floors and walls."),
+            ("off", "Flat joints. Saves some graphics work."),
+        ],
+    ),
+    (
+        row: Game("gfx_city_clouds"),
+        about: "In Home, clouds pass over the city on four days in five, and their shade drifts over roofs and gardens. By night they dim the moon. Needs Clouds on Ultra.",
+        choices: [
+            ("on", "Cloudy days, with a sunny one now and then."),
+            ("off", "The sun shines on the city every day."),
+        ],
+    ),
+    (
+        row: Game("gfx_stone_grain"),
+        about: "Close to the camera, stone shows its fine grain and pores. Needs City stone.",
+        choices: [
+            ("on", "Grain and pores on floors and walls."),
+            ("off", "Plainer stone up close. Saves some graphics work."),
         ],
     ),
 
@@ -218,15 +266,19 @@
     ),
     (
         row: Action("home_pause"),
-        about: "In Home, pauses the clock, or takes the pause off at the speed it had. Some cards hold the clock until you answer them.",
+        about: "In Home and in battle, pauses the clock, or takes the pause off at the speed it had. In Home, some cards hold the clock until you answer them.",
+    ),
+    (
+        row: Action("home_normal"),
+        about: "In Home and in battle, sets the clock to normal speed and ends a pause.",
     ),
     (
         row: Action("home_slower"),
-        about: "In Home, sets the clock to 1x and ends a pause.",
+        about: "In Home and in battle, sets the clock to 2x and ends a pause.",
     ),
     (
         row: Action("home_faster"),
-        about: "In Home, sets the clock to 3x and ends a pause. This speed unlocks on day 16.",
+        about: "In Home and in battle, sets the clock to 3x and ends a pause. In Home this speed unlocks on day 16.",
     ),
     (
         row: Action("watch_stair"),

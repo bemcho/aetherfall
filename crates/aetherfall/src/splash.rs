@@ -454,7 +454,8 @@ pub(crate) mod tests {
             assert!(has::<Loading>(&mut app));
             assert!(!has::<SplashReady>(&mut app));
             if expiry {
-                advance(&mut app, 10000);
+                // `scene::cover`'s limit for Home.
+                advance(&mut app, 20_000);
             } else {
                 uncover(&mut app);
             }

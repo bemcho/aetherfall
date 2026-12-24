@@ -317,9 +317,20 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   `bevy_gltf-0.20.1/src/loader/mod.rs:646`, `bevy_tasks-0.20.1/src/task_pool.rs:519`.
 - **Keep in step:** `GLTF_LOADS_AT_ONCE` is counted by hand from city release `2c4e6706-r8b`. The
   margin covers four times as many loads. Count again when a release brings many more files.
+- **Open files:** every waiting load keeps its file open, at most 430 with `2c4e6706-r8b`. macOS
+  starts a program with a soft limit of 256, so the game raises it to 4,096 (`open_files` in
+  `main.rs`).
 - **Not covered:** on Linux `prepare_windows` (`bevy_render-0.20.1/src/view/window/mod.rs:298`) also
   waits in `IoTaskPool::scope` when the window's surface times out. The thread that prepares the
   window then runs queued loads on its own 2 MiB. Not seen yet; found by reading the code.
+- **Not covered, memory:** a nested load holds its file's bytes about three times until it ends. For
+  the 156 city files that can nest (843 MiB) that is up to about 2.5 GiB for a moment, 1.7 GiB of it
+  the two extra copies. Calculated, not measured.
+- **macOS:** an earlier version showed the new city on an Apple M5 Max (18 cores, macOS 27.2.1) on
+  22/12/2026. Not proven there: this raise of the limit, and which gardens stood. With 256 open files the
+  old build shows the old gardens on 8, 10 and all threads, and no city on 4 (Linux, 23/12/2026). Bevy
+  gives out 128 file permits there (512 on Linux); a load past them waits 500 ms, then opens its file
+  without one. Walk `tools/walk_few_threads.sh` runs on Linux only.
 - **Found:** 23/12/2026, task `few-threads-crash`.
 - **Suggested fix:** Drop the cure when Bevy's loader awaits its images instead of blocking, or its
   scope runs only its own tasks. Walk `tools/walk_few_threads.sh` must pass without the cure first.
@@ -727,8 +738,8 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 - **What and how it shows:** Before the tile filter a walk read High at 1.21 and 1.48 ms over Off
   (walks `c84c0a9` and `d5c0d48`, 1280x720, no clock of the card, so neither is proven). The
   composite now loads about 12.5 texels a pixel with clouds (it loaded 8), about 20.5 with clouds
-  and steam. Ultra, which marches at full resolution, loads 18 (26 with steam) since task
-  `cloud-dots`; it loaded 1 (2 with steam). `tools/speed/clouds.sh` reports the cost at 2560x1440
+  and steam. Ultra marches at half the window since task `ultra-clouds-speed` and loads as many; a
+  pixel that looks through clear air alone loads none. `tools/speed/clouds.sh` reports the cost at 2560x1440
   and judges none (owner, 22/12/2026); no speed is measured until the owner says so. The card's
   clock follows the load, so its lines may all end in `estimate`.
 - **Where:** `gather` and `one_tile` in `assets/shaders/home_weather_upsample.wesl`; the
@@ -1118,15 +1129,6 @@ meets none of these cases.
   the owner switch to TAA in Settings on their own screen. `graphics-tab` of the render scale walk
   shows the row.
 
-## The render scale walk's test does not count the Down steps
-
-- **What and how it shows:** `apply_2x` steps down a fixed number of Settings rows to Apply. A new
-  Graphics row moves Apply, the walk then presses Return on another row, and the test still passes.
-- **Where:** `tools/walk_render_scale.sh` (`apply_2x`), `tools/test_walk_render_scale.py`.
-- **Found:** 22/12/2026, task `city-stone-default-strong`, reading the walks that use Settings.
-- **Fix:** Let the test count the Graphics rows between Render scale and Apply in the source and
-  compare them with the walk's Down keys.
-
 ## The render scale walk's header says its runs draw with TAA
 
 - **What and how it shows:** The header says live Home and Rock City smooth edges with TAA unless
@@ -1192,18 +1194,17 @@ meets none of these cases.
   the density starts, or fade noise finer than a step as `steam_keep` does.
 - **Owner:** Agent 2.
 
-## Clouds Ultra has no islands far out
+## Home has no islands far out
 
-- **What and how it shows:** With Clouds Ultra the ten shelves of rock and the four painted cards
-  with their falls are hidden. They are painted for one fair noon and look flat in its sky. The owner
-  chose this on 22/12/2026; islands of real rock come later. Off, Low and High keep them.
+- **What and how it shows:** The ten shelves of rock and the four painted cards with their falls
+  are hidden at every setting of the clouds. They are painted for one fair noon and look flat. The
+  owner chose this on 22/12/2026; islands of real rock come later.
 - **Where:** `OutlyingIslands` in `crates/aetherfall/src/home/art/weather/outlying.rs`. With
   `--agent-playtest`, numpad 6 brings the old ones back.
 - **Found:** 22/12/2026, task `cloud-sea-stage-1`.
 - **Suggested fix:** Model islands of the city's rock for the ten shelves (`SHELVES` in
   `archipelago.rs`) and the four cards, lit by the scene's sun and standing in the clouds. Then
-  remove `LandMaterial`, `fragment_in_weather` and the key. The painted ones stay for Off, Low and
-  High unless the owner decides otherwise.
+  remove the painted ones, `LandMaterial`, `fragment_in_weather` and the key.
 - **Owner:** Agent 2.
 
 ## A storm of Clouds Ultra does not dim the steam
@@ -1505,14 +1506,6 @@ meets none of these cases.
 - **Suggested fix:** Check the pipeline's creation too, in the template or in Bevy, and treat it as
   failed.
 
-## A clouds speed test flaked once under load
-
-- **What and how it shows:** `test_another_memory_clock_step_is_an_estimate` failed once while the
-  machine was busy, and passed afterwards.
-- **Where:** `tools/speed/test_clouds.py`.
-- **Found:** 22/12/2026, task `gardens-default`.
-- **Suggested fix:** The cause is not known. Repeat the test under load and read what it compares.
-
 ## Small points of the 90 m workshop steam
 
 - **Low draws a smoother column:** its 24 steps (`LOW_STEPS` in `home/art/steam.rs`) fade much of
@@ -1548,3 +1541,91 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
   and `tools/speed/`. Walks that compare the preview with live Home need another reading of the
   tick and the hash, or lose that part.
 - **Found:** 22/12/2026, task `f3-esc-hints`.
+
+## The walks' error pattern is copied in seven files
+
+- **What and how it shows:** the pattern that finds an error in a game log is
+  written out in seven places, so a repair reaches one copy. One copy had drifted
+  and failed the waterfall walk falsely on 23/12/2026 (that copy was repaired in `44414c25`).
+- **Where:** `tools/check_home_waterfall.py`, `tools/walk_city_stone.sh`,
+  `tools/walk_home_new_city.sh`, `tools/walk_city_buildings.sh` and
+  `tools/speed/cost.py` (its own list of faults differs a little), and as variants
+  in `tools/walk_taa.sh` and `tools/walk_render_scale.sh`.
+- **Found:** 23/12/2026, making the loading cover wait for the real waterfall.
+- **Suggested fix:** one shared pattern, in a Python module under `tools/` that
+  the walks' embedded checks import.
+
+## `tools/install_city.sh` fails under busybox when started by hand
+
+- **What and how it shows:** `busybox sh tools/install_city.sh` uses busybox's own
+  `unzip`, which has no `-Z` option. It prints its usage, and the script then says
+  that the archive does not hold the city, although it does. With `sh` and the
+  usual `unzip` it works.
+- **Where:** `tools/install_city.sh`, the `unzip` calls.
+- **Found:** 23/12/2026, task `install-sh`.
+- **Suggested fix:** none needed for a normal Linux or a Mac. For Alpine, look for a
+  full `unzip` and name the missing package.
+
+## Two games at once save over each other
+
+- **What and how it shows:** nothing limits the game to one copy, so on every system two that
+  are open together save over each other, and the last save wins. On Windows without `HOME`
+  there is a rarer order: a game started from a folder without the old save stands on an empty
+  Month, a second one started from the right folder moves the old save, and the first then saves
+  over it. Found by reading.
+- **Where:** `write_save_text` in `crates/af_home/src/save.rs`,
+  `crates/aetherfall/src/home/save_folder.rs`.
+- **Found:** 23/12/2026, reviews 2 and 3 of task `save-folder`. The README asks to close the
+  earlier version first.
+- **Suggested fix:** a lock on the save in use for the whole run; a second game says so
+  and does not save.
+
+## Golden light: plants, bushes and boulders throw no shadow
+
+- **What and how it shows:** with Golden light on, near things have no shadow on lit ground;
+  houses do. With today's light all are there. Seen at 2560x1440, render scale 2, in three
+  places of the city.
+- **Where and why:** `city_cascades` in `crates/aetherfall/src/home/preview_light.rs`. It gives
+  that light two shadow maps, the first of them reaching 1,300 m, so one dot is wider than half
+  a metre. Today's light has four, the first reaching 12 to 90 m (`todays_cascades`).
+- **Found:** 23/12/2026, pictures for task `plant-shadow-casters`. There since 14/12/2026
+  (`2e0b58ce`).
+- **Suggested fix:** give Golden light today's near maps. It costs that light two more shadow
+  maps: show the owner a pair first, after the speed work.
+
+## Clouds Ultra: the far clouds still flicker a little while the camera turns
+
+- **What and how it shows:** with a still camera they are calm (0.10). While the camera turns 4 degrees a second and closes
+  in, what does not travel with the picture is 1.57 at noon, 1.36 at dusk and 1.65 at night (before the held start 1.86,
+  1.59 and 1.95). The near fog has 0.80 to 0.93.
+- **Where:** `sea_along` in `assets/shaders/home_cloud_sea.wesl`: far off a step is longer than the clouds' edges.
+- **Found:** 23/12/2026, task `under-fog`, films of 60 pictures at 2560x1440, scale 1.5, TAA.
+- **Suggested fix:** measure first how much is the step and how much TAA; the owner has seen the film of the fog.
+
+## Clouds Ultra: a look at the clouds rarely takes a trace of cloud for clear air
+
+- **What and how it shows:** `cloud_gap` says "clear" for up to about 60 m where a trace (about 0.0001 a metre, not to be
+  seen) stands, up to once in 100,000 looks. Far rays no longer hide it under the fog's short steps, since `fog_gap` takes the
+  longer of its two ways (task `cheaper-clouds`). `HopTest.test_a_look_vouches_for_the_air_in_every_direction` allows fewer
+  than one in 20,000 and less than 50 m: it is green, also with ten other random draws, but a new draw or new cloud maps
+  could turn it red without any new fault.
+- **Where:** `cloud_gap` in `assets/shaders/home_cloud_sea.wesl`.
+- **Found:** 23/12/2026, task `under-fog`, its first review's finding 6; counted again 24/12/2026.
+- **Suggested fix:** mend `cloud_gap` when the test turns red or the clouds are baked anew. Never loosen the 50 m.
+
+## Bevy 0.20.1 leaves the upper levels of its depth pyramid half unwritten from 4096 pixels on
+
+- **What and how it shows:** the pyramid's side is the picture's rounded down to a power of two,
+  and `downsample_depth_second` runs once, over 64x64 texels of level 5. From a picture 4096 wide
+  or high (4095 gives 2048 and is whole) level 5 is 128 long or longer, so levels 6 and up are
+  written only in their first 32x32, 16x16, ... texels. The rest stay 0, "nothing in front". At
+  5120x2880 (pyramid 4096x2048, level 5 128x64) every box wider than about 40 pixels then counts
+  as visible in the right half of the picture. The last level of a 4096 pyramid, level 12, is not
+  written at all.
+- **Where:** `bevy_core_pipeline/src/mip_generation/experimental/downsample_depth.wesl` and
+  `depth.rs`; `get_occluder_depth` in `bevy_pbr/src/render/occlusion_culling.wesl` reads there.
+- **Found:** 24/12/2026, task `finer-hiding-test`, at the owner's 5120x2880.
+- **What we do instead:** `crates/aetherfall/src/graphics/hidden_tiles.wesl` stands in for Bevy's
+  test and never reads above level 5 (`COARSEST_LEVEL`).
+- **Suggested fix:** nothing is sent to Bevy without the owner. When Bevy mends it, look at the
+  limit of 5 again: without it a large box could be read from fewer, coarser tiles.

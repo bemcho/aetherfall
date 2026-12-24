@@ -12,7 +12,7 @@ if [[ -n ${PWQ_TREE:-} && ${BEVY_ASSET_ROOT:-} == "$PWQ_TREE" &&
     walk_city_home=$(getent passwd "$UID" | cut -d: -f6)
     [[ $walk_city_home == /* ]] || { echo "Cannot locate the installed city home" >&2; exit 1; }
 fi
-walk_installed_city="$walk_city_home/.local/share/aetherfall/release-2c4e6706-r8b/city"
+walk_installed_city="$walk_city_home/.local/share/aetherfall/release-2c4e6706-r8e1/city"
 export AETHERFALL_CITY_DIR="${AETHERFALL_CITY_WALK_DIR:-$walk_installed_city}"
 export AETHERFALL_CITY_LAYOUT_DIR="${AETHERFALL_CITY_WALK_LAYOUT_DIR:-$walk_installed_city}"
 
@@ -30,6 +30,31 @@ walk_omit_flag() {
             unset 'walk_still_flags[index]'
         fi
     done
+}
+
+# Prints a walk's settings file: the walk's own lines, one an argument, and Clouds and Tooltips off
+# unless one of them names a value. A new player starts with Clouds Ultra and with Tooltips; the
+# walks keep their pictures and times under today's sky, with no box where the pointer rests. A walk
+# with Clouds Ultra has the same sun every day unless it names Clouds over the city, which need Ultra.
+walk_settings() {
+    local line todays_sky=('game.clouds = off') no_boxes=('game.tooltips = off')
+    local sunny_days=()
+    for line; do
+        [[ $line != 'game.clouds = '* ]] || todays_sky=()
+        [[ $line != 'game.clouds = ultra' ]] || sunny_days=('game.gfx_city_clouds = off')
+    done
+    for line; do
+        [[ $line != 'game.gfx_city_clouds = '* ]] || sunny_days=()
+        [[ $line != 'game.tooltips = '* ]] || no_boxes=()
+    done
+    printf '%s\n' "$@" "${todays_sky[@]}" "${sunny_days[@]}" "${no_boxes[@]}"
+}
+
+# Turns the tooltips off for the walk whose output folder is $1, before the walker starts: a box
+# would stand in the pictures wherever the pointer rests on a sign of the battle.
+walk_without_tooltips() {
+    mkdir -p -- "$1/data/aetherfall"
+    walk_settings > "$1/data/aetherfall/settings.txt"
 }
 
 # Python launchers read one argument per line.

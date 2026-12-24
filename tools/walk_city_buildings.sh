@@ -110,7 +110,7 @@ prepare_launch() {
     tag=${out##*/walk-}
     mkdir "$out/scratch"
     mkdir -p "$out/data/aetherfall"
-    printf '%s\n' 'game.gfx_aa = smaa' 'game.gardens = off' > "$out/data/aetherfall/settings.txt"
+    walk_settings 'game.gfx_aa = smaa' 'game.gardens = off' > "$out/data/aetherfall/settings.txt"
     save="$out/scratch/board_day8.ron"
     cp "$fixture" "$save"
     printf '%s  %s\n' "$fixture_sha" "$save" | sha256sum --check --status ||
@@ -151,7 +151,7 @@ bad = re.search(
     r"(?-i:\bERROR\b)|panicked at|device lost|wgpu (?:validation )?error|loading cover expired"
     r"|old city|legacy city|city.*fall(?:back|ing back)|fall(?:back|ing back).*city"
     r"|set[ -]aside|kept as |save failed"
-    r"|Home speed: [13]x|\ufffd", text, re.I,
+    r"|Home speed: [123]x|\ufffd", text, re.I,
 )
 if bad:
     sys.exit(f"{log}: unexpected {bad[0]}")

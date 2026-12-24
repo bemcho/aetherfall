@@ -106,28 +106,15 @@ pub(super) fn assert_no_legacy_effects(world: &mut World) {
         assert!(!case.contains::<Mesh3d>() && !case.contains::<Children>());
     }
 
-    if decks == 0 {
-        assert_eq!(count::<Walker>(world), 0);
-        return;
-    }
-    let root = world
+    // The old city's people are concealed, so nobody may stand under its hidden root.
+    assert_eq!(count::<Walker>(world), 0);
+    for root in world
         .query_filtered::<EntityRef, With<OldCity>>()
-        .single(world)
-        .unwrap();
-    assert_eq!(root.get::<Visibility>(), Some(&Visibility::Hidden));
-    assert!(!root.contains::<Mesh3d>());
-    let root = root.id();
-    let mut ids = std::collections::BTreeSet::new();
-    for (walker, parent, visible) in world
-        .query::<(&Walker, &ChildOf, &InheritedVisibility)>()
         .iter(world)
     {
-        assert_eq!(parent.parent(), root);
-        assert!(!visible.get());
-        assert!(ids.insert(walker.id.0));
+        assert_eq!(root.get::<Visibility>(), Some(&Visibility::Hidden));
+        assert!(!root.contains::<Mesh3d>() && !root.contains::<Children>());
     }
-    assert!(!ids.is_empty());
-    assert_eq!(ids.len(), count::<Walker>(world));
 }
 
 fn assert_view(app: &mut App, state: AppState, hint: Option<&str>) {
@@ -219,7 +206,12 @@ fn assert_preview_chip(world: &mut World, state: AppState, hint: Option<&str>) {
     }
     assert_eq!(node.padding, CHIP_PADDING);
     assert_eq!(surface.get::<BoxShadow>().unwrap().len(), 2);
-    assert_eq!(surface.get::<Pickable>(), Some(&Pickable::IGNORE));
+    // Its tooltip may have the pointer rest on it; what is below still gets the pointer.
+    assert!(
+        surface
+            .get::<Pickable>()
+            .is_some_and(|pickable| !pickable.should_block_lower)
+    );
     let children = surface.get::<Children>().unwrap();
     assert_eq!(children.len(), 1);
     let label = world.entity(children[0]);
@@ -263,7 +255,11 @@ fn the_rock_city_launch_waits_then_opens_and_resumes_a_playable_firefight() {
 
         tap(&mut app, KeyCode::F9);
         assert_view(&mut app, AppState::Match, Some(TO_ROCK_CITY));
-        assert!(tick(&app) > initial.0);
+        if flags.contains(&"--agent-playtest") {
+            assert!(tick(&app) > initial.0);
+        } else {
+            assert_eq!(tick(&app), initial.0, "it waits for the player");
+        }
         let world = app.world_mut();
         let fog_count = count::<FogView>(world);
         let mut views = world.query::<(&SquadView, &Visibility)>();
@@ -504,7 +500,8 @@ fn explicit_battle_launches_keep_their_path() {
 #[test]
 fn repeated_f9_round_trips_keep_one_view_and_suspend_the_same_battle() {
     let scratch = Scratch::new("preview-round-trips");
-    let mut app = launch_app_with(&scratch, &["--rock-city"], |app| {
+    let flags = ["--rock-city", "--agent-playtest"];
+    let mut app = launch_app_with(&scratch, &flags, |app| {
         app.init_asset::<AudioSource>();
     });
     app.update();
@@ -1096,6 +1093,8 @@ fn the_live_homes_keys_do_nothing_behind_the_preview() {
     for code in [
         KeyCode::Enter,
         KeyCode::Space,
+        KeyCode::Digit0,
+        KeyCode::Minus,
         KeyCode::Equal,
         KeyCode::Tab,
         KeyCode::KeyB,

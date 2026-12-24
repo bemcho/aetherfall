@@ -5,7 +5,8 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-bevy = { workspace = true, features = ["3d", "bevy_ui_render", "bevy_ui_widgets", "wav", "vorbis"] }
+bevy = { workspace = true, features = ["3d", "bevy_ui_render", "bevy_ui_widgets", "wav", "vorbis", "pbr_clustered_decals", "pbr_light_textures"] }
+af_bot = { workspace = true }
 af_cards = { workspace = true }
 af_home = { workspace = true }
 af_news = { workspace = true }
@@ -29,9 +30,10 @@ gt_stream = { workspace = true }
 gt_surface = { workspace = true }
 png = { workspace = true }
 
-# The free space of the disk a film is written to (`capture.rs`).
+# The free space of the disk a film is written to (`capture.rs`) and the limit of open files
+# (`main.rs`).
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "process"] }
 
 [dev-dependencies]
 af_cards = { workspace = true, features = ["testkit"] }

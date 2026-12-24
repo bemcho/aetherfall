@@ -233,7 +233,7 @@ play() {
     rm -f -- "$out/game.log" "$out/walker-failed" "$out/$tag"-*.png
     mkdir -p -- "$(dirname -- "$settings")"
     cp -- "$fixture" "$save"
-    printf '%s\n' 'display.mode = windowed' "display.size = $size" 'display.vsync = off' \
+    walk_settings 'display.mode = windowed' "display.size = $size" 'display.vsync = off' \
         'game.steam = off' "game.gfx_home_look = $light" > "$settings"
     if [ "$light" = off ]; then echo 'game.gfx_aa = smaa'; else echo 'game.gfx_aa = taa'; fi >> "$settings"
     [ -z "$stored" ] || printf 'game.gardens = %s\n' "$stored" >> "$settings"
@@ -309,7 +309,7 @@ run_pictures() {
     # The message the player gets, then the city without the windows that carry it.
     visit absent "$releases/absent/city" high "shot:message $clear_table settle:opening"
 
-    # Motion, with Clouds Off as they are by default. Only these two runs let things move.
+    # Motion, with Clouds Off, as walk_settings stores them. Only these two runs let things move.
     local moving="$clear_table $grove sleep:2 shot:move-a sleep:1 shot:move-b"
     (
         walk_omit_flag --reduce-motion
@@ -656,8 +656,11 @@ VIEWS = {
 # The views in which High's plants are looked for.
 PLACEMENT_VIEWS = ("grove", "orchard")
 # tiers.rs: Ultra draws the close mesh of a plant at least as far as its size, rounded up to a step
-# of the square root of two, projects CLOSE_PX; the switch there fades from SWITCH_MARGIN nearer.
-CLOSE_PX = 80.0
+# of the square root of two, projects CLOSE_PX, or CLOSE_ONLY_NEAR_PX for the species that
+# planting.rs lists as DETAIL_MESH_HOLDS_NEARER; the switch there fades from SWITCH_MARGIN nearer.
+CLOSE_PX = 175.0
+CLOSE_ONLY_NEAR_PX = 300.0
+DETAIL_MESH_HOLDS_NEARER = ("cypress",)
 SWITCH_MARGIN = 0.03
 # The share of the square around a close plant that its close mesh and its detail mesh differ in.
 # Two pictures of one scene differ in less than SAME, the two meshes in 32 to 59 % (job 2ef2207d).
@@ -869,7 +872,9 @@ def drawn_from_close(camera, plant):
     size_class = 2 ** (math.ceil(2 * math.log2(max(2 * plant["radius"], plant["height"]))) / 2)
     focal_px = camera.focal * projection.SIZE[1] / 2
     root = plant["east"], projection.CITY_ROOT_M + plant["elevation"]["close"], plant["south"]
-    return math.dist(root, camera.eye) <= size_class * focal_px / CLOSE_PX * (1 - SWITCH_MARGIN)
+    holds_nearer = plant["species"] in DETAIL_MESH_HOLDS_NEARER
+    switch = size_class * focal_px / (CLOSE_ONLY_NEAR_PX if holds_nearer else CLOSE_PX)
+    return math.dist(root, camera.eye) <= switch * (1 - SWITCH_MARGIN)
 
 
 def close_plant_windows():

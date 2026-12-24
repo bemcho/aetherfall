@@ -12,8 +12,10 @@
 //! - **When.** In Home only, on the one active perspective camera, while [`PassRequest`] asks:
 //!   for the clouds while the sky shows (F6 hides both) and the Settings row "Clouds" is Low, High
 //!   or Ultra, for the workshop steam while its own row is on and the city shows. The steam's row
-//!   is High by default. Clouds is Off for new players (owner, 22/12/2026), whose sky is then
-//!   today's sky; with Low or High the days are brighter. Leaving Home takes the pass off.
+//!   is High by default. A new player's Clouds is Ultra (owner, 23/12/2026: "yes ultra
+//!   default"), or Off, today's sky, on a card the driver reports under 5 GiB ([`CardMemory`]). A
+//!   stored choice is never changed. With Low or High the days are brighter than with Off. Leaving
+//!   Home takes the pass off.
 //! - **Ultra** draws one sea of clouds in place of all those layers (`sea.rs`,
 //!   `assets/shaders/home_cloud_sea.wesl`), in this pass and with its steam and targets. The
 //!   layers' guard and light shares have no part in it. Until its maps are on the GPU and its
@@ -28,11 +30,12 @@
 //! - **The pass.** Two render systems in Bevy's `Core3d` schedule, after the main pass (opaque
 //!   and transparent) and before early post-processing, so before tonemapping. The march reads
 //!   the camera's depth prepass, which the graphics owner (`graphics.rs`) gives Home's camera in
-//!   today's light and in the look's, and writes a quarter- or half-resolution set of targets:
+//!   today's light and in the look's, and writes a set of targets at a half to a quarter of its size:
 //!   radiance and transmittance, and the view depth it marched to. The upsample blends texels by
 //!   depth into the view's target: scene * transmittance + radiance. The clouds start their steps
 //!   in a 2x2 tile of four and are blended over exactly one tile, two or three texels a side, so
-//!   their edges are smooth; the steam keeps its own jitter and four texels. Where both are drawn
+//!   their edges are smooth; beside the cloud sea a pixel whose surface none of them shares asks
+//!   texels a little farther off. The steam keeps its own jitter and four texels. Where both are drawn
 //!   the march writes the steam into a third target of its own ([`SteamTexels`]).
 //! - **HDR.** The composite blends in linear light. The clouds need the HDR target, so the camera
 //!   carries `Hdr` while they show, with [`WeatherNeedsHdr`] to tell the graphics owner, which
@@ -42,15 +45,20 @@
 //!   view's picture as it is ([`CompositeTarget`]), the sRGB one or TAA's of 16 bits a colour,
 //!   where no tonemapping follows, so the shader gives it display colour. It is `hdr` of the
 //!   camera that says whether tonemapping follows, never the picture's format.
+//! - **Clouds over the city** at Ultra: most days they shade the city (`cloud_shade.rs`), by an order
+//!   that the Home's seed gives the Month (`spells.rs`).
 //! - **The workshop steam** (FX-07, `steam.rs`) is the pass's second subject. It needs its
 //!   Settings row, "Workshop steam", and a shown city, nothing else, so it shows with Clouds Off
 //!   and with F6 off. With only the steam wanted no layer is marched. [`PassRequest`] is the one
 //!   rule for whether the pass is needed: the rider and the `Hdr` follow it.
+//! - **The real waterfall** (`waterfall.rs`) is the third subject, with a pass of its own. It rides
+//!   with this one for the clouds, the steam, the clock and the light it shares with them.
 //! - **Clock and light.** The clouds, the steam and the gardens' wind move on [`WeatherClock`],
 //!   which runs while Home runs and keeps its time across F6, Clouds Off and On, the battle and
 //!   leaving Home. Pause, Settings and Reduce Motion hold it. The daylight (the Home clock's, or
 //!   F4's) takes the sun and the ambient light from their night shares to their day shares, and
-//!   night tints them blue. The workshop steam keeps the study's day.
+//!   night tints them blue. The workshop steam keeps the study's day, and toward dusk it takes the
+//!   colour of the evening sky, the one the waterfall's spray takes ([`evening_light`]).
 //! - **The region guard.** The study assumes a camera in the clear centre: inside the rim, above
 //!   the bank and under the shell. [`guard_weights`] fades each layer the march cannot order out
 //!   over the last tenth of the way to its region's edge, and the first fade of a visit is
@@ -118,14 +126,25 @@ use gt_settings::{GameChoice, GameRow, GameRows, ReduceMotion, Settings, setting
 
 #[path = "weather/clear_sky.rs"]
 mod clear_sky;
+#[path = "weather/cloud_shade.rs"]
+mod cloud_shade;
+#[path = "weather/lightning.rs"]
+mod lightning;
 #[path = "weather/outlying.rs"]
 mod outlying;
 #[path = "weather/sea.rs"]
 mod sea;
+#[path = "weather/spells.rs"]
+mod spells;
+#[path = "waterfall.rs"]
+mod waterfall;
 
 pub(super) use self::clear_sky::{ClearSkyUniform, clear_sky_pending};
 pub(in crate::home) use self::outlying::LandMaterial;
-use self::sea::{CloudSea, HeldSea, SEA_SHADER, SeaBindGroup, SeaFate, SeaResolution};
+use self::sea::{CloudSea, HeldSea, SEA_SHADER, SeaBindGroup, SeaFate};
+pub(super) use self::waterfall::evening_light;
+pub(in crate::home) use self::waterfall::waterfall_pending;
+use self::waterfall::{FallStage, HeldFall, HomeFall};
 use super::{
     SkyDeckAltitude, SkyRoot,
     steam::{
@@ -136,8 +155,12 @@ use super::{
 use crate::{
     AppState,
     graphics::WeatherNeedsHdr,
-    home::{TableLight, light::daylight_fraction, table_light_consumers, text::HomeText},
+    home::{
+        TableLight, game_tab::GameTabRow, light::daylight_fraction, table_light_consumers,
+        text::HomeText,
+    },
     pause::pause_closed,
+    present::WantedSize,
     scene::HomeCover,
 };
 
@@ -233,13 +256,13 @@ impl fmt::Display for UnknownClouds {
 impl std::error::Error for UnknownClouds {}
 
 impl CloudQuality {
-    /// The owner's decision (22/12/2026): a new player's sky is today's sky.
-    const DEFAULT: Self = Self::Off;
+    /// The owner's decision (23/12/2026, "yes ultra default"): a new player starts with Ultra.
+    const DEFAULT: Self = Self::Ultra;
 
-    /// The quality a stored `game.clouds` value names; a missing one is the default.
-    fn from_setting(value: Option<&str>) -> Result<Self, UnknownClouds> {
+    /// The quality a stored `game.clouds` value names; without one it is `unchosen`.
+    fn from_setting(value: Option<&str>, unchosen: Self) -> Result<Self, UnknownClouds> {
         match value {
-            None => Ok(Self::DEFAULT),
+            None => Ok(unchosen),
             Some("off") => Ok(Self::Off),
             Some("low") => Ok(Self::Low),
             Some("high") => Ok(Self::High),
@@ -248,8 +271,18 @@ impl CloudQuality {
         }
     }
 
-    /// What one frame marches; Ultra's sea is marched at the resolution `sea`.
-    fn budget(self, sea: SeaResolution) -> Option<MarchBudget> {
+    /// The value the settings file holds for the quality.
+    const fn word(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Low => "low",
+            Self::High => "high",
+            Self::Ultra => "ultra",
+        }
+    }
+
+    /// What one frame marches in a picture of `picture_scale` pixels per window pixel.
+    fn budget(self, picture_scale: f32) -> Option<MarchBudget> {
         match self {
             Self::Off => None,
             Self::Low => Some(MarchBudget {
@@ -268,18 +301,76 @@ impl CloudQuality {
                 ring_steps: 48,
                 shell_steps: 32,
             }),
-            Self::Ultra => Some(sea.budget()),
+            Self::Ultra => Some(sea::budget(picture_scale)),
         }
     }
 }
 
-/// Whether the Clouds row asks for Ultra's sea.
-fn asks_for_the_sea(settings: Option<&Settings>) -> bool {
-    let stored = settings.and_then(|settings| settings.game_value(CLOUDS_SETTING));
-    CloudQuality::from_setting(stored) == Ok(CloudQuality::Ultra)
+/// The smallest card on which Ultra is a new player's default. By the memory budget's own sum,
+/// Home's other defaults with the sea and the whole city held come to some 4.75 GiB.
+const ULTRA_BY_DEFAULT_FROM_BYTES: u64 = 5 << 30;
+
+/// The graphics card's own memory in bytes. `None` where the driver reports none, as Mesa's AMD
+/// driver, macOS and a headless app do.
+#[derive(Resource, Clone, Copy, Debug, Default)]
+struct CardMemory(Option<u64>);
+
+impl CardMemory {
+    /// The quality of a player with no stored choice: the default, or today's sky on a card too
+    /// small for it.
+    fn unchosen_clouds(self) -> CloudQuality {
+        match self.0 {
+            Some(bytes) if bytes < ULTRA_BY_DEFAULT_FROM_BYTES => CloudQuality::Off,
+            _ => CloudQuality::DEFAULT,
+        }
+    }
 }
 
-/// How much one weather frame marches: the target's divisor of the window on each axis, the
+/// For the painted sky's tests in an app with no Settings file to store Clouds off in: a card too
+/// small for the default.
+#[cfg(test)]
+pub(super) fn keep_todays_sky(app: &mut App) {
+    app.insert_resource(CardMemory(Some(0)));
+}
+
+fn read_the_card(device: Res<RenderDevice>, mut card: ResMut<CardMemory>) {
+    card.0 = gt_stream::read_vram(&device).map(|reading| reading.card);
+}
+
+/// The Clouds row as it is in force: the stored choice, or without one what the card allows.
+#[derive(SystemParam)]
+struct CloudsRow<'w> {
+    settings: Option<Res<'w, Settings>>,
+    card: Option<Res<'w, CardMemory>>,
+}
+
+impl CloudsRow<'_> {
+    fn stored(&self) -> Option<&str> {
+        self.settings
+            .as_deref()
+            .and_then(|settings| settings.game_value(CLOUDS_SETTING))
+    }
+
+    fn card(&self) -> CardMemory {
+        self.card.as_deref().copied().unwrap_or_default()
+    }
+
+    /// The quality in force, and the stored value it stands in for when that one names none.
+    fn in_force(&self) -> (CloudQuality, Option<UnknownClouds>) {
+        let unchosen = self.card().unchosen_clouds();
+        or_default(
+            CloudQuality::from_setting(self.stored(), unchosen),
+            unchosen,
+        )
+    }
+
+    /// Whether the pass is to draw Ultra's sea.
+    fn asks_for_the_sea(&self) -> bool {
+        self.in_force().0 == CloudQuality::Ultra
+    }
+}
+
+/// How much one weather frame marches: the target's divisor of the drawn picture on each axis, the
 /// sun steps of each shadow march, and the primary steps of each layer. The study marched
 /// several hundred steps a layer offline; these counts are far fewer, and their cost in the game
 /// is not proven.
@@ -372,6 +463,8 @@ struct HomeWeather {
     clouds: Option<(CloudQuality, MarchBudget)>,
     /// The workshop steam to march; none while its row or the city asks for none.
     steam: Option<SteamMarch>,
+    /// The real waterfall; none while its row, its maps or the city ask for none.
+    fall: Option<FallStage>,
     /// The [`WeatherClock`]'s time: how long the clouds have drifted.
     clock: Duration,
     /// F4's way from night (0) to day (1).
@@ -433,8 +526,12 @@ impl HomeWeather {
         )
     }
 
-    /// The low-resolution target's divisor: the finer of what the clouds and the steam ask for.
+    /// The low-resolution target's divisor: the finer of what the clouds and the steam ask for. The
+    /// cloud sea has its own way: the steam beside it is marched at half the window too.
     fn downscale(&self) -> u32 {
+        if let Some((CloudQuality::Ultra, sea)) = self.clouds {
+            return sea.downscale;
+        }
         let clouds = self.clouds.map(|(_, budget)| budget.downscale);
         let steam = self.steam.map(|march| march.downscale);
         clouds.into_iter().chain(steam).min().unwrap_or(1)
@@ -448,6 +545,7 @@ impl HomeWeather {
             time_s: self.time_s(),
             light: self.light(),
             steam_light: self.steam_light(),
+            evening: evening_light(self.daylight),
             weights: self.weights,
             origin: self.origin,
             billows: self.billows.as_ref().map(Handle::id),
@@ -554,6 +652,8 @@ pub(super) fn add(app: &mut App) {
     add_clouds_setting(app);
     steam::add(app);
     sea::add(app);
+    lightning::add(app);
+    cloud_shade::add(app);
     clear_sky::add(app);
     outlying::add(app);
     app.init_resource::<WeatherClock>()
@@ -592,28 +692,51 @@ pub(super) fn add(app: &mut App) {
     }
     if app.is_plugin_added::<PbrPlugin>() {
         add_render(app);
+        waterfall::add(app);
     }
 }
 
-/// Registers the Game tab's Clouds row after the news rows, so the tab's order is fixed: the
-/// news rows, Clouds, then Apply and Back. The news walk clicks those rows by position.
+/// Registers the Game tab's Clouds row in its place, once the card's size is known.
 fn add_clouds_setting(app: &mut App) {
-    app.add_systems(
+    app.init_resource::<CardMemory>().add_systems(
         Startup,
-        register_clouds_setting
-            .after(crate::home::news::register_news_settings)
-            .run_if(resource_exists::<GameRows>)
-            .run_if(resource_exists::<HomeText>),
+        (
+            read_the_card.run_if(resource_exists::<RenderDevice>),
+            register_clouds_setting
+                .in_set(GameTabRow::Clouds)
+                .run_if(resource_exists::<GameRows>)
+                .run_if(resource_exists::<HomeText>),
+        )
+            .chain(),
     );
 }
 
-fn register_clouds_setting(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
-    rows.register_game_row(clouds_row(&text))
+/// The row's default is the quality a player with no stored choice gets on this card, so that
+/// Settings shows what is in force.
+fn register_clouds_setting(text: Res<HomeText>, clouds: CloudsRow, mut rows: ResMut<GameRows>) {
+    if let Some(report) = small_card_report(clouds.stored(), clouds.card()) {
+        warn!("{report}");
+    }
+    rows.register_game_row(clouds_row(&text, clouds.card().unchosen_clouds()))
         .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
 }
 
-/// The Game tab's "Clouds" row: Off, Low, High and Ultra, Off by default.
-fn clouds_row(text: &HomeText) -> GameRow {
+/// What the log says once, at the start, where `card` keeps a player with no stored choice from the
+/// default.
+fn small_card_report(stored: Option<&str>, card: CardMemory) -> Option<String> {
+    let unchosen = card.unchosen_clouds();
+    (stored.is_none() && unchosen != CloudQuality::DEFAULT).then(|| {
+        format!(
+            "Home weather: the graphics card has under {} GiB of memory, so Clouds starts \
+             {unchosen:?}, not {:?}",
+            ULTRA_BY_DEFAULT_FROM_BYTES >> 30,
+            CloudQuality::DEFAULT
+        )
+    })
+}
+
+/// The Game tab's "Clouds" row: Off, Low, High and Ultra, at `unchosen` while none is stored.
+fn clouds_row(text: &HomeText, unchosen: CloudQuality) -> GameRow {
     let choice = |value: &str| GameChoice {
         value: value.to_owned(),
         label: text.line(&format!("weather.clouds.{value}")).to_owned(),
@@ -622,7 +745,7 @@ fn clouds_row(text: &HomeText) -> GameRow {
         key: CLOUDS_SETTING.to_owned(),
         label: text.line("weather.clouds_label").to_owned(),
         choices: ["off", "low", "high", "ultra"].map(choice).to_vec(),
-        default: "off".to_owned(),
+        default: unchosen.word().to_owned(),
     }
 }
 
@@ -717,6 +840,7 @@ impl FreshWeather<'_> {
         HomeWeather {
             clouds: wanted.clouds,
             steam: wanted.steam,
+            fall: wanted.fall,
             clock: self.clock.0,
             daylight: 1.0,
             weights: LayerWeights::FULL,
@@ -734,23 +858,28 @@ impl FreshWeather<'_> {
 #[derive(SystemParam)]
 pub(super) struct PassRequest<'w, 's> {
     settings: Option<Res<'w, Settings>>,
+    clouds: CloudsRow<'w>,
     sky: Query<'w, 's, (), With<SkyRoot>>,
     city: ShownCity<'w, 's>,
     vents: Option<Res<'w, SteamVents>>,
-    sea: Option<Res<'w, SeaResolution>>,
+    /// None in a headless app.
+    picture: Option<Res<'w, WantedSize>>,
+    /// None in a headless app.
+    fall: Option<Res<'w, HeldFall>>,
 }
 
 /// What the pass is to draw, and the stored row values it could not read.
 struct Wanted {
     clouds: Option<(CloudQuality, MarchBudget)>,
     steam: Option<SteamMarch>,
+    fall: Option<FallStage>,
     unknown_clouds: Option<UnknownClouds>,
     unknown_steam: Option<UnknownSteam>,
 }
 
 impl Wanted {
     fn is_nothing(&self) -> bool {
-        self.clouds.is_none() && self.steam.is_none()
+        self.clouds.is_none() && self.steam.is_none() && self.fall.is_none()
     }
 
     /// The clouds' light is above what a display shows: they need the tonemapped HDR target.
@@ -763,7 +892,8 @@ impl Wanted {
         match (self.clouds.is_some(), self.steam.is_some()) {
             (true, true) => "the Clouds and Workshop steam rows are",
             (false, true) => "the Workshop steam row is",
-            _ => "the Clouds row is",
+            (true, false) => "the Clouds row is",
+            (false, false) => "the Real waterfall row is",
         }
     }
 }
@@ -795,24 +925,26 @@ impl PassRequest<'_, '_> {
     }
 
     fn wanted(&self) -> Wanted {
-        let (clouds, unknown_clouds) = or_default(
-            CloudQuality::from_setting(self.stored(CLOUDS_SETTING)),
-            CloudQuality::DEFAULT,
-        );
+        let (clouds, unknown_clouds) = self.clouds.in_force();
         let (steam, unknown_steam) = or_default(
             SteamQuality::from_setting(self.stored(STEAM_SETTING)),
             SteamQuality::DEFAULT,
         );
-        let sea = self.sea.as_deref().copied().unwrap_or_default();
+        let picture_scale = self.picture.as_deref().map_or(1.0, WantedSize::factor);
         Wanted {
             clouds: clouds
-                .budget(sea)
+                .budget(picture_scale)
                 .map(|budget| (clouds, budget))
                 .filter(|_| self.sky_shows()),
             steam: self
                 .vents
                 .as_deref()
                 .and_then(|vents| vents.march(steam))
+                .filter(|_| self.city.shows()),
+            fall: self
+                .fall
+                .as_deref()
+                .and_then(HeldFall::stage)
                 .filter(|_| self.city.shows()),
             unknown_clouds,
             unknown_steam,
@@ -831,7 +963,7 @@ fn ride_the_home_camera(
     fresh: FreshWeather,
 ) {
     let wanted = request.wanted();
-    report_unknown_values(&wanted, &mut visit);
+    report_unknown_values(&wanted, request.clouds.card(), &mut visit);
     let rider = if wanted.is_nothing() {
         None
     } else {
@@ -852,13 +984,13 @@ fn ride_the_home_camera(
 }
 
 /// An unknown row value is the default, and is reported once a visit.
-fn report_unknown_values(wanted: &Wanted, visit: &mut WeatherVisit) {
+fn report_unknown_values(wanted: &Wanted, card: CardMemory, visit: &mut WeatherVisit) {
     if let Some(unknown) = &wanted.unknown_clouds
         && visit.first_time(VisitLine::UnknownClouds)
     {
         warn!(
             "Home weather: {unknown}; Clouds falls back to {:?}",
-            CloudQuality::DEFAULT
+            card.unchosen_clouds()
         );
     }
     if let Some(unknown) = &wanted.unknown_steam
@@ -878,6 +1010,9 @@ fn take_up(weather: &mut Mut<HomeWeather>, wanted: &Wanted) {
     }
     if weather.steam != wanted.steam {
         weather.steam = wanted.steam;
+    }
+    if weather.fall != wanted.fall {
+        weather.fall = wanted.fall;
     }
 }
 
@@ -946,10 +1081,12 @@ fn give_back_hdr(commands: &mut Commands, camera: Entity, bloom: bool) {
     }
 }
 
-/// Back to what the camera had: no weather, no cloud sea, and no `Hdr` unless someone else needs
-/// it.
+/// Back to what the camera had: no weather, no cloud sea, no waterfall, and no `Hdr` unless someone
+/// else needs it.
 fn take_the_weather_off(commands: &mut Commands, camera: Entity, holders: HdrHolders) {
-    commands.entity(camera).remove::<(HomeWeather, CloudSea)>();
+    commands
+        .entity(camera)
+        .remove::<(HomeWeather, CloudSea, HomeFall)>();
     if holders.weather {
         give_back_hdr(commands, camera, holders.bloom);
     }
@@ -1107,6 +1244,7 @@ struct ExtractedWeather {
     time_s: f32,
     light: Vec4,
     steam_light: Vec4,
+    evening: Vec4,
     weights: LayerWeights,
     origin: Vec3,
     billows: Option<AssetId<Image>>,
@@ -1300,10 +1438,12 @@ struct WeatherUniform {
     world_from_view: Mat4,
     /// The city root in world space, and the presentation time in seconds.
     origin_time: Vec4,
-    /// Sun share, ambient share, night share, unused.
+    /// Sun share, ambient share, and night share; the fourth is unused.
     light: Vec4,
     /// As `light`, for the workshop steam.
     steam_light: Vec4,
+    /// The colour the sky gives white mist, of luminance 1, and how much the hour is dusk.
+    evening: Vec4,
     /// Low-resolution width and height, the downscale, and 1 for an orthographic camera.
     low_res: Vec4,
     /// Primary steps of the bank, the mist, the ring and the shell.
@@ -1318,12 +1458,13 @@ struct WeatherUniform {
 
 impl WeatherUniform {
     #[cfg(test)]
-    const FIELDS: [&'static str; 10] = [
+    const FIELDS: [&'static str; 11] = [
         "view_from_clip",
         "world_from_view",
         "origin_time",
         "light",
         "steam_light",
+        "evening",
         "low_res",
         "steps",
         "sun_steps",
@@ -1346,6 +1487,7 @@ impl WeatherUniform {
             origin_time: weather.origin.extend(weather.time_s),
             light: weather.light,
             steam_light: weather.steam_light,
+            evening: weather.evening,
             low_res: Vec4::new(
                 low_res.x as f32,
                 low_res.y as f32,
@@ -1764,6 +1906,10 @@ fn prepare_weather_targets(
         let Some(full) = camera.physical_viewport_size else {
             continue;
         };
+        if weather.draws_nothing() {
+            commands.entity(entity).remove::<ViewWeatherTargets>();
+            continue;
+        }
         let size = low_res_size(full, weather.downscale);
         let radiance = low_res_target("home_weather_radiance", size, RADIANCE_FORMAT);
         let depth = low_res_target("home_weather_depth", size, MARCH_DEPTH_FORMAT);
@@ -1933,6 +2079,10 @@ fn watch_the_weather(
     mut watch: Local<DrawWatch>,
 ) {
     for (view, camera, weather, prepass, has_sea) in &views {
+        // The waterfall says itself what it lacks.
+        if weather.draws_nothing() && !weather.sea_waits {
+            continue;
+        }
         let readiness = ViewReadiness {
             picture: ViewPicture::of(view.target_format, camera),
             clouds: weather.clouds.is_some(),
@@ -2235,6 +2385,7 @@ mod shader_mirror {
     const DEPTH_SHARPNESS: f32 = 24.0;
     const LEAST_WEIGHT: f32 = 1.0e-4;
     const FRONT_GAP_BOUND: f32 = 0.1;
+    const FARTHER_LEAST_WEIGHT: f32 = 2.0;
 
     /// Every `const NAME: f32` of the march shader, with its Rust value.
     pub(super) const MARCH_CONSTANTS: [(&str, f32); 36] = [
@@ -2277,10 +2428,11 @@ mod shader_mirror {
     ];
 
     /// Every `const NAME: f32` of the upsample shader, with its Rust value.
-    pub(super) const UPSAMPLE_CONSTANTS: [(&str, f32); 3] = [
+    pub(super) const UPSAMPLE_CONSTANTS: [(&str, f32); 4] = [
         ("DEPTH_SHARPNESS", DEPTH_SHARPNESS),
         ("LEAST_WEIGHT", LEAST_WEIGHT),
         ("FRONT_GAP_BOUND", FRONT_GAP_BOUND),
+        ("FARTHER_LEAST_WEIGHT", FARTHER_LEAST_WEIGHT),
     ];
 
     /// The stretch of a ray, in metres from the eye, from `first` to `last` where a layer can
@@ -2438,6 +2590,20 @@ mod shader_mirror {
         window(IVec2::new(first_column, first_row), &columns, &rows)
     }
 
+    /// The texels of `gather_farther`, four blocks of four, away from the screen's edges.
+    pub(super) fn farther_texels(texel: Vec2) -> [[IVec2; 4]; 4] {
+        let near = texel.floor().as_ivec2();
+        [
+            IVec2::new(-4, 0),
+            IVec2::new(3, 0),
+            IVec2::new(0, -4),
+            IVec2::new(0, 3),
+        ]
+        .map(|block| {
+            [IVec2::ZERO, IVec2::X, IVec2::Y, IVec2::ONE].map(|corner| near + block + corner)
+        })
+    }
+
     /// One axis of `one_tile`, over a march `texels` wide: its first texel and the weight of
     /// each it holds.
     fn tile_side(texel: f32, texels: i32) -> (i32, Vec<f32>) {
@@ -2485,8 +2651,11 @@ mod shader_mirror {
         Nearest(usize),
         /// No steam: radiance 0, transmittance 1.
         Clear,
-        /// The clouds before the pixel's own surface alone: the shader's `front_clouds`.
+        /// The clouds before the pixel's own surface alone: the shader's `front_clouds`, or its
+        /// `own_clouds` in the cloud sea.
         CloudsBeforeIt,
+        /// The texels a little farther off, blended with these weights, which sum to 1.
+        BlendFarther(Vec<f32>),
         /// The nearest tap, weighed by the share of its steam that lies before the pixel.
         BehindSteam { tap: usize, share: f32 },
     }
@@ -2503,6 +2672,36 @@ mod shader_mirror {
             Gathered::InFrontOfAll { .. } => UpsamplePick::CloudsBeforeIt,
             Gathered::Shared(pick) => pick,
         }
+    }
+
+    /// `gather`, `gather_farther` over texels at `farther_depths` and the cloud sea's `cloud_pick`:
+    /// no texel stands in for a surface it did not see.
+    pub(super) fn sea_pick(depth: f32, taps: &[Tap], farther_depths: &[f32]) -> UpsamplePick {
+        match cloud_pick(depth, taps) {
+            UpsamplePick::Nearest(_) | UpsamplePick::CloudsBeforeIt => {
+                farther_pick(depth, farther_depths)
+            }
+            pick => pick,
+        }
+    }
+
+    fn farther_pick(depth: f32, farther_depths: &[f32]) -> UpsamplePick {
+        let shares: Vec<f32> = farther_depths
+            .iter()
+            .map(|farther| (farther - depth) / depth.max(1.0))
+            .map(|gap| {
+                if gap > FRONT_GAP_BOUND {
+                    0.0
+                } else {
+                    (-DEPTH_SHARPNESS * gap.abs()).exp()
+                }
+            })
+            .collect();
+        let weight: f32 = shares.iter().sum();
+        if weight < FARTHER_LEAST_WEIGHT {
+            return UpsamplePick::CloudsBeforeIt;
+        }
+        UpsamplePick::BlendFarther(shares.iter().map(|share| share / weight).collect())
     }
 
     /// `gather` and `steam_pick`, for a pixel with `steam_share` of the steam before it.
@@ -2787,14 +2986,14 @@ mod tests {
 
     #[test]
     fn the_quality_row_maps_each_choice_to_its_budget() {
-        assert_eq!(CloudQuality::Off.budget(SeaResolution::Full), None);
-        let low = CloudQuality::Low.budget(SeaResolution::Full).unwrap();
+        assert_eq!(CloudQuality::Off.budget(1.0), None);
+        let low = CloudQuality::Low.budget(1.0).unwrap();
         assert_eq!(
             (low.downscale, low.sun_steps),
             (4, 4),
             "quarter-res, 4 sun steps"
         );
-        let high = CloudQuality::High.budget(SeaResolution::Full).unwrap();
+        let high = CloudQuality::High.budget(1.0).unwrap();
         assert_eq!(
             (high.downscale, high.sun_steps),
             (2, 6),
@@ -2808,9 +3007,13 @@ mod tests {
         ] {
             assert!(primary(low) > 0 && primary(low) < primary(high));
         }
-        for resolution in [SeaResolution::Full, SeaResolution::Half] {
-            let ultra = CloudQuality::Ultra.budget(resolution);
-            assert_eq!(ultra, Some(resolution.budget()), "the sea has its own");
+        for picture_scale in [1.0, 1.5] {
+            let ultra = CloudQuality::Ultra.budget(picture_scale);
+            assert_eq!(
+                ultra,
+                Some(sea::budget(picture_scale)),
+                "the sea has its own"
+            );
         }
         for (value, quality) in [
             ("off", CloudQuality::Off),
@@ -2818,32 +3021,169 @@ mod tests {
             ("high", CloudQuality::High),
             ("ultra", CloudQuality::Ultra),
         ] {
-            assert_eq!(CloudQuality::from_setting(Some(value)), Ok(quality));
+            let unchosen = CloudQuality::Off;
+            assert_eq!(
+                CloudQuality::from_setting(Some(value), unchosen),
+                Ok(quality)
+            );
+            assert_eq!(quality.word(), value);
+        }
+    }
+
+    const GIB: u64 = 1 << 30;
+
+    /// The Rock City preview, with the Clouds row stored as `choice` or not at all, on a card the
+    /// driver reports to hold `card_bytes`.
+    fn rock_city_app_on_a_card(scratch: &Scratch, choice: Option<&str>, card_bytes: u64) -> App {
+        clouds_settings(scratch, choice);
+        let mut app = launch_app_with(scratch, &["--rock-city"], |app| {
+            app.insert_resource(CardMemory(Some(card_bytes)));
+        });
+        app.update();
+        app.update();
+        app
+    }
+
+    /// The choice Settings shows on the Clouds row.
+    fn shown_clouds(app: &mut App) -> String {
+        let text = app.world().resource::<HomeText>().clone();
+        let label = text.line("weather.clouds_label");
+        let choices = ["off", "low", "high", "ultra"]
+            .map(|value| text.line(&format!("weather.clouds.{value}")).to_owned());
+        open_the_game_tab(app, label);
+        screen_texts_around(app, label)
+            .into_iter()
+            .skip_while(|line| line != label)
+            .find(|line| choices.contains(line))
+            .expect("the Clouds row shows a choice")
+    }
+
+    fn stored_settings(scratch: &Scratch) -> String {
+        std::fs::read_to_string(scratch.0.join("settings.txt")).expect("the settings file")
+    }
+
+    #[test]
+    fn a_new_player_starts_with_clouds_ultra_and_settings_says_so() {
+        assert_eq!(CloudQuality::DEFAULT, CloudQuality::Ultra);
+
+        let scratch = Scratch::new("weather-default-ultra");
+        let mut app = rock_city_app(&scratch, None);
+        app.update();
+
+        assert_eq!(the_weather(&mut app).quality(), CloudQuality::Ultra);
+        assert_eq!(seas(&mut app), 1);
+        let text = app.world().resource::<HomeText>().clone();
+        assert_eq!(shown_clouds(&mut app), text.line("weather.clouds.ultra"));
+    }
+
+    #[test]
+    fn only_a_card_reported_under_five_gib_starts_with_todays_sky() {
+        for (card, unchosen) in [
+            (None, CloudQuality::Ultra),
+            (Some(2 * GIB), CloudQuality::Off),
+            (Some(4 * GIB), CloudQuality::Off),
+            (Some(5 * GIB - 1), CloudQuality::Off),
+            (Some(5 * GIB), CloudQuality::Ultra),
+            (Some(8 * GIB), CloudQuality::Ultra),
+        ] {
+            assert_eq!(CardMemory(card).unchosen_clouds(), unchosen, "{card:?}");
         }
     }
 
     #[test]
-    fn the_clouds_default_is_off_as_the_owner_decided() {
-        assert_eq!(CloudQuality::DEFAULT, CloudQuality::Off);
-        assert_eq!(CloudQuality::from_setting(None), Ok(CloudQuality::Off));
+    fn a_new_player_on_a_small_card_has_todays_sky_and_settings_says_off() {
+        let scratch = Scratch::new("weather-small-card");
+        let mut app = rock_city_app_on_a_card(&scratch, None, 4 * GIB);
 
-        let scratch = Scratch::new("weather-default-off");
-        let mut app = rock_city_app(&scratch, None);
         assert!(weather_cameras(&mut app).is_empty());
-        let world = app.world_mut();
-        assert_eq!(world.query::<&WeatherNeedsHdr>().iter(world).count(), 0);
+        assert_todays_sky(&mut app, "a small card");
+        let text = app.world().resource::<HomeText>().clone();
+        assert_eq!(shown_clouds(&mut app), text.line("weather.clouds.off"));
     }
 
     #[test]
-    fn an_unknown_clouds_value_is_off_and_reported_once_a_visit() {
+    fn the_log_names_a_small_card_only_to_a_player_with_no_stored_choice() {
+        let small = CardMemory(Some(4 * GIB));
         assert_eq!(
-            CloudQuality::from_setting(Some("bright")),
+            small_card_report(None, small).as_deref(),
+            Some(
+                "Home weather: the graphics card has under 5 GiB of memory, so Clouds starts Off, \
+                 not Ultra"
+            )
+        );
+        for (stored, card) in [
+            (Some("off"), small),
+            (Some("ultra"), small),
+            (None, CardMemory(Some(8 * GIB))),
+            (None, CardMemory(None)),
+        ] {
+            assert_eq!(small_card_report(stored, card), None, "{stored:?} {card:?}");
+        }
+    }
+
+    #[test]
+    fn applying_another_row_stores_no_clouds_choice() {
+        for (name, card) in [("small", 4 * GIB), ("large", 8 * GIB)] {
+            let scratch = Scratch::new(&format!("weather-another-row-{name}"));
+            let mut app = rock_city_app_on_a_card(&scratch, None, card);
+
+            app.world_mut().write_message(SetGameValue {
+                key: "gfx_home_look".to_owned(),
+                value: "on".to_owned(),
+            });
+            app.update();
+            app.update();
+
+            let stored = stored_settings(&scratch);
+            assert!(stored.contains("game.gfx_home_look = on"), "{stored}");
+            assert!(!stored.contains("game.clouds"), "{stored}");
+        }
+    }
+
+    #[test]
+    fn a_stored_choice_stands_on_a_small_card() {
+        let scratch = Scratch::new("weather-small-card-chosen");
+        let mut app = rock_city_app_on_a_card(&scratch, Some("ultra"), 4 * GIB);
+
+        assert_eq!(the_weather(&mut app).quality(), CloudQuality::Ultra);
+        assert_eq!(seas(&mut app), 1);
+        assert!(stored_settings(&scratch).contains("game.clouds = ultra"));
+    }
+
+    #[test]
+    fn a_new_player_whose_sea_cannot_draw_keeps_todays_sky() {
+        let scratch = Scratch::new("weather-new-player-no-sea");
+        let mut app = rock_city_app(&scratch, None);
+        app.update();
+        let painted = painted_kinds(&mut app);
+
+        report_the_sea(&mut app, SeaFate::Failed);
+
+        let behind = (vec![ClearSkyCard::BehindThePaintedSky], vec![false, false]);
+        assert_eq!(clear_sky_and_planes(&mut app), behind);
+        assert_eq!(painted_kinds(&mut app), painted);
+        assert!(!clear_sky_pending(app.world_mut()), "nothing waits for it");
+    }
+
+    #[test]
+    fn an_unknown_clouds_value_is_the_default_and_reported_once_a_visit() {
+        assert_eq!(
+            CloudQuality::from_setting(Some("bright"), CloudQuality::Ultra),
             Err(UnknownClouds("bright".to_owned()))
         );
 
         let scratch = Scratch::new("weather-unknown-value");
         let mut app = rock_city_app(&scratch, Some("bright"));
         app.update();
+        assert_eq!(the_weather(&mut app).quality(), CloudQuality::Ultra);
+        assert_eq!(logged(&app, VisitLine::UnknownClouds), 1);
+    }
+
+    #[test]
+    fn an_unknown_clouds_value_on_a_small_card_is_off() {
+        let scratch = Scratch::new("weather-unknown-value-small-card");
+        let mut app = rock_city_app_on_a_card(&scratch, Some("bright"), 4 * GIB);
+
         assert!(weather_cameras(&mut app).is_empty());
         assert_eq!(logged(&app, VisitLine::UnknownClouds), 1);
     }
@@ -2853,7 +3193,8 @@ mod tests {
         let scratch = Scratch::new("weather-row");
         let mut app = rock_city_app(&scratch, None);
         let text = app.world().resource::<HomeText>().clone();
-        let row = clouds_row(&text);
+        let row = clouds_row(&text, CloudQuality::DEFAULT);
+        assert_eq!(clouds_row(&text, CloudQuality::Off).default, "off");
         // GameRows has no reader: a second row with the key is refused once the first is in.
         let refusal = app
             .world_mut()
@@ -2864,7 +3205,7 @@ mod tests {
 
         assert_eq!(row.key, CLOUDS_SETTING);
         assert_eq!(row.label, text.line("weather.clouds_label"));
-        assert_eq!(row.default, "off");
+        assert_eq!(row.default, "ultra");
         let choices: Vec<_> = row
             .choices
             .iter()
@@ -2882,13 +3223,13 @@ mod tests {
     }
 
     #[test]
-    fn the_clouds_row_comes_after_the_news_rows_whichever_is_added_first() {
+    fn the_clouds_row_stands_over_the_news_rows_whichever_is_added_first() {
         let text = HomeText::builtin().expect("the home text");
         let clouds = text.line("weather.clouds_label").to_owned();
         let expected = [
+            clouds.clone(),
             text.line("news.sources_label").to_owned(),
             text.line("news.switch_label").to_owned(),
-            clouds.clone(),
             "Apply".to_owned(),
             "Back".to_owned(),
         ];
@@ -2934,10 +3275,7 @@ mod tests {
         );
         let weather = the_weather(&mut app);
         assert_eq!(weather.quality(), CloudQuality::Low);
-        assert_eq!(
-            Some(weather.budget()),
-            CloudQuality::Low.budget(SeaResolution::Full)
-        );
+        assert_eq!(Some(weather.budget()), CloudQuality::Low.budget(1.0));
     }
 
     fn seas(app: &mut App) -> usize {
@@ -2958,7 +3296,7 @@ mod tests {
         choose_clouds(&mut app, "ultra");
         let weather = the_weather(&mut app);
         assert_eq!(weather.quality(), CloudQuality::Ultra);
-        assert_eq!(weather.budget(), SeaResolution::default().budget());
+        assert_eq!(weather.budget(), sea::budget(1.0));
         assert_eq!(seas(&mut app), 1);
 
         choose_clouds(&mut app, "low");
@@ -3239,11 +3577,11 @@ mod tests {
     }
 
     impl Islands {
-        fn painted(shelves_in_weather: Option<(Visibility, bool)>) -> Self {
+        fn painted(visibility: Visibility, shelves_in_weather: Option<(Visibility, bool)>) -> Self {
             Self {
-                painted_shelves: Visibility::Inherited,
+                painted_shelves: visibility,
                 shelves_in_weather,
-                cards: vec![Visibility::Inherited; 4],
+                cards: vec![visibility; 4],
                 cards_in_weather: vec![false; 6],
             }
         }
@@ -3300,7 +3638,7 @@ mod tests {
         let scratch = Scratch::new("islands-in-the-weather");
         let mut app = rock_city_app(&scratch, Some("ultra"));
         app.update();
-        let waiting = Islands::painted(Some((Visibility::Inherited, true)));
+        let waiting = Islands::painted(Visibility::Hidden, Some((Visibility::Hidden, true)));
         assert_eq!(islands(&mut app), waiting);
 
         // The weather of the storm: by day the fair light is the painted one.
@@ -3314,22 +3652,31 @@ mod tests {
     }
 
     #[test]
-    fn the_islands_far_out_stay_as_painted_at_the_other_settings() {
+    fn the_painted_islands_are_hidden_at_every_setting_until_a_hand_key_shows_them() {
         let scratch = Scratch::new("islands-as-painted");
         clouds_settings(&scratch, Some("ultra"));
         let flags = ["--rock-city", "--agent-playtest"];
         let mut app = launch_app_with(&scratch, &flags, |_| {});
         app.update();
         app.update();
-        report_the_sea(&mut app, SeaFate::Drawn);
-        for choice in ["off", "low", "high"] {
+        for choice in ["off", "low", "high", "ultra"] {
             choose_clouds(&mut app, choice);
-            for _ in 0..2 {
-                app.update();
-                assert_eq!(islands(&mut app), Islands::painted(None), "{choice}");
+            for visibility in [Visibility::Hidden, Visibility::Inherited] {
+                // Ultra has no sea to show yet: its maps have just been asked for again.
+                let in_weather = (choice == "ultra").then_some((visibility, true));
+                let expected = Islands::painted(visibility, in_weather);
+                assert_eq!(islands(&mut app), expected, "{choice}");
                 tap(&mut app, KeyCode::Numpad6);
             }
         }
+    }
+
+    #[test]
+    fn live_home_hides_the_painted_islands_without_clouds_too() {
+        let scratch = Scratch::new("islands-live-home");
+        let mut app = live_app(&scratch, "off");
+        let hidden = Islands::painted(Visibility::Hidden, None);
+        assert_eq!(islands(&mut app), hidden);
     }
 
     #[test]
@@ -4145,27 +4492,10 @@ mod tests {
     }
 
     #[test]
-    fn at_full_resolution_a_pixel_stands_on_the_texel_it_marched() {
-        let size = UVec2::new(64, 65);
-        assert_eq!(low_res_size(size, 1), size, "a texel for each pixel");
-        for pixel in [0, 1, 9, 63] {
-            assert_eq!(place(pixel, 1), pixel as f32);
-        }
-        // Its steam is that texel's own, and its clouds blend the tile about it.
-        let at = Vec2::new(place(9, 1), place(10, 1));
-        let steam = four_texels(at);
-        assert_eq!(steam[0], (IVec2::new(9, 10), 1.0));
-        assert!(steam[1..].iter().all(|(_, share)| *share == 0.0));
-        let clouds = one_tile(at, size);
-        assert_eq!(clouds.len(), 9);
-        assert_eq!(clouds[4], (IVec2::new(9, 10), 0.25));
-    }
-
-    #[test]
     fn the_screens_edges_take_a_quarter_from_each_start_too() {
         // The first and last columns and rows of even and odd windows, at Ultra's, High's and Low's
         // scale.
-        for downscale in [1, 2, 4] {
+        for downscale in [2, 3, 4] {
             for size in [64, 65, 66, 67] {
                 let texels = low_res_size(UVec2::splat(size), downscale);
                 for pixel in [0, 1, 2, 3, size - 3, size - 2, size - 1] {
@@ -4257,6 +4587,85 @@ mod tests {
         assert_eq!(pick, UpsamplePick::Nearest(1));
     }
 
+    #[test]
+    fn sky_through_a_railing_has_its_own_cloud_sea() {
+        let rails = taps([40.0, 42.0, 41.0, 39.0], [0.25; 4]);
+        let more_rails = [40.0; 16];
+        assert_eq!(
+            sea_pick(NO_SURFACE, &rails, &more_rails),
+            UpsamplePick::CloudsBeforeIt
+        );
+        let one_texel_sees_it = taps([40.0, NO_SURFACE, 41.0, 39.0], [0.25; 4]);
+        assert!(matches!(
+            sea_pick(NO_SURFACE, &one_texel_sees_it, &more_rails),
+            UpsamplePick::Blend(_)
+        ));
+    }
+
+    #[test]
+    fn sky_through_a_railing_takes_the_farther_texels_that_see_it_once_there_are_two() {
+        let rails = taps([40.0, 42.0, 41.0, 39.0], [0.25; 4]);
+        for (seeing, takes_them) in [(0, false), (1, false), (2, true), (16, true)] {
+            let mut farther = [40.0; 16];
+            farther[..seeing].fill(NO_SURFACE);
+
+            let pick = sea_pick(NO_SURFACE, &rails, &farther);
+
+            if !takes_them {
+                assert_eq!(pick, UpsamplePick::CloudsBeforeIt, "{seeing} see the sky");
+                continue;
+            }
+            let UpsamplePick::BlendFarther(weights) = pick else {
+                panic!("{seeing} see the sky: {pick:?}");
+            };
+            let from_the_sky: f32 = weights[..seeing].iter().sum();
+            assert!((from_the_sky - 1.0).abs() < 1.0e-6, "{seeing}: {weights:?}");
+        }
+    }
+
+    #[test]
+    fn a_rail_takes_no_farther_texel_of_the_bank_behind_it() {
+        let bank = taps([130.0; 4], [0.25; 4]);
+        assert_eq!(
+            sea_pick(100.0, &bank, &[130.0; 16]),
+            UpsamplePick::CloudsBeforeIt
+        );
+        assert!(matches!(
+            sea_pick(100.0, &bank, &[100.0; 16]),
+            UpsamplePick::BlendFarther(_)
+        ));
+    }
+
+    #[test]
+    fn a_thin_vine_takes_no_cloud_from_the_rock_a_little_behind_it() {
+        // One texel marched to the vine, fifteen to rock 11% behind it: near enough in depth to
+        // weigh two texels together, and too far to share the vine's clouds.
+        let rock = taps([888.0; 4], [0.25; 4]);
+        let mut farther = [888.0; 16];
+        farther[0] = 800.0;
+        assert_eq!(
+            sea_pick(800.0, &rock, &farther),
+            UpsamplePick::CloudsBeforeIt
+        );
+    }
+
+    #[test]
+    fn the_farther_texels_lie_outside_the_window_and_every_block_holds_each_start_once() {
+        for (x, y) in (0_u8..64).map(|at| (at % 8, at / 8)) {
+            let texel = Vec2::new(40.0, 30.0) + Vec2::new(f32::from(x), f32::from(y)) / 8.0;
+            let window = one_tile(texel, WIDE);
+            for block in farther_texels(texel) {
+                let mut starts = block.map(|place| tile_jitter(place.as_uvec2()));
+                starts.sort_by(f32::total_cmp);
+                assert_eq!(starts, [0.125, 0.375, 0.625, 0.875], "{texel}: {block:?}");
+                assert!(
+                    window.iter().all(|(place, _)| !block.contains(place)),
+                    "{texel}: {block:?} is in the window"
+                );
+            }
+        }
+    }
+
     const TILE_JITTER_SOURCE: &str = r"fn tile_jitter(pixel: vec2<u32>) -> f32 {
     let cell = pixel % 2u;
     return 0.25 * (f32((2u * cell.x + 3u * cell.y) % 4u) + 0.5);
@@ -4297,16 +4706,60 @@ mod tests {
             let gap = abs(signed_gap);
             let share = window_share(window, offset) * exp(-DEPTH_SHARPNESS * gap);";
 
+    const GATHER_FARTHER_SOURCE: &str = r"fn gather_farther(texel: vec2<f32>, depth: f32) -> Farther {
+    let last = vec2<i32>(textureDimensions(marched)) - vec2<i32>(1);
+    var blocks = array<vec2<i32>, 4>(vec2<i32>(-4, 0), vec2<i32>(3, 0), vec2<i32>(0, -4), vec2<i32>(0, 3));
+    let near = vec2<i32>(floor(texel));
+    var found = Farther(vec4<f32>(0.0), 0.0);
+    for (var i = 0; i < 16; i++) {
+        let tap = clamp(near + blocks[i / 4] + vec2<i32>(i % 2, (i / 2) % 2), vec2<i32>(0), last);
+        let signed_gap = (textureLoad(marched_depth, tap, 0).r - depth) / max(depth, 1.0);
+        if signed_gap > FRONT_GAP_BOUND {
+            continue;
+        }
+        let share = exp(-DEPTH_SHARPNESS * abs(signed_gap));
+        found.blended += textureLoad(marched, tap, 0) * share;
+        found.weight += share;
+    }
+    return found;
+}";
+
+    const SEA_PICK_SOURCE: &str = r"@if(CLOUD_SEA)
+fn cloud_pick(found: Gathered, texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4<f32> {
+    if found.front_gap > FRONT_GAP_BOUND || found.weight < LEAST_WEIGHT {
+        let farther = gather_farther(texel, depth);
+        if farther.weight >= FARTHER_LEAST_WEIGHT {
+            return farther.blended / farther.weight;
+        }
+        return own_clouds(ndc, surface);
+    }
+    return found.blended / found.weight;
+}";
+
+    const SEES_NO_CLOUD_SOURCE: &str = r"@if(CLOUD_SEA)
+fn sees_no_cloud(ndc: vec2<f32>, surface: f32) -> bool {
+    let ray = camera_ray(ndc);
+    let reach = sea_reach(ray, surface_distance(ray, ndc, surface));
+    return reach.x >= reach.y;
+}";
+
+    const CLOUDS_AT_SOURCE: &str = r"fn clouds_at(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4<f32> {
+    if sees_no_cloud(ndc, surface) {
+        return CLEAR;
+    }
+    return cloud_pick(gather(marched, one_tile(texel), depth), texel, ndc, surface, depth);
+}";
+
     const COMPOSITE_SOURCE: &str = r"@if(STEAM_APART)
 fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4<f32> {
-    let clouds = cloud_pick(gather(marched, one_tile(texel), depth), ndc, surface);
+    let clouds = clouds_at(texel, ndc, surface, depth);
     let steam = steam_pick(gather(marched_steam, four_texels(texel), depth), ndc, surface);
     return over(steam, clouds);
 }
 @else
 fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4<f32> {
     if any(weather.layer_weights > vec4<f32>(0.0)) {
-        return cloud_pick(gather(marched, one_tile(texel), depth), ndc, surface);
+        return clouds_at(texel, ndc, surface, depth);
     }
     return steam_pick(gather(marched, four_texels(texel), depth), ndc, surface);
 }";
@@ -4338,6 +4791,10 @@ fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4
             ONE_TILE_SOURCE,
             WINDOW_SHARE_SOURCE,
             TAP_AND_WEIGHT_SOURCE,
+            GATHER_FARTHER_SOURCE,
+            SEA_PICK_SOURCE,
+            SEES_NO_CLOUD_SOURCE,
+            CLOUDS_AT_SOURCE,
             COMPOSITE_SOURCE,
             UPSAMPLE_SOURCE,
         ] {
@@ -4519,10 +4976,14 @@ fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4
 
     // ---- The workshop steam ------------------------------------------------------------------
 
-    /// A test's Settings file with the given game rows.
+    /// A test's Settings file with `rows`, live Home's golden light off, and Clouds off unless
+    /// `rows` set them.
     fn row_settings(scratch: &Scratch, rows: &[(&str, &str)]) {
+        let todays_sky = (!rows.iter().any(|(key, _)| *key == CLOUDS_SETTING))
+            .then_some((CLOUDS_SETTING, "off"));
         let lines: String = [("gfx_home_look", "off")]
             .iter()
+            .chain(&todays_sky)
             .chain(rows)
             .map(|(key, value)| format!("game.{key} = {value}\n"))
             .collect();
@@ -4663,6 +5124,20 @@ fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4
         choose_steam(&mut app, "high");
         assert_eq!(the_weather(&mut app).downscale(), 2);
         assert_eq!(the_weather(&mut app).quality(), CloudQuality::Low);
+    }
+
+    #[test]
+    fn the_sea_follows_the_render_scale_whatever_the_steam_asks() {
+        let scratch = Scratch::new("sea-downscale");
+        let rows = [(CLOUDS_SETTING, "ultra"), (STEAM_SETTING, "high")];
+        let (mut app, _) = city_app(&scratch, &rows);
+        assert!(the_weather(&mut app).steam.is_some());
+        assert_eq!(the_weather(&mut app).downscale(), 2);
+        app.insert_resource(WantedSize::scaled_by(1.5));
+        app.update();
+        assert_eq!(the_weather(&mut app).downscale(), 3);
+        choose_steam(&mut app, "low");
+        assert_eq!(the_weather(&mut app).downscale(), 3);
     }
 
     /// Live Home with `rows` set, under a city of its own.
@@ -5006,7 +5481,7 @@ fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4
         assert!(weather_cameras(&mut app).is_empty(), "both rows are off");
 
         let scratch = Scratch::new("steam-no-city");
-        let mut app = rock_city_app(&scratch, None);
+        let mut app = rock_city_app(&scratch, Some("off"));
         choose_steam(&mut app, "high");
         assert!(weather_cameras(&mut app).is_empty(), "no city shows");
     }
@@ -5125,6 +5600,17 @@ fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4
             "STEAM_SUNLIGHT * weather.steam_light.x",
         ] {
             assert!(march.contains(read), "{read}");
+        }
+    }
+
+    #[test]
+    fn the_steam_takes_the_evenings_colour() {
+        let scratch = Scratch::new("steam-evening");
+        let (mut app, _) = city_app(&scratch, &[(STEAM_SETTING, "high")]);
+        let mut weather = the_weather(&mut app);
+        for daylight in [0.0, 0.3, 0.5, 1.0] {
+            weather.daylight = daylight;
+            assert_eq!(weather.extracted().evening, evening_light(daylight));
         }
     }
 
