@@ -1405,15 +1405,15 @@ class R6Ktx2Release(SyntheticCity):
         self.assertEqual(r8e2.name, "2c4e6706-r8e2-ktx2")
         self.assertEqual({name: r8e2.pins[name] for name in r8e2.pins
                           if r8e2.pins[name] != release.R8E1_KTX2.pins.get(name)}, {
-            release.PLACEMENT: "6f3a938e74028045f88062e33d83dcc30fc2eae8e4a1acbd66275bce17e97c07",
+            release.PLACEMENT: "f55254275f8e875866c348eb3b6a3b7fa43ef783e6f0485c87d12906f9f462f8",
             release.MAPS: "d4fec0c44df7a3c27e6162bf02b43a4df58f0907ba05edae5a1e988e551474ea",
         })
         self.assertEqual((r8e2.register, r8e2.register_size),
-                         ("5ead398bf5f1306ffae9055895a3619a72b81fed4028a3b1d60c972946cd68e3",
-                          159731))
+                         ("d84f227d23ff049300e9c6395e3b1216645ff6d1c745790fdb2662ee13b06f5f",
+                          159730))
         self.assertEqual(r8e2.distance_bounds, R8E2_DISTANCE_BOUNDS)
         self.assertEqual(r8e2.sums,
-                         "1774c570cc68419ea28d93a9a4ececb03fd543b3e001b8efd28e7aebd0342965")
+                         "88d1e9e6d10dad2f34c14c0a3f65d831af8a76682ca8056072fc81acfce2ee9f")
         self.assertEqual((r8e2.map_count, r8e2.part_count, r8e2.file_count), (75, 192, 474))
 
     def test_r8e2_keeps_the_canal_floor_and_table_of_r8e1_and_is_judged_with_tall_windows(self):
