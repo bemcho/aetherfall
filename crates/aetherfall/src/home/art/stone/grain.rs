@@ -3,8 +3,8 @@
 //! it needs no map of its own for each stone.
 //!
 //! There are two grains: a rough one on what is walked on, and a subtle one on everything built
-//! ([`Grain`]). A release with one of them only wears it on both. The engine halls and the compass
-//! keep their old stone, without any.
+//! ([`Grain`]). A release with one of them only wears it on both. The compass keeps its
+//! old stone, without any.
 //!
 //! The two maps of a grain come with the city's release. They go into two texture slots of the
 //! standard material that no stone of the city fills, so the grain adds no binding; a stone that has
@@ -50,8 +50,6 @@ pub(super) const GRAIN_DEF: &str = "STONE_GRAIN";
 
 /// The stone families that are walked on: the paving, and the bare rock between the alleys.
 const FLOOR_FAMILIES: [&str; 2] = ["flags", "rock-floor"];
-/// The stone families of the two engine halls, which nothing else wears.
-const HALL_FAMILIES: [&str; 2] = ["hall-stone", "hall-slate"];
 /// The compass's stone, which has a map of its own, by its names in both tiers.
 const COMPASS: [&str; 2] = ["Limestone", "Limestone.001"];
 /// How the names of the great stairs' materials begin. Their steps wear the maps of walls.
@@ -78,18 +76,12 @@ impl Grain {
     const ALL: [Self; 2] = [Self::Floor, Self::Building];
 
     /// The grain of a stone with the shared maps of `family`, or with a map of its own, whose
-    /// material is called `name`. The old stone has none.
+    /// material is called `name`. The compass has none.
     pub(super) fn of_stone(family: Option<&str>, name: Option<&str>) -> Option<Self> {
-        let (is_old, is_floor) = match family {
-            Some(family) => (
-                HALL_FAMILIES.contains(&family),
-                FLOOR_FAMILIES.contains(&family),
-            ),
-            None => (name.is_some_and(|name| COMPASS.contains(&name)), false),
-        };
-        if is_old {
+        if family.is_none() && name.is_some_and(|name| COMPASS.contains(&name)) {
             return None;
         }
+        let is_floor = family.is_some_and(|family| FLOOR_FAMILIES.contains(&family));
         let is_stairs = name.is_some_and(|name| name.starts_with(STAIRS));
         Some(if is_floor || is_stairs {
             Self::Floor
@@ -453,7 +445,7 @@ mod tests {
     }
 
     #[test]
-    fn what_is_walked_on_is_floor_the_old_stone_has_no_grain_and_the_rest_is_building() {
+    fn what_is_walked_on_is_floor_the_compass_has_no_grain_and_the_rest_is_building() {
         let table = [
             (Some("flags"), Some("Houses | Paving"), Grain::Floor),
             (Some("flags"), None, Grain::Floor),
@@ -471,6 +463,8 @@ mod tests {
             (Some("house-rift"), None, Grain::Building),
             (Some("coping"), Some("Limestone"), Grain::Building),
             (Some("coping"), Some("Works | Stone"), Grain::Building),
+            (Some("hall-stone"), Some("Works | Stone"), Grain::Building),
+            (Some("hall-slate"), Some("Works | Step"), Grain::Building),
         ];
         for (family, name, expected) in table {
             assert_eq!(
@@ -479,13 +473,8 @@ mod tests {
                 "{family:?} {name:?}"
             );
         }
-        for (family, name) in [
-            (Some("hall-stone"), Some("Works | Stone")),
-            (Some("hall-slate"), Some("Works | Step")),
-            (None, Some("Limestone")),
-            (None, Some("Limestone.001")),
-        ] {
-            assert_eq!(Grain::of_stone(family, name), None, "{family:?} {name:?}");
+        for name in COMPASS {
+            assert_eq!(Grain::of_stone(None, Some(name)), None, "{name}");
         }
     }
 
@@ -659,13 +648,15 @@ mod tests {
     }
 
     #[test]
-    fn an_engine_hall_keeps_its_old_stone_in_a_city_with_both_grains() {
+    fn an_engine_halls_stone_and_slate_wear_the_buildings_grain() {
         let mut app = city_app();
-        let hall = wall(&mut app, "hall-stone");
+        let hall = ["hall-stone", "hall-slate"].map(|family| wall(&mut app, family));
 
         switch(&mut app, SurfaceDetail::Procedural);
 
-        assert_plain(&app, hall, "the old stone");
+        for stone in hall {
+            assert_grained(&app, stone, Grain::Building, "a hall");
+        }
     }
 
     #[test]
