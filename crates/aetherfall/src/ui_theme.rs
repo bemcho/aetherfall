@@ -1607,6 +1607,9 @@ mod tests {
             ButtonLook::Slate.spec(ButtonState::Rest),
         );
         tap(&mut app, KeyCode::Tab);
+        assert_selected_tab(&mut app, "Game");
+        assert_settings_row(&mut app, "Tooltips", true);
+        tap(&mut app, KeyCode::Tab);
         assert_selected_tab(&mut app, "Display");
     }
 
