@@ -32,9 +32,9 @@ const EVENING_PACE: Pace = Pace {
     going_out: 1.0,
 };
 
-/// The fewest and the most lamps that wake in a night. With this many, one to three in a hundred of
-/// the dark ones burn at a time.
-const WAKINGS: [u32; 2] = [5, 8];
+/// The fewest and the most lamps that wake in a night. With this many, about 18 of the city's
+/// windows light up, and three to five in a hundred of the dark lamps burn at a time.
+const WAKINGS: [u32; 2] = [11, 14];
 /// Between which ticks they wake, each in its own equal part of the time. The night ends at 240,
 /// and in the light of the dawn nobody would see them.
 const WAKING_ON: [f32; 2] = [210.0, 225.0];
@@ -86,7 +86,7 @@ impl Night {
     fn wakings(self) -> u32 {
         let [fewest, most] = WAKINGS;
         let more = self.number(0, Draw::HowMany) % (most - fewest + 1) as usize;
-        fewest + u32::try_from(more).expect("a handful")
+        fewest + u32::try_from(more).expect("a few")
     }
 
     /// The number that this night draws for its waking `waking`.
@@ -241,7 +241,7 @@ fn wakings(night: Night) -> Vec<(Lamp, Span)> {
     let mut awake: Vec<(Lamp, Span)> = Vec::new();
     let count = night.wakings();
     for waking in 0..count {
-        #[expect(clippy::cast_precision_loss, reason = "a handful")]
+        #[expect(clippy::cast_precision_loss, reason = "a few")]
         let on_way = (waking as f32 + night.share(waking, Draw::On)) / count as f32;
         let on = between(WAKING_ON, on_way);
         let out = [on + SHORTEST_WAKING, WAKINGS_OUT_BY];
@@ -524,16 +524,34 @@ mod tests {
     }
 
     #[test]
-    fn a_night_wakes_five_to_eight_lamps_and_no_two_side_by_side() {
+    fn a_night_wakes_eleven_to_fourteen_lamps_and_no_two_side_by_side() {
         for night in nights() {
             let awake = wakings(night);
-            assert!((5..=8).contains(&awake.len()), "{night:?}");
+            assert!((11..=14).contains(&awake.len()), "{night:?}");
             for (at, &(lamp, _)) in awake.iter().enumerate() {
                 for &(other, _) in &awake[at + 1..] {
                     assert!(lamp != other && !lamp.is_next_to(other), "{night:?}");
                 }
             }
         }
+    }
+
+    #[test]
+    fn about_eighteen_windows_wake_in_a_night_and_on_all_sides_of_the_city() {
+        let quarters = QUARTERS.map(|houses| houses.iter().flat_map(lamps_of).collect::<Vec<_>>());
+        let woken_by_quarter = nights().map(|night| {
+            let awake = wakings(night);
+            let wakes = |lamp: &&Lamp| awake.iter().any(|(woken, _)| woken == *lamp);
+            quarters
+                .each_ref()
+                .map(|lamps| lamps.iter().filter(wakes).count())
+        });
+        let woken: Vec<[usize; 4]> = woken_by_quarter.collect();
+
+        let a_night = woken.iter().flatten().sum::<usize>() / woken.len();
+        assert!((17..=20).contains(&a_night), "{a_night}");
+        let on_all_sides = woken.iter().filter(|quarters| !quarters.contains(&0));
+        assert!(on_all_sides.count() >= 32, "{woken:?}");
     }
 
     #[test]
@@ -561,7 +579,7 @@ mod tests {
                 .sum();
             // Of all dark lamps of the forty nights, in thousandths.
             let per_mille = woken * 1000 / (dark * nights().count());
-            assert!((10..=30).contains(&per_mille), "{hour:?}: {per_mille}");
+            assert!((20..=60).contains(&per_mille), "{hour:?}: {per_mille}");
         }
     }
 
@@ -574,8 +592,8 @@ mod tests {
             let longest = pauses.clone().fold(0.0, f32::max);
             let shortest = pauses.fold(f32::MAX, f32::min);
 
-            assert!(longest < 6.0, "{night:?}: {starts:?}");
-            assert!(longest - shortest > 1.0, "{night:?}: {starts:?}");
+            assert!(longest < 3.0, "{night:?}: {starts:?}");
+            assert!(longest - shortest > 0.8, "{night:?}: {starts:?}");
         }
     }
 
