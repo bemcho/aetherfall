@@ -24,6 +24,7 @@ use super::{
     BELOW_TOP_ROW_PX, HomeScene,
     driver::{HomeGame, HomeLook, HomeReplay, HomeSystems},
     hud::area_ink,
+    hud_format::whole_aether,
     input::{ClickSolids, place_under},
     layout::Place,
     library::spawn_label_pill,
@@ -723,7 +724,7 @@ fn spawn_planetary_column(columns: &mut ChildSpawnerCommands, wall: WallLook, ca
                     ));
                     row.spawn(styled_text(
                         wall.theme,
-                        tier2_header(wall.sim.data(), wall.text),
+                        tier2_header(wall.sim, wall.text),
                         TextStyle::Note,
                     ));
                 });
@@ -892,7 +893,8 @@ fn spawn_question_lines(
             spawn_tile_line(face, wall, opens);
         }
         QuestionStage::Open => {
-            for line in question_terms(wall).into_iter().chain(question_costs(wall)) {
+            let terms = std::iter::once(question_terms(wall));
+            for line in terms.chain(question_costs(wall)) {
                 spawn_tile_line(face, wall, line);
             }
         }
@@ -921,22 +923,25 @@ fn spawn_question_tags(face: &mut ChildSpawnerCommands, wall: WallLook, tile: &Q
 }
 
 /// The last day to ask without and with Season Tables.
-fn question_terms(wall: WallLook) -> [String; 1] {
+fn question_terms(wall: WallLook) -> String {
     let data = wall.sim.data();
-    [wall
-        .text
+    wall.text
         .line("tile_last_day")
         .replace("{day}", &last_day_to_ask(data, false).to_string())
-        .replace("{tables_day}", &last_day_to_ask(data, true).to_string())]
+        .replace("{tables_day}", &last_day_to_ask(data, true).to_string())
 }
 
 /// What asking costs, its length under Season Tables, and how to fund it.
 fn question_costs(wall: WallLook) -> [String; 3] {
     let question = &wall.sim.data().jobs.question;
+    // The price does not hang on the tag.
+    let price = wall
+        .sim
+        .price(&JobChoice::AskQuestion { tag: String::new() });
     [
         wall.text
             .line("tile_cost")
-            .replace("{aether}", &question.aether.to_string())
+            .replace("{aether}", &whole_aether(price).to_string())
             .replace("{days}", &question.bench_days.to_string()),
         wall.text
             .line("tile_tables")

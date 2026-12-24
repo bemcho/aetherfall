@@ -320,6 +320,10 @@ impl HomeSim {
     pub fn price(&self, choice: &JobChoice) -> af_sim::fixed::Aether60 {
         jobs::price(&self.state, &self.data, choice)
     }
+    /// What research of `discovery` costs today, every discount off, started or not.
+    pub fn research_price(&self, discovery: &str) -> af_sim::fixed::Aether60 {
+        jobs::research_price(&self.state, &self.data, discovery)
+    }
     pub fn check(&self, action: &HomeAction) -> Result<(), HomeRefusal> {
         if self.ledger().closed {
             return Err(HomeRefusal::MonthClosed);

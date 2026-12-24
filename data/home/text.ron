@@ -470,6 +470,7 @@
     "bench_panel.keep": (text: "Keep its job", draft: true, source: "M13 Task 11: Keep leaves a busy Bench on its job"),
     "bench_panel.idle": (text: "Idle", draft: true, source: "M13 Task 11: Idle stops a busy Bench"),
     "bench_panel.assign": (text: "Assign both Benches", draft: true, source: "MOCK SayCard"),
+    "bench_panel.pick_a_job": (text: "Pick a job", draft: true, source: "owner 24/12/2026, question 177c650c"),
     "bench_panel.notes.mending_nets": (text: "Mending nets pays {aether} Aether a round and can be repeated.", draft: true, source: "MOCK SayCard"),
     "bench_panel.notes.ready_use": (text: "A readied use is free when it opens; otherwise {aether} Aether.", draft: true, source: "MOCK SayCard; V2 L1550"),
     "bench_panel.notes.ask_question": (text: "Ask a question costs {aether} Aether, once per save; it changes no measure.", draft: true, source: "V3 L6054, L6092 test 4; M16 Task 11"),

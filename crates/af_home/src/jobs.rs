@@ -153,6 +153,14 @@ pub fn needed(data: &HomeData, job: &Job, tables: bool) -> BenchDays {
         }
     }
 }
+/// The Aether that research of `discovery` costs today, every discount off, whether or not it can
+/// be started.
+pub(crate) fn research_price(state: &HomeState, data: &HomeData, discovery: &str) -> Aether60 {
+    let entry = research_entry(data, discovery);
+    let full = aether(research_cost(data, discovery).aether.into());
+    covenant::discounted(state, data, entry.field, entry.tier, full)
+}
+
 /// The Aether `choice` costs to start now; a paused job is paid for already. A screen shows it
 /// through `HomeSim::price`.
 pub(crate) fn price(state: &HomeState, data: &HomeData, choice: &JobChoice) -> Aether60 {
@@ -160,9 +168,7 @@ pub(crate) fn price(state: &HomeState, data: &HomeData, choice: &JobChoice) -> A
         JobChoice::Research { discovery }
             if state.ledger.discoveries.get(discovery) == Some(&DiscoveryState::Open) =>
         {
-            let entry = research_entry(data, discovery);
-            let full = aether(research_cost(data, discovery).aether.into());
-            covenant::discounted(state, data, entry.field, entry.tier, full)
+            research_price(state, data, discovery)
         }
         JobChoice::AskQuestion { .. } if state.ledger.question.is_none() => {
             let question = &data.jobs.question;

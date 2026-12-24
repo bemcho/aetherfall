@@ -4,6 +4,7 @@
 use super::{
     HomeScene, HomeSystems, LiveLabel,
     driver::{HomeGame, HomeLook},
+    hud_format::whole_aether,
     layout::{Place, TableLayout},
     scene::{
         PROP_GREY, box_size, grounded_box, label_at, mesh_box, outline_bars, place_roof, plot_top,
@@ -367,14 +368,21 @@ pub fn is_locked(data: &HomeData, discovery: &str) -> bool {
         .is_some_and(|entry| entry.first_playable == Playable::DataOnly)
 }
 
-/// The Tier 2 header, with Long Count's price and length from its tree row.
-pub fn tier2_header(data: &HomeData, text: &HomeText) -> String {
-    let long_count = data
-        .entry(&data.jobs.research.topics[0].discovery)
-        .expect("validated research row");
-    let cost = long_count.cost.expect("a researched discovery has a cost");
+/// The Tier 2 header: what a tier 2 card that a Bench can research costs today, every discount
+/// off, and its bench-days.
+pub fn tier2_header(sim: &HomeSim, text: &HomeText) -> String {
+    let card = sim
+        .data()
+        .tree
+        .iter()
+        .find(|entry| entry.tier == 2 && entry.first_playable == Playable::Researchable)
+        .expect("a tier 2 card can be researched");
+    let cost = card.cost.expect("a researched discovery has a cost");
     text.line("tree_wall.tier2")
-        .replace("{aether}", &cost.aether.to_string())
+        .replace(
+            "{aether}",
+            &whole_aether(sim.research_price(&card.id)).to_string(),
+        )
         .replace("{days}", &cost.bench_days.to_string())
 }
 
@@ -556,7 +564,7 @@ mod tests {
         let sim = home();
         let text = HomeText::builtin().unwrap();
         assert_eq!(
-            tier2_header(sim.data(), &text),
+            tier2_header(&sim, &text),
             "Tier 2 - an open card costs 200 Aether, 10 bench-days"
         );
         assert_eq!(target_name(BenchId(1), &text), "Bench 2 - Bench hall 2");

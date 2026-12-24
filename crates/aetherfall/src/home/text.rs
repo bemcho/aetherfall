@@ -339,6 +339,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("bench_panel.keep", &[]),
     ("bench_panel.idle", &[]),
     ("bench_panel.assign", &[]),
+    ("bench_panel.pick_a_job", &[]),
     ("bench_panel.notes.mending_nets", &["aether"]),
     ("bench_panel.notes.ready_use", &["aether"]),
     ("bench_panel.notes.ask_question", &["aether"]),
@@ -1919,7 +1920,7 @@ pub struct BenchRow {
     pub now: String,
     pub was_fixed: bool,
     pub options: Vec<(Pick, PickWords)>,
-    opens_on: Pick,
+    opens_on: Option<Pick>,
 }
 
 /// A pick's label, and the line under it where the pick has one: a Ready a use row's bench-days
@@ -1940,10 +1941,10 @@ impl PickWords {
 }
 
 impl BenchRow {
-    /// Keep for a busy Bench; for a free one its first job it can be given, Idle when it has none
-    /// (owner, 23/12/2026).
-    pub fn default_pick(&self) -> &Pick {
-        &self.opens_on
+    /// Keep for a busy Bench; for a free one the first job it can be given that costs nothing,
+    /// and nothing where it has none (owner 24/12/2026, question 177c650c).
+    pub fn default_pick(&self) -> Option<&Pick> {
+        self.opens_on.as_ref()
     }
 }
 
@@ -1993,59 +1994,59 @@ fn bench_panel_title(benches: &[Bench; 2], text: &HomeText) -> Option<String> {
     }
 }
 
-/// The job each free Bench opens on: the first it is offered that the sim lets it take once the
-/// Benches before it have theirs. None for a busy Bench, which is offered nothing.
+/// The free job each free Bench opens on once the Benches before it have theirs. None for a busy
+/// Bench, which is offered nothing.
 fn first_jobs(sim: &HomeSim) -> [Option<JobChoice>; 2] {
-    let mut scratch = scratch_home(sim, sim.ledger().aether);
+    let mut scratch = scratch_home(sim);
     std::array::from_fn(|index| {
         let bench = sim.ledger().benches[index].id;
-        give_first_job(&mut scratch, bench, sim.offers(bench))
+        give_first_free_job(sim, &mut scratch, bench)
     })
 }
 
 /// The panel's picks once the player has picked `pick` for the Bench of `row`. The other Bench keeps
 /// its pick, unless that job can no longer be given beside the new one: then it takes its next that
-/// costs nothing, as a click on one Bench must not spend Aether on the other.
-pub fn picks_after(sim: &HomeSim, picks: &[Pick; 2], row: usize, pick: &Pick) -> [Pick; 2] {
+/// costs nothing, or none, as a click on one Bench must not spend Aether on the other.
+pub fn picks_after(
+    sim: &HomeSim,
+    picks: &[Option<Pick>; 2],
+    row: usize,
+    pick: &Pick,
+) -> [Option<Pick>; 2] {
     let benches = &sim.ledger().benches;
-    let mut scratch = scratch_home(sim, sim.ledger().aether);
+    let mut scratch = scratch_home(sim);
     if let Pick::Job(job) = pick {
         give_if_allowed(&mut scratch, benches[row].id, job);
     }
     std::array::from_fn(|index| {
         if index == row {
-            return pick.clone();
+            return Some(pick.clone());
         }
         let bench = benches[index].id;
-        let Pick::Job(job) = &picks[index] else {
+        let Some(Pick::Job(job)) = &picks[index] else {
             return picks[index].clone();
         };
         if give_if_allowed(&mut scratch, bench, job) {
             return picks[index].clone();
         }
-        let mut free = sim.offers(bench);
-        free.retain(|job| cost_of(sim, bench, job) == 0);
-        give_first_job(&mut scratch, bench, free).map_or(Pick::Idle, Pick::Job)
+        give_first_free_job(sim, &mut scratch, bench).map(Pick::Job)
     })
 }
 
-/// Gives `bench` the first of its `offers` that `scratch` allows, and names it.
-fn give_first_job(
-    scratch: &mut HomeSim,
-    bench: BenchId,
-    offers: Vec<JobChoice>,
-) -> Option<JobChoice> {
-    offers
+/// Gives `bench` the first job it is offered that costs nothing and that `scratch` allows, and
+/// names it.
+fn give_first_free_job(sim: &HomeSim, scratch: &mut HomeSim, bench: BenchId) -> Option<JobChoice> {
+    sim.offers(bench)
         .into_iter()
+        .filter(|job| sim.price(job) == 0)
         .find(|job| give_if_allowed(scratch, bench, job))
 }
 
-/// A copy of `sim` holding `purse`, to try orders on, so that the sim's own rules answer. The Say
-/// card's Continue opens the panel before its dismissal reaches the sim, so the copy dismisses the
-/// Say first; with no Say open that order changes nothing.
-fn scratch_home(sim: &HomeSim, purse: Aether60) -> HomeSim {
-    let mut save = sim.save();
-    save.state.ledger.aether = purse;
+/// A copy of `sim` to try orders on, so that the sim's own rules answer. The Say card's Continue
+/// opens the panel before its dismissal reaches the sim, so the copy dismisses the Say first; with
+/// no Say open that order changes nothing.
+fn scratch_home(sim: &HomeSim) -> HomeSim {
+    let save = sim.save();
     let mut scratch = HomeSim::from_save(sim.data().clone(), save, sim.pack().cloned())
         .expect("a running home loads from its own save");
     order(&mut scratch, HomeAction::Dismiss(Prompt::Say));
@@ -2070,15 +2071,6 @@ fn give_if_allowed(scratch: &mut HomeSim, bench: BenchId, job: &JobChoice) -> bo
     allowed
 }
 
-/// What giving `job` to `bench` takes from the purse: a copy with a deep purse takes the job, and
-/// what is missing from it then is the cost, whether or not the player's own purse could pay.
-fn cost_of(sim: &HomeSim, bench: BenchId, job: &JobChoice) -> Aether60 {
-    const DEEP_PURSE: Aether60 = Aether60::MAX / 2;
-    let mut scratch = scratch_home(sim, DEEP_PURSE);
-    give_if_allowed(&mut scratch, bench, job);
-    DEEP_PURSE - scratch.ledger().aether
-}
-
 fn bench_row(
     sim: &HomeSim,
     bench: &Bench,
@@ -2092,27 +2084,23 @@ fn bench_row(
         .map(|_| (Pick::Keep, PickWords::one_line(t.line("bench_panel.keep"))));
     let idle = (Pick::Idle, PickWords::one_line(t.line("bench_panel.idle")));
     let jobs = sim.offers(bench.id).into_iter().map(|job| {
-        let words = panel_job_words(sim, bench.id, &job, t);
+        let words = panel_job_words(sim, &job, t);
         (Pick::Job(job), words)
     });
     let nets = &data.jobs.mending_nets;
-    let unchanged = if bench.project.is_some() {
-        Pick::Keep
-    } else {
-        Pick::Idle
-    };
+    let kept = bench.project.map(|_| Pick::Keep);
     BenchRow {
         bench: bench.id,
         now: now.to_owned(),
         was_fixed: bench.id.0 == nets.fixed_bench && sim.ledger().day > nets.fixed_to_day,
         options: keep.into_iter().chain([idle]).chain(jobs).collect(),
-        opens_on: first_job.map_or(unchanged, Pick::Job),
+        opens_on: first_job.map(Pick::Job).or(kept),
     }
 }
 
 /// An offered job's words on the panel: those of every list, and under a job that takes Aether
 /// what it takes, since the panel may open with that job picked.
-fn panel_job_words(sim: &HomeSim, bench: BenchId, job: &JobChoice, t: &HomeText) -> PickWords {
+fn panel_job_words(sim: &HomeSim, job: &JobChoice, t: &HomeText) -> PickWords {
     let words = offered_job_words(sim, job, t);
     let cost_line = match job {
         JobChoice::Research { discovery } => research_cost_line(sim, discovery, t),
@@ -2120,7 +2108,7 @@ fn panel_job_words(sim: &HomeSim, bench: BenchId, job: &JobChoice, t: &HomeText)
         // Neither takes Aether; a Ready a use row's second line states its bench-days.
         JobChoice::MendingNets | JobChoice::ReadyUse { .. } => return words,
     };
-    let cost = cost_of(sim, bench, job);
+    let cost = sim.price(job);
     PickWords {
         meta: (cost > 0).then(|| cost_line.replace("{aether}", &whole_aether(cost).to_string())),
         ..words
@@ -3971,7 +3959,15 @@ mod tests {
         assert_eq!(p.hint, "Choose one job for each Bench, then press Assign.");
         // V2 L1569 writes the title of two free Benches; the rest is the mockup's or our wording.
         assert!(!text.entry("bench_panel.title").draft);
-        for key in ["title_one", "hint", "was_fixed", "keep", "idle", "assign"] {
+        for key in [
+            "title_one",
+            "hint",
+            "was_fixed",
+            "keep",
+            "idle",
+            "assign",
+            "pick_a_job",
+        ] {
             assert!(text.entry(&format!("bench_panel.{key}")).draft, "{key}");
         }
         assert_eq!(
@@ -4001,7 +3997,7 @@ mod tests {
         assert_eq!(labels(&p.rows[1]), ["Keep its job", "Idle"]);
         assert_eq!(
             (p.rows[0].default_pick(), p.rows[1].default_pick()),
-            (&ready_pick("PLA-2c.Planet"), &Pick::Keep)
+            (Some(&ready_pick("PLA-2c.Planet")), Some(&Pick::Keep))
         );
         assert_eq!(
             p.notes,
@@ -4034,7 +4030,7 @@ mod tests {
                 (Pick::Idle, PickWords::default()),
                 (Pick::Job(job), PickWords::default()),
             ],
-            opens_on: Pick::Idle,
+            opens_on: None,
         };
         let nets_only = [row(JobChoice::MendingNets), row(JobChoice::MendingNets)];
         assert_eq!(job_notes(&nets_only, &data, &text).len(), 1);
@@ -4127,13 +4123,13 @@ mod tests {
         })
     }
 
-    fn defaults_of(sim: &HomeSim) -> [Pick; 2] {
+    fn defaults_of(sim: &HomeSim) -> [Option<Pick>; 2] {
         let panel = bench_panel(sim, &HomeText::builtin().unwrap()).expect("a Bench is free");
-        panel.rows.each_ref().map(|row| row.default_pick().clone())
+        panel.rows.each_ref().map(|row| row.default_pick().cloned())
     }
 
     /// Day 1 with the start card put away and `purse` whole Aether: Bench 1 is free and offered
-    /// Long Count alone, Bench 2 mends its nets.
+    /// the two topics, Bench 2 mends its nets.
     fn day_one_with(purse: i64) -> HomeSim {
         let mut sim = testkit::home();
         testkit::dismiss_start_card(&mut sim);
@@ -4155,7 +4151,10 @@ mod tests {
         // The Say card's Continue opens the panel before the dismissal reaches the sim.
         let sim = staged_save("say_people_win");
         assert!(sim.blocked());
-        assert_eq!(defaults_of(&sim), [ready_pick("PLA-2c.Planet"), Pick::Keep]);
+        assert_eq!(
+            defaults_of(&sim),
+            [Some(ready_pick("PLA-2c.Planet")), Some(Pick::Keep)]
+        );
     }
 
     #[test]
@@ -4168,7 +4167,10 @@ mod tests {
         assert_eq!(sim.offers(BenchId(1))[0], sim.offers(BenchId(0))[0]);
         assert_eq!(
             defaults_of(&sim),
-            [ready_pick("PLA-2c.Planet"), ready_pick("PLA-2c.Science")]
+            [
+                Some(ready_pick("PLA-2c.Planet")),
+                Some(ready_pick("PLA-2c.Science"))
+            ]
         );
     }
 
@@ -4182,10 +4184,13 @@ mod tests {
         let opened = defaults_of(&sim);
 
         let taken = picks_after(&sim, &opened, 1, &planet);
-        assert_eq!(taken, [science, planet.clone()]);
+        assert_eq!(taken, [Some(science), Some(planet.clone())]);
         // A pick that takes nothing from the other Bench leaves it alone, Idle included.
-        let idle = [Pick::Idle, opened[1].clone()];
-        assert_eq!(picks_after(&sim, &idle, 1, &planet), [Pick::Idle, planet]);
+        let idle = [Some(Pick::Idle), opened[1].clone()];
+        assert_eq!(
+            picks_after(&sim, &idle, 1, &planet),
+            [Some(Pick::Idle), Some(planet)]
+        );
     }
 
     #[test]
@@ -4201,14 +4206,14 @@ mod tests {
         let sim = HomeSim::from_save(data, save, Some(test_pack())).unwrap();
         let planet = ready_pick("PLA-2c.Planet");
         let opened = defaults_of(&sim);
-        assert_eq!(opened, [planet.clone(), Pick::Idle]);
+        assert_eq!(opened, [Some(planet.clone()), None]);
         assert!(matches!(
             sim.offers(BenchId(0))[1],
             JobChoice::AskQuestion { .. }
         ));
 
         let taken = picks_after(&sim, &opened, 1, &planet);
-        assert_eq!(taken, [Pick::Idle, planet]);
+        assert_eq!(taken, [None, Some(planet)]);
     }
 
     #[test]
@@ -4218,7 +4223,7 @@ mod tests {
         data.jobs.hall_jobs[0] = vec![JobKind::MendingNets];
         let sim = testkit::from_state(data, sim.setup().clone(), testkit::state_of(&sim));
         let nets = Pick::Job(JobChoice::MendingNets);
-        assert_eq!(defaults_of(&sim), [nets.clone(), nets]);
+        assert_eq!(defaults_of(&sim), [Some(nets.clone()), Some(nets)]);
     }
 
     /// `sim`, waiting at the Say, run on until Bench 2's nets round has ended too.
@@ -4240,7 +4245,8 @@ mod tests {
         ];
         homes.extend(SAY_FIXTURES.map(|name| (name, run_on_until_both_free(at_the_say(name)))));
         for (name, mut sim) in homes {
-            let commands: Vec<HomeCommand> = panel_commands(&sim, &defaults_of(&sim))
+            let picks = defaults_of(&sim).map(|pick| pick.expect("a free job on each Bench"));
+            let commands: Vec<HomeCommand> = panel_commands(&sim, &picks)
                 .into_iter()
                 .map(|action| HomeCommand {
                     tick: sim.tick(),
@@ -4254,9 +4260,34 @@ mod tests {
     }
 
     #[test]
-    fn a_job_the_purse_cannot_pay_is_not_picked() {
-        assert_eq!(defaults_of(&day_one_with(199)), [Pick::Idle, Pick::Keep]);
-        assert_eq!(defaults_of(&day_one_with(200)), [long_count(), Pick::Keep]);
+    fn on_day_1_neither_topic_is_marked_whatever_the_purse() {
+        for purse in [199, 200, 800] {
+            let sim = day_one_with(purse);
+            assert_eq!(sim.offers(BenchId(0)).len(), 2, "{purse}");
+            assert_eq!(defaults_of(&sim), [None, Some(Pick::Keep)], "{purse}");
+        }
+    }
+
+    #[test]
+    fn on_day_15_the_second_topic_is_not_marked() {
+        let mut sim = testkit::home();
+        testkit::start_day1(&mut sim);
+        testkit::run_quietly_to_tick(&mut sim, af_home::time::dawn_of(15));
+        let storm_salt = JobChoice::Research {
+            discovery: "PLA-2d".into(),
+        };
+        assert_eq!(sim.offers(BenchId(0)), [storm_salt]);
+        assert_eq!(defaults_of(&sim), [None, Some(Pick::Keep)]);
+    }
+
+    #[test]
+    fn a_bench_without_a_free_job_has_nothing_marked() {
+        let sim = both_free(None);
+        let mut data = sim.data().clone();
+        data.jobs.hall_jobs[1] = vec![JobKind::Research];
+        let sim = testkit::from_state(data, sim.setup().clone(), testkit::state_of(&sim));
+        assert_eq!(sim.offers(BenchId(1)).len(), 1);
+        assert_eq!(defaults_of(&sim), [Some(ready_pick("PLA-2c.Planet")), None]);
     }
 
     #[test]
@@ -4288,7 +4319,7 @@ mod tests {
         }
         let panel = bench_panel(&sim, &HomeText::builtin().unwrap()).unwrap();
         assert_eq!(words_of(&panel.rows[0], &long_count()).meta, None);
-        assert_eq!(panel.rows[0].default_pick(), &long_count());
+        assert_eq!(panel.rows[0].default_pick(), Some(&long_count()));
     }
 
     #[test]

@@ -207,7 +207,17 @@ pub(super) struct ContinueButton;
 /// The Bench panel; `picks` are Bench 1's and Bench 2's picks, the defaults at first.
 #[derive(Component)]
 pub struct BenchPanelCard {
-    pub picks: [Pick; 2],
+    pub picks: [Option<Pick>; 2],
+}
+
+impl BenchPanelCard {
+    /// Both Benches' picks, once each has one.
+    fn chosen(&self) -> Option<[Pick; 2]> {
+        match &self.picks {
+            [Some(first), Some(second)] => Some([first.clone(), second.clone()]),
+            _ => None,
+        }
+    }
 }
 
 /// One pick on the panel: the row of its Bench and what it picks.
@@ -349,6 +359,7 @@ pub fn add_cards(app: &mut App) {
                 open_say_card,
                 reopen_the_bench_panel_when_a_job_ends.run_if(not(replaying)),
                 show_the_bench_picks,
+                name_the_assign_button,
                 hold_the_clock_while_the_bench_panel_is_open
                     .run_if(any_with_component::<BenchPanelCard>),
                 show_the_free_use_panel_again,
@@ -835,13 +846,50 @@ fn show_the_bench_picks(
     };
     for (option, mut skin) in &mut options {
         skin.set_if_neq(Skin::Card {
-            chosen: panel.picks[option.row] == option.pick,
+            chosen: panel.picks[option.row].as_ref() == Some(&option.pick),
         });
     }
 }
 
+/// "Assign both Benches" waits, disabled and saying "Pick a job", until each Bench has its pick
+/// (owner 24/12/2026).
+fn name_the_assign_button(
+    mut commands: Commands,
+    look: Res<HomeLook>,
+    panels: Query<&BenchPanelCard, Changed<BenchPanelCard>>,
+    buttons: Query<Entity, With<AssignButton>>,
+    children: Query<&Children>,
+    mut texts: Query<&mut Text>,
+) {
+    let Ok(panel) = panels.single() else {
+        return;
+    };
+    let ready = panel.chosen().is_some();
+    let words = look.text.line(if ready {
+        "bench_panel.assign"
+    } else {
+        "bench_panel.pick_a_job"
+    });
+    for button in &buttons {
+        match ready {
+            true => commands.entity(button).remove::<InteractionDisabled>(),
+            false => commands.entity(button).insert(InteractionDisabled),
+        };
+        relabel(button, words, &children, &mut texts);
+    }
+}
+
+/// Rewrites the words on `button`.
+fn relabel(button: Entity, words: &str, children: &Query<&Children>, texts: &mut Query<&mut Text>) {
+    for label in children.iter_descendants(button) {
+        if let Ok(mut text) = texts.get_mut(label) {
+            words.clone_into(&mut text.0);
+        }
+    }
+}
+
 /// "Assign both Benches" sends the picks' commands in one frame and closes the panel. An untouched
-/// free Bench sends its first job.
+/// free Bench sends its first free job.
 fn assign_the_bench_picks(
     _activate: On<Activate>,
     mut commands: Commands,
@@ -849,7 +897,10 @@ fn assign_the_bench_picks(
     mut game: ResMut<HomeGame>,
 ) {
     for (panel, card) in &panels {
-        let actions = panel_commands(&game.sim, &card.picks);
+        let Some(picks) = card.chosen() else {
+            continue;
+        };
+        let actions = panel_commands(&game.sim, &picks);
         game.outbox.extend(actions);
         commands.entity(panel).despawn();
     }
@@ -863,7 +914,7 @@ fn spawn_bench_panel(
     panel: &BenchPanel,
     was_fixed: &str,
 ) {
-    let picks = panel.rows.each_ref().map(|row| row.default_pick().clone());
+    let picks = panel.rows.each_ref().map(|row| row.default_pick().cloned());
     let card = spawn_raised_card(
         commands,
         BENCH_PANEL_WIDTH_PX,
@@ -977,7 +1028,7 @@ fn spawn_bench_options(
                     row: index,
                     pick: pick.clone(),
                 },
-                choice_card(node, pick == row.default_pick()),
+                choice_card(node, row.default_pick() == Some(pick)),
             ))
             .observe(pick_bench_option)
             .id();
@@ -1886,11 +1937,7 @@ fn name_the_picked_seal_on_confirm(
             Some(_) => commands.entity(confirm).remove::<InteractionDisabled>(),
             None => commands.entity(confirm).insert(InteractionDisabled),
         };
-        for label in children.iter_descendants(confirm) {
-            if let Ok(mut text) = texts.get_mut(label) {
-                text.0.clone_from(&words);
-            }
-        }
+        relabel(confirm, &words, &children, &mut texts);
     }
 }
 
@@ -3243,6 +3290,37 @@ mod tests {
             action: HomeAction::NameQuietArea { area: Area::Planet },
         };
         assert_eq!(game(&app).log.commands, [named]);
+    }
+
+    #[test]
+    fn a_bench_with_no_free_job_waits_for_the_players_pick() {
+        let staged = staged_save("say_people_win");
+        let mut data = staged.data().clone();
+        data.jobs.hall_jobs[0] = vec![];
+        let sim = from_state(data, staged.setup().clone(), state_of(&staged));
+        let mut app = home_app_with(sim);
+        add_cards(&mut app);
+        app.update();
+        // The Say card's Continue opens the Bench panel.
+        tap(&mut app, KeyCode::Enter);
+        app.update();
+        let assign = the_one::<AssignButton>(&mut app);
+        assert!(app.world().get::<InteractionDisabled>(assign).is_some());
+        assert!(texts_under::<BenchPanelCard>(&mut app).contains(&"Pick a job".to_owned()));
+        tap(&mut app, KeyCode::Enter);
+        assert_eq!(count::<BenchPanelCard>(&mut app), 1);
+
+        let idle = bench_option(&mut app, 0, &Pick::Idle);
+        app.world_mut().trigger(Activate { entity: idle });
+        app.update();
+        let words = texts_under::<BenchPanelCard>(&mut app);
+        assert!(
+            words.contains(&"Assign both Benches".to_owned()),
+            "{words:?}"
+        );
+        tap(&mut app, KeyCode::Enter);
+        app.update();
+        assert_eq!(count::<BenchPanelCard>(&mut app), 0);
     }
 
     #[test]
