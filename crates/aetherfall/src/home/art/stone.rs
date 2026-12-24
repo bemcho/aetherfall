@@ -54,7 +54,7 @@ use crate::{
     pause::pause_closed,
 };
 use border::{Border, Borders, IncomingMaps, Seam, Side, WearsBorderMaterial};
-use grain::{GrainMaps, Grains, StoneGrain};
+use grain::{Grain, GrainMaps, Grains, StoneGrain};
 use joints::{DeepJoints, JointSheet, Relief, Reliefs};
 use near::NearAndFar;
 
@@ -950,7 +950,10 @@ fn swap_in_stone(
         let family = map.and_then(|map| map.family);
         let relief = additions.reliefs.of(material, family);
         let grain = (map.is_some() || border.is_some())
-            .then(|| additions.grains.of(material))
+            .then(|| {
+                let grain = Grain::of_stone(family, name);
+                additions.grains.of(material, grain)
+            })
             .flatten();
         let laying = map.map(|map| map.laying);
         let Some(variation) = look.variation(laying, border, relief, grain) else {

@@ -2,9 +2,12 @@
 //! rock (`near_stone.wesl`). It is laid over the finished stone by the world's position, so
 //! it needs no map of its own for each stone.
 //!
-//! Its two maps come with the city's release. They go into two texture slots of the standard
-//! material that no stone of the city fills, so the grain adds no binding; a stone that has a map of
-//! its own there keeps it and gets no grain.
+//! There are two grains: a rough one on what is walked on, and a subtle one on everything built
+//! ([`Grain`]). A release with one of them only wears it on every stone.
+//!
+//! The two maps of a grain come with the city's release. They go into two texture slots of the
+//! standard material that no stone of the city fills, so the grain adds no binding; a stone that has
+//! a map of its own there keeps it and gets no grain.
 //!
 //! **Off** with its own row on the Game tab ([`StoneGrain`]), and without the weathered stone. A
 //! release that lists no such maps is drawn as without this module and says so once.
@@ -40,12 +43,56 @@ pub(super) const SOURCE: &str = include_str!("../../../../../../assets/shaders/n
 /// Set for a stone that wears the grain.
 pub(super) const GRAIN_DEF: &str = "STONE_GRAIN";
 
-/// The slopes and the height, bright high, with red 1 everywhere.
-const RELIEF: &str = "modules/maps/near-stone-relief.ktx2";
-/// Grey, warmth, roughness and openness, each around 0.5.
-const SURFACE: &str = "modules/maps/near-stone-surface.ktx2";
+/// The stone family that is paving, in `STONE_FAMILIES`.
+const PAVING: &str = "flags";
+/// How the names of the great stairs' materials begin. Their steps wear the maps of walls.
+const STAIRS: &str = "Stairs |";
 
-/// The grain's two maps, which every stone shares.
+/// Which grain a stone wears.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Grain {
+    /// Rough, so that nobody slips: squares, alleys and stairs.
+    Floor,
+    /// Subtle: walls, copings, columns and bare rock.
+    Building,
+}
+
+impl Grain {
+    /// The grain of a stone with the shared maps of `family` whose material is called `name`.
+    pub(super) fn of_stone(family: Option<&str>, name: Option<&str>) -> Self {
+        let is_stairs = name.is_some_and(|name| name.starts_with(STAIRS));
+        if family == Some(PAVING) || is_stairs {
+            Self::Floor
+        } else {
+            Self::Building
+        }
+    }
+
+    fn other(self) -> Self {
+        match self {
+            Self::Floor => Self::Building,
+            Self::Building => Self::Floor,
+        }
+    }
+
+    /// The slopes and the height, bright high, with red 1 everywhere.
+    fn relief(self) -> &'static str {
+        match self {
+            Self::Floor => "modules/maps/floor-stone-relief.ktx2",
+            Self::Building => "modules/maps/near-stone-relief.ktx2",
+        }
+    }
+
+    /// Grey, warmth, roughness and openness, each around 0.5.
+    fn surface(self) -> &'static str {
+        match self {
+            Self::Floor => "modules/maps/floor-stone-surface.ktx2",
+            Self::Building => "modules/maps/near-stone-surface.ktx2",
+        }
+    }
+}
+
+/// The two maps of a grain, which all its stones share.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct GrainMaps {
     relief: Handle<Image>,
@@ -53,13 +100,19 @@ pub(super) struct GrainMaps {
 }
 
 impl GrainMaps {
-    /// The maps of a release, from `shared_map`, which knows its maps by their path. A release
-    /// with only one of them has no grain.
-    fn of_release(shared_map: impl Fn(&str) -> Option<Handle<Image>>) -> Option<Self> {
-        Some(Self {
-            relief: shared_map(RELIEF)?,
-            surface: shared_map(SURFACE)?,
-        })
+    /// The maps of `grain` in a release, from `shared_map`, which knows its maps by their path. A
+    /// release without both of them gives those of the other grain.
+    fn of_release(
+        grain: Grain,
+        shared_map: impl Fn(&str) -> Option<Handle<Image>>,
+    ) -> Option<Self> {
+        let maps_of = |grain: Grain| {
+            Some(Self {
+                relief: shared_map(grain.relief())?,
+                surface: shared_map(grain.surface())?,
+            })
+        };
+        maps_of(grain).or_else(|| maps_of(grain.other()))
     }
 
     /// Bevy reads the occlusion slot itself and finds 1. It would march through the depth slot, so
@@ -89,14 +142,14 @@ pub(super) struct Grains<'w, 's> {
 }
 
 impl Grains<'_, '_> {
-    /// What the grain can be drawn by on `material`: both its slots have to be free. The first time
-    /// that the city lists no maps for it is told of.
-    pub(super) fn of(&mut self, material: &StandardMaterial) -> Option<GrainMaps> {
+    /// What `grain` can be drawn by on `material`: both its slots have to be free. The first time
+    /// that the city lists no maps for any grain is told of.
+    pub(super) fn of(&mut self, material: &StandardMaterial, grain: Grain) -> Option<GrainMaps> {
         if material.occlusion_texture.is_some() || material.depth_map.is_some() {
             return None;
         }
         let city = self.city.as_ref()?;
-        let maps = GrainMaps::of_release(|path| city.shared_map(&in_the_city(path)));
+        let maps = GrainMaps::of_release(grain, |path| city.shared_map(&in_the_city(path)));
         if maps.is_none() && !std::mem::replace(&mut *self.has_told_of_a_city_without, true) {
             info!("City grain: the city lists no maps for it, its stone stays plain up close");
         }
@@ -259,7 +312,7 @@ mod tests {
 
     use super::super::super::is_watched;
     use super::super::tests::{
-        log_on_this_thread, logged_by, mesh, source, stone_app, switch, weathered,
+        log_on_this_thread, logged_by, mesh, named_mesh, source, stone_app, switch, weathered,
     };
     use super::super::{Stone, StoneKey, add_compiled_in_shaders};
     use super::*;
@@ -274,23 +327,70 @@ mod tests {
     };
 
     const LABEL: &str = "Fine stone grain";
+    const ALL_MAPS: [&str; 4] = [
+        "modules/maps/near-stone-relief.ktx2",
+        "modules/maps/near-stone-surface.ktx2",
+        "modules/maps/floor-stone-relief.ktx2",
+        "modules/maps/floor-stone-surface.ktx2",
+    ];
     const RELIEF_MAP: Handle<Image> = uuid_handle!("7c1d3c52-93a8-4a9e-8b1e-54f0b7d2c6a9");
     const SURFACE_MAP: Handle<Image> = uuid_handle!("1f0a6a5e-6d0b-4c12-8d27-0c4b9a1e7f31");
 
     #[test]
-    fn a_release_has_the_grain_only_with_both_maps() {
-        let relief = |path: &str| (path == RELIEF).then_some(RELIEF_MAP);
-        let surface = |path: &str| (path == SURFACE).then_some(SURFACE_MAP);
-
-        assert_eq!(GrainMaps::of_release(|_| None), None);
-        assert_eq!(GrainMaps::of_release(relief), None);
-        assert_eq!(GrainMaps::of_release(surface), None);
-        let both = GrainMaps::of_release(|path| relief(path).or_else(|| surface(path)));
-        let expected = GrainMaps {
+    fn a_release_has_a_grain_only_with_both_its_maps_and_lends_it_to_the_other() {
+        use Grain::{Building, Floor};
+        let maps_of = |grain: Grain, listed: &[&str]| {
+            let shared_map = |path: &str| {
+                let map = if path.ends_with("relief.ktx2") {
+                    RELIEF_MAP
+                } else {
+                    SURFACE_MAP
+                };
+                listed.contains(&path).then_some(map)
+            };
+            GrainMaps::of_release(grain, shared_map)
+        };
+        let both = Some(GrainMaps {
             relief: RELIEF_MAP,
             surface: SURFACE_MAP,
-        };
-        assert_eq!(both, Some(expected));
+        });
+
+        for grain in [Floor, Building] {
+            assert_eq!(maps_of(grain, &[]), None);
+            assert_eq!(maps_of(grain, &[grain.relief()]), None);
+            assert_eq!(maps_of(grain, &[grain.surface()]), None);
+            let mixed = [grain.relief(), grain.other().surface()];
+            assert_eq!(maps_of(grain, &mixed), None, "halves of two grains");
+            for listed in [grain, grain.other()] {
+                let maps = [listed.relief(), listed.surface()];
+                assert_eq!(maps_of(grain, &maps), both, "{grain:?} from {listed:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn paving_and_the_great_stairs_are_floors_and_all_other_stone_is_building() {
+        let table = [
+            (Some("flags"), Some("Houses | Paving"), Grain::Floor),
+            (Some("flags"), None, Grain::Floor),
+            (
+                Some("ashlar"),
+                Some("Stairs | Travertine.001"),
+                Grain::Floor,
+            ),
+            (Some("coping"), Some("Stairs | Lime"), Grain::Floor),
+            (Some("coping"), Some("Houses | Lime"), Grain::Building),
+            (Some("ashlar"), Some("Retaining stone"), Grain::Building),
+            (Some("bank-rock"), None, Grain::Building),
+            (None, Some("Limestone"), Grain::Building),
+        ];
+        for (family, name, expected) in table {
+            assert_eq!(
+                Grain::of_stone(family, name),
+                expected,
+                "{family:?} {name:?}"
+            );
+        }
     }
 
     fn load(app: &App, map: &AssetPath<'static>) -> Handle<Image> {
@@ -306,10 +406,10 @@ mod tests {
         app.insert_resource(NewCity::holding(maps));
     }
 
-    /// The stone pieces, the stone off, with a city that lists the grain's maps.
+    /// The stone pieces, the stone off, with a city that lists the maps of both grains.
     fn city_app() -> App {
         let mut app = stone_app(&[]);
-        list_maps(&mut app, &[RELIEF, SURFACE]);
+        list_maps(&mut app, &ALL_MAPS);
         app
     }
 
@@ -332,8 +432,8 @@ mod tests {
         StoneKey::from(&weathered(app, mesh).extension).grained
     }
 
-    fn assert_grained(app: &App, mesh: Entity, why: &str) {
-        let maps = [RELIEF, SURFACE].map(|map| Some(in_the_city(map).to_string()));
+    fn assert_grained(app: &App, mesh: Entity, grain: Grain, why: &str) {
+        let maps = [grain.relief(), grain.surface()].map(|map| Some(in_the_city(map).to_string()));
         assert_eq!(slots_of(app, mesh), maps, "{why}");
         let layers = weathered(app, mesh).base.max_parallax_layer_count;
         assert_eq!(layers, 0.0, "{why}: Bevy would march through the slot");
@@ -348,16 +448,17 @@ mod tests {
     #[test]
     fn laid_stone_and_bare_rock_have_the_grain_and_the_row_switches_it() {
         let mut app = city_app();
-        let walls = ["flags", "bank-rock"].map(|family| wall(&mut app, family));
+        let stones = [("flags", Grain::Floor), ("bank-rock", Grain::Building)]
+            .map(|(family, worn)| (wall(&mut app, family), worn));
         switch(&mut app, SurfaceDetail::Procedural);
 
         for grain in [StoneGrain::On, StoneGrain::Off, StoneGrain::On] {
             app.insert_resource(grain);
             app.update();
-            for wall in walls {
+            for (stone, worn) in stones {
                 match grain {
-                    StoneGrain::On => assert_grained(&app, wall, "on"),
-                    StoneGrain::Off => assert_plain(&app, wall, "off"),
+                    StoneGrain::On => assert_grained(&app, stone, worn, "on"),
+                    StoneGrain::Off => assert_plain(&app, stone, "off"),
                 }
             }
         }
@@ -374,7 +475,7 @@ mod tests {
             let late = wall(&mut app, "flags");
             app.update();
             match grain {
-                StoneGrain::On => assert_grained(&app, late, "on"),
+                StoneGrain::On => assert_grained(&app, late, Grain::Floor, "on"),
                 StoneGrain::Off => assert_plain(&app, late, "off"),
             }
         }
@@ -445,6 +546,37 @@ mod tests {
                 assert_eq!(slots_of(&app, wall), expected, "{grain:?}");
                 assert!(!is_grained(&app, wall), "{grain:?}");
             }
+        }
+    }
+
+    #[test]
+    fn the_great_stairs_wear_the_floors_grain_beside_a_wall_of_the_same_maps() {
+        let mut app = city_app();
+        let steps = source(&mut app, "city://modules/maps/coping-colour.ktx2");
+        let stairs = named_mesh(&mut app, &steps, "Stairs | Lime");
+        let wall = wall(&mut app, "coping");
+
+        switch(&mut app, SurfaceDetail::Procedural);
+
+        assert_grained(&app, stairs, Grain::Floor, "the stairs");
+        assert_grained(&app, wall, Grain::Building, "the wall");
+    }
+
+    #[test]
+    fn a_city_with_one_grain_wears_it_on_every_stone() {
+        let scratch = Scratch::new("city-grain-one-listed");
+        for listed in [Grain::Building, Grain::Floor] {
+            let mut app = stone_app(&[]);
+            log_on_this_thread(&mut app);
+            list_maps(&mut app, &[listed.relief(), listed.surface()]);
+            let stones = ["flags", "ashlar"].map(|family| wall(&mut app, family));
+
+            let log = logged_by(&scratch, || switch(&mut app, SurfaceDetail::Procedural));
+
+            for stone in stones {
+                assert_grained(&app, stone, listed, "the only one");
+            }
+            assert_eq!(log.matches("City grain:").count(), 0, "{log}");
         }
     }
 
