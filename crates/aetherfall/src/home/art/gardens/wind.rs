@@ -17,8 +17,8 @@
 //! A tree of [`CROWNS`] that throws no shadow is shaded by its own crown in the fragment stage.
 //!
 //! While a plant's shadow comes in or goes out it wears the twin of its material (`casting.rs`),
-//! whose shadow maps are thinned by the plant's tag. A camera draws the twin as it draws the plain
-//! material.
+//! whose shadow maps fill, or empty, by the plant's tag while its painted shade is whole. A camera
+//! draws the twin as it draws the plain material.
 //!
 //! The material is bindless like `StandardMaterial`, so that the plants share their bind groups:
 //! Bevy works once for each group in each pass, and the gardens have a material for every species
@@ -561,7 +561,7 @@ mod tests {
     };
 
     use super::super::{
-        casting::OWN_SHADE,
+        casting::{MAP_STEPS, OWN_SHADE, PAINT_STEPS},
         layout::{Tier, discover_gardens_folder, read_release},
         planting::swaying_bounds,
     };
@@ -593,37 +593,90 @@ mod tests {
         1.0 - t * t * (3.0 - 2.0 * t)
     }
 
+    /// `painted_share` of `garden_motion.wesl`.
+    fn painted_share(tag: u32) -> f32 {
+        tag.min(PAINT_STEPS) as f32 / PAINT_STEPS as f32
+    }
+
     /// `own_shade` of `garden_motion.wesl` for a plant with `tag`, where the whole own shade leaves
     /// `under_the_whole` of the sun.
     fn sun_left_with(tag: u32, under_the_whole: f32) -> f32 {
-        let own_shade_left = tag.min(OWN_SHADE) as f32 / OWN_SHADE as f32;
-        1.0 - own_shade_left * (1.0 - under_the_whole)
+        1.0 - painted_share(tag) * (1.0 - under_the_whole)
     }
 
     /// Bevy's `DITHER_THRESHOLD_MAP` (`pbr_functions.wesl`), which the shader takes from there.
     const DITHER_THRESHOLD_MAP: [u32; 4] = [0x0a02_0800, 0x060e_040c, 0x0901_0b03, 0x050d_070f];
 
+    /// `empty_texels` of `garden_motion.wesl`.
+    fn empty_texels(tag: u32) -> u32 {
+        tag.max(PAINT_STEPS) - PAINT_STEPS
+    }
+
     /// `is_thinned_away` of `garden_motion.wesl`.
-    fn is_thinned_away(column: u32, row: u32, own_shade_left: u32) -> bool {
+    fn is_thinned_away(column: u32, row: u32, tag: u32) -> bool {
         let threshold = (DITHER_THRESHOLD_MAP[(row % 4) as usize] >> ((column % 4) * 8)) & 0xff;
-        own_shade_left + threshold >= OWN_SHADE
+        empty_texels(tag) + threshold >= MAP_STEPS
+    }
+
+    /// How many of each 4 by 4 texels of a thinned shadow map a plant with `tag` leaves empty.
+    fn texels_left_empty(tag: u32) -> u32 {
+        let empty = (0..MAP_STEPS).filter(|texel| is_thinned_away(texel % 4, texel / 4, tag));
+        empty.count() as u32
+    }
+
+    /// The share of the sun that a thinned shadow map lets through to a leaf of a plant with `tag`,
+    /// where the whole map lets through `under_the_whole`.
+    fn map_lets_through(tag: u32, under_the_whole: f32) -> f32 {
+        let filled = (MAP_STEPS - texels_left_empty(tag)) as f32 / MAP_STEPS as f32;
+        1.0 - filled * (1.0 - under_the_whole)
     }
 
     #[test]
-    fn the_crowns_shade_goes_with_the_tag_from_whole_to_none() {
-        for (tag, left) in [(OWN_SHADE, 0.2), (OWN_SHADE / 2, 0.6), (0, 1.0)] {
+    fn the_crowns_shade_is_whole_while_the_map_fills_and_then_goes_with_the_tag() {
+        for (tag, left) in [
+            (OWN_SHADE, 0.2),
+            (PAINT_STEPS, 0.2),
+            (PAINT_STEPS / 2, 0.6),
+            (0, 1.0),
+        ] {
             assert!((sun_left_with(tag, 0.2) - left).abs() < 1e-6, "tag {tag}");
         }
     }
 
-    /// What the crown's paint gives up, the shadow map takes over.
     #[test]
-    fn a_thinned_map_leaves_empty_as_many_of_16_texels_as_the_tag_says() {
-        for own_shade_left in 0..=OWN_SHADE {
-            let empty = (0..16)
-                .filter(|texel| is_thinned_away(texel % 4, texel / 4, own_shade_left))
-                .count();
-            assert_eq!(empty, own_shade_left as usize);
+    fn a_thinned_map_leaves_a_texel_empty_for_each_step_of_the_tag_above_the_paints() {
+        for tag in 0..=OWN_SHADE {
+            assert_eq!(
+                texels_left_empty(tag),
+                tag.saturating_sub(PAINT_STEPS),
+                "tag {tag}"
+            );
+        }
+    }
+
+    /// `sun_penumbra.wesl` multiplies the crown's painted shade by what the shadow map says, so a
+    /// leaf that both darken must not have half of each at once.
+    #[test]
+    fn a_leaf_is_never_brighter_on_the_way_than_at_the_brighter_end() {
+        const SHADES: [f32; 3] = [0.0, 0.5, 1.0];
+        for (map_shade, paint_shade) in SHADES
+            .into_iter()
+            .flat_map(|map| SHADES.map(|paint| (map, paint)))
+        {
+            let sun = |tag| {
+                sun_left_with(tag, 1.0 - paint_shade) * map_lets_through(tag, 1.0 - map_shade)
+            };
+            let (paint_alone, map_alone) = (1.0 - paint_shade, 1.0 - map_shade);
+            let shades = format!("map {map_shade}, paint {paint_shade}");
+            assert_eq!(sun(OWN_SHADE).to_bits(), paint_alone.to_bits(), "{shades}");
+            assert_eq!(sun(0).to_bits(), map_alone.to_bits(), "{shades}");
+            for tag in 0..=OWN_SHADE {
+                let left = sun(tag);
+                assert!(
+                    left <= paint_alone.max(map_alone),
+                    "{shades}, tag {tag}: {left}"
+                );
+            }
         }
     }
 
@@ -2000,11 +2053,17 @@ mod tests {
     /// The shader's functions that `mirror` and the crown's tests repeat, as they were when those
     /// were written. A change to one of them is made there too, and then here. The constants are checked by their
     /// values.
-    const MIRRORED_FUNCTIONS: [&str; 9] = [
-        r"fn is_thinned_away(texel: vec4<f32>, own_shade_left: u32) -> bool {
+    const MIRRORED_FUNCTIONS: [&str; 11] = [
+        r"fn painted_share(tag: u32) -> f32 {
+    return f32(min(tag, PAINT_STEPS)) / f32(PAINT_STEPS);
+}",
+        r"fn empty_texels(tag: u32) -> u32 {
+    return max(tag, PAINT_STEPS) - PAINT_STEPS;
+}",
+        r"fn is_thinned_away(texel: vec4<f32>, tag: u32) -> bool {
     let coords = vec2<u32>(floor(texel.xy)) % 4u;
     let threshold = (DITHER_THRESHOLD_MAP[coords.y] >> (coords.x * 8u)) & 0xffu;
-    return own_shade_left + threshold >= OWN_SHADE;
+    return empty_texels(tag) + threshold >= MAP_STEPS;
 }",
         r"fn in_model_units(to_sun: vec3<f32>, instance: u32) -> vec3<f32> {
     let world_from_local = mesh_functions::get_world_from_local(instance);
@@ -2093,12 +2152,13 @@ mod tests {
     fn the_shader_takes_the_crowns_steps_as_the_tests_do() {
         let shader = shader_text();
         for step in [
-            format!("const OWN_SHADE: u32 = {OWN_SHADE}u;"),
+            format!("const PAINT_STEPS: u32 = {PAINT_STEPS}u;"),
+            format!("const MAP_STEPS: u32 = {MAP_STEPS}u;"),
             "return 1.0 - in.own_shade_left * smoothstep(in.sun_way.x, in.sun_way.y, way);".into(),
             "out.in_crown = (resting - wind.crown_middle) / out.crown_radii;".into(),
-            "min(mesh_functions::get_tag(vertex_in.instance_index), OWN_SHADE);".into(),
-            "out.own_shade_left = f32(own_shade_left) / f32(OWN_SHADE);".into(),
-            "select(vec2<f32>(0.0), vec2<f32>(wind.sun_to, wind.shade_from), own_shade_left > 0u);"
+            "let tag = mesh_functions::get_tag(vertex_in.instance_index);".into(),
+            "out.own_shade_left = painted_share(tag);".into(),
+            "out.sun_way = select(vec2<f32>(0.0), vec2<f32>(wind.sun_to, wind.shade_from), tag > 0u);"
                 .into(),
         ] {
             assert!(shader.contains(&step), "the shader changed: {step}");

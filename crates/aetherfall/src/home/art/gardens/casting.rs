@@ -8,11 +8,15 @@
 //! A plant that throws no shadow has none on itself either, and a tree would lose its dark side. So
 //! it carries a tag instead by which `garden_motion.wesl` shades it with its own crown.
 //!
-//! A shadow comes in and goes out over [`FADE`], and the crown's painted shade goes and comes with
-//! it. The tag says how many steps of that shade are left, and the sun's shadow maps thin the plant
-//! by the same steps. For that time the plant and its stand-in wear the twins of their materials
-//! (`warming.rs`), so that no plant at rest pays for it. A shadow still switches at once where no
-//! twin is ready, at a planting and for a camera that has only just opened.
+//! A shadow comes in and goes out over [`FADE`], one shade after the other, by the plant's tag,
+//! which counts from [`OWN_SHADE`] down to none. Coming in, the sun's shadow maps fill first, under
+//! the whole painted shade of the crown; then the painted shade goes, under the whole shadow. Going
+//! out is the same way back. With both half way at once the dark side of a tree would light up, for
+//! the sun on a leaf is the one multiplied by the other.
+//!
+//! For that time the plant and its stand-in wear the twins of their materials (`warming.rs`), so
+//! that no plant at rest pays for it. A shadow still switches at once where no twin is ready, at a
+//! planting and for a camera that has only just opened.
 //!
 //! While a close mesh throws a shadow it has a stand-in for the coarser shadow maps
 //! (`shadow_maps.rs`).
@@ -48,12 +52,17 @@ const CHUNK_RADIUS_M: f32 = CELL_M * FRAC_1_SQRT_2 + 1.0;
 /// metres are three pictures.
 const FADE: Duration = Duration::from_millis(500);
 
-/// The tag of a plant that has the whole of its crown's own shade, and so the number of the tag's
-/// steps: `OWN_SHADE` of `garden_motion.wesl`.
-pub(super) const OWN_SHADE: u32 = 16;
+/// The tag's steps in which the crown's painted shade goes, under the whole shadow:
+/// `PAINT_STEPS` of `garden_motion.wesl`.
+pub(super) const PAINT_STEPS: u32 = 16;
+/// The tag's steps in which the sun's shadow maps fill, under the whole painted shade, one for
+/// each texel of Bevy's dither: `MAP_STEPS` of `garden_motion.wesl`.
+pub(super) const MAP_STEPS: u32 = 16;
+/// The tag of a plant that has the whole of its crown's own shade and no shadow.
+pub(super) const OWN_SHADE: u32 = PAINT_STEPS + MAP_STEPS;
 
-/// On a plant that throws no shadow. The two go on and off together: a plant has either the shadow
-/// map's shade or its own.
+/// On a plant that throws no shadow. At rest the two go on and off together: a plant has either the
+/// shadow map's shade or its own.
 #[derive(Bundle)]
 pub(super) struct ThrowsNoShadow {
     not_a_caster: NotShadowCaster,
@@ -478,7 +487,7 @@ mod tests {
 
     const NEAREST_LIMIT_M: f32 = REACH_M * (1.0 - SPREAD);
     const FAR_AWAY: Vec3 = Vec3::new(5000.0, 0.0, 0.0);
-    /// A quarter of the time a shadow takes to come in: four steps of the tag.
+    /// A quarter of the time a shadow takes to come in: eight steps of the tag.
     const QUARTER: Duration = Duration::from_millis(125);
 
     fn camera_at(world: &mut World, at: Vec3) -> Entity {
@@ -698,11 +707,12 @@ mod tests {
         wears_twin: false,
     };
 
-    /// A shadow on its way, with `shade_left` sixteenths of the crown's own shade.
-    const fn on_its_way(shade_left: u32) -> Shows {
+    /// A shadow on its way, with its tag at `tag`: above [`PAINT_STEPS`] the map is still filling,
+    /// below it the painted shade is going.
+    const fn on_its_way(tag: u32) -> Shows {
         Shows {
             casts: true,
-            tag: Some(shade_left),
+            tag: Some(tag),
             wears_twin: true,
         }
     }
@@ -811,24 +821,24 @@ mod tests {
     }
 
     #[test]
-    fn a_shadow_comes_in_over_half_a_second_while_the_crowns_shade_goes() {
+    fn a_shadow_comes_in_over_half_a_second_and_then_the_crowns_shade_goes() {
         let mut scene = Scene::seen_from(FAR_AWAY);
         assert_eq!(scene.shows(scene.tree), NO_SHADOW);
         scene.look_from(Vec3::ZERO);
         assert_eq!(
             scene.quarters(4),
-            [on_its_way(12), on_its_way(8), on_its_way(4), FULL_SHADOW]
+            [on_its_way(24), on_its_way(16), on_its_way(8), FULL_SHADOW]
         );
     }
 
     #[test]
-    fn a_shadow_goes_out_over_half_a_second_while_the_crowns_shade_comes() {
+    fn a_shadow_goes_out_over_half_a_second_after_the_crowns_shade_has_come() {
         let mut scene = Scene::seen_from(Vec3::ZERO);
         assert_eq!(scene.shows(scene.tree), FULL_SHADOW);
         scene.look_from(FAR_AWAY);
         assert_eq!(
             scene.quarters(4),
-            [on_its_way(4), on_its_way(8), on_its_way(12), NO_SHADOW]
+            [on_its_way(8), on_its_way(16), on_its_way(24), NO_SHADOW]
         );
     }
 
@@ -836,13 +846,13 @@ mod tests {
     fn a_plant_that_turns_back_half_way_goes_on_from_where_it_is() {
         let mut scene = Scene::seen_from(FAR_AWAY);
         scene.look_from(Vec3::ZERO);
-        assert_eq!(scene.quarters(2), [on_its_way(12), on_its_way(8)]);
+        assert_eq!(scene.quarters(2), [on_its_way(24), on_its_way(16)]);
         scene.look_from(FAR_AWAY);
-        assert_eq!(scene.quarters(1), [on_its_way(12)]);
+        assert_eq!(scene.quarters(1), [on_its_way(24)]);
         scene.look_from(Vec3::ZERO);
         assert_eq!(
             scene.quarters(3),
-            [on_its_way(8), on_its_way(4), FULL_SHADOW]
+            [on_its_way(16), on_its_way(8), FULL_SHADOW]
         );
     }
 
@@ -850,7 +860,7 @@ mod tests {
     fn a_stand_in_fades_with_its_plant_and_lives_until_the_shadow_is_gone() {
         let mut scene = Scene::seen_from(FAR_AWAY).with_a_stand_in();
         scene.look_from(Vec3::ZERO);
-        for expected in [on_its_way(12), on_its_way(8), on_its_way(4), FULL_SHADOW] {
+        for expected in [on_its_way(24), on_its_way(16), on_its_way(8), FULL_SHADOW] {
             scene.frame(QUARTER);
             let [stand_in] = scene.stand_ins()[..] else {
                 panic!("one stand-in coming in, to show {expected:?}");
@@ -858,7 +868,7 @@ mod tests {
             assert_eq!(scene.shows(stand_in), expected);
         }
         scene.look_from(FAR_AWAY);
-        for expected in [on_its_way(4), on_its_way(8), on_its_way(12)] {
+        for expected in [on_its_way(8), on_its_way(16), on_its_way(24)] {
             scene.frame(QUARTER);
             let [stand_in] = scene.stand_ins()[..] else {
                 panic!("one stand-in going out, to show {expected:?}");
@@ -924,7 +934,7 @@ mod tests {
         assert_eq!(scene.quarters(1), [NO_SHADOW], "while it goes to the card");
         let materials = scene.world.resource::<Assets<GardenMaterial>>();
         assert_eq!(materials.get(&scene.twin).unwrap().base.emissive, glow);
-        assert_eq!(scene.quarters(1), [on_its_way(12)]);
+        assert_eq!(scene.quarters(1), [on_its_way(24)]);
     }
 
     #[test]

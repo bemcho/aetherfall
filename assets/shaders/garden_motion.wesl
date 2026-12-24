@@ -337,19 +337,36 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 // through the crown to a leaf says how much of the sun is left there. The leaf's place is its
 // resting one, so the wind does not move the shade.
 //
-// While its shadow comes in or goes out, its tag says how many steps of that shade are left, and the
-// sun's shadow maps have the rest of its shadow. `OWN_SHADE` of casting.rs is all the steps: a
-// plant without a tag has none left.
-const OWN_SHADE: u32 = 16u;
+// While its shadow comes in or goes out, its tag counts one shade after the other: from
+// `OWN_SHADE` of casting.rs down to `PAINT_STEPS` the sun's shadow maps fill under the whole own
+// shade, and from there down to 0 the own shade goes under the whole shadow. With both half way at
+// once the dark side would light up, for `sun_penumbra.wesl` multiplies the one by the other. A
+// plant without a tag has the shadow alone.
+const PAINT_STEPS: u32 = 16u;
+// As many as the texels of Bevy's 4 by 4 dither.
+const MAP_STEPS: u32 = 16u;
 
-// Whether a thinned plant leaves this texel of a shadow map empty: of each 4 by 4 it leaves as many
-// as it has steps of its own shade, in the dots of Bevy's own dither. `tests::is_thinned_away` of
+// The share of its own shade that a plant with `tag` is painted with. `tests::painted_share` of
 // wind.rs is its twin.
+@if(!PREPASS_PIPELINE)
+fn painted_share(tag: u32) -> f32 {
+    return f32(min(tag, PAINT_STEPS)) / f32(PAINT_STEPS);
+}
+
+// How many of each 4 by 4 texels of a thinned shadow map a plant with `tag` leaves empty.
+// `tests::empty_texels` of wind.rs is its twin.
 @if(PREPASS_PIPELINE && THINNED_SHADOW)
-fn is_thinned_away(texel: vec4<f32>, own_shade_left: u32) -> bool {
+fn empty_texels(tag: u32) -> u32 {
+    return max(tag, PAINT_STEPS) - PAINT_STEPS;
+}
+
+// Whether a thinned plant leaves this texel of a shadow map empty, in the dots of Bevy's own
+// dither. `tests::is_thinned_away` of wind.rs is its twin.
+@if(PREPASS_PIPELINE && THINNED_SHADOW)
+fn is_thinned_away(texel: vec4<f32>, tag: u32) -> bool {
     let coords = vec2<u32>(floor(texel.xy)) % 4u;
     let threshold = (DITHER_THRESHOLD_MAP[coords.y] >> (coords.x * 8u)) & 0xffu;
-    return own_shade_left + threshold >= OWN_SHADE;
+    return empty_texels(tag) + threshold >= MAP_STEPS;
 }
 
 @if(PREPASS_PIPELINE && THINNED_SHADOW)
@@ -399,7 +416,7 @@ struct PlantVertexOutput {
     // `sun_to` and `shade_from`; both 0 on a plant without own shade.
     @location(10) @interpolate(flat) sun_way: vec2<f32>,
     @location(11) @interpolate(flat) leaf_shadow_softness: f32,
-    // The share of the own shade left: 1 on a plant that throws no shadow.
+    // The share of the own shade left: 1 on a plant that throws no shadow, and while the maps fill.
     @location(12) @interpolate(flat) own_shade_left: f32,
 }
 
@@ -430,9 +447,9 @@ fn vertex(vertex_in: Vertex) -> PlantVertexOutput {
     // A species without a crown has radii of 0.
     out.crown_radii = max(wind.crown_radii, vec3<f32>(0.001));
     out.in_crown = (resting - wind.crown_middle) / out.crown_radii;
-    let own_shade_left = min(mesh_functions::get_tag(vertex_in.instance_index), OWN_SHADE);
-    out.own_shade_left = f32(own_shade_left) / f32(OWN_SHADE);
-    out.sun_way = select(vec2<f32>(0.0), vec2<f32>(wind.sun_to, wind.shade_from), own_shade_left > 0u);
+    let tag = mesh_functions::get_tag(vertex_in.instance_index);
+    out.own_shade_left = painted_share(tag);
+    out.sun_way = select(vec2<f32>(0.0), vec2<f32>(wind.sun_to, wind.shade_from), tag > 0u);
     out.leaf_shadow_softness = wind.leaf_shadow_softness;
     return out;
 }
