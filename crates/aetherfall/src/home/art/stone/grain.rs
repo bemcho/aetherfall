@@ -1,6 +1,6 @@
 //! The fine grain of the city's stone from close by: the slopes, pores, spots and roughness of a
-//! scanned rock, and patches that feet have polished (`near_stone.wesl`). It is laid over the
-//! finished stone by the world's position, so it needs no map of its own for each stone.
+//! scanned rock (`near_stone.wesl`). It is laid over the finished stone by the world's position, so
+//! it needs no map of its own for each stone.
 //!
 //! The scan's two maps come with the city's release. They go into two texture slots of the standard
 //! material that no stone of the city fills, so the grain adds no binding; a stone that has a map of

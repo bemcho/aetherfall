@@ -1,6 +1,5 @@
 // The city's stone from close by (home/art/stone/grain.rs): the grain, pores and spots of a scanned
-// rock, and the patches feet have polished on level ground. Compiled into the game; city_stone.wesl
-// imports it.
+// rock. Compiled into the game; city_stone.wesl imports it.
 //
 // Its two maps lie in texture slots of the standard material that the city's stone leaves free, so
 // no binding is added:
@@ -48,12 +47,10 @@ const COARSE_SURFACE: f32 = 0.5;
 const LAYER_HEIGHT: f32 = 0.7;
 
 // The camera distances between which each part goes.
-const FINE_NEAR_M: f32 = 8.0;
-const FINE_FAR_M: f32 = 20.0;
-const COARSE_NEAR_M: f32 = 12.0;
-const COARSE_FAR_M: f32 = 28.0;
-const POLISH_NEAR_M: f32 = 30.0;
-const POLISH_FAR_M: f32 = 70.0;
+const FINE_NEAR_M: f32 = 12.0;
+const FINE_FAR_M: f32 = 28.0;
+const COARSE_NEAR_M: f32 = 20.0;
+const COARSE_FAR_M: f32 = 45.0;
 
 // Faces of the box projection with less weight are not sampled.
 const LEAST_WEIGHT: f32 = 0.02;
@@ -71,10 +68,7 @@ const DARKEST_PIT: f32 = 0.15;
 const GONE_AT_GLOSS: f32 = 0.30;
 const WHOLE_AT_GLOSS: f32 = 0.60;
 
-// Feet polish what lies level, in patches. No map tells where people walk: a tread and a roof
-// terrace are taken for walked, too.
-const POLISH_REPEAT_M: f32 = 80.0;
-const POLISH: f32 = 0.30;
+// No grain is smoother: in the shade the sky would show in it and turn the stone blue.
 const SMOOTHEST_STONE: f32 = 0.35;
 
 // A point of a surface with its screen derivatives, in metres.
@@ -264,21 +258,10 @@ fn grained(pbr_input: PbrInput, grain: Grain, face: vec3<f32>) -> PbrInput {
     // would catch the light and make it look hairy, so the slopes go as the edge leans.
     let level = abs(dot(out.N, face));
     out.N = tilted(out.N, grain.slope * pow(level, 4.0));
-    out.material.perceptual_roughness += grain.surface.z;
+    out.material.perceptual_roughness =
+        clamp(out.material.perceptual_roughness + grain.surface.z, SMOOTHEST_STONE, 1.0);
     out.diffuse_occlusion *= 1.0 + 2.0 * grain.surface.w;
     return out;
-}
-
-// How much feet have polished the stone here, 0 to 1: wide patches of the scan's own heights.
-fn polish_at(slot: u32, place: Place, normal: vec3<f32>) -> f32 {
-    let near = 1.0 - smoothstep(POLISH_NEAR_M, POLISH_FAR_M, place.away);
-    let level = smoothstep(0.85, 0.97, normal.y);
-    if near * level <= 0.0 {
-        return 0.0;
-    }
-    let bias = exp2(view.mip_bias) / POLISH_REPEAT_M;
-    let height = scan_texel(slot, place.p.xz / POLISH_REPEAT_M, place.px.xz * bias, place.py.xz * bias).relief.a;
-    return near * level * smoothstep(-0.1, 0.3, height - 0.5);
 }
 
 // The finished stone as it looks from this near. `face` is the mesh's own normal, without the maps',
@@ -295,15 +278,8 @@ fn near_stone(
         return pbr_input;
     }
     let shares = layer_shares(place.away) * on_the_face;
-    let polish = polish_at(slot, place, face) * on_the_face;
-    if max(shares.y, polish) <= 0.0 {
+    if shares.y <= 0.0 {
         return pbr_input;
     }
-    var out = pbr_input;
-    if shares.y > 0.0 {
-        out = grained(out, grain_at(slot, place, face, shares), face);
-    }
-    out.material.perceptual_roughness =
-        clamp(out.material.perceptual_roughness - POLISH * polish, SMOOTHEST_STONE, 1.0);
-    return out;
+    return grained(pbr_input, grain_at(slot, place, face, shares), face);
 }
