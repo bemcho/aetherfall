@@ -122,9 +122,11 @@ salt_steps="$salt_steps waitlog:ProjectDone\s.*PLA-2d:90 sleep:1 shot:tender"
 salt_steps="$salt_steps at:$middle_seal drag:1:0:0:0.1 sleep:0.5 shot:sealed"
 salt_steps="$salt_steps at:$tender_confirm drag:1:0:0:0.1"
 salt_steps="$salt_steps waitlog:TenderFiled\s\{\sfaction:\sTidewardens:15 sleep:1 shot:filed"
-# The proof paused Home, so Long Count is given at the held tick; 0 then runs on to day 11's dusk.
+# The proof paused Home, so Long Count is given at the held tick; 0 then runs on to the next dusk.
+# The clock runs while the first card is dragged, so Storm Salt is proved on day 10 or 11. Long Count
+# is the Month's fourth project, after the nets, Storm Salt and the nets again.
 salt_steps="$salt_steps $(pick_up "$long_count_card") key:0:0.1"
-salt_steps="$salt_steps waitlog:Home\s2580:\s$bench_1_works:30 shot:second-topic"
+salt_steps="$salt_steps waitlog:$bench_1_works,\sproject:\sProjectId\(4\):30 shot:second-topic"
 play "$salt_run" "$salt_steps" --new
 
 log="$(run_folder "$salt_run")/game.log"
