@@ -447,26 +447,27 @@ fn card_state_line(
         | DiscoveryState::Sealed
         | DiscoveryState::Docketed
         | DiscoveryState::Weighed
-        | DiscoveryState::Covenanted => proved_line(sim, &entry.id, state, text).to_owned(),
+        | DiscoveryState::Covenanted => proved_line(sim, &entry.id, text),
     }
 }
 
-/// The Month's one sealed case holds the first finding proved; a later one has no case to name,
-/// and while it is only proved its use is still to be chosen.
-fn proved_line<'a>(
-    sim: &HomeSim,
-    discovery: &str,
-    state: DiscoveryState,
-    text: &'a HomeText,
-) -> &'a str {
-    let cased = proved_findings(sim.ledger(), sim.data()).next();
-    text.line(if cased == Some(discovery) {
-        "tree_wall.proved"
-    } else if state == DiscoveryState::Proved {
-        "tree_wall.proved_use_at_dawn"
-    } else {
-        "tree_wall.proved_without_case"
-    })
+/// The Month's one sealed case holds the first finding proved; a later one names the area it was
+/// settled for, or says that its use is still to be chosen.
+fn proved_line(sim: &HomeSim, discovery: &str, text: &HomeText) -> String {
+    let ledger = sim.ledger();
+    if proved_findings(ledger, sim.data()).next() == Some(discovery) {
+        return text.line("tree_wall.proved").to_owned();
+    }
+    let settled = ledger
+        .quiet_says
+        .iter()
+        .find(|say| say.discovery == discovery);
+    match settled {
+        Some(say) => text
+            .line("tree_wall.proved_used_for")
+            .replace("{area}", area_name(say.area, text)),
+        None => text.line("tree_wall.proved_use_at_dawn").to_owned(),
+    }
 }
 
 /// "Running - Bench 1, 3 of 10", or "Running - paused, 3 of 10" while it has no Bench.
@@ -631,11 +632,11 @@ mod tests {
     }
 
     #[test]
-    fn a_second_finding_with_its_use_named_reads_proved() {
+    fn a_second_finding_names_the_area_it_is_used_for() {
         let mut sim = quiet_say_sim();
         act(&mut sim, HomeAction::NameQuietArea { area: Area::War });
         let cards = tree_cards(&sim, &HomeText::builtin().unwrap());
-        assert_eq!(cards[STORM_SALT].state_line, "Proved");
+        assert_eq!(cards[STORM_SALT].state_line, "Proved, used for War");
     }
 
     #[test]

@@ -176,7 +176,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("tree_wall.running", &["bench", "done", "needed"]),
     ("tree_wall.paused", &["done", "needed"]),
     ("tree_wall.proved", &[]),
-    ("tree_wall.proved_without_case", &[]),
+    ("tree_wall.proved_used_for", &["area"]),
     ("tree_wall.proved_use_at_dawn", &[]),
     ("tree_wall.locked", &[]),
     ("tree_wall.no_areas", &[]),

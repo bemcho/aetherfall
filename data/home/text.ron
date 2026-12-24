@@ -189,7 +189,7 @@
     "tree_wall.running": (text: "Running - Bench {bench}, {done} of {needed}", draft: true, source: "MOCK TreeWall"),
     "tree_wall.paused": (text: "Running - paused, {done} of {needed}", draft: true, source: "MOCK TreeWall"),
     "tree_wall.proved": (text: "Proved: the sealed case is at Bench 1's hall", draft: true, source: "MOCK TreeWall; V2 L1492"),
-    "tree_wall.proved_without_case": (text: "Proved", draft: true, source: "H2 repair 2: the one sealed case holds the first finding; awaits the lead's yes"),
+    "tree_wall.proved_used_for": (text: "Proved, used for {area}", draft: true, source: "lead 24/12/2026, H2 texts"),
     "tree_wall.proved_use_at_dawn": (text: "Proved. You choose its use at dawn.", draft: true, source: "lead 24/12/2026, H2 texts"),
     "tree_wall.locked": (text: "Locked - data only", draft: true, source: "MOCK TreeWall"),
     "tree_wall.no_areas": (text: "Already known: no areas to name", draft: true, source: "MOCK TreeWall"),

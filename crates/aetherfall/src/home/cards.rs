@@ -3349,8 +3349,7 @@ mod tests {
         assert!(!game(&app).sim.blocked());
     }
 
-    /// Long Count given to Bench 1 at the dawn of `from_day`: proved nine dusks later, too late
-    /// for the Weighing.
+    /// Long Count given to Bench 1 at the dawn of `from_day`, too late for the Weighing.
     fn long_count_given_at(from_day: af_home::time::Day) -> HomeSim {
         let mut sim = home();
         dismiss_start_card(&mut sim);
