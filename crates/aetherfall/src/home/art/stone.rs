@@ -117,8 +117,9 @@ struct StoneMap {
 }
 
 /// The map families that are stone or paving, with their blocks as the maps draw them. The `roof`
-/// family is copper. `hall-stone` and `hall-slate` are the engine halls' own stone.
-const STONE_FAMILIES: [(&str, Laying); 10] = [
+/// family is copper. `hall-stone` and `hall-slate` are the engine halls' own stone,
+/// `house-rift` is the rock of the Weigh House and `rock-floor` the bare rock between the alleys.
+const STONE_FAMILIES: [(&str, Laying); 12] = [
     ("ashlar", blocks(6, 12)),
     ("worn-ashlar", blocks(4, 8)),
     ("flags", blocks(7, 8)),
@@ -129,6 +130,8 @@ const STONE_FAMILIES: [(&str, Laying); 10] = [
     ("bank-rock", Laying::Unbroken),
     ("hall-stone", Laying::Unbroken),
     ("hall-slate", Laying::Unbroken),
+    ("house-rift", Laying::Unbroken),
+    ("rock-floor", Laying::Unbroken),
 ];
 
 /// The folders of the models whose own maps are looked at.
@@ -1350,6 +1353,8 @@ mod tests {
                 ("bank-rock", 0, 0),
                 ("hall-stone", 0, 0),
                 ("hall-slate", 0, 0),
+                ("house-rift", 0, 0),
+                ("rock-floor", 0, 0),
             ]
         );
         // Every second row is shifted, so an odd number would break the courses between repeats.

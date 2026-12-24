@@ -416,6 +416,8 @@ pub(super) mod tests {
                 ("bank-rock", None),
                 ("hall-stone", None),
                 ("hall-slate", None),
+                ("house-rift", None),
+                ("rock-floor", None),
             ]
         );
     }
