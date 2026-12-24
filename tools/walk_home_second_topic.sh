@@ -28,9 +28,10 @@ tables_run=home-second-tables
 
 # Screen points at 1280x720, as X:Y.
 # PLACE TO CHECK: shot choice. Long Count and Storm Salt are the third and fourth cards of the tier 2
-# row (tree_wall.rs: cards 150 px wide, 12 px apart, from x 78); y is inside a card, below the heading.
-long_count_card=477:340
-storm_salt_card=639:340
+# row (tree_wall.rs: held cards 108 px and topics 192 px wide, 12 px apart, from x 78);
+# y is inside a card, below the heading.
+long_count_card=414:340
+storm_salt_card=618:340
 # PLACE TO CHECK: shot choice. walk_home_question.sh drops its tile on this point of the wall's header.
 bench_1_target=220:207
 # PLACE TO CHECK: shot tender of run 2. The middle seal and Confirm of walk_home_call.sh's Tender card;

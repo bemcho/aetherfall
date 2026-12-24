@@ -58,7 +58,11 @@ const KEY_LINE_ROOM_PX: f32 = 50.0;
 const MIN_VIEWPORT_PX: f32 = 160.;
 const SCROLL_LINE_PX: f32 = 40.;
 const PANEL_MAX_WIDTH_PERCENT: f32 = 96.0;
-const CARD_WIDTH_PX: f32 = 150.0;
+const TIER_1_CARD_WIDTH_PX: f32 = 150.0;
+/// A card a Bench can research says what each area gets, so it takes the room its held neighbours
+/// can spare: the row is as wide as four equal cards.
+const TOPIC_CARD_WIDTH_PX: f32 = 192.0;
+const HELD_CARD_WIDTH_PX: f32 = 108.0;
 const FIELD_WIDTH_PX: f32 = 120.0;
 /// Leave two lines for the hint between Close and the first target.
 const TARGET_WIDTH_PX: f32 = 284.0;
@@ -71,10 +75,9 @@ const TARGET_HEIGHT_PX: f32 = 52.0;
 const TAG_HEIGHT_PX: f32 = 32.0;
 const GAP_PX: f32 = 8.0;
 const COLUMN_GAP_PX: f32 = CARD_INSET_PX;
-/// Tier 2 has the most cards of the two tiers.
-const CARDS_IN_WIDEST_TIER: f32 = 4.0;
+/// Tier 2, the wider of the two tiers: two held cards and two topics.
 const PLANETARY_WIDTH_PX: f32 =
-    CARDS_IN_WIDEST_TIER * CARD_WIDTH_PX + (CARDS_IN_WIDEST_TIER - 1.0) * SECTION_GAP_PX;
+    2.0 * HELD_CARD_WIDTH_PX + 2.0 * TOPIC_CARD_WIDTH_PX + 3.0 * SECTION_GAP_PX;
 const CARDS_AND_TILE_WIDTH_PX: f32 = PLANETARY_WIDTH_PX + COLUMN_GAP_PX + TILE_WIDTH_PX;
 /// The three columns side by side, inside the panel's padding and border.
 const PANEL_WIDTH_PX: f32 = CARDS_AND_TILE_WIDTH_PX
@@ -758,12 +761,45 @@ fn cards_row() -> impl Bundle {
     )
 }
 
+fn card_width_px(card: &CardView, is_topic: bool) -> f32 {
+    match (card.tier, is_topic) {
+        (_, true) => TOPIC_CARD_WIDTH_PX,
+        (2, false) => HELD_CARD_WIDTH_PX,
+        _ => TIER_1_CARD_WIDTH_PX,
+    }
+}
+
+/// The card's id and its name, on one line where both fit.
+fn spawn_card_heading(face: &mut ChildSpawnerCommands, wall: WallLook, card: &CardView) {
+    let row = Node {
+        flex_wrap: FlexWrap::Wrap,
+        align_items: AlignItems::Center,
+        column_gap: px(TITLE_TEXT_GAP_PX),
+        row_gap: px(TITLE_TEXT_GAP_PX),
+        ..default()
+    };
+    face.spawn((row, Pickable::IGNORE)).with_children(|row| {
+        row.spawn(styled_text(wall.theme, card.id.clone(), TextStyle::Figure))
+            .insert((TextLayout::no_wrap(), LineHeight::Px(CAPTION_LINE_PX)));
+        let mut name = row.spawn(styled_text(
+            wall.theme,
+            card.name.clone(),
+            TextStyle::CardTitle,
+        ));
+        name.insert(TextLayout::linebreak(LineBreak::WordBoundary));
+        if is_locked(wall.sim.data(), &card.id) {
+            name.insert(TextColor(DISABLED_TEXT));
+        }
+    });
+}
+
 /// One card: id, name, a research topic's fiction label (R114), state, the common use's text and
 /// what each area gets or the areas in words. Only the card node takes the pointer, so a drag that
 /// begins anywhere on it drags the card.
 fn spawn_card(row: &mut ChildSpawnerCommands, wall: WallLook, card: &CardView) {
+    let is_topic = wall.sim.data().jobs.research.topic(&card.id).is_some();
     let node = Node {
-        width: px(CARD_WIDTH_PX),
+        width: px(card_width_px(card, is_topic)),
         flex_shrink: 0.0,
         flex_direction: FlexDirection::Column,
         row_gap: px(TITLE_TEXT_GAP_PX),
@@ -776,18 +812,8 @@ fn spawn_card(row: &mut ChildSpawnerCommands, wall: WallLook, card: &CardView) {
         .observe(release_card)
         .observe(assign_on_secondary_click)
         .with_children(|face| {
-            face.spawn(styled_text(wall.theme, card.id.clone(), TextStyle::Figure))
-                .insert((TextLayout::no_wrap(), LineHeight::Px(CAPTION_LINE_PX)));
-            let mut name = face.spawn(styled_text(
-                wall.theme,
-                card.name.clone(),
-                TextStyle::CardTitle,
-            ));
-            name.insert(TextLayout::linebreak(LineBreak::WordBoundary));
-            if is_locked(wall.sim.data(), &card.id) {
-                name.insert(TextColor(DISABLED_TEXT));
-            }
-            if wall.sim.data().jobs.research.topic(&card.id).is_some() {
+            spawn_card_heading(face, wall, card);
+            if is_topic {
                 let words = wall.text.line("fiction_label");
                 spawn_label_pill(
                     face,
@@ -1347,7 +1373,7 @@ mod tests {
     use af_home::{
         command::HomeRefusal,
         data::HomeData,
-        testkit::{home_with, run_to_tick, start_day1},
+        testkit::{home, home_with, run_to_tick, start_day1},
         time::dawn_of,
     };
     use bevy::{
@@ -2711,6 +2737,18 @@ mod tests {
     }
 
     #[test]
+    fn on_day_1_both_topics_are_read_whole_before_any_scrolling() {
+        let mut app = laid_out_wall(home());
+        let wall = panel_entity(&mut app);
+        let mut clear = bounds(&app, children(&app, wall)[1]);
+        clear.max.y = bounds(&app, children(&app, wall)[2]).min.y;
+        for id in ["PLA-2c", "PLA-2d"] {
+            let card = card_entity(&mut app, id);
+            assert_inside(bounds(&app, card), clear);
+        }
+    }
+
+    #[test]
     fn the_first_layout_at_the_end_restores_the_line_hidden_by_the_fade() {
         let mut app = laid_out_wall(day16(Some(test_pack())));
         let wall = panel_entity(&mut app);
@@ -2878,10 +2916,11 @@ mod tests {
         ] {
             let card = card_entity(&mut app, id);
             let face = children(&app, card);
-            assert_eq!(app.world().get::<Text>(face[0]).unwrap().0, id);
-            assert_eq!(bounds(&app, face[0]).height(), 18.0);
+            let shown_id = children(&app, face[0])[0];
+            assert_eq!(app.world().get::<Text>(shown_id).unwrap().0, id);
+            assert_eq!(bounds(&app, shown_id).height(), 18.0);
             if id == "PLA-2a" {
-                let body = bounds(&app, face[3]);
+                let body = bounds(&app, face[2]);
                 let two_lines = 2.0 * crate::ui_theme::CARD_BODY_LINE_PX;
                 assert!(body.height() >= two_lines);
                 assert_inside(
@@ -2985,17 +3024,24 @@ mod tests {
             let mut right = None;
             for &entity in children(&app, parent) {
                 let outer = bounds(&app, entity);
-                assert_eq!(outer.width(), 150.0);
+                let id = &app.world().get::<TreeCard>(entity).unwrap().0;
+                let width = match id.as_str() {
+                    "PLA-2a" | "PLA-2b" => 108.0,
+                    "PLA-2c" | "PLA-2d" => 192.0,
+                    _ => 150.0,
+                };
+                assert_eq!(outer.width(), width);
                 if let Some(edge) = right {
                     assert_eq!(outer.min.x - edge, 12.0);
                 }
                 right = Some(outer.max.x);
                 let face = children(&app, entity);
-                let name = bounds(&app, face[1]);
+                let shown_name = children(&app, face[0])[1];
+                let name = bounds(&app, shown_name);
                 assert!(matches!(name.height() as u32, 20..=21 | 40..=42));
-                let layout = app.world().get::<TextLayout>(face[1]).unwrap();
+                let layout = app.world().get::<TextLayout>(shown_name).unwrap();
                 assert_eq!(layout.linebreak, LineBreak::WordBoundary);
-                assert_eq!(bounds(&app, face[2]).min.y - name.max.y, 6.0);
+                assert_eq!(bounds(&app, face[1]).min.y - name.max.y, 6.0);
                 for &child in face {
                     assert_inside(bounds(&app, child), outer);
                     if let Some(parts) = app.world().get::<Children>(child) {
@@ -3007,7 +3053,7 @@ mod tests {
             }
         }
         let count = card_entity(&mut app, LONG_COUNT);
-        let badge = bounds(&app, children(&app, count)[2]);
+        let badge = bounds(&app, children(&app, count)[1]);
         assert!((20.0..=21.0).contains(&badge.height()));
     }
 
