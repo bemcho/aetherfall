@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use af_home::time::TICKS_PER_DAY;
 use bevy::{
     asset::RenderAssetUsages, ecs::schedule::SingleThreadedExecutor, shader::ShaderImport,
     state::app::StatesPlugin, time::TimeUpdateStrategy,
@@ -304,6 +305,28 @@ fn the_rooms_have_the_clocks_lamps_and_daylight_and_mirror_its_sky() {
 }
 
 #[test]
+fn the_same_hour_of_another_night_has_other_lamps() {
+    const FIVE_PAST_MIDNIGHT: HomeTick = TICKS_PER_DAY + 5;
+    let scratch = Scratch::new("tall-windows-nights");
+    let (mut app, glass) = home_with_a_pane(&scratch);
+    let mut lamps_at = |tick| {
+        stand_the_clock_at(&mut app, tick);
+        rooms_of(&app, glass).lamps
+    };
+
+    let first = lamps_at(FIVE_PAST_MIDNIGHT);
+    let second = lamps_at(FIVE_PAST_MIDNIGHT + TICKS_PER_DAY);
+
+    assert_ne!(first, second);
+    assert_eq!(first, Lamps::at(Hour(5.0), Night::at(FIVE_PAST_MIDNIGHT)));
+    assert_eq!(
+        second,
+        Lamps::at(Hour(5.0), Night::at(FIVE_PAST_MIDNIGHT + TICKS_PER_DAY))
+    );
+    assert_eq!(lamps_at(FIVE_PAST_MIDNIGHT), first);
+}
+
+#[test]
 fn a_clock_that_stands_writes_no_material() {
     let scratch = Scratch::new("tall-windows-still-hour");
     let (mut app, _) = home_with_a_pane(&scratch);
@@ -342,8 +365,8 @@ fn the_lamps_glide_to_the_next_tick_over_several_frames() {
     (0..100).for_each(|_| app.update());
     let last = rooms_of(&app, glass).lamps;
 
-    let tick = |tick: u16| Lamps::at(Hour(f32::from(tick)));
-    assert_eq!(last, tick(209));
+    let next = Lamps::at(Hour(209.0), Night::at(EVENING + 1));
+    assert_eq!(last, next);
     assert_ne!(first, last);
     assert_ne!(first, before);
 }
@@ -393,7 +416,8 @@ fn a_node_is_a_window_by_its_house_and_number() {
 
 #[test]
 fn a_room_grows_dark_faster_than_the_street() {
-    let day_at = |tick: u16| Lamps::at(Hour(f32::from(tick))).day_cd_m2 / DAY_CD_M2;
+    let day_at =
+        |tick: u16| Lamps::at(Hour(f32::from(tick)), Night::at(tick.into())).day_cd_m2 / DAY_CD_M2;
 
     assert_eq!(day_at(180), 1.0);
     assert!((day_at(190) - 0.28).abs() < 0.01, "{}", day_at(190));

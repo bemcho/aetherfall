@@ -27,7 +27,7 @@ use bevy::{
 };
 use gt_gpu::PipelineBacklog;
 
-use self::evening::{Hour, LAMPS, Lamp};
+use self::evening::{Hour, LAMPS, Lamp, Night};
 use super::{
     city::{self, NewCity},
     levels::{Family, Level},
@@ -106,7 +106,7 @@ impl Rooms {
     fn new(lit: Handle<Image>, day: Handle<Image>) -> Self {
         Self {
             surroundings: Surroundings::default(),
-            lamps: Lamps::at(Hour(0.0)),
+            lamps: Lamps::at(Hour(0.0), Night::at(0)),
             lit,
             day,
         }
@@ -133,8 +133,8 @@ struct Lamps {
 }
 
 impl Lamps {
-    fn at(hour: Hour) -> Self {
-        let shares = evening::shares(hour);
+    fn at(hour: Hour, night: Night) -> Self {
+        let shares = evening::shares(hour, night);
         Self {
             shares: std::array::from_fn(|at| Vec4::from_slice(&shares[at * 4..])),
             lit_cd_m2: LIT_CD_M2,
@@ -489,7 +489,7 @@ fn follow_the_hour(
     } else {
         Surroundings::of_the_hour(view.now(), metal::darkness(&game))
     };
-    let lamps = Lamps::at(hour);
+    let lamps = Lamps::at(hour, Night::at(game.sim.tick()));
     for pane in panes.0.values() {
         let is_stale = materials.get(pane).is_some_and(|material| {
             let rooms = &material.extension;
