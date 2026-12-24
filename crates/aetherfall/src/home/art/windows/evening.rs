@@ -32,12 +32,12 @@ pub(super) struct Hour(pub(super) f32);
 
 impl Hour {
     /// How long ago `earlier` was, at most a day.
-    fn since(self, earlier: f32) -> f32 {
+    pub(super) fn since(self, earlier: f32) -> f32 {
         (self.0 - earlier).rem_euclid(day())
     }
 }
 
-fn day() -> f32 {
+pub(super) fn day() -> f32 {
     f32::from(u16::try_from(TICKS_PER_DAY).expect("a day of 240 ticks"))
 }
 
@@ -121,7 +121,7 @@ impl Lamp {
 
 /// A number for `name` that has nothing in common with the one for a similar name (FNV-1a, stirred
 /// once more).
-fn scattered(name: &str) -> usize {
+pub(super) fn scattered(name: &str) -> usize {
     let hash = name.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
         (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
     });

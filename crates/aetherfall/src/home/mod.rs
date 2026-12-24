@@ -39,7 +39,7 @@ mod art {
     pub(super) mod surface;
     pub(super) mod turning;
     pub(super) mod water;
-    mod windows;
+    pub(super) mod windows;
 }
 #[cfg(test)]
 pub(crate) use art::sky::hold_sky_painting;
@@ -373,6 +373,7 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     art::hall_lights::add(app);
     art::turning::add(app);
     art::levels::add(app);
+    art::windows::add(app);
 }
 
 /// F3, temporary and for `--agent-playtest` only (owner, 2026-12-22: obsolete for players). The

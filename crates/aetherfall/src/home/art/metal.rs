@@ -87,7 +87,7 @@ pub(in crate::home) struct Surroundings {
 
 impl Surroundings {
     /// What the metals mirror in `daylight`: less of it the darker the night, and greyer.
-    fn of_the_hour(daylight: Daylight, darkness: f32) -> Self {
+    pub(super) fn of_the_hour(daylight: Daylight, darkness: f32) -> Self {
         let grey = NIGHT_GREY * darkness;
         Self {
             zenith: greyed(daylight.sky.zenith, grey),
@@ -105,7 +105,7 @@ fn greyed(colour: Vec3, share: f32) -> Vec3 {
 }
 
 /// 0 by day and 1 at night, by the Home clock.
-fn darkness(game: &HomeGame) -> f32 {
+pub(super) fn darkness(game: &HomeGame) -> f32 {
     1.0 - daylight_fraction(daylight_pm(tick_of_day(game.sim.tick())))
 }
 

@@ -24,6 +24,7 @@ use super::{
         sky::{self, LandMaterial, SkyMaterial},
         surface,
         water::{self, FlowMaterial, PondMaterial, StoneMaterial},
+        windows::{self, PaneMaterial},
     },
     toggle_preview,
 };
@@ -94,6 +95,9 @@ pub(crate) fn picture_pending(world: &mut World) -> Vec<&'static str> {
     if metal::pending(world) {
         pending.push("hall metals");
     }
+    if windows::pending(world) {
+        pending.push("tall windows");
+    }
     if water::ponds_pending(world) {
         pending.push("tower ponds");
     }
@@ -143,11 +147,12 @@ pub(crate) fn picture_prepared(
         Option<&MeshMaterial3d<MetalMaterial>>,
         Option<&MeshMaterial3d<LandMaterial>>,
         Option<&MeshMaterial3d<PondMaterial>>,
+        Option<&MeshMaterial3d<PaneMaterial>>,
     ), Without<city::HeldForFirstPicture>>();
     let mut meshes = meshes.iter(world).peekable();
     let mut meshes_ready = meshes.peek().is_some();
     let mut textures_ready = true;
-    for (mesh, standard, sky, flow, stone, metal, land, pond) in meshes {
+    for (mesh, standard, sky, flow, stone, metal, land, pond, pane) in meshes {
         meshes_ready = meshes_ready && mesh_ready(mesh.0.id());
         let (kind, id, textures) = if let Some(handle) = standard {
             let material = world.resource::<Assets<StandardMaterial>>().get(&handle.0);
@@ -203,6 +208,19 @@ pub(crate) fn picture_prepared(
                     textures_ready
                         && textures_uploaded(&m.base, &uploaded)
                         && uploaded(m.extension.ripples().id())
+                }),
+            )
+        } else if let Some(handle) = pane {
+            let material = world.resource::<Assets<PaneMaterial>>().get(&handle.0);
+            (
+                "PaneMaterial",
+                handle.0.id().untyped(),
+                material.map(|m| {
+                    let [lit, day] = m.extension.pictures();
+                    textures_ready
+                        && textures_uploaded(&m.base, &uploaded)
+                        && uploaded(lit.id())
+                        && uploaded(day.id())
                 }),
             )
         } else {
