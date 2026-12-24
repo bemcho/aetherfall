@@ -1012,6 +1012,48 @@ fn the_cover_is_held_while_the_city_warms_up_and_the_city_fails_on_its_limit() {
     assert_eq!(root_visibility(&mut app), Some(Visibility::Hidden));
 }
 
+/// As behind a dark screen, where a window that waits for it gets one picture a second.
+#[test]
+fn a_city_that_gets_a_picture_a_second_is_not_given_up_while_its_parts_still_arrive() {
+    let scratch = Scratch::new("city-dark-screen");
+    let mut app = streaming_app(&scratch, HomeMode::RockCity, PLENTY);
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs(1)));
+    land(&mut app, 0..PARTS.len() - 1);
+
+    run_watched(&mut app, WAIT_LIMIT_S as usize + 10);
+    assert!(
+        matches!(city(&app).phase, Phase::Streaming),
+        "{:?}",
+        city(&app).failure
+    );
+
+    land(&mut app, PARTS.len() - 1..PARTS.len());
+    run_watched(&mut app, 2 * QUIET_FRAMES);
+    assert!(
+        matches!(city(&app).phase, Phase::Shown),
+        "{:?}",
+        city(&app).failure
+    );
+}
+
+#[test]
+fn a_computer_that_slept_while_the_city_loaded_does_not_fail_it() {
+    let scratch = Scratch::new("city-slept");
+    let mut app = streaming_app(&scratch, HomeMode::RockCity, PLENTY);
+    land(&mut app, 0..PARTS.len() - 1);
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs(
+        3_600,
+    )));
+
+    run_watched(&mut app, 2);
+
+    assert!(
+        matches!(city(&app).phase, Phase::Streaming),
+        "{:?}",
+        city(&app).failure
+    );
+}
+
 #[test]
 fn the_failure_names_the_phase_it_stopped_at() {
     let problem = CityProblem::TooSlow {
