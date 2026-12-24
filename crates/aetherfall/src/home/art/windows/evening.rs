@@ -3,9 +3,9 @@
 //! - **An evening** is the hours at which one lamp comes on and goes out, the same every day. There
 //!   are [`EVENINGS`] of them, of five kinds ([`KINDS`]): most windows light up at dusk and go dark
 //!   in the course of the night, some burn through it, some wake before sunrise, some stay dark.
-//! - **A night** has a few lamps of its own ([`wakings`]): long after bedtime a dark window lights
-//!   up for a while, now here and now there. Which ones follows from the number of the night, so
-//!   nights differ and the same night of the same save is the same again.
+//! - **A night** has a few lamps of its own ([`wakings`]): when most windows have gone dark, one
+//!   lights up for a while, now here and now there. Which, when and how many follow from the number
+//!   of the night, so nights differ and the same night of the same save is the same again.
 //! - **A house** delays all of its windows by the same few ticks, so houses wake as houses. Both
 //!   come from the house's name, so that neighbours have nothing in common and the light never
 //!   crosses the city as a wave.
@@ -32,13 +32,17 @@ const EVENING_PACE: Pace = Pace {
     going_out: 1.0,
 };
 
-/// How many lamps wake in a night. With this many, one or two in a hundred of the dark ones burn
-/// at a time.
-const WAKINGS: usize = 6;
-/// The first and the last tick at which one wakes.
-const WAKING_ON: [f32; 2] = [220.0, 252.0];
-/// How long it burns, in ticks: 6 to 9 seconds at 1x.
-const WAKING_LASTS: [f32; 2] = [24.0, 36.0];
+/// The fewest and the most lamps that wake in a night. With this many, about one in a hundred of
+/// the dark ones burns at a time.
+const WAKINGS: [u32; 2] = [5, 8];
+/// The first and the last tick at which one wakes: nearly three in four windows are dark by then, and the
+/// last has gone out again before the morning is bright.
+const WAKING_ON: [f32; 2] = [232.0, 264.0];
+/// How long it burns, in ticks: 4.5 to 7.5 seconds at 1x.
+const WAKING_LASTS: [f32; 2] = [18.0, 30.0];
+/// How long its window is dark before and after, in ticks: 4 seconds at 1x. A window that went out
+/// and at once came on again would blink.
+const DARK_AROUND_A_WAKING: f32 = 16.0;
 const WAKING_PACE: Pace = Pace {
     coming_up: 3.0,
     going_out: 3.0,
@@ -76,18 +80,34 @@ impl Night {
         Self((tick + TICKS_PER_DAY / 2) / TICKS_PER_DAY)
     }
 
-    /// A number of this night for the use `of` of its waking `waking`.
-    fn number(self, waking: usize, of: u8) -> usize {
-        let waking = waking.to_le_bytes();
-        scattered_bytes(self.0.to_le_bytes().into_iter().chain(waking).chain([of]))
+    /// How many lamps wake in it.
+    fn wakings(self) -> u32 {
+        let [fewest, most] = WAKINGS;
+        let more = self.number(0, Draw::HowMany) % (most - fewest + 1) as usize;
+        fewest + u32::try_from(more).expect("a handful")
+    }
+
+    /// The number that this night draws for its waking `waking`.
+    fn number(self, waking: u32, draw: Draw) -> usize {
+        let night = self.0.to_le_bytes().into_iter();
+        scattered_bytes(night.chain(waking.to_le_bytes()).chain([draw as u8]))
     }
 
     /// The same as a share, from 0 to 1.
-    fn share(self, waking: usize, of: u8) -> f32 {
+    fn share(self, waking: u32, draw: Draw) -> f32 {
         const STEPS: u16 = 1024;
-        let step = self.number(waking, of) % usize::from(STEPS);
+        let step = self.number(waking, draw) % usize::from(STEPS);
         f32::from(u16::try_from(step).expect("less than 1024")) / f32::from(STEPS)
     }
+}
+
+/// What a night draws a number for.
+#[derive(Clone, Copy, Debug)]
+enum Draw {
+    On,
+    Lasts,
+    Lamp,
+    HowMany,
 }
 
 /// The first and the last tick at which windows of a kind come on, and those at which they go out.
@@ -213,24 +233,23 @@ pub(super) fn shares(hour: Hour, night: Night) -> [f32; LAMPS] {
     shares
 }
 
-/// The lamps that wake in the dead of `night`, and when they burn then. One wakes after the other,
-/// each a lamp that is dark at that time and beside no other of them.
+/// The lamps that wake in the dead of `night`, and when they burn then. They come at no fixed beat,
+/// each a lamp that is dark for a good while before and after, and beside no other of them.
 fn wakings(night: Night) -> Vec<(Lamp, Span)> {
-    let mut awake: Vec<(Lamp, Span)> = Vec::with_capacity(WAKINGS);
-    for waking in 0..WAKINGS {
-        #[expect(clippy::cast_precision_loss, reason = "a handful")]
-        let on_way = (waking as f32 + night.share(waking, 0)) / WAKINGS as f32;
-        let on = between(WAKING_ON, on_way);
+    let mut awake: Vec<(Lamp, Span)> = Vec::new();
+    for waking in 0..night.wakings() {
+        let on = between(WAKING_ON, night.share(waking, Draw::On));
         let span = Span {
             on,
-            out: on + between(WAKING_LASTS, night.share(waking, 1)),
+            out: on + between(WAKING_LASTS, night.share(waking, Draw::Lasts)),
             pace: WAKING_PACE,
         };
-        let first = night.number(waking, 2) % LAMPS;
+        let first = night.number(waking, Draw::Lamp) % LAMPS;
         let sleeper = (0..LAMPS)
             .map(|asked| Lamp((first + asked * NEXT_LAMP) % LAMPS))
             .find(|&lamp| {
-                lamp.evening().all(|burning| !burning.meets(span))
+                lamp.evening()
+                    .all(|burning| burning.is_apart_from(span, DARK_AROUND_A_WAKING))
                     && awake
                         .iter()
                         .all(|&(other, _)| lamp != other && !lamp.is_next_to(other))
@@ -272,9 +291,11 @@ impl Span {
         }
     }
 
-    /// Whether both burn at some time, going out included. Both count their ticks from one noon.
-    fn meets(self, other: Self) -> bool {
-        self.on < other.out + other.pace.going_out && other.on < self.out + self.pace.going_out
+    /// Whether at least `dark` ticks lie between the two, going out included. Both count their ticks
+    /// from one noon.
+    fn is_apart_from(self, other: Self, dark: f32) -> bool {
+        self.on >= other.out + other.pace.going_out + dark
+            || other.on >= self.out + self.pace.going_out + dark
     }
 }
 
@@ -376,6 +397,22 @@ mod tests {
         ],
     ];
 
+    /// How many of the [`city`]'s windows burn at an hour, more than half bright.
+    const EVENING_BEFORE: [(f32, usize); 12] = [
+        (180.0, 11),
+        (184.0, 56),
+        (188.0, 112),
+        (193.25, 212),
+        (198.75, 309),
+        (203.25, 400),
+        (208.25, 454),
+        (213.25, 435),
+        (218.25, 369),
+        (222.75, 281),
+        (226.75, 214),
+        (229.75, 173),
+    ];
+
     fn lamps_of(&(house, windows): &(&str, usize)) -> Vec<Lamp> {
         (0..windows)
             .map(|number| Lamp::of_window(house, number))
@@ -423,29 +460,63 @@ mod tests {
         assert_eq!(Night::at(TICKS_PER_DAY * 3 / 2 - 1), Night(1));
     }
 
+    /// The evening that the owner liked, counted from [`KINDS`] and the houses' names outside this
+    /// code.
     #[test]
-    fn the_evening_is_the_same_with_and_without_the_nights_wakings() {
-        let last = u16::try_from(TICKS_PER_DAY).expect("240") - 24;
+    fn the_evening_the_owner_liked_is_the_same_every_night() {
+        let city = city();
+        let lit_at = |hour, night| {
+            let shares = shares(hour, night);
+            city.iter()
+                .filter(|lamp| shares[lamp.index()] > 0.5)
+                .count()
+        };
+
         for night in nights() {
-            for hour in hours(176, last) {
-                assert_eq!(shares(hour, night), evening_shares(hour), "{hour:?}");
+            for (tick, lit) in EVENING_BEFORE {
+                assert_eq!(lit_at(Hour(tick), night), lit, "{night:?} {tick}");
             }
         }
     }
 
     #[test]
-    fn every_night_a_few_dark_lamps_wake_one_after_the_other_and_never_side_by_side() {
+    fn a_lamp_wakes_only_when_most_windows_are_dark() {
+        let [first, _] = WAKING_ON;
+
+        assert!(lit(&city(), Hour(first)) < 0.3);
+        for (_, span) in nights().flat_map(wakings) {
+            assert!(span.on >= first, "{span:?}");
+        }
+    }
+
+    #[test]
+    fn a_woken_window_was_dark_for_a_while_and_is_dark_for_a_while_after() {
+        for night in nights() {
+            for (lamp, span) in wakings(night) {
+                let gone = span.out + span.pace.going_out;
+                for eighth in 0..16 * STEPS_IN_A_TICK {
+                    let apart = f32::from(eighth) / f32::from(STEPS_IN_A_TICK);
+                    for at in [span.on - apart, gone + apart] {
+                        let share = shares(Hour(at.rem_euclid(day())), night)[lamp.index()];
+                        assert!(
+                            share < 0.001,
+                            "{night:?} {lamp:?} {span:?} at {at}: {share}"
+                        );
+                    }
+                }
+                let burning = Hour((span.on + 5.0) % day());
+                assert_eq!(shares(burning, night)[lamp.index()], 1.0, "{night:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_night_wakes_a_handful_of_lamps_and_no_two_side_by_side() {
+        let [fewest, most] = WAKINGS.map(|count| count as usize);
         for night in nights() {
             let awake = wakings(night);
-            assert_eq!(awake.len(), WAKINGS, "{night:?}");
-            assert!(
-                awake.is_sorted_by(|(_, a), (_, b)| a.on < b.on),
-                "{night:?}"
-            );
-            for (at, &(lamp, span)) in awake.iter().enumerate() {
-                let hour = Hour((span.on + 5.0) % day());
-                assert_eq!(evening_shares(hour)[lamp.index()], 0.0, "{night:?}");
-                assert_eq!(shares(hour, night)[lamp.index()], 1.0, "{night:?}");
+            assert!((fewest..=most).contains(&awake.len()), "{night:?}");
+            for (at, &(lamp, _)) in awake.iter().enumerate() {
                 for &(other, _) in &awake[at + 1..] {
                     assert!(lamp != other && !lamp.is_next_to(other), "{night:?}");
                 }
@@ -456,13 +527,13 @@ mod tests {
     #[test]
     fn a_waking_lamp_burns_long_enough_to_be_calm() {
         for (_, span) in nights().flat_map(wakings) {
-            assert!((24.0..=36.0).contains(&(span.out - span.on)), "{span:?}");
+            assert!((18.0..=30.0).contains(&(span.out - span.on)), "{span:?}");
         }
     }
 
     #[test]
-    fn few_of_the_dark_lamps_burn_at_a_time_in_the_dead_of_night() {
-        for hour in hours(0, 8) {
+    fn about_one_in_a_hundred_of_the_dark_lamps_burns_in_the_dead_of_night() {
+        for hour in hours(12, 24) {
             let asleep = evening_shares(hour).map(|share| share == 0.0);
             let dark = asleep.iter().filter(|&&asleep| asleep).count();
             let woken: usize = nights()
@@ -476,7 +547,7 @@ mod tests {
                 .sum();
             // Of all dark lamps of the forty nights, in thousandths.
             let per_mille = woken * 1000 / (dark * nights().count());
-            assert!((8..=20).contains(&per_mille), "{hour:?}: {per_mille}");
+            assert!((7..=20).contains(&per_mille), "{hour:?}: {per_mille}");
         }
     }
 
@@ -503,6 +574,7 @@ mod tests {
             }
         }
         assert!(!Lamp(0).is_next_to(Lamp(0)));
+        assert!(!Lamp(0).is_next_to(Lamp(1)));
         assert!(!Lamp(0).is_next_to(Lamp(EVENINGS + NEXT_WINDOW)));
     }
 

@@ -6,7 +6,7 @@
 //!   is in the mesh's [`MeshTag`]: its room and its lamp.
 //! - **Its name.** A window's node, or one above it, is called `HOUSE.window-NN`. From that come its
 //!   room and its evening ([`evening`]), so both stay the same whatever the camera does.
-//! - **The hour.** [`clock_of`] alone says which clock the lamps follow. It steps four times a
+//! - **The hour.** [`clock_of`] and [`night_of`] alone say which clock the lamps follow. It steps four times a
 //!   second, so the panes glide after it ([`glided`]) and stand still when it stands.
 //! - **The way back.** A city without the rooms' pictures, or a shader that cannot be built, leaves
 //!   the panes on their plain amber material.
@@ -155,10 +155,14 @@ fn daylight_at(hour: Hour) -> f32 {
     at(tick).lerp(at(tick + 1), hour.0.fract())
 }
 
-/// The one place that says which clock the lamps follow.
+/// With [`night_of`] the one place that says which clock the lamps follow.
 fn clock_of(game: &HomeGame) -> Hour {
     let tick = u16::try_from(tick_of_day(game.sim.tick())).expect("a tick of the day");
     Hour(f32::from(tick))
+}
+
+fn night_of(game: &HomeGame) -> Night {
+    Night::at(game.sim.tick())
 }
 
 /// Where the panes are `elapsed_s` after they were at `shown`, on their way to the `clock`.
@@ -489,7 +493,7 @@ fn follow_the_hour(
     } else {
         Surroundings::of_the_hour(view.now(), metal::darkness(&game))
     };
-    let lamps = Lamps::at(hour, Night::at(game.sim.tick()));
+    let lamps = Lamps::at(hour, night_of(&game));
     for pane in panes.0.values() {
         let is_stale = materials.get(pane).is_some_and(|material| {
             let rooms = &material.extension;
