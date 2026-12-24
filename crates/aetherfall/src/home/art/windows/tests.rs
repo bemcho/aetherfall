@@ -306,7 +306,7 @@ fn the_rooms_have_the_clocks_lamps_and_daylight_and_mirror_its_sky() {
 
 #[test]
 fn the_same_hour_of_another_night_has_other_lamps() {
-    const FIVE_PAST_MIDNIGHT: HomeTick = TICKS_PER_DAY + 5;
+    const DEAD_OF_NIGHT: HomeTick = 228;
     let scratch = Scratch::new("tall-windows-nights");
     let (mut app, glass) = home_with_a_pane(&scratch);
     // From noon it is a jump, so that the panes do not glide there.
@@ -316,16 +316,16 @@ fn the_same_hour_of_another_night_has_other_lamps() {
         rooms_of(&app, glass).lamps
     };
 
-    let first = lamps_at(FIVE_PAST_MIDNIGHT);
-    let second = lamps_at(FIVE_PAST_MIDNIGHT + TICKS_PER_DAY);
+    let first = lamps_at(DEAD_OF_NIGHT);
+    let second = lamps_at(DEAD_OF_NIGHT + TICKS_PER_DAY);
 
     assert_ne!(first, second);
-    assert_eq!(first, Lamps::at(Hour(5.0), Night::at(FIVE_PAST_MIDNIGHT)));
+    assert_eq!(first, Lamps::at(Hour(228.0), Night::at(DEAD_OF_NIGHT)));
     assert_eq!(
         second,
-        Lamps::at(Hour(5.0), Night::at(FIVE_PAST_MIDNIGHT + TICKS_PER_DAY))
+        Lamps::at(Hour(228.0), Night::at(DEAD_OF_NIGHT + TICKS_PER_DAY))
     );
-    assert_eq!(lamps_at(FIVE_PAST_MIDNIGHT), first);
+    assert_eq!(lamps_at(DEAD_OF_NIGHT), first);
 }
 
 #[test]

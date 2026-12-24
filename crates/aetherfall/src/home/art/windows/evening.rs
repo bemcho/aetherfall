@@ -4,8 +4,9 @@
 //!   are [`EVENINGS`] of them, of five kinds ([`KINDS`]): most windows light up at dusk and go dark
 //!   in the course of the night, some burn through it, some wake before sunrise, some stay dark.
 //! - **A night** has a few lamps of its own ([`wakings`]): while the city goes to sleep, a window
-//!   that was dark lights up for a while, now here and now there, and is dark again before the dawn. Which, when and how many follow from the number
-//!   of the night, so nights differ and the same night of the same save is the same again.
+//!   that was dark lights up for a while, now here and now there, and is dark before the dawn.
+//!   Which, when and how many follow from the number of the night, so nights differ and the same
+//!   night of the same save is the same again.
 //! - **A house** delays all of its windows by the same few ticks, so houses wake as houses. Both
 //!   come from the house's name, so that neighbours have nothing in common and the light never
 //!   crosses the city as a wave.
@@ -33,7 +34,7 @@ const EVENING_PACE: Pace = Pace {
 };
 
 /// The fewest and the most lamps that wake in a night. With this many, about 18 of the city's
-/// windows light up, and three to five in a hundred of the dark lamps burn at a time.
+/// windows light up, and at most about five in a hundred of the dark lamps burn at a time.
 const WAKINGS: [u32; 2] = [11, 14];
 /// Between which ticks they wake, each in its own equal part of the time. The night ends at 240,
 /// and in the light of the dawn nobody would see them.
