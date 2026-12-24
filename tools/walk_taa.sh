@@ -36,10 +36,13 @@
 # of the part changed. Other things move there too, so a pair that passes does not show that its
 # subject moved: judge the pairs by eye.
 #
-# Live Home in today's light (golden light off), Gardens and Workshop steam High, four runs:
+# Live Home in today's light (golden light off), Gardens and Workshop steam High, five runs:
 #   live-smaa, live-taa: Reduce Motion, so that both see the same scene. Four stills of the opening
 #       view, then 222 m, the canal and 40 m, and a slow pan and orbit at the canal, each followed by
 #       four stills 0.5 s apart, then the settled picture and one more. Judged by the rules below.
+#   live-truth: SMAA at Render scale 2, where the game shows the mean of each four pixels, taken in
+#       linear light: what SMAA and TAA at 1x are both held to be near. The same canal, pan, orbit and
+#       40 m, each once settled, and no video.
 #   live-moving: TAA, motion on: the canal's water and the plants in the wind as pairs, a pan under
 #       way. A pair that is pixel for pixel the same fails. TAA's jitter alone makes two pictures
 #       differ, so a passing pair does not show that water or plants moved: judge them by eye.
@@ -60,6 +63,14 @@
 #   - mean colour of each 80 px tile of opening, at-222, canal and at-40: 5 levels. The run read 3.46,
 #     3.28 and 3.90 in opening, canal and at-40; job 9bf75b45 reads 4.61 in opening's tile 1120:1040,
 #     of the same fine edges as the next rule's, and 4.77 in at-40's 2240:240.
+#   - a tile over that in canal, at-40 or a move's settled pictures passes when it is at most 3 levels
+#     from live-truth. Added 24/12/2026, after job 1e7d24b9 read 5.90, 6.67, 6.59 and 5.62 there, all on
+#     the new city's paving. The 5 levels were set on the old city's flat stone. The new stone has grain,
+#     which SMAA at 1x loses and draws up to 3.2 % too light, while TAA reads its textures one level finer:
+#     those tiles were 4.2 to 5.9 levels from the truth under SMAA and 0.8 to 1.6 under TAA. Laid on those
+#     stills, 2 % darker fails in 32 tiles or more of each view, 3 % in 184, a ghost of a tenth in 139;
+#     2 % warmer fails in only 3 to 9. The truth fails the walk when it is missing, was not drawn by SMAA
+#     at 2x or shows another camera. Readings: aetherfall.worktrees/reports/taa-new-stone/READING.md
 #   - one tile of the opening view, 1200:1040, is held to 8 levels, and its smooth pixels, those that
 #     differ by at most 24 levels from every neighbour in both pictures, to 2. At least 10 % of the tile
 #     must be smooth. Thin brass rings, bright windows and blossoms before the cliff fill it, which TAA
@@ -96,9 +107,9 @@
 #     2.84, and a ghost of a tenth laid on it 7.06.
 #   - TAA's two settled pictures: at most 0.5 % of the pixels over 8 levels and 0.1 % over 20. The run's
 #     worst read 0.036 and 0.005 %.
-#   - in each 80 px tile: both settled pictures are at most 5 levels of mean colour from SMAA's, and TAA's
-#     two swing over 8 levels in at most 8 % of it, over 20 in 3 %. Set 22/12/2026, AFTER d5247f83 and
-#     d6d8645e read at most 2.98 levels, 0.59 and 0.31 %.
+#   - in each 80 px tile: both settled pictures are at most 5 levels of mean colour from SMAA's or 3 from
+#     live-truth's (above), and TAA's two swing over 8 levels in at most 8 % of it, over 20 in 3 %. Set
+#     22/12/2026, AFTER d5247f83 and d6d8645e read at most 2.98 levels, 0.59 and 0.31 %.
 #   - no two of TAA's six stills of a move are pixel for pixel the same.
 # live-moving: the two pictures of a pair are not pixel for pixel the same, and none of its five
 # pictures is of one colour, black or another.
@@ -217,8 +228,10 @@ held_stills='shot:opening sleep:0.7 shot:opening-2 sleep:0.7 shot:opening-3 slee
 # A slow pan and a slow orbit of 30 degrees, each followed by four stills 0.5 s apart, among which
 # the judge finds the camera at rest, then by the settled picture and one more, so that a move's
 # smear is told from TAA's shimmer.
+live_pan='at:1280:720 drag:2:-200:0:3:0.2'
 live_orbit='at:1280:720 drag:3:65:0:3:0.2'
-live_moves="at:1280:720 drag:2:-200:0:3:0.2
+live_to_40='scroll:5 sleep:3'
+live_moves="$live_pan
 shot:pan-after-1 sleep:0.5 shot:pan-after-2 sleep:0.5 shot:pan-after-3 sleep:0.5 shot:pan-after-4
 sleep:3 shot:pan-settled sleep:0.7 shot:pan-still
 $live_orbit
@@ -226,14 +239,18 @@ shot:orbit-after-1 sleep:0.5 shot:orbit-after-2 sleep:0.5 shot:orbit-after-3 sle
 sleep:3 shot:orbit-settled sleep:0.7 shot:orbit-still"
 declare -A live_steps=(
     [held]="$held_stills $live_to_222 shot:at-222 $live_to_canal shot:canal $live_moves
-        scroll:5 sleep:3 shot:at-40"
+        $live_to_40 shot:at-40"
+    [truth]="$live_to_222 $live_to_canal shot:canal $live_pan sleep:5 shot:pan-settled
+        $live_orbit sleep:5 shot:orbit-settled $live_to_40 shot:at-40"
     [moving]="$live_to_222 $live_to_canal shot:water-near-1 sleep:2 shot:water-near-2 $garden scroll:1 $key_pan
         $live_orbit sleep:1"
     [clouds]="shot:opening $live_to_222 shot:at-222"
 )
-# Each as NAME CHOICE DRAWN CLOUDS SCENE: the run's antialiasing, the line its log names it by, its
-# Clouds row and the steps it plays. Only the held runs take --reduce-motion.
+# Each as NAME CHOICE DRAWN CLOUDS SCENE SCALE PICTURE: the run's antialiasing, the line its log names
+# it by, its Clouds row, the steps it plays, and over 1x its Render scale with the scaled picture's
+# size. Only the held runs and the truth take --reduce-motion.
 live_runs=('live-smaa smaa Smaa off held' 'live-taa taa Taa off held'
+    'live-truth smaa Smaa off truth 2 5120x2880'
     'live-moving taa Taa off moving' 'live-clouds taa Taa high clouds')
 
 # Checks the grouped verify and sets the checkout, the walker and the save's source.
@@ -422,18 +439,20 @@ drawn_steps() {
     [ "$1" != Taa ] || printf ' %s' 'waitlog:(?:^|:\s)City\slook\sTAA\spass\sdrawn$:60'
 }
 
-# play_live_run NAME CHOICE DRAWN CLOUDS SCENE
+# play_live_run NAME CHOICE DRAWN CLOUDS SCENE [SCALE PICTURE]
 play_live_run() {
-    local name=$1 choice=$2 drawn=$3 clouds=$4 scene=$5
-    prepare_run "$name" "$choice" 1 "$clouds"
+    local name=$1 choice=$2 drawn=$3 clouds=$4 scene=$5 scale=${6:-1} picture=${7:-} video=(-V)
+    prepare_run "$name" "$choice" "$scale" "$clouds"
     run_flags=("${walk_still_flags[@]}")
-    [ "$scene" != held ] || run_flags+=(--reduce-motion)
-    play_run "$drawn" '' "$(drawn_steps "$drawn") $live_clear ${live_steps[$scene]}" -V
+    case $scene in held | truth) run_flags+=(--reduce-motion) ;; esac
+    [ "$scene" != truth ] || video=()
+    play_run "$drawn" "$(taa_scale_line "$scale" "$picture")" \
+        "$(drawn_steps "$drawn") $live_clear ${live_steps[$scene]}" "${video[@]}"
     grep -Fq 'Home golden light: Off' "$out/game.log" || fail "live Home was not in today's light in $out"
-    check_video
+    [ "$scene" = truth ] || check_video
 }
 
-# judge_live_pictures SMAA TAA MOVING DEFAULT: the first three each the folder and file name prefix
+# judge_live_pictures SMAA TAA TRUTH MOVING DEFAULT: the first four each the folder and file name prefix
 # of a run's pictures, DEFAULT as default_antialiasing names it.
 judge_live_pictures() {
     python3 -B - "$@" <<'PY' || fail 'live Home under TAA did not pass its pictures'
@@ -505,6 +524,13 @@ SETTLED_SWINGING_SHARE_MAX = 0.005
 SETTLED_GLARING_SHARE_MAX = 0.001
 # Mean colour, SMAA against TAA: of each tile, and of each still as a whole.
 TILE_COLOUR_LEVELS_MAX = 5.0
+# A tile further than that from SMAA passes at most so far from the truth, in the stills that have one.
+TRUE_TILE_LEVELS_MAX = 3.0
+TRUTH_OF = {
+    "canal": "canal",
+    "at-40": "at-40",
+    **{f"{move}-{moment}": f"{move}-settled" for move in ("pan", "orbit") for moment in SETTLED_MOMENTS},
+}
 # The tile of fine bright edges (the walk's header): its smooth pixels differ from every neighbour by at
 # most so many levels.
 FINE_EDGED_TILE = ("opening", (1200, 1040, 1280, 1120))
@@ -536,7 +562,7 @@ APART = {
 }
 UNPROVEN = "unproven: no walk has run with these rules"
 
-smaa, taa, moving, default = sys.argv[1:]
+smaa, taa, truth, moving, default = sys.argv[1:]
 stairs_tolerated = default != "Taa"
 failures = []
 
@@ -684,29 +710,62 @@ def judge_fine_edged_tile():
                         f"{SMOOTH_COLOUR_LEVELS_MAX:.2f}")
 
 
+def tile_colours_apart(first, second):
+    """How far apart the mean colour of each tile of two pictures is, by the tile's box."""
+    return {box: max(abs(a - b) for a, b in zip(*pair))
+            for box, *pair in zip(tile_boxes(), tile_means(first), tile_means(second))}
+
+
+def near_the_truth(shot, boxes):
+    """Those of the tiles whose colour under TAA is right though SMAA's differs."""
+    if not boxes or shot not in TRUTH_OF:
+        return []
+    from_truth = tile_colours_apart(picture(truth, TRUTH_OF[shot]), picture(taa, shot))
+    return [box for box in boxes if from_truth[box] <= TRUE_TILE_LEVELS_MAX]
+
+
 def worst_tile_colour(shot):
-    """How far apart the mean colour of the worst tile of a still is between SMAA and TAA, and where
-    that tile begins. The fine-edged tile has a rule of its own."""
-    under_smaa, under_taa = (tile_means(picture(run, shot)) for run in (smaa, taa))
-    apart = {box: max(abs(a - b) for a, b in zip(*pair))
-             for box, *pair in zip(tile_boxes(), under_smaa, under_taa) if (shot, box) != FINE_EDGED_TILE}
-    worst = max(apart, key=apart.get)
-    return apart[worst], place(worst)
+    """How far apart the mean colour of the worst tile of a still is between SMAA and TAA, where that
+    tile begins, and a note on the tiles left out as near the truth. The fine-edged tile has a rule of
+    its own."""
+    apart = tile_colours_apart(*(picture(run, shot) for run in (smaa, taa)))
+    apart.pop(FINE_EDGED_TILE[1] if shot == FINE_EDGED_TILE[0] else None, None)
+    right = near_the_truth(shot, [box for box, levels in apart.items() if levels > TILE_COLOUR_LEVELS_MAX])
+    note = ""
+    if right:
+        furthest = max(apart[box] for box in right)
+        note = (f"; {len(right)} more tile{'s' if len(right) > 1 else ''} up to {furthest:.2f} from SMAA and at "
+                f"most {TRUE_TILE_LEVELS_MAX:.2f} from the truth")
+    judged = {box: levels for box, levels in apart.items() if box not in right}
+    worst = max(judged, key=judged.get)
+    return judged[worst], place(worst), note
+
+
+def limit_reason(shot):
+    return f" and over {TRUE_TILE_LEVELS_MAX:.2f} from the truth" if shot in TRUTH_OF else ""
+
+
+def judge_the_truths_camera():
+    """Beside a truth of another view a tile could pass by chance."""
+    for shot in dict.fromkeys(TRUTH_OF.values()):
+        if not same_camera(picture(smaa, shot), picture(truth, shot)):
+            failures.append(f"the truth of {shot} shows another camera than SMAA's")
 
 
 def judge_view_colour(shot):
     """Each tile's mean colour and the whole still's, SMAA against TAA."""
-    worst, at = worst_tile_colour(shot)
+    worst, at, note = worst_tile_colour(shot)
     whole = colour_apart(shot, [(0, 0, 2560, 1440)])
     limit = tile_colour_limit(shot)
     print(f"walk-taa: {shot}: mean colour differs by {whole:.2f} levels over the view (limit "
           f"{VIEW_COLOUR_LEVELS_MAX:.2f}) and by {worst:.2f} in the worst tile, at {at} (limit {limit:.2f}), "
-          f"between SMAA and TAA; {UNPROVEN}")
+          f"between SMAA and TAA{note}; {UNPROVEN}")
     if whole > VIEW_COLOUR_LEVELS_MAX:
         failures.append(f"{shot}: mean colour differs by {whole:.2f} levels over the view, over "
                         f"{VIEW_COLOUR_LEVELS_MAX:.2f}")
     if worst > limit:
-        failures.append(f"{shot}: mean colour differs by {worst:.2f} levels in the tile at {at}, over {limit:.2f}")
+        failures.append(f"{shot}: mean colour differs by {worst:.2f} levels in the tile at {at}, over {limit:.2f}"
+                        f"{limit_reason(shot)}")
 
 
 def judge_sharpness():
@@ -953,12 +1012,12 @@ def judge_settled_against_smaa(move):
 
 def judge_settled_tile_colour(shot):
     """A hole that stays is small in a mean over the whole picture, and not in its tile's."""
-    worst, at = worst_tile_colour(shot)
+    worst, at, note = worst_tile_colour(shot)
     print(f"walk-taa: {shot}: mean colour differs by {worst:.2f} levels in the worst tile, at {at} (limit "
-          f"{TILE_COLOUR_LEVELS_MAX:.2f}), between SMAA and TAA; {UNPROVEN}")
+          f"{TILE_COLOUR_LEVELS_MAX:.2f}), between SMAA and TAA{note}; {UNPROVEN}")
     if worst > TILE_COLOUR_LEVELS_MAX:
         failures.append(f"{shot}: mean colour differs by {worst:.2f} levels in the tile at {at}, over "
-                        f"{TILE_COLOUR_LEVELS_MAX:.2f}")
+                        f"{TILE_COLOUR_LEVELS_MAX:.2f}{limit_reason(shot)}")
 
 
 def settled_pair(move):
@@ -1060,6 +1119,7 @@ def judge_life():
             failures.append(f"{scene} stood still")
 
 
+judge_the_truths_camera()
 judge_colours()
 for shot in STILLS:
     judge_view_colour(shot)
@@ -1096,11 +1156,12 @@ main() {
     done
     local -A pictures
     for entry in "${live_runs[@]}"; do
-        read -r name choice drawn clouds scene <<<"$entry"
-        play_live_run "$name" "$choice" "$drawn" "$clouds" "$scene"
+        read -r name choice drawn clouds scene scale picture <<<"$entry"
+        play_live_run "$name" "$choice" "$drawn" "$clouds" "$scene" "$scale" "$picture"
         pictures[$name]="$out/$tag"
     done
-    judge_live_pictures "${pictures[live-smaa]}" "${pictures[live-taa]}" "${pictures[live-moving]}" \
+    judge_live_pictures "${pictures[live-smaa]}" "${pictures[live-taa]}" "${pictures[live-truth]}" \
+        "${pictures[live-moving]}" \
         "$default"
     printf '%s\n' 'walk-taa: compare the owner-* stills and the videos up to owner-end first, by eye.' \
         'walk-taa: then the live-* videos, for trails behind the moves, water, plants and clouds.'
