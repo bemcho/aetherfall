@@ -31,11 +31,13 @@ const TRACK_FILE: &str = "track.csv";
 ///
 /// - `elapsed_s`: the time spent at Home, as in `frames.csv`.
 /// - `frame_ms`, `fps`: the real time since the frame before began, and 1000 over it, not
-///   smoothed. A frame of no time has no rate.
+///   smoothed. A frame of no time has no rate. What a place costs stands a row or more after the
+///   camera came there.
 /// - `camera_x`, `camera_y`, `camera_z`: the translation of the camera's `Transform`.
 /// - `focus_x`, `focus_y`, `focus_z`: the point the camera looks at, as in `spots.csv` and the
 ///   shot files. Both places are the world's metres, +Y up, written as they are.
-/// - `yaw_deg`, `pitch_deg`, `distance_m`, `hour_after_dawn`: as in `spots.csv`.
+/// - `yaw_deg`, `pitch_deg`, `distance_m`, `hour_after_dawn`: as in `spots.csv`. The first three are
+///   the view the camera is heading for: its place trails them in a zoom and is lifted over roofs.
 const TRACK_HEADER: &str = "elapsed_s,frame_ms,fps,camera_x,camera_y,camera_z,focus_x,focus_y,\
      focus_z,yaw_deg,pitch_deg,distance_m,hour_after_dawn";
 /// The columns of `track.csv` that are empty in a frame without a camera.

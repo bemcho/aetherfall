@@ -727,6 +727,7 @@ mod tests {
             .map(|row| row.split(',').next().unwrap())
             .collect();
         let frame_times: Vec<String> = frame_rows(&run).into_iter().map(|(_, time)| time).collect();
+        assert!(!times.is_empty(), "City frames");
         assert_eq!(times, frame_times);
         let last: Vec<&str> = track.lines().last().unwrap().split(',').collect();
         assert!(last.iter().all(|column| !column.is_empty()), "{last:?}");
@@ -760,16 +761,17 @@ mod tests {
         frames(&mut app, 20);
         choose(&mut app, "gfx_leaf_shadows", "soft");
         choose(&mut app, "gfx_leaf_shadows", "soft");
+        choose(&mut app, "gfx_scale", "2");
         let run = quit(&mut app, &scratch);
 
         let blocks = settings_blocks(&run);
-        let [(first_s, first), (second_s, second)] = &blocks[..] else {
-            panic!("two blocks, got {blocks:?}");
+        let [(first_s, first), (second_s, second), (third_s, third)] = &blocks[..] else {
+            panic!("three blocks, got {blocks:?}");
         };
-        assert!(second_s > first_s, "{first_s} then {second_s}");
+        assert!(first_s < second_s && second_s < third_s, "{blocks:?}");
         for line in [
             "vsync=true",
-            "render scale = 1",
+            "render scale = 1\n",
             "leaf shadows = its default (not stored)",
             "clouds = its default (not stored)",
             "gardens = its default (not stored)",
@@ -778,6 +780,7 @@ mod tests {
             assert!(first.contains(line), "{line}: {first}");
         }
         assert!(second.contains("\nleaf shadows = soft\n"), "{second}");
+        assert!(third.contains("\nrender scale = 2\n"), "{third}");
     }
 
     /// A key that is no row's would be noted as never stored for good.
