@@ -117,15 +117,19 @@ const DARK_FROM_M: f32 = 0.014;
 const DARK_AT_M: f32 = 0.036;
 const LEAST_AT_THE_BOTTOM: f32 = 0.28;
 // Between the walls the stone has the slabs' own colour, read from a mip of texels wide enough to
-// take in little of a joint: 37 cm on the 24 m sheet, 19 cm on the 12 m one. Between these two
+// take in little of a joint: 53 cm on the 24 m sheet, 27 cm on the 12 m one. Between these two
 // depths it takes the painted colour's place.
-const SLAB_COLOUR_LEVEL: f32 = 6.0;
+const SLAB_COLOUR_LEVEL: f32 = 6.5;
 const PAINTED_TO_M: f32 = 0.005;
 const SLAB_FROM_M: f32 = 0.016;
-// The grain is what the painted stone differs by from its own mean over 4.7 cm (2.3 cm on the 12 m
-// sheet). The line that is painted along a joint is as narrow, so part of it stays in the grain and
+// The grain is what the painted stone differs by from its own mean over 16 cm (3.3 cm on the 12 m
+// sheet). From a narrower mip the stone at the bottom would turn paler, as the far joint lines are
+// painted darker there. Part of the line that is painted along a joint stays in the grain and
 // deepens the shade, by half at most.
-const GRAIN_LEVEL: f32 = 3.0;
+@if(JOINT_SHEET_12M)
+const GRAIN_LEVEL: f32 = 3.5;
+@if(!JOINT_SHEET_12M)
+const GRAIN_LEVEL: f32 = 4.75;
 const LEAST_GRAIN: vec3<f32> = vec3<f32>(0.5);
 const MOST_GRAIN: vec3<f32> = vec3<f32>(1.6);
 // The worn edge of a slab is paler and yellower than its face, and as good as dull.
