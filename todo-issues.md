@@ -1610,16 +1610,6 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
 - **Found:** 23/12/2026, task `under-fog`, films of 60 pictures at 2560x1440, scale 1.5, TAA.
 - **Suggested fix:** measure first how much is the step and how much TAA; the owner has seen the film of the fog.
 
-## Clouds Ultra: a look at the clouds rarely takes a trace of cloud for clear air
-
-- **What and how it shows:** `cloud_gap` says "clear" for up to 72 m where a trace (about 0.0001 a metre, not to be seen)
-  stands, about once in 10,000 looks. The fog's short steps hide it. A shortcut for far rays in `fog_gap` (the larger
-  of the height over the fog and the way to its reach) lays it bare: `HopTest.test_a_look_vouches_for_the_air_in_every_direction`
-  fails then.
-- **Where:** `cloud_gap` and `fog_gap` in `assets/shaders/home_cloud_sea.wesl`.
-- **Found:** 23/12/2026, task `under-fog`, its first review's finding 6.
-- **Suggested fix:** time the shortcut first. Only if it gives 0.5 ms or more, mend `cloud_gap` and take it.
-
 ## Bevy 0.20.1 leaves the upper levels of its depth pyramid half unwritten from 4096 pixels on
 
 - **What and how it shows:** the pyramid's side is the picture's rounded down to a power of two,
