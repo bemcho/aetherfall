@@ -1,12 +1,13 @@
 //! The still water of the ponds round the two lantern towers at the great stair. Clear at the rim
 //! and dark over the deep bed, it mirrors the sky of the hour and, while the lamps burn, its own
-//! tower's lamp as a path of light on the ripples.
+//! lit tower as a path of light on the ripples.
 //!
 //! - **Which.** The mesh whose model named its material [`STILL_WATER`]. That material brings the
 //!   ripples as its normal map, and the mesh the depth as its vertex colours' alpha. The canal
 //!   flows and keeps the material of `water.rs`.
 //! - **The lamp.** Each pond knows the lamp of its own tower ([`LAMPS`]) by the model it came with.
-//!   The path lies where that lamp really mirrors. Only its strength is chosen by eye.
+//!   The path lies where the tower's lit column, from its door up to that lamp, really mirrors.
+//!   Only its strength and colours are chosen by eye.
 //! - **A broken shader** gives the ponds their plain material back, with one warning.
 //! - **`gt_*`.** None fits: the template has no water.
 
@@ -56,7 +57,7 @@ const LAMPS: [(&str, Vec3); 2] = [
 /// How much brighter than its drawn panes the lamp counts in the water at full night. Water
 /// mirrors 2 to 5 % from above and the ripples spread that, so the panes' own brightness would
 /// not show. To be set beside reference 48.
-const LAMP_STRENGTH: f32 = 300.0;
+const LAMP_STRENGTH: f32 = 450.0;
 
 /// How fast each reading of the ripples moves, in repeats of the map a second: about 5 cm a second,
 /// one against the other, so that the ripples change shape and run nowhere.
@@ -95,7 +96,7 @@ struct PondUniform {
     lamp: Vec3,
     lamp_strength: f32,
     zenith: Vec3,
-    sky_light_cd_m2: f32,
+    sky_share: f32,
     horizon: Vec3,
     drift: Vec4,
 }
@@ -263,10 +264,12 @@ fn still_water(plain: &StandardMaterial) -> Option<PondMaterial> {
     })
 }
 
-/// Gives each noted pond its still water. Until the shader has loaded the meshes stay noted.
+/// Gives each noted pond its still water. Until the shader and the pond's own material have loaded
+/// the meshes stay noted.
 fn fill_the_ponds(
     mut commands: Commands,
     file: ShaderFile,
+    server: Res<AssetServer>,
     mut arrivals: ResMut<Arrivals>,
     meshes: Query<(&MeshMaterial3d<StandardMaterial>, &GltfMaterialName), With<Mesh3d>>,
     plain: Res<Assets<StandardMaterial>>,
@@ -286,7 +289,11 @@ fn fill_the_ponds(
             continue;
         }
         let Some(material) = plain.get(source) else {
-            arrivals.0.push(mesh);
+            if server.load_state(source).is_failed() {
+                warn!("City ponds: a pond's material cannot be loaded, it gets no still water");
+            } else {
+                arrivals.0.push(mesh);
+            }
             continue;
         };
         let Some(water) = still_water(material) else {
@@ -348,11 +355,7 @@ impl Hour<'_> {
             lamp: lamp.unwrap_or_default(),
             lamp_strength: lamp.map_or(0.0, |_| LAMP_STRENGTH * self.lamps_lit()),
             zenith: daylight.sky.zenith,
-            sky_light_cd_m2: if has_its_own_sky {
-                0.0
-            } else {
-                daylight.sky_light_cd_m2
-            },
+            sky_share: if has_its_own_sky { 0.0 } else { 1.0 },
             horizon: daylight.sky.horizon,
             drift,
         }
@@ -400,6 +403,8 @@ mod tests {
         asset::AssetPath,
         reflect::{TypeInfo, Typed},
     };
+
+    use std::time::Instant;
 
     use super::{
         super::{ShaderReport, shader_build},
@@ -549,7 +554,7 @@ mod tests {
 
         let water = water_of(&app, pond);
         assert_eq!(water.lamp_strength, 0.0);
-        assert!(water.sky_light_cd_m2 > 0.0, "the sky is there");
+        assert_eq!(water.sky_share, 1.0, "the sky is there");
     }
 
     #[test]
@@ -561,7 +566,7 @@ mod tests {
 
         stand_the_clock_at(&mut app, NOON);
 
-        assert_eq!(water_of(&app, pond).sky_light_cd_m2, 0.0);
+        assert_eq!(water_of(&app, pond).sky_share, 0.0);
     }
 
     #[test]
@@ -596,6 +601,25 @@ mod tests {
         pond_in(&mut app, WEST);
         assert!(ponds_pending(app.world()));
 
+        app.update();
+
+        assert!(!ponds_pending(app.world()));
+    }
+
+    #[test]
+    fn a_pond_whose_material_cannot_load_is_waited_for_no_longer() {
+        let scratch = Scratch::new("pond-water-no-material");
+        let mut app = home(&scratch);
+        let server = app.world().resource::<AssetServer>().clone();
+        let missing: Handle<StandardMaterial> = server.load("no-such-tower.glb#Material0/std");
+        mesh(&mut app, &missing, STILL_WATER);
+        assert!(ponds_pending(app.world()));
+
+        let until = Instant::now() + Duration::from_secs(10);
+        while !server.load_state(&missing).is_failed() {
+            assert!(Instant::now() < until, "the load neither ends nor fails");
+            app.update();
+        }
         app.update();
 
         assert!(!ponds_pending(app.world()));
@@ -641,6 +665,7 @@ mod tests {
 
     #[test]
     fn the_shader_builds_in_every_look_and_reads_the_uniform_in_order() {
+        const PLAIN_HDR_VIEW: &[&str] = &["DEPTH_PREPASS"];
         const POND_MESH: &[&str] = &[
             "VERTEX_POSITIONS",
             "VERTEX_NORMALS",
@@ -654,10 +679,21 @@ mod tests {
             "BLEND_PREMULTIPLIED_ALPHA",
         ];
         let source = shader_build::source(SHADER_PATH);
-        for view in [shader_build::PLAIN_VIEW, shader_build::CITY_LOOK] {
-            for dithered in [&[][..], &["VISIBILITY_RANGE_DITHER"]] {
-                shader_build::compile(SHADER_PATH, &source, &[POND_MESH, view, dithered], &[])
-                    .unwrap_or_else(|error| panic!("{view:?} {dithered:?}: {error}"));
+        // Clear water writes no depth, so Bevy draws it without the ambient occlusion.
+        let city_look: Vec<_> = shader_build::CITY_LOOK
+            .iter()
+            .copied()
+            .filter(|def| *def != "SCREEN_SPACE_AMBIENT_OCCLUSION")
+            .collect();
+        for view in [shader_build::PLAIN_VIEW, PLAIN_HDR_VIEW, &city_look] {
+            for more in [
+                &[][..],
+                &["VISIBILITY_RANGE_DITHER"],
+                &["VERTEX_TANGENTS"],
+                &["MOTION_VECTOR_PREPASS"],
+            ] {
+                shader_build::compile(SHADER_PATH, &source, &[POND_MESH, view, more], &[])
+                    .unwrap_or_else(|error| panic!("{view:?} {more:?}: {error}"));
             }
         }
 
