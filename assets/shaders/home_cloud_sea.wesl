@@ -616,12 +616,10 @@ fn fog_gap(p: vec3<f32>) -> f32 {
     if !knows_the_island() {
         return NO_SURFACE;
     }
-    if p.y > FOG_HIGHEST_M {
-        return p.y - FOG_HIGHEST_M;
-    }
     let outside = length(max(abs(p.xz) - ISLAND_BOX_M, vec2<f32>(0.0)));
-    if outside > FOG_REACH_M {
-        return outside - FOG_REACH_M;
+    let gap = max(p.y - FOG_HIGHEST_M, outside - FOG_REACH_M);
+    if gap > 0.0 {
+        return gap;
     }
     return max((p.y - fog_bank(fog_line(p.xz), outlines_at(p.xz).z, FOG_LEAST_HOLE)) * FOG_HOP, 0.0);
 }

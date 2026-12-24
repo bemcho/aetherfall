@@ -147,6 +147,28 @@ fn own_clouds(ndc: vec2<f32>, surface: f32) -> vec4<f32> {
     return cloud_sea(ray, surface_distance(ray, ndc, surface), 0.5, texel_angle(rows));
 }
 
+// The least weight the texels a little farther off must have together to stand for a pixel: two of the sixteen wholly of
+// its depth, or more of them nearly so.
+const FARTHER_LEAST_WEIGHT: f32 = 2.0;
+
+// Sixteen texels a little farther off than the window, a block of 2 x 2 on each side of it, weighed by depth alone. Every
+// block holds each of the four starts of `tile_jitter` once, so no tile pattern comes of it.
+@if(CLOUD_SEA)
+fn gather_farther(texel: vec2<f32>, depth: f32) -> Gathered {
+    let last = vec2<i32>(textureDimensions(marched)) - vec2<i32>(1);
+    var blocks = array<vec2<i32>, 4>(vec2<i32>(-4, 0), vec2<i32>(3, 0), vec2<i32>(0, -4), vec2<i32>(0, 3));
+    let near = vec2<i32>(floor(texel));
+    var found = Gathered(vec4<f32>(0.0), 0.0, CLEAR, NO_SURFACE);
+    for (var i = 0; i < 16; i++) {
+        let tap = clamp(near + blocks[i / 4] + vec2<i32>(i % 2, (i / 2) % 2), vec2<i32>(0), last);
+        let gap = abs(textureLoad(marched_depth, tap, 0).r - depth) / max(depth, 1.0);
+        let share = exp(-DEPTH_SHARPNESS * gap);
+        found.blended += textureLoad(marched, tap, 0) * share;
+        found.weight += share;
+    }
+    return found;
+}
+
 // Whether no cloud can stand before the pixel's surface, whatever the texels about it hold.
 @if(CLOUD_SEA)
 fn sees_no_cloud(ndc: vec2<f32>, surface: f32) -> bool {
@@ -164,24 +186,29 @@ fn clouds_at(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4
     if sees_no_cloud(ndc, surface) {
         return CLEAR;
     }
-    return cloud_pick(gather(marched, one_tile(texel), depth), ndc, surface);
+    return cloud_pick(gather(marched, one_tile(texel), depth), texel, ndc, surface);
 }
 
 // In front of every texel only the clouds before the pixel's own surface.
 // `shader_mirror::cloud_pick` mirrors it.
 @if(!CLOUD_SEA)
-fn cloud_pick(found: Gathered, ndc: vec2<f32>, surface: f32) -> vec4<f32> {
+fn cloud_pick(found: Gathered, texel: vec2<f32>, ndc: vec2<f32>, surface: f32) -> vec4<f32> {
     if found.front_gap > FRONT_GAP_BOUND {
         return front_clouds(found, ndc, surface);
     }
     return shared_surface(found);
 }
 
-// A pixel whose surface no texel shares marches for itself: a rail before the far bank, and a gap in the leaves
-// through which the bank is seen. `shader_mirror::sea_pick` mirrors it.
+// A pixel whose surface no texel of the window shares, a rail before the far bank or a gap in the leaves through which the
+// bank is seen, takes the texels a little farther off that do share it, and marches for itself where they do not
+// either. `shader_mirror::sea_pick` mirrors it.
 @if(CLOUD_SEA)
-fn cloud_pick(found: Gathered, ndc: vec2<f32>, surface: f32) -> vec4<f32> {
+fn cloud_pick(found: Gathered, texel: vec2<f32>, ndc: vec2<f32>, surface: f32) -> vec4<f32> {
     if found.front_gap > FRONT_GAP_BOUND || found.weight < LEAST_WEIGHT {
+        let farther = gather_farther(texel, view_depth(ndc, surface));
+        if farther.weight >= FARTHER_LEAST_WEIGHT {
+            return farther.blended / farther.weight;
+        }
         return own_clouds(ndc, surface);
     }
     return found.blended / found.weight;
