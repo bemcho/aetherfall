@@ -6,8 +6,8 @@
 //! - **Reach.** A mesh with two materials ([`NearAndFar`]) wears the near one while a camera is
 //!   near one of its cells ([`Band`]).
 //! - **Warm-up.** Bevy leaves a mesh out while its pipeline is built. So every such mesh wears the
-//!   near material first, until the pipelines are quiet, and only then the one of its reach
-//!   ([`Phase`]).
+//!   near material first, until the pipelines are quiet, and only then the one of its reach. Home's
+//!   cover waits until the pipelines of those are built too ([`Phase`]).
 
 use std::{collections::BTreeMap, fmt, time::Duration};
 
@@ -33,13 +33,14 @@ use crate::home::art::city::{self, NewCity, StrandedPipelines};
 
 /// The side of a cell, in metres.
 const CELL_M: f32 = 8.0;
-/// How long the pipelines stay quiet before the meshes follow the camera, and the longest that is
-/// waited for. The quiet time is shorter than the city's own, so that the city's cover still waits
-/// while the far materials' pipelines are built.
+/// How long the pipelines stay quiet before they count as built, and the longest that is waited for.
 const WARM_UP: WarmUpRules = WarmUpRules {
     settle_s: 0.2,
     max_s: 12.0,
 };
+/// The frames after a change of materials whose count of pipelines may still be from before it: the
+/// render world draws a frame behind and publishes its count at the end.
+const FRAMES_UNTIL_COUNTED: u8 = 3;
 /// Added around a triangle's box, so that rounding cannot lose a cell.
 const MARGIN_M: f32 = 0.001;
 /// No city reaches this far: a position beyond it is a broken file, and halving a triangle down to
@@ -419,15 +420,36 @@ pub(super) enum Phase {
     /// Nothing is warmed: the joints are not drawn, or no mesh of a drawn city has two materials.
     #[default]
     Cold,
-    /// Every mesh wears its near material, so that the pipelines of both are built.
-    Warming(WarmUp),
+    /// Every mesh wears its near material, until the pipelines of those are built.
+    Warming(Building),
+    /// Each mesh wears the material of its reach, and the pipelines of the far ones are built.
+    Settling(Building),
     /// Each mesh wears the material of its reach.
     Following,
 }
 
-/// Whether Home's cover still has to wait for the near materials' pipelines.
+/// The wait for the pipelines of the materials that the meshes have just taken.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Building {
+    warm_up: WarmUp,
+    uncounted_frames: u8,
+}
+
+impl Default for Building {
+    fn default() -> Self {
+        Self {
+            warm_up: WarmUp::default(),
+            uncounted_frames: FRAMES_UNTIL_COUNTED,
+        }
+    }
+}
+
+/// Whether Home's cover still has to wait for the pipelines of the near or the far materials.
 pub(super) fn is_warming(world: &World) -> bool {
-    matches!(world.get_resource::<Phase>(), Some(Phase::Warming(_)))
+    matches!(
+        world.get_resource::<Phase>(),
+        Some(Phase::Warming(_) | Phase::Settling(_))
+    )
 }
 
 /// What a frame of the warm-up is judged by.
@@ -449,20 +471,22 @@ impl Readings<'_> {
             || stranded.still_compiling(waiting) > 0
     }
 
-    /// The phase after one more frame of `warm_up`.
-    fn step(&self, mut warm_up: WarmUp) -> Phase {
+    /// One more frame of the wait: `None` once it is over.
+    fn wait_on(&self, mut building: Building) -> Option<Building> {
+        let is_busy = building.uncounted_frames > 0 || self.is_busy();
+        building.uncounted_frames = building.uncounted_frames.saturating_sub(1);
         let quiet_s = self.time.delta_secs().min(QUIET_STEP_S);
-        if !warm_up.step(quiet_s, self.is_busy(), WARM_UP) {
-            return Phase::Warming(warm_up);
+        if !building.warm_up.step(quiet_s, is_busy, WARM_UP) {
+            return Some(building);
         }
-        if warm_up.settled() < WARM_UP.settle_s {
+        if building.warm_up.settled() < WARM_UP.settle_s {
             warn!(
-                "City joints: the pipelines were not quiet within {} s, the joints follow the \
-                 camera anyway",
+                "City joints: the pipelines were not quiet within {} s, they are waited for no \
+                 longer",
                 WARM_UP.max_s
             );
         }
-        Phase::Following
+        None
     }
 }
 
@@ -481,8 +505,17 @@ fn advance_the_phase(
     }
     let can_warm = is_drawn && !meshes.is_empty() && city::drawn(city);
     match *phase {
-        Phase::Cold if can_warm => *phase = Phase::Warming(WarmUp::default()),
-        Phase::Warming(warm_up) => *phase = readings.step(warm_up),
+        Phase::Cold if can_warm => *phase = Phase::Warming(Building::default()),
+        Phase::Warming(building) => {
+            *phase = readings
+                .wait_on(building)
+                .map_or_else(|| Phase::Settling(Building::default()), Phase::Warming);
+        }
+        Phase::Settling(building) => {
+            *phase = readings
+                .wait_on(building)
+                .map_or(Phase::Following, Phase::Settling);
+        }
         Phase::Cold | Phase::Following => {}
     }
 }
@@ -569,25 +602,21 @@ fn wear_by_nearness(
         return;
     }
     let is_drawn = look.joints_are_drawn();
-    // The first measure after the warm-up counts from far: the near material that a mesh between
-    // the two reaches wears then was only the warm-up's.
-    let has_just_followed = phase.is_changed();
+    // Until the pipelines are built each measure counts from far: the near material that a mesh
+    // between the two reaches wore was only the warm-up's.
+    let was_warmed = phase.is_changed();
     for (both, mut worn, mesh, placed, bounds) in &mut wearers {
         let before = both.reach_of(&worn.0);
         let wanted = match (is_drawn, *phase) {
             (false, _) => Some(Reach::Far),
             (true, Phase::Cold | Phase::Warming(_)) => Some(Reach::Near),
-            (true, Phase::Following) => {
+            (true, Phase::Settling(_) | Phase::Following) => {
                 let shape = Shape {
                     placed,
                     bounds,
                     cells: cells.of(mesh.0.id()),
                 };
-                let counted_from = if has_just_followed {
-                    Reach::Far
-                } else {
-                    before
-                };
+                let counted_from = if was_warmed { Reach::Far } else { before };
                 eyes.reach_of(&shape, counted_from)
             }
         };
@@ -812,7 +841,7 @@ mod tests {
     #[test]
     fn the_cells_of_random_triangles_hold_every_sampled_point_of_them() {
         let mut random = Sequence(7);
-        for _ in 0..200 {
+        for _ in 0..400 {
             let triangle @ [a, b, c] = [0; 3].map(|_| random.point(100.0));
             let cells = cells_of(&[triangle]);
 
@@ -970,7 +999,7 @@ mod tests {
 
     /// Runs frames until the warm-up is over.
     fn follow(app: &mut App) {
-        for _ in 0..200 {
+        for _ in 0..400 {
             app.update();
             if phase(app) == Phase::Following {
                 return;
@@ -1173,6 +1202,34 @@ mod tests {
     }
 
     #[test]
+    fn the_cover_waits_for_the_far_materials_pipelines_however_long_they_take() {
+        let mut app = near_app();
+        let backlog = PipelineBacklog::default();
+        app.insert_resource(backlog.clone());
+        let piece = piece(&mut app, &[patch(0.0)]);
+        camera_at(&mut app, Vec3::new(500.0, 0.0, 0.0));
+        switch(&mut app, SurfaceDetail::Procedural);
+        while matches!(phase(&app), Phase::Warming(_)) {
+            app.update();
+        }
+        assert!(!is_deep(&app, piece), "it has taken its far material");
+
+        backlog.publish(1);
+        // Far longer than the city's own quiet time.
+        let long_wait = 5.0 * WarmUpRules::default().settle_s;
+        let mut waited_s = 0.0;
+        while waited_s < long_wait {
+            waited_s += FRAME.as_secs_f32();
+            app.update();
+            assert!(border_pending(app.world()));
+        }
+
+        backlog.publish(0);
+        follow(&mut app);
+        assert!(!border_pending(app.world()));
+    }
+
+    #[test]
     fn the_cover_is_not_held_once_the_row_is_switched_off_in_the_warm_up() {
         let mut app = near_app();
         piece(&mut app, &[patch(0.0)]);
@@ -1227,7 +1284,8 @@ mod tests {
 
         let log = logged_by(&scratch, || follow(&mut app));
 
-        assert_eq!(log.matches("were not quiet within").count(), 1, "{log}");
+        let told = log.matches("were not quiet within").count();
+        assert_eq!(told, 2, "the near and the far materials' wait: {log}");
         assert!(!border_pending(app.world()));
     }
 
