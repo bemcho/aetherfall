@@ -177,6 +177,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("tree_wall.paused", &["done", "needed"]),
     ("tree_wall.proved", &[]),
     ("tree_wall.proved_without_case", &[]),
+    ("tree_wall.proved_use_at_dawn", &[]),
     ("tree_wall.locked", &[]),
     ("tree_wall.no_areas", &[]),
     ("tree_wall.target", &["bench"]),
@@ -379,7 +380,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("aim_met", &[]),
     ("aim_missed", &[]),
     ("summary_say", &["discovery", "area", "holder"]),
-    ("summary_quiet_say", &["discovery", "area"]),
+    ("summary_quiet_say", &["topic", "area"]),
     ("summary_measures_head", &[]),
     ("summary_aims_head", &[]),
     ("main_menu", &[]),
@@ -1527,7 +1528,7 @@ fn object_kind<'a>(object: &Object, t: &'a HomeText) -> &'a str {
 }
 
 /// The slice's measure changes, then the Bench jobs' cut where the use makes one:
-/// "Hearth +3, Guard -1", "Guard +1, and every Bench job takes 20% fewer bench-days (...)".
+/// "Hearth +3, Guard -1", "Guard +1, and new Bench jobs take 20% less time (...)".
 fn tender_measures(option: &TenderOption, row: &Use, data: &HomeData, t: &HomeText) -> String {
     let parts = effect_words(&option.effect, row, data, t);
     if parts.is_empty() {
@@ -2232,7 +2233,7 @@ pub fn summary_dialog_lines(s: &Summary, data: &HomeData, text: &HomeText) -> Ve
     let mut lines: Vec<String> = say.into_iter().collect();
     lines.extend(s.quiet_says.iter().map(|quiet| {
         text.line("summary_quiet_say")
-            .replace("{discovery}", discovery_name(&quiet.discovery, data))
+            .replace("{topic}", discovery_name(&quiet.discovery, data))
             .replace("{area}", area_name(quiet.area, text))
     }));
     lines.push(text.line("summary_measures_head").to_owned());
@@ -3738,7 +3739,7 @@ mod tests {
         }
         assert_eq!(
             t.columns[2].measures,
-            "Guard +1, and every Bench job takes 20% fewer bench-days (Mending nets 8, Ready a use 4)"
+            "Guard +1, and new Bench jobs take 20% less time (Mending nets 8, Ready a use 4)"
         );
         assert_eq!(
             t.columns[1].at_home,
@@ -4570,7 +4571,7 @@ mod tests {
             lines[..2],
             [
                 "The Say: Long Count, named for Science (Tidewardens)",
-                "Settled quietly: Storm Salt, named for War",
+                "Storm Salt: first used for War. Nobody objected.",
             ]
         );
     }
@@ -4892,7 +4893,7 @@ mod tests {
         };
         assert_eq!(
             use_button_lines(&tables, "Season Tables", aether(100), &t).effect,
-            "No measure moves. Every Bench job takes 20% fewer bench-days. No Mark."
+            "No measure moves. New Bench jobs take 20% less time. No Mark."
         );
     }
 

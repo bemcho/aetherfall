@@ -447,15 +447,23 @@ fn card_state_line(
         | DiscoveryState::Sealed
         | DiscoveryState::Docketed
         | DiscoveryState::Weighed
-        | DiscoveryState::Covenanted => proved_line(sim, &entry.id, text).to_owned(),
+        | DiscoveryState::Covenanted => proved_line(sim, &entry.id, state, text).to_owned(),
     }
 }
 
-/// The Month's one sealed case holds the first finding proved; a later one has no case to name.
-fn proved_line<'a>(sim: &HomeSim, discovery: &str, text: &'a HomeText) -> &'a str {
+/// The Month's one sealed case holds the first finding proved; a later one has no case to name,
+/// and while it is only proved its use is still to be chosen.
+fn proved_line<'a>(
+    sim: &HomeSim,
+    discovery: &str,
+    state: DiscoveryState,
+    text: &'a HomeText,
+) -> &'a str {
     let cased = proved_findings(sim.ledger(), sim.data()).next();
     text.line(if cased == Some(discovery) {
         "tree_wall.proved"
+    } else if state == DiscoveryState::Proved {
+        "tree_wall.proved_use_at_dawn"
     } else {
         "tree_wall.proved_without_case"
     })
@@ -619,7 +627,15 @@ mod tests {
             state_of("PLA-2c"),
             "Proved: the sealed case is at Bench 1's hall"
         );
-        assert_eq!(state_of("PLA-2d"), "Proved");
+        assert_eq!(state_of("PLA-2d"), "Proved. You choose its use at dawn.");
+    }
+
+    #[test]
+    fn a_second_finding_with_its_use_named_reads_proved() {
+        let mut sim = quiet_say_sim();
+        act(&mut sim, HomeAction::NameQuietArea { area: Area::War });
+        let cards = tree_cards(&sim, &HomeText::builtin().unwrap());
+        assert_eq!(cards[STORM_SALT].state_line, "Proved");
     }
 
     #[test]
