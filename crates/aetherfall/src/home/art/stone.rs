@@ -2480,11 +2480,12 @@ mod tests {
                         assert!(wgsl.contains("apply_pbr_lighting"));
                         assert!(wgsl.contains("seamless_rock"), "{rock:?}");
                         assert_eq!(wgsl.contains("sand_over_grey"), marked, "{rock:?}");
-                        assert!(wgsl.contains("grown_over"), "{rock:?}");
+                        assert!(wgsl.contains("mossy"), "{rock:?}");
                     }
                 }
                 for wgsl in each_build(&mesh) {
                     assert!(!wgsl.contains("seamless_rock"), "{mesh:?} pays for it");
+                    assert!(!wgsl.contains("mossy"), "{mesh:?} pays for it");
                 }
             }
         }

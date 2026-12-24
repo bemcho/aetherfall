@@ -889,6 +889,31 @@ mod tests {
     }
 
     #[test]
+    fn rock_laid_on_again_is_as_light_as_the_two_layers_it_mixes() {
+        let main = include_str!("../../../../../../assets/shaders/city_stone.wesl");
+        for line in [
+            "let both = 0.5 * (map_light(pbr_input, in) + dot(rock.colour, LUMINANCE));",
+            "let share = patch_share(nearness, both);",
+        ] {
+            assert!(main.contains(line), "{line}");
+        }
+
+        let lights = [0.1, 0.3, 0.45, 0.6, 0.9];
+        let pairs = || lights.iter().flat_map(|a| lights.map(|b| (*a, b)));
+        let mean = lights.iter().sum::<f32>() / lights.len() as f32;
+        for nearness in [0.3, 0.5, 0.7] {
+            let mixed: f32 = pairs()
+                .map(|(own, laid)| {
+                    let share = patch_share(nearness, 0.5 * (own + laid));
+                    own * (1.0 - share) + laid * share
+                })
+                .sum();
+            let count = pairs().count() as f32;
+            assert!((mixed / count / mean - 1.0).abs() < 0.001, "at {nearness}");
+        }
+    }
+
+    #[test]
     fn the_sand_is_whole_on_the_line_and_gone_past_its_reach_on_light_and_dark_rock() {
         const REACH_M: f32 = 1.2;
         const ALPHA_M: f32 = 16.0;
@@ -909,7 +934,7 @@ mod tests {
             "const PATCH_RAGGED: f32 = 0.9;",
             "const ROCK_GREY: f32 = 0.5;",
             "let nearness = 1.0 - (1.0 - in.color.a) * SAND_ALPHA_M / SAND_REACH_M;",
-            "let light = clamp(2.0 * (dot(rock, LUMINANCE) - ROCK_GREY), -1.0, 1.0);",
+            "let light = clamp(2.0 * (rock_light - ROCK_GREY), -1.0, 1.0);",
             "return smoothstep(0.25, 0.75, nearness + light * PATCH_RAGGED * 0.5 * open);",
         ] {
             assert!(main.contains(line), "{line}");

@@ -462,11 +462,11 @@ fn sand_colour(slot: u32, stone: StoneUniform, sides: RockSides) -> vec3<f32> {
     return laid_together(points, sides.share).colour;
 }
 
-// How much of the seamless rock shows: all of it on a jump, none of it out of reach, and between
-// them as the rock's light and dark parts decide.
+// How much of a layer shows over another: all of it at nearness 1, none of it at 0, and between
+// them as `rock_light` decides, how light the rock is there.
 @if(VERTEX_UVS_B)
-fn patch_share(nearness: f32, rock: vec3<f32>) -> f32 {
-    let light = clamp(2.0 * (dot(rock, LUMINANCE) - ROCK_GREY), -1.0, 1.0);
+fn patch_share(nearness: f32, rock_light: f32) -> f32 {
+    let light = clamp(2.0 * (rock_light - ROCK_GREY), -1.0, 1.0);
     let open = 4.0 * nearness * (1.0 - nearness);
     return smoothstep(0.25, 0.75, nearness + light * PATCH_RAGGED * 0.5 * open);
 }
@@ -483,7 +483,10 @@ fn without_jumps(pbr_input: PbrInput, in: VertexOutput) -> PbrInput {
     let slot = slot_of(instance_of(in));
     let authored = normalize(in.world_normal);
     let rock = seamless_rock(slot, rock_sides(place.p, place.px, place.py, authored));
-    let share = patch_share(nearness, rock.colour);
+    // Both layers decide: were it the upper one alone, its light parts would win and the rock turn
+    // lighter wherever the two mix.
+    let both = 0.5 * (map_light(pbr_input, in) + dot(rock.colour, LUMINANCE));
+    let share = patch_share(nearness, both);
     var out = pbr_input;
     var tint = material_tint(slot);
 @if(VERTEX_COLORS)
@@ -517,7 +520,8 @@ fn map_light(pbr_input: PbrInput, in: VertexOutput) -> f32 {
 
 // Moss and earth over the rock, whole at its foot and thinning out to single specks: they fill the
 // cracks first. Steep rock wears moss, level rock earth, and wide stretches lean to one of them.
-// `light` is the rock's `map_light`, and `room` the share of the surface that is rock.
+// `light` is the rock's `map_light`, and `room` the share of the surface that is rock. Only rock
+// carries the mark for it: paving has no second coordinate.
 @if(VERTEX_UVS_B)
 fn grown_over(pbr_input: PbrInput, in: VertexOutput, light: f32, room: f32) -> PbrInput {
     let p = in.world_position.xyz;
@@ -563,7 +567,7 @@ fn sand_over_grey(in: VertexOutput, stone: StoneUniform, sides: RockSides) -> Bo
         return BorderLayer(vec3<f32>(0.0), 0.0);
     }
     let sand = sand_colour(slot_of(instance_of(in)), stone, sides);
-    return BorderLayer(sand * SAND_TINT, patch_share(nearness, sand));
+    return BorderLayer(sand * SAND_TINT, patch_share(nearness, dot(sand, LUMINANCE)));
 }
 
 // The mesh's surface, weathered.
