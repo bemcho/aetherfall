@@ -186,8 +186,8 @@ pub(super) fn specialize(
     }
 }
 
-/// The maps that the city's stone adds to the materials made so far, the other side's of a border
-/// and the joints' reliefs, that may still be held back.
+/// The maps that the city's stone adds to the materials made so far, the other side's of a border,
+/// the joints' reliefs and the grain's two, that may still be held back.
 #[derive(Resource, Default)]
 pub(super) struct IncomingMaps(pub(super) Vec<Handle<Image>>);
 
