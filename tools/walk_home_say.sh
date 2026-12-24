@@ -40,9 +40,11 @@ cp -- "$staged" "$save"
 
 # The save opens paused at tick 3601 with the Say card on top (cards.rs open_say_card). Enter
 # (Return) presses Continue: it dismisses the Say and opens the Bench panel, paused. A free Bench
-# opens on its first job, so a click leaves Bench 1 idle (cards.rs tests the point); Enter then
+# opens on its first job that costs nothing, so a click leaves Bench 1 idle before Enter, which then
 # closes the panel with no command. `=` sets 3x, allowed from day 16. At --speed 4 and
 # 3x a Home day lasts 5 s; the rings burn at the dawns of days 17 and 18 (ticks 3840 and 4080).
+# PLACE TO CHECK: shot bench-panel. Storm Salt's row now stands under this one; the panel was at its
+# full height before, so its first option should not have moved.
 bench_1_idle=640:219 # the first option of the panel
 steps='waitlog:Home\s3601:\sloaded\s.*home-say-save\.ron\shash\s[0-9a-f]{16}:60'
 steps="$steps sleep:2 shot:say-card"

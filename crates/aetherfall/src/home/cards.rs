@@ -3,6 +3,10 @@
 //! The card opens when the Tender prompt opens, and again on `OpenTenderCard` (a click on the case
 //! or the Vault). It closes on Confirm, Close or Escape, and whenever the prompt closes.
 //!
+//! The quiet Say's card (V2 L402, L1975): while a finding that no Weighing takes waits for its
+//! area, "Nobody objects" shows the finding, one seal per use and what every faction receives. It
+//! is a modal: only Confirm closes it, with a seal picked by a click or the left and right arrows.
+//!
 //! The Say card at the Weigh House (M13 Task 10, MOCK SayCard; V2 L1543, L1551, L1569): V2's lines
 //! of the Say, the day-16 consequences and the Cantor's box. It shows while the Say prompt waits,
 //! and Continue dismisses the Say. Continue never scrolls: the text above it does, when the window
@@ -11,9 +15,10 @@
 //! The Bench panel (M13 Task 11, MOCK SayCard "Both Benches are free"; V2 L1569, R58): it opens
 //! on day 16 when Continue dismisses the Say, unless both Benches work (owner decision 2026-12-16),
 //! and again whenever a Bench finishes its job from then on (owner decision 2026-12-15, R-HALL). It
-//! holds the clock paused (H23). Each Bench takes one pick, and a free Bench opens on its first
-//! job (owner 23/12/2026). "Assign both Benches" sends the picks' commands, which the driver applies
-//! at the held tick. Esc closes it with no commands.
+//! holds the clock paused (H23). Each Bench takes one pick, and a free Bench opens on the first
+//! job that costs nothing (owner 24/12/2026). Where there is none, nothing is picked and the button
+//! waits, saying "Pick a job". "Assign both Benches" sends the picks' commands, which the driver
+//! applies at the held tick. Esc closes it with no commands.
 //!
 //! The free-use panel once the lamp is out (M14 Task 9; no mockup, V2 L1550, L1578): one row per
 //! free-use button, its price and what it moves; a button the purse cannot pay for is disabled.
@@ -51,6 +56,7 @@ use std::time::Duration;
 use af_cards::{tree::TreeEntry, use_row::Area};
 use af_home::{
     command::{HomeAction, HomeEvent, Prompt},
+    covenant::quiet_options,
     docket::CovenantView,
     ledger::{HomeState, Ledger, Tender},
     sim::HomeSim,
@@ -83,10 +89,11 @@ use super::{
     saved_games::go_back_to_the_saved_month,
     scene::map_point,
     text::{
-        BenchPanel, BenchRow, HomeText, Pick, PickWords, SayCardText, TenderCardText, TenderColumn,
-        UseButtonText, area_name, bench_panel, field_name, filed_line, panel_commands, picks_after,
-        say_card, sealing_lines, summary_dialog_lines, summary_v3_lines, tender_card_text,
-        use_button_lines, use_object_name, was_fixed_line,
+        BenchPanel, BenchRow, HomeText, Pick, PickWords, QuietSayCardText, SayCardText,
+        TenderCardText, TenderColumn, UseButtonText, area_name, bench_panel, field_name,
+        filed_line, panel_commands, picks_after, quiet_say_card_text, say_card, sealing_lines,
+        summary_dialog_lines, summary_v3_lines, tender_card_text, use_button_lines,
+        use_object_name, was_fixed_line,
     },
     ui_toggle::{HeaderIsFull, HoldsTheClock, OpenInFull, WindowsInFull, home_ui_shown},
     views::confirm_label,
@@ -158,11 +165,16 @@ pub(super) struct HomeCard;
 #[derive(Component)]
 struct DefaultButton;
 
-/// The Tender card; `picked` is the seal the player has chosen, if any.
 #[derive(Component)]
-pub struct TenderCard {
-    pub picked: Option<Area>,
-}
+pub struct TenderCard;
+
+/// The card that asks a quiet finding's area.
+#[derive(Component)]
+pub struct QuietSayCard;
+
+/// The seal the player has chosen on a card of seals, if any.
+#[derive(Component, Default, PartialEq)]
+struct PickedSeal(Option<Area>);
 
 /// Opens the Tender card while the Tender prompt is open: written by a click on the case or the
 /// Vault.
@@ -196,7 +208,17 @@ pub(super) struct ContinueButton;
 /// The Bench panel; `picks` are Bench 1's and Bench 2's picks, the defaults at first.
 #[derive(Component)]
 pub struct BenchPanelCard {
-    pub picks: [Pick; 2],
+    pub picks: [Option<Pick>; 2],
+}
+
+impl BenchPanelCard {
+    /// Both Benches' picks, once each has one.
+    fn chosen(&self) -> Option<[Pick; 2]> {
+        match &self.picks {
+            [Some(first), Some(second)] => Some([first.clone(), second.clone()]),
+            _ => None,
+        }
+    }
 }
 
 /// One pick on the panel: the row of its Bench and what it picks.
@@ -314,7 +336,10 @@ pub fn add_cards(app: &mut App) {
         )
         .add_systems(
             Update,
-            press_the_default_button_on_enter
+            (
+                press_the_default_button_on_enter,
+                move_the_quiet_pick_with_the_arrows,
+            )
                 .in_set(HomeSystems::Input)
                 .run_if(keys_on_world())
                 .run_if(pause_closed)
@@ -327,12 +352,15 @@ pub fn add_cards(app: &mut App) {
             (
                 open_tender_card,
                 close_card_when_the_prompt_closes,
+                close_the_quiet_say_card_once_it_may_not_ask,
+                open_quiet_say_card,
                 show_the_picked_seal,
                 name_the_picked_seal_on_confirm,
                 close_say_card_when_the_say_is_dismissed,
                 open_say_card,
                 reopen_the_bench_panel_when_a_job_ends.run_if(not(replaying)),
                 show_the_bench_picks,
+                (name_the_assign_button, enable_the_assign_button),
                 hold_the_clock_while_the_bench_panel_is_open
                     .run_if(any_with_component::<BenchPanelCard>),
                 show_the_free_use_panel_again,
@@ -819,13 +847,61 @@ fn show_the_bench_picks(
     };
     for (option, mut skin) in &mut options {
         skin.set_if_neq(Skin::Card {
-            chosen: panel.picks[option.row] == option.pick,
+            chosen: panel.picks[option.row].as_ref() == Some(&option.pick),
         });
     }
 }
 
+/// "Assign both Benches" says "Pick a job" until each Bench has its pick (owner 24/12/2026).
+fn name_the_assign_button(
+    look: Res<HomeLook>,
+    panels: Query<&BenchPanelCard, Changed<BenchPanelCard>>,
+    buttons: Query<Entity, With<AssignButton>>,
+    children: Query<&Children>,
+    mut texts: Query<&mut Text>,
+) {
+    let Ok(panel) = panels.single() else {
+        return;
+    };
+    let words = look.text.line(if panel.chosen().is_some() {
+        "bench_panel.assign"
+    } else {
+        "bench_panel.pick_a_job"
+    });
+    for button in &buttons {
+        relabel(button, words, &children, &mut texts);
+    }
+}
+
+/// The button waits, disabled, for the same.
+fn enable_the_assign_button(
+    mut commands: Commands,
+    panels: Query<&BenchPanelCard, Changed<BenchPanelCard>>,
+    buttons: Query<Entity, With<AssignButton>>,
+) {
+    let Ok(panel) = panels.single() else {
+        return;
+    };
+    for button in &buttons {
+        if panel.chosen().is_some() {
+            commands.entity(button).remove::<InteractionDisabled>();
+        } else {
+            commands.entity(button).insert(InteractionDisabled);
+        }
+    }
+}
+
+/// Rewrites the words on `button`.
+fn relabel(button: Entity, words: &str, children: &Query<&Children>, texts: &mut Query<&mut Text>) {
+    for label in children.iter_descendants(button) {
+        if let Ok(mut text) = texts.get_mut(label) {
+            words.clone_into(&mut text.0);
+        }
+    }
+}
+
 /// "Assign both Benches" sends the picks' commands in one frame and closes the panel. An untouched
-/// free Bench sends its first job.
+/// free Bench sends its first free job.
 fn assign_the_bench_picks(
     _activate: On<Activate>,
     mut commands: Commands,
@@ -833,7 +909,10 @@ fn assign_the_bench_picks(
     mut game: ResMut<HomeGame>,
 ) {
     for (panel, card) in &panels {
-        let actions = panel_commands(&game.sim, &card.picks);
+        let Some(picks) = card.chosen() else {
+            continue;
+        };
+        let actions = panel_commands(&game.sim, &picks);
         game.outbox.extend(actions);
         commands.entity(panel).despawn();
     }
@@ -847,7 +926,7 @@ fn spawn_bench_panel(
     panel: &BenchPanel,
     was_fixed: &str,
 ) {
-    let picks = panel.rows.each_ref().map(|row| row.default_pick().clone());
+    let picks = panel.rows.each_ref().map(|row| row.default_pick().cloned());
     let card = spawn_raised_card(
         commands,
         BENCH_PANEL_WIDTH_PX,
@@ -961,7 +1040,7 @@ fn spawn_bench_options(
                     row: index,
                     pick: pick.clone(),
                 },
-                choice_card(node, pick == row.default_pick()),
+                choice_card(node, row.default_pick() == Some(pick)),
             ))
             .observe(pick_bench_option)
             .id();
@@ -1601,7 +1680,7 @@ fn continue_to_the_call_banner(
         .weighing
         .as_ref()
         .expect("the Call opens only on the day of a Weighing");
-    let lines = sealing_lines(weighing, &look.text);
+    let lines = sealing_lines(weighing, game.sim.data(), &look.text);
     spawn_call_banner(&mut commands, &theme, &look.text, &lines);
 }
 
@@ -1731,10 +1810,19 @@ fn open_tender_card(
     let options = tender_options(&game.sim);
     // The prompt is open only from the proof at dusk to the next dawn's Keepers' filing.
     let proved_on = game.sim.ledger().day;
-    let words = tender_card_text(&options, proved_on, game.sim.data(), &look.text);
+    let words = tender_card_text(
+        &options,
+        proved_on,
+        game.sim.income_per_day(),
+        game.sim.data(),
+        &look.text,
+    );
     let areas: Vec<Area> = options.iter().map(|option| option.area).collect();
     let data = game.sim.data();
-    let discovery = data.entry(&data.jobs.long_count.discovery);
+    let discovery = options
+        .first()
+        .and_then(|option| data.use_row(&option.use_id))
+        .and_then(|row| data.entry(&row.discovery));
     spawn_tender_card(
         &mut commands,
         &theme,
@@ -1747,11 +1835,14 @@ fn open_tender_card(
 }
 
 fn tender_options(sim: &HomeSim) -> Vec<TenderOption> {
-    let state = HomeState {
+    tender::options(&home_state(sim), sim.data())
+}
+
+fn home_state(sim: &HomeSim) -> HomeState {
+    HomeState {
         tick: sim.tick(),
         ledger: sim.ledger().clone(),
-    };
-    tender::options(&state, sim.data())
+    }
 }
 
 /// A filing by the Keepers or a script closes the card with the prompt.
@@ -1771,12 +1862,23 @@ fn despawn_cards(commands: &mut Commands, cards: &Query<Entity, With<TenderCard>
     }
 }
 
-fn pick_seal(activate: On<Activate>, seals: Query<&SealColumn>, mut cards: Query<&mut TenderCard>) {
+fn pick_seal(
+    activate: On<Activate>,
+    seals: Query<&SealColumn>,
+    parents: Query<&ChildOf>,
+    mut cards: Query<&mut PickedSeal>,
+) {
     let Ok(seal) = seals.get(activate.entity) else {
         return;
     };
-    for mut card in &mut cards {
-        card.picked = Some(seal.0);
+    let Some(card) = parents
+        .iter_ancestors(activate.entity)
+        .find(|&ancestor| cards.contains(ancestor))
+    else {
+        return;
+    };
+    if let Ok(mut picked) = cards.get_mut(card) {
+        picked.set_if_neq(PickedSeal(Some(seal.0)));
     }
 }
 
@@ -1784,15 +1886,27 @@ fn pick_seal(activate: On<Activate>, seals: Query<&SealColumn>, mut cards: Query
 fn confirm_seal(
     _activate: On<Activate>,
     mut commands: Commands,
-    cards: Query<(Entity, &TenderCard)>,
+    cards: Query<(Entity, &PickedSeal), With<TenderCard>>,
     mut game: ResMut<HomeGame>,
 ) {
-    for (card, tender_card) in &cards {
-        let Some(area) = tender_card.picked else {
-            continue;
-        };
-        game.outbox.push(HomeAction::FileTender { area });
-        commands.entity(card).despawn();
+    send_the_picked_seal(&mut commands, &cards, &mut game, |area| {
+        HomeAction::FileTender { area }
+    });
+}
+
+/// Sends the `order` for the seal picked on a card of seals and closes it; with none picked it
+/// does nothing.
+fn send_the_picked_seal<C: Component>(
+    commands: &mut Commands,
+    cards: &Query<(Entity, &PickedSeal), With<C>>,
+    game: &mut HomeGame,
+    order: impl Fn(Area) -> HomeAction,
+) {
+    for (card, picked) in cards {
+        if let Some(area) = picked.0 {
+            game.outbox.push(order(area));
+            commands.entity(card).despawn();
+        }
     }
 }
 
@@ -1806,7 +1920,7 @@ fn close_card(
 
 /// The picked seal's column wears the brass rim and its "Selected" badge.
 fn show_the_picked_seal(
-    cards: Query<&TenderCard, Changed<TenderCard>>,
+    cards: Query<&PickedSeal, Changed<PickedSeal>>,
     mut seals: Query<(&SealColumn, &mut Skin)>,
     mut badges: Query<(&SelectedBadge, &mut Visibility)>,
 ) {
@@ -1815,11 +1929,11 @@ fn show_the_picked_seal(
     };
     for (seal, mut skin) in &mut seals {
         skin.set_if_neq(Skin::Card {
-            chosen: card.picked == Some(seal.0),
+            chosen: card.0 == Some(seal.0),
         });
     }
     for (badge, mut visibility) in &mut badges {
-        visibility.set_if_neq(shown_if(card.picked == Some(badge.0)));
+        visibility.set_if_neq(shown_if(card.0 == Some(badge.0)));
     }
 }
 
@@ -1827,7 +1941,7 @@ fn show_the_picked_seal(
 fn name_the_picked_seal_on_confirm(
     mut commands: Commands,
     look: Res<HomeLook>,
-    cards: Query<&TenderCard, Changed<TenderCard>>,
+    cards: Query<&PickedSeal, Changed<PickedSeal>>,
     confirms: Query<Entity, With<ConfirmButton>>,
     children: Query<&Children>,
     mut texts: Query<&mut Text>,
@@ -1835,17 +1949,13 @@ fn name_the_picked_seal_on_confirm(
     let Ok(card) = cards.single() else {
         return;
     };
-    let words = confirm_words(card.picked, &look.text);
+    let words = confirm_words(card.0, &look.text);
     for confirm in &confirms {
-        match card.picked {
+        match card.0 {
             Some(_) => commands.entity(confirm).remove::<InteractionDisabled>(),
             None => commands.entity(confirm).insert(InteractionDisabled),
         };
-        for label in children.iter_descendants(confirm) {
-            if let Ok(mut text) = texts.get_mut(label) {
-                text.0.clone_from(&words);
-            }
-        }
+        relabel(confirm, &words, &children, &mut texts);
     }
 }
 
@@ -1894,7 +2004,8 @@ fn spawn_tender_card(
         CARD_WIDTH_PX,
         FirstLine::label_body(13.),
         (
-            TenderCard { picked: None },
+            TenderCard,
+            PickedSeal::default(),
             ClosesOnEscape,
             TENDER_WINDOW,
             HeaderIsFull,
@@ -1904,34 +2015,12 @@ fn spawn_tender_card(
         Val::Auto,
     );
     commands.entity(card).observe(despawn_on_escape);
-    commands.spawn((
-        ChildOf(card),
-        Node {
-            position_type: PositionType::Absolute,
-            top: px(-1),
-            left: px(-1),
-            width: px(62),
-            height: px(3),
-            ..default()
-        },
-        BackgroundColor(UiTheme::ACCENT),
-        Pickable::IGNORE,
-    ));
+    spawn_title_accent(commands, card);
     commands.spawn((
         ChildOf(card),
         WindowHeader,
-        Node {
-            flex_shrink: 0.,
-            align_items: AlignItems::Start,
-            ..default()
-        },
-        children![widgets::wrapped_label(
-            theme,
-            words.title.to_uppercase(),
-            13.,
-            UiFont::BodyMedium,
-            UiTheme::SECONDARY_TEXT
-        )],
+        title_row(),
+        children![card_title(theme, &words.title)],
     ));
     let body = card_body(commands, card, ACTION_GAP_PX);
     spawn_tender_heading(commands, body, theme, text, words, discovery, assets);
@@ -1946,8 +2035,58 @@ fn spawn_tender_card(
         ),
     )));
     spawn_seals(commands, body, theme, text, &words.columns, areas);
-    spawn_tender_rules(commands, body, theme, &words.footer);
-    let footer = commands
+    let [keepers, rival] = &words.footer;
+    spawn_notices(
+        commands,
+        body,
+        theme,
+        &[
+            (keepers.as_str(), UiTheme::SECONDARY_TEXT),
+            (rival.as_str(), UiTheme::WAR),
+        ],
+    );
+    let footer = spawn_seal_actions(commands, card);
+    spawn_tender_buttons(commands, footer, theme, text);
+}
+
+/// The short brass rule over a card's title.
+fn spawn_title_accent(commands: &mut Commands, card: Entity) {
+    commands.spawn((
+        ChildOf(card),
+        Node {
+            position_type: PositionType::Absolute,
+            top: px(-1),
+            left: px(-1),
+            width: px(62),
+            height: px(3),
+            ..default()
+        },
+        BackgroundColor(UiTheme::ACCENT),
+        Pickable::IGNORE,
+    ));
+}
+
+fn title_row() -> Node {
+    Node {
+        flex_shrink: 0.,
+        align_items: AlignItems::Start,
+        ..default()
+    }
+}
+
+fn card_title(theme: &UiTheme, title: &str) -> impl Bundle {
+    widgets::wrapped_label(
+        theme,
+        title.to_uppercase(),
+        13.,
+        UiFont::BodyMedium,
+        UiTheme::SECONDARY_TEXT,
+    )
+}
+
+/// The row under a card of seals that holds its buttons.
+fn spawn_seal_actions(commands: &mut Commands, card: Entity) -> Entity {
+    commands
         .spawn((
             ChildOf(card),
             Node {
@@ -1957,8 +2096,165 @@ fn spawn_tender_card(
             },
             Pickable::IGNORE,
         ))
-        .id();
-    spawn_tender_buttons(commands, footer, theme, text);
+        .id()
+}
+
+/// The card shows while a quiet finding waits for its area and no event asks, after a load too;
+/// not once the pick has been sent, so it does not open again before the command applies.
+fn open_quiet_say_card(
+    mut commands: Commands,
+    cards: Query<(), With<QuietSayCard>>,
+    game: Res<HomeGame>,
+    (look, theme): (Res<HomeLook>, Res<UiTheme>),
+    images: Option<TenderImages>,
+) {
+    let sent = game
+        .outbox
+        .iter()
+        .any(|action| matches!(action, HomeAction::NameQuietArea { .. }));
+    if !cards.is_empty() || sent || !quiet_say_may_ask(&game.sim) {
+        return;
+    }
+    let data = game.sim.data();
+    let options = quiet_options(&home_state(&game.sim), data);
+    let words = quiet_say_card_text(&options, game.sim.income_per_day(), data, &look.text);
+    let areas: Vec<Area> = options.iter().map(|option| option.area).collect();
+    spawn_quiet_say_card(
+        &mut commands,
+        &theme,
+        &look.text,
+        &words,
+        &areas,
+        images.map(|(assets, _)| assets.into_inner()),
+    );
+}
+
+fn quiet_say_open(sim: &HomeSim) -> bool {
+    sim.ledger()
+        .prompts
+        .iter()
+        .any(|prompt| matches!(prompt, Prompt::QuietSay { .. }))
+}
+
+/// One question at a time: an event's card is answered first.
+fn quiet_say_may_ask(sim: &HomeSim) -> bool {
+    let event_asks = sim
+        .ledger()
+        .prompts
+        .iter()
+        .any(|prompt| matches!(prompt, Prompt::Event { .. }));
+    quiet_say_open(sim) && !event_asks
+}
+
+fn close_the_quiet_say_card_once_it_may_not_ask(
+    mut commands: Commands,
+    game: Res<HomeGame>,
+    cards: Query<Entity, With<QuietSayCard>>,
+) {
+    if !quiet_say_may_ask(&game.sim) {
+        for card in &cards {
+            commands.entity(card).despawn();
+        }
+    }
+}
+
+/// A modal of the Tender card's look: the finding and the question, its seals, what every faction
+/// receives and Confirm.
+fn spawn_quiet_say_card(
+    commands: &mut Commands,
+    theme: &UiTheme,
+    text: &HomeText,
+    words: &QuietSayCardText,
+    areas: &[Area],
+    assets: Option<&AssetServer>,
+) {
+    let card = spawn_raised_card(
+        commands,
+        CARD_WIDTH_PX,
+        FirstLine::label_body(13.),
+        (QuietSayCard, PickedSeal::default()),
+        CardSurface::Dialog,
+        percent(96),
+    );
+    commands.entity(card).insert(GlobalZIndex(MODAL_LAYER));
+    spawn_title_accent(commands, card);
+    commands.spawn((
+        ChildOf(card),
+        title_row(),
+        children![card_title(theme, &words.title)],
+    ));
+    let body = card_body(commands, card, ACTION_GAP_PX);
+    spawn_finding_name(commands, body, theme, &words.name, assets);
+    wrapped(commands.spawn((
+        ChildOf(body),
+        widgets::label(
+            theme,
+            &words.prompt,
+            15.,
+            UiFont::Body,
+            UiTheme::PRIMARY_TEXT,
+        ),
+    )));
+    spawn_seals(commands, body, theme, text, &words.columns, areas);
+    spawn_notices(
+        commands,
+        body,
+        theme,
+        &[(words.gain.as_str(), UiTheme::SECONDARY_TEXT)],
+    );
+    let footer = spawn_seal_actions(commands, card);
+    spawn_confirm(commands, footer, theme, text).observe(confirm_quiet_area);
+}
+
+/// Confirm names the picked area and closes the card; with none picked it does nothing.
+fn confirm_quiet_area(
+    _activate: On<Activate>,
+    mut commands: Commands,
+    cards: Query<(Entity, &PickedSeal), With<QuietSayCard>>,
+    mut game: ResMut<HomeGame>,
+) {
+    send_the_picked_seal(&mut commands, &cards, &mut game, |area| {
+        HomeAction::NameQuietArea { area }
+    });
+}
+
+/// Left and right move the pick along the quiet Say's seals, which have no other key.
+fn move_the_quiet_pick_with_the_arrows(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut cards: Query<(Entity, &mut PickedSeal), With<QuietSayCard>>,
+    children: Query<&Children>,
+    seals: Query<&SealColumn>,
+) {
+    let step = if keys.just_pressed(KeyCode::ArrowLeft) {
+        -1
+    } else if keys.just_pressed(KeyCode::ArrowRight) {
+        1
+    } else {
+        return;
+    };
+    for (card, mut picked) in &mut cards {
+        let areas: Vec<Area> = children
+            .iter_descendants(card)
+            .filter_map(|entity| seals.get(entity).ok())
+            .map(|seal| seal.0)
+            .collect();
+        let next = stepped_pick(&areas, picked.0, step);
+        picked.set_if_neq(PickedSeal(next));
+    }
+}
+
+/// The area one `step` on from `picked`, round the row; with none picked, the row's first area on
+/// a step right and its last on a step left.
+fn stepped_pick(areas: &[Area], picked: Option<Area>, step: isize) -> Option<Area> {
+    let count = isize::try_from(areas.len())
+        .ok()
+        .filter(|&count| count > 0)?;
+    let from = picked
+        .and_then(|picked| areas.iter().position(|&area| area == picked))
+        .and_then(|at| isize::try_from(at).ok())
+        .unwrap_or(if step > 0 { -1 } else { count });
+    let at = usize::try_from((from + step).rem_euclid(count)).ok()?;
+    areas.get(at).copied()
 }
 
 fn spawn_tender_heading(
@@ -1995,29 +2291,7 @@ fn spawn_tender_heading(
             Pickable::IGNORE,
         ))
         .id();
-    let row = commands
-        .spawn((
-            ChildOf(title),
-            Node {
-                align_items: AlignItems::Center,
-                flex_wrap: FlexWrap::Wrap,
-                column_gap: px(CARD_GAP_PX),
-                ..default()
-            },
-            Pickable::IGNORE,
-        ))
-        .id();
-    commands.spawn((
-        ChildOf(row),
-        widgets::label(theme, name, 34.0, UiFont::Heading, UiTheme::PRIMARY_TEXT),
-    ));
-    if let Some(assets) = assets {
-        let pill = commands.spawn((ChildOf(row), widgets::row())).id();
-        commands.spawn((
-            ChildOf(pill),
-            ResearchPill::AetherfallFiction.bundle(theme, assets),
-        ));
-    }
+    spawn_finding_name(commands, title, theme, name, assets);
     let details = commands
         .spawn((
             ChildOf(header),
@@ -2053,6 +2327,40 @@ fn spawn_tender_heading(
         commands.spawn((
             ChildOf(details),
             widgets::label(theme, field, 13.0, UiFont::Body, UiTheme::SECONDARY_TEXT),
+        ));
+    }
+}
+
+/// The finding's name, large, with its "Aetherfall fiction" pill.
+fn spawn_finding_name(
+    commands: &mut Commands,
+    parent: Entity,
+    theme: &UiTheme,
+    name: &str,
+    assets: Option<&AssetServer>,
+) {
+    let row = commands
+        .spawn((
+            ChildOf(parent),
+            Node {
+                align_items: AlignItems::Center,
+                flex_wrap: FlexWrap::Wrap,
+                flex_shrink: 0.,
+                column_gap: px(CARD_GAP_PX),
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .id();
+    commands.spawn((
+        ChildOf(row),
+        widgets::label(theme, name, 34.0, UiFont::Heading, UiTheme::PRIMARY_TEXT),
+    ));
+    if let Some(assets) = assets {
+        let pill = commands.spawn((ChildOf(row), widgets::row())).id();
+        commands.spawn((
+            ChildOf(pill),
+            ResearchPill::AetherfallFiction.bundle(theme, assets),
         ));
     }
 }
@@ -2313,9 +2621,10 @@ fn footer_layout(
     (row, column)
 }
 
-/// Long notices scroll with the seals so the actions stay reachable.
-fn spawn_tender_rules(commands: &mut Commands, card: Entity, theme: &UiTheme, lines: &[String; 2]) {
-    for (line, ink) in lines.iter().zip([UiTheme::SECONDARY_TEXT, UiTheme::WAR]) {
+/// Each line in a frame of its ink. Long notices scroll with the seals so the actions stay
+/// reachable.
+fn spawn_notices(commands: &mut Commands, card: Entity, theme: &UiTheme, lines: &[(&str, Color)]) {
+    for &(line, ink) in lines {
         let notice = commands
             .spawn((
                 ChildOf(card),
@@ -2360,7 +2669,26 @@ fn spawn_footer(
     row
 }
 
-/// Close, and Confirm, the default, disabled until a seal is picked.
+/// Confirm, a card of seals' default, disabled until a seal is picked.
+fn spawn_confirm<'a>(
+    commands: &'a mut Commands,
+    footer: Entity,
+    theme: &UiTheme,
+    text: &HomeText,
+) -> EntityCommands<'a> {
+    commands.spawn((
+        ChildOf(footer),
+        widgets::button(
+            theme,
+            text.line("tender_card.confirm_unpicked"),
+            ConfirmButton,
+        ),
+        DefaultButton,
+        InteractionDisabled,
+    ))
+}
+
+/// Close, and Confirm.
 fn spawn_tender_buttons(commands: &mut Commands, footer: Entity, theme: &UiTheme, text: &HomeText) {
     commands
         .spawn((
@@ -2368,18 +2696,7 @@ fn spawn_tender_buttons(commands: &mut Commands, footer: Entity, theme: &UiTheme
             widgets::button(theme, text.line("tender_card.close"), CloseButton),
         ))
         .observe(close_card);
-    commands
-        .spawn((
-            ChildOf(footer),
-            widgets::button(
-                theme,
-                text.line("tender_card.confirm_unpicked"),
-                ConfirmButton,
-            ),
-            DefaultButton,
-            InteractionDisabled,
-        ))
-        .observe(confirm_seal);
+    spawn_confirm(commands, footer, theme, text).observe(confirm_seal);
 }
 
 fn free_use_open(sim: &HomeSim) -> bool {
@@ -2585,7 +2902,8 @@ fn close_open(sim: &HomeSim) -> bool {
 }
 
 /// The close dialog shows while "Close the Month" waits, after a load too, and is rebuilt when a
-/// build or the purse changes its rows; "Later" does not put it aside.
+/// build or the purse changes its rows; "Later" does not put it aside. It waits while a quiet
+/// finding asks, for the sim refuses the close until then.
 fn show_the_close_dialog(
     mut commands: Commands,
     game: Res<HomeGame>,
@@ -2593,7 +2911,8 @@ fn show_the_close_dialog(
     theme: Res<UiTheme>,
     shown: Query<(Entity, &FreeUseRows), With<CloseDialog>>,
 ) {
-    let wanted = close_open(&game.sim).then(|| FreeUseRows(free_use_rows(&game.sim, &look.text)));
+    let wanted = (close_open(&game.sim) && !quiet_say_open(&game.sim))
+        .then(|| FreeUseRows(free_use_rows(&game.sim, &look.text)));
     if shown.iter().any(|(_, rows)| Some(rows) == wanted.as_ref()) {
         return;
     }
@@ -2753,15 +3072,36 @@ fn area_ink(area: Area) -> Color {
 /// The homes whose cards more than one module's tests open.
 #[cfg(test)]
 pub(crate) mod card_homes {
+    use af_cards::{testkit::test_pack, use_row::Area};
     use af_home::{
-        command::Prompt,
+        command::{HomeAction, Prompt},
+        data::HomeData,
+        ids::BenchId,
+        jobs::JobChoice,
+        ledger::BuiltUse,
+        measures::BuildFrom,
         sim::HomeSim,
-        testkit::{from_state, home, run_to_tick, start_day1, state_of},
-        time::HomeTick,
+        testkit::{
+            act_accepted, carried, from_state, home, home_with, run_quietly_to_tick, run_to_tick,
+            start_day1, state_of, to_covenant,
+        },
+        time::{HomeTick, dawn_of},
     };
-    use af_sim::fixed::aether;
+    use af_sim::{fixed::aether, ids::Faction};
 
-    use crate::home::covenant_scene::say_homes::staged_save;
+    use crate::home::{covenant_scene::say_homes::staged_save, library::question_homes::day16};
+
+    /// Day 16 of the People Month with Storm Salt's Science use, Weighed Salt, built.
+    pub(crate) fn weighed_salt_sim() -> HomeSim {
+        let sim = day16(Some(test_pack()));
+        let mut save = sim.save();
+        save.state.ledger.built.push(BuiltUse {
+            use_id: "PLA-2d.Science".to_owned(),
+            from: BuildFrom::Say,
+            day: 16,
+        });
+        HomeSim::from_save(sim.data().clone(), save, Some(test_pack())).unwrap()
+    }
 
     /// Home after the start card and Long Count's start, run to `tick`. Long Count is proved at the
     /// dusk of day 10, and the Tender card can be filed from the next tick.
@@ -2769,6 +3109,28 @@ pub(crate) mod card_homes {
         let mut sim = home();
         start_day1(&mut sim);
         run_to_tick(&mut sim, tick);
+        sim
+    }
+
+    /// The standing Month at its quiet Say: Long Count weighed and said, then Storm Salt
+    /// researched and proved, so the card waits at the dawn of day 26.
+    pub(crate) fn quiet_say_sim() -> HomeSim {
+        let data = HomeData::builtin().unwrap();
+        let mut sim = home_with(data, home().setup().clone(), Some(test_pack()));
+        to_covenant(&mut sim, Area::People, carried(Faction::Tidewardens));
+        let storm_salt = JobChoice::Research {
+            discovery: "PLA-2d".to_owned(),
+        };
+        let assign = HomeAction::Assign {
+            bench: BenchId(0),
+            job: storm_salt,
+        };
+        act_accepted(&mut sim, assign);
+        run_quietly_to_tick(&mut sim, dawn_of(26) + 1);
+        assert!(matches!(
+            sim.ledger().prompts.as_slice(),
+            [Prompt::QuietSay { .. }]
+        ));
         sim
     }
 
@@ -2817,22 +3179,29 @@ mod tests {
     use af_cards::{pack::SlicePack, testkit::test_pack};
     use af_home::{
         command::HomeCommand,
+        data::{HomeData, JobKind},
         ids::BenchId,
         jobs::JobChoice,
         ledger::DiscoveryState,
         testkit::{
-            act, close, from_state, home, quiet_answer, refusal, run_quietly_to_tick, run_to_tick,
-            state_of, to_covenant,
+            act, carried, close, dismiss_start_card, from_state, home, quiet_answer, refusal,
+            run_quietly_to_tick, run_to_tick, state_of, to_covenant,
         },
         time::{dawn_of, dusk_of},
     };
     use af_sim::{fixed::aether, ids::Faction};
     use bevy::{
+        camera::NormalizedRenderTarget,
         input::{
             ButtonState,
             keyboard::{Key, KeyboardInput},
         },
         input_focus::{InputDispatchPlugin, InputFocusPlugin},
+        picking::{
+            backend::HitData,
+            events::{Pointer, PointerClick, PointerPress, PointerRelease},
+            pointer::{Location, PointerButton, PointerId},
+        },
         time::TimeUpdateStrategy,
         ui::UiGlobalTransform,
         ui_widgets::ButtonPlugin,
@@ -2841,13 +3210,14 @@ mod tests {
     use gt_settings::{Binding, Rebind};
 
     use super::{
-        card_homes::{close_sim, free_use_sim, staged_at},
+        card_homes::{close_sim, free_use_sim, quiet_say_sim, staged_at},
         *,
     };
     use crate::{
         Action,
         home::{
             covenant_scene::say_homes::{SAY_FIXTURES, at_the_say, staged_save},
+            event_cards::{EventCard, add_event_cards},
             ground::StreetGrid,
             home_app_mounting, home_app_with,
             layout::builtin_table,
@@ -2884,6 +3254,340 @@ mod tests {
         add_cards(&mut app);
         app.update();
         app
+    }
+
+    fn quiet_app(sim: HomeSim) -> App {
+        let mut app = home_app_with(sim);
+        add_cards(&mut app);
+        app.update();
+        app
+    }
+
+    /// Home with `discovery` proved and waiting on `prompt`.
+    fn waiting_on(discovery: &str, prompt: Prompt) -> HomeSim {
+        let sim = home();
+        let mut state = state_of(&sim);
+        let proved = (discovery.to_owned(), DiscoveryState::Proved);
+        state.ledger.discoveries.extend([proved]);
+        state.ledger.prompts = vec![prompt];
+        from_state(sim.data().clone(), sim.setup().clone(), state)
+    }
+
+    fn quiet_pick(app: &mut App) -> Option<Area> {
+        let card = the_one::<QuietSayCard>(app);
+        app.world().get::<PickedSeal>(card).unwrap().0
+    }
+
+    #[test]
+    fn both_cards_of_seals_open_for_every_topic() {
+        for topic in &HomeData::builtin().unwrap().jobs.research.topics {
+            let discovery = topic.discovery.clone();
+            let mut app = tender_app(waiting_on(&discovery, Prompt::Tender));
+            open_card(&mut app);
+            assert_eq!(count::<SealColumn>(&mut app), 3, "{discovery}");
+            let quiet = Prompt::QuietSay {
+                discovery: discovery.clone(),
+            };
+            let mut app = quiet_app(waiting_on(&discovery, quiet));
+            assert_eq!(count::<SealColumn>(&mut app), 3, "{discovery}");
+        }
+    }
+
+    #[test]
+    fn a_reload_with_the_quiet_card_open_asks_again_and_pays_once() {
+        let asked = quiet_say_sim();
+        let save = asked.save();
+        let reloaded =
+            HomeSim::from_save(asked.data().clone(), save, asked.pack().cloned()).unwrap();
+        let purse = reloaded.ledger().aether;
+        let mut app = quiet_app(reloaded);
+        assert_eq!(count::<QuietSayCard>(&mut app), 1);
+
+        name_the_quiet_area(&mut app, Area::War);
+
+        assert_eq!(count::<QuietSayCard>(&mut app), 0);
+        let ledger = game(&app).sim.ledger();
+        assert_eq!(ledger.quiet_says.len(), 1);
+        assert_eq!(ledger.aether - purse, aether(100));
+    }
+
+    #[test]
+    fn the_quiet_card_hidden_with_f1_takes_no_key() {
+        let mut app = quiet_app(quiet_say_sim());
+        add_ui_toggle(&mut app);
+        tap(&mut app, KeyCode::ArrowRight);
+        let sent = game(&app).log.commands.len();
+
+        tap(&mut app, KeyCode::F1);
+        tap(&mut app, KeyCode::ArrowRight);
+        tap(&mut app, KeyCode::Enter);
+        frames(&mut app, 2);
+
+        assert_eq!(quiet_pick(&mut app), Some(Area::War));
+        assert_eq!(game(&app).log.commands.len(), sent);
+
+        tap(&mut app, KeyCode::F1);
+        tap(&mut app, KeyCode::Enter);
+        frames(&mut app, 2);
+
+        assert_eq!(count::<QuietSayCard>(&mut app), 0);
+    }
+
+    #[test]
+    fn the_quiet_say_card_ends_the_standing_month() {
+        let mut app = quiet_app(quiet_say_sim());
+        let tick = game(&app).sim.tick();
+        assert!(game(&app).sim.blocked());
+
+        let war = seal(&mut app, Area::War);
+        app.world_mut().trigger(Activate { entity: war });
+        app.update();
+        let confirm = the_one::<ConfirmButton>(&mut app);
+        app.world_mut().trigger(Activate { entity: confirm });
+        frames(&mut app, 3);
+
+        let named = HomeCommand {
+            tick,
+            action: HomeAction::NameQuietArea { area: Area::War },
+        };
+        assert_eq!(game(&app).log.commands, [named]);
+        assert_eq!(count::<QuietSayCard>(&mut app), 0);
+        assert!(!game(&app).sim.blocked());
+    }
+
+    /// Long Count given to Bench 1 at the dawn of `from_day`, too late for the Weighing.
+    fn long_count_given_at(from_day: af_home::time::Day) -> HomeSim {
+        let mut sim = home();
+        dismiss_start_card(&mut sim);
+        run_quietly_to_tick(&mut sim, dawn_of(from_day) + 1);
+        let long_count = JobChoice::Research {
+            discovery: "PLA-2c".to_owned(),
+        };
+        assign_on(&mut sim, BenchId(0), long_count);
+        sim
+    }
+
+    fn name_the_quiet_area(app: &mut App, area: Area) {
+        let seal = seal(app, area);
+        app.world_mut().trigger(Activate { entity: seal });
+        app.update();
+        let confirm = the_one::<ConfirmButton>(app);
+        app.world_mut().trigger(Activate { entity: confirm });
+        frames(app, 3);
+    }
+
+    /// Long Count named for the Science, so that Season Tables stand, and Storm Salt on Bench 1
+    /// from day 16: proved at the dusk of day 23, it asks at the dawn of day 24, as an event does.
+    fn storm_salt_under_the_tables_at_dawn_24() -> HomeSim {
+        let mut sim = home();
+        to_covenant(&mut sim, Area::People, carried(Faction::Ironcrown));
+        let storm_salt = JobChoice::Research {
+            discovery: "PLA-2d".to_owned(),
+        };
+        assign_on(&mut sim, BenchId(0), storm_salt);
+        run_quietly_to_tick(&mut sim, dusk_of(23) + 1);
+        run_to_tick(&mut sim, dawn_of(24) + 1);
+        sim
+    }
+
+    #[test]
+    fn the_quiet_say_card_waits_while_an_event_asks() {
+        let sim = storm_salt_under_the_tables_at_dawn_24();
+        assert!(matches!(
+            sim.ledger().prompts.as_slice(),
+            [Prompt::Event { .. }, Prompt::QuietSay { .. }]
+        ));
+        let mut app = home_app_with(sim);
+        add_cards(&mut app);
+        add_event_cards(&mut app);
+        app.update();
+        let tick = game(&app).sim.tick();
+        assert_eq!(count::<EventCard>(&mut app), 1);
+        assert_eq!(count::<QuietSayCard>(&mut app), 0);
+
+        answer_the_event_quietly(&mut app);
+        frames(&mut app, 3);
+
+        assert_eq!(count::<EventCard>(&mut app), 0);
+        assert_eq!(count::<QuietSayCard>(&mut app), 1);
+        assert_eq!(game(&app).sim.tick(), tick);
+
+        name_the_quiet_area(&mut app, Area::War);
+        app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
+
+        assert_eq!(count::<QuietSayCard>(&mut app), 0);
+        reach_tick(&mut app, tick + 1);
+    }
+
+    #[test]
+    fn the_close_dialog_waits_while_a_quiet_finding_asks() {
+        // Proved at the dusk of day 45, the Month's last.
+        let mut sim = long_count_given_at(38);
+        run_quietly_to_tick(&mut sim, dawn_of(46) + 1);
+        let mut app = quiet_app(sim);
+        assert_eq!(count::<QuietSayCard>(&mut app), 1);
+        assert_eq!(count::<CloseDialog>(&mut app), 0);
+
+        name_the_quiet_area(&mut app, Area::People);
+
+        assert_eq!(count::<QuietSayCard>(&mut app), 0);
+        assert_eq!(count::<CloseDialog>(&mut app), 1);
+    }
+
+    #[test]
+    fn the_arrows_move_the_quiet_pick_and_enter_names_it() {
+        let mut app = quiet_app(quiet_say_sim());
+        let tick = game(&app).sim.tick();
+
+        tap(&mut app, KeyCode::Enter);
+        assert_eq!(count::<QuietSayCard>(&mut app), 1);
+        assert_eq!(quiet_pick(&mut app), None);
+        for (key_code, picked) in [
+            (KeyCode::ArrowRight, Area::War),
+            (KeyCode::ArrowRight, Area::Science),
+            (KeyCode::ArrowRight, Area::Planet),
+            (KeyCode::ArrowRight, Area::War),
+            (KeyCode::ArrowLeft, Area::Planet),
+        ] {
+            tap(&mut app, key_code);
+            assert_eq!(quiet_pick(&mut app), Some(picked), "{key_code:?}");
+        }
+        tap(&mut app, KeyCode::Enter);
+        frames(&mut app, 2);
+
+        let named = HomeCommand {
+            tick,
+            action: HomeAction::NameQuietArea { area: Area::Planet },
+        };
+        assert_eq!(game(&app).log.commands, [named]);
+    }
+
+    /// The Bench panel after the Say's Continue, on a home loaded as `--continue` loads it, whose
+    /// Bench 1 is offered one paid job and no free one.
+    fn panel_without_a_free_job() -> App {
+        let staged = staged_save("say_people_win");
+        let mut data = staged.data().clone();
+        data.jobs.hall_jobs[0] = vec![JobKind::Research];
+        let mut save = staged.save();
+        save.data_hash = data.hash();
+        save.state.ledger.aether = aether(400);
+        let sim = HomeSim::from_save(data, save, staged.pack().cloned()).unwrap();
+        let mut app = home_app_with(sim);
+        app.add_plugins(ButtonPlugin);
+        add_cards(&mut app);
+        app.update();
+        // The Say card's Continue opens the Bench panel.
+        tap(&mut app, KeyCode::Enter);
+        app.update();
+        app
+    }
+
+    /// A press, a click and a release on `button`, as the mouse makes them: unlike a bare
+    /// `Activate`, a disabled button ignores it.
+    fn click(app: &mut App, button: Entity) {
+        let pointer = || {
+            let nowhere = NormalizedRenderTarget::None {
+                width: 0,
+                height: 0,
+            };
+            let location = Location {
+                target: nowhere,
+                position: Vec2::ZERO,
+            };
+            Pointer::new(PointerId::Mouse, location)
+        };
+        let hit = || HitData::new(Entity::PLACEHOLDER, 0., None, None);
+        app.world_mut().trigger(PointerPress {
+            entity: button,
+            pointer: pointer(),
+            button: PointerButton::Primary,
+            hit: hit(),
+            count: 1,
+        });
+        app.world_mut().flush();
+        app.world_mut().trigger(PointerClick {
+            entity: button,
+            pointer: pointer(),
+            button: PointerButton::Primary,
+            hit: hit(),
+            duration: Duration::ZERO,
+            count: 1,
+        });
+        app.world_mut().flush();
+        app.world_mut().trigger(PointerRelease {
+            entity: button,
+            pointer: pointer(),
+            button: PointerButton::Primary,
+            hit: hit(),
+        });
+        app.update();
+    }
+
+    #[test]
+    fn a_bench_with_no_free_job_takes_no_enter_and_no_click_before_a_pick() {
+        let mut app = panel_without_a_free_job();
+        let assign = the_one::<AssignButton>(&mut app);
+        assert!(app.world().get::<InteractionDisabled>(assign).is_some());
+        assert!(texts_under::<BenchPanelCard>(&mut app).contains(&"Pick a job".to_owned()));
+        let sent = game(&app).log.commands.len();
+
+        tap(&mut app, KeyCode::Enter);
+        click(&mut app, assign);
+        frames(&mut app, 2);
+
+        assert_eq!(count::<BenchPanelCard>(&mut app), 1);
+        assert_eq!(game(&app).log.commands.len(), sent);
+        assert!(game(&app).outbox.is_empty());
+    }
+
+    #[test]
+    fn enter_and_a_click_give_the_picked_job() {
+        let enter: fn(&mut App) = |app| tap(app, KeyCode::Enter);
+        let mouse: fn(&mut App) = |app| {
+            let assign = the_one::<AssignButton>(app);
+            click(app, assign);
+        };
+        let storm_salt = JobChoice::Research {
+            discovery: "PLA-2d".to_owned(),
+        };
+        for give in [enter, mouse] {
+            let mut app = panel_without_a_free_job();
+            let option = bench_option(&mut app, 0, &Pick::Job(storm_salt.clone()));
+            app.world_mut().trigger(Activate { entity: option });
+            app.update();
+
+            give(&mut app);
+            frames(&mut app, 2);
+
+            assert_eq!(count::<BenchPanelCard>(&mut app), 0);
+            let assigned = HomeAction::Assign {
+                bench: BenchId(0),
+                job: storm_salt.clone(),
+            };
+            let commands = &game(&app).log.commands;
+            assert!(commands.iter().any(|command| command.action == assigned));
+        }
+    }
+
+    #[test]
+    fn quiet_say_insets() {
+        for (size, scale) in ui_fixtures::WINDOW_VIEWS {
+            let mut app = card_layout(quiet_say_sim(), size, scale);
+            add_cards(&mut app);
+            frames(&mut app, 3);
+            let panel = the_one::<QuietSayCard>(&mut app);
+            let frame = rect_of(&app, panel);
+            let screen = Rect::from_corners(Vec2::ZERO, size.as_vec2());
+            assert!(
+                screen.contains(frame.min) && screen.contains(frame.max),
+                "{size} at {scale}: {frame:?}"
+            );
+            check_card::<QuietSayCard, ConfirmButton>(&mut app, "Quiet Say");
+            let war = seal(&mut app, Area::War);
+            app.world_mut().trigger(Activate { entity: war });
+            frames(&mut app, 2);
+            check_card::<QuietSayCard, ConfirmButton>(&mut app, "Quiet Say with seal");
+        }
     }
 
     fn count<C: Component>(app: &mut App) -> usize {
@@ -2977,7 +3681,8 @@ mod tests {
         if app.world().get::<SayCard>(panel).is_some() {
             content = say_table(app);
         }
-        let tender = app.world().get::<TenderCard>(panel).is_some();
+        // The Tender card and the quiet Say's share their footer.
+        let seals = app.world().get::<PickedSeal>(panel).is_some();
         let free = app.world().get::<FreeUsePanel>(panel).is_some();
         let case = WindowCase {
             name,
@@ -2986,7 +3691,7 @@ mod tests {
             content,
             // Later shares its row with the free-use note. Measure the whole footer.
             actions: if free { hit } else { actions },
-            last: if tender || free { parent } else { actions },
+            last: if seals || free { parent } else { actions },
         };
         case.check(app, &scroll, DIALOG_INSET_PX)
             .check_action_gap(app, ACTION_HEIGHT_PX);
@@ -3329,7 +4034,7 @@ mod tests {
             }
             if size == ui_fixtures::SCREEN {
                 assert!(the_rect::<BenchPanelCard>(&mut app).min.y >= BELOW_TOP_ROW_PX);
-                check_pick(&mut app, viewport, 0, ready_fallow_trim(), 294.);
+                check_pick(&mut app, viewport, 0, ready_fallow_trim(), 383.);
             }
             check_card::<BenchPanelCard, AssignButton>(&mut app, "Day 20 Bench");
             assert!(rect_of(&app, note).max.y <= viewport.max.y + EDGE_TOLERANCE_PX);
@@ -4673,7 +5378,7 @@ mod tests {
             "Hearth 58 or more: 57, missed",
             "Guard 60 or more: 61, met",
             // The staged save has paid the 120 of the quiet answers (V2 L1570 to L1576).
-            "300 Aether in the purse: 945, met",
+            "800 Aether in the purse: 945, met",
             "Aether: 945",
             "A question asked and answered: missed",
             "Age seed: 0x0000000000000001",

@@ -109,6 +109,11 @@
         "PLA-2c.People": SeasonBoard(at: (125, -60), tiles: 30), // V2 L1546 "30 day-tiles", L3424 "on the Commons beside the Weigh House"; C9
         "PLA-2c.Planet": FallowTrim(raised: 3, step_m: 20, number_at: WatchStair), // V2 L1546 three impostors, L3425 the number on the Watch Stair; step_m grey-box, M13 Task 12
         "PLA-2c.Science": SeasonTables(over: 0), // V2 L3426 over Bench 1's hall; C9
+        // Storm Salt's uses have no model: the use's line stands as a label over its Place (lead,
+        // 24/12/2026). A city's table has no entry for them and takes these, so they name a Place only.
+        "PLA-2d.War": Label(over: WatchStair),
+        "PLA-2d.Science": Label(over: BenchHall(0)),
+        "PLA-2d.Planet": Label(over: Vault),
     },
     // How far a prop's label stands over the prop's foot: above the label of a hall's ring, which floats 30 m
     // (ring.height_m) over a 24 m hall roof.

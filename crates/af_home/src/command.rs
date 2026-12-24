@@ -48,6 +48,10 @@ pub enum HomeAction {
         bench: Option<BenchId>,
         project: Option<ProjectId>,
     },
+    /// The area the finding of the open quiet Say is first used for.
+    NameQuietArea {
+        area: Area,
+    },
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Prompt {
@@ -56,11 +60,19 @@ pub enum Prompt {
     Call,
     AwaitResult,
     Say,
-    Event { id: String },
-    Leads { project: ProjectId },
+    Event {
+        id: String,
+    },
+    Leads {
+        project: ProjectId,
+    },
     Echo,
     FreeUse,
     Close,
+    /// A finding the Weighing does not take asks what it is used for.
+    QuietSay {
+        discovery: String,
+    },
 }
 impl Prompt {
     pub fn blocks(&self) -> bool {
@@ -72,6 +84,7 @@ impl Prompt {
                 | Self::Say
                 | Self::Event { .. }
                 | Self::Close
+                | Self::QuietSay { .. }
         )
     }
 }
@@ -85,6 +98,7 @@ pub fn answers(action: &HomeAction, prompt: &Prompt) -> bool {
         HomeAction::RecordWeighing(_) | HomeAction::StartWeighing => *prompt == Prompt::AwaitResult,
         HomeAction::BuildUse { .. } => *prompt == Prompt::FreeUse,
         HomeAction::CloseMonth => *prompt == Prompt::Close,
+        HomeAction::NameQuietArea { .. } => matches!(prompt, Prompt::QuietSay { .. }),
         HomeAction::PickLead { .. } => matches!(prompt, Prompt::Leads { .. }),
         HomeAction::AnswerEvent { id, .. } => {
             matches!(prompt, Prompt::Event { id: open } if open == id)
@@ -217,5 +231,10 @@ pub enum HomeEvent {
     BenchBack {
         bench: BenchId,
         paid: af_sim::fixed::Aether60,
+    },
+    // H2: the Quiet Say; its card opens with `PromptOpened`.
+    QuietSayNamed {
+        discovery: String,
+        area: Area,
     },
 }

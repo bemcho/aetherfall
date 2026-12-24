@@ -127,6 +127,7 @@ impl HomeSim {
             cards_met: Default::default(),
             pending: vec![],
             events_done: vec![],
+            quiet_says: vec![],
         };
         let state = HomeState { tick: 0, ledger };
         Ok(Self::from_state(data, setup.clone(), state, pack))
@@ -275,6 +276,9 @@ impl HomeSim {
                 *bench,
                 *project,
             )?,
+            HomeAction::NameQuietArea { area } => {
+                covenant::name_quiet_area(&mut self.state, &self.data, &mut self.events, *area)?
+            }
         }
         Ok(())
     }
@@ -305,10 +309,20 @@ impl HomeSim {
         weighing::call_at_dawn(&mut self.state, &mut self.events);
         covenant::say_at_dawn(&mut self.state, &self.data, &mut self.events);
         covenant::burn_at_dawn(&mut self.state, &self.data, &mut self.events);
+        covenant::open_quiet_say_at_dawn(&mut self.state, &self.data, &mut self.events);
         covenant::close_at_dawn(&mut self.state, &self.data, &mut self.events);
     }
     pub fn offers(&self, bench: BenchId) -> Vec<JobChoice> {
         jobs::offers(&self.state, &self.data, self.pack.as_ref(), bench)
+    }
+    /// The Aether that `Assign` takes from the purse for `choice` now, every discount off; 0 for
+    /// a job that is free or paid for already. The one price a screen shows.
+    pub fn price(&self, choice: &JobChoice) -> af_sim::fixed::Aether60 {
+        jobs::price(&self.state, &self.data, choice)
+    }
+    /// What research of `discovery` costs today, every discount off, started or not.
+    pub fn research_price(&self, discovery: &str) -> af_sim::fixed::Aether60 {
+        jobs::research_price(&self.state, &self.data, discovery)
     }
     pub fn check(&self, action: &HomeAction) -> Result<(), HomeRefusal> {
         if self.ledger().closed {
@@ -340,6 +354,11 @@ impl HomeSim {
                 self.check_not_held(action)?;
                 events::check_answer(&self.state, &self.data, id, choice, *bench, *project)
             }
+            // An area the finding has no use for is refused on the open card too.
+            HomeAction::NameQuietArea { area } => {
+                self.check_not_held(action)?;
+                covenant::check_quiet_say(&self.state, &self.data, *area)
+            }
             _ if self.answers_an_open_prompt(action) => Ok(()),
             _ if self.blocked() => Err(HomeRefusal::Blocked),
             HomeAction::PlaceShelf { plot } => {
@@ -349,7 +368,7 @@ impl HomeSim {
             HomeAction::Assign { bench, job } => {
                 jobs::check_assign(&self.state, &self.data, self.pack.as_ref(), *bench, job)
             }
-            HomeAction::FileTender { .. } => tender::check_file(&self.state, &self.data),
+            HomeAction::FileTender { area } => tender::check_file(&self.state, &self.data, *area),
             HomeAction::Dismiss(_) => Err(HomeRefusal::NotOffered),
             HomeAction::GoToWeighing => Err(HomeRefusal::NotCalled),
             HomeAction::RecordWeighing(_) | HomeAction::StartWeighing => Err(HomeRefusal::NoGate),
@@ -376,11 +395,11 @@ impl HomeSim {
     }
     /// The whole Aether the purse Aim asks for now (HA 3.12).
     pub fn purse_target(&self) -> i64 {
-        summary::purse_target(&self.state, &self.data)
+        summary::purse_target(&self.data)
     }
     /// What each Aim asks for now, in the order the cards show them (HA 3.12).
     pub fn aim_targets(&self) -> Vec<(Aim, i64)> {
-        summary::aim_targets(&self.state, &self.data)
+        summary::aim_targets(&self.data)
     }
     /// Whether Season Tables shortens the jobs started now (HA 3.9).
     pub fn tables_in_effect(&self) -> bool {
@@ -857,7 +876,7 @@ mod tests {
         assert_eq!(a, b);
         assert_ne!(a, c);
     }
-    fn prompts() -> [Prompt; 10] {
+    fn prompts() -> [Prompt; 11] {
         [
             StartCard,
             Tender,
@@ -871,10 +890,13 @@ mod tests {
             Echo,
             FreeUse,
             Close,
+            QuietSay {
+                discovery: "test".into(),
+            },
         ]
     }
     #[test]
-    fn exactly_six_prompts_block() {
+    fn exactly_seven_prompts_block() {
         assert_eq!(
             prompts()
                 .into_iter()
@@ -886,7 +908,10 @@ mod tests {
                 AwaitResult,
                 Say,
                 Event { id: "test".into() },
-                Close
+                Close,
+                QuietSay {
+                    discovery: "test".into()
+                }
             ]
         );
     }

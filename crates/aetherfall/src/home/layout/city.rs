@@ -18,6 +18,14 @@ pub(in crate::home) fn load_city_table(layout: &Path) -> io::Result<TableLayout>
     paired::parse_paired_city(&table, &heights).map_err(|error| io::Error::other(error.to_string()))
 }
 
+#[cfg(test)]
+impl TableLayout {
+    /// The table of the release installed at `layout`, read as the game reads it.
+    pub(crate) fn of_installed_city(layout: &Path) -> io::Result<Self> {
+        load_city_table(layout)
+    }
+}
+
 impl CityRelease<'_> {
     pub(in crate::home) fn read_layout(&self, layout: &Path) -> io::Result<(Vec<u8>, Vec<u8>)> {
         read_city_pair(layout, self.table_pin, self.heights_pin)

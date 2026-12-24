@@ -2,13 +2,18 @@
 //! is written whole, outlives a change of the rules' numbers, and refuses saves of another format,
 //! game or pack and those that the loaded rules do not fit.
 
-use af_cards::{testkit::test_pack, use_row::Area};
+use af_cards::{
+    pack::{SlicePack, builtin_slice},
+    testkit::test_pack,
+    use_row::Area,
+};
 use af_home::{
     command::{HomeAction, Prompt},
     data::HomeData,
     events::ScriptedEvent,
     ids::{BenchId, PlotId, ProjectId},
     jobs::JobChoice,
+    ledger::DiscoveryState,
     save::{SaveFile, read_save, save_text, write_save},
     sim::HomeSim,
     testkit,
@@ -260,6 +265,23 @@ fn load(rules: HomeData, save: SaveFile) -> HomeSim {
     HomeSim::from_save(rules, save, None).unwrap_or_else(|e| panic!("{e}"))
 }
 
+fn ask_about_weather() -> HomeAction {
+    HomeAction::Assign {
+        bench: BenchId(0),
+        job: JobChoice::AskQuestion {
+            tag: "weather".into(),
+        },
+    }
+}
+
+fn rules_without_storm_salt() -> HomeData {
+    rules_with(|rules| {
+        rules.tree.retain(|entry| entry.id != "PLA-2d");
+        let topics = &mut rules.jobs.research.topics;
+        topics.retain(|topic| topic.discovery != "PLA-2d");
+    })
+}
+
 /// Long Count proved and People filed at the dusk of day 10, before the rival answers.
 fn filed_on_day_10() -> HomeSim {
     let mut sim = testkit::home();
@@ -370,9 +392,8 @@ fn an_event_moved_to_a_day_already_past_is_not_held() {
 
 #[test]
 fn a_discovery_the_save_does_not_know_yet_starts_as_in_a_new_month() {
-    let before_storm_salt = rules_with(|rules| rules.tree.retain(|entry| entry.id != "PLA-2d"));
     let setup = testkit::home().setup().clone();
-    let old = testkit::home_with(before_storm_salt, setup, None);
+    let old = testkit::home_with(rules_without_storm_salt(), setup, None);
     assert!(!old.ledger().discoveries.contains_key("PLA-2d"));
     let back = load(HomeData::builtin().unwrap(), old.save());
     assert_eq!(back.ledger(), testkit::home().ledger());
@@ -380,9 +401,8 @@ fn a_discovery_the_save_does_not_know_yet_starts_as_in_a_new_month() {
 
 #[test]
 fn a_save_is_refused_naming_the_discovery_the_rules_lost() {
-    let rules = rules_with(|rules| rules.tree.retain(|entry| entry.id != "PLA-2d"));
     assert_eq!(
-        refusal(rules, testkit::home().save()),
+        refusal(rules_without_storm_salt(), testkit::home().save()),
         "the save holds discovery PLA-2d, which this game does not have"
     );
 }
@@ -445,13 +465,7 @@ fn a_save_is_refused_naming_the_question_tag_the_rules_lost() {
     let mut sim = testkit::home_with(builtin, setup, Some(test_pack()));
     let won = testkit::carried(Faction::Tidewardens);
     testkit::to_covenant(&mut sim, Area::People, won);
-    let ask_about_weather = HomeAction::Assign {
-        bench: BenchId(0),
-        job: JobChoice::AskQuestion {
-            tag: "weather".into(),
-        },
-    };
-    act_accepted(&mut sim, ask_about_weather);
+    act_accepted(&mut sim, ask_about_weather());
     let rules = rules_with(|rules| rules.jobs.question.tags.retain(|tag| tag != "weather"));
     let error = HomeSim::from_save(rules, sim.save(), Some(test_pack())).err();
     assert_eq!(
@@ -551,14 +565,147 @@ fn a_save_is_refused_when_its_tender_can_no_longer_be_weighed() {
 }
 
 #[test]
-fn a_save_is_refused_when_the_month_works_on_another_discovery() {
+fn a_save_is_refused_when_the_month_no_longer_researches_its_discovery() {
     let mut sim = testkit::home();
     testkit::start_day1(&mut sim);
-    let rules = rules_with(|rules| rules.jobs.long_count.discovery = "PLA-2d".into());
+    let rules = rules_with(|rules| {
+        let topics = &mut rules.jobs.research.topics;
+        topics.retain(|topic| topic.discovery != "PLA-2c");
+    });
     assert_eq!(
         refusal(rules, sim.save()),
-        "the save has worked on discovery PLA-2c, and this game's Month works on PLA-2d"
+        "the save has worked on discovery PLA-2c, which this game's Month does not research"
     );
+}
+
+/// The staged saves as layout 8 wrote them, copied before the rules of the second topic.
+#[test]
+fn a_layout_8_save_opens() {
+    let saves = layout_8_folder();
+    let builtin = HomeData::builtin().unwrap();
+    let mut opened = 0;
+    for file in std::fs::read_dir(saves).unwrap() {
+        let path = file.unwrap().path();
+        let save = read_save(&path).unwrap();
+        assert!(save.made_with_other_rules(&builtin), "{}", path.display());
+        let sim = HomeSim::from_save(builtin.clone(), save, Some(pack_of(&path)))
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        assert!(sim.ledger().quiet_says.is_empty(), "{}", path.display());
+        opened += 1;
+    }
+    assert_eq!(opened, 9);
+}
+
+fn layout_8_folder() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/saves_layout8")
+}
+
+fn layout_8_file(name: &str) -> PathBuf {
+    layout_8_folder().join(format!("{name}.ron"))
+}
+
+/// The staged save `name` of layout 8, opened under today's rules on its own pack.
+fn opened_layout_8(name: &str) -> HomeSim {
+    let path = layout_8_file(name);
+    let builtin = HomeData::builtin().unwrap();
+    let save = read_save(&path).unwrap();
+    HomeSim::from_save(builtin, save, Some(pack_of(&path))).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// `sim`, played on from the layout 8 save `name`, saved under that layout's rules and opened
+/// again, as a player's own layout 8 save would be.
+fn reopened_as_layout_8(name: &str, sim: &HomeSim) -> HomeSim {
+    let mut save = sim.save();
+    save.data_hash = read_save(&layout_8_file(name)).unwrap().data_hash;
+    let builtin = HomeData::builtin().unwrap();
+    assert!(save.made_with_other_rules(&builtin));
+    HomeSim::from_save(builtin, save, sim.pack().cloned()).unwrap_or_else(|e| panic!("{e}"))
+}
+
+#[test]
+fn a_layout_8_save_with_its_tender_card_open_files_and_goes_on() {
+    let name = "board_day8";
+    let mut sim = opened_layout_8(name);
+    testkit::run_to_tick(&mut sim, dusk_of(10) + 1);
+    let mut sim = reopened_as_layout_8(name, &sim);
+    assert_eq!(sim.ledger().prompts, [Prompt::Tender]);
+    act_accepted(
+        &mut sim,
+        HomeAction::FileTender {
+            area: Area::Science,
+        },
+    );
+    testkit::run_to_tick(&mut sim, dawn_of(14) + 1);
+    let weighing = sim.ledger().weighing.as_ref().expect("the rival answered");
+    assert_eq!(
+        (
+            weighing.day,
+            weighing.tenders[0].area,
+            weighing.tenders[1].area
+        ),
+        (15, Area::Science, Area::People)
+    );
+    assert_eq!(sim.ledger().discoveries["PLA-2c"], DiscoveryState::Docketed);
+    assert!(sim.ledger().prompts.is_empty());
+}
+
+#[test]
+fn a_layout_8_save_with_a_running_question_works_it_on() {
+    let name = "say_people_win_test_pack";
+    let mut sim = opened_layout_8(name);
+    act_accepted(&mut sim, HomeAction::Dismiss(Prompt::Say));
+    act_accepted(&mut sim, ask_about_weather());
+    let mut sim = reopened_as_layout_8(name, &sim);
+    testkit::run_quietly_to_tick(&mut sim, dawn_of(22) + 1);
+    let ledger = sim.ledger();
+    let question = ledger.question.as_ref().expect("the question was asked");
+    assert!(!question.leads.is_empty() && !question.proved);
+    assert_eq!(ledger.projects[&question.project].done, 6); // the dusks of days 16 to 21
+    assert!(ledger.quiet_says.is_empty() && !sim.blocked());
+}
+
+#[test]
+fn a_layout_8_save_with_a_finding_proved_after_day_15_is_settled_quietly() {
+    let name = "board_day8";
+    let mut sim = opened_layout_8(name);
+    // Long Count stands three bench-days short of its proof.
+    act_accepted(&mut sim, HomeAction::Stop { bench: BenchId(0) });
+    testkit::run_to_tick(&mut sim, dawn_of(16) + 1);
+    let resume = HomeAction::Assign {
+        bench: BenchId(0),
+        job: JobChoice::Research {
+            discovery: "PLA-2c".into(),
+        },
+    };
+    act_accepted(&mut sim, resume);
+    testkit::run_to_tick(&mut sim, dusk_of(18) + 1);
+    let mut sim = reopened_as_layout_8(name, &sim);
+    assert_eq!(sim.ledger().discoveries["PLA-2c"], DiscoveryState::Proved);
+    assert!(sim.ledger().prompts.is_empty());
+
+    testkit::run_to_tick(&mut sim, dawn_of(19) + 1);
+    let card = Prompt::QuietSay {
+        discovery: "PLA-2c".into(),
+    };
+    assert!(sim.ledger().prompts.contains(&card));
+    let name_the_people = HomeAction::NameQuietArea { area: Area::People };
+    act_accepted(&mut sim, name_the_people);
+    testkit::run_quietly_to_tick(&mut sim, dawn_of(22) + 1);
+    let ledger = sim.ledger();
+    assert_eq!(ledger.discoveries["PLA-2c"], DiscoveryState::Covenanted);
+    assert_eq!(ledger.quiet_says.len(), 1);
+    assert_eq!(ledger.quiet_says[0].day, 19);
+    assert!(!sim.blocked());
+}
+
+/// The pack a staged save was made with, told by its name.
+fn pack_of(save: &Path) -> SlicePack {
+    let name = save.file_stem().and_then(|stem| stem.to_str()).unwrap();
+    if name.ends_with("_test_pack") {
+        test_pack()
+    } else {
+        builtin_slice().unwrap()
+    }
 }
 
 #[test]

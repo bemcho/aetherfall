@@ -1601,7 +1601,7 @@ mod tests {
         let after_the_proof = long_count_proof_step() + 1;
 
         reach_tick(&mut app, after_the_proof);
-        let long_count = &game(&app).sim.data().jobs.long_count.discovery;
+        let long_count = &game(&app).sim.data().jobs.research.topics[0].discovery;
         assert_eq!(
             game(&app).sim.ledger().discoveries.get(long_count),
             Some(&DiscoveryState::Proved)
@@ -1891,11 +1891,11 @@ mod tests {
         observe_hash_lines(&mut app);
         reach_tick(&mut app, 1);
         enqueue(&mut app, HomeAction::Dismiss(Prompt::StartCard));
-        let rules = &game(&app).sim.data().jobs.long_count;
+        let rules = &game(&app).sim.data().jobs.research;
         let assign = HomeAction::Assign {
             bench: BenchId(rules.bench),
             job: JobChoice::Research {
-                discovery: rules.discovery.clone(),
+                discovery: rules.topics[0].discovery.clone(),
             },
         };
         enqueue(&mut app, assign.clone());
@@ -3012,7 +3012,7 @@ mod tests {
             "Home summary: aim hearth 57 of 58 missed",
             "Home summary: aim guard 61 of 60 met",
             // The staged save has paid the 120 of the quiet answers (V2 L1570 to L1576).
-            "Home summary: aim purse 945 of 300 met",
+            "Home summary: aim purse 945 of 800 met",
             "Home summary: aether 945",
         ] {
             assert!(

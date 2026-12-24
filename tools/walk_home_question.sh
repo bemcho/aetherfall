@@ -31,6 +31,8 @@ save="$out/home-question-save.ron"
 # the modals pushed it, so the walk takes the names away and back (L twice): every chip starts over.
 
 # UI controls and drag endpoints at 1280x720.
+# PLACE TO CHECK: shot tree-wall. The planetary column under Storm Salt and the Long Count is taller
+# now; the two points on the question tile stay only if its column is still top aligned.
 weather_tag=898:307       # First tag below the question title at 1280x720.
 tile_x=898 tile_y=268     # Drag from the title, clear of the tag buttons.
 target_x=220 target_y=207 # Bench 1 PANEL header target below Close.
@@ -41,8 +43,10 @@ abstract_button=830:544   # library.rs spawn_folded_abstract: test:c1's page, x 
 source_link=465:380       # library.rs spawn_source_link: at the end of test:c1's page, x 431-699, y about 372-388
 library_close=1188:97     # library.rs spawn_library_heading: top right Close, x 1147-1229, y 75-119
 # The event cards' first choices; walk_home_event.sh and walk_home_free_use.sh tell how they come to y.
-# A free Bench opens on its first job, so the walk clicks Idle before each Enter that is to assign
-# nothing (cards.rs tests these points).
+# A free Bench opens on its first job that costs nothing, so the walk clicks Idle before each Enter
+# that is to assign nothing.
+# PLACE TO CHECK: shot bench-panel. Storm Salt's row now stands under Bench 1's Idle; the panel was
+# at its full height before, so the first option should not have moved.
 bench_1_idle=640:219          # the Bench panel's first option
 bench_2_idle=640:386          # Bench 2's Idle while Bench 1 keeps its question
 bench_2_idle_at_the_end=640:214 # Bench 2's Idle with both free, the panel scrolled to the end

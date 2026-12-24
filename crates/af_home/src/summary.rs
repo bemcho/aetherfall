@@ -5,7 +5,7 @@
 use crate::{
     data::HomeData,
     ids::PerFaction,
-    ledger::{HomeState, Ledger, TallyLine},
+    ledger::{HomeState, Ledger, QuietSay, TallyLine},
     measures::Measures,
     weighing::ResultName,
 };
@@ -54,6 +54,8 @@ pub struct Summary {
     /// The Say's holder, area and use id.
     pub say: Option<(Faction, Area, String)>,
     pub result: Option<ResultName>,
+    /// The findings settled without a Weighing.
+    pub quiet_says: Vec<QuietSay>,
     pub start: Measures,
     pub end: Measures,
     pub aims: Vec<AimResult>,
@@ -79,6 +81,7 @@ pub fn summary(state: &HomeState, data: &HomeData) -> Option<Summary> {
     Some(Summary {
         say: say_of(ledger),
         result: ledger.weighing.as_ref().and_then(|w| w.result),
+        quiet_says: ledger.quiet_says.clone(),
         start: ledger.start_measures,
         end: ledger.measures,
         aims: aim_results(state, data),
@@ -94,31 +97,26 @@ pub fn summary(state: &HomeState, data: &HomeData) -> Option<Summary> {
     })
 }
 
-/// The whole Aether the purse Aim asks for, lowered once a question was funded (H21).
-pub fn purse_target(state: &HomeState, data: &HomeData) -> i64 {
-    let target = if state.ledger.question.is_some() {
-        data.aims.purse_with_question_aether
-    } else {
-        data.aims.purse_aether
-    };
-    i64::from(target)
+/// The whole Aether the purse Aim asks for.
+pub fn purse_target(data: &HomeData) -> i64 {
+    data.aims.purse_aether.into()
 }
 
 /// What each Aim asks for, in the order the cards show them (V2 L1552, V3 L6060). The start card
 /// and the summary both read this list.
-pub fn aim_targets(state: &HomeState, data: &HomeData) -> Vec<(Aim, i64)> {
+pub fn aim_targets(data: &HomeData) -> Vec<(Aim, i64)> {
     let rules = &data.aims;
     vec![
         (Aim::Hearth, rules.hearth.into()),
         (Aim::Guard, rules.guard.into()),
-        (Aim::Purse, purse_target(state, data)),
+        (Aim::Purse, purse_target(data)),
         (Aim::Question, ONE_PROVED_QUESTION),
     ]
 }
 
 /// Every Aim of `aim_targets` against what the Ledger holds.
 fn aim_results(state: &HomeState, data: &HomeData) -> Vec<AimResult> {
-    aim_targets(state, data)
+    aim_targets(data)
         .into_iter()
         .map(|(aim, target)| aim_result(aim, aim_value(aim, &state.ledger), target))
         .collect()
@@ -173,6 +171,7 @@ pub fn format_seed(seed: u64) -> String {
 /// M16's question, sealed card and Age seed.
 pub fn summary_lines(s: &Summary) -> Vec<String> {
     let mut lines = vec![say_line(s), result_line(s)];
+    lines.extend(s.quiet_says.iter().map(quiet_say_line));
     lines.extend(measure_lines(s));
     let is_question = |a: &&AimResult| a.aim == Aim::Question;
     lines.extend(s.aims.iter().filter(|a| !is_question(a)).map(aim_line));
@@ -193,6 +192,13 @@ fn say_line(s: &Summary) -> String {
         Some((holder, area, use_id)) => format!("say {holder:?} {area:?} {use_id}"),
         None => "say none".into(),
     }
+}
+
+fn quiet_say_line(quiet: &QuietSay) -> String {
+    format!(
+        "quiet say day {} {:?} {}",
+        quiet.day, quiet.area, quiet.use_id
+    )
 }
 
 fn result_line(s: &Summary) -> String {
@@ -268,8 +274,7 @@ mod tests {
         sim
     }
 
-    /// `closed_month` with these end values in its Ledger: no question, so the purse is
-    /// checked against 300.
+    /// `closed_month` with these end values in its Ledger.
     fn summary_at(hearth: i32, guard: i32, purse: Aether60) -> Summary {
         let mut sim = closed_month();
         let ledger = &mut sim.state_mut().ledger;
@@ -306,27 +311,29 @@ mod tests {
     }
 
     #[test]
-    fn the_aims_on_day_one_are_hearth_58_guard_60_purse_300_and_a_question() {
+    fn the_aims_on_day_one_are_hearth_58_guard_60_purse_800_and_a_question() {
         assert_eq!(
             home().aim_targets(),
             [
                 (Aim::Hearth, 58),
                 (Aim::Guard, 60),
-                (Aim::Purse, 300),
+                (Aim::Purse, 800),
                 (Aim::Question, 1)
             ]
-        ); // V2 L1552, V3 L6013
+        ); // V2 L1552, V3 L6013; the purse aim is the owner's of 24/12/2026
     }
 
     #[test]
-    fn funding_a_question_lowers_the_purse_aim_to_200() {
-        let sim = month_with_a_funded_question();
-        assert_eq!(sim.aim_targets()[2], (Aim::Purse, 200)); // V3 L6013; owner call V3 13.1 #12
+    fn the_purse_aim_is_800_with_and_without_a_question() {
+        let asked = month_with_a_funded_question();
+        for sim in [home(), asked] {
+            assert_eq!(sim.aim_targets()[2], (Aim::Purse, 800)); // owner 24/12/2026
+        }
     }
 
     #[test]
     fn an_aim_exactly_at_its_target_is_met_and_one_below_is_not() {
-        let aims = summary_at(58, 59, aether(300)).aims;
+        let aims = summary_at(58, 59, aether(800)).aims;
         assert_eq!(
             aims.iter()
                 .map(|a| (a.value, a.target, a.met))
@@ -334,7 +341,7 @@ mod tests {
             [
                 (58, 58, true),
                 (59, 60, false),
-                (300, 300, true),
+                (800, 800, true),
                 (0, 1, false)
             ]
         );
@@ -353,16 +360,16 @@ mod tests {
     }
 
     #[test]
-    fn aims_are_met_at_exactly_58_60_and_300() {
-        let met = summary_at(58, 60, aether(300)).aims;
+    fn aims_are_met_at_exactly_58_60_and_800() {
+        let met = summary_at(58, 60, aether(800)).aims;
         assert!(met[..3].iter().all(|a| a.met));
-        let missed = summary_at(57, 59, aether(300) - 1).aims; // 299 and 59/60 is 299 whole
+        let missed = summary_at(57, 59, aether(800) - 1).aims; // 799 and 59/60 is 799 whole
         assert_eq!(
             missed[..3]
                 .iter()
                 .map(|a| (a.value, a.met))
                 .collect::<Vec<_>>(),
-            [(57, false), (59, false), (299, false)]
+            [(57, false), (59, false), (799, false)]
         );
     }
 
@@ -504,6 +511,7 @@ mod tests {
         let s = Summary {
             say: Some((Faction::Tidewardens, Area::Science, "PLA-2c.Science".into())),
             result: Some(ResultName::WeighedClose),
+            quiet_says: vec![],
             start: at(55, 60),
             end: at(58, 60),
             aims: vec![
@@ -550,6 +558,18 @@ mod tests {
                 "age_seed 0x0A37F0E5D00D2026",
             ]
         );
+    }
+
+    #[test]
+    fn each_quiet_say_has_its_line_after_the_result() {
+        let mut s = closed_month().summary().unwrap();
+        s.quiet_says = vec![QuietSay {
+            discovery: "PLA-2d".into(),
+            area: Area::War,
+            use_id: "PLA-2d.War".into(),
+            day: 21,
+        }];
+        assert_eq!(summary_lines(&s)[2], "quiet say day 21 War PLA-2d.War");
     }
 
     #[test]

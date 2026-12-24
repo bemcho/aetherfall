@@ -1,4 +1,5 @@
-//! Track Long Count and question Trials until the next dawn, independent of the scene.
+//! Track the Trials of research topics and questions until the next dawn, independent of the
+//! scene.
 
 use af_home::{
     command::HomeEvent,
@@ -71,10 +72,10 @@ impl KiteLifetime {
     }
 }
 
-/// The kite is the Trial of Long Count and of a question.
+/// The kite is the Trial of a research topic and of a question.
 fn flies_the_kite(job: &Job, data: &HomeData) -> bool {
     match job {
-        Job::Research { discovery } => *discovery == data.jobs.long_count.discovery,
+        Job::Research { discovery } => data.jobs.research.topic(discovery).is_some(),
         Job::AskQuestion => true,
         Job::MendingNets | Job::ReadyUse { .. } => false,
     }
@@ -106,7 +107,7 @@ mod tests {
     }
 
     fn long_count_project(sim: &HomeSim) -> ProjectId {
-        let bench = usize::from(sim.data().jobs.long_count.bench);
+        let bench = usize::from(sim.data().jobs.research.bench);
         sim.ledger().benches[bench].project.unwrap()
     }
 
@@ -155,8 +156,9 @@ mod tests {
         assert!(!kite.is_visible());
 
         let mut ledger = sim.ledger().clone();
-        ledger.projects.get_mut(&nets).unwrap().job = Job::Research {
-            discovery: "PLA-2d".into(),
+        // Every research topic flies the kite, so the job that flies none is not research.
+        ledger.projects.get_mut(&nets).unwrap().job = Job::ReadyUse {
+            use_id: "PLA-2c.Planet".into(),
         };
         kite.apply(&ledger, sim.data(), &unrelated);
         assert!(!kite.is_visible());

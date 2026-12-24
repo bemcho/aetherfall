@@ -67,6 +67,19 @@ pub struct Ledger {
     pub pending: Vec<Pending>,
     /// (event id, choice id), in answer order.
     pub events_done: Vec<(String, String)>,
+    // H2, layout 9. A save of layout 8 has none.
+    /// The findings settled by a Quiet Say, in the order they were.
+    #[serde(default)]
+    pub quiet_says: Vec<QuietSay>,
+}
+/// A finding the Weighing did not take, and the use it was given (V2 L402).
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuietSay {
+    pub discovery: String,
+    pub area: Area,
+    pub use_id: String,
+    pub day: Day,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum DiscoveryState {

@@ -1,29 +1,66 @@
-//! The Covenant: what a built use does in the slice's terms.
+//! The Covenant: what a built use does in the slice's terms, the Say and the Quiet Say that build
+//! one, and the lamp.
 
 use crate::{
     command::{HomeEvent, HomeRefusal, Prompt},
     data::{CovenantRules, FreeUseRules, HomeData, MarkRules, TrustRules, WeighRules},
     ledger::{
-        BuiltUse, Covenant, DiscoveryState, EchoState, HomeState, Job, Ledger, Rider, TallyLine,
-        Weighing,
+        BuiltUse, Covenant, DiscoveryState, EchoState, HomeState, Job, Ledger, QuietSay, Rider,
+        TallyLine, Weighing,
     },
     measures::{self, BuildFrom, Cause, TrustReason},
     purse,
+    tender::{self, TenderOption},
     weighing::{ResultName, WeighingReport, aether_home, dissent_to, notes_earned},
 };
-use af_cards::use_row::{Area, Effect, Measure, Use};
+use af_cards::use_row::{Area, Discount, DiscountTarget, Effect, Field, Measure, Use};
 use af_sim::{
     fixed::{Aether60, aether},
     ids::Faction,
 };
 
 /// What a use row moves in the slice (V2 L3420 to L3426, C8): Hearth and Guard changes, the
-/// Aether gleaned per day and whether the Bench jobs take their `tables` lengths.
+/// Aether gleaned per day, whether the Bench jobs take their `tables` lengths and what comes off
+/// a study's Aether.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SliceEffect {
     pub measures: Vec<(Measure, i32)>,
     pub glean_per_day: i32,
     pub bench_cut: bool,
+    pub study_discounts: Vec<StudyDiscount>,
+}
+
+/// What a use takes off the Aether of a study, a research or a question, of its fields and tiers.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct StudyDiscount {
+    pub fields: Vec<Field>,
+    pub tiers: Vec<u8>,
+    pub amount: Discount,
+}
+
+impl SliceEffect {
+    /// What a study of `field` and `tier` costs once this use has taken its share off `price`.
+    pub fn study_price(&self, field: Field, tier: u8, price: Aether60) -> Aether60 {
+        self.study_discounts
+            .iter()
+            .filter(|discount| discount.covers(field, tier))
+            .fold(price, |price, discount| discount.taken_off(price))
+    }
+}
+
+impl StudyDiscount {
+    fn covers(&self, field: Field, tier: u8) -> bool {
+        self.fields.contains(&field) && self.tiers.contains(&tier)
+    }
+
+    fn taken_off(&self, price: Aether60) -> Aether60 {
+        match self.amount {
+            Discount::Percent(percent) => {
+                price * Aether60::from(100_u8.saturating_sub(percent)) / 100
+            }
+            Discount::Flat(off) => (price - aether(off.into())).max(0),
+        }
+    }
 }
 
 /// Reads `row` in the slice's terms; a use built from the button gains less (F6).
@@ -35,7 +72,40 @@ pub fn slice_effect(row: &Use, from: BuildFrom, rules: &FreeUseRules) -> SliceEf
             .effects
             .iter()
             .any(|effect| matches!(effect, Effect::BenchDayDiscount { .. })),
+        study_discounts: study_discounts(row),
     }
+}
+
+/// The row's lasting discounts on research; the slice has no timed one.
+fn study_discounts(row: &Use) -> Vec<StudyDiscount> {
+    row.effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::AetherDiscount {
+                target: DiscountTarget::Research { fields, tiers },
+                amount,
+                days: None,
+            } => Some(StudyDiscount {
+                fields: fields.clone(),
+                tiers: tiers.clone(),
+                amount: *amount,
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The Aether a study of `field` and `tier` costs once every built use has taken its share off.
+pub(crate) fn discounted(
+    state: &HomeState,
+    data: &HomeData,
+    field: Field,
+    tier: u8,
+    price: Aether60,
+) -> Aether60 {
+    built_effects(state, data).fold(price, |price, effect| {
+        effect.study_price(field, tier, price)
+    })
 }
 
 /// Whether Season Tables is in effect: some built use cuts the Bench jobs' lengths, whatever it
@@ -247,19 +317,23 @@ fn read_say(state: &mut HomeState, _data: &HomeData, events: &mut Vec<HomeEvent>
 /// Builds the named use, covenants the discovery and lights the lamp (R74, R75, R67, H25).
 fn build_say_use(state: &mut HomeState, data: &HomeData, events: &mut Vec<HomeEvent>) {
     let covenant = covenant_begun_today(state, data);
-    let use_id = covenant.use_id.clone();
+    build_by_say(state, events, &covenant.discovery, &covenant.use_id);
+    state.ledger.covenant = Some(covenant);
+}
+
+/// Builds `use_id` by a Say, today, and covenants its discovery.
+fn build_by_say(state: &mut HomeState, events: &mut Vec<HomeEvent>, discovery: &str, use_id: &str) {
     state.ledger.built.push(BuiltUse {
-        use_id: use_id.clone(),
+        use_id: use_id.to_owned(),
         from: BuildFrom::Say,
-        day: covenant.day_begun,
+        day: state.ledger.day,
     });
     state
         .ledger
         .discoveries
-        .insert(covenant.discovery.clone(), DiscoveryState::Covenanted);
-    state.ledger.covenant = Some(covenant);
+        .insert(discovery.to_owned(), DiscoveryState::Covenanted);
     events.push(HomeEvent::UseBuilt {
-        use_id,
+        use_id: use_id.to_owned(),
         from: BuildFrom::Say,
     });
 }
@@ -315,8 +389,7 @@ fn first_holders(holder: Faction, finder: Faction) -> Vec<Faction> {
 /// Loading validates the tree (HA 4.1) and a Tender names one of its uses, so a missing row is a
 /// broken ledger.
 fn say_use_id(data: &HomeData, discovery: &str, area: Area) -> String {
-    data.entry(discovery)
-        .and_then(|entry| entry.uses.iter().find(|row| row.area == area))
+    data.area_use(discovery, area)
         .map(|row| row.id.clone())
         .unwrap_or_else(|| panic!("{discovery} has no use for {area:?}"))
 }
@@ -335,9 +408,7 @@ fn move_board_for(
     use_id: &str,
     from: BuildFrom,
 ) {
-    let row = data
-        .use_row(use_id)
-        .unwrap_or_else(|| panic!("use {use_id} is not in the tree"));
+    let row = tree_row(data, use_id);
     for (measure, delta) in slice_effect(row, from, &data.free_use).measures {
         let cause = Cause::Use {
             use_id: use_id.to_string(),
@@ -347,13 +418,23 @@ fn move_board_for(
     }
 }
 
-/// Sets the use's Mark when the slice keeps it, and queues the Echo for its Mark (R84).
+/// Sets the covenant use's Mark.
 fn set_mark(state: &mut HomeState, data: &HomeData, events: &mut Vec<HomeEvent>) {
-    let Some(mark) = slice_mark(covenant_row(state, data), &data.mark) else {
+    let use_id = say_covenant(state).use_id.clone();
+    set_mark_of(state, data, events, &use_id);
+}
+
+/// Sets the use's Mark when the slice keeps it, and queues the Echo for its Mark unless the
+/// Echo's day is past (R84).
+fn set_mark_of(state: &mut HomeState, data: &HomeData, events: &mut Vec<HomeEvent>, use_id: &str) {
+    let Some(mark) = slice_mark(tree_row(data, use_id), &data.mark) else {
         return;
     };
-    if mark == data.echo.mark {
-        state.ledger.echo = EchoState::Queued { day: data.echo.day };
+    let today = state.ledger.day;
+    if mark == data.echo.mark && data.echo.day >= today {
+        // Today's dawn has already told its Echo, so a Mark set on that day is told at the next.
+        let day = data.echo.day.max(today + 1);
+        state.ledger.echo = EchoState::Queued { day };
     }
     state.ledger.marks.insert(mark.clone());
     events.push(HomeEvent::MarkSet { mark });
@@ -446,6 +527,113 @@ fn unlock_fast(state: &mut HomeState, _data: &HomeData, _events: &mut Vec<HomeEv
 fn open_say(state: &mut HomeState, _data: &HomeData, events: &mut Vec<HomeEvent>) {
     state.ledger.prompts.push(Prompt::Say);
     events.push(HomeEvent::PromptOpened(Prompt::Say));
+}
+
+/// The proved findings that no Weighing takes: each is settled by a Quiet Say. A finding under an
+/// open Tender card waits for its Tender.
+pub(crate) fn quiet_findings<'a>(
+    state: &'a HomeState,
+    data: &'a HomeData,
+) -> impl Iterator<Item = &'a str> {
+    let under_the_tender_card = state.ledger.prompts.contains(&Prompt::Tender);
+    tender::proved_topics(state, data).filter(move |_| !under_the_tender_card)
+}
+
+/// Opens the card of each such finding, at the first dawn after its proof.
+pub(crate) fn open_quiet_say_at_dawn(
+    state: &mut HomeState,
+    data: &HomeData,
+    events: &mut Vec<HomeEvent>,
+) {
+    let waiting: Vec<Prompt> = quiet_findings(state, data)
+        .map(|discovery| Prompt::QuietSay {
+            discovery: discovery.to_owned(),
+        })
+        .filter(|card| !state.ledger.prompts.contains(card))
+        .collect();
+    for card in waiting {
+        state.ledger.prompts.push(card.clone());
+        events.push(HomeEvent::PromptOpened(card));
+    }
+}
+
+/// The finding the open quiet Say card asks an area for.
+fn finding_asked_for(state: &HomeState) -> Option<&str> {
+    state.ledger.prompts.iter().find_map(|prompt| match prompt {
+        Prompt::QuietSay { discovery } => Some(discovery.as_str()),
+        _ => None,
+    })
+}
+
+/// The quiet Say card's columns, one for each use of its finding in the tree row's order; empty
+/// with no card open.
+pub fn quiet_options(state: &HomeState, data: &HomeData) -> Vec<TenderOption> {
+    finding_asked_for(state)
+        .map(|discovery| tender::options_of(data, discovery))
+        .unwrap_or_default()
+}
+
+/// The quiet Say that naming `area` today would make: `NotOffered` with no card open, or for an
+/// area its finding has no use for.
+fn quiet_say_naming(
+    state: &HomeState,
+    data: &HomeData,
+    area: Area,
+) -> Result<QuietSay, HomeRefusal> {
+    let discovery = finding_asked_for(state).ok_or(HomeRefusal::NotOffered)?;
+    let row = data
+        .area_use(discovery, area)
+        .ok_or(HomeRefusal::NotOffered)?;
+    Ok(QuietSay {
+        discovery: discovery.to_owned(),
+        area,
+        use_id: row.id.clone(),
+        day: state.ledger.day,
+    })
+}
+
+/// Why the open quiet Say cannot name `area`, if it cannot.
+pub(crate) fn check_quiet_say(
+    state: &HomeState,
+    data: &HomeData,
+    area: Area,
+) -> Result<(), HomeRefusal> {
+    quiet_say_naming(state, data, area).map(drop)
+}
+
+/// A Quiet Say (V2 L402, L1975, L2055): the named use is built at its full Say gains and the
+/// dividend is paid, once. No Trust moves and nobody holds the Say.
+pub(crate) fn name_quiet_area(
+    state: &mut HomeState,
+    data: &HomeData,
+    events: &mut Vec<HomeEvent>,
+    area: Area,
+) -> Result<(), HomeRefusal> {
+    let quiet = quiet_say_naming(state, data, area)?;
+    events.push(HomeEvent::QuietSayNamed {
+        discovery: quiet.discovery.clone(),
+        area,
+    });
+    close_quiet_say(state, &quiet);
+    build_by_say(state, events, &quiet.discovery, &quiet.use_id);
+    move_board_for(state, data, events, &quiet.use_id, BuildFrom::Say);
+    set_mark_of(state, data, events, &quiet.use_id);
+    pay_quiet_dividend(state, data, events);
+    Ok(())
+}
+
+/// Closes the card and keeps the quiet Say on record.
+fn close_quiet_say(state: &mut HomeState, quiet: &QuietSay) {
+    state.ledger.prompts.retain(
+        |prompt| !matches!(prompt, Prompt::QuietSay { discovery } if *discovery == quiet.discovery),
+    );
+    state.ledger.quiet_says.push(quiet.clone());
+}
+
+fn pay_quiet_dividend(state: &mut HomeState, data: &HomeData, events: &mut Vec<HomeEvent>) {
+    let dividend = aether(data.quiet_say.aether.into());
+    state.ledger.aether += dividend;
+    events.push(HomeEvent::AetherBanked { aether: dividend });
 }
 
 /// Burns one ring of a lit lamp at each dawn from `burn_from_day`; the last ring puts it out
@@ -706,10 +894,14 @@ fn close_day(data: &HomeData) -> crate::time::Day {
     data.clock.month_days + 1
 }
 
-/// "Close the Month" is offered only while its prompt is open (HA 3.9).
+/// "Close the Month" is offered only while its prompt is open (HA 3.9), and waits for a finding
+/// that still asks for its use.
 pub(crate) fn check_close(state: &HomeState) -> Result<(), HomeRefusal> {
     if !state.ledger.prompts.contains(&Prompt::Close) {
         return Err(HomeRefusal::NotOffered);
+    }
+    if finding_asked_for(state).is_some() {
+        return Err(HomeRefusal::Blocked);
     }
     Ok(())
 }
@@ -757,10 +949,11 @@ fn say_covenant(state: &HomeState) -> &Covenant {
         .expect("the Say has begun the covenant")
 }
 
-fn covenant_row<'a>(state: &HomeState, data: &'a HomeData) -> &'a Use {
-    let use_id = &say_covenant(state).use_id;
+/// Loading validates every use id the ledger holds (HA 3.16), so a missing row is a broken
+/// ledger.
+fn tree_row<'a>(data: &'a HomeData, use_id: &str) -> &'a Use {
     data.use_row(use_id)
-        .unwrap_or_else(|| panic!("covenant use {use_id} is not in the tree"))
+        .unwrap_or_else(|| panic!("use {use_id} is not in the tree"))
 }
 
 /// A fresh home whose ledger lists `built` as built on day 16.
@@ -784,7 +977,6 @@ mod tests {
     use Faction::{Ironcrown as Ir, Tidewardens as Tw};
     use Measure::{Guard, Hearth};
     use TrustReason::*;
-    use af_cards::use_row::Field;
 
     fn row(id: &str) -> Use {
         HomeData::builtin().unwrap().use_row(id).unwrap().clone()
@@ -798,7 +990,8 @@ mod tests {
             SliceEffect {
                 measures: vec![(Hearth, 3), (Guard, -1)],
                 glean_per_day: 3,
-                bench_cut: false
+                bench_cut: false,
+                study_discounts: vec![]
             }
         );
         assert_eq!(
@@ -806,7 +999,8 @@ mod tests {
             SliceEffect {
                 measures: vec![(Guard, 2), (Hearth, -1)],
                 glean_per_day: -2,
-                bench_cut: false
+                bench_cut: false,
+                study_discounts: vec![]
             }
         );
         assert_eq!(
@@ -814,7 +1008,8 @@ mod tests {
             SliceEffect {
                 measures: vec![(Guard, 1)],
                 glean_per_day: 0,
-                bench_cut: true
+                bench_cut: true,
+                study_discounts: vec![]
             }
         );
     }
@@ -835,7 +1030,8 @@ mod tests {
             SliceEffect {
                 measures: vec![],
                 glean_per_day: 0,
-                bench_cut: true
+                bench_cut: true,
+                study_discounts: vec![]
             }
         );
     }
@@ -1808,5 +2004,306 @@ mod tests {
         let again = HomeSim::from_save(HomeData::builtin().unwrap(), sim.save(), None).unwrap();
         assert_eq!(again.state_hash(), sim.state_hash());
         assert_eq!(again.summary(), sim.summary());
+    }
+
+    const SALT: &str = "PLA-2d";
+
+    fn research(discovery: &str) -> HomeAction {
+        HomeAction::Assign {
+            bench: BenchId(0),
+            job: crate::jobs::JobChoice::Research {
+                discovery: discovery.into(),
+            },
+        }
+    }
+
+    fn name(area: Area) -> HomeAction {
+        HomeAction::NameQuietArea { area }
+    }
+
+    fn card(discovery: &str) -> Prompt {
+        Prompt::QuietSay {
+            discovery: discovery.into(),
+        }
+    }
+
+    /// Long Count weighed for the People and Storm Salt on Bench 1 from day 16: proved at the
+    /// dusk of day 25, so its quiet Say is open at the dawn of day 26.
+    fn at_the_quiet_say() -> HomeSim {
+        let data = HomeData::builtin().unwrap();
+        let setup = testkit::home().setup().clone();
+        let pack = Some(af_cards::testkit::test_pack());
+        let mut sim = testkit::home_with(data, setup, pack);
+        testkit::to_covenant(&mut sim, Area::People, testkit::carried(Tw));
+        testkit::act_accepted(&mut sim, research(SALT));
+        testkit::run_quietly_to_tick(&mut sim, crate::time::dawn_of(26) + 1);
+        sim
+    }
+
+    fn reloaded(sim: &HomeSim) -> HomeSim {
+        let data = sim.data().clone();
+        HomeSim::from_save(data, sim.save(), sim.pack().cloned()).unwrap()
+    }
+
+    #[test]
+    fn the_second_finding_asks_for_its_area_and_pays_100_once() {
+        let mut sim = at_the_quiet_say();
+        assert_eq!(sim.ledger().prompts, [card(SALT)]);
+        assert!(sim.blocked());
+        let before = sim.ledger().aether;
+        let events = testkit::act(&mut sim, name(Area::War));
+        assert!(events.contains(&HomeEvent::QuietSayNamed {
+            discovery: SALT.into(),
+            area: Area::War
+        }));
+        assert!(events.contains(&HomeEvent::UseBuilt {
+            use_id: "PLA-2d.War".into(),
+            from: BuildFrom::Say
+        }));
+        assert_eq!(sim.ledger().aether, before + aether(100));
+        assert_eq!(sim.ledger().discoveries[SALT], DiscoveryState::Covenanted);
+        assert_eq!(
+            sim.ledger().quiet_says,
+            [QuietSay {
+                discovery: SALT.into(),
+                area: Area::War,
+                use_id: "PLA-2d.War".into(),
+                day: 26
+            }]
+        );
+        assert!(!sim.blocked());
+        let again = testkit::act(&mut sim, name(Area::War));
+        assert_eq!(testkit::refusal(&again), Some(HomeRefusal::NotOffered));
+        assert_eq!(sim.ledger().aether, before + aether(100));
+    }
+
+    #[test]
+    fn a_reload_on_the_open_card_asks_again_and_pays_once() {
+        let asked = at_the_quiet_say();
+        let mut sim = reloaded(&asked);
+        testkit::act_nothing(&mut sim);
+        assert_eq!(sim.tick(), asked.tick());
+        assert_eq!(sim.ledger().prompts, [card(SALT)]);
+        let before = sim.ledger().aether;
+        testkit::act_accepted(&mut sim, name(Area::War));
+        let mut sim = reloaded(&sim);
+        testkit::run_quietly_to_tick(&mut sim, crate::time::dawn_of(27) + 1);
+        assert!(!sim.ledger().prompts.contains(&card(SALT)));
+        assert_eq!(sim.ledger().quiet_says.len(), 1);
+        // The dividend, the dusk of day 26 and nothing else.
+        let banked = sim.ledger().aether - before - aether(100);
+        assert_eq!(banked, sim.income_per_day());
+    }
+
+    #[test]
+    fn a_first_finding_proved_after_day_15_is_settled_quietly() {
+        let mut sim = testkit::home();
+        testkit::dismiss_start_card(&mut sim);
+        testkit::run_to_dawn(&mut sim, 6); // proved at the dusk of day 15
+        testkit::act_accepted(&mut sim, research("PLA-2c"));
+        testkit::run_quietly_to_tick(&mut sim, crate::time::dawn_of(16) + 1);
+        assert_eq!(sim.ledger().prompts, [card("PLA-2c")]);
+        assert!(sim.ledger().weighing.is_none() && sim.ledger().tenders.is_empty());
+        let (before, trust) = (sim.ledger().aether, sim.ledger().trust);
+        testkit::act_accepted(&mut sim, name(Area::People));
+        let l = sim.ledger();
+        assert_eq!(l.aether, before + aether(100));
+        assert_eq!((l.measures.hearth, l.measures.guard), (58, 59));
+        assert_eq!(l.trust, trust);
+        assert!(l.covenant.is_none());
+        assert!(l.marks.contains("Open Almanac"));
+        assert_eq!(l.echo, EchoState::Queued { day: 35 });
+    }
+
+    #[test]
+    fn a_quiet_say_moves_no_trust() {
+        let mut sim = at_the_quiet_say();
+        let trust = sim.ledger().trust;
+        let events = testkit::act(&mut sim, name(Area::Planet));
+        assert!(!moves_trust(&events));
+        assert_eq!(sim.ledger().trust, trust);
+        let weighed = sim.ledger().covenant.as_ref().expect("the Say's covenant");
+        assert_eq!(weighed.discovery, "PLA-2c");
+    }
+
+    #[test]
+    fn storm_salt_for_war_raises_guard_by_2() {
+        let mut sim = at_the_quiet_say();
+        let before = sim.ledger().measures;
+        testkit::act_accepted(&mut sim, name(Area::War));
+        let after = sim.ledger().measures;
+        assert_eq!(
+            (after.guard - before.guard, after.hearth - before.hearth),
+            (2, 0)
+        );
+    }
+
+    #[test]
+    fn for_the_planet_costs_1_aether_a_day_and_1_hearth() {
+        let mut sim = at_the_quiet_say();
+        let (income, hearth) = (sim.income_per_day(), sim.ledger().measures.hearth);
+        testkit::act_accepted(&mut sim, name(Area::Planet));
+        assert_eq!(sim.income_per_day(), income - aether(1));
+        assert_eq!(sim.ledger().measures.hearth, hearth - 1);
+    }
+
+    /// What the question is shown to cost with Storm Salt named for `area`, and what it takes
+    /// from the purse.
+    fn question_price_after(area: Area) -> (Aether60, Aether60) {
+        let mut sim = at_the_quiet_say();
+        testkit::act_accepted(&mut sim, name(area));
+        let before = sim.ledger().aether;
+        let question = crate::jobs::JobChoice::AskQuestion {
+            tag: "weather".into(),
+        };
+        let shown = sim.price(&question);
+        let assign = HomeAction::Assign {
+            bench: BenchId(0),
+            job: question,
+        };
+        testkit::act_accepted(&mut sim, assign);
+        (shown, before - sim.ledger().aether)
+    }
+
+    #[test]
+    fn for_science_the_question_is_shown_and_paid_at_180() {
+        assert_eq!(
+            question_price_after(Area::Science),
+            (aether(180), aether(180))
+        );
+        assert_eq!(question_price_after(Area::War), (aether(200), aether(200)));
+    }
+
+    #[test]
+    fn a_research_discount_covers_every_field_at_tiers_2_and_3() {
+        let fu = &HomeData::builtin().unwrap().free_use;
+        let salt = slice_effect(&row("PLA-2d.Science"), BuildFrom::Say, fu);
+        let [discount] = salt.study_discounts.as_slice() else {
+            panic!("expected one discount, got {:?}", salt.study_discounts);
+        };
+        assert!(discount.covers(Field::ENG, 3) && discount.covers(Field::PLA, 2));
+        assert!(!discount.covers(Field::PLA, 1));
+        assert_eq!(discount.taken_off(aether(200)), aether(180));
+    }
+
+    #[test]
+    fn the_month_does_not_close_over_an_open_quiet_say() {
+        let mut sim = testkit::home();
+        testkit::dismiss_start_card(&mut sim);
+        testkit::run_quietly_to_tick(&mut sim, crate::time::dawn_of(38) + 1);
+        // Eight dusks and day 42's Old script: proved at the dusk of day 45.
+        testkit::act_accepted(&mut sim, research("PLA-2c"));
+        testkit::run_quietly_to_tick(&mut sim, crate::time::dawn_of(46) + 1);
+        assert_eq!(sim.ledger().prompts, [card("PLA-2c"), Prompt::Close]);
+        let early = testkit::act(&mut sim, HomeAction::CloseMonth);
+        assert_eq!(testkit::refusal(&early), Some(HomeRefusal::Blocked));
+        testkit::act_accepted(&mut sim, name(Area::People));
+        assert!(sim.ledger().marks.contains("Open Almanac"));
+        assert_eq!(sim.ledger().echo, EchoState::NotQueued); // day 35 is past
+        testkit::act_accepted(&mut sim, HomeAction::CloseMonth);
+    }
+
+    const PROOF_HALL: &str = "proof-hall-failure";
+
+    /// Long Count on Bench 1 from day 9: proved at the dusk of day 18, so its quiet Say and the
+    /// Proof Hall's card open at the same dawn.
+    fn at_two_cards_of_one_dawn() -> HomeSim {
+        let mut sim = testkit::home();
+        testkit::dismiss_start_card(&mut sim);
+        testkit::run_to_dawn(&mut sim, 9);
+        testkit::act_accepted(&mut sim, research("PLA-2c"));
+        testkit::run_to_tick(&mut sim, crate::time::dawn_of(19) + 1);
+        sim
+    }
+
+    #[test]
+    fn a_quiet_say_and_an_events_card_of_one_dawn_are_answered_in_either_order() {
+        let pay = HomeAction::AnswerEvent {
+            id: PROOF_HALL.into(),
+            choice: "pay".into(),
+            bench: None,
+            project: None,
+        };
+        let say = name(Area::People);
+        for [first, second] in [[say.clone(), pay.clone()], [pay, say]] {
+            let mut sim = at_two_cards_of_one_dawn();
+            let event = Prompt::Event {
+                id: PROOF_HALL.into(),
+            };
+            assert_eq!(sim.ledger().prompts, [event, card("PLA-2c")]);
+            let held_at = sim.tick();
+            testkit::act_accepted(&mut sim, first);
+            assert_eq!((sim.blocked(), sim.tick()), (true, held_at));
+            testkit::act_accepted(&mut sim, second);
+            assert!(sim.ledger().prompts.is_empty());
+            assert_eq!(sim.tick(), held_at + 1);
+            assert_eq!(sim.ledger().quiet_says.len(), 1);
+        }
+    }
+
+    /// Storm Salt researched from day 1 and `filed` in its Tender: held at the Weighing's gate.
+    fn storm_salt_at_the_gate(filed: Area) -> HomeSim {
+        let mut sim = testkit::home();
+        testkit::dismiss_start_card(&mut sim);
+        testkit::act_accepted(&mut sim, research(SALT));
+        testkit::run_to_tick(&mut sim, crate::time::dusk_of(10) + 1);
+        testkit::act_accepted(&mut sim, HomeAction::FileTender { area: filed });
+        crate::trace::run_to_block(&mut sim, crate::time::TICKS_PER_DAY * 5);
+        testkit::act_accepted(&mut sim, HomeAction::GoToWeighing);
+        crate::trace::run_to_block(&mut sim, crate::time::TICKS_PER_DAY);
+        sim
+    }
+
+    #[test]
+    fn storm_salt_lost_in_each_area_builds_the_rivals_use_and_offers_the_other_two() {
+        use Area::{Planet, Science, War};
+        let cases = [
+            (
+                War,
+                Science,
+                "PLA-2d.Science",
+                0,
+                ["PLA-2d.War", "PLA-2d.Planet"],
+            ),
+            (
+                Science,
+                War,
+                "PLA-2d.War",
+                2,
+                ["PLA-2d.Science", "PLA-2d.Planet"],
+            ),
+            (
+                Planet,
+                War,
+                "PLA-2d.War",
+                2,
+                ["PLA-2d.Science", "PLA-2d.Planet"],
+            ),
+        ];
+        for (filed, rivals, built, guard, left) in cases {
+            let mut sim = storm_salt_at_the_gate(filed);
+            let guard_before = sim.ledger().measures.guard;
+            let lost = HomeAction::RecordWeighing(testkit::report_b());
+            testkit::act_accepted(&mut sim, lost);
+            let covenant = sim.ledger().covenant.clone().expect("the Say's covenant");
+            assert_eq!(
+                (
+                    covenant.discovery.as_str(),
+                    covenant.area,
+                    covenant.use_id.as_str(),
+                    covenant.say_holder
+                ),
+                (SALT, rivals, built, Ir),
+                "{filed:?}"
+            );
+            assert_eq!(sim.ledger().measures.guard - guard_before, guard);
+            testkit::act_accepted(&mut sim, HomeAction::Dismiss(Prompt::Say));
+            testkit::run_to_close(&mut sim);
+            let buttons = sim.buttons();
+            let offered: Vec<_> = buttons.iter().map(|b| b.use_id.as_str()).collect();
+            assert_eq!(offered, left, "{filed:?}");
+            testkit::act_accepted(&mut sim, HomeAction::CloseMonth);
+            assert!(sim.summary().is_some());
+        }
     }
 }

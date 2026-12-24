@@ -11,7 +11,7 @@ import unittest
 
 TOOLS = Path(__file__).resolve().parent
 FIXTURE = Path("data/home/saves/board_day8.ron")
-HASH = "43696610d6c33818"
+HASH = "ff1ac78a6bc92b18"
 SETTINGS = "display.mode = windowed\ndisplay.size = 2560x1440\ndisplay.vsync = off\ngame.gfx_aa = smaa\n"
 GOLDEN_LIGHT = ("on", "off")
 RUNS = ["views-on", "hours-on", "views-off", "hours-off"]

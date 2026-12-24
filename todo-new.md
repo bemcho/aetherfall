@@ -123,6 +123,20 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ## Medium priority
 
+### The second topic's screens, what stays open (agent4, 24/12/2026)
+
+- [ ] **[agent4]** **Look at the new words in place.** S. Two names can stand over one place (Weighed Salt and Season
+  Tables over Bench 1's hall, Salt-packed Seals over the Watch Stair), and the Tender card's footer is longer and
+  stands below the fold at 1280x720. No picture of the walk shows either. A picture of both → nothing is cut and the
+  owner approves the draft texts in `data/home/text.ron`.
+- [ ] **[agent4]** **"A finding waits for its use" stays as the newest alert after the use is named.** `hud_alerts.rs`.
+  S. Seen in the walk of 24/12/2026 (shot war-built, day 26). `pwq test` → the line goes, or a named use answers it.
+- [ ] **[agent4]** **The Library still names Storm Salt's War use by its pattern id.** `home/reading.rs`. S. It shows
+  "Pattern P-PLA-2d" where the screens of H2 say Salt-packed Seals. `pwq test` → the page shows the name.
+- [ ] **[agent4]** **The arrows on the Quiet Say card also move the camera.** `camera.rs`, `home/cards.rs`. S. The
+  card takes Left and Right for its seals and the camera still pans on them. `pwq test` → the camera holds while the
+  card is open.
+
 ### Stair edge flips from run to run (agent2, 23/12/2026)
 
 - [ ] **[agent2]** In repeated captures of the same pass, pixels at one stair edge differ: up to 226 pixels in a picture,
@@ -134,15 +148,9 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 - [ ] **[agent4]** **Prove `--slow-spots` in a real run.** `slow_spots.rs`. S. Never played. `pwq` playtest of an integration build → a slow place leaves `spot-01.png` of the window; TraceLab's `load_frames` reads `frames.csv`; `--rock-city --capture spot-01.ron` films the same place; Pause, Settings and a window without focus record nothing. Not seen either: whether 3 s of settling and the drop share of 60 % give too many or too few spots in play, and what the screenshot costs.
 
-### Real waterfall, what stays open (agent4, 23/12/2026)
-
-- [ ] **[agent4]** **The city archive R8c brings the waterfall's maps.** `water/fall/` with its five KTX2 files, named in `SHA256SUMS` alone; then pin R8c in `home/art/city.rs`. S. In the same commit lower the three quay lamps by 0.31 m, to the light of R8c's lanterns: `LAMPS` in `home/art/waterfall/light.rs` and in `home_waterfall.wesl`. Until then the Game tab has no Real waterfall row, the city keeps its painted fall and the log says `Home waterfall: today's fall, for the real one has no maps`. `pwq verify` → all four games of `tools/walk_home_waterfall.sh` run; without the maps it plays `without-maps` alone. With R8c the maps become mandatory in that walk: a city without `water/fall` fails it. Until then walk 69 with the maps is run alone, `focused-verify --run-indices 69` with `AETHERFALL_CITY_WALK_DIR`; never set that variable for a whole `verify`, where it counts for every walk.
-- [ ] **[agent4]** **Check the waterfall walk's boxes and limits on its first pictures.** `tools/check_home_waterfall.py`. S. The camera, both boxes and every limit are calculated or guessed; no walk has run yet. needs: the maps, or `AETHERFALL_CITY_WALK_DIR`.
-
 ### Deep stone joints, what stays open (agent4, 23/12/2026)
 
 - [ ] **[agent4]** **Give the stairs a stone family of their own (reference 9).** The city release's maps, `STONE_FAMILIES` in `home/art/stone.rs`, `JointSheet` in `home/art/stone/joints.rs`. M. Until then the stairs wear the shared families, with their joints: those of a floor, laid smaller. needs: maps of the new family with a relief. `pwq verify` → a stair close to the camera shows the joints of reference 9.
-- [ ] **[agent4]** **Give the canal's stone deep joints.** Its colour maps are embedded in the models (`EMBEDDED_STONE` in `home/art/stone.rs`), so it has no relief and its joints stay flat beside the deep ones of the quays. M. needs: a relief for those maps, or the canal's models on the shared families. `pwq verify` → the canal's walls close to the camera.
 - [ ] **[agent4]** **Look at the joints close by again when the colour maps' far levels are repainted.** `slab_colour` in `assets/shaders/joint_depth.wesl` reads levels 3 and 6 of the colour maps at 5 m, and `reports/stone-from-afar/bake.py` repaints those levels. S. Measured on its trial maps: the stone in a joint gets 8 to 16 % darker against the slab, and the shallow edges lose their grain. needs: the repainted maps. `pwq verify` → floor and wall at 5 m beside today's pictures.
 - [ ] **[agent4]** **Test that the gardens do not weigh a map's relief.** `note_shared_map` in `home/art/gardens/swap.rs`: no test's city has a relief, so removing the line fails none. S. `pwq test` → a city with a relief weighs what it weighs without.
 - [ ] **[agent4]** **Finish the proof of the joints drawn only near the camera.** `home/art/stone/near.rs`, `home/art/stone/samples.rs`. S. Pictures and card time are proven (`reports/near-joints-proof/RESULT.md`). Open: the joints close by are still right after F3 and after a Settings Apply in the running game, no stone sample shows, and what measuring the cells costs the processor while the camera moves. `pwq verify` and a playtest of an integration build → pictures after both, and the processor's time in a moving film.
@@ -156,8 +164,15 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ### Fine stone grain (agent3, 24/12/2026)
 
-- [ ] **[agent2]** **The grain's two maps come with the city archive.** `modules/maps/near-stone-relief.ktx2` and `near-stone-surface.ktx2`, listed in `modules/maps.json` (bindings `grainReliefTexture`, `grainSurfaceTexture`, linear). S. Until then the installed city's stone stays plain up close and the log says so once. The pair in the accepted pictures is `subtle` of `reports/r8-candidate/evidence/limestone10/near/`: computed by its `src/near.py`, no picture and no scan, so its source text must say so. needs: the lead's choice between `subtle` and `strong` (a real scan, CC0: Poly Haven Rock 05, ambientCG Travertine 006) after two stills at 5 m. `pwq verify` → wall and floor at 5 m with the row on and off.
 - [ ] **[agent3]** **One shared type for the On/Off rows of the Game tab.** `home/art/stone/{joints,grain}.rs` and about seven more repeat the enum, its stored words, the unknown value's warning, the row and its condition almost word for word. M. Found by the review of `stone-grain`.
+
+### From the new city and its pictures (24/12/2026)
+
+- [ ] **[agent4, agent2]** **The greenhouse row on the grey box plot.** Settled by the owner on 24/12/2026: level 1 is reference 14 (40 x 20 x 8.8 m), level 2 is 49.7 x 32 m, two houses in one row with a heated passage, the tool house moved behind it (plan: `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/garden-shelf/two-levels/PLAN-ROW.png`). Replaces `PROP_GREY` in `home/views.rs`. L. needs: the Tripo pieces, each only after its picture is liked. `pwq verify` → the plot by day and by night, built and unbuilt.
+- [ ] **[agent2]** **Seams where two surfaces meet.** City files and maybe the stone and moss shaders. L. The owner, 24/12/2026: "see those textures how meet". Single paving triangles in the rock, straight borders between sand and grey rock, moss that ends at mesh edges, garden soil like a cut-out carpet. Order with places: `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/seams-24-12/ORDER.md`. needs: agent5's count and the owner's yes to the sample.
+- [ ] **[agent3]** **The pilaster caps at the corners of the 25 barrel roof houses do not meet.** City files. S. 1.2 m under the roof's foot each of the two pilasters at a corner has its own short brass ledge, and between them stays a ragged notch. All four corners of all 30 roofs in `2c4e6706-r8e1`. One cap round each corner, in the step that brings the new roofs. Pictures: `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/close-up/barrel-roof/calm/corner.jpg`.
+- [ ] **[agent3]** **The canal's shore foam is smooth milk at Render scale 1 and fine lace at 2**, under SMAA and TAA alike (118 m, 2560x1440). `fine_foam_share` in `assets/shaders/city_flow_prepass.wesl` fades the fine foam out as a pixel grows from 2 to 6 cm of water. S. Belongs to the clear canal water. Pictures: `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/taa-new-stone/`.
+- [ ] **[agent3]** **TAA at Render scale 2 against a truth at 4x, at the orbit view.** S. It read 4.63 levels and 2.6 % darker than the truth at 2x, and stone may shift by at most 2 %; that truth is too coarse to tell. `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/taa-new-stone/READING.md`.
 
 ### Black water after a Clouds switch (agent3, 23/12/2026)
 
