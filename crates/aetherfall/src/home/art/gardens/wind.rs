@@ -448,10 +448,38 @@ fn write_the_times(
     }
 }
 
-/// The furthest a plant point moves from where it stands, as a share of the plant's height: the
-/// shader caps the push at `0.51 * h`, `h` the point's height over the root, or in a hanging plant
-/// its distance from it, up or down.
-pub(super) const SWAY_SHARE: f32 = 0.51;
+/// `GUST_AT_MOST` of `garden_motion.wesl`.
+const GUST_AT_MOST: f32 = 2.41;
+/// The shader's constants of the same names.
+const HANGING_SWAY: f32 = 0.063;
+const HANGING_SHORTEST_M: f32 = 0.25;
+
+/// How far a unit of gust at a breeze of 1 bends a point of an upright plant `height_m` tall, as a
+/// share of the point's height over the root.
+fn upright_strength(height_m: f32) -> f32 {
+    let t = ((height_m - 1.8) / (3.8 - 1.8)).clamp(0.0, 1.0);
+    let tree = t * t * (3.0 - 2.0 * t);
+    0.134 + (0.022 - 0.134) * tree
+}
+
+/// The same for a hanging plant `height_m` long, as a share of the point's distance from the hold.
+fn hanging_strength(height_m: f32) -> f32 {
+    HANGING_SWAY / height_m.max(HANGING_SHORTEST_M).sqrt()
+}
+
+fn strength(bounds: &SpeciesBounds, height_m: f32) -> f32 {
+    if bounds.hangs() {
+        hanging_strength(height_m)
+    } else {
+        upright_strength(height_m)
+    }
+}
+
+/// The farthest a point of a mesh with `bounds`, drawn `height_m` tall, is bent, as a share of its
+/// distance from the root: `capped` of `garden_motion.wesl`.
+pub(super) fn farthest_bend_share(bounds: &SpeciesBounds, height_m: f32) -> f32 {
+    GUST_AT_MOST * strength(bounds, height_m)
+}
 
 #[cfg(test)]
 mod tests {
@@ -1121,11 +1149,13 @@ mod tests {
     mod mirror {
         use bevy::prelude::*;
 
-        use super::super::{SWAY_SHARE, WindUniform};
+        use super::super::{GUST_AT_MOST, WindUniform, hanging_strength, upright_strength};
 
-        pub(super) const HANGING_SWAY: f32 = 0.063;
-        pub(super) const HANGING_SHORTEST_M: f32 = 0.25;
         pub(super) const HANGING_LAG_S_PER_M: f32 = 0.35;
+
+        /// What holds a push to its farthest, given the plant's strength and the point's distance
+        /// from the root.
+        type Cap = fn(Vec2, f32, f32) -> Vec2;
 
         fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
             let t = ((x - low) / (high - low)).clamp(0.0, 1.0);
@@ -1142,11 +1172,12 @@ mod tests {
             air + Vec2::new(fine, -fine)
         }
 
-        fn capped(push: Vec2, h: f32) -> Vec2 {
-            push * (SWAY_SHARE * h / push.length().max(0.0001)).min(1.0)
+        fn capped(push: Vec2, strength: f32, h: f32) -> Vec2 {
+            push * (GUST_AT_MOST * strength * h / push.length().max(0.000001)).min(1.0)
         }
 
         fn upright(
+            cap: Cap,
             p: Vec3,
             root: Vec3,
             plant_height: f32,
@@ -1155,13 +1186,10 @@ mod tests {
             seconds: f32,
         ) -> Vec3 {
             let h = (p.y - root.y).max(0.0);
-            let tree = smoothstep(1.8, 3.8, plant_height);
-            let drift = gust(p, root, weights, seconds)
-                * breeze.clamp(0.0, 2.0)
-                * (0.134 + (0.022 - 0.134) * tree)
-                * h
-                * weights.x;
-            let d = capped(drift, h);
+            let strength = upright_strength(plant_height);
+            let drift =
+                gust(p, root, weights, seconds) * breeze.clamp(0.0, 2.0) * strength * h * weights.x;
+            let d = cap(drift, strength, h);
             p + Vec3::new(d.x, (h * h - d.dot(d)).max(0.0).sqrt() - h, d.y)
         }
 
@@ -1173,6 +1201,7 @@ mod tests {
         }
 
         fn hanging(
+            cap: Cap,
             p: Vec3,
             world_from_local: Mat4,
             plant_height: f32,
@@ -1185,13 +1214,13 @@ mod tests {
             let outward = world_from_local.z_axis.xz().normalize();
             let h = (p.y - root.y).abs();
             let lag = (p.xz() - root.xz()).dot(across) * HANGING_LAG_S_PER_M * weights.x;
-            let strength = HANGING_SWAY / HANGING_SHORTEST_M.max(plant_height).sqrt();
+            let strength = hanging_strength(plant_height);
             let drift = gust(p, root, weights, seconds - lag)
                 * breeze.clamp(0.0, 2.0)
                 * strength
                 * h
                 * weights.x;
-            let d = capped(off_the_rock(drift, outward), h);
+            let d = cap(off_the_rock(drift, outward), strength, h);
             let kept = h - (h * h - d.dot(d)).max(0.0).sqrt();
             let lift = if p.y > root.y { -kept } else { kept };
             p + Vec3::new(d.x, lift, d.y)
@@ -1204,10 +1233,34 @@ mod tests {
             weights: Vec2,
             seconds: f32,
         ) -> Vec3 {
+            moved_through(capped, world, world_from_local, wind, weights, seconds)
+        }
+
+        /// The same with nothing to hold the push.
+        pub(super) fn swayed_without_cap(
+            world: Vec3,
+            world_from_local: Mat4,
+            wind: WindUniform,
+            weights: Vec2,
+            seconds: f32,
+        ) -> Vec3 {
+            let free: Cap = |push, _, _| push;
+            moved_through(free, world, world_from_local, wind, weights, seconds)
+        }
+
+        fn moved_through(
+            cap: Cap,
+            world: Vec3,
+            world_from_local: Mat4,
+            wind: WindUniform,
+            weights: Vec2,
+            seconds: f32,
+        ) -> Vec3 {
             let plant_height =
                 wind.model_height.abs() * world_from_local.y_axis.truncate().length();
             if wind.model_height < 0.0 {
                 return hanging(
+                    cap,
                     world,
                     world_from_local,
                     plant_height,
@@ -1217,7 +1270,15 @@ mod tests {
                 );
             }
             let root = world_from_local.w_axis.truncate();
-            upright(world, root, plant_height, weights, wind.breeze, seconds)
+            upright(
+                cap,
+                world,
+                root,
+                plant_height,
+                weights,
+                wind.breeze,
+                seconds,
+            )
         }
     }
 
@@ -1251,6 +1312,16 @@ mod tests {
 
         fn swayed(&self, point: Vec3, weights: Vec2, seconds: f32) -> Vec3 {
             mirror::swayed(
+                self.rest(point),
+                self.world_from_local,
+                self.wind,
+                weights,
+                seconds,
+            )
+        }
+
+        fn swayed_without_cap(&self, point: Vec3, weights: Vec2, seconds: f32) -> Vec3 {
+            mirror::swayed_without_cap(
                 self.rest(point),
                 self.world_from_local,
                 self.wind,
@@ -1348,7 +1419,7 @@ mod tests {
         for (bounds, height_m, breeze, yaw) in [on_the_ground, dipping]
             .into_iter()
             .flat_map(|bounds| [0.6, 3.0, 12.0].map(|height| (bounds, height)))
-            .flat_map(|(bounds, height)| [0.0, 1.0, 2.0].map(|breeze| (bounds, height, breeze)))
+            .flat_map(|(bounds, height)| [0.0, 0.5, BREEZE].map(|breeze| (bounds, height, breeze)))
             .flat_map(|(bounds, height, breeze)| {
                 every_quarter_of_the_compass().map(move |yaw| (bounds, height, breeze, yaw))
             })
@@ -1563,33 +1634,138 @@ mod tests {
         }
     }
 
+    /// Every one of the mesh's `points`, blown about for two minutes, stays in the box that the
+    /// gardens cull the plant by. A mesh that starts over its root is bent down toward the root's
+    /// height, so there the root counts as the box's floor.
+    fn assert_the_box_holds(standing: &Standing, points: impl IntoIterator<Item = (Vec3, Vec2)>) {
+        let bounds = swaying_bounds(&standing.bounds, standing.scale);
+        let local_from_world = standing.world_from_local.inverse();
+        let root = standing.world_from_local.w_axis.truncate();
+        let mut lowest = Vec3::from(bounds.min());
+        lowest.y = lowest.y.min(0.0);
+        let (lowest, highest) = (lowest - 1e-3, Vec3::from(bounds.max()) + 1e-3);
+        for (point, weights) in points {
+            for seconds in two_minutes() {
+                let from_the_root = standing.swayed(point, weights, seconds) - root;
+                let swayed = local_from_world.transform_vector3(from_the_root);
+                assert!(
+                    swayed.cmpge(lowest).all() && swayed.cmple(highest).all(),
+                    "{:?} scaled {}: {point} at {seconds} goes to {swayed}",
+                    standing.bounds,
+                    standing.scale
+                );
+            }
+        }
+    }
+
     #[test]
     fn the_swaying_bounds_hold_a_hanging_plant_in_a_storm() {
         for scale in [SIX_METRES, ONE_METRE, Vec3::splat(0.2)] {
             for yaw in every_quarter_of_the_compass() {
                 let standing = Standing::new(CURTAIN, scale, yaw, 2.0);
-                let bounds = swaying_bounds(&standing.bounds, standing.scale);
-                let local_from_world = standing.world_from_local.inverse();
-                let root = standing.world_from_local.w_axis.truncate();
-                let (lowest, highest) = (
-                    Vec3::from(bounds.min()) - 1e-3,
-                    Vec3::from(bounds.max()) + 1e-3,
-                );
-                for (point, seconds) in [-CURTAIN.radius, CURTAIN.radius]
+                let points = [-CURTAIN.radius, CURTAIN.radius]
                     .into_iter()
                     .flat_map(|x| [-1.0, -0.5, 0.0].map(|y| Vec3::new(x, y, 0.0)))
-                    .flat_map(|point| two_minutes().map(move |at| (point, at)))
-                {
-                    let weights = Vec2::new(-point.y, 1.0);
-                    let from_the_root = standing.swayed(point, weights, seconds) - root;
-                    let swayed = local_from_world.transform_vector3(from_the_root);
-                    assert!(
-                        swayed.cmpge(lowest).all() && swayed.cmple(highest).all(),
-                        "{scale}: {point} at {seconds} goes to {swayed}"
-                    );
-                }
+                    .map(|point| (point, Vec2::new(-point.y, 1.0)));
+                assert_the_box_holds(&standing, points);
             }
         }
+    }
+
+    /// A mesh a unit tall of each habit: on its root, dipping under it, starting well over it, a
+    /// mat with bunches under it and a curtain.
+    const HABITS: [SpeciesBounds; 5] = [
+        SpeciesBounds {
+            radius: 0.5,
+            base: 0.002,
+            height: 1.0,
+        },
+        SpeciesBounds {
+            radius: 0.5,
+            base: -0.08,
+            height: 1.0,
+        },
+        SpeciesBounds {
+            radius: 0.5,
+            base: 0.45,
+            height: 1.0,
+        },
+        SpeciesBounds {
+            radius: 0.5,
+            base: -0.6,
+            height: 1.0,
+        },
+        CURTAIN,
+    ];
+    const HEIGHTS_M: [f32; 6] = [0.2, 0.6, 1.8, 2.8, 6.0, 20.0];
+
+    /// Each habit at each height, turned every way, narrower than it is tall.
+    fn every_plant(breeze: f32) -> impl Iterator<Item = Standing> {
+        HABITS
+            .into_iter()
+            .flat_map(|bounds| HEIGHTS_M.map(|height_m| (bounds, height_m)))
+            .flat_map(move |(bounds, height_m)| {
+                let scale = Vec3::new(0.5 * height_m, height_m, 0.5 * height_m);
+                every_quarter_of_the_compass()
+                    .map(move |yaw| Standing::new(bounds, scale, yaw, breeze))
+            })
+    }
+
+    /// Two far corners of the mesh's box at its foot, middle and top, with the whole bend and
+    /// flutter.
+    fn corners(bounds: SpeciesBounds) -> impl Iterator<Item = (Vec3, Vec2)> {
+        [-bounds.radius, bounds.radius]
+            .into_iter()
+            .flat_map(move |side| {
+                [0.0, 0.5, 1.0].map(|up| {
+                    let point = Vec3::new(side, bounds.base + up * bounds.height, side);
+                    (point, Vec2::ONE)
+                })
+            })
+    }
+
+    #[test]
+    fn the_swaying_bounds_hold_every_plant_in_the_wind_and_in_twice_the_wind() {
+        for standing in [BREEZE, 2.0].into_iter().flat_map(every_plant) {
+            assert_the_box_holds(&standing, corners(standing.bounds));
+        }
+    }
+
+    /// Whether the cap changes where any corner of the plant is at any time.
+    fn the_cap_touches(standing: &Standing) -> bool {
+        corners(standing.bounds).any(|(point, weights)| {
+            two_minutes().any(|seconds| {
+                let held = standing.swayed(point, weights, seconds);
+                let free = standing.swayed_without_cap(point, weights, seconds);
+                held.to_array().map(f32::to_bits) != free.to_array().map(f32::to_bits)
+            })
+        })
+    }
+
+    #[test]
+    fn the_cap_never_touches_the_plain_wind_and_does_hold_a_stronger_one() {
+        for standing in every_plant(BREEZE) {
+            assert!(
+                !the_cap_touches(&standing),
+                "{:?} scaled {}",
+                standing.bounds,
+                standing.scale
+            );
+        }
+        assert!(every_plant(2.0).any(|standing| the_cap_touches(&standing)));
+    }
+
+    /// The times above are samples; this is the most that the gust's numbers can add up to.
+    #[test]
+    fn the_cap_lies_just_over_the_strongest_gust() {
+        let sway_at_most = 0.64 + 0.29 + 0.14 + 0.9;
+        let air = Vec2::new(0.91, 0.34 + 0.3) * sway_at_most;
+        let strongest = air.length() + Vec2::splat(0.15).length();
+
+        assert!(
+            (strongest..strongest + 0.01).contains(&GUST_AT_MOST),
+            "{strongest}"
+        );
     }
 
     #[test]
@@ -1635,16 +1811,17 @@ mod tests {
     let fine = sin(5.0 * seconds + dot(p, vec3<f32>(3.2, 1.3, 1.8))) * 0.15 * weights.y;
     return air + vec2<f32>(fine, -fine);
 }",
-        r"fn capped(push: vec2<f32>, h: f32) -> vec2<f32> {
-    return push * min(1.0, 0.51 * h / max(0.0001, length(push)));
+        r"fn capped(push: vec2<f32>, strength: f32, h: f32) -> vec2<f32> {
+    return push * min(1.0, GUST_AT_MOST * strength * h / max(0.000001, length(push)));
 }",
         r"fn garden_position(wind: WindUniform, p: vec3<f32>, root: vec3<f32>, plant_height: f32,
                    weights: vec2<f32>, seconds: f32) -> vec3<f32> {
     let h = max(0.0, p.y - root.y);
     let tree = smoothstep(1.8, 3.8, plant_height);
+    let strength = mix(0.134, 0.022, tree);
     let drift = gust(p, root, weights, seconds) * clamp(wind.breeze, 0.0, 2.0)
-                * mix(0.134, 0.022, tree) * h * weights.x;
-    let d = capped(drift + contact_push(wind, p, h, tree, weights), h);
+                * strength * h * weights.x;
+    let d = capped(drift + contact_push(wind, p, h, tree, weights), strength, h);
     return p + vec3<f32>(d.x, sqrt(max(0.0, h * h - dot(d, d))) - h, d.y);
 }",
         r"fn off_the_rock(push: vec2<f32>, outward: vec2<f32>) -> vec2<f32> {
@@ -1663,7 +1840,7 @@ mod tests {
     let drift = gust(p, root, weights, seconds - lag) * clamp(wind.breeze, 0.0, 2.0)
                 * strength * h * weights.x;
     let push = off_the_rock(drift + contact_push(wind, p, h, tree, weights), outward);
-    let d = capped(push, h);
+    let d = capped(push, strength, h);
     let kept = h - sqrt(max(0.0, h * h - dot(d, d)));
     return p + vec3<f32>(d.x, sign(root.y - p.y) * kept, d.y);
 }",
@@ -1710,13 +1887,13 @@ mod tests {
             assert!(shader.contains(function), "the shader changed:\n{function}");
         }
         for (name, value) in [
-            ("HANGING_SWAY", mirror::HANGING_SWAY),
-            ("HANGING_SHORTEST_M", mirror::HANGING_SHORTEST_M),
+            ("GUST_AT_MOST", GUST_AT_MOST),
+            ("HANGING_SWAY", HANGING_SWAY),
+            ("HANGING_SHORTEST_M", HANGING_SHORTEST_M),
             ("HANGING_LAG_S_PER_M", mirror::HANGING_LAG_S_PER_M),
         ] {
             let declared = format!("const {name}: f32 = {value};");
             assert!(shader.contains(&declared), "{declared}");
         }
-        assert_eq!(SWAY_SHARE, 0.51, "the share `capped` is written with");
     }
 }
