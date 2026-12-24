@@ -6034,8 +6034,8 @@ fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4
         };
 
         use super::{
-            CLEAR_SKY_SHADER, CloudWorld, DepthSamples, MARCH_SHADER, SEA_SHADER, SteamTexels,
-            shader_source,
+            BY_PLACE, CLEAR_SKY_SHADER, CloudWorld, DepthSamples, MARCH_SHADER, SEA_SHADER,
+            SteamTexels, shader_source,
         };
 
         /// The defs Bevy's pipeline cache adds for a desktop device (see `water.rs`): the
