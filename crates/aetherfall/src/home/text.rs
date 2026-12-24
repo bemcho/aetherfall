@@ -1323,7 +1323,7 @@ pub fn tender_card_text(
             .line("tender_card.prompt")
             .replace("{topic}", discovery_name(&topic.discovery, data)),
         columns: seal_columns(options, data, t),
-        footer: tender_footer(topic, options, data, t),
+        footer: tender_footer(topic, proved_on, options, data, t),
     }
 }
 
@@ -1397,15 +1397,17 @@ fn tender_header(topic: &TopicRules, proved_on: Day, data: &HomeData, t: &HomeTe
 /// L1542).
 fn tender_footer(
     topic: &TopicRules,
+    proved_on: Day,
     options: &[TenderOption],
     data: &HomeData,
     t: &HomeText,
 ) -> [String; 2] {
     let rules = &data.tender;
-    let keepers = keepers_warning(options, data, t);
+    let keepers = keepers_warning(proved_on, options, data, t);
+    let rival_day = first_dawn_from(rules.rival_day, proved_on);
     let rival = t
         .line("tender_card.rival")
-        .replace("{day}", &rules.rival_day.to_string())
+        .replace("{day}", &rival_day.to_string())
         .replace("{rival}", faction_name(rules.rival, t))
         .replace("{names}", area_name(topic.rival_names, t))
         .replace("{if_named}", area_name(topic.rival_if_named, t))
@@ -1414,8 +1416,19 @@ fn tender_footer(
     [keepers, rival]
 }
 
+/// The dawn on which a filing the rules hold until `from_day` falls for a finding proved at the
+/// dusk of `proved_on` (af_home `tender`).
+fn first_dawn_from(from_day: Day, proved_on: Day) -> Day {
+    from_day.max(proved_on + 1)
+}
+
 /// "If you name nothing, the Keepers file for the Planet: {use}.", with what that use moves.
-fn keepers_warning(options: &[TenderOption], data: &HomeData, t: &HomeText) -> String {
+fn keepers_warning(
+    proved_on: Day,
+    options: &[TenderOption],
+    data: &HomeData,
+    t: &HomeText,
+) -> String {
     let rules = &data.tender;
     let option = options
         .iter()
@@ -1427,7 +1440,10 @@ fn keepers_warning(options: &[TenderOption], data: &HomeData, t: &HomeText) -> S
         .replace("{use}", &filed.use_name)
         .replace("{measures}", &filed.measures)
         .replace("{aether}", &filed.aether)
-        .replace("{day}", &rules.keepers_by_day.to_string())
+        .replace(
+            "{day}",
+            &first_dawn_from(rules.keepers_by_day, proved_on).to_string(),
+        )
 }
 
 fn tender_column(option: &TenderOption, data: &HomeData, t: &HomeText) -> TenderColumn {
@@ -3685,6 +3701,47 @@ mod tests {
             t.footer[1],
             "On day 11 Ironcrown files a rival Tender for a different area: People, or Science if you name People. The Weighing is on day 15 at Cinder Strait."
         );
+    }
+
+    #[test]
+    fn the_tender_card_names_the_days_the_sim_files_on() {
+        use af_home::{ids::BenchId, tender::options, time::dusk_of};
+        for (from_day, proof_day, filing_day) in [(1, 10, 11), (4, 13, 14)] {
+            let mut sim = testkit::home();
+            testkit::dismiss_start_card(&mut sim);
+            testkit::run_quietly_to_tick(&mut sim, dawn_of(from_day) + 1);
+            let long_count = JobChoice::Research {
+                discovery: "PLA-2c".into(),
+            };
+            testkit::act_accepted(
+                &mut sim,
+                HomeAction::Assign {
+                    bench: BenchId(0),
+                    job: long_count,
+                },
+            );
+            testkit::run_to_tick(&mut sim, dusk_of(proof_day) + 1);
+            let data = sim.data().clone();
+            let offered = options(&testkit::state_of(&sim), &data);
+            let card = tender_card_text(
+                &offered,
+                sim.ledger().day,
+                &data,
+                &HomeText::builtin().unwrap(),
+            );
+
+            testkit::run_to_tick(&mut sim, dawn_of(proof_day + 1) + 1);
+
+            let filed = &sim.ledger().tenders;
+            assert_eq!(
+                [filed[0].day_filed, filed[1].day_filed],
+                [filing_day, filing_day]
+            );
+            let keepers = format!("They file at dawn of day {filing_day}.");
+            assert!(card.footer[0].ends_with(&keepers), "{}", card.footer[0]);
+            let rival = format!("On day {filing_day} Ironcrown files");
+            assert!(card.footer[1].starts_with(&rival), "{}", card.footer[1]);
+        }
     }
 
     fn say_people_win_card() -> SayCardText {
