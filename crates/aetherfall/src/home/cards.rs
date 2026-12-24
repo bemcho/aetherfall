@@ -3178,7 +3178,7 @@ mod tests {
         jobs::JobChoice,
         ledger::DiscoveryState,
         testkit::{
-            act, close, dismiss_start_card, from_state, home, quiet_answer, refusal,
+            act, carried, close, dismiss_start_card, from_state, home, quiet_answer, refusal,
             run_quietly_to_tick, run_to_tick, state_of, to_covenant,
         },
         time::{dawn_of, dusk_of},
@@ -3371,11 +3371,23 @@ mod tests {
         frames(app, 3);
     }
 
+    /// Long Count named for the Science, so that Season Tables stand, and Storm Salt on Bench 1
+    /// from day 16: proved at the dusk of day 23, it asks at the dawn of day 24, as an event does.
+    fn storm_salt_under_the_tables_at_dawn_24() -> HomeSim {
+        let mut sim = home();
+        to_covenant(&mut sim, Area::People, carried(Faction::Ironcrown));
+        let storm_salt = JobChoice::Research {
+            discovery: "PLA-2d".to_owned(),
+        };
+        assign_on(&mut sim, BenchId(0), storm_salt);
+        run_quietly_to_tick(&mut sim, dusk_of(23) + 1);
+        run_to_tick(&mut sim, dawn_of(24) + 1);
+        sim
+    }
+
     #[test]
     fn the_quiet_say_card_waits_while_an_event_asks() {
-        // Proved at the dusk of day 18, the dusk before the Proof Hall's day.
-        let mut sim = long_count_given_at(9);
-        run_to_tick(&mut sim, dawn_of(19) + 1);
+        let sim = storm_salt_under_the_tables_at_dawn_24();
         assert!(matches!(
             sim.ledger().prompts.as_slice(),
             [Prompt::Event { .. }, Prompt::QuietSay { .. }]
@@ -3394,6 +3406,12 @@ mod tests {
         assert_eq!(count::<EventCard>(&mut app), 0);
         assert_eq!(count::<QuietSayCard>(&mut app), 1);
         assert_eq!(game(&app).sim.tick(), tick);
+
+        name_the_quiet_area(&mut app, Area::War);
+        app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
+
+        assert_eq!(count::<QuietSayCard>(&mut app), 0);
+        reach_tick(&mut app, tick + 1);
     }
 
     #[test]
