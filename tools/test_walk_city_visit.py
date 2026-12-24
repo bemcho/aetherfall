@@ -28,7 +28,7 @@ PREVIEW_SHOTS = (
     "city-preview", "city-preview-names-off", "city-preview-222m", "city-preview-40m",
     "city-preview-2400m", "city-preview-orbit",
 ) + LABEL_SHOTS
-SHOWN = "New Rock City shown: 191 parts"
+SHOWN = "New Rock City shown: 192 parts"
 MAP_LINE = r"Home\scamera\smap:\s(?:[0-9]+\striangles|not\smade|the\sroof\sboxes\sstay)"
 SHOWN_OR_MAP = rf"waitlog:(?:(?:^|:\s)New\sRock\sCity\sshown:\s191\sparts$|{MAP_LINE}):300"
 READY_OR_MAP = rf"waitlog:(?:(?:^|:\s)Home:\snew\scity\sready$|{MAP_LINE}):60"
@@ -194,7 +194,7 @@ else:
 rock = "Home view: Rock City at tick 0 hash 0123456789abcdef"
 live = "Home view: live Home at tick 0 hash 0123456789abcdef"
 stopped = "Home: city stopped steps=0 writes=0 renames=0"
-loading = "New Rock City checked: 191 parts, loading"
+loading = "New Rock City checked: 192 parts, loading"
 height_map = "Home camera map: 936516 triangles, 800 x 900 cells, read and made in 2.00 s"
 no_height_map = {
     "map-not-made": "Home camera map: not made, the eye is held as before: a part cannot be read",

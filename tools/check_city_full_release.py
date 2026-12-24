@@ -182,7 +182,7 @@ GRAIN_MAPS = MappingProxyType({**BUILDING_GRAIN, **FLOOR_GRAIN})
 NAMED_EXTRAS = 100
 # The one part whose nodes are turned, the tall windows, and what each window may stand.
 WINDOW_PART = "tall-windows"
-WINDOW_NAME = re.compile(r"(?P<house>[a-z0-9_-]+)\.window-\d{2}")
+WINDOW_NAME = re.compile(r"(?P<house>[a-z0-9_-]+)\.window-[0-9]{2}")
 NEAR_LEVELS = ("tall-window-near-a", "tall-window-near-b", "tall-window-near-c")
 MIDDLE_LEVEL, FAR_LEVEL = "tall-window-middle", "tall-window-far"
 WINDOW_LEVELS = frozenset((*NEAR_LEVELS, MIDDLE_LEVEL, FAR_LEVEL))
@@ -441,7 +441,7 @@ def require_window(top, nodes, meshes, houses):
     require(set(top) == {"name", "matrix", "children"},
             f"window {window}: its node does not hold just a name, a matrix and children")
     named = WINDOW_NAME.fullmatch(window)
-    require(named and named["house"] in houses,
+    require(named and named["house"] in houses and named["house"] != WINDOW_PART,
             f"window {window}: not HOUSE.window-NN of a house of the register")
     require_window_matrix(top["matrix"], window)
     levels = [nodes[child] for child in top["children"]]

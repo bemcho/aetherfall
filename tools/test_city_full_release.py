@@ -2452,6 +2452,10 @@ class TallWindows(SyntheticCity):
                 self.refuse_windows(f"window {FIRST}: not an upright turn of a known size",
                                     one_window(turn + place))
 
+    def test_a_window_whose_last_matrix_number_is_not_one_is_refused(self):
+        self.refuse_windows(f"window {FIRST}: not an upright turn of a known size",
+                            one_window([*STRAIGHT[:15], 2]))
+
     def test_a_matrix_that_is_not_sixteen_numbers_is_refused(self):
         for case, matrix in (("short", STRAIGHT[:15]), ("a word", [*STRAIGHT[:15], "1"]),
                              ("no number", [*STRAIGHT[:12], float("nan"), 0, 0, 1])):
@@ -2506,6 +2510,7 @@ class TallWindows(SyntheticCity):
 
     def test_a_window_is_named_after_a_house_of_the_register(self):
         for name in ("cellar.window-00", "part-5.window-1", "part-5.window-001", "part-5",
+                     "part-5.window-\u0661\u0662", f"{WINDOWS_PART}.window-00",
                      "part-5.door-00"):
             with self.subTest(name=name):
                 self.refuse_windows(f"window {name}: not HOUSE.window-NN of a house of the "

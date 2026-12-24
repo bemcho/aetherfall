@@ -41,7 +41,7 @@ PREVIEW_MESSAGES = (
 )
 FIRST_SHOWN = "Battle shown after 432 ms"
 RETURN_SHOWN = "Battle shown after 0 ms"
-REWARM = "New Rock City shown: 191 parts"
+REWARM = "New Rock City shown: 192 parts"
 OVERVIEW_CLOSED = "Home overview closed"
 # The clock's day the walk waits for, and F5's a day later. The printed log sequence lists neither.
 CLOCK_DAY = (
