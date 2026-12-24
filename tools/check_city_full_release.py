@@ -191,10 +191,12 @@ WINDOW_LEVELS = MappingProxyType({
 WINDOW_SIZES = ((1.0, 1.0, 1.0), (1.0426, 1.0078, 1.0))  # Wide, high and deep.
 DISTANCES = ("near", "middle", "far")  # What each window and roof has one level for.
 ROOF_PART = "barrel-roofs"
-ROOF_NAME = re.compile(r"(?P<house>[a-z0-9_-]+)\.roof-[0-9]")
+ROOF_NAME = re.compile(r"(?P<house>[a-z0-9_-]+)\.roof-(?P<number>[0-9])")
 ROOF_LEVELS = MappingProxyType({f"barrel-roof-{distance}": distance for distance in DISTANCES})
 ROOF_SIZES = ((1.0, 1.0, 1.0),)
 ROOF_COUNT = 30
+# The most that the near, middle and far bounds of one roof differ on a side.
+ROOF_LEVEL_SPREAD_M = 0.2
 MATRIX_TOLERANCE = 1e-4
 
 
@@ -297,7 +299,7 @@ class Version(NamedTuple):
     @property
     def form_name(self):
         if self.roof_part:
-            return "R8e with windows and roofs"
+            return "R8e's form with windows and roofs"
         if self.window_part:
             return "R8e's form with tall windows"
         return "R8e's form" if self.is_r8e else "R8's form"
@@ -496,13 +498,70 @@ def any_number_of_copies(doc, name):
     """The windows are as many as the walls take, and they share their meshes."""
 
 
+def top_nodes(doc):
+    """The top node of each copy of a part of turned nodes."""
+    return [doc["nodes"][index] for index in scene_nodes(doc)]
+
+
+def level_boxes(doc, top, child):
+    """The box of each primitive of the level `child`, where the matrix of `top` puts it."""
+    mesh = doc["meshes"][doc["nodes"][child]["mesh"]]
+    return [box_through(top["matrix"], box) for box in primitive_boxes(doc, mesh)]
+
+
 def require_thirty_roofs(doc, name):
-    """The city has thirty barrel roofs, and each has three meshes of its own."""
+    """The city has thirty barrel roofs."""
     roofs = len(scene_nodes(doc))
     require(roofs == ROOF_COUNT, f"{roofs} roofs, not {ROOF_COUNT}: {name}")
+
+
+def require_own_meshes(doc, name):
+    """Each roof has three meshes of its own."""
     placed = sorted(node["mesh"] for node in doc["nodes"] if "mesh" in node)
     require(placed == list(range(len(doc["meshes"]))),
             f"each mesh is not of exactly one roof {name}")
+
+
+def require_places_apart(doc):
+    for one, other in itertools.combinations(top_nodes(doc), 2):
+        apart = max(abs(here - there)
+                    for here, there in zip(one["matrix"][12:15], other["matrix"][12:15]))
+        require(apart > MATRIX_TOLERANCE,
+                f"roof {other['name']}: stands at the place of roof {one['name']}")
+
+
+def require_numbers_from_zero(doc):
+    numbers = defaultdict(set)
+    for top in top_nodes(doc):
+        named = ROOF_NAME.fullmatch(top["name"])
+        numbers[named["house"]].add(int(named["number"]))
+    for house, found in numbers.items():
+        require(found == set(range(len(found))),
+                f"{house}: its roofs are not numbered from 0 without gaps")
+
+
+def spread(boxes):
+    """The most that `boxes` differ on any of their six sides."""
+    return max(max(values) - min(values)
+               for side in ("min", "max") for values in zip(*(box[side] for box in boxes)))
+
+
+def require_levels_alike(doc):
+    """The three levels of each roof are one shape at one place."""
+    for top in top_nodes(doc):
+        bounds = [placed_bounds(level_boxes(doc, top, child), (0, 0, 0))
+                  for child in top["children"]]
+        require(spread(bounds) <= ROOF_LEVEL_SPREAD_M,
+                f"roof {top['name']}: its levels' bounds differ by more than "
+                f"{ROOF_LEVEL_SPREAD_M} m")
+
+
+def require_roofs_together(doc, name):
+    require_thirty_roofs(doc, name)
+    require_own_meshes(doc, name)
+    require_places_apart(doc)
+    require_numbers_from_zero(doc)
+    require_levels_alike(doc)
 
 
 class TurnedKind(NamedTuple):
@@ -519,7 +578,7 @@ TURNED_KINDS = MappingProxyType({
     WINDOW_PART: TurnedKind("window", "HOUSE.window-NN", WINDOW_NAME, WINDOW_SIZES,
                             WINDOW_LEVELS, any_number_of_copies),
     ROOF_PART: TurnedKind("roof", "HOUSE.roof-N", ROOF_NAME, ROOF_SIZES, ROOF_LEVELS,
-                          require_thirty_roofs),
+                          require_roofs_together),
 })
 
 
@@ -542,8 +601,7 @@ def box_through(matrix, box):
 def stood_boxes(doc, index):
     """The box of each primitive below the top node `index`, where its matrix puts it."""
     top = doc["nodes"][index]
-    return [box_through(top["matrix"], box) for child in top["children"]
-            for box in primitive_boxes(doc, doc["meshes"][doc["nodes"][child]["mesh"]])]
+    return [box for child in top["children"] for box in level_boxes(doc, top, child)]
 
 
 def turned_boxes(doc, name, kind, houses):
@@ -1171,9 +1229,8 @@ def node_places(raw, name):
                   for node in doc["nodes"])
 
 
-def roofs_on_placement(raw, rows, excluded):
-    """Each roof of table_city.ron that names a part stands on that part's placement bounds.
-    A roof may not stand over a part the register excludes from picking."""
+def table_roofs(raw):
+    """The deck's height and each roof row of table_city.ron."""
     text = raw.decode()
     deck = re.search(r"\bdeck: \(.*?top_alt_m: (-?\d+(?:\.\d+)?)", text)
     section = re.search(r"\n    roofs: \[\n(.*?)\n    \],", text, re.DOTALL)
@@ -1181,6 +1238,13 @@ def roofs_on_placement(raw, rows, excluded):
     root = float(deck[1])
     found = [ROOF.fullmatch(line.strip()) for line in section[1].splitlines() if line.strip()]
     require(all(found), "unparsed table roof")
+    return root, found
+
+
+def roofs_on_placement(raw, rows, excluded):
+    """Each roof of table_city.ron that names a part stands on that part's placement bounds.
+    A roof may not stand over a part the register excludes from picking."""
+    root, found = table_roofs(raw)
     parts = {row["id"]: row["bounds"] for row in rows}
     names = [match[7] for match in found]
     for match in found:
@@ -1219,25 +1283,34 @@ def tile_on_part(footprint, heights, bounds):
             and top <= bounds["max"][1] + ROOF_HEIGHT_M)
 
 
-def roofed_rows(rows, doc):
-    """The rows the table's roofs are judged against: a house with barrel roofs in `doc` reaches
-    as far as the house and its roofs together. Every other row is as registered."""
+def house_roofs(paths, version):
+    """The boxes of the barrel roofs of each house that has any. The roofs part has passed its
+    own checks by now."""
+    if version.roof_part is None:
+        return {}
+    key = f"modules/detail/{version.roof_part}.glb"
+    doc, _ = glb_chunks(load(paths[key]), key)
     roofs = defaultdict(list)
     for index in scene_nodes(doc):
         house = ROOF_NAME.fullmatch(doc["nodes"][index]["name"])["house"]
         roofs[house] += stood_boxes(doc, index)
+    return roofs
+
+
+def roofed_rows(rows, roofs):
+    """The rows the table's roofs are judged against: a house with barrel roofs reaches as far
+    as the house and its roofs together. Every other row is as registered."""
     return [dict(row, bounds=placed_bounds([row["bounds"], *roofs[row["id"]]], (0, 0, 0)))
             if row["id"] in roofs else row for row in rows]
 
 
-def table_rows(paths, rows, version):
-    """The placement rows as the table of `version` stands its roofs on them. The roofs part
-    has passed its own checks by now."""
-    if version.roof_part is None:
-        return rows
-    key = f"modules/detail/{version.roof_part}.glb"
-    doc, _ = glb_chunks(load(paths[key]), key)
-    return roofed_rows(rows, doc)
+def require_judged_roofs(raw, houses):
+    """Each of `houses` has a roof row that is judged on its bounds, so that a barrel roof cannot
+    go to a house that no row is compared with."""
+    _, found = table_roofs(raw)
+    judged = {match[7] for match in found} - MEASURED_ROOFS
+    unjudged = sorted(set(houses) - judged)
+    require(not unjudged, f"a barrel roof and no judged table roof: {', '.join(unjudged)}")
 
 
 def excluded_parts(exclusions):
@@ -1525,8 +1598,11 @@ def check_rc09(city, *, candidate=None, version=None):
     pins[RC_README] = version.readme
     if candidate is None:
         table = read(paths[TABLE], version.table)
-        version.table_audit(table, table_rows(paths, rows, version),
+        roofs = house_roofs(paths, version)
+        version.table_audit(table, roofed_rows(rows, roofs),
                             excluded_parts(version.exclusions))
+        if roofs:
+            require_judged_roofs(table, roofs)
         pins[TABLE] = version.table
     require(paths.keys() == pins.keys() | {SUMS}, "RC-09 inventory mismatch")
     expected = checksum_bytes(pins)
