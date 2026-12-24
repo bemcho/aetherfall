@@ -1,8 +1,8 @@
-//! The fine grain of the city's stone from close by: the slopes, pores, spots and roughness of a
-//! scanned rock (`near_stone.wesl`). It is laid over the finished stone by the world's position, so
+//! The fine grain of the city's stone from close by: the slopes, pores, spots and roughness of
+//! rock (`near_stone.wesl`). It is laid over the finished stone by the world's position, so
 //! it needs no map of its own for each stone.
 //!
-//! The scan's two maps come with the city's release. They go into two texture slots of the standard
+//! Its two maps come with the city's release. They go into two texture slots of the standard
 //! material that no stone of the city fills, so the grain adds no binding; a stone that has a map of
 //! its own there keeps it and gets no grain.
 //!
@@ -45,7 +45,7 @@ const RELIEF: &str = "modules/maps/near-stone-relief.ktx2";
 /// Grey, warmth, roughness and openness, each around 0.5.
 const SURFACE: &str = "modules/maps/near-stone-surface.ktx2";
 
-/// The scan's two maps, which every stone shares.
+/// The grain's two maps, which every stone shares.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct GrainMaps {
     relief: Handle<Image>,
@@ -248,7 +248,12 @@ fn needs_the_stone(text: &HomeText) -> RowCondition {
 
 #[cfg(test)]
 mod tests {
-    use bevy::shader::ShaderImport;
+    use bevy::{
+        asset::RenderAssetUsages,
+        mesh::{MeshVertexBufferLayouts, PrimitiveTopology},
+        render::render_resource::FragmentState,
+        shader::ShaderImport,
+    };
     use gt_settings::SetGameValue;
     use gt_surface::SurfaceDetail;
 
@@ -359,6 +364,49 @@ mod tests {
     }
 
     #[test]
+    fn a_mesh_that_arrives_later_is_drawn_as_the_row_stands() {
+        let mut app = city_app();
+        switch(&mut app, SurfaceDetail::Procedural);
+
+        for grain in [StoneGrain::Off, StoneGrain::On] {
+            app.insert_resource(grain);
+            app.update();
+            let late = wall(&mut app, "flags");
+            app.update();
+            match grain {
+                StoneGrain::On => assert_grained(&app, late, "on"),
+                StoneGrain::Off => assert_plain(&app, late, "off"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_grained_stones_pipeline_is_told_to_draw_the_grain_and_no_others_is() {
+        let mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0_f32; 3]; 3]);
+        let layout = mesh.get_mesh_vertex_buffer_layout(&mut MeshVertexBufferLayouts::default());
+
+        for grained in [true, false] {
+            let mut descriptor = RenderPipelineDescriptor {
+                fragment: Some(FragmentState::default()),
+                ..default()
+            };
+            let key = StoneKey {
+                surface: SurfaceDetail::Procedural.into(),
+                bordered: false,
+                joint_sheet: None,
+                grained,
+            };
+            key.define(&mut descriptor, &layout);
+            let defines = descriptor.fragment.expect("kept").shader_defs;
+            assert_eq!(defines.contains(&GRAIN_DEF.into()), grained);
+        }
+    }
+
+    #[test]
     fn the_grains_maps_are_among_those_a_mesh_waits_for_while_it_is_drawn() {
         let mut app = city_app();
         let wall = wall(&mut app, "basalt");
@@ -457,6 +505,32 @@ mod tests {
         });
         app.update();
         assert_eq!(*app.world().resource::<StoneGrain>(), StoneGrain::On);
+    }
+
+    #[test]
+    fn an_unknown_stored_value_counts_as_on_with_one_warning() {
+        let scratch = Scratch::new("stone-grain-unknown");
+        store_settings(&scratch, "game.gfx_stone_grain = wild\n");
+        let mut launched = None;
+
+        let log = logged_by(&scratch, || {
+            let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
+            log_on_this_thread(&mut app);
+            app.update();
+            // Another row's Apply changes the settings and reads the stored value again.
+            for aa in ["taa", "smaa"] {
+                app.world_mut().write_message(SetGameValue {
+                    key: "gfx_aa".to_owned(),
+                    value: aa.to_owned(),
+                });
+                app.update();
+            }
+            launched = Some(app);
+        });
+
+        let app = launched.expect("launched");
+        assert_eq!(*app.world().resource::<StoneGrain>(), StoneGrain::On);
+        assert_eq!(log.matches("\"wild\" is not on or off").count(), 1, "{log}");
     }
 
     #[test]

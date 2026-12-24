@@ -13,7 +13,7 @@
 //! border is soft and the stone does not vary.
 //!
 //! Close to the camera the joints between laid stones are really deep (`joints`), while the stone is
-//! on and the player wants them, and in the same way every stone has the fine grain of a scanned rock
+//! on and the player wants them, and in the same way every stone has the fine grain of rock
 //! (`grain`).
 //!
 //! A stone shader that cannot be built puts every mesh back on its plain material and logs one
@@ -865,7 +865,9 @@ fn swap_in_stone(
         let border = additions.borders.of(source, material, name);
         let family = map.and_then(|map| map.family);
         let relief = additions.reliefs.of(material, family);
-        let grain = additions.grains.of(material);
+        let grain = (map.is_some() || border.is_some())
+            .then(|| additions.grains.of(material))
+            .flatten();
         let laying = map.map(|map| map.laying);
         let Some(variation) = look.variation(laying, border, relief, grain) else {
             // Other code may have replaced a weathered mesh's material: that one wins.
@@ -2253,7 +2255,7 @@ mod tests {
         }
 
         /// Names of `near_stone.wesl` that neither the stone nor Bevy has any like.
-        const GRAIN_WORDS: [&str; 3] = ["near_stone", "grain_at", "scan_spread"];
+        const GRAIN_WORDS: [&str; 3] = ["near_stone", "grain_at", "grain_spread"];
 
         #[test]
         fn the_grain_compiles_in_every_detail_with_and_without_joints_plain_and_marked() {
@@ -2262,9 +2264,10 @@ mod tests {
                 for joints in [NO_JOINTS, JOINTS[0], JOINTS[1]] {
                     let smooth = [&mesh[..], joints].concat();
                     let grained = [&smooth[..], &[grain::GRAIN_DEF]].concat();
+                    let (with_grain, without) = (each_build(&grained), each_build(&smooth));
                     for word in GRAIN_WORDS {
-                        assert!(each_build(&grained).iter().all(|wgsl| wgsl.contains(word)));
-                        assert!(!each_build(&smooth).iter().any(|wgsl| wgsl.contains(word)));
+                        assert!(with_grain.iter().all(|wgsl| wgsl.contains(word)));
+                        assert!(!without.iter().any(|wgsl| wgsl.contains(word)));
                     }
                 }
             }

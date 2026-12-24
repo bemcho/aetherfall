@@ -1,4 +1,4 @@
-// The city's stone from close by (home/art/stone/grain.rs): the grain, pores and spots of a scanned
+// The city's stone from close by (home/art/stone/grain.rs): the grain, pores and spots of
 // rock. Compiled into the game; city_stone.wesl imports it.
 //
 // Its two maps lie in texture slots of the standard material that the city's stone leaves free, so
@@ -34,9 +34,8 @@ import gt_surface::plugin::layers::{lattice_offset, lattice_weights};
 const RELIEF_MEAN: vec4<f32> = vec4<f32>(1.0, 0.5, 0.5, 0.5);
 const SURFACE_MEAN: vec4<f32> = vec4<f32>(0.5);
 
-// One repeat of the scan is as large as the rock was. The coarse layer is the same rock, larger and
-// flatter, or its few long cracks would be known again, and turned by about 37 degrees, so that the
-// two do not repeat together.
+// One repeat of the maps, at the size they were made for. The coarse layer is the same rock, larger
+// and flatter, and turned by about 37 degrees, so that the two do not repeat together.
 const FINE_REPEAT_M: f32 = 1.65;
 const COARSE_REPEAT_M: f32 = 7.3;
 const COARSE_SLOPE: f32 = 0.4;
@@ -57,9 +56,10 @@ const LEAST_WEIGHT: f32 = 0.02;
 
 // How much lighter a high grain is than the stone, and how much darker a pit.
 const GRAIN_TONE: f32 = 0.2;
-// The one direction in which the scan leaves grey, at the same brightness.
-const SCAN_WARM: vec3<f32> = vec3<f32>(1.0, -0.185, -1.111);
-// The least of the stone's own colour a pit keeps.
+// The one direction in which the maps leave grey, at the same brightness.
+const GRAIN_WARM: vec3<f32> = vec3<f32>(1.0, -0.185, -1.111);
+// The least that a pit keeps of the stone's own colour, and of the light from all round. Two pits, one
+// on the other, would go below nothing.
 const DARKEST_PIT: f32 = 0.15;
 
 // A joint between two slabs has its own shade, so the grain ends in it, by the share of its gloss
@@ -68,7 +68,8 @@ const DARKEST_PIT: f32 = 0.15;
 const GONE_AT_GLOSS: f32 = 0.30;
 const WHOLE_AT_GLOSS: f32 = 0.60;
 
-// No grain is smoother: in the shade the sky would show in it and turn the stone blue.
+// The grain makes no stone smoother than this: in the shade the sky would show in it and turn the
+// stone blue. A stone that is smoother by itself stays as it is.
 const SMOOTHEST_STONE: f32 = 0.35;
 
 // A point of a surface with its screen derivatives, in metres.
@@ -102,8 +103,8 @@ fn slot_of(instance: u32) -> u32 {
     return 0u;
 }
 
-// A point of the scan, from both of its maps.
-struct Scanned {
+// A point of the grain, from both of its maps.
+struct GrainPoint {
     relief: vec4<f32>,
     surface: vec4<f32>,
 }
@@ -111,8 +112,8 @@ struct Scanned {
 // Reads both maps by the material's slot: a bindless texture handed to a function as an argument, as
 // `gt_surface`'s `stochastic` takes it, is the suspect for a crash in NVIDIA's shader compiler, 620.73.
 @if(BINDLESS)
-fn scan_texel(slot: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> Scanned {
-    return Scanned(
+fn grain_texel(slot: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> GrainPoint {
+    return GrainPoint(
         textureSampleGrad(
             bindless_textures_2d[material_indices[slot].occlusion_texture],
             bindless_samplers_filtering[material_indices[slot].occlusion_sampler],
@@ -131,16 +132,16 @@ fn scan_texel(slot: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> Scann
 }
 
 @if(!BINDLESS)
-fn scan_texel(slot: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> Scanned {
-    return Scanned(
+fn grain_texel(slot: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> GrainPoint {
+    return GrainPoint(
         textureSampleGrad(pbr_bindings::occlusion_texture, pbr_bindings::occlusion_sampler, uv, ddx, ddy),
         textureSampleGrad(pbr_bindings::depth_map_texture, pbr_bindings::depth_map_sampler, uv, ddx, ddy),
     );
 }
 
-// The scan with every repeat at its own place on it, so that none is seen again. Both maps move
+// The maps with every repeat at its own place on them, so that none is seen again. Both maps move
 // together.
-fn scan_spread(slot: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> Scanned {
+fn grain_spread(slot: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> GrainPoint {
     let cell = floor(uv);
     let t = fract(uv);
     let weights = lattice_weights(t * t * (3.0 - 2.0 * t));
@@ -150,13 +151,13 @@ fn scan_spread(slot: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> Scan
         for (var i = 0; i < 2; i++) {
             let lattice = cell + vec2<f32>(f32(i), f32(j));
             let weight = weights[j * 2 + i];
-            let texel = scan_texel(slot, uv + lattice_offset(lattice), ddx, ddy);
+            let texel = grain_texel(slot, uv + lattice_offset(lattice), ddx, ddy);
             relief += texel.relief * weight;
             surface += texel.surface * weight;
         }
     }
     let gain = 1.0 / length(weights);
-    return Scanned(
+    return GrainPoint(
         RELIEF_MEAN + (relief - RELIEF_MEAN) * gain,
         SURFACE_MEAN + (surface - SURFACE_MEAN) * gain,
     );
@@ -197,13 +198,13 @@ fn layer_shares(away: f32) -> vec2<f32> {
 
 fn face_grain(slot: u32, q: vec2<f32>, qx: vec2<f32>, qy: vec2<f32>, shares: vec2<f32>) -> FaceGrain {
     let bias = exp2(view.mip_bias);
-    var fine = Scanned(RELIEF_MEAN, SURFACE_MEAN);
+    var fine = GrainPoint(RELIEF_MEAN, SURFACE_MEAN);
     if shares.x > 0.0 {
         let scale = bias / FINE_REPEAT_M;
-        fine = scan_spread(slot, q / FINE_REPEAT_M, qx * scale, qy * scale);
+        fine = grain_spread(slot, q / FINE_REPEAT_M, qx * scale, qy * scale);
     }
     let scale = bias / COARSE_REPEAT_M;
-    let coarse = scan_spread(slot, TURN * q / COARSE_REPEAT_M, TURN * qx * scale, TURN * qy * scale);
+    let coarse = grain_spread(slot, TURN * q / COARSE_REPEAT_M, TURN * qx * scale, TURN * qy * scale);
     return FaceGrain(
         slope_of(fine.relief) * shares.x
             + transpose(TURN) * slope_of(coarse.relief) * shares.y * COARSE_SLOPE,
@@ -252,15 +253,16 @@ fn grained(pbr_input: PbrInput, grain: Grain, face: vec3<f32>) -> PbrInput {
     var out = pbr_input;
     let colour = out.material.base_color;
     // The maps hold half of what the stone is multiplied with.
-    let spots = 1.0 + 2.0 * (grain.surface.x + grain.surface.y * SCAN_WARM) + GRAIN_TONE * grain.height;
+    let spots = 1.0 + 2.0 * (grain.surface.x + grain.surface.y * GRAIN_WARM) + GRAIN_TONE * grain.height;
     out.material.base_color = vec4<f32>(colour.rgb * max(spots, vec3<f32>(DARKEST_PIT)), colour.a);
     // A joint's rounded edge leans away from the face. Where it turns from the sun, single grains
     // would catch the light and make it look hairy, so the slopes go as the edge leans.
-    let level = abs(dot(out.N, face));
+    let level = saturate(dot(out.N, face));
     out.N = tilted(out.N, grain.slope * pow(level, 4.0));
+    let roughness = out.material.perceptual_roughness;
     out.material.perceptual_roughness =
-        clamp(out.material.perceptual_roughness + grain.surface.z, SMOOTHEST_STONE, 1.0);
-    out.diffuse_occlusion *= 1.0 + 2.0 * grain.surface.w;
+        clamp(roughness + grain.surface.z, min(roughness, SMOOTHEST_STONE), 1.0);
+    out.diffuse_occlusion *= max(1.0 + 2.0 * grain.surface.w, DARKEST_PIT);
     return out;
 }
 

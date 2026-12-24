@@ -13,7 +13,7 @@
 // each side weathered by its own blocks.
 //
 // Close to the camera the joints between laid blocks are really deep (`JOINT_DEPTH`,
-// joint_depth.wesl), and the finished stone has the grain of a scanned rock (`STONE_GRAIN`,
+// joint_depth.wesl), and the finished stone has the grain of rock (`STONE_GRAIN`,
 // near_stone.wesl).
 
 import bevy_pbr::{
