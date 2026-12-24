@@ -310,10 +310,21 @@ def smoothstep(low, high, x):
     return share * share * (3 - 2 * share)
 
 
-def weather_at(storm):
-    """`Weather::at` of sea.rs at `storm`, by its own lines: their arithmetic reads as Python."""
-    body = re.search(r"fn at\(storm: Storm\) -> Self \{(.*?)\n    \}\n", SEA.read_text(), re.S)[1]
-    names = {"storm": SimpleNamespace(share=lambda: storm), "smoothstep": smoothstep}
+class RustFloat(float):
+    """A number with the method by which sea.rs takes the larger of two."""
+
+    def max(self, other):
+        return RustFloat(max(self, other))
+
+
+def weather_at(storm, city_clouds=0.0):
+    """`Weather::at` of sea.rs at `storm` with `city_clouds` over the city, by its own lines: their arithmetic reads as
+    Python."""
+    source = SEA.read_text()
+    body = re.search(r"fn at\(storm: Storm, clouds: CityClouds\) -> Self \{(.*?)\n    \}\n", source, re.S)[1]
+    names = {"storm": SimpleNamespace(share=lambda: storm), "clouds": SimpleNamespace(strength=city_clouds),
+             "smoothstep": lambda *values: RustFloat(smoothstep(*values)),
+             "CLOSED_OVER_THE_CITY": float(re.search(r"const CLOSED_OVER_THE_CITY: f32 = (.*?);", source)[1])}
     for name, value in re.findall(r"^ *(?:let )?(\w+)(?: =|:) (.*?)[,;]$", body, re.M):
         names[name] = eval(value, {}, names)
     return names
@@ -354,11 +365,11 @@ class CloudsOnTheCpu:
             self.code.bind(binding, pointers, levels[0].shape[-2], len(levels))
 
     def set_weather(self, storm, drift_m=(0.0, 0.0), turn=0.0, least_rain=0.0, seconds=0.0,
-                    flash=(0.0, 0.0, 0.0, 1.0), flash_rgb=(0.0, 0.0, 0.0, 0.0)):
+                    flash=(0.0, 0.0, 0.0, 1.0), flash_rgb=(0.0, 0.0, 0.0, 0.0), city_clouds=0.0):
         """The shape of the clouds as `Weather` in sea.rs gives it. Their light plays no part here. A `least_rain` too
         thin to see makes the march hop as it does in rain, only through air it has seen. `flash` and `flash_rgb`
         are the lightning in the fog, as the shader's struct Sea says."""
-        weather = weather_at(storm)
+        weather = weather_at(storm, city_clouds)
         shape = [*drift_m, np.cos(turn), np.sin(turn), *ring_keys(storm),
                  seconds, weather["cover_m"], weather["tall"], weather["storm"],
                  weather["sea_extinction"], weather["deck_extinction"], max(weather["rain_extinction"], least_rain), weather["closed"],
@@ -557,23 +568,23 @@ class CloudMapsTest(unittest.TestCase):
 
 
 class ClearSightTest(unittest.TestCase):
-    STORMS = (0.0, 0.5, 1.0)
+    WEATHERS = ((0.0, 0.0), (0.0, 1.0), (0.5, 0.0), (1.0, 0.0))  # storm, clouds over the city
     NO_CLOUD = 1.0e-4  # per metre: a kilometre of it takes a tenth
 
     def setUp(self):
         require_compiler(self)
         self.clouds = sea_on_the_cpu()
 
-    def any_weather(self, storm, random):
-        self.clouds.set_weather(storm, random.uniform(0, 6144, 2), random.uniform(0, 2 * np.pi))
+    def any_weather(self, storm, city_clouds, random):
+        self.clouds.set_weather(storm, random.uniform(0, 6144, 2), random.uniform(0, 2 * np.pi), city_clouds=city_clouds)
 
     def in_every_weather(self, points, seed, what):
-        """Asserts that no cloud stands at `points`, whatever the storm and wherever the wind has brought the clouds."""
+        """Asserts that no cloud stands at `points`, whatever the weather and wherever the wind has brought the clouds."""
         random = np.random.default_rng(seed)
-        for storm in self.STORMS:
+        for storm, city_clouds in self.WEATHERS:
             for _ in range(4):
-                self.any_weather(storm, random)
-                with self.subTest(what=what, storm=storm):
+                self.any_weather(storm, city_clouds, random)
+                with self.subTest(what=what, storm=storm, city_clouds=city_clouds):
                     self.assertEqual((self.clouds.cloud_at(points) > self.NO_CLOUD).sum(), 0)
 
     def test_no_cloud_stands_between_the_camera_and_what_it_looks_at(self):
@@ -615,11 +626,11 @@ class ClearSightTest(unittest.TestCase):
         east, down, south = np.meshgrid(np.arange(-150, 151, 6.0), np.arange(-84, -56, 1.0), np.arange(-150, 151, 6.0))
         near = np.hypot(east, south) < 150
         points = np.stack([east[near] - 36.98, down[near], south[near] + 457.72], -1)
-        for storm in self.STORMS:
+        for storm, city_clouds in self.WEATHERS:
             for minute in range(11):
-                self.clouds.set_weather(storm, *blown(storm, 60 * minute))
+                self.clouds.set_weather(storm, *blown(storm, 60 * minute), city_clouds=city_clouds)
                 cloud = self.clouds.cloud_at(points) > 0.002
-                with self.subTest(storm=storm, minute=minute):
+                with self.subTest(storm=storm, city_clouds=city_clouds, minute=minute):
                     self.assertLessEqual(points[cloud, 1].max(initial=-999), -72)
 
 
