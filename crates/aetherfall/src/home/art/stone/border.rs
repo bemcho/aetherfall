@@ -5,8 +5,9 @@
 //! side's colour map beside its own, and `city_border.wesl` and `city_stone.wesl` mix the two.
 //!
 //! A release without marks (R6 and before) loads and draws nothing more. A marked mesh that cannot
-//! be blended (no vertex colour, no city root, the city does not list the other map, or grey rock
-//! has no second texture coordinate) keeps the hard seam and says so once.
+//! be blended (no vertex colour, no city root, or the city does not list the other map) keeps the
+//! hard seam and says so once. Grey rock also needs its second texture coordinate: without it the
+//! seam stays hard and nothing is said.
 
 use std::path::Path;
 
@@ -196,13 +197,6 @@ pub(super) fn specialize(
     // The prepass writes the normals the main pass and the occlusion read.
     if has("PREPASS_PIPELINE") && has("NORMAL_PREPASS") {
         fragment.shader = SHADER;
-    }
-}
-
-/// The sand rock is laid on the grey by the coordinates that also hide the jumps of its picture.
-pub(super) fn warn_if_sand_cannot_be_laid(layout: &MeshVertexBufferLayoutRef) {
-    if !layout.0.contains(Mesh::ATTRIBUTE_UV_1) {
-        warn_once!("City border: grey rock has no second texture coordinate, its seam stays hard");
     }
 }
 

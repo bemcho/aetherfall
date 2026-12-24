@@ -280,14 +280,12 @@ impl StoneVariation {
     }
 }
 
-/// What tells one stone pipeline from another: the detail, whether its material has a border and
-/// whether that is the grey rock's, the sheet of the joints it draws deep, and whether it draws
-/// the grain.
+/// What tells one stone pipeline from another: the detail, whether its material has a border, the
+/// sheet of the joints it draws deep, and whether it draws the grain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::home) struct StoneKey {
     surface: SurfaceKey,
     bordered: bool,
-    on_grey_rock: bool,
     joint_sheet: Option<JointSheet>,
     grained: bool,
 }
@@ -348,9 +346,6 @@ impl From<&StoneVariation> for StoneKey {
         Self {
             surface: variation.detail.into(),
             bordered: variation.seam.is_some(),
-            on_grey_rock: variation
-                .seam
-                .is_some_and(|seam| seam.side == Side::GreyRock),
             joint_sheet: variation.drawn_relief().map(|relief| relief.sheet),
             grained: variation.drawn_grain().is_some(),
         }
@@ -363,9 +358,6 @@ impl StoneKey {
         self.surface.define(descriptor);
         if self.bordered {
             border::specialize(descriptor, layout);
-        }
-        if self.on_grey_rock {
-            border::warn_if_sand_cannot_be_laid(layout);
         }
         if let Some(sheet) = self.joint_sheet {
             joints::specialize(descriptor, layout, sheet);
