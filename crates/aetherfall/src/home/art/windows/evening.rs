@@ -53,6 +53,9 @@ const WAKING_PACE: Pace = Pace {
 /// From a lamp that cannot wake to the next that is asked. It has no factor in common with
 /// [`LAMPS`], so all are asked.
 const NEXT_LAMP: usize = 113;
+/// The tick by which the fan of a barrel roof begins to go out, its house's delay not counted. A
+/// fan is as large as a whole room, and one that burned all night would be all there is to see.
+const FANS_OUT_BY: f32 = 236.0;
 /// From one window of a house to the next, so that each house has some of every kind.
 const NEXT_WINDOW: usize = 25;
 /// Spreads the hours of going out evenly, whatever the order of coming on.
@@ -172,16 +175,31 @@ const KINDS: [Kind; 5] = [
     },
 ];
 
-/// Which of the [`LAMPS`] a window has.
+/// Which of the [`LAMPS`] a window or the fans of a roof have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Lamp(usize);
+pub(in crate::home::art) struct Lamp(usize);
 
 impl Lamp {
     /// The lamp of the window `number` of `house`.
     pub(super) fn of_window(house: &str, number: usize) -> Self {
-        let house = scattered(house);
-        let evening = (house + number * NEXT_WINDOW) % EVENINGS;
-        let delay = (house / 256) % DELAYS;
+        let evening = (scattered(house) + number * NEXT_WINDOW) % EVENINGS;
+        Self::of_house(house, evening)
+    }
+
+    /// The lamp behind the fans of the roof `number` of `house`: dark before midnight, or all night.
+    pub(in crate::home::art) fn of_fan(house: &str, number: usize) -> Self {
+        let early: Vec<usize> = evenings()
+            .enumerate()
+            .filter_map(|(evening, mut spans)| {
+                spans.all(|span| span.out <= FANS_OUT_BY).then_some(evening)
+            })
+            .collect();
+        let evening = early[(scattered(house) + number * NEXT_WINDOW) % early.len()];
+        Self::of_house(house, evening)
+    }
+
+    fn of_house(house: &str, evening: usize) -> Self {
+        let delay = (scattered(house) / 256) % DELAYS;
         Self(delay * EVENINGS + evening)
     }
 
@@ -338,6 +356,69 @@ mod tests {
     fn hours(from: u16, to: u16) -> impl Iterator<Item = Hour> {
         let step = f32::from(STEPS_IN_A_TICK);
         (from * STEPS_IN_A_TICK..to * STEPS_IN_A_TICK).map(move |at| Hour(f32::from(at) / step))
+    }
+
+    /// The houses with a barrel roof, and how many each has.
+    const ROOFS: [(&str, usize); 25] = [
+        ("pin-51-stair-pavilion", 1),
+        ("rc-13-east-outer-house", 1),
+        ("rc-14-east-arched-hall", 1),
+        ("rc-16-northwest-courtyard", 1),
+        ("rc-19-west-terrace-row", 1),
+        ("rc-28-north-row", 3),
+        ("rc-33-west-long-hall", 1),
+        ("rc-34-west-arched-terrace", 1),
+        ("rc-35-west-garden-row", 2),
+        ("rc-36-canal-side-house", 2),
+        ("rc-40-east-row", 1),
+        ("rc-43-west-barrel-roof", 1),
+        ("rc-45-northeast-row", 1),
+        ("rc-46-east-plaza-lodge", 1),
+        ("rc-47-north-arcade-lodge", 2),
+        ("rc-48-northeast-terrace", 1),
+        ("rc-53-southeast-row", 1),
+        ("rc-54-north-arcade-span", 1),
+        ("rc-57-northwest-lodge", 1),
+        ("rc-60-west-end-arcade", 1),
+        ("rc-65-west-lodge", 1),
+        ("rc-66-west-outer-hall", 1),
+        ("rc-68-east-outer-lodge", 1),
+        ("rc-72-west-edge-house", 1),
+        ("rc-77-east-rim-house", 1),
+    ];
+
+    fn fans() -> Vec<Lamp> {
+        let roofs = ROOFS.iter();
+        roofs
+            .flat_map(|&(house, count)| (0..count).map(move |roof| Lamp::of_fan(house, roof)))
+            .collect()
+    }
+
+    #[test]
+    fn most_fans_burn_in_the_evening_at_hours_of_their_own_and_none_before_the_dawn() {
+        let fans = fans();
+        assert_eq!(fans.len(), 30);
+        let burning = |tick: f32| {
+            let shares = evening_shares(Hour(tick));
+            fans.iter().filter(|fan| shares[fan.index()] > 0.5).count()
+        };
+
+        assert_eq!(burning(100.0), 0, "at noon");
+        let at_their_most = (180_u16..230).map(|tick| burning(f32::from(tick))).max();
+        let at_their_most = at_their_most.expect("fifty ticks");
+        assert!((12..=27).contains(&at_their_most), "{at_their_most} burn");
+        // The latest begins to go out at 236, up to five ticks later in a late house.
+        assert!(hours(3, 150).all(|Hour(tick)| burning(tick) == 0));
+    }
+
+    #[test]
+    fn every_fan_has_one_burning_at_the_most_and_it_ends_that_night() {
+        for fan in fans() {
+            let evening: Vec<Span> = fan.evening().collect();
+            assert!(evening.len() <= 1, "{evening:?}");
+            let last = FANS_OUT_BY + 5.0;
+            assert!(evening.iter().all(|span| span.out <= last), "{evening:?}");
+        }
     }
 
     /// The city's houses with tall windows and how many each has, by quarter: north-west,
