@@ -1033,12 +1033,12 @@ def roof_on(house):
 
 
 # Every level mesh is a cube of one metre, and every roof stands one metre above its house: two
-# on part-5, which stands on 8..9 east, 1..2 up and -8..-7 south, and one on each of 28 others.
-OTHER_HOUSES = range(20, 48)
+# on part-5, which stands on 8..9 east, 1..2 up and -8..-7 south, and one on each of 29 others.
+OTHER_HOUSES = range(20, 49)
 ROOFS = (roof("part-5.roof-0", (8, 2, -8)), roof("part-5.roof-1", (9, 2, -8), QUARTER_TURN),
          *(roof_on(house) for house in OTHER_HOUSES))
-ROOFS_BOUNDS = {"min": [8, 2, -50], "max": [51, 3, -7]}
-ROOF_TRIANGLES = 90  # Thirty roofs of three levels, one triangle a level.
+ROOFS_BOUNDS = {"min": [8, 2, -51], "max": [52, 3, -7]}
+ROOF_TRIANGLES = 93  # 31 roofs of three levels, one triangle a level.
 ROOF = "part-5.roof-0"
 
 
@@ -2696,7 +2696,7 @@ class TallWindows(SyntheticCity):
 
 
 class BarrelRoofs(SyntheticCity):
-    """R8e with windows and roofs has one more part again: thirty copper barrel roofs, stood by
+    """R8e with windows and roofs has one more part again: 31 copper barrel roofs, stood by
     turned nodes as the windows are."""
 
     def build_roofs(self, raw=None, **changes):
@@ -2722,7 +2722,7 @@ class BarrelRoofs(SyntheticCity):
         self.refuse_draft(reason)
 
     def refuse_changed(self, reason, change):
-        """The thirty roofs, their nodes changed by `change`, are refused for `reason`."""
+        """The roofs, their nodes changed by `change`, are refused for `reason`."""
         nodes, tops, meshes = roof_nodes()
         change(nodes, tops, meshes)
         self.refuse_roofs(reason, roof_glb(nodes, tops, meshes))
@@ -2756,11 +2756,11 @@ class BarrelRoofs(SyntheticCity):
         self.refuse_roofs(f"roof {ROOF}: named twice",
                           roof_glb(*roof_nodes((ROOFS[0], ROOFS[0], *ROOFS[2:]))))
 
-    def test_the_scene_holds_thirty_roofs(self):
+    def test_the_scene_holds_31_roofs(self):
         one_more = roof("part-60.roof-0", (0, 5, 0))
-        for count, roofs in ((29, ROOFS[:-1]), (31, (*ROOFS, one_more))):
+        for count, roofs in ((30, ROOFS[:-1]), (32, (*ROOFS, one_more))):
             with self.subTest(count=count):
-                self.refuse_roofs(f"{count} roofs, not 30",
+                self.refuse_roofs(f"{count} roofs, not 31",
                                   roof_glb(*roof_nodes(roofs)),
                                   registered_barrel_roofs={"triangles": 3 * count})
 
@@ -2816,14 +2816,16 @@ class BarrelRoofs(SyntheticCity):
                                 translation=[0, 0, 0]))
 
     def test_the_bounds_and_triangles_are_those_of_the_placed_meshes(self):
-        low = {"min": [8, 2, -50], "max": [51, 2, -7]}
+        east, up, south = ROOFS_BOUNDS["max"]
+        low = dict(ROOFS_BOUNDS, max=[east, up - 1, south])
         self.refuse_roofs("max bounds .*barrel-roofs.glb",
                           registered_barrel_roofs={"bounds": low})
         self.refuse_roofs("triangle count .*barrel-roofs.glb",
                           registered_barrel_roofs={"triangles": 3})
 
     def test_the_part_is_not_translated(self):
-        moved = {"min": [9, 2, -50], "max": [52, 3, -7]}
+        moved = {side: [east + 1, up, south]
+                 for side, (east, up, south) in ROOFS_BOUNDS.items()}
         self.refuse_roofs("barrel-roofs: its translation is not 0",
                           registered_barrel_roofs={"translation": [1, 0, 0], "bounds": moved})
 
@@ -2841,7 +2843,7 @@ class BarrelRoofs(SyntheticCity):
                                   roof_glb(*roof_nodes((ROOFS[0], twin, *ROOFS[2:]))))
 
     def far_level_spanning(self, low, high):
-        """The thirty roofs, the far level of the first spanning `low` to `high`."""
+        """The roofs, the far level of the first spanning `low` to `high`."""
         return with_mesh_spanning(roof_glb(*roof_nodes()), 2, low, high)
 
     def test_the_three_levels_of_a_roof_have_matching_bounds(self):
@@ -2865,12 +2867,13 @@ class BarrelRoofs(SyntheticCity):
     # The table's roofs.
 
     def test_a_house_with_a_roof_node_needs_a_judged_row_in_the_table(self):
-        reason = "a barrel roof and no judged table roof: part-47"
+        last = f"part-{OTHER_HOUSES[-1]}"
+        reason = f"a barrel roof and no judged table roof: {last}"
         with self.subTest(case="no row"):
             self.refuse_roofs(reason,
                               roofs=self.table_roofs(self.part_5_row(alt=1603))[:-1])
         with self.subTest(case="a row that is not judged"), \
-                patch.object(release, "MEASURED_ROOFS", release.MEASURED_ROOFS | {"part-47"}):
+                patch.object(release, "MEASURED_ROOFS", release.MEASURED_ROOFS | {last}):
             self.refuse_roofs(reason)
 
     def test_a_house_with_its_barrel_roof_passes(self):

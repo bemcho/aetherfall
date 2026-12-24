@@ -196,7 +196,7 @@ ROOF_PART = "barrel-roofs"
 ROOF_NAME = re.compile(r"(?P<house>[a-z0-9_-]+)\.roof-(?P<number>[0-9])")
 ROOF_LEVELS = MappingProxyType({f"barrel-roof-{distance}": distance for distance in DISTANCES})
 ROOF_SIZES = ((1.0, 1.0, 1.0),)
-ROOF_COUNT = 30
+ROOF_COUNT = 31
 # The most that the near, middle and far bounds of one roof differ on a side.
 ROOF_LEVEL_SPREAD_M = 0.2
 ROOFS_APART_M = 0.5  # Nearer than this, two roofs are one roof laid twice.
@@ -516,8 +516,8 @@ def level_boxes(doc, top, child):
     return [box_through(top["matrix"], box) for box in primitive_boxes(doc, mesh)]
 
 
-def require_thirty_roofs(doc, name):
-    """The city has thirty barrel roofs."""
+def require_every_roof(doc, name):
+    """The city has ROOF_COUNT barrel roofs."""
     roofs = len(scene_nodes(doc))
     require(roofs == ROOF_COUNT, f"{roofs} roofs, not {ROOF_COUNT}: {name}")
 
@@ -564,7 +564,7 @@ def require_levels_alike(doc):
 
 
 def require_roofs_together(doc, name):
-    require_thirty_roofs(doc, name)
+    require_every_roof(doc, name)
     require_own_meshes(doc, name)
     require_places_apart(doc)
     require_numbers_from_zero(doc)
