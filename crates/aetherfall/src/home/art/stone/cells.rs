@@ -23,7 +23,12 @@ use bevy::{
     render::render_resource::VertexFormat,
 };
 
-use super::{grain, joints, near::NearAndFar, stone_map_at};
+use super::{
+    grain::{self, Grain},
+    joints,
+    near::NearAndFar,
+    stone_map_at,
+};
 use crate::home::art::{
     city::{self, NewCity},
     gardens::three_corners,
@@ -282,8 +287,12 @@ impl Models<'_> {
             .and_then(|material| material.base_color_texture.as_ref())
             .and_then(Handle::path);
         colour.is_some_and(|colour| {
-            let is_stone = || stone_map_at(colour, name_in(gltf, worn)).is_some();
-            joints::has_a_relief(city, colour) || (grain::is_listed(city) && is_stone())
+            let name = name_in(gltf, worn);
+            let wears_a_grain = || {
+                stone_map_at(colour, name)
+                    .is_some_and(|map| Grain::of_stone(map.family, name).is_some())
+            };
+            joints::has_a_relief(city, colour) || (grain::is_listed(city) && wears_a_grain())
         })
     }
 }
@@ -548,11 +557,12 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn in_a_city_with_a_grain_every_stone_is_looked_at_and_nothing_else_is() {
-        for (map, is_stone) in [
+    fn in_a_city_with_a_grain_every_stone_that_wears_it_is_looked_at_and_nothing_else_is() {
+        for (map, wears_it) in [
             (FLAGS, true),
             (ROCK, true),
             ("city://modules/detail/canal.glb#Texture0", true),
+            ("city://modules/maps/hall-stone-colour.ktx2", false),
             ("city://modules/maps/roof-colour.ktx2", false),
         ] {
             let mut app = streaming_app();
@@ -561,7 +571,7 @@ pub(super) mod tests {
             let mesh = streamed_mesh(&mut app, map);
 
             let known = app.world().resource::<KnownMeshes>();
-            assert_eq!(known.of(mesh.id()).is_some(), is_stone, "{map}");
+            assert_eq!(known.of(mesh.id()).is_some(), wears_it, "{map}");
         }
     }
 
