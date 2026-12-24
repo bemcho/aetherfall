@@ -61,7 +61,7 @@ const DETAIL_MESH_LOOKS_DIFFERENT: [&str; 9] = [
     "wisteria-mat",
     "wormwood",
 ];
-/// The beds' sheets of soil and moss, one kind for each cell, belong to that list too.
+/// What starts the name of each of the beds' sheets of soil and moss, one kind for each cell.
 const SOIL_SHEET: &str = "bed-";
 /// The reflectance of every garden plant, in place of its file's 0.4 to 0.5, at which the ambient
 /// and sun gloss lies on the leaves as a grey veil.
@@ -111,7 +111,7 @@ impl<'a> Ranging<'a> {
     fn finest_of(&self, species: &str) -> Finest {
         if !self.close.contains(species) {
             Finest::Detail
-        } else if detail_mesh_looks_different(species) {
+        } else if DETAIL_MESH_LOOKS_DIFFERENT.contains(&species) {
             Finest::CloseForLonger
         } else {
             Finest::Close
@@ -123,10 +123,6 @@ impl<'a> Ranging<'a> {
 /// is as high as they are, and no plant stands up in it.
 pub(in crate::home) fn is_soil_sheet(species: &str) -> bool {
     species.starts_with(SOIL_SHEET)
-}
-
-fn detail_mesh_looks_different(species: &str) -> bool {
-    is_soil_sheet(species) || DETAIL_MESH_LOOKS_DIFFERENT.contains(&species)
 }
 
 /// What a planted mesh's range is made from, besides its root's choice and the picture's lines.
@@ -589,7 +585,7 @@ fn farthest_sway(bounds: &SpeciesBounds, scale: Vec3) -> f32 {
 /// The mesh's bounds widened by that sway, for culling. The wind bends a point toward the height of
 /// the root and never past it, so the height stays, for a mesh that does not end below its root
 /// (the layout checker refuses one). One that starts above its root may dip under its box, by
-/// 6 mm at most in release r8b. Each tier has the box of its own mesh, as the shader bends each by
+/// about 6 mm in release r8b. Each tier has the box of its own mesh, as the shader bends each by
 /// its own height.
 pub(super) fn swaying_bounds(bounds: &SpeciesBounds, scale: Vec3) -> Aabb {
     let half_width = bounds.radius + farthest_sway(bounds, scale);
@@ -889,7 +885,7 @@ mod tests {
                 Finest::CloseForLonger,
                 Finest::CloseForLonger,
                 Finest::Close,
-                Finest::CloseForLonger
+                Finest::Close
             ]
         );
     }
