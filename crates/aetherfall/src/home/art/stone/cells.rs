@@ -41,9 +41,9 @@ const FARTHEST_M: f32 = 100_000.0;
 #[derive(Debug)]
 pub(super) struct Cells(Vec<IVec3>);
 
-/// Why a mesh has no cells.
+/// Why nothing is known of a mesh.
 #[derive(Debug)]
-pub(super) enum CellsError {
+pub(super) enum UnknownMesh {
     NotATriangleList(PrimitiveTopology),
     Unreadable(MeshAccessError),
     PositionsAreNotThreeNumbers,
@@ -52,7 +52,7 @@ pub(super) enum CellsError {
     NoCornersToSample,
 }
 
-impl fmt::Display for CellsError {
+impl fmt::Display for UnknownMesh {
     fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Self::NotATriangleList(topology) => {
@@ -78,25 +78,25 @@ impl fmt::Display for CellsError {
     }
 }
 
-impl std::error::Error for CellsError {}
+impl std::error::Error for UnknownMesh {}
 
 impl Cells {
     /// Every cell that a triangle of `mesh` touches, and maybe some beside them.
-    pub(super) fn of(mesh: &Mesh) -> Result<Self, CellsError> {
+    pub(super) fn of(mesh: &Mesh) -> Result<Self, UnknownMesh> {
         let topology = mesh.primitive_topology();
         if topology != PrimitiveTopology::TriangleList {
-            return Err(CellsError::NotATriangleList(topology));
+            return Err(UnknownMesh::NotATriangleList(topology));
         }
         let positions = mesh
             .try_attribute(Mesh::ATTRIBUTE_POSITION)
-            .map_err(CellsError::Unreadable)?
+            .map_err(UnknownMesh::Unreadable)?
             .as_float3()
-            .ok_or(CellsError::PositionsAreNotThreeNumbers)?;
+            .ok_or(UnknownMesh::PositionsAreNotThreeNumbers)?;
         let corner = |number: usize| {
             let position = positions
                 .get(number)
                 .map(|&position| Vec3::from(position))
-                .ok_or(CellsError::NoSuchCorner(number))?;
+                .ok_or(UnknownMesh::NoSuchCorner(number))?;
             within_reach(position)
         };
         let mut numbers = corner_numbers(mesh)?;
@@ -129,19 +129,19 @@ impl Cells {
 }
 
 /// The corners of the mesh's triangles, three after three.
-fn corner_numbers(mesh: &Mesh) -> Result<Box<dyn Iterator<Item = usize> + '_>, CellsError> {
-    let indices = mesh.try_indices_option().map_err(CellsError::Unreadable)?;
+fn corner_numbers(mesh: &Mesh) -> Result<Box<dyn Iterator<Item = usize> + '_>, UnknownMesh> {
+    let indices = mesh.try_indices_option().map_err(UnknownMesh::Unreadable)?;
     Ok(match indices {
         Some(indices) => Box::new(indices.iter()),
         None => Box::new(0..mesh.count_vertices()),
     })
 }
 
-fn within_reach(position: Vec3) -> Result<Vec3, CellsError> {
+fn within_reach(position: Vec3) -> Result<Vec3, UnknownMesh> {
     if position.is_finite() && position.abs().max_element() <= FARTHEST_M {
         Ok(position)
     } else {
-        Err(CellsError::PositionOutOfReach(position))
+        Err(UnknownMesh::PositionOutOfReach(position))
     }
 }
 
@@ -237,13 +237,13 @@ impl KnownMeshes {
         self.spent += started.elapsed();
     }
 
-    fn look_at(&mut self, mesh: &Mesh, server: &AssetServer) -> Result<KnownMesh, CellsError> {
+    fn look_at(&mut self, mesh: &Mesh, server: &AssetServer) -> Result<KnownMesh, UnknownMesh> {
         let cells = Cells::of(mesh)?;
-        let layout = layout_of(mesh).map_err(CellsError::Unreadable)?;
+        let layout = layout_of(mesh).map_err(UnknownMesh::Unreadable)?;
         let corners = if let Some(corners) = self.corners.get(&layout) {
             corners.clone()
         } else {
-            let cut = three_corners(mesh).ok_or(CellsError::NoCornersToSample)?;
+            let cut = three_corners(mesh).ok_or(UnknownMesh::NoCornersToSample)?;
             let corners = server.add(cut);
             self.corners.insert(layout, corners.clone());
             corners
@@ -341,6 +341,7 @@ fn forget_unused(mut gone: MessageReader<AssetEvent<Mesh>>, mut known: ResMut<Kn
     }
 }
 
+/// Tells once what the city itself cost: later additions are few.
 fn report(known: Res<KnownMeshes>, mut has_told: Local<bool>) {
     if *has_told || known.by_mesh.is_empty() {
         return;
@@ -648,13 +649,16 @@ pub(super) mod tests {
 
         assert!(matches!(
             Cells::of(&lines),
-            Err(CellsError::NotATriangleList(PrimitiveTopology::LineList))
+            Err(UnknownMesh::NotATriangleList(PrimitiveTopology::LineList))
         ));
-        assert!(matches!(Cells::of(&empty), Err(CellsError::Unreadable(_))));
-        assert!(matches!(Cells::of(&torn), Err(CellsError::NoSuchCorner(9))));
+        assert!(matches!(Cells::of(&empty), Err(UnknownMesh::Unreadable(_))));
+        assert!(matches!(
+            Cells::of(&torn),
+            Err(UnknownMesh::NoSuchCorner(9))
+        ));
         assert!(matches!(
             Cells::of(&endless),
-            Err(CellsError::PositionOutOfReach(_))
+            Err(UnknownMesh::PositionOutOfReach(_))
         ));
     }
 

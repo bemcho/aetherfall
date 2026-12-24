@@ -8,7 +8,7 @@
 //! the far one. No camera and no light ever leaves them out, so whatever look comes, the pipelines
 //! of both materials are asked for at once, with the city's own, and the loading cover waits for all.
 //!
-//! The player cannot see a sample: at `SAMPLE_SCALE` it covers no pixel.
+//! The player cannot see a sample: at `SAMPLE_SCALE` it is smaller than a pixel.
 
 use std::mem::{Discriminant, discriminant};
 
@@ -18,7 +18,10 @@ use bevy::{
 };
 
 use super::{
-    Look, PlainMaterial, StoneMaterial, cells::KnownMeshes, city::CityRoot, joints::JointSheet,
+    Look, PlainMaterial, StoneMaterial,
+    cells::KnownMeshes,
+    city::{CityRoot, HeldForFirstPicture},
+    joints::JointSheet,
     near::NearAndFar,
 };
 
@@ -73,7 +76,8 @@ pub(super) struct Sample {
     kind: Kind,
     #[expect(
         dead_code,
-        reason = "held: a change of look reaches only the stone of sources that are still there"
+        reason = "held for as long as the sample is drawn: a change of look reaches only the stone \
+                  of sources that are still there"
     )]
     source: Handle<StandardMaterial>,
 }
@@ -89,7 +93,12 @@ pub(super) fn keep_drawn(
     root: Single<Entity, With<CityRoot>>,
     kinds: Kinds,
     newcomers: Newcomers,
-    pieces: Query<(&NearAndFar, &Mesh3d, &PlainMaterial)>,
+    pieces: Query<(
+        &NearAndFar,
+        &Mesh3d,
+        &PlainMaterial,
+        Has<HeldForFirstPicture>,
+    )>,
     samples: Query<(Entity, &Sample)>,
 ) {
     if !look.joints_are_drawn() {
@@ -105,13 +114,16 @@ pub(super) fn keep_drawn(
         .iter()
         .map(|(_, sample)| sample.kind.clone())
         .collect();
-    for (both, mesh, source) in &pieces {
+    for (both, mesh, source, is_held) in &pieces {
         let Some(kind) = kinds.of(mesh, both) else {
             continue;
         };
         if sampled.insert(kind.clone()) {
             for material in [&both.near, &both.far] {
-                commands.spawn(sample(*root, kind.clone(), material, &source.0));
+                let mut drawn = commands.spawn(sample(*root, kind.clone(), material, &source.0));
+                if is_held {
+                    drawn.insert(HeldForFirstPicture);
+                }
             }
         }
     }
@@ -158,7 +170,10 @@ mod tests {
     use super::super::cells::tests::{mesh_of, patch};
     use super::super::near::tests::{camera_at, near_app, piece, piece_of, set_joints};
     use super::super::tests::switch;
-    use super::super::{ShaderReport, ShaderWatch, Stone, StoneKey, StoneStrength, joints};
+    use super::super::{
+        ShaderReport, ShaderWatch, Stone, StoneGrain, StoneKey, StoneStrength, city::NewCity,
+        joints, test_bordered_stone_material, test_stone_material,
+    };
     use super::*;
     use crate::home::tests::add_headless_visibility;
 
@@ -223,7 +238,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sample_asks_for_the_pipelines_of_its_pieces_in_every_pass() {
+    fn a_sample_is_laid_out_as_its_piece_casts_a_shadow_and_is_never_culled() {
         let (mut app, piece) = sampled_app();
         app.update();
         let mut layouts = MeshVertexBufferLayouts::default();
@@ -288,21 +303,122 @@ mod tests {
         assert_eq!(samples(&mut app).len(), 2);
     }
 
+    /// A city that lists the relief of the flags and the maps of the grain.
+    fn list_the_grain(app: &mut App) {
+        let server = app.world().resource::<AssetServer>().clone();
+        let maps = ["flags-relief", "near-stone-relief", "near-stone-surface"]
+            .map(|map| server.load(format!("city://modules/maps/{map}.ktx2")));
+        app.insert_resource(NewCity::holding(maps.to_vec()));
+    }
+
+    /// The strength each sample shows and whether it has the grain.
+    fn looks_of_samples(app: &mut App) -> Vec<(StoneStrength, bool)> {
+        samples(app)
+            .into_iter()
+            .map(|sample| {
+                let stone = stone(app, &stone_worn_by(app, sample));
+                let is_grained = StoneKey::from(&stone.extension).grained;
+                (stone.extension.strength, is_grained)
+            })
+            .collect()
+    }
+
     #[test]
-    fn a_change_of_look_reaches_a_sample_whose_pieces_are_gone() {
-        let (mut app, piece) = sampled_app();
+    fn a_change_of_look_reaches_the_samples_after_their_pieces_and_their_source_are_gone() {
+        let mut app = near_app();
+        list_the_grain(&mut app);
+        let piece = piece(&mut app, &[patch(0.0)]);
+        switch(&mut app, SurfaceDetail::Procedural);
+        assert_eq!(
+            looks_of_samples(&mut app),
+            [(StoneStrength::Medium, true); 2]
+        );
         app.world_mut().despawn(piece);
         app.update();
         app.update();
 
-        app.insert_resource(StoneStrength::Medium);
-        app.insert_resource(super::super::StoneGrain::Off);
+        app.insert_resource(StoneStrength::Strong);
+        app.insert_resource(StoneGrain::Off);
         app.update();
 
-        for sample in samples(&mut app) {
-            let stone = stone(&app, &stone_worn_by(&app, sample));
-            assert_eq!(stone.extension.strength, StoneStrength::Medium);
-            assert!(!StoneKey::from(&stone.extension).grained);
+        assert_eq!(
+            looks_of_samples(&mut app),
+            [(StoneStrength::Strong, false); 2]
+        );
+    }
+
+    #[test]
+    fn whatever_else_picks_a_pipeline_has_samples_of_its_own() {
+        let mut app = near_app();
+        list_the_grain(&mut app);
+        let plain = piece(&mut app, &[patch(0.0)]);
+        switch(&mut app, SurfaceDetail::Procedural);
+        let mut expected = 2;
+        assert_eq!(samples(&mut app).len(), expected);
+        let source = app.world().get::<PlainMaterial>(plain).expect("a source");
+        let sources = app.world().resource::<Assets<StandardMaterial>>();
+        let source = sources.get(&source.0).expect("its material").clone();
+        let others = [
+            (
+                "seen from both sides",
+                StandardMaterial {
+                    cull_mode: None,
+                    ..source.clone()
+                },
+            ),
+            (
+                "with holes",
+                StandardMaterial {
+                    alpha_mode: AlphaMode::Mask(0.5),
+                    ..source.clone()
+                },
+            ),
+            (
+                "without the grain, whose slot is taken",
+                StandardMaterial {
+                    occlusion_texture: Some(Handle::default()),
+                    ..source
+                },
+            ),
+        ];
+
+        for (why, material) in others {
+            let piece = piece(&mut app, &[patch(0.0)]);
+            let mut sources = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+            let material = sources.add(material);
+            app.world_mut()
+                .entity_mut(piece)
+                .insert(MeshMaterial3d(material));
+            app.update();
+
+            expected += 2;
+            assert_eq!(samples(&mut app).len(), expected, "{why}");
+        }
+    }
+
+    #[test]
+    fn a_marked_stone_is_of_another_kind_than_a_plain_one() {
+        let corners = Handle::default();
+        let plain = Kind::of(&corners, &test_stone_material());
+        let bordered = Kind::of(&corners, &test_bordered_stone_material(Handle::default()));
+
+        assert!(plain != bordered);
+    }
+
+    #[test]
+    fn the_cover_waits_for_no_sample_of_a_piece_that_it_does_not_wait_for() {
+        let mut app = near_app();
+        let piece = piece(&mut app, &[patch(0.0)]);
+        app.world_mut()
+            .entity_mut(piece)
+            .insert(HeldForFirstPicture);
+
+        switch(&mut app, SurfaceDetail::Procedural);
+
+        let samples = samples(&mut app);
+        assert_eq!(samples.len(), 2);
+        for sample in samples {
+            assert!(app.world().get::<HeldForFirstPicture>(sample).is_some());
         }
     }
 
