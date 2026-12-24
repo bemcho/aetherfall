@@ -12,8 +12,8 @@ use crate::home::art::{
 };
 
 /// A drawing at once needs at least so many plants come and gone together. With a few in a square,
-/// one at the end of its shadow's reach is already most of them, and a slow look along a garden's
-/// edge would draw the map in picture after picture. So few missing or left over wait for its turn.
+/// the end of their shadows' reach can take all of them, and a slow look along a garden's edge
+/// would draw the map in picture after picture. So few missing or left over wait for its turn.
 const LEAST_PLANTS_CHANGED: usize = 8;
 
 type Kinds<'w, 's> = Query<
@@ -33,8 +33,8 @@ type Kinds<'w, 's> = Query<
 ///
 /// It cannot see what changes in its place: a thing that moves, another material, or another mesh on
 /// the same entity. Nor what was listed but not ready when the map was drawn: a material, a texture
-/// or a pipeline still on its way. Nor does it tell a few plants that come or go from a flight. All
-/// of that waits for the map's turn, at most eight pictures.
+/// or a pipeline still on its way. Nor does it tell plants that come or go while others stay from
+/// a flight. All of that waits for the map's turn, at most eight pictures.
 #[derive(Default)]
 pub(super) struct Throwers {
     /// Each of them counts.
@@ -70,16 +70,15 @@ impl Throwers {
             || self.plants_are_others_than(drawn)
     }
 
-    /// Whether most plants are others, and not only a few. A setting plants all of them anew in one
-    /// step, while a flight changes a few in each picture and never most before the map's next turn.
+    /// Whether all plants are others, and not only a few. A setting plants all of them anew in one
+    /// step. A quick flight exchanges most of them in a few pictures, but keeps some of them for
+    /// eight, until the map's next turn.
     fn plants_are_others_than(&self, drawn: &Self) -> bool {
-        let shared = self
+        let shares_one = self
             .plants
             .iter()
-            .filter(|plant| drawn.plants.binary_search(plant).is_ok())
-            .count();
-        let changed = self.plants.len() + drawn.plants.len() - 2 * shared;
-        changed >= LEAST_PLANTS_CHANGED && 2 * shared < self.plants.len().max(drawn.plants.len())
+            .any(|plant| drawn.plants.binary_search(plant).is_ok());
+        !shares_one && self.plants.len() + drawn.plants.len() >= LEAST_PLANTS_CHANGED
     }
 }
 
@@ -139,7 +138,10 @@ mod tests {
     use super::{
         super::{
             FIRST_PICTURES, PICTURES_A_ROUND,
-            tests::{BOTH, NOTHING, Scene, both},
+            tests::{
+                BOTH, FAR_EAST, NOTHING, Scene, assert_both_are_kept_after_one_picture, both,
+                eye_on,
+            },
         },
         *,
     };
@@ -182,7 +184,7 @@ mod tests {
         assert_eq!(scene.picture(), both(Redraw::Throwers));
     }
 
-    /// The one of two that goes first is not most of them. The second is all that the maps were
+    /// The one of two that goes first leaves the other shared. The second is all that the maps were
     /// drawn with, and still too few.
     #[test]
     fn one_plant_of_two_that_goes_waits_for_the_maps_turn() {
@@ -222,6 +224,55 @@ mod tests {
     }
 
     #[test]
+    fn a_flight_that_exchanges_most_plants_but_not_all_waits_for_the_maps_turn() {
+        let mut scene = Scene::at_rest();
+        let mut plants: Vec<Entity> = (0..40).map(|_| scene.plant()).collect();
+        assert_eq!(scene.picture(), both(Redraw::Throwers));
+        for plant in &mut plants[1..] {
+            scene.remove(*plant);
+            *plant = scene.plant();
+        }
+        assert_eq!(scene.picture_but_turns(), NOTHING);
+    }
+
+    #[test]
+    fn many_plants_that_come_where_none_were_draw_both_once() {
+        let mut scene = Scene::at_rest();
+        for _ in 0..40 {
+            scene.plant();
+        }
+        assert_eq!(scene.picture(), both(Redraw::Throwers));
+        for _ in 0..PICTURES_A_ROUND {
+            assert_eq!(scene.picture_but_turns(), NOTHING);
+        }
+    }
+
+    /// One plant goes along and so is shared: by the plants alone the maps would wait for their
+    /// turn. The kept map that the jump leaves is drawn with the new plants all the same.
+    #[test]
+    fn after_a_jump_of_the_view_the_map_is_drawn_with_the_plants_of_the_new_place() {
+        let mut scene = Scene::at_rest();
+        let old: Vec<Entity> = (0..40).map(|_| scene.plant()).collect();
+        assert_eq!(scene.picture(), both(Redraw::Throwers));
+
+        let jumped_to = GlobalTransform::from_translation(FAR_EAST);
+        scene.look_from(eye_on(FAR_EAST));
+        let mut new: Vec<Entity> = (1..40).map(|_| scene.plant()).collect();
+        new.push(old[0]);
+        for &plant in &new {
+            scene.give(plant, jumped_to);
+        }
+        for &plant in &old[1..] {
+            scene.remove(plant);
+        }
+        new.sort_unstable();
+
+        assert_eq!(scene.picture_but_turns(), [(2, Redraw::OnTheMove)]);
+        assert_eq!(scene.picture_but_turns(), [(2, Redraw::View)]);
+        assert_eq!(scene.far_maps().maps[0].thrown_by.plants, new);
+    }
+
+    #[test]
     fn a_lantern_that_changes_its_level_draws_nothing_and_one_that_goes_draws_both() {
         let mut scene = Scene::at_rest();
         let near = scene.stand(VisibilityRange::abrupt(0.0, 45.0));
@@ -250,11 +301,13 @@ mod tests {
         assert_eq!(drawn.len(), 20);
     }
 
+    /// The first picture has none before it, so it takes Bevy's own map; from then on both are
+    /// kept and drawn.
     #[test]
     fn while_the_city_arrives_and_a_little_after_both_are_drawn_in_every_picture() {
         let mut scene = Scene::in_state(AppState::Home);
         scene.app.insert_resource(NewCity::awaiting());
-        assert_eq!(scene.picture(), both(Redraw::NothingStood));
+        assert_both_are_kept_after_one_picture(&mut scene, Redraw::NothingStood);
         for _ in 0..3 * PICTURES_A_ROUND {
             assert_eq!(scene.picture(), both(Redraw::Arriving));
         }

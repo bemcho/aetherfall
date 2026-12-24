@@ -7,7 +7,8 @@
 //!   serves every view that reads only from inside the square. The render world takes a map that
 //!   stands off the view's list of maps to draw, and then nothing clears it.
 //! - **Drawn at once**, in the same picture, when anything it was drawn from changes: [`Redraw`] has
-//!   the reasons. What throws shadows into a map is compared by [`Throwers`].
+//!   the reasons. What throws shadows into a map is compared by [`Throwers`]. A map that has to be
+//!   laid anew waits for the view to rest, and the picture takes Bevy's own map until it does.
 //! - **Drawn in turn.** For what moves slowly in its place (wind, wheels, steam) each map is drawn
 //!   every eighth picture, the two never in the same one. Whatever [`Throwers`] cannot see is put
 //!   right then too.
@@ -15,7 +16,10 @@
 //!   not choose its casters: `caster_planes.rs` and `gardens/shadow_maps.rs` ask [`FarMaps::keeps`]
 //!   and leave such a map alone.
 //! - **When in doubt** Bevy's own way: with a second 3D camera or none, another sun than today's, a
-//!   city whose parts are not known yet, or a square that cannot hold all that the picture reads.
+//!   city whose parts are not known yet, a square that cannot hold all that the picture reads, or a
+//!   view on the move. A kept map draws its whole square and Bevy's only what the picture needs, so
+//!   one laid anew in picture after picture would be the dearer. A view rests, and its map is kept,
+//!   when the square of the picture before serves this one too.
 //! - **Hidden things.** Bevy's hiding test never reads a kept map's old depth: it runs in a shadow map
 //!   only when the light carries `OcclusionCulling`, and here only cameras do.
 //! - **Faster movers**, such as walkers and birds one day, would show their steps in a kept map: such
@@ -108,10 +112,12 @@ pub(in crate::home) struct FarMapsDecided;
 /// Why a far map is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Redraw {
-    /// There was no map to keep: the first picture, or shadows or today's light came back.
+    /// There was no map to keep: at the start, or shadows or today's light came back.
     NothingStood,
     /// No square of its size holds all that the picture reads, so Bevy's own map serves this one.
     DoesNotFit,
+    /// The view does not rest, so Bevy's own map serves this picture.
+    OnTheMove,
     /// The picture reads from outside the square.
     View,
     /// The sun has turned.
@@ -175,8 +181,12 @@ struct SunAndView {
 #[derive(Default)]
 struct FarMap {
     kept: Option<Kept>,
-    /// Why it was laid anew in this picture, if it was.
+    /// Why it was laid anew, or left to Bevy, in this picture, if it was.
     laid_anew: Option<Redraw>,
+    /// The square the last picture's view would have been given, if one could hold it.
+    for_the_last_view: Option<Kept>,
+    /// Why the map has to be laid anew, while it waits for the view to rest.
+    waits_to_be_laid: Option<Redraw>,
     thrown_by: Throwers,
     stands: bool,
 }
@@ -270,6 +280,7 @@ mod tests {
     const EVERY_REASON: [Redraw; REASONS] = [
         Redraw::NothingStood,
         Redraw::DoesNotFit,
+        Redraw::OnTheMove,
         Redraw::View,
         Redraw::Sun,
         Redraw::Size,
@@ -281,7 +292,7 @@ mod tests {
     ];
     pub(super) const NOTHING: [(usize, Redraw); 0] = [];
     /// Over the city's middle, which is in both squares.
-    const MIDDLE: Vec3 = Vec3::new(0.0, 1_600.0, 0.0);
+    pub(super) const MIDDLE: Vec3 = Vec3::new(0.0, 1_600.0, 0.0);
 
     /// Home's sun and camera under Bevy's own light systems, with ours as the game orders them.
     pub(super) struct Scene {
@@ -337,6 +348,13 @@ mod tests {
                 self.app.update();
             }
             assert_eq!(self.picture(), NOTHING, "nothing has changed");
+        }
+
+        /// Shows one picture and tells which far maps were drawn in it for more than their turn.
+        pub(super) fn picture_but_turns(&mut self) -> Vec<(usize, Redraw)> {
+            let mut drawn = self.picture();
+            drawn.retain(|&(_, why)| why != Redraw::Turn);
+            drawn
         }
 
         /// Shows one picture and tells which far maps were drawn in it and why.
@@ -428,14 +446,32 @@ mod tests {
         })
     }
 
+    /// Places so far apart that no square of the third map serves views of two of them.
+    pub(super) const FAR_EAST: Vec3 = Vec3::new(1_250.0, 1_600.0, 0.0);
+    pub(super) const FAR_WEST: Vec3 = Vec3::new(-1_100.0, 1_600.0, 0.0);
+
     pub(super) fn eye_on_the_middle() -> Transform {
-        Transform::from_xyz(0.0, 1_650.0, 100.0).looking_at(MIDDLE, Vec3::Y)
+        eye_on(MIDDLE)
+    }
+
+    /// The same look at another place.
+    pub(super) fn eye_on(place: Vec3) -> Transform {
+        Transform::from_translation(place + Vec3::new(0.0, 50.0, 100.0)).looking_at(place, Vec3::Y)
     }
 
     pub(super) fn both(why: Redraw) -> [(usize, Redraw); KEPT] {
         BOTH.map(|map| (map, why))
     }
 
+    /// What had no kept map takes Bevy's own for one picture, until the view is seen to rest.
+    pub(super) fn assert_both_are_kept_after_one_picture(scene: &mut Scene, why: Redraw) {
+        assert_eq!(scene.picture(), both(Redraw::OnTheMove));
+        assert!(BOTH.iter().all(|&map| !scene.keeps(map)));
+        assert_eq!(scene.picture(), both(why));
+        assert!(BOTH.iter().all(|&map| scene.keeps(map)));
+    }
+
+    /// Bevy's own for the picture in which they come back, kept from the next.
     #[test]
     fn shadows_that_come_back_on_draw_both() {
         let mut scene = Scene::at_rest();
@@ -443,18 +479,20 @@ mod tests {
         assert_eq!(scene.picture(), NOTHING);
         assert!(BOTH.iter().all(|&map| !scene.keeps(map)));
         scene.cast_shadows(true);
-        assert_eq!(scene.picture(), both(Redraw::NothingStood));
+        assert_both_are_kept_after_one_picture(&mut scene, Redraw::NothingStood);
     }
 
+    /// Shown again, it is drawn once as Bevy's and then kept.
     #[test]
     fn a_hidden_sun_keeps_no_map() {
         let mut scene = Scene::at_rest();
         scene.give(scene.sun, ViewVisibility::HIDDEN);
         assert_eq!(scene.picture(), NOTHING);
         scene.give(scene.sun, ViewVisibility::VISIBLE);
-        assert_eq!(scene.picture(), both(Redraw::NothingStood));
+        assert_both_are_kept_after_one_picture(&mut scene, Redraw::NothingStood);
     }
 
+    /// Today's are kept again from its second picture.
     #[test]
     fn golden_lights_two_maps_are_bevys_and_todays_are_drawn_when_it_ends() {
         let mut scene = Scene::at_rest();
@@ -462,9 +500,10 @@ mod tests {
         assert_eq!(scene.picture(), NOTHING);
         assert!(BOTH.iter().all(|&map| !scene.keeps(map)));
         scene.give(scene.sun, todays_cascades(NEAREST_FIRST_BOUND_M));
-        assert_eq!(scene.picture(), both(Redraw::NothingStood));
+        assert_both_are_kept_after_one_picture(&mut scene, Redraw::NothingStood);
     }
 
+    /// With one camera again they are kept from the second picture.
     #[test]
     fn with_a_second_3d_camera_or_none_the_maps_are_bevys() {
         let mut scene = Scene::at_rest();
@@ -476,7 +515,7 @@ mod tests {
         assert_eq!(scene.picture(), NOTHING);
         assert!(BOTH.iter().all(|&map| !scene.keeps(map)));
         scene.remove(second);
-        assert_eq!(scene.picture(), both(Redraw::NothingStood));
+        assert_both_are_kept_after_one_picture(&mut scene, Redraw::NothingStood);
         scene.remove(scene.view);
         assert_eq!(scene.picture(), NOTHING);
         assert!(BOTH.iter().all(|&map| !scene.keeps(map)));
@@ -494,6 +533,7 @@ mod tests {
         assert_ne!(depths(&scene), depths(&Scene::at_rest()));
     }
 
+    /// Once known, they are kept from the second picture.
     #[test]
     fn until_the_citys_parts_are_known_the_maps_are_bevys() {
         let mut scene = Scene::at_rest();
@@ -504,7 +544,7 @@ mod tests {
         assert_eq!(scene.picture(), NOTHING);
         assert!(BOTH.iter().all(|&map| !scene.keeps(map)));
         scene.app.insert_resource(FarMaps::over_a_city(CITY));
-        assert_eq!(scene.picture(), both(Redraw::NothingStood));
+        assert_both_are_kept_after_one_picture(&mut scene, Redraw::NothingStood);
     }
 
     #[test]
