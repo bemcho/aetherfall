@@ -6,8 +6,8 @@
 //!   is in the mesh's [`MeshTag`]: its room and its lamp.
 //! - **Its name.** A window's node, or one above it, is called `HOUSE.window-NN`. From that come its
 //!   room and its evening ([`evening`]), so both stay the same whatever the camera does.
-//! - **The hour.** [`clock_of`] alone says which clock the lamps follow. It steps four times a
-//!   second, so the panes glide after it ([`glided`]) and stand still when it stands.
+//! - **The hour.** [`clock_of`] and [`night_of`] alone say which clock the lamps follow. It steps
+//!   four times a second, so the panes glide after it ([`glided`]) and stand still when it stands.
 //! - **The way back.** A city without the rooms' pictures, or a shader that cannot be built, leaves
 //!   the panes on their plain amber material.
 //! - **`gt_*`.** None fits: the template has no room behind a pane.
@@ -27,7 +27,7 @@ use bevy::{
 };
 use gt_gpu::PipelineBacklog;
 
-use self::evening::{Hour, LAMPS, Lamp};
+use self::evening::{Hour, LAMPS, Lamp, Night};
 use super::{
     city::{self, NewCity},
     levels::{Family, Level},
@@ -106,7 +106,7 @@ impl Rooms {
     fn new(lit: Handle<Image>, day: Handle<Image>) -> Self {
         Self {
             surroundings: Surroundings::default(),
-            lamps: Lamps::at(Hour(0.0)),
+            lamps: Lamps::at(Hour(0.0), Night::at(0)),
             lit,
             day,
         }
@@ -133,8 +133,8 @@ struct Lamps {
 }
 
 impl Lamps {
-    fn at(hour: Hour) -> Self {
-        let shares = evening::shares(hour);
+    fn at(hour: Hour, night: Night) -> Self {
+        let shares = evening::shares(hour, night);
         Self {
             shares: std::array::from_fn(|at| Vec4::from_slice(&shares[at * 4..])),
             lit_cd_m2: LIT_CD_M2,
@@ -155,10 +155,14 @@ fn daylight_at(hour: Hour) -> f32 {
     at(tick).lerp(at(tick + 1), hour.0.fract())
 }
 
-/// The one place that says which clock the lamps follow.
+/// With [`night_of`] the one place that says which clock the lamps follow.
 fn clock_of(game: &HomeGame) -> Hour {
     let tick = u16::try_from(tick_of_day(game.sim.tick())).expect("a tick of the day");
     Hour(f32::from(tick))
+}
+
+fn night_of(game: &HomeGame) -> Night {
+    Night::at(game.sim.tick())
 }
 
 /// Where the panes are `elapsed_s` after they were at `shown`, on their way to the `clock`.
@@ -489,7 +493,7 @@ fn follow_the_hour(
     } else {
         Surroundings::of_the_hour(view.now(), metal::darkness(&game))
     };
-    let lamps = Lamps::at(hour);
+    let lamps = Lamps::at(hour, night_of(&game));
     for pane in panes.0.values() {
         let is_stale = materials.get(pane).is_some_and(|material| {
             let rooms = &material.extension;
