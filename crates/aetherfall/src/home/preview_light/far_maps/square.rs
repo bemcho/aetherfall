@@ -1,0 +1,441 @@
+//! Where a kept map lies: a square of the scene as wide and as fine as Bevy's own map, and the part
+//! of the scene that a picture reads from it.
+
+use bevy::{
+    light::{CascadeShadowConfig, Cascades, cascade::Cascade},
+    math::{BVec3, Mat3A, Vec3A},
+    prelude::*,
+    shape::{Aabb3d, BoundingVolume},
+};
+
+use super::{
+    super::{
+        PreviewSun, TODAYS_CASCADES,
+        caster_planes::{Slice, slices},
+        sun_penumbra::is_todays_sun,
+    },
+    FIRST_KEPT, FarMap, FarMaps, Redraw, SunAndView,
+};
+
+/// All that throws or takes a shadow in Home, as boxes in the world (east, up, south).
+const SCENE_M: [[Vec3; 2]; 8] = [
+    // The city with its island.
+    [
+        Vec3::new(-490.0, 1_446.0, -380.0),
+        Vec3::new(493.0, 1_781.0, 396.0),
+    ],
+    // The waterfall, down to where it fades.
+    [
+        Vec3::new(186.0, 1_270.0, 274.0),
+        Vec3::new(353.0, 1_602.0, 350.0),
+    ],
+    // The districts F2 shows: masts, bower, ledges, skirts, stillworks and roots.
+    [
+        Vec3::new(-600.0, 1_650.0, -680.0),
+        Vec3::new(-100.0, 1_750.0, -560.0),
+    ],
+    [
+        Vec3::new(50.0, 1_500.0, -740.0),
+        Vec3::new(550.0, 1_600.0, -540.0),
+    ],
+    [
+        Vec3::new(700.0, 1_450.0, -350.0),
+        Vec3::new(1_300.0, 1_600.0, 350.0),
+    ],
+    [
+        Vec3::new(-1_150.0, 1_450.0, -350.0),
+        Vec3::new(-750.0, 1_550.0, 350.0),
+    ],
+    [
+        Vec3::new(-450.0, 1_480.0, 450.0),
+        Vec3::new(450.0, 1_590.0, 510.0),
+    ],
+    [
+        Vec3::new(-700.0, 1_400.0, 450.0),
+        Vec3::new(-500.0, 1_440.0, 510.0),
+    ],
+];
+/// Room round the scene for what sways, turns or rises.
+const SPARE_M: f32 = 10.0;
+
+impl FarMap {
+    /// Keeps the map where it is if it still serves, and else lays it anew for this view.
+    fn lay(&mut self, wanted: &Wanted) {
+        self.stands = false;
+        self.laid_anew = match &self.kept {
+            Some(kept) => kept.outdated_by(wanted),
+            None => Some(Redraw::NothingStood),
+        };
+        if self.laid_anew.is_some() {
+            self.kept = Kept::for_view(wanted);
+            if self.kept.is_none() {
+                self.laid_anew = Some(Redraw::DoesNotFit);
+            }
+        }
+    }
+}
+
+/// What a picture asks of a map.
+struct Wanted<'a> {
+    /// The part of the scene the picture reads from the map, along the light's right and up.
+    read: Rect,
+    /// The map as Bevy lays it.
+    fresh: &'a Cascade,
+    sun: Quat,
+    /// The scene along the light's own axes: right, up and toward the sun.
+    scene: &'a Aabb3d,
+}
+
+/// A map that stays in its place.
+pub(super) struct Kept {
+    sun: Quat,
+    square: Rect,
+    cascade: Cascade,
+}
+
+impl Kept {
+    /// A map as wide and as fine as Bevy's round what is read. It hangs over the scene's edge as
+    /// little as it can, for nothing is read out there. None if it cannot hold all that is read.
+    fn for_view(wanted: &Wanted) -> Option<Self> {
+        let &Wanted {
+            read,
+            fresh,
+            sun,
+            scene,
+        } = wanted;
+        let diameter_m = 2.0 / fresh.clip_from_cascade.x_axis.x;
+        let texel_m = fresh.texel_size;
+        let half = Vec2::splat(0.5 * diameter_m);
+        let lowest = scene.min.truncate() + half;
+        // The snap below takes up to a texel off, which must not bare the scene's far edge. The
+        // second texel is for rounding.
+        let highest = scene.max.truncate() - half + 2.0 * texel_m;
+        let middle = Vec2::select(
+            lowest.cmpgt(highest),
+            0.5 * (lowest + highest),
+            read.center().max(lowest).min(highest),
+        );
+        // On Bevy's grid of texels, where edges stay still from one map to the next.
+        let middle = (middle / texel_m).floor() * texel_m;
+        let square = Rect {
+            min: middle - half,
+            max: middle + half,
+        };
+        holds(square, read).then(|| Self {
+            sun,
+            square,
+            cascade: cascade_over(middle, fresh, sun, scene),
+        })
+    }
+
+    fn outdated_by(&self, wanted: &Wanted) -> Option<Redraw> {
+        if self.sun != wanted.sun {
+            Some(Redraw::Sun)
+        } else if fineness(&self.cascade) != fineness(wanted.fresh) {
+            Some(Redraw::Size)
+        } else if !holds(self.square, wanted.read) {
+            Some(Redraw::View)
+        } else {
+            None
+        }
+    }
+}
+
+/// Bevy's map moved over `middle` along the light's right and up, and as deep as the whole scene.
+fn cascade_over(middle: Vec2, fresh: &Cascade, sun: Quat, scene: &Aabb3d) -> Cascade {
+    // As Bevy does it: the inverse of a turn is its transpose, and never drifts.
+    let world_from_light = Mat4::from_quat(sun);
+    let light_from_world = world_from_light.transpose();
+    let nearest_to_the_sun = middle.extend(scene.max.z);
+    let clip_from_cascade = Mat4::from_cols(
+        fresh.clip_from_cascade.x_axis,
+        fresh.clip_from_cascade.y_axis,
+        // Depth is 1 at the end nearer to the sun and 0 at the other.
+        Vec4::Z / (scene.max.z - scene.min.z),
+        Vec4::new(0.0, 0.0, 1.0, 1.0),
+    );
+    let cascade_from_world = Mat4::from_cols(
+        light_from_world.x_axis,
+        light_from_world.y_axis,
+        light_from_world.z_axis,
+        (-nearest_to_the_sun).extend(1.0),
+    );
+    Cascade {
+        world_from_cascade: Mat4::from_cols(
+            world_from_light.x_axis,
+            world_from_light.y_axis,
+            world_from_light.z_axis,
+            world_from_light * nearest_to_the_sun.extend(1.0),
+        ),
+        clip_from_cascade,
+        clip_from_world: clip_from_cascade * cascade_from_world,
+        texel_size: fresh.texel_size,
+    }
+}
+
+/// A map's scale and the size of its texels, to the bit.
+fn fineness(cascade: &Cascade) -> [u32; 2] {
+    [cascade.clip_from_cascade.x_axis.x, cascade.texel_size].map(f32::to_bits)
+}
+
+fn holds(outer: Rect, inner: Rect) -> bool {
+    outer.min.cmple(inner.min).all() && outer.max.cmpge(inner.max).all()
+}
+
+fn box_round(points: impl IntoIterator<Item = Vec3A>) -> Aabb3d {
+    let none = Aabb3d {
+        min: Vec3A::INFINITY,
+        max: Vec3A::NEG_INFINITY,
+    };
+    points.into_iter().fold(none, |round, point| Aabb3d {
+        min: round.min.min(point),
+        max: round.max.max(point),
+    })
+}
+
+/// The scene with its spare room, along the axes of a light.
+fn scene_along(light_from_world: Mat3A) -> Aabb3d {
+    let corners = SCENE_M.into_iter().flat_map(|[from, to]| {
+        (0..8_u8).map(move |corner| {
+            let far_side = BVec3::new(corner & 1 != 0, corner & 2 != 0, corner & 4 != 0);
+            light_from_world * Vec3A::from(Vec3::select(far_side, to, from))
+        })
+    });
+    box_round(corners).grow(Vec3A::splat(SPARE_M))
+}
+
+/// The part of the scene for which the picture reads a map, along the light's right and up. For a
+/// view past the scene it is the scene's edge beside the view.
+fn read_part(
+    slice: Slice,
+    camera: &GlobalTransform,
+    lens: &Projection,
+    light_from_world: Mat3A,
+    scene: &Aabb3d,
+) -> Rect {
+    let corners = lens
+        .get_frustum_corners(-slice.near_m, -slice.far_m)
+        .map(|corner| light_from_world * camera.affine().transform_point3a(corner));
+    let seen = box_round(corners);
+    let margin = Vec2::splat(slice.margin_m);
+    let [from, to] = [scene.min, scene.max].map(Vec3A::truncate);
+    Rect {
+        min: (seen.min.truncate() - margin).clamp(from, to),
+        max: (seen.max.truncate() + margin).clamp(from, to),
+    }
+}
+
+type SunOfTheMaps = (
+    Entity,
+    &'static DirectionalLight,
+    &'static GlobalTransform,
+    &'static CascadeShadowConfig,
+    &'static mut Cascades,
+);
+
+/// Puts the kept maps in the place of the ones Bevy has just laid.
+pub(super) fn lay_the_far_maps(
+    mut far: ResMut<FarMaps>,
+    cameras: Query<(Entity, &GlobalTransform, &Projection), With<Camera3d>>,
+    mut suns: Query<SunOfTheMaps, With<PreviewSun>>,
+) {
+    let (Ok((view, camera, lens)), Ok((sun, light, placed, config, mut cascades))) =
+        (cameras.single(), suns.single_mut())
+    else {
+        far.let_go();
+        return;
+    };
+    let is_kept = light.shadow_maps_enabled && is_todays_sun(config);
+    let Some(maps) = cascades
+        .cascades
+        .get_mut(&view)
+        .filter(|maps| is_kept && maps.len() == TODAYS_CASCADES)
+    else {
+        far.let_go();
+        return;
+    };
+    let drawn_for = Some(SunAndView { sun, view });
+    if far.drawn_for != drawn_for {
+        far.let_go();
+        far.drawn_for = drawn_for;
+    }
+
+    let turn = placed.rotation();
+    let light_from_world = Mat3A::from_quat(turn).transpose();
+    let scene = scene_along(light_from_world);
+    let texels_m: Vec<f32> = maps.iter().map(|map| map.texel_size).collect();
+    let far_ones = maps
+        .iter_mut()
+        .zip(slices(config, &texels_m))
+        .skip(FIRST_KEPT);
+    for (far_map, (map, slice)) in far.maps.iter_mut().zip(far_ones) {
+        far_map.lay(&Wanted {
+            read: read_part(slice, camera, lens, light_from_world, &scene),
+            fresh: map,
+            sun: turn,
+            scene: &scene,
+        });
+        if let Some(kept) = &far_map.kept {
+            *map = kept.cascade.clone();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::f32::consts::{FRAC_PI_4, TAU};
+
+    use bevy::light::DirectionalLightShadowMap;
+
+    use super::{
+        super::{
+            super::{
+                caster_planes::tests::{Chance, todays_sun},
+                first_bound_m, todays_cascades,
+            },
+            tests::{BOTH, NOTHING, Scene, both, lens},
+        },
+        *,
+    };
+    use crate::home::layout::builtin_table;
+
+    #[test]
+    fn a_jump_of_the_camera_draws_the_map_it_leaves_in_that_picture() {
+        let mut scene = Scene::at_rest();
+        let far_east = Transform::from_xyz(1_250.0, 1_650.0, 0.0);
+        scene.look_from(far_east.looking_to(Vec3::new(1.0, -0.5, 0.0), Vec3::Y));
+        // The last map's square holds the whole scene, so no jump leaves it.
+        assert_eq!(scene.picture(), [(2, Redraw::View)]);
+        assert_eq!(scene.picture(), NOTHING);
+    }
+
+    #[test]
+    fn another_lens_draws_both() {
+        let mut scene = Scene::at_rest();
+        scene.give(scene.view, lens(4.0 / 3.0));
+        assert_eq!(scene.picture(), both(Redraw::Size));
+    }
+
+    #[test]
+    fn another_size_of_the_shadow_maps_draws_both() {
+        let mut scene = Scene::at_rest();
+        scene
+            .app
+            .insert_resource(DirectionalLightShadowMap { size: 2_048 });
+        assert_eq!(scene.picture(), both(Redraw::Size));
+    }
+
+    /// The last map is as wide with either, so it still is what it would be drawn as.
+    #[test]
+    fn other_cascades_draw_the_map_they_change() {
+        let mut scene = Scene::at_rest();
+        scene.give(scene.sun, todays_cascades(first_bound_m(33.0)));
+        assert_eq!(scene.picture(), [(2, Redraw::Size)]);
+    }
+
+    #[test]
+    fn a_sun_that_turns_draws_both() {
+        let mut scene = Scene::at_rest();
+        let turned = Transform::from_rotation(Quat::from_rotation_y(0.001)) * todays_sun();
+        scene.give(scene.sun, GlobalTransform::from(turned));
+        assert_eq!(scene.picture(), both(Redraw::Sun));
+    }
+
+    fn is_in_the_scene(place: Vec3) -> bool {
+        SCENE_M
+            .iter()
+            .any(|[from, to]| place.cmpge(*from).all() && place.cmple(*to).all())
+    }
+
+    /// An eye as the camera orbits, over any part of the scene, and its distance from its focus.
+    fn random_eye(chance: &mut Chance) -> (Transform, f32) {
+        let focus = Vec3::new(
+            chance.between(-1_150.0, 1_300.0),
+            chance.between(1_600.0, 1_700.0),
+            chance.between(-740.0, 510.0),
+        );
+        let turn = Quat::from_rotation_y(chance.between(0.0, TAU))
+            * Quat::from_rotation_x(-chance.between(12.0, 86.0).to_radians());
+        let distance_m = chance.between(5_f32.log2(), 2_400_f32.log2()).exp2();
+        let eye = Transform::from_translation(focus + turn * Vec3::Z * distance_m);
+        (eye.with_rotation(turn), distance_m)
+    }
+
+    /// Asserts that the maps hold, with the room the shader needs beside it, each place the picture
+    /// reads from them. Returns how many places it found.
+    fn assert_the_maps_hold_what_is_read(
+        scene: &Scene,
+        chance: &mut Chance,
+        eye: &Transform,
+        config: &CascadeShadowConfig,
+    ) -> u32 {
+        let maps = scene.maps();
+        let texels_m: Vec<f32> = maps.iter().map(|map| map.texel_size).collect();
+        let half_height = (FRAC_PI_4 / 2.0).tan();
+        let mut places = 0;
+        for (map, slice) in slices(config, &texels_m).into_iter().enumerate() {
+            if !scene.keeps(map) {
+                continue;
+            }
+            // In the last map this room may lie past the scene, where nothing is read.
+            let room_m = slice.margin_m.min(SPARE_M);
+            let edge = 1.0 - room_m * maps[map].clip_from_cascade.x_axis.x;
+            for _ in 0..200 {
+                let depth_m = chance.between(slice.near_m, slice.far_m);
+                let [across, up] = [(); 2].map(|()| chance.between(-1.0, 1.0) * half_height);
+                let look = Vec3::new(across * 16.0 / 9.0, up, -1.0) * depth_m;
+                let place = eye.transform_point(look);
+                if !is_in_the_scene(place) {
+                    continue;
+                }
+                places += 1;
+                let clip = maps[map].clip_from_world.project_point3(place);
+                assert!(
+                    clip.truncate().abs().max_element() <= edge + 1e-3
+                        && (0.0..=1.0).contains(&clip.z),
+                    "map {map}, eye {eye:?}: {place} is at {clip}"
+                );
+            }
+        }
+        places
+    }
+
+    /// Each eye stays for some pictures and drifts, so that maps kept from an earlier picture are
+    /// asked too.
+    #[test]
+    fn a_kept_map_holds_every_place_the_picture_can_read_from_it() {
+        let mut scene = Scene::at_rest();
+        let mut chance = Chance(24_122_026);
+        let (mut places, mut stood) = (0, 0);
+        for _ in 0..300 {
+            let (mut eye, distance_m) = random_eye(&mut chance);
+            let config = todays_cascades(first_bound_m(distance_m));
+            scene.give(scene.sun, config.clone());
+            for _ in 0..4 {
+                scene.look_from(eye);
+                scene.app.update();
+                stood += BOTH.iter().filter(|&&map| scene.stands(map)).count();
+                places += assert_the_maps_hold_what_is_read(&scene, &mut chance, &eye, &config);
+                eye.translation += eye.right() * chance.between(0.0, 0.1) * distance_m;
+            }
+        }
+        assert!(places > 10_000, "only {places} places were asked");
+        assert!(stood > 1_000, "only {stood} of 2,400 maps stood");
+    }
+
+    /// F2's districts throw shadows too.
+    #[test]
+    fn the_scene_holds_every_district() {
+        for district in builtin_table().silhouettes {
+            let [x, z] = district.centre_m.map(|middle| middle as f32);
+            let [width, depth] = district.size_m.map(|size| size as f32 * 0.5);
+            let [bottom, top] = district.alt_m.map(|height| height as f32);
+            for corner in [
+                Vec3::new(x - width, bottom, z - depth),
+                Vec3::new(x + width, top, z + depth),
+            ] {
+                assert!(is_in_the_scene(corner), "{}: {corner}", district.district);
+            }
+        }
+    }
+}
