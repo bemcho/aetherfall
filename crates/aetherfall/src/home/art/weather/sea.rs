@@ -42,6 +42,7 @@ use gt_settings::{ReduceMotion, SettingsSystems, settings_closed};
 
 use super::{
     CloudQuality, CloudsRow, HomeWeather, MarchBudget, WeatherClock,
+    by_turns::SeaMoment,
     clear_sky::{ByHour, ClearSkyUniform, PlainSkyUniform, by_hour, overcast_share},
     follow_the_daylight,
     lightning::{Glow, LightningWorld},
@@ -551,6 +552,20 @@ impl CloudSea {
         self.maps = Some(SeaMaps::all_the_same(map));
     }
 
+    /// What decides how much of the march this picture renews.
+    pub(super) fn moment(&self) -> SeaMoment {
+        let sea = &self.uniform;
+        SeaMoment {
+            clock_s: sea.time_growth.x,
+            drift_m: sea.drift_turn.truncate().truncate(),
+            is_flashing: sea.flash.y + sea.flash_rgb.w > 0.0,
+            light: [sea.sun_rgb, sea.sky_rgb, sea.low_rgb, sea.under_rgb].map(Vec4::truncate),
+            to_sun: sea.sun.truncate(),
+            storm: sea.time_growth.w,
+            closed: sea.density.w,
+        }
+    }
+
     /// The sky behind this sea, in the light of the same moment.
     pub(super) fn clear_sky(&self) -> ClearSkyUniform {
         self.clear_sky
@@ -909,6 +924,41 @@ pub(super) mod tests {
         .uniform();
         assert_eq!(uniform.flash, Vec4::new(1.0, 0.9, 3.0, 90.0));
         assert_eq!(uniform.flash_rgb, Vec4::new(0.5, 0.7, 1.0, 0.6));
+    }
+
+    #[test]
+    fn the_turns_hear_of_the_clock_the_wind_the_flash_the_light_and_the_storm() {
+        let moment_of = |frame: SeaFrame| {
+            let sea = CloudSea {
+                uniform: frame.uniform(),
+                clear_sky: frame.clear_sky(),
+                maps: None,
+            };
+            sea.moment()
+        };
+        let fair = frame(NOON, Storm::default());
+        let calm = moment_of(fair);
+        assert!(!calm.is_flashing);
+        for cores in [Vec2::X, Vec2::Y] {
+            let glow = Glow { cores, ..fair.glow };
+            assert!(moment_of(SeaFrame { glow, ..fair }).is_flashing, "{cores}");
+        }
+        assert_eq!(moment_of(frame(NOON, Storm::at(0.25))).storm, 0.25);
+        assert_ne!(moment_of(frame(0.5, Storm::default())).light, calm.light);
+        let mut later = SeaFrame {
+            clock_s: 3.0,
+            to_sun: Vec3::X,
+            clouds: CityClouds {
+                strength: 1.0,
+                width: 1.0,
+            },
+            ..fair
+        };
+        later.motion.advance(3.0, 1.0);
+        let later = moment_of(later);
+        assert_eq!((later.clock_s, later.to_sun), (3.0, Vec3::X));
+        assert_eq!(later.closed, CLOSED_OVER_THE_CITY);
+        assert_ne!(later.drift_m, calm.drift_m);
     }
 
     #[test]
