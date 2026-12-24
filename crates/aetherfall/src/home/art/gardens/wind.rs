@@ -1157,11 +1157,6 @@ mod tests {
         /// from the root.
         type Cap = fn(Vec2, f32, f32) -> Vec2;
 
-        fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
-            let t = ((x - low) / (high - low)).clamp(0.0, 1.0);
-            t * t * (3.0 - 2.0 * t)
-        }
-
         fn gust(p: Vec3, root: Vec3, weights: Vec2, seconds: f32) -> Vec2 {
             let u = seconds - root.xz().dot(Vec2::new(0.21, 0.11));
             let pulse = (0.64 * u).sin().max(0.0);
@@ -1753,6 +1748,17 @@ mod tests {
             );
         }
         assert!(every_plant(2.0).any(|standing| the_cap_touches(&standing)));
+    }
+
+    /// The box and the mirror share these two, so only written numbers can show a slip in them.
+    #[test]
+    fn a_plants_strength_falls_with_its_height_as_the_shader_has_it() {
+        for (height_m, strength) in [(0.5, 0.134), (1.8, 0.134), (2.8, 0.078), (3.8, 0.022)] {
+            assert!((upright_strength(height_m) - strength).abs() < 1e-6);
+        }
+        for (height_m, strength) in [(0.1, 0.126), (0.25, 0.126), (1.0, 0.063), (4.0, 0.0315)] {
+            assert!((hanging_strength(height_m) - strength).abs() < 1e-6);
+        }
     }
 
     /// The times above are samples; this is the most that the gust's numbers can add up to.

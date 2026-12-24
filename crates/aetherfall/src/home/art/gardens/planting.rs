@@ -588,8 +588,9 @@ fn farthest_sway(bounds: &SpeciesBounds, scale: Vec3) -> f32 {
 
 /// The mesh's bounds widened by that sway, for culling. The wind bends a point toward the height of
 /// the root and never past it, so the height stays, for a mesh that does not end below its root
-/// (the layout checker refuses one). One that starts above its root may dip a few millimetres under
-/// its box. Each tier has the box of its own mesh, as the shader bends each by its own height.
+/// (the layout checker refuses one). One that starts above its root may dip under its box, by
+/// 6 mm at most in release r8b. Each tier has the box of its own mesh, as the shader bends each by
+/// its own height.
 pub(super) fn swaying_bounds(bounds: &SpeciesBounds, scale: Vec3) -> Aabb {
     let half_width = bounds.radius + farthest_sway(bounds, scale);
     Aabb::from_min_max(

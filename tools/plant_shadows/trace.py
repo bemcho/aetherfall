@@ -74,8 +74,9 @@ WIDEST_SAMPLED_M = 30.0
 # The wind carries a plant at most this share of its height aside. The shader holds every push,
 # also of a stronger breeze or a walker, to the strongest gust at a breeze of 1 (`capped` in
 # assets/shaders/garden_motion.wesl, farthest_bend_share in gardens/wind.rs): at most 0.323 of a
-# point's height over the root, in a low plant. A stronger gust or plant strength there would raise
-# that: look at this number again then, and trace the shadows again.
+# point's height over the root, in a low plant. The number here is a share of the mesh's own height,
+# which is a little less where a mesh starts over its root. A stronger gust or plant strength there
+# would raise that: look at this number again then, and trace the shadows again.
 SWAY_SHARE = 0.35
 # The distances between the lines of sun of the two grids, and how much longer the finer one may
 # make a plant's shadow for the plant to be settled.
