@@ -546,8 +546,9 @@ mod tests {
             .count()
     }
 
-    /// The frames, with the swap tests' 100 ms each, in which a shadow has surely come or gone.
-    const FRAMES_OF_A_FADE: usize = 6;
+    /// The frames, with the swap tests' 100 ms each, that a shadow's way in or out has left after
+    /// the one in which the camera moved.
+    const FRAMES_LEFT_OF_A_FADE: usize = 6;
 
     #[test]
     fn a_camera_coming_and_going_leaves_no_twin_worn_and_writes_no_material() {
@@ -570,7 +571,7 @@ mod tests {
                 GlobalTransform::from_translation(eye);
             app.update();
             assert!(twins_worn(&mut app) > 0, "on the way, seen from {eye}");
-            for _ in 0..FRAMES_OF_A_FADE {
+            for _ in 0..FRAMES_LEFT_OF_A_FADE {
                 app.update();
                 assert_eq!(materials_written(&mut app), 0, "seen from {eye}");
             }
@@ -628,7 +629,7 @@ mod tests {
                 assert_eq!(twin.extension.wind, plain.extension.wind, "{choice:?}");
             }
             look_from(&mut app, far);
-            for _ in 0..FRAMES_OF_A_FADE {
+            for _ in 0..FRAMES_LEFT_OF_A_FADE {
                 app.update();
             }
         }

@@ -8,11 +8,11 @@
 //! A plant that throws no shadow has none on itself either, and a tree would lose its dark side. So
 //! it carries a tag instead by which `garden_motion.wesl` shades it with its own crown.
 //!
-//! A shadow comes in and goes out over [`FADE`], one shade after the other, by the plant's tag,
-//! which counts from [`OWN_SHADE`] down to none. Coming in, the sun's shadow maps fill first, under
-//! the whole painted shade of the crown; then the painted shade goes, under the whole shadow. Going
-//! out is the same way back. With both half way at once the dark side of a tree would light up, for
-//! the sun on a leaf is the one multiplied by the other.
+//! A shadow comes in and goes out one shade after the other, by the plant's tag, which counts from
+//! [`OWN_SHADE`] down to none. Coming in, the sun's shadow maps fill first, over [`MAP_FADE`],
+//! under the whole painted shade of the crown; then the painted shade goes, over [`PAINT_FADE`],
+//! under the whole shadow. Going out is the same way back. With both half way at once the dark side
+//! of a tree would light up, for the sun on a leaf is the one multiplied by the other.
 //!
 //! For that time the plant and its stand-in wear the twins of their materials (`warming.rs`), so
 //! that no plant at rest pays for it. A twin is made anew from its plain material where a new
@@ -51,9 +51,13 @@ const SPREAD: f32 = 1.0 / 6.0;
 /// From the middle of a chunk to its farthest corner, on the ground: half the diagonal of its
 /// cell, and a metre for a plant on the edge.
 const CHUNK_RADIUS_M: f32 = CELL_M * FRAC_1_SQRT_2 + 1.0;
-/// How long a shadow takes to come in, and to go. It is time and not way: in a fast zoom ten
-/// metres are three pictures.
-const FADE: Duration = Duration::from_millis(500);
+/// How long the sun's shadow maps take to fill, and to empty: the shadow on the ground. It is time
+/// and not way: in a fast zoom ten metres are three pictures.
+const MAP_FADE: Duration = Duration::from_millis(450);
+/// How long the crown's painted shade takes to go, and to come, under the whole shadow.
+const PAINT_FADE: Duration = Duration::from_millis(250);
+/// A shadow's whole way in, and its whole way out.
+const FADE: Duration = MAP_FADE.saturating_add(PAINT_FADE);
 
 /// The tag's steps in which the crown's painted shade goes, under the whole shadow:
 /// `PAINT_STEPS` of `garden_motion.wesl`.
@@ -460,11 +464,18 @@ fn stepped(done: Duration, wanted: Duration, passed: Duration) -> Duration {
     }
 }
 
-/// The tag of a plant whose shadow is `done` of its way in: none once it is all in.
+/// The tag of a plant whose shadow is `done` of its way in: none once it is all in. The maps'
+/// steps are taken first and the paint's after them.
 fn tag_at(done: Duration) -> Option<u32> {
-    let steps_in = u128::from(OWN_SHADE) * done.as_micros() / FADE.as_micros();
-    let left = u128::from(OWN_SHADE).saturating_sub(steps_in);
-    u32::try_from(left).ok().filter(|&left| left > 0)
+    let steps_in = steps_taken(MAP_STEPS, done, MAP_FADE)
+        + steps_taken(PAINT_STEPS, done.saturating_sub(MAP_FADE), PAINT_FADE);
+    Some(OWN_SHADE.saturating_sub(steps_in)).filter(|&left| left > 0)
+}
+
+/// How many of `steps` are taken after `spent` of the time that they take together.
+fn steps_taken(steps: u32, spent: Duration, together: Duration) -> u32 {
+    let taken = u128::from(steps) * spent.min(together).as_micros() / together.as_micros();
+    u32::try_from(taken).unwrap_or(steps)
 }
 
 /// Whether a plant of a chunk with this middle can be within reach. Heights are left out: the
@@ -524,8 +535,13 @@ mod tests {
 
     const NEAREST_LIMIT_M: f32 = REACH_M * (1.0 - SPREAD);
     const FAR_AWAY: Vec3 = Vec3::new(5000.0, 0.0, 0.0);
-    /// A quarter of the time a shadow takes to come in: eight steps of the tag.
-    const QUARTER: Duration = Duration::from_millis(125);
+    /// Half the time the shadow maps take to fill: eight steps of the tag.
+    const HALF_THE_MAP: Duration = Duration::from_millis(225);
+    /// Half the time the painted shade takes to go: eight steps of the tag.
+    const HALF_THE_PAINT: Duration = Duration::from_millis(125);
+    /// The frames of a whole way in, and of a whole way out.
+    const WAY_IN: [Duration; 4] = [HALF_THE_MAP, HALF_THE_MAP, HALF_THE_PAINT, HALF_THE_PAINT];
+    const WAY_OUT: [Duration; 4] = [HALF_THE_PAINT, HALF_THE_PAINT, HALF_THE_MAP, HALF_THE_MAP];
 
     fn camera_at(world: &mut World, at: Vec3) -> Entity {
         world
@@ -822,11 +838,12 @@ mod tests {
             }
         }
 
-        /// What the tree shows in each of the next `count` quarters of the half second.
-        fn quarters(&mut self, count: usize) -> Vec<Shows> {
-            (0..count)
-                .map(|_| {
-                    self.frame(QUARTER);
+        /// What the tree shows after each of these frames.
+        fn shown_after(&mut self, frames: &[Duration]) -> Vec<Shows> {
+            frames
+                .iter()
+                .map(|&passed| {
+                    self.frame(passed);
                     self.shows(self.tree)
                 })
                 .collect()
@@ -860,38 +877,78 @@ mod tests {
     }
 
     #[test]
-    fn a_shadow_comes_in_over_half_a_second_and_then_the_crowns_shade_goes() {
+    fn a_shadow_comes_in_on_the_ground_and_then_the_crowns_shade_goes() {
         let mut scene = Scene::seen_from(FAR_AWAY);
         assert_eq!(scene.shows(scene.tree), NO_SHADOW);
         scene.look_from(Vec3::ZERO);
         assert_eq!(
-            scene.quarters(4),
+            scene.shown_after(&WAY_IN),
             [on_its_way(24), on_its_way(16), on_its_way(8), FULL_SHADOW]
         );
     }
 
     #[test]
-    fn a_shadow_goes_out_over_half_a_second_after_the_crowns_shade_has_come() {
+    fn a_shadow_goes_out_after_the_crowns_shade_has_come() {
         let mut scene = Scene::seen_from(Vec3::ZERO);
         assert_eq!(scene.shows(scene.tree), FULL_SHADOW);
         scene.look_from(FAR_AWAY);
         assert_eq!(
-            scene.quarters(4),
+            scene.shown_after(&WAY_OUT),
             [on_its_way(8), on_its_way(16), on_its_way(24), NO_SHADOW]
         );
     }
 
     #[test]
-    fn a_plant_that_turns_back_half_way_goes_on_from_where_it_is() {
+    fn the_shadow_maps_fill_in_450_ms_and_then_the_paint_goes_in_250() {
         let mut scene = Scene::seen_from(FAR_AWAY);
         scene.look_from(Vec3::ZERO);
-        assert_eq!(scene.quarters(2), [on_its_way(24), on_its_way(16)]);
+        let frames = [449, 1, 249, 1].map(Duration::from_millis);
+        assert_eq!(
+            scene.shown_after(&frames),
+            [on_its_way(17), on_its_way(16), on_its_way(1), FULL_SHADOW]
+        );
+    }
+
+    #[test]
+    fn the_paint_comes_in_250_ms_and_then_the_shadow_maps_empty_in_450() {
+        let mut scene = Scene::seen_from(Vec3::ZERO);
         scene.look_from(FAR_AWAY);
-        assert_eq!(scene.quarters(1), [on_its_way(24)]);
+        let frames = [234, 16, 449, 1].map(Duration::from_millis);
+        assert_eq!(
+            scene.shown_after(&frames),
+            [on_its_way(15), on_its_way(16), on_its_way(32), NO_SHADOW]
+        );
+    }
+
+    #[test]
+    fn a_plant_that_turns_back_between_the_halves_goes_on_from_where_it_is() {
+        let mut scene = Scene::seen_from(FAR_AWAY);
         scene.look_from(Vec3::ZERO);
         assert_eq!(
-            scene.quarters(3),
+            scene.shown_after(&WAY_IN[..2]),
+            [on_its_way(24), on_its_way(16)]
+        );
+        scene.look_from(FAR_AWAY);
+        assert_eq!(scene.shown_after(&[HALF_THE_MAP]), [on_its_way(24)]);
+        scene.look_from(Vec3::ZERO);
+        assert_eq!(
+            scene.shown_after(&WAY_IN[1..]),
             [on_its_way(16), on_its_way(8), FULL_SHADOW]
+        );
+    }
+
+    #[test]
+    fn a_plant_that_turns_back_under_the_paint_goes_back_through_both_halves() {
+        let mut scene = Scene::seen_from(FAR_AWAY);
+        scene.look_from(Vec3::ZERO);
+        assert_eq!(
+            scene.shown_after(&WAY_IN[..3]),
+            [on_its_way(24), on_its_way(16), on_its_way(8)]
+        );
+        scene.look_from(FAR_AWAY);
+        assert_eq!(
+            scene.shown_after(&WAY_OUT[1..]),
+            [on_its_way(16), on_its_way(24), NO_SHADOW]
         );
     }
 
@@ -899,34 +956,36 @@ mod tests {
     fn a_stand_in_fades_with_its_plant_and_lives_until_the_shadow_is_gone() {
         let mut scene = Scene::seen_from(FAR_AWAY).with_a_stand_in();
         scene.look_from(Vec3::ZERO);
-        for expected in [on_its_way(24), on_its_way(16), on_its_way(8), FULL_SHADOW] {
-            scene.frame(QUARTER);
+        let coming_in = [on_its_way(24), on_its_way(16), on_its_way(8), FULL_SHADOW];
+        for (passed, expected) in WAY_IN.into_iter().zip(coming_in) {
+            scene.frame(passed);
             let [stand_in] = scene.stand_ins()[..] else {
                 panic!("one stand-in coming in, to show {expected:?}");
             };
             assert_eq!(scene.shows(stand_in), expected);
         }
         scene.look_from(FAR_AWAY);
-        for expected in [on_its_way(8), on_its_way(16), on_its_way(24)] {
-            scene.frame(QUARTER);
+        let going_out = [on_its_way(8), on_its_way(16), on_its_way(24)];
+        for (passed, expected) in WAY_OUT.into_iter().zip(going_out) {
+            scene.frame(passed);
             let [stand_in] = scene.stand_ins()[..] else {
                 panic!("one stand-in going out, to show {expected:?}");
             };
             assert_eq!(scene.shows(stand_in), expected);
         }
-        scene.frame(QUARTER);
+        scene.frame(HALF_THE_MAP);
         assert_eq!(scene.stand_ins(), []);
         assert!(scene.world.get::<ShadowedBy>(scene.tree).is_none());
     }
 
     #[test]
-    fn no_plant_and_no_stand_in_wears_a_twin_once_the_half_second_is_over() {
+    fn no_plant_and_no_stand_in_wears_a_twin_once_its_shadow_has_come_or_gone() {
         let mut scene = Scene::seen_from(FAR_AWAY).with_a_stand_in();
-        for eye in [Vec3::ZERO, FAR_AWAY] {
+        for (eye, way) in [(Vec3::ZERO, WAY_IN), (FAR_AWAY, WAY_OUT)] {
             scene.look_from(eye);
-            scene.quarters(2);
+            scene.shown_after(&way[..2]);
             assert_eq!(scene.twins_worn(), 2, "on the way to {eye}");
-            scene.quarters(2);
+            scene.shown_after(&way[2..]);
             assert_eq!(scene.twins_worn(), 0, "at rest, seen from {eye}");
         }
     }
@@ -935,9 +994,9 @@ mod tests {
     fn a_plant_at_rest_is_not_written() {
         let mut scene = Scene::seen_from(FAR_AWAY);
         scene.look_from(Vec3::ZERO);
-        scene.quarters(4);
+        scene.shown_after(&WAY_IN);
         scene.world.clear_trackers();
-        scene.frame(QUARTER);
+        scene.frame(HALF_THE_MAP);
         let tree = scene.world.entity(scene.tree);
         let material = tree.get_ref::<MeshMaterial3d<GardenMaterial>>().unwrap();
         assert!(!material.is_changed());
@@ -951,16 +1010,16 @@ mod tests {
         let mut scene = Scene::seen_from(FAR_AWAY);
         scene.world.insert_resource(Warmth::default());
         scene.look_from(Vec3::ZERO);
-        assert_eq!(scene.quarters(1), [FULL_SHADOW]);
+        assert_eq!(scene.shown_after(&[HALF_THE_MAP]), [FULL_SHADOW]);
     }
 
     #[test]
     fn a_fade_under_way_ends_at_once_when_the_twins_are_no_longer_ready() {
         let mut scene = Scene::seen_from(FAR_AWAY);
         scene.look_from(Vec3::ZERO);
-        scene.quarters(1);
+        scene.shown_after(&[HALF_THE_MAP]);
         scene.world.insert_resource(Warmth::default());
-        assert_eq!(scene.quarters(1), [FULL_SHADOW]);
+        assert_eq!(scene.shown_after(&[HALF_THE_MAP]), [FULL_SHADOW]);
     }
 
     #[test]
@@ -977,7 +1036,7 @@ mod tests {
 
         scene.look_from(Vec3::ZERO);
 
-        assert_eq!(scene.quarters(1), [on_its_way(24)]);
+        assert_eq!(scene.shown_after(&[HALF_THE_MAP]), [on_its_way(24)]);
         let materials = scene.world.resource::<Assets<GardenMaterial>>();
         let twin = materials.get(&scene.twin).unwrap();
         assert_eq!(twin.extension.wind, wind);
@@ -998,9 +1057,10 @@ mod tests {
         scene.frame(Duration::ZERO);
         scene.look_from(Vec3::ZERO);
 
-        for picture in 1..=3 {
+        let [on_the_way @ .., last] = WAY_IN;
+        for (picture, passed) in on_the_way.into_iter().enumerate() {
             scene.world.resource_mut::<TwinsAtHand>().work = TwinWork::default();
-            scene.frame(QUARTER);
+            scene.frame(passed);
             assert_eq!(scene.twins_worn(), MORE + 1, "picture {picture}");
             let work = scene.world.resource::<TwinsAtHand>().work;
             let once = TwinWork {
@@ -1009,9 +1069,9 @@ mod tests {
             };
             assert_eq!(work, once, "picture {picture}");
         }
-        scene.frame(QUARTER);
+        scene.frame(last);
         scene.world.resource_mut::<TwinsAtHand>().work = TwinWork::default();
-        scene.frame(QUARTER);
+        scene.frame(last);
         let work = scene.world.resource::<TwinsAtHand>().work;
         assert_eq!(work, TwinWork::default(), "nothing fades");
     }
@@ -1067,7 +1127,7 @@ mod tests {
             .world
             .entity_mut(planted)
             .insert(MeshMaterial3d(scene.plain.clone()));
-        scene.frame(QUARTER);
+        scene.frame(HALF_THE_MAP);
         assert_eq!(scene.shows(planted), FULL_SHADOW);
     }
 
@@ -1075,15 +1135,15 @@ mod tests {
     fn a_camera_that_has_just_opened_sees_whole_shadows() {
         let mut scene = Scene::seen_from(FAR_AWAY);
         camera_at(&mut scene.world, Vec3::ZERO);
-        assert_eq!(scene.quarters(1), [FULL_SHADOW]);
+        assert_eq!(scene.shown_after(&[HALF_THE_MAP]), [FULL_SHADOW]);
     }
 
     /// The chunk is out of reach after the jump and not looked into again.
     #[test]
-    fn a_jump_away_takes_every_shadow_of_the_chunk_within_half_a_second() {
+    fn a_jump_away_takes_every_shadow_of_the_chunk_within_one_way_out() {
         let mut scene = Scene::seen_from(Vec3::ZERO);
         scene.look_from(FAR_AWAY);
-        scene.quarters(4);
+        scene.shown_after(&WAY_OUT);
         assert_eq!(scene.shows(scene.tree), NO_SHADOW);
         let mut marked = scene.world.query_filtered::<(), With<NearTheCamera>>();
         assert_eq!(marked.iter(&scene.world).count(), 0);
