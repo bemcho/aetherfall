@@ -100,6 +100,7 @@ use gt_settings::{GameChoice, GameRow, GameRows, Settings};
 pub(in crate::home) use self::planting::{GardenDecoration, bending_tree_bounds, is_soil_sheet};
 #[cfg(test)]
 pub(in crate::home) use self::planting::{InstalledPlant, installed_plants, swaying_tree_box};
+pub(super) use self::warming::three_corners;
 use self::{
     far::FarGreen,
     layout::{

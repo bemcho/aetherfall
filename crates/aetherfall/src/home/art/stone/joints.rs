@@ -7,6 +7,8 @@
 //! - **Where it is bound.** The relief lies in the material's emissive slot, so a stone that glows,
 //!   or whose slot is taken, keeps its flat joints.
 //! - **Off** with its own row on the Game tab ([`DeepJoints`]), and without the weathered stone.
+//! - **Only near the camera.** Far off, where the shader hands the surface back unchanged, a mesh
+//!   wears a material without the joints ([`DEEP_WITHIN`], `near`).
 //!
 //! A release that lists no relief (R8 and before) is drawn as without this module and says so once.
 
@@ -23,10 +25,13 @@ use bevy::{
 use gt_settings::{
     GameChoice, GameRow, GameRows, RowCondition, RowConditions, RowId, Settings, SettingsSystems,
 };
+use gt_surface::SurfaceDetail;
 
 use super::{
     MAP_FOLDERS,
+    near::Band,
     setting::{CITY_STONE_SETTING, CityStone},
+    stone_map_at,
 };
 use crate::home::{
     art::city::{self, NewCity},
@@ -47,6 +52,14 @@ pub(super) const DEPTH_DEF: &str = "JOINT_DEPTH";
 /// Set beside it for a [`JointSheet::TwelveMetres`].
 pub(super) const SMALL_SHEET_DEF: &str = "JOINT_SHEET_12M";
 
+/// How near a camera has to be for a mesh to wear the material with the deep joints. Beyond the
+/// shader's `GONE_AT_M` the two show the same, so a mesh that changes past it changes nothing in
+/// the picture.
+pub(super) const DEEP_WITHIN: Band = Band {
+    near_m: 20.0,
+    far_m: 25.0,
+};
+
 /// How much stone one repeat of a family's maps shows, as they were made: what turns the relief's
 /// texels into metres.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -64,6 +77,14 @@ impl JointSheet {
             _ => None,
         }
     }
+}
+
+/// Whether the colour map at `colour` belongs to a family whose joints `city` can draw deep.
+pub(super) fn has_a_relief(city: &NewCity, colour: &AssetPath) -> bool {
+    stone_map_at(colour, None)
+        .and_then(|map| map.family)
+        .filter(|family| JointSheet::of_family(family).is_some())
+        .is_some_and(|family| city.shared_map(&relief_path(family)).is_some())
 }
 
 /// The height of a family's stone: 1 on the slabs, less in the joints.
@@ -171,6 +192,11 @@ impl std::error::Error for UnknownDeepJoints {}
 impl DeepJoints {
     const ALL: [Self; 2] = [Self::On, Self::Off];
 
+    /// Whether any joint is drawn deep: the player wants them and the stone is on.
+    pub(super) fn is_drawn_on(self, detail: SurfaceDetail) -> bool {
+        self == Self::On && detail != SurfaceDetail::Classic
+    }
+
     /// The value the settings file stores.
     fn stored(self) -> &'static str {
         match self {
@@ -264,7 +290,7 @@ fn needs_the_stone(text: &HomeText) -> RowCondition {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use bevy::{
         asset::RenderAssetUsages,
         mesh::{
@@ -274,7 +300,6 @@ mod tests {
         shader::{ShaderDefVal, ShaderImport},
     };
     use gt_settings::SetGameValue;
-    use gt_surface::SurfaceDetail;
 
     use super::super::super::is_watched;
     use super::super::tests::{
@@ -306,7 +331,7 @@ mod tests {
     }
 
     /// A city that shows and lists the reliefs of `families` among its shared maps.
-    fn list_reliefs(app: &mut App, families: &[&str]) {
+    pub(in super::super) fn list_reliefs(app: &mut App, families: &[&str]) {
         let maps = families
             .iter()
             .map(|family| load(app, &relief_path(family).to_string()))
@@ -315,14 +340,14 @@ mod tests {
     }
 
     /// The stone pieces, the stone off, with a city that lists a relief for every stone family.
-    fn city_app() -> App {
+    pub(in super::super) fn city_app() -> App {
         let mut app = stone_app(&[]);
         list_reliefs(&mut app, &STONE_FAMILIES.map(|(family, _)| family));
         app
     }
 
     /// A mesh that wears the shared maps of `family`.
-    fn wall(app: &mut App, family: &str) -> Entity {
+    pub(in super::super) fn wall(app: &mut App, family: &str) -> Entity {
         let material = source(app, &colour_path(family));
         mesh(app, &material)
     }
@@ -352,6 +377,24 @@ mod tests {
     fn assert_flat(app: &App, mesh: Entity, why: &str) {
         assert_eq!(slot_of(app, mesh), None, "{why}");
         assert_eq!(key_of(app, mesh).joint_sheet, None, "{why}");
+    }
+
+    /// The distance from which the shader hands the surface back unchanged.
+    fn gone_at_m() -> f32 {
+        SOURCE
+            .lines()
+            .find_map(|line| {
+                line.trim_end()
+                    .strip_prefix("const GONE_AT_M: f32 = ")?
+                    .strip_suffix(';')
+            })
+            .and_then(|metres| metres.parse().ok())
+            .expect("GONE_AT_M in the shader")
+    }
+
+    #[test]
+    fn a_mesh_changes_its_material_only_where_the_shader_draws_no_joints() {
+        assert!(DEEP_WITHIN.near_m > gone_at_m() + 3.0);
     }
 
     #[test]
