@@ -39,6 +39,8 @@ pause_surrender=640:423
 confirm_surrender=850:408
 back_to_the_table=800:450
 say_continue=478:618
+# PLACE TO CHECK: walk_home_say.sh's shot bench-panel shows the same panel of day 16. Storm Salt's
+# row now stands under this one.
 bench_1_idle=640:219
 # Bench 2's first option once its list is scrolled to the end.
 bench_2_idle=640:214
@@ -75,8 +77,9 @@ choose_speed() {
     await_line "Home\\sspeed:\\s$2\$" 15
 }
 
-# Waits for the Bench panel, which pauses Home as it opens. A free Bench opens on a job, so the walk
-# picks Idle for each: the panel then opens only on the days this walk expects it.
+# Waits for the Bench panel, which pauses Home as it opens. A free Bench opens on its first job that
+# costs nothing, so the walk clicks Idle for each: the panel then opens only on the days this walk
+# expects it.
 await_the_bench_panel() {
     await_line 'Home\sspeed:\spaused' 15
     add_steps sleep:1

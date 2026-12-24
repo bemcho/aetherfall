@@ -123,6 +123,21 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ## Medium priority
 
+### The second topic's screens, what stays open (agent4, 24/12/2026)
+
+- [ ] **[agent4]** **Play the second topic's walk and settle its places.** `tools/walk_home_second_topic.sh`,
+  `walk_home_{free_use,say,question}.sh`, `walk_month_end.sh`. S. No walk has run: every `PLACE TO CHECK` was worked
+  out from the layout code. `pwq verify` on the integration build → the walks pass and the pictures go to the owner.
+- [ ] **[agent4]** **Look at the new words in place.** S. Two names can stand over one place (Weighed Salt and Season
+  Tables over Bench 1's hall, Salt-packed Seals over the Watch Stair), the Storm Salt and Long Count cards are taller
+  on the Tree wall, and the Tender card's footer is longer. The walk's pictures and the laid-out tests → nothing is
+  cut and the owner approves the draft texts in `data/home/text.ron`.
+- [ ] **[agent4]** **The Library still names Storm Salt's War use by its pattern id.** `home/reading.rs`. S. It shows
+  "Pattern P-PLA-2d" where the screens of H2 say Salt-packed Seals. `pwq test` → the page shows the name.
+- [ ] **[agent4]** **The arrows on the Quiet Say card also move the camera.** `camera.rs`, `home/cards.rs`. S. The
+  card takes Left and Right for its seals and the camera still pans on them. `pwq test` → the camera holds while the
+  card is open.
+
 ### Stair edge flips from run to run (agent2, 23/12/2026)
 
 - [ ] **[agent2]** In repeated captures of the same pass, pixels at one stair edge differ: up to 226 pixels in a picture,

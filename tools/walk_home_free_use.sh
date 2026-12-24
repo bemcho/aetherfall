@@ -76,19 +76,21 @@ refuse_panics() {
     fi
 }
 
-# Return closes the Say card. A free Bench opens on its first job, so a click leaves Bench 1 idle
-# (cards.rs tests the point) and Return then sends nothing. Bench 2's nets round ends at the dusk
+# Return closes the Say card. A free Bench opens on its first job that costs nothing, so a click
+# leaves Bench 1 idle before Return, which then sends nothing. Bench 2's nets round ends at the dusk
 # of day 20 (tick 4740), where the panel reopens and pauses Home (cards.rs
 # reopen_the_bench_panel_when_a_job_ends). Both Benches are idle and the shipped pack has no
-# question, so Bench 1 lists Idle, Ready Fallow Trim and Ready Season Tables, and Bench 2 Idle,
-# Mending nets, Ready Fallow Trim and Ready Season Tables. The three points are read from the layout
-# in cards.rs spawn_bench_panel at 1280x720. Each use takes 5 bench-days under a People Say: the
-# dusk of day 25 (tick 5940), where the panel reopens once for both. At --speed 4 and 3x a Home day
-# lasts 5 s. The event cards of days 19 and 24 hold the clock until a click on their first choice.
+# question, so Bench 1 lists Idle, Storm Salt, Ready Fallow Trim and Ready Season Tables, and
+# Bench 2 Idle, Mending nets, Ready Fallow Trim and Ready Season Tables. The three points come from
+# the layout in cards.rs spawn_bench_panel at 1280x720. Each use takes 5 bench-days under a People
+# Say: the dusk of day 25 (tick 5940), where the panel reopens once for both. At --speed 4 and 3x a
+# Home day lasts 5 s. The event cards of days 19 and 24 hold the clock until a click on their first choice.
 # The Proof Hall's first button straddles mid-height. Fever has four choices;
 # aim near the first centre allowing for wrapping of the explanatory lines.
 bench_1_idle=640:219           # Bench 1's first option in the unscrolled column
-bench_1_fallow_trim=640:294    # Bench 1's second option in the unscrolled column
+# PLACE TO CHECK: shot panel-reopened. Worked out, not seen: Storm Salt's two-line row (200 Aether)
+# now stands second, so the trim moved one two-line row and one gap down from 640:294.
+bench_1_fallow_trim=640:383    # Bench 1's third option in the unscrolled column
 bench_2_season_tables=640:453  # Bench 2's fourth option after scrolling to the end
 assign_button=640:619          # 54 px outer margin, 25 border and inset, 22 half-height
 pay_for_the_repair=640:360     # the Proof Hall card's first choice
@@ -158,7 +160,7 @@ require_line "$log" 'Home [0-9]+: saved .*home-free-use\.ron hash [0-9a-f]{16}'
 require_text "$log" 'Home summary: aether 845'
 require_text "$log" 'Home summary: aim hearth 57 of 58 missed'
 require_text "$log" 'Home summary: aim guard 61 of 60 met'
-require_text "$log" 'Home summary: aim purse 845 of 300 met'
+require_text "$log" 'Home summary: aim purse 845 of 800 met'
 refuse_panics "$log"
 printf 'home-free-use: close dialog, Season Board free, Fallow Trim 100, the Month closed and saved\n'
 
