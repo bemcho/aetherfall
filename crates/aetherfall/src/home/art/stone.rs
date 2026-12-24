@@ -2247,13 +2247,16 @@ mod tests {
         let view = &json["bufferViews"][number(&tints["bufferView"])];
         let json_length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
         let start = 28 + json_length + number(&view["byteOffset"]) + number(&tints["byteOffset"]);
-        let corners = &glb[start..start + 8 * number(&tints["count"])];
+        let (corners, _) = glb[start..start + 8 * number(&tints["count"])].as_chunks::<8>();
         let factor = &json["materials"][number(&mesh["material"])]["pbrMetallicRoughness"]["baseColorFactor"];
         std::array::from_fn(|channel| {
-            let shares = corners
-                .chunks_exact(8)
-                .map(|corner| u16::from_le_bytes([corner[2 * channel], corner[2 * channel + 1]]));
-            let mean = shares.map(f64::from).sum::<f64>() / (corners.len() / 8) as f64;
+            let share = |corner: &[u8; 8]| {
+                f64::from(u16::from_le_bytes([
+                    corner[2 * channel],
+                    corner[2 * channel + 1],
+                ]))
+            };
+            let mean = corners.iter().map(share).sum::<f64>() / corners.len() as f64;
             mean / f64::from(u16::MAX) * factor[channel].as_f64().unwrap_or(1.0)
         })
     }
