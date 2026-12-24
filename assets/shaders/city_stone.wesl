@@ -14,7 +14,8 @@
 //
 // Rock whose map was laid on from three sides jumps where the side changes. A mesh with a second
 // texture coordinate says how near its next jump is (`VERTEX_UVS_B`), and there the same map is laid
-// on again without a jump.
+// on again without a jump. The same coordinate's second number says how near the foot of the rock is,
+// where moss and earth have settled on it.
 //
 // Close to the camera the joints between laid blocks are really deep (`JOINT_DEPTH`,
 // joint_depth.wesl), and the finished stone has the grain of rock (`STONE_GRAIN`,
@@ -37,7 +38,10 @@ import bevy_pbr::render::pbr_functions::visibility_range_dither;
 import bevy_pbr::render::mesh_view_bindings::view;
 
 @if(SURFACE_PROCEDURAL)
-import gt_surface::plugin::{filter::shows, noise::{fbm, pcg2d}};
+import gt_surface::plugin::{filter::shows, noise::pcg2d};
+
+@if(SURFACE_PROCEDURAL || VERTEX_UVS_B)
+import gt_surface::plugin::noise::fbm;
 
 @if(SURFACE_PROCEDURAL || BORDER_BLEND)
 import aetherfall::city_border::{StoneUniform, stone_values};
@@ -114,6 +118,18 @@ const SAND_ALPHA_M: f32 = 16.0;
 // The tint the release gives the sand rock along that line.
 const SAND_TINT: vec3<f32> = vec3<f32>(0.343, 0.257, 0.176);
 
+// Moss and earth at the foot of rock: linear colours, the width of their patches and of the stretches
+// that wear one or the other.
+const MOSS: vec3<f32> = vec3<f32>(0.075, 0.105, 0.024);
+const EARTH: vec3<f32> = vec3<f32>(0.150, 0.098, 0.056);
+const TUFT_M: f32 = 0.22;
+const STRETCH_M: f32 = 7.0;
+// How much of their edge the noise decides, and how much the rock's own cracks and pits, which fill
+// first.
+const TUFT_SHARE: f32 = 0.30;
+const PIT_SHARE: f32 = 1.2;
+const TUFT_EDGE: f32 = 0.07;
+
 // The mesh's place in the frame's instances. Without it the bind group arrays are not used.
 fn instance_of(in: VertexOutput) -> u32 {
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)
@@ -175,7 +191,7 @@ fn edge_soft(footprint: vec2<f32>) -> vec2<f32> {
     return clamp(footprint, vec2<f32>(JOINT_SOFT), vec2<f32>(0.5));
 }
 
-@if(SURFACE_PROCEDURAL)
+@if(SURFACE_PROCEDURAL || VERTEX_UVS_B)
 fn slice_noise(p: vec2<f32>, slice: f32, period: f32, w: f32) -> f32 {
     return fbm(p + slice * SLICE_SHIFT, period, OCTAVES, w).x;
 }
@@ -183,7 +199,7 @@ fn slice_noise(p: vec2<f32>, slice: f32, period: f32, w: f32) -> f32 {
 // Noise in the world's three dimensions, from -1 to 1 and 0 on average: the ground plane's noise,
 // blended with height from one slice to the next. So a wall varies up its height as well as along
 // it.
-@if(SURFACE_PROCEDURAL)
+@if(SURFACE_PROCEDURAL || VERTEX_UVS_B)
 fn world_noise(p: vec3<f32>, period: f32, slice_m: f32, w: f32) -> f32 {
     let height = p.y / slice_m;
     let below = floor(height);
@@ -485,6 +501,42 @@ fn without_jumps(pbr_input: PbrInput, in: VertexOutput) -> PbrInput {
     return pbr_input;
 }
 
+// Moss and earth over the rock, whole at its foot and thinning out to single specks: they fill the
+// cracks first. Steep rock wears moss, level rock earth, and wide stretches lean to one of them.
+@if(VERTEX_UVS_B)
+fn grown_over(pbr_input: PbrInput, in: VertexOutput) -> PbrInput {
+    let p = in.world_position.xyz;
+    // Derivatives come first, before any branch.
+    let w = max(length(dpdx(p)), length(dpdy(p)));
+    let nearness = saturate(in.uv_b.y);
+    if nearness <= 0.0 {
+        return pbr_input;
+    }
+    var tint = material_tint(slot_of(instance_of(in)));
+@if(VERTEX_COLORS)
+    tint *= in.color.rgb;
+    let own = pbr_input.material.base_color;
+    let light = dot(own.rgb, ROCK_LIGHT) / max(dot(tint, ROCK_LIGHT), 1.0e-4);
+    let tuft = world_noise(p, TUFT_M, TUFT_M, w);
+    let ready = clamp(0.5 + TUFT_SHARE * tuft + PIT_SHARE * (ROCK_GREY - light), 0.1, 0.9);
+    let share = smoothstep(1.0 - ready - TUFT_EDGE, 1.0 - ready + TUFT_EDGE, nearness);
+
+    let up = normalize(in.world_normal).y;
+    let stretch = world_noise(p, STRETCH_M, STRETCH_M, w);
+    let mossy = smoothstep(-0.3, 0.3, 0.8 - up + 0.5 * stretch);
+    let grown = mix(EARTH, MOSS, mossy) * (1.0 + 0.35 * tuft);
+
+    var out = pbr_input;
+    out.material.base_color = vec4<f32>(mix(own.rgb, grown, share), own.a);
+    out.material.perceptual_roughness = mix(out.material.perceptual_roughness, 1.0, share);
+    return out;
+}
+
+@if(!VERTEX_UVS_B)
+fn grown_over(pbr_input: PbrInput, in: VertexOutput) -> PbrInput {
+    return pbr_input;
+}
+
 // The other side of a border over the mesh's own: its colour, and how much of it shows.
 @if(BORDER_BLEND)
 struct BorderLayer {
@@ -510,7 +562,7 @@ fn surface(in: VertexOutput, is_front: bool) -> PbrInput {
     let gloss = pbr_input.material.reflectance.x;
 @if(JOINT_DEPTH)
     pbr_input = jointed(pbr_input, in, instance_of(in), 1.0, is_front);
-    return from_close_by(weathered(pbr_input, in), in, gloss);
+    return from_close_by(grown_over(weathered(pbr_input, in), in), in, gloss);
 }
 
 // The mesh's own surface with the other side of the border mixed over it, then weathered.
@@ -549,7 +601,8 @@ fn surface(in: VertexOutput, is_front: bool) -> PbrInput {
 @if(!LOAD_PREPASS_NORMALS)
     pbr_input.N = normalize(mix(face, pbr_input.N, relief_left(stone, over.amount)));
 
-    return from_close_by(weathered_border(pbr_input, in, stone, metres, over.amount), in, gloss);
+    pbr_input = weathered_border(pbr_input, in, stone, metres, over.amount);
+    return from_close_by(grown_over(pbr_input, in), in, gloss);
 }
 
 @fragment

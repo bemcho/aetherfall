@@ -2476,6 +2476,7 @@ mod tests {
                         assert!(wgsl.contains("apply_pbr_lighting"));
                         assert!(wgsl.contains("seamless_rock"), "{rock:?}");
                         assert_eq!(wgsl.contains("sand_over_grey"), marked, "{rock:?}");
+                        assert!(wgsl.contains("grown_over"), "{rock:?}");
                     }
                 }
                 for wgsl in each_build(&mesh) {
