@@ -124,9 +124,9 @@ const SHOWN_LINE: &str = "New Rock City shown";
 pub(super) const HOLD_GIVEN_UP_LINE: &str = "Home: the city waits no longer for its first picture";
 /// Maximum combined check, streaming and warm-up time. Cold starts still need measurement.
 const WAIT_LIMIT_S: f32 = 60.0;
-/// The most one picture counts towards `WAIT_LIMIT_S`. The city loads picture by picture, and a dark
-/// screen, a hidden window or a sleeping computer lets hardly any through.
-const LONGEST_COUNTED_PICTURE_S: f32 = 0.25;
+/// The most waiting one frame may count towards `WAIT_LIMIT_S`: the city loads frame by frame, and a
+/// dark screen, a hidden window or a sleeping computer lets hardly any through.
+const MOST_WAIT_PER_FRAME_S: f32 = 0.25;
 /// How long Bevy may keep queueing a flow shader pipeline whose shader or import has not loaded
 /// before the city fails naming the shader, well inside `WAIT_LIMIT_S`.
 pub(super) const FLOW_SHADER_RETRY_LIMIT_S: f32 = 10.0;
@@ -1072,7 +1072,7 @@ fn limit_the_wait(
     materials: Option<Res<Assets<StandardMaterial>>>,
 ) {
     if city.awaited() && !matches!(city.phase, Phase::Failed) {
-        let counted_s = time.delta_secs().min(LONGEST_COUNTED_PICTURE_S);
+        let counted_s = time.delta_secs().min(MOST_WAIT_PER_FRAME_S);
         if city.waited_s + counted_s >= WAIT_LIMIT_S && !city.own_picture_complete() {
             instances.log_wait(&city.parts, &models);
             if let (Some(server), Some(materials)) = (server, materials) {
