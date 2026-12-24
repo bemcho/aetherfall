@@ -26,10 +26,10 @@ command-line tools opens. Run the command again when that window is done.
 If you already have the source, run `sh install.sh` in its folder.
 
 The script says what is missing and asks before it installs any tool. The city is
-a 2.5 GB download (the script counts it as 2.3 GB) and 4.1 GB unpacked. Keep
-about 10 GB free for the city, as the download is also joined and unpacked, and
-several GB more for the first build, which takes long. At the end it asks, one by one, whether to delete downloaded city
-archives, other city versions and build leftovers. Enter means no. Saves and
+a 2.5 GB download and 4.1 GB unpacked. Keep about 10 GB free for the city, as the
+download is also joined and unpacked, and several GB more for the first build,
+which takes long. At the end it asks, one by one, whether to delete downloaded
+city archives, other city versions and build leftovers. Enter means no. Saves and
 settings are never touched.
 
 If anything stops, run it again: it goes on where it was. To update, run `git pull`

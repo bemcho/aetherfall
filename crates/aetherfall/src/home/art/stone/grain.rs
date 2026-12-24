@@ -459,6 +459,7 @@ mod tests {
             (Some("coping"), Some("Houses | Lime"), Grain::Building),
             (Some("ashlar"), Some("Retaining stone"), Grain::Building),
             (Some("bank-rock"), None, Grain::Building),
+            (None, Some("RC17 | stone"), Grain::Building),
             (Some("rock-floor"), None, Grain::Floor),
             (Some("house-rift"), None, Grain::Building),
             (Some("coping"), Some("Limestone"), Grain::Building),

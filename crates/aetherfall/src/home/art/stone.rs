@@ -143,7 +143,7 @@ const MODEL_FOLDERS: [&str; 2] = ["modules/detail", "modules/distance"];
 /// the detail tier and `Limestone.001` in the distance tier, and the rock under the trees. The
 /// canal's stone and the island's sunwarmed rift are not here: they wear shared maps. Left out are
 /// the compass pavement, whose one map holds painted brass with the paving and brass stays as it is,
-/// the stone that only the far houses and halls embed, as the distance tier is not drawn, and the
+/// the stone that only the far stairs and halls embed, as the distance tier is not drawn, and the
 /// release's other embedded maps: metal, plants, earth, silt, steam and one baked model of mixed
 /// materials.
 const EMBEDDED_STONE: [&str; 5] = [
