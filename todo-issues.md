@@ -316,8 +316,10 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 - **Where:** `prepare_task_pools` in `crates/aetherfall/src/main.rs`;
   `bevy_gltf-0.20.1/src/loader/mod.rs:646`, `bevy_tasks-0.20.1/src/task_pool.rs:519`.
 - **Keep in step:** `GLTF_LOADS_AT_ONCE` is counted by hand from city release `2c4e6706-r8b`. The
-  margin covers four times as many loads. Count again when a release brings many more files.
-- **Open files:** every waiting load keeps its file open, at most 430 with `2c4e6706-r8b`. macOS
+  margin covers four times as many loads. `2c4e6706-r8e1` loads 1,135 files (counted 24/12/2026). Count again
+  when a release brings many more.
+- **Open files:** every waiting load keeps its file open, at most 430 with `2c4e6706-r8b`
+  (`2c4e6706-r8e1` has 46 files more, not measured). macOS
   starts a program with a soft limit of 256, so the game raises it to 4,096 (`open_files` in
   `main.rs`).
 - **Not covered:** on Linux `prepare_windows` (`bevy_render-0.20.1/src/view/window/mod.rs:298`) also
@@ -1647,3 +1649,78 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
 - **Where:** `pwq.json`, phase `test`, and the Dark Factory queue driver that reads it.
 - **Found:** 24/12/2026, task `second-topic`, job `c59753a9`.
 - **Suggested fix:** let the driver take a list of crates and put `-p` in the place of `--workspace`.
+
+## The tool tests' stand-in games look like a running game
+
+- **What and how it shows:** about 30 of the `tools/test_walk_*.py` and `.sh` tests put a stand-in at
+  `target/playtest/aetherfall`, so its process is called `aetherfall`. While they run, also inside the gate, the
+  walker refuses the card ("unmanaged aetherfall is running") and a timing beside them does not start.
+- **Where:** those tests, and `integrations/roadside/walk` in the Dark Factory repository, which looks for the name.
+- **Found:** 24/12/2026, 19:31, agent4's timing of the play log beside agent2's `windows-city-pins`.
+- **Suggested fix:** let the walker look at the program's path or size, or give the stand-ins another name.
+
+## A shader that borrows from a file nobody registers makes the game wait for ever
+
+- **What and how it shows:** Bevy keeps such a pipeline in its queue for the whole launch ("Shader import not yet
+  available"), so `gt_gpu::PipelineBacklog` never empties. In a real start the city's cover stood until its own limit,
+  the panes went back to plain glass, the new gardens were held back for the whole visit, and a capture stopped in
+  "Loading". Only three warnings in the log say so; the screen shows nothing.
+- **Where:** `PipelineBacklog` in the template's `gt_gpu`; `home/art/gardens/warming.rs`.
+- **Found:** 24/12/2026, task `tall-windows` (`city_window.wesl` with `import aetherfall::city_metal`), agent3.
+- **Suggested fix:** a waiting pipeline whose reason is a missing import counts as failed after some seconds, as
+  `ShaderWatch` does for one material (template first), and Home says that a part of the city could not be drawn.
+
+## A material is swapped by its name in four files
+
+- **What:** noting arrivals, waiting for the shader's file, keeping the plain material, giving up and restoring stand
+  four times, nearly line for line in the first two.
+- **Where:** `home/art/metal.rs`, `home/art/windows.rs`, `home/art/pond_water.rs`, `home/art/stone.rs`.
+- **Found:** 24/12/2026, review of the tall windows.
+- **Suggested fix:** one shared type for a swap, given the name and a function that makes the new material, in a branch
+  of its own, with pictures of all four looks before and after.
+
+## The card's time jumps by about 1 ms for 150 to 300 frames
+
+- **What and how it shows:** while nothing in the picture changes, `gpu_ms` of `--trace-frames` rises by about 1 ms,
+  stays there for 150 to 300 frames and falls back. A comparison that meets such a jump shows a cost that is not there:
+  +0.95 and +1.16 ms where undisturbed stretches show +0.05. Cause unknown.
+- **Where:** `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/near-stone/mix-turn/runs/`, scale 2.0, one
+  game alone on the card.
+- **Found:** 24/12/2026, card turn for the stone's far grain, agent3.
+- **Suggested fix:** log the card's clock rates and temperature beside the frames once. Until then look at the medians
+  of 50 frames for jumps before a mean is believed.
+
+## On the private test display a picture comes 45 to 55 ms late
+
+- **What:** in walks and timings on the private display the time from picture to picture is 45 to 55 ms longer than the
+  card's work (63 to 101 ms), alike at cheap and dear places. The display is the likely cause, not proven. Pictures a
+  second measured there say nothing about play.
+- **Found:** 24/12/2026, agent2. `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/unseen-work/close/SIX-GAMES-2026-12-24.md`.
+- **Suggested fix:** compare once with a recorded game on the real screen (`--slow-spots`), then say it in the walks.
+
+## Shadow decided within one texel on rock creases that turn from the sun
+
+- **What and how it shows:** 9 pixels at focus -111.39, 314.65, yaw 355, pitch 12, 23.27 m, noon, are lit in the city cut
+  into cells and shaded in the uncut one. The face turns from the sun (-0.41), its smoothed corners reach +0.26, so
+  only the second shadow map (a texel of about 7 cm) keeps it dark. Not seen from 25 and 60 m.
+- **Not the cause:** the hidden-things test, soft shadows, `caster_planes.rs`, the kept far maps, position rounding and
+  the files. Why the cut city falls on the other side is not found.
+- **Found:** 24/12/2026, agent2. `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/r8e/pairs/FLECK-parted.jpg`.
+- **Suggested fix:** a normal offset by the face's own slope, or no smoothing over such creases.
+
+## A map shared by many city parts is counted once for each part
+
+- **What and how it shows:** the template's loader adds all pictures of a part to its size, so a shared map counts for
+  every part that names it (rc-14: 207 MB for a file of 1.5 MB). With pictures at one a second its books said 22.1 of
+  13.2 GB while the driver counted 2.0. In a quick start it stays hidden.
+- **Where:** `gt_stream`, `plugin/residency.rs`, `model_bytes`; cure ready on the template branch
+  `shared-maps-count-once` (b631b1be), then a new pin here.
+- **Found:** 24/12/2026, agent2. `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/r8e/green-zoom/log-dark-screen.txt`.
+
+## An island's name jumps 5 px when its squad is selected, in some starts only
+
+- **What and how it shows:** battle, Vigil walk, 55 m, 720x400, 2x: the squad's chip moves 5 px down on selection; the
+  name "Vigil 380 m" follows it in one game start and keeps its spot in another. The camera is not the cause.
+- **Where:** `NamePlace::beside` and `NameShifts` in `crates/aetherfall/src/hud.rs`. A guess: frame timing decides
+  whether the name still has its last spot.
+- **Found:** 24/12/2026, agent3. `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/vigil-label-alarm/`.
