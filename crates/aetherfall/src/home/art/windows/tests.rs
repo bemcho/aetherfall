@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use bevy::{
-    asset::RenderAssetUsages, ecs::schedule::SingleThreadedExecutor, state::app::StatesPlugin,
-    time::TimeUpdateStrategy,
+    asset::RenderAssetUsages, ecs::schedule::SingleThreadedExecutor, shader::ShaderImport,
+    state::app::StatesPlugin, time::TimeUpdateStrategy,
 };
 
 use super::{
@@ -398,4 +398,29 @@ fn a_room_grows_dark_faster_than_the_street() {
     assert_eq!(day_at(180), 1.0);
     assert!((day_at(190) - 0.28).abs() < 0.01, "{}", day_at(190));
     assert_eq!(day_at(200), 0.0);
+}
+
+/// The asset loader fetches what a shader borrows from by its file's path. A name under
+/// `aetherfall::` belongs to the shaders this crate registers by hand, and none of those is
+/// borrowed from here: the pane's shader would wait for it for ever.
+#[test]
+fn the_shader_borrows_only_from_bevy_and_from_files_beside_it() {
+    let assets = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets");
+    let source = std::fs::read_to_string(format!("{assets}/{SHADER_PATH}")).unwrap();
+    let imports = Shader::from_wesl(source, SHADER_PATH).imports;
+    let files: Vec<_> = imports
+        .iter()
+        .filter_map(|import| match import {
+            ShaderImport::AssetPath(path) => Some(path.as_str()),
+            ShaderImport::Custom(name) => {
+                assert!(name.starts_with("bevy_"), "nobody registers {name}");
+                None
+            }
+        })
+        .collect();
+    assert_eq!(files.len(), 2, "{files:?}");
+    for file in files {
+        let path = format!("{assets}{file}.wesl");
+        assert!(std::path::Path::new(&path).is_file(), "{path} is missing");
+    }
 }

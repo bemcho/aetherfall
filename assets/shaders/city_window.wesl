@@ -18,8 +18,8 @@ import bevy_pbr::{
         pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
     },
 };
-import aetherfall::city_metal::{mirrored, surroundings};
-import aetherfall::home_clear_sky::fbm;
+import super::city_metal::{mirrored, surroundings};
+import super::home_clear_sky::fbm;
 
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
