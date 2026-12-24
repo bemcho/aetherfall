@@ -132,7 +132,7 @@ pub(super) fn scattered(name: &str) -> usize {
 /// How far each lamp burns at `hour`, from 0 to 1, by [`Lamp::index`].
 pub(super) fn shares(hour: Hour) -> [f32; LAMPS] {
     let mut shares = [0.0; LAMPS];
-    for (delay, house) in shares.chunks_exact_mut(EVENINGS).enumerate() {
+    for (delay, house) in shares.as_chunks_mut::<EVENINGS>().0.iter_mut().enumerate() {
         #[expect(clippy::cast_precision_loss, reason = "a delay is a few ticks")]
         let hour = Hour(hour.0 - delay as f32);
         for (share, burning) in house.iter_mut().zip(evenings()) {
