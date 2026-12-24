@@ -330,7 +330,7 @@ pub(super) fn stack_row_of(
         rider: rider_words(view, text),
         flashing: view.rings_left <= layout.hud.stack_flash_days,
         lamp_place: Place::CovenantLamp,
-        use_place: use_place(&view.use_id, layout),
+        use_place: layout.use_place(&view.use_id),
     }
 }
 
@@ -355,11 +355,6 @@ fn rider_words(view: &CovenantView, text: &HomeText) -> String {
 fn covenant_name(view: &CovenantView, data: &HomeData) -> String {
     let discovery = &tree_entry(data, &view.discovery).name;
     format!("{discovery}: {}", use_object_name(&view.use_id, data))
-}
-
-fn use_place(use_id: &str, layout: &TableLayout) -> Place {
-    let place = layout.use_props.get(use_id);
-    *place.unwrap_or_else(|| panic!("table.ron: use_props: missing {use_id}"))
 }
 
 /// `part` of `whole` in thousandths, truncated; an empty whole has none of it.

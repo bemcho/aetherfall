@@ -24,8 +24,8 @@ pub enum PropKind {
     SeasonBoard { tiles: u8, flipped: u8 },
     /// The first `raised` Fallow island impostors drawn `step_m` higher, and their number.
     FallowTrim { raised: u8, step_m: u32 },
-    /// A text line over a Bench hall.
-    SeasonTables { line: String },
+    /// A text line over a Place.
+    Line { line: String },
 }
 
 /// One built use's prop: what it shows, where it stands and its ribbon's area, if it wears one.
@@ -66,14 +66,16 @@ fn prop_kind(built: &BuiltUse, today: Day, layout: &TableLayout, text: &HomeText
         CovenantPropLayout::FallowTrim { raised, step_m, .. } => {
             PropKind::FallowTrim { raised, step_m }
         }
-        CovenantPropLayout::SeasonTables { .. } => PropKind::SeasonTables {
-            line: text.line(&format!("use_lines.{}", built.use_id)).to_owned(),
-        },
+        CovenantPropLayout::SeasonTables { .. } | CovenantPropLayout::Label { .. } => {
+            PropKind::Line {
+                line: text.line(&format!("use_lines.{}", built.use_id)).to_owned(),
+            }
+        }
     }
 }
 
 /// The map point and the altitude of a prop's foot: the board's on the ground, the Fallow Trim
-/// number's and the tables' at the foot of their Place.
+/// number's and the lines' at the foot of their Place.
 fn prop_spot(use_id: &str, layout: &TableLayout) -> ([i32; 2], f32) {
     let place = match *layout.covenant_prop(use_id) {
         CovenantPropLayout::SeasonBoard { at, .. } => {
@@ -81,6 +83,7 @@ fn prop_spot(use_id: &str, layout: &TableLayout) -> ([i32; 2], f32) {
         }
         CovenantPropLayout::FallowTrim { number_at, .. } => number_at,
         CovenantPropLayout::SeasonTables { over } => Place::BenchHall(over),
+        CovenantPropLayout::Label { over } => over,
     };
     let box_ = layout.place_box(place);
     (box_.centre_m, layout.foot_alt_m(box_))
@@ -254,10 +257,18 @@ pub(crate) mod say_homes {
 
 #[cfg(test)]
 mod tests {
-    use af_home::{ids::BenchId, sim::HomeSim};
+    use af_home::{
+        command::Prompt,
+        ids::BenchId,
+        ledger::DiscoveryState,
+        measures::BuildFrom,
+        sim::HomeSim,
+        tender::{self, TenderOption},
+        testkit::{home, state_of},
+    };
 
     use super::{
-        super::layout::builtin_table,
+        super::{layout::builtin_table, text::tender_card_text},
         say_homes::{after_the_say, at_the_say},
         *,
     };
@@ -318,7 +329,7 @@ mod tests {
         let p = props_of(&after_the_say("say_science_tidewardens"));
         assert_eq!(p.len(), 1);
         assert!(
-            matches!(&p[0].kind, PropKind::SeasonTables { line } if line == "Count House tables: Planetary research 20% faster"),
+            matches!(&p[0].kind, PropKind::Line { line } if line == "Count House tables: Planetary research 20% faster"),
             "{:?}",
             p[0].kind
         );
@@ -346,7 +357,7 @@ mod tests {
     fn an_ironcrown_say_puts_up_its_own_use() {
         let p = props_of(&after_the_say("say_people_ironcrown"));
         assert_eq!(p.len(), 1);
-        assert!(matches!(p[0].kind, PropKind::SeasonTables { .. }));
+        assert!(matches!(p[0].kind, PropKind::Line { .. }));
         assert_eq!(p[0].ribbon, Some(Area::Science));
     }
 
@@ -395,6 +406,44 @@ mod tests {
                 true
             )
         );
+    }
+
+    /// The Tender card's columns for `discovery`, proved and waiting for its use.
+    fn tender_columns_of(discovery: &str) -> Vec<TenderOption> {
+        let sim = home();
+        let mut state = state_of(&sim);
+        let proved = (discovery.to_owned(), DiscoveryState::Proved);
+        state.ledger.discoveries.extend([proved]);
+        state.ledger.prompts = vec![Prompt::Tender];
+        tender::options(&state, sim.data())
+    }
+
+    /// What a Month with `use_id` built puts on the Table.
+    fn props_with_built(use_id: &str) -> Vec<PropView> {
+        let mut ledger = home().ledger().clone();
+        ledger.built = vec![BuiltUse {
+            use_id: use_id.to_owned(),
+            from: BuildFrom::Say,
+            day: 16,
+        }];
+        props(&ledger, &builtin_table(), &text())
+    }
+
+    /// No use of any topic may crash the Tender card, its place or its label.
+    #[test]
+    fn every_use_of_every_topic_has_its_tender_column_its_place_and_its_label() {
+        let data = HomeData::builtin().unwrap();
+        let table = builtin_table();
+        for topic in &data.jobs.research.topics {
+            let options = tender_columns_of(&topic.discovery);
+            let card = tender_card_text(&options, 10, &data, &text());
+            assert_eq!(card.columns.len(), 3, "{}", topic.discovery);
+            for option in &options {
+                assert_eq!(props_with_built(&option.use_id).len(), 1);
+                table.place_box(table.use_place(&option.use_id));
+                assert!(!use_object_name(&option.use_id, &data).is_empty());
+            }
+        }
     }
 
     #[test]

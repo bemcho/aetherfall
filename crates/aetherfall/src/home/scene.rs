@@ -764,7 +764,7 @@ fn show_prop_labels(
                 .text
                 .line("trim_number")
                 .replace("{n}", &raised.to_string()),
-            PropKind::SeasonTables { line } => line,
+            PropKind::Line { line } => line,
         };
         let point = map_point(
             prop.at_m,

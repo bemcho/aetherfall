@@ -390,9 +390,14 @@
     "objects.work": (text: "Work", source: "V2 L3394; MOCK TenderCard"),
     "objects.service": (text: "Service", source: "V2 L3393; MOCK TenderCard"),
     "objects.venture": (text: "Venture", draft: true, source: "af_cards Object::Venture; no slice use names one"),
-    "use_home_lines.People": (text: "a tall board with 30 day-tiles beside the Weigh House. The Mark adds a notice board on the Table and \"Tide tables: posted\" on the board.", draft: true, source: "V2 L1546, L1547; MOCK TenderCard"),
-    "use_home_lines.Planet": (text: "three island impostors drawn one step higher and a number on the Watch Stair.", source: "V2 L1546; MOCK TenderCard"),
-    "use_home_lines.Science": (text: "a text line on the Bench halls.", source: "V2 L1546; MOCK TenderCard"),
+    "objects.pattern": (text: "Pattern", draft: true, source: "af_cards Object::Pattern; V2 L3396"),
+    // What shows at home for each use a Month can build, keyed by use id.
+    "use_home_lines.PLA-2c.People": (text: "a tall board with 30 day-tiles beside the Weigh House. The Mark adds a notice board on the Table and \"Tide tables: posted\" on the board.", draft: true, source: "V2 L1546, L1547; MOCK TenderCard"),
+    "use_home_lines.PLA-2c.Planet": (text: "three island impostors drawn one step higher and a number on the Watch Stair.", source: "V2 L1546; MOCK TenderCard"),
+    "use_home_lines.PLA-2c.Science": (text: "a text line on the Bench halls.", source: "V2 L1546; MOCK TenderCard"),
+    "use_home_lines.PLA-2d.War": (text: "a text line on the Watch Stair.", draft: true, source: "lead 24/12/2026: a label only, no model"),
+    "use_home_lines.PLA-2d.Science": (text: "a text line on Bench 1's hall.", draft: true, source: "lead 24/12/2026: a label only, no model"),
+    "use_home_lines.PLA-2d.Planet": (text: "a text line on the Vault.", draft: true, source: "lead 24/12/2026: a label only, no model"),
     // The Say card (M13 Task 10, MOCK SayCard; V2 L1543, L1569, L1880 to L1892). ASCII per M11 A16:
     // the mock's middle dots are ",", its dashes a full stop, its arrows "to" and its minus "-".
     "say_card.title": (text: "The Say", source: "MOCK SayCard"),
@@ -438,6 +443,9 @@
     "keepers_line": (text: "No Tender came down by dawn. The Keepers file Planet for the Tidewardens.", draft: true, source: "M12"),
     // The covenant use props on the Table and the board's line (M13 Task 12; tree B 4.4, V2 L1547).
     "use_lines.PLA-2c.Science": (text: "Count House tables: Planetary research 20% faster", source: "V2 L3426"),
+    "use_lines.PLA-2d.War": (text: "Engineers' packed seals: Guard +2. In battle later", draft: true, source: "lead 24/12/2026, H2 texts; V2 L3396"),
+    "use_lines.PLA-2d.Science": (text: "Weighed Salt: a question costs 180 Aether instead of 200", draft: true, source: "lead 24/12/2026, H2 texts; V2 L3397"),
+    "use_lines.PLA-2d.Planet": (text: "Salt the Race: 1 Aether a day less, Hearth -1. The relics are battered less", draft: true, source: "lead 24/12/2026, H2 texts; V2 L3398"),
     "trim_number": (text: "Relics trimmed this Month: {n}", draft: true, source: "V2 L3425; the number's meaning (n is the raised impostors) is M13 Task 12's"),
     "board_lines.Open Almanac": (text: "Tide tables: posted", source: "V2 L1547"),
     // The day-16 Bench panel (M13 Task 11; MOCK SayCard, "Both Benches are free"; V2 L1569, R58).

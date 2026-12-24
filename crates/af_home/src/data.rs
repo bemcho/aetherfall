@@ -405,6 +405,16 @@ impl HomeData {
             .iter()
             .find(|row| row.area == area)
     }
+    /// Every use a Month can build: those of each research topic, the topics in the data's order
+    /// and each row's uses in its own.
+    pub fn topic_uses(&self) -> impl Iterator<Item = &Use> {
+        self.jobs
+            .research
+            .topics
+            .iter()
+            .filter_map(|topic| self.entry(&topic.discovery))
+            .flat_map(|entry| &entry.uses)
+    }
     pub fn hash(&self) -> u64 {
         let text = ron::to_string(self).expect("serializable home rules");
         af_sim::hash::fnv1a(text.as_bytes())

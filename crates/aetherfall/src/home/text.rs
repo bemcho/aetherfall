@@ -3,7 +3,7 @@
 use af_cards::{
     pack::SlicePack,
     tree::TreeEntry,
-    use_row::{Area, Effect, Field, Measure, Object, Use},
+    use_row::{Area, Effect, Field, Measure, Object, PatternRef, Use},
 };
 use af_home::{
     command::{HomeAction, HomeCommand, Prompt},
@@ -263,9 +263,18 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("objects.work", &[]),
     ("objects.service", &[]),
     ("objects.venture", &[]),
-    ("use_home_lines.People", &[]),
-    ("use_home_lines.Planet", &[]),
-    ("use_home_lines.Science", &[]),
+    ("objects.pattern", &[]),
+    ("use_home_lines.PLA-2c.People", &[]),
+    ("use_home_lines.PLA-2c.Planet", &[]),
+    ("use_home_lines.PLA-2c.Science", &[]),
+    ("use_home_lines.PLA-2d.War", &[]),
+    ("use_home_lines.PLA-2d.Science", &[]),
+    ("use_home_lines.PLA-2d.Planet", &[]),
+    // The lines over the Table for the built uses that show as words.
+    ("use_lines.PLA-2c.Science", &[]),
+    ("use_lines.PLA-2d.War", &[]),
+    ("use_lines.PLA-2d.Science", &[]),
+    ("use_lines.PLA-2d.Planet", &[]),
     // M13 Task 10's Say card, the Cantor's box and the Tally line (MOCK SayCard; HA 4.7).
     ("say_card.title", &[]),
     ("say_card.subtitle", &["day", "id", "name", "ground"]),
@@ -823,7 +832,8 @@ fn use_words(use_id: &str, from: BuildFrom, t: &HomeText, data: &HomeData) -> St
     words.replace("{use}", use_object_name(use_id, data))
 }
 
-/// The name a built Use goes by in the tree: "Season Board", "Fallow Trim".
+/// The name a built Use goes by in the tree or the Pattern book: "Season Board", "Fallow Trim",
+/// "Salt-packed Seals".
 pub fn use_object_name<'a>(use_id: &str, data: &'a HomeData) -> &'a str {
     let row = data
         .use_row(use_id)
@@ -833,10 +843,17 @@ pub fn use_object_name<'a>(use_id: &str, data: &'a HomeData) -> &'a str {
         | Object::Work(name)
         | Object::Service(name)
         | Object::Venture(name) => name.as_str(),
-        Object::Pattern(_) | Object::Common => {
+        Object::Pattern(PatternRef::Named(id)) => pattern_name(id, data),
+        Object::Pattern(PatternRef::Field) | Object::Common => {
             panic!("tree: {use_id}: a built use has an object name")
         }
     }
+}
+
+fn pattern_name<'a>(id: &str, data: &'a HomeData) -> &'a str {
+    let row = data.patterns.iter().find(|row| row.id == id);
+    &row.unwrap_or_else(|| panic!("pattern_book: {id}: no such Pattern"))
+        .name
 }
 
 /// "<event title>: <detail>", the detail being a choice label or "over".
@@ -1346,19 +1363,20 @@ fn tender_column(option: &TenderOption, data: &HomeData, t: &HomeText) -> Tender
             .clone()
             .unwrap_or_else(|| t.line("tender_card.none").to_owned()),
         at_home: t
-            .line(&format!("use_home_lines.{:?}", option.area))
+            .line(&format!("use_home_lines.{}", option.use_id))
             .to_owned(),
     }
 }
 
-/// What kind of use a built use is: "Service", "Work", "Method".
+/// What kind of use a built use is: "Service", "Work", "Method", "Pattern".
 fn object_kind<'a>(object: &Object, t: &'a HomeText) -> &'a str {
     t.line(match object {
         Object::Method(_) => "objects.method",
         Object::Work(_) => "objects.work",
         Object::Service(_) => "objects.service",
         Object::Venture(_) => "objects.venture",
-        Object::Pattern(_) | Object::Common => panic!("a Tender names a built use"),
+        Object::Pattern(_) => "objects.pattern",
+        Object::Common => panic!("a Tender names a built use"),
     })
 }
 

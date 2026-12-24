@@ -5,6 +5,7 @@ pub(super) use city::load_city_table;
 pub use city::parse_city_table;
 
 use af_home::{
+    data::HomeData,
     ids::{BenchId, PlotId},
     time::{Day, HomeTick, dawn_of},
 };
@@ -17,6 +18,7 @@ use std::{
     error::Error,
     fmt, io,
     path::PathBuf,
+    sync::LazyLock,
 };
 
 use super::{
@@ -161,6 +163,26 @@ pub enum CovenantPropLayout {
     },
     /// A text line over the hall of Bench `over`.
     SeasonTables { over: BenchId },
+    /// A text line over the Place `over`, for a use that has no model.
+    Label { over: Place },
+}
+
+/// The built-in table's labels. A city's table that names none for a use takes it from here: a
+/// label stands by its Place, never by coordinates, so it fits any table. Parsed without
+/// `validate`, which reads this.
+static BUILTIN_LABELS: LazyLock<BTreeMap<String, CovenantPropLayout>> = LazyLock::new(|| {
+    let table: TableLayout = ron::from_str(TABLE_RON).unwrap_or_else(|error| panic!("{error}"));
+    table
+        .covenant_props
+        .into_iter()
+        .filter(|(_, prop)| matches!(prop, CovenantPropLayout::Label { .. }))
+        .collect()
+});
+
+/// The uses a Month can build, from the tree's data.
+fn buildable_use_ids() -> BTreeSet<String> {
+    let data = HomeData::builtin().unwrap_or_else(|error| panic!("{error}"));
+    data.topic_uses().map(|row| row.id.clone()).collect()
 }
 
 /// The Open Almanac notice board's spot on the deck (V2 L1547).
@@ -219,9 +241,6 @@ pub enum Place {
     WatchStair,
     Plot(PlotId),
 }
-
-/// The slice's three use ids, which every per-use map in `table.ron` names.
-const USE_IDS: [&str; 3] = ["PLA-2c.People", "PLA-2c.Planet", "PLA-2c.Science"];
 
 const REQUIRED_PLACES: [Place; 11] = [
     Place::WeighHouse,
@@ -501,11 +520,28 @@ impl TableLayout {
             .chain(self.city_roofs.iter().copied())
     }
 
-    /// The prop `table.ron` gives the use `use_id`; loading checks every slice use has one.
+    /// The prop of the use `use_id`; loading checks that every use a Month can build has one.
     pub fn covenant_prop(&self, use_id: &str) -> &CovenantPropLayout {
+        self.covenant_prop_entry(use_id)
+            .unwrap_or_else(|| panic!("table.ron: covenant_props: missing {use_id}"))
+    }
+
+    /// This table's prop for the use, else the built-in table's label for it.
+    fn covenant_prop_entry(&self, use_id: &str) -> Option<&CovenantPropLayout> {
         self.covenant_props
             .get(use_id)
-            .unwrap_or_else(|| panic!("table.ron: covenant_props: missing {use_id}"))
+            .or_else(|| BUILTIN_LABELS.get(use_id))
+    }
+
+    /// The Place the use `use_id` stands at: a label's own, else the one `use_props` names.
+    pub fn use_place(&self, use_id: &str) -> Place {
+        if let CovenantPropLayout::Label { over } = *self.covenant_prop(use_id) {
+            return over;
+        }
+        *self
+            .use_props
+            .get(use_id)
+            .unwrap_or_else(|| panic!("table.ron: use_props: missing {use_id}"))
     }
 
     /// Where the sealed case stands: Bench 1's hall centre moved by `case_offset_m`.
@@ -661,7 +697,7 @@ impl TableLayout {
             self.deck.top_alt_m,
         )?;
         self.fallow.validate(self.place_box(Place::WatchStair))?;
-        self.validate_place_map("use_props", &self.use_props, &USE_IDS)?;
+        self.validate_use_props()?;
         self.validate_place_map(
             "event_places",
             &self.event_places,
@@ -673,6 +709,21 @@ impl TableLayout {
                 "old-script-found",
             ],
         )
+    }
+
+    /// Every use that is not a label has its Place here.
+    fn validate_use_props(&self) -> Result<(), TableLayoutError> {
+        let ids = buildable_use_ids();
+        let is_label = |id: &str| {
+            let prop = self.covenant_prop_entry(id);
+            matches!(prop, Some(CovenantPropLayout::Label { .. }))
+        };
+        let required: Vec<&str> = ids
+            .iter()
+            .map(String::as_str)
+            .filter(|id| !is_label(id))
+            .collect();
+        self.validate_place_map("use_props", &self.use_props, &required)
     }
 
     fn validate_bench_scene(&self, deck: &Footprint) -> Result<(), TableLayoutError> {
@@ -960,15 +1011,29 @@ impl TableLayout {
         Ok(())
     }
 
-    /// Every slice use has a prop that stands on the deck, and the notice board stands there too.
+    /// Every use a Month can build has a prop or a label that stands on the deck, here or in the
+    /// built-in table, and the notice board stands there too.
     fn validate_covenant_props(&self, deck: &Footprint) -> Result<(), TableLayoutError> {
-        validate_ids("covenant_props", &self.covenant_props, &USE_IDS)?;
+        let ids = buildable_use_ids();
+        self.validate_prop_ids(&ids)?;
         require_positive(&[("prop_label_height_m", self.prop_label_height_m)])?;
-        for (id, prop) in &self.covenant_props {
-            self.validate_covenant_prop(&format!("covenant_props[{id}]"), prop, deck)?;
+        for id in &ids {
+            let field = format!("covenant_props[{id}]");
+            self.validate_covenant_prop(&field, self.covenant_prop(id), deck)?;
         }
         if !deck.contains_point(self.notice_board.at) {
             return Err(table_error("notice_board.at", "must lie on the deck"));
+        }
+        Ok(())
+    }
+
+    /// No use is left without a prop, and no prop is for an unknown use.
+    fn validate_prop_ids(&self, ids: &BTreeSet<String>) -> Result<(), TableLayoutError> {
+        if let Some(id) = ids.iter().find(|id| self.covenant_prop_entry(id).is_none()) {
+            return Err(table_error("covenant_props", format!("missing {id}")));
+        }
+        if let Some(id) = self.covenant_props.keys().find(|id| !ids.contains(*id)) {
+            return Err(table_error("covenant_props", format!("unexpected {id}")));
         }
         Ok(())
     }
@@ -1008,6 +1073,9 @@ impl TableLayout {
             }
             CovenantPropLayout::SeasonTables { over } => {
                 self.validate_known_place(&format!("{field}.over"), Place::BenchHall(over))
+            }
+            CovenantPropLayout::Label { over } => {
+                self.validate_known_place(&format!("{field}.over"), over)
             }
         }
     }
@@ -1959,9 +2027,40 @@ mod tests {
                     "PLA-2c.Science".to_owned(),
                     CovenantPropLayout::SeasonTables { over: BenchId(0) }
                 ),
+                (
+                    "PLA-2d.Planet".to_owned(),
+                    CovenantPropLayout::Label { over: Place::Vault }
+                ),
+                (
+                    "PLA-2d.Science".to_owned(),
+                    CovenantPropLayout::Label {
+                        over: Place::BenchHall(BenchId(0))
+                    }
+                ),
+                (
+                    "PLA-2d.War".to_owned(),
+                    CovenantPropLayout::Label {
+                        over: Place::WatchStair
+                    }
+                ),
             ])
         );
         assert_eq!(table.notice_board, NoticeBoardLayout { at: [-45, -60] });
+    }
+
+    #[test]
+    fn a_table_without_labels_takes_them_from_the_built_in_table() {
+        let mut city = builtin_table();
+        city.covenant_props
+            .retain(|_, prop| !matches!(prop, CovenantPropLayout::Label { .. }));
+        city.validate().unwrap();
+        assert_eq!(city.use_place("PLA-2d.War"), Place::WatchStair);
+        assert_eq!(
+            city.use_place("PLA-2d.Science"),
+            Place::BenchHall(BenchId(0))
+        );
+        assert_eq!(city.use_place("PLA-2d.Planet"), Place::Vault);
+        assert_eq!(city.use_place("PLA-2c.People"), Place::WeighHouse);
     }
 
     #[test]
