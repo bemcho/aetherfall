@@ -127,12 +127,19 @@ fn discoveries_named(ledger: &Ledger) -> impl Iterator<Item = &String> {
         });
     let covenanted = ledger.covenant.iter().map(|covenant| &covenant.discovery);
     let tendered = tenders(ledger).map(|tender| &tender.discovery);
+    let settled = ledger.quiet_says.iter().map(|quiet| &quiet.discovery);
+    let asked_for = ledger.prompts.iter().filter_map(|prompt| match prompt {
+        Prompt::QuietSay { discovery } => Some(discovery),
+        _ => None,
+    });
     ledger
         .discoveries
         .keys()
         .chain(researched)
         .chain(covenanted)
         .chain(tendered)
+        .chain(settled)
+        .chain(asked_for)
 }
 
 fn uses_named(ledger: &Ledger) -> impl Iterator<Item = String> {
@@ -153,6 +160,7 @@ fn uses_named(ledger: &Ledger) -> impl Iterator<Item = String> {
         .chain(being_readied)
         .chain(ledger.built.iter().map(|built| &built.use_id))
         .chain(ledger.covenant.iter().map(|covenant| &covenant.use_id))
+        .chain(ledger.quiet_says.iter().map(|quiet| &quiet.use_id))
         .chain(in_causes)
         .cloned()
         .chain(tenders(ledger).map(tendered_use))
@@ -288,13 +296,13 @@ fn check_no_event_comes_again(ledger: &Ledger, data: &HomeData) -> Result<(), St
     }
 }
 
-/// Only the proof of `jobs.long_count.discovery` leads to a Tender; work on another one is lost.
+/// Only the proof of a research topic leads to a Say; work on another discovery is lost.
 fn check_research(ledger: &Ledger, data: &HomeData) -> Result<(), String> {
-    let researched = &data.jobs.long_count.discovery;
     let mut discoveries = ledger.discoveries.iter();
-    match discoveries.find(|(id, state)| *id != researched && is_worked_on(**state)) {
+    let is_no_topic = |id: &str| data.jobs.research.topic(id).is_none();
+    match discoveries.find(|(id, state)| is_worked_on(**state) && is_no_topic(id)) {
         Some((id, _)) => Err(format!(
-            "the save has worked on discovery {id}, and this game's Month works on {researched}"
+            "the save has worked on discovery {id}, which this game's Month does not research"
         )),
         None => Ok(()),
     }
@@ -332,16 +340,17 @@ fn has_a_tender_to_weigh(ledger: &Ledger) -> bool {
 mod tests {
     use super::check_state;
     use crate::{
+        command::Prompt,
         data::HomeData,
         ids::{BenchId, PlotId, ProjectId},
-        ledger::{Ledger, Shelf},
+        ledger::{Ledger, QuietSay, Shelf},
         save::SaveFile,
         sim::{HomeSetupError, HomeSim},
         testkit,
         time::{Day, HomeTick, TICKS_PER_DAY, dawn_of},
         trace::{HomeLog, pack_for_log, replay_steps},
     };
-    use af_cards::testkit::test_pack;
+    use af_cards::{testkit::test_pack, use_row::Area};
     use std::{
         fs,
         path::{Path, PathBuf},
@@ -396,7 +405,7 @@ mod tests {
     #[test]
     fn a_save_naming_what_does_not_exist_is_refused_under_any_rules() {
         type Damage = fn(&mut Ledger);
-        let damages: [(Damage, &str); 3] = [
+        let damages: [(Damage, &str); 5] = [
             (
                 |ledger| ledger.benches[1].project = Some(ProjectId(99)),
                 "the save has Bench 2 at work on project 99, which it does not hold",
@@ -414,6 +423,25 @@ mod tests {
                     });
                 },
                 "the save holds Plot 8, which this game does not have",
+            ),
+            (
+                |ledger| {
+                    ledger.prompts.push(Prompt::QuietSay {
+                        discovery: "PLA-9z".into(),
+                    });
+                },
+                "the save holds discovery PLA-9z, which this game does not have",
+            ),
+            (
+                |ledger| {
+                    ledger.quiet_says.push(QuietSay {
+                        discovery: "PLA-2d".into(),
+                        area: Area::War,
+                        use_id: "PLA-2d.Horizon".into(),
+                        day: 1,
+                    });
+                },
+                "the save holds use PLA-2d.Horizon, which this game does not have",
             ),
         ];
         for (damage, refused) in damages {

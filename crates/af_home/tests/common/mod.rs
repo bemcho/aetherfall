@@ -110,7 +110,8 @@ impl Script {
     }
 
     /// At a dawn, the first job its hall offers for each free Bench: Bench 2 always has the nets,
-    /// and Bench 1 the uses still to ready, then nothing (owner decision R-HALL).
+    /// and Bench 1 the uses still to ready, then nothing (owner decision R-HALL). The script
+    /// leaves the second topic alone.
     fn new_jobs(&self) -> Vec<HomeAction> {
         if !self.takes_new_jobs || tick_of_day(self.sim.tick()) != 0 {
             return vec![];
@@ -118,7 +119,8 @@ impl Script {
         let benches = self.sim.ledger().benches.iter().map(|bench| bench.id);
         benches
             .filter_map(|bench| {
-                let job = self.sim.offers(bench).into_iter().next()?;
+                let mut offers = self.sim.offers(bench).into_iter();
+                let job = offers.find(|job| !matches!(job, JobChoice::Research { .. }))?;
                 Some(HomeAction::Assign { bench, job })
             })
             .collect()

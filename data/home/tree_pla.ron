@@ -91,5 +91,5 @@
           measures: [(Ground, 3, Perm), (Hearth, -1, Perm)], // V2 L3398
           gains: "The relics are battered less; this Year's salt is not burned at home, and the storm has been pushed for the first time.", // V2 L3398
           prop: Scaffold, mark: None, sounding: false, keel_part: None), // V2 L3398
-     ], first_playable: DataOnly), // V2 L3381
+     ], first_playable: Researchable), // V2 L3381; owner 24/12/2026
 ]

@@ -4,11 +4,13 @@
 use super::{
     HomeScene, HomeSystems, LiveLabel,
     driver::{HomeGame, HomeLook},
+    hud_format::whole_aether,
     layout::{Place, TableLayout},
     scene::{
-        PROP_GREY, box_size, grounded_box, label_at, mesh_box, outline_bars, place_roof, plot_top,
+        CaseSpot, PROP_GREY, box_size, grounded_box, label_at, mesh_box, outline_bars, place_roof,
+        plot_top, proved_findings, sealed_case_spot,
     },
-    text::{HomeText, area_name},
+    text::{HomeText, area_name, use_line},
 };
 use crate::{AppState, ui_theme::UiTheme};
 use af_cards::{
@@ -18,7 +20,7 @@ use af_cards::{
 use af_home::{
     data::HomeData,
     ids::{BenchId, PlotId},
-    jobs::JobChoice,
+    jobs::{self, JobChoice},
     ledger::{DiscoveryState, Job, Project},
     sim::HomeSim,
     time::BenchDays,
@@ -48,7 +50,8 @@ pub struct HallLine {
 pub fn hall_lines(sim: &HomeSim, text: &HomeText, segments: u16) -> [HallLine; 2] {
     let ledger = sim.ledger();
     let data = sim.data();
-    let research_bench = BenchId(data.jobs.long_count.bench);
+    let research_bench = BenchId(data.jobs.research.bench);
+    let case_waits = sealed_case_spot(ledger, data) == Some(CaseSpot::BenchHall);
 
     ledger.benches.map(|bench| {
         let project = bench.project.map(|id| &ledger.projects[&id]).or_else(|| {
@@ -82,8 +85,7 @@ pub fn hall_lines(sim: &HomeSim, text: &HomeText, segments: u16) -> [HallLine; 2
             bench: bench.id,
             line,
             ring_lit,
-            case: bench.id == BenchId(0)
-                && ledger.discoveries.get("PLA-2c") == Some(&DiscoveryState::Proved),
+            case: bench.id == BenchId(0) && case_waits,
         }
     })
 }
@@ -329,7 +331,8 @@ impl ShelfPainter<'_, '_> {
 }
 
 /// One card on the tree wall: its id and tier, name, state in words, the common use's text and
-/// the areas its uses name (M10 Task 11, MOCK TreeWall).
+/// the areas its uses name (M10 Task 11, MOCK TreeWall). A card that can be picked up also says
+/// what each area gets from it (`brings`, one line per area), so the player sees that first.
 #[derive(Debug, PartialEq, Eq)]
 pub struct CardView {
     pub id: String,
@@ -338,6 +341,7 @@ pub struct CardView {
     pub state_line: String,
     pub body: String,
     pub areas: Vec<Area>,
+    pub brings: Vec<(Area, String)>,
     pub can_pick_up: bool,
 }
 
@@ -367,15 +371,25 @@ pub fn is_locked(data: &HomeData, discovery: &str) -> bool {
         .is_some_and(|entry| entry.first_playable == Playable::DataOnly)
 }
 
-/// The Tier 2 header, with Long Count's price and length from its tree row.
-pub fn tier2_header(data: &HomeData, text: &HomeText) -> String {
-    let long_count = data
-        .entry(&data.jobs.long_count.discovery)
-        .expect("validated research row");
-    let cost = long_count.cost.expect("a researched discovery has a cost");
+/// The Tier 2 header: what a tier 2 card that a Bench can research costs today, every discount
+/// off, and the bench-days it takes if it starts today.
+pub fn tier2_header(sim: &HomeSim, text: &HomeText) -> String {
+    let card = sim
+        .data()
+        .tree
+        .iter()
+        .find(|entry| entry.tier == 2 && entry.first_playable == Playable::Researchable)
+        .expect("a tier 2 card can be researched");
+    let research = Job::Research {
+        discovery: card.id.clone(),
+    };
+    let days = jobs::needed(sim.data(), &research, sim.tables_in_effect());
     text.line("tree_wall.tier2")
-        .replace("{aether}", &cost.aether.to_string())
-        .replace("{days}", &cost.bench_days.to_string())
+        .replace(
+            "{aether}",
+            &whole_aether(sim.research_price(&card.id)).to_string(),
+        )
+        .replace("{days}", &days.to_string())
 }
 
 /// A drop target's name: "Bench 1 - Bench hall 1".
@@ -386,6 +400,7 @@ pub fn target_name(bench: BenchId, text: &HomeText) -> String {
 
 fn card_view(sim: &HomeSim, entry: &TreeEntry, text: &HomeText) -> CardView {
     let state = sim.ledger().discoveries[&entry.id];
+    let can_pick_up = can_pick_up(sim, &entry.id);
     CardView {
         id: entry.id.clone(),
         name: entry.name.clone(),
@@ -393,8 +408,25 @@ fn card_view(sim: &HomeSim, entry: &TreeEntry, text: &HomeText) -> CardView {
         state_line: card_state_line(sim, entry, state, text),
         body: entry.common_use.first_use.clone(),
         areas: card_areas(entry, state),
-        can_pick_up: can_pick_up(sim, &entry.id),
+        brings: if can_pick_up {
+            area_brings(entry, sim.data(), text)
+        } else {
+            Vec::new()
+        },
+        can_pick_up,
     }
+}
+
+/// "War: Guard +2, counted in battles later", one line for each of the card's uses.
+fn area_brings(entry: &TreeEntry, data: &HomeData, text: &HomeText) -> Vec<(Area, String)> {
+    entry
+        .uses
+        .iter()
+        .map(|row| {
+            let gets = use_line("tree_brings", row, data, text);
+            (row.area, format!("{}: {gets}", area_name(row.area, text)))
+        })
+        .collect()
 }
 
 /// The card's state in words, so dim colour is only a second cue (V3 L422).
@@ -415,7 +447,26 @@ fn card_state_line(
         | DiscoveryState::Sealed
         | DiscoveryState::Docketed
         | DiscoveryState::Weighed
-        | DiscoveryState::Covenanted => text.line("tree_wall.proved").to_owned(),
+        | DiscoveryState::Covenanted => proved_line(sim, &entry.id, text),
+    }
+}
+
+/// The Month's one sealed case holds the first finding proved; a later one names the area it was
+/// settled for, or says that its use is still to be chosen.
+fn proved_line(sim: &HomeSim, discovery: &str, text: &HomeText) -> String {
+    let ledger = sim.ledger();
+    if proved_findings(ledger, sim.data()).next() == Some(discovery) {
+        return text.line("tree_wall.proved").to_owned();
+    }
+    let settled = ledger
+        .quiet_says
+        .iter()
+        .find(|say| say.discovery == discovery);
+    match settled {
+        Some(say) => text
+            .line("tree_wall.proved_used_for")
+            .replace("{area}", area_name(say.area, text)),
+        None => text.line("tree_wall.proved_use_at_dawn").to_owned(),
     }
 }
 
@@ -466,13 +517,18 @@ mod tests {
     use af_home::{
         command::HomeAction,
         sim::HomeSetup,
-        testkit::{act, act_nothing, dismiss_start_card, home, home_with, run_to_tick, start_day1},
+        testkit::{
+            act, act_nothing, carried, dismiss_start_card, home, home_with, run_to_tick,
+            start_day1, to_covenant,
+        },
         time::{HomeTick, dawn_of, dusk_of},
     };
 
     use af_cards::testkit::test_pack;
+    use af_sim::ids::Faction;
 
     use crate::home::{
+        cards::card_homes::quiet_say_sim,
         driver::HomePack,
         home_app_mounting,
         layout::builtin_table,
@@ -496,7 +552,7 @@ mod tests {
     const STORM_SALT: usize = 6;
 
     #[test]
-    fn the_tree_wall_lists_seven_cards_and_only_long_count_can_be_picked_up() {
+    fn the_tree_wall_lists_seven_cards_and_the_two_topics_can_be_picked_up() {
         let mut sim = home();
         dismiss_start_card(&mut sim);
         let text = HomeText::builtin().unwrap();
@@ -514,7 +570,7 @@ mod tests {
             .filter(|card| card.can_pick_up)
             .map(|card| card.id.as_str())
             .collect();
-        assert_eq!(pickable, ["PLA-2c"]);
+        assert_eq!(pickable, ["PLA-2c", "PLA-2d"]);
 
         let held = &cards[0];
         assert_eq!(held.state_line, text.line("tree_wall.held"));
@@ -530,8 +586,57 @@ mod tests {
             [Area::People, Area::Planet, Area::Science]
         );
         let storm_salt = &cards[STORM_SALT];
-        assert_eq!(storm_salt.state_line, text.line("tree_wall.locked"));
+        assert_eq!(storm_salt.state_line, text.line("tree_wall.open"));
         assert_eq!(storm_salt.areas, [Area::War, Area::Science, Area::Planet]);
+        assert!(held.brings.is_empty());
+    }
+
+    #[test]
+    fn a_card_that_can_be_picked_up_says_what_each_area_gets_first() {
+        let mut sim = home();
+        dismiss_start_card(&mut sim);
+        let text = HomeText::builtin().unwrap();
+        let cards = tree_cards(&sim, &text);
+
+        let areas = |card: &CardView| card.brings.iter().map(|(area, _)| *area).collect();
+        let long_count_areas: Vec<Area> = areas(&cards[LONG_COUNT]);
+        assert_eq!(long_count_areas, cards[LONG_COUNT].areas);
+        let lines: Vec<&str> = cards[STORM_SALT]
+            .brings
+            .iter()
+            .map(|(_, line)| line.as_str())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "War: Guard +2, counted in battles later",
+                "Science: A question costs 180 Aether, not 200",
+                "Planet: Hearth -1, Aether -1 a day, counted later: Ground +3",
+            ]
+        );
+    }
+
+    #[test]
+    fn only_the_cased_finding_names_the_sealed_case() {
+        let sim = quiet_say_sim();
+        let cards = tree_cards(&sim, &HomeText::builtin().unwrap());
+        let state_of = |id: &str| {
+            let card = cards.iter().find(|card| card.id == id).unwrap();
+            card.state_line.clone()
+        };
+        assert_eq!(
+            state_of("PLA-2c"),
+            "Proved: the sealed case is at Bench 1's hall"
+        );
+        assert_eq!(state_of("PLA-2d"), "Proved. You choose its use at dawn.");
+    }
+
+    #[test]
+    fn a_second_finding_names_the_area_it_is_used_for() {
+        let mut sim = quiet_say_sim();
+        act(&mut sim, HomeAction::NameQuietArea { area: Area::War });
+        let cards = tree_cards(&sim, &HomeText::builtin().unwrap());
+        assert_eq!(cards[STORM_SALT].state_line, "Proved, used for War");
     }
 
     #[test]
@@ -556,10 +661,21 @@ mod tests {
         let sim = home();
         let text = HomeText::builtin().unwrap();
         assert_eq!(
-            tier2_header(sim.data(), &text),
+            tier2_header(&sim, &text),
             "Tier 2 - an open card costs 200 Aether, 10 bench-days"
         );
         assert_eq!(target_name(BenchId(1), &text), "Bench 2 - Bench hall 2");
+    }
+
+    #[test]
+    fn the_tier_2_header_counts_season_tables_bench_days() {
+        let mut sim = home();
+        // Ironcrown carries the People Tender and names Science: Season Tables is built.
+        to_covenant(&mut sim, Area::People, carried(Faction::Ironcrown));
+        assert_eq!(
+            tier2_header(&sim, &HomeText::builtin().unwrap()),
+            "Tier 2 - an open card costs 200 Aether, 8 bench-days"
+        );
     }
 
     #[test]

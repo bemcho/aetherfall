@@ -1,4 +1,4 @@
-use af_cards::use_row::Area;
+use af_cards::{pack::SlicePack, testkit::test_pack, use_row::Area};
 use af_home::{
     command::{HomeAction, HomeCommand, HomeEvent, HomeRefusal, Prompt},
     data::HomeData,
@@ -6,12 +6,17 @@ use af_home::{
     jobs::JobChoice,
     ledger::{DiscoveryState, Job},
     sim::{HomeSetup, HomeSim},
-    testkit::SAY_FIXTURE_UNTIL,
-    time::{DayPhase, HomeTick, TICKS_PER_DAY, dawn_of, dusk_of},
-    trace::{HOME_LAYOUT_VERSION, HomeLog, home_hashes_text, replay_steps, run_log, run_to_block},
+    testkit::{SAY_FIXTURE_UNTIL, report},
+    time::{Day, DayPhase, HomeTick, TICKS_PER_DAY, dawn_of, dusk_of},
+    trace::{
+        HOME_LAYOUT_VERSION, HomeLog, home_hashes_text, pack_for_log, replay_steps, run_log,
+        run_to_block,
+    },
+    weighing::WeighingReport,
 };
-use af_sim::fixed::aether;
+use af_sim::fixed::{Aether60, aether};
 use af_sim::ids::Faction;
+use af_sim::outcome::EndReason;
 use af_sim::trace::{assert_lines_match, print_recording, read_fixture};
 use std::{fs, path::Path};
 
@@ -314,17 +319,27 @@ fn tender_fixture_log(area: Area) -> HomeLog {
 struct Recorder {
     sim: HomeSim,
     log: HomeLog,
+    /// The purse at each day it was noted.
+    purses: Vec<(Day, Aether60)>,
 }
 impl Recorder {
     fn new() -> Self {
+        Self::on(None)
+    }
+    fn on(pack: Option<SlicePack>) -> Self {
         let data = HomeData::builtin().unwrap();
         let setup = HomeSetup {
             age_seed: 1,
             fast_from_start: false,
         };
-        let log = HomeLog::new(data.hash(), None, setup);
-        let sim = HomeSim::new(data, &log.setup, None).unwrap();
-        Self { sim, log }
+        let pack_hash = pack.as_ref().map(|pack| pack.pack.content_hash.clone());
+        let log = HomeLog::new(data.hash(), pack_hash, setup);
+        let sim = HomeSim::new(data, &log.setup, pack).unwrap();
+        Self {
+            sim,
+            log,
+            purses: vec![],
+        }
     }
     /// Plays `actions` at the current tick and keeps them; none may be refused.
     fn act(&mut self, actions: &[HomeAction]) {
@@ -352,6 +367,15 @@ impl Recorder {
             assert!(!self.sim.blocked(), "blocked at tick {}", self.sim.tick());
             self.sim.step(&[]);
         }
+    }
+    fn note_purse(&mut self) {
+        self.purses.push((self.sim.day(), self.sim.ledger().aether));
+    }
+    /// Runs the dawn step of `day`, plays `actions` then and notes the purse.
+    fn at_dawn(&mut self, day: Day, actions: &[HomeAction]) {
+        self.run_to_tick(dawn_of(day) + 1);
+        self.act(actions);
+        self.note_purse();
     }
 }
 
@@ -440,9 +464,10 @@ fn assert_golden(name: &str, until: HomeTick, hash_lines: usize) {
         "home state layout changed: run `af-headless home-rerecord --all` in its own commit"
     );
     assert_eq!(lines.len(), hash_lines, "{name}");
+    let pack = pack_for_log(&log, Some(test_pack())).unwrap();
     assert_lines_match(
         &lines,
-        &run_log(HomeData::builtin().unwrap(), None, &log, until),
+        &run_log(HomeData::builtin().unwrap(), pack, &log, until),
     );
 }
 fn golden(area: Area) {
@@ -510,12 +535,12 @@ fn golden_say_close_shorten() {
 fn golden_say_draw() {
     golden_say("say_draw");
 }
-/// One hash line every 60 ticks up to the dusk of day 46 (10,800 / 60).
-const FREE_USE_HASH_LINES: usize = 180;
+/// One hash line every 60 ticks up to the close on day 46 (10,800 / 60).
+const WHOLE_MONTH_HASH_LINES: usize = 180;
 /// Replays `free_use_close` (recorded by `free_use_close::record_free_use`) to the Month's close.
 #[test]
 fn golden_free_use_close() {
-    assert_golden("free_use_close", dusk_of(46), FREE_USE_HASH_LINES);
+    assert_golden("free_use_close", dusk_of(46), WHOLE_MONTH_HASH_LINES);
 }
 /// One hash line every 60 ticks up to the dawn of day 43 (10,080 / 60).
 const EVENTS_HASH_LINES: usize = 168;
@@ -534,4 +559,245 @@ fn golden_events_every_choice_b() {
 #[test]
 fn golden_events_every_choice_c() {
     golden_events("events_every_choice_c");
+}
+
+/// A Month with both topics: `first` goes to the Weighing, `second` to a Quiet Say.
+struct TwoTopics {
+    fixture: &'static str,
+    first: (&'static str, Area),
+    second: (&'static str, Area),
+    /// Whole Aether after the actions of each day on which the purse is read.
+    purses: [(Day, i64); 14],
+}
+
+const LONG_COUNT: &str = "PLA-2c";
+const STORM_SALT: &str = "PLA-2d";
+
+/// The purses are those of `reports/two-topics/months.py`, with 150 Aether from the battle.
+const TWO_TOPICS_FOUR_AIMS: TwoTopics = TwoTopics {
+    fixture: "two_topics_four_aims",
+    first: (LONG_COUNT, Area::People),
+    second: (STORM_SALT, Area::War),
+    purses: [
+        (1, 200),
+        (10, 410),
+        (11, 210),
+        (15, 270),
+        (16, 435),
+        (16, 435),
+        (19, 459),
+        (21, 365),
+        (24, 379),
+        (30, 467),
+        (33, 581),
+        (38, 671),
+        (42, 788),
+        (46, 920),
+    ],
+};
+
+/// Weighed Salt, said at the Weighing, makes the question cost 180 instead of 200.
+const STORM_SALT_FIRST: TwoTopics = TwoTopics {
+    fixture: "storm_salt_first",
+    first: (STORM_SALT, Area::Science),
+    second: (LONG_COUNT, Area::People),
+    purses: [
+        (1, 200),
+        (10, 410),
+        (11, 210),
+        (15, 270),
+        (16, 435),
+        (16, 435),
+        (19, 450),
+        (21, 370),
+        (24, 384),
+        (30, 472),
+        (33, 586),
+        (38, 676),
+        (42, 793),
+        (46, 925),
+    ],
+};
+
+const BENCH_1: BenchId = BenchId(0);
+const BENCH_2: BenchId = BenchId(1);
+
+fn research(discovery: &str) -> HomeAction {
+    HomeAction::Assign {
+        bench: BENCH_1,
+        job: JobChoice::Research {
+            discovery: discovery.into(),
+        },
+    }
+}
+
+fn mend_the_nets() -> HomeAction {
+    HomeAction::Assign {
+        bench: BENCH_2,
+        job: JobChoice::MendingNets,
+    }
+}
+
+fn answer(id: &str, choice: &str) -> HomeAction {
+    HomeAction::AnswerEvent {
+        id: id.into(),
+        choice: choice.into(),
+        bench: None,
+        project: None,
+    }
+}
+
+/// The answer that sends Bench 2's crew.
+fn send_the_crew(id: &str, choice: &str) -> HomeAction {
+    HomeAction::AnswerEvent {
+        id: id.into(),
+        choice: choice.into(),
+        bench: Some(BENCH_2),
+        project: None,
+    }
+}
+
+/// Carried by the Tidewardens with 150 Aether to carry home.
+fn loot_report() -> WeighingReport {
+    report(
+        Some(Faction::Tidewardens),
+        EndReason::CommandCore,
+        (1050, 450),
+        (3, 2),
+        (2, 3),
+        (150, 300),
+    )
+}
+
+/// Days 1 to 11: the first topic proved and filed, the second on Bench 1.
+fn research_both(home: &mut Recorder, month: &TwoTopics) {
+    home.run_to_tick(1);
+    home.act(&[
+        HomeAction::Dismiss(Prompt::StartCard),
+        research(month.first.0),
+    ]);
+    home.note_purse();
+    home.run_to_tick(dusk_of(10) + 1);
+    home.act(&[HomeAction::FileTender {
+        area: month.first.1,
+    }]);
+    home.note_purse();
+    home.at_dawn(11, &[research(month.second.0)]);
+}
+
+/// The Call of day 15 and the Weighing of day 16.
+fn weigh_the_first(home: &mut Recorder) {
+    run_to_block(&mut home.sim, TICKS_PER_DAY * 5);
+    home.act(&[HomeAction::GoToWeighing]);
+    home.note_purse();
+    run_to_block(&mut home.sim, TICKS_PER_DAY);
+    home.act(&[HomeAction::RecordWeighing(loot_report())]);
+    home.note_purse();
+    home.act(&[HomeAction::Dismiss(Prompt::Say)]);
+    home.note_purse();
+}
+
+/// Days 19 and 21: the second topic settled, the question funded and one greenhouse placed.
+fn settle_the_second(home: &mut Recorder, month: &TwoTopics) {
+    home.at_dawn(19, &[answer("proof-hall-failure", "pay")]);
+    let question = HomeAction::Assign {
+        bench: BENCH_1,
+        job: JobChoice::AskQuestion {
+            tag: "weather".into(),
+        },
+    };
+    let actions = [
+        HomeAction::NameQuietArea {
+            area: month.second.1,
+        },
+        question,
+        HomeAction::PlaceShelf { plot: PlotId(0) },
+        mend_the_nets(),
+    ];
+    home.at_dawn(21, &actions);
+}
+
+/// Days 24 to 46: the events paid or crewed, the nets kept busy and the Month closed.
+fn see_the_month_out(home: &mut Recorder) {
+    home.at_dawn(24, &[answer("fever-on-a-terrace", "courier")]);
+    home.at_dawn(30, &[send_the_crew("mist-net-tear", "mend")]);
+    home.at_dawn(33, &[mend_the_nets()]);
+    home.at_dawn(38, &[send_the_crew("lantern-bloom", "nets")]);
+    home.run_to_tick(dawn_of(42) + 1);
+    let give_the_nets_two_days = HomeAction::AnswerEvent {
+        id: "old-script-found".into(),
+        choice: "give".into(),
+        bench: None,
+        project: home.sim.ledger().benches[1].project,
+    };
+    home.at_dawn(42, &[give_the_nets_two_days]);
+    run_to_block(&mut home.sim, TICKS_PER_DAY * 5);
+    home.act(&[HomeAction::CloseMonth]);
+    home.note_purse();
+}
+
+fn play_two_topics(month: &TwoTopics) -> Recorder {
+    let mut home = Recorder::on(Some(test_pack()));
+    research_both(&mut home, month);
+    weigh_the_first(&mut home);
+    settle_the_second(&mut home, month);
+    see_the_month_out(&mut home);
+    home
+}
+
+/// The end Hearth, the end Guard and which of the four aims the closed Month met.
+fn board_and_aims(home: &Recorder) -> (i32, i32, Vec<bool>) {
+    let summary = home.sim.summary().expect("the Month is closed");
+    let met = summary.aims.iter().map(|aim| aim.met).collect();
+    (summary.end.hearth, summary.end.guard, met)
+}
+
+fn assert_purses(home: &Recorder, month: &TwoTopics) {
+    let expected = month.purses.map(|(day, whole)| (day, aether(whole)));
+    assert_eq!(home.purses, expected, "{}", month.fixture);
+}
+
+#[test]
+fn two_topics_four_aims_meets_all_four_with_the_purses_of_the_table() {
+    let home = play_two_topics(&TWO_TOPICS_FOUR_AIMS);
+    assert_purses(&home, &TWO_TOPICS_FOUR_AIMS);
+    assert_eq!(board_and_aims(&home), (60, 61, vec![true; 4]));
+}
+
+#[test]
+fn storm_salt_first_reaches_the_purses_of_the_table_and_misses_guard() {
+    let home = play_two_topics(&STORM_SALT_FIRST);
+    assert_purses(&home, &STORM_SALT_FIRST);
+    assert_eq!(
+        board_and_aims(&home),
+        (60, 59, vec![true, false, true, true])
+    );
+}
+
+fn golden_two_topics(month: &TwoTopics) {
+    let committed = fixture(&format!("{}.log", month.fixture));
+    assert_eq!(committed, play_two_topics(month).log.to_text());
+    assert_golden(month.fixture, dusk_of(46), WHOLE_MONTH_HASH_LINES);
+}
+
+#[test]
+fn golden_two_topics_four_aims() {
+    golden_two_topics(&TWO_TOPICS_FOUR_AIMS);
+}
+
+#[test]
+fn golden_storm_salt_first() {
+    golden_two_topics(&STORM_SALT_FIRST);
+}
+
+#[test]
+#[ignore = "prints the two recordings with both topics"]
+fn record_two_topics() {
+    for month in [TWO_TOPICS_FOUR_AIMS, STORM_SALT_FIRST] {
+        let log = play_two_topics(&month).log;
+        let data = HomeData::builtin().unwrap();
+        let lines = run_log(data, Some(test_pack()), &log, dusk_of(46));
+        assert_eq!(lines.len(), WHOLE_MONTH_HASH_LINES);
+        print_fixture(month.fixture, &log, &lines);
+    }
 }

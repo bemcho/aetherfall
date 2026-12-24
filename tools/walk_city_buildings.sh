@@ -14,10 +14,10 @@ fail() {
     exit 1
 }
 
-# Pre-cutover verify f030ceb87dea45e68833d29ea0bd9ff5 on 6e234db1,
-# group 27 lines 17, 34 and 52. Neither value comes from the game under test.
-fixture_sha=7d1a3448cc91c7b563f78a0ba809211ce2f920f737e26cc41c069a2ca0534621
-digest=43696610d6c33818
+# From `af-headless home-rerecord --all` at home layout 9, whose Months were compared with the old
+# rules' day by day. Neither value comes from the game under test.
+fixture_sha=46eb34aa4328e60f5627aa066a3c52bc740d3ed51cc9f80c2b618bb7c96540c6
+digest=ff1ac78a6bc92b18
 
 # Checks the grouped verify and sets the checkout, the walker and the game's inputs.
 buildings_setup() {

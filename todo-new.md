@@ -123,6 +123,20 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ## Medium priority
 
+### The second topic's screens, what stays open (agent4, 24/12/2026)
+
+- [ ] **[agent4]** **Look at the new words in place.** S. Two names can stand over one place (Weighed Salt and Season
+  Tables over Bench 1's hall, Salt-packed Seals over the Watch Stair), and the Tender card's footer is longer and
+  stands below the fold at 1280x720. No picture of the walk shows either. A picture of both → nothing is cut and the
+  owner approves the draft texts in `data/home/text.ron`.
+- [ ] **[agent4]** **"A finding waits for its use" stays as the newest alert after the use is named.** `hud_alerts.rs`.
+  S. Seen in the walk of 24/12/2026 (shot war-built, day 26). `pwq test` → the line goes, or a named use answers it.
+- [ ] **[agent4]** **The Library still names Storm Salt's War use by its pattern id.** `home/reading.rs`. S. It shows
+  "Pattern P-PLA-2d" where the screens of H2 say Salt-packed Seals. `pwq test` → the page shows the name.
+- [ ] **[agent4]** **The arrows on the Quiet Say card also move the camera.** `camera.rs`, `home/cards.rs`. S. The
+  card takes Left and Right for its seals and the camera still pans on them. `pwq test` → the camera holds while the
+  card is open.
+
 ### Stair edge flips from run to run (agent2, 23/12/2026)
 
 - [ ] **[agent2]** In repeated captures of the same pass, pixels at one stair edge differ: up to 226 pixels in a picture,

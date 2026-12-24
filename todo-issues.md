@@ -1629,3 +1629,21 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
   test and never reads above level 5 (`COARSEST_LEVEL`).
 - **Suggested fix:** nothing is sent to Bevy without the owner. When Bevy mends it, look at the
   limit of 5 again: without it a large box could be read from fewer, coarser tiles.
+
+## The RC-09 layout tool refuses to run since the second topic's labels
+
+- **What and how it shows:** `tools/city_layout_rc09.py` pins the checksum of `data/home/table.ron`. The second topic
+  added three labels to that file, so the tool refuses before it does anything. The gate does not run it, so nothing
+  turns red.
+- **Where:** `tools/city_layout_rc09.py`, the `template = release.read(...)` line (161).
+- **Found:** 24/12/2026, task `second-topic`, its second review.
+- **Suggested fix:** the tool is history (RC-09): remove it with its inputs, or leave it and say so at its top. A new
+  pin alone would claim a run that nobody made.
+
+## `pwq test` cannot be asked for the tests of chosen crates
+
+- **What and how it shows:** `pwq test` always runs `cargo test --workspace`. `-p CRATE` after `--` does not narrow
+  it, only a test name does, so a small run of two whole crates cannot be asked for.
+- **Where:** `pwq.json`, phase `test`, and the Dark Factory queue driver that reads it.
+- **Found:** 24/12/2026, task `second-topic`, job `c59753a9`.
+- **Suggested fix:** let the driver take a list of crates and put `-p` in the place of `--workspace`.
