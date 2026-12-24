@@ -209,7 +209,7 @@ fn tell_what_is_missing(city: &NewCity) {
     }
 }
 
-/// Whether `city` lists the maps of a grain, which every stone wears then.
+/// Whether `city` lists the maps of a grain, which all stone but that of the halls and the compass wears then.
 pub(super) fn is_listed(city: &NewCity) -> bool {
     GrainMaps::of_city(Grain::Building, city).is_some()
 }

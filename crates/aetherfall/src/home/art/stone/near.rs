@@ -1,5 +1,5 @@
 //! Which stone is near the camera, and what it wears for that: a mesh with a material for each
-//! [`Reach`] ([`NearAndFar`]) wears the one of its cell that is nearest to a camera ([`Band`]).
+//! [`Reach`] ([`ReachMaterials`]) wears the one for how near its nearest cell is to a camera ([`Band`]).
 //!
 //! Bevy leaves a mesh out while its pipeline is built. So that a change of material never waits for
 //! one, samples keep the pipelines of all three materials ready for every look of the camera
@@ -69,7 +69,9 @@ impl Shape<'_> {
     fn distance_m(&self, eye: Vec3, enough_m: f32) -> Option<f32> {
         let scale = self.placed.scale().abs().min_element();
         if !scale.is_normal() {
-            warn_once!("City joints: a mesh has no usable scale ({scale}), its joints stay deep");
+            warn_once!(
+                "City stone: a mesh has no usable scale ({scale}), it keeps its joints and its grain"
+            );
             return None;
         }
         let point = self.placed.affine().inverse().transform_point3(eye);
@@ -85,13 +87,13 @@ impl Shape<'_> {
 
 /// The materials of a mesh whose source has one for each reach.
 #[derive(Component, Clone, Debug)]
-pub(super) struct NearAndFar {
+pub(super) struct ReachMaterials {
     pub(super) near: Handle<StoneMaterial>,
     pub(super) middle: Handle<StoneMaterial>,
     pub(super) far: Handle<StoneMaterial>,
 }
 
-impl NearAndFar {
+impl ReachMaterials {
     fn of(&self, reach: Reach) -> &Handle<StoneMaterial> {
         match reach {
             Reach::Near => &self.near,
@@ -154,7 +156,7 @@ type Wearers<'w, 's> = Query<
     'w,
     's,
     (
-        &'static NearAndFar,
+        &'static ReachMaterials,
         &'static mut MeshMaterial3d<StoneMaterial>,
         &'static Mesh3d,
         &'static GlobalTransform,
@@ -165,9 +167,9 @@ type Wearers<'w, 's> = Query<
 
 /// A mesh that took stone, or whose place or shape changed.
 type Restless = (
-    With<NearAndFar>,
+    With<ReachMaterials>,
     Or<(
-        Changed<NearAndFar>,
+        Changed<ReachMaterials>,
         Changed<GlobalTransform>,
         Changed<Aabb>,
         Changed<Mesh3d>,
@@ -199,7 +201,7 @@ fn wear_by_nearness(
             };
             eyes.reach_of(&shape, before)
         } else {
-            warn_once!("City joints: nothing is known of a mesh, its joints stay deep");
+            warn_once!("City stone: nothing is known of a mesh, it keeps its joints and its grain");
             Some(Reach::Near)
         };
         if let Some(reach) = wanted.filter(|&reach| reach != before) {
@@ -445,6 +447,47 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn stone_without_a_relief_drops_the_grain_far_off_too() {
+        let mut app = near_app();
+        list_the_grain(&mut app);
+        let rock = mesh_of(&[ENDING_AT_TEN], RenderAssetUsages::default());
+        let rock = piece_of(&mut app, "bank-rock", rock);
+        let camera = camera_at(&mut app, before_it(0.0));
+        switch(&mut app, SurfaceDetail::Procedural);
+        assert!(is_grained(&app, rock), "10 m");
+        assert!(!is_deep(&app, rock), "it has no relief");
+
+        move_camera(&mut app, camera, before_it(-46.0));
+
+        assert!(!is_grained(&app, rock), "56 m");
+        assert_eq!(weathered(&app, rock).base.occlusion_texture, None);
+    }
+
+    #[test]
+    fn with_its_row_off_and_on_again_the_grain_comes_back_within_reach_and_not_far_off() {
+        for (x, comes_back, why) in [
+            (0.0, true, "10 m"),
+            (-30.0, true, "40 m"),
+            (-60.0, false, "70 m"),
+        ] {
+            let mut app = near_app();
+            list_the_grain(&mut app);
+            let piece = piece(&mut app, &[ENDING_AT_TEN]);
+            camera_at(&mut app, before_it(x));
+            switch(&mut app, SurfaceDetail::Procedural);
+            assert_eq!(is_grained(&app, piece), comes_back, "{why} at first");
+
+            app.insert_resource(grain::StoneGrain::Off);
+            app.update();
+            assert!(!is_grained(&app, piece), "{why} with the row off");
+
+            app.insert_resource(grain::StoneGrain::On);
+            app.update();
+            assert_eq!(is_grained(&app, piece), comes_back, "{why} on again");
+        }
+    }
+
+    #[test]
     fn far_off_no_mesh_has_deep_joints_and_near_only_those_in_reach() {
         let mut app = near_app();
         let pieces = [0.0, 100.0, 200.0].map(|x| piece(&mut app, &[patch(x)]));
@@ -462,7 +505,7 @@ pub(super) mod tests {
 
     /// The near and the middle material of `piece`.
     fn materials_of(app: &App, piece: Entity) -> [&StoneMaterial; 2] {
-        let both = app.world().get::<NearAndFar>(piece).expect("materials");
+        let both = app.world().get::<ReachMaterials>(piece).expect("materials");
         let made = app.world().resource::<Assets<StoneMaterial>>();
         [&both.near, &both.middle].map(|handle| made.get(handle).expect("the material"))
     }
@@ -524,7 +567,7 @@ pub(super) mod tests {
 
         assert!(plain_of(&app, piece).is_some());
         assert_eq!(stone_of(&app, piece), None);
-        assert!(app.world().get::<NearAndFar>(piece).is_none());
+        assert!(app.world().get::<ReachMaterials>(piece).is_none());
 
         switch(&mut app, SurfaceDetail::Procedural);
         assert!(is_deep(&app, piece));
@@ -547,7 +590,7 @@ pub(super) mod tests {
     struct Writes(usize);
 
     fn count_writes(
-        written: Query<(), (With<NearAndFar>, Changed<MeshMaterial3d<StoneMaterial>>)>,
+        written: Query<(), (With<ReachMaterials>, Changed<MeshMaterial3d<StoneMaterial>>)>,
         mut writes: ResMut<Writes>,
     ) {
         writes.0 += written.iter().count();
@@ -589,7 +632,7 @@ pub(super) mod tests {
 
         assert_eq!(plain_of(&app, piece), Some(garden.id()));
         assert_eq!(stone_of(&app, piece), None);
-        assert!(app.world().get::<NearAndFar>(piece).is_none());
+        assert!(app.world().get::<ReachMaterials>(piece).is_none());
     }
 
     #[test]

@@ -23,13 +23,13 @@ use super::{
     cells::KnownMeshes,
     city::{CityRoot, HeldForFirstPicture},
     joints::JointSheet,
-    near::NearAndFar,
+    near::ReachMaterials,
 };
 
 /// How small a sample stands: the corners of a floor of 1 km are a millimetre apart.
 const SAMPLE_SCALE: f32 = 1e-6;
 
-/// What tells one pair of samples from another: what picks a piece's pipelines, apart from the
+/// What tells the samples of one kind from another's: what picks a piece's pipelines, apart from the
 /// player's choices, and whether the cover waits for the piece.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Kind {
@@ -68,7 +68,7 @@ pub(super) struct Kinds<'w> {
 
 impl Kinds<'_> {
     /// The kind of a piece, or `None` while nothing is known of its mesh.
-    fn of(&self, mesh: &Mesh3d, both: &NearAndFar, is_held: bool) -> Option<Kind> {
+    fn of(&self, mesh: &Mesh3d, both: &ReachMaterials, is_held: bool) -> Option<Kind> {
         let mesh = self.known.of(mesh.0.id())?;
         let stone = self.stones.get(&both.far)?;
         Some(Kind::of(&mesh.corners, stone, is_held))
@@ -88,8 +88,15 @@ pub(super) struct Sample {
 }
 
 /// The meshes that may be of a kind without samples.
-type Newcomers<'w, 's> =
-    Query<'w, 's, (), (With<NearAndFar>, Or<(Changed<NearAndFar>, Changed<Mesh3d>)>)>;
+type Newcomers<'w, 's> = Query<
+    'w,
+    's,
+    (),
+    (
+        With<ReachMaterials>,
+        Or<(Changed<ReachMaterials>, Changed<Mesh3d>)>,
+    ),
+>;
 
 /// Keeps a sample of each kind of stone in each of its three materials while the joints or the grain
 /// are drawn, and none while neither is.
@@ -100,7 +107,7 @@ pub(super) fn keep_drawn(
     kinds: Kinds,
     newcomers: Newcomers,
     pieces: Query<(
-        &NearAndFar,
+        &ReachMaterials,
         &Mesh3d,
         &PlainMaterial,
         Has<HeldForFirstPicture>,
@@ -235,8 +242,8 @@ mod tests {
 
     /// The materials that `piece` wears by turns.
     fn materials_of(app: &App, piece: Entity) -> HashSet<Handle<StoneMaterial>> {
-        let both = app.world().get::<NearAndFar>(piece).expect("materials");
-        let NearAndFar { near, middle, far } = both.clone();
+        let both = app.world().get::<ReachMaterials>(piece).expect("materials");
+        let ReachMaterials { near, middle, far } = both.clone();
         HashSet::from([near, middle, far])
     }
 
@@ -306,12 +313,12 @@ mod tests {
         let (mut app, _) = sampled_app();
 
         set_joints(&mut app, joints::DeepJoints::Off);
-        assert_eq!(samples(&mut app).len(), 3, "the grain alone");
+        assert_eq!(samples(&mut app).len(), 3, "the grain's row alone");
         app.insert_resource(StoneGrain::Off);
         app.update();
         assert_eq!(samples(&mut app), []);
         set_joints(&mut app, joints::DeepJoints::On);
-        assert_eq!(samples(&mut app).len(), 3, "the joints alone");
+        assert_eq!(samples(&mut app).len(), 3, "the joints' row alone");
 
         switch(&mut app, SurfaceDetail::Classic);
         assert_eq!(samples(&mut app), []);

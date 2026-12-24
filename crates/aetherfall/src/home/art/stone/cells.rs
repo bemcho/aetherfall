@@ -26,7 +26,7 @@ use bevy::{
 use super::{
     grain::{self, Grain},
     joints,
-    near::NearAndFar,
+    near::ReachMaterials,
     stone_map_at,
 };
 use crate::home::art::{
@@ -236,7 +236,9 @@ impl KnownMeshes {
                 self.by_mesh.insert(id, known);
             }
             Err(error) => {
-                warn_once!("City joints: a mesh keeps them deep at every distance: {error}");
+                warn_once!(
+                    "City stone: a mesh keeps its joints and its grain at every distance: {error}"
+                );
             }
         }
         self.spent += started.elapsed();
@@ -331,7 +333,10 @@ fn note_loaded_models(
 }
 
 /// A mesh that has just taken its materials, or another shape.
-type NewlyWorn = (With<NearAndFar>, Or<(Changed<NearAndFar>, Changed<Mesh3d>)>);
+type NewlyWorn = (
+    With<ReachMaterials>,
+    Or<(Changed<ReachMaterials>, Changed<Mesh3d>)>,
+);
 
 /// Looks at the meshes that came another way than as a streamed model, as the gardens'
 /// replacements do. Those stay in the main world.

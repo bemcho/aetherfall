@@ -5,8 +5,9 @@
 //!
 //! A mesh of the city arrives with the glTF loader's `StandardMaterial`. While the detail is on, a
 //! mesh whose colour map is stone takes the `StoneMaterial` of that source instead, so meshes that
-//! shared a material still share one. A source whose joints can be deep has two, with the joints
-//! and without, and a mesh wears the one of its distance from the camera (`near`). While the detail
+//! shared a material still share one. A source whose joints can be deep or that has a grain has
+//! three, with both, with the grain alone and with neither, and a mesh wears the one of its
+//! distance from the camera (`near`). While the detail
 //! is off (`SurfaceDetail::Classic`) no mesh wears it and none is made, so the city is drawn as it
 //! is without this module.
 //!
@@ -56,7 +57,7 @@ use crate::{
 use border::{Border, Borders, IncomingMaps, Seam, Side, WearsBorderMaterial};
 use grain::{Grain, GrainMaps, Grains, StoneGrain};
 use joints::{DeepJoints, JointSheet, Relief, Reliefs};
-use near::NearAndFar;
+use near::ReachMaterials;
 
 #[path = "stone/border.rs"]
 mod border;
@@ -398,7 +399,7 @@ enum SourceStone {
     One(Handle<StoneMaterial>),
     /// Any other has one for each reach: the near one draws the joints and the grain as their rows
     /// say, the middle one only the grain, the far one neither.
-    ByReach(NearAndFar),
+    ByReach(ReachMaterials),
 }
 
 impl SourceStone {
@@ -406,14 +407,14 @@ impl SourceStone {
     fn full(&self) -> &Handle<StoneMaterial> {
         match self {
             Self::One(stone) => stone,
-            Self::ByReach(both) => &both.near,
+            Self::ByReach(stones) => &stones.near,
         }
     }
 
-    fn both(&self) -> Option<&NearAndFar> {
+    fn by_reach(&self) -> Option<&ReachMaterials> {
         match self {
             Self::One(_) => None,
-            Self::ByReach(both) => Some(both),
+            Self::ByReach(stones) => Some(stones),
         }
     }
 
@@ -423,10 +424,10 @@ impl SourceStone {
         joints: DeepJoints,
         grain: StoneGrain,
     ) -> impl Iterator<Item = (&Handle<StoneMaterial>, DeepJoints, StoneGrain)> {
-        let farther = self.both().into_iter().flat_map(move |both| {
+        let farther = self.by_reach().into_iter().flat_map(move |stones| {
             [
-                (&both.middle, DeepJoints::Off, grain),
-                (&both.far, DeepJoints::Off, StoneGrain::Off),
+                (&stones.middle, DeepJoints::Off, grain),
+                (&stones.far, DeepJoints::Off, StoneGrain::Off),
             ]
         });
         std::iter::once((self.full(), joints, grain)).chain(farther)
@@ -719,7 +720,7 @@ impl Stones<'_> {
             grain: StoneGrain::Off,
             ..flat.clone()
         };
-        SourceStone::ByReach(NearAndFar {
+        SourceStone::ByReach(ReachMaterials {
             near: self.add(material, variation),
             middle: self.add(material, flat),
             far: self.add(material, bare),
@@ -790,7 +791,7 @@ fn restore_plain(commands: &mut Commands, mesh: Entity, plain: &PlainMaterial, r
         MeshMaterial3d<StoneMaterial>,
         PlainMaterial,
         WearsBorderMaterial,
-        NearAndFar,
+        ReachMaterials,
     )>();
     if !replaced {
         mesh.insert(MeshMaterial3d(plain.0.clone()));
@@ -972,7 +973,7 @@ fn swap_in_stone(
                 MeshMaterial3d<StoneMaterial>,
                 PlainMaterial,
                 WearsBorderMaterial,
-                NearAndFar,
+                ReachMaterials,
             )>();
             continue;
         };
@@ -982,7 +983,7 @@ fn swap_in_stone(
         mesh.remove::<(
             MeshMaterial3d<StandardMaterial>,
             WearsBorderMaterial,
-            NearAndFar,
+            ReachMaterials,
         )>()
         .insert((
             MeshMaterial3d(stone.full().clone()),
@@ -991,8 +992,8 @@ fn swap_in_stone(
         if bordered {
             mesh.insert(WearsBorderMaterial);
         }
-        if let Some(both) = stone.both() {
-            mesh.insert(both.clone());
+        if let Some(stones) = stone.by_reach() {
+            mesh.insert(stones.clone());
         }
     }
 }
