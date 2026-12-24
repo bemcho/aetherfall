@@ -17,7 +17,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from check_city_full_release import R8E1_KTX2, TIERS, decode, read, require, vector
+from check_city_full_release import R8E2_KTX2, TIERS, decode, read, require, vector
 
 
 class Release(NamedTuple):
@@ -33,9 +33,9 @@ class Release(NamedTuple):
 CONTROL = Release("51e4bd7815ca056a58159a32fd597850a29e6a9fdc678ca3416ee07ce239ff32",
                   "a7517b233db4577be3f9af35bc6bebd793f792250412a98428e8e8643d600e68",
                   "release-51e4bd78/parts.json", 190)
-# The installed compressed R8e1, with its one flow file outside the 191 parts.
-CANAL = Release(R8E1_KTX2.pins["threshold/placement.json"], R8E1_KTX2.register,
-                "release-2c4e6706/parts.json", 191, R8E1_KTX2.pins["water/flow.glb"], 3_572_996)
+# The installed compressed R8e2, with its one flow file outside the 192 parts.
+CANAL = Release(R8E2_KTX2.pins["threshold/placement.json"], R8E2_KTX2.register,
+                "release-2c4e6706/parts.json", 192, R8E2_KTX2.pins["water/flow.glb"], 3_572_996)
 PLACEMENT = CONTROL.placement
 MAP = "7ab06633ecf502fa233f1d75ebaf53a45a0b5da939ff41d658ade2a264ae41be"
 # Two surfaces closer than this flicker against each other at the 40 m canal view.
@@ -298,10 +298,28 @@ def node_placed(points, node):
     return scaled @ turn.T + node_numbers(node, "translation", (0, 0, 0))
 
 
+def matrices_above(doc):
+    """The matrix above each node that hangs under one, by the node's index. A node with a matrix
+    holds only children, and hangs under no other."""
+    above = {}
+    for node in doc["nodes"]:
+        if "matrix" not in node:
+            continue
+        require(set(node) <= {"name", "matrix", "children"}, "unexpected node transform")
+        # glTF writes a matrix column by column.
+        matrix = node_numbers(node, "matrix", np.eye(4).reshape(-1)).reshape(4, 4).T
+        require(np.array_equal(matrix[3], (0, 0, 0, 1)), "invalid node matrix")
+        for child in node.get("children", []):
+            require(child not in above and "matrix" not in item(doc["nodes"], child),
+                    "nested node transform")
+            above[child] = matrix
+    return above
+
+
 def glb_triangles(raw, translation=(0.0, 0.0, 0.0)):
     """Every triangle of every mesh node of a GLB, placed by its node's translation, rotation and
-    scale (a matrix or a child node is refused), then moved by `translation` (east, up, south) in
-    metres."""
+    scale and by the matrix it may hang under (any other nesting is refused), then moved by
+    `translation` (east, up, south) in metres."""
     magic, version, total, length, kind = struct.unpack_from("<4sIII4s", raw)
     require((magic, version, total, kind) == (b"glTF", 2, len(raw), b"JSON"), "GLB header")
     end = 20 + length
@@ -310,7 +328,10 @@ def glb_triangles(raw, translation=(0.0, 0.0, 0.0)):
     data = memoryview(raw)[end + 8:end + 8 + size]
     require(kind == b"BIN\0", "GLB buffer")
     result = []
-    for node in doc["nodes"]:
+    above = matrices_above(doc)
+    for index, node in enumerate(doc["nodes"]):
+        if "matrix" in node:
+            continue
         require(set(node) <= {"mesh", "name", "translation", "rotation", "scale"},
                 "unexpected node transform")
         if "mesh" not in node:
@@ -320,8 +341,10 @@ def glb_triangles(raw, translation=(0.0, 0.0, 0.0)):
             positions = accessor(doc, data, primitive["attributes"]["POSITION"], True).astype(float)
             indices = accessor(doc, data, primitive["indices"], False).reshape(-1)
             require(indices.max() < len(positions), "invalid index")
-            placed = node_placed(positions[indices], node) + np.asarray(translation, float)
-            result.append(placed.reshape(-1, 3, 3))
+            placed = node_placed(positions[indices], node)
+            if index in above:
+                placed = placed @ above[index][:3, :3].T + above[index][:3, 3]
+            result.append((placed + np.asarray(translation, float)).reshape(-1, 3, 3))
     return np.concatenate(result) if result else np.zeros((0, 3, 3))
 
 

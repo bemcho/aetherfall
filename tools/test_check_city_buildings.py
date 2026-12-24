@@ -149,6 +149,36 @@ class PlacedNodes(unittest.TestCase):
                 glb_triangles(level_glb(**node))
 
 
+def window_glb(*nodes):
+    """The LEVEL triangle of node 0 under node 1: a quarter turn about up, wide by 2, then moved."""
+    matrix = [0, 0, -2, 0, 0, 1, 0, 0, 1, 0, 0, 0, 5, 7, 9, 1]
+    return triangle(corners=LEVEL, nodes=[
+        {"mesh": 0}, {"name": "hall.window-00", "matrix": matrix, "children": [0]}, *nodes])
+
+
+class TurnedWindows(unittest.TestCase):
+    """The tall windows hang their meshes under a node with a matrix, one level deep."""
+
+    def test_a_mesh_under_a_matrix_is_turned_and_moved_once(self):
+        np.testing.assert_allclose(glb_triangles(window_glb(), (100, 0, 0)),
+                                   [[(105, 7, 9), (105, 7, -11), (115, 7, 9)]], atol=1e-6)
+
+    def test_a_matrix_under_a_matrix_is_refused(self):
+        upper = {"matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], "children": [1]}
+        with self.assertRaisesRegex(ValueError, "nested"):
+            glb_triangles(window_glb(upper))
+
+    def test_a_mesh_under_two_matrices_is_refused(self):
+        second = {"matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], "children": [0]}
+        with self.assertRaisesRegex(ValueError, "nested"):
+            glb_triangles(window_glb(second))
+
+    def test_a_matrix_that_is_no_placement_is_refused(self):
+        flat = {"matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2], "children": []}
+        with self.assertRaisesRegex(ValueError, "matrix"):
+            glb_triangles(window_glb(flat))
+
+
 class CanalOfMovedNodes(unittest.TestCase):
     """The whole canal check on a small release whose flow and one bed stand by their nodes."""
 
@@ -182,9 +212,9 @@ class CanalOfMovedNodes(unittest.TestCase):
 
 
 class InstalledRelease(unittest.TestCase):
-    def test_the_installed_r8e1_passes_the_canal_check(self):
+    def test_the_installed_r8e2_passes_the_canal_check(self):
         data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-        city = data / "aetherfall/release-2c4e6706-r8e1/city"
+        city = data / "aetherfall/release-2c4e6706-r8e2/city"
         if not city.is_dir():
             self.skipTest(f"private city missing: {city}")
         output = io.StringIO()
@@ -202,18 +232,18 @@ class Pins(unittest.TestCase):
         self.assertEqual(check_city_buildings.CONTROL.register_path, "release-51e4bd78/parts.json")
         self.assertEqual(check_city_buildings.CONTROL.parts, 190)
 
-    def test_the_canal_check_reads_the_installed_r8e1_ktx2_and_its_one_flow_file(self):
+    def test_the_canal_check_reads_the_installed_r8e2_ktx2_and_its_one_flow_file(self):
         canal = check_city_buildings.CANAL
-        self.assertEqual(canal.placement, "c714d59311f9904ce129e258aa8880fb45ec448de0ba62c9597bc4f941da3588")
-        self.assertEqual(canal.register, "1557caca2d2294f56873bbd959e3703ce6924d3e709faeb0eeff3f9bedad18b1")
+        self.assertEqual(canal.placement, "6f3a938e74028045f88062e33d83dcc30fc2eae8e4a1acbd66275bce17e97c07")
+        self.assertEqual(canal.register, "5ead398bf5f1306ffae9055895a3619a72b81fed4028a3b1d60c972946cd68e3")
         self.assertEqual(canal.register_path, "release-2c4e6706/parts.json")
-        self.assertEqual(canal.parts, 191)
+        self.assertEqual(canal.parts, 192)
         self.assertEqual((canal.flow_bytes, canal.flow),
                          (3_572_996, "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58"))
         self.assertEqual((canal.placement, canal.register, canal.flow),
-                         (full_release.R8E1_KTX2.pins["threshold/placement.json"],
-                          full_release.R8E1_KTX2.register,
-                          full_release.R8E1_KTX2.pins["water/flow.glb"]))
+                         (full_release.R8E2_KTX2.pins["threshold/placement.json"],
+                          full_release.R8E2_KTX2.register,
+                          full_release.R8E2_KTX2.pins["water/flow.glb"]))
         self.assertNotIn("replaced", check_city_buildings.Release._fields)
 
 
