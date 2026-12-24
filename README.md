@@ -26,10 +26,10 @@ command-line tools opens. Run the command again when that window is done.
 If you already have the source, run `sh install.sh` in its folder.
 
 The script says what is missing and asks before it installs any tool. The city is
-a 1.9 GB download (the script counts it as 1.8 GB) and 3.5 GB unpacked. Keep
-about 6 GB free for the city, and several GB more for the first build, which
-takes long. At the end it asks, one by one, whether to delete downloaded city
-archives, other city versions and build leftovers. Enter means no. Saves and
+a 2.5 GB download and 4.1 GB unpacked. Keep about 10 GB free for the city, as the
+download is also joined and unpacked, and several GB more for the first build,
+which takes long. At the end it asks, one by one, whether to delete downloaded
+city archives, other city versions and build leftovers. Enter means no. Saves and
 settings are never touched.
 
 If anything stops, run it again: it goes on where it was. To update, run `git pull`
@@ -66,16 +66,21 @@ arguments after `--` with any of these commands.
 ### The city files
 
 The models of the city and its gardens are not in this repository. They come as
-one archive. Download `aetherfall-city-r8b.zip` from the
-[city-r8b release](https://github.com/bemcho/aetherfall/releases/tag/city-r8b).
-With the archive in your Downloads folder, run `sh tools/install_city.sh` (Windows:
+one archive in two pieces. Download `aetherfall-city-r8e1.zip.1` and
+`aetherfall-city-r8e1.zip.2` from the
+[city-r8e1 release](https://github.com/bemcho/aetherfall/releases/tag/city-r8e1)
+and join them in your Downloads folder. On macOS and Linux:
+`cat aetherfall-city-r8e1.zip.1 aetherfall-city-r8e1.zip.2 > aetherfall-city-r8e1.zip`.
+On Windows, in the Command Prompt:
+`copy /b aetherfall-city-r8e1.zip.1+aetherfall-city-r8e1.zip.2 aetherfall-city-r8e1.zip`.
+With the joined archive in your Downloads folder, run `sh tools/install_city.sh` (Windows:
 `powershell -ExecutionPolicy Bypass -File tools\install_city.ps1`). If it is
 somewhere else, add its path. The script checks every file and refuses a city
 that belongs to another version of the game.
 
 To install without the script, unpack the archive into the data folder below and
 keep the name of its single folder, so that you end up with
-`aetherfall/release-2c4e6706-r8b/city` and `aetherfall/release-2c4e6706-r8b/gardens`.
+`aetherfall/release-2c4e6706-r8e1/city` and `aetherfall/release-2c4e6706-r8e1/gardens`.
 
 | System | Data folder |
 |---|---|
@@ -105,7 +110,8 @@ The current version has not been tried on a Mac yet.
 2. Delete the data folder (table above). It holds the city, your settings and your
    saves. **This deletes them.** On macOS an earlier version used
    `~/.local/share/aetherfall`: delete that folder too, if you have it.
-3. Delete `aetherfall-city-r8b.zip` from Downloads, if you put it there.
+3. Delete `aetherfall-city-r8e1.zip` and its two pieces from Downloads, if you put
+   them there.
 4. Only if nothing else uses Rust: `rustup self uninstall`. If Rust stays, remove
    the version the game used with `rustup toolchain uninstall 1.100.0`, unless
    something else needs it. What Cargo downloaded for the game stays in `~/.cargo`.

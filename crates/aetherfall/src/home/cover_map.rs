@@ -13,7 +13,8 @@
 //! A node that turns (`art/turning.rs`) is not taken in the pose its file holds it in but as the
 //! round space it sweeps over a whole turn, so the map stands for every angle of it.
 //!
-//! Of a lantern's levels (`art/lanterns.rs`), which stand in one place, one alone is read.
+//! Of the levels of a lantern or a window (`art/levels.rs`), which stand in one place, one alone is
+//! read.
 //!
 //! `ground.rs` keeps from the same reading where the island ends a look.
 
@@ -34,7 +35,7 @@ use bevy::{
 use super::{
     art::city::HiddenByGardens,
     art::gardens::{GardenDecoration, bending_tree_bounds, is_soil_sheet},
-    art::lanterns::is_in_the_height_map,
+    art::levels::is_in_the_height_map,
     art::turning::TurningParts,
     city_ready,
 };

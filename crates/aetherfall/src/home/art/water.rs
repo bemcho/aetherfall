@@ -56,6 +56,7 @@ pub(in crate::home) use pond_water::{PondMaterial, ponds_pending};
 // Moves to `home/mod.rs` once that file is free.
 #[path = "stone.rs"]
 mod stone;
+pub(super) use stone::release_held_map;
 pub(in crate::home) use stone::{StoneMaterial, border_pending};
 #[cfg(test)]
 pub(in crate::home) use stone::{test_bordered_stone_material, test_stone_material};

@@ -22,6 +22,7 @@ mod art {
         )
     )]
     mod layout;
+    pub(super) mod levels;
     pub(super) mod look;
     pub(super) mod metal;
     pub(super) mod motion;
@@ -38,6 +39,7 @@ mod art {
     pub(super) mod surface;
     pub(super) mod turning;
     pub(super) mod water;
+    pub(super) mod windows;
 }
 #[cfg(test)]
 pub(crate) use art::sky::hold_sky_painting;
@@ -370,7 +372,8 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     art::metal::add(app);
     art::hall_lights::add(app);
     art::turning::add(app);
-    art::lanterns::add(app);
+    art::levels::add(app);
+    art::windows::add(app);
 }
 
 /// F3, temporary and for `--agent-playtest` only (owner, 2026-12-22: obsolete for players). The
