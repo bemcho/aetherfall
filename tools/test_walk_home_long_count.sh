@@ -41,7 +41,7 @@ for path in game.log frames.csv home-long-count-tender_open.png home-long-count-
         exit 1
     fi
 done
-[ "$(cat "$out/data/aetherfall/settings.txt")" = 'game.clouds = off' ]
+printf '%s\n' 'game.clouds = off' 'game.tooltips = off' | diff -u - "$out/data/aetherfall/settings.txt"
 touch "$WALK_TEST_ROOT/runner-called"
 [ "$RUNNER_STATUS" -eq 0 ] || exit "$RUNNER_STATUS"
 if [ "$WRITE_GAME_LOG" = yes ]; then
