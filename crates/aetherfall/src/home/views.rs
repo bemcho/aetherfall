@@ -7,7 +7,8 @@ use super::{
     hud_format::whole_aether,
     layout::{Place, TableLayout},
     scene::{
-        PROP_GREY, box_size, grounded_box, label_at, mesh_box, outline_bars, place_roof, plot_top,
+        CaseSpot, PROP_GREY, box_size, grounded_box, label_at, mesh_box, outline_bars, place_roof,
+        plot_top, sealed_case_spot,
     },
     text::{HomeText, area_name},
 };
@@ -50,6 +51,7 @@ pub fn hall_lines(sim: &HomeSim, text: &HomeText, segments: u16) -> [HallLine; 2
     let ledger = sim.ledger();
     let data = sim.data();
     let research_bench = BenchId(data.jobs.research.bench);
+    let case_waits = sealed_case_spot(ledger, data) == Some(CaseSpot::BenchHall);
 
     ledger.benches.map(|bench| {
         let project = bench.project.map(|id| &ledger.projects[&id]).or_else(|| {
@@ -83,8 +85,7 @@ pub fn hall_lines(sim: &HomeSim, text: &HomeText, segments: u16) -> [HallLine; 2
             bench: bench.id,
             line,
             ring_lit,
-            case: bench.id == BenchId(0)
-                && ledger.discoveries.get("PLA-2c") == Some(&DiscoveryState::Proved),
+            case: bench.id == BenchId(0) && case_waits,
         }
     })
 }
@@ -330,7 +331,8 @@ impl ShelfPainter<'_, '_> {
 }
 
 /// One card on the tree wall: its id and tier, name, state in words, the common use's text and
-/// the areas its uses name (M10 Task 11, MOCK TreeWall).
+/// the areas its uses name (M10 Task 11, MOCK TreeWall). A card that can be picked up also says
+/// what each area gets from it (`brings`, one line per area), so the player sees that first.
 #[derive(Debug, PartialEq, Eq)]
 pub struct CardView {
     pub id: String,
@@ -339,6 +341,7 @@ pub struct CardView {
     pub state_line: String,
     pub body: String,
     pub areas: Vec<Area>,
+    pub brings: Vec<(Area, String)>,
     pub can_pick_up: bool,
 }
 
@@ -394,6 +397,7 @@ pub fn target_name(bench: BenchId, text: &HomeText) -> String {
 
 fn card_view(sim: &HomeSim, entry: &TreeEntry, text: &HomeText) -> CardView {
     let state = sim.ledger().discoveries[&entry.id];
+    let can_pick_up = can_pick_up(sim, &entry.id);
     CardView {
         id: entry.id.clone(),
         name: entry.name.clone(),
@@ -401,8 +405,25 @@ fn card_view(sim: &HomeSim, entry: &TreeEntry, text: &HomeText) -> CardView {
         state_line: card_state_line(sim, entry, state, text),
         body: entry.common_use.first_use.clone(),
         areas: card_areas(entry, state),
-        can_pick_up: can_pick_up(sim, &entry.id),
+        brings: if can_pick_up {
+            area_brings(entry, text)
+        } else {
+            Vec::new()
+        },
+        can_pick_up,
     }
+}
+
+/// "War: Guard +2. In battle later", one line for each of the card's uses.
+fn area_brings(entry: &TreeEntry, text: &HomeText) -> Vec<(Area, String)> {
+    entry
+        .uses
+        .iter()
+        .map(|row| {
+            let gets = text.line(&format!("tree_brings.{}", row.id));
+            (row.area, format!("{}: {gets}", area_name(row.area, text)))
+        })
+        .collect()
 }
 
 /// The card's state in words, so dim colour is only a second cue (V3 L422).
@@ -504,7 +525,7 @@ mod tests {
     const STORM_SALT: usize = 6;
 
     #[test]
-    fn the_tree_wall_lists_seven_cards_and_only_long_count_can_be_picked_up() {
+    fn the_tree_wall_lists_seven_cards_and_the_two_topics_can_be_picked_up() {
         let mut sim = home();
         dismiss_start_card(&mut sim);
         let text = HomeText::builtin().unwrap();
@@ -522,7 +543,7 @@ mod tests {
             .filter(|card| card.can_pick_up)
             .map(|card| card.id.as_str())
             .collect();
-        assert_eq!(pickable, ["PLA-2c"]);
+        assert_eq!(pickable, ["PLA-2c", "PLA-2d"]);
 
         let held = &cards[0];
         assert_eq!(held.state_line, text.line("tree_wall.held"));
@@ -538,8 +559,34 @@ mod tests {
             [Area::People, Area::Planet, Area::Science]
         );
         let storm_salt = &cards[STORM_SALT];
-        assert_eq!(storm_salt.state_line, text.line("tree_wall.locked"));
+        assert_eq!(storm_salt.state_line, text.line("tree_wall.open"));
         assert_eq!(storm_salt.areas, [Area::War, Area::Science, Area::Planet]);
+        assert!(held.brings.is_empty());
+    }
+
+    #[test]
+    fn a_card_that_can_be_picked_up_says_what_each_area_gets_first() {
+        let mut sim = home();
+        dismiss_start_card(&mut sim);
+        let text = HomeText::builtin().unwrap();
+        let cards = tree_cards(&sim, &text);
+
+        let areas = |card: &CardView| card.brings.iter().map(|(area, _)| *area).collect();
+        let long_count_areas: Vec<Area> = areas(&cards[LONG_COUNT]);
+        assert_eq!(long_count_areas, cards[LONG_COUNT].areas);
+        let lines: Vec<&str> = cards[STORM_SALT]
+            .brings
+            .iter()
+            .map(|(_, line)| line.as_str())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "War: Guard +2. In battle later",
+                "Science: A question costs 180 Aether, not 200",
+                "Planet: Hearth -1, Aether -1 a day, counted later: Ground +3",
+            ]
+        );
     }
 
     #[test]

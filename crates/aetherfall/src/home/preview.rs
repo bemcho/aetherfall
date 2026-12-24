@@ -209,11 +209,13 @@ pub(super) fn seed_rock_city(mut game: ResMut<HomeGame>, mut events: MessageWrit
         HomeAction::Dismiss(Prompt::StartCard),
     );
 
-    let rules = &game.sim.data().jobs.research;
-    let bench = BenchId(rules.bench);
-    let job = JobChoice::Research {
-        discovery: rules.topics[0].discovery.clone(),
-    };
+    let bench = BenchId(game.sim.data().jobs.research.bench);
+    let job = game
+        .sim
+        .offers(bench)
+        .into_iter()
+        .find(|job| matches!(job, JobChoice::Research { .. }))
+        .expect("the research Bench is offered a topic on day 1");
     preview_action(&mut game, &mut events, HomeAction::Assign { bench, job });
     preview_action(
         &mut game,
@@ -615,6 +617,21 @@ fn freed_at_its_lamp_out(ledger: &Ledger, discovery: &str) -> bool {
         .is_some_and(|covenant| covenant.out && covenant.discovery == discovery)
 }
 
+/// The finding of the research that was started last among those with a proof.
+fn last_proved_research(ledger: &Ledger) -> Option<&str> {
+    ledger
+        .projects
+        .values()
+        .filter_map(|project| match &project.job {
+            Job::Research { discovery } if is_proved(ledger, discovery) => {
+                Some((project.started_day, discovery.as_str()))
+            }
+            _ => None,
+        })
+        .max()
+        .map(|(_, discovery)| discovery)
+}
+
 fn completed_job(sim: &HomeSim, bench: BenchId, labels: &text::HomeText) -> Option<String> {
     let ledger = sim.ledger();
     let bench = ledger.benches[usize::from(bench.0)];
@@ -623,10 +640,10 @@ fn completed_job(sim: &HomeSim, bench: BenchId, labels: &text::HomeText) -> Opti
     }
 
     let data = sim.data();
-    let research = &data.jobs.research;
-    let first_topic = &research.topics[0].discovery;
-    if bench.id.0 == research.bench && is_proved(ledger, first_topic) {
-        let entry = data.entry(first_topic).expect("validated research row");
+    if bench.id.0 == data.jobs.research.bench
+        && let Some(discovery) = last_proved_research(ledger)
+    {
+        let entry = data.entry(discovery).expect("validated research row");
         return Some(format!("{} proved", entry.name));
     }
 

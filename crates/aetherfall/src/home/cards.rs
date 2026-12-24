@@ -1668,7 +1668,7 @@ fn continue_to_the_call_banner(
         .weighing
         .as_ref()
         .expect("the Call opens only on the day of a Weighing");
-    let lines = sealing_lines(weighing, &look.text);
+    let lines = sealing_lines(weighing, game.sim.data(), &look.text);
     spawn_call_banner(&mut commands, &theme, &look.text, &lines);
 }
 

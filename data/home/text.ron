@@ -198,7 +198,6 @@
     // signs in ASCII). Every figure is filled from home.ron.
     "tile_subtitle": (text: "One tier-{tier} Planetary line", draft: true, source: "V3 L6054; MOCK TreeWall"),
     "tile_opens": (text: "Opens on day {day} for a free Bench. Once per save.", draft: true, source: "V3 L6054; MOCK TreeWall"),
-    "tile_purse": (text: "Funding this line lowers the purse Aim from {from} to {to} Aether. (slice only)", draft: true, source: "V3 L6060; MOCK TreeWall"),
     "tile_last_day": (text: "Last day to ask and still be answered inside the Month: day {day} (day {tables_day} under Season Tables). (slice only)", draft: true, source: "V3 L6060; MOCK TreeWall"),
     "tile_cost": (text: "{aether} Aether, {days} bench-days, one Bench", draft: true, source: "V3 L6054; MOCK TreeWall"),
     "tile_tables": (text: "{days} bench-days under Season Tables", draft: true, source: "V3 L6054; MOCK TreeWall"),
@@ -373,7 +372,7 @@
     "tender_card.discovery": (text: "{id} {name}", draft: true, source: "MOCK TenderCard"),
     "tender_card.proved": (text: "Proved at dusk, day {day}", draft: true, source: "MOCK TenderCard"),
     "tender_card.finder": (text: "Finder: {faction} - files free", draft: true, source: "MOCK TenderCard"),
-    "tender_card.prompt": (text: "Pick one seal: the area Long Count should be used for. You may name any of the three. If a rival names another area, the Weighing decides which use is built.", draft: true, source: "MOCK TenderCard; V2 L1540"),
+    "tender_card.prompt": (text: "Pick one seal: the area {topic} should be used for. You may name any of the three. If a rival names another area, the Weighing decides which use is built.", draft: true, source: "MOCK TenderCard; V2 L1540; lead 24/12/2026, H2 texts"),
     "tender_card.measures_label": (text: "Measures", draft: true, source: "MOCK TenderCard"),
     "tender_card.aether_label": (text: "Aether", draft: true, source: "MOCK TenderCard"),
     "tender_card.mark_label": (text: "Mark", draft: true, source: "MOCK TenderCard"),
@@ -383,7 +382,7 @@
     "tender_card.bench_cut": (text: "and every Bench job takes {percent}% fewer bench-days (Mending nets {nets}, Ready a use {ready})", source: "V2 L1546; MOCK TenderCard"),
     "tender_card.none": (text: "none", source: "V2 L1540; MOCK TenderCard"),
     "tender_card.selected": (text: "Selected", draft: true, source: "MOCK TenderCard"),
-    "tender_card.keepers": (text: "If none is filed by dawn of day {day}, the Keepers file {area}.", source: "V2 L1540; MOCK TenderCard"),
+    "tender_card.keepers": (text: "If you name nothing, the Keepers file for the {area}: {use}. Measures: {measures}. Aether: {aether}. They file at dawn of day {day}.", draft: true, source: "V2 L1540; lead 24/12/2026, H2 condition 6"),
     "tender_card.rival": (text: "On day {day} {rival} files a rival Tender for a different area: {names}, or {if_named} if you name {names}. The Weighing is on day {weighing_day} at {ground}.", draft: true, source: "V2 L1541, L1542; MOCK TenderCard"),
     "tender_card.confirm": (text: "Confirm: break the {area} seal", draft: true, source: "MOCK TenderCard"),
     "tender_card.confirm_unpicked": (text: "Confirm: pick a seal first", draft: true, source: "M12 Task 9: Confirm is disabled until a seal is picked"),
@@ -399,6 +398,14 @@
     "card_lines.PLA-2d.War": (text: "Engineers' packed seals: Guard +2. In battle later", draft: true, source: "lead 24/12/2026, H2 texts; V2 L3396"),
     "card_lines.PLA-2d.Science": (text: "Weighed Salt: a question costs 180 Aether instead of 200", draft: true, source: "lead 24/12/2026, H2 texts; V2 L3397"),
     "card_lines.PLA-2d.Planet": (text: "Salt the Race: 1 Aether a day less, Hearth -1. The relics are battered less, counted later: Ground +3", draft: true, source: "lead 24/12/2026, H2 texts; V2 L3398"),
+
+    // What each area gets, on a tree card that can still be picked up.
+    "tree_brings.PLA-2c.People": (text: "Hearth +3, Guard -1, Aether +3 a day", draft: true, source: "H2 screens; tree_pla.ron V2 L3393"),
+    "tree_brings.PLA-2c.Planet": (text: "Guard +2, Hearth -1, Aether -2 a day, counted later: Ground +2", draft: true, source: "H2 screens; tree_pla.ron V2 L3394"),
+    "tree_brings.PLA-2c.Science": (text: "Guard +1, Bench jobs 20% shorter", draft: true, source: "H2 screens; tree_pla.ron V2 L3395"),
+    "tree_brings.PLA-2d.War": (text: "Guard +2. In battle later", draft: true, source: "lead 24/12/2026, H2 texts; V2 L3396"),
+    "tree_brings.PLA-2d.Science": (text: "A question costs 180 Aether, not 200", draft: true, source: "lead 24/12/2026, H2 texts; V2 L3397"),
+    "tree_brings.PLA-2d.Planet": (text: "Hearth -1, Aether -1 a day, counted later: Ground +3", draft: true, source: "lead 24/12/2026, H2 texts; V2 L3398"),
     "objects.method": (text: "Method", source: "V2 L3395; MOCK TenderCard"),
     "objects.work": (text: "Work", source: "V2 L3394; MOCK TenderCard"),
     "objects.service": (text: "Service", source: "V2 L3393; MOCK TenderCard"),
@@ -452,7 +459,7 @@
     // The Vault's Tender cards, in the Tally Wall's Tender wording, and the toast when the Keepers or
     // the rival file (M12 Task 10; V2 L1523, L1540, L1541).
     "vault.by_keepers": (text: "{faction} (filed by the Keepers)", draft: true, source: "M12 Task 10; V2 L1523, L1540"),
-    "rival_line": (text: "Ironcrown files a rival Tender: Long Count for {area}, {use}.", draft: true, source: "M12, V2 L1541 asks for one scripted line"),
+    "rival_line": (text: "Ironcrown files a rival Tender: {topic} for {area}, {use}.", draft: true, source: "M12, V2 L1541 asks for one scripted line; lead 24/12/2026, H2 texts"),
     "keepers_line": (text: "No Tender came down by dawn. The Keepers file Planet for the Tidewardens.", draft: true, source: "M12"),
     // The covenant use props on the Table and the board's line (M13 Task 12; tree B 4.4, V2 L1547).
     "use_lines.PLA-2c.Science": (text: "Count House tables: Planetary research 20% faster", source: "V2 L3426"),
@@ -525,7 +532,7 @@
     // M18 Task 5: the start card (V2 L1552). Its Aims are the summary's aim_* lines.
     "start_card.title": (text: "The Month begins", draft: true, source: "M18 Task 5"),
     "start_card.aims_heading": (text: "Aims for the dawn of day 46", draft: true, source: "V2 L1552 'three targets for the end'"),
-    "start_card.first_step": (text: "First: pick up Long Count on the tree wall and drop it on Bench 1's hall.", draft: true, source: "MOCK TreeWall; V2 L1563"),
+    "start_card.first_step": (text: "First: choose a topic on the tree wall, Long Count or Storm Salt, and drop it on Bench 1's hall.", draft: true, source: "MOCK TreeWall; V2 L1563; lead 24/12/2026, H2 texts"),
     "start_card.begin": (text: "Begin", draft: true, source: "M18 Task 5"),
 
     // M13 Task 9: the save's alerts and the card a gate save opens on (HA 3.16, 3.26).
@@ -590,7 +597,7 @@
     "story_box.continue": (text: "Continue", draft: true, source: "M12 Task 11: Continue closes Nadia's box and shows the call banner"),
     "sealing.0": (text: "The ground: {ground}, Bare Ground.", draft: true, source: "M12, V2 L5479"),
     "sealing.1": (text: "The tide table: the Count House's posted tides for the Strait.", draft: true, source: "M12, V2 L5479"),
-    "sealing.2": (text: "What is Long Count first used for?", draft: false, source: "V2 L5479"),
+    "sealing.2": (text: "What is {topic} first used for?", draft: false, source: "V2 L5479"),
     "call_button": (text: "Go to the Cradle", draft: true, source: "M12; HA 3.26 names the call banner's default button"),
     "call_hint": (text: "Click the Cradle or press Enter to link in.", draft: true, source: "M12"),
 

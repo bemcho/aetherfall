@@ -154,7 +154,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("place_lines.tally_wall", &[]),
     ("place_lines.vault", &[]),
     ("vault.by_keepers", &["faction"]),
-    ("rival_line", &["area", "use"]),
+    ("rival_line", &["topic", "area", "use"]),
     ("keepers_line", &[]),
     ("place_lines.bench_hall_1", &[]),
     ("place_lines.bench_hall_2", &[]),
@@ -180,7 +180,6 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     // M16 Task 11's question tile and leads card (MOCK TreeWall, TrialLeads).
     ("tile_subtitle", &["tier"]),
     ("tile_opens", &["day"]),
-    ("tile_purse", &["from", "to"]),
     ("tile_last_day", &["day", "tables_day"]),
     ("tile_cost", &["aether", "days"]),
     ("tile_tables", &["days"]),
@@ -236,7 +235,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("tender_card.discovery", &["id", "name"]),
     ("tender_card.proved", &["day"]),
     ("tender_card.finder", &["faction"]),
-    ("tender_card.prompt", &[]),
+    ("tender_card.prompt", &["topic"]),
     ("tender_card.measures_label", &[]),
     ("tender_card.aether_label", &[]),
     ("tender_card.mark_label", &[]),
@@ -246,7 +245,10 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("tender_card.bench_cut", &["percent", "nets", "ready"]),
     ("tender_card.none", &[]),
     ("tender_card.selected", &[]),
-    ("tender_card.keepers", &["day", "area"]),
+    (
+        "tender_card.keepers",
+        &["area", "use", "measures", "aether", "day"],
+    ),
     (
         "tender_card.rival",
         &[
@@ -267,6 +269,12 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("card_lines.PLA-2d.War", &[]),
     ("card_lines.PLA-2d.Science", &[]),
     ("card_lines.PLA-2d.Planet", &[]),
+    ("tree_brings.PLA-2c.People", &[]),
+    ("tree_brings.PLA-2c.Planet", &[]),
+    ("tree_brings.PLA-2c.Science", &[]),
+    ("tree_brings.PLA-2d.War", &[]),
+    ("tree_brings.PLA-2d.Science", &[]),
+    ("tree_brings.PLA-2d.Planet", &[]),
     ("objects.method", &[]),
     ("objects.work", &[]),
     ("objects.service", &[]),
@@ -448,7 +456,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("story_box.continue", &[]),
     ("sealing.0", &["ground"]),
     ("sealing.1", &[]),
-    ("sealing.2", &[]),
+    ("sealing.2", &["topic"]),
     ("call_button", &[]),
     ("call_hint", &[]),
     // M17 Task 10's event cards, their rows' effects and the Echo line (V2 L1548, L1570 to L1576).
@@ -1311,9 +1319,11 @@ pub fn tender_card_text(
     TenderCardText {
         title: t.line("tender_card.title").to_owned(),
         header: tender_header(topic, proved_on, data, t),
-        prompt: t.line("tender_card.prompt").to_owned(),
+        prompt: t
+            .line("tender_card.prompt")
+            .replace("{topic}", discovery_name(&topic.discovery, data)),
         columns: seal_columns(options, data, t),
-        footer: tender_footer(topic, data, t),
+        footer: tender_footer(topic, options, data, t),
     }
 }
 
@@ -1383,13 +1393,16 @@ fn tender_header(topic: &TopicRules, proved_on: Day, data: &HomeData, t: &HomeTe
     ]
 }
 
-/// Who files if the finder does not, and what the rival answers (V2 L1540 to L1542).
-fn tender_footer(topic: &TopicRules, data: &HomeData, t: &HomeText) -> [String; 2] {
+/// What the Keepers file if the finder names nothing, and what the rival answers (V2 L1540 to
+/// L1542).
+fn tender_footer(
+    topic: &TopicRules,
+    options: &[TenderOption],
+    data: &HomeData,
+    t: &HomeText,
+) -> [String; 2] {
     let rules = &data.tender;
-    let keepers = t
-        .line("tender_card.keepers")
-        .replace("{day}", &rules.keepers_by_day.to_string())
-        .replace("{area}", area_name(rules.keepers_area, t));
+    let keepers = keepers_warning(options, data, t);
     let rival = t
         .line("tender_card.rival")
         .replace("{day}", &rules.rival_day.to_string())
@@ -1399,6 +1412,22 @@ fn tender_footer(topic: &TopicRules, data: &HomeData, t: &HomeText) -> [String; 
         .replace("{weighing_day}", &rules.weighing_day.to_string())
         .replace("{ground}", &data.weighing.ground);
     [keepers, rival]
+}
+
+/// "If you name nothing, the Keepers file for the Planet: {use}.", with what that use moves.
+fn keepers_warning(options: &[TenderOption], data: &HomeData, t: &HomeText) -> String {
+    let rules = &data.tender;
+    let option = options
+        .iter()
+        .find(|option| option.area == rules.keepers_area)
+        .expect("every research topic has a use in the Keepers' area");
+    let filed = tender_column(option, data, t);
+    t.line("tender_card.keepers")
+        .replace("{area}", &filed.area)
+        .replace("{use}", &filed.use_name)
+        .replace("{measures}", &filed.measures)
+        .replace("{aether}", &filed.aether)
+        .replace("{day}", &rules.keepers_by_day.to_string())
 }
 
 fn tender_column(option: &TenderOption, data: &HomeData, t: &HomeText) -> TenderColumn {
@@ -1515,9 +1544,14 @@ pub fn vault_line(t: &Tender, data: &HomeData, text: &HomeText) -> String {
 }
 
 /// The Sealing on the call banner (V2 L5479): the ground, the tide table and the question, in
-/// `text.ron`'s `sealing` order, the Weighing's ground filled in.
-pub fn sealing_lines(w: &Weighing, text: &HomeText) -> [String; 3] {
-    ["sealing.0", "sealing.1", "sealing.2"].map(|key| text.line(key).replace("{ground}", &w.ground))
+/// `text.ron`'s `sealing` order, the Weighing's ground and finding filled in.
+pub fn sealing_lines(w: &Weighing, data: &HomeData, text: &HomeText) -> [String; 3] {
+    let topic = discovery_name(&w.tenders[0].discovery, data);
+    ["sealing.0", "sealing.1", "sealing.2"].map(|key| {
+        text.line(key)
+            .replace("{ground}", &w.ground)
+            .replace("{topic}", topic)
+    })
 }
 
 /// The line the Table tells when the Keepers or the rival file a Tender (V2 L1540, L1541); the
@@ -1528,6 +1562,7 @@ pub fn filed_line(t: &Tender, data: &HomeData, text: &HomeText) -> Option<String
     } else if t.faction == data.tender.rival {
         let line = text
             .line("rival_line")
+            .replace("{topic}", discovery_name(&t.discovery, data))
             .replace("{area}", area_name(t.area, text))
             .replace("{use}", tender_use_name(t, data));
         Some(line)
@@ -3599,7 +3634,8 @@ mod tests {
         assert_eq!(t.columns[2].aether, "15 a day, unchanged");
         assert_eq!(
             t.footer[0],
-            "If none is filed by dawn of day 11, the Keepers file Planet."
+            "If you name nothing, the Keepers file for the Planet: Fallow Trim. Measures: Guard +2, \
+             Hearth -1. Aether: 15 -> 13 a day. They file at dawn of day 11."
         );
         assert_eq!(
             confirm_label(Area::People, &text),
@@ -4500,7 +4536,8 @@ mod tests {
                     "A question asked and answered".into(),
                 ],
                 first_step:
-                    "First: pick up Long Count on the tree wall and drop it on Bench 1's hall."
+                    "First: choose a topic on the tree wall, Long Count or Storm Salt, and drop it \
+                     on Bench 1's hall."
                         .into(),
                 begin: "Begin".into(),
             }
@@ -4900,7 +4937,7 @@ mod tests {
     #[test]
     fn the_sealing_is_the_ground_the_tide_table_and_the_question() {
         let text = HomeText::builtin().unwrap();
-        let s = sealing_lines(&weighing(), &text);
+        let s = sealing_lines(&weighing(), &HomeData::builtin().unwrap(), &text);
         assert_eq!(
             (s[0].as_str(), s[2].as_str()),
             (

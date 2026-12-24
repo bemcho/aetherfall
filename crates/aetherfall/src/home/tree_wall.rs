@@ -5,7 +5,10 @@
 //! Beside the cards hangs the "Ask a question" tile (M16 Task 11; V3 L6054, L6060): a pressed tag
 //! makes it a job to drag or right-click onto a Bench, exactly as a card's research.
 
-use af_cards::tags::{builtin_tags, tag as tag_row};
+use af_cards::{
+    tags::{builtin_tags, tag as tag_row},
+    use_row::Area,
+};
 use af_home::{
     command::HomeAction, ids::BenchId, jobs::JobChoice, ledger::Bench, question::last_day_to_ask,
     sim::HomeSim,
@@ -804,8 +807,13 @@ fn spawn_card(row: &mut ChildSpawnerCommands, wall: WallLook, card: &CardView) {
         });
 }
 
-/// The areas in words, each in its area's colour as a second cue; a held card names none.
+/// The areas in words, each in its area's colour as a second cue; a held card names none. A card
+/// that can be picked up says what each area gets, a line each.
 fn spawn_areas(face: &mut ChildSpawnerCommands, wall: WallLook, card: &CardView) {
+    if !card.brings.is_empty() {
+        spawn_area_brings(face, wall, &card.brings);
+        return;
+    }
     if card.areas.is_empty() {
         face.spawn(styled_text(
             wall.theme,
@@ -830,6 +838,16 @@ fn spawn_areas(face: &mut ChildSpawnerCommands, wall: WallLook, card: &CardView)
                 .insert(TextColor(area_ink(area)));
         }
     });
+}
+
+fn spawn_area_brings(face: &mut ChildSpawnerCommands, wall: WallLook, brings: &[(Area, String)]) {
+    for (area, line) in brings {
+        face.spawn(styled_text(wall.theme, line.clone(), TextStyle::Body))
+            .insert((
+                TextColor(area_ink(*area)),
+                TextLayout::linebreak(LineBreak::WordBoundary),
+            ));
+    }
 }
 
 /// A card that can be picked up reads in brass; the words say which.
@@ -1575,6 +1593,8 @@ mod tests {
     // and no test sets `WorldInput` by hand. Pointer events are triggered on the panel's entities.
 
     const STORM_SALT: &str = "PLA-2d";
+    /// A card the Month holds from its start: never picked up.
+    const HELD: &str = "PLA-1a";
     // A deck point between the two halls that is no place's footprint (input.rs's tests).
     const TABLE_GAP_M: [i32; 2] = [45, 270];
 
@@ -1590,7 +1610,7 @@ mod tests {
         let window = test_view(&mut app);
         let sim = &app.world().resource::<HomeGame>().sim;
         assert!(can_pick_up(sim, LONG_COUNT), "Long Count starts open");
-        assert!(!can_pick_up(sim, STORM_SALT), "Storm Salt starts locked");
+        assert!(can_pick_up(sim, STORM_SALT), "Storm Salt starts open");
         (app, window)
     }
 
@@ -1885,10 +1905,25 @@ mod tests {
     }
 
     #[test]
-    fn a_drag_of_storm_salt_spawns_nothing_and_pushes_nothing() {
+    fn releasing_storm_salt_over_bench_1s_hall_box_pushes_its_assign() {
         let scratch = Scratch::new("tree-wall-storm-salt");
         let (mut app, window) = wall_app(&scratch);
         let card = card_entity(&mut app, STORM_SALT);
+        let hall = hall_screen_point(&mut app, BENCH_1);
+        clear_outbox(&mut app);
+
+        drag_start(&mut app, window, card);
+        hover(&mut app, &[window]);
+        drag_end(&mut app, window, card, hall);
+        let storm_salt = assign_job(BENCH_1, research(STORM_SALT));
+        assert_eq!(outbox(&app), [storm_salt]);
+    }
+
+    #[test]
+    fn a_drag_of_a_held_card_spawns_nothing_and_pushes_nothing() {
+        let scratch = Scratch::new("tree-wall-held");
+        let (mut app, window) = wall_app(&scratch);
+        let card = card_entity(&mut app, HELD);
         let target = target_entity(&mut app, BENCH_1);
         let hall = hall_screen_point(&mut app, BENCH_1);
         clear_outbox(&mut app);
@@ -1927,16 +1962,16 @@ mod tests {
     }
 
     #[test]
-    fn a_right_click_with_no_bench_selected_or_on_storm_salt_pushes_nothing() {
+    fn a_right_click_with_no_bench_selected_or_on_a_held_card_pushes_nothing() {
         let scratch = Scratch::new("tree-wall-right-click-none");
         let (mut app, window) = wall_app(&scratch);
         let long_count = card_entity(&mut app, LONG_COUNT);
-        let storm_salt = card_entity(&mut app, STORM_SALT);
+        let held = card_entity(&mut app, HELD);
         clear_outbox(&mut app);
 
         secondary_click(&mut app, window, long_count);
         select_one_bench(&mut app, BENCH_1);
-        secondary_click(&mut app, window, storm_salt);
+        secondary_click(&mut app, window, held);
         assert!(outbox(&app).is_empty());
     }
 

@@ -2,6 +2,7 @@
 
 use af_home::{
     command::HomeEvent,
+    data::HomeData,
     ids::{BenchId, PlotId},
     ledger::{DiscoveryState, Ledger},
 };
@@ -378,10 +379,10 @@ pub(super) enum CaseSpot {
     VaultDoor,
 }
 
-/// The case stands at Bench 1's hall once Long Count is proved and at the Vault door once a
+/// The case stands at Bench 1's hall once its finding is proved and at the Vault door once a
 /// Tender is filed (Decision M12-10). Before the proof there is no case.
-pub(super) fn case_spot(ledger: &Ledger, long_count: &str) -> Option<CaseSpot> {
-    let state = ledger.discoveries.get(long_count)?;
+pub(super) fn case_spot(ledger: &Ledger, discovery: &str) -> Option<CaseSpot> {
+    let state = ledger.discoveries.get(discovery)?;
     if case_at_vault(state) {
         Some(CaseSpot::VaultDoor)
     } else if *state == DiscoveryState::Proved {
@@ -457,14 +458,28 @@ pub(super) fn add_sealed_case(app: &mut App) {
 type Cases<'w, 's> =
     Query<'w, 's, (Entity, &'static mut Transform, Has<CaseMove>), With<SealedCase>>;
 
-fn sealed_case_spot(game: &HomeGame) -> Option<CaseSpot> {
-    case_spot(
-        game.sim.ledger(),
-        &game.sim.data().jobs.research.topics[0].discovery,
-    )
+/// Where the Month's one sealed case stands, if it has one yet.
+pub(super) fn sealed_case_spot(ledger: &Ledger, data: &HomeData) -> Option<CaseSpot> {
+    case_spot(ledger, cased_discovery(ledger, data)?)
 }
 
-/// A proved Long Count puts the case on the Table, standing where the ledger puts it: on
+/// The finding the sealed case holds: the first one a Tender or a quiet Say names, else the proved
+/// one that waits.
+fn cased_discovery<'a>(ledger: &'a Ledger, data: &'a HomeData) -> Option<&'a str> {
+    let filed = ledger.tenders.first().map(|tender| &tender.discovery);
+    let settled = ledger.quiet_says.first().map(|say| &say.discovery);
+    let waiting = || {
+        data.jobs
+            .research
+            .topics
+            .iter()
+            .map(|topic| &topic.discovery)
+            .find(|&id| ledger.discoveries.get(id) == Some(&DiscoveryState::Proved))
+    };
+    filed.or(settled).or_else(waiting).map(String::as_str)
+}
+
+/// A proved finding puts the case on the Table, standing where the ledger puts it: on
 /// entering Home as on the proof.
 fn spawn_missing_case(
     mut commands: Commands,
@@ -472,7 +487,7 @@ fn spawn_missing_case(
     look: Res<HomeLook>,
     cases: Query<(), With<SealedCase>>,
 ) {
-    let Some(spot) = sealed_case_spot(&game) else {
+    let Some(spot) = sealed_case_spot(game.sim.ledger(), game.sim.data()) else {
         return;
     };
     if cases.is_empty() {
@@ -500,7 +515,7 @@ fn place_sealed_case(
         .filter(|message| matches!(message.event, HomeEvent::TenderFiled { .. }))
         .count()
         > 0;
-    let Some(spot) = sealed_case_spot(&game) else {
+    let Some(spot) = sealed_case_spot(game.sim.ledger(), game.sim.data()) else {
         for (case, ..) in &cases {
             commands.entity(case).despawn();
         }
