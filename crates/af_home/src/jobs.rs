@@ -129,7 +129,13 @@ pub fn needed(data: &HomeData, job: &Job, tables: bool) -> BenchDays {
     let ready = &data.jobs.ready_use;
     let question = &data.jobs.question;
     match job {
-        Job::Research { discovery } => research_cost(data, discovery).bench_days,
+        Job::Research { discovery } => {
+            if tables {
+                data.jobs.research.tables_bench_days
+            } else {
+                research_cost(data, discovery).bench_days
+            }
+        }
         Job::MendingNets => {
             if tables {
                 nets.tables_bench_days
@@ -548,8 +554,64 @@ mod tests {
                 },
                 true
             ),
-            10
+            8
         );
+    }
+
+    #[test]
+    fn every_job_is_a_fifth_shorter_under_season_tables_rounded_up() {
+        // V2 L3395, L3426; lead 24/12/2026. The rule stands at the data, in home.ron.
+        let d = HomeData::builtin().unwrap();
+        let research = d.jobs.research.topics.iter().map(|topic| Job::Research {
+            discovery: topic.discovery.clone(),
+        });
+        let others = [
+            Job::MendingNets,
+            Job::ReadyUse {
+                use_id: "PLA-2c.Planet".into(),
+            },
+            Job::AskQuestion,
+        ];
+        for job in research.chain(others) {
+            let shortened = (needed(&d, &job, false) * 4).div_ceil(5).max(1);
+            assert_eq!(needed(&d, &job, true), shortened, "{job:?}");
+        }
+    }
+
+    #[test]
+    fn storm_salt_begun_on_day_16_under_the_tables_is_proved_at_the_dusk_of_day_23() {
+        let mut sim = home();
+        // Ironcrown carries the People Tender and names Science: Season Tables is built.
+        to_covenant(&mut sim, Area::People, carried(Faction::Ironcrown));
+        act(&mut sim, assign_research("PLA-2d"));
+        assert_eq!(project_on(sim.ledger(), BenchId(0)).needed, 8);
+        run_quietly_to_tick(&mut sim, dusk_of(23));
+        assert_eq!(sim.ledger().discoveries["PLA-2d"], DiscoveryState::Running);
+        run_quietly_to_tick(&mut sim, dusk_of(23) + 1);
+        assert_eq!(sim.ledger().discoveries["PLA-2d"], DiscoveryState::Proved);
+    }
+
+    #[test]
+    fn storm_salt_begun_on_day_11_keeps_its_10_days_when_the_tables_are_built() {
+        // H20: a job's length is fixed when it starts.
+        let mut sim = home();
+        start_day1(&mut sim);
+        run_to_tick(&mut sim, dusk_of(10) + 1);
+        act(&mut sim, HomeAction::FileTender { area: Area::People });
+        run_to_tick(&mut sim, dawn_of(11) + 1);
+        act(&mut sim, assign_research("PLA-2d"));
+        run_to_block(&mut sim, TICKS_PER_DAY * 5);
+        act(&mut sim, HomeAction::GoToWeighing);
+        run_to_block(&mut sim, TICKS_PER_DAY);
+        let report = carried(Faction::Ironcrown);
+        act(&mut sim, HomeAction::RecordWeighing(report));
+        act(&mut sim, HomeAction::Dismiss(Prompt::Say));
+        assert!(sim.tables_in_effect());
+        assert_eq!(project_on(sim.ledger(), BenchId(0)).needed, 10);
+        run_quietly_to_tick(&mut sim, dusk_of(20));
+        assert_eq!(sim.ledger().discoveries["PLA-2d"], DiscoveryState::Running);
+        run_quietly_to_tick(&mut sim, dusk_of(20) + 1);
+        assert_eq!(sim.ledger().discoveries["PLA-2d"], DiscoveryState::Proved);
     }
 
     #[test]
@@ -744,8 +806,8 @@ mod tests {
                 "mending_nets.fixed_bench",
             ),
             (
-                "tables_bench_days: 8",
-                "tables_bench_days: 11",
+                "tables_bench_days: 8, pays_aether",
+                "tables_bench_days: 11, pays_aether",
                 "mending_nets.tables_bench_days",
             ),
             (

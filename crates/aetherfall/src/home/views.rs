@@ -20,7 +20,7 @@ use af_cards::{
 use af_home::{
     data::HomeData,
     ids::{BenchId, PlotId},
-    jobs::JobChoice,
+    jobs::{self, JobChoice},
     ledger::{DiscoveryState, Job, Project},
     sim::HomeSim,
     time::BenchDays,
@@ -372,7 +372,7 @@ pub fn is_locked(data: &HomeData, discovery: &str) -> bool {
 }
 
 /// The Tier 2 header: what a tier 2 card that a Bench can research costs today, every discount
-/// off, and its bench-days.
+/// off, and the bench-days it takes if it starts today.
 pub fn tier2_header(sim: &HomeSim, text: &HomeText) -> String {
     let card = sim
         .data()
@@ -380,13 +380,16 @@ pub fn tier2_header(sim: &HomeSim, text: &HomeText) -> String {
         .iter()
         .find(|entry| entry.tier == 2 && entry.first_playable == Playable::Researchable)
         .expect("a tier 2 card can be researched");
-    let cost = card.cost.expect("a researched discovery has a cost");
+    let research = Job::Research {
+        discovery: card.id.clone(),
+    };
+    let days = jobs::needed(sim.data(), &research, sim.tables_in_effect());
     text.line("tree_wall.tier2")
         .replace(
             "{aether}",
             &whole_aether(sim.research_price(&card.id)).to_string(),
         )
-        .replace("{days}", &cost.bench_days.to_string())
+        .replace("{days}", &days.to_string())
 }
 
 /// A drop target's name: "Bench 1 - Bench hall 1".
@@ -505,11 +508,15 @@ mod tests {
     use af_home::{
         command::HomeAction,
         sim::HomeSetup,
-        testkit::{act, act_nothing, dismiss_start_card, home, home_with, run_to_tick, start_day1},
+        testkit::{
+            act, act_nothing, carried, dismiss_start_card, home, home_with, run_to_tick,
+            start_day1, to_covenant,
+        },
         time::{HomeTick, dawn_of, dusk_of},
     };
 
     use af_cards::testkit::test_pack;
+    use af_sim::ids::Faction;
 
     use crate::home::{
         cards::card_homes::quiet_say_sim,
@@ -641,6 +648,17 @@ mod tests {
             "Tier 2 - an open card costs 200 Aether, 10 bench-days"
         );
         assert_eq!(target_name(BenchId(1), &text), "Bench 2 - Bench hall 2");
+    }
+
+    #[test]
+    fn the_tier_2_header_counts_season_tables_bench_days() {
+        let mut sim = home();
+        // Ironcrown carries the People Tender and names Science: Season Tables is built.
+        to_covenant(&mut sim, Area::People, carried(Faction::Ironcrown));
+        assert_eq!(
+            tier2_header(&sim, &HomeText::builtin().unwrap()),
+            "Tier 2 - an open card costs 200 Aether, 8 bench-days"
+        );
     }
 
     #[test]

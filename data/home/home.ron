@@ -66,6 +66,8 @@
     ),
     income: (glean_per_day_aether: 15), // V2 L1536, L1455
     shelf: (aether: 90, appears_after_days: 4, hearth: 1, plots: 2), // V2 L1528
+    // Season Tables takes 20% off every Bench job: the length under it is 4/5 of the full one,
+    // rounded up to whole bench-days, never below 1 (V2 L3395, L3426; lead 24/12/2026).
     jobs: (
         research: (
             // The Month's findings in the order they are offered, each with what the rival names for it.
@@ -75,6 +77,7 @@
             ],
             bench: 0,            // V2 L1538 (Bench 1)
             trial_bench_day: 5,  // V2 L1538 (the Trial on day 5); cost from tree_pla.ron
+            tables_bench_days: 8, // every topic's length under Season Tables
         ),
         mending_nets: (bench_days: 10, tables_bench_days: 8, pays_aether: 60,     // V2 L1539, L1546
                        fixed_bench: 1, fixed_to_day: 15),                         // V2 L1539, L1509; owner call F12

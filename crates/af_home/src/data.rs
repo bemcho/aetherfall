@@ -468,6 +468,8 @@ pub struct ResearchRules {
     pub topics: Vec<TopicRules>,
     pub bench: u8,
     pub trial_bench_day: BenchDays,
+    /// Every topic's length when it starts under Season Tables.
+    pub tables_bench_days: BenchDays,
 }
 /// One discovery to research and the areas the rival names when it goes to the Weighing.
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
@@ -613,6 +615,7 @@ impl HomeData {
                 format!("outside the project of {}", topic.discovery),
             ));
         }
+        self.check_research_under_tables(&topic.discovery, cost.bench_days)?;
         let has_use = |area| entry.uses.iter().any(|row| row.area == area);
         for (field, area) in [
             ("rival_names", topic.rival_names),
@@ -635,6 +638,22 @@ impl HomeData {
             ));
         }
         Ok(cost.bench_days)
+    }
+
+    /// Season Tables never lengthens a research, and its Trial still falls inside it.
+    fn check_research_under_tables(
+        &self,
+        discovery: &str,
+        full: BenchDays,
+    ) -> Result<(), HomeDataError> {
+        let research = &self.jobs.research;
+        if (research.trial_bench_day..=full).contains(&research.tables_bench_days) {
+            return Ok(());
+        }
+        Err(HomeDataError::new(
+            "jobs.research.tables_bench_days",
+            format!("expected days from the Trial's to the length of {discovery}"),
+        ))
     }
 
     /// One Bench proves the topics in turn, so no two proofs can both fall before the Weighing,
@@ -1290,6 +1309,15 @@ mod tests {
                     "trial_bench_day: 11,  //".to_owned(),
                 ),
                 "jobs.research.trial_bench_day",
+            ),
+            // Shorter than the Trial's bench-day, and longer than the research itself.
+            (
+                ("tables_bench_days: 8", "tables_bench_days: 4".to_owned()),
+                "jobs.research.tables_bench_days",
+            ),
+            (
+                ("tables_bench_days: 8", "tables_bench_days: 11".to_owned()),
+                "jobs.research.tables_bench_days",
             ),
             (
                 ("weighing_day: 15", "weighing_day: 21".to_owned()),
