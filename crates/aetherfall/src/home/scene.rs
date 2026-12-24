@@ -620,7 +620,7 @@ fn hang_vault_cards(
 }
 
 /// Keep the source position even when L or F3 removes the projection anchor.
-#[derive(Component, PartialEq)]
+#[derive(Component, PartialEq, Debug)]
 pub struct PropLabel(Vec3, String);
 
 fn add_covenant_props(app: &mut App) {
@@ -778,27 +778,14 @@ fn show_prop_labels(
     labels: Query<(Entity, &PropLabel)>,
 ) {
     let mut stale: Vec<_> = labels.iter().collect();
-    for prop in props(game.sim.ledger(), &look.table, &look.text) {
-        let line = match prop.kind {
-            PropKind::SeasonBoard { .. } => continue,
-            PropKind::FallowTrim { raised, .. } => look
-                .text
-                .line("trim_number")
-                .replace("{n}", &raised.to_string()),
-            PropKind::Line { line } => line,
-        };
-        let point = map_point(
-            prop.at_m,
-            prop.foot_alt_m + look.table.prop_label_height_m as f32,
-        );
-        let wanted = PropLabel(point, line);
+    for wanted in prop_labels(game.sim.ledger(), &look.table, &look.text) {
         if let Some(index) = stale.iter().position(|(_, label)| **label == wanted) {
             stale.swap_remove(index);
         } else {
             commands.spawn((
                 HomeScene,
                 LiveLabel,
-                label_at(point, &theme, &wanted.1, UiTheme::PRIMARY_TEXT),
+                label_at(wanted.0, &theme, &wanted.1, UiTheme::PRIMARY_TEXT),
                 wanted,
             ));
         }
@@ -806,6 +793,33 @@ fn show_prop_labels(
     for (entity, _) in stale {
         commands.entity(entity).despawn();
     }
+}
+
+/// One label per place: the lines of the uses that stand there, one under the other in the order
+/// they were built.
+fn prop_labels(ledger: &Ledger, table: &TableLayout, text: &HomeText) -> Vec<PropLabel> {
+    let mut labels: Vec<PropLabel> = Vec::new();
+    for prop in props(ledger, table, text) {
+        let line = match prop.kind {
+            PropKind::SeasonBoard { .. } => continue,
+            PropKind::FallowTrim { raised, .. } => {
+                text.line("trim_number").replace("{n}", &raised.to_string())
+            }
+            PropKind::Line { line } => line,
+        };
+        let point = map_point(
+            prop.at_m,
+            prop.foot_alt_m + table.prop_label_height_m as f32,
+        );
+        match labels.iter_mut().find(|label| label.0 == point) {
+            Some(PropLabel(_, lines)) => {
+                lines.push('\n');
+                lines.push_str(&line);
+            }
+            None => labels.push(PropLabel(point, line)),
+        }
+    }
+    labels
 }
 
 /// Show the selected footprints only in live Home.
@@ -993,6 +1007,8 @@ mod tests {
     use af_cards::use_row::Area;
     use af_home::{
         command::{HomeAction, Prompt},
+        ledger::BuiltUse,
+        measures::BuildFrom,
         sim::HomeSim,
         testkit::{Staged, act, home, refusal, run_to_tick, staged},
         time::{TICKS_PER_DAY, dawn_of},
@@ -1590,6 +1606,73 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// The labels of a Month with `use_ids` built, in that order.
+    fn labels_with_built(use_ids: &[&str]) -> Vec<PropLabel> {
+        let mut ledger = home().ledger().clone();
+        ledger.built = use_ids
+            .iter()
+            .map(|&use_id| BuiltUse {
+                use_id: use_id.to_owned(),
+                from: BuildFrom::Say,
+                day: 16,
+            })
+            .collect();
+        prop_labels(&ledger, &builtin_table(), &HomeText::builtin().unwrap())
+    }
+
+    fn lines_of(labels: &[PropLabel]) -> Vec<String> {
+        labels
+            .iter()
+            .flat_map(|label| label.1.lines().map(str::to_owned))
+            .collect()
+    }
+
+    #[test]
+    fn no_two_labels_share_a_point_for_any_pair_of_uses() {
+        let data = HomeData::builtin().unwrap();
+        let uses: Vec<&str> = data
+            .jobs
+            .research
+            .topics
+            .iter()
+            .flat_map(|topic| &data.entry(&topic.discovery).unwrap().uses)
+            .map(|row| row.id.as_str())
+            .collect();
+        assert_eq!(uses.len(), 6);
+        for &first in &uses {
+            for &second in uses.iter().filter(|&&second| second != first) {
+                let labels = labels_with_built(&[first, second]);
+                for (index, label) in labels.iter().enumerate() {
+                    let apart = labels[index + 1..].iter().all(|other| other.0 != label.0);
+                    assert!(apart, "{first} and {second}: {labels:?}");
+                }
+                let mut wanted = lines_of(&labels_with_built(&[first]));
+                wanted.extend(lines_of(&labels_with_built(&[second])));
+                let mut shown = lines_of(&labels);
+                wanted.sort();
+                shown.sort();
+                assert_eq!(shown, wanted, "{first} and {second}");
+            }
+        }
+    }
+
+    #[test]
+    fn two_uses_of_one_place_share_one_label_in_the_order_built() {
+        let tables = "PLA-2c.Science";
+        let weighed_salt = "PLA-2d.Science";
+        let first_lines = lines_of(&labels_with_built(&[tables]));
+        let second_lines = lines_of(&labels_with_built(&[weighed_salt]));
+        for (order, lines) in [
+            ([tables, weighed_salt], [&first_lines, &second_lines]),
+            ([weighed_salt, tables], [&second_lines, &first_lines]),
+        ] {
+            let labels = labels_with_built(&order);
+            assert_eq!(labels.len(), 1, "{order:?}");
+            let wanted: Vec<String> = lines.into_iter().flatten().cloned().collect();
+            assert_eq!(lines_of(&labels), wanted, "{order:?}");
+        }
     }
 
     #[test]
