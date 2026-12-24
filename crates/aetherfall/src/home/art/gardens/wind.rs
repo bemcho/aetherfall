@@ -16,6 +16,10 @@
 //!
 //! A tree of [`CROWNS`] that throws no shadow is shaded by its own crown in the fragment stage.
 //!
+//! While a plant's shadow comes in or goes out it wears the twin of its material (`casting.rs`),
+//! whose shadow maps are thinned by the plant's tag. A camera draws the twin as it draws the plain
+//! material.
+//!
 //! The material is bindless like `StandardMaterial`, so that the plants share their bind groups:
 //! Bevy works once for each group in each pass, and the gardens have a material for every species
 //! and tier.
@@ -91,12 +95,31 @@ pub(super) type GardenMaterial = ExtendedMaterial<StandardMaterial, GardenWind>;
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
 #[data(50, WindUniform, binding_array(101))]
 #[bindless(index_table(range(50..53), binding(100)))]
+#[bind_group_data(InShadowMaps)]
 pub(super) struct GardenWind {
     pub(super) wind: WindUniform,
     /// `WindClock`'s image, the same one for every species.
     #[texture(51, visibility(vertex))]
     #[sampler(52, visibility(vertex))]
     pub(super) times: Handle<Image>,
+    /// Picks the pipelines of the sun's shadow maps; nothing of it goes to the card.
+    pub(super) in_shadow_maps: InShadowMaps,
+}
+
+/// How the sun's shadow maps draw a garden material.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(super) enum InShadowMaps {
+    /// Every texel of the leaf.
+    #[default]
+    Whole,
+    /// Thinned by the plant's tag: a twin's way.
+    Thinned,
+}
+
+impl From<&GardenWind> for InShadowMaps {
+    fn from(material: &GardenWind) -> Self {
+        material.in_shadow_maps
+    }
 }
 
 impl From<&GardenWind> for WindUniform {
@@ -238,8 +261,23 @@ impl MaterialExtension for GardenWind {
         _: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        dither_the_depth_prepass(descriptor, key.mesh_key);
+        add_the_gardens_stages(descriptor, key.mesh_key, key.bind_group_data);
         Ok(())
+    }
+}
+
+/// The shader def under which `garden_motion.wesl` has the thinned shadow maps' fragment.
+const THINNED_SHADOW: &str = "THINNED_SHADOW";
+
+/// The fragment stages that the gardens add to Bevy's pipelines.
+fn add_the_gardens_stages(
+    descriptor: &mut RenderPipelineDescriptor,
+    mesh_key: MeshPipelineKey,
+    in_shadow_maps: InShadowMaps,
+) {
+    dither_the_depth_prepass(descriptor, mesh_key);
+    if in_shadow_maps == InShadowMaps::Thinned {
+        thin_the_shadow_maps(descriptor, mesh_key);
     }
 }
 
@@ -257,11 +295,30 @@ fn dither_the_depth_prepass(descriptor: &mut RenderPipelineDescriptor, mesh_key:
     {
         return;
     }
+    take_the_fragment_stage(descriptor);
+}
+
+/// Gives a shadow map's pipeline the fragment stage that thins it. Only a shadow map's key asks for
+/// unclipped depth, so a camera's prepass keeps the plant whole.
+fn thin_the_shadow_maps(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey) {
+    if !mesh_key.contains(MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO) {
+        return;
+    }
+    take_the_fragment_stage(descriptor)
+        .shader_defs
+        .push(THINNED_SHADOW.into());
+}
+
+/// The pipeline's fragment stage, run by the gardens' shader. Where Bevy built none, it gets one
+/// with the vertex stage's defs.
+fn take_the_fragment_stage(descriptor: &mut RenderPipelineDescriptor) -> &mut FragmentState {
+    let vertex = &descriptor.vertex;
     let fragment = descriptor.fragment.get_or_insert_with(|| FragmentState {
         shader_defs: vertex.shader_defs.clone(),
         ..default()
     });
     fragment.shader = vertex.shader.clone();
+    fragment
 }
 
 /// A species surface as its file gives it, with the wind on top, timed by `clock`.
@@ -272,8 +329,20 @@ pub(super) fn garden_material(
 ) -> GardenMaterial {
     ExtendedMaterial {
         base: surface,
-        extension: GardenWind { wind, times: clock },
+        extension: GardenWind {
+            wind,
+            times: clock,
+            in_shadow_maps: InShadowMaps::Whole,
+        },
     }
+}
+
+/// The twin of a plant's material: the same in every picture of a camera, and thinned in the sun's
+/// shadow maps by the plant's tag.
+pub(super) fn thinned_twin(plain: &GardenMaterial) -> GardenMaterial {
+    let mut twin = plain.clone();
+    twin.extension.in_shadow_maps = InShadowMaps::Thinned;
+    twin
 }
 
 /// The two times the sway is drawn with. The clock's image holds each in a texel of its own, which
@@ -524,6 +593,40 @@ mod tests {
         1.0 - t * t * (3.0 - 2.0 * t)
     }
 
+    /// `own_shade` of `garden_motion.wesl` for a plant with `tag`, where the whole own shade leaves
+    /// `under_the_whole` of the sun.
+    fn sun_left_with(tag: u32, under_the_whole: f32) -> f32 {
+        let own_shade_left = tag.min(OWN_SHADE) as f32 / OWN_SHADE as f32;
+        1.0 - own_shade_left * (1.0 - under_the_whole)
+    }
+
+    /// Bevy's `DITHER_THRESHOLD_MAP` (`pbr_functions.wesl`), which the shader takes from there.
+    const DITHER_THRESHOLD_MAP: [u32; 4] = [0x0a02_0800, 0x060e_040c, 0x0901_0b03, 0x050d_070f];
+
+    /// `is_thinned_away` of `garden_motion.wesl`.
+    fn is_thinned_away(column: u32, row: u32, own_shade_left: u32) -> bool {
+        let threshold = (DITHER_THRESHOLD_MAP[(row % 4) as usize] >> ((column % 4) * 8)) & 0xff;
+        own_shade_left + threshold >= OWN_SHADE
+    }
+
+    #[test]
+    fn the_crowns_shade_goes_with_the_tag_from_whole_to_none() {
+        for (tag, left) in [(OWN_SHADE, 0.2), (OWN_SHADE / 2, 0.6), (0, 1.0)] {
+            assert!((sun_left_with(tag, 0.2) - left).abs() < 1e-6, "tag {tag}");
+        }
+    }
+
+    /// What the crown's paint gives up, the shadow map takes over.
+    #[test]
+    fn a_thinned_map_leaves_empty_as_many_of_16_texels_as_the_tag_says() {
+        for own_shade_left in 0..=OWN_SHADE {
+            let empty = (0..16)
+                .filter(|texel| is_thinned_away(texel % 4, texel / 4, own_shade_left))
+                .count();
+            assert_eq!(empty, own_shade_left as usize);
+        }
+    }
+
     /// The point of the crown's skin that the sun meets first.
     fn toward_the_sun(crown: &Crown, to_sun: Vec3) -> Vec3 {
         (to_sun / crown.radii).normalize()
@@ -666,6 +769,113 @@ mod tests {
             dither_the_depth_prepass(&mut descriptor, key);
             assert_eq!(descriptor, pipeline(defs), "{name}");
         }
+    }
+
+    /// The stages of a pipeline with `defs` as the material leaves them.
+    fn staged(
+        defs: &[&'static str],
+        mesh_key: MeshPipelineKey,
+        in_shadow_maps: InShadowMaps,
+    ) -> RenderPipelineDescriptor {
+        let mut descriptor = pipeline(defs);
+        add_the_gardens_stages(&mut descriptor, mesh_key, in_shadow_maps);
+        descriptor
+    }
+
+    #[test]
+    fn a_twin_is_its_plain_material_under_a_key_of_its_own() {
+        let wind = WindUniform::new(2.0, BREEZE).with_crown_of("cypress");
+        let plain = garden_material(StandardMaterial::default(), wind, Handle::default());
+
+        let twin = thinned_twin(&plain);
+
+        assert_eq!(InShadowMaps::from(&plain.extension), InShadowMaps::Whole);
+        assert_eq!(InShadowMaps::from(&twin.extension), InShadowMaps::Thinned);
+        assert_eq!(twin.extension.wind, plain.extension.wind);
+        assert_eq!(twin.extension.times, plain.extension.times);
+    }
+
+    #[test]
+    fn a_twins_shadow_map_gets_a_fragment_that_thins_it() {
+        let descriptor = staged(
+            &["PREPASS_PIPELINE"],
+            MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO,
+            InShadowMaps::Thinned,
+        );
+
+        let fragment = descriptor.fragment.expect("a fragment stage to thin with");
+        assert_eq!(fragment.shader, GARDEN_STAGES);
+        assert_eq!(
+            fragment.shader_defs,
+            ["PREPASS_PIPELINE", THINNED_SHADOW].map(Into::into)
+        );
+        assert!(fragment.targets.is_empty(), "the output is depth alone");
+        assert_eq!(
+            descriptor.vertex,
+            pipeline(&["PREPASS_PIPELINE"]).vertex,
+            "the plant sways as ever"
+        );
+    }
+
+    /// Bevy builds one for a masked leaf, and one on a card without unclipped depth.
+    #[test]
+    fn a_twins_map_fragment_takes_the_place_of_bevys_and_keeps_its_defs() {
+        let mut descriptor = pipeline(&["PREPASS_PIPELINE"]);
+        let defs = ["PREPASS_PIPELINE", "UNCLIPPED_DEPTH_ORTHO_EMULATION"];
+        descriptor.fragment = Some(FragmentState {
+            shader: BEVY_FALLBACK,
+            shader_defs: defs.map(Into::into).to_vec(),
+            ..default()
+        });
+
+        add_the_gardens_stages(
+            &mut descriptor,
+            MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO,
+            InShadowMaps::Thinned,
+        );
+
+        let fragment = descriptor.fragment.expect("still a fragment stage");
+        assert_eq!(fragment.shader, GARDEN_STAGES);
+        assert_eq!(
+            fragment.shader_defs,
+            [defs[0], defs[1], THINNED_SHADOW].map(Into::into)
+        );
+    }
+
+    #[test]
+    fn a_camera_draws_a_twin_as_it_draws_the_plain_material() {
+        let crossfading = MeshPipelineKey::VISIBILITY_RANGE_DITHER;
+        for (name, defs, key) in [
+            ("the main pass", &[][..], crossfading),
+            (
+                "a depth prepass",
+                &["PREPASS_PIPELINE"][..],
+                MeshPipelineKey::NONE,
+            ),
+            (
+                "a crossfading one",
+                &["PREPASS_PIPELINE", "VISIBILITY_RANGE_DITHER"][..],
+                crossfading,
+            ),
+        ] {
+            assert_eq!(
+                staged(defs, key, InShadowMaps::Thinned),
+                staged(defs, key, InShadowMaps::Whole),
+                "{name}"
+            );
+        }
+    }
+
+    /// A stage in the maps would cost in every picture at rest.
+    #[test]
+    fn the_plain_materials_shadow_map_stays_as_bevy_built_it() {
+        let descriptor = staged(
+            &["PREPASS_PIPELINE"],
+            MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO,
+            InShadowMaps::Whole,
+        );
+
+        assert_eq!(descriptor, pipeline(&["PREPASS_PIPELINE"]));
     }
 
     /// One frame's worth of the clock, in seconds.
@@ -977,6 +1187,7 @@ mod tests {
         let plant = GardenWind {
             wind,
             times: Handle::default(),
+            in_shadow_maps: InShadowMaps::default(),
         };
 
         assert_eq!(numbers(&shared_array(&[plant]))[..4], [0.5, 0.0, 2.0, 1.0]);
@@ -988,6 +1199,7 @@ mod tests {
         let tree = GardenWind {
             wind: WindUniform::new(1.0, BREEZE).with_crown_of(species),
             times: Handle::default(),
+            in_shadow_maps: InShadowMaps::default(),
         };
 
         let held = numbers(&shared_array(&[tree]));
@@ -1040,6 +1252,7 @@ mod tests {
         let materials = [(shrub, BREEZE), (CURTAIN, 0.0)].map(|(bounds, breeze)| GardenWind {
             wind: WindUniform::of_species(&bounds, breeze),
             times: Handle::default(),
+            in_shadow_maps: InShadowMaps::default(),
         });
 
         let array = shared_array(&materials);
@@ -1787,7 +2000,12 @@ mod tests {
     /// The shader's functions that `mirror` and the crown's tests repeat, as they were when those
     /// were written. A change to one of them is made there too, and then here. The constants are checked by their
     /// values.
-    const MIRRORED_FUNCTIONS: [&str; 8] = [
+    const MIRRORED_FUNCTIONS: [&str; 9] = [
+        r"fn is_thinned_away(texel: vec4<f32>, own_shade_left: u32) -> bool {
+    let coords = vec2<u32>(floor(texel.xy)) % 4u;
+    let threshold = (DITHER_THRESHOLD_MAP[coords.y] >> (coords.x * 8u)) & 0xffu;
+    return own_shade_left + threshold >= OWN_SHADE;
+}",
         r"fn in_model_units(to_sun: vec3<f32>, instance: u32) -> vec3<f32> {
     let world_from_local = mesh_functions::get_world_from_local(instance);
     let x = world_from_local[0].xyz;
@@ -1876,11 +2094,31 @@ mod tests {
         let shader = shader_text();
         for step in [
             format!("const OWN_SHADE: u32 = {OWN_SHADE}u;"),
-            "return 1.0 - smoothstep(in.sun_way.x, in.sun_way.y, way);".into(),
+            "return 1.0 - in.own_shade_left * smoothstep(in.sun_way.x, in.sun_way.y, way);".into(),
             "out.in_crown = (resting - wind.crown_middle) / out.crown_radii;".into(),
-            "== OWN_SHADE;".into(),
-            "select(vec2<f32>(0.0), vec2<f32>(wind.sun_to, wind.shade_from), shades_itself);"
+            "min(mesh_functions::get_tag(vertex_in.instance_index), OWN_SHADE);".into(),
+            "out.own_shade_left = f32(own_shade_left) / f32(OWN_SHADE);".into(),
+            "select(vec2<f32>(0.0), vec2<f32>(wind.sun_to, wind.shade_from), own_shade_left > 0u);"
                 .into(),
+        ] {
+            assert!(shader.contains(&step), "the shader changed: {step}");
+        }
+    }
+
+    /// A card without unclipped depth has the depth written by the fragment, Bevy's or the
+    /// gardens'.
+    #[test]
+    fn a_thinned_shadow_map_keeps_the_depth_and_the_alpha_cut_it_would_have_had() {
+        let shader = shader_text();
+        for step in [
+            format!(
+                "@if(PREPASS_PIPELINE && {THINNED_SHADOW} && !UNCLIPPED_DEPTH_ORTHO_EMULATION)"
+            ),
+            format!("@if(PREPASS_PIPELINE && {THINNED_SHADOW} && UNCLIPPED_DEPTH_ORTHO_EMULATION)"),
+            "fn fragment(in: VertexOutput) -> @builtin(frag_depth) f32 {".into(),
+            "return in.unclipped_depth;".into(),
+            "if is_thinned_away(in.position, mesh_functions::get_tag(in.instance_index)) {".into(),
+            "pbr_prepass_functions::prepass_sample_color_and_alpha_discard(in);".into(),
         ] {
             assert!(shader.contains(&step), "the shader changed: {step}");
         }

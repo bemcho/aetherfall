@@ -5,9 +5,9 @@
 //
 // World metres, Y up. The root is the plant's origin, the translation of its world matrix. Its
 // height is the species mesh height (`WindUniform`) times the length of the matrix's Y column. The
-// wind weights are TEXCOORD_1: x the share of the bend, y the leaf flutter. The end of this file has
-// two fragment stages of its own: the depth-only prepass, and the main pass with a plant's own
-// shade. All others are Bevy's.
+// wind weights are TEXCOORD_1: x the share of the bend, y the leaf flutter. This file has three
+// fragment stages of its own: the depth-only prepass, the sun's shadow maps of a plant whose shadow
+// is on its way in or out, and the main pass with a plant's own shade. All others are Bevy's.
 //
 // An upright plant grows up from its root. A hanging one (ivy from the rock, a beam's bunches)
 // holds on at its root and hangs below it, with what it hangs before at its local -Z.
@@ -19,7 +19,11 @@ import bevy_pbr::render::{
 @if(PREPASS_PIPELINE) import bevy_pbr::prepass::io::{Vertex, VertexOutput, decompress_vertex};
 @else import bevy_pbr::render::forward_io::{Vertex, VertexOutput, decompress_vertex};
 @if(PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER && !PREPASS_FRAGMENT)
-import bevy_pbr::render::{pbr_functions, pbr_prepass_functions};
+import bevy_pbr::render::pbr_functions;
+@if(PREPASS_PIPELINE && (THINNED_SHADOW || (VISIBILITY_RANGE_DITHER && !PREPASS_FRAGMENT)))
+import bevy_pbr::render::pbr_prepass_functions;
+@if(THINNED_SHADOW)
+import bevy_pbr::render::pbr_functions::DITHER_THRESHOLD_MAP;
 @if(!PREPASS_PIPELINE)
 import bevy_pbr::render::{
     forward_io::FragmentOutput,
@@ -332,10 +336,44 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 // A plant that throws no shadow keeps the shade of its own crown: the way that the sun's ray runs
 // through the crown to a leaf says how much of the sun is left there. The leaf's place is its
 // resting one, so the wind does not move the shade.
+//
+// While its shadow comes in or goes out, its tag says how many steps of that shade are left, and the
+// sun's shadow maps have the rest of its shadow. `OWN_SHADE` of casting.rs is all the steps: a
+// plant without a tag has none left.
+const OWN_SHADE: u32 = 16u;
 
-// `OWN_SHADE` of casting.rs.
-@if(!PREPASS_PIPELINE)
-const OWN_SHADE: u32 = 1u;
+// Whether a thinned plant leaves this texel of a shadow map empty: of each 4 by 4 it leaves as many
+// as it has steps of its own shade, in the dots of Bevy's own dither. `tests::is_thinned_away` of
+// wind.rs is its twin.
+@if(PREPASS_PIPELINE && THINNED_SHADOW)
+fn is_thinned_away(texel: vec4<f32>, own_shade_left: u32) -> bool {
+    let coords = vec2<u32>(floor(texel.xy)) % 4u;
+    let threshold = (DITHER_THRESHOLD_MAP[coords.y] >> (coords.x * 8u)) & 0xffu;
+    return own_shade_left + threshold >= OWN_SHADE;
+}
+
+@if(PREPASS_PIPELINE && THINNED_SHADOW)
+fn thin_the_shadow(in: VertexOutput) {
+    if is_thinned_away(in.position, mesh_functions::get_tag(in.instance_index)) {
+        discard;
+    }
+    pbr_prepass_functions::prepass_sample_color_and_alpha_discard(in);
+}
+
+// The shadow maps' fragment, which wind.rs gives a plant whose shadow is on its way.
+@if(PREPASS_PIPELINE && THINNED_SHADOW && !UNCLIPPED_DEPTH_ORTHO_EMULATION)
+@fragment
+fn fragment(in: VertexOutput) {
+    thin_the_shadow(in);
+}
+
+// The same on a card without unclipped depth: the depth is written here, as Bevy's fragment would.
+@if(PREPASS_PIPELINE && THINNED_SHADOW && UNCLIPPED_DEPTH_ORTHO_EMULATION)
+@fragment
+fn fragment(in: VertexOutput) -> @builtin(frag_depth) f32 {
+    thin_the_shadow(in);
+    return in.unclipped_depth;
+}
 
 // Bevy's `VertexOutput` and what the own shade needs.
 @if(!PREPASS_PIPELINE)
@@ -361,6 +399,8 @@ struct PlantVertexOutput {
     // `sun_to` and `shade_from`; both 0 on a plant without own shade.
     @location(10) @interpolate(flat) sun_way: vec2<f32>,
     @location(11) @interpolate(flat) leaf_shadow_softness: f32,
+    // The share of the own shade left: 1 on a plant that throws no shadow.
+    @location(12) @interpolate(flat) own_shade_left: f32,
 }
 
 @if(!PREPASS_PIPELINE)
@@ -390,8 +430,9 @@ fn vertex(vertex_in: Vertex) -> PlantVertexOutput {
     // A species without a crown has radii of 0.
     out.crown_radii = max(wind.crown_radii, vec3<f32>(0.001));
     out.in_crown = (resting - wind.crown_middle) / out.crown_radii;
-    let shades_itself = mesh_functions::get_tag(vertex_in.instance_index) == OWN_SHADE;
-    out.sun_way = select(vec2<f32>(0.0), vec2<f32>(wind.sun_to, wind.shade_from), shades_itself);
+    let own_shade_left = min(mesh_functions::get_tag(vertex_in.instance_index), OWN_SHADE);
+    out.own_shade_left = f32(own_shade_left) / f32(OWN_SHADE);
+    out.sun_way = select(vec2<f32>(0.0), vec2<f32>(wind.sun_to, wind.shade_from), own_shade_left > 0u);
     out.leaf_shadow_softness = wind.leaf_shadow_softness;
     return out;
 }
@@ -436,7 +477,7 @@ fn own_shade(in: PlantVertexOutput) -> f32 {
         if ((*light).flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
             let to_sun = in_model_units((*light).direction_to_light, in.instance_index);
             let way = way_through_crown(in.in_crown, in.crown_radii, to_sun);
-            return 1.0 - smoothstep(in.sun_way.x, in.sun_way.y, way);
+            return 1.0 - in.own_shade_left * smoothstep(in.sun_way.x, in.sun_way.y, way);
         }
     }
     return 1.0;

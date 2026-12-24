@@ -8,20 +8,33 @@
 //! A plant that throws no shadow has none on itself either, and a tree would lose its dark side. So
 //! it carries a tag instead by which `garden_motion.wesl` shades it with its own crown.
 //!
+//! A shadow comes in and goes out over [`FADE`], and the crown's painted shade goes and comes with
+//! it. The tag says how many steps of that shade are left, and the sun's shadow maps thin the plant
+//! by the same steps. For that time the plant and its stand-in wear the twins of their materials
+//! (`warming.rs`), so that no plant at rest pays for it. A shadow still switches at once where no
+//! twin is ready, at a planting and for a camera that has only just opened.
+//!
 //! While a close mesh throws a shadow it has a stand-in for the coarser shadow maps
 //! (`shadow_maps.rs`).
 //!
 //! The limits of the plants are spread over the last part of the reach, so that their shadows come
 //! and go one by one and not in a ring round the camera.
 
-use std::f32::consts::FRAC_1_SQRT_2;
+use std::{f32::consts::FRAC_1_SQRT_2, time::Duration};
 
-use bevy::{light::NotShadowCaster, mesh::MeshTag, prelude::*};
+use bevy::{
+    ecs::{query::QueryData, system::SystemParam},
+    light::NotShadowCaster,
+    mesh::MeshTag,
+    prelude::*,
+};
 
 use super::{
     active_eyes,
     planting::{CELL_M, GardenChunk},
     shadow_maps::{ShadowedBy, StandIn, StandInForm},
+    warming::{TwinSample, Warmth},
+    wind::GardenMaterial,
 };
 
 /// No plant farther from the camera throws a shadow.
@@ -31,9 +44,13 @@ const SPREAD: f32 = 1.0 / 6.0;
 /// From the middle of a chunk to its farthest corner, on the ground: half the diagonal of its
 /// cell, and a metre for a plant on the edge.
 const CHUNK_RADIUS_M: f32 = CELL_M * FRAC_1_SQRT_2 + 1.0;
+/// How long a shadow takes to come in, and to go. It is time and not way: in a fast zoom ten
+/// metres are three pictures.
+const FADE: Duration = Duration::from_millis(500);
 
-/// The tag of a plant whose crown shades it: `OWN_SHADE` of `garden_motion.wesl`.
-pub(super) const OWN_SHADE: u32 = 1;
+/// The tag of a plant that has the whole of its crown's own shade, and so the number of the tag's
+/// steps: `OWN_SHADE` of `garden_motion.wesl`.
+pub(super) const OWN_SHADE: u32 = 16;
 
 /// On a plant that throws no shadow. The two go on and off together: a plant has either the shadow
 /// map's shade or its own.
@@ -56,52 +73,363 @@ impl Default for ThrowsNoShadow {
 #[derive(Component)]
 pub(super) struct NearTheCamera;
 
-type PlantShadow = (
+/// On a plant whose shadow is on its way in or out.
+#[derive(Component)]
+pub(super) struct ShadowFade {
+    /// How much of the way in is done, as the time it took.
+    done: Duration,
+    /// The plant's own material, which it gets back.
+    plain: Handle<GardenMaterial>,
+}
+
+#[derive(QueryData)]
+pub(super) struct Plant {
+    entity: Entity,
+    stands: &'static GlobalTransform,
+    chunk: &'static ChildOf,
+    casts_none: Has<NotShadowCaster>,
+    tag: Option<&'static MeshTag>,
+    wears: Option<&'static MeshMaterial3d<GardenMaterial>>,
+    form: Option<&'static StandInForm>,
+    shadowed_by: Option<&'static ShadowedBy>,
+    fade: Option<&'static ShadowFade>,
+}
+
+impl PlantItem<'_, '_> {
+    /// How much of its shadow's way in is done.
+    fn done(&self) -> Duration {
+        match self.fade {
+            Some(fade) => fade.done,
+            None if self.casts_none => Duration::ZERO,
+            None => FADE,
+        }
+    }
+
+    /// The plant's own material.
+    fn plain(&self) -> Option<&Handle<GardenMaterial>> {
+        let worn = self.wears.map(|worn| &worn.0);
+        self.fade.map(|fade| &fade.plain).or(worn)
+    }
+
+    fn is_wearing(&self, material: Option<&Handle<GardenMaterial>>) -> bool {
+        self.wears.map(|worn| &worn.0) == material
+    }
+}
+
+/// The materials of a plant and of its stand-in.
+struct Materials {
+    plant: Option<Handle<GardenMaterial>>,
+    stand_in: Option<Handle<GardenMaterial>>,
+}
+
+/// The twins for a plant and its stand-in.
+struct ReadyTwins {
+    materials: Materials,
+    /// One of them has been written in this frame, and goes to the card with it.
+    just_written: bool,
+}
+
+/// The twins that can be worn: drawn by their samples until their pipelines were made.
+#[derive(SystemParam)]
+pub(super) struct Twins<'w, 's> {
+    warmth: Res<'w, Warmth>,
+    samples: Query<'w, 's, (&'static TwinSample, &'static MeshMaterial3d<GardenMaterial>)>,
+    materials: ResMut<'w, Assets<GardenMaterial>>,
+    /// The twins written in this frame.
+    written: Local<'s, Vec<AssetId<GardenMaterial>>>,
+}
+
+impl Twins<'_, '_> {
+    /// `None` where there is no twin to wear, as while the gardens' pipelines are being made.
+    fn for_a_plant(
+        &mut self,
+        plain: &Handle<GardenMaterial>,
+        form: Option<&StandInForm>,
+    ) -> Option<ReadyTwins> {
+        let plant = self.of(plain)?;
+        let stand_in = match form {
+            Some(form) => Some(self.of(&form.material)?),
+            None => None,
+        };
+        let just_written = [Some(&plant), stand_in.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|twin| self.written.contains(&twin.id()));
+        Some(ReadyTwins {
+            materials: Materials {
+                plant: Some(plant),
+                stand_in,
+            },
+            just_written,
+        })
+    }
+
+    /// The twin of `plain`, with the glow that `plain` has in this hour.
+    fn of(&mut self, plain: &Handle<GardenMaterial>) -> Option<Handle<GardenMaterial>> {
+        if !self.warmth.is_warm() {
+            return None;
+        }
+        let twin = self
+            .samples
+            .iter()
+            .find(|(sample, _)| sample.plain == plain.id())
+            .map(|(_, worn)| worn.0.clone())?;
+        self.give_the_glow(plain, &twin);
+        Some(twin)
+    }
+
+    /// Writes the twin only where the two glow differently: a written material goes to the card
+    /// again.
+    fn give_the_glow(&mut self, plain: &Handle<GardenMaterial>, twin: &Handle<GardenMaterial>) {
+        let Some(glow) = self
+            .materials
+            .get(plain)
+            .map(|material| material.base.emissive)
+        else {
+            return;
+        };
+        if self
+            .materials
+            .get(twin)
+            .is_some_and(|material| material.base.emissive != glow)
+            && let Some(mut material) = self.materials.get_mut(twin)
+        {
+            material.base.emissive = glow;
+            self.written.push(twin.id());
+        }
+    }
+}
+
+/// What an entity wears of a shadow: its material and its tag.
+struct Look {
+    material: Option<Handle<GardenMaterial>>,
+    tag: Option<u32>,
+}
+
+impl Look {
+    fn found(worn: Option<&MeshMaterial3d<GardenMaterial>>, tag: Option<&MeshTag>) -> Self {
+        Self {
+            material: worn.map(|worn| worn.0.clone()),
+            tag: tag.map(|tag| tag.value),
+        }
+    }
+}
+
+type StandInWears = (
+    &'static MeshMaterial3d<GardenMaterial>,
+    Option<&'static MeshTag>,
+);
+
+/// What puts a plant's shadow on the plant and on its stand-in.
+#[derive(SystemParam)]
+pub(super) struct Dresser<'w, 's> {
+    commands: Commands<'w, 's>,
+    middles: Query<'w, 's, &'static GlobalTransform, With<GardenChunk>>,
+    stand_ins: Query<'w, 's, StandInWears, With<StandIn>>,
+}
+
+impl Dresser<'_, '_> {
+    /// Leaves the plant at rest in its own material, with the whole shadow or none of it.
+    fn settle(&mut self, plant: &PlantItem<'_, '_>, done: Duration) {
+        let own = Materials {
+            plant: plant.plain().cloned(),
+            stand_in: plant.form.map(|form| form.material.clone()),
+        };
+        self.show(plant, done, own);
+        if plant.fade.is_some() {
+            self.commands.entity(plant.entity).remove::<ShadowFade>();
+        }
+    }
+
+    /// Gives the plant and its stand-in the look of a shadow that is `done` of its way in.
+    fn show(&mut self, plant: &PlantItem<'_, '_>, done: Duration, materials: Materials) {
+        let tag = tag_at(done);
+        let has = Look::found(plant.wears, plant.tag);
+        let material = materials.plant;
+        self.dress(plant.entity, &has, Look { material, tag });
+        if done.is_zero() {
+            self.take_the_shadow(plant);
+        } else {
+            let material = materials.stand_in;
+            self.give_the_shadow(plant, Look { material, tag });
+        }
+    }
+
+    /// Writes only what the entity does not have yet.
+    fn dress(&mut self, entity: Entity, has: &Look, wanted: Look) {
+        let mut entity = self.commands.entity(entity);
+        if let Some(material) = wanted.material
+            && has.material.as_ref() != Some(&material)
+        {
+            entity.insert(MeshMaterial3d(material));
+        }
+        if has.tag != wanted.tag {
+            match wanted.tag {
+                Some(tag) => entity.insert(MeshTag::new(tag)),
+                None => entity.remove::<MeshTag>(),
+            };
+        }
+    }
+
+    /// Lets the plant throw its shadow, and its stand-in with it, which wears `look`.
+    fn give_the_shadow(&mut self, plant: &PlantItem<'_, '_>, look: Look) {
+        if plant.casts_none {
+            self.commands
+                .entity(plant.entity)
+                .remove::<NotShadowCaster>();
+        }
+        let Some(form) = plant.form else {
+            return;
+        };
+        if let Some(&ShadowedBy(stand_in)) = plant.shadowed_by {
+            let Ok((worn, tag)) = self.stand_ins.get(stand_in) else {
+                return;
+            };
+            let has = Look::found(Some(worn), tag);
+            self.dress(stand_in, &has, look);
+        } else {
+            let chunk = plant.chunk.parent();
+            let Ok(middle) = self.middles.get(chunk) else {
+                return;
+            };
+            let shadowed_by = form.spawn(&mut self.commands, chunk, middle);
+            let spawned = Look {
+                material: Some(form.material.clone()),
+                tag: None,
+            };
+            self.dress(shadowed_by.0, &spawned, look);
+            self.commands.entity(plant.entity).insert(shadowed_by);
+        }
+    }
+
+    fn take_the_shadow(&mut self, plant: &PlantItem<'_, '_>) {
+        if !plant.casts_none {
+            self.commands.entity(plant.entity).insert(NotShadowCaster);
+        }
+        if let Some(&ShadowedBy(stand_in)) = plant.shadowed_by {
+            self.commands.entity(stand_in).despawn();
+            self.commands.entity(plant.entity).remove::<ShadowedBy>();
+        }
+    }
+}
+
+/// Where the active cameras stand, and whether one of them has only just opened.
+#[derive(SystemParam)]
+pub(super) struct Sight<'w, 's> {
+    cameras: Query<'w, 's, (&'static Camera, &'static GlobalTransform), With<Camera3d>>,
+    opened: Query<'w, 's, (), (With<Camera3d>, Added<Camera>)>,
+}
+
+type ChunkSeen = (
+    Entity,
     &'static GlobalTransform,
-    Has<NotShadowCaster>,
-    Option<&'static StandInForm>,
-    Option<&'static ShadowedBy>,
+    &'static Children,
+    Has<NearTheCamera>,
+    Ref<'static, GardenChunk>,
 );
 
 /// Lets the plants near an active camera throw shadows, and no others. Chunks out of reach now and
-/// before are not looked into.
+/// before are not looked into; a shadow on its way is followed to its end wherever its plant is.
 pub(super) fn cast_only_near_the_camera(
-    mut commands: Commands,
-    cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
-    chunks: Query<(Entity, &GlobalTransform, &Children, Has<NearTheCamera>), With<GardenChunk>>,
-    plants: Query<PlantShadow, (With<Mesh3d>, Without<StandIn>)>,
+    sight: Sight,
+    chunks: Query<ChunkSeen>,
+    plants: Query<Plant, (With<Mesh3d>, Without<StandIn>)>,
+    fading: Query<Entity, With<ShadowFade>>,
+    mut twins: Twins,
+    mut dresser: Dresser,
+    time: Res<Time<Real>>,
 ) {
-    let eyes = active_eyes(&cameras);
-    for (chunk, middle, chunk_plants, was_near) in &chunks {
+    let eyes = active_eyes(&sight.cameras);
+    // A camera that has only just opened has shown nothing that a shadow could pop against.
+    let first_look = !sight.opened.is_empty();
+    twins.written.clear();
+    for (chunk, middle, chunk_plants, was_near, planted) in &chunks {
         let is_near = chunk_is_near(middle.translation(), &eyes);
         if !(is_near || was_near) {
             continue;
         }
         if is_near && !was_near {
-            commands.entity(chunk).insert(NearTheCamera);
+            dresser.commands.entity(chunk).insert(NearTheCamera);
         } else if !is_near {
-            commands.entity(chunk).remove::<NearTheCamera>();
+            dresser.commands.entity(chunk).remove::<NearTheCamera>();
         }
         for &plant in chunk_plants {
-            let Ok((stands, casts_none, form, shadowed_by)) = plants.get(plant) else {
+            let Ok(plant) = plants.get(plant) else {
                 continue;
             };
-            let casts = casts_a_shadow(stands.translation(), &eyes);
-            if casts && casts_none {
-                commands.entity(plant).remove::<ThrowsNoShadow>();
-                if let Some(form) = form {
-                    let stand_in = form.spawn(&mut commands, chunk, middle);
-                    commands.entity(plant).insert(stand_in);
-                }
-            } else if !casts && !casts_none {
-                commands.entity(plant).insert(ThrowsNoShadow::default());
-                if let Some(&ShadowedBy(stand_in)) = shadowed_by {
-                    commands.entity(stand_in).despawn();
-                    commands.entity(plant).remove::<ShadowedBy>();
-                }
+            let wanted = shadow_wanted(plant.stands.translation(), &eyes);
+            if plant.fade.is_some() || wanted == plant.done() {
+                continue;
+            }
+            if first_look || planted.is_added() {
+                dresser.settle(&plant, wanted);
+            } else {
+                take_a_step(&plant, wanted, time.delta(), &mut twins, &mut dresser);
             }
         }
     }
+    for plant in fading.iter().filter_map(|plant| plants.get(plant).ok()) {
+        let wanted = shadow_wanted(plant.stands.translation(), &eyes);
+        if first_look {
+            dresser.settle(&plant, wanted);
+        } else {
+            take_a_step(&plant, wanted, time.delta(), &mut twins, &mut dresser);
+        }
+    }
+}
+
+/// Takes the plant's shadow one frame further toward `wanted`, or all the way where there is no
+/// twin to wear.
+fn take_a_step(
+    plant: &PlantItem<'_, '_>,
+    wanted: Duration,
+    passed: Duration,
+    twins: &mut Twins,
+    dresser: &mut Dresser,
+) {
+    let Some(plain) = plant.plain() else {
+        dresser.settle(plant, wanted);
+        return;
+    };
+    let Some(ready) = twins.for_a_plant(plain, plant.form) else {
+        dresser.settle(plant, wanted);
+        return;
+    };
+    // A twin is on the card before a plant wears it: until then the plant stays as it is.
+    let waits = ready.just_written && !plant.is_wearing(ready.materials.plant.as_ref());
+    let done = if waits {
+        plant.done()
+    } else {
+        stepped(plant.done(), wanted, passed)
+    };
+    if done == wanted {
+        dresser.settle(plant, done);
+        return;
+    }
+    if !waits {
+        dresser.show(plant, done, ready.materials);
+    }
+    let plain = plain.clone();
+    dresser
+        .commands
+        .entity(plant.entity)
+        .insert(ShadowFade { done, plain });
+}
+
+/// One frame's step from `done` toward `wanted`.
+fn stepped(done: Duration, wanted: Duration, passed: Duration) -> Duration {
+    if done < wanted {
+        (done + passed).min(wanted)
+    } else {
+        done.saturating_sub(passed).max(wanted)
+    }
+}
+
+/// The tag of a plant whose shadow is `done` of its way in: none once it is all in.
+fn tag_at(done: Duration) -> Option<u32> {
+    let steps_in = u128::from(OWN_SHADE) * done.as_micros() / FADE.as_micros();
+    let left = u128::from(OWN_SHADE).saturating_sub(steps_in);
+    u32::try_from(left).ok().filter(|&left| left > 0)
 }
 
 /// Whether a plant of a chunk with this middle can be within reach. Heights are left out: the
@@ -109,6 +437,15 @@ pub(super) fn cast_only_near_the_camera(
 fn chunk_is_near(middle: Vec3, eyes: &[Vec3]) -> bool {
     eyes.iter()
         .any(|eye| eye.xz().distance(middle.xz()) <= REACH_M + CHUNK_RADIUS_M)
+}
+
+/// The way in that the shadow of a plant at `at` is to have: all of it or none.
+fn shadow_wanted(at: Vec3, eyes: &[Vec3]) -> Duration {
+    if casts_a_shadow(at, eyes) {
+        FADE
+    } else {
+        Duration::ZERO
+    }
 }
 
 fn casts_a_shadow(at: Vec3, eyes: &[Vec3]) -> bool {
@@ -133,10 +470,16 @@ mod tests {
         ecs::system::RunSystemOnce,
     };
 
-    use super::*;
+    use super::{
+        super::wind::{BREEZE, WindUniform, garden_material, thinned_twin},
+        *,
+    };
     use crate::home::art::{city::HeldForFirstPicture, gardens::planting::GardenDecoration};
 
     const NEAREST_LIMIT_M: f32 = REACH_M * (1.0 - SPREAD);
+    const FAR_AWAY: Vec3 = Vec3::new(5000.0, 0.0, 0.0);
+    /// A quarter of the time a shadow takes to come in: four steps of the tag.
+    const QUARTER: Duration = Duration::from_millis(125);
 
     fn camera_at(world: &mut World, at: Vec3) -> Entity {
         world
@@ -170,6 +513,9 @@ mod tests {
     /// Whether each plant casts after a frame. One that does not has its own shade, and one that
     /// does has none.
     fn casting(world: &mut World, plants: &[Entity]) -> Vec<bool> {
+        world.init_resource::<Time<Real>>();
+        world.init_resource::<Assets<GardenMaterial>>();
+        world.init_resource::<Warmth>();
         world.run_system_once(cast_only_near_the_camera).unwrap();
         plants
             .iter()
@@ -206,7 +552,7 @@ mod tests {
     }
 
     #[test]
-    fn a_jump_away_takes_every_shadow_of_the_chunk_at_once() {
+    fn with_no_twin_to_wear_a_jump_away_takes_every_shadow_of_the_chunk_at_once() {
         let mut world = World::new();
         let camera = camera_at(&mut world, Vec3::ZERO);
         let plants = chunk_of(&mut world, Vec3::ZERO, &[Vec3::X, Vec3::Z * 30.0]);
@@ -330,5 +676,284 @@ mod tests {
             let count = limits.iter().filter(|&&limit| from <= limit && limit < to);
             assert!(count.count() > 50, "few limits from {from} to {to} m");
         }
+    }
+
+    /// What a plant or a stand-in shows.
+    #[derive(Debug, PartialEq)]
+    struct Shows {
+        casts: bool,
+        tag: Option<u32>,
+        wears_twin: bool,
+    }
+
+    const NO_SHADOW: Shows = Shows {
+        casts: false,
+        tag: Some(OWN_SHADE),
+        wears_twin: false,
+    };
+
+    const FULL_SHADOW: Shows = Shows {
+        casts: true,
+        tag: None,
+        wears_twin: false,
+    };
+
+    /// A shadow on its way, with `shade_left` sixteenths of the crown's own shade.
+    const fn on_its_way(shade_left: u32) -> Shows {
+        Shows {
+            casts: true,
+            tag: Some(shade_left),
+            wears_twin: true,
+        }
+    }
+
+    /// A tree with a twin drawn for its material, and a camera that has already looked at it.
+    struct Scene {
+        world: World,
+        schedule: Schedule,
+        camera: Entity,
+        tree: Entity,
+        plain: Handle<GardenMaterial>,
+        twin: Handle<GardenMaterial>,
+    }
+
+    impl Scene {
+        fn seen_from(eye: Vec3) -> Self {
+            let mut world = World::new();
+            world.init_resource::<Time<Real>>();
+            world.init_resource::<Assets<GardenMaterial>>();
+            world.insert_resource(Warmth::already_warm());
+            let mut materials = world.resource_mut::<Assets<GardenMaterial>>();
+            let wind = WindUniform::new(1.0, BREEZE);
+            let surface = garden_material(StandardMaterial::default(), wind, Handle::default());
+            let twin = materials.add(thinned_twin(&surface));
+            let plain = materials.add(surface);
+            world.spawn((
+                TwinSample { plain: plain.id() },
+                MeshMaterial3d(twin.clone()),
+            ));
+            let tree = chunk_of(&mut world, Vec3::ZERO, &[Vec3::ZERO])[0];
+            world.entity_mut(tree).insert(MeshMaterial3d(plain.clone()));
+            let camera = camera_at(&mut world, eye);
+            let mut schedule = Schedule::default();
+            schedule.add_systems(cast_only_near_the_camera);
+            let mut scene = Self {
+                world,
+                schedule,
+                camera,
+                tree,
+                plain,
+                twin,
+            };
+            scene.frame(Duration::ZERO);
+            scene
+        }
+
+        fn frame(&mut self, passed: Duration) {
+            self.world.resource_mut::<Time<Real>>().advance_by(passed);
+            self.schedule.run(&mut self.world);
+        }
+
+        fn look_from(&mut self, eye: Vec3) {
+            move_to(&mut self.world, self.camera, eye);
+        }
+
+        fn shows(&self, entity: Entity) -> Shows {
+            let entity = self.world.entity(entity);
+            let worn = entity.get::<MeshMaterial3d<GardenMaterial>>();
+            let worn = worn.expect("a garden material").id();
+            assert!(
+                worn == self.plain.id() || worn == self.twin.id(),
+                "one of its own two"
+            );
+            Shows {
+                casts: !entity.contains::<NotShadowCaster>(),
+                tag: entity.get::<MeshTag>().map(|tag| tag.value),
+                wears_twin: worn == self.twin.id(),
+            }
+        }
+
+        /// What the tree shows in each of the next `count` quarters of the half second.
+        fn quarters(&mut self, count: usize) -> Vec<Shows> {
+            (0..count)
+                .map(|_| {
+                    self.frame(QUARTER);
+                    self.shows(self.tree)
+                })
+                .collect()
+        }
+
+        fn with_a_stand_in(mut self) -> Self {
+            self.world.entity_mut(self.tree).insert(StandInForm {
+                mesh: Handle::default(),
+                material: self.plain.clone(),
+                transform: Transform::default(),
+                aabb: Aabb::default(),
+            });
+            self
+        }
+
+        fn stand_ins(&mut self) -> Vec<Entity> {
+            let mut stand_ins = self.world.query_filtered::<Entity, With<StandIn>>();
+            stand_ins.iter(&self.world).collect()
+        }
+
+        /// How many plants and stand-ins wear the twin.
+        fn twins_worn(&mut self) -> usize {
+            let mut worn = self
+                .world
+                .query_filtered::<&MeshMaterial3d<GardenMaterial>, With<Mesh3d>>();
+            let twin = self.twin.id();
+            worn.iter(&self.world)
+                .filter(|material| material.id() == twin)
+                .count()
+        }
+    }
+
+    #[test]
+    fn a_shadow_comes_in_over_half_a_second_while_the_crowns_shade_goes() {
+        let mut scene = Scene::seen_from(FAR_AWAY);
+        assert_eq!(scene.shows(scene.tree), NO_SHADOW);
+        scene.look_from(Vec3::ZERO);
+        assert_eq!(
+            scene.quarters(4),
+            [on_its_way(12), on_its_way(8), on_its_way(4), FULL_SHADOW]
+        );
+    }
+
+    #[test]
+    fn a_shadow_goes_out_over_half_a_second_while_the_crowns_shade_comes() {
+        let mut scene = Scene::seen_from(Vec3::ZERO);
+        assert_eq!(scene.shows(scene.tree), FULL_SHADOW);
+        scene.look_from(FAR_AWAY);
+        assert_eq!(
+            scene.quarters(4),
+            [on_its_way(4), on_its_way(8), on_its_way(12), NO_SHADOW]
+        );
+    }
+
+    #[test]
+    fn a_plant_that_turns_back_half_way_goes_on_from_where_it_is() {
+        let mut scene = Scene::seen_from(FAR_AWAY);
+        scene.look_from(Vec3::ZERO);
+        assert_eq!(scene.quarters(2), [on_its_way(12), on_its_way(8)]);
+        scene.look_from(FAR_AWAY);
+        assert_eq!(scene.quarters(1), [on_its_way(12)]);
+        scene.look_from(Vec3::ZERO);
+        assert_eq!(
+            scene.quarters(3),
+            [on_its_way(8), on_its_way(4), FULL_SHADOW]
+        );
+    }
+
+    #[test]
+    fn a_stand_in_fades_with_its_plant_and_lives_until_the_shadow_is_gone() {
+        let mut scene = Scene::seen_from(FAR_AWAY).with_a_stand_in();
+        scene.look_from(Vec3::ZERO);
+        for expected in [on_its_way(12), on_its_way(8), on_its_way(4), FULL_SHADOW] {
+            scene.frame(QUARTER);
+            let [stand_in] = scene.stand_ins()[..] else {
+                panic!("one stand-in coming in, to show {expected:?}");
+            };
+            assert_eq!(scene.shows(stand_in), expected);
+        }
+        scene.look_from(FAR_AWAY);
+        for expected in [on_its_way(4), on_its_way(8), on_its_way(12)] {
+            scene.frame(QUARTER);
+            let [stand_in] = scene.stand_ins()[..] else {
+                panic!("one stand-in going out, to show {expected:?}");
+            };
+            assert_eq!(scene.shows(stand_in), expected);
+        }
+        scene.frame(QUARTER);
+        assert_eq!(scene.stand_ins(), []);
+        assert!(scene.world.get::<ShadowedBy>(scene.tree).is_none());
+    }
+
+    #[test]
+    fn no_plant_and_no_stand_in_wears_a_twin_once_the_half_second_is_over() {
+        let mut scene = Scene::seen_from(FAR_AWAY).with_a_stand_in();
+        for eye in [Vec3::ZERO, FAR_AWAY] {
+            scene.look_from(eye);
+            scene.quarters(2);
+            assert_eq!(scene.twins_worn(), 2, "on the way to {eye}");
+            scene.quarters(2);
+            assert_eq!(scene.twins_worn(), 0, "at rest, seen from {eye}");
+        }
+    }
+
+    #[test]
+    fn a_plant_at_rest_is_not_written() {
+        let mut scene = Scene::seen_from(FAR_AWAY);
+        scene.look_from(Vec3::ZERO);
+        scene.quarters(4);
+        scene.world.clear_trackers();
+        scene.frame(QUARTER);
+        let tree = scene.world.entity(scene.tree);
+        let material = tree.get_ref::<MeshMaterial3d<GardenMaterial>>().unwrap();
+        assert!(!material.is_changed());
+        assert!(!tree.contains::<ShadowFade>());
+    }
+
+    /// See `warming.rs`: warm says the twins' pipelines are made and their materials are on the
+    /// card.
+    #[test]
+    fn before_the_twins_pipelines_are_made_a_shadow_switches_at_once() {
+        let mut scene = Scene::seen_from(FAR_AWAY);
+        scene.world.insert_resource(Warmth::default());
+        scene.look_from(Vec3::ZERO);
+        assert_eq!(scene.quarters(1), [FULL_SHADOW]);
+    }
+
+    #[test]
+    fn a_fade_under_way_ends_at_once_when_the_twins_are_no_longer_ready() {
+        let mut scene = Scene::seen_from(FAR_AWAY);
+        scene.look_from(Vec3::ZERO);
+        scene.quarters(1);
+        scene.world.insert_resource(Warmth::default());
+        assert_eq!(scene.quarters(1), [FULL_SHADOW]);
+    }
+
+    #[test]
+    fn a_twin_that_has_just_taken_the_hours_glow_is_worn_from_the_next_frame() {
+        let mut scene = Scene::seen_from(FAR_AWAY);
+        let glow = LinearRgba::rgb(0.5, 0.25, 0.125);
+        let mut materials = scene.world.resource_mut::<Assets<GardenMaterial>>();
+        materials.get_mut(&scene.plain).unwrap().base.emissive = glow;
+        scene.look_from(Vec3::ZERO);
+        assert_eq!(scene.quarters(1), [NO_SHADOW], "while it goes to the card");
+        let materials = scene.world.resource::<Assets<GardenMaterial>>();
+        assert_eq!(materials.get(&scene.twin).unwrap().base.emissive, glow);
+        assert_eq!(scene.quarters(1), [on_its_way(12)]);
+    }
+
+    #[test]
+    fn what_stands_within_reach_when_it_is_planted_has_its_full_shadow_at_once() {
+        let mut scene = Scene::seen_from(Vec3::ZERO);
+        let planted = chunk_of(&mut scene.world, Vec3::ZERO, &[Vec3::X])[0];
+        scene
+            .world
+            .entity_mut(planted)
+            .insert(MeshMaterial3d(scene.plain.clone()));
+        scene.frame(QUARTER);
+        assert_eq!(scene.shows(planted), FULL_SHADOW);
+    }
+
+    #[test]
+    fn a_camera_that_has_just_opened_sees_whole_shadows() {
+        let mut scene = Scene::seen_from(FAR_AWAY);
+        camera_at(&mut scene.world, Vec3::ZERO);
+        assert_eq!(scene.quarters(1), [FULL_SHADOW]);
+    }
+
+    /// The chunk is out of reach after the jump and not looked into again.
+    #[test]
+    fn a_jump_away_takes_every_shadow_of_the_chunk_within_half_a_second() {
+        let mut scene = Scene::seen_from(Vec3::ZERO);
+        scene.look_from(FAR_AWAY);
+        scene.quarters(4);
+        assert_eq!(scene.shows(scene.tree), NO_SHADOW);
+        let mut marked = scene.world.query_filtered::<(), With<NearTheCamera>>();
+        assert_eq!(marked.iter(&scene.world).count(), 0);
     }
 }
