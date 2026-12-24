@@ -1,6 +1,7 @@
 // The border between rock and paving on a marked mesh (home/art/stone/border.rs): a soft, opaque
 // mix driven by the vertex colour's alpha, 1 on paving and 0 on rock, by the equations of the
-// release's shader contract (evidence/shader-contract.md).
+// release's shader contract (evidence/shader-contract.md). On the grey rock the sand rock runs out
+// instead, which city_stone.wesl draws; here it only keeps its own relief.
 //
 // Compiled into the game. The stone's main pass (city_stone.wesl) imports the material's bindings
 // and the mix from here. In a normal prepass this module is the marked mesh's fragment shader, so
@@ -40,14 +41,19 @@ struct StoneUniform {
     mottle_tone: f32,
     dirt_tone: f32,
     dirt_warmth: f32,
-    // Only a marked mesh reads the rest: whether it is the rock side of the border (0 for the
-    // paving side), the blocks of the other side's map, and where the city's root stands, from
-    // which the contract's metres are counted.
-    rock_side: u32,
+    // Only a marked mesh reads the rest: which side of the border it is (`PAVING_SIDE` and so on),
+    // the blocks of the other side's map, and where the city's root stands, from which the
+    // contract's metres are counted.
+    side: u32,
     incoming_columns: f32,
     incoming_rows: f32,
     city_root: vec3<f32>,
 }
+
+// The sides of a border: `Side::in_shader` of home/art/stone/border.rs holds their numbers.
+const PAVING_SIDE: u32 = 0u;
+const ROCK_SIDE: u32 = 1u;
+const GREY_SIDE: u32 = 2u;
 
 // One entry for each binding of the extension, used or not: the game fills all three.
 @if(BINDLESS)
@@ -66,7 +72,8 @@ struct StoneIndices {
 @if(!BINDLESS)
 @group(constants::MATERIAL_BIND_GROUP) @binding(50) var<uniform> stone_uniform: StoneUniform;
 
-// The other side's colour map: the rock's for the paving side, the paving's for the rock side.
+// The other side's colour map: the sand rock's for the paving and the grey rock, the paving's for
+// the rock side.
 @if(BORDER_BLEND && !BINDLESS)
 @group(constants::MATERIAL_BIND_GROUP) @binding(51) var incoming_texture: texture_2d<f32>;
 
@@ -123,7 +130,7 @@ fn rock_sample(
     var texture_id = stone_indices[slot].incoming;
     var sampler_id = stone_indices[slot].incoming_sampler;
     // The rock side's own colour map is the rock.
-    if stone.rock_side != 0u {
+    if stone.side == ROCK_SIDE {
         texture_id = material_indices[slot].base_color_texture;
         sampler_id = material_indices[slot].base_color_sampler;
     }
@@ -145,7 +152,7 @@ fn rock_sample(
     ddy: vec2<f32>,
 ) -> vec3<f32> {
     // The rock side's own colour map is the rock.
-    if stone.rock_side != 0u {
+    if stone.side == ROCK_SIDE {
         return textureSampleGrad(
             pbr_bindings::base_color_texture,
             pbr_bindings::base_color_sampler,
@@ -234,11 +241,21 @@ fn face_normal(
 // rock takes paving only where it faces up.
 @if(BORDER_BLEND)
 fn border_amount(stone: StoneUniform, rock: vec3<f32>, authored: vec3<f32>, alpha: f32) -> f32 {
+    if stone.side == GREY_SIDE {
+        return 0.0;
+    }
     let paving = clamp(alpha, 0.0, 1.0);
-    if stone.rock_side != 0u {
+    if stone.side == ROCK_SIDE {
         return faded(paving, rock) * clamp((authored.y - 0.15) * 1.75, 0.0, 1.0);
     }
     return faded(1.0 - paving, rock);
+}
+
+// How much of the mesh's own relief is left under `amount` of the other side. The two rocks share
+// one relief map, so the grey rock keeps all of it.
+@if(BORDER_BLEND)
+fn relief_left(stone: StoneUniform, amount: f32) -> f32 {
+    return select(1.0 - amount, 1.0, stone.side == GREY_SIDE);
 }
 
 // The other side's colour, tinted: the rock on the paving side, the paving on the rock side.
@@ -268,7 +285,7 @@ fn incoming_colour(
 @else {
     let paving = textureSampleGrad(incoming_texture, incoming_sampler, uv, uv_ddx, uv_ddy).rgb;
 }
-    if stone.rock_side != 0u {
+    if stone.side == ROCK_SIDE {
         return paving * PAVING_ON_ROCK;
     }
     return rock * ROCK_ON_PAVING;
@@ -354,7 +371,7 @@ fn fragment(
         );
 }
 
-        normal = normalize(mix(face, normalize(normal), 1.0 - amount));
+        normal = normalize(mix(face, normalize(normal), relief_left(stone, amount)));
 
         out.normal = vec4(normal * 0.5 + vec3(0.5), 1.0);
     } else {

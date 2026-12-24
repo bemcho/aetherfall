@@ -1,7 +1,8 @@
-//! The soft, opaque border between rock and paving. A city release marks the materials that meet
-//! at a seam and gives their meshes a vertex alpha, 1 on paving and 0 on rock. A marked mesh
-//! wears `StoneMaterial` whether the weathering is on or off, with the other side's colour map
-//! beside its own, and `city_border.wesl` mixes the two.
+//! The soft, opaque border between rock and paving, and between grey rock and sand rock. A city
+//! release marks the materials that meet at a seam and gives their meshes a vertex alpha: 1 on
+//! paving and 0 on rock, and on the grey rock 1 where it meets the sand rock, falling by the
+//! metre. A marked mesh wears `StoneMaterial` whether the weathering is on or off, with the other
+//! side's colour map beside its own, and `city_border.wesl` and `city_stone.wesl` mix the two.
 //!
 //! A release without marks (R6 and before) loads and draws nothing more. A marked mesh that cannot
 //! be blended (no vertex colour, no city root, or the city does not list the other map) keeps the
@@ -38,14 +39,25 @@ pub(super) const BLEND_DEF: &str = "BORDER_BLEND";
 pub(super) enum Side {
     Paving,
     Rock,
+    /// The grey rock, over which the sand rock runs out.
+    GreyRock,
 }
 
 impl Side {
     /// The family of the other side's colour map.
     fn incoming_family(self) -> &'static str {
         match self {
-            Self::Paving => "bank-rock",
+            Self::Paving | Self::GreyRock => "bank-rock",
             Self::Rock => "flags",
+        }
+    }
+
+    /// The number `city_border.wesl` knows the side by.
+    pub(super) fn in_shader(self) -> u32 {
+        match self {
+            Self::Paving => 0,
+            Self::Rock => 1,
+            Self::GreyRock => 2,
         }
     }
 
@@ -56,7 +68,7 @@ impl Side {
 }
 
 /// The marked materials: the model's file name, the material's exact name in it, and its side.
-const MARKS: [(&str, &str, Side); 3] = [
+const MARKS: [(&str, &str, Side); 4] = [
     ("island.glb", "Warm paving | bank", Side::Paving),
     (
         "street-slopes-and-retaining-edges.glb",
@@ -64,6 +76,7 @@ const MARKS: [(&str, &str, Side); 3] = [
         Side::Paving,
     ),
     ("island.glb", "Sunwarmed rift | bank", Side::Rock),
+    ("island.glb", "Basalt | sand", Side::GreyRock),
 ];
 
 fn is_model(source: &AssetPath, model: &str) -> bool {
@@ -268,6 +281,7 @@ mod tests {
     const SLOPES: &str = "city://modules/distance/street-slopes-and-retaining-edges.glb";
     const PAVING: &str = "Warm paving | bank";
     const RIFT: &str = "Sunwarmed rift | bank";
+    const GREY: &str = "Basalt | sand";
 
     fn path(text: &str) -> AssetPath<'static> {
         AssetPath::from(text.to_owned())
@@ -363,12 +377,14 @@ mod tests {
             (ISLAND, PAVING, Side::Paving),
             (SLOPES, PAVING, Side::Paving),
             (ISLAND, RIFT, Side::Rock),
+            (ISLAND, GREY, Side::GreyRock),
         ] {
             assert_eq!(mark_of(&path(model), name), Some(side), "{model} {name}");
         }
         for (model, name) in [
             (ISLAND, "Warm paving"),
             (ISLAND, "Sunwarmed rift"),
+            (ISLAND, "Basalt"),
             (ISLAND, "Warm paving | Bank"),
             (ISLAND, "Warm paving | bank "),
             (ISLAND, "Buried paving"),
@@ -408,6 +424,10 @@ mod tests {
             other(&embedded, Side::Rock).as_deref(),
             Some("city://modules/maps/flags-colour.ktx2")
         );
+        assert_eq!(
+            other(&embedded, Side::GreyRock).as_deref(),
+            Some("city://modules/maps/bank-rock-colour.ktx2")
+        );
         assert_eq!(other(&StandardMaterial::default(), Side::Paving), None);
     }
 
@@ -415,6 +435,7 @@ mod tests {
     fn the_other_sides_blocks_are_its_maps() {
         assert_eq!(Side::Paving.incoming_laying(), Laying::Unbroken);
         assert_eq!(Side::Rock.incoming_laying(), blocks(7, 8));
+        assert_eq!(Side::GreyRock.incoming_laying(), Laying::Unbroken);
     }
 
     #[test]
@@ -727,6 +748,36 @@ mod tests {
         assert_eq!(shader.import_path, ShaderImport::Custom(IMPORT.into()));
     }
 
+    #[test]
+    fn the_shader_knows_each_side_by_the_number_the_game_writes() {
+        for (name, side) in [
+            ("PAVING_SIDE", Side::Paving),
+            ("ROCK_SIDE", Side::Rock),
+            ("GREY_SIDE", Side::GreyRock),
+        ] {
+            let line = format!("const {name}: u32 = {}u;", side.in_shader());
+            assert!(SOURCE.contains(&line), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_grey_rock_beside_the_sand_takes_the_sands_map_and_the_other_grey_rock_stays_plain() {
+        let mut app = city_app(&[]);
+        let colour = "city://modules/maps/rift-colour.png";
+        let source = material_of(&mut app, ISLAND, 3, colour);
+        let beside = named(&mut app, &source, GREY);
+        let elsewhere = named(&mut app, &source, "Basalt");
+
+        app.update();
+
+        assert_eq!(
+            incoming_of(&app, beside),
+            "city://modules/maps/bank-rock-colour.png"
+        );
+        assert_eq!(plain_of(&app, elsewhere), Some(source.id()));
+        assert_eq!(wearing_border(&mut app), 1);
+    }
+
     /// `faded` of city_border.wesl.
     fn faded(share: f32, rock: Vec3) -> f32 {
         let luminance = rock.dot(Vec3::new(0.2126, 0.7152, 0.0722));
@@ -740,6 +791,7 @@ mod tests {
         match side {
             Side::Rock => faded(paving, rock) * ((up - 0.15) * 1.75).clamp(0.0, 1.0),
             Side::Paving => faded(1.0 - paving, rock),
+            Side::GreyRock => 0.0,
         }
     }
 
@@ -756,6 +808,7 @@ mod tests {
             "return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);",
             "return faded(paving, rock) * clamp((authored.y - 0.15) * 1.75, 0.0, 1.0);",
             "return faded(1.0 - paving, rock);",
+            "if stone.side == GREY_SIDE {",
         ] {
             assert!(SOURCE.contains(line), "{line}");
         }
@@ -770,7 +823,7 @@ mod tests {
             "let face = face_normal(authored, pbr_input.flags, pbr_input.material.flags, is_front);",
             "let rock = border_rock(instance, stone, metres, ddx, ddy, authored);",
             "let amount = border_amount(stone, rock, authored, in.color.a);",
-            "pbr_input.N = normalize(mix(face, pbr_input.N, 1.0 - amount));",
+            "pbr_input.N = normalize(mix(face, pbr_input.N, relief_left(stone, over.amount)));",
         ] {
             assert!(main.contains(line), "{line}");
         }
@@ -778,7 +831,7 @@ mod tests {
             "let face = face_normal(authored, mesh[in.instance_index].flags, flags, is_front);",
             "let rock = border_rock(in.instance_index, stone, metres, ddx, ddy, authored);",
             "let amount = border_amount(stone, rock, authored, in.color.a);",
-            "normal = normalize(mix(face, normalize(normal), 1.0 - amount));",
+            "normal = normalize(mix(face, normalize(normal), relief_left(stone, amount)));",
             "if double_sided && !front {",
         ] {
             assert!(SOURCE.contains(line), "{line}");

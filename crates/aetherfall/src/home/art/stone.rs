@@ -301,7 +301,7 @@ struct StoneUniform {
     mottle_tone: f32,
     dirt_tone: f32,
     dirt_warmth: f32,
-    rock_side: u32,
+    side: u32,
     incoming_columns: f32,
     incoming_rows: f32,
     city_root: Vec3,
@@ -333,7 +333,7 @@ impl From<&StoneVariation> for StoneUniform {
             mottle_tone: weathering.mottle_tone,
             dirt_tone: weathering.dirt_tone,
             dirt_warmth: weathering.dirt_warmth,
-            rock_side: u32::from(seam.is_some_and(|seam| seam.side == Side::Rock)),
+            side: seam.map_or(0, |seam| seam.side.in_shader()),
             incoming_columns,
             incoming_rows,
             city_root: seam.map_or(Vec3::ZERO, |seam| seam.city_root),
@@ -2463,6 +2463,27 @@ mod tests {
             }
         }
 
+        /// Set on a mesh that says how near the next jump of its rock's picture is.
+        const JUMPS_DEF: &str = "VERTEX_UVS_B";
+
+        #[test]
+        fn rock_that_knows_its_jumps_compiles_plain_and_marked_with_and_without_the_grain() {
+            for mesh in plain_and_marked() {
+                for grain in [&[][..], &[grain::GRAIN_DEF][..]] {
+                    let rock = [&mesh[..], grain, &[JUMPS_DEF]].concat();
+                    let marked = mesh.contains(&border::BLEND_DEF);
+                    for wgsl in each_build(&rock) {
+                        assert!(wgsl.contains("apply_pbr_lighting"));
+                        assert!(wgsl.contains("seamless_rock"), "{rock:?}");
+                        assert_eq!(wgsl.contains("sand_over_grey"), marked, "{rock:?}");
+                    }
+                }
+                for wgsl in each_build(&mesh) {
+                    assert!(!wgsl.contains("seamless_rock"), "{mesh:?} pays for it");
+                }
+            }
+        }
+
         #[test]
         fn each_sheet_is_told_its_own_metres() {
             for line in [
@@ -2505,7 +2526,11 @@ mod tests {
                     assert!(wgsl.contains("border_amount"));
                 }
             }
-            assert!(source.contains("normalize(mix(face, normalize(normal), 1.0 - amount))"));
+            assert!(
+                source.contains(
+                    "normalize(mix(face, normalize(normal), relief_left(stone, amount)))"
+                )
+            );
         }
 
         #[test]
