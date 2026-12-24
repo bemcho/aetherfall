@@ -13,7 +13,7 @@ use std::{
         mpsc::{Receiver, SyncSender, TrySendError, sync_channel},
     },
     thread::{self, JoinHandle},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use bevy::prelude::*;
@@ -26,18 +26,44 @@ const QUEUE: usize = 4096;
 /// The frames of a run that is killed are on disk up to about this long before.
 const FLUSH_EVERY_S: f64 = 1.0;
 const FRAMES_FILE: &str = "frames.csv";
+const TRACK_FILE: &str = "track.csv";
+/// The columns of `track.csv`, a row for each row of `frames.csv`:
+///
+/// - `elapsed_s`: the time spent at Home, as in `frames.csv`.
+/// - `frame_ms`, `fps`: the real time since the frame before began, and 1000 over it, not
+///   smoothed. A frame of no time has no rate.
+/// - `camera_x`, `camera_y`, `camera_z`: the translation of the camera's `Transform`.
+/// - `focus_x`, `focus_y`, `focus_z`: the point the camera looks at, as in `spots.csv` and the
+///   shot files. Both places are the world's metres, +Y up, written as they are.
+/// - `yaw_deg`, `pitch_deg`, `distance_m`, `hour_after_dawn`: as in `spots.csv`.
+const TRACK_HEADER: &str = "elapsed_s,frame_ms,fps,camera_x,camera_y,camera_z,focus_x,focus_y,\
+     focus_z,yaw_deg,pitch_deg,distance_m,hour_after_dawn";
+/// The columns of `track.csv` that are empty in a frame without a camera.
+const CAMERA_COLUMNS: usize = 9;
 const SPOTS_FILE: &str = "spots.csv";
 const SETTINGS_FILE: &str = "settings.txt";
 const SPOTS_HEADER: &str = "number,elapsed_s,reason,fps,worst_frame_ms,fps_before,focus_x,focus_y,\
      focus_z,yaw_deg,pitch_deg,distance_m,hour_after_dawn,window_width,window_height,render_scale,\
      picture";
 
-/// A row of `frames.csv`, as TraceLab and HitchLab read it.
+/// One City frame, from which its rows of `frames.csv` and `track.csv` are both written.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct FrameRow {
+pub(super) struct CityFrame {
     pub(super) index: u32,
     pub(super) elapsed_s: f64,
-    pub(super) camera_height_y: f32,
+    /// The real time since the frame before began.
+    pub(super) took: Duration,
+    pub(super) camera: Option<CameraPlace>,
+    /// As [`Place::hour_after_dawn`].
+    pub(super) hour_after_dawn: Option<f32>,
+}
+
+/// Where the camera stands and what it looks at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct CameraPlace {
+    /// The translation of the camera's `Transform`.
+    pub(super) eye: [f32; 3],
+    pub(super) pose: Pose,
 }
 
 /// A place to record, and everything that stands in its row and its shot file.
@@ -63,7 +89,7 @@ pub(super) struct SettingsNote {
 }
 
 pub(super) enum Entry {
-    Frame(FrameRow),
+    Frame(CityFrame),
     Place(Box<Place>),
     /// The picture of the place with this number.
     Picture {
@@ -254,6 +280,7 @@ impl Rows {
 struct RunFolder {
     path: PathBuf,
     frames: Rows,
+    track: Rows,
     spots: Rows,
     settings: Rows,
     frames_flushed_s: f64,
@@ -273,6 +300,9 @@ impl RunFolder {
             error,
         })?;
         let frames = Rows::create(path.join(FRAMES_FILE))?;
+        let mut track = Rows::create(path.join(TRACK_FILE))?;
+        track.add(format_args!("{TRACK_HEADER}\n"))?;
+        track.flush()?;
         let settings = Rows::create(path.join(SETTINGS_FILE))?;
         let mut spots = Rows::create(path.join(SPOTS_FILE))?;
         spots.add(format_args!("{SPOTS_HEADER}\n"))?;
@@ -280,6 +310,7 @@ impl RunFolder {
         Ok(Self {
             path,
             frames,
+            track,
             spots,
             settings,
             frames_flushed_s: 0.0,
@@ -290,28 +321,33 @@ impl RunFolder {
 
     fn write(&mut self, entry: Entry) -> Result<(), RecordError> {
         match entry {
-            Entry::Frame(row) => self.write_frame(row),
+            Entry::Frame(frame) => self.write_frame(&frame),
             Entry::Place(place) => self.write_place(&place),
             Entry::Picture { number, image } => self.write_picture(number, *image),
             Entry::Settings(note) => self.write_settings(&note),
         }
     }
 
-    /// No header, and the three columns of the streamed scans are empty.
-    fn write_frame(&mut self, row: FrameRow) -> Result<(), RecordError> {
-        let FrameRow {
-            index,
-            elapsed_s,
-            camera_height_y,
-        } = row;
+    /// `frames.csv` has no header, and its three columns of the streamed scans are empty.
+    fn write_frame(&mut self, frame: &CityFrame) -> Result<(), RecordError> {
+        let CityFrame {
+            index, elapsed_s, ..
+        } = *frame;
+        let camera_height_y = frame.camera.map_or(0.0, |camera| camera.eye[1]);
         self.frames.add(format_args!(
             "{index},{elapsed_s:.4},{camera_height_y:.2},,,\n"
         ))?;
+        self.track.add(format_args!("{}\n", track_row(frame)))?;
         if elapsed_s - self.frames_flushed_s < FLUSH_EVERY_S {
             return Ok(());
         }
         self.frames_flushed_s = elapsed_s;
-        self.frames.flush()
+        self.flush_frame_files()
+    }
+
+    fn flush_frame_files(&mut self) -> Result<(), RecordError> {
+        self.frames.flush()?;
+        self.track.flush()
     }
 
     fn write_place(&mut self, place: &Place) -> Result<(), RecordError> {
@@ -329,7 +365,7 @@ impl RunFolder {
         self.spots
             .add(format_args!("{}\n", spot_row(place, &picture)))?;
         self.spots.flush()?;
-        self.frames.flush()
+        self.flush_frame_files()
     }
 
     fn takes_pictures(&self) -> bool {
@@ -380,7 +416,7 @@ impl RunFolder {
     }
 
     fn flush(&mut self) -> Result<(), RecordError> {
-        self.frames.flush()?;
+        self.flush_frame_files()?;
         self.spots.flush()?;
         self.settings.flush()
     }
@@ -420,10 +456,8 @@ fn spot_row(place: &Place, picture: &str) -> String {
         render_scale,
     } = place;
     let [x, y, z] = pose.focus;
-    let fps_before = finding
-        .fps_before
-        .map_or_else(String::new, |fps| format!("{fps:.1}"));
-    let hour_after_dawn = hour_after_dawn.map_or_else(String::new, |hour| format!("{hour:.1}"));
+    let fps_before = tenths(finding.fps_before);
+    let hour_after_dawn = tenths(*hour_after_dawn);
     format!(
         "{number},{elapsed_s:.4},{},{:.1},{:.1},{fps_before},{x:.2},{y:.2},{z:.2},{:.2},{:.2},\
          {:.2},{hour_after_dawn},{},{},{render_scale},{picture}",
@@ -438,10 +472,37 @@ fn spot_row(place: &Place, picture: &str) -> String {
     )
 }
 
+fn track_row(frame: &CityFrame) -> String {
+    let frame_ms = frame.took.as_secs_f64() * 1000.0;
+    let fps = (!frame.took.is_zero()).then(|| 1000.0 / frame_ms);
+    let camera = frame
+        .camera
+        .map_or_else(|| [""; CAMERA_COLUMNS].join(","), camera_columns);
+    format!(
+        "{:.4},{frame_ms:.3},{},{camera},{}",
+        frame.elapsed_s,
+        tenths(fps),
+        tenths(frame.hour_after_dawn),
+    )
+}
+
+fn camera_columns(camera: CameraPlace) -> String {
+    let CameraPlace { eye, pose } = camera;
+    let [eye_x, eye_y, eye_z] = eye;
+    let [x, y, z] = pose.focus;
+    format!(
+        "{eye_x:.2},{eye_y:.2},{eye_z:.2},{x:.2},{y:.2},{z:.2},{:.2},{:.2},{:.2}",
+        pose.yaw_deg, pose.pitch_deg, pose.distance_m,
+    )
+}
+
+/// A column with one decimal, empty where there is no value.
+fn tenths(value: Option<impl fmt::Display>) -> String {
+    value.map_or_else(String::new, |value| format!("{value:.1}"))
+}
+
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use bevy::{
         asset::RenderAssetUsages,
         render::render_resource::{Extent3d, TextureDimension, TextureFormat},
@@ -481,6 +542,71 @@ mod tests {
         fs::read_to_string(folder.path.join(name)).unwrap()
     }
 
+    const FRAME: CityFrame = CityFrame {
+        index: 7,
+        elapsed_s: 1.25,
+        took: Duration::from_millis(20),
+        camera: Some(CameraPlace {
+            eye: [1.0, 1684.0, -3.25],
+            pose: PLACE.pose,
+        }),
+        hour_after_dawn: Some(19.0),
+    };
+
+    /// What `frames.csv` and `track.csv`, without its header, hold once `frame` is written.
+    fn rows_of(scratch: &Scratch, frame: CityFrame) -> (String, String) {
+        let mut folder = folder(scratch);
+        folder.write(Entry::Frame(frame)).unwrap();
+        folder.flush().unwrap();
+        let track = written(&folder, TRACK_FILE);
+        let (header, rows) = track.split_once('\n').unwrap();
+        assert_eq!(header, TRACK_HEADER);
+        for row in rows.lines() {
+            assert_eq!(row.split(',').count(), header.split(',').count(), "{row}");
+        }
+        (written(&folder, FRAMES_FILE), rows.to_owned())
+    }
+
+    #[test]
+    fn a_frame_has_its_rate_and_its_place_in_the_track() {
+        let scratch = Scratch::new("slow-spots-track");
+
+        let (_, track) = rows_of(&scratch, FRAME);
+
+        assert_eq!(
+            track,
+            "1.2500,20.000,50.0,1.00,1684.00,-3.25,12.50,1600.00,-40.25,271.50,38.00,123.00,19.0\n"
+        );
+    }
+
+    #[test]
+    fn a_frame_of_no_time_has_no_rate() {
+        let scratch = Scratch::new("slow-spots-no-time");
+        let still = CityFrame {
+            took: Duration::ZERO,
+            ..FRAME
+        };
+
+        let (_, track) = rows_of(&scratch, still);
+
+        assert!(track.starts_with("1.2500,0.000,,1.00,"), "{track}");
+    }
+
+    #[test]
+    fn a_frame_without_a_camera_or_a_month_keeps_its_rows() {
+        let scratch = Scratch::new("slow-spots-no-camera");
+        let blind = CityFrame {
+            camera: None,
+            hour_after_dawn: None,
+            ..FRAME
+        };
+
+        let (frames, track) = rows_of(&scratch, blind);
+
+        assert_eq!(frames, "7,1.2500,0.00,,,\n");
+        assert_eq!(track, "1.2500,20.000,50.0,,,,,,,,,,\n");
+    }
+
     #[test]
     fn frames_are_the_six_columns_the_labs_read() {
         let scratch = Scratch::new("slow-spots-frames");
@@ -488,11 +614,7 @@ mod tests {
 
         for index in [7, 8] {
             folder
-                .write(Entry::Frame(FrameRow {
-                    index,
-                    elapsed_s: 1.25,
-                    camera_height_y: 1684.0,
-                }))
+                .write(Entry::Frame(CityFrame { index, ..FRAME }))
                 .unwrap();
         }
         folder.flush().unwrap();
@@ -639,16 +761,13 @@ mod tests {
         let scratch = Scratch::new("slow-spots-thread");
         let writer = Writer::start(scratch.0.clone(), UNIX_EPOCH).unwrap();
 
-        writer
-            .send(Entry::Frame(FrameRow {
-                index: 1,
-                elapsed_s: 0.5,
-                camera_height_y: 2.0,
-            }))
-            .unwrap();
+        writer.send(Entry::Frame(FRAME)).unwrap();
         writer.finish();
 
-        let frames = scratch.0.join("1970-01-01_00-00-00Z").join(FRAMES_FILE);
-        assert_eq!(fs::read_to_string(frames).unwrap(), "1,0.5000,2.00,,,\n");
+        let run = scratch.0.join("1970-01-01_00-00-00Z");
+        let frames = fs::read_to_string(run.join(FRAMES_FILE)).unwrap();
+        assert_eq!(frames, "7,1.2500,1684.00,,,\n");
+        let track = fs::read_to_string(run.join(TRACK_FILE)).unwrap();
+        assert_eq!(track.lines().count(), 2, "{track}");
     }
 }
