@@ -142,6 +142,8 @@ MAP_LIMIT = 8 * MIB  # One shared map up to R7.
 # The largest file of each kind. Anything else is JSON, a table or a grid.
 SIZE_LIMITS = MappingProxyType({".glb": 128 * MIB, ".png": MAP_LIMIT, ".ktx2": MAP_LIMIT})
 OTHER_LIMIT = 2 * MIB
+ISLAND = "modules/detail/island.glb"
+ISLAND_LIMIT = 160 * MIB  # The near island with borders, seams and ponds, in the form with roofs.
 R8_MAP_LIMIT = 24 * MIB
 FALL_MAP_LIMIT = 48 * MIB  # One waterfall map, stored as it is.
 DRAFT = "2c4e6706-r8-draft"
@@ -1334,7 +1336,9 @@ def require_fall_files(city, expected):
 
 def size_limit(name, version):
     """The size limit of the file `name` where its kind alone does not give it, else None."""
-    return FALL_MAP_LIMIT if name in version.fall_maps else None
+    if name in version.fall_maps:
+        return FALL_MAP_LIMIT
+    return ISLAND_LIMIT if name == ISLAND and version.roof_part else None
 
 
 def rc_files(city, version=None):
@@ -1515,7 +1519,8 @@ def rc_payloads(paths, version=None):
             vector(row["translation"])
             require(re.fullmatch("[a-z0-9_-]+", name) and spec["file"] == "../" + key,
                     f"unsafe tier path {name}")
-            raw = read(paths[key], spec["sha256"], spec["bytes"])
+            raw = read(paths[key], spec["sha256"], spec["bytes"],
+                       limit=size_limit(key, version))
             rules = version.rules_of(name, ids.keys())
             rules.model_audit(raw, key, map_formats)
             colour_space_audit(raw, key, maps)

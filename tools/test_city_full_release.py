@@ -1792,6 +1792,31 @@ class FileLimits(unittest.TestCase):
                             with self.assertRaisesRegex(ValueError, "size limit"):
                                 release.read(path, digest(bytes(size)))
 
+    def accepts(self, name, version, size):
+        """Whether the part file `name` of `version` may have `size` bytes, by a file of holes."""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / Path(name).name
+            path.touch()
+            os.truncate(path, size)
+            try:
+                return len(release.load(path, release.size_limit(name, version))) == size
+            except ValueError as refusal:
+                self.assertIn("size limit", str(refusal))
+                return False
+
+    def test_the_near_island_of_the_roofs_form_may_have_160_mib(self):
+        mib = 1024**2
+        self.assertTrue(self.accepts(release.ISLAND, release.R8E_ROOFS_FORM, 160 * mib))
+        self.assertFalse(self.accepts(release.ISLAND, release.R8E_ROOFS_FORM, 160 * mib + 1))
+
+    def test_every_other_model_and_every_older_form_keep_128_mib(self):
+        for name, version in (("modules/distance/island.glb", release.R8E_ROOFS_FORM),
+                              ("modules/detail/cliff.glb", release.R8E_ROOFS_FORM),
+                              (release.ISLAND, release.R8E_WINDOWS_FORM),
+                              (release.ISLAND, release.R8_KTX2)):
+            with self.subTest(name=name, version=version.name):
+                self.assertFalse(self.accepts(name, version, 128 * 1024**2 + 1))
+
 
 class Load(unittest.TestCase):
     def setUp(self):
