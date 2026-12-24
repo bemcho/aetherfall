@@ -54,6 +54,7 @@ use crate::{
     },
     pause::pause_closed,
 };
+pub(in crate::home::art) use border::release_held_map;
 use border::{Border, Borders, IncomingMaps, Seam, Side, WearsBorderMaterial};
 use grain::{Grain, GrainMaps, Grains, StoneGrain};
 use joints::{DeepJoints, JointSheet, Relief, Reliefs};

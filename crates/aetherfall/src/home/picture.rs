@@ -24,6 +24,7 @@ use super::{
         sky::{self, LandMaterial, SkyMaterial},
         surface,
         water::{self, FlowMaterial, PondMaterial, StoneMaterial},
+        windows::{self, PaneMaterial},
     },
     toggle_preview,
 };
@@ -94,6 +95,9 @@ pub(crate) fn picture_pending(world: &mut World) -> Vec<&'static str> {
     if metal::pending(world) {
         pending.push("hall metals");
     }
+    if windows::pending(world) {
+        pending.push("tall windows");
+    }
     if water::ponds_pending(world) {
         pending.push("tower ponds");
     }
@@ -143,11 +147,12 @@ pub(crate) fn picture_prepared(
         Option<&MeshMaterial3d<MetalMaterial>>,
         Option<&MeshMaterial3d<LandMaterial>>,
         Option<&MeshMaterial3d<PondMaterial>>,
+        Option<&MeshMaterial3d<PaneMaterial>>,
     ), Without<city::HeldForFirstPicture>>();
     let mut meshes = meshes.iter(world).peekable();
     let mut meshes_ready = meshes.peek().is_some();
     let mut textures_ready = true;
-    for (mesh, standard, sky, flow, stone, metal, land, pond) in meshes {
+    for (mesh, standard, sky, flow, stone, metal, land, pond, pane) in meshes {
         meshes_ready = meshes_ready && mesh_ready(mesh.0.id());
         let (kind, id, textures) = if let Some(handle) = standard {
             let material = world.resource::<Assets<StandardMaterial>>().get(&handle.0);
@@ -203,6 +208,19 @@ pub(crate) fn picture_prepared(
                     textures_ready
                         && textures_uploaded(&m.base, &uploaded)
                         && uploaded(m.extension.ripples().id())
+                }),
+            )
+        } else if let Some(handle) = pane {
+            let material = world.resource::<Assets<PaneMaterial>>().get(&handle.0);
+            (
+                "PaneMaterial",
+                handle.0.id().untyped(),
+                material.map(|m| {
+                    let [lit, day] = m.extension.pictures();
+                    textures_ready
+                        && textures_uploaded(&m.base, &uploaded)
+                        && uploaded(lit.id())
+                        && uploaded(day.id())
                 }),
             )
         } else {
@@ -506,6 +524,39 @@ mod tests {
         assert_eq!(missing(&mut world, false, true), ["materials"]);
         assert_eq!(missing(&mut world, true, false), ["textures"]);
         assert!(missing(&mut world, true, true).is_empty());
+    }
+
+    #[test]
+    fn a_pane_needs_its_asset_prepared_material_and_both_pictures_of_its_rooms() {
+        use crate::home::art::windows::test_pane_material;
+
+        let lit = bevy::asset::uuid_handle!("5d0c4b1e-7a54-4b0c-9b1c-2f7f0f5e6a01");
+        let day = bevy::asset::uuid_handle!("5d0c4b1e-7a54-4b0c-9b1c-2f7f0f5e6a02");
+        let pictures: [AssetId<Image>; 2] = [lit.id(), day.id()];
+        let mut world = World::new();
+        let mut materials = Assets::<PaneMaterial>::default();
+        let handle = materials.add(test_pane_material(lit, day));
+        world.insert_resource(materials);
+        world.spawn((Mesh3d::default(), MeshMaterial3d(handle)));
+
+        let missing = |world: &mut World, built: bool, absent: &[AssetId<Image>]| {
+            picture_prepared(
+                world,
+                |image| !absent.contains(&image),
+                |_| true,
+                |_| built,
+                &mut Vec::new(),
+            )
+            .into_iter()
+            .filter_map(|(name, ready)| (!ready).then_some(name))
+            .collect::<Vec<_>>()
+        };
+
+        assert_eq!(missing(&mut world, false, &[]), ["materials"]);
+        for picture in pictures {
+            assert_eq!(missing(&mut world, true, &[picture]), ["textures"]);
+        }
+        assert!(missing(&mut world, true, &[]).is_empty());
     }
 
     #[test]
