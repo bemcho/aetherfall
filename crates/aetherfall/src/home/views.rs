@@ -8,7 +8,7 @@ use super::{
     layout::{Place, TableLayout},
     scene::{
         CaseSpot, PROP_GREY, box_size, grounded_box, label_at, mesh_box, outline_bars, place_roof,
-        plot_top, sealed_case_spot,
+        plot_top, proved_findings, sealed_case_spot,
     },
     text::{HomeText, area_name, use_line},
 };
@@ -444,8 +444,18 @@ fn card_state_line(
         | DiscoveryState::Sealed
         | DiscoveryState::Docketed
         | DiscoveryState::Weighed
-        | DiscoveryState::Covenanted => text.line("tree_wall.proved").to_owned(),
+        | DiscoveryState::Covenanted => proved_line(sim, &entry.id, text).to_owned(),
     }
+}
+
+/// The Month's one sealed case holds the first finding proved; a later one has no case to name.
+fn proved_line<'a>(sim: &HomeSim, discovery: &str, text: &'a HomeText) -> &'a str {
+    let cased = proved_findings(sim.ledger(), sim.data()).next();
+    text.line(if cased == Some(discovery) {
+        "tree_wall.proved"
+    } else {
+        "tree_wall.proved_without_case"
+    })
 }
 
 /// "Running - Bench 1, 3 of 10", or "Running - paused, 3 of 10" while it has no Bench.
@@ -502,6 +512,7 @@ mod tests {
     use af_cards::testkit::test_pack;
 
     use crate::home::{
+        cards::card_homes::quiet_say_sim,
         driver::HomePack,
         home_app_mounting,
         layout::builtin_table,
@@ -587,6 +598,21 @@ mod tests {
                 "Planet: Hearth -1, Aether -1 a day, counted later: Ground +3",
             ]
         );
+    }
+
+    #[test]
+    fn only_the_cased_finding_names_the_sealed_case() {
+        let sim = quiet_say_sim();
+        let cards = tree_cards(&sim, &HomeText::builtin().unwrap());
+        let state_of = |id: &str| {
+            let card = cards.iter().find(|card| card.id == id).unwrap();
+            card.state_line.clone()
+        };
+        assert_eq!(
+            state_of("PLA-2c"),
+            "Proved: the sealed case is at Bench 1's hall"
+        );
+        assert_eq!(state_of("PLA-2d"), "Proved");
     }
 
     #[test]

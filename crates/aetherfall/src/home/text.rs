@@ -176,6 +176,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("tree_wall.running", &["bench", "done", "needed"]),
     ("tree_wall.paused", &["done", "needed"]),
     ("tree_wall.proved", &[]),
+    ("tree_wall.proved_without_case", &[]),
     ("tree_wall.locked", &[]),
     ("tree_wall.no_areas", &[]),
     ("tree_wall.target", &["bench"]),
@@ -378,6 +379,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("aim_met", &[]),
     ("aim_missed", &[]),
     ("summary_say", &["discovery", "area", "holder"]),
+    ("summary_quiet_say", &["discovery", "area"]),
     ("summary_measures_head", &[]),
     ("summary_aims_head", &[]),
     ("main_menu", &[]),
@@ -2214,8 +2216,9 @@ fn research_cost_line(sim: &HomeSim, discovery: &str, t: &HomeText) -> String {
 }
 
 /// The plain summary after "Close the Month" (M14 Task 10, MOCK SummaryCard's order and words): the
-/// Say, the measures at day 1 and at the close, V2's three Aims each met or missed, and the purse.
-/// A Month closed with no Say has no Say line. The fourth Aim is `summary_v3_lines`'s.
+/// Say, each finding settled quietly, the measures at day 1 and at the close, V2's three Aims each
+/// met or missed, and the purse. A Month closed with no Say has no Say line. The fourth Aim is
+/// `summary_v3_lines`'s.
 pub fn summary_dialog_lines(s: &Summary, data: &HomeData, text: &HomeText) -> Vec<String> {
     let say = s.say.as_ref().map(|(holder, area, use_id)| {
         text.line("summary_say")
@@ -2227,6 +2230,11 @@ pub fn summary_dialog_lines(s: &Summary, data: &HomeData, text: &HomeText) -> Ve
             .replace("{holder}", faction_name(*holder, text))
     });
     let mut lines: Vec<String> = say.into_iter().collect();
+    lines.extend(s.quiet_says.iter().map(|quiet| {
+        text.line("summary_quiet_say")
+            .replace("{discovery}", discovery_name(&quiet.discovery, data))
+            .replace("{area}", area_name(quiet.area, text))
+    }));
     lines.push(text.line("summary_measures_head").to_owned());
     lines.extend(measure_rows(&s.start, &s.end, text));
     lines.push(text.line("summary_aims_head").to_owned());
@@ -4542,6 +4550,29 @@ mod tests {
                 "Aether: 910",
             ]
         ); // its purse has paid the 120 of the quiet answers (V2 L1570 to L1576)
+    }
+
+    #[test]
+    fn the_summary_names_the_finding_settled_quietly() {
+        let mut s = free_use_close_summary();
+        s.quiet_says = vec![af_home::ledger::QuietSay {
+            discovery: "PLA-2d".into(),
+            area: Area::War,
+            use_id: "PLA-2d.War".into(),
+            day: 26,
+        }];
+        let lines = summary_dialog_lines(
+            &s,
+            &HomeData::builtin().unwrap(),
+            &HomeText::builtin().unwrap(),
+        );
+        assert_eq!(
+            lines[..2],
+            [
+                "The Say: Long Count, named for Science (Tidewardens)",
+                "Settled quietly: Storm Salt, named for War",
+            ]
+        );
     }
 
     /// `free_use_close`'s summary as if its Month had proved `test:w1`.
