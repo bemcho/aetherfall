@@ -127,8 +127,9 @@ impl NameRow {
                     module.middle_south(),
                 )
             }
-            Anchor::PlaceRoof(place) => middle_of_the_one_roof(table, *place)
-                .ok_or_else(|| self.missing(&format!("the table's one roof of {}", place.key())))?,
+            Anchor::PlaceRoof(place) => middle_of_the_one_roof(table, *place).ok_or_else(|| {
+                self.missing(&format!("a single roof of {} in the table", place.key()))
+            })?,
             Anchor::Court {
                 east,
                 south,
@@ -198,7 +199,7 @@ impl fmt::Display for MissingModule {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "city_names.ron puts {} over the module {}, which the city does not have",
+            "city_names.ron puts {} over {}, which the city does not have",
             self.text, self.module
         )
     }
@@ -513,12 +514,13 @@ mod tests {
         two.places
             .extend(lamps.filter(|part| part.place == Place::CovenantLamp));
         for table in [none, two] {
+            let problem = NameRows::builtin()
+                .place(&shown_city(""), &table)
+                .expect_err("the lamp has no roof of its own to stand on");
             assert_eq!(
-                NameRows::builtin().place(&shown_city(""), &table),
-                Err(MissingModule {
-                    module: "the table's one roof of covenant_lamp".into(),
-                    text: "places.covenant_lamp".into(),
-                })
+                problem.to_string(),
+                "city_names.ron puts places.covenant_lamp over a single roof of covenant_lamp in the \
+                 table, which the city does not have"
             );
         }
     }
@@ -670,7 +672,7 @@ mod tests {
         );
         assert_eq!(
             problem.to_string(),
-            "city_names.ron puts places.weigh_house over the module weigh-house, which the city \
+            "city_names.ron puts places.weigh_house over weigh-house, which the city \
              does not have"
         );
     }

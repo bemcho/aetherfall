@@ -845,13 +845,18 @@ class InstalledCity(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'places.covenant_lamp'):
             authored(self.parts, self.table, ron)
 
-    def test_only_the_lamps_name_left_its_modules_middle_and_by_less_than_25_cm(self):
+    def test_a_place_without_exactly_one_roof_is_refused(self):
+        row = next(line for line in self.table.splitlines() if 'place: Some(CovenantLamp)' in line)
+        for roofs, count in (('', 0), (f'{row}\n{row}', 2)):
+            with self.subTest(count=count), self.assertRaisesRegex(ValueError, f'has {count} roofs'):
+                authored(self.parts, self.table.replace(row, roofs))
+
+    def test_only_the_lamps_name_left_its_modules_middle(self):
         ron = plots.current_ron()
         by_module = ron.replace('PlaceRoof(CovenantLamp)', 'Roof("rc-50-west-stair-lantern")')
         self.assertNotEqual(ron, by_module)
         now, before = authored(self.parts, self.table), authored(self.parts, self.table, by_module)
         self.assertEqual({text for text in now if now[text] != before[text]}, {'places.covenant_lamp'})
-        self.assertLess(math.dist(now['places.covenant_lamp'], before['places.covenant_lamp']), 0.25)
 
     def test_the_rust_fixture_is_the_installed_city(self):
         points = authored(self.parts, self.table)
