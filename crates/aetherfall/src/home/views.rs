@@ -414,7 +414,7 @@ fn card_view(sim: &HomeSim, entry: &TreeEntry, text: &HomeText) -> CardView {
     }
 }
 
-/// "War: Guard +2. In battle later", one line for each of the card's uses.
+/// "War: Guard +2, counted in battles later", one line for each of the card's uses.
 fn area_brings(entry: &TreeEntry, text: &HomeText) -> Vec<(Area, String)> {
     entry
         .uses
@@ -582,7 +582,7 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "War: Guard +2. In battle later",
+                "War: Guard +2, counted in battles later",
                 "Science: A question costs 180 Aether, not 200",
                 "Planet: Hearth -1, Aether -1 a day, counted later: Ground +3",
             ]
