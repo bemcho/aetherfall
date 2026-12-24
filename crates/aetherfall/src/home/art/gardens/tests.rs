@@ -764,10 +764,10 @@ fn assert_the_plants_are_ranged(
 ) {
     for plant in plants(app) {
         let ((_, species, _, _, height, radius), tier) = fixture_of(&plant.name);
-        let finest = if close.contains(&species) {
-            Finest::Close
-        } else {
-            Finest::Detail
+        let finest = match species {
+            _ if !close.contains(&species) => Finest::Detail,
+            "cypress" => Finest::CloseOnlyNear,
+            _ => Finest::Close,
         };
         let class = SizeClass::of(projected_size(radius, height));
         let (_, expected) = tier_ranges(choice, lines, finest, class)

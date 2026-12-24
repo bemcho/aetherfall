@@ -117,8 +117,11 @@ struct StoneMap {
 }
 
 /// The map families that are stone or paving, with their blocks as the maps draw them. The `roof`
-/// family is copper. `hall-stone` and `hall-slate` are the engine halls' own stone.
-const STONE_FAMILIES: [(&str, Laying); 10] = [
+/// family is copper. `hall-stone` and `hall-slate` are the engine halls' own stone and
+/// `house-rift` is the rock of the Weigh House. `rock-floor` is the bare rock between the alleys,
+/// which no release has yet. The compass's joint filler wears `compass-flags`, which is left out:
+/// the compass stays as in the pictures the owner liked.
+const STONE_FAMILIES: [(&str, Laying); 12] = [
     ("ashlar", blocks(6, 12)),
     ("worn-ashlar", blocks(4, 8)),
     ("flags", blocks(7, 8)),
@@ -129,31 +132,27 @@ const STONE_FAMILIES: [(&str, Laying); 10] = [
     ("bank-rock", Laying::Unbroken),
     ("hall-stone", Laying::Unbroken),
     ("hall-slate", Laying::Unbroken),
+    ("house-rift", Laying::Unbroken),
+    ("rock-floor", Laying::Unbroken),
 ];
 
 /// The folders of the models whose own maps are looked at.
 const MODEL_FOLDERS: [&str; 2] = ["modules/detail", "modules/distance"];
-/// The stone whose colour map is embedded in its model, by the material's name in the release. The
-/// canal's maps repeat the shared families; the grain and the rock under the trees have no regular
-/// blocks. The compass floor is one stone under two names, `Limestone` in the detail tier and
-/// `Limestone.001` in the distance tier. The island's sunwarmed rift is not here: it wears the
-/// shared `bank-rock` map. Left out are the compass pavement, whose one map holds painted brass with
-/// the paving and brass stays as it is, and the release's other embedded maps: metal, plants, earth,
-/// silt, steam and one baked model of mixed materials.
-const EMBEDDED_STONE: [(&str, Laying); 10] = [
-    ("Canal | Sunstone", blocks(6, 12)),
-    ("Canal | Tide", blocks(6, 12)),
-    ("Canal | Crown", blocks(4, 4)),
-    ("Canal | Ochre", blocks(4, 4)),
-    ("Canal | Floor", blocks(7, 8)),
-    ("Limestone", Laying::Unbroken),
-    ("Limestone.001", Laying::Unbroken),
-    ("RC17 | stone", Laying::Unbroken),
-    ("RC17 | basalt", Laying::Unbroken),
-    ("RC17 | coping", Laying::Unbroken),
+/// The stone whose colour map is embedded in its model, by the material's name in the release. None
+/// of it has regular blocks: the compass floor, which is one stone under two names, `Limestone` in
+/// the detail tier and `Limestone.001` in the distance tier, and the rock under the trees. The
+/// canal's stone and the island's sunwarmed rift are not here: they wear shared maps. Left out are
+/// the compass pavement, whose one map holds painted brass with the paving and brass stays as it is,
+/// the stone that only the far stairs and halls embed, as the distance tier is not drawn, and the
+/// release's other embedded maps: metal, plants, earth, silt, steam and one baked model of mixed
+/// materials.
+const EMBEDDED_STONE: [&str; 5] = [
+    "Limestone",
+    "Limestone.001",
+    "RC17 | stone",
+    "RC17 | basalt",
+    "RC17 | coping",
 ];
-/// The one model whose canal materials wear an irregular quarry sheet instead of the families.
-const QUARRY_MODEL: &str = "cliff.glb";
 
 /// What one strength of the weathering does. The tones are shares of the stone's brightness (linear
 /// colour), lighter and darker alike but for the damp; the warmths are shares moved from blue to
@@ -1082,10 +1081,8 @@ fn embedded_stone_map(model: &Path, name: &str) -> Option<StoneMap> {
     if !is_in(model, MODEL_FOLDERS) {
         return None;
     }
-    let &(_, laying) = EMBEDDED_STONE.iter().find(|(stone, _)| *stone == name)?;
-    let quarried = model.file_name().is_some_and(|file| file == QUARRY_MODEL);
-    Some(StoneMap {
-        laying: if quarried { Laying::Unbroken } else { laying },
+    EMBEDDED_STONE.contains(&name).then_some(StoneMap {
+        laying: Laying::Unbroken,
         family: None,
     })
 }
@@ -1327,7 +1324,7 @@ mod tests {
             assert_eq!(laying_at(other, None), None, "{other}");
         }
         let untextured = StandardMaterial::default();
-        assert_eq!(stone_map_of(&untextured, Some("Canal | Sunstone")), None);
+        assert_eq!(stone_map_of(&untextured, Some("RC17 | stone")), None);
     }
 
     #[test]
@@ -1350,6 +1347,8 @@ mod tests {
                 ("bank-rock", 0, 0),
                 ("hall-stone", 0, 0),
                 ("hall-slate", 0, 0),
+                ("house-rift", 0, 0),
+                ("rock-floor", 0, 0),
             ]
         );
         // Every second row is shifted, so an odd number would break the courses between repeats.
@@ -1358,27 +1357,23 @@ mod tests {
 
     #[test]
     fn a_stone_map_embedded_in_a_city_model_is_known_by_its_materials_name() {
-        let quays = "city://modules/detail/rc-70-quays.glb#Texture2";
-        let cliff = "city://modules/distance/cliff.glb#Texture2";
+        let understory = "city://modules/detail/understory.glb#Texture2";
 
-        for (name, laying) in [
-            ("Canal | Sunstone", blocks(6, 12)),
-            ("Canal | Tide", blocks(6, 12)),
-            ("Canal | Crown", blocks(4, 4)),
-            ("Canal | Floor", blocks(7, 8)),
-            ("RC17 | stone", Laying::Unbroken),
-        ] {
-            assert_eq!(laying_at(quays, Some(name)), Some(laying), "{name}");
+        for name in ["RC17 | stone", "RC17 | basalt", "RC17 | coping"] {
+            assert_eq!(
+                laying_at(understory, Some(name)),
+                Some(Laying::Unbroken),
+                "{name}"
+            );
+        }
+        for name in ["RC17 | earth", "Canal | Silt", "Canal | Grove1", "Brass"] {
+            assert_eq!(laying_at(understory, Some(name)), None, "{name}");
         }
         assert_eq!(
-            laying_at(cliff, Some("Canal | Sunstone")),
-            Some(Laying::Unbroken),
-            "the quarry sheet has no regular blocks"
+            laying_at(understory, None),
+            None,
+            "a material without a name"
         );
-        for name in ["Canal | Silt", "Canal | Panels", "Canal | Grove1", "Brass"] {
-            assert_eq!(laying_at(quays, Some(name)), None, "{name}");
-        }
-        assert_eq!(laying_at(quays, None), None, "a material without a name");
         let far_compass = "city://modules/distance/compass.glb#Texture0";
         assert_eq!(
             laying_at(far_compass, Some("Limestone.001")),
@@ -1393,17 +1388,17 @@ mod tests {
     }
 
     #[test]
-    fn a_mesh_with_an_embedded_stone_map_takes_the_grid_of_its_name() {
+    fn a_mesh_with_an_embedded_map_is_weathered_only_if_its_name_is_a_stones() {
         let mut app = stone_app(&[]);
-        let tide = source(&mut app, "modules/detail/rc-70-quays.glb#Texture1");
-        let silt = source(&mut app, "modules/detail/rc-70-quays.glb#Texture4");
-        let wall = named_mesh(&mut app, &tide, "Canal | Tide");
-        let bed = named_mesh(&mut app, &silt, "Canal | Silt");
+        let stone = source(&mut app, "modules/detail/understory.glb#Texture1");
+        let earth = source(&mut app, "modules/detail/understory.glb#Texture4");
+        let rock = named_mesh(&mut app, &stone, "RC17 | stone");
+        let bed = named_mesh(&mut app, &earth, "RC17 | earth");
         switch(&mut app, SurfaceDetail::Procedural);
 
-        let uniform = StoneUniform::from(&weathered(&app, wall).extension);
-        assert_eq!((uniform.columns, uniform.rows), (6.0, 12.0));
-        assert_eq!(plain_of(&app, bed), Some(silt.id()));
+        let uniform = StoneUniform::from(&weathered(&app, rock).extension);
+        assert_eq!((uniform.columns, uniform.rows), (0.0, 0.0));
+        assert_eq!(plain_of(&app, bed), Some(earth.id()));
         assert_eq!(stone_of(&app, bed), None);
     }
 
@@ -2133,30 +2128,48 @@ mod tests {
                     .iter()
                     .all(|&(name, only)| name != stone || only == tier)
             };
-            for (stone, _) in EMBEDDED_STONE.iter().filter(|(stone, _)| belongs(stone)) {
+            for stone in EMBEDDED_STONE.iter().filter(|stone| belongs(stone)) {
                 assert!(
                     embedded.iter().any(|(name, _)| name == stone),
                     "no embedded {stone} in {tier}"
                 );
             }
         }
-        let embedded = embedded_in(MODEL_FOLDERS[0]);
-        let layings = |model: &str, material: &str| {
-            embedded
-                .iter()
-                .filter(|(name, map)| name == material && file_name(map) == model)
-                .map(|(name, map)| map_laying(map, Some(name)))
-                .collect::<Vec<_>>()
+    }
+
+    #[test]
+    fn the_installed_canals_stone_wears_the_shared_block_maps() {
+        let city = match installed_city() {
+            Ok(city) => city,
+            Err(reason) => {
+                eprintln!("skipped: {reason}");
+                return;
+            }
         };
-        assert_eq!(
-            layings("island.glb", "Canal | Sunstone"),
-            [Some(blocks(6, 12))]
-        );
-        assert_eq!(
-            layings(QUARRY_MODEL, "Canal | Sunstone"),
-            [Some(Laying::Unbroken)]
-        );
-        assert_eq!(layings("rc-70-quays.glb", "Canal | Silt"), [None]);
+
+        for tier in MODEL_FOLDERS {
+            for (model, material, laying) in [
+                ("rc-70-quays.glb", "Canal | Sunstone", Some(blocks(6, 12))),
+                ("rc-70-quays.glb", "Canal | Tide", Some(blocks(6, 12))),
+                ("rc-70-quays.glb", "Canal | Crown", Some(blocks(4, 4))),
+                ("rc-70-quays.glb", "Canal | Ochre", Some(blocks(4, 4))),
+                ("rc-70-quays.glb", "Canal | Floor", Some(blocks(7, 8))),
+                ("rc-70-quays.glb", "Canal | Silt", None),
+                ("cliff.glb", "Canal | Sunstone", Some(blocks(6, 12))),
+                ("cliff.glb", "Canal | Crown", Some(blocks(4, 4))),
+                ("cliff.glb", "Canal | Ochre", Some(blocks(4, 4))),
+            ] {
+                let maps: Vec<_> = colour_maps(&city, &city.join(tier).join(model))
+                    .into_iter()
+                    .filter(|(name, _)| name == material)
+                    .collect();
+                assert!(!maps.is_empty(), "no {material} in {tier}/{model}");
+                for (name, map) in maps {
+                    let found = map_laying(&map, Some(&name));
+                    assert_eq!(found, laying, "{material} in {tier}/{model}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -2168,13 +2181,7 @@ mod tests {
                 return;
             }
         };
-        let expected = [
-            ("Canal | Crown", Some(blocks(4, 4))),
-            ("Canal | Ochre", Some(blocks(4, 4))),
-            ("Canal | Sunstone", Some(blocks(6, 12))),
-            ("Meridian | Compass pavement", None),
-        ]
-        .map(|(name, laying)| (name.to_owned(), laying));
+        let expected = [("Meridian | Compass pavement".to_owned(), None)];
 
         for tier in MODEL_FOLDERS {
             let mut island: Vec<_> = colour_maps_in(&city, tier)
