@@ -5,8 +5,8 @@
 //! - **How.** `sun_penumbra.wesl` tells how the filter works. Bevy has no hook for one, so the game
 //!   appends it to Bevy's own `shadows.wesl` and renames the one function it stands in for. The
 //!   rest of the engine's text stays, and every other sun goes on through the renamed function.
-//! - **When.** In the frame Bevy's shader arrives, before the render world has seen it: no pipeline
-//!   is ever built twice and no picture shows the other edges.
+//! - **When.** In the frame Bevy's shader arrives (`engine_shader.rs`): no pipeline is ever built
+//!   twice and no picture shows the other edges.
 //! - **Which sun.** The one with today's four cascades out to [`SHADOW_REACH_M`]. The city's sun has
 //!   two, and the battle's four end at 3,000 m.
 //! - **The depth of the cascades.** Bevy starts a cascade's depth at the part of the view it covers
@@ -21,19 +21,17 @@
 //! - **`gt_*`.** None fits: `gt_gpu` sizes the shadow maps and `gt_atmos` places its own sun and
 //!   moon. No template crate filters shadows or changes an engine shader.
 
-use std::fmt;
-
 use bevy::{
-    asset::AssetLoadFailedEvent,
     light::{CascadeShadowConfig, Cascades, SimulationLightSystems, cascade::Cascade},
-    pbr::PbrPlugin,
     prelude::*,
-    shader::{Shader, Source},
+    shader::Shader,
 };
-use sha2::{Digest, Sha256};
 
 use super::{FARTHEST_FIRST_BOUND_M, PreviewSun, SHADOW_REACH_M, TODAYS_CASCADES};
-use crate::AppState;
+use crate::{
+    AppState,
+    engine_shader::{self, EngineShaderChange, EngineText},
+};
 
 const ENGINE_PATH: &str = "embedded://bevy_pbr/render/shadows.wesl";
 /// The `shadows.wesl` of Bevy 0.20.1. With another, check `sun_penumbra.wesl` against it first.
@@ -52,50 +50,54 @@ const SUNWARD_STRETCH_M: f32 = 400.0;
 /// How far behind it the depth ends: the first cascade's points lie less far behind the second's.
 const LEEWARD_STRETCH_M: f32 = 150.0;
 
-/// Why Bevy's shadow shader keeps its own edges.
-#[derive(Debug, PartialEq, Eq)]
-pub(in crate::home) enum EngineShaderError {
-    /// It is not the text the penumbra was written for.
-    UnknownText { sha256: String },
-    /// It is not where Bevy used to keep it.
-    NotLoaded { reason: String },
-}
-
-impl fmt::Display for EngineShaderError {
-    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        write!(formatter, "Home sun shadows keep Bevy's edges: ")?;
-        match self {
-            Self::UnknownText { sha256 } => write!(
-                formatter,
-                "{ENGINE_PATH} has the checksum {sha256}, and sun_penumbra.wesl was written for \
-                 {ENGINE_SHA256}"
-            ),
-            Self::NotLoaded { reason } => {
-                write!(formatter, "{ENGINE_PATH} did not load: {reason}")
-            }
-        }
-    }
-}
-
-impl std::error::Error for EngineShaderError {}
-
 /// Bevy's shadow shader, until its text is changed or given up.
 #[derive(Resource)]
 struct EngineShadows(Handle<Shader>);
+
+impl EngineShaderChange for EngineShadows {
+    const ENGINE: EngineText = EngineText {
+        path: ENGINE_PATH,
+        sha256: ENGINE_SHA256,
+        written_for: "sun_penumbra.wesl",
+        kept: "Home sun shadows keep Bevy's edges",
+    };
+
+    fn awaiting(shader: Handle<Shader>) -> Self {
+        Self(shader)
+    }
+
+    fn shader(&self) -> &Handle<Shader> {
+        &self.0
+    }
+
+    /// The engine's shadow shader with our filter in the place of its own.
+    fn changed(known: &str) -> String {
+        let engine = known.replacen(ENGINE_FILTER, RENAMED_ENGINE_FILTER, 1);
+        format!(
+            "{engine}\n\
+             const TODAYS_CASCADES: u32 = {TODAYS_CASCADES}u;\n\
+             const SHADOW_REACH_M: f32 = {SHADOW_REACH_M:?};\n\
+             const FARTHEST_FIRST_BOUND_M: f32 = {FARTHEST_FIRST_BOUND_M:?};\n\
+             {PENUMBRA}"
+        )
+    }
+
+    fn stand_in(unknown: &str) -> Option<String> {
+        Some(without_own_shade(unknown))
+    }
+
+    fn report(commands: &mut Commands) {
+        commands.insert_resource(PenumbraInPlace);
+        info!("Home sun shadows: edges as wide as the sun makes them");
+    }
+}
 
 /// Bevy's shadow shader has our filter.
 #[derive(Resource)]
 struct PenumbraInPlace;
 
 pub(super) fn add(app: &mut App) {
-    if app.is_plugin_added::<PbrPlugin>() {
-        let shader = app.world().resource::<AssetServer>().load(ENGINE_PATH);
-        app.insert_resource(EngineShadows(shader)).add_systems(
-            Update,
-            (put_the_penumbra_in_place, report_a_missing_engine_shader)
-                .run_if(resource_exists::<EngineShadows>),
-        );
-    }
+    engine_shader::add::<EngineShadows>(app);
     app.add_systems(
         PostUpdate,
         stretch_the_cascades_along_the_rays
@@ -106,65 +108,18 @@ pub(super) fn add(app: &mut App) {
     );
 }
 
-/// Changes Bevy's shader in the frame it arrives. An asset arrives in `PreUpdate`, and the render
-/// world reads it after `PostUpdate`.
-fn put_the_penumbra_in_place(
-    mut commands: Commands,
-    engine: Res<EngineShadows>,
-    mut shaders: ResMut<Assets<Shader>>,
-) {
-    let Some(shader) = shaders.get(&engine.0) else {
-        return;
-    };
-    let text = match with_the_penumbra(shader.source.as_str()) {
-        Ok(text) => {
-            commands.insert_resource(PenumbraInPlace);
-            info!("Home sun shadows: edges as wide as the sun makes them");
-            text
-        }
-        Err(unknown) => {
-            error!("{unknown}");
-            without_own_shade(shader.source.as_str())
-        }
-    };
-    if let Some(mut shader) = shaders.get_mut(&engine.0) {
-        shader.source = Source::Wesl(text.into());
-    }
-    commands.remove_resource::<EngineShadows>();
-}
-
-fn report_a_missing_engine_shader(
-    mut commands: Commands,
-    engine: Res<EngineShadows>,
-    mut failures: MessageReader<AssetLoadFailedEvent<Shader>>,
-) {
-    if let Some(failure) = failures.read().find(|failure| failure.id == engine.0.id()) {
-        let reason = failure.error.to_string();
-        error!("{}", EngineShaderError::NotLoaded { reason });
-        commands.remove_resource::<EngineShadows>();
-    }
-}
-
 /// The engine's shadow shader as it is, for plants that then have no shade of their
 /// own and ask twice for each leaf.
 pub(in crate::home) fn without_own_shade(engine: &str) -> String {
     format!("{engine}\n{DEAF_TO_THE_PLANTS}")
 }
 
-/// The engine's shadow shader with our filter in the place of its own.
-pub(in crate::home) fn with_the_penumbra(engine: &str) -> Result<String, EngineShaderError> {
-    let sha256 = format!("{:x}", Sha256::digest(engine));
-    if sha256 != ENGINE_SHA256 {
-        return Err(EngineShaderError::UnknownText { sha256 });
-    }
-    let engine = engine.replacen(ENGINE_FILTER, RENAMED_ENGINE_FILTER, 1);
-    Ok(format!(
-        "{engine}\n\
-         const TODAYS_CASCADES: u32 = {TODAYS_CASCADES}u;\n\
-         const SHADOW_REACH_M: f32 = {SHADOW_REACH_M:?};\n\
-         const FARTHEST_FIRST_BOUND_M: f32 = {FARTHEST_FIRST_BOUND_M:?};\n\
-         {PENUMBRA}"
-    ))
+/// The engine's shadow shader as the game has it, for the offline shader checks.
+#[cfg(test)]
+pub(in crate::home) fn with_the_penumbra(
+    engine: &str,
+) -> Result<String, engine_shader::EngineShaderError> {
+    engine_shader::changed_text::<EngineShadows>(engine)
 }
 
 /// Whether the shader widens the edges of a sun with these cascades: `is_todays_sun` of
@@ -208,24 +163,14 @@ fn stretch_along_the_rays(cascade: &mut Cascade) {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        borrow::Cow,
-        collections::BTreeMap,
-        thread,
-        time::{Duration, Instant},
-    };
+    use std::{borrow::Cow, collections::BTreeMap};
 
     use bevy::{
-        audio::AudioPlugin,
         ecs::system::RunSystemOnce,
-        gilrs::GilrsPlugin,
         light::{DirectionalLightShadowMap, cascade::build_directional_light_cascades},
-        log::LogPlugin,
-        render::{RenderPlugin, settings::WgpuSettings},
-        shader::ShaderImport,
-        window::ExitCondition,
-        winit::WinitPlugin,
+        shader::{ShaderImport, Source},
     };
+    use sha2::{Digest, Sha256};
     use wesl::{
         CompileOptions, Resolver,
         error::ResolveError,
@@ -237,62 +182,20 @@ mod tests {
         *,
     };
     use crate::{
+        engine_shader::{
+            EngineShaderError, put_the_change_in_place,
+            testing::{self, run_until},
+        },
         home::live_home_app,
         tests::{Scratch, tap},
     };
 
-    /// Bevy as the game builds it, with its real embedded shaders, but without a graphics card, a
-    /// window or a sound.
     fn engine_app() -> App {
-        let mut app = App::new();
-        app.add_plugins(
-            DefaultPlugins
-                .build()
-                .disable::<LogPlugin>()
-                .disable::<WinitPlugin>()
-                .disable::<AudioPlugin>()
-                .disable::<GilrsPlugin>()
-                .set(WindowPlugin {
-                    primary_window: None,
-                    exit_condition: ExitCondition::DontExit,
-                    ..default()
-                })
-                .set(RenderPlugin {
-                    render_creation: WgpuSettings {
-                        backends: None,
-                        ..default()
-                    }
-                    .into(),
-                    ..default()
-                }),
-        )
-        .init_state::<AppState>();
-        add(&mut app);
-        app.finish();
-        app.cleanup();
-        app
-    }
-
-    /// Runs frames until `found` has its answer; Bevy reads its embedded shaders on other threads.
-    fn run_until<T>(app: &mut App, mut found: impl FnMut(&World) -> Result<T, String>) -> T {
-        let start = Instant::now();
-        loop {
-            app.update();
-            match found(app.world()) {
-                Ok(answer) => return answer,
-                Err(missing) => assert!(start.elapsed() < Duration::from_secs(30), "{missing}"),
-            }
-            thread::sleep(Duration::from_millis(1));
-        }
+        testing::engine_app(add)
     }
 
     fn engine_shadows(world: &World) -> Result<String, String> {
-        let shader = world.resource::<AssetServer>().load(ENGINE_PATH);
-        world
-            .resource::<Assets<Shader>>()
-            .get(&shader)
-            .map(|shader| shader.source.as_str().to_owned())
-            .ok_or_else(|| format!("{ENGINE_PATH} did not load"))
+        testing::engine_text(world, ENGINE_PATH)
     }
 
     #[test]
@@ -320,7 +223,8 @@ mod tests {
 
         assert!(error.to_string().contains(&sha256), "{error}");
         assert!(error.to_string().contains(ENGINE_PATH), "{error}");
-        assert_eq!(error, EngineShaderError::UnknownText { sha256 });
+        let engine = EngineShadows::ENGINE;
+        assert_eq!(error, EngineShaderError::UnknownText { engine, sha256 });
     }
 
     #[test]
@@ -331,7 +235,8 @@ mod tests {
         world.insert_resource(shaders);
         world.insert_resource(EngineShadows(unknown.clone()));
 
-        world.run_system_once(put_the_penumbra_in_place).unwrap();
+        let put_in_place = put_the_change_in_place::<EngineShadows>;
+        world.run_system_once(put_in_place).unwrap();
 
         let shader = world.resource::<Assets<Shader>>().get(&unknown).unwrap();
         assert_eq!(
