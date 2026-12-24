@@ -268,9 +268,20 @@ def tally_wall(table):
     return TallyWall(slab, plaque, names, (e, alt, s))
 
 
-def authored(parts, table):
+def roof_middle(table, place):
+    """The middle of the top of the one roof the table gives this Place."""
+    owner = re.sub(r'(?<!^)(?=[A-Z])', '_', place).lower()
+    _, solids = geometry(table)
+    roofs = [box for box in solids if box.owner == owner]
+    if len(roofs) != 1:
+        raise ValueError(f'{place} has {len(roofs)} roofs in the table, not one')
+    (a, _, c), (b, top, d) = roofs[0].low, roofs[0].high
+    return (a+b)/2, top, (c+d)/2
+
+
+def authored(parts, table, ron=None):
     """`text` -> (east, up, south) of every row of city_names.ron, as names.rs places it."""
-    ron = plots.current_ron()
+    ron = plots.current_ron() if ron is None else ron
     points = dict(plots.plot_anchors_m(ron))
     for text, module in re.findall(r'\(text: "([^"]+)", anchor: Roof\("([^"]+)"\)\)', ron):
         lo, hi = parts[module]['min'], parts[module]['max']
@@ -282,6 +293,11 @@ def authored(parts, table):
         points[text] = wall.marker
     for text, index in re.findall(r'\(text: "([^"]+)", anchor: TallyName\((\d)\)\)', ron):
         points[text] = wall.names[int(index)]
+    for text, place in re.findall(r'\(text: "([^"]+)", anchor: PlaceRoof\((\w+)\)\)', ron):
+        points[text] = roof_middle(table, place)
+    unknown = set(re.findall(r'^ *\(text: "([^"]+)"', ron, re.MULTILINE)) - points.keys()
+    if unknown:
+        raise ValueError(f'city_names.ron: no known anchor for {sorted(unknown)}')
     return points
 
 
@@ -823,6 +839,19 @@ class InstalledCity(unittest.TestCase):
             hits = [box for box in self.solids
                     if all(lo <= p <= hi for p, lo, hi in zip(point, box.low, box.high))]
             self.assertIn(owner, {box.owner for box in hits}, (text, point, hits))
+
+    def test_a_row_with_an_unknown_anchor_is_refused(self):
+        ron = plots.current_ron().replace('PlaceRoof(CovenantLamp)', 'Elsewhere(CovenantLamp)')
+        with self.assertRaisesRegex(ValueError, 'places.covenant_lamp'):
+            authored(self.parts, self.table, ron)
+
+    def test_only_the_lamps_name_left_its_modules_middle_and_by_less_than_25_cm(self):
+        ron = plots.current_ron()
+        by_module = ron.replace('PlaceRoof(CovenantLamp)', 'Roof("rc-50-west-stair-lantern")')
+        self.assertNotEqual(ron, by_module)
+        now, before = authored(self.parts, self.table), authored(self.parts, self.table, by_module)
+        self.assertEqual({text for text in now if now[text] != before[text]}, {'places.covenant_lamp'})
+        self.assertLess(math.dist(now['places.covenant_lamp'], before['places.covenant_lamp']), 0.25)
 
     def test_the_rust_fixture_is_the_installed_city(self):
         points = authored(self.parts, self.table)
