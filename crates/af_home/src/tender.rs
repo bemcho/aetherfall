@@ -249,10 +249,13 @@ mod tests {
         jobs::JobChoice,
         sim::HomeSim,
         testkit::{
-            act, dismiss_start_card, home, refusal, run_to_dawn, run_to_tick, start_day1, state_of,
+            act, act_accepted, carried, dismiss_start_card, home, refusal, run_to_dawn,
+            run_to_tick, start_day1, state_of,
         },
-        time::{dawn_of, dusk_of},
+        time::{TICKS_PER_DAY, dawn_of, dusk_of},
+        trace::run_to_block,
     };
+    use af_sim::fixed::aether;
     use af_sim::ids::Faction;
 
     #[test]
@@ -425,6 +428,41 @@ mod tests {
             ("PLA-2d", "PLA-2d")
         );
         assert_eq!(weighed[1].area, Area::Science);
+    }
+
+    #[test]
+    fn the_keepers_file_storm_salt_for_the_planet_and_the_rival_answers_war() {
+        let mut s = home();
+        dismiss_start_card(&mut s);
+        let assign = HomeAction::Assign {
+            bench: BenchId(0),
+            job: JobChoice::Research {
+                discovery: "PLA-2d".into(),
+            },
+        };
+        act_accepted(&mut s, assign);
+        run_to_tick(&mut s, dawn_of(11) + 1);
+        let filed: Vec<_> = s
+            .ledger()
+            .tenders
+            .iter()
+            .map(|t| (t.discovery.as_str(), t.area, t.by_keepers))
+            .collect();
+        assert_eq!(
+            filed,
+            [("PLA-2d", Area::Planet, true), ("PLA-2d", Area::War, false)]
+        );
+        assert_eq!(s.ledger().discoveries["PLA-2d"], DiscoveryState::Docketed);
+        assert!(!s.ledger().prompts.contains(&Prompt::Tender));
+
+        run_to_block(&mut s, TICKS_PER_DAY * 5);
+        act_accepted(&mut s, HomeAction::GoToWeighing);
+        run_to_block(&mut s, TICKS_PER_DAY);
+        let won = carried(Faction::Tidewardens);
+        act_accepted(&mut s, HomeAction::RecordWeighing(won));
+        let covenant = s.ledger().covenant.as_ref().expect("the Say's covenant");
+        assert_eq!(covenant.use_id, "PLA-2d.Planet");
+        assert_eq!(s.income_per_day(), aether(14));
     }
 
     #[test]

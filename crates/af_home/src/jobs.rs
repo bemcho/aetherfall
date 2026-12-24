@@ -153,11 +153,12 @@ pub fn needed(data: &HomeData, job: &Job, tables: bool) -> BenchDays {
         }
     }
 }
-/// The Aether `choice` costs to start now; a paused job is paid for already.
-fn price(state: &HomeState, data: &HomeData, choice: &JobChoice) -> Aether60 {
+/// The Aether `choice` costs to start now; a paused job is paid for already. A screen shows it
+/// through `HomeSim::price`.
+pub(crate) fn price(state: &HomeState, data: &HomeData, choice: &JobChoice) -> Aether60 {
     match choice {
         JobChoice::Research { discovery }
-            if state.ledger.discoveries[discovery] == DiscoveryState::Open =>
+            if state.ledger.discoveries.get(discovery) == Some(&DiscoveryState::Open) =>
         {
             let entry = research_entry(data, discovery);
             let full = aether(research_cost(data, discovery).aether.into());

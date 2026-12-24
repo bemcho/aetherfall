@@ -519,17 +519,23 @@ fn open_say(state: &mut HomeState, _data: &HomeData, events: &mut Vec<HomeEvent>
     events.push(HomeEvent::PromptOpened(Prompt::Say));
 }
 
-/// Opens the card of each proved finding that no Weighing takes, at the first dawn after its
-/// proof. A finding under an open Tender card waits for its Tender.
+/// The proved findings that no Weighing takes: each is settled by a Quiet Say. A finding under an
+/// open Tender card waits for its Tender.
+pub(crate) fn quiet_findings<'a>(
+    state: &'a HomeState,
+    data: &'a HomeData,
+) -> impl Iterator<Item = &'a str> {
+    let under_the_tender_card = state.ledger.prompts.contains(&Prompt::Tender);
+    tender::proved_topics(state, data).filter(move |_| !under_the_tender_card)
+}
+
+/// Opens the card of each such finding, at the first dawn after its proof.
 pub(crate) fn open_quiet_say_at_dawn(
     state: &mut HomeState,
     data: &HomeData,
     events: &mut Vec<HomeEvent>,
 ) {
-    if state.ledger.prompts.contains(&Prompt::Tender) {
-        return;
-    }
-    let waiting: Vec<Prompt> = tender::proved_topics(state, data)
+    let waiting: Vec<Prompt> = quiet_findings(state, data)
         .map(|discovery| Prompt::QuietSay {
             discovery: discovery.to_owned(),
         })
@@ -541,8 +547,8 @@ pub(crate) fn open_quiet_say_at_dawn(
     }
 }
 
-/// The finding whose quiet Say is open.
-fn open_quiet_say(state: &HomeState) -> Option<&str> {
+/// The finding the open quiet Say card asks an area for.
+fn finding_asked_for(state: &HomeState) -> Option<&str> {
     state.ledger.prompts.iter().find_map(|prompt| match prompt {
         Prompt::QuietSay { discovery } => Some(discovery.as_str()),
         _ => None,
@@ -556,7 +562,7 @@ fn quiet_say_naming(
     data: &HomeData,
     area: Area,
 ) -> Result<QuietSay, HomeRefusal> {
-    let discovery = open_quiet_say(state).ok_or(HomeRefusal::NotOffered)?;
+    let discovery = finding_asked_for(state).ok_or(HomeRefusal::NotOffered)?;
     let row = data
         .area_use(discovery, area)
         .ok_or(HomeRefusal::NotOffered)?;
@@ -876,7 +882,7 @@ pub(crate) fn check_close(state: &HomeState) -> Result<(), HomeRefusal> {
     if !state.ledger.prompts.contains(&Prompt::Close) {
         return Err(HomeRefusal::NotOffered);
     }
-    if open_quiet_say(state).is_some() {
+    if finding_asked_for(state).is_some() {
         return Err(HomeRefusal::Blocked);
     }
     Ok(())
@@ -2123,26 +2129,31 @@ mod tests {
         assert_eq!(sim.ledger().measures.hearth, hearth - 1);
     }
 
-    /// The Aether the question costs with Storm Salt named for `area`.
-    fn question_price_after(area: Area) -> Aether60 {
+    /// What the question is shown to cost with Storm Salt named for `area`, and what it takes
+    /// from the purse.
+    fn question_price_after(area: Area) -> (Aether60, Aether60) {
         let mut sim = at_the_quiet_say();
         testkit::act_accepted(&mut sim, name(area));
         let before = sim.ledger().aether;
         let question = crate::jobs::JobChoice::AskQuestion {
             tag: "weather".into(),
         };
+        let shown = sim.price(&question);
         let assign = HomeAction::Assign {
             bench: BenchId(0),
             job: question,
         };
         testkit::act_accepted(&mut sim, assign);
-        before - sim.ledger().aether
+        (shown, before - sim.ledger().aether)
     }
 
     #[test]
-    fn for_science_the_question_costs_180() {
-        assert_eq!(question_price_after(Area::Science), aether(180));
-        assert_eq!(question_price_after(Area::War), aether(200));
+    fn for_science_the_question_is_shown_and_paid_at_180() {
+        assert_eq!(
+            question_price_after(Area::Science),
+            (aether(180), aether(180))
+        );
+        assert_eq!(question_price_after(Area::War), (aether(200), aether(200)));
     }
 
     #[test]
@@ -2172,5 +2183,109 @@ mod tests {
         assert!(sim.ledger().marks.contains("Open Almanac"));
         assert_eq!(sim.ledger().echo, EchoState::NotQueued); // day 35 is past
         testkit::act_accepted(&mut sim, HomeAction::CloseMonth);
+    }
+
+    const PROOF_HALL: &str = "proof-hall-failure";
+
+    /// Long Count on Bench 1 from day 9: proved at the dusk of day 18, so its quiet Say and the
+    /// Proof Hall's card open at the same dawn.
+    fn at_two_cards_of_one_dawn() -> HomeSim {
+        let mut sim = testkit::home();
+        testkit::dismiss_start_card(&mut sim);
+        testkit::run_to_dawn(&mut sim, 9);
+        testkit::act_accepted(&mut sim, research("PLA-2c"));
+        testkit::run_to_tick(&mut sim, crate::time::dawn_of(19) + 1);
+        sim
+    }
+
+    #[test]
+    fn a_quiet_say_and_an_events_card_of_one_dawn_are_answered_in_either_order() {
+        let pay = HomeAction::AnswerEvent {
+            id: PROOF_HALL.into(),
+            choice: "pay".into(),
+            bench: None,
+            project: None,
+        };
+        let say = name(Area::People);
+        for [first, second] in [[say.clone(), pay.clone()], [pay, say]] {
+            let mut sim = at_two_cards_of_one_dawn();
+            let event = Prompt::Event {
+                id: PROOF_HALL.into(),
+            };
+            assert_eq!(sim.ledger().prompts, [event, card("PLA-2c")]);
+            let held_at = sim.tick();
+            testkit::act_accepted(&mut sim, first);
+            assert_eq!((sim.blocked(), sim.tick()), (true, held_at));
+            testkit::act_accepted(&mut sim, second);
+            assert!(sim.ledger().prompts.is_empty());
+            assert_eq!(sim.tick(), held_at + 1);
+            assert_eq!(sim.ledger().quiet_says.len(), 1);
+        }
+    }
+
+    /// Storm Salt researched from day 1 and `filed` in its Tender: held at the Weighing's gate.
+    fn storm_salt_at_the_gate(filed: Area) -> HomeSim {
+        let mut sim = testkit::home();
+        testkit::dismiss_start_card(&mut sim);
+        testkit::act_accepted(&mut sim, research(SALT));
+        testkit::run_to_tick(&mut sim, crate::time::dusk_of(10) + 1);
+        testkit::act_accepted(&mut sim, HomeAction::FileTender { area: filed });
+        crate::trace::run_to_block(&mut sim, crate::time::TICKS_PER_DAY * 5);
+        testkit::act_accepted(&mut sim, HomeAction::GoToWeighing);
+        crate::trace::run_to_block(&mut sim, crate::time::TICKS_PER_DAY);
+        sim
+    }
+
+    #[test]
+    fn storm_salt_lost_in_each_area_builds_the_rivals_use_and_offers_the_other_two() {
+        use Area::{Planet, Science, War};
+        let cases = [
+            (
+                War,
+                Science,
+                "PLA-2d.Science",
+                0,
+                ["PLA-2d.War", "PLA-2d.Planet"],
+            ),
+            (
+                Science,
+                War,
+                "PLA-2d.War",
+                2,
+                ["PLA-2d.Science", "PLA-2d.Planet"],
+            ),
+            (
+                Planet,
+                War,
+                "PLA-2d.War",
+                2,
+                ["PLA-2d.Science", "PLA-2d.Planet"],
+            ),
+        ];
+        for (filed, rivals, built, guard, left) in cases {
+            let mut sim = storm_salt_at_the_gate(filed);
+            let guard_before = sim.ledger().measures.guard;
+            let lost = HomeAction::RecordWeighing(testkit::report_b());
+            testkit::act_accepted(&mut sim, lost);
+            let covenant = sim.ledger().covenant.clone().expect("the Say's covenant");
+            assert_eq!(
+                (
+                    covenant.discovery.as_str(),
+                    covenant.area,
+                    covenant.use_id.as_str(),
+                    covenant.say_holder
+                ),
+                (SALT, rivals, built, Ir),
+                "{filed:?}"
+            );
+            assert_eq!(sim.ledger().measures.guard - guard_before, guard);
+            testkit::act_accepted(&mut sim, HomeAction::Dismiss(Prompt::Say));
+            testkit::run_to_close(&mut sim);
+            let buttons = sim.buttons();
+            let offered: Vec<_> = buttons.iter().map(|b| b.use_id.as_str()).collect();
+            assert_eq!(offered, left, "{filed:?}");
+            testkit::act_accepted(&mut sim, HomeAction::CloseMonth);
+            assert!(sim.summary().is_some());
+        }
     }
 }

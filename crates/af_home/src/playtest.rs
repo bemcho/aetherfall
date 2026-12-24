@@ -12,7 +12,11 @@ use crate::{
 };
 use af_cards::use_row::Area;
 use af_sim::{fixed::AETHER60_PER_AETHER, ids::Faction};
-use std::{fs::OpenOptions, io::Write, path::Path};
+use std::{
+    fs::{File, OpenOptions},
+    io::{BufRead, BufReader, Error, ErrorKind, Write},
+    path::Path,
+};
 
 /// The columns of a row. `MonthRow::to_csv` writes its values in this order.
 pub const MONTH_HEADER: &str = "source,age_seed,winner,result,say_holder,say_area,shorten,covenant_ticks,covenant_full_ticks,covenant_ticks_3x,end_aether,hearth_start,hearth_end,guard_start,guard_end,accord_end,aims_met,aims_total,question,dissents_tidewardens,dissents_ironcrown,hands_lost,weighing_starts,quiet_says";
@@ -238,7 +242,6 @@ fn result_word(result: ResultName) -> &'static str {
     }
 }
 
-/// The slice's Tenders name only People, Planet and Science.
 fn area_word(area: Area) -> &'static str {
     match area {
         Area::War => "war",
@@ -260,13 +263,36 @@ fn question_word(question: QuestionState) -> &'static str {
 
 /// Adds `row` to the CSV file at `path`, after `MONTH_HEADER` when the file is missing or empty.
 /// The folder must exist.
+///
+/// # Errors
+/// `InvalidData` for a file that starts with another header, such as one an earlier version wrote:
+/// it is left as it was.
 pub fn append(path: &Path, row: &MonthRow) -> std::io::Result<()> {
-    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    let mut file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(path)?;
     let mut text = row.to_csv() + "\n";
     if file.metadata()?.len() == 0 {
         text = format!("{MONTH_HEADER}\n{text}");
+    } else {
+        check_header(&file)?;
     }
     file.write_all(text.as_bytes())
+}
+
+/// A row under another header would leave a file that no reader takes.
+fn check_header(file: &File) -> std::io::Result<()> {
+    let mut first_line = String::new();
+    BufReader::new(file).read_line(&mut first_line)?;
+    if first_line.trim_end_matches(['\r', '\n']) == MONTH_HEADER {
+        return Ok(());
+    }
+    Err(Error::new(
+        ErrorKind::InvalidData,
+        "its first line is not this version's header, so no row was added; name a new file",
+    ))
 }
 
 #[cfg(test)]
@@ -479,8 +505,8 @@ mod tests {
             ["tidewardens", "ironcrown"]
         );
         assert_eq!(
-            [Area::People, Area::Planet, Area::Science].map(area_word),
-            ["people", "planet", "science"]
+            [Area::War, Area::People, Area::Planet, Area::Science].map(area_word),
+            ["war", "people", "planet", "science"]
         );
         use QuestionState::*;
         assert_eq!(
@@ -505,6 +531,20 @@ mod tests {
         fs::write(&path, "").unwrap();
         append(&path, &win_row()).unwrap();
         assert_eq!(lines_of(&path), [MONTH_HEADER, WIN_LINE]);
+    }
+
+    #[test]
+    fn append_refuses_a_file_of_an_earlier_header_and_leaves_it_as_it_was() {
+        let scratch = ScratchFolder::new("earlier-header");
+        let path = scratch.file("home.csv");
+        let header = MONTH_HEADER.strip_suffix(",quiet_says").unwrap();
+        let row = WIN_LINE.strip_suffix(",none").unwrap();
+        let earlier = format!("{header}\n{row}\n");
+        fs::write(&path, &earlier).unwrap();
+        let error = append(&path, &win_row()).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert!(error.to_string().contains("header"), "{error}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), earlier);
     }
 
     #[test]
@@ -628,6 +668,7 @@ mod tests {
                 },
                 hands_lost: 2,
                 weighing_starts: 1,
+                quiet_says: vec![],
             })
         );
     }

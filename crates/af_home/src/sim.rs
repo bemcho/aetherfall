@@ -315,6 +315,11 @@ impl HomeSim {
     pub fn offers(&self, bench: BenchId) -> Vec<JobChoice> {
         jobs::offers(&self.state, &self.data, self.pack.as_ref(), bench)
     }
+    /// The Aether that `Assign` takes from the purse for `choice` now, every discount off; 0 for
+    /// a job that is free or paid for already. The one price a screen shows.
+    pub fn price(&self, choice: &JobChoice) -> af_sim::fixed::Aether60 {
+        jobs::price(&self.state, &self.data, choice)
+    }
     pub fn check(&self, action: &HomeAction) -> Result<(), HomeRefusal> {
         if self.ledger().closed {
             return Err(HomeRefusal::MonthClosed);
