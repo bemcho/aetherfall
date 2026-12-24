@@ -448,6 +448,7 @@ mod tests {
         let scratch = Scratch::new("stone-grain-stored");
         store_settings(&scratch, "game.gfx_stone_grain = off\n");
         let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
+        app.update();
         assert_eq!(*app.world().resource::<StoneGrain>(), StoneGrain::Off);
 
         app.world_mut().write_message(SetGameValue {
