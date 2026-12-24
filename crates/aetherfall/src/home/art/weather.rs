@@ -34,7 +34,8 @@
 //!   radiance and transmittance, and the view depth it marched to. The upsample blends texels by
 //!   depth into the view's target: scene * transmittance + radiance. The clouds start their steps
 //!   in a 2x2 tile of four and are blended over exactly one tile, two or three texels a side, so
-//!   their edges are smooth; the steam keeps its own jitter and four texels. Where both are drawn
+//!   their edges are smooth; beside the cloud sea a pixel whose surface none of them shares asks
+//!   texels a little farther off. The steam keeps its own jitter and four texels. Where both are drawn
 //!   the march writes the steam into a third target of its own ([`SteamTexels`]).
 //! - **HDR.** The composite blends in linear light. The clouds need the HDR target, so the camera
 //!   carries `Hdr` while they show, with [`WeatherNeedsHdr`] to tell the graphics owner, which
