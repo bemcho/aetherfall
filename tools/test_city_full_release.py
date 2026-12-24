@@ -720,6 +720,14 @@ COLOUR_SLOTS = ("baseColorTexture", "emissiveTexture")
 BC4, R8_UNORM, RG8_UNORM = 139, 9, 16
 STONE_FAMILIES = ("ashlar", "worn-ashlar", "flags", "coping", "worn-coping")
 RELIEF_BINDING = {"reliefTexture": "linear"}
+STONE_COLOUR_MAPS = tuple(f"{family}-colour.ktx2" for family in STONE_FAMILIES)
+BUILDING_GRAIN = ("near-stone-relief.ktx2", "near-stone-surface.ktx2")
+FLOOR_GRAIN = ("floor-stone-relief.ktx2", "floor-stone-surface.ktx2")
+# Each grain map: its side and how maps.json binds it.
+GRAIN_LAYOUTS = {
+    name: layout for pair in (BUILDING_GRAIN, FLOOR_GRAIN) for name, layout in zip(
+        pair, ((2048, {"grainReliefTexture": "linear"}), (1024, {"grainSurfaceTexture": "linear"})))
+}
 # Each waterfall map: its format, the bytes of one texel and its mip levels.
 FALL_LAYOUTS = {
     "water/fall/lamp-reach.ktx2": (RGBA8, 4, 1),
@@ -883,11 +891,41 @@ def relief_maps():
     return {f"{family}-relief.ktx2": relief() for family in STONE_FAMILIES}
 
 
+def slot_of(index, name):
+    """The material slot that binds shared map `index`: a stone's colour map is its base colour."""
+    return "baseColorTexture" if name in STONE_COLOUR_MAPS else map_slot(index)
+
+
+def shared_materials(names):
+    """Binds each of the shared maps `names`, in order, in its slot."""
+    return [material(slot_of(i, name), i) for i, name in enumerate(names)]
+
+
 def stone_maps():
     """R6's 37 shared maps, the first five of them the stones' colour maps."""
-    names = [f"{family}-colour.ktx2" for family in STONE_FAMILIES]
-    names += [f"map-{i}.ktx2" for i in range(len(names), 37)]
-    return {name: ktx2(MAP_SLOTS[i % len(MAP_SLOTS)][1]) for i, name in enumerate(names)}
+    names = [*STONE_COLOUR_MAPS, *(f"map-{i}.ktx2" for i in range(len(STONE_COLOUR_MAPS), 37))]
+    return {name: ktx2(dict(MAP_SLOTS)[slot_of(i, name)]) for i, name in enumerate(names)}
+
+
+def grain_map(side, *, height=None, vk_format=RGBA8, **header):
+    """A grain map in little: a real one's header and level index, each level declaring its four
+    bytes a texel, over placeholder bytes."""
+    height = height or side
+    raw = ktx2(vk_format, side, height, **header)
+    for level in range(struct.unpack_from("<I", raw, 40)[0]):
+        texels = max(1, side >> level) * max(1, height >> level)
+        raw = with_level(raw, level, uncompressed=4 * texels)
+    return raw
+
+
+def grain_maps(names=(*BUILDING_GRAIN, *FLOOR_GRAIN)):
+    return {name: grain_map(GRAIN_LAYOUTS[name][0]) for name in names}
+
+
+def tinted(extent, factor, **named):
+    """A part with one material of the base colour factor `factor`."""
+    material_of_it = {"pbrMetallicRoughness": {"baseColorFactor": factor}, **named}
+    return positioned(extent, materials=[material_of_it])
 
 
 def volume(vk_format, texel, levels, *, width=16, height=8, depth=4, layers=0, faces=1,
@@ -921,14 +959,15 @@ class SyntheticCity(unittest.TestCase):
 
     def build(self, *, rc04=None, registered_rc04=None, maps=None, bindings=None, first=None,
               models=None, roofs=None, exclusions=None, sums=None, form=None, reliefs=None,
-              fall=None):
+              fall=None, grains=None):
         """Writes the city and returns its Version, pinned on its own bytes. `rc04` is the detail
         file on disk (a KTX2 one by default); the register names `registered_rc04`, which
         defaults to those same bytes. `maps` names the shared maps and their bytes (R6 has 37),
         `bindings` replaces what maps.json declares for a map, `first` replaces the tiers of the
         part that binds every map, and `models` replaces part files by path. `form` is the Version
         whose rules judge the city (R6's by default). `reliefs` names the maps that maps.json lists
-        and no model names, and `fall` the files of water/fall."""
+        and no model names, `grains` its grain maps, listed alike, and `fall` the files of
+        water/fall."""
         city = self.root / f"city-{len(list(self.root.iterdir()))}"
         self.city = city
         pins = {}
@@ -944,7 +983,7 @@ class SyntheticCity(unittest.TestCase):
         maps = maps or compressed_maps()
         manifest = {}
         for index, (key, raw) in enumerate(maps.items()):
-            slot = map_slot(index)
+            slot = slot_of(index, key)
             declared = (bindings or {}).get(key, {slot: declared_space(slot)})
             manifest[key] = dict(put("modules/maps/" + key, raw), file="maps/" + key,
                                  bindings=declared)
@@ -952,12 +991,16 @@ class SyntheticCity(unittest.TestCase):
             declared = (bindings or {}).get(key, RELIEF_BINDING)
             manifest[key] = dict(put("modules/maps/" + key, raw), file="maps/" + key,
                                  bindings=declared)
+        for key, raw in (grains or {}).items():
+            declared = (bindings or {}).get(key, GRAIN_LAYOUTS[key][1])
+            manifest[key] = dict(put("modules/maps/" + key, raw), file="maps/" + key,
+                                 bindings=declared)
         put(release.MAPS, manifest)
         for name, raw in (fall or {}).items():
             put(name, raw)
         ids = ["rc-70-quays", "island", "rc-04-reservoir-towers",
                *(f"part-{i}" for i in range(186)), *STEAM_PARTS]
-        bound = [*map_materials(len(maps)), material("baseColorTexture", len(maps))]
+        bound = [*shared_materials(maps), material("baseColorTexture", len(maps))]
         whole = {tier: positioned(extent, maps, embedded=ktx2(BC7_COLOUR), mime="image/ktx2",
                                   materials=bound) for tier, extent in TIER_EXTENTS}
         steam = {f"modules/{tier}/{part}.glb": positioned(
@@ -1920,7 +1963,8 @@ class R8eForm(SyntheticCity):
     def test_a_relief_maps_colour_map_is_used_in_each_tier(self):
         names = list(stone_maps())
         others = names[1:]  # All but ashlar-colour.
-        materials = [material(map_slot(names.index(name)), i) for i, name in enumerate(others)]
+        materials = [material(slot_of(names.index(name), name), i)
+                     for i, name in enumerate(others)]
         for tier, extent in TIER_EXTENTS:
             first = {tier: positioned(extent, others, materials=materials)}
             with self.subTest(tier=tier):
@@ -1933,7 +1977,7 @@ class R8eForm(SyntheticCity):
                                 ("wrong format for normal",
                                  material("normalTexture", len(names) - 1))):
             for tier, extent in TIER_EXTENTS:
-                materials = [*map_materials(len(names) - 1), binding]
+                materials = [*shared_materials(names[:-1]), binding]
                 first = {tier: positioned(extent, names, materials=materials)}
                 with self.subTest(reason=reason, tier=tier), patch("sys.stderr", io.StringIO()):
                     self.refuse_r8e(reason.format(tier), first=first)
@@ -2017,6 +2061,188 @@ class R8eForm(SyntheticCity):
         self.assertEqual({field for field in form._fields
                           if getattr(form, field) != getattr(r8, field)},
                          {"relief_families", "fall_maps"})
+
+    # The stone's grain maps.
+
+    def test_the_next_city_with_both_grains_passes_and_is_pinned_by_its_own_bytes(self):
+        pinned = self.build_r8e(grains=grain_maps())
+        self.assertEqual(release.draft_version(self.city), pinned._replace(sums=None))
+        self.assertEqual(self.check_draft(), pinned.sums)
+        self.assertEqual(pinned.file_count, 443)  # The 439 without grain and its four maps.
+
+    def test_the_buildings_grain_may_stand_without_the_floors(self):
+        pinned = self.build_r8e(grains=grain_maps(BUILDING_GRAIN))
+        self.assertEqual(self.check_draft(), pinned.sums)
+
+    def test_half_a_grain_is_refused(self):
+        for pair in (BUILDING_GRAIN, FLOOR_GRAIN):
+            for lacking, held in (pair, pair[::-1]):
+                names = [name for name in (*BUILDING_GRAIN, *FLOOR_GRAIN) if name != lacking]
+                with self.subTest(lacking=lacking):
+                    self.refuse_r8e(f"half a grain: {held} without {lacking}",
+                                    grains=grain_maps(names))
+
+    def test_the_floors_grain_without_the_buildings_is_refused(self):
+        self.refuse_r8e("floor grain without the building grain",
+                        grains=grain_maps(FLOOR_GRAIN))
+
+    def test_a_grain_map_is_bound_as_its_own_linear_map_and_nothing_else(self):
+        for name, (_, right) in GRAIN_LAYOUTS.items():
+            (slot,) = right
+            for binding in ({slot: "sRGB"}, {**right, "normalTexture": "linear"},
+                            RELIEF_BINDING, {}):
+                with self.subTest(name=name, binding=binding):
+                    self.refuse_r8e(f"binding of grain map {name}", grains=grain_maps(),
+                                    bindings={name: binding})
+
+    def test_a_grain_map_is_rgba8_of_its_side_with_every_level_under_zstd(self):
+        for name, (side, _) in GRAIN_LAYOUTS.items():
+            other_side = 3072 - side
+            for reason, raw in (
+                    ("not VkFormat 37", grain_map(side, vk_format=BC7_DATA)),
+                    (f"not {side} x {side}", grain_map(other_side)),
+                    (f"not {side} x {side}", grain_map(side, height=side // 2)),
+                    ("not one 2D image", grain_map(side, depth=1)),
+                    ("incomplete mip chain", grain_map(side, levels=side.bit_length() - 1)),
+                    ("not zstd supercompressed", grain_map(side, scheme=0)),
+                    ("level size", with_level(grain_map(side), 0, uncompressed=side * side)),
+                    ("level size", with_level(grain_map(side), side.bit_length() - 1,
+                                              uncompressed=16))):
+                with self.subTest(name=name, reason=reason):
+                    self.refuse_r8e(f"{reason} modules/maps/{name}",
+                                    grains=grain_maps() | {name: raw})
+
+    def test_a_model_that_names_a_grain_map_is_refused(self):
+        name = "near-stone-relief.ktx2"
+        names = [*stone_maps(), name]
+        for tier, extent in TIER_EXTENTS:
+            materials = [*shared_materials(names[:-1]), {}]
+            first = {tier: positioned(extent, names, materials=materials)}
+            with self.subTest(tier=tier), patch("sys.stderr", io.StringIO()):
+                self.refuse_r8e(f"grain map named by modules/{tier}/rc-70-quays.glb",
+                                grains=grain_maps(), first=first)
+
+    def test_r8s_form_still_refuses_a_grain_map(self):
+        self.refuse("not BC7 or BC5 modules/maps/near-stone-relief.ktx2",
+                    self.build(form=release.R8_FORM, grains=grain_maps()))
+
+    # Base colour factors.
+
+    def tinted_part(self, factor, **named):
+        return {f"modules/{tier}/part-3.glb": tinted(extent, factor, **named)
+                for tier, extent in TIER_EXTENTS}
+
+    def test_a_colour_factor_from_0_to_1_passes(self):
+        pinned = self.build_r8e(models=self.tinted_part([0, 0.5, 1, 1]))
+        self.assertEqual(self.check_draft(), pinned.sums)
+
+    def test_a_colour_factor_outside_0_to_1_is_refused_naming_part_and_material(self):
+        for factor in ([1.5, 1, 1, 1], [1, 1, 1, -0.1], [1, float("nan"), 1, 1]):
+            for tier, extent in TIER_EXTENTS:
+                models = {f"modules/{tier}/part-3.glb": tinted(extent, factor, name="Moss")}
+                reason = (f"baseColorFactor outside 0 to 1: modules/{tier}/part-3.glb "
+                          "material Moss$")
+                with self.subTest(factor=factor, tier=tier):
+                    self.refuse_r8e(reason, models=models)
+
+    def test_a_material_without_a_name_is_named_by_its_number(self):
+        self.refuse_r8e("part-3.glb material 0$", models=self.tinted_part([2, 1, 1, 1]))
+
+    def test_the_flows_colour_factor_is_held_too(self):
+        self.build_r8e()
+        flow = positioned(1, triangles=134984, materials=[
+            {"name": "Foam", "pbrMetallicRoughness": {"baseColorFactor": [2, 1, 1, 1]}}])
+        (self.city / release.FLOW).write_bytes(flow)
+        water = json.loads((self.city / release.WATER).read_bytes())
+        water["asset"].update(sha256=digest(flow), bytes=len(flow))
+        (self.city / release.WATER).write_bytes(json.dumps(water).encode())
+        self.refuse_draft("outside 0 to 1: water/flow.glb material Foam")
+
+    def test_r8s_form_does_not_read_colour_factors(self):
+        version = self.build(form=release.R8_FORM, models=self.tinted_part([2, 1, 1, 1]))
+        self.assertEqual(release.check_rc09(self.city, version=version), version.sums)
+
+    # The family's colour map is the stone's base colour.
+
+    def test_a_colour_map_no_material_binds_as_base_colour_is_refused_in_each_tier(self):
+        names = list(stone_maps())
+        for case, binding in (("a glow", material("emissiveTexture", 0)), ("unbound", {})):
+            for tier, extent in TIER_EXTENTS:
+                materials = [binding, *shared_materials(names)[1:]]
+                first = {tier: positioned(extent, names, materials=materials)}
+                reason = (f"ashlar-relief.ktx2 without ashlar-colour.ktx2 in the {tier} tier: "
+                          "no material binds it as base colour")
+                with self.subTest(case=case, tier=tier), patch("sys.stderr", io.StringIO()):
+                    self.refuse_r8e(reason, first=first)
+
+    # The waterfall's maps.
+
+    def test_a_waterfall_map_of_one_texel_depth_is_refused(self):
+        flat = volume(RGBA8, 4, 5, width=16, height=16, depth=1)
+        self.refuse_one_map("water/fall/plumes.ktx2", flat,
+                            "not one 3D image water/fall/plumes.ktx2")
+
+    def test_a_waterfall_map_too_small_for_its_levels_is_refused(self):
+        small = volume(RGBA8, 4, 5, width=8, height=8, depth=8)
+        self.refuse_one_map("water/fall/plumes.ktx2", small,
+                            "too small for 5 mip levels water/fall/plumes.ktx2")
+
+    def test_a_waterfall_maps_longest_side_may_be_its_depth(self):
+        deep = volume(RGBA8, 4, 5, width=4, height=4, depth=16)
+        pinned = self.build_r8e(fall=fall_maps() | {"water/fall/plumes.ktx2": deep})
+        self.assertEqual(self.check_draft(), pinned.sums)
+
+    def test_a_wrong_stored_length_and_a_wrong_declared_size_are_told_apart(self):
+        whole = volume(RGBA8, 4, 5)
+        short = level_entry(whole, 1)[1] - 4
+        for reason, raw in (
+                ("^stored level size", with_level(whole, 1, length=short)),
+                ("^level size", with_level(whole, 0, uncompressed=8))):
+            with self.subTest(reason=reason):
+                self.refuse_one_map("water/fall/shreds.ktx2", raw,
+                                    f"{reason} water/fall/shreds.ktx2")
+
+    # What the folder lacks or has too much.
+
+    def test_a_listed_file_missing_on_disk_is_named(self):
+        for name in ("modules/maps/ashlar-relief.ktx2", "modules/maps/floor-stone-surface.ktx2",
+                     "modules/detail/part-3.glb"):
+            with self.subTest(name=name):
+                pinned = self.build_r8e(grains=grain_maps())
+                (self.city / name).unlink()
+                self.refuse(f"^missing {name}$", pinned)
+                self.refuse_draft(f"^missing {name}$")
+
+    def test_a_file_too_many_is_named(self):
+        for name in ("modules/maps/basalt-relief.ktx2", "modules/detail/spare.glb", "notes.txt"):
+            with self.subTest(name=name):
+                pinned = self.build_r8e()
+                (self.city / name).write_bytes(b"spare")
+                self.refuse(f"^unexpected {name}$", pinned)
+                self.refuse_draft(f"^unexpected {name}$")
+
+    def test_a_renamed_file_is_named_both_ways(self):
+        self.build_r8e()
+        maps = self.city / "modules/maps"
+        (maps / "flags-relief.ktx2").rename(maps / "flag-relief.ktx2")
+        self.refuse_draft("^missing modules/maps/flags-relief.ktx2, "
+                          "unexpected modules/maps/flag-relief.ktx2$")
+
+    # Which form judged.
+
+    def test_every_draft_verdict_says_which_form_judged(self):
+        for form, build in (("R8e's", self.build_r8e),
+                            ("R8's", lambda: self.build(form=release.R8_FORM))):
+            with self.subTest(form=form):
+                build()
+                status, out, _ = self.run_main()
+                self.assertEqual(status, 0)
+                self.assertIn(f"by {form} form", out.split("\n", 1)[0])
+                (self.city / release.TABLE).write_bytes(b"()")
+                status, out, errors = self.run_main()
+                self.assertEqual((status, out), (1, ""))
+                self.assertEqual(errors, "Offline integrity failed: table without deck or roofs, "
+                                         f"judged by {form} form\n")
 
 
 def data_home():
