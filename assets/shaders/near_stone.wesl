@@ -217,7 +217,8 @@ fn face_grain(slot: u32, q: vec2<f32>, qx: vec2<f32>, qy: vec2<f32>, shares: vec
         let scale = bias / FINE_REPEAT_M;
         fine = grain_spread(slot, q / FINE_REPEAT_M, qx * scale, qy * scale);
     }
-    // One reading: near by the fine layer hides its repeat, and farther off it is flat and fades.
+    // One reading, so it repeats every COARSE_REPEAT_M. Near by the fine layer covers that; beyond it only
+    // the coarse layer's low slope and half strength keep the repeat faint, until it fades too.
     let scale = bias / COARSE_REPEAT_M;
     let coarse = grain_texel(slot, TURN * q / COARSE_REPEAT_M, TURN * qx * scale, TURN * qy * scale);
     return FaceGrain(
