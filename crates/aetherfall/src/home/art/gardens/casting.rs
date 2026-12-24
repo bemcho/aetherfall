@@ -167,8 +167,8 @@ pub(super) struct Twins<'w, 's> {
 }
 
 impl Twins<'_, '_> {
-    /// Lets go of what was gathered: in another picture there can be other samples, and the plain
-    /// materials can have changed.
+    /// Lets go of what was gathered: in the next picture there can be other samples, the plain
+    /// materials can have changed, and outside Home nothing may hold the gardens' pictures.
     fn forget(&mut self) {
         self.at_hand.by_plain.clear();
     }
@@ -389,7 +389,6 @@ pub(super) fn cast_only_near_the_camera(
     let eyes = active_eyes(&sight.cameras);
     // A camera that has only just opened has shown nothing that a shadow could pop against.
     let first_look = !sight.opened.is_empty();
-    twins.forget();
     for (chunk, middle, chunk_plants, was_near, planted) in &chunks {
         let is_near = chunk_is_near(middle.translation(), &eyes);
         if !(is_near || was_near) {
@@ -423,6 +422,7 @@ pub(super) fn cast_only_near_the_camera(
             take_a_step(&plant, wanted, time.delta(), &mut twins, &mut dresser);
         }
     }
+    twins.forget();
 }
 
 /// Takes the plant's shadow one frame further toward `wanted`, or all the way where there is no
@@ -1068,6 +1068,8 @@ mod tests {
                 compared: 1,
             };
             assert_eq!(work, once, "picture {picture}");
+            let held = &scene.world.resource::<TwinsAtHand>().by_plain;
+            assert!(held.is_empty(), "nothing is held after picture {picture}");
         }
         scene.frame(last);
         scene.world.resource_mut::<TwinsAtHand>().work = TwinWork::default();
@@ -1082,9 +1084,10 @@ mod tests {
     /// Whether `wanted`, added to the game's `PostUpdate`, asks for the opposite of an order that
     /// is set there already. It must name a system of the game, for then Bevy's error says so.
     fn contradicts_the_games_order<M>(
+        test: &str,
         wanted: impl IntoScheduleConfigs<InternedSystemSet, M>,
     ) -> bool {
-        let scratch = Scratch::new("gardens-casting-order");
+        let scratch = Scratch::new(test);
         std::fs::write(scratch.0.join("settings.txt"), "game.gardens = off\n")
             .expect("a settings file");
         let mut app = live_home_app(&scratch, |_| {});
@@ -1106,6 +1109,7 @@ mod tests {
     #[test]
     fn the_materials_are_swapped_before_bevy_looks_for_the_changed_ones() {
         assert!(contradicts_the_games_order(
+            "gardens-casting-order-assets",
             AssetEventSystems.before(cast_only_near_the_camera)
         ));
     }
@@ -1113,6 +1117,7 @@ mod tests {
     #[test]
     fn the_twins_are_compared_after_the_hour_has_lit_the_plain_materials() {
         assert!(contradicts_the_games_order(
+            "gardens-casting-order-hour",
             Between
                 .after(cast_only_near_the_camera)
                 .before(light_the_plants)
