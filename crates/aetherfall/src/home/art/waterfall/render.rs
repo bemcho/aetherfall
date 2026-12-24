@@ -10,7 +10,7 @@
 //!   became of the fall ([`FallFate`]), and that one keeps the city's own fall where this one is not.
 //! - **Nothing out of sight.** A view that can show no part of the fall records none of its passes
 //!   ([`sight_of`]). Nothing of the fall is kept from frame to frame, so the first frame that can
-//!   show it draws it whole.
+//!   show it draws it whole. In view, the march and the two paints keep to its rectangle.
 
 use std::iter;
 
@@ -89,6 +89,8 @@ const SCREEN_SHADER: &str = "shaders/home_waterfall_upsample.wesl";
 
 /// The march's target is the picture's size over this.
 const DOWNSCALE: u32 = 2;
+/// How many texels past those under a painted pixel `read_texels` in the screen shader reads.
+const TEXELS_READ_AROUND: u32 = 2;
 const DROPS: u32 = 90_000;
 const DROP_CORNERS: u32 = 6;
 /// How near the lip the eye must be for drops to be drawn.
@@ -1116,15 +1118,15 @@ fn soak_the_stone(view: ViewQuery<FallView>, resources: FallResources, mut ctx: 
     else {
         return;
     };
-    if view.sight() == Sight::OutOfView {
+    let Sight::InView(within) = view.sight() else {
         return;
-    }
+    };
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let time_span = diagnostics.time_span(ctx.command_encoder(), "home_waterfall_stone");
     fill_grid(&mut ctx, frame.fill_matter, &matter);
     fill_grid(&mut ctx, frame.fill_light, &light);
-    paint(&mut ctx, &view, &frame, frame.soak);
+    paint(&mut ctx, &view, &frame, frame.soak, within);
     time_span.end(ctx.command_encoder());
 }
 
@@ -1139,25 +1141,27 @@ fn draw_the_fall(
     let Some(frame) = resources.frame(&view) else {
         return;
     };
-    in_frame.0 = show_the_fall(view.sight(), || paint_the_fall(&mut ctx, &view, &frame));
+    in_frame.0 = show_the_fall(view.sight(), |within| {
+        paint_the_fall(&mut ctx, &view, &frame, within);
+    });
 }
 
 /// A ready fall stands, in the picture or not: a view that looks away must not bring the city's own
 /// fall back, and the loading cover must not wait for a fall nobody looks at.
-fn show_the_fall(sight: Sight, paint: impl FnOnce()) -> FallFate {
-    if sight == Sight::InView {
-        paint();
+fn show_the_fall(sight: Sight, paint: impl FnOnce(URect)) -> FallFate {
+    if let Sight::InView(within) = sight {
+        paint(within);
     }
     FallFate::Drawn
 }
 
 /// The water over everything drawn so far, the drops, and what TAA has to know of both.
-fn paint_the_fall(ctx: &mut RenderContext, view: &FallViewItem, frame: &FallFrame) {
+fn paint_the_fall(ctx: &mut RenderContext, view: &FallViewItem, frame: &FallFrame, within: URect) {
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let time_span = diagnostics.time_span(ctx.command_encoder(), "home_waterfall");
-    march_the_fall(ctx, view.targets, frame);
-    paint(ctx, view, frame, frame.upsample);
+    march_the_fall(ctx, view.targets, frame, within);
+    paint(ctx, view, frame, frame.upsample, within);
     if view.is_near_the_lip() {
         scatter_the_drops(ctx, view, frame);
     }
@@ -1184,14 +1188,37 @@ fn fill_grid(ctx: &mut RenderContext, pipeline: &ComputePipeline, group: &BindGr
     pass.dispatch_workgroups(groups.x, groups.y, groups.z);
 }
 
-/// The march into its own targets.
-fn march_the_fall(ctx: &mut RenderContext, targets: &ViewFallTargets, frame: &FallFrame) {
+/// The march's texels that painting the pixels `painted` reads, of a target of `size` texels.
+fn texels_under(painted: URect, size: UVec2) -> URect {
+    let around = UVec2::splat(TEXELS_READ_AROUND);
+    URect {
+        min: (painted.min / DOWNSCALE).saturating_sub(around),
+        max: (low_res_size(painted.max, DOWNSCALE) + around).min(size),
+    }
+}
+
+/// Cleared to no water (`CLEAR` in `home_weather.wesl`): no light, and all of the picture stays.
+fn no_water_attachment(view: &TextureView) -> Option<RenderPassColorAttachment<'_>> {
+    let mut attachment = cleared_attachment(view)?;
+    attachment.ops.load = LoadOp::Clear(LinearRgba::BLACK.into());
+    Some(attachment)
+}
+
+/// The march into its own targets, in the texels that painting `painted` reads.
+fn march_the_fall(
+    ctx: &mut RenderContext,
+    targets: &ViewFallTargets,
+    frame: &FallFrame,
+    painted: URect,
+) {
+    let size = targets.light.texture.size();
+    let texels = texels_under(painted, UVec2::new(size.width, size.height));
     let mut pass = ctx
         .command_encoder()
         .begin_render_pass(&RenderPassDescriptor {
             label: Some("home_waterfall_march"),
             color_attachments: &[
-                cleared_attachment(&targets.light.default_view),
+                no_water_attachment(&targets.light.default_view),
                 cleared_attachment(&targets.motion.default_view),
                 cleared_attachment(&targets.surface.default_view),
             ],
@@ -1200,6 +1227,7 @@ fn march_the_fall(ctx: &mut RenderContext, targets: &ViewFallTargets, frame: &Fa
             occlusion_query_set: None,
             multiview_mask: None,
         });
+    pass.set_scissor_rect(texels.min.x, texels.min.y, texels.width(), texels.height());
     pass.set_pipeline(frame.march);
     pass.set_bind_group(0, &frame.shade, &frame.offsets);
     if let Some(sea) = frame.sea {
@@ -1208,12 +1236,14 @@ fn march_the_fall(ctx: &mut RenderContext, targets: &ViewFallTargets, frame: &Fa
     pass.draw(0..3, 0..1);
 }
 
-/// A pass of the screen shader over the picture, and over the motion vectors where TAA reads them.
+/// A pass of the screen shader over the pixels `within` of the picture, and of the motion vectors
+/// where TAA reads them.
 fn paint(
     ctx: &mut RenderContext,
     view: &FallViewItem,
     frame: &FallFrame,
     pipeline: &RenderPipeline,
+    within: URect,
 ) {
     let mut attachments: Vec<Option<RenderPassColorAttachment>> =
         vec![loaded_attachment(view.target.main_texture_view())];
@@ -1232,6 +1262,7 @@ fn paint(
             occlusion_query_set: None,
             multiview_mask: None,
         });
+    pass.set_scissor_rect(within.min.x, within.min.y, within.width(), within.height());
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, &frame.screen, &frame.offsets);
     pass.draw(0..3, 0..1);
@@ -1322,8 +1353,32 @@ mod tests {
             maps: FallMaps::blank(),
             stage: FallStage::Awaited,
         };
-        held.hear_of(show_the_fall(Sight::OutOfView, || panic!("painted")));
+        held.hear_of(show_the_fall(Sight::OutOfView, |_| panic!("painted")));
         assert!(held.stands());
+    }
+
+    /// `read_texels` blends the three by three texels round the one nearest a pixel, and the
+    /// march picks either pixel of a block.
+    #[test]
+    fn the_march_covers_every_texel_the_painted_pixels_read() {
+        let size = UVec2::new(1280, 720);
+        for (low, high) in [(0, 2560), (1, 2), (101, 778), (102, 779), (1439, 1440)] {
+            let painted = URect::new(low, low, high, high);
+            let texels = texels_under(painted, size);
+            for pixel in [painted.min, painted.max - UVec2::ONE] {
+                for pick in [Vec2::ZERO, Vec2::ONE] {
+                    let at = (pixel.as_vec2() - pick) / DOWNSCALE as f32;
+                    let middle = at.round().as_ivec2();
+                    for beside in [-IVec2::ONE, IVec2::ONE] {
+                        let held = (middle + beside)
+                            .clamp(IVec2::ZERO, size.as_ivec2() - 1)
+                            .as_uvec2();
+                        assert!(held.cmpge(texels.min).all(), "{painted:?}: {held}");
+                        assert!(held.cmplt(texels.max).all(), "{painted:?}: {held}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

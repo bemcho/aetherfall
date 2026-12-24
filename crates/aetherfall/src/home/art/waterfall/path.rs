@@ -249,28 +249,30 @@ const SHADE_BOX: PaintBox = PaintBox {
 const MARGIN_M: f32 = 4.0;
 /// How far each side of the view is widened: TAA moves the picture by part of a pixel.
 const SIDE_SLACK_PX: f32 = 4.0;
+/// How far the rectangle of the paint reaches past the boxes' corners: the upsampling spreads a
+/// marched texel over the pixels round its block, and TAA's jitter moves it by part of one more.
+const RECTANGLE_SLACK_PX: f32 = 8.0;
 
 /// Whether a view can show any part of what the fall paints.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Sight {
     OutOfView,
-    InView,
+    /// Nothing of the paint lies outside these pixels, counted from the picture's top left.
+    InView(URect),
 }
 
 /// What a view sees of the fall. `clip_from_root` takes a place from the city root into the clip
 /// space of a perspective view with reversed, endless depth; `picture` is its size in pixels.
 pub(super) fn sight_of(clip_from_root: Mat4, picture: UVec2) -> Sight {
     let widened = Vec2::ONE + 2.0 * SIDE_SLACK_PX / picture.as_vec2();
-    let shows_a_box = [MARCH_BOX, SHADE_BOX].into_iter().any(|paint| {
-        !paint
-            .grown(MARGIN_M)
-            .is_outside_one_side(clip_from_root, widened)
-    });
-    if shows_a_box {
-        Sight::InView
-    } else {
-        Sight::OutOfView
-    }
+    [MARCH_BOX, SHADE_BOX]
+        .into_iter()
+        .map(|paint| paint.grown(MARGIN_M))
+        .filter(|paint| !paint.is_outside_one_side(clip_from_root, widened))
+        .map(|paint| paint.rectangle(clip_from_root, picture))
+        .filter(|pixels| !pixels.is_empty())
+        .reduce(|held, pixels| held.union(pixels))
+        .map_or(Sight::OutOfView, Sight::InView)
 }
 
 impl PaintBox {
@@ -286,6 +288,26 @@ impl PaintBox {
             let is_high = BVec3::new(corner & 1 != 0, corner & 2 != 0, corner & 4 != 0);
             Vec3::select(is_high, self.high, self.low)
         })
+    }
+
+    /// The pixels that hold the box, or the whole picture when a corner lies behind the eye, as
+    /// one does whenever the eye is in the box.
+    fn rectangle(self, clip_from_root: Mat4, picture: UVec2) -> URect {
+        let corners = self
+            .corners()
+            .map(|corner| clip_from_root * corner.extend(1.0));
+        if corners.iter().any(|clip| clip.w <= 0.0) {
+            return URect::from_corners(UVec2::ZERO, picture);
+        }
+        let places = corners
+            .map(|clip| (clip.xy() / clip.w * Vec2::new(0.5, -0.5) + 0.5) * picture.as_vec2());
+        let low = places.into_iter().fold(Vec2::MAX, Vec2::min) - RECTANGLE_SLACK_PX;
+        let high = places.into_iter().fold(Vec2::MIN, Vec2::max) + RECTANGLE_SLACK_PX;
+        // The casts stop at zero.
+        URect {
+            min: low.floor().as_uvec2().min(picture),
+            max: high.ceil().as_uvec2().min(picture),
+        }
     }
 
     /// Whether all corners lie beyond one and the same side of the view. It may say no for a box
@@ -503,16 +525,38 @@ mod tests {
         }
     }
 
-    fn sight_from(eye: Vec3, direction: Vec3) -> Sight {
+    fn clip_from(eye: Vec3, direction: Vec3) -> Mat4 {
         let camera = Transform::from_translation(eye).looking_to(direction, Vec3::Y);
-        let clip_from_root = lens().get_clip_from_view() * camera.to_matrix().inverse();
-        sight_of(clip_from_root, PICTURE)
+        lens().get_clip_from_view() * camera.to_matrix().inverse()
+    }
+
+    fn sight_from(eye: Vec3, direction: Vec3) -> Sight {
+        sight_of(clip_from(eye, direction), PICTURE)
+    }
+
+    #[test]
+    fn the_rectangle_holds_every_corner_and_not_the_whole_picture() {
+        let eye = Vec3::new(222.0, 300.0, -600.0);
+        let clip_from_root = clip_from(eye, LIP - eye);
+        let Sight::InView(pixels) = sight_of(clip_from_root, PICTURE) else {
+            panic!("the falls are out of view");
+        };
+        assert_ne!(pixels.size(), PICTURE);
+        for corner in [MARCH_BOX, SHADE_BOX]
+            .into_iter()
+            .flat_map(PaintBox::corners)
+        {
+            let ndc = clip_from_root.project_point3(corner);
+            let place = Vec2::new(1.0 + ndc.x, 1.0 - ndc.y) / 2.0 * PICTURE.as_vec2();
+            let pixel = place.as_uvec2().min(PICTURE);
+            assert!(pixels.contains(pixel), "{corner} at {place} of {pixels:?}");
+        }
     }
 
     #[test]
     fn a_view_of_the_falls_sees_them_and_a_view_away_does_not() {
         let eye = Vec3::new(222.0, 60.0, 150.0);
-        assert_eq!(sight_from(eye, LIP - eye), Sight::InView);
+        assert_ne!(sight_from(eye, LIP - eye), Sight::OutOfView);
         assert_eq!(sight_from(eye, Vec3::NEG_Z), Sight::OutOfView);
         let west_of_both = Vec3::new(100.0, 60.0, 150.0);
         assert_eq!(sight_from(west_of_both, Vec3::NEG_X), Sight::OutOfView);
@@ -553,7 +597,7 @@ mod tests {
             let eye = on_it + NORTH_Z_M * Vec3::Z;
             let inside = sight_from(eye - outward, Vec3::Z);
             let beyond = sight_from(eye + outward * BEYOND_M, Vec3::Z);
-            assert_eq!(inside, Sight::InView, "{side}");
+            assert_ne!(inside, Sight::OutOfView, "{side}");
             assert_eq!(beyond, Sight::OutOfView, "{side}");
         }
     }
@@ -573,7 +617,9 @@ mod tests {
         ];
         for eye in eyes {
             for way in [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z, Vec3::ONE] {
-                assert_eq!(sight_from(eye, way), Sight::InView, "{eye} toward {way}");
+                let whole = URect::from_corners(UVec2::ZERO, PICTURE);
+                let sight = sight_from(eye, way);
+                assert_eq!(sight, Sight::InView(whole), "{eye} toward {way}");
             }
         }
     }

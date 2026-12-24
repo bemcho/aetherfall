@@ -12,7 +12,7 @@
 //!   had, the city keeps its own for the launch, and the log says why.
 //! - **The loading cover** waits for its first ready frame while it can still come
 //!   ([`waterfall_pending`]), so that Home does not open on one fall and change to the other.
-//! - **Out of sight** it costs the card nothing, and it stands all the same (`render.rs`).
+//! - **Out of sight** none of its passes is recorded, and it stands all the same (`render.rs`).
 //! - **One clock**, [`WeatherClock`]: Pause, Settings and Reduce Motion hold the water with it.
 //! - **Maps** (`waterfall/maps.rs`) travel with the city's release. Without them there is no row.
 //! - **Its parts:** the water's path (`path.rs`), its light and the quay's lamps (`light.rs`), and the
