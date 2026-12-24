@@ -4,17 +4,19 @@
 //! player's stored choice says otherwise (`setting`).
 //!
 //! A mesh of the city arrives with the glTF loader's `StandardMaterial`. While the detail is on, a
-//! mesh whose colour map is stone takes the one `StoneMaterial` of that source instead, so meshes
-//! that shared a material still share one. While the detail is off (`SurfaceDetail::Classic`) no
-//! mesh wears it and none is made, so the city is drawn as it is without this module.
+//! mesh whose colour map is stone takes the `StoneMaterial` of that source instead, so meshes that
+//! shared a material still share one. A source whose joints can be deep has two, with the joints
+//! and without, and a mesh wears the one of its distance from the camera (`near`). While the detail
+//! is off (`SurfaceDetail::Classic`) no mesh wears it and none is made, so the city is drawn as it
+//! is without this module.
 //!
 //! The meshes a release marks at a seam of rock and paving are the exception (`border`): they wear
 //! `StoneMaterial` from the start and always, and `SurfaceDetail::Classic` means for them that the
 //! border is soft and the stone does not vary.
 //!
 //! Close to the camera the joints between laid stones are really deep (`joints`), while the stone is
-//! on and the player wants them, and in the same way every stone has the fine grain of rock
-//! (`grain`).
+//! on and the player wants them, and every stone has the fine grain of rock (`grain`) while the
+//! stone is on and the player wants that.
 //!
 //! A stone shader that cannot be built puts every mesh back on its plain material and logs one
 //! warning: unlike the water, the stone is not worth failing the city for.
@@ -54,6 +56,7 @@ use crate::{
 use border::{Border, Borders, IncomingMaps, Seam, Side, WearsBorderMaterial};
 use grain::{GrainMaps, Grains, StoneGrain};
 use joints::{DeepJoints, JointSheet, Relief, Reliefs};
+use near::NearAndFar;
 
 #[path = "stone/border.rs"]
 mod border;
@@ -250,7 +253,7 @@ impl StoneVariation {
 
     /// The relief the joints are drawn deep by: none while the joints or the stone are off.
     fn drawn_relief(&self) -> Option<&Relief> {
-        let is_drawn = self.joints == DeepJoints::On && self.detail != SurfaceDetail::Classic;
+        let is_drawn = self.joints.is_drawn_on(self.detail);
         self.relief.as_ref().filter(|_| is_drawn)
     }
 
@@ -384,9 +387,45 @@ const QUIET_STEP_S: f32 = 0.1;
 #[derive(Resource, Default)]
 struct Arrivals(Vec<Entity>);
 
-/// The one stone material of each plain source material.
+/// The stone materials of one plain source material.
+#[derive(Clone)]
+enum SourceStone {
+    /// A source without a relief has one.
+    One(Handle<StoneMaterial>),
+    /// A source with a relief has two: the near one draws the joints as the row says, the far one
+    /// never does.
+    Two(NearAndFar),
+}
+
+impl SourceStone {
+    /// The material that shows all there is to show, which a mesh takes first.
+    fn full(&self) -> &Handle<StoneMaterial> {
+        match self {
+            Self::One(stone) => stone,
+            Self::Two(both) => &both.near,
+        }
+    }
+
+    fn both(&self) -> Option<&NearAndFar> {
+        match self {
+            Self::One(_) => None,
+            Self::Two(both) => Some(both),
+        }
+    }
+
+    /// Each material with the joints it takes while the row says `chosen`.
+    fn with_joints(
+        &self,
+        chosen: DeepJoints,
+    ) -> impl Iterator<Item = (&Handle<StoneMaterial>, DeepJoints)> {
+        let far = self.both().map(|both| (&both.far, DeepJoints::Off));
+        std::iter::once((self.full(), chosen)).chain(far)
+    }
+}
+
+/// The stone materials of each plain source material.
 #[derive(Resource, Default)]
-struct StoneMaterials(BTreeMap<AssetId<StandardMaterial>, Handle<StoneMaterial>>);
+struct StoneMaterials(BTreeMap<AssetId<StandardMaterial>, SourceStone>);
 
 /// The plain material a mesh wore before it took stone: the way back.
 #[derive(Component)]
@@ -441,7 +480,8 @@ impl AetherfallPlugin {
         setting::add(app);
         joints::add(app);
         grain::add(app);
-        near::add(app);
+        near::add_cells(app);
+        near::add_following(app);
         app.init_resource::<Arrivals>()
             .init_resource::<StoneMaterials>()
             .init_resource::<IncomingMaps>()
@@ -606,15 +646,17 @@ fn time_the_retry(
     retry.0 = watch.report().retried_s(retry.0, time.delta_secs());
 }
 
-/// Whether a noted mesh still wears plain what the stone material is to replace, so that Home's
-/// cover waits for it: a marked material's border, and while the stone is on a stone map. A shader
-/// given up on notes no mesh.
+/// Whether Home's cover has to wait for the stone: for a noted mesh that still wears plain what the
+/// stone material is to replace (a marked material's border, and while the stone is on a stone
+/// map), or for the pipelines of the deep joints. A shader given up on notes no mesh and warms
+/// nothing.
 pub(in crate::home) fn border_pending(world: &World) -> bool {
-    world.get_resource::<Arrivals>().is_some_and(|arrivals| {
+    let is_still_plain = world.get_resource::<Arrivals>().is_some_and(|arrivals| {
         still_plain(world, &arrivals.0, |source, name| {
             border::is_marked(source, name) || is_to_be_weathered(world, source, name)
         })
-    })
+    });
+    is_still_plain || near::is_warming(world)
 }
 
 /// Whether the stone is on and `source` shows stone.
@@ -642,21 +684,42 @@ struct Stones<'w> {
 }
 
 impl Stones<'_> {
-    /// The one stone material of `source`, made on first use.
+    /// The stone materials of `source`, made on first use.
     fn of_source(
         &mut self,
         source: &Handle<StandardMaterial>,
         material: &StandardMaterial,
         variation: StoneVariation,
+    ) -> SourceStone {
+        if let Some(stone) = self.by_source.0.get(&source.id()) {
+            return stone.clone();
+        }
+        let stone = self.made_for(material, variation);
+        self.by_source.0.insert(source.id(), stone.clone());
+        stone
+    }
+
+    fn made_for(&mut self, material: &StandardMaterial, variation: StoneVariation) -> SourceStone {
+        if variation.relief.is_none() {
+            return SourceStone::One(self.add(material, variation));
+        }
+        let flat = StoneVariation {
+            joints: DeepJoints::Off,
+            ..variation.clone()
+        };
+        SourceStone::Two(NearAndFar {
+            near: self.add(material, variation),
+            far: self.add(material, flat),
+        })
+    }
+
+    fn add(
+        &mut self,
+        material: &StandardMaterial,
+        variation: StoneVariation,
     ) -> Handle<StoneMaterial> {
-        self.by_source
-            .0
-            .entry(source.id())
-            .or_insert_with(|| {
-                self.incoming.0.extend(variation.further_maps());
-                self.assets.add(weathered_copy(material, variation))
-            })
-            .clone()
+        self.incoming.0.extend(variation.further_maps());
+        self.assets.add(weathered_copy(material, variation))
     }
 
     fn is_bordered(&self, stone: &Handle<StoneMaterial>) -> bool {
@@ -667,13 +730,15 @@ impl Stones<'_> {
 
     fn set_look(&mut self, look: &Look) {
         for stone in self.by_source.0.values() {
-            if let Some(mut material) = self.assets.get_mut(stone) {
-                material.extension.detail = *look.detail;
-                material.extension.strength = *look.strength;
-                material.extension.joints = *look.joints;
-                material.extension.grain = *look.grain;
-                bind_the_drawn_maps(&mut material);
-                self.incoming.0.extend(material.extension.further_maps());
+            for (handle, joints) in stone.with_joints(*look.joints) {
+                if let Some(mut material) = self.assets.get_mut(handle) {
+                    material.extension.detail = *look.detail;
+                    material.extension.strength = *look.strength;
+                    material.extension.joints = joints;
+                    material.extension.grain = *look.grain;
+                    bind_the_drawn_maps(&mut material);
+                    self.incoming.0.extend(material.extension.further_maps());
+                }
             }
         }
     }
@@ -693,6 +758,7 @@ fn give_up_on_a_broken_shader(
     warn!("City stone: the shader cannot be built, the city keeps its plain materials: {reason}");
     // Before the plain materials return, so that their arrival is not noted again.
     commands.insert_resource(StoneUnavailable);
+    commands.insert_resource(near::Phase::default());
     for (mesh, plain, replaced, _) in &weathered {
         restore_plain(&mut commands, mesh, plain, replaced);
     }
@@ -708,6 +774,7 @@ fn restore_plain(commands: &mut Commands, mesh: Entity, plain: &PlainMaterial, r
         MeshMaterial3d<StoneMaterial>,
         PlainMaterial,
         WearsBorderMaterial,
+        NearAndFar,
     )>();
     if !replaced {
         mesh.insert(MeshMaterial3d(plain.0.clone()));
@@ -725,6 +792,15 @@ struct Look<'w> {
 }
 
 impl Look<'_> {
+    fn joints_are_drawn(&self) -> bool {
+        self.joints.is_drawn_on(*self.detail)
+    }
+
+    /// Whether what says that the joints are drawn may have changed.
+    fn joints_switched(&self) -> bool {
+        self.joints.is_changed() || self.detail.is_changed()
+    }
+
     /// The variation of the material of a mesh with this laying, border, relief and grain, if it
     /// wears the stone material at all: with the detail off only a marked mesh does.
     fn variation(
@@ -878,16 +954,27 @@ fn swap_in_stone(
                 MeshMaterial3d<StoneMaterial>,
                 PlainMaterial,
                 WearsBorderMaterial,
+                NearAndFar,
             )>();
             continue;
         };
         let stone = stones.of_source(source, material, variation);
-        let bordered = stones.is_bordered(&stone);
+        let bordered = stones.is_bordered(stone.full());
         let mut mesh = commands.entity(mesh);
-        mesh.remove::<(MeshMaterial3d<StandardMaterial>, WearsBorderMaterial)>()
-            .insert((MeshMaterial3d(stone), PlainMaterial(source.clone())));
+        mesh.remove::<(
+            MeshMaterial3d<StandardMaterial>,
+            WearsBorderMaterial,
+            NearAndFar,
+        )>()
+        .insert((
+            MeshMaterial3d(stone.full().clone()),
+            PlainMaterial(source.clone()),
+        ));
         if bordered {
             mesh.insert(WearsBorderMaterial);
+        }
+        if let Some(both) = stone.both() {
+            mesh.insert(both.clone());
         }
     }
 }
