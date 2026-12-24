@@ -57,7 +57,7 @@ const LAMPS: [(&str, Vec3); 2] = [
 /// How much brighter than its drawn panes the lamp counts in the water at full night. Water
 /// mirrors 2 to 5 % from above and the ripples spread that, so the panes' own brightness would
 /// not show. Set by eye beside reference 48.
-const LAMP_STRENGTH: f32 = 450.0;
+const LAMP_STRENGTH: f32 = 75.0;
 
 /// How fast each reading of the ripples moves, in repeats of the map a second: near the eye about
 /// 5 cm a second (the swell 13), farther out faster with the ripples' size. One goes against the
