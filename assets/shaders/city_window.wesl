@@ -12,7 +12,7 @@
 import bevy_pbr::{
     render::{
         forward_io::{VertexOutput, FragmentOutput},
-        mesh_functions::{get_local_from_world, get_tag},
+        mesh_functions::{get_local_from_world, get_tag, get_world_from_local},
         mesh_view_bindings::view,
         pbr_fragment::pbr_input_from_standard_material,
         pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
@@ -282,13 +282,17 @@ fn fragment(
 
     var pbr_input = pbr_input_from_standard_material(vertex_output, is_front);
     let amber = pbr_input.material.base_color.rgb;
-    // Glass scatters nothing: only its highlight is left to the lamps of the scene.
+    // Glass scatters nothing: only its highlight is left to the lamps of the scene. The even fill of
+    // the shade has a mirrored part too, which would lie on the pane as a grey veil.
     pbr_input.material.base_color = vec4(0.0, 0.0, 0.0, 1.0);
+    pbr_input.diffuse_occlusion = vec3(0.0);
 
+    let from_window = get_world_from_local(vertex_output.instance_index);
     let to_window = get_local_from_world(vertex_output.instance_index);
     let at = (to_window * vec4(vertex_output.world_position.xyz, 1.0)).xyz;
     let direction = normalize((to_window * vec4(-pbr_input.V, 0.0)).xyz);
-    let normal = normalize((to_window * vec4(pbr_input.N, 0.0)).xyz);
+    // A normal goes by the transpose of the way back, or a wide window's relief leans too little.
+    let normal = normalize((vec4(pbr_input.N, 0.0) * from_window).xyz);
     let camera_m = distance(view.world_position, vertex_output.world_position.xyz);
     let tag = get_tag(vertex_output.instance_index);
     let room = room_behind(tag, at.xy, direction, normal, camera_m);

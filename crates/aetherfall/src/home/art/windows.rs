@@ -73,6 +73,9 @@ const DAY_ROOMS: &str = "modules/maps/window-rooms-day.ktx2";
 /// What a picture value of 1 shines with, in cd/m²: a room by its lamp, and by the day's light.
 const LIT_CD_M2: f32 = 960.0;
 const DAY_CD_M2: f32 = 312.0;
+/// How much faster than the street a room grows dark: at tick 190, half of the day's light outside,
+/// 0.28 of it is left in the room.
+const ROOM_DUSK_POWER: f32 = 1.84;
 
 /// How long the panes take to follow the clock: one tick at 1x.
 const GLIDE_S: f32 = 0.25;
@@ -99,6 +102,16 @@ pub(in crate::home) struct Rooms {
 }
 
 impl Rooms {
+    /// The rooms at midnight, mirroring nothing, until the hour is known.
+    fn new(lit: Handle<Image>, day: Handle<Image>) -> Self {
+        Self {
+            surroundings: Surroundings::default(),
+            lamps: Lamps::at(Hour(0.0)),
+            lit,
+            day,
+        }
+    }
+
     /// By the lamp, and by day.
     pub(in crate::home) fn pictures(&self) -> [&Handle<Image>; 2] {
         [&self.lit, &self.day]
@@ -125,7 +138,7 @@ impl Lamps {
         Self {
             shares: std::array::from_fn(|at| Vec4::from_slice(&shares[at * 4..])),
             lit_cd_m2: LIT_CD_M2,
-            day_cd_m2: DAY_CD_M2 * daylight_at(hour),
+            day_cd_m2: DAY_CD_M2 * daylight_at(hour).powf(ROOM_DUSK_POWER),
         }
     }
 }
@@ -412,12 +425,7 @@ fn swap_in_panes(
         let pane = panes.0.entry(source.id()).or_insert_with(|| {
             materials.add(PaneMaterial {
                 base: material.clone(),
-                extension: Rooms {
-                    surroundings: Surroundings::default(),
-                    lamps: Lamps::at(Hour(0.0)),
-                    lit,
-                    day,
-                },
+                extension: Rooms::new(lit, day),
             })
         });
         commands
@@ -481,6 +489,14 @@ fn follow_the_hour(
 
 /// As long as the table in `city_window.wesl`.
 const _: () = assert!(LAMPS == 4 * LAMP_VECTORS && LAMP_VECTORS == 96);
+
+#[cfg(test)]
+pub(in crate::home) fn test_pane_material(lit: Handle<Image>, day: Handle<Image>) -> PaneMaterial {
+    PaneMaterial {
+        base: StandardMaterial::default(),
+        extension: Rooms::new(lit, day),
+    }
+}
 
 #[cfg(test)]
 mod tests;

@@ -153,13 +153,22 @@ mod tests {
     use super::*;
     use crate::home::tests::add_headless_visibility;
 
-    /// Every mesh of every family by its whole name.
-    fn city_meshes() -> impl Iterator<Item = (String, &'static Family, Level)> {
-        FAMILIES.into_iter().flat_map(|family| {
-            let of_family = family.meshes.iter();
-            of_family.map(move |&(rest, level)| (format!("{}{rest}", family.prefix), family, level))
-        })
-    }
+    const WINDOW: &Family = &windows::FAMILY;
+    /// Every mesh with levels as the city's models name it, told here once more on its own.
+    const CITY_MESHES: [(&str, &Family, Level); 12] = [
+        ("stair-lantern-near", LANTERN, Level::Near),
+        ("stair-lantern-middle", LANTERN, Level::Middle),
+        ("stair-lantern-far", LANTERN, Level::Far),
+        ("stair-lantern-head-near", LANTERN, Level::Near),
+        ("stair-lantern-head-middle", LANTERN, Level::Middle),
+        ("stair-lantern-head-far", LANTERN, Level::Far),
+        ("stair-lantern-bracket", LANTERN, Level::Every),
+        ("tall-window-near-a", WINDOW, Level::Near),
+        ("tall-window-near-b", WINDOW, Level::Near),
+        ("tall-window-near-c", WINDOW, Level::Near),
+        ("tall-window-middle", WINDOW, Level::Middle),
+        ("tall-window-far", WINDOW, Level::Far),
+    ];
 
     const LEVELS: [Level; 3] = [Level::Near, Level::Middle, Level::Far];
     const LANTERN: &Family = &lanterns::FAMILY;
@@ -268,12 +277,10 @@ mod tests {
     #[test]
     fn every_mesh_of_a_family_gets_its_levels_range_in_the_frame_it_arrives() {
         let mut app = levels_app();
-        let meshes: Vec<_> = city_meshes()
-            .map(|(name, family, level)| {
-                let spawned = spawn_mesh(&mut app, &name, Transform::IDENTITY);
-                (name, spawned, family, level)
-            })
-            .collect();
+        let meshes = CITY_MESHES.map(|(name, family, level)| {
+            let spawned = spawn_mesh(&mut app, name, Transform::IDENTITY);
+            (name, spawned, family, level)
+        });
 
         app.update();
 
@@ -367,9 +374,9 @@ mod tests {
 
     #[test]
     fn the_height_map_reads_the_far_level_and_every_mesh_without_levels() {
-        for (name, _, level) in city_meshes() {
+        for (name, _, level) in CITY_MESHES {
             let is_read = matches!(level, Level::Far | Level::Every);
-            assert_eq!(is_in_the_height_map(&name), is_read, "{name}");
+            assert_eq!(is_in_the_height_map(name), is_read, "{name}");
         }
         assert!(is_in_the_height_map("great-stair"));
         assert!(is_in_the_height_map("stair-lantern-closest"));

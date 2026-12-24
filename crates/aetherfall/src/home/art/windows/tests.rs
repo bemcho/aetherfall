@@ -334,3 +334,12 @@ fn a_node_is_a_window_by_its_house_and_number() {
         assert_eq!(WindowTag::of_node(name), None, "{name}");
     }
 }
+
+#[test]
+fn a_room_grows_dark_faster_than_the_street() {
+    let day_at = |tick: u16| Lamps::at(Hour(f32::from(tick))).day_cd_m2 / DAY_CD_M2;
+
+    assert_eq!(day_at(180), 1.0);
+    assert!((day_at(190) - 0.28).abs() < 0.01, "{}", day_at(190));
+    assert_eq!(day_at(200), 0.0);
+}

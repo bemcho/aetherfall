@@ -527,6 +527,39 @@ mod tests {
     }
 
     #[test]
+    fn a_pane_needs_its_asset_prepared_material_and_both_pictures_of_its_rooms() {
+        use crate::home::art::windows::test_pane_material;
+
+        let lit = bevy::asset::uuid_handle!("5d0c4b1e-7a54-4b0c-9b1c-2f7f0f5e6a01");
+        let day = bevy::asset::uuid_handle!("5d0c4b1e-7a54-4b0c-9b1c-2f7f0f5e6a02");
+        let pictures: [AssetId<Image>; 2] = [lit.id(), day.id()];
+        let mut world = World::new();
+        let mut materials = Assets::<PaneMaterial>::default();
+        let handle = materials.add(test_pane_material(lit, day));
+        world.insert_resource(materials);
+        world.spawn((Mesh3d::default(), MeshMaterial3d(handle)));
+
+        let missing = |world: &mut World, built: bool, absent: &[AssetId<Image>]| {
+            picture_prepared(
+                world,
+                |image| !absent.contains(&image),
+                |_| true,
+                |_| built,
+                &mut Vec::new(),
+            )
+            .into_iter()
+            .filter_map(|(name, ready)| (!ready).then_some(name))
+            .collect::<Vec<_>>()
+        };
+
+        assert_eq!(missing(&mut world, false, &[]), ["materials"]);
+        for picture in pictures {
+            assert_eq!(missing(&mut world, true, &[picture]), ["textures"]);
+        }
+        assert!(missing(&mut world, true, &[]).is_empty());
+    }
+
+    #[test]
     fn a_marked_mesh_is_waited_for_until_its_second_map_is_uploaded() {
         use crate::home::art::water::{test_bordered_stone_material, test_stone_material};
 
