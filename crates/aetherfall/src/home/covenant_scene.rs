@@ -259,6 +259,7 @@ pub(crate) mod say_homes {
 mod tests {
     use af_home::{
         command::Prompt,
+        covenant::quiet_options,
         ids::BenchId,
         ledger::DiscoveryState,
         measures::BuildFrom,
@@ -268,7 +269,10 @@ mod tests {
     };
 
     use super::{
-        super::{layout::builtin_table, text::tender_card_text},
+        super::{
+            layout::builtin_table,
+            text::{quiet_say_card_text, tender_card_text},
+        },
         say_homes::{after_the_say, at_the_say},
         *,
     };
@@ -418,6 +422,16 @@ mod tests {
         tender::options(&state, sim.data())
     }
 
+    /// The quiet Say card's columns for `discovery`, proved when no Weighing takes it.
+    fn quiet_columns_of(discovery: &str) -> Vec<TenderOption> {
+        let sim = home();
+        let mut state = state_of(&sim);
+        state.ledger.prompts = vec![Prompt::QuietSay {
+            discovery: discovery.to_owned(),
+        }];
+        quiet_options(&state, sim.data())
+    }
+
     /// What a Month with `use_id` built puts on the Table.
     fn props_with_built(use_id: &str) -> Vec<PropView> {
         let mut ledger = home().ledger().clone();
@@ -429,15 +443,18 @@ mod tests {
         props(&ledger, &builtin_table(), &text())
     }
 
-    /// No use of any topic may crash the Tender card, its place or its label.
+    /// No use of any topic may crash the Tender card, the quiet Say's, its place or its label.
     #[test]
-    fn every_use_of_every_topic_has_its_tender_column_its_place_and_its_label() {
+    fn every_use_of_every_topic_has_its_columns_its_place_and_its_label() {
         let data = HomeData::builtin().unwrap();
         let table = builtin_table();
         for topic in &data.jobs.research.topics {
             let options = tender_columns_of(&topic.discovery);
             let card = tender_card_text(&options, 10, &data, &text());
             assert_eq!(card.columns.len(), 3, "{}", topic.discovery);
+            let quiet_columns = quiet_columns_of(&topic.discovery);
+            let quiet = quiet_say_card_text(&quiet_columns, &data, &text());
+            assert_eq!(quiet.columns, card.columns, "{}", topic.discovery);
             for option in &options {
                 assert_eq!(props_with_built(&option.use_id).len(), 1);
                 table.place_box(table.use_place(&option.use_id));

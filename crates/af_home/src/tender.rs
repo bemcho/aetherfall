@@ -11,7 +11,8 @@ use crate::{
 };
 use af_cards::use_row::{Area, Use};
 
-/// One column of the Tender card: the use the finder would name and what it moves at the Say.
+/// One column of the Tender card or of the quiet Say's: a use of the finding and what it moves at
+/// the Say.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct TenderOption {
     pub area: Area,
@@ -46,7 +47,13 @@ fn card_topic<'a>(state: &'a HomeState, data: &'a HomeData) -> Option<&'a str> {
 /// empty with no card open.
 pub fn options(state: &HomeState, data: &HomeData) -> Vec<TenderOption> {
     card_topic(state, data)
-        .and_then(|discovery| data.entry(discovery))
+        .map(|discovery| options_of(data, discovery))
+        .unwrap_or_default()
+}
+
+/// A column for each use of `discovery`, in the tree row's order.
+pub(crate) fn options_of(data: &HomeData, discovery: &str) -> Vec<TenderOption> {
+    data.entry(discovery)
         .map(|entry| entry.uses.iter().map(|row| option(data, row)).collect())
         .unwrap_or_default()
 }

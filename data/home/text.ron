@@ -64,6 +64,7 @@
     "pegs.job_done": (text: "Bench {n}: job done", draft: true, source: "MOCK Main"),
     "pegs.nets_pay": (text: "Nets pay {aether}", draft: true, source: "MOCK Main"),
     "pegs.shelf_ready": (text: "Garden shelf ready", draft: true, source: "MOCK Main"),
+    "pegs.quiet_say": (text: "Quiet Say", draft: true, source: "V2 L402; H2 screens"),
     "areas.war": (text: "War", source: "V2 L371; M11 Task 7"),
     "areas.science": (text: "Science", source: "V2 L371; M11 Task 7"),
     "areas.planet": (text: "Planet", source: "V2 L371; M11 Task 7"),
@@ -112,6 +113,7 @@
     "alerts.prompt.leads": (text: "Leads drawn, day {d}", draft: true, source: "M11 Task 6, prompt alerts"),
     "alerts.prompt.free_use": (text: "The lamp is out: two uses are free to build, day {d}", draft: true, source: "M11 Task 6, prompt alerts"),
     "alerts.prompt.close": (text: "The Month is over, day {d}", draft: true, source: "M11 Task 6, prompt alerts"),
+    "alerts.prompt.quiet_say": (text: "A finding waits for its use, day {d}", draft: true, source: "lead 24/12/2026, H2 texts"),
     "alerts.echo": (text: "The Echo: {measure} {delta}, day {d}", draft: true, source: "V2 L1548"),
 
     "faction_cards.tidewardens.name": (text: "Tidewardens", source: "V2 L1520, L606"),
@@ -386,6 +388,17 @@
     "tender_card.confirm": (text: "Confirm: break the {area} seal", draft: true, source: "MOCK TenderCard"),
     "tender_card.confirm_unpicked": (text: "Confirm: pick a seal first", draft: true, source: "M12 Task 9: Confirm is disabled until a seal is picked"),
     "tender_card.close": (text: "Close", draft: true, source: "M12 Task 9: Escape or Close closes the card"),
+
+    // The quiet Say's card (V2 L402, L1975, L2055); its seals and buttons are the Tender card's.
+    "quiet_say.title": (text: "Nobody objects", draft: true, source: "lead 24/12/2026, H2 texts"),
+    "quiet_say.prompt": (text: "{topic} is proved and no rival has come forward. What should it be used for first?", draft: true, source: "lead 24/12/2026, H2 texts"),
+    "quiet_say.gain": (text: "Every faction receives {aether} Aether.", draft: true, source: "lead 24/12/2026, H2 texts; V2 L2055"),
+
+    // What a use brings, on the Tender card and the quiet Say's, where the Month's rules count
+    // something else than the tree's first use says.
+    "card_lines.PLA-2d.War": (text: "Engineers' packed seals: Guard +2. In battle later", draft: true, source: "lead 24/12/2026, H2 texts; V2 L3396"),
+    "card_lines.PLA-2d.Science": (text: "Weighed Salt: a question costs 180 Aether instead of 200", draft: true, source: "lead 24/12/2026, H2 texts; V2 L3397"),
+    "card_lines.PLA-2d.Planet": (text: "Salt the Race: 1 Aether a day less, Hearth -1. The relics are battered less, counted later: Ground +3", draft: true, source: "lead 24/12/2026, H2 texts; V2 L3398"),
     "objects.method": (text: "Method", source: "V2 L3395; MOCK TenderCard"),
     "objects.work": (text: "Work", source: "V2 L3394; MOCK TenderCard"),
     "objects.service": (text: "Service", source: "V2 L3393; MOCK TenderCard"),

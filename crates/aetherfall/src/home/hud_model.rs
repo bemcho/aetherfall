@@ -786,8 +786,7 @@ fn prompt_parts<'a>(
         Prompt::FreeUse => ("free_use", Some(Place::CovenantLamp), None),
         Prompt::Event { id } => ("event", Some(event_place(id, layout)), Some(id.as_str())),
         Prompt::Leads { project } => ("leads", project_hall(ledger, *project), None),
-        // Its card and words come with the screen of the Quiet Say.
-        Prompt::QuietSay { .. } => return None,
+        Prompt::QuietSay { .. } => ("quiet_say", Some(Place::WeighHouse), None),
     };
     Some(parts)
 }

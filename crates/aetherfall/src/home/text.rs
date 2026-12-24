@@ -76,6 +76,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("pegs.job_done", &["n"]),
     ("pegs.nets_pay", &["aether"]),
     ("pegs.shelf_ready", &[]),
+    ("pegs.quiet_say", &[]),
     ("areas.war", &[]),
     ("areas.science", &[]),
     ("areas.planet", &[]),
@@ -123,6 +124,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("alerts.echo", &["measure", "delta", "d"]),
     ("alerts.prompt.free_use", &["d"]),
     ("alerts.prompt.close", &["d"]),
+    ("alerts.prompt.quiet_say", &["d"]),
     ("faction_cards.tidewardens.name", &[]),
     ("faction_cards.tidewardens.field", &[]),
     ("faction_cards.tidewardens.method", &[]),
@@ -259,6 +261,12 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("tender_card.confirm", &["area"]),
     ("tender_card.confirm_unpicked", &[]),
     ("tender_card.close", &[]),
+    ("quiet_say.title", &[]),
+    ("quiet_say.prompt", &["topic"]),
+    ("quiet_say.gain", &["aether"]),
+    ("card_lines.PLA-2d.War", &[]),
+    ("card_lines.PLA-2d.Science", &[]),
+    ("card_lines.PLA-2d.Planet", &[]),
     ("objects.method", &[]),
     ("objects.work", &[]),
     ("objects.service", &[]),
@@ -626,6 +634,11 @@ impl HomeText {
         &self.entry(key).text
     }
 
+    /// The line of `key`, for a key that the catalog need not have.
+    fn optional_line(&self, key: &str) -> Option<&str> {
+        self.entries.get(key).map(|entry| entry.text.as_str())
+    }
+
     pub fn list(&self, prefix: &str) -> Vec<&str> {
         (0..)
             .map_while(|index| self.entries.get(&format!("{prefix}.{index}")))
@@ -733,8 +746,8 @@ pub fn peg_label(marks: &[PegMark], t: &HomeText, data: &HomeData) -> String {
 fn event_words(mark: PegMark, t: &HomeText, data: &HomeData) -> Option<String> {
     let plain = |key: &str| t.line(key).to_owned();
     let words = match mark {
-        // The words of the quiet Say's peg come with its screen.
-        PegMark::Today | PegMark::Past | PegMark::QuietSay => return None,
+        PegMark::QuietSay => plain("pegs.quiet_say"),
+        PegMark::Today | PegMark::Past => return None,
         PegMark::Weighing => plain("pegs.weighing"),
         PegMark::Covenant => plain("pegs.covenant"),
         PegMark::LampOut => plain("pegs.lamp_out"),
@@ -1298,12 +1311,54 @@ pub fn tender_card_text(
         title: t.line("tender_card.title").to_owned(),
         header: tender_header(topic, proved_on, data, t),
         prompt: t.line("tender_card.prompt").to_owned(),
-        columns: options
-            .iter()
-            .map(|option| tender_column(option, data, t))
-            .collect(),
+        columns: seal_columns(options, data, t),
         footer: tender_footer(topic, data, t),
     }
+}
+
+/// The quiet Say card's words: its title, the finding, the prompt, one column per use and what
+/// every faction receives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuietSayCardText {
+    pub title: String,
+    pub name: String,
+    pub prompt: String,
+    pub columns: Vec<TenderColumn>,
+    pub gain: String,
+}
+
+/// The quiet Say card for `options`.
+pub fn quiet_say_card_text(
+    options: &[TenderOption],
+    data: &HomeData,
+    t: &HomeText,
+) -> QuietSayCardText {
+    let discovery = &topic_of(options, data).discovery;
+    QuietSayCardText {
+        title: t.line("quiet_say.title").to_owned(),
+        name: discovery_title(discovery, data, t),
+        prompt: t
+            .line("quiet_say.prompt")
+            .replace("{topic}", discovery_name(discovery, data)),
+        columns: seal_columns(options, data, t),
+        gain: t
+            .line("quiet_say.gain")
+            .replace("{aether}", &data.quiet_say.aether.to_string()),
+    }
+}
+
+fn seal_columns(options: &[TenderOption], data: &HomeData, t: &HomeText) -> Vec<TenderColumn> {
+    options
+        .iter()
+        .map(|option| tender_column(option, data, t))
+        .collect()
+}
+
+/// "PLA-2c Long Count".
+fn discovery_title(discovery: &str, data: &HomeData, t: &HomeText) -> String {
+    t.line("tender_card.discovery")
+        .replace("{id}", discovery)
+        .replace("{name}", discovery_name(discovery, data))
 }
 
 /// The research topic whose uses `options` offer.
@@ -1312,16 +1367,14 @@ fn topic_of<'a>(options: &[TenderOption], data: &'a HomeData) -> &'a TopicRules 
         .first()
         .and_then(|option| data.use_row(&option.use_id))
         .and_then(|row| data.jobs.research.topic(&row.discovery))
-        .expect("the Tender card offers the uses of a research topic")
+        .expect("a card of seals offers the uses of a research topic")
 }
 
 /// "PLA-2c Long Count", "Proved at dusk, day 10", "Finder: Tidewardens - files free".
 fn tender_header(topic: &TopicRules, proved_on: Day, data: &HomeData, t: &HomeText) -> [String; 3] {
     let discovery = &topic.discovery;
     [
-        t.line("tender_card.discovery")
-            .replace("{id}", discovery)
-            .replace("{name}", discovery_name(discovery, data)),
+        discovery_title(discovery, data, t),
         t.line("tender_card.proved")
             .replace("{day}", &proved_on.to_string()),
         t.line("tender_card.finder")
@@ -1355,7 +1408,7 @@ fn tender_column(option: &TenderOption, data: &HomeData, t: &HomeText) -> Tender
         area: area_name(option.area, t).to_owned(),
         use_name: use_object_name(&option.use_id, data).to_owned(),
         object: object_kind(&row.object, t).to_owned(),
-        text: row.first_use.clone(),
+        text: what_it_brings(row, t).to_owned(),
         measures: tender_measures(option, row, data, t),
         aether: tender_aether(option.effect.glean_per_day, data, t),
         mark: option
@@ -1366,6 +1419,13 @@ fn tender_column(option: &TenderOption, data: &HomeData, t: &HomeText) -> Tender
             .line(&format!("use_home_lines.{}", option.use_id))
             .to_owned(),
     }
+}
+
+/// What a use brings, as its column says it: the tree's first use, unless the catalog words it for
+/// what the Month's rules count (lead 24/12/2026).
+fn what_it_brings<'a>(row: &'a Use, t: &'a HomeText) -> &'a str {
+    t.optional_line(&format!("card_lines.{}", row.id))
+        .unwrap_or(&row.first_use)
 }
 
 /// What kind of use a built use is: "Service", "Work", "Method", "Pattern".
@@ -2960,6 +3020,7 @@ mod tests {
             label(PegMark::ShelfReady { plot: PlotId(0) }),
             "Garden shelf ready"
         );
+        assert_eq!(label(PegMark::QuietSay), "Quiet Say");
     }
 
     #[test]

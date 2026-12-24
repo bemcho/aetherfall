@@ -117,7 +117,7 @@
     // Cards.
     "tender.window": "The Tender: choose what the discovery is for.",
     "tender.seal": "Picks this area. Nothing is sent yet.",
-    "tender.confirm": "Sends your Tender for the area you picked.",
+    "tender.confirm": "Confirms the area you picked.",
     "tender.confirm.unpicked": "Pick a seal first.",
     "tender.close": "Puts the card away. The Vault opens it again.",
     "say.window": "The Say: how the Weighing came out.",

@@ -9,7 +9,8 @@ use crate::{
         TallyLine, Weighing,
     },
     measures::{self, BuildFrom, Cause, TrustReason},
-    purse, tender,
+    purse,
+    tender::{self, TenderOption},
     weighing::{ResultName, WeighingReport, aether_home, dissent_to, notes_earned},
 };
 use af_cards::use_row::{Area, Discount, DiscountTarget, Effect, Field, Measure, Use};
@@ -553,6 +554,14 @@ fn finding_asked_for(state: &HomeState) -> Option<&str> {
         Prompt::QuietSay { discovery } => Some(discovery.as_str()),
         _ => None,
     })
+}
+
+/// The quiet Say card's columns, one for each use of its finding in the tree row's order; empty
+/// with no card open.
+pub fn quiet_options(state: &HomeState, data: &HomeData) -> Vec<TenderOption> {
+    finding_asked_for(state)
+        .map(|discovery| tender::options_of(data, discovery))
+        .unwrap_or_default()
 }
 
 /// The quiet Say that naming `area` today would make: `NotOffered` with no card open, or for an
