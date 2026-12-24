@@ -71,11 +71,12 @@ ROOM_M = 1.5
 # A box wider than this from its middle is no plant. The widest plant of release r8b is under
 # 26 m, the narrowest sheet of soil over 60 m.
 WIDEST_SAMPLED_M = 30.0
-# The breeze carries a plant this share of its height aside. It is what the plants reach today, not
-# the shader's cap (SWAY_SHARE, 0.51, in gardens/wind.rs): with BREEZE 1 and no contact with
-# walkers the largest drift is 0.322 of the height. A BREEZE above 1.08, a stronger gust in
-# assets/shaders/garden_motion.wesl or walker contact (CONTACT_GAIN) would make the lengths short:
-# look at this number again then, and trace the shadows again.
+# The wind carries a plant at most this share of its height aside. The shader holds every push,
+# also of a stronger breeze or a walker, to the strongest gust at a breeze of 1 (`capped` in
+# assets/shaders/garden_motion.wesl, farthest_bend_share in gardens/wind.rs): at most 0.323 of a
+# point's height over the root, in a low plant. The number here is a share of the mesh's own height,
+# which is a little less where a mesh starts over its root. A stronger gust or plant strength there
+# would raise that: look at this number again then, and trace the shadows again.
 SWAY_SHARE = 0.35
 # The distances between the lines of sun of the two grids, and how much longer the finer one may
 # make a plant's shadow for the plant to be settled.
