@@ -1158,7 +1158,7 @@ pub(in crate::home) fn test_stone_material() -> StoneMaterial {
 pub(in crate::home) fn test_bordered_stone_material(incoming: Handle<Image>) -> StoneMaterial {
     let mut material = test_stone_material();
     material.extension.seam = Some(Seam {
-        side: Side::Paving,
+        side: border::Side::Paving,
         city_root: Vec3::ZERO,
     });
     material.extension.incoming = Some(incoming);
@@ -1179,7 +1179,7 @@ mod tests {
     };
     use serde_json::Value;
 
-    use super::{border::Side, setting::CityStone, *};
+    use super::{setting::CityStone, *};
     use crate::tests::Scratch;
 
     const ASHLAR: &str = "modules/maps/ashlar-colour.ktx2";
