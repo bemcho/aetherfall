@@ -1629,3 +1629,24 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
   test and never reads above level 5 (`COARSEST_LEVEL`).
 - **Suggested fix:** nothing is sent to Bevy without the owner. When Bevy mends it, look at the
   limit of 5 again: without it a large box could be read from fewer, coarser tiles.
+
+## Timings: the card's time jumps by about 1 ms for 150 to 300 frames, cause unknown
+
+- **What and how it shows:** while nothing in the picture changes, `gpu_ms` of `--trace-frames` rises by about
+  1 ms, stays there for 150 to 300 frames and falls back. A comparison whose stretch meets such a jump shows a
+  cost that is not there: +0.95 and +1.16 ms where undisturbed stretches show +0.05.
+- **Where:** `reports/near-stone/mix-turn/runs/{far18,far28,floor5}/frames.csv` beside the worktrees, scale 2.0,
+  one game alone on the card. Several other measurements show the same.
+- **Found:** card turn for the stone's far grain, 24/12/2026.
+- **Suggested fix:** log the card's clock rates and temperature beside the frames once, to see whether the driver
+  changes them. Until then print the medians of 50 frames inside each stretch and look for jumps before a mean is
+  believed.
+
+## A material is swapped by its name in four files
+
+- **What:** noting arrivals, waiting for the shader's file, keeping the plain material, giving up and restoring
+  stand four times, nearly line for line in the first two.
+- **Where:** `home/art/metal.rs`, `home/art/windows.rs`, `home/art/pond_water.rs`, `home/art/stone.rs`.
+- **Found:** review of the tall windows, 24/12/2026.
+- **Suggested fix:** one shared type for a swap, given the name and a function that makes the new material. In a
+  branch of its own, with pictures of all four looks before and after.
