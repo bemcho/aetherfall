@@ -2809,9 +2809,11 @@ class BarrelRoofs(SyntheticCity):
                           barrel_roofs=tiers)
 
     def test_two_roofs_do_not_stand_at_one_place(self):
-        twin = roof("part-5.roof-1", (8, 2, -8))
-        self.refuse_roofs(f"roof part-5.roof-1: stands at the place of roof {ROOF}",
-                          roof_glb(*roof_nodes((ROOFS[0], twin, *ROOFS[2:]))))
+        for east in (8, 8.9):
+            with self.subTest(east=east):
+                twin = roof("part-5.roof-1", (east, 2, -8))
+                self.refuse_roofs(f"roof part-5.roof-1: stands at the place of roof {ROOF}",
+                                  roof_glb(*roof_nodes((ROOFS[0], twin, *ROOFS[2:]))))
 
     def far_level_spanning(self, low, high):
         """The thirty roofs, the far level of the first spanning `low` to `high`."""

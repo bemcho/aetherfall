@@ -197,6 +197,7 @@ ROOF_SIZES = ((1.0, 1.0, 1.0),)
 ROOF_COUNT = 30
 # The most that the near, middle and far bounds of one roof differ on a side.
 ROOF_LEVEL_SPREAD_M = 0.2
+ROOFS_APART_M = 1.0  # Nearer than this, two roofs are one roof laid twice.
 MATRIX_TOLERANCE = 1e-4
 
 
@@ -526,7 +527,7 @@ def require_places_apart(doc):
     for one, other in itertools.combinations(top_nodes(doc), 2):
         apart = max(abs(here - there)
                     for here, there in zip(one["matrix"][12:15], other["matrix"][12:15]))
-        require(apart > MATRIX_TOLERANCE,
+        require(apart > ROOFS_APART_M,
                 f"roof {other['name']}: stands at the place of roof {one['name']}")
 
 
