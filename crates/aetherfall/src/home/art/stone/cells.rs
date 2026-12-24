@@ -469,7 +469,7 @@ pub(super) mod tests {
     }
 
     /// What the material of a model's one mesh is called.
-    const MATERIAL: &str = "Canal | Floor";
+    const MATERIAL: &str = "RC17 | stone";
 
     /// A model of one primitive: `mesh` with the colour map at `map`.
     fn model_of(app: &mut App, mesh: Handle<Mesh>, map: &'static str) -> Gltf {
@@ -566,7 +566,7 @@ pub(super) mod tests {
         for (map, wears_it) in [
             (FLAGS, true),
             (ROCK, true),
-            ("city://modules/detail/canal.glb#Texture0", true),
+            ("city://modules/detail/understory.glb#Texture0", true),
             ("city://modules/maps/hall-stone-colour.ktx2", false),
             ("city://modules/maps/roof-colour.ktx2", false),
         ] {

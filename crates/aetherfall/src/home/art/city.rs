@@ -91,13 +91,16 @@ struct FilePin<'a> {
 /// The water is R7's. Its maps and images are KTX2 with every mip level. 191 parts, the measured
 /// west arcade and the flowing water. Its register names every part file by the file's own
 /// measured size and digest.
-/// R8b is R8's city, file for file, with new gardens beside it.
+/// R8e1 is R8's city, part for part at the same places, in the owner's new stone: worn joints with
+/// depth, one warm tone from the Weigh House to the canal, moss in the joints, irregular rock left
+/// as rock, the grain's maps, the real waterfall's maps, and the four largest parts cut into 64 m
+/// cells. Its table and floor are R8's, its gardens are its own.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r8b/city",
+    folder_in_data: "release-2c4e6706-r8e1/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "c02f06cb59eef6eb316870d3d43ac1e4df0040402b75871677a7c487747276f2",
-        register_pin: "1897f39a470192e59a3c69fb91b1ee9c5e355cb9d58e07860ed2326a4a5b31d1",
+        placement_pin: "c714d59311f9904ce129e258aa8880fb45ec448de0ba62c9597bc4f941da3588",
+        register_pin: "1557caca2d2294f56873bbd959e3703ce6924d3e709faeb0eeff3f9bedad18b1",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",

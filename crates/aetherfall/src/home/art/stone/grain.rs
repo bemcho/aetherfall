@@ -50,8 +50,6 @@ pub(super) const GRAIN_DEF: &str = "STONE_GRAIN";
 
 /// The stone families that are walked on: the paving, and the bare rock between the alleys.
 const FLOOR_FAMILIES: [&str; 2] = ["flags", "rock-floor"];
-/// The canal's quay in a release where it has a map of its own.
-const QUAY: &str = "Canal | Floor";
 /// The stone families of the two engine halls, which nothing else wears.
 const HALL_FAMILIES: [&str; 2] = ["hall-stone", "hall-slate"];
 /// The compass's stone, which has a map of its own, by its names in both tiers.
@@ -87,10 +85,7 @@ impl Grain {
                 HALL_FAMILIES.contains(&family),
                 FLOOR_FAMILIES.contains(&family),
             ),
-            None => (
-                name.is_some_and(|name| COMPASS.contains(&name)),
-                name == Some(QUAY),
-            ),
+            None => (name.is_some_and(|name| COMPASS.contains(&name)), false),
         };
         if is_old {
             return None;
@@ -464,12 +459,11 @@ mod tests {
             (Some("coping"), Some("Houses | Lime"), Grain::Building),
             (Some("ashlar"), Some("Retaining stone"), Grain::Building),
             (Some("bank-rock"), None, Grain::Building),
+            (None, Some("RC17 | stone"), Grain::Building),
             (Some("rock-floor"), None, Grain::Floor),
             (Some("house-rift"), None, Grain::Building),
             (Some("coping"), Some("Limestone"), Grain::Building),
             (Some("coping"), Some("Works | Stone"), Grain::Building),
-            (None, Some("Canal | Floor"), Grain::Floor),
-            (None, Some("Canal | Tide"), Grain::Building),
         ];
         for (family, name, expected) in table {
             assert_eq!(
