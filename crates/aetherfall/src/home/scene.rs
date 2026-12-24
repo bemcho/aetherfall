@@ -458,25 +458,31 @@ pub(super) fn add_sealed_case(app: &mut App) {
 type Cases<'w, 's> =
     Query<'w, 's, (Entity, &'static mut Transform, Has<CaseMove>), With<SealedCase>>;
 
-/// Where the Month's one sealed case stands, if it has one yet.
+/// Where the Month's one sealed case stands, if it has one yet. It holds the first finding proved.
 pub(super) fn sealed_case_spot(ledger: &Ledger, data: &HomeData) -> Option<CaseSpot> {
-    case_spot(ledger, cased_discovery(ledger, data)?)
+    case_spot(ledger, proved_findings(ledger, data).next()?)
 }
 
-/// The finding the sealed case holds: the first one a Tender or a quiet Say names, else the proved
-/// one that waits.
-fn cased_discovery<'a>(ledger: &'a Ledger, data: &'a HomeData) -> Option<&'a str> {
+/// The findings proved this Month, oldest first: the one a Tender names, each a quiet Say
+/// settled, then each that still waits.
+pub(super) fn proved_findings<'a>(
+    ledger: &'a Ledger,
+    data: &'a HomeData,
+) -> impl DoubleEndedIterator<Item = &'a str> {
     let filed = ledger.tenders.first().map(|tender| &tender.discovery);
-    let settled = ledger.quiet_says.first().map(|say| &say.discovery);
-    let waiting = || {
-        data.jobs
-            .research
-            .topics
-            .iter()
-            .map(|topic| &topic.discovery)
-            .find(|&id| ledger.discoveries.get(id) == Some(&DiscoveryState::Proved))
-    };
-    filed.or(settled).or_else(waiting).map(String::as_str)
+    let settled = ledger.quiet_says.iter().map(|say| &say.discovery);
+    let waiting = data
+        .jobs
+        .research
+        .topics
+        .iter()
+        .map(|topic| &topic.discovery)
+        .filter(|&id| ledger.discoveries.get(id) == Some(&DiscoveryState::Proved));
+    filed
+        .into_iter()
+        .chain(settled)
+        .chain(waiting)
+        .map(String::as_str)
 }
 
 /// A proved finding puts the case on the Table, standing where the ledger puts it: on

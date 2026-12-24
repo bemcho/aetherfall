@@ -24,6 +24,7 @@ use super::{
     HomeMode, HomeScene, HomeSystems,
     driver::{HomeEventMsg, HomeGame, HomeLook, HomeSpeed},
     layout::Place,
+    scene::proved_findings,
     text,
     ui_toggle::RockCityView,
     views,
@@ -617,21 +618,6 @@ fn freed_at_its_lamp_out(ledger: &Ledger, discovery: &str) -> bool {
         .is_some_and(|covenant| covenant.out && covenant.discovery == discovery)
 }
 
-/// The finding of the research that was started last among those with a proof.
-fn last_proved_research(ledger: &Ledger) -> Option<&str> {
-    ledger
-        .projects
-        .values()
-        .filter_map(|project| match &project.job {
-            Job::Research { discovery } if is_proved(ledger, discovery) => {
-                Some((project.started_day, discovery.as_str()))
-            }
-            _ => None,
-        })
-        .max()
-        .map(|(_, discovery)| discovery)
-}
-
 fn completed_job(sim: &HomeSim, bench: BenchId, labels: &text::HomeText) -> Option<String> {
     let ledger = sim.ledger();
     let bench = ledger.benches[usize::from(bench.0)];
@@ -641,7 +627,7 @@ fn completed_job(sim: &HomeSim, bench: BenchId, labels: &text::HomeText) -> Opti
 
     let data = sim.data();
     if bench.id.0 == data.jobs.research.bench
-        && let Some(discovery) = last_proved_research(ledger)
+        && let Some(discovery) = proved_findings(ledger, data).next_back()
     {
         let entry = data.entry(discovery).expect("validated research row");
         return Some(format!("{} proved", entry.name));
@@ -660,6 +646,7 @@ mod tests {
     use std::{path::Path, time::Duration};
 
     use super::*;
+    use af_cards::use_row::Area;
     use af_home::{
         ledger::{Away, AwayReason},
         testkit,
@@ -687,7 +674,7 @@ mod tests {
 
     use crate::{
         driver::Match,
-        home::live_home_playtest_app,
+        home::{cards::card_homes::quiet_say_sim, live_home_playtest_app},
         tests::{FRAME, Scratch, key, launch_app_with, tap},
     };
 
@@ -1552,5 +1539,24 @@ mod tests {
         );
         tap(&mut app, KeyCode::F5);
         assert_eq!(home_sim(&app).tick(), end);
+    }
+
+    #[test]
+    fn an_idle_bench_1_names_the_finding_proved_last_of_the_two() {
+        let mut sim = quiet_say_sim();
+        let text = text::HomeText::builtin().unwrap();
+        let both_proved = |sim: &HomeSim| {
+            let findings: Vec<_> = proved_findings(sim.ledger(), sim.data()).collect();
+            assert_eq!(findings, ["PLA-2c", "PLA-2d"]);
+            completed_job(sim, BenchId(0), &text)
+        };
+
+        let waiting = both_proved(&sim);
+        testkit::act_accepted(&mut sim, HomeAction::NameQuietArea { area: Area::War });
+        let named = both_proved(&sim);
+
+        for line in [waiting, named] {
+            assert_eq!(line.as_deref(), Some("Storm Salt proved"));
+        }
     }
 }
