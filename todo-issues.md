@@ -1612,13 +1612,14 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
 
 ## Clouds Ultra: a look at the clouds rarely takes a trace of cloud for clear air
 
-- **What and how it shows:** `cloud_gap` says "clear" for up to 72 m where a trace (about 0.0001 a metre, not to be seen)
-  stands, about once in 10,000 looks. The fog's short steps hide it. A shortcut for far rays in `fog_gap` (the larger
-  of the height over the fog and the way to its reach) lays it bare: `HopTest.test_a_look_vouches_for_the_air_in_every_direction`
-  fails then.
-- **Where:** `cloud_gap` and `fog_gap` in `assets/shaders/home_cloud_sea.wesl`.
-- **Found:** 23/12/2026, task `under-fog`, its first review's finding 6.
-- **Suggested fix:** time the shortcut first. Only if it gives 0.5 ms or more, mend `cloud_gap` and take it.
+- **What and how it shows:** `cloud_gap` says "clear" for up to about 60 m where a trace (about 0.0001 a metre, not to be
+  seen) stands, up to once in 100,000 looks. Far rays no longer hide it under the fog's short steps, since `fog_gap` takes the
+  longer of its two ways (task `cheaper-clouds`). `HopTest.test_a_look_vouches_for_the_air_in_every_direction` allows fewer
+  than one in 20,000 and less than 50 m: it is green, also with ten other random draws, but a new draw or new cloud maps
+  could turn it red without any new fault.
+- **Where:** `cloud_gap` in `assets/shaders/home_cloud_sea.wesl`.
+- **Found:** 23/12/2026, task `under-fog`, its first review's finding 6; counted again 24/12/2026.
+- **Suggested fix:** mend `cloud_gap` when the test turns red or the clouds are baked anew. Never loosen the 50 m.
 
 ## Bevy 0.20.1 leaves the upper levels of its depth pyramid half unwritten from 4096 pixels on
 
