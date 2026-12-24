@@ -2236,22 +2236,25 @@ mod tests {
         let json = glb_json(model);
         let glb = fs::read(model).expect("read before");
         let json_length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
-        let number = |value: &Value| value.as_u64().unwrap_or(0) as usize;
+        let number = |value: &Value| value.as_u64().expect("a number") as usize;
+        let offset = |value: &Value| value.as_u64().unwrap_or(0) as usize;
         let materials = json["materials"].as_array().expect("materials");
         let worn = materials.iter().position(|one| one["name"] == material);
         let worn = worn.unwrap_or_else(|| panic!("no {material}"));
 
         let (mut sum, mut corners) = ([0.0; 3], 0);
         let meshes = json["meshes"].as_array().expect("meshes").iter();
-        for mesh in meshes
+        for primitive in meshes
             .flat_map(|mesh| mesh["primitives"].as_array().expect("primitives"))
-            .filter(|mesh| number(&mesh["material"]) == worn)
+            .filter(|primitive| number(&primitive["material"]) == worn)
         {
-            let tints = &json["accessors"][number(&mesh["attributes"]["COLOR_0"])];
-            assert_eq!(tints["componentType"], 5123, "four 16-bit shares");
+            let tints = &json["accessors"][number(&primitive["attributes"]["COLOR_0"])];
+            assert_eq!(tints["componentType"], 5123, "16-bit shares");
+            assert_eq!(tints["type"], "VEC4", "four shares a corner");
             let view = &json["bufferViews"][number(&tints["bufferView"])];
+            assert!(view["byteStride"].is_null(), "corner beside corner");
             let start =
-                28 + json_length + number(&view["byteOffset"]) + number(&tints["byteOffset"]);
+                28 + json_length + offset(&view["byteOffset"]) + offset(&tints["byteOffset"]);
             let count = number(&tints["count"]);
             for corner in glb[start..start + 8 * count].as_chunks::<8>().0 {
                 for (channel, total) in sum.iter_mut().enumerate() {
@@ -2274,6 +2277,12 @@ mod tests {
             Err(reason) => return eprintln!("skipped: {reason}"),
         };
         let island = city.join(MODEL_FOLDERS[0]).join("island.glb");
+        for side in [
+            "return paving * PAVING_ON_ROCK;",
+            "return rock * ROCK_ON_PAVING;",
+        ] {
+            assert!(border::SOURCE.contains(side), "{side}");
+        }
         for (name, [r, g, b], material) in [
             (
                 "ROCK_ON_PAVING",
