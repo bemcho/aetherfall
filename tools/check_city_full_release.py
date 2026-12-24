@@ -1,6 +1,6 @@
 """Read-only integrity check for f09a4544 (default), --version 2c4e6706, --version
-2c4e6706-r6-ktx2, --version 2c4e6706-r7-ktx2, --version 2c4e6706-r8-ktx2 or
---version 2c4e6706-r8e1-ktx2.
+2c4e6706-r6-ktx2, --version 2c4e6706-r7-ktx2, --version 2c4e6706-r8-ktx2,
+--version 2c4e6706-r8e1-ktx2 or --version 2c4e6706-r8e2-ktx2.
 --version 2c4e6706-r8-draft judges an unsealed draft by R8's form and its own bytes and approves
 nothing. A draft that holds relief maps or water/fall is judged by R8e's form, which also takes
 the stone's grain maps and holds every base colour factor to 0 to 1. One that holds the part
@@ -116,6 +116,12 @@ R8E1_KTX2_PINS = MappingProxyType({
 R8E1_KTX2_CANAL = MappingProxyType({
     "island": "be237b324ef416b1f5b1e6212cc9ca58183cd2c32343195dcf1e90cfb11bdfa9",
     "rc-70-quays": "7a183bca0230d003636dbfd534c11a96bef201d077471a4f8a6345285efbf366",
+})
+# R8e2 differs from R8e1 in the houses that hold tall windows, their part and its maps.
+R8E2_KTX2_PINS = MappingProxyType({
+    **R8E1_KTX2_PINS,
+    "threshold/placement.json": "aeda7d5789fc6288f94296781da54116b9cd6553645bd25545137335817b644b",
+    "modules/maps.json": "d4fec0c44df7a3c27e6162bf02b43a4df58f0907ba05edae5a1e988e551474ea",
 })
 TIERS = ("detail", "distance")
 # The only models of a compressed release whose images may be PNG.
@@ -1489,8 +1495,18 @@ R8E1_KTX2 = R8E_FORM._replace(
     canal=R8E1_KTX2_CANAL,
     sums="f7877101b06e3be7ce123e0c433386b5753f0c1014d910da48fd0f38c65b8401",
     map_count=64)
+R8E2_KTX2 = R8E_WINDOWS_FORM._replace(
+    name="2c4e6706-r8e2-ktx2", pins=R8E2_KTX2_PINS,
+    register="ae6594f95e52dabf5ad136bb792c3469db933de18c78ab25f6e5bb8a63e91b38",
+    register_size=159731, readme=RC_README_PIN,
+    table=R8_KTX2.table,
+    distance_bounds="6a848cf5d7f112a34967a9461856e3e327c38351d45c48c71824bab55939443d",
+    canal=R8E1_KTX2_CANAL,
+    sums="53b334db2e9090b1010f4ae13f71a2f4a2304d3fa7450148e2b270ec7af49d0c",
+    map_count=75)
 COMPRESSED = MappingProxyType(
-    {version.name: version for version in (R6_KTX2, R7_KTX2, R8_KTX2, R8E1_KTX2)})
+    {version.name: version
+     for version in (R6_KTX2, R7_KTX2, R8_KTX2, R8E1_KTX2, R8E2_KTX2)})
 
 
 # What a city that cannot be accepted raises somewhere on its way through the checks.

@@ -95,12 +95,14 @@ struct FilePin<'a> {
 /// depth, one warm tone from the Weigh House to the canal, moss in the joints, irregular rock left
 /// as rock, the grain's maps, the real waterfall's maps, and the four largest parts cut into 64 m
 /// cells. Its table and floor are R8's, its gardens are its own.
+/// R8e2 is R8e1 with tall windows, lit rooms behind them, and closed panes in the cut walls of 49
+/// houses: one more part, `tall-windows`, so 192. Its table, floor, water and plants are R8e1's.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r8e1/city",
+    folder_in_data: "release-2c4e6706-r8e2/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "c714d59311f9904ce129e258aa8880fb45ec448de0ba62c9597bc4f941da3588",
-        register_pin: "1557caca2d2294f56873bbd959e3703ce6924d3e709faeb0eeff3f9bedad18b1",
+        placement_pin: "aeda7d5789fc6288f94296781da54116b9cd6553645bd25545137335817b644b",
+        register_pin: "ae6594f95e52dabf5ad136bb792c3469db933de18c78ab25f6e5bb8a63e91b38",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
