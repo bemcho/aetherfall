@@ -1506,14 +1506,6 @@ meets none of these cases.
 - **Suggested fix:** Check the pipeline's creation too, in the template or in Bevy, and treat it as
   failed.
 
-## A clouds speed test flaked once under load
-
-- **What and how it shows:** `test_another_memory_clock_step_is_an_estimate` failed once while the
-  machine was busy, and passed afterwards.
-- **Where:** `tools/speed/test_clouds.py`.
-- **Found:** 22/12/2026, task `gardens-default`.
-- **Suggested fix:** The cause is not known. Repeat the test under load and read what it compares.
-
 ## Small points of the 90 m workshop steam
 
 - **Low draws a smoother column:** its 24 steps (`LOW_STEPS` in `home/art/steam.rs`) fade much of
