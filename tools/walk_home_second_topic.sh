@@ -9,6 +9,9 @@
 #   2. Storm Salt first: the same, then its Tender is filed and Long Count is dragged onto Bench 1.
 #   3. The second finding: from a scratch copy of say_people_win (day 16, Long Count's Say waiting)
 #      Bench 1 takes Storm Salt, and the Quiet Say of day 26 is moved by the arrows and named by Enter.
+#   4. Season Tables: a new Month, Long Count named for the People and its battle surrendered, so
+#      that Ironcrown's Science use is built. Storm Salt begins on day 16 and is proved at the dusk
+#      of day 23; day 24 asks its event first, then the Quiet Say, and the clock runs on.
 # The click places marked PLACE TO CHECK were worked out from the layout code and have not been seen.
 # Each names the picture that settles it, and every click has a log line that fails a miss.
 set -eu
@@ -21,6 +24,7 @@ staged=data/home/saves/say_people_win.ron
 long_run=home-second-long
 salt_run=home-second-salt
 quiet_run=home-second-quiet
+tables_run=home-second-tables
 
 # Screen points at 1280x720, as X:Y.
 # PLACE TO CHECK: shot choice. Long Count and Storm Salt are the third and fourth cards of the tier 2
@@ -37,6 +41,12 @@ tender_confirm=1100:616
 bench_1_storm_salt=640:296
 pay_for_the_repair=640:360 # walk_home_free_use.sh
 send_the_courier=640:255   # walk_home_free_use.sh
+# PLACE TO CHECK: shot tender of run 4. The left seal, the People, of the same Tender card.
+people_seal=296:412
+# PLACE TO CHECK: shots surrender-question and result of run 4. walk_month_end.sh's places.
+pause_surrender=640:423
+confirm_surrender=850:408
+back_to_the_table=800:450
 
 fail() {
     printf 'home-second-topic: %s\n' "$*" >&2
@@ -154,3 +164,47 @@ require_text "$log" 'PromptOpened(QuietSay { discovery: "PLA-2d" })'
 require_text "$log" 'QuietSayNamed { discovery: "PLA-2d", area: War }'
 refuse_panics "$log"
 printf '%s: Storm Salt proved second, the Quiet Say opened and named War\n' "$quiet_run"
+
+prepare "$tables_run"
+tables_steps="$choice_steps $(pick_up "$long_count_card")"
+tables_steps="$tables_steps waitlog:ProjectDone\s.*PLA-2c:90 sleep:1 shot:tender"
+tables_steps="$tables_steps at:$people_seal drag:1:0:0:0.1 sleep:0.5 at:$tender_confirm drag:1:0:0:0.1"
+tables_steps="$tables_steps waitlog:TenderFiled\s\{\sfaction:\sTidewardens:15 sleep:0.5 key:0:0.1"
+# Return passes Nadia's box, and Return on the banner opens the battle. Surrender loses it, so the
+# Say is Ironcrown's, who named the Science.
+tables_steps="$tables_steps waitlog:Home\s3360:\sPromptOpened\(Call\):60 sleep:1"
+tables_steps="$tables_steps key:Return:0.1 sleep:1 key:Return:0.1"
+tables_steps="$tables_steps waitlog:Game\sready:60 sleep:2 key:Escape:0.1 sleep:1"
+tables_steps="$tables_steps at:$pause_surrender drag:1:0:0:0.1 sleep:1 shot:surrender-question"
+tables_steps="$tables_steps at:$confirm_surrender drag:1:0:0:0.1"
+tables_steps="$tables_steps waitlog:Home:\sthe\sWeighing\sis\srecorded:20 sleep:2 shot:result"
+tables_steps="$tables_steps at:$back_to_the_table drag:1:0:0:0.1"
+tables_steps="$tables_steps waitlog:PromptOpened\(Say\):30 sleep:2 shot:say-card"
+# As in run 3: Return closes the Say, a click picks Storm Salt for Bench 1 and Return gives it.
+tables_steps="$tables_steps key:Return:0.1 sleep:1 at:$bench_1_storm_salt drag:1:0:0:0.1 sleep:0.5"
+tables_steps="$tables_steps shot:storm-salt-picked key:Return:0.1 sleep:1"
+tables_steps="$tables_steps key:equal:0.1 waitlog:Home\sspeed:\s3x\$:15"
+tables_steps="$tables_steps waitlog:Home\s4320:\sEventOpened\s:60 sleep:1"
+tables_steps="$tables_steps at:$pay_for_the_repair drag:1:0:0:0.1 waitlog:Home\s4321:\sEventAnswered\s:15"
+# Bench 2's nets end on day 20 and Return starts them again; Storm Salt ends on day 23.
+tables_steps="$tables_steps waitlog:Home\s4740:\sBench\spanel\sreopened:60 sleep:1"
+tables_steps="$tables_steps key:Return:0.1 sleep:1 key:equal:0.1"
+tables_steps="$tables_steps waitlog:Home\s5460:\sBench\spanel\sreopened:60 sleep:1"
+tables_steps="$tables_steps key:Escape:0.1 sleep:0.5 key:equal:0.1"
+tables_steps="$tables_steps waitlog:Home\s5520:\sEventOpened\s:60 sleep:1 shot:day-24-event"
+tables_steps="$tables_steps at:$send_the_courier drag:1:0:0:0.1 waitlog:Home\s5521:\sEventAnswered\s:15"
+tables_steps="$tables_steps sleep:1 shot:day-24-quiet-card key:Right:0.1 sleep:0.5 key:Return:0.1"
+tables_steps="$tables_steps waitlog:QuietSayNamed:15 waitlog:Home\s5580\shash\s:15 sleep:1 shot:clock-runs"
+play "$tables_run" "$tables_steps" --new
+
+log="$(run_folder "$tables_run")/game.log"
+require_text "$log" 'UseBuilt { use_id: "PLA-2c.Science"'
+require_text "$log" 'Home 5520: PromptOpened(QuietSay { discovery: "PLA-2d" })'
+require_text "$log" 'QuietSayNamed { discovery: "PLA-2d", area: War }'
+# The clock reaches tick 5580 only after the quiet card is answered.
+awk '/QuietSayNamed/ { named = 1 }
+    /Home 5580 hash / { ran_on = 1; if (!named) early = 1 }
+    END { exit !(ran_on && !early) }' "$log" || fail "the clock did not run on after the quiet card in $log"
+refuse_panics "$log"
+printf '%s: under Season Tables, day 24 asked its event, then the Quiet Say, and the clock ran on\n' \
+    "$tables_run"
