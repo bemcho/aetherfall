@@ -57,7 +57,7 @@ fn refusal(rows: &[String]) -> String {
 
 #[test]
 fn the_table_reads_and_refuses_a_bad_row() {
-    assert_eq!(table().kinds.len(), 5);
+    assert_eq!(table().kinds.len(), 6);
     let changed = |from: &str, to: &str| {
         assert!(ROW.contains(from), "{from}");
         ROW.replace(from, to)
@@ -99,6 +99,26 @@ fn a_lamps_flame_follows_its_nodes_place_turn_and_scale() {
     let flames = table().flames([(&lamp, &node)].into_iter());
 
     let expected = Vec3::new(10.06, 24.94, 30.0);
+    assert!(
+        flames[0].at.abs_diff_eq(expected, 1.0e-4),
+        "{}",
+        flames[0].at
+    );
+}
+
+#[test]
+fn a_wall_lamps_light_stands_before_the_wall_it_hangs_on() {
+    let wall = Vec3::new(10.0, 20.0, 30.0);
+    let node = GlobalTransform::from(Transform {
+        translation: wall,
+        rotation: Quat::from_rotation_y(FRAC_PI_2),
+        scale: Vec3::splat(2.0),
+    });
+    let lamp = LampNode(kind("city-lamp-wall-near-"));
+
+    let flames = table().flames([(&lamp, &node)].into_iter());
+
+    let expected = wall + Vec3::new(0.89, 1.12, 0.0);
     assert!(
         flames[0].at.abs_diff_eq(expected, 1.0e-4),
         "{}",

@@ -11,7 +11,8 @@
 // First values, to be tuned in the game. The tall stair lantern has the next strength to try after
 // agent4's trial with real lights (1.2 million was soft). The others give the ground straight below
 // about its brightness, taking the flame 2.6 m (street), 2.5 m (house corner, bridge) and 4 m (head
-// on an old post) above that ground.
+// on an old post) above that ground. The wall lamp beside a door hangs a metre before its wall and
+// is to light that wall first.
 (
     lamps: [
         (node: "city-lamp-street-near-", flame: (0.0, 2.6, 0.0), colour: (1.0, 0.62, 0.28), strength: 300000.0, reach_m: 5.0, above_m: 1.0),
@@ -19,5 +20,6 @@
         (node: "city-lamp-bridge-near-", flame: (0.0, 2.47, 0.03), colour: (1.0, 0.62, 0.28), strength: 420000.0, reach_m: 3.5, above_m: 1.0),
         (node: "stair-lantern-near-", flame: (0.0, 7.3, 0.0), colour: (1.0, 0.62, 0.28), strength: 2400000.0, reach_m: 11.0, above_m: 2.0),
         (node: "stair-lantern-head-near-", flame: (0.0, 1.6, 0.0), colour: (1.0, 0.62, 0.28), strength: 650000.0, reach_m: 7.0, above_m: 2.0),
+        (node: "city-lamp-wall-near-", flame: (0.0, 0.56, 0.445), colour: (1.0, 0.62, 0.28), strength: 160000.0, reach_m: 6.5, above_m: 2.5),
     ],
 )
