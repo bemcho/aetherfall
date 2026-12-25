@@ -10,9 +10,10 @@ use super::levels::{Family, Level};
 
 /// Every stone nearer than this is drawn as a stone.
 const STONES_TO_M: f32 = 40.0;
-/// Half the diagonal of a cell: a stone can lie this much nearer than the middle of its cell.
-const HALF_A_CELL_M: f32 = 22.7;
-const STRIP_FROM_M: f32 = STONES_TO_M + HALF_A_CELL_M;
+/// A stone can lie this much nearer than the middle of its cell: half the cell's diagonal and a
+/// little for its height. In r9 the farthest lies 22.74 m from it.
+const REACH_OF_A_CELL_M: f32 = 22.8;
+const STRIP_FROM_M: f32 = STONES_TO_M + REACH_OF_A_CELL_M;
 
 /// There is no middle level, so the near one hands over to the far one.
 pub(super) const FAMILY: Family = Family {
@@ -29,9 +30,10 @@ mod tests {
     const CELL_M: f32 = 32.0;
 
     #[test]
-    fn a_stone_nearer_than_forty_metres_is_a_stone_wherever_it_lies_in_its_cell() {
+    fn the_strip_begins_where_the_whole_cell_is_past_the_stones_distance() {
         let farthest_middle_m = STONES_TO_M + CELL_M.hypot(CELL_M) / 2.0;
+        let past_it_m = FAMILY.far_from_m - farthest_middle_m;
 
-        assert!(farthest_middle_m < FAMILY.middle_from_m);
+        assert!((0.0..0.5).contains(&past_it_m), "{past_it_m}");
     }
 }
