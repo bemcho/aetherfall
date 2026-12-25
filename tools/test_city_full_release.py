@@ -6,6 +6,7 @@ import itertools
 import json
 import os
 from pathlib import Path
+import re
 import struct
 import tempfile
 import unittest
@@ -3286,6 +3287,128 @@ class StairLanterns(RoofedCity):
         form, roofs = release.R8E_LANTERNS_FORM, release.R8E_ROOFS_FORM
         self.assertEqual({field for field in form._fields
                           if getattr(form, field) != getattr(roofs, field)}, {"lantern_part"})
+
+
+GAME_ART = Path(__file__).resolve().parent.parent / "crates/aetherfall/src/home/art"
+
+
+def families_of_the_game():
+    """What the names of each family in the game's FAMILIES begin with (home/art/levels.rs)."""
+    listed = re.search(r"const FAMILIES: .*?= \[(.*?)\];", (GAME_ART / "levels.rs").read_text(),
+                       re.DOTALL).group(1)
+    modules = re.findall(r"&(\w+)::FAMILY", listed)
+    return {re.search(r'prefix: "([^"]+)"', (GAME_ART / f"{module}.rs").read_text()).group(1)
+            for module in modules}
+
+
+def ground_surface(triangles, east_m, south_m, alpha=None):
+    """The JSON of a model with one surface of this size."""
+    shade = {"name": "Basalt"} | ({"alphaMode": alpha} if alpha else {})
+    return {"materials": [shade],
+            "meshes": [{"primitives": [
+                {"attributes": {"POSITION": 0}, "indices": 1, "material": 0}]}],
+            "accessors": [{"min": [-5, 0, -5], "max": [east_m - 5, 900, south_m - 5]},
+                          {"count": 3 * triangles}]}
+
+
+def named_part(part, mesh):
+    """Both tiers of `part`, whose one mesh is called `mesh`."""
+    return {f"modules/{tier}/{part}.glb": positioned(extent, mesh_names=[mesh])
+            for tier, extent in TIER_EXTENTS}
+
+
+class DrawnMoreThanNeeded(SyntheticCity):
+    """R9 was sealed with a ground drawn whole and kerbs drawn twice. A later city is refused."""
+
+    TWIN = named_part("island", "kerb-near-0508")
+
+    def tiny_limits(self):
+        """Limits that the synthetic city's surfaces, one triangle and 1 m wide, are over."""
+        for limit, value in (("GROUND_SURFACE_TRIANGLES", 0), ("GROUND_SURFACE_WIDTH_M", 0.5)):
+            patched = patch.object(release, limit, value)
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def build_named(self, name, **changes):
+        return self.build(form=release.R8_FORM._replace(name=name), **changes)
+
+    def test_a_surface_both_heavy_and_wide_is_refused_either_way_it_lies(self):
+        for east_m, south_m in ((251, 10), (10, 251)):
+            with self.subTest(east_m=east_m, south_m=south_m):
+                with self.assertRaisesRegex(
+                        ValueError, "uncut ground island: 1 .* Basalt, 10001 triangles, 251 m"):
+                    release.require_cut_ground(ground_surface(10_001, east_m, south_m), "island")
+
+    def test_a_surface_heavy_or_wide_alone_passes(self):
+        for case, surface in (("heavy", ground_surface(400_000, 250, 250)),
+                              ("wide", ground_surface(10_000, 980, 980))):
+            with self.subTest(case=case):
+                release.require_cut_ground(surface, "island")
+
+    def test_a_see_through_surface_stays_whole(self):
+        for alpha in ("BLEND", "MASK"):
+            with self.subTest(alpha=alpha):
+                release.require_cut_ground(ground_surface(10_001, 251, 251, alpha), "island")
+
+    def test_a_surface_called_opaque_is_opaque(self):
+        with self.assertRaisesRegex(ValueError, "uncut ground"):
+            release.require_cut_ground(ground_surface(10_001, 251, 251, "OPAQUE"), "island")
+
+    def test_the_ground_is_the_four_parts_r9_left_whole(self):
+        self.assertEqual(release.GROUND_PARTS, {"island", "understory", "cliff",
+                                                "street-slopes-and-retaining-edges"})
+
+    def test_a_draft_with_uncut_ground_is_refused_naming_the_part(self):
+        self.tiny_limits()
+        self.build_named(self.DRAFT)
+        self.refuse_draft("uncut ground modules/detail/island.glb: 1 ")
+
+    def test_only_the_detail_ground_is_judged(self):
+        self.tiny_limits()
+        with patch.object(release, "GROUND_SURFACE_WIDTH_M", 1.5):  # The distance tier is 2 m.
+            self.build_named(self.DRAFT)
+            self.check_draft()
+
+    def test_a_twin_the_game_has_no_levels_for_is_refused_in_each_tier(self):
+        for tier, extent in TIER_EXTENTS:
+            for mesh in ("kerb-near-0508", "kerb-far-0508", "Pier middle", "FAR | pier", "near"):
+                path = f"modules/{tier}/part-3.glb"
+                with self.subTest(tier=tier, mesh=mesh):
+                    self.build_named(self.DRAFT,
+                                     models={path: positioned(extent, mesh_names=[mesh])})
+                    self.refuse_draft(f"no levels in the game {path}: 1 .*{re.escape(mesh)}")
+
+    def test_a_twin_of_a_family_passes(self):
+        for family in release.LEVEL_FAMILIES:
+            with self.subTest(family=family):
+                self.build_named(self.DRAFT, models=named_part("part-3", f"{family}near"))
+                self.check_draft()
+
+    def test_a_name_that_only_holds_the_letters_of_a_level_passes(self):
+        for mesh in ("linear-kerb", "farm", "nearby pier", "middleton", "afar"):
+            with self.subTest(mesh=mesh):
+                self.build_named(self.DRAFT, models=named_part("part-3", mesh))
+                self.check_draft()
+
+    def test_the_families_are_those_of_the_game(self):
+        self.assertEqual(set(release.LEVEL_FAMILIES), families_of_the_game())
+        self.assertEqual(len(release.LEVEL_FAMILIES), len(set(release.LEVEL_FAMILIES)))
+
+    def test_the_versions_sealed_before_the_rules_are_excepted_by_name(self):
+        self.assertEqual(release.SEALED_BEFORE_DRAWING_RULES,
+                         {"2c4e6706", "2c4e6706-r6-ktx2", "2c4e6706-r7-ktx2", "2c4e6706-r8-ktx2",
+                          "2c4e6706-r8e1-ktx2", "2c4e6706-r9-ktx2"})
+        self.tiny_limits()
+        for name in release.SEALED_BEFORE_DRAWING_RULES:
+            with self.subTest(name=name):
+                version = self.build_named(name, models=self.TWIN)
+                self.assertEqual(release.check_rc09(self.city, version=version), version.sums)
+
+    def test_a_later_version_is_held_to_both_rules(self):
+        later = self.build_named("2c4e6706-r10-ktx2", models=self.TWIN)
+        self.refuse("no levels in the game", later)
+        self.tiny_limits()
+        self.refuse("uncut ground", self.build_named("2c4e6706-r10-ktx2"))
 
 
 def data_home():

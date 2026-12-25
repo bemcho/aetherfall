@@ -7,7 +7,8 @@ the stone's grain maps and holds every base colour factor to 0 to 1. One that ho
 tall-windows is judged by that form with the tall windows, and one that holds the part barrel-roofs
 by that form with windows and roofs. Those two are the only parts whose nodes are turned by a
 matrix. One that also holds stair-lanterns, turned by a rotation, is judged by the form with all
-three."""
+three. A draft, and every version after R9, may draw no more than it needs: its ground is cut into
+cells, and a mesh of one level only belongs to a family the game has levels for."""
 
 import argparse
 from array import array
@@ -216,6 +217,19 @@ LANTERN_NAME = re.compile(
 LANTERN_COUNT = 87
 LANTERN_SIZES = (0.5, 1.1)  # The smallest and the largest a lantern may stand.
 LANTERNS_APART_M = 0.5  # Nearer than this, two lanterns are one lantern laid twice.
+# The ground reaches over the whole city. Uncut, all of it is drawn when a corner is in view. A
+# surface over both limits is uncut: R8e1 and R9's ground once cut have none, R9 as sealed has 54.
+GROUND_PARTS = frozenset({"island", "understory", "cliff", "street-slopes-and-retaining-edges"})
+GROUND_SURFACE_TRIANGLES = 10_000
+GROUND_SURFACE_WIDTH_M = 250
+# What the mesh names of each family in the game's home/art/levels.rs begin with. Of any other mesh
+# the game draws every level at once.
+LEVEL_FAMILIES = ("stair-lantern-", "tall-window-", "barrel-roof-", "house-dome-")
+LEVEL_WORD = re.compile(rf"(?<![a-z0-9])(?:{'|'.join(DISTANCES)})(?![a-z0-9])", re.IGNORECASE)
+# The releases that were sealed before a city was judged by what it draws.
+SEALED_BEFORE_DRAWING_RULES = frozenset({
+    "2c4e6706", "2c4e6706-r6-ktx2", "2c4e6706-r7-ktx2", "2c4e6706-r8-ktx2", "2c4e6706-r8e1-ktx2",
+    "2c4e6706-r9-ktx2"})
 
 
 class VolumeLayout(NamedTuple):
@@ -325,6 +339,10 @@ class Version(NamedTuple):
         """R8e's form is the one with relief maps. Beyond its fields it takes the grain maps,
         holds base colour factors to glTF's range and names each file missing or too many."""
         return bool(self.relief_families)
+
+    @property
+    def is_judged_by_what_it_draws(self):
+        return self.name not in SEALED_BEFORE_DRAWING_RULES
 
     @property
     def form_name(self):
@@ -851,6 +869,58 @@ def glb(raw, entry, used, part_boxes, drawn_indices=mesh_indices):
                 f"embedded image {name}")
     require(not images, f"unregistered images {name}")
     warn_unbound_images(doc, name)
+
+
+def is_opaque(doc, primitive):
+    if "material" not in primitive:
+        return True
+    return doc["materials"][primitive["material"]].get("alphaMode", "OPAQUE") == "OPAQUE"
+
+
+def surface_width(doc, primitive):
+    """The longer level side of a surface, east-west or north-south, in metres."""
+    corners = doc["accessors"][primitive["attributes"]["POSITION"]]
+    return max(corners["max"][axis] - corners["min"][axis] for axis in (0, 2))
+
+
+def material_name(doc, primitive):
+    if "material" not in primitive:
+        return "no material"
+    return doc["materials"][primitive["material"]].get("name", f"material {primitive['material']}")
+
+
+def require_cut_ground(doc, name):
+    """No opaque surface is both heavy and wide. See-through ones stay whole: their order counts."""
+    uncut = []
+    for mesh in doc["meshes"]:
+        for primitive in filter(partial(is_opaque, doc), mesh["primitives"]):
+            triangles = doc["accessors"][primitive["indices"]]["count"] // 3
+            width = surface_width(doc, primitive)
+            if triangles > GROUND_SURFACE_TRIANGLES and width > GROUND_SURFACE_WIDTH_M:
+                uncut.append((triangles, width, material_name(doc, primitive)))
+    if uncut:
+        triangles, width, material = max(uncut)
+        raise ValueError(
+            f"uncut ground {name}: {len(uncut)} surfaces hold over {GROUND_SURFACE_TRIANGLES} "
+            f"triangles and are wider than {GROUND_SURFACE_WIDTH_M} m, the heaviest {material}, "
+            f"{triangles} triangles, {width:.0f} m")
+
+
+def require_known_levels(doc, name):
+    """Every placed mesh named after a level is of a family the game has levels for."""
+    placed = (doc["meshes"][node["mesh"]].get("name", "") for node in doc["nodes"]
+              if "mesh" in node)
+    unknown = [mesh for mesh in placed
+               if LEVEL_WORD.search(mesh) and not mesh.startswith(LEVEL_FAMILIES)]
+    require(not unknown, f"no levels in the game {name}: {len(unknown)} meshes are named near, "
+                         f"middle or far and would all be drawn at once, the first {unknown[:1]}")
+
+
+def require_no_needless_drawing(raw, name, part, tier):
+    doc, _ = glb_chunks(raw, name)
+    require_known_levels(doc, name)
+    if tier == "detail" and part in GROUND_PARTS:
+        require_cut_ground(doc, name)
 
 
 def policy(assembly, register, review):
@@ -1704,6 +1774,8 @@ def rc_payloads(paths, version=None):
             if version.is_r8e:
                 require_colour_factors(raw, key)
             bounds[name] = rc_model(raw, row, tier, used, rules.boxes, rules.indices)
+            if version.is_judged_by_what_it_draws:
+                require_no_needless_drawing(raw, key, name, tier)
             base_colours |= base_colour_maps(raw, key)
             require(used.isdisjoint(reliefs), f"relief map named by {key}")
             require(used.isdisjoint(version.grain_maps), f"grain map named by {key}")
