@@ -460,7 +460,6 @@ mod tests {
             ("places.vault", "rc-10-compass-vault"),
             ("places.bench_hall_1", "rc-39-southwest-house"),
             ("places.tree_wall", "garden-15-copper-conservatory"),
-            ("places.watch_stair", "rc-52-northeast-dome"),
         ] {
             assert_eq!(
                 point_of(&places, text),
@@ -485,6 +484,11 @@ mod tests {
                 "places.bench_hall_2",
                 Place::BenchHall(BenchId(1)),
                 "has no roof, which is in the part of the barrel roofs",
+            ),
+            (
+                "places.watch_stair",
+                Place::WatchStair,
+                "has no dome, which is in the part of the domes",
             ),
         ] {
             let building = table.place_box(place);
