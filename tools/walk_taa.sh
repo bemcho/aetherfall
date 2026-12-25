@@ -132,6 +132,13 @@
 #     Fault: the pixels that swing by over 8 levels (over 60, the flights: by over 20) go black in one
 #     still and white in the next. It adds no pixel over 8, so nothing laid tests those caps; the hall
 #     stairs' cap over 20 lets it pass, and the one over 60 catches it.
+#   - the hall stairs over 60 levels are judged by twelve stills, not four: which dark step edges four
+#     catch is chance, and an untouched run went red (26616fdb, 2.188 %). Of all 495 sets of four out of
+#     the twelve the median is held to the old cap of 2 % and the worst set to 4 %. Measured on the
+#     twelve stills of walks 1e7d24b9, 53af6bc1 and 26616fdb: median 1.45 %, 1.20 to 1.61 % by ten of
+#     them, worst set 2.27 %. On the same stills as many dark bars again read 2.9 %, every swing doubled
+#     13.9 %, the laid fault 37 %. The worst set is there for a flash in one still, which the median
+#     misses (reports/taa-hall-stairs).
 #   - with TAA as the default 0.5 % over 8 levels and 0.1 % over 20; over 60 the caps stay.
 #   - the main stair's stone: 4.5 levels, 0.8 over the run. With TAA as the default 1 level.
 # The boxes and the 1.0 % are measured again before TAA may become the default.
@@ -225,6 +232,8 @@ live_to_canal='at:1280:720 drag:2:-851:0:0.5:0.2 scroll:3 sleep:0.5
 at:1280:720 drag:3:0:-33:0.5:0.2 sleep:4'
 # Four stills of one view held still: how much they differ is the picture's own shimmer.
 held_stills='shot:opening sleep:0.7 shot:opening-2 sleep:0.7 shot:opening-3 sleep:0.7 shot:opening-4'
+# More of them for the hall stairs alone, whose flashing four stills judge by chance.
+for still in {5..12}; do held_stills+=" sleep:0.7 shot:opening-$still"; done
 # A slow pan and a slow orbit of 30 degrees, each followed by four stills 0.5 s apart, among which
 # the judge finds the camera at rest, then by the settled picture and one more, so that a move's
 # smear is told from TAA's shimmer.
@@ -457,6 +466,7 @@ play_live_run() {
 judge_live_pictures() {
     python3 -B - "$@" <<'PY' || fail 'live Home under TAA did not pass its pictures'
 import itertools
+import statistics
 import sys
 
 from PIL import Image, ImageChops, ImageFilter, ImageStat
@@ -469,6 +479,7 @@ EVEN_BOXES = {
 }
 STILLS = ("opening", "at-222", "canal", "at-40")
 HELD_STILLS = ("opening", "opening-2", "opening-3", "opening-4")
+HALL_STAIRS_STILLS = (*HELD_STILLS, *(f"opening-{number}" for number in range(5, 13)))
 MOVING_PAIRS = ("water-near", "garden-wind")
 MOVING_STILLS = (*(f"{scene}-{number}" for scene in MOVING_PAIRS for number in (1, 2)), "pan-moving")
 # A move's two pictures once settled.
@@ -550,6 +561,9 @@ STAIR_BOXES = {
     "east side flights": ((1340, 600, 1375, 745), 0.25, 0.11, 0.01),
     "great stair": ((1258, 540, 1312, 845), 0.07, 0.01, 0.01),
 }
+HALL_STAIRS = "hall stairs"
+# Of the hall stairs over FLASHING_SWING_LEVELS, in the one set of stills with the most.
+HALL_STAIRS_WORST_SET_SHARE_MAX = 0.04
 # Of one stair box over GLARING_SWING_LEVELS, once TAA is the default.
 STAIR_GLARING_SHARE_MAX = 0.001
 STAIR_STONE = ("at-222", (1225, 1000, 1375, 1150))
@@ -787,8 +801,9 @@ def furthest_apart(run):
 
 def judge_no_repeats(shots):
     """TAA's jitter makes every picture differ: two that do not are one stale or frozen picture."""
+    pictures = {shot: picture(taa, shot) for shot in shots}
     for first, second in itertools.combinations(shots, 2):
-        if ImageChops.difference(picture(taa, first), picture(taa, second)).getbbox() is None:
+        if ImageChops.difference(pictures[first], pictures[second]).getbbox() is None:
             failures.append(f"TAA's {first} and {second} are pixel for pixel the same: a stale picture, or a "
                             "freeze of over half a second between them")
 
@@ -892,10 +907,30 @@ def judge_stairs(found, value, cap, ordinary, written):
         failures.append(f"known stairs fault: {found}, over {written.format(limit)}")
 
 
+def flashing_shares_of_the_hall_stairs(run):
+    """The flashing share of the hall stairs in each set of as many stills as the held view has."""
+    box = STAIR_BOXES[HALL_STAIRS][0]
+    stills = [cut(picture(run, shot), box) for shot in HALL_STAIRS_STILLS]
+    return [share(swinging_pixels(chosen, FLASHING_SWING_LEVELS))
+            for chosen in itertools.combinations(stills, len(HELD_STILLS))]
+
+
+def judge_flashing_hall_stairs(median_max):
+    under_taa, under_smaa = (flashing_shares_of_the_hall_stairs(run) for run in (taa, smaa))
+    for measure, of, share_max in (("the median", statistics.median, median_max),
+                                   ("the worst", max, HALL_STAIRS_WORST_SET_SHARE_MAX)):
+        flashing = of(under_taa)
+        judge_stairs(f"{HALL_STAIRS}: {flashing:.3%} of its pixels swing by more than {FLASHING_SWING_LEVELS} "
+                     f"levels under TAA in {measure} of the {len(under_taa)} sets of {len(HELD_STILLS)} out of "
+                     f"{len(HALL_STAIRS_STILLS)} stills, {of(under_smaa):.3%} under SMAA",
+                     flashing, share_max, share_max, "{:.3%}")
+
+
 def judge_stair_swing(levels, caps, limits):
-    """The cap of each box and its limit once TAA is the default, in STAIR_BOXES' order."""
+    """The cap of each box and its limit once TAA is the default, by the names of STAIR_BOXES."""
     under_taa, under_smaa = (swinging_pixels(held_stills(run), levels) for run in (taa, smaa))
-    for (name, (box, *_)), cap, ordinary in zip(STAIR_BOXES.items(), caps, limits):
+    for name, cap in caps.items():
+        box, ordinary = STAIR_BOXES[name][0], limits[name]
         flickering = share(cut(under_taa, box))
         judge_stairs(f"{name}: {flickering:.3%} of its pixels swing by more than {levels} levels "
                      f"under TAA across the held stills, {share(cut(under_smaa, box)):.3%} under SMAA",
@@ -903,10 +938,11 @@ def judge_stair_swing(levels, caps, limits):
 
 
 def judge_known_stairs_fault():
-    _, caps, glaring_caps, flashing_caps = zip(*STAIR_BOXES.values())
-    boxes = len(STAIR_BOXES)
-    judge_stair_swing(SWING_LEVELS, caps, [STAIR_SWINGING_SHARE_MAX] * boxes)
-    judge_stair_swing(GLARING_SWING_LEVELS, glaring_caps, [STAIR_GLARING_SHARE_MAX] * boxes)
+    caps, glaring_caps, flashing_caps = (
+        {name: limits[place] for name, (_, *limits) in STAIR_BOXES.items()} for place in range(3))
+    judge_stair_swing(SWING_LEVELS, caps, dict.fromkeys(caps, STAIR_SWINGING_SHARE_MAX))
+    judge_stair_swing(GLARING_SWING_LEVELS, glaring_caps, dict.fromkeys(glaring_caps, STAIR_GLARING_SHARE_MAX))
+    judge_flashing_hall_stairs(flashing_caps.pop(HALL_STAIRS))
     judge_stair_swing(FLASHING_SWING_LEVELS, flashing_caps, flashing_caps)
     shot, box = STAIR_STONE
     apart = colour_apart(shot, [box])
@@ -1125,7 +1161,7 @@ for shot in STILLS:
     judge_view_colour(shot)
 judge_fine_edged_tile()
 judge_sharpness()
-judge_no_repeats(HELD_STILLS)
+judge_no_repeats(HALL_STAIRS_STILLS)
 report_held_view()
 judge_held_view_swing(SWING_LEVELS, HELD_VIEW_SWINGING_SHARE_MAX)
 judge_held_view_swing(GLARING_SWING_LEVELS, HELD_VIEW_GLARING_SHARE_MAX)

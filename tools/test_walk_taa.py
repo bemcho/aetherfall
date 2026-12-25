@@ -860,6 +860,16 @@ class TheLiveRunsTest(WalkTaaCase):
         self.assertEqual([step[5:] for step in between_them if step.startswith("shot:")], stills)
         self.assertEqual({step.split(":")[0] for step in between_them}, {"shot", "sleep"})
 
+    def test_the_held_runs_take_eight_more_stills_for_the_hall_stairs(self):
+        runs = self.live_runs()
+        for run in ("live-taa", "live-smaa"):
+            with self.subTest(run=run):
+                steps = runs[run]["steps"]
+
+                first, last = (steps.index(f"shot:opening-{number}") for number in (4, 12))
+                expected = [step for number in range(5, 13) for step in ("sleep:0.7", f"shot:opening-{number}")]
+                self.assertEqual(steps[first + 1 : last + 1], expected)
+
     def test_a_slow_pan_and_orbit_are_followed_by_stills_until_long_settled(self):
         steps = self.live_runs()["live-taa"]["steps"]
 
@@ -931,11 +941,11 @@ class TheLivePicturesTest(WalkTaaCase):
                                  r"| swing | mean colour,", line)]
         # 4 Rock City pairs, 3 colours, 4 stills' sharpness, the held view's difference and swing,
         # its swing over 20 levels, its worst tile over 8 and 20, the 4 views' colours by tile, the
-        # fine-edged tile, the known stairs fault's 4 boxes over 8, 20 and 60 and its stone, the sky
+        # fine-edged tile, the known stairs fault's 4 boxes over 8, 20 and 60 (the hall stairs twice) and its stone, the sky
         # and city, and 2 live pairs. Each of 2 moves: how far it moved, its 3 stills from the one at
         # rest, its settled picture against SMAA's, its settled pair over 8 and 20 over the picture
         # and in the worst tile, and the tile colour of both settled pictures.
-        self.assertEqual(len(measured), 60, output)
+        self.assertEqual(len(measured), 61, output)
         for line in measured:
             self.assertRegex(line, "unproven|no limit yet|does not prove")
 
@@ -1434,7 +1444,7 @@ class TheKnownStairsFaultTest(WalkTaaCase):
     def test_a_good_walk_prints_each_part_with_its_cap(self):
         output = self.good_walk().stdout
 
-        self.assertEqual(output.count("KNOWN STAIRS FAULT"), 13, output)
+        self.assertEqual(output.count("KNOWN STAIRS FAULT"), 14, output)
         for flight, cap in self.CAPS.items():
             rule = f"cap {cap:.3f}%, tolerated while TAA is not the default"
             self.assertEqual(self.numbers(self.FLICKER.format(flight=flight, rule=rule), output),
@@ -1510,9 +1520,8 @@ class TheKnownStairsFaultTest(WalkTaaCase):
 
         self.assert_fails_for_that_alone(result, "great stair: .*more than 20 levels.*over 0.100%")
 
-    # Each flight: its pixels just over and just under the cap over 60 levels, of 88, 90 and 72.
-    FLASHING = {"hall stairs": (2, 1, "2.000%"), "west side flights": (1, 0, "1.000%"),
-                "east side flights": (1, 0, "1.000%")}
+    # Each side flight: its pixels just over and just under the cap over 60 levels, of 90 and 72.
+    FLASHING = {"west side flights": (1, 0, "1.000%"), "east side flights": (1, 0, "1.000%")}
 
     def test_stair_pixels_that_swing_hard_may_not_flash_black_and_white(self):
         for box, (over, under, cap) in self.FLASHING.items():
@@ -1524,6 +1533,30 @@ class TheKnownStairsFaultTest(WalkTaaCase):
                     result, f"known stairs fault: {box}: .*more than 60 levels.*over {cap}")
                 self.good_walk(FAKE_FAULT=f"live-taa:raise-{place}-{over}-by-55")
                 self.good_walk(FAKE_FAULT=f"live-taa:raise-{place}-{under}-by-70")
+
+    HALL_FLASHES = (r"hall stairs: ([\d.]+)% of its pixels swing by more than 60 levels under TAA in {of} "
+                    r"of the 495 sets of 4 out of 12 stills, ([\d.]+)% under SMAA")
+
+    def test_two_hall_stair_pixels_of_88_flash_in_the_median_set(self):
+        # In three of the twelve stills, so that most sets of four hold one of them and a calm one.
+        fault = "live-taa:raise-hall-{}-by-70-in-opening-1"
+
+        result = self.walk(FAKE_FAULT=fault.format(2))
+
+        self.assert_fails_for_that_alone(
+            result, "known stairs fault: hall stairs: .*in the median of .*over 2.000%")
+        output = self.good_walk(FAKE_FAULT=fault.format(1)).stdout
+        self.assertEqual(self.numbers(self.HALL_FLASHES.format(of="the median"), output), [1.136, 0.0])
+        self.good_walk(FAKE_FAULT="live-taa:raise-hall-26-by-55")
+
+    def test_a_flash_of_the_hall_stairs_in_one_still_fails_by_the_worst_set(self):
+        result = self.walk(FAKE_FAULT="live-taa:raise-hall-4-by-70")
+
+        self.assert_fails_for_that_alone(
+            result, "known stairs fault: hall stairs: .*in the worst of .*over 4.000%")
+        output = self.good_walk(FAKE_FAULT="live-taa:raise-hall-3-by-70").stdout
+        self.assertEqual(self.numbers(self.HALL_FLASHES.format(of="the median"), output), [0.0, 0.0])
+        self.assertEqual(self.numbers(self.HALL_FLASHES.format(of="the worst"), output), [3.409, 0.0])
 
     def test_the_great_stair_has_the_third_cap_too(self):
         # 3 and 2 of its 266 pixels.
