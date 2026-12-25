@@ -83,7 +83,8 @@ enum Anchor {
     /// The middle of the module's roof.
     Roof(String),
     /// The middle of the one roof the table gives this Place. For a Place whose module holds more
-    /// than the building, as the Covenant Lamp's holds the pond about its tower.
+    /// than the building, as the Covenant Lamp's holds the pond about its tower, or less, as the
+    /// second Bench hall's, whose copper roof is in the part of all the barrel roofs.
     PlaceRoof(Place),
     /// The middle of a free court, `ground_m` above the city root.
     Court {
@@ -347,6 +348,7 @@ fn take_names_away(mut commands: Commands, standing: Query<Entity, With<CityName
 mod tests {
     use std::collections::BTreeSet;
 
+    use af_home::ids::BenchId;
     use bevy::{ecs::change_detection::Tick, ui_widgets::Button};
     use gt_gpu::PipelineBacklog;
     use gt_settings::OpenSettings;
@@ -457,7 +459,6 @@ mod tests {
             ("places.cradle", "south-works"),
             ("places.vault", "rc-10-compass-vault"),
             ("places.bench_hall_1", "rc-39-southwest-house"),
-            ("places.bench_hall_2", "rc-33-west-long-hall"),
             ("places.tree_wall", "garden-15-copper-conservatory"),
             ("places.watch_stair", "rc-52-northeast-dome"),
         ] {
@@ -471,15 +472,29 @@ mod tests {
     }
 
     #[test]
-    fn the_covenant_lamps_name_stands_on_its_roof_in_the_table_not_on_its_modules_middle() {
+    fn a_name_whose_module_is_not_its_building_stands_on_the_roof_the_table_gives() {
         let table = builtin_table();
-        let lamp = table.place_box(Place::CovenantLamp);
-        let [east, south] = lamp.centre_m.map(|metres| metres as f32);
-        assert_eq!(
-            point_of(&places_over_the_made_up_city(), "places.covenant_lamp"),
-            Vec3::new(east, table.roof_alt_m(lamp), south),
-            "its module holds the pond too, whose middle is not the tower"
-        );
+        let names = places_over_the_made_up_city();
+        for (text, place, module) in [
+            (
+                "places.covenant_lamp",
+                Place::CovenantLamp,
+                "holds the pond too, whose middle is not the tower",
+            ),
+            (
+                "places.bench_hall_2",
+                Place::BenchHall(BenchId(1)),
+                "has no roof, which is in the part of the barrel roofs",
+            ),
+        ] {
+            let building = table.place_box(place);
+            let [east, south] = building.centre_m.map(|metres| metres as f32);
+            assert_eq!(
+                point_of(&names, text),
+                Vec3::new(east, table.roof_alt_m(building), south),
+                "the module of {text} {module}"
+            );
+        }
     }
 
     #[test]

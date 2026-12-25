@@ -270,7 +270,7 @@ def tally_wall(table):
 
 def roof_middle(table, place):
     """The middle of the top of the one roof the table gives this Place."""
-    owner = re.sub(r'(?<!^)(?=[A-Z])', '_', place).lower()
+    owner = key(place)
     _, solids = geometry(table)
     roofs = [box for box in solids if box.owner == owner]
     if len(roofs) != 1:
@@ -293,7 +293,7 @@ def authored(parts, table, ron=None):
         points[text] = wall.marker
     for text, index in re.findall(r'\(text: "([^"]+)", anchor: TallyName\((\d)\)\)', ron):
         points[text] = wall.names[int(index)]
-    for text, place in re.findall(r'\(text: "([^"]+)", anchor: PlaceRoof\((\w+)\)\)', ron):
+    for text, place in re.findall(r'\(text: "([^"]+)", anchor: PlaceRoof\((\w+(?:\(\d\))?)\)\)', ron):
         points[text] = roof_middle(table, place)
     unknown = set(re.findall(r'^ *\(text: "([^"]+)"', ron, re.MULTILINE)) - points.keys()
     if unknown:
@@ -851,12 +851,12 @@ class InstalledCity(unittest.TestCase):
             with self.subTest(count=count), self.assertRaisesRegex(ValueError, f'has {count} roofs'):
                 authored(self.parts, self.table.replace(row, roofs))
 
-    def test_only_the_lamps_name_left_its_modules_middle(self):
+    def test_only_the_lamps_and_the_second_bench_halls_names_left_their_modules_middles(self):
         ron = plots.current_ron()
         by_module = ron.replace('PlaceRoof(CovenantLamp)', 'Roof("rc-50-west-stair-lantern")')
-        self.assertNotEqual(ron, by_module)
+        by_module = by_module.replace('PlaceRoof(BenchHall(1))', 'Roof("rc-33-west-long-hall")')
         now, before = authored(self.parts, self.table), authored(self.parts, self.table, by_module)
-        self.assertEqual({text for text in now if now[text] != before[text]}, {'places.covenant_lamp'})
+        self.assertEqual({text for text in now if now[text] != before[text]}, {'places.covenant_lamp', 'places.bench_hall_2'})
 
     def test_the_rust_fixture_is_the_installed_city(self):
         points = authored(self.parts, self.table)
