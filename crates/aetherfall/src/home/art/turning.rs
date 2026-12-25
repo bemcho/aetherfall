@@ -575,7 +575,7 @@ mod tests {
         let pose = round_the_axis * on_its_axle;
         assert_ne!(on_its_axle, Quat::IDENTITY);
         assert!(drawn.translation().abs_diff_eq(place, 1e-3), "{drawn:?}");
-        assert!(drawn.rotation().abs_diff_eq(pose, NEAR), "{drawn:?}");
+        assert!(drawn.rotation().angle_between(pose) < 1e-3, "{drawn:?}");
     }
 
     #[test]
@@ -636,7 +636,8 @@ mod tests {
         let mut world = World::new();
         world.insert_resource(TurningParts::parse(TURNING_RON).unwrap());
         let node = |name: &str| (Name::new(name.to_owned()), Transform::default());
-        let ring = world.spawn(node("orbit-21")).id();
+        let module = world.spawn_empty().id();
+        let ring = world.spawn((node("orbit-21"), ChildOf(module))).id();
         world.spawn((
             node("orbit-21.Orrery | Chased brass"),
             Mesh3d::default(),
