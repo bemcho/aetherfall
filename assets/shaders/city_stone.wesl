@@ -24,9 +24,9 @@
 //
 // While the stone is on, the city's lamps light it too (`LAMP_LIGHT`, lamp_light.wesl).
 //
-// Stone that stays as its maps draw it (`STONE_AS_DRAWN`), the great stair's steps, gets the lamps'
-// light and nothing else of all this, also where its mesh has a second texture coordinate: there it
-// is for its own maps.
+// Stone that stays as its maps draw it (`STONE_AS_DRAWN`), the great stair's steps and the doors,
+// gets the lamps' light and nothing else of all this, also where its mesh has a second texture
+// coordinate: there it is for its own maps.
 
 import bevy_pbr::{
     decal::clustered::apply_decals,

@@ -148,9 +148,18 @@ const STONE_FAMILIES: [(&str, Laying); 12] = [
 ];
 
 /// The map families of stone that takes the lamps' light and nothing else: no weathering, joints or
-/// grain. The great stair's steps have their edges and wear in their own maps, and the owner liked
-/// them so by day.
-const AS_DRAWN_FAMILIES: [&str; 1] = ["step-stones"];
+/// grain. The great stair's steps and the stone frames of the doors have their edges and wear in
+/// their own maps, and the owner liked them so by day. The doors' bronze leaves wear the frames' maps,
+/// so they take the light too.
+const AS_DRAWN_FAMILIES: [&str; 7] = [
+    "step-stones",
+    "great-door-near-stone",
+    "great-door-middle-stone",
+    "great-door-far-stone",
+    "great-door-grey-near-stone",
+    "great-door-grey-middle-stone",
+    "great-door-grey-far-stone",
+];
 
 /// The folders of the models whose own maps are looked at.
 const MODEL_FOLDERS: [&str; 2] = ["modules/detail", "modules/distance"];
@@ -1582,9 +1591,18 @@ mod tests {
     }
 
     #[test]
-    fn only_the_shared_colour_map_of_the_step_stones_is_stone_as_drawn() {
+    fn only_the_shared_colour_maps_of_steps_and_door_frames_are_stone_as_drawn() {
         let mut app = stone_app(&[]);
         for (map, laying) in [
+            (
+                "modules/maps/great-door-near-stone-colour.ktx2",
+                Some(Laying::AsDrawn),
+            ),
+            (
+                "modules/maps/great-door-grey-far-stone-colour.ktx2",
+                Some(Laying::AsDrawn),
+            ),
+            ("modules/maps/great-door-near-stone-orm.ktx2", None),
             (STEP_STONES, Some(Laying::AsDrawn)),
             ("modules/maps/step-stones-colour.png", Some(Laying::AsDrawn)),
             ("modules/maps/step-stones-mr.ktx2", None),
