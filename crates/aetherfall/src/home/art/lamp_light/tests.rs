@@ -89,41 +89,38 @@ fn the_table_reads_and_refuses_a_bad_row() {
 
 #[test]
 fn a_lamps_flame_follows_its_nodes_place_turn_and_scale() {
+    let place = Vec3::new(10.0, 20.0, 30.0);
     let node = GlobalTransform::from(Transform {
-        translation: Vec3::new(10.0, 20.0, 30.0),
+        translation: place,
         rotation: Quat::from_rotation_y(FRAC_PI_2),
         scale: Vec3::splat(2.0),
     });
-    let lamp = LampNode(kind("city-lamp-bridge-near-"));
+    let offsets = [
+        ("city-lamp-bridge-near-", Vec3::new(0.06, 4.94, 0.0)),
+        ("city-lamp-wall-near-", Vec3::new(0.89, 1.12, 0.0)),
+    ];
+    for (name, offset) in offsets {
+        let lamp = LampNode(kind(name));
 
-    let flames = table().flames([(&lamp, &node)].into_iter());
+        let flames = table().flames([(&lamp, &node)].into_iter());
 
-    let expected = Vec3::new(10.06, 24.94, 30.0);
-    assert!(
-        flames[0].at.abs_diff_eq(expected, 1.0e-4),
-        "{}",
-        flames[0].at
-    );
+        assert!(
+            flames[0].at.abs_diff_eq(place + offset, 1.0e-4),
+            "{name}: {}",
+            flames[0].at
+        );
+    }
 }
 
+/// Over how much height the shader ends the light (`ABOVE_SOFT_M` in `lamp_light.wesl`).
+const ABOVE_SOFT_M: f32 = 0.5;
+
 #[test]
-fn a_wall_lamps_light_stands_before_the_wall_it_hangs_on() {
-    let wall = Vec3::new(10.0, 20.0, 30.0);
-    let node = GlobalTransform::from(Transform {
-        translation: wall,
-        rotation: Quat::from_rotation_y(FRAC_PI_2),
-        scale: Vec3::splat(2.0),
-    });
-    let lamp = LampNode(kind("city-lamp-wall-near-"));
+fn no_height_ends_a_wall_lamps_light_on_its_wall() {
+    let table = table();
+    let lamp = &table.kinds[kind("city-lamp-wall-near-")];
 
-    let flames = table().flames([(&lamp, &node)].into_iter());
-
-    let expected = wall + Vec3::new(0.89, 1.12, 0.0);
-    assert!(
-        flames[0].at.abs_diff_eq(expected, 1.0e-4),
-        "{}",
-        flames[0].at
-    );
+    assert!(lamp.above_m - ABOVE_SOFT_M >= lamp.reach_m, "{lamp:?}");
 }
 
 /// A root and the plugin's own systems, without a renderer.
