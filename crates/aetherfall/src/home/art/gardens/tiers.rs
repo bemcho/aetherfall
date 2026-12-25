@@ -17,7 +17,8 @@
 //!
 //! Low and High count these pixels in a picture of 720 lines, whatever the screen. Ultra counts them
 //! in the picture really drawn ([`ViewLines`]), draws the close mesh over [`CLOSE_PX`], and places
-//! no switch near a distance the close views look from ([`CLOSE_VIEWS_M`]).
+//! no quick switch near a distance the close views look from ([`CLOSE_VIEWS_M`]). A slow one is wider
+//! than the way between two of those views: at 40 m a small cypress is about to end its change.
 
 use std::{f32::consts::FRAC_PI_4, ops::Range};
 
@@ -44,8 +45,8 @@ const CLOSE_PX: f32 = 175.0;
 /// The same for a plant whose detail mesh looks different from its close mesh
 /// ([`Finest::CloseForLonger`]): it switches only when it is smaller on the screen.
 const CLOSE_FOR_LONGER_PX: f32 = 80.0;
-/// The same for a close mesh made for near views ([`Finest::CloseOnlyNear`]), and the distance it
-/// never gives way before, however small its plant or the picture is. In a picture of 2160 lines a
+/// The same for a close mesh made for near views ([`Finest::CloseOnlyNear`]), and the least distance
+/// of the middle of its change, however small its plant or the picture is. In a picture of 2160 lines a
 /// plant of 16 m gives way there, one of 23 m at 49 m and one of 32 m at 70 m. The owner chose these
 /// distances from pictures.
 const CLOSE_ONLY_NEAR_PX: f32 = 1200.0;
@@ -196,8 +197,8 @@ fn two_levels(switch: f32, cull: f32) -> Vec<(Tier, VisibilityRange)> {
 }
 
 /// Ultra's levels in a picture `lines` high: the close mesh of a plant that has one, then the detail
-/// and the distance mesh. A switch is moved outward off the close views, so that a view keeps the
-/// richer mesh, and the close mesh shows at the nearest zoom however small its plant is.
+/// and the distance mesh. A quick switch is moved outward off the close views, so that a view keeps
+/// the richer mesh, and the close mesh shows at the nearest zoom however small its plant is.
 fn ultra_ranges(
     lines: ViewLines,
     finest: Finest,
@@ -734,7 +735,13 @@ mod tests {
                     class.size_m(),
                     ranges[1].1.end_margin
                 );
-                assert_eq!(ranges[2], others[2]);
+                assert!(
+                    ranges[2] == others[2],
+                    "{lines:?}, {} m: culled over {:?}, not {:?}",
+                    class.size_m(),
+                    ranges[2].1.end_margin,
+                    others[2].1.end_margin
+                );
             }
         }
     }

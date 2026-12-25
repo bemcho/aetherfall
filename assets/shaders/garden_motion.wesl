@@ -7,7 +7,8 @@
 // height is the species mesh height (`WindUniform`) times the length of the matrix's Y column. The
 // wind weights are TEXCOORD_1: x the share of the bend, y the leaf flutter. This file has three
 // fragment stages of its own: the depth-only prepass, the sun's shadow maps of a plant whose shadow
-// is on its way in or out, and the main pass with a plant's own shade. All others are Bevy's.
+// is on its way in or out or whose meshes change slowly, and the main pass with a plant's own shade.
+// All others are Bevy's.
 //
 // An upright plant grows up from its root. A hanging one (ivy from the rock, a beam's bunches)
 // holds on at its root and hangs below it, with what it hangs before at its local -Z.
@@ -18,9 +19,9 @@ import bevy_pbr::render::{
 };
 @if(PREPASS_PIPELINE) import bevy_pbr::prepass::io::{Vertex, VertexOutput, decompress_vertex};
 @else import bevy_pbr::render::forward_io::{Vertex, VertexOutput, decompress_vertex};
-@if(PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER && !PREPASS_FRAGMENT)
+@if(PREPASS_PIPELINE && (BLENDED_SHADOW || (VISIBILITY_RANGE_DITHER && !PREPASS_FRAGMENT)))
 import bevy_pbr::render::pbr_functions;
-@if(PREPASS_PIPELINE && (THINNED_SHADOW || (VISIBILITY_RANGE_DITHER && !PREPASS_FRAGMENT)))
+@if(PREPASS_PIPELINE && (THINNED_SHADOW || BLENDED_SHADOW || (VISIBILITY_RANGE_DITHER && !PREPASS_FRAGMENT)))
 import bevy_pbr::render::pbr_prepass_functions;
 @if(THINNED_SHADOW)
 import bevy_pbr::render::pbr_functions::DITHER_THRESHOLD_MAP;

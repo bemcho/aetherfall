@@ -283,7 +283,7 @@ impl MaterialExtension for GardenWind {
 /// The shader def under which `garden_motion.wesl` has the thinned shadow maps' fragment.
 pub(super) const THINNED_SHADOW: &str = "THINNED_SHADOW";
 /// The one under which it has the crossfading shadow maps' stages.
-const BLENDED_SHADOW: &str = "BLENDED_SHADOW";
+pub(super) const BLENDED_SHADOW: &str = "BLENDED_SHADOW";
 
 /// The fragment stages that the gardens add to Bevy's pipelines.
 fn add_the_gardens_stages(
@@ -2320,6 +2320,23 @@ mod tests {
             "pbr_prepass_functions::prepass_sample_color_and_alpha_discard(in);".into(),
         ] {
             assert!(shader.contains(&step), "the shader changed: {step}");
+        }
+    }
+
+    /// The stand-ins of `shadow_maps.rs` have no range, and Bevy's level for that is one at which
+    /// nothing is drawn: they would throw no shadow.
+    #[test]
+    fn a_blended_shadow_map_draws_a_mesh_without_a_range_whole() {
+        let shader = shader_text();
+        let whole = [
+            "@if(BLENDED_SHADOW) {",
+            "if (mesh[vertex_in.instance_index].flags & 0xffffu) == 0xffffu {",
+            "out.visibility_range_dither = 0;",
+        ];
+        let mut from = 0;
+        for step in whole {
+            let found = shader[from..].find(step);
+            from += found.unwrap_or_else(|| panic!("the shader changed: {step}"));
         }
     }
 

@@ -383,6 +383,17 @@ impl MeshRequests<'_> {
     }
 }
 
+/// The material of `species` before its surface is adopted. A kind whose close mesh gives way slowly
+/// changes its shadow with it.
+fn species_material(species: &str, wind: WindUniform, clock: Handle<Image>) -> GardenMaterial {
+    let material = garden_material(StandardMaterial::default(), wind, clock);
+    if CLOSE_MESH_FOR_NEAR_VIEWS.contains(&species) {
+        blending_in_shadow_maps(material)
+    } else {
+        material
+    }
+}
+
 fn species_meshes(
     tier: Tier,
     species: &str,
@@ -392,7 +403,6 @@ fn species_meshes(
     materials: &mut Assets<GardenMaterial>,
 ) -> SpeciesMeshes {
     let file = species_asset(tier, species);
-    let plain = garden_material(StandardMaterial::default(), wind, clock);
     SpeciesMeshes {
         mesh: server.load(
             GltfAssetLabel::Primitive {
@@ -402,11 +412,7 @@ fn species_meshes(
             .from_asset(file.clone()),
         ),
         surface: server.load(file.with_label(surface_label())),
-        material: materials.add(if CLOSE_MESH_FOR_NEAR_VIEWS.contains(&species) {
-            blending_in_shadow_maps(plain)
-        } else {
-            plain
-        }),
+        material: materials.add(species_material(species, wind, clock)),
         leaf_light: 0.0,
         full_glow: LinearRgba::BLACK,
         adopted: false,
@@ -865,7 +871,10 @@ pub(super) fn chunk_in_reach(middle: Vec3, reach_m: f32, cameras: &[Vec3]) -> bo
 
 #[cfg(test)]
 mod tests {
-    use super::super::layout::{GardenError, PerTier, fixtures, read_release};
+    use super::super::{
+        layout::{GardenError, PerTier, fixtures, read_release},
+        wind::ShadowMapStages,
+    };
     use super::*;
     use crate::tests::Scratch;
 
@@ -913,6 +922,26 @@ mod tests {
         assert_eq!(ranging.finest_of("cypress"), Finest::CloseOnlyNear);
         assert_eq!(ranging.finest_of("holm-oak"), Finest::Close);
         assert_eq!(ranging.finest_of("olive"), Finest::Close);
+    }
+
+    #[test]
+    fn the_cypress_alone_changes_its_shadow_with_its_meshes() {
+        let wind = WindUniform::new(2.0, BREEZE);
+        let plain = garden_material(StandardMaterial::default(), wind, Handle::default());
+        let blending = blending_in_shadow_maps(plain.clone());
+        for (species, expected) in [
+            ("cypress", &blending),
+            ("holm-oak", &plain),
+            ("olive", &plain),
+            ("wormwood", &plain),
+        ] {
+            let material = species_material(species, wind, Handle::default());
+            assert_eq!(
+                ShadowMapStages::from(&material.extension),
+                ShadowMapStages::from(&expected.extension),
+                "{species}"
+            );
+        }
     }
 
     fn plant_at(east: f32, south: f32) -> Plant {
