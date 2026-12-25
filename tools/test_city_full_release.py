@@ -2768,6 +2768,45 @@ class TallWindows(SyntheticCity):
                 self.refuse_windows(f"window {FIRST}: not an upright turn of a known size",
                                     one_window(turn + place))
 
+    def with_houses_of_even_windows(self, *houses):
+        kind = release.TURNED_KINDS[release.WINDOW_PART]._replace(even_houses=frozenset(houses))
+        return patch.object(release, "TURNED_KINDS",
+                            {**release.TURNED_KINDS, release.WINDOW_PART: kind})
+
+    def test_a_window_of_a_house_with_smaller_walls_stands_in_one_even_size(self):
+        house = FIRST.split(".")[0]
+        for size in (0.55, 0.8207, 1.05):
+            matrix = [*release.turned_matrix(math.radians(13.75), (size,) * 3, (10, 0, 0))]
+            with self.subTest(size=size), self.with_houses_of_even_windows(house):
+                box = release.box_through(matrix, {"min": [0, 0, 0], "max": [1, 2, 3]})
+                pinned = self.build_windows(one_window(matrix), registered_windows={
+                    "bounds": box, "triangles": PLACED_TRIANGLES // 2})
+                self.assertEqual(self.check_draft(), pinned.sums)
+
+    def test_a_window_of_such_a_house_is_not_uneven_and_not_of_any_size(self):
+        house = FIRST.split(".")[0]
+        for case, size in (("too small", (0.549,) * 3), ("too large", (1.051,) * 3),
+                           ("wider than high", (0.81, 0.8, 0.8)), ("flat", (0.8, 0.8, 0.79)),
+                           ("mirrored", (0.8, 0.8, -0.8)), ("upside down", (0.8, -0.8, 0.8))):
+            matrix = [*release.turned_matrix(0, size, (10, 0, 0))]
+            with self.subTest(case=case), self.with_houses_of_even_windows(house):
+                self.refuse_windows(f"window {FIRST}: not an upright turn of a known size",
+                                    one_window(matrix))
+
+    def test_a_window_of_any_other_house_keeps_to_the_known_sizes(self):
+        matrix = [*release.turned_matrix(0, (0.8,) * 3, (10, 0, 0))]
+        with self.with_houses_of_even_windows("part-6"):
+            self.refuse_windows(f"window {FIRST}: not an upright turn of a known size",
+                                one_window(matrix))
+
+    def test_twelve_houses_have_windows_in_one_even_size_and_no_roof_does(self):
+        kinds = release.TURNED_KINDS
+        self.assertEqual(sorted(house[:9] for house in kinds[release.WINDOW_PART].even_houses),
+                         ["garden-02", "garden-04", "garden-07", "garden-10", "garden-15",
+                          "site-01-w", "site-05-t", "site-06-c", "site-17-o", "site-18-e",
+                          "site-20-n", "site-21-n"])
+        self.assertEqual(kinds[release.ROOF_PART].even_houses, frozenset())
+
     def test_a_window_whose_last_matrix_number_is_not_one_is_refused(self):
         self.refuse_windows(f"window {FIRST}: not an upright turn of a known size",
                             one_window([*STRAIGHT[:15], 2]))

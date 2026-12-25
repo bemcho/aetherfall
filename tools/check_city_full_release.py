@@ -198,6 +198,14 @@ DISTANCES = ("near", "middle", "far")  # What a thing with levels has one level 
 WINDOW_PART = "tall-windows"
 WINDOW_NAME = re.compile(r"(?P<house>[a-z0-9_-]+)\.window-[0-9]{2}")
 WINDOW_SIZES = ((1.0, 1.0, 1.0), (1.0426, 1.0078, 1.0))  # Wide, high and deep.
+# The houses whose walls are too small or too large for a window of those sizes. Their windows stand
+# as wide as high and deep, from the smallest to the largest of these sizes.
+EVEN_WINDOW_HOUSES = frozenset({
+    "garden-02-west-cloister", "garden-04-south-loggia", "garden-07-vine-terrace",
+    "garden-10-lantern-loggia", "garden-15-copper-conservatory", "site-01-west-archive",
+    "site-05-terrace-observatory", "site-06-canal-house", "site-17-orchard-lodge",
+    "site-18-east-exchange", "site-20-north-watch", "site-21-north-rotunda"})
+EVEN_WINDOW_SIZES = (0.55, 1.05)
 ROOF_PART = "barrel-roofs"
 ROOF_NAME = re.compile(r"(?P<house>[a-z0-9_-]+)\.roof-(?P<number>[0-9])")
 ROOF_SIZES = ((1.0, 1.0, 1.0),)
@@ -633,10 +641,14 @@ def turned_matrix(turn, size, place):
     return (wide * cos, 0, wide * sin, 0, 0, high, 0, 0, -deep * sin, 0, deep * cos, 0, *place, 1)
 
 
-def require_upright_turn(matrix, sizes, label):
+def require_matrix(matrix, label):
     require(isinstance(matrix, list) and len(matrix) == 16
             and all(type(value) in (int, float) and math.isfinite(value) for value in matrix),
             f"{label}: matrix is not 16 finite numbers")
+
+
+def require_upright_turn(matrix, sizes, label):
+    require_matrix(matrix, label)
     turn = math.atan2(matrix[2], matrix[0])
     require(any(all(abs(found - wanted) <= MATRIX_TOLERANCE for found, wanted
                     in zip(matrix, turned_matrix(turn, size, matrix[12:15])))
@@ -670,6 +682,14 @@ def require_one_level_each(top, nodes, meshes, levels, label):
             f"{label}: not one level for each of {', '.join(wanted)}")
 
 
+def sizes_for(kind, house, matrix):
+    """The sizes that a copy on `house` may have: the known ones, and on some houses its own height
+    for all three, if that is no smaller and no larger than allowed."""
+    low, high = EVEN_WINDOW_SIZES
+    even = house in kind.even_houses and low <= matrix[5] <= high
+    return (*kind.sizes, (matrix[5],) * 3) if even else kind.sizes
+
+
 def require_top_node(top, nodes, meshes, kind, houses):
     """A copy's top node: its house's name, its matrix, and one level for each distance."""
     label = f"{kind.noun} {top.get('name')}"
@@ -678,7 +698,8 @@ def require_top_node(top, nodes, meshes, kind, houses):
     named = kind.name.fullmatch(top["name"])
     require(named and named["house"] in houses,
             f"{label}: not {kind.name_form} of a house of the register")
-    require_upright_turn(top["matrix"], kind.sizes, label)
+    require_matrix(top["matrix"], label)
+    require_upright_turn(top["matrix"], sizes_for(kind, named["house"], top["matrix"]), label)
     require_one_level_each(top, nodes, meshes, kind.levels, label)
 
 
@@ -781,14 +802,15 @@ class TurnedKind(NamedTuple):
     name_form: str          # how a top node's name reads
     name: re.Pattern        # that form, with the group `house`
     sizes: tuple            # wide, high and deep
+    even_houses: frozenset  # where a copy may also have one size of its own for all three
     levels: Mapping         # each level mesh by the distance it serves
     require_together: Callable  # (GLB JSON, name): what is asked of all the copies
 
 
 TURNED_KINDS = MappingProxyType({
     WINDOW_PART: TurnedKind("window", "HOUSE.window-NN", WINDOW_NAME, WINDOW_SIZES,
-                            level_meshes("tall-window-"), any_number_of_copies),
-    ROOF_PART: TurnedKind("roof", "HOUSE.roof-N", ROOF_NAME, ROOF_SIZES,
+                            EVEN_WINDOW_HOUSES, level_meshes("tall-window-"), any_number_of_copies),
+    ROOF_PART: TurnedKind("roof", "HOUSE.roof-N", ROOF_NAME, ROOF_SIZES, frozenset(),
                           level_meshes("barrel-roof-"), require_roofs_together),
 })
 
