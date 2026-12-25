@@ -5,7 +5,10 @@ use bevy::{
     prelude::*,
 };
 
-use super::{FIRST_KEPT, FarMaps, Redraw, Redraws, SunAndView};
+use super::{
+    FIRST_KEPT, FarMap, FarMaps, Redraw, Redraws, SunAndView,
+    unrest::{Sign, Signs},
+};
 use crate::home::art::{
     city::{NewCity, ready},
     gardens::GardenDecoration,
@@ -20,7 +23,8 @@ type Kinds<'w, 's> = Query<
     'w,
     's,
     (
-        &'static GlobalTransform,
+        Ref<'static, GlobalTransform>,
+        &'static Mesh3d,
         Has<VisibilityRange>,
         Has<GardenDecoration>,
     ),
@@ -31,11 +35,12 @@ type Kinds<'w, 's> = Query<
 /// The camera changes that list all the time: plants come and go at the end of their shadows'
 /// reach and change their models, and so do lanterns. So there are three kinds.
 ///
-/// It cannot see what changes in its place: a thing that moves, another material, or another mesh on
-/// the same entity. Nor what was listed but not ready when the map was drawn: a material, a texture
+/// No drawing at once for what changes in its place: a thing that moves, another material, or another
+/// mesh on the same entity. Nor for what was listed but not ready when the map was drawn: a material, a texture
 /// or a pipeline still on its way. Nor does it tell plants that come or go while others stay from
-/// a flight. All of that waits for the map's turn, at most eight pictures.
-#[derive(Default)]
+/// a flight. All of that waits for the map's turn, at most eight pictures, and `unrest.rs` sees to it
+/// that the turns go on until then.
+#[derive(Default, PartialEq)]
 pub(super) struct Throwers {
     /// Each of them counts.
     steady: Vec<Entity>,
@@ -44,26 +49,13 @@ pub(super) struct Throwers {
     levelled_at: Vec<[u32; 3]>,
     /// Bevy lists them in order.
     plants: Vec<Entity>,
+    /// Of all of them, in Bevy's order. Compared for the turns alone. Bevy's own mark of a changed
+    /// mesh would not do: it also marks a mesh whose material was written, as the flowing water's
+    /// is in every picture.
+    meshes: Vec<AssetId<Mesh>>,
 }
 
 impl Throwers {
-    fn of(casters: &[Entity], kinds: &Kinds) -> Self {
-        let mut throwers = Self::default();
-        for &caster in casters {
-            match kinds.get(caster) {
-                Ok((.., true)) => throwers.plants.push(caster),
-                Ok((stands, true, false)) => {
-                    let place = stands.translation().to_array().map(f32::to_bits);
-                    throwers.levelled_at.push(place);
-                }
-                _ => throwers.steady.push(caster),
-            }
-        }
-        throwers.levelled_at.sort_unstable();
-        throwers.levelled_at.dedup();
-        throwers
-    }
-
     fn differ_from(&self, drawn: &Self) -> bool {
         self.steady != drawn.steady
             || self.levelled_at != drawn.levelled_at
@@ -82,6 +74,94 @@ impl Throwers {
     }
 }
 
+#[cfg(test)]
+impl Throwers {
+    pub(super) fn plants(&self) -> &[Entity] {
+        &self.plants
+    }
+
+    pub(super) fn has(&self, building: Entity) -> bool {
+        self.steady.contains(&building)
+    }
+}
+
+impl FarMap {
+    /// Why the map is drawn in this very picture, if so.
+    fn drawn_at_once(&self, throwers: &Throwers, new_mesh: Option<Redraw>) -> Option<Redraw> {
+        let others_throw = throwers
+            .differ_from(&self.thrown_by)
+            .then_some(Redraw::Throwers);
+        self.drawn_anew.or(new_mesh).or(others_throw)
+    }
+}
+
+/// What a picture has for one kept map.
+struct ForAMap {
+    throwers: Throwers,
+    /// Which of them are at another place than in the last picture, and where.
+    moved: Vec<(Entity, Vec3)>,
+    drawn_at_once: Option<Redraw>,
+}
+
+impl ForAMap {
+    fn of(map: &FarMap, casters: &[Entity], kinds: &Kinds, new_mesh: Option<Redraw>) -> Self {
+        let mut throwers = Throwers::default();
+        let mut moved = Vec::new();
+        let known = casters.iter().filter_map(|&caster| {
+            let kind = kinds.get(caster).ok()?;
+            Some((caster, kind))
+        });
+        for (caster, (stands, mesh, has_levels, is_plant)) in known {
+            let place = stands.translation();
+            if stands.is_changed() {
+                moved.push((caster, place));
+            }
+            throwers.meshes.push(mesh.id());
+            if is_plant {
+                throwers.plants.push(caster);
+            } else if has_levels {
+                throwers
+                    .levelled_at
+                    .push(place.to_array().map(f32::to_bits));
+            } else {
+                throwers.steady.push(caster);
+            }
+        }
+        throwers.levelled_at.sort_unstable();
+        throwers.levelled_at.dedup();
+        Self {
+            drawn_at_once: map.drawn_at_once(&throwers, new_mesh),
+            throwers,
+            moved,
+        }
+    }
+}
+
+impl FarMaps {
+    /// The first sign that a kept map may show something wrongly, if there is any.
+    fn sign_of_change(&self, picture: &[ForAMap], signs: &Signs) -> Option<Sign> {
+        let any_map = |has: &dyn Fn(&FarMap, &ForAMap) -> bool| {
+            self.maps
+                .iter()
+                .zip(picture)
+                .any(|(map, new)| has(map, new))
+        };
+        if self.calm.last_eye() != signs.eye() {
+            Some(Sign::Eye)
+        } else if self.city_is_arriving() {
+            Some(Sign::CityArrives)
+        } else if any_map(&|_, new| new.drawn_at_once.is_some()) {
+            Some(Sign::DrawnAtOnce)
+        } else if any_map(&|map, new| new.throwers != map.thrown_by) {
+            Some(Sign::OtherThrowers)
+        } else if any_map(&|_, new| signs.one_moves_in_sight(&new.moved)) {
+            Some(Sign::OneMoves)
+        } else {
+            signs.renderer_waited().then_some(Sign::RendererWaits)
+        }
+    }
+}
+
 /// Comes before anyone changes Bevy's lists for the picture. Only a test's app has no meshes: this is
 /// skipped there, and no map stands.
 pub(super) fn decide_which_maps_stand(
@@ -90,6 +170,7 @@ pub(super) fn decide_which_maps_stand(
     mut far: ResMut<FarMaps>,
     suns: Query<&CascadesVisibleEntities>,
     kinds: Kinds,
+    signs: Signs,
     If(mut meshes): If<MessageReader<AssetEvent<Mesh>>>,
 ) {
     far.count_the_picture(ready(city));
@@ -113,22 +194,23 @@ pub(super) fn decide_which_maps_stand(
         far.let_go();
         return;
     };
-    let routine = far.routine();
     let far_lists = lists.iter().skip(FIRST_KEPT);
-    for (kept, (map, list)) in far.maps.iter_mut().zip(far_lists).enumerate() {
-        let throwers = Throwers::of(&list.entities, &kinds);
-        let others_throw = throwers
-            .differ_from(&map.thrown_by)
-            .then_some(Redraw::Throwers);
-        let why = map
-            .drawn_anew
-            .or(new_mesh)
-            .or(others_throw)
-            .or(routine[kept]);
+    let picture: Vec<ForAMap> = far
+        .maps
+        .iter()
+        .zip(far_lists)
+        .map(|(map, list)| ForAMap::of(map, &list.entities, &kinds, new_mesh))
+        .collect();
+    let sign = far.sign_of_change(&picture, &signs);
+    far.calm
+        .count_the_picture(sign, signs.eye(), signs.picture_took());
+    let routine = far.routine();
+    for (kept, (map, new)) in far.maps.iter_mut().zip(picture).enumerate() {
+        let why = new.drawn_at_once.or(routine[kept]);
         map.stands = why.is_none();
         if let Some(why) = why {
             redraws.count(kept, why);
-            map.thrown_by = throwers;
+            map.thrown_by = new.throwers;
         }
     }
 }
@@ -138,9 +220,7 @@ mod tests {
     use super::{
         super::{
             FIRST_PICTURES, PICTURES_A_ROUND, PICTURES_AT_REST,
-            tests::{
-                BOTH, FAR_EAST, NOTHING, Scene, assert_both_are_kept_once_at_rest, both, eye_on,
-            },
+            tests::{FAR_EAST, NOTHING, Scene, assert_both_are_kept_once_at_rest, both, eye_on},
         },
         *,
     };
@@ -284,22 +364,6 @@ mod tests {
         assert_eq!(scene.picture(), NOTHING);
         far.into_iter().for_each(|mesh| scene.remove(mesh));
         assert_eq!(scene.picture(), both(Redraw::Throwers));
-    }
-
-    #[test]
-    fn over_eighty_still_pictures_each_map_is_drawn_ten_times_and_never_both() {
-        let mut scene = Scene::at_rest();
-        let mut drawn = Vec::new();
-        for _ in 0..80 {
-            let picture = scene.picture();
-            assert!(picture.len() <= 1, "{picture:?}");
-            drawn.extend(picture);
-        }
-        for map in BOTH {
-            let turns = drawn.iter().filter(|&&turn| turn == (map, Redraw::Turn));
-            assert_eq!(turns.count(), 10, "map {map}");
-        }
-        assert_eq!(drawn.len(), 20);
     }
 
     /// At first they are Bevy's own, then both are kept and still drawn.

@@ -9,9 +9,9 @@
 //! - **Drawn at once**, in the same picture, when anything it was drawn from changes: [`Redraw`] has
 //!   the reasons. What throws shadows into a map is compared by [`Throwers`]. A map that has to be
 //!   laid anew waits for the view to rest, and the picture takes Bevy's own map until it does.
-//! - **Drawn in turn.** For what moves slowly in its place (wind, wheels, steam) each map is drawn
-//!   every eighth picture, the two never in the same one. Whatever [`Throwers`] cannot see is put
-//!   right then too.
+//! - **Drawn in turn**, every eighth picture and the two never in the same one, while anything
+//!   changes and for a while after: that puts right whatever [`Throwers`] cannot see and whatever
+//!   was not ready. Then the maps rest until the next change. `far_maps/unrest.rs` tells which is so.
 //! - **The whole square.** A kept map outlives the view it was drawn in, so what the picture sees must
 //!   not choose its casters: `caster_planes.rs` and `gardens/shadow_maps.rs` ask [`FarMaps::keeps`]
 //!   and leave such a map alone.
@@ -26,12 +26,14 @@
 //!   a thing would say "not in a kept map" by a marker of its own, and [`decide_which_maps_stand`]
 //!   would take it off the lists of the kept maps.
 //! - **Its parts:** where a kept map lies (`far_maps/square.rs`), what throws into it and whether it
-//!   stands (`far_maps/throwers.rs`), and the render world's step (`far_maps/standing.rs`).
+//!   stands (`far_maps/throwers.rs`), how long the turns go on (`far_maps/unrest.rs`), and the
+//!   render world's step (`far_maps/standing.rs`).
 //! - **`gt_*`.** None fits: `gt_gpu` sizes the shadow maps, and no template crate draws them.
 
 mod square;
 mod standing;
 mod throwers;
+mod unrest;
 
 use std::{
     array,
@@ -54,6 +56,7 @@ use self::{
     square::{Candidate, Kept, lay_the_far_maps, learn_the_citys_box},
     standing::{Standing, leave_standing_maps_alone, take_over_which_maps_stand},
     throwers::{Throwers, decide_which_maps_stand},
+    unrest::{Calm, WaitingCasters, tell_of_waiting_casters},
 };
 use super::{TODAYS_CASCADES, sun_penumbra::stretch_the_cascades_along_the_rays};
 use crate::AppState;
@@ -62,7 +65,7 @@ use crate::AppState;
 const FIRST_KEPT: usize = 2;
 const KEPT: usize = TODAYS_CASCADES - FIRST_KEPT;
 
-/// Each kept map has its turn once in so many pictures.
+/// Until the maps rest, each has its turn once in so many pictures.
 const PICTURES_A_ROUND: u32 = 8;
 /// The picture of the round in which each kept map has its turn.
 const TURNS: [u32; KEPT] = [0, PICTURES_A_ROUND / 2];
@@ -75,8 +78,11 @@ const PICTURES_AT_REST: u32 = 4;
 
 pub(super) fn add(app: &mut App) {
     let redraws = Redraws::default();
+    let waiting_casters = WaitingCasters::default();
     app.init_resource::<FarMaps>()
+        .init_resource::<Time<Real>>()
         .insert_resource(redraws.clone())
+        .insert_resource(waiting_casters.clone())
         .add_systems(OnExit(AppState::Home), forget_the_far_maps)
         .add_systems(
             PostUpdate,
@@ -98,12 +104,16 @@ pub(super) fn add(app: &mut App) {
         render_app
             .init_resource::<Standing>()
             .insert_resource(redraws)
+            .insert_resource(waiting_casters)
             .add_systems(ExtractSchedule, take_over_which_maps_stand)
             .add_systems(
                 Render,
-                leave_standing_maps_alone
-                    .in_set(RenderSystems::PrepareViews)
-                    .after(prepare_lights),
+                (
+                    leave_standing_maps_alone
+                        .in_set(RenderSystems::PrepareViews)
+                        .after(prepare_lights),
+                    tell_of_waiting_casters.in_set(RenderSystems::Cleanup),
+                ),
             );
     }
 }
@@ -134,7 +144,7 @@ pub(crate) enum Redraw {
     Throwers,
     /// The city has only just arrived, or not yet.
     Arriving,
-    /// Its turn, for what moves in its place.
+    /// Its turn, while the maps do not rest yet.
     Turn,
     /// The shadow texture is another one, which holds nothing yet.
     Texture,
@@ -172,6 +182,7 @@ pub(in crate::home) struct FarMaps {
     drawn_for: Option<SunAndView>,
     /// Counted from the city's arrival.
     pictures: u32,
+    calm: Calm,
     /// The box round the city's parts in the world, made once when they are known.
     city: Option<Aabb3d>,
 }
@@ -214,13 +225,18 @@ impl FarMaps {
         };
     }
 
-    /// Why each map would be drawn in this picture though nothing has changed.
+    fn city_is_arriving(&self) -> bool {
+        self.pictures <= FIRST_PICTURES
+    }
+
+    /// Why each map would be drawn in this picture though it shows nothing new.
     fn routine(&self) -> [Option<Redraw>; KEPT] {
         TURNS.map(|turn| {
-            if self.pictures <= FIRST_PICTURES {
+            if self.city_is_arriving() {
                 Some(Redraw::Arriving)
             } else {
-                (self.pictures % PICTURES_A_ROUND == turn).then_some(Redraw::Turn)
+                let has_its_turn = self.pictures % PICTURES_A_ROUND == turn;
+                (has_its_turn && !self.calm.has_settled()).then_some(Redraw::Turn)
             }
         })
     }
@@ -258,6 +274,8 @@ fn forget_the_far_maps(mut far: ResMut<FarMaps>) {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use bevy::{
         camera::primitives::Aabb,
         light::{Cascades, DirectionalLightShadowMap, LightPlugin, cascade::Cascade},
@@ -335,7 +353,15 @@ mod tests {
                     PreviewSun,
                 ))
                 .id();
-            Self { app, sun, view }
+            let mut scene = Self { app, sun, view };
+            scene.each_picture_takes(Duration::from_millis(100));
+            scene
+        }
+
+        /// Nothing else moves this clock in a test, so each picture finds the same step.
+        pub(super) fn each_picture_takes(&mut self, time: Duration) {
+            let mut clock = self.app.world_mut().resource_mut::<Time<Real>>();
+            clock.advance_by(time);
         }
 
         /// Long after the city has arrived, and before the next turn of either map.
