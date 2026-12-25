@@ -168,6 +168,10 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 - [ ] **[agent3]** **On macOS the clouds shade nothing, and nothing says so.** `home/art/weather/cloud_shade.rs`. S. Bevy 0.20.1 leaves a sun's pattern out where binding arrays are unusable (`clustered_decals_are_usable` in its `decal/clustered.rs`), but the row stays lit and the moon still dims. From reading, not from a run. Wanted: the row grey there, with its reason.
 - [ ] **[agent3]** **Two small steps of the city's clouds.** `home/art/weather/{sea,cloud_shade}.rs`. S. The upper cloud opens a little (0.35 to 0.26) as a storm begins on a clouded day, which only the playtest key does today; and coming back from F3 on a clouded night can show the moon at its full light for one frame. From reading, not from a run.
 
+### The sphere's planets (agent3, 25/12/2026)
+
+- [ ] **[agent3]** **Look at the turning sun, planets and rolling wheels in a film before they ship.** `data/home/turning.ron`. S. The whole city must look calm: the ivory planet's moon goes round in 9 s and the sun in 25. Too restless: make those times longer, they are data. `task/planets-turn` belongs with the city copy that holds the planets; with an older city the game warns of the rows that city lacks. See: a film of 60 s from 30 m, 130 m and 400 m.
+
 ### Fine stone grain (agent3, 24/12/2026)
 
 - [ ] **[agent3]** **One shared type for the On/Off rows of the Game tab.** `home/art/stone/{joints,grain}.rs` and about seven more repeat the enum, its stored words, the unknown value's warning, the row and its condition almost word for word. M. Found by the review of `stone-grain`.

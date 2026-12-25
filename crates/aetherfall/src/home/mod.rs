@@ -37,6 +37,7 @@ mod art {
         reason = "pilot preparation and live LOD updates await the retained baseline"
     )]
     mod pilot;
+    mod planets;
     pub(super) mod registration;
     pub(super) mod sky;
     #[path = "weather/storm.rs"]

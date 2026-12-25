@@ -6,6 +6,9 @@
 //! - **When.** Its angle follows from [`WeatherClock`]'s time alone. So a part that streams in later
 //!   stands right at once, a film's frame always shows the same angle, and Pause, Settings and
 //!   Reduce Motion hold it with the steam and the wind.
+//! - **One on another.** A part inside another part rides on it: the ringed planet's wheels turn in
+//!   a carriage that goes round the sphere. The model keeps still nodes from standing beside such a
+//!   part, for the report below would name them.
 //! - **No silent failure.** Once the city is drawn, a part of the table that the city lacks and a
 //!   node beside the turning ones that the table lacks are each warned of. A release without any
 //!   turning part is no fault and is logged once.
@@ -345,8 +348,13 @@ mod tests {
         let file: TurningFile = ron::from_str(TURNING_RON).unwrap();
         for module in &file.modules {
             let is_sphere = module.name == "armillary";
-            let expected_s = if is_sphere { 40.0..=360.0 } else { 1.0..=12.0 };
             for part in &module.parts {
+                let goes_round_it = part.node.starts_with("orbit-") || part.node == "solar-cage";
+                let expected_s = match (is_sphere, goes_round_it) {
+                    (true, true) => 40.0..=360.0,
+                    (true, false) => 3.0..=25.0,
+                    (false, _) => 1.0..=12.0,
+                };
                 assert!(expected_s.contains(&part.turn_s), "{}", part.node);
             }
         }
@@ -374,7 +382,7 @@ mod tests {
         let planets = planets();
         let (inner_m, inner) = &planets[0];
 
-        assert_eq!(planets.len(), 3);
+        assert_eq!(planets.len(), 4);
         for (radius_m, part) in &planets {
             let by_kepler_s = inner.turn_s * (radius_m / inner_m).powf(1.5);
             assert_eq!(part.way, Way::Forward, "{}", part.node);
@@ -400,6 +408,40 @@ mod tests {
                 planet.node
             );
         }
+    }
+
+    /// How far a point of a part goes in one second of the shipped table.
+    fn a_seconds_way(node: &str, point: Vec3) -> Vec3 {
+        let part = TurningParts::shipped().of_node(node).unwrap();
+        let [start, later] = [0, 1].map(|second| part.rotation(Duration::from_secs(second)));
+        later * start.inverse() * point - point
+    }
+
+    #[test]
+    fn the_ringed_planets_wheels_roll_on_their_rails_and_do_not_slide() {
+        const WHEEL_M: f32 = 0.555;
+        const OUTER_RAIL_M: f32 = 33.985;
+        const INNER_RAIL_M: f32 = 32.415;
+        let turn_s = |node: &str| {
+            let part = TurningParts::shipped().of_node(node).unwrap();
+            part.turn.as_secs_f32()
+        };
+
+        for (wheel, rail_m) in [
+            ("wheel-33-1", OUTER_RAIL_M),
+            ("wheel-33-2", OUTER_RAIL_M),
+            ("wheel-33-3", INNER_RAIL_M),
+            ("wheel-33-4", INNER_RAIL_M),
+        ] {
+            let rolls_in_s = turn_s("orbit-33") * WHEEL_M / rail_m;
+            let slides = turn_s(wheel) / rolls_in_s - 1.0;
+            let top_goes_east = a_seconds_way(wheel, Vec3::Y * WHEEL_M).x > 0.0;
+
+            assert!(slides.abs() < 0.01, "{wheel}: {slides}");
+            assert!(top_goes_east, "{wheel} rolls backwards");
+        }
+        let carriage_south_of_the_axis = Vec3::Z * OUTER_RAIL_M;
+        assert!(a_seconds_way("orbit-33", carriage_south_of_the_axis).x > 0.0);
     }
 
     #[test]
@@ -512,6 +554,28 @@ mod tests {
         assert!(drawn.abs_diff_eq(rotation(&app, late), NEAR), "{drawn}");
         let other = stream_in(&mut app, "south-works");
         assert_eq!(rotation(&app, other), Quat::IDENTITY);
+    }
+
+    #[test]
+    fn a_part_inside_a_part_rides_on_it_and_turns_as_well() {
+        const FROM_THE_AXIS: Vec3 = Vec3::new(1.176, -8.1, 33.985);
+        let scratch = Scratch::new("turning-nested");
+        let mut app = live_home_app(&scratch, |_| {});
+        let carriage = stream_in(&mut app, "orbit-33");
+        let place = Transform::from_translation(FROM_THE_AXIS);
+        let wheel = (Name::new("wheel-33-1"), place, ChildOf(carriage));
+        let wheel = app.world_mut().spawn(wheel).id();
+        for _ in 0..5 {
+            app.update();
+        }
+
+        let [round_the_axis, on_its_axle] = [carriage, wheel].map(|part| rotation(&app, part));
+        let drawn = app.world().get::<GlobalTransform>(wheel).unwrap();
+        let place = round_the_axis * FROM_THE_AXIS;
+        let pose = round_the_axis * on_its_axle;
+        assert_ne!(on_its_axle, Quat::IDENTITY);
+        assert!(drawn.translation().abs_diff_eq(place, 1e-3), "{drawn:?}");
+        assert!(drawn.rotation().abs_diff_eq(pose, NEAR), "{drawn:?}");
     }
 
     #[test]
