@@ -1066,6 +1066,50 @@ def roofs_with(name=ROOF, matrix=ROOFS[0][1], roofs=ROOFS):
     return roof_glb(*roof_nodes(((name, matrix), *roofs[1:])))
 
 
+LANTERNS_PART = "stair-lanterns"
+POSTED = tuple(f"stair-lantern-{distance}" for distance in ("near", "middle", "far"))
+HEADS = tuple(f"stair-lantern-head-{distance}" for distance in ("near", "middle", "far"))
+BRACKET = "stair-lantern-bracket"
+# Turns about the upright axis, as quaternions: none, a quarter and a half.
+AHEAD, QUARTER, HALF = [0, 0, 0, 1], [0, 0.5 ** 0.5, 0, 0.5 ** 0.5], [0, 1, 0, 0]
+
+
+def lantern_node(mesh, number, turn=AHEAD, size=1):
+    """A lantern's node. The lanterns stand in a row, three metres apart."""
+    return {"name": f"{mesh}-{number:02}", "mesh": mesh, "translation": [3 * number, 5, 0],
+            "rotation": list(turn), "scale": [size] * 3}
+
+
+def lantern_nodes(tier):
+    """The 87 lanterns of `tier`: each second one a head without a post and smaller, the first
+    with a bracket, which reaches the other way, and the last turned a quarter."""
+    nodes = [lantern_node(BRACKET, 1, HALF)]
+    for number in range(1, 88):
+        levels = POSTED if number % 2 else HEADS
+        nodes += [lantern_node(mesh, number, QUARTER if number == 87 else AHEAD,
+                               1 if number % 2 else 0.58)
+                  for mesh in (levels if tier == "detail" else levels[-1:])]
+    return nodes
+
+
+# Every mesh is a cube of one metre from its node's place on. The bracket's half turn takes it to
+# 2..3 east and -1..0 south, the last lantern's quarter turn takes that to -1..0 south.
+LANTERNS_BOUNDS = {"min": [2, 5, -1], "max": [262, 6, 1]}
+# One triangle a level, and one for the bracket.
+LANTERN_TRIANGLES = {"detail": 3 * 87 + 1, "distance": 87 + 1}
+
+
+def lantern_glb(nodes):
+    """The lanterns part of `nodes`, whose meshes are given by their names."""
+    meshes = sorted({node["mesh"] for node in nodes})
+    return positioned(1, mesh_names=meshes,
+                      nodes=[dict(node, mesh=meshes.index(node["mesh"])) for node in nodes])
+
+
+def lantern_tiers():
+    return {tier: lantern_glb(lantern_nodes(tier)) for tier in release.TIERS}
+
+
 def with_mesh_spanning(raw, mesh, low, high):
     """`raw` whose mesh number `mesh` has vertices of its own, from `low` to `high`."""
     size, = struct.unpack_from("<I", raw, 12)
@@ -1085,9 +1129,11 @@ def added_row(put, part, tiers, registered):
     """The register's row of `part`, one beside the 191, whose files are `tiers`."""
     row = {"id": part, "translation": registered.get("translation", [0, 0, 0]),
            "bounds": registered["bounds"]}
+    triangles = registered["triangles"]
     for tier, raw in tiers.items():
         name = f"modules/{tier}/{part}.glb"
-        row[tier] = dict(put(name, raw), file="../" + name, triangles=registered["triangles"])
+        row[tier] = dict(put(name, raw), file="../" + name,
+                         triangles=triangles[tier] if isinstance(triangles, dict) else triangles)
     return row
 
 
@@ -1106,7 +1152,8 @@ class SyntheticCity(unittest.TestCase):
     def build(self, *, rc04=None, registered_rc04=None, maps=None, bindings=None, first=None,
               models=None, roofs=None, exclusions=None, sums=None, form=None, reliefs=None,
               fall=None, grains=None, windows=None, registered_windows=None,
-              barrel_roofs=None, registered_barrel_roofs=None, renamed=None):
+              barrel_roofs=None, registered_barrel_roofs=None, lanterns=None,
+              registered_lanterns=None, renamed=None):
         """Writes the city and returns its Version, pinned on its own bytes. `rc04` is the detail
         file on disk (a KTX2 one by default); the register names `registered_rc04`, which
         defaults to those same bytes. `maps` names the shared maps and their bytes (R6 has 37),
@@ -1116,8 +1163,9 @@ class SyntheticCity(unittest.TestCase):
         and no model names, `grains` its grain maps, listed alike, and `fall` the files of
         water/fall. `windows` holds the window part's file of each tier, and `registered_windows`
         replaces its registered bounds or triangle count; `barrel_roofs` and
-        `registered_barrel_roofs` do the same for the roofs part. `renamed` registers either of
-        those two under another part ID."""
+        `registered_barrel_roofs` do the same for the roofs part, `lanterns` and
+        `registered_lanterns` for the stair lanterns'. `renamed` registers any of those three
+        under another part ID."""
         city = self.root / f"city-{len(list(self.root.iterdir()))}"
         self.city = city
         pins = {}
@@ -1181,7 +1229,9 @@ class SyntheticCity(unittest.TestCase):
         added = ((WINDOWS_PART, windows, registered_windows,
                   {"bounds": WINDOWS_BOUNDS, "triangles": PLACED_TRIANGLES}),
                  (ROOFS_PART, barrel_roofs, registered_barrel_roofs,
-                  {"bounds": ROOFS_BOUNDS, "triangles": ROOF_TRIANGLES}))
+                  {"bounds": ROOFS_BOUNDS, "triangles": ROOF_TRIANGLES}),
+                 (LANTERNS_PART, lanterns, registered_lanterns,
+                  {"bounds": LANTERNS_BOUNDS, "triangles": LANTERN_TRIANGLES}))
         for part, tiers, changed, as_built in added:
             if tiers:
                 registered = as_built | (changed or {})
@@ -2695,9 +2745,8 @@ class TallWindows(SyntheticCity):
                           if getattr(form, field) != getattr(r8e, field)}, {"window_part"})
 
 
-class BarrelRoofs(SyntheticCity):
-    """R8e with windows and roofs has one more part again: 31 copper barrel roofs, stood by
-    turned nodes as the windows are."""
+class RoofedCity(SyntheticCity):
+    """Builds the city with tall windows and copper barrel roofs."""
 
     def build_roofs(self, raw=None, **changes):
         changes.setdefault("barrel_roofs", both_tiers(raw or roof_glb(*roof_nodes())))
@@ -2716,6 +2765,11 @@ class BarrelRoofs(SyntheticCity):
 
     def part_5_row(self, **heights):
         return roof_row("part-5", [8, 1, -8], **heights)
+
+
+class BarrelRoofs(RoofedCity):
+    """R8e with windows and roofs has one more part again: 31 copper barrel roofs, stood by
+    turned nodes as the windows are."""
 
     def refuse_roofs(self, reason, raw=None, **changes):
         self.build_roofs(raw, **changes)
@@ -2984,6 +3038,184 @@ class BarrelRoofs(SyntheticCity):
         form, windows = release.R8E_ROOFS_FORM, release.R8E_WINDOWS_FORM
         self.assertEqual({field for field in form._fields
                           if getattr(form, field) != getattr(windows, field)}, {"roof_part"})
+
+
+class StairLanterns(RoofedCity):
+    """R8e with windows, roofs and stair lanterns has one more part again: the owner's 87
+    lanterns, each node one level of one lantern or the bracket under it."""
+
+    def build_lanterns(self, tiers=None, **changes):
+        changes.setdefault("lanterns", tiers or lantern_tiers())
+        changes.setdefault("form", release.R8E_LANTERNS_FORM)
+        return self.build_roofs(**changes)
+
+    def refuse_lanterns(self, reason, tiers=None, **changes):
+        self.build_lanterns(tiers, **changes)
+        self.refuse_draft(reason)
+
+    def refuse_changed(self, reason, change, tier="detail"):
+        """The lanterns, the nodes of `tier` changed by `change`, are refused for `reason`."""
+        nodes = lantern_nodes(tier)
+        change(nodes)
+        self.refuse_lanterns(reason, lantern_tiers() | {tier: lantern_glb(nodes)})
+
+    def refuse_lantern_1(self, reason, **stand):
+        """The three levels of lantern 01, all stood by `stand`, are refused for `reason`."""
+        def change(nodes):
+            for node in nodes[1:4]:
+                node.update(stand)
+
+        self.refuse_changed(reason, change)
+
+    def test_a_right_lanterns_part_passes_and_is_pinned_by_its_own_bytes(self):
+        pinned = self.build_lanterns()
+        draft = release.draft_version(self.city)
+        # The turned lanterns' bounds are the registered ones but for rounding.
+        self.assertEqual(draft, pinned._replace(sums=None, distance_bounds=draft.distance_bounds))
+        self.assertEqual(self.check_draft(), pinned.sums)
+        # The 443 files with windows and roofs and the two tiers of the lanterns.
+        self.assertEqual((pinned.part_count, pinned.file_count), (194, 445))
+
+    def test_the_command_names_the_form_with_stair_lanterns(self):
+        self.build_lanterns()
+        status, out, errors = self.run_main()
+        self.assertEqual((status, errors), (0, ""))
+        self.assertIn("194 paired rows by R8e's form with windows, roofs and stair lanterns",
+                      out.split("\n", 1)[0])
+
+    def test_a_level_missing_or_doubled_is_refused(self):
+        reason = "lantern 01: not one level each for near, middle, far"
+        self.refuse_changed(reason, lambda nodes: nodes.pop(2))
+        self.refuse_changed(reason, lambda nodes: nodes.append(dict(nodes[1])))
+
+    def test_the_distance_model_holds_the_far_level_alone(self):
+        self.refuse_changed("lantern 01: not one level each for far$",
+                            lambda nodes: nodes.append(lantern_node(POSTED[0], 1)), "distance")
+
+    def test_the_part_holds_the_lanterns_1_to_87(self):
+        def one_more(nodes):
+            nodes += [lantern_node(mesh, 88) for mesh in POSTED]
+
+        for case, change in (("86", lambda nodes: nodes.__delitem__(slice(-3, None))),
+                             ("88", one_more)):
+            with self.subTest(case=case):
+                self.refuse_changed("not the lanterns 01 to 87", change)
+
+    def test_a_lantern_has_a_post_at_every_distance_or_at_none(self):
+        def headless(nodes):
+            nodes[1] = lantern_node(HEADS[0], 1)
+
+        self.refuse_changed("lantern 01: some levels have a post and some have none", headless)
+
+    def test_a_lantern_has_at_most_one_bracket(self):
+        self.refuse_changed("lantern 01: more than one bracket",
+                            lambda nodes: nodes.append(dict(nodes[0])))
+
+    def test_the_levels_of_a_lantern_stand_as_one(self):
+        for case, change in (("place", {"translation": [0, 5, 0]}), ("turn", {"rotation": QUARTER}),
+                             ("size", {"scale": [0.9] * 3})):
+            with self.subTest(case=case):
+                self.refuse_changed("lantern node stair-lantern-far-01: stands apart from the rest",
+                                    lambda nodes, change=change: nodes[3].update(change))
+
+    def test_a_bracket_stands_as_its_lantern_but_for_half_a_turn(self):
+        for case, change in (("place", {"translation": [0, 5, 0]}), ("turn", {"rotation": AHEAD}),
+                             ("a quarter turn", {"rotation": QUARTER}),
+                             ("size", {"scale": [0.9] * 3})):
+            with self.subTest(case=case):
+                self.refuse_changed("stair-lantern-near-01: stands apart from the rest",
+                                    lambda nodes, change=change: nodes[0].update(change))
+
+    def test_a_quaternion_and_its_negative_are_one_turn(self):
+        nodes = lantern_nodes("detail")
+        nodes[0]["rotation"] = [0, -1, 0, 0]
+        pinned = self.build_lanterns(lantern_tiers() | {"detail": lantern_glb(nodes)})
+        # The distance model still turns the bracket by the quaternion's negative.
+        self.assertEqual(self.check_draft(), pinned.sums)
+
+    def test_rounding_does_not_part_the_levels_of_a_lantern_turned_half_round(self):
+        tiers = {}
+        for tier in release.TIERS:
+            nodes = lantern_nodes(tier)
+            nodes[0]["rotation"] = AHEAD
+            for node, w in zip(nodes[1:4 if tier == "detail" else 2], (6e-17, -6e-17, 0)):
+                node["rotation"] = [0, 1, 0, w]
+            tiers[tier] = lantern_glb(nodes)
+        pinned = self.build_lanterns(tiers)
+        self.assertEqual(self.check_draft(), pinned.sums)
+
+    def test_a_leaning_lantern_is_refused(self):
+        for turn in ([0.1, 0, 0, 0.995], [0, 0.5, 0, 0.5], [0, 0, 1], None):
+            with self.subTest(turn=turn):
+                self.refuse_lantern_1("stair-lantern-near-01: not an upright turn", rotation=turn)
+
+    def test_a_stretched_giant_or_tiny_lantern_is_refused(self):
+        for size in ([1, 1.05, 1], [3] * 3, [0.4] * 3):
+            with self.subTest(size=size):
+                self.refuse_lantern_1("stair-lantern-near-01: not one size from 0.5 to 1.1",
+                                      scale=size)
+
+    def test_two_lanterns_do_not_stand_at_one_place(self):
+        def onto_the_third(nodes):
+            for node in nodes[4:7]:
+                node["translation"] = [9.4, 5, 0]
+
+        self.refuse_changed("lantern 03: stands at the place of lantern 02", onto_the_third)
+
+    def test_a_node_places_the_mesh_of_its_name(self):
+        self.refuse_changed("stair-lantern-near-01: does not place the mesh of its name",
+                            lambda nodes: nodes[1].update(mesh=POSTED[2]))
+
+    def test_a_strange_name_is_refused(self):
+        for name in ("lamp-01", "stair-lantern-near-1", "stair-lantern-near-\u0661\u0661",
+                     "stair-lantern-head-bracket-01"):
+            with self.subTest(name=name):
+                self.refuse_changed(f"lantern node {name}: no name of a stair lantern",
+                                    lambda nodes, name=name: nodes[1].update(name=name))
+
+    def test_a_node_holds_nothing_more(self):
+        self.refuse_changed("stair-lantern-near-01: its node does not hold just a name",
+                            lambda nodes: nodes[1].update(children=[2]))
+
+    def test_the_bounds_and_triangles_are_those_of_the_placed_meshes(self):
+        low = dict(LANTERNS_BOUNDS, max=[262, 5, 1])
+        self.refuse_lanterns("max bounds .*stair-lanterns.glb", registered_lanterns={"bounds": low})
+        self.refuse_lanterns("triangle count .*stair-lanterns.glb",
+                             registered_lanterns={"triangles": 7})
+
+    def test_both_tiers_stand_the_same_lanterns(self):
+        def second_moved(nodes):
+            nodes[2]["translation"] = [6, 5, 0.1]
+
+        reason = "nodes differ between the tiers stair-lanterns"
+        self.refuse_changed(reason, second_moved, "distance")
+        bracketed = lantern_glb([*lantern_nodes("distance"), lantern_node(BRACKET, 5, HALF)])
+        one_more = LANTERN_TRIANGLES["distance"] + 1
+        self.refuse_lanterns(reason, lantern_tiers() | {"distance": bracketed},
+                             registered_lanterns={
+                                 "triangles": LANTERN_TRIANGLES | {"distance": one_more}})
+
+    def test_no_window_or_roof_is_named_after_the_lanterns(self):
+        name = f"{LANTERNS_PART}.roof-0"
+        self.refuse_lanterns(f"roof {name}: not HOUSE.roof-N of a house of the register",
+                             barrel_roofs=both_tiers(roofs_with(name=name)))
+
+    def test_the_form_with_stair_lanterns_needs_all_three_parts(self):
+        for lacking in (WINDOWS_PART, ROOFS_PART, LANTERNS_PART):
+            with self.subTest(lacking=lacking):
+                self.refuse("paired inventory", self.build_lanterns(renamed={lacking: "cellar"}))
+
+    def test_the_form_with_roofs_still_refuses_the_lanterns_part(self):
+        self.refuse("paired inventory", self.build_lanterns(form=release.R8E_ROOFS_FORM))
+
+    def test_only_the_form_with_stair_lanterns_holds_them_and_it_holds_no_pins(self):
+        for version in (release.original(), *release.COMPRESSED.values(), release.R8_FORM,
+                        release.R8E_FORM, release.R8E_WINDOWS_FORM, release.R8E_ROOFS_FORM):
+            with self.subTest(version=version.name):
+                self.assertIsNone(version.lantern_part)
+        form, roofs = release.R8E_LANTERNS_FORM, release.R8E_ROOFS_FORM
+        self.assertEqual({field for field in form._fields
+                          if getattr(form, field) != getattr(roofs, field)}, {"lantern_part"})
 
 
 def data_home():

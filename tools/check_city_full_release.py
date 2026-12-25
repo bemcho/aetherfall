@@ -201,6 +201,15 @@ ROOF_COUNT = 31
 ROOF_LEVEL_SPREAD_M = 0.2
 ROOFS_APART_M = 0.5  # Nearer than this, two roofs are one roof laid twice.
 MATRIX_TOLERANCE = 1e-4
+# The part of the owner's stair lanterns. Each node places one level mesh of one lantern, or the
+# stone bracket under it, by a translation, an upright turn and one size.
+LANTERN_PART = "stair-lanterns"
+LANTERN_NAME = re.compile(
+    r"(?P<mesh>stair-lantern-(?:(?P<head>head-)?(?P<distance>near|middle|far)|bracket))"
+    r"-(?P<number>[0-9]{2})")
+LANTERN_COUNT = 87
+LANTERN_SIZES = (0.5, 1.1)  # The smallest and the largest a lantern may stand.
+LANTERNS_APART_M = 0.5  # Nearer than this, two lanterns are one lantern laid twice.
 
 
 class VolumeLayout(NamedTuple):
@@ -272,6 +281,7 @@ class Version(NamedTuple):
     fall_maps: Mapping = MappingProxyType({})  # by name from the city's root, their layouts
     window_part: Optional[str] = None  # the part of turned windows, beside the RC_PARTS
     roof_part: Optional[str] = None  # the part of turned barrel roofs, beside them too
+    lantern_part: Optional[str] = None  # the part of the stair lanterns, beside them too
 
     @property
     def turned_parts(self):
@@ -279,15 +289,22 @@ class Version(NamedTuple):
         return frozenset(filter(None, (self.window_part, self.roof_part)))
 
     @property
+    def added_parts(self):
+        """Every part beside the RC_PARTS."""
+        return self.turned_parts | frozenset(filter(None, (self.lantern_part,)))
+
+    @property
     def part_count(self):
-        return RC_PARTS + len(self.turned_parts)
+        return RC_PARTS + len(self.added_parts)
 
     def rules_of(self, part, ids):
         """The rules for the model of `part` in a register whose part IDs are `ids`."""
         if part in self.turned_parts:
             boxes = partial(turned_boxes, kind=TURNED_KINDS[part],
-                            houses=set(ids) - self.turned_parts)
+                            houses=set(ids) - self.added_parts)
             return PartRules(ktx2_model, boxes, turned_places, placed_indices)
+        if part == self.lantern_part:
+            return PartRules(r8_model, lantern_boxes, lantern_places, placed_indices)
         return PartRules(self.model_audit, self.part_boxes, self.tier_places, mesh_indices)
 
     @property
@@ -305,6 +322,8 @@ class Version(NamedTuple):
 
     @property
     def form_name(self):
+        if self.lantern_part:
+            return "R8e's form with windows, roofs and stair lanterns"
         if self.roof_part:
             return "R8e's form with windows and roofs"
         if self.window_part:
@@ -617,6 +636,112 @@ def turned_boxes(doc, name, kind, houses):
     require_turned_nodes(doc, name, kind, houses)
     kind.require_together(doc, name)
     return [box for index in scene_nodes(doc) for box in stood_boxes(doc, index)]
+
+
+def one_turn(up, w):
+    """The quaternion of a turn about the upright axis. It and its negative are one turn, written
+    here with the first of w and `up` that is not 0 above it. A w that rounding made is 0."""
+    leading = up if abs(w) <= MATRIX_TOLERANCE else w
+    return (0, up, 0, w) if leading > 0 else (0, -up, 0, -w)
+
+
+def lantern_stand(node, label):
+    """Where a node stands, how it is turned and its size."""
+    require(set(node) == {"name", "mesh", "translation", "rotation", "scale"},
+            f"{label}: its node does not hold just a name, a mesh and its stand")
+    vector(node["translation"])
+    vector(node["scale"])
+    turn, size = node["rotation"], node["scale"]
+    require(isinstance(turn, list) and len(turn) == 4
+            and all(type(value) in (int, float) and math.isfinite(value) for value in turn)
+            and turn[0] == turn[2] == 0 and abs(math.hypot(*turn) - 1) <= MATRIX_TOLERANCE,
+            f"{label}: not an upright turn")
+    low, high = LANTERN_SIZES
+    require(size[0] == size[1] == size[2] and low <= size[0] <= high,
+            f"{label}: not one size from {low} to {high}")
+    return tuple(node["translation"]), one_turn(turn[1], turn[3]), size[0]
+
+
+def half_turned(stand):
+    """The stand of the bracket under a lantern: it reaches the other way, back to the wall."""
+    place, (_, up, _, w), size = stand
+    return place, one_turn(w, -up), size
+
+
+def same_stand(one, other):
+    """The same place and size, and turns that differ by rounding alone."""
+    return (one[0] == other[0] and one[2] == other[2]
+            and math.dist(one[1], other[1]) <= MATRIX_TOLERANCE)
+
+
+def lanterns_by_number(doc):
+    """Each lantern's nodes, as the matches of their names, and the one stand of its levels."""
+    named, stands = defaultdict(list), {}
+    for node in doc["nodes"]:
+        label = f"lantern node {node.get('name')}"
+        found = LANTERN_NAME.fullmatch(node.get("name", ""))
+        require(found, f"{label}: no name of a stair lantern")
+        mesh = node.get("mesh")
+        require(type(mesh) is int and 0 <= mesh < len(doc["meshes"])
+                and doc["meshes"][mesh].get("name") == found["mesh"],
+                f"{label}: does not place the mesh of its name")
+        stand = lantern_stand(node, label)
+        if not found["distance"]:
+            stand = half_turned(stand)
+        require(same_stand(stands.setdefault(found["number"], stand), stand),
+                f"{label}: stands apart from the rest of its lantern")
+        named[found["number"]].append(found)
+    return named, stands
+
+
+def require_whole_lantern(number, found, distances):
+    """One lantern: a level for each of `distances`, all with a post or all without, and at most
+    one bracket."""
+    levels = [name for name in found if name["distance"]]
+    require(sorted(name["distance"] for name in levels) == sorted(distances),
+            f"lantern {number}: not one level each for {', '.join(distances)}")
+    require(len({name["head"] for name in levels}) == 1,
+            f"lantern {number}: some levels have a post and some have none")
+    require(len(found) - len(levels) <= 1, f"lantern {number}: more than one bracket")
+
+
+def require_lanterns_apart(stands):
+    for (one, here), (other, there) in itertools.combinations(sorted(stands.items()), 2):
+        require(math.dist(here[0], there[0]) > LANTERNS_APART_M,
+                f"lantern {other}: stands at the place of lantern {one}")
+
+
+def lantern_boxes(doc, name):
+    """The form of the stair lanterns' part. The near model holds the three levels of each, the
+    distance model the far one alone."""
+    distances = DISTANCES if "/detail/" in name else DISTANCES[-1:]
+    named, stands = lanterns_by_number(doc)
+    require(sorted(named) == [f"{number:02}" for number in range(1, LANTERN_COUNT + 1)],
+            f"not the lanterns 01 to {LANTERN_COUNT}: {name}")
+    for number, found in named.items():
+        require_whole_lantern(number, found, distances)
+    require_lanterns_apart(stands)
+    require({node["mesh"] for node in doc["nodes"]} == set(range(len(doc["meshes"]))),
+            f"a mesh that no lantern places {name}")
+    return [box for node in doc["nodes"] for box in lantern_node_boxes(doc, node)]
+
+
+def lantern_node_boxes(doc, node):
+    """The box of each primitive that `node` places, where its stand puts it."""
+    place, turn, size = lantern_stand(node, node["name"])
+    # turned_matrix turns the other way round than a quaternion about the upright axis.
+    matrix = turned_matrix(-2 * math.atan2(turn[1], turn[3]), (size, size, size), place)
+    return [box_through(matrix, box)
+            for box in primitive_boxes(doc, doc["meshes"][node["mesh"]])]
+
+
+def lantern_places(raw, name):
+    """What the two tiers of the lanterns have alike: each one's stand, post and bracket."""
+    doc, _ = glb_chunks(raw, name)
+    named, stands = lanterns_by_number(doc)
+    return sorted((number, stands[number], any(one["head"] for one in found),
+                   any(not one["distance"] for one in found))
+                  for number, found in named.items())
 
 
 def index_count(doc, mesh):
@@ -1524,7 +1649,7 @@ def rc_payloads(paths, version=None):
                "rc-27-weigh-house-steps", "rc-64-inner-terrace-fragment", "south-stairs"}
     require(len(ids) == len(rows) == version.part_count
             and ids.keys().isdisjoint(retired | {"flow", "water"})
-            and ids.keys() >= version.turned_parts,
+            and ids.keys() >= version.added_parts,
             "RC-09 paired inventory")
     if version.roof_part:
         require_roof_row(ids[version.roof_part])
@@ -1689,6 +1814,8 @@ R8E_FORM = R8_FORM._replace(relief_families=RELIEF_FAMILIES, fall_maps=FALL_MAPS
 R8E_WINDOWS_FORM = R8E_FORM._replace(window_part=WINDOW_PART)
 # R8e with the tall windows and the copper barrel roofs on its houses.
 R8E_ROOFS_FORM = R8E_WINDOWS_FORM._replace(roof_part=ROOF_PART)
+# The same with the owner's stair lanterns in the places of the old ones.
+R8E_LANTERNS_FORM = R8E_ROOFS_FORM._replace(lantern_part=LANTERN_PART)
 R8_KTX2 = R8_FORM._replace(
     name="2c4e6706-r8-ktx2", pins=R8_KTX2_PINS,
     register="1897f39a470192e59a3c69fb91b1ee9c5e355cb9d58e07860ed2326a4a5b31d1",
@@ -1744,9 +1871,12 @@ def holds_part(city, part):
 
 
 def draft_form(city, maps):
-    """R8e's form with windows and roofs where the copy holds the roofs' part, and with tall
-    windows where it holds theirs alone. Otherwise R8e's form where the copy holds anything only
-    R8e has, so that half an R8e is judged as one and told what it lacks; otherwise R8's."""
+    """R8e's form with windows, roofs and stair lanterns where the copy holds the lanterns' part,
+    with windows and roofs where it holds the roofs' without them, and with tall windows where it
+    holds theirs alone. Otherwise R8e's form where the copy holds anything only R8e has, so that
+    half an R8e is judged as one and told what it lacks; otherwise R8's."""
+    if holds_part(city, LANTERN_PART):
+        return R8E_LANTERNS_FORM
     if holds_part(city, ROOF_PART):
         return R8E_ROOFS_FORM
     if holds_part(city, WINDOW_PART):
