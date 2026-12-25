@@ -3,7 +3,8 @@
 //!
 //! - **One name for many.** The ivory planet, its moon, the ringed planet with its hoop, and the
 //!   wheels under it are all named `planet-LEVEL`: their levels agree about equally closely.
-//! - **An older city.** Its planets have other names, so they draw at every distance.
+//! - **An older city.** Its planets are pieces of their rings' meshes, so they draw at every
+//!   distance.
 //! - **The switches.** They follow the same rule as the sun's (`sun.rs`).
 //! - **`gt_*`.** None fits: the template has no levels by distance.
 

@@ -3605,12 +3605,21 @@ class TurningSphere(SyntheticCity):
                 self.top.append(self.node(name)["children"].pop())
                 self.refuse(f"holder {name} .*not one level for each of {wanted}")
 
-    def test_nodes_that_hold_each_other_are_refused(self):
-        doc = {"nodes": [{"name": "orbit-33", "children": [1, 2]},
-                         {"name": "planet-33", "children": [0]},
-                         {"name": "wheels-33", "children": []}], "meshes": []}
-        with self.assertRaises(ValueError):
+    def test_a_holder_below_itself_is_refused(self):
+        self.node("wheels-33")["children"][-1] = self.index("orbit-33")
+        doc = {"nodes": self.nodes, "meshes": [{"name": name} for name in self.meshes]}
+        with self.assertRaisesRegex(ValueError, "holder wheels-33 .*: it holds"):
             release.node_boxes(doc, "sphere")
+
+    def test_a_planet_with_its_near_level_alone_is_refused(self):
+        for name in ("planet-21", "wheel-33-2", "sun"):
+            with self.subTest(name=name):
+                self.setUp()
+                node = self.node(name)
+                near, *others = node.pop("children")
+                node["mesh"] = self.nodes[near]["mesh"]
+                self.top += [near, *others]
+                self.refuse(f"node {name} sphere holds nothing")
 
 
 class PiecesWithLevels(LanternCity):

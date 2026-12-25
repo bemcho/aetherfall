@@ -1,7 +1,7 @@
 //! The levels of the two rails the outermost planet of the sphere on the Weigh House rolls on.
 //!
 //! - **Its distance.** Each level is one mesh round the sphere's axis, and the distance is measured
-//!   to that axis.
+//!   to the sphere's middle, 9 m over the rails.
 //! - **The switch.** It follows the same rule as the sun's (`sun.rs`).
 //! - **`gt_*`.** None fits: the template has no levels by distance.
 

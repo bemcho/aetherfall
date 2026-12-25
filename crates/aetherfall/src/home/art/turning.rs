@@ -453,14 +453,22 @@ mod tests {
         }
     }
 
-    /// The moon passes the planet's ring, which lies level round the sphere, high over it or low
-    /// under it, and clears its own planet's foot.
+    /// That the moon clears its planet, that planet's ring and arm, and the cage was measured on this
+    /// path. Another one must be measured again.
     #[test]
-    fn the_moons_path_leans_by_forty_degrees() {
+    fn the_moons_path_leans_as_far_and_the_way_it_was_measured() {
+        const PLANET_FROM_THE_AXIS: Vec3 = Vec3::new(-4.892, 0.0, 20.422);
         let moon = TurningParts::shipped().of_node("moon-21").unwrap();
+        let level_part = moon.axis.with_y(0.0);
         let leans_deg = moon.axis.angle_between(Vec3::Y).to_degrees();
+        let from_outwards_deg = level_part.angle_between(PLANET_FROM_THE_AXIS).to_degrees();
 
         assert!((leans_deg - 40.0).abs() < 0.5, "{leans_deg}");
+        assert!(
+            (from_outwards_deg - 60.0).abs() < 0.5,
+            "{from_outwards_deg}"
+        );
+        assert!(level_part.x > 0.0, "{level_part}");
         assert_eq!(moon.way, Way::Forward);
     }
 

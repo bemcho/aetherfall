@@ -219,8 +219,9 @@ STEP_PART = "flight-steps"
 NEAR_STEPS = f"modules/detail/{STEP_PART}.glb"
 LAMP_PART = "city-lamps"
 UNTURNED = [0, 0, 0, 1]
-# The only nodes that may hold others, by what they hold: the levels of one mesh, or nodes of just
-# these names. They are the wheels of the engine halls and the sphere on the Weigh House.
+# The only nodes of a part without turned copies that may hold others, by what they hold: the levels
+# of one mesh, or nodes of just these names. They are the wheels of the engine halls and the sphere
+# on the Weigh House.
 HOLDERS_OF_LEVELS = MappingProxyType({
     "north-flywheel": "flywheel-", "south-flywheel": "flywheel-",
     "armillary": "orbit-rails-", "sun": "sun-",
@@ -232,6 +233,8 @@ HOLDERS_OF_NODES = MappingProxyType({
     "wheels-33": frozenset({"wheel-33-1", "wheel-33-2", "wheel-33-3", "wheel-33-4"})})
 # The nodes that hold others beside a mesh of their own.
 HOLDERS_WITH_A_MESH = frozenset({"armillary", "orbit-21"})
+# The holders that hold nothing in an older city, where a mesh of their own is all they have.
+ONCE_ALONE = HOLDERS_WITH_A_MESH | {"north-flywheel", "south-flywheel"}
 # The ground reaches over the whole city. Uncut, all of it is drawn when a corner is in view. A
 # surface over both limits is uncut: R8e1 and R9's ground once cut have none, R9 as sealed has 54.
 GROUND_PARTS = frozenset({"island", "understory", "cliff", "street-slopes-and-retaining-edges"})
@@ -538,10 +541,13 @@ def require_holder(holder, nodes, meshes, name):
 
 
 def require_held(nodes, name):
-    """A node that belongs below a holder stands nowhere else."""
+    """A node that belongs below a holder stands nowhere else, and a node named as a holder is one."""
     for index, node in enumerate(nodes):
         above = [other.get("name") for other in nodes if index in other.get("children", ())]
         wanted = [holder for holder, held in HOLDERS_OF_NODES.items() if node.get("name") in held]
+        holds = {*HOLDERS_OF_LEVELS, *HOLDERS_OF_NODES} - ONCE_ALONE
+        require(node.get("name") not in holds or is_holder(node),
+                f"node {node.get('name')} {name} holds nothing")
         require(len(above) <= 1 and (not wanted or above == wanted),
                 f"node {node.get('name')} {name} stands below {above}")
 
@@ -565,7 +571,6 @@ def node_offsets(doc, name):
     for index in range(len(nodes)):
         if index not in held:
             stand(index, [0, 0, 0])
-    require(len(offsets) == len(nodes), f"nodes that hold each other {name}")
     return offsets
 
 

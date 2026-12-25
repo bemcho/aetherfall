@@ -1,9 +1,9 @@
 //! The levels of the sun in the sphere on the Weigh House. `turning.rs` turns the node that holds
 //! them.
 //!
-//! - **An older city.** Its sun has another name, so it draws at every distance.
+//! - **An older city.** Its sun is a piece of the armillary's mesh, so it draws at every distance.
 //! - **The switches.** Each lies where one part in a thousand of the simpler shape is as far off the
-//!   finer one as a drawn point is wide, at 1440 lines and a render scale of 2.
+//!   finest one as a drawn point is wide, at 1440 lines and a render scale of 2.
 //! - **`gt_*`.** None fits: the template has no levels by distance.
 
 use super::levels::{Family, Level};
