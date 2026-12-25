@@ -79,7 +79,7 @@ impl std::error::Error for TurningDataError {}
 
 /// How one node turns.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
-struct Turning {
+pub(in crate::home) struct Turning {
     axis: Dir3,
     turn: Duration,
     way: Way,
@@ -164,6 +164,18 @@ impl TurningParts {
     /// Whether the table accounts for a node of a turning module.
     fn knows(&self, name: &str) -> bool {
         self.of_node(name).is_some() || self.modules.iter().any(|module| module == name)
+    }
+}
+
+#[cfg(test)]
+impl Turning {
+    pub(in crate::home) fn a_wheel() -> Self {
+        Self {
+            axis: Dir3::Z,
+            turn: Duration::from_secs(10),
+            way: Way::Forward,
+            start_turns: 0.0,
+        }
     }
 }
 
