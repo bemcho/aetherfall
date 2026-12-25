@@ -1,5 +1,6 @@
 //! The levels of the kerbs between the alleys and the bare rock. The part `island` holds them in
-//! cells of 32 m, each as two meshes round the cell's middle: its stones, and one flat strip.
+//! cells of 32 m, each as two meshes round the cell's middle: its stones with their bits of bronze, and
+//! one strip with two sides and no bronze.
 //!
 //! - **Its names.** They end in the number of the cell.
 //! - **Only with a raised strip.** The strip draws alone far off, so its top must lie as high as the
