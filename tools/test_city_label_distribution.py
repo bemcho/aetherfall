@@ -778,9 +778,9 @@ class InstalledCity(unittest.TestCase):
         selected = []
         for expected, px, py, _, _ in rows:
             project = plots.opening_camera(SIZES[0], 2400, focus)
-            hit = first(project.ray(px, py), self.solids)
-            self.assertIsNotNone(hit, expected)
-            self.assertEqual(hit.owner, expected, hit)
+            for dx, dy in product((-2, 2, 0), repeat=2):
+                hit = first(project.ray(px+dx, py+dy), self.solids)
+                self.assertEqual(hit and hit.owner, expected, (dx, dy, hit))
             x, _, z = self.places[hit.owner]
             selected.append((hit.owner, px, py, x, z))
             focus = focus_at(self.grid, x, z)

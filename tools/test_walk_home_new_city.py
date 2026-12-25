@@ -32,7 +32,7 @@ MEMORY_LINES = {"memory": [SHOWN_MEMORY, SHOWN_MEMORY + EARLY, QUIT_MEMORY],
 PLACES = [
     ("bench_hall_1", "588:386", -141, 279),
     ("bench_hall_2", "596:344", -263, 235),
-    ("covenant_lamp", "724:359", -34, 244),
+    ("covenant_lamp", "723:360", -34, 244),
     ("tally_wall", "630:324", -62, 141),
     ("plot_2", "557:259", -309, -228),
     ("plot_1", "640:347", -309, -270),
