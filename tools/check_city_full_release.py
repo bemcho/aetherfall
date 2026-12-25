@@ -229,6 +229,10 @@ EVEN_WINDOW_HOUSES = MappingProxyType(dict.fromkeys((
     "site-05-terrace-observatory", "site-06-canal-house", "site-17-orchard-lodge",
     "site-18-east-exchange", "site-20-north-watch", "site-21-north-rotunda"), SMALL_WALL_SIZES)
     | {"weigh-house": DRUM_SIZES})
+# The houses whose windows fill arches and niches of their own, by the sizes of those windows.
+FITTED_WINDOW_SIZES = MappingProxyType({
+    "arcades": (1.07,), "great-stair": (0.88,), "infill": (0.5, 1.39), "side-stairs": (0.62,),
+    "upper-court": (1.03, 1.55)})
 ROOF_PART = "barrel-roofs"
 ROOF_NAME = re.compile(r"(?P<house>[a-z0-9_-]+)\.roof-(?P<number>[0-9])")
 ROOF_SIZES = ((1.0, 1.0, 1.0),)
@@ -282,13 +286,15 @@ LAMP_PART = "city-lamps"
 RAIL_PART = "stair-rails"
 SHORT_STEP_PART = "short-steps"
 ROOF_GARDEN_PART = "roof-garden"
+DOOR_PART = "great-doors"
 UNTURNED = [0, 0, 0, 1]
 # The only nodes of a part without turned copies that may hold others, by what they hold: the levels
-# of one mesh, or nodes of just these names. They are the wheels of the engine halls and the sphere
-# on the Weigh House.
+# of one mesh, or nodes of just these names. They are the wheels of the engine halls, the sphere on
+# the Weigh House, and the posts and the wall of its round upper part.
 HOLDERS_OF_LEVELS = MappingProxyType({
     "north-flywheel": "flywheel-", "south-flywheel": "flywheel-",
     "armillary": "orbit-rails-", "sun": "sun-",
+    "solar-cage": "starred-belt-", "top-posts": "top-post-", "drum-wall": "drum-wall-",
     **dict.fromkeys(("planet-21", "moon-21", "planet-33",
                      "wheel-33-1", "wheel-33-2", "wheel-33-3", "wheel-33-4"), "planet-")})
 HOLDERS_OF_NODES = MappingProxyType({
@@ -296,7 +302,7 @@ HOLDERS_OF_NODES = MappingProxyType({
     "orbit-33": frozenset({"planet-33", "wheels-33"}),
     "wheels-33": frozenset({"wheel-33-1", "wheel-33-2", "wheel-33-3", "wheel-33-4"})})
 # The nodes that hold others beside a mesh of their own.
-HOLDERS_WITH_A_MESH = frozenset({"armillary", "orbit-21"})
+HOLDERS_WITH_A_MESH = frozenset({"armillary", "orbit-21", "solar-cage"})
 # The holders that hold nothing in an older city, where a mesh of their own is all they have.
 ONCE_ALONE = HOLDERS_WITH_A_MESH | {"north-flywheel", "south-flywheel"}
 # The ground reaches over the whole city. Uncut, all of it is drawn when a corner is in view. A
@@ -322,6 +328,9 @@ LEVEL_FAMILIES = MappingProxyType({
     "sun-": ONE_LEVEL_EACH,
     "planet-": ONE_LEVEL_EACH,
     "orbit-rails-": {"near": "near", "far": "far"},
+    "starred-belt-": {"near": "near", "far": "far"},
+    "top-post-": {"near": "near", "far": "far"},
+    "drum-wall-": {"near": "near", "far": "far"},
 })
 
 
@@ -725,10 +734,10 @@ def require_one_level_each(top, nodes, meshes, levels, label):
 
 
 def sizes_for(kind, house, matrix):
-    """The sizes that a copy on `house` may have: the known ones, and on some houses its own height
-    for all three, if that is no smaller and no larger than allowed."""
+    """The sizes that a copy on `house` may have: the known ones, those fitted to the house, and on
+    some houses its own height for all three, if that is no smaller and no larger than allowed."""
     if house not in kind.even_houses:
-        return kind.sizes
+        return (*kind.sizes, *((size,) * 3 for size in kind.fitted_sizes.get(house, ())))
     low, high = kind.even_houses[house]
     even = low <= matrix[5] <= high
     return (*kind.sizes, (matrix[5],) * 3) if even else kind.sizes
@@ -848,15 +857,17 @@ class TurnedKind(NamedTuple):
     sizes: tuple            # wide, high and deep
     even_houses: Mapping    # where a copy may also have one size of its own for all three, and
                             # the smallest and the largest it may be
+    fitted_sizes: Mapping   # where a copy may also be as wide as high and deep, by those sizes
     levels: Mapping         # each level mesh by the distance it serves
     require_together: Callable  # (GLB JSON, name): what is asked of all the copies
 
 
 TURNED_KINDS = MappingProxyType({
     WINDOW_PART: TurnedKind("window", "HOUSE.window-NN", WINDOW_NAME, WINDOW_SIZES,
-                            EVEN_WINDOW_HOUSES, level_meshes("tall-window-"), any_number_of_copies),
+                            EVEN_WINDOW_HOUSES, FITTED_WINDOW_SIZES, level_meshes("tall-window-"),
+                            any_number_of_copies),
     ROOF_PART: TurnedKind("roof", "HOUSE.roof-N", ROOF_NAME, ROOF_SIZES, MappingProxyType({}),
-                          level_meshes("barrel-roof-"), require_roofs_together),
+                          MappingProxyType({}), level_meshes("barrel-roof-"), require_roofs_together),
 })
 
 
@@ -1274,7 +1285,8 @@ class LevelledKind(NamedTuple):
     noun: str           # one piece
     name: re.Pattern    # a node's name, with the groups `kind`, `distance` and `place`
     counts: Mapping     # by kind, how many pieces the city has
-    sizes: Mapping      # by kind. The game changes levels nearer or farther by as much.
+    sizes: Mapping      # by kind, those it may have. The game changes levels nearer or farther by
+                        # as much.
     meshes: Mapping     # by kind, what the names of its level meshes begin with
     distances: Mapping  # by tier, the levels each piece has there
     turned: frozenset = frozenset()       # the kinds whose pieces may be turned upright
@@ -1293,6 +1305,10 @@ RAIL_COUNTS = {"post": 124, "bars": 109, "rail": 109}
 ROOF_GARDEN_COUNTS = {"stud": 287, "kerb": 27, "strip": 27, "soil": 27, "moss": 27, "parapet": 15,
                       "seat": 12, "hatch": 1, "paving": 1}
 STONE_SIZE = 0.55  # Of every piece of the stairs and of the roof garden.
+# A small door's lamp is as much smaller as the door. A leaf fits the lift's opening.
+DOOR_SIZES = MappingProxyType({
+    "great-door": (0.68, 0.74, 0.88, 1), "city-lamp-wall": (2.18 * 0.74, 2.18),
+    "lift-leaf": (2.36 / 5.88,)})
 STONE_LEVELS = MappingProxyType({"detail": DISTANCES, "distance": ("middle", "far")})
 
 
@@ -1300,7 +1316,7 @@ def stone_kind(noun, counts, **more):
     """A part of stone pieces of the kinds in `counts`, all of one size and with alike levels."""
     name = re.compile(rf"(?P<kind>{'|'.join(counts)})-(?P<distance>{'|'.join(DISTANCES)})"
                       r"(?:-(?P<place>[a-z0-9.-]+))?")
-    return LevelledKind(noun, name, counts, dict.fromkeys(counts, STONE_SIZE),
+    return LevelledKind(noun, name, counts, dict.fromkeys(counts, (STONE_SIZE,)),
                         dict.fromkeys(counts, "stair-lantern-"), STONE_LEVELS, **more)
 
 
@@ -1317,21 +1333,31 @@ LEVELLED_KINDS = MappingProxyType({
         "city lamp",
         re.compile(rf"city-lamp-(?P<kind>street|head|bridge)-(?P<distance>{'|'.join(DISTANCES)})-"
                    r"(?P<place>[0-9]{3})"),
-        {"street": 202, "head": 52, "bridge": 10}, {"street": 1, "head": 1.6, "bridge": 0.72},
+        {"street": 202, "head": 52, "bridge": 10}, {"street": (1,), "head": (1.6,), "bridge": (0.72,)},
         {"street": "stair-lantern-", "head": "stair-lantern-head-", "bridge": "stair-lantern-"},
         {"detail": DISTANCES, "distance": DISTANCES}),
+    # The doors of houses and halls, the lamp on the wall above each, and the leaves of the lifts.
+    # The wall lamps are named as the city's lamps, so that the game lights the ground under them.
+    DOOR_PART: LevelledKind(
+        "piece of the doors",
+        re.compile(rf"(?P<kind>great-door|city-lamp-wall|lift-leaf)-(?P<distance>"
+                   rf"{'|'.join(DISTANCES)})-(?P<place>[0-9]{{3}})"),
+        {"great-door": 76, "city-lamp-wall": 76, "lift-leaf": 8}, DOOR_SIZES,
+        dict.fromkeys(DOOR_SIZES, "stair-lantern-"), {"detail": DISTANCES, "distance": DISTANCES},
+        turned=frozenset(DOOR_SIZES)),
 })
 
 
 def levelled_stand(node, shape, kind, label):
-    """Where a node of the kind `shape` stands and how far it is turned. It has its kind's size."""
+    """Where a node of the kind `shape` stands and how far it is turned. It has a size of its kind."""
     require(set(node) - {"rotation"} == {"name", "mesh", "translation", "scale"},
             f"{label}: its node does not hold just a name, a mesh and its stand")
     vector(node["translation"])
     rotation = node.get("rotation", UNTURNED)
     require(rotation == UNTURNED or shape in kind.turned, f"{label}: turned")
-    size = kind.sizes[shape]
-    require(node["scale"] == [size] * 3, f"{label}: not of the size {size}")
+    sizes = kind.sizes[shape]
+    require(any(node["scale"] == [size] * 3 for size in sizes),
+            f"{label}: not of the size {' or '.join(map(str, sizes))}")
     return tuple(node["translation"]), turn_upright(rotation, label)
 
 
@@ -2570,10 +2596,11 @@ R10_FORM = R8E_LANTERNS_FORM._replace(levelled_parts=frozenset({STEP_PART, LAMP_
 # The same with the owner's copper domes in the places of the old ones, the railings and steps of
 # the short stairs, and the roof garden.
 R11_FORM = R10_FORM._replace(dome_parts=frozenset({DOME_PART}),
-                              levelled_parts=frozenset(LEVELLED_KINDS))
-# The same with these domes on the small towers and the lanterns of the west works, and with every
-# window of a dome open at every distance.
-R12_FORM = R11_FORM._replace(dome_parts=frozenset(DOME_KINDS))
+                              levelled_parts=frozenset(LEVELLED_KINDS) - {DOOR_PART})
+# The same with these domes on the small towers and the lanterns of the west works, with every
+# window of a dome open at every distance, and with the doors and their lamps.
+R12_FORM = R11_FORM._replace(dome_parts=frozenset(DOME_KINDS),
+                             levelled_parts=frozenset(LEVELLED_KINDS))
 R8_KTX2 = R8_FORM._replace(
     name="2c4e6706-r8-ktx2", pins=R8_KTX2_PINS,
     register="1897f39a470192e59a3c69fb91b1ee9c5e355cb9d58e07860ed2326a4a5b31d1",
@@ -2647,14 +2674,14 @@ def holds_part(city, part):
 
 
 def draft_form(city, maps):
-    """R12's form where the copy holds the towers' domes. Without them R11's form where it holds a
-    part that only R11 has, R10's where it holds a part of
-    pieces with levels without one. Without any of these, R8e's form with windows, roofs and stair
+    """R12's form where the copy holds the towers' domes or the doors. Without them R11's form where
+    it holds a part that only R11 has, R10's where it holds a part of pieces with levels without
+    one. Without any of these, R8e's form with windows, roofs and stair
     lanterns where the copy holds the lanterns' part, with windows and roofs where it holds the
     roofs' without them, and with tall windows where it holds theirs alone. Otherwise R8e's form
     where the copy holds anything only R8e has, so that half an R8e is judged as one and told what
     it lacks; otherwise R8's."""
-    if holds_part(city, TOWER_DOME_PART):
+    if any(holds_part(city, part) for part in R12_FORM.added_parts - R11_FORM.added_parts):
         return R12_FORM
     if any(holds_part(city, part) for part in R11_FORM.added_parts - R10_FORM.added_parts):
         return R11_FORM
