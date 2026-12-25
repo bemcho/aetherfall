@@ -1191,6 +1191,16 @@ DOME, SECOND_DOME = "house-dome-rc-04", "house-dome-rc-04-1"
 # Each dome's foot and size. The first stands on its house, the second twenty metres east of it.
 DOMES = {DOME: ((2, 2, -2), 1), SECOND_DOME: ((22, 2, -2), 0.5)}
 PANE = f"{DOMED_HOUSE}.window-40"
+TOWER_DOMES_PART = "tower-domes"
+# In the last places among the parts, the first on 187..188 east, 1..2 up and -187..-186 south, the
+# second one metre further east and north.
+WORKS_HOUSE, RC_HOUSE = "works-01-inlet-lantern", "rc-05-lower-lantern"
+TOWER, SECOND_TOWER = "tower-dome-01", "tower-dome-02"
+RC_TOWER, WORKS_TOWER = "tower-dome-rc-05", "tower-dome-works-01"
+TOWERS = {TOWER: ((60, 2, -2), 0.5), SECOND_TOWER: ((70, 2, -2), 0.4),
+          RC_TOWER: ((189, 3, -188), 1), WORKS_TOWER: ((190, 2, -187), 2)}
+WORKS_PANE = f"{WORKS_HOUSE}.window-00"
+DOMES_BUILT = {DOMES_PART: len(DOMES), TOWER_DOMES_PART: len(TOWERS)}
 
 
 def pane_matrix(foot, size, side, radius=6.27, up=1, scale=0.43):
@@ -1216,6 +1226,33 @@ def dome_nodes(domes=None, radius=6.27):
             nodes[pane] = {"name": pane, "mesh": 6,
                            "matrix": pane_matrix(foot, size, side, radius=radius)}
     return nodes
+
+
+def tower_nodes(towers=None):
+    """The nodes of the towers' domes by name, as dome_nodes: only those of the works have panes."""
+    towers = towers or TOWERS
+    nodes = {name: node for name, node in dome_nodes(towers).items() if name in towers}
+    for name, (foot, size) in towers.items():
+        if name == WORKS_TOWER:
+            for side in range(20):
+                pane = f"{WORKS_HOUSE}.window-{side:02}"
+                nodes[pane] = {"name": pane, "mesh": 6, "matrix": pane_matrix(foot, size, side)}
+    return nodes
+
+
+def with_real_triangles(raw, material="Works | Bronze"):
+    """`raw`, whose one triangle names its corners and has a material."""
+    doc, blob = json_and_blob(raw)
+    doc["bufferViews"].append({"buffer": 0, "byteOffset": len(blob), "byteLength": 6})
+    blob += struct.pack("<3H", 0, 1, 2)
+    doc["buffers"][0]["byteLength"] = len(blob)
+    doc["accessors"][1] = {"bufferView": len(doc["bufferViews"]) - 1, "componentType": 5123,
+                           "type": "SCALAR", "count": 3}
+    doc["materials"] = [{"name": material}]
+    for mesh in doc["meshes"]:
+        for primitive in mesh["primitives"]:
+            primitive["material"] = 0
+    return packed_glb(doc, blob)
 
 
 def dome_glb(tops, loose=(), meshes=DOME_MESHES):
@@ -1244,10 +1281,14 @@ def domes_registered(nodes):
             "triangles": sum(len(node.get("children", "1")) for node in nodes)}
 
 
-def with_mesh_spanning(raw, mesh, low, high):
-    """`raw` whose mesh number `mesh` has vertices of its own, from `low` to `high`."""
+def json_and_blob(raw):
     size, = struct.unpack_from("<I", raw, 12)
-    doc, blob = json.loads(raw[20:20 + size]), raw[28 + size:]
+    return json.loads(raw[20:20 + size]), raw[28 + size:]
+
+
+def with_mesh_spanning(raw, mesh, low, high, material=None):
+    """`raw` whose mesh number `mesh` has vertices of its own, from `low` to `high`."""
+    doc, blob = json_and_blob(raw)
     vertices = [low, (high[0], low[1], low[2]), (low[0], high[1], high[2])]
     doc["bufferViews"].append({"buffer": 0, "byteOffset": len(blob), "byteLength": 36})
     blob += struct.pack("<9f", *itertools.chain(*vertices))
@@ -1255,7 +1296,9 @@ def with_mesh_spanning(raw, mesh, low, high):
     doc["accessors"].append({"bufferView": len(doc["bufferViews"]) - 1, "componentType": 5126,
                              "type": "VEC3", "count": 3, "min": list(low), "max": list(high)})
     position = len(doc["accessors"]) - 1
-    doc["meshes"][mesh]["primitives"] = [{"attributes": {"POSITION": position}, "indices": 1}]
+    looks = {} if material is None else {"material": material}
+    doc["meshes"][mesh]["primitives"] = [{"attributes": {"POSITION": position}, "indices": 1}
+                                         | looks]
     return packed_glb(doc, blob)
 
 
@@ -1288,7 +1331,8 @@ class SyntheticCity(unittest.TestCase):
               fall=None, grains=None, windows=None, registered_windows=None,
               barrel_roofs=None, registered_barrel_roofs=None, lanterns=None,
               registered_lanterns=None, levelled=None, registered_levelled=None, renamed=None,
-              domes=None, registered_domes=None):
+              domes=None, registered_domes=None, tower_domes=None, registered_tower_domes=None,
+              named=()):
         """Writes the city and returns its Version, pinned on its own bytes. `rc04` is the detail
         file on disk (a KTX2 one by default); the register names `registered_rc04`, which
         defaults to those same bytes. `maps` names the shared maps and their bytes (R6 has 37),
@@ -1334,7 +1378,7 @@ class SyntheticCity(unittest.TestCase):
         for name, raw in (fall or {}).items():
             put(name, raw)
         ids = ["rc-70-quays", "island", "rc-04-reservoir-towers",
-               *(f"part-{i}" for i in range(186)), *STEAM_PARTS]
+               *(f"part-{i}" for i in range(186 - len(named))), *named, *STEAM_PARTS]
         bound = [*shared_materials(maps), material("baseColorTexture", len(maps))]
         whole = {tier: positioned(extent, maps, embedded=ktx2(BC7_COLOUR), mime="image/ktx2",
                                   materials=bound) for tier, extent in TIER_EXTENTS}
@@ -1370,6 +1414,7 @@ class SyntheticCity(unittest.TestCase):
                  (LANTERNS_PART, lanterns, registered_lanterns,
                   {"bounds": LANTERNS_BOUNDS, "triangles": LANTERN_TRIANGLES}),
                  (DOMES_PART, domes, registered_domes, {}),
+                 (TOWER_DOMES_PART, tower_domes, registered_tower_domes, {}),
                  *((part, tiers, (registered_levelled or {}).get(part), PIECES[part].registered)
                    for part, tiers in (levelled or {}).items()))
         for part, tiers, changed, as_built in added:
@@ -2769,7 +2814,8 @@ class TallWindows(SyntheticCity):
                                     one_window(turn + place))
 
     def with_houses_of_even_windows(self, *houses):
-        kind = release.TURNED_KINDS[release.WINDOW_PART]._replace(even_houses=frozenset(houses))
+        kind = release.TURNED_KINDS[release.WINDOW_PART]._replace(
+            even_houses=dict.fromkeys(houses, release.SMALL_WALL_SIZES))
         return patch.object(release, "TURNED_KINDS",
                             {**release.TURNED_KINDS, release.WINDOW_PART: kind})
 
@@ -2799,13 +2845,23 @@ class TallWindows(SyntheticCity):
             self.refuse_windows(f"window {FIRST}: not an upright turn of a known size",
                                 one_window(matrix))
 
-    def test_twelve_houses_have_windows_in_one_even_size_and_no_roof_does(self):
+    def test_the_drum_of_the_weigh_house_takes_larger_windows(self):
+        kind = release.TURNED_KINDS[release.WINDOW_PART]
+        for size, taken in ((0.99, False), (1.28, True), (1.31, False)):
+            matrix = release.turned_matrix(0, (size,) * 3, (0, 0, 0))
+            with self.subTest(size=size):
+                self.assertEqual((size,) * 3 in release.sizes_for(kind, "weigh-house", matrix),
+                                 taken)
+
+    def test_twelve_small_houses_have_windows_in_one_even_size_and_no_roof_does(self):
         kinds = release.TURNED_KINDS
-        self.assertEqual(sorted(house[:9] for house in kinds[release.WINDOW_PART].even_houses),
+        self.assertEqual(sorted(house[:9] for house, sizes
+                                in kinds[release.WINDOW_PART].even_houses.items()
+                                if sizes == (0.55, 1.05)),
                          ["garden-02", "garden-04", "garden-07", "garden-10", "garden-15",
                           "site-01-w", "site-05-t", "site-06-c", "site-17-o", "site-18-e",
                           "site-20-n", "site-21-n"])
-        self.assertEqual(kinds[release.ROOF_PART].even_houses, frozenset())
+        self.assertEqual(kinds[release.ROOF_PART].even_houses, {})
 
     def test_a_window_whose_last_matrix_number_is_not_one_is_refused(self):
         self.refuse_windows(f"window {FIRST}: not an upright turn of a known size",
@@ -3968,16 +4024,19 @@ class DomesCity(PiecesCity):
 
     def setUp(self):
         super().setUp()
-        self.real_count = release.DOME_COUNT
-        patched = patch.object(release, "DOME_COUNT", len(DOMES))
+        self.real_counts = {part: kind.count for part, kind in release.DOME_KINDS.items()}
+        patched = patch.object(release, "DOME_KINDS", {
+            part: kind._replace(count=DOMES_BUILT[part])
+            for part, kind in release.DOME_KINDS.items()})
         patched.start()
         self.addCleanup(patched.stop)
 
-    def house_row(self, box=(4, -4, 45, -2), alt=1603):
-        """The table's row of the domed house, which reaches over both its domes."""
+    def house_row(self, box=(4, -4, 45, -2), alt=1603, house=DOMED_HOUSE):
+        """The table's row of a house, the domed one's unless named, which reaches over both its
+        domes."""
         west, north, east, south = box
         return (f"        (place: None, footprint: (min: ({west}, {north}), max: ({east}, "
-                f"{south})), foot_alt_m: 1601.00, alt_m: {alt:.2f}), // {DOMED_HOUSE}")
+                f"{south})), foot_alt_m: 1601.00, alt_m: {alt:.2f}), // {house}")
 
     def build_domes(self, nodes=None, raw=None, **changes):
         nodes = nodes or dome_nodes()
@@ -4021,7 +4080,8 @@ class HouseDomes(DomesCity):
         self.assertIn("200 paired rows by R11's form", out.split("\n", 1)[0])
 
     def test_the_numbers_the_other_tests_make_small(self):
-        self.assertEqual((self.real_count, release.PANES_A_DOME), (27, 20))
+        self.assertEqual(self.real_counts, {DOMES_PART: 27, TOWER_DOMES_PART: 82})
+        self.assertEqual(release.PANES_A_DOME, 20)
 
     # The domes.
 
@@ -4035,7 +4095,8 @@ class HouseDomes(DomesCity):
 
     def test_two_houses_at_one_place_give_a_dome_no_house(self):
         with self.assertRaisesRegex(ValueError, "2 houses of the register are at rc-04"):
-            release.house_of_dome(DOME, {"rc-04-east", "rc-04-west"})
+            release.house_of_dome(DOME, {"rc-04-east", "rc-04-west"},
+                                  release.DOME_KINDS[DOMES_PART])
 
     def test_a_dome_name_stands_once(self):
         self.refuse_node(f"dome {DOME}: named twice", SECOND_DOME, name=DOME)
@@ -4184,7 +4245,7 @@ class HouseDomes(DomesCity):
         nodes = dome_nodes({DOME: ((2, 2, -2), 1.38), SECOND_DOME: ((14, 2, -2), 0.4)})
         panes = {name: node for name, node in nodes.items() if name not in DOMES}
         domes = {name: nodes[name] for name in DOMES}
-        release.require_glazed(domes, panes, {DOMED_HOUSE})
+        release.require_glazed(domes, panes, {DOMED_HOUSE}, release.DOME_KINDS[DOMES_PART])
 
     def test_a_dome_has_one_pane_on_each_side(self):
         reason = f"dome {DOME}: not one pane on each of its 20 sides"
@@ -4264,11 +4325,178 @@ class HouseDomes(DomesCity):
                         release.R8E_FORM, release.R8E_WINDOWS_FORM, release.R8E_ROOFS_FORM,
                         release.R8E_LANTERNS_FORM, release.R10_FORM):
             with self.subTest(version=version.name):
-                self.assertIsNone(version.dome_part)
+                self.assertEqual(version.dome_parts, frozenset())
         form, before = release.R11_FORM, release.R10_FORM
         self.assertEqual({field for field in form._fields
                           if getattr(form, field) != getattr(before, field)},
-                         {"dome_part", "levelled_parts"})
+                         {"dome_parts", "levelled_parts"})
+
+
+class TowerDomes(DomesCity):
+    """R12 has the same domes on the small towers and on the lanterns of the west works, and no
+    dome of it closes its windows at any distance."""
+
+    def build_towers(self, nodes=None, raw=None, houses_raw=None, **changes):
+        nodes = nodes or tower_nodes()
+        raw = raw or with_real_triangles(dome_glb(nodes.values()))
+        houses_raw = houses_raw or with_real_triangles(dome_glb(dome_nodes().values()))
+        changes.setdefault("tower_domes", both_tiers(raw))
+        changes.setdefault("registered_tower_domes", domes_registered(tower_nodes().values()))
+        changes.setdefault("form", release.R12_FORM)
+        changes.setdefault("roofs", self.tower_roofs())
+        changes.setdefault("named", (WORKS_HOUSE, RC_HOUSE))
+        return self.build_domes(raw=houses_raw, **changes)
+
+    def tower_roofs(self, works=(374, -374, 384, -370)):
+        return self.table_roofs(self.part_5_row(alt=1603), self.house_row(),
+                                self.house_row(works, 1604, WORKS_HOUSE),
+                                self.house_row((376, -376, 380, -374), 1604, RC_HOUSE))
+
+    def refuse_towers(self, reason, **changes):
+        self.build_towers(**changes)
+        self.refuse_draft(reason)
+
+    def refuse_tower(self, reason, node, /, **changed):
+        nodes = tower_nodes()
+        nodes[node].update(changed)
+        self.refuse_towers(reason, nodes=nodes)
+
+    def test_a_right_part_passes_and_the_command_names_r12s_form(self):
+        pinned = self.build_towers()
+        self.assertEqual(self.check_draft(), pinned.sums)
+        self.assertEqual((pinned.part_count, pinned.file_count), (201, 459))
+        status, out, errors = self.run_main()
+        self.assertEqual((status, errors), (0, ""))
+        self.assertIn("201 paired rows by R12's form", out.split("\n", 1)[0])
+
+    def test_a_tower_is_named_by_its_number_or_its_place(self):
+        for name in ("tower-dome-1", "tower-dome-001", "tower-dome-garden-01", "tower-dome-rc-05-1",
+                     DOME, ""):
+            with self.subTest(name=name):
+                self.refuse_tower(f"dome {name}: not tower-dome-NN or tower-dome-PLACE", TOWER,
+                                  name=name)
+        self.refuse_tower("dome tower-dome-rc-99: 0 houses of the register are at rc-99", RC_TOWER,
+                          name="tower-dome-rc-99")
+
+    def test_the_towers_are_numbered_from_one_without_gaps(self):
+        for name in ("tower-dome-00", "tower-dome-03"):
+            with self.subTest(name=name):
+                self.refuse_tower("towers: its domes are not numbered without gaps", SECOND_TOWER,
+                                  name=name)
+
+    def test_a_lost_tower_is_refused(self):
+        nodes = tower_nodes()
+        del nodes[SECOND_TOWER]
+        self.refuse_towers("3 domes, not 4: ", nodes=nodes)
+
+    def test_the_domes_of_the_works_have_every_pane(self):
+        nodes = tower_nodes()
+        del nodes[WORKS_PANE]
+        self.refuse_towers(f"dome {WORKS_TOWER}: not one pane on each of its 20 sides",
+                           nodes=nodes)
+
+    def test_only_the_works_have_panes(self):
+        for name in ("part-5.window-00", f"{WORKS_HOUSE}.window-0"):
+            with self.subTest(name=name):
+                self.refuse_tower(f"dome {name}: not tower-dome-NN", WORKS_PANE, name=name)
+
+    def test_a_tower_dome_may_be_larger_than_a_houses(self):
+        for size in (0.29, 3.01):
+            with self.subTest(size=size):
+                self.refuse_towers(f"dome {TOWER}: not of a size from 0.3 to 3",
+                                   nodes=tower_nodes(TOWERS | {TOWER: ((60, 2, -2), size)}))
+
+    def test_a_level_that_closes_a_window_is_refused(self):
+        """A wall before the first side, from under the glass to over it."""
+        raw = with_real_triangles(dome_glb(tower_nodes().values()))
+        self.assertEqual(release.open_dome_places(raw, "domes"),
+                         release.turned_places(raw, "domes"))
+        for mesh in range(6):
+            closing = with_mesh_spanning(raw, mesh, (0, 0, 6.5), (3, 4, 6.5), material=0)
+            reason = f"mesh {mesh} {DOME_MESHES[mesh]}: [1-9][0-9]* of 60 looks .* closed domes"
+            with self.subTest(mesh=mesh), self.assertRaisesRegex(ValueError, reason):
+                release.open_dome_places(closing, "domes")
+
+    def test_both_parts_of_r12_keep_their_windows_open(self):
+        """Looked at low and near the axis, the one triangle of the domes built here is a wall."""
+        low = (patch.object(release, "GLASS_MIDDLE_M", 0.5),
+               patch.object(release, "DRUM_RADII_M", (0.1, 9)))
+        with low[0], low[1]:
+            for part, other in ((DOMES_PART, {}), (TOWER_DOMES_PART, {
+                    "houses_raw": with_real_triangles(dome_glb(dome_nodes().values()),
+                                                      "Grove | Amber glass")})):
+                with self.subTest(part=part):
+                    self.refuse_towers(rf"of 60 looks .* are closed modules/\w+/{part}.glb", **other)
+
+    def test_r11_as_sealed_may_have_closed_levels(self):
+        for form, places in ((release.R11_FORM, release.turned_places),
+                             (release.R12_FORM, release.open_dome_places)):
+            with self.subTest(form=form.form_name):
+                self.assertIs(form.rules_of(DOMES_PART, ()).places, places)
+
+    def test_the_row_of_a_works_house_reaches_over_its_dome(self):
+        self.refuse_towers(f"table roof {WORKS_HOUSE} is not on its placement bounds",
+                           roofs=self.tower_roofs(works=(374, -374, 376, -372)))
+
+    def test_r12_needs_the_houses_domes_too(self):
+        self.build_towers(domes=None)
+        self.refuse_draft("^RC-09 paired inventory")
+
+    def test_r11s_form_still_refuses_the_towers(self):
+        self.refuse("paired inventory", self.build_towers(form=release.R11_FORM))
+
+    def test_r12_differs_from_r11_by_its_domes_alone(self):
+        form, before = release.R12_FORM, release.R11_FORM
+        self.assertEqual({field for field in form._fields
+                          if getattr(form, field) != getattr(before, field)}, {"dome_parts"})
+
+
+class LooksThroughADome(unittest.TestCase):
+    """How many of the 60 looks outward end on a dome's mesh."""
+
+    def closed(self, *triangles, material="Works | Bronze"):
+        corners = [corner for triangle in triangles for corner in triangle]
+        blob = struct.pack(f"<{3 * len(corners)}f", *itertools.chain(*corners))
+        indices = struct.pack(f"<{len(corners)}H", *range(len(corners)))
+        doc = {"materials": [{"name": material}],
+               "bufferViews": [{"buffer": 0, "byteLength": len(blob)},
+                               {"buffer": 0, "byteOffset": len(blob), "byteLength": len(indices)}],
+               "accessors": [{"bufferView": 0, "componentType": 5126, "type": "VEC3",
+                              "count": len(corners)},
+                             {"bufferView": 1, "componentType": 5123, "type": "SCALAR",
+                              "count": len(corners)}]}
+        mesh = {"primitives": [{"attributes": {"POSITION": 0}, "indices": 1, "material": 0}]}
+        return release.closed_looks(doc, memoryview(blob + indices), mesh, "dome")
+
+    def wall(self, first, last, radius=6.5, low=0, high=4):
+        """A flat wall across the turns from `first` to `last` degrees."""
+        west, east = ((radius * math.sin(math.radians(turn)), radius * math.cos(math.radians(turn)))
+                      for turn in (first, last))
+        a, b, c, d = ((x, up, z) for (x, z), up in ((west, low), (east, low), (east, high),
+                                                    (west, high)))
+        return (a, b, c), (a, c, d)
+
+    def test_a_wall_closes_the_looks_it_stands_before(self):
+        self.assertEqual(self.closed(*self.wall(1, 17)), 3)
+        self.assertEqual(self.closed(*self.wall(1, 7)), 1)
+        self.assertEqual(self.closed(*self.wall(-17, 17)), 6)
+
+    def test_a_frame_between_the_windows_closes_none(self):
+        self.assertEqual(self.closed(*self.wall(-5, 5)), 0)
+
+    def test_a_wall_across_the_axis_is_not_closed_on_the_other_side(self):
+        self.assertEqual(self.closed(*self.wall(181, 197)), 3)
+
+    def test_a_sill_and_a_lintel_close_none(self):
+        self.assertEqual(self.closed(*self.wall(1, 17, high=2.2)), 0)
+        self.assertEqual(self.closed(*self.wall(1, 17, low=2.4)), 0)
+
+    def test_only_the_drum_is_looked_at(self):
+        self.assertEqual(self.closed(*self.wall(1, 17, radius=2.9)), 0)
+        self.assertEqual(self.closed(*self.wall(1, 17, radius=9.2)), 0)
+
+    def test_glass_closes_none(self):
+        self.assertEqual(self.closed(*self.wall(1, 17), material="Grove | Amber glass"), 0)
 
 
 class PiecesOfR11(PieceRules, DomesCity):
