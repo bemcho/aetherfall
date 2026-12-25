@@ -1328,32 +1328,33 @@ class TheTruthTest(WalkTaaCase):
                 self.assert_fails_for_that_alone(
                     result, rf"{shot}: mean colour .* in the tile at 1600:320, over 5\.00 .* the truth")
 
-    def test_3_levels_from_the_truth_pass_and_3_and_a_half_fail(self):
+    def test_just_under_3_levels_from_the_truth_passes_and_just_over_fails(self):
+        # The drawn noise moves a tile's mean by up to 0.15.
         for shot in TRUTH_STILLS:
             with self.subTest(shot=shot):
                 fault = f"{self.LIGHT_SMAA.format(shot=shot, levels=3)},live-taa:tile-lift-{shot}-by--"
-                self.good_walk(FAKE_FAULT=f"{fault}3")
+                self.good_walk(FAKE_FAULT=f"{fault}2.7")
 
                 self.assert_fails_for_that_alone(
-                    self.walk(FAKE_FAULT=f"{fault}3.5"),
+                    self.walk(FAKE_FAULT=f"{fault}3.3"),
                     rf"{shot}: mean colour .* in the tile at 1600:320, over 5\.00 and over 3\.00 from the truth")
 
     def test_what_both_taa_and_the_truth_lack_in_a_tile_fails(self):
         for shot in TRUTH_STILLS:
             with self.subTest(shot=shot):
-                self.good_walk(FAKE_FAULT=self.LIGHT_SMAA.format(shot=shot, levels=8))
+                self.good_walk(FAKE_FAULT=self.LIGHT_SMAA.format(shot=shot, levels=7.7))
 
                 self.assert_fails_for_that_alone(
-                    self.walk(FAKE_FAULT=self.LIGHT_SMAA.format(shot=shot, levels=8.5)),
+                    self.walk(FAKE_FAULT=self.LIGHT_SMAA.format(shot=shot, levels=8.3)),
                     rf"{shot}: mean colour .* in the tile at 1600:320, over 5\.00 and over 8\.00, where the truth")
 
     def test_a_truth_of_another_brightness_fails_though_every_tile_is_near_smaas(self):
         for still in TRUTH_STILLS:
             with self.subTest(still=still):
-                self.good_walk(FAKE_FAULT=f"live-truth:lift-{still}-by-0.5")
+                self.good_walk(FAKE_FAULT=f"live-truth:lift-{still}-by-0.9")
 
                 self.assert_fails_for_that_alone(
-                    self.of_the_truth(f"lift-{still}-by-1.5"),
+                    self.of_the_truth(f"lift-{still}-by-1.2"),
                     rf"the truth of {still} differs by 1\.\d+ levels from SMAA's over the view, over 1\.00")
 
     def test_a_ghost_of_a_tenth_that_stays_fails_in_its_tiles(self):

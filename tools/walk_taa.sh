@@ -158,7 +158,8 @@
 #     two, both taken off; a turn of half a pixel.
 #   - A ghost that never fades and stays, in every tile, within 5 levels of SMAA's picture, or within 3 of
 #     the truth and 8 of SMAA's.
-#   - Something missing both under TAA and at Render scale 2 that changes no tile by over 8 levels.
+#   - Something missing both under TAA and at Render scale 2 that changes no tile by over 8 levels, nor the
+#     view by over 1.
 #   - A flicker in a patch under 8 % of a tile (3 % over 20 levels), or four times that where four tiles
 #     meet; one inside the stair caps; one that four stills do not catch.
 #   - On the hall stairs, a flash over 60 levels of up to 4 % in one still of the twelve; a picture that
@@ -780,10 +781,11 @@ def limit_reason(shot, levels):
 def judge_the_truth():
     """Beside a truth of another view, or of another scene, a tile could pass by chance."""
     for shot in dict.fromkeys(TRUTH_OF.values()):
-        under_smaa, true = picture(smaa, shot), picture(truth, shot)
-        if not same_camera(under_smaa, true):
+        under_smaa, true_picture = picture(smaa, shot), picture(truth, shot)
+        if not same_camera(under_smaa, true_picture):
             failures.append(f"the truth of {shot} shows another camera than SMAA's")
-        apart = max(abs(a - b) for a, b in zip(ImageStat.Stat(under_smaa).mean, ImageStat.Stat(true).mean))
+        means = (ImageStat.Stat(under_smaa).mean, ImageStat.Stat(true_picture).mean)
+        apart = max(abs(a - b) for a, b in zip(*means))
         if apart > TRUTH_VIEW_LEVELS_MAX:
             failures.append(f"the truth of {shot} differs by {apart:.2f} levels from SMAA's over the view, over "
                             f"{TRUTH_VIEW_LEVELS_MAX:.2f}")
