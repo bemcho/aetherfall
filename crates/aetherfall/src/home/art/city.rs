@@ -300,8 +300,10 @@ pub(crate) struct NewCity {
     /// Some GLBs declare maps that no material binds. Their loader drops those temporary
     /// handles before another GLB necessarily asks for the same path.
     shared_maps: Vec<Handle<Image>>,
-    /// Seconds the view has waited for the city, which `WAIT_LIMIT_S` ends.
-    waited_s: f32,
+    /// What of the view's wait for the city counts, which `WAIT_LIMIT_S` ends.
+    counted_waited_s: f32,
+    /// The seconds the view has really waited for the city: only the failure's text names them.
+    real_waited_s: f32,
     /// Seconds the flow shader has been retried without a break, which
     /// `FLOW_SHADER_RETRY_LIMIT_S` ends.
     shader_retry_s: f32,
@@ -407,7 +409,8 @@ impl NewCity {
             parts: Vec::new(),
             digests: BTreeMap::new(),
             shared_maps: Vec::new(),
-            waited_s: 0.0,
+            counted_waited_s: 0.0,
+            real_waited_s: 0.0,
             shader_retry_s: 0.0,
             held_this_visit: false,
         }
@@ -474,11 +477,12 @@ impl NewCity {
         matches!(self.phase, Phase::Streaming) || self.draws()
     }
 
-    /// Counts one frame of waiting. The city fails when the limit has run out, unless its own
-    /// picture is complete: then it is a hold that ran out.
-    fn wait(&mut self, delta_s: f32, writer: Option<&mut SaveWriter>) {
-        self.waited_s += delta_s;
-        if self.waited_s >= WAIT_LIMIT_S {
+    /// Counts a frame that took `frame_s`. The city fails when the limit has run out, unless its
+    /// own picture is complete: then it is a hold that ran out.
+    fn wait(&mut self, frame_s: f32, writer: Option<&mut SaveWriter>) {
+        self.counted_waited_s += counted_wait_s(frame_s);
+        self.real_waited_s += frame_s;
+        if self.counted_waited_s >= WAIT_LIMIT_S {
             if self.own_picture_complete() {
                 self.give_up_the_hold();
                 return;
@@ -486,7 +490,7 @@ impl NewCity {
             self.fail(
                 &CityProblem::TooSlow {
                     phase: self.phase.name(),
-                    limit_s: WAIT_LIMIT_S as u64,
+                    waited_s: self.real_waited_s as u64,
                 },
                 writer,
             );
@@ -687,7 +691,8 @@ impl NewCity {
 
     fn show(&mut self) {
         info!("{SHOWN_LINE}: {} parts", self.parts.len());
-        self.waited_s = 0.0;
+        self.counted_waited_s = 0.0;
+        self.real_waited_s = 0.0;
         self.phase = Phase::Shown;
     }
 
@@ -1065,7 +1070,7 @@ fn warm_on_return(mut city: ResMut<NewCity>, roots: Query<&Visibility, With<City
 }
 
 /// What of a frame that took `frame_s` counts as waiting.
-fn counted_wait_s(frame_s: f32) -> f32 {
+pub(super) fn counted_wait_s(frame_s: f32) -> f32 {
     frame_s.min(MOST_WAIT_PER_FRAME_S)
 }
 
@@ -1080,14 +1085,15 @@ fn limit_the_wait(
     materials: Option<Res<Assets<StandardMaterial>>>,
 ) {
     if city.awaited() && !matches!(city.phase, Phase::Failed) {
-        let counted_s = counted_wait_s(time.delta_secs());
-        if city.waited_s + counted_s >= WAIT_LIMIT_S && !city.own_picture_complete() {
+        let frame_s = time.delta_secs();
+        let runs_out = city.counted_waited_s + counted_wait_s(frame_s) >= WAIT_LIMIT_S;
+        if runs_out && !city.own_picture_complete() {
             instances.log_wait(&city.parts, &models);
             if let (Some(server), Some(materials)) = (server, materials) {
                 log_pending_assets(&city.parts, &server, &materials);
             }
         }
-        city.wait(counted_s, writer.map(ResMut::into_inner));
+        city.wait(frame_s, writer.map(ResMut::into_inner));
     }
 }
 

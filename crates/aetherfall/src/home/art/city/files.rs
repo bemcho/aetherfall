@@ -111,7 +111,8 @@ pub(in crate::home::art) enum CityProblem {
     /// The city was not shown in time: it stopped at this phase when the limit ran out.
     TooSlow {
         phase: &'static str,
-        limit_s: u64,
+        /// What the player waited: more than the limit counted when pictures came slowly.
+        waited_s: u64,
     },
 }
 
@@ -168,8 +169,8 @@ impl fmt::Display for CityProblem {
                 formatter,
                 "{missing} city parts unavailable, first {first}. Check graphics memory and the installation."
             ),
-            Self::TooSlow { phase, limit_s } => {
-                write!(formatter, "not shown after {limit_s} s, still {phase}")
+            Self::TooSlow { phase, waited_s } => {
+                write!(formatter, "not shown after {waited_s} s, still {phase}")
             }
         }
     }

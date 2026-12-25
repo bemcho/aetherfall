@@ -729,7 +729,8 @@ mod tests {
     #[test]
     fn a_shader_retried_past_the_limit_is_given_up_and_its_pipelines_stranded() {
         let mut app = metal_app();
-        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs(1)));
+        let frame = Duration::from_millis(100);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(frame));
         let backlog = PipelineBacklog::default();
         backlog.publish(2);
         app.insert_resource(backlog.clone());
@@ -739,10 +740,11 @@ mod tests {
         let watch = app.world().resource::<ShaderWatch<Metal>>().clone();
         watch.publish(ShaderReport::Retrying("an import is missing".into()));
 
-        let short = city::FLOW_SHADER_RETRY_LIMIT_S as u32 - 1;
+        // Ten frames of a tenth of a second are a second.
+        let short = (city::FLOW_SHADER_RETRY_LIMIT_S as u32 - 1) * 10;
         (0..short).for_each(|_| app.update());
         assert!(metal_of(&app, hall).is_some(), "still within the limit");
-        (0..2).for_each(|_| app.update());
+        (0..20).for_each(|_| app.update());
 
         assert_eq!(plain_of(&app, hall), Some(plain.id()));
         let stranded = *app.world().resource::<StrandedPipelines>();

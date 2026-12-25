@@ -592,10 +592,10 @@ impl<S: WatchedShader> ShaderWatch<S> {
 }
 
 impl ShaderReport {
-    /// The seconds of unbroken retrying: `so_far` and this frame's.
+    /// The seconds of unbroken retrying: `so_far` and what of this frame counts as waiting.
     pub(in crate::home) fn retried_s(&self, so_far: f32, frame_s: f32) -> f32 {
         match self {
-            Self::Retrying(_) => so_far + frame_s,
+            Self::Retrying(_) => so_far + city::counted_wait_s(frame_s),
             Self::Clear | Self::Failed(_) => 0.0,
         }
     }
@@ -1923,25 +1923,71 @@ mod tests {
     }
 
     #[test]
-    fn a_shader_retried_past_the_limit_leaves_the_plain_city_and_strands_its_pipelines() {
-        let scratch = Scratch::new("city-stone-stuck-shader");
+    fn a_long_frame_of_retrying_counts_a_tenth_of_a_second() {
+        let retrying = ShaderReport::Retrying("import".into());
+        assert_eq!(retrying.retried_s(0.0, 1.0), 0.1);
+    }
+
+    #[test]
+    fn a_short_frame_of_retrying_counts_in_full() {
+        let retrying = ShaderReport::Retrying("import".into());
+        assert_eq!(retrying.retried_s(2.0, 0.0625), 2.0625);
+    }
+
+    #[test]
+    fn a_shader_no_longer_retried_has_no_retrying_behind_it() {
+        for report in [ShaderReport::Clear, ShaderReport::Failed("boom".into())] {
+            assert_eq!(report.retried_s(2.0, 0.0625), 0.0, "{report:?}");
+        }
+    }
+
+    /// A wall in the stone, two pipelines waiting, and frames that each take `frame`.
+    fn waiting_wall_app(
+        frame: Duration,
+    ) -> (App, Entity, Handle<StandardMaterial>, PipelineBacklog) {
         let mut app = stone_app(&[]);
-        log_on_this_thread(&mut app);
-        let second = Duration::from_secs(1);
-        app.insert_resource(TimeUpdateStrategy::ManualDuration(second));
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(frame));
         let backlog = PipelineBacklog::default();
         backlog.publish(2);
         app.insert_resource(backlog.clone());
         let ashlar = source(&mut app, ASHLAR);
         let wall = mesh(&mut app, &ashlar);
         switch(&mut app, SurfaceDetail::Procedural);
+        (app, wall, ashlar, backlog)
+    }
+
+    /// As behind a dark screen, where a window that waits for it gets one picture a second.
+    #[test]
+    fn a_shader_retried_at_a_picture_a_second_has_the_limit_in_counted_time() {
+        let (mut app, wall, _ashlar, backlog) = waiting_wall_app(Duration::from_secs(1));
+        app.world()
+            .resource::<ShaderWatch<Stone>>()
+            .publish(ShaderReport::Retrying("import".into()));
+
+        (0..city::FLOW_SHADER_RETRY_LIMIT_S as usize + 2).for_each(|_| app.update());
+        assert!(stone_of(&app, wall).is_some(), "still within the limit");
+        assert!(!app.world().contains_resource::<StrandedPipelines>());
+        // A frame counts a tenth of a second at most.
+        (0..(city::FLOW_SHADER_RETRY_LIMIT_S / 0.1) as usize).for_each(|_| app.update());
+
+        assert_eq!(stone_of(&app, wall), None);
+        let stranded = *app.world().resource::<StrandedPipelines>();
+        assert_eq!(stranded.still_compiling(backlog.pending()), 0);
+    }
+
+    #[test]
+    fn a_shader_retried_past_the_limit_leaves_the_plain_city_and_strands_its_pipelines() {
+        let scratch = Scratch::new("city-stone-stuck-shader");
+        let (mut app, wall, ashlar, backlog) = waiting_wall_app(Duration::from_millis(100));
+        log_on_this_thread(&mut app);
         let watch = app.world().resource::<ShaderWatch<Stone>>().clone();
         let seen = |app: &mut App, report: ShaderReport, frames: u32| {
             watch.publish(report);
             (0..frames).for_each(|_| app.update());
         };
         let retrying = ShaderReport::Retrying("Shader import not yet available.".into());
-        let short = city::FLOW_SHADER_RETRY_LIMIT_S as u32 - 1;
+        // Ten frames of a tenth of a second are a second.
+        let short = (city::FLOW_SHADER_RETRY_LIMIT_S as u32 - 1) * 10;
 
         let log = logged_by(&scratch, || {
             seen(&mut app, retrying.clone(), short);
@@ -1953,7 +1999,7 @@ mod tests {
             "each retry has its own time"
         );
         assert_eq!(warnings(&log), 0, "{log}");
-        let log = logged_by(&scratch, || seen(&mut app, retrying, 2));
+        let log = logged_by(&scratch, || seen(&mut app, retrying, 20));
 
         assert_eq!(plain_of(&app, wall), Some(ashlar.id()));
         assert_eq!(warnings(&log), 1, "{log}");
