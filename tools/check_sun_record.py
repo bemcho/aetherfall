@@ -8,10 +8,13 @@ there is any. Checked: the index's shape and format and the pictures' sizes and 
 square is said to lie and its places in the pictures; the sun and the wind's constants against the
 game's sources; each square's sum of inputs against CITY_RELEASE; the codes (their heights lie
 within the heights of what throws into the square); that no second surface is above its first; and
-each of the six values along the common edges of joined squares.
+each of the six values along the common edges of joined squares, in the fine copies and the coarse.
 
-The edges are a judgement, not a proof: the two columns that meet are 1 cm apart, not the same
-points, so they may differ about as often as neighbours inside the squares do.
+The edges are a judgement, not a proof: the two columns that meet are a point apart, not the same
+points, so they may differ about as often as neighbours inside the squares do. A fault along less of
+an edge than EDGE_LIMITS allows passes: at least 3 % of it for leaves and plants and 10 % for what
+stands, more where neighbours inside differ often. So a small plant that is missing, or plants that
+are shifted a little, may not be seen.
 
 Nothing is written. Needs NumPy and, for cut-out pictures, Pillow.
 """
@@ -66,8 +69,12 @@ PICTURES = (*pack.SURFACE_PICTURES, *pack.PLANT_PICTURES)
 HEIGHT_SLACK_M = 0.5
 SAME_HEIGHT_M = 0.1
 SAME_SHARE = 64
-# The columns that meet may differ this much more often than neighbours inside the squares do.
-EDGE_TIMES, EDGE_MORE = 3.0, 0.1
+# The columns that meet may differ so many times as often as neighbours inside the squares do, and
+# on so much of the edge more. A straight wall can lie along a seam, so what stands gets more room
+# than leaves and plants.
+STANDING_LIMIT, PLANTS_LIMIT = (3.0, 0.1), (1.5, 0.03)
+EDGE_LIMITS = {kind: PLANTS_LIMIT if kind in ("leaf", "plants") else STANDING_LIMIT
+               for kind in record.VALUE_NAMES}
 
 
 class Unreadable(Exception):
@@ -156,12 +163,18 @@ class Packed:
         picture = self.picture(names[place // pack.PLACES_IN_A_PICTURE])
         return picture[row:row + side, column:column + side]
 
-    def surfaces(self, number: int, grain: str) -> np.ndarray:
+    def copy(self, names: tuple, number: int, grain: str) -> np.ndarray:
+        """One copy of a square in the pictures `names`."""
         square = self.squares[number]
         if grain == "fine":
-            return self.region(pack.SURFACE_PICTURES, number, square["corner"], self.form.fine.side)
-        return self.region(pack.SURFACE_PICTURES, pack.COARSE_PLACE, square["coarse_corner"],
-                           self.form.coarse.side)
+            return self.region(names, number, square["corner"], self.form.fine.side)
+        return self.region(names, pack.COARSE_PLACE, square["coarse_corner"], self.form.coarse.side)
+
+    def surfaces(self, number: int, grain: str) -> np.ndarray:
+        return self.copy(pack.SURFACE_PICTURES, number, grain)
+
+    def plants(self, number: int, grain: str) -> np.ndarray:
+        return self.copy(pack.PLANT_PICTURES, number, grain)
 
 
 def format_faults(packed: Packed, form: record.Form):
@@ -342,11 +355,12 @@ def empty_place_faults(packed: Packed):
             yield f"the empty place {place} does not say that nothing is there"
 
 
-def line(packed: Packed, number: int, axis: int, index: int) -> dict[str, np.ndarray]:
-    """A column (axis 0) or row (axis 1) of a square's fine copy: each of its six values."""
+def line(packed: Packed, number: int, grain: str, axis: int,
+         index: int) -> dict[str, np.ndarray]:
+    """A column (axis 0) or row (axis 1) of a square's copy: each of its six values."""
     square = packed.squares[number]
-    values = np.take(packed.surfaces(number, "fine"), index, axis=1 - axis)
-    plants = packed.region(pack.PLANT_PICTURES, number, square["corner"], packed.form.fine.side)
+    values = np.take(packed.surfaces(number, grain), index, axis=1 - axis)
+    plants = packed.plants(number, grain)
     heights = {kind: decoded(values, channel, square["codes"][kind])
                for channel, kind in enumerate(pack.HEIGHTS)}
     shares = values[..., 3].astype(int)
@@ -363,20 +377,21 @@ def differing(kind: str, a: np.ndarray, b: np.ndarray) -> float:
     return float((apart | (np.isnan(a) != np.isnan(b))).mean())
 
 
-def seam_faults(packed: Packed, numbers: tuple[int, int], axis: int):
+def seam_faults(packed: Packed, numbers: tuple[int, int], grain: str, axis: int):
     """The common edge of a square and the one beside it, value by value."""
     near, far = numbers
-    across = line(packed, near, axis, -1), line(packed, far, axis, 0)
+    across = line(packed, near, grain, axis, -1), line(packed, far, grain, axis, 0)
     # One point away from the edge, so that a spoiled edge does not excuse itself.
-    inside = ((line(packed, near, axis, -3), line(packed, near, axis, -2)),
-              (line(packed, far, axis, 1), line(packed, far, axis, 2)))
+    inside = ((line(packed, near, grain, axis, -3), line(packed, near, grain, axis, -2)),
+              (line(packed, far, grain, axis, 1), line(packed, far, grain, axis, 2)))
     names = " and ".join(name_of(packed.squares[number]) for number in numbers)
     for kind in record.VALUE_NAMES:
         at_edge = differing(kind, across[0][kind], across[1][kind])
         usual = max(differing(kind, before[kind], after[kind]) for before, after in inside)
-        if at_edge > EDGE_TIMES * usual + EDGE_MORE:
-            yield (f"squares {names} do not meet in {kind}: {at_edge:.0%} of the points along "
-                   f"their edge differ, {usual:.0%} inside")
+        times, more = EDGE_LIMITS[kind]
+        if at_edge > times * usual + more:
+            yield (f"squares {names} do not meet in {kind} of the {grain} copies: {at_edge:.0%} of "
+                   f"the points along their edge differ, {usual:.0%} inside")
 
 
 def edge_faults(packed: Packed):
@@ -384,7 +399,9 @@ def edge_faults(packed: Packed):
         for axis in (0, 1):
             beside = (cell[0] + (axis == 0), cell[1] + (axis == 1))
             if beside in packed.cells:
-                yield from seam_faults(packed, (number, packed.cells.index(beside)), axis)
+                numbers = number, packed.cells.index(beside)
+                for grain, _ in packed.form.grains():
+                    yield from seam_faults(packed, numbers, grain, axis)
 
 
 def faults(folder: Path, release: Path, form: record.Form = record.FULL_FORM,

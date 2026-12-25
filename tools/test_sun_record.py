@@ -16,8 +16,8 @@ import math
 import struct
 import subprocess
 import sys
-import tempfile
 import shutil
+import tempfile
 import unittest
 
 import numpy as np
@@ -888,6 +888,28 @@ class TakenUpAgain(ScratchCity):
                          [((0, 0), "unchanged"), ((1, 0), "recorded")])
         self.assertFalse(half_done.exists())
 
+    def test_a_square_with_a_file_of_the_wrong_content_is_not_finished(self):
+        self.record(two_squares_city(), [(0, 0)])
+        folder = record.square_folder(self.out, (0, 0))
+        for name in ("fine/plants.u8", "coarse/leaf.f32"):
+            with self.subTest(name):
+                whole = (folder / name).read_bytes()
+                (folder / name).write_bytes(whole[:-1] + bytes([whole[-1] ^ 1]))
+                self.assertEqual(self.record(two_squares_city(), [(0, 0)]),
+                                 [((0, 0), "recorded")])
+                self.assertEqual((folder / name).read_bytes(), whole)
+
+    def test_a_description_that_is_no_object_is_not_finished(self):
+        self.record(two_squares_city(), [(0, 0)])
+        folder = record.square_folder(self.out, (0, 0))
+        described = json.loads((folder / record.SQUARE).read_text())
+        damaged = ("[1]", "3", "null", '"sum"', json.dumps({**described, "files": []}),
+                   json.dumps({"sum": described["sum"]}), "\udcff")
+        for text in damaged:
+            with self.subTest(text[:20]):
+                (folder / record.SQUARE).write_bytes(text.encode(errors="surrogateescape"))
+                self.assertEqual(self.record(two_squares_city(), [(0, 0)]),
+                                 [((0, 0), "recorded")])
 
     def test_a_square_with_a_file_of_the_wrong_size_is_not_finished(self):
         self.record(two_squares_city(), [(0, 0)])
@@ -1044,19 +1066,37 @@ class Packed(Recorded):
         self.assertTrue((self.picture(2, "plants")[SIDE:, :SIDE] == 255).all())
         self.assertTrue((self.picture(1, "surfaces")[:, :SIDE] == pack.NOTHING).all())
 
-    def test_a_square_with_a_file_of_the_wrong_size_is_not_packed(self):
+    def assert_not_packed(self, damage, words):
+        """Packing a copy of the record that `damage` spoils in square 1,0 is a typed error."""
         with tempfile.TemporaryDirectory() as scratch:
-            damaged = Path(scratch) / "record"
+            damaged, packed = Path(scratch) / "record", Path(scratch) / "packed"
             shutil.copytree(self.out, damaged)
-            path = record.square_folder(damaged, (1, 0)) / "fine" / "plants.u8"
-            with path.open("r+b") as file:
-                file.truncate((SIDE - 3) ** 2)
-            with self.assertRaisesRegex(record.BrokenSquare, "plants.u8"):
-                pack.pack(damaged, Path(scratch) / "packed")
+            damage(record.square_folder(damaged, (1, 0)))
+            with self.assertRaisesRegex(record.BrokenSquare, words):
+                pack.pack(damaged, packed)
             with redirect_stderr(io.StringIO()) as said:
-                self.assertEqual(pack.main([str(damaged), str(Path(scratch) / "packed")]), 1)
+                self.assertEqual(pack.main([str(damaged), str(packed)]), 1)
             self.assertIn("BrokenSquare", said.getvalue())
-            self.assertFalse((Path(scratch) / "packed" / pack.INDEX).exists())
+            self.assertFalse((packed / pack.INDEX).exists())
+
+    def test_a_square_with_a_file_of_the_wrong_size_is_not_packed(self):
+        def damage(folder):
+            with (folder / "fine" / "plants.u8").open("r+b") as file:
+                file.truncate((SIDE - 3) ** 2)
+
+        self.assert_not_packed(damage, "plants.u8")
+
+    def test_a_square_with_a_file_of_the_wrong_content_is_not_packed(self):
+        def damage(folder):
+            path = folder / "coarse" / "share1.u8"
+            whole = path.read_bytes()
+            path.write_bytes(bytes([whole[0] ^ 1]) + whole[1:])
+
+        self.assert_not_packed(damage, "share1.u8")
+
+    def test_a_square_whose_description_is_no_object_is_not_packed(self):
+        self.assert_not_packed(lambda folder: (folder / record.SQUARE).write_text("[1]"),
+                               "square.json")
 
     def test_more_than_seven_squares_are_an_error(self):
         with tempfile.TemporaryDirectory() as scratch:

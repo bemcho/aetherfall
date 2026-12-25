@@ -18,9 +18,9 @@ the plane, the values of VALUES:
 
 `--pose mean` records the plants as the game's wind holds them on average, `still` unbent.
 
-A finished square is a finished folder. A second run keeps the squares that are whole and whose
-inputs' sum is unchanged, and records the others again. record.json, written last, lists the
-squares of the run.
+A finished square is a finished folder, and its square.json holds the SHA-256 of each recorded
+file. A second run keeps the squares whose files are those and whose inputs' sum is unchanged, and
+records the others again. record.json, written last, lists the squares of the run.
 
 What the game casts is told in tools/plant_shadows/release.py. A turning part that reaches into a
 square stops the run before anything is written. CITY_RELEASE is never written.
@@ -100,7 +100,7 @@ class TurningPartInSquare(RecordError):
 
 
 class BrokenSquare(RecordError):
-    """A file of a finished square that is not as long as its values."""
+    """A finished square whose files are not those that its record made."""
 
 
 class Grain(NamedTuple):
@@ -670,13 +670,39 @@ def square_folder(out: Path, cell: tuple[int, int]) -> Path:
     return out / f"square_{cell[0]}_{cell[1]}"
 
 
+def value_file(grain: str, name: str, kind: str) -> str:
+    """The name of the file of one value of one copy, in its square's folder."""
+    return f"{grain}/{name}.{'f32' if kind == '<f4' else 'u8'}"
+
+
+def file_digests(folder: Path, form: Form) -> dict[str, str]:
+    """The SHA-256 of each recorded file of a square."""
+    names = (value_file(grain, *value) for grain, _ in form.grains() for value in VALUES)
+    return {name: sha256_of(folder / name) for name in names}
+
+
+def read_square(folder: Path, form: Form) -> dict:
+    """What square.json says of a finished square, after its files have been held against it."""
+    path = folder / SQUARE
+    try:
+        square = city_release.read_json(path)
+    except ValueError as error:
+        raise BrokenSquare(f"{path} cannot be read: {error}") from error
+    if not (isinstance(square, dict) and "sum" in square and isinstance(square.get("files"), dict)):
+        raise BrokenSquare(f"{path} does not describe a square")
+    for grain, size in form.grains():
+        read_surfaces(folder, grain, size.side)
+    for name, digest in file_digests(folder, form).items():
+        if square["files"].get(name) != digest:
+            raise BrokenSquare(f"{folder / name} is not what was recorded")
+    return square
+
+
 def finished_sum(folder: Path, form: Form) -> str | None:
     """The sum of a square's inputs, if the square is there and whole."""
     try:
-        for name, grain in form.grains():
-            read_surfaces(folder, name, grain.side)
-        return city_release.read_json(folder / SQUARE)["sum"]
-    except (BrokenSquare, FileNotFoundError, json.JSONDecodeError, KeyError):
+        return read_square(folder, form)["sum"]
+    except (BrokenSquare, FileNotFoundError):
         return None
 
 
@@ -702,7 +728,7 @@ def record_square(program: Path, city: City, plan: SquarePlan, out: Path, pose: 
     scene.unlink()
     (part / SQUARE).write_text(json.dumps({
         "cell": plan.cell, "low_m": plan.low.tolist(), "sum": plan.sum, "relief_m": relief,
-        "border_points": borders, "pose": pose}))
+        "border_points": borders, "pose": pose, "files": file_digests(part, form)}))
     shutil.rmtree(folder, ignore_errors=True)
     part.rename(folder)
 
@@ -749,7 +775,7 @@ def read_surfaces(folder: Path, grain: str, side: int) -> dict[str, np.ndarray]:
     sun plane."""
     values = {}
     for name, kind in VALUES:
-        path = folder / grain / f"{name}.{'f32' if kind == '<f4' else 'u8'}"
+        path = folder / value_file(grain, name, kind)
         size = side * side * np.dtype(kind).itemsize
         if path.stat().st_size != size:
             raise BrokenSquare(f"{path} holds {path.stat().st_size} bytes, not {size}")

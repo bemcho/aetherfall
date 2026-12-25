@@ -108,7 +108,7 @@ class Squares:
         folder = self.folders[number]
         if not (folder / record.SQUARE).is_file():
             raise PackError(f"the square {cell[0]},{cell[1]} is not finished")
-        square = json.loads((folder / record.SQUARE).read_text())
+        square = record.read_square(folder, self.form)
         copies = [record.read_surfaces(folder, name, grain.side)
                   for name, grain in self.form.grains()]
         return {"cell": list(cell), "low_m": square["low_m"], "place": number,
