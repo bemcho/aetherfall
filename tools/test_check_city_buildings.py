@@ -142,8 +142,8 @@ class PlacedNodes(unittest.TestCase):
         raw = level_glb(scale=[2, 1, 3], rotation=quarter_about_up, translation=[0, 5, 0])
         self.assert_corners(raw, [(0, 5, 0), (0, 5, -20), (30, 5, 0)])
 
-    def test_a_matrix_a_child_or_an_unusable_number_is_refused(self):
-        for node in (dict(matrix=[1, 0, 0, 0] * 4), dict(children=[]), dict(translation=[0, float("nan"), 0]),
+    def test_a_broken_matrix_an_unknown_key_or_an_unusable_number_is_refused(self):
+        for node in (dict(matrix=[1, 0, 0, 0] * 4), dict(skin=0), dict(translation=[0, float("nan"), 0]),
                      dict(translation=[0, 0]), dict(scale=[1, float("inf"), 1]), dict(rotation=[0, 0, 0, 2])):
             with self.subTest(node=node), self.assertRaises(ValueError):
                 glb_triangles(level_glb(**node))
@@ -157,7 +157,7 @@ def window_glb(*nodes, level=None):
 
 
 class TurnedWindows(unittest.TestCase):
-    """The tall windows hang their meshes under a node with a matrix, one level deep."""
+    """The tall windows hang their meshes under a node with a matrix."""
 
     def test_a_mesh_under_a_matrix_is_turned_and_moved_once(self):
         np.testing.assert_allclose(glb_triangles(window_glb(), (100, 0, 0)),
@@ -168,26 +168,67 @@ class TurnedWindows(unittest.TestCase):
         np.testing.assert_allclose(glb_triangles(raw), [[(8, 9, 7), (8, 9, -13), (18, 9, 7)]],
                                    atol=1e-6)
 
-    def test_a_node_with_a_matrix_holds_nothing_but_children(self):
-        moved = {"matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], "children": [],
-                 "translation": [1, 0, 0]}
-        with self.assertRaisesRegex(ValueError, "unexpected node transform"):
-            glb_triangles(window_glb(moved))
+    def test_a_matrix_below_a_matrix_places_its_own_mesh_first(self):
+        raw = window_glb(level=dict(matrix=[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 2, 3, 1]))
+        np.testing.assert_allclose(glb_triangles(raw), [[(8, 9, 7), (8, 9, -13), (18, 9, 7)]],
+                                   atol=1e-6)
 
-    def test_a_matrix_under_a_matrix_is_refused(self):
-        upper = {"matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], "children": [1]}
-        with self.assertRaisesRegex(ValueError, "nested"):
-            glb_triangles(window_glb(upper))
+    def test_a_node_with_a_matrix_has_no_other_placement(self):
+        for other in ({"translation": [1, 0, 0]}, {"rotation": [0, 0, 0, 1]}, {"scale": [1, 1, 1]}):
+            both = {"matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], **other}
+            with self.subTest(other=other), \
+                    self.assertRaisesRegex(ValueError, "unexpected node transform"):
+                glb_triangles(window_glb(both))
 
-    def test_a_mesh_under_two_matrices_is_refused(self):
+    def test_children_that_are_no_list_are_refused(self):
+        for children in (None, 5, {"0": 0}):
+            with self.subTest(children=children), \
+                    self.assertRaisesRegex(ValueError, "invalid node children"):
+                glb_triangles(window_glb({"children": children}))
+
+    def test_a_node_under_two_others_is_refused(self):
         second = {"matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], "children": [0]}
-        with self.assertRaisesRegex(ValueError, "nested"):
+        with self.assertRaisesRegex(ValueError, "node below two others"):
             glb_triangles(window_glb(second))
+
+    def test_a_child_that_is_no_node_is_refused(self):
+        for child in (7, -1, None):
+            with self.subTest(child=child), self.assertRaisesRegex(ValueError, "invalid reference"):
+                glb_triangles(window_glb({"children": [child]}))
 
     def test_a_matrix_that_is_no_placement_is_refused(self):
         flat = {"matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2], "children": []}
         with self.assertRaisesRegex(ValueError, "matrix"):
             glb_triangles(window_glb(flat))
+
+
+class HeldNodes(unittest.TestCase):
+    """The wheels of the engine halls and the planets hang several nodes deep, and some that hold
+    others have a mesh of their own."""
+
+    QUARTER_ABOUT_UP = (0, 0.5 ** 0.5, 0, 0.5 ** 0.5)
+
+    def test_every_node_above_places_a_mesh_from_the_lowest_up(self):
+        raw = triangle(corners=LEVEL, nodes=[
+            {"name": "orbit", "translation": [100, 0, 0], "children": [1]},
+            {"name": "wheels", "rotation": self.QUARTER_ABOUT_UP, "children": [2]},
+            {"mesh": 0, "translation": [1, 2, 3]}])
+        np.testing.assert_allclose(glb_triangles(raw), [[(103, 2, -1), (103, 2, -11), (113, 2, -1)]],
+                                   atol=1e-6)
+
+    def test_a_node_that_holds_others_draws_its_own_mesh_too(self):
+        raw = triangle(corners=LEVEL, nodes=[
+            {"mesh": 0, "translation": [0, 5, 0], "children": [1]}, {"mesh": 0}])
+        np.testing.assert_allclose(glb_triangles(raw), [[(0, 5, 0), (10, 5, 0), (0, 5, 10)]] * 2,
+                                   atol=1e-6)
+
+    def test_a_node_with_an_empty_list_of_children_draws_its_mesh(self):
+        self.assertEqual(len(glb_triangles(level_glb(children=[]))), 1)
+
+    def test_nodes_that_hold_each_other_are_refused(self):
+        with self.assertRaisesRegex(ValueError, "node below itself"):
+            glb_triangles(triangle(corners=LEVEL, nodes=[{"mesh": 0, "children": [1]},
+                                                         {"children": [0]}]))
 
 
 class CanalOfMovedNodes(unittest.TestCase):

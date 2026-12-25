@@ -8,7 +8,8 @@ the stone's grain maps and holds every base colour factor to 0 to 1. One that ho
 tall-windows is judged by that form with the tall windows, and one that holds the part barrel-roofs
 by that form with windows and roofs. One that also holds stair-lanterns, turned by a rotation, is
 judged by the form with all three, one that holds flight-steps or city-lamps by R10's form, and one
-that holds house-domes, stair-rails, short-steps or roof-garden by R11's. The windows, the roofs
+that holds house-domes, stair-rails, short-steps or roof-garden by R11's. One that holds tower-domes
+is judged by R12's, where no level of a dome may close its windows. The windows, the roofs
 and the domes are the only parts whose nodes are turned by a matrix. A draft, and every version after R9, may draw no more than it needs: its
 ground is cut into cells, and every mesh named after a level or like a family of levels is one the
 game has a level for."""
@@ -219,6 +220,15 @@ DISTANCES = ("near", "middle", "far")  # What a thing with levels has one level 
 WINDOW_PART = "tall-windows"
 WINDOW_NAME = re.compile(r"(?P<house>[a-z0-9_-]+)\.window-[0-9]{2}")
 WINDOW_SIZES = ((1.0, 1.0, 1.0), (1.0426, 1.0078, 1.0))  # Wide, high and deep.
+# The houses whose walls are too small or too large for a window of those sizes. Their windows stand
+# as wide as high and deep, from the smallest to the largest size given for the house.
+SMALL_WALL_SIZES, DRUM_SIZES = (0.55, 1.05), (1.0, 1.3)
+EVEN_WINDOW_HOUSES = MappingProxyType(dict.fromkeys((
+    "garden-02-west-cloister", "garden-04-south-loggia", "garden-07-vine-terrace",
+    "garden-10-lantern-loggia", "garden-15-copper-conservatory", "site-01-west-archive",
+    "site-05-terrace-observatory", "site-06-canal-house", "site-17-orchard-lodge",
+    "site-18-east-exchange", "site-20-north-watch", "site-21-north-rotunda"), SMALL_WALL_SIZES)
+    | {"weigh-house": DRUM_SIZES})
 ROOF_PART = "barrel-roofs"
 ROOF_NAME = re.compile(r"(?P<house>[a-z0-9_-]+)\.roof-(?P<number>[0-9])")
 ROOF_SIZES = ((1.0, 1.0, 1.0),)
@@ -240,13 +250,17 @@ LANTERNS_APART_M = 0.5  # Nearer than this, two lanterns are one lantern laid tw
 # below, and one for each pane of its drum, which the game lights as a window of the house.
 DOME_PART = "house-domes"
 DOME_NAME = re.compile(r"house-dome-(?P<place>(?:garden|rc|site)-[0-9]{2})(?:-(?P<number>[1-9]))?")
-DOME_COUNT = 27
-DOME_SIZES = (0.3, 1.5)  # The smallest and the largest a dome may stand.
 DOME_MESHES_A_LEVEL = 2  # The drum, and the copper above it.
 DOMES_APART_M = 0.5  # Nearer than this, two domes are one dome laid twice.
 PANE_MESH = "house-dome-pane"
 # From 40 on. A house may have more tall windows than that: no_window_twice looks for both.
 PANE_NAME = re.compile(r"(?P<house>[a-z0-9_-]+)\.window-(?:[4-9][0-9]|[1-9][0-9]{2})")
+# The part of the same domes on the small towers, and on the two lanterns of the west works. Only
+# these two have panes; the glass of the towers is part of their drums.
+TOWER_DOME_PART = "tower-domes"
+TOWER_DOME_NAME = re.compile(r"tower-dome-(?:(?P<number>[0-9]{2})"
+                             r"|(?P<place>(?P<glazed>works)-[0-9]{2}|rc-[0-9]{2}))")
+WORKS_PANE_NAME = re.compile(r"(?P<house>works-[a-z0-9_-]+)\.window-[0-9]{2}")
 PANES_A_DOME = 20
 # On a dome of size 1: a pane's size, how high its foot stands and how far from the dome's axis, on
 # the low and on the tall drum.
@@ -254,6 +268,12 @@ PANE_SIZE = 0.43
 PANE_FOOT_M = 1
 PANE_RADII_M = (6.27, 6.9785)
 PANE_OFF_M = 0.01  # The most a pane stands beside its place.
+# On a dome of size 1: how high the middle of its glass stands, and how far from the axis its drum
+# is looked at. On each side the look goes outward at these degrees beside the middle.
+GLASS_MIDDLE_M = 2.28
+DRUM_RADII_M = (3, 9)
+LOOKS_DEGREES = (-3, 0, 3)
+GLASS_MATERIAL = re.compile(r"\bglass\b", re.IGNORECASE)
 # The parts of the great stair's three flights, of the lamps of streets, bridges and houses, of the
 # short stairs' railings and steps, and of the garden on a roof.
 STEP_PART = "flight-steps"
@@ -392,7 +412,7 @@ class Version(NamedTuple):
     roof_part: Optional[str] = None  # the part of turned barrel roofs, beside them too
     lantern_part: Optional[str] = None  # the part of the stair lanterns, beside them too
     levelled_parts: frozenset = frozenset()  # the LEVELLED_KINDS it holds, beside them too
-    dome_part: Optional[str] = None  # the part of the houses' domes, beside them too
+    dome_parts: frozenset = frozenset()  # the DOME_KINDS it holds, beside them too
 
     @property
     def turned_parts(self):
@@ -402,8 +422,8 @@ class Version(NamedTuple):
     @property
     def added_parts(self):
         """Every part beside the RC_PARTS."""
-        others = frozenset(filter(None, (self.lantern_part, self.dome_part)))
-        return self.turned_parts | others | self.levelled_parts
+        lanterns = frozenset(filter(None, (self.lantern_part,)))
+        return self.turned_parts | lanterns | self.levelled_parts | self.dome_parts
 
     @property
     def part_count(self):
@@ -415,9 +435,10 @@ class Version(NamedTuple):
             boxes = partial(turned_boxes, kind=TURNED_KINDS[part],
                             houses=set(ids) - self.added_parts)
             return PartRules(ktx2_model, boxes, turned_places, placed_indices)
-        if part == self.dome_part:
-            boxes = partial(dome_boxes, houses=set(ids) - self.added_parts)
-            return PartRules(ktx2_model, boxes, turned_places, placed_indices)
+        if part in self.dome_parts:
+            boxes = partial(dome_boxes, kind=DOME_KINDS[part], houses=set(ids) - self.added_parts)
+            places = open_dome_places if self.shows_open_windows else turned_places
+            return PartRules(ktx2_model, boxes, places, placed_indices)
         if part == self.lantern_part:
             return PartRules(r8_model, lantern_boxes, lantern_places, placed_indices)
         if part in self.levelled_parts:
@@ -444,8 +465,16 @@ class Version(NamedTuple):
         return self.name not in SEALED_BEFORE_DRAWING_RULES
 
     @property
+    def shows_open_windows(self):
+        """From R12 on no level of a dome may close its windows. R11 is sealed with far levels
+        that do."""
+        return TOWER_DOME_PART in self.dome_parts
+
+    @property
     def form_name(self):
-        if self.dome_part:
+        if TOWER_DOME_PART in self.dome_parts:
+            return "R12's form with the domes of the small towers"
+        if self.dome_parts:
             return "R11's form with the houses' domes, the short stairs and the roof garden"
         if self.levelled_parts:
             return "R10's form with the stair's steps and the city lamps"
@@ -654,10 +683,14 @@ def turned_matrix(turn, size, place):
     return (wide * cos, 0, wide * sin, 0, 0, high, 0, 0, -deep * sin, 0, deep * cos, 0, *place, 1)
 
 
-def require_upright_turn(matrix, sizes, label):
+def require_matrix(matrix, label):
     require(isinstance(matrix, list) and len(matrix) == 16
             and all(type(value) in (int, float) and math.isfinite(value) for value in matrix),
             f"{label}: matrix is not 16 finite numbers")
+
+
+def require_upright_turn(matrix, sizes, label):
+    require_matrix(matrix, label)
     turn = math.atan2(matrix[2], matrix[0])
     require(any(all(abs(found - wanted) <= MATRIX_TOLERANCE for found, wanted
                     in zip(matrix, turned_matrix(turn, size, matrix[12:15])))
@@ -691,6 +724,16 @@ def require_one_level_each(top, nodes, meshes, levels, label):
             f"{label}: not one level for each of {', '.join(wanted)}")
 
 
+def sizes_for(kind, house, matrix):
+    """The sizes that a copy on `house` may have: the known ones, and on some houses its own height
+    for all three, if that is no smaller and no larger than allowed."""
+    if house not in kind.even_houses:
+        return kind.sizes
+    low, high = kind.even_houses[house]
+    even = low <= matrix[5] <= high
+    return (*kind.sizes, (matrix[5],) * 3) if even else kind.sizes
+
+
 def require_top_node(top, nodes, meshes, kind, houses):
     """A copy's top node: its house's name, its matrix, and one level for each distance."""
     label = f"{kind.noun} {top.get('name')}"
@@ -699,7 +742,8 @@ def require_top_node(top, nodes, meshes, kind, houses):
     named = kind.name.fullmatch(top["name"])
     require(named and named["house"] in houses,
             f"{label}: not {kind.name_form} of a house of the register")
-    require_upright_turn(top["matrix"], kind.sizes, label)
+    require_matrix(top["matrix"], label)
+    require_upright_turn(top["matrix"], sizes_for(kind, named["house"], top["matrix"]), label)
     require_one_level_each(top, nodes, meshes, kind.levels, label)
 
 
@@ -802,14 +846,16 @@ class TurnedKind(NamedTuple):
     name_form: str          # how a top node's name reads
     name: re.Pattern        # that form, with the group `house`
     sizes: tuple            # wide, high and deep
+    even_houses: Mapping    # where a copy may also have one size of its own for all three, and
+                            # the smallest and the largest it may be
     levels: Mapping         # each level mesh by the distance it serves
     require_together: Callable  # (GLB JSON, name): what is asked of all the copies
 
 
 TURNED_KINDS = MappingProxyType({
     WINDOW_PART: TurnedKind("window", "HOUSE.window-NN", WINDOW_NAME, WINDOW_SIZES,
-                            level_meshes("tall-window-"), any_number_of_copies),
-    ROOF_PART: TurnedKind("roof", "HOUSE.roof-N", ROOF_NAME, ROOF_SIZES,
+                            EVEN_WINDOW_HOUSES, level_meshes("tall-window-"), any_number_of_copies),
+    ROOF_PART: TurnedKind("roof", "HOUSE.roof-N", ROOF_NAME, ROOF_SIZES, MappingProxyType({}),
                           level_meshes("barrel-roof-"), require_roofs_together),
 })
 
@@ -844,13 +890,41 @@ def turned_boxes(doc, name, kind, houses):
     return [box for index in scene_nodes(doc) for box in stood_boxes(doc, index)]
 
 
-def house_of_dome(name, houses):
-    """The one of `houses` that a dome's name means: it has the first two words of the house."""
-    named = DOME_NAME.fullmatch(name)
-    require(named, f"dome {name}: not house-dome-PLACE or house-dome-PLACE-N")
-    found = [house for house in houses if house.startswith(f"{named['place']}-")]
+class DomeKind(NamedTuple):
+    """What a part of domes stands."""
+    name_form: str     # how a dome's name reads
+    name: re.Pattern   # that form, with the groups `place`, of its house if it names one, `number`
+                       # and, where only some domes have panes, `glazed`
+    count: int
+    sizes: tuple       # the smallest and the largest
+    pane: re.Pattern   # a pane's name, with the group `house`
+
+    def names_house(self, name):
+        return bool(self.name.fullmatch(name)["place"])
+
+    def has_panes(self, name):
+        named = self.name.fullmatch(name).groupdict()
+        return bool(named.get("glazed", True))
+
+
+DOME_KINDS = MappingProxyType({
+    DOME_PART: DomeKind("house-dome-PLACE or house-dome-PLACE-N", DOME_NAME, 27, (0.3, 1.5),
+                        PANE_NAME),
+    TOWER_DOME_PART: DomeKind("tower-dome-NN or tower-dome-PLACE", TOWER_DOME_NAME, 82, (0.3, 3),
+                              WORKS_PANE_NAME)})
+
+
+def require_dome_name(name, kind):
+    require(kind.name.fullmatch(name), f"dome {name}: not {kind.name_form}")
+
+
+def house_of_dome(name, houses, kind):
+    """The one house of `houses` at the place a dome's name tells."""
+    require_dome_name(name, kind)
+    place = kind.name.fullmatch(name)["place"]
+    found = [house for house in houses if house.startswith(f"{place}-")]
     require(len(found) == 1,
-            f"dome {name}: {len(found)} houses of the register are at {named['place']}")
+            f"dome {name}: {len(found)} houses of the register are at {place}")
     return found[0]
 
 
@@ -862,12 +936,12 @@ def even_size(matrix, label):
     return size
 
 
-def require_dome(dome, doc, label):
+def require_dome(dome, doc, sizes, label):
     """A dome's node: one size, not turned, as its panes stand by the world's axes, and below it the
     meshes of each level, each another one, one shape at one place."""
     require(set(dome) == {"name", "matrix", "children"},
             f"{label}: its node does not hold just a name, a matrix and children")
-    low, high = DOME_SIZES
+    low, high = sizes
     require(low <= even_size(dome["matrix"], label) <= high,
             f"{label}: not of a size from {low} to {high}")
     require(max(abs(dome["matrix"][2]), abs(dome["matrix"][8])) <= MATRIX_TOLERANCE
@@ -889,12 +963,11 @@ def require_dome(dome, doc, label):
             f"{label}: its levels' bounds differ by more than {ROOF_LEVEL_SPREAD_M} m")
 
 
-def require_pane(pane, doc, houses, label):
+def require_pane(pane, doc, house, houses, label):
     """A pane's node, wherever it stands."""
     require(set(pane) == {"name", "matrix", "mesh"},
             f"{label}: its node does not hold just a name, a matrix and a mesh")
-    require(PANE_NAME.fullmatch(pane["name"])["house"] in houses,
-            f"{label}: of no house of the register")
+    require(house in houses, f"{label}: of no house of the register")
     require(type(pane["mesh"]) is int and 0 <= pane["mesh"] < len(doc["meshes"])
             and doc["meshes"][pane["mesh"]].get("name") == PANE_MESH,
             f"{label}: does not place the mesh {PANE_MESH}")
@@ -923,14 +996,14 @@ def place_of_pane(pane, dome, label):
     return side, radius
 
 
-def require_glazed(domes, panes, houses):
-    """Each dome has its panes, one on each side of its one drum, named after its house. A pane is
-    of the dome whose axis is nearest for the dome's size."""
-    glazed = {name: [] for name in domes}
+def require_glazed(domes, panes, houses, kind):
+    """Each dome that has panes has one on each side of its one drum, named after its house. A pane
+    is of the dome whose axis is nearest for the dome's size."""
+    glazed = {name: [] for name in domes if kind.has_panes(name)}
     for name, pane in panes.items():
         label = f"pane {name}"
-        house = PANE_NAME.fullmatch(name)["house"]
-        own = [dome for dome in domes if house_of_dome(dome, houses) == house]
+        house = kind.pane.fullmatch(name)["house"]
+        own = [dome for dome in glazed if house_of_dome(dome, houses, kind) == house]
         require(own, f"{label}: its house has no dome")
         nearest = min(own, key=lambda dome: math.dist(
             domes[dome]["matrix"][12:15], pane["matrix"][12:15]) / domes[dome]["matrix"][5])
@@ -942,14 +1015,16 @@ def require_glazed(domes, panes, houses):
                 f"dome {name}: its panes stand on two drums")
 
 
-def require_domes_numbered(names):
-    """The first dome of a house has no number, the next ones have 1, 2 and so on."""
+def require_domes_numbered(names, kind):
+    """The first dome of a house has no number, the next ones have 1, 2 and so on. The domes that
+    name no house are numbered from 01."""
     numbers = defaultdict(set)
-    for named in map(DOME_NAME.fullmatch, names):
+    for named in map(kind.name.fullmatch, names):
         numbers[named["place"]].add(int(named["number"] or 0))
     for place, found in numbers.items():
-        require(found == set(range(len(found))),
-                f"{place}: its domes are not numbered without gaps")
+        first = 0 if place else 1
+        require(found == set(range(first, first + len(found))),
+                f"{place or 'towers'}: its domes are not numbered without gaps")
 
 
 def require_domes_apart(domes):
@@ -958,33 +1033,36 @@ def require_domes_apart(domes):
                 f"dome {other}: stands at the place of dome {one}")
 
 
-def domes_and_panes(doc, houses):
+def domes_and_panes(doc, houses, kind):
     """The nodes of the scene by their names, each right by itself: the domes, and the panes."""
     domes, panes = {}, {}
     for index in scene_nodes(doc):
         node = doc["nodes"][index]
         name = node.get("name", "")
-        found, noun = (panes, "pane") if PANE_NAME.fullmatch(name) else (domes, "dome")
+        of_house = kind.pane.fullmatch(name)
+        found, noun = (panes, "pane") if of_house else (domes, "dome")
         label = f"{noun} {name}"
         require(name not in found, f"{label}: named twice")
-        if found is panes:
-            require_pane(node, doc, houses, label)
+        if of_house:
+            require_pane(node, doc, of_house["house"], houses, label)
         else:
-            house_of_dome(name, houses)
-            require_dome(node, doc, label)
+            require_dome_name(name, kind)
+            if kind.names_house(name):
+                house_of_dome(name, houses, kind)
+            require_dome(node, doc, kind.sizes, label)
         found[name] = node
     return domes, panes
 
 
-def dome_boxes(doc, name, houses):
-    """The form of the domes' part."""
-    domes, panes = domes_and_panes(doc, houses)
-    require(len(domes) == DOME_COUNT, f"{len(domes)} domes, not {DOME_COUNT}: {name}")
+def dome_boxes(doc, name, houses, kind):
+    """The form of a part of domes."""
+    domes, panes = domes_and_panes(doc, houses, kind)
+    require(len(domes) == kind.count, f"{len(domes)} domes, not {kind.count}: {name}")
     require(sorted([*scene_nodes(doc), *child_nodes(doc)]) == list(range(len(doc["nodes"]))),
             f"nodes are not each one dome, one level of it or one pane {name}")
-    require_domes_numbered(domes)
+    require_domes_numbered(domes, kind)
     require_domes_apart(domes)
-    require_glazed(domes, panes, houses)
+    require_glazed(domes, panes, houses, kind)
     require({node["mesh"] for node in doc["nodes"] if "mesh" in node}
             == set(range(len(doc["meshes"]))), f"a mesh that no node places {name}")
     return [box for index in scene_nodes(doc) for box in dome_node_boxes(doc, index)]
@@ -995,6 +1073,71 @@ def no_window_twice(windows, domes):
     Each part is given as `turned_places` returns it."""
     names = {name for name, _ in windows if name} & {name for name, _ in domes if name}
     require(not names, f"windows of a wall and of a dome too: {', '.join(sorted(names))}")
+
+
+def read_triangles(doc, binary, primitive, name):
+    """The corners of each triangle of a primitive."""
+    accessor = doc["accessors"][primitive["indices"]]
+    view, count = doc["bufferViews"][accessor["bufferView"]], accessor["count"]
+    start = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
+    require(accessor["componentType"] == 5123 and "sparse" not in accessor
+            and "byteStride" not in view and start + 2 * count <= len(binary),
+            f"triangle layout {name}")
+    indices = array("H")
+    indices.frombytes(binary[start:start + 2 * count])
+    if sys.byteorder == "big":
+        indices.byteswap()
+    flat = read_positions(doc, binary, doc["accessors"][primitive["attributes"]["POSITION"]], name)
+    require(max(indices) < len(flat) // 3, f"a triangle without a corner {name}")
+    points = [flat[at:at + 3] for at in range(0, len(flat), 3)]
+    return [tuple(points[index] for index in indices[at:at + 3]) for at in range(0, count, 3)]
+
+
+def cut_at_height(triangle, height):
+    """The line, seen from above, along which a triangle passes the height, or None."""
+    ends = []
+    for one, other in zip(triangle, (*triangle[1:], triangle[0])):
+        if (one[1] > height) != (other[1] > height):
+            part = (height - one[1]) / (other[1] - one[1])
+            ends.append(tuple(one[axis] + part * (other[axis] - one[axis]) for axis in (0, 2)))
+    return ends or None
+
+
+def stands_in_the_look(line, outward):
+    """Whether a line at the height of the look crosses it on the drum."""
+    (east, south), (sin, cos) = zip(*line), outward
+    beside = [e * cos - s * sin for e, s in zip(east, south)]
+    along = [e * sin + s * cos for e, s in zip(east, south)]
+    if (beside[0] > 0) == (beside[1] > 0):
+        return False
+    part = beside[0] / (beside[0] - beside[1])
+    near, far = DRUM_RADII_M
+    return near < along[0] + part * (along[1] - along[0]) < far
+
+
+def closed_looks(doc, binary, mesh, name):
+    """How many of the looks through the windows of a dome's mesh end on something but glass."""
+    solid = [primitive for primitive in mesh["primitives"]
+             if not GLASS_MATERIAL.search(doc["materials"][primitive["material"]]["name"])]
+    lines = [line for primitive in solid
+             for triangle in read_triangles(doc, binary, primitive, name)
+             if (line := cut_at_height(triangle, GLASS_MIDDLE_M))]
+    turns = [math.radians((side + 0.5) * 360 / PANES_A_DOME + beside)
+             for side in range(PANES_A_DOME) for beside in LOOKS_DEGREES]
+    return sum(any(stands_in_the_look(line, (math.sin(turn), math.cos(turn))) for line in lines)
+               for turn in turns)
+
+
+def open_dome_places(raw, name):
+    """turned_places, and every level of every dome lets one look through all its windows."""
+    doc, binary = glb_chunks(raw, name)
+    for number, mesh in enumerate(doc["meshes"]):
+        if mesh["name"] != PANE_MESH:
+            closed = closed_looks(doc, binary, mesh, name)
+            require(closed == 0, f"mesh {number} {mesh['name']}: {closed} of "
+                                 f"{PANES_A_DOME * len(LOOKS_DEGREES)} looks through its windows "
+                                 f"are closed {name}")
+    return turned_places(raw, name)
 
 
 def dome_node_boxes(doc, index):
@@ -2014,15 +2157,15 @@ def house_roofs(paths, version):
 
 def house_domes(paths, version, houses):
     """The boxes of the domes of each of `houses` that has any, as house_roofs gives the roofs'."""
-    if version.dome_part is None:
-        return {}
-    key = f"modules/detail/{version.dome_part}.glb"
-    doc, _ = glb_chunks(load(paths[key]), key)
     domes = defaultdict(list)
-    for index in scene_nodes(doc):
-        if "children" in doc["nodes"][index]:
-            house = house_of_dome(doc["nodes"][index]["name"], houses)
-            domes[house] += stood_boxes(doc, index)
+    for part in version.dome_parts:
+        kind, key = DOME_KINDS[part], f"modules/detail/{part}.glb"
+        doc, _ = glb_chunks(load(paths[key]), key)
+        for index in scene_nodes(doc):
+            node = doc["nodes"][index]
+            if "children" in node and kind.names_house(node["name"]):
+                house = house_of_dome(node["name"], houses, kind)
+                domes[house] += stood_boxes(doc, index)
     return domes
 
 
@@ -2253,7 +2396,7 @@ def rc_payloads(paths, version=None):
             and ids.keys().isdisjoint(retired | {"flow", "water"})
             and ids.keys() >= version.added_parts,
             "RC-09 paired inventory")
-    for part in filter(None, (version.roof_part, version.dome_part)):
+    for part in (*filter(None, (version.roof_part,)), *sorted(version.dome_parts)):
         require_roof_row(ids[part])
     for name, pin in version.canal.items():
         require(ids[name]["detail"]["sha256"] == pin, f"wrong {name}")
@@ -2308,8 +2451,8 @@ def rc_payloads(paths, version=None):
         require(used == maps.keys() - own_audits.keys(), f"wrong {tier} maps")
         if tier == "distance":
             require(bounds_digest(bounds) == version.distance_bounds, "distance bounds")
-    if version.dome_part:
-        no_window_twice(places[version.window_part], places[version.dome_part])
+    for part in version.dome_parts:
+        no_window_twice(places[version.window_part], places[part])
     water = decode(data[WATER])
     require(set(water["sheets"]) == {"RC22 | West", "RC22 | East"}
             and water["asset"]["triangles"] == 134984, "flow sheets")
@@ -2426,7 +2569,11 @@ R8E_LANTERNS_FORM = R8E_ROOFS_FORM._replace(lantern_part=LANTERN_PART)
 R10_FORM = R8E_LANTERNS_FORM._replace(levelled_parts=frozenset({STEP_PART, LAMP_PART}))
 # The same with the owner's copper domes in the places of the old ones, the railings and steps of
 # the short stairs, and the roof garden.
-R11_FORM = R10_FORM._replace(dome_part=DOME_PART, levelled_parts=frozenset(LEVELLED_KINDS))
+R11_FORM = R10_FORM._replace(dome_parts=frozenset({DOME_PART}),
+                              levelled_parts=frozenset(LEVELLED_KINDS))
+# The same with these domes on the small towers and the lanterns of the west works, and with every
+# window of a dome open at every distance.
+R12_FORM = R11_FORM._replace(dome_parts=frozenset(DOME_KINDS))
 R8_KTX2 = R8_FORM._replace(
     name="2c4e6706-r8-ktx2", pins=R8_KTX2_PINS,
     register="1897f39a470192e59a3c69fb91b1ee9c5e355cb9d58e07860ed2326a4a5b31d1",
@@ -2500,12 +2647,15 @@ def holds_part(city, part):
 
 
 def draft_form(city, maps):
-    """R11's form where the copy holds a part that only R11 has, R10's where it holds a part of
+    """R12's form where the copy holds the towers' domes. Without them R11's form where it holds a
+    part that only R11 has, R10's where it holds a part of
     pieces with levels without one. Without any of these, R8e's form with windows, roofs and stair
     lanterns where the copy holds the lanterns' part, with windows and roofs where it holds the
     roofs' without them, and with tall windows where it holds theirs alone. Otherwise R8e's form
     where the copy holds anything only R8e has, so that half an R8e is judged as one and told what
     it lacks; otherwise R8's."""
+    if holds_part(city, TOWER_DOME_PART):
+        return R12_FORM
     if any(holds_part(city, part) for part in R11_FORM.added_parts - R10_FORM.added_parts):
         return R11_FORM
     if any(holds_part(city, part) for part in R10_FORM.levelled_parts):
