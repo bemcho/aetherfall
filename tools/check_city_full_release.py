@@ -232,7 +232,7 @@ EVEN_WINDOW_HOUSES = MappingProxyType(dict.fromkeys((
 # The houses whose windows fill arches and niches of their own, by the sizes of those windows.
 FITTED_WINDOW_SIZES = MappingProxyType({
     "arcades": (1.07,), "great-stair": (0.88,), "infill": (0.5, 1.39), "side-stairs": (0.62,),
-    "upper-court": (1.03, 1.55)})
+    "upper-court": (1.03, 1.55), "works-04-arched-forecourt-lights": (1.1, 1.2)})
 ROOF_PART = "barrel-roofs"
 ROOF_NAME = re.compile(r"(?P<house>[a-z0-9_-]+)\.roof-(?P<number>[0-9])")
 ROOF_SIZES = ((1.0, 1.0, 1.0),)
@@ -304,6 +304,8 @@ HOLDERS_OF_NODES = MappingProxyType({
     "wheels-33": frozenset({"wheel-33-1", "wheel-33-2", "wheel-33-3", "wheel-33-4"})})
 # The nodes that hold others beside a mesh of their own.
 HOLDERS_WITH_A_MESH = frozenset({"armillary", "orbit-11", "orbit-16", "orbit-21", "solar-cage"})
+# The families whose levels stand below a holder and nowhere else.
+HELD_FAMILIES = frozenset(HOLDERS_OF_LEVELS.values())
 # The holders that hold nothing in an older city, where a mesh of their own is all they have.
 ONCE_ALONE = HOLDERS_WITH_A_MESH | {"north-flywheel", "south-flywheel"}
 # The ground reaches over the whole city. Uncut, all of it is drawn when a corner is in view. A
@@ -483,7 +485,7 @@ class Version(NamedTuple):
     @property
     def form_name(self):
         if TOWER_DOME_PART in self.dome_parts:
-            return "R12's form with the domes of the small towers"
+            return "R12's form with the domes of the small towers and the doors"
         if self.dome_parts:
             return "R11's form with the houses' domes, the short stairs and the roof garden"
         if self.levelled_parts:
@@ -629,8 +631,23 @@ def require_holder(holder, nodes, meshes, name):
             f"{label}: it holds {held}")
 
 
+def require_held_levels(nodes, meshes, name):
+    """A level that belongs below a holder is not placed beside it, where nothing would tell that
+    another level is missing or that it is drawn twice."""
+    held_meshes = frozenset().union(*map(level_meshes, HELD_FAMILIES))
+    held = frozenset(child_nodes({"nodes": nodes}))
+    loose = [mesh for index, node in enumerate(nodes) if "mesh" in node and index not in held
+             for mesh in [meshes[node["mesh"]].get("name", "")]
+             if MESH_NUMBER.sub("", mesh) in held_meshes]
+    require(not loose, f"levels below no holder {name}: {loose}")
+
+
 def require_held(nodes, name):
-    """A node that belongs below a holder stands nowhere else, and a node named as a holder is one."""
+    """A node that belongs below a holder stands nowhere else, and a node named as a holder is one,
+    the only one of its name."""
+    names = Counter(node.get("name") for node in nodes)
+    twice = [held for held in (*HOLDERS_OF_LEVELS, *HOLDERS_OF_NODES) if names[held] > 1]
+    require(not twice, f"holders of one name {name}: {twice}")
     for index, node in enumerate(nodes):
         above = [other.get("name") for other in nodes if index in other.get("children", ())]
         wanted = [holder for holder, held in HOLDERS_OF_NODES.items() if node.get("name") in held]
@@ -647,6 +664,7 @@ def node_offsets(doc, name):
     for holder in filter(is_holder, nodes):
         require_holder(holder, nodes, doc["meshes"], name)
     require_held(nodes, name)
+    require_held_levels(nodes, doc["meshes"], name)
 
     def stand(index, place):
         node = nodes[index]
@@ -2606,11 +2624,12 @@ R10_FORM = R8E_LANTERNS_FORM._replace(levelled_parts=frozenset({STEP_PART, LAMP_
 # The same with the owner's copper domes in the places of the old ones, the railings and steps of
 # the short stairs, and the roof garden.
 R11_FORM = R10_FORM._replace(dome_parts=frozenset({DOME_PART}),
-                              levelled_parts=frozenset(LEVELLED_KINDS) - {DOOR_PART})
+                              levelled_parts=R10_FORM.levelled_parts
+                              | {RAIL_PART, SHORT_STEP_PART, ROOF_GARDEN_PART})
 # The same with these domes on the small towers and the lanterns of the west works, with every
 # window of a dome open at every distance, and with the doors and their lamps.
 R12_FORM = R11_FORM._replace(dome_parts=frozenset(DOME_KINDS),
-                             levelled_parts=frozenset(LEVELLED_KINDS))
+                             levelled_parts=R11_FORM.levelled_parts | {DOOR_PART})
 R8_KTX2 = R8_FORM._replace(
     name="2c4e6706-r8-ktx2", pins=R8_KTX2_PINS,
     register="1897f39a470192e59a3c69fb91b1ee9c5e355cb9d58e07860ed2326a4a5b31d1",

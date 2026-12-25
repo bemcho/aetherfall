@@ -2953,7 +2953,8 @@ class TallWindows(SyntheticCity):
         kind = release.TURNED_KINDS[release.WINDOW_PART]
         self.assertEqual(dict(kind.fitted_sizes), {
             "arcades": (1.07,), "great-stair": (0.88,), "infill": (0.5, 1.39),
-            "side-stairs": (0.62,), "upper-court": (1.03, 1.55)})
+            "side-stairs": (0.62,), "upper-court": (1.03, 1.55),
+            "works-04-arched-forecourt-lights": (1.1, 1.2)})
         for house, size, taken in (("arcades", 1.07, True), ("arcades", 1.08, False),
                                    ("arcades", 0.88, False), ("infill", 0.5, True),
                                    ("infill", 0.9, False), ("upper-court", 1.55, True),
@@ -3922,16 +3923,34 @@ class TurningSphere(SyntheticCity):
 
     def test_the_cage_of_an_older_city_holds_nothing_but_no_posts_and_no_wall_do(self):
         for name in ("solar-cage", "top-posts", "drum-wall"):
-            self.top_with()
-            node = self.node(name)
-            levels = node.pop("children")
-            self.top += levels
-            node.setdefault("mesh", self.nodes[levels[0]]["mesh"])
+            self.nodes, self.top, self.meshes = glb_nodes([(name, [0, 9, 0], True, [])])
             with self.subTest(name=name):
                 if name == "solar-cage":
-                    self.boxes()
+                    self.assertEqual(len(self.boxes()), 1)
                 else:
                     self.refuse(f"node {name} sphere holds nothing")
+
+    def test_a_level_beside_its_holder_or_without_one_is_refused(self):
+        """Below no holder, nobody would miss the far wall, and beside one the belt draws twice."""
+        for level in ("drum-wall-near", "starred-belt-far", "top-post-near-2", "planet-far"):
+            with self.subTest(level=level):
+                self.nodes, self.top, self.meshes = glb_nodes(
+                    [*sphere_nodes(), (level, [0, 9, 0], True, [])])
+                self.refuse(rf"levels below no holder sphere: \['{level}'\]")
+
+    def test_a_holder_stands_once(self):
+        def twice(name):
+            holder = self.node(name)
+            self.top.append(len(self.nodes))
+            levels = [dict(self.nodes[child]) for child in holder["children"]]
+            first = len(self.nodes) + 1
+            self.nodes.append(holder | {"children": [*range(first, first + len(levels))]})
+            self.nodes.extend(levels)
+
+        for name in ("top-posts", "drum-wall", "solar-cage", "sun"):
+            with self.subTest(name=name):
+                self.top_with(partial(twice, name))
+                self.refuse(rf"holders of one name sphere: \['{name}'\]")
 
     def test_any_other_node_that_holds_levels_is_refused(self):
         for name, other in (("sun", "star"), ("planet-21", "planet-22"), ("orbit-33", "orbit-34"),
@@ -4851,9 +4870,9 @@ class PiecesOfR12(PieceRules, TowersCity):
     def test_the_sizes_are_those_of_the_file(self):
         """A small door's lamp is as much smaller as the door, and a leaf is 2.36 m wide."""
         sizes = release.LEVELLED_KINDS["great-doors"].sizes
-        self.assertEqual({kind: [round(size, 6) for size in held] for kind, held in sizes.items()},
-                         {"great-door": [0.68, 0.74, 0.88, 1], "city-lamp-wall": [1.6132, 2.18],
-                          "lift-leaf": [0.401361]})
+        self.assertEqual({kind: [*held] for kind, held in sizes.items()}, {
+            "great-door": [0.68, 0.74, 0.88, 1], "city-lamp-wall": [1.6132000000000002, 2.18],
+            "lift-leaf": [0.4013605442176871]})
 
     def test_a_door_is_turned_upright_only(self):
         self.refuse_pieces("not an upright turn", "great-doors",
@@ -4940,10 +4959,15 @@ class DrawnMoreThanNeeded(SyntheticCity):
                     self.refuse_draft(f"no levels in the game {path}: 1 .*{re.escape(mesh)}")
 
     def test_a_mesh_the_game_has_a_level_for_passes(self):
+        """Where it may stand alone: the levels of a held family pass below their holder only."""
         for mesh in release.LEVEL_MESHES:
-            with self.subTest(mesh=mesh):
+            held = mesh.startswith(tuple(release.HELD_FAMILIES))
+            with self.subTest(mesh=mesh, held=held):
                 self.build_named(self.DRAFT, models=named_part("part-3", mesh))
-                self.check_draft()
+                if held:
+                    self.refuse_draft("levels below no holder")
+                else:
+                    self.check_draft()
 
     def test_a_mesh_of_a_family_needs_a_name_the_game_knows(self):
         for mesh in ("house-dome-near.001", "tall-window-near", "barrel-roof-closest",
@@ -4984,7 +5008,8 @@ class DrawnMoreThanNeeded(SyntheticCity):
 
     def test_two_families_of_one_module_are_read_each_by_its_own_name(self):
         source = ('const PIERS: Family = two("pier-", 150.0);\n'
-                  'const BELT: Family = two("belt-", 9.0);\nconst fn two(prefix: &str) -> Family {\nFamily {\nprefix,\n'
+                  'const BELT: Family = two("belt-", 9.0);\n'
+                  'const fn two(prefix: &str) -> Family {\nFamily {\nprefix,\n'
                   'meshes: &[("near", Level::Near)],\n}\n}')
         self.assertEqual(family_levels(source, "PIERS"), {"pier-near": "Near"})
         self.assertEqual(family_levels(source, "BELT"), {"belt-near": "Near"})
