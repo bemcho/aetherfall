@@ -1,5 +1,6 @@
 //! The levels of what stands in the city many times over or is finely made, such as lanterns, windows,
-//! roofs, kerbs, the wheels of the engine halls and the planets: which mesh draws at which camera distance.
+//! roofs, kerbs, the wheels of the engine halls, the planets and the top of the Weigh House: which mesh
+//! draws at which camera distance.
 //!
 //! - **What.** A [`Family`] is one thing in several meshes (near, middle, far, and what always
 //!   draws), all at the same spot. A mesh is known by the name its model gives it; a number at the
@@ -27,11 +28,12 @@ use bevy::{
 };
 
 use super::{
-    barrel_roofs, flywheels, house_domes, kerbs, lanterns, orbit_rails, planets, sun, windows,
+    barrel_roofs, flywheels, house_domes, kerbs, lanterns, orbit_rails, planets, sun,
+    weigh_house_top, windows,
 };
 
 /// Everything in the city that has levels.
-const FAMILIES: [&Family; 9] = [
+const FAMILIES: [&Family; 12] = [
     &lanterns::FAMILY,
     &windows::FAMILY,
     &barrel_roofs::FAMILY,
@@ -41,6 +43,9 @@ const FAMILIES: [&Family; 9] = [
     &sun::FAMILY,
     &planets::FAMILY,
     &orbit_rails::FAMILY,
+    &weigh_house_top::POSTS,
+    &weigh_house_top::BELT,
+    &weigh_house_top::WALL,
 ];
 /// Sizes are told apart by hundredths: a turned node's size reads a little differently from node
 /// to node, and Bevy keeps every distinct range for good.
@@ -186,8 +191,11 @@ mod tests {
     const SUN: &Family = &sun::FAMILY;
     const PLANET: &Family = &planets::FAMILY;
     const RAILS: &Family = &orbit_rails::FAMILY;
+    const POSTS: &Family = &weigh_house_top::POSTS;
+    const BELT: &Family = &weigh_house_top::BELT;
+    const WALL: &Family = &weigh_house_top::WALL;
     /// Every mesh with levels as the city's models name it, told here once more on its own.
-    const CITY_MESHES: [(&str, &Family, Level); 32] = [
+    const CITY_MESHES: [(&str, &Family, Level); 38] = [
         ("stair-lantern-near", LANTERN, Level::Near),
         ("stair-lantern-middle", LANTERN, Level::Middle),
         ("stair-lantern-far", LANTERN, Level::Far),
@@ -220,6 +228,12 @@ mod tests {
         ("planet-far", PLANET, Level::Far),
         ("orbit-rails-near", RAILS, Level::Near),
         ("orbit-rails-far", RAILS, Level::Far),
+        ("top-post-near", POSTS, Level::Near),
+        ("top-post-far", POSTS, Level::Far),
+        ("starred-belt-near", BELT, Level::Near),
+        ("starred-belt-far", BELT, Level::Far),
+        ("drum-wall-near", WALL, Level::Near),
+        ("drum-wall-far", WALL, Level::Far),
     ];
 
     const LEVELS: [Level; 3] = [Level::Near, Level::Middle, Level::Far];
