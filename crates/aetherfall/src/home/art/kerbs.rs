@@ -2,6 +2,9 @@
 //! cells of 32 m, each as two meshes round the cell's middle: its stones, and one flat strip.
 //!
 //! - **Its names.** They end in the number of the cell.
+//! - **No switch yet.** Both meshes always draw. The strip's top lies about 9 cm lower than the
+//!   stones, mostly under the paving, so alone it shows no kerb at all. Once a city holds a raised
+//!   strip, the two can take turns at the distance below.
 //! - **Its distance.** It is measured to the middle of the cell. No cell is scaled, so it is the
 //!   same for all.
 //! - **`gt_*`.** None fits: the template has no levels by distance.
@@ -15,10 +18,10 @@ const STONES_TO_M: f32 = 40.0;
 const REACH_OF_A_CELL_M: f32 = 22.8;
 const STRIP_FROM_M: f32 = STONES_TO_M + REACH_OF_A_CELL_M;
 
-/// There is no middle level, so the near one hands over to the far one.
+/// There is no middle level, so the near one would hand over to the far one.
 pub(super) const FAMILY: Family = Family {
     prefix: "kerb-",
-    meshes: &[("near", Level::Near), ("far", Level::Far)],
+    meshes: &[("near", Level::Every), ("far", Level::Every)],
     middle_from_m: STRIP_FROM_M,
     far_from_m: STRIP_FROM_M,
 };

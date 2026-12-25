@@ -199,8 +199,8 @@ mod tests {
         ("house-dome-middle", DOME, Level::Middle),
         ("house-dome-far", DOME, Level::Far),
         ("house-dome-pane", DOME, Level::Every),
-        ("kerb-near-508", KERB, Level::Near),
-        ("kerb-far-508", KERB, Level::Far),
+        ("kerb-near-508", KERB, Level::Every),
+        ("kerb-far-508", KERB, Level::Every),
         ("flywheel-near", FLYWHEEL, Level::Near),
         ("flywheel-middle", FLYWHEEL, Level::Middle),
         ("flywheel-far", FLYWHEEL, Level::Far),
@@ -397,8 +397,8 @@ mod tests {
         }
 
         for number in ["0", "7", "0508", "99999"] {
-            assert_eq!(known(&format!("kerb-near-{number}")), Ok(Level::Near));
-            assert_eq!(known(&format!("kerb-far-{number}")), Ok(Level::Far));
+            assert_eq!(known(&format!("kerb-near-{number}")), Ok(Level::Every));
+            assert_eq!(known(&format!("kerb-far-{number}")), Ok(Level::Every));
         }
         for name in [
             "kerb-near.001",
@@ -410,6 +410,23 @@ mod tests {
             "kerb-7",
         ] {
             assert_eq!(known(name), Err(UnknownLevel), "{name}");
+        }
+    }
+
+    /// The strip alone lies under the paving, so the stones must stay however far one is.
+    #[test]
+    fn the_stones_and_the_strip_of_a_kerb_both_draw_at_every_distance() {
+        let mut app = levels_app();
+        let kerb = ["kerb-near-508", "kerb-far-508"]
+            .map(|name| spawn_mesh(&mut app, name, Transform::IDENTITY));
+
+        app.update();
+
+        for mesh in kerb {
+            let range = app.world().get::<VisibilityRange>(mesh).expect("a range");
+            for distance_m in [0.0, 62.0, 63.0, 970.0, 100_000.0] {
+                assert!(!range.is_culled(distance_m), "{distance_m} m");
+            }
         }
     }
 
