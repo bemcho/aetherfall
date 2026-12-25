@@ -8,11 +8,11 @@ tall-windows is judged by that form with the tall windows, and one that holds th
 by that form with windows and roofs. Those two are the only parts whose nodes are turned by a
 matrix. One that also holds stair-lanterns, turned by a rotation, is judged by the form with all
 three. A draft, and every version after R9, may draw no more than it needs: its ground is cut into
-cells, and a mesh of one level only belongs to a family the game has levels for."""
+cells, and every mesh named after a level is one the game has a level for."""
 
 import argparse
 from array import array
-from collections import defaultdict
+from collections import Counter, defaultdict
 from functools import partial
 import hashlib
 import itertools
@@ -222,9 +222,15 @@ LANTERNS_APART_M = 0.5  # Nearer than this, two lanterns are one lantern laid tw
 GROUND_PARTS = frozenset({"island", "understory", "cliff", "street-slopes-and-retaining-edges"})
 GROUND_SURFACE_TRIANGLES = 10_000
 GROUND_SURFACE_WIDTH_M = 250
-# What the mesh names of each family in the game's home/art/levels.rs begin with. Of any other mesh
-# the game draws every level at once.
-LEVEL_FAMILIES = ("stair-lantern-", "tall-window-", "barrel-roof-", "house-dome-")
+# The meshes the game has levels for: what the names of a family begin with and how they end, as in
+# the game's home/art/levels.rs. Of a mesh named otherwise the game draws every level at once.
+LEVEL_FAMILIES = MappingProxyType({
+    "stair-lantern-": (*DISTANCES, *(f"head-{distance}" for distance in DISTANCES), "bracket"),
+    "tall-window-": ("near-a", "near-b", "near-c", "middle", "far"),
+    "barrel-roof-": DISTANCES,
+    "house-dome-": (*DISTANCES, "pane"),
+})
+LEVEL_MESHES = frozenset(family + end for family, ends in LEVEL_FAMILIES.items() for end in ends)
 LEVEL_WORD = re.compile(rf"(?<![a-z0-9])(?:{'|'.join(DISTANCES)})(?![a-z0-9])", re.IGNORECASE)
 # The releases that were sealed before a city was judged by what it draws.
 SEALED_BEFORE_DRAWING_RULES = frozenset({
@@ -877,9 +883,8 @@ def is_opaque(doc, primitive):
     return doc["materials"][primitive["material"]].get("alphaMode", "OPAQUE") == "OPAQUE"
 
 
-def surface_width(doc, primitive):
-    """The longer level side of a surface, east-west or north-south, in metres."""
-    corners = doc["accessors"][primitive["attributes"]["POSITION"]]
+def level_width(corners):
+    """The longer level side of a POSITION accessor's box, east-west or north-south, in metres."""
     return max(corners["max"][axis] - corners["min"][axis] for axis in (0, 2))
 
 
@@ -890,30 +895,35 @@ def material_name(doc, primitive):
 
 
 def require_cut_ground(doc, name):
-    """No opaque surface is both heavy and wide. See-through ones stay whole: their order counts."""
-    uncut = []
+    """No opaque surface is both heavy and wide. See-through ones stay whole: their order counts.
+    Surfaces that share their corners count as one, because the game leaves out none of them while
+    any corner of them all may be in view."""
+    triangles, materials = Counter(), {}
     for mesh in doc["meshes"]:
         for primitive in filter(partial(is_opaque, doc), mesh["primitives"]):
-            triangles = doc["accessors"][primitive["indices"]]["count"] // 3
-            width = surface_width(doc, primitive)
-            if triangles > GROUND_SURFACE_TRIANGLES and width > GROUND_SURFACE_WIDTH_M:
-                uncut.append((triangles, width, material_name(doc, primitive)))
+            corners = primitive["attributes"]["POSITION"]
+            triangles[corners] += doc["accessors"][primitive["indices"]]["count"] // 3
+            materials.setdefault(corners, material_name(doc, primitive))
+    uncut = [corners for corners, count in triangles.most_common()
+             if count > GROUND_SURFACE_TRIANGLES
+             and level_width(doc["accessors"][corners]) > GROUND_SURFACE_WIDTH_M]
     if uncut:
-        triangles, width, material = max(uncut)
+        heaviest = uncut[0]
         raise ValueError(
             f"uncut ground {name}: {len(uncut)} surfaces hold over {GROUND_SURFACE_TRIANGLES} "
-            f"triangles and are wider than {GROUND_SURFACE_WIDTH_M} m, the heaviest {material}, "
-            f"{triangles} triangles, {width:.0f} m")
+            f"triangles and are wider than {GROUND_SURFACE_WIDTH_M} m, the heaviest "
+            f"{materials[heaviest]}, {triangles[heaviest]} triangles, "
+            f"{level_width(doc['accessors'][heaviest]):.0f} m")
 
 
 def require_known_levels(doc, name):
-    """Every placed mesh named after a level is of a family the game has levels for."""
+    """Every placed mesh named after a level or a family is one the game has a level for."""
     placed = (doc["meshes"][node["mesh"]].get("name", "") for node in doc["nodes"]
               if "mesh" in node)
-    unknown = [mesh for mesh in placed
-               if LEVEL_WORD.search(mesh) and not mesh.startswith(LEVEL_FAMILIES)]
-    require(not unknown, f"no levels in the game {name}: {len(unknown)} meshes are named near, "
-                         f"middle or far and would all be drawn at once, the first {unknown[:1]}")
+    unknown = [mesh for mesh in placed if mesh not in LEVEL_MESHES
+               and (LEVEL_WORD.search(mesh) or mesh.startswith(tuple(LEVEL_FAMILIES)))]
+    require(not unknown, f"no levels in the game {name}: {len(unknown)} meshes would be drawn at "
+                         f"every distance, the first {unknown[:1]}")
 
 
 def require_no_needless_drawing(raw, name, part, tier):
