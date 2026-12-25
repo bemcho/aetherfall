@@ -20,7 +20,7 @@
 //! stone is on and the player wants that.
 //!
 //! While the stone is on, the city's lamps light it too (`lamp_light`): every stone material binds
-//! their map.
+//! their map. Some stone takes only that light and stays as its maps draw it (`AS_DRAWN_FAMILIES`).
 //!
 //! A stone shader that cannot be built puts every mesh back on its plain material and logs one
 //! warning: unlike the water, the stone is not worth failing the city for.
@@ -111,6 +111,8 @@ struct BlockGrid {
 enum Laying {
     Blocks(BlockGrid),
     Unbroken,
+    /// Finished stone, which stays as its maps draw it: only the lamps' light is added.
+    AsDrawn,
 }
 
 const fn blocks(columns: u8, rows: u8) -> Laying {
@@ -144,6 +146,11 @@ const STONE_FAMILIES: [(&str, Laying); 12] = [
     ("house-rift", Laying::Unbroken),
     ("rock-floor", Laying::Unbroken),
 ];
+
+/// The map families of stone that takes the lamps' light and nothing else: no weathering, joints or
+/// grain. The great stair's steps have their edges and wear in their own maps, and the owner liked
+/// them so by day.
+const AS_DRAWN_FAMILIES: [&str; 1] = ["step-stones"];
 
 /// The folders of the models whose own maps are looked at.
 const MODEL_FOLDERS: [&str; 2] = ["modules/detail", "modules/distance"];
@@ -296,12 +303,44 @@ impl StoneVariation {
     }
 }
 
-/// What tells one stone pipeline from another: the detail, whether its material has a border, the
+/// Set for stone that stays as its maps draw it, whatever else its mesh carries.
+const AS_DRAWN_DEF: &str = "STONE_AS_DRAWN";
+
+/// How a stone pipeline draws the surface before the lamps light it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum StoneSurface {
+    /// By the detail of the stone, which can be off.
+    Detailed(SurfaceKey),
+    /// As the maps draw it, while the stone is on.
+    AsDrawn,
+}
+
+impl From<SurfaceDetail> for StoneSurface {
+    fn from(detail: SurfaceDetail) -> Self {
+        Self::Detailed(detail.into())
+    }
+}
+
+impl StoneSurface {
+    fn define(self, descriptor: &mut RenderPipelineDescriptor) {
+        match self {
+            Self::Detailed(detail) => detail.define(descriptor),
+            Self::AsDrawn => {
+                SurfaceKey::from(SurfaceDetail::Classic).define(descriptor);
+                if let Some(fragment) = descriptor.fragment.as_mut() {
+                    fragment.shader_defs.push(AS_DRAWN_DEF.into());
+                }
+            }
+        }
+    }
+}
+
+/// What tells one stone pipeline from another: its surface, whether its material has a border, the
 /// sheet of the joints it draws deep, and whether it draws the grain. The lamps light it whenever
 /// the stone is on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::home) struct StoneKey {
-    surface: SurfaceKey,
+    surface: StoneSurface,
     bordered: bool,
     joint_sheet: Option<JointSheet>,
     grained: bool,
@@ -329,7 +368,16 @@ impl Laying {
     fn grid(self) -> (f32, f32) {
         match self {
             Self::Blocks(grid) => (f32::from(grid.columns), f32::from(grid.rows)),
-            Self::Unbroken => (0.0, 0.0),
+            Self::Unbroken | Self::AsDrawn => (0.0, 0.0),
+        }
+    }
+
+    /// How stone laid so is drawn with `detail`.
+    fn surface(self, detail: SurfaceDetail) -> StoneSurface {
+        if self == Self::AsDrawn && detail != SurfaceDetail::Classic {
+            StoneSurface::AsDrawn
+        } else {
+            detail.into()
         }
     }
 }
@@ -361,7 +409,7 @@ impl From<&StoneVariation> for StoneUniform {
 impl From<&StoneVariation> for StoneKey {
     fn from(variation: &StoneVariation) -> Self {
         Self {
-            surface: variation.detail.into(),
+            surface: variation.laying.surface(variation.detail),
             bordered: variation.seam.is_some(),
             joint_sheet: variation.drawn_relief().map(|relief| relief.sheet),
             grained: variation.drawn_grain().is_some(),
@@ -696,17 +744,13 @@ fn time_the_retry(
 pub(in crate::home) fn border_pending(world: &World) -> bool {
     world.get_resource::<Arrivals>().is_some_and(|arrivals| {
         still_plain(world, &arrivals.0, |source, name| {
-            border::is_marked(source, name) || is_to_be_weathered(world, source, name)
+            border::is_marked(source, name) || is_to_wear_stone(world, source, name)
         })
     })
 }
 
 /// Whether the stone is on and `source` shows stone.
-fn is_to_be_weathered(
-    world: &World,
-    source: &Handle<StandardMaterial>,
-    name: Option<&str>,
-) -> bool {
+fn is_to_wear_stone(world: &World, source: &Handle<StandardMaterial>, name: Option<&str>) -> bool {
     let is_on = world
         .get_resource::<SurfaceDetail>()
         .is_some_and(|detail| *detail != SurfaceDetail::Classic);
@@ -714,7 +758,7 @@ fn is_to_be_weathered(
         && world
             .get_resource::<Assets<StandardMaterial>>()
             .and_then(|materials| materials.get(source))
-            .is_some_and(|material| stone_map_of(material, name).is_some())
+            .is_some_and(|material| laying_of(material, name).is_some())
 }
 
 /// The stone materials in use and the assets that hold them.
@@ -1000,7 +1044,7 @@ fn swap_in_stone(
             .then(|| Grain::of_stone(family, name))
             .flatten()
             .and_then(|grain| additions.grains.of(material, grain));
-        let laying = map.map(|map| map.laying);
+        let laying = laying_of(material, name);
         let Some(variation) = look.variation(laying, border, relief, grain_maps) else {
             // Other code may have replaced a weathered mesh's material: that one wins.
             commands.entity(mesh).remove::<(
@@ -1067,11 +1111,28 @@ fn bind_the_drawn_grain(stone: &mut StoneMaterial) {
     }
 }
 
-/// What `material` shows if it is stone, by its colour map's place in the release and, for a map
-/// embedded in its model, by the material's name there.
+/// What `material` shows if it is stone to be weathered, by its colour map's place in the release
+/// and, for a map embedded in its model, by the material's name there.
 fn stone_map_of(material: &StandardMaterial, name: Option<&str>) -> Option<StoneMap> {
     let colour = material.base_color_texture.as_ref()?.path()?;
     stone_map_at(colour, name)
+}
+
+/// How the stone that `material` shows is laid: stone to be weathered, or stone that stays as drawn.
+fn laying_of(material: &StandardMaterial, name: Option<&str>) -> Option<Laying> {
+    stone_map_of(material, name)
+        .map(|map| map.laying)
+        .or_else(|| shows_stone_as_drawn(material).then_some(Laying::AsDrawn))
+}
+
+fn shows_stone_as_drawn(material: &StandardMaterial) -> bool {
+    material
+        .base_color_texture
+        .as_ref()
+        .and_then(Handle::path)
+        .filter(|colour| colour.label().is_none())
+        .and_then(|colour| shared_family(colour.path()))
+        .is_some_and(|family| AS_DRAWN_FAMILIES.contains(&family))
 }
 
 fn stone_map_at(colour: &AssetPath, name: Option<&str>) -> Option<StoneMap> {
@@ -1087,15 +1148,19 @@ fn is_in(file: &Path, folders: [&str; 2]) -> bool {
         .any(|folder| file.parent() == Some(Path::new(folder)))
 }
 
-fn shared_stone_map(map: &Path) -> Option<StoneMap> {
+/// The family whose shared colour map lies at `map`, of whatever material.
+fn shared_family(map: &Path) -> Option<&str> {
     if !is_in(map, MAP_FOLDERS) {
         return None;
     }
     let name = map.file_name()?.to_str()?;
-    let family = COLOUR_MAP_ENDS
+    COLOUR_MAP_ENDS
         .iter()
-        .find_map(|end| name.strip_suffix(end))?;
-    let (family, laying) = stone_family(family)?;
+        .find_map(|end| name.strip_suffix(end))
+}
+
+fn shared_stone_map(map: &Path) -> Option<StoneMap> {
+    let (family, laying) = stone_family(shared_family(map)?)?;
     Some(StoneMap {
         laying,
         family: Some(family),
@@ -1214,6 +1279,7 @@ mod tests {
             RenderApp,
             render_resource::{Face, FragmentState},
         },
+        shader::ShaderDefVal,
         state::app::StatesPlugin,
         time::TimeUpdateStrategy,
     };
@@ -1372,7 +1438,7 @@ mod tests {
     fn each_block_map_has_its_own_grid_with_an_even_number_of_rows() {
         let grids = STONE_FAMILIES.map(|(family, laying)| match laying {
             Laying::Blocks(grid) => (family, grid.columns, grid.rows),
-            Laying::Unbroken => (family, 0, 0),
+            Laying::Unbroken | Laying::AsDrawn => (family, 0, 0),
         });
 
         assert_eq!(
@@ -1441,6 +1507,114 @@ mod tests {
         assert_eq!((uniform.columns, uniform.rows), (0.0, 0.0));
         assert_eq!(plain_of(&app, bed), Some(earth.id()));
         assert_eq!(stone_of(&app, bed), None);
+    }
+
+    const STEP_STONES: &str = "modules/maps/step-stones-colour.ktx2";
+
+    /// The defines that are on in the pipeline of a bare mesh with `key`.
+    fn defines_of(key: StoneKey) -> Vec<ShaderDefVal> {
+        let mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0_f32; 3]; 3]);
+        let layout = mesh.get_mesh_vertex_buffer_layout(&mut MeshVertexBufferLayouts::default());
+        let mut descriptor = RenderPipelineDescriptor {
+            fragment: Some(FragmentState::default()),
+            ..default()
+        };
+        key.define(&mut descriptor, &layout);
+        let mut defines = descriptor.fragment.expect("kept").shader_defs;
+        // The template also names each detail that is off.
+        defines.retain(|define| !matches!(define, ShaderDefVal::Bool(_, false)));
+        defines
+    }
+
+    #[test]
+    fn the_step_stones_take_the_lamps_light_and_nothing_else_while_the_stone_is_on() {
+        // A city whose floors have a grain and whose laid stone has deep joints.
+        let mut app = near::tests::near_app();
+        near::tests::list_the_grain(&mut app);
+        let steps = source(&mut app, STEP_STONES);
+        let flags = source(&mut app, "modules/maps/flags-colour.ktx2");
+        let names = ["Stairs | Step stones", "Stairs | Walked steps"];
+        let stairs = names.map(|name| named_mesh(&mut app, &steps, name));
+        let floor = named_mesh(&mut app, &flags, "Houses | Paving");
+
+        for detail in [SurfaceDetail::Procedural, SurfaceDetail::Unfiltered] {
+            switch(&mut app, detail);
+
+            let paving = StoneKey::from(&weathered(&app, floor).extension);
+            assert!(paving.grained && paving.joint_sheet.is_some(), "a control");
+            assert!(defines_of(paving).len() > 1, "a control");
+            for stair in stairs {
+                let key = StoneKey::from(&weathered(&app, stair).extension);
+                let as_drawn = [AS_DRAWN_DEF, lamp_light::SHADER_DEF].map(ShaderDefVal::from);
+                assert_eq!(defines_of(key), as_drawn, "{detail:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_step_stones_keep_their_maps_and_get_their_own_material_back() {
+        let mut app = stone_app(&[]);
+        let steps = source(&mut app, STEP_STONES);
+        let occlusion: Handle<Image> = app
+            .world()
+            .resource::<AssetServer>()
+            .load("modules/maps/step-stones-mr.ktx2");
+        app.world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .get_mut(&steps)
+            .expect("the source")
+            .occlusion_texture = Some(occlusion.clone());
+        let stair = named_mesh(&mut app, &steps, "Stairs | Step stones");
+        switch(&mut app, SurfaceDetail::Procedural);
+
+        let base = &weathered(&app, stair).base;
+        assert_eq!(base.occlusion_texture, Some(occlusion));
+        assert_eq!(base.emissive_texture, None);
+        assert_eq!(base.depth_map, None);
+
+        switch(&mut app, SurfaceDetail::Classic);
+        assert_eq!(plain_of(&app, stair), Some(steps.id()));
+        assert_eq!(stone_of(&app, stair), None);
+    }
+
+    #[test]
+    fn only_the_shared_colour_map_of_the_step_stones_is_stone_as_drawn() {
+        let mut app = stone_app(&[]);
+        for (map, laying) in [
+            (STEP_STONES, Some(Laying::AsDrawn)),
+            ("modules/maps/step-stones-colour.png", Some(Laying::AsDrawn)),
+            ("modules/maps/step-stones-mr.ktx2", None),
+            ("modules/maps/stair-railing-colour.ktx2", None),
+            ("modules/detail/step-stones-colour.ktx2", None),
+            ("modules/maps/step-stones-colour.ktx2#Texture0", None),
+            (ASHLAR, Some(blocks(6, 12))),
+        ] {
+            let material = source(&mut app, map);
+            let materials = app.world().resource::<Assets<StandardMaterial>>();
+            let material = materials.get(&material).expect("the source");
+            assert_eq!(laying_of(material, None), laying, "{map}");
+        }
+        // What asks for a stone's joints, grain and cells finds none here.
+        let steps = AssetPath::from(STEP_STONES);
+        assert_eq!(stone_map_at(&steps, Some("Stairs | Step stones")), None);
+    }
+
+    #[test]
+    fn the_cover_waits_for_the_step_stones_too() {
+        let mut app = launched_stone_app(&[]);
+        app.insert_resource(StoneShader(Handle::default()));
+        let steps = source(&mut app, STEP_STONES);
+        mesh(&mut app, &steps);
+        app.update();
+        assert!(border_pending(app.world()), "while the shader loads");
+
+        app.world_mut().remove_resource::<StoneShader>();
+        app.update();
+        assert!(!border_pending(app.world()));
     }
 
     #[test]
@@ -1693,30 +1867,17 @@ mod tests {
 
     #[test]
     fn the_lamps_light_every_stone_but_one_with_the_detail_off() {
-        let mesh = Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::default(),
-        )
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0_f32; 3]; 3]);
-        let layout = mesh.get_mesh_vertex_buffer_layout(&mut MeshVertexBufferLayouts::default());
-
         for (detail, is_lit) in [
             (SurfaceDetail::Classic, false),
             (SurfaceDetail::Procedural, true),
             (SurfaceDetail::Unfiltered, true),
         ] {
-            let mut descriptor = RenderPipelineDescriptor {
-                fragment: Some(FragmentState::default()),
-                ..default()
-            };
-            let key = StoneKey {
+            let defines = defines_of(StoneKey {
                 surface: detail.into(),
                 bordered: false,
                 joint_sheet: None,
                 grained: false,
-            };
-            key.define(&mut descriptor, &layout);
-            let defines = descriptor.fragment.expect("kept").shader_defs;
+            });
             let lamps = lamp_light::SHADER_DEF.into();
             assert_eq!(defines.contains(&lamps), is_lit, "{detail:?}");
         }
@@ -2426,7 +2587,7 @@ mod tests {
         use gt_surface::SHADER_LIBRARY;
 
         use super::super::super::shader_build;
-        use super::super::{SHADER_PATH, StoneUniform, border, grain, joints};
+        use super::super::{AS_DRAWN_DEF, SHADER_PATH, StoneUniform, border, grain, joints};
         use crate::home::art::lamp_light;
         use bevy::reflect::{TypeInfo, Typed};
 
@@ -2494,6 +2655,25 @@ mod tests {
                 assert!(!wgsl.contains("pcg2d"), "off runs no extra work");
                 assert!(!wgsl.contains("stone_array") && !wgsl.contains("stone_uniform"));
                 assert!(!wgsl.contains("border_"), "no blend on an unmarked mesh");
+            }
+        }
+
+        /// The great stair's worn steps have a second texture coordinate, for their roughness. Rock
+        /// says with one where its picture jumps and where moss grows.
+        #[test]
+        fn stone_as_drawn_gets_the_lamps_light_alone_with_a_second_coordinate_too() {
+            const ROCK_WORDS: [&str; 3] = ["seamless_rock", "mossy", "patch_share"];
+            let as_drawn = [AS_DRAWN_DEF, lamp_light::SHADER_DEF];
+            for mesh in [&[][..], &[JUMPS_DEF][..]] {
+                for wgsl in each_build(&[&as_drawn[..], mesh].concat()) {
+                    assert!(wgsl.contains("apply_pbr_lighting"));
+                    assert!(LAMP_WORDS.iter().all(|word| wgsl.contains(word)));
+                    let noise = ["fbm", "pcg2d"];
+                    let others = noise.iter().chain(&ROCK_WORDS).chain(&GRAIN_WORDS);
+                    for word in others {
+                        assert!(!wgsl.contains(word), "{mesh:?} has {word}");
+                    }
+                }
             }
         }
 
