@@ -56,7 +56,7 @@ use self::{
     square::{Candidate, Kept, lay_the_far_maps, learn_the_citys_box},
     standing::{Standing, leave_standing_maps_alone, take_over_which_maps_stand},
     throwers::{Throwers, decide_which_maps_stand},
-    unrest::{Backlog, Calm, tell_of_the_backlog},
+    unrest::{Calm, WaitingCasters, tell_of_waiting_casters},
 };
 use super::{TODAYS_CASCADES, sun_penumbra::stretch_the_cascades_along_the_rays};
 use crate::AppState;
@@ -78,11 +78,11 @@ const PICTURES_AT_REST: u32 = 4;
 
 pub(super) fn add(app: &mut App) {
     let redraws = Redraws::default();
-    let backlog = Backlog::default();
+    let waiting_casters = WaitingCasters::default();
     app.init_resource::<FarMaps>()
         .init_resource::<Time<Real>>()
         .insert_resource(redraws.clone())
-        .insert_resource(backlog.clone())
+        .insert_resource(waiting_casters.clone())
         .add_systems(OnExit(AppState::Home), forget_the_far_maps)
         .add_systems(
             PostUpdate,
@@ -104,7 +104,7 @@ pub(super) fn add(app: &mut App) {
         render_app
             .init_resource::<Standing>()
             .insert_resource(redraws)
-            .insert_resource(backlog)
+            .insert_resource(waiting_casters)
             .add_systems(ExtractSchedule, take_over_which_maps_stand)
             .add_systems(
                 Render,
@@ -112,7 +112,7 @@ pub(super) fn add(app: &mut App) {
                     leave_standing_maps_alone
                         .in_set(RenderSystems::PrepareViews)
                         .after(prepare_lights),
-                    tell_of_the_backlog.in_set(RenderSystems::Cleanup),
+                    tell_of_waiting_casters.in_set(RenderSystems::Cleanup),
                 ),
             );
     }

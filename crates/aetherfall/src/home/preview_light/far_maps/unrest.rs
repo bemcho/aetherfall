@@ -5,8 +5,8 @@
 //! do not draw it at all. The turns put that right, so they go on for a while after every change and
 //! for as long as the renderer waits for anything. Then the maps rest.
 //!
-//! It does not see an opaque or a masked material that is changed in its place, nor the wind: a
-//! shadow in a kept map stands still while the maps rest.
+//! It does not see a material that is changed in its place, such as the flowing water's, nor the
+//! wind: a shadow in a kept map stands still while the maps rest.
 
 use std::{
     sync::{
@@ -16,10 +16,8 @@ use std::{
     time::Duration,
 };
 
-use bevy::{
-    ecs::system::SystemParam, pbr::PendingShadowQueues, prelude::*,
-    render::render_resource::PipelineCache,
-};
+use bevy::{ecs::system::SystemParam, pbr::PendingShadowQueues, prelude::*};
+use gt_gpu::PipelineBacklog;
 
 use super::PICTURES_A_ROUND;
 use crate::home::art::turning::Turning;
@@ -33,30 +31,47 @@ const TIME_TO_SETTLE: Duration = Duration::from_secs(1);
 /// Nearer, its shadow is seen to turn.
 const NEAR_A_TURNING_PART_M: f32 = 200.0;
 
-/// Whether the last picture left out anything that was not ready, told by the render world.
+/// Whether a picture left out a caster whose mesh or material was not ready, told by the render
+/// world. The pipelines on their way are [`PipelineBacklog`]'s.
 #[derive(Resource, Clone, Default)]
-pub(super) struct Backlog(Arc<AtomicBool>);
+pub(super) struct WaitingCasters(Arc<AtomicBool>);
 
-impl Backlog {
-    pub(super) fn set(&self, waits: bool) {
-        self.0.store(waits, Ordering::Relaxed);
+impl WaitingCasters {
+    fn tell(&self) {
+        self.0.store(true, Ordering::Relaxed);
     }
 
-    fn waits(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+    /// Whether any waited since this was last asked. The render world may be a picture further, so
+    /// what it told stands until it is read.
+    fn take(&self) -> bool {
+        self.0.swap(false, Ordering::Relaxed)
     }
 }
 
 /// Comes when the picture is drawn: what still waits then is missing in it.
-pub(super) fn tell_of_the_backlog(
-    backlog: Res<Backlog>,
+pub(super) fn tell_of_waiting_casters(
+    told: Res<WaitingCasters>,
     casters: Res<PendingShadowQueues>,
-    pipelines: Res<PipelineCache>,
 ) {
-    let casters_wait = casters
+    let one_waits = casters
         .values()
         .any(|waiting| !waiting.current_frame.is_empty());
-    backlog.set(casters_wait || pipelines.waiting_pipelines().next().is_some());
+    if one_waits {
+        told.tell();
+    }
+}
+
+/// What showed that a kept map may be wrong.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Sign {
+    /// It is at another place or looks another way.
+    Eye,
+    CityArrives,
+    DrawnAtOnce,
+    /// Casters or their meshes are others than those that were drawn.
+    OtherThrowers,
+    OneMoves,
+    RendererWaits,
 }
 
 /// How long nothing has changed.
@@ -68,13 +83,25 @@ pub(super) struct Calm {
 }
 
 impl Calm {
-    pub(super) fn count_the_picture(&mut self, changed: bool, took: Duration) {
-        if changed {
+    pub(super) fn count_the_picture(
+        &mut self,
+        sign: Option<Sign>,
+        eye: Option<GlobalTransform>,
+        took: Duration,
+    ) {
+        let had_settled = self.has_settled();
+        if sign.is_some() {
             self.pictures = 0;
             self.time = Duration::ZERO;
         } else {
             self.pictures = self.pictures.saturating_add(1);
             self.time = self.time.saturating_add(took);
+        }
+        self.eye = eye;
+        match sign {
+            Some(sign) if had_settled => debug!("The far shadow maps wake: {sign:?}"),
+            None if !had_settled && self.has_settled() => debug!("The far shadow maps rest"),
+            _ => {}
         }
     }
 
@@ -82,21 +109,19 @@ impl Calm {
         self.pictures > PICTURES_TO_SETTLE && self.time > TIME_TO_SETTLE
     }
 
-    /// Whether the eye is at another place or looks another way than when this was last asked.
-    pub(super) fn eye_moved_to(&mut self, eye: Option<GlobalTransform>) -> bool {
-        std::mem::replace(&mut self.eye, eye) != eye
+    /// Where the eye was in the last picture.
+    pub(super) fn last_eye(&self) -> Option<GlobalTransform> {
+        self.eye
     }
 }
-
-type ChangedInItsPlace = Or<(Changed<GlobalTransform>, Changed<Mesh3d>)>;
 
 /// Where a picture shows that something changes though the casters are the same.
 #[derive(SystemParam)]
 pub(super) struct Signs<'w, 's> {
     time: Res<'w, Time<Real>>,
-    backlog: Res<'w, Backlog>,
+    waiting_casters: Res<'w, WaitingCasters>,
+    pipelines: Option<Res<'w, PipelineBacklog>>,
     eyes: Query<'w, 's, &'static GlobalTransform, With<Camera3d>>,
-    changed: Query<'w, 's, &'static GlobalTransform, ChangedInItsPlace>,
     turning: Query<'w, 's, (), With<Turning>>,
     parents: Query<'w, 's, &'static ChildOf>,
 }
@@ -110,23 +135,26 @@ impl Signs<'_, '_> {
         self.eyes.single().ok().copied()
     }
 
-    pub(super) fn renderer_waits(&self) -> bool {
-        self.backlog.waits()
+    /// Whether the renderer has waited for a caster or a pipeline since this was last asked.
+    pub(super) fn renderer_waited(&self) -> bool {
+        let caster_waited = self.waiting_casters.take();
+        caster_waited
+            || self
+                .pipelines
+                .as_ref()
+                .is_some_and(|pipelines| pipelines.pending() > 0)
     }
 
-    /// Whether one of them has moved or has another mesh, but for what turns far from the eye.
-    pub(super) fn one_changes_in_its_place(&self, casters: &[Entity]) -> bool {
-        casters.iter().any(|&caster| {
-            self.changed
-                .get(caster)
-                .is_ok_and(|stands| !(self.is_far_off(stands) && self.turns(caster)))
-        })
+    /// Whether any of those that moved is more than a part of the city that turns far from the eye.
+    pub(super) fn one_moves_in_sight(&self, moved: &[(Entity, Vec3)]) -> bool {
+        moved
+            .iter()
+            .any(|&(caster, place)| !(self.is_far_off(place) && self.turns(caster)))
     }
 
-    fn is_far_off(&self, stands: &GlobalTransform) -> bool {
-        self.eye().is_some_and(|eye| {
-            eye.translation().distance(stands.translation()) > NEAR_A_TURNING_PART_M
-        })
+    fn is_far_off(&self, place: Vec3) -> bool {
+        self.eye()
+            .is_some_and(|eye| eye.translation().distance(place) > NEAR_A_TURNING_PART_M)
     }
 
     /// Whether it is a turning part of the city or hangs on one.
@@ -139,7 +167,15 @@ impl Signs<'_, '_> {
 
 #[cfg(test)]
 mod tests {
-    use bevy::camera::visibility::VisibilityRange;
+    use bevy::{
+        app::SubApp,
+        asset::{AssetMut, uuid_handle},
+        camera::visibility::VisibilityRange,
+        ecs::error::{FallbackErrorHandler, ignore},
+        pbr::MaterialPlugin,
+        render::{Render, RenderApp, view::RetainedViewEntity},
+        shader::Shader,
+    };
 
     use super::{
         super::{
@@ -148,6 +184,7 @@ mod tests {
         },
         *,
     };
+    use crate::AppState;
 
     fn assert_rests(scene: &mut Scene) {
         for picture in 0..3 * PICTURES_A_ROUND {
@@ -248,8 +285,45 @@ mod tests {
         let aside = GlobalTransform::from_translation(MIDDLE + Vec3::X);
         scene.give(building, aside);
         assert_each_has_turns_and_then_rests(&mut scene);
-        scene.give(building, Mesh3d(Handle::default()));
+        let other_mesh = uuid_handle!("7c1f3f0e-52a4-4c55-9d0e-0c5d6a4b1e01");
+        scene.give(building, Mesh3d(other_mesh));
         assert_each_has_turns_and_then_rests(&mut scene);
+    }
+
+    /// Bevy marks the mesh as changed too, and the flowing water writes its material in every picture.
+    #[test]
+    fn a_material_that_is_written_in_every_picture_does_not_keep_the_maps_awake() {
+        let mut scene = Scene::in_state(AppState::Home);
+        scene
+            .app
+            .init_asset::<Shader>()
+            .add_plugins(MaterialPlugin::<StandardMaterial>::default());
+        let mut materials = scene.app.world_mut().resource_mut::<Assets<_>>();
+        let material: Handle<StandardMaterial> = materials.add(StandardMaterial::default());
+        let water = scene.stand(MeshMaterial3d(material.clone()));
+        let seen = Arc::new(AtomicBool::new(false));
+        let mesh_is_marked = seen.clone();
+        scene
+            .app
+            .add_systems(Last, move |marked: Query<(), Changed<Mesh3d>>| {
+                mesh_is_marked.store(marked.contains(water), Ordering::Relaxed);
+            });
+        let mut picture = || {
+            let mut materials = scene.app.world_mut().resource_mut::<Assets<_>>();
+            let mut material: AssetMut<StandardMaterial> =
+                materials.get_mut(&material).expect("it was added");
+            material.perceptual_roughness = 0.5;
+            drop(material);
+            scene.picture()
+        };
+        for _ in 0..4 * PICTURES_A_ROUND + PICTURES_TO_SETTLE {
+            picture();
+        }
+        for _ in 0..3 * PICTURES_A_ROUND {
+            assert_eq!(picture(), NOTHING);
+            assert!(seen.load(Ordering::Relaxed), "Bevy marks the mesh");
+        }
+        assert!(scene.far_maps().maps[1].thrown_by.has(water));
     }
 
     #[test]
@@ -260,48 +334,91 @@ mod tests {
         assert_each_has_turns_and_then_rests(&mut scene);
     }
 
-    /// The turns of 80 pictures in which something at this place turns in each.
-    fn turns_beside_a_wheel(at: Vec3, is_part_of_the_city: bool) -> [usize; 2] {
-        let (mut scene, piece) = settled_with(());
-        if is_part_of_the_city {
-            // As in the city: the node turns and what is drawn hangs on it.
-            let node = scene.app.world_mut().spawn(Turning::a_wheel()).id();
-            scene.give(piece, ChildOf(node));
-        }
+    /// The turns of 80 pictures in which this piece turns in each.
+    fn turns_while_it_turns(scene: &mut Scene, piece: Entity, at: Vec3) -> [usize; 2] {
         let mut place = Transform::from_translation(at);
         scene.give(piece, GlobalTransform::from(place));
-        settle(&mut scene);
-        let turns = (0..10).map(|_| {
-            let mut turns = [0; 2];
-            for _ in 0..PICTURES_A_ROUND {
-                place.rotate_z(0.01);
-                scene.give(piece, GlobalTransform::from(place));
-                let [third, last] = turns_in(&mut scene, 1);
-                turns = [turns[0] + third, turns[1] + last];
-            }
-            turns
-        });
-        let turns = turns.fold([0; 2], |all, turns| [all[0] + turns[0], all[1] + turns[1]]);
+        settle(scene);
+        let mut all = [0; 2];
+        for _ in 0..10 * PICTURES_A_ROUND {
+            place.rotate_z(0.01);
+            scene.give(piece, GlobalTransform::from(place));
+            let [third, last] = turns_in(scene, 1);
+            all = [all[0] + third, all[1] + last];
+        }
         // The last map holds the whole scene, so what is far off throws into it too.
         assert!(scene.far_maps().maps[1].thrown_by.has(piece));
-        turns
+        all
     }
+
+    fn turns_beside_a_wheel(at: Vec3) -> [usize; 2] {
+        // As in the city: the node turns and what is drawn hangs on it.
+        let (mut scene, rim) = settled_with(());
+        let wheel = scene.app.world_mut().spawn(Turning::a_wheel()).id();
+        scene.give(rim, ChildOf(wheel));
+        turns_while_it_turns(&mut scene, rim, at)
+    }
+
+    const FAR_OFF: Vec3 = Vec3::new(300.0, MIDDLE.y, 0.0);
 
     #[test]
     fn a_wheel_near_the_eye_keeps_the_turns_and_one_far_off_does_not() {
-        let far_off = MIDDLE + 300.0 * Vec3::X;
-        assert_eq!(turns_beside_a_wheel(MIDDLE, true), [10, 10]);
-        assert_eq!(turns_beside_a_wheel(far_off, true), [0, 0]);
-        assert_eq!(turns_beside_a_wheel(far_off, false), [10, 10]);
+        assert_eq!(turns_beside_a_wheel(MIDDLE), [10, 10]);
+        assert_eq!(turns_beside_a_wheel(FAR_OFF), [0, 0]);
     }
 
     #[test]
-    fn while_the_renderer_waits_for_anything_the_turns_go_on() {
+    fn whatever_else_moves_far_off_keeps_the_turns() {
+        let (mut scene, piece) = settled_with(());
+        assert_eq!(turns_while_it_turns(&mut scene, piece, FAR_OFF), [10, 10]);
+    }
+
+    /// As the game has it: the render world's own step, for a queue of casters.
+    #[test]
+    fn a_caster_that_is_not_ready_is_told_of_until_it_is_drawn() {
+        let mut app = App::new();
+        app.insert_sub_app(RenderApp, SubApp::new());
+        super::super::add(&mut app);
+        let told = app.world().resource::<WaitingCasters>().clone();
+        let world = app.sub_app_mut(RenderApp).world_mut();
+        // Here is no renderer for the other steps, so they are left out.
+        world.insert_resource(FallbackErrorHandler(ignore));
+        world.init_resource::<PendingShadowQueues>();
+        world.run_schedule(Render);
+        assert!(!told.take());
+
+        let caster = Entity::PLACEHOLDER;
+        let map = RetainedViewEntity::new(caster.into(), None, 3);
+        let mut queues = world.resource_mut::<PendingShadowQueues>();
+        let waiting = &mut queues.0.0.entry(map).or_default().current_frame;
+        waiting.insert((caster, caster.into()));
+        world.run_schedule(Render);
+        assert!(told.take());
+        assert!(!told.take(), "told once");
+
+        world.resource_mut::<PendingShadowQueues>().0.0.clear();
+        world.run_schedule(Render);
+        assert!(!told.take());
+    }
+
+    #[test]
+    fn while_the_renderer_waits_for_a_caster_or_a_pipeline_the_turns_go_on() {
         let mut scene = settled();
-        let backlog = scene.app.world().resource::<Backlog>().clone();
-        backlog.set(true);
+        let casters = scene.app.world().resource::<WaitingCasters>().clone();
+        let mut turns = [0; 2];
+        for _ in 0..10 * PICTURES_A_ROUND {
+            casters.tell();
+            let [third, last] = turns_in(&mut scene, 1);
+            turns = [turns[0] + third, turns[1] + last];
+        }
+        assert_eq!(turns, [10, 10]);
+        assert_each_has_turns_and_then_rests(&mut scene);
+
+        let pipelines = PipelineBacklog::default();
+        scene.app.insert_resource(pipelines.clone());
+        pipelines.publish(1);
         assert_eq!(turns_in(&mut scene, 10 * PICTURES_A_ROUND), [10, 10]);
-        backlog.set(false);
+        pipelines.publish(0);
         assert_each_has_turns_and_then_rests(&mut scene);
     }
 
