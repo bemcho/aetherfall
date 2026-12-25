@@ -47,6 +47,7 @@ mod art {
     pub(super) mod surface;
     pub(super) mod turning;
     pub(super) mod water;
+    mod weigh_house_top;
     pub(super) mod windows;
 }
 #[cfg(test)]
