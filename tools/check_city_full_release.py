@@ -224,7 +224,7 @@ DOME_SIZES = (0.3, 1.5)  # The smallest and the largest a dome may stand.
 DOME_MESHES_A_LEVEL = 2  # The drum, and the copper above it.
 DOMES_APART_M = 0.5  # Nearer than this, two domes are one dome laid twice.
 PANE_MESH = "house-dome-pane"
-# From 40 on: the numbers below are left to the tall windows of the house's walls.
+# From 40 on. A house may have more tall windows than that: no_window_twice looks for both.
 PANE_NAME = re.compile(r"(?P<house>[a-z0-9_-]+)\.window-(?:[4-9][0-9]|[1-9][0-9]{2})")
 PANES_A_DOME = 20
 # On a dome of size 1: a pane's size, how high its foot stands and how far from the dome's axis, on
@@ -237,6 +237,9 @@ PANE_OFF_M = 0.01  # The most a pane stands beside its place.
 STEP_PART = "flight-steps"
 NEAR_STEPS = f"modules/detail/{STEP_PART}.glb"
 LAMP_PART = "city-lamps"
+RAIL_PART = "stair-rails"
+SHORT_STEP_PART = "short-steps"
+ROOF_GARDEN_PART = "roof-garden"
 UNTURNED = [0, 0, 0, 1]
 # The only nodes of a part without turned copies that may hold others, by what they hold: the levels
 # of one mesh, or nodes of just these names. They are the wheels of the engine halls and the sphere
@@ -421,7 +424,7 @@ class Version(NamedTuple):
     @property
     def form_name(self):
         if self.dome_part:
-            return "R11's form with the houses' domes"
+            return "R11's form with the houses' domes, the short stairs and the roof garden"
         if self.levelled_parts:
             return "R10's form with the stair's steps and the city lamps"
         if self.lantern_part:
@@ -965,6 +968,13 @@ def dome_boxes(doc, name, houses):
     return [box for index in scene_nodes(doc) for box in dome_node_boxes(doc, index)]
 
 
+def no_window_twice(windows, domes):
+    """The game knows a window by its name, so no pane of a dome is named as a tall window is.
+    Each part is given as `turned_places` returns it."""
+    names = {name for name, _ in windows if name} & {name for name, _ in domes if name}
+    require(not names, f"windows of a wall and of a dome too: {', '.join(sorted(names))}")
+
+
 def dome_node_boxes(doc, index):
     """The box of each primitive of a dome or of a pane, where its matrix puts it."""
     node = doc["nodes"][index]
@@ -980,21 +990,27 @@ def upright_turn(up, w):
     return 2 * math.atan2(up, w)
 
 
+def turn_upright(rotation, label):
+    """The angle of the quaternion `rotation`, which must be a turn about the upright axis."""
+    require(isinstance(rotation, list) and len(rotation) == 4
+            and all(type(value) in (int, float) and math.isfinite(value) for value in rotation)
+            and rotation[0] == rotation[2] == 0
+            and abs(math.hypot(*rotation) - 1) <= MATRIX_TOLERANCE,
+            f"{label}: not an upright turn")
+    return upright_turn(rotation[1], rotation[3])
+
+
 def lantern_stand(node, label):
     """Where a node stands, its turn about the upright axis in radians and its size."""
     require(set(node) == {"name", "mesh", "translation", "rotation", "scale"},
             f"{label}: its node does not hold just a name, a mesh and its stand")
     vector(node["translation"])
     vector(node["scale"])
-    turn, size = node["rotation"], node["scale"]
-    require(isinstance(turn, list) and len(turn) == 4
-            and all(type(value) in (int, float) and math.isfinite(value) for value in turn)
-            and turn[0] == turn[2] == 0 and abs(math.hypot(*turn) - 1) <= MATRIX_TOLERANCE,
-            f"{label}: not an upright turn")
+    turn, size = turn_upright(node["rotation"], label), node["scale"]
     low, high = LANTERN_SIZES
     require(size[0] == size[1] == size[2] and low <= size[0] <= high,
             f"{label}: not one size from {low} to {high}")
-    return tuple(node["translation"]), upright_turn(turn[1], turn[3]), size[0]
+    return tuple(node["translation"]), turn, size[0]
 
 
 def half_turned(stand):
@@ -1068,7 +1084,11 @@ def lantern_boxes(doc, name):
 
 def lantern_node_boxes(doc, node):
     """The box of each primitive that `node` places, where its stand puts it."""
-    place, turn, size = lantern_stand(node, node["name"])
+    return upright_node_boxes(doc, node, *lantern_stand(node, node["name"]))
+
+
+def upright_node_boxes(doc, node, place, turn, size):
+    """The box of each primitive of `node`'s mesh in one size, turned upright and at `place`."""
     # turned_matrix turns the other way round than a quaternion about the upright axis.
     matrix = turned_matrix(-turn, (size, size, size), place)
     return [box_through(matrix, box)
@@ -1088,45 +1108,70 @@ class LevelledKind(NamedTuple):
     """What a part of pieces with levels stands. Each node places one level of one piece."""
     noun: str           # one piece
     name: re.Pattern    # a node's name, with the groups `kind`, `distance` and `place`
-    count: int
+    counts: Mapping     # by kind, how many pieces the city has
     sizes: Mapping      # by kind. The game changes levels nearer or farther by as much.
     meshes: Mapping     # by kind, what the names of its level meshes begin with
     distances: Mapping  # by tier, the levels each piece has there
+    turned: frozenset = frozenset()       # the kinds whose pieces may be turned upright
+    without_far: frozenset = frozenset()  # the kinds that are not drawn far away
+
+    def levels_of(self, shape, tier):
+        """The levels a piece of the kind `shape` has in `tier`."""
+        return [distance for distance in self.distances[tier]
+                if distance != "far" or shape not in self.without_far]
 
 
 PIECES_APART_M = 0.01  # Nearer than this, two pieces of one kind are one piece laid twice.
-STEP_KINDS = ("step", "walked", "post", "bars", "rail")
+STEP_COUNTS = {"step": 154, "walked": 15, "post": 66, "bars": 60, "rail": 60}
+RAIL_COUNTS = {"post": 124, "bars": 109, "rail": 109}
+ROOF_GARDEN_COUNTS = {"stud": 287, "kerb": 27, "strip": 27, "soil": 27, "moss": 27, "parapet": 15,
+                      "seat": 12, "hatch": 1, "paving": 1}
+STONE_SIZE = 0.55  # Of every piece of the stairs and of the roof garden.
+STONE_LEVELS = MappingProxyType({"detail": DISTANCES, "distance": ("middle", "far")})
+
+
+def stone_kind(noun, counts, place=r"-(?P<place>[a-z0-9.-]+)", **more):
+    """A part of stone pieces of the kinds in `counts`, all of one size and with alike levels."""
+    name = re.compile(rf"(?P<kind>{'|'.join(counts)})-(?P<distance>{'|'.join(DISTANCES)}){place}")
+    return LevelledKind(noun, name, counts, dict.fromkeys(counts, STONE_SIZE),
+                        dict.fromkeys(counts, "stair-lantern-"), STONE_LEVELS, **more)
+
+
 LEVELLED_KINDS = MappingProxyType({
-    STEP_PART: LevelledKind(
-        "piece of the stair",
-        re.compile(rf"(?P<kind>{'|'.join(STEP_KINDS)})-(?P<distance>{'|'.join(DISTANCES)})-"
-                   r"(?P<place>[a-z0-9.-]+)"),
-        355, dict.fromkeys(STEP_KINDS, 0.55), dict.fromkeys(STEP_KINDS, "stair-lantern-"),
-        {"detail": DISTANCES, "distance": ("middle", "far")}),
+    STEP_PART: stone_kind("piece of the stair", STEP_COUNTS),
+    RAIL_PART: stone_kind("piece of the stairs' rails", RAIL_COUNTS,
+                          turned=frozenset(RAIL_COUNTS)),
+    SHORT_STEP_PART: stone_kind("step of the short stairs", {"short": 216}),
+    # The hatch and the paving are one of a kind, and their names tell no place.
+    ROOF_GARDEN_PART: stone_kind("piece of the roof garden", ROOF_GARDEN_COUNTS,
+                                 place=r"(?:-(?P<place>[a-z0-9.-]+))?",
+                                 turned=frozenset({"stud"}), without_far=frozenset({"stud"})),
     # The game lights the ground under a lamp by its node's name (data/home/lamp_light.ron).
     LAMP_PART: LevelledKind(
         "city lamp",
         re.compile(rf"city-lamp-(?P<kind>street|head|bridge)-(?P<distance>{'|'.join(DISTANCES)})-"
                    r"(?P<place>[0-9]{3})"),
-        264, {"street": 1, "head": 1.6, "bridge": 0.72},
+        {"street": 202, "head": 52, "bridge": 10}, {"street": 1, "head": 1.6, "bridge": 0.72},
         {"street": "stair-lantern-", "head": "stair-lantern-head-", "bridge": "stair-lantern-"},
         {"detail": DISTANCES, "distance": DISTANCES}),
 })
 
 
-def levelled_stand(node, size, label):
-    """Where a node of one of these parts stands. None is turned, and each has its kind's size."""
+def levelled_stand(node, shape, kind, label):
+    """Where a node of the kind `shape` stands and how far it is turned. It has its kind's size."""
     require(set(node) - {"rotation"} == {"name", "mesh", "translation", "scale"},
             f"{label}: its node does not hold just a name, a mesh and its stand")
     vector(node["translation"])
-    require(node.get("rotation", UNTURNED) == UNTURNED, f"{label}: turned")
+    rotation = node.get("rotation", UNTURNED)
+    require(rotation == UNTURNED or shape in kind.turned, f"{label}: turned")
+    size = kind.sizes[shape]
     require(node["scale"] == [size] * 3, f"{label}: not of the size {size}")
-    return tuple(node["translation"])
+    return tuple(node["translation"]), turn_upright(rotation, label)
 
 
 def levelled_pieces(doc, kind):
-    """Each piece by its kind and place, with the distances it has a level for, and the one place
-    where they all stand."""
+    """Each piece by its kind and place, with the distances it has a level for, and the one stand
+    of them all: their place and turn."""
     distances, stands = defaultdict(list), {}
     for node in doc["nodes"]:
         label = f"{kind.noun} {node.get('name')}"
@@ -1137,8 +1182,8 @@ def levelled_pieces(doc, kind):
                 and doc["meshes"][mesh].get("name")
                 == kind.meshes[found["kind"]] + found["distance"],
                 f"{label}: does not place a mesh of its level")
-        piece = found["kind"], found["place"]
-        stand = levelled_stand(node, kind.sizes[found["kind"]], label)
+        piece = found["kind"], found["place"] or ""
+        stand = levelled_stand(node, found["kind"], kind, label)
         require(stands.setdefault(piece, stand) == stand,
                 f"{label}: stands apart from the rest of its piece")
         distances[piece].append(found["distance"])
@@ -1148,7 +1193,7 @@ def levelled_pieces(doc, kind):
 def require_own_places(stands, kind):
     """No two pieces of one kind stand at one place, so that a doubled one cannot hide a lost one.
     Pieces of two kinds may: a rail stands at the place of its bars."""
-    for ((shape, one), here), ((other_shape, other), there) in itertools.combinations(
+    for ((shape, one), (here, _)), ((other_shape, other), (there, _)) in itertools.combinations(
             stands.items(), 2):
         require(shape != other_shape or math.dist(here, there) > PIECES_APART_M,
                 f"{kind.noun} {shape}-{other}: stands at the place of {one}")
@@ -1156,29 +1201,35 @@ def require_own_places(stands, kind):
 
 def levelled_boxes(doc, name, kind):
     """The form of a part of pieces with levels: every piece whole, and every mesh placed."""
-    wanted = kind.distances["detail" if "/detail/" in name else "distance"]
+    tier = "detail" if "/detail/" in name else "distance"
     distances, stands = levelled_pieces(doc, kind)
-    require(len(distances) == kind.count,
-            f"{len(distances)} times {kind.noun}, not {kind.count}: {name}")
+    found = Counter(shape for shape, _ in distances)
+    for shape, count in kind.counts.items():
+        require(found[shape] == count,
+                f"{found[shape]} times {kind.noun} {shape}, not {count}: {name}")
     require_own_places(stands, kind)
-    for piece, found in distances.items():
-        require(sorted(found) == sorted(wanted),
-                f"{kind.noun} {'-'.join(piece)}: not one level each for {', '.join(wanted)}")
+    for (shape, place), held in distances.items():
+        wanted = kind.levels_of(shape, tier)
+        require(sorted(held) == sorted(wanted),
+                f"{kind.noun} {shape}-{place}: not one level each for {', '.join(wanted)}")
     require({node["mesh"] for node in doc["nodes"]} == set(range(len(doc["meshes"]))),
             f"a mesh that no node places {name}")
     return [box for node in doc["nodes"] for box in levelled_node_boxes(doc, node)]
 
 
 def levelled_node_boxes(doc, node):
-    """The box of each primitive that `node` places, in its size and at its place."""
-    size = node["scale"][0]
+    """The box of each primitive that `node` places, in its size, its turn and at its place."""
+    size, rotation = node["scale"][0], node.get("rotation", UNTURNED)
+    if rotation != UNTURNED:
+        turn = turn_upright(rotation, node["name"])
+        return upright_node_boxes(doc, node, node["translation"], turn, size)
     return [moved({side: [size * value for value in box[side]] for side in ("min", "max")},
                   node["translation"])
             for box in primitive_boxes(doc, doc["meshes"][node["mesh"]])]
 
 
 def levelled_places(raw, name, kind):
-    """What the two tiers of such a part have alike: each piece and where it stands."""
+    """What the two tiers of such a part have alike: each piece, where it stands and its turn."""
     doc, _ = glb_chunks(raw, name)
     _, stands = levelled_pieces(doc, kind)
     return sorted(stands.items())
@@ -2233,6 +2284,8 @@ def rc_payloads(paths, version=None):
         require(used == maps.keys() - own_audits.keys(), f"wrong {tier} maps")
         if tier == "distance":
             require(bounds_digest(bounds) == version.distance_bounds, "distance bounds")
+    if version.dome_part:
+        no_window_twice(places[version.window_part], places[version.dome_part])
     water = decode(data[WATER])
     require(set(water["sheets"]) == {"RC22 | West", "RC22 | East"}
             and water["asset"]["triangles"] == 134984, "flow sheets")
@@ -2346,9 +2399,10 @@ R8E_ROOFS_FORM = R8E_WINDOWS_FORM._replace(roof_part=ROOF_PART)
 # The same with the owner's stair lanterns in the places of the old ones.
 R8E_LANTERNS_FORM = R8E_ROOFS_FORM._replace(lantern_part=LANTERN_PART)
 # The same with the owner's steps and railing on the great stair and the owner's lamps.
-R10_FORM = R8E_LANTERNS_FORM._replace(levelled_parts=frozenset(LEVELLED_KINDS))
-# The same with the owner's copper domes in the places of the old ones.
-R11_FORM = R10_FORM._replace(dome_part=DOME_PART)
+R10_FORM = R8E_LANTERNS_FORM._replace(levelled_parts=frozenset({STEP_PART, LAMP_PART}))
+# The same with the owner's copper domes in the places of the old ones, the railings and steps of
+# the short stairs, and the roof garden.
+R11_FORM = R10_FORM._replace(dome_part=DOME_PART, levelled_parts=frozenset(LEVELLED_KINDS))
 R8_KTX2 = R8_FORM._replace(
     name="2c4e6706-r8-ktx2", pins=R8_KTX2_PINS,
     register="1897f39a470192e59a3c69fb91b1ee9c5e355cb9d58e07860ed2326a4a5b31d1",
@@ -2404,15 +2458,15 @@ def holds_part(city, part):
 
 
 def draft_form(city, maps):
-    """R11's form where the copy holds the domes' part, R10's where it holds a part of pieces with
-    levels without them. Without any of these, R8e's form with windows, roofs and stair lanterns
-    where the copy holds the lanterns' part, with windows and roofs where it holds the roofs'
-    without them, and with tall windows where it holds theirs alone. Otherwise R8e's form where the
-    copy holds anything only R8e has, so that half an R8e is judged as one and told what it lacks;
-    otherwise R8's."""
-    if holds_part(city, DOME_PART):
+    """R11's form where the copy holds a part that only R11 has, R10's where it holds a part of
+    pieces with levels without one. Without any of these, R8e's form with windows, roofs and stair
+    lanterns where the copy holds the lanterns' part, with windows and roofs where it holds the
+    roofs' without them, and with tall windows where it holds theirs alone. Otherwise R8e's form
+    where the copy holds anything only R8e has, so that half an R8e is judged as one and told what
+    it lacks; otherwise R8's."""
+    if any(holds_part(city, part) for part in R11_FORM.added_parts - R10_FORM.added_parts):
         return R11_FORM
-    if any(holds_part(city, part) for part in LEVELLED_KINDS):
+    if any(holds_part(city, part) for part in R10_FORM.levelled_parts):
         return R10_FORM
     if holds_part(city, LANTERN_PART):
         return R8E_LANTERNS_FORM
