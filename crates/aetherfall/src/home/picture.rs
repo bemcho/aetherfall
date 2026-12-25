@@ -19,6 +19,7 @@ use gt_camera::OrbitCameraPan;
 use super::{
     HomeMode, HomeSystems,
     art::{
+        banners::{self, BannerMaterial},
         city,
         metal::{self, MetalMaterial},
         sky::{self, LandMaterial, SkyMaterial},
@@ -101,6 +102,9 @@ pub(crate) fn picture_pending(world: &mut World) -> Vec<&'static str> {
     if water::ponds_pending(world) {
         pending.push("tower ponds");
     }
+    if banners::pending(world) {
+        pending.push("banners");
+    }
     if fonts_pending(world) {
         pending.push("fonts");
     }
@@ -148,11 +152,12 @@ pub(crate) fn picture_prepared(
         Option<&MeshMaterial3d<LandMaterial>>,
         Option<&MeshMaterial3d<PondMaterial>>,
         Option<&MeshMaterial3d<PaneMaterial>>,
+        Option<&MeshMaterial3d<BannerMaterial>>,
     ), Without<city::HeldForFirstPicture>>();
     let mut meshes = meshes.iter(world).peekable();
     let mut meshes_ready = meshes.peek().is_some();
     let mut textures_ready = true;
-    for (mesh, standard, sky, flow, stone, metal, land, pond, pane) in meshes {
+    for (mesh, standard, sky, flow, stone, metal, land, pond, pane, banner) in meshes {
         meshes_ready = meshes_ready && mesh_ready(mesh.0.id());
         let (kind, id, textures) = if let Some(handle) = standard {
             let material = world.resource::<Assets<StandardMaterial>>().get(&handle.0);
@@ -221,6 +226,17 @@ pub(crate) fn picture_prepared(
                         && textures_uploaded(&m.base, &uploaded)
                         && uploaded(lit.id())
                         && uploaded(day.id())
+                }),
+            )
+        } else if let Some(handle) = banner {
+            let material = world.resource::<Assets<BannerMaterial>>().get(&handle.0);
+            (
+                "BannerMaterial",
+                handle.0.id().untyped(),
+                material.map(|m| {
+                    textures_ready
+                        && textures_uploaded(&m.base, &uploaded)
+                        && uploaded(m.extension.designs().id())
                 }),
             )
         } else {
@@ -505,6 +521,36 @@ mod tests {
         let ripples = Handle::<Image>::default();
         let image = ripples.id();
         let handle = materials.add(test_pond_material(ripples));
+        let id = handle.id();
+        world.insert_resource(materials);
+        world.spawn((Mesh3d::default(), MeshMaterial3d(handle)));
+
+        let missing = |world: &mut World, gpu_ready: bool, uploaded: bool| -> Vec<&'static str> {
+            picture_prepared(
+                world,
+                |asset| asset != image || uploaded,
+                |_| true,
+                |asset| asset == id.untyped() && gpu_ready,
+                &mut Vec::new(),
+            )
+            .into_iter()
+            .filter_map(|(name, ready)| (!ready).then_some(name))
+            .collect()
+        };
+        assert_eq!(missing(&mut world, false, true), ["materials"]);
+        assert_eq!(missing(&mut world, true, false), ["textures"]);
+        assert!(missing(&mut world, true, true).is_empty());
+    }
+
+    #[test]
+    fn a_banner_needs_its_asset_prepared_material_and_uploaded_designs() {
+        use crate::home::art::banners::test_banner_material;
+
+        let mut world = World::new();
+        let mut materials = Assets::<BannerMaterial>::default();
+        let designs = Handle::<Image>::default();
+        let image = designs.id();
+        let handle = materials.add(test_banner_material(designs));
         let id = handle.id();
         world.insert_resource(materials);
         world.spawn((Mesh3d::default(), MeshMaterial3d(handle)));

@@ -9,6 +9,7 @@ mod art {
         )
     )]
     mod assets;
+    pub(super) mod banners;
     pub(super) mod barrel_roofs;
     pub(super) mod city;
     mod flywheels;
@@ -385,6 +386,7 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     art::levels::add(app);
     art::windows::add(app);
     art::barrel_roofs::add(app);
+    art::banners::add(app);
 }
 
 /// F3, temporary and for `--agent-playtest` only (owner, 2026-12-22: obsolete for players). The
