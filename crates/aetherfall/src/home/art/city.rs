@@ -98,12 +98,16 @@ struct FilePin<'a> {
 /// R9 is R8e1 with tall windows and lit rooms behind them (the part `tall-windows`), 31 copper
 /// barrel roofs (`barrel-roofs`) and 87 stair lanterns (`stair-lanterns`), so 194 parts, and with
 /// its own island, quays, table and gardens. The floor and the water are R8e1's.
+/// R10 is R9 with the great stair's three flights in steps and railings of their own
+/// (`flight-steps`), the halls' two big wheels in three levels each and 264 lamps on streets,
+/// bridges and houses (`city-lamps`), so 196 parts. Its ground and groves are cut into 64 m
+/// cells. The table, the floor, the water and the quays are R9's.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r9/city",
+    folder_in_data: "release-2c4e6706-r10/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "1568e6132b3dc9c7ca262664b122c164e4d45f6d910e87c0b40724fc5bf6505c",
-        register_pin: "66916b813f8c5b7dc93dc28ae6058d133eeabb7713a844786614653788b7279c",
+        placement_pin: "32b2bc2bbbdeac680dd4b5d2399851604abf190e02bdfe08a2ee8ba807b80244",
+        register_pin: "e06948a85fa4eed3404a6fbe8a2407154a1a8913e667b0a78b846a0ae73a0b2c",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",

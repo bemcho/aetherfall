@@ -12,12 +12,12 @@ use std::time::Duration;
 /// the driver, or a release check while loading.
 const PIPELINE_BUILDS_LIMIT: Duration = Duration::from_secs(10);
 
-/// The most glTF loads the game can queue at once, with city release `2c4e6706-r9` and the gardens
-/// on Ultra: 194 city parts, 13 garden modules, the water, 3 residents, 60 table models, a battle's
+/// The most glTF loads the game can queue at once, with city release `2c4e6706-r10` and the gardens
+/// on Ultra: 196 city parts, 13 garden modules, the water, 3 residents, 60 table models, a battle's
 /// 2 soldiers, 59 files of far shapes, and 197 plants in three tiers, each loaded for its mesh and
 /// again for its material. The parts, modules, far shapes and plants are counted in the release's
 /// files.
-const GLTF_LOADS_AT_ONCE: usize = 194 + 13 + 1 + 3 + 60 + 2 + 59 + 197 * 3 * 2;
+const GLTF_LOADS_AT_ONCE: usize = 196 + 13 + 1 + 3 + 60 + 2 + 59 + 197 * 3 * 2;
 
 /// The stack one glTF load takes: 109 of them, one inside the other, filled a stack of 2 MiB.
 const GLTF_LOAD_STACK_BYTES: usize = (2 << 20) / 109;
@@ -32,7 +32,7 @@ const IO_STACK_BYTES: usize =
     (GLTF_LOADS_AT_ONCE * GLTF_LOAD_STACK_BYTES * IO_STACK_MARGIN).next_multiple_of(1 << 20);
 
 /// Every glTF load that waits for another keeps its file open, at most 430 with city release
-/// `2c4e6706-r8b` (`2c4e6706-r8e1` has 46 files more and `2c4e6706-r9` more still, neither
+/// `2c4e6706-r8b` (`2c4e6706-r8e1` has 46 files more and `2c4e6706-r10` more still, neither
 /// measured yet), and macOS starts a program with room for 256.
 #[cfg(unix)]
 mod open_files {
