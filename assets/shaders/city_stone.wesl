@@ -22,7 +22,9 @@
 // joint_depth.wesl), and the finished stone has the grain of rock (`STONE_GRAIN`,
 // near_stone.wesl).
 //
-// While the stone is on, the city's lamps light it too (`LAMP_LIGHT`, lamp_light.wesl).
+// While the stone is on, the city's lamps light it too (`LAMP_LIGHT`, lamp_light.wesl). Stone that
+// stays as its maps draw it, the great stair's steps, has that define alone: the lamps' light is
+// all that is added to Bevy's own.
 
 import bevy_pbr::{
     decal::clustered::apply_decals,
