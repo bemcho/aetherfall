@@ -6,7 +6,8 @@ The rule, "what the game casts":
 - A node that the game hides (the steam's card wisps) and a turning node (data/home/turning.ron)
   are left out with all that hangs on them.
 - Of parts that come in levels only the finest mesh is taken.
-- A one-sided surface casts only where its front is to the sun.
+- A one-sided surface casts only where its front is to the sun. A mirrored node, whose other side
+  the game culls, is not read; no more is a sparse or a normalized accessor.
 - A material casts whole where it is opaque, glass and amber glass too, as Bevy draws them into
   the sun's maps. A cut-out or see-through one casts only where its picture's alpha times the
   base colour's reaches the cut; the corners' colours do not count.
@@ -15,11 +16,14 @@ The rule, "what the game casts":
 tools/plant_shadows/trace.py shares all of it but the materials: it lets every see-through and
 every glass surface through, which only makes its lengths longer.
 
+The gardens' plants are those of one city: its register's digest stands in their layout.
+
 Every fault is a ReleaseError; nothing is skipped without one.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import json
@@ -36,7 +40,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from check_garden_layout import (REGISTER, SUBTRACTIONS, SUMS, glb_json, inside,  # noqa: E402
-                                 read_sums)
+                                 read_sums, sha256_of)
 
 # The sun Home spawns (crates/aetherfall/src/home/mod.rs). Under another sun the game does not use
 # what is traced or recorded with this one.
@@ -69,6 +73,15 @@ class CutOutError(ReleaseError):
     """A cut-out surface whose picture cannot say where it is cut."""
 
 
+@contextlib.contextmanager
+def naming(path: Path):
+    """Puts the file's name before a fault found while it is read."""
+    try:
+        yield
+    except ReleaseError as error:
+        raise type(error)(f"{path}: {error}") from error
+
+
 def read_json(path: Path):
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -90,6 +103,15 @@ def read_pins(folder: Path) -> dict[str, str]:
     return sums
 
 
+def fitted_city(release: Path, layout: dict) -> str:
+    """The digest of the city's register, which the gardens' `layout` must be fitted to: the game
+    refuses others (`check_city` of gardens/layout.rs)."""
+    city = sha256_of(release / "city" / REGISTER)
+    if layout["city"] != city:
+        raise ReleaseError(f"the gardens fit the city with register {layout['city']}, not {city}")
+    return city
+
+
 def split_glb(data: bytes) -> tuple[dict, bytes]:
     """The document and the binary chunk of a GLB."""
     document = glb_json(data)
@@ -107,8 +129,9 @@ def glb_document(path: Path) -> dict:
 
 def accessor(document: dict, binary: bytes, index: int) -> np.ndarray:
     info = document["accessors"][index]
-    if "sparse" in info:
-        raise ReleaseError("a sparse accessor is not read")
+    for unread in ("sparse", "normalized"):
+        if info.get(unread):
+            raise ReleaseError(f"a {unread} accessor is not read")
     view = document["bufferViews"][info["bufferView"]]
     kind = np.dtype(INDEX_AND_FLOAT_KINDS[info["componentType"]])
     width, count = WIDTHS[info["type"]], info["count"]
@@ -163,6 +186,8 @@ def drawn_primitives(document: dict, place: np.ndarray,
         mesh = document["meshes"][node["mesh"]]
         if any(mark in mesh.get("name", "") for mark in FAR_MESHES):
             continue
+        if np.linalg.det(world[:3, :3]) < 0:
+            raise ReleaseError(f"the node {name} is mirrored, and the game culls its other side")
         for primitive in mesh["primitives"]:
             yield mesh, primitive, world
 
@@ -330,6 +355,13 @@ def alpha_of(picture: bytes) -> np.ndarray:
 def ktx2_alpha(picture: bytes) -> np.ndarray:
     from compression import zstd
 
+    try:
+        return bc7_alpha(picture, zstd.decompress)
+    except (struct.error, zstd.ZstdError, ValueError) as error:
+        raise CutOutError(f"a cut-out's KTX2 is broken: {error}") from error
+
+
+def bc7_alpha(picture: bytes, unpack) -> np.ndarray:
     from PIL import Image
 
     form, _, width, height, _, _, _, _, packing = struct.unpack_from("<9I", picture, 12)
@@ -339,7 +371,7 @@ def ktx2_alpha(picture: bytes) -> np.ndarray:
                           f"not BC7, plain or zstd")
     level = picture[start:start + length]
     if packing == KTX2_ZSTD:
-        level = zstd.decompress(level)
+        level = unpack(level)
     blocks = (width + 3) // 4, (height + 3) // 4
     whole = Image.frombytes("RGBA", (blocks[0] * 4, blocks[1] * 4), level, "bcn", 7)
     return np.asarray(whole)[:height, :width, 3]

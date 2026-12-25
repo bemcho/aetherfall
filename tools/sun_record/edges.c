@@ -8,65 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-// ---- shared with record.c -----------------------------------------------------------------------
-
-typedef struct {
-    uint32_t wide, high, wrap_u, wrap_v;
-    uint8_t *held;
-} Picture;
-
-typedef struct {
-    float corner[3][3], uv[3][2];
-    uint32_t picture;
-} CutTriangle;
-
-typedef struct {
-    size_t solids, cuts;
-    float *solid;
-    CutTriangle *cut;
-    const Picture *pictures;
-} Soup;
-
-typedef struct {
-    int side, margin, disc, threads;
-    long low_x, low_y;
-    double point_m;
-    double ground_slope, middle_rise;
-} Square;
-
-typedef struct {
-    double aside_x, aside_y, jitter_x, jitter_y, stretch, slide;
-} SunPoint;
-
-typedef struct {
-    float *height;
-    int side, first_row, end_row;
-    long left, bottom;
-} Canvas;
-
-typedef struct {
-    const Picture *picture;
-    const float *uv[3];
-} CutAt;
-
-typedef void (*Throw)(const Canvas *canvas, const SunPoint *sun, const void *things);
-typedef void (*Count)(const Canvas *canvases, const SunPoint *suns, int many, void *tally);
-
-void fail(const char *what);
-void *allocate(size_t count, size_t size);
-void write_values(const char *folder, const char *name, const void *values, size_t size,
-                  size_t count);
-void place_point(const Canvas *canvas, const SunPoint *sun, double point_m, const float point[3],
-                 double out[3]);
-void draw(const Canvas *canvas, double corner[3][3], const float *lid, const CutAt *cut);
-long looked_up(const Canvas *canvas, const SunPoint *sun, const Square *square, int i, int j,
-               float w);
-void sweep_the_disc(const Square *square, size_t held_bytes, Throw throw_all, const void *things,
-                    Count count, void *tally);
-void measure_standing(Square *square, const Soup *soup, float *first, const char *folder);
-
-static const float NOTHING = -1e9f, HELD = -1e8f;
-static const float LIFT_M = .03f;
+#include "record.h"
 
 // ---- this file's own ----------------------------------------------------------------------------
 

@@ -23,9 +23,24 @@ import record
 SOURCES = (check.SUN_SOURCE, check.SHADER, check.WIND_RS, check.LAYOUT_RS)
 
 
+def ragged_crown():
+    """A plant of many small leaves at all heights from 1 to 2 m, as one model."""
+    at_random = np.random.default_rng(7)
+    leaves = [city_of_tests.leaf_quad(0.08, 0.0)
+              + (at_random.uniform(-0.5, 0.5), at_random.uniform(0.5, 1.0),
+                 at_random.uniform(-0.5, 0.5)) for _ in range(60)]
+    model = city_of_tests.upright(np.concatenate(leaves))
+    return city_of_tests.Species({"close": model, "detail": model}, 0.82, 0.0, 1.0)
+
+
 def level_city():
-    """A floor and a beam that runs across the seam: nothing ends on it."""
-    return city_of_tests.City({"town": glb(Piece(city_of_tests.FLOOR), Piece(city_of_tests.BEAM))})
+    """A floor and a beam that runs across the seam, and a ragged plant over it: nothing ends on
+    the seam."""
+    crown = city_of_tests.plant(
+        "crown", city_of_tests.rooted_under((31.2, 19.3), 1.5), wide=1.5, high=2.0)
+    return city_of_tests.City(
+        {"town": glb(Piece(city_of_tests.FLOOR), Piece(city_of_tests.BEAM))}, [crown],
+        {"crown": ragged_crown()})
 
 
 class Checked(unittest.TestCase):
@@ -149,13 +164,91 @@ class Faults(Checked):
         self.write_index()
         self.assert_fault("second surfaces above the first")
 
-    def test_joined_squares_that_do_not_meet(self):
-        def darken(picture):
-            column, row = self.index["squares"][1]["corner"]
-            picture[row:row + SIDE, column, 3] = 0
+    def change_picture(self, number, change):
+        """Changes one picture and keeps the index's sum true."""
+        name = (*pack.SURFACE_PICTURES, *pack.PLANT_PICTURES)[number]
+        path = self.packed / name
+        surfaces = name in pack.SURFACE_PICTURES
+        shape = (2 * SIDE, 2 * SIDE, 4) if surfaces else (2 * SIDE, 2 * SIDE)
+        picture = np.memmap(path, "<u2" if surfaces else "u1", "r+", shape=shape)
+        change(picture)
+        picture.flush()
+        del picture
+        self.index["pictures"][number]["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        self.write_index()
 
-        self.change_surfaces(darken)
-        self.assert_fault("squares 0,0 and 1,0 do not meet")
+    def test_each_value_that_is_missing_on_one_side_of_the_seam(self):
+        def nothing(channel):
+            return lambda line: line.__setitem__((slice(None), channel), pack.NOTHING)
+
+        def other_share(mask, shift):
+            def change(line):
+                share = line[:, 3] >> shift & 255
+                line[:, 3] = line[:, 3] & (0xFFFF ^ mask) | (share + 128) % 256 << shift
+
+            return change
+
+        def no_shade(line):
+            line[:] = pack.NO_SHADE
+
+        spoilers = {"first": (0, nothing(0)), "second": (0, nothing(1)), "leaf": (0, nothing(2)),
+                    "share1": (0, other_share(0xFF00, 8)), "share2": (0, other_share(0x00FF, 0)),
+                    "plants": (2, no_shade)}
+        column, row = self.index["squares"][1]["corner"]
+        for name, (number, spoil) in spoilers.items():
+            with self.subTest(name):
+                self.setUp()
+                self.change_picture(number,
+                                    lambda picture: spoil(picture[row:row + SIDE, column]))
+                self.assert_fault(f"squares 0,0 and 1,0 do not meet in {name}")
+
+    def test_plants_shifted_on_one_side_of_the_seam(self):
+        column, row = self.index["squares"][1]["corner"]
+
+        def shift(picture):
+            line = picture[row:row + SIDE, column, 2]
+            line[:] = np.roll(line.copy(), 60)
+
+        self.change_picture(0, shift)
+        self.assert_fault("squares 0,0 and 1,0 do not meet in leaf")
+
+    def test_a_square_said_to_lie_elsewhere(self):
+        self.index["squares"][0]["low_m"][0] += 64.0
+        self.write_index()
+        self.assert_fault("square 0,0 is said to lie at")
+
+    def test_two_places_swapped(self):
+        first, second = self.index["squares"]
+        first["place"], second["place"] = second["place"], first["place"]
+        self.write_index()
+        self.assert_fault("square 0,0 has the place 1, not 0")
+        self.assert_fault("square 1,0 has the place 0, not 1")
+
+    def test_a_square_without_codes(self):
+        del self.index["squares"][0]["codes"]
+        self.write_index()
+        self.assert_fault("squares[0].codes")
+
+    def test_a_direction_of_two_numbers(self):
+        self.index["sun"]["to_sun"] = [0.0, 1.0]
+        self.write_index()
+        self.assert_fault("sun.to_sun")
+
+    def test_more_squares_than_the_pictures_hold(self):
+        self.index["squares"] *= 4
+        self.write_index()
+        self.assert_fault("squares")
+        with redirect_stdout(io.StringIO()) as said:
+            code = check.main([str(self.packed), str(self.release)], FORM)
+        self.assertEqual((code, len(said.getvalue().splitlines())), (1, 1))
+
+    def test_a_suns_place_that_cannot_be_found_does_not_skip_the_other_checks(self):
+        game = self.game_saying(check.SUN_SOURCE, "preview_light::PreviewSun", "PreviewSun")
+        city = level_city()
+        city.modules["new"] = glb(Piece(city_of_tests.sheet(29.0, 29.5, 18.5, 19.0, 0.5)))
+        release = city.write(self.folder / "release")
+        self.assert_fault("the sun's place cannot be found", game=game, release=release)
+        self.assert_fault("square 0,0: the city", game=game, release=release)
 
     def test_an_empty_place_that_holds_something(self):
         def fill(picture):

@@ -6,20 +6,25 @@ right and 18 to 21.2 m up in the sun plane. Things are placed by where they stan
 thing and its shadow have the same place there. The city needs no install; gcc is needed.
 """
 
+from contextlib import redirect_stderr
 from pathlib import Path
+from unittest import mock
 import hashlib
+import io
 import json
 import math
 import struct
 import subprocess
 import sys
 import tempfile
+import shutil
 import unittest
 
 import numpy as np
 
 TOOLS = Path(__file__).resolve().parent
 sys.path[:0] = [str(TOOLS / "sun_record"), str(TOOLS / "plant_shadows"), str(TOOLS)]
+import check_garden_layout  # noqa: E402
 from check_garden_layout import turning_nodes  # noqa: E402
 import pack  # noqa: E402
 import record  # noqa: E402
@@ -107,10 +112,12 @@ class Piece:
     """One node with one mesh of one primitive."""
 
     def __init__(self, corners, material=STONE, node="stonework", mesh="stonework", uv=None,
-                 weights=None, picture=None, translation=None, parent=None):
+                 weights=None, picture=None, translation=None, parent=None, scale=None,
+                 normalized=False):
         self.corners, self.material, self.node, self.mesh = corners, material, node, mesh
         self.uv, self.weights, self.picture = uv, weights, picture
         self.translation, self.parent = translation, parent
+        self.scale, self.normalized = scale, normalized
 
 
 def glb(*pieces) -> bytes:
@@ -132,6 +139,8 @@ def glb(*pieces) -> bytes:
 
     for number, piece in enumerate(pieces):
         attributes = {"POSITION": stored(piece.corners, "VEC3")}
+        if piece.normalized:
+            document["accessors"][attributes["POSITION"]]["normalized"] = True
         if piece.uv is not None:
             attributes["TEXCOORD_0"] = stored(piece.uv, "VEC2")
         if piece.weights is not None:
@@ -149,6 +158,8 @@ def glb(*pieces) -> bytes:
         node = {"name": piece.node, "mesh": number}
         if piece.translation is not None:
             node["translation"] = list(piece.translation)
+        if piece.scale is not None:
+            node["scale"] = list(piece.scale)
         document["nodes"].append(node)
         if piece.parent is not None:
             document["nodes"][piece.parent].setdefault("children", []).append(number)
@@ -199,9 +210,11 @@ def plant(species, east_up_south, wide=1.0, high=1.0, yaw=0.0, ident=None):
 class City:
     """A release made of the given modules and plants."""
 
-    def __init__(self, modules: dict, plants=(), species=None, maps=None, plan=()):
+    def __init__(self, modules: dict, plants=(), species=None, maps=None, plan=(),
+                 gardens_of=None):
         self.modules, self.plants = modules, list(plants)
         self.species, self.maps, self.plan = species or {}, maps or {}, list(plan)
+        self.gardens_of = gardens_of
 
     def write(self, folder: Path) -> Path:
         parts = [{"id": name, "translation": [0.0, 0.0, 0.0],
@@ -218,7 +231,7 @@ class City:
         for name, species in self.species.items():
             for tier, data in species.models.items():
                 files[f"gardens/species/{tier}/{name}.glb"] = data
-        layout = {"format": 1, "city": sha256(register),
+        layout = {"format": 1, "city": self.gardens_of or sha256(register),
                   "species": {name: {tier: species.bounds for tier in species.models}
                               for name, species in self.species.items()},
                   "plants": self.plants}
@@ -341,7 +354,7 @@ def share_of_sun(u, v, w, throwers):
     return 1.0 - np.mean(((far > 0.03) & np.isfinite(far)).any(axis=1))
 
 
-def mean_pose(corners, root, height):
+def mean_pose(corners, root, height, bend=1.0):
     """garden_position of garden_motion.wesl with the sway at its constant part and all sines and
     the pulse at zero, written here on its own."""
     moved = []
@@ -350,14 +363,105 @@ def mean_pose(corners, root, height):
         t = min(max((height - 1.8) / 2.0, 0.0), 1.0)
         tree = t * t * (3 - 2 * t)
         strength = 0.134 + (0.022 - 0.134) * tree
-        east, south = 0.91 * 0.64 * strength * h, 0.34 * 0.64 * strength * h
+        east, south = 0.91 * 0.64 * strength * h * bend, 0.34 * 0.64 * strength * h * bend
         dip = math.sqrt(max(0.0, h * h - east * east - south * south)) - h
         moved.append(point + (east, dip, south))
     return np.array(moved)
 
 
+def mean_pose_hanging(corners, root, height, yaw):
+    """hanging_position of garden_motion.wesl with the sway at its constant part, every sine and
+    the pulse at zero, written here on its own."""
+    outward = np.array((math.sin(yaw), math.cos(yaw)))
+    moved = []
+    for point in corners:
+        h = abs(point[1] - root[1])
+        strength = 0.063 / math.sqrt(max(0.25, height))
+        push = np.array((0.91, 0.34)) * 0.64 * strength * h
+        outward_part = push @ outward
+        folded = max(0.0, outward_part) ** 2 / np.linalg.norm(push)
+        push = push + (folded - outward_part) * outward
+        kept = h - math.sqrt(max(0.0, h * h - push @ push))
+        moved.append(point + (push[0], math.copysign(kept, root[1] - point[1]), push[1]))
+    return np.array(moved)
+
+
 def placed_leaf(half, root, up):
     return leaf_quad(half, 1.0) * (1.0, up, 1.0) + root
+
+
+# ---- the city of the edge rules -----------------------------------------------------------------
+
+
+def floor_w(v):
+    """The height towards the sun of the floor at up = v of the sun plane."""
+    return -v * UP[1] / TO_SUN[1]
+
+
+# A face that rises 12 m towards the sun for each metre to the right, lit at 5 degrees.
+STEEP_WEST, STEEP_SLOPE, STEEP_W = 28.2, 12.0, floor_w(18.5) + 1.0
+
+
+def steep_w(u):
+    return STEEP_W + STEEP_SLOPE * (u - STEEP_WEST)
+
+
+def steep_face():
+    a, b, c, d = (u * RIGHT + v * UP + steep_w(u) * TO_SUN
+                  for u, v in ((28.2, 18.2), (28.36, 18.2), (28.36, 18.8), (28.2, 18.8)))
+    return np.array([a, b, c, a, c, d])
+
+
+# 7 cm towards the sun over the floor; its east edge 2 mm short of the middle of a column.
+LOW_EAST, LOW_UP = 29.203, 0.06
+# 12 cm towards the sun over the floor.
+NEAR_UP = 0.10
+# Five slabs, 12 cm apart along the sun and each 5 cm thick: with the floor, six surfaces that lie
+# 10 cm or more under one another. They end at v = STACK_END.
+STACK_END = 20.0
+STACK_TOPS = [2.0 + number * 0.12 * TO_SUN[1] for number in range(5)]
+STACK = [face for up in STACK_TOPS
+         for face in (sheet(30.2, 31.0, 19.4, STACK_END, up),
+                      turned_over(sheet(30.2, 31.0, 19.4, STACK_END, up - 0.05 * TO_SUN[1])))]
+RULES = [FLOOR, steep_face(), sheet(28.9, LOW_EAST, 19.0, 19.4, LOW_UP),
+         sheet(29.6, 30.0, 19.0, 19.4, NEAR_UP), *STACK]
+
+
+def rules_city():
+    return City({"town": glb(*(Piece(corners) for corners in RULES))})
+
+
+# ---- the city of the swayed plants --------------------------------------------------------------
+
+# Where each plant's leaf rests in the sun plane, how high it is, and the plant's own height.
+IVY = {"east": ((29.0, 18.7), math.pi / 2), "west": ((30.2, 18.7), -math.pi / 2)}
+IVY_LEAF_UP, IVY_M = 0.5, 4.0
+HERBS = {"low": ((29.0, 20.4), 1.0), "mid": ((30.2, 20.4), 2.8)}
+HERB_BEND = 0.5
+
+
+def ivy_root(where):
+    return at(*IVY[where][0], IVY_LEAF_UP) + (0.0, IVY_M, 0.0)
+
+
+def ivy_species():
+    model = upright(leaf_quad(0.25, -1.0))
+    return Species({"close": model, "detail": model}, 0.36, -1.0, 1.0)
+
+
+def herb_species():
+    corners = leaf_quad(0.25, 1.0)
+    model = glb(Piece(corners, weights=np.tile((HERB_BEND, 0.0), (len(corners), 1))))
+    return Species({"close": model, "detail": model}, 0.36, 0.0, 1.0)
+
+
+def swayed_city():
+    plants = [plant("ivy", ivy_root(where), high=IVY_M, yaw=yaw, ident=where)
+              for where, (_, yaw) in IVY.items()]
+    plants += [plant("herb", rooted_under(u_v, high), high=high, ident=name)
+               for name, (u_v, high) in HERBS.items()]
+    return City({"town": glb(Piece(FLOOR))}, plants,
+                {"ivy": ivy_species(), "herb": herb_species()})
 
 
 class Recorded(unittest.TestCase):
@@ -379,7 +483,8 @@ class Recorded(unittest.TestCase):
         cls.scratch.cleanup()
 
     def surfaces(self, cell=(0, 0), grain="fine"):
-        return record.read_surfaces(record.square_folder(self.out, cell), grain)
+        side = dict(FORM.grains())[grain].side
+        return record.read_surfaces(record.square_folder(self.out, cell), grain, side)
 
     def value(self, name, u, v):
         column, row = point_at(u, v)
@@ -388,10 +493,10 @@ class Recorded(unittest.TestCase):
     def share(self, name, u, v):
         return self.value(name, u, v) / 255.0
 
-    def assert_share_as_counted(self, name, surface, u, v, throwers):
+    def assert_share_as_counted(self, name, surface, u, v, throwers, standing=STANDING):
         """The recorded share at the point that holds (u, v), against the rays from its middle."""
         u, v = place_of(*point_at(u, v))
-        w = surfaces_under(u, v, np.concatenate(STANDING))[surface]
+        w = surfaces_under(u, v, np.concatenate(standing))[surface]
         counted = share_of_sun(u, v, w, throwers)
         self.assertAlmostEqual(self.share(name, u, v), counted, delta=0.03,
                                msg=f"{name} at {u:.3f}, {v:.3f}: counted {counted:.3f}")
@@ -515,6 +620,81 @@ class TheStillPose(Recorded):
         self.assertEqual(self.value("leaf", *(westmost - 0.03 * inwards)), record.NOTHING_M)
 
 
+class TheRulesOfTheEdges(Recorded):
+    city = staticmethod(rules_city)
+
+    def block(self, name, u, south, north):
+        """One column of values, from south to north of the sun plane."""
+        column, first_row = point_at(u, south)
+        return self.surfaces()[name][first_row:point_at(u, north)[1], column]
+
+    def test_a_steep_lit_face_does_not_shade_itself(self):
+        for u in (28.235, 28.265, 28.295, 28.325):
+            with self.subTest(u=u):
+                middle = place_of(*point_at(u, 18.5))[0]
+                self.assertAlmostEqual(self.value("first", u, 18.5), steep_w(middle), places=3)
+                self.assertEqual(self.block("share1", u, 18.3, 18.7).min(), 255)
+
+    def test_a_thrower_within_fifteen_centimetres_is_shaved_by_a_point_at_its_edge(self):
+        beside = LOW_EAST + 0.002
+        u, v = place_of(*point_at(beside, 19.2))
+        self.assertAlmostEqual(self.value("first", u, v), surfaces_under(u, v, FLOOR)[0], places=3)
+        self.assertEqual(self.block("share1", beside, 19.05, 19.35).min(), 255)
+
+    def test_a_thrower_within_fifteen_centimetres_still_shades_inside_its_edge(self):
+        u, v = place_of(*point_at(29.8, 19.2))
+        under = surfaces_under(u, v, np.concatenate(RULES))
+        self.assertAlmostEqual(self.value("second", u, v), under[1], places=3)
+        self.assertEqual(self.value("share2", u, v), 0)
+
+    def test_the_lowest_of_six_layers_that_the_sun_reaches_is_the_second_surface(self):
+        u, v = place_of(*point_at(30.6, STACK_END - 0.005))
+        under = surfaces_under(u, v, np.concatenate(RULES))
+        self.assertEqual(len(under), 11)  # Five slabs of two faces, and the floor.
+        self.assertAlmostEqual(self.value("second", u, v), under[-1], places=3)
+        self.assert_share_as_counted("share2", -1, u, v, np.concatenate(RULES), standing=RULES)
+
+    def test_a_surface_within_ten_centimetres_under_another_is_passed_over(self):
+        u, v = place_of(*point_at(30.6, 19.7))
+        under = surfaces_under(u, v, np.concatenate(RULES))
+        self.assertAlmostEqual(self.value("second", u, v), under[2], places=3)
+        self.assertEqual(self.value("share2", u, v), 0)
+
+
+class SwayedPlants(Recorded):
+    city = staticmethod(swayed_city)
+
+    def assert_leaf_stands_at(self, corners):
+        """The recorded leaf is where the level quad `corners` of `leaf_quad` is: there 1.2 cm
+        inside the middle of each of its edges, not there 1.2 cm outside, and at its height."""
+        level = corners[0][1]
+        quad = np.stack([corners @ RIGHT, corners @ UP], axis=1)[[0, 1, 2, 5]]
+        centre = quad.mean(axis=0)
+        for start, end in zip(quad, np.roll(quad, -1, axis=0)):
+            middle, along = (start + end) / 2, (end - start) / np.linalg.norm(end - start)
+            out = np.array((along[1], -along[0]))
+            out *= np.sign(out @ (middle - centre))
+            inside = place_of(*point_at(*(middle - 0.012 * out)))
+            outside = place_of(*point_at(*(middle + 0.012 * out)))
+            self.assertAlmostEqual(self.value("leaf", *inside), at(*inside, level) @ TO_SUN,
+                                   delta=2e-4)
+            self.assertEqual(self.value("leaf", *outside), record.NOTHING_M)
+
+    def test_a_hanging_plant_sways_below_its_root_and_folds_off_the_rock(self):
+        for where, (_, yaw) in IVY.items():
+            with self.subTest(where):
+                root = ivy_root(where)
+                corners = placed_leaf(0.25, root, 0.0) - (0.0, IVY_M, 0.0)
+                self.assert_leaf_stands_at(mean_pose_hanging(corners, root, IVY_M, yaw))
+
+    def test_low_and_middling_plants_sway_by_their_height_and_their_bend_weight(self):
+        for name, (u_v, high) in HERBS.items():
+            with self.subTest(name):
+                root = rooted_under(u_v, high)
+                corners = placed_leaf(0.25, root, high)
+                self.assert_leaf_stands_at(mean_pose(corners, root, high, HERB_BEND))
+
+
 # ---- joined squares -----------------------------------------------------------------------------
 
 BEAM = sheet(20, 45, 19.0, 19.5, 3.0)
@@ -522,8 +702,16 @@ BEAM = sheet(20, 45, 19.0, 19.5, 3.0)
 EAVES = sheet(29.0, 31.2, 20.0, 20.6, 4.0)
 
 
+# A level leaf of 2.5 m by 2 m whose edges run along the sun plane's right and up. Its plant's root
+# lies 90 cm east of the western square, its leaf 25 cm inside it.
+CROWN_AT, CROWN_UP, CROWN_YAW = (32.1, 19.3), 2.0, math.atan2(-3.0, 2.0)
+
+
 def two_squares_city():
-    return City({"town": glb(Piece(FLOOR), Piece(BEAM), Piece(EAVES))})
+    return City({"town": glb(Piece(FLOOR), Piece(BEAM), Piece(EAVES))},
+                [plant("bush", rooted_under(CROWN_AT, CROWN_UP), wide=5.0, high=CROWN_UP,
+                       yaw=CROWN_YAW)],
+                {"bush": bush_species()})
 
 
 class JoinedSquares(Recorded):
@@ -537,6 +725,11 @@ class JoinedSquares(Recorded):
                 near, far = west[name][rows, -1], east[name][rows, 0]
                 np.testing.assert_allclose(near.astype(float), far.astype(float), atol=1e-3)
         self.assertTrue((west["share1"][rows, -1] < 255).any())
+
+    def test_a_plant_rooted_past_the_edge_of_a_square_still_stands_over_it(self):
+        west = self.surfaces((0, 0))
+        self.assertGreater((west["leaf"][:, -1] != record.NOTHING_M).sum(), 100)
+        self.assertGreater((west["plants"][:, -1] < 128).sum(), 100)
 
     def test_what_stands_past_the_common_edge_shades_the_square_beside_it(self):
         standing = np.concatenate([FLOOR, BEAM, EAVES])
@@ -600,7 +793,11 @@ class WhatTheGameCasts(unittest.TestCase):
                 self.assertEqual((alpha[:, :4].max(), alpha[:, 4:].min()), (0, 255))
 
     def test_a_picture_that_cannot_be_read_is_an_error(self):
-        for picture in (b"not a picture", release.KTX2_MAGIC + bytes(92)):
+        packed = ktx2_left_half_clear(packing=release.KTX2_ZSTD)
+        short = release.KTX2_MAGIC + bytes(10)
+        garbled = packed[:-8] + bytes(8)
+        cut_off = ktx2_left_half_clear()[:-40]
+        for picture in (b"not a picture", release.KTX2_MAGIC + bytes(92), short, garbled, cut_off):
             with self.subTest(picture[:4]), self.assertRaises(release.CutOutError):
                 release.alpha_of(picture)
 
@@ -692,6 +889,48 @@ class TakenUpAgain(ScratchCity):
         self.assertFalse(half_done.exists())
 
 
+    def test_a_square_with_a_file_of_the_wrong_size_is_not_finished(self):
+        self.record(two_squares_city(), [(0, 0)])
+        folder = record.square_folder(self.out, (0, 0))
+        for name in ("fine/plants.u8", "coarse/leaf.f32"):
+            with self.subTest(name):
+                whole = (folder / name).stat().st_size
+                with (folder / name).open("r+b") as file:
+                    file.truncate(whole - 1000)
+                self.assertEqual(self.record(two_squares_city(), [(0, 0)]),
+                                 [((0, 0), "recorded")])
+                self.assertEqual((folder / name).stat().st_size, whole)
+
+    def test_a_square_with_a_file_missing_or_a_cut_description_is_not_finished(self):
+        self.record(two_squares_city(), [(0, 0)])
+        folder = record.square_folder(self.out, (0, 0))
+        for damage in ((folder / "fine/share2.u8").unlink,
+                       lambda: (folder / record.SQUARE).write_text('{"sum": ')):
+            damage()
+            self.assertEqual(self.record(two_squares_city(), [(0, 0)]), [((0, 0), "recorded")])
+
+
+class TheProgram(ScratchCity):
+    def test_every_file_it_is_made_of_is_in_its_sum(self):
+        imported = {Path(module.__file__) for module in (record, release, check_garden_layout)}
+        compiled = set((TOOLS / "sun_record").glob("*.[ch]"))
+        self.assertIn(TOOLS / "sun_record" / "record.h", compiled)
+        self.assertLessEqual(imported | compiled, set(record.PROGRAM_FILES))
+
+    def test_the_c_program_compiles_without_a_warning(self):
+        command = record.compile_command(self.folder / "sun_record", "-Wall", "-Wextra", "-Werror")
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+
+    def test_the_rays_use_the_suns_radius_of_record_py(self):
+        beyond = place_of(*point_at(28.8, 19.0 + 3.0 * UP[1] + 0.06))
+        with mock.patch.object(record, "SUN_RADIUS", 0.04):
+            self.record(City({"town": glb(Piece(FLOOR), Piece(WALL))}), [(0, 0)])
+        column, row = point_at(*beyond)
+        share = record.read_surfaces(record.square_folder(self.out, (0, 0)), "fine", SIDE)
+        self.assertLess(share["share1"][row, column], 255)
+
+
 class Refusals(ScratchCity):
     def test_a_turning_part_that_reaches_into_a_square_is_named(self):
         city = City({"town": glb(Piece(FLOOR)), "engine": turning_engine(29.0, 19.0)})
@@ -712,6 +951,23 @@ class Refusals(ScratchCity):
         (release_folder / "gardens/species/close/maps/leaf.ktx2").unlink()
         with self.assertRaisesRegex(release.CutOutError, "leaf.ktx2"):
             record.record(release_folder, self.out, [(0, 0)], "mean", 4, FORM)
+
+    def test_gardens_fitted_to_another_city_are_not_recorded(self):
+        city = made_up_city()
+        city.gardens_of = "a" * 64
+        with self.assertRaisesRegex(release.ReleaseError, "a" * 64):
+            self.record(city)
+        self.assertFalse(self.out.exists())
+
+    def test_a_mirrored_node_is_an_error_that_names_its_file(self):
+        city = City({"town": glb(Piece(FLOOR, scale=(-1.0, 1.0, 1.0)))})
+        with self.assertRaisesRegex(release.ReleaseError, "town.glb.*mirrored"):
+            self.record(city)
+
+    def test_a_normalized_accessor_is_an_error_that_names_its_file(self):
+        city = City({"town": glb(Piece(FLOOR, normalized=True))})
+        with self.assertRaisesRegex(release.ReleaseError, "town.glb.*normalized"):
+            self.record(city, [(0, 0)])
 
     def test_the_city_is_never_written(self):
         release_folder = two_squares_city().write(self.folder / "release")
@@ -787,6 +1043,20 @@ class Packed(Recorded):
         self.assertTrue((third == pack.NOTHING).all())
         self.assertTrue((self.picture(2, "plants")[SIDE:, :SIDE] == 255).all())
         self.assertTrue((self.picture(1, "surfaces")[:, :SIDE] == pack.NOTHING).all())
+
+    def test_a_square_with_a_file_of_the_wrong_size_is_not_packed(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            damaged = Path(scratch) / "record"
+            shutil.copytree(self.out, damaged)
+            path = record.square_folder(damaged, (1, 0)) / "fine" / "plants.u8"
+            with path.open("r+b") as file:
+                file.truncate((SIDE - 3) ** 2)
+            with self.assertRaisesRegex(record.BrokenSquare, "plants.u8"):
+                pack.pack(damaged, Path(scratch) / "packed")
+            with redirect_stderr(io.StringIO()) as said:
+                self.assertEqual(pack.main([str(damaged), str(Path(scratch) / "packed")]), 1)
+            self.assertIn("BrokenSquare", said.getvalue())
+            self.assertFalse((Path(scratch) / "packed" / pack.INDEX).exists())
 
     def test_more_than_seven_squares_are_an_error(self):
         with tempfile.TemporaryDirectory() as scratch:

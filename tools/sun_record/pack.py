@@ -109,7 +109,8 @@ class Squares:
         if not (folder / record.SQUARE).is_file():
             raise PackError(f"the square {cell[0]},{cell[1]} is not finished")
         square = json.loads((folder / record.SQUARE).read_text())
-        copies = [record.read_surfaces(folder, grain) for grain, _ in self.form.grains()]
+        copies = [record.read_surfaces(folder, name, grain.side)
+                  for name, grain in self.form.grains()]
         return {"cell": list(cell), "low_m": square["low_m"], "place": number,
                 "corner": place_corner(number, self.form.fine.side),
                 "coarse_corner": coarse_corner(number, self.form), "sum": square["sum"],
@@ -120,10 +121,11 @@ class Squares:
         """What lies in a picture: (corner, values), one square's values in memory at a time."""
         for number, entry in enumerate(self.entries):
             if number // PLACES_IN_A_PICTURE == picture:
-                fine = record.read_surfaces(self.folders[number], "fine")
+                fine = record.read_surfaces(self.folders[number], "fine", self.form.fine.side)
                 yield entry["corner"], values_of(fine, entry["codes"])
             if COARSE_PLACE // PLACES_IN_A_PICTURE == picture:
-                coarse = record.read_surfaces(self.folders[number], "coarse")
+                coarse = record.read_surfaces(self.folders[number], "coarse",
+                                              self.form.coarse.side)
                 yield entry["coarse_corner"], values_of(coarse, entry["codes"])
 
 
@@ -184,7 +186,7 @@ def main(argv: list[str]) -> int:
     arguments = parser.parse_args(argv)
     try:
         pack(arguments.record, arguments.out)
-    except (PackError, OSError, ValueError, KeyError) as error:
+    except (PackError, record.RecordError, OSError, ValueError, KeyError) as error:
         print(f"pack: {type(error).__name__}: {error}", file=sys.stderr)
         return 1
     return 0

@@ -20,72 +20,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-// ---- shared with edges.c ------------------------------------------------------------------------
+#include "record.h"
 
-typedef struct {
-    uint32_t wide, high, wrap_u, wrap_v;
-    uint8_t *held;  // Which points of the picture cast.
-} Picture;
-
-typedef struct {
-    float corner[3][3], uv[3][2];
-    uint32_t picture;
-} CutTriangle;
-
-typedef struct {
-    size_t solids, cuts;
-    float *solid;  // 9 floats each.
-    CutTriangle *cut;
-    const Picture *pictures;
-} Soup;
-
-typedef struct {
-    int side, margin, disc, threads;
-    long low_x, low_y;  // The square's first point, counted over the whole sun plane.
-    double point_m;
-    double ground_slope;  // Of the city's level 0: metres towards the sun per metre up the plane.
-    double middle_rise;   // Of the receivers, towards the sun over the city's level 0.
-} Square;
-
-typedef struct {
-    double aside_x, aside_y, jitter_x, jitter_y, stretch, slide;
-} SunPoint;
-
-typedef struct {
-    float *height;
-    int side, first_row, end_row;
-    long left, bottom;
-} Canvas;
-
-typedef struct {
-    const Picture *picture;
-    const float *uv[3];
-} CutAt;
-
-typedef void (*Throw)(const Canvas *canvas, const SunPoint *sun, const void *things);
-typedef void (*Count)(const Canvas *canvases, const SunPoint *suns, int many, void *tally);
-
-void fail(const char *what);
-void *allocate(size_t count, size_t size);
-void write_values(const char *folder, const char *name, const void *values, size_t size,
-                  size_t count);
-void place_point(const Canvas *canvas, const SunPoint *sun, double point_m, const float point[3],
-                 double out[3]);
-void draw(const Canvas *canvas, double corner[3][3], const float *lid, const CutAt *cut);
-long looked_up(const Canvas *canvas, const SunPoint *sun, const Square *square, int i, int j,
-               float w);
-void sweep_the_disc(const Square *square, size_t held_bytes, Throw throw_all, const void *things,
-                    Count count, void *tally);
-void measure_standing(Square *square, const Soup *soup, float *first, const char *folder);
-
-static const float NOTHING = -1e9f, HELD = -1e8f;
-static const float LIFT_M = .03f;  // What is less above a surface throws nothing on it.
-static const float GAP_M = .10f;   // Each further surface lies so much under the one before.
+static const float GAP_M = .10f;  // Each further surface lies so much under the one before.
 
 // ---- this file's own ----------------------------------------------------------------------------
 
-#define SUN_RADIUS 0.00465
 #define GOLDEN_TURN 2.3999632
+// The two steps of the R2 sequence, which spreads the sun points' jitter evenly over a point.
+#define R2_STEP_X .7548777
+#define R2_STEP_Y .5698403
 // A point's middle on the edge that two triangles share is in both: rounding must not give it to
 // neither.
 #define EDGE_SLACK 1e-9
@@ -102,6 +46,7 @@ typedef struct {
 } Wind;
 
 typedef struct {
+    double sun_radius;
     uint32_t pictures, solids, cuts, meshes, plants, swayed;
     float frame[3][3];  // Right, up and towards the sun.
     Wind wind;
@@ -110,7 +55,7 @@ typedef struct {
 typedef struct {
     uint32_t verts, tris;
     int32_t picture;  // Below 0: whole.
-    uint32_t one_sided;
+    uint32_t two_sided;
     float *position, *weights, *uv;
     uint32_t *corner;
 } Mesh;
@@ -241,9 +186,9 @@ void draw(const Canvas *canvas, double corner[3][3], const float *lid, const Cut
 // ---- the sun's disc -----------------------------------------------------------------------------
 
 static SunPoint sun_point(int k, const Square *square) {
-    double radius = SUN_RADIUS * sqrt((k + .5) / square->disc), turn = k * GOLDEN_TURN;
+    double radius = square->sun_radius * sqrt((k + .5) / square->disc), turn = k * GOLDEN_TURN;
     double aside_x = radius * cos(turn), aside_y = radius * sin(turn);
-    return (SunPoint){aside_x, aside_y, fmod(k * .7548777, 1) - .5, fmod(k * .5698403, 1) - .5,
+    return (SunPoint){aside_x, aside_y, fmod(k * R2_STEP_X, 1) - .5, fmod(k * R2_STEP_Y, 1) - .5,
                       1 / (1 - aside_y * square->ground_slope), aside_x * square->ground_slope};
 }
 
@@ -265,12 +210,13 @@ static void clear(const Canvas *canvas) {
 }
 
 // Draws what throws for each point of the sun, as many maps at a time as there is room for beside
-// what is held already, and hands them to `count`.
+// the scene and the caller's `held_bytes`, and hands them to `count`.
 void sweep_the_disc(const Square *square, size_t held_bytes, Throw throw_all, const void *things,
                     Count count, void *tally) {
     int side = square->side + 2 * square->margin;
     size_t cells = (size_t)side * side;
-    size_t spare = held_bytes < MEMORY_BYTES_AT_MOST ? MEMORY_BYTES_AT_MOST - held_bytes : 0;
+    size_t held = held_bytes + square->scene_bytes;
+    size_t spare = held < MEMORY_BYTES_AT_MOST ? MEMORY_BYTES_AT_MOST - held : 0;
     size_t room = spare / (cells * sizeof(float));
     int batch = square->threads < square->disc ? square->threads : square->disc;
     if ((size_t)batch > room) batch = room ? (int)room : 1;
@@ -364,7 +310,7 @@ static void throw_mesh(const Canvas *canvas, const SunPoint *sun, const Planting
         const uint32_t *corner = mesh->corner + 3 * t;
         const float *a = stood + 3ul * corner[0], *b = stood + 3ul * corner[1];
         const float *c = stood + 3ul * corner[2];
-        if (mesh->one_sided && !faces_the_sun(a, b, c)) continue;
+        if (!mesh->two_sided && !faces_the_sun(a, b, c)) continue;
         double placed[3][3];
         place_point(canvas, sun, planting->point_m, a, placed[0]);
         place_point(canvas, sun, planting->point_m, b, placed[1]);
@@ -490,6 +436,22 @@ static Mesh *read_meshes(FILE *file, uint32_t count, size_t *most_verts) {
     return meshes;
 }
 
+// What stays in memory of the pictures and the plants while the maps are drawn, with the points
+// that each thread stands a plant's mesh in.
+static size_t scene_bytes(const Planting *planting, int threads) {
+    const Head *head = planting->head;
+    size_t bytes = head->plants * (sizeof *planting->plants + sizeof *planting->spheres)
+                   + (size_t)threads * planting->most_verts * 3 * sizeof(float);
+    for (uint32_t i = 0; i < head->pictures; i++)
+        bytes += (size_t)planting->pictures[i].wide * planting->pictures[i].high;
+    for (uint32_t i = 0; i < head->meshes; i++) {
+        const Mesh *mesh = planting->meshes + i;
+        bytes += (size_t)mesh->verts * 7 * sizeof(float)
+                 + (size_t)mesh->tris * 3 * sizeof(uint32_t);
+    }
+    return bytes;
+}
+
 static void into_the_suns_frame(float *point, const float frame[3][3]) {
     float placed[3] = {dot(point, frame[0]), dot(point, frame[1]), dot(point, frame[2])};
     memcpy(point, placed, sizeof placed);
@@ -523,7 +485,9 @@ int main(int argc, char **argv) {
     planting.plants = take(file, head->plants, sizeof *planting.plants);
     fclose(file);
 
+    square.sun_radius = head->sun_radius;
     square.ground_slope = -head->frame[1][1] / head->frame[2][1];
+    square.scene_bytes = scene_bytes(&planting, square.threads);
     turn_the_soup(&soup, head->frame);
     float *first = allocate((size_t)square.side * square.side, sizeof(float));
     measure_standing(&square, &soup, first, folder);

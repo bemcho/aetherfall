@@ -55,11 +55,11 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
-from check_garden_layout import (LAYOUT, REGISTER, gardens_digest, sha256_of,  # noqa: E402
-                                 turning_nodes, without_length)
+from check_garden_layout import (LAYOUT, gardens_digest, turning_nodes,  # noqa: E402
+                                 without_length)
 from release import (TIER, TO_SUN, ReleaseError, drawn_models, drawn_primitives,  # noqa: E402
-                     facing_the_sun, material_of, primitive_triangles, read_json, read_pins,
-                     split_glb)
+                     facing_the_sun, fitted_city, material_of, naming, primitive_triangles,
+                     read_json, read_pins, split_glb)
 
 # How far east and south a line of sun goes for each metre it rises.
 SUN_ASIDE = TO_SUN[[0, 2]] / TO_SUN[1]
@@ -124,7 +124,9 @@ def city_triangles(release: Path, sums: dict[str, str]) -> np.ndarray:
     turning = turning_nodes()
     found = []
     for model in drawn_models(release, sums):
-        found += model_triangles(model.read(), model.place, turning)
+        data = model.read()
+        with naming(model.path):
+            found += model_triangles(data, model.place, turning)
     if not found:
         raise TraceError("the city has nothing that stops the sun")
     return np.concatenate(found)
@@ -282,9 +284,7 @@ def trace_release(release: Path, out: Path) -> str:
         raise TraceError(f"{out} is inside the release, which is never written")
     gardens = release / "gardens"
     layout = read_json(gardens / LAYOUT)
-    city = sha256_of(release / "city" / REGISTER)
-    if layout["city"] != city:
-        raise TraceError(f"the gardens fit the city with register {layout['city']}, not {city}")
+    city = fitted_city(release, layout)
     sums = read_pins(gardens)
     # Taken before the trace, which is long: it names the gardens as the trace read them.
     shadows = {"city": city, "gardens": gardens_digest(gardens, layout, sums),

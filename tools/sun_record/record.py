@@ -18,14 +18,15 @@ the plane, the values of VALUES:
 
 `--pose mean` records the plants as the game's wind holds them on average, `still` unbent.
 
-A finished square is a finished folder. A second run keeps the squares whose inputs' sum is
-unchanged and records the others again. record.json, written last, lists the squares of the run.
+A finished square is a finished folder. A second run keeps the squares that are whole and whose
+inputs' sum is unchanged, and records the others again. record.json, written last, lists the
+squares of the run.
 
 What the game casts is told in tools/plant_shadows/release.py. A turning part that reaches into a
 square stops the run before anything is written. CITY_RELEASE is never written.
 
-Needs NumPy, Pillow (for cut-out pictures) and a C compiler with OpenMP (`cc`, or $CC). Under
-4 GB of memory, one square after another.
+Needs Python 3.14 (compression.zstd), NumPy, Pillow (for cut-out pictures) and a C compiler with
+OpenMP (`cc`, or $CC). Under 4 GB of memory, one square after another.
 """
 
 from __future__ import annotations
@@ -53,9 +54,10 @@ from check_garden_layout import LAYOUT, TURNING, sha256_of, turning_nodes  # noq
 from release import TIER, TO_SUN, ReleaseError  # noqa: E402
 
 PROGRAM_VERSION = 1
+C_SOURCES = (HERE / "record.c", HERE / "edges.c")
 # The files whose change records every square again.
-PROGRAM_FILES = (HERE / "record.py", HERE / "record.c", HERE / "edges.c",
-                 TOOLS / "plant_shadows" / "release.py")
+PROGRAM_FILES = (HERE / "record.py", *C_SOURCES, HERE / "record.h",
+                 TOOLS / "plant_shadows" / "release.py", TOOLS / "check_garden_layout.py")
 
 RIGHT = np.array([2.0, 0.0, 3.0]) / math.sqrt(13.0)
 UP = np.cross(TO_SUN, RIGHT)
@@ -95,6 +97,10 @@ class RecordError(Exception):
 
 class TurningPartInSquare(RecordError):
     """A turning part would be recorded where it is only for a moment."""
+
+
+class BrokenSquare(RecordError):
+    """A file of a finished square that is not as long as its values."""
 
 
 class Grain(NamedTuple):
@@ -268,23 +274,25 @@ class City:
 
     def __init__(self, release: Path):
         self.release = release
+        layout = city_release.read_json(release / "gardens" / LAYOUT)
+        city_release.fitted_city(release, layout)
         self.turning_names = turning_nodes()
         self.sums = city_release.read_pins(release / "gardens")
         self.models: list[Model] = []
         self.turning: list[TurningPart] = []
         for drawn in city_release.drawn_models(release, self.sums):
             self._read_model(drawn)
-        layout = city_release.read_json(release / "gardens" / LAYOUT)
         self.bounds = layout["species"]
         self.plants = [self._plant(row) for row in layout["plants"]]
         self._kinds: dict[str, Kind] = {}
 
     def _read_model(self, drawn: city_release.DrawnModel) -> None:
         document = city_release.glb_document(drawn.path)
-        casting = [(primitive, world)
-                   for _, primitive, world in city_release.drawn_primitives(
-                       document, drawn.place, self.turning_names)
-                   if city_release.surface_of(document, primitive).casts]
+        with city_release.naming(drawn.path):
+            casting = [(primitive, world)
+                       for _, primitive, world in city_release.drawn_primitives(
+                           document, drawn.place, self.turning_names)
+                       if city_release.surface_of(document, primitive).casts]
         if casting:
             box = box_round([(*position_bounds(document, primitive), world)
                              for primitive, world in casting])
@@ -490,8 +498,8 @@ class Scene:
         self.cuts += len(rows)
 
     def plant_mesh(self, positions: np.ndarray, weights: np.ndarray, uv: np.ndarray,
-                   triangles: np.ndarray, picture: int, one_sided: bool) -> int:
-        head = struct.pack("<2IiI", len(positions), len(triangles), picture, one_sided)
+                   triangles: np.ndarray, picture: int, two_sided: bool) -> int:
+        head = struct.pack("<2IiI", len(positions), len(triangles), picture, two_sided)
         self.meshes.append(head + positions.astype("<f4").tobytes()
                            + weights.astype("<f4").tobytes() + uv.astype("<f4").tobytes()
                            + triangles.astype("<u4").tobytes())
@@ -499,8 +507,8 @@ class Scene:
 
     def write(self, pose: str) -> Path:
         path = self.folder / "scene.bin"
-        head = struct.pack("<6I", len(self.picture_data), self.solids, self.cuts, len(self.meshes),
-                           len(self.rows), pose == "mean")
+        head = struct.pack("<d6I", SUN_RADIUS, len(self.picture_data), self.solids, self.cuts,
+                           len(self.meshes), len(self.rows), pose == "mean")
         head += SUN_FRAME.astype("<f4").tobytes() + np.array(WIND, "<f4").tobytes()
         with path.open("wb") as file:
             file.write(head)
@@ -516,6 +524,11 @@ class Scene:
 
 def add_module(scene: Scene, city: City, model: Model) -> None:
     document, binary = city_release.split_glb(model.drawn.read())
+    with city_release.naming(model.drawn.path):
+        add_primitives(scene, city, model, document, binary)
+
+
+def add_primitives(scene: Scene, city: City, model: Model, document: dict, binary: bytes) -> None:
     pictures: dict[city_release.Cut, int] = {}
     for _, primitive, world in city_release.drawn_primitives(document, model.drawn.place,
                                                              city.turning_names):
@@ -560,6 +573,11 @@ class SpeciesMesh(NamedTuple):
 def species_mesh(scene: Scene, city: City, kind: Kind) -> SpeciesMesh:
     data = city_release.read_verified(kind.path, kind.sha256, "SHA256SUMS")
     document, binary = city_release.split_glb(data)
+    with city_release.naming(kind.path):
+        return mesh_of(scene, city, kind, document, binary)
+
+
+def mesh_of(scene: Scene, city: City, kind: Kind, document: dict, binary: bytes) -> SpeciesMesh:
     primitive = document["meshes"][0]["primitives"][0]
     attributes = primitive["attributes"]
     positions = city_release.accessor(document, binary, attributes["POSITION"])
@@ -575,7 +593,7 @@ def species_mesh(scene: Scene, city: City, kind: Kind) -> SpeciesMesh:
         if surface.cut.attribute in attributes:
             uv = city_release.accessor(document, binary, attributes[surface.cut.attribute])
         elif surface.cut.image is not None:
-            raise city_release.CutOutError(f"{kind.path} has no {surface.cut.attribute}")
+            raise city_release.CutOutError(f"a cut-out surface has no {surface.cut.attribute}")
     return SpeciesMesh(positions, weights, uv, indices.reshape(-1, 3), surface, picture)
 
 
@@ -613,7 +631,7 @@ def add_plants(scene: Scene, city: City, plants: list[Plant]) -> None:
         if plant.species not in numbers:
             numbers[plant.species] = scene.plant_mesh(
                 mesh.positions, mesh.weights, mesh.uv, mesh.triangles, mesh.picture,
-                not mesh.surface.two_sided)
+                mesh.surface.two_sided)
         box = plant.box(kind)
         scene.take_heights(box.bottom_m, box.top_m)
         scene.rows.append((numbers[plant.species], plant.yaw, plant.wide, plant.high, plant.root,
@@ -633,15 +651,18 @@ def write_scene(folder: Path, city: City, plan: SquarePlan, side_m: float,
 # ---- the run ------------------------------------------------------------------------------------
 
 
+def compile_command(program: Path, *options: str) -> list:
+    compiler = os.environ.get("CC", "cc")
+    return [compiler, "-O3", "-fopenmp", "-flto", *options, "-o", program, *C_SOURCES, "-lm"]
+
+
 def compile_recorder(folder: Path) -> Path:
     program = folder / "sun_record"
-    compiler = os.environ.get("CC", "cc")
-    command = [compiler, "-O3", "-fopenmp", "-flto", "-o", program, HERE / "record.c",
-               HERE / "edges.c", "-lm"]
+    command = compile_command(program)
     try:
         subprocess.run(command, check=True)
     except FileNotFoundError as error:
-        raise RecordError(f"the C compiler {compiler} is not there") from error
+        raise RecordError(f"the C compiler {command[0]} is not there") from error
     return program
 
 
@@ -649,9 +670,14 @@ def square_folder(out: Path, cell: tuple[int, int]) -> Path:
     return out / f"square_{cell[0]}_{cell[1]}"
 
 
-def finished_sum(folder: Path) -> str | None:
-    path = folder / SQUARE
-    return city_release.read_json(path)["sum"] if path.is_file() else None
+def finished_sum(folder: Path, form: Form) -> str | None:
+    """The sum of a square's inputs, if the square is there and whole."""
+    try:
+        for name, grain in form.grains():
+            read_surfaces(folder, name, grain.side)
+        return city_release.read_json(folder / SQUARE)["sum"]
+    except (BrokenSquare, FileNotFoundError, json.JSONDecodeError, KeyError):
+        return None
 
 
 def record_grain(program: Path, scene: Path, folder: Path, plan: SquarePlan, grain: Grain,
@@ -709,7 +735,7 @@ def record(release: Path, out: Path, squares, pose: str, threads: int,
         program = compile_recorder(Path(temporary))
         for plan in plans:
             outcome = "unchanged"
-            if finished_sum(square_folder(out, plan.cell)) != plan.sum:
+            if finished_sum(square_folder(out, plan.cell), form) != plan.sum:
                 record_square(program, city, plan, out, pose, threads, form)
                 outcome = "recorded"
             print(f"square {plan.cell[0]},{plan.cell[1]}: {outcome}", file=sys.stderr, flush=True)
@@ -718,12 +744,15 @@ def record(release: Path, out: Path, squares, pose: str, threads: int,
     return outcomes
 
 
-def read_surfaces(folder: Path, grain: str) -> dict[str, np.ndarray]:
-    """The values of one copy of a finished square, each row by row up the sun plane."""
+def read_surfaces(folder: Path, grain: str, side: int) -> dict[str, np.ndarray]:
+    """The values of one copy of a finished square, `side` points a side, each row by row up the
+    sun plane."""
     values = {}
     for name, kind in VALUES:
         path = folder / grain / f"{name}.{'f32' if kind == '<f4' else 'u8'}"
-        side = math.isqrt(path.stat().st_size // np.dtype(kind).itemsize)
+        size = side * side * np.dtype(kind).itemsize
+        if path.stat().st_size != size:
+            raise BrokenSquare(f"{path} holds {path.stat().st_size} bytes, not {size}")
         values[name] = np.memmap(path, kind, "r", shape=(side, side))
     return values
 
