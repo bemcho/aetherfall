@@ -1,5 +1,5 @@
-//! The levels of what stands in the city many times over, lanterns, windows and barrel roofs: which
-//! mesh draws at which camera distance.
+//! The levels of what stands in the city many times over, lanterns, windows, barrel roofs and domes:
+//! which mesh draws at which camera distance.
 //!
 //! - **What.** A [`Family`] is one thing in several meshes (near, middle, far, and what always
 //!   draws), all at the same spot. A mesh is known by the name its model gives it.
@@ -25,10 +25,15 @@ use bevy::{
     transform::TransformSystems,
 };
 
-use super::{barrel_roofs, lanterns, windows};
+use super::{barrel_roofs, house_domes, lanterns, windows};
 
 /// Everything in the city that has levels.
-const FAMILIES: [&Family; 3] = [&lanterns::FAMILY, &windows::FAMILY, &barrel_roofs::FAMILY];
+const FAMILIES: [&Family; 4] = [
+    &lanterns::FAMILY,
+    &windows::FAMILY,
+    &barrel_roofs::FAMILY,
+    &house_domes::FAMILY,
+];
 /// Sizes are told apart by hundredths: a turned node's size reads a little differently from node
 /// to node, and Bevy keeps every distinct range for good.
 const SIZE_STEPS: f32 = 100.0;
@@ -155,8 +160,9 @@ mod tests {
 
     const WINDOW: &Family = &windows::FAMILY;
     const ROOF: &Family = &barrel_roofs::FAMILY;
+    const DOME: &Family = &house_domes::FAMILY;
     /// Every mesh with levels as the city's models name it, told here once more on its own.
-    const CITY_MESHES: [(&str, &Family, Level); 15] = [
+    const CITY_MESHES: [(&str, &Family, Level); 19] = [
         ("stair-lantern-near", LANTERN, Level::Near),
         ("stair-lantern-middle", LANTERN, Level::Middle),
         ("stair-lantern-far", LANTERN, Level::Far),
@@ -172,6 +178,10 @@ mod tests {
         ("barrel-roof-near", ROOF, Level::Near),
         ("barrel-roof-middle", ROOF, Level::Middle),
         ("barrel-roof-far", ROOF, Level::Far),
+        ("house-dome-near", DOME, Level::Near),
+        ("house-dome-middle", DOME, Level::Middle),
+        ("house-dome-far", DOME, Level::Far),
+        ("house-dome-pane", DOME, Level::Every),
     ];
 
     const LEVELS: [Level; 3] = [Level::Near, Level::Middle, Level::Far];
@@ -342,6 +352,7 @@ mod tests {
             "stair-lantern",
             "tall-window",
             "barrel-roofs",
+            "house-domes",
             "great-stair",
             "Lantern | Glass",
         ]
@@ -353,6 +364,21 @@ mod tests {
             assert_eq!(margins_on(&app, other), None);
         }
         assert!(app.world().resource::<UnknownLevels>().0.is_empty());
+    }
+
+    #[test]
+    fn two_meshes_of_one_name_both_get_its_range() {
+        let mut app = levels_app();
+        let low = spawn_mesh(&mut app, "house-dome-near", Transform::IDENTITY);
+        let steep = spawn_mesh(&mut app, "house-dome-near", Transform::IDENTITY);
+
+        app.update();
+
+        let expected = Some(margins(&DOME.range(Level::Near, 1.0)));
+        assert_eq!(
+            [low, steep].map(|dome| margins_on(&app, dome)),
+            [expected.clone(), expected]
+        );
     }
 
     #[test]
