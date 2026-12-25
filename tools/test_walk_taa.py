@@ -942,9 +942,10 @@ class TheLivePicturesTest(WalkTaaCase):
         # 4 Rock City pairs, 3 colours, 4 stills' sharpness, the held view's difference and swing,
         # its swing over 20 levels, its worst tile over 8 and 20, the 4 views' colours by tile, the
         # fine-edged tile, the known stairs fault's 4 boxes over 8, 20 and 60 (there the hall stairs
-        # twice) and its stone, the sky and city, and 2 live pairs. Each of 2 moves: how far it moved, its 3 stills from the one at
-        # rest, its settled picture against SMAA's, its settled pair over 8 and 20 over the picture
-        # and in the worst tile, and the tile colour of both settled pictures.
+        # twice) and its stone, the sky and city, and 2 live pairs. Each of 2 moves: how far it
+        # moved, its 3 stills from the one at rest, its settled picture against SMAA's, its settled
+        # pair over 8 and 20 over the picture and in the worst tile, and the tile colour of both
+        # settled pictures.
         self.assertEqual(len(measured), 61, output)
         for line in measured:
             self.assertRegex(line, "unproven|no limit yet|does not prove")
