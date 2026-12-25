@@ -153,9 +153,11 @@ at:900:420 drag:3:0:280:0.3 at:900:420 drag:3:0:280:0.3 at:900:420 drag:3:0:280:
 at:900:420 drag:3:0:-280:0.3 at:900:420 drag:3:0:-280:0.3 at:900:420 drag:3:0:-280:0.3 sleep:1 shot:labels-low
 at:900:420 drag:3:0:200:0.3 at:640:360 scroll:7 sleep:1 shot:labels-222m
 scroll:-36 sleep:1 shot:labels-2400m'
+# The F3 preview has no loading cover: for some seconds roofs are black and names have no plates.
+# Eight seconds let it finish before the first picture.
 preview_steps="$ready_or_map $ready_or_map"'
 key:F3:0.2 waitlog:(?:^|:\s)Home\sview:\sRock\sCity\sat\stick\s[0-9]+\shash\s[0-9a-f]{16}$:60
-sleep:2 shot:city-preview
+sleep:8 shot:city-preview
 key:L:0.2 sleep:1 shot:city-preview-names-off
 key:L:0.2 sleep:1
 at:640:360 scroll:7 sleep:1 shot:city-preview-222m

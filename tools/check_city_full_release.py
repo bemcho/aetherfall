@@ -73,8 +73,8 @@ RC09 = {
 }
 # The compressed releases by the pins of their own bytes: the retired R6, R7, R8 and
 # R8e1 and the installed R9. R7 differs from R6 in its placement, maps, register, island,
-# street-slopes-and-retaining-edges and SHA256SUMS. R8 differs from R7 in many parts, 13 more maps, its floor and table, and keeps
-# its water and quays. Their history is told on INSTALLED in crates/aetherfall/src/home/art/city.rs.
+# street-slopes-and-retaining-edges and SHA256SUMS. R8 differs from R7 in many parts, 13 more
+# maps, its floor and table, and keeps its water and quays. Their history is told on INSTALLED in crates/aetherfall/src/home/art/city.rs.
 R6_KTX2_PINS = MappingProxyType({
     "threshold/placement.json": "ae0aecafed401cb86076dab64110be49a673330498b01e96058a9359b08582ef",
     "water/flow.glb": "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",

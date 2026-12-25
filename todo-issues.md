@@ -1735,3 +1735,12 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
 - **Not known:** whether the disk was slow or another test held the pool's threads.
 - **Suggested fix:** Give the writer's tests a pool of their own or a write that needs no disk, and
   measure how long the write waits for a thread before raising the limit.
+
+## The F3 preview shows black roofs and names without plates for some seconds
+
+- **What and how it shows:** After the first F3 in live Home the Rock City preview is still half
+  drawn: roofs are black and names have no plates. Live Home hides this under its loading cover;
+  the preview has none.
+- **Found** on 25/12/2026 by walk 57 (`tools/walk_city_visit.sh`), whose picture came 2 s after
+  F3; it now waits 8 s. Seen with city r9 and with r8e1.
+- **Suggested fix:** None planned: it goes away with the F3 view.
