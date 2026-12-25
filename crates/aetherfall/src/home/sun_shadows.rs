@@ -91,7 +91,7 @@ impl SunShadows {
     const ALL: [Self; 3] = [Self::Recorded, Self::On, Self::Off];
 
     /// The value the settings file stores.
-    fn stored(self) -> &'static str {
+    pub(in crate::home) fn stored(self) -> &'static str {
         match self {
             Self::Recorded => "recorded",
             Self::On => "on",

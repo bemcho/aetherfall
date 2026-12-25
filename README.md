@@ -273,9 +273,9 @@ stores it as `game.tooltips`.
 
 **Settings → Game → Sun shadows** offers Recorded, Live and Off. Live, the
 default, lets buildings, trees and lamps cast shadows in the sun in live Home,
-drawn anew as the game runs, with a softer shade. Recorded shows much finer
-shadows of plants and houses in some gardens, recorded once, and is as Live
-everywhere else. Off gives even light without shadows. The row has no effect
+drawn anew as the game runs, with a softer shade. Recorded shows finer
+shadows of plants and houses in parts of the city, recorded beforehand;
+everywhere else they are drawn live. Off gives even light without shadows. The row has no effect
 while Golden light in Home (on the same tab) is on, since that light has its own
 shadows, and it does not change Rock City or battle. The file stores it as
 `game.gfx_sun_shadows` = `recorded`, `on` (Live) or `off`, and the log says
@@ -289,7 +289,9 @@ Recorded is chosen in live Home with Golden light off and Gardens planted at
 Ultra, on a card that takes 16-bit pictures that large, uses clustered decals
 (Macs do not) and has 1 GiB free beside them. The log says
 `Home: recorded shadows ready: N squares in S s`, or
-`Home: recorded shadows unused: <why>` each time the reason changes.
+`Home: recorded shadows unused: <why>` each time the reason changes. While
+Recorded is chosen and not in use, its tooltip in Settings begins with the
+reason, or with "Loading the recording." while the pictures are read.
 
 **Settings → Game → Clouds** draws more clouds and mist around the city in live
 Home and Rock City: Off, Low, High or Ultra. Ultra, a sea of clouds with a sky of

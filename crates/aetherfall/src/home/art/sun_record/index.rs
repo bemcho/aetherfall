@@ -4,7 +4,7 @@
 
 use std::{
     collections::BTreeMap,
-    fmt, fs,
+    fmt, fs, io,
     path::{Path, PathBuf},
 };
 
@@ -177,6 +177,8 @@ impl SunRecordIndex {
 /// Why an index is refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum IndexError {
+    /// The packer writes the index last, so a folder without one holds no finished record.
+    Missing,
     Unreadable(String),
     Malformed(String),
     Format(u32),
@@ -196,6 +198,7 @@ pub(super) enum IndexError {
 impl fmt::Display for IndexError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Missing => write!(formatter, "the folder has no {INDEX}"),
             Self::Unreadable(reason) => write!(formatter, "{INDEX} cannot be read: {reason}"),
             Self::Malformed(reason) => write!(formatter, "{INDEX} is no record's index: {reason}"),
             Self::Format(found) => {
@@ -324,8 +327,10 @@ pub(super) fn read_index(
     folder: &Path,
     installed: &Installed,
 ) -> Result<SunRecordIndex, IndexError> {
-    let text = fs::read_to_string(folder.join(INDEX))
-        .map_err(|error| IndexError::Unreadable(error.to_string()))?;
+    let text = fs::read_to_string(folder.join(INDEX)).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => IndexError::Missing,
+        _ => IndexError::Unreadable(error.to_string()),
+    })?;
     // Before anything else: another format need not have any of the fields.
     let Head { format } = parse(&text)?;
     if format != FORMAT {

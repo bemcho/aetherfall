@@ -12,11 +12,13 @@
 //!   decal holds them, marked [`RECORD_TAG`]. Whatever stands against the record takes the decal
 //!   away in the same frame and lets the pictures go.
 //! - **A record that is not used** is never silent: `Home: recorded shadows unused: <why>`, once
-//!   each time the reason changes.
+//!   each time the reason changes. The tooltip of the Recorded choice opens with a line that says
+//!   so (`opening_line.rs`), and with another while the pictures are read.
 
 mod card;
 mod conditions;
 pub(in crate::home) mod index;
+mod opening_line;
 mod reading;
 #[cfg(test)]
 mod tests;
@@ -40,6 +42,7 @@ use gt_settings::Settings;
 use self::{
     conditions::{Card, Surroundings, Unused},
     index::{Installed, Slot, SunRecordIndex, read_index},
+    opening_line::OpeningLine,
     reading::{Delivery, PictureFile, ReadError},
 };
 use crate::{
@@ -51,8 +54,10 @@ use crate::{
             gardens::GardenDecoration,
             look::HomeLookSetting,
         },
-        sun_shadows::SunShadows,
+        sun_shadows::{SUN_SHADOWS_SETTING, SunShadows},
+        text::HomeText,
     },
+    settings_help::OpeningLines,
 };
 
 /// The `tag` of the decal that holds the record, by which the shaders know it.
@@ -102,6 +107,10 @@ impl RecordSources {
 #[derive(Resource)]
 struct NoRecord(Unused);
 
+/// The reason last logged, while the record is not used.
+#[derive(Resource, Default)]
+struct Told(Option<Unused>);
+
 /// Where the record's pictures are.
 #[derive(Resource, Default)]
 enum Carrying {
@@ -137,6 +146,8 @@ pub(in crate::home) fn add(app: &mut App) {
     }
     app.init_resource::<Carrying>()
         .init_resource::<Card>()
+        .init_resource::<Told>()
+        .init_resource::<OpeningLines>()
         .add_systems(Startup, read_the_index)
         .add_systems(
             PostUpdate,
@@ -145,6 +156,7 @@ pub(in crate::home) fn add(app: &mut App) {
                     .run_if(resource_exists::<RenderDevice>)
                     .run_if(the_card_is_asked),
                 carry_the_record.run_if(resource_exists::<Assets<Image>>),
+                open_the_tooltip.run_if(resource_exists::<HomeText>),
             )
                 .chain()
                 .before(TransformSystems::Propagate),
@@ -212,16 +224,16 @@ fn carry_the_record(
     around: Around,
     mut carrying: ResMut<Carrying>,
     mut images: ResMut<Assets<Image>>,
-    mut told: Local<Option<Unused>>,
+    mut told: ResMut<Told>,
 ) {
     if *around.shadows != SunShadows::Recorded {
         let_go(&mut commands, &mut carrying);
-        *told = None;
+        told.0 = None;
         return;
     }
     let index = match (&index, &none) {
         (Some(index), _) => index,
-        (None, Some(none)) => return tell(&none.0, &mut told),
+        (None, Some(none)) => return tell(&none.0, &mut told.0),
         // The index is not read yet.
         (None, None) => return,
     };
@@ -231,15 +243,36 @@ fn carry_the_record(
             if !matches!(why, Unused::Unread(_)) {
                 let_go(&mut commands, &mut carrying);
             }
-            tell(&why, &mut told);
+            tell(&why, &mut told.0);
         }
         None => {
-            *told = None;
+            told.0 = None;
             if let Some(next) = one_step_on(&mut commands, &carrying, index, &mut images) {
                 *carrying = next;
             }
         }
     }
+}
+
+/// Has the Recorded choice's tooltip say why the record is not in use, or that it is on its way.
+fn open_the_tooltip(
+    around: Around,
+    told: Res<Told>,
+    carrying: Res<Carrying>,
+    text: Res<HomeText>,
+    mut lines: ResMut<OpeningLines>,
+) {
+    let surroundings = around.surroundings();
+    // In a light of the view's own the row does not count, whatever else is lacking.
+    let row_counts = surroundings.live_home && !surroundings.golden_light;
+    let opening = match &told.0 {
+        Some(why) => OpeningLine::of(why),
+        None => carrying.delivery().map(|_| OpeningLine::Loading),
+    };
+    let line = opening
+        .filter(|_| row_counts)
+        .map(|opening| text.line(opening.text_key()));
+    lines.set(SUN_SHADOWS_SETTING, SunShadows::Recorded.stored(), line);
 }
 
 /// What stands against the record as things are.

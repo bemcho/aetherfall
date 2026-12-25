@@ -12,8 +12,9 @@ use std::{
 use bevy::{
     camera::visibility::NoFrustumCulling, ecs::schedule::SingleThreadedExecutor,
     light::ClusteredDecal, prelude::*, render::render_resource::TextureFormat,
+    ui_widgets::ButtonPlugin,
 };
-use gt_settings::SetGameValue;
+use gt_settings::{OpenSettings, SetGameValue};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -22,6 +23,7 @@ use super::{
     conditions::{Card, SPARE_BYTES, Surroundings, Unused},
     index::{Grain, INDEX, IndexError, Installed, SUMS, Slot, SunRecordIndex, WIND, read_index},
     is_ultra,
+    opening_line::OpeningLine,
     reading::{Delivery, PictureFile, ReadError, Strip},
 };
 use crate::{
@@ -29,10 +31,15 @@ use crate::{
         art::{city::installed_register_digest, gardens::GardenDecoration},
         live_home_app,
         preview_light::PreviewSun,
+        row_conditions::fixtures::rest_on_row,
         sun_shadows::SUN_SHADOWS_SETTING,
         tests::add_headless_visibility,
+        text::HomeText,
     },
+    settings_help::OpeningLines,
     tests::{Scratch, launch_app_with, logged_by},
+    ui_feedback::fixtures::{step, ui_tap},
+    widgets::ui_fixtures::{add_ui_layout, load_theme_fonts, open_the_screen},
 };
 
 const FINE: u32 = 10;
@@ -80,6 +87,7 @@ fn good_index() -> Value {
         },
         "pose": "mean",
         "wind": wind,
+        "ground_models": [{"name": "cypress.glb", "sha256": sha256_of(b"a finer cypress")}],
         "pictures": pictures,
         "squares": [{
             "cell": [3, -2],
@@ -293,7 +301,7 @@ fn a_record_without_its_index_or_its_gardens_is_refused() {
     assert!(matches!(made_up.read(), Err(IndexError::NoGardens(_))));
 
     fs::remove_file(made_up.folder.join(INDEX)).expect("the index goes");
-    assert!(matches!(made_up.read(), Err(IndexError::Unreadable(_))));
+    assert_eq!(made_up.read(), Err(IndexError::Missing));
 }
 
 #[test]
@@ -720,4 +728,215 @@ fn without_a_folder_there_is_no_decal_and_no_error() {
     };
     assert!(line.contains("unused: AETHERFALL_SUN_RECORD_DIR is not set"));
     assert!(line.contains(" INFO "), "{line}");
+}
+
+#[test]
+fn every_reason_has_its_line_but_a_view_with_a_light_of_its_own() {
+    use OpeningLine::{CardCannot, Damaged, NeedsGardens, NeedsMemory, NoRecording};
+    let index = Unused::BadIndex;
+    let table = [
+        (Unused::NoFolder, Some(NoRecording)),
+        (index(IndexError::Missing), Some(NoRecording)),
+        (index(IndexError::Format(1)), Some(NoRecording)),
+        (
+            index(IndexError::OtherCity(String::new())),
+            Some(NoRecording),
+        ),
+        (
+            index(IndexError::NoGardens(String::new())),
+            Some(NoRecording),
+        ),
+        (
+            index(IndexError::OtherGardens(String::new())),
+            Some(NoRecording),
+        ),
+        (index(IndexError::OtherSun), Some(NoRecording)),
+        (index(IndexError::OtherWind("sway")), Some(NoRecording)),
+        (
+            index(IndexError::OtherPose(String::new())),
+            Some(NoRecording),
+        ),
+        (index(IndexError::Unreadable(String::new())), Some(Damaged)),
+        (index(IndexError::Malformed(String::new())), Some(Damaged)),
+        (index(IndexError::Sizes), Some(Damaged)),
+        (index(IndexError::SquareCount(8)), Some(Damaged)),
+        (index(IndexError::Place(0)), Some(Damaged)),
+        (index(IndexError::Codes(0)), Some(Damaged)),
+        (index(IndexError::Pictures), Some(Damaged)),
+        (
+            Unused::Unread(ReadError::Sum {
+                file: "plants-0.r8",
+            }),
+            Some(Damaged),
+        ),
+        (Unused::Unread(ReadError::Broke), Some(Damaged)),
+        (Unused::GardensNotAtUltra, Some(NeedsGardens)),
+        (Unused::MemoryShort { needed: 1 }, Some(NeedsMemory)),
+        (Unused::No16BitPictures, Some(CardCannot)),
+        (
+            Unused::PictureTooWide { side: 2, widest: 1 },
+            Some(CardCannot),
+        ),
+        (Unused::NoClusteredDecals, Some(CardCannot)),
+        (Unused::NoMemoryReported, Some(CardCannot)),
+        (Unused::NotLiveHome, None),
+        (Unused::GoldenLight, None),
+    ];
+    for (why, expected) in table {
+        assert_eq!(OpeningLine::of(&why), expected, "{why:?}");
+    }
+}
+
+#[test]
+fn the_lines_are_worded_as_approved() {
+    let text = HomeText::builtin().expect("the home text");
+    let table = [
+        (
+            OpeningLine::NoRecording,
+            "Not in use now: no recording for this city.",
+        ),
+        (
+            OpeningLine::Damaged,
+            "Not in use now: the recording is damaged, drawn live instead.",
+        ),
+        (
+            OpeningLine::NeedsGardens,
+            "Not in use now: needs Gardens on Ultra.",
+        ),
+        (
+            OpeningLine::NeedsMemory,
+            "Not in use now: needs 3 GB of free graphics memory.",
+        ),
+        (
+            OpeningLine::CardCannot,
+            "Not in use now: this graphics card cannot use it.",
+        ),
+        (OpeningLine::Loading, "Loading the recording."),
+    ];
+    for (opening, words) in table {
+        assert_eq!(text.line(opening.text_key()), words);
+    }
+}
+
+fn line_now(app: &App) -> Option<&str> {
+    app.world()
+        .resource::<OpeningLines>()
+        .line_of(SUN_SHADOWS_SETTING, "recorded")
+}
+
+#[test]
+fn without_a_folder_the_line_stands_only_while_the_row_counts_and_is_recorded() {
+    let scratch = Scratch::new("sun-record-line-no-folder");
+    let mut app = recorded_home(&scratch, RecordSources::none());
+    let no_recording = Some("Not in use now: no recording for this city.");
+    assert_eq!(line_now(&app), no_recording);
+    let takes_it_away = [
+        ("gfx_home_look", "on", "off"),
+        (SUN_SHADOWS_SETTING, "on", "recorded"),
+    ];
+
+    for (key, away, back) in takes_it_away {
+        choose(&mut app, key, away);
+        assert_eq!(line_now(&app), None, "{key} = {away}");
+        choose(&mut app, key, back);
+        assert_eq!(line_now(&app), no_recording, "{key} = {back}");
+    }
+}
+
+/// The tabs of the Settings screen: Display, Audio, Graphics, Controls, then Game.
+const SETTINGS_TAB_COUNT: usize = 5;
+const RECORDED_SAYS: &str = "Finer shadows of plants and houses in parts of the city, recorded \
+    beforehand; everywhere else they are drawn live. Needs Gardens on Ultra, about 3 GB of free \
+    graphics memory and a recording made for this city. Not available on Mac.";
+
+fn shows(app: &mut App, line: &str) -> bool {
+    let world = app.world_mut();
+    world
+        .query::<&Text>()
+        .iter(world)
+        .any(|text| text.0 == line)
+}
+
+/// Long enough for a tooltip's delay and fade.
+fn dwell(app: &mut App) {
+    for _ in 0..10 {
+        step(app, 100);
+    }
+}
+
+/// Live Home with Recorded chosen, laid out, with the Settings screen's cursor on the row and a
+/// card that can hold the made-up record but for what `card` lacks.
+fn resting_on_the_row(scratch: &Scratch, sources: RecordSources, card: Card) -> App {
+    let settings = format!("game.{SUN_SHADOWS_SETTING} = recorded\n");
+    fs::write(scratch.0.join("settings.txt"), settings).expect("a settings file");
+    let mut app = live_home_app(scratch, |app| {
+        add_ui_layout(app);
+        app.add_plugins(ButtonPlugin);
+        open_the_screen(app);
+        app.insert_resource(sources);
+    });
+    load_theme_fonts(&mut app);
+    app.insert_resource(card);
+    app.world_mut()
+        .spawn(GardenDecoration("cypress".to_owned()));
+    app.world_mut().write_message(OpenSettings);
+    app.update();
+    for _ in 0..SETTINGS_TAB_COUNT {
+        if shows(&mut app, "Sun shadows") {
+            break;
+        }
+        ui_tap(&mut app, KeyCode::Tab);
+    }
+    rest_on_row(&mut app, "Sun shadows");
+    dwell(&mut app);
+    app
+}
+
+fn says(line: &str) -> String {
+    format!("Recorded: {line} {RECORDED_SAYS}")
+}
+
+#[test]
+fn the_open_box_shows_the_line_as_it_comes_changes_and_goes() {
+    let scratch = Scratch::new("sun-record-line-in-the-box");
+    let made_up = MadeUp::in_scratch(&scratch);
+    let no_room = Card {
+        free_bytes: Some(0),
+        ..card()
+    };
+    let mut app = resting_on_the_row(&scratch, made_up.sources(), no_room);
+    let memory = says("Not in use now: needs 3 GB of free graphics memory.");
+    assert!(shows(&mut app, &memory));
+
+    app.insert_resource(Card {
+        reads_16_bit: false,
+        ..card()
+    });
+    dwell(&mut app);
+    let cannot = says("Not in use now: this graphics card cannot use it.");
+    assert!(shows(&mut app, &cannot));
+    assert!(!shows(&mut app, &memory));
+
+    app.insert_resource(card());
+    dwell(&mut app);
+    assert!(shows(&mut app, &says("Loading the recording.")));
+
+    drained(&on_the_way(&app));
+    dwell(&mut app);
+    assert!(shows(&mut app, &format!("Recorded: {RECORDED_SAYS}")));
+    assert!(!shows(&mut app, &says("Loading the recording.")));
+}
+
+#[test]
+fn other_rows_keep_their_words_while_the_line_stands() {
+    let scratch = Scratch::new("sun-record-line-other-rows");
+    let mut app = resting_on_the_row(&scratch, RecordSources::none(), card());
+    let no_recording = says("Not in use now: no recording for this city.");
+    assert!(shows(&mut app, &no_recording));
+
+    rest_on_row(&mut app, "City stone");
+    dwell(&mut app);
+
+    assert!(shows(&mut app, "Strong: The full weathering."));
+    assert!(!shows(&mut app, &no_recording));
 }
