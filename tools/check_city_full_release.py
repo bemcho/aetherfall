@@ -7,8 +7,8 @@ the stone's grain maps and holds every base colour factor to 0 to 1. One that ho
 tall-windows is judged by that form with the tall windows, and one that holds the part barrel-roofs
 by that form with windows and roofs. One that also holds stair-lanterns, turned by a rotation, is
 judged by the form with all three, one that holds flight-steps or city-lamps by R10's form, and one
-that holds house-domes by R11's. The windows, the roofs and the domes are the only parts whose nodes
-are turned by a matrix. A draft, and every version after R9, may draw no more than it needs: its
+that holds house-domes, stair-rails, short-steps or roof-garden by R11's. The windows, the roofs
+and the domes are the only parts whose nodes are turned by a matrix. A draft, and every version after R9, may draw no more than it needs: its
 ground is cut into cells, and every mesh named after a level or like a family of levels is one the
 game has a level for."""
 
@@ -233,7 +233,8 @@ PANE_SIZE = 0.43
 PANE_FOOT_M = 1
 PANE_RADII_M = (6.27, 6.9785)
 PANE_OFF_M = 0.01  # The most a pane stands beside its place.
-# The parts of the great stair's three flights and of the lamps of streets, bridges and houses.
+# The parts of the great stair's three flights, of the lamps of streets, bridges and houses, of the
+# short stairs' railings and steps, and of the garden on a roof.
 STEP_PART = "flight-steps"
 NEAR_STEPS = f"modules/detail/{STEP_PART}.glb"
 LAMP_PART = "city-lamps"
@@ -1114,6 +1115,7 @@ class LevelledKind(NamedTuple):
     distances: Mapping  # by tier, the levels each piece has there
     turned: frozenset = frozenset()       # the kinds whose pieces may be turned upright
     without_far: frozenset = frozenset()  # the kinds that are not drawn far away
+    without_place: frozenset = frozenset()  # the kinds of one piece, whose name tells no place
 
     def levels_of(self, shape, tier):
         """The levels a piece of the kind `shape` has in `tier`."""
@@ -1130,9 +1132,10 @@ STONE_SIZE = 0.55  # Of every piece of the stairs and of the roof garden.
 STONE_LEVELS = MappingProxyType({"detail": DISTANCES, "distance": ("middle", "far")})
 
 
-def stone_kind(noun, counts, place=r"-(?P<place>[a-z0-9.-]+)", **more):
+def stone_kind(noun, counts, **more):
     """A part of stone pieces of the kinds in `counts`, all of one size and with alike levels."""
-    name = re.compile(rf"(?P<kind>{'|'.join(counts)})-(?P<distance>{'|'.join(DISTANCES)}){place}")
+    name = re.compile(rf"(?P<kind>{'|'.join(counts)})-(?P<distance>{'|'.join(DISTANCES)})"
+                      r"(?:-(?P<place>[a-z0-9.-]+))?")
     return LevelledKind(noun, name, counts, dict.fromkeys(counts, STONE_SIZE),
                         dict.fromkeys(counts, "stair-lantern-"), STONE_LEVELS, **more)
 
@@ -1142,10 +1145,9 @@ LEVELLED_KINDS = MappingProxyType({
     RAIL_PART: stone_kind("piece of the stairs' rails", RAIL_COUNTS,
                           turned=frozenset(RAIL_COUNTS)),
     SHORT_STEP_PART: stone_kind("step of the short stairs", {"short": 216}),
-    # The hatch and the paving are one of a kind, and their names tell no place.
     ROOF_GARDEN_PART: stone_kind("piece of the roof garden", ROOF_GARDEN_COUNTS,
-                                 place=r"(?:-(?P<place>[a-z0-9.-]+))?",
-                                 turned=frozenset({"stud"}), without_far=frozenset({"stud"})),
+                                 turned=frozenset({"stud"}), without_far=frozenset({"stud"}),
+                                 without_place=frozenset({"hatch", "paving"})),
     # The game lights the ground under a lamp by its node's name (data/home/lamp_light.ron).
     LAMP_PART: LevelledKind(
         "city lamp",
@@ -1176,7 +1178,8 @@ def levelled_pieces(doc, kind):
     for node in doc["nodes"]:
         label = f"{kind.noun} {node.get('name')}"
         found = kind.name.fullmatch(node.get("name", ""))
-        require(found, f"{label}: no name of a {kind.noun}")
+        require(found and (found["place"] is None) == (found["kind"] in kind.without_place),
+                f"{label}: no name of a {kind.noun}")
         mesh = node.get("mesh")
         require(type(mesh) is int and 0 <= mesh < len(doc["meshes"])
                 and doc["meshes"][mesh].get("name")

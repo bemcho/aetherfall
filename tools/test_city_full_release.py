@@ -3903,9 +3903,13 @@ class PiecesWithLevels(PieceRules, PiecesCity):
 
     def test_the_real_parts_are_as_many_as_their_makers_say(self):
         """The counts that the other tests make small."""
-        self.assertEqual({part: sum(kind.counts.values()) for part, kind in self.real_kinds.items()},
-                         {"flight-steps": 355, "city-lamps": 264, "stair-rails": 342,
-                          "short-steps": 216, "roof-garden": 424})
+        self.assertEqual({part: dict(kind.counts) for part, kind in self.real_kinds.items()}, {
+            "flight-steps": {"step": 154, "walked": 15, "post": 66, "bars": 60, "rail": 60},
+            "city-lamps": {"street": 202, "head": 52, "bridge": 10},
+            "stair-rails": {"post": 124, "bars": 109, "rail": 109},
+            "short-steps": {"short": 216},
+            "roof-garden": {"stud": 287, "kerb": 27, "strip": 27, "soil": 27, "moss": 27,
+                            "parapet": 15, "seat": 12, "hatch": 1, "paving": 1}})
 
     def test_no_form_or_release_before_r10_holds_pieces_with_levels(self):
         for version in (release.original(), release.R6_KTX2, release.R7_KTX2, release.R8_KTX2,
@@ -4277,6 +4281,22 @@ class PiecesOfR11(PieceRules, DomesCity):
         self.refuse_pieces("stands apart from the rest of its piece", "stair-rails",
                            self.turn_the_first("rail", QUARTER, levels=1))
 
+    def test_both_tiers_turn_a_piece_alike(self):
+        self.refuse_pieces("nodes differ between the tiers stair-rails", "stair-rails",
+                           self.turn_the_first("rail", QUARTER), "distance")
+
+    def test_only_the_hatch_and_the_paving_have_no_place_in_their_names(self):
+        def rename(nodes, kind, ending):
+            for node in nodes:
+                if node["name"].startswith(kind):
+                    node["name"] = f"{kind}-{node['mesh'].removeprefix('stair-lantern-')}{ending}"
+
+        for part, kind, ending in (("roof-garden", "kerb", ""), ("stair-rails", "post", ""),
+                                   ("roof-garden", "hatch", "-0")):
+            with self.subTest(kind=kind):
+                self.refuse_pieces("no name of a", part,
+                                   partial(rename, kind=kind, ending=ending))
+
     def test_a_turned_piece_reaches_where_its_turn_takes_it(self):
         """The rows of the right city tell the box of the turned post and stud. Unturned they
         reach another way."""
@@ -4300,11 +4320,9 @@ class PiecesOfR11(PieceRules, DomesCity):
 
     def test_a_second_hatch_is_refused(self):
         def add_hatch(nodes):
-            nodes += [node | {"name": node["name"] + "-1", "translation": [0, 5, 9]}
-                      for node in nodes if node["name"].startswith("hatch")]
+            nodes += [dict(node) for node in nodes if node["name"].startswith("hatch")]
 
-        self.refuse_pieces("2 times piece of the roof garden hatch, not 1", "roof-garden",
-                           add_hatch)
+        self.refuse_pieces("hatch-: not one level each", "roof-garden", add_hatch)
 
 
 class DrawnMoreThanNeeded(SyntheticCity):
