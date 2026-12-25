@@ -3133,24 +3133,37 @@ class StairLanterns(RoofedCity):
         # The distance model still turns the bracket by the quaternion's negative.
         self.assertEqual(self.check_draft(), pinned.sums)
 
-    def test_rounding_does_not_part_the_levels_of_a_lantern_turned_half_round(self):
-        tiers = {}
-        for tier in release.TIERS:
-            nodes = lantern_nodes(tier)
-            nodes[0]["rotation"] = AHEAD
-            for node, w in zip(nodes[1:4 if tier == "detail" else 2], (6e-17, -6e-17, 0)):
-                node["rotation"] = [0, 1, 0, w]
-            tiers[tier] = lantern_glb(nodes)
-        pinned = self.build_lanterns(tiers)
+    def test_rounding_parts_neither_the_levels_of_a_lantern_nor_its_tiers(self):
+        """Lantern 03 has no bracket, so its own levels are what the tiers compare."""
+        for case, turns in (("half round", ((1, 6e-17), (1, -6e-17), (1, 0))),
+                            ("ahead", ((1e-9, 1), (-1e-9, 1), (0, 1)))):
+            by_mesh = dict(zip(POSTED, turns))
+            tiers = {}
+            for tier in release.TIERS:
+                nodes = lantern_nodes(tier)
+                for node in nodes:
+                    if node["name"].endswith("-03"):
+                        up, w = by_mesh[node["mesh"]]
+                        node["rotation"] = [0, up, 0, w]
+                tiers[tier] = lantern_glb(nodes)
+            with self.subTest(case=case):
+                pinned = self.build_lanterns(tiers)
+                self.assertEqual(self.check_draft(), pinned.sums)
+
+    def test_the_place_of_a_bracket_among_the_nodes_does_not_matter(self):
+        nodes = lantern_nodes("detail")
+        nodes[0]["rotation"] = [0, 1, 0, 1e-9]
+        pinned = self.build_lanterns(
+            lantern_tiers() | {"detail": lantern_glb([*nodes[1:], nodes[0]])})
         self.assertEqual(self.check_draft(), pinned.sums)
 
     def test_a_leaning_lantern_is_refused(self):
-        for turn in ([0.1, 0, 0, 0.995], [0, 0.5, 0, 0.5], [0, 0, 1], None):
+        for turn in ([0.1, 0, 0, 0.995], [0, 0, 0.1, 0.995], [0, 0.5, 0, 0.5], [0, 0, 1], None):
             with self.subTest(turn=turn):
                 self.refuse_lantern_1("stair-lantern-near-01: not an upright turn", rotation=turn)
 
     def test_a_stretched_giant_or_tiny_lantern_is_refused(self):
-        for size in ([1, 1.05, 1], [3] * 3, [0.4] * 3):
+        for size in ([1.05, 1, 1], [1, 1.05, 1], [1, 1, 1.05], [3] * 3, [0.4] * 3):
             with self.subTest(size=size):
                 self.refuse_lantern_1("stair-lantern-near-01: not one size from 0.5 to 1.1",
                                       scale=size)
@@ -3165,6 +3178,14 @@ class StairLanterns(RoofedCity):
     def test_a_node_places_the_mesh_of_its_name(self):
         self.refuse_changed("stair-lantern-near-01: does not place the mesh of its name",
                             lambda nodes: nodes[1].update(mesh=POSTED[2]))
+
+    def test_two_meshes_of_one_name_are_refused(self):
+        tiers = lantern_tiers()
+        meshes = sorted({*POSTED, *HEADS, BRACKET})
+        nodes = [dict(node, mesh=meshes.index(node["mesh"])) for node in lantern_nodes("detail")]
+        nodes[1]["mesh"] = len(meshes)
+        tiers["detail"] = positioned(1, mesh_names=[*meshes, POSTED[0]], nodes=nodes)
+        self.refuse_lanterns("two meshes of one name", tiers)
 
     def test_a_strange_name_is_refused(self):
         for name in ("lamp-01", "stair-lantern-near-1", "stair-lantern-near-\u0661\u0661",
@@ -3183,12 +3204,29 @@ class StairLanterns(RoofedCity):
         self.refuse_lanterns("triangle count .*stair-lanterns.glb",
                              registered_lanterns={"triangles": 7})
 
-    def test_both_tiers_stand_the_same_lanterns(self):
-        def second_moved(nodes):
-            nodes[2]["translation"] = [6, 5, 0.1]
+    def test_a_placed_box_is_turned_and_sized_with_its_lantern(self):
+        doc = {"meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+               "accessors": [{"min": [0, 0, 0], "max": [1, 2, 3]}]}
+        node = {"name": "lantern", "mesh": 0, "translation": [10, 5, 0], "rotation": QUARTER,
+                "scale": [0.6] * 3}
+        box, = release.lantern_node_boxes(doc, node)
+        # A quarter turn takes south to the east and the east to the north.
+        for found, wanted in zip(box["min"] + box["max"], (10, 5, -0.6, 11.8, 6.2, 0)):
+            self.assertAlmostEqual(found, wanted)
 
+    def test_both_tiers_stand_the_same_lanterns(self):
         reason = "nodes differ between the tiers stair-lanterns"
-        self.refuse_changed(reason, second_moved, "distance")
+        for case, change in (("place", {"translation": [6, 5, 0.1]}),
+                             ("turn", {"rotation": HALF}), ("size", {"scale": [0.6] * 3})):
+            with self.subTest(case=case):
+                # Lantern 02 stands inside the part's bounds at any turn.
+                self.refuse_changed(reason, lambda nodes, change=change: nodes[2].update(change),
+                                    "distance")
+
+        def posted(nodes):
+            nodes[2].update(name=f"{POSTED[2]}-02", mesh=POSTED[2])
+
+        self.refuse_changed(reason, posted, "distance")
         bracketed = lantern_glb([*lantern_nodes("distance"), lantern_node(BRACKET, 5, HALF)])
         one_more = LANTERN_TRIANGLES["distance"] + 1
         self.refuse_lanterns(reason, lantern_tiers() | {"distance": bracketed},
@@ -3196,6 +3234,9 @@ class StairLanterns(RoofedCity):
                                  "triangles": LANTERN_TRIANGLES | {"distance": one_more}})
 
     def test_no_window_or_roof_is_named_after_the_lanterns(self):
+        name = f"{LANTERNS_PART}.window-00"
+        self.refuse_lanterns(f"window {name}: not HOUSE.window-NN of a house of the register",
+                             windows=both_tiers(one_window(name=name)))
         name = f"{LANTERNS_PART}.roof-0"
         self.refuse_lanterns(f"roof {name}: not HOUSE.roof-N of a house of the register",
                              barrel_roofs=both_tiers(roofs_with(name=name)))

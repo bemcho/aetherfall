@@ -191,7 +191,7 @@ WINDOW_LEVELS = MappingProxyType({
     **dict.fromkeys(("tall-window-near-a", "tall-window-near-b", "tall-window-near-c"), "near"),
     "tall-window-middle": "middle", "tall-window-far": "far"})
 WINDOW_SIZES = ((1.0, 1.0, 1.0), (1.0426, 1.0078, 1.0))  # Wide, high and deep.
-DISTANCES = ("near", "middle", "far")  # What each window and roof has one level for.
+DISTANCES = ("near", "middle", "far")  # What each window, roof and lantern has one level for.
 ROOF_PART = "barrel-roofs"
 ROOF_NAME = re.compile(r"(?P<house>[a-z0-9_-]+)\.roof-(?P<number>[0-9])")
 ROOF_LEVELS = MappingProxyType({f"barrel-roof-{distance}": distance for distance in DISTANCES})
@@ -256,8 +256,8 @@ class PartRules(NamedTuple):
 
 class Version(NamedTuple):
     """One RC-09 release this checker knows: the pins of its own bytes and the rules of its form.
-    R8_FORM, R8E_FORM, R8E_WINDOWS_FORM and R8E_ROOFS_FORM hold the rules alone, their pins
-    being None."""
+    R8_FORM, R8E_FORM, R8E_WINDOWS_FORM, R8E_ROOFS_FORM and R8E_LANTERNS_FORM hold the rules
+    alone, their pins being None."""
     name: str
     # placement, flow, maps, water, checkpoints and heights; a draft of R8e's form pins the
     # waterfall's maps too.
@@ -285,7 +285,7 @@ class Version(NamedTuple):
 
     @property
     def turned_parts(self):
-        """The parts beside the RC_PARTS, whose nodes are turned."""
+        """The parts beside the RC_PARTS whose top nodes are turned by a matrix."""
         return frozenset(filter(None, (self.window_part, self.roof_part)))
 
     @property
@@ -638,15 +638,8 @@ def turned_boxes(doc, name, kind, houses):
     return [box for index in scene_nodes(doc) for box in stood_boxes(doc, index)]
 
 
-def one_turn(up, w):
-    """The quaternion of a turn about the upright axis. It and its negative are one turn, written
-    here with the first of w and `up` that is not 0 above it. A w that rounding made is 0."""
-    leading = up if abs(w) <= MATRIX_TOLERANCE else w
-    return (0, up, 0, w) if leading > 0 else (0, -up, 0, -w)
-
-
 def lantern_stand(node, label):
-    """Where a node stands, how it is turned and its size."""
+    """Where a node stands, its turn about the upright axis in radians and its size."""
     require(set(node) == {"name", "mesh", "translation", "rotation", "scale"},
             f"{label}: its node does not hold just a name, a mesh and its stand")
     vector(node["translation"])
@@ -659,23 +652,24 @@ def lantern_stand(node, label):
     low, high = LANTERN_SIZES
     require(size[0] == size[1] == size[2] and low <= size[0] <= high,
             f"{label}: not one size from {low} to {high}")
-    return tuple(node["translation"]), one_turn(turn[1], turn[3]), size[0]
+    return tuple(node["translation"]), 2 * math.atan2(turn[1], turn[3]), size[0]
 
 
 def half_turned(stand):
     """The stand of the bracket under a lantern: it reaches the other way, back to the wall."""
-    place, (_, up, _, w), size = stand
-    return place, one_turn(w, -up), size
+    place, turn, size = stand
+    return place, turn + math.pi, size
 
 
 def same_stand(one, other):
-    """The same place and size, and turns that differ by rounding alone."""
+    """The same place and size, and turns that differ by rounding or whole rounds alone."""
     return (one[0] == other[0] and one[2] == other[2]
-            and math.dist(one[1], other[1]) <= MATRIX_TOLERANCE)
+            and abs(math.remainder(one[1] - other[1], math.tau)) <= MATRIX_TOLERANCE)
 
 
 def lanterns_by_number(doc):
-    """Each lantern's nodes, as the matches of their names, and the one stand of its levels."""
+    """Each lantern's nodes, as the matches of their names, and its one stand: that of its far
+    level, which both tiers hold."""
     named, stands = defaultdict(list), {}
     for node in doc["nodes"]:
         label = f"lantern node {node.get('name')}"
@@ -690,6 +684,8 @@ def lanterns_by_number(doc):
             stand = half_turned(stand)
         require(same_stand(stands.setdefault(found["number"], stand), stand),
                 f"{label}: stands apart from the rest of its lantern")
+        if found["distance"] == "far":
+            stands[found["number"]] = stand
         named[found["number"]].append(found)
     return named, stands
 
@@ -723,6 +719,8 @@ def lantern_boxes(doc, name):
     require_lanterns_apart(stands)
     require({node["mesh"] for node in doc["nodes"]} == set(range(len(doc["meshes"]))),
             f"a mesh that no lantern places {name}")
+    require(len({mesh["name"] for mesh in doc["meshes"]}) == len(doc["meshes"]),
+            f"two meshes of one name {name}")
     return [box for node in doc["nodes"] for box in lantern_node_boxes(doc, node)]
 
 
@@ -730,7 +728,7 @@ def lantern_node_boxes(doc, node):
     """The box of each primitive that `node` places, where its stand puts it."""
     place, turn, size = lantern_stand(node, node["name"])
     # turned_matrix turns the other way round than a quaternion about the upright axis.
-    matrix = turned_matrix(-2 * math.atan2(turn[1], turn[3]), (size, size, size), place)
+    matrix = turned_matrix(-turn, (size, size, size), place)
     return [box_through(matrix, box)
             for box in primitive_boxes(doc, doc["meshes"][node["mesh"]])]
 
