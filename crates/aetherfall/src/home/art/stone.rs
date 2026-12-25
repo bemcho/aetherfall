@@ -303,6 +303,9 @@ impl StoneVariation {
     }
 }
 
+/// Set for stone that stays as its maps draw it, whatever else its mesh carries.
+const AS_DRAWN_DEF: &str = "STONE_AS_DRAWN";
+
 /// How a stone pipeline draws the surface before the lamps light it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum StoneSurface {
@@ -320,11 +323,15 @@ impl From<SurfaceDetail> for StoneSurface {
 
 impl StoneSurface {
     fn define(self, descriptor: &mut RenderPipelineDescriptor) {
-        let detail = match self {
-            Self::Detailed(detail) => detail,
-            Self::AsDrawn => SurfaceDetail::Classic.into(),
-        };
-        detail.define(descriptor);
+        match self {
+            Self::Detailed(detail) => detail.define(descriptor),
+            Self::AsDrawn => {
+                SurfaceKey::from(SurfaceDetail::Classic).define(descriptor);
+                if let Some(fragment) = descriptor.fragment.as_mut() {
+                    fragment.shader_defs.push(AS_DRAWN_DEF.into());
+                }
+            }
+        }
     }
 }
 
@@ -1104,8 +1111,8 @@ fn bind_the_drawn_grain(stone: &mut StoneMaterial) {
     }
 }
 
-/// What `material` shows if it is stone, by its colour map's place in the release and, for a map
-/// embedded in its model, by the material's name there.
+/// What `material` shows if it is stone to be weathered, by its colour map's place in the release
+/// and, for a map embedded in its model, by the material's name there.
 fn stone_map_of(material: &StandardMaterial, name: Option<&str>) -> Option<StoneMap> {
     let colour = material.base_color_texture.as_ref()?.path()?;
     stone_map_at(colour, name)
@@ -1542,8 +1549,8 @@ mod tests {
             assert!(defines_of(paving).len() > 1, "a control");
             for stair in stairs {
                 let key = StoneKey::from(&weathered(&app, stair).extension);
-                let lamps = ShaderDefVal::from(lamp_light::SHADER_DEF);
-                assert_eq!(defines_of(key), [lamps], "{detail:?}");
+                let as_drawn = [AS_DRAWN_DEF, lamp_light::SHADER_DEF].map(ShaderDefVal::from);
+                assert_eq!(defines_of(key), as_drawn, "{detail:?}");
             }
         }
     }
@@ -1589,7 +1596,7 @@ mod tests {
             let material = source(&mut app, map);
             let materials = app.world().resource::<Assets<StandardMaterial>>();
             let material = materials.get(&material).expect("the source");
-            assert_eq!(laying_of(material, Some("Stairs | Iron")), laying, "{map}");
+            assert_eq!(laying_of(material, None), laying, "{map}");
         }
         // What asks for a stone's joints, grain and cells finds none here.
         let steps = AssetPath::from(STEP_STONES);
@@ -2580,7 +2587,7 @@ mod tests {
         use gt_surface::SHADER_LIBRARY;
 
         use super::super::super::shader_build;
-        use super::super::{SHADER_PATH, StoneUniform, border, grain, joints};
+        use super::super::{AS_DRAWN_DEF, SHADER_PATH, StoneUniform, border, grain, joints};
         use crate::home::art::lamp_light;
         use bevy::reflect::{TypeInfo, Typed};
 
@@ -2651,16 +2658,21 @@ mod tests {
             }
         }
 
-        /// Stone as its maps draw it: the detail's own defines are off, the lamps' is set.
+        /// The great stair's worn steps have a second texture coordinate, for their roughness. Rock
+        /// says with one where its picture jumps and where moss grows.
         #[test]
-        fn stone_as_drawn_compiles_to_the_lit_path_and_the_lamps_light_alone() {
-            for wgsl in each_build(&[lamp_light::SHADER_DEF]) {
-                assert!(wgsl.contains("apply_pbr_lighting"));
-                assert!(LAMP_WORDS.iter().all(|word| wgsl.contains(word)));
-                let of_other_work = ["fbm", "pcg2d", "border_rock", "border_amount"];
-                let others = of_other_work.iter().chain(&JOINT_WORDS).chain(&GRAIN_WORDS);
-                for word in others {
-                    assert!(!wgsl.contains(word), "{word}");
+        fn stone_as_drawn_gets_the_lamps_light_alone_with_a_second_coordinate_too() {
+            const ROCK_WORDS: [&str; 3] = ["seamless_rock", "mossy", "patch_share"];
+            let as_drawn = [AS_DRAWN_DEF, lamp_light::SHADER_DEF];
+            for mesh in [&[][..], &[JUMPS_DEF][..]] {
+                for wgsl in each_build(&[&as_drawn[..], mesh].concat()) {
+                    assert!(wgsl.contains("apply_pbr_lighting"));
+                    assert!(LAMP_WORDS.iter().all(|word| wgsl.contains(word)));
+                    let noise = ["fbm", "pcg2d"];
+                    let others = noise.iter().chain(&ROCK_WORDS).chain(&GRAIN_WORDS);
+                    for word in others {
+                        assert!(!wgsl.contains(word), "{mesh:?} has {word}");
+                    }
                 }
             }
         }
