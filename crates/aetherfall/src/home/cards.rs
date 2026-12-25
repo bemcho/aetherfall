@@ -3182,7 +3182,8 @@ mod tests {
         data::{HomeData, JobKind},
         ids::BenchId,
         jobs::JobChoice,
-        ledger::DiscoveryState,
+        ledger::{BuiltUse, DiscoveryState},
+        measures::BuildFrom,
         testkit::{
             act, carried, close, dismiss_start_card, from_state, home, quiet_answer, refusal,
             run_quietly_to_tick, run_to_tick, state_of, to_covenant,
@@ -3273,6 +3274,17 @@ mod tests {
         from_state(sim.data().clone(), sim.setup().clone(), state)
     }
 
+    /// `sim` with Season Board built, which brings 3 Aether a day on top of the 15.
+    fn with_season_board(sim: HomeSim) -> HomeSim {
+        let mut state = state_of(&sim);
+        state.ledger.built.push(BuiltUse {
+            use_id: "PLA-2c.People".to_owned(),
+            from: BuildFrom::Say,
+            day: 1,
+        });
+        from_state(sim.data().clone(), sim.setup().clone(), state)
+    }
+
     fn quiet_pick(app: &mut App) -> Option<Area> {
         let card = the_one::<QuietSayCard>(app);
         app.world().get::<PickedSeal>(card).unwrap().0
@@ -3290,6 +3302,27 @@ mod tests {
             };
             let mut app = quiet_app(waiting_on(&discovery, quiet));
             assert_eq!(count::<SealColumn>(&mut app), 3, "{discovery}");
+        }
+    }
+
+    #[test]
+    fn both_cards_of_seals_show_the_days_income_with_season_board_built() {
+        let tender_sim = with_season_board(waiting_on("PLA-2d", Prompt::Tender));
+        let mut tender = tender_app(tender_sim);
+        open_card(&mut tender);
+        let quiet_say = Prompt::QuietSay {
+            discovery: "PLA-2d".to_owned(),
+        };
+        let mut quiet = quiet_app(with_season_board(waiting_on("PLA-2d", quiet_say)));
+
+        for shown in [
+            texts_under::<TenderCard>(&mut tender),
+            texts_under::<QuietSayCard>(&mut quiet),
+        ] {
+            assert!(
+                shown.contains(&"18 a day, unchanged".to_owned()),
+                "{shown:?}"
+            );
         }
     }
 
