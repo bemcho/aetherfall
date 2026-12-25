@@ -466,7 +466,7 @@ struct StoneShader(Handle<Shader>);
 #[derive(Resource)]
 struct StoneUnavailable;
 
-/// Seconds Bevy has retried the stone's pipelines without a break.
+/// Counted seconds (`counted_wait_s`) Bevy has retried the stone's pipelines without a break.
 #[derive(Resource, Default)]
 struct ShaderRetry(f32);
 
@@ -1959,7 +1959,7 @@ mod tests {
     /// As behind a dark screen, where a window that waits for it gets one picture a second.
     #[test]
     fn a_shader_retried_at_a_picture_a_second_has_the_limit_in_counted_time() {
-        let (mut app, wall, _ashlar, backlog) = waiting_wall_app(Duration::from_secs(1));
+        let (mut app, wall, ashlar, backlog) = waiting_wall_app(Duration::from_secs(1));
         app.world()
             .resource::<ShaderWatch<Stone>>()
             .publish(ShaderReport::Retrying("import".into()));
@@ -1970,7 +1970,7 @@ mod tests {
         // A frame counts a tenth of a second at most.
         (0..(city::FLOW_SHADER_RETRY_LIMIT_S / 0.1) as usize).for_each(|_| app.update());
 
-        assert_eq!(stone_of(&app, wall), None);
+        assert_eq!(plain_of(&app, wall), Some(ashlar.id()));
         let stranded = *app.world().resource::<StrandedPipelines>();
         assert_eq!(stranded.still_compiling(backlog.pending()), 0);
     }

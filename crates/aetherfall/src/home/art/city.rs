@@ -129,8 +129,9 @@ const WAIT_LIMIT_S: f32 = 60.0;
 /// city loads frame by frame, and a dark screen, a hidden window or a sleeping computer lets hardly
 /// any through.
 const MOST_WAIT_PER_FRAME_S: f32 = 0.1;
-/// How long Bevy may keep queueing a flow shader pipeline whose shader or import has not loaded
-/// before the city fails naming the shader, well inside `WAIT_LIMIT_S`.
+/// How long, as `counted_wait_s` counts it, Bevy may keep queueing a flow, stone, metal, windows
+/// or ponds pipeline whose shader or import has not loaded before it is given up, well inside
+/// `WAIT_LIMIT_S`.
 pub(super) const FLOW_SHADER_RETRY_LIMIT_S: f32 = 10.0;
 /// Anisotropic filtering of the shared maps, which keeps ground seen at a low angle sharp.
 const MAP_ANISOTROPY: u16 = 16;
@@ -304,7 +305,7 @@ pub(crate) struct NewCity {
     counted_waited_s: f32,
     /// The seconds the view has really waited for the city: only the failure's text names them.
     real_waited_s: f32,
-    /// Seconds the flow shader has been retried without a break, which
+    /// Counted seconds (`counted_wait_s`) the flow shader has been retried without a break, which
     /// `FLOW_SHADER_RETRY_LIMIT_S` ends.
     shader_retry_s: f32,
     /// The city has been held on this visit to Home, which it is once at most: a hold it gave up
@@ -477,12 +478,18 @@ impl NewCity {
         matches!(self.phase, Phase::Streaming) || self.draws()
     }
 
+    /// Whether counting a frame that took `frame_s` runs the limit out. Ask before it is counted.
+    fn runs_out_with(&self, frame_s: f32) -> bool {
+        self.counted_waited_s + counted_wait_s(frame_s) >= WAIT_LIMIT_S
+    }
+
     /// Counts a frame that took `frame_s`. The city fails when the limit has run out, unless its
     /// own picture is complete: then it is a hold that ran out.
     fn wait(&mut self, frame_s: f32, writer: Option<&mut SaveWriter>) {
+        let runs_out = self.runs_out_with(frame_s);
         self.counted_waited_s += counted_wait_s(frame_s);
         self.real_waited_s += frame_s;
-        if self.counted_waited_s >= WAIT_LIMIT_S {
+        if runs_out {
             if self.own_picture_complete() {
                 self.give_up_the_hold();
                 return;
@@ -621,7 +628,7 @@ impl NewCity {
 
     /// A flow that cannot load, a flow shader that cannot be built, or one Bevy has retried for
     /// longer than `FLOW_SHADER_RETRY_LIMIT_S`. Each retry is timed from its own start.
-    fn flow_problem(&mut self, flow: &FlowProgress, delta_s: f32) -> Option<CityProblem> {
+    fn flow_problem(&mut self, flow: &FlowProgress, counted_s: f32) -> Option<CityProblem> {
         let shader_failed = |reason: &String| CityProblem::FlowShader {
             shader: FLOW_SHADER.to_owned(),
             reason: reason.clone(),
@@ -636,7 +643,7 @@ impl NewCity {
             }),
             FlowProgress::ShaderFailed(reason) => Some(shader_failed(reason)),
             FlowProgress::ShaderRetrying(reason) => {
-                self.shader_retry_s += delta_s;
+                self.shader_retry_s += counted_s;
                 (self.shader_retry_s >= FLOW_SHADER_RETRY_LIMIT_S).then(|| shader_failed(reason))
             }
             FlowProgress::NoWater | FlowProgress::Loading | FlowProgress::Bound => None,
@@ -1086,8 +1093,7 @@ fn limit_the_wait(
 ) {
     if city.awaited() && !matches!(city.phase, Phase::Failed) {
         let frame_s = time.delta_secs();
-        let runs_out = city.counted_waited_s + counted_wait_s(frame_s) >= WAIT_LIMIT_S;
-        if runs_out && !city.own_picture_complete() {
+        if city.runs_out_with(frame_s) && !city.own_picture_complete() {
             instances.log_wait(&city.parts, &models);
             if let (Some(server), Some(materials)) = (server, materials) {
                 log_pending_assets(&city.parts, &server, &materials);
