@@ -1036,19 +1036,54 @@ fn a_city_that_gets_a_picture_a_second_is_not_given_up_while_its_parts_still_arr
     );
 }
 
+/// A city one part of which never arrives, after `frames` frames that each take `frame`.
+fn city_missing_a_part(scratch: &Scratch, frame: Duration, frames: usize) -> App {
+    let mut app = streaming_app(scratch, HomeMode::RockCity, PLENTY);
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(frame));
+    land(&mut app, 0..PARTS.len() - 1);
+    run_watched(&mut app, frames);
+    app
+}
+
+fn assert_failed_after(app: &App, seconds: u64) {
+    assert!(matches!(city(app).phase, Phase::Failed));
+    let failure = city(app).failure.clone().expect("a failed city says why");
+    assert!(
+        failure.contains(&format!("not shown after {seconds} s,")),
+        "{failure}"
+    );
+}
+
 #[test]
 fn a_city_whose_part_never_arrives_fails_at_a_picture_a_second_too() {
     let scratch = Scratch::new("city-dark-screen-limit");
-    let mut app = streaming_app(&scratch, HomeMode::RockCity, PLENTY);
-    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs(1)));
-    land(&mut app, 0..PARTS.len() - 1);
+    let frames = (WAIT_LIMIT_S / MOST_WAIT_PER_FRAME_S) as usize + 10;
 
-    run_watched(
-        &mut app,
-        (WAIT_LIMIT_S / MOST_WAIT_PER_FRAME_S) as usize + 10,
-    );
+    let app = city_missing_a_part(&scratch, Duration::from_secs(1), frames);
 
-    assert!(matches!(city(&app).phase, Phase::Failed));
+    // 601 frames of a tenth, as their sum in `f32` falls just short of 60 after 600.
+    assert_failed_after(&app, 601);
+}
+
+#[test]
+fn a_city_that_fails_at_twenty_pictures_a_second_names_the_limit_itself() {
+    let scratch = Scratch::new("city-short-frames-limit");
+    let frame = Duration::from_millis(50);
+    let frames = (WAIT_LIMIT_S / frame.as_secs_f32()) as usize + 10;
+
+    let app = city_missing_a_part(&scratch, frame, frames);
+
+    assert_failed_after(&app, 60);
+}
+
+#[test]
+fn a_shown_city_has_forgotten_how_long_it_was_waited_for() {
+    let scratch = Scratch::new("city-wait-forgotten");
+
+    let app = shown_city(&scratch);
+
+    assert_eq!(city(&app).counted_waited_s, 0.0);
+    assert_eq!(city(&app).real_waited_s, 0.0);
 }
 
 #[test]
@@ -1074,7 +1109,7 @@ fn a_computer_that_slept_while_the_city_loaded_does_not_fail_it() {
 fn the_failure_names_the_phase_it_stopped_at() {
     let problem = CityProblem::TooSlow {
         phase: Phase::Warming(WarmUp::default()).name(),
-        limit_s: WAIT_LIMIT_S as u64,
+        waited_s: WAIT_LIMIT_S as u64,
     };
     assert_eq!(
         problem.to_string(),
@@ -1598,7 +1633,7 @@ fn a_flow_that_cannot_load_fails_the_city_and_names_the_flow_file() {
         "{failure}"
     );
     assert!(
-        city(&app).waited_s < WAIT_LIMIT_S,
+        city(&app).counted_waited_s < WAIT_LIMIT_S,
         "the load failure ends the wait, not the time limit"
     );
     assert!(awaited(app.world()), "the cover stays over a failed city");
@@ -1665,7 +1700,7 @@ fn assert_failed_naming_the_shader(app: &App, detail: &str) {
     );
     assert!(failure.contains(detail), "{failure}");
     assert!(
-        city(app).waited_s < WAIT_LIMIT_S,
+        city(app).counted_waited_s < WAIT_LIMIT_S,
         "the shader ends the wait, not the time limit"
     );
     assert!(awaited(app.world()), "the cover stays over a failed city");
@@ -1935,7 +1970,7 @@ fn the_citys_own_limit_opens_a_held_city_instead_of_failing_it() {
     let mut app = landed_city(&scratch);
     hold_the_first_picture(&mut app, true);
     run(&mut app, QUIET_FRAMES);
-    app.world_mut().resource_mut::<NewCity>().waited_s = WAIT_LIMIT_S - 0.05;
+    app.world_mut().resource_mut::<NewCity>().counted_waited_s = WAIT_LIMIT_S - 0.05;
 
     app.update();
 
