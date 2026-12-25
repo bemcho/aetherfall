@@ -392,7 +392,9 @@ mod tests {
 
     #[test]
     fn only_a_number_behind_a_dash_is_left_out_of_a_name() {
-        let known = |name| KERB.level_of(name).expect("a kerb");
+        fn known(name: &str) -> Result<Level, UnknownLevel> {
+            KERB.level_of(name).expect("a kerb")
+        }
 
         for number in ["0", "7", "0508", "99999"] {
             assert_eq!(known(&format!("kerb-near-{number}")), Ok(Level::Near));
