@@ -28,7 +28,8 @@
         (text: "places.tree_wall", anchor: Roof("garden-15-copper-conservatory")),
         // Its module holds the pond about the tower too.
         (text: "places.covenant_lamp", anchor: PlaceRoof(CovenantLamp)),
-        (text: "places.watch_stair", anchor: Roof("rc-52-northeast-dome")),
+        // Its module has no dome: the domes of the houses are in the part house-domes.
+        (text: "places.watch_stair", anchor: PlaceRoof(WatchStair)),
         // The two free courts in the north-west, 56 x 40 m at east -337 to -281.
         (text: "places.plot_1", anchor: Court(east: -309.0, south: -270.0, ground_m: 1.6)),
         (text: "places.plot_2", anchor: Court(east: -309.0, south: -228.0, ground_m: 1.6)),
