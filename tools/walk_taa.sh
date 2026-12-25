@@ -37,9 +37,10 @@
 # subject moved: judge the pairs by eye.
 #
 # Live Home in today's light (golden light off), Gardens and Workshop steam High, five runs:
-#   live-smaa, live-taa: Reduce Motion, so that both see the same scene. Four stills of the opening
-#       view, then 222 m, the canal and 40 m, and a slow pan and orbit at the canal, each followed by
-#       four stills 0.5 s apart, then the settled picture and one more. Judged by the rules below.
+#   live-smaa, live-taa: Reduce Motion, so that both see the same scene. Twelve stills of the opening
+#       view, the last eight for the hall stairs alone, then 222 m, the canal and 40 m, and a slow pan
+#       and orbit at the canal, each followed by four stills 0.5 s apart, then the settled picture and
+#       one more. Judged by the rules below.
 #   live-truth: SMAA at Render scale 2, where the game shows the mean of each four pixels, taken in
 #       linear light: what SMAA and TAA at 1x are both held to be near. The same canal, pan, orbit and
 #       40 m, each once settled, and no video.
@@ -83,7 +84,7 @@
 #   - every TAA still holds more fine detail than SMAA's blurred by 1 px. Set on walk f5193099,
 #     in the golden light.
 # The held opening view (970 m) under TAA:
-#   - no two of its four stills are pixel for pixel the same: TAA's jitter alone makes them differ.
+#   - no two of its first four stills are pixel for pixel the same: TAA's jitter alone makes them differ.
 #   - outside the four stair boxes at most 1.0 % of the pixels swing by more than 8 levels. Set AFTER
 #     the run read 0.505 % over the 0.5 % the walk had then (0.494 % with today's four boxes).
 #   - there at most 0.1 % swing by more than 20. Set AFTER the run read 0.027 %.
@@ -134,9 +135,9 @@
 #     stairs' cap over 20 lets it pass, and the one over 60 catches it.
 #   - the hall stairs over 60 levels are judged by twelve stills, not four: which dark step edges four
 #     catch is chance, and an untouched run went red (26616fdb, 2.188 %). Of all 495 sets of four out of
-#     the twelve the median is held to the old cap of 2 % and the worst set to 4 %. Measured on the
-#     twelve stills of walks 1e7d24b9, 53af6bc1 and 26616fdb: median 1.45 %, 1.20 to 1.61 % by ten of
-#     them, worst set 2.27 %. On the same stills as many dark bars again read 2.9 %, every swing doubled
+#     the twelve the median is held to the old cap of 2 % and the worst set to 4 %. No walk had twelve
+#     stills yet: measured on four from each of walks 1e7d24b9, 53af6bc1 and 26616fdb together, median
+#     1.45 %, worst set 2.27 %. On the same stills as many dark bars again read 2.9 %, every swing doubled
 #     13.9 %, the laid fault 37 %. The worst set is there for a flash in one still, which the median
 #     misses (reports/taa-hall-stairs).
 #   - with TAA as the default 0.5 % over 8 levels and 0.1 % over 20; over 60 the caps stay.
@@ -155,6 +156,8 @@
 #   - A ghost that never fades and stays within 5 levels of SMAA's picture in every tile.
 #   - A flicker in a patch under 8 % of a tile (3 % over 20 levels), or four times that where four tiles
 #     meet; one inside the stair caps; one that four stills do not catch.
+#   - On the hall stairs, a flash over 60 levels of up to 4 % in one still of the twelve; a picture that
+#     freezes after the first four stills, which lowers their median.
 #   - In the opening view's tile 1200:1040, a fault of its fine edges, 72 % of it, under 8 levels.
 #   - A shift of colour within the limits; a patch smaller than a tile counts only by its share.
 #   - A stale picture that differs from the last by a single pixel.
@@ -162,8 +165,9 @@
 #     orbit itself are for people, in the videos.
 #   - In live-moving, a picture partly black, or of a wrong colour or view.
 #
-# To judge kept pictures again, each of the first three a run's folder and file name prefix:
-#   bash -c '. tools/walk_taa.sh; judge_live_pictures SMAA TAA MOVING Smaa'
+# To judge kept pictures again, each of the first four a run's folder and file name prefix
+# (walks before 25/12/2026 lack the opening's stills 5 to 12):
+#   bash -c '. tools/walk_taa.sh; judge_live_pictures SMAA TAA TRUTH MOVING Smaa'
 walk_omit_flag --reduce-motion
 set -eu
 export LC_ALL=C
@@ -801,9 +805,8 @@ def furthest_apart(run):
 
 def judge_no_repeats(shots):
     """TAA's jitter makes every picture differ: two that do not are one stale or frozen picture."""
-    pictures = {shot: picture(taa, shot) for shot in shots}
     for first, second in itertools.combinations(shots, 2):
-        if ImageChops.difference(pictures[first], pictures[second]).getbbox() is None:
+        if ImageChops.difference(picture(taa, first), picture(taa, second)).getbbox() is None:
             failures.append(f"TAA's {first} and {second} are pixel for pixel the same: a stale picture, or a "
                             "freeze of over half a second between them")
 
@@ -917,12 +920,12 @@ def flashing_shares_of_the_hall_stairs(run):
 
 def judge_flashing_hall_stairs(median_max):
     under_taa, under_smaa = (flashing_shares_of_the_hall_stairs(run) for run in (taa, smaa))
-    for measure, of, share_max in (("the median", statistics.median, median_max),
-                                   ("the worst", max, HALL_STAIRS_WORST_SET_SHARE_MAX)):
-        flashing = of(under_taa)
+    for measure, summary, share_max in (("the median", statistics.median, median_max),
+                                        ("the worst", max, HALL_STAIRS_WORST_SET_SHARE_MAX)):
+        flashing = summary(under_taa)
         judge_stairs(f"{HALL_STAIRS}: {flashing:.3%} of its pixels swing by more than {FLASHING_SWING_LEVELS} "
                      f"levels under TAA in {measure} of the {len(under_taa)} sets of {len(HELD_STILLS)} out of "
-                     f"{len(HALL_STAIRS_STILLS)} stills, {of(under_smaa):.3%} under SMAA",
+                     f"{len(HALL_STAIRS_STILLS)} stills, {summary(under_smaa):.3%} under SMAA",
                      flashing, share_max, share_max, "{:.3%}")
 
 
@@ -942,7 +945,8 @@ def judge_known_stairs_fault():
         {name: limits[place] for name, (_, *limits) in STAIR_BOXES.items()} for place in range(3))
     judge_stair_swing(SWING_LEVELS, caps, dict.fromkeys(caps, STAIR_SWINGING_SHARE_MAX))
     judge_stair_swing(GLARING_SWING_LEVELS, glaring_caps, dict.fromkeys(glaring_caps, STAIR_GLARING_SHARE_MAX))
-    judge_flashing_hall_stairs(flashing_caps.pop(HALL_STAIRS))
+    hall_stairs_cap = flashing_caps.pop(HALL_STAIRS)
+    judge_flashing_hall_stairs(hall_stairs_cap)
     judge_stair_swing(FLASHING_SWING_LEVELS, flashing_caps, flashing_caps)
     shot, box = STAIR_STONE
     apart = colour_apart(shot, [box])
@@ -1161,7 +1165,7 @@ for shot in STILLS:
     judge_view_colour(shot)
 judge_fine_edged_tile()
 judge_sharpness()
-judge_no_repeats(HALL_STAIRS_STILLS)
+judge_no_repeats(HELD_STILLS)
 report_held_view()
 judge_held_view_swing(SWING_LEVELS, HELD_VIEW_SWINGING_SHARE_MAX)
 judge_held_view_swing(GLARING_SWING_LEVELS, HELD_VIEW_GLARING_SHARE_MAX)

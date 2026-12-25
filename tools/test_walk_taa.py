@@ -941,8 +941,8 @@ class TheLivePicturesTest(WalkTaaCase):
                                  r"| swing | mean colour,", line)]
         # 4 Rock City pairs, 3 colours, 4 stills' sharpness, the held view's difference and swing,
         # its swing over 20 levels, its worst tile over 8 and 20, the 4 views' colours by tile, the
-        # fine-edged tile, the known stairs fault's 4 boxes over 8, 20 and 60 (the hall stairs twice) and its stone, the sky
-        # and city, and 2 live pairs. Each of 2 moves: how far it moved, its 3 stills from the one at
+        # fine-edged tile, the known stairs fault's 4 boxes over 8, 20 and 60 (there the hall stairs
+        # twice) and its stone, the sky and city, and 2 live pairs. Each of 2 moves: how far it moved, its 3 stills from the one at
         # rest, its settled picture against SMAA's, its settled pair over 8 and 20 over the picture
         # and in the worst tile, and the tile colour of both settled pictures.
         self.assertEqual(len(measured), 61, output)
@@ -1080,6 +1080,10 @@ class TheLivePicturesTest(WalkTaaCase):
         result = self.walk(FAKE_FAULT="live-taa:repeated-opening")
 
         self.assert_fails_for_that_alone(result, "TAA's opening.* and opening-.* are pixel for pixel")
+
+    def test_two_later_stills_for_the_hall_stairs_may_be_alike(self):
+        # TAA's jitter comes round again every 8 pictures, so among twelve stills some share it.
+        self.good_walk(FAKE_FAULT="live-taa:same-opening-9-as-opening-5")
 
     def test_a_repeated_still_of_a_move_fails(self):
         for first, second in (("pan-after-1", "pan-after-2"), ("pan-settled", "pan-still"),
