@@ -149,7 +149,8 @@ const STONE_FAMILIES: [(&str, Laying); 12] = [
 
 /// The map families of stone that takes the lamps' light and nothing else: no weathering, joints or
 /// grain. The great stair's steps and the stone frames of the doors have their edges and wear in
-/// their own maps, and the owner liked them so by day.
+/// their own maps, and the owner liked them so by day. The doors' bronze leaves wear the frames' maps,
+/// so they take the light too.
 const AS_DRAWN_FAMILIES: [&str; 7] = [
     "step-stones",
     "great-door-near-stone",
@@ -1602,7 +1603,6 @@ mod tests {
                 Some(Laying::AsDrawn),
             ),
             ("modules/maps/great-door-near-stone-orm.ktx2", None),
-            ("modules/maps/great-door-near-bronze-colour.ktx2", None),
             (STEP_STONES, Some(Laying::AsDrawn)),
             ("modules/maps/step-stones-colour.png", Some(Laying::AsDrawn)),
             ("modules/maps/step-stones-mr.ktx2", None),

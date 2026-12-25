@@ -112,15 +112,15 @@ fn a_lamps_flame_follows_its_nodes_place_turn_and_scale() {
     }
 }
 
-/// Over how much height the shader ends the light (`ABOVE_SOFT_M` in `lamp_light.wesl`).
-const ABOVE_SOFT_M: f32 = 0.5;
-
 #[test]
 fn no_height_ends_a_wall_lamps_light_on_its_wall() {
     let table = table();
     let lamp = &table.kinds[kind("city-lamp-wall-near-")];
 
-    assert!(lamp.above_m - ABOVE_SOFT_M >= lamp.reach_m, "{lamp:?}");
+    assert!(
+        lamp.above_m - shader_number("ABOVE_SOFT_M") >= lamp.reach_m,
+        "{lamp:?}"
+    );
 }
 
 /// A root and the plugin's own systems, without a renderer.
