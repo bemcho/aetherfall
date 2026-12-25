@@ -4454,17 +4454,21 @@ class TowerDomes(DomesCity):
 class LooksThroughADome(unittest.TestCase):
     """How many of the 60 looks outward end on a dome's mesh."""
 
-    def closed(self, *triangles, material="Works | Bronze"):
+    def closed(self, *triangles, material="Works | Bronze", corner=None, **layout):
+        """`corner` replaces the last corner's number, `layout` changes how the numbers stand."""
         corners = [corner for triangle in triangles for corner in triangle]
         blob = struct.pack(f"<{3 * len(corners)}f", *itertools.chain(*corners))
-        indices = struct.pack(f"<{len(corners)}H", *range(len(corners)))
+        numbers = [*range(len(corners))]
+        if corner is not None:
+            numbers[-1] = corner
+        indices = struct.pack(f"<{len(corners)}H", *numbers)
         doc = {"materials": [{"name": material}],
                "bufferViews": [{"buffer": 0, "byteLength": len(blob)},
                                {"buffer": 0, "byteOffset": len(blob), "byteLength": len(indices)}],
                "accessors": [{"bufferView": 0, "componentType": 5126, "type": "VEC3",
                               "count": len(corners)},
                              {"bufferView": 1, "componentType": 5123, "type": "SCALAR",
-                              "count": len(corners)}]}
+                              "count": len(corners)} | layout]}
         mesh = {"primitives": [{"attributes": {"POSITION": 0}, "indices": 1, "material": 0}]}
         return release.closed_looks(doc, memoryview(blob + indices), mesh, "dome")
 
@@ -4494,6 +4498,15 @@ class LooksThroughADome(unittest.TestCase):
     def test_only_the_drum_is_looked_at(self):
         self.assertEqual(self.closed(*self.wall(1, 17, radius=2.9)), 0)
         self.assertEqual(self.closed(*self.wall(1, 17, radius=9.2)), 0)
+
+    def test_a_triangle_names_corners_that_are_there_in_the_known_layout(self):
+        wall = self.wall(1, 17)
+        with self.assertRaisesRegex(ValueError, "a triangle without a corner dome"):
+            self.closed(*wall, corner=6)
+        for layout in ({"componentType": 5125}, {"count": 9}, {"sparse": {}}):
+            with self.subTest(layout=layout), \
+                    self.assertRaisesRegex(ValueError, "triangle layout dome"):
+                self.closed(*wall, **layout)
 
     def test_glass_closes_none(self):
         self.assertEqual(self.closed(*self.wall(1, 17), material="Grove | Amber glass"), 0)
