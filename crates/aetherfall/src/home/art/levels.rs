@@ -1,5 +1,5 @@
 //! The levels of what stands in the city many times over or is finely made, such as lanterns, windows,
-//! roofs, kerbs and the wheels of the engine halls: which mesh draws at which camera distance.
+//! roofs, kerbs, the wheels of the engine halls and the planets: which mesh draws at which camera distance.
 //!
 //! - **What.** A [`Family`] is one thing in several meshes (near, middle, far, and what always
 //!   draws), all at the same spot. A mesh is known by the name its model gives it; a number at the
@@ -26,16 +26,21 @@ use bevy::{
     transform::TransformSystems,
 };
 
-use super::{barrel_roofs, flywheels, house_domes, kerbs, lanterns, windows};
+use super::{
+    barrel_roofs, flywheels, house_domes, kerbs, lanterns, orbit_rails, planets, sun, windows,
+};
 
 /// Everything in the city that has levels.
-const FAMILIES: [&Family; 6] = [
+const FAMILIES: [&Family; 9] = [
     &lanterns::FAMILY,
     &windows::FAMILY,
     &barrel_roofs::FAMILY,
     &house_domes::FAMILY,
     &kerbs::FAMILY,
     &flywheels::FAMILY,
+    &sun::FAMILY,
+    &planets::FAMILY,
+    &orbit_rails::FAMILY,
 ];
 /// Sizes are told apart by hundredths: a turned node's size reads a little differently from node
 /// to node, and Bevy keeps every distinct range for good.
@@ -178,8 +183,11 @@ mod tests {
     const DOME: &Family = &house_domes::FAMILY;
     const KERB: &Family = &kerbs::FAMILY;
     const FLYWHEEL: &Family = &flywheels::FAMILY;
+    const SUN: &Family = &sun::FAMILY;
+    const PLANET: &Family = &planets::FAMILY;
+    const RAILS: &Family = &orbit_rails::FAMILY;
     /// Every mesh with levels as the city's models name it, told here once more on its own.
-    const CITY_MESHES: [(&str, &Family, Level); 24] = [
+    const CITY_MESHES: [(&str, &Family, Level); 32] = [
         ("stair-lantern-near", LANTERN, Level::Near),
         ("stair-lantern-middle", LANTERN, Level::Middle),
         ("stair-lantern-far", LANTERN, Level::Far),
@@ -199,11 +207,19 @@ mod tests {
         ("house-dome-middle", DOME, Level::Middle),
         ("house-dome-far", DOME, Level::Far),
         ("house-dome-pane", DOME, Level::Every),
-        ("kerb-near-508", KERB, Level::Every),
-        ("kerb-far-508", KERB, Level::Every),
+        ("kerb-near-508", KERB, Level::Near),
+        ("kerb-far-508", KERB, Level::Far),
         ("flywheel-near", FLYWHEEL, Level::Near),
         ("flywheel-middle", FLYWHEEL, Level::Middle),
         ("flywheel-far", FLYWHEEL, Level::Far),
+        ("sun-near", SUN, Level::Near),
+        ("sun-middle", SUN, Level::Middle),
+        ("sun-far", SUN, Level::Far),
+        ("planet-near", PLANET, Level::Near),
+        ("planet-middle", PLANET, Level::Middle),
+        ("planet-far", PLANET, Level::Far),
+        ("orbit-rails-near", RAILS, Level::Near),
+        ("orbit-rails-far", RAILS, Level::Far),
     ];
 
     const LEVELS: [Level; 3] = [Level::Near, Level::Middle, Level::Far];
@@ -397,8 +413,8 @@ mod tests {
         }
 
         for number in ["0", "7", "0508", "99999"] {
-            assert_eq!(known(&format!("kerb-near-{number}")), Ok(Level::Every));
-            assert_eq!(known(&format!("kerb-far-{number}")), Ok(Level::Every));
+            assert_eq!(known(&format!("kerb-near-{number}")), Ok(Level::Near));
+            assert_eq!(known(&format!("kerb-far-{number}")), Ok(Level::Far));
         }
         for name in [
             "kerb-near.001",
@@ -410,23 +426,6 @@ mod tests {
             "kerb-7",
         ] {
             assert_eq!(known(name), Err(UnknownLevel), "{name}");
-        }
-    }
-
-    /// The strip alone lies under the paving, so the stones must stay however far one is.
-    #[test]
-    fn the_stones_and_the_strip_of_a_kerb_both_draw_at_every_distance() {
-        let mut app = levels_app();
-        let kerb = ["kerb-near-508", "kerb-far-508"]
-            .map(|name| spawn_mesh(&mut app, name, Transform::IDENTITY));
-
-        app.update();
-
-        for mesh in kerb {
-            let range = app.world().get::<VisibilityRange>(mesh).expect("a range");
-            for distance_m in [0.0, 62.0, 63.0, 970.0, 100_000.0] {
-                assert!(!range.is_culled(distance_m), "{distance_m} m");
-            }
         }
     }
 

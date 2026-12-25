@@ -397,36 +397,39 @@ fn the_shader_and_the_game_lay_the_map_out_alike() {
     assert_eq!((CELL_COLUMNS, CELL_ROWS), (493, 381));
 }
 
-/// The installed city's stair lanterns, the only lamps it has, or why there are none to read.
-fn installed_lanterns() -> Result<Vec<u8>, String> {
-    let city = std::env::var_os("AETHERFALL_CITY_DIR")
+/// The installed city's folder, if it is there.
+fn installed_city() -> Option<PathBuf> {
+    std::env::var_os("AETHERFALL_CITY_DIR")
         .map(PathBuf::from)
         .or_else(|| {
             let data = std::env::home_dir()?.join(".local/share/aetherfall");
             Some(data.join(crate::home::art::city::INSTALLED.folder_in_data))
         })
-        .ok_or("no home folder")?;
-    let model = city.join("modules/detail/stair-lanterns.glb");
-    fs::read(&model).map_err(|error| format!("{}: {error}", model.display()))
+        .filter(|city| city.is_dir())
+}
+
+/// The `N` numbers a node has under `key`, or `or` where it has none.
+fn numbers<const N: usize>(node: &serde_json::Value, key: &str, or: [f32; N]) -> [f32; N] {
+    std::array::from_fn(|at| {
+        node[key][at]
+            .as_f64()
+            .map_or(or[at], |number| number as f32)
+    })
 }
 
 /// The lights of the lamps in a model of the city.
 fn flames_in(glb: &[u8], table: &LampTable) -> Vec<Flame> {
     let length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
     let json: serde_json::Value = serde_json::from_slice(&glb[20..20 + length]).unwrap();
-    let numbers = |node: &serde_json::Value, key: &str, or: f32| {
-        [0, 1, 2].map(|axis| node[key][axis].as_f64().map_or(or, |number| number as f32))
-    };
     let nodes = json["nodes"].as_array().expect("nodes");
     nodes
         .iter()
         .filter_map(|node| {
             let kind = table.kind_of(node["name"].as_str()?)?;
-            // No lamp leans, and its flame stands over its foot: a turn moves nothing.
             let place = Transform {
-                translation: numbers(node, "translation", 0.0).into(),
-                scale: numbers(node, "scale", 1.0).into(),
-                ..default()
+                translation: numbers(node, "translation", [0.0; 3]).into(),
+                rotation: Quat::from_array(numbers(node, "rotation", [0.0, 0.0, 0.0, 1.0])),
+                scale: numbers(node, "scale", [1.0; 3]).into(),
             };
             Some(Flame {
                 at: place.transform_point(table.kinds[kind].flame),
@@ -438,14 +441,29 @@ fn flames_in(glb: &[u8], table: &LampTable) -> Vec<Flame> {
 
 #[test]
 fn the_installed_lamps_lie_inside_the_map_and_no_cell_lacks_one_that_reaches_it() {
-    let glb = match installed_lanterns() {
-        Ok(glb) => glb,
-        Err(reason) => return eprintln!("skipped: {reason}"),
+    let Some(city) = installed_city() else {
+        return eprintln!("skipped: no city is installed");
     };
     let table = table();
     let grid = Grid::of_root(Vec3::ZERO);
-    let flames = flames_in(&glb, &table);
-    assert!(!flames.is_empty(), "no lamp was read");
+    let flames: Vec<Flame> = ["city-lamps", "stair-lanterns"]
+        .into_iter()
+        .flat_map(|part| {
+            let model = city.join(format!("modules/detail/{part}.glb"));
+            let glb = fs::read(&model).unwrap_or_else(|error| panic!("{model:?}: {error}"));
+            flames_in(&glb, &table)
+        })
+        .collect();
+    for (node, lamps) in [
+        ("city-lamp-street-near-", 202),
+        ("city-lamp-head-near-", 52),
+        ("city-lamp-bridge-near-", 10),
+        ("stair-lantern-near-", 54),
+        ("stair-lantern-head-near-", 33),
+    ] {
+        let of_the_kind = flames.iter().filter(|flame| flame.kind == kind(node));
+        assert_eq!(of_the_kind.count(), lamps, "{node}");
+    }
 
     let inside = |flame: &&Flame| grid.holds(flame.at.xz(), table.kinds[flame.kind].reach_m);
 

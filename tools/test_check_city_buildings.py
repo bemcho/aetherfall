@@ -223,9 +223,9 @@ class CanalOfMovedNodes(unittest.TestCase):
 
 
 class InstalledRelease(unittest.TestCase):
-    def test_the_installed_r10_passes_the_canal_check(self):
+    def test_the_installed_r11_passes_the_canal_check(self):
         data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-        city = data / "aetherfall/release-2c4e6706-r10/city"
+        city = data / "aetherfall/release-2c4e6706-r11/city"
         if not city.is_dir():
             self.skipTest(f"private city missing: {city}")
         output = io.StringIO()
@@ -243,18 +243,18 @@ class Pins(unittest.TestCase):
         self.assertEqual(check_city_buildings.CONTROL.register_path, "release-51e4bd78/parts.json")
         self.assertEqual(check_city_buildings.CONTROL.parts, 190)
 
-    def test_the_canal_check_reads_the_installed_r10_ktx2_and_its_one_flow_file(self):
+    def test_the_canal_check_reads_the_installed_r11_ktx2_and_its_one_flow_file(self):
         canal = check_city_buildings.CANAL
-        self.assertEqual(canal.placement, "32b2bc2bbbdeac680dd4b5d2399851604abf190e02bdfe08a2ee8ba807b80244")
-        self.assertEqual(canal.register, "e06948a85fa4eed3404a6fbe8a2407154a1a8913e667b0a78b846a0ae73a0b2c")
+        self.assertEqual(canal.placement, "e842dfea72461a79a60d1987a3f71b30e27078f7590301acb0a2a74083d82a76")
+        self.assertEqual(canal.register, "58259e1f71a13ccfcbd79d6441222b4de651d4f17bc1b70eb9c93f172713596d")
         self.assertEqual(canal.register_path, "release-2c4e6706/parts.json")
-        self.assertEqual(canal.parts, 196)
+        self.assertEqual(canal.parts, 200)
         self.assertEqual((canal.flow_bytes, canal.flow),
                          (3_572_996, "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58"))
         self.assertEqual((canal.placement, canal.register, canal.flow),
-                         (full_release.R10_KTX2.pins["threshold/placement.json"],
-                          full_release.R10_KTX2.register,
-                          full_release.R10_KTX2.pins["water/flow.glb"]))
+                         (full_release.R11_KTX2.pins["threshold/placement.json"],
+                          full_release.R11_KTX2.register,
+                          full_release.R11_KTX2.pins["water/flow.glb"]))
         self.assertNotIn("replaced", check_city_buildings.Release._fields)
 
 

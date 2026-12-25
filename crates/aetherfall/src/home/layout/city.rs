@@ -162,7 +162,7 @@ pub(super) mod paired {
     };
 
     pub(super) const RC09_PINS: ReleasePins<'static> = ReleasePins {
-        table_pin: "5a5a67acad06560eed893ff22d9055d8636226c9c66f99828a5afdb870accecf",
+        table_pin: "edbefa09214dc6404f61066fc49d3fb6ff1218a3838d04d973f63b2c5b3f7093",
         heights_pin: "9c9e82f7c53e113a714d51e49fbf792aacc246042755d293ee56c1644c67f6a6",
         floor: &RC09_FLOOR,
     };
@@ -1123,7 +1123,7 @@ mod release_tests {
     // or private files belong in a checkout, and this test never writes to the given folders.
     // The live loader on the installed release folder, and its refusal of the control's files.
     #[test]
-    #[ignore = "requires --skip rc09-dir=<release-2c4e6706-r10/city folder> and --skip city-dir=<51e4bd78 folder>"]
+    #[ignore = "requires --skip rc09-dir=<release-2c4e6706-r11/city folder> and --skip city-dir=<51e4bd78 folder>"]
     fn private_installed_layout_loads_through_the_live_loader_and_the_control_does_not() {
         let rc09_dir = private_dir("rc09-dir");
         let (_, heights) = private_pair(&rc09_dir, &rc09_dir);

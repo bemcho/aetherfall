@@ -2661,7 +2661,7 @@ mod tests {
         /// The great stair's worn steps have a second texture coordinate, for their roughness. Rock
         /// says with one where its picture jumps and where moss grows.
         #[test]
-        fn stone_as_drawn_gets_the_lamps_light_alone_with_a_second_coordinate_too() {
+        fn stone_as_drawn_reaches_no_rock_noise_or_grain_with_a_second_coordinate_either() {
             const ROCK_WORDS: [&str; 3] = ["seamless_rock", "mossy", "patch_share"];
             let as_drawn = [AS_DRAWN_DEF, lamp_light::SHADER_DEF];
             for mesh in [&[][..], &[JUMPS_DEF][..]] {
@@ -2763,7 +2763,8 @@ mod tests {
             }
         }
 
-        /// Set on a mesh that says how near the next jump of its rock's picture is.
+        /// Set on a mesh with a second coordinate: on rock how near the next jump of its picture is,
+        /// on the step stones a coordinate of their own maps.
         const JUMPS_DEF: &str = "VERTEX_UVS_B";
 
         /// Names of `lamp_light.wesl` that neither the stone nor Bevy has any like.

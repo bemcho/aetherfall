@@ -31,16 +31,19 @@ mod art {
     pub(super) mod look;
     pub(super) mod metal;
     pub(super) mod motion;
+    mod orbit_rails;
     #[cfg(test)]
     #[expect(
         dead_code,
         reason = "pilot preparation and live LOD updates await the retained baseline"
     )]
     mod pilot;
+    mod planets;
     pub(super) mod registration;
     pub(super) mod sky;
     #[path = "weather/storm.rs"]
     pub(super) mod storm;
+    mod sun;
     pub(super) mod surface;
     pub(super) mod turning;
     pub(super) mod water;
