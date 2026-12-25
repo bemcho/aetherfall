@@ -16,7 +16,8 @@ Each picture holds two by two places of a square: place P is in picture P // 4, 
 rows of five, in the same order. A height is low + code * step, with low and step of its square and
 kind in the index; the code 65535 says nothing is there.
 
-sun-record.json, written last, is the index: its format number is 1.
+sun-record.json, written last, is the index: its format number is 1. Its ground_models lists the
+files of the finer models that threw shade, with their SHA-256.
 """
 
 from __future__ import annotations
@@ -161,6 +162,7 @@ def index_of(squares: Squares, pictures: list[dict]) -> dict:
                  "rows": "up the sun plane"},
         "pose": described["pose"],
         "wind": described["wind"],
+        "ground_models": described["ground_models"],
         "nothing": NOTHING,
         "pictures": pictures,
         "squares": squares.entries,

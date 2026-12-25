@@ -16,6 +16,10 @@ an edge than EDGE_LIMITS allows passes: at least 3 % of it for leaves and plants
 stands, more where neighbours inside differ often. So a small plant that is missing, or plants that
 are shifted a little, may not be seen.
 
+A record may have its shade from finer models than the game draws. The checker has not their files:
+it takes the index's list of them for the inputs' sum as recorded, says which they are, and cannot
+check them.
+
 Nothing is written. Needs NumPy and, for cut-out pictures, Pillow.
 """
 
@@ -110,6 +114,7 @@ INDEX_SHAPE = {
     "grid": {"corner_m": Many(A_NUMBER, count=2), "cell_m": A_NUMBER, "fine": GRAIN_SHAPE,
              "coarse": GRAIN_SHAPE},
     "pictures": Many({"file": str, "sha256": str}),
+    "ground_models": Many({"name": str, "sha256": str}),
     "squares": Many(SQUARE_SHAPE, at_most=pack.SQUARES_AT_MOST),
 }
 
@@ -293,7 +298,8 @@ def city_faults(packed: Packed, release: Path):
         return
     for number, square in enumerate(packed.squares):
         try:
-            plan = record.plan_square(city, packed.cells[number], packed.form, packed.index["pose"])
+            plan = record.plan_square(city, packed.cells[number], packed.form, packed.index["pose"],
+                                      packed.index["ground_models"])
         except (record.RecordError, ReleaseError, OSError, ValueError, KeyError) as error:
             yield f"square {name_of(square)}: {error}"
             continue
@@ -422,13 +428,23 @@ def faults(folder: Path, release: Path, form: record.Form = record.FULL_FORM,
     return found
 
 
+def finer_sources(folder: Path) -> list[str]:
+    """From which finer models the shade was made, a line each."""
+    try:
+        listed = Packed(folder).index["ground_models"]
+    except Unreadable:
+        return []
+    return [f"shade from the finer file {entry['name']}, SHA-256 {entry['sha256']}, which is not "
+            f"checked" for entry in listed]
+
+
 def main(argv: list[str], form: record.Form = record.FULL_FORM) -> int:
     parser = argparse.ArgumentParser(description="Check a packed record of the sun's shadows.")
     parser.add_argument("record", type=Path, metavar="RECORD")
     parser.add_argument("release", type=Path, metavar="CITY_RELEASE")
     arguments = parser.parse_args(argv)
     found = faults(arguments.record, arguments.release, form)
-    for one in found:
+    for one in (*finer_sources(arguments.record), *found):
         print(one)
     if not found:
         print(f"{arguments.record}: no fault")

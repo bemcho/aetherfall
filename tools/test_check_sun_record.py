@@ -58,6 +58,7 @@ class Checked(unittest.TestCase):
 
     city = staticmethod(level_city)
     cells = CELLS
+    finer: dict = {}  # The files of --ground-models; none without the option.
 
     @classmethod
     def setUpClass(cls):
@@ -65,7 +66,8 @@ class Checked(unittest.TestCase):
         folder = Path(cls.scratch.name)
         cls.release = cls.city().write(folder / "release")
         with redirect_stderr(io.StringIO()):
-            record.record(cls.release, folder / "record", cls.cells, "mean", 4, FORM)
+            record.record(cls.release, folder / "record", cls.cells, "mean", 4, FORM,
+                          city_of_tests.finer_folder(folder / "finer", cls.finer))
         cls.whole = folder / "packed"
         pack.pack(folder / "record", cls.whole)
 
@@ -171,6 +173,32 @@ class SquaresOneAboveTheOther(Checked):
                     self.fresh_copy()
                     self.spoil_seam(name, grain=grain, axis=1)
                     self.assert_fault(f"squares 0,0 and 0,1 do not meet in {name} of the {grain}")
+
+
+class ShadeFromFinerModels(Checked):
+    finer = {"crown.glb": ragged_crown().models["close"]}
+
+    def test_a_good_record_has_no_fault_and_the_finer_files_are_said(self):
+        with redirect_stdout(io.StringIO()) as said:
+            code = check.main([str(self.packed), str(self.release)], FORM)
+        self.assertEqual(code, 0)
+        digest = hashlib.sha256(self.finer["crown.glb"]).hexdigest()
+        self.assertIn(f"crown.glb, SHA-256 {digest}, which is not checked", said.getvalue())
+        self.assertIn("no fault", said.getvalue())
+
+    def test_a_list_that_is_not_the_one_of_the_record(self):
+        for name, listed in (("another file", [{"name": "crown.glb", "sha256": "0" * 64}]),
+                             ("no file", [])):
+            with self.subTest(name):
+                self.fresh_copy()
+                self.index["ground_models"] = listed
+                self.write_index()
+                self.assert_fault("square 0,0: the city")
+
+    def test_an_index_without_the_list(self):
+        del self.index["ground_models"]
+        self.write_index()
+        self.assert_fault("ground_models")
 
 
 class Faults(Checked):

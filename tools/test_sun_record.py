@@ -464,11 +464,66 @@ def swayed_city():
                 {"ivy": ivy_species(), "herb": herb_species()})
 
 
+# ---- the city of the finer ground models ---------------------------------------------------------
+
+# Where the middle of each crown lies in the sun plane, and the plant's own height.
+CROWNS = {"tall": ((28.9, 19.4), 3.0), "small": ((30.5, 19.4), 1.9), "two": ((28.9, 20.6), 2.0)}
+CROWN_HALF, SLIT_HALF = 0.5, 0.05
+
+
+def strip(west, east, half=CROWN_HALF):
+    """A level part of a leaf in mesh units, from `west` to `east`, a metre over the root."""
+    a, b = (west, 1.0, -half), (east, 1.0, -half)
+    c, d = (east, 1.0, half), (west, 1.0, half)
+    return np.array([a, d, c, a, c, b])
+
+
+def crown_model():
+    return upright(leaf_quad(CROWN_HALF, 1.0))
+
+
+def slit_model(half=CROWN_HALF, **extra):
+    """The crown with a slit along its middle, its sides `half` from it."""
+    return upright(np.concatenate([strip(-half, -SLIT_HALF), strip(SLIT_HALF, half)]), **extra)
+
+
+def crown_species():
+    return Species({"close": crown_model(), "detail": crown_model()}, 0.71, 0.0, 1.0)
+
+
+def crown_plant(name, species="crown"):
+    u_v, high = CROWNS[name]
+    return plant(species, rooted_under(u_v, high), high=high, ident=name)
+
+
+def crown_city(*names, species=("crown",)):
+    plants = [crown_plant(name) for name in names or CROWNS]
+    return City({"town": glb(Piece(FLOOR))}, plants, {name: crown_species() for name in species})
+
+
+def finer_folder(folder: Path, files: dict):
+    """The folder of finer models that holds `files`; None, as without the option, for none."""
+    if not files:
+        return None
+    write_files(folder, files)
+    return folder
+
+
+def beside_the_slit(name, east):
+    """The sun plane's (u, v) of the middle of the point `east` mesh metres from a crown's middle,
+    and the crown's height."""
+    u_v, high = CROWNS[name]
+    u, v = at(*u_v, high) @ RIGHT + east * RIGHT[0], at(*u_v, high) @ UP + east * UP[0]
+    return place_of(*point_at(u, v)), high
+
+
 class Recorded(unittest.TestCase):
     """One record of the made-up city, shared by the tests that only read it."""
 
     city = staticmethod(made_up_city)
     pose = "mean"
+    cells = CELLS
+    finer: dict = {}  # The files of --ground-models; none without the option.
 
     @classmethod
     def setUpClass(cls):
@@ -476,7 +531,9 @@ class Recorded(unittest.TestCase):
         cls.folder = Path(cls.scratch.name)
         cls.release = cls.city().write(cls.folder / "release")
         cls.out = cls.folder / "record"
-        cls.outcomes = record.record(cls.release, cls.out, CELLS, cls.pose, 4, FORM)
+        cls.ground_models = finer_folder(cls.folder / "finer", cls.finer)
+        cls.outcomes = record.record(cls.release, cls.out, cls.cells, cls.pose, 4, FORM,
+                                     cls.ground_models)
 
     @classmethod
     def tearDownClass(cls):
@@ -860,9 +917,13 @@ class ScratchCity(unittest.TestCase):
         self.folder = Path(scratch.name)
         self.out = self.folder / "record"
 
-    def record(self, city: City, cells=CELLS):
+    def record(self, city: City, cells=CELLS, finer: dict | None = None):
         self.release = city.write(self.folder / "release")
-        return record.record(self.release, self.out, cells, "mean", 4, FORM)
+        ground_models = None
+        if finer:
+            shutil.rmtree(self.folder / "finer", ignore_errors=True)
+            ground_models = finer_folder(self.folder / "finer", finer)
+        return record.record(self.release, self.out, cells, "mean", 4, FORM, ground_models)
 
 
 class TakenUpAgain(ScratchCity):
@@ -1008,6 +1069,181 @@ class Refusals(ScratchCity):
         self.assertEqual(result.returncode, 1)
         self.assertIn("no-such-compiler", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
+
+
+# ---- finer models for the shade on the ground ----------------------------------------------------
+
+
+class FinerGroundModels(Recorded):
+    city = staticmethod(crown_city)
+    pose = "still"
+    cells = ((0, 0),)
+    finer = {"crown.glb": slit_model()}
+
+    def assert_shade_and_leaf(self, name, east, share):
+        (u, v), high = beside_the_slit(name, east)
+        self.assertAlmostEqual(self.share("plants", u, v), share, delta=0.03)
+        self.assertAlmostEqual(self.value("leaf", u, v), at(u, v, high) @ TO_SUN, delta=0.01)
+
+    def test_the_plants_share_shows_the_slit_and_the_leaf_does_not(self):
+        self.assert_shade_and_leaf("tall", 0.0, 1.0)
+
+    def test_beside_the_slit_the_finer_model_shades(self):
+        self.assert_shade_and_leaf("tall", 0.25, 0.0)
+
+    def test_the_share_over_the_slits_edge_is_as_counted(self):
+        root = rooted_under(*CROWNS["tall"])
+        corners = np.concatenate([strip(-CROWN_HALF, -SLIT_HALF), strip(SLIT_HALF, CROWN_HALF)])
+        corners = corners * (1.0, CROWNS["tall"][1], 1.0) + root
+        for east in (0.035, 0.05, 0.065):
+            with self.subTest(east=east):
+                (u, v), _ = beside_the_slit("tall", east)
+                counted = share_of_sun(u, v, surfaces_under(u, v, FLOOR)[0], corners)
+                self.assertAlmostEqual(self.share("plants", u, v), counted, delta=0.03)
+
+    def test_a_plant_under_two_metres_is_shaded_by_its_drawn_model(self):
+        self.assert_shade_and_leaf("small", 0.0, 0.0)
+
+    def test_a_plant_of_two_metres_is_shaded_by_its_finer_model(self):
+        self.assert_shade_and_leaf("two", 0.0, 1.0)
+
+    def test_the_record_and_the_packed_index_list_each_finer_file_with_its_sum(self):
+        listed = [{"name": "crown.glb", "sha256": sha256(self.finer["crown.glb"])}]
+        described = json.loads((self.out / record.RECORD).read_text())
+        self.assertEqual(described["ground_models"], listed)
+        self.assertEqual(pack.pack(self.out, self.folder / "packed")["ground_models"], listed)
+
+
+class AllButThePlantsShare(ScratchCity):
+    def values(self, files: dict) -> dict:
+        """The bytes of every recorded value of the crowns' city with these finer files."""
+        self.record(crown_city(), [(0, 0)], files)
+        folder = record.square_folder(self.out, (0, 0))
+        return {path.relative_to(folder).as_posix(): path.read_bytes()
+                for path in sorted(folder.glob("*/*"))}
+
+    def test_a_finer_model_changes_only_the_plants_share(self):
+        without = self.values({})
+        with_slit = self.values({"crown.glb": slit_model()})
+        self.assertEqual({name for name in without if without[name] != with_slit[name]},
+                         {"fine/plants.u8", "coarse/plants.u8"})
+
+    def test_the_drawn_model_as_finer_one_gives_the_bytes_of_a_run_without_the_option(self):
+        without = self.values({})
+        self.assertEqual(self.values({"crown.glb": crown_model()}), without)
+
+    def test_without_the_option_the_list_is_empty(self):
+        self.record(crown_city(), [(0, 0)])
+        self.assertEqual(json.loads((self.out / record.RECORD).read_text())["ground_models"], [])
+
+
+class TheFinerFilesTakenUpAgain(ScratchCity):
+    def two_species(self):
+        city = crown_city(species=("crown", "other"))
+        city.plants = [crown_plant("tall"),
+                       plant("other", rooted_under((33.6, 20.0), 3.0), high=3.0)]
+        return city
+
+    def test_a_changed_finer_file_records_only_the_squares_that_use_it(self):
+        city = self.two_species()
+        files = {"crown.glb": slit_model(), "other.glb": slit_model()}
+        self.record(city, finer=files)
+        self.assertEqual(self.record(city, finer=files),
+                         [((0, 0), "unchanged"), ((1, 0), "unchanged")])
+        self.assertEqual(self.record(city, finer={**files, "other.glb": crown_model()}),
+                         [((0, 0), "unchanged"), ((1, 0), "recorded")])
+
+    def test_a_file_that_only_small_plants_could_use_records_nothing_again(self):
+        self.record(crown_city("small"), [(0, 0)])
+        self.assertEqual(self.record(crown_city("small"), [(0, 0)], {"crown.glb": slit_model()}),
+                         [((0, 0), "unchanged")])
+
+
+class FinerModelsRefused(ScratchCity):
+    def assert_refused(self, files: dict, words: str, error=record.GroundModelError, city=None):
+        with self.assertRaisesRegex(error, words):
+            self.record(city or crown_city("tall"), [(0, 0)], files)
+        self.assertFalse(self.out.exists())
+
+    def test_a_model_that_is_too_wide_is_named_with_the_numbers(self):
+        self.assert_refused({"crown.glb": slit_model(0.52)},
+                            r"crown.glb.*\(-0\.520.*\(0\.520.*\(-0\.500.*\(0\.500.*0\.010")
+
+    def test_a_box_within_a_hundredth_of_the_height_is_taken(self):
+        self.record(crown_city("tall"), [(0, 0)], {"crown.glb": slit_model(0.508)})
+
+    def test_a_name_that_is_no_species_of_the_city(self):
+        self.assert_refused({"ghost.glb": slit_model()}, "ghost.glb.*no species")
+
+    def test_a_finer_model_of_soil(self):
+        self.assert_refused({"bed-earth-a.glb": slit_model()}, "bed-earth-a.glb.*soil",
+                            city=made_up_city())
+
+    def test_a_folder_that_holds_no_model(self):
+        self.assert_refused({"crown.gltf": b""}, "no finer model")
+
+    def test_a_model_that_is_not_in_the_games_form(self):
+        leaf = leaf_quad(CROWN_HALF, 1.0)
+        for words, data in (
+                ("one mesh", glb(Piece(leaf, weights=np.ones((6, 2))),
+                                 Piece(leaf, weights=np.ones((6, 2))))),
+                ("bend weights", glb(Piece(leaf))),
+                ("moves", slit_model(translation=(0.0, 0.1, 0.0)))):
+            with self.subTest(words):
+                self.assert_refused({"crown.glb": data}, f"crown.glb.*{words}")
+
+    def test_a_finer_model_inside_the_release(self):
+        release_folder = crown_city("tall").write(self.folder / "release")
+        finer = release_folder / "gardens/species/close"
+        with self.assertRaisesRegex(record.GroundModelError, "inside the release"):
+            record.record(release_folder, self.out, [(0, 0)], "mean", 4, FORM, finer)
+        linked = self.folder / "linked"
+        linked.mkdir()
+        (linked / "crown.glb").symlink_to(finer / "crown.glb")
+        with self.assertRaisesRegex(record.GroundModelError, "inside the release"):
+            record.record(release_folder, self.out, [(0, 0)], "mean", 4, FORM, linked)
+
+    def test_the_command_line_takes_the_folder_and_says_what_is_wrong(self):
+        release_folder = crown_city("tall").write(self.folder / "release")
+        finer = finer_folder(self.folder / "finer", {"ghost.glb": slit_model()})
+        with redirect_stderr(io.StringIO()) as said:
+            code = record.main([str(release_folder), str(self.out), "--ground-models", str(finer)])
+        self.assertEqual(code, 1)
+        self.assertIn("ghost.glb", said.getvalue())
+
+
+def cut_slit_model():
+    """A crown of one quad that its picture cuts: its west half is clear."""
+    material = {"name": "leaf", "alphaMode": "MASK", "doubleSided": True}
+    return upright(leaf_quad(CROWN_HALF, 1.0), material=material, uv=left_half_uv(),
+                   picture="maps/finer.ktx2")
+
+
+class ACutOutFinerModel(ScratchCity):
+    files = {"crown.glb": cut_slit_model(), "maps/finer.ktx2": ktx2_left_half_clear()}
+
+    def test_it_is_cut_by_the_picture_beside_it_which_is_listed_too(self):
+        self.record(crown_city("tall"), [(0, 0)], self.files)
+        plants = record.read_surfaces(record.square_folder(self.out, (0, 0)), "fine",
+                                      SIDE)["plants"]
+        for east, share in ((-0.25, 255), (0.25, 0)):
+            with self.subTest(east=east):
+                (u, v), _ = beside_the_slit("tall", east)
+                column, row = point_at(u, v)
+                self.assertEqual(plants[row, column], share)
+        listed = json.loads((self.out / record.RECORD).read_text())["ground_models"]
+        self.assertEqual(listed, [{"name": name, "sha256": sha256(data)}
+                                  for name, data in sorted(self.files.items())])
+
+    def test_a_changed_picture_records_again(self):
+        self.record(crown_city("tall"), [(0, 0)], self.files)
+        changed = {**self.files, "maps/finer.ktx2": ktx2_left_half_clear(16, 8)}
+        self.assertEqual(self.record(crown_city("tall"), [(0, 0)], changed),
+                         [((0, 0), "recorded")])
+
+    def test_a_missing_picture_is_an_error_that_names_it(self):
+        with self.assertRaisesRegex(release.CutOutError, "finer.ktx2"):
+            self.record(crown_city("tall"), [(0, 0)], {"crown.glb": cut_slit_model()})
 
 
 # ---- the pictures -------------------------------------------------------------------------------
