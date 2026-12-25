@@ -8,8 +8,9 @@
 
 use super::levels::{Family, Level};
 
-/// The middle level's parts lie up to 7.5 cm beside the near one's and the far one's up to 13 cm
-/// beside those, each less than a drawn point from here on at 1440 lines and a render scale of 2.
+/// Of the full-size dome, 7.7 m from its middle to its rim, low or steep: the middle level's parts lie
+/// within 8.5 cm of the near one's, and the far one's within 13.5 cm of those, but for one part in a
+/// thousand. That is less than a drawn point from here on at 1440 lines and a render scale of 2.
 pub(super) const FAMILY: Family = Family {
     prefix: "house-dome-",
     meshes: &[
@@ -18,6 +19,6 @@ pub(super) const FAMILY: Family = Family {
         ("far", Level::Far),
         ("pane", Level::Every),
     ],
-    middle_from_m: 260.0,
-    far_from_m: 460.0,
+    middle_from_m: 300.0,
+    far_from_m: 480.0,
 };
