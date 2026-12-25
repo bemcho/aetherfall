@@ -14,6 +14,7 @@ mod art {
     pub(super) mod gardens;
     pub(super) mod glow;
     pub(super) mod hall_lights;
+    mod house_domes;
     pub(super) mod lanterns;
     #[cfg_attr(
         not(test),
