@@ -38,7 +38,10 @@ use super::{
     tiers::{
         Finest, SizeClass, ViewLines, ended_by, gone_to_its_far_shape, projected_size, tier_ranges,
     },
-    wind::{BREEZE, GardenMaterial, WindUniform, farthest_bend_share, garden_material},
+    wind::{
+        BREEZE, GardenMaterial, WindUniform, blending_in_shadow_maps, farthest_bend_share,
+        garden_material,
+    },
 };
 use crate::home::art::city::{GARDENS_SOURCE, HeldForFirstPicture};
 
@@ -389,6 +392,7 @@ fn species_meshes(
     materials: &mut Assets<GardenMaterial>,
 ) -> SpeciesMeshes {
     let file = species_asset(tier, species);
+    let plain = garden_material(StandardMaterial::default(), wind, clock);
     SpeciesMeshes {
         mesh: server.load(
             GltfAssetLabel::Primitive {
@@ -398,7 +402,11 @@ fn species_meshes(
             .from_asset(file.clone()),
         ),
         surface: server.load(file.with_label(surface_label())),
-        material: materials.add(garden_material(StandardMaterial::default(), wind, clock)),
+        material: materials.add(if CLOSE_MESH_FOR_NEAR_VIEWS.contains(&species) {
+            blending_in_shadow_maps(plain)
+        } else {
+            plain
+        }),
         leaf_light: 0.0,
         full_glow: LinearRgba::BLACK,
         adopted: false,

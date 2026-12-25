@@ -40,7 +40,7 @@ import bevy_pbr::render::{
 @if(!PREPASS_PIPELINE) import bevy_pbr::decal::clustered::apply_decals;
 @if(!PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
-@if(BINDLESS) import bevy_pbr::render::mesh_bindings::mesh;
+@if(BINDLESS || BLENDED_SHADOW) import bevy_pbr::render::mesh_bindings::mesh;
 @if(BINDLESS) import bevy_render::bindless::bindless_textures_2d;
 
 // `WindUniform` of wind.rs.
@@ -314,13 +314,20 @@ fn placed_vertex(vertex_in: Vertex) -> VertexOutput {
 @if(VISIBILITY_RANGE_DITHER)
     out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(
         vertex_in.instance_index, world_from_local[3]);
+@if(BLENDED_SHADOW) {
+    // A mesh without a range, such as a plant's stand-in, is drawn whole. Bevy never asks for its
+    // level, and would get one at which nothing is drawn.
+    if (mesh[vertex_in.instance_index].flags & 0xffffu) == 0xffffu {
+        out.visibility_range_dither = 0;
+    }
+}
 
     return out;
 }
 
 // The depth-only prepass's fragment, which wind.rs gives a crossfading plant: the main pass's
 // dithered discards, and a masked surface's alpha cut as Bevy's own fallback makes it.
-@if(PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER && !PREPASS_FRAGMENT)
+@if(PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER && !PREPASS_FRAGMENT && !BLENDED_SHADOW)
 @fragment
 fn fragment(in: VertexOutput) {
     pbr_functions::visibility_range_dither(in.position, in.visibility_range_dither);
@@ -369,26 +376,33 @@ fn is_thinned_away(texel: vec4<f32>, tag: u32) -> bool {
     return empty_texels(tag) + threshold >= MAP_STEPS;
 }
 
-@if(PREPASS_PIPELINE && THINNED_SHADOW)
-fn thin_the_shadow(in: VertexOutput) {
-    if is_thinned_away(in.position, mesh_functions::get_tag(in.instance_index)) {
-        discard;
+// Discards what a plant leaves empty in a shadow map: while its mesh changes, the other mesh's
+// texels, in the same dots as in the picture; while its shadow is on its way, those of its tag.
+@if(PREPASS_PIPELINE && (THINNED_SHADOW || BLENDED_SHADOW))
+fn leave_texels_empty(in: VertexOutput) {
+    @if(BLENDED_SHADOW)
+    pbr_functions::visibility_range_dither(in.position, in.visibility_range_dither);
+    @if(THINNED_SHADOW) {
+        if is_thinned_away(in.position, mesh_functions::get_tag(in.instance_index)) {
+            discard;
+        }
     }
     pbr_prepass_functions::prepass_sample_color_and_alpha_discard(in);
 }
 
-// The shadow maps' fragment, which wind.rs gives a plant whose shadow is on its way.
-@if(PREPASS_PIPELINE && THINNED_SHADOW && !UNCLIPPED_DEPTH_ORTHO_EMULATION)
+// The shadow maps' fragment, which wind.rs gives a plant whose shadow is on its way or whose meshes
+// change slowly.
+@if(PREPASS_PIPELINE && (THINNED_SHADOW || BLENDED_SHADOW) && !UNCLIPPED_DEPTH_ORTHO_EMULATION)
 @fragment
 fn fragment(in: VertexOutput) {
-    thin_the_shadow(in);
+    leave_texels_empty(in);
 }
 
 // The same on a card without unclipped depth: the depth is written here, as Bevy's fragment would.
-@if(PREPASS_PIPELINE && THINNED_SHADOW && UNCLIPPED_DEPTH_ORTHO_EMULATION)
+@if(PREPASS_PIPELINE && (THINNED_SHADOW || BLENDED_SHADOW) && UNCLIPPED_DEPTH_ORTHO_EMULATION)
 @fragment
 fn fragment(in: VertexOutput) -> @builtin(frag_depth) f32 {
-    thin_the_shadow(in);
+    leave_texels_empty(in);
     return in.unclipped_depth;
 }
 
