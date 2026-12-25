@@ -11,10 +11,12 @@ mod art {
     mod assets;
     pub(super) mod barrel_roofs;
     pub(super) mod city;
+    mod flywheels;
     pub(super) mod gardens;
     pub(super) mod glow;
     pub(super) mod hall_lights;
     mod house_domes;
+    mod kerbs;
     pub(super) mod lamp_light;
     pub(super) mod lanterns;
     #[cfg_attr(

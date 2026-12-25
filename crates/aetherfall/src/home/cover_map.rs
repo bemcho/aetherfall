@@ -13,8 +13,7 @@
 //! A node that turns (`art/turning.rs`) is not taken in the pose its file holds it in but as the
 //! round space it sweeps over a whole turn, so the map stands for every angle of it.
 //!
-//! Of the levels of a lantern or a window (`art/levels.rs`), which stand in one place, one alone is
-//! read.
+//! Of the levels of one thing (`art/levels.rs`), which stand in one place, one alone is read.
 //!
 //! `ground.rs` keeps from the same reading where the island ends a look.
 
@@ -1671,6 +1670,24 @@ mod tests {
     }
 
     #[test]
+    fn of_the_levels_under_a_turning_node_the_far_one_alone_is_swept() {
+        let turning = TurningParts::about(&[("wheel", Vec3::Z)]);
+        let swept = |mesh_name: &str, nodes: &str| {
+            let glb = glb_with_mesh_named(mesh_name, nodes);
+            let mut faces = Vec::new();
+            add_faces(&glb, Affine3A::IDENTITY, &turning, &mut faces).unwrap();
+            faces
+        };
+        let as_a_child = r#"[{"name": "wheel", "children": [1]}, {"mesh": 0}]"#;
+        let as_its_own = swept("wheel", r#"[{"name": "wheel", "mesh": 0}]"#);
+
+        assert!(!as_its_own.is_empty());
+        assert_eq!(swept("flywheel-far", as_a_child), as_its_own);
+        assert!(swept("flywheel-near", as_a_child).is_empty());
+        assert!(swept("flywheel-middle", as_a_child).is_empty());
+    }
+
+    #[test]
     fn a_turning_nodes_own_rotation_and_the_game_writing_over_it_are_both_covered() {
         // Three times as tall, then a quarter turn about east that lays it flat towards the south.
         let swept = faces_with_arm_and_wheel(
@@ -1977,7 +1994,10 @@ mod tests {
         turning: &TurningParts,
     ) -> Vec<(Dir3, Affine3A, Vec<Triangle>)> {
         let glb = gltf::Gltf::from_slice(bytes).unwrap();
-        let binary = glb.blob.as_deref().unwrap();
+        let model = Model {
+            binary: glb.blob.as_deref().unwrap(),
+            turning,
+        };
         let scene = glb.default_scene().unwrap();
         scene
             .nodes()
@@ -1986,9 +2006,8 @@ mod tests {
                 let (translation, _, scale) = node.transform().decomposed();
                 let mut faces = Vec::new();
                 let scaled = Affine3A::from_scale(Vec3::from(scale));
-                for primitive in node.mesh()?.primitives() {
-                    add_primitive(&primitive, binary, scaled, &mut faces).unwrap();
-                }
+                model.add_faces_under(&node, scaled, &mut faces).unwrap();
+                assert!(!faces.is_empty(), "{:?} draws nothing", node.name());
                 let origin = placed * Affine3A::from_translation(Vec3::from(translation));
                 Some((axis, origin, faces))
             })
