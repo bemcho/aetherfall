@@ -7,8 +7,9 @@ the stone's grain maps and holds every base colour factor to 0 to 1. One that ho
 tall-windows is judged by that form with the tall windows, and one that holds the part barrel-roofs
 by that form with windows and roofs. Those two are the only parts whose nodes are turned by a
 matrix. One that also holds stair-lanterns, turned by a rotation, is judged by the form with all
-three. A draft, and every version after R9, may draw no more than it needs: its ground is cut into
-cells, and every mesh named after a level is one the game has a level for."""
+three, and one that holds flight-steps or city-lamps by R10's form. A draft, and every version
+after R9, may draw no more than it needs: its ground is cut into cells, and every mesh named after a
+level or like a family of levels is one the game has a level for."""
 
 import argparse
 from array import array
@@ -151,6 +152,7 @@ SIZE_LIMITS = MappingProxyType({".glb": 128 * MIB, ".png": MAP_LIMIT, ".ktx2": M
 OTHER_LIMIT = 2 * MIB
 ISLAND = "modules/detail/island.glb"
 ISLAND_LIMIT = 160 * MIB  # The near island with borders, seams and ponds, in the form with roofs.
+STEPS_LIMIT = 144 * MIB  # The near steps of the great stair, each stone a shape of its own.
 R8_MAP_LIMIT = 24 * MIB
 FALL_MAP_LIMIT = 48 * MIB  # One waterfall map, stored as it is.
 DRAFT = "2c4e6706-r8-draft"
@@ -190,18 +192,13 @@ FLOOR_GRAIN = MappingProxyType({"floor-stone-relief.ktx2": GRAIN_RELIEF,
 GRAIN_MAPS = MappingProxyType({**BUILDING_GRAIN, **FLOOR_GRAIN})
 # How many files too many R8e's form still lists, to name them.
 NAMED_EXTRAS = 100
+DISTANCES = ("near", "middle", "far")  # What a thing with levels has one level for.
 # The parts whose nodes are turned, the tall windows and the barrel roofs, and what each may stand.
 WINDOW_PART = "tall-windows"
 WINDOW_NAME = re.compile(r"(?P<house>[a-z0-9_-]+)\.window-[0-9]{2}")
-# Each level mesh by the distance it serves.
-WINDOW_LEVELS = MappingProxyType({
-    **dict.fromkeys(("tall-window-near-a", "tall-window-near-b", "tall-window-near-c"), "near"),
-    "tall-window-middle": "middle", "tall-window-far": "far"})
 WINDOW_SIZES = ((1.0, 1.0, 1.0), (1.0426, 1.0078, 1.0))  # Wide, high and deep.
-DISTANCES = ("near", "middle", "far")  # What each window, roof and lantern has one level for.
 ROOF_PART = "barrel-roofs"
 ROOF_NAME = re.compile(r"(?P<house>[a-z0-9_-]+)\.roof-(?P<number>[0-9])")
-ROOF_LEVELS = MappingProxyType({f"barrel-roof-{distance}": distance for distance in DISTANCES})
 ROOF_SIZES = ((1.0, 1.0, 1.0),)
 ROOF_COUNT = 31
 # The most that the near, middle and far bounds of one roof differ on a side.
@@ -217,20 +214,45 @@ LANTERN_NAME = re.compile(
 LANTERN_COUNT = 87
 LANTERN_SIZES = (0.5, 1.1)  # The smallest and the largest a lantern may stand.
 LANTERNS_APART_M = 0.5  # Nearer than this, two lanterns are one lantern laid twice.
+# The parts of the great stair's three flights and of the lamps of streets, bridges and houses.
+STEP_PART = "flight-steps"
+NEAR_STEPS = f"modules/detail/{STEP_PART}.glb"
+LAMP_PART = "city-lamps"
+UNTURNED = [0, 0, 0, 1]
+# The nodes of the engine halls that turn and hold their mesh as three levels below them.
+WHEELS = frozenset({"north-flywheel", "south-flywheel"})
 # The ground reaches over the whole city. Uncut, all of it is drawn when a corner is in view. A
 # surface over both limits is uncut: R8e1 and R9's ground once cut have none, R9 as sealed has 54.
 GROUND_PARTS = frozenset({"island", "understory", "cliff", "street-slopes-and-retaining-edges"})
 GROUND_SURFACE_TRIANGLES = 10_000
 GROUND_SURFACE_WIDTH_M = 250
-# The meshes the game has levels for: what the names of a family begin with and how they end, as in
-# the game's home/art/levels.rs. Of a mesh named otherwise the game draws every level at once.
+EVERY_DISTANCE = "every"  # What a mesh that always draws serves.
+ONE_LEVEL_EACH = MappingProxyType({distance: distance for distance in DISTANCES})
+# The meshes the game has levels for, as in its home/art/levels.rs: what the names of a family
+# begin with, and by how they end the distance each serves. A mesh named otherwise is drawn at
+# every distance.
 LEVEL_FAMILIES = MappingProxyType({
-    "stair-lantern-": (*DISTANCES, *(f"head-{distance}" for distance in DISTANCES), "bracket"),
-    "tall-window-": ("near-a", "near-b", "near-c", "middle", "far"),
-    "barrel-roof-": DISTANCES,
-    "house-dome-": (*DISTANCES, "pane"),
+    "stair-lantern-": {**ONE_LEVEL_EACH,
+                       **{f"head-{distance}": distance for distance in DISTANCES},
+                       "bracket": EVERY_DISTANCE},
+    "tall-window-": {"near-a": "near", "near-b": "near", "near-c": "near",
+                     "middle": "middle", "far": "far"},
+    "barrel-roof-": ONE_LEVEL_EACH,
+    "house-dome-": {**ONE_LEVEL_EACH, "pane": EVERY_DISTANCE},
+    "kerb-": {"near": "near", "far": "far"},
+    "flywheel-": ONE_LEVEL_EACH,
 })
-LEVEL_MESHES = frozenset(family + end for family, ends in LEVEL_FAMILIES.items() for end in ends)
+
+
+def level_meshes(family):
+    """The meshes of a family by their full names, each with the distance it serves."""
+    return MappingProxyType(
+        {family + end: distance for end, distance in LEVEL_FAMILIES[family].items()})
+
+
+LEVEL_MESHES = frozenset(itertools.chain.from_iterable(map(level_meshes, LEVEL_FAMILIES)))
+# What only tells a mesh from its like, as in kerb-near-7. The game leaves it out of the name too.
+MESH_NUMBER = re.compile(r"-[0-9]+\Z")
 LEVEL_WORD = re.compile(rf"(?<![a-z0-9])(?:{'|'.join(DISTANCES)})(?![a-z0-9])", re.IGNORECASE)
 # The releases that were sealed before a city was judged by what it draws.
 SEALED_BEFORE_DRAWING_RULES = frozenset({
@@ -282,8 +304,8 @@ class PartRules(NamedTuple):
 
 class Version(NamedTuple):
     """One RC-09 release this checker knows: the pins of its own bytes and the rules of its form.
-    R8_FORM, R8E_FORM, R8E_WINDOWS_FORM, R8E_ROOFS_FORM and R8E_LANTERNS_FORM hold the rules
-    alone, their pins being None."""
+    R8_FORM, R8E_FORM, R8E_WINDOWS_FORM, R8E_ROOFS_FORM, R8E_LANTERNS_FORM and R10_FORM hold the
+    rules alone, their pins being None."""
     name: str
     # placement, flow, maps, water, checkpoints and heights; a draft of R8e's form pins the
     # waterfall's maps too.
@@ -308,6 +330,7 @@ class Version(NamedTuple):
     window_part: Optional[str] = None  # the part of turned windows, beside the RC_PARTS
     roof_part: Optional[str] = None  # the part of turned barrel roofs, beside them too
     lantern_part: Optional[str] = None  # the part of the stair lanterns, beside them too
+    levelled_parts: frozenset = frozenset()  # the LEVELLED_KINDS it holds, beside them too
 
     @property
     def turned_parts(self):
@@ -317,7 +340,8 @@ class Version(NamedTuple):
     @property
     def added_parts(self):
         """Every part beside the RC_PARTS."""
-        return self.turned_parts | frozenset(filter(None, (self.lantern_part,)))
+        lanterns = frozenset(filter(None, (self.lantern_part,)))
+        return self.turned_parts | lanterns | self.levelled_parts
 
     @property
     def part_count(self):
@@ -331,6 +355,10 @@ class Version(NamedTuple):
             return PartRules(ktx2_model, boxes, turned_places, placed_indices)
         if part == self.lantern_part:
             return PartRules(r8_model, lantern_boxes, lantern_places, placed_indices)
+        if part in self.levelled_parts:
+            kind = LEVELLED_KINDS[part]
+            return PartRules(r8_model, partial(levelled_boxes, kind=kind),
+                             partial(levelled_places, kind=kind), placed_indices)
         return PartRules(self.model_audit, self.part_boxes, self.tier_places, mesh_indices)
 
     @property
@@ -352,6 +380,8 @@ class Version(NamedTuple):
 
     @property
     def form_name(self):
+        if self.levelled_parts:
+            return "R10's form with the stair's steps and the city lamps"
         if self.lantern_part:
             return "R8e's form with windows, roofs and stair lanterns"
         if self.roof_part:
@@ -464,19 +494,50 @@ def moved(box, offset):
             for side in ("min", "max")}
 
 
+def is_wheel(node):
+    """Whether a node turns in the game and holds levels below it in place of a mesh."""
+    return node.get("name") in WHEELS and "mesh" not in node and "children" in node
+
+
+def child_nodes(doc):
+    """The index of every node below another, as often as one holds it."""
+    return [child for node in doc["nodes"] for child in node.get("children", [])]
+
+
+def wheel_offsets(doc, name):
+    """Where each level of a wheel stands, by the index of its node: at its wheel's place."""
+    nodes, offsets = doc["nodes"], {}
+    for wheel in filter(is_wheel, nodes):
+        label = f"wheel {wheel['name']} {name}"
+        require(set(wheel) == {"name", "translation", "children"},
+                f"{label}: its node does not hold just a name, a translation and children")
+        require_one_level_each(wheel, nodes, doc["meshes"], level_meshes("flywheel-"), label)
+        offsets |= dict.fromkeys(wheel["children"], wheel["translation"])
+    return offsets
+
+
+def require_moved_nodes(nodes, meshes, name):
+    """Every node but a wheel places a mesh, stood by a translation and nothing else, and every
+    mesh is placed, so that no geometry escapes the bounds."""
+    placing = [node for node in nodes if not is_wheel(node)]
+    require_node_keys({"nodes": placing}, {"mesh", "name", "translation"}, name)
+    require(all("mesh" in node for node in placing), f"node without mesh {name}")
+    require(all(type(node["mesh"]) is int for node in placing)
+            and {node["mesh"] for node in placing} == set(range(len(meshes))),
+            f"nodes and meshes do not match {name}")
+
+
 def node_boxes(doc, name):
     """The form from R8: a node may stand its mesh away from the part's origin, by a translation
-    and nothing else. Every node places a mesh and every mesh is placed, so that no geometry
-    escapes the bounds."""
-    require_node_keys(doc, {"mesh", "name", "translation"}, name)
+    and nothing else. A wheel stands its levels in the same way."""
     nodes, meshes = doc["nodes"], doc["meshes"]
-    require(all("mesh" in node for node in nodes), f"node without mesh {name}")
-    require(all(type(node["mesh"]) is int for node in nodes)
-            and {node["mesh"] for node in nodes} == set(range(len(meshes))),
-            f"nodes and meshes do not match {name}")
+    require_moved_nodes(nodes, meshes, name)
+    offsets = wheel_offsets(doc, name)
     boxes = []
-    for node in nodes:
-        offset = node.get("translation", [0, 0, 0])
+    for index, node in enumerate(nodes):
+        if is_wheel(node):
+            continue
+        offset = offsets.get(index, node.get("translation", [0, 0, 0]))
         vector(offset)
         boxes += [moved(box, offset) for box in primitive_boxes(doc, meshes[node["mesh"]])]
     return boxes
@@ -511,6 +572,17 @@ def require_level(node, meshes, levels, label):
     require(node["name"] == mesh, f"{label}: node {node['name']} places mesh {mesh}")
 
 
+def require_one_level_each(top, nodes, meshes, levels, label):
+    """`top` holds one level for each distance, by the names of `levels`."""
+    require(all(type(child) is int and 0 <= child < len(nodes) for child in top["children"]),
+            f"{label}: a child is no node")
+    below = [nodes[child] for child in top["children"]]
+    for level in below:
+        require_level(level, meshes, levels, label)
+    require(sorted(levels[level["name"]] for level in below) == sorted(DISTANCES),
+            f"{label}: not one near, the middle and the far level")
+
+
 def require_top_node(top, nodes, meshes, kind, houses):
     """A copy's top node: its house's name, its matrix, and one level for each distance."""
     label = f"{kind.noun} {top.get('name')}"
@@ -520,11 +592,7 @@ def require_top_node(top, nodes, meshes, kind, houses):
     require(named and named["house"] in houses,
             f"{label}: not {kind.name_form} of a house of the register")
     require_upright_turn(top["matrix"], kind.sizes, label)
-    levels = [nodes[child] for child in top["children"]]
-    for level in levels:
-        require_level(level, meshes, kind.levels, label)
-    require(sorted(kind.levels[level["name"]] for level in levels) == sorted(DISTANCES),
-            f"{label}: not one near, the middle and the far level")
+    require_one_level_each(top, nodes, meshes, kind.levels, label)
 
 
 def scene_nodes(doc):
@@ -632,9 +700,9 @@ class TurnedKind(NamedTuple):
 
 TURNED_KINDS = MappingProxyType({
     WINDOW_PART: TurnedKind("window", "HOUSE.window-NN", WINDOW_NAME, WINDOW_SIZES,
-                            WINDOW_LEVELS, any_number_of_copies),
-    ROOF_PART: TurnedKind("roof", "HOUSE.roof-N", ROOF_NAME, ROOF_SIZES, ROOF_LEVELS,
-                          require_roofs_together),
+                            level_meshes("tall-window-"), any_number_of_copies),
+    ROOF_PART: TurnedKind("roof", "HOUSE.roof-N", ROOF_NAME, ROOF_SIZES,
+                          level_meshes("barrel-roof-"), require_roofs_together),
 })
 
 
@@ -779,6 +847,105 @@ def lantern_places(raw, name):
                   for number, found in named.items())
 
 
+class LevelledKind(NamedTuple):
+    """What a part of pieces with levels stands. Each node places one level of one piece."""
+    noun: str           # one piece
+    name: re.Pattern    # a node's name, with the groups `kind`, `distance` and `place`
+    count: int
+    sizes: Mapping      # by kind. The game changes levels nearer or farther by as much.
+    meshes: Mapping     # by kind, what the names of its level meshes begin with
+    distances: Mapping  # by tier, the levels each piece has there
+
+
+STEP_KINDS = ("step", "walked", "post", "bars", "rail")
+LEVELLED_KINDS = MappingProxyType({
+    STEP_PART: LevelledKind(
+        "piece of the stair",
+        re.compile(rf"(?P<kind>{'|'.join(STEP_KINDS)})-(?P<distance>{'|'.join(DISTANCES)})-"
+                   r"(?P<place>[a-z0-9.-]+)"),
+        355, dict.fromkeys(STEP_KINDS, 0.55), dict.fromkeys(STEP_KINDS, "stair-lantern-"),
+        {"detail": DISTANCES, "distance": ("middle", "far")}),
+    # The game lights the ground under a lamp by its node's name (data/home/lamp_light.ron).
+    LAMP_PART: LevelledKind(
+        "city lamp",
+        re.compile(rf"city-lamp-(?P<kind>street|head|bridge)-(?P<distance>{'|'.join(DISTANCES)})-"
+                   r"(?P<place>[0-9]{3})"),
+        264, {"street": 1, "head": 1.6, "bridge": 0.72},
+        {"street": "stair-lantern-", "head": "stair-lantern-head-", "bridge": "stair-lantern-"},
+        {"detail": DISTANCES, "distance": DISTANCES}),
+})
+
+
+def levelled_stand(node, size, label):
+    """Where a node of one of these parts stands. None is turned, and each has its kind's size."""
+    require(set(node) - {"rotation"} == {"name", "mesh", "translation", "scale"},
+            f"{label}: its node does not hold just a name, a mesh and its stand")
+    vector(node["translation"])
+    require(node.get("rotation", UNTURNED) == UNTURNED, f"{label}: turned")
+    require(node["scale"] == [size] * 3, f"{label}: not of the size {size}")
+    return tuple(node["translation"])
+
+
+def levelled_pieces(doc, kind):
+    """Each piece by its kind and place, with the distances it has a level for, and the one place
+    where they all stand."""
+    distances, stands = defaultdict(list), {}
+    for node in doc["nodes"]:
+        label = f"{kind.noun} {node.get('name')}"
+        found = kind.name.fullmatch(node.get("name", ""))
+        require(found, f"{label}: no name of a {kind.noun}")
+        mesh = node.get("mesh")
+        require(type(mesh) is int and 0 <= mesh < len(doc["meshes"])
+                and doc["meshes"][mesh].get("name")
+                == kind.meshes[found["kind"]] + found["distance"],
+                f"{label}: does not place a mesh of its level")
+        piece = found["kind"], found["place"]
+        stand = levelled_stand(node, kind.sizes[found["kind"]], label)
+        require(stands.setdefault(piece, stand) == stand,
+                f"{label}: stands apart from the rest of its piece")
+        distances[piece].append(found["distance"])
+    return distances, stands
+
+
+def require_own_places(stands, kind):
+    """No two pieces of one kind stand at one place, so that a doubled one cannot hide a lost one.
+    Pieces of two kinds may: a rail stands at the place of its bars."""
+    taken = {}
+    for (shape, place), stand in stands.items():
+        other = taken.setdefault((shape, stand), place)
+        require(other == place, f"{kind.noun} {shape}-{place}: stands at the place of {other}")
+
+
+def levelled_boxes(doc, name, kind):
+    """The form of a part of pieces with levels: every piece whole, and every mesh placed."""
+    wanted = kind.distances["detail" if "/detail/" in name else "distance"]
+    distances, stands = levelled_pieces(doc, kind)
+    require(len(distances) == kind.count,
+            f"{len(distances)} times {kind.noun}, not {kind.count}: {name}")
+    require_own_places(stands, kind)
+    for piece, found in distances.items():
+        require(sorted(found) == sorted(wanted),
+                f"{kind.noun} {'-'.join(piece)}: not one level each for {', '.join(wanted)}")
+    require({node["mesh"] for node in doc["nodes"]} == set(range(len(doc["meshes"]))),
+            f"a mesh that no node places {name}")
+    return [box for node in doc["nodes"] for box in levelled_node_boxes(doc, node)]
+
+
+def levelled_node_boxes(doc, node):
+    """The box of each primitive that `node` places, in its size and at its place."""
+    size = node["scale"][0]
+    return [moved({side: [size * value for value in box[side]] for side in ("min", "max")},
+                  node["translation"])
+            for box in primitive_boxes(doc, doc["meshes"][node["mesh"]])]
+
+
+def levelled_places(raw, name, kind):
+    """What the two tiers of such a part have alike: each piece and where it stands."""
+    doc, _ = glb_chunks(raw, name)
+    _, stands = levelled_pieces(doc, kind)
+    return sorted(stands.items())
+
+
 def index_count(doc, mesh):
     return sum(doc["accessors"][primitive["indices"]]["count"] for primitive in mesh["primitives"])
 
@@ -910,17 +1077,23 @@ def require_cut_ground(doc, name):
     if uncut:
         heaviest = uncut[0]
         raise ValueError(
-            f"uncut ground {name}: {len(uncut)} surfaces hold over {GROUND_SURFACE_TRIANGLES} "
-            f"triangles and are wider than {GROUND_SURFACE_WIDTH_M} m, the heaviest "
+            f"uncut ground {name}: {len(uncut)} surfaces, those that share their corners counted "
+            f"as one, hold over {GROUND_SURFACE_TRIANGLES} triangles and are wider than "
+            f"{GROUND_SURFACE_WIDTH_M} m, the heaviest "
             f"{materials[heaviest]}, {triangles[heaviest]} triangles, "
             f"{level_width(doc['accessors'][heaviest]):.0f} m")
+
+
+def has_a_level(mesh):
+    """Whether the game has a level for a mesh of this name, which may end in a number."""
+    return MESH_NUMBER.sub("", mesh) in LEVEL_MESHES
 
 
 def require_known_levels(doc, name):
     """Every placed mesh named after a level or a family is one the game has a level for."""
     placed = (doc["meshes"][node["mesh"]].get("name", "") for node in doc["nodes"]
               if "mesh" in node)
-    unknown = [mesh for mesh in placed if mesh not in LEVEL_MESHES
+    unknown = [mesh for mesh in placed if not has_a_level(mesh)
                and (LEVEL_WORD.search(mesh) or mesh.startswith(tuple(LEVEL_FAMILIES)))]
     require(not unknown, f"no levels in the game {name}: {len(unknown)} meshes would be drawn at "
                          f"every distance, the first {unknown[:1]}")
@@ -1436,11 +1609,11 @@ def ktx2_model(raw, name, map_formats):
 
 
 def r8_model(raw, name, map_formats):
-    """ktx2_model, and every node stands in the scene the game shows: the default one, or the first
-    where none is named."""
+    """ktx2_model, and every node stands once in the scene the game shows, itself or below another:
+    the default scene, or the first where none is named."""
     ktx2_model(raw, name, map_formats)
     doc, _ = glb_chunks(raw, name)
-    shown = doc["scenes"][doc.get("scene", 0)]["nodes"]
+    shown = [*scene_nodes(doc), *child_nodes(doc)]
     require(sorted(shown) == list(range(len(doc["nodes"]))),
             f"default scene does not hold each node once {name}")
 
@@ -1595,6 +1768,8 @@ def size_limit(name, version):
     """The size limit of the file `name` where its kind alone does not give it, else None."""
     if name in version.fall_maps:
         return FALL_MAP_LIMIT
+    if name == NEAR_STEPS and STEP_PART in version.levelled_parts:
+        return STEPS_LIMIT
     return ISLAND_LIMIT if name == ISLAND and version.roof_part else None
 
 
@@ -1909,6 +2084,8 @@ R8E_WINDOWS_FORM = R8E_FORM._replace(window_part=WINDOW_PART)
 R8E_ROOFS_FORM = R8E_WINDOWS_FORM._replace(roof_part=ROOF_PART)
 # The same with the owner's stair lanterns in the places of the old ones.
 R8E_LANTERNS_FORM = R8E_ROOFS_FORM._replace(lantern_part=LANTERN_PART)
+# The same with the owner's steps and railing on the great stair and the owner's lamps.
+R10_FORM = R8E_LANTERNS_FORM._replace(levelled_parts=frozenset(LEVELLED_KINDS))
 R8_KTX2 = R8_FORM._replace(
     name="2c4e6706-r8-ktx2", pins=R8_KTX2_PINS,
     register="1897f39a470192e59a3c69fb91b1ee9c5e355cb9d58e07860ed2326a4a5b31d1",
@@ -1964,10 +2141,13 @@ def holds_part(city, part):
 
 
 def draft_form(city, maps):
-    """R8e's form with windows, roofs and stair lanterns where the copy holds the lanterns' part,
-    with windows and roofs where it holds the roofs' without them, and with tall windows where it
-    holds theirs alone. Otherwise R8e's form where the copy holds anything only R8e has, so that
-    half an R8e is judged as one and told what it lacks; otherwise R8's."""
+    """R10's form where the copy holds a part of pieces with levels. Without one, R8e's form with
+    windows, roofs and stair lanterns where the copy holds the lanterns' part, with windows and
+    roofs where it holds the roofs' without them, and with tall windows where it holds theirs
+    alone. Otherwise R8e's form where the copy holds anything only R8e has, so that half an R8e is
+    judged as one and told what it lacks; otherwise R8's."""
+    if any(holds_part(city, part) for part in LEVELLED_KINDS):
+        return R10_FORM
     if holds_part(city, LANTERN_PART):
         return R8E_LANTERNS_FORM
     if holds_part(city, ROOF_PART):

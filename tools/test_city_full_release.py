@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import struct
 import tempfile
+from typing import NamedTuple
 import unittest
 from unittest.mock import patch
 
@@ -1114,6 +1115,40 @@ def lantern_tiers():
     return {tier: lantern_glb(lantern_nodes(tier)) for tier in release.TIERS}
 
 
+class Pieces(NamedTuple):
+    """A part of pieces with levels in little: its kinds, each with a size and what its meshes'
+    names begin with, how its nodes are named, the levels of each tier, and its row."""
+    kinds: dict
+    name: str
+    levels: dict
+    registered: dict
+
+    def nodes(self, tier):
+        """One piece of each kind in a row, two metres apart, level by level."""
+        return [{"name": self.name.format(kind=kind, level=level, number=number),
+                 "mesh": meshes + level, "translation": [2 * number, 5, 0], "scale": [size] * 3}
+                for number, (kind, (size, meshes)) in enumerate(self.kinds.items())
+                for level in self.levels[tier]]
+
+    def tiers(self):
+        return {tier: lantern_glb(self.nodes(tier)) for tier in release.TIERS}
+
+
+ALL_LEVELS = ("near", "middle", "far")
+PIECES = {
+    "flight-steps": Pieces(
+        {kind: (0.55, "stair-lantern-") for kind in ("step", "walked", "post", "bars", "rail")},
+        "{kind}-{level}-0-{number}--3.88", {"detail": ALL_LEVELS, "distance": ("middle", "far")},
+        {"bounds": {"min": [0, 5, 0], "max": [8.55, 5.55, 0.55]},
+         "triangles": {"detail": 15, "distance": 10}}),
+    "city-lamps": Pieces(
+        {"street": (1, "stair-lantern-"), "head": (1.6, "stair-lantern-head-"),
+         "bridge": (0.72, "stair-lantern-")},
+        "city-lamp-{kind}-{level}-{number:03}", {"detail": ALL_LEVELS, "distance": ALL_LEVELS},
+        {"bounds": {"min": [0, 5, 0], "max": [4.72, 6.6, 1.6]}, "triangles": 9}),
+}
+
+
 def with_mesh_spanning(raw, mesh, low, high):
     """`raw` whose mesh number `mesh` has vertices of its own, from `low` to `high`."""
     size, = struct.unpack_from("<I", raw, 12)
@@ -1157,7 +1192,7 @@ class SyntheticCity(unittest.TestCase):
               models=None, roofs=None, exclusions=None, sums=None, form=None, reliefs=None,
               fall=None, grains=None, windows=None, registered_windows=None,
               barrel_roofs=None, registered_barrel_roofs=None, lanterns=None,
-              registered_lanterns=None, renamed=None):
+              registered_lanterns=None, levelled=None, registered_levelled=None, renamed=None):
         """Writes the city and returns its Version, pinned on its own bytes. `rc04` is the detail
         file on disk (a KTX2 one by default); the register names `registered_rc04`, which
         defaults to those same bytes. `maps` names the shared maps and their bytes (R6 has 37),
@@ -1168,8 +1203,9 @@ class SyntheticCity(unittest.TestCase):
         water/fall. `windows` holds the window part's file of each tier, and `registered_windows`
         replaces its registered bounds or triangle count; `barrel_roofs` and
         `registered_barrel_roofs` do the same for the roofs part, `lanterns` and
-        `registered_lanterns` for the stair lanterns'. `renamed` registers any of those three
-        under another part ID."""
+        `registered_lanterns` for the stair lanterns'. `levelled` holds the files of the parts of
+        pieces with levels by part, and `registered_levelled` what their rows say. `renamed`
+        registers any added part under another part ID."""
         city = self.root / f"city-{len(list(self.root.iterdir()))}"
         self.city = city
         pins = {}
@@ -1235,7 +1271,9 @@ class SyntheticCity(unittest.TestCase):
                  (ROOFS_PART, barrel_roofs, registered_barrel_roofs,
                   {"bounds": ROOFS_BOUNDS, "triangles": ROOF_TRIANGLES}),
                  (LANTERNS_PART, lanterns, registered_lanterns,
-                  {"bounds": LANTERNS_BOUNDS, "triangles": LANTERN_TRIANGLES}))
+                  {"bounds": LANTERNS_BOUNDS, "triangles": LANTERN_TRIANGLES}),
+                 *((part, tiers, (registered_levelled or {}).get(part), PIECES[part].registered)
+                   for part, tiers in (levelled or {}).items()))
         for part, tiers, changed, as_built in added:
             if tiers:
                 registered = as_built | (changed or {})
@@ -1872,9 +1910,17 @@ class FileLimits(unittest.TestCase):
         self.assertTrue(self.accepts(release.ISLAND, release.R8E_ROOFS_FORM, 160 * mib))
         self.assertFalse(self.accepts(release.ISLAND, release.R8E_ROOFS_FORM, 160 * mib + 1))
 
+    def test_the_near_steps_of_r10s_form_may_have_144_mib(self):
+        mib = 1024**2
+        self.assertTrue(self.accepts(release.NEAR_STEPS, release.R10_FORM, 144 * mib))
+        self.assertFalse(self.accepts(release.NEAR_STEPS, release.R10_FORM, 144 * mib + 1))
+
     def test_every_other_model_and_every_older_form_keep_128_mib(self):
         for name, version in (("modules/distance/island.glb", release.R8E_ROOFS_FORM),
                               ("modules/detail/cliff.glb", release.R8E_ROOFS_FORM),
+                              ("modules/distance/flight-steps.glb", release.R10_FORM),
+                              ("modules/detail/city-lamps.glb", release.R10_FORM),
+                              (release.NEAR_STEPS, release.R8E_LANTERNS_FORM),
                               (release.ISLAND, release.R8E_WINDOWS_FORM),
                               (release.ISLAND, release.R8_KTX2)):
             with self.subTest(name=name, version=version.name):
@@ -3054,14 +3100,18 @@ class BarrelRoofs(RoofedCity):
                           if getattr(form, field) != getattr(windows, field)}, {"roof_part"})
 
 
-class StairLanterns(RoofedCity):
-    """R8e with windows, roofs and stair lanterns has one more part again: the owner's 87
-    lanterns, each node one level of one lantern or the bracket under it."""
+class LanternCity(RoofedCity):
+    """What a city with tall windows, barrel roofs and stair lanterns is built with."""
 
     def build_lanterns(self, tiers=None, **changes):
         changes.setdefault("lanterns", tiers or lantern_tiers())
         changes.setdefault("form", release.R8E_LANTERNS_FORM)
         return self.build_roofs(**changes)
+
+
+class StairLanterns(LanternCity):
+    """R8e with windows, roofs and stair lanterns has one more part again: the owner's 87
+    lanterns, each node one level of one lantern or the bracket under it."""
 
     def refuse_lanterns(self, reason, tiers=None, **changes):
         self.build_lanterns(tiers, **changes)
@@ -3224,7 +3274,7 @@ class StairLanterns(RoofedCity):
 
     def test_a_node_holds_nothing_more(self):
         self.refuse_changed("stair-lantern-near-01: its node does not hold just a name",
-                            lambda nodes: nodes[1].update(children=[2]))
+                            lambda nodes: nodes[1].update(children=[]))
 
     def test_the_bounds_and_triangles_are_those_of_the_placed_meshes(self):
         low = dict(LANTERNS_BOUNDS, max=[262, 5, 1])
@@ -3306,20 +3356,20 @@ def family_modules(source):
     return modules
 
 
-def family_meshes(source):
-    """The full mesh names of the family a module's source defines."""
+def family_levels(source):
+    """The full mesh names of the family a module's source defines, each with its level."""
     source = without_comments(source)
     prefix, = re.findall(r'prefix: "([^"]+)"', source)
     listed, = re.findall(r"meshes: &\[(.*?)\],", source, re.DOTALL)
-    names = re.findall(r'\("([^"]+)", Level::\w+\)', listed)
-    if not names or len(names) != listed.count("Level::"):
-        raise ValueError(f"{len(names)} of the meshes of {prefix} could be read")
-    return {prefix + name for name in names}
+    levels = re.findall(r'\("([^"]+)", Level::(\w+)\)', listed)
+    if not levels or len(levels) != listed.count("Level::"):
+        raise ValueError(f"{len(levels)} of the meshes of {prefix} could be read")
+    return {prefix + name: level for name, level in levels}
 
 
 def meshes_with_levels_in_the_game():
     modules = family_modules((GAME_ART / "levels.rs").read_text())
-    return set().union(*(family_meshes((GAME_ART / f"{module}.rs").read_text())
+    return set().union(*(family_levels((GAME_ART / f"{module}.rs").read_text())
                          for module in modules))
 
 
@@ -3339,10 +3389,240 @@ def named_part(part, mesh):
             for tier, extent in TIER_EXTENTS}
 
 
+def wheel_nodes(levels=("flywheel-near", "flywheel-middle", "flywheel-far"), **wheel):
+    """A hall's own mesh and its wheel, which stands its levels one metre back east."""
+    return [{"name": "north-works", "mesh": 0, "translation": [1, 0, 0]},
+            {"name": "north-flywheel", "translation": [1, 0, 0],
+             "children": list(range(2, 2 + len(levels)))} | wheel,
+            *({"name": level, "mesh": number} for number, level in enumerate(levels, 1))]
+
+
+class EngineWheels(SyntheticCity):
+    """A wheel of the engine halls turns by a node of its own, with its three levels below it."""
+
+    def hall(self, extent, nodes, shown=(0, 1)):
+        meshes = ["north-works", *(node["name"] for node in nodes[2:])]
+        return west_of_origin(extent, *nodes, mesh_names=meshes, scenes=[{"nodes": list(shown)}])
+
+    def boxes(self, nodes):
+        raw = self.hall(1, nodes)
+        doc, _ = release.glb_chunks(raw, "hall")
+        return release.node_boxes(doc, "hall")
+
+    def refuse_nodes(self, reason, nodes):
+        with self.assertRaisesRegex(ValueError, reason):
+            self.boxes(nodes)
+
+    def test_the_levels_stand_where_their_wheel_stands(self):
+        nodes = wheel_nodes(translation=[11, 2, 3])
+        self.assertEqual(self.boxes(nodes), [
+            {"min": [0, 0, 0], "max": [1, 1, 1]}, *[{"min": [10, 2, 3], "max": [11, 3, 4]}] * 3])
+
+    def test_only_the_two_wheels_may_have_no_mesh(self):
+        self.boxes(wheel_nodes(name="south-flywheel"))
+        for name in ("north-generator", "east-flywheel", None):
+            with self.subTest(name=name):
+                self.refuse_nodes("unexpected node transform", wheel_nodes(name=name))
+
+    def test_a_wheel_holds_a_name_a_place_and_its_levels_alone(self):
+        for key, value in (("scale", [1, 1, 1]), ("rotation", [0, 0, 0, 1])):
+            with self.subTest(key=key):
+                self.refuse_nodes("wheel north-flywheel .*does not hold just",
+                                  wheel_nodes(**{key: value}))
+
+    def test_a_wheel_with_a_mesh_as_well_is_refused(self):
+        self.refuse_nodes("unexpected node transform", wheel_nodes(mesh=0))
+
+    def test_a_wheel_has_each_level_once(self):
+        near, middle, far = ("flywheel-near", "flywheel-middle", "flywheel-far")
+        for levels in ((near, middle), (near, near, far), (near, middle, far, far)):
+            with self.subTest(levels=levels):
+                self.refuse_nodes("not one near, the middle and the far level",
+                                  wheel_nodes(levels))
+
+    def test_only_a_level_of_a_wheel_stands_below_it(self):
+        self.refuse_nodes("kerb-far-7 is no level",
+                          wheel_nodes(("flywheel-near", "flywheel-middle", "kerb-far-7")))
+
+    def test_a_level_is_not_moved_away_from_its_wheel(self):
+        nodes = wheel_nodes()
+        nodes[2]["translation"] = [1, 0, 0]
+        self.refuse_nodes("a level node holds more or less", nodes)
+
+    def test_a_child_that_is_no_node_is_refused(self):
+        for child in (9, -1, "2"):
+            with self.subTest(child=child):
+                self.refuse_nodes("a child is no node", wheel_nodes(children=[2, 3, child]))
+
+    def test_a_hall_with_a_wheel_passes_in_both_tiers(self):
+        """The scene holds the wheel, and the wheel its levels."""
+        halls = {tier: self.hall(extent, wheel_nodes()) for tier, extent in TIER_EXTENTS}
+        for tier, raw in halls.items():
+            with self.subTest(tier=tier):
+                name = f"modules/{tier}/hall.glb"
+                release.r8_model(raw, name, {})
+                release.node_boxes(release.glb_chunks(raw, name)[0], name)
+        near, far = (release.node_places(raw, "hall") for raw in halls.values())
+        self.assertEqual(near, far)
+
+    def test_a_wheel_in_one_tier_alone_makes_the_tiers_differ(self):
+        with_wheel, without = self.hall(1, wheel_nodes()), self.hall(2, wheel_nodes()[:1], (0,))
+        self.assertNotEqual(release.node_places(with_wheel, "hall"),
+                            release.node_places(without, "hall"))
+
+    def test_a_level_both_below_its_wheel_and_in_the_scene_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "default scene"):
+            release.r8_model(self.hall(1, wheel_nodes(), shown=(0, 1, 2)), "hall", {})
+
+
+class PiecesWithLevels(LanternCity):
+    """R10 has two more parts: the great stair's steps and the city's lamps."""
+
+    def setUp(self):
+        super().setUp()
+        self.real_kinds = release.LEVELLED_KINDS
+        few = {part: kind._replace(count=len(PIECES[part].kinds))
+               for part, kind in release.LEVELLED_KINDS.items()}
+        patched = patch.object(release, "LEVELLED_KINDS", few)
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def build_pieces(self, levelled=None, **changes):
+        levelled = {part: pieces.tiers() for part, pieces in PIECES.items()} | (levelled or {})
+        changes.setdefault("form", release.R10_FORM)
+        return self.build_lanterns(levelled=levelled, **changes)
+
+    def refuse_pieces(self, reason, part, change, tier="detail"):
+        nodes = PIECES[part].nodes(tier)
+        change(nodes)
+        self.build_pieces({part: PIECES[part].tiers() | {tier: lantern_glb(nodes)}})
+        self.refuse_draft(reason)
+
+    def refuse_in_each_part(self, reason, change):
+        for part in PIECES:
+            with self.subTest(part=part):
+                self.refuse_pieces(reason, part, change)
+
+    def test_right_parts_pass_and_are_pinned_by_their_own_bytes(self):
+        pinned = self.build_pieces()
+        self.assertEqual(self.check_draft(), pinned.sums)
+        # The 445 files with stair lanterns and the two tiers of both new parts.
+        self.assertEqual((pinned.part_count, pinned.file_count), (196, 449))
+
+    def test_the_command_names_r10s_form(self):
+        self.build_pieces()
+        status, out, errors = self.run_main()
+        self.assertEqual((status, errors), (0, ""))
+        self.assertIn("196 paired rows by R10's form", out.split("\n", 1)[0])
+
+    def test_r10_needs_both_parts(self):
+        for part in PIECES:
+            with self.subTest(part=part):
+                self.build_pieces({part: None})
+                # The part that is there chooses R10's form, which then misses the other.
+                self.assertEqual(release.draft_version(self.city).levelled_parts, set(PIECES))
+                self.refuse_draft("^RC-09 paired inventory")
+
+    def test_a_node_of_another_name_is_refused(self):
+        self.refuse_in_each_part("no name of a", lambda nodes: nodes[0].update(name="gate-near-1"))
+
+    def test_a_node_places_a_mesh_of_its_own_level(self):
+        self.refuse_in_each_part("does not place a mesh of its level",
+                                 lambda nodes: nodes[0].update(mesh="stair-lantern-far"))
+
+    def test_a_piece_has_the_size_of_its_kind(self):
+        for scale in ([0.5] * 3, [0.55, 0.55, 1]):
+            self.refuse_in_each_part("not of the size",
+                                     lambda nodes, scale=scale: nodes[0].update(scale=scale))
+
+    def test_a_turned_piece_is_refused_and_a_turn_of_nothing_passes(self):
+        self.refuse_in_each_part(": turned", lambda nodes: nodes[0].update(rotation=QUARTER))
+        part, pieces = "city-lamps", PIECES["city-lamps"]
+        still = {tier: lantern_glb([node | {"rotation": [0, 0.0, 0, 1.0]}
+                                    for node in pieces.nodes(tier)]) for tier in release.TIERS}
+        pinned = self.build_pieces({part: still})
+        self.assertEqual(self.check_draft(), pinned.sums)
+
+    def test_a_node_holds_nothing_more(self):
+        self.refuse_in_each_part("does not hold just a name",
+                                 lambda nodes: nodes[0].update(children=[]))
+
+    def test_the_levels_of_a_piece_stand_as_one(self):
+        self.refuse_in_each_part("stands apart from the rest of its piece",
+                                 lambda nodes: nodes[1].update(translation=[0, 5, 0.1]))
+
+    def test_a_level_missing_or_doubled_is_refused(self):
+        self.refuse_in_each_part("not one level each for near, middle, far",
+                                 lambda nodes: nodes.pop(0))
+        self.refuse_in_each_part("not one level each for near, middle, far",
+                                 lambda nodes: nodes.append(dict(nodes[0])))
+
+    def test_the_stairs_distance_model_has_no_near_level(self):
+        near = PIECES["flight-steps"].nodes("detail")[0]
+        self.refuse_pieces("not one level each for middle, far$", "flight-steps",
+                           lambda nodes: nodes.append(near), "distance")
+
+    def test_a_lost_piece_is_refused(self):
+        self.refuse_in_each_part(r"\d times .*, not \d: ",
+                                 lambda nodes: nodes.__delitem__(slice(0, 3)))
+
+    def test_a_doubled_piece_does_not_hide_a_lost_one(self):
+        for part, pieces in PIECES.items():
+            kind = next(iter(pieces.kinds))
+
+            def second_as_the_first(nodes):
+                for number, level in enumerate(ALL_LEVELS):
+                    name = pieces.name.format(kind=kind, level=level, number=9)
+                    nodes[3 + number] = dict(nodes[number], name=name)
+
+            with self.subTest(part=part):
+                self.refuse_pieces("stands at the place of", part, second_as_the_first)
+
+    def test_pieces_of_two_kinds_may_share_a_place(self):
+        pieces = PIECES["flight-steps"]
+        tiers = {tier: pieces.nodes(tier) for tier in release.TIERS}
+        for nodes in tiers.values():
+            for node in nodes:
+                if node["name"].startswith("rail"):
+                    node["translation"] = [6, 5, 0]  # The place of the bars.
+        self.build_pieces({"flight-steps": {tier: lantern_glb(nodes)
+                                            for tier, nodes in tiers.items()}},
+                          registered_levelled={"flight-steps": {
+                              "bounds": {"min": [0, 5, 0], "max": [6.55, 5.55, 0.55]}}})
+        self.check_draft()
+
+    def test_both_tiers_stand_the_same_pieces(self):
+        def moved(nodes):
+            for node in nodes[:len(PIECES[self.part].levels["distance"])]:
+                node["translation"] = [0, 5, 0.1]
+
+        for self.part in PIECES:
+            with self.subTest(part=self.part):
+                self.refuse_pieces(f"nodes differ between the tiers {self.part}", self.part, moved,
+                                   "distance")
+
+    def test_the_real_parts_are_as_many_as_their_makers_say(self):
+        """The counts that the other tests make small."""
+        self.assertEqual({part: kind.count for part, kind in self.real_kinds.items()},
+                         {"flight-steps": 355, "city-lamps": 264})
+
+    def test_no_form_or_release_before_r10_holds_pieces_with_levels(self):
+        for version in (release.original(), release.R6_KTX2, release.R7_KTX2, release.R8_KTX2,
+                        release.R8E1_KTX2, release.R9_KTX2, release.R8_FORM, release.R8E_FORM,
+                        release.R8E_WINDOWS_FORM, release.R8E_ROOFS_FORM,
+                        release.R8E_LANTERNS_FORM):
+            with self.subTest(version=version.name):
+                self.assertEqual(version.levelled_parts, frozenset())
+        form, before = release.R10_FORM, release.R8E_LANTERNS_FORM
+        self.assertEqual(form.levelled_parts, set(PIECES))
+        self.assertEqual({field for field in form._fields
+                          if getattr(form, field) != getattr(before, field)}, {"levelled_parts"})
+
+
 class DrawnMoreThanNeeded(SyntheticCity):
     """R9 was sealed with a ground drawn whole and kerbs drawn twice. A later city is refused."""
 
-    TWIN = named_part("island", "kerb-near-0508")
+    TWIN = named_part("island", "pier-near-0508")
 
     def tiny_limits(self):
         """Limits that the synthetic city's surfaces, one triangle and 1 m wide, are over."""
@@ -3390,7 +3670,8 @@ class DrawnMoreThanNeeded(SyntheticCity):
         doc = ground_surface(6_000, 251, 10)
         surfaces = doc["meshes"][0]["primitives"]
         surfaces.append(dict(surfaces[0]))
-        with self.assertRaisesRegex(ValueError, "uncut ground island: 1 .* 12000 triangles"):
+        with self.assertRaisesRegex(ValueError, "uncut ground island: 1 surfaces, those that share "
+                                    "their corners counted as one, .* 12000 triangles"):
             release.require_cut_ground(doc, "island")
 
     def test_the_ground_is_the_four_parts_r9_left_whole(self):
@@ -3410,7 +3691,7 @@ class DrawnMoreThanNeeded(SyntheticCity):
 
     def test_a_twin_the_game_has_no_levels_for_is_refused_in_each_tier(self):
         for tier, extent in TIER_EXTENTS:
-            for mesh in ("kerb-near-0508", "kerb_far_0508", "Pier middle", "FAR | pier", "near"):
+            for mesh in ("pier-near-0508", "kerb_far_0508", "Pier middle", "FAR | pier", "near"):
                 path = f"modules/{tier}/part-3.glb"
                 with self.subTest(tier=tier, mesh=mesh):
                     self.build_named(self.DRAFT,
@@ -3424,11 +3705,18 @@ class DrawnMoreThanNeeded(SyntheticCity):
                 self.check_draft()
 
     def test_a_mesh_of_a_family_needs_a_name_the_game_knows(self):
-        for mesh in ("house-dome-near.001", "tall-window-near", "stair-lantern-near-07",
-                     "barrel-roof-closest"):
+        for mesh in ("house-dome-near.001", "tall-window-near", "barrel-roof-closest",
+                     "kerb-near.001", "kerb-near7", "kerb-near-", "kerb-near-7a", "kerb-near-7-7",
+                     "kerb-near-7\n", "kerb-near-\u0661", "kerb-middle-7", "kerb-7"):
             with self.subTest(mesh=mesh):
                 self.build_named(self.DRAFT, models=named_part("part-3", mesh))
-                self.refuse_draft(f"no levels in the game .*{re.escape(mesh)}")
+                self.refuse_draft(f"no levels in the game .*{re.escape(repr(mesh))}")
+
+    def test_a_number_behind_a_dash_only_tells_a_mesh_from_its_like(self):
+        for mesh in ("kerb-near-7", "kerb-far-0508", "stair-lantern-near-07", "house-dome-pane-2"):
+            with self.subTest(mesh=mesh):
+                self.build_named(self.DRAFT, models=named_part("part-3", mesh))
+                self.check_draft()
 
     def test_a_name_that_only_holds_the_letters_of_a_level_passes(self):
         for mesh in ("linear-kerb", "farm", "nearby pier", "middleton", "afar"):
@@ -3438,6 +3726,21 @@ class DrawnMoreThanNeeded(SyntheticCity):
 
     def test_the_meshes_with_levels_are_those_of_the_game(self):
         self.assertEqual(release.LEVEL_MESHES, meshes_with_levels_in_the_game())
+
+    def test_every_level_serves_the_distance_the_game_draws_it_at(self):
+        served = {mesh: distance for family in release.LEVEL_FAMILIES
+                  for mesh, distance in release.level_meshes(family).items()}
+        modules = family_modules((GAME_ART / "levels.rs").read_text())
+        drawn = {mesh: level.lower() for module in modules
+                 for mesh, level in family_levels((GAME_ART / f"{module}.rs").read_text()).items()}
+        self.assertEqual(served, drawn)
+
+    def test_a_mesh_of_a_family_that_cannot_be_read_is_an_error(self):
+        source = 'prefix: "pier-",\nmeshes: &[("near", Level::Near), (%s, Level::Far)],'
+        self.assertEqual(family_levels(source % '"far"'), {"pier-near": "Near", "pier-far": "Far"})
+        for name in ("FAR", "concat!(\"f\", \"ar\")"):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "1 of the meshes"):
+                family_levels(source % name)
 
     def test_a_family_of_the_game_that_cannot_be_read_is_an_error(self):
         listed = "const FAMILIES: [&Family; 2] = [\n    &domes::FAMILY,\n    %s,\n];"
