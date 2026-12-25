@@ -278,6 +278,9 @@ def flow_overlaps(flow, static, tolerance=Z_FIGHT_M):
     return sorted(found, key=lambda row: row[1])
 
 
+NODE_KEYS = frozenset({"mesh", "name", "children", "matrix", "translation", "rotation", "scale"})
+
+
 def node_numbers(node, key, default):
     """The node's finite numbers under `key`, as many as `default` holds; `default` without them."""
     values = np.asarray(node.get(key, default), float)
@@ -285,41 +288,64 @@ def node_numbers(node, key, default):
     return values
 
 
-def node_placed(points, node):
-    """`points` (N x 3) where `node` puts its mesh: scaled, then turned by the unit quaternion
-    (x, y, z, w), then moved, in glTF's order."""
+def node_matrix(node):
+    """How `node` places what it holds, as a 4 x 4 matrix: its matrix, or else its scale, then its
+    unit quaternion (x, y, z, w), then its translation, in glTF's order."""
+    require(set(node) <= NODE_KEYS, "unexpected node transform")
+    if "matrix" in node:
+        require(not {"translation", "rotation", "scale"} & set(node), "unexpected node transform")
+        # glTF writes a matrix column by column.
+        matrix = node_numbers(node, "matrix", np.eye(4).reshape(-1)).reshape(4, 4).T
+        require(np.array_equal(matrix[3], (0, 0, 0, 1)), "invalid node matrix")
+        return matrix
     rotation = node_numbers(node, "rotation", (0, 0, 0, 1))
     require(abs(np.linalg.norm(rotation) - 1) <= 1e-4, "rotation is not a unit quaternion")
     x, y, z, w = rotation
     turn = np.array([[1 - 2 * (y*y + z*z), 2 * (x*y - z*w), 2 * (x*z + y*w)],
                      [2 * (x*y + z*w), 1 - 2 * (x*x + z*z), 2 * (y*z - x*w)],
                      [2 * (x*z - y*w), 2 * (y*z + x*w), 1 - 2 * (x*x + y*y)]])
-    scaled = points * node_numbers(node, "scale", (1, 1, 1))
-    return scaled @ turn.T + node_numbers(node, "translation", (0, 0, 0))
+    matrix = np.eye(4)
+    matrix[:3, :3] = turn * node_numbers(node, "scale", (1, 1, 1))
+    matrix[:3, 3] = node_numbers(node, "translation", (0, 0, 0))
+    return matrix
 
 
-def matrices_above(doc):
-    """The matrix above each node that hangs under one, by the node's index. A node with a matrix
-    holds only children, and hangs under no other."""
+def placed(points, matrix):
+    """`points` (N x 3) where the 4 x 4 `matrix` puts them."""
+    return points @ matrix[:3, :3].T + matrix[:3, 3]
+
+
+def node_placed(points, node):
+    """`points` (N x 3) where `node` by itself puts its mesh."""
+    return placed(points, node_matrix(node))
+
+
+def nodes_above(doc):
+    """The index of the node each held node hangs under. No node hangs under two."""
     above = {}
-    for node in doc["nodes"]:
-        if "matrix" not in node:
-            continue
-        require(set(node) <= {"name", "matrix", "children"}, "unexpected node transform")
-        # glTF writes a matrix column by column.
-        matrix = node_numbers(node, "matrix", np.eye(4).reshape(-1)).reshape(4, 4).T
-        require(np.array_equal(matrix[3], (0, 0, 0, 1)), "invalid node matrix")
-        for child in node.get("children", []):
-            require(child not in above and "matrix" not in item(doc["nodes"], child),
-                    "nested node transform")
-            above[child] = matrix
+    for index, node in enumerate(doc["nodes"]):
+        for child in node.get("children", ()):
+            item(doc["nodes"], child)
+            require(child not in above, "node below two others")
+            above[child] = index
     return above
 
 
+def matrix_in_part(matrices, above, index):
+    """How node `index` places its mesh in the part: by its own of the `matrices`, then by that of
+    every node above it."""
+    matrix, passed = matrices[index], {index}
+    while index in above:
+        index = above[index]
+        require(index not in passed, "node below itself")
+        passed.add(index)
+        matrix = matrices[index] @ matrix
+    return matrix
+
+
 def glb_triangles(raw, translation=(0.0, 0.0, 0.0)):
-    """Every triangle of every mesh node of a GLB, placed by its node's translation, rotation and
-    scale and by the matrix it may hang under (any other nesting is refused), then moved by
-    `translation` (east, up, south) in metres."""
+    """Every triangle of every mesh node of a GLB, placed by its node and by all nodes above it,
+    then moved by `translation` (east, up, south) in metres."""
     magic, version, total, length, kind = struct.unpack_from("<4sIII4s", raw)
     require((magic, version, total, kind) == (b"glTF", 2, len(raw), b"JSON"), "GLB header")
     end = 20 + length
@@ -328,23 +354,18 @@ def glb_triangles(raw, translation=(0.0, 0.0, 0.0)):
     data = memoryview(raw)[end + 8:end + 8 + size]
     require(kind == b"BIN\0", "GLB buffer")
     result = []
-    above = matrices_above(doc)
+    matrices, above = [node_matrix(node) for node in doc["nodes"]], nodes_above(doc)
     for index, node in enumerate(doc["nodes"]):
-        if "matrix" in node:
-            continue
-        require(set(node) <= {"mesh", "name", "translation", "rotation", "scale"},
-                "unexpected node transform")
         if "mesh" not in node:
             continue
+        matrix = matrix_in_part(matrices, above, index)
         for primitive in item(doc["meshes"], node["mesh"])["primitives"]:
             require(primitive.get("mode", 4) == 4, "non-triangle mode")
             positions = accessor(doc, data, primitive["attributes"]["POSITION"], True).astype(float)
             indices = accessor(doc, data, primitive["indices"], False).reshape(-1)
             require(indices.max() < len(positions), "invalid index")
-            placed = node_placed(positions[indices], node)
-            if index in above:
-                placed = placed @ above[index][:3, :3].T + above[index][:3, 3]
-            result.append((placed + np.asarray(translation, float)).reshape(-1, 3, 3))
+            points = placed(positions[indices], matrix) + np.asarray(translation, float)
+            result.append(points.reshape(-1, 3, 3))
     return np.concatenate(result) if result else np.zeros((0, 3, 3))
 
 
