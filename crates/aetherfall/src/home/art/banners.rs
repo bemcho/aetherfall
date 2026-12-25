@@ -1,0 +1,937 @@
+//! The two banners on the front of the Weigh House: cloth that curls slowly, in one of three
+//! designs, which the Month chooses.
+//!
+//! - **Which.** Every mesh whose model named its material [`CLOTH`]. Each banner is a mesh of its
+//!   own, without its rod. The material's colour picture holds the three designs side by side, in the
+//!   order of [`Design`], and the mesh's UV runs over one of them; its other maps serve all three.
+//! - **The curls** are `banner_cloth.wesl`'s, in the time of Home's moving air (`WeatherClock`):
+//!   Pause, Settings and Reduce Motion hold them. The two banners never move in step ([`Side`]).
+//! - **The design** follows from what the Month's Ledger holds ([`HANGS_WHILE`]), so the save needs
+//!   nothing of its own. When it changes, the new cloth comes down over the old one behind one thick
+//!   curl, on the eastern banner a little later. With Reduce Motion it fades in where it hangs. On
+//!   entering Home, as after a load, the right one hangs already.
+//! - **A broken shader** gives the banners their plain material back, with one warning.
+//! - **`gt_*`.** None fits: the template has no cloth.
+
+use std::time::Duration;
+
+use af_home::ledger::{DiscoveryState, Ledger};
+use bevy::{
+    asset::{AssetEventSystems, LoadState},
+    camera::{primitives::Aabb, visibility::NoAutoAabb},
+    ecs::system::SystemParam,
+    gltf::GltfMaterialName,
+    pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin, PbrPlugin},
+    prelude::*,
+    render::render_resource::{AsBindGroup, ShaderType},
+    shader::ShaderRef,
+};
+use gt_gpu::PipelineBacklog;
+use gt_settings::{ReduceMotion, settings_closed};
+
+use super::{
+    metal::still_plain,
+    sky::WeatherClock,
+    water::{ShaderWatch, WatchedShader},
+};
+use crate::{AppState, home::driver::HomeGame, pause::pause_closed};
+
+pub(in crate::home) type BannerMaterial = ExtendedMaterial<StandardMaterial, Cloth>;
+
+const SHADER_PATH: &str = "shaders/banner_cloth.wesl";
+/// The name the model gives the banners' cloth.
+const CLOTH: &str = "Weigh House | Banner cloth";
+
+/// What a banner shows, in the order of the designs in its picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Design {
+    /// Saffron, with the star over the scales.
+    Saffron,
+    /// Petrol, with the star, the scales and a line of small stars.
+    Petrol,
+    /// Wine red, with the sun ring.
+    WineRed,
+}
+
+/// The design of ordinary days.
+const ORDINARY: Design = Design::Saffron;
+/// What else hangs, and while what is true of the Month. The first that is true counts.
+const HANGS_WHILE: [(Design, fn(&Ledger) -> bool); 2] = [
+    (Design::WineRed, a_weighing_is_undecided),
+    (Design::Petrol, a_finding_waits_for_its_use),
+];
+
+fn a_weighing_is_undecided(ledger: &Ledger) -> bool {
+    ledger
+        .weighing
+        .as_ref()
+        .is_some_and(|weighing| weighing.result.is_none())
+}
+
+fn a_finding_waits_for_its_use(ledger: &Ledger) -> bool {
+    ledger
+        .discoveries
+        .values()
+        .any(|state| *state == DiscoveryState::Proved)
+}
+
+fn design_of(ledger: &Ledger) -> Design {
+    HANGS_WHILE
+        .iter()
+        .find(|(_, is_true)| is_true(ledger))
+        .map_or(ORDINARY, |&(design, _)| design)
+}
+
+/// How long the long and the short waves take to run by, in seconds.
+const WAVES_S: [f64; 2] = [9.0, 7.0];
+/// How long the free end hangs straight and how far it then turns, in seconds and degrees. The
+/// lengths are uneven, so that no beat shows; after the last the round starts again.
+const TURNS: [(f64, f32); 4] = [(27.0, 35.0), (38.0, -28.0), (31.0, 22.0), (40.0, -35.0)];
+/// How long the end takes to turn and come back.
+const TURN_S: f64 = 12.0;
+
+/// How long a new cloth takes to come down, and to fade in where motion is reduced.
+const COMES_DOWN: Duration = Duration::from_secs(10);
+const FADES_IN: Duration = Duration::from_millis(1_500);
+/// How far over the upper edge and under the lowest point the curl is no longer seen.
+const CURL_CLEAR_M: f32 = 5.0;
+
+/// The shader's constants of the same names, for the bounds of the moving cloth.
+const SWAY_M: f32 = 0.9;
+const CURL_M: f32 = 0.8;
+
+/// The banners seen from the front: what keeps them out of step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Side {
+    West,
+    East,
+}
+
+impl Side {
+    fn of(middle_x: f32) -> Self {
+        if middle_x < 0.0 {
+            Self::West
+        } else {
+            Self::East
+        }
+    }
+
+    /// Where the banner is in its own round after Home's air has moved for `air`.
+    fn cloth_time(self, air: Duration) -> Duration {
+        match self {
+            Self::West => air,
+            Self::East => air.mul_f64(0.94) + Duration::from_secs(61),
+        }
+    }
+
+    /// How long after the event the new cloth sets out.
+    fn waits(self) -> Duration {
+        match self {
+            Self::West => Duration::ZERO,
+            Self::East => Duration::from_secs(2),
+        }
+    }
+}
+
+/// Bevy's standard surface on a cloth that moves and shows one of the designs.
+#[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
+pub(in crate::home) struct Cloth {
+    #[uniform(50)]
+    banner: BannerUniform,
+    #[texture(51)]
+    #[sampler(52)]
+    designs: Handle<Image>,
+}
+
+impl Cloth {
+    pub(in crate::home) fn designs(&self) -> &Handle<Image> {
+        &self.designs
+    }
+}
+
+impl MaterialExtension for Cloth {
+    fn vertex_shader() -> ShaderRef {
+        SHADER_PATH.into()
+    }
+
+    fn fragment_shader() -> ShaderRef {
+        SHADER_PATH.into()
+    }
+
+    fn prepass_vertex_shader() -> ShaderRef {
+        SHADER_PATH.into()
+    }
+
+    fn deferred_vertex_shader() -> ShaderRef {
+        SHADER_PATH.into()
+    }
+}
+
+/// What `banner_cloth.wesl` reads, in its field order.
+#[derive(Clone, Copy, Debug, PartialEq, ShaderType, Reflect)]
+struct BannerUniform {
+    top: Vec3,
+    length_m: f32,
+    now: Vec4,
+    before: Vec4,
+    designs: Vec2,
+    faded: f32,
+}
+
+/// A new design on its way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Change {
+    to: Design,
+    /// Since the event. The new cloth sets out after [`Side::waits`].
+    running: Duration,
+}
+
+/// The cloth of one banner on its mesh, and the way back to its plain material.
+#[derive(Component)]
+struct Banner {
+    plain: Handle<StandardMaterial>,
+    side: Side,
+    /// None until the Month has said what hangs.
+    hanging: Option<Design>,
+    change: Option<Change>,
+}
+
+/// How far a change shows on a cloth.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Shown {
+    upper: Design,
+    lower: Design,
+    /// How far down the curl is. It lies out of sight while nothing comes down.
+    curl_m: f32,
+    faded: f32,
+}
+
+impl Shown {
+    fn only(design: Design) -> Self {
+        Self {
+            upper: design,
+            lower: design,
+            curl_m: -CURL_CLEAR_M,
+            faded: 0.0,
+        }
+    }
+}
+
+impl Banner {
+    /// Carries a change on by `step` and begins one when another design is due than hangs. One that
+    /// has begun is brought to its end first.
+    fn follow(&mut self, due: Design, step: Duration, lasts: Duration) {
+        let hanging = *self.hanging.get_or_insert(due);
+        if let Some(change) = &mut self.change {
+            change.running += step;
+            if change.running >= self.side.waits() + lasts {
+                self.hanging = Some(change.to);
+                self.change = None;
+            }
+        } else if hanging != due {
+            self.change = Some(Change {
+                to: due,
+                running: Duration::ZERO,
+            });
+        }
+    }
+
+    /// What of its change a cloth `length_m` long shows.
+    fn shown(&self, length_m: f32, is_reduced: bool) -> Shown {
+        let hanging = self.hanging.unwrap_or(ORDINARY);
+        let Some(change) = self.change else {
+            return Shown::only(hanging);
+        };
+        let under_way = change.running.saturating_sub(self.side.waits());
+        let share = under_way.div_duration_f32(change_lasts(is_reduced));
+        let on_the_way = Shown {
+            upper: change.to,
+            ..Shown::only(hanging)
+        };
+        if is_reduced {
+            Shown {
+                faded: gently(0.0, 1.0, share),
+                ..on_the_way
+            }
+        } else {
+            Shown {
+                curl_m: gently(-CURL_CLEAR_M, length_m + CURL_CLEAR_M, share),
+                ..on_the_way
+            }
+        }
+    }
+}
+
+fn change_lasts(is_reduced: bool) -> Duration {
+    if is_reduced { FADES_IN } else { COMES_DOWN }
+}
+
+/// From `from` to `to`, setting out and arriving at rest.
+fn gently(from: f32, to: f32, share: f32) -> f32 {
+    EasingCurve::new(from, to, EaseFunction::SmoothStep).sample_clamped(share)
+}
+
+/// How far the two waves have run after `time`, in waves, and the turn of the free end in radians.
+/// Wrapped in double precision before the shader's single precision sees it.
+fn curls_after(time: Duration) -> Vec3 {
+    let seconds = time.as_secs_f64();
+    let [long, short] = WAVES_S.map(|wave_s| (seconds / wave_s).fract() as f32);
+    Vec3::new(long, short, turn_after(seconds))
+}
+
+fn turn_after(seconds: f64) -> f32 {
+    let round_s: f64 = TURNS
+        .iter()
+        .map(|(straight_s, _)| straight_s + TURN_S)
+        .sum();
+    let mut into_s = seconds % round_s;
+    for (straight_s, turn_deg) in TURNS {
+        if into_s < straight_s + TURN_S {
+            let share = ((into_s - straight_s) / TURN_S).max(0.0);
+            let there_and_back = (share * std::f64::consts::PI).sin().powi(2);
+            return turn_deg.to_radians() * there_and_back as f32;
+        }
+        into_s -= straight_s + TURN_S;
+    }
+    0.0
+}
+
+/// The banners' cloth, as far as its shader's pipelines are watched.
+struct Curling;
+
+impl WatchedShader for Curling {
+    const PATH: &'static str = SHADER_PATH;
+}
+
+/// Meshes that took a plain material and may be a banner's cloth, not looked at yet.
+#[derive(Resource, Default)]
+struct Arrivals(Vec<Entity>);
+
+#[derive(Resource)]
+struct BannerShader(Handle<Shader>);
+
+/// The shader cannot be built, so the banners keep their plain material.
+#[derive(Resource)]
+struct BannersUnavailable;
+
+pub(in crate::home) fn add(app: &mut App) {
+    if app.is_plugin_added::<PbrPlugin>() {
+        app.add_plugins(MaterialPlugin::<BannerMaterial>::default());
+        let shader = app.world().resource::<AssetServer>().load(SHADER_PATH);
+        app.insert_resource(BannerShader(shader));
+    } else {
+        app.init_asset::<BannerMaterial>();
+    }
+    ShaderWatch::<Curling>::add_to(app);
+    app.init_resource::<Arrivals>()
+        .add_observer(note_arrival)
+        .add_systems(OnEnter(AppState::Home), hang_the_due_design_at_once)
+        .add_systems(
+            Update,
+            follow_the_month
+                .run_if(in_state(AppState::Home))
+                .run_if(resource_exists::<HomeGame>)
+                .run_if(pause_closed)
+                .run_if(settings_closed()),
+        )
+        .add_systems(
+            PostUpdate,
+            (
+                give_up_on_a_broken_shader,
+                dress_the_banners.run_if(resource_exists::<Assets<StandardMaterial>>),
+                move_the_cloth
+                    .run_if(in_state(AppState::Home))
+                    .run_if(resource_exists::<HomeGame>),
+            )
+                .chain()
+                .run_if(not(resource_exists::<BannersUnavailable>))
+                .before(AssetEventSystems),
+        );
+}
+
+/// Every mesh that takes a plain material, so that no frame has to scan them. Its model's name for
+/// the material is looked at later: it may not be there yet.
+fn note_arrival(
+    inserted: On<Insert<MeshMaterial3d<StandardMaterial>>>,
+    unavailable: Option<Res<BannersUnavailable>>,
+    mut arrivals: ResMut<Arrivals>,
+) {
+    if unavailable.is_none() {
+        arrivals.0.push(inserted.entity);
+    }
+}
+
+/// Whether a noted banner still wears its plain cloth: what Home's cover waits for.
+pub(in crate::home) fn pending(world: &World) -> bool {
+    world
+        .get_resource::<Arrivals>()
+        .is_some_and(|arrivals| still_plain(world, &arrivals.0, |_, name| name == Some(CLOTH)))
+}
+
+/// What the app knows of the banners' shader. A headless app loads no file.
+#[derive(SystemParam)]
+struct ShaderFile<'w> {
+    shader: Option<Res<'w, BannerShader>>,
+    server: Option<Res<'w, AssetServer>>,
+    watch: Res<'w, ShaderWatch<Curling>>,
+}
+
+impl ShaderFile<'_> {
+    fn load_state(&self) -> Option<LoadState> {
+        let shader = self.shader.as_ref()?;
+        Some(self.server.as_ref()?.load_state(shader.0.id()))
+    }
+
+    fn not_loaded_yet(&self) -> bool {
+        self.load_state().is_some_and(|state| !state.is_loaded())
+    }
+}
+
+fn give_up_on_a_broken_shader(
+    mut commands: Commands,
+    file: ShaderFile,
+    time: Res<Time<Real>>,
+    mut retried_s: Local<f32>,
+    backlog: Option<Res<PipelineBacklog>>,
+    banners: Query<(Entity, &Banner, Has<MeshMaterial3d<StandardMaterial>>)>,
+    mut arrivals: ResMut<Arrivals>,
+) {
+    let report = file.watch.report();
+    *retried_s = report.retried_s(*retried_s, time.delta_secs());
+    let Some(reason) = report.give_up_if_broken(
+        file.load_state(),
+        *retried_s,
+        backlog.as_deref(),
+        &mut commands,
+    ) else {
+        return;
+    };
+    warn!("City banners: the shader cannot be built, the banners keep their plain cloth: {reason}");
+    // Before the plain materials return, so that their arrival is not noted again.
+    commands.insert_resource(BannersUnavailable);
+    arrivals.0.clear();
+    for (mesh, banner, was_replaced) in &banners {
+        let mut mesh = commands.entity(mesh);
+        mesh.remove::<(MeshMaterial3d<BannerMaterial>, Banner)>();
+        if !was_replaced {
+            mesh.insert(MeshMaterial3d(banner.plain.clone()));
+        }
+    }
+}
+
+/// The plain cloth with its designs handed to the banners' shader. None without them.
+fn cloth(plain: &StandardMaterial, rest: &Aabb) -> Option<BannerMaterial> {
+    let mut base = plain.clone();
+    let designs = base.base_color_texture.take()?;
+    let still = Vec3::ZERO.extend(-CURL_CLEAR_M);
+    Some(ExtendedMaterial {
+        base,
+        extension: Cloth {
+            banner: BannerUniform {
+                top: Vec3::from(rest.center) + Vec3::Y * rest.half_extents.y,
+                length_m: 2.0 * rest.half_extents.y,
+                now: still,
+                before: still,
+                designs: Vec2::ZERO,
+                faded: 0.0,
+            },
+            designs,
+        },
+    })
+}
+
+/// The box that holds a cloth of `rest` however it moves.
+fn moving_bounds(rest: &Aabb) -> Aabb {
+    let widest_turn = TURNS
+        .iter()
+        .map(|(_, turn_deg)| turn_deg.abs().to_radians().sin())
+        .fold(0.0, f32::max);
+    let mut bounds = *rest;
+    bounds.half_extents.z += SWAY_M + CURL_M + rest.half_extents.x * widest_turn;
+    bounds
+}
+
+/// Gives each noted banner its moving cloth. Until the shader, the mesh's box and the plain
+/// material are there the meshes stay noted.
+fn dress_the_banners(
+    mut commands: Commands,
+    file: ShaderFile,
+    server: Res<AssetServer>,
+    mut arrivals: ResMut<Arrivals>,
+    meshes: Query<
+        (
+            &MeshMaterial3d<StandardMaterial>,
+            &GltfMaterialName,
+            Option<&Aabb>,
+        ),
+        With<Mesh3d>,
+    >,
+    plain: Res<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<BannerMaterial>>,
+) {
+    if file.not_loaded_yet() {
+        return;
+    }
+    let mut noted = std::mem::take(&mut arrivals.0);
+    noted.sort_unstable();
+    noted.dedup();
+    for mesh in noted {
+        let Ok((MeshMaterial3d(source), name, rest)) = meshes.get(mesh) else {
+            continue;
+        };
+        if name.0 != CLOTH {
+            continue;
+        }
+        if server.load_state(source).is_failed() {
+            warn!("City banners: a banner's material cannot be loaded, it gets no moving cloth");
+            continue;
+        }
+        let (Some(material), Some(rest)) = (plain.get(source), rest) else {
+            arrivals.0.push(mesh);
+            continue;
+        };
+        let Some(moving) = cloth(material, rest) else {
+            warn!("City banners: a banner without a picture keeps its plain cloth");
+            continue;
+        };
+        let banner = Banner {
+            plain: source.clone(),
+            side: Side::of(rest.center.x),
+            hanging: None,
+            change: None,
+        };
+        commands
+            .entity(mesh)
+            .remove::<MeshMaterial3d<StandardMaterial>>()
+            .insert((
+                MeshMaterial3d(materials.add(moving)),
+                moving_bounds(rest),
+                NoAutoAabb,
+                banner,
+            ));
+    }
+}
+
+/// Another Month may have been loaded: its design hangs without a change.
+fn hang_the_due_design_at_once(mut banners: Query<&mut Banner>) {
+    for mut banner in &mut banners {
+        banner.hanging = None;
+        banner.change = None;
+    }
+}
+
+fn is_reduced(reduced: Option<&ReduceMotion>) -> bool {
+    reduced.is_some_and(ReduceMotion::on)
+}
+
+fn follow_the_month(
+    time: Res<Time<Virtual>>,
+    reduced: Option<Res<ReduceMotion>>,
+    game: Res<HomeGame>,
+    mut banners: Query<&mut Banner>,
+) {
+    let due = design_of(game.sim.ledger());
+    let lasts = change_lasts(is_reduced(reduced.as_deref()));
+    for mut banner in &mut banners {
+        banner.follow(due, time.delta(), lasts);
+    }
+}
+
+/// Hangs every cloth where its clock and its change have it. A material is written only when that
+/// changed, so a cloth held still prepares nothing again.
+fn move_the_cloth(
+    air: Res<WeatherClock>,
+    reduced: Option<Res<ReduceMotion>>,
+    banners: Query<(&Banner, &MeshMaterial3d<BannerMaterial>)>,
+    mut materials: ResMut<Assets<BannerMaterial>>,
+) {
+    let is_reduced = is_reduced(reduced.as_deref());
+    for (banner, MeshMaterial3d(material)) in &banners {
+        let Some(drawn) = materials
+            .get(material)
+            .map(|material| material.extension.banner)
+        else {
+            continue;
+        };
+        let shown = banner.shown(drawn.length_m, is_reduced);
+        let now = curls_after(banner.side.cloth_time(air.elapsed())).extend(shown.curl_m);
+        let next = BannerUniform {
+            now,
+            before: drawn.now,
+            designs: Vec2::new(shown.upper as u8 as f32, shown.lower as u8 as f32),
+            faded: shown.faded,
+            ..drawn
+        };
+        if next != drawn
+            && let Some(mut material) = materials.get_mut(material)
+        {
+            material.extension.banner = next;
+        }
+    }
+}
+
+#[cfg(test)]
+pub(in crate::home) fn test_banner_material(designs: Handle<Image>) -> BannerMaterial {
+    let plain = StandardMaterial {
+        base_color_texture: Some(designs),
+        ..default()
+    };
+    cloth(&plain, &Aabb::default()).expect("a cloth with its designs")
+}
+
+#[cfg(test)]
+mod tests {
+    use af_home::testkit::{self, Staged};
+    use bevy::{
+        asset::AssetPath,
+        reflect::{TypeInfo, Typed},
+        time::TimeUpdateStrategy,
+    };
+
+    use super::{super::water::ShaderReport, *};
+    use crate::{
+        home::{live_home_app, tests::add_headless_visibility},
+        pause::MatchPhase,
+        tests::Scratch,
+    };
+
+    const FRAME: Duration = Duration::from_millis(100);
+    const SHADER: &str = include_str!("../../../../../assets/shaders/banner_cloth.wesl");
+    const LENGTH_M: f32 = 39.0;
+
+    fn banner(side: Side) -> Banner {
+        Banner {
+            plain: Handle::default(),
+            side,
+            hanging: None,
+            change: None,
+        }
+    }
+
+    /// Lets `banner` follow `due` for `span`, frame by frame.
+    fn follow_for(banner: &mut Banner, due: Design, span: Duration) {
+        for _ in 0..span.div_duration_f32(FRAME).round() as u32 {
+            banner.follow(due, FRAME, COMES_DOWN);
+        }
+    }
+
+    #[test]
+    fn an_ordinary_day_hangs_saffron_and_a_proved_finding_petrol() {
+        assert_eq!(design_of(testkit::home().ledger()), Design::Saffron);
+
+        let proved = testkit::staged(Staged::ProvedDayTwelve);
+        let mut ledger = proved.ledger().clone();
+        ledger.weighing = None;
+        for state in ledger.discoveries.values_mut() {
+            *state = DiscoveryState::Open;
+        }
+        assert_eq!(design_of(&ledger), Design::Saffron);
+        *ledger.discoveries.values_mut().next().expect("a topic") = DiscoveryState::Proved;
+        assert_eq!(design_of(&ledger), Design::Petrol);
+    }
+
+    #[test]
+    fn an_undecided_weighing_goes_before_a_waiting_finding() {
+        let said = testkit::staged(Staged::SayPeople);
+        let mut ledger = said.ledger().clone();
+        *ledger.discoveries.values_mut().next().expect("a topic") = DiscoveryState::Proved;
+        let weighing = ledger.weighing.as_mut().expect("a Weighing");
+        assert!(weighing.result.is_some(), "the stage has it decided");
+
+        weighing.result = None;
+        assert_eq!(design_of(&ledger), Design::WineRed);
+
+        ledger.weighing = said.ledger().weighing.clone();
+        assert_eq!(design_of(&ledger), Design::Petrol);
+    }
+
+    #[test]
+    fn the_first_design_hangs_without_a_change() {
+        let mut banner = banner(Side::West);
+
+        banner.follow(Design::Petrol, FRAME, COMES_DOWN);
+
+        assert_eq!(banner.shown(LENGTH_M, false), Shown::only(Design::Petrol));
+        assert_eq!(banner.change, None);
+    }
+
+    #[test]
+    fn a_new_cloth_comes_down_from_the_rod_to_past_the_point() {
+        let mut banner = banner(Side::West);
+        banner.follow(Design::Saffron, FRAME, COMES_DOWN);
+        banner.follow(Design::Petrol, FRAME, COMES_DOWN);
+        let mut before = banner.shown(LENGTH_M, false);
+        assert_eq!(
+            (before.upper, before.lower),
+            (Design::Petrol, Design::Saffron)
+        );
+        assert_eq!(before.curl_m, -CURL_CLEAR_M);
+
+        while banner.change.is_some() {
+            let now = banner.shown(LENGTH_M, false);
+            assert!(now.curl_m >= before.curl_m, "the curl goes back up");
+            assert!(now.curl_m - before.curl_m < 0.8, "the curl jumps");
+            assert_eq!(now.faded, 0.0);
+            before = now;
+            banner.follow(Design::Petrol, FRAME, COMES_DOWN);
+        }
+
+        assert!(before.curl_m > LENGTH_M + CURL_CLEAR_M - 0.1, "{before:?}");
+        assert_eq!(banner.shown(LENGTH_M, false), Shown::only(Design::Petrol));
+    }
+
+    #[test]
+    fn the_eastern_cloth_sets_out_two_seconds_later() {
+        let [mut west, mut east] = [Side::West, Side::East].map(banner);
+        for banner in [&mut west, &mut east] {
+            banner.follow(Design::Saffron, FRAME, COMES_DOWN);
+            follow_for(banner, Design::WineRed, Duration::from_secs(2));
+        }
+
+        assert!(west.shown(LENGTH_M, false).curl_m > -CURL_CLEAR_M);
+        assert_eq!(east.shown(LENGTH_M, false).curl_m, -CURL_CLEAR_M);
+    }
+
+    #[test]
+    fn a_running_change_ends_before_the_newest_design_comes() {
+        let mut banner = banner(Side::West);
+        banner.follow(Design::Saffron, FRAME, COMES_DOWN);
+        follow_for(&mut banner, Design::Petrol, Duration::from_secs(3));
+        follow_for(&mut banner, Design::Saffron, Duration::from_secs(1));
+        assert_eq!(banner.shown(LENGTH_M, false).upper, Design::Petrol);
+
+        follow_for(&mut banner, Design::WineRed, COMES_DOWN);
+
+        assert_eq!(banner.hanging, Some(Design::Petrol));
+        assert_eq!(banner.shown(LENGTH_M, false).upper, Design::WineRed);
+    }
+
+    #[test]
+    fn with_reduced_motion_the_new_design_fades_in_and_nothing_comes_down() {
+        let mut banner = banner(Side::West);
+        banner.follow(Design::Saffron, FRAME, FADES_IN);
+        banner.follow(Design::Petrol, FRAME, FADES_IN);
+        for _ in 0..5 {
+            banner.follow(Design::Petrol, FRAME, FADES_IN);
+        }
+
+        let half = banner.shown(LENGTH_M, true);
+
+        assert_eq!(half.curl_m, -CURL_CLEAR_M);
+        assert!(half.faded > 0.1 && half.faded < 0.9, "{half:?}");
+        for _ in 0..12 {
+            banner.follow(Design::Petrol, FRAME, FADES_IN);
+        }
+        assert_eq!(banner.shown(LENGTH_M, true), Shown::only(Design::Petrol));
+    }
+
+    #[test]
+    fn the_free_end_hangs_still_for_40_seconds_at_most_and_never_jerks() {
+        const STEP: Duration = Duration::from_millis(50);
+        // The widest turn, there and back, is fastest a quarter of the way in.
+        let steepest = 35_f32.to_radians() * std::f32::consts::PI / TURN_S as f32;
+        let turns: Vec<f32> = (0..20 * 600)
+            .map(|step| curls_after(STEP * step).z)
+            .collect();
+
+        for two in turns.windows(2) {
+            assert!((two[1] - two[0]).abs() <= steepest * STEP.as_secs_f32() * 1.01);
+        }
+        let widest = turns
+            .iter()
+            .fold(0.0_f32, |widest, turn| widest.max(turn.abs()));
+        assert!((widest.to_degrees() - 35.0).abs() < 0.1, "{widest}");
+        for still in turns.chunk_by(|a, b| (*a == 0.0) == (*b == 0.0)) {
+            assert!(still.len() <= 41 * 20, "{} steps alike", still.len());
+        }
+    }
+
+    #[test]
+    fn the_waves_stay_exact_after_a_long_game() {
+        let late = Duration::from_secs(40 * 3_600);
+
+        let step = curls_after(late + FRAME) - curls_after(late);
+
+        let [long, short] = WAVES_S.map(|wave_s| (FRAME.as_secs_f64() / wave_s) as f32);
+        assert!((step.x.rem_euclid(1.0) - long).abs() < 1.0e-5, "{step}");
+        assert!((step.y.rem_euclid(1.0) - short).abs() < 1.0e-5, "{step}");
+    }
+
+    #[test]
+    fn the_two_banners_are_never_in_step() {
+        for second in 0..1_200 {
+            let air = Duration::from_secs(second);
+            let [west, east] =
+                [Side::West, Side::East].map(|side| curls_after(side.cloth_time(air)));
+            assert_ne!(west, east, "after {second} s");
+        }
+    }
+
+    /// The number the shader gives `name`.
+    fn shader_const(name: &str) -> f32 {
+        SHADER
+            .lines()
+            .find_map(|line| line.strip_prefix(&format!("const {name}: f32 = ")))
+            .and_then(|value| value.strip_suffix(';'))
+            .and_then(|value| value.parse().ok())
+            .unwrap_or_else(|| panic!("no number {name}"))
+    }
+
+    #[test]
+    fn the_shader_reads_the_uniform_in_order_and_moves_as_far_as_the_bounds_say() {
+        let (_, body) = SHADER
+            .split_once("struct BannerUniform {")
+            .expect("the struct");
+        let (body, _) = body.split_once('}').expect("the struct closes");
+        let read: Vec<&str> = body
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with("//"))
+            .map(|line| line.split_once(':').expect("a typed field").0)
+            .collect();
+        let TypeInfo::Struct(uniform) = BannerUniform::type_info() else {
+            panic!("a struct");
+        };
+        assert_eq!(read, uniform.field_names());
+
+        assert_eq!(shader_const("SWAY_M"), SWAY_M);
+        assert_eq!(shader_const("CURL_M"), CURL_M);
+        assert_eq!(shader_const("DESIGNS"), 1.0 + Design::WineRed as u8 as f32);
+        // The curl is out of sight at both ends of a change.
+        let [half_m, soft_m] = ["CURL_HALF_M", "HEM_SOFT_M"].map(shader_const);
+        assert!(CURL_CLEAR_M > 3.0 * half_m + soft_m);
+    }
+
+    /// Live Home without a renderer.
+    fn home(scratch: &Scratch) -> App {
+        let mut app = live_home_app(scratch, |app| {
+            add_headless_visibility(app);
+            app.init_asset::<StandardMaterial>();
+        });
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        app
+    }
+
+    /// The model's cloth, with a picture or without.
+    fn plain_cloth(app: &mut App, designs: Option<Handle<Image>>) -> Handle<StandardMaterial> {
+        let path = AssetPath::from("weigh-house.glb#Material0/std");
+        let handle = app.world().resource::<AssetServer>().load(path);
+        app.world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .insert(
+                &handle,
+                StandardMaterial {
+                    base_color_texture: designs,
+                    ..default()
+                },
+            )
+            .expect("the handle is alive");
+        handle
+    }
+
+    /// A sheet of the size of the western or the eastern banner.
+    fn hang(app: &mut App, plain: &Handle<StandardMaterial>, name: &str, middle_x: f32) -> Entity {
+        let rest = Aabb::from_min_max(
+            Vec3::new(middle_x - 4.2, 34.0, 7.84),
+            Vec3::new(middle_x + 4.2, 73.0, 8.36),
+        );
+        app.world_mut()
+            .spawn((
+                Mesh3d::default(),
+                rest,
+                NoAutoAabb,
+                MeshMaterial3d(plain.clone()),
+                GltfMaterialName(name.to_owned()),
+            ))
+            .id()
+    }
+
+    fn worn(app: &App, mesh: Entity) -> Option<BannerUniform> {
+        let worn = app.world().get::<MeshMaterial3d<BannerMaterial>>(mesh)?;
+        let materials = app.world().resource::<Assets<BannerMaterial>>();
+        Some(materials.get(&worn.0)?.extension.banner)
+    }
+
+    #[test]
+    fn only_the_banners_cloth_is_dressed_and_the_cover_waits_for_it() {
+        let scratch = Scratch::new("banner-dressed");
+        let mut app = home(&scratch);
+        let plain = plain_cloth(&mut app, Some(Handle::default()));
+        let west = hang(&mut app, &plain, CLOTH, -49.0);
+        let wall = hang(&mut app, &plain, "Houses | Travertine", 0.0);
+        assert!(pending(app.world()));
+
+        app.update();
+
+        assert!(!pending(app.world()));
+        assert!(worn(&app, wall).is_none());
+        let cloth = worn(&app, west).expect("a moving cloth");
+        assert!(cloth.top.abs_diff_eq(Vec3::new(-49.0, 73.0, 8.1), 1.0e-4));
+        assert!((cloth.length_m - LENGTH_M).abs() < 1.0e-4);
+        let bounds = app.world().get::<Aabb>(west).expect("bounds");
+        assert!(bounds.half_extents.z > SWAY_M + CURL_M);
+    }
+
+    #[test]
+    fn a_banner_without_a_picture_keeps_its_plain_cloth_and_holds_no_cover() {
+        let scratch = Scratch::new("banner-plain");
+        let mut app = home(&scratch);
+        let plain = plain_cloth(&mut app, None);
+        let west = hang(&mut app, &plain, CLOTH, -49.0);
+
+        app.update();
+
+        assert!(worn(&app, west).is_none());
+        assert!(!pending(app.world()));
+    }
+
+    #[test]
+    fn the_cloth_moves_holds_in_the_pause_menu_and_then_leaves_no_motion_behind() {
+        let scratch = Scratch::new("banner-moves");
+        let mut app = home(&scratch);
+        let plain = plain_cloth(&mut app, Some(Handle::default()));
+        let west = hang(&mut app, &plain, CLOTH, -49.0);
+        app.update();
+        let first = worn(&app, west).expect("a moving cloth");
+        app.update();
+        let next = worn(&app, west).expect("a moving cloth");
+        assert_ne!(next.now, first.now);
+        assert_eq!(next.before, first.now);
+
+        app.world_mut()
+            .resource_mut::<NextState<MatchPhase>>()
+            .set(MatchPhase::PauseMenu);
+        for _ in 0..3 {
+            app.update();
+        }
+
+        let held = worn(&app, west).expect("a moving cloth");
+        app.update();
+        assert_eq!(worn(&app, west), Some(held));
+        assert_eq!(held.before, held.now);
+    }
+
+    #[test]
+    fn a_broken_shader_gives_the_plain_cloth_back() {
+        let scratch = Scratch::new("banner-broken");
+        let mut app = home(&scratch);
+        let plain = plain_cloth(&mut app, Some(Handle::default()));
+        let west = hang(&mut app, &plain, CLOTH, -49.0);
+        app.update();
+        assert!(worn(&app, west).is_some());
+
+        app.world()
+            .resource::<ShaderWatch<Curling>>()
+            .publish(ShaderReport::Failed("expected `;`".into()));
+        app.update();
+        let east = hang(&mut app, &plain, CLOTH, 49.0);
+        app.update();
+
+        for banner in [west, east] {
+            assert!(worn(&app, banner).is_none());
+            let back = app.world().get::<MeshMaterial3d<StandardMaterial>>(banner);
+            assert_eq!(back.map(|material| material.id()), Some(plain.id()));
+        }
+        assert!(!pending(app.world()));
+    }
+}
