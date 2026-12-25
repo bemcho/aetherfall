@@ -266,7 +266,7 @@ fn compare_with_the_city(
     table: Res<TurningParts>,
     parts: Query<(&Name, &ChildOf), With<Turning>>,
     siblings: Query<&Children>,
-    names: Query<&Name>,
+    nodes: Query<&Name, Without<Mesh3d>>,
 ) -> Comparison {
     let turning: BTreeSet<&str> = parts.iter().map(|(name, _)| name.as_str()).collect();
     if turning.is_empty() {
@@ -276,7 +276,7 @@ fn compare_with_the_city(
     let unknown = parts
         .iter()
         .filter_map(|(_, parent)| siblings.get(parent.parent()).ok())
-        .flat_map(|children| names.iter_many(children))
+        .flat_map(|children| nodes.iter_many(children))
         .filter_map(|name| name.ok().map(Name::as_str))
         .filter(|name| !table.knows(name))
         .map(str::to_owned);
@@ -629,6 +629,26 @@ mod tests {
         assert_eq!(found.missing.len(), rows - 1);
         assert!(!found.missing.contains(&"south-flywheel".to_owned()));
         assert_eq!(found.unknown, BTreeSet::from(["south-gear".to_owned()]));
+    }
+
+    #[test]
+    fn the_drawn_pieces_of_a_ring_beside_the_planet_it_carries_are_no_still_nodes() {
+        let mut world = World::new();
+        world.insert_resource(TurningParts::parse(TURNING_RON).unwrap());
+        let node = |name: &str| (Name::new(name.to_owned()), Transform::default());
+        let ring = world.spawn(node("orbit-21")).id();
+        world.spawn((
+            node("orbit-21.Orrery | Chased brass"),
+            Mesh3d::default(),
+            ChildOf(ring),
+        ));
+        world.spawn((node("planet-21"), ChildOf(ring)));
+        world.run_system_once(tag_turning_parts).unwrap();
+
+        let found = world.run_system_once(compare_with_the_city).unwrap();
+
+        assert_eq!(found.turning, 2);
+        assert_eq!(found.unknown, BTreeSet::new());
     }
 
     #[test]
