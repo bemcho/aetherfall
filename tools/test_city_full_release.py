@@ -3499,11 +3499,19 @@ class EngineWheels(SyntheticCity):
 
     def test_a_hall_with_a_wheel_passes_in_both_tiers(self):
         """The scene holds the wheel, and the wheel its levels."""
-        raw = self.hall(1, wheel_nodes())
-        release.r8_model(raw, "modules/detail/hall.glb", {})
-        near, far = (release.node_places(self.hall(extent, wheel_nodes()), "hall")
-                     for _, extent in TIER_EXTENTS)
+        halls = {tier: self.hall(extent, wheel_nodes()) for tier, extent in TIER_EXTENTS}
+        for tier, raw in halls.items():
+            with self.subTest(tier=tier):
+                name = f"modules/{tier}/hall.glb"
+                release.r8_model(raw, name, {})
+                release.node_boxes(release.glb_chunks(raw, name)[0], name)
+        near, far = (release.node_places(raw, "hall") for raw in halls.values())
         self.assertEqual(near, far)
+
+    def test_a_wheel_in_one_tier_alone_makes_the_tiers_differ(self):
+        with_wheel, without = self.hall(1, wheel_nodes()), self.hall(2, wheel_nodes()[:1], (0,))
+        self.assertNotEqual(release.node_places(with_wheel, "hall"),
+                            release.node_places(without, "hall"))
 
     def test_a_level_both_below_its_wheel_and_in_the_scene_is_refused(self):
         with self.assertRaisesRegex(ValueError, "default scene"):
@@ -3515,6 +3523,7 @@ class PiecesWithLevels(LanternCity):
 
     def setUp(self):
         super().setUp()
+        self.real_kinds = release.LEVELLED_KINDS
         few = {part: kind._replace(count=len(PIECES[part].kinds))
                for part, kind in release.LEVELLED_KINDS.items()}
         patched = patch.object(release, "LEVELLED_KINDS", few)
@@ -3552,8 +3561,10 @@ class PiecesWithLevels(LanternCity):
     def test_r10_needs_both_parts(self):
         for part in PIECES:
             with self.subTest(part=part):
-                self.build_pieces(renamed={part: "cellar"})
-                self.refuse_draft("paired inventory|unexpected|missing")
+                self.build_pieces({part: None})
+                # The part that is there chooses R10's form, which then misses the other.
+                self.assertEqual(release.draft_version(self.city).levelled_parts, set(PIECES))
+                self.refuse_draft("^RC-09 paired inventory")
 
     def test_a_node_of_another_name_is_refused(self):
         self.refuse_in_each_part("no name of a", lambda nodes: nodes[0].update(name="gate-near-1"))
@@ -3598,6 +3609,31 @@ class PiecesWithLevels(LanternCity):
         self.refuse_in_each_part(r"\d times .*, not \d: ",
                                  lambda nodes: nodes.__delitem__(slice(0, 3)))
 
+    def test_a_doubled_piece_does_not_hide_a_lost_one(self):
+        for part, pieces in PIECES.items():
+            kind = next(iter(pieces.kinds))
+
+            def second_as_the_first(nodes):
+                for number, level in enumerate(ALL_LEVELS):
+                    name = pieces.name.format(kind=kind, level=level, number=9)
+                    nodes[3 + number] = dict(nodes[number], name=name)
+
+            with self.subTest(part=part):
+                self.refuse_pieces("stands at the place of", part, second_as_the_first)
+
+    def test_pieces_of_two_kinds_may_share_a_place(self):
+        pieces = PIECES["flight-steps"]
+        tiers = {tier: pieces.nodes(tier) for tier in release.TIERS}
+        for nodes in tiers.values():
+            for node in nodes:
+                if node["name"].startswith("rail"):
+                    node["translation"] = [6, 5, 0]  # The place of the bars.
+        self.build_pieces({"flight-steps": {tier: lantern_glb(nodes)
+                                            for tier, nodes in tiers.items()}},
+                          registered_levelled={"flight-steps": {
+                              "bounds": {"min": [0, 5, 0], "max": [6.55, 5.55, 0.55]}}})
+        self.check_draft()
+
     def test_both_tiers_stand_the_same_pieces(self):
         def moved(nodes):
             for node in nodes[:len(PIECES[self.part].levels["distance"])]:
@@ -3610,9 +3646,20 @@ class PiecesWithLevels(LanternCity):
 
     def test_the_real_parts_are_as_many_as_their_makers_say(self):
         """The counts that the other tests make small."""
-        source = Path(release.__file__).read_text()
-        for count in ("        355, dict.fromkeys(STEP_KINDS, 0.55)", '        264, {"street": 1'):
-            self.assertIn(count, source)
+        self.assertEqual({part: kind.count for part, kind in self.real_kinds.items()},
+                         {"flight-steps": 355, "city-lamps": 264})
+
+    def test_no_form_or_release_before_r10_holds_pieces_with_levels(self):
+        for version in (release.original(), release.R6_KTX2, release.R7_KTX2, release.R8_KTX2,
+                        release.R8E1_KTX2, release.R9_KTX2, release.R8_FORM, release.R8E_FORM,
+                        release.R8E_WINDOWS_FORM, release.R8E_ROOFS_FORM,
+                        release.R8E_LANTERNS_FORM):
+            with self.subTest(version=version.name):
+                self.assertEqual(version.levelled_parts, frozenset())
+        form, before = release.R10_FORM, release.R8E_LANTERNS_FORM
+        self.assertEqual(form.levelled_parts, set(PIECES))
+        self.assertEqual({field for field in form._fields
+                          if getattr(form, field) != getattr(before, field)}, {"levelled_parts"})
 
 
 class DrawnMoreThanNeeded(SyntheticCity):
@@ -3666,7 +3713,8 @@ class DrawnMoreThanNeeded(SyntheticCity):
         doc = ground_surface(6_000, 251, 10)
         surfaces = doc["meshes"][0]["primitives"]
         surfaces.append(dict(surfaces[0]))
-        with self.assertRaisesRegex(ValueError, "uncut ground island: 1 .* 12000 triangles"):
+        with self.assertRaisesRegex(ValueError, "uncut ground island: 1 surfaces, those that share "
+                                    "their corners counted as one, .* 12000 triangles"):
             release.require_cut_ground(doc, "island")
 
     def test_the_ground_is_the_four_parts_r9_left_whole(self):

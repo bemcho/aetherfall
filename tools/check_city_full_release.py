@@ -871,14 +871,14 @@ STEP_KINDS = ("step", "walked", "post", "bars", "rail")
 LEVELLED_KINDS = MappingProxyType({
     STEP_PART: LevelledKind(
         "piece of the stair",
-        re.compile(rf"(?P<kind>{'|'.join(STEP_KINDS)})-(?P<distance>near|middle|far)-"
+        re.compile(rf"(?P<kind>{'|'.join(STEP_KINDS)})-(?P<distance>{'|'.join(DISTANCES)})-"
                    r"(?P<place>[a-z0-9.-]+)"),
         355, dict.fromkeys(STEP_KINDS, 0.55), dict.fromkeys(STEP_KINDS, "stair-lantern-"),
         {"detail": DISTANCES, "distance": ("middle", "far")}),
     # The game lights the ground under a lamp by its node's name (data/home/lamp_light.ron).
     LAMP_PART: LevelledKind(
         "city lamp",
-        re.compile(r"city-lamp-(?P<kind>street|head|bridge)-(?P<distance>near|middle|far)-"
+        re.compile(rf"city-lamp-(?P<kind>street|head|bridge)-(?P<distance>{'|'.join(DISTANCES)})-"
                    r"(?P<place>[0-9]{3})"),
         264, {"street": 1, "head": 1.6, "bridge": 0.72},
         {"street": "stair-lantern-", "head": "stair-lantern-head-", "bridge": "stair-lantern-"},
@@ -917,12 +917,22 @@ def levelled_pieces(doc, kind):
     return distances, stands
 
 
+def require_own_places(stands, kind):
+    """No two pieces of one kind stand at one place, so that a doubled one cannot hide a lost one.
+    Pieces of two kinds may: a rail stands at the place of its bars."""
+    taken = {}
+    for (shape, place), stand in stands.items():
+        other = taken.setdefault((shape, stand), place)
+        require(other == place, f"{kind.noun} {shape}-{place}: stands at the place of {other}")
+
+
 def levelled_boxes(doc, name, kind):
     """The form of a part of pieces with levels: every piece whole, and every mesh placed."""
     wanted = kind.distances["detail" if "/detail/" in name else "distance"]
-    distances, _ = levelled_pieces(doc, kind)
+    distances, stands = levelled_pieces(doc, kind)
     require(len(distances) == kind.count,
             f"{len(distances)} times {kind.noun}, not {kind.count}: {name}")
+    require_own_places(stands, kind)
     for piece, found in distances.items():
         require(sorted(found) == sorted(wanted),
                 f"{kind.noun} {'-'.join(piece)}: not one level each for {', '.join(wanted)}")
@@ -2150,10 +2160,11 @@ def holds_part(city, part):
 
 
 def draft_form(city, maps):
-    """R10's form where the copy holds a part of pieces with levels. Without one R8e's form with windows,
-    roofs and stair lanterns where the copy holds the lanterns' part, with windows and roofs where it holds the roofs' without them, and with tall windows where it
-    holds theirs alone. Otherwise R8e's form where the copy holds anything only R8e has, so that
-    half an R8e is judged as one and told what it lacks; otherwise R8's."""
+    """R10's form where the copy holds a part of pieces with levels. Without one, R8e's form with
+    windows, roofs and stair lanterns where the copy holds the lanterns' part, with windows and
+    roofs where it holds the roofs' without them, and with tall windows where it holds theirs
+    alone. Otherwise R8e's form where the copy holds anything only R8e has, so that half an R8e is
+    judged as one and told what it lacks; otherwise R8's."""
     if any(holds_part(city, part) for part in LEVELLED_KINDS):
         return R10_FORM
     if holds_part(city, LANTERN_PART):
