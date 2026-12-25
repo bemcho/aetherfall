@@ -2,11 +2,13 @@
 //! (owner decision 2026-12-18: "yes and some toggle key").
 //!
 //! Each name points at one spot of its building, from `data/home/city_names.ron`: the middle of a
-//! module's roof, the middle of a free court, or a spot of the Tally Wall the table measures (its
-//! slab's top, the Library marker over it, a line of its plaque). The roofs come from `bounds` of
-//! each module in the city's `threshold/placement.json`, which the city's own check has read into
-//! `NewCity`, and the Tally Wall from the city's table; this module reads no file. The points are worked out once, when the names first stand. A row whose
-//! module the city does not have is one clear message in the log, and no name stands.
+//! module's roof, the middle of the one roof the table gives a Place (for a module that holds more
+//! than its building), the middle of a free court, or a spot of the Tally Wall the table measures
+//! (its slab's top, the Library marker over it, a line of its plaque). The modules' roofs come
+//! from `bounds` of each module in the city's `threshold/placement.json`, which the city's own check
+//! has read into `NewCity`, the others and the Tally Wall from the city's table; this module reads
+//! no file. The points are worked out once, when the names first stand. A row whose module the city
+//! does not have is one clear message in the log, and no name stands.
 //!
 //! Both previews spawn read-only names. Live Home keeps its interactive labels, the Library button
 //! among them, and moves only their anchors onto the same points. Every one of these is `Fanned`:
@@ -80,6 +82,9 @@ struct NameRow {
 enum Anchor {
     /// The middle of the module's roof.
     Roof(String),
+    /// The middle of the one roof the table gives this Place. For a Place whose module holds more
+    /// than the building, as the Covenant Lamp's holds the pond about its tower.
+    PlaceRoof(Place),
     /// The middle of a free court, `ground_m` above the city root.
     Court {
         east: f32,
@@ -122,6 +127,9 @@ impl NameRow {
                     module.middle_south(),
                 )
             }
+            Anchor::PlaceRoof(place) => middle_of_the_one_roof(table, *place).ok_or_else(|| {
+                self.missing(&format!("a single roof of {} in the table", place.key()))
+            })?,
             Anchor::Court {
                 east,
                 south,
@@ -155,6 +163,18 @@ impl NameRow {
     }
 }
 
+/// The middle of the top of the roof the table gives `place`; `None` unless it has exactly one.
+fn middle_of_the_one_roof(table: &TableLayout, place: Place) -> Option<Vec3> {
+    let mut roofs = table.roofs().filter(|roof| roof.place == Some(place));
+    let roof = roofs.next()?;
+    if roofs.next().is_some() {
+        return None;
+    }
+    let bounds = roof.bounds();
+    let middle = (bounds.min + bounds.max) / 2.0;
+    Some(Vec3::new(middle.x, bounds.max.y, middle.z))
+}
+
 /// A table point `[east, south, altitude]` in whole metres, the altitude above sea level.
 fn table_point([east, south, altitude]: [i32; 3]) -> Vec3 {
     Vec3::new(east as f32, altitude as f32, south as f32)
@@ -179,7 +199,7 @@ impl fmt::Display for MissingModule {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "city_names.ron puts {} over the module {}, which the city does not have",
+            "city_names.ron puts {} over {}, which the city does not have",
             self.text, self.module
         )
     }
@@ -439,7 +459,6 @@ mod tests {
             ("places.bench_hall_1", "rc-39-southwest-house"),
             ("places.bench_hall_2", "rc-33-west-long-hall"),
             ("places.tree_wall", "garden-15-copper-conservatory"),
-            ("places.covenant_lamp", "rc-50-west-stair-lantern"),
             ("places.watch_stair", "rc-52-northeast-dome"),
         ] {
             assert_eq!(
@@ -447,6 +466,61 @@ mod tests {
                 middle_of_the_roof_of(module),
                 "{text} over {module}: without the placement's bounds and the root height it \
                  would stand at the old base's height"
+            );
+        }
+    }
+
+    #[test]
+    fn the_covenant_lamps_name_stands_on_its_roof_in_the_table_not_on_its_modules_middle() {
+        let table = builtin_table();
+        let lamp = table.place_box(Place::CovenantLamp);
+        let [east, south] = lamp.centre_m.map(|metres| metres as f32);
+        assert_eq!(
+            point_of(&places_over_the_made_up_city(), "places.covenant_lamp"),
+            Vec3::new(east, table.roof_alt_m(lamp), south),
+            "its module holds the pond too, whose middle is not the tower"
+        );
+    }
+
+    #[test]
+    fn the_covenant_lamps_name_follows_its_roof_and_no_other_name_moves() {
+        let mut table = builtin_table();
+        let city = shown_city("");
+        let before = NameRows::builtin().place(&city, &table).unwrap();
+        let lamp = table
+            .places
+            .iter_mut()
+            .find(|part| part.place == Place::CovenantLamp)
+            .unwrap();
+        lamp.centre_m[0] += 6;
+        lamp.foot_cm += 200;
+        let after = NameRows::builtin().place(&city, &table).unwrap();
+        for (old, new) in before.iter().zip(&after) {
+            let moved = if old.text == "places.covenant_lamp" {
+                Vec3::new(6.0, 2.0, 0.0)
+            } else {
+                Vec3::ZERO
+            };
+            assert_eq!(new.point - old.point, moved, "{}", old.text);
+        }
+    }
+
+    #[test]
+    fn a_place_without_exactly_one_roof_is_one_clear_message() {
+        let mut none = builtin_table();
+        none.places.retain(|part| part.place != Place::CovenantLamp);
+        let mut two = builtin_table();
+        let lamps = builtin_table().places.into_iter();
+        two.places
+            .extend(lamps.filter(|part| part.place == Place::CovenantLamp));
+        for table in [none, two] {
+            let problem = NameRows::builtin()
+                .place(&shown_city(""), &table)
+                .expect_err("the lamp has no roof of its own to stand on");
+            assert_eq!(
+                problem.to_string(),
+                "city_names.ron puts places.covenant_lamp over a single roof of covenant_lamp in the \
+                 table, which the city does not have"
             );
         }
     }
@@ -598,7 +672,7 @@ mod tests {
         );
         assert_eq!(
             problem.to_string(),
-            "city_names.ron puts places.weigh_house over the module weigh-house, which the city \
+            "city_names.ron puts places.weigh_house over weigh-house, which the city \
              does not have"
         );
     }

@@ -26,6 +26,9 @@ import super::home_cloud_sea::{cloud_sea, sea_reach, texel_angle};
 @group(0) @binding(3) var marched_depth: texture_2d<f32>;
 @if(STEAM_APART)
 @group(0) @binding(4) var marched_steam: texture_2d<f32>;
+// How far the steam's texels were marched: `marched_depth`, but beside clouds kept from earlier pictures its own.
+@if(STEAM_APART)
+@group(0) @binding(5) var marched_steam_depth: texture_2d<f32>;
 
 // How fast a texel's weight falls with its relative depth gap: a 10% gap keeps about a tenth.
 const DEPTH_SHARPNESS: f32 = 24.0;
@@ -41,6 +44,22 @@ const LEAST_WEIGHT: f32 = 1.0e-4;
 const FRONT_GAP_BOUND: f32 = 0.1;
 
 const CLEAR: vec4<f32> = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+
+// How many texels the march has a side.
+fn low_size() -> vec2<i32> {
+    return vec2<i32>(weather.low_res.xy);
+}
+
+// Where the march's targets hold the texel `tap`. By place they are four blocks, one for each place in a tile
+// (`marched_texel` in home_weather.wesl).
+@if(BY_PLACE)
+fn kept_at(tap: vec2<i32>) -> vec2<i32> {
+    return (tap % 2) * ((low_size() + 1) / 2) + tap / 2;
+}
+@else
+fn kept_at(tap: vec2<i32>) -> vec2<i32> {
+    return tap;
+}
 
 // The texels a pixel blends, `size.x` by `size.y` from `first`. Along each axis `low` weighs the
 // first of them, `high` the last and `between` any other.
@@ -80,7 +99,7 @@ fn one_tile(texel: vec2<f32>) -> Window {
     let first = vec2<i32>(floor(texel + 0.5)) - 1;
     let third = past > vec2<f32>(0.0);
     let size = select(vec2<i32>(2), vec2<i32>(3), third);
-    let texels = vec2<i32>(textureDimensions(marched));
+    let texels = low_size();
     let edge = clamp(first, vec2<i32>(0), texels - vec2<i32>(2));
     let folded = first != clamp(first, vec2<i32>(0), texels - size);
     return Window(
@@ -98,18 +117,18 @@ fn window_share(window: Window, offset: vec2<i32>) -> f32 {
     return share.x * share.y;
 }
 
-// The window's texels of `source`, weighted by their place and by how close their depth is to
+// The window's texels of `source`, weighted by their place and by how close their depth in `source_depth` is to
 // `depth`.
-fn gather(source: texture_2d<f32>, window: Window, depth: f32) -> Gathered {
-    let low_size = vec2<i32>(textureDimensions(marched));
+fn gather(source: texture_2d<f32>, source_depth: texture_2d<f32>, window: Window, depth: f32) -> Gathered {
+    let low_size = low_size();
     var found = Gathered(vec4<f32>(0.0), 0.0, CLEAR, NO_SURFACE);
     var nearest_gap = NO_SURFACE;
     for (var y = 0; y < window.size.y; y++) {
         for (var x = 0; x < window.size.x; x++) {
             let offset = vec2<i32>(x, y);
             let tap = clamp(window.first + offset, vec2<i32>(0), low_size - vec2<i32>(1));
-            let value = textureLoad(source, tap, 0);
-            let signed_gap = (textureLoad(marched_depth, tap, 0).r - depth) / max(depth, 1.0);
+            let value = textureLoad(source, kept_at(tap), 0);
+            let signed_gap = (textureLoad(source_depth, kept_at(tap), 0).r - depth) / max(depth, 1.0);
             let gap = abs(signed_gap);
             let share = window_share(window, offset) * exp(-DEPTH_SHARPNESS * gap);
             found.blended += value * share;
@@ -164,18 +183,18 @@ struct Farther {
 // mirror it.
 @if(CLOUD_SEA)
 fn gather_farther(texel: vec2<f32>, depth: f32) -> Farther {
-    let last = vec2<i32>(textureDimensions(marched)) - vec2<i32>(1);
+    let last = low_size() - vec2<i32>(1);
     var blocks = array<vec2<i32>, 4>(vec2<i32>(-4, 0), vec2<i32>(3, 0), vec2<i32>(0, -4), vec2<i32>(0, 3));
     let near = vec2<i32>(floor(texel));
     var found = Farther(vec4<f32>(0.0), 0.0);
     for (var i = 0; i < 16; i++) {
         let tap = clamp(near + blocks[i / 4] + vec2<i32>(i % 2, (i / 2) % 2), vec2<i32>(0), last);
-        let signed_gap = (textureLoad(marched_depth, tap, 0).r - depth) / max(depth, 1.0);
+        let signed_gap = (textureLoad(marched_depth, kept_at(tap), 0).r - depth) / max(depth, 1.0);
         if signed_gap > FRONT_GAP_BOUND {
             continue;
         }
         let share = exp(-DEPTH_SHARPNESS * abs(signed_gap));
-        found.blended += textureLoad(marched, tap, 0) * share;
+        found.blended += textureLoad(marched, kept_at(tap), 0) * share;
         found.weight += share;
     }
     return found;
@@ -198,7 +217,7 @@ fn clouds_at(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4
     if sees_no_cloud(ndc, surface) {
         return CLEAR;
     }
-    return cloud_pick(gather(marched, one_tile(texel), depth), texel, ndc, surface, depth);
+    return cloud_pick(gather(marched, marched_depth, one_tile(texel), depth), texel, ndc, surface, depth);
 }
 
 // In front of every texel only the clouds before the pixel's own surface.
@@ -239,7 +258,7 @@ fn steam_pick(found: Gathered, ndc: vec2<f32>, surface: f32) -> vec4<f32> {
 @if(STEAM_APART)
 fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4<f32> {
     let clouds = clouds_at(texel, ndc, surface, depth);
-    let steam = steam_pick(gather(marched_steam, four_texels(texel), depth), ndc, surface);
+    let steam = steam_pick(gather(marched_steam, marched_steam_depth, four_texels(texel), depth), ndc, surface);
     return over(steam, clouds);
 }
 @else
@@ -247,7 +266,7 @@ fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4
     if any(weather.layer_weights > vec4<f32>(0.0)) {
         return clouds_at(texel, ndc, surface, depth);
     }
-    return steam_pick(gather(marched, four_texels(texel), depth), ndc, surface);
+    return steam_pick(gather(marched, marched_depth, four_texels(texel), depth), ndc, surface);
 }
 
 @fragment

@@ -7,10 +7,16 @@
 //  - damp and dirt where the screen-space occlusion finds a hollow or a corner. Only a camera
 //    with that occlusion has any.
 //
-// With the detail off (`SURFACE_PROCEDURAL` unset) this is Bevy's own forward fragment.
+// With the detail off (`SURFACE_PROCEDURAL` unset) a mesh that carries none of what follows is
+// drawn by Bevy's own forward fragment.
 //
 // A marked mesh (`BORDER_BLEND`) has rock and paving mixed first (city_border.wesl), and then
 // each side weathered by its own blocks.
+//
+// Rock whose map was laid on from three sides jumps where the side changes. A mesh with a second
+// texture coordinate says how near its next jump is (`VERTEX_UVS_B`), and there the same map is laid
+// on again without a jump. The same coordinate's second number says how near the foot of the rock is,
+// where moss and earth have settled on it.
 //
 // Close to the camera the joints between laid blocks are really deep (`JOINT_DEPTH`,
 // joint_depth.wesl), and the finished stone has the grain of rock (`STONE_GRAIN`,
@@ -33,21 +39,40 @@ import bevy_pbr::render::pbr_functions::visibility_range_dither;
 import bevy_pbr::render::mesh_view_bindings::view;
 
 @if(SURFACE_PROCEDURAL)
-import gt_surface::plugin::{filter::shows, noise::{fbm, pcg2d}};
+import gt_surface::plugin::{filter::shows, noise::pcg2d};
+
+@if(SURFACE_PROCEDURAL || VERTEX_UVS_B)
+import gt_surface::plugin::noise::fbm;
 
 @if(SURFACE_PROCEDURAL || BORDER_BLEND)
 import aetherfall::city_border::{StoneUniform, stone_values};
 
 @if(BORDER_BLEND)
 import aetherfall::city_border::{
-    PAVING_REPEAT_M, border_amount, border_rock, city_metres, face_normal, incoming_colour,
+    GREY_SIDE, PAVING_REPEAT_M, border_amount, border_rock, city_metres, face_normal,
+    incoming_colour, relief_left,
 };
+
+@if(BORDER_BLEND && VERTEX_UVS_B)
+import aetherfall::city_border::rock_sample;
 
 @if(JOINT_DEPTH)
 import aetherfall::joint_depth::jointed;
 
 @if(STONE_GRAIN)
-import aetherfall::near_stone::{near_stone, place_of, slot_of};
+import aetherfall::near_stone::near_stone;
+
+@if(STONE_GRAIN || VERTEX_UVS_B)
+import aetherfall::near_stone::{place_of, slot_of};
+
+@if(VERTEX_UVS_B)
+import bevy_pbr::render::{mesh_view_bindings::view as seen_from, pbr_bindings};
+
+@if(VERTEX_UVS_B && BINDLESS)
+import bevy_pbr::render::pbr_bindings::material_indices;
+
+@if(VERTEX_UVS_B && BINDLESS)
+import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d};
 
 // Each noise has this many octaves: its own width and about half of it.
 const OCTAVES: i32 = 2;
@@ -75,6 +100,35 @@ const DIRT_FULL: f32 = 0.35;
 // How far the noise's domain moves from one height slice to the next, so the slices differ.
 const SLICE_SHIFT: vec2<f32> = vec2<f32>(317.0, 191.0);
 const LUMINANCE: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
+
+// One repeat of the rock's map as the city's rock wears it, in metres.
+const SEAMLESS_REPEAT_M: f32 = 17.5;
+// How far one side of the rock runs over the next, and how much of that the map's own light and dark
+// decide, so that the line between them is as ragged as the rock.
+const SIDE_BLEND: f32 = 0.16;
+const SIDE_RAGGED: f32 = 0.5;
+// The same for the line between the mesh's own picture and the one without jumps.
+const PATCH_RAGGED: f32 = 0.9;
+// The brightness about which the rock's maps are lighter and darker.
+const ROCK_GREY: f32 = 0.5;
+// Where grey rock meets sand rock, the sand runs over the grey, at most this far. The grey mesh's
+// vertex alpha is 1 on the line and 0 this many metres off, far enough for its largest faces.
+const SAND_REACH_M: f32 = 1.2;
+const SAND_ALPHA_M: f32 = 16.0;
+// The tint the release gives the sand rock along that line.
+const SAND_TINT: vec3<f32> = vec3<f32>(0.343, 0.257, 0.176);
+
+// Moss and earth at the foot of rock: linear colours, the width of their patches and of the stretches
+// that wear one or the other.
+const MOSS: vec3<f32> = vec3<f32>(0.075, 0.105, 0.024);
+const EARTH: vec3<f32> = vec3<f32>(0.150, 0.098, 0.056);
+const TUFT_M: f32 = 0.22;
+const STRETCH_M: f32 = 7.0;
+// How much of their edge the noise decides, and how much the rock's own cracks and pits, which fill
+// first.
+const TUFT_SHARE: f32 = 0.30;
+const PIT_SHARE: f32 = 1.2;
+const TUFT_EDGE: f32 = 0.07;
 
 // The mesh's place in the frame's instances. Without it the bind group arrays are not used.
 fn instance_of(in: VertexOutput) -> u32 {
@@ -137,7 +191,7 @@ fn edge_soft(footprint: vec2<f32>) -> vec2<f32> {
     return clamp(footprint, vec2<f32>(JOINT_SOFT), vec2<f32>(0.5));
 }
 
-@if(SURFACE_PROCEDURAL)
+@if(SURFACE_PROCEDURAL || VERTEX_UVS_B)
 fn slice_noise(p: vec2<f32>, slice: f32, period: f32, w: f32) -> f32 {
     return fbm(p + slice * SLICE_SHIFT, period, OCTAVES, w).x;
 }
@@ -145,7 +199,7 @@ fn slice_noise(p: vec2<f32>, slice: f32, period: f32, w: f32) -> f32 {
 // Noise in the world's three dimensions, from -1 to 1 and 0 on average: the ground plane's noise,
 // blended with height from one slice to the next. So a wall varies up its height as well as along
 // it.
-@if(SURFACE_PROCEDURAL)
+@if(SURFACE_PROCEDURAL || VERTEX_UVS_B)
 fn world_noise(p: vec3<f32>, period: f32, slice_m: f32, w: f32) -> f32 {
     let height = p.y / slice_m;
     let below = floor(height);
@@ -270,14 +324,261 @@ fn from_close_by(pbr_input: PbrInput, in: VertexOutput, gloss: f32) -> PbrInput 
     return pbr_input;
 }
 
+// A point of the rock's own maps: its colour, and how the relief leans along the map's two axes.
+@if(VERTEX_UVS_B)
+struct RockPoint {
+    colour: vec3<f32>,
+    lean: vec2<f32>,
+}
+
+@if(VERTEX_UVS_B && BINDLESS)
+fn rock_point(slot: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> RockPoint {
+    let maps = material_indices[slot];
+    let colour = textureSampleGrad(
+        bindless_textures_2d[maps.base_color_texture],
+        bindless_samplers_filtering[maps.base_color_sampler],
+        uv,
+        ddx,
+        ddy,
+    ).rgb;
+    let normal = textureSampleGrad(
+        bindless_textures_2d[maps.normal_map_texture],
+        bindless_samplers_filtering[maps.normal_map_sampler],
+        uv,
+        ddx,
+        ddy,
+    ).rg;
+    return RockPoint(colour, normal * 2.0 - 1.0);
+}
+
+@if(VERTEX_UVS_B && !BINDLESS)
+fn rock_point(slot: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> RockPoint {
+    let colour = textureSampleGrad(
+        pbr_bindings::base_color_texture, pbr_bindings::base_color_sampler, uv, ddx, ddy).rgb;
+    let normal = textureSampleGrad(
+        pbr_bindings::normal_map_texture, pbr_bindings::normal_map_sampler, uv, ddx, ddy).rg;
+    return RockPoint(colour, normal * 2.0 - 1.0);
+}
+
+@if(VERTEX_UVS_B && BINDLESS)
+fn material_tint(slot: u32) -> vec3<f32> {
+    return pbr_bindings::material_array[material_indices[slot].material].base_color.rgb;
+}
+
+@if(VERTEX_UVS_B && !BINDLESS)
+fn material_tint(slot: u32) -> vec3<f32> {
+    return pbr_bindings::material.base_color.rgb;
+}
+
+// The rock laid on from three sides.
+@if(VERTEX_UVS_B)
+struct SeamlessRock {
+    colour: vec3<f32>,
+    // The relief's lean along the world's axes.
+    lean: vec3<f32>,
+}
+
+// The three sides a point of rock is laid on from: the map's coordinates on each, their screen
+// derivatives, and each side's share by the way the rock faces.
+@if(VERTEX_UVS_B)
+struct RockSides {
+    uv: array<vec2<f32>, 3>,
+    ddx: array<vec2<f32>, 3>,
+    ddy: array<vec2<f32>, 3>,
+    share: vec3<f32>,
+}
+
+@if(VERTEX_UVS_B)
+fn rock_sides(p: vec3<f32>, px: vec3<f32>, py: vec3<f32>, normal: vec3<f32>) -> RockSides {
+    let scale = 1.0 / SEAMLESS_REPEAT_M;
+    let bias = scale * exp2(seen_from.mip_bias);
+    let upright = vec2<f32>(1.0, -1.0);
+    return RockSides(
+        array<vec2<f32>, 3>(p.zy * upright * scale, p.xz * scale, p.xy * upright * scale),
+        array<vec2<f32>, 3>(px.zy * upright * bias, px.xz * bias, px.xy * upright * bias),
+        array<vec2<f32>, 3>(py.zy * upright * bias, py.xz * bias, py.xy * upright * bias),
+        abs(normal) / (abs(normal.x) + abs(normal.y) + abs(normal.z)),
+    );
+}
+
+// The least share with which a side can win a pixel, however dark or light the maps are there.
+@if(VERTEX_UVS_B)
+fn least_share(share: vec3<f32>) -> f32 {
+    return max(share.x, max(share.y, share.z)) - SIDE_BLEND * (1.0 + SIDE_RAGGED);
+}
+
+// The sides' points as one rock, each side running raggedly over the next.
+@if(VERTEX_UVS_B)
+fn laid_together(points: array<RockPoint, 3>, share: vec3<f32>) -> SeamlessRock {
+    let light = vec3<f32>(
+        dot(points[0].colour, LUMINANCE),
+        dot(points[1].colour, LUMINANCE),
+        dot(points[2].colour, LUMINANCE),
+    );
+    let ragged = clamp(light - ROCK_GREY, vec3<f32>(-0.5), vec3<f32>(0.5)) * SIDE_BLEND * SIDE_RAGGED;
+    // A side too weak to win was not looked up.
+    let rank = select(vec3<f32>(-1.0), share + ragged, share > vec3<f32>(least_share(share)));
+    let cut = max(rank - max(rank.x, max(rank.y, rank.z)) + SIDE_BLEND, vec3<f32>(0.0));
+    let weight = cut / (cut.x + cut.y + cut.z);
+    // The map's green leans up its picture, against v.
+    let lean = weight.x * vec3<f32>(0.0, points[0].lean.y, points[0].lean.x)
+        + weight.y * vec3<f32>(points[1].lean.x, 0.0, -points[1].lean.y)
+        + weight.z * vec3<f32>(points[2].lean.x, points[2].lean.y, 0.0);
+    let colour = weight.x * points[0].colour + weight.y * points[1].colour + weight.z * points[2].colour;
+    return SeamlessRock(colour, lean);
+}
+
+// The mesh's own rock without a jump.
+@if(VERTEX_UVS_B)
+fn seamless_rock(slot: u32, sides: RockSides) -> SeamlessRock {
+    var points = array<RockPoint, 3>();
+    let least = least_share(sides.share);
+    if sides.share.x > least {
+        points[0] = rock_point(slot, sides.uv[0], sides.ddx[0], sides.ddy[0]);
+    }
+    if sides.share.y > least {
+        points[1] = rock_point(slot, sides.uv[1], sides.ddx[1], sides.ddy[1]);
+    }
+    if sides.share.z > least {
+        points[2] = rock_point(slot, sides.uv[2], sides.ddx[2], sides.ddy[2]);
+    }
+    return laid_together(points, sides.share);
+}
+
+// The colour of the sand rock beside this grey one, laid as the sand rock lays itself at the line.
+@if(VERTEX_UVS_B && BORDER_BLEND)
+fn sand_colour(slot: u32, stone: StoneUniform, sides: RockSides) -> vec3<f32> {
+    var points = array<RockPoint, 3>();
+    let least = least_share(sides.share);
+    if sides.share.x > least {
+        points[0].colour = rock_sample(slot, stone, sides.uv[0], sides.ddx[0], sides.ddy[0]);
+    }
+    if sides.share.y > least {
+        points[1].colour = rock_sample(slot, stone, sides.uv[1], sides.ddx[1], sides.ddy[1]);
+    }
+    if sides.share.z > least {
+        points[2].colour = rock_sample(slot, stone, sides.uv[2], sides.ddx[2], sides.ddy[2]);
+    }
+    return laid_together(points, sides.share).colour;
+}
+
+// How much of a layer shows over another: all of it at nearness 1, none of it at 0, and between
+// them as `rock_light` decides, how light the rock is there.
+@if(VERTEX_UVS_B)
+fn patch_share(nearness: f32, rock_light: f32) -> f32 {
+    let light = clamp(2.0 * (rock_light - ROCK_GREY), -1.0, 1.0);
+    let open = 4.0 * nearness * (1.0 - nearness);
+    return smoothstep(0.25, 0.75, nearness + light * PATCH_RAGGED * 0.5 * open);
+}
+
+// The mesh's own rock, with the seamless one over the jumps of its map.
+@if(VERTEX_UVS_B)
+fn without_jumps(pbr_input: PbrInput, in: VertexOutput) -> PbrInput {
+    // Derivatives come first, before any branch.
+    let place = place_of(in.position, in.world_position.xyz);
+    let nearness = saturate(in.uv_b.x);
+    if nearness <= 0.0 {
+        return pbr_input;
+    }
+    let slot = slot_of(instance_of(in));
+    let authored = normalize(in.world_normal);
+    let rock = seamless_rock(slot, rock_sides(place.p, place.px, place.py, authored));
+    // Both layers decide: were it the upper one alone, its light parts would win and the rock turn
+    // lighter wherever the two mix.
+    let both = 0.5 * (map_light(pbr_input, in) + dot(rock.colour, LUMINANCE));
+    let share = patch_share(nearness, both);
+    var out = pbr_input;
+    var tint = material_tint(slot);
+@if(VERTEX_COLORS)
+    tint *= in.color.rgb;
+    let own = out.material.base_color;
+    out.material.base_color = vec4<f32>(mix(own.rgb, rock.colour * tint, share), own.a);
+    let face = select(-authored, authored, dot(out.N, authored) >= 0.0);
+    let leaned = normalize(face + rock.lean - face * dot(rock.lean, face));
+    out.N = normalize(mix(out.N, leaned, share));
+    return out;
+}
+
+@if(!VERTEX_UVS_B)
+fn without_jumps(pbr_input: PbrInput, in: VertexOutput) -> PbrInput {
+    return pbr_input;
+}
+
+// How light the rock's own map is here, whatever tints it: its cracks and pits are dark.
+@if(VERTEX_UVS_B)
+fn map_light(pbr_input: PbrInput, in: VertexOutput) -> f32 {
+    var tint = material_tint(slot_of(instance_of(in)));
+@if(VERTEX_COLORS)
+    tint *= in.color.rgb;
+    return dot(pbr_input.material.base_color.rgb, LUMINANCE) / max(dot(tint, LUMINANCE), 1.0e-4);
+}
+
+@if(!VERTEX_UVS_B)
+fn map_light(pbr_input: PbrInput, in: VertexOutput) -> f32 {
+    return 0.0;
+}
+
+// Moss and earth over the rock, whole at its foot and thinning out to single specks: they fill the
+// cracks first. Steep rock wears moss, level rock earth, and wide stretches lean to one of them.
+// `light` is the rock's `map_light`, and `room` the share of the surface that is rock. Only rock
+// carries the mark for it: paving has no second coordinate.
+@if(VERTEX_UVS_B)
+fn grown_over(pbr_input: PbrInput, in: VertexOutput, light: f32, room: f32) -> PbrInput {
+    let p = in.world_position.xyz;
+    // Derivatives come first, before any branch.
+    let w = max(length(dpdx(p)), length(dpdy(p)));
+    let nearness = saturate(in.uv_b.y);
+    if nearness <= 0.0 {
+        return pbr_input;
+    }
+    let tuft = world_noise(p, TUFT_M, TUFT_M, w);
+    let ready = clamp(0.5 + TUFT_SHARE * tuft + PIT_SHARE * (ROCK_GREY - light), 0.1, 0.9);
+    let share = room * smoothstep(1.0 - ready - TUFT_EDGE, 1.0 - ready + TUFT_EDGE, nearness);
+
+    let up = normalize(in.world_normal).y;
+    let stretch = world_noise(p, STRETCH_M, STRETCH_M, w);
+    let mossy = smoothstep(-0.3, 0.3, 0.8 - up + 0.5 * stretch);
+    let grown = mix(EARTH, MOSS, mossy) * (1.0 + 0.35 * tuft);
+
+    var out = pbr_input;
+    let own = out.material.base_color;
+    out.material.base_color = vec4<f32>(mix(own.rgb, grown, share), own.a);
+    out.material.perceptual_roughness = mix(out.material.perceptual_roughness, 1.0, share);
+    return out;
+}
+
+@if(!VERTEX_UVS_B)
+fn grown_over(pbr_input: PbrInput, in: VertexOutput, light: f32, room: f32) -> PbrInput {
+    return pbr_input;
+}
+
+// The other side of a border over the mesh's own: its colour, and how much of it shows.
+@if(BORDER_BLEND)
+struct BorderLayer {
+    colour: vec3<f32>,
+    amount: f32,
+}
+
+// The sand rock over the grey, thinning out raggedly from the line where they meet.
+@if(BORDER_BLEND && VERTEX_UVS_B)
+fn sand_over_grey(in: VertexOutput, stone: StoneUniform, sides: RockSides) -> BorderLayer {
+    let nearness = 1.0 - (1.0 - in.color.a) * SAND_ALPHA_M / SAND_REACH_M;
+    if nearness <= 0.0 {
+        return BorderLayer(vec3<f32>(0.0), 0.0);
+    }
+    let sand = sand_colour(slot_of(instance_of(in)), stone, sides);
+    return BorderLayer(sand * SAND_TINT, patch_share(nearness, dot(sand, LUMINANCE)));
+}
+
 // The mesh's surface, weathered.
 @if(!BORDER_BLEND)
 fn surface(in: VertexOutput, is_front: bool) -> PbrInput {
-    var pbr_input = pbr_input_from_standard_material(in, is_front);
+    var pbr_input = without_jumps(pbr_input_from_standard_material(in, is_front), in);
     let gloss = pbr_input.material.reflectance.x;
+    let light = map_light(pbr_input, in);
 @if(JOINT_DEPTH)
     pbr_input = jointed(pbr_input, in, instance_of(in), 1.0, is_front);
-    return from_close_by(weathered(pbr_input, in), in, gloss);
+    return from_close_by(grown_over(weathered(pbr_input, in), in, light, 1.0), in, gloss);
 }
 
 // The mesh's own surface with the other side of the border mixed over it, then weathered.
@@ -286,8 +587,10 @@ fn surface(in: VertexOutput, is_front: bool) -> PbrInput {
     // The vertex colour tints the mesh's own surface only; its alpha is the mix, not an opacity.
     var own = in;
     own.color = vec4<f32>(in.color.rgb, 1.0);
-    var pbr_input = pbr_input_from_standard_material(own, is_front);
+    let plain = pbr_input_from_standard_material(own, is_front);
+    var pbr_input = without_jumps(plain, own);
     let gloss = pbr_input.material.reflectance.x;
+    let light = map_light(pbr_input, own);
 
     let instance = instance_of(in);
     let stone = stone_values(instance);
@@ -297,18 +600,31 @@ fn surface(in: VertexOutput, is_front: bool) -> PbrInput {
     // Derivatives come first, before any branch.
     let ddx = dpdx(metres);
     let ddy = dpdy(metres);
-    let rock = border_rock(instance, stone, metres, ddx, ddy, authored);
-    let amount = border_amount(stone, rock, authored, in.color.a);
-    let incoming = incoming_colour(instance, stone, rock, metres, ddx, ddy);
+@if(VERTEX_UVS_B)
+    let place = place_of(in.position, in.world_position.xyz);
+    var over = BorderLayer(vec3<f32>(0.0), 0.0);
+    if stone.side == GREY_SIDE {
+@if(VERTEX_UVS_B)
+        over = sand_over_grey(in, stone, rock_sides(place.p, place.px, place.py, authored));
+    } else {
+        let rock = border_rock(instance, stone, metres, ddx, ddy, authored);
+        let amount = border_amount(stone, rock, authored, in.color.a);
+        over = BorderLayer(incoming_colour(instance, stone, rock, metres, ddx, ddy), amount);
+    }
+    let rock_left = relief_left(stone, over.amount);
+    // A camera with a normal prepass brings normals that are faded already. The rock laid on again
+    // has its relief from here, so it fades back to them.
+@if(LOAD_PREPASS_NORMALS && VERTEX_UVS_B)
+    pbr_input.N = normalize(mix(plain.N, pbr_input.N, rock_left));
 @if(JOINT_DEPTH)
-    pbr_input = jointed(pbr_input, own, instance, 1.0 - amount, is_front);
+    pbr_input = jointed(pbr_input, own, instance, 1.0 - over.amount, is_front);
     let colour = pbr_input.material.base_color.rgb;
-    pbr_input.material.base_color = vec4<f32>(mix(colour, incoming, amount), 1.0);
-    // A camera with a normal prepass brings normals that are faded already.
+    pbr_input.material.base_color = vec4<f32>(mix(colour, over.colour, over.amount), 1.0);
 @if(!LOAD_PREPASS_NORMALS)
-    pbr_input.N = normalize(mix(face, pbr_input.N, 1.0 - amount));
+    pbr_input.N = normalize(mix(face, pbr_input.N, rock_left));
 
-    return from_close_by(weathered_border(pbr_input, in, stone, metres, amount), in, gloss);
+    pbr_input = weathered_border(pbr_input, in, stone, metres, over.amount);
+    return from_close_by(grown_over(pbr_input, in, light, rock_left), in, gloss);
 }
 
 @fragment

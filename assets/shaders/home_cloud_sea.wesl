@@ -19,7 +19,7 @@
 
 import super::home_weather::{
     weather, depth_texture, Ray, Marched, NO_SURFACE, pixel_ndc, camera_ray, surface_distance, view_depth,
-    tile_jitter, pixel_jitter, steam_along, march_output,
+    tile_jitter, pixel_jitter, steam_along, march_output, marched_texel,
 };
 import super::home_clear_sky::{PlainSky, plain_sky, air_share, falling};
 
@@ -1004,7 +1004,7 @@ fn sea_jitter(texel: vec2<u32>) -> f32 {
 // One texel: the pixel of the depth prepass at its centre, marched. The steam goes with it as in `march`.
 @fragment
 fn march_sea(@builtin(position) position: vec4<f32>) -> Marched {
-    let low = vec2<u32>(position.xy);
+    let low = marched_texel(position.xy);
     let full_size = textureDimensions(depth_texture);
     let scale = u32(weather.low_res.z);
     let full = min(low * scale + vec2<u32>(scale / 2u), full_size - vec2<u32>(1u));

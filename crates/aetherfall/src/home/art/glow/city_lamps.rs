@@ -1,7 +1,8 @@
 //! The city's lanterns by the hour: dark glass by day, lit from dusk until the dawn has come.
 //!
 //! - **Which.** A mesh whose model named its material as a lamp's ([`is_lamp`]). The model gives
-//!   the glow of full night. Windows keep theirs, also where a lantern shares their material.
+//!   the glow of full night. Windows keep theirs, also where a lantern shares their material, and
+//!   the fans of the barrel roofs have hours of their own (`barrel_roofs.rs`).
 //! - **When.** By the daylight Home shows ([`TableLight`]), in every look: [`lamp_share`].
 //! - **`gt_*`.** None fits: the template sets no model's glow by the hour.
 
@@ -9,7 +10,7 @@ use std::collections::BTreeMap;
 
 use bevy::{asset::AssetEventSystems, gltf::GltfMaterialName, prelude::*};
 
-use super::{TableLight, UpdateGlow, lamp_share};
+use super::{super::barrel_roofs::Fan, TableLight, UpdateGlow, lamp_share};
 
 /// The materials only lanterns wear: the new stair lanterns' panes and the light behind them, the
 /// canal's and the promenades' lanterns.
@@ -77,12 +78,12 @@ fn model_of(material: &Handle<StandardMaterial>) -> Option<&str> {
     material.path()?.path().file_stem()?.to_str()
 }
 
+/// The meshes of the model that have just arrived, without the fans of the roofs.
+type Arrived = (Added<GltfMaterialName>, Without<Fan>);
+
 fn note_lamp_parts(
     mut commands: Commands,
-    arrived: Query<
-        (Entity, &GltfMaterialName, &MeshMaterial3d<StandardMaterial>),
-        Added<GltfMaterialName>,
-    >,
+    arrived: Query<(Entity, &GltfMaterialName, &MeshMaterial3d<StandardMaterial>), Arrived>,
 ) {
     for (mesh, name, MeshMaterial3d(material)) in &arrived {
         if is_lamp(&name.0, model_of(material)) {
@@ -133,7 +134,10 @@ mod tests {
     use bevy::asset::{AssetEvent, AssetPlugin};
 
     use super::*;
-    use crate::home::light::daylight_pm;
+    use crate::home::{
+        art::{barrel_roofs, windows},
+        light::daylight_pm,
+    };
 
     const NIGHT_GLOW: LinearRgba = LinearRgba::rgb(3.0, 1.2, 0.3);
     const NOON_TICK: HomeTick = 100;
@@ -280,5 +284,32 @@ mod tests {
         let material = server.load("modules/detail/planting.glb#Material3/std");
         assert_eq!(model_of(&material), Some("planting"));
         assert_eq!(model_of(&Handle::default()), None);
+    }
+
+    #[test]
+    fn a_lantern_burns_beside_a_roofs_fan_that_has_hours_of_its_own() {
+        let mut app = lamp_app(NIGHT_TICK);
+        app.insert_resource(windows::BurningLamps::all_at(0.0));
+        barrel_roofs::add(&mut app);
+        let lantern = spawn_part(&mut app, "Lantern | Glass");
+        let shared = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+        let shared = shared.into_inner().add(StandardMaterial {
+            emissive: NIGHT_GLOW,
+            ..default()
+        });
+        let roof = app.world_mut().spawn(Name::new("rc-16.roof-0")).id();
+        let fan = (
+            GltfMaterialName("Lantern | Glass".to_owned()),
+            MeshMaterial3d(shared),
+            ChildOf(roof),
+        );
+        let fan = app.world_mut().spawn(fan).id();
+
+        app.update();
+
+        assert_eq!(glow_of(&app, &lantern), NIGHT_GLOW);
+        let own = app.world().get::<MeshMaterial3d<StandardMaterial>>(fan);
+        assert_eq!(glow_of(&app, &own.unwrap().0), NIGHT_GLOW * 0.0);
+        assert!(app.world().get::<LampPart>(fan).is_none());
     }
 }

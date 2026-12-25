@@ -24,7 +24,7 @@ STORED_OFF = "game.gfx_city_stone = off"
 LARGE_WINDOW = ["display.mode = windowed", "display.size = 1920x1080"]
 WALK = TOOLS / "walk_city_stone.sh"
 # A marked material, as border.rs and the walk each write it beside its module's file.
-MARK = r'"([a-z-]+\.glb)",\s*"([^"]+ \| bank)"'
+MARK = r'"([a-z-]+\.glb)",\s*"([^"]+ \| (?:bank|sand))"'
 # The marked primitives of the detail tier in the made-up marked city: two of the island's, one of
 # the slopes'.
 MARKED_PRIMITIVES = 3
@@ -330,7 +330,7 @@ class StoneWalk(unittest.TestCase):
     def test_the_marks_and_the_blend_line_are_the_games(self):
         source = BORDER_SOURCE.read_text()
         games = set(re.findall(MARK, source))
-        self.assertEqual(len(games), 3, games)
+        self.assertEqual(len(games), 4, games)
         self.assertEqual(set(re.findall(MARK, WALK.read_text())), games)
         self.assertIn('info!("City border: meshes with the border material={count}")', source)
 

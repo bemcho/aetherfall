@@ -37,6 +37,8 @@
 //!   their edges are smooth; beside the cloud sea a pixel whose surface none of them shares asks
 //!   texels a little farther off. The steam keeps its own jitter and four texels. Where both are drawn
 //!   the march writes the steam into a third target of its own ([`SteamTexels`]).
+//!   With the camera at rest the cloud sea marches only a part of its texels in each picture and
+//!   keeps the others ([`by_turns`]); a pass between the two then marches all the steam beside them.
 //! - **HDR.** The composite blends in linear light. The clouds need the HDR target, so the camera
 //!   carries `Hdr` while they show, with [`WeatherNeedsHdr`] to tell the graphics owner, which
 //!   then keeps the `Hdr` when the look that shares it leaves. Both come off together, the `Hdr`
@@ -85,6 +87,7 @@ use bevy::{
         prepass::{DepthPrepass, ViewPrepassTextures},
         schedule::{Core3d, Core3dSystems},
     },
+    diagnostic::FrameCount,
     ecs::{
         query::{QueryData, QueryItem},
         system::SystemParam,
@@ -109,6 +112,7 @@ use bevy::{
             RenderPipeline, RenderPipelineDescriptor, SamplerBindingType, ShaderStages, ShaderType,
             SpecializedRenderPipeline, SpecializedRenderPipelines, StoreOp, TextureDescriptor,
             TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView,
+            TextureViewDescriptor,
             binding_types::{
                 sampler, texture_2d, texture_3d, texture_depth_2d, texture_depth_2d_multisampled,
                 uniform_buffer,
@@ -124,6 +128,8 @@ use bevy::{
 };
 use gt_settings::{GameChoice, GameRow, GameRows, ReduceMotion, Settings, settings_closed};
 
+#[path = "weather/by_turns.rs"]
+mod by_turns;
 #[path = "weather/clear_sky.rs"]
 mod clear_sky;
 #[path = "weather/cloud_shade.rs"]
@@ -139,6 +145,7 @@ mod spells;
 #[path = "waterfall.rs"]
 mod waterfall;
 
+use self::by_turns::{Picture, Renewed, Round, block_size};
 pub(super) use self::clear_sky::{ClearSkyUniform, clear_sky_pending};
 pub(in crate::home) use self::outlying::LandMaterial;
 use self::sea::{CloudSea, HeldSea, SEA_SHADER, SeaBindGroup, SeaFate};
@@ -1352,19 +1359,25 @@ impl CloudWorld {
         }
     }
 
-    /// The upsample marches the sea for the pixels no texel stands for under `CLOUD_SEA`.
+    /// The upsample marches the sea for the pixels no texel stands for under `CLOUD_SEA`. The sea's
+    /// texels lie by place ([`by_turns`]), under [`BY_PLACE`].
     fn shader_defs(self) -> Vec<ShaderDefVal> {
         match self {
             Self::Layers => Vec::new(),
-            Self::Sea => vec!["CLOUD_SEA".into()],
+            Self::Sea => vec!["CLOUD_SEA".into(), BY_PLACE.into()],
         }
     }
 }
 
-/// The view's two pipelines, and the kind of depth prepass they read.
+/// The shaders lay the marched texels as four blocks, one for each place in a tile, and find them there.
+const BY_PLACE: &str = "BY_PLACE";
+
+/// The view's pipelines, and the kind of depth prepass they read.
 #[derive(Component)]
 struct ViewWeatherPipelines {
     march: CachedRenderPipelineId,
+    /// The steam by itself, for a picture that renews only some of the clouds.
+    steam_alone: Option<CachedRenderPipelineId>,
     upsample: CachedRenderPipelineId,
     samples: DepthSamples,
 }
@@ -1373,12 +1386,14 @@ impl ViewWeatherPipelines {
     fn are_compiled(&self, cache: &PipelineCache) -> bool {
         [self.march, self.upsample]
             .into_iter()
+            .chain(self.steam_alone)
             .all(|id| cache.get_render_pipeline(id).is_some())
     }
 
     fn cannot_be_made(&self, cache: &PipelineCache) -> bool {
         [self.march, self.upsample]
             .into_iter()
+            .chain(self.steam_alone)
             .any(|id| has_failed_for_good(cache.get_render_pipeline_state(id)))
     }
 }
@@ -1394,14 +1409,24 @@ fn has_failed_for_good(state: &CachedPipelineState) -> bool {
     )
 }
 
-/// The view's low-resolution targets, from Bevy's texture cache, which frees them a few frames
-/// after the weather stops asking.
-#[derive(Component)]
+/// The view's low-resolution targets: the sea's are its own ([`KeptTargets`]), all others come from
+/// Bevy's texture cache, which frees them a few frames after the weather stops asking.
+#[derive(Component, Clone)]
 struct ViewWeatherTargets {
     radiance: CachedTexture,
     depth: CachedTexture,
     /// Only for [`SteamTexels::Apart`].
     steam: Option<CachedTexture>,
+    /// How far the steam alone was marched, beside kept clouds, whose `depth` may be older.
+    steam_depth: Option<CachedTexture>,
+}
+
+/// Targets that stay the view's own from picture to picture, for the sea, which keeps rays in them.
+#[derive(Component, Clone)]
+struct KeptTargets {
+    size: UVec2,
+    steam_texels: SteamTexels,
+    targets: ViewWeatherTargets,
 }
 
 /// Where the view's uniform sits in [`WeatherUniformBuffer`].
@@ -1416,6 +1441,7 @@ impl SyncComponent<RenderApp> for HomeWeather {
         ExtractedWeather,
         ViewWeatherPipelines,
         ViewWeatherTargets,
+        KeptTargets,
         ViewWeatherUniform,
     );
 }
@@ -1560,7 +1586,7 @@ impl WeatherLayouts {
         );
         let upsample_apart = BindGroupLayoutEntries::sequential(
             ShaderStages::FRAGMENT,
-            (uniform, depth, marched(), marched(), marched()),
+            (uniform, depth, marched(), marched(), marched(), marched()),
         );
         Self {
             march: BindGroupLayoutDescriptor::new("home_weather_march", &march),
@@ -1649,6 +1675,8 @@ enum WeatherPipelineKey {
         steam: SteamTexels,
         world: CloudWorld,
     },
+    /// All the steam into targets of its own, beside clouds of which some are kept.
+    SteamAlone { samples: DepthSamples },
     Upsample {
         samples: DepthSamples,
         steam: SteamTexels,
@@ -1657,7 +1685,7 @@ enum WeatherPipelineKey {
     },
 }
 
-/// A march target of `format`, written whole.
+/// A march target of `format`: every texel that is marched replaces what stood there.
 fn march_target(format: TextureFormat) -> Option<ColorTargetState> {
     Some(ColorTargetState {
         format,
@@ -1691,6 +1719,26 @@ impl SpecializedRenderPipeline for WeatherPipelines {
                         targets,
                         ..self.fragment(shader, entry, samples, steam, world)
                     },
+                )
+            }
+            WeatherPipelineKey::SteamAlone { samples } => {
+                let world = CloudWorld::Layers;
+                let mut fragment = self.fragment(
+                    &self.march_shader,
+                    "march_steam_alone",
+                    samples,
+                    SteamTexels::Apart,
+                    world,
+                );
+                fragment.shader_defs.push(BY_PLACE.into());
+                fragment.targets = vec![
+                    march_target(RADIANCE_FORMAT),
+                    march_target(MARCH_DEPTH_FORMAT),
+                ];
+                (
+                    "home_weather_steam_alone",
+                    self.groups(&self.layouts(samples).march, world),
+                    fragment,
                 )
             }
             WeatherPipelineKey::Upsample {
@@ -1814,6 +1862,8 @@ fn prepare_weather_pipelines(
                 steam,
                 world,
             };
+            let steam_alone = (world == CloudWorld::Sea && steam == SteamTexels::Apart)
+                .then_some(WeatherPipelineKey::SteamAlone { samples });
             let upsample = WeatherPipelineKey::Upsample {
                 samples,
                 steam,
@@ -1822,6 +1872,7 @@ fn prepare_weather_pipelines(
             };
             ViewWeatherPipelines {
                 march: specialized.specialize(&cache, &pipelines, march),
+                steam_alone: steam_alone.map(|key| specialized.specialize(&cache, &pipelines, key)),
                 upsample: specialized.specialize(&cache, &pipelines, upsample),
                 samples,
             }
@@ -1896,32 +1947,82 @@ fn low_res_target(
     }
 }
 
+type ViewsToFill<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static ExtractedCamera,
+        &'static ExtractedWeather,
+        Option<&'static KeptTargets>,
+    ),
+>;
+
+/// A view's own targets, which Bevy's cache could hand to another.
+fn kept_targets(device: &RenderDevice, size: UVec2, steam: SteamTexels) -> ViewWeatherTargets {
+    let own = |label, format| {
+        let texture = device.create_texture(&low_res_target(label, size, format));
+        let default_view = texture.create_view(&TextureViewDescriptor::default());
+        CachedTexture {
+            texture,
+            default_view,
+        }
+    };
+    ViewWeatherTargets {
+        radiance: own("home_weather_kept_radiance", RADIANCE_FORMAT),
+        depth: own("home_weather_kept_depth", MARCH_DEPTH_FORMAT),
+        steam: (steam == SteamTexels::Apart)
+            .then(|| own("home_weather_kept_steam", RADIANCE_FORMAT)),
+        steam_depth: (steam == SteamTexels::Apart)
+            .then(|| own("home_weather_kept_steam_depth", MARCH_DEPTH_FORMAT)),
+    }
+}
+
 fn prepare_weather_targets(
     mut commands: Commands,
     mut textures: ResMut<TextureCache>,
     device: Res<RenderDevice>,
-    views: Query<(Entity, &ExtractedCamera, &ExtractedWeather)>,
+    views: ViewsToFill,
 ) {
-    for (entity, camera, weather) in &views {
+    for (entity, camera, weather, kept) in &views {
         let Some(full) = camera.physical_viewport_size else {
             continue;
         };
         if weather.draws_nothing() {
-            commands.entity(entity).remove::<ViewWeatherTargets>();
+            commands
+                .entity(entity)
+                .remove::<(ViewWeatherTargets, KeptTargets)>();
             continue;
         }
         let size = low_res_size(full, weather.downscale);
+        if CloudWorld::of(weather) == CloudWorld::Sea {
+            let steam_texels = SteamTexels::of(weather);
+            let kept = kept
+                .filter(|kept| kept.size == size && kept.steam_texels == steam_texels)
+                .cloned()
+                .unwrap_or_else(|| KeptTargets {
+                    size,
+                    steam_texels,
+                    targets: kept_targets(&device, 2 * block_size(size), steam_texels),
+                });
+            commands.entity(entity).insert((kept.targets.clone(), kept));
+            continue;
+        }
         let radiance = low_res_target("home_weather_radiance", size, RADIANCE_FORMAT);
         let depth = low_res_target("home_weather_depth", size, MARCH_DEPTH_FORMAT);
         let steam = (SteamTexels::of(weather) == SteamTexels::Apart).then(|| {
             let descriptor = low_res_target("home_weather_steam", size, RADIANCE_FORMAT);
             textures.get(&device, descriptor)
         });
-        commands.entity(entity).insert(ViewWeatherTargets {
-            radiance: textures.get(&device, radiance),
-            depth: textures.get(&device, depth),
-            steam,
-        });
+        commands
+            .entity(entity)
+            .remove::<KeptTargets>()
+            .insert(ViewWeatherTargets {
+                radiance: textures.get(&device, radiance),
+                depth: textures.get(&device, depth),
+                steam,
+                steam_depth: None,
+            });
     }
 }
 
@@ -2112,7 +2213,7 @@ fn cleared_attachment(view: &TextureView) -> Option<RenderPassColorAttachment<'_
     })
 }
 
-/// The scene the upsample blends over.
+/// The scene the upsample blends over, or a target the march renews in part.
 fn loaded_attachment(view: &TextureView) -> Option<RenderPassColorAttachment<'_>> {
     Some(RenderPassColorAttachment {
         view,
@@ -2136,11 +2237,12 @@ type WeatherView<'w, 's> = ViewQuery<
         &'static ViewWeatherPipelines,
         &'static ViewWeatherTargets,
         &'static ViewWeatherUniform,
-        Option<&'static SeaBindGroup>,
+        Option<(&'static CloudSea, &'static SeaBindGroup)>,
+        &'static ExtractedView,
     ),
 >;
 
-/// What both passes of one view's frame bind.
+/// What the passes of one view's frame bind.
 struct WeatherFrame<'a> {
     cache: &'a PipelineCache,
     layouts: &'a WeatherLayouts,
@@ -2152,7 +2254,7 @@ struct WeatherFrame<'a> {
     sea: Option<&'a BindGroup>,
 }
 
-/// The march into the low-resolution targets, then the depth-aware upsample into the view's target.
+/// The march into the low-resolution targets, beside kept clouds the steam alone, then the depth-aware upsample into the view's target.
 /// A frame that cannot draw returns here; [`watch_the_weather`] reports one that stays so.
 fn draw_home_weather(
     view: WeatherView,
@@ -2163,7 +2265,7 @@ fn draw_home_weather(
     mut frames: DrawnFrames,
     mut ctx: RenderContext,
 ) {
-    let (camera, target, prepass, weather, view_pipelines, targets, uniform, sea) =
+    let (camera, target, prepass, weather, view_pipelines, targets, uniform, sea, view) =
         view.into_inner();
     if weather.draws_nothing() {
         return;
@@ -2182,12 +2284,28 @@ fn draw_home_weather(
             weather.billows.and_then(|id| images.get(id))?,
             match CloudWorld::of(weather) {
                 CloudWorld::Layers => None,
-                CloudWorld::Sea => Some(&sea?.0),
+                CloudWorld::Sea => Some(sea?),
+            },
+            match view_pipelines.steam_alone {
+                None => None,
+                Some(id) => Some(cache.get_render_pipeline(id)?),
             },
         ))
     };
-    let Some((march, upsample, depth, binding, billows, sea)) = parts() else {
+    let Some((march, upsample, depth, binding, billows, sea, steam_alone)) = parts() else {
         return;
+    };
+    let number = frames.count();
+    let renewed = match (sea, camera.physical_viewport_size) {
+        (Some((sea, _)), Some(full)) => frames.round.turn(Picture {
+            number,
+            kept_in: targets.radiance.texture.id(),
+            full,
+            world_from_view: view.world_from_view.to_matrix(),
+            clip_from_view: view.clip_from_view,
+            moment: sea.moment(),
+        }),
+        _ => Renewed::All,
     };
     let frame = WeatherFrame {
         cache: &cache,
@@ -2196,14 +2314,17 @@ fn draw_home_weather(
         uniform_offset: uniform.offset,
         depth,
         targets,
-        sea,
+        sea: sea.map(|(_, group)| &group.0),
     };
 
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let time_span = diagnostics.time_span(ctx.command_encoder(), "home_weather");
-    record_march(&mut ctx, &frame, march, billows);
-    record_upsample(&mut ctx, &frame, upsample, target);
+    record_march(&mut ctx, &frame, march, billows, renewed);
+    if let (Renewed::Places(_), Some(pipeline)) = (renewed, steam_alone) {
+        record_steam_alone(&mut ctx, &frame, pipeline, billows);
+    }
+    record_upsample(&mut ctx, &frame, upsample, target, renewed);
     time_span.end(ctx.command_encoder());
 
     frames.note(weather);
@@ -2216,9 +2337,16 @@ struct DrawnFrames<'w, 's> {
     sea: ResMut<'w, SeaInFrame>,
     first_clouds: Local<'s, FirstDrawn>,
     first_steam: Local<'s, FirstDrawn>,
+    round: Local<'s, Round>,
+    count: Option<Res<'w, FrameCount>>,
 }
 
 impl DrawnFrames<'_, '_> {
+    /// The game's number of this picture. Without a count every picture is the first, and is renewed whole.
+    fn count(&self) -> u32 {
+        self.count.as_ref().map_or(0, |count| count.0)
+    }
+
     fn note(&mut self, weather: &ExtractedWeather) {
         if CloudWorld::of(weather) == CloudWorld::Sea {
             self.sea.0 = SeaFate::Drawn;
@@ -2246,14 +2374,8 @@ impl DrawnFrames<'_, '_> {
     }
 }
 
-/// The march: every texel of the low-resolution targets, from the depth prepass and the billows.
-fn record_march(
-    ctx: &mut RenderContext,
-    frame: &WeatherFrame,
-    pipeline: &RenderPipeline,
-    billows: &GpuImage,
-) {
-    let group = ctx.render_device().create_bind_group(
+fn march_group(ctx: &RenderContext, frame: &WeatherFrame, billows: &GpuImage) -> BindGroup {
+    ctx.render_device().create_bind_group(
         "home_weather_march",
         &frame.cache.get_bind_group_layout(&frame.layouts.march),
         &BindGroupEntries::sequential((
@@ -2262,13 +2384,29 @@ fn record_march(
             &billows.texture_view,
             &billows.sampler,
         )),
-    );
+    )
+}
+
+/// The march, from the depth prepass and the billows: every texel of the low-resolution targets,
+/// or only the blocks of the `renewed` places, which leave the others as they are.
+fn record_march(
+    ctx: &mut RenderContext,
+    frame: &WeatherFrame,
+    pipeline: &RenderPipeline,
+    billows: &GpuImage,
+    renewed: Renewed,
+) {
+    let group = march_group(ctx, frame, billows);
+    let attachment = match renewed {
+        Renewed::All => cleared_attachment,
+        Renewed::Places(_) => loaded_attachment,
+    };
     let mut attachments = vec![
-        cleared_attachment(&frame.targets.radiance.default_view),
-        cleared_attachment(&frame.targets.depth.default_view),
+        attachment(&frame.targets.radiance.default_view),
+        attachment(&frame.targets.depth.default_view),
     ];
     if let Some(steam) = &frame.targets.steam {
-        attachments.push(cleared_attachment(&steam.default_view));
+        attachments.push(attachment(&steam.default_view));
     }
     let mut pass = ctx
         .command_encoder()
@@ -2285,6 +2423,46 @@ fn record_march(
     if let Some(sea) = frame.sea {
         pass.set_bind_group(1, sea, &[]);
     }
+    let Renewed::Places(places) = renewed else {
+        pass.draw(0..3, 0..1);
+        return;
+    };
+    let atlas = &frame.targets.radiance.texture;
+    let block = UVec2::new(atlas.width(), atlas.height()) / 2;
+    for &place in places {
+        let first = place * block;
+        pass.set_scissor_rect(first.x, first.y, block.x, block.y);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+/// All the steam, for it rises too fast to be kept.
+fn record_steam_alone(
+    ctx: &mut RenderContext,
+    frame: &WeatherFrame,
+    pipeline: &RenderPipeline,
+    billows: &GpuImage,
+) {
+    let (Some(steam), Some(depth)) = (&frame.targets.steam, &frame.targets.steam_depth) else {
+        error_once!("Home weather: the steam beside kept clouds has no targets; it stands still");
+        return;
+    };
+    let group = march_group(ctx, frame, billows);
+    let mut pass = ctx
+        .command_encoder()
+        .begin_render_pass(&RenderPassDescriptor {
+            label: Some("home_weather_steam_alone"),
+            color_attachments: &[
+                cleared_attachment(&steam.default_view),
+                cleared_attachment(&depth.default_view),
+            ],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, &group, &[frame.uniform_offset]);
     pass.draw(0..3, 0..1);
 }
 
@@ -2294,6 +2472,7 @@ fn record_upsample(
     frame: &WeatherFrame,
     pipeline: &RenderPipeline,
     target: &ViewTarget,
+    renewed: Renewed,
 ) {
     let entries = DynamicBindGroupEntries::sequential((
         frame.uniform.clone(),
@@ -2301,11 +2480,16 @@ fn record_upsample(
         &frame.targets.radiance.default_view,
         &frame.targets.depth.default_view,
     ));
+    // A whole march has written the steam and the clouds to one depth.
+    let steam_depth = match (renewed, &frame.targets.steam_depth) {
+        (Renewed::Places(_), Some(own)) => own,
+        _ => &frame.targets.depth,
+    };
     let (steam, entries) = match &frame.targets.steam {
         None => (SteamTexels::Shared, entries),
         Some(steam) => (
             SteamTexels::Apart,
-            entries.extend_sequential((&steam.default_view,)),
+            entries.extend_sequential((&steam.default_view, &steam_depth.default_view)),
         ),
     };
     let group = ctx.render_device().create_bind_group(
@@ -4423,6 +4607,38 @@ mod tests {
     }
 
     #[test]
+    fn the_seas_texels_and_the_steam_beside_them_lie_by_place() {
+        let scratch = Scratch::new("texels-by-place");
+        let (mut app, _) = city_app(&scratch, &[]);
+        let pipelines = shader_less_pipelines(&mut app);
+        let samples = DepthSamples::Single;
+        let steam = SteamTexels::Apart;
+        let fragment_of = |key| {
+            let fragment = pipelines.specialize(key).fragment;
+            fragment.expect("a fragment stage")
+        };
+        let lies_by_place = |key| fragment_of(key).shader_defs.contains(&BY_PLACE.into());
+        for (world, by_place) in [(CloudWorld::Layers, false), (CloudWorld::Sea, true)] {
+            let march = WeatherPipelineKey::March {
+                samples,
+                steam,
+                world,
+            };
+            let upsample = WeatherPipelineKey::Upsample {
+                samples,
+                steam,
+                world,
+                target_format: HDR_FORMAT,
+            };
+            assert_eq!(lies_by_place(march), by_place, "the march");
+            assert_eq!(lies_by_place(upsample), by_place, "the composite");
+        }
+        let alone = WeatherPipelineKey::SteamAlone { samples };
+        assert!(lies_by_place(alone));
+        assert_eq!(fragment_of(alone).targets.len(), 2, "steam and its depth");
+    }
+
+    #[test]
     fn a_surface_at_the_taps_depth_keeps_the_bilinear_blend() {
         let shares = [0.1, 0.2, 0.3, 0.4];
         let UpsamplePick::Blend(weights) = cloud_pick(250.0, &taps([250.0; 4], shares)) else {
@@ -4681,7 +4897,7 @@ mod tests {
     let first = vec2<i32>(floor(texel + 0.5)) - 1;
     let third = past > vec2<f32>(0.0);
     let size = select(vec2<i32>(2), vec2<i32>(3), third);
-    let texels = vec2<i32>(textureDimensions(marched));
+    let texels = low_size();
     let edge = clamp(first, vec2<i32>(0), texels - vec2<i32>(2));
     let folded = first != clamp(first, vec2<i32>(0), texels - size);
     return Window(
@@ -4701,24 +4917,24 @@ mod tests {
 
     const TAP_AND_WEIGHT_SOURCE: &str = r"            let offset = vec2<i32>(x, y);
             let tap = clamp(window.first + offset, vec2<i32>(0), low_size - vec2<i32>(1));
-            let value = textureLoad(source, tap, 0);
-            let signed_gap = (textureLoad(marched_depth, tap, 0).r - depth) / max(depth, 1.0);
+            let value = textureLoad(source, kept_at(tap), 0);
+            let signed_gap = (textureLoad(source_depth, kept_at(tap), 0).r - depth) / max(depth, 1.0);
             let gap = abs(signed_gap);
             let share = window_share(window, offset) * exp(-DEPTH_SHARPNESS * gap);";
 
     const GATHER_FARTHER_SOURCE: &str = r"fn gather_farther(texel: vec2<f32>, depth: f32) -> Farther {
-    let last = vec2<i32>(textureDimensions(marched)) - vec2<i32>(1);
+    let last = low_size() - vec2<i32>(1);
     var blocks = array<vec2<i32>, 4>(vec2<i32>(-4, 0), vec2<i32>(3, 0), vec2<i32>(0, -4), vec2<i32>(0, 3));
     let near = vec2<i32>(floor(texel));
     var found = Farther(vec4<f32>(0.0), 0.0);
     for (var i = 0; i < 16; i++) {
         let tap = clamp(near + blocks[i / 4] + vec2<i32>(i % 2, (i / 2) % 2), vec2<i32>(0), last);
-        let signed_gap = (textureLoad(marched_depth, tap, 0).r - depth) / max(depth, 1.0);
+        let signed_gap = (textureLoad(marched_depth, kept_at(tap), 0).r - depth) / max(depth, 1.0);
         if signed_gap > FRONT_GAP_BOUND {
             continue;
         }
         let share = exp(-DEPTH_SHARPNESS * abs(signed_gap));
-        found.blended += textureLoad(marched, tap, 0) * share;
+        found.blended += textureLoad(marched, kept_at(tap), 0) * share;
         found.weight += share;
     }
     return found;
@@ -4747,13 +4963,13 @@ fn sees_no_cloud(ndc: vec2<f32>, surface: f32) -> bool {
     if sees_no_cloud(ndc, surface) {
         return CLEAR;
     }
-    return cloud_pick(gather(marched, one_tile(texel), depth), texel, ndc, surface, depth);
+    return cloud_pick(gather(marched, marched_depth, one_tile(texel), depth), texel, ndc, surface, depth);
 }";
 
     const COMPOSITE_SOURCE: &str = r"@if(STEAM_APART)
 fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4<f32> {
     let clouds = clouds_at(texel, ndc, surface, depth);
-    let steam = steam_pick(gather(marched_steam, four_texels(texel), depth), ndc, surface);
+    let steam = steam_pick(gather(marched_steam, marched_steam_depth, four_texels(texel), depth), ndc, surface);
     return over(steam, clouds);
 }
 @else
@@ -4761,7 +4977,7 @@ fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4
     if any(weather.layer_weights > vec4<f32>(0.0)) {
         return clouds_at(texel, ndc, surface, depth);
     }
-    return steam_pick(gather(marched, four_texels(texel), depth), ndc, surface);
+    return steam_pick(gather(marched, marched_depth, four_texels(texel), depth), ndc, surface);
 }";
 
     /// Whole, so that no resolution can leave it before the filters.
@@ -5681,7 +5897,8 @@ fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4
     #[test]
     fn every_shader_validates_on_the_desktop_def_set() {
         for (shader, worlds) in [
-            (MARCH_SHADER, &[CloudWorld::Layers][..]),
+            // Beside the sea its steam alone.
+            (MARCH_SHADER, &[CloudWorld::Layers, CloudWorld::Sea][..]),
             (SEA_SHADER, &[CloudWorld::Sea][..]),
             (CLEAR_SKY_SHADER, &[CloudWorld::Sea][..]),
             (UPSAMPLE_SHADER, &[CloudWorld::Layers, CloudWorld::Sea][..]),
@@ -5817,8 +6034,8 @@ fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4
         };
 
         use super::{
-            CLEAR_SKY_SHADER, CloudWorld, DepthSamples, MARCH_SHADER, SEA_SHADER, SteamTexels,
-            shader_source,
+            BY_PLACE, CLEAR_SKY_SHADER, CloudWorld, DepthSamples, MARCH_SHADER, SEA_SHADER,
+            SteamTexels, shader_source,
         };
 
         /// The defs Bevy's pipeline cache adds for a desktop device (see `water.rs`): the
@@ -5881,6 +6098,10 @@ fn composite(texel: vec2<f32>, ndc: vec2<f32>, surface: f32, depth: f32) -> vec4
                 .features
                 .flags
                 .insert("CLOUD_SEA".into(), (world == CloudWorld::Sea).into());
+            options
+                .features
+                .flags
+                .insert(BY_PLACE.into(), (world == CloudWorld::Sea).into());
             let root = asset_module(path);
             let mut resolver = VirtualResolver::new();
             for module in [MARCH_SHADER, SEA_SHADER, CLEAR_SKY_SHADER] {

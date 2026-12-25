@@ -126,7 +126,7 @@ salt_steps="$salt_steps waitlog:TenderFiled\s\{\sfaction:\sTidewardens:15 sleep:
 # The clock runs while the first card is dragged, so Storm Salt is proved on day 10 or 11. Long Count
 # is the Month's fourth project, after the nets, Storm Salt and the nets again.
 salt_steps="$salt_steps $(pick_up "$long_count_card") key:0:0.1"
-salt_steps="$salt_steps waitlog:$bench_1_works,\sproject:\sProjectId\(4\):30 shot:second-topic"
+salt_steps="$salt_steps waitlog:$bench_1_works,\sproject:\sProjectId\(4\):30 sleep:1 shot:second-topic"
 play "$salt_run" "$salt_steps" --new
 
 log="$(run_folder "$salt_run")/game.log"

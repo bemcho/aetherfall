@@ -5,6 +5,7 @@
 // `text` is the key of the label's words in text.ron. `anchor` is the one point the name points at:
 //   Roof(module)    the middle of the module's roof: the middle of its `bounds` across, at
 //                   `bounds.max` up, from threshold/placement.json in the city folder
+//   PlaceRoof(p)    the middle of the top of the one roof table_city.ron gives the Place p
 //   Court(..)       the middle of a free court, `ground_m` above the city root
 //   TallyWall       the middle of the top of the Tally Wall's box in table_city.ron: the measured
 //                   west arcade slab of release 2c4e6706
@@ -25,7 +26,8 @@
         (text: "places.bench_hall_1", anchor: Roof("rc-39-southwest-house")),
         (text: "places.bench_hall_2", anchor: Roof("rc-33-west-long-hall")),
         (text: "places.tree_wall", anchor: Roof("garden-15-copper-conservatory")),
-        (text: "places.covenant_lamp", anchor: Roof("rc-50-west-stair-lantern")),
+        // Its module holds the pond about the tower too.
+        (text: "places.covenant_lamp", anchor: PlaceRoof(CovenantLamp)),
         (text: "places.watch_stair", anchor: Roof("rc-52-northeast-dome")),
         // The two free courts in the north-west, 56 x 40 m at east -337 to -281.
         (text: "places.plot_1", anchor: Court(east: -309.0, south: -270.0, ground_m: 1.6)),
