@@ -26,7 +26,9 @@ use bevy::{
     transform::TransformSystems,
 };
 
-use super::{barrel_roofs, flywheels, house_domes, kerbs, lanterns, planets, windows};
+use super::{
+    barrel_roofs, flywheels, house_domes, kerbs, lanterns, orbit_rails, planets, sun, windows,
+};
 
 /// Everything in the city that has levels.
 const FAMILIES: [&Family; 9] = [
@@ -36,9 +38,9 @@ const FAMILIES: [&Family; 9] = [
     &house_domes::FAMILY,
     &kerbs::FAMILY,
     &flywheels::FAMILY,
-    &planets::SUN,
-    &planets::PLANETS,
-    &planets::RAILS,
+    &sun::FAMILY,
+    &planets::FAMILY,
+    &orbit_rails::FAMILY,
 ];
 /// Sizes are told apart by hundredths: a turned node's size reads a little differently from node
 /// to node, and Bevy keeps every distinct range for good.
@@ -181,9 +183,9 @@ mod tests {
     const DOME: &Family = &house_domes::FAMILY;
     const KERB: &Family = &kerbs::FAMILY;
     const FLYWHEEL: &Family = &flywheels::FAMILY;
-    const SUN: &Family = &planets::SUN;
-    const PLANET: &Family = &planets::PLANETS;
-    const RAILS: &Family = &planets::RAILS;
+    const SUN: &Family = &sun::FAMILY;
+    const PLANET: &Family = &planets::FAMILY;
+    const RAILS: &Family = &orbit_rails::FAMILY;
     /// Every mesh with levels as the city's models name it, told here once more on its own.
     const CITY_MESHES: [(&str, &Family, Level); 32] = [
         ("stair-lantern-near", LANTERN, Level::Near),

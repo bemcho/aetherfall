@@ -1,5 +1,6 @@
-// The parts of the city that turn (home/art/turning.rs): the wheels of the two engine halls and the
-// rings and the cage of the sphere on the Weigh House.
+// The parts of the city that turn (home/art/turning.rs): the wheels of the two engine halls, and of
+// the sphere on the Weigh House the sun, the planets with their rings, the moon, the outermost
+// planet's carriage and its wheels, and the cage.
 //
 // A part is an own node of its module's model, in both tiers, with its origin on its axis. It
 // rides on the part that holds it, if one does. The other nodes of that model stand still. The node

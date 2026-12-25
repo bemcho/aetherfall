@@ -1,5 +1,6 @@
-//! The parts of the city that turn: the wheels of the engine halls, and the rings and the cage of
-//! the sphere on the Weigh House (`data/home/turning.ron`).
+//! The parts of the city that turn (`data/home/turning.ron`): the wheels of the engine halls, and
+//! of the sphere on the Weigh House the sun, the planets with their rings, the moon, the outermost
+//! planet's carriage and its wheels, and the cage.
 //!
 //! - **What turns.** An own node of a city module's model, known by its name. Its origin lies on
 //!   its axis, so only its rotation changes and nothing is spawned or moved for it.
@@ -352,7 +353,7 @@ mod tests {
                 let goes_round_it = part.node.starts_with("orbit-") || part.node == "solar-cage";
                 let expected_s = match (is_sphere, goes_round_it) {
                     (true, true) => 40.0..=360.0,
-                    (true, false) => 3.0..=25.0,
+                    (true, false) => 3.0..=60.0,
                     (false, _) => 1.0..=12.0,
                 };
                 assert!(expected_s.contains(&part.turn_s), "{}", part.node);
@@ -442,6 +443,25 @@ mod tests {
         }
         let carriage_south_of_the_axis = Vec3::Z * OUTER_RAIL_M;
         assert!(a_seconds_way("orbit-33", carriage_south_of_the_axis).x > 0.0);
+    }
+
+    #[test]
+    fn the_sun_and_the_ivory_planet_turn_the_way_the_planets_go() {
+        for node in ["sun", "planet-21"] {
+            let part = TurningParts::shipped().of_node(node).unwrap();
+            assert_eq!((part.axis, part.way), (Dir3::Y, Way::Forward), "{node}");
+        }
+    }
+
+    /// The moon passes the planet's ring, which lies level round the sphere, high over it or low
+    /// under it, and clears its own planet's foot.
+    #[test]
+    fn the_moons_path_leans_by_forty_degrees() {
+        let moon = TurningParts::shipped().of_node("moon-21").unwrap();
+        let leans_deg = moon.axis.angle_between(Vec3::Y).to_degrees();
+
+        assert!((leans_deg - 40.0).abs() < 0.5, "{leans_deg}");
+        assert_eq!(moon.way, Way::Forward);
     }
 
     #[test]
