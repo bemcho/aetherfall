@@ -72,6 +72,9 @@
 #     stills, 2 % darker fails in 32 tiles or more of each view, 3 % in 184, a ghost of a tenth in 139;
 #     2 % warmer fails in only 3 to 9. The truth fails the walk when it is missing, was not drawn by SMAA
 #     at 2x or shows another camera. Readings: aetherfall.worktrees/reports/taa-new-stone/READING.md
+#     Both TAA and the picture at 2x could miss the same thing. So such a tile passes at most 8 levels from
+#     SMAA, where those four read up to 6.67, and the truth as a whole is at most 1 level from SMAA, where
+#     it read 0.10 to 0.27.
 #   - one tile of the opening view, 1200:1040, is held to 8 levels, and its smooth pixels, those that
 #     differ by at most 24 levels from every neighbour in both pictures, to 2. At least 10 % of the tile
 #     must be smooth. Thin brass rings, bright windows and blossoms before the cliff fill it, which TAA
@@ -153,7 +156,10 @@
 #   - Smear: a ghost of a tenth up to 4 px off, of a quarter at 1 px; a trail much smaller than a tile;
 #     noise under 8 levels between TAA's settled pictures, and a difference in one tile between SMAA's
 #     two, both taken off; a turn of half a pixel.
-#   - A ghost that never fades and stays within 5 levels of SMAA's picture in every tile.
+#   - A ghost that never fades and stays, in every tile, within 5 levels of SMAA's picture, or within 3 of
+#     the truth and 8 of SMAA's.
+#   - Something missing both under TAA and at Render scale 2 that changes no tile by over 8 levels, nor the
+#     view by over 1.
 #   - A flicker in a patch under 8 % of a tile (3 % over 20 levels), or four times that where four tiles
 #     meet; one inside the stair caps; one that four stills do not catch.
 #   - On the hall stairs, a flash over 60 levels of up to 4 % in one still of the twelve; a picture that
@@ -541,6 +547,10 @@ SETTLED_GLARING_SHARE_MAX = 0.001
 TILE_COLOUR_LEVELS_MAX = 5.0
 # A tile further than that from SMAA passes at most so far from the truth, in the stills that have one.
 TRUE_TILE_LEVELS_MAX = 3.0
+# Nor may that tile be further than so from SMAA, or the whole truth further than so: what both TAA and the
+# truth lack would pass.
+TRUE_TILE_FROM_SMAA_MAX = 8.0
+TRUTH_VIEW_LEVELS_MAX = 1.0
 TRUTH_OF = {
     "canal": "canal",
     "at-40": "at-40",
@@ -734,12 +744,13 @@ def tile_colours_apart(first, second):
             for box, *pair in zip(tile_boxes(), tile_means(first), tile_means(second))}
 
 
-def near_the_truth(shot, boxes):
+def near_the_truth(shot, from_smaa):
     """Those of the tiles whose colour under TAA is right though SMAA's differs."""
-    if not boxes or shot not in TRUTH_OF:
+    in_doubt = [box for box, levels in from_smaa.items() if TILE_COLOUR_LEVELS_MAX < levels <= TRUE_TILE_FROM_SMAA_MAX]
+    if not in_doubt or shot not in TRUTH_OF:
         return []
     from_truth = tile_colours_apart(picture(truth, TRUTH_OF[shot]), picture(taa, shot))
-    return [box for box in boxes if from_truth[box] <= TRUE_TILE_LEVELS_MAX]
+    return [box for box in in_doubt if from_truth[box] <= TRUE_TILE_LEVELS_MAX]
 
 
 def worst_tile_colour(shot):
@@ -748,7 +759,7 @@ def worst_tile_colour(shot):
     its own."""
     apart = tile_colours_apart(*(picture(run, shot) for run in (smaa, taa)))
     apart.pop(FINE_EDGED_TILE[1] if shot == FINE_EDGED_TILE[0] else None, None)
-    right = near_the_truth(shot, [box for box, levels in apart.items() if levels > TILE_COLOUR_LEVELS_MAX])
+    right = near_the_truth(shot, apart)
     note = ""
     if right:
         furthest = max(apart[box] for box in right)
@@ -759,15 +770,25 @@ def worst_tile_colour(shot):
     return judged[worst], place(worst), note
 
 
-def limit_reason(shot):
-    return f" and over {TRUE_TILE_LEVELS_MAX:.2f} from the truth" if shot in TRUTH_OF else ""
+def limit_reason(shot, levels):
+    if shot not in TRUTH_OF:
+        return ""
+    if levels > TRUE_TILE_FROM_SMAA_MAX:
+        return f" and over {TRUE_TILE_FROM_SMAA_MAX:.2f}, where the truth no longer counts"
+    return f" and over {TRUE_TILE_LEVELS_MAX:.2f} from the truth"
 
 
-def judge_the_truths_camera():
-    """Beside a truth of another view a tile could pass by chance."""
+def judge_the_truth():
+    """Beside a truth of another view, or of another scene, a tile could pass by chance."""
     for shot in dict.fromkeys(TRUTH_OF.values()):
-        if not same_camera(picture(smaa, shot), picture(truth, shot)):
+        under_smaa, true_picture = picture(smaa, shot), picture(truth, shot)
+        if not same_camera(under_smaa, true_picture):
             failures.append(f"the truth of {shot} shows another camera than SMAA's")
+        means = (ImageStat.Stat(under_smaa).mean, ImageStat.Stat(true_picture).mean)
+        apart = max(abs(a - b) for a, b in zip(*means))
+        if apart > TRUTH_VIEW_LEVELS_MAX:
+            failures.append(f"the truth of {shot} differs by {apart:.2f} levels from SMAA's over the view, over "
+                            f"{TRUTH_VIEW_LEVELS_MAX:.2f}")
 
 
 def judge_view_colour(shot):
@@ -783,7 +804,7 @@ def judge_view_colour(shot):
                         f"{VIEW_COLOUR_LEVELS_MAX:.2f}")
     if worst > limit:
         failures.append(f"{shot}: mean colour differs by {worst:.2f} levels in the tile at {at}, over {limit:.2f}"
-                        f"{limit_reason(shot)}")
+                        f"{limit_reason(shot, worst)}")
 
 
 def judge_sharpness():
@@ -1057,7 +1078,7 @@ def judge_settled_tile_colour(shot):
           f"{TILE_COLOUR_LEVELS_MAX:.2f}), between SMAA and TAA{note}; {UNPROVEN}")
     if worst > TILE_COLOUR_LEVELS_MAX:
         failures.append(f"{shot}: mean colour differs by {worst:.2f} levels in the tile at {at}, over "
-                        f"{TILE_COLOUR_LEVELS_MAX:.2f}{limit_reason(shot)}")
+                        f"{TILE_COLOUR_LEVELS_MAX:.2f}{limit_reason(shot, worst)}")
 
 
 def settled_pair(move):
@@ -1159,7 +1180,7 @@ def judge_life():
             failures.append(f"{scene} stood still")
 
 
-judge_the_truths_camera()
+judge_the_truth()
 judge_colours()
 for shot in STILLS:
     judge_view_colour(shot)
