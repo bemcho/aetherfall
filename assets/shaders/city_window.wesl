@@ -26,7 +26,7 @@ import bevy_pbr::render::pbr_functions::visibility_range_dither;
 
 struct Lamps {
     // How far each lamp of the city burns, four to a vector.
-    shares: array<vec4<f32>, 96>,
+    shares: array<vec4<f32>, 101>,
     // What a picture value of 1 shines with, in cd/m²: the lit rooms', and at this hour the day's.
     lit_cd_m2: f32,
     day_cd_m2: f32,

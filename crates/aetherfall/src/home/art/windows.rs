@@ -46,6 +46,7 @@ use crate::{
 };
 
 mod evening;
+mod round_wall;
 
 /// The distances are a first choice: pictures decide both.
 pub(super) const FAMILY: Family = Family {
@@ -543,7 +544,7 @@ fn follow_the_hour(
 }
 
 /// As long as the table in `city_window.wesl`.
-const _: () = assert!(LAMPS == 4 * LAMP_VECTORS && LAMP_VECTORS == 96);
+const _: () = assert!(LAMPS == 4 * LAMP_VECTORS && LAMP_VECTORS == 101);
 
 #[cfg(test)]
 pub(in crate::home) fn test_pane_material(lit: Handle<Image>, day: Handle<Image>) -> PaneMaterial {
