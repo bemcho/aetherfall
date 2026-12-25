@@ -2976,12 +2976,15 @@ class TallWindows(SyntheticCity):
 
     def test_twelve_small_houses_have_windows_in_one_even_size_and_no_roof_does(self):
         kinds = release.TURNED_KINDS
-        self.assertEqual(sorted(house[:9] for house, sizes
+        self.assertEqual(sorted(house for house, sizes
                                 in kinds[release.WINDOW_PART].even_houses.items()
                                 if sizes == (0.55, 1.05)),
-                         ["garden-02", "garden-04", "garden-07", "garden-10", "garden-15",
-                          "site-01-w", "site-05-t", "site-06-c", "site-17-o", "site-18-e",
-                          "site-20-n", "site-21-n"])
+                         ["garden-02-west-cloister", "garden-04-south-loggia",
+                          "garden-07-vine-terrace", "garden-10-lantern-loggia",
+                          "garden-15-copper-conservatory", "site-01-west-archive",
+                          "site-05-terrace-observatory", "site-06-canal-house",
+                          "site-17-orchard-lodge", "site-18-east-exchange", "site-20-north-watch",
+                          "site-21-north-rotunda"])
         self.assertEqual(kinds[release.ROOF_PART].even_houses, {})
 
     def test_a_window_whose_last_matrix_number_is_not_one_is_refused(self):
@@ -3886,8 +3889,8 @@ class TurningSphere(SyntheticCity):
 
     def top_with(self, *changes):
         """The posts, the wall and the belt of the round upper part, beside the sphere."""
-        two = ("near", "far")
-        tree = [(name, [0, 9, 0], own_mesh, [(family + distance, None, True, []) for distance in two])
+        tree = [(name, [0, 9, 0], own_mesh,
+                 [(family + distance, None, True, []) for distance in ("near", "far")])
                 for name, own_mesh, family in (("top-posts", False, "top-post-"),
                                                ("drum-wall", False, "drum-wall-"),
                                                ("solar-cage", True, "starred-belt-"))]
@@ -3902,6 +3905,20 @@ class TurningSphere(SyntheticCity):
             with self.subTest(holder=holder):
                 self.top_with(lambda: self.top.append(self.node(holder)["children"].pop()))
                 self.refuse(f"holder {holder} .*not one level for each of near, far")
+
+    def test_the_two_inner_planets_stand_in_their_rings_or_not_at_all(self):
+        inner = [(f"orbit-{number}", [0, 6, 0], True, [
+            (f"planet-{number}", [5, 0, 0], False,
+             [("planet-" + distance, None, True, []) for distance in release.DISTANCES])])
+            for number in (11, 16)]
+        self.nodes, self.top, self.meshes = glb_nodes(sphere_nodes() + inner)
+        self.assertEqual([box["min"] for box in self.boxes()].count([4, 6, 0]), 3 + 3)
+        self.top.append(self.index("planet-16"))
+        del self.node("orbit-16")["children"]
+        self.refuse("node planet-16 sphere stands below")
+        self.nodes, self.top, self.meshes = glb_nodes(
+            [("orbit-11", None, True, []), ("orbit-16", None, True, [])])
+        self.assertEqual(len(self.boxes()), 2)
 
     def test_the_cage_of_an_older_city_holds_nothing_but_no_posts_and_no_wall_do(self):
         for name in ("solar-cage", "top-posts", "drum-wall"):
@@ -4581,6 +4598,29 @@ class TowerDomes(TowersCity):
             with self.subTest(mesh=mesh), self.assertRaisesRegex(ValueError, reason):
                 release.open_dome_places(closing, "domes")
 
+    def test_the_part_of_the_towers_is_not_translated(self):
+        row = domes_registered(tower_nodes().values())
+        moved = {side: [east + 1, up, south] for side, (east, up, south) in row["bounds"].items()}
+        self.refuse_towers("tower-domes: its translation is not 0",
+                           registered_tower_domes=row | {"translation": [1, 0, 0], "bounds": moved})
+
+    def test_both_tiers_of_the_towers_hold_the_same_bytes(self):
+        nodes = list(tower_nodes().values())
+        tiers = {"detail": with_real_triangles(dome_glb(nodes)),
+                 "distance": with_real_triangles(dome_glb(nodes[::-1]))}
+        self.refuse_towers("tower-domes: the tiers do not hold the same bytes", tower_domes=tiers)
+
+    def test_a_pane_of_a_tower_has_no_name_that_a_tall_window_has(self):
+        windows = both_tiers(window_glb(*window_nodes((WORKS_PANE, STRAIGHT, OPEN),
+                                                      (SECOND, TURNED_WIDE, CLOSED))))
+        self.refuse_towers(f"windows of a wall and of a dome too: {WORKS_PANE}", windows=windows)
+
+    def test_the_mesh_of_a_pane_may_stand_before_a_window(self):
+        raw = with_real_triangles(dome_glb(tower_nodes().values()))
+        pane = with_mesh_spanning(raw, 6, (0, 0, 6.5), (3, 4, 6.5), material=0)
+        self.assertEqual(release.open_dome_places(pane, "domes"),
+                         release.turned_places(pane, "domes"))
+
     def test_both_parts_of_r12_keep_their_windows_open(self):
         """Looked at low and near the axis, the one triangle of the domes built here is a wall."""
         low = (patch.object(release, "GLASS_MIDDLE_M", 0.5),
@@ -4650,6 +4690,17 @@ class LooksThroughADome(unittest.TestCase):
         self.assertEqual(self.closed(*self.wall(1, 17)), 3)
         self.assertEqual(self.closed(*self.wall(1, 7)), 1)
         self.assertEqual(self.closed(*self.wall(-17, 17)), 6)
+
+    def test_a_wall_of_a_strip_or_without_a_material_is_refused(self):
+        raw = with_real_triangles(dome_glb(dome_nodes().values()))
+        for reason, change in (
+                ("not separate triangles domes", lambda primitive: primitive.update(mode=5)),
+                ("mesh house-dome-near: a primitive without a material domes",
+                 lambda primitive: primitive.pop("material"))):
+            doc, blob = json_and_blob(raw)
+            change(doc["meshes"][0]["primitives"][0])
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                release.open_dome_places(packed_glb(doc, blob), "domes")
 
     def test_a_frame_between_the_windows_closes_none(self):
         self.assertEqual(self.closed(*self.wall(-5, 5)), 0)
@@ -4793,7 +4844,8 @@ class PiecesOfR12(PieceRules, TowersCity):
         for size in (2.18, 0.7399, 1.01):
             with self.subTest(size=size):
                 self.refuse_pieces(
-                    "great-door-near-000: not of the size 0.68 or 0.74 or 0.88 or 1$", "great-doors",
+                    "great-door-near-000: not of the size 0.68 or 0.74 or 0.88 or 1$",
+                    "great-doors",
                     lambda nodes, size=size: nodes[0].update(scale=[size] * 3))
 
     def test_the_sizes_are_those_of_the_file(self):
@@ -4931,8 +4983,8 @@ class DrawnMoreThanNeeded(SyntheticCity):
                 family_levels(source % name)
 
     def test_two_families_of_one_module_are_read_each_by_its_own_name(self):
-        source = ('const PIERS: Family = two("pier-", 150.0);\nconst BELT: Family = two("belt-", 9.0);'
-                  '\nconst fn two(prefix: &str) -> Family {\nFamily {\nprefix,\n'
+        source = ('const PIERS: Family = two("pier-", 150.0);\n'
+                  'const BELT: Family = two("belt-", 9.0);\nconst fn two(prefix: &str) -> Family {\nFamily {\nprefix,\n'
                   'meshes: &[("near", Level::Near)],\n}\n}')
         self.assertEqual(family_levels(source, "PIERS"), {"pier-near": "Near"})
         self.assertEqual(family_levels(source, "BELT"), {"belt-near": "Near"})

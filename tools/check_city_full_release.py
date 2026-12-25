@@ -295,14 +295,15 @@ HOLDERS_OF_LEVELS = MappingProxyType({
     "north-flywheel": "flywheel-", "south-flywheel": "flywheel-",
     "armillary": "orbit-rails-", "sun": "sun-",
     "solar-cage": "starred-belt-", "top-posts": "top-post-", "drum-wall": "drum-wall-",
-    **dict.fromkeys(("planet-21", "moon-21", "planet-33",
+    **dict.fromkeys(("planet-11", "planet-16", "planet-21", "moon-21", "planet-33",
                      "wheel-33-1", "wheel-33-2", "wheel-33-3", "wheel-33-4"), "planet-")})
 HOLDERS_OF_NODES = MappingProxyType({
+    "orbit-11": frozenset({"planet-11"}), "orbit-16": frozenset({"planet-16"}),
     "orbit-21": frozenset({"planet-21", "moon-21"}),
     "orbit-33": frozenset({"planet-33", "wheels-33"}),
     "wheels-33": frozenset({"wheel-33-1", "wheel-33-2", "wheel-33-3", "wheel-33-4"})})
 # The nodes that hold others beside a mesh of their own.
-HOLDERS_WITH_A_MESH = frozenset({"armillary", "orbit-21", "solar-cage"})
+HOLDERS_WITH_A_MESH = frozenset({"armillary", "orbit-11", "orbit-16", "orbit-21", "solar-cage"})
 # The holders that hold nothing in an older city, where a mesh of their own is all they have.
 ONCE_ALONE = HOLDERS_WITH_A_MESH | {"north-flywheel", "south-flywheel"}
 # The ground reaches over the whole city. Uncut, all of it is drawn when a corner is in view. A
@@ -394,8 +395,8 @@ class PartRules(NamedTuple):
 
 class Version(NamedTuple):
     """One RC-09 release this checker knows: the pins of its own bytes and the rules of its form.
-    R8_FORM, R8E_FORM, R8E_WINDOWS_FORM, R8E_ROOFS_FORM, R8E_LANTERNS_FORM, R10_FORM and R11_FORM
-    hold the rules alone, their pins being None."""
+    R8_FORM, R8E_FORM, R8E_WINDOWS_FORM, R8E_ROOFS_FORM, R8E_LANTERNS_FORM, R10_FORM, R11_FORM
+    and R12_FORM hold the rules alone, their pins being None."""
     name: str
     # placement, flow, maps, water, checkpoints and heights; a draft of R8e's form pins the
     # waterfall's maps too.
@@ -867,7 +868,8 @@ TURNED_KINDS = MappingProxyType({
                             EVEN_WINDOW_HOUSES, FITTED_WINDOW_SIZES, level_meshes("tall-window-"),
                             any_number_of_copies),
     ROOF_PART: TurnedKind("roof", "HOUSE.roof-N", ROOF_NAME, ROOF_SIZES, MappingProxyType({}),
-                          MappingProxyType({}), level_meshes("barrel-roof-"), require_roofs_together),
+                          MappingProxyType({}), level_meshes("barrel-roof-"),
+                          require_roofs_together),
 })
 
 
@@ -1086,8 +1088,12 @@ def no_window_twice(windows, domes):
     require(not names, f"windows of a wall and of a dome too: {', '.join(sorted(names))}")
 
 
+TRIANGLES = 4  # The glTF mode of a primitive whose corners make a triangle by threes.
+
+
 def read_triangles(doc, binary, primitive, name):
     """The corners of each triangle of a primitive."""
+    require(primitive.get("mode", TRIANGLES) == TRIANGLES, f"not separate triangles {name}")
     accessor = doc["accessors"][primitive["indices"]]
     view, count = doc["bufferViews"][accessor["bufferView"]], accessor["count"]
     start = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
@@ -1128,6 +1134,8 @@ def stands_in_the_look(line, outward):
 
 def closed_looks(doc, binary, mesh, name):
     """How many of the looks through the windows of a dome's mesh end on something but glass."""
+    require(all("material" in primitive for primitive in mesh["primitives"]),
+            f"mesh {mesh.get('name')}: a primitive without a material {name}")
     solid = [primitive for primitive in mesh["primitives"]
              if not GLASS_MATERIAL.search(doc["materials"][primitive["material"]]["name"])]
     lines = [line for primitive in solid
@@ -1333,7 +1341,8 @@ LEVELLED_KINDS = MappingProxyType({
         "city lamp",
         re.compile(rf"city-lamp-(?P<kind>street|head|bridge)-(?P<distance>{'|'.join(DISTANCES)})-"
                    r"(?P<place>[0-9]{3})"),
-        {"street": 202, "head": 52, "bridge": 10}, {"street": (1,), "head": (1.6,), "bridge": (0.72,)},
+        {"street": 202, "head": 52, "bridge": 10},
+        {"street": (1,), "head": (1.6,), "bridge": (0.72,)},
         {"street": "stair-lantern-", "head": "stair-lantern-head-", "bridge": "stair-lantern-"},
         {"detail": DISTANCES, "distance": DISTANCES}),
     # The doors of houses and halls, the lamp on the wall above each, and the leaves of the lifts.
@@ -1349,7 +1358,8 @@ LEVELLED_KINDS = MappingProxyType({
 
 
 def levelled_stand(node, shape, kind, label):
-    """Where a node of the kind `shape` stands and how far it is turned. It has a size of its kind."""
+    """Where a node of the kind `shape` stands and how far it is turned. It has a size of its
+    kind."""
     require(set(node) - {"rotation"} == {"name", "mesh", "translation", "scale"},
             f"{label}: its node does not hold just a name, a mesh and its stand")
     vector(node["translation"])
