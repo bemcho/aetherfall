@@ -228,7 +228,9 @@ mod tests {
     #[test]
     fn a_few_plants_that_come_or_go_are_drawn_in_turn() {
         let mut scene = settled();
-        let plants = [scene.plant(), scene.plant()];
+        let mut plants = [scene.plant(), scene.plant()];
+        // Bevy lists them in the order of their numbers.
+        plants.sort_unstable();
         assert_each_has_turns_and_then_rests(&mut scene);
         for map in &scene.far_maps().maps {
             assert_eq!(map.thrown_by.plants(), plants);
