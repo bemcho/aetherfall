@@ -41,11 +41,9 @@ from __future__ import annotations
 
 import argparse
 import functools
-import hashlib
 import json
 import math
 import os
-import struct
 import subprocess
 import sys
 import tempfile
@@ -56,14 +54,13 @@ from typing import NamedTuple
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent))
-from check_garden_layout import (LAYOUT, REGISTER, SUBTRACTIONS, SUMS,  # noqa: E402
-                                 gardens_digest, glb_json, inside, read_sums, sha256_of,
+sys.path[:0] = [str(HERE), str(HERE.parent)]
+from check_garden_layout import (LAYOUT, REGISTER, gardens_digest, sha256_of,  # noqa: E402
                                  turning_nodes, without_length)
+from release import (TIER, TO_SUN, ReleaseError, drawn_models, drawn_primitives,  # noqa: E402
+                     facing_the_sun, material_of, primitive_triangles, read_json, read_pins,
+                     split_glb)
 
-# The sun Home spawns (crates/aetherfall/src/home/mod.rs). Under another sun the game does not use
-# the lengths.
-TO_SUN = np.array([-3.0, 5.0, 2.0]) / math.sqrt(38.0)
 # How far east and south a line of sun goes for each metre it rises.
 SUN_ASIDE = TO_SUN[[0, 2]] / TO_SUN[1]
 FARTHEST_M = 400.0
@@ -84,17 +81,9 @@ COARSE_SPACING_M, FINE_SPACING_M = 0.05, 0.025
 SETTLED_M = ROOM_M / 2
 # About how many lines are traced at once: it bounds the memory.
 LINES_IN_A_PART = 30_000_000
-# The tier whose box stands for the plant; the tiers differ by less than the room.
-TIER = "detail"
-# What a node is named that the game always hides, and a mesh that it draws only from afar.
-HIDDEN_NODE = "wisp"
-FAR_MESHES = ("-middle", "-far")
-INDEX_AND_FLOAT_KINDS = {5121: "u1", 5123: "<u2", 5125: "<u4", 5126: "<f4"}
-WIDTHS = {"SCALAR": 1, "VEC3": 3}
-TRIANGLES_MODE = 4
 
 
-class TraceError(Exception):
+class TraceError(ReleaseError):
     """What stops the tool."""
 
 
@@ -111,143 +100,31 @@ class Boxes(NamedTuple):
     height: np.ndarray
 
 
-def read_json(path: Path):
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-def read_verified(path: Path, sha256: str, named_in: str) -> bytes:
-    """The bytes of a file, if they are those whose digest `named_in` gives."""
-    data = path.read_bytes()
-    if hashlib.sha256(data).hexdigest() != sha256:
-        raise TraceError(f"{path} is not the file that {named_in} names")
-    return data
-
-
-def split_glb(data: bytes) -> tuple[dict, bytes]:
-    """The document and the binary chunk of a GLB."""
-    document = glb_json(data)
-    (json_length,) = struct.unpack_from("<I", data, 12)
-    return document, data[28 + json_length:]
-
-
-def accessor(document: dict, binary: bytes, index: int) -> np.ndarray:
-    info = document["accessors"][index]
-    if "sparse" in info:
-        raise TraceError("a sparse accessor is not read")
-    view = document["bufferViews"][info["bufferView"]]
-    kind = np.dtype(INDEX_AND_FLOAT_KINDS[info["componentType"]])
-    width, count = WIDTHS[info["type"]], info["count"]
-    element = kind.itemsize * width
-    stride = view.get("byteStride", element)
-    start = view.get("byteOffset", 0) + info.get("byteOffset", 0)
-    raw = np.frombuffer(binary, "u1", stride * (count - 1) + element, start)
-    rows = np.lib.stride_tricks.as_strided(raw, (count, element), (stride, 1))
-    return np.frombuffer(rows.tobytes(), kind).reshape(count, width)
-
-
-def node_matrix(node: dict) -> np.ndarray:
-    if "matrix" in node:
-        return np.array(node["matrix"], float).reshape(4, 4).T
-    x, y, z, w = node.get("rotation", (0.0, 0.0, 0.0, 1.0))
-    turn = np.array([
-        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
-        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
-        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
-    ])
-    matrix = np.eye(4)
-    matrix[:3, :3] = turn * np.array(node.get("scale", (1.0, 1.0, 1.0)))
-    matrix[:3, 3] = node.get("translation", (0.0, 0.0, 0.0))
-    return matrix
-
-
-def material_of(document: dict, primitive: dict) -> dict:
-    return document["materials"][primitive["material"]] if "material" in primitive else {}
-
-
-def stops_the_sun(document: dict, mesh: dict, primitive: dict) -> bool:
+def stops_the_sun(document: dict, primitive: dict) -> bool:
+    """A see-through or glass surface is let through here, though the game casts some of them: a
+    length only comes out longer for it."""
     material = material_of(document, primitive)
-    see_through = (material.get("alphaMode", "OPAQUE") != "OPAQUE"
-                   or "glass" in material.get("name", "").lower())
-    drawn_only_afar = any(mark in mesh.get("name", "") for mark in FAR_MESHES)
-    return not (see_through or drawn_only_afar)
-
-
-def primitive_triangles(document: dict, binary: bytes, primitive: dict,
-                        world: np.ndarray) -> np.ndarray:
-    if primitive.get("mode", TRIANGLES_MODE) != TRIANGLES_MODE:
-        raise TraceError("a primitive is not a list of triangles")
-    points = accessor(document, binary, primitive["attributes"]["POSITION"]).astype(float)
-    points = points @ world[:3, :3].T + world[:3, 3]
-    if "indices" in primitive:
-        points = points[accessor(document, binary, primitive["indices"]).reshape(-1).astype(int)]
-    return points.reshape(-1, 3, 3).astype("f4")
-
-
-def facing_the_sun(triangles: np.ndarray) -> np.ndarray:
-    """Those whose front the sun shines on. The game draws a one-sided surface from its front
-    only, into the sun's maps too, so one that has its back to the sun lets the light through."""
-    first, second = triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0]
-    return triangles[np.cross(first, second) @ TO_SUN > 0]
+    return not (material.get("alphaMode", "OPAQUE") != "OPAQUE"
+                or "glass" in material.get("name", "").lower())
 
 
 def model_triangles(model: bytes, place: np.ndarray, turning: set[str]):
     """The triangles of a module's model that stop the sun, one array for each primitive."""
     document, binary = split_glb(model)
-    scene = document["scenes"][document.get("scene", 0)]
-    pending = [(index, place) for index in scene["nodes"]]
-    while pending:
-        index, parent = pending.pop()
-        node = document["nodes"][index]
-        name = node.get("name", "")
-        if HIDDEN_NODE in name.lower() or name in turning:
+    for _, primitive, world in drawn_primitives(document, place, turning):
+        if not stops_the_sun(document, primitive):
             continue
-        world = parent @ node_matrix(node)
-        pending += [(child, world) for child in node.get("children", ())]
-        if "mesh" not in node:
-            continue
-        mesh = document["meshes"][node["mesh"]]
-        for primitive in mesh["primitives"]:
-            if not stops_the_sun(document, mesh, primitive):
-                continue
-            triangles = primitive_triangles(document, binary, primitive, world)
-            two_sided = material_of(document, primitive).get("doubleSided", False)
-            yield triangles if two_sided else facing_the_sun(triangles)
-
-
-def drawn_model(release: Path, part: dict, change: dict, sums: dict[str, str]) -> bytes:
-    """The model the game draws for a module of the city: its own, or the gardens' replacement."""
-    if change.get("action") != "replace":
-        register = release / "city" / REGISTER
-        return read_verified(register.parent / part[TIER]["file"], part[TIER]["sha256"],
-                             "the city's register")
-    name = inside(change["replacement"])
-    if name not in sums:
-        raise TraceError(f"the replacement {change['replacement']} is not listed in {SUMS}")
-    return read_verified(release / "gardens" / name, sums[name], SUMS)
-
-
-def read_pins(gardens: Path) -> dict[str, str]:
-    problems: list[str] = []
-    sums = read_sums(gardens, problems)
-    if problems:
-        raise TraceError("; ".join(problems))
-    return sums
+        triangles = primitive_triangles(document, binary, primitive, world)
+        two_sided = material_of(document, primitive).get("doubleSided", False)
+        yield triangles if two_sided else facing_the_sun(triangles)
 
 
 def city_triangles(release: Path, sums: dict[str, str]) -> np.ndarray:
     """Every triangle that stops the sun, as the game draws the city with the gardens on."""
-    gardens = release / "gardens"
-    register = release / "city" / REGISTER
-    plan = {entry["module"]: entry for entry in read_json(gardens / SUBTRACTIONS)[TIER]}
     turning = turning_nodes()
     found = []
-    for part in read_json(register)["parts"]:
-        change = plan.get(part["id"], {})
-        if change.get("action") == "omit":
-            continue
-        place = np.eye(4)
-        place[:3, 3] = part["translation"]
-        found += model_triangles(drawn_model(release, part, change, sums), place, turning)
+    for model in drawn_models(release, sums):
+        found += model_triangles(model.read(), model.place, turning)
     if not found:
         raise TraceError("the city has nothing that stops the sun")
     return np.concatenate(found)
@@ -429,7 +306,7 @@ def main(argv: list[str]) -> int:
     arguments = parser.parse_args(argv)
     try:
         print(trace_release(arguments.release, arguments.out))
-    except (TraceError, OSError, ValueError, KeyError, IndexError,
+    except (ReleaseError, OSError, ValueError, KeyError, IndexError,
             subprocess.CalledProcessError) as error:
         print(f"trace: {type(error).__name__}: {error}", file=sys.stderr)
         return 1
