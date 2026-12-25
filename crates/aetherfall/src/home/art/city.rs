@@ -102,18 +102,23 @@ struct FilePin<'a> {
 /// (`flight-steps`), the halls' two big wheels in three levels each and 264 lamps on streets,
 /// bridges and houses (`city-lamps`), so 196 parts. Its ground and groves are cut into 64 m
 /// cells. The table, the floor, the water and the quays are R9's.
+/// R11 is R10 with 27 domes on the houses (`house-domes`), railings on the ramp and the Weigh
+/// House's stairs (`stair-rails`), those stairs in steps of their own (`short-steps`) and RC-32's
+/// roof garden (`roof-garden`), so 200 parts. The sphere's sun, planets and moon turn as parts of
+/// their own, and the far kerb strips lie as high as the near stones. Its table is its own. The
+/// floor, the water and the quays are R9's.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r10/city",
+    folder_in_data: "release-2c4e6706-r11/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "32b2bc2bbbdeac680dd4b5d2399851604abf190e02bdfe08a2ee8ba807b80244",
-        register_pin: "e06948a85fa4eed3404a6fbe8a2407154a1a8913e667b0a78b846a0ae73a0b2c",
+        placement_pin: "e842dfea72461a79a60d1987a3f71b30e27078f7590301acb0a2a74083d82a76",
+        register_pin: "58259e1f71a13ccfcbd79d6441222b4de651d4f17bc1b70eb9c93f172713596d",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
         }),
     },
-    table_pin: "5a5a67acad06560eed893ff22d9055d8636226c9c66f99828a5afdb870accecf",
+    table_pin: "edbefa09214dc6404f61066fc49d3fb6ff1218a3838d04d973f63b2c5b3f7093",
     heights_pin: "9c9e82f7c53e113a714d51e49fbf792aacc246042755d293ee56c1644c67f6a6",
 };
 
