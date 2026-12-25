@@ -1,5 +1,5 @@
 //! The levels of what stands in the city many times over or is finely made, such as lanterns, windows,
-//! roofs, kerbs and the wheels of the engine halls: which mesh draws at which camera distance.
+//! roofs, kerbs, the wheels of the engine halls and the planets: which mesh draws at which camera distance.
 //!
 //! - **What.** A [`Family`] is one thing in several meshes (near, middle, far, and what always
 //!   draws), all at the same spot. A mesh is known by the name its model gives it; a number at the
@@ -26,16 +26,21 @@ use bevy::{
     transform::TransformSystems,
 };
 
-use super::{barrel_roofs, flywheels, house_domes, kerbs, lanterns, windows};
+use super::{
+    barrel_roofs, flywheels, house_domes, kerbs, lanterns, orbit_rails, planets, sun, windows,
+};
 
 /// Everything in the city that has levels.
-const FAMILIES: [&Family; 6] = [
+const FAMILIES: [&Family; 9] = [
     &lanterns::FAMILY,
     &windows::FAMILY,
     &barrel_roofs::FAMILY,
     &house_domes::FAMILY,
     &kerbs::FAMILY,
     &flywheels::FAMILY,
+    &sun::FAMILY,
+    &planets::FAMILY,
+    &orbit_rails::FAMILY,
 ];
 /// Sizes are told apart by hundredths: a turned node's size reads a little differently from node
 /// to node, and Bevy keeps every distinct range for good.
@@ -178,8 +183,11 @@ mod tests {
     const DOME: &Family = &house_domes::FAMILY;
     const KERB: &Family = &kerbs::FAMILY;
     const FLYWHEEL: &Family = &flywheels::FAMILY;
+    const SUN: &Family = &sun::FAMILY;
+    const PLANET: &Family = &planets::FAMILY;
+    const RAILS: &Family = &orbit_rails::FAMILY;
     /// Every mesh with levels as the city's models name it, told here once more on its own.
-    const CITY_MESHES: [(&str, &Family, Level); 24] = [
+    const CITY_MESHES: [(&str, &Family, Level); 32] = [
         ("stair-lantern-near", LANTERN, Level::Near),
         ("stair-lantern-middle", LANTERN, Level::Middle),
         ("stair-lantern-far", LANTERN, Level::Far),
@@ -204,6 +212,14 @@ mod tests {
         ("flywheel-near", FLYWHEEL, Level::Near),
         ("flywheel-middle", FLYWHEEL, Level::Middle),
         ("flywheel-far", FLYWHEEL, Level::Far),
+        ("sun-near", SUN, Level::Near),
+        ("sun-middle", SUN, Level::Middle),
+        ("sun-far", SUN, Level::Far),
+        ("planet-near", PLANET, Level::Near),
+        ("planet-middle", PLANET, Level::Middle),
+        ("planet-far", PLANET, Level::Far),
+        ("orbit-rails-near", RAILS, Level::Near),
+        ("orbit-rails-far", RAILS, Level::Far),
     ];
 
     const LEVELS: [Level; 3] = [Level::Near, Level::Middle, Level::Far];

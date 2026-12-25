@@ -1,9 +1,11 @@
-// The parts of the city that turn (home/art/turning.rs): the wheels of the two engine halls and the
-// rings and the cage of the sphere on the Weigh House.
+// The parts of the city that turn (home/art/turning.rs): the wheels of the two engine halls, and of
+// the sphere on the Weigh House the sun, the planets with their rings, the moon, the outermost
+// planet's carriage and its wheels, and the cage.
 //
-// A part is an own node of its module's model, in both tiers, with its origin on its axis; the
-// other nodes of that model stand still. The node has no rotation of its own in the model, because
-// the game sets it. Measured and cut by the city's makers.
+// A part is an own node of its module's model, in both tiers, with its origin on its axis. It
+// rides on the part that holds it, if one does. The other nodes of that model stand still. The node
+// has no rotation of its own in the model, because the game sets it. Measured and cut by the city's
+// makers.
 //   axis       the line the part turns about, in the module's axes (+X east, +Y up, +Z south)
 //   turn_s     seconds for one whole turn
 //   way        Forward turns counter-clockwise seen from the axis' tip, Back the other way round
@@ -11,8 +13,13 @@
 //
 // The sphere on the Weigh House is a planetary system. Its planets' rings all go the same way
 // round, and the inner the faster by Kepler's third law: the time grows with the radius to the
-// power 1.5, and a node's number is its radius in metres. The cage is the sky of fixed stars, the
-// slowest of all. The planets start spread round the sun: in the model all three stand on one side.
+// power 1.5, and a node's number is its radius in whole metres. The cage is the sky of fixed stars, the
+// slowest of all. The planets start spread round the sun: in the model they stand on one side.
+//
+// The sun and the ivory planet turn about themselves, and the ivory planet's moon goes round it on
+// a tilted path: so tilted that it clears the planet's ring and arm by 0.25 m and the cage by 0.7.
+// The ringed planet stands on a carriage. Its wheels roll on their rails, 32.4 and 34.0 m from the
+// axis: a wheel's time is the carriage's, times the wheel's radius of 0.555 m, over its rail's.
 (
     modules: [
         (name: "north-works", parts: [
@@ -49,6 +56,14 @@
             (node: "orbit-21", axis: (0.0, 1.0, 0.0), turn_s: 105.0, way: Forward, start_deg: 173.0),
             (node: "orbit-16", axis: (0.0, 1.0, 0.0), turn_s: 70.0, way: Forward, start_deg: 97.0),
             (node: "orbit-11", axis: (0.0, 1.0, 0.0), turn_s: 40.0, way: Forward, start_deg: 20.0),
+            (node: "orbit-33", axis: (0.0, 1.0, 0.0), turn_s: 208.0, way: Forward, start_deg: 250.0),
+            (node: "wheel-33-1", axis: (0.0, 0.0, 1.0), turn_s: 3.4, way: Back, start_deg: 0.0),
+            (node: "wheel-33-2", axis: (0.0, 0.0, 1.0), turn_s: 3.4, way: Back, start_deg: 0.0),
+            (node: "wheel-33-3", axis: (0.0, 0.0, 1.0), turn_s: 3.56, way: Back, start_deg: 0.0),
+            (node: "wheel-33-4", axis: (0.0, 0.0, 1.0), turn_s: 3.56, way: Back, start_deg: 0.0),
+            (node: "sun", axis: (0.0, 1.0, 0.0), turn_s: 25.0, way: Forward, start_deg: 0.0),
+            (node: "planet-21", axis: (0.0, 1.0, 0.0), turn_s: 8.0, way: Forward, start_deg: 0.0),
+            (node: "moon-21", axis: (0.4665, 0.766, 0.4422), turn_s: 9.0, way: Forward, start_deg: 0.0),
             (node: "solar-cage", axis: (0.0, 1.0, 0.0), turn_s: 360.0, way: Forward, start_deg: 0.0),
         ]),
     ],

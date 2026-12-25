@@ -229,8 +229,22 @@ STEP_PART = "flight-steps"
 NEAR_STEPS = f"modules/detail/{STEP_PART}.glb"
 LAMP_PART = "city-lamps"
 UNTURNED = [0, 0, 0, 1]
-# The nodes of the engine halls that turn and hold their mesh as three levels below them.
-WHEELS = frozenset({"north-flywheel", "south-flywheel"})
+# The only nodes of a part without turned copies that may hold others, by what they hold: the levels
+# of one mesh, or nodes of just these names. They are the wheels of the engine halls and the sphere
+# on the Weigh House.
+HOLDERS_OF_LEVELS = MappingProxyType({
+    "north-flywheel": "flywheel-", "south-flywheel": "flywheel-",
+    "armillary": "orbit-rails-", "sun": "sun-",
+    **dict.fromkeys(("planet-21", "moon-21", "planet-33",
+                     "wheel-33-1", "wheel-33-2", "wheel-33-3", "wheel-33-4"), "planet-")})
+HOLDERS_OF_NODES = MappingProxyType({
+    "orbit-21": frozenset({"planet-21", "moon-21"}),
+    "orbit-33": frozenset({"planet-33", "wheels-33"}),
+    "wheels-33": frozenset({"wheel-33-1", "wheel-33-2", "wheel-33-3", "wheel-33-4"})})
+# The nodes that hold others beside a mesh of their own.
+HOLDERS_WITH_A_MESH = frozenset({"armillary", "orbit-21"})
+# The holders that hold nothing in an older city, where a mesh of their own is all they have.
+ONCE_ALONE = HOLDERS_WITH_A_MESH | {"north-flywheel", "south-flywheel"}
 # The ground reaches over the whole city. Uncut, all of it is drawn when a corner is in view. A
 # surface over both limits is uncut: R8e1 and R9's ground once cut have none, R9 as sealed has 54.
 GROUND_PARTS = frozenset({"island", "understory", "cliff", "street-slopes-and-retaining-edges"})
@@ -251,6 +265,9 @@ LEVEL_FAMILIES = MappingProxyType({
     "house-dome-": {**ONE_LEVEL_EACH, "pane": EVERY_DISTANCE},
     "kerb-": {"near": EVERY_DISTANCE, "far": EVERY_DISTANCE},
     "flywheel-": ONE_LEVEL_EACH,
+    "sun-": ONE_LEVEL_EACH,
+    "planet-": ONE_LEVEL_EACH,
+    "orbit-rails-": {"near": "near", "far": "far"},
 })
 
 
@@ -504,9 +521,11 @@ def moved(box, offset):
             for side in ("min", "max")}
 
 
-def is_wheel(node):
-    """Whether a node turns in the game and holds levels below it in place of a mesh."""
-    return node.get("name") in WHEELS and "mesh" not in node and "children" in node
+def is_holder(node):
+    """Whether a node is one of the few that may hold others, and has a mesh only if it may."""
+    name = node.get("name")
+    return ("children" in node and (name in HOLDERS_OF_LEVELS or name in HOLDERS_OF_NODES)
+            and ("mesh" in node) == (name in HOLDERS_WITH_A_MESH))
 
 
 def child_nodes(doc):
@@ -514,23 +533,63 @@ def child_nodes(doc):
     return [child for node in doc["nodes"] for child in node.get("children", [])]
 
 
-def wheel_offsets(doc, name):
-    """Where each level of a wheel stands, by the index of its node: at its wheel's place."""
+def require_holder(holder, nodes, meshes, name):
+    """A holder is stood by a translation at most, and holds what its name allows, no more, no
+    less."""
+    label = f"holder {holder['name']} {name}"
+    kept = {"name", "children"} | ({"mesh"} if holder["name"] in HOLDERS_WITH_A_MESH else set())
+    require(set(holder) - {"translation"} == kept,
+            f"{label}: its node does not hold just a name, a translation and children")
+    if holder["name"] in HOLDERS_OF_LEVELS:
+        levels = level_meshes(HOLDERS_OF_LEVELS[holder["name"]])
+        require_one_level_each(holder, nodes, meshes, levels, label)
+        return
+    require_children_are_nodes(holder, nodes, label)
+    held = [nodes[child].get("name") for child in holder["children"]]
+    require(sorted(held, key=str) == sorted(HOLDERS_OF_NODES[holder["name"]]),
+            f"{label}: it holds {held}")
+
+
+def require_held(nodes, name):
+    """A node that belongs below a holder stands nowhere else, and a node named as a holder is one."""
+    for index, node in enumerate(nodes):
+        above = [other.get("name") for other in nodes if index in other.get("children", ())]
+        wanted = [holder for holder, held in HOLDERS_OF_NODES.items() if node.get("name") in held]
+        holds = {*HOLDERS_OF_LEVELS, *HOLDERS_OF_NODES} - ONCE_ALONE
+        require(node.get("name") not in holds or is_holder(node),
+                f"node {node.get('name')} {name} holds nothing")
+        require(len(above) <= 1 and (not wanted or above == wanted),
+                f"node {node.get('name')} {name} stands below {above}")
+
+
+def node_offsets(doc, name):
+    """Where each node stands in the part's space: a held one from its holder's place."""
     nodes, offsets = doc["nodes"], {}
-    for wheel in filter(is_wheel, nodes):
-        label = f"wheel {wheel['name']} {name}"
-        require(set(wheel) == {"name", "translation", "children"},
-                f"{label}: its node does not hold just a name, a translation and children")
-        require_one_level_each(wheel, nodes, doc["meshes"], level_meshes("flywheel-"), label)
-        offsets |= dict.fromkeys(wheel["children"], wheel["translation"])
+    for holder in filter(is_holder, nodes):
+        require_holder(holder, nodes, doc["meshes"], name)
+    require_held(nodes, name)
+
+    def stand(index, place):
+        node = nodes[index]
+        own = node.get("translation", [0, 0, 0])
+        vector(own)
+        offsets[index] = [a + b for a, b in zip(place, own, strict=True)]
+        for child in node.get("children", ()):
+            stand(child, offsets[index])
+
+    held = frozenset(child_nodes(doc))
+    for index in range(len(nodes)):
+        if index not in held:
+            stand(index, [0, 0, 0])
     return offsets
 
 
 def require_moved_nodes(nodes, meshes, name):
-    """Every node but a wheel places a mesh, stood by a translation and nothing else, and every
+    """Every node but a holder places a mesh, stood by a translation and nothing else, and every
     mesh is placed, so that no geometry escapes the bounds."""
-    placing = [node for node in nodes if not is_wheel(node)]
-    require_node_keys({"nodes": placing}, {"mesh", "name", "translation"}, name)
+    alone = [node for node in nodes if not is_holder(node)]
+    require_node_keys({"nodes": alone}, {"mesh", "name", "translation"}, name)
+    placing = [node for node in nodes if not is_holder(node) or "mesh" in node]
     require(all("mesh" in node for node in placing), f"node without mesh {name}")
     require(all(type(node["mesh"]) is int for node in placing)
             and {node["mesh"] for node in placing} == set(range(len(meshes))),
@@ -539,18 +598,12 @@ def require_moved_nodes(nodes, meshes, name):
 
 def node_boxes(doc, name):
     """The form from R8: a node may stand its mesh away from the part's origin, by a translation
-    and nothing else. A wheel stands its levels in the same way."""
+    and nothing else. A holder stands what it holds in the same way."""
     nodes, meshes = doc["nodes"], doc["meshes"]
     require_moved_nodes(nodes, meshes, name)
-    offsets = wheel_offsets(doc, name)
-    boxes = []
-    for index, node in enumerate(nodes):
-        if is_wheel(node):
-            continue
-        offset = offsets.get(index, node.get("translation", [0, 0, 0]))
-        vector(offset)
-        boxes += [moved(box, offset) for box in primitive_boxes(doc, meshes[node["mesh"]])]
-    return boxes
+    offsets = node_offsets(doc, name)
+    return [moved(box, offsets[index]) for index, node in enumerate(nodes) if "mesh" in node
+            for box in primitive_boxes(doc, meshes[node["mesh"]])]
 
 
 def turned_matrix(turn, size, place):
@@ -582,15 +635,20 @@ def require_level(node, meshes, levels, label):
     require(node["name"] == mesh, f"{label}: node {node['name']} places mesh {mesh}")
 
 
-def require_one_level_each(top, nodes, meshes, levels, label):
-    """`top` holds one level for each distance, by the names of `levels`."""
+def require_children_are_nodes(top, nodes, label):
     require(all(type(child) is int and 0 <= child < len(nodes) for child in top["children"]),
             f"{label}: a child is no node")
+
+
+def require_one_level_each(top, nodes, meshes, levels, label):
+    """`top` holds one level for each distance `levels` knows, by the names of `levels`."""
+    require_children_are_nodes(top, nodes, label)
     below = [nodes[child] for child in top["children"]]
     for level in below:
         require_level(level, meshes, levels, label)
-    require(sorted(levels[level["name"]] for level in below) == sorted(DISTANCES),
-            f"{label}: not one near, the middle and the far level")
+    wanted = [distance for distance in DISTANCES if distance in levels.values()]
+    require(sorted(levels[level["name"]] for level in below) == sorted(wanted),
+            f"{label}: not one level for each of {', '.join(wanted)}")
 
 
 def require_top_node(top, nodes, meshes, kind, houses):

@@ -1,11 +1,15 @@
-//! The parts of the city that turn: the wheels of the engine halls, and the rings and the cage of
-//! the sphere on the Weigh House (`data/home/turning.ron`).
+//! The parts of the city that turn (`data/home/turning.ron`): the wheels of the engine halls, and
+//! of the sphere on the Weigh House the sun, the planets with their rings, the moon, the outermost
+//! planet's carriage and its wheels, and the cage.
 //!
 //! - **What turns.** An own node of a city module's model, known by its name. Its origin lies on
 //!   its axis, so only its rotation changes and nothing is spawned or moved for it.
 //! - **When.** Its angle follows from [`WeatherClock`]'s time alone. So a part that streams in later
 //!   stands right at once, a film's frame always shows the same angle, and Pause, Settings and
 //!   Reduce Motion hold it with the steam and the wind.
+//! - **One on another.** A part inside another part rides on it: the ringed planet's wheels turn in
+//!   a carriage that goes round the sphere. The model keeps still nodes from standing beside such a
+//!   part, for the report below would name them.
 //! - **No silent failure.** Once the city is drawn, a part of the table that the city lacks and a
 //!   node beside the turning ones that the table lacks are each warned of. A release without any
 //!   turning part is no fault and is logged once.
@@ -263,7 +267,7 @@ fn compare_with_the_city(
     table: Res<TurningParts>,
     parts: Query<(&Name, &ChildOf), With<Turning>>,
     siblings: Query<&Children>,
-    names: Query<&Name>,
+    nodes: Query<&Name, Without<Mesh3d>>,
 ) -> Comparison {
     let turning: BTreeSet<&str> = parts.iter().map(|(name, _)| name.as_str()).collect();
     if turning.is_empty() {
@@ -273,7 +277,7 @@ fn compare_with_the_city(
     let unknown = parts
         .iter()
         .filter_map(|(_, parent)| siblings.get(parent.parent()).ok())
-        .flat_map(|children| names.iter_many(children))
+        .flat_map(|children| nodes.iter_many(children))
         .filter_map(|name| name.ok().map(Name::as_str))
         .filter(|name| !table.knows(name))
         .map(str::to_owned);
@@ -345,8 +349,13 @@ mod tests {
         let file: TurningFile = ron::from_str(TURNING_RON).unwrap();
         for module in &file.modules {
             let is_sphere = module.name == "armillary";
-            let expected_s = if is_sphere { 40.0..=360.0 } else { 1.0..=12.0 };
             for part in &module.parts {
+                let goes_round_it = part.node.starts_with("orbit-") || part.node == "solar-cage";
+                let expected_s = match (is_sphere, goes_round_it) {
+                    (true, true) => 40.0..=360.0,
+                    (true, false) => 3.0..=60.0,
+                    (false, _) => 1.0..=12.0,
+                };
                 assert!(expected_s.contains(&part.turn_s), "{}", part.node);
             }
         }
@@ -374,7 +383,7 @@ mod tests {
         let planets = planets();
         let (inner_m, inner) = &planets[0];
 
-        assert_eq!(planets.len(), 3);
+        assert_eq!(planets.len(), 4);
         for (radius_m, part) in &planets {
             let by_kepler_s = inner.turn_s * (radius_m / inner_m).powf(1.5);
             assert_eq!(part.way, Way::Forward, "{}", part.node);
@@ -400,6 +409,67 @@ mod tests {
                 planet.node
             );
         }
+    }
+
+    /// How far a point of a part goes in one second of the shipped table.
+    fn a_seconds_way(node: &str, point: Vec3) -> Vec3 {
+        let part = TurningParts::shipped().of_node(node).unwrap();
+        let [start, later] = [0, 1].map(|second| part.rotation(Duration::from_secs(second)));
+        later * start.inverse() * point - point
+    }
+
+    #[test]
+    fn the_ringed_planets_wheels_roll_on_their_rails_and_do_not_slide() {
+        const WHEEL_M: f32 = 0.555;
+        const OUTER_RAIL_M: f32 = 33.985;
+        const INNER_RAIL_M: f32 = 32.415;
+        let turn_s = |node: &str| {
+            let part = TurningParts::shipped().of_node(node).unwrap();
+            part.turn.as_secs_f32()
+        };
+
+        for (wheel, rail_m) in [
+            ("wheel-33-1", OUTER_RAIL_M),
+            ("wheel-33-2", OUTER_RAIL_M),
+            ("wheel-33-3", INNER_RAIL_M),
+            ("wheel-33-4", INNER_RAIL_M),
+        ] {
+            let rolls_in_s = turn_s("orbit-33") * WHEEL_M / rail_m;
+            let slides = turn_s(wheel) / rolls_in_s - 1.0;
+            let top_goes_east = a_seconds_way(wheel, Vec3::Y * WHEEL_M).x > 0.0;
+
+            assert!(slides.abs() < 0.01, "{wheel}: {slides}");
+            assert!(top_goes_east, "{wheel} rolls backwards");
+        }
+        let carriage_south_of_the_axis = Vec3::Z * OUTER_RAIL_M;
+        assert!(a_seconds_way("orbit-33", carriage_south_of_the_axis).x > 0.0);
+    }
+
+    #[test]
+    fn the_sun_and_the_ivory_planet_turn_the_way_the_planets_go() {
+        for node in ["sun", "planet-21"] {
+            let part = TurningParts::shipped().of_node(node).unwrap();
+            assert_eq!((part.axis, part.way), (Dir3::Y, Way::Forward), "{node}");
+        }
+    }
+
+    /// That the moon clears its planet, that planet's ring and arm, and the cage was measured on this
+    /// path. Another one must be measured again.
+    #[test]
+    fn the_moons_path_leans_as_far_and_the_way_it_was_measured() {
+        const PLANET_FROM_THE_AXIS: Vec3 = Vec3::new(-4.892, 0.0, 20.422);
+        let moon = TurningParts::shipped().of_node("moon-21").unwrap();
+        let level_part = moon.axis.with_y(0.0);
+        let leans_deg = moon.axis.angle_between(Vec3::Y).to_degrees();
+        let from_outwards_deg = level_part.angle_between(PLANET_FROM_THE_AXIS).to_degrees();
+
+        assert!((leans_deg - 40.0).abs() < 0.5, "{leans_deg}");
+        assert!(
+            (from_outwards_deg - 60.0).abs() < 0.5,
+            "{from_outwards_deg}"
+        );
+        assert!(level_part.x > 0.0, "{level_part}");
+        assert_eq!(moon.way, Way::Forward);
     }
 
     #[test]
@@ -515,6 +585,28 @@ mod tests {
     }
 
     #[test]
+    fn a_part_inside_a_part_rides_on_it_and_turns_as_well() {
+        const FROM_THE_AXIS: Vec3 = Vec3::new(1.176, -8.1, 33.985);
+        let scratch = Scratch::new("turning-nested");
+        let mut app = live_home_app(&scratch, |_| {});
+        let carriage = stream_in(&mut app, "orbit-33");
+        let place = Transform::from_translation(FROM_THE_AXIS);
+        let wheel = (Name::new("wheel-33-1"), place, ChildOf(carriage));
+        let wheel = app.world_mut().spawn(wheel).id();
+        for _ in 0..5 {
+            app.update();
+        }
+
+        let [round_the_axis, on_its_axle] = [carriage, wheel].map(|part| rotation(&app, part));
+        let drawn = app.world().get::<GlobalTransform>(wheel).unwrap();
+        let place = round_the_axis * FROM_THE_AXIS;
+        let pose = round_the_axis * on_its_axle;
+        assert_ne!(on_its_axle, Quat::IDENTITY);
+        assert!(drawn.translation().abs_diff_eq(place, 1e-3), "{drawn:?}");
+        assert!(drawn.rotation().angle_between(pose) < 1e-3, "{drawn:?}");
+    }
+
+    #[test]
     fn pause_holds_a_part_and_it_goes_on_from_there() {
         let scratch = Scratch::new("turning-pause");
         let mut app = live_home_app(&scratch, |_| {});
@@ -565,6 +657,27 @@ mod tests {
         assert_eq!(found.missing.len(), rows - 1);
         assert!(!found.missing.contains(&"south-flywheel".to_owned()));
         assert_eq!(found.unknown, BTreeSet::from(["south-gear".to_owned()]));
+    }
+
+    #[test]
+    fn the_drawn_pieces_of_a_ring_beside_the_planet_it_carries_are_no_still_nodes() {
+        let mut world = World::new();
+        world.insert_resource(TurningParts::parse(TURNING_RON).unwrap());
+        let node = |name: &str| (Name::new(name.to_owned()), Transform::default());
+        let module = world.spawn_empty().id();
+        let ring = world.spawn((node("orbit-21"), ChildOf(module))).id();
+        world.spawn((
+            node("orbit-21.Orrery | Chased brass"),
+            Mesh3d::default(),
+            ChildOf(ring),
+        ));
+        world.spawn((node("planet-21"), ChildOf(ring)));
+        world.run_system_once(tag_turning_parts).unwrap();
+
+        let found = world.run_system_once(compare_with_the_city).unwrap();
+
+        assert_eq!(found.turning, 2);
+        assert_eq!(found.unknown, BTreeSet::new());
     }
 
     #[test]

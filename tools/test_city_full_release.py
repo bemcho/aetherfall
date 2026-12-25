@@ -2729,7 +2729,7 @@ class TallWindows(SyntheticCity):
                              ("two nears", (0, 1, 4)), ("one too many", (0, 3, 4, 4))):
             with self.subTest(case=case):
                 self.refuse_windows(
-                    f"window {FIRST}: not one near, the middle and the far level",
+                    f"window {FIRST}: not one level for each of near, middle, far",
                     one_window(levels=levels))
 
     def test_a_mesh_name_that_is_no_level_is_refused(self):
@@ -2921,14 +2921,14 @@ class BarrelRoofs(RoofedCity):
                                   registered_barrel_roofs={"triangles": 3 * count})
 
     def test_a_missing_level_is_refused(self):
-        self.refuse_changed(f"roof {ROOF}: not one near, the middle and the far level",
+        self.refuse_changed(f"roof {ROOF}: not one level for each of near, middle, far",
                             lambda nodes, tops, meshes: nodes[tops[0]].update(children=[0, 2]))
 
     def test_two_near_levels_are_refused(self):
         def near_twice(nodes, tops, meshes):
             nodes[1]["name"] = meshes[1] = "barrel-roof-near"
 
-        self.refuse_changed(f"roof {ROOF}: not one near, the middle and the far level",
+        self.refuse_changed(f"roof {ROOF}: not one level for each of near, middle, far",
                             near_twice)
 
     def test_a_mesh_of_an_unknown_name_is_refused(self):
@@ -3470,7 +3470,7 @@ class EngineWheels(SyntheticCity):
     def test_a_wheel_holds_a_name_a_place_and_its_levels_alone(self):
         for key, value in (("scale", [1, 1, 1]), ("rotation", [0, 0, 0, 1])):
             with self.subTest(key=key):
-                self.refuse_nodes("wheel north-flywheel .*does not hold just",
+                self.refuse_nodes("holder north-flywheel .*does not hold just",
                                   wheel_nodes(**{key: value}))
 
     def test_a_wheel_with_a_mesh_as_well_is_refused(self):
@@ -3480,7 +3480,7 @@ class EngineWheels(SyntheticCity):
         near, middle, far = ("flywheel-near", "flywheel-middle", "flywheel-far")
         for levels in ((near, middle), (near, near, far), (near, middle, far, far)):
             with self.subTest(levels=levels):
-                self.refuse_nodes("not one near, the middle and the far level",
+                self.refuse_nodes("not one level for each of near, middle, far",
                                   wheel_nodes(levels))
 
     def test_only_a_level_of_a_wheel_stands_below_it(self):
@@ -3516,6 +3516,153 @@ class EngineWheels(SyntheticCity):
     def test_a_level_both_below_its_wheel_and_in_the_scene_is_refused(self):
         with self.assertRaisesRegex(ValueError, "default scene"):
             release.r8_model(self.hall(1, wheel_nodes(), shown=(0, 1, 2)), "hall", {})
+
+
+def sphere_nodes():
+    """The sphere on the Weigh House as nested (name, place, own mesh, what it holds)."""
+    def levels(family, distances=release.DISTANCES):
+        return [(family + distance, None, True, []) for distance in distances]
+
+    wheels = [(f"wheel-33-{number}", [number, 0, 0], False, levels("planet-"))
+              for number in (1, 2, 3, 4)]
+    return [("armillary", None, True, levels("orbit-rails-", ("near", "far"))),
+            ("orbit-21", [0, -2, 0], True, [
+                ("planet-21", [5, 0, 0], False, levels("planet-")),
+                ("moon-21", [5, 0, 0], False, levels("planet-"))]),
+            ("orbit-33", None, False, [
+                ("planet-33", [0, 7, 30], False, levels("planet-")),
+                ("wheels-33", [0, 0, 30], False, wheels)]),
+            ("sun", [0, 0, 0], False, levels("sun-"))]
+
+
+def glb_nodes(tree):
+    """The flat list of a nested tree's glTF nodes, those of its top, and its meshes' names."""
+    nodes, meshes = [], []
+
+    def lay(name, place, own_mesh, held):
+        index = len(nodes)
+        nodes.append({"name": name} | ({"translation": place} if place else {}))
+        if own_mesh:
+            nodes[index]["mesh"] = len(meshes)
+            meshes.append(name)
+        if held:
+            nodes[index]["children"] = [lay(*node) for node in held]
+        return index
+
+    top = [lay(*node) for node in tree]
+    return nodes, top, meshes
+
+
+class TurningSphere(SyntheticCity):
+    """The sphere's planets turn in nodes that turn: only its own nodes may hold others."""
+
+    def setUp(self):
+        super().setUp()
+        self.nodes, self.top, self.meshes = glb_nodes(sphere_nodes())
+
+    def node(self, name):
+        node, = [node for node in self.nodes if node["name"] == name]
+        return node
+
+    def index(self, name):
+        return self.nodes.index(self.node(name))
+
+    def boxes(self):
+        raw = west_of_origin(1, *self.nodes, mesh_names=self.meshes, scenes=[{"nodes": self.top}])
+        release.r8_model(raw, "sphere", {})
+        doc, _ = release.glb_chunks(raw, "sphere")
+        return release.node_boxes(doc, "sphere")
+
+    def refuse(self, reason):
+        with self.assertRaisesRegex(ValueError, reason):
+            self.boxes()
+
+    def test_a_part_in_a_part_stands_where_all_above_it_put_it(self):
+        lowest = [box["min"] for box in self.boxes()]
+        self.assertEqual(len(lowest), len(self.meshes))
+        self.assertEqual(lowest.count([-1, 0, 0]), 1 + 2 + 3)  # The armillary, its rails, the sun.
+        self.assertEqual(lowest.count([4, -2, 0]), 3 + 3)      # The planet and its moon.
+        self.assertEqual(lowest.count([-1, 7, 30]), 3)
+        for number in (1, 2, 3, 4):
+            self.assertEqual(lowest.count([number - 1, 0, 30]), 3)
+
+    def test_the_sphere_of_an_older_city_holds_nothing(self):
+        self.nodes, self.top, self.meshes = glb_nodes(
+            [("armillary", None, True, []), ("orbit-21", [0, -2, 0], True, [])])
+        self.assertEqual(len(self.boxes()), 2)
+
+    def test_any_other_node_that_holds_levels_is_refused(self):
+        for name, other in (("sun", "star"), ("planet-21", "planet-22"), ("orbit-33", "orbit-34"),
+                            ("wheels-33", "wheels")):
+            with self.subTest(name=name):
+                self.setUp()
+                self.node(name)["name"] = other
+                self.refuse("unexpected node transform")
+
+    def test_a_holder_misses_nothing_and_holds_nothing_else(self):
+        for holder in ("orbit-21", "orbit-33", "wheels-33"):
+            with self.subTest(holder=holder):
+                self.setUp()
+                self.top.append(self.node(holder)["children"].pop())
+                self.refuse(f"holder {holder} .*: it holds")
+
+    def test_a_wheel_below_the_wrong_holder_is_refused(self):
+        moved = self.node("wheels-33")["children"].pop()
+        self.node("orbit-21")["children"].append(moved)
+        self.refuse("it holds")
+
+    def test_a_planet_out_of_its_ring_is_refused(self):
+        self.top.append(self.index("planet-21"))
+        self.top.append(self.index("moon-21"))
+        del self.node("orbit-21")["children"]
+        self.refuse("node planet-21 sphere stands below")
+
+    def test_only_the_ring_and_the_armillary_have_a_mesh_beside_what_they_hold(self):
+        for name in ("sun", "planet-21", "orbit-33", "wheels-33"):
+            with self.subTest(name=name):
+                self.setUp()
+                self.node(name)["mesh"] = 0
+                self.refuse("unexpected node transform")
+        for name in ("armillary", "orbit-21"):
+            with self.subTest(name=name):
+                self.setUp()
+                del self.node(name)["mesh"]
+                self.refuse("unexpected node transform")
+
+    def test_a_holder_is_not_turned_or_scaled(self):
+        for name in ("orbit-33", "planet-21", "wheel-33-4", "armillary"):
+            with self.subTest(name=name):
+                self.setUp()
+                self.node(name)["rotation"] = [0, 0, 0, 1]
+                self.refuse(f"holder {name} .*does not hold just")
+
+    def test_a_holder_has_the_levels_of_its_own_family(self):
+        planet, rails = self.node("planet-21"), self.node("armillary")
+        planet["children"][0], rails["children"][0] = rails["children"][0], planet["children"][0]
+        self.refuse("is no level")
+
+    def test_the_rails_have_two_levels_and_a_planet_three(self):
+        for name, wanted in (("armillary", "near, far"), ("moon-21", "near, middle, far")):
+            with self.subTest(name=name):
+                self.setUp()
+                self.top.append(self.node(name)["children"].pop())
+                self.refuse(f"holder {name} .*not one level for each of {wanted}")
+
+    def test_a_holder_below_itself_is_refused(self):
+        self.node("wheels-33")["children"][-1] = self.index("orbit-33")
+        doc = {"nodes": self.nodes, "meshes": [{"name": name} for name in self.meshes]}
+        with self.assertRaisesRegex(ValueError, "holder wheels-33 .*: it holds"):
+            release.node_boxes(doc, "sphere")
+
+    def test_a_planet_with_its_near_level_alone_is_refused(self):
+        for name in ("planet-21", "wheel-33-2", "sun"):
+            with self.subTest(name=name):
+                self.setUp()
+                node = self.node(name)
+                near, *others = node.pop("children")
+                node["mesh"] = self.nodes[near]["mesh"]
+                self.top += [near, *others]
+                self.refuse(f"node {name} sphere holds nothing")
 
 
 class PiecesWithLevels(LanternCity):
