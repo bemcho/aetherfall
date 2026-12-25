@@ -12,7 +12,7 @@ use super::levels::{Family, Level};
 
 /// The plain posts lie within 2.9 cm of the near ones, the plain belt within 2.9 cm.
 const PLAIN_POSTS_AND_BELT_FROM_M: f32 = 150.0;
-/// The plain wall lies within 5.9 cm of the near one.
+/// The plain wall lies within 6.5 cm of the near one.
 const PLAIN_WALL_FROM_M: f32 = 280.0;
 
 /// The twelve posts of the rail.
@@ -47,7 +47,7 @@ mod tests {
         for (family, off_m, reach_m) in [
             (POSTS, 0.029, 34.0),
             (BELT, 0.029, 31.0),
-            (WALL, 0.059, 46.0),
+            (WALL, 0.065, 45.0),
         ] {
             let nearest_piece_m = family.far_from_m - reach_m;
             let points = off_m * POINTS_A_METRE_AT_1_M / nearest_piece_m;
