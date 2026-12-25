@@ -43,7 +43,8 @@ pub(super) fn burning(night: Night) -> Vec<(usize, Span)> {
     let changes = changes(night);
     let count = night.drawn_between(BURNING, Draw::WallBurning);
     let order = drawn_order(night);
-    let (changing, others) = order.split_at(2 * changes.len());
+    let (changing, staying) = order.split_at(2 * changes.len());
+    let (pairs, _) = changing.as_chunks::<2>();
     let mut burning = Vec::with_capacity(count + changes.len());
     for place in 0..count {
         let evening = Span {
@@ -53,12 +54,12 @@ pub(super) fn burning(night: Night) -> Vec<(usize, Span)> {
             out: at_its_turn(DAWN, count - 1 - place, count),
             pace: EVENING_PACE,
         };
-        let Some(change) = changes.get(place) else {
-            burning.push((others[place - changes.len()], evening));
-            continue;
-        };
-        burning.push((changing[2 * place], evening.ending_with(change)));
-        burning.push((changing[2 * place + 1], evening.beginning_with(change)));
+        if let (Some(change), Some(&[leaving, coming])) = (changes.get(place), pairs.get(place)) {
+            burning.push((leaving, evening.ending_with(change)));
+            burning.push((coming, evening.beginning_with(change)));
+        } else {
+            burning.push((staying[place - pairs.len()], evening));
+        }
     }
     burning
 }
@@ -135,7 +136,8 @@ fn drawn_order(night: Night) -> Vec<usize> {
             .filter(|window| !order.contains(window));
         let last = &order[turn.saturating_sub(APART_FROM_THE_LAST)..];
         let is_apart = |window: &usize| last.iter().all(|&other| !are_neighbours(*window, other));
-        // The last windows drawn may have neighbours alone to follow; those never change.
+        // For the last windows drawn only neighbours may be left. Those come on at dusk or stay
+        // dark; they never change in the night.
         let window = left.clone().find(is_apart).or_else(|| left.next());
         order.push(window.expect("a window is left for each turn"));
     }
@@ -251,6 +253,25 @@ mod tests {
                 for window in 0..WINDOWS {
                     let next = (window + 1) % WINDOWS;
                     assert!(!(changes(window) && changes(next)), "{night:?} at {tick}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_neighbour_of_a_window_that_changed_waits_a_good_while() {
+        for night in nights() {
+            let burning = burning(night);
+            let changed: Vec<(usize, f32)> = burning
+                .iter()
+                .flat_map(|&(window, span)| [(window, span.on), (window, span.out)])
+                .filter(|(_, tick)| (200.0..=240.0).contains(tick))
+                .collect();
+            for (at, &(one, first)) in changed.iter().enumerate() {
+                for &(other, second) in &changed[at + 1..] {
+                    let waited = (first - second).abs();
+                    let is_close = are_neighbours(one, other) && waited < 8.0;
+                    assert!(!is_close, "{night:?}: {one} and {other}, {waited} ticks");
                 }
             }
         }
