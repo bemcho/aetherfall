@@ -807,7 +807,7 @@ impl CityFlow {
 /// `constants` module, then validated by naga. After gt_terrain's `tests/ground_shader.rs` (the
 /// template has no shared harness).
 #[cfg(test)]
-mod shader_build {
+pub(super) mod shader_build {
     use std::{borrow::Cow, env, fs, path::PathBuf};
 
     use wesl::{
@@ -838,7 +838,7 @@ mod shader_build {
     /// single-sampled, with a depth prepass and no normal prepass, SMAA or TAA smoothing its
     /// edges. Without the weather's HDR it tonemaps in the shader with TonyMcMapface
     /// (`look.rs`) and dithers.
-    pub(super) const PLAIN_VIEW: &[&str] = &[
+    pub(in crate::home::art) const PLAIN_VIEW: &[&str] = &[
         "TONEMAP_IN_SHADER",
         "TONEMAP_METHOD_TONY_MC_MAPFACE",
         "DEBAND_DITHER",
@@ -847,7 +847,7 @@ mod shader_build {
 
     /// The Rock City look (`home/art/look.rs`): HDR for the bloom, depth and normal
     /// prepasses for the SSAO without MSAA, the generated environment light and the fog.
-    pub(super) const CITY_LOOK: &[&str] = &[
+    pub(in crate::home::art) const CITY_LOOK: &[&str] = &[
         "DEPTH_PREPASS",
         "NORMAL_PREPASS",
         "LOAD_PREPASS_NORMALS",
@@ -872,7 +872,7 @@ mod shader_build {
     ];
 
     /// The source of the shader asset at `asset_path`.
-    pub(super) fn source(asset_path: &str) -> String {
+    pub(in crate::home::art) fn source(asset_path: &str) -> String {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../assets")
             .join(asset_path);
@@ -880,7 +880,7 @@ mod shader_build {
     }
 
     /// The field names of `struct NAME { .. }` in the shader source, in order.
-    pub(super) fn wgsl_fields<'a>(source: &'a str, name: &str) -> Vec<&'a str> {
+    pub(in crate::home::art) fn wgsl_fields<'a>(source: &'a str, name: &str) -> Vec<&'a str> {
         let (_, rest) = source
             .split_once(&format!("struct {name} {{"))
             .unwrap_or_else(|| panic!("no struct {name}"));
@@ -965,7 +965,7 @@ mod shader_build {
 
     /// Compiles the shader at `asset_path` with the source `shader` under the shader defs `flags`,
     /// validates it and returns the WGSL.
-    pub(super) fn compile(
+    pub(in crate::home::art) fn compile(
         asset_path: &str,
         shader: &str,
         flags: &[&[&str]],

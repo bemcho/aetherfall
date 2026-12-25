@@ -59,8 +59,9 @@ const LONG_WAVE_M: f32 = 18.0;
 const SHORT_WAVE_M: f32 = 11.0;
 // A waving cloth hangs less deep. Its mean loss at the free end, as a share of its length.
 const LIFT_SHARE: f32 = 0.0045;
-// The free end turns from this share of the length on.
-const TURNS_FROM: f32 = 0.7;
+// The free end turns from this share of the length on and has its whole turn from the second one on.
+const TURNS_FROM: f32 = 0.6;
+const TURNS_TO: f32 = 0.92;
 // The curl that brings a new cloth: how far it stands out and half its height.
 const CURL_M: f32 = 0.8;
 const CURL_HALF_M: f32 = 1.6;
@@ -73,8 +74,8 @@ const HEM_SOFT_M: f32 = 0.06;
 const HEM_SHADE: f32 = 0.35;
 const HEM_SHADE_M: f32 = 0.9;
 
-// Where the point `p` of the resting cloth hangs under `motion`. `tests::hung` of banners.rs is its
-// twin.
+// Where the point `p` of the resting cloth hangs under `motion`. banners.rs has the same measures,
+// and its tests keep the cloth off the wall behind it.
 fn hung(p: vec3<f32>, motion: vec4<f32>) -> vec3<f32> {
     let depth_m = max(banner.top.y - p.y, 0.0);
     let share = min(depth_m / banner.length_m, 1.0);
@@ -82,7 +83,7 @@ fn hung(p: vec3<f32>, motion: vec4<f32>) -> vec3<f32> {
                     sin(TAU * (depth_m / LONG_WAVE_M - motion.x)), LONG_SHARE);
     let from_curl = (depth_m - motion.w) / CURL_HALF_M;
     let curl = CURL_M * exp(-from_curl * from_curl) * smoothstep(0.0, CURL_WHOLE_FROM_M, depth_m);
-    let turn = motion.z * smoothstep(TURNS_FROM, 1.0, share);
+    let turn = motion.z * smoothstep(TURNS_FROM, TURNS_TO, share);
     let across = p.x - banner.top.x;
     let out = p.z - banner.top.z;
     return vec3<f32>(
