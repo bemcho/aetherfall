@@ -1170,7 +1170,7 @@ def pane_matrix(foot, size, side, radius=6.27, up=1, scale=0.43):
             foot[0] + size * radius * sin, foot[1] + size * up, foot[2] + size * radius * cos, 1]
 
 
-def dome_nodes(domes=None):
+def dome_nodes(domes=None, radius=6.27):
     """The nodes of the domes' part by name, each dome's levels in its `children`. The meshes are
     given by their names, those of one level told apart by their place among DOME_MESHES."""
     nodes = {}
@@ -1181,7 +1181,8 @@ def dome_nodes(domes=None):
                                     for mesh, level in enumerate(DOME_MESHES[:-1])]}
         for side in range(20):
             pane = f"{DOMED_HOUSE}.window-{40 + 20 * number + side}"
-            nodes[pane] = {"name": pane, "matrix": pane_matrix(foot, size, side), "mesh": 6}
+            nodes[pane] = {"name": pane, "mesh": 6,
+                           "matrix": pane_matrix(foot, size, side, radius=radius)}
     return nodes
 
 
@@ -3970,6 +3971,18 @@ class HouseDomes(PiecesCity):
             with self.subTest(matrix=matrix):
                 self.refuse_node(f"dome {DOME}: matrix is not 16 numbers", DOME, matrix=matrix)
 
+    def test_a_dome_is_not_turned_away_from_its_panes(self):
+        for degrees in (9, 90, 180):
+            sin, cos = math.sin(math.radians(degrees)), math.cos(math.radians(degrees))
+            with self.subTest(degrees=degrees):
+                self.refuse_node(f"dome {DOME}: turned", DOME, matrix=[
+                    cos, 0, -sin, 0, 0, 1, 0, 0, sin, 0, cos, 0, 2, 2, -2, 1])
+
+    def test_a_mesh_laid_twice_in_a_dome_does_not_hide_a_lost_one(self):
+        """The other dome still places the lost mesh."""
+        self.refuse_changed(f"dome {DOME}: places a mesh twice",
+                            lambda nodes: nodes[DOME]["children"][5].update(mesh=4))
+
     def test_a_dome_has_two_meshes_for_each_level(self):
         reason = f"dome {DOME}: not 2 meshes each for near, middle, far"
         near, far = ({"name": DOME_MESHES[mesh], "mesh": mesh} for mesh in (0, 5))
@@ -4012,7 +4025,7 @@ class HouseDomes(PiecesCity):
                          name=f"{DOMES_PART}.window-40")
         self.refuse_node("pane part-5.window-40: its house has no dome", PANE,
                          name="part-5.window-40")
-        for number in ("4", "040", "4000", "4\u0660"):
+        for number in ("4", "39", "040", "4000", "4\u0660"):
             with self.subTest(number=number):
                 self.refuse_node("not house-dome-PLACE", PANE,
                                  name=f"{DOMED_HOUSE}.window-{number}")
@@ -4038,9 +4051,6 @@ class HouseDomes(PiecesCity):
         foot, size = DOMES[DOME]
         right = partial(pane_matrix, foot, size, 0)
         inward = pane_matrix(foot, size, 10)[:12] + right()[12:]
-        tall = pane_matrix(foot, size, 0, radius=6.9785)
-        self.build_domes(nodes=dome_nodes() | {PANE: {"name": PANE, "matrix": tall, "mesh": 6}})
-        self.check_draft()
         for reason, matrix in (
                 ("not in its place on the dome", right(radius=6.29)),
                 ("not in its place on the dome", right(up=1.02)),
@@ -4052,6 +4062,19 @@ class HouseDomes(PiecesCity):
                 ("does not look away from its dome", inward)):
             with self.subTest(reason=reason, place=matrix[12:15]):
                 self.refuse_node(f"pane {PANE}: {reason}", PANE, matrix=matrix)
+
+    def test_the_panes_of_a_dome_stand_on_one_drum(self):
+        self.build_domes(nodes=dome_nodes(radius=6.9785))
+        self.check_draft()
+        self.refuse_node(f"dome {DOME}: its panes stand on two drums", PANE,
+                         matrix=pane_matrix(*DOMES[DOME], side=0, radius=6.9785))
+
+    def test_a_pane_belongs_to_the_dome_it_stands_on_beside_a_smaller_one(self):
+        """The large dome's eastern panes are nearer to the small dome's axis than to its own."""
+        nodes = dome_nodes({DOME: ((2, 2, -2), 1.38), SECOND_DOME: ((14, 2, -2), 0.4)})
+        panes = {name: node for name, node in nodes.items() if name not in DOMES}
+        domes = {name: nodes[name] for name in DOMES}
+        release.require_glazed(domes, panes, {DOMED_HOUSE})
 
     def test_a_dome_has_one_pane_on_each_side(self):
         reason = f"dome {DOME}: not one pane on each of its 20 sides"

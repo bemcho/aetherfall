@@ -224,7 +224,8 @@ DOME_SIZES = (0.3, 1.5)  # The smallest and the largest a dome may stand.
 DOME_MESHES_A_LEVEL = 2  # The drum, and the copper above it.
 DOMES_APART_M = 0.5  # Nearer than this, two domes are one dome laid twice.
 PANE_MESH = "house-dome-pane"
-PANE_NAME = re.compile(r"(?P<house>[a-z0-9_-]+)\.window-(?:[0-9]{2}|[1-9][0-9]{2})")
+# From 40 on: the numbers below are left to the tall windows of the house's walls.
+PANE_NAME = re.compile(r"(?P<house>[a-z0-9_-]+)\.window-(?:[4-9][0-9]|[1-9][0-9]{2})")
 PANES_A_DOME = 20
 # On a dome of size 1: a pane's size, how high its foot stands and how far from the dome's axis, on
 # the low and on the tall drum.
@@ -837,12 +838,15 @@ def even_size(matrix, label):
 
 
 def require_dome(dome, doc, label):
-    """A dome's node: one size, and below it the meshes of each level, one shape at one place."""
+    """A dome's node: one size, not turned, as its panes stand by the world's axes, and below it the
+    meshes of each level, each another one, one shape at one place."""
     require(set(dome) == {"name", "matrix", "children"},
             f"{label}: its node does not hold just a name, a matrix and children")
     low, high = DOME_SIZES
     require(low <= even_size(dome["matrix"], label) <= high,
             f"{label}: not of a size from {low} to {high}")
+    require(max(abs(dome["matrix"][2]), abs(dome["matrix"][8])) <= MATRIX_TOLERANCE
+            and dome["matrix"][0] > 0, f"{label}: turned")
     levels = level_meshes("house-dome-")
     require_children_are_nodes(dome, doc["nodes"], label)
     held, boxes = Counter(), defaultdict(list)
@@ -853,6 +857,8 @@ def require_dome(dome, doc, label):
         boxes[level["name"]] += level_boxes(doc, dome, child)
     require(held == {f"house-dome-{distance}": DOME_MESHES_A_LEVEL for distance in DISTANCES},
             f"{label}: not {DOME_MESHES_A_LEVEL} meshes each for {', '.join(DISTANCES)}")
+    require(len({doc["nodes"][child]["mesh"] for child in dome["children"]})
+            == len(dome["children"]), f"{label}: places a mesh twice")
     bounds = [placed_bounds(found, (0, 0, 0)) for found in boxes.values()]
     require(spread(bounds) <= ROOF_LEVEL_SPREAD_M,
             f"{label}: its levels' bounds differ by more than {ROOF_LEVEL_SPREAD_M} m")
@@ -870,8 +876,9 @@ def require_pane(pane, doc, houses, label):
     even_size(pane["matrix"], label)
 
 
-def side_of_pane(pane, dome, label):
-    """On which side of its dome's drum a pane stands: in the middle of it and looking outward."""
+def place_of_pane(pane, dome, label):
+    """On which side of its dome a pane stands, and on which of the PANE_RADII_M: in the middle of
+    that side and looking outward."""
     size = dome["matrix"][5]
     require(abs(pane["matrix"][5] - PANE_SIZE * size) <= MATRIX_TOLERANCE,
             f"{label}: not of its dome's size")
@@ -880,30 +887,34 @@ def side_of_pane(pane, dome, label):
     side = math.floor(math.atan2(east, south) / math.tau * PANES_A_DOME) % PANES_A_DOME
     turn = (side + 0.5) / PANES_A_DOME * math.tau
     outward = math.sin(turn), math.cos(turn)
-    places = [(size * radius * outward[0], size * PANE_FOOT_M, size * radius * outward[1])
-              for radius in PANE_RADII_M]
-    require(min(math.dist((east, up, south), place) for place in places) <= PANE_OFF_M,
-            f"{label}: not in its place on the dome")
+    off = {radius: math.dist((east, up, south), (size * radius * outward[0], size * PANE_FOOT_M,
+                                                 size * radius * outward[1]))
+           for radius in PANE_RADII_M}
+    radius = min(off, key=off.get)
+    require(off[radius] <= PANE_OFF_M, f"{label}: not in its place on the dome")
     facing = (value / pane["matrix"][5] for value in (pane["matrix"][8], pane["matrix"][10]))
     require(math.dist(tuple(facing), outward) <= 2 * MATRIX_TOLERANCE,
             f"{label}: does not look away from its dome")
-    return side
+    return side, radius
 
 
 def require_glazed(domes, panes, houses):
-    """Each dome has its panes, one on each side of its drum, named after its house."""
+    """Each dome has its panes, one on each side of its one drum, named after its house. A pane is
+    of the dome whose axis is nearest for the dome's size."""
     glazed = {name: [] for name in domes}
     for name, pane in panes.items():
         label = f"pane {name}"
         house = PANE_NAME.fullmatch(name)["house"]
         own = [dome for dome in domes if house_of_dome(dome, houses) == house]
         require(own, f"{label}: its house has no dome")
-        nearest = min(own, key=lambda dome: math.dist(domes[dome]["matrix"][12:15],
-                                                      pane["matrix"][12:15]))
-        glazed[nearest].append(side_of_pane(pane, domes[nearest], label))
-    for name, sides in glazed.items():
-        require(sorted(sides) == list(range(PANES_A_DOME)),
+        nearest = min(own, key=lambda dome: math.dist(
+            domes[dome]["matrix"][12:15], pane["matrix"][12:15]) / domes[dome]["matrix"][5])
+        glazed[nearest].append(place_of_pane(pane, domes[nearest], label))
+    for name, places in glazed.items():
+        require(sorted(side for side, _ in places) == list(range(PANES_A_DOME)),
                 f"dome {name}: not one pane on each of its {PANES_A_DOME} sides")
+        require(len({radius for _, radius in places}) == 1,
+                f"dome {name}: its panes stand on two drums")
 
 
 def require_domes_numbered(names):
@@ -2396,8 +2407,9 @@ def draft_form(city, maps):
     """R11's form where the copy holds the domes' part, R10's where it holds a part of pieces with
     levels without them. Without any of these, R8e's form with windows, roofs and stair lanterns
     where the copy holds the lanterns' part, with windows and roofs where it holds the roofs'
-    without them, and with tall windows where it holds theirs alone. Otherwise R8e's form where the copy holds anything only R8e has, so that half an R8e is
-    judged as one and told what it lacks; otherwise R8's."""
+    without them, and with tall windows where it holds theirs alone. Otherwise R8e's form where the
+    copy holds anything only R8e has, so that half an R8e is judged as one and told what it lacks;
+    otherwise R8's."""
     if holds_part(city, DOME_PART):
         return R11_FORM
     if any(holds_part(city, part) for part in LEVELLED_KINDS):
