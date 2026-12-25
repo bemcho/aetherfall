@@ -32,7 +32,7 @@ struct LampRow {
 
 /// Why the table of the lamps cannot be used.
 #[derive(Debug)]
-enum LampTableError {
+pub(super) enum LampTableError {
     Syntax(ron::error::SpannedError),
     NoLamps,
     UnnamedNode,

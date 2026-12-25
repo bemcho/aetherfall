@@ -32,7 +32,7 @@ impl Flame {
 
 /// The lamps as last read, and whether the map has yet to be made of them.
 #[derive(Default)]
-struct Standing {
+pub(super) struct Standing {
     flames: Vec<Flame>,
     is_new: bool,
 }
