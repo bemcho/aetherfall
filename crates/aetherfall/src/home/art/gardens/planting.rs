@@ -60,9 +60,9 @@ const DETAIL_MESH_LOOKS_DIFFERENT: [&str; 8] = [
     "wisteria-mat",
     "wormwood",
 ];
-/// The kinds whose detail mesh looks like their close mesh at 300 pixels too: the lean cypress of
-/// release r8e1 (the owner saw no difference beside 225, 24/12/2026).
-const DETAIL_MESH_HOLDS_NEARER: [&str; 1] = ["cypress"];
+/// The kinds whose close mesh is made for near views alone: the cypress of cut-out sprays, beyond
+/// which the owner keeps the lean cypress (25/12/2026).
+const CLOSE_MESH_FOR_NEAR_VIEWS: [&str; 1] = ["cypress"];
 /// What starts the name of each of the beds' sheets of soil and moss, one kind for each cell.
 const SOIL_SHEET: &str = "bed-";
 /// The reflectance of every garden plant, in place of its file's 0.4 to 0.5, at which the ambient
@@ -115,7 +115,7 @@ impl<'a> Ranging<'a> {
             Finest::Detail
         } else if DETAIL_MESH_LOOKS_DIFFERENT.contains(&species) {
             Finest::CloseForLonger
-        } else if DETAIL_MESH_HOLDS_NEARER.contains(&species) {
+        } else if CLOSE_MESH_FOR_NEAR_VIEWS.contains(&species) {
             Finest::CloseOnlyNear
         } else {
             Finest::Close
@@ -895,7 +895,7 @@ mod tests {
     }
 
     #[test]
-    fn the_cypress_gives_way_to_its_lean_mesh_sooner_than_the_other_trees() {
+    fn the_cypress_has_a_close_mesh_for_near_views_and_the_other_trees_have_not() {
         let close: BTreeSet<String> = ["cypress", "holm-oak", "olive"].map(str::to_owned).into();
         let ranging = Ranging {
             choice: GardenChoice::Ultra,

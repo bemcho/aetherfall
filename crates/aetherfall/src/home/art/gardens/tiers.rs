@@ -44,9 +44,10 @@ const CLOSE_PX: f32 = 175.0;
 /// The same for a plant whose detail mesh looks different from its close mesh
 /// ([`Finest::CloseForLonger`]): it switches only when it is smaller on the screen.
 const CLOSE_FOR_LONGER_PX: f32 = 80.0;
-/// The same for a plant whose detail mesh looks like its close mesh nearer still
-/// ([`Finest::CloseOnlyNear`]). The owner chose this size from pictures.
-const CLOSE_ONLY_NEAR_PX: f32 = 300.0;
+/// How far a close mesh made for near views shows ([`Finest::CloseOnlyNear`]), in metres and not in
+/// pixels: a small and a tall plant change at one distance, and the shadows recorded for the leaves
+/// of the close mesh, which end at 25 m, always lie on it.
+const CLOSE_ONLY_NEAR_M: f32 = 34.8;
 /// Ultra does not draw a plant projecting less in the picture really drawn, though never one that
 /// High still draws. The owner chooses this size from pictures.
 const ULTRA_CULL_PX: f32 = 8.0;
@@ -110,7 +111,7 @@ pub(super) enum Finest {
     Close,
     /// A close mesh that shows farther out, down to [`CLOSE_FOR_LONGER_PX`].
     CloseForLonger,
-    /// A close mesh that gives way sooner, at [`CLOSE_ONLY_NEAR_PX`].
+    /// A close mesh that gives way at [`CLOSE_ONLY_NEAR_M`], however large its plant is.
     CloseOnlyNear,
     Detail,
 }
@@ -200,18 +201,18 @@ fn ultra_ranges(
     let cull = at(ULTRA_CULL_PX).max(class.distance_at(STUDY_LINES, CULL_PX));
     match finest {
         Finest::Detail => two_levels(clear_of_the_close_views(at(DETAIL_PX)), cull),
-        Finest::Close => three_levels(at, CLOSE_PX, cull),
-        Finest::CloseForLonger => three_levels(at, CLOSE_FOR_LONGER_PX, cull),
-        Finest::CloseOnlyNear => three_levels(at, CLOSE_ONLY_NEAR_PX, cull),
+        Finest::Close => three_levels(at(CLOSE_PX), at(DETAIL_PX), cull),
+        Finest::CloseForLonger => three_levels(at(CLOSE_FOR_LONGER_PX), at(DETAIL_PX), cull),
+        Finest::CloseOnlyNear => three_levels(CLOSE_ONLY_NEAR_M, at(DETAIL_PX), cull),
     }
 }
 
-/// The close mesh to where the plant projects `close_px`, then the detail mesh, then the distance
-/// mesh to the `cull` distance. `at` gives the distance at which the plant projects so many pixels.
-fn three_levels(at: impl Fn(f32) -> f32, close_px: f32, cull: f32) -> Vec<(Tier, VisibilityRange)> {
-    let close = clear_of_the_close_views(at(close_px).max(CLOSE_VIEWS_M[0]));
+/// The close mesh to the `close` distance, then the detail mesh to the `detail` distance, then the
+/// distance mesh to the `cull` distance.
+fn three_levels(close: f32, detail: f32, cull: f32) -> Vec<(Tier, VisibilityRange)> {
+    let close = clear_of_the_close_views(close.max(CLOSE_VIEWS_M[0]));
     let beyond_close = close * (1.0 + MARGINS_BETWEEN_SWITCHES * SWITCH_MARGIN);
-    let detail = clear_of_the_close_views(at(DETAIL_PX).max(beyond_close));
+    let detail = clear_of_the_close_views(detail.max(beyond_close));
     let nearer = band(close, SWITCH_MARGIN);
     let farther = band(detail, SWITCH_MARGIN);
     vec![
@@ -629,11 +630,7 @@ mod tests {
         let class = SizeClass::of(32.0);
         for lines in ViewLines::ALL {
             let focal = focal_px(lines.count() as f32, VERTICAL_FOV);
-            for (finest, close_px) in [
-                (Finest::Close, 175.0),
-                (Finest::CloseForLonger, 80.0),
-                (Finest::CloseOnlyNear, 300.0),
-            ] {
+            for (finest, close_px) in [(Finest::Close, 175.0), (Finest::CloseForLonger, 80.0)] {
                 let ranges = tier_ranges(GardenChoice::Ultra, lines, finest, class);
                 for (pixels, (_, range)) in [close_px, DETAIL_PX].into_iter().zip(&ranges) {
                     let switch = distance_for_pixels(32.0, pixels, focal);
@@ -643,6 +640,49 @@ mod tests {
                         range.end_margin
                     );
                 }
+            }
+        }
+    }
+
+    /// The installed cypresses stand 6.8 to 30.6 m high.
+    fn cypress_classes() -> impl Iterator<Item = SizeClass> {
+        (68..=306).map(|tenths| SizeClass::of(tenths as f32 / 10.0))
+    }
+
+    #[test]
+    fn a_close_mesh_for_near_views_gives_way_at_one_distance_whatever_the_plants_size() {
+        for lines in ViewLines::ALL {
+            for class in cypress_classes() {
+                let ranges = tier_ranges(GardenChoice::Ultra, lines, Finest::CloseOnlyNear, class);
+                let (tier, range) = &ranges[0];
+                assert_eq!(*tier, Tier::Close);
+                assert!(
+                    close(range.end_margin.start, 34.8 * 0.97)
+                        && close(range.end_margin.end, 34.8 * 1.03),
+                    "{lines:?}, {} m: {:?}",
+                    class.size_m(),
+                    range.end_margin
+                );
+            }
+        }
+    }
+
+    /// The change beyond the near one stays where the pixels of the picture put it.
+    #[test]
+    fn a_close_mesh_for_near_views_leaves_the_distance_mesh_and_the_cull_where_they_were() {
+        for lines in ViewLines::ALL {
+            let focal = focal_px(lines.count() as f32, VERTICAL_FOV);
+            for class in cypress_classes() {
+                let ranges = tier_ranges(GardenChoice::Ultra, lines, Finest::CloseOnlyNear, class);
+                let others = tier_ranges(GardenChoice::Ultra, lines, Finest::Close, class);
+                let switch = distance_for_pixels(class.size_m(), DETAIL_PX, focal);
+                assert!(
+                    close(ranges[1].1.end_margin.start, switch * 0.97),
+                    "{lines:?}, {} m: {:?}",
+                    class.size_m(),
+                    ranges[1].1.end_margin
+                );
+                assert_eq!(ranges[2], others[2]);
             }
         }
     }
