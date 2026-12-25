@@ -324,7 +324,9 @@ def nodes_above(doc):
     """The index of the node each held node hangs under. No node hangs under two."""
     above = {}
     for index, node in enumerate(doc["nodes"]):
-        for child in node.get("children", ()):
+        children = node.get("children", [])
+        require(isinstance(children, list), "invalid node children")
+        for child in children:
             item(doc["nodes"], child)
             require(child not in above, "node below two others")
             above[child] = index
@@ -333,7 +335,7 @@ def nodes_above(doc):
 
 def matrix_in_part(matrices, above, index):
     """How node `index` places its mesh in the part: by its own of the `matrices`, then by that of
-    every node above it."""
+    every node above it. Nodes above it that hold each other are refused."""
     matrix, passed = matrices[index], {index}
     while index in above:
         index = above[index]
@@ -354,7 +356,8 @@ def glb_triangles(raw, translation=(0.0, 0.0, 0.0)):
     data = memoryview(raw)[end + 8:end + 8 + size]
     require(kind == b"BIN\0", "GLB buffer")
     result = []
-    matrices, above = [node_matrix(node) for node in doc["nodes"]], nodes_above(doc)
+    matrices = [node_matrix(node) for node in doc["nodes"]]
+    above = nodes_above(doc)
     for index, node in enumerate(doc["nodes"]):
         if "mesh" not in node:
             continue

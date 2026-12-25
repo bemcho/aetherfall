@@ -168,11 +168,23 @@ class TurnedWindows(unittest.TestCase):
         np.testing.assert_allclose(glb_triangles(raw), [[(8, 9, 7), (8, 9, -13), (18, 9, 7)]],
                                    atol=1e-6)
 
+    def test_a_matrix_below_a_matrix_places_its_own_mesh_first(self):
+        raw = window_glb(level=dict(matrix=[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 2, 3, 1]))
+        np.testing.assert_allclose(glb_triangles(raw), [[(8, 9, 7), (8, 9, -13), (18, 9, 7)]],
+                                   atol=1e-6)
+
     def test_a_node_with_a_matrix_has_no_other_placement(self):
-        moved = {"matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], "children": [],
-                 "translation": [1, 0, 0]}
-        with self.assertRaisesRegex(ValueError, "unexpected node transform"):
-            glb_triangles(window_glb(moved))
+        for other in ({"translation": [1, 0, 0]}, {"rotation": [0, 0, 0, 1]}, {"scale": [1, 1, 1]}):
+            both = {"matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], **other}
+            with self.subTest(other=other), \
+                    self.assertRaisesRegex(ValueError, "unexpected node transform"):
+                glb_triangles(window_glb(both))
+
+    def test_children_that_are_no_list_are_refused(self):
+        for children in (None, 5, {"0": 0}):
+            with self.subTest(children=children), \
+                    self.assertRaisesRegex(ValueError, "invalid node children"):
+                glb_triangles(window_glb({"children": children}))
 
     def test_a_node_under_two_others_is_refused(self):
         second = {"matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], "children": [0]}
@@ -209,6 +221,9 @@ class HeldNodes(unittest.TestCase):
             {"mesh": 0, "translation": [0, 5, 0], "children": [1]}, {"mesh": 0}])
         np.testing.assert_allclose(glb_triangles(raw), [[(0, 5, 0), (10, 5, 0), (0, 5, 10)]] * 2,
                                    atol=1e-6)
+
+    def test_a_node_with_an_empty_list_of_children_draws_its_mesh(self):
+        self.assertEqual(len(glb_triangles(level_glb(children=[]))), 1)
 
     def test_nodes_that_hold_each_other_are_refused(self):
         with self.assertRaisesRegex(ValueError, "node below itself"):
