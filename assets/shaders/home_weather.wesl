@@ -1034,6 +1034,40 @@ fn march_output(clouds: vec4<f32>, depth: f32, steam: vec4<f32>) -> Marched {
     return Marched(over(steam, clouds), depth);
 }
 
+// The low-resolution texel that belongs at `position` of the targets. By place the targets are four blocks, one for each
+// place in a tile of 2 x 2, so that a picture can renew one place of every tile (home/art/weather/by_turns.rs).
+@if(BY_PLACE)
+fn marched_texel(position: vec2<f32>) -> vec2<u32> {
+    let at = vec2<u32>(position);
+    let block = (vec2<u32>(weather.low_res.xy) + 1u) / 2u;
+    return (at % block) * 2u + at / block;
+}
+@else
+fn marched_texel(position: vec2<f32>) -> vec2<u32> {
+    return vec2<u32>(position);
+}
+
+@if(STEAM_APART)
+struct SteamAlone {
+    @location(0) steam: vec4<f32>,
+    @location(1) depth: f32,
+}
+
+// The steam by itself, as `march` has it beside the clouds: for a picture that keeps some of the clouds.
+@if(STEAM_APART)
+@fragment
+fn march_steam_alone(@builtin(position) position: vec4<f32>) -> SteamAlone {
+    let low = marched_texel(position.xy);
+    let full_size = textureDimensions(depth_texture);
+    let scale = u32(weather.low_res.z);
+    let full = min(low * scale + vec2<u32>(scale / 2u), full_size - vec2<u32>(1u));
+    let ndc = pixel_ndc(full, full_size);
+    let ray = camera_ray(ndc);
+    let depth = textureLoad(depth_texture, vec2<i32>(full), 0);
+    let end = surface_distance(ray, ndc, depth);
+    return SteamAlone(steam_along(ray, end, weather.origin_time.w, pixel_jitter(low)), view_depth(ndc, depth));
+}
+
 // One low-resolution texel: the pixel of the depth prepass at its centre, marched.
 @fragment
 fn march(@builtin(position) position: vec4<f32>) -> Marched {

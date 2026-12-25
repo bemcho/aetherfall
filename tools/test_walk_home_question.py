@@ -195,7 +195,7 @@ class WalkScript(unittest.TestCase):
         return re.findall(r'^fund_steps="\$fund_steps (.*)"$', self.script, re.M)
 
     def test_each_enter_on_the_bench_panel_follows_a_click_on_idle(self):
-        # A free Bench opens on its first job, so an Enter on the untouched panel would assign it.
+        # A free Bench opens on its first free job, so an Enter on the untouched panel would assign it.
         steps = " ".join(re.findall(r'^(?:fund|reload)_steps="\$(?:fund|reload)_steps (.*)"$', self.script, re.M))
         click = "drag:1:0:0:0.1 sleep:0.5"
         for sequence in (

@@ -13,7 +13,7 @@ use super::{
     layout::{CovenantPropLayout, Place, TableLayout},
     text::{
         HomeText, area_name, date_line, discovery_name, faction_name, grouped, result_name_text,
-        use_object_name,
+        use_line, use_object_name,
     },
 };
 
@@ -24,8 +24,8 @@ pub enum PropKind {
     SeasonBoard { tiles: u8, flipped: u8 },
     /// The first `raised` Fallow island impostors drawn `step_m` higher, and their number.
     FallowTrim { raised: u8, step_m: u32 },
-    /// A text line over a Bench hall.
-    SeasonTables { line: String },
+    /// A text line over a Place.
+    Line { line: String },
 }
 
 /// One built use's prop: what it shows, where it stands and its ribbon's area, if it wears one.
@@ -40,7 +40,12 @@ pub struct PropView {
 }
 
 /// One prop per built use, in build order.
-pub fn props(ledger: &Ledger, layout: &TableLayout, text: &HomeText) -> Vec<PropView> {
+pub fn props(
+    ledger: &Ledger,
+    data: &HomeData,
+    layout: &TableLayout,
+    text: &HomeText,
+) -> Vec<PropView> {
     ledger
         .built
         .iter()
@@ -48,7 +53,7 @@ pub fn props(ledger: &Ledger, layout: &TableLayout, text: &HomeText) -> Vec<Prop
             let (at_m, foot_alt_m) = prop_spot(&built.use_id, layout);
             PropView {
                 use_id: built.use_id.clone(),
-                kind: prop_kind(built, ledger.day, layout, text),
+                kind: prop_kind(built, ledger.day, data, layout, text),
                 at_m,
                 foot_alt_m,
                 ribbon: ribbon(ledger.covenant.as_ref(), &built.use_id),
@@ -57,7 +62,13 @@ pub fn props(ledger: &Ledger, layout: &TableLayout, text: &HomeText) -> Vec<Prop
         .collect()
 }
 
-fn prop_kind(built: &BuiltUse, today: Day, layout: &TableLayout, text: &HomeText) -> PropKind {
+fn prop_kind(
+    built: &BuiltUse,
+    today: Day,
+    data: &HomeData,
+    layout: &TableLayout,
+    text: &HomeText,
+) -> PropKind {
     match *layout.covenant_prop(&built.use_id) {
         CovenantPropLayout::SeasonBoard { tiles, .. } => PropKind::SeasonBoard {
             tiles,
@@ -66,14 +77,19 @@ fn prop_kind(built: &BuiltUse, today: Day, layout: &TableLayout, text: &HomeText
         CovenantPropLayout::FallowTrim { raised, step_m, .. } => {
             PropKind::FallowTrim { raised, step_m }
         }
-        CovenantPropLayout::SeasonTables { .. } => PropKind::SeasonTables {
-            line: text.line(&format!("use_lines.{}", built.use_id)).to_owned(),
-        },
+        CovenantPropLayout::SeasonTables { .. } | CovenantPropLayout::Label { .. } => {
+            let row = data
+                .use_row(&built.use_id)
+                .unwrap_or_else(|| panic!("built use {} is not in the tree", built.use_id));
+            PropKind::Line {
+                line: use_line("use_lines", row, data, text),
+            }
+        }
     }
 }
 
 /// The map point and the altitude of a prop's foot: the board's on the ground, the Fallow Trim
-/// number's and the tables' at the foot of their Place.
+/// number's and the lines' at the foot of their Place.
 fn prop_spot(use_id: &str, layout: &TableLayout) -> ([i32; 2], f32) {
     let place = match *layout.covenant_prop(use_id) {
         CovenantPropLayout::SeasonBoard { at, .. } => {
@@ -81,6 +97,7 @@ fn prop_spot(use_id: &str, layout: &TableLayout) -> ([i32; 2], f32) {
         }
         CovenantPropLayout::FallowTrim { number_at, .. } => number_at,
         CovenantPropLayout::SeasonTables { over } => Place::BenchHall(over),
+        CovenantPropLayout::Label { over } => over,
     };
     let box_ = layout.place_box(place);
     (box_.centre_m, layout.foot_alt_m(box_))
@@ -254,10 +271,23 @@ pub(crate) mod say_homes {
 
 #[cfg(test)]
 mod tests {
-    use af_home::{ids::BenchId, sim::HomeSim};
+    use af_home::{
+        command::Prompt,
+        covenant::quiet_options,
+        ids::BenchId,
+        ledger::DiscoveryState,
+        measures::BuildFrom,
+        sim::HomeSim,
+        tender::{self, TenderOption},
+        testkit::{home, state_of},
+    };
+    use af_sim::fixed::aether;
 
     use super::{
-        super::layout::builtin_table,
+        super::{
+            layout::builtin_table,
+            text::{quiet_say_card_text, tender_card_text},
+        },
         say_homes::{after_the_say, at_the_say},
         *,
     };
@@ -267,7 +297,7 @@ mod tests {
     }
 
     fn props_of(sim: &HomeSim) -> Vec<PropView> {
-        props(sim.ledger(), &builtin_table(), &text())
+        props(sim.ledger(), sim.data(), &builtin_table(), &text())
     }
 
     #[test]
@@ -318,7 +348,7 @@ mod tests {
         let p = props_of(&after_the_say("say_science_tidewardens"));
         assert_eq!(p.len(), 1);
         assert!(
-            matches!(&p[0].kind, PropKind::SeasonTables { line } if line == "Count House tables: Planetary research 20% faster"),
+            matches!(&p[0].kind, PropKind::Line { line } if line == "Count House tables: Planetary research 20% faster"),
             "{:?}",
             p[0].kind
         );
@@ -336,7 +366,7 @@ mod tests {
         let sim = after_the_say("say_people_tidewardens");
         let mut ledger = sim.ledger().clone();
         ledger.covenant.as_mut().unwrap().out = true;
-        let p = props(&ledger, &builtin_table(), &text());
+        let p = props(&ledger, sim.data(), &builtin_table(), &text());
         assert_eq!(p.len(), 1, "the prop stays");
         assert!(matches!(p[0].kind, PropKind::SeasonBoard { .. }));
         assert_eq!(p[0].ribbon, None);
@@ -346,7 +376,7 @@ mod tests {
     fn an_ironcrown_say_puts_up_its_own_use() {
         let p = props_of(&after_the_say("say_people_ironcrown"));
         assert_eq!(p.len(), 1);
-        assert!(matches!(p[0].kind, PropKind::SeasonTables { .. }));
+        assert!(matches!(p[0].kind, PropKind::Line { .. }));
         assert_eq!(p[0].ribbon, Some(Area::Science));
     }
 
@@ -394,6 +424,93 @@ mod tests {
                 "Tidewardens: People, Season Board",
                 true
             )
+        );
+    }
+
+    /// The Tender card's columns for `discovery`, proved and waiting for its use.
+    fn tender_columns_of(discovery: &str) -> Vec<TenderOption> {
+        let sim = home();
+        let mut state = state_of(&sim);
+        let proved = (discovery.to_owned(), DiscoveryState::Proved);
+        state.ledger.discoveries.extend([proved]);
+        state.ledger.prompts = vec![Prompt::Tender];
+        tender::options(&state, sim.data())
+    }
+
+    /// The quiet Say card's columns for `discovery`, proved when no Weighing takes it.
+    fn quiet_columns_of(discovery: &str) -> Vec<TenderOption> {
+        let sim = home();
+        let mut state = state_of(&sim);
+        state.ledger.prompts = vec![Prompt::QuietSay {
+            discovery: discovery.to_owned(),
+        }];
+        quiet_options(&state, sim.data())
+    }
+
+    /// What a Month with `use_id` built puts on the Table.
+    fn props_with_built(use_id: &str) -> Vec<PropView> {
+        let mut ledger = home().ledger().clone();
+        ledger.built = vec![BuiltUse {
+            use_id: use_id.to_owned(),
+            from: BuildFrom::Say,
+            day: 16,
+        }];
+        let data = HomeData::builtin().unwrap();
+        props(&ledger, &data, &builtin_table(), &text())
+    }
+
+    /// No use of any topic may crash the Tender card, the quiet Say's, its place or its label.
+    #[test]
+    fn every_use_of_every_topic_has_its_columns_its_place_and_its_label() {
+        let data = HomeData::builtin().unwrap();
+        let table = builtin_table();
+        for topic in &data.jobs.research.topics {
+            let options = tender_columns_of(&topic.discovery);
+            let card = tender_card_text(&options, 10, aether(15), &data, &text());
+            assert_eq!(card.columns.len(), 3, "{}", topic.discovery);
+            let quiet_columns = quiet_columns_of(&topic.discovery);
+            let quiet = quiet_say_card_text(&quiet_columns, aether(15), &data, &text());
+            assert_eq!(quiet.columns, card.columns, "{}", topic.discovery);
+            for option in &options {
+                assert_eq!(props_with_built(&option.use_id).len(), 1);
+                table.place_box(table.use_place(&option.use_id));
+                assert!(!use_object_name(&option.use_id, &data).is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn weighed_salts_prices_on_its_cards_and_label_come_from_the_data() {
+        let shipped = HomeData::builtin().unwrap();
+        let mut dearer = shipped.clone();
+        dearer.jobs.question.aether = 300;
+        for (data, prices) in [(shipped, ["180", "200"]), (dearer, ["270", "300"])] {
+            let row = data.use_row("PLA-2d.Science").unwrap();
+            for prefix in ["card_lines", "tree_brings", "use_lines"] {
+                let line = use_line(prefix, row, &data, &text());
+                let both = prices.iter().all(|price| line.contains(price));
+                assert!(both, "{prefix}: {line}");
+            }
+            let columns = quiet_columns_of("PLA-2d");
+            let card = quiet_say_card_text(&columns, aether(15), &data, &text());
+            let shown = use_line("card_lines", row, &data, &text());
+            assert!(card.columns.iter().any(|column| column.text == shown));
+        }
+    }
+
+    #[test]
+    fn a_use_named_quietly_is_counted_from_the_income_of_that_day() {
+        let data = HomeData::builtin().unwrap();
+        // Long Count's Season Board brings 3 Aether a day on top of the 15.
+        let card = quiet_say_card_text(&quiet_columns_of("PLA-2d"), aether(18), &data, &text());
+        let shown: Vec<&str> = card.columns.iter().map(|c| c.aether.as_str()).collect();
+        assert_eq!(
+            shown,
+            [
+                "18 a day, unchanged",
+                "18 a day, unchanged",
+                "18 -> 17 a day"
+            ]
         );
     }
 

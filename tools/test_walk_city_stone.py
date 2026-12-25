@@ -24,7 +24,7 @@ STORED_OFF = "game.gfx_city_stone = off"
 LARGE_WINDOW = ["display.mode = windowed", "display.size = 1920x1080"]
 WALK = TOOLS / "walk_city_stone.sh"
 # A marked material, as border.rs and the walk each write it beside its module's file.
-MARK = r'"([a-z-]+\.glb)",\s*"([^"]+ \| bank)"'
+MARK = r'"([a-z-]+\.glb)",\s*"([^"]+ \| (?:bank|sand))"'
 # The marked primitives of the detail tier in the made-up marked city: two of the island's, one of
 # the slopes'.
 MARKED_PRIMITIVES = 3
@@ -39,7 +39,7 @@ STONE_MAPS = (Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/shar
 SURROUND_PX, JOINT_DARKNESS, JOINT_SHARE = 12, 20, 0.5
 # How far a drawn joint may lie off the grid, in blocks: what city_stone.wesl softens (JOINT_SOFT).
 JOINT_TOLERANCE = 0.02
-DIGEST = "43696610d6c33818"
+DIGEST = "ff1ac78a6bc92b18"
 # The game's graphics memory lines as walk 58 logged them, at quit also with the mark of an early
 # reading. "memory" holds every allowed form; each other case holds one line that must stay an event.
 SHOWN_MEMORY = ("Home: graphics memory moment=home-shown use_mib=1745 first_budget_mib=14706 "
@@ -330,7 +330,7 @@ class StoneWalk(unittest.TestCase):
     def test_the_marks_and_the_blend_line_are_the_games(self):
         source = BORDER_SOURCE.read_text()
         games = set(re.findall(MARK, source))
-        self.assertEqual(len(games), 3, games)
+        self.assertEqual(len(games), 4, games)
         self.assertEqual(set(re.findall(MARK, WALK.read_text())), games)
         self.assertIn('info!("City border: meshes with the border material={count}")', source)
 

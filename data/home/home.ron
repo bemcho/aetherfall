@@ -18,8 +18,6 @@
         keepers_by_day: 11,       // V2 L1540
         keepers_area: Planet,     // V2 L1540
         rival_day: 11,            // V2 L1541, L1566
-        rival_names: People,      // V2 L1541
-        rival_if_people: Science, // V2 L1541
         weighing_day: 15,         // V2 L1542, L1568, L1836 for a day-10 Tender; a later Tender keeps day 15 (owner call O-late)
         impostors_from_day: 11,   // V2 L1566, L1312
     ),
@@ -53,11 +51,11 @@
         default_rider: None,   // V2 L1612: "let Shorten be the default length for the slice"; the T14 remedy is Some(Shorten); owner call T14 remedy: off (HA 7.2)
     ),
     echo: (mark: "Open Almanac", day: 35, measure: Hearth, delta: 1),   // V2 L1548, L1574; C4 settled by H32
+    quiet_say: (aether: 100),        // V2 L402, L1975, L2055: the Quiet dividend, paid once; owner 24/12/2026
     aims: (
         hearth: 58,                  // V2 L1552
         guard: 60,                   // V2 L1552
-        purse_aether: 300,           // V2 L1552
-        purse_with_question_aether: 200, // V3 L6060; owner call V3 13.1 #12, exploration owner-confirm #4 (L1550)
+        purse_aether: 800,           // owner 24/12/2026, with a question asked or not
     ),
     lit_boxes: (
         boxes: 40,              // V2 L1519 (40 window boxes), L1415 (Hearth sets the lit boxes, out of 40)
@@ -68,8 +66,19 @@
     ),
     income: (glean_per_day_aether: 15), // V2 L1536, L1455
     shelf: (aether: 90, appears_after_days: 4, hearth: 1, plots: 2), // V2 L1528
+    // Season Tables takes 20% off every Bench job: the length under it is 4/5 of the full one,
+    // rounded up to whole bench-days, never below 1 (V2 L3395, L3426; lead 24/12/2026).
     jobs: (
-        long_count: (discovery: "PLA-2c", bench: 0, trial_bench_day: 5),          // V2 L1538 (Bench 1; the Trial on day 5); cost from tree_pla.ron
+        research: (
+            // The Month's findings in the order they are offered, each with what the rival names for it.
+            topics: [
+                (discovery: "PLA-2c", rival_names: People, rival_if_named: Science), // V2 L1538, L1541
+                (discovery: "PLA-2d", rival_names: War, rival_if_named: Science),    // V2 L3381; owner 24/12/2026 (two topics); lead 24/12/2026 (the rival's areas)
+            ],
+            bench: 0,            // V2 L1538 (Bench 1)
+            trial_bench_day: 5,  // V2 L1538 (the Trial on day 5); cost from tree_pla.ron
+            tables_bench_days: 8, // every topic's length under Season Tables
+        ),
         mending_nets: (bench_days: 10, tables_bench_days: 8, pays_aether: 60,     // V2 L1539, L1546
                        fixed_bench: 1, fixed_to_day: 15),                         // V2 L1539, L1509; owner call F12
         ready_use: (bench_days: 5, tables_bench_days: 4, from_day: 16),           // V2 L1539, L1546, L1569; owner calls F12 and V2 16.1 #7

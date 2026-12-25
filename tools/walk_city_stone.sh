@@ -63,6 +63,7 @@ MARKS = [
     ("island.glb", "Warm paving | bank"),
     ("street-slopes-and-retaining-edges.glb", "Warm paving | bank"),
     ("island.glb", "Sunwarmed rift | bank"),
+    ("island.glb", "Basalt | sand"),
 ]
 
 
@@ -111,8 +112,8 @@ stone_setup() {
 }
 
 # walk_city_buildings.sh's pinned fixture. Neither value comes from the game under test.
-fixture_sha=7d1a3448cc91c7b563f78a0ba809211ce2f920f737e26cc41c069a2ca0534621
-digest=43696610d6c33818
+fixture_sha=46eb34aa4328e60f5627aa066a3c52bc740d3ed51cc9f80c2b618bb7c96540c6
+digest=ff1ac78a6bc92b18
 
 # The steps of one run, the events it must log in order and its views.
 wait_for() {

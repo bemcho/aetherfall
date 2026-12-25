@@ -1,7 +1,7 @@
 //! `--slow-spots DIR`: the game records where the City is slow. Each run has a folder of its own
-//! with every City frame (`frames.csv`, as TraceLab and HitchLab read it), and for each slow place a
-//! row in `spots.csv`, a shot file that `--capture` films and a picture of the window. Without the
-//! flag nothing is added to the app.
+//! with every City frame (`frames.csv`, as TraceLab and HitchLab read it), each frame's rate and
+//! place (`track.csv`), and for each slow place a row in `spots.csv`, a shot file that `--capture`
+//! films and a picture of the window. Without the flag nothing is added to the app.
 //!
 //! `gt_playtest`'s frame trace is not used: an app holds one, which is `--trace-frames`', and it
 //! allocates and flushes on the main thread for every row.
@@ -23,7 +23,7 @@ use bevy::{
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
     window::PrimaryWindow,
 };
-use gt_camera::OrbitCamera;
+use gt_camera::{Orbit, OrbitCamera};
 use gt_settings::{Dialog, Settings, SettingsOpen};
 
 use crate::{
@@ -34,12 +34,20 @@ use crate::{
     present::WantedSize,
     scene::HomeCover,
 };
-use folder::{Entry, FrameRow, Place, Refused, SettingsNote, Writer};
+use folder::{CameraPlace, CityFrame, Entry, Place, Refused, SettingsNote, Writer};
 use watch::{MOST_SPOTS, Watch};
 
 /// A shot file takes no side shorter than this; a minimised window has none at all.
 const SMALLEST_SIDE: u32 = 16;
 const HOURS_PER_DAY: f32 = 24.0;
+/// The rows a settings note names by their stored value, as (name in the note, settings key).
+/// Render scale and vsync are noted as they are in force.
+const NOTED_ROWS: [(&str, &str); 4] = [
+    ("leaf shadows", "gfx_leaf_shadows"),
+    ("clouds", "clouds"),
+    ("gardens", "gardens"),
+    ("antialiasing", "gfx_aa"),
+];
 
 /// What one run has recorded, and its way to disk.
 #[derive(Resource)]
@@ -135,10 +143,12 @@ impl Sight<'_, '_> {
         *self.state.get() == AppState::Home
     }
 
-    fn camera_height_y(&self) -> f32 {
-        self.cameras
-            .single()
-            .map_or(0.0, |(_, place)| place.translation.y)
+    fn camera(&self) -> Option<CameraPlace> {
+        let (camera, place) = self.cameras.single().ok()?;
+        Some(CameraPlace {
+            eye: place.translation.to_array(),
+            pose: pose_of(&camera.0),
+        })
     }
 
     /// The view, while the City has loaded, nothing covers it and the window has the focus.
@@ -150,16 +160,17 @@ impl Sight<'_, '_> {
         }
         let window = self.windows.single().ok().filter(|window| window.focused)?;
         let size = window.resolution.physical_size();
-        let (camera, _) = self.cameras.single().ok()?;
-        (size.min_element() >= SMALLEST_SIDE).then(|| View {
-            pose: Pose {
-                focus: camera.0.focus,
-                yaw_deg: camera.0.yaw.to_degrees().rem_euclid(360.0),
-                pitch_deg: camera.0.pitch.to_degrees(),
-                distance_m: camera.0.distance,
-            },
-            window: size,
-        })
+        let pose = self.camera()?.pose;
+        (size.min_element() >= SMALLEST_SIDE).then_some(View { pose, window: size })
+    }
+}
+
+fn pose_of(orbit: &Orbit) -> Pose {
+    Pose {
+        focus: orbit.focus,
+        yaw_deg: orbit.yaw.to_degrees().rem_euclid(360.0),
+        pitch_deg: orbit.pitch.to_degrees(),
+        distance_m: orbit.distance,
     }
 }
 
@@ -216,12 +227,13 @@ fn note_settings(
     let file = trace.map(|trace| PathBuf::from(&trace.settings_path));
     let in_force = format!(
         "revision = {}\ndisplay = {} {} vsync={}\ngraphics preset = {preset}\n\
-         render scale = {}\nsettings file = {}",
+         render scale = {}\n{}\nsettings file = {}",
         REVISION.unwrap_or("unknown"),
         display.mode,
         display.size,
         display.vsync,
         render_scale(wanted.as_deref()),
+        row_lines(&settings),
         file.as_deref()
             .map_or("none".into(), |file| file.display().to_string()),
     );
@@ -237,6 +249,18 @@ fn render_scale(wanted: Option<&WantedSize>) -> f32 {
     wanted.map_or(1.0, WantedSize::factor)
 }
 
+fn row_lines(settings: &Settings) -> String {
+    NOTED_ROWS
+        .map(|(name, key)| row_line(name, settings.game_value(key)))
+        .join("\n")
+}
+
+/// A row's default is its own module's to know, so a row without a value is only said to be at it.
+fn row_line(name: &str, stored: Option<&str>) -> String {
+    let value = stored.unwrap_or("its default (not stored)");
+    format!("{name} = {value}")
+}
+
 fn watch_the_frame(
     mut commands: Commands,
     mut recorder: ResMut<Recorder>,
@@ -250,11 +274,14 @@ fn watch_the_frame(
         return;
     }
     let elapsed_s = recorder.at_home.as_secs_f64();
+    let hour_after_dawn = game.map(|game| hour_after_dawn(game.sim.tick()));
     if sight.is_at_home() {
-        recorder.send(Entry::Frame(FrameRow {
+        recorder.send(Entry::Frame(CityFrame {
             index: frames.0,
             elapsed_s,
-            camera_height_y: sight.camera_height_y(),
+            took: time.delta(),
+            camera: sight.camera(),
+            hour_after_dawn,
         }));
     }
     let view = sight.view();
@@ -270,7 +297,7 @@ fn watch_the_frame(
         finding,
         pose: view.pose,
         elapsed_s,
-        hour_after_dawn: game.map(|game| hour_after_dawn(game.sim.tick())),
+        hour_after_dawn,
         window: view.window,
         render_scale: render_scale(wanted.as_deref()),
     };
@@ -335,7 +362,7 @@ mod tests {
         ecs::system::RunSystemOnce,
         render::render_resource::{Extent3d, TextureDimension, TextureFormat},
     };
-    use gt_camera::Orbit;
+    use gt_settings::{GameChoice, GameRow, GameRows, SetGameValue};
 
     use super::*;
     use crate::{
@@ -609,11 +636,175 @@ mod tests {
     }
 
     fn a_frame() -> Entry {
-        Entry::Frame(FrameRow {
+        Entry::Frame(CityFrame {
             index: 0,
             elapsed_s: 0.0,
-            camera_height_y: 0.0,
+            took: Duration::ZERO,
+            camera: None,
+            hour_after_dawn: None,
         })
+    }
+
+    /// The City in view, with a recorder whose entries the test takes.
+    fn watched_city() -> (World, Receiver<Entry>) {
+        let mut world = city_in_view();
+        let (recorder, entries) = held_recorder(8);
+        world.insert_resource(recorder);
+        world.insert_resource(FrameCount(0));
+        world.insert_resource(Time::<Real>::default());
+        (world, entries)
+    }
+
+    fn watched_frame(world: &mut World, entries: &Receiver<Entry>) -> CityFrame {
+        world.run_system_once(watch_the_frame).unwrap();
+        let Ok(Entry::Frame(frame)) = entries.try_recv() else {
+            panic!("the frame is handed over");
+        };
+        assert!(entries.try_recv().is_err(), "one entry a frame");
+        frame
+    }
+
+    fn move_the_camera(world: &mut World, focus: [f32; 3], eye: [f32; 3]) {
+        let mut cameras = world.query::<(&mut OrbitCamera, &mut Transform)>();
+        let (mut camera, mut place) = cameras.single_mut(world).unwrap();
+        camera.0.focus = focus;
+        place.translation = Vec3::from_array(eye);
+    }
+
+    #[test]
+    fn a_jump_of_the_camera_gives_two_frames_with_both_places() {
+        let (mut world, entries) = watched_city();
+        let places = [
+            ([1.0, 2.0, 3.0], [4.0, 5.0, 6.0]),
+            ([700.0, 8.0, -900.0], [710.0, 80.0, -890.0]),
+        ];
+
+        let seen = places.map(|(focus, eye)| {
+            move_the_camera(&mut world, focus, eye);
+            world
+                .resource_mut::<Time<Real>>()
+                .advance_by(Duration::from_millis(20));
+            watched_frame(&mut world, &entries)
+        });
+
+        for (frame, (focus, eye)) in seen.into_iter().zip(places) {
+            let camera = frame.camera.expect("a camera");
+            assert_eq!((camera.pose.focus, camera.eye), (focus, eye));
+            assert_eq!(frame.took, Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_frame_without_a_camera_is_still_handed_over() {
+        let (mut world, entries) = watched_city();
+        let mut cameras = world.query_filtered::<Entity, With<OrbitCamera>>();
+        let camera = cameras.single(&world).unwrap();
+        world.despawn(camera);
+
+        assert_eq!(watched_frame(&mut world, &entries).camera, None);
+    }
+
+    #[test]
+    fn a_covered_city_still_hands_over_its_frames() {
+        let (mut world, entries) = watched_city();
+        world.insert_resource(SettingsOpen);
+        world.spawn(HomeCover);
+
+        assert!(watched_frame(&mut world, &entries).camera.is_some());
+    }
+
+    #[test]
+    fn every_frame_row_has_its_track_row_on_disk_after_quit() {
+        let scratch = Scratch::new("slow-spots-track-run");
+        let mut app = recording_home(&scratch);
+        frames(&mut app, 20);
+        let run = quit(&mut app, &scratch);
+
+        let track = fs::read_to_string(run.join("track.csv")).unwrap();
+        let times: Vec<&str> = track
+            .lines()
+            .skip(1)
+            .map(|row| row.split(',').next().unwrap())
+            .collect();
+        let frame_times: Vec<String> = frame_rows(&run).into_iter().map(|(_, time)| time).collect();
+        assert!(!times.is_empty(), "City frames");
+        assert_eq!(times, frame_times);
+        let last: Vec<&str> = track.lines().last().unwrap().split(',').collect();
+        assert!(last.iter().all(|column| !column.is_empty()), "{last:?}");
+    }
+
+    fn choose(app: &mut App, key: &str, value: &str) {
+        app.world_mut().write_message(SetGameValue {
+            key: key.to_owned(),
+            value: value.to_owned(),
+        });
+        frames(app, 20);
+    }
+
+    /// The time of each block of `settings.txt`, and the block.
+    fn settings_blocks(run: &Path) -> Vec<(f64, String)> {
+        let settings = fs::read_to_string(run.join("settings.txt")).unwrap();
+        settings
+            .split("# in force from ")
+            .skip(1)
+            .map(|block| {
+                let (time, rest) = block.split_once(" s\n").unwrap();
+                (time.parse().unwrap(), rest.to_owned())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_setting_changed_during_play_is_noted_once_with_its_time() {
+        let scratch = Scratch::new("slow-spots-changed-setting");
+        let mut app = recording_home(&scratch);
+        frames(&mut app, 20);
+        choose(&mut app, "gfx_leaf_shadows", "soft");
+        choose(&mut app, "gfx_leaf_shadows", "soft");
+        choose(&mut app, "gfx_scale", "2");
+        let run = quit(&mut app, &scratch);
+
+        let blocks = settings_blocks(&run);
+        let [(first_s, first), (second_s, second), (third_s, third)] = &blocks[..] else {
+            panic!("three blocks, got {blocks:?}");
+        };
+        assert!(first_s < second_s && second_s < third_s, "{blocks:?}");
+        for line in [
+            "vsync=true",
+            "render scale = 1\n",
+            "leaf shadows = its default (not stored)",
+            "clouds = its default (not stored)",
+            "gardens = its default (not stored)",
+            "antialiasing = its default (not stored)",
+        ] {
+            assert!(first.contains(line), "{line}: {first}");
+        }
+        assert!(second.contains("\nleaf shadows = soft\n"), "{second}");
+        assert!(third.contains("\nrender scale = 2\n"), "{third}");
+    }
+
+    /// A key that is no row's would be noted as never stored for good.
+    #[test]
+    fn every_noted_row_is_one_the_game_registers() {
+        let scratch = Scratch::new("slow-spots-noted-rows");
+        let mut app = recording_home(&scratch);
+        app.update();
+        let mut rows = app.world_mut().resource_mut::<GameRows>();
+
+        for (_, key) in NOTED_ROWS {
+            let choice = GameChoice {
+                value: "again".to_owned(),
+                label: "Again".to_owned(),
+            };
+            let again = GameRow {
+                key: key.to_owned(),
+                label: "Again".to_owned(),
+                choices: vec![choice],
+                default: "again".to_owned(),
+            };
+            let refusal = rows.register_game_row(again).expect_err(key);
+            assert!(refusal.contains("already registered"), "{refusal}");
+        }
     }
 
     #[test]

@@ -3,19 +3,23 @@
 
 use crate::{
     ids::PerFaction,
-    ledger::{Covenant, Rider, Weighing},
+    ledger::{Covenant, QuietSay, Rider, Weighing},
     question::QuestionJob,
     sim::HomeSim,
     summary::{Summary, format_seed},
-    time::{HomeTick, TICKS_PER_DAY, day_of},
+    time::{Day, HomeTick, TICKS_PER_DAY, day_of},
     weighing::ResultName,
 };
 use af_cards::use_row::Area;
 use af_sim::{fixed::AETHER60_PER_AETHER, ids::Faction};
-use std::{fs::OpenOptions, io::Write, path::Path};
+use std::{
+    fs::{File, OpenOptions},
+    io::{BufRead, BufReader, Error, ErrorKind, Write},
+    path::Path,
+};
 
 /// The columns of a row. `MonthRow::to_csv` writes its values in this order.
-pub const MONTH_HEADER: &str = "source,age_seed,winner,result,say_holder,say_area,shorten,covenant_ticks,covenant_full_ticks,covenant_ticks_3x,end_aether,hearth_start,hearth_end,guard_start,guard_end,accord_end,aims_met,aims_total,question,dissents_tidewardens,dissents_ironcrown,hands_lost,weighing_starts";
+pub const MONTH_HEADER: &str = "source,age_seed,winner,result,say_holder,say_area,shorten,covenant_ticks,covenant_full_ticks,covenant_ticks_3x,end_aether,hearth_start,hearth_end,guard_start,guard_end,accord_end,aims_met,aims_total,question,dissents_tidewardens,dissents_ironcrown,hands_lost,weighing_starts,quiet_says";
 
 /// The word for a winner, a result, a Say or a question the Month did not have.
 const NONE: &str = "none";
@@ -84,6 +88,15 @@ pub struct MonthRow {
     pub hands_lost: u16,
     /// More than 1 when the Weighing was played again from the gate's save.
     pub weighing_starts: u16,
+    /// The findings settled by a Quiet Say, the second finding's measure.
+    pub quiet_says: Vec<QuietRow>,
+}
+
+/// One Quiet Say as a row records it, written `use_id@day`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct QuietRow {
+    pub use_id: String,
+    pub day: Day,
 }
 
 impl MonthRow {
@@ -122,6 +135,7 @@ impl MonthRow {
             dissents: summary.dissents,
             hands_lost: summary.hands_lost.tidewardens,
             weighing_starts: ledger.weighing_starts,
+            quiet_says: summary.quiet_says.iter().map(quiet_row).collect(),
         })
     }
 
@@ -134,7 +148,7 @@ impl MonthRow {
         values.join(",")
     }
 
-    /// Every value is a fixed word or a number, so none needs quoting.
+    /// Every value is made of fixed words, ids and numbers, so none needs quoting.
     fn value(&self, column: &str) -> String {
         match column {
             "source" => self.source.clone(),
@@ -163,9 +177,28 @@ impl MonthRow {
             "dissents_ironcrown" => self.dissents.ironcrown.to_string(),
             "hands_lost" => self.hands_lost.to_string(),
             "weighing_starts" => self.weighing_starts.to_string(),
+            "quiet_says" => quiet_word(&self.quiet_says),
             _ => unreachable!("MONTH_HEADER names a column without a value: {column}"),
         }
     }
+}
+
+fn quiet_row(quiet: &QuietSay) -> QuietRow {
+    QuietRow {
+        use_id: quiet.use_id.clone(),
+        day: quiet.day,
+    }
+}
+
+/// `none`, or every Quiet Say as `use_id@day`, `;` between them.
+fn quiet_word(quiet_says: &[QuietRow]) -> String {
+    if quiet_says.is_empty() {
+        return NONE.into();
+    }
+    let words = quiet_says
+        .iter()
+        .map(|quiet| format!("{}@{}", quiet.use_id, quiet.day));
+    words.collect::<Vec<_>>().join(";")
 }
 
 fn winner_of(weighing: &Weighing) -> Option<Faction> {
@@ -209,7 +242,6 @@ fn result_word(result: ResultName) -> &'static str {
     }
 }
 
-/// The slice's Tenders name only People, Planet and Science.
 fn area_word(area: Area) -> &'static str {
     match area {
         Area::War => "war",
@@ -231,13 +263,36 @@ fn question_word(question: QuestionState) -> &'static str {
 
 /// Adds `row` to the CSV file at `path`, after `MONTH_HEADER` when the file is missing or empty.
 /// The folder must exist.
+///
+/// # Errors
+/// `InvalidData` for a file that starts with another header, such as one an earlier version wrote:
+/// it is left as it was.
 pub fn append(path: &Path, row: &MonthRow) -> std::io::Result<()> {
-    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    let mut file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(path)?;
     let mut text = row.to_csv() + "\n";
     if file.metadata()?.len() == 0 {
         text = format!("{MONTH_HEADER}\n{text}");
+    } else {
+        check_header(&file)?;
     }
     file.write_all(text.as_bytes())
+}
+
+/// A row under another header would leave a file that no reader takes.
+fn check_header(file: &File) -> std::io::Result<()> {
+    let mut first_line = String::new();
+    BufReader::new(file).read_line(&mut first_line)?;
+    if first_line.trim_end_matches(['\r', '\n']) == MONTH_HEADER {
+        return Ok(());
+    }
+    Err(Error::new(
+        ErrorKind::InvalidData,
+        "its first line is not this version's header, so no row was added; name a new file",
+    ))
 }
 
 #[cfg(test)]
@@ -250,14 +305,13 @@ mod tests {
             act_accepted, carried, close, dismiss_start_card, home, quiet_answer, refusal,
             report_d, run_to_close, run_to_dawn, to_covenant, to_gate,
         },
-        time::Day,
         weighing::WeighingReport,
     };
     use std::{fs, io::ErrorKind, path::PathBuf};
 
     /// The plan's Appendix A, "The two CSV rows".
-    const WIN_LINE: &str = "app,0x0000000000000007,tidewardens,carried,tidewardens,people,0,7200,7200,0,1040,55,60,60,60,50,4,4,answered,0,1,2,1";
-    const LOSS_LINE: &str = "app,0x0000000000000007,ironcrown,weighed_close,ironcrown,science,1,3600,3600,0,1080,55,57,60,60,50,2,4,none,1,0,3,1";
+    const WIN_LINE: &str = "app,0x0000000000000007,tidewardens,carried,tidewardens,people,0,7200,7200,0,1040,55,60,60,60,50,4,4,answered,0,1,2,1,none";
+    const LOSS_LINE: &str = "app,0x0000000000000007,ironcrown,weighed_close,ironcrown,science,1,3600,3600,0,1080,55,57,60,60,50,2,4,none,1,0,3,1,none";
 
     fn win_row() -> MonthRow {
         MonthRow {
@@ -283,6 +337,7 @@ mod tests {
             },
             hands_lost: 2,
             weighing_starts: 1,
+            quiet_says: vec![],
         }
     }
 
@@ -408,6 +463,19 @@ mod tests {
     }
 
     #[test]
+    fn a_quiet_say_is_written_as_its_use_and_its_day() {
+        let quiet = |use_id: &str, day| QuietRow {
+            use_id: use_id.into(),
+            day,
+        };
+        let row = MonthRow {
+            quiet_says: vec![quiet("PLA-2d.War", 21), quiet("PLA-2c.People", 46)],
+            ..win_row()
+        };
+        assert!(row.to_csv().ends_with(",1,PLA-2d.War@21;PLA-2c.People@46"));
+    }
+
+    #[test]
     fn a_row_has_as_many_columns_as_the_header() {
         let columns = MONTH_HEADER.split(',').count();
         for row in [win_row(), loss_row(), drawn_month_row()] {
@@ -437,8 +505,8 @@ mod tests {
             ["tidewardens", "ironcrown"]
         );
         assert_eq!(
-            [Area::People, Area::Planet, Area::Science].map(area_word),
-            ["people", "planet", "science"]
+            [Area::War, Area::People, Area::Planet, Area::Science].map(area_word),
+            ["war", "people", "planet", "science"]
         );
         use QuestionState::*;
         assert_eq!(
@@ -463,6 +531,20 @@ mod tests {
         fs::write(&path, "").unwrap();
         append(&path, &win_row()).unwrap();
         assert_eq!(lines_of(&path), [MONTH_HEADER, WIN_LINE]);
+    }
+
+    #[test]
+    fn append_refuses_a_file_of_an_earlier_header_and_leaves_it_as_it_was() {
+        let scratch = ScratchFolder::new("earlier-header");
+        let path = scratch.file("home.csv");
+        let header = MONTH_HEADER.strip_suffix(",quiet_says").unwrap();
+        let row = WIN_LINE.strip_suffix(",none").unwrap();
+        let earlier = format!("{header}\n{row}\n");
+        fs::write(&path, &earlier).unwrap();
+        let error = append(&path, &win_row()).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert!(error.to_string().contains("header"), "{error}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), earlier);
     }
 
     #[test]
@@ -586,6 +668,7 @@ mod tests {
                 },
                 hands_lost: 2,
                 weighing_starts: 1,
+                quiet_says: vec![],
             })
         );
     }

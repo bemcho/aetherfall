@@ -349,6 +349,7 @@ fn add_planting(app: &mut App) {
         .init_resource::<FarGreen>()
         .init_resource::<GardenScenes>()
         .init_resource::<Warmth>()
+        .init_resource::<casting::TwinsAtHand>()
         .init_resource::<ViewLines>()
         // The city's streaming adds the plugin that counts; without a renderer the count stays 0.
         .init_resource::<PipelineBacklog>()
@@ -410,7 +411,12 @@ fn add_planting(app: &mut App) {
                 swap::fit_the_gardens.run_if(any_with_component::<GardenRoot>),
                 swap::tell_the_fit.run_if(any_with_component::<Fitted>),
                 swap::show_the_gardens,
-                casting::cast_only_near_the_camera,
+                // Bevy looks for changed materials after the asset events: a swap made later
+                // would leave the old pipeline in the draw lists for a picture. And a twin is
+                // compared with its plain material once the hour has written that one.
+                casting::cast_only_near_the_camera
+                    .after(light_the_plants)
+                    .before(AssetEventSystems),
             )
                 .chain()
                 .in_set(GardenSwap)
