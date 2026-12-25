@@ -198,6 +198,14 @@
             ("off", "Plainer stone up close. Saves some graphics work."),
         ],
     ),
+    (
+        row: Game("gfx_lantern_light"),
+        about: "The lamps in Home light the stone around them from dusk to dawn.",
+        choices: [
+            ("on", "A soft, warm pool of light at each lamp."),
+            ("off", "The glass glows, the ground stays dark."),
+        ],
+    ),
 
     // Controls.
     (
