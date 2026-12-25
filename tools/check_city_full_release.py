@@ -1,6 +1,6 @@
 """Read-only integrity check for f09a4544 (default), --version 2c4e6706, --version
 2c4e6706-r6-ktx2, --version 2c4e6706-r7-ktx2, --version 2c4e6706-r8-ktx2,
---version 2c4e6706-r8e1-ktx2 or --version 2c4e6706-r8e2-ktx2.
+--version 2c4e6706-r8e1-ktx2 or --version 2c4e6706-r9-ktx2.
 --version 2c4e6706-r8-draft judges an unsealed draft by R8's form and its own bytes and approves
 nothing. A draft that holds relief maps or water/fall is judged by R8e's form, which also takes
 the stone's grain maps and holds every base colour factor to 0 to 1. One that holds the part
@@ -118,11 +118,15 @@ R8E1_KTX2_CANAL = MappingProxyType({
     "island": "be237b324ef416b1f5b1e6212cc9ca58183cd2c32343195dcf1e90cfb11bdfa9",
     "rc-70-quays": "7a183bca0230d003636dbfd534c11a96bef201d077471a4f8a6345285efbf366",
 })
-# R8e2 differs from R8e1 in the houses that hold tall windows, their part and its maps.
-R8E2_KTX2_PINS = MappingProxyType({
+# R9 has R8e1's floor and water. Its places, maps, table, island and quays are its own.
+R9_KTX2_PINS = MappingProxyType({
     **R8E1_KTX2_PINS,
-    "threshold/placement.json": "ed0c43de6e46db14c16c29355f07a89928bfa776c521cc3ff4de9d73bdd59a2a",
-    "modules/maps.json": "d4fec0c44df7a3c27e6162bf02b43a4df58f0907ba05edae5a1e988e551474ea",
+    "threshold/placement.json": "1568e6132b3dc9c7ca262664b122c164e4d45f6d910e87c0b40724fc5bf6505c",
+    "modules/maps.json": "3daebc9457b0c8e759180ae1458166501f9f654338108a421dcccb76f7378971",
+})
+R9_KTX2_CANAL = MappingProxyType({
+    "island": "ccf886b3bb8f7abbefab4ad12c0dc3469741a8651797a2edd7ce05c4a9336459",
+    "rc-70-quays": "6046717d594c9cb15001c2234bc566e1bf1cc26849896ae2b7bd81a0d78c03e1",
 })
 TIERS = ("detail", "distance")
 # The only models of a compressed release whose images may be PNG.
@@ -1838,18 +1842,18 @@ R8E1_KTX2 = R8E_FORM._replace(
     canal=R8E1_KTX2_CANAL,
     sums="f7877101b06e3be7ce123e0c433386b5753f0c1014d910da48fd0f38c65b8401",
     map_count=64)
-R8E2_KTX2 = R8E_WINDOWS_FORM._replace(
-    name="2c4e6706-r8e2-ktx2", pins=R8E2_KTX2_PINS,
-    register="72a1aa122a9e879250a662bd2f21dba663c64ba0cbdce8e2ab517f3b889ce943",
-    register_size=159730, readme=RC_README_PIN,
-    table=R8_KTX2.table,
-    distance_bounds="153792ad8542daedad77631a6b45fe6535b2d3602c17de71ecfef7c03ccbc94c",
-    canal=R8E1_KTX2_CANAL,
-    sums="30660532817ec7a2e6fdcab626dc653544d2fbbc41b59fcf11e68a93c8a35f37",
-    map_count=75)
+R9_KTX2 = R8E_LANTERNS_FORM._replace(
+    name="2c4e6706-r9-ktx2", pins=R9_KTX2_PINS,
+    register="66916b813f8c5b7dc93dc28ae6058d133eeabb7713a844786614653788b7279c",
+    register_size=161353, readme=RC_README_PIN,
+    table="5a5a67acad06560eed893ff22d9055d8636226c9c66f99828a5afdb870accecf",
+    distance_bounds="609f41810a61b37d16deec2fe4d42247efdceae1751ab69680bafc73d315cdae",
+    canal=R9_KTX2_CANAL,
+    sums="ed9ef063d97e8c8c54e7fc18fcc5c1ceb5000168dafaf867b563942c660f78d2",
+    map_count=117)
 COMPRESSED = MappingProxyType(
     {version.name: version
-     for version in (R6_KTX2, R7_KTX2, R8_KTX2, R8E1_KTX2, R8E2_KTX2)})
+     for version in (R6_KTX2, R7_KTX2, R8_KTX2, R8E1_KTX2, R9_KTX2)})
 
 
 # What a city that cannot be accepted raises somewhere on its way through the checks.

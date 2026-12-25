@@ -717,13 +717,16 @@ RETIRED_R8 = {"c02f06cb59eef6eb316870d3d43ac1e4df0040402b75871677a7c487747276f2"
               "722a0fabad2741b76d640b0e6fe5fd57e08882d919b465173e0423c6a3544286",
               "d1ebec320407e8e2bb58de6ea0eea20a04ab91840a7a3bc6e9c94a0322873550",
               "86f68e6f3d46d3e2c1f08d47d2029494050070203d9b4d6114041b459e171e23"}
-# The retired R8e1: its placement, register, maps.json and SHA256SUMS. R8e2 keeps its canal, water,
-# floor and table, so none of those is listed.
+# The retired R8e1: its placement, register, maps.json, SHA256SUMS, table, island and quays.
+# R9 keeps its water and floor, so neither is listed.
 RETIRED_R8E1 = {"c714d59311f9904ce129e258aa8880fb45ec448de0ba62c9597bc4f941da3588",
                 "1557caca2d2294f56873bbd959e3703ce6924d3e709faeb0eeff3f9bedad18b1",
                 "326b51d51221eca953d69a953b7498fc7812253173e35592e077a984df7cd9f1",
-                "f7877101b06e3be7ce123e0c433386b5753f0c1014d910da48fd0f38c65b8401"}
-R8E2_DISTANCE_BOUNDS = "153792ad8542daedad77631a6b45fe6535b2d3602c17de71ecfef7c03ccbc94c"
+                "f7877101b06e3be7ce123e0c433386b5753f0c1014d910da48fd0f38c65b8401",
+                "04133c4f2913c152eff6ff476f61bd1b856bbfb63e0ba5cec01d76a12944c95f",
+                "be237b324ef416b1f5b1e6212cc9ca58183cd2c32343195dcf1e90cfb11bdfa9",
+                "7a183bca0230d003636dbfd534c11a96bef201d077471a4f8a6345285efbf366"}
+R9_DISTANCE_BOUNDS = "609f41810a61b37d16deec2fe4d42247efdceae1751ab69680bafc73d315cdae"
 KTX2_SIGNATURE = b"\xabKTX 20\xbb\r\n\x1a\n"
 BC5_NORMAL, BC7_DATA, BC7_COLOUR, RGBA8 = 141, 145, 146, 37
 MAP_SLOTS = (("baseColorTexture", BC7_COLOUR), ("emissiveTexture", BC7_COLOUR),
@@ -1534,33 +1537,42 @@ class R6Ktx2Release(SyntheticCity):
             with self.subTest(field=field):
                 self.assertEqual(getattr(r8e1, field), getattr(release.R8E_FORM, field))
 
-    def test_the_r8e2_ktx2_pins_are_fixed(self):
-        r8e2 = release.R8E2_KTX2
-        self.assertEqual(r8e2.name, "2c4e6706-r8e2-ktx2")
-        self.assertEqual({name: r8e2.pins[name] for name in r8e2.pins
-                          if r8e2.pins[name] != release.R8E1_KTX2.pins.get(name)}, {
-            release.PLACEMENT: "ed0c43de6e46db14c16c29355f07a89928bfa776c521cc3ff4de9d73bdd59a2a",
-            release.MAPS: "d4fec0c44df7a3c27e6162bf02b43a4df58f0907ba05edae5a1e988e551474ea",
+    def test_the_r9_ktx2_pins_are_fixed(self):
+        r9 = release.R9_KTX2
+        self.assertEqual(r9.name, "2c4e6706-r9-ktx2")
+        self.assertEqual({name: r9.pins[name] for name in r9.pins
+                          if r9.pins[name] != release.R8E1_KTX2.pins.get(name)}, {
+            release.PLACEMENT: "1568e6132b3dc9c7ca262664b122c164e4d45f6d910e87c0b40724fc5bf6505c",
+            release.MAPS: "3daebc9457b0c8e759180ae1458166501f9f654338108a421dcccb76f7378971",
         })
-        self.assertEqual((r8e2.register, r8e2.register_size),
-                         ("72a1aa122a9e879250a662bd2f21dba663c64ba0cbdce8e2ab517f3b889ce943",
-                          159730))
-        self.assertEqual(r8e2.distance_bounds, R8E2_DISTANCE_BOUNDS)
-        self.assertEqual(r8e2.sums,
-                         "30660532817ec7a2e6fdcab626dc653544d2fbbc41b59fcf11e68a93c8a35f37")
-        self.assertEqual((r8e2.map_count, r8e2.part_count, r8e2.file_count), (75, 192, 474))
+        self.assertEqual((r9.register, r9.register_size),
+                         ("66916b813f8c5b7dc93dc28ae6058d133eeabb7713a844786614653788b7279c",
+                          161353))
+        self.assertEqual(r9.distance_bounds, R9_DISTANCE_BOUNDS)
+        self.assertEqual(r9.sums,
+                         "ed9ef063d97e8c8c54e7fc18fcc5c1ceb5000168dafaf867b563942c660f78d2")
+        self.assertEqual(r9.table,
+                         "5a5a67acad06560eed893ff22d9055d8636226c9c66f99828a5afdb870accecf")
+        self.assertEqual(dict(r9.canal), {
+            "island": "ccf886b3bb8f7abbefab4ad12c0dc3469741a8651797a2edd7ce05c4a9336459",
+            "rc-70-quays": "6046717d594c9cb15001c2234bc566e1bf1cc26849896ae2b7bd81a0d78c03e1",
+        })
+        self.assertEqual((r9.map_count, r9.part_count, r9.file_count), (117, 194, 520))
 
-    def test_r8e2_keeps_the_canal_floor_and_table_of_r8e1_and_is_judged_with_tall_windows(self):
-        r8e1, r8e2 = release.R8E1_KTX2, release.R8E2_KTX2
-        self.assertEqual(r8e1.pins.keys(), r8e2.pins.keys())
-        for field in ("readme", "table", "canal", "exclusions"):
+    def test_r9_keeps_the_floor_and_water_of_r8e1_and_is_judged_with_stair_lanterns(self):
+        r8e1, r9 = release.R8E1_KTX2, release.R9_KTX2
+        own = {release.PLACEMENT, release.MAPS}
+        self.assertEqual({name: pin for name, pin in r8e1.pins.items() if name not in own},
+                         {name: pin for name, pin in r9.pins.items() if name not in own})
+        for field in ("readme", "exclusions"):
             with self.subTest(field=field):
-                self.assertEqual(getattr(r8e2, field), getattr(r8e1, field))
-        for field in ("window_part", "relief_families", "fall_maps", "map_limit", "part_boxes",
-                      "tier_places", "model_audit", "map_audit", "table_audit"):
+                self.assertEqual(getattr(r9, field), getattr(r8e1, field))
+        for field in ("window_part", "roof_part", "lantern_part", "relief_families", "fall_maps",
+                      "map_limit", "part_boxes", "tier_places", "model_audit", "map_audit",
+                      "table_audit"):
             with self.subTest(field=field):
-                self.assertEqual(getattr(r8e2, field),
-                                 getattr(release.R8E_WINDOWS_FORM, field))
+                self.assertEqual(getattr(r9, field),
+                                 getattr(release.R8E_LANTERNS_FORM, field))
 
     def test_the_compressed_versions_are_distinct_from_the_original_and_the_retired(self):
         original = release.original()
@@ -1571,7 +1583,7 @@ class R6Ktx2Release(SyntheticCity):
         for version, refused in ((release.R6_KTX2, REFUSED_BY_R6), (release.R7_KTX2, by_r7),
                                  (release.R8_KTX2, by_r7 | RETIRED_R7),
                                  (release.R8E1_KTX2, by_r7 | RETIRED_R7 | RETIRED_R8),
-                                 (release.R8E2_KTX2,
+                                 (release.R9_KTX2,
                                   by_r7 | RETIRED_R7 | RETIRED_R8 | RETIRED_R8E1)):
             with self.subTest(version=version.name):
                 for field in ("register", "distance_bounds", "canal"):
@@ -1592,7 +1604,7 @@ class R6Ktx2Release(SyntheticCity):
 
     def test_the_command_line_names_the_compressed_versions_and_no_retired_one(self):
         for version in (release.R6_KTX2, release.R7_KTX2, release.R8_KTX2, release.R8E1_KTX2,
-                        release.R8E2_KTX2):
+                        release.R9_KTX2):
             with self.subTest(version=version.name):
                 with patch.object(release, "check_rc09", return_value="ab" * 32) as check, \
                         patch("sys.argv", ["check", "city", "--version", version.name]), \
@@ -2555,7 +2567,7 @@ class R8eForm(SyntheticCity):
 
 
 class TallWindows(SyntheticCity):
-    """R8e2 is R8e with one more part, the tall windows: the only part whose nodes hold a matrix."""
+    """R8e with windows has one more part, the tall windows, whose nodes hold a matrix."""
 
     def build_windows(self, raw=None, **changes):
         changes.setdefault("windows", both_tiers(raw or window_glb(*two_windows())))
@@ -3029,12 +3041,13 @@ class BarrelRoofs(RoofedCity):
     def test_the_form_with_tall_windows_still_refuses_the_roofs_part(self):
         self.refuse("paired inventory", self.build_roofs(form=release.R8E_WINDOWS_FORM))
 
-    def test_only_the_form_with_roofs_holds_them_and_it_holds_no_pins(self):
+    def test_no_form_or_release_before_r9_holds_roofs_and_r9_does(self):
         for version in (release.original(), release.R6_KTX2, release.R7_KTX2, release.R8_KTX2,
-                        release.R8E1_KTX2, release.R8E2_KTX2, release.R8_FORM, release.R8E_FORM,
+                        release.R8E1_KTX2, release.R8_FORM, release.R8E_FORM,
                         release.R8E_WINDOWS_FORM):
             with self.subTest(version=version.name):
                 self.assertIsNone(version.roof_part)
+        self.assertEqual(release.R9_KTX2.roof_part, release.ROOF_PART)
         form, windows = release.R8E_ROOFS_FORM, release.R8E_WINDOWS_FORM
         self.assertEqual({field for field in form._fields
                           if getattr(form, field) != getattr(windows, field)}, {"roof_part"})
@@ -3263,11 +3276,13 @@ class StairLanterns(RoofedCity):
     def test_the_form_with_roofs_still_refuses_the_lanterns_part(self):
         self.refuse("paired inventory", self.build_lanterns(form=release.R8E_ROOFS_FORM))
 
-    def test_only_the_form_with_stair_lanterns_holds_them_and_it_holds_no_pins(self):
-        for version in (release.original(), *release.COMPRESSED.values(), release.R8_FORM,
-                        release.R8E_FORM, release.R8E_WINDOWS_FORM, release.R8E_ROOFS_FORM):
+    def test_no_form_or_release_before_r9_holds_stair_lanterns_and_r9_does(self):
+        for version in (release.original(), release.R6_KTX2, release.R7_KTX2, release.R8_KTX2,
+                        release.R8E1_KTX2, release.R8_FORM, release.R8E_FORM,
+                        release.R8E_WINDOWS_FORM, release.R8E_ROOFS_FORM):
             with self.subTest(version=version.name):
                 self.assertIsNone(version.lantern_part)
+        self.assertEqual(release.R9_KTX2.lantern_part, release.LANTERN_PART)
         form, roofs = release.R8E_LANTERNS_FORM, release.R8E_ROOFS_FORM
         self.assertEqual({field for field in form._fields
                           if getattr(form, field) != getattr(roofs, field)}, {"lantern_part"})
@@ -3320,15 +3335,15 @@ class InstalledR8e1Ktx2(SealedCompressedRelease, unittest.TestCase):
     ORIGINAL_REFUSAL = "unexpected"  # Its 64 maps are more files than the original has.
 
 
-class InstalledR8e2Ktx2(SealedCompressedRelease, unittest.TestCase):
-    VERSION = release.R8E2_KTX2
-    PACKAGE = "release-2c4e6706-r8e2"
-    LABEL = "R8E2"
+class InstalledR9Ktx2(SealedCompressedRelease, unittest.TestCase):
+    VERSION = release.R9_KTX2
+    PACKAGE = "release-2c4e6706-r9"
+    LABEL = "R9"
     ORIGINAL_REFUSAL = "unexpected"  # Its 75 maps are more files than the original has.
 
 
 class InstalledOthers(unittest.TestCase):
-    """The retired releases on disk stay distinct inputs: the installed R8e2 Version refuses them."""
+    """The retired releases on disk stay distinct inputs: the installed R9 Version refuses them."""
 
     def test_the_version_refuses_the_installed_r8e1(self):
         city = Path(os.environ.get("AETHERFALL_R8E1_CITY_DIR",
@@ -3336,7 +3351,7 @@ class InstalledOthers(unittest.TestCase):
         if not (city / release.SUMS).is_file():
             self.skipTest(f"r8e1 not installed: {city}")
         with self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
-            release.check_rc09(city, version=release.R8E2_KTX2)
+            release.check_rc09(city, version=release.R9_KTX2)
 
     def test_the_version_refuses_the_installed_retired_releases(self):
         for other in ("r4c", "r8b"):
@@ -3347,7 +3362,7 @@ class InstalledOthers(unittest.TestCase):
                 if not (city / release.SUMS).is_file():
                     self.skipTest(f"{other} not installed: {city}")
                 with self.assertRaisesRegex(ValueError, "missing water/fall"):
-                    release.check_rc09(city, version=release.R8E2_KTX2)
+                    release.check_rc09(city, version=release.R9_KTX2)
 
 
 if __name__ == "__main__":

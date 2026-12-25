@@ -2,7 +2,7 @@
 
   check_city_buildings.py audit CITY CROWNS   the 76 buildings of the 51e4bd78 control (CONTROL)
                                               against the archived building map in CROWNS
-  check_city_buildings.py canal CITY          the installed compressed R8e2 (CANAL): static
+  check_city_buildings.py canal CITY          the installed compressed R9 (CANAL): static
                                               canal surfaces closer to the flowing water than
                                               Z_FIGHT_M
 
@@ -17,7 +17,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from check_city_full_release import R8E2_KTX2, TIERS, decode, read, require, vector
+from check_city_full_release import R9_KTX2, TIERS, decode, read, require, size_limit, vector
 
 
 class Release(NamedTuple):
@@ -33,9 +33,9 @@ class Release(NamedTuple):
 CONTROL = Release("51e4bd7815ca056a58159a32fd597850a29e6a9fdc678ca3416ee07ce239ff32",
                   "a7517b233db4577be3f9af35bc6bebd793f792250412a98428e8e8643d600e68",
                   "release-51e4bd78/parts.json", 190)
-# The installed compressed R8e2, with its one flow file outside the 192 parts.
-CANAL = Release(R8E2_KTX2.pins["threshold/placement.json"], R8E2_KTX2.register,
-                "release-2c4e6706/parts.json", 192, R8E2_KTX2.pins["water/flow.glb"], 3_572_996)
+# The installed compressed R9, with its one flow file outside the 194 parts.
+CANAL = Release(R9_KTX2.pins["threshold/placement.json"], R9_KTX2.register,
+                "release-2c4e6706/parts.json", 194, R9_KTX2.pins["water/flow.glb"], 3_572_996)
 PLACEMENT = CONTROL.placement
 MAP = "7ab06633ecf502fa233f1d75ebaf53a45a0b5da939ff41d658ade2a264ae41be"
 # Two surfaces closer than this flicker against each other at the 40 m canal view.
@@ -351,7 +351,9 @@ def glb_triangles(raw, translation=(0.0, 0.0, 0.0)):
 def read_detail(city, part):
     """The detail file of `part` by exactly its registered size and SHA-256."""
     detail = part["detail"]
-    return read((city / "threshold" / detail["file"]).resolve(), detail["sha256"], detail["bytes"])
+    path = (city / "threshold" / detail["file"]).resolve()
+    name = path.relative_to(city.resolve()).as_posix()
+    return read(path, detail["sha256"], detail["bytes"], size_limit(name, R9_KTX2))
 
 
 def canal(city):

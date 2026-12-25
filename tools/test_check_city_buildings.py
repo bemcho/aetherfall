@@ -223,9 +223,9 @@ class CanalOfMovedNodes(unittest.TestCase):
 
 
 class InstalledRelease(unittest.TestCase):
-    def test_the_installed_r8e2_passes_the_canal_check(self):
+    def test_the_installed_r9_passes_the_canal_check(self):
         data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-        city = data / "aetherfall/release-2c4e6706-r8e2/city"
+        city = data / "aetherfall/release-2c4e6706-r9/city"
         if not city.is_dir():
             self.skipTest(f"private city missing: {city}")
         output = io.StringIO()
@@ -243,18 +243,18 @@ class Pins(unittest.TestCase):
         self.assertEqual(check_city_buildings.CONTROL.register_path, "release-51e4bd78/parts.json")
         self.assertEqual(check_city_buildings.CONTROL.parts, 190)
 
-    def test_the_canal_check_reads_the_installed_r8e2_ktx2_and_its_one_flow_file(self):
+    def test_the_canal_check_reads_the_installed_r9_ktx2_and_its_one_flow_file(self):
         canal = check_city_buildings.CANAL
-        self.assertEqual(canal.placement, "ed0c43de6e46db14c16c29355f07a89928bfa776c521cc3ff4de9d73bdd59a2a")
-        self.assertEqual(canal.register, "72a1aa122a9e879250a662bd2f21dba663c64ba0cbdce8e2ab517f3b889ce943")
+        self.assertEqual(canal.placement, "1568e6132b3dc9c7ca262664b122c164e4d45f6d910e87c0b40724fc5bf6505c")
+        self.assertEqual(canal.register, "66916b813f8c5b7dc93dc28ae6058d133eeabb7713a844786614653788b7279c")
         self.assertEqual(canal.register_path, "release-2c4e6706/parts.json")
-        self.assertEqual(canal.parts, 192)
+        self.assertEqual(canal.parts, 194)
         self.assertEqual((canal.flow_bytes, canal.flow),
                          (3_572_996, "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58"))
         self.assertEqual((canal.placement, canal.register, canal.flow),
-                         (full_release.R8E2_KTX2.pins["threshold/placement.json"],
-                          full_release.R8E2_KTX2.register,
-                          full_release.R8E2_KTX2.pins["water/flow.glb"]))
+                         (full_release.R9_KTX2.pins["threshold/placement.json"],
+                          full_release.R9_KTX2.register,
+                          full_release.R9_KTX2.pins["water/flow.glb"]))
         self.assertNotIn("replaced", check_city_buildings.Release._fields)
 
 
@@ -279,6 +279,21 @@ class RegisteredDetail(unittest.TestCase):
 
     def test_the_registered_bytes_are_read(self):
         self.assertEqual(self.detail(self.REGISTERED), self.REGISTERED)
+
+    def read_of_size(self, name, size):
+        """`name` as a file of `size` zero bytes, registered as it is."""
+        path = self.city / "modules/detail" / name
+        with path.open("w+b") as stream:
+            stream.truncate(size)
+            sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
+        self.part["detail"] = {"file": f"../modules/detail/{name}", "bytes": size, "sha256": sha256}
+        return len(check_city_buildings.read_detail(self.city, self.part))
+
+    def test_the_near_island_alone_may_be_larger_than_a_model_as_in_the_release_check(self):
+        larger = 128 * full_release.MIB + 1
+        self.assertEqual(self.read_of_size("island.glb", larger), larger)
+        with self.assertRaisesRegex(ValueError, "size limit"):
+            self.read_of_size("tower.glb", larger)
 
     def test_other_bytes_are_refused_without_any_replacement(self):
         changed = bytes([self.REGISTERED[0] ^ 0xff]) + self.REGISTERED[1:]
