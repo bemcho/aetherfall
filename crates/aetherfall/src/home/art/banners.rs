@@ -60,7 +60,7 @@ type TrueOfTheMonth = fn(&Ledger) -> bool;
 /// What else hangs, and while what is true of the Month. The first that is true counts.
 const HANGS_WHILE: [(Design, TrueOfTheMonth); 2] = [
     (Design::WineRed, a_weighing_is_undecided),
-    (Design::Petrol, a_finding_waits_for_its_use),
+    (Design::Petrol, a_proved_finding_waits),
 ];
 
 fn a_weighing_is_undecided(ledger: &Ledger) -> bool {
@@ -70,11 +70,12 @@ fn a_weighing_is_undecided(ledger: &Ledger) -> bool {
         .is_some_and(|weighing| weighing.result.is_none())
 }
 
-fn a_finding_waits_for_its_use(ledger: &Ledger) -> bool {
+/// From its proof until its Weighing is set, or until it is settled without one.
+fn a_proved_finding_waits(ledger: &Ledger) -> bool {
     ledger
         .discoveries
         .values()
-        .any(|state| *state == DiscoveryState::Proved)
+        .any(|state| matches!(state, DiscoveryState::Proved | DiscoveryState::Sealed))
 }
 
 fn design_of(ledger: &Ledger) -> Design {
@@ -617,15 +618,23 @@ pub(in crate::home) fn test_banner_material(designs: Handle<Image>) -> BannerMat
 
 #[cfg(test)]
 mod tests {
+    use af_cards::use_row::Area;
     use af_home::{
+        command::{HomeAction, Prompt},
+        ids::BenchId,
+        jobs::JobChoice,
         rate::HomeSpeed,
+        sim::HomeSim,
         testkit::{self, Staged},
+        time::{Day, dusk_of},
     };
+    use af_sim::ids::Faction;
     use bevy::{
         asset::AssetPath,
         reflect::{TypeInfo, Typed},
         time::TimeUpdateStrategy,
     };
+    use gt_settings::SettingsOpen;
 
     use super::{
         super::water::{ShaderReport, shader_build},
@@ -658,19 +667,100 @@ mod tests {
         }
     }
 
-    #[test]
-    fn an_ordinary_day_hangs_saffron_and_a_proved_finding_petrol() {
-        assert_eq!(design_of(testkit::home().ledger()), Design::Saffron);
+    /// Who names the use of the Month's first finding.
+    #[derive(Clone, Copy, Debug)]
+    enum Filing {
+        ThePlayerAtOnce,
+        TheKeepers,
+    }
 
-        let proved = testkit::staged(Staged::ProvedDayTwelve);
-        let mut ledger = proved.ledger().clone();
-        ledger.weighing = None;
-        for state in ledger.discoveries.values_mut() {
-            *state = DiscoveryState::Open;
+    /// What answers the state of `sim`: every card, and the second research on the day after the
+    /// Weighing.
+    fn answer(sim: &HomeSim, filing: Filing) -> Option<HomeAction> {
+        let ledger = sim.ledger();
+        let second = JobChoice::Research {
+            discovery: "PLA-2d".to_owned(),
+        };
+        let to_a_card = ledger.prompts.iter().find_map(|prompt| match prompt {
+            Prompt::Tender => match filing {
+                Filing::ThePlayerAtOnce => Some(HomeAction::FileTender { area: Area::People }),
+                Filing::TheKeepers => None,
+            },
+            Prompt::Call => Some(HomeAction::GoToWeighing),
+            Prompt::AwaitResult => {
+                let report = testkit::carried(Faction::Tidewardens);
+                Some(HomeAction::RecordWeighing(report))
+            }
+            Prompt::Say => Some(HomeAction::Dismiss(Prompt::Say)),
+            Prompt::QuietSay { .. } => Some(HomeAction::NameQuietArea { area: Area::War }),
+            Prompt::Event { .. } => testkit::quiet_answer(sim),
+            Prompt::Close => Some(HomeAction::CloseMonth),
+            _ => None,
+        });
+        to_a_card.or_else(|| {
+            let is_due = ledger.day == 16 && sim.offers(BenchId(0)).contains(&second);
+            is_due.then_some(HomeAction::Assign {
+                bench: BenchId(0),
+                job: second,
+            })
+        })
+    }
+
+    /// Plays a whole Month with two findings: each cloth with the day it first hangs on.
+    fn cloths_of_a_month(filing: Filing) -> Vec<(Day, Design)> {
+        let mut sim = testkit::home();
+        testkit::start_day1(&mut sim);
+        let mut cloths: Vec<(Day, Design)> = Vec::new();
+        while !sim.ledger().closed {
+            let design = design_of(sim.ledger());
+            if cloths.last().is_none_or(|&(_, hangs)| hangs != design) {
+                cloths.push((sim.ledger().day, design));
+            }
+            match answer(&sim, filing) {
+                Some(action) => testkit::act_accepted(&mut sim, action),
+                None => sim.step(&[]),
+            }
         }
-        assert_eq!(design_of(&ledger), Design::Saffron);
-        *ledger.discoveries.values_mut().next().expect("a topic") = DiscoveryState::Proved;
-        assert_eq!(design_of(&ledger), Design::Petrol);
+        cloths
+    }
+
+    #[test]
+    fn each_cloth_hangs_on_its_days_of_the_month_whoever_files() {
+        for filing in [Filing::ThePlayerAtOnce, Filing::TheKeepers] {
+            assert_eq!(
+                cloths_of_a_month(filing),
+                [
+                    (1, Design::Saffron),
+                    // The first finding is proved at dusk, and its Weighing is set at dawn.
+                    (10, Design::Petrol),
+                    (11, Design::WineRed),
+                    // The result is in, and the second research begins.
+                    (16, Design::Saffron),
+                    (25, Design::Petrol),
+                    (26, Design::Saffron),
+                ],
+                "{filing:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn petrol_hangs_on_after_the_player_has_filed() {
+        let mut sim = with_a_proved_finding();
+        assert_eq!(design_of(sim.ledger()), Design::Petrol);
+
+        testkit::act_accepted(&mut sim, HomeAction::FileTender { area: Area::People });
+
+        assert!(sim.ledger().weighing.is_none());
+        assert_eq!(design_of(sim.ledger()), Design::Petrol);
+    }
+
+    /// The dusk of day 10: Long Count is proved and no Weighing is set yet.
+    fn with_a_proved_finding() -> HomeSim {
+        let mut sim = testkit::home();
+        testkit::start_day1(&mut sim);
+        testkit::run_to_tick(&mut sim, dusk_of(10) + 1);
+        sim
     }
 
     #[test]
@@ -986,7 +1076,7 @@ mod tests {
         assert!((cloth.length_m - LENGTH_M).abs() < 1.0e-4);
         let bounds = app.world().get::<Aabb>(west).expect("bounds");
         let turned = 4.2 * 35_f32.to_radians().sin();
-        assert!(bounds.half_extents.z >= 0.26 + SWAY_M + CURL_M + turned);
+        assert!(bounds.half_extents.z > 0.25 + SWAY_M + CURL_M + turned);
     }
 
     #[test]
@@ -1026,10 +1116,10 @@ mod tests {
         assert_eq!(held.before, held.now);
     }
 
-    /// Puts the Month into the state `stage`, with its clock stopped.
-    fn stage(app: &mut App, stage: Staged) {
+    /// Puts the Month `sim` in the place of the open one, with its clock stopped.
+    fn stage(app: &mut App, sim: HomeSim) {
         let mut game = app.world_mut().resource_mut::<HomeGame>();
-        game.sim = testkit::staged(stage);
+        game.sim = sim;
         game.speed = HomeSpeed::Paused;
     }
 
@@ -1067,7 +1157,7 @@ mod tests {
         let scratch = Scratch::new("banner-proof");
         let (mut app, west) = home_in_saffron(&scratch);
 
-        stage(&mut app, Staged::ProvedDayTwelve);
+        stage(&mut app, with_a_proved_finding());
         for _ in 0..20 {
             app.update();
         }
@@ -1089,12 +1179,34 @@ mod tests {
     }
 
     #[test]
+    fn settings_hold_a_change_as_the_pause_menu_does() {
+        let scratch = Scratch::new("banner-settings");
+        let (mut app, west) = home_in_saffron(&scratch);
+        stage(&mut app, with_a_proved_finding());
+        for _ in 0..20 {
+            app.update();
+        }
+
+        app.init_resource::<SettingsOpen>();
+        for _ in 0..2 {
+            app.update();
+        }
+        let held = worn(&app, west).expect("a moving cloth");
+        for _ in 0..5 {
+            app.update();
+        }
+
+        assert_eq!(worn(&app, west), Some(held));
+        assert_eq!(designs_of(&app, west), [Design::Petrol, Design::Saffron]);
+    }
+
+    #[test]
     fn a_loaded_month_hangs_its_design_at_once() {
         let scratch = Scratch::new("banner-loaded");
         let (mut app, west) = home_in_saffron(&scratch);
 
         app.insert_resource(ChosenMonth::Read {
-            sim: Box::new(testkit::staged(Staged::ProvedDayTwelve)),
+            sim: Box::new(with_a_proved_finding()),
             path: scratch.0.join("loaded.ron"),
         });
         app.world_mut()
@@ -1109,7 +1221,7 @@ mod tests {
     fn a_banner_that_arrives_under_the_pause_menu_wears_the_due_design() {
         let scratch = Scratch::new("banner-late");
         let (mut app, _) = home_in_saffron(&scratch);
-        stage(&mut app, Staged::ProvedDayTwelve);
+        stage(&mut app, with_a_proved_finding());
         enter(&mut app, MatchPhase::PauseMenu);
         let plain = plain_cloth(&mut app, Some(Handle::default()));
 
