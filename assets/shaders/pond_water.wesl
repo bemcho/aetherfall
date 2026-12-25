@@ -175,10 +175,10 @@ fn surface_tilt(at: vec2<f32>, across: vec2<f32>, down: vec2<f32>) -> SurfaceTil
 // patches wander downwind.
 fn gust_at(at: vec2<f32>) -> f32 {
     let place = at * wave_frame(pond.downwind);
-    let moved = 2.0 * PI * pond.gusts;
-    let sum = sin(dot(place, GUST_WAVE_1) - moved.x)
-        + sin(dot(place, GUST_WAVE_2) - moved.y)
-        + sin(dot(place, GUST_WAVE_3) - moved.z);
+    let phase = 2.0 * PI * pond.gusts;
+    let sum = sin(dot(place, GUST_WAVE_1) - phase.x)
+        + sin(dot(place, GUST_WAVE_2) - phase.y)
+        + sin(dot(place, GUST_WAVE_3) - phase.z);
     return smoothstep(-0.4, 1.4, sum);
 }
 

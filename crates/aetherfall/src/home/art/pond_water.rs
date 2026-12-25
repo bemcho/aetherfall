@@ -10,7 +10,8 @@
 //!   Only its strength and colours are chosen by eye.
 //! - **The breeze.** Small waves travel with the wind of the plants, in gusts that wander over the
 //!   pond, and stay low at the rim. The breeze goes to and fro between a light and a lively one by
-//!   itself ([`SPELLS_S`]), in the water's own time, which Reduce Motion and the pause hold.
+//!   itself ([`SPELLS_S`]), in the water's own time, which Reduce Motion, the Pause menu and
+//!   Settings hold.
 //! - **A broken shader** gives the ponds their plain material back, with one warning.
 //! - **`gt_*`.** None fits: the template has no water.
 
@@ -145,11 +146,12 @@ struct Pond {
     lamp: Option<Vec3>,
 }
 
-/// The water's own time: it stands while Reduce Motion is on or the game is paused.
+/// The water's own time: it stands while Reduce Motion is on and while the Pause menu or Settings
+/// is open.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
 struct PondClock {
-    /// How long the ponds have moved: where the breeze is in its rhythm.
-    moved: Duration,
+    /// How long the water has run: where the breeze is in its rhythm.
+    running: Duration,
     /// The way the breeze has carried the water, as the time a light breeze needs for it. It is
     /// summed frame by frame: the whole time at today's speed would throw the pattern.
     carried: Duration,
@@ -157,21 +159,21 @@ struct PondClock {
 
 impl PondClock {
     fn advance(&mut self, step: Duration) {
-        self.moved += step;
+        self.running += step;
         // Higher waves are longer, and longer waves run faster, by the square root.
         let pace = f64::from(self.breeze()).sqrt();
         self.carried += step.mul_f64(pace);
     }
 
     fn breeze(self) -> f32 {
-        breeze_after(self.moved)
+        breeze_after(self.running)
     }
 }
 
-/// The breeze on the ponds after they have moved for `moved`. The waves' height grows with it.
-fn breeze_after(moved: Duration) -> f32 {
+/// The breeze on the ponds after the water has run for `running`. The waves' height grows with it.
+fn breeze_after(running: Duration) -> f32 {
     let round_s: f64 = SPELLS_S.iter().map(|(stay, change)| stay + change).sum();
-    let mut into_s = moved.as_secs_f64() % round_s;
+    let mut into_s = running.as_secs_f64() % round_s;
     for (spell, &(stay_s, change_s)) in SPELLS_S.iter().enumerate() {
         if into_s < stay_s + change_s {
             let (from, to) = if spell.is_multiple_of(2) {
@@ -484,7 +486,9 @@ mod tests {
     use bevy::{
         asset::AssetPath,
         reflect::{TypeInfo, Typed},
+        time::TimeUpdateStrategy,
     };
+    use gt_settings::OpenSettings;
 
     use std::{f32::consts::SQRT_2, time::Instant};
 
@@ -497,6 +501,7 @@ mod tests {
             live_home_app,
             tests::{add_headless_visibility, stand_the_clock_at, store_the_golden_light},
         },
+        pause::MatchPhase,
         tests::Scratch,
     };
 
@@ -504,12 +509,13 @@ mod tests {
     const NIGHT: HomeTick = 200;
     const WEST: &str = "rc-50-west-stair-lantern";
     const EAST: &str = "rc-58-east-stair-lantern";
+    const FRAME: Duration = Duration::from_millis(16);
 
-    /// The clock of ponds that have moved for `span`.
+    /// The clock of water that has run for `span`.
     fn clock_after(span: Duration) -> PondClock {
         const STEP: Duration = Duration::from_millis(100);
         let mut clock = PondClock::default();
-        while clock.moved < span {
+        while clock.running < span {
             clock.advance(STEP);
         }
         clock
@@ -736,7 +742,7 @@ mod tests {
         const STEEPEST_PER_S: f32 = 1.5 / 15.0;
         const ROUNDING: f32 = 1.0e-6;
         let mut clock = PondClock {
-            moved: LATE,
+            running: LATE,
             carried: LATE,
         };
         let mut before = moved_water(clock);
@@ -754,24 +760,69 @@ mod tests {
             ] {
                 assert!(now.min_element() >= 0.0 && now.max_element() <= 1.0);
                 // The way round one repeat from the frame before.
-                let moved = (now - before + Vec3::splat(0.5)).map(|part| part.rem_euclid(1.0))
+                let way = (now - before + Vec3::splat(0.5)).map(|part| part.rem_euclid(1.0))
                     - Vec3::splat(0.5);
                 // No slower than in a light breeze, no faster than in a lively one.
                 let light = Vec3::from_array(per_s.map(|speed| speed as f32)) * seconds;
-                assert!(moved.cmpge(light - ROUNDING).all(), "{moved} {light}");
-                assert!(
-                    moved.cmple(light * SQRT_2 + ROUNDING).all(),
-                    "{moved} {light}"
-                );
+                assert!(way.cmpge(light - ROUNDING).all(), "{way} {light}");
+                assert!(way.cmple(light * SQRT_2 + ROUNDING).all(), "{way} {light}");
             }
             before = now;
         }
-        assert!(clock.moved >= LATE + HOUR);
+        assert!(clock.running >= LATE + HOUR);
+    }
+
+    #[test]
+    fn a_breeze_carries_the_water_at_the_liked_speed() {
+        // In the middle of the first light stay and of the first lively one.
+        for (after_s, pace) in [(10, 1.0), (100, std::f64::consts::SQRT_2)] {
+            let before = clock_after(Duration::from_secs(after_s));
+            let mut now = before;
+
+            now.advance(FRAME);
+
+            let added = now.carried - before.carried;
+            let liked = FRAME.mul_f64(pace);
+            assert!(
+                added.abs_diff(liked) <= Duration::from_nanos(1),
+                "{added:?} {liked:?}"
+            );
+        }
+    }
+
+    /// Whether the water's clock goes on over the next frame.
+    fn water_runs(app: &mut App) -> bool {
+        let before = *app.world().resource::<PondClock>();
+        app.update();
+        *app.world().resource::<PondClock>() != before
+    }
+
+    fn enter(app: &mut App, phase: MatchPhase) {
+        app.world_mut()
+            .resource_mut::<NextState<MatchPhase>>()
+            .set(phase);
+        app.update();
+    }
+
+    #[test]
+    fn the_pause_menu_and_settings_each_hold_the_water() {
+        let scratch = Scratch::new("pond-water-held");
+        let mut app = home(&scratch);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        assert!(water_runs(&mut app), "nothing is open");
+
+        enter(&mut app, MatchPhase::PauseMenu);
+        assert!(!water_runs(&mut app), "the Pause menu is open");
+        enter(&mut app, MatchPhase::Running);
+        assert!(water_runs(&mut app), "the Pause menu is closed");
+
+        app.world_mut().write_message(OpenSettings);
+        app.update();
+        assert!(!water_runs(&mut app), "Settings is open");
     }
 
     #[test]
     fn reduce_motion_holds_the_water_and_the_breeze_and_they_go_on_from_there() {
-        const FRAME: Duration = Duration::from_millis(16);
         // In the middle of the first change.
         let held = clock_after(Duration::from_secs(60));
         let mut app = App::new();
@@ -792,7 +843,7 @@ mod tests {
         app.world_mut().resource_mut::<ReduceMotion>().setting = false;
         app.update();
         let now = *app.world().resource::<PondClock>();
-        assert_eq!(now.moved, held.moved + FRAME);
+        assert_eq!(now.running, held.running + FRAME);
         assert!(now.carried > held.carried + FRAME);
         assert!(now.carried < held.carried + FRAME.mul_f64(SQRT_2.into()));
     }
