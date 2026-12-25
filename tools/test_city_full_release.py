@@ -3127,13 +3127,19 @@ class StairLanterns(RoofedCity):
                                     lambda nodes, change=change: nodes[0].update(change))
 
     def test_a_quaternion_and_its_negative_are_one_turn(self):
-        nodes = lantern_nodes("detail")
-        nodes[0]["rotation"] = [0, -1, 0, 0]
-        pinned = self.build_lanterns(lantern_tiers() | {"detail": lantern_glb(nodes)})
-        # The distance model still turns the bracket by the quaternion's negative.
-        self.assertEqual(self.check_draft(), pinned.sums)
+        for turn in (AHEAD, QUARTER, HALF, [0, -1, 0, 0]):
+            tiers = {}
+            for tier, sign in zip(release.TIERS, (1, -1)):
+                nodes = lantern_nodes(tier)
+                for node in nodes:
+                    if node["name"].endswith("-03"):
+                        node["rotation"] = [sign * value for value in turn]
+                tiers[tier] = lantern_glb(nodes)
+            with self.subTest(turn=turn):
+                places = [release.lantern_places(tiers[tier], tier) for tier in release.TIERS]
+                self.assertEqual(*places)
 
-    def test_rounding_parts_neither_the_levels_of_a_lantern_nor_its_tiers(self):
+    def test_levels_that_differ_by_rounding_stand_as_one_in_both_tiers(self):
         """Lantern 03 has no bracket, so its own levels are what the tiers compare."""
         for case, turns in (("half round", ((1, 6e-17), (1, -6e-17), (1, 0))),
                             ("ahead", ((1e-9, 1), (-1e-9, 1), (0, 1)))):
@@ -3151,10 +3157,10 @@ class StairLanterns(RoofedCity):
                 self.assertEqual(self.check_draft(), pinned.sums)
 
     def test_the_place_of_a_bracket_among_the_nodes_does_not_matter(self):
-        nodes = lantern_nodes("detail")
-        nodes[0]["rotation"] = [0, 1, 0, 1e-9]
-        pinned = self.build_lanterns(
-            lantern_tiers() | {"detail": lantern_glb([*nodes[1:], nodes[0]])})
+        near, far = lantern_nodes("detail"), lantern_nodes("distance")
+        near[0]["rotation"] = far[0]["rotation"] = [0, 1, 0, 1e-9]
+        pinned = self.build_lanterns({"detail": lantern_glb([*near[1:], near[0]]),
+                                      "distance": lantern_glb(far)})
         self.assertEqual(self.check_draft(), pinned.sums)
 
     def test_a_leaning_lantern_is_refused(self):
@@ -3178,6 +3184,14 @@ class StairLanterns(RoofedCity):
     def test_a_node_places_the_mesh_of_its_name(self):
         self.refuse_changed("stair-lantern-near-01: does not place the mesh of its name",
                             lambda nodes: nodes[1].update(mesh=POSTED[2]))
+
+    def test_every_lantern_stands_in_the_default_scene(self):
+        nodes = lantern_nodes("detail")
+        meshes = sorted({node["mesh"] for node in nodes})
+        nodes = [dict(node, mesh=meshes.index(node["mesh"])) for node in nodes]
+        hidden = positioned(1, mesh_names=meshes, nodes=nodes,
+                            scenes=[{"nodes": list(range(len(nodes) - 1))}])
+        self.refuse_lanterns("default scene", lantern_tiers() | {"detail": hidden})
 
     def test_two_meshes_of_one_name_are_refused(self):
         tiers = lantern_tiers()

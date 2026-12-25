@@ -638,6 +638,13 @@ def turned_boxes(doc, name, kind, houses):
     return [box for index in scene_nodes(doc) for box in stood_boxes(doc, index)]
 
 
+def upright_turn(up, w):
+    """The angle of a quaternion about the upright axis, the same for its negative."""
+    if (w, up) < (0, 0):
+        up, w = -up, -w
+    return 2 * math.atan2(up, w)
+
+
 def lantern_stand(node, label):
     """Where a node stands, its turn about the upright axis in radians and its size."""
     require(set(node) == {"name", "mesh", "translation", "rotation", "scale"},
@@ -652,7 +659,7 @@ def lantern_stand(node, label):
     low, high = LANTERN_SIZES
     require(size[0] == size[1] == size[2] and low <= size[0] <= high,
             f"{label}: not one size from {low} to {high}")
-    return tuple(node["translation"]), 2 * math.atan2(turn[1], turn[3]), size[0]
+    return tuple(node["translation"]), upright_turn(turn[1], turn[3]), size[0]
 
 
 def half_turned(stand):
