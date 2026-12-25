@@ -2048,8 +2048,9 @@ mod tests {
             add_faces(&bytes, placed, &turning, &mut faces).unwrap();
             nodes.extend(turning_nodes(&bytes, placed, &turning));
         }
-        // Both halls' 13 parts, the sphere's three rings and its cage.
-        assert_eq!(nodes.len(), 30, "turning nodes");
+        // Both halls' 13 parts, the sphere's four rings, its sun and its cage. What rides on a ring
+        // is read with it.
+        assert_eq!(nodes.len(), 32, "turning nodes");
         let map = HeightMap::of(&faces, &[]).unwrap();
         for (axis, origin, faces) in nodes {
             for turn in a_whole_turn(*axis, 15) {
