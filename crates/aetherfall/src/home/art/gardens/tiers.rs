@@ -17,8 +17,8 @@
 //!
 //! Low and High count these pixels in a picture of 720 lines, whatever the screen. Ultra counts them
 //! in the picture really drawn ([`ViewLines`]), draws the close mesh over [`CLOSE_PX`], and places
-//! no quick switch near a distance the close views look from ([`CLOSE_VIEWS_M`]). A slow one is wider
-//! than the way between two of those views: at 40 m a small cypress is about to end its change.
+//! no quick switch near a distance the close views look from ([`CLOSE_VIEWS_M`]). A slow one may come
+//! near one: a small cypress has just ended its change at 40 m.
 
 use std::{f32::consts::FRAC_PI_4, ops::Range};
 
@@ -45,11 +45,11 @@ const CLOSE_PX: f32 = 175.0;
 /// The same for a plant whose detail mesh looks different from its close mesh
 /// ([`Finest::CloseForLonger`]): it switches only when it is smaller on the screen.
 const CLOSE_FOR_LONGER_PX: f32 = 80.0;
-/// The same for a close mesh made for near views ([`Finest::CloseOnlyNear`]), and the least distance
-/// of the middle of its change, however small its plant or the picture is. In a picture of 2160 lines a
-/// plant of 16 m gives way there, one of 23 m at 49 m and one of 32 m at 70 m. The owner chose these
-/// distances from pictures.
+/// The same for a close mesh made for near views ([`Finest::CloseOnlyNear`]). In a picture of 2160
+/// lines a plant of 16 m gives way at 35 m, one of 22 m at 49 m and one of 32 m at 70 m. The owner
+/// chose these distances from pictures.
 const CLOSE_ONLY_NEAR_PX: f32 = 1200.0;
+/// The least distance of the middle of that change, however small the plant or the picture is.
 const CLOSE_ONLY_NEAR_AT_LEAST_M: f32 = 34.8;
 /// The metres over which a close mesh made for near views gives way. Its leaves look so different
 /// from the detail mesh's that a quick change shows. The plant's shadow has to change along with the

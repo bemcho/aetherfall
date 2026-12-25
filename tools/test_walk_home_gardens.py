@@ -43,6 +43,8 @@ VIEWS = {
 # there: tall enough for Ultra to draw every one from its close mesh.
 EXCHANGE = ((368, 31), 0, 50, 40.0)
 EXCHANGE_PLANT_HEIGHT = 20.0
+# The species around the views. Not the cypress: at the East Exchange its close mesh has given way.
+VIEWED_SPECIES = "dandelion"
 # Where the test's plants stand around each focus, in metres east and south.
 AROUND = tuple(product((-6, -2, 2, 6), (-4, 0, 4)))
 # Every picture run of the walk, in order, with its window and whether things move in it.
@@ -430,7 +432,7 @@ def plants_around_the_views():
     plants = []
     for view, ((east, south), *_) in (VIEWS | {"exchange": EXCHANGE}).items():
         for index, (across, down) in enumerate(AROUND):
-            record = plant(f"{view}-{index}", "cypress", east + across)
+            record = plant(f"{view}-{index}", VIEWED_SPECIES, east + across)
             tall = {"height": EXCHANGE_PLANT_HEIGHT} if view == "exchange" else {}
             plants.append(record | {"south": south + down} | tall)
     return plants
@@ -848,16 +850,17 @@ class WalkHomeGardens(GardensTree):
 
 
 def add_close_meshes(release):
-    """Gives every cypress of the release a close mesh, as a release of three tiers has them."""
-    release.write("species/close/cypress.glb",
+    """Gives the plants around the views a close mesh, as a release of three tiers has them."""
+    release.write(f"species/close/{VIEWED_SPECIES}.glb",
                   glb(("POSITION", "NORMAL", "TEXCOORD_0", "TEXCOORD_1", "COLOR_0")))
 
     def change(value):
         value["tiers"] = ["close", "detail", "distance"]
-        value["species"]["cypress"]["close"] = value["species"]["cypress"]["detail"]
-        cypresses = [record for record in value["plants"] if record["species"] == "cypress"]
-        value["counts"]["close"] = {"cypress": len(cypresses)}
-        for record in cypresses:
+        meshes = value["species"][VIEWED_SPECIES]
+        meshes["close"] = meshes["detail"]
+        viewed = [record for record in value["plants"] if record["species"] == VIEWED_SPECIES]
+        value["counts"]["close"] = {VIEWED_SPECIES: len(viewed)}
+        for record in viewed:
             record["elevation"]["close"] = record["elevation"]["detail"]
             record["scale"]["close"] = record["scale"]["detail"]
         value["diffuse_transmission"] = {"cypress": 0.085, "dandelion": 0}
@@ -1016,25 +1019,30 @@ class TheWalksViews(unittest.TestCase):
     def test_close_plants_are_looked_for_as_the_game_ranges_them(self):
         judge = the_walks_judge()
         ranging = TIERS_RS.read_text()
-        for name in ("CLOSE_PX", "CLOSE_ONLY_NEAR_PX", "SWITCH_MARGIN"):
+        for name in ("CLOSE_PX", "CLOSE_ONLY_NEAR_PX", "CLOSE_ONLY_NEAR_AT_LEAST_M",
+                     "SLOW_CHANGE_M", "SWITCH_MARGIN"):
             found = re.search(rf"const {name}: f32 = ([\d.]+);", ranging)
             self.assertEqual(float(found[1]), judge[name], name)
-        nearer = re.search(r"const DETAIL_MESH_HOLDS_NEARER: \[&str; \d+\] = \[([^\]]*)\];",
+        nearer = re.search(r"const CLOSE_MESH_FOR_NEAR_VIEWS: \[&str; \d+\] = \[([^\]]*)\];",
                            PLANTING_RS.read_text())
         self.assertEqual(tuple(re.findall(r'"([^"]+)"', nearer[1])),
-                         judge["DETAIL_MESH_HOLDS_NEARER"])
+                         judge["CLOSE_MESH_FOR_NEAR_VIEWS"])
         self.assertEqual(judge["VIEWS"]["exchange"], EXCHANGE)
 
     def test_a_close_plant_is_looked_for_as_far_as_its_kind_keeps_the_close_mesh(self):
         judge = the_walks_judge()
-        # In the walk's 720 lines a plant of 4 m has 175 of them at 19.9 m and 300 at 11.6 m.
-        for species, metres, close in (("olive", 19.0, True), ("olive", 20.0, False),
-                                       ("cypress", 11.0, True), ("cypress", 12.0, False)):
-            plant = {"species": species, "radius": 1.0, "height": 4.0,
+        # In the walk's 720 lines a plant of 4 m has 175 of them at 19.9 m, and a cypress of 64 m
+        # has 1200 at 46.4 m. A cypress of 4 m has them nearer than 34.8 m, where its change is
+        # half way at the least. Both begin it 5 m before.
+        for species, height, metres, close in (
+                ("olive", 4.0, 19.0, True), ("olive", 4.0, 20.0, False),
+                ("cypress", 4.0, 29.7, True), ("cypress", 4.0, 29.9, False),
+                ("cypress", 64.0, 41.0, True), ("cypress", 64.0, 42.0, False)):
+            plant = {"species": species, "radius": 1.0, "height": height,
                      "east": 0.0, "south": 0.0, "elevation": {"close": 0.0}}
             camera = SimpleNamespace(eye=(metres, city_projection.CITY_ROOT_M, 0.0),
                                      focal=1 / math.tan(math.radians(22.5)))
-            with self.subTest(species=species, metres=metres):
+            with self.subTest(species=species, height=height, metres=metres):
                 self.assertEqual(judge["drawn_from_close"](camera, plant), close)
 
     def test_the_judged_views_are_the_games_stops(self):
