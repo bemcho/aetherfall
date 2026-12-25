@@ -10,7 +10,7 @@
 # their Original picture by no more than still noise and a margin (LIGHT_RETURN_MEAN_MAX below).
 # Step 2c adds the place names over the new city (L shows and hides them, owner decision 2026-12-18).
 # Run 1 starts with --rock-city on the owner's local city folder and fails unless the log says
-# "New Rock City shown: 191 parts". It takes sixteen pictures at 1280x720, the game window's settings
+# "New Rock City shown: 194 parts". It takes sixteen pictures at 1280x720, the game window's settings
 # default (the walker's -S sizes the display, not the window, as in walk_rock_preview.sh): the opening
 # view (970 m) with the names, the opening view with L pressed (the names off; L is pressed again before
 # the next picture) and the three lights of the opening view (-dawn, -night, -original-again), 222 m
@@ -122,7 +122,7 @@ size=1280x720
 # only moves forward, so one wait for either stands twice. It also ends on the two warnings that
 # there is no map; check_evidence fails on them.
 map_line='Home\scamera\smap:\s(?:[0-9]+\striangles|not\smade|the\sroof\sboxes\sstay)'
-shown_or_map='waitlog:(?:(?:^|:\s)New\sRock\sCity\sshown:\s191\sparts$|'"$map_line"'):300'
+shown_or_map='waitlog:(?:(?:^|:\s)New\sRock\sCity\sshown:\s194\sparts$|'"$map_line"'):300'
 ready_or_map='waitlog:(?:(?:^|:\s)Home:\snew\scity\sready$|'"$map_line"'):60'
 city_steps="$shown_or_map $shown_or_map"'
 at:640:360 sleep:1 shot:city-opening
@@ -153,9 +153,11 @@ at:900:420 drag:3:0:280:0.3 at:900:420 drag:3:0:280:0.3 at:900:420 drag:3:0:280:
 at:900:420 drag:3:0:-280:0.3 at:900:420 drag:3:0:-280:0.3 at:900:420 drag:3:0:-280:0.3 sleep:1 shot:labels-low
 at:900:420 drag:3:0:200:0.3 at:640:360 scroll:7 sleep:1 shot:labels-222m
 scroll:-36 sleep:1 shot:labels-2400m'
+# The F3 preview has no loading cover: for some seconds roofs are black and names have no plates.
+# Eight seconds let it finish before the first picture.
 preview_steps="$ready_or_map $ready_or_map"'
 key:F3:0.2 waitlog:(?:^|:\s)Home\sview:\sRock\sCity\sat\stick\s[0-9]+\shash\s[0-9a-f]{16}$:60
-sleep:2 shot:city-preview
+sleep:8 shot:city-preview
 key:L:0.2 sleep:1 shot:city-preview-names-off
 key:L:0.2 sleep:1
 at:640:360 scroll:7 sleep:1 shot:city-preview-222m
@@ -267,8 +269,8 @@ LIGHT_PICTURES = (
     ("city-40m", "city-40m-dawn"),
     ("city-orbit", "city-orbit-dawn"),
 )
-LOADING = "New Rock City checked: 191 parts, loading"
-SHOWN = "New Rock City shown: 191 parts"
+LOADING = "New Rock City checked: 194 parts, loading"
+SHOWN = "New Rock City shown: 194 parts"
 HOME_SHOWN = r"Home shown after \d+ ms"
 LIVE_VIEW = r"Home view: live Home at tick \d+ hash [0-9a-f]{16}"
 ROCK_VIEW = r"Home view: Rock City at tick \d+ hash [0-9a-f]{16}"
@@ -535,7 +537,7 @@ visit city-visit "$city_steps" --rock-city
 visit city-preview "$preview_steps"
 visit city-missing "$missing_steps" --rock-city
 
-printf '%s\n' 'Rock City opened with 191 parts. F2 showed the district blocks and hid them again, and F4 cycled the light.' \
+printf '%s\n' 'Rock City opened with 194 parts. F2 showed the district blocks and hid them again, and F4 cycled the light.' \
     'In both the opening preview and F3, L hid all thirteen names; no district name was shown.' \
     'Both walked the names at five poses (labels-*); the game counted every name in the picture placed, none overlapping. Check the labels-* pictures.' \
     'F3 switched live Home to Rock City. The wheel and right-drag moved the view through 222 m, 40 m, 2,400 m and orbit.' \

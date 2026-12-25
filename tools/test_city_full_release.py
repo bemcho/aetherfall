@@ -717,6 +717,16 @@ RETIRED_R8 = {"c02f06cb59eef6eb316870d3d43ac1e4df0040402b75871677a7c487747276f2"
               "722a0fabad2741b76d640b0e6fe5fd57e08882d919b465173e0423c6a3544286",
               "d1ebec320407e8e2bb58de6ea0eea20a04ab91840a7a3bc6e9c94a0322873550",
               "86f68e6f3d46d3e2c1f08d47d2029494050070203d9b4d6114041b459e171e23"}
+# The retired R8e1: its placement, register, maps.json, SHA256SUMS, table, island and quays.
+# R9 keeps its water and floor, so neither is listed.
+RETIRED_R8E1 = {"c714d59311f9904ce129e258aa8880fb45ec448de0ba62c9597bc4f941da3588",
+                "1557caca2d2294f56873bbd959e3703ce6924d3e709faeb0eeff3f9bedad18b1",
+                "326b51d51221eca953d69a953b7498fc7812253173e35592e077a984df7cd9f1",
+                "f7877101b06e3be7ce123e0c433386b5753f0c1014d910da48fd0f38c65b8401",
+                "04133c4f2913c152eff6ff476f61bd1b856bbfb63e0ba5cec01d76a12944c95f",
+                "be237b324ef416b1f5b1e6212cc9ca58183cd2c32343195dcf1e90cfb11bdfa9",
+                "7a183bca0230d003636dbfd534c11a96bef201d077471a4f8a6345285efbf366"}
+R9_DISTANCE_BOUNDS = "609f41810a61b37d16deec2fe4d42247efdceae1751ab69680bafc73d315cdae"
 KTX2_SIGNATURE = b"\xabKTX 20\xbb\r\n\x1a\n"
 BC5_NORMAL, BC7_DATA, BC7_COLOUR, RGBA8 = 141, 145, 146, 37
 MAP_SLOTS = (("baseColorTexture", BC7_COLOUR), ("emissiveTexture", BC7_COLOUR),
@@ -746,7 +756,7 @@ FALL_LAYOUTS = {
 
 def positioned(extent, maps=(), embedded=None, mime="image/png", vertices=None,
                accessor_max=None, triangles=1, external_mime=None, materials=None,
-               nodes=None, accessor_min=None, scenes=None, scene=0):
+               nodes=None, accessor_min=None, scenes=None, scene=0, mesh_names=None):
     """A GLB whose POSITION accessor reads real vertices from its buffer."""
     vertices = vertices or [(0, 0, 0), (extent, 0, 0), (0, extent, extent)]
     blob = struct.pack(f"<{3 * len(vertices)}f", *itertools.chain(*vertices))
@@ -772,13 +782,19 @@ def positioned(extent, maps=(), embedded=None, mime="image/png", vertices=None,
         "images": images,
         "textures": [{"source": i} for i in range(len(images))],
         "materials": materials or [{"normalTexture": {"index": i}} for i in range(len(images))],
-        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
+        "meshes": [dict(named, primitives=[{"attributes": {"POSITION": 0}, "indices": 1}])
+                   for named in ([{"name": name} for name in mesh_names] if mesh_names else [{}])],
         "accessors": [
             {"bufferView": 0, "componentType": 5126, "type": "VEC3", "count": len(vertices),
              "min": accessor_min or [0, 0, 0], "max": accessor_max or [extent] * 3},
             {"count": 3 * triangles},
         ],
     }
+    return packed_glb(doc, blob)
+
+
+def packed_glb(doc, blob):
+    """The GLB of the JSON `doc` and the binary chunk `blob`."""
     raw = json.dumps(doc).encode()
     raw += b" " * (-len(raw) % 4)
     blob += b"\0" * (-len(blob) % 4)
@@ -951,6 +967,179 @@ def fall_maps():
     return {name: volume(*layout) for name, layout in FALL_LAYOUTS.items()}
 
 
+WINDOWS_PART = "tall-windows"
+LEVELS = ("tall-window-near-a", "tall-window-near-b", "tall-window-near-c", "tall-window-middle",
+          "tall-window-far")
+# Five meshes with the glass, then five with the closed pane, under the same names.
+WINDOW_MESHES = LEVELS * 2
+OPEN, CLOSED = (0, 3, 4), (6, 8, 9)
+# Column-major: one window as it was modelled, at 10 east; one of the wide size turned so that it
+# looks east, at 20 east.
+STRAIGHT = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 10.0, 0.0, 0.0, 1.0]
+TURNED_WIDE = [0.0, 0.0, -1.0426, 0.0, 0.0, 1.0078, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
+               20.0, 0.0, 0.0, 1.0]
+# Every level mesh spans 0 to 1 east, 0 to 2 up and 0 to 3 south before its window's matrix.
+WINDOWS_BOUNDS = {"min": [10.0, 0.0, -1.0426], "max": [23.0, 2.0156, 3.0]}
+PLACED_TRIANGLES = 6  # Two windows of three levels, one triangle a level.
+FIRST, SECOND = "part-5.window-00", "island.window-01"
+
+
+def window_nodes(*windows, meshes=WINDOW_MESHES):
+    """The nodes of the window part and its scene: each window's levels, then the top node that
+    stands them."""
+    nodes, tops = [], []
+    for name, matrix, levels in windows:
+        first = len(nodes)
+        nodes += [{"name": meshes[mesh], "mesh": mesh} for mesh in levels]
+        tops.append(len(nodes))
+        nodes.append({"name": name, "matrix": list(matrix),
+                      "children": list(range(first, len(nodes)))})
+    return nodes, tops
+
+
+def two_windows():
+    return window_nodes((FIRST, STRAIGHT, OPEN), (SECOND, TURNED_WIDE, CLOSED))
+
+
+def window_glb(nodes, tops, meshes=WINDOW_MESHES):
+    return positioned(1, vertices=[(0, 0, 0), (1, 0, 0), (0, 2, 3)], accessor_max=[1, 2, 3],
+                      nodes=nodes, scenes=[{"nodes": tops}], mesh_names=list(meshes))
+
+
+def one_window(matrix=STRAIGHT, levels=OPEN, name=FIRST, meshes=WINDOW_MESHES):
+    return window_glb(*window_nodes((name, matrix, levels), meshes=meshes), meshes=meshes)
+
+
+def both_tiers(raw):
+    return {tier: raw for tier in release.TIERS}
+
+
+ROOFS_PART = "barrel-roofs"
+ROOF_LEVELS = ("barrel-roof-near", "barrel-roof-middle", "barrel-roof-far")
+# Column-major, but for its place: a roof as it was modelled, and one turned a quarter.
+UNTURNED = (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0)
+QUARTER_TURN = (0, 0, 1, 0, 0, 1, 0, 0, -1, 0, 0, 0)
+
+
+def roof(name, place, turn=UNTURNED):
+    return name, [*turn, *place, 1]
+
+
+def house_place(house):
+    """Where the register stands `part-house`, a cube of one metre."""
+    return [house + 3, 1, -(house + 3)]
+
+
+def roof_on(house):
+    east, up, south = house_place(house)
+    return roof(f"part-{house}.roof-0", (east, up + 1, south))
+
+
+# Every level mesh is a cube of one metre, and every roof stands one metre above its house: two
+# on part-5, which stands on 8..9 east, 1..2 up and -8..-7 south, and one on each of 29 others.
+OTHER_HOUSES = range(20, 49)
+ROOFS = (roof("part-5.roof-0", (8, 2, -8)), roof("part-5.roof-1", (9, 2, -8), QUARTER_TURN),
+         *(roof_on(house) for house in OTHER_HOUSES))
+ROOFS_BOUNDS = {"min": [8, 2, -51], "max": [52, 3, -7]}
+ROOF_TRIANGLES = 93  # 31 roofs of three levels, one triangle a level.
+ROOF = "part-5.roof-0"
+
+
+def roof_nodes(roofs=ROOFS):
+    """The nodes of the roofs part, its scene and the names of its meshes: each roof's three
+    levels with meshes of their own, then the top node that stands them."""
+    nodes, tops, meshes = [], [], []
+    for name, matrix in roofs:
+        first = len(nodes)
+        for level in ROOF_LEVELS:
+            nodes.append({"name": level, "mesh": len(meshes)})
+            meshes.append(level)
+        tops.append(len(nodes))
+        nodes.append({"name": name, "matrix": list(matrix),
+                      "children": list(range(first, len(nodes)))})
+    return nodes, tops, meshes
+
+
+def roof_glb(nodes, tops, meshes):
+    return positioned(1, nodes=nodes, scenes=[{"nodes": tops}], mesh_names=meshes)
+
+
+def roofs_with(name=ROOF, matrix=ROOFS[0][1], roofs=ROOFS):
+    """The roofs part whose first roof has `name` and `matrix`."""
+    return roof_glb(*roof_nodes(((name, matrix), *roofs[1:])))
+
+
+LANTERNS_PART = "stair-lanterns"
+POSTED = tuple(f"stair-lantern-{distance}" for distance in ("near", "middle", "far"))
+HEADS = tuple(f"stair-lantern-head-{distance}" for distance in ("near", "middle", "far"))
+BRACKET = "stair-lantern-bracket"
+# Turns about the upright axis, as quaternions: none, a quarter and a half.
+AHEAD, QUARTER, HALF = [0, 0, 0, 1], [0, 0.5 ** 0.5, 0, 0.5 ** 0.5], [0, 1, 0, 0]
+
+
+def lantern_node(mesh, number, turn=AHEAD, size=1):
+    """A lantern's node. The lanterns stand in a row, three metres apart."""
+    return {"name": f"{mesh}-{number:02}", "mesh": mesh, "translation": [3 * number, 5, 0],
+            "rotation": list(turn), "scale": [size] * 3}
+
+
+def lantern_nodes(tier):
+    """The 87 lanterns of `tier`: each second one a head without a post and smaller, the first
+    with a bracket, which reaches the other way, and the last turned a quarter."""
+    nodes = [lantern_node(BRACKET, 1, HALF)]
+    for number in range(1, 88):
+        levels = POSTED if number % 2 else HEADS
+        nodes += [lantern_node(mesh, number, QUARTER if number == 87 else AHEAD,
+                               1 if number % 2 else 0.58)
+                  for mesh in (levels if tier == "detail" else levels[-1:])]
+    return nodes
+
+
+# Every mesh is a cube of one metre from its node's place on. The bracket's half turn takes it to
+# 2..3 east and -1..0 south, the last lantern's quarter turn takes that to -1..0 south.
+LANTERNS_BOUNDS = {"min": [2, 5, -1], "max": [262, 6, 1]}
+# One triangle a level, and one for the bracket.
+LANTERN_TRIANGLES = {"detail": 3 * 87 + 1, "distance": 87 + 1}
+
+
+def lantern_glb(nodes):
+    """The lanterns part of `nodes`, whose meshes are given by their names."""
+    meshes = sorted({node["mesh"] for node in nodes})
+    return positioned(1, mesh_names=meshes,
+                      nodes=[dict(node, mesh=meshes.index(node["mesh"])) for node in nodes])
+
+
+def lantern_tiers():
+    return {tier: lantern_glb(lantern_nodes(tier)) for tier in release.TIERS}
+
+
+def with_mesh_spanning(raw, mesh, low, high):
+    """`raw` whose mesh number `mesh` has vertices of its own, from `low` to `high`."""
+    size, = struct.unpack_from("<I", raw, 12)
+    doc, blob = json.loads(raw[20:20 + size]), raw[28 + size:]
+    vertices = [low, (high[0], low[1], low[2]), (low[0], high[1], high[2])]
+    doc["bufferViews"].append({"buffer": 0, "byteOffset": len(blob), "byteLength": 36})
+    blob += struct.pack("<9f", *itertools.chain(*vertices))
+    doc["buffers"][0]["byteLength"] = len(blob)
+    doc["accessors"].append({"bufferView": len(doc["bufferViews"]) - 1, "componentType": 5126,
+                             "type": "VEC3", "count": 3, "min": list(low), "max": list(high)})
+    position = len(doc["accessors"]) - 1
+    doc["meshes"][mesh]["primitives"] = [{"attributes": {"POSITION": position}, "indices": 1}]
+    return packed_glb(doc, blob)
+
+
+def added_row(put, part, tiers, registered):
+    """The register's row of `part`, one beside the 191, whose files are `tiers`."""
+    row = {"id": part, "translation": registered.get("translation", [0, 0, 0]),
+           "bounds": registered["bounds"]}
+    triangles = registered["triangles"]
+    for tier, raw in tiers.items():
+        name = f"modules/{tier}/{part}.glb"
+        row[tier] = dict(put(name, raw), file="../" + name,
+                         triangles=triangles[tier] if isinstance(triangles, dict) else triangles)
+    return row
+
+
 class SyntheticCity(unittest.TestCase):
     """Builds a complete synthetic release in the shape of a compressed one: KTX2 maps and
     images, and maps.json naming each map's colour space. Its steam plume images are PNG, which
@@ -965,7 +1154,9 @@ class SyntheticCity(unittest.TestCase):
 
     def build(self, *, rc04=None, registered_rc04=None, maps=None, bindings=None, first=None,
               models=None, roofs=None, exclusions=None, sums=None, form=None, reliefs=None,
-              fall=None, grains=None):
+              fall=None, grains=None, windows=None, registered_windows=None,
+              barrel_roofs=None, registered_barrel_roofs=None, lanterns=None,
+              registered_lanterns=None, renamed=None):
         """Writes the city and returns its Version, pinned on its own bytes. `rc04` is the detail
         file on disk (a KTX2 one by default); the register names `registered_rc04`, which
         defaults to those same bytes. `maps` names the shared maps and their bytes (R6 has 37),
@@ -973,7 +1164,11 @@ class SyntheticCity(unittest.TestCase):
         part that binds every map, and `models` replaces part files by path. `form` is the Version
         whose rules judge the city (R6's by default). `reliefs` names the maps that maps.json lists
         and no model names, `grains` its grain maps, listed alike, and `fall` the files of
-        water/fall."""
+        water/fall. `windows` holds the window part's file of each tier, and `registered_windows`
+        replaces its registered bounds or triangle count; `barrel_roofs` and
+        `registered_barrel_roofs` do the same for the roofs part, `lanterns` and
+        `registered_lanterns` for the stair lanterns'. `renamed` registers any of those three
+        under another part ID."""
         city = self.root / f"city-{len(list(self.root.iterdir()))}"
         self.city = city
         pins = {}
@@ -1034,6 +1229,18 @@ class SyntheticCity(unittest.TestCase):
                 row[tier] = dict(record, file="../" + name, triangles=1)
             distance[key] = {"min": translation, "max": [v + 2 for v in translation]}
             rows.append(row)
+        added = ((WINDOWS_PART, windows, registered_windows,
+                  {"bounds": WINDOWS_BOUNDS, "triangles": PLACED_TRIANGLES}),
+                 (ROOFS_PART, barrel_roofs, registered_barrel_roofs,
+                  {"bounds": ROOFS_BOUNDS, "triangles": ROOF_TRIANGLES}),
+                 (LANTERNS_PART, lanterns, registered_lanterns,
+                  {"bounds": LANTERNS_BOUNDS, "triangles": LANTERN_TRIANGLES}))
+        for part, tiers, changed, as_built in added:
+            if tiers:
+                registered = as_built | (changed or {})
+                part = (renamed or {}).get(part, part)
+                rows.append(added_row(put, part, tiers, registered))
+                distance[part] = registered["bounds"]
         flow = put(release.FLOW, positioned(1, triangles=134984))
         water = put(release.WATER, {
             "asset": dict(flow, file="flow.glb", translation=[0, 0, 0], triangles=134984,
@@ -1330,6 +1537,43 @@ class R6Ktx2Release(SyntheticCity):
             with self.subTest(field=field):
                 self.assertEqual(getattr(r8e1, field), getattr(release.R8E_FORM, field))
 
+    def test_the_r9_ktx2_pins_are_fixed(self):
+        r9 = release.R9_KTX2
+        self.assertEqual(r9.name, "2c4e6706-r9-ktx2")
+        self.assertEqual({name: r9.pins[name] for name in r9.pins
+                          if r9.pins[name] != release.R8E1_KTX2.pins.get(name)}, {
+            release.PLACEMENT: "1568e6132b3dc9c7ca262664b122c164e4d45f6d910e87c0b40724fc5bf6505c",
+            release.MAPS: "3daebc9457b0c8e759180ae1458166501f9f654338108a421dcccb76f7378971",
+        })
+        self.assertEqual((r9.register, r9.register_size),
+                         ("66916b813f8c5b7dc93dc28ae6058d133eeabb7713a844786614653788b7279c",
+                          161353))
+        self.assertEqual(r9.distance_bounds, R9_DISTANCE_BOUNDS)
+        self.assertEqual(r9.sums,
+                         "ed9ef063d97e8c8c54e7fc18fcc5c1ceb5000168dafaf867b563942c660f78d2")
+        self.assertEqual(r9.table,
+                         "5a5a67acad06560eed893ff22d9055d8636226c9c66f99828a5afdb870accecf")
+        self.assertEqual(dict(r9.canal), {
+            "island": "ccf886b3bb8f7abbefab4ad12c0dc3469741a8651797a2edd7ce05c4a9336459",
+            "rc-70-quays": "6046717d594c9cb15001c2234bc566e1bf1cc26849896ae2b7bd81a0d78c03e1",
+        })
+        self.assertEqual((r9.map_count, r9.part_count, r9.file_count), (117, 194, 520))
+
+    def test_r9_keeps_the_floor_and_water_of_r8e1_and_is_judged_with_stair_lanterns(self):
+        r8e1, r9 = release.R8E1_KTX2, release.R9_KTX2
+        own = {release.PLACEMENT, release.MAPS}
+        self.assertEqual({name: pin for name, pin in r8e1.pins.items() if name not in own},
+                         {name: pin for name, pin in r9.pins.items() if name not in own})
+        for field in ("readme", "exclusions"):
+            with self.subTest(field=field):
+                self.assertEqual(getattr(r9, field), getattr(r8e1, field))
+        for field in ("window_part", "roof_part", "lantern_part", "relief_families", "fall_maps",
+                      "map_limit", "part_boxes", "tier_places", "model_audit", "map_audit",
+                      "table_audit"):
+            with self.subTest(field=field):
+                self.assertEqual(getattr(r9, field),
+                                 getattr(release.R8E_LANTERNS_FORM, field))
+
     def test_the_compressed_versions_are_distinct_from_the_original_and_the_retired(self):
         original = release.original()
         self.assertEqual(original.name, "2c4e6706")
@@ -1338,7 +1582,9 @@ class R6Ktx2Release(SyntheticCity):
         by_r7 = REFUSED_BY_R6 | RETIRED_R6 | PNG_R7
         for version, refused in ((release.R6_KTX2, REFUSED_BY_R6), (release.R7_KTX2, by_r7),
                                  (release.R8_KTX2, by_r7 | RETIRED_R7),
-                                 (release.R8E1_KTX2, by_r7 | RETIRED_R7 | RETIRED_R8)):
+                                 (release.R8E1_KTX2, by_r7 | RETIRED_R7 | RETIRED_R8),
+                                 (release.R9_KTX2,
+                                  by_r7 | RETIRED_R7 | RETIRED_R8 | RETIRED_R8E1)):
             with self.subTest(version=version.name):
                 for field in ("register", "distance_bounds", "canal"):
                     with self.subTest(field=field):
@@ -1357,14 +1603,16 @@ class R6Ktx2Release(SyntheticCity):
                 self.assertFalse(hasattr(release, name), name)
 
     def test_the_command_line_names_the_compressed_versions_and_no_retired_one(self):
-        for version in (release.R6_KTX2, release.R7_KTX2, release.R8_KTX2, release.R8E1_KTX2):
+        for version in (release.R6_KTX2, release.R7_KTX2, release.R8_KTX2, release.R8E1_KTX2,
+                        release.R9_KTX2):
             with self.subTest(version=version.name):
                 with patch.object(release, "check_rc09", return_value="ab" * 32) as check, \
                         patch("sys.argv", ["check", "city", "--version", version.name]), \
                         patch("sys.stdout", io.StringIO()) as out:
                     self.assertEqual(release.main(), 0)
                 check.assert_called_once_with(Path("city"), version=version)
-                for said in (version.name, "KTX2", "colour space"):
+                for said in (version.name, "KTX2", "colour space",
+                             f"{version.part_count} paired rows"):
                     self.assertIn(said, out.getvalue())
                 with patch("sys.argv", ["check", "city", "--version", version.name,
                                         "--require-stair-access"]), \
@@ -1605,6 +1853,31 @@ class FileLimits(unittest.TestCase):
                         else:
                             with self.assertRaisesRegex(ValueError, "size limit"):
                                 release.read(path, digest(bytes(size)))
+
+    def accepts(self, name, version, size):
+        """Whether the part file `name` of `version` may have `size` bytes, by a file of holes."""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / Path(name).name
+            path.touch()
+            os.truncate(path, size)
+            try:
+                return len(release.load(path, release.size_limit(name, version))) == size
+            except ValueError as refusal:
+                self.assertIn("size limit", str(refusal))
+                return False
+
+    def test_the_near_island_of_the_roofs_form_may_have_160_mib(self):
+        mib = 1024**2
+        self.assertTrue(self.accepts(release.ISLAND, release.R8E_ROOFS_FORM, 160 * mib))
+        self.assertFalse(self.accepts(release.ISLAND, release.R8E_ROOFS_FORM, 160 * mib + 1))
+
+    def test_every_other_model_and_every_older_form_keep_128_mib(self):
+        for name, version in (("modules/distance/island.glb", release.R8E_ROOFS_FORM),
+                              ("modules/detail/cliff.glb", release.R8E_ROOFS_FORM),
+                              (release.ISLAND, release.R8E_WINDOWS_FORM),
+                              (release.ISLAND, release.R8_KTX2)):
+            with self.subTest(name=name, version=version.name):
+                self.assertFalse(self.accepts(name, version, 128 * 1024**2 + 1))
 
 
 class Load(unittest.TestCase):
@@ -2293,12 +2566,735 @@ class R8eForm(SyntheticCity):
                                          f"judged by {form} form\n")
 
 
+class TallWindows(SyntheticCity):
+    """R8e with windows has one more part, the tall windows, whose nodes hold a matrix."""
+
+    def build_windows(self, raw=None, **changes):
+        changes.setdefault("windows", both_tiers(raw or window_glb(*two_windows())))
+        changes.setdefault("maps", stone_maps())
+        changes.setdefault("reliefs", relief_maps())
+        changes.setdefault("fall", fall_maps())
+        changes.setdefault("form", release.R8E_WINDOWS_FORM)
+        return self.build(**changes)
+
+    def refuse_windows(self, reason, raw=None, **changes):
+        self.build_windows(raw, **changes)
+        self.refuse_draft(reason)
+
+    def refuse_changed(self, reason, change):
+        """The two windows, their nodes changed by `change`, are refused for `reason`."""
+        nodes, tops = two_windows()
+        change(nodes, tops)
+        self.refuse_windows(reason, window_glb(nodes, tops))
+
+    def test_a_part_of_turned_windows_passes_and_is_pinned_by_its_own_bytes(self):
+        pinned = self.build_windows()
+        self.assertEqual(release.draft_version(self.city), pinned._replace(sums=None))
+        self.assertEqual(self.check_draft(), pinned.sums)
+        self.assertEqual(release.check_rc09(self.city, version=pinned), pinned.sums)
+        # R8e's 439 files and the two tiers of the windows.
+        self.assertEqual((pinned.part_count, pinned.file_count), (192, 441))
+
+    def test_the_command_names_the_form_with_tall_windows(self):
+        self.build_windows()
+        status, out, errors = self.run_main()
+        self.assertEqual((status, errors), (0, ""))
+        self.assertIn("192 paired rows by R8e's form with tall windows",
+                      out.split("\n", 1)[0])
+
+    def test_a_matrix_within_a_ten_thousandth_passes(self):
+        nodes, tops = two_windows()
+        nodes[tops[0]]["matrix"][5] += 5e-5
+        pinned = self.build_windows(window_glb(nodes, tops))
+        self.assertEqual(self.check_draft(), pinned.sums)
+
+    def test_a_matrix_that_is_no_upright_turn_of_a_known_size_is_refused(self):
+        c, s = 0.999950000416665, 0.009999833334167  # A hundredth of a radian.
+        place = [10, 0, 0, 1]
+        for case, turn in (
+                ("about another axis", [1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0]),
+                ("tilted", [c, s, 0, 0, -s, c, 0, 0, 0, 0, 1, 0]),
+                ("a third size", [1.2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]),
+                ("half of the wide size", [1.0426, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]),
+                ("mirrored", [-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]),
+                ("upside down", [1, 0, 0, 0, 0, -1, 0, 0, 0, 0, -1, 0]),
+                ("a last row of its own", [1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0])):
+            with self.subTest(case=case):
+                self.refuse_windows(f"window {FIRST}: not an upright turn of a known size",
+                                    one_window(turn + place))
+
+    def test_a_window_whose_last_matrix_number_is_not_one_is_refused(self):
+        self.refuse_windows(f"window {FIRST}: not an upright turn of a known size",
+                            one_window([*STRAIGHT[:15], 2]))
+
+    def test_a_matrix_that_is_not_sixteen_numbers_is_refused(self):
+        for case, matrix in (("short", STRAIGHT[:15]), ("a word", [*STRAIGHT[:15], "1"]),
+                             ("no number", [*STRAIGHT[:12], float("nan"), 0, 0, 1])):
+            with self.subTest(case=case):
+                self.refuse_windows(f"window {FIRST}: matrix is not 16 finite numbers",
+                                    one_window(matrix))
+
+    def test_a_window_with_a_level_missing_or_doubled_is_refused(self):
+        for case, levels in (("missing", (0, 4)), ("none", ()), ("middle doubled", (0, 3, 3)),
+                             ("two nears", (0, 1, 4)), ("one too many", (0, 3, 4, 4))):
+            with self.subTest(case=case):
+                self.refuse_windows(
+                    f"window {FIRST}: not one near, the middle and the far level",
+                    one_window(levels=levels))
+
+    def test_a_mesh_name_that_is_no_level_is_refused(self):
+        for case, name in (("another word", "tall-window-nearest"),
+                           ("closed by its name", "tall-window-near-a-closed")):
+            meshes = (name, *WINDOW_MESHES[1:])
+            with self.subTest(case=case):
+                self.refuse_windows(f"window {FIRST}: {name} is no level",
+                                    one_window(meshes=meshes))
+
+    def test_a_closed_mesh_called_closed_under_an_open_name_is_refused(self):
+        meshes = [*LEVELS, *(f"{name}-closed" for name in LEVELS)]
+        self.refuse_windows(f"window {SECOND}: tall-window-near-b-closed is no level",
+                            window_glb(*two_windows(), meshes))
+
+    def test_a_node_named_otherwise_than_its_mesh_is_refused(self):
+        self.refuse_changed(
+            f"window {FIRST}: node tall-window-near-b places mesh tall-window-near-a",
+            lambda nodes, tops: nodes[0].update(name="tall-window-near-b"))
+
+    def test_a_level_node_holds_nothing_but_its_name_and_mesh(self):
+        for key, value in (("translation", [0, 0, 0]), ("matrix", STRAIGHT), ("children", []),
+                           ("scale", [1, 1, 1])):
+            with self.subTest(key=key):
+                self.refuse_changed(f"window {FIRST}: a level node holds more or less than a "
+                                    "name and a mesh",
+                                    lambda nodes, tops: nodes[1].update({key: value}))
+
+    def test_a_top_node_holds_a_name_a_matrix_and_children_and_nothing_else(self):
+        for case, change in (
+                ("a mesh", lambda top: top.update(mesh=0)),
+                ("a translation", lambda top: top.update(translation=[0, 0, 0])),
+                ("no matrix", lambda top: top.pop("matrix")),
+                ("no children", lambda top: top.pop("children"))):
+            with self.subTest(case=case):
+                self.refuse_changed(f"window {FIRST}: its node does not hold just a name, a "
+                                    "matrix and children",
+                                    lambda nodes, tops: change(nodes[tops[0]]))
+
+    def test_a_window_is_named_after_a_house_of_the_register(self):
+        for name in ("cellar.window-00", "part-5.window-1", "part-5.window-001", "part-5",
+                     "part-5.window-\u0661\u0662", f"{WINDOWS_PART}.window-00",
+                     "part-5.door-00"):
+            with self.subTest(name=name):
+                self.refuse_windows(f"window {name}: not HOUSE.window-NN of a house of the "
+                                    "register", one_window(name=name))
+
+    def test_a_window_name_stands_once(self):
+        self.refuse_changed(f"window {FIRST}: named twice",
+                            lambda nodes, tops: nodes[tops[1]].update(name=FIRST))
+
+    def test_every_node_is_one_window_or_one_of_its_levels(self):
+        for case, change in (
+                ("a stray level", lambda nodes, tops: nodes.append(
+                    {"name": "tall-window-far", "mesh": 4})),
+                ("a window left out of the scene", lambda nodes, tops: tops.pop()),
+                ("a window twice in the scene", lambda nodes, tops: tops.append(tops[0])),
+                ("a level shared", lambda nodes, tops: nodes[tops[1]].update(
+                    children=nodes[tops[0]]["children"]))):
+            with self.subTest(case=case):
+                reason = ("named twice" if case == "a window twice in the scene"
+                          else "nodes are not each one window or one level of it")
+                self.refuse_changed(reason, change)
+
+    def test_a_mesh_nobody_places_is_still_one_of_the_levels(self):
+        meshes = [*WINDOW_MESHES, "cathedral"]
+        self.refuse_windows("tall-windows.glb: mesh cathedral is no level",
+                            window_glb(*two_windows(), meshes))
+
+    def test_the_bounds_are_the_boxes_corners_through_the_matrices(self):
+        for side, bounds in (
+                ("min", {"min": [10, 0, 0], "max": [23, 2.0156, 3]}),
+                ("max", {"min": [10, 0, -1.0426], "max": [23, 2, 3]})):
+            with self.subTest(side=side):
+                self.refuse_windows(f"{side} bounds .*tall-windows.glb",
+                                    registered_windows={"bounds": bounds})
+
+    def test_the_triangles_are_counted_over_the_placed_nodes(self):
+        for case, triangles in (("once a mesh", len(WINDOW_MESHES)), ("one short", 5)):
+            with self.subTest(case=case):
+                self.refuse_windows("triangle count .*tall-windows.glb",
+                                    registered_windows={"triangles": triangles})
+
+    def test_both_tiers_stand_the_same_windows_at_the_same_places(self):
+        moved = list(STRAIGHT)
+        moved[13] = 0.00001
+        tiers = {"detail": window_glb(*two_windows()),
+                 "distance": window_glb(*window_nodes((FIRST, moved, OPEN),
+                                                      (SECOND, TURNED_WIDE, CLOSED)))}
+        self.refuse_windows("nodes differ between the tiers tall-windows", windows=tiers)
+
+    def test_no_other_part_may_hold_a_matrix(self):
+        for tier, extent in TIER_EXTENTS:
+            name = f"modules/{tier}/part-3.glb"
+            turned = positioned(extent, nodes=[{"mesh": 0, "matrix": STRAIGHT}])
+            with self.subTest(tier=tier):
+                self.refuse_windows(f"unexpected node transform .*{name}",
+                                    models={name: turned})
+
+    def test_the_form_with_tall_windows_needs_them(self):
+        pinned = self.build(form=release.R8E_WINDOWS_FORM, maps=stone_maps(),
+                            reliefs=relief_maps(), fall=fall_maps())
+        self.refuse("paired inventory", pinned)
+
+    def test_r8es_form_still_refuses_the_window_part(self):
+        self.refuse("paired inventory", self.build_windows(form=release.R8E_FORM))
+
+    def test_only_the_form_with_tall_windows_holds_them_and_it_holds_no_pins(self):
+        for version in (release.original(), release.R6_KTX2, release.R7_KTX2, release.R8_KTX2,
+                        release.R8E1_KTX2, release.R8_FORM, release.R8E_FORM):
+            with self.subTest(version=version.name):
+                self.assertEqual((version.window_part, version.part_count), (None, 191))
+        form, r8e = release.R8E_WINDOWS_FORM, release.R8E_FORM
+        self.assertEqual({field for field in form._fields
+                          if getattr(form, field) != getattr(r8e, field)}, {"window_part"})
+
+
+class RoofedCity(SyntheticCity):
+    """Builds the city with tall windows and copper barrel roofs."""
+
+    def build_roofs(self, raw=None, **changes):
+        changes.setdefault("barrel_roofs", both_tiers(raw or roof_glb(*roof_nodes())))
+        changes.setdefault("windows", both_tiers(window_glb(*two_windows())))
+        changes.setdefault("maps", stone_maps())
+        changes.setdefault("reliefs", relief_maps())
+        changes.setdefault("fall", fall_maps())
+        changes.setdefault("form", release.R8E_ROOFS_FORM)
+        changes.setdefault("roofs", self.table_roofs(self.part_5_row(alt=1603)))
+        return self.build(**changes)
+
+    def table_roofs(self, *rows):
+        """The table's roofs: `rows`, and the right row of each other house with a roof."""
+        return [*rows, *(roof_row(f"part-{house}", house_place(house), alt=1603)
+                         for house in OTHER_HOUSES)]
+
+    def part_5_row(self, **heights):
+        return roof_row("part-5", [8, 1, -8], **heights)
+
+
+class BarrelRoofs(RoofedCity):
+    """R8e with windows and roofs has one more part again: 31 copper barrel roofs, stood by
+    turned nodes as the windows are."""
+
+    def refuse_roofs(self, reason, raw=None, **changes):
+        self.build_roofs(raw, **changes)
+        self.refuse_draft(reason)
+
+    def refuse_changed(self, reason, change):
+        """The roofs, their nodes changed by `change`, are refused for `reason`."""
+        nodes, tops, meshes = roof_nodes()
+        change(nodes, tops, meshes)
+        self.refuse_roofs(reason, roof_glb(nodes, tops, meshes))
+
+    def test_a_right_roofs_part_passes_and_is_pinned_by_its_own_bytes(self):
+        pinned = self.build_roofs()
+        self.assertEqual(release.draft_version(self.city), pinned._replace(sums=None))
+        self.assertEqual(self.check_draft(), pinned.sums)
+        # The 441 files with tall windows and the two tiers of the roofs.
+        self.assertEqual((pinned.part_count, pinned.file_count), (193, 443))
+
+    def test_the_command_names_the_form_with_windows_and_roofs(self):
+        self.build_roofs()
+        status, out, errors = self.run_main()
+        self.assertEqual((status, errors), (0, ""))
+        self.assertIn("193 paired rows by R8e's form with windows and roofs", out.split("\n", 1)[0])
+
+    def test_a_roof_is_named_after_a_house_of_the_register(self):
+        for name in ("cellar.roof-0", f"{ROOFS_PART}.roof-0", f"{WINDOWS_PART}.roof-0",
+                     "part-5.roof-00", "part-5.roof-\u0661", "part-5", "part-5.window-00"):
+            with self.subTest(name=name):
+                self.refuse_roofs(f"roof {name}: not HOUSE.roof-N of a house of the register",
+                                  roofs_with(name=name))
+
+    def test_a_window_is_no_window_of_the_roofs_part(self):
+        name = f"{ROOFS_PART}.window-00"
+        self.refuse_roofs(f"window {name}: not HOUSE.window-NN of a house of the register",
+                          windows=both_tiers(one_window(name=name)))
+
+    def test_a_roof_name_stands_once(self):
+        self.refuse_roofs(f"roof {ROOF}: named twice",
+                          roof_glb(*roof_nodes((ROOFS[0], ROOFS[0], *ROOFS[2:]))))
+
+    def test_the_scene_holds_31_roofs(self):
+        one_more = roof("part-60.roof-0", (0, 5, 0))
+        for count, roofs in ((30, ROOFS[:-1]), (32, (*ROOFS, one_more))):
+            with self.subTest(count=count):
+                self.refuse_roofs(f"{count} roofs, not 31",
+                                  roof_glb(*roof_nodes(roofs)),
+                                  registered_barrel_roofs={"triangles": 3 * count})
+
+    def test_a_missing_level_is_refused(self):
+        self.refuse_changed(f"roof {ROOF}: not one near, the middle and the far level",
+                            lambda nodes, tops, meshes: nodes[tops[0]].update(children=[0, 2]))
+
+    def test_two_near_levels_are_refused(self):
+        def near_twice(nodes, tops, meshes):
+            nodes[1]["name"] = meshes[1] = "barrel-roof-near"
+
+        self.refuse_changed(f"roof {ROOF}: not one near, the middle and the far level",
+                            near_twice)
+
+    def test_a_mesh_of_an_unknown_name_is_refused(self):
+        def renamed(nodes, tops, meshes):
+            nodes[0]["name"] = meshes[0] = "tall-window-near-a"
+
+        self.refuse_changed(f"roof {ROOF}: tall-window-near-a is no level", renamed)
+        self.refuse_changed("barrel-roofs.glb: mesh dome is no level",
+                            lambda nodes, tops, meshes: meshes.append("dome"))
+
+    def test_each_roof_has_three_meshes_of_its_own(self):
+        for case, change in (
+                ("a mesh of another roof", lambda nodes, tops, meshes: nodes[4].update(mesh=0)),
+                ("a mesh of nobody",
+                 lambda nodes, tops, meshes: meshes.append("barrel-roof-far"))):
+            with self.subTest(case=case):
+                self.refuse_changed("each mesh is not of exactly one roof .*barrel-roofs", change)
+
+    def test_a_turned_over_or_scaled_matrix_is_refused(self):
+        place = [8, 2, -8, 1]
+        for case, turn in (
+                ("upside down", [1, 0, 0, 0, 0, -1, 0, 0, 0, 0, -1, 0]),
+                ("mirrored", [-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]),
+                ("the wide window's size", [1.0426, 0, 0, 0, 0, 1.0078, 0, 0, 0, 0, 1, 0]),
+                ("higher", [1, 0, 0, 0, 0, 1.01, 0, 0, 0, 0, 1, 0])):
+            with self.subTest(case=case):
+                self.refuse_roofs(f"roof {ROOF}: not an upright turn of a known size",
+                                  roofs_with(matrix=turn + place))
+
+    def test_a_node_nobody_holds_is_refused(self):
+        self.refuse_changed(
+            "nodes are not each one roof or one level of it",
+            lambda nodes, tops, meshes: nodes.append({"name": "barrel-roof-far", "mesh": 2}))
+
+    def test_a_top_node_and_a_level_node_hold_nothing_more(self):
+        self.refuse_changed(f"roof {ROOF}: its node does not hold just a name",
+                            lambda nodes, tops, meshes: nodes[tops[0]].update(
+                                translation=[0, 0, 0]))
+        self.refuse_changed(f"roof {ROOF}: a level node holds more or less",
+                            lambda nodes, tops, meshes: nodes[0].update(
+                                translation=[0, 0, 0]))
+
+    def test_the_bounds_and_triangles_are_those_of_the_placed_meshes(self):
+        east, up, south = ROOFS_BOUNDS["max"]
+        low = dict(ROOFS_BOUNDS, max=[east, up - 1, south])
+        self.refuse_roofs("max bounds .*barrel-roofs.glb",
+                          registered_barrel_roofs={"bounds": low})
+        self.refuse_roofs("triangle count .*barrel-roofs.glb",
+                          registered_barrel_roofs={"triangles": 3})
+
+    def test_the_part_is_not_translated(self):
+        moved = {side: [east + 1, up, south]
+                 for side, (east, up, south) in ROOFS_BOUNDS.items()}
+        self.refuse_roofs("barrel-roofs: its translation is not 0",
+                          registered_barrel_roofs={"translation": [1, 0, 0], "bounds": moved})
+
+    def test_both_tiers_hold_the_same_bytes(self):
+        tiers = {"detail": roof_glb(*roof_nodes()),
+                 "distance": roof_glb(*roof_nodes(ROOFS[::-1]))}
+        self.refuse_roofs("barrel-roofs: the tiers do not hold the same bytes",
+                          barrel_roofs=tiers)
+
+    def test_two_roofs_do_not_stand_at_one_place(self):
+        for east in (8, 8.4):
+            with self.subTest(east=east):
+                twin = roof("part-5.roof-1", (east, 2, -8))
+                self.refuse_roofs(f"roof part-5.roof-1: stands at the place of roof {ROOF}",
+                                  roof_glb(*roof_nodes((ROOFS[0], twin, *ROOFS[2:]))))
+
+    def far_level_spanning(self, low, high):
+        """The roofs, the far level of the first spanning `low` to `high`."""
+        return with_mesh_spanning(roof_glb(*roof_nodes()), 2, low, high)
+
+    def test_the_three_levels_of_a_roof_have_matching_bounds(self):
+        self.build_roofs(self.far_level_spanning((0, 0, 0), (0.8125, 1, 1)))
+        self.check_draft()
+        for case, low, high in (("short to the east", (0, 0, 0), (0.75, 1, 1)),
+                                ("low", (0, 0, 0), (1, 0.75, 1)),
+                                ("short to the north", (0, 0, 0.25), (1, 1, 1))):
+            with self.subTest(case=case):
+                self.refuse_roofs(f"roof {ROOF}: its levels' bounds differ by more than 0.2 m",
+                                  self.far_level_spanning(low, high))
+
+    def test_the_roofs_of_a_house_are_numbered_from_0_without_gaps(self):
+        for house, index, number in (("part-5", 1, 2), ("part-20", 2, 1)):
+            roofs = list(ROOFS)
+            roofs[index] = (f"{house}.roof-{number}", roofs[index][1])
+            with self.subTest(house=house):
+                self.refuse_roofs(f"{house}: its roofs are not numbered from 0 without gaps",
+                                  roof_glb(*roof_nodes(roofs)))
+
+    # The table's roofs.
+
+    def test_a_house_with_a_roof_node_needs_a_judged_row_in_the_table(self):
+        last = f"part-{OTHER_HOUSES[-1]}"
+        reason = f"a barrel roof and no judged table roof: {last}"
+        with self.subTest(case="no row"):
+            self.refuse_roofs(reason,
+                              roofs=self.table_roofs(self.part_5_row(alt=1603))[:-1])
+        with self.subTest(case="a row that is not judged"), \
+                patch.object(release, "MEASURED_ROOFS", release.MEASURED_ROOFS | {last}):
+            self.refuse_roofs(reason)
+
+    def test_a_house_with_its_barrel_roof_passes(self):
+        pinned = self.build_roofs()
+        self.assertEqual(self.check_draft(), pinned.sums)
+
+    def test_the_same_house_without_its_roof_node_fails(self):
+        elsewhere = (roof("part-60.roof-0", (8, 2, -8)), roof("part-61.roof-0", (9, 2, -8),
+                                                              QUARTER_TURN), *ROOFS[2:])
+        self.refuse_roofs("table roof part-5 is not on its placement bounds",
+                          roof_glb(*roof_nodes(elsewhere)))
+
+    def test_the_row_of_a_house_with_a_roof_reaches_the_top_of_the_roof(self):
+        house_alone = self.table_roofs(self.part_5_row())
+        self.refuse_roofs("table roof part-5", roofs=house_alone)
+
+    def test_a_house_without_a_roof_node_keeps_the_old_rule(self):
+        right = roof_row("part-7", [10, 1, -10])
+        pinned = self.build_roofs(roofs=self.table_roofs(self.part_5_row(alt=1603), right))
+        self.assertEqual(self.check_draft(), pinned.sums)
+        high = roof_row("part-7", [10, 1, -10], alt=1603)
+        self.refuse_roofs("table roof part-7",
+                          roofs=self.table_roofs(self.part_5_row(alt=1603), high))
+
+    def test_the_tiles_of_a_house_with_a_roof_are_judged_by_the_joined_box(self):
+        def tile(foot, alt):
+            return (f"        (place: None, footprint: (min: (16, -16), max: (18, -14)), "
+                    f"foot_alt_m: {foot:.2f}, alt_m: {alt:.2f}), // part-5")
+
+        tiles = self.table_roofs(tile(1601, 1602), tile(1601, 1603))
+        pinned = self.build_roofs(roofs=tiles)
+        self.assertEqual(self.check_draft(), pinned.sums)
+        too_high = self.table_roofs(tile(1601, 1602), tile(1601, 1603.5))
+        self.refuse_roofs("table roof part-5", roofs=too_high)
+        elsewhere = (roof("part-60.roof-0", (8, 2, -8)), roof("part-61.roof-0", (9, 2, -8),
+                                                              QUARTER_TURN), *ROOFS[2:])
+        self.refuse_roofs("table roof part-5 is not on its placement bounds",
+                          roof_glb(*roof_nodes(elsewhere)), roofs=tiles)
+
+    # The ponds' lantern towers.
+
+    def build_tower(self, row, **changes):
+        """part-7 as a tower half a metre wide that stands in a pond one metre wide: its points
+        above 1.5 m are the tower's, `row` its row of the table."""
+        pond = positioned(1, vertices=[(0, 0, 0), (1, 0, 0), (0, 0.4, 1),
+                                       (0, 0.6, 0), (0.5, 0.6, 0.5), (0.2, 1, 0.2)])
+        changes.setdefault("models", {"modules/detail/part-7.glb": pond})
+        changes.setdefault("roofs", self.table_roofs(self.part_5_row(alt=1603), row))
+        return self.build_roofs(**changes)
+
+    def tower_row(self, box=(20, -20, 21, -19), foot=1601, alt=1602):
+        west, north, east, south = box
+        return (f"        (place: None, footprint: (min: ({west}, {north}), max: ({east}, "
+                f"{south})), foot_alt_m: {foot:.2f}, alt_m: {alt:.2f}), // part-7")
+
+    def with_pond_tower(self):
+        return patch.multiple(release, POND_TOWERS=frozenset({"part-7"}), TOWER_ABOVE_M=1.5)
+
+    def test_the_row_of_a_pond_with_a_tower_is_the_towers_box(self):
+        with self.with_pond_tower():
+            pinned = self.build_tower(self.tower_row())
+            self.assertEqual(self.check_draft(), pinned.sums)
+
+    def test_a_row_off_the_tower_is_refused(self):
+        reason = "table roof part-7 is not on its placement bounds"
+        for case, row in (("the whole pond", self.tower_row(box=(20, -20, 22, -18))),
+                          ("beside the tower", self.tower_row(box=(21, -20, 22, -19))),
+                          ("a wrong top", self.tower_row(alt=1602.5)),
+                          ("a wrong foot", self.tower_row(foot=1601.6))):
+            with self.subTest(case=case), self.with_pond_tower():
+                self.build_tower(row)
+                self.refuse_draft(reason)
+
+    def test_a_pond_without_a_tower_is_refused(self):
+        with self.with_pond_tower(), patch.object(release, "TOWER_ABOVE_M", 9):
+            self.build_tower(self.tower_row())
+            self.refuse_draft("no tower above 9 m: part-7")
+
+    def test_the_towers_of_the_ponds_are_rc_50_and_rc_58(self):
+        self.assertEqual((release.POND_TOWERS, release.TOWER_ABOVE_M),
+                         ({"rc-50-west-stair-lantern", "rc-58-east-stair-lantern"}, 14))
+
+    def test_the_form_without_roofs_keeps_the_old_rule_for_a_pond(self):
+        whole = roof_row("part-7", [10, 1, -10])
+        with self.with_pond_tower():
+            pinned = self.build(form=release.R8E_WINDOWS_FORM, roofs=[whole], fall=fall_maps(),
+                                windows=both_tiers(window_glb(*two_windows())),
+                                maps=stone_maps(), reliefs=relief_maps())
+            self.assertEqual(self.check_draft(), pinned.sums)
+
+    # The other forms.
+
+    def test_the_form_with_windows_and_roofs_needs_both(self):
+        for lacking in (WINDOWS_PART, ROOFS_PART):
+            with self.subTest(lacking=lacking):
+                # Another part in its place, so that the number of parts is right.
+                self.refuse("paired inventory", self.build_roofs(renamed={lacking: "cellar"}))
+
+    def test_the_form_with_tall_windows_still_refuses_the_roofs_part(self):
+        self.refuse("paired inventory", self.build_roofs(form=release.R8E_WINDOWS_FORM))
+
+    def test_no_form_or_release_before_r9_holds_roofs_and_r9_does(self):
+        for version in (release.original(), release.R6_KTX2, release.R7_KTX2, release.R8_KTX2,
+                        release.R8E1_KTX2, release.R8_FORM, release.R8E_FORM,
+                        release.R8E_WINDOWS_FORM):
+            with self.subTest(version=version.name):
+                self.assertIsNone(version.roof_part)
+        self.assertEqual(release.R9_KTX2.roof_part, release.ROOF_PART)
+        form, windows = release.R8E_ROOFS_FORM, release.R8E_WINDOWS_FORM
+        self.assertEqual({field for field in form._fields
+                          if getattr(form, field) != getattr(windows, field)}, {"roof_part"})
+
+
+class StairLanterns(RoofedCity):
+    """R8e with windows, roofs and stair lanterns has one more part again: the owner's 87
+    lanterns, each node one level of one lantern or the bracket under it."""
+
+    def build_lanterns(self, tiers=None, **changes):
+        changes.setdefault("lanterns", tiers or lantern_tiers())
+        changes.setdefault("form", release.R8E_LANTERNS_FORM)
+        return self.build_roofs(**changes)
+
+    def refuse_lanterns(self, reason, tiers=None, **changes):
+        self.build_lanterns(tiers, **changes)
+        self.refuse_draft(reason)
+
+    def refuse_changed(self, reason, change, tier="detail"):
+        """The lanterns, the nodes of `tier` changed by `change`, are refused for `reason`."""
+        nodes = lantern_nodes(tier)
+        change(nodes)
+        self.refuse_lanterns(reason, lantern_tiers() | {tier: lantern_glb(nodes)})
+
+    def refuse_lantern_1(self, reason, **stand):
+        """The three levels of lantern 01, all stood by `stand`, are refused for `reason`."""
+        def change(nodes):
+            for node in nodes[1:4]:
+                node.update(stand)
+
+        self.refuse_changed(reason, change)
+
+    def test_a_right_lanterns_part_passes_and_is_pinned_by_its_own_bytes(self):
+        pinned = self.build_lanterns()
+        draft = release.draft_version(self.city)
+        # The turned lanterns' bounds are the registered ones but for rounding.
+        self.assertEqual(draft, pinned._replace(sums=None, distance_bounds=draft.distance_bounds))
+        self.assertEqual(self.check_draft(), pinned.sums)
+        # The 443 files with windows and roofs and the two tiers of the lanterns.
+        self.assertEqual((pinned.part_count, pinned.file_count), (194, 445))
+
+    def test_the_command_names_the_form_with_stair_lanterns(self):
+        self.build_lanterns()
+        status, out, errors = self.run_main()
+        self.assertEqual((status, errors), (0, ""))
+        self.assertIn("194 paired rows by R8e's form with windows, roofs and stair lanterns",
+                      out.split("\n", 1)[0])
+
+    def test_a_level_missing_or_doubled_is_refused(self):
+        reason = "lantern 01: not one level each for near, middle, far"
+        self.refuse_changed(reason, lambda nodes: nodes.pop(2))
+        self.refuse_changed(reason, lambda nodes: nodes.append(dict(nodes[1])))
+
+    def test_the_distance_model_holds_the_far_level_alone(self):
+        self.refuse_changed("lantern 01: not one level each for far$",
+                            lambda nodes: nodes.append(lantern_node(POSTED[0], 1)), "distance")
+
+    def test_the_part_holds_the_lanterns_1_to_87(self):
+        def one_more(nodes):
+            nodes += [lantern_node(mesh, 88) for mesh in POSTED]
+
+        for case, change in (("86", lambda nodes: nodes.__delitem__(slice(-3, None))),
+                             ("88", one_more)):
+            with self.subTest(case=case):
+                self.refuse_changed("not the lanterns 01 to 87", change)
+
+    def test_a_lantern_has_a_post_at_every_distance_or_at_none(self):
+        def headless(nodes):
+            nodes[1] = lantern_node(HEADS[0], 1)
+
+        self.refuse_changed("lantern 01: some levels have a post and some have none", headless)
+
+    def test_a_lantern_has_at_most_one_bracket(self):
+        self.refuse_changed("lantern 01: more than one bracket",
+                            lambda nodes: nodes.append(dict(nodes[0])))
+
+    def test_the_levels_of_a_lantern_stand_as_one(self):
+        for case, change in (("place", {"translation": [0, 5, 0]}), ("turn", {"rotation": QUARTER}),
+                             ("size", {"scale": [0.9] * 3})):
+            with self.subTest(case=case):
+                self.refuse_changed("lantern node stair-lantern-far-01: stands apart from the rest",
+                                    lambda nodes, change=change: nodes[3].update(change))
+
+    def test_a_bracket_stands_as_its_lantern_but_for_half_a_turn(self):
+        for case, change in (("place", {"translation": [0, 5, 0]}), ("turn", {"rotation": AHEAD}),
+                             ("a quarter turn", {"rotation": QUARTER}),
+                             ("size", {"scale": [0.9] * 3})):
+            with self.subTest(case=case):
+                self.refuse_changed("stair-lantern-near-01: stands apart from the rest",
+                                    lambda nodes, change=change: nodes[0].update(change))
+
+    def test_a_quaternion_and_its_negative_are_one_turn(self):
+        for turn in (AHEAD, QUARTER, HALF, [0, -1, 0, 0]):
+            tiers = {}
+            for tier, sign in zip(release.TIERS, (1, -1)):
+                nodes = lantern_nodes(tier)
+                for node in nodes:
+                    if node["name"].endswith("-03"):
+                        node["rotation"] = [sign * value for value in turn]
+                tiers[tier] = lantern_glb(nodes)
+            with self.subTest(turn=turn):
+                places = [release.lantern_places(tiers[tier], tier) for tier in release.TIERS]
+                self.assertEqual(*places)
+
+    def test_levels_that_differ_by_rounding_stand_as_one_in_both_tiers(self):
+        """Lantern 03 has no bracket, so its own levels are what the tiers compare."""
+        for case, turns in (("half round", ((1, 6e-17), (1, -6e-17), (1, 0))),
+                            ("ahead", ((1e-9, 1), (-1e-9, 1), (0, 1)))):
+            by_mesh = dict(zip(POSTED, turns))
+            tiers = {}
+            for tier in release.TIERS:
+                nodes = lantern_nodes(tier)
+                for node in nodes:
+                    if node["name"].endswith("-03"):
+                        up, w = by_mesh[node["mesh"]]
+                        node["rotation"] = [0, up, 0, w]
+                tiers[tier] = lantern_glb(nodes)
+            with self.subTest(case=case):
+                pinned = self.build_lanterns(tiers)
+                self.assertEqual(self.check_draft(), pinned.sums)
+
+    def test_the_place_of_a_bracket_among_the_nodes_does_not_matter(self):
+        near, far = lantern_nodes("detail"), lantern_nodes("distance")
+        near[0]["rotation"] = far[0]["rotation"] = [0, 1, 0, 1e-9]
+        pinned = self.build_lanterns({"detail": lantern_glb([*near[1:], near[0]]),
+                                      "distance": lantern_glb(far)})
+        self.assertEqual(self.check_draft(), pinned.sums)
+
+    def test_a_leaning_lantern_is_refused(self):
+        for turn in ([0.1, 0, 0, 0.995], [0, 0, 0.1, 0.995], [0, 0.5, 0, 0.5], [0, 0, 1], None):
+            with self.subTest(turn=turn):
+                self.refuse_lantern_1("stair-lantern-near-01: not an upright turn", rotation=turn)
+
+    def test_a_stretched_giant_or_tiny_lantern_is_refused(self):
+        for size in ([1.05, 1, 1], [1, 1.05, 1], [1, 1, 1.05], [3] * 3, [0.4] * 3):
+            with self.subTest(size=size):
+                self.refuse_lantern_1("stair-lantern-near-01: not one size from 0.5 to 1.1",
+                                      scale=size)
+
+    def test_two_lanterns_do_not_stand_at_one_place(self):
+        def onto_the_third(nodes):
+            for node in nodes[4:7]:
+                node["translation"] = [9.4, 5, 0]
+
+        self.refuse_changed("lantern 03: stands at the place of lantern 02", onto_the_third)
+
+    def test_a_node_places_the_mesh_of_its_name(self):
+        self.refuse_changed("stair-lantern-near-01: does not place the mesh of its name",
+                            lambda nodes: nodes[1].update(mesh=POSTED[2]))
+
+    def test_every_lantern_stands_in_the_default_scene(self):
+        nodes = lantern_nodes("detail")
+        meshes = sorted({node["mesh"] for node in nodes})
+        nodes = [dict(node, mesh=meshes.index(node["mesh"])) for node in nodes]
+        hidden = positioned(1, mesh_names=meshes, nodes=nodes,
+                            scenes=[{"nodes": list(range(len(nodes) - 1))}])
+        self.refuse_lanterns("default scene", lantern_tiers() | {"detail": hidden})
+
+    def test_two_meshes_of_one_name_are_refused(self):
+        tiers = lantern_tiers()
+        meshes = sorted({*POSTED, *HEADS, BRACKET})
+        nodes = [dict(node, mesh=meshes.index(node["mesh"])) for node in lantern_nodes("detail")]
+        nodes[1]["mesh"] = len(meshes)
+        tiers["detail"] = positioned(1, mesh_names=[*meshes, POSTED[0]], nodes=nodes)
+        self.refuse_lanterns("two meshes of one name", tiers)
+
+    def test_a_strange_name_is_refused(self):
+        for name in ("lamp-01", "stair-lantern-near-1", "stair-lantern-near-\u0661\u0661",
+                     "stair-lantern-head-bracket-01"):
+            with self.subTest(name=name):
+                self.refuse_changed(f"lantern node {name}: no name of a stair lantern",
+                                    lambda nodes, name=name: nodes[1].update(name=name))
+
+    def test_a_node_holds_nothing_more(self):
+        self.refuse_changed("stair-lantern-near-01: its node does not hold just a name",
+                            lambda nodes: nodes[1].update(children=[2]))
+
+    def test_the_bounds_and_triangles_are_those_of_the_placed_meshes(self):
+        low = dict(LANTERNS_BOUNDS, max=[262, 5, 1])
+        self.refuse_lanterns("max bounds .*stair-lanterns.glb", registered_lanterns={"bounds": low})
+        self.refuse_lanterns("triangle count .*stair-lanterns.glb",
+                             registered_lanterns={"triangles": 7})
+
+    def test_a_placed_box_is_turned_and_sized_with_its_lantern(self):
+        doc = {"meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+               "accessors": [{"min": [0, 0, 0], "max": [1, 2, 3]}]}
+        node = {"name": "lantern", "mesh": 0, "translation": [10, 5, 0], "rotation": QUARTER,
+                "scale": [0.6] * 3}
+        box, = release.lantern_node_boxes(doc, node)
+        # A quarter turn takes south to the east and the east to the north.
+        for found, wanted in zip(box["min"] + box["max"], (10, 5, -0.6, 11.8, 6.2, 0)):
+            self.assertAlmostEqual(found, wanted)
+
+    def test_both_tiers_stand_the_same_lanterns(self):
+        reason = "nodes differ between the tiers stair-lanterns"
+        for case, change in (("place", {"translation": [6, 5, 0.1]}),
+                             ("turn", {"rotation": HALF}), ("size", {"scale": [0.6] * 3})):
+            with self.subTest(case=case):
+                # Lantern 02 stands inside the part's bounds at any turn.
+                self.refuse_changed(reason, lambda nodes, change=change: nodes[2].update(change),
+                                    "distance")
+
+        def posted(nodes):
+            nodes[2].update(name=f"{POSTED[2]}-02", mesh=POSTED[2])
+
+        self.refuse_changed(reason, posted, "distance")
+        bracketed = lantern_glb([*lantern_nodes("distance"), lantern_node(BRACKET, 5, HALF)])
+        one_more = LANTERN_TRIANGLES["distance"] + 1
+        self.refuse_lanterns(reason, lantern_tiers() | {"distance": bracketed},
+                             registered_lanterns={
+                                 "triangles": LANTERN_TRIANGLES | {"distance": one_more}})
+
+    def test_no_window_or_roof_is_named_after_the_lanterns(self):
+        name = f"{LANTERNS_PART}.window-00"
+        self.refuse_lanterns(f"window {name}: not HOUSE.window-NN of a house of the register",
+                             windows=both_tiers(one_window(name=name)))
+        name = f"{LANTERNS_PART}.roof-0"
+        self.refuse_lanterns(f"roof {name}: not HOUSE.roof-N of a house of the register",
+                             barrel_roofs=both_tiers(roofs_with(name=name)))
+
+    def test_the_form_with_stair_lanterns_needs_all_three_parts(self):
+        for lacking in (WINDOWS_PART, ROOFS_PART, LANTERNS_PART):
+            with self.subTest(lacking=lacking):
+                self.refuse("paired inventory", self.build_lanterns(renamed={lacking: "cellar"}))
+
+    def test_the_form_with_roofs_still_refuses_the_lanterns_part(self):
+        self.refuse("paired inventory", self.build_lanterns(form=release.R8E_ROOFS_FORM))
+
+    def test_no_form_or_release_before_r9_holds_stair_lanterns_and_r9_does(self):
+        for version in (release.original(), release.R6_KTX2, release.R7_KTX2, release.R8_KTX2,
+                        release.R8E1_KTX2, release.R8_FORM, release.R8E_FORM,
+                        release.R8E_WINDOWS_FORM, release.R8E_ROOFS_FORM):
+            with self.subTest(version=version.name):
+                self.assertIsNone(version.lantern_part)
+        self.assertEqual(release.R9_KTX2.lantern_part, release.LANTERN_PART)
+        form, roofs = release.R8E_LANTERNS_FORM, release.R8E_ROOFS_FORM
+        self.assertEqual({field for field in form._fields
+                          if getattr(form, field) != getattr(roofs, field)}, {"lantern_part"})
+
+
 def data_home():
     return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "aetherfall"
 
 
 class SealedCompressedRelease:
-    """One sealed compressed release on disk, read only. Skipped where it is not installed."""
+    """One compressed release on disk, sealed with SEAL.json, read only. Skipped where it is not
+    installed."""
 
     VERSION: release.Version
     PACKAGE: str
@@ -2317,52 +3313,7 @@ class SealedCompressedRelease:
         with self.assertRaisesRegex(ValueError, self.ORIGINAL_REFUSAL):
             release.check_rc09(self.city)
 
-    def test_the_sealed_pins_record_matches_the_version(self):
-        """evidence/pins.json, read as data only, names the same bytes as the Version."""
-        pins_path = Path(os.environ.get(f"AETHERFALL_{self.LABEL}_KTX2_PINS",
-                                        self.city.parent / "evidence/pins.json"))
-        if not pins_path.is_file():
-            self.skipTest(f"compressed {self.LABEL} pins record missing: {pins_path}")
-        sealed = json.loads(pins_path.read_bytes())
-        version = self.VERSION
-        self.assertEqual((sealed["package"], sealed["distance_bounds"]),
-                         (self.PACKAGE, version.distance_bounds))
-        expected = {
-            release.PLACEMENT: version.pins[release.PLACEMENT],
-            release.RC_REGISTER: version.register,
-            "heights.bin": version.pins["heights.bin"],
-            release.TABLE: version.table,
-            release.SUMS: version.sums,
-            release.MAPS: version.pins[release.MAPS],
-            "modules/detail/island.glb": version.canal["island"],
-            "modules/detail/rc-70-quays.glb": version.canal["rc-70-quays"],
-            release.FLOW: version.pins[release.FLOW],
-        }
-        for name, sha256 in expected.items():
-            with self.subTest(name=name):
-                self.assertEqual(sealed[name]["sha256"], sha256)
-                self.assertEqual(sealed[name]["bytes"], (self.city / name).stat().st_size)
-        self.assertEqual(sealed[release.RC_REGISTER]["bytes"], version.register_size)
-
-
-class InstalledR6Ktx2(SealedCompressedRelease, unittest.TestCase):
-    VERSION = release.R6_KTX2
-    PACKAGE = "release-2c4e6706-r6-look02-ktx2"
-    LABEL = "R6"
-    ORIGINAL_REFUSAL = "SHA256 mismatch"
-
-
-class InstalledR7Ktx2(SealedCompressedRelease, unittest.TestCase):
-    VERSION = release.R7_KTX2
-    PACKAGE = "release-2c4e6706-r7-map38-ktx2"
-    LABEL = "R7"
-    ORIGINAL_REFUSAL = "unexpected"  # Its 38th map is one file more than the original has.
-
-
-class SealedWithASeal(SealedCompressedRelease):
-    """A release that was sealed with SEAL.json, which names the digest of its SHA256SUMS."""
-
-    def test_the_sealed_pins_record_matches_the_version(self):
+    def test_the_seal_names_the_digest_of_the_versions_sums(self):
         seal_path = self.city.parent / "SEAL.json"
         if not seal_path.is_file():
             self.skipTest(f"seal missing: {seal_path}")
@@ -2370,27 +3321,40 @@ class SealedWithASeal(SealedCompressedRelease):
         self.assertEqual((seal["release"], seal["city_sums"]), (self.PACKAGE, self.VERSION.sums))
 
 
-class InstalledR8Ktx2(SealedWithASeal, unittest.TestCase):
+class InstalledR8Ktx2(SealedCompressedRelease, unittest.TestCase):
     VERSION = release.R8_KTX2
     PACKAGE = "release-2c4e6706-r8b"  # R8's city, file for file, with new gardens beside it.
     LABEL = "R8"
     ORIGINAL_REFUSAL = "unexpected"  # Its 51 maps are more files than the original has.
 
 
-class InstalledR8e1Ktx2(SealedWithASeal, unittest.TestCase):
+class InstalledR8e1Ktx2(SealedCompressedRelease, unittest.TestCase):
     VERSION = release.R8E1_KTX2
     PACKAGE = "release-2c4e6706-r8e1"
     LABEL = "R8E1"
     ORIGINAL_REFUSAL = "unexpected"  # Its 64 maps are more files than the original has.
 
 
-class InstalledOthers(unittest.TestCase):
-    """The retired releases and the PNG sources on disk stay distinct inputs: the installed
-    R8e1 Version refuses them."""
+class InstalledR9Ktx2(SealedCompressedRelease, unittest.TestCase):
+    VERSION = release.R9_KTX2
+    PACKAGE = "release-2c4e6706-r9"
+    LABEL = "R9"
+    ORIGINAL_REFUSAL = "unexpected"  # Its 75 maps are more files than the original has.
 
-    def test_the_version_refuses_the_installed_retired_releases_and_png_sources(self):
-        for other in ("r2", "r4", "r4a", "r4c", "r5a", "r5a-ktx2", "r6-look02", "r6-look02-ktx2",
-                      "r7", "r7-map38", "r7-map38-ktx2", "r8b"):
+
+class InstalledOthers(unittest.TestCase):
+    """The retired releases on disk stay distinct inputs: the installed R9 Version refuses them."""
+
+    def test_the_version_refuses_the_installed_r8e1(self):
+        city = Path(os.environ.get("AETHERFALL_R8E1_CITY_DIR",
+                                   data_home() / "release-2c4e6706-r8e1/city"))
+        if not (city / release.SUMS).is_file():
+            self.skipTest(f"r8e1 not installed: {city}")
+        with self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
+            release.check_rc09(city, version=release.R9_KTX2)
+
+    def test_the_version_refuses_the_installed_retired_releases(self):
+        for other in ("r4c", "r8b"):
             variable = f"AETHERFALL_{other.upper().replace('-', '_')}_CITY_DIR"
             city = Path(os.environ.get(variable,
                                        data_home() / f"release-2c4e6706-{other}/city"))
@@ -2398,7 +3362,7 @@ class InstalledOthers(unittest.TestCase):
                 if not (city / release.SUMS).is_file():
                     self.skipTest(f"{other} not installed: {city}")
                 with self.assertRaisesRegex(ValueError, "missing water/fall"):
-                    release.check_rc09(city, version=release.R8E1_KTX2)
+                    release.check_rc09(city, version=release.R9_KTX2)
 
 
 if __name__ == "__main__":

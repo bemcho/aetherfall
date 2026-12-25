@@ -24,7 +24,7 @@
         (text: "nine_falls.8", anchor: TallyName(8)),
         (text: "places.vault", anchor: Roof("rc-10-compass-vault")),
         (text: "places.bench_hall_1", anchor: Roof("rc-39-southwest-house")),
-        (text: "places.bench_hall_2", anchor: Roof("rc-33-west-long-hall")),
+        (text: "places.bench_hall_2", anchor: PlaceRoof(BenchHall(1))),
         (text: "places.tree_wall", anchor: Roof("garden-15-copper-conservatory")),
         // Its module holds the pond about the tower too.
         (text: "places.covenant_lamp", anchor: PlaceRoof(CovenantLamp)),
