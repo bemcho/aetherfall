@@ -15,6 +15,7 @@ mod art {
     pub(super) mod glow;
     pub(super) mod hall_lights;
     mod house_domes;
+    pub(super) mod lamp_light;
     pub(super) mod lanterns;
     #[cfg_attr(
         not(test),
@@ -373,6 +374,7 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     sun_shadows::add(app);
     art::metal::add(app);
     art::hall_lights::add(app);
+    art::lamp_light::add(app);
     art::turning::add(app);
     art::levels::add(app);
     art::windows::add(app);

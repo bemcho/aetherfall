@@ -21,6 +21,8 @@
 // Close to the camera the joints between laid blocks are really deep (`JOINT_DEPTH`,
 // joint_depth.wesl), and the finished stone has the grain of rock (`STONE_GRAIN`,
 // near_stone.wesl).
+//
+// While the stone is on, the city's lamps light it too (`LAMP_LIGHT`, lamp_light.wesl).
 
 import bevy_pbr::{
     decal::clustered::apply_decals,
@@ -61,6 +63,9 @@ import aetherfall::joint_depth::jointed;
 
 @if(STONE_GRAIN)
 import aetherfall::near_stone::near_stone;
+
+@if(LAMP_LIGHT)
+import aetherfall::lamp_light::lamp_light;
 
 @if(STONE_GRAIN || VERTEX_UVS_B)
 import aetherfall::near_stone::{place_of, slot_of};
@@ -646,6 +651,8 @@ fn fragment(
     var out: FragmentOutput;
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
         out.color = apply_pbr_lighting(pbr_input);
+@if(LAMP_LIGHT)
+        out.color += vec4<f32>(lamp_light(pbr_input, instance_of(vertex_output)), 0.0);
     } else {
         out.color = pbr_input.material.base_color;
     }
