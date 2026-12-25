@@ -88,14 +88,15 @@ impl Calm {
     }
 }
 
+type ChangedInItsPlace = Or<(Changed<GlobalTransform>, Changed<Mesh3d>)>;
+
 /// Where a picture shows that something changes though the casters are the same.
 #[derive(SystemParam)]
 pub(super) struct Signs<'w, 's> {
     time: Res<'w, Time<Real>>,
     backlog: Res<'w, Backlog>,
     eyes: Query<'w, 's, &'static GlobalTransform, With<Camera3d>>,
-    changed:
-        Query<'w, 's, &'static GlobalTransform, Or<(Changed<GlobalTransform>, Changed<Mesh3d>)>>,
+    changed: Query<'w, 's, &'static GlobalTransform, ChangedInItsPlace>,
     turning: Query<'w, 's, (), With<Turning>>,
     parents: Query<'w, 's, &'static ChildOf>,
 }
