@@ -8,12 +8,13 @@
 //! - **The lamp.** Each pond knows the lamp of its own tower ([`LAMPS`]) by the model it came with.
 //!   The path lies where the tower's lit column, from its door up to that lamp, really mirrors.
 //!   Only its strength and colours are chosen by eye.
-//! - **The breeze.** Its small waves travel with the wind of the plants, in gusts that wander over
-//!   the pond, and stay low at the rim. For now only the films raise it ([`TRIAL_SWITCH`]).
+//! - **The breeze.** Small waves travel with the wind of the plants, in gusts that wander over the
+//!   pond, and stay low at the rim. The breeze goes to and fro between a light and a lively one by
+//!   itself ([`SPELLS_S`]), in the water's own time, which Reduce Motion and the pause hold.
 //! - **A broken shader** gives the ponds their plain material back, with one warning.
 //! - **`gt_*`.** None fits: the template has no water.
 
-use std::{ffi::OsStr, time::Duration};
+use std::time::Duration;
 
 use bevy::{
     asset::{AssetEventSystems, LoadState},
@@ -61,11 +62,6 @@ const LAMPS: [(&str, Vec3); 2] = [
 /// not show. Set by eye beside reference 48.
 const LAMP_STRENGTH: f32 = 75.0;
 
-/// How fast each reading of the ripples moves without a breeze, in repeats of the map a second:
-/// near the eye about 5 cm a second (the swell 13), farther out faster with the ripples' size. One
-/// goes against the other, so that the ripples change shape and run nowhere.
-const DRIFT_PER_S: [f64; 4] = [0.0055, 0.0030, -0.0115, 0.0088];
-
 /// The wind of the plants across the ground, `(east, south)`: `gust` of `garden_motion.wesl`
 /// without its slow veer. A test holds the two together.
 const PLANT_WIND: Vec2 = Vec2::new(0.91, 0.34);
@@ -75,9 +71,21 @@ const WAVE_REPEATS_PER_S: [f64; 3] = [0.035, 0.053, 0.0062];
 /// How fast a breeze of 1 moves the three waves whose sum is the gusts, in repeats a second: their
 /// patches drift downwind at about half a metre a second and change shape on the way.
 const GUST_REPEATS_PER_S: [f64; 3] = [0.027, 0.016, 0.013];
-/// The films' switch: 0 leaves the water as it was, 1 is a light breeze, 2 one twice as lively.
-/// It goes out before any merge.
-const TRIAL_SWITCH: &str = "AF_TRIAL_POND";
+const LIGHT_BREEZE: f32 = 1.0;
+const LIVELY_BREEZE: f32 = 2.0;
+/// How long the breeze stays and how long it then takes to change, in seconds: a light stay and a
+/// lively one in turns, from a light one. The lengths are uneven, so that no beat shows, and after
+/// ten minutes the round starts again.
+const SPELLS_S: [(f64, f64); 8] = [
+    (52.0, 17.0),
+    (67.0, 15.0),
+    (81.0, 19.0),
+    (44.0, 16.0),
+    (61.0, 20.0),
+    (73.0, 18.0),
+    (42.0, 15.0),
+    (58.0, 19.0),
+];
 
 /// Bevy's standard surface with the pond's ripples and mirrors on top.
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
@@ -106,7 +114,7 @@ impl MaterialExtension for StillWater {
     }
 }
 
-/// What `pond_water.wesl` reads, in its field order. The default mirrors nothing and stands still.
+/// What `pond_water.wesl` reads, in its field order. The default lies flat and mirrors nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType, Reflect)]
 struct PondUniform {
     lamp: Vec3,
@@ -115,7 +123,6 @@ struct PondUniform {
     sky_share: f32,
     horizon: Vec3,
     breeze: f32,
-    drift: Vec4,
     waves: Vec3,
     gusts: Vec3,
     downwind: Vec2,
@@ -138,38 +145,52 @@ struct Pond {
     lamp: Option<Vec3>,
 }
 
-/// How long the ponds have moved.
-#[derive(Resource, Default)]
-struct PondClock(Duration);
+/// The water's own time: it stands while Reduce Motion is on or the game is paused.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+struct PondClock {
+    /// How long the ponds have moved: where the breeze is in its rhythm.
+    moved: Duration,
+    /// The way the breeze has carried the water, as the time a light breeze needs for it. It is
+    /// summed frame by frame: the whole time at today's speed would throw the pattern.
+    carried: Duration,
+}
 
-/// The breeze on the ponds: 0 none, 1 a light one. The waves' height grows with it.
-#[derive(Resource, Clone, Copy, Debug)]
-struct PondBreeze(f32);
+impl PondClock {
+    fn advance(&mut self, step: Duration) {
+        self.moved += step;
+        // Higher waves are longer, and longer waves run faster, by the square root.
+        let pace = f64::from(self.breeze()).sqrt();
+        self.carried += step.mul_f64(pace);
+    }
 
-impl PondBreeze {
-    /// How much faster than in a light breeze the pattern travels: higher waves are longer, and
-    /// longer waves run faster, by the square root.
-    fn pace(self) -> f64 {
-        f64::from(self.0).sqrt()
+    fn breeze(self) -> f32 {
+        breeze_after(self.moved)
     }
 }
 
-/// The breeze that the trial switch's `value` asks for.
-fn trial_breeze(value: Option<&OsStr>) -> PondBreeze {
-    let Some(value) = value else {
-        return PondBreeze(0.0);
-    };
-    let breeze = match value.to_str() {
-        Some("0") => 0.0,
-        Some("1") => 1.0,
-        Some("2") => 2.0,
-        _ => {
-            warn!("City ponds: {TRIAL_SWITCH} is 0, 1 or 2, not {value:?}");
-            0.0
+/// The breeze on the ponds after they have moved for `moved`. The waves' height grows with it.
+fn breeze_after(moved: Duration) -> f32 {
+    let round_s: f64 = SPELLS_S.iter().map(|(stay, change)| stay + change).sum();
+    let mut into_s = moved.as_secs_f64() % round_s;
+    for (spell, &(stay_s, change_s)) in SPELLS_S.iter().enumerate() {
+        if into_s < stay_s + change_s {
+            let (from, to) = if spell.is_multiple_of(2) {
+                (LIGHT_BREEZE, LIVELY_BREEZE)
+            } else {
+                (LIVELY_BREEZE, LIGHT_BREEZE)
+            };
+            return from + (to - from) * soft_step((into_s - stay_s) / change_s);
         }
-    };
-    info!("City ponds: trial breeze {breeze}");
-    PondBreeze(breeze)
+        into_s -= stay_s + change_s;
+    }
+    // The round ends in the light breeze it began with.
+    LIGHT_BREEZE
+}
+
+/// 0 up to 0, 1 from 1 on, and between them a curve that sets out and arrives at rest.
+fn soft_step(share: f64) -> f32 {
+    let share = share.clamp(0.0, 1.0);
+    (share * share * (3.0 - 2.0 * share)) as f32
 }
 
 #[derive(Resource)]
@@ -188,8 +209,7 @@ pub(in crate::home) fn add(app: &mut App) {
         app.init_asset::<PondMaterial>();
     }
     ShaderWatch::<Still>::add_to(app);
-    app.insert_resource(trial_breeze(std::env::var_os(TRIAL_SWITCH).as_deref()))
-        .init_resource::<Arrivals>()
+    app.init_resource::<Arrivals>()
         .init_resource::<PondClock>()
         .add_observer(note_arrival)
         .add_systems(
@@ -369,7 +389,7 @@ fn advance_the_clock(
     mut clock: ResMut<PondClock>,
 ) {
     if !reduced.is_some_and(|reduced| reduced.on()) {
-        clock.0 += time.delta();
+        clock.advance(time.delta());
     }
 }
 
@@ -380,30 +400,12 @@ fn wrapped<const N: usize>(elapsed: Duration, per_s: [f64; N]) -> [f32; N] {
     per_s.map(|speed| (seconds * speed).rem_euclid(1.0) as f32)
 }
 
-/// How far the two readings have moved without a breeze.
-fn drift_after(elapsed: Duration) -> Vec4 {
-    Vec4::from_array(wrapped(elapsed, DRIFT_PER_S))
-}
-
-/// How far the breeze has carried the long waves, the short ones and the swell.
-fn waves_after(elapsed: Duration, breeze: PondBreeze) -> Vec3 {
-    let per_s = WAVE_REPEATS_PER_S.map(|speed| speed * breeze.pace());
-    Vec3::from_array(wrapped(elapsed, per_s))
-}
-
-/// How far the breeze has moved the three waves of the gusts.
-fn gusts_after(elapsed: Duration, breeze: PondBreeze) -> Vec3 {
-    let per_s = GUST_REPEATS_PER_S.map(|speed| speed * breeze.pace());
-    Vec3::from_array(wrapped(elapsed, per_s))
-}
-
 /// The water where its clock and the breeze have carried it, not yet lit.
-fn moved_water(elapsed: Duration, breeze: PondBreeze) -> PondUniform {
+fn moved_water(clock: PondClock) -> PondUniform {
     PondUniform {
-        breeze: breeze.0,
-        drift: drift_after(elapsed),
-        waves: waves_after(elapsed, breeze),
-        gusts: gusts_after(elapsed, breeze),
+        breeze: clock.breeze(),
+        waves: Vec3::from_array(wrapped(clock.carried, WAVE_REPEATS_PER_S)),
+        gusts: Vec3::from_array(wrapped(clock.carried, GUST_REPEATS_PER_S)),
         downwind: PLANT_WIND.normalize(),
         ..default()
     }
@@ -447,13 +449,12 @@ impl Hour<'_> {
 fn follow_the_hour(
     hour: Hour,
     clock: Res<PondClock>,
-    breeze: Res<PondBreeze>,
     roots: Query<&GlobalTransform, With<CityRoot>>,
     ponds: Query<(&Pond, &MeshMaterial3d<PondMaterial>)>,
     mut materials: ResMut<Assets<PondMaterial>>,
 ) {
     let root = roots.single().ok();
-    let moved = moved_water(clock.0, *breeze);
+    let moved = moved_water(*clock);
     for (pond, MeshMaterial3d(material)) in &ponds {
         let lamp = root
             .zip(pond.lamp)
@@ -485,7 +486,7 @@ mod tests {
         reflect::{TypeInfo, Typed},
     };
 
-    use std::{ffi::OsStr, time::Instant};
+    use std::{f32::consts::SQRT_2, time::Instant};
 
     use super::{
         super::{ShaderReport, shader_build},
@@ -503,6 +504,16 @@ mod tests {
     const NIGHT: HomeTick = 200;
     const WEST: &str = "rc-50-west-stair-lantern";
     const EAST: &str = "rc-58-east-stair-lantern";
+
+    /// The clock of ponds that have moved for `span`.
+    fn clock_after(span: Duration) -> PondClock {
+        const STEP: Duration = Duration::from_millis(100);
+        let mut clock = PondClock::default();
+        while clock.moved < span {
+            clock.advance(STEP);
+        }
+        clock
+    }
 
     /// Live Home without a renderer.
     fn home(scratch: &Scratch) -> App {
@@ -651,95 +662,139 @@ mod tests {
     }
 
     #[test]
-    fn only_the_trial_switch_raises_a_breeze() {
-        for (value, breeze) in [
-            (None, 0.0),
-            (Some("0"), 0.0),
-            (Some("1"), 1.0),
-            (Some("2"), 2.0),
-            (Some("storm"), 0.0),
-        ] {
-            assert_eq!(trial_breeze(value.map(OsStr::new)).0, breeze, "{value:?}");
-        }
-    }
-
-    #[test]
-    fn the_waves_travel_with_the_plants_wind() {
+    fn the_waves_travel_with_the_plants_wind_and_take_the_clocks_breeze() {
         let plants = shader_build::source("shaders/garden_motion.wesl");
         let air = format!("air = vec2<f32>({:?}, {:?} + ", PLANT_WIND.x, PLANT_WIND.y);
         assert!(plants.contains(&air), "the plants take another wind");
 
         let scratch = Scratch::new("pond-water-wind");
         let mut app = home(&scratch);
-        app.insert_resource(PondBreeze(2.0));
+        // In the middle of the first lively stay.
+        app.insert_resource(clock_after(Duration::from_secs(100)));
         let pond = pond_in(&mut app, WEST);
         stand_the_clock_at(&mut app, NOON);
 
         let water = water_of(&app, pond);
-        assert_eq!(water.breeze, 2.0);
+        assert_eq!(water.breeze, LIVELY_BREEZE);
         assert_eq!(water.downwind, PLANT_WIND.normalize());
     }
 
+    /// The breeze every 100 ms of the first twenty minutes: the rhythm's round and more.
+    fn breezes() -> Vec<f32> {
+        (0..20 * 600)
+            .map(|tenth| breeze_after(Duration::from_millis(tenth * 100)))
+            .collect()
+    }
+
     #[test]
-    fn the_breezes_waves_and_gusts_wrap_without_a_jump() {
-        const FRAME: Duration = Duration::from_millis(16);
-        // Longer than the slowest gust takes to repeat, after hours of play.
-        const FRAMES: u32 = 8_000;
+    fn the_breeze_goes_from_light_to_lively_and_no_farther() {
+        let breezes = breezes();
+
+        assert_eq!(breezes[0], LIGHT_BREEZE);
+        assert_eq!(breezes.iter().copied().fold(f32::MAX, f32::min), 1.0);
+        assert_eq!(breezes.iter().copied().fold(f32::MIN, f32::max), 2.0);
+    }
+
+    #[test]
+    fn a_stay_lasts_a_change_takes_its_time_and_no_beat_shows() {
+        let breezes = breezes();
+        let stays_there = |breeze: &f32| *breeze == LIGHT_BREEZE || *breeze == LIVELY_BREEZE;
+        let mut runs: Vec<&[f32]> = breezes
+            .chunk_by(|a, b| stays_there(a) == stays_there(b))
+            .collect();
+        runs.pop(); // cut off by the end of the samples
+
+        let stays: Vec<_> = runs.iter().step_by(2).collect();
+        let changes = runs.iter().skip(1).step_by(2);
+        assert!(stays.len() > 10, "{}", stays.len());
+        for (turn, stay) in stays.iter().enumerate() {
+            let breeze = [LIGHT_BREEZE, LIVELY_BREEZE][turn % 2];
+            assert!(stay.iter().all(|&now| now == breeze), "stay {turn}");
+            assert!((398..=902).contains(&stay.len()), "{} tenths", stay.len());
+        }
+        for change in changes {
+            assert!(
+                (148..=202).contains(&change.len()),
+                "{} tenths",
+                change.len()
+            );
+        }
+        assert!(
+            stays
+                .windows(2)
+                .all(|two| two[0].len().abs_diff(two[1].len()) > 50),
+            "one stay as long as the next"
+        );
+    }
+
+    #[test]
+    fn neither_the_breeze_nor_the_water_jumps_in_an_hour_of_uneven_frames() {
+        const FRAMES_MS: [u64; 7] = [16, 4, 33, 7, 250, 16, 101];
+        const HOUR: Duration = Duration::from_secs(3_600);
         const LATE: Duration = Duration::from_secs(40 * 3_600);
-        let breeze = PondBreeze(1.0);
-        let steps = |rates: [f64; 3]| Vec3::from_array(rates.map(|rate| (rate * 0.016) as f32));
-        for (after, step) in [
-            (
-                waves_after as fn(Duration, PondBreeze) -> Vec3,
-                steps(WAVE_REPEATS_PER_S),
-            ),
-            (gusts_after, steps(GUST_REPEATS_PER_S)),
-        ] {
-            let mut before = after(LATE, breeze);
-            for frame in 1..=FRAMES {
-                let now = after(LATE + FRAME * frame, breeze);
+        // The soft step is steepest in its middle, half again its mean, over the shortest change.
+        const STEEPEST_PER_S: f32 = 1.5 / 15.0;
+        const ROUNDING: f32 = 1.0e-6;
+        let mut clock = PondClock {
+            moved: LATE,
+            carried: LATE,
+        };
+        let mut before = moved_water(clock);
+        let frames = FRAMES_MS.into_iter().cycle().map(Duration::from_millis);
+        for step in frames.take(60_000) {
+            let seconds = step.as_secs_f32();
+            clock.advance(step);
+            let now = moved_water(clock);
+
+            let change = (now.breeze - before.breeze).abs();
+            assert!(change <= STEEPEST_PER_S * seconds + ROUNDING, "{change}");
+            for (now, before, per_s) in [
+                (now.waves, before.waves, WAVE_REPEATS_PER_S),
+                (now.gusts, before.gusts, GUST_REPEATS_PER_S),
+            ] {
                 assert!(now.min_element() >= 0.0 && now.max_element() <= 1.0);
                 // The way round one repeat from the frame before.
                 let moved = (now - before + Vec3::splat(0.5)).map(|part| part.rem_euclid(1.0))
                     - Vec3::splat(0.5);
-                assert!(moved.abs_diff_eq(step, 1.0e-5), "frame {frame}: {moved}");
-                before = now;
+                // No slower than in a light breeze, no faster than in a lively one.
+                let light = Vec3::from_array(per_s.map(|speed| speed as f32)) * seconds;
+                assert!(moved.cmpge(light - ROUNDING).all(), "{moved} {light}");
+                assert!(
+                    moved.cmple(light * SQRT_2 + ROUNDING).all(),
+                    "{moved} {light}"
+                );
             }
+            before = now;
         }
+        assert!(clock.moved >= LATE + HOUR);
     }
 
     #[test]
-    fn a_stronger_breeze_carries_the_waves_faster_and_none_not_at_all() {
-        const SOON: Duration = Duration::from_secs(10);
-        for after in [waves_after, gusts_after] {
-            assert_eq!(after(SOON, PondBreeze(0.0)), Vec3::ZERO);
-            let light = after(SOON, PondBreeze(1.0));
-            assert!(after(SOON, PondBreeze(2.0)).cmpgt(light).all());
-        }
-    }
-
-    #[test]
-    fn the_ripples_move_without_growing_and_hold_under_reduce_motion() {
-        const HOURS: Duration = Duration::from_secs(40 * 3_600);
+    fn reduce_motion_holds_the_water_and_the_breeze_and_they_go_on_from_there() {
         const FRAME: Duration = Duration::from_millis(16);
-        let late = drift_after(HOURS);
-        assert!(late.min_element() >= 0.0 && late.max_element() <= 1.0);
-        assert_ne!(late, drift_after(HOURS + FRAME));
+        // In the middle of the first change.
+        let held = clock_after(Duration::from_secs(60));
+        let mut app = App::new();
+        let mut time = Time::<Virtual>::default();
+        time.advance_by(FRAME);
+        app.insert_resource(time)
+            .insert_resource(ReduceMotion {
+                setting: true,
+                forced: false,
+            })
+            .insert_resource(held)
+            .add_systems(Update, advance_the_clock);
 
-        for (reduced, moved) in [(false, FRAME), (true, Duration::ZERO)] {
-            let mut app = App::new();
-            let mut time = Time::<Virtual>::default();
-            time.advance_by(FRAME);
-            app.insert_resource(time)
-                .insert_resource(ReduceMotion {
-                    setting: reduced,
-                    forced: false,
-                })
-                .init_resource::<PondClock>()
-                .add_systems(Update, advance_the_clock);
-            app.update();
-            assert_eq!(app.world().resource::<PondClock>().0, moved, "{reduced}");
-        }
+        app.update();
+        app.update();
+        assert_eq!(*app.world().resource::<PondClock>(), held);
+
+        app.world_mut().resource_mut::<ReduceMotion>().setting = false;
+        app.update();
+        let now = *app.world().resource::<PondClock>();
+        assert_eq!(now.moved, held.moved + FRAME);
+        assert!(now.carried > held.carried + FRAME);
+        assert!(now.carried < held.carried + FRAME.mul_f64(SQRT_2.into()));
     }
 
     #[test]
