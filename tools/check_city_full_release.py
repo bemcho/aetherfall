@@ -239,7 +239,7 @@ LEVEL_FAMILIES = MappingProxyType({
                      "middle": "middle", "far": "far"},
     "barrel-roof-": ONE_LEVEL_EACH,
     "house-dome-": {**ONE_LEVEL_EACH, "pane": EVERY_DISTANCE},
-    "kerb-": {"near": "near", "far": "far"},
+    "kerb-": {"near": EVERY_DISTANCE, "far": EVERY_DISTANCE},
     "flywheel-": ONE_LEVEL_EACH,
 })
 
