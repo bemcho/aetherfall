@@ -20,7 +20,7 @@ use wesl::{
 
 use sha2::{Digest, Sha256};
 
-use super::wind::{SHADER_PATH, WindUniform};
+use super::wind::{SHADER_PATH, THINNED_SHADOW, WindUniform};
 use crate::home::preview_light::sun_penumbra;
 
 /// The Bevy whose shaders are imported, as `water.rs`'s check holds it to the lock file.
@@ -87,7 +87,47 @@ const SHADOW: &[&str] = &[
     "PREPASS_FRAGMENT",
 ];
 
-/// Every pass the gardens are drawn in.
+/// The shadow maps of a plant whose shadow is on its way, on a card with unclipped depth: of an
+/// opaque species surface and of one with an alpha mask. Bevy dithers no shadow map, so there is
+/// none of these with `VISIBILITY_RANGE_DITHER`, under which the shader has another fragment.
+const THINNED: [&[&str]; 2] = [
+    &[
+        "PREPASS_PIPELINE",
+        "VIEW_PROJECTION_ORTHOGRAPHIC",
+        "DEPTH_PREPASS",
+        THINNED_SHADOW,
+    ],
+    &[
+        "PREPASS_PIPELINE",
+        "VIEW_PROJECTION_ORTHOGRAPHIC",
+        "DEPTH_PREPASS",
+        "MAY_DISCARD",
+        THINNED_SHADOW,
+    ],
+];
+
+/// `THINNED` on a card without unclipped depth, where the fragment also writes the depth.
+const THINNED_WITH_ITS_OWN_DEPTH: [&[&str]; 2] = [
+    &[
+        "PREPASS_PIPELINE",
+        "VIEW_PROJECTION_ORTHOGRAPHIC",
+        "DEPTH_PREPASS",
+        "UNCLIPPED_DEPTH_ORTHO_EMULATION",
+        "PREPASS_FRAGMENT",
+        THINNED_SHADOW,
+    ],
+    &[
+        "PREPASS_PIPELINE",
+        "VIEW_PROJECTION_ORTHOGRAPHIC",
+        "DEPTH_PREPASS",
+        "UNCLIPPED_DEPTH_ORTHO_EMULATION",
+        "PREPASS_FRAGMENT",
+        "MAY_DISCARD",
+        THINNED_SHADOW,
+    ],
+];
+
+/// Every pass the gardens are drawn in with their plain materials.
 const PASSES: [&[&str]; 5] = [FORWARD, PREPASS, DEPTH_ONLY, MASKED_DEPTH_ONLY, SHADOW];
 
 /// What Bevy adds to a pass on a card with bindless resources, where the plants' materials share
@@ -532,6 +572,26 @@ fn no_other_prepass_takes_a_fragment_stage_from_the_garden_shader() {
     for pass in [PREPASS, SHADOW] {
         for wgsl in compiled_in_both_forms(pass) {
             assert!(!has_a_fragment_stage(&wgsl), "{pass:?}");
+        }
+    }
+}
+
+#[test]
+fn the_thinned_shadow_maps_compile_with_a_fragment_that_thins() {
+    let by_depth = [(THINNED, false), (THINNED_WITH_ITS_OWN_DEPTH, true)];
+    for (passes, writes_depth) in by_depth {
+        for pass in passes {
+            for wgsl in compiled_in_both_forms(pass) {
+                assert!(
+                    has_a_fragment_stage(&wgsl),
+                    "{pass:?}: nothing to thin with"
+                );
+                assert!(
+                    wgsl.contains("DITHER_THRESHOLD_MAP"),
+                    "{pass:?}: the fragment does not thin"
+                );
+                assert_eq!(wgsl.contains("frag_depth"), writes_depth, "{pass:?}");
+            }
         }
     }
 }
