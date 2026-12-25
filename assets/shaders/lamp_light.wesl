@@ -2,9 +2,9 @@
 // city_stone.wesl imports it.
 //
 // Every stone material binds one small map. Its first row is the head: the hour's share, the grid
-// and each kind of lamp. Below it lie the cells. Each holds the two nearest lamps that reach it,
-// the first in the map's left half and the second in its right: the lamp's place from the cell's
-// middle and the base height, and its kind counted from 1, 0 for none.
+// and each kind of lamp. Below it lie the cells, side by side once for each of the nearest lamps
+// that reach them, the nearest first: the lamp's place from the cell's middle and the base height,
+// and its kind counted from 1, 0 where there are no more lamps.
 //
 // Only diffuse light, in the units and with the exposure of Bevy's point lights.
 
@@ -20,14 +20,15 @@ import aetherfall::city_border::{stone_indices, stone_slot};
 @if(BINDLESS)
 import bevy_render::bindless::bindless_textures_2d;
 
-// The head's points: home/art/lamp_light.rs holds the same numbers.
+// The head's points: home/art/lamp_light/map.rs holds the same numbers.
 const SHARE_AT: i32 = 0;
 const GRID_AT: i32 = 1;
 const KINDS_AT: i32 = 2;
 const KIND_POINTS: i32 = 2;
-// The cells of one half of the map.
+// The cells, and how many lamps each holds.
 const CELL_COLUMNS: i32 = 493;
 const CELL_ROWS: i32 = 381;
+const LAMPS_PER_CELL: i32 = 4;
 // What one unit of a kind's colour is, in candela: a half float holds no more than 65504.
 const CANDELA_PER_UNIT: f32 = 1024.0;
 
@@ -62,11 +63,7 @@ struct Lit {
 
 // The light one lamp of a cell brings to the surface, before the surface's colour.
 fn from_lamp(instance: u32, entry: vec4<f32>, middle: vec3<f32>, surface: Lit) -> vec3<f32> {
-    let kind = i32(entry.w);
-    if kind == 0 {
-        return vec3<f32>(0.0);
-    }
-    let first = KINDS_AT + (kind - 1) * KIND_POINTS;
+    let first = KINDS_AT + (i32(entry.w) - 1) * KIND_POINTS;
     // Colour times strength, and in w the reach.
     let light = map_point(instance, vec2<i32>(first, 0));
     let above_m = map_point(instance, vec2<i32>(first + 1, 0)).x;
@@ -98,10 +95,14 @@ fn lamp_light(pbr_input: PbrInput, instance: u32) -> vec3<f32> {
     let middle_xz = grid.xy + (vec2<f32>(cell) + 0.5) * grid.z;
     let middle = vec3<f32>(middle_xz.x, grid.w, middle_xz.y);
     let surface = Lit(at, pbr_input.N, normalize(pbr_input.world_normal));
-    let nearest = map_point(instance, vec2<i32>(cell.x, cell.y + 1));
-    let next = map_point(instance, vec2<i32>(cell.x + CELL_COLUMNS, cell.y + 1));
-    let light = from_lamp(instance, nearest, middle, surface)
-        + from_lamp(instance, next, middle, surface);
+    var light = vec3<f32>(0.0);
+    for (var place = 0; place < LAMPS_PER_CELL; place++) {
+        let entry = map_point(instance, vec2<i32>(cell.x + place * CELL_COLUMNS, cell.y + 1));
+        if entry.w == 0.0 {
+            break;
+        }
+        light += from_lamp(instance, entry, middle, surface);
+    }
 
     let material = pbr_input.material;
     let diffuse = material.base_color.rgb * (1.0 - material.metallic) * INVERSE_PI;

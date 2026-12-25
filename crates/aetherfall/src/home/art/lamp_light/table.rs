@@ -71,7 +71,7 @@ impl std::error::Error for LampTableError {}
 pub(super) struct LampKind {
     /// How the name of its node begins.
     pub(super) node: String,
-    flame: Vec3,
+    pub(super) flame: Vec3,
     /// Colour times strength, in the map's units.
     pub(super) light: Vec3,
     pub(super) reach_m: f32,

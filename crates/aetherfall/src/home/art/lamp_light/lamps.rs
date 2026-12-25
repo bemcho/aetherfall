@@ -4,7 +4,7 @@ use bevy::prelude::*;
 
 use super::{
     LampMap,
-    map::{Grid, make_map},
+    map::{Grid, make_map, nearest_by_cell, overfull},
     table::LampTable,
 };
 use crate::home::art::city::CityRoot;
@@ -85,8 +85,13 @@ pub(super) fn map_the_lamps(
         return;
     };
     let grid = Grid::of_root(root.translation());
-    map.0 = Some(make_map(&table, grid, flames).into_bytes());
+    let cells = nearest_by_cell(&table, grid, flames);
+    map.0 = Some(make_map(&table, grid, &cells).into_bytes());
     report(&table, grid, flames);
+    let overfull = overfull(&cells);
+    if overfull > 0 {
+        warn!("City lamps: more reach {overfull} cells than one holds, so light may end in a line");
+    }
 }
 
 fn report(table: &LampTable, grid: Grid, flames: &[Flame]) {

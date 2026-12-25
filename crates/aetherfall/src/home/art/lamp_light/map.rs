@@ -20,8 +20,10 @@ pub(super) const SOUTH_M: i16 = 381;
 pub(super) const CELL_M: f32 = 2.0;
 pub(super) const CELL_COLUMNS: usize = cells_between(WEST_M, EAST_M);
 pub(super) const CELL_ROWS: usize = cells_between(NORTH_M, SOUTH_M);
-/// The cells' two halves lie side by side, below the head's row.
-pub(super) const MAP_WIDTH: usize = 2 * CELL_COLUMNS;
+/// As many as reach any one cell of the city; [`overfull`] counts the cells where more do.
+pub(super) const LAMPS_PER_CELL: usize = 4;
+/// The cells stand side by side once for each of their lamps, below the head's row.
+pub(super) const MAP_WIDTH: usize = LAMPS_PER_CELL * CELL_COLUMNS;
 pub(super) const MAP_HEIGHT: usize = 1 + CELL_ROWS;
 /// Four half floats.
 pub(super) const TEXEL_BYTES: usize = 8;
@@ -82,24 +84,31 @@ fn cells_about(from_edge: f32, reach: f32, count: usize) -> Range<usize> {
     cell_of(from_edge - reach)..(cell_of(from_edge + reach) + 1).min(count)
 }
 
-/// A cell's two nearest lamps with their squared distances from its middle, the nearest first.
+/// A cell's nearest lamps with their squared distances from its middle, the nearest first.
 #[derive(Clone, Copy, Default)]
-struct Nearest([Option<(f32, Flame)>; 2]);
+pub(super) struct Nearest {
+    kept: [Option<(f32, Flame)>; LAMPS_PER_CELL],
+    /// Whether a lamp that reaches the cell found no place.
+    has_dropped: bool,
+}
 
 impl Nearest {
     fn offer(&mut self, distance: f32, flame: Flame) {
-        let is_nearer_than =
-            |held: Option<(f32, Flame)>| held.is_none_or(|(held, _)| distance < held);
-        if is_nearer_than(self.0[0]) {
-            self.0 = [Some((distance, flame)), self.0[0]];
-        } else if is_nearer_than(self.0[1]) {
-            self.0[1] = Some((distance, flame));
+        let mut offered = (distance, flame);
+        for place in &mut self.kept {
+            if place.is_none_or(|(held, _)| offered.0 < held) {
+                match place.replace(offered) {
+                    Some(farther) => offered = farther,
+                    None => return,
+                }
+            }
         }
+        self.has_dropped = true;
     }
 }
 
 /// Every cell's nearest lamps among those that reach it, row by row.
-fn nearest_by_cell(table: &LampTable, grid: Grid, flames: &[Flame]) -> Vec<Nearest> {
+pub(super) fn nearest_by_cell(table: &LampTable, grid: Grid, flames: &[Flame]) -> Vec<Nearest> {
     let mut cells = vec![Nearest::default(); CELL_COLUMNS * CELL_ROWS];
     for &flame in flames {
         let place = flame.at.xz();
@@ -109,6 +118,11 @@ fn nearest_by_cell(table: &LampTable, grid: Grid, flames: &[Flame]) -> Vec<Neare
         }
     }
     cells
+}
+
+/// How many cells more lamps reach than they hold: there the light can end in a straight line.
+pub(super) fn overfull(cells: &[Nearest]) -> usize {
+    cells.iter().filter(|cell| cell.has_dropped).count()
 }
 
 /// The map's texels, row by row.
@@ -130,10 +144,10 @@ impl Texels {
 }
 
 /// The whole map, but for the hour's point.
-pub(super) fn make_map(table: &LampTable, grid: Grid, flames: &[Flame]) -> Texels {
+pub(super) fn make_map(table: &LampTable, grid: Grid, cells: &[Nearest]) -> Texels {
     let mut texels = Texels::blank();
     write_head(&mut texels, table, grid);
-    write_cells(&mut texels, table, grid, flames);
+    write_cells(&mut texels, grid, cells);
     texels
 }
 
@@ -146,16 +160,15 @@ fn write_head(texels: &mut Texels, table: &LampTable, grid: Grid) {
     }
 }
 
-fn write_cells(texels: &mut Texels, table: &LampTable, grid: Grid, flames: &[Flame]) {
-    let cells = nearest_by_cell(table, grid, flames);
-    for (cell, Nearest(nearest)) in cells.into_iter().enumerate() {
-        let (column, row) = (cell % CELL_COLUMNS, cell / CELL_COLUMNS);
+fn write_cells(texels: &mut Texels, grid: Grid, cells: &[Nearest]) {
+    for (index, cell) in cells.iter().enumerate() {
+        let (column, row) = (index % CELL_COLUMNS, index / CELL_COLUMNS);
         let middle = grid.middle(column, row);
         let middle = Vec3::new(middle.x, grid.base, middle.y);
-        for (half, (_, flame)) in nearest.into_iter().flatten().enumerate() {
+        for (place, (_, flame)) in cell.kept.iter().flatten().enumerate() {
             // The kind is counted from 1: 0 is no lamp.
             let entry = (flame.at - middle).extend((flame.kind + 1) as f32);
-            texels.set(half * CELL_COLUMNS + column, 1 + row, entry.into());
+            texels.set(place * CELL_COLUMNS + column, 1 + row, entry.into());
         }
     }
 }

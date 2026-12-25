@@ -177,9 +177,8 @@ fn point_of(map: &[u8], column: usize, row: usize) -> [f32; 4] {
 fn held_by(map: &[u8], grid: Grid, column: usize, row: usize) -> Vec<(usize, Vec3)> {
     let middle = grid.middle(column, row);
     let middle = Vec3::new(middle.x, grid.base, middle.y);
-    [column, CELL_COLUMNS + column]
-        .into_iter()
-        .map(|column| point_of(map, column, 1 + row))
+    (0..LAMPS_PER_CELL)
+        .map(|place| point_of(map, place * CELL_COLUMNS + column, 1 + row))
         .filter(|entry| entry[3] > 0.0)
         .map(|[x, y, z, kind]| (kind as usize - 1, middle + Vec3::new(x, y, z)))
         .collect()
@@ -204,16 +203,17 @@ fn made_up_flames(kinds: usize) -> Vec<Flame> {
 }
 
 #[test]
-fn each_cell_has_its_two_nearest_lamps_and_none_out_of_reach() {
+fn each_cell_has_its_nearest_lamps_and_none_out_of_reach() {
     let table = table();
     let grid = Grid::of_root(ROOT);
     let flames = made_up_flames(table.kinds.len());
-    let map = make_map(&table, grid, &flames).into_bytes();
+    let cells = nearest_by_cell(&table, grid, &flames);
+    let map = make_map(&table, grid, &cells).into_bytes();
+    let mut contested = 0;
     let strewn = |middle: Vec2| middle.abs().max_element() < 120.0;
-    let mut most_reaching = 0;
 
-    let cells = (0..CELL_ROWS).flat_map(|row| (0..CELL_COLUMNS).map(move |column| (column, row)));
-    for (column, row) in cells {
+    let places = (0..CELL_ROWS).flat_map(|row| (0..CELL_COLUMNS).map(move |column| (column, row)));
+    for (column, row) in places {
         let middle = grid.middle(column, row);
         if !strewn(middle) {
             assert_eq!(held_by(&map, grid, column, row), []);
@@ -228,17 +228,22 @@ fn each_cell_has_its_two_nearest_lamps_and_none_out_of_reach() {
             .map(|flame| (middle.distance(flame.at.xz()), flame))
             .collect();
         reaching.sort_by(|first, second| first.0.total_cmp(&second.0));
-        most_reaching = most_reaching.max(reaching.len());
+        contested += usize::from(reaching.len() > LAMPS_PER_CELL);
 
         let held = held_by(&map, grid, column, row);
 
-        assert_eq!(held.len(), reaching.len().min(2), "cell {column}, {row}");
+        assert_eq!(
+            held.len(),
+            reaching.len().min(LAMPS_PER_CELL),
+            "cell {column}, {row}"
+        );
         for ((kind, at), (_, flame)) in held.into_iter().zip(reaching) {
             assert_eq!(kind, flame.kind, "cell {column}, {row}");
             assert!(at.abs_diff_eq(flame.at, 0.04), "{at} for {}", flame.at);
         }
     }
-    assert!(most_reaching > 2, "no cell was contested");
+    assert!(contested > 0, "no cell was contested");
+    assert_eq!(overfull(&cells), contested);
 }
 
 #[test]
@@ -384,6 +389,7 @@ fn the_shader_and_the_game_lay_the_map_out_alike() {
         ("KIND_POINTS", KIND_POINTS as f32),
         ("CELL_COLUMNS", CELL_COLUMNS as f32),
         ("CELL_ROWS", CELL_ROWS as f32),
+        ("LAMPS_PER_CELL", LAMPS_PER_CELL as f32),
         ("CANDELA_PER_UNIT", CANDELA_PER_UNIT),
     ] {
         assert_eq!(shader_number(name), value, "{name}");
@@ -404,29 +410,47 @@ fn installed_lanterns() -> Result<Vec<u8>, String> {
     fs::read(&model).map_err(|error| format!("{}: {error}", model.display()))
 }
 
+/// The lights of the lamps in a model of the city.
+fn flames_in(glb: &[u8], table: &LampTable) -> Vec<Flame> {
+    let length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let json: serde_json::Value = serde_json::from_slice(&glb[20..20 + length]).unwrap();
+    let numbers = |node: &serde_json::Value, key: &str, or: f32| {
+        [0, 1, 2].map(|axis| node[key][axis].as_f64().map_or(or, |number| number as f32))
+    };
+    let nodes = json["nodes"].as_array().expect("nodes");
+    nodes
+        .iter()
+        .filter_map(|node| {
+            let kind = table.kind_of(node["name"].as_str()?)?;
+            // No lamp leans, and its flame stands over its foot: a turn moves nothing.
+            let place = Transform {
+                translation: numbers(node, "translation", 0.0).into(),
+                scale: numbers(node, "scale", 1.0).into(),
+                ..default()
+            };
+            Some(Flame {
+                at: place.transform_point(table.kinds[kind].flame),
+                kind,
+            })
+        })
+        .collect()
+}
+
 #[test]
-fn every_installed_lamps_reach_lies_inside_the_map() {
+fn the_installed_lamps_lie_inside_the_map_and_no_cell_lacks_one_that_reaches_it() {
     let glb = match installed_lanterns() {
         Ok(glb) => glb,
         Err(reason) => return eprintln!("skipped: {reason}"),
     };
-    let length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
-    let json: serde_json::Value = serde_json::from_slice(&glb[20..20 + length]).unwrap();
     let table = table();
     let grid = Grid::of_root(Vec3::ZERO);
-    let mut lamps = 0;
+    let flames = flames_in(&glb, &table);
+    assert!(!flames.is_empty(), "no lamp was read");
 
-    for node in json["nodes"].as_array().expect("nodes") {
-        let name = node["name"].as_str().unwrap_or_default();
-        let Some(kind) = table.kind_of(name) else {
-            continue;
-        };
-        let along = |axis: usize| node["translation"][axis].as_f64().unwrap_or(0.0) as f32;
-        let place = Vec2::new(along(0), along(2));
-        assert!(grid.holds(place, table.kinds[kind].reach_m), "{name}");
-        lamps += 1;
-    }
-    assert!(lamps > 0, "no lamp was read");
+    let inside = |flame: &&Flame| grid.holds(flame.at.xz(), table.kinds[flame.kind].reach_m);
+
+    assert_eq!(flames.iter().filter(inside).count(), flames.len());
+    assert_eq!(overfull(&nearest_by_cell(&table, grid, &flames)), 0);
 }
 
 #[test]

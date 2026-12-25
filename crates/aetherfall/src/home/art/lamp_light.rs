@@ -5,7 +5,7 @@
 //!   then a number. The light stands at the kind's `flame` in the node's own axes, so a lamp that
 //!   is moved, turned or scaled takes its light along.
 //! - **The map.** One small texture that every stone material holds, made once. Its first row is
-//!   the head, below it each 2 m cell's two nearest lamps that reach it. It is written in place in
+//!   the head, below it each 2 m cell's nearest lamps that reach it. It is written in place in
 //!   the render world, so no asset changes and no material is prepared again.
 //! - **When.** By the daylight Home shows ([`TableLight`]): [`lamp_share`]. The Game tab's
 //!   "Lantern light" row switches it off.
