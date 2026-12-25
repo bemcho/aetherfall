@@ -201,6 +201,32 @@ class ShadeFromFinerModels(Checked):
         self.assert_fault("ground_models")
 
 
+class TheCityItWasMadeFor(Checked):
+    REGISTER = "another city: the SHA-256 of its part register"
+    GARDENS = "another city: the SHA-256 of its gardens' SHA256SUMS"
+
+    def test_another_register(self):
+        release = level_city().write(self.folder / "release")
+        with (release / "city/release-2c4e6706/parts.json").open("ab") as register:
+            register.write(b" ")
+        found = self.faults(release=release)
+        self.assertTrue(any(self.REGISTER in one for one in found), found)
+        self.assertFalse(any(self.GARDENS in one for one in found), found)
+
+    def test_other_gardens_are_the_only_fault(self):
+        release = level_city().write(self.folder / "release")
+        (release / "gardens/note.txt").write_text("new")
+        city_of_tests.seal(release / "gardens")
+        found = self.faults(release=release)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn(self.GARDENS, found[0])
+
+    def test_a_record_without_a_city(self):
+        del self.index["city"]
+        self.write_index()
+        self.assert_fault("city is missing")
+
+
 class Faults(Checked):
     def test_a_fault_gives_a_plain_line_and_an_exit_code(self):
         with redirect_stdout(io.StringIO()) as said:
@@ -213,9 +239,15 @@ class Faults(Checked):
         self.assert_fault("cannot be read")
 
     def test_another_format(self):
-        self.index["format"] = 2
+        self.index["format"] = 3
         self.write_index()
-        self.assert_fault("the format is 2")
+        self.assert_fault("the format is 3, not 2")
+
+    def test_a_record_of_the_first_format_which_names_no_city(self):
+        self.index["format"] = 1
+        del self.index["city"]
+        self.write_index()
+        self.assertEqual(self.faults(), ["the format is 1, not 2"])
 
     def test_a_picture_that_was_changed(self):
         with (self.packed / pack.PLANT_PICTURES[0]).open("r+b") as file:

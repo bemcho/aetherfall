@@ -184,6 +184,12 @@ def write_files(folder: Path, files: dict):
         path.write_bytes(data)
 
 
+def city_sums(release_folder: Path):
+    """What a record says of the city it was made for, hashed here on its own."""
+    return {"register": sha256((release_folder / "city/release-2c4e6706/parts.json").read_bytes()),
+            "gardens": sha256((release_folder / "gardens/SHA256SUMS").read_bytes())}
+
+
 def seal(folder: Path):
     lines = [f"{sha256(path.read_bytes())}  {path.relative_to(folder).as_posix()}\n"
              for path in sorted(folder.rglob("*"))
@@ -993,6 +999,32 @@ class TakenUpAgain(ScratchCity):
             self.assertEqual(self.record(two_squares_city(), [(0, 0)]), [((0, 0), "recorded")])
 
 
+class TheCityOfARecord(ScratchCity):
+    def said(self, *path):
+        return json.loads(self.out.joinpath(*path).read_text())["city"]
+
+    def test_the_record_and_the_packed_index_say_for_which_city_they_were_made(self):
+        self.record(two_squares_city())
+        sums = city_sums(self.release)
+        self.assertEqual(self.said(record.RECORD), sums)
+        self.assertEqual(pack.pack(self.out, self.folder / "packed")["city"], sums)
+
+    def test_a_square_kept_under_a_changed_city_is_for_the_new_one(self):
+        city = two_squares_city()
+        self.record(city)
+        before = city_sums(self.release)
+        values = record.square_folder(self.out, (0, 0)) / "fine/first.f32"
+        written = values.stat().st_mtime_ns
+        city.modules["far"] = glb(Piece(sheet(12.0, 12.5, 5.0, 5.5, 0.5)))
+        self.assertEqual(self.record(city), [((0, 0), "unchanged"), ((1, 0), "unchanged")])
+        after = city_sums(self.release)
+        self.assertNotEqual((after["register"], after["gardens"]),
+                            (before["register"], before["gardens"]))
+        self.assertEqual(self.said("square_0_0", record.SQUARE), after)
+        self.assertEqual(values.stat().st_mtime_ns, written)
+        self.assertEqual(pack.pack(self.out, self.folder / "packed")["city"], after)
+
+
 class TheProgram(ScratchCity):
     def test_every_file_it_is_made_of_is_in_its_sum(self):
         imported = {Path(module.__file__) for module in (record, release, check_garden_layout)}
@@ -1302,17 +1334,17 @@ class Packed(Recorded):
         self.assertTrue((self.picture(2, "plants")[SIDE:, :SIDE] == 255).all())
         self.assertTrue((self.picture(1, "surfaces")[:, :SIDE] == pack.NOTHING).all())
 
-    def assert_not_packed(self, damage, words):
+    def assert_not_packed(self, damage, words, error=record.BrokenSquare):
         """Packing a copy of the record that `damage` spoils in square 1,0 is a typed error."""
         with tempfile.TemporaryDirectory() as scratch:
             damaged, packed = Path(scratch) / "record", Path(scratch) / "packed"
             shutil.copytree(self.out, damaged)
             damage(record.square_folder(damaged, (1, 0)))
-            with self.assertRaisesRegex(record.BrokenSquare, words):
+            with self.assertRaisesRegex(error, words):
                 pack.pack(damaged, packed)
             with redirect_stderr(io.StringIO()) as said:
                 self.assertEqual(pack.main([str(damaged), str(packed)]), 1)
-            self.assertIn("BrokenSquare", said.getvalue())
+            self.assertIn(error.__name__, said.getvalue())
             self.assertFalse((packed / pack.INDEX).exists())
 
     def test_a_square_with_a_file_of_the_wrong_size_is_not_packed(self):
@@ -1333,6 +1365,17 @@ class Packed(Recorded):
     def test_a_square_whose_description_is_no_object_is_not_packed(self):
         self.assert_not_packed(lambda folder: (folder / record.SQUARE).write_text("[1]"),
                                "square.json")
+
+    def test_squares_recorded_from_different_cities_are_not_packed(self):
+        for of in ("register", "gardens"):
+            def damage(folder, of=of):
+                path = folder / record.SQUARE
+                described = json.loads(path.read_text())
+                described["city"][of] = "0" * 64
+                path.write_text(json.dumps(described))
+
+            with self.subTest(of):
+                self.assert_not_packed(damage, "square 1,0.*another city", pack.CitiesDiffer)
 
     def test_more_than_seven_squares_are_an_error(self):
         with tempfile.TemporaryDirectory() as scratch:

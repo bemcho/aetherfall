@@ -29,6 +29,10 @@ A finished square is a finished folder, and its square.json holds the SHA-256 of
 file. A second run keeps the squares whose files are those and whose inputs' sum is unchanged, and
 records the others again. record.json, written last, lists the squares of the run.
 
+record.json and each square.json say for which city they are: the SHA-256 of its part register and
+of its gardens' SHA256SUMS. A kept square is for the city of the run that keeps it, since that city
+gives the same inputs' sum.
+
 What the game casts is told in tools/plant_shadows/release.py. A turning part that reaches into a
 square stops the run before anything is written. CITY_RELEASE is never written.
 
@@ -57,7 +61,8 @@ HERE = Path(__file__).resolve().parent
 TOOLS = HERE.parent
 sys.path[:0] = [str(TOOLS / "plant_shadows"), str(TOOLS)]
 import release as city_release  # noqa: E402
-from check_garden_layout import LAYOUT, TURNING, inside, sha256_of, turning_nodes  # noqa: E402
+from check_garden_layout import (LAYOUT, REGISTER, SUMS, TURNING, inside,  # noqa: E402
+                                 sha256_of, turning_nodes)
 from release import TIER, TO_SUN, ReleaseError  # noqa: E402
 
 PROGRAM_VERSION = 1
@@ -287,6 +292,12 @@ class TurningPart(NamedTuple):
     box: Box
 
 
+def city_sums(release: Path) -> dict[str, str]:
+    """What tells for which city a record is made."""
+    return {"register": sha256_of(release / "city" / REGISTER),
+            "gardens": sha256_of(release / "gardens" / SUMS)}
+
+
 class City:
     """A release's modules, plants and turning parts, without their points."""
 
@@ -296,6 +307,7 @@ class City:
         self.release = release
         layout = city_release.read_json(release / "gardens" / LAYOUT)
         city_release.fitted_city(release, layout)
+        self.identity = city_sums(release)
         self.turning_names = turning_nodes()
         self.sums = city_release.read_pins(release / "gardens")
         self.models: list[Model] = []
@@ -876,7 +888,8 @@ def read_square(folder: Path, form: Form) -> dict:
         square = city_release.read_json(path)
     except ValueError as error:
         raise BrokenSquare(f"{path} cannot be read: {error}") from error
-    if not (isinstance(square, dict) and "sum" in square and isinstance(square.get("files"), dict)):
+    if not (isinstance(square, dict) and "sum" in square
+            and all(isinstance(square.get(key), dict) for key in ("city", "files"))):
         raise BrokenSquare(f"{path} does not describe a square")
     for grain, size in form.grains():
         read_surfaces(folder, grain, size.side)
@@ -886,10 +899,10 @@ def read_square(folder: Path, form: Form) -> dict:
     return square
 
 
-def finished_sum(folder: Path, form: Form) -> str | None:
-    """The sum of a square's inputs, if the square is there and whole."""
+def finished_square(folder: Path, form: Form) -> dict | None:
+    """What square.json says of a square, if the square is there and whole."""
     try:
-        return read_square(folder, form)["sum"]
+        return read_square(folder, form)
     except (BrokenSquare, FileNotFoundError):
         return None
 
@@ -914,24 +927,27 @@ def record_square(program: Path, city: City, plan: SquarePlan, out: Path, pose: 
     for name, grain in form.grains():
         record_grain(program, scene, part / name, plan, grain, borders[name], threads)
     scene.unlink()
-    (part / SQUARE).write_text(json.dumps({
-        "cell": plan.cell, "low_m": plan.low.tolist(), "sum": plan.sum, "relief_m": relief,
-        "border_points": borders, "pose": pose, "files": file_digests(part, form)}))
+    write_json(part / SQUARE, {
+        "cell": plan.cell, "low_m": plan.low.tolist(), "sum": plan.sum, "city": city.identity,
+        "relief_m": relief, "border_points": borders, "pose": pose,
+        "files": file_digests(part, form)})
     shutil.rmtree(folder, ignore_errors=True)
     part.rename(folder)
 
 
-def described(squares: list[tuple[int, int]], form: Form, pose: str,
+def described(city: City, squares: list[tuple[int, int]], form: Form, pose: str,
               ground: GroundModels) -> dict:
-    return {"squares": squares, "form": form.as_json(), "pose": pose, "wind": WIND._asdict(),
+    return {"city": city.identity, "squares": squares, "form": form.as_json(), "pose": pose,
+            "wind": WIND._asdict(),
             "ground_models": ground.listed(),
             "program": {"version": PROGRAM_VERSION, "sha256": program_digest()}}
 
 
-def write_described(out: Path, description: dict) -> None:
-    part = out / (RECORD + ".part")
-    part.write_text(json.dumps(description))
-    part.replace(out / RECORD)
+def write_json(path: Path, data: dict) -> None:
+    """Writes the file whole or not at all."""
+    part = path.with_name(path.name + ".part")
+    part.write_text(json.dumps(data))
+    part.replace(path)
 
 
 def record(release: Path, out: Path, squares, pose: str, threads: int, form: Form = FULL_FORM,
@@ -952,13 +968,17 @@ def record(release: Path, out: Path, squares, pose: str, threads: int, form: For
     with tempfile.TemporaryDirectory(prefix="sun-record-") as temporary:
         program = compile_recorder(Path(temporary))
         for plan in plans:
-            outcome = "unchanged"
-            if finished_sum(square_folder(out, plan.cell), form) != plan.sum:
+            folder = square_folder(out, plan.cell)
+            square = finished_square(folder, form)
+            if square is None or square["sum"] != plan.sum:
                 record_square(program, city, plan, out, pose, threads, form, ground)
                 outcome = "recorded"
+            else:
+                write_json(folder / SQUARE, {**square, "city": city.identity})
+                outcome = "unchanged"
             print(f"square {plan.cell[0]},{plan.cell[1]}: {outcome}", file=sys.stderr, flush=True)
             outcomes.append((plan.cell, outcome))
-    write_described(out, described(squares, form, pose, ground))
+    write_json(out / RECORD, described(city, squares, form, pose, ground))
     return outcomes
 
 

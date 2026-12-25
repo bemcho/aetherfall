@@ -4,11 +4,13 @@
 Run: python3 -B tools/check_sun_record.py RECORD CITY_RELEASE
 
 RECORD is a folder of tools/sun_record/pack.py. Each fault is one line; the exit code is 1 when
-there is any. Checked: the index's shape and format and the pictures' sizes and sums; where each
-square is said to lie and its places in the pictures; the sun and the wind's constants against the
-game's sources; each square's sum of inputs against CITY_RELEASE; the codes (their heights lie
-within the heights of what throws into the square); that no second surface is above its first; and
-each of the six values along the common edges of joined squares, in the fine copies and the coarse.
+there is any. Checked: the index's format (another one is checked no further) and shape and the
+pictures' sizes and sums; that CITY_RELEASE is the city it was made for, by the SHA-256 of its part
+register and of its gardens' SHA256SUMS; where each square is said to lie and its places in the
+pictures; the sun and the wind's constants against the game's sources; each square's sum of inputs
+against CITY_RELEASE; the codes (their heights lie within the heights of what throws into the
+square); that no second surface is above its first; and each of the six values along the common
+edges of joined squares, in the fine copies and the coarse.
 
 The edges are a judgement, not a proof: the two columns that meet are a point apart, not the same
 points, so they may differ about as often as neighbours inside the squares do. A fault along less of
@@ -107,8 +109,11 @@ SQUARE_SHAPE = {
     "coarse_corner": CORNER_SHAPE, "sum": str,
     "codes": {kind: {"low": A_NUMBER, "step": A_NUMBER} for kind in pack.HEIGHTS},
 }
+# The city's sums in the index, and what each is the SHA-256 of.
+CITY_SUMS = {"register": "part register", "gardens": "gardens' SHA256SUMS"}
 INDEX_SHAPE = {
     "format": int, "program": {"version": int}, "pose": str, "wind": dict, "nothing": int,
+    "city": {name: str for name in CITY_SUMS},
     "sun": {"to_sun": DIRECTION_SHAPE, "right": DIRECTION_SHAPE, "up": DIRECTION_SHAPE,
             "radius": A_NUMBER},
     "grid": {"corner_m": Many(A_NUMBER, count=2), "cell_m": A_NUMBER, "fine": GRAIN_SHAPE,
@@ -144,6 +149,9 @@ class Packed:
             self.index = json.loads((folder / pack.INDEX).read_text())
         except (OSError, ValueError) as error:
             raise Unreadable(f"{pack.INDEX} cannot be read: {error!r}") from error
+        # Before the shape, which is that of this format alone.
+        if isinstance(self.index, dict) and self.index.get("format") != pack.FORMAT:
+            raise Unreadable(f"the format is {self.index.get('format')}, not {pack.FORMAT}")
         wrong = misfit(self.index, INDEX_SHAPE, "")
         if wrong is not None:
             raise Unreadable(f"{pack.INDEX} cannot be read: {wrong or 'the whole of it'} is "
@@ -184,8 +192,6 @@ class Packed:
 
 def format_faults(packed: Packed, form: record.Form):
     index = packed.index
-    if index["format"] != pack.FORMAT:
-        yield f"the format is {index['format']}, not {pack.FORMAT}"
     if index["program"]["version"] != record.PROGRAM_VERSION:
         yield f"the program's version is not {record.PROGRAM_VERSION}"
     if index["pose"] not in record.POSES:
@@ -279,6 +285,20 @@ def wind_faults(packed: Packed, game: Path):
     share = source_numbers(game, LAYOUT_RS, constant("HANGING_DEPTH_SHARE"))
     if share != [record.HANGING_DEPTH_SHARE]:
         yield f"{LAYOUT_RS} does not say that a plant hangs from {record.HANGING_DEPTH_SHARE} down"
+
+
+def other_city_faults(packed: Packed, release: Path):
+    """Whether the release is the city the record was made for."""
+    try:
+        given = record.city_sums(release)
+    except OSError as error:
+        yield f"the city's sums cannot be taken: {error}"
+        return
+    for name, summed in CITY_SUMS.items():
+        made_for = packed.index["city"][name]
+        if made_for != given[name]:
+            yield (f"the record was made for another city: the SHA-256 of its {summed} is "
+                   f"{made_for}, that of {release} is {given[name]}")
 
 
 def heights_of(city: record.City, plan: record.SquarePlan) -> tuple[float, float]:
@@ -419,7 +439,8 @@ def faults(folder: Path, release: Path, form: record.Form = record.FULL_FORM,
         return [str(error)]
     unsized, astray = [*size_faults(packed)], [*corner_faults(packed)]
     found = [*format_faults(packed, form), *astray, *place_faults(packed),
-             *sun_faults(packed, game), *wind_faults(packed, game), *unsized, *sum_faults(packed)]
+             *other_city_faults(packed, release), *sun_faults(packed, game),
+             *wind_faults(packed, game), *unsized, *sum_faults(packed)]
     # Pictures of the wrong shape or corners cannot be read point by point.
     if packed.form != form or unsized or astray:
         return found
