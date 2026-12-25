@@ -271,12 +271,25 @@ what a button, value or sign does, and the key bound to it. **Settings → Game 
 Tooltips** turns these boxes off; the Settings screen keeps its own. The file
 stores it as `game.tooltips`.
 
-**Settings → Game → Sun shadows** is on by default. In live Home it lets
-buildings, trees and lamps cast shadows in the sun, with a softer shade. Off
-gives even light without shadows. It has no effect while Golden light in Home
-(on the same tab) is on, since that light has its own shadows, and it does not
-change Rock City or battle. The file stores it as `game.gfx_sun_shadows`, and
-the log says `Home sun shadows: On` or `Off`.
+**Settings → Game → Sun shadows** offers Recorded, Live and Off. Live, the
+default, lets buildings, trees and lamps cast shadows in the sun in live Home,
+drawn anew as the game runs, with a softer shade. Recorded shows much finer
+shadows of plants and houses in some gardens, recorded once, and is as Live
+everywhere else. Off gives even light without shadows. The row has no effect
+while Golden light in Home (on the same tab) is on, since that light has its own
+shadows, and it does not change Rock City or battle. The file stores it as
+`game.gfx_sun_shadows` = `recorded`, `on` (Live) or `off`, and the log says
+`Home sun shadows: Recorded`, `On` or `Off`.
+
+Recorded needs a recording of this city, made by `tools/sun_record`. Name its
+folder in `AETHERFALL_SUN_RECORD_DIR`; without the variable nothing is read and
+Recorded is as Live. At the start the game reads only its index,
+`sun-record.json`. It reads the pictures, about 3 GB of graphics memory, while
+Recorded is chosen in live Home with Golden light off and Gardens planted at
+Ultra, on a card that takes 16-bit pictures that large, uses clustered decals
+(Macs do not) and has 1 GiB free beside them. The log says
+`Home: recorded shadows ready: N squares in S s`, or
+`Home: recorded shadows unused: <why>` each time the reason changes.
 
 **Settings → Game → Clouds** draws more clouds and mist around the city in live
 Home and Rock City: Off, Low, High or Ultra. Ultra, a sea of clouds with a sky of

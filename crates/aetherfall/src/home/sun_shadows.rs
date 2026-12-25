@@ -1,8 +1,10 @@
 //! Soft sun shadows in live Home's own light: the Game tab's "Sun shadows" row, stored as
-//! `game.gfx_sun_shadows`, On by default (owner, 22/12/2026). On, the sun casts shadows
-//! (`preview_light.rs`) and the shade gets a stronger fill (`light.rs`); the sun, the sky and the
-//! haze stay. Golden light in Home and Rock City bring shadows of their own, so the row does
-//! nothing there. While golden light is on, the Settings screen shows the row grey.
+//! `game.gfx_sun_shadows`, Live by default (owner, 22/12/2026) and stored as `on`. With Live and
+//! with Recorded the sun casts shadows (`preview_light.rs`) and the shade gets a stronger fill
+//! (`light.rs`); the sun, the sky and the haze stay. Recorded also brings the shadows recorded for
+//! the city on their way (`art/sun_record.rs`). Golden light in Home and Rock City bring shadows
+//! of their own, so the row does nothing there. While golden light is on, the Settings screen
+//! shows the row grey.
 
 use std::fmt;
 
@@ -31,12 +33,15 @@ const SHADOWS_NEED_THE_PLAIN_LIGHT: RowNeed = RowNeed {
 /// Whether the sun casts shadows in live Home's own light, as the player chose.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::home) enum SunShadows {
+    /// As `On`, and where there is a record of the city's shadows, by the record's far finer ones.
+    Recorded,
+    /// Shadows drawn as the game runs; the row calls it Live.
     #[default]
     On,
     Off,
 }
 
-/// A stored `game.gfx_sun_shadows` value that is neither `on` nor `off`.
+/// A stored `game.gfx_sun_shadows` value that names no choice.
 #[derive(Debug, PartialEq, Eq)]
 struct UnknownSunShadows(String);
 
@@ -44,7 +49,7 @@ impl fmt::Display for UnknownSunShadows {
     fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
         write!(
             formatter,
-            "the Sun shadows value {:?} is not on or off",
+            "the Sun shadows value {:?} is not recorded, on or off",
             self.0
         )
     }
@@ -75,16 +80,20 @@ impl ViewLight {
             return Self::Look;
         }
         match shadows {
-            SunShadows::On => Self::TodaysShaded,
+            SunShadows::Recorded | SunShadows::On => Self::TodaysShaded,
             SunShadows::Off => Self::Todays,
         }
     }
 }
 
 impl SunShadows {
+    /// The row's order.
+    const ALL: [Self; 3] = [Self::Recorded, Self::On, Self::Off];
+
     /// The value the settings file stores.
     fn stored(self) -> &'static str {
         match self {
+            Self::Recorded => "recorded",
             Self::On => "on",
             Self::Off => "off",
         }
@@ -92,12 +101,13 @@ impl SunShadows {
 
     /// The setting a stored value names; a missing one is the default.
     fn from_stored(value: Option<&str>) -> Result<Self, UnknownSunShadows> {
-        match value {
-            None => Ok(Self::default()),
-            Some("on") => Ok(Self::On),
-            Some("off") => Ok(Self::Off),
-            Some(other) => Err(UnknownSunShadows(other.to_owned())),
-        }
+        let Some(value) = value else {
+            return Ok(Self::default());
+        };
+        Self::ALL
+            .into_iter()
+            .find(|choice| choice.stored() == value)
+            .ok_or_else(|| UnknownSunShadows(value.to_owned()))
     }
 }
 
@@ -149,7 +159,7 @@ fn register_sun_shadows_row(
     SHADOWS_NEED_THE_PLAIN_LIGHT.register(&text, &mut conditions);
 }
 
-/// The Game tab's "Sun shadows" row: On and Off, On by default.
+/// The Game tab's "Sun shadows" row: Recorded, Live and Off, Live by default.
 fn sun_shadows_row(text: &HomeText) -> GameRow {
     let choice = |setting: SunShadows| GameChoice {
         value: setting.stored().to_owned(),
@@ -160,7 +170,7 @@ fn sun_shadows_row(text: &HomeText) -> GameRow {
     GameRow {
         key: SUN_SHADOWS_SETTING.to_owned(),
         label: text.line("sun_shadows.label").to_owned(),
-        choices: [SunShadows::On, SunShadows::Off].map(choice).to_vec(),
+        choices: SunShadows::ALL.map(choice).to_vec(),
         default: SunShadows::default().stored().to_owned(),
     }
 }
@@ -315,12 +325,22 @@ mod tests {
             (None, Ok(SunShadows::On)),
             (Some("on"), Ok(SunShadows::On)),
             (Some("off"), Ok(SunShadows::Off)),
+            (Some("recorded"), Ok(SunShadows::Recorded)),
             (Some("soft"), Err(UnknownSunShadows("soft".to_owned()))),
         ];
         for (stored, expected) in table {
             assert_eq!(SunShadows::from_stored(stored), expected, "{stored:?}");
         }
         let row = sun_shadows_row(&HomeText::builtin().expect("the home text"));
+        let choices: Vec<_> = row
+            .choices
+            .iter()
+            .map(|choice| (choice.value.as_str(), choice.label.as_str()))
+            .collect();
+        assert_eq!(
+            choices,
+            [("recorded", "Recorded"), ("on", "Live"), ("off", "Off")]
+        );
         assert_eq!(row.default, "on");
 
         let scratch = Scratch::new("sun-shadows-default");
@@ -339,6 +359,13 @@ mod tests {
         let table = [
             (HomeMode::Live, Off, SunShadows::On, ViewLight::TodaysShaded),
             (HomeMode::Live, Off, SunShadows::Off, ViewLight::Todays),
+            (
+                HomeMode::Live,
+                Off,
+                SunShadows::Recorded,
+                ViewLight::TodaysShaded,
+            ),
+            (HomeMode::Live, On, SunShadows::Recorded, ViewLight::Look),
             (HomeMode::Live, On, SunShadows::On, ViewLight::Look),
             (HomeMode::Live, On, SunShadows::Off, ViewLight::Look),
             (HomeMode::Preview, Off, SunShadows::On, ViewLight::Look),
@@ -351,6 +378,19 @@ mod tests {
                 "{mode:?}, golden light {golden_light:?}, shadows {shadows:?}"
             );
         }
+    }
+
+    #[test]
+    fn without_a_record_recorded_is_lit_as_live() {
+        let scratch = Scratch::new("sun-shadows-recorded");
+        let mut app = live_home(&scratch, "off", "recorded");
+
+        stand_the_clock_at(&mut app, NOON);
+
+        assert_eq!(*app.world().resource::<SunShadows>(), SunShadows::Recorded);
+        let light = the_light(&mut app);
+        assert!(light.casts_shadows);
+        assert_eq!(light.fill, white_fill(400.0));
     }
 
     #[test]
@@ -424,7 +464,7 @@ mod tests {
             }
         });
 
-        let warning = "is not on or off; it counts as on";
+        let warning = "is not recorded, on or off; it counts as on";
         assert_eq!(log.matches(warning).count(), 1, "{log}");
         assert!(the_light(&mut app).casts_shadows);
     }

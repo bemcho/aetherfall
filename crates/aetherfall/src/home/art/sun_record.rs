@@ -1,0 +1,368 @@
+//! The recorded sun shadows: what the Sun shadows row lights by at Recorded. The sun never moves in
+//! live Home, so `tools/sun_record` has recorded the shadows of a few squares of the plane square
+//! to the sun once, far finer than a shadow map draws them. This loads such a record and hangs it
+//! where the shaders find it.
+//!
+//! - **The record** is in the folder that `AETHERFALL_SUN_RECORD_DIR` names. At the start only its
+//!   index is read and checked (`index.rs`); without the variable nothing is read.
+//! - **The pictures** are read only while Recorded is chosen and can be used (`conditions.rs`),
+//!   and never whole into memory: a thread reads strips (`reading.rs`), and the render world
+//!   writes one a frame into pictures made empty (`card.rs`).
+//! - **All or nothing.** Once all four are on the card and their sums are right, one clustered
+//!   decal holds them, marked [`RECORD_TAG`]. Whatever stands against the record takes the decal
+//!   away in the same frame and lets the pictures go.
+//! - **A record that is not used** is never silent: `Home: recorded shadows unused: <why>`, once
+//!   each time the reason changes.
+
+mod card;
+mod conditions;
+pub(in crate::home) mod index;
+mod reading;
+#[cfg(test)]
+mod tests;
+
+use std::{path::PathBuf, sync::Arc, time::Instant};
+
+use bevy::{
+    asset::RenderAssetUsages,
+    camera::visibility::NoFrustumCulling,
+    ecs::system::SystemParam,
+    image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
+    light::ClusteredDecal,
+    prelude::*,
+    render::{
+        render_resource::{Extent3d, TextureDimension},
+        renderer::RenderDevice,
+    },
+};
+use gt_settings::Settings;
+
+use self::{
+    conditions::{Card, Surroundings, Unused},
+    index::{Installed, Slot, SunRecordIndex, read_index},
+    reading::{Delivery, PictureFile, ReadError},
+};
+use crate::{
+    AppState,
+    home::{
+        HomeMode,
+        art::{
+            city::{folder_of_this_launch, gardens_folder, installed_register_digest},
+            gardens::GardenDecoration,
+            look::HomeLookSetting,
+        },
+        sun_shadows::SunShadows,
+    },
+};
+
+/// The `tag` of the decal that holds the record, by which the shaders know it.
+pub(in crate::home) const RECORD_TAG: u32 = 5179;
+const FOLDER_VARIABLE: &str = "AETHERFALL_SUN_RECORD_DIR";
+/// The Gardens row's key and its choices below Ultra. Any other stored value, and none, plants at
+/// Ultra, as `GardenChoice` of `gardens.rs` has it.
+const GARDENS_SETTING: &str = "gardens";
+const GARDENS_BELOW_ULTRA: [&str; 3] = ["off", "low", "high"];
+/// About as much of a picture as one frame writes to the card.
+const STRIP_BYTES: usize = 32 << 20;
+/// Where the decal hangs, so that it colours nothing. High above, it lies behind every eye that
+/// looks down: Bevy's clustering on the GPU counts the depth of every decal, in view or not, into
+/// how far it slices the lamps' clusters.
+const HIGH_ABOVE_THE_CITY_M: Vec3 = Vec3::new(0.0, 1.0e7, 0.0);
+
+/// Where this launch looks for a record, and for the gardens it must have been made of.
+#[derive(Resource, Clone, Debug)]
+struct RecordSources {
+    folder: Option<PathBuf>,
+    gardens: Result<PathBuf, String>,
+}
+
+impl RecordSources {
+    fn of_this_launch() -> Self {
+        Self {
+            folder: std::env::var_os(FOLDER_VARIABLE)
+                .filter(|folder| !folder.is_empty())
+                .map(PathBuf::from),
+            gardens: folder_of_this_launch()
+                .map(|city| gardens_folder(&city))
+                .map_err(|problem| problem.to_string()),
+        }
+    }
+
+    /// For the tests, which name their own: what the machine that runs them has must not decide
+    /// them.
+    fn none() -> Self {
+        Self {
+            folder: None,
+            gardens: Err("no test folder".to_owned()),
+        }
+    }
+}
+
+/// Why this launch has no record, as found at the start.
+#[derive(Resource)]
+struct NoRecord(Unused);
+
+/// Where the record's pictures are.
+#[derive(Resource, Default)]
+enum Carrying {
+    #[default]
+    Nowhere,
+    OnTheWay {
+        delivery: Arc<Delivery>,
+        pictures: [Handle<Image>; 4],
+        since: Instant,
+    },
+    /// On the decal.
+    Hung(Entity),
+    /// Not to be had, until something lets them go and they are asked for again.
+    Lost(ReadError),
+}
+
+impl Carrying {
+    fn delivery(&self) -> Option<&Arc<Delivery>> {
+        match self {
+            Self::OnTheWay { delivery, .. } => Some(delivery),
+            Self::Nowhere | Self::Hung(_) | Self::Lost(_) => None,
+        }
+    }
+}
+
+pub(in crate::home) fn add(app: &mut App) {
+    if !app.world().contains_resource::<RecordSources>() {
+        app.insert_resource(if cfg!(test) {
+            RecordSources::none()
+        } else {
+            RecordSources::of_this_launch()
+        });
+    }
+    app.init_resource::<Carrying>()
+        .init_resource::<Card>()
+        .add_systems(Startup, read_the_index)
+        .add_systems(
+            PostUpdate,
+            (
+                card::read_the_card
+                    .run_if(resource_exists::<RenderDevice>)
+                    .run_if(the_card_is_asked),
+                carry_the_record.run_if(resource_exists::<Assets<Image>>),
+            )
+                .chain()
+                .before(TransformSystems::Propagate),
+        );
+    card::add_writer(app);
+}
+
+fn read_the_index(mut commands: Commands, sources: Res<RecordSources>) {
+    let Some(folder) = &sources.folder else {
+        commands.insert_resource(NoRecord(Unused::NoFolder));
+        return;
+    };
+    let installed = Installed {
+        register: installed_register_digest(),
+        gardens: sources.gardens.as_deref().map_err(String::as_str),
+    };
+    match read_index(folder, &installed) {
+        Ok(index) => commands.insert_resource(index),
+        Err(error) => commands.insert_resource(NoRecord(Unused::BadIndex(error))),
+    }
+}
+
+/// The card is asked before a reading. Its free memory means nothing once the pictures take it.
+fn the_card_is_asked(shadows: Res<SunShadows>, carrying: Res<Carrying>) -> bool {
+    *shadows == SunShadows::Recorded && matches!(*carrying, Carrying::Nowhere)
+}
+
+/// The choice, and what the conditions are read from.
+#[derive(SystemParam)]
+struct Around<'w, 's> {
+    shadows: Res<'w, SunShadows>,
+    state: Res<'w, State<AppState>>,
+    mode: Option<Res<'w, HomeMode>>,
+    golden_light: Option<Res<'w, HomeLookSetting>>,
+    settings: Option<Res<'w, Settings>>,
+    plants: Query<'w, 's, (), With<GardenDecoration>>,
+    card: Res<'w, Card>,
+}
+
+impl Around<'_, '_> {
+    fn surroundings(&self) -> Surroundings {
+        let gardens = self
+            .settings
+            .as_deref()
+            .and_then(|settings| settings.game_value(GARDENS_SETTING));
+        Surroundings {
+            live_home: *self.state.get() == AppState::Home
+                && self.mode.as_deref() == Some(&HomeMode::Live),
+            golden_light: self.golden_light.as_deref() == Some(&HomeLookSetting::On),
+            gardens_at_ultra: is_ultra(gardens) && !self.plants.is_empty(),
+            card: *self.card,
+        }
+    }
+}
+
+fn is_ultra(stored_gardens: Option<&str>) -> bool {
+    !stored_gardens.is_some_and(|value| GARDENS_BELOW_ULTRA.contains(&value))
+}
+
+/// Brings the record on its way, keeps it or lets it go, as the choice and the surroundings ask.
+fn carry_the_record(
+    mut commands: Commands,
+    index: Option<Res<SunRecordIndex>>,
+    none: Option<Res<NoRecord>>,
+    around: Around,
+    mut carrying: ResMut<Carrying>,
+    mut images: ResMut<Assets<Image>>,
+    mut told: Local<Option<Unused>>,
+) {
+    if *around.shadows != SunShadows::Recorded {
+        let_go(&mut commands, &mut carrying);
+        *told = None;
+        return;
+    }
+    let index = match (&index, &none) {
+        (Some(index), _) => index,
+        (None, Some(none)) => return tell(&none.0, &mut told),
+        // The index is not read yet.
+        (None, None) => return,
+    };
+    match against(&carrying, index, &around.surroundings()) {
+        Some(why) => {
+            // Pictures that could not be read stay marked so, lest they be read over and over.
+            if !matches!(why, Unused::Unread(_)) {
+                let_go(&mut commands, &mut carrying);
+            }
+            tell(&why, &mut told);
+        }
+        None => {
+            *told = None;
+            if let Some(next) = one_step_on(&mut commands, &carrying, index, &mut images) {
+                *carrying = next;
+            }
+        }
+    }
+}
+
+/// What stands against the record as things are.
+fn against(
+    carrying: &Carrying,
+    index: &SunRecordIndex,
+    surroundings: &Surroundings,
+) -> Option<Unused> {
+    surroundings
+        .lacking(index.picture_side())
+        .or_else(|| match carrying {
+            Carrying::Nowhere => surroundings.lacking_room(index.picture_bytes()),
+            Carrying::Lost(error) => Some(Unused::Unread(error.clone())),
+            Carrying::OnTheWay { .. } | Carrying::Hung(_) => None,
+        })
+}
+
+/// Where the pictures are next, if they move.
+fn one_step_on(
+    commands: &mut Commands,
+    carrying: &Carrying,
+    index: &SunRecordIndex,
+    images: &mut Assets<Image>,
+) -> Option<Carrying> {
+    match carrying {
+        Carrying::Nowhere => Some(start_reading(index, images)),
+        Carrying::OnTheWay {
+            delivery,
+            pictures,
+            since,
+        } => match delivery.outcome()? {
+            Ok(()) => {
+                let entity = commands.spawn(decal(pictures.clone())).id();
+                info!(
+                    "Home: recorded shadows ready: {} squares in {:.1} s",
+                    index.squares.len(),
+                    since.elapsed().as_secs_f32()
+                );
+                Some(Carrying::Hung(entity))
+            }
+            Err(error) => Some(Carrying::Lost(error.clone())),
+        },
+        Carrying::Hung(_) | Carrying::Lost(_) => None,
+    }
+}
+
+fn let_go(commands: &mut Commands, carrying: &mut ResMut<Carrying>) {
+    match **carrying {
+        Carrying::Nowhere => return,
+        Carrying::Hung(entity) => commands.entity(entity).try_despawn(),
+        Carrying::OnTheWay { .. } | Carrying::Lost(_) => {}
+    }
+    **carrying = Carrying::Nowhere;
+}
+
+/// Logs `why` unless it was the last reason logged.
+fn tell(why: &Unused, told: &mut Option<Unused>) {
+    if told.as_ref() == Some(why) {
+        return;
+    }
+    if why.is_a_fault() {
+        warn!("Home: recorded shadows unused: {why}");
+    } else {
+        info!("Home: recorded shadows unused: {why}");
+    }
+    *told = Some(why.clone());
+}
+
+fn start_reading(index: &SunRecordIndex, images: &mut Assets<Image>) -> Carrying {
+    let side = index.picture_side();
+    let pictures = Slot::ALL.map(|slot| images.add(empty_picture(side, slot)));
+    let files = Slot::ALL.map(|slot| PictureFile {
+        slot,
+        side,
+        sha256: index.sums[slot as usize].clone(),
+    });
+    let ids = pictures.each_ref().map(Handle::id);
+    match Delivery::start(index.folder.clone(), files, STRIP_BYTES, ids) {
+        Ok(delivery) => Carrying::OnTheWay {
+            delivery: Arc::new(delivery),
+            pictures,
+            since: Instant::now(),
+        },
+        Err(error) => Carrying::Lost(error),
+    }
+}
+
+/// A picture of the card's alone, not yet written.
+fn empty_picture(side: u32, slot: Slot) -> Image {
+    let mut picture = Image::new_uninit(
+        Extent3d {
+            width: side,
+            height: side,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        slot.format(),
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    // Bevy reads every decal picture with the first one's sampler, the clouds' pattern too, so
+    // this is the sampler of `weather/cloud_shade.rs`.
+    picture.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        ..ImageSamplerDescriptor::linear()
+    });
+    picture
+}
+
+/// The decal that holds the pictures. Its slots are named for materials; the shaders read them as
+/// the record's four.
+fn decal(pictures: [Handle<Image>; 4]) -> impl Bundle {
+    let [first_surfaces, second_surfaces, first_plants, second_plants] = pictures;
+    (
+        Name::new("Recorded sun shadows"),
+        ClusteredDecal {
+            base_color_texture: Some(first_surfaces),
+            emissive_texture: Some(second_surfaces),
+            normal_map_texture: Some(first_plants),
+            metallic_roughness_texture: Some(second_plants),
+            tag: RECORD_TAG,
+        },
+        Transform::from_translation(HIGH_ABOVE_THE_CITY_M),
+        NoFrustumCulling,
+    )
+}
