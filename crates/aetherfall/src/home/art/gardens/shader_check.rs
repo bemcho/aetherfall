@@ -20,7 +20,7 @@ use wesl::{
 
 use sha2::{Digest, Sha256};
 
-use super::wind::{SHADER_PATH, THINNED_SHADOW, WindUniform};
+use super::wind::{BLENDED_SHADOW, SHADER_PATH, THINNED_SHADOW, WindUniform};
 use crate::home::preview_light::sun_penumbra;
 
 /// The Bevy whose shaders are imported, as `water.rs`'s check holds it to the lock file.
@@ -78,7 +78,7 @@ const MASKED_DEPTH_ONLY: &[&str] = &[
 ];
 
 /// A directional light's shadow map: an orthographic depth-only prepass on a device that
-/// emulates unclipped depth. Bevy never dithers a shadow map.
+/// emulates unclipped depth. Bevy never dithers a shadow map; the gardens do (`blended`).
 const SHADOW: &[&str] = &[
     "PREPASS_PIPELINE",
     "VIEW_PROJECTION_ORTHOGRAPHIC",
@@ -88,8 +88,7 @@ const SHADOW: &[&str] = &[
 ];
 
 /// The shadow maps of a plant whose shadow is on its way, on a card with unclipped depth: of an
-/// opaque species surface and of one with an alpha mask. Bevy dithers no shadow map, so there is
-/// none of these with `VISIBILITY_RANGE_DITHER`, under which the shader has another fragment.
+/// opaque species surface and of one with an alpha mask.
 const THINNED: [&[&str]; 2] = [
     &[
         "PREPASS_PIPELINE",
@@ -126,6 +125,19 @@ const THINNED_WITH_ITS_OWN_DEPTH: [&[&str]; 2] = [
         THINNED_SHADOW,
     ],
 ];
+
+/// The shadow maps of a plant whose meshes change slowly: `thinned` as wind.rs makes it for a plant
+/// whose shadow is on its way as well, and for one whose shadow is whole.
+fn blended(thinned: &[&'static str]) -> [Vec<&'static str>; 2] {
+    let crossfade = ["VISIBILITY_RANGE_DITHER", BLENDED_SHADOW];
+    let both = [thinned, &crossfade].concat();
+    let whole = both
+        .iter()
+        .copied()
+        .filter(|flag| *flag != THINNED_SHADOW)
+        .collect();
+    [both, whole]
+}
 
 /// Every pass the gardens are drawn in with their plain materials.
 const PASSES: [&[&str]; 5] = [FORWARD, PREPASS, DEPTH_ONLY, MASKED_DEPTH_ONLY, SHADOW];
@@ -589,6 +601,27 @@ fn the_thinned_shadow_maps_compile_with_a_fragment_that_thins() {
                 assert!(
                     wgsl.contains("DITHER_THRESHOLD_MAP"),
                     "{pass:?}: the fragment does not thin"
+                );
+                assert_eq!(wgsl.contains("frag_depth"), writes_depth, "{pass:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_blended_shadow_maps_compile_with_a_fragment_that_crossfades() {
+    let by_depth = [(THINNED, false), (THINNED_WITH_ITS_OWN_DEPTH, true)];
+    for (passes, writes_depth) in by_depth {
+        for pass in passes.into_iter().flat_map(blended) {
+            for wgsl in compiled_in_both_forms(&pass) {
+                assert!(
+                    has_a_fragment_stage(&wgsl),
+                    "{pass:?}: nothing to crossfade with"
+                );
+                assert!(
+                    wgsl.contains("get_visibility_range_dither_level")
+                        && wgsl.contains("DITHER_THRESHOLD_MAP"),
+                    "{pass:?}: the shadow does not crossfade"
                 );
                 assert_eq!(wgsl.contains("frag_depth"), writes_depth, "{pass:?}");
             }
