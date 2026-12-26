@@ -225,14 +225,12 @@ fn fragment(
     visibility_range_dither(vertex_output.position, vertex_output.visibility_range_dither);
 
     var pbr_input = pbr_input_from_standard_material(vertex_output, is_front);
+@if(!HALL)
     let amber = pbr_input.material.base_color.rgb;
     // Glass scatters nothing: only its highlight is left to the lamps of the scene. The even fill of
     // the shade has a mirrored part too, which would lie on the pane as a grey veil.
     pbr_input.material.base_color = vec4(0.0, 0.0, 0.0, 1.0);
     pbr_input.diffuse_occlusion = vec3(0.0);
-    // The gates' glass glows by itself where there is no hall to show.
-@if(HALL)
-    pbr_input.material.emissive = vec4(vec3(0.0), pbr_input.material.emissive.a);
 
     let from_window = get_world_from_local(vertex_output.instance_index);
     let to_window = get_local_from_world(vertex_output.instance_index);

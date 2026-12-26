@@ -14,7 +14,7 @@
 //!   behind it ([`hall`], [`Behind`]).
 //! - **`gt_*`.** None fits: the template has no room behind a pane.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use af_home::time::{HomeTick, tick_of_day};
 use bevy::{
@@ -107,8 +107,6 @@ pub(in crate::home) enum Behind {
 }
 
 impl Behind {
-    const ALL: [Self; 2] = [Self::Room, Self::Hall];
-
     /// What the glass shows that a model calls `material`, if that is a pane.
     fn of_glass(material: &str) -> Option<Self> {
         match material {
@@ -131,6 +129,23 @@ impl Behind {
         match self {
             Self::Room => WindowTag::of_node(name).map(|WindowTag(tag)| MeshTag::new(tag)),
             Self::Hall => hall::tag_of_node(name),
+        }
+    }
+
+    /// The glass itself, as the model's `material` has it.
+    fn glass(self, material: &StandardMaterial) -> StandardMaterial {
+        match self {
+            Self::Room => material.clone(),
+            Self::Hall => hall::clear_glass(material),
+        }
+    }
+
+    /// Lets the pane's pipeline draw what is behind it.
+    fn define(self, descriptor: &mut RenderPipelineDescriptor) {
+        if self == Self::Hall
+            && let Some(fragment) = &mut descriptor.fragment
+        {
+            fragment.shader_defs.push(hall::SHADER_DEF.into());
         }
     }
 
@@ -193,11 +208,7 @@ impl MaterialExtension for Rooms {
         _: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        if key.bind_group_data == Behind::Hall
-            && let Some(fragment) = &mut descriptor.fragment
-        {
-            fragment.shader_defs.push(hall::SHADER_DEF.into());
-        }
+        key.bind_group_data.define(descriptor);
         Ok(())
     }
 }
@@ -435,7 +446,7 @@ fn give_up_on_a_broken_shader(
     ) else {
         return;
     };
-    warn!("Tall windows: the shader cannot be built, the panes stay plain glass: {reason}");
+    warn!("Tall windows: the shader cannot be built, all panes stay plain glass: {reason}");
     // Before the plain materials return, so that their arrival is not noted again.
     commands.insert_resource(RoomsUnavailable);
     glazing.restore_plain(&mut commands);
@@ -493,7 +504,13 @@ fn swap_in_panes(
     mut materials: ResMut<Assets<PaneMaterial>>,
     file: ShaderFile,
     city: Option<Res<NewCity>>,
+    mut warned: Local<HashSet<(Behind, &'static str)>>,
 ) {
+    let mut warn_once_of = |behind: Behind, why: &'static str| {
+        if warned.insert((behind, why)) {
+            warn!("Panes: the glass of a {behind:?} stays plain, {why}");
+        }
+    };
     if arrivals.0.is_empty() || file.not_loaded_yet() {
         return;
     }
@@ -509,18 +526,16 @@ fn swap_in_panes(
             continue;
         };
         let Some(pictures) = pictures_of(behind, city.as_deref()) else {
-            warn_once!(
-                "Panes: the city lists no pictures of the {behind:?}, its glass stays plain"
-            );
+            warn_once_of(behind, "the city lists no pictures of it");
             continue;
         };
         let Some(tag) = models.tag_of(mesh, behind) else {
-            warn_once!("Panes: no node says which pane of the {behind:?} a mesh is");
+            warn_once_of(behind, "no node says which pane it is");
             continue;
         };
         let pane = panes.0.entry(source.id()).or_insert_with(|| {
             materials.add(PaneMaterial {
-                base: material.clone(),
+                base: behind.glass(material),
                 extension: Rooms::new(behind, pictures),
             })
         });
@@ -615,15 +630,19 @@ fn follow_the_hour(
         Surroundings::of_the_hour(view.now(), metal::darkness(&game))
     };
     let night = night_of(&game);
-    let lamps = Behind::ALL.map(|behind| behind.lamps_at(hour, night));
+    let [of_rooms, of_hall] = [Behind::Room, Behind::Hall].map(|it| it.lamps_at(hour, night));
+    let lamps = |behind| match behind {
+        Behind::Room => of_rooms,
+        Behind::Hall => of_hall,
+    };
     for pane in panes.0.values() {
         let is_stale = materials.get(pane).is_some_and(|material| {
             let rooms = &material.extension;
-            rooms.surroundings != surroundings || rooms.lamps != lamps[rooms.behind as usize]
+            rooms.surroundings != surroundings || rooms.lamps != lamps(rooms.behind)
         });
         if is_stale && let Some(mut material) = materials.get_mut(pane) {
             material.extension.surroundings = surroundings;
-            material.extension.lamps = lamps[material.extension.behind as usize];
+            material.extension.lamps = lamps(material.extension.behind);
         }
     }
 }

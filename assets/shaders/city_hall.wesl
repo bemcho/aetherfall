@@ -31,6 +31,8 @@ const SIDES: Sides = Sides(
 const LAMP: vec4<f32> = vec4(3200.0, 1920.0, 512.0, 2048.0);
 const LAMP_SIZE: vec2<f32> = vec2(2.6, 10.4);
 const LAMP_TEXELS_PER_M: f32 = 197.0;
+// It is drawn finer than the walls, and has room on the sheet for one size less.
+const SMALLEST_LAMP_SIZE: f32 = 5.0;
 const LAMP_FOOT_M: f32 = 11.0;
 // Twelve links of the drawn chain, 73 texels each: the chain goes on with them up to the vault.
 const LINKS: f32 = 0.427734375;
@@ -65,7 +67,7 @@ fn lamp_met(sight: Sight, row_m: f32, wall_m: f32, camera_m: f32, pixel: f32) ->
         uv.y -= floor(uv.y / LINKS) * LINKS;
     }
     let is_met = lamp_m < wall_m && uv.x > 0.0 && uv.x < 1.0 && uv.y < 1.0;
-    let size = size_of_texels(LAMP_TEXELS_PER_M, pixel * (camera_m + lamp_m), SIDES.smallest_size);
+    let size = size_of_texels(LAMP_TEXELS_PER_M, pixel * (camera_m + lamp_m), SMALLEST_LAMP_SIZE);
     return LampMet(sheet_uv(Spot(LAMP, uv, size), vec2(0.0), SHEET_TEXELS), size, is_met);
 }
 
