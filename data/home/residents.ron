@@ -43,7 +43,7 @@
     // `reach_m` is how far to a side of its middle line its skin reaches at any key of its walk: people
     // abreast, and in a ring, keep clear by these.
     figures: [
-        (file: "f01", kind: Woman, height_m: 1.6785, cycle_m: 1.305, reach_m: 0.3060),
+        (file: "f01", kind: Woman, height_m: 1.6785, cycle_m: 1.305, reach_m: 0.3002),
         (file: "f02", kind: Woman, height_m: 1.7083, cycle_m: 1.328, reach_m: 0.3208),
         (file: "f03", kind: Woman, height_m: 1.6299, cycle_m: 1.267, reach_m: 0.2868),
         (file: "f04", kind: Woman, height_m: 1.7178, cycle_m: 1.336, reach_m: 0.3294),

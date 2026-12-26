@@ -22,9 +22,13 @@ step cycle averaged, fitted to each figure, steps lengthened, arms swing wider,
 made to walk on the spot.
 
 Each file holds one mesh, one skin and three 512 px textures. The textures are
-PNG copies of the sources' JPEG ones, pixel for pixel, because the game's build
-decodes PNG only; the meshes are the source's, and so are the skins but for the
-weights of the long coats and gowns, which were mended for the longer steps.
+the sources' own, packed as KTX2 with `ctt` 0.6.1: BC7 for colour and roughness,
+BC5 for the relief. Each has three sizes (512, 256 and 128) and no smaller ones,
+because the patches of the unwrapped body touch and would mix. `image/ktx2` is
+not core glTF: Bevy opens it, Blender does not. The meshes are the source's, and
+so are the skins but for the weights of the long coats and gowns, which were
+mended for the longer steps. A small unpainted spot on the gown of `f01` was
+painted over.
 Which figure is drawn, its rest height and the way one walk cycle carries it stand
 in [`data/home/residents.ron`](../../../data/home/residents.ron).
 
