@@ -575,7 +575,8 @@ impl NewCity {
     }
 
     /// Takes the checked parts, tells `gt_stream` each file's size and pins them all, so the
-    /// whole city loads and none leaves for another model.
+    /// whole city loads first and none leaves for another model. A pin does not hold a part
+    /// when the budget falls: `want_the_drawn_parts` does.
     fn start_streaming(&mut self, parts: Vec<CityPart>, models: &mut StreamedModels) {
         self.digests = parts
             .iter()
@@ -1042,23 +1043,40 @@ fn install_streaming(app: &mut App) {
 }
 
 fn add_streaming_systems<Marker>(app: &mut App, in_home: impl SystemCondition<Marker>) {
-    app.init_resource::<FirstPictureHold>().add_systems(
-        Update,
-        (
-            limit_the_wait,
-            finish_checking,
-            ensure_root.run_if(streaming),
-            stream_city.run_if(streaming),
-            cover_the_wait,
-            drop_the_parts.run_if(failed),
-            show_the_root,
+    app.init_resource::<FirstPictureHold>()
+        // Not only in Home: `verify_residency` looks in battle too.
+        .add_systems(
+            Last,
+            want_the_drawn_parts
+                .run_if(drawn)
+                .before(gt_stream::StreamSystems),
         )
-            .chain()
-            .in_set(CityUpdate)
-            .after(gt_stream::StreamSystems)
-            .before(HomeSystems::Input)
-            .run_if(in_home),
-    );
+        .add_systems(
+            Update,
+            (
+                limit_the_wait,
+                finish_checking,
+                ensure_root.run_if(streaming),
+                stream_city.run_if(streaming),
+                cover_the_wait,
+                drop_the_parts.run_if(failed),
+                show_the_root,
+            )
+                .chain()
+                .in_set(CityUpdate)
+                .after(gt_stream::StreamSystems)
+                .before(HomeSystems::Input)
+                .run_if(in_home),
+        );
+}
+
+/// Wants every part as showing now, before `gt_stream` plans the frame. When the budget falls
+/// below what the parts take, it drops a part nobody wants, pinned or not, and one part gone
+/// fails the city. Running out of memory still drops them all.
+fn want_the_drawn_parts(city: Res<NewCity>, mut models: ResMut<StreamedModels>) {
+    for part in &city.parts {
+        models.want(part.path, 0.0);
+    }
 }
 
 fn city_asset(path: &'static str) -> AssetPath<'static> {

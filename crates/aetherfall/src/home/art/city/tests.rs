@@ -4,8 +4,13 @@
 use std::time::{Duration, Instant};
 
 use bevy::{
-    ecs::schedule::SingleThreadedExecutor, image::ImageFilterMode, time::TimeUpdateStrategy,
+    ecs::schedule::SingleThreadedExecutor,
+    gltf::{Gltf, GltfMaterial, GltfMesh},
+    image::ImageFilterMode,
+    state::app::StatesPlugin,
+    time::TimeUpdateStrategy,
 };
+use gt_stream::VramReading;
 
 use super::hide::LiveLabel;
 use super::{
@@ -1175,6 +1180,162 @@ fn assert_return_frame_is_covered(app: &mut App, frame: usize) {
         1,
         "return frame {frame}: without the cover the old city, or nothing, is in sight"
     );
+}
+
+const GIB: u64 = 1 << 30;
+/// What all but the parts holds in the made-up driver readings.
+const REST_OF_GAME_BYTES: u64 = 4 * GIB;
+const ROOMY_BUDGET_BYTES: u64 = 6 * GIB;
+/// The driver gives the game no more than the rest of it holds already.
+const CRAMPED_BUDGET_BYTES: u64 = REST_OF_GAME_BYTES;
+
+/// The made-up city streaming under `gt_stream`'s own plugin, which plans each frame and unloads
+/// what its plan drops. Every part is on the card, no frame has run, and the city's systems run
+/// in Home only, as in the game.
+fn landed_under_gt_stream(scratch: &Scratch, state: AppState) -> App {
+    write_city(&scratch.0);
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, StatesPlugin, AssetPlugin::default()))
+        .init_asset::<Mesh>()
+        .init_asset::<Image>()
+        .init_asset::<Gltf>()
+        .init_asset::<GltfMesh>()
+        .init_asset::<GltfMaterial>()
+        .init_asset::<WorldAsset>()
+        .insert_state(state)
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            100,
+        )))
+        .insert_resource(HomeMode::RockCity)
+        .insert_resource(HomeLook {
+            table: builtin_table(),
+            text: HomeText::builtin().unwrap(),
+        });
+    install_streaming(&mut app);
+    let mut new_city = NewCity::fixture(Ok(scratch.0.clone()));
+    new_city.start_streaming(
+        files::check_fixture(&scratch.0).unwrap(),
+        &mut app.world_mut().resource_mut::<StreamedModels>(),
+    );
+    app.insert_resource(new_city);
+    add_visit_systems(&mut app);
+    add_streaming_systems(&mut app, in_state(AppState::Home));
+    land(&mut app, 0..PARTS.len());
+    app
+}
+
+fn shown_under_gt_stream(scratch: &Scratch) -> App {
+    let mut app = landed_under_gt_stream(scratch, AppState::Home);
+    run(&mut app, 10);
+    assert!(matches!(city(&app).phase, Phase::Shown));
+    app
+}
+
+fn read_driver(app: &mut App, budget: u64) {
+    let mut models = app.world_mut().resource_mut::<StreamedModels>();
+    let reading = VramReading {
+        budget,
+        usage: REST_OF_GAME_BYTES + models.resident_bytes(),
+        card: 8 * GIB,
+    };
+    assert!(
+        models.apply_reading(reading, None, 0.0),
+        "no part is uploading"
+    );
+}
+
+/// A reading that leaves the parts their room, then one after another program took it.
+fn take_the_room_away(app: &mut App) {
+    read_driver(app, ROOMY_BUDGET_BYTES);
+    app.update();
+    read_driver(app, CRAMPED_BUDGET_BYTES);
+    let models = app.world().resource::<StreamedModels>();
+    assert!(
+        models.budget() < models.resident_bytes(),
+        "the parts are over the budget"
+    );
+}
+
+/// Runs a frame for each part, as `gt_stream` drops at most one a frame.
+fn assert_no_part_leaves(app: &mut App) {
+    for _ in 0..PARTS.len() {
+        app.update();
+        let models = app.world().resource::<StreamedModels>();
+        for part in &city(app).parts {
+            assert!(
+                models.scene(part.path).is_some(),
+                "{} left the card",
+                part.path
+            );
+        }
+    }
+}
+
+/// When `gt_stream` last took each part as showing, which it does only for a wanted one.
+fn parts_last_shown(app: &App) -> Vec<Option<f32>> {
+    let models = app.world().resource::<StreamedModels>();
+    city(app)
+        .parts
+        .iter()
+        .map(|part| models.last_shown(part.path))
+        .collect()
+}
+
+#[test]
+fn a_shown_city_keeps_every_part_when_the_drivers_budget_falls() {
+    let scratch = Scratch::new("city-budget-falls");
+    let mut app = shown_under_gt_stream(&scratch);
+
+    take_the_room_away(&mut app);
+
+    assert_no_part_leaves(&mut app);
+    assert!(
+        matches!(city(&app).phase, Phase::Shown),
+        "{:?}",
+        city(&app).failure
+    );
+    assert_eq!(root_visibility(&mut app), Some(Visibility::Visible));
+}
+
+#[test]
+fn a_battle_keeps_every_part_of_the_hidden_city_on_the_card() {
+    let scratch = Scratch::new("city-budget-battle");
+    let mut app = shown_under_gt_stream(&scratch);
+    app.world_mut()
+        .resource_mut::<NextState<AppState>>()
+        .set(AppState::Match);
+    app.update();
+    assert_eq!(root_visibility(&mut app), Some(Visibility::Hidden));
+
+    take_the_room_away(&mut app);
+
+    assert_no_part_leaves(&mut app);
+}
+
+#[test]
+fn nothing_of_the_city_is_wanted_before_it_draws() {
+    let scratch = Scratch::new("city-unwanted-before");
+    let mut app = landed_under_gt_stream(&scratch, AppState::Menu);
+
+    run(&mut app, 3);
+
+    assert!(matches!(city(&app).phase, Phase::Streaming));
+    assert_eq!(parts_last_shown(&app), [None; PARTS.len()]);
+}
+
+#[test]
+fn nothing_of_a_failed_city_is_wanted() {
+    let scratch = Scratch::new("city-unwanted-failed");
+    let mut app = shown_under_gt_stream(&scratch);
+    app.world_mut()
+        .resource_mut::<NewCity>()
+        .fail(&CityProblem::NoParts, None);
+    let at_failure = parts_last_shown(&app);
+    assert!(at_failure.iter().all(Option::is_some), "{at_failure:?}");
+
+    run(&mut app, 3);
+
+    assert_eq!(parts_last_shown(&app), at_failure);
 }
 
 /// A made-up flow file for releases with water.
