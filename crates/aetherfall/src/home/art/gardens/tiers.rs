@@ -766,7 +766,10 @@ mod tests {
         assert!(close(gives_way.end, 140.0 * 1.03), "{gives_way:?}");
         assert_eq!(detail.start_margin, middle.end_margin);
         assert_eq!(detail.end_margin, without[1].1.end_margin);
-        assert!(distance == &without[2].1, "the distance mesh is ranged anew");
+        assert!(
+            distance == &without[2].1,
+            "the distance mesh is ranged anew"
+        );
     }
 
     #[test]
