@@ -3935,6 +3935,23 @@ class TurningSphere(SyntheticCity):
         self.top.append(self.node("house-front")["children"].pop())
         self.refuse("holder house-front .*not one level for each of near, middle, far")
 
+    def bays(self, *numbers):
+        """Bays of the north arcade, each three levels below a holder of its own."""
+        levels = [("arcade-bay-" + distance, None, True, []) for distance in release.DISTANCES]
+        self.nodes, self.top, self.meshes = glb_nodes(
+            [(f"arcade-bay-{number}", [10 * number, 9, 0], False, levels) for number in numbers])
+
+    def test_each_bay_of_the_arcade_holds_three_levels_of_its_own(self):
+        self.bays(1, 2, release.ARCADE_BAYS)
+        self.assertEqual([box["min"] for box in self.boxes()],
+                         [[10 * number - 1, 9, 0] for number in (1, 2, 19) for _ in range(3)])
+        self.top.append(self.node("arcade-bay-2")["children"].pop())
+        self.refuse("holder arcade-bay-2 .*not one level for each of near, middle, far")
+
+    def test_the_arcade_has_no_more_bays_than_the_row(self):
+        self.bays(release.ARCADE_BAYS + 1)
+        self.refuse("unexpected node transform")
+
     def test_the_two_inner_planets_stand_in_their_rings_or_not_at_all(self):
         inner = [(f"orbit-{number}", [0, 6, 0], True, [
             (f"planet-{number}", [5, 0, 0], False,
@@ -3949,8 +3966,8 @@ class TurningSphere(SyntheticCity):
             [("orbit-11", None, True, []), ("orbit-16", None, True, [])])
         self.assertEqual(len(self.boxes()), 2)
 
-    def test_the_cage_of_an_older_city_holds_nothing_but_no_posts_and_no_wall_do(self):
-        for name in ("solar-cage", "top-posts", "drum-wall"):
+    def test_the_cage_of_an_older_city_holds_nothing_but_no_posts_no_wall_and_no_bay_do(self):
+        for name in ("solar-cage", "top-posts", "drum-wall", "arcade-bay-1"):
             self.nodes, self.top, self.meshes = glb_nodes([(name, [0, 9, 0], True, [])])
             with self.subTest(name=name):
                 if name == "solar-cage":
