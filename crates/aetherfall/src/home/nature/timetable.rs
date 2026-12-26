@@ -129,14 +129,14 @@ impl Timetable {
         let mut total = 0.;
         let full = singing.len() >= 2 || now.real_s - self.last_s < 1.;
         for (kind, singer) in self.singers.iter().enumerate() {
-            if singer.water() {
+            let Some(rules) = singer.calls() else {
                 continue;
-            }
+            };
             let history = &mut self.history[kind];
             let continuing = history
                 .last_site
                 .is_some_and(|p| p.distance_squared(now.listener) < singer.reach_m.powi(2));
-            let weight = singer.weight(now.hour, now.air, continuing);
+            let weight = rules.weight(now.hour, now.air, continuing);
             let mut sites = self
                 .perches
                 .near(kind, now.listener, singer.reach_m)
@@ -159,12 +159,10 @@ impl Timetable {
                 continue;
             }
             let blocked = singing.iter().any(|other| {
-                let name = self.singers[other.kind].name.as_str();
                 (other.kind == kind && !replying)
-                    || matches!(
-                        (singer.name.as_str(), name),
-                        ("bee", "cicada") | ("cicada", "bee")
-                    )
+                    || self.singers[other.kind]
+                        .calls()
+                        .is_some_and(|other| rules.excludes(other))
             });
             if blocked {
                 continue;
@@ -197,29 +195,40 @@ impl Timetable {
         if answer.is_some() {
             self.reply = None;
         }
+        // The weighted draw picks *which* animal. Below a total share of one,
+        // the unused share buys silence for a full interval, even for one animal.
+        if matches!(selected, Some((_, false))) && total < 1. && self.dice.unit() >= total {
+            self.next_attempt(now);
+            return None;
+        }
         selected
+    }
+
+    fn next_attempt(&mut self, now: Moment) {
+        self.next_s = now.real_s
+            + if now.clock_runs {
+                self.dice.delay(4., 12.)
+            } else {
+                self.dice.delay(12., 40.)
+            };
     }
 
     fn schedule(&mut self, now: Moment, site: Singing, replying: bool) {
         self.history[site.kind].last_site = Some(site.at);
         self.last_s = now.real_s;
         self.reply = None;
-        let name = self.singers[site.kind].name.as_str();
         let rest = !now.clock_runs && self.before_rest == 1;
         let may_answer =
-            !rest && !replying && matches!(name, "blackbird" | "blackcap" | "frog" | "owl");
-        if now.clock_runs {
-            self.next_s = now.real_s + self.dice.delay(4., 12.);
-        } else {
+            !rest && !replying && self.singers[site.kind].calls().is_some_and(|r| r.answers);
+        if !now.clock_runs {
             self.before_rest -= 1;
-            self.next_s = now.real_s
-                + if self.before_rest == 0 {
-                    self.before_rest = self.dice.delay(3., 6.) as u8;
-                    // Leave room for the longest phrase before the silent interval.
-                    6. + self.dice.delay(20., 54.)
-                } else {
-                    self.dice.delay(12., 40.)
-                };
+        }
+        if rest {
+            self.before_rest = self.dice.delay(3., 6.) as u8;
+            // Leave room for the longest phrase before the silent interval.
+            self.next_s = now.real_s + 6. + self.dice.delay(20., 54.);
+        } else {
+            self.next_attempt(now);
         }
         if may_answer && self.dice.unit() < 0.22 {
             self.reply = Some((now.real_s + self.dice.delay(2., 5.), site));
@@ -298,7 +307,13 @@ mod tests {
     fn cicada_starts_in_heat_and_continues_down_to_22() {
         let mut table = city(31);
         let mut now = moment(0, 120, true);
-        let cicada = table.singers.iter().find(|s| s.name == "cicada").unwrap();
+        let cicada = table
+            .singers
+            .iter()
+            .find(|s| s.name == "cicada")
+            .unwrap()
+            .calls()
+            .unwrap();
         for (h, t, continuing, allowed) in [
             (8.9, 27., false, false),
             (19., 27., true, false),
@@ -338,14 +353,76 @@ mod tests {
         for singer in &table.singers {
             if singer.name.ends_with("cricket") || matches!(singer.name.as_str(), "bee" | "cicada")
             {
-                let hour = SolarHour(singer.hours[0].0);
+                let rules = singer.calls().unwrap();
+                let hour = SolarHour(rules.hours[0].0);
                 let mut sample = air(hour, 0., 0.46);
                 sample.celsius = 26.;
-                assert_eq!(singer.weight(hour, sample, false), 0.);
+                assert_eq!(rules.weight(hour, sample, false), 0.);
                 sample.storm = 0.;
-                assert!(singer.weight(hour, sample, false) > 0.);
+                assert!(rules.weight(hour, sample, false) > 0.);
             }
         }
+    }
+
+    #[test]
+    fn a_lone_singer_can_skip_a_whole_interval() {
+        for (name, species, tick, clouds, expected) in [
+            ("nightingale", "elder", 220, 0., 0.1),
+            ("cicada", "olive", 120, 1., 0.15),
+            ("cicada", "olive", 120, 0., 1.),
+        ] {
+            let mut singers = load_singers().unwrap();
+            singers.retain(|s| s.name == name);
+            assert_eq!(singers.len(), 1);
+            singers[0].name = "renamed".into();
+            let mut table = Timetable::new(17).with_singers(singers);
+            table.perches = Perches::of(
+                [Plant {
+                    species,
+                    foot: Point::default(),
+                    height: 1.,
+                }],
+                &table.singers,
+            );
+            let mut now = moment(0, tick, true);
+            now.air = air(now.hour, clouds, 0.);
+            assert!(table.next(now, &[]).is_none());
+            now.real_s = 4.;
+            let mut heard = 0;
+            for _ in 0..2000 {
+                if table.next(now, &[]).is_some() {
+                    heard += 1;
+                }
+                assert!((4.0..=12.0).contains(&(table.next_s - now.real_s)));
+                now.real_s = table.next_s;
+            }
+            let rate = f64::from(heard) / 2000.;
+            assert!(
+                (rate - expected).abs() < 0.03,
+                "{name} at cloud {clouds}: {rate}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_due_answer_is_not_thinned_a_second_time() {
+        let mut table = city(11);
+        let kind = table.singers.iter().position(|s| s.name == "owl").unwrap();
+        table.singers[kind].name = "renamed".into();
+        let mut now = moment(0, 220, true);
+        assert!(table.next(now, &[]).is_none());
+        let from = Singing {
+            kind,
+            at: Point([1., 1., 1.]),
+        };
+        table.reply = Some((4., from));
+        table.last_s = 0.;
+        table.next_s = 10.;
+        now.real_s = 4.;
+        let answer = table.next(now, &[from]).unwrap();
+        assert_eq!(answer.kind, kind);
+        assert_ne!(answer.at, from.at);
+        assert!(table.reply.is_none());
     }
 
     #[test]

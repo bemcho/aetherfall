@@ -17,7 +17,7 @@ use self::{
     climate::{air, solar_hour},
     perches::{Perches, Plant, Point},
     players::{Listening, View},
-    singers::{Perch, Singer},
+    singers::{Activity, Perch, Singer},
     timetable::Timetable,
 };
 use super::{
@@ -35,10 +35,10 @@ use crate::{AppState, args::Flags, scene::HomeCover};
 pub(crate) const NATURE: &str = "nature";
 
 #[derive(Deserialize)]
-enum Location {
-    Plants(Vec<String>, f32),
-    Overhead(f32),
-    Water(Vec<[f32; 3]>),
+#[serde(deny_unknown_fields)]
+struct Recordings {
+    water_release: String,
+    singers: Vec<Entry>,
 }
 
 #[derive(Deserialize)]
@@ -46,14 +46,10 @@ enum Location {
 struct Entry {
     name: String,
     clips: Vec<(String, usize)>,
-    hours: Vec<(f32, f32)>,
-    celsius: (f32, f32, f32, f32),
-    clouds: f32,
-    stops_in: (f32, f32),
     reach_m: f32,
     volume_db: f32,
-    perch: Location,
-    share: f32,
+    perch: Perch,
+    activity: Activity,
 }
 
 impl From<Entry> for Singer {
@@ -66,25 +62,29 @@ impl From<Entry> for Singer {
         Self {
             name: entry.name,
             clips,
-            hours: entry.hours,
-            celsius: entry.celsius,
-            clouds: entry.clouds,
-            stops_in: entry.stops_in,
             reach_m: entry.reach_m,
             volume: 10_f32.powf(entry.volume_db / 20.),
-            perch: match entry.perch {
-                Location::Plants(prefixes, h) => Perch::Plants(prefixes, h),
-                Location::Overhead(h) => Perch::Overhead(h),
-                Location::Water(points) => Perch::Water(points.into_iter().map(Point).collect()),
-            },
-            share: entry.share,
+            perch: entry.perch,
+            activity: entry.activity,
         }
     }
 }
 
 fn load_singers() -> Result<Vec<Singer>, ron::error::SpannedError> {
-    let entries: Vec<Entry> = ron::from_str(include_str!("../../../../../data/home/nature.ron"))?;
-    Ok(entries.into_iter().map(Singer::from).collect())
+    singers_for(city::INSTALLED.folder_in_data)
+}
+
+fn singers_for(release: &str) -> Result<Vec<Singer>, ron::error::SpannedError> {
+    let mut data: Recordings = ron::from_str(include_str!("../../../../../data/home/nature.ron"))?;
+    if data.water_release != release {
+        info!(
+            "Nature: skipping water sites for {} in installed city {release}",
+            data.water_release
+        );
+        data.singers
+            .retain(|entry| !matches!(entry.perch, Perch::Water(_)));
+    }
+    Ok(data.singers.into_iter().map(Singer::from).collect())
 }
 
 pub(super) fn add_nature(app: &mut App, flags: &Flags) {
@@ -272,6 +272,20 @@ mod tests {
     fn preview_lights_choose_noon_dawn_and_night() {
         for (light, tick) in [(60, 120), (30, 30), (200, 200)] {
             assert_eq!(preview_tick(daylight_pm(light)), tick);
+        }
+    }
+
+    #[test]
+    fn only_r12_uses_the_fixed_water_and_swallow_sites() {
+        let r12 = singers_for("release-2c4e6706-r12/city").unwrap();
+        let other = singers_for("another/city").unwrap();
+        assert_eq!(other.len() + 3, r12.len());
+        for singer in r12 {
+            let present = other.iter().any(|s| s.name == singer.name);
+            assert_eq!(
+                present,
+                !matches!(singer.name.as_str(), "brook" | "waterfall" | "swallow")
+            );
         }
     }
 

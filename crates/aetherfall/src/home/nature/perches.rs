@@ -3,7 +3,8 @@ use std::collections::BTreeMap;
 use super::singers::{Kind, Perch, Singer};
 
 /// Metres from the city root, east, up and south.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(transparent)]
 pub struct Point(pub [f32; 3]);
 
 impl Point {

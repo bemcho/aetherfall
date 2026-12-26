@@ -237,8 +237,7 @@ pub(super) fn mix(
     let nearest = listening.table.nearest_water(moment.listener);
     let mut another = true;
     for (entity, mut voice, mut volume) in &mut voices {
-        let garden_animal =
-            !voice.water && listening.table.singers[voice.call.kind].name != "swifts";
+        let garden_animal = listening.table.singers[voice.call.kind].needs_garden();
         if (!audible && listening.fade <= f32::EPSILON)
             || voice.age(now) >= voice.duration + 0.1
             || (!listening.gardens && garden_animal)
