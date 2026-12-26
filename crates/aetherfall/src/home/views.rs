@@ -283,6 +283,11 @@ fn show_shelves(
     }
 }
 
+/// The middle of a Plot on the city's ground. Its box is a metre high, and nothing is drawn of it.
+fn plot_ground(table: &TableLayout, plot: PlotId) -> Vec3 {
+    plot_top(table, plot).with_y(table.foot_alt_m(table.place_box(Place::Plot(plot))))
+}
+
 /// A shelf prop or its label: what a repaint of the shelves clears.
 type IsDrawnShelf = Or<(With<ShelfProp>, With<ShelfLabel>)>;
 
@@ -325,10 +330,11 @@ impl ShelfPainter<'_, '_> {
             ));
             match house.model() {
                 Some(model) if view.built => {
+                    let ground = plot_ground(table, view.plot);
                     prop.with_child((
                         WorldAssetRoot(model.clone()),
-                        StandingHouse(plot),
-                        Transform::from_translation(plot),
+                        StandingHouse(ground),
+                        Transform::from_translation(ground),
                     ));
                 }
                 _ if view.built => {
@@ -1015,12 +1021,15 @@ mod tests {
     }
 
     #[test]
-    fn two_built_shelves_show_the_same_model_each_on_its_plot() {
+    fn two_built_shelves_show_the_same_model_each_on_the_ground_of_its_plot() {
         let mut app = app_with_built_shelves(&[PlotId(0), PlotId(1)]);
         let model = a_model(&app);
         show_house(&mut app, Some(model.clone()));
         let table = &app.world().resource::<HomeLook>().table;
-        let plots = [PlotId(0), PlotId(1)].map(|plot| plot_top(table, plot));
+        let plots = [PlotId(0), PlotId(1)].map(|plot| {
+            let box_ = table.place_box(Place::Plot(plot));
+            plot_top(table, plot) - Vec3::Y * box_.size_m[2] as f32
+        });
         let world = app.world_mut();
         let mut houses = world.query::<(&WorldAssetRoot, &Transform)>();
         let mut at: Vec<Vec3> = houses
