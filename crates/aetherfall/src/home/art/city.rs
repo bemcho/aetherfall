@@ -142,9 +142,13 @@ pub(super) const HOLD_GIVEN_UP_LINE: &str = "Home: the city waits no longer for 
 /// Maximum combined check, streaming and warm-up time, as `counted_wait_s` counts it. Cold starts
 /// still need measurement.
 const WAIT_LIMIT_S: f32 = 60.0;
-/// The most waiting one frame may count towards `WAIT_LIMIT_S` and `FLOW_SHADER_RETRY_LIMIT_S`: the
-/// city loads frame by frame, and a dark screen, a hidden window or a sleeping computer lets hardly
-/// any through.
+/// How long, as `counted_wait_s` counts it, the city may be held for the rest of Home's first
+/// picture once its own is complete. With r12's gardens that picture stood 12 and 16 s after Home's
+/// cover rose, so this is about twice the worst. `WAIT_LIMIT_S` ends a hold too.
+pub(super) const HOLD_LIMIT_S: f32 = 30.0;
+/// The most waiting one frame may count towards `WAIT_LIMIT_S`, `HOLD_LIMIT_S` and
+/// `FLOW_SHADER_RETRY_LIMIT_S`: the city loads frame by frame, and a dark screen, a hidden window or
+/// a sleeping computer lets hardly any through.
 const MOST_WAIT_PER_FRAME_S: f32 = 0.1;
 /// How long, as `counted_wait_s` counts it, Bevy may keep queueing a flow, stone, metal, windows
 /// or ponds pipeline whose shader or import has not loaded before it is given up, well inside
@@ -275,8 +279,9 @@ enum Phase {
     /// Draw under the splash or Home cover until shaders are quiet.
     Warming(WarmUp),
     /// The city's own picture is complete under Home's loading cover, and someone is still
-    /// preparing their part of it (`FirstPictureHold`). Ends at the warm-up's time cap.
-    Holding(WarmUp),
+    /// preparing their part of it (`FirstPictureHold`). Carries the hold's counted seconds, which
+    /// `HOLD_LIMIT_S` ends.
+    Holding(f32),
     Shown,
     /// Terminal until restart.
     Failed,
@@ -364,7 +369,7 @@ impl StrandedPipelines {
 }
 
 /// Set while someone still has something to put into Home's first picture. The city, drawn under
-/// the loading cover, waits for it, at most for its warm-up's time cap.
+/// the loading cover, waits for it, at most for `HOLD_LIMIT_S`.
 #[derive(Resource, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct FirstPictureHold(pub(super) bool);
 
@@ -632,10 +637,10 @@ impl NewCity {
                 );
             }
             Phase::Warming(_) => self.warm_up(progress),
-            Phase::Holding(_) => self.wait_for_the_holder(progress),
+            Phase::Holding(_) => self.wait_for_the_holder(progress, counted_s),
             // Shown before Home was entered, as under the splash: Home's cover can still wait.
             Phase::Shown if progress.held && !self.held_this_visit => {
-                self.hold(WarmUp::default());
+                self.hold();
             }
             Phase::Streaming if progress.settled => {
                 self.finish_streaming(progress, writer);
@@ -680,31 +685,33 @@ impl NewCity {
         if warm_up.settled() < rules.settle_s {
             return;
         }
-        let warm_up = *warm_up;
         if progress.held {
-            self.hold(warm_up);
+            self.hold();
         } else {
             self.show();
         }
     }
 
-    fn hold(&mut self, warm_up: WarmUp) {
+    fn hold(&mut self) {
         self.held_this_visit = true;
-        self.phase = Phase::Holding(warm_up);
+        self.phase = Phase::Holding(0.0);
     }
 
-    /// The hold ends when its owner is done and all is quiet again. At the warm-up's time cap it
-    /// ends whatever still compiles: the city's own picture was complete before the hold.
-    fn wait_for_the_holder(&mut self, progress: &Progress) {
-        let Phase::Holding(warm_up) = &mut self.phase else {
+    /// The hold ends when its owner is done and all is quiet again. At `HOLD_LIMIT_S` it ends
+    /// whatever still compiles: the city's own picture was complete before the hold.
+    fn wait_for_the_holder(&mut self, progress: &Progress, counted_s: f32) {
+        let Phase::Holding(held_s) = &mut self.phase else {
             return;
         };
-        let rules = WarmUpRules::default();
-        warm_up.step(progress.delta_s, !progress.quiet(), rules);
+        *held_s += counted_s;
+        let held_s = *held_s;
         let done = !progress.held && progress.quiet();
         if done {
+            info!(
+                "Home: the city was held {held_s:.1} s of {HOLD_LIMIT_S} s for its first picture"
+            );
             self.show();
-        } else if warm_up.shown() >= rules.max_s {
+        } else if held_s >= HOLD_LIMIT_S {
             self.give_up_the_hold();
         }
     }
