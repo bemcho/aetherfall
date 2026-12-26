@@ -15,7 +15,7 @@ TITLES = {
     "field-cricket": "Field cricket",
     "tree-cricket-isolated": "Italian tree cricket, clear",
     "tree-cricket-slow": "Italian tree cricket, slower",
-    "bush-cricket": "Great green bush-cricket",
+    "bush-cricket": "Great green bush-cricket (BioAcoustica 597 7 Tettigonia viridissima 003r5)",
     "scops-owl": "Scops owl",
     "nightjar": "Nightjar",
     "nightingale": "Nightingale",
@@ -26,7 +26,7 @@ TITLES = {
     "collared-dove": "Collared dove",
     "swallow": "Barn swallow",
     "swifts": "Swifts",
-    "honeybee": "Honeybee",
+    "honeybee": "Honeybee (BioAcoustica 898 4 Apis mellifera (Honey Bee) 78)",
     "cicada-orni": "Cicada, one animal",
     "cicada-provence": "Cicada, Provence",
     "cicada-group-ithaca": "Many cicadas, Ithaca",
@@ -108,25 +108,21 @@ PHRASES = {
 def cuts_for(name, samples):
     if name not in TITLES:
         raise ValueError(f"Unapproved recording: {name}")
-    # Minimise energy over the fades within 100 ms of the chosen gap.
-    energy = np.r_[0, np.cumsum(np.square(samples, dtype=np.float64))]
-
-    def quiet(t, width, *, water=False):
-        lo = max(0, round(t * RATE) - RATE // 10)
-        hi = min(len(samples) - width, round(t * RATE) + RATE // 10)
-        a = np.arange(lo, hi + 1)
-        b = a + width
-        if water:
-            cost = (energy[a + RATE // 200] - energy[a]) * 6 + energy[b] - energy[b - RATE * 3 // 100]
-        else:
-            cost = energy[b] - energy[a]
-        return lo + int(np.argmin(cost))
-
     if name in ("brook", "waterfall-small"):
         if len(samples) < 22 * RATE:
             raise ValueError(f"Short water excerpt: {name}")
-        starts = [quiet(t, RATE * 12, water=True) for t in (0.1, 5, 9.9)]
-        return [(a, a + 12 * RATE) for a in starts]
+        # The two-second crossfade must never play the same source samples twice.
+        return [(0, 11 * RATE), (11 * RATE, 22 * RATE)]
+
+    # Minimise energy over the fades within 100 ms of the chosen gap.
+    energy = np.r_[0, np.cumsum(np.square(samples, dtype=np.float64))]
+
+    def quiet(t, width):
+        lo = max(0, round(t * RATE) - RATE // 10)
+        hi = min(len(samples) - width, round(t * RATE) + RATE // 10)
+        a = np.arange(lo, hi + 1)
+        cost = energy[a + width] - energy[a]
+        return lo + int(np.argmin(cost))
 
     cuts = []
     for start, end in PHRASES[name]:
@@ -168,7 +164,7 @@ def encode(samples, path):
         decoded = np.frombuffer(ffmpeg("-i", path, "-f", "f32le", "-").stdout, dtype="<f4")
         peak = 20 * np.log10(np.max(np.abs(decoded)))
         loudness = level(decoded)
-        if peak <= -3 and (abs(loudness + 23) <= 0.2 or (peak > -3.6 and loudness < -23)):
+        if peak <= -3 and (abs(loudness + 23) <= 0.2 or (peak > -3.3 and loudness < -23)):
             print(f"{path.name} {len(samples)/RATE:.3f}s {loudness:.2f} peak {peak:.2f}")
             return
         samples *= 10 ** (min(-3.3 - peak, -23 - loudness) / 20)

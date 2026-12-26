@@ -43,7 +43,7 @@ fn embedded(name: &str) -> &'static [u8] {
         "bush-cricket" => [1,2,3,4,5], "field-cricket" => [1,2,3,4,5],
         "tree-cricket-isolated" => [1,2,3,4,5], "tree-cricket-slow" => [1,2,3,4,5],
         "marsh-frog" => [1,2,3,4,5], "nightjar" => [1,2,3], "scops-owl" => [1,2,3,4,5,6],
-        "brook" => [1,2,3], "waterfall-small" => [1,2,3],
+        "brook" => [1,2], "waterfall-small" => [1,2],
     }
 }
 

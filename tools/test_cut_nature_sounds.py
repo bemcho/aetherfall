@@ -23,6 +23,13 @@ class TestCuts(unittest.TestCase):
             self.assertLess(max(abs(samples[0]), abs(samples[-1])), 0.01)
             self.assertGreater(np.max(np.abs(samples)), 0.9)
 
+    def test_water_uses_two_disjoint_halves_of_each_approved_excerpt(self):
+        for name in ("brook", "waterfall-small"):
+            self.assertEqual(cuts_for(name, self.samples),
+                             [(0, 11 * RATE), (11 * RATE, 22 * RATE)])
+            with self.assertRaises(ValueError):
+                cuts_for(name, self.samples[:-1])
+
     def test_refused_recordings(self):
         for name in ("leaves-in-wind", "step-dirt-one", "step-grass"):
             with self.assertRaises(ValueError):
