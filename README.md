@@ -291,7 +291,8 @@ Ultra, on a card that takes 16-bit pictures that large, uses clustered decals
 `Home: recorded shadows ready: N squares in S s`, or
 `Home: recorded shadows unused: <why>` each time the reason changes. While
 Recorded is chosen and not in use, its tooltip in Settings begins with the
-reason, or with "Loading the recording." while the pictures are read.
+reason, or with "Loading the recording." while the gardens are still being
+planted and while the pictures are read.
 
 **Settings → Game → Clouds** draws more clouds and mist around the city in live
 Home and Rock City: Off, Low, High or Ultra. Ultra, a sea of clouds with a sky of

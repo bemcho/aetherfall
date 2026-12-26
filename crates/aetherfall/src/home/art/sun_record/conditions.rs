@@ -17,6 +17,7 @@ pub(super) enum Unused {
     NotLiveHome,
     GoldenLight,
     GardensNotAtUltra,
+    PlantsToCome,
     No16BitPictures,
     PictureTooWide { side: u32, widest: u32 },
     NoClusteredDecals,
@@ -30,6 +31,23 @@ impl Unused {
     pub(super) fn is_a_fault(&self) -> bool {
         matches!(self, Self::BadIndex(_) | Self::Unread(_))
     }
+
+    /// Whether the record is on its way rather than lacking anything.
+    pub(super) fn is_a_wait(&self) -> bool {
+        matches!(self, Self::PlantsToCome)
+    }
+
+    /// Whether the graphics card's own answer stands against the record.
+    pub(super) fn is_the_cards_no(&self) -> bool {
+        matches!(
+            self,
+            Self::No16BitPictures
+                | Self::PictureTooWide { .. }
+                | Self::NoClusteredDecals
+                | Self::NoMemoryReported
+                | Self::MemoryShort { .. }
+        )
+    }
 }
 
 impl fmt::Display for Unused {
@@ -40,6 +58,7 @@ impl fmt::Display for Unused {
             Self::NotLiveHome => formatter.write_str("this is not live Home"),
             Self::GoldenLight => formatter.write_str("Golden light in Home is on"),
             Self::GardensNotAtUltra => formatter.write_str("no gardens are planted at Ultra"),
+            Self::PlantsToCome => formatter.write_str("the gardens are not planted yet"),
             Self::No16BitPictures => {
                 formatter.write_str("the graphics card reads no 16-bit pictures")
             }
@@ -72,31 +91,53 @@ pub(super) struct Card {
     pub(super) free_bytes: Option<u64>,
 }
 
+/// The gardens of Ultra, whose plants' shade the record holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum UltraGardens {
+    /// A lower choice, or gardens that will not be planted.
+    Lacking,
+    ToCome,
+    Planted,
+}
+
 /// What the game shows and on what, as far as the record asks.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Surroundings {
     pub(super) live_home: bool,
     pub(super) golden_light: bool,
-    pub(super) gardens_at_ultra: bool,
+    pub(super) gardens: UltraGardens,
     pub(super) card: Card,
 }
 
 impl Surroundings {
     /// What fails of all that has to hold while pictures `side` points wide are read and held.
     pub(super) fn lacking(&self, side: u32) -> Option<Unused> {
+        self.lacking_outside_the_card()
+            .or_else(|| self.lacking_of_the_card(side))
+            .or_else(|| (self.gardens == UltraGardens::ToCome).then_some(Unused::PlantsToCome))
+    }
+
+    /// What fails of the game's side of it, which can be told before the card is asked.
+    pub(super) fn lacking_outside_the_card(&self) -> Option<Unused> {
+        if !self.live_home {
+            Some(Unused::NotLiveHome)
+        } else if self.golden_light {
+            Some(Unused::GoldenLight)
+        } else if self.gardens == UltraGardens::Lacking {
+            Some(Unused::GardensNotAtUltra)
+        } else {
+            None
+        }
+    }
+
+    fn lacking_of_the_card(&self, side: u32) -> Option<Unused> {
         let Card {
             reads_16_bit,
             widest_picture,
             clustered_decals,
             ..
         } = self.card;
-        if !self.live_home {
-            Some(Unused::NotLiveHome)
-        } else if self.golden_light {
-            Some(Unused::GoldenLight)
-        } else if !self.gardens_at_ultra {
-            Some(Unused::GardensNotAtUltra)
-        } else if !reads_16_bit {
+        if !reads_16_bit {
             Some(Unused::No16BitPictures)
         } else if side > widest_picture {
             Some(Unused::PictureTooWide {

@@ -433,7 +433,7 @@ def darker_percent(off, on):
 
 
 def check_shadow_switches(out, text):
-    switches = re.findall(r"Home sun shadows: (On|Off)$", text, re.M)
+    switches = re.findall(r"Home sun shadows: (Recorded|On|Off)$", text, re.M)
     if switches != SHADOW_SWITCHES:
         sys.exit(f"{out}: the Sun shadows row did not switch as asked: {switches}")
     settings = (out / "data/aetherfall/settings.txt").read_text().splitlines()

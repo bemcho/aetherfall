@@ -15,7 +15,8 @@
 //!   also tells it the wind's time, by its place.
 //! - **A record that is not used** is never silent: `Home: recorded shadows unused: <why>`, once
 //!   each time the reason changes. The tooltip of the Recorded choice opens with a line that says
-//!   so (`opening_line.rs`), and with another while the pictures are read.
+//!   so (`opening_line.rs`), and with another while the record is loading: while the gardens are
+//!   still to be planted, which is logged as no reason, and while the pictures are read.
 
 mod card;
 mod conditions;
@@ -26,7 +27,11 @@ pub(in crate::home) mod recorded_light;
 #[cfg(test)]
 mod tests;
 
-use std::{path::PathBuf, sync::Arc, time::Instant};
+use std::{
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -43,7 +48,7 @@ use bevy::{
 use gt_settings::Settings;
 
 use self::{
-    conditions::{Card, Surroundings, Unused},
+    conditions::{Card, Surroundings, UltraGardens, Unused},
     index::{Installed, Slot, SunRecordIndex, read_index},
     opening_line::OpeningLine,
     reading::{Delivery, PictureFile, ReadError},
@@ -53,7 +58,9 @@ use crate::{
     home::{
         HomeMode,
         art::{
-            city::{folder_of_this_launch, gardens_folder, installed_register_digest},
+            city::{
+                FirstPictureHold, folder_of_this_launch, gardens_folder, installed_register_digest,
+            },
             gardens::GardenDecoration,
             look::HomeLookSetting,
             sky::WeatherClock,
@@ -73,6 +80,8 @@ const GARDENS_SETTING: &str = "gardens";
 const GARDENS_BELOW_ULTRA: [&str; 3] = ["off", "low", "high"];
 /// About as much of a picture as one frame writes to the card.
 const STRIP_BYTES: usize = 32 << 20;
+/// After a no of the card's own, how soon it is asked again.
+const ASK_AGAIN_AFTER: Duration = Duration::from_secs(1);
 /// Where the decal hangs, so that it colours nothing. High above, it lies behind every eye that
 /// looks down: Bevy's clustering on the GPU counts the depth of every decal, in view or not, into
 /// how far it slices the lamps' clusters.
@@ -111,7 +120,7 @@ impl RecordSources {
 #[derive(Resource)]
 struct NoRecord(Unused);
 
-/// The reason last logged, while the record is not used.
+/// Why the record is not used, as noted last.
 #[derive(Resource, Default)]
 struct Told(Option<Unused>);
 
@@ -184,9 +193,29 @@ fn read_the_index(mut commands: Commands, sources: Res<RecordSources>) {
     }
 }
 
-/// The card is asked before a reading. Its free memory means nothing once the pictures take it.
-fn the_card_is_asked(shadows: Res<SunShadows>, carrying: Res<Carrying>) -> bool {
-    *shadows == SunShadows::Recorded && matches!(*carrying, Carrying::Nowhere)
+/// The card is asked before a reading only: its free memory means nothing once the pictures take
+/// it. Nor is it asked while something else stands against the record, and after a no of its own
+/// only once in [`ASK_AGAIN_AFTER`].
+fn the_card_is_asked(
+    around: Around,
+    index: Option<Res<SunRecordIndex>>,
+    carrying: Res<Carrying>,
+    told: Res<Told>,
+    clock: Res<Time<Real>>,
+    mut asked_at: Local<Option<Duration>>,
+) -> bool {
+    let is_wanted = *around.shadows == SunShadows::Recorded
+        && index.is_some()
+        && matches!(*carrying, Carrying::Nowhere)
+        && around.surroundings().lacking_outside_the_card().is_none();
+    let was_refused = told.0.as_ref().is_some_and(Unused::is_the_cards_no);
+    let is_too_soon =
+        was_refused && asked_at.is_some_and(|at| clock.elapsed() < at + ASK_AGAIN_AFTER);
+    let asks = is_wanted && !is_too_soon;
+    if asks {
+        *asked_at = Some(clock.elapsed());
+    }
+    asks
 }
 
 /// The choice, and what the conditions are read from.
@@ -198,23 +227,42 @@ struct Around<'w, 's> {
     golden_light: Option<Res<'w, HomeLookSetting>>,
     settings: Option<Res<'w, Settings>>,
     plants: Query<'w, 's, (), With<GardenDecoration>>,
+    gardens_hold: Option<Res<'w, FirstPictureHold>>,
     card: Res<'w, Card>,
 }
 
 impl Around<'_, '_> {
     fn surroundings(&self) -> Surroundings {
-        let gardens = self
-            .settings
-            .as_deref()
-            .and_then(|settings| settings.game_value(GARDENS_SETTING));
         Surroundings {
             live_home: *self.state.get() == AppState::Home
                 && self.mode.as_deref() == Some(&HomeMode::Live),
             golden_light: self.golden_light.as_deref() == Some(&HomeLookSetting::On),
-            gardens_at_ultra: is_ultra(gardens) && !self.plants.is_empty(),
+            gardens: self.gardens(),
             card: *self.card,
         }
     }
+
+    fn gardens(&self) -> UltraGardens {
+        let stored = self
+            .settings
+            .as_deref()
+            .and_then(|settings| settings.game_value(GARDENS_SETTING));
+        if !is_ultra(stored) {
+            UltraGardens::Lacking
+        } else if !self.plants.is_empty() {
+            UltraGardens::Planted
+        } else if self.gardens_hold.as_ref().is_some_and(are_on_their_way) {
+            UltraGardens::ToCome
+        } else {
+            UltraGardens::Lacking
+        }
+    }
+}
+
+/// The gardens hold Home's first picture back while they are wanted, not refused and not yet
+/// fitted. They say so at the end of a frame, so a system's first run has no answer yet.
+fn are_on_their_way(hold: &Res<FirstPictureHold>) -> bool {
+    hold.0 || hold.is_added()
 }
 
 fn is_ultra(stored_gardens: Option<&str>) -> bool {
@@ -280,17 +328,22 @@ fn open_the_tooltip(
     carrying: Res<Carrying>,
     text: Res<HomeText>,
     mut lines: ResMut<OpeningLines>,
+    mut shown: Local<Option<OpeningLine>>,
 ) {
-    let surroundings = around.surroundings();
-    // In a light of the view's own the row does not count, whatever else is lacking.
-    let row_counts = surroundings.live_home && !surroundings.golden_light;
     let opening = match &told.0 {
         Some(why) => OpeningLine::of(why),
         None => carrying.delivery().map(|_| OpeningLine::Loading),
     };
-    let line = opening
-        .filter(|_| row_counts)
-        .map(|opening| text.line(opening.text_key()));
+    // In a light of the view's own the row does not count, whatever else is lacking.
+    let opening = opening.filter(|_| {
+        let surroundings = around.surroundings();
+        surroundings.live_home && !surroundings.golden_light
+    });
+    if *shown == opening {
+        return;
+    }
+    *shown = opening;
+    let line = opening.map(|opening| text.line(opening.text_key()));
     lines.set(SUN_SHADOWS_SETTING, SunShadows::Recorded.stored(), line);
 }
 
@@ -347,14 +400,15 @@ fn let_go(commands: &mut Commands, carrying: &mut ResMut<Carrying>) {
     **carrying = Carrying::Nowhere;
 }
 
-/// Logs `why` unless it was the last reason logged.
+/// Notes why the record is not used, and logs it unless it is the reason noted last or only a
+/// wait.
 fn tell(why: &Unused, told: &mut Option<Unused>) {
     if told.as_ref() == Some(why) {
         return;
     }
     if why.is_a_fault() {
         warn!("Home: recorded shadows unused: {why}");
-    } else {
+    } else if !why.is_a_wait() {
         info!("Home: recorded shadows unused: {why}");
     }
     *told = Some(why.clone());

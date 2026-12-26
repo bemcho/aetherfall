@@ -293,6 +293,8 @@ class FakeShadowsGame(FakeGame):
         self.date_the_pictures(night + 4 if self.mode == "moved-clock" else night)
         if self.mode == "extra-switch":
             self.lines.append("Home sun shadows: On")
+        if self.mode == "extra-recorded":
+            self.lines.append("Home sun shadows: Recorded")
         if self.mode == "stored-on":
             self.store("On")
 
@@ -501,6 +503,7 @@ class HomeLookWalk(unittest.TestCase):
                 ("shadows-off:stuck-camera", "F9 left the camera at the House street"),
                 ("shadows-off:stored-on", "did not store Sun shadows off"),
                 ("shadows-off:extra-switch", "did not switch as asked"),
+                ("shadows-off:extra-recorded", "did not switch as asked"),
                 ("shadows-off:moved-clock", "clock did not stand still"),
                 ("shadows-off:night-at-1879", "clock did not stand still")):
             with self.subTest(case=case):

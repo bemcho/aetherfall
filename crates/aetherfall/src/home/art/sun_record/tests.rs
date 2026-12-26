@@ -10,25 +10,37 @@ use std::{
 };
 
 use bevy::{
-    camera::visibility::NoFrustumCulling, ecs::schedule::SingleThreadedExecutor,
-    light::ClusteredDecal, prelude::*, render::render_resource::TextureFormat,
+    camera::visibility::NoFrustumCulling,
+    ecs::schedule::SingleThreadedExecutor,
+    image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
+    light::ClusteredDecal,
+    prelude::*,
+    render::render_resource::TextureFormat,
     ui_widgets::ButtonPlugin,
 };
-use gt_settings::{OpenSettings, SetGameValue};
+use gt_settings::{
+    MissingHelp, OpenSettings, RowHelp, RowHelps, RowId, SetGameValue, rows_without_help,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
-    Carrying, RECORD_TAG, RecordSources,
-    conditions::{Card, SPARE_BYTES, Surroundings, Unused},
+    Carrying, GARDENS_BELOW_ULTRA, GARDENS_SETTING, RECORD_TAG, RecordSources,
+    conditions::{Card, SPARE_BYTES, Surroundings, UltraGardens, Unused},
     index::{Grain, INDEX, IndexError, Installed, SUMS, Slot, SunRecordIndex, WIND, read_index},
     is_ultra,
     opening_line::OpeningLine,
     reading::{Delivery, PictureFile, ReadError, Strip},
+    the_card_is_asked,
 };
 use crate::{
+    Action,
     home::{
-        art::{city::installed_register_digest, gardens::GardenDecoration, sky::WeatherClock},
+        art::{
+            city::{FirstPictureHold, installed_register_digest},
+            gardens::GardenDecoration,
+            sky::WeatherClock,
+        },
         live_home_app,
         preview_light::PreviewSun,
         row_conditions::fixtures::rest_on_row,
@@ -37,7 +49,7 @@ use crate::{
         text::HomeText,
     },
     settings_help::OpeningLines,
-    tests::{Scratch, launch_app_with, logged_by},
+    tests::{Scratch, launch_app_with, logged_by, tap},
     ui_feedback::fixtures::{step, ui_tap},
     widgets::ui_fixtures::{add_ui_layout, load_theme_fonts, open_the_screen},
 };
@@ -82,8 +94,8 @@ fn good_index() -> Value {
         "grid": {
             "corner_m": [-128.0, -128.0],
             "cell_m": 64.0,
-            "fine": {"side": FINE, "point_m": 0.01},
-            "coarse": {"side": COARSE, "point_m": 0.08},
+            "fine": {"side": FINE, "point_m": 6.4},
+            "coarse": {"side": COARSE, "point_m": 32.0},
         },
         "pose": "mean",
         "wind": wind,
@@ -91,7 +103,7 @@ fn good_index() -> Value {
         "pictures": pictures,
         "squares": [{
             "cell": [3, -2],
-            "low_m": [1.5, -4.0],
+            "low_m": [64.0, -256.0],
             "place": 0,
             "corner": [0, 0],
             "coarse_corner": [FINE, FINE],
@@ -203,7 +215,7 @@ fn a_good_index_is_read_with_its_numbers() {
 
     let fine = Grain {
         side: FINE,
-        point_m: 0.01,
+        point_m: 6.4,
     };
     assert_eq!(index.grid.fine, fine);
     assert_eq!(index.grid.corner_m, Vec2::splat(-128.0));
@@ -226,7 +238,7 @@ fn a_good_index_is_read_with_its_numbers() {
 #[test]
 fn each_fault_of_an_index_is_refused_with_its_own_reason() {
     type Spoil = fn(&mut Value);
-    let table: [(Spoil, IndexError); 11] = [
+    let table: [(Spoil, IndexError); 14] = [
         (
             |index| {
                 index["format"] = json!(1);
@@ -270,6 +282,18 @@ fn each_fault_of_an_index_is_refused_with_its_own_reason() {
             IndexError::Sizes,
         ),
         (
+            |index| index["grid"]["fine"]["point_m"] = json!(6.3),
+            IndexError::Sizes,
+        ),
+        (
+            |index| index["grid"]["coarse"]["point_m"] = json!(31.0),
+            IndexError::Sizes,
+        ),
+        (
+            |index| index["squares"][0]["low_m"][0] = json!(65.0),
+            IndexError::Place(0),
+        ),
+        (
             |index| index["squares"][0]["codes"]["leaf"]["step"] = json!(0.0),
             IndexError::Codes(0),
         ),
@@ -290,6 +314,44 @@ fn each_fault_of_an_index_is_refused_with_its_own_reason() {
 
     fs::write(made_up.folder.join(INDEX), "{").expect("an index cut short");
     assert!(matches!(made_up.read(), Err(IndexError::Malformed(_))));
+    fs::write(made_up.folder.join(INDEX), [0xff]).expect("an index that is no text");
+    assert!(matches!(made_up.read(), Err(IndexError::Malformed(_))));
+    fs::remove_file(made_up.folder.join(INDEX)).expect("the index goes");
+    fs::create_dir(made_up.folder.join(INDEX)).expect("a folder in its place");
+    assert!(matches!(made_up.read(), Err(IndexError::Unreadable(_))));
+}
+
+/// The index with a second square beside the first, its coarse copy from `coarse_corner` on.
+fn two_squares(coarse_corner: [u32; 2]) -> Value {
+    let mut index = good_index();
+    let mut second = index["squares"][0].clone();
+    second["cell"] = json!([4, -2]);
+    second["low_m"] = json!([128.0, -256.0]);
+    second["place"] = json!(1);
+    second["corner"] = json!([FINE, 0]);
+    second["coarse_corner"] = json!(coarse_corner);
+    index["squares"]
+        .as_array_mut()
+        .expect("the squares")
+        .push(second);
+    index
+}
+
+#[test]
+fn coarse_copies_may_touch_but_not_overlap() {
+    let scratch = Scratch::new("sun-record-coarse-copies");
+    let made_up = MadeUp::in_scratch(&scratch);
+    let table = [
+        ([FINE + COARSE, FINE], None),
+        ([FINE, FINE + COARSE], None),
+        ([FINE + COARSE - 1, FINE], Some(IndexError::Place(1))),
+        ([FINE, FINE], Some(IndexError::Place(1))),
+    ];
+    for (coarse_corner, refusal) in table {
+        made_up.write_index(&two_squares(coarse_corner));
+
+        assert_eq!(made_up.read().err(), refusal, "{coarse_corner:?}");
+    }
 }
 
 #[test]
@@ -381,7 +443,7 @@ fn all_there() -> Surroundings {
     Surroundings {
         live_home: true,
         golden_light: false,
-        gardens_at_ultra: true,
+        gardens: UltraGardens::Planted,
         card: card(),
     }
 }
@@ -389,12 +451,16 @@ fn all_there() -> Surroundings {
 #[test]
 fn each_missing_condition_gives_its_own_reason() {
     type Take = fn(&mut Surroundings);
-    let table: [(Take, Unused); 6] = [
+    let table: [(Take, Unused); 7] = [
         (|there| there.live_home = false, Unused::NotLiveHome),
         (|there| there.golden_light = true, Unused::GoldenLight),
         (
-            |there| there.gardens_at_ultra = false,
+            |there| there.gardens = UltraGardens::Lacking,
             Unused::GardensNotAtUltra,
+        ),
+        (
+            |there| there.gardens = UltraGardens::ToCome,
+            Unused::PlantsToCome,
         ),
         (
             |there| there.card.reads_16_bit = false,
@@ -419,6 +485,21 @@ fn each_missing_condition_gives_its_own_reason() {
         assert_eq!(there.lacking(SIDE), Some(reason));
     }
     assert_eq!(all_there().lacking(SIDE), None);
+}
+
+/// What the card is asked by: gardens still to come are on their way, not lacking.
+#[test]
+fn only_what_is_outside_the_card_holds_back_the_question_to_it() {
+    let mut there = all_there();
+    there.card = Card::default();
+    there.gardens = UltraGardens::ToCome;
+    assert_eq!(there.lacking_outside_the_card(), None);
+
+    there.gardens = UltraGardens::Lacking;
+    assert_eq!(
+        there.lacking_outside_the_card(),
+        Some(Unused::GardensNotAtUltra)
+    );
 }
 
 #[test]
@@ -451,6 +532,35 @@ fn the_gardens_count_as_ultra_unless_a_lower_choice_is_stored() {
     for (stored, expected) in table {
         assert_eq!(is_ultra(stored), expected, "{stored:?}");
     }
+}
+
+/// The loader copies the Gardens row's choices, so a choice new to the row has to come here too.
+#[test]
+fn the_gardens_choices_known_here_are_those_of_the_row() {
+    let scratch = Scratch::new("sun-record-gardens-choices");
+    let mut app = live_home_app(&scratch, |_| {});
+    let row = RowId::GameRow(GARDENS_SETTING.to_owned());
+    let choices = GARDENS_BELOW_ULTRA
+        .iter()
+        .chain(&["ultra"])
+        .map(|&value| (value.to_owned(), "Known.".to_owned()))
+        .collect();
+    let help = RowHelp {
+        about: "Gardens.".to_owned(),
+        choices,
+    };
+    let mut helps = RowHelps::default();
+    helps.describe(row.clone(), help).expect("a description");
+    app.insert_resource(helps);
+
+    let world = app.world();
+    let unknown_here: Vec<_> = rows_without_help::<Action>(world)
+        .into_iter()
+        .filter(|missing| matches!(missing, MissingHelp::Choices { row: of, .. } if *of == row))
+        .collect();
+    assert!(unknown_here.is_empty(), "{unknown_here:?}");
+    // A choice the row no longer has, or a row under another key.
+    assert_eq!(RowHelps::problems::<Action>(world), Vec::<String>::new());
 }
 
 #[test]
@@ -525,7 +635,7 @@ fn unstarted_home(scratch: &Scratch, sources: RecordSources) -> App {
     fs::write(scratch.0.join("settings.txt"), settings).expect("a settings file");
     let save = scratch.0.join("home-save.ron");
     let save = save.to_str().expect("a UTF-8 path");
-    let flags = ["--home", "--new", "--home-save", save];
+    let flags = ["--home", "--new", "--home-save", save, "--agent-playtest"];
     let mut app = launch_app_with(scratch, &flags, |app| {
         add_headless_visibility(app);
         app.insert_resource(sources);
@@ -611,6 +721,49 @@ fn the_decal_hangs_only_once_all_four_pictures_are_on_the_card() {
             Slot::FirstPlants | Slot::SecondPlants => TextureFormat::R8Unorm,
         };
         assert_eq!(picture.texture_descriptor.format, format);
+        assert_eq!(
+            format!("{:?}", picture.sampler),
+            format!("{:?}", clouds_sampler())
+        );
+    }
+}
+
+/// The sampler of `weather/cloud_shade.rs`, which Bevy would replace by that of the record's first
+/// picture if the decal came first.
+fn clouds_sampler() -> ImageSampler {
+    ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        ..ImageSamplerDescriptor::linear()
+    })
+}
+
+/// Behind every eye that looks down, so that Bevy slices the lamps' clusters no farther for it.
+#[test]
+fn the_decal_hangs_behind_homes_eye() {
+    let scratch = Scratch::new("sun-record-behind-the-eye");
+    let made_up = MadeUp::in_scratch(&scratch);
+    let mut app = recorded_home(&scratch, made_up.sources());
+    assert_eq!(drained(&on_the_way(&app)).1, Ok(()));
+    for _ in 0..3 {
+        app.update();
+    }
+
+    let world = app.world_mut();
+    let decal = world
+        .query_filtered::<&GlobalTransform, With<ClusteredDecal>>()
+        .single(world)
+        .expect("the record's decal")
+        .translation();
+    let eyes: Vec<GlobalTransform> = world
+        .query_filtered::<&GlobalTransform, With<Camera3d>>()
+        .iter(world)
+        .copied()
+        .collect();
+    assert!(!eyes.is_empty());
+    for eye in eyes {
+        let ahead_m = (decal - eye.translation()).dot(*eye.forward());
+        assert!(ahead_m < 0.0, "{ahead_m} m ahead of the eye");
     }
 }
 
@@ -641,24 +794,159 @@ fn the_decal_hangs_as_far_east_as_the_wind_has_seconds() {
 
 #[test]
 fn the_decal_goes_in_the_frame_the_record_may_no_longer_be_used() {
+    type Change = fn(&mut App);
     let scratch = Scratch::new("sun-record-falls-away");
     let made_up = MadeUp::in_scratch(&scratch);
     let mut app = recorded_home(&scratch, made_up.sources());
-    let falls_away = [
-        (SUN_SHADOWS_SETTING, "on", "recorded"),
-        ("gardens", "high", "ultra"),
+    let falls_away: [(&str, Change, Change); 5] = [
+        (
+            "Sun shadows Live",
+            |app| choose(app, SUN_SHADOWS_SETTING, "on"),
+            |app| choose(app, SUN_SHADOWS_SETTING, "recorded"),
+        ),
+        (
+            "Gardens High",
+            |app| choose(app, "gardens", "high"),
+            |app| choose(app, "gardens", "ultra"),
+        ),
+        (
+            "Golden light",
+            |app| choose(app, "gfx_home_look", "on"),
+            |app| choose(app, "gfx_home_look", "off"),
+        ),
+        (
+            "F3",
+            |app| tap(app, KeyCode::F3),
+            |app| tap(app, KeyCode::F3),
+        ),
+        (
+            "F9",
+            |app| tap(app, KeyCode::F9),
+            |app| tap(app, KeyCode::F9),
+        ),
     ];
-    for (key, away, back) in falls_away {
-        assert_eq!(drained(&on_the_way(&app)).1, Ok(()), "{key}");
+    for (case, fall_away, come_back) in falls_away {
+        assert_eq!(drained(&on_the_way(&app)).1, Ok(()), "{case}");
         app.update();
-        assert_eq!(record_decals(&mut app).len(), 1, "{key}");
+        assert_eq!(record_decals(&mut app).len(), 1, "{case}");
 
-        choose(&mut app, key, away);
-        assert!(record_decals(&mut app).is_empty(), "{key} = {away}");
+        fall_away(&mut app);
+        assert!(record_decals(&mut app).is_empty(), "{case}");
 
         // It is read again.
+        come_back(&mut app);
+        app.update();
+    }
+}
+
+/// Whether the card would be asked now, had the game a renderer.
+fn card_is_asked(app: &mut App) -> bool {
+    app.world_mut()
+        .run_system_cached(the_card_is_asked)
+        .expect("the condition runs")
+}
+
+fn wait_a_second(app: &mut App) {
+    app.world_mut()
+        .resource_mut::<Time<Real>>()
+        .advance_by(Duration::from_secs(1));
+}
+
+/// Live Home with Recorded chosen and a record, on a card with no room for it.
+fn home_without_room(scratch: &Scratch) -> App {
+    let made_up = MadeUp::in_scratch(scratch);
+    let mut app = unstarted_home(scratch, made_up.sources());
+    app.insert_resource(Card {
+        free_bytes: Some(0),
+        ..card()
+    });
+    app.world_mut()
+        .spawn(GardenDecoration("cypress".to_owned()));
+    app.update();
+    app.update();
+    app
+}
+
+#[test]
+fn a_card_short_of_memory_is_asked_once_a_second() {
+    let scratch = Scratch::new("sun-record-asked-once-a-second");
+    let mut app = home_without_room(&scratch);
+
+    assert!(card_is_asked(&mut app));
+    assert!(!card_is_asked(&mut app));
+    wait_a_second(&mut app);
+    assert!(card_is_asked(&mut app));
+}
+
+#[test]
+fn the_card_is_not_asked_while_something_else_is_lacking() {
+    let scratch = Scratch::new("sun-record-not-asked");
+    let mut app = home_without_room(&scratch);
+    let lacks = [
+        ("gfx_home_look", "on", "off"),
+        ("gardens", "high", "ultra"),
+        (SUN_SHADOWS_SETTING, "on", "recorded"),
+    ];
+    for (key, away, back) in lacks {
+        choose(&mut app, key, away);
+        wait_a_second(&mut app);
+        assert!(!card_is_asked(&mut app), "{key} = {away}");
         choose(&mut app, key, back);
     }
+}
+
+#[test]
+fn the_card_is_asked_before_a_reading_and_not_during_one() {
+    let scratch = Scratch::new("sun-record-asked-before-a-reading");
+    let mut app = home_without_room(&scratch);
+    assert!(card_is_asked(&mut app));
+
+    app.insert_resource(card());
+    app.update();
+
+    on_the_way(&app);
+    wait_a_second(&mut app);
+    assert!(!card_is_asked(&mut app));
+}
+
+#[test]
+fn without_a_record_the_card_is_never_asked() {
+    let scratch = Scratch::new("sun-record-never-asked");
+    let mut app = recorded_home(&scratch, RecordSources::none());
+
+    assert!(!card_is_asked(&mut app));
+}
+
+/// Chosen but not planted yet, the gardens of Ultra are on their way: the record is loading with
+/// them, and nothing is lacking until they turn out not to come.
+#[test]
+fn gardens_still_to_be_planted_are_waited_for_in_silence() {
+    let scratch = Scratch::new("sun-record-plants-to-come");
+    let made_up = MadeUp::in_scratch(&scratch);
+
+    let logged = logged_by(&scratch, || {
+        let mut app = unstarted_home(&scratch, made_up.sources());
+        app.insert_resource(card());
+        for _ in 0..3 {
+            // As gardens on their way answer: these tests have none to read.
+            app.insert_resource(FirstPictureHold(true));
+            app.update();
+        }
+        assert_eq!(line_now(&app), Some("Loading the recording."));
+        assert!(app.world().resource::<Carrying>().delivery().is_none());
+
+        // Refused, as the gardens of these tests are, they hold nothing back.
+        app.update();
+        app.update();
+        assert_eq!(
+            line_now(&app),
+            Some("Not in use now: needs Gardens on Ultra.")
+        );
+    });
+
+    let lacking = "recorded shadows unused: no gardens are planted at Ultra";
+    assert_eq!(logged.matches(lacking).count(), 1, "{logged}");
+    assert!(!logged.contains("not planted yet"), "{logged}");
 }
 
 #[test]
@@ -760,7 +1048,9 @@ fn without_a_folder_there_is_no_decal_and_no_error() {
 
 #[test]
 fn every_reason_has_its_line_but_a_view_with_a_light_of_its_own() {
-    use OpeningLine::{CardCannot, Damaged, NeedsGardens, NeedsMemory, NoRecording};
+    use OpeningLine::{
+        CardCannot, Damaged, Loading, NeedsGardens, NeedsMemory, NoRecording, Unread,
+    };
     let index = Unused::BadIndex;
     let table = [
         (Unused::NoFolder, Some(NoRecording)),
@@ -784,7 +1074,7 @@ fn every_reason_has_its_line_but_a_view_with_a_light_of_its_own() {
             index(IndexError::OtherPose(String::new())),
             Some(NoRecording),
         ),
-        (index(IndexError::Unreadable(String::new())), Some(Damaged)),
+        (index(IndexError::Unreadable(String::new())), Some(Unread)),
         (index(IndexError::Malformed(String::new())), Some(Damaged)),
         (index(IndexError::Sizes), Some(Damaged)),
         (index(IndexError::SquareCount(8)), Some(Damaged)),
@@ -797,7 +1087,27 @@ fn every_reason_has_its_line_but_a_view_with_a_light_of_its_own() {
             }),
             Some(Damaged),
         ),
-        (Unused::Unread(ReadError::Broke), Some(Damaged)),
+        (
+            Unused::Unread(ReadError::Length {
+                file: "plants-0.r8",
+                found: 1,
+                expected: 2,
+            }),
+            Some(Damaged),
+        ),
+        (
+            Unused::Unread(ReadError::Unreadable {
+                file: "plants-0.r8",
+                reason: String::new(),
+            }),
+            Some(Unread),
+        ),
+        (
+            Unused::Unread(ReadError::NoThread(String::new())),
+            Some(Unread),
+        ),
+        (Unused::Unread(ReadError::Broke), Some(Unread)),
+        (Unused::PlantsToCome, Some(Loading)),
         (Unused::GardensNotAtUltra, Some(NeedsGardens)),
         (Unused::MemoryShort { needed: 1 }, Some(NeedsMemory)),
         (Unused::No16BitPictures, Some(CardCannot)),
@@ -826,6 +1136,10 @@ fn the_lines_are_worded_as_approved() {
         (
             OpeningLine::Damaged,
             "Not in use now: the recording is damaged, drawn live instead.",
+        ),
+        (
+            OpeningLine::Unread,
+            "Not in use now: the recording could not be read, drawn live instead.",
         ),
         (
             OpeningLine::NeedsGardens,
@@ -869,6 +1183,26 @@ fn without_a_folder_the_line_stands_only_while_the_row_counts_and_is_recorded() 
         choose(&mut app, key, back);
         assert_eq!(line_now(&app), no_recording, "{key} = {back}");
     }
+}
+
+#[test]
+fn the_opening_line_is_set_only_when_it_changes() {
+    let scratch = Scratch::new("sun-record-line-set-on-change");
+    let mut app = recorded_home(&scratch, RecordSources::none());
+    let stays_untouched = |app: &mut App| {
+        app.world_mut().resource_mut::<OpeningLines>().set(
+            SUN_SHADOWS_SETTING,
+            "recorded",
+            Some("Untouched."),
+        );
+        app.update();
+        assert_eq!(line_now(app), Some("Untouched."));
+    };
+    stays_untouched(&mut app);
+
+    choose(&mut app, SUN_SHADOWS_SETTING, "on");
+    assert_eq!(line_now(&app), None);
+    stays_untouched(&mut app);
 }
 
 /// The tabs of the Settings screen: Display, Audio, Graphics, Controls, then Game.

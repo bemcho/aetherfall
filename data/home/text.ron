@@ -330,6 +330,7 @@
     "sun_shadows.off": (text: "Off", draft: true, source: "lead 2026-12-26"),
     "sun_shadows.unused.no_recording": (text: "Not in use now: no recording for this city.", draft: true, source: "lead 2026-12-26"),
     "sun_shadows.unused.damaged": (text: "Not in use now: the recording is damaged, drawn live instead.", draft: true, source: "lead 2026-12-26"),
+    "sun_shadows.unused.unread": (text: "Not in use now: the recording could not be read, drawn live instead.", draft: true, source: "lead 2026-12-26"),
     "sun_shadows.unused.gardens": (text: "Not in use now: needs Gardens on Ultra.", draft: true, source: "lead 2026-12-26"),
     "sun_shadows.unused.memory": (text: "Not in use now: needs 3 GB of free graphics memory.", draft: true, source: "lead 2026-12-26"),
     "sun_shadows.unused.card": (text: "Not in use now: this graphics card cannot use it.", draft: true, source: "lead 2026-12-26"),

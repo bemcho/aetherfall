@@ -7,6 +7,8 @@ use super::{conditions::Unused, index::IndexError, reading::ReadError};
 pub(super) enum OpeningLine {
     NoRecording,
     Damaged,
+    /// The file may well be sound: nothing was learnt of what it holds.
+    Unread,
     NeedsGardens,
     NeedsMemory,
     CardCannot,
@@ -18,6 +20,7 @@ impl OpeningLine {
         match self {
             Self::NoRecording => "sun_shadows.unused.no_recording",
             Self::Damaged => "sun_shadows.unused.damaged",
+            Self::Unread => "sun_shadows.unused.unread",
             Self::NeedsGardens => "sun_shadows.unused.gardens",
             Self::NeedsMemory => "sun_shadows.unused.memory",
             Self::CardCannot => "sun_shadows.unused.card",
@@ -33,6 +36,7 @@ impl OpeningLine {
             Unused::NoFolder => Some(Self::NoRecording),
             Unused::BadIndex(error) => Some(Self::of_the_index(error)),
             Unused::GardensNotAtUltra => Some(Self::NeedsGardens),
+            Unused::PlantsToCome => Some(Self::Loading),
             Unused::MemoryShort { .. } => Some(Self::NeedsMemory),
             Unused::No16BitPictures
             | Unused::PictureTooWide { .. }
@@ -53,8 +57,8 @@ impl OpeningLine {
             | IndexError::OtherSun
             | IndexError::OtherWind(_)
             | IndexError::OtherPose(_) => Self::NoRecording,
-            IndexError::Unreadable(_)
-            | IndexError::Malformed(_)
+            IndexError::Unreadable(_) => Self::Unread,
+            IndexError::Malformed(_)
             | IndexError::Sizes
             | IndexError::SquareCount(_)
             | IndexError::Place(_)
@@ -65,11 +69,10 @@ impl OpeningLine {
 
     const fn of_the_pictures(error: &ReadError) -> Self {
         match error {
-            ReadError::Unreadable { .. }
-            | ReadError::Length { .. }
-            | ReadError::Sum { .. }
-            | ReadError::NoThread(_)
-            | ReadError::Broke => Self::Damaged,
+            ReadError::Length { .. } | ReadError::Sum { .. } => Self::Damaged,
+            ReadError::Unreadable { .. } | ReadError::NoThread(_) | ReadError::Broke => {
+                Self::Unread
+            }
         }
     }
 }

@@ -29,6 +29,8 @@ const COARSE_IN_A_ROW: u32 = 5;
 /// No card takes a picture wider than two of these.
 const WIDEST_PLACE: u32 = 8192;
 const CLOSE_ENOUGH: f32 = 1e-6;
+/// How far a length of the record may be from what its other numbers make of it.
+const LENGTH_SLACK_M: f32 = 1e-3;
 /// Where Home's sun stands to shine on the origin, as `spawn_home` places it.
 const SUN_STANDS_AT: Vec3 = Vec3::new(-3.0, 5.0, 2.0);
 
@@ -333,6 +335,8 @@ pub(super) fn read_index(
 ) -> Result<SunRecordIndex, IndexError> {
     let text = fs::read_to_string(folder.join(INDEX)).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => IndexError::Missing,
+        // Read, and found to be no text.
+        io::ErrorKind::InvalidData => IndexError::Malformed(error.to_string()),
         _ => IndexError::Unreadable(error.to_string()),
     })?;
     // Before anything else: another format need not have any of the fields.
@@ -417,6 +421,11 @@ fn is_length(metres: f32) -> bool {
     metres.is_finite() && metres > 0.0
 }
 
+/// Whether a copy's points cover its square, no more and no less.
+fn covers(grain: &RawGrain, cell_m: f32) -> bool {
+    (grain.side as f32 * grain.point_m - cell_m).abs() <= LENGTH_SLACK_M
+}
+
 fn checked_grid(raw: &RawGrid) -> Result<Grid, IndexError> {
     let (fine, coarse) = (&raw.fine, &raw.coarse);
     let sides_fit = (1..=WIDEST_PLACE).contains(&fine.side)
@@ -424,7 +433,10 @@ fn checked_grid(raw: &RawGrid) -> Result<Grid, IndexError> {
         && coarse.side <= fine.side / COARSE_IN_A_ROW;
     let lengths_hold = [raw.cell_m, fine.point_m, coarse.point_m]
         .into_iter()
-        .all(is_length);
+        .all(is_length)
+        && [fine, coarse]
+            .into_iter()
+            .all(|grain| covers(grain, raw.cell_m));
     let corner_m = Vec2::from_array(raw.corner_m);
     if !(sides_fit && lengths_hold && corner_m.is_finite()) {
         return Err(IndexError::Sizes);
@@ -445,18 +457,25 @@ fn checked_squares(raw: &[RawSquare], grid: &Grid) -> Result<Vec<Square>, IndexE
     if !(1..=SQUARES_AT_MOST).contains(&raw.len()) {
         return Err(IndexError::SquareCount(raw.len()));
     }
-    let mut taken = [false; SQUARES_AT_MOST];
-    raw.iter()
-        .enumerate()
-        .map(|(number, raw)| {
-            let square = checked_square(number, raw, grid)?;
-            let slot = &mut taken[square.place as usize];
-            if std::mem::replace(slot, true) {
-                return Err(IndexError::Place(number));
-            }
-            Ok(square)
-        })
-        .collect()
+    let mut squares: Vec<Square> = Vec::with_capacity(raw.len());
+    for (number, raw) in raw.iter().enumerate() {
+        let square = checked_square(number, raw, grid)?;
+        if squares
+            .iter()
+            .any(|earlier| claim_the_same_points(earlier, &square, grid.coarse.side))
+        {
+            return Err(IndexError::Place(number));
+        }
+        squares.push(square);
+    }
+    Ok(squares)
+}
+
+/// Whether two squares claim one place, or coarse copies that lie over each other.
+fn claim_the_same_points(first: &Square, second: &Square, coarse_side: u32) -> bool {
+    let (one, other) = (first.coarse_corner, second.coarse_corner);
+    let apart = one.max(other) - one.min(other);
+    first.place == second.place || apart.cmplt(UVec2::splat(coarse_side)).all()
 }
 
 /// The column and row of a place in its picture, in points.
@@ -471,6 +490,8 @@ fn checked_square(number: usize, raw: &RawSquare, grid: &Grid) -> Result<Square,
         UVec2::from_array(raw.coarse_corner),
     );
     let low_m = Vec2::from_array(raw.low_m);
+    let cell = IVec2::from_array(raw.cell);
+    let cell_stands_m = grid.corner_m + cell.as_vec2() * grid.cell_m;
     let coarse_place = place_corner(COARSE_PLACE, fine);
     let is_in_place = raw.place < COARSE_PLACE
         && corner == place_corner(raw.place, fine)
@@ -478,7 +499,7 @@ fn checked_square(number: usize, raw: &RawSquare, grid: &Grid) -> Result<Square,
         && coarse_corner.cmple(coarse_place + (fine - coarse)).all()
         && raw.border_points.fine < fine / 2
         && raw.border_points.coarse < coarse / 2
-        && low_m.is_finite();
+        && low_m.abs_diff_eq(cell_stands_m, LENGTH_SLACK_M);
     if !is_in_place {
         return Err(IndexError::Place(number));
     }
@@ -489,7 +510,7 @@ fn checked_square(number: usize, raw: &RawSquare, grid: &Grid) -> Result<Square,
         return Err(IndexError::Codes(number));
     }
     Ok(Square {
-        cell: IVec2::from_array(raw.cell),
+        cell,
         low_m,
         place: raw.place,
         corner,
