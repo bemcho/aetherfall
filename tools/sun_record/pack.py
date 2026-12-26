@@ -16,7 +16,10 @@ Each picture holds two by two places of a square: place P is in picture P // 4, 
 rows of five, in the same order. A height is low + code * step, with low and step of its square and
 kind in the index; the code 65535 says nothing is there.
 
-sun-record.json, written last, is the index: its format number is 1.
+sun-record.json, written last, is the index: its format number is 2. Its city holds the SHA-256 of
+the part register and of the gardens' SHA256SUMS of the city it was made for; squares of different
+cities are not packed. Its ground_models lists the files of the finer models that threw shade, with
+their SHA-256.
 """
 
 from __future__ import annotations
@@ -32,7 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import record  # noqa: E402  (puts the other tools' folders on the path)
 from check_garden_layout import sha256_of  # noqa: E402
 
-FORMAT = 1
+FORMAT = 2
 INDEX = "sun-record.json"
 NOTHING = 65535
 HIGHEST_CODE = NOTHING - 1
@@ -48,6 +51,10 @@ PLANT_PICTURES = ("plants-0.r8", "plants-1.r8")
 
 class PackError(Exception):
     """What stops a packing."""
+
+
+class CitiesDiffer(PackError):
+    """A square that was recorded from another city than its record names."""
 
 
 def place_corner(place: int, side: int) -> list[int]:
@@ -108,7 +115,11 @@ class Squares:
         folder = self.folders[number]
         if not (folder / record.SQUARE).is_file():
             raise PackError(f"the square {cell[0]},{cell[1]} is not finished")
-        square = json.loads((folder / record.SQUARE).read_text())
+        square = record.read_square(folder, self.form)
+        if square["city"] != self.described.get("city"):
+            raise CitiesDiffer(
+                f"the square {cell[0]},{cell[1]} was recorded from another city than "
+                f"{record.RECORD} names: {square['city']}, not {self.described.get('city')}")
         copies = [record.read_surfaces(folder, name, grain.side)
                   for name, grain in self.form.grains()]
         return {"cell": list(cell), "low_m": square["low_m"], "place": number,
@@ -155,12 +166,14 @@ def index_of(squares: Squares, pictures: list[dict]) -> dict:
     return {
         "format": FORMAT,
         "program": described["program"],
+        "city": described["city"],
         "sun": {"to_sun": record.TO_SUN.tolist(), "right": record.RIGHT.tolist(),
                 "up": record.UP.tolist(), "radius": record.SUN_RADIUS},
         "grid": {"corner_m": list(record.GRID_CORNER_M), **described["form"],
                  "rows": "up the sun plane"},
         "pose": described["pose"],
         "wind": described["wind"],
+        "ground_models": described["ground_models"],
         "nothing": NOTHING,
         "pictures": pictures,
         "squares": squares.entries,
@@ -173,9 +186,7 @@ def pack(record_dir: Path, out: Path) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     (out / INDEX).unlink(missing_ok=True)
     index = index_of(squares, write_pictures(squares, out))
-    part = out / (INDEX + ".part")
-    part.write_text(json.dumps(index, indent=1))
-    part.replace(out / INDEX)
+    record.write_whole(out / INDEX, json.dumps(index, indent=1))
     return index
 
 

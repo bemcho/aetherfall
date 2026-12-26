@@ -13,11 +13,11 @@ import hashlib
 import io
 import json
 import math
+import shutil
 import struct
 import subprocess
 import sys
 import tempfile
-import shutil
 import unittest
 
 import numpy as np
@@ -182,6 +182,12 @@ def write_files(folder: Path, files: dict):
         path = folder / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
+
+
+def city_sums(release_folder: Path):
+    """What a record says of the city it was made for, hashed here on its own."""
+    return {"register": sha256((release_folder / "city/release-2c4e6706/parts.json").read_bytes()),
+            "gardens": sha256((release_folder / "gardens/SHA256SUMS").read_bytes())}
 
 
 def seal(folder: Path):
@@ -464,11 +470,66 @@ def swayed_city():
                 {"ivy": ivy_species(), "herb": herb_species()})
 
 
+# ---- the city of the finer ground models ---------------------------------------------------------
+
+# Where the middle of each crown lies in the sun plane, and the plant's own height.
+CROWNS = {"tall": ((28.9, 19.4), 3.0), "small": ((30.5, 19.4), 1.9), "two": ((28.9, 20.6), 2.0)}
+CROWN_HALF, SLIT_HALF = 0.5, 0.05
+
+
+def strip(west, east, half=CROWN_HALF):
+    """A level part of a leaf in mesh units, from `west` to `east`, a metre over the root."""
+    a, b = (west, 1.0, -half), (east, 1.0, -half)
+    c, d = (east, 1.0, half), (west, 1.0, half)
+    return np.array([a, d, c, a, c, b])
+
+
+def crown_model():
+    return upright(leaf_quad(CROWN_HALF, 1.0))
+
+
+def slit_model(half=CROWN_HALF, **extra):
+    """The crown with a slit along its middle, its sides `half` from it."""
+    return upright(np.concatenate([strip(-half, -SLIT_HALF), strip(SLIT_HALF, half)]), **extra)
+
+
+def crown_species():
+    return Species({"close": crown_model(), "detail": crown_model()}, 0.71, 0.0, 1.0)
+
+
+def crown_plant(name, species="crown"):
+    u_v, high = CROWNS[name]
+    return plant(species, rooted_under(u_v, high), high=high, ident=name)
+
+
+def crown_city(*names, species=("crown",)):
+    plants = [crown_plant(name) for name in names or CROWNS]
+    return City({"town": glb(Piece(FLOOR))}, plants, {name: crown_species() for name in species})
+
+
+def finer_folder(folder: Path, files: dict):
+    """The folder of finer models that holds `files`; None, as without the option, for none."""
+    if not files:
+        return None
+    write_files(folder, files)
+    return folder
+
+
+def beside_the_slit(name, east):
+    """The sun plane's (u, v) of the middle of the point `east` mesh metres from a crown's middle,
+    and the crown's height."""
+    u_v, high = CROWNS[name]
+    u, v = at(*u_v, high) @ RIGHT + east * RIGHT[0], at(*u_v, high) @ UP + east * UP[0]
+    return place_of(*point_at(u, v)), high
+
+
 class Recorded(unittest.TestCase):
     """One record of the made-up city, shared by the tests that only read it."""
 
     city = staticmethod(made_up_city)
     pose = "mean"
+    cells = CELLS
+    finer: dict = {}  # The files of --ground-models; none without the option.
 
     @classmethod
     def setUpClass(cls):
@@ -476,7 +537,9 @@ class Recorded(unittest.TestCase):
         cls.folder = Path(cls.scratch.name)
         cls.release = cls.city().write(cls.folder / "release")
         cls.out = cls.folder / "record"
-        cls.outcomes = record.record(cls.release, cls.out, CELLS, cls.pose, 4, FORM)
+        cls.ground_models = finer_folder(cls.folder / "finer", cls.finer)
+        cls.outcomes = record.record(cls.release, cls.out, cls.cells, cls.pose, 4, FORM,
+                                     cls.ground_models)
 
     @classmethod
     def tearDownClass(cls):
@@ -860,9 +923,13 @@ class ScratchCity(unittest.TestCase):
         self.folder = Path(scratch.name)
         self.out = self.folder / "record"
 
-    def record(self, city: City, cells=CELLS):
+    def record(self, city: City, cells=CELLS, finer: dict | None = None):
         self.release = city.write(self.folder / "release")
-        return record.record(self.release, self.out, cells, "mean", 4, FORM)
+        ground_models = None
+        if finer:
+            shutil.rmtree(self.folder / "finer", ignore_errors=True)
+            ground_models = finer_folder(self.folder / "finer", finer)
+        return record.record(self.release, self.out, cells, "mean", 4, FORM, ground_models)
 
 
 class TakenUpAgain(ScratchCity):
@@ -888,6 +955,28 @@ class TakenUpAgain(ScratchCity):
                          [((0, 0), "unchanged"), ((1, 0), "recorded")])
         self.assertFalse(half_done.exists())
 
+    def test_a_square_with_a_file_of_the_wrong_content_is_not_finished(self):
+        self.record(two_squares_city(), [(0, 0)])
+        folder = record.square_folder(self.out, (0, 0))
+        for name in ("fine/plants.u8", "coarse/leaf.f32"):
+            with self.subTest(name):
+                whole = (folder / name).read_bytes()
+                (folder / name).write_bytes(whole[:-1] + bytes([whole[-1] ^ 1]))
+                self.assertEqual(self.record(two_squares_city(), [(0, 0)]),
+                                 [((0, 0), "recorded")])
+                self.assertEqual((folder / name).read_bytes(), whole)
+
+    def test_a_description_that_is_no_object_is_not_finished(self):
+        self.record(two_squares_city(), [(0, 0)])
+        folder = record.square_folder(self.out, (0, 0))
+        described = json.loads((folder / record.SQUARE).read_text())
+        damaged = ("[1]", "3", "null", '"sum"', json.dumps({**described, "files": []}),
+                   json.dumps({"sum": described["sum"]}), "\udcff")
+        for text in damaged:
+            with self.subTest(text[:20]):
+                (folder / record.SQUARE).write_bytes(text.encode(errors="surrogateescape"))
+                self.assertEqual(self.record(two_squares_city(), [(0, 0)]),
+                                 [((0, 0), "recorded")])
 
     def test_a_square_with_a_file_of_the_wrong_size_is_not_finished(self):
         self.record(two_squares_city(), [(0, 0)])
@@ -908,6 +997,32 @@ class TakenUpAgain(ScratchCity):
                        lambda: (folder / record.SQUARE).write_text('{"sum": ')):
             damage()
             self.assertEqual(self.record(two_squares_city(), [(0, 0)]), [((0, 0), "recorded")])
+
+
+class TheCityOfARecord(ScratchCity):
+    def said(self, *path):
+        return json.loads(self.out.joinpath(*path).read_text())["city"]
+
+    def test_the_record_and_the_packed_index_say_for_which_city_they_were_made(self):
+        self.record(two_squares_city())
+        sums = city_sums(self.release)
+        self.assertEqual(self.said(record.RECORD), sums)
+        self.assertEqual(pack.pack(self.out, self.folder / "packed")["city"], sums)
+
+    def test_a_square_kept_under_a_changed_city_is_for_the_new_one(self):
+        city = two_squares_city()
+        self.record(city)
+        before = city_sums(self.release)
+        values = record.square_folder(self.out, (0, 0)) / "fine/first.f32"
+        written = values.stat().st_mtime_ns
+        city.modules["far"] = glb(Piece(sheet(12.0, 12.5, 5.0, 5.5, 0.5)))
+        self.assertEqual(self.record(city), [((0, 0), "unchanged"), ((1, 0), "unchanged")])
+        after = city_sums(self.release)
+        self.assertNotEqual((after["register"], after["gardens"]),
+                            (before["register"], before["gardens"]))
+        self.assertEqual(self.said("square_0_0", record.SQUARE), after)
+        self.assertEqual(values.stat().st_mtime_ns, written)
+        self.assertEqual(pack.pack(self.out, self.folder / "packed")["city"], after)
 
 
 class TheProgram(ScratchCity):
@@ -952,6 +1067,29 @@ class Refusals(ScratchCity):
         with self.assertRaisesRegex(release.CutOutError, "leaf.ktx2"):
             record.record(release_folder, self.out, [(0, 0)], "mean", 4, FORM)
 
+    def test_a_layout_or_plan_that_the_gardens_sums_do_not_name_is_not_recorded(self):
+        for name in ("garden-layout.json", "subtractions.json"):
+            for words, spoil in (("is not the file", self.append_to),
+                                 ("is not listed", self.unlist)):
+                with self.subTest(name, words=words):
+                    release_folder = two_squares_city().write(self.folder / f"{name} {words}")
+                    spoil(release_folder / "gardens" / name)
+                    refusal = f"{name}.*{words}.*SHA256SUMS"
+                    with self.assertRaisesRegex(release.ReleaseError, refusal):
+                        record.record(release_folder, self.out, [(0, 0)], "mean", 4, FORM)
+                    self.assertFalse(self.out.exists())
+
+    @staticmethod
+    def append_to(path: Path):
+        with path.open("ab") as file:
+            file.write(b" ")
+
+    @staticmethod
+    def unlist(path: Path):
+        sums = path.parent / "SHA256SUMS"
+        kept = [line for line in sums.read_text().splitlines(True) if path.name not in line]
+        sums.write_text("".join(kept))
+
     def test_gardens_fitted_to_another_city_are_not_recorded(self):
         city = made_up_city()
         city.gardens_of = "a" * 64
@@ -986,6 +1124,317 @@ class Refusals(ScratchCity):
         self.assertEqual(result.returncode, 1)
         self.assertIn("no-such-compiler", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
+
+
+# ---- finer models for the shade on the ground ----------------------------------------------------
+
+
+class FinerGroundModels(Recorded):
+    city = staticmethod(crown_city)
+    pose = "still"
+    cells = ((0, 0),)
+    finer = {"crown.glb": slit_model()}
+
+    def assert_shade_and_leaf(self, name, east, share):
+        (u, v), high = beside_the_slit(name, east)
+        self.assertAlmostEqual(self.share("plants", u, v), share, delta=0.03)
+        self.assertAlmostEqual(self.value("leaf", u, v), at(u, v, high) @ TO_SUN, delta=0.01)
+
+    def test_the_plants_share_shows_the_slit_and_the_leaf_does_not(self):
+        self.assert_shade_and_leaf("tall", 0.0, 1.0)
+
+    def test_beside_the_slit_the_finer_model_shades(self):
+        self.assert_shade_and_leaf("tall", 0.25, 0.0)
+
+    def test_the_share_over_the_slits_edge_is_as_counted(self):
+        root = rooted_under(*CROWNS["tall"])
+        corners = np.concatenate([strip(-CROWN_HALF, -SLIT_HALF), strip(SLIT_HALF, CROWN_HALF)])
+        corners = corners * (1.0, CROWNS["tall"][1], 1.0) + root
+        for east in (0.035, 0.05, 0.065):
+            with self.subTest(east=east):
+                (u, v), _ = beside_the_slit("tall", east)
+                counted = share_of_sun(u, v, surfaces_under(u, v, FLOOR)[0], corners)
+                self.assertAlmostEqual(self.share("plants", u, v), counted, delta=0.03)
+
+    def test_a_plant_under_two_metres_is_shaded_by_its_drawn_model(self):
+        self.assert_shade_and_leaf("small", 0.0, 0.0)
+
+    def test_a_plant_of_two_metres_is_shaded_by_its_finer_model(self):
+        self.assert_shade_and_leaf("two", 0.0, 1.0)
+
+    def test_the_record_and_the_packed_index_list_each_finer_file_with_its_sum(self):
+        listed = [{"name": "crown.glb", "sha256": sha256(self.finer["crown.glb"])}]
+        described = json.loads((self.out / record.RECORD).read_text())
+        self.assertEqual(described["ground_models"], listed)
+        self.assertEqual(pack.pack(self.out, self.folder / "packed")["ground_models"], listed)
+
+
+class AllButThePlantsShare(ScratchCity):
+    def values(self, files: dict) -> dict:
+        """The bytes of every recorded value of the crowns' city with these finer files."""
+        self.record(crown_city(), [(0, 0)], files)
+        folder = record.square_folder(self.out, (0, 0))
+        return {path.relative_to(folder).as_posix(): path.read_bytes()
+                for path in sorted(folder.glob("*/*"))}
+
+    def test_a_finer_model_changes_only_the_plants_share(self):
+        without = self.values({})
+        with_slit = self.values({"crown.glb": slit_model()})
+        self.assertEqual({name for name in without if without[name] != with_slit[name]},
+                         {"fine/plants.u8", "coarse/plants.u8"})
+
+    def test_the_drawn_model_as_finer_one_gives_the_bytes_of_a_run_without_the_option(self):
+        without = self.values({})
+        self.assertEqual(self.values({"crown.glb": crown_model()}), without)
+
+    def test_without_the_option_the_list_is_empty(self):
+        self.record(crown_city(), [(0, 0)])
+        self.assertEqual(json.loads((self.out / record.RECORD).read_text())["ground_models"], [])
+
+
+class TheFinerFilesTakenUpAgain(ScratchCity):
+    def two_species(self):
+        city = crown_city(species=("crown", "other"))
+        city.plants = [crown_plant("tall"),
+                       plant("other", rooted_under((33.6, 20.0), 3.0), high=3.0)]
+        return city
+
+    def test_a_changed_finer_file_records_only_the_squares_that_use_it(self):
+        city = self.two_species()
+        files = {"crown.glb": slit_model(), "other.glb": slit_model()}
+        self.record(city, finer=files)
+        self.assertEqual(self.record(city, finer=files),
+                         [((0, 0), "unchanged"), ((1, 0), "unchanged")])
+        self.assertEqual(self.record(city, finer={**files, "other.glb": crown_model()}),
+                         [((0, 0), "unchanged"), ((1, 0), "recorded")])
+
+    def test_a_file_that_only_small_plants_could_use_records_nothing_again(self):
+        self.record(crown_city("small"), [(0, 0)])
+        self.assertEqual(self.record(crown_city("small"), [(0, 0)], {"crown.glb": slit_model()}),
+                         [((0, 0), "unchanged")])
+
+
+class FinerModelsRefused(ScratchCity):
+    def assert_refused(self, files: dict, words: str, error=record.GroundModelError, city=None):
+        with self.assertRaisesRegex(error, words):
+            self.record(city or crown_city("tall"), [(0, 0)], files)
+        self.assertFalse(self.out.exists())
+
+    def test_a_model_that_is_too_wide_is_named_with_the_numbers(self):
+        self.assert_refused({"crown.glb": slit_model(0.52)},
+                            r"crown.glb.*\(-0\.520.*\(0\.520.*\(-0\.500.*\(0\.500.*0\.010")
+
+    def test_a_model_of_another_size_is_refused_before_its_points_are_matched(self):
+        with mock.patch.object(record, "nearest_points", side_effect=AssertionError("matched")):
+            self.assert_refused({"crown.glb": slit_model(0.52)}, "crown.glb: its box")
+
+    def test_a_box_within_a_hundredth_of_the_height_is_taken(self):
+        self.record(crown_city("tall"), [(0, 0)], {"crown.glb": slit_model(0.508)})
+
+    def test_a_name_that_is_no_species_of_the_city(self):
+        self.assert_refused({"ghost.glb": slit_model()}, "ghost.glb.*no species")
+
+    def test_a_finer_model_of_soil(self):
+        self.assert_refused({"bed-earth-a.glb": slit_model()}, "bed-earth-a.glb.*soil",
+                            city=made_up_city())
+
+    def test_a_folder_that_holds_no_model(self):
+        self.assert_refused({"crown.gltf": b""}, "no finer model")
+
+    def test_a_model_that_is_not_in_the_games_form(self):
+        leaf = leaf_quad(CROWN_HALF, 1.0)
+        for words, data in (
+                ("one mesh", glb()),
+                ("one mesh", glb(Piece(leaf, weights=np.ones((6, 2))),
+                                 Piece(leaf, weights=np.ones((6, 2))))),
+                ("bend weights", glb(Piece(leaf))),
+                ("moves", slit_model(translation=(0.0, 0.1, 0.0)))):
+            with self.subTest(words):
+                self.assert_refused({"crown.glb": data}, f"crown.glb.*{words}")
+
+    def test_a_one_sided_model_where_the_drawn_one_is_two_sided(self):
+        self.assert_refused(
+            {"crown.glb": slit_model(material={"name": "stone"})},
+            "crown.glb: it is one-sided and whole, the drawn one two-sided and whole")
+
+    def test_a_two_sided_model_where_the_drawn_one_is_one_sided(self):
+        city = crown_city("tall")
+        one_sided = upright(leaf_quad(CROWN_HALF, 1.0), material={"name": "stone"})
+        city.species["crown"] = Species({"close": one_sided, "detail": one_sided}, 0.71, 0.0, 1.0)
+        self.assert_refused({"crown.glb": slit_model()}, "it is two-sided.*the drawn one one-sided",
+                            city=city)
+
+    def test_a_cut_out_model_where_the_drawn_one_is_whole(self):
+        self.assert_refused(
+            {"crown.glb": cut_slit_model(), "maps/finer.ktx2": ktx2_left_half_clear()},
+            "crown.glb: it is two-sided and cut out, the drawn one two-sided and whole")
+
+    def test_a_whole_model_where_the_drawn_one_is_cut_out(self):
+        self.assert_refused({"crown.glb": slit_model()},
+                            "two-sided and whole, the drawn one two-sided and cut out",
+                            city=cut_crown_city())
+
+    def test_a_finer_model_inside_the_release(self):
+        release_folder = crown_city("tall").write(self.folder / "release")
+        finer = release_folder / "gardens/species/close"
+        with self.assertRaisesRegex(record.GroundModelError, "inside the release"):
+            record.record(release_folder, self.out, [(0, 0)], "mean", 4, FORM, finer)
+        linked = self.folder / "linked"
+        linked.mkdir()
+        (linked / "crown.glb").symlink_to(finer / "crown.glb")
+        with self.assertRaisesRegex(record.GroundModelError, "inside the release"):
+            record.record(release_folder, self.out, [(0, 0)], "mean", 4, FORM, linked)
+
+    def test_the_command_line_takes_the_folder_and_says_what_is_wrong(self):
+        release_folder = crown_city("tall").write(self.folder / "release")
+        finer = finer_folder(self.folder / "finer", {"ghost.glb": slit_model()})
+        with redirect_stderr(io.StringIO()) as said:
+            code = record.main([str(release_folder), str(self.out), "--ground-models", str(finer)])
+        self.assertEqual(code, 1)
+        self.assertIn("ghost.glb", said.getvalue())
+
+
+# ---- the bend weights of the finer models --------------------------------------------------------
+
+
+def weighted(corners, bend):
+    """A model of the corners, the share of the bend given for each."""
+    return glb(Piece(corners, weights=np.stack([bend, np.zeros(len(corners))], axis=1)))
+
+
+def whole_bend(corners, changed: dict | None = None):
+    bend = np.ones(len(corners))
+    for point, share in (changed or {}).items():
+        bend[point] = share
+    return bend
+
+
+LEAVES = np.concatenate([leaf_quad(0.01, 1.0) + (0.12 * column - 0.42, 0.0, 0.12 * row - 0.24)
+                         for column in range(8) for row in range(5)])
+# The one corner of each leaf that no other point of the leaf shares a place with.
+LONE_CORNERS = range(1, len(LEAVES), 6)
+
+
+def bending_to_the_east(corners):
+    return 0.5 + corners[:, 0]
+
+
+class BendWeights(ScratchCity):
+    crown = leaf_quad(CROWN_HALF, 1.0)
+
+    def of_drawn(self, model: bytes):
+        city = crown_city("tall")
+        city.species["crown"] = Species({"close": model, "detail": model}, 0.71, 0.0, 1.0)
+        return city
+
+    def assert_taken(self, drawn: bytes, finer: bytes):
+        self.assertEqual(self.record(self.of_drawn(drawn), [(0, 0)], {"crown.glb": finer}),
+                         [((0, 0), "recorded")])
+
+    def assert_refused(self, drawn: bytes, finer: bytes, numbers: str):
+        refusal = f"crown.glb: .*bend weight.*{numbers}"
+        with self.assertRaisesRegex(record.GroundModelError, refusal):
+            self.record(self.of_drawn(drawn), [(0, 0)], {"crown.glb": finer})
+        self.assertFalse(self.out.exists())
+
+    def test_the_median_may_differ_by_two_hundredths_and_no_more(self):
+        drawn = weighted(self.crown, whole_bend(self.crown))
+        self.assert_refused(drawn, weighted(self.crown, np.full(6, 0.97)),
+                            "0.030 in the median and 0.030 for 99 of 100")
+        self.assert_taken(drawn, weighted(self.crown, np.full(6, 0.985)))
+
+    def test_99_of_100_points_may_differ_by_a_tenth_and_no_more(self):
+        drawn = weighted(self.crown, whole_bend(self.crown))
+        self.assert_refused(drawn, weighted(self.crown, whole_bend(self.crown, {1: 0.85})),
+                            "0.000 in the median and 0.150 for 99 of 100")
+        self.assert_taken(drawn, weighted(self.crown, whole_bend(self.crown, {1: 0.91})))
+
+    def test_one_point_in_a_hundred_may_differ_by_more(self):
+        drawn = weighted(LEAVES, whole_bend(LEAVES))
+        one = whole_bend(LEAVES, {LONE_CORNERS[0]: 0.5})
+        five = whole_bend(LEAVES, {point: 0.5 for point in LONE_CORNERS[:5]})
+        self.assert_refused(drawn, weighted(LEAVES, five), "0.500 for 99 of 100")
+        self.assert_taken(drawn, weighted(LEAVES, one))
+
+    def test_the_points_are_matched_by_their_places_not_their_order(self):
+        drawn = weighted(LEAVES, bending_to_the_east(LEAVES))
+        turned = LEAVES[::-1]
+        self.assert_refused(drawn, weighted(turned, bending_to_the_east(turned)[::-1]),
+                            "for 99 of 100")
+        self.assert_taken(drawn, weighted(turned, bending_to_the_east(turned)))
+
+
+class NearestPoints(unittest.TestCase):
+    def test_they_are_those_of_a_search_through_all(self):
+        at_random = np.random.default_rng(3)
+        among = at_random.random((500, 3))
+        points = at_random.random((300, 3)) * 1.6 - 0.3  # Some far from every cell that holds one.
+        apart = np.linalg.norm(points[:, None] - among[None], axis=2)
+        for cell in (0.05, 0.3):
+            with self.subTest(cell=cell):
+                np.testing.assert_array_equal(record.nearest_points(points, among, cell),
+                                              apart.argmin(axis=1))
+
+
+def cut_slit_model():
+    """A crown of one quad that its picture cuts: its west half is clear."""
+    material = {"name": "leaf", "alphaMode": "MASK", "doubleSided": True}
+    return upright(leaf_quad(CROWN_HALF, 1.0), material=material, uv=left_half_uv(),
+                   picture="maps/finer.ktx2")
+
+
+def cut_crown_city():
+    """The tall crown drawn as a cut-out that keeps the whole leaf."""
+    material = {"name": "leaf", "alphaMode": "MASK", "doubleSided": True}
+    model = upright(leaf_quad(CROWN_HALF, 1.0), material=material)
+    species = Species({"close": model, "detail": model}, 0.71, 0.0, 1.0)
+    return City({"town": glb(Piece(FLOOR))}, [crown_plant("tall")], {"crown": species},
+                {"leaf.ktx2": ktx2_left_half_clear()})
+
+
+class ACutOutFinerModel(ScratchCity):
+    files = {"crown.glb": cut_slit_model(), "maps/finer.ktx2": ktx2_left_half_clear()}
+
+    def test_it_is_cut_by_the_picture_beside_it_which_is_listed_too(self):
+        self.record(cut_crown_city(), [(0, 0)], self.files)
+        plants = record.read_surfaces(record.square_folder(self.out, (0, 0)), "fine",
+                                      SIDE)["plants"]
+        for east, share in ((-0.25, 255), (0.25, 0)):
+            with self.subTest(east=east):
+                (u, v), _ = beside_the_slit("tall", east)
+                column, row = point_at(u, v)
+                self.assertEqual(plants[row, column], share)
+        listed = json.loads((self.out / record.RECORD).read_text())["ground_models"]
+        self.assertEqual(listed, [{"name": name, "sha256": sha256(data)}
+                                  for name, data in sorted(self.files.items())])
+
+    def test_a_changed_picture_records_again(self):
+        self.record(cut_crown_city(), [(0, 0)], self.files)
+        changed = {**self.files, "maps/finer.ktx2": ktx2_left_half_clear(16, 8)}
+        self.assertEqual(self.record(cut_crown_city(), [(0, 0)], changed),
+                         [((0, 0), "recorded")])
+
+    def test_a_missing_picture_is_an_error_that_names_it(self):
+        with self.assertRaisesRegex(release.CutOutError, "finer.ktx2"):
+            self.record(cut_crown_city(), [(0, 0)], {"crown.glb": cut_slit_model()})
+
+    def test_a_picture_outside_the_models_folder(self):
+        outside = upright(leaf_quad(CROWN_HALF, 1.0), uv=left_half_uv(), picture="../finer.ktx2",
+                          material={"name": "leaf", "alphaMode": "MASK", "doubleSided": True})
+        (self.folder / "finer.ktx2").write_bytes(ktx2_left_half_clear())
+        with self.assertRaisesRegex(record.GroundModelError, "finer.ktx2 lies outside its folder"):
+            self.record(cut_crown_city(), [(0, 0)], {"crown.glb": outside})
+        self.assertFalse(self.out.exists())
+
+    def test_a_picture_that_is_a_link_into_the_release(self):
+        release_folder = cut_crown_city().write(self.folder / "release")
+        finer = finer_folder(self.folder / "finer", {"crown.glb": cut_slit_model()})
+        (finer / "maps").mkdir()
+        in_release = release_folder / "gardens/species/close/maps/leaf.ktx2"
+        (finer / "maps/finer.ktx2").symlink_to(in_release)
+        with self.assertRaisesRegex(record.GroundModelError, "finer.ktx2 is inside the release"):
+            record.record(release_folder, self.out, [(0, 0)], "mean", 4, FORM, finer)
+        self.assertFalse(self.out.exists())
 
 
 # ---- the pictures -------------------------------------------------------------------------------
@@ -1044,19 +1493,48 @@ class Packed(Recorded):
         self.assertTrue((self.picture(2, "plants")[SIDE:, :SIDE] == 255).all())
         self.assertTrue((self.picture(1, "surfaces")[:, :SIDE] == pack.NOTHING).all())
 
-    def test_a_square_with_a_file_of_the_wrong_size_is_not_packed(self):
+    def assert_not_packed(self, damage, words, error=record.BrokenSquare):
+        """Packing a copy of the record that `damage` spoils in square 1,0 is a typed error."""
         with tempfile.TemporaryDirectory() as scratch:
-            damaged = Path(scratch) / "record"
+            damaged, packed = Path(scratch) / "record", Path(scratch) / "packed"
             shutil.copytree(self.out, damaged)
-            path = record.square_folder(damaged, (1, 0)) / "fine" / "plants.u8"
-            with path.open("r+b") as file:
-                file.truncate((SIDE - 3) ** 2)
-            with self.assertRaisesRegex(record.BrokenSquare, "plants.u8"):
-                pack.pack(damaged, Path(scratch) / "packed")
+            damage(record.square_folder(damaged, (1, 0)))
+            with self.assertRaisesRegex(error, words):
+                pack.pack(damaged, packed)
             with redirect_stderr(io.StringIO()) as said:
-                self.assertEqual(pack.main([str(damaged), str(Path(scratch) / "packed")]), 1)
-            self.assertIn("BrokenSquare", said.getvalue())
-            self.assertFalse((Path(scratch) / "packed" / pack.INDEX).exists())
+                self.assertEqual(pack.main([str(damaged), str(packed)]), 1)
+            self.assertIn(error.__name__, said.getvalue())
+            self.assertFalse((packed / pack.INDEX).exists())
+
+    def test_a_square_with_a_file_of_the_wrong_size_is_not_packed(self):
+        def damage(folder):
+            with (folder / "fine" / "plants.u8").open("r+b") as file:
+                file.truncate((SIDE - 3) ** 2)
+
+        self.assert_not_packed(damage, "plants.u8")
+
+    def test_a_square_with_a_file_of_the_wrong_content_is_not_packed(self):
+        def damage(folder):
+            path = folder / "coarse" / "share1.u8"
+            whole = path.read_bytes()
+            path.write_bytes(bytes([whole[0] ^ 1]) + whole[1:])
+
+        self.assert_not_packed(damage, "share1.u8")
+
+    def test_a_square_whose_description_is_no_object_is_not_packed(self):
+        self.assert_not_packed(lambda folder: (folder / record.SQUARE).write_text("[1]"),
+                               "square.json")
+
+    def test_squares_recorded_from_different_cities_are_not_packed(self):
+        for of in ("register", "gardens"):
+            def damage(folder, of=of):
+                path = folder / record.SQUARE
+                described = json.loads(path.read_text())
+                described["city"][of] = "0" * 64
+                path.write_text(json.dumps(described))
+
+            with self.subTest(of):
+                self.assert_not_packed(damage, "square 1,0.*another city", pack.CitiesDiffer)
 
     def test_more_than_seven_squares_are_an_error(self):
         with tempfile.TemporaryDirectory() as scratch:
