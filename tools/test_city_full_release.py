@@ -3560,6 +3560,24 @@ class StairLanterns(LanternCity):
             with self.subTest(case=case):
                 self.refuse_changed("not the lanterns 01 to 87", change)
 
+    def test_the_lanterns_that_left_in_r13_go_together(self):
+        gone = release.LANTERNS_GONE
+        stay = min(release.LANTERNS_TO_R12 - gone)
+
+        def without(numbers):
+            return {tier: lantern_glb([node for node in lantern_nodes(tier)
+                                       if int(node["name"][-2:]) not in numbers])
+                    for tier in release.TIERS}
+
+        fewer = {tier: count - len(gone) * (3 if tier == "detail" else 1)
+                 for tier, count in LANTERN_TRIANGLES.items()}
+        pinned = self.build_lanterns(without(gone), registered_lanterns={"triangles": fewer})
+        self.assertEqual(self.check_draft(), pinned.sums)
+        for case, numbers in (("one is still there", gone - {max(gone)}),
+                              ("one too many", gone | {stay})):
+            with self.subTest(case=case):
+                self.refuse_lanterns("not the lanterns 01 to 87", without(numbers))
+
     def test_a_lantern_has_a_post_at_every_distance_or_at_none(self):
         def headless(nodes):
             nodes[1] = lantern_node(HEADS[0], 1)

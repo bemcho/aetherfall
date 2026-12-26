@@ -261,7 +261,9 @@ LANTERN_PART = "stair-lanterns"
 LANTERN_NAME = re.compile(
     r"(?P<mesh>stair-lantern-(?:(?P<head>head-)?(?P<distance>near|middle|far)|bracket))"
     r"-(?P<number>[0-9]{2})")
-LANTERN_COUNT = 87
+LANTERNS_TO_R12 = frozenset(range(1, 88))
+# The owner took these out in R13. The others keep their numbers.
+LANTERNS_GONE = frozenset({3, 6, 10, 14, 18, 22, 26, 27, 28, 30, 32, 34, 35, 36})
 LANTERN_SIZES = (0.5, 1.1)  # The smallest and the largest a lantern may stand.
 LANTERNS_APART_M = 0.5  # Nearer than this, two lanterns are one lantern laid twice.
 # The part of the domes on the houses' roofs. Its scene holds a node for each dome, with its levels
@@ -1317,8 +1319,9 @@ def lantern_boxes(doc, name):
     distance model the far one alone."""
     distances = DISTANCES if "/detail/" in name else DISTANCES[-1:]
     named, stands = lanterns_by_number(doc)
-    require(sorted(named) == [f"{number:02}" for number in range(1, LANTERN_COUNT + 1)],
-            f"not the lanterns 01 to {LANTERN_COUNT}: {name}")
+    require({int(number) for number in named} in (LANTERNS_TO_R12, LANTERNS_TO_R12 - LANTERNS_GONE),
+            f"not the lanterns 01 to {max(LANTERNS_TO_R12)}, with or without the "
+            f"{len(LANTERNS_GONE)} that left in R13: {name}")
     for number, found in named.items():
         require_whole_lantern(number, found, distances)
     require_lanterns_apart(stands)
