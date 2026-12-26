@@ -118,6 +118,7 @@ dependencies = [
  "gt_save",
  "gt_select",
  "gt_settings",
+ "gt_sound",
  "gt_splash",
  "gt_stream",
  "gt_surface",
@@ -3256,6 +3257,14 @@ dependencies = [
 
 [[package]]
 name = "gt_settings"
+version = "0.1.0"
+source = "git+https://github.com/bemcho/rust-game-template?rev=ebaf5c4cb5c7c995732eae2f7f231370107bd740#ebaf5c4cb5c7c995732eae2f7f231370107bd740"
+dependencies = [
+ "bevy",
+]
+
+[[package]]
+name = "gt_sound"
 version = "0.1.0"
 source = "git+https://github.com/bemcho/rust-game-template?rev=ebaf5c4cb5c7c995732eae2f7f231370107bd740#ebaf5c4cb5c7c995732eae2f7f231370107bd740"
 dependencies = [

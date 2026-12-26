@@ -35,7 +35,7 @@ gone_polls=10
 
 # Places in a window of 1280x720, x:y, from the layout code and the pictures of earlier walks.
 nadia_continue=640:406
-pause_surrender=640:423
+pause_surrender=640:451
 confirm_surrender=850:408
 back_to_the_table=800:450
 say_continue=478:618

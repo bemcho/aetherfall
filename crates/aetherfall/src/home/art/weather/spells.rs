@@ -79,6 +79,14 @@ impl CityClouds {
     }
 }
 
+impl crate::home::HomeGame {
+    /// City cloud cover before graphics quality and storm shading are applied.
+    pub(in crate::home) fn cloud_cover(&self) -> f32 {
+        let clouds = CityClouds::at(self.sim.ledger().age_seed, self.sim.tick());
+        clouds.strength * (0.5 + 0.5 * clouds.width)
+    }
+}
+
 fn spell_of(seed: u64, day: usize) -> Spell {
     month(seed, day / DAYS)[day % DAYS]
 }

@@ -330,6 +330,7 @@ fn describe_menu_rows(
     mut pen: Pen,
     rows: Query<(Entity, &DialogRowNode)>,
     dialogs: Query<MarkedDialog>,
+    look: Res<HomeLook>,
     state: Res<State<AppState>>,
     saves: Option<Res<SaveWriter>>,
 ) {
@@ -348,7 +349,7 @@ fn describe_menu_rows(
                 if place == MenuRow::Surrender && *state.get() == AppState::Home {
                     continue;
                 }
-                menu_words(&pen, place, offered, quit)
+                menu_words(&pen, place, offered, quit, &look)
             }
             None => match slot_window {
                 Some(window) if shown.enabled && window.is_a_finished_month(row.row) => {
@@ -374,11 +375,18 @@ fn what_quitting_keeps(state: AppState, live_home: bool) -> Option<Tip> {
     }
 }
 
-fn menu_words(pen: &Pen, row: MenuRow, offered: bool, quit: Option<Tip>) -> Tooltip {
+fn menu_words(
+    pen: &Pen,
+    row: MenuRow,
+    offered: bool,
+    quit: Option<Tip>,
+    look: &HomeLook,
+) -> Tooltip {
     let about = pen.about(match row {
         MenuRow::Resume => Tip::MenuResume,
         MenuRow::Save => Tip::MenuSave,
         MenuRow::Load => Tip::MenuLoad,
+        MenuRow::SoundCredits => return Tooltip::new(look.text.line("nature.credit_help")),
         MenuRow::Surrender => Tip::MenuSurrender,
         MenuRow::Settings => Tip::MenuSettings,
         MenuRow::Quit => Tip::MenuQuit,

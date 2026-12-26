@@ -77,12 +77,23 @@ pub(super) const PLANT_REFLECTANCE: f32 = 0.2;
 
 /// The gardens under the city root, planted for one choice of the row.
 #[derive(Component, Debug)]
-pub(super) struct GardenRoot {
+pub(in crate::home) struct GardenRoot {
     pub(super) choice: GardenChoice,
     /// The choice whose ranges the plants have ([`Ranging`]).
     ranged_as: GardenChoice,
     /// The species whose plants have a close mesh.
     pub(super) close: BTreeSet<String>,
+}
+
+#[cfg(test)]
+impl GardenRoot {
+    pub(in crate::home) fn fixture() -> Self {
+        Self {
+            choice: GardenChoice::High,
+            ranged_as: GardenChoice::High,
+            close: BTreeSet::new(),
+        }
+    }
 }
 
 /// What every plant's ranges are made from besides its own size.

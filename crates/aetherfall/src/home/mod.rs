@@ -107,6 +107,7 @@ mod hud_model;
 mod input;
 mod kite;
 mod library;
+pub(crate) mod nature;
 #[allow(
     dead_code,
     reason = "the news panel mounts the fetch and the view; some helpers wait for the walks"
@@ -287,6 +288,7 @@ pub fn add_home(app: &mut App, flags: &Flags) -> bool {
         conceal_walkers.before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
     );
     script::add_home_script(app, flags);
+    nature::add_nature(app, flags);
     if mode == HomeMode::Live {
         light::add_light(app);
         hud::add_hud(app);

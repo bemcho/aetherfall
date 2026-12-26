@@ -12,8 +12,8 @@ use crate::{
     Action, AppState,
     driver::{BattlePace, Match},
     home::{
-        SaveOffer, SlotList, driver::HomeLook, no_news_panel, on_foot::OnFoot, open_slot_window,
-        saves_on_offer, text::HomeText, travel::Weighing,
+        SaveOffer, SlotList, driver::HomeLook, nature::credits, no_news_panel, on_foot::OnFoot,
+        open_slot_window, saves_on_offer, text::HomeText, travel::Weighing,
     },
     text,
     ui_feedback::settings_closed_at_frame_start,
@@ -29,8 +29,9 @@ pub(crate) enum MatchPhase {
 
 /// What the menu's game rows open, in their order.
 const GAME_ROWS: [SlotList; 2] = [SlotList::Save, SlotList::Load];
+const CREDITS_ROW: usize = GAME_ROWS.len();
 /// A Weighing has one more game row, below those.
-const SURRENDER_ROW: usize = GAME_ROWS.len();
+const SURRENDER_ROW: usize = CREDITS_ROW + 1;
 
 /// What a row of the Pause menu does, for whoever describes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +39,7 @@ pub(crate) enum MenuRow {
     Resume,
     Save,
     Load,
+    SoundCredits,
     Surrender,
     Settings,
     Quit,
@@ -63,11 +65,13 @@ fn game_row(row: usize) -> MenuRow {
     match GAME_ROWS.get(row) {
         Some(SlotList::Save) => MenuRow::Save,
         Some(SlotList::Load) => MenuRow::Load,
+        None if row == CREDITS_ROW => MenuRow::SoundCredits,
         None => MenuRow::Surrender,
     }
 }
 
 pub(crate) fn add_pause(app: &mut App) {
+    credits::add(app);
     app.add_plugins((DialogPlugin, PauseMenuPlugin))
         .add_sub_state::<MatchPhase>()
         .add_systems(
@@ -146,6 +150,7 @@ fn spawn_menu(
             ..DialogRow::new(list.label())
         })
         .into();
+    game_rows.push(DialogRow::new(look.text.line("nature.credits")));
     if walk.is_some() {
         game_rows.push(DialogRow::new("Leave walk"));
     }
@@ -222,6 +227,9 @@ pub(crate) fn act_on_pause(
             PauseAction::Resume => next.set(MatchPhase::Running),
             PauseAction::Quit => {
                 exits.write(AppExit::Success);
+            }
+            PauseAction::GameRow(CREDITS_ROW) => {
+                commands.run_system_cached(credits::open);
             }
             PauseAction::GameRow(SURRENDER_ROW) => {
                 if let Some(person) = walk.as_deref_mut() {
