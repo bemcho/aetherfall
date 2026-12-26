@@ -319,3 +319,13 @@ fn the_figure_vanishes_below_0_6_m_and_its_shadow_stays() {
             .contains(&skin)
     );
 }
+
+#[test]
+fn the_figure_loader_accepts_both_the_original_and_packed_maps() {
+    for mime in ["image/jpeg", "image/ktx2"] {
+        assert!(
+            bevy::image::ImageFormat::from_mime_type(mime).is_some(),
+            "{mime}"
+        );
+    }
+}
