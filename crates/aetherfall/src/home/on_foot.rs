@@ -1,6 +1,9 @@
 //! The trial owns only the live Home view. All positions are in the city's world frame.
 mod eye;
 mod figure;
+mod gate;
+mod house_lamps;
+mod rooms;
 mod solid;
 #[cfg(test)]
 mod tests;
@@ -30,7 +33,6 @@ use crate::{
     ui_theme::{UiFont, UiTheme},
     widgets,
 };
-pub(super) use figure::register_source;
 use solid::{SolidError, Square};
 use walker::{Steering, WalkRules, Walker, level_way, steering};
 
@@ -77,6 +79,11 @@ enum OnFootSystems {
     Pose,
 }
 
+pub(super) fn register_source(app: &mut App) {
+    figure::register_source(app);
+    rooms::register_source(app);
+}
+
 pub(super) fn add(app: &mut App) {
     use OnFootSystems::*;
     app.init_resource::<Trial>()
@@ -109,6 +116,7 @@ pub(super) fn add(app: &mut App) {
         )
         .add_systems(OnExit(AppState::Home), exit);
     figure::add(app);
+    rooms::add(app);
 }
 
 #[derive(Component)]
