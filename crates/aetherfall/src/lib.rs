@@ -401,6 +401,7 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
         .graphics_presets(&DEFAULT_LADDER.map(|rung| rung.name))
         .volume_channel(ui_feedback::UI, "UI")
         .volume_channel(ambience::AMBIENCE, "Ambience")
+        .volume_channel(home::nature::NATURE, "Nature")
         .defaults(Defaults {
             display: DisplaySettings {
                 mode: DisplayMode::Windowed,
