@@ -1083,7 +1083,7 @@ mod tests {
 
     /// The longest shadow with which a plant of the tests still fits the record's reach.
     const LONGEST_M: f32 = ALONE_WITHIN_M - REACH_M - 2.0 * PLANT_RADIUS_M;
-    /// The longest shadow traced in the recorded squares of the installed city r11.
+    /// The longest shadow traced in the recorded squares of city r11.
     const LONGEST_RECORDED_SHADOW_M: f32 = 56.0;
 
     #[test]
