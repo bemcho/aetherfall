@@ -80,6 +80,13 @@ own: it is placed as the detail mesh is.
       `radius` the drawn plant in metres, which set its projected size; `elevation` per tier the
       Y of the mesh origin (the support height less the base and the sink, as fitted);
       `scale` per tier [horizontal, vertical], applied to the tier's mesh as (h, v, h).
+      A plant must not change its size when its form changes. So in a species with a close mesh
+      the plants share one ratio of each other tier's scale to the close one, and that ratio is
+      either 1, for forms made in one frame, or what the bounds ask: close size over the tier's
+      size, radius and height apart. A thinned form in one frame may measure less, because it lost
+      its longest tips, so a species whose forms differ by over 20 % under one scale is only named
+      in the summary: look at it. One of a single plant, as a bed's sheet, is fitted to its place
+      and not named.
     - `diffuse_transmission` (optional): species to the share of light, 0 to 1, that passes
       through its leaves. Each key is a species of `species`. The game uses the shares only in
       a release with a close tier.
@@ -159,6 +166,7 @@ import os
 import re
 import struct
 import sys
+from collections import Counter
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 from urllib.parse import unquote
@@ -184,6 +192,8 @@ FAR_ATTRIBUTES = {"POSITION", "NORMAL", "COLOR_0"}
 FAR_FILE = re.compile(r"far/[a-z0-9][a-z0-9_-]*\.glb")
 SHADOWS_END_M = 60  # The game's plants throw shadows up to here (`casting.rs`).
 ROUNDING_M = 0.01  # The places in the layout are rounded to millimetres.
+SCALE_MARGIN = 0.03  # Two scale ratios no farther apart than this are one.
+NOTED_SIZE_GAP = 1.2  # Forms farther apart than this under one scale are named in the summary.
 SHA256 = re.compile(r"[0-9a-f]{64}")
 SPECIES_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
 SUM_LINE = re.compile(r"([0-9a-f]{64}) [ *](.+)")
@@ -418,12 +428,15 @@ def check_layout(folder: Path, layout, sums: dict[str, str], problems: list[str]
     if "diffuse_transmission" in layout:
         check_leaf_light(layout["diffuse_transmission"], species, problems)
     shapes = check_far(folder, layout, species, problems)
+    uneven = [] if problems else check_tier_scales(layout, with_close, problems)
     plants = sum(tally[TIERS[0]].values()) if tally else 0
     close = f"{len(with_close)} with a close mesh, " if close_tier else ""
     middle = f"{len(with_middle)} with a middle form, " if with_middle else ""
     far = f"{shapes} far shapes, " if shapes else ""
     shadows = f"{lengths} shadow lengths, " if lengths else ""
-    return f"{plants} plants, {len(species)} species, {close}{middle}{far}{shadows}"
+    noted = (f"{len(uneven)} whose forms differ in size by over 20 % under one scale "
+             f"({', '.join(uneven)}), " if uneven else "")
+    return f"{plants} plants, {len(species)} species, {close}{middle}{far}{shadows}{noted}"
 
 
 def check_shadows(folder: Path, layout: dict, sums: dict[str, str], problems: list[str]) -> int:
@@ -830,6 +843,55 @@ def check_plant_tiers(plant: dict, tiers: tuple[str, ...], label: str, problems:
             problems.append(f"{label}: {tier} needs an elevation and a positive [horizontal, vertical] scale")
             valid = False
     return valid
+
+
+def check_tier_scales(layout: dict, with_close: set[str], problems: list[str]) -> list[str]:
+    """Refuses plants that change their size with their form, in a layout that is sound otherwise;
+    the species to look at, as `check_species_scales` finds them."""
+    ratios: dict[str, dict[str, tuple[float, ...]]] = {name: {} for name in with_close}
+    for plant in layout["plants"]:
+        if plant["species"] in with_close:
+            ratios[plant["species"]][plant["id"]] = scale_ratio(plant["scale"])
+    return [name for name, plants in sorted(ratios.items())
+            if plants and check_species_scales(name, plants, asked_ratio(layout["species"][name]), problems)]
+
+
+def check_species_scales(name: str, plants: dict[str, tuple[float, ...]], asked: tuple[float, ...],
+                         problems: list[str]) -> bool:
+    """Checks the scale ratios of a species' plants, by their id; whether there are several of them
+    under one scale though their forms differ in size by more than `NOTED_SIZE_GAP`."""
+    where, asks = f"{LAYOUT}: species: {name}", rounded(asked)
+    usual = Counter(map(rounded, plants.values())).most_common(1)[0][0]
+    others = [ident for ident, ratio in plants.items() if not same_ratio(ratio, usual)]
+    if others:
+        problems.append(f"{where}: {len(others)} of {len(plants)} plants have other scale ratios between "
+                        f"the forms than the rest, {others[0]} first; the rest have {usual}, "
+                        f"the sizes ask {asks}")
+    if same_ratio(usual, asked):
+        return False
+    if not same_ratio(usual, (1.0,) * len(usual)):
+        problems.append(f"{where}: its plants change their size between the forms: the scales have "
+                        f"the ratios {usual}, not 1 or {asks}")
+        return False
+    return len(plants) > 1 and any(max(part, 1 / part) > NOTED_SIZE_GAP for part in asked)
+
+
+def rounded(ratio: tuple[float, ...]) -> tuple[float, ...]:
+    return tuple(round(part, 2) for part in ratio)
+
+
+def scale_ratio(scale: dict) -> tuple[float, ...]:
+    """Each other tier's scale over the close one: wide and high of each of `TIERS`."""
+    return tuple(scale[tier][axis] / scale[CLOSE][axis] for tier in TIERS for axis in (0, 1))
+
+
+def asked_ratio(bounds: dict) -> tuple[float, ...]:
+    """The `scale_ratio` that brings every form to the size of the close one."""
+    return tuple(bounds[CLOSE][size] / bounds[tier][size] for tier in TIERS for size in ("radius", "height"))
+
+
+def same_ratio(one: tuple[float, ...], other: tuple[float, ...]) -> bool:
+    return all(abs(a / b - 1) <= SCALE_MARGIN for a, b in zip(one, other))
 
 
 def check_counts(counts, tally: dict[str, dict[str, int]], close_tier: bool,
