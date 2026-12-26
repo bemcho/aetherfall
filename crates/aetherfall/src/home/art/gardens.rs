@@ -48,8 +48,8 @@
 //! - **The far shapes** (`far.rs`), if the release has some: from its distance on, one simple mesh
 //!   stands for all plants of a small cell, at High and Ultra.
 //! - **Home's first picture** has them. They are planted and warmed while the city is made ready
-//!   under Home's loading cover, and the city waits for them (`FirstPictureHold`), at most for its
-//!   warm-up's time cap. Past that the city opens whole and they swap in when they are ready.
+//!   under Home's loading cover, and the city waits for them (`FirstPictureHold`), at most for
+//!   `city::HOLD_LIMIT_S`. Past that the city opens whole and they swap in when they are ready.
 //! - **A glow** in a species file (its emissive) is out by day, rises at dusk and is the file's own
 //!   by night, as the city's lamps do (`lamp_share` of `art/glow.rs`).
 //! - **The wind** (`wind.rs`) runs on the weather's clock, so Pause, Settings and Reduce Motion
@@ -140,9 +140,9 @@ use crate::{
 const GARDENS_SETTING: &str = "gardens";
 /// How long checking and loading the close files may keep the gardens waiting once every other file
 /// is in; leaving Ultra or Home starts it over. A frame counts at most 0.1 s of it. It is well
-/// under the warm-up's time cap, at which Home's first picture stops waiting for the gardens, but
-/// does not promise them that picture: the other files and the samples' pipelines take their own
-/// time of the cap.
+/// under `city::HOLD_LIMIT_S`, at which Home's first picture stops waiting for the gardens, but does
+/// not promise them that picture: the other files and the samples' pipelines take their own time of
+/// that limit.
 const CLOSE_WAIT_LIMIT_S: f32 = 4.0;
 
 /// The Gardens row's choices.

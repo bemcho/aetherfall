@@ -7,7 +7,6 @@ use bevy::{
     asset::io::{AssetSourceBuilder, AssetSourceId},
     shader::{Shader, ShaderLoader},
 };
-use gt_gpu::WarmUpRules;
 
 use super::{
     layout::{Refusal, fixtures},
@@ -123,7 +122,7 @@ fn go_to(app: &mut App, state: AppState) {
 }
 
 fn cap_frames() -> usize {
-    (WarmUpRules::default().max_s / TEST_FRAME.as_secs_f32()) as usize
+    (city::HOLD_LIMIT_S / TEST_FRAME.as_secs_f32()) as usize
 }
 
 /// Runs the frames in which a city nothing holds would have shown, and checks that this one is

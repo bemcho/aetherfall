@@ -2126,8 +2126,55 @@ fn a_city_shown_with_no_cover_is_left_alone() {
     );
 }
 
+/// The frames of a test that make up `seconds`.
+fn frames_in(seconds: f32) -> usize {
+    (seconds * 10.0) as usize
+}
+
 #[test]
-fn the_hold_ends_at_the_warm_ups_time_cap_and_the_city_opens_whole() {
+fn a_hold_of_twenty_seconds_still_waits_for_its_owner() {
+    let scratch = Scratch::new("city-first-picture-twenty-seconds");
+    let mut app = landed_city(&scratch);
+    hold_the_first_picture(&mut app, true);
+
+    run_watched(&mut app, frames_in(20.0) + QUIET_FRAMES);
+    assert_holding(&mut app);
+
+    hold_the_first_picture(&mut app, false);
+    app.update();
+    assert!(matches!(city(&app).phase, Phase::Shown));
+}
+
+#[test]
+fn the_time_the_warm_up_took_does_not_shorten_the_hold() {
+    let scratch = Scratch::new("city-first-picture-slow-warm-up");
+    let mut app = landed_city(&scratch);
+    hold_the_first_picture(&mut app, true);
+    app.world().resource::<PipelineBacklog>().publish(1);
+    run_watched(&mut app, frames_in(20.0));
+    assert!(matches!(city(&app).phase, Phase::Warming(_)));
+    app.world().resource::<PipelineBacklog>().publish(0);
+
+    run_watched(&mut app, frames_in(20.0));
+
+    assert_holding(&mut app);
+}
+
+#[test]
+fn long_frames_do_not_run_the_hold_out() {
+    let scratch = Scratch::new("city-first-picture-long-frames");
+    let mut app = landed_city(&scratch);
+    hold_the_first_picture(&mut app, true);
+    run(&mut app, QUIET_FRAMES);
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs(4)));
+
+    run_watched(&mut app, QUIET_FRAMES);
+
+    assert_holding(&mut app);
+}
+
+#[test]
+fn the_hold_ends_at_its_limit_and_the_city_opens_whole() {
     let scratch = Scratch::new("city-first-picture-cap");
     let mut app = landed_city(&scratch);
     hold_the_first_picture(&mut app, true);
@@ -2135,12 +2182,11 @@ fn the_hold_ends_at_the_warm_ups_time_cap_and_the_city_opens_whole() {
     assert_holding(&mut app);
     // What the holder draws never finishes compiling.
     app.world().resource::<PipelineBacklog>().publish(1);
-    let cap_frames = (WarmUpRules::default().max_s * 10.0) as usize;
 
-    run_watched(&mut app, cap_frames - QUIET_FRAMES - 5);
+    run_watched(&mut app, frames_in(HOLD_LIMIT_S) - QUIET_FRAMES - 5);
     assert_holding(&mut app);
 
-    run_watched(&mut app, QUIET_FRAMES);
+    run_watched(&mut app, 2 * QUIET_FRAMES);
     assert!(
         matches!(city(&app).phase, Phase::Shown),
         "it gave up waiting"
@@ -2186,7 +2232,7 @@ fn a_part_lost_while_the_city_is_held_still_fails_it() {
 #[test]
 fn a_held_city_keeps_its_flowing_water() {
     let mut city = NewCity::new(Err(CityProblem::NoDataFolder));
-    city.phase = Phase::Holding(WarmUp::default());
+    city.phase = Phase::Holding(0.0);
     assert!(city.flow_scene().is_some());
 }
 
@@ -2196,7 +2242,7 @@ fn what_the_city_carries_is_prepared_once_drawn_and_sampled_once_its_own_picture
     let cases = [
         (Phase::Streaming, false, false),
         (Phase::Warming(WarmUp::default()), true, false),
-        (Phase::Holding(WarmUp::default()), true, true),
+        (Phase::Holding(0.0), true, true),
         (Phase::Shown, true, true),
         (Phase::Failed, false, false),
     ];
