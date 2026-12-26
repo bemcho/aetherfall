@@ -3935,6 +3935,14 @@ class TurningSphere(SyntheticCity):
         self.top.append(self.node("house-front")["children"].pop())
         self.refuse("holder house-front .*not one level for each of near, middle, far")
 
+    def test_the_compass_holds_three_levels_below_its_holder(self):
+        levels = [("vault-compass-" + distance, None, True, []) for distance in release.DISTANCES]
+        self.nodes, self.top, self.meshes = glb_nodes(
+            [("rc-10-compass-vault", None, True, []), ("vault-compass", [0, 9, 0], False, levels)])
+        self.assertEqual([box["min"] for box in self.boxes()], [[-1, 0, 0]] + [[-1, 9, 0]] * 3)
+        self.top.append(self.node("vault-compass")["children"].pop())
+        self.refuse("holder vault-compass .*not one level for each of near, middle, far")
+
     def bays(self, *numbers):
         """Bays of the north arcade, each three levels below a holder of its own."""
         levels = [("arcade-bay-" + distance, None, True, []) for distance in release.DISTANCES]

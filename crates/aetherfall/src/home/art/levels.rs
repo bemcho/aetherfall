@@ -1,6 +1,7 @@
 //! The levels of what stands in the city many times over or is finely made, such as lanterns, windows,
-//! roofs, kerbs, the bays of the north arcade, the wheels of the engine halls, the planets and the
-//! top and the front of the Weigh House: which mesh draws at which camera distance.
+//! roofs, kerbs, the bays of the north arcade, the wheels of the engine halls, the planets, the top and
+//! the front of the Weigh House and the compass on the vault's roof: which mesh draws at which camera
+//! distance.
 //!
 //! - **What.** A [`Family`] is one thing in several meshes (near, middle, far, and what always
 //!   draws), all at the same spot. A mesh is known by the name its model gives it; a number at the
@@ -29,11 +30,11 @@ use bevy::{
 
 use super::{
     arcade_bays, barrel_roofs, flywheels, house_domes, kerbs, lanterns, orbit_rails, planets, sun,
-    weigh_house_front, weigh_house_top, windows,
+    vault_compass, weigh_house_front, weigh_house_top, windows,
 };
 
 /// Everything in the city that has levels.
-const FAMILIES: [&Family; 14] = [
+const FAMILIES: [&Family; 15] = [
     &lanterns::FAMILY,
     &windows::FAMILY,
     &barrel_roofs::FAMILY,
@@ -48,6 +49,7 @@ const FAMILIES: [&Family; 14] = [
     &weigh_house_top::WALL,
     &weigh_house_front::FAMILY,
     &arcade_bays::FAMILY,
+    &vault_compass::FAMILY,
 ];
 /// Sizes are told apart by hundredths: a turned node's size reads a little differently from node
 /// to node, and Bevy keeps every distinct range for good.
@@ -198,8 +200,9 @@ mod tests {
     const WALL: &Family = &weigh_house_top::WALL;
     const FRONT: &Family = &weigh_house_front::FAMILY;
     const BAY: &Family = &arcade_bays::FAMILY;
+    const COMPASS: &Family = &vault_compass::FAMILY;
     /// Every mesh with levels as the city's models name it, told here once more on its own.
-    const CITY_MESHES: [(&str, &Family, Level); 44] = [
+    const CITY_MESHES: [(&str, &Family, Level); 47] = [
         ("stair-lantern-near", LANTERN, Level::Near),
         ("stair-lantern-middle", LANTERN, Level::Middle),
         ("stair-lantern-far", LANTERN, Level::Far),
@@ -244,6 +247,9 @@ mod tests {
         ("arcade-bay-near", BAY, Level::Near),
         ("arcade-bay-middle", BAY, Level::Middle),
         ("arcade-bay-far", BAY, Level::Far),
+        ("vault-compass-near", COMPASS, Level::Near),
+        ("vault-compass-middle", COMPASS, Level::Middle),
+        ("vault-compass-far", COMPASS, Level::Far),
     ];
 
     const LEVELS: [Level; 3] = [Level::Near, Level::Middle, Level::Far];

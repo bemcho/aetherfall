@@ -49,6 +49,7 @@ mod art {
     pub(super) mod sun_record;
     pub(super) mod surface;
     pub(super) mod turning;
+    mod vault_compass;
     pub(super) mod water;
     mod weigh_house_front;
     mod weigh_house_top;

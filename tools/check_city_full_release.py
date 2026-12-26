@@ -291,13 +291,13 @@ UNTURNED = [0, 0, 0, 1]
 ARCADE_BAYS = 19
 # The only nodes of a part without turned copies that may hold others, by what they hold: the levels
 # of one mesh, or nodes of just these names. They are the wheels of the engine halls, the bays of the
-# north arcade and, on the Weigh House, the sphere, the posts and the wall of its round upper part,
-# and its front.
+# north arcade, the compass on the vault's roof and, on the Weigh House, the sphere, the posts and
+# the wall of its round upper part, and its front.
 HOLDERS_OF_LEVELS = MappingProxyType({
     "north-flywheel": "flywheel-", "south-flywheel": "flywheel-",
     "armillary": "orbit-rails-", "sun": "sun-",
     "solar-cage": "starred-belt-", "top-posts": "top-post-", "drum-wall": "drum-wall-",
-    "house-front": "house-front-",
+    "house-front": "house-front-", "vault-compass": "vault-compass-",
     **{f"arcade-bay-{number}": "arcade-bay-" for number in range(1, ARCADE_BAYS + 1)},
     **dict.fromkeys(("planet-11", "planet-16", "planet-21", "moon-21", "planet-33",
                      "wheel-33-1", "wheel-33-2", "wheel-33-3", "wheel-33-4"), "planet-")})
@@ -340,6 +340,7 @@ LEVEL_FAMILIES = MappingProxyType({
     "drum-wall-": {"near": "near", "far": "far"},
     "house-front-": ONE_LEVEL_EACH,
     "arcade-bay-": ONE_LEVEL_EACH,
+    "vault-compass-": ONE_LEVEL_EACH,
 })
 
 
