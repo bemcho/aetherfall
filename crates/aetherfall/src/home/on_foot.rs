@@ -387,7 +387,7 @@ fn read(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     looking: Looking,
 ) {
-    let (Some(mut person), Some(square)) = (walk, access.square.as_deref()) else {
+    let Some(mut person) = walk else {
         return;
     };
     let walk = &mut *person;
