@@ -1,12 +1,13 @@
 //! All the residents walk the city's ways for ten minutes, on a flat map and on the installed
-//! city: always on ground, never a jump, nobody into a stranger, no two parties standing too
-//! close, and at least half of the parties on their way.
+//! city: always on ground, never a jump, nobody into a stranger or a companion, no two parties
+//! standing too close, and at least half of the parties on their way. The city's ways lead to no
+//! plaza, so no game is played on them.
 
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{collections::BTreeSet, io::Write, path::PathBuf};
 
 use super::{
-    super::{Streets, distance},
-    CITY_RUNS, city_streets, proven_ways,
+    super::{BERTH_REACH_M, Streets, distance},
+    CITY_RUNS, berths, city_streets, proven_ways,
     tests::square_map,
 };
 use crate::home::{
@@ -14,7 +15,7 @@ use crate::home::{
     layout::{TableLayout, builtin_table},
     walkers::{
         figures::ResidentRules,
-        life::{Moment, Role, StreetLife, Walker},
+        life::{Moment, Role, SHOULDER_GAP_M, StreetLife, Walker},
     },
 };
 
@@ -23,8 +24,20 @@ const STEP_S: f32 = 0.05;
 const STEPS: u16 = 12_000;
 /// The least room between two bodies of different parties that stand.
 const STANDING_ROOM_M: f32 = 0.3;
+/// What two f32 places may lose of a distance.
+const ROUNDING_M: f32 = 1e-3;
+/// The most the ground differs under a party that stands, in centimetres.
+const LEVEL_CM: f32 = 20.0;
 /// The people shown by day.
 const SHOWN_BY_DAY: u16 = 54;
+
+/// Writes to the error stream itself: the test harness keeps back what `eprintln!` writes when a
+/// test passes.
+fn say(line: &str) {
+    std::io::stderr()
+        .write_all(format!("{line}\n").as_bytes())
+        .expect("the error stream takes a line");
+}
 
 fn flat_city_life(table: &TableLayout, grid: &StreetGrid, origin: [i32; 2]) -> StreetLife {
     let streets =
@@ -41,8 +54,8 @@ struct Walk {
     /// walking, and for how many steps in all.
     meetings: usize,
     meeting_samples: usize,
-    /// Trips the planner took although they meet a stranger.
-    trips_in_contact: u32,
+    /// Times two companions were closer than they are side by side, over all steps.
+    companion_samples: usize,
     parties: usize,
     /// Summed over the steps: parties on their way, and the shown people who walk and stand.
     parties_on_way: usize,
@@ -87,9 +100,9 @@ impl Walk {
             }
             walk.count_who_walks(&life, &walkers, &now);
             meeting = walk.compare_parties(&life, &walkers, &now, &meeting, clock_s);
+            walk.compare_companions(&life, &walkers, &now, clock_s);
             before = now;
         }
-        walk.trips_in_contact = life.trips_in_contact();
         walk
     }
 
@@ -140,28 +153,54 @@ impl Walk {
         into_each_other
     }
 
-    fn assert_kept_the_rules(&self) {
+    /// Checks every two walkers of one party: they are never closer than when they walk side by
+    /// side, their reaches and the room between shoulders.
+    fn compare_companions(
+        &mut self,
+        life: &StreetLife,
+        walkers: &[Walker],
+        now: &[Moment],
+        clock_s: f32,
+    ) {
+        for (a, first) in walkers.iter().enumerate() {
+            for (b, second) in walkers.iter().enumerate().skip(a + 1) {
+                if life.party_of(first.id) != life.party_of(second.id) {
+                    continue;
+                }
+                let least_m = first.reach_m + second.reach_m + SHOULDER_GAP_M;
+                let room_m = distance(now[a].at, now[b].at) - least_m;
+                if room_m < -ROUNDING_M {
+                    let both = [(first.id, &now[a]), (second.id, &now[b])];
+                    self.faults
+                        .push(format!("companions {both:?} {room_m} m at {clock_s}"));
+                    self.companion_samples += 1;
+                }
+            }
+        }
+    }
+
+    fn assert_kept_the_rules(&self, place: &str) {
         let steps = f32::from(STEPS) + 1.0;
         let mean = |sum: usize| sum as f32 / steps;
         let summary = format!(
-            "{} meetings of strangers, {:.1} pair-seconds, {} trips taken in contact; on average \
-             {:.1} of {} parties on their way, {:.1} shown people walking and {:.1} standing",
+            "{place}: {} meetings of strangers, {:.1} pair-seconds, {:.1} pair-seconds of \
+             companions too close; on average {:.1} of {} parties on their way, {:.1} shown people \
+             walking and {:.1} standing",
             self.meetings,
             self.meeting_samples as f32 * STEP_S,
-            self.trips_in_contact,
+            self.companion_samples as f32 * STEP_S,
             mean(self.parties_on_way),
             self.parties,
             mean(self.people_walking),
             mean(self.people_standing),
         );
-        eprintln!("{summary}");
+        say(&summary);
         let first: Vec<&String> = self.faults.iter().take(5).collect();
         assert!(
             self.faults.is_empty(),
             "{} faults, first {first:#?}; {summary}",
             self.faults.len()
         );
-        assert_eq!(self.trips_in_contact, 0, "{summary}");
         assert!(
             mean(self.parties_on_way) * 2.0 >= self.parties as f32,
             "{summary}"
@@ -173,7 +212,7 @@ impl Walk {
 fn the_residents_keep_their_rules_for_ten_minutes_on_a_flat_map() {
     let table = builtin_table();
     let (grid, origin) = square_map(|_| false);
-    Walk::of(flat_city_life(&table, &grid, origin), &grid).assert_kept_the_rules();
+    Walk::of(flat_city_life(&table, &grid, origin), &grid).assert_kept_the_rules("flat map");
 }
 
 #[test]
@@ -208,15 +247,45 @@ fn installed_city() -> Option<PathBuf> {
         .filter(|city| city.is_dir())
 }
 
-#[test]
-fn the_residents_keep_their_rules_for_ten_minutes_in_the_installed_city() {
+/// The installed city's table and ways, or a line that says the test was skipped.
+fn installed_ways() -> Option<(TableLayout, Streets)> {
     let Some(city) = installed_city() else {
-        return eprintln!("skipped: no city is installed");
+        say("skipped: no city is installed");
+        return None;
     };
     let table = TableLayout::of_installed_city(&city).expect("the installed city's table");
-    let streets: Streets = city_streets(&table).unwrap_or_else(|error| panic!("{error}"));
+    let streets = city_streets(&table).unwrap_or_else(|error| panic!("{error}"));
+    Some((table, streets))
+}
+
+#[test]
+fn the_residents_keep_their_rules_for_ten_minutes_in_the_installed_city() {
+    let Some((table, streets)) = installed_ways() else {
+        return;
+    };
     let life = StreetLife::on(&table, streets, &ResidentRules::shipped())
         .unwrap_or_else(|error| panic!("{error}"));
     let grid = table.street_grid.as_ref().expect("a city has a walk map");
-    Walk::of(life, grid).assert_kept_the_rules();
+    Walk::of(life, grid).assert_kept_the_rules("installed city");
+}
+
+#[test]
+fn every_place_in_the_installed_city_is_level_on_the_drawn_stair() {
+    let Some((table, streets)) = installed_ways() else {
+        return;
+    };
+    let grid = table.street_grid.as_ref().expect("a city has a walk map");
+    let places: Vec<_> = streets.stops.iter().filter_map(|stop| stop.berth).collect();
+    for place in &places {
+        let differs_cm = berths::level_cm(grid, &streets, place.at);
+        assert!(
+            differs_cm.is_some_and(|cm| cm <= LEVEL_CM),
+            "{:?} differs by {differs_cm:?} cm within {BERTH_REACH_M} m",
+            place.at
+        );
+    }
+    say(&format!(
+        "installed city: {} places, all level",
+        places.len()
+    ));
 }

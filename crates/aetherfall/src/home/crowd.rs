@@ -265,7 +265,8 @@ pub struct Streets {
     /// Whether a party waits for its last member before each junction. It waits in its lane, so
     /// only lanes with room to pass a standing party may ask for it.
     pub halts_at_junctions: bool,
-    /// Whether a party sets off only when nobody on its way walks into a stranger.
+    /// Whether nobody walks into anybody: a party sets off only when nobody on its way meets a
+    /// stranger, and it keeps its own rows at every stop, which then has to be a berth.
     pub parties_keep_apart: bool,
     /// The raised stair strips as `scene.rs` draws them.
     strips: Vec<Block>,
@@ -729,6 +730,12 @@ impl Route {
 
     pub fn length_m(&self) -> f32 {
         self.reached_m[self.reached_m.len() - 1]
+    }
+
+    /// How long the first leg and the last one are.
+    pub fn end_legs_m(&self) -> [f32; 2] {
+        let before_the_last_m = self.reached_m[self.reached_m.len() - 2];
+        [self.reached_m[1], self.length_m() - before_the_last_m]
     }
 
     /// How far from the route's middle line the file `right_m` to its right ever is: the most at

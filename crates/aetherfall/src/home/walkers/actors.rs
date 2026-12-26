@@ -256,7 +256,8 @@ fn rig_scale(walker: &Walker) -> Vec3 {
 
 fn pose(role: Role, state: &LifeState, cycles: f32, seconds: f32, reduced: bool) -> (Clip, f32) {
     if state.speed_mps > 0.0 {
-        let talking = role != Role::Dog && !reduced;
+        // Talking turns the arms to a side, where a companion abreast is.
+        let talking = role != Role::Dog && !reduced && !state.is_beside;
         let clip = match (talking, state.talk, state.side) {
             (true, Talk::Speaker, Side::Left) => Clip::TalkRight,
             (true, Talk::Speaker, _) => Clip::TalkLeft,
@@ -668,6 +669,11 @@ mod tests {
         );
         assert_eq!(
             pose(Role::Dog, &state, 3.25, 0.0, false),
+            (Clip::Walk, 0.25)
+        );
+        state.is_beside = true;
+        assert_eq!(
+            pose(Role::Adult, &state, 3.25, 0.0, false),
             (Clip::Walk, 0.25)
         );
         state.speed_mps = 0.0;

@@ -382,24 +382,39 @@ pub(super) fn city_streets(table: &TableLayout) -> Result<Streets, WaysError> {
     if stairs != [MAIN_STAIR] || table.stair_width_m != MAIN_STAIR_WIDTH_M {
         return Err(WaysError::AnotherStair);
     }
-    let streets = proven_ways(grid, CITY_NORTH_WEST, &CITY_RUNS)?;
-    match stair::first_disagreement(grid, &CITY_RUNS, HALF_WIDTH_M) {
-        Some(at) => Err(WaysError::StairSteps(at)),
-        None => Ok(Streets {
-            climbs_the_drawn_stair: true,
-            ..streets
-        }),
+    let streets = proven_lanes(grid, CITY_NORTH_WEST, &CITY_RUNS)?;
+    if let Some(at) = stair::first_disagreement(grid, &CITY_RUNS, HALF_WIDTH_M) {
+        return Err(WaysError::StairSteps(at));
     }
+    let climbing = Streets {
+        climbs_the_drawn_stair: true,
+        ..streets
+    };
+    with_berths(grid, CITY_NORTH_WEST, climbing)
 }
 
-/// The lanes of `runs` with the berths at their ends, only if the map carries every run and join
-/// of them and a party at every end.
+/// The ways of `runs` over a map that has no drawn stair, proven as the city's are.
+#[cfg(test)]
 fn proven_ways(grid: &StreetGrid, origin: Cell, runs: &[Run]) -> Result<Streets, WaysError> {
-    let Some(mut streets) = lanes(grid, origin, runs, HALF_WIDTH_M).filter(is_joined) else {
+    with_berths(grid, origin, proven_lanes(grid, origin, runs)?)
+}
+
+/// The lanes of `runs`, only if the map carries every run and join of them.
+fn proven_lanes(grid: &StreetGrid, origin: Cell, runs: &[Run]) -> Result<Streets, WaysError> {
+    let Some(streets) = lanes(grid, origin, runs, HALF_WIDTH_M).filter(is_joined) else {
         let is_missing = |run: &Run| split_crossings(grid, origin, &[*run], HALF_WIDTH_M).is_none();
         let missing = runs.iter().copied().find(is_missing);
         return Err(missing.map_or(WaysError::Joins, WaysError::Run));
     };
+    Ok(streets)
+}
+
+/// `streets` with the berths at their ends, only if there is room for a party at every end.
+fn with_berths(
+    grid: &StreetGrid,
+    origin: Cell,
+    mut streets: Streets,
+) -> Result<Streets, WaysError> {
     streets.stops =
         berths::stops_at_dead_ends(grid, origin, &streets).map_err(WaysError::NoRoomToWait)?;
     if streets.stops.len() < 2 {

@@ -1,17 +1,17 @@
 //! Nobody walks through anybody. Before a party sets off on a trip, the trip is compared with every
-//! other party's over the time they share. Trips are planned one after the other, so every two that
-//! overlap are compared once, by the later one.
+//! other party's over the time they share, and trips are planned one after the other, so the later
+//! of two compares them. A party that waits after that stands in its place, which is off every way.
 
 use super::{Band, Town, Trip};
 use crate::home::crowd::{Point, distance, off_path_m};
 
 /// How many trips a party looks at before it waits, where it may.
 pub(super) const TRIPS_LOOKED_AT: u64 = 4;
-/// How often in a row a party waits for a trip on which it meets nobody, before it takes the one
-/// with the shortest contact.
-pub(super) const MOST_WAITS: u64 = 10;
+/// How often in a row a party waits for a trip on which it meets nobody before the log says so. It
+/// waits on for as long as it takes.
+pub(super) const WAITS_BEFORE_WARNING: u64 = 10;
 pub(super) const WAIT_S: f32 = 2.0;
-/// How many first trips a party looks at: it is on its way already, so it cannot wait.
+/// How many first trips a party looks at. When none is free it starts standing in a place.
 pub(super) const FIRST_TRIPS_LOOKED_AT: u64 = 64;
 
 /// The shortest look ahead. When two are so near that they could meet sooner, the way of each pair
@@ -38,38 +38,6 @@ impl Outing<'_> {
                 .map(|seat| self.band.pose(town, self.trip, seat, at_s).at),
         );
     }
-}
-
-/// A trip and for how long somebody on it is closer to a stranger than their bodies allow.
-pub(super) struct Looked {
-    pub contact_s: f32,
-    pub trip: Trip,
-}
-
-/// The first of `trips` without any contact, or else the one with the shortest. None when there is
-/// no trip at all.
-pub(super) fn least_contact(
-    trips: impl Iterator<Item = Option<Trip>>,
-    contact_s: impl Fn(&Trip) -> f32,
-) -> Option<Looked> {
-    let mut best: Option<Looked> = None;
-    for trip in trips.flatten() {
-        let looked = Looked {
-            contact_s: contact_s(&trip),
-            trip,
-        };
-        let is_free = looked.contact_s <= 0.0;
-        if best
-            .as_ref()
-            .is_none_or(|best| looked.contact_s < best.contact_s)
-        {
-            best = Some(looked);
-        }
-        if is_free {
-            break;
-        }
-    }
-    best
 }
 
 /// For how many seconds from `from_s` somebody of one party is closer to somebody of the other than
