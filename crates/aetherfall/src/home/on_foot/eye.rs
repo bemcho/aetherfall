@@ -1,3 +1,5 @@
+use std::f32::consts::{PI, TAU};
+
 use bevy::prelude::*;
 use gt_camera::OrbitCamera;
 use gt_collision::SolidMesh;
@@ -16,6 +18,8 @@ const TURN_PER_PIXEL: f32 = 0.002;
 /// The room the eye needs. From the eyes' height it stays below the crown, so a lintel that the
 /// person passes does not press the eye onto them.
 const BALL_M: f32 = 0.11;
+/// After a look aside about two thirds of the way back are done in this time.
+const BACK_S: f32 = 0.10;
 
 // Signed wheel position from the join. Do the addition here so a fraction of a
 // line that crosses the join uses both curves, in either direction.
@@ -48,10 +52,18 @@ fn shoulder(arm_m: f32) -> Vec2 {
     Vec2::new(0.45, 0.15) * ease(arm_m / 1.5) * ease((12. - arm_m) / 6.)
 }
 
+#[derive(Clone, Copy)]
+struct Gaze {
+    yaw: f32,
+    pitch: f32,
+}
+
 #[derive(Default)]
 pub(super) struct Eye {
-    pub(super) yaw: f32,
+    yaw: f32,
     pitch: f32,
+    /// Where the walk goes on to, while the eye looks aside or comes back from it.
+    ahead: Option<Gaze>,
     pub(super) arm_m: f32,
     limited_m: Option<f32>,
 }
@@ -62,7 +74,7 @@ impl Eye {
             yaw,
             pitch: 15_f32.to_radians(),
             arm_m: JOIN_M,
-            limited_m: None,
+            ..default()
         }
     }
 
@@ -73,6 +85,35 @@ impl Eye {
         let low = (-80. + 92. * city).to_radians();
         let high = (80. + 6. * city).to_radians();
         self.pitch = (self.pitch + delta.y * TURN_PER_PIXEL).clamp(low, high);
+    }
+
+    /// The way that forward means, also while the eye looks elsewhere.
+    pub(super) fn way_yaw(&self) -> f32 {
+        self.ahead.map_or(self.yaw, |ahead| ahead.yaw)
+    }
+
+    pub(super) fn look_aside(&mut self) {
+        self.ahead.get_or_insert(Gaze {
+            yaw: self.yaw,
+            pitch: self.pitch,
+        });
+    }
+
+    pub(super) fn look_ahead_again(&mut self, seconds: f32, reduced: bool) {
+        let Some(ahead) = self.ahead else {
+            return;
+        };
+        let turn = (ahead.yaw - self.yaw + PI).rem_euclid(TAU) - PI;
+        let nod = ahead.pitch - self.pitch;
+        if reduced || turn.abs().max(nod.abs()) < 0.005 {
+            self.yaw = ahead.yaw;
+            self.pitch = ahead.pitch;
+            self.ahead = None;
+            return;
+        }
+        let share = 1. - (-seconds / BACK_S).exp();
+        self.yaw += turn * share;
+        self.pitch += nod * share;
     }
 
     fn position(
@@ -288,6 +329,30 @@ mod tests {
         let at = eye.position(pivot, rules.scale, &wall(rules), roof, 0.05, false);
         assert!(rules.scale.real(pivot.distance(at.translation)) < 0.3);
         assert!((at.forward().y + 15_f32.to_radians().sin()).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_look_aside_keeps_the_way_and_comes_back_the_short_way_round() {
+        let mut eye = Eye::behind(3.);
+        eye.look_aside();
+        eye.look(Vec2::new(-500., 200.), 0., 500.);
+        eye.look_aside();
+        assert_eq!(eye.way_yaw(), 3.);
+        assert!((eye.yaw - 4.).abs() < 1e-5);
+        eye.look_ahead_again(0.05, false);
+        assert!(eye.yaw < 4. && eye.yaw > 3. && eye.way_yaw() == 3.);
+        for _ in 0..30 {
+            eye.look_ahead_again(0.05, false);
+        }
+        assert_eq!((eye.yaw, eye.pitch), (3., 15_f32.to_radians()));
+        assert!(eye.ahead.is_none());
+
+        eye.look_aside();
+        eye.look(Vec2::X * 2000., 0., 500.);
+        eye.look_ahead_again(0.05, false);
+        assert!(eye.yaw < -1., "round by the near side");
+        eye.look_ahead_again(0.05, true);
+        assert_eq!(eye.yaw, 3.);
     }
 
     #[test]

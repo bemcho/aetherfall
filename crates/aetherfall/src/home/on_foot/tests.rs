@@ -1,4 +1,5 @@
 use bevy::input::ButtonState::{Pressed, Released};
+use bevy::input::mouse::MouseMotion;
 use bevy::tasks::AsyncComputeTaskPool;
 use gt_collision::SolidMesh;
 use gt_settings::{Dialog, SettingsOpen};
@@ -103,6 +104,30 @@ fn w_moves_the_figure_and_the_camera_in_the_same_update() {
         feet(&app)
     );
     assert!((view(&mut app).1.translation - camera.translation).distance(delta) < 0.001);
+}
+
+#[test]
+fn the_right_button_looks_around_while_the_walk_goes_on_straight() {
+    let scratch = Scratch::new("foot-aside");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    let ahead = view(&mut app).0.yaw;
+    key(&mut app, KeyCode::KeyW, Pressed);
+    mouse(&mut app, MouseButton::Right, Pressed);
+    app.update();
+    let before = feet(&app);
+    app.world_mut().write_message(MouseMotion {
+        delta: Vec2::X * 500.,
+    });
+    app.update();
+    let way = feet(&app) - before;
+    assert!(way.z < 0. && way.x.abs() < 0.001, "{way}");
+    assert!((view(&mut app).0.yaw - ahead).abs() > 0.9);
+    mouse(&mut app, MouseButton::Right, Released);
+    for _ in 0..60 {
+        app.update();
+    }
+    assert!((view(&mut app).0.yaw - ahead).abs() < 0.001);
 }
 
 #[test]

@@ -17,7 +17,7 @@ use bevy::{
 };
 use gt_camera::{Orbit, OrbitCamera, OrbitCameraSystems, OrbitControls};
 use gt_hud::WorldInput;
-use gt_settings::Dialog;
+use gt_settings::{Dialog, ReduceMotion};
 
 use super::{
     HomeMode, HomeScene, HomeSystems, city_ready,
@@ -365,6 +365,8 @@ fn read(
     motion: Res<AccumulatedMouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,
     pixels: Res<MouseScrollPixelsPerLine>,
+    time: Res<Time<Real>>,
+    reduced: Option<Res<ReduceMotion>>,
     mut notices: Query<&mut Text, With<HomeNotice>>,
 ) {
     let (Some(mut person), Some(square)) = (walk, access.square.as_deref()) else {
@@ -395,6 +397,12 @@ fn read(
     }
     let delta = if was_active { motion.delta } else { Vec2::ZERO };
     let lines = scroll.to_lines(&pixels).delta.y;
+    if access.mouse.pressed(MouseButton::Right) {
+        walk.eye.look_aside();
+    } else {
+        let reduced = reduced.is_some_and(|motion| motion.on());
+        walk.eye.look_ahead_again(time.delta_secs(), reduced);
+    }
     walk.eye.look(
         delta,
         lines,
@@ -407,7 +415,7 @@ fn step(mut person: ResMut<OnFoot>, square: Res<Square>, time: Res<Time<Real>>) 
     let seconds = time.delta_secs();
     let way = level_way(
         walk.steering,
-        walk.eye.yaw,
+        walk.eye.way_yaw(),
         walk.rules.scale.metres(walk.rules.walk_m_s),
         seconds,
     );
@@ -415,7 +423,7 @@ fn step(mut person: ResMut<OnFoot>, square: Res<Square>, time: Res<Time<Real>>) 
     walk.walker.step(&square.mesh, way, &walk.rules, seconds);
     walk.moving = walk.walker.walked_m > before;
     if walk.eye.arm_m == 0. {
-        walk.walker.facing = walk.eye.yaw;
+        walk.walker.facing = walk.eye.way_yaw();
     }
 }
 
@@ -514,7 +522,7 @@ fn sign(commands: &mut Commands, theme: &UiTheme, rules: WalkRules) -> Entity {
                 children![
                     (SizeSign, line(size_line(rules), UiTheme::PRIMARY_TEXT)),
                     line(
-                        "W A S D walk · mouse look · wheel closer · [ ] size · H height · G leave"
+                        "W A S D walk · mouse turn · right button look around · wheel closer · [ ] size · H height · G leave"
                             .into(),
                         UiTheme::ACCENT
                     )
