@@ -3,10 +3,17 @@
 //! number that the shader's compiler knows costs less than one read from a buffer at each pixel.
 //!
 //! `preview_light/sun_penumbra.rs` appends it to the engine's shadow shader.
+//!
+//! Also on the game's side, by the same numbers: whether the record alone tells all the shade of a
+//! thing ([`is_wholly_recorded`], [`ALONE_WITHIN_M`]).
 
 use std::fmt::Write;
 
-use bevy::math::{IVec2, UVec2, Vec2, Vec3};
+use bevy::{
+    camera::primitives::Aabb,
+    math::{Dir3, IVec2, UVec2, Vec2, Vec3, Vec3A, vec2},
+    transform::components::GlobalTransform,
+};
 
 use super::{
     RECORD_TAG,
@@ -14,6 +21,17 @@ use super::{
 };
 
 const RECORDED_LIGHT: &str = include_str!("recorded_light.wesl");
+
+/// The shader's `RANGE_M`: nearer to the eye than this the record counts.
+const RANGE_M: f32 = 250.0;
+/// The shader's `RANGE_MIX_FROM`.
+const RANGE_MIX_FROM: f32 = 0.8;
+/// Nearer to the eye than this the record counts in full.
+pub(in crate::home) const ALONE_WITHIN_M: f32 = RANGE_MIX_FROM * RANGE_M;
+/// The shader's `BORDER_MIX_M`: the width of the way from the live light to the record's.
+const BORDER_MIX_M: f32 = 4.0;
+/// Half of the widest soft edge of `sun_penumbra.wesl`: so far beside its thrower a shadow reaches.
+const HALF_WIDEST_EDGE_M: f32 = 0.6;
 
 /// The neighbours of a square in the order of the shader's `open_sides` and `open_corners`.
 const SIDES: [IVec2; 4] = [
@@ -34,6 +52,46 @@ pub(in crate::home) fn recorded_light(index: &SunRecordIndex, city_level_m: f32)
     let constants = constants(index, city_level_m);
     let squares = squares(&index.squares);
     format!("{constants}{squares}{RECORDED_LIGHT}")
+}
+
+/// The direction to the sun under which the record was made. No other sun's light reads it.
+pub(in crate::home) fn to_the_recorded_sun() -> Vec3A {
+    Vec3A::from(*homes_sun().back())
+}
+
+/// Whether all that a box of the world can shade is lit by the record's full share, as far as the
+/// record's border goes. A thing and its shadow lie in one column along the sun's rays, so they
+/// share one patch of the plane square to them: the box's own, widened by all that keeps the
+/// record's light off its border and by a shadow's soft edge.
+pub(in crate::home) fn is_wholly_recorded(
+    index: &SunRecordIndex,
+    city_level_m: f32,
+    stands: &GlobalTransform,
+    bounds: &Aabb,
+) -> bool {
+    let sun = homes_sun();
+    let to_world = stands.affine();
+    let city = Vec3::from(to_world.transform_point3a(bounds.center)) - Vec3::Y * city_level_m;
+    let middle_m = vec2(city.dot(*sun.right()), city.dot(*sun.up()));
+    // Each axis of the box adds its own reach along a direction.
+    let half_along = |direction: Dir3| {
+        let along_the_axes = to_world.matrix3.transpose() * Vec3A::from(*direction);
+        along_the_axes.abs().dot(bounds.half_extents)
+    };
+    let spare_m = widest_border_m(&index.squares, &index.grid) + BORDER_MIX_M + HALF_WIDEST_EDGE_M;
+    let half_m = vec2(half_along(sun.right()), half_along(sun.up())) + spare_m;
+    touches_recorded_squares_only(index, middle_m - half_m, middle_m + half_m)
+}
+
+/// Whether every cell of the grid that a patch of the plane touches is a square of the record.
+fn touches_recorded_squares_only(index: &SunRecordIndex, low_m: Vec2, high_m: Vec2) -> bool {
+    let cell_of = |at_m: Vec2| {
+        let cells = (at_m - index.grid.corner_m) / index.grid.cell_m;
+        cells.floor().as_ivec2()
+    };
+    let (low, high) = (cell_of(low_m), cell_of(high_m));
+    let is_recorded = |cell| index.squares.iter().any(|square| square.cell == cell);
+    (low.y..=high.y).all(|y| (low.x..=high.x).all(|x| is_recorded(IVec2::new(x, y))))
 }
 
 fn constants(index: &SunRecordIndex, city_level_m: f32) -> String {
@@ -212,7 +270,7 @@ pub(in crate::home) mod fixtures {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::home) mod tests {
     use bevy::prelude::*;
 
     use super::{fixtures::full_size_index, *};
@@ -266,7 +324,11 @@ mod tests {
     }
 
     /// The twin of `recorded_square_at` and the shader's `share_of_the_record`.
-    fn share_of_the_record(index: &SunRecordIndex, at_m: Vec2, from_eye_m: f32) -> f32 {
+    pub(in crate::home) fn share_of_the_record(
+        index: &SunRecordIndex,
+        at_m: Vec2,
+        from_eye_m: f32,
+    ) -> f32 {
         let holds = |square: &&Square| {
             let inside_m = at_m - square.low_m;
             inside_m.cmpge(Vec2::ZERO).all() && inside_m.cmplt(Vec2::splat(index.grid.cell_m)).all()
@@ -307,12 +369,15 @@ mod tests {
             assert!(RECORDED_LIGHT.contains(step), "the shader changed: {step}");
         }
         for (name, value) in [
-            ("RANGE_M", 250.0),
-            ("RANGE_MIX_FROM", 0.8),
-            ("BORDER_MIX_M", 4.0),
+            ("RANGE_M", RANGE_M),
+            ("RANGE_MIX_FROM", RANGE_MIX_FROM),
+            ("BORDER_MIX_M", BORDER_MIX_M),
         ] {
             assert_eq!(in_the_shader(name), value, "{name}");
         }
+        let penumbra = include_str!("../../preview_light/sun_penumbra.wesl");
+        assert!(penumbra.contains("const WIDEST_EDGE_M: f32 = 1.2;"));
+        assert_eq!(HALF_WIDEST_EDGE_M, 0.5 * 1.2);
     }
 
     /// The edges the owner liked hang on these numbers and rules, which the plan has frozen.
