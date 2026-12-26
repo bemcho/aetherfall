@@ -522,6 +522,7 @@ mod tests {
 
     use super::{
         super::{
+            changing::change_the_forms,
             light_the_plants,
             planting::GardenDecoration,
             wind::{BREEZE, InShadowMaps, WindUniform, garden_material},
@@ -1121,6 +1122,17 @@ mod tests {
             Between
                 .after(cast_only_near_the_camera)
                 .before(light_the_plants)
+        ));
+    }
+
+    /// A shadow is written as a whole tag, and the change of the plant's form is added to it.
+    #[test]
+    fn the_shadows_write_their_tags_before_the_forms_add_their_share() {
+        assert!(contradicts_the_games_order(
+            "gardens-casting-order-forms",
+            Between
+                .after(change_the_forms)
+                .before(cast_only_near_the_camera)
         ));
     }
 

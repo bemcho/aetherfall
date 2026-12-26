@@ -48,6 +48,9 @@ enum Form {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Part {
     form: Form,
+    /// The tier of the next form. The near form is told when another one takes that place, so that
+    /// both are looked at anew together.
+    next: Tier,
     /// The near form alone shows nearer than this.
     near_to_m: f32,
     /// The next form alone shows farther than this.
@@ -139,8 +142,8 @@ impl ChangesInTime {
         }
     }
 
-    /// Gives the mesh its part in a picture of other lines. A plant whose zone moves is looked at
-    /// anew, and stands in its form at once.
+    /// Gives the mesh its part in a picture of other lines. A plant whose zone moves, or whose
+    /// next form is another one, is looked at anew, and stands in its form at once.
     pub(super) fn take_the_part(&mut self, part: Option<Part>) {
         self.part = part;
         self.way = None;
@@ -201,8 +204,10 @@ pub(super) fn change_in_time(ranges: &mut [(Tier, VisibilityRange)]) -> Option<V
         range.start_margin = 0.0..0.0;
         range.end_margin = ends.clone();
     }
+    let next_tier = ranges[next].0;
     let part = |form| Part {
         form,
+        next: next_tier,
         near_to_m: start,
         next_from_m: end,
     };
@@ -331,6 +336,7 @@ mod tests {
     fn part(form: Form) -> Part {
         Part {
             form,
+            next: Tier::Detail,
             near_to_m: NEAR_TO_M,
             next_from_m: NEXT_FROM_M,
         }

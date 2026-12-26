@@ -124,7 +124,7 @@ pub(super) enum Finest {
     Close,
     /// A close mesh that shows farther out, down to [`CLOSE_FOR_LONGER_PX`].
     CloseForLonger,
-    /// A close mesh that gives way sooner, at [`CLOSE_ONLY_NEAR_PX`], and slowly.
+    /// A close mesh that gives way sooner, at [`CLOSE_ONLY_NEAR_PX`], and in time (`changing.rs`).
     CloseOnlyNear,
     Detail,
 }

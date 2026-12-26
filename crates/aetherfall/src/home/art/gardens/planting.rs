@@ -412,7 +412,7 @@ impl MeshRequests<'_> {
     }
 }
 
-/// The material of `species` before its surface is adopted. A kind whose close mesh gives way slowly
+/// The material of `species` before its surface is adopted. A kind whose close mesh gives way in time
 /// changes its shadow with it.
 fn species_material(species: &str, wind: WindUniform, clock: Handle<Image>) -> GardenMaterial {
     let material = garden_material(StandardMaterial::default(), wind, clock);
@@ -939,6 +939,7 @@ pub(super) fn chunk_in_reach(middle: Vec3, reach_m: f32, cameras: &[Vec3]) -> bo
 #[cfg(test)]
 mod tests {
     use super::super::{
+        changing::change_the_forms,
         layout::{GardenError, PerTier, fixtures, read_release},
         wind::ShadowMapStages,
     };
@@ -1155,6 +1156,79 @@ mod tests {
             }
         }
         assert_eq!(with_a_stand_in, BTreeSet::from([Tier::Close, Tier::Middle]));
+    }
+
+    /// A plant of 11.3 m has room for its middle form in 1080 lines and none in 720, while its dead
+    /// zone stays. Whatever form it stood in, the camera at rest there sees one form of it.
+    #[test]
+    fn a_plant_whose_next_form_becomes_another_one_still_shows_one_form() {
+        let reach = PlantReach {
+            near: NearForms {
+                finest: Finest::CloseOnlyNear,
+                middle_until_m: Some(140.0),
+            },
+            class: SizeClass::of(11.3),
+            far_shape: None,
+        };
+        let next_form = |lines| {
+            let levels = reach.levels(GardenChoice::Ultra, lines);
+            let mut forms = levels.iter().filter(|level| level.part.is_some());
+            forms.nth(1).expect("a next form").tier
+        };
+        assert_eq!(next_form(ViewLines::L720), Tier::Detail);
+        assert_eq!(next_form(ViewLines::L1080), Tier::Middle);
+
+        for (came_from_m, rests_at_m) in [(80.0, 32.0), (5.0, 37.0), (80.0, 37.0), (5.0, 32.0)] {
+            let mut app = App::new();
+            app.init_resource::<Time<Real>>()
+                .insert_resource(ViewLines::L720)
+                .add_systems(Update, (range_the_plants_anew, change_the_forms).chain());
+            let world = app.world_mut();
+            let root = GardenRoot {
+                choice: GardenChoice::Ultra,
+                ranged_as: GardenChoice::Ultra,
+                close: BTreeSet::new(),
+            };
+            let root = world.spawn(root).id();
+            let chunk = (
+                GardenChunk { reach_m: 0.0 },
+                GlobalTransform::IDENTITY,
+                ChildOf(root),
+            );
+            let chunk = world.spawn(chunk).id();
+            for level in reach.levels(GardenChoice::Ultra, ViewLines::L720) {
+                let tier = level.tier;
+                world.spawn((
+                    ChildOf(chunk),
+                    Transform::IDENTITY,
+                    Ranged { tier, reach },
+                    level.range,
+                    ChangesInTime::new(Vec3::ZERO, level.part),
+                ));
+            }
+            let camera = world.spawn(Camera3d::default()).id();
+            let mut picture = |distance_m: f32, lines| {
+                let world = app.world_mut();
+                let at = GlobalTransform::from_translation(Vec3::X * distance_m);
+                world.entity_mut(camera).insert(at);
+                world.insert_resource(lines);
+                app.update();
+                let world = app.world_mut();
+                let mut meshes = world.query::<(&VisibilityRange, &Visibility)>();
+                meshes
+                    .iter(world)
+                    .filter(|(range, visibility)| {
+                        let whole = range.start_margin.end..=range.end_margin.start;
+                        whole.contains(&distance_m) && **visibility != Visibility::Hidden
+                    })
+                    .count()
+            };
+            assert_eq!(picture(came_from_m, ViewLines::L720), 1);
+            for lines in [ViewLines::L720, ViewLines::L1080, ViewLines::L720] {
+                let shown = picture(rests_at_m, lines);
+                assert_eq!(shown, 1, "from {came_from_m} to {rests_at_m} m, {lines:?}");
+            }
+        }
     }
 
     #[test]

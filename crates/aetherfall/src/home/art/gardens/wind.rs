@@ -390,7 +390,7 @@ pub(super) fn garden_material(
     }
 }
 
-/// `material` for a plant whose meshes change slowly: its shadow changes with the picture.
+/// `material` for a plant whose meshes change in time: its shadow changes with the picture.
 pub(super) fn blending_in_shadow_maps(mut material: GardenMaterial) -> GardenMaterial {
     material.extension.blends_in_shadow_maps = true;
     material
