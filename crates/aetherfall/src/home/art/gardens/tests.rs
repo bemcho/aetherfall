@@ -34,6 +34,7 @@ use bevy::{
 use gt_settings::{OpenSettings, SetGameValue, SetReduceMotion};
 
 use super::{
+    changing::change_in_time,
     far::FarGroup,
     layout::{self, Refusal, fixtures},
     planting::{GardenDecoration, PLANT_REFLECTANCE, ULTRA_SHADES_LEAF_BACKS},
@@ -770,7 +771,11 @@ fn assert_the_plants_are_ranged(
             _ => Finest::Close,
         };
         let class = SizeClass::of(projected_size(radius, height));
-        let (_, expected) = tier_ranges(choice, lines, finest.into(), class)
+        let mut ranges = tier_ranges(choice, lines, finest.into(), class);
+        if finest == Finest::CloseOnlyNear {
+            change_in_time(&mut ranges).expect("a change from the close mesh to the next");
+        }
+        let (_, expected) = ranges
             .into_iter()
             .find(|(known, _)| *known == tier)
             .unwrap_or_else(|| panic!("{choice:?}: {} draws no {tier:?}", plant.name));
