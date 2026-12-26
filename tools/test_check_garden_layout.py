@@ -422,6 +422,15 @@ def add_close_tier(release: Release):
     release.edit_json("garden-layout.json", change)
 
 
+def add_middle_form(release: Release):
+    """`add_close_tier`, and a middle form of the cypress."""
+    add_close_tier(release)
+    release.write("species/middle/cypress.glb", glb())
+    release.seal()
+    form = {"radius": 0.5, "base": 0.0, "height": 1.0, "until_m": 140}
+    release.edit_json("garden-layout.json", lambda value: value.update(middle={"cypress": form}))
+
+
 TRACE_AGAIN = "trace the shadows again"
 
 
@@ -760,7 +769,7 @@ class SharedMapTests(unittest.TestCase):
         self.assertIn("species/close/maps/leaf.ktx2 is not listed in SHA256SUMS", self.problems())
 
     def test_a_folder_among_the_maps_fails_empty_or_with_listed_files(self):
-        for tier in ("close", "detail", "distance"):
+        for tier in ("close", "middle", "detail", "distance"):
             with self.subTest(tier=tier):
                 fault = f"species/{tier}/maps/sub: not a file"
                 (self.release.folder / f"species/{tier}/maps/sub").mkdir(parents=True)
@@ -778,6 +787,103 @@ class SharedMapTests(unittest.TestCase):
         self.release.write("species/detail/maps/leaf.ktx2", b"a leaf")
         self.name_map("detail", "maps/leaf.ktx2", buffer_uri="../cypress.bin")
         self.assertIn("uri '../cypress.bin' is not a file in species/detail/maps/", self.problems())
+
+
+class MiddleFormTests(unittest.TestCase):
+    """The `middle` block and `species/middle/`."""
+
+    FILE = "species/middle/cypress.glb"
+
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.release = Release(Path(self.scratch.name))
+        add_middle_form(self.release)
+
+    def tearDown(self):
+        self.scratch.cleanup()
+
+    def problems(self):
+        with self.assertRaises(GardenReleaseInvalid) as raised:
+            check(self.release.folder)
+        return "\n".join(raised.exception.problems)
+
+    def edit(self, change):
+        self.release.edit_json("garden-layout.json", change)
+
+    def test_a_release_with_a_middle_form_passes_and_says_how_many_species_have_one(self):
+        self.assertIn("1 with a close mesh, 1 with a middle form, ", check(self.release.folder))
+
+    def test_a_form_of_a_species_that_is_not_listed_fails(self):
+        self.edit(lambda value: value["middle"].update(pine=value["middle"]["cypress"]))
+        self.assertIn("middle: 'pine' is not in the species list", self.problems())
+
+    def test_a_form_of_a_species_without_a_close_mesh_fails(self):
+        self.release.write("species/middle/dandelion.glb", glb())
+        self.release.seal()
+        self.edit(lambda value: value["middle"].update(dandelion=value["middle"]["cypress"]))
+        self.assertIn("middle: dandelion has no close mesh", self.problems())
+
+    def test_a_number_that_is_not_positive_and_finite_fails(self):
+        bounds_fault = "middle: cypress needs a positive radius and height and a base"
+        distance_fault = "middle: cypress needs a positive until_m"
+        cases = (
+            ("radius", 0, bounds_fault),
+            ("height", -1.0, bounds_fault),
+            ("base", "low", bounds_fault),
+            ("until_m", 0, distance_fault),
+            ("until_m", -140, distance_fault),
+            ("until_m", 1e39, distance_fault),
+            ("until_m", True, distance_fault),
+            ("until_m", None, distance_fault),
+        )
+        for key, number, fault in cases:
+            with self.subTest(key=key, number=number):
+                add_middle_form(self.release)
+                self.edit(lambda value: value["middle"]["cypress"].update({key: number}))
+                self.assertIn(fault, self.problems())
+
+    def test_a_form_that_lies_wholly_below_its_origin_fails(self):
+        self.edit(lambda value: value["middle"]["cypress"].update(base=-1.001))
+        self.assertIn("middle: cypress lies wholly below its origin", self.problems())
+
+    def test_a_block_or_a_form_that_is_no_object_fails(self):
+        for block, fault in (
+            ([], "middle: not an object"),
+            (None, "middle: not an object"),
+            ({"cypress": 140}, "middle: cypress needs a positive until_m"),
+        ):
+            with self.subTest(block=block):
+                self.edit(lambda value: value.update(middle=block))
+                self.assertIn(fault, self.problems())
+
+    def test_a_form_whose_file_is_absent_fails(self):
+        (self.release.folder / self.FILE).unlink()
+        self.assertIn(f"{self.FILE}: listed in SHA256SUMS but missing", self.problems())
+
+        self.release.seal()
+        self.assertIn(f"{self.FILE}: missing", self.problems())
+
+    def test_a_form_whose_file_is_not_listed_fails(self):
+        sums = self.release.folder / "SHA256SUMS"
+        kept = [line for line in sums.read_text().splitlines() if self.FILE not in line]
+        sums.write_text("".join(f"{line}\n" for line in kept))
+        self.assertIn(f"{self.FILE}: not listed in SHA256SUMS", self.problems())
+
+    def test_a_damaged_form_fails(self):
+        self.release.write(self.FILE, b"changed after sealing")
+        self.assertIn(f"{self.FILE}: SHA-256 differs from SHA256SUMS", self.problems())
+
+        self.release.seal()
+        self.assertIn(f"{self.FILE}: not a GLB", self.problems())
+
+    def test_a_form_without_the_wind_weights_fails(self):
+        self.release.write(self.FILE, glb(("POSITION", "NORMAL", "TEXCOORD_0")))
+        self.release.seal()
+        self.assertIn(f"{self.FILE}: lacks TEXCOORD_1", self.problems())
+
+    def test_a_middle_glb_that_no_form_declares_fails(self):
+        self.edit(lambda value: value.pop("middle"))
+        self.assertIn(f"{self.FILE}: no species of the layout", self.problems())
 
 
 class City:

@@ -20,6 +20,12 @@
 //! that species alone loses its close mesh (`GardenRelease::has_usable_close`). A file there that
 //! no species declares is ignored.
 //!
+//! A release may give a species with a close mesh one more form, between that mesh and the detail
+//! mesh, in its `middle` block. Its plants have no rows of their own for it: it stands as the
+//! detail mesh does. The check reads its file, in `species/middle/`, and the maps the forms share
+//! there, and a fault in them costs the species the form alone: it refuses nothing.
+//! `species/middle/` holds no other file that is read.
+//!
 //! The close meshes may name their images in `species/close/maps/`, which they share. Ultra reads
 //! those files against their lines before it asks for any close mesh (`check_close_maps`). Which
 //! mesh names which file is not known, so a map that is bad, missing or without a line costs every
@@ -60,27 +66,38 @@ const ASSEMBLY_PREFIX: &str = "gardens-";
 const FAR_FOLDER: &str = "far/";
 
 /// The meshes of a species, nearest first: the close one, for a plant that stands large on screen,
-/// which not every species has; the detail one and the distance one, which every species has.
+/// which not every species has; the middle one, which a species with a close one may have; the
+/// detail one and the distance one, which every species has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Tier {
     Close,
+    Middle,
     Detail,
     Distance,
 }
 
 impl Tier {
-    /// Every tier there is, and the tier list of a release with a close tier.
+    /// The tier list of a release with a close tier: the tiers its rows give values for.
     pub(super) const ALL: [Self; 3] = [Self::Close, Self::Detail, Self::Distance];
+    /// Every mesh a plant can be drawn from, nearest first: [`Self::ALL`] and the middle form.
+    pub(super) const EVERY_FORM: [Self; 4] =
+        [Self::Close, Self::Middle, Self::Detail, Self::Distance];
     /// The tiers every species and plant has, and the tier list of a release without a close one.
     pub(super) const EVERY_PLANT: [Self; 2] = [Self::Detail, Self::Distance];
 
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Close => "close",
+            Self::Middle => "middle",
             Self::Detail => "detail",
             Self::Distance => "distance",
         }
+    }
+
+    /// Whether Ultra alone holds and draws the meshes of this tier.
+    pub(super) fn is_ultras_alone(self) -> bool {
+        matches!(self, Self::Close | Self::Middle)
     }
 }
 
@@ -94,11 +111,13 @@ pub(super) struct PerTier<T> {
 }
 
 impl<T> PerTier<T> {
-    /// The value of `tier`; `None` for the close tier where there is no close mesh.
+    /// The value of `tier`; `None` for the close tier where there is no close mesh. The middle
+    /// form has no value of its own in a plant's rows: it stands as the detail mesh does. Its
+    /// bounds are its own (`GardenRelease::bounds_of`).
     pub(super) fn of(&self, tier: Tier) -> Option<&T> {
         match tier {
             Tier::Close => self.close.as_ref(),
-            Tier::Detail => Some(&self.detail),
+            Tier::Middle | Tier::Detail => Some(&self.detail),
             Tier::Distance => Some(&self.distance),
         }
     }
@@ -120,6 +139,15 @@ pub(super) struct SpeciesBounds {
     pub(super) height: f32,
 }
 
+/// A species' form between its close mesh and its detail mesh: the bounds of its mesh, and the
+/// metres to which it shows.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+pub(super) struct MiddleForm {
+    #[serde(flatten)]
+    pub(super) bounds: SpeciesBounds,
+    pub(super) until_m: f32,
+}
+
 /// A mesh hangs when more than this share of its height lies below its origin. The releases'
 /// upright plants dip less than a tenth of theirs; their mats with hanging bunches reach a third
 /// and more, their ivy all of it.
@@ -129,6 +157,11 @@ impl SpeciesBounds {
     /// Whether the plant holds on at its origin and hangs below it, rather than growing up.
     pub(super) fn hangs(&self) -> bool {
         -self.base > HANGING_DEPTH_SHARE * self.height
+    }
+
+    /// Whether these can be a mesh's bounds.
+    fn is_true(&self) -> bool {
+        positive(self.radius) && self.base.is_finite() && positive(self.height)
     }
 }
 
@@ -229,6 +262,9 @@ struct LayoutFile {
     far: FarShapes,
     #[serde(default)]
     shadows: Option<ShadowTrace>,
+    /// Species to its form between its close mesh and its detail mesh.
+    #[serde(default)]
+    middle: BTreeMap<String, MiddleForm>,
 }
 
 #[derive(Deserialize)]
@@ -257,6 +293,10 @@ pub(super) struct GardenRelease {
     lost_close: BTreeMap<String, GardenError>,
     /// The species whose late close file has been given its second try.
     retried_close: BTreeSet<String>,
+    /// The middle forms that can be used, by species.
+    middle: BTreeMap<String, MiddleForm>,
+    /// The species whose middle form's files did not pass the check, each with why.
+    faulty_middle: BTreeMap<String, GardenError>,
 }
 
 impl GardenRelease {
@@ -269,6 +309,30 @@ impl GardenRelease {
     /// draws from a close mesh.
     pub(super) fn has_usable_close(&self, species: &str) -> bool {
         self.close_pins.contains_key(species) && !self.lost_close.contains_key(species)
+    }
+
+    /// The metres to which the middle form of `species` shows, if it has one that can be used.
+    pub(super) fn middle_until_m(&self, species: &str) -> Option<f32> {
+        self.middle.get(species).map(|form| form.until_m)
+    }
+
+    /// The bounds of the mesh of `species` in `tier`, if it has one there; of a middle form only
+    /// while it can be used.
+    pub(super) fn bounds_of(&self, species: &str, tier: Tier) -> Option<&SpeciesBounds> {
+        match tier {
+            Tier::Middle => self.middle.get(species).map(|form| &form.bounds),
+            Tier::Close | Tier::Detail | Tier::Distance => self.species.get(species)?.of(tier),
+        }
+    }
+
+    /// Gives up the middle form of `species`: it is drawn as without one.
+    pub(super) fn lose_middle(&mut self, species: &str) {
+        self.middle.remove(species);
+    }
+
+    /// The species whose middle form's files did not pass the check, each with why.
+    pub(super) fn faulty_middle(&self) -> &BTreeMap<String, GardenError> {
+        &self.faulty_middle
     }
 
     /// The `SHA256SUMS` line of the close mesh of `species`, if it has one.
@@ -400,8 +464,8 @@ pub(super) enum GardenError {
         module: String,
         cover: String,
     },
-    /// A close mesh's file, or the folder of the close meshes' maps, that kept the gardens
-    /// waiting for too long.
+    /// The file of a close mesh or a middle form, or the folder of the close meshes' maps, that
+    /// kept the gardens waiting for too long.
     NotInTime {
         file: String,
     },
@@ -497,7 +561,8 @@ pub(super) fn species_file(tier: Tier, species: &str) -> String {
 }
 
 /// Reads and checks the release in `folder`, all but the close meshes' files; the first problem
-/// found refuses it, but for a close mesh without a line, which the release records.
+/// found refuses it, but for a close mesh without a line and a fault in a middle form's files,
+/// which the release records.
 pub(super) fn read_release(folder: &Path) -> Result<GardenRelease, GardenError> {
     if !folder.is_dir() {
         return Err(GardenError::MissingFolder(folder.to_owned()));
@@ -513,10 +578,11 @@ pub(super) fn read_release(folder: &Path) -> Result<GardenRelease, GardenError> 
     check_layout(&layout, &sums)?;
     let (close_pins, lost_close) = pin_close_meshes(&layout.species, &sums);
     let stray_close = stray_close_files(&layout.species, &sums);
-    let close_map_pins = pin_close_maps(&sums);
+    let close_map_pins = pin_maps(&sums, Tier::Close);
     check_subtractions(&subtractions, &sums)?;
     check_flowering(&flowering.keep)?;
     let traced_to_sun = sun_of_usable_lengths(layout.shadows.as_ref(), &layout.plants);
+    let (middle, faulty_middle) = check_middle_files(folder, layout.middle, &sums);
     Ok(GardenRelease {
         species: layout.species,
         plants: layout.plants,
@@ -530,6 +596,8 @@ pub(super) fn read_release(folder: &Path) -> Result<GardenRelease, GardenError> 
         stray_close,
         lost_close,
         retried_close: BTreeSet::new(),
+        middle,
+        faulty_middle,
     })
 }
 
@@ -560,19 +628,24 @@ fn sun_of_usable_lengths(shadows: Option<&ShadowTrace>, plants: &[Plant]) -> Opt
     None
 }
 
-/// The folder of the close meshes, relative to the gardens folder.
-fn close_folder() -> String {
-    format!("species/{}/", Tier::Close.name())
+/// The folder of the meshes of `tier`, relative to the gardens folder.
+fn tier_folder(tier: Tier) -> String {
+    format!("species/{}/", tier.name())
+}
+
+/// The folder of the images that the meshes of `tier` share, relative to the gardens folder.
+fn maps_folder(tier: Tier) -> String {
+    format!("{}maps/", tier_folder(tier))
 }
 
 /// The folder of the images that the close meshes name, relative to the gardens folder.
 pub(super) fn close_maps_folder() -> String {
-    format!("{}maps/", close_folder())
+    maps_folder(Tier::Close)
 }
 
-/// The lines of `sums` for the close meshes' maps.
-fn pin_close_maps(sums: &BTreeMap<String, String>) -> BTreeMap<String, String> {
-    let maps = close_maps_folder();
+/// The lines of `sums` for the maps of the meshes of `tier`.
+fn pin_maps(sums: &BTreeMap<String, String>, tier: Tier) -> BTreeMap<String, String> {
+    let maps = maps_folder(tier);
     sums.iter()
         .filter(|(file, _)| file.starts_with(&maps))
         .map(|(file, sha256)| (file.clone(), sha256.clone()))
@@ -585,9 +658,18 @@ pub(super) fn check_close_maps(
     folder: &Path,
     pins: &BTreeMap<String, String>,
 ) -> Result<(), GardenError> {
+    check_maps(folder, Tier::Close, pins)
+}
+
+/// `check_close_maps` for the maps of the meshes of `tier`.
+fn check_maps(
+    folder: &Path,
+    tier: Tier,
+    pins: &BTreeMap<String, String>,
+) -> Result<(), GardenError> {
     pins.iter()
         .try_for_each(|(file, sha256)| check_pinned(folder, file, sha256))?;
-    let maps = close_maps_folder();
+    let maps = maps_folder(tier);
     let entries = match fs::read_dir(folder.join(&maps)) {
         Ok(entries) => entries,
         // A release whose close meshes hold their images has no such folder.
@@ -601,11 +683,18 @@ pub(super) fn check_close_maps(
     Ok(())
 }
 
-/// Reads every listed file against its line, but for those of the close meshes' folder.
+/// Whether `file` is one that a fault costs no more than the mesh that draws it, and so is not
+/// among those that refuse the release.
+fn is_checked_on_its_own(file: &str) -> bool {
+    [Tier::Close, Tier::Middle]
+        .into_iter()
+        .any(|tier| file.starts_with(&tier_folder(tier)))
+}
+
+/// Reads every listed file against its line, but for those checked on their own.
 fn check_pins(folder: &Path, sums: &BTreeMap<String, String>) -> Result<(), GardenError> {
-    let close_folder = close_folder();
     sums.iter()
-        .filter(|(file, _)| !file.starts_with(&close_folder))
+        .filter(|(file, _)| !is_checked_on_its_own(file))
         .try_for_each(|(file, sha256)| check_pinned(folder, file, sha256))
 }
 
@@ -624,6 +713,41 @@ fn with_close(species: &BTreeMap<String, PerTier<SpeciesBounds>>) -> impl Iterat
         .iter()
         .filter(|(_, bounds)| bounds.close.is_some())
         .map(|(name, _)| name)
+}
+
+/// The forms of `declared` whose files can be used, and why each other cannot. No file of the
+/// folder is read where no form is declared.
+fn check_middle_files(
+    folder: &Path,
+    declared: BTreeMap<String, MiddleForm>,
+    sums: &BTreeMap<String, String>,
+) -> (BTreeMap<String, MiddleForm>, BTreeMap<String, GardenError>) {
+    let maps = pin_maps(sums, Tier::Middle);
+    let mut usable = BTreeMap::new();
+    let mut faulty = BTreeMap::new();
+    for (name, form) in declared {
+        match check_middle_file(folder, &name, sums, &maps) {
+            Ok(()) => {
+                usable.insert(name, form);
+            }
+            Err(why) => {
+                faulty.insert(name, why);
+            }
+        }
+    }
+    (usable, faulty)
+}
+
+/// Reads the middle form's mesh of `species` against its line, and the maps the forms share.
+fn check_middle_file(
+    folder: &Path,
+    species: &str,
+    sums: &BTreeMap<String, String>,
+    maps: &BTreeMap<String, String>,
+) -> Result<(), GardenError> {
+    let file = species_file(Tier::Middle, species);
+    check_pinned(folder, &file, listed(sums, &file)?)?;
+    check_maps(folder, Tier::Middle, maps)
 }
 
 /// The line of each close mesh in `sums`, and why the close meshes without one are given up.
@@ -651,7 +775,7 @@ fn stray_close_files(
     species: &BTreeMap<String, PerTier<SpeciesBounds>>,
     sums: &BTreeMap<String, String>,
 ) -> Vec<String> {
-    let (close_folder, maps) = (close_folder(), close_maps_folder());
+    let (close_folder, maps) = (tier_folder(Tier::Close), close_maps_folder());
     let meshes: BTreeSet<String> = with_close(species)
         .map(|name| species_file(Tier::Close, name))
         .collect();
@@ -766,6 +890,7 @@ fn check_layout(layout: &LayoutFile, sums: &BTreeMap<String, String>) -> Result<
         ));
     }
     check_species(&layout.species, close_tier, sums)?;
+    check_middle_forms(&layout.middle, &layout.species)?;
     let tally = check_plants(&layout.plants, &layout.species)?;
     let counted = counts_by_tier(tally, &layout.species, close_tier);
     for tier in Tier::ALL {
@@ -776,6 +901,32 @@ fn check_layout(layout: &LayoutFile, sums: &BTreeMap<String, String>) -> Result<
     check_leaf_light(&layout.diffuse_transmission, &layout.species)?;
     check_far_shapes(layout, sums)?;
     check_shadows(layout)
+}
+
+/// Only a species with a close mesh has a middle form, and that form has true bounds and shows
+/// to some distance.
+fn check_middle_forms(
+    forms: &BTreeMap<String, MiddleForm>,
+    species: &BTreeMap<String, PerTier<SpeciesBounds>>,
+) -> Result<(), GardenError> {
+    for (name, form) in forms {
+        let refuse = |reason: &str| {
+            Err(GardenError::invalid(
+                LAYOUT,
+                format!("middle of {name:?}: {reason}"),
+            ))
+        };
+        let Some(meshes) = species.get(name) else {
+            return refuse("no such species in the species list");
+        };
+        if meshes.close.is_none() {
+            return refuse("the species has no close mesh");
+        }
+        if !(form.bounds.is_true() && positive(form.until_m)) {
+            return refuse("radius, height and until_m are not all positive numbers, with a base");
+        }
+    }
+    Ok(())
 }
 
 /// The sun of the trace is a direction, and no shadow has a length below nothing.
@@ -961,15 +1112,10 @@ fn check_species(
             ));
         }
         for tier in Tier::ALL {
-            let Some(&SpeciesBounds {
-                radius,
-                base,
-                height,
-            }) = bounds.of(tier)
-            else {
+            let Some(mesh) = bounds.of(tier) else {
                 continue;
             };
-            if !(positive(radius) && base.is_finite() && positive(height)) {
+            if !mesh.is_true() {
                 return Err(GardenError::invalid(
                     LAYOUT,
                     format!("{name} {} has no positive radius and height", tier.name()),
@@ -1097,12 +1243,11 @@ fn check_subtractions(
             }
             if let Some((file, sha256)) = subtraction.replacement() {
                 let file = inside_folder(file);
-                // The check reads no file there, so none may stand in for a module.
-                if file
-                    .as_ref()
-                    .is_some_and(|file| file.starts_with(&close_folder()))
-                {
-                    return refuse("the replacement stands among the close meshes");
+                // A fault there refuses nothing, so none may stand in for a module.
+                if file.as_deref().is_some_and(is_checked_on_its_own) {
+                    return refuse(
+                        "the replacement stands among the close meshes or the middle forms",
+                    );
                 }
                 let pinned = file.and_then(|file| sums.get(&file));
                 if pinned.is_none_or(|pinned| pinned != sha256) {
@@ -1249,6 +1394,39 @@ pub(super) mod fixtures {
             &format!("species/close/{OTHER_SPECIES}.glb"),
             format!("{OTHER_SPECIES} close").as_bytes(),
         );
+        seal(folder);
+    }
+
+    /// The metres to which the middle fixture's form shows: beyond the close mesh and short of
+    /// the detail switch of both of the fixture's cypresses in 720 lines.
+    pub(in crate::home) const MIDDLE_UNTIL_M: f32 = 60.0;
+    /// The radius of the middle fixture's form, unlike the other meshes' of its species.
+    pub(in crate::home) const MIDDLE_RADIUS: f32 = 0.6;
+
+    /// `close_layout` with a middle form of `CLOSE_SPECIES`.
+    pub(in crate::home) fn middle_layout() -> Value {
+        let mut layout = close_layout();
+        layout["middle"][CLOSE_SPECIES] = json!({
+            "radius": MIDDLE_RADIUS, "base": 0.002, "height": MESH_HEIGHT,
+            "until_m": MIDDLE_UNTIL_M,
+        });
+        layout
+    }
+
+    /// `write_close_release` with the middle form of `middle_layout` and a map beside it.
+    pub(in crate::home) fn write_middle_release(folder: &Path) {
+        write_close_release(folder);
+        write(
+            folder,
+            "garden-layout.json",
+            middle_layout().to_string().as_bytes(),
+        );
+        write(
+            folder,
+            &format!("species/middle/{CLOSE_SPECIES}.glb"),
+            format!("{CLOSE_SPECIES} middle").as_bytes(),
+        );
+        write(folder, "species/middle/maps/bark.ktx2", b"bark");
         seal(folder);
     }
 
@@ -1806,6 +1984,163 @@ mod tests {
         (scratch, folder)
     }
 
+    fn middle_release_in(name: &str) -> (Scratch, PathBuf) {
+        let scratch = Scratch::new(name);
+        let folder = scratch.0.join(GARDENS_FOLDER);
+        write_middle_release(&folder);
+        (scratch, folder)
+    }
+
+    #[test]
+    fn a_middle_form_is_read_with_its_own_bounds_and_distance() {
+        let (_scratch, folder) = middle_release_in("gardens-layout-middle");
+
+        let release = read_release(&folder).expect("the middle fixture");
+
+        assert_eq!(release.middle_until_m(CLOSE_SPECIES), Some(MIDDLE_UNTIL_M));
+        let form = release.bounds_of(CLOSE_SPECIES, Tier::Middle);
+        assert_eq!(form.expect("its bounds").radius, MIDDLE_RADIUS);
+        assert_eq!(release.bounds_of("dandelion", Tier::Middle), None);
+        assert!(release.faulty_middle().is_empty());
+        let cypress = &release.plants[0];
+        assert_eq!(
+            cypress.elevation.of(Tier::Middle),
+            cypress.elevation.of(Tier::Detail)
+        );
+        assert_eq!(
+            cypress.scale.of(Tier::Middle),
+            cypress.scale.of(Tier::Detail)
+        );
+    }
+
+    #[test]
+    fn a_release_without_the_block_has_no_middle_form() {
+        let (_scratch, folder) = close_release_in("gardens-layout-no-middle");
+
+        let release = read_release(&folder).expect("the close fixture");
+
+        assert_eq!(release.middle_until_m(CLOSE_SPECIES), None);
+        assert_eq!(release.bounds_of(CLOSE_SPECIES, Tier::Middle), None);
+        assert!(release.faulty_middle().is_empty());
+    }
+
+    #[test]
+    fn a_wrong_middle_block_refuses_the_release() {
+        type Change = fn(&mut Value);
+        let cases: [(&str, Change, &str); 7] = [
+            (
+                "unknown-kind",
+                |layout| layout["middle"]["pine"] = layout["middle"][CLOSE_SPECIES].clone(),
+                "no such species",
+            ),
+            (
+                "no-close-mesh",
+                |layout| layout["middle"]["dandelion"] = layout["middle"][CLOSE_SPECIES].clone(),
+                "has no close mesh",
+            ),
+            (
+                "no-radius",
+                |layout| layout["middle"][CLOSE_SPECIES]["radius"] = json!(0.0),
+                "positive numbers",
+            ),
+            (
+                "negative-height",
+                |layout| layout["middle"][CLOSE_SPECIES]["height"] = json!(-1.0),
+                "positive numbers",
+            ),
+            (
+                "endless-base",
+                |layout| layout["middle"][CLOSE_SPECIES]["base"] = json!(1e39),
+                "positive numbers",
+            ),
+            (
+                "no-distance",
+                |layout| layout["middle"][CLOSE_SPECIES]["until_m"] = json!(0),
+                "positive numbers",
+            ),
+            (
+                "endless-distance",
+                |layout| layout["middle"][CLOSE_SPECIES]["until_m"] = json!(1e39),
+                "positive numbers",
+            ),
+        ];
+        for (name, change, reason) in cases {
+            let (_scratch, folder) = middle_release_in(&format!("gardens-layout-middle-{name}"));
+            let mut layout = middle_layout();
+            change(&mut layout);
+            write(&folder, LAYOUT, layout.to_string().as_bytes());
+            seal(&folder);
+
+            let error = refusal(&folder);
+
+            assert!(error.to_string().contains(reason), "{name}: {error}");
+            assert_eq!(error.refusal(), Refusal::Invalid, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_bad_middle_file_gives_up_the_form_and_nothing_else() {
+        type Spoil = fn(&Path);
+        let cases: [(&str, Spoil, Refusal, &str); 6] = [
+            (
+                "missing",
+                |folder| {
+                    let file = species_file(Tier::Middle, CLOSE_SPECIES);
+                    std::fs::remove_file(folder.join(file)).expect("the file goes");
+                },
+                Refusal::Missing,
+                "is missing",
+            ),
+            (
+                "pin",
+                |folder| {
+                    let file = species_file(Tier::Middle, CLOSE_SPECIES);
+                    write(folder, &file, b"changed after sealing");
+                },
+                Refusal::Pin,
+                "differs from",
+            ),
+            (
+                "unlisted",
+                |folder| unlist(folder, &species_file(Tier::Middle, CLOSE_SPECIES)),
+                Refusal::Invalid,
+                "not listed",
+            ),
+            (
+                "bad-map",
+                |folder| write(folder, "species/middle/maps/bark.ktx2", b"other bark"),
+                Refusal::Pin,
+                "differs from",
+            ),
+            (
+                "missing-map",
+                |folder| {
+                    let map = folder.join("species/middle/maps/bark.ktx2");
+                    std::fs::remove_file(map).expect("the map goes");
+                },
+                Refusal::Missing,
+                "is missing",
+            ),
+            (
+                "unlisted-map",
+                |folder| unlist(folder, "species/middle/maps/bark.ktx2"),
+                Refusal::Invalid,
+                "not listed",
+            ),
+        ];
+        for (name, spoil, reason, words) in cases {
+            let (_scratch, folder) = middle_release_in(&format!("gardens-layout-middle-{name}"));
+            spoil(&folder);
+
+            let release = read_release(&folder).expect("a middle form refuses nothing");
+
+            assert_eq!(release.middle_until_m(CLOSE_SPECIES), None, "{name}");
+            assert!(release.has_usable_close(CLOSE_SPECIES), "{name}");
+            assert!(release.lost_close().is_empty(), "{name}");
+            assert_names_the_fault(&release.faulty_middle()[CLOSE_SPECIES], reason, words);
+        }
+    }
+
     fn assert_names_the_fault(why: &GardenError, reason: Refusal, words: &str) {
         assert_eq!(why.refusal(), reason, "{why}");
         assert!(why.to_string().contains(words), "{why}");
@@ -1981,21 +2316,25 @@ mod tests {
     }
 
     #[test]
-    fn a_replacement_among_the_close_meshes_is_invalid() {
-        let (_scratch, folder) = close_release_in("gardens-layout-close-replacement");
-        let mut value = subtractions();
-        value["detail"][2]["replacement"] = species_file(Tier::Close, CLOSE_SPECIES).into();
-        value["detail"][2]["replacement_sha256"] =
-            sha256(format!("{CLOSE_SPECIES} close").as_bytes()).into();
-        write(&folder, SUBTRACTIONS, value.to_string().as_bytes());
-        seal(&folder);
+    fn a_replacement_among_the_close_meshes_or_the_middle_forms_is_invalid() {
+        for tier in [Tier::Close, Tier::Middle] {
+            let name = tier.name();
+            let (_scratch, folder) =
+                middle_release_in(&format!("gardens-layout-{name}-replacement"));
+            let mut value = subtractions();
+            value["detail"][2]["replacement"] = species_file(tier, CLOSE_SPECIES).into();
+            value["detail"][2]["replacement_sha256"] =
+                sha256(format!("{CLOSE_SPECIES} {name}").as_bytes()).into();
+            write(&folder, SUBTRACTIONS, value.to_string().as_bytes());
+            seal(&folder);
 
-        let error = refusal(&folder);
+            let error = refusal(&folder);
 
-        assert!(
-            error.to_string().contains("among the close meshes"),
-            "{error}"
-        );
+            assert!(
+                error.to_string().contains("among the close meshes"),
+                "{name}: {error}"
+            );
+        }
     }
 
     #[test]
