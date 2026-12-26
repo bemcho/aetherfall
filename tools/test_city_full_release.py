@@ -2197,10 +2197,10 @@ class FileLimits(unittest.TestCase):
                 self.assertIn("size limit", str(refusal))
                 return False
 
-    def test_the_near_island_of_the_roofs_form_may_have_160_mib(self):
+    def test_the_near_island_of_the_roofs_form_may_have_256_mib(self):
         mib = 1024**2
-        self.assertTrue(self.accepts(release.ISLAND, release.R8E_ROOFS_FORM, 160 * mib))
-        self.assertFalse(self.accepts(release.ISLAND, release.R8E_ROOFS_FORM, 160 * mib + 1))
+        self.assertTrue(self.accepts(release.ISLAND, release.R8E_ROOFS_FORM, 256 * mib))
+        self.assertFalse(self.accepts(release.ISLAND, release.R8E_ROOFS_FORM, 256 * mib + 1))
 
     def test_the_near_steps_of_r10s_form_may_have_144_mib(self):
         mib = 1024**2

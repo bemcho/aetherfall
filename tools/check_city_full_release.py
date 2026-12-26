@@ -185,7 +185,9 @@ MAP_LIMIT = 8 * MIB  # One shared map up to R7.
 SIZE_LIMITS = MappingProxyType({".glb": 128 * MIB, ".png": MAP_LIMIT, ".ktx2": MAP_LIMIT})
 OTHER_LIMIT = 2 * MIB
 ISLAND = "modules/detail/island.glb"
-ISLAND_LIMIT = 160 * MIB  # The near island with borders, seams and ponds, in the form with roofs.
+# The near island with borders, seams and ponds, in the form with roofs. R13's also holds the closed
+# rocks, earth and edge stones of both garden courts: 227 MiB, R12's was 139.
+ISLAND_LIMIT = 256 * MIB
 STEPS_LIMIT = 144 * MIB  # The near steps of the great stair, each stone a shape of its own.
 R8_MAP_LIMIT = 24 * MIB
 FALL_MAP_LIMIT = 48 * MIB  # One waterfall map, stored as it is.
