@@ -584,7 +584,7 @@ fn the_decal_hangs_only_once_all_four_pictures_are_on_the_card() {
     app.update();
     assert!(record_decals(&mut app).is_empty());
 
-    drained(&delivery);
+    assert_eq!(drained(&delivery).1, Ok(()));
     app.update();
     app.update();
 
@@ -624,7 +624,7 @@ fn the_decal_goes_in_the_frame_the_record_may_no_longer_be_used() {
         ("gardens", "high", "ultra"),
     ];
     for (key, away, back) in falls_away {
-        drained(&on_the_way(&app));
+        assert_eq!(drained(&on_the_way(&app)).1, Ok(()), "{key}");
         app.update();
         assert_eq!(record_decals(&mut app).len(), 1, "{key}");
 
@@ -663,7 +663,10 @@ fn a_picture_that_differs_from_its_sum_leaves_no_decal_and_is_warned_of_once() {
 
     let logged = logged_by(&scratch, || {
         let mut app = recorded_home(&scratch, made_up.sources());
-        drained(&on_the_way(&app));
+        let spoilt = ReadError::Sum {
+            file: "plants-1.r8",
+        };
+        assert_eq!(drained(&on_the_way(&app)).1, Err(spoilt));
         for _ in 0..3 {
             app.update();
         }
@@ -699,7 +702,7 @@ fn a_record_that_is_used_is_told_once_when_ready() {
 
     let logged = logged_by(&scratch, || {
         let mut app = recorded_home(&scratch, made_up.sources());
-        drained(&on_the_way(&app));
+        assert_eq!(drained(&on_the_way(&app)).1, Ok(()));
         for _ in 0..3 {
             app.update();
         }
@@ -921,7 +924,7 @@ fn the_open_box_shows_the_line_as_it_comes_changes_and_goes() {
     dwell(&mut app);
     assert!(shows(&mut app, &says("Loading the recording.")));
 
-    drained(&on_the_way(&app));
+    assert_eq!(drained(&on_the_way(&app)).1, Ok(()));
     dwell(&mut app);
     assert!(shows(&mut app, &format!("Recorded: {RECORDED_SAYS}")));
     assert!(!shows(&mut app, &says("Loading the recording.")));
