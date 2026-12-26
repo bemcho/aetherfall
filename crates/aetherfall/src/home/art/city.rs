@@ -1540,9 +1540,15 @@ mod asset_path_tests {
 
     #[test]
     fn a_path_that_names_its_own_source_keeps_it() {
-        let source_of = |path| city_asset(path).source().to_string();
-        assert_eq!(source_of("modules/detail/island.glb"), "city");
-        assert_eq!(source_of("greenhouse://level-1.glb"), "greenhouse");
+        let asked = |path| city_asset(path).to_string();
+        assert_eq!(
+            asked("modules/detail/island.glb"),
+            "city://modules/detail/island.glb"
+        );
+        assert_eq!(
+            asked("greenhouse://level-1.glb"),
+            "greenhouse://level-1.glb"
+        );
     }
 }
 
