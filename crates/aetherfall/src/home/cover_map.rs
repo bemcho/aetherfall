@@ -286,6 +286,12 @@ impl HeightMap {
     }
 }
 
+/// The height the eye keeps `outside_m` before a wall whose top is at `top_m`: what the map would
+/// hold there if it had read the wall.
+pub(crate) fn height_beside_m(top_m: f32, outside_m: f32) -> f32 {
+    top_m + ROOM_M - SLOPE * outside_m
+}
+
 fn cell_of(at: Vec3) -> IVec2 {
     (at.xz() / CELL_M).floor().as_ivec2()
 }

@@ -520,6 +520,20 @@ impl TableLayout {
             .chain(self.city_roofs.iter().copied())
     }
 
+    /// The roof of the Garden shelf that stands built on `plot`.
+    pub fn built_shelf_roof(&self, plot: PlotId) -> Roof {
+        let place = Place::Plot(plot);
+        let box_ = self.place_box(place);
+        let [width, depth, height] = self.shelf_box_m;
+        let foot_alt_m = self.roof_alt_m(box_);
+        Roof {
+            place: Some(place),
+            footprint: Footprint::centred(box_.centre_m, [width, depth]),
+            foot_alt_m,
+            alt_m: foot_alt_m + height as f32,
+        }
+    }
+
     /// The prop of the use `use_id`; loading checks that every use a Month can build has one.
     pub fn covenant_prop(&self, use_id: &str) -> &CovenantPropLayout {
         self.covenant_prop_entry(use_id)
@@ -1581,6 +1595,15 @@ mod tests {
             .collect();
         assert_eq!(window_roofs[0], [1_607.5, 1_617.5]);
         assert_eq!(window_roofs[1], [1_600.0, 1_610.0]);
+    }
+
+    #[test]
+    fn a_built_shelf_stands_on_its_plot_with_its_own_walls() {
+        // The Plot is 60 by 40 by 1 m, the shelf on it 40 by 20 by 8 m.
+        let roof = builtin_table().built_shelf_roof(PlotId(0));
+        assert_eq!([roof.foot_alt_m, roof.alt_m], [1_601.0, 1_609.0]);
+        assert_eq!(roof.outside_m([-220.0, 320.0]), 0.0);
+        assert_eq!(roof.outside_m([-223.0, 316.0]), 5.0);
     }
 
     #[test]
