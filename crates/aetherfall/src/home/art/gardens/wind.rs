@@ -2480,7 +2480,7 @@ mod tests {
             format!("const MAP_STEPS: u32 = {MAP_STEPS}u;"),
             "return 1.0 - in.own_shade_left * smoothstep(in.sun_way.x, in.sun_way.y, way);".into(),
             "out.in_crown = (resting - wind.crown_middle) / out.crown_radii;".into(),
-            "let tag = mesh_functions::get_tag(vertex_in.instance_index);".into(),
+            "let tag = mesh_functions::get_tag(vertex_in.instance_index) & SHADOW_BITS;".into(),
             "out.own_shade_left = painted_share(tag);".into(),
             "out.sun_way = select(vec2<f32>(0.0), vec2<f32>(wind.sun_to, wind.shade_from), tag > 0u);"
                 .into(),
@@ -2503,7 +2503,8 @@ mod tests {
             ),
             "fn fragment(in: VertexOutput) -> @builtin(frag_depth) f32 {".into(),
             "return in.unclipped_depth;".into(),
-            "if is_thinned_away(in.position, mesh_functions::get_tag(in.instance_index)) {".into(),
+            "let tag = mesh_functions::get_tag(in.instance_index) & SHADOW_BITS;".into(),
+            "if is_thinned_away(in.position, tag) {".into(),
             "pbr_prepass_functions::prepass_sample_color_and_alpha_discard(in);".into(),
         ] {
             assert!(shader.contains(&step), "the shader changed: {step}");

@@ -11,7 +11,8 @@
 //! Each switch and cull fades over a band around its distance, Bevy's dithered crossfade, so a
 //! camera resting on a threshold sees a steady blend instead of a mesh popping in and out. A cull
 //! fades over a tenth of its distance either way. A switch between two meshes fades over less
-//! ([`SWITCH_MARGIN`]), save where a quick change would show ([`SLOW_CHANGE_M`]). A plant's size is
+//! ([`SWITCH_MARGIN`]), save the first change of a close mesh made for near views, which
+//! `changing.rs` takes out of these bands and runs in time ([`SLOW_CHANGE_M`]). A plant's size is
 //! rounded up to a step of the square root of two, so the ranges are few (Bevy uploads each distinct
 //! range once) and a plant is never culled before its own cull size.
 //!
@@ -55,9 +56,10 @@ const CLOSE_FOR_LONGER_PX: f32 = 80.0;
 const CLOSE_ONLY_NEAR_PX: f32 = 1200.0;
 /// The least distance of the middle of that change, however small the plant or the picture is.
 const CLOSE_ONLY_NEAR_AT_LEAST_M: f32 = 34.8;
-/// The metres over which a close mesh made for near views gives way. Its leaves look so different
-/// from the detail mesh's that a quick change shows. The plant's shadow has to change along with the
-/// picture (`wind::blending_in_shadow_maps`), or both meshes throw their whole shadow all the way.
+/// The metres round that middle in which a plant keeps the form it has: beyond them it changes, in
+/// time and not over the way (`changing.rs`). Its close mesh looks so different from the next form
+/// that a mixture of both shows. The plant's shadow has to change along with the picture
+/// (`wind::blending_in_shadow_maps`), or both meshes throw their whole shadow all the while.
 const SLOW_CHANGE_M: f32 = 10.0;
 /// Ultra does not draw a plant projecting less in the picture really drawn, though never one that
 /// High still draws. The owner chooses this size from pictures.

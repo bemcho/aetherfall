@@ -352,6 +352,13 @@ fn placed_vertex(vertex_in: Vertex) -> VertexOutput {
         out.visibility_range_dither = 0;
     }
 }
+@if(VISIBILITY_RANGE_DITHER) {
+    // A plant that changes its form in time says how far it is, wherever the camera stands.
+    let change = mesh_functions::get_tag(vertex_in.instance_index) >> CHANGE_SHIFT;
+    if change != 0u {
+        out.visibility_range_dither = i32(change) - NO_LEVEL;
+    }
+}
 
     return out;
 }
@@ -380,6 +387,12 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 // shade, and from there down to 0 the own shade goes under the whole shadow. With both half way at
 // once the dark side would light up, for `sun_penumbra.wesl` multiplies the one by the other. A
 // plant without a tag has the shadow alone.
+//
+// That is the lower byte of the tag. Above it stands how far the plant is in changing its form
+// (`changing.rs`): Bevy's level from -16 to 16 with `NO_LEVEL` added, or 0 for no change.
+const SHADOW_BITS: u32 = 0xffu;
+const CHANGE_SHIFT: u32 = 8u;
+const NO_LEVEL: i32 = 17;
 const PAINT_STEPS: u32 = 16u;
 // As many as the texels of Bevy's 4 by 4 dither.
 const MAP_STEPS: u32 = 16u;
@@ -414,7 +427,8 @@ fn leave_texels_empty(in: VertexOutput) {
     @if(BLENDED_SHADOW)
     pbr_functions::visibility_range_dither(in.position, in.visibility_range_dither);
     @if(THINNED_SHADOW) {
-        if is_thinned_away(in.position, mesh_functions::get_tag(in.instance_index)) {
+        let tag = mesh_functions::get_tag(in.instance_index) & SHADOW_BITS;
+        if is_thinned_away(in.position, tag) {
             discard;
         }
     }
@@ -495,7 +509,7 @@ fn vertex(vertex_in: Vertex) -> PlantVertexOutput {
     // A species without a crown has radii of 0.
     out.crown_radii = max(wind.crown_radii, vec3<f32>(0.001));
     out.in_crown = (resting - wind.crown_middle) / out.crown_radii;
-    let tag = mesh_functions::get_tag(vertex_in.instance_index);
+    let tag = mesh_functions::get_tag(vertex_in.instance_index) & SHADOW_BITS;
     out.own_shade_left = painted_share(tag);
     out.sun_way = select(vec2<f32>(0.0), vec2<f32>(wind.sun_to, wind.shade_from), tag > 0u);
     out.leaf_shadow_softness = wind.leaf_shadow_softness;
@@ -559,7 +573,9 @@ fn own_shade(in: PlantVertexOutput) -> f32 {
 }
 
 // The steps of Bevy's `pbr.wesl` in the main pass, with the own shade and the normals set before the
-// light. A test in shader_check.rs fails when that file changes.
+// light. A test in shader_check.rs fails when that file changes. A plant that Bevy leaves out of the
+// prepass, one with specular transmission, would lack the depth that this pass relies on:
+// planting.rs gives no plant any.
 @if(!PREPASS_PIPELINE)
 @fragment
 fn fragment(plant: PlantVertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {

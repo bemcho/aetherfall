@@ -66,6 +66,7 @@
 //!   rest: `VisibilityRange`, `ExtendedMaterial` and GPU preprocessing.
 
 mod casting;
+mod changing;
 mod far;
 #[cfg(test)]
 mod far_tests;
@@ -422,6 +423,7 @@ fn add_planting(app: &mut App) {
                 casting::cast_only_near_the_camera
                     .after(light_the_plants)
                     .before(AssetEventSystems),
+                changing::change_the_forms,
             )
                 .chain()
                 .in_set(GardenSwap)

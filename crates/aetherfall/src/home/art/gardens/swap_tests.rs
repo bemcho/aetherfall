@@ -33,8 +33,8 @@ use bevy::{
     image::{CompressedImageFormatSupport, CompressedImageFormats, ImageLoader},
     light::{EnvironmentMapLight, NotShadowCaster},
     mesh::{
-        Indices, MeshPlugin, MeshVertexBufferLayoutRef, MeshVertexBufferLayouts, PrimitiveTopology,
-        VertexAttributeValues, morph::MorphAttributes,
+        Indices, MeshPlugin, MeshTag, MeshVertexBufferLayoutRef, MeshVertexBufferLayouts,
+        PrimitiveTopology, VertexAttributeValues, morph::MorphAttributes,
     },
     pbr::{DistanceFog, ScreenSpaceAmbientOcclusion, gltf::standard_material_from_gltf_material},
     render::{camera::TemporalJitter, render_resource::TextureFormat, view::Msaa},
@@ -47,6 +47,8 @@ use gt_gpu::{PipelineBacklog, WarmUpRules};
 use serde_json::{Value, json};
 
 use super::{
+    casting::OWN_SHADE,
+    changing::ChangesInTime,
     layout::{Refusal, fixtures},
     planting::{GardenDecoration, SpeciesMeshes},
     swap::{CloseLoad, Fitted, GardenBytes},
@@ -1382,7 +1384,8 @@ fn close_meshes_asked_for(app: &App) -> Vec<String> {
 /// One planted mesh of a plant: its tier, the mesh and where it shows.
 type Level = (Tier, AssetId<Mesh>, VisibilityRange);
 
-/// The planted meshes of each plant, by the plant's id, nearest first.
+/// The planted meshes of each plant, by the plant's id, nearest first. Two that take turns are in
+/// range together, so the tiers tell the order.
 fn planted_levels(app: &mut App) -> BTreeMap<String, Vec<Level>> {
     let world = app.world_mut();
     let mut levels: BTreeMap<String, Vec<Level>> = BTreeMap::new();
@@ -1399,22 +1402,65 @@ fn planted_levels(app: &mut App) -> BTreeMap<String, Vec<Level>> {
             .push((tier, mesh.id(), range.clone()));
     }
     for of_one_plant in levels.values_mut() {
-        of_one_plant.sort_by(|(.., a), (.., b)| a.end_margin.start.total_cmp(&b.end_margin.start));
+        of_one_plant
+            .sort_by_key(|(tier, ..)| Tier::EVERY_FORM.iter().position(|form| form == tier));
     }
     levels
 }
 
+/// The plants whose close mesh and next one take turns, by the plant's id. Of each pair one mesh is
+/// shown whole and the other hidden, whatever the camera does: no camera moves here.
+fn plants_that_take_turns(app: &mut App, when: &str) -> BTreeSet<String> {
+    let world = app.world_mut();
+    let mut pairs: BTreeMap<String, Vec<(ChangesInTime, bool, u32)>> = BTreeMap::new();
+    let mut changing = world.query::<(
+        &GardenDecoration,
+        &ChangesInTime,
+        &Visibility,
+        Option<&MeshTag>,
+    )>();
+    for (decoration, change, visibility, tag) in changing.iter(world) {
+        if change.takes_turns() {
+            let (id, _) = decoration.0.split_once(' ').expect("`<id> <tier>`");
+            let is_shown = *visibility != Visibility::Hidden;
+            let tag = tag.map_or(0, |tag| tag.value);
+            pairs
+                .entry(id.to_owned())
+                .or_default()
+                .push((*change, is_shown, tag));
+        }
+    }
+    for (id, pair) in &pairs {
+        let [(one, one_shown, one_tag), (other, other_shown, other_tag)] = pair[..] else {
+            panic!("{when}: {id} has {} meshes that take turns", pair.len());
+        };
+        assert!(one.takes_turns_with(&other), "{when}: {id}");
+        assert!(one_shown != other_shown, "{when}: {id} shows both or none");
+        assert!(one_tag.max(other_tag) <= OWN_SHADE, "{when}: {id} is mixed");
+    }
+    pairs.into_keys().collect()
+}
+
 /// Every fixture plant draws from the camera to where it vanishes with meshes that were asked for
-/// and are here, each range beginning where the one before ends, and with a close mesh just if its
-/// species is in `close`.
+/// and are here, and with a close mesh just if its species is in `close`. Each range begins where
+/// the one before ends, save for a close mesh and the next one that take turns: they are in range
+/// together and one of them is shown.
 fn assert_every_plant_is_drawn_whole(app: &mut App, close: &[&str], when: &str) {
     let levels = planted_levels(app);
+    let take_turns = plants_that_take_turns(app, when);
     assert_eq!(levels.len(), fixtures::PLANTS.len(), "{when}");
     for (id, species, ..) in fixtures::PLANTS {
         let of_one_plant = &levels[id];
         assert_eq!(of_one_plant[0].2.start_margin, 0.0..0.0, "{when}: {id}");
         for pair in of_one_plant.windows(2) {
-            assert_eq!(pair[0].2.end_margin, pair[1].2.start_margin, "{when}: {id}");
+            if pair[0].0 == Tier::Close && take_turns.contains(id) {
+                assert!(
+                    pair[0].2 == pair[1].2,
+                    "{when}: {id} takes turns in one range"
+                );
+            } else {
+                assert_eq!(pair[0].2.end_margin, pair[1].2.start_margin, "{when}: {id}");
+            }
         }
         assert_eq!(
             of_one_plant.iter().any(|(tier, ..)| *tier == Tier::Close),
