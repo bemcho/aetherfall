@@ -175,9 +175,18 @@ struct Crown {
     shade_from: f32,
 }
 
+/// Both shapes of the holm oak have one crown in their models' units: the city's stretching makes the
+/// one upright and the other broad.
+const HOLM_OAK: Crown = Crown {
+    middle: Vec3::new(-0.047, 0.505, -0.077),
+    radii: Vec3::new(0.696, 0.575, 0.796),
+    sun_to: 0.138,
+    shade_from: 0.716,
+};
+
 /// The trees whose dark side can be seen from where they throw no shadow. The numbers are fitted to
 /// the shadow map's shade on the trees as the city stretches them.
-const CROWNS: [(&str, Crown); 3] = [
+const CROWNS: [(&str, Crown); 4] = [
     (
         "cypress",
         Crown {
@@ -187,15 +196,8 @@ const CROWNS: [(&str, Crown); 3] = [
             shade_from: 0.372,
         },
     ),
-    (
-        "holm-oak",
-        Crown {
-            middle: Vec3::new(-0.047, 0.505, -0.077),
-            radii: Vec3::new(0.696, 0.575, 0.796),
-            sun_to: 0.138,
-            shade_from: 0.716,
-        },
-    ),
+    ("holm-oak", HOLM_OAK),
+    ("holm-oak-wide", HOLM_OAK),
     (
         "shrub-tall",
         Crown {
@@ -295,16 +297,17 @@ fn leave_the_depth_to_the_prepass(
     descriptor: &mut RenderPipelineDescriptor,
     mesh_key: MeshPipelineKey,
 ) {
-    let draws_the_light = !descriptor
-        .vertex
-        .shader_defs
-        .contains(&"PREPASS_PIPELINE".into());
-    if draws_the_light
+    if !defines(descriptor, "PREPASS_PIPELINE")
         && mesh_key.contains(MeshPipelineKey::DEPTH_PREPASS)
         && let Some(depth) = &mut descriptor.depth_stencil
     {
         depth.depth_write_enabled = Some(false);
     }
+}
+
+/// Whether the pipeline's vertex stage is built with the shader def `name`.
+fn defines(descriptor: &RenderPipelineDescriptor, name: &'static str) -> bool {
+    descriptor.vertex.shader_defs.contains(&name.into())
 }
 
 /// The fragment stages that the gardens add to Bevy's pipelines.
@@ -332,11 +335,9 @@ fn add_the_gardens_stages(
 /// then fail its depth test wherever it discarded the nearer mesh: holes in the crossfade band.
 /// With the normal or motion prepass Bevy's own fragment dithers (`PREPASS_FRAGMENT`).
 fn dither_the_depth_prepass(descriptor: &mut RenderPipelineDescriptor, mesh_key: MeshPipelineKey) {
-    let vertex = &descriptor.vertex;
-    let defines = |name: &'static str| vertex.shader_defs.contains(&name.into());
     if !mesh_key.contains(MeshPipelineKey::VISIBILITY_RANGE_DITHER)
-        || !defines("PREPASS_PIPELINE")
-        || defines("PREPASS_FRAGMENT")
+        || !defines(descriptor, "PREPASS_PIPELINE")
+        || defines(descriptor, "PREPASS_FRAGMENT")
     {
         return;
     }
@@ -806,6 +807,15 @@ mod tests {
                 "{turn} {stretch}: {way}, {model}"
             );
         }
+    }
+
+    #[test]
+    fn both_shapes_of_the_holm_oak_are_shaded_by_one_crown() {
+        let plain = WindUniform::new(1.0, BREEZE);
+        let [upright, broad] =
+            ["holm-oak", "holm-oak-wide"].map(|species| plain.with_crown_of(species));
+        assert_eq!(upright, broad);
+        assert_ne!(upright, plain);
     }
 
     #[test]

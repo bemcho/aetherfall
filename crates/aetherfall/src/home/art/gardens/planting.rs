@@ -454,6 +454,9 @@ pub(super) fn adopt_surfaces(
             material.base.diffuse_transmission = meshes.leaf_light;
             // Both sides of a leaf lie at one place, where one look at the sun does for both.
             material.base.thickness = 0.0;
+            // Bevy leaves a surface that one sees through out of the depth prepass, and behind that
+            // the light pass writes no depth (`wind.rs`): such a plant would have none.
+            material.base.specular_transmission = 0.0;
             meshes.full_glow = surface.emissive;
             meshes.adopted = true;
         }
@@ -879,6 +882,36 @@ mod tests {
     };
     use super::*;
     use crate::tests::Scratch;
+
+    #[test]
+    fn no_plant_wears_a_surface_that_one_sees_through() {
+        let mut surfaces = Assets::<StandardMaterial>::default();
+        let mut materials = Assets::<GardenMaterial>::default();
+        let wind = WindUniform::new(1.0, GardenChoice::Ultra.breeze());
+        let glass = StandardMaterial {
+            specular_transmission: 0.8,
+            ..default()
+        };
+        let meshes = SpeciesMeshes {
+            mesh: Handle::default(),
+            surface: surfaces.add(glass),
+            material: materials.add(species_material("olive", wind, Handle::default())),
+            leaf_light: 0.0,
+            full_glow: LinearRgba::BLACK,
+            adopted: false,
+        };
+        let plant = meshes.material.clone();
+        let mut species = GardenSpecies(BTreeMap::from([(
+            (Tier::Close, "olive".to_owned()),
+            meshes,
+        )]));
+
+        adopt_surfaces(&mut species, &surfaces, &mut materials);
+
+        assert!(species.0.values().all(|meshes| meshes.adopted));
+        let worn = &materials.get(&plant).expect("the plant's material").base;
+        assert_eq!(worn.specular_transmission.to_bits(), 0.0_f32.to_bits());
+    }
 
     #[test]
     fn a_plant_is_ranged_with_a_close_mesh_only_where_its_species_has_one() {
