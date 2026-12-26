@@ -33,6 +33,7 @@ pub mod figures;
 #[path = "life.rs"]
 pub mod life;
 
+use actors::{HomeCamera, holds_some_of, picture_of};
 use figures::ResidentRules;
 use life::{
     Activity, Headcount, LifeState, Role, StreetLife, Walker, WalkerId, crew_member, crew_state,
@@ -76,6 +77,31 @@ pub struct HallWalker {
 /// Seconds of Home walking time since this visit to Home began.
 #[derive(Resource, Default)]
 pub struct WalkClock(pub f32);
+
+/// Who takes less of the picture's height than this is too small for their coming or going to be
+/// seen: 16 points of 1440, a person of 1.75 m from 190 real metres on. The whole city is seen from farther,
+/// with everybody in the picture, and there the crowd has to follow the hour.
+const LEAST_SEEN_SHARE: f32 = 1.0 / 90.0;
+
+/// Whether each party of the street life shows, by its number. Empty until the first are chosen.
+#[derive(Resource, Default)]
+struct ShownParties(Vec<bool>);
+
+impl ShownParties {
+    /// Shows the parties that are `due` and hides the others. One that is `seen` stays as it is, so
+    /// that nobody appears or vanishes before the eye. Before the first choice nobody is seen.
+    fn choose(&mut self, due: Vec<bool>, seen: &[bool]) {
+        if self.0.is_empty() {
+            self.0 = due;
+            return;
+        }
+        for ((shows, due), &is_seen) in self.0.iter_mut().zip(due).zip(seen) {
+            if !is_seen {
+                *shows = due;
+            }
+        }
+    }
+}
 
 /// The meshes the walkers share, and one cloak for each of `table.ron`'s `faction_colours`.
 #[derive(Resource)]
@@ -146,7 +172,10 @@ pub fn add_walkers(app: &mut App) {
                 advance_walk_clock
                     .run_if(pause_closed)
                     .run_if(settings_closed()),
-                (place_street_walkers, place_hall_walkers),
+                (
+                    (choose_shown_parties, place_street_walkers).chain(),
+                    place_hall_walkers,
+                ),
             )
                 .chain()
                 .in_set(HomeSystems::Sync)
@@ -186,6 +215,7 @@ fn spawn_walkers(
     let assets = WalkerAssets::new(table, &mut meshes, &mut materials);
     // Each visit starts its own walk clock, so it replays the same.
     commands.insert_resource(WalkClock::default());
+    commands.insert_resource(ShownParties::default());
     let street_life = walking_ways(table, &residents.berth)
         .map_err(|error| format!("no ways to walk, nobody spawned: {error}"))
         .and_then(|ways| {
@@ -275,11 +305,46 @@ fn walking_pace(game: &HomeGame) -> f32 {
     }
 }
 
-fn place_street_walkers(
-    clock: Res<WalkClock>,
+/// Asks the last picture, with everybody where they stood in it.
+fn choose_shown_parties(
     game: Res<HomeGame>,
     look: Res<HomeLook>,
     residents: Res<ResidentRules>,
+    streets: Res<StreetLife>,
+    cameras: HomeCamera,
+    walkers: Query<(&Walker, &Transform), With<StreetWalker>>,
+    mut parties: ResMut<ShownParties>,
+) {
+    let people = visible_walkers(
+        &residents.crowding(look.table.walkers.ramp_ticks),
+        game.sim.phase(),
+        tick_of_day(game.sim.tick()),
+    );
+    let due: Vec<bool> = streets.parties_among(people).collect();
+    let mut seen = vec![false; due.len()];
+    if let Ok((camera, eye)) = cameras.single() {
+        let picture = picture_of(camera, eye);
+        for (walker, transform) in &walkers {
+            let feet = transform.translation;
+            let share = share_of_picture(camera, eye.translation(), feet, walker.height_m);
+            if share >= LEAST_SEEN_SHARE && holds_some_of(&picture, feet, walker.height_m) {
+                seen[streets.party_of(walker.id)] = true;
+            }
+        }
+    }
+    parties.choose(due, &seen);
+}
+
+/// How much of the picture's height somebody `height_m` tall takes with their feet at `feet`.
+fn share_of_picture(camera: &Camera, eye: Vec3, feet: Vec3, height_m: f32) -> f32 {
+    let picture_heights_per_m_at_1_m = camera.clip_from_view().y_axis.y / 2.0;
+    height_m * picture_heights_per_m_at_1_m / eye.distance(feet)
+}
+
+fn place_street_walkers(
+    clock: Res<WalkClock>,
+    look: Res<HomeLook>,
+    parties: Res<ShownParties>,
     mut streets: ResMut<StreetLife>,
     mut walkers: Query<
         (&Walker, &mut LifeState, &mut Transform, &mut Visibility),
@@ -287,11 +352,6 @@ fn place_street_walkers(
     >,
 ) {
     let table = &look.table;
-    let shown = visible_walkers(
-        &residents.crowding(table.walkers.ramp_ticks),
-        game.sim.phase(),
-        tick_of_day(game.sim.tick()),
-    );
     streets.advance(clock.0);
     for (walker, mut state, mut transform, mut visibility) in &mut walkers {
         let moment = streets.moment(walker.id, clock.0);
@@ -307,7 +367,7 @@ fn place_street_walkers(
             .step_height_m(moment.at)
             .map_or(altitude, |height_m| table.root_height_m() + height_m);
         let is_out = moment.state.activity != Activity::Inside;
-        visibility.set_if_neq(shown_if(is_out && streets.is_among(walker.id, shown)));
+        visibility.set_if_neq(shown_if(is_out && parties.0[streets.party_of(walker.id)]));
         let stood = stood_at(*transform, moment.at, altitude).with_rotation(facing(moment.facing));
         transform.set_if_neq(stood);
     }
@@ -432,7 +492,7 @@ fn sides<const N: usize>(base: [Vec3; N], apex: Vec3) -> [[Vec3; 3]; N] {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
+    use std::collections::{BTreeMap, HashSet};
 
     use af_home::{
         ledger::{Away, AwayReason},
@@ -441,12 +501,14 @@ mod tests {
         testkit::{from_state, home, start_day1, state_of},
     };
 
+    use bevy::camera::CameraProjection;
     use gt_settings::SettingsOpen;
 
-    use super::*;
+    use super::{life::MAX_GROUP, *};
     use crate::{
         home::{
-            ground::StreetGrid, home_app_mounting, live_home_app, reach_tick, scene::StairSegment,
+            crowd::PhaseCounts, ground::StreetGrid, home_app_mounting, live_home_app, reach_tick,
+            scene::StairSegment,
         },
         tests::Scratch,
     };
@@ -519,6 +581,20 @@ mod tests {
             .filter(|(walker, _)| is_person(walker));
         let shown = people.filter(|(_, visibility)| *visibility == Visibility::Inherited);
         shown.count()
+    }
+
+    /// Parties show as a whole, so there may be a few people more than are due.
+    fn assert_shown_people(app: &mut App, due: u16) {
+        let shown = shown_people(app);
+        let least = usize::from(due);
+        assert!(
+            (least..least + MAX_GROUP).contains(&shown),
+            "{shown} for {due}"
+        );
+    }
+
+    fn streets(app: &App) -> &StreetLife {
+        app.world().resource::<StreetLife>()
     }
 
     fn hall_visibilities(app: &mut App, bench: BenchId) -> Vec<Visibility> {
@@ -774,7 +850,7 @@ mod tests {
         );
         // The crew does not turn up on the streets instead.
         let shown = due(&app);
-        assert_eq!(shown_people(&mut app), usize::from(shown));
+        assert_shown_people(&mut app, shown);
         let is_of_a_household = |(walker, _): &(Walker, _)| walker.household.is_some();
         assert!(street(&mut app).iter().all(is_of_a_household));
     }
@@ -785,16 +861,11 @@ mod tests {
         app.update();
         let shown = due(&app);
         assert!((1..60).contains(&shown));
-        assert_eq!(shown_people(&mut app), usize::from(shown));
-        let walkers = street(&mut app);
-        for (walker, visibility) in &walkers {
-            let (owner, _) = walkers
-                .iter()
-                .find(|(other, _)| other.household == walker.household)
-                .unwrap();
-            let shows_with = if is_person(walker) { walker } else { owner };
-            let expected = shown_if(shows_with.id.0 < shown);
-            assert_eq!(*visibility, expected, "{walker:?}");
+        assert_shown_people(&mut app, shown);
+        let due: Vec<bool> = streets(&app).parties_among(shown).collect();
+        for (walker, visibility) in street(&mut app) {
+            let expected = shown_if(due[streets(&app).party_of(walker.id)]);
+            assert_eq!(visibility, expected, "{walker:?}");
         }
     }
 
@@ -805,7 +876,156 @@ mod tests {
         // Dawn shows all 60, Work 900 thousandths of them.
         for (tick, people) in [(59, 60), (60, 60), (70, 57), (80, 54)] {
             reach_tick(&mut app, tick);
-            assert_eq!(shown_people(&mut app), people, "at tick {tick}");
+            assert_eq!(due(&app), people, "at tick {tick}");
+            assert_shown_people(&mut app, people);
+        }
+    }
+
+    /// The place of the walker with the most others within 20 m.
+    fn most_crowded_place(app: &mut App) -> Vec3 {
+        let feet: Vec<Vec3> = feet_of_the_street(app).into_values().collect();
+        let near = |at: &Vec3| {
+            feet.iter()
+                .filter(|other| at.distance(**other) < 20.0)
+                .count()
+        };
+        *feet.iter().max_by_key(|at| near(at)).unwrap()
+    }
+
+    /// An eye `back_m` south of the most crowded place and 10 m over it, looking north.
+    fn eye_behind_them(app: &mut App, back_m: f32) -> Entity {
+        let place = most_crowded_place(app);
+        let mut camera = Camera::default();
+        camera.computed.clip_from_view = PerspectiveProjection::default().get_clip_from_view();
+        let at = Transform::from_translation(place + Vec3::new(0.0, 10.0, back_m));
+        let eye = (HomeScene, Camera3d::default(), camera, at);
+        let world = app.world_mut();
+        world.spawn((eye, GlobalTransform::from(at))).id()
+    }
+
+    fn feet_of_the_street(app: &mut App) -> BTreeMap<u16, Vec3> {
+        let world = app.world_mut();
+        let mut walkers = world.query_filtered::<(&Walker, &Transform), With<StreetWalker>>();
+        let feet = walkers.iter(world);
+        feet.map(|(walker, at)| (walker.id.0, at.translation))
+            .collect()
+    }
+
+    /// Whether the picture of `eye` holds the feet, the middle or the head of a grown person at
+    /// `feet`: asked of the picture's own edges, not of the walkers' rule.
+    fn is_in_picture(app: &App, eye: Entity, feet: Vec3) -> bool {
+        let world = app.world();
+        let camera = world.get::<Camera>(eye).unwrap();
+        let from_world = world.get::<GlobalTransform>(eye).unwrap().to_matrix();
+        let clip_from_world = camera.clip_from_view() * from_world.inverse();
+        [0.0, 1.0, 2.0].into_iter().any(|up_m| {
+            let at = clip_from_world * (feet + Vec3::Y * up_m).extend(1.0);
+            at.w > 0.0 && at.x.abs() <= at.w && at.y.abs() <= at.w
+        })
+    }
+
+    /// Plays `updates` frames, after each of which `eye` turns by `turn`, and says how many walkers
+    /// appeared or vanished. Nobody did so in the picture before or in the one after, as the eye
+    /// turns in the game too: between the walkers' choice and the drawing. No party did so in part.
+    fn changes_while_watching(app: &mut App, eye: Entity, turn: f32, updates: usize) -> usize {
+        let mut changes = 0;
+        for _ in 0..updates {
+            let stood = feet_of_the_street(app);
+            let before = street(app);
+            app.update();
+            let mut shows = BTreeMap::new();
+            let mut changed = Vec::new();
+            for ((walker, was), (_, is)) in before.into_iter().zip(street(app)) {
+                let party = streets(app).party_of(walker.id);
+                assert_eq!(*shows.entry(party).or_insert(is), is, "a part of {party}");
+                if was != is {
+                    changed.push(walker.id.0);
+                }
+            }
+            assert_unseen(app, eye, &stood, &changed);
+            turn_eye(app, eye, turn);
+            let stands = feet_of_the_street(app);
+            assert_unseen(app, eye, &stands, &changed);
+            changes += changed.len();
+        }
+        changes
+    }
+
+    fn assert_unseen(app: &App, eye: Entity, feet: &BTreeMap<u16, Vec3>, walkers: &[u16]) {
+        const SURELY_SEEN_WITHIN_M: f32 = 100.0;
+        let from = app.world().get::<Transform>(eye).unwrap().translation;
+        for id in walkers {
+            let is_near = from.distance(feet[id]) < SURELY_SEEN_WITHIN_M;
+            let is_seen = is_near && is_in_picture(app, eye, feet[id]);
+            assert!(!is_seen, "walker {id} in the picture");
+        }
+    }
+
+    fn turn_eye(app: &mut App, eye: Entity, turn: f32) {
+        let mut at = *app.world().get::<Transform>(eye).unwrap();
+        at.rotate_y(turn);
+        app.world_mut()
+            .entity_mut(eye)
+            .insert((at, GlobalTransform::from(at)));
+    }
+
+    /// How many walkers do not show as they would if nobody saw them, with `due` people due.
+    fn kept_as_they_were(app: &mut App, due: u16) -> usize {
+        let is_due: Vec<bool> = streets(app).parties_among(due).collect();
+        let walkers = street(app).into_iter();
+        let kept = walkers.filter(|(walker, visibility)| {
+            *visibility != shown_if(is_due[streets(app).party_of(walker.id)])
+        });
+        kept.count()
+    }
+
+    /// The same thousandths of the people are due in every phase.
+    fn set_shares(app: &mut App, share_pm: u16) {
+        app.world_mut().resource_mut::<ResidentRules>().visible = PhaseCounts {
+            dawn_pm: share_pm,
+            work_pm: share_pm,
+            commons_pm: share_pm,
+            night_pm: share_pm,
+        };
+    }
+
+    #[test]
+    fn before_an_eye_far_away_the_crowd_follows_the_hour() {
+        let mut app = day_one_app();
+        let eye = eye_behind_them(&mut app, 600.0);
+        for share_pm in [1000, 200] {
+            set_shares(&mut app, share_pm);
+            app.update();
+            let due = due(&app);
+            assert_shown_people(&mut app, due);
+        }
+        let feet = feet_of_the_street(&mut app);
+        let in_picture = feet.values().filter(|&&at| is_in_picture(&app, eye, at));
+        assert!(in_picture.count() > feet.len() / 3, "an eye that sees them");
+    }
+
+    #[test]
+    fn nobody_appears_or_vanishes_in_the_picture_and_no_party_in_part() {
+        const FULL_TURN_UPDATES: usize = 360;
+        let mut app = day_one_app();
+        let eye = eye_behind_them(&mut app, 40.0);
+        app.update();
+        set_speed(&mut app, HomeSpeed::One);
+        // First more people are due, then fewer, whatever the phase.
+        for share_pm in [1000, 200] {
+            set_shares(&mut app, share_pm);
+            let outside = changes_while_watching(&mut app, eye, 0.0, 1);
+            assert!(outside > 0, "nobody outside the picture changed");
+            let due = due(&app);
+            assert!(kept_as_they_were(&mut app, due) > 0, "nobody seen was kept");
+
+            let turn = TAU / FULL_TURN_UPDATES as f32;
+            changes_while_watching(&mut app, eye, turn, FULL_TURN_UPDATES);
+            assert_eq!(
+                kept_as_they_were(&mut app, due),
+                0,
+                "still kept after a turn"
+            );
         }
     }
 
