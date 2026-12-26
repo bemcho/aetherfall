@@ -1708,15 +1708,6 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
 - **Found:** 24/12/2026, agent2. `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/r8e/pairs/FLECK-parted.jpg`.
 - **Suggested fix:** a normal offset by the face's own slope, or no smoothing over such creases.
 
-## A map shared by many city parts is counted once for each part
-
-- **What and how it shows:** the template's loader adds all pictures of a part to its size, so a shared map counts for
-  every part that names it (rc-14: 207 MB for a file of 1.5 MB). With pictures at one a second its books said 22.1 of
-  13.2 GB while the driver counted 2.0. In a quick start it stays hidden.
-- **Where:** `gt_stream`, `plugin/residency.rs`, `model_bytes`; cure ready on the template branch
-  `shared-maps-count-once` (b631b1be), then a new pin here.
-- **Found:** 24/12/2026, agent2. `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/r8e/green-zoom/log-dark-screen.txt`.
-
 ## An island's name jumps 5 px when its squad is selected, in some starts only
 
 - **What and how it shows:** battle, Vigil walk, 55 m, 720x400, 2x: the squad's chip moves 5 px down on selection; the
