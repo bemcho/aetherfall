@@ -25,8 +25,8 @@ import numpy as np
 from scipy.spatial import ConvexHull
 
 from check_city_buildings import accessor, matrix_in_part, node_matrix, nodes_above, placed
-from check_city_full_release import (PLACEMENT, RC_REGISTER, SUMS, decode, glb_chunks, load,
-                                     require)
+from check_city_full_release import (BEHIND_THE_GATE, GROUPS_IN_THE_ROOMS, IN_THE_ROOMS, PLACEMENT,
+                                     RC_REGISTER, SUMS, decode, glb_chunks, load, mesh_indices, require)
 
 PARTS = ("weigh-house", "meridian-great-doors", "great-stair", "infill")
 # The liked front, and the glass that the drawn hall stands behind. The backs of its gates belong in
@@ -48,8 +48,6 @@ HALL_NORTH = -39.2
 GARDENS = "gardens"
 GARDEN_LAYOUT = "garden-layout.json"
 GARDEN_SUBTRACTIONS = "subtractions.json"
-BEHIND_THE_GATE = " | behind the gate"
-IN_THE_ROOMS = " | in the rooms"
 THROUGH_THE_FRONT = " | cut at the glass"
 WIDTHS = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
 NUMBERS = {5121: "u1", 5123: "<u2", 5125: "<u4", 5126: "<f4"}
@@ -241,7 +239,7 @@ def regroup(raw, name, translation, rooms):
     """The part with its stone in the rooms under nodes of their own, and how many triangles moved."""
     model = Model(raw, name)
     doc = model.doc
-    require(not any(node.get("name", "").endswith((BEHIND_THE_GATE, IN_THE_ROOMS)) for node in doc["nodes"]),
+    require(not any(node.get("name", "").endswith(GROUPS_IN_THE_ROOMS) for node in doc["nodes"]),
             f"{name} is already grouped")
     above, matrices = nodes_above(doc), [node_matrix(node) for node in doc["nodes"]]
     holders = [node.get("mesh") for node in doc["nodes"]]
@@ -306,18 +304,25 @@ def write_new(path, raw):
     os.replace(fresh, path)
 
 
+def triangles_in(raw, name):
+    return mesh_indices(glb_chunks(raw, name)[0]) // 3
+
+
 def renew_books(city, files):
     """The placement, the register and the sums name the new `files` (path in the city: bytes).
 
     Returns the old and the new digest of the register, which names the city."""
     digests = {name: digest_of(raw) for name, raw in files.items()}
+    counts = {name: triangles_in(raw, name) for name, raw in files.items()}
     before = digest_of(load(city / RC_REGISTER))
     for book in (PLACEMENT, RC_REGISTER):
         rows = decode(load(city / book))
         for part in rows["parts"]:
             name = "modules/detail/" + Path(part["detail"]["file"]).name
             if name in files:
-                part["detail"].update(sha256=digests[name], bytes=len(files[name]))
+                part["detail"].update(sha256=digests[name], bytes=len(files[name]), triangles=counts[name])
+        if book == RC_REGISTER:
+            rows["placement_sha256"] = digests[PLACEMENT]
         raw = (json.dumps(rows, indent=2) + "\n").encode()
         write_new(city / book, raw)
         digests[book] = digest_of(raw)

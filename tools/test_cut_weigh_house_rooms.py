@@ -107,7 +107,7 @@ class Rooms(unittest.TestCase):
             name.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(raw)
         row = dict(id=part, translation=HOUSE_AT, detail=dict(
-            file=f"../modules/detail/{part}.glb", bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest()))
+            file=f"../modules/detail/{part}.glb", triangles=0, bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest()))
         for name in (PLACEMENT, RC_REGISTER):
             (self.city / name).write_text(json.dumps(dict(parts=[row]), indent=2) + "\n")
         files = [PLACEMENT, RC_REGISTER, f"modules/detail/{part}.glb"]
@@ -225,6 +225,14 @@ class Rooms(unittest.TestCase):
         after = glb_chunks(path.read_bytes(), path.name)[0]["meshes"][0]["primitives"][0]["attributes"]
         self.assertEqual(after, before)
 
+    def test_the_books_count_the_triangles_of_a_cut(self):
+        crossing, outside = [(0, 60, -12), (0, 60, -5), (0, 61, -5)], upright(0, 60, 5)
+        self.install(house_model({"Travertine": [crossing, outside]}))
+        rooms.main([str(self.city), str(self.walking), "--part", "weigh-house"])
+        for name in (PLACEMENT, RC_REGISTER):
+            detail = json.loads((self.city / name).read_text())["parts"][0]["detail"]
+            self.assertEqual(detail["triangles"], 3 + 1)
+
     def test_the_books_name_the_new_file(self):
         path = self.install(house_model({"Travertine": [upright(0, 60, -20), upright(0, 60, 5)]}))
         rooms.main([str(self.city), str(self.walking), "--part", "weigh-house"])
@@ -232,6 +240,8 @@ class Rooms(unittest.TestCase):
         for name in (PLACEMENT, RC_REGISTER):
             detail = json.loads((self.city / name).read_text())["parts"][0]["detail"]
             self.assertEqual((detail["bytes"], detail["sha256"]), (len(raw), hashlib.sha256(raw).hexdigest()))
+        placement = hashlib.sha256((self.city / PLACEMENT).read_bytes()).hexdigest()
+        self.assertEqual(json.loads((self.city / RC_REGISTER).read_text())["placement_sha256"], placement)
         for line in (self.city / "SHA256SUMS").read_text().splitlines():
             digest, name = line.split("  ")
             self.assertEqual(digest, hashlib.sha256((self.city / name).read_bytes()).hexdigest(), name)
