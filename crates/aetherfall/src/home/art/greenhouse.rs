@@ -1,0 +1,329 @@
+//! The greenhouse a built Garden shelf shows, from a folder of its own beside the city's.
+//!
+//! - **The way back.** Whatever is missing or wrong, the grey box of `views.rs` stands as before,
+//!   with one line in the log. The game never stops for the house.
+//! - **When.** Its files are checked, off the main thread, once a shelf stands placed or built, so
+//!   the house is ready days before it is built. It loads only when the city's own picture is
+//!   complete.
+//! - **`gt_stream`** loads it within the graphics card's budget. The house is asked for as standing
+//!   [`BEHIND_THE_CITY_M`] away and the city's parts as showing, so on a full card the house goes
+//!   and never a part of the city, which would end the city.
+//! - **Every Plot shows the same model.** A second house costs drawing and next to no memory.
+//! - **Stone, metal and lamps** dress by the names of the maps and materials, like the city's.
+//! - **`gt_*`.** Loading is `gt_stream`'s. The template has no levels by distance (`levels.rs`).
+
+mod files;
+
+use std::path::PathBuf;
+
+use bevy::{
+    prelude::*,
+    tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
+    world_serialization::WorldAsset,
+};
+use gt_stream::{StreamSystems, StreamedModels};
+
+pub(crate) use self::files::Extent;
+use self::files::{CheckedHouse, HouseProblem, check_house};
+use super::{
+    city::{self, GREENHOUSE_SOURCE, folder_of_this_launch, greenhouse_folder},
+    levels::{Family, Level},
+};
+use crate::{
+    AppState,
+    home::{
+        HomeSystems,
+        driver::{HomeGame, HomeLook},
+        layout::{Place, TableLayout},
+    },
+};
+
+/// The SHA-256 of the installed house's `house.json`. None until a house is delivered: then every
+/// built shelf is a grey box, and nothing is looked for.
+const INSTALLED_LIST: Option<&str> = None;
+/// Any distance over 0 puts the house behind every part of the city.
+const BEHIND_THE_CITY_M: f32 = 1.0;
+
+/// Its pieces. Each switches by itself, like the stair lanterns and tall windows of their size.
+pub(super) const FAMILY: Family = Family {
+    prefix: "greenhouse-",
+    meshes: &[
+        ("column-near", Level::Near),
+        ("column-middle", Level::Middle),
+        ("column-far", Level::Far),
+        ("rib-near", Level::Near),
+        ("rib-middle", Level::Middle),
+        ("rib-far", Level::Far),
+        ("lamp-near", Level::Near),
+        ("lamp-middle", Level::Middle),
+        ("lamp-far", Level::Far),
+        ("stair-post-near", Level::Near),
+        ("stair-post-middle", Level::Middle),
+        ("stair-post-far", Level::Far),
+        ("finial-near", Level::Near),
+        ("finial-middle", Level::Middle),
+        ("finial-far", Level::Far),
+        ("door-near", Level::Near),
+        ("door-middle", Level::Middle),
+        ("door-far", Level::Far),
+        ("beams-all", Level::Every),
+        ("glass-all", Level::Every),
+        ("bars-all", Level::Every),
+        ("walls-all", Level::Every),
+        ("treads-all", Level::Every),
+        ("paving-all", Level::Every),
+    ],
+    middle_from_m: 45.0,
+    far_from_m: 160.0,
+};
+
+/// What a Garden shelf shows of the house now.
+#[derive(Resource, Clone, Debug, Default, PartialEq)]
+pub(crate) struct ShownHouse {
+    /// How far it reaches, once its files are known to be right.
+    extent: Option<Extent>,
+    /// The model, while all of it is on the graphics card.
+    model: Option<Handle<WorldAsset>>,
+}
+
+impl ShownHouse {
+    /// The model that stands on a Plot whose shelf is built; without one the grey box stands.
+    pub(in crate::home) fn model(&self) -> Option<&Handle<WorldAsset>> {
+        self.model.as_ref()
+    }
+
+    /// How far a built shelf reaches: the house, or the grey box in its place.
+    pub(crate) fn built_extent(&self, table: &TableLayout) -> Extent {
+        let house = self.extent.filter(|_| self.model.is_some());
+        house.unwrap_or_else(|| Extent::of_box(table.shelf_box_m))
+    }
+
+    /// How far a placed shelf is going to reach.
+    pub(in crate::home) fn placed_extent(&self, table: &TableLayout) -> Extent {
+        self.extent
+            .unwrap_or_else(|| Extent::of_box(table.shelf_box_m))
+    }
+
+    #[cfg(test)]
+    pub(in crate::home) fn made(extent: Extent, model: Option<Handle<WorldAsset>>) -> Self {
+        Self {
+            extent: Some(extent),
+            model,
+        }
+    }
+}
+
+/// Where a delivered house lies and what it must be.
+#[derive(Clone, Debug)]
+struct Delivery {
+    folder: PathBuf,
+    city: PathBuf,
+    list_pin: &'static str,
+}
+
+impl Delivery {
+    fn of_this_launch() -> Option<Self> {
+        let list_pin = INSTALLED_LIST?;
+        let city = folder_of_this_launch().ok()?;
+        Some(Self {
+            folder: greenhouse_folder(&city),
+            city,
+            list_pin,
+        })
+    }
+}
+
+/// The house's files, as far as they are known.
+#[derive(Resource)]
+enum Greenhouse {
+    /// Not asked for yet, as no shelf stands.
+    Delivered(Delivery),
+    Checking(Task<Result<CheckedHouse, HouseProblem>>),
+    Checked {
+        path: &'static str,
+        extent: Extent,
+    },
+    /// None was delivered, or what was is wrong: until the game starts again.
+    Unavailable,
+}
+
+pub(in crate::home) fn add(app: &mut App) {
+    add_house_of(app, Delivery::of_this_launch());
+}
+
+fn add_house_of(app: &mut App, delivery: Option<Delivery>) {
+    app.init_resource::<ShownHouse>()
+        .insert_resource(delivery.map_or(Greenhouse::Unavailable, Greenhouse::Delivered))
+        .add_systems(
+            Update,
+            (
+                check_the_house.run_if(a_shelf_stands),
+                finish_the_check,
+                note_what_shows,
+            )
+                .chain()
+                .before(HomeSystems::Sync)
+                .run_if(in_state(AppState::Home)),
+        )
+        .add_systems(
+            Last,
+            want_the_house
+                .run_if(resource_exists::<StreamedModels>)
+                .run_if(a_shelf_stands)
+                .run_if(city::own_picture_complete)
+                .before(StreamSystems),
+        );
+}
+
+fn a_shelf_stands(game: Option<Res<HomeGame>>) -> bool {
+    game.is_some_and(|game| !game.sim.ledger().shelves.is_empty())
+}
+
+fn check_the_house(look: Res<HomeLook>, mut house: ResMut<Greenhouse>) {
+    let Greenhouse::Delivered(delivery) = &*house else {
+        return;
+    };
+    let Delivery {
+        folder,
+        city,
+        list_pin,
+    } = delivery.clone();
+    let plot_m = smallest_plot_m(&look.table);
+    *house = Greenhouse::Checking(
+        AsyncComputeTaskPool::get()
+            .spawn(async move { check_house(&folder, &city, list_pin, plot_m) }),
+    );
+}
+
+/// East by south: a house that fits here fits on every Plot.
+fn smallest_plot_m(table: &TableLayout) -> [f32; 2] {
+    table
+        .places
+        .iter()
+        .filter(|box_| matches!(box_.place, Place::Plot(_)))
+        .map(|box_| [box_.size_m[0] as f32, box_.size_m[1] as f32])
+        .fold([f32::MAX; 2], |least, plot| {
+            [least[0].min(plot[0]), least[1].min(plot[1])]
+        })
+}
+
+fn finish_the_check(mut house: ResMut<Greenhouse>, models: Option<ResMut<StreamedModels>>) {
+    let Greenhouse::Checking(check) = &mut *house else {
+        return;
+    };
+    let Some(checked) = block_on(poll_once(check)) else {
+        return;
+    };
+    *house = match checked {
+        Ok(checked) => {
+            let path = format!("{GREENHOUSE_SOURCE}://{}", checked.model);
+            let path: &'static str = Box::leak(path.into_boxed_str());
+            if let Some(mut models) = models {
+                models.estimate(path, checked.bytes);
+            }
+            Greenhouse::Checked {
+                path,
+                extent: checked.extent,
+            }
+        }
+        Err(problem) => {
+            warn!("Home: greenhouse unavailable, its grey box stands: {problem}");
+            Greenhouse::Unavailable
+        }
+    };
+}
+
+fn want_the_house(house: Res<Greenhouse>, mut models: ResMut<StreamedModels>) {
+    if let Greenhouse::Checked { path, .. } = *house {
+        models.want(path, BEHIND_THE_CITY_M);
+    }
+}
+
+fn note_what_shows(
+    house: Res<Greenhouse>,
+    models: Option<Res<StreamedModels>>,
+    mut shown: ResMut<ShownHouse>,
+) {
+    let now = match *house {
+        Greenhouse::Checked { path, extent } => ShownHouse {
+            extent: Some(extent),
+            model: models.and_then(|models| models.scene(path)),
+        },
+        _ => ShownHouse::default(),
+    };
+    shown.set_if_neq(now);
+}
+
+#[cfg(test)]
+mod tests {
+    use af_home::{command::HomeAction, ids::PlotId, sim::HomeSim, testkit};
+
+    use super::{files::fixtures::MadeHouse, *};
+    use crate::home::home_app_mounting;
+
+    fn month_with_a_placed_shelf() -> HomeSim {
+        let mut sim = testkit::home();
+        testkit::dismiss_start_card(&mut sim);
+        testkit::act(&mut sim, HomeAction::PlaceShelf { plot: PlotId(0) });
+        sim
+    }
+
+    fn app_with(made: &MadeHouse, list_pin: String, sim: HomeSim) -> App {
+        let delivery = Delivery {
+            folder: made.folder(),
+            city: made.city(),
+            list_pin: list_pin.leak(),
+        };
+        home_app_mounting(sim, |app| add_house_of(app, Some(delivery)))
+    }
+
+    /// Runs the app until the check, on its own thread, has said something.
+    fn finish_checking(app: &mut App) {
+        for _ in 0..10_000 {
+            app.update();
+            let house = app.world().resource::<Greenhouse>();
+            if matches!(house, Greenhouse::Checked { .. } | Greenhouse::Unavailable) {
+                return;
+            }
+            std::thread::yield_now();
+        }
+        panic!("the check did not end");
+    }
+
+    #[test]
+    fn nothing_is_looked_for_while_no_shelf_stands() {
+        let made = MadeHouse::new("greenhouse-idle");
+        let mut app = app_with(&made, made.deliver(), testkit::home());
+        app.update();
+        assert!(matches!(
+            app.world().resource::<Greenhouse>(),
+            Greenhouse::Delivered(_)
+        ));
+    }
+
+    #[test]
+    fn a_placed_shelf_has_the_house_checked_and_reaches_as_far() {
+        let made = MadeHouse::new("greenhouse-placed");
+        let mut app = app_with(&made, made.deliver(), month_with_a_placed_shelf());
+        finish_checking(&mut app);
+        app.update();
+        let table = &app.world().resource::<HomeLook>().table;
+        let shown = app.world().resource::<ShownHouse>();
+        assert_eq!(shown.placed_extent(table).south_m, 16.0);
+        assert_eq!(
+            shown.built_extent(table),
+            Extent::of_box(table.shelf_box_m),
+            "the box stands until the model is there"
+        );
+    }
+
+    #[test]
+    fn a_wrong_house_leaves_the_grey_box() {
+        let made = MadeHouse::new("greenhouse-wrong");
+        made.deliver();
+        let mut app = app_with(&made, "another pin".into(), month_with_a_placed_shelf());
+        finish_checking(&mut app);
+        app.update();
+        assert_eq!(*app.world().resource::<ShownHouse>(), ShownHouse::default());
+    }
+}

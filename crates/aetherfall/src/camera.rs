@@ -17,7 +17,7 @@ use gt_settings::{Actions, Dialog, ReduceMotion, settings_closed};
 use crate::convert::mix;
 use crate::driver::{LookAt, Match};
 use crate::home::{
-    HomeMode,
+    HomeMode, ShownHouse,
     cover_map::{self, CoverMap, HeightMap},
     driver::{HomeGame, HomeLook},
     layout::{Roof, TableLayout},
@@ -277,6 +277,7 @@ pub(crate) fn add_camera(app: &mut App, no_edge_pan: bool) {
     }
     app.insert_resource(CameraBounds::strait())
         .init_resource::<CoverMap>()
+        .init_resource::<ShownHouse>()
         .add_message::<LookAt>();
     app.add_systems(
         OnEnter(AppState::Match),
@@ -711,18 +712,21 @@ struct HomeSolids<'w> {
     look: Res<'w, HomeLook>,
     cover: Res<'w, CoverMap>,
     game: Option<Res<'w, HomeGame>>,
+    house: Res<'w, ShownHouse>,
     mode: Res<'w, HomeMode>,
 }
 
 impl HomeSolids<'_> {
     /// The roofs of the built Garden shelves. The Rock City view shows none (`art/city/hide.rs`).
     fn shelf_roofs(&self) -> Vec<Roof> {
+        let table = &self.look.table;
+        let extent = self.house.built_extent(table);
         self.game
             .iter()
             .filter(|_| *self.mode != HomeMode::RockCity)
             .flat_map(|game| &game.sim.ledger().shelves)
             .filter(|shelf| shelf.built)
-            .map(|shelf| self.look.table.built_shelf_roof(shelf.plot))
+            .map(|shelf| table.built_shelf_roof(shelf.plot, extent))
             .collect()
     }
 }
@@ -2971,6 +2975,19 @@ mod tests {
             let mut app = framed_home_app(&scratch);
             let over = eye_with_a_built_shelf(&mut app, HomeMode::Live, LOW_30, PLOT);
             assert!((over.eye.translation.y - (1_609.0 + ROOF_CLEARANCE_M)).abs() < 1e-3);
+        }
+
+        #[test]
+        fn a_shelf_that_is_only_placed_holds_no_eye() {
+            let scratch = Scratch::new("camera-eye-shelf-placed");
+            let mut app = walled_app(&scratch, &[FAR_OFF]);
+            let mut month = home();
+            dismiss_start_card(&mut month);
+            act(&mut month, HomeAction::PlaceShelf { plot: PlotId(0) });
+            assert!(!month.ledger().shelves[0].built);
+            app.world_mut().resource_mut::<HomeGame>().sim = month;
+            stand_the_eye(&mut app, LOW_30, PLOT);
+            assert_eq!(shot(&mut app).risen_m(), 0.0);
         }
 
         #[test]

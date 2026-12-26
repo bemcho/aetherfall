@@ -22,7 +22,7 @@ use std::{
 use bevy::{
     asset::{
         AssetPath, LoadState, RenderAssetUsages,
-        io::{AssetSourceBuilder, file::FileAssetReader},
+        io::{AssetSourceBuilder, AssetSourceId, file::FileAssetReader},
     },
     ecs::system::SystemParam,
     gltf::DefaultGltfImageSampler,
@@ -38,8 +38,8 @@ use bevy::{
 use gt_gpu::{PipelineBacklog, PipelineBacklogPlugin, WarmUp, WarmUpRules};
 use gt_stream::{StreamPlugin, StreamedModels, recover_from_out_of_memory};
 
-pub(super) use self::files::CityProblem;
 use self::files::{Bounds, CityPart, MapFormat, SharedMap};
+pub(super) use self::files::{CityProblem, check_folder, check_payload, read_json};
 pub(in crate::home) use self::hide::LiveLabel;
 // For the agent playtest's walk systems in `home::input`, outside `art`.
 pub(in crate::home) use super::water::toggle_water_for_timing;
@@ -135,6 +135,10 @@ pub(super) const SOURCE: &str = "city";
 pub(super) const GARDENS_SOURCE: &str = "gardens";
 /// The gardens release's folder beside the city folder.
 pub(super) const GARDENS_FOLDER: &str = "gardens";
+/// The asset source the greenhouse's files load from, rooted at its folder.
+pub(super) const GREENHOUSE_SOURCE: &str = "greenhouse";
+/// The greenhouse's folder beside the city folder.
+const GREENHOUSE_FOLDER: &str = "greenhouse";
 /// The log line a walk waits for.
 const SHOWN_LINE: &str = "New Rock City shown";
 /// Logged when the city shows without waiting longer for the rest of its first picture.
@@ -173,14 +177,15 @@ impl CityLocation {
     }
 }
 
-/// Registers the city's folder, and the gardens folder beside it, as asset sources. It must run
-/// before `DefaultPlugins`, which build the sources once. Without the city folder there is no
-/// source and no new city.
+/// Registers the city's folder, and the gardens' and the greenhouse's beside it, as asset sources.
+/// It must run before `DefaultPlugins`, which build the sources once. Without the city folder there
+/// is no source and no new city.
 pub(in crate::home) fn register_source(app: &mut App) {
     let location = CityLocation::discover();
     if let Ok(folder) = &location.art {
         register_folder(app, SOURCE, folder.clone());
         register_folder(app, GARDENS_SOURCE, gardens_folder(folder));
+        register_folder(app, GREENHOUSE_SOURCE, greenhouse_folder(folder));
     }
     app.insert_resource(location);
 }
@@ -203,6 +208,11 @@ pub(super) fn folder_of_this_launch() -> Result<PathBuf, CityProblem> {
 /// The gardens release's folder, which stands beside the city folder.
 pub(super) fn gardens_folder(city: &Path) -> PathBuf {
     city.with_file_name(GARDENS_FOLDER)
+}
+
+/// The greenhouse's folder, which stands beside the city folder.
+pub(super) fn greenhouse_folder(city: &Path) -> PathBuf {
+    city.with_file_name(GREENHOUSE_FOLDER)
 }
 
 /// The SHA-256 of the installed city's part register, which names the city a release fits.
@@ -1091,8 +1101,14 @@ fn want_the_drawn_parts(city: Res<NewCity>, mut models: ResMut<StreamedModels>) 
     }
 }
 
+/// The asset at `path`: in the city's folder, unless the path names a source itself.
 fn city_asset(path: &'static str) -> AssetPath<'static> {
-    AssetPath::from(path).with_source(SOURCE)
+    let asset = AssetPath::from(path);
+    if matches!(asset.source(), AssetSourceId::Default) {
+        asset.with_source(SOURCE)
+    } else {
+        asset
+    }
 }
 
 fn streaming(city: Res<NewCity>) -> bool {
@@ -1518,6 +1534,18 @@ pub(in crate::home) mod stand_in {
 }
 
 /// Here and not in `tests`: what the gardens rely on to know the city they were fitted to.
+#[cfg(test)]
+mod asset_path_tests {
+    use super::*;
+
+    #[test]
+    fn a_path_that_names_its_own_source_keeps_it() {
+        let source_of = |path| city_asset(path).source().to_string();
+        assert_eq!(source_of("modules/detail/island.glb"), "city");
+        assert_eq!(source_of("greenhouse://level-1.glb"), "greenhouse");
+    }
+}
+
 #[cfg(test)]
 mod digest_tests {
     use super::*;

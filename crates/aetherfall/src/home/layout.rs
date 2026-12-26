@@ -22,6 +22,7 @@ use std::{
 };
 
 use super::{
+    Extent,
     crowd::{Streets, TICKS_PER_PHASE, WalkerRules},
     ground::StreetGrid,
     walkers::life::{LifeRules, MIN_STAGE_M, play_spots},
@@ -520,17 +521,28 @@ impl TableLayout {
             .chain(self.city_roofs.iter().copied())
     }
 
-    /// The roof of the Garden shelf that stands built on `plot`.
-    pub fn built_shelf_roof(&self, plot: PlotId) -> Roof {
+    /// The roof of what stands built on `plot`, which reaches as far as `extent`.
+    pub(crate) fn built_shelf_roof(&self, plot: PlotId, extent: Extent) -> Roof {
         let place = Place::Plot(plot);
         let box_ = self.place_box(place);
-        let [width, depth, height] = self.shelf_box_m;
+        let [east, south] = box_.centre_m.map(|metres| i64::from(metres) * 2);
+        // A footprint counts in half metres; a wall between two of them takes the outer one.
+        let doubled = |metres: f32| (metres * 2.0).ceil() as i64;
         let foot_alt_m = self.roof_alt_m(box_);
         Roof {
             place: Some(place),
-            footprint: Footprint::centred(box_.centre_m, [width, depth]),
+            footprint: Footprint {
+                min: [
+                    east - doubled(extent.west_m),
+                    south - doubled(extent.north_m),
+                ],
+                max: [
+                    east + doubled(extent.east_m),
+                    south + doubled(extent.south_m),
+                ],
+            },
             foot_alt_m,
-            alt_m: foot_alt_m + height as f32,
+            alt_m: foot_alt_m + extent.height_m,
         }
     }
 
@@ -1599,11 +1611,18 @@ mod tests {
 
     #[test]
     fn a_built_shelf_stands_on_its_plot_with_its_own_walls() {
-        // The Plot is 60 by 40 by 1 m, the shelf on it 40 by 20 by 8 m.
-        let roof = builtin_table().built_shelf_roof(PlotId(0));
-        assert_eq!([roof.foot_alt_m, roof.alt_m], [1_601.0, 1_609.0]);
-        assert_eq!(roof.outside_m([-220.0, 320.0]), 0.0);
-        assert_eq!(roof.outside_m([-223.0, 316.0]), 5.0);
+        // The Plot is 60 by 40 by 1 m round (-200, 330).
+        let house = Extent {
+            west_m: 19.9,
+            north_m: 4.0,
+            east_m: 19.9,
+            south_m: 16.0,
+            height_m: 8.5,
+        };
+        let roof = builtin_table().built_shelf_roof(PlotId(0), house);
+        assert_eq!([roof.foot_alt_m, roof.alt_m], [1_601.0, 1_609.5]);
+        assert_eq!(roof.outside_m([-220.0, 346.0]), 0.0);
+        assert_eq!(roof.outside_m([-223.0, 322.0]), 5.0);
     }
 
     #[test]
