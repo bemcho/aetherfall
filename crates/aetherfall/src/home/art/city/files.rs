@@ -321,7 +321,7 @@ pub(super) fn check_fixture(folder: &Path) -> Result<Vec<CityPart>, CityProblem>
     check_parts(folder, placement, register)
 }
 
-fn check_folder(folder: &Path) -> Result<(), CityProblem> {
+pub(in crate::home::art) fn check_folder(folder: &Path) -> Result<(), CityProblem> {
     if !folder.is_dir() {
         return Err(CityProblem::MissingFolder(folder.to_owned()));
     }
@@ -380,7 +380,7 @@ fn check_parts(
     Ok(parts)
 }
 
-fn read_json<T: DeserializeOwned>(
+pub(in crate::home::art) fn read_json<T: DeserializeOwned>(
     folder: &Path,
     file: &'static str,
     pin: Option<&str>,
@@ -432,7 +432,12 @@ fn path_in_folder(file: &str) -> Result<String, CityProblem> {
 }
 
 /// Checks the file `file` under the city folder against its registered size and SHA-256.
-fn check_payload(folder: &Path, file: &str, bytes: u64, sha256: &str) -> Result<(), CityProblem> {
+pub(in crate::home::art) fn check_payload(
+    folder: &Path,
+    file: &str,
+    bytes: u64,
+    sha256: &str,
+) -> Result<(), CityProblem> {
     let path = folder.join(file);
     let changed = |what| CityProblem::ChangedFile {
         path: file.to_owned(),

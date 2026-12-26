@@ -20,6 +20,7 @@ use super::{
 use crate::{
     camera::{CameraBounds, FocusAlt},
     home::{
+        art::greenhouse,
         art::water::{CityFlow, FlowMaterial, FlowShaderReport, FlowShaderWatch, FlowWater},
         driver::{HomeGame, HomeSpeed, build_home},
         ground::StreetGrid,
@@ -1173,6 +1174,25 @@ fn the_return_from_battle_is_covered_until_the_new_city_stands_again() {
     assert_eq!(placed(&mut app).len(), PARTS.len());
 }
 
+/// A model beside the city's parts, as the greenhouse is.
+const HOUSE: &str = "greenhouse://level-1.glb";
+
+#[test]
+fn a_house_that_never_arrives_does_not_keep_the_city_from_returning() {
+    let scratch = Scratch::new("city-return-slow-house");
+    let mut app = shown_city(&scratch);
+    let mut models = app.world_mut().resource_mut::<StreamedModels>();
+    models.want(HOUSE, 1.0);
+    assert_eq!(models.plan(0.0).load, [HOUSE]);
+    assert!(!models.settled(), "the house is on its way for good");
+    app.world_mut().run_system_cached(hide_root).unwrap();
+    app.world_mut().run_system_cached(warm_on_return).unwrap();
+
+    run(&mut app, 12);
+
+    assert!(city(&app).shows());
+}
+
 fn assert_return_frame_is_covered(app: &mut App, frame: usize) {
     assert_no_half_city(app, &format!("return frame {frame}"));
     assert_eq!(
@@ -1295,6 +1315,26 @@ fn a_shown_city_keeps_every_part_when_the_drivers_budget_falls() {
         city(&app).failure
     );
     assert_eq!(root_visibility(&mut app), Some(Visibility::Visible));
+}
+
+#[test]
+fn a_falling_budget_takes_the_greenhouse_and_no_part_of_the_city() {
+    let scratch = Scratch::new("city-budget-house");
+    let mut app = shown_under_gt_stream(&scratch);
+    greenhouse::stand_in::ask_for(&mut app, HOUSE);
+    app.world_mut()
+        .resource_mut::<StreamedModels>()
+        .insert_resident(HOUSE, Handle::default());
+    let stands = |app: &App| {
+        let models = app.world().resource::<StreamedModels>();
+        models.scene(HOUSE).is_some()
+    };
+
+    take_the_room_away(&mut app);
+    assert!(stands(&app), "it stands while there is room");
+
+    assert_no_part_leaves(&mut app);
+    assert!(!stands(&app), "it made way");
 }
 
 #[test]

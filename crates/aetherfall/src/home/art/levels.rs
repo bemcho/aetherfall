@@ -1,7 +1,7 @@
 //! The levels of what stands in the city many times over or is finely made, such as lanterns, windows,
 //! roofs, kerbs, the bays of the north arcade, the wheels of the engine halls, the planets, the top and
-//! the front of the Weigh House and the compass on the vault's roof: which mesh draws at which camera
-//! distance.
+//! the front of the Weigh House, the compass on the vault's roof and the greenhouse's pieces: which
+//! mesh draws at which camera distance.
 //!
 //! - **What.** A [`Family`] is one thing in several meshes (near, middle, far, and what always
 //!   draws), all at the same spot. A mesh is known by the name its model gives it; a number at the
@@ -29,12 +29,12 @@ use bevy::{
 };
 
 use super::{
-    arcade_bays, barrel_roofs, flywheels, house_domes, kerbs, lanterns, orbit_rails, planets, sun,
-    vault_compass, weigh_house_front, weigh_house_top, windows,
+    arcade_bays, barrel_roofs, flywheels, greenhouse, house_domes, kerbs, lanterns, orbit_rails,
+    planets, sun, vault_compass, weigh_house_front, weigh_house_top, windows,
 };
 
 /// Everything in the city that has levels.
-const FAMILIES: [&Family; 15] = [
+const FAMILIES: [&Family; 16] = [
     &lanterns::FAMILY,
     &windows::FAMILY,
     &barrel_roofs::FAMILY,
@@ -50,6 +50,7 @@ const FAMILIES: [&Family; 15] = [
     &weigh_house_front::FAMILY,
     &arcade_bays::FAMILY,
     &vault_compass::FAMILY,
+    &greenhouse::FAMILY,
 ];
 /// Sizes are told apart by hundredths: a turned node's size reads a little differently from node
 /// to node, and Bevy keeps every distinct range for good.
@@ -84,9 +85,22 @@ struct UnknownLevel;
 impl Family {
     /// What a mesh of this name draws; none for a mesh of another family or of none.
     fn level_of(&self, mesh_name: &str) -> Option<Result<Level, UnknownLevel>> {
+        mesh_name.strip_prefix(self.prefix)?;
+        Some(
+            self.known(mesh_name)
+                .map(|(_, level)| level)
+                .ok_or(UnknownLevel),
+        )
+    }
+
+    /// Which of the family's meshes a mesh of this name is, by the name the family knows it by.
+    pub(super) fn mesh_called(&self, mesh_name: &str) -> Option<&'static str> {
+        self.known(mesh_name).map(|(name, _)| name)
+    }
+
+    fn known(&self, mesh_name: &str) -> Option<(&'static str, Level)> {
         let rest = without_number(mesh_name.strip_prefix(self.prefix)?);
-        let known = self.meshes.iter().find(|(name, _)| *name == rest);
-        Some(known.map(|&(_, level)| level).ok_or(UnknownLevel))
+        self.meshes.iter().find(|(name, _)| *name == rest).copied()
     }
 
     /// The range in which `level` shows for one `size` times the full one.
@@ -201,8 +215,9 @@ mod tests {
     const FRONT: &Family = &weigh_house_front::FAMILY;
     const BAY: &Family = &arcade_bays::FAMILY;
     const COMPASS: &Family = &vault_compass::FAMILY;
+    const HOUSE: &Family = &greenhouse::FAMILY;
     /// Every mesh with levels as the city's models name it, told here once more on its own.
-    const CITY_MESHES: [(&str, &Family, Level); 47] = [
+    const CITY_MESHES: [(&str, &Family, Level); 54] = [
         ("stair-lantern-near", LANTERN, Level::Near),
         ("stair-lantern-middle", LANTERN, Level::Middle),
         ("stair-lantern-far", LANTERN, Level::Far),
@@ -250,6 +265,13 @@ mod tests {
         ("vault-compass-near", COMPASS, Level::Near),
         ("vault-compass-middle", COMPASS, Level::Middle),
         ("vault-compass-far", COMPASS, Level::Far),
+        ("greenhouse-column-near-7", HOUSE, Level::Near),
+        ("greenhouse-rib-middle", HOUSE, Level::Middle),
+        ("greenhouse-lamp-far", HOUSE, Level::Far),
+        ("greenhouse-stair-post-near", HOUSE, Level::Near),
+        ("greenhouse-finial-far", HOUSE, Level::Far),
+        ("greenhouse-door-middle", HOUSE, Level::Middle),
+        ("greenhouse-glass-all", HOUSE, Level::Every),
     ];
 
     const LEVELS: [Level; 3] = [Level::Near, Level::Middle, Level::Far];

@@ -16,6 +16,7 @@ mod art {
     mod flywheels;
     pub(super) mod gardens;
     pub(super) mod glow;
+    pub(crate) mod greenhouse;
     pub(super) mod hall_lights;
     mod house_domes;
     mod kerbs;
@@ -88,6 +89,7 @@ pub(crate) mod travel;
 mod views;
 
 pub(crate) use self::art::glow::TableLight;
+pub(crate) use self::art::greenhouse::{Extent, ShownHouse};
 use art::city::LiveLabel;
 
 mod browser;
@@ -380,6 +382,7 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     art::city::add(app);
     art::city::add_names(app);
     art::gardens::add(app);
+    art::greenhouse::add(app);
     art::look::add(app);
     cover_map::add(app);
     sun_shadows::add(app);
