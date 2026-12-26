@@ -791,7 +791,7 @@ impl TableLayout {
         Ok(())
     }
 
-    fn plots(&self) -> impl Iterator<Item = &PlaceBox> {
+    pub(super) fn plots(&self) -> impl Iterator<Item = &PlaceBox> {
         self.places
             .iter()
             .filter(|box_| matches!(box_.place, Place::Plot(_)))

@@ -85,16 +85,22 @@ struct UnknownLevel;
 impl Family {
     /// What a mesh of this name draws; none for a mesh of another family or of none.
     fn level_of(&self, mesh_name: &str) -> Option<Result<Level, UnknownLevel>> {
-        let rest = without_number(mesh_name.strip_prefix(self.prefix)?);
-        let known = self.meshes.iter().find(|(name, _)| *name == rest);
-        Some(known.map(|&(_, level)| level).ok_or(UnknownLevel))
+        mesh_name.strip_prefix(self.prefix)?;
+        Some(
+            self.known(mesh_name)
+                .map(|(_, level)| level)
+                .ok_or(UnknownLevel),
+        )
     }
 
     /// Which of the family's meshes a mesh of this name is, by the name the family knows it by.
     pub(super) fn mesh_called(&self, mesh_name: &str) -> Option<&'static str> {
+        self.known(mesh_name).map(|(name, _)| name)
+    }
+
+    fn known(&self, mesh_name: &str) -> Option<(&'static str, Level)> {
         let rest = without_number(mesh_name.strip_prefix(self.prefix)?);
-        let known = self.meshes.iter().find(|(name, _)| *name == rest);
-        known.map(|&(name, _)| name)
+        self.meshes.iter().find(|(name, _)| *name == rest).copied()
     }
 
     /// The range in which `level` shows for one `size` times the full one.
@@ -209,8 +215,8 @@ mod tests {
     const FRONT: &Family = &weigh_house_front::FAMILY;
     const BAY: &Family = &arcade_bays::FAMILY;
     const COMPASS: &Family = &vault_compass::FAMILY;
-    /// Every mesh with levels as the city's models name it, told here once more on its own.
     const HOUSE: &Family = &greenhouse::FAMILY;
+    /// Every mesh with levels as the city's models name it, told here once more on its own.
     const CITY_MESHES: [(&str, &Family, Level); 54] = [
         ("stair-lantern-near", LANTERN, Level::Near),
         ("stair-lantern-middle", LANTERN, Level::Middle),

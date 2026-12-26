@@ -234,7 +234,10 @@ pub struct ShelfLabel;
 /// The shelf views and the house the Table shows now; the shelves are drawn again only when these
 /// change.
 #[derive(Resource, Default)]
-struct ShownShelves(Vec<ShelfView>, ShownHouse);
+struct ShownShelves {
+    views: Vec<ShelfView>,
+    house: ShownHouse,
+}
 
 /// Draws the ledger's shelves on entering Home and again whenever their views change.
 fn add_shelf_views(app: &mut App) {
@@ -261,7 +264,7 @@ fn add_shelf_views(app: &mut App) {
 
 /// The shelves drawn before despawned with the scene, so a new entry draws them all.
 fn forget_shown_shelves(mut shown: ResMut<ShownShelves>) {
-    shown.0.clear();
+    shown.views.clear();
 }
 
 fn show_shelves(
@@ -272,9 +275,12 @@ fn show_shelves(
     mut painter: ShelfPainter,
 ) {
     let views = shelf_views(&game.sim, &look.text);
-    if views != shown.0 || *house != shown.1 {
+    if views != shown.views || *house != shown.house {
         painter.paint(&look.table, &views, &house);
-        *shown = ShownShelves(views, house.clone());
+        *shown = ShownShelves {
+            views,
+            house: house.clone(),
+        };
     }
 }
 

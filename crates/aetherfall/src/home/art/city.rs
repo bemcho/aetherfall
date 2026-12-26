@@ -349,7 +349,8 @@ pub(crate) struct NewCity {
 struct Progress {
     missing: usize,
     first_missing: Option<&'static str>,
-    /// `StreamedModels::settled`, which is also true after a failure or a part that did not fit.
+    /// `has_what_it_streams`, which is also true after a failure or a part that did not fit, and
+    /// every part there is placed.
     settled: bool,
     pipelines_waiting: usize,
     /// The release's flowing water, which must stand bound before the city shows.
@@ -489,6 +490,12 @@ impl NewCity {
             self.phase,
             Phase::Warming(_) | Phase::Holding(_) | Phase::Shown
         )
+    }
+
+    /// Whether everything asked of the card is there. The city warms up only with all its parts on
+    /// the card, so what still loads then is not the city's (the greenhouse) and must not fail it.
+    fn has_what_it_streams(&self, models: &StreamedModels) -> bool {
+        matches!(self.phase, Phase::Warming(_)) || models.settled()
     }
 
     /// Every part, shader and sheet of water of the city's own is ready.
@@ -1460,7 +1467,8 @@ fn stream_city(
             }
         }
     }
-    let settled = models.settled() && (missing > 0 || instances.complete(city.parts.len()));
+    let settled =
+        city.has_what_it_streams(&models) && (missing > 0 || instances.complete(city.parts.len()));
     let flow = city.flow_progress(&water);
     let waiting = backlog.pending();
     city.advance(
@@ -1533,7 +1541,6 @@ pub(in crate::home) mod stand_in {
     }
 }
 
-/// Here and not in `tests`: what the gardens rely on to know the city they were fitted to.
 #[cfg(test)]
 mod asset_path_tests {
     use super::*;
@@ -1552,6 +1559,7 @@ mod asset_path_tests {
     }
 }
 
+/// Here and not in `tests`: what the gardens rely on to know the city they were fitted to.
 #[cfg(test)]
 mod digest_tests {
     use super::*;

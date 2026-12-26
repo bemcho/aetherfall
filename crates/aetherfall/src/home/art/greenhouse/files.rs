@@ -3,7 +3,11 @@
 //! `house.json` names every other file with its size and SHA-256, and its own SHA-256 stands in the
 //! code. The first fault found is the answer: the house is whole, or the grey box stands.
 
-use std::{collections::BTreeSet, fmt, fs, path::Path};
+use std::{
+    collections::BTreeSet,
+    fmt, fs,
+    path::{Component, Path},
+};
 
 use bevy::{gltf::gltf, math::Vec3};
 use serde::Deserialize;
@@ -156,9 +160,11 @@ pub(super) fn check_house(
     }
     let payloads = || house.maps.iter().chain([&house.model]);
     for payload in payloads() {
+        check_stays_inside(&payload.file)?;
         check_payload(folder, &payload.file, payload.bytes, &payload.sha256)?;
     }
     let model = read_model(&folder.join(&house.model.file))?;
+    check_whole(&model)?;
     check_maps(&model, &house.maps, city)?;
     check_meshes(&model)?;
     check_lamps(&model, house.lamps)?;
@@ -167,6 +173,29 @@ pub(super) fn check_house(
         model: house.model.file.clone(),
         extent: house.extent,
     })
+}
+
+/// A listed file lies in the house's own folder: Bevy loads nothing from outside it.
+fn check_stays_inside(file: &str) -> Result<(), CityProblem> {
+    let mut steps = Path::new(file).components();
+    if !file.is_empty() && steps.all(|step| matches!(step, Component::Normal(_))) {
+        Ok(())
+    } else {
+        Err(CityProblem::UnsafePath(file.to_owned()))
+    }
+}
+
+/// The model has a scene to show, and its shapes are inside the file whose sum was checked.
+fn check_whole(model: &gltf::Document) -> Result<(), HouseProblem> {
+    let broken = |reason: &str| Err(HouseProblem::BrokenModel(reason.to_owned()));
+    if model.scenes().len() == 0 {
+        return broken("it has no scene");
+    }
+    let is_inside = |buffer: gltf::Buffer| matches!(buffer.source(), gltf::buffer::Source::Bin);
+    if !model.buffers().all(is_inside) {
+        return broken("its shapes lie in another file");
+    }
+    Ok(())
 }
 
 fn read_model(file: &Path) -> Result<gltf::Document, HouseProblem> {
@@ -195,10 +224,11 @@ fn check_maps(model: &gltf::Document, own: &[Payload], city: &Path) -> Result<()
     Ok(())
 }
 
-/// Every mesh is one the game draws at a known distance, and none lacks its other forms.
+/// Every placed mesh is one the game draws at a known distance, and none lacks its other forms.
 fn check_meshes(model: &gltf::Document) -> Result<(), HouseProblem> {
     let drawn = model
-        .meshes()
+        .nodes()
+        .filter_map(|node| node.mesh())
         .map(|mesh| {
             let name = mesh.name().unwrap_or("without a name");
             FAMILY
@@ -276,8 +306,11 @@ pub(super) mod fixtures {
                     "meshes": forms.map(|form| {
                         json!({"name": format!("greenhouse-{form}"), "primitives": []})
                     }),
-                    "nodes": [{"name": "greenhouse-lamp-near-1"},
-                              {"name": "greenhouse-lamp-near-2"}],
+                    "nodes": [{"name": "greenhouse-lamp-near-1", "mesh": 0},
+                              {"name": "greenhouse-lamp-near-2", "mesh": 1},
+                              {"mesh": 2},
+                              {"mesh": 3}],
+                    "scenes": [{"nodes": [0, 1, 2, 3]}],
                 }),
             };
             fs::create_dir_all(made.folder().join("maps")).unwrap();
@@ -417,6 +450,44 @@ mod tests {
             house.check(&house.deliver()),
             Err(HouseProblem::UnknownMesh("greenhouse-chimney-near".into()))
         );
+    }
+
+    #[test]
+    fn a_form_that_stands_nowhere_is_missing() {
+        let mut house = MadeHouse::new("greenhouse-unplaced");
+        house.model["nodes"][2] = json!({});
+        assert_eq!(
+            house.check(&house.deliver()),
+            Err(HouseProblem::FormMissing("column-far".into()))
+        );
+    }
+
+    #[test]
+    fn a_model_without_a_scene_or_with_shapes_elsewhere_is_refused() {
+        let mut house = MadeHouse::new("greenhouse-whole");
+        house.model["buffers"] = json!([{"uri": "shapes.bin", "byteLength": 4}]);
+        assert_eq!(
+            house.check(&house.deliver()),
+            Err(HouseProblem::BrokenModel(
+                "its shapes lie in another file".into()
+            ))
+        );
+        house.model["scenes"] = json!([]);
+        assert_eq!(
+            house.check(&house.deliver()),
+            Err(HouseProblem::BrokenModel("it has no scene".into()))
+        );
+    }
+
+    #[test]
+    fn a_listed_file_outside_the_folder_is_refused() {
+        for file in ["../city/parts.json", "/etc/hostname", ""] {
+            assert_eq!(
+                check_stays_inside(file),
+                Err(CityProblem::UnsafePath(file.into()))
+            );
+        }
+        assert_eq!(check_stays_inside("maps/column-colour.ktx2"), Ok(()));
     }
 
     #[test]

@@ -6,8 +6,9 @@
 //!   the house is ready days before it is built. It loads only when the city's own picture is
 //!   complete.
 //! - **`gt_stream`** loads it within the graphics card's budget. The house is asked for as standing
-//!   [`BEHIND_THE_CITY_M`] away and the city's parts as showing, so on a full card the house goes
-//!   and never a part of the city, which would end the city.
+//!   [`BEHIND_THE_CITY_M`] away and the city's parts as showing, so it loads behind them. When the
+//!   budget shrinks under what is on the card, nobody asks for the house, so it goes and never a
+//!   part of the city, which would end the city.
 //! - **Every Plot shows the same model.** A second house costs drawing and next to no memory.
 //! - **Stone, metal and lamps** dress by the names of the maps and materials, like the city's.
 //! - **`gt_*`.** Loading is `gt_stream`'s. The template has no levels by distance (`levels.rs`).
@@ -32,9 +33,9 @@ use super::{
 use crate::{
     AppState,
     home::{
-        HomeSystems,
+        HomeMode, HomeSystems,
         driver::{HomeGame, HomeLook},
-        layout::{Place, TableLayout},
+        layout::TableLayout,
     },
 };
 
@@ -157,7 +158,7 @@ fn add_house_of(app: &mut App, delivery: Option<Delivery>) {
         .add_systems(
             Update,
             (
-                check_the_house.run_if(a_shelf_stands),
+                check_the_house.run_if(a_shelf_shows),
                 finish_the_check,
                 note_what_shows,
             )
@@ -169,14 +170,16 @@ fn add_house_of(app: &mut App, delivery: Option<Delivery>) {
             Last,
             want_the_house
                 .run_if(resource_exists::<StreamedModels>)
-                .run_if(a_shelf_stands)
+                .run_if(a_shelf_shows)
                 .run_if(city::own_picture_complete)
                 .before(StreamSystems),
         );
 }
 
-fn a_shelf_stands(game: Option<Res<HomeGame>>) -> bool {
-    game.is_some_and(|game| !game.sim.ledger().shelves.is_empty())
+/// Rock City hides its shelves.
+fn a_shelf_shows(game: Option<Res<HomeGame>>, mode: Option<Res<HomeMode>>) -> bool {
+    let hidden = mode.is_some_and(|mode| *mode == HomeMode::RockCity);
+    !hidden && game.is_some_and(|game| !game.sim.ledger().shelves.is_empty())
 }
 
 fn check_the_house(look: Res<HomeLook>, mut house: ResMut<Greenhouse>) {
@@ -198,9 +201,7 @@ fn check_the_house(look: Res<HomeLook>, mut house: ResMut<Greenhouse>) {
 /// East by south: a house that fits here fits on every Plot.
 fn smallest_plot_m(table: &TableLayout) -> [f32; 2] {
     table
-        .places
-        .iter()
-        .filter(|box_| matches!(box_.place, Place::Plot(_)))
+        .plots()
         .map(|box_| [box_.size_m[0] as f32, box_.size_m[1] as f32])
         .fold([f32::MAX; 2], |least, plot| {
             [least[0].min(plot[0]), least[1].min(plot[1])]
@@ -233,7 +234,11 @@ fn finish_the_check(mut house: ResMut<Greenhouse>, models: Option<ResMut<Streame
     };
 }
 
+/// `gt_stream` drops only what nobody wants when the card holds more than its budget.
 fn want_the_house(house: Res<Greenhouse>, mut models: ResMut<StreamedModels>) {
+    if models.resident_bytes() > models.budget() {
+        return;
+    }
     if let Greenhouse::Checked { path, .. } = *house {
         models.want(path, BEHIND_THE_CITY_M);
     }
@@ -252,6 +257,20 @@ fn note_what_shows(
         _ => ShownHouse::default(),
     };
     shown.set_if_neq(now);
+}
+
+#[cfg(test)]
+pub(super) mod stand_in {
+    use super::*;
+
+    /// Asks for a checked house at `path` in every frame, as a standing shelf does.
+    pub(in crate::home::art) fn ask_for(app: &mut App, path: &'static str) {
+        app.insert_resource(Greenhouse::Checked {
+            path,
+            extent: Extent::of_box([40, 20, 8]),
+        })
+        .add_systems(Last, want_the_house.before(StreamSystems));
+    }
 }
 
 #[cfg(test)]
@@ -302,6 +321,18 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_looked_for_while_rock_city_hides_the_shelf() {
+        let made = MadeHouse::new("greenhouse-rock-city");
+        let mut app = app_with(&made, made.deliver(), month_with_a_placed_shelf());
+        app.insert_resource(HomeMode::RockCity);
+        app.update();
+        assert!(matches!(
+            app.world().resource::<Greenhouse>(),
+            Greenhouse::Delivered(_)
+        ));
+    }
+
+    #[test]
     fn a_placed_shelf_has_the_house_checked_and_reaches_as_far() {
         let made = MadeHouse::new("greenhouse-placed");
         let mut app = app_with(&made, made.deliver(), month_with_a_placed_shelf());
@@ -315,6 +346,21 @@ mod tests {
             Extent::of_box(table.shelf_box_m),
             "the box stands until the model is there"
         );
+    }
+
+    #[test]
+    fn a_checked_house_on_the_card_is_the_one_that_shows() {
+        let made = MadeHouse::new("greenhouse-shown");
+        let mut app = app_with(&made, made.deliver(), month_with_a_placed_shelf());
+        finish_checking(&mut app);
+        let mut models = StreamedModels::new(1 << 30);
+        models.insert_resident("greenhouse://level-1.glb", Handle::default());
+        app.insert_resource(models);
+        app.update();
+        let table = &app.world().resource::<HomeLook>().table;
+        let shown = app.world().resource::<ShownHouse>();
+        assert!(shown.model().is_some());
+        assert_eq!(shown.built_extent(table).south_m, 16.0);
     }
 
     #[test]
