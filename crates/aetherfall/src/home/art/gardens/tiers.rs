@@ -11,13 +11,14 @@
 //! Each switch and cull fades over a band around its distance, Bevy's dithered crossfade, so a
 //! camera resting on a threshold sees a steady blend instead of a mesh popping in and out. A cull
 //! fades over a tenth of its distance either way. A switch between two meshes fades over less
-//! ([`SWITCH_MARGIN`]). A plant's size is rounded up to a step of the square root of two, so the
-//! ranges are few (Bevy uploads each distinct range once) and a plant is never culled before its
-//! own cull size.
+//! ([`SWITCH_MARGIN`]), save where a quick change would show ([`SLOW_CHANGE_M`]). A plant's size is
+//! rounded up to a step of the square root of two, so the ranges are few (Bevy uploads each distinct
+//! range once) and a plant is never culled before its own cull size.
 //!
 //! Low and High count these pixels in a picture of 720 lines, whatever the screen. Ultra counts them
 //! in the picture really drawn ([`ViewLines`]), draws the close mesh over [`CLOSE_PX`], and places
-//! no switch near a distance the close views look from ([`CLOSE_VIEWS_M`]).
+//! no quick switch near a distance the close views look from ([`CLOSE_VIEWS_M`]). A slow one may come
+//! near one: a small cypress has just ended its change at 40 m.
 
 use std::{f32::consts::FRAC_PI_4, ops::Range};
 
@@ -44,9 +45,16 @@ const CLOSE_PX: f32 = 175.0;
 /// The same for a plant whose detail mesh looks different from its close mesh
 /// ([`Finest::CloseForLonger`]): it switches only when it is smaller on the screen.
 const CLOSE_FOR_LONGER_PX: f32 = 80.0;
-/// The same for a plant whose detail mesh looks like its close mesh nearer still
-/// ([`Finest::CloseOnlyNear`]). The owner chose this size from pictures.
-const CLOSE_ONLY_NEAR_PX: f32 = 300.0;
+/// The same for a close mesh made for near views ([`Finest::CloseOnlyNear`]). In a picture of 2160
+/// lines a plant of 16 m gives way at 35 m, one of 22 m at 49 m and one of 32 m at 70 m. The owner
+/// chose these distances from pictures.
+const CLOSE_ONLY_NEAR_PX: f32 = 1200.0;
+/// The least distance of the middle of that change, however small the plant or the picture is.
+const CLOSE_ONLY_NEAR_AT_LEAST_M: f32 = 34.8;
+/// The metres over which a close mesh made for near views gives way. Its leaves look so different
+/// from the detail mesh's that a quick change shows. The plant's shadow has to change along with the
+/// picture (`wind::blending_in_shadow_maps`), or both meshes throw their whole shadow all the way.
+const SLOW_CHANGE_M: f32 = 10.0;
 /// Ultra does not draw a plant projecting less in the picture really drawn, though never one that
 /// High still draws. The owner chooses this size from pictures.
 const ULTRA_CULL_PX: f32 = 8.0;
@@ -58,9 +66,9 @@ const CLEAR_OF_A_VIEW: f32 = 0.1;
 /// leaves in different places, so a plant resting in the dithered band looks full of holes: the
 /// band is narrow.
 const SWITCH_MARGIN: f32 = 0.03;
-/// How many switch margins the detail switch stays beyond the close switch, so that their two bands
-/// cannot overlap.
-const MARGINS_BETWEEN_SWITCHES: f32 = 3.0;
+/// How many switch margins the detail switch stays beyond the end of the close switch's band, so that
+/// their two bands cannot overlap.
+const MARGINS_BEYOND_A_BAND: f32 = 2.0;
 /// The share of a cull distance its crossfade spans on either side: wide, as a plant of a few
 /// pixels shows no holes and should not pop.
 const CULL_MARGIN: f32 = 0.1;
@@ -110,7 +118,7 @@ pub(super) enum Finest {
     Close,
     /// A close mesh that shows farther out, down to [`CLOSE_FOR_LONGER_PX`].
     CloseForLonger,
-    /// A close mesh that gives way sooner, at [`CLOSE_ONLY_NEAR_PX`].
+    /// A close mesh that gives way sooner, at [`CLOSE_ONLY_NEAR_PX`], and slowly.
     CloseOnlyNear,
     Detail,
 }
@@ -189,8 +197,8 @@ fn two_levels(switch: f32, cull: f32) -> Vec<(Tier, VisibilityRange)> {
 }
 
 /// Ultra's levels in a picture `lines` high: the close mesh of a plant that has one, then the detail
-/// and the distance mesh. A switch is moved outward off the close views, so that a view keeps the
-/// richer mesh, and the close mesh shows at the nearest zoom however small its plant is.
+/// and the distance mesh. A quick switch is moved outward off the close views, so that a view keeps
+/// the richer mesh, and the close mesh shows at the nearest zoom however small its plant is.
 fn ultra_ranges(
     lines: ViewLines,
     finest: Finest,
@@ -198,21 +206,28 @@ fn ultra_ranges(
 ) -> Vec<(Tier, VisibilityRange)> {
     let at = |pixels| class.distance_at(lines, pixels);
     let cull = at(ULTRA_CULL_PX).max(class.distance_at(STUDY_LINES, CULL_PX));
-    match finest {
-        Finest::Detail => two_levels(clear_of_the_close_views(at(DETAIL_PX)), cull),
-        Finest::Close => three_levels(at, CLOSE_PX, cull),
-        Finest::CloseForLonger => three_levels(at, CLOSE_FOR_LONGER_PX, cull),
-        Finest::CloseOnlyNear => three_levels(at, CLOSE_ONLY_NEAR_PX, cull),
-    }
+    let quickly = |close: f32| {
+        let close = clear_of_the_close_views(close.max(CLOSE_VIEWS_M[0]));
+        band(close, SWITCH_MARGIN)
+    };
+    let close_gives_way = match finest {
+        Finest::Detail => return two_levels(clear_of_the_close_views(at(DETAIL_PX)), cull),
+        Finest::Close => quickly(at(CLOSE_PX)),
+        Finest::CloseForLonger => quickly(at(CLOSE_FOR_LONGER_PX)),
+        Finest::CloseOnlyNear => {
+            let middle = at(CLOSE_ONLY_NEAR_PX).max(CLOSE_ONLY_NEAR_AT_LEAST_M);
+            middle - SLOW_CHANGE_M / 2.0..middle + SLOW_CHANGE_M / 2.0
+        }
+    };
+    three_levels(close_gives_way, at(DETAIL_PX), cull)
 }
 
-/// The close mesh to where the plant projects `close_px`, then the detail mesh, then the distance
-/// mesh to the `cull` distance. `at` gives the distance at which the plant projects so many pixels.
-fn three_levels(at: impl Fn(f32) -> f32, close_px: f32, cull: f32) -> Vec<(Tier, VisibilityRange)> {
-    let close = clear_of_the_close_views(at(close_px).max(CLOSE_VIEWS_M[0]));
-    let beyond_close = close * (1.0 + MARGINS_BETWEEN_SWITCHES * SWITCH_MARGIN);
-    let detail = clear_of_the_close_views(at(DETAIL_PX).max(beyond_close));
-    let nearer = band(close, SWITCH_MARGIN);
+/// The close mesh until it gives way over the band `nearer`, then the detail mesh to the `detail`
+/// distance, then the distance mesh to the `cull` distance.
+fn three_levels(nearer: Range<f32>, detail: f32, cull: f32) -> Vec<(Tier, VisibilityRange)> {
+    let middle = (nearer.start + nearer.end) / 2.0;
+    let beyond_close = nearer.end + MARGINS_BEYOND_A_BAND * SWITCH_MARGIN * middle;
+    let detail = clear_of_the_close_views(detail.max(beyond_close));
     let farther = band(detail, SWITCH_MARGIN);
     vec![
         (Tier::Close, from_the_camera_to(nearer.clone())),
@@ -327,6 +342,9 @@ mod tests {
         (0..=312).map(|step| 0.1 + 0.1 * step as f32)
     }
 
+    /// A close mesh for near views is a tree's: a seedling would be culled before its mesh changes.
+    const SMALLEST_TREE_M: f32 = 1.0;
+
     const EVERY_FINEST: [Finest; 4] = [
         Finest::Close,
         Finest::CloseForLonger,
@@ -337,22 +355,31 @@ mod tests {
     /// How Ultra ranges one plant, and which plant that is, for a failed assertion.
     struct UltraRanging {
         of: String,
+        finest: Finest,
         class: SizeClass,
         ranges: Vec<(Tier, VisibilityRange)>,
     }
 
-    /// Every way Ultra ranges a plant of every size.
+    /// Every way Ultra ranges a plant of every size it can have.
     fn every_ultra_ranging() -> impl Iterator<Item = UltraRanging> {
         ViewLines::ALL.into_iter().flat_map(|lines| {
             EVERY_FINEST.into_iter().flat_map(move |finest| {
-                sizes().map(move |size| {
-                    let class = SizeClass::of(size);
-                    UltraRanging {
-                        of: format!("{size} m, {lines:?}, {finest:?}"),
-                        class,
-                        ranges: tier_ranges(GardenChoice::Ultra, lines, finest, class),
-                    }
-                })
+                let smallest = if finest == Finest::CloseOnlyNear {
+                    SMALLEST_TREE_M
+                } else {
+                    0.0
+                };
+                sizes()
+                    .filter(move |size| *size >= smallest)
+                    .map(move |size| {
+                        let class = SizeClass::of(size);
+                        UltraRanging {
+                            of: format!("{size} m, {lines:?}, {finest:?}"),
+                            finest,
+                            class,
+                            ranges: tier_ranges(GardenChoice::Ultra, lines, finest, class),
+                        }
+                    })
             })
         })
     }
@@ -595,9 +622,13 @@ mod tests {
     }
 
     #[test]
-    fn ultra_switches_no_mesh_within_a_tenth_of_a_close_view() {
-        for UltraRanging { of, ranges, .. } in every_ultra_ranging() {
-            for (_, range) in &ranges[..ranges.len() - 1] {
+    fn ultra_switches_no_mesh_quickly_within_a_tenth_of_a_close_view() {
+        for UltraRanging {
+            of, finest, ranges, ..
+        } in every_ultra_ranging()
+        {
+            let slow_changes = usize::from(finest == Finest::CloseOnlyNear);
+            for (_, range) in &ranges[slow_changes..ranges.len() - 1] {
                 let band = &range.end_margin;
                 for view in CLOSE_VIEWS_M {
                     assert!(
@@ -629,11 +660,7 @@ mod tests {
         let class = SizeClass::of(32.0);
         for lines in ViewLines::ALL {
             let focal = focal_px(lines.count() as f32, VERTICAL_FOV);
-            for (finest, close_px) in [
-                (Finest::Close, 175.0),
-                (Finest::CloseForLonger, 80.0),
-                (Finest::CloseOnlyNear, 300.0),
-            ] {
+            for (finest, close_px) in [(Finest::Close, 175.0), (Finest::CloseForLonger, 80.0)] {
                 let ranges = tier_ranges(GardenChoice::Ultra, lines, finest, class);
                 for (pixels, (_, range)) in [close_px, DETAIL_PX].into_iter().zip(&ranges) {
                     let switch = distance_for_pixels(32.0, pixels, focal);
@@ -647,9 +674,84 @@ mod tests {
         }
     }
 
+    /// The installed cypresses stand 6.8 to 30.6 m high.
+    fn cypress_classes() -> impl Iterator<Item = SizeClass> {
+        (68..=306).map(|tenths| SizeClass::of(tenths as f32 / 10.0))
+    }
+
+    #[test]
+    fn a_close_mesh_for_near_views_gives_way_over_ten_metres_farther_out_on_a_tall_plant() {
+        for (size, middle) in [(7.0, 34.8), (16.0, 34.8), (22.0, 49.2), (30.6, 69.5)] {
+            let class = SizeClass::of(size);
+            let ranges = tier_ranges(
+                GardenChoice::Ultra,
+                ViewLines::L2160,
+                Finest::CloseOnlyNear,
+                class,
+            );
+            let (tier, range) = &ranges[0];
+            assert_eq!(*tier, Tier::Close);
+            for (end, expected) in [
+                (range.end_margin.start, middle - 5.0),
+                (range.end_margin.end, middle + 5.0),
+            ] {
+                assert!(
+                    (end - expected).abs() < 0.1,
+                    "{size} m: {:?}",
+                    range.end_margin
+                );
+            }
+        }
+    }
+
+    /// The owner judges the close mesh from 25 m, and its recorded shadows end there.
+    #[test]
+    fn a_close_mesh_for_near_views_is_whole_a_tenth_beyond_twenty_five_metres() {
+        for lines in ViewLines::ALL {
+            for class in cypress_classes() {
+                let ranges = tier_ranges(GardenChoice::Ultra, lines, Finest::CloseOnlyNear, class);
+                let fades = &ranges[0].1.end_margin;
+                assert!(
+                    fades.start >= 27.5,
+                    "{lines:?}, {} m: {fades:?}",
+                    class.size_m()
+                );
+            }
+        }
+    }
+
+    /// The change beyond the near one stays where the pixels of the picture put it.
+    #[test]
+    fn a_close_mesh_for_near_views_leaves_the_distance_mesh_and_the_cull_where_they_were() {
+        for lines in ViewLines::ALL {
+            let focal = focal_px(lines.count() as f32, VERTICAL_FOV);
+            for class in cypress_classes() {
+                let ranges = tier_ranges(GardenChoice::Ultra, lines, Finest::CloseOnlyNear, class);
+                let others = tier_ranges(GardenChoice::Ultra, lines, Finest::Close, class);
+                let switch = distance_for_pixels(class.size_m(), DETAIL_PX, focal);
+                assert!(
+                    close(ranges[1].1.end_margin.start, switch * 0.97),
+                    "{lines:?}, {} m: {:?}",
+                    class.size_m(),
+                    ranges[1].1.end_margin
+                );
+                assert!(
+                    ranges[2] == others[2],
+                    "{lines:?}, {} m: culled over {:?}, not {:?}",
+                    class.size_m(),
+                    ranges[2].1.end_margin,
+                    others[2].1.end_margin
+                );
+            }
+        }
+    }
+
     #[test]
     fn ultra_never_lets_a_plant_vanish_nearer_than_high() {
-        for UltraRanging { of, class, ranges } in every_ultra_ranging() {
+        for UltraRanging {
+            of, class, ranges, ..
+        } in every_ultra_ranging()
+        {
             let cull = vanishes_at(&ranges);
             let high = vanishes_at(&high_or_low(GardenChoice::High, class));
             assert!(cull.start >= high.start * 0.9999, "{of}: {cull:?} m");

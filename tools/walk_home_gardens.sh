@@ -656,11 +656,14 @@ VIEWS = {
 # The views in which High's plants are looked for.
 PLACEMENT_VIEWS = ("grove", "orchard")
 # tiers.rs: Ultra draws the close mesh of a plant at least as far as its size, rounded up to a step
-# of the square root of two, projects CLOSE_PX, or CLOSE_ONLY_NEAR_PX for the species that
-# planting.rs lists as DETAIL_MESH_HOLDS_NEARER; the switch there fades from SWITCH_MARGIN nearer.
+# of the square root of two, projects CLOSE_PX; the switch there fades from SWITCH_MARGIN nearer. The
+# species that planting.rs lists as CLOSE_MESH_FOR_NEAR_VIEWS change where they project
+# CLOSE_ONLY_NEAR_PX, or at CLOSE_ONLY_NEAR_AT_LEAST_M if that is farther, over SLOW_CHANGE_M.
 CLOSE_PX = 175.0
-CLOSE_ONLY_NEAR_PX = 300.0
-DETAIL_MESH_HOLDS_NEARER = ("cypress",)
+CLOSE_ONLY_NEAR_PX = 1200.0
+CLOSE_ONLY_NEAR_AT_LEAST_M = 34.8
+SLOW_CHANGE_M = 10.0
+CLOSE_MESH_FOR_NEAR_VIEWS = ("cypress",)
 SWITCH_MARGIN = 0.03
 # The share of the square around a close plant that its close mesh and its detail mesh differ in.
 # Two pictures of one scene differ in less than SAME, the two meshes in 32 to 59 % (job 2ef2207d).
@@ -872,9 +875,12 @@ def drawn_from_close(camera, plant):
     size_class = 2 ** (math.ceil(2 * math.log2(max(2 * plant["radius"], plant["height"]))) / 2)
     focal_px = camera.focal * projection.SIZE[1] / 2
     root = plant["east"], projection.CITY_ROOT_M + plant["elevation"]["close"], plant["south"]
-    holds_nearer = plant["species"] in DETAIL_MESH_HOLDS_NEARER
-    switch = size_class * focal_px / (CLOSE_ONLY_NEAR_PX if holds_nearer else CLOSE_PX)
-    return math.dist(root, camera.eye) <= switch * (1 - SWITCH_MARGIN)
+    if plant["species"] in CLOSE_MESH_FOR_NEAR_VIEWS:
+        middle = max(size_class * focal_px / CLOSE_ONLY_NEAR_PX, CLOSE_ONLY_NEAR_AT_LEAST_M)
+        whole_until = middle - SLOW_CHANGE_M / 2
+    else:
+        whole_until = size_class * focal_px / CLOSE_PX * (1 - SWITCH_MARGIN)
+    return math.dist(root, camera.eye) <= whole_until
 
 
 def close_plant_windows():
