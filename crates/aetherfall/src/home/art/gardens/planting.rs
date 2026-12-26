@@ -1158,8 +1158,8 @@ mod tests {
         assert_eq!(with_a_stand_in, BTreeSet::from([Tier::Close, Tier::Middle]));
     }
 
-    /// A plant of 11.3 m has room for its middle form in 1080 lines and none in 720, while its dead
-    /// zone stays. Whatever form it stood in, the camera at rest there sees one form of it.
+    /// A plant of 11.3 m has room for its middle form in 1080 lines and none in 720, while the
+    /// place of its change stays. Whatever form it stood in, the camera at rest there sees one.
     #[test]
     fn a_plant_whose_next_form_becomes_another_one_still_shows_one_form() {
         let reach = PlantReach {
@@ -1178,7 +1178,7 @@ mod tests {
         assert_eq!(next_form(ViewLines::L720), Tier::Detail);
         assert_eq!(next_form(ViewLines::L1080), Tier::Middle);
 
-        for (came_from_m, rests_at_m) in [(80.0, 32.0), (5.0, 37.0), (80.0, 37.0), (5.0, 32.0)] {
+        for (came_from_m, rests_at_m) in [(5.0, 41.0), (80.0, 41.0), (5.0, 37.0), (80.0, 32.0)] {
             let mut app = App::new();
             app.init_resource::<Time<Real>>()
                 .insert_resource(ViewLines::L720)

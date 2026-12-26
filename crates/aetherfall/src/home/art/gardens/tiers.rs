@@ -19,7 +19,7 @@
 //! Low and High count these pixels in a picture of 720 lines, whatever the screen. Ultra counts them
 //! in the picture really drawn ([`ViewLines`]), draws the close mesh over [`CLOSE_PX`], and places
 //! no quick switch near a distance the close views look from ([`CLOSE_VIEWS_M`]). A slow one may come
-//! near one: a small cypress has just ended its change at 40 m.
+//! near one: a small cypress begins its change at 40 m.
 //!
 //! A plant may have one more form between its close mesh and its detail mesh ([`NearForms`]), which
 //! shows at Ultra to its own metres where its neighbours' bands leave room. Where they leave none,
@@ -56,9 +56,9 @@ const CLOSE_FOR_LONGER_PX: f32 = 80.0;
 const CLOSE_ONLY_NEAR_PX: f32 = 1200.0;
 /// The least distance of the middle of that change, however small the plant or the picture is.
 const CLOSE_ONLY_NEAR_AT_LEAST_M: f32 = 34.8;
-/// The metres round that middle in which a plant keeps the form it has: beyond them it changes, in
-/// time and not over the way (`changing.rs`). Its close mesh looks so different from the next form
-/// that a mixture of both shows. The plant's shadow has to change along with the picture
+/// The metres round that middle over which the close mesh has to come in at the latest. It begins at
+/// their far end and comes in in time (`changing.rs`), for it looks so different from the next form
+/// that a mixture of both shows where the camera rests. The plant's shadow has to change along with the picture
 /// (`wind::blending_in_shadow_maps`), or both meshes throw their whole shadow all the while.
 const SLOW_CHANGE_M: f32 = 10.0;
 /// Ultra does not draw a plant projecting less in the picture really drawn, though never one that

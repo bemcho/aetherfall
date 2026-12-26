@@ -7,7 +7,7 @@
 // height is the species mesh height (`WindUniform`) times the length of the matrix's Y column. The
 // wind weights are TEXCOORD_1: x the share of the bend, y the leaf flutter. This file has three
 // fragment stages of its own: the depth-only prepass, the sun's shadow maps of a plant whose shadow
-// is on its way in or out or whose meshes change slowly, and the main pass with a plant's own shade.
+// is on its way in or out or whose meshes change in time, and the main pass with a plant's own shade.
 // All others are Bevy's.
 //
 // An upright plant grows up from its root. A hanging one (ivy from the rock, a beam's bunches)
@@ -436,7 +436,7 @@ fn leave_texels_empty(in: VertexOutput) {
 }
 
 // The shadow maps' fragment, which wind.rs gives a plant whose shadow is on its way or whose meshes
-// change slowly.
+// change in time.
 @if(PREPASS_PIPELINE && (THINNED_SHADOW || BLENDED_SHADOW) && !UNCLIPPED_DEPTH_ORTHO_EMULATION)
 @fragment
 fn fragment(in: VertexOutput) {

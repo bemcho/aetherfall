@@ -1,10 +1,13 @@
 //! How a plant with a close mesh for near views changes to its next form, and back: in time.
 //!
 //! The two forms look so different that a plant resting half way between them is soft and doubled.
-//! Bevy's ranges would leave it there for as long as the camera rests in the band. So the band is a
-//! dead zone here: a plant changes to its next form where the camera leaves the zone's far end and
-//! back where it comes in over the near end, each time in [`CHANGE`]. At rest one form alone is
-//! drawn, and the other is hidden.
+//! Bevy's ranges would leave it there for as long as the camera rests in the band. Here the near
+//! form comes in where the camera crosses the band's far end, and takes [`CHANGE`] for it. It goes
+//! again a little farther out ([`TURNS_BACK_BEYOND_M`]), so that a camera resting on the line does
+//! not turn the plant to and fro. At rest one form alone is drawn, and the other is hidden.
+//!
+//! The band still counts as a floor: at no distance has the near form a smaller share than the band
+//! gives it. So a camera that comes in fast never sees a coarser plant than by Bevy's ranges.
 //!
 //! The ranges stand still meanwhile. Bevy takes in the ranges of all plants anew in every picture
 //! in which one of them is written. Both forms are in range wherever either can show, and each
@@ -23,7 +26,9 @@ use super::{active_eyes, layout::Tier};
 use crate::GameFlags;
 
 /// How long a plant takes to change its form.
-const CHANGE: Duration = Duration::from_millis(500);
+const CHANGE: Duration = Duration::from_millis(1500);
+/// How much farther out than it comes in the near form goes again.
+const TURNS_BACK_BEYOND_M: f32 = 2.0;
 /// The steps of a change, one for each texel of Bevy's dither.
 const STEPS: u32 = 16;
 /// The bits of a plant's tag that are its shadow's: `SHADOW_BITS` of `garden_motion.wesl`.
@@ -51,9 +56,9 @@ pub(super) struct Part {
     /// The tier of the next form. The near form is told when another one takes that place, so that
     /// both are looked at anew together.
     next: Tier,
-    /// The near form alone shows nearer than this.
+    /// The near form alone shows nearer than this, however fast the camera came.
     near_to_m: f32,
-    /// The next form alone shows farther than this.
+    /// The near form comes in nearer than this.
     next_from_m: f32,
 }
 
@@ -115,21 +120,27 @@ impl Form {
 }
 
 impl Part {
-    /// The form for a camera `distance_m` away from a plant that heads for `now`. In the dead zone
-    /// it stays, and a plant not looked at before takes the form of the nearer end.
+    /// The form for a camera `distance_m` away from a plant that heads for `now`. Between the line
+    /// where the near form comes in and the one where it goes, the plant stays as it is.
     fn form_at(self, distance_m: f32, now: Option<Form>) -> Form {
-        if distance_m <= self.near_to_m {
-            return Form::Near;
-        }
-        if distance_m >= self.next_from_m {
-            return Form::Next;
-        }
-        let middle_m = f32::midpoint(self.near_to_m, self.next_from_m);
-        now.unwrap_or(if distance_m <= middle_m {
+        let stays_near = now == Some(Form::Near);
+        let near_ends_m = if stays_near {
+            self.next_from_m + TURNS_BACK_BEYOND_M
+        } else {
+            self.next_from_m
+        };
+        if distance_m < near_ends_m {
             Form::Near
         } else {
             Form::Next
-        })
+        }
+    }
+
+    /// The most of the way out that a plant may have gone for a camera `distance_m` away: as far as
+    /// the band alone would take it.
+    fn farthest_done(self, distance_m: f32) -> Duration {
+        let band_m = self.next_from_m - self.near_to_m;
+        CHANGE.mul_f32(((distance_m - self.near_to_m) / band_m).clamp(0.0, 1.0))
     }
 }
 
@@ -181,7 +192,10 @@ impl ChangesInTime {
             Form::Near => way.done.saturating_sub(passed),
             Form::Next => (way.done + passed).min(CHANGE),
         };
-        Way { heads_for, done }
+        Way {
+            heads_for,
+            done: done.min(part.farthest_done(distance_m)),
+        }
     }
 }
 
@@ -329,6 +343,7 @@ mod tests {
     const NEAR_TO_M: f32 = 30.0;
     const NEXT_FROM_M: f32 = 40.0;
     const IN_THE_ZONE_M: f32 = 35.0;
+    const TURNS_BACK_AT_M: f32 = NEXT_FROM_M + TURNS_BACK_BEYOND_M;
     const PICTURE: Duration = Duration::from_millis(40);
     const PLANT_AT: Vec3 = Vec3::new(3.0, 1.0, -2.0);
     const CHUNK_AT: Vec3 = Vec3::new(32.0, 1_600.0, 96.0);
@@ -430,9 +445,9 @@ mod tests {
         for (distance_m, expected) in [
             (1.0, NEAR_ALONE),
             (30.0, NEAR_ALONE),
-            (34.9, NEAR_ALONE),
-            (35.1, NEXT_ALONE),
-            (40.0, NEXT_ALONE),
+            (39.9, NEAR_ALONE),
+            (40.1, NEXT_ALONE),
+            (41.9, NEXT_ALONE),
             (900.0, NEXT_ALONE),
         ] {
             let stage = Stage::with_the_camera_at(distance_m);
@@ -454,32 +469,89 @@ mod tests {
     }
 
     #[test]
-    fn in_the_dead_zone_a_plant_keeps_the_form_it_came_with() {
-        for (from_m, expected) in [(28.0, NEAR_ALONE), (42.0, NEXT_ALONE)] {
+    fn a_camera_resting_on_a_line_turns_no_plant_to_and_fro() {
+        // The camera sways over each of the two lines; the plant comes in once and goes once.
+        for (from_m, line_m, expected) in [
+            (28.0, NEXT_FROM_M, NEAR_ALONE),
+            (48.0, NEXT_FROM_M, NEAR_ALONE),
+            (28.0, TURNS_BACK_AT_M, NEXT_ALONE),
+            (48.0, TURNS_BACK_AT_M, NEXT_ALONE),
+        ] {
             let mut stage = Stage::with_the_camera_at(from_m);
-            for distance_m in [30.5, 39.5, IN_THE_ZONE_M, 39.5, 30.5] {
-                stage.picture_from(distance_m, PICTURE);
-                assert_eq!(stage.levels(), expected, "from {from_m} at {distance_m} m");
+            let steps = |stage: &Stage| stage.levels()[0].unwrap_or(16);
+            let mut seen = vec![steps(&stage)];
+            for picture in 0..100 {
+                let sway_m = if picture % 2 == 0 { 0.4 } else { -0.4 };
+                stage.picture_from(line_m + sway_m, PICTURE);
+                seen.push(steps(&stage));
+            }
+            let is_one_way = seen.is_sorted() || seen.iter().rev().is_sorted();
+            assert!(is_one_way, "from {from_m} on {line_m} m: {seen:?}");
+            assert_eq!(stage.levels(), expected, "from {from_m} on {line_m} m");
+        }
+    }
+
+    #[test]
+    fn the_near_form_goes_two_metres_farther_out_than_it_comes_in() {
+        let mut stage = Stage::with_the_camera_at(28.0);
+        for distance_m in [IN_THE_ZONE_M, 39.9, 40.1, 41.9] {
+            stage.picture_from(distance_m, CHANGE);
+            assert_eq!(stage.levels(), NEAR_ALONE, "going away, {distance_m} m");
+        }
+        for distance_m in [42.1, 41.9, 40.1] {
+            stage.picture_from(distance_m, CHANGE);
+            assert_eq!(stage.levels(), NEXT_ALONE, "{distance_m} m");
+        }
+        stage.picture_from(39.9, CHANGE);
+        assert_eq!(stage.levels(), NEAR_ALONE, "coming back");
+    }
+
+    /// The near form's dither level at `distance_m` by Bevy's range alone, as
+    /// `get_visibility_range_dither_level` of its `mesh_functions.wesl` rounds it.
+    fn level_by_way(distance_m: f32) -> i32 {
+        let share = (distance_m - NEAR_TO_M) / (NEXT_FROM_M - NEAR_TO_M);
+        ((share * STEPS as f32).round() as i32).clamp(0, STEPS as i32)
+    }
+
+    #[test]
+    fn at_no_speed_is_a_plant_coarser_than_by_its_way_alone() {
+        for metres_a_picture in [0.05, 0.3, 1.0, 2.5, 7.0, 19.0] {
+            let mut stage = Stage::with_the_camera_at(60.0);
+            let mut distance_m: f32 = 60.0;
+            for toward_m in [20.0, 37.0, 33.0, 60.0, 34.0, 60.0] {
+                let way_m = toward_m - distance_m;
+                let pictures = (way_m.abs() / metres_a_picture).ceil() as u32;
+                let from_m = distance_m;
+                for picture in 1..=pictures {
+                    distance_m = from_m + way_m * picture as f32 / pictures as f32;
+                    stage.picture_from(distance_m, PICTURE);
+                    let level = stage.levels()[0].unwrap_or(16);
+                    let by_way = level_by_way(distance_m);
+                    assert!(
+                        level <= by_way,
+                        "{metres_a_picture} m a picture, {distance_m} m: {level}, by way {by_way}"
+                    );
+                }
             }
         }
     }
 
     #[test]
-    fn a_change_takes_half_a_second_and_fills_every_texel_once_all_the_way() {
-        for (from_m, to_m, start, end) in [
-            (39.0, 41.0, NEAR_ALONE, NEXT_ALONE),
-            (31.0, 29.0, NEXT_ALONE, NEAR_ALONE),
+    fn a_change_takes_its_time_and_fills_every_texel_once_all_the_way() {
+        let pictures = u32::try_from(CHANGE.as_micros() / PICTURE.as_micros()).expect("a few");
+        for (begins_m, to_m, start, end) in [
+            (29.0, TURNS_BACK_AT_M + 0.1, NEAR_ALONE, NEXT_ALONE),
+            (45.0, NEXT_FROM_M - 0.1, NEXT_ALONE, NEAR_ALONE),
         ] {
-            let begins_m = if start == NEAR_ALONE { 29.0 } else { 41.0 };
             let mut stage = Stage::with_the_camera_at(begins_m);
-            stage.picture_from(from_m, PICTURE);
             assert_eq!(stage.levels(), start);
-            for picture in 1..=11 {
+            // The last of the 16 steps takes more than two pictures.
+            for picture in 1..pictures - 2 {
                 stage.picture_from(to_m, PICTURE);
                 assert_ne!(stage.levels(), end, "{to_m} m: picture {picture}");
             }
-            stage.picture_from(to_m, 2 * PICTURE);
-            assert_eq!(stage.levels(), end, "{to_m} m: after 520 ms");
+            stage.picture_from(to_m, 4 * PICTURE);
+            assert_eq!(stage.levels(), end, "{to_m} m: when its time is over");
         }
     }
 
@@ -487,20 +559,20 @@ mod tests {
     fn a_plant_that_turns_back_goes_back_from_where_it_is() {
         let mut stage = Stage::with_the_camera_at(28.0);
         let quarter = CHANGE / 4;
-        stage.picture_from(41.0, quarter);
-        stage.picture_from(41.0, quarter);
+        stage.picture_from(43.0, quarter);
+        stage.picture_from(43.0, quarter);
         assert_eq!(stage.levels(), [Some(8), Some(-8)]);
-        stage.picture_from(29.0, quarter);
+        stage.picture_from(39.9, quarter);
         assert_eq!(stage.levels(), [Some(4), Some(-12)]);
-        stage.picture_from(29.0, quarter);
+        stage.picture_from(39.9, quarter);
         assert_eq!(stage.levels(), NEAR_ALONE);
     }
 
     #[test]
-    fn a_change_goes_on_to_its_end_in_the_dead_zone() {
+    fn a_change_goes_on_to_its_end_between_the_two_lines() {
         let mut stage = Stage::with_the_camera_at(28.0);
+        stage.picture_from(43.0, CHANGE / 2);
         stage.picture_from(41.0, CHANGE / 2);
-        stage.picture_from(IN_THE_ZONE_M, CHANGE / 2);
         assert_eq!(stage.levels(), NEXT_ALONE);
     }
 
@@ -522,7 +594,7 @@ mod tests {
     #[test]
     fn the_shadows_part_of_the_tag_stays_as_it_is() {
         let mut stage = Stage::with_the_camera_at(28.0);
-        stage.picture_from(41.0, CHANGE / 2);
+        stage.picture_from(43.0, CHANGE / 2);
         for shadow in [20, OWN_SHADE] {
             for mesh in [stage.near, stage.next] {
                 stage
@@ -531,7 +603,7 @@ mod tests {
                     .entity_mut(mesh)
                     .insert(MeshTag::new(shadow));
             }
-            stage.picture_from(41.0, Duration::ZERO);
+            stage.picture_from(43.0, Duration::ZERO);
             assert_eq!(
                 stage.levels(),
                 [Some(8), Some(-8)],
@@ -542,7 +614,7 @@ mod tests {
                 assert_eq!(tag & SHADOW_BITS, shadow);
             }
         }
-        stage.picture_from(41.0, CHANGE);
+        stage.picture_from(43.0, CHANGE);
         let tag = |mesh| stage.app.world().get::<MeshTag>(mesh).expect("a tag").value;
         assert_eq!(
             [tag(stage.near), tag(stage.next)],
@@ -561,9 +633,9 @@ mod tests {
         let has_one = |stage: &Stage| {
             [stage.near, stage.next].map(|mesh| stage.app.world().get::<MeshTag>(mesh).is_some())
         };
-        stage.picture_from(41.0, CHANGE / 2);
+        stage.picture_from(43.0, CHANGE / 2);
         assert_eq!(has_one(&stage), [true, true]);
-        stage.picture_from(41.0, CHANGE / 2);
+        stage.picture_from(43.0, CHANGE / 2);
         assert_eq!(has_one(&stage), [false, false]);
     }
 
@@ -585,6 +657,11 @@ mod tests {
                 let parts = change_in_time(&mut ranges).expect("a change");
                 let zone = parts[0].expect("the near form's part");
                 assert_eq!(zone.near_to_m..zone.next_from_m, by_way[0].1.end_margin);
+                let turns_back_m = zone.next_from_m + TURNS_BACK_BEYOND_M;
+                assert!(
+                    by_way[1].1.end_margin.start > turns_back_m,
+                    "the next form is there"
+                );
                 assert!(ranges[2..] == by_way[2..], "the other levels stay");
                 let mut distance_m = 0.5;
                 while distance_m < by_way[1].1.end_margin.start {
