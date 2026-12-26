@@ -532,7 +532,11 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use bevy::{
-        asset::AssetPlugin, camera::CameraProjection, gltf::GltfPlugin, mesh::MeshPlugin,
+        asset::AssetPlugin,
+        camera::CameraProjection,
+        gltf::GltfPlugin,
+        image::{CompressedImageFormatSupport, CompressedImageFormats},
+        mesh::MeshPlugin,
         world_serialization::WorldSerializationPlugin,
     };
 
@@ -764,6 +768,8 @@ mod tests {
             MeshPlugin,
             GltfPlugin::default(),
         ))
+        // No card is asked here what it can read; the figures' textures are BC5 and BC7.
+        .insert_resource(CompressedImageFormatSupport(CompressedImageFormats::BC))
         .init_asset::<Image>()
         .init_asset::<AnimationClip>()
         .init_asset::<AnimationGraph>()
