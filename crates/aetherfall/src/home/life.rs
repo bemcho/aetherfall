@@ -18,8 +18,8 @@ use self::apart::{
 use super::figures::{Heights, Kind, ResidentRules};
 use crate::home::{
     crowd::{
-        Point, Route, SAME_POINT_M, Stop, StopKind, Streets, between, distance, map_point,
-        path_length_m,
+        BerthSize, Point, Route, SAME_POINT_M, Stop, StopKind, Streets, Ways, between, distance,
+        map_point, path_length_m,
     },
     layout::TableLayout,
 };
@@ -928,7 +928,12 @@ struct Town {
 
 impl Town {
     fn of(table: &TableLayout, streets: Streets, residents: &ResidentRules) -> Self {
-        let rules = table.walkers.life.clone();
+        let mut rules = table.walkers.life.clone();
+        // The city's ways have stays of their own; the table's are those of its own lanes.
+        if streets.parties_keep_apart {
+            rules.activities.stand_s = residents.city_stays.stand_s;
+            rules.activities.greet_s = residents.city_stays.greet_s;
+        }
         Self {
             spots: spots_of_size(table, &streets, |real_m| residents.metres(real_m)),
             streets,
@@ -999,6 +1004,16 @@ impl Town {
         let on_its_node = same_kind.iter().filter(|other| other.node == stop.node);
         let on_its_node = on_its_node.count();
         f32::from(kind_pm) / nodes.len() as f32 / on_its_node as f32
+    }
+
+    /// How often a trip ends at `stop`, which lies `way_m` along the lanes: the nearer the
+    /// likelier. In the city every node pulls alike however far, so that people walk farther.
+    fn pull_over(&self, stop: Stop, way_m: f32) -> f32 {
+        if self.streets.parties_keep_apart {
+            self.pull(stop)
+        } else {
+            self.pull(stop) / way_m
+        }
     }
 
     /// One of the stops, each drawn as often as its weight says; none when they all weigh nothing.
@@ -1251,6 +1266,12 @@ struct Band {
 }
 
 impl Band {
+    /// Whether `stop` has room for the party.
+    fn fits(&self, stop: Stop) -> bool {
+        stop.berth
+            .is_none_or(|berth| berth.size == BerthSize::Party || self.companions.len() == 1)
+    }
+
     fn of(walkers: &[&Walker], spot: Option<Point>, spacing: &Spacing) -> Self {
         let draw = match walkers[0].group {
             Some(group) => Draw::of(Topic::Group).nth(group.0.into()),
@@ -1427,7 +1448,13 @@ impl Party {
     /// berth has all left it by then.
     fn first_trip(town: &Town, band: &Band, look: u64, taken: &BTreeSet<usize>) -> Option<Trip> {
         let home = band.draw.on(Topic::Home).retried(look);
-        let home = town.choose_stop(home, |_, stop| town.pull(stop))?;
+        let home = town.choose_stop(home, |_, stop| {
+            if band.fits(stop) {
+                town.pull(stop)
+            } else {
+                0.0
+            }
+        })?;
         let mut trip = Planner { town, band }.plan(0, look, home, 0.0, taken)?;
         let left_s = if town.is_one_partys(home) {
             trip.all_left_s()
@@ -1655,32 +1682,54 @@ impl Planner<'_> {
         let town = self.town;
         let streets = &town.streets;
         let detour = f32::from(town.rules.trips.detour_pm) / 1_000.0;
-        let origin = streets.stops[from].node;
-        let ways = streets.ways_from(origin, |lane| {
+        let origin = streets.stops[from];
+        let ways = streets.ways_from(origin.node, |lane| {
             let seems_longer = detour * draw.on(Topic::Detour).nth(lane as u64).unit();
             streets.lanes[lane].length_m() * (1.0 + seems_longer)
         });
         let destination = town.choose_stop(draw.on(Topic::Destination), |index, stop| {
-            if stop.node == origin || taken.contains(&index) {
-                0.0
+            let is_open =
+                !taken.contains(&index) && self.band.fits(stop) && streets.is_a_trip(origin, stop);
+            if is_open {
+                town.pull_over(stop, ways.cost[stop.node])
             } else {
-                town.pull(stop) / ways.cost[stop.node]
+                0.0
             }
         })?;
 
-        let paths = streets.paths_to(&ways, streets.stops[destination].node);
+        let to = streets.stops[destination];
+        let start = self.standing_point(from);
+        let (mut along, junctions_m) = match streets.short_way(origin, to) {
+            Some(along) => (along, Vec::new()),
+            None => self.way_over_the_nodes(&ways, [origin, to], start),
+        };
+        let mut points = vec![start];
+        points.append(&mut along);
+        points.push(self.standing_point(destination));
+        Some((destination, Route::through(points), junctions_m))
+    }
+
+    /// The lane points from where the party turns off to `from` to where it turns off to `to` over
+    /// the nodes of `ways`, and how far along a route from `start` it halts at each junction.
+    fn way_over_the_nodes(
+        &self,
+        ways: &Ways,
+        [from, to]: [Stop; 2],
+        start: Point,
+    ) -> (Vec<Point>, Vec<f32>) {
+        let streets = &self.town.streets;
+        let paths = streets.paths_to(ways, to.node);
         let along = paths.iter().flat_map(|(path, _)| path.iter().copied());
         let mut along: Vec<Point> = along.collect();
-        let turn = |stop: usize| {
-            let node = streets.nodes[streets.stops[stop].node];
-            streets.stops[stop].berth.map_or(node, |berth| berth.turn)
+        let turn = |stop: Stop| {
+            let node = streets.nodes[stop.node];
+            stop.berth.map_or(node, |berth| berth.turn)
         };
         let node_along_m = start_at_turn(&mut along, turn(from));
         along.reverse();
-        start_at_turn(&mut along, turn(destination));
+        start_at_turn(&mut along, turn(to));
         along.reverse();
 
-        let start = self.standing_point(from);
         let mut reached_m = distance(start, along[0]) + node_along_m;
         let mut junctions_m = Vec::new();
         for (path, node) in &paths {
@@ -1689,10 +1738,7 @@ impl Planner<'_> {
                 junctions_m.push(reached_m);
             }
         }
-        let mut points = vec![start];
-        points.append(&mut along);
-        points.push(self.standing_point(destination));
-        Some((destination, Route::through(points), junctions_m))
+        (along, junctions_m)
     }
 
     /// Each companion's place in rows drawn from `draw`, `room_m` farther apart than they need to
@@ -2028,6 +2074,13 @@ impl StreetLife {
     /// The height over the root of the drawn step under `at`, if the ways climb one there.
     pub fn step_height_m(&self, at: Point) -> Option<f32> {
         self.town.streets.step_height_m(at)
+    }
+
+    /// The stop the party of `walker` is on its way to, or stands in.
+    #[cfg(test)]
+    pub(in crate::home) fn destination_of(&self, walker: WalkerId) -> Stop {
+        let party = &self.parties[self.party_of(walker)];
+        self.town.streets.stops[party.trip.destination]
     }
 
     /// The number of the party `walker` travels with. Someone alone is a party.
@@ -2918,6 +2971,26 @@ mod tests {
                 parties.flat_map(move |party| seated_round(party, centre))
             })
             .collect()
+    }
+
+    #[test]
+    fn in_the_city_stays_are_the_residents_own_and_far_places_pull_like_near_ones() {
+        let table = builtin_table();
+        let residents = ResidentRules::as_written();
+        let town = |parties_keep_apart| {
+            let mut streets = Streets::of(&table);
+            streets.parties_keep_apart = parties_keep_apart;
+            Town::of(&table, streets, &residents)
+        };
+        let [city, table_town] = [town(true), town(false)];
+        assert_eq!(city.rules.activities.stand_s, residents.city_stays.stand_s);
+        assert_eq!(city.rules.activities.greet_s, residents.city_stays.greet_s);
+        let written = &table.walkers.life.activities;
+        assert_eq!(table_town.rules.activities.stand_s, written.stand_s);
+        assert_eq!(table_town.rules.activities.greet_s, written.greet_s);
+        let stop = city.streets.stops[0];
+        assert_eq!(city.pull_over(stop, 10.0), city.pull_over(stop, 100.0));
+        assert!(table_town.pull_over(stop, 10.0) > table_town.pull_over(stop, 100.0));
     }
 
     #[test]

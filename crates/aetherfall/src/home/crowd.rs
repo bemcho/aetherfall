@@ -42,10 +42,33 @@ pub type Point = [f32; 2];
 pub struct BerthRoom {
     /// How far from the middle of its berth a party may stand, the bodies included.
     pub reach_m: f32,
+    /// The same in a berth for somebody who walks alone.
+    pub alone_reach_m: f32,
     /// The least room between the bodies of two parties that stand.
     pub between_parties_m: f32,
     /// How far past a lane's end a berth lies, and how far back from it the second row beside it.
     pub row_m: f32,
+    /// The most the ground differs under those who stand.
+    pub level_m: f32,
+}
+
+impl BerthRoom {
+    /// How far from its middle those in a berth of `size` may stand.
+    pub fn reach_of_m(&self, size: BerthSize) -> f32 {
+        match size {
+            BerthSize::Party => self.reach_m,
+            BerthSize::Alone => self.alone_reach_m,
+        }
+    }
+}
+
+/// Who a berth has room for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BerthSize {
+    /// Any party.
+    Party,
+    /// Only somebody who walks alone.
+    Alone,
 }
 
 /// Sample the walker's feet after all offsets. Only the old Table has a continuous deck.
@@ -235,6 +258,9 @@ pub struct Berth {
     /// Where on a lane of its stop's node the party turns off to it: the node itself where the
     /// party goes straight on.
     pub turn: Point,
+    /// The lane it lies beside or past the end of, as an index into `Streets::lanes`.
+    pub lane: usize,
+    pub size: BerthSize,
 }
 
 /// The middle line of a two-way lane between two nodes. Its sides are `half_width_m` away.
@@ -351,6 +377,33 @@ impl Streets {
                 .map(|segment| Block::strip(segment, half_width_m))
                 .collect(),
             climbs_the_drawn_stair: false,
+        }
+    }
+
+    /// Whether a trip may lead from the stop `from` to the stop `to`. Berths beside one lane need
+    /// their turn-offs four half widths apart, and berths of two lanes round one node each two
+    /// half widths from it, so that no file folds back on a short leg.
+    pub fn is_a_trip(&self, from: Stop, to: Stop) -> bool {
+        match (from.berth, to.berth) {
+            (Some(one), Some(other)) if one.lane == other.lane => {
+                distance(one.turn, other.turn) >= self.half_width_m * 4.0
+            }
+            (Some(one), Some(other)) if from.node == to.node => [one, other].iter().all(|berth| {
+                distance(self.nodes[from.node], berth.turn) >= self.half_width_m * 2.0
+            }),
+            _ => from.node != to.node,
+        }
+    }
+
+    /// The lane points from where a party turns off to the berth of `from` to where it turns off to
+    /// that of `to`, where they lie on one lane or on two that meet at one node: straight along the
+    /// one, or round the corner of the two. None where the way leads over other lanes.
+    pub fn short_way(&self, from: Stop, to: Stop) -> Option<Vec<Point>> {
+        let (one, other) = (from.berth?, to.berth?);
+        if one.lane == other.lane {
+            Some(vec![one.turn, other.turn])
+        } else {
+            (from.node == to.node).then(|| vec![one.turn, self.nodes[from.node], other.turn])
         }
     }
 

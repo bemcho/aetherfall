@@ -116,6 +116,14 @@ pub struct BodyRoom {
     pub turn_m: f32,
 }
 
+/// How long a party stays in a place of the city, from the least to the most.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stays {
+    pub stand_s: [u16; 2],
+    pub greet_s: [u16; 2],
+}
+
 /// How near the eye a walker is drawn as its figure.
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -138,6 +146,7 @@ pub struct ResidentRules {
     pub heights: Heights,
     pub body_room: BodyRoom,
     pub berth: BerthRoom,
+    pub city_stays: Stays,
     pub figure_range: FigureRange,
     pub figures: Vec<Figure>,
     /// None as the file is written, in real metres.
@@ -152,6 +161,7 @@ pub enum ResidentRulesError {
     Pace(f32),
     Heights,
     Room,
+    Stays,
     Share(u16),
     Size { file: String },
     TwiceListed { file: String },
@@ -174,6 +184,10 @@ impl fmt::Display for ResidentRulesError {
                 2 * MAX_GROUP
             ),
             Self::Room => write!(f, "body_room, berth and figure_range must be lengths"),
+            Self::Stays => write!(
+                f,
+                "city_stays must be ranges of seconds, each from more than 0 to no less"
+            ),
             Self::Share(share_pm) => write!(f, "a visible share of {share_pm} is over {WHOLE_PM}"),
             Self::Size { file } => {
                 write!(
@@ -197,6 +211,7 @@ impl ResidentRules {
         rules.check_the_crowd()?;
         rules.check_the_heights()?;
         rules.check_the_room()?;
+        rules.check_the_stays()?;
         rules.check_the_figures()?;
         Ok(rules)
     }
@@ -226,8 +241,10 @@ impl ResidentRules {
             &mut self.body_room.shoulders_m,
             &mut self.body_room.turn_m,
             &mut self.berth.reach_m,
+            &mut self.berth.alone_reach_m,
             &mut self.berth.between_parties_m,
             &mut self.berth.row_m,
+            &mut self.berth.level_m,
             &mut self.figure_range.new_m,
             &mut self.figure_range.kept_m,
         ];
@@ -306,16 +323,20 @@ impl ResidentRules {
         } = self.body_room;
         let BerthRoom {
             reach_m,
+            alone_reach_m,
             between_parties_m,
             row_m,
+            level_m,
         } = self.berth;
         let FigureRange { new_m, kept_m } = self.figure_range;
         let lengths_m = [
             shoulders_m,
             turn_m,
             reach_m,
+            alone_reach_m,
             between_parties_m,
             row_m,
+            level_m,
             new_m,
             kept_m,
         ];
@@ -323,6 +344,16 @@ impl ResidentRules {
             Ok(())
         } else {
             Err(ResidentRulesError::Room)
+        }
+    }
+
+    fn check_the_stays(&self) -> Result<(), ResidentRulesError> {
+        let Stays { stand_s, greet_s } = self.city_stays;
+        let is_a_range = |[low, high]: [u16; 2]| 0 < low && low <= high;
+        if is_a_range(stand_s) && is_a_range(greet_s) {
+            Ok(())
+        } else {
+            Err(ResidentRulesError::Stays)
         }
     }
 
@@ -543,6 +574,12 @@ mod tests {
         ));
         assert!(follows(city.berth.reach_m, written.berth.reach_m));
         assert!(follows(
+            city.berth.alone_reach_m,
+            written.berth.alone_reach_m
+        ));
+        assert!(follows(city.berth.level_m, written.berth.level_m));
+        assert_eq!(city.city_stays.stand_s, written.city_stays.stand_s);
+        assert!(follows(
             city.body_room.shoulders_m,
             written.body_room.shoulders_m
         ));
@@ -555,6 +592,25 @@ mod tests {
         assert_eq!(city.people, written.people);
         assert_eq!(city.metres(1.0), scale.metres(1.0));
         assert_eq!(written.metres(1.0), 1.0);
+    }
+
+    #[test]
+    fn the_largest_person_alone_fits_a_small_place() {
+        let rules = ResidentRules::as_written();
+        for figure in &rules.figures {
+            let height_m = match figure.kind {
+                Kind::Woman | Kind::Man => rules.heights.tallest_m(),
+                Kind::Child => figure.height_m,
+                // A dog never walks alone.
+                Kind::Dog => continue,
+            };
+            let reach_m = figure.reach_m * height_m / figure.height_m;
+            assert!(
+                reach_m <= rules.berth.alone_reach_m,
+                "{} at {height_m} m reaches {reach_m} m",
+                figure.file
+            );
+        }
     }
 
     #[test]
@@ -586,6 +642,8 @@ mod tests {
         assert!(refused("apart_m: 0.03", "apart_m: 0.3").contains("heights"));
         assert!(refused("shoulders_m: 0.05", "shoulders_m: 0.0").contains("body_room"));
         assert!(refused("reach_m: 1.5", "reach_m: -1.0").contains("berth"));
+        assert!(refused("level_m: 0.2", "level_m: 0.0").contains("berth"));
+        assert!(refused("stand_s: (5, 20)", "stand_s: (20, 5)").contains("city_stays"));
         assert!(refused("cycle_m: 0.58", "cycle_m: 0.0").contains("f01"));
         assert!(refused("height_m: 1.6785", "height_m: -1.0").contains("f01"));
         assert!(refused("reach_m: 0.2786", "reach_m: 0.0").contains("f01"));

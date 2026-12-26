@@ -17,7 +17,7 @@ use super::{
     map_point,
 };
 #[cfg(test)]
-use super::{SAME_POINT_M, Stop, StopKind, mitre};
+use super::{BerthSize, SAME_POINT_M, Stop, StopKind, mitre};
 use crate::home::ground::StreetGrid;
 
 type Cell = [i32; 2];
@@ -25,7 +25,9 @@ type Run = [Cell; 2];
 const MAX_STEP_CM: u32 = 36;
 /// The city's walk map starts here.
 const CITY_NORTH_WEST: Cell = [-492, -380];
-/// From a way's middle to its side: room for people several times a real person's size.
+/// From a way's middle to its side: room for people several times a real person's size. It measures
+/// the ways over the city's ground, as the runs do, so it stays in city units: a larger size of
+/// people never widens them.
 pub(in crate::home) const HALF_WIDTH_M: f32 = 5.0;
 /// The great stair as the city's table has it. Every run was measured beside it.
 const MAIN_STAIR: Run = [[3, 146], [3, 340]];
@@ -33,8 +35,9 @@ const MAIN_STAIR_WIDTH_M: i32 = 6;
 /// The free square reaches from about east -54 to 60 and south 46 to 126. One run crosses it north
 /// to south and goes on up the great stair, two more cross it beside that one, and one joins the
 /// three across its south and ends a little past the eastern one. No run crosses the stair: a
-/// landing is too short for a party to wait on. The stair's run ends where its foot's ramp is not
-/// yet under a waiting party. Parties wait in berths at the ends and beside the ways.
+/// landing is too short for a party to wait on, though not for somebody alone. The stair's run ends
+/// where its foot's ramp is not yet under a waiting party. Parties wait in berths at the ends and
+/// beside the ways, and smaller berths fill what is left for those who walk alone.
 const CITY_RUNS: [Run; 4] = [
     [[3, 50], [3, 295]],
     [[-32, 50], [-32, 111]],
@@ -689,22 +692,19 @@ mod tests {
     #[test]
     fn berths_keep_apart_and_out_of_every_lane_and_every_other_way_in() {
         let streets = city_ways(|_| false).unwrap();
-        let BerthRoom {
-            reach_m,
-            between_parties_m,
-            ..
-        } = room();
-        let off_lane_m = HALF_WIDTH_M + reach_m - 1e-3;
-        let off_way_m = reach_m * 2.0 - 1e-3;
+        let room = room();
+        let reach_m = |stop: &Stop| room.reach_of_m(stop.berth.expect("a berth").size);
         for (index, stop) in streets.stops.iter().enumerate() {
             let [_, at] = way_in(stop);
+            let off_lane_m = HALF_WIDTH_M + reach_m(stop) - 1e-3;
             assert!(streets.off_lane_m(at) >= off_lane_m, "{at:?} in a lane");
             for (other, neighbour) in streets.stops.iter().enumerate() {
                 if other == index {
                     continue;
                 }
                 let way = way_in(neighbour);
-                let apart_m = reach_m * 2.0 + between_parties_m - 1e-3;
+                let off_way_m = reach_m(stop) + reach_m(neighbour) - 1e-3;
+                let apart_m = off_way_m + room.between_parties_m;
                 assert!(distance(at, way[1]) >= apart_m, "{at:?} by {way:?}");
                 if distance(way[0], way[1]) > 0.0 {
                     let off_m = super::super::off_path_m(&way, at);
@@ -715,12 +715,67 @@ mod tests {
     }
 
     #[test]
+    fn places_for_parties_come_first_and_places_for_one_fill_what_is_left() {
+        let streets = city_ways(|_| false).unwrap();
+        let sizes: Vec<BerthSize> = streets
+            .stops
+            .iter()
+            .map(|stop| stop.berth.expect("a berth").size)
+            .collect();
+        let is_alone = |size: &BerthSize| *size == BerthSize::Alone;
+        let first_alone = sizes.iter().position(is_alone);
+        let first_alone = first_alone.expect("a place for one");
+        assert!(sizes[first_alone..].iter().all(is_alone), "{sizes:?}");
+    }
+
+    #[test]
+    fn a_trip_between_places_of_one_lane_or_node_goes_straight_and_is_long_enough() {
+        let streets = city_ways(|_| false).unwrap();
+        let [mut on_one_lane, mut round_a_node] = [0, 0];
+        for &from in &streets.stops {
+            let has_a_trip = streets.stops.iter().any(|&to| streets.is_a_trip(from, to));
+            assert!(has_a_trip, "no trip from {from:?}");
+            assert!(!streets.is_a_trip(from, from), "{from:?}");
+            for &to in &streets.stops {
+                let [one, other] = [from, to].map(|stop| stop.berth.expect("a berth"));
+                let Some(way) = streets.short_way(from, to) else {
+                    assert_ne!(from.node, to.node);
+                    continue;
+                };
+                if !streets.is_a_trip(from, to) {
+                    continue;
+                }
+                if one.lane == other.lane {
+                    assert_eq!(way, [one.turn, other.turn]);
+                    assert!(distance(one.turn, other.turn) >= HALF_WIDTH_M * 4.0);
+                    on_one_lane += 1;
+                } else {
+                    let node = streets.nodes[from.node];
+                    assert_eq!(way, [one.turn, node, other.turn]);
+                    let clear_m = HALF_WIDTH_M * 2.0;
+                    assert!(distance(node, one.turn) >= clear_m);
+                    assert!(distance(node, other.turn) >= clear_m);
+                    round_a_node += 1;
+                }
+            }
+        }
+        assert!(on_one_lane > 0 && round_a_node > 0);
+    }
+
+    #[test]
     fn a_party_can_walk_from_every_berth_to_every_berth_at_another_end() {
         let (grid, origin) = square_map(|_| false);
         let streets = proven_ways(&grid, origin, &CITY_RUNS, &room()).unwrap();
-        for from in &streets.stops {
+        let for_parties = || {
+            let stops = streets.stops.iter();
+            stops.filter(|stop| {
+                stop.berth
+                    .is_some_and(|berth| berth.size == BerthSize::Party)
+            })
+        };
+        for from in for_parties() {
             let ways = streets.ways_from(from.node, |i| streets.lanes[i].length_m());
-            for to in streets.stops.iter().filter(|to| to.node != from.node) {
+            for to in for_parties().filter(|to| to.node != from.node) {
                 let mut points: Vec<Point> = Vec::new();
                 for (path, _) in streets.paths_to(&ways, to.node) {
                     points.extend(path.into_iter().skip(usize::from(!points.is_empty())));
@@ -761,11 +816,17 @@ mod tests {
             let mut berths = streets.stops.iter().filter_map(|stop| stop.berth);
             berths.any(|berth| distance(berth.at, past) < 0.01)
         };
-        for (step_m, stands) in [(0.2, true), (0.21, false)] {
-            // One cell under that place, outside every run.
+        let level_m = room().level_m;
+        for (step_m, stands) in [(level_m, true), (level_m + 0.01, false)] {
+            // One cell under that place, outside every run, and half its height round it, so
+            // that the map itself still carries the way there.
             let (grid, origin) = square_map_of(|cell| {
-                let height_m = if cell == under_it { step_m } else { 0.0 };
-                Some(height_m)
+                let off = [0, 1].map(|axis| cell[axis].abs_diff(under_it[axis]));
+                Some(match off[0].max(off[1]) {
+                    0 => step_m,
+                    1 => step_m * 0.5,
+                    _ => 0.0,
+                })
             });
             let streets = proven_ways(&grid, origin, &CITY_RUNS, &room()).unwrap();
             assert_eq!(is_a_stop(&streets), stands, "a step of {step_m} m");

@@ -22,9 +22,14 @@
     // The room between two who walk or stand side by side, and by how much more than the lag the
     // rows of a party walk apart, for the file on the inside of a corner is shorter.
     body_room: (shoulders_m: 0.05, turn_m: 0.6),
-    // A party waiting at the end of a way: how far from its middle it may stand, the least room to
-    // another party's bodies, and how far past the end its place lies.
-    berth: (reach_m: 1.5, between_parties_m: 0.3, row_m: 3.4),
+    // A party's place beside a way or past its end: how far from its middle it may stand, the least
+    // room to another party's bodies, how far past the end its place lies, and by how much the
+    // ground under it may differ. A small place is for somebody who walks alone, `alone_reach_m` from
+    // its middle: the largest person, 2.3 m tall, reaches less than that to a side.
+    berth: (reach_m: 1.5, alone_reach_m: 0.5, between_parties_m: 0.3, row_m: 3.4, level_m: 0.2),
+    // How long a party stays in a place of the city, in seconds, and how long when it greets
+    // somebody. The old Table has stays of its own.
+    city_stays: (stand_s: (5, 20), greet_s: (4, 10)),
     // How near the eye somebody is drawn as their figure: somebody not yet so drawn, and somebody
     // who is.
     figure_range: (new_m: 250.0, kept_m: 280.0),
