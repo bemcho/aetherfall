@@ -537,6 +537,20 @@ mod tests {
         assert!(PENUMBRA.contains(choice));
     }
 
+    /// Without the second condition the dark half of every soft edge would be cut off.
+    #[test]
+    fn a_dark_point_is_answered_early_only_with_no_far_thrower_over_it() {
+        for rule in [
+            "let asks_for_near = sight_past_far <= FULLY_LIT;
+    if (engine_light == 0.0 && !asks_for_near) {
+        return 0.0;",
+            // What lets no more light past all throwers than past the far ones.
+            "texel_size / followed_cos, NEAR_THROW_M);",
+        ] {
+            assert!(PENUMBRA.contains(rule), "changed: {rule}");
+        }
+    }
+
     /// The twin of the shader's function of this name.
     fn is_turned_from_the_sun(lit: Vec3, surface: Vec3, asked_with: Vec3, to_sun: Vec3) -> bool {
         surface.dot(asked_with).signum() * lit.dot(to_sun) < 0.0

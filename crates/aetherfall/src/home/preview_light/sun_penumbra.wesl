@@ -18,7 +18,7 @@
 //    through, which the plants have in the finest gardens only. The player can choose it for all
 //    such leaves, near ones too (`leaf_shadow_softness`).
 // 5. Where Bevy's filter sees past the far throwers, the near ones are its own to draw: a point it
-//    then finds dark is dark, whatever the rest would say, and else no tap asks for them.
+//    then finds dark is dark to within a thousandth of the sun, and else no tap asks for them.
 //
 // The looks are the same for every pixel, and the number of taps changes only with the edge's width
 // in pixels, so nothing here can show as grain. Lengths "across" are in the plane square to the sun's rays.
