@@ -476,9 +476,10 @@ type NamedMeshes<'w, 's> = Query<
     With<Mesh3d>,
 >;
 
-/// The city's meshes, what they wear, and the named nodes above them.
+/// The city, its meshes, what they wear, and the named nodes above them.
 #[derive(SystemParam)]
 struct Models<'w, 's> {
+    city: Option<Res<'w, NewCity>>,
     meshes: NamedMeshes<'w, 's>,
     materials: Res<'w, Assets<StandardMaterial>>,
     parents: Query<'w, 's, &'static ChildOf>,
@@ -503,7 +504,6 @@ fn swap_in_panes(
     models: Models,
     mut materials: ResMut<Assets<PaneMaterial>>,
     file: ShaderFile,
-    city: Option<Res<NewCity>>,
     mut warned: Local<HashSet<(Behind, &'static str)>>,
 ) {
     let mut warn_once_of = |behind: Behind, why: &'static str| {
@@ -525,7 +525,7 @@ fn swap_in_panes(
             arrivals.0.push(mesh);
             continue;
         };
-        let Some(pictures) = pictures_of(behind, city.as_deref()) else {
+        let Some(pictures) = pictures_of(behind, models.city.as_deref()) else {
             warn_once_of(behind, "the city lists no pictures of it");
             continue;
         };
