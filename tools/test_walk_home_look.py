@@ -24,7 +24,7 @@ SHADOW_SHOTS = ("settings-row", "opening-off", "opening-on", "close-on", "close-
                 "close-off-night", "close-off-again-night", "opening-off-night",
                 "opening-on-night", "opening-off-again-night")
 # Where the walk clicks: Pause's Settings row and the Game tab. The keys do the rest.
-PAUSE_SETTINGS, GAME_TAB = "1280:800", "1430:114"
+PAUSE_SETTINGS, GAME_TAB = "1280:827", "1430:114"
 # The Sun shadows row's choices as the game logs them, in the row's order, and how far each key
 # steps along it. The row wraps.
 SUN_SHADOWS_ROW = ("Recorded", "On", "Off")

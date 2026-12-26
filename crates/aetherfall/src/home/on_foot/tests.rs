@@ -1,0 +1,590 @@
+use bevy::input::ButtonState::{Pressed, Released};
+use bevy::input::mouse::MouseMotion;
+use bevy::tasks::AsyncComputeTaskPool;
+use gt_collision::SolidMesh;
+use gt_settings::{Dialog, SettingsOpen};
+
+use super::*;
+use crate::{
+    home::{
+        driver::{ChosenMonth, HomeGame, HomeSpeed},
+        ground::StreetGrid,
+        input::{ShelfTool, test_view},
+        live_home_app, live_home_app_with, reach_tick,
+        tests::stand_the_clock_at,
+        watch::WatchView,
+    },
+    tests::{Scratch, key, mouse, tap},
+};
+
+fn trial(scratch: &Scratch) -> (App, Entity) {
+    let mut app = live_home_app_with(scratch, &["--walk-trial"], |_| {});
+    stand_the_clock_at(&mut app, 2);
+    let window = test_view(&mut app);
+    let world = app.world_mut();
+    let y = world
+        .resource::<HomeLook>()
+        .table
+        .ground_height_m([3., 100.]);
+    let at = Vec3::new(3., y, 100.);
+    let (camera, eye) = world
+        .query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>()
+        .single(world)
+        .unwrap();
+    let point = camera.world_to_viewport(eye, at).unwrap();
+    let mut win = world.get_mut::<Window>(window).unwrap();
+    win.focused = true;
+    win.set_cursor_position(Some(point));
+    world.insert_resource(Square::flat(at));
+    (app, window)
+}
+
+fn begin(app: &mut App) -> Entity {
+    tap(app, KeyCode::KeyG);
+    mouse(app, MouseButton::Left, Pressed);
+    app.update();
+    let figure = app.world().resource::<OnFoot>().figure;
+    mouse(app, MouseButton::Left, Released);
+    app.update();
+    figure
+}
+
+fn view(app: &mut App) -> (Orbit, Transform) {
+    let world = app.world_mut();
+    let (camera, position) = world
+        .query::<(&OrbitCamera, &Transform)>()
+        .single(world)
+        .unwrap();
+    (camera.0, *position)
+}
+
+fn feet(app: &App) -> Vec3 {
+    app.world().resource::<OnFoot>().walker.feet
+}
+
+#[test]
+fn without_the_flag_there_is_no_button_and_no_system() {
+    let scratch = Scratch::new("foot-off");
+    let mut app = live_home_app(&scratch, |_| {});
+    stand_the_clock_at(&mut app, 2);
+    tap(&mut app, KeyCode::KeyG);
+    let world = app.world_mut();
+    assert!(!world.contains_resource::<Trial>());
+    assert_eq!(world.query::<&WalkButton>().iter(world).count(), 0);
+}
+
+#[test]
+fn a_click_on_paving_starts_and_g_ends_where_the_view_was() {
+    let scratch = Scratch::new("foot-start");
+    let (mut app, win) = trial(&scratch);
+    let saved = view(&mut app);
+    let figure = begin(&mut app);
+    assert!(feet(&app).xz().distance(Vec2::new(3., 100.)) < 0.25);
+    assert!(!app.world().get::<CursorOptions>(win).unwrap().visible);
+    assert_ne!(saved.0, view(&mut app).0);
+    tap(&mut app, KeyCode::KeyG);
+    assert_eq!(view(&mut app).0, saved.0);
+    assert!(app.world().get_entity(figure).is_err());
+    assert!(app.world().get::<CursorOptions>(win).unwrap().visible);
+}
+
+#[test]
+fn w_moves_the_figure_and_the_camera_in_the_same_update() {
+    let scratch = Scratch::new("foot-w");
+    let (mut app, _) = trial(&scratch);
+    let figure = begin(&mut app);
+    let before = feet(&app);
+    let camera = view(&mut app).1;
+    key(&mut app, KeyCode::KeyW, Pressed);
+    app.update();
+    let delta = feet(&app) - before;
+    assert!((delta.z + 0.21).abs() < 0.001);
+    assert_eq!(
+        app.world().get::<Transform>(figure).unwrap().translation,
+        feet(&app)
+    );
+    assert!((view(&mut app).1.translation - camera.translation).distance(delta) < 0.001);
+}
+
+#[test]
+fn the_right_button_looks_around_while_the_walk_goes_on_straight() {
+    let scratch = Scratch::new("foot-aside");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    let ahead = view(&mut app).0.yaw;
+    key(&mut app, KeyCode::KeyW, Pressed);
+    mouse(&mut app, MouseButton::Right, Pressed);
+    app.update();
+    let before = feet(&app);
+    app.world_mut().write_message(MouseMotion {
+        delta: Vec2::X * 500.,
+    });
+    app.update();
+    let way = feet(&app) - before;
+    assert!(way.z < 0. && way.x.abs() < 0.001, "{way}");
+    assert!((view(&mut app).0.yaw - ahead).abs() > 0.9);
+    mouse(&mut app, MouseButton::Right, Released);
+    for _ in 0..60 {
+        app.update();
+    }
+    assert!((view(&mut app).0.yaw - ahead).abs() < 0.001);
+}
+
+#[test]
+fn the_mouse_steers_on_after_a_look_aside_in_first_person() {
+    let scratch = Scratch::new("foot-steer");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    app.world_mut().resource_mut::<OnFoot>().eye.zoom(12., 500.);
+    mouse(&mut app, MouseButton::Right, Pressed);
+    let turn = |app: &mut App| {
+        app.world_mut().write_message(MouseMotion {
+            delta: Vec2::X * 5.,
+        });
+        app.update();
+    };
+    let facing = |app: &App| app.world().resource::<OnFoot>().walker.facing;
+    let before = facing(&app);
+    turn(&mut app);
+    assert_eq!(facing(&app), before);
+    mouse(&mut app, MouseButton::Right, Released);
+    for _ in 0..60 {
+        turn(&mut app);
+    }
+    assert!((before - facing(&app) - 0.6).abs() < 0.02);
+    assert!((view(&mut app).0.yaw - facing(&app)).abs() < 1e-5);
+}
+
+#[test]
+fn a_right_press_in_the_moment_of_leaving_does_not_turn_the_city() {
+    let scratch = Scratch::new("foot-leave-right");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    mouse(&mut app, MouseButton::Right, Pressed);
+    tap(&mut app, KeyCode::KeyG);
+    assert!(!app.world().contains_resource::<OnFoot>());
+    let before = view(&mut app).0.yaw;
+    for _ in 0..3 {
+        app.world_mut().write_message(MouseMotion {
+            delta: Vec2::X * 100.,
+        });
+        app.update();
+    }
+    assert_eq!(view(&mut app).0.yaw, before);
+}
+
+#[test]
+fn lost_focus_stops_and_does_not_go_on_by_itself() {
+    let scratch = Scratch::new("foot-focus");
+    let (mut app, win) = trial(&scratch);
+    begin(&mut app);
+    key(&mut app, KeyCode::KeyW, Pressed);
+    app.update();
+    let at = feet(&app);
+    app.world_mut().get_mut::<Window>(win).unwrap().focused = false;
+    app.update();
+    assert!(app.world().get::<CursorOptions>(win).unwrap().visible);
+    app.world_mut().get_mut::<Window>(win).unwrap().focused = true;
+    app.update();
+    assert_eq!(at, feet(&app));
+    key(&mut app, KeyCode::KeyW, Released);
+    app.update();
+    tap(&mut app, KeyCode::KeyW);
+    assert_ne!(at, feet(&app));
+}
+
+#[test]
+fn pause_settings_and_a_dialog_hold_the_walker() {
+    let scratch = Scratch::new("foot-hold");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    let at = feet(&app);
+    app.insert_resource(SettingsOpen);
+    tap(&mut app, KeyCode::KeyW);
+    app.world_mut().remove_resource::<SettingsOpen>();
+    let dialog = app.world_mut().spawn(Dialog::default()).id();
+    tap(&mut app, KeyCode::KeyW);
+    app.world_mut().despawn(dialog);
+    tap(&mut app, KeyCode::Escape);
+    tap(&mut app, KeyCode::KeyW);
+    assert_eq!(feet(&app), at);
+    let world = app.world_mut();
+    assert!(
+        world
+            .query::<&Dialog>()
+            .iter(world)
+            .any(|menu| menu.rows.iter().any(|row| row.name == "Leave walk"))
+    );
+}
+
+#[test]
+fn the_month_runs_on_and_its_hash_is_that_of_a_month_without_a_walk() {
+    let scratch = Scratch::new("foot-hash");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    key(&mut app, KeyCode::KeyW, Pressed);
+    app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
+    reach_tick(&mut app, 202);
+    let mut reference = af_home::testkit::home();
+    af_home::testkit::start_day1(&mut reference);
+    af_home::testkit::run_to_tick(&mut reference, 202);
+    assert_eq!(
+        app.world().resource::<HomeGame>().sim.state_hash(),
+        reference.state_hash()
+    );
+}
+
+#[test]
+fn loading_a_month_ends_the_walk() {
+    let scratch = Scratch::new("foot-load");
+    let (mut app, win) = trial(&scratch);
+    let figure = begin(&mut app);
+    app.insert_resource(ChosenMonth::Read {
+        sim: Box::new(af_home::testkit::home()),
+        path: scratch.0.join("slot.ron"),
+    });
+    app.world_mut()
+        .resource_mut::<NextState<AppState>>()
+        .set(AppState::Home);
+    app.update();
+    assert!(!app.world().contains_resource::<OnFoot>());
+    assert!(app.world().get_entity(figure).is_err());
+    assert!(app.world().get::<CursorOptions>(win).unwrap().visible);
+}
+
+#[test]
+fn s_and_a_do_nothing_else_while_walking() {
+    let scratch = Scratch::new("foot-input");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    let at = feet(&app);
+    for code in [KeyCode::KeyS, KeyCode::KeyA, KeyCode::KeyB, KeyCode::KeyV] {
+        key(&mut app, code, Pressed);
+    }
+    app.update();
+    let after = feet(&app);
+    assert!(after.z > at.z && after.x < at.x);
+    assert!(app.world().resource::<HomeGame>().outbox.is_empty());
+    assert!(!app.world().resource::<ShelfTool>().0);
+    assert!(app.world().resource::<WatchView>().saved.is_none());
+}
+
+#[test]
+fn the_walk_shows_only_its_keys_and_the_size_stays() {
+    let scratch = Scratch::new("foot-size");
+    let (mut app, _) = trial(&scratch);
+    let figure = begin(&mut app);
+    let world = app.world_mut();
+    let words: Vec<_> = world
+        .query::<&Text>()
+        .iter(world)
+        .map(|text| text.0.clone())
+        .collect();
+    assert!(words.iter().any(|text| text == KEYS_WHILE_WALKING));
+    assert!(!words.iter().any(|text| text.contains("m tall")));
+    let before = view(&mut app);
+    for code in [
+        KeyCode::BracketRight,
+        KeyCode::BracketLeft,
+        KeyCode::BracketRight,
+        KeyCode::KeyH,
+    ] {
+        tap(&mut app, code);
+    }
+    assert_eq!(
+        app.world().get::<Transform>(figure).unwrap().scale,
+        Vec3::splat(3.)
+    );
+    assert_eq!(view(&mut app), before);
+}
+
+#[test]
+fn the_walk_trial_is_only_for_live_home() {
+    use crate::args::parse;
+    assert!(parse(&["--walk-trial".into()]).unwrap().walk_trial);
+    assert!(parse(&["--walk-trial".into(), "--speed".into(), "2".into()]).is_err());
+    for other in ["--rock-city", "--skip-menu", "--bot"] {
+        assert!(parse(&[other.into(), "--walk-trial".into()]).is_err());
+    }
+}
+
+#[test]
+fn f9_frees_the_pointer_before_battle() {
+    let scratch = Scratch::new("foot-f9");
+    let (mut app, win) = trial(&scratch);
+    let figure = begin(&mut app);
+    tap(&mut app, KeyCode::F9);
+    assert!(!app.world().contains_resource::<OnFoot>());
+    assert!(app.world().get_entity(figure).is_err());
+    assert!(app.world().get::<CursorOptions>(win).unwrap().visible);
+}
+
+fn wheel(app: &mut App, window: Entity, lines: f32) {
+    use bevy::input::{
+        mouse::{MouseScrollUnit, MouseWheel},
+        touch::TouchPhase,
+    };
+    app.world_mut().write_message(MouseWheel {
+        unit: MouseScrollUnit::Line,
+        x: 0.,
+        y: lines,
+        window,
+        phase: TouchPhase::Moved,
+    });
+    app.update();
+}
+
+#[test]
+fn leaving_from_the_eyes_gives_the_city_view_back() {
+    let scratch = Scratch::new("foot-eyes");
+    let (mut app, win) = trial(&scratch);
+    let saved = view(&mut app);
+    begin(&mut app);
+    wheel(&mut app, win, 12.);
+    let (orbit, at) = view(&mut app);
+    assert!((orbit.distance - 0.30).abs() < 0.001);
+    assert!(at.rotation.is_finite());
+    assert_eq!(app.world().resource::<OnFoot>().eye.arm_m, 0.);
+    tap(&mut app, KeyCode::KeyG);
+    assert_eq!(view(&mut app).0, saved.0);
+}
+
+#[test]
+fn the_figure_vanishes_below_0_6_m_and_its_shadow_stays() {
+    use bevy::camera::visibility::{CascadesVisibleEntities, VisibleEntities, VisibleMeshEntities};
+    use std::any::TypeId;
+    let scratch = Scratch::new("foot-shadow");
+    let (mut app, win) = trial(&scratch);
+    let root = begin(&mut app);
+    let world = app.world_mut();
+    let skin = world.spawn((ChildOf(root), figure::FigureSkin)).id();
+    let mut camera = world.query_filtered::<(Entity, &mut VisibleEntities), With<OrbitCamera>>();
+    let (camera, mut visible) = camera.single_mut(world).unwrap();
+    let meshes = TypeId::of::<Mesh3d>();
+    visible.push(skin, meshes);
+    let mut lists = CascadesVisibleEntities::default();
+    lists.entities.insert(
+        camera,
+        vec![VisibleMeshEntities {
+            entities: vec![skin],
+        }],
+    );
+    let sun = world.spawn(lists).id();
+    wheel(&mut app, win, 9.);
+    assert!(
+        app.world()
+            .get::<VisibleEntities>(camera)
+            .unwrap()
+            .get(meshes)
+            .contains(&skin)
+    );
+    wheel(&mut app, win, 1.);
+    assert!(
+        !app.world()
+            .get::<VisibleEntities>(camera)
+            .unwrap()
+            .get(meshes)
+            .contains(&skin)
+    );
+    assert!(
+        app.world()
+            .get::<CascadesVisibleEntities>(sun)
+            .unwrap()
+            .entities[&camera][0]
+            .entities
+            .contains(&skin)
+    );
+}
+
+#[test]
+fn the_figure_loader_accepts_both_the_original_and_packed_maps() {
+    for mime in ["image/jpeg", "image/ktx2"] {
+        assert!(
+            bevy::image::ImageFormat::from_mime_type(mime).is_some(),
+            "{mime}"
+        );
+    }
+}
+
+#[test]
+fn the_walk_button_arms_a_mark_and_right_click_cancels_it() {
+    let scratch = Scratch::new("foot-mark");
+    let (mut app, _) = trial(&scratch);
+    app.update();
+    let world = app.world_mut();
+    let entity = world
+        .query_filtered::<Entity, With<WalkButton>>()
+        .single(world)
+        .unwrap();
+    world.trigger(Activate { entity });
+    app.update();
+    let mark = app.world().resource::<Trial>().mark.unwrap();
+    assert_eq!(
+        *app.world().get::<Visibility>(mark).unwrap(),
+        Visibility::Visible
+    );
+    mouse(&mut app, MouseButton::Right, Pressed);
+    app.update();
+    assert!(app.world().get_entity(mark).is_err());
+    assert!(!app.world().contains_resource::<OnFoot>());
+}
+
+fn click(app: &mut App) {
+    for state in [Pressed, Released] {
+        mouse(app, MouseButton::Left, state);
+        app.update();
+    }
+}
+
+#[test]
+fn a_roof_and_a_steep_slope_are_no_place_to_start() {
+    let scratch = Scratch::new("foot-paving");
+    let (mut app, _) = trial(&scratch);
+    let mut look = app.world_mut().resource_mut::<HomeLook>();
+    let street = StreetGrid::new([-20, 80], 40, &[Some(0.); 40 * 40]).unwrap();
+    look.table.street_grid = Some(street);
+    let paving = Vec3::new(3., look.table.ground_height_m([3., 100.]), 100.);
+    let x = Vec3::new(100., 119., 0.);
+    let z = Vec3::Z * 100.;
+    let slope = Square {
+        mesh: SolidMesh::new(&[
+            [paving - x - z, paving + x + z, paving + x - z],
+            [paving - x - z, paving - x + z, paving + x + z],
+        ])
+        .unwrap(),
+        ..Square::flat(paving)
+    };
+    tap(&mut app, KeyCode::KeyG);
+    for wrong in [Square::flat(paving + Vec3::Y * 12.), slope] {
+        app.insert_resource(wrong);
+        click(&mut app);
+        assert!(!app.world().contains_resource::<OnFoot>());
+    }
+    app.insert_resource(Square::flat(paving));
+    click(&mut app);
+    assert!(app.world().contains_resource::<OnFoot>());
+}
+
+#[test]
+fn a_square_that_cannot_be_used_says_why_and_takes_the_mark_away() {
+    let scratch = Scratch::new("foot-refused");
+    let (mut app, _) = trial(&scratch);
+    tap(&mut app, KeyCode::KeyG);
+    let refused = AsyncComputeTaskPool::get().spawn(async { Err(SolidError::WrongCity) });
+    app.world_mut().resource_mut::<Trial>().loading = Some(refused);
+    while app.world().resource::<Trial>().loading.is_some() {
+        app.update();
+    }
+    assert!(app.world().resource::<Trial>().mark.is_none());
+    let world = app.world_mut();
+    let said = world
+        .query_filtered::<&Text, With<HomeNotice>>()
+        .iter(world)
+        .any(|text| text.0 == SolidError::WrongCity.to_string());
+    assert!(said);
+}
+
+#[test]
+fn leave_walk_in_pause_restores_the_city() {
+    use gt_settings::{PauseAction, PauseMenu, PauseMenuAction};
+    let scratch = Scratch::new("foot-leave");
+    let (mut app, win) = trial(&scratch);
+    let saved = view(&mut app).0;
+    let figure = begin(&mut app);
+    tap(&mut app, KeyCode::Escape);
+    let world = app.world_mut();
+    let (menu, dialog) = world
+        .query_filtered::<(Entity, &Dialog), With<PauseMenu>>()
+        .single(world)
+        .unwrap();
+    let row = dialog
+        .rows
+        .iter()
+        .position(|row| row.name == "Leave walk")
+        .unwrap();
+    world.write_message(PauseMenuAction {
+        menu,
+        action: PauseAction::GameRow(row - 1),
+    });
+    app.update();
+    app.update();
+    assert_eq!(view(&mut app).0, saved);
+    assert!(app.world().get_entity(figure).is_err());
+    assert!(app.world().get::<CursorOptions>(win).unwrap().visible);
+}
+
+#[test]
+fn g_leaves_the_walk_while_the_bench_panel_holds_the_clock() {
+    let scratch = Scratch::new("foot-held");
+    let (mut app, _) = trial(&scratch);
+    let saved = view(&mut app).0;
+    begin(&mut app);
+    app.world_mut().spawn(crate::home::cards::BenchPanelCard {
+        picks: [None, None],
+    });
+    app.update();
+    tap(&mut app, KeyCode::KeyG);
+    assert!(!app.world().contains_resource::<OnFoot>());
+    assert_eq!(view(&mut app).0, saved);
+}
+
+#[test]
+fn the_names_over_the_city_are_gone_while_walking() {
+    let scratch = Scratch::new("foot-names");
+    let (mut app, _) = trial(&scratch);
+    app.insert_resource(crate::home::NewCity::showing());
+    let names = |app: &mut App| {
+        app.update();
+        let world = app.world_mut();
+        world
+            .query_filtered::<(), (With<crate::home::LiveLabel>, With<widgets::WorldAnchor>)>()
+            .iter(world)
+            .count()
+    };
+    let before = names(&mut app);
+    assert!(before > 0);
+    begin(&mut app);
+    assert_eq!(names(&mut app), 0);
+    tap(&mut app, KeyCode::KeyG);
+    assert_eq!(names(&mut app), before);
+}
+
+#[test]
+fn the_near_shadows_are_fitted_to_the_walkers_eye() {
+    let scratch = Scratch::new("foot-cascade");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    app.update();
+    let (orbit, eye) = view(&mut app);
+    let away = eye.translation.distance(Vec3::from_array(orbit.focus));
+    let world = app.world_mut();
+    let sun = world
+        .query::<&bevy::light::CascadeShadowConfig>()
+        .iter(world)
+        .next()
+        .unwrap();
+    assert!(
+        away < 20. && sun.bounds[0] < 2. * away,
+        "{away} {:?}",
+        sun.bounds
+    );
+}
+
+#[test]
+fn returning_from_f9_recalls_the_view_from_before_the_walk() {
+    let scratch = Scratch::new("foot-back");
+    let (mut app, _) = trial(&scratch);
+    let mut city = view(&mut app).0;
+    city.yaw += 0.1;
+    let world = app.world_mut();
+    world
+        .query::<&mut OrbitCamera>()
+        .single_mut(world)
+        .unwrap()
+        .0 = city;
+    begin(&mut app);
+    tap(&mut app, KeyCode::F9);
+    tap(&mut app, KeyCode::F9);
+    assert_eq!(view(&mut app).0, city);
+    assert!(!app.world().contains_resource::<OnFoot>());
+}

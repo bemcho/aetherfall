@@ -7,6 +7,7 @@ use super::{NewCity, names::NameLabels};
 use crate::{
     home::{
         HomeMode, HomeSystems,
+        on_foot::OnFoot,
         scene::{PlaceView, TableDeck},
         views::ShelfProp,
     },
@@ -56,9 +57,11 @@ fn switch_labels(
     city: Res<NewCity>,
     mode: Res<HomeMode>,
     names: Res<NameLabels>,
+    walk: Option<Res<OnFoot>>,
     mut labels: Query<LabelAnchor, With<LiveLabel>>,
 ) {
-    let live = city.shows() && *mode == HomeMode::Live && *names == NameLabels::Shown;
+    let seen_from_above = *mode == HomeMode::Live && walk.is_none();
+    let live = city.shows() && seen_from_above && *names == NameLabels::Shown;
     for (entity, mut visibility, anchor, stashed) in &mut labels {
         if live {
             if let Some(saved) = stashed {

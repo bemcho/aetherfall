@@ -15,8 +15,6 @@ SIZE = (3840, 2160)
 TAG = "rock-banners.fixture"
 START_TIME = 1_700_000_000_000_000_000
 CROPS = {"left": (1188, 432, 1296, 528), "right": (2559, 408, 2667, 504)}
-# The 720p motion walk crops: same x range and top, bottom above the Pause dialog.
-CROPS_720P = {"left": (396, 144, 432, 161), "right": (853, 136, 889, 161)}
 TIMELINE = [
     (phase, number, offsets)
     for phase, samples in (
@@ -57,7 +55,7 @@ def draw_frame(
         draw.ellipse((2450, 383 + number * 4, 2550, 434 + number * 4), fill="white")
         draw.rectangle((51, 53, 162 + number * 7, 68), fill=gold)
         if show_pause:
-            draw.rectangle((1800, 985, 2040, 1027), fill=gold)
+            draw.rectangle((1800, 957, 2040, 999), fill=gold)
         for (name, (left, top, right, bottom)), offset in zip(CROPS.items(), offsets, strict=True):
             if name == hide:
                 continue
@@ -152,13 +150,12 @@ class BannerWalkReviewTests(unittest.TestCase):
                 with Image.open(crops / f"paused-1-{name}.png") as crop:
                     self.assertIsNone(ImageChops.difference(frame.crop(box), crop).getbbox())
 
-    def test_4k_crops_scale_the_720p_crops_and_are_reported(self):
+    def test_4k_crops_keep_the_wide_view_and_are_reported(self):
         result = self.review()
         self.assertIn(f"Full frame {SIZE}, waterfall crops {CROPS}", result.stdout)
-        for name, (left, top, right, bottom) in CROPS.items():
-            small = CROPS_720P[name]
-            self.assertEqual((left, top, right), tuple(3 * v for v in small[:3]))
-            self.assertEqual(bottom, 3 * (small[1] + 32))
+        for left, top, right, bottom in CROPS.values():
+            self.assertEqual((right - left, bottom - top), (108, 96))
+            self.assertLessEqual(bottom, SIZE[1] // 2 - 224)
 
     def test_scores_all_six_pairs_of_a_phase_against_their_flanks(self):
         result = self.review()

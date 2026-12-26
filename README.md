@@ -26,7 +26,7 @@ command-line tools opens. Run the command again when that window is done.
 If you already have the source, run `sh install.sh` in its folder.
 
 The script says what is missing and asks before it installs any tool. The city is
-a 2.5 GB download and 4.1 GB unpacked. Keep about 10 GB free for the city, as the
+a 4.6 GB download and 7.2 GB unpacked. Keep about 17 GB free for the city, as the
 download is also joined and unpacked, and several GB more for the first build,
 which takes long. At the end it asks, one by one, whether to delete downloaded
 city archives, other city versions and build leftovers. Enter means no. Saves and
@@ -66,13 +66,13 @@ arguments after `--` with any of these commands.
 ### The city files
 
 The models of the city and its gardens are not in this repository. They come as
-one archive in two pieces. Download `aetherfall-city-r8e1.zip.1` and
-`aetherfall-city-r8e1.zip.2` from the
-[city-r8e1 release](https://github.com/bemcho/aetherfall/releases/tag/city-r8e1)
+one archive in three pieces. Download `aetherfall-city-r12.zip.1`,
+`aetherfall-city-r12.zip.2` and `aetherfall-city-r12.zip.3` from the
+[city-r12 release](https://github.com/bemcho/aetherfall/releases/tag/city-r12)
 and join them in your Downloads folder. On macOS and Linux:
-`cat aetherfall-city-r8e1.zip.1 aetherfall-city-r8e1.zip.2 > aetherfall-city-r8e1.zip`.
+`cat aetherfall-city-r12.zip.1 aetherfall-city-r12.zip.2 aetherfall-city-r12.zip.3 > aetherfall-city-r12.zip`.
 On Windows, in the Command Prompt:
-`copy /b aetherfall-city-r8e1.zip.1+aetherfall-city-r8e1.zip.2 aetherfall-city-r8e1.zip`.
+`copy /b aetherfall-city-r12.zip.1+aetherfall-city-r12.zip.2+aetherfall-city-r12.zip.3 aetherfall-city-r12.zip`.
 With the joined archive in your Downloads folder, run `sh tools/install_city.sh` (Windows:
 `powershell -ExecutionPolicy Bypass -File tools\install_city.ps1`). If it is
 somewhere else, add its path. The script checks every file and refuses a city
@@ -80,7 +80,7 @@ that belongs to another version of the game.
 
 To install without the script, unpack the archive into the data folder below and
 keep the name of its single folder, so that you end up with
-`aetherfall/release-2c4e6706-r8e1/city` and `aetherfall/release-2c4e6706-r8e1/gardens`.
+`aetherfall/release-2c4e6706-r12/city` and `aetherfall/release-2c4e6706-r12/gardens`.
 
 | System | Data folder |
 |---|---|
@@ -110,7 +110,7 @@ The current version has not been tried on a Mac yet.
 2. Delete the data folder (table above). It holds the city, your settings and your
    saves. **This deletes them.** On macOS an earlier version used
    `~/.local/share/aetherfall`: delete that folder too, if you have it.
-3. Delete `aetherfall-city-r8e1.zip` and its two pieces from Downloads, if you put
+3. Delete `aetherfall-city-r12.zip` and its three pieces from Downloads, if you put
    them there.
 4. Only if nothing else uses Rust: `rustup self uninstall`. If Rust stays, remove
    the version the game used with `rustup toolchain uninstall 1.100.0`, unless
@@ -271,6 +271,14 @@ what a button, value or sign does, and the key bound to it. **Settings → Game 
 Tooltips** turns these boxes off; the Settings screen keeps its own. The file
 stores it as `game.tooltips`.
 
+**Settings → Audio → Nature** adjusts Rock City’s wildlife and water in Home
+and the city preview. Move closer to a tree, flower bed, pond or the canal
+to hear its sounds. Birds and insects follow the hour and the weather. The
+clock can stand still while they call. **Pause → Credits** lists the
+recordists and licences. Select a row for its source and edits.
+The [audio sources](assets/audio/SOURCES.md#nature-in-rock-city) include links
+for all 20 recordings.
+
 **Settings → Game → Sun shadows** offers Recorded, Live and Off. Live, the
 default, lets buildings, trees and lamps cast shadows in the sun in live Home,
 drawn anew as the game runs, with a softer shade. Recorded shows finer
@@ -381,7 +389,7 @@ from the environment and drop the old `--show-frame-rate` flag before starting.
 | `--reduce-motion` | Force Reduce Motion for this run. |
 | `--no-edge-pan` | Disable camera panning at screen edges. |
 | `--short-splash` | Dismiss the splash as soon as Home is ready. |
-| `--no-sound` | Disable ambience and UI sound cues. |
+| `--no-sound` | Disable ambience, nature and UI sound cues. |
 | `--settings FILE` | Override the settings file path. |
 | `--allow-slow-gpu` | Bypass the slow-GPU startup check. |
 | `--target-fps N` | Set the GPU quality governor's frame-rate target. |

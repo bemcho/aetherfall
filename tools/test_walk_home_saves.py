@@ -31,10 +31,10 @@ def clicks(tag):
     save_rows = (-87, -37, 13) if small else (-137, -87, -37)
     back = 148 if small else 198
     return [
-        (0, -33), *((0, dy) for dy in save_rows),
-        (0, -33), (0, save_rows[0]), (right - 136, 48), (right - 39, back),
-        (0, 23), (0, -37), (right - 39, 59),
-        (0, 23), (right - 83, 63), (right - 52, -37), (right - 45, 48),
+        (0, -61), *((0, dy) for dy in save_rows),
+        (0, -61), (0, save_rows[0]), (right - 136, 48), (right - 39, back),
+        (0, -5), (0, -37), (right - 39, 59),
+        (0, -5), (right - 83, 63), (right - 52, -37), (right - 45, 48),
     ]
 
 

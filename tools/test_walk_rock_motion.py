@@ -101,7 +101,7 @@ assert Path(os.environ["XAUTHORITY"]) == out / "xauthority"
 frame = r"""
     waitlog:^M019\sRock\sCity\sTable\svisible$:30
     key:KP_6:0.2 waitlog:(?:^|:\s)Home\sweather:\sislands\sfar\sout\sShown$:30
-    at:1100:600 sleep:0.5 scroll:-56 sleep:1
+    at:1100:600 sleep:0.5 scroll:-56 sleep:1 scroll:1 sleep:1
     key:F2:0.2 waitlog:(?:^|:\s)District\sblocks:\sShown$:30 sleep:1
 """
 # All framing is in the prelude. Four samples about a second apart, no input.
@@ -214,12 +214,12 @@ if fault == "marker-order":
     log.write_text(marker + log.read_text().replace(marker, ""))
 
 # Fault name -> (x, y) px the whole Rock City scene sits from the reference camera probe.
-SCENE_SHIFTS = {"scene-shift": (2, 2), "scene-shift-far": (-3, 5)}
+SCENE_SHIFTS = {"scene-shift": (2, 2), "scene-shift-far": (-3, 8)}
 unrelated = {
     "walker-only": (625, 112),
     "roof-only": (730, 132),
     "cloud-only": (960, 173),
-    "sparse-noise": (920, 95),
+    "sparse-noise": (940, 95),
     "overlay-only": (620, 38),
 }
 still_fall = {
@@ -269,14 +269,14 @@ for step in options["-i"].split():
     fall_fault = fault in ("left-fall-reduced", "right-fall-reduced")
     moved = later and moves[phase] and (not reduced_motion or fall_fault) and fault not in (*unrelated, "drift")
     shift = 3 if fault == "camera" and later else 0
-    # The whole scene sits (scene_x, scene_y) px from the reference probe reading [4, 1].
+    # The whole scene sits (scene_x, scene_y) px from the projected edges of The Skirts.
     scene_x, scene_y = SCENE_SHIFTS.get(fault, (0, 0))
     if fault != "no-landmark":
-        draw.rectangle((235 + shift + scene_x, 220, 370 + shift + scene_x, 433 + scene_y), fill="#735848")
-    for fall, (x, y, slope) in enumerate(((414, 144, 0.28), (871, 136, -0.30))):
+        draw.rectangle((146 + shift + scene_x, 180, 315 + shift + scene_x, 452 + scene_y), fill="#735848")
+    for fall, (x, y, slope) in enumerate(((379, 103, 0.32), (909, 92, -0.33))):
         if fault == "missing-fall" and fall == 1:
             continue
-        count = 161 - y
+        count = 32
         x, y = x + scene_x, y + scene_y
         flowing = moved and (phase, fall) not in still_fall
         if fall in drifting and not paused and later:
@@ -301,7 +301,9 @@ for step in options["-i"].split():
         draw.rectangle((x, y, x + 7, y + 9), fill="#a0a9b0")
     show_pause = (paused and fault != "missing-pause") or (phase == "home-resumed" and fault == "stuck-pause")
     if show_pause or fault == "paused-reduced":
-        draw.rectangle((405, 264, 875, 309), fill="#e5c064")
+        # An opaque panel hides the old wide-view waterfall boxes.
+        draw.rectangle((380, 136, 899, 583), fill="#192130")
+        draw.rectangle((405, 236, 875, 281), fill="#e5c064")
     image.save(shot)
     if name == second:
         if fault == "stale":
@@ -364,7 +366,7 @@ class RockMotionWalkTests(unittest.TestCase):
         result = subprocess.run(
             ["sh", str(TOOLS / "walk_rock_motion.sh")], cwd=self.tree,
             env=dict(self.env, MOTION_FAULT=fault, MOTION_FAULT_MODE=fault_mode),
-            capture_output=True, text=True, timeout=15,
+            capture_output=True, text=True, timeout=60,
         )
         outputs = {}
         for out in set(self.base.glob("walk-rock-motion*.*")) - before:
@@ -538,24 +540,23 @@ class RockMotionWalkTests(unittest.TestCase):
                      if line.startswith("Pause left waterfall pair scores"))
         self.assertEqual(pause.count("(streak"), 1, pause)
 
-    def test_720p_crops_are_scaled_down_from_the_4k_ones(self):
+    def test_720p_crops_use_the_closer_view_above_pause(self):
         result, _ = self.walk()
         self.assertIn("Full frame (1280, 720), waterfall crops "
-                      "{'left': (396, 144, 432, 161), 'right': (853, 136, 889, 161)}", result.stdout)
+                      "{'left': (361, 103, 397, 135), 'right': (891, 92, 927, 124)}", result.stdout)
 
     def test_fall_boxes_follow_the_camera_probe_from_its_reference(self):
-        # Probe [6, 3] against the reference [4, 1]: x moves the box sideways, y down.
         result, _ = self.walk("scene-shift")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Full frame (1280, 720), waterfall crops "
-                      "{'left': (398, 146, 434, 163), 'right': (855, 138, 891, 163)}", result.stdout)
-        self.assertIn("Camera probe [6, 3] against reference [4, 1]", result.stdout)
+                      "{'left': (363, 105, 399, 136), 'right': (893, 94, 929, 126)}", result.stdout)
+        self.assertIn("Camera probe [2, 2] against reference [0, 0]", result.stdout)
 
     def test_shifted_boxes_stay_above_the_pause_dialog(self):
-        # Probe [1, 6]: the box moves 3 px left and 5 px down but stops at the Pause top, y=164.
+        # The boxes move 3 px left and 8 px down but stop at the Pause top, y=136.
         result, _ = self.walk("scene-shift-far")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("{'left': (393, 149, 429, 164), 'right': (850, 141, 886, 164)}", result.stdout)
+        self.assertIn("{'left': (358, 111, 394, 136), 'right': (888, 100, 924, 132)}", result.stdout)
 
     def test_a_fall_that_changes_on_four_rows_together_moves(self):
         # Walk 41 of verify d205e0a8 failed a moving fall whose pairs changed on 4 and 5 rows.

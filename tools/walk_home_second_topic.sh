@@ -45,7 +45,7 @@ send_the_courier=640:255   # walk_home_free_use.sh
 # See shot tender of run 4. The left seal, the People, of the same Tender card.
 people_seal=296:412
 # See shots surrender-question and result of run 4. walk_month_end.sh's places.
-pause_surrender=640:423
+pause_surrender=640:451
 confirm_surrender=850:408
 back_to_the_table=800:450
 

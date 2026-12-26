@@ -115,7 +115,10 @@ pub(crate) fn add_input(app: &mut App) {
         .add_systems(OnExit(AppState::Home), disarm_on_leaving_home)
         .add_systems(
             Update,
-            (read_home_keys, arm_shelf_tool_on_b)
+            (
+                read_home_keys,
+                arm_shelf_tool_on_b.run_if(super::on_foot::city_input),
+            )
                 .in_set(HomeSystems::Input)
                 .run_if(keys_on_world())
                 .run_if(pause_closed)
@@ -131,6 +134,7 @@ pub(crate) fn add_input(app: &mut App) {
                 place_shelf_on_click,
                 select_on_release,
             )
+                .run_if(super::on_foot::city_input)
                 .chain()
                 .in_set(HomeSystems::Input)
                 .run_if(pause_closed)
@@ -139,6 +143,7 @@ pub(crate) fn add_input(app: &mut App) {
         .add_systems(
             Update,
             (stop_selected_benches, disarm_shelf_tool_on_right_click)
+                .run_if(super::on_foot::city_input)
                 .in_set(HomeSystems::Input)
                 .run_if(pause_closed)
                 .run_if(settings_closed()),
@@ -174,6 +179,7 @@ pub(super) fn add_city_walk<Marker>(app: &mut App, city_shows: impl SystemCondit
         )
             .in_set(HomeSystems::Input)
             .run_if(city_shows)
+            .run_if(super::on_foot::city_input)
             .run_if(pause_closed)
             .run_if(settings_closed())
             .run_if(not(any_with_component::<gt_settings::Dialog>))

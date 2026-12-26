@@ -17,7 +17,7 @@ use bevy::{
     render::{Extract, ExtractSchedule, RenderApp, sync_world::RenderEntity},
     transform::TransformSystems,
 };
-use gt_camera::{OrbitCameraSystems, OrbitView};
+use gt_camera::{OrbitCamera, OrbitCameraSystems};
 use gt_settings::{Actions, settings_closed};
 
 use crate::{Action, AppState, pause::pause_closed, ui_feedback::settings_closed_at_frame_start};
@@ -540,19 +540,19 @@ fn fit_the_sun_to_the_view(
 }
 
 /// In today's shaded light, keeps the first cascade fitted to the eye as it was placed: that eye
-/// trails the wheel and climbs over roofs, so the orbit's distance is not its distance. The other
-/// views keep their cascades.
+/// trails the wheel and climbs over roofs, so the orbit's distance is not its distance. A walker's
+/// eye stands still in `OrbitView`, so the focus is the orbit's. The other views keep their cascades.
 fn fit_the_first_cascade_to_the_eye(
-    cameras: Query<(&Transform, &OrbitView, &PreviewLight)>,
+    cameras: Query<(&Transform, &OrbitCamera, &PreviewLight)>,
     mut suns: Query<&mut CascadeShadowConfig, With<PreviewSun>>,
 ) {
-    let (Ok((eye, view, look)), Ok(mut cascades)) = (cameras.single(), suns.single_mut()) else {
+    let (Ok((eye, orbit, look)), Ok(mut cascades)) = (cameras.single(), suns.single_mut()) else {
         return;
     };
     if !look.is_fitted_to(SunView::SpawnedWithShadows) {
         return;
     }
-    let bound_m = first_bound_m(eye.translation.distance(Vec3::from_array(view.focus())));
+    let bound_m = first_bound_m(eye.translation.distance(Vec3::from_array(orbit.0.focus)));
     if cascades.bounds.first() != Some(&bound_m) {
         *cascades = todays_cascades(bound_m);
     }
@@ -586,7 +586,7 @@ mod tests {
         light::{DirectionalLightShadowMap, SimulationLightSystems},
         render::MainWorld,
     };
-    use gt_camera::OrbitCamera;
+    use gt_camera::OrbitView;
     use gt_settings::SetGameValue;
 
     use super::*;

@@ -105,7 +105,9 @@ use gt_gpu::PipelineBacklog;
 use gt_settings::{GameChoice, GameRow, GameRows, Settings};
 
 pub(in crate::home) use self::house_plants::InHouse;
-pub(in crate::home) use self::planting::{GardenDecoration, bending_tree_bounds, is_soil_sheet};
+pub(in crate::home) use self::planting::{
+    GardenDecoration, GardenRoot, bending_tree_bounds, is_soil_sheet,
+};
 #[cfg(test)]
 pub(in crate::home) use self::planting::{InstalledPlant, installed_plants, swaying_tree_box};
 pub(super) use self::warming::three_corners;
@@ -114,7 +116,7 @@ use self::{
     layout::{
         GardenError, GardenRelease, Tier, discover_gardens_folder, read_release, species_file,
     },
-    planting::{GardenChunk, GardenRoot, GardenSpecies, MeshRequests},
+    planting::{GardenChunk, GardenSpecies, MeshRequests},
     swap::{CloseLoad, Fitted, GardenScenes, Superseded},
     tiers::ViewLines,
     warming::{PipelineSample, Warmth},

@@ -98,13 +98,13 @@ export ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1
 export RUST_LOG='warn,aetherfall=info,gt_playtest=info,winit::platform_impl::linux::x11::window=info'
 umask 077
 
-# Use the same 2400 m wide view as the 4K review.
+# One wheel step (two lines) in from the 2400 m limit puts the falls above the taller Pause panel at 720p.
 wait_for_table='waitlog:^M019\sRock\sCity\sTable\svisible$:30'
 # Home hides the painted islands, whose falls prove the motion here: Numpad 6 of an agent playtest
 # shows them.
 islands='key:KP_6:0.2 waitlog:(?:^|:\s)Home\sweather:\sislands\sfar\sout\sShown$:30'
 # F2 shows the districts: the camera check reads two edges of The Skirts block.
-frame='at:1100:600 sleep:0.5 scroll:-56 sleep:1 key:F2:0.2 waitlog:(?:^|:\s)District\sblocks:\sShown$:30 sleep:1'
+frame='at:1100:600 sleep:0.5 scroll:-56 sleep:1 scroll:1 sleep:1 key:F2:0.2 waitlog:(?:^|:\s)District\sblocks:\sShown$:30 sleep:1'
 # Four Home samples about 1 s apart give six pairs. Pause has just one pair.
 home='shot:home-start sleep:1 shot:home-mid-1 sleep:1 shot:home-mid-2 sleep:1 shot:home-later'
 pause='key:Escape:0.2 sleep:1 shot:home-pause sleep:2 shot:home-pause-later'

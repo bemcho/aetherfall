@@ -472,7 +472,7 @@ mod tests {
 
     fn surrender_from_the_pause_menu(app: &mut App) {
         tap(app, KeyCode::Escape);
-        for _ in 0..3 {
+        for _ in 0..4 {
             tap(app, KeyCode::ArrowDown);
         }
         tap(app, KeyCode::Enter);
@@ -800,6 +800,7 @@ mod tests {
                 ("Resume", true),
                 ("Save game", false),
                 ("Load game", false),
+                ("Credits", true),
                 ("Surrender", true),
                 ("Settings", true),
                 ("Quit", true),
@@ -816,7 +817,7 @@ mod tests {
         tap(&mut app, KeyCode::Space);
 
         tap(&mut app, KeyCode::Escape);
-        for _ in 0..3 {
+        for _ in 0..4 {
             tap(&mut app, KeyCode::ArrowDown);
         }
         tap(&mut app, KeyCode::Enter);

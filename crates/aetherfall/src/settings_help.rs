@@ -285,6 +285,15 @@ mod tests {
     }
 
     #[test]
+    fn nature_has_its_own_volume_help() {
+        let entries = shipped();
+        let nature = entries.iter().find(|entry| {
+            matches!(&entry.row, Row::Volume(name) if name == crate::home::nature::NATURE)
+        }).expect("Nature volume");
+        assert!(nature.about.contains("Birds") && nature.about.contains("water"));
+    }
+
+    #[test]
     fn every_row_and_choice_of_live_home_has_a_text_and_every_text_a_row() {
         let scratch = Scratch::new("settings-help-live-home");
 
