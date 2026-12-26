@@ -295,6 +295,7 @@ HOLDERS_OF_LEVELS = MappingProxyType({
     "north-flywheel": "flywheel-", "south-flywheel": "flywheel-",
     "armillary": "orbit-rails-", "sun": "sun-",
     "solar-cage": "starred-belt-", "top-posts": "top-post-", "drum-wall": "drum-wall-",
+    "house-front": "house-front-",
     **dict.fromkeys(("planet-11", "planet-16", "planet-21", "moon-21", "planet-33",
                      "wheel-33-1", "wheel-33-2", "wheel-33-3", "wheel-33-4"), "planet-")})
 HOLDERS_OF_NODES = MappingProxyType({
@@ -334,6 +335,7 @@ LEVEL_FAMILIES = MappingProxyType({
     "starred-belt-": {"near": "near", "far": "far"},
     "top-post-": {"near": "near", "far": "far"},
     "drum-wall-": {"near": "near", "far": "far"},
+    "house-front-": ONE_LEVEL_EACH,
 })
 
 
