@@ -79,6 +79,11 @@ def upright(east, up, south, size=1.0):
     return [(east, up, south), (east + size, up, south), (east, up + size, south)]
 
 
+def across(triangles):
+    """The areas of `triangles` added up as arrows, east, up and south: a cut or a turn changes nothing."""
+    return np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0]).sum(0) / 2
+
+
 # The hall lies behind the glass at south -9.2; a passage of the upper floor runs askew.
 WALKING = walking_model(
     Floor=[solid((-32, 56.5, -39.2), (36, 57, -9.2)),
@@ -128,9 +133,47 @@ class Rooms(unittest.TestCase):
         self.assertEqual(found["house"], [list(map(list, outside))])
         self.assertEqual(found["house | behind the gate"], [list(map(list, stone))])
 
-    def test_a_face_that_crosses_the_glass_stays_with_the_front(self):
-        rail = [(0, 60, -12), (0, 60, -5), (0, 61, -12)]
-        self.assertEqual(list(self.grouped([rail, upright(0, 60, 5)])), ["house"])
+    def assert_cut_at_the_glass(self, found, faces):
+        """Together the two groups hold all of `faces`, each on its side of the glass."""
+        beside, beyond = (np.array(found[name]) for name in ("house", "house | behind the gate"))
+        self.assertAlmostEqual(beside[:, :, 2].min(), -9.2, 4)
+        self.assertAlmostEqual(beyond[:, :, 2].max(), -9.2, 4)
+        for whole, *pieces in zip(across(np.array(faces, float)), across(beside), across(beyond)):
+            self.assertAlmostEqual(whole, sum(pieces), 3)
+
+    def test_what_runs_through_the_front_is_cut_at_the_glass(self):
+        one_corner_in_the_hall = [(0, 60, -12), (0, 60, -5), (0, 61, -5)]
+        two_corners_in_the_hall = [(5, 60, -12), (5, 60, -5), (5, 61, -12)]
+        for turn in range(3):
+            faces = [np.roll(face, turn, 0).tolist() for face in (one_corner_in_the_hall, two_corners_in_the_hall)]
+            with self.subTest(turn):
+                self.assert_cut_at_the_glass(self.grouped(faces), faces)
+
+    def test_the_feet_of_the_fronts_columns_are_cut_but_not_the_backs_of_its_gates(self):
+        foot = [(16, 57, -10.2), (16, 57, -3.8), (16, 60, -3.8)]
+        self.assertIn("house | behind the gate", self.grouped([foot], "Weigh House | Front column-middle stone"))
+        self.assertEqual(list(self.grouped([foot], "Weigh House | Front side-gate-middle metal")), ["house"])
+
+    def test_what_only_touches_the_glass_is_not_cut(self):
+        self.assertEqual(list(self.grouped([[(0, 60, -9.204), (0, 60, -5), (0, 61, -5)]])), ["house"])
+
+    def test_what_crosses_the_glasss_plane_beside_the_hall_is_not_cut(self):
+        self.assertEqual(list(self.grouped([[(50, 60, -12), (50, 60, -5), (50, 61, -5)]])), ["house"])
+
+    def test_a_new_corner_has_the_colour_between_its_neighbours(self):
+        middle = -9.2 * 2 + 5
+        path = self.install(house_model({"Travertine": [[(0, 60, middle), (0, 60, -5), (0, 61, -5)]]}))
+        rooms.main([str(self.city), str(self.walking), "--part", "weigh-house"])
+        doc, binary = glb_chunks(path.read_bytes(), path.name)
+        beyond = doc["accessors"][doc["meshes"][1]["primitives"][0]["attributes"]["COLOR_0"]]
+        start = doc["bufferViews"][beyond["bufferView"]]["byteOffset"]
+        self.assertEqual(list(binary[start:start + 12]), [0, 1, 2, 3, 2, 3, 4, 5, 4, 5, 6, 7])
+
+    def test_a_group_keeps_its_meshs_level_of_detail(self):
+        path = self.install(house_model({"Travertine": [upright(0, 60, -20), upright(0, 60, 5)]}))
+        rooms.main([str(self.city), str(self.walking), "--part", "weigh-house"])
+        doc, _ = glb_chunks(path.read_bytes(), path.name)
+        self.assertEqual([mesh["name"] for mesh in doc["meshes"]], ["house", "house"])
 
     def test_a_large_face_that_cuts_through_a_room_without_a_corner_in_it_is_found(self):
         slab = [(-200, 70, -300), (-200, 70, -20), (400, 70, -20)]

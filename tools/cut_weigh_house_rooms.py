@@ -3,9 +3,11 @@
 
     python3 -B tools/cut_weigh_house_rooms.py CITY_COPY Walking.glb
 
-No face is cut and none is lost: whole triangles go into nodes of their own, with their corners to
-the bit, so the house looks the same from outside. `PART | behind the gate` is what stands in the
-hall behind the glass, `PART | in the rooms` what stands in the stair and the upper rooms.
+No face is lost: triangles go into nodes of their own, with their corners to the bit, so the house
+looks the same from outside. `PART | behind the gate` is what stands in the hall behind the glass,
+`PART | in the rooms` what stands in the stair and the upper rooms. Only what runs through the front
+into the hall is cut, a column's foot or the end of a rail, and that in the plane of the glass, where
+the wall covers the cut.
 CITY_COPY is a private copy. Its files may be hard links: each is written new. The gardens beside it
 draw some parts from files of their own: those are grouped too.
 """
@@ -17,6 +19,7 @@ import json
 import os
 from pathlib import Path
 import struct
+from typing import NamedTuple
 
 import numpy as np
 from scipy.spatial import ConvexHull
@@ -26,8 +29,10 @@ from check_city_full_release import (PLACEMENT, RC_REGISTER, SUMS, decode, glb_c
                                      require)
 
 PARTS = ("weigh-house", "meridian-great-doors", "great-stair", "infill")
-# The liked front, and the glass that the drawn hall stands behind.
+# The liked front, and the glass that the drawn hall stands behind. The backs of its gates belong in
+# the hall, but not the backs of its columns.
 KEPT_PREFIX = "Weigh House | Front"
+COLUMNS_PREFIX = "Weigh House | Front column"
 KEPT = {"Weigh House | Hall glass", "Meridian | Lit glass"}
 FLOORS = {"Floor", "Landing", "Half landing", "Tread"}
 CEILINGS = {"Ceiling"}
@@ -36,6 +41,8 @@ CORNERS = 8
 TALLEST_ROOM = 32.0
 # A face on a room's wall would flicker against it, so the rooms reach this far into their walls.
 INTO_THE_WALL = 0.05
+# What reaches no farther through a plane than this touches it.
+HAIR = 0.005
 GLASS_SOUTH = -9.2
 HALL_NORTH = -39.2
 GARDENS = "gardens"
@@ -43,6 +50,7 @@ GARDEN_LAYOUT = "garden-layout.json"
 GARDEN_SUBTRACTIONS = "subtractions.json"
 BEHIND_THE_GATE = " | behind the gate"
 IN_THE_ROOMS = " | in the rooms"
+THROUGH_THE_FRONT = " | cut at the glass"
 WIDTHS = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
 NUMBERS = {5121: "u1", 5123: "<u2", 5125: "<u4", 5126: "<f4"}
 
@@ -108,14 +116,56 @@ def walked_rooms(raw):
 
 
 def groups(triangles, rooms):
-    """For each triangle the group it goes into, or None where it stays."""
+    """Which triangles go into each group, and which stand in the hall and before it."""
     inside = np.zeros(len(triangles), bool)
     for room in rooms:
         inside[~inside] = room.holds(triangles[~inside])
-    behind_the_glass = triangles[:, :, 2].max(1) <= GLASS_SOUTH + INTO_THE_WALL
-    in_the_hall = triangles[:, :, 2].max(1) > HALL_NORTH
-    return {BEHIND_THE_GATE: inside & behind_the_glass & in_the_hall,
-            IN_THE_ROOMS: inside & ~in_the_hall}
+    north, south = triangles[:, :, 2].min(1), triangles[:, :, 2].max(1)
+    behind_the_glass = south <= GLASS_SOUTH + INTO_THE_WALL
+    in_the_hall = south > HALL_NORTH
+    through_the_front = inside & ~behind_the_glass & (north < GLASS_SOUTH - HAIR)
+    return ({BEHIND_THE_GATE: inside & behind_the_glass & in_the_hall, IN_THE_ROOMS: inside & ~in_the_hall},
+            through_the_front)
+
+
+class Cut(NamedTuple):
+    """Triangles cut in two by a plane. The new corners count on from the last one of the model, each
+    `share` of the way from corner `start` to corner `end`."""
+
+    beside: np.ndarray
+    beyond: np.ndarray
+    start: np.ndarray
+    end: np.ndarray
+    share: np.ndarray
+
+    @classmethod
+    def of(cls, order, ways, corners):
+        """`order` (N x 3) are the corners of the triangles, `ways` how far each lies beside the plane;
+        the model has `corners` corners."""
+        rows = np.arange(len(order))[:, None]
+        beside = ways > 0
+        only_one_beside = beside.sum(1) == 1
+        alone = np.where(only_one_beside, beside.argmax(1), beside.argmin(1))
+        turn = (alone[:, None] + np.arange(3)) % 3
+        (tip, left, right), ways = order[rows, turn].T.astype(int), ways[rows, turn]
+        share = ways[:, :1] / (ways[:, :1] - ways[:, 1:])
+        to_left = corners + np.arange(len(order))
+        to_right = to_left + len(order)
+        tips = np.stack([tip, to_left, to_right], 1)
+        rests = np.stack([to_left, left, right, to_left, right, to_right], 1).reshape(-1, 2, 3)
+
+        def side(tips_of, rests_of):
+            return np.concatenate([tips[tips_of], rests[rests_of].reshape(-1, 3)])
+
+        return cls(side(only_one_beside, ~only_one_beside), side(~only_one_beside, only_one_beside),
+                   np.tile(tip, 2), np.concatenate([left, right]), share.T.reshape(-1))
+
+    def more(self, values):
+        """`values` of the model's corners, and behind them those of the new ones."""
+        start, end = values[self.start].astype(float), values[self.end].astype(float)
+        new = start + (end - start) * self.share[:, None]
+        whole_numbers = np.issubdtype(values.dtype, np.integer)
+        return np.concatenate([values, (np.rint(new) if whole_numbers else new).astype(values.dtype)])
 
 
 class Model:
@@ -143,13 +193,14 @@ class Model:
         stride = view.get("byteStride", kind.itemsize * width)
         return like, np.ndarray((like["count"], width), kind, self.before, start, (stride, kind.itemsize))
 
-    def part_of(self, primitive, order):
-        """`primitive` with only the corners in `order` (N x 3), which keep every value they have."""
+    def part_of(self, primitive, order, cut=None):
+        """`primitive` with only the corners in `order` (N x 3), which keep every value they have.
+        With a `cut`, `order` may name its new corners too."""
         used, renumbered = np.unique(order, return_inverse=True)
         attributes = {}
         for name, index in primitive["attributes"].items():
             like, values = self._values(index)
-            values = values[used]
+            values = (cut.more(values) if cut else values)[used]
             ends = {} if name != "POSITION" else dict(min=values.min(0).tolist(), max=values.max(0).tolist())
             attributes[name] = self._append(values, like, **ends)
         return dict(primitive, attributes=attributes, indices=self._numbers(renumbered))
@@ -182,7 +233,8 @@ def glb(doc, binary):
 
 
 def stays_with_the_front(material):
-    return material.startswith(KEPT_PREFIX) or material in KEPT
+    is_front = material.startswith(KEPT_PREFIX) and not material.startswith(COLUMNS_PREFIX)
+    return is_front or material in KEPT
 
 
 def regroup(raw, name, translation, rooms):
@@ -207,13 +259,19 @@ def regroup(raw, name, translation, rooms):
                 staying.append(primitive)
                 continue
             order = model.order(primitive)
-            triangles = placed(model.positions(primitive), world)[order] + translation
-            taken = groups(triangles, rooms)
+            corners = placed(model.positions(primitive), world) + translation
+            triangles = corners[order]
+            taken, crossing = groups(triangles, rooms)
             for group, chosen in taken.items():
                 if chosen.any():
                     leaving[group].append(model.part_of(primitive, order[chosen]))
                     moved[group, material] = moved.get((group, material), 0) + int(chosen.sum())
-            left = ~np.logical_or.reduce(list(taken.values()))
+            if crossing.any():
+                cut = Cut.of(order[crossing], triangles[crossing, :, 2] - GLASS_SOUTH, len(corners))
+                staying.append(model.part_of(primitive, cut.beside, cut))
+                leaving[BEHIND_THE_GATE].append(model.part_of(primitive, cut.beyond, cut))
+                moved[THROUGH_THE_FRONT, material] = moved.get((THROUGH_THE_FRONT, material), 0) + int(crossing.sum())
+            left = ~np.logical_or.reduce([crossing, *taken.values()])
             if left.all():
                 staying.append(primitive)
             elif left.any():
@@ -227,10 +285,11 @@ def regroup(raw, name, translation, rooms):
 
 
 def add_beside(doc, above, index, group, primitives):
-    """A node beside node `index`, placed like it, that holds `primitives`."""
+    """A node beside node `index`, placed like it, that holds `primitives`. Its mesh keeps the old
+    mesh's name: the game takes the level of detail from it."""
     node = {key: value for key, value in doc["nodes"][index].items() if key != "children"}
     label = node.get("name", "") + group
-    doc["meshes"].append(dict(name=label, primitives=primitives))
+    doc["meshes"].append(dict(doc["meshes"][node["mesh"]], primitives=primitives))
     doc["nodes"].append(dict(node, name=label, mesh=len(doc["meshes"]) - 1))
     home = doc["nodes"][above[index]]["children"] if index in above else doc["scenes"][doc.get("scene", 0)]["nodes"]
     home.append(len(doc["nodes"]) - 1)
