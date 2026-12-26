@@ -1191,6 +1191,11 @@ PIECES = {
         "{kind}-{level}-6-0-{number}", {"detail": ALL_LEVELS, "distance": ("middle", "far")},
         {"bounds": {"min": [0, 5, -0.55], "max": [4.55, 5.55, 0.55]},
          "triangles": {"detail": 9, "distance": 6}}, turned="post"),
+    "side-rails": Pieces(
+        dict.fromkeys(("bay", "end"), (0.55, "stair-lantern-")),
+        "{kind}-{level}-6-0-{number}", {"detail": ALL_LEVELS, "distance": ("middle", "far")},
+        {"bounds": {"min": [0, 5, -0.55], "max": [2.55, 5.55, 0.55]},
+         "triangles": {"detail": 6, "distance": 4}}, turned="bay"),
     "short-steps": Pieces(
         {"short": (0.55, "stair-lantern-")},
         "{kind}-{level}-0-{number}", {"detail": ALL_LEVELS, "distance": ("middle", "far")},
@@ -1214,6 +1219,7 @@ PIECES = {
 R10_PIECES = ("flight-steps", "city-lamps")
 R11_PIECES = ("stair-rails", "short-steps", "roof-garden")
 R12_PIECES = ("great-doors",)
+R13_PIECES = ("side-rails",)
 
 
 DOMES_PART = "house-domes"
@@ -4303,6 +4309,7 @@ class PiecesWithLevels(PieceRules, PiecesCity):
             "flight-steps": {"step": 154, "walked": 15, "post": 66, "bars": 60, "rail": 60},
             "city-lamps": {"street": 202, "head": 52, "bridge": 10},
             "stair-rails": {"post": 124, "bars": 109, "rail": 109},
+            "side-rails": {"bay": 253, "end": 50},
             "short-steps": {"short": 216},
             "roof-garden": {"stud": 287, "kerb": 27, "strip": 27, "soil": 27, "moss": 27,
                             "parapet": 15, "seat": 12, "hatch": 1, "paving": 1},
@@ -4987,6 +4994,48 @@ class PiecesOfR12(PieceRules, TowersCity):
     def test_a_door_is_turned_upright_only(self):
         self.refuse_pieces("not an upright turn", "great-doors",
                            lambda nodes: nodes[0].update(rotation=[0.5 ** 0.5, 0, 0, 0.5 ** 0.5]))
+
+
+class PiecesOfR13(PieceRules, TowersCity):
+    """R13 has the great stair's railing on the side stairs too, a whole bay in one piece."""
+
+    parts = R13_PIECES
+
+    def build_with(self, levelled):
+        return self.build_towers(levelled=levelled, form=release.R13_FORM)
+
+    def test_a_right_part_passes_and_the_command_names_r13s_form(self):
+        pinned = self.build_with({})
+        self.assertEqual(self.check_draft(), pinned.sums)
+        status, out, errors = self.run_main()
+        self.assertEqual((status, errors), (0, ""))
+        self.assertIn("203 paired rows by R13's form", out.split("\n", 1)[0])
+
+    def test_r13_differs_from_r12_by_the_side_rails_alone(self):
+        form, before = release.R13_FORM, release.R12_FORM
+        self.assertEqual({field for field in form._fields
+                          if getattr(form, field) != getattr(before, field)}, {"levelled_parts"})
+        self.assertEqual(form.levelled_parts - before.levelled_parts, set(R13_PIECES))
+
+    def test_the_side_rails_alone_make_the_city_an_r13(self):
+        self.build_pieces({"side-rails": PIECES["side-rails"].tiers()})
+        self.assertEqual(release.draft_form(self.city, {}), release.R13_FORM)
+
+    def test_r13_needs_the_parts_of_r12_too(self):
+        self.build_with({"great-doors": None})
+        self.refuse_draft("^RC-09 paired inventory")
+
+    def test_r12s_form_still_refuses_the_side_rails(self):
+        self.refuse("paired inventory", self.build_towers(
+            levelled={"side-rails": PIECES["side-rails"].tiers()}))
+
+    def test_a_bay_and_an_end_are_turned_upright_only(self):
+        for index, kind in ((0, "bay"), (3, "end")):
+            with self.subTest(kind=kind):
+                self.refuse_pieces(
+                    "not an upright turn", "side-rails",
+                    lambda nodes, index=index: nodes[index].update(
+                        rotation=[0.5 ** 0.5, 0, 0, 0.5 ** 0.5]))
 
 
 class DrawnMoreThanNeeded(SyntheticCity):
