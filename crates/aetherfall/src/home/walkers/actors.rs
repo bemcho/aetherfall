@@ -1,5 +1,6 @@
-//! Detailed residents live below the same roots as the distant, instanced figures.
-//! Only the Home clock drives the poses. Switching detail never resets a stride.
+//! Detailed residents live below the same roots as the distant, instanced figures. Each is the
+//! model of its own figure, at its own size and in its own clothes. Only the Home clock drives the
+//! poses. Switching detail never resets a stride.
 
 use std::f32::consts::PI;
 
@@ -21,7 +22,8 @@ use bevy::{
 use gt_settings::ReduceMotion;
 
 use super::{
-    AppState, HomeGame, HomeScene, HomeSystems, Residents, WalkClock, WalkerAssets,
+    AppState, HomeGame, HomeScene, HomeSystems, WalkClock, WalkerAssets, figure_scale,
+    figures::{Kind, ResidentRules},
     life::{Activity, LifeState, Role, Side, Talk, Walker},
 };
 
@@ -48,15 +50,9 @@ const CLIPS: [&str; 7] = [
     "WalkListenR",
 ];
 
-/// Metres from soles to crown (shoulder for the dog), and covered by one cycle.
-/// The exported dog's paw travels 0.126 m during 0.58 s of ground contact.
-fn dimensions(role: Role) -> (f32, f32) {
-    match role {
-        Role::Adult => (1.705, 0.75),
-        Role::Child => (1.15948, 0.67),
-        Role::Dog => (0.50, 0.126 / 0.58),
-    }
-}
+/// How long the loops that every figure has last, in seconds.
+const IDLE_S: f32 = 3.0;
+const PLAY_S: f32 = 2.5;
 
 pub(super) fn install(app: &mut App) {
     // Headless Home has no glTF loader. Its simple meshes work without any files.
@@ -69,9 +65,7 @@ pub(super) fn install(app: &mut App) {
     );
     app.add_systems(
         OnEnter(AppState::Home),
-        request
-            .run_if(resource_exists::<HomeGame>)
-            .run_if(resource_equals(Residents::Walking)),
+        request.run_if(resource_exists::<HomeGame>),
     )
     .add_systems(OnExit(AppState::Home), |mut commands: Commands| {
         commands.remove_resource::<Models>();
@@ -88,7 +82,8 @@ pub(super) fn install(app: &mut App) {
 
 #[derive(Resource)]
 struct Models {
-    files: [File; 3],
+    /// In the order of `ResidentRules::figures`.
+    files: Vec<File>,
     spawning: bool,
 }
 
@@ -114,11 +109,13 @@ pub(in crate::home) fn pending(world: &World) -> bool {
     })
 }
 
-fn request(mut commands: Commands, server: Res<AssetServer>) {
+fn request(mut commands: Commands, server: Res<AssetServer>, residents: Res<ResidentRules>) {
+    let files = residents
+        .figures
+        .iter()
+        .map(|figure| File::Loading(server.load(format!("models/residents/{}.glb", figure.file))));
     commands.insert_resource(Models {
-        files: ["adult", "child", "dog"].map(|role| {
-            File::Loading(server.load(format!("models/residents/rock-city-{role}.glb")))
-        }),
+        files: files.collect(),
         spawning: false,
     });
 }
@@ -126,14 +123,12 @@ fn request(mut commands: Commands, server: Res<AssetServer>) {
 fn resolve(
     server: Res<AssetServer>,
     files: Res<Assets<Gltf>>,
+    residents: Res<ResidentRules>,
     mut graphs: ResMut<Assets<AnimationGraph>>,
     mut models: ResMut<Models>,
 ) {
-    for (slot, role) in models
-        .files
-        .iter_mut()
-        .zip([Role::Adult, Role::Child, Role::Dog])
-    {
+    for (slot, figure) in models.files.iter_mut().zip(&residents.figures) {
+        let name = &figure.file;
         let File::Loading(handle) = slot else {
             continue;
         };
@@ -141,14 +136,14 @@ fn resolve(
             continue;
         };
         if load.is_failed() || dependencies.is_failed() {
-            error!("Home {role:?} model failed to load ({handle:?}), keeping the simple figure");
+            error!("Home resident {name} failed to load ({handle:?}), keeping the simple figure");
             *slot = File::Failed;
         } else if load.is_loaded()
             && dependencies.is_loaded()
             && let Some(file) = files.get(&*handle)
         {
             let Some(scene) = file.default_scene.as_ref().or_else(|| file.scenes.first()) else {
-                error!("Home {role:?} model has no scene, keeping the simple figure");
+                error!("Home resident {name} has no scene, keeping the simple figure");
                 *slot = File::Failed;
                 continue;
             };
@@ -157,17 +152,17 @@ fn resolve(
                 continue;
             };
             if load.is_failed() || deps.is_failed() {
-                error!("Home {role:?} scene failed to load, keeping the simple figure");
+                error!("Home resident {name} scene failed to load, keeping the simple figure");
                 *slot = File::Failed;
                 continue;
             }
             if !load.is_loaded() || !deps.is_loaded() {
                 continue;
             }
-            *slot = match Model::from_file(file, scene.clone(), role, &mut graphs) {
+            *slot = match Model::from_file(file, scene.clone(), figure.kind, &mut graphs) {
                 Some(model) => File::Ready(model),
                 None => {
-                    error!("Home {role:?} model missing skin or clips, keeping the simple figure");
+                    error!("Home resident {name} lacks a skin or clips, keeping the simple figure");
                     File::Failed
                 }
             };
@@ -179,11 +174,11 @@ impl Model {
     fn from_file(
         file: &Gltf,
         scene: Handle<WorldAsset>,
-        role: Role,
+        kind: Kind,
         graphs: &mut Assets<AnimationGraph>,
     ) -> Option<Self> {
         file.skins.first()?;
-        let count = if role == Role::Dog { 3 } else { CLIPS.len() };
+        let count = if kind == Kind::Dog { 3 } else { CLIPS.len() };
         let animations = CLIPS[..count]
             .iter()
             .map(|&name| file.named_animations.get(name).cloned())
@@ -227,20 +222,14 @@ impl Actor {
             self.hall_turn = distance.x.atan2(distance.y);
         }
         let travel = (now - then) * state.speed_mps;
-        self.cycles = (self.cycles + travel / drawn_cycle_m(walker)) % 4.0;
+        self.cycles = (self.cycles + travel / walker.cycle_m) % 4.0;
     }
 }
 
-/// The model shrunk to one unit tall, so the figure it stands in sets its drawn size.
-fn rig_scale(role: Role) -> Vec3 {
-    Vec3::splat(dimensions(role).0.recip())
-}
-
-/// How far one walk cycle carries `walker` as drawn: the model's own cycle, scaled front to back as
-/// its figure is, by its drawn depth. So the feet keep to the ground at any height and build.
-fn drawn_cycle_m(walker: &Walker) -> f32 {
-    let (model_height_m, model_cycle_m) = dimensions(walker.role);
-    model_cycle_m * walker.drawn_depth_m() / model_height_m
+/// The scale that undoes the walker's simple figure, so its model is drawn at its own size. The
+/// model's walk then covers its own way a cycle and the feet keep to the ground.
+fn rig_scale(walker: &Walker) -> Vec3 {
+    figure_scale(walker).recip()
 }
 
 fn pose(role: Role, state: &LifeState, cycles: f32, seconds: f32, reduced: bool) -> (Clip, f32) {
@@ -258,11 +247,10 @@ fn pose(role: Role, state: &LifeState, cycles: f32, seconds: f32, reduced: bool)
     if reduced {
         return (Clip::Idle, 0.0);
     }
-    let dog = role == Role::Dog;
     if matches!(state.activity, Activity::Play | Activity::Greet) {
-        (Clip::Play, seconds % if dog { 2.5 } else { 2.0 })
+        (Clip::Play, seconds % PLAY_S)
     } else {
-        (Clip::Idle, seconds % if dog { 3.0 } else { 2.0 })
+        (Clip::Idle, seconds % IDLE_S)
     }
 }
 
@@ -323,13 +311,7 @@ struct Instances<'w, 's> {
 
 impl Instances<'_, '_> {
     /// Wait for this particular instance, keeping the distant mesh until its skin can draw.
-    fn bind(
-        &self,
-        commands: &mut Commands,
-        rig: &mut Rig,
-        model: &Model,
-        cloak: Option<&MeshMaterial3d<StandardMaterial>>,
-    ) -> Result<(), ()> {
+    fn bind(&self, commands: &mut Commands, rig: &mut Rig, model: &Model) -> Result<(), ()> {
         let Ok(instance) = self.roots.get(rig.root) else {
             return Ok(());
         };
@@ -349,11 +331,6 @@ impl Instances<'_, '_> {
                 commands
                     .entity(entity)
                     .insert((Pickable::IGNORE, NotShadowCaster));
-                // The cloth carries its own vertex colours. Keep the table's six shared
-                // household and crew tints. The dog retains its eight authored materials.
-                if let Some(material) = cloak {
-                    commands.entity(entity).insert(material.clone());
-                }
             }
         }
         if skinned.is_empty() || rig.player.is_none() {
@@ -424,12 +401,7 @@ fn show(
             }
             continue;
         }
-        let index = match walker.role {
-            Role::Adult => 0,
-            Role::Child => 1,
-            Role::Dog => 2,
-        };
-        let File::Ready(model) = &models.files[index] else {
+        let File::Ready(model) = &models.files[walker.figure] else {
             continue;
         };
         let turn = if walker.household.is_none() {
@@ -437,8 +409,8 @@ fn show(
         } else {
             PI
         };
-        let local = Transform::from_rotation(Quat::from_rotation_y(turn))
-            .with_scale(rig_scale(walker.role));
+        let local =
+            Transform::from_rotation(Quat::from_rotation_y(turn)).with_scale(rig_scale(walker));
         let rig = actor.rig.get_or_insert_with(|| Rig {
             root: commands
                 .spawn((
@@ -454,8 +426,7 @@ fn show(
             commands.entity(rig.root).insert(local);
         }
         if rig.player.is_none() {
-            let cloak = (walker.role != Role::Dog).then_some(person.cloak);
-            if instances.bind(&mut commands, rig, model, cloak).is_err() {
+            if instances.bind(&mut commands, rig, model).is_err() {
                 error!(
                     "Home {:?} has no player or skin, keeping the simple figure",
                     walker.role
@@ -508,29 +479,50 @@ mod tests {
         world_serialization::WorldSerializationPlugin,
     };
 
-    use super::super::life::{LifeRules, StreetLife, WalkerId, crew_state};
+    use super::super::life::{StreetLife, WalkerId, crew_state, planner_residents};
     use super::*;
     use crate::home::layout::{TableLayout, builtin_table};
 
-    fn walker(role: Role, id: u16) -> Walker {
+    /// Someone in the figure numbered `figure`.
+    fn wearing(figure: usize, role: Role, id: u16) -> Walker {
+        let model = &ResidentRules::shipped().figures[figure];
         Walker {
             id: WalkerId(id),
             role,
             body: None,
-            height_m: dimensions(role).0,
-            breadth: 1.0,
+            figure,
+            height_m: model.height_m,
+            cycle_m: model.cycle_m,
             household: None,
             group: None,
             gait_offset: 0.125,
         }
     }
 
+    fn role_of(kind: Kind) -> Role {
+        match kind {
+            Kind::Woman | Kind::Man => Role::Adult,
+            Kind::Child => Role::Child,
+            Kind::Dog => Role::Dog,
+        }
+    }
+
+    /// Someone in the first figure of `role`.
+    fn walker(role: Role, id: u16) -> Walker {
+        let figures = ResidentRules::shipped().figures;
+        let figure = figures
+            .iter()
+            .position(|figure| role_of(figure.kind) == role)
+            .expect("a figure of each role");
+        wearing(figure, role, id)
+    }
+
     #[test]
-    fn strides_follow_home_time_and_true_size_even_out_of_view() {
+    fn strides_follow_home_time_and_the_figures_own_way_even_out_of_view() {
         for role in [Role::Adult, Role::Child, Role::Dog] {
             let mut person = walker(role, 0);
             let mut actor = Actor::default();
-            let state = crew_state(true, 0.0, 30.0, dimensions(role).1);
+            let state = crew_state(true, 0.0, 30.0, person.cycle_m);
             actor.advance(0.0, Vec3::ZERO, &person, &state);
             actor.advance(0.25, Vec3::X, &person, &state);
             assert!((actor.cycles - 0.375).abs() < 1e-5);
@@ -539,62 +531,43 @@ mod tests {
             assert!((actor.cycles - 0.375).abs() < 1e-5);
             actor.advance(1.0, Vec3::X, &person, &state);
             assert!((actor.cycles - 1.125).abs() < 1e-5);
-            person.height_m *= 1.5;
+            person.cycle_m *= 1.5;
             actor.advance(1.75, Vec3::X, &person, &state);
             assert!((actor.cycles - 1.625).abs() < 1e-5);
         }
     }
 
-    /// The breadths at the edges of the builds `rules` draw: the slimmest, both ends of the usual
-    /// build and the broadest.
-    fn build_edges(rules: &LifeRules) -> [f32; 4] {
-        let builds = &rules.build_pm;
-        [
-            builds.slim[0],
-            builds.usual[0],
-            builds.usual[1],
-            builds.broad[1],
-        ]
-        .map(|pm| f32::from(pm) / 1_000.0)
-    }
-
     #[test]
-    fn a_drawn_step_times_the_step_rate_is_the_drawn_pace_at_every_build_so_no_foot_slides() {
-        let table = builtin_table();
-        let life = StreetLife::of(&table);
-        let pace_m_s = table.walkers.speed_m_s();
+    fn a_step_times_the_step_rate_is_the_pace_in_every_figure_so_no_foot_slides() {
+        let residents = ResidentRules::shipped();
+        let pace_m_s = residents.pace_m_s;
         let state = crew_state(true, 0.0, 30.0, pace_m_s);
         let seconds = 0.1;
-        for role in [Role::Adult, Role::Child, Role::Dog] {
-            let first = life.walkers().find(|walker| walker.role == role).unwrap();
-            for breadth in build_edges(&table.walkers.life) {
-                let person = Walker {
-                    breadth,
-                    ..first.clone()
-                };
-                // The step as the figure draws it: the model's cycle through the rig's and the
-                // figure's scales, front to back.
-                let drawn_scale = super::super::figure_scale(&person) * rig_scale(role);
-                let step_m = dimensions(role).1 * drawn_scale.z;
-                let mut actor = Actor::default();
-                actor.advance(0.0, Vec3::ZERO, &person, &state);
-                actor.advance(seconds, Vec3::X, &person, &state);
-                let steps_per_s = (actor.cycles - person.gait_offset) / seconds;
-                let feet_m_s = step_m * steps_per_s;
-                assert!(
-                    (feet_m_s - pace_m_s).abs() < pace_m_s * 1e-4,
-                    "{role:?} of breadth {breadth}: feet {feet_m_s} m/s, pace {pace_m_s} m/s"
-                );
-            }
+        for (figure, model) in residents.figures.iter().enumerate() {
+            let person = wearing(figure, role_of(model.kind), 0);
+            // The model as drawn, through the figure's scale and the rig's: its own size.
+            let drawn_scale = figure_scale(&person) * rig_scale(&person);
+            assert!((drawn_scale - Vec3::ONE).abs().max_element() < 1e-5);
+            let step_m = model.cycle_m * drawn_scale.z;
+            let mut actor = Actor::default();
+            actor.advance(0.0, Vec3::ZERO, &person, &state);
+            actor.advance(seconds, Vec3::X, &person, &state);
+            let steps_per_s = (actor.cycles - person.gait_offset) / seconds;
+            let feet_m_s = step_m * steps_per_s;
+            assert!(
+                (feet_m_s - pace_m_s).abs() < pace_m_s * 1e-4,
+                "{}: feet {feet_m_s} m/s, pace {pace_m_s} m/s",
+                model.file
+            );
         }
     }
 
-    /// How many strides the first walker of `role` takes in a quarter second at the pace and the
-    /// size `table` draws.
+    /// How many strides the first walker of `role` takes in a quarter second on `table`.
     fn strides_in_a_quarter_second(table: &TableLayout, role: Role) -> f32 {
-        let life = StreetLife::of(table);
+        let residents = planner_residents();
+        let life = StreetLife::of(table, &residents);
         let person = life.walkers().find(|walker| walker.role == role).unwrap();
-        let state = crew_state(true, 0.0, 30.0, table.walkers.speed_m_s());
+        let state = crew_state(true, 0.0, 30.0, residents.pace_m_s);
         let mut actor = Actor::default();
         actor.advance(0.0, Vec3::ZERO, person, &state);
         actor.advance(0.25, Vec3::X, person, &state);
@@ -602,16 +575,15 @@ mod tests {
     }
 
     #[test]
-    fn people_drawn_larger_at_the_games_pace_keep_their_true_size_cadence() {
+    fn the_tables_people_scale_changes_no_cadence() {
         let drawn = builtin_table();
         let mut true_size = builtin_table();
         true_size.walkers.life.people_scale = 1;
         for role in [Role::Adult, Role::Child, Role::Dog] {
-            // A stride as much longer as the body covers the faster pace, so the feet do not slide.
             let drawn_strides = strides_in_a_quarter_second(&drawn, role);
             assert!(drawn_strides > 0.0, "{role:?}");
             let true_strides = strides_in_a_quarter_second(&true_size, role);
-            assert!((drawn_strides - true_strides).abs() < 1e-5, "{role:?}");
+            assert_eq!(drawn_strides, true_strides, "{role:?}");
         }
     }
 
@@ -645,6 +617,16 @@ mod tests {
             (Clip::Play, 0.25)
         );
         assert_eq!(pose(Role::Dog, &state, 3.25, 2.75, true), (Clip::Idle, 0.0));
+        // People and dogs share the lengths of their loops.
+        assert_eq!(
+            pose(Role::Adult, &state, 3.25, 2.75, false),
+            (Clip::Play, 0.25)
+        );
+        state.activity = Activity::Stand;
+        assert_eq!(
+            pose(Role::Child, &state, 3.25, 3.5, false),
+            (Clip::Idle, 0.5)
+        );
     }
 
     #[test]
@@ -665,6 +647,7 @@ mod tests {
         .init_asset::<AnimationGraph>()
         .init_resource::<WalkClock>()
         .init_resource::<ReduceMotion>()
+        .insert_resource(ResidentRules::shipped())
         .add_systems(Startup, request)
         .add_systems(Update, (resolve, show).chain());
         app.finish();
@@ -706,7 +689,7 @@ mod tests {
             std::thread::yield_now();
         }
         let world = app.world_mut();
-        assert_eq!(world.query::<&SkinnedMesh>().iter(world).count(), 10);
+        assert_eq!(world.query::<&SkinnedMesh>().iter(world).count(), 3);
         // Scene readiness, and even a partial set of compiled pipelines,
         // are insufficient. Hold back the dog's final mesh for one frame.
         let dog = world

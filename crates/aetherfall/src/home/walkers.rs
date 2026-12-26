@@ -1,6 +1,7 @@
-//! The walkers on the stair-streets and at the Bench halls (V2 L1524, L1529). Nearby walkers use
-//! animated rigs. Distant walkers share two meshes and six materials for instanced drawing.
-//! They walk in Home time. `life.rs` decides what the street walkers do.
+//! The residents on the city's square and great stair, and the walkers of the Table's streets and
+//! Bench halls (V2 L1524, L1529). Each is as large as its own model. Nearby walkers are drawn as
+//! their animated figures. Distant walkers share two meshes and six materials for instanced
+//! drawing. They walk in Home time. `life.rs` decides what the street walkers do.
 
 use std::f32::consts::TAU;
 
@@ -14,19 +15,24 @@ use bevy::{
 use gt_settings::settings_closed;
 
 use super::{
-    HomeScene, HomeSystems, OldCity,
-    crowd::{HallCrew, hall_crew, hall_loop_m, hall_point, visible_walkers, walker_altitude_m},
+    HomeScene, HomeSystems,
+    crowd::{
+        HallCrew, hall_crew, hall_loop_m, hall_point, visible_walkers, walker_altitude_m,
+        walking_ways,
+    },
     driver::{HomeGame, HomeLook, HomeSpeed},
     layout::{Place, TableLayout},
 };
 use crate::{AppState, pause::pause_closed};
 
 pub(super) mod actors;
+pub mod figures;
 
 // Mounted here because the walkers run it.
 #[path = "life.rs"]
 pub mod life;
 
+use figures::ResidentRules;
 use life::{
     Activity, Headcount, LifeState, Role, StreetLife, Walker, WalkerId, crew_member, crew_state,
 };
@@ -34,12 +40,15 @@ use life::{
 // The stair-street strips' height, `STAIR_STRIP_HEIGHT_M` in `scene.rs`.
 const STREET_TOP_M: f32 = 1.0;
 
-// The figure is one unit tall and stands on its origin; a walker scales it to its height and build.
+// The figure is one unit tall and stands on its origin; a walker scales it to its height.
 const CLOAK_RADIUS: f32 = 0.28;
 const CLOAK_TOP: f32 = 0.82;
 const HEAD_RADIUS: f32 = 0.11;
 const HEAD_BOTTOM: f32 = 0.74;
 const HEAD_MIDDLE: f32 = 0.88;
+
+/// The highest point of the simple dog, the top of its head: a dog's height is scaled to it.
+const DOG_HEAD_TOP: f32 = 1.26;
 
 // The dog is one unit tall at the shoulder, stands on its origin and looks along -Z. Each part is
 // its size and its middle.
@@ -92,7 +101,7 @@ impl WalkerAssets {
         }
     }
 
-    /// A walker in true size, hidden until it is placed.
+    /// A walker at its figure's height, hidden until it is placed.
     fn figure(&self, walker: Walker, cloak: usize, state: LifeState) -> impl Bundle {
         let mesh = match walker.role {
             Role::Adult | Role::Child => &self.person,
@@ -111,7 +120,7 @@ impl WalkerAssets {
         )
     }
 
-    /// A household's cloaks share a colour.
+    /// A household's cloaks share a colour. Only the distant figure wears it.
     fn household_cloak(&self, walker: &Walker) -> usize {
         walker
             .household
@@ -119,29 +128,15 @@ impl WalkerAssets {
     }
 }
 
-/// Whether Home has its walkers. These figures belong to the old city: `OldCity` hides them on every
-/// frame, so nobody walks until the new city has people of its own.
-#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Residents {
-    #[default]
-    Concealed,
-    /// Only tests ask for it today; the new city's people will walk by the same code.
-    Walking,
-}
-
 /// Spawns the walkers with the Home scene, then walks them in `HomeSystems::Sync`. The walking
 /// clock stops with the Home clock: while paused, at an open card and behind the menus.
 pub fn add_walkers(app: &mut App) {
     actors::install(app);
     app.init_resource::<WalkClock>()
-        .init_resource::<Residents>()
+        .insert_resource(ResidentRules::shipped())
         .add_systems(
             OnEnter(AppState::Home),
-            (
-                spawn_walkers.run_if(resource_equals(Residents::Walking)),
-                spawn_nobody.run_if(resource_equals(Residents::Concealed)),
-            )
-                .run_if(resource_exists::<HomeGame>),
+            spawn_walkers.run_if(resource_exists::<HomeGame>),
         )
         .add_systems(
             Update,
@@ -158,32 +153,37 @@ pub fn add_walkers(app: &mut App) {
         );
 }
 
-/// The root alone: what a later city hangs on it stays hidden until `OldCity` goes.
-fn spawn_nobody(mut commands: Commands) {
-    commands.spawn(crowd_root());
-    info!("Home life: concealed, nobody spawned");
-}
+/// The one parent of everyone who walks.
+#[derive(Component)]
+pub(super) struct Crowd;
 
 fn crowd_root() -> impl Bundle {
-    (
-        HomeScene,
-        OldCity,
-        Transform::IDENTITY,
-        Visibility::Inherited,
-    )
+    (HomeScene, Crowd, Transform::IDENTITY, Visibility::Inherited)
 }
 
 fn spawn_walkers(
     mut commands: Commands,
     game: Res<HomeGame>,
     look: Res<HomeLook>,
+    residents: Res<ResidentRules>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let table = &look.table;
-    let rules = &table.walkers;
     let assets = WalkerAssets::new(table, &mut meshes, &mut materials);
-    let streets = StreetLife::of(table);
+    // Each visit starts its own walk clock, so it replays the same.
+    commands.insert_resource(WalkClock::default());
+    let ways = match walking_ways(table) {
+        Ok(ways) => ways,
+        Err(error) => {
+            error!("Home life: no ways to walk, nobody spawned: {error}");
+            commands.spawn(crowd_root());
+            commands.remove_resource::<StreetLife>();
+            commands.insert_resource(assets);
+            return;
+        }
+    };
+    let streets = StreetLife::on(table, ways, &residents);
     commands.spawn(crowd_root()).with_children(|crowd| {
         for walker in streets.walkers() {
             let cloak = assets.household_cloak(walker);
@@ -193,10 +193,11 @@ fn spawn_walkers(
         // The crews' ids follow the street walkers'.
         let crew_ids = (0..).map(WalkerId).skip(streets.walkers().count());
         let benches = game.sim.ledger().benches.iter().map(|bench| bench.id);
-        let posts = benches.flat_map(|bench| (0..rules.per_hall).map(move |slot| (bench, slot)));
+        let per_hall = crew_size(table);
+        let posts = benches.flat_map(|bench| (0..per_hall).map(move |slot| (bench, slot)));
         for ((bench, slot), id) in posts.zip(crew_ids) {
-            let state = hall_state(table, bench, false, 0.0);
-            let member = crew_member(id, &rules.life);
+            let state = hall_state(table, residents.pace_m_s, bench, false, 0.0);
+            let member = crew_member(id, &residents);
             crowd.spawn((
                 HallWalker { bench, slot },
                 assets.figure(member, table.hall_crew_cloak(), state),
@@ -211,17 +212,28 @@ fn spawn_walkers(
     info!("Home life: people {people} dogs {dogs} groups {groups}");
     commands.insert_resource(assets);
     commands.insert_resource(streets);
-    // Each visit starts its own walk clock, so it replays the same.
-    commands.insert_resource(WalkClock::default());
+}
+
+/// How many walk each Bench hall's loop. A city's walk map carries no hall loop, so its halls have
+/// no crews.
+fn crew_size(table: &TableLayout) -> u8 {
+    match table.street_grid {
+        Some(_) => 0,
+        None => table.walkers.per_hall,
+    }
 }
 
 /// What the crew of `bench` does at `clock_s` on the walk clock.
-fn hall_state(table: &TableLayout, bench: BenchId, is_working: bool, clock_s: f32) -> LifeState {
-    let rules = &table.walkers;
+fn hall_state(
+    table: &TableLayout,
+    pace_m_s: f32,
+    bench: BenchId,
+    is_working: bool,
+    clock_s: f32,
+) -> LifeState {
     let [width, depth, _] = table.place_box(Place::BenchHall(bench)).size_m;
     let size_m = [width, depth].map(|metres| metres as f32);
-    let pace_m_s = rules.speed_m_s();
-    let lap_s = hall_loop_m(size_m, rules.hall_loop_offset_m as f32) / pace_m_s;
+    let lap_s = hall_loop_m(size_m, table.walkers.hall_loop_offset_m as f32) / pace_m_s;
     crew_state(is_working, clock_s, lap_s, pace_m_s)
 }
 
@@ -247,6 +259,7 @@ fn place_street_walkers(
     clock: Res<WalkClock>,
     game: Res<HomeGame>,
     look: Res<HomeLook>,
+    residents: Res<ResidentRules>,
     mut streets: ResMut<StreetLife>,
     mut walkers: Query<
         (&Walker, &mut LifeState, &mut Transform, &mut Visibility),
@@ -255,7 +268,7 @@ fn place_street_walkers(
 ) {
     let table = &look.table;
     let shown = visible_walkers(
-        &table.walkers,
+        &residents.crowding(table.walkers.ramp_ticks),
         game.sim.phase(),
         tick_of_day(game.sim.tick()),
     );
@@ -280,6 +293,7 @@ fn place_hall_walkers(
     clock: Res<WalkClock>,
     game: Res<HomeGame>,
     look: Res<HomeLook>,
+    residents: Res<ResidentRules>,
     mut walkers: Query<(&HallWalker, &mut LifeState, &mut Transform, &mut Visibility)>,
 ) {
     let table = &look.table;
@@ -287,7 +301,13 @@ fn place_hall_walkers(
     for (walker, mut state, mut transform, mut visibility) in &mut walkers {
         let crew = hall_crew(&game.sim.ledger().benches[usize::from(walker.bench.0)]);
         let is_working = crew == HallCrew::Working;
-        state.set_if_neq(hall_state(table, walker.bench, is_working, clock.0));
+        state.set_if_neq(hall_state(
+            table,
+            residents.pace_m_s,
+            walker.bench,
+            is_working,
+            clock.0,
+        ));
         let hall = table.place_box(Place::BenchHall(walker.bench));
         let [width, depth, _] = hall.size_m;
         let at = hall_point(
@@ -297,7 +317,7 @@ fn place_hall_walkers(
             walker.slot,
             rules.per_hall,
             clock.0,
-            rules.speed_m_s(),
+            residents.pace_m_s,
             is_working,
         );
         let Some(altitude) = walker_altitude_m(table, at, || 0.0) else {
@@ -318,11 +338,13 @@ fn shown_if(shown: bool) -> Visibility {
     }
 }
 
-/// A figure one unit tall scaled to its walker: its height up, and its drawn depth across and front
-/// to back.
+/// The simple figure of a walker scaled to its figure's height, the same way on every axis.
 fn figure_scale(walker: &Walker) -> Vec3 {
-    let depth = walker.drawn_depth_m();
-    Vec3::new(depth, walker.height_m, depth)
+    let simple_height = match walker.role {
+        Role::Adult | Role::Child => 1.0,
+        Role::Dog => DOG_HEAD_TOP,
+    };
+    Vec3::splat(walker.height_m / simple_height)
 }
 
 /// A walker's transform with its feet at a map point.
@@ -399,18 +421,15 @@ mod tests {
 
     use super::*;
     use crate::{
-        home::{home_app_mounting, live_home_app, reach_tick, scene::StairSegment},
+        home::{
+            ground::StreetGrid, home_app_mounting, live_home_app, reach_tick, scene::StairSegment,
+        },
         tests::Scratch,
     };
 
-    fn add_walking_residents(app: &mut App) {
-        app.insert_resource(Residents::Walking);
-        add_walkers(app);
-    }
-
     /// Home on day 1 with its start card answered and Long Count on Bench 1, paused.
     fn day_one_app() -> App {
-        home_app_mounting(day_one(), add_walking_residents)
+        home_app_mounting(day_one(), add_walkers)
     }
 
     fn day_one() -> HomeSim {
@@ -455,6 +474,19 @@ mod tests {
 
     fn is_person(walker: &Walker) -> bool {
         walker.role != Role::Dog
+    }
+
+    /// How many of the residents show now.
+    fn due(app: &App) -> u16 {
+        let world = app.world();
+        let ramp_ticks = world.resource::<HomeLook>().table.walkers.ramp_ticks;
+        let crowding = world.resource::<ResidentRules>().crowding(ramp_ticks);
+        let sim = &world.resource::<HomeGame>().sim;
+        visible_walkers(&crowding, sim.phase(), tick_of_day(sim.tick()))
+    }
+
+    fn pace_m_s(app: &App) -> f32 {
+        app.world().resource::<ResidentRules>().pace_m_s
     }
 
     fn shown_people(app: &mut App) -> usize {
@@ -508,7 +540,7 @@ mod tests {
     }
 
     #[test]
-    fn the_table_has_200_street_walkers_and_12_per_bench_hall() {
+    fn a_table_without_a_walk_map_has_60_residents_and_12_per_bench_hall() {
         let mut app = day_one_app();
         let world = app.world_mut();
 
@@ -519,7 +551,7 @@ mod tests {
             .map(|walker| walker.id.0)
             .collect();
         people.sort_unstable();
-        assert!(people.into_iter().eq(0..200)); // V2 L1529
+        assert!(people.into_iter().eq(0..60)); // owner: about 60
         let mut ids: Vec<u16> = world
             .query::<&Walker>()
             .iter(world)
@@ -594,7 +626,7 @@ mod tests {
         let mut sim = home();
         sim.step(&[]);
         assert!(sim.blocked(), "the start card holds the clock");
-        let mut app = home_app_mounting(sim, add_walking_residents);
+        let mut app = home_app_mounting(sim, add_walkers);
         set_speed(&mut app, HomeSpeed::One);
         let clock = walked_s(&app);
         for _ in 0..20 {
@@ -705,7 +737,7 @@ mod tests {
             pay_on_return: 0,
         });
         let away = from_state(sim.data().clone(), sim.setup().clone(), state);
-        let mut app = home_app_mounting(away, add_walking_residents);
+        let mut app = home_app_mounting(away, add_walkers);
         app.update();
 
         assert_eq!(
@@ -717,9 +749,7 @@ mod tests {
             [Visibility::Hidden; 12]
         );
         // The crew does not turn up on the streets instead.
-        let sim = &app.world().resource::<HomeGame>().sim;
-        let look = app.world().resource::<HomeLook>();
-        let shown = visible_walkers(&look.table.walkers, sim.phase(), tick_of_day(sim.tick()));
+        let shown = due(&app);
         assert_eq!(shown_people(&mut app), usize::from(shown));
         let is_of_a_household = |(walker, _): &(Walker, _)| walker.household.is_some();
         assert!(street(&mut app).iter().all(is_of_a_household));
@@ -729,10 +759,8 @@ mod tests {
     fn only_the_phases_share_of_the_street_walkers_shows() {
         let mut app = day_one_app();
         app.update();
-        let look = app.world().resource::<HomeLook>();
-        let sim = &app.world().resource::<HomeGame>().sim;
-        let shown = visible_walkers(&look.table.walkers, sim.phase(), tick_of_day(sim.tick()));
-        assert!((1..200).contains(&shown));
+        let shown = due(&app);
+        assert!((1..60).contains(&shown));
         assert_eq!(shown_people(&mut app), usize::from(shown));
         let walkers = street(&mut app);
         for (walker, visibility) in &walkers {
@@ -750,21 +778,26 @@ mod tests {
     fn the_shown_people_ramp_from_dawns_count_to_works() {
         let mut app = day_one_app();
         set_speed(&mut app, HomeSpeed::One);
-        for (tick, people) in [(59, 200), (60, 200), (70, 140), (80, 80)] {
+        // Dawn shows all 60, Work 400 thousandths of them.
+        for (tick, people) in [(59, 60), (60, 60), (70, 42), (80, 24)] {
             reach_tick(&mut app, tick);
             assert_eq!(shown_people(&mut app), people, "at tick {tick}");
         }
     }
 
-    /// Every street and hall walker's drawn height and breadth, by id and kind.
-    fn walker_bodies(app: &mut App) -> Vec<(bool, u16, u32, u32)> {
+    /// Every street and hall walker's figure and height, by id and kind.
+    fn walker_bodies(app: &mut App) -> Vec<(bool, u16, usize, u32)> {
         let world = app.world_mut();
-        let mut bodies: Vec<(bool, u16, u32, u32)> = world
+        let mut bodies: Vec<(bool, u16, usize, u32)> = world
             .query_filtered::<(&Walker, Has<StreetWalker>), AnyWalker>()
             .iter(world)
             .map(|(walker, on_street)| {
-                let [height, breadth] = [walker.height_m, walker.breadth].map(f32::to_bits);
-                (on_street, walker.id.0, height, breadth)
+                (
+                    on_street,
+                    walker.id.0,
+                    walker.figure,
+                    walker.height_m.to_bits(),
+                )
             })
             .collect();
         bodies.sort_unstable();
@@ -778,20 +811,20 @@ mod tests {
         write_save(&path, &sim.save()).unwrap();
         let save = read_save(&path).unwrap();
         let loaded = HomeSim::from_save(sim.data().clone(), save, sim.pack().cloned()).unwrap();
-        let mut reloaded = home_app_mounting(loaded, add_walking_residents);
+        let mut reloaded = home_app_mounting(loaded, add_walkers);
         reloaded.update();
         reloaded
     }
 
     #[test]
-    fn every_walker_keeps_its_height_and_build_through_a_save_and_a_reload() {
+    fn every_walker_keeps_its_figure_and_height_through_a_save_and_a_reload() {
         let scratch = Scratch::new("walker-bodies-reload");
         let mut app = day_one_app();
         set_speed(&mut app, HomeSpeed::One);
         reach_tick(&mut app, 30);
         let before = walker_bodies(&mut app);
         let on_street =
-            |bodies: &[(bool, u16, u32, u32)]| bodies.iter().filter(|(is, ..)| *is).count();
+            |bodies: &[(bool, u16, usize, u32)]| bodies.iter().filter(|(is, ..)| *is).count();
         assert!(on_street(&before) > 0 && on_street(&before) < before.len());
 
         let mut reloaded = saved_and_reloaded(&app, &scratch);
@@ -799,18 +832,27 @@ mod tests {
     }
 
     #[test]
-    fn every_figure_stands_at_its_drawn_height_and_is_as_wide_as_its_build() {
+    fn every_simple_figure_is_as_tall_as_its_model_and_no_wider_than_it_is_scaled() {
         let mut app = day_one_app();
         let world = app.world_mut();
-        let mut across_per_height = Vec::new();
+        let figures = world.resource::<ResidentRules>().figures.clone();
+        let tops = [walker_mesh(), dog_mesh()].map(|mesh| {
+            let corners = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap();
+            let heights = corners.as_float3().unwrap().iter().map(|corner| corner[1]);
+            heights.fold(f32::NEG_INFINITY, f32::max)
+        });
         for (walker, transform) in world.query::<(&Walker, &Transform)>().iter(world) {
-            let across = walker.height_m * walker.breadth;
-            assert_eq!(transform.scale, Vec3::new(across, walker.height_m, across));
-            across_per_height.push(transform.scale.x / transform.scale.y);
+            let [person, dog] = tops;
+            let top = if walker.role == Role::Dog {
+                dog
+            } else {
+                person
+            };
+            assert_eq!(transform.scale, Vec3::splat(transform.scale.y));
+            let drawn_m = top * transform.scale.y;
+            let model_m = figures[walker.figure].height_m;
+            assert!((drawn_m - model_m).abs() < 1e-5, "{walker:?}: {drawn_m} m");
         }
-        // Owner 2026-12-18 15:40: "some of them should be more bulki /wide etc".
-        assert!(across_per_height.iter().any(|&ratio| ratio > 1.15));
-        assert!(across_per_height.iter().any(|&ratio| ratio < 0.9));
     }
 
     #[test]
@@ -845,11 +887,9 @@ mod tests {
     #[test]
     fn home_stands_its_street_walkers_on_the_ground_and_its_crews_on_the_deck() {
         let scratch = Scratch::new("home-walkers");
-        let mut app = live_home_app(&scratch, |app| {
-            app.insert_resource(Residents::Walking);
-        });
+        let mut app = live_home_app(&scratch, |_| {});
         let people = street(&mut app).into_iter();
-        assert_eq!(people.filter(|(walker, _)| is_person(walker)).count(), 200);
+        assert_eq!(people.filter(|(walker, _)| is_person(walker)).count(), 60);
         assert_eq!(count::<HallWalker>(&mut app), 24);
 
         let deck_top = app.world().resource::<HomeLook>().table.deck.top_alt_m as f32;
@@ -882,8 +922,6 @@ mod tests {
     // Raise only the cell under the paused walker's feet. Clear the previous position
     // so sampling it instead of the newly computed point would miss the cell.
     fn check_raised_cell(app: &mut App, entity: Entity) {
-        use crate::home::ground::StreetGrid;
-
         let world = app.world_mut();
         let feet = world.get::<Transform>(entity).unwrap().translation;
         let cell = [feet.x.floor() as i32, feet.z.floor() as i32];
@@ -968,13 +1006,13 @@ mod tests {
                     || walker.group.is_none()
                     || start.state.side != life::Side::Behind
                     || start.state.activity != Activity::Walk
-                    || start.state.ends_s <= 1.0
+                    || start.state.ends_s <= GAP_STEP_S * 2.0
                 {
                     return None;
                 }
-                let gap = life.moment(walker.id, 0.5).at;
+                let gap = life.moment(walker.id, GAP_STEP_S).at;
                 // More than a cell diagonal from the centre line and both valid samples.
-                let end = life.moment(walker.id, 1.0).at;
+                let end = life.moment(walker.id, GAP_STEP_S * 2.0).at;
                 (lanes.off_lane_m(gap) > SQRT_2
                     && distance(start.at, gap) > SQRT_2
                     && distance(end, gap) > SQRT_2)
@@ -991,6 +1029,7 @@ mod tests {
         app.world_mut().resource_mut::<WalkClock>().0 = 0.0;
         app.update();
         assert_eq!(walked_s(&app), 0.0);
+        let speed = pace_m_s(&app);
         let world = app.world_mut();
         let (entity, _, transform) = world
             .query::<(Entity, &HallWalker, &Transform)>()
@@ -999,14 +1038,15 @@ mod tests {
             .unwrap();
         // Slot zero starts at the north-west corner and heads east.
         let start = transform.translation;
-        let speed = world.resource::<HomeLook>().table.walkers.speed_m_s();
-        check_crossing_gap(&mut app, entity, [start.x + speed * 0.5, start.z]);
+        check_crossing_gap(&mut app, entity, [start.x + speed * GAP_STEP_S, start.z]);
     }
 
-    // Cover the lane, hall and surrounding ground except for the actual half-second footfall.
-    fn check_crossing_gap(app: &mut App, entity: Entity, gap: [f32; 2]) {
-        use crate::home::ground::StreetGrid;
+    /// How long a walker takes to the missing cell, and again beyond it: more than a cell diagonal
+    /// at a real pace.
+    const GAP_STEP_S: f32 = 2.0;
 
+    // Cover the lane, hall and surrounding ground except for the actual footfall between them.
+    fn check_crossing_gap(app: &mut App, entity: Entity, gap: [f32; 2]) {
         const SIDE: usize = 129;
         let mut cells = vec![Some(-2.5); SIDE * SIDE];
         cells[SIDE * SIDE / 2] = None;
@@ -1019,7 +1059,8 @@ mod tests {
         assert_eq!(table.ground_height_m(gap), height);
 
         let mut previous_phase = None;
-        for (clock, shown) in [(0.0, true), (0.5, false), (1.0, true)] {
+        for (step, shown) in [(0.0, true), (1.0, false), (2.0, true)] {
+            let clock = step * GAP_STEP_S;
             app.world_mut().resource_mut::<WalkClock>().0 = clock;
             app.update();
             let world = app.world();
@@ -1047,7 +1088,7 @@ mod tests {
                 for _ in sim.tick()..20 {
                     sim.step(&[]);
                 }
-                let mut app = home_app_mounting(sim, add_walking_residents);
+                let mut app = home_app_mounting(sim, add_walkers);
                 app.world_mut().resource_mut::<WalkClock>().0 = 1.0;
                 app.update();
                 let world = app.world_mut();
@@ -1056,28 +1097,30 @@ mod tests {
                 let lanes = Streets::of(&world.resource::<HomeLook>().table);
                 // Choose by id on a straight leg. The offset file can cover a different
                 // distance from the middle line when the route turns at either end.
+                // Long enough to walk every column of the bridge.
+                const LOOKAHEAD_S: f32 = 10.0;
                 let (_, entity, start, velocity) = people
                     .iter(world)
                     .filter(|(_, walker)| is_person(walker) && walker.group.is_some())
                     .filter_map(|(entity, walker)| {
                         let start = life.moment(walker.id, 1.0);
                         if start.state.activity != Activity::Walk
-                            || start.state.ends_s <= 4.0
+                            || start.state.ends_s <= LOOKAHEAD_S
                             || start.facing != [direction, 0.0]
                         {
                             return None;
                         }
-                        let end = life.moment(walker.id, 4.0);
-                        let velocity = (end.at[0] - start.at[0]) / 3.0;
+                        let end = life.moment(walker.id, LOOKAHEAD_S);
+                        let velocity = (end.at[0] - start.at[0]) / (LOOKAHEAD_S - 1.0);
                         (end.facing == start.facing
                             && end.at[1] == start.at[1]
-                            && velocity * direction > 4.0
+                            && velocity * direction > 1.0
                             && lanes.off_lane_m(start.at) > SQRT_2
                             && lanes.off_lane_m(end.at) > SQRT_2)
                             .then_some((walker.id, entity, start.at, velocity))
                     })
                     .min_by_key(|(id, ..)| *id)
-                    .expect("an offset companion walking straight for three seconds");
+                    .expect("an offset companion walking straight long enough");
                 check_bridge_crossing(&mut app, entity, start, velocity, broken);
             }
         }
@@ -1088,6 +1131,7 @@ mod tests {
         for direction in [1.0, -1.0] {
             for broken in [false, true] {
                 let mut app = day_one_app();
+                let pace_m_s = pace_m_s(&app);
                 let world = app.world_mut();
                 let mut crews = world.query::<(Entity, &HallWalker)>();
                 let table = &world.resource::<HomeLook>().table;
@@ -1103,7 +1147,7 @@ mod tests {
                 let [x, z] = hall.centre_m.map(|m| m as f32);
                 let [width, depth, _] = hall.size_m;
                 let offset = rules.hall_loop_offset_m as f32;
-                let velocity = direction * rules.speed_m_s();
+                let velocity = direction * pace_m_s;
                 let start = [
                     x - direction * (width as f32 * 0.5 + offset) + velocity,
                     z - direction * (depth as f32 * 0.5 + offset),
@@ -1122,8 +1166,6 @@ mod tests {
         velocity: f32,
         broken: bool,
     ) {
-        use crate::home::ground::StreetGrid;
-
         const WIDTH: usize = 11;
         let eastbound = velocity > 0.0;
         let west = x.floor() as i32 + if eastbound { 1 } else { -(WIDTH as i32) };
@@ -1176,16 +1218,14 @@ mod tests {
     }
 
     #[test]
-    fn concealed_residents_are_never_spawned_nor_walked() {
-        let mut app = home_app_mounting(day_one(), add_walkers);
-        set_speed(&mut app, HomeSpeed::One);
-        for _ in 0..20 {
-            app.update();
-        }
+    fn a_walk_map_that_carries_no_way_leaves_nobody_and_no_street_life() {
+        let mut app = day_one_app();
+        let grid = StreetGrid::new([0, 0], 1, &[Some(0.0)]).unwrap();
+        app.world_mut().resource_mut::<HomeLook>().table.street_grid = Some(grid);
+        visit_again(&mut app);
         assert_eq!(count::<Walker>(&mut app), 0);
-        assert_eq!(count::<OldCity>(&mut app), 1);
+        assert_eq!(count::<Crowd>(&mut app), 1);
         assert!(!app.world().contains_resource::<StreetLife>());
-        assert_eq!(walked_s(&app), 0.0);
     }
 
     #[test]

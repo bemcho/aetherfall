@@ -1,15 +1,77 @@
-//! Candidate Rock City routes. Kept separate from Streets::of until destination and party routing are proven.
+//! The residents' ways through the city: straight runs over the square before the Weigh House and
+//! up the great stair, turned into lanes and proven against the city's walk map. No way leads to a
+//! hall or into the plaza yet.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 use super::{
-    Block, Corners, Lane, Point, Route, SAME_POINT_M, Stop, StopKind, Streets, TableLayout,
-    between, distance, map_point, mitre,
+    Block, Corners, Lane, Point, Route, Stop, StopKind, Streets, TableLayout, between, distance,
+    map_point,
 };
+#[cfg(test)]
+use super::{SAME_POINT_M, mitre};
 use crate::home::ground::StreetGrid;
-use std::collections::{BTreeMap, BTreeSet};
 
 type Cell = [i32; 2];
 type Run = [Cell; 2];
 const MAX_STEP_CM: u32 = 36;
+/// The city's walk map starts here.
+const CITY_NORTH_WEST: Cell = [-492, -380];
+/// From a way's middle to its side.
+const HALF_WIDTH_M: f32 = 1.5;
+/// The great stair as the city's table has it. Every run was measured beside it.
+const MAIN_STAIR: Run = [[3, 146], [3, 340]];
+const MAIN_STAIR_WIDTH_M: i32 = 6;
+/// The free square reaches from about east -54 to 60 and south 46 to 126. One run crosses it and
+/// goes on up the stair, two more cross it north to south and three east to west. Three short runs
+/// cross the stair at its landings. Every end is a place to wait.
+const CITY_RUNS: [Run; 9] = [
+    [[3, 48], [3, 340]],
+    [[-36, 48], [-36, 126]],
+    [[42, 48], [42, 126]],
+    [[-44, 56], [50, 56]],
+    [[-50, 96], [56, 96]],
+    [[-50, 124], [56, 124]],
+    [[-6, 156], [10, 156]],
+    [[-6, 210], [10, 210]],
+    [[-6, 275], [10, 275]],
+];
+
+/// Why the residents have no ways to walk.
+#[derive(Debug, PartialEq)]
+pub(in crate::home) enum WaysError {
+    NoWalkMap,
+    /// The great stair is not the one the runs were measured beside.
+    AnotherStair,
+    /// The walk map does not carry this run.
+    Run(Run),
+    /// Each run is carried alone, but not the crossings and turns between them, or too few of
+    /// their ends.
+    Joins,
+    /// The walk map does not carry a party waiting at this end of a run.
+    NoRoomToWait(Point),
+}
+
+impl fmt::Display for WaysError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoWalkMap => write!(f, "the city has no walk map"),
+            Self::AnotherStair => write!(f, "the great stair is not where the ways were measured"),
+            Self::Run([from, to]) => {
+                write!(f, "the walk map does not carry the run {from:?} to {to:?}")
+            }
+            Self::Joins => write!(f, "the walk map does not carry the runs joined"),
+            Self::NoRoomToWait(at) => {
+                write!(f, "the walk map has no room to wait at the end {at:?}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for WaysError {}
 
 /// Check the union, including steps across box seams and diagonal neighbours at corners.
 /// Use the same north-west corner as StreetGrid::new. Subtract it in f32 before
@@ -143,7 +205,9 @@ fn cover_leg(
 
 /// Check a complete path, including the closing turn of a hall loop. A width of
 /// zero checks the track of a single walker. Straight ends have no extra cap.
-/// Pass the north-west corner used to construct the grid.
+/// Pass the north-west corner used to construct the grid. The tests walk every
+/// trip of a network through it.
+#[cfg(test)]
 pub(super) fn safe_corridor(
     grid: &StreetGrid,
     north_west_m: Cell,
@@ -288,30 +352,46 @@ pub(super) fn split_crossings(
     supported(grid, north_west_m, &boxes).then_some(edges)
 }
 
-/// Step 6b supplies the main stair. These measured transverse runs cross it
-/// at the upper, middle and lower landings. Keep them as candidates only:
-/// a changed mask or an unsafe join must never produce a partial route.
-/// Neither hall nor the plaza has a verified approach from this spine.
-pub(super) fn city_streets(table: &TableLayout) -> Option<Streets> {
-    let grid = table.street_grid.as_ref()?;
-    let [stair] = table.stair_segments.as_slice() else {
-        return None;
-    };
-    let mut spine = *stair;
-    spine.sort();
-    if spine != [[3, 146], [3, 340]] || table.stair_width_m != 6 {
-        return None;
+/// The ways over the square and up the great stair, all of them or none.
+pub(super) fn city_streets(table: &TableLayout) -> Result<Streets, WaysError> {
+    let grid = table.street_grid.as_ref().ok_or(WaysError::NoWalkMap)?;
+    let mut stairs = table.stair_segments.clone();
+    stairs.iter_mut().for_each(|ends| ends.sort());
+    if stairs != [MAIN_STAIR] || table.stair_width_m != MAIN_STAIR_WIDTH_M {
+        return Err(WaysError::AnotherStair);
     }
-    let runs = [
-        spine,
-        [[-14, 156], [20, 156]],
-        [[-15, 210], [20, 210]],
-        [[-31, 275], [45, 275]],
-    ];
-    // Mirror LifeRules::ring_room_m (private): half the true-size play
-    // diameter times RING_ROOM_SHARE. Drawn people_scale does not apply.
-    let ring_m = f32::from(table.walkers.life.child_near_m) * 0.5 * 0.8;
-    network(grid, [-492, -380], &runs, 3.0, ring_m)
+    let ring_m = table.walkers.life.ring_room_m();
+    proven_ways(grid, CITY_NORTH_WEST, &CITY_RUNS, ring_m)
+}
+
+/// The network of `runs`, only if the map carries every run, join and end of it.
+fn proven_ways(
+    grid: &StreetGrid,
+    origin: Cell,
+    runs: &[Run],
+    ring_m: f32,
+) -> Result<Streets, WaysError> {
+    let Some(streets) = network(grid, origin, runs, HALF_WIDTH_M, ring_m) else {
+        let is_missing = |run: &Run| split_crossings(grid, origin, &[*run], HALF_WIDTH_M).is_none();
+        let missing = runs.iter().copied().find(is_missing);
+        return Err(missing.map_or(WaysError::Joins, WaysError::Run));
+    };
+    match end_without_room(&streets) {
+        Some(at) => Err(WaysError::NoRoomToWait(at)),
+        None => Ok(streets),
+    }
+}
+
+/// A dead end where no party can wait, so that it would drop out of the trips unnoticed.
+fn end_without_room(streets: &Streets) -> Option<Point> {
+    let lanes_at = |node| {
+        let lanes = streets.lanes.iter();
+        lanes.filter(|lane| lane.ends.contains(&node)).count()
+    };
+    (0..streets.nodes.len())
+        .filter(|&node| lanes_at(node) == 1)
+        .find(|&node| streets.stops.iter().all(|stop| stop.node != node))
+        .map(|node| streets.nodes[node])
 }
 
 fn network(
@@ -383,7 +463,9 @@ fn network(
 mod tests {
     use super::*;
     use crate::home::layout::{Place, builtin_table, parse_city_table};
-    use crate::home::walkers::life::{Activity, Moment, Role, StreetLife, check_party_schedule};
+    use crate::home::walkers::life::{
+        Activity, Moment, Role, StreetLife, check_party_schedule, planner_residents,
+    };
     use sha2::{Digest, Sha256};
     use std::{env, fs, path::PathBuf};
 
@@ -519,9 +601,72 @@ mod tests {
         assert!(split_crossings(&gap, ORIGIN, &bend, 1.0).is_none());
     }
 
+    /// A flat map under the city's runs, but for the cells `is_missing` picks.
+    fn square_map(is_missing: impl Fn(Cell) -> bool) -> (StreetGrid, Cell) {
+        const WEST: i32 = -60;
+        const NORTH: i32 = 40;
+        const WIDTH: i32 = 125;
+        const DEPTH: i32 = 310;
+        let cells: Vec<_> = (0..WIDTH * DEPTH)
+            .map(|i| [WEST + i % WIDTH, NORTH + i / WIDTH])
+            .map(|cell| (!is_missing(cell)).then_some(0.0))
+            .collect();
+        let grid = StreetGrid::new([WEST, NORTH], WIDTH as usize, &cells).unwrap();
+        (grid, [WEST, NORTH])
+    }
+
+    fn city_ways(is_missing: impl Fn(Cell) -> bool) -> Result<Streets, WaysError> {
+        let (grid, origin) = square_map(is_missing);
+        proven_ways(&grid, origin, &CITY_RUNS, 2.0)
+    }
+
     #[test]
-    fn no_city_network_without_grid_or_two_distinct_destinations() {
-        assert!(city_streets(&builtin_table()).is_none());
+    fn the_citys_runs_cross_the_square_both_ways_and_join_the_great_stair() {
+        let (grid, origin) = square_map(|_| false);
+        let streets = proven_ways(&grid, origin, &CITY_RUNS, 2.0).unwrap();
+        assert_eq!(streets.half_width_m, 1.5);
+        // Every end of every run is a place to wait, and all reach one another.
+        assert_eq!(streets.stops.len(), 2 * CITY_RUNS.len());
+        check_trips(&streets, &grid, origin);
+        let lanes_along = |axis: usize| {
+            streets
+                .lanes
+                .iter()
+                .filter(|lane| lane.path[0][axis] == lane.path[1][axis])
+                .count()
+        };
+        assert!(lanes_along(0) > 0 && lanes_along(1) > 0);
+        let head = [3.0, 340.0];
+        assert!(streets.nodes.contains(&head));
+    }
+
+    #[test]
+    fn a_run_without_ground_fails_the_whole_network_and_is_named() {
+        // In the middle of the run across the stair at 210, clear of every other run.
+        let landing = city_ways(|cell| cell == [8, 210]);
+        assert_eq!(landing.err(), Some(WaysError::Run([[-6, 210], [10, 210]])));
+        // Under the western run across the square.
+        let square = city_ways(|cell| cell == [-36, 80]);
+        assert_eq!(square.err(), Some(WaysError::Run([[-36, 48], [-36, 126]])));
+    }
+
+    #[test]
+    fn an_end_without_room_to_wait_fails_the_whole_network() {
+        // Past the head of the stair: the run is carried, the party waiting there is not.
+        let ways = city_ways(|cell| cell == [3, 342]);
+        assert_eq!(ways.err(), Some(WaysError::NoRoomToWait([3.0, 340.0])));
+    }
+
+    #[test]
+    fn a_city_without_its_stair_or_a_walk_map_has_no_ways() {
+        let mut table = builtin_table();
+        assert_eq!(city_streets(&table).err(), Some(WaysError::NoWalkMap));
+        table.street_grid = Some(grid(|_| Some(0.0)));
+        assert_eq!(city_streets(&table).err(), Some(WaysError::AnotherStair));
+    }
+
+    #[test]
+    fn no_network_without_two_distinct_destinations() {
         let flat = grid(|_| Some(0.0));
         let ring = [[-3, -3], [3, -3], [3, 3], [-3, 3]];
         let runs = [0, 1, 2, 3].map(|i| [ring[i], ring[(i + 1) % 4]]);
@@ -981,6 +1126,18 @@ mod tests {
         }
     }
 
+    /// The runs across the stair that the pinned step 6b map was measured with, at its half width.
+    fn step_6b_ways(city: &TableLayout) -> Streets {
+        let runs = [
+            MAIN_STAIR,
+            [[-14, 156], [20, 156]],
+            [[-15, 210], [20, 210]],
+            [[-31, 275], [45, 275]],
+        ];
+        let grid = city.street_grid.as_ref().unwrap();
+        network(grid, CITY_NORTH_WEST, &runs, 3.0, 2.0).unwrap()
+    }
+
     const STAIR: [Point; 5] = [
         [3.0, 146.0],
         [3.0, 156.0],
@@ -1097,18 +1254,20 @@ mod tests {
 
     fn check_parties(table: &TableLayout, grid: &StreetGrid, paths: [Vec<Point>; 2]) {
         let routes = paths.map(Route::through);
-        let mut life = StreetLife::of(table);
+        let residents = planner_residents();
+        let mut life = StreetLife::of(table, &residents);
         let walkers: Vec<_> = life.walkers().cloned().collect();
         assert_eq!(
             walkers.iter().filter(|w| w.role != Role::Dog).count(),
-            usize::from(table.walkers.count)
+            usize::from(residents.people)
         );
         assert!(walkers.iter().any(|w| w.role == Role::Dog));
         let mut traces = vec![Vec::<Moment>::new(); walkers.len()];
         let mut done = vec![[false; 2]; walkers.len()];
         // Each party starts partway through a trip. Trace from the first
-        // observed dwell to the next two arrivals at 20 samples per second.
-        for tick in 0..10_000 {
+        // observed dwell to the next two arrivals at 20 samples per second,
+        // at most 2000 s: at a real pace the stair alone takes over 2 minutes.
+        for tick in 0..40_000 {
             let clock = tick as f32 / 20.0;
             life.advance(clock);
             for (i, walker) in walkers.iter().enumerate() {
@@ -1155,7 +1314,7 @@ mod tests {
     #[ignore = "requires --skip city-dir=<private step 6b folder>"]
     fn private_city_parties_cross_the_straight_stair_both_ways() {
         let mut city = pinned_city();
-        let candidate = city_streets(&city).unwrap();
+        let candidate = step_6b_ways(&city);
         assert_eq!(candidate.stops.len(), 2);
         stage_stair(&mut city, false);
         let staged = Streets::of(&city);
@@ -1180,7 +1339,7 @@ mod tests {
     #[ignore = "requires --skip city-dir=<private step 6b folder>"]
     fn private_city_planner_pauses_on_the_straight_stair_both_ways() {
         let city = pinned_city();
-        let streets = city_streets(&city).unwrap();
+        let streets = step_6b_ways(&city);
         let grid = city.street_grid.as_ref().unwrap();
         // The first southbound junction is only 10 m from the start.
         let pauses: [&[f32]; 2] = [&[61.0, 126.0], &[62.0, 127.0, 181.0]];
@@ -1356,7 +1515,7 @@ mod tests {
         let city = pinned_city();
         let grid = city.street_grid.as_ref().unwrap();
         let origin = [-492, -380]; // NORTH_WEST of the pinned step 6b export.
-        let candidate = city_streets(&city).unwrap();
+        let candidate = step_6b_ways(&city);
         assert_eq!(candidate.nodes.len(), 11);
         assert_eq!(candidate.lanes.len(), 10);
         assert_eq!(

@@ -2,13 +2,6 @@
 //! stair-streets, the routes over them and the loops round the Bench halls. Points are map metres,
 //! east and south.
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the candidate city network still lacks hall and plaza access"
-    )
-)]
 mod city;
 
 use af_home::{
@@ -54,7 +47,7 @@ pub(super) fn walker_altitude_m(
 }
 
 /// The thousandths of the street walkers that show in each phase.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PhaseCounts {
     pub dawn_pm: u16,
@@ -89,25 +82,38 @@ pub struct WalkerRules {
     pub life: LifeRules,
 }
 
-impl WalkerRules {
-    /// The pace as drawn: drawn people take strides as much longer as they are taller.
-    pub fn speed_m_s(&self) -> f32 {
-        self.life.drawn_m(self.speed_cm_s as f32)
-    }
+/// Who may show on the streets, and how one phase's share takes over from the last one's.
+#[derive(Clone, Copy, Debug)]
+pub struct Crowding<'a> {
+    pub count: u16,
+    pub shares: &'a PhaseCounts,
+    /// How long a phase takes to move from the previous phase's count to its own.
+    pub ramp_ticks: u32,
+}
 
+impl Crowding<'_> {
     fn shown_during(&self, phase: DayPhase) -> i64 {
-        let shown = u32::from(self.count) * u32::from(self.visible.during(phase)) / WHOLE_CROWD_PM;
+        let shown = u32::from(self.count) * u32::from(self.shares.during(phase)) / WHOLE_CROWD_PM;
         i64::from(shown)
     }
 }
 
 /// How many street walkers show at `tick_of_day`, which lies in `phase`.
-pub fn visible_walkers(rules: &WalkerRules, phase: DayPhase, tick_of_day: HomeTick) -> u16 {
-    let before = rules.shown_during(phase_before(phase));
-    let after = rules.shown_during(phase);
-    let elapsed = (tick_of_day % TICKS_PER_PHASE).min(rules.ramp_ticks);
-    let shown = before + (after - before) * i64::from(elapsed) / i64::from(rules.ramp_ticks);
+pub fn visible_walkers(crowd: &Crowding, phase: DayPhase, tick_of_day: HomeTick) -> u16 {
+    let before = crowd.shown_during(phase_before(phase));
+    let after = crowd.shown_during(phase);
+    let elapsed = (tick_of_day % TICKS_PER_PHASE).min(crowd.ramp_ticks);
+    let shown = before + (after - before) * i64::from(elapsed) / i64::from(crowd.ramp_ticks);
     u16::try_from(shown).expect("a share of the walkers fits their count")
+}
+
+/// The ways the walkers walk. A city's are proven against its walk map; a Table without one is
+/// walked along its own lanes.
+pub(super) fn walking_ways(table: &TableLayout) -> Result<Streets, city::WaysError> {
+    match table.street_grid {
+        Some(_) => city::city_streets(table),
+        None => Ok(Streets::of(table)),
+    }
 }
 
 fn phase_before(phase: DayPhase) -> DayPhase {
@@ -772,7 +778,13 @@ mod tests {
     }
 
     fn shown_at(tick: HomeTick) -> u16 {
-        visible_walkers(&builtin_table().walkers, phase_of(tick), tick_of_day(tick))
+        let rules = builtin_table().walkers;
+        let crowd = Crowding {
+            count: rules.count,
+            shares: &rules.visible,
+            ramp_ticks: rules.ramp_ticks,
+        };
+        visible_walkers(&crowd, phase_of(tick), tick_of_day(tick))
     }
 
     fn is_near(a: Point, b: Point) -> bool {

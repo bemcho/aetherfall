@@ -1,0 +1,28 @@
+// The people and dogs of the city, drawn at their real size. This is the one source of how many walk,
+// how fast and how large they are: the Table's own walker sizes, heights, pace and count are its
+// sealed layout's and are not read for them.
+(
+    people: 60,      // owner: about 60 on the square and the great stair
+    pace_m_s: 1.4,   // a real walking pace
+    // The thousandths of the people who show in each phase (V2 L1529; the shares are the Table's).
+    visible: (dawn_pm: 1000, work_pm: 400, commons_pm: 1000, night_pm: 200),
+    // `file` is the model in assets/models/residents. `height_m` is its own vertex positions' range,
+    // soles to top. `cycle_m` is how far one cycle of its walk carries it, measured from its feet.
+    figures: [
+        (file: "f01", kind: Woman, height_m: 1.6785, cycle_m: 0.58),
+        (file: "f02", kind: Woman, height_m: 1.7083, cycle_m: 0.59),
+        (file: "f03", kind: Woman, height_m: 1.6299, cycle_m: 0.70),
+        (file: "f04", kind: Woman, height_m: 1.7178, cycle_m: 0.74),
+        (file: "f05", kind: Woman, height_m: 1.6563, cycle_m: 0.71),
+        (file: "f06", kind: Woman, height_m: 1.6892, cycle_m: 0.58),
+        (file: "m01", kind: Man, height_m: 1.7878, cycle_m: 0.77),
+        (file: "m02", kind: Man, height_m: 1.8391, cycle_m: 0.79),
+        (file: "m03", kind: Man, height_m: 1.7678, cycle_m: 0.61),
+        (file: "m04", kind: Man, height_m: 1.7362, cycle_m: 0.74),
+        (file: "m05", kind: Man, height_m: 1.8069, cycle_m: 0.62),
+        (file: "m06", kind: Man, height_m: 1.7775, cycle_m: 0.76),
+        (file: "child01", kind: Child, height_m: 1.2270, cycle_m: 0.53),
+        (file: "dog01", kind: Dog, height_m: 0.6782, cycle_m: 0.23),
+        (file: "dog02", kind: Dog, height_m: 0.6273, cycle_m: 0.21),
+    ],
+)

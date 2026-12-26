@@ -971,9 +971,6 @@ fn late_loss_stops_the_month_and_cannot_flush_a_queued_save() {
     let hash = game.sim.state_hash();
     let job = game.save_job();
     app.world_mut().resource_mut::<SaveWriter>().submit(job);
-    let world = app.world_mut();
-    let mut roots = world.query_filtered::<&mut Visibility, With<crate::home::OldCity>>();
-    *roots.single_mut(world).unwrap() = Visibility::Visible;
     card_with(&mut app, [0, 1]);
     app.update();
     assert_no_legacy_effects(app.world_mut());
