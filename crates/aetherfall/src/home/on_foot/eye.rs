@@ -52,7 +52,7 @@ fn shoulder(arm_m: f32) -> Vec2 {
     Vec2::new(0.45, 0.15) * ease(arm_m / 1.5) * ease((12. - arm_m) / 6.)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Gaze {
     yaw: f32,
     pitch: f32,
@@ -60,10 +60,10 @@ struct Gaze {
 
 #[derive(Default)]
 pub(super) struct Eye {
-    yaw: f32,
-    pitch: f32,
-    /// Where the walk goes on to, while the eye looks aside or comes back from it.
-    ahead: Option<Gaze>,
+    /// Where the walk goes on to.
+    way: Gaze,
+    /// How far the eye looks away from the way: only during a look aside and on the way back.
+    aside: Gaze,
     pub(super) arm_m: f32,
     limited_m: Option<f32>,
 }
@@ -71,49 +71,66 @@ pub(super) struct Eye {
 impl Eye {
     pub(super) fn behind(yaw: f32) -> Self {
         Self {
-            yaw,
-            pitch: 15_f32.to_radians(),
+            way: Gaze {
+                yaw,
+                pitch: 15_f32.to_radians(),
+            },
             arm_m: JOIN_M,
             ..default()
         }
     }
 
-    pub(super) fn look(&mut self, delta: Vec2, lines: f32, max_m: f32) {
-        self.arm_m = arm_after(self.arm_m, lines).min(max_m);
-        self.yaw -= delta.x * TURN_PER_PIXEL;
-        let city = ease((self.arm_m - 3.) / 5.);
-        let low = (-80. + 92. * city).to_radians();
-        let high = (80. + 6. * city).to_radians();
-        self.pitch = (self.pitch + delta.y * TURN_PER_PIXEL).clamp(low, high);
-    }
-
     /// The way that forward means, also while the eye looks elsewhere.
     pub(super) fn way_yaw(&self) -> f32 {
-        self.ahead.map_or(self.yaw, |ahead| ahead.yaw)
+        self.way.yaw
     }
 
-    pub(super) fn look_aside(&mut self) {
-        self.ahead.get_or_insert(Gaze {
-            yaw: self.yaw,
-            pitch: self.pitch,
-        });
+    fn yaw(&self) -> f32 {
+        self.way.yaw + self.aside.yaw
+    }
+
+    fn pitch(&self) -> f32 {
+        self.way.pitch + self.aside.pitch
+    }
+
+    pub(super) fn zoom(&mut self, lines: f32, max_m: f32) {
+        self.arm_m = arm_after(self.arm_m, lines).min(max_m);
+        self.keep_within_the_pitch();
+    }
+
+    pub(super) fn turn(&mut self, mouse: Vec2) {
+        self.way.yaw -= mouse.x * TURN_PER_PIXEL;
+        self.way.pitch += mouse.y * TURN_PER_PIXEL;
+        self.keep_within_the_pitch();
+    }
+
+    pub(super) fn look_aside(&mut self, mouse: Vec2) {
+        self.aside.yaw -= mouse.x * TURN_PER_PIXEL;
+        self.aside.pitch += mouse.y * TURN_PER_PIXEL;
+        self.keep_within_the_pitch();
     }
 
     pub(super) fn look_ahead_again(&mut self, seconds: f32, reduced: bool) {
-        let Some(ahead) = self.ahead else {
-            return;
+        let turn = (self.aside.yaw + PI).rem_euclid(TAU) - PI;
+        let nod = self.aside.pitch;
+        self.aside = if reduced || turn.abs().max(nod.abs()) < 0.005 {
+            Gaze::default()
+        } else {
+            let left = (-seconds / BACK_S).exp();
+            Gaze {
+                yaw: turn * left,
+                pitch: nod * left,
+            }
         };
-        let turn = (ahead.yaw - self.yaw + PI).rem_euclid(TAU) - PI;
-        let nod = ahead.pitch - self.pitch;
-        if reduced || turn.abs().max(nod.abs()) < 0.005 {
-            self.yaw = ahead.yaw;
-            self.pitch = ahead.pitch;
-            self.ahead = None;
-            return;
-        }
-        let share = 1. - (-seconds / BACK_S).exp();
-        self.yaw += turn * share;
-        self.pitch += nod * share;
+    }
+
+    /// A far eye looks down on the city; only a near one may look up.
+    fn keep_within_the_pitch(&mut self) {
+        let city = ease((self.arm_m - 3.) / 5.);
+        let low = (-80. + 92. * city).to_radians();
+        let high = (80. + 6. * city).to_radians();
+        self.way.pitch = self.way.pitch.clamp(low, high);
+        self.aside.pitch = self.pitch().clamp(low, high) - self.way.pitch;
     }
 
     fn position(
@@ -125,8 +142,8 @@ impl Eye {
         seconds: f32,
         reduced: bool,
     ) -> Transform {
-        let turn = Quat::from_rotation_y(self.yaw);
-        let mut rotation = turn * Quat::from_rotation_x(-self.pitch);
+        let turn = Quat::from_rotation_y(self.yaw());
+        let mut rotation = turn * Quat::from_rotation_x(-self.pitch());
         let offset = shoulder(self.arm_m);
         let shift = (turn * Vec3::X) * scale.metres(offset.x) + Vec3::Y * scale.metres(offset.y);
         let behind = self.arm_m - 0.10 * (1. - ease(self.arm_m / 0.6));
@@ -192,8 +209,8 @@ pub(super) fn place(
     for (mut camera, mut transform) in &mut cameras {
         let orbit = &mut camera.0;
         orbit.focus = pivot.to_array();
-        orbit.yaw = walk.eye.yaw;
-        orbit.pitch = walk.eye.pitch;
+        orbit.yaw = walk.eye.yaw();
+        orbit.pitch = walk.eye.pitch();
         orbit.distance = position.translation.distance(pivot).max(scale.metres(0.05));
         *transform = position;
     }
@@ -260,8 +277,10 @@ mod tests {
         for yaw in (0..360).step_by(5) {
             for n in 0..=24 {
                 let mut eye = Eye {
-                    yaw: (yaw as f32).to_radians(),
-                    pitch: 0.,
+                    way: Gaze {
+                        yaw: (yaw as f32).to_radians(),
+                        pitch: 0.,
+                    },
                     arm_m: n as f32 * 0.5,
                     ..default()
                 };
@@ -287,7 +306,7 @@ mod tests {
         let clipped = eye.position(pivot, scale, &mesh, |_| None, 0.05, false);
         assert!(scale.real(pivot.distance(clipped.translation)) < 0.2);
         assert_eq!(eye.arm_m, 5.);
-        eye.yaw = std::f32::consts::PI;
+        eye.way.yaw = PI;
         let first = eye.position(pivot, scale, &mesh, |_| None, 0.05, false);
         assert!(
             (scale.real(pivot.distance(first.translation) - pivot.distance(clipped.translation))
@@ -314,7 +333,7 @@ mod tests {
             arm_m: 2.,
             ..default()
         };
-        eye.pitch = -10_f32.to_radians();
+        eye.way.pitch = -10_f32.to_radians();
         let pivot = Vec3::Y * rules.eye_height();
         let at = eye.position(pivot, rules.scale, &lintel, |_| None, 0.05, false);
         assert!(rules.scale.real(pivot.distance(at.translation)) > 1.9);
@@ -331,28 +350,60 @@ mod tests {
         assert!((at.forward().y + 15_f32.to_radians().sin()).abs() < 1e-4);
     }
 
+    fn come_back(eye: &mut Eye) {
+        for _ in 0..60 {
+            eye.look_ahead_again(0.05, false);
+        }
+    }
+
     #[test]
     fn a_look_aside_keeps_the_way_and_comes_back_the_short_way_round() {
         let mut eye = Eye::behind(3.);
-        eye.look_aside();
-        eye.look(Vec2::new(-500., 200.), 0., 500.);
-        eye.look_aside();
+        eye.look_aside(Vec2::new(-500., 200.));
         assert_eq!(eye.way_yaw(), 3.);
-        assert!((eye.yaw - 4.).abs() < 1e-5);
+        assert!((eye.yaw() - 4.).abs() < 1e-5);
         eye.look_ahead_again(0.05, false);
-        assert!(eye.yaw < 4. && eye.yaw > 3. && eye.way_yaw() == 3.);
-        for _ in 0..30 {
-            eye.look_ahead_again(0.05, false);
-        }
-        assert_eq!((eye.yaw, eye.pitch), (3., 15_f32.to_radians()));
-        assert!(eye.ahead.is_none());
+        assert!(eye.yaw() < 4. && eye.yaw() > 3. && eye.way_yaw() == 3.);
+        come_back(&mut eye);
+        assert_eq!((eye.yaw(), eye.pitch()), (3., 15_f32.to_radians()));
 
-        eye.look_aside();
-        eye.look(Vec2::X * 2000., 0., 500.);
+        eye.look_aside(Vec2::X * 2000.);
         eye.look_ahead_again(0.05, false);
-        assert!(eye.yaw < -1., "round by the near side");
+        assert!(
+            eye.yaw() > 3. && eye.yaw() < 3. + PI,
+            "round by the near side"
+        );
+        come_back(&mut eye);
+        assert_eq!(eye.yaw(), 3.);
+
+        eye.look_aside(Vec2::X * 100.);
         eye.look_ahead_again(0.05, true);
-        assert_eq!(eye.yaw, 3.);
+        assert_eq!(eye.yaw(), 3.);
+    }
+
+    #[test]
+    fn the_mouse_steers_at_once_after_a_look_aside() {
+        let mut eye = Eye::behind(0.);
+        eye.look_aside(Vec2::X * 500.);
+        for _ in 0..60 {
+            eye.look_ahead_again(1. / 60., false);
+            eye.turn(Vec2::X * 5.);
+        }
+        assert!((eye.way_yaw() + 300. * TURN_PER_PIXEL).abs() < 1e-4);
+        assert_eq!(eye.yaw(), eye.way_yaw());
+    }
+
+    #[test]
+    fn the_wheel_during_a_look_aside_does_not_hold_the_eye_there() {
+        for (pitch, first, then) in [(0., 0., -5.), (-60., 12., -20.), (86., -30., 40.)] {
+            let mut eye = Eye::behind(0.);
+            eye.zoom(first, 500.);
+            eye.way.pitch = f32::to_radians(pitch);
+            eye.look_aside(Vec2::new(300., -100.));
+            eye.zoom(then, 500.);
+            come_back(&mut eye);
+            assert_eq!((eye.yaw(), eye.pitch()), (0., eye.way.pitch));
+        }
     }
 
     #[test]
@@ -361,10 +412,10 @@ mod tests {
         let mesh = wall(rules);
         for sign in [-1., 1.] {
             let mut eye = Eye::default();
-            eye.look(Vec2::Y * sign * 10000., 0., 500.);
+            eye.turn(Vec2::Y * sign * 10000.);
             let at = eye.position(Vec3::ZERO, rules.scale, &mesh, |_| None, 0.05, false);
             assert!(at.translation.is_finite() && at.rotation.is_finite());
-            assert!((eye.pitch.to_degrees() - sign * 80.).abs() < 1e-4);
+            assert!((eye.pitch().to_degrees() - sign * 80.).abs() < 1e-4);
             assert!(
                 at.translation
                     .distance(*at.forward() * rules.scale.metres(0.1))
@@ -377,12 +428,12 @@ mod tests {
     fn wide_views_clear_the_city_beyond_the_rim() {
         let rules = WalkRules::trial();
         let mut eye = Eye {
-            yaw: std::f32::consts::PI,
+            way: Gaze { yaw: PI, pitch: 0. },
             ..default()
         };
-        eye.look(Vec2::ZERO, -100., 300.);
+        eye.zoom(-100., 300.);
         assert_eq!(eye.arm_m, 300.);
-        assert!((eye.pitch.to_degrees() - 12.).abs() < 1e-4);
+        assert!((eye.pitch().to_degrees() - 12.).abs() < 1e-4);
         let at = eye.position(
             Vec3::ZERO,
             rules.scale,

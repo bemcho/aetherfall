@@ -131,6 +131,49 @@ fn the_right_button_looks_around_while_the_walk_goes_on_straight() {
 }
 
 #[test]
+fn the_mouse_steers_on_after_a_look_aside_in_first_person() {
+    let scratch = Scratch::new("foot-steer");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    app.world_mut().resource_mut::<OnFoot>().eye.zoom(12., 500.);
+    mouse(&mut app, MouseButton::Right, Pressed);
+    let turn = |app: &mut App| {
+        app.world_mut().write_message(MouseMotion {
+            delta: Vec2::X * 5.,
+        });
+        app.update();
+    };
+    let facing = |app: &App| app.world().resource::<OnFoot>().walker.facing;
+    let before = facing(&app);
+    turn(&mut app);
+    assert_eq!(facing(&app), before);
+    mouse(&mut app, MouseButton::Right, Released);
+    for _ in 0..60 {
+        turn(&mut app);
+    }
+    assert!((before - facing(&app) - 0.6).abs() < 0.02);
+    assert!((view(&mut app).0.yaw - facing(&app)).abs() < 1e-5);
+}
+
+#[test]
+fn a_right_press_in_the_moment_of_leaving_does_not_turn_the_city() {
+    let scratch = Scratch::new("foot-leave-right");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    mouse(&mut app, MouseButton::Right, Pressed);
+    tap(&mut app, KeyCode::KeyG);
+    assert!(!app.world().contains_resource::<OnFoot>());
+    let before = view(&mut app).0.yaw;
+    for _ in 0..3 {
+        app.world_mut().write_message(MouseMotion {
+            delta: Vec2::X * 100.,
+        });
+        app.update();
+    }
+    assert_eq!(view(&mut app).0.yaw, before);
+}
+
+#[test]
 fn lost_focus_stops_and_does_not_go_on_by_itself() {
     let scratch = Scratch::new("foot-focus");
     let (mut app, win) = trial(&scratch);
@@ -506,7 +549,7 @@ fn the_names_over_the_city_are_gone_while_walking() {
 
 #[test]
 fn the_near_shadows_are_fitted_to_the_walkers_eye() {
-    let scratch = Scratch::new("foot-shadow");
+    let scratch = Scratch::new("foot-cascade");
     let (mut app, _) = trial(&scratch);
     begin(&mut app);
     app.update();

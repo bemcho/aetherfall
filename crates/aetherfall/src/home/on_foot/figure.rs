@@ -9,12 +9,12 @@ use bevy::{
     world_serialization::{WorldAsset, WorldAssetRoot, WorldInstance, WorldInstanceSpawner},
 };
 
-const FIGURE: &str = "figures://m04.glb";
+const FIGURE: &str = "figures://m04-natural-walk.glb";
 const ADULT: &str = "models/residents/rock-city-adult.glb";
 /// Makes the city's adult, 1.705 m in its file, as tall as the figure, 1.74 m.
 const ADULT_SCALE: f32 = 1.74 / 1.705;
 /// The ground covered by the two steps of one walk clip, by which the feet stand still.
-const FIGURE_CYCLE_M: f32 = 0.74;
+const FIGURE_CYCLE_M: f32 = 1.35;
 const ADULT_CYCLE_M: f32 = 0.75;
 /// How long standing and walking take to change into each other.
 const BLEND_S: f32 = 0.15;

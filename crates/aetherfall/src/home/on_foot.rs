@@ -103,7 +103,7 @@ pub(super) fn add(app: &mut App) {
             (
                 (eye::place, lock_pointer).run_if(walking),
                 forget_the_other_view
-                    .run_if(resource_added::<OnFoot>.or_else(resource_removed::<OnFoot>)),
+                    .run_if(resource_added::<OnFoot>.or_eager(resource_removed::<OnFoot>)),
             )
                 .before(OrbitCameraSystems),
         )
@@ -140,7 +140,7 @@ struct Access<'w, 's> {
     holds: ClockHolds<'w, 's>,
     world: Res<'w, WorldInput>,
     city: Option<Res<'w, super::art::city::NewCity>>,
-    mouse: Res<'w, ButtonInput<MouseButton>>,
+    mouse: ResMut<'w, ButtonInput<MouseButton>>,
     look: Res<'w, HomeLook>,
     square: Option<Res<'w, Square>>,
 }
@@ -171,18 +171,13 @@ struct Looking<'w> {
 }
 
 impl Looking<'_> {
-    fn turn(&self, eye: &mut eye::Eye, aside: bool, delta: Vec2, farthest_m: f32) {
-        if aside {
-            eye.look_aside();
-        } else {
-            let reduced = self.reduced.as_ref().is_some_and(|motion| motion.on());
-            eye.look_ahead_again(self.time.delta_secs(), reduced);
-        }
-        eye.look(
-            delta,
-            self.scroll.to_lines(&self.pixels).delta.y,
-            farthest_m,
-        );
+    fn zoom(&self, eye: &mut eye::Eye, farthest_m: f32) {
+        eye.zoom(self.scroll.to_lines(&self.pixels).delta.y, farthest_m);
+    }
+
+    fn come_back(&self, eye: &mut eye::Eye) {
+        let reduced = self.reduced.as_ref().is_some_and(|motion| motion.on());
+        eye.look_ahead_again(self.time.delta_secs(), reduced);
     }
 }
 
@@ -204,7 +199,7 @@ fn choose_start(
     mut trial: ResMut<Trial>,
     walk: Option<Res<OnFoot>>,
     keys: Res<ButtonInput<KeyCode>>,
-    access: Access,
+    mut access: Access,
     mut cameras: CityView,
     mut notices: Notice,
 ) {
@@ -216,6 +211,8 @@ fn choose_start(
         if pressed && access.may_leave() || person.leave || elsewhere {
             trial.last_size = Some(person.rules);
             leave(&mut commands, &person, &mut cameras);
+            // A press of this very moment was meant for the walk, not for the city's orbit.
+            access.mouse.clear_just_pressed(MouseButton::Right);
         }
         return;
     }
@@ -422,8 +419,13 @@ fn read(
         Vec2::ZERO
     };
     let farthest_m = walk.rules.scale.real(walk.saved.orbit.max_distance);
-    let aside = access.mouse.pressed(MouseButton::Right);
-    looking.turn(&mut walk.eye, aside, delta, farthest_m);
+    looking.zoom(&mut walk.eye, farthest_m);
+    if access.mouse.pressed(MouseButton::Right) {
+        walk.eye.look_aside(delta);
+    } else {
+        looking.come_back(&mut walk.eye);
+        walk.eye.turn(delta);
+    }
 }
 
 fn step(mut person: ResMut<OnFoot>, square: Res<Square>, time: Res<Time<Real>>) {
