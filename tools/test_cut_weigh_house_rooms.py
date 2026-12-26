@@ -17,6 +17,9 @@ from check_city_full_release import PLACEMENT, RC_REGISTER, glb_chunks
 
 HOUSE_AT = (2.0, 30.0, -16.0)
 SQUARE = ((0, 0), (0, 1), (1, 1), (1, 0))
+# The twelve triangles of a solid's eight corners: bottom, top, four sides.
+FACES = np.array([(0, 1, 2), (0, 2, 3), (4, 6, 5), (4, 7, 6), (0, 4, 1), (1, 4, 5),
+                  (1, 5, 2), (2, 5, 6), (2, 6, 3), (3, 6, 7), (3, 7, 0), (0, 7, 4)])
 
 
 def solid(low, high, outline=SQUARE):
@@ -31,10 +34,13 @@ def walking_model(**groups):
     binary, views, accessors, meshes, nodes = b"", [], [], [], []
     for number, (name, solids) in enumerate(groups.items()):
         points = np.array(solids, "<f4").reshape(-1, 3)
-        views.append(dict(buffer=0, byteOffset=len(binary), byteLength=points.nbytes))
-        binary += points.tobytes()
-        accessors.append(dict(bufferView=number, componentType=5126, type="VEC3", count=len(points)))
-        meshes.append(dict(primitives=[dict(attributes={"POSITION": number})]))
+        order = np.concatenate([FACES + 8 * index for index in range(len(solids))]).astype("<u4")
+        for values, component, kind in ((points, 5126, "VEC3"), (order.reshape(-1, 1), 5125, "SCALAR")):
+            views.append(dict(buffer=0, byteOffset=len(binary), byteLength=values.nbytes))
+            binary += values.tobytes()
+            accessors.append(dict(bufferView=len(views) - 1, componentType=component, type=kind,
+                                  count=len(values)))
+        meshes.append(dict(primitives=[dict(attributes={"POSITION": 2 * number}, indices=2 * number + 1)]))
         nodes.append(dict(name=name, mesh=number))
     return rooms.glb(dict(scene=0, scenes=[dict(nodes=list(range(len(nodes))))], nodes=nodes,
                           meshes=meshes, accessors=accessors, bufferViews=views,

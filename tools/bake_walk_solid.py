@@ -5,6 +5,10 @@
 
 Coordinates are east, up from the city root, south, in metres. AFSOLID1 stores
 whole intersecting triangles. Only the artificial rim is cut to the box.
+
+With `--rooms Walking.glb` the walk goes on through the great gate into the Weigh House. CITY has
+to be one that cut_weigh_house_rooms.py has been through. The file is then an AFSOLID2: its header
+also counts the triangles of the rooms, which stand just before the rim.
 """
 
 import argparse
@@ -25,10 +29,13 @@ from check_city_full_release import (PLACEMENT, RC_REGISTER, R12_KTX2, decode, g
 from check_city_walk_grid import NORTH, WEST, cells
 from check_city_walking_floor import heights_at_cells
 from check_garden_layout import turning_nodes
+from cut_weigh_house_rooms import BEHIND_THE_GATE, FLOORS, GLASS_SOUTH, IN_THE_ROOMS
 from rock_city_heights import MISSING
 
 
 HEADER = struct.Struct("<8s32sI")
+HEADER_WITH_ROOMS = struct.Struct("<8s32sII")
+SQUARE_NORTH = -2.0
 MAX_TRIANGLES = 1_500_000
 RIM_HEIGHT = 3.0
 START = (3, 100)
@@ -51,6 +58,50 @@ class BakeError(ValueError):
 class Box(NamedTuple):
     low: np.ndarray
     high: np.ndarray
+
+
+class Obstacles:
+    """What of the city stops a body. Once there are rooms, neither the stone that the game hides in
+    them does, nor the leaves of the great gate, which open by themselves."""
+
+    LEAVES = "Weigh House | Front great-gate"
+
+    def __init__(self, with_rooms):
+        self.turning = turning_nodes()
+        self.with_rooms = with_rooms
+        self.hidden_nodes = 0
+
+    def node(self, name):
+        hidden = self.with_rooms and name.endswith((BEHIND_THE_GATE, IN_THE_ROOMS))
+        self.hidden_nodes += hidden
+        return not hidden and name not in self.turning
+
+    def material(self, name):
+        return solid_material(name) and not (self.with_rooms and name.startswith(self.LEAVES))
+
+
+class Rooms(NamedTuple):
+    faces: np.ndarray
+    # The east ends of each floor that leads out of the house, where the rim stays open.
+    gateways: list
+
+
+def read_rooms(path):
+    doc, data = glb_chunks(load(path), path.name)
+    faces, gateways = [], []
+    for node in doc["nodes"]:
+        if "mesh" not in node:
+            continue
+        for primitive in doc["meshes"][node["mesh"]]["primitives"]:
+            points = placed(accessor(doc, data, primitive["attributes"]["POSITION"], True).astype(float),
+                            node_matrix(node))
+            faces.append(points[accessor(doc, data, primitive["indices"], False).reshape(-1, 3)])
+            if node.get("name") in FLOORS:
+                gateways += [(low[0], high[0]) for low, high in
+                             ((solid.min(0), solid.max(0)) for solid in points.reshape(-1, 8, 3))
+                             if low[2] <= GLASS_SOUTH + 1e-3 < high[2] - 1e-3]
+    require(gateways, "no floor of the rooms leads out through the gate")
+    return Rooms(np.concatenate(faces, dtype="<f4"), gateways)
 
 
 def solid_material(name):
@@ -98,7 +149,7 @@ def solid_levels(doc):
             for family, found in levels.items()}
 
 
-def meshes(doc, translation, turning):
+def meshes(doc, translation, obstacles):
     chosen = solid_levels(doc)
     scene = item(doc["scenes"], doc.get("scene", 0))
     root = np.eye(4)
@@ -110,7 +161,7 @@ def meshes(doc, translation, turning):
         node = item(doc["nodes"], index)
         require(index not in seen, "node visited twice")
         seen.add(index)
-        if node.get("name") in turning:
+        if not obstacles.node(node.get("name", "")):
             continue
         world = parent @ node_matrix(node)
         pending.extend((child, world) for child in reversed(node.get("children", [])))
@@ -150,14 +201,14 @@ def touching(faces, box):
     return faces[inside]
 
 
-def part_faces(city, part, turning, box):
+def part_faces(city, part, obstacles, box):
     doc, data = glb_chunks(read_detail(city, part), part["id"])
-    for mesh, world in meshes(doc, part["translation"], turning):
+    for mesh, world in meshes(doc, part["translation"], obstacles):
         for primitive in mesh["primitives"]:
             require(primitive.get("mode", 4) == 4, "non-triangle primitive")
             if "material" in primitive:
                 material = item(doc["materials"], primitive["material"])
-                if not solid_material(material.get("name", "")):
+                if not obstacles.material(material.get("name", "")):
                     continue
             local = positions(doc, data, primitive["attributes"]["POSITION"])
             points = placed(local, world).astype("<f4")
@@ -221,7 +272,26 @@ def floor_edges(faces, box, axis, side):
             yield lo, p[1] + slope * (lo - p[along]), hi, p[1] + slope * (hi - p[along])
 
 
-def rim(faces, box):
+def outside_gateways(segment, gateways):
+    """The pieces of a rim segment (from, height, to, height) that stand in no gateway."""
+    pieces = [segment]
+    for west, east in gateways:
+        left = []
+        for lo, y0, hi, y1 in pieces:
+            def height(at):
+                return y0 + (y1 - y0) * (at - lo) / (hi - lo)
+            if hi <= west or lo >= east:
+                left.append((lo, y0, hi, y1))
+                continue
+            if lo < west:
+                left.append((lo, y0, west, height(west)))
+            if hi > east:
+                left.append((east, height(east), hi, y1))
+        pieces = left
+    return pieces
+
+
+def rim(faces, box, gateways=()):
     walls = []
     for axis, side in ((0, box.low[0]), (0, box.high[0]), (2, box.low[2]), (2, box.high[2])):
         along = 2 - axis
@@ -238,6 +308,8 @@ def rim(faces, box):
                 end, height = hi, top
         if end < box.high[along]:
             segments.append((end, height, box.high[along], height))
+        if (axis, side) == (2, box.low[2]):
+            segments = [piece for segment in segments for piece in outside_gateways(segment, gateways)]
         for lo, y0, hi, y1 in segments:
             a = np.array([side, y0, side])
             b = np.array([side, y1, side])
@@ -313,16 +385,16 @@ def draw_square(path, faces, box):
     image.save(path)
 
 
-def bake(city, out, box):
+def bake(city, out, box, rooms=None):
     started = time.monotonic()
     digest, parts = registered_parts(city)
-    turning = turning_nodes()
+    obstacles = Obstacles(with_rooms=rooms is not None)
     chunks = []
     counts = {}
     for part in parts:
         name = part["id"]
         try:
-            kept = list(part_faces(city, part, turning, box))
+            kept = list(part_faces(city, part, obstacles, box))
         except (ValueError, KeyError, TypeError, IndexError, struct.error) as error:
             raise BakeError(f"{name}: {error}") from error
         counts[name] = sum(map(len, kept))
@@ -330,22 +402,27 @@ def bake(city, out, box):
         print(f"{name}: {counts[name]}")
     if not chunks:
         raise BakeError("no solid triangles touch the box")
+    if rooms and not obstacles.hidden_nodes:
+        raise BakeError("stone fills the rooms of this city: run cut_weigh_house_rooms.py on it first")
     faces = np.concatenate(chunks, dtype="<f4")
     del chunks
-    walls = rim(faces, box)
-    count = len(faces) + len(walls)
+    walls = rim(faces, box, rooms.gateways if rooms else ())
+    inside = rooms.faces if rooms else np.zeros((0, 3, 3), "<f4")
+    count = len(faces) + len(inside) + len(walls)
     over = count > MAX_TRIANGLES
     written = 0
     if not over:
         with out.open("wb") as stream:
-            stream.write(HEADER.pack(b"AFSOLID1", digest, count))
+            stream.write(HEADER_WITH_ROOMS.pack(b"AFSOLID2", digest, count, len(inside)) if rooms
+                         else HEADER.pack(b"AFSOLID1", digest, count))
             faces.tofile(stream)
+            inside.tofile(stream)
             walls.tofile(stream)
             written = stream.tell()
     seconds = time.monotonic() - started
     print(f"{count} triangles including {len(walls)} rim, {written} bytes, {seconds:.3f} s")
     return faces, dict(register_sha256=digest.hex(), box_low_m=box.low.tolist(),
-                       box_high_m=box.high.tolist(), parts=counts, rim_triangles=len(walls),
+                       box_high_m=box.high.tolist(), parts=counts, rim_triangles=len(walls), rooms_triangles=len(inside),
                        triangles=count, bytes=written, seconds=round(seconds, 6),
                        triangle_limit=MAX_TRIANGLES, over_limit=over)
 
@@ -356,10 +433,11 @@ def arguments(argv):
     parser.add_argument("out", type=Path)
     parser.add_argument("--report", type=Path)
     parser.add_argument("--picture", type=Path)
-    for flag, default in (("--box-low", (-62, 30, -2)), ("--box-high", (62, 66, 142))):
+    parser.add_argument("--rooms", type=Path, help="Walking.glb: go on into the Weigh House")
+    for flag, default in (("--box-low", None), ("--box-high", (62, 66, 142))):
         parser.add_argument(flag, nargs=3, type=float, default=default, metavar=("E", "UP", "S"))
     args = parser.parse_args(argv)
-    args.box_low = np.asarray(args.box_low, dtype=float)
+    args.box_low = np.asarray(args.box_low or (-62, 30, GLASS_SOUTH if args.rooms else SQUARE_NORTH), dtype=float)
     args.box_high = np.asarray(args.box_high, dtype=float)
     if not np.isfinite([args.box_low, args.box_high]).all():
         parser.error("box coordinates must be finite")
@@ -372,7 +450,8 @@ def main(argv=None):
     args = arguments(argv)
     box = Box(args.box_low, args.box_high)
     try:
-        faces, report = bake(args.city, args.out, box)
+        rooms = read_rooms(args.rooms) if args.rooms else None
+        faces, report = bake(args.city, args.out, box, rooms)
         failed = report["over_limit"]
         if failed:
             print(f"Stopped above the {MAX_TRIANGLES} triangle limit", file=sys.stderr)
