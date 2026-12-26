@@ -351,7 +351,7 @@ pub(super) mod fixtures {
         }
     }
 
-    fn digest(bytes: &[u8]) -> String {
+    pub(super) fn digest(bytes: &[u8]) -> String {
         format!("{:x}", Sha256::digest(bytes))
     }
 }
@@ -488,6 +488,21 @@ mod tests {
             );
         }
         assert_eq!(check_stays_inside("maps/column-colour.ktx2"), Ok(()));
+    }
+
+    #[test]
+    fn a_house_that_lists_a_file_outside_its_folder_is_refused() {
+        let house = MadeHouse::new("greenhouse-outside");
+        house.deliver();
+        let path = house.folder().join(LIST);
+        let outside = "../city/modules/maps/ashlar-colour.ktx2";
+        let list = fs::read_to_string(&path).unwrap();
+        let list = list.replace("maps/column-colour.ktx2", outside);
+        fs::write(&path, &list).unwrap();
+        assert_eq!(
+            house.check(&fixtures::digest(list.as_bytes())),
+            Err(CityProblem::UnsafePath(outside.into()).into())
+        );
     }
 
     #[test]

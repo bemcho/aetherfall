@@ -158,13 +158,14 @@ fn add_house_of(app: &mut App, delivery: Option<Delivery>) {
         .add_systems(
             Update,
             (
-                check_the_house.run_if(a_shelf_shows),
-                finish_the_check,
+                (check_the_house.run_if(a_shelf_shows), finish_the_check)
+                    .chain()
+                    .run_if(in_state(AppState::Home)),
+                // In a battle too: the handle it holds keeps the house's memory on the card.
                 note_what_shows,
             )
                 .chain()
-                .before(HomeSystems::Sync)
-                .run_if(in_state(AppState::Home)),
+                .before(HomeSystems::Sync),
         )
         .add_systems(
             Last,
@@ -361,6 +362,27 @@ mod tests {
         let shown = app.world().resource::<ShownHouse>();
         assert!(shown.model().is_some());
         assert_eq!(shown.built_extent(table).south_m, 16.0);
+    }
+
+    #[test]
+    fn a_house_that_leaves_the_card_outside_home_is_let_go_there() {
+        let made = MadeHouse::new("greenhouse-battle");
+        let mut app = app_with(&made, made.deliver(), month_with_a_placed_shelf());
+        finish_checking(&mut app);
+        let mut models = StreamedModels::new(1 << 30);
+        models.insert_resident("greenhouse://level-1.glb", Handle::default());
+        app.insert_resource(models);
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Menu);
+        app.update();
+        let model = |app: &App| app.world().resource::<ShownHouse>().model().cloned();
+        assert!(model(&app).is_some());
+
+        app.insert_resource(StreamedModels::new(1 << 30));
+        app.update();
+
+        assert_eq!(model(&app), None);
     }
 
     #[test]

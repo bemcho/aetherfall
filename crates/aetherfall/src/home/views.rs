@@ -245,12 +245,9 @@ fn add_shelf_views(app: &mut App) {
         .init_resource::<ShownHouse>()
         .add_systems(
             OnEnter(AppState::Home),
-            (
-                forget_shown_shelves,
-                show_shelves.run_if(resource_exists::<HomeGame>),
-            )
-                .chain(),
+            show_shelves.run_if(resource_exists::<HomeGame>),
         )
+        .add_systems(OnExit(AppState::Home), forget_shown_shelves)
         .add_systems(
             Update,
             show_shelves
@@ -262,9 +259,10 @@ fn add_shelf_views(app: &mut App) {
         );
 }
 
-/// The shelves drawn before despawned with the scene, so a new entry draws them all.
+/// The drawn shelves despawn with the scene, so the next entry draws them all. A house held here
+/// through a battle would keep its memory on the graphics card.
 fn forget_shown_shelves(mut shown: ResMut<ShownShelves>) {
-    shown.views.clear();
+    *shown = ShownShelves::default();
 }
 
 fn show_shelves(
@@ -1001,6 +999,29 @@ mod tests {
             .filter(|&&part| world.get::<WorldAssetRoot>(part).is_some())
             .count();
         [houses, parts.len() - houses]
+    }
+
+    #[test]
+    fn nothing_drawn_in_home_keeps_the_house_after_home_is_left() {
+        let mut app = app_with_built_shelves(&[PlotId(0)]);
+        let model = a_model(&app);
+        show_house(&mut app, Some(model.clone()));
+        assert_eq!(drawn_with(&mut app), [1, 0]);
+
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Menu);
+        app.update();
+        app.insert_resource(ShownHouse::default());
+
+        let Handle::Strong(held) = &model else {
+            panic!("a model on the card is held by strong handles");
+        };
+        assert_eq!(
+            std::sync::Arc::strong_count(held),
+            1,
+            "only this test's own"
+        );
     }
 
     #[test]
