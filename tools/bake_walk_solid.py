@@ -33,7 +33,10 @@ MAX_TRIANGLES = 1_500_000
 RIM_HEIGHT = 3.0
 START = (3, 100)
 INTEGER_TYPES = {5120: "i1", 5121: "u1", 5122: "<i2", 5123: "<u2"}
-DISTANT = re.compile(r"(?:^|[-_ ])(?:middle|far)(?:$|[-_. ])", re.IGNORECASE)
+LEVEL = re.compile(r"(?:^|[-_ ])(near|middle|far)(?=$|[-_. ])", re.IGNORECASE)
+# A body feels no difference between the near and the middle level, and the near one has up to
+# eight times the triangles.
+BEST_LEVELS = ("middle", "near", "far")
 # home/cover_map.rs matches these substrings in the final material field.
 PASSED_THROUGH = ("water", "spray", "steam", "condensation", "bloom", "flower", "wisteria",
                   "lilac", "vine", "ivy", "moss", "sedge", "sorrel", "cushion", "broom",
@@ -79,7 +82,24 @@ def positions(doc, data, index):
     return values
 
 
+def family_and_level(name):
+    """`tall-window-near-b` is the family `tall-window` at the level `near`."""
+    word = LEVEL.search(name)
+    return (name[:word.start()], word[1].lower()) if word else (name, None)
+
+
+def solid_levels(doc):
+    levels = {}
+    for mesh in doc.get("meshes", []):
+        family, level = family_and_level(mesh.get("name", ""))
+        if level:
+            levels.setdefault(family, set()).add(level)
+    return {family: next(level for level in BEST_LEVELS if level in found)
+            for family, found in levels.items()}
+
+
 def meshes(doc, translation, turning):
+    chosen = solid_levels(doc)
     scene = item(doc["scenes"], doc.get("scene", 0))
     root = np.eye(4)
     root[:3, 3] = translation
@@ -96,7 +116,8 @@ def meshes(doc, translation, turning):
         pending.extend((child, world) for child in reversed(node.get("children", [])))
         if "mesh" in node:
             mesh = item(doc["meshes"], node["mesh"])
-            if not DISTANT.search(mesh.get("name", node.get("name", ""))):
+            family, level = family_and_level(mesh.get("name", ""))
+            if level is None or level == chosen[family]:
                 yield mesh, world
 
 

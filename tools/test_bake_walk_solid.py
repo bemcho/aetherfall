@@ -112,7 +112,7 @@ class WalkSolid(unittest.TestCase):
         self.assertEqual(self.bake()["parts"], {"gate": 1})
         np.testing.assert_array_equal(self.triangles()[0], [[7, 37, 105], [7, 37, 108], [5, 37, 105]])
 
-    def test_near_and_unlevelled_only_turning_subtree_absent(self):
+    def test_middle_and_unlevelled_only_turning_subtree_absent(self):
         names = ["post-near-7", "post-middle-7", "post-far-7", "bracket", "wheel"]
         nodes = [dict(mesh=i, translation=[i, 0, 0]) for i in range(len(names))]
         nodes[4].update(name="orbit-21", children=[5])
@@ -121,7 +121,16 @@ class WalkSolid(unittest.TestCase):
                        meshes=[mesh(name) for name in names])
         self.install(armillary=(raw, [3, 36, 100]))
         self.assertEqual(self.bake()["parts"], {"armillary": 2})
-        self.assertCountEqual(self.triangles()[:2, 0, 0], [3, 6])
+        self.assertCountEqual(self.triangles()[:2, 0, 0], [4, 6])
+
+    def test_a_family_without_a_middle_level_stands_at_its_near_one(self):
+        names = ["window-near-a", "window-near-b", "window-middle", "post-near", "post-far"]
+        raw = triangle(corners=FLOOR, scenes=[dict(nodes=list(range(5)))],
+                       nodes=[dict(mesh=i, translation=[i, 0, 0]) for i in range(5)],
+                       meshes=[mesh(name) for name in names])
+        self.install(front=(raw, [3, 36, 100]))
+        self.assertEqual(self.bake()["parts"], {"front": 2})
+        self.assertCountEqual(self.triangles()[:2, 0, 0], [5, 6])
 
     def test_panes_water_plants_and_light_pass_but_lamp_stone_and_brass_stay(self):
         names = ["Canal | Still water.001", "Lit panes", "Window | Glass", "Lantern | Lamp",
