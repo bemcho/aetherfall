@@ -501,6 +501,7 @@ mod tests {
         testkit::{from_state, home, start_day1, state_of},
     };
 
+    use bevy::camera::CameraProjection;
     use gt_settings::SettingsOpen;
 
     use super::{life::MAX_GROUP, *};
