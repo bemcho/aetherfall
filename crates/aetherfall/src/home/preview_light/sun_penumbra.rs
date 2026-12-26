@@ -22,7 +22,8 @@
 //!   too: [`with_the_record`] puts its own text behind the changed one, in the same frame. Without a
 //!   record the text and every shader made of it are as if there were no such thing. With one, the
 //!   shaders look at each pixel whether the record's decal hangs: the choice switches in the frame it
-//!   is made and no pipeline is built anew.
+//!   is made and no pipeline is built anew. The record is told whether it is read ([`ShadowShader`]):
+//!   for a text we do not know, none of it is loaded.
 //! - **`gt_*`.** None fits: `gt_gpu` sizes the shadow maps and `gt_atmos` places its own sun and
 //!   moon. No template crate filters shadows or changes an engine shader.
 
@@ -37,7 +38,7 @@ use crate::{
     AppState,
     engine_shader::{self, EngineShaderChange, EngineText, put_the_change_in_place},
     home::{
-        art::sun_record::{index::SunRecordIndex, recorded_light::recorded_light},
+        art::sun_record::{ShadowShader, index::SunRecordIndex, recorded_light::recorded_light},
         driver::HomeLook,
     },
 };
@@ -120,14 +121,20 @@ pub(super) fn add(app: &mut App) {
         let without_record = ShadowsWithoutRecord(shader.clone());
         app.insert_resource(without_record).add_systems(
             Update,
-            have_the_record_read
-                .after(put_the_change_in_place::<EngineShadows>)
-                .run_if(
+            (
+                have_the_record_read.run_if(
                     resource_exists::<ShadowsWithoutRecord>
                         .and_then(resource_exists::<PenumbraInPlace>)
                         .and_then(resource_exists::<SunRecordIndex>)
                         .and_then(resource_exists::<HomeLook>),
                 ),
+                give_up_the_record.run_if(
+                    resource_exists::<ShadowsWithoutRecord>
+                        .and_then(not(resource_exists::<EngineShadows>))
+                        .and_then(not(resource_exists::<PenumbraInPlace>)),
+                ),
+            )
+                .after(put_the_change_in_place::<EngineShadows>),
         );
     }
     app.add_systems(
@@ -153,8 +160,15 @@ fn have_the_record_read(
         let text = with_the_record(shader.source.as_str(), &index, look.table.root_height_m());
         shader.source = Source::Wesl(text.into());
         shader.shader_defs.push(SUN_RECORDED.into());
+        commands.insert_resource(ShadowShader::ReadsTheRecord);
         info!("Home sun shadows: the record can be read");
     }
+    commands.remove_resource::<ShadowsWithoutRecord>();
+}
+
+/// Bevy's shader kept its own text, so nothing will read a record.
+fn give_up_the_record(mut commands: Commands) {
+    commands.insert_resource(ShadowShader::Unknown);
     commands.remove_resource::<ShadowsWithoutRecord>();
 }
 
@@ -327,6 +341,8 @@ mod tests {
         assert!(shadows.ends_with(&recorded_light(&full_size_index(), level_m)));
         assert_eq!(shadow_defs(app.world()), Ok(vec![SUN_RECORDED.into()]));
         assert!(!app.world().contains_resource::<ShadowsWithoutRecord>());
+        let shader = *app.world().resource::<ShadowShader>();
+        assert_eq!(shader, ShadowShader::ReadsTheRecord);
     }
 
     #[test]
@@ -392,7 +408,10 @@ mod tests {
             }
         });
 
+        app.update();
         assert!(!app.world().contains_resource::<PenumbraInPlace>());
+        let shader = *app.world().resource::<ShadowShader>();
+        assert_eq!(shader, ShadowShader::Unknown);
     }
 
     /// The shaders of a running Bevy by their import path, and the `constants` module that its

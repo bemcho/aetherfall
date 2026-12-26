@@ -147,6 +147,9 @@ fn set_leaf_in_the_mean_pose(place: vec3<f32>, across: vec3<f32>) {
 
 @if(CLUSTERED_DECALS_ARE_USABLE)
 fn record_carrier() -> RecordCarrier {
+    // Bevy's buffer never shrinks and is bound whole, so `count` takes in entries of earlier
+    // frames. Ours is the game's only ClusteredDecal, so it is only ever entry 0, which is written
+    // anew. With a second one, a stale entry of ours could be found after the decal is gone.
     let count = arrayLength(&view_bindings::clustered_decals.decals);
     for (var number = 0u; number < count; number += 1u) {
         let decal = &view_bindings::clustered_decals.decals[number];
@@ -497,7 +500,8 @@ fn ask_the_record(light_id: u32, at: vec3<f32>, normal: vec3<f32>) -> RecordedSu
     if (!carrier.hangs || !is_the_recorded_sun(light_id)) {
         return NOT_RECORDED;
     }
-    // Up to here all pixels of a draw go the same way, as the derivatives need it.
+    // Asked before any branch on the record. Bevy asks for the sun inside branches of its own, so
+    // at their edge a derivative may be undefined: that pixel may then be read the other way.
     let read_wide = share_read_wide(at);
     let city = at - vec3<f32>(0.0, CITY_LEVEL_M, 0.0);
     let square = recorded_square_at(across_m(city));

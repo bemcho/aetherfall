@@ -18,6 +18,8 @@ pub(super) enum Unused {
     GoldenLight,
     GardensNotAtUltra,
     PlantsToCome,
+    ShaderToCome,
+    UnknownShader,
     No16BitPictures,
     PictureTooWide { side: u32, widest: u32 },
     NoClusteredDecals,
@@ -29,12 +31,15 @@ pub(super) enum Unused {
 impl Unused {
     /// Whether something is broken, rather than merely not as the record needs it.
     pub(super) fn is_a_fault(&self) -> bool {
-        matches!(self, Self::BadIndex(_) | Self::Unread(_))
+        matches!(
+            self,
+            Self::BadIndex(_) | Self::UnknownShader | Self::Unread(_)
+        )
     }
 
     /// Whether the record is on its way rather than lacking anything.
     pub(super) fn is_a_wait(&self) -> bool {
-        matches!(self, Self::PlantsToCome)
+        matches!(self, Self::PlantsToCome | Self::ShaderToCome)
     }
 
     /// Whether the graphics card's own answer stands against the record.
@@ -59,6 +64,11 @@ impl fmt::Display for Unused {
             Self::GoldenLight => formatter.write_str("Golden light in Home is on"),
             Self::GardensNotAtUltra => formatter.write_str("no gardens are planted at Ultra"),
             Self::PlantsToCome => formatter.write_str("the gardens are not planted yet"),
+            Self::ShaderToCome => formatter.write_str("the shadow shader is not there yet"),
+            Self::UnknownShader => formatter.write_str(
+                "the engine's shadow shader is not the one the game was written for, \
+                 so nothing would read the recording",
+            ),
             Self::No16BitPictures => {
                 formatter.write_str("the graphics card reads no 16-bit pictures")
             }
@@ -92,12 +102,24 @@ pub(super) struct Card {
 }
 
 /// The gardens of Ultra, whose plants' shade the record holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum UltraGardens {
     /// A lower choice, or gardens that will not be planted.
+    #[default]
     Lacking,
+    /// Not yet planted and fitted.
     ToCome,
     Planted,
+}
+
+/// Whether the engine's shadow shader reads the record. `preview_light/sun_penumbra.rs` says so.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::home) enum ShadowShader {
+    #[default]
+    Awaited,
+    ReadsTheRecord,
+    /// Not the text the game was written for, so it stays without the record's.
+    Unknown,
 }
 
 /// What the game shows and on what, as far as the record asks.
@@ -106,25 +128,33 @@ pub(super) struct Surroundings {
     pub(super) live_home: bool,
     pub(super) golden_light: bool,
     pub(super) gardens: UltraGardens,
+    pub(super) shader: ShadowShader,
     pub(super) card: Card,
 }
 
 impl Surroundings {
-    /// What fails of all that has to hold while pictures `side` points wide are read and held.
+    /// What fails of all that has to hold while pictures `side` points wide are read and held, or
+    /// is waited for before they are read.
     pub(super) fn lacking(&self, side: u32) -> Option<Unused> {
-        self.lacking_outside_the_card()
+        self.before_the_card()
             .or_else(|| self.lacking_of_the_card(side))
-            .or_else(|| (self.gardens == UltraGardens::ToCome).then_some(Unused::PlantsToCome))
     }
 
-    /// What fails of the game's side of it, which can be told before the card is asked.
-    pub(super) fn lacking_outside_the_card(&self) -> Option<Unused> {
+    /// What fails or is waited for of the game's side of it, which can be told before the card is
+    /// asked.
+    pub(super) fn before_the_card(&self) -> Option<Unused> {
         if !self.live_home {
             Some(Unused::NotLiveHome)
         } else if self.golden_light {
             Some(Unused::GoldenLight)
         } else if self.gardens == UltraGardens::Lacking {
             Some(Unused::GardensNotAtUltra)
+        } else if self.shader == ShadowShader::Unknown {
+            Some(Unused::UnknownShader)
+        } else if self.shader == ShadowShader::Awaited {
+            Some(Unused::ShaderToCome)
+        } else if self.gardens == UltraGardens::ToCome {
+            Some(Unused::PlantsToCome)
         } else {
             None
         }

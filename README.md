@@ -287,7 +287,7 @@ Recorded is as Live. At the start the game reads only its index,
 `sun-record.json`. It reads the pictures, about 3 GB of graphics memory, while
 Recorded is chosen in live Home with Golden light off and Gardens planted at
 Ultra, on a card that takes 16-bit pictures that large, uses clustered decals
-(Macs do not) and has 1 GiB free beside them. The log says
+(Macs do not) and has 1 GiB free beside them: about 4 GB in all. The log says
 `Home: recorded shadows ready: N squares in S s`, or
 `Home: recorded shadows unused: <why>` each time the reason changes. While
 Recorded is chosen and not in use, its tooltip in Settings begins with the

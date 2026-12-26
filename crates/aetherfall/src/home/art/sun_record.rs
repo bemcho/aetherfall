@@ -5,9 +5,11 @@
 //!
 //! - **The record** is in the folder that `AETHERFALL_SUN_RECORD_DIR` names. At the start only its
 //!   index is read and checked (`index.rs`); without the variable nothing is read.
-//! - **The pictures** are read only while Recorded is chosen and can be used (`conditions.rs`),
-//!   and never whole into memory: a thread reads strips (`reading.rs`), and the render world
-//!   writes one a frame into pictures made empty (`card.rs`).
+//! - **The pictures** are read only while Recorded is chosen and can be used (`conditions.rs`):
+//!   not where nothing would read them, and a new reading only once the gardens are fitted, so that
+//!   the card's free memory is measured with the plants on it. They are never whole in memory: a
+//!   thread reads strips (`reading.rs`), and the render world writes one a frame into pictures made
+//!   empty (`card.rs`).
 //! - **All or nothing.** Once all four are on the card and their sums are right, one clustered
 //!   decal holds them, marked [`RECORD_TAG`]. Whatever stands against the record takes the decal
 //!   away in the same frame and lets the pictures go.
@@ -47,6 +49,7 @@ use bevy::{
 };
 use gt_settings::Settings;
 
+pub(in crate::home) use self::conditions::ShadowShader;
 use self::{
     conditions::{Card, Surroundings, UltraGardens, Unused},
     index::{Installed, Slot, SunRecordIndex, read_index},
@@ -159,12 +162,15 @@ pub(in crate::home) fn add(app: &mut App) {
     }
     app.init_resource::<Carrying>()
         .init_resource::<Card>()
+        .init_resource::<ShadowShader>()
+        .init_resource::<UltraGardens>()
         .init_resource::<Told>()
         .init_resource::<OpeningLines>()
         .add_systems(Startup, read_the_index)
         .add_systems(
             PostUpdate,
             (
+                judge_the_gardens,
                 card::read_the_card
                     .run_if(resource_exists::<RenderDevice>)
                     .run_if(the_card_is_asked),
@@ -194,8 +200,8 @@ fn read_the_index(mut commands: Commands, sources: Res<RecordSources>) {
 }
 
 /// The card is asked before a reading only: its free memory means nothing once the pictures take
-/// it. Nor is it asked while something else stands against the record, and after a no of its own
-/// only once in [`ASK_AGAIN_AFTER`].
+/// it. Nor is it asked while something else stands against the record or is waited for, and after a
+/// no of its own only once in [`ASK_AGAIN_AFTER`].
 fn the_card_is_asked(
     around: Around,
     index: Option<Res<SunRecordIndex>>,
@@ -207,7 +213,7 @@ fn the_card_is_asked(
     let is_wanted = *around.shadows == SunShadows::Recorded
         && index.is_some()
         && matches!(*carrying, Carrying::Nowhere)
-        && around.surroundings().lacking_outside_the_card().is_none();
+        && around.surroundings().before_the_card().is_none();
     let was_refused = told.0.as_ref().is_some_and(Unused::is_the_cards_no);
     let is_too_soon =
         was_refused && asked_at.is_some_and(|at| clock.elapsed() < at + ASK_AGAIN_AFTER);
@@ -220,49 +226,54 @@ fn the_card_is_asked(
 
 /// The choice, and what the conditions are read from.
 #[derive(SystemParam)]
-struct Around<'w, 's> {
+struct Around<'w> {
     shadows: Res<'w, SunShadows>,
     state: Res<'w, State<AppState>>,
     mode: Option<Res<'w, HomeMode>>,
     golden_light: Option<Res<'w, HomeLookSetting>>,
-    settings: Option<Res<'w, Settings>>,
-    plants: Query<'w, 's, (), With<GardenDecoration>>,
-    gardens_hold: Option<Res<'w, FirstPictureHold>>,
+    gardens: Res<'w, UltraGardens>,
+    shader: Res<'w, ShadowShader>,
     card: Res<'w, Card>,
 }
 
-impl Around<'_, '_> {
+impl Around<'_> {
     fn surroundings(&self) -> Surroundings {
         Surroundings {
             live_home: *self.state.get() == AppState::Home
                 && self.mode.as_deref() == Some(&HomeMode::Live),
             golden_light: self.golden_light.as_deref() == Some(&HomeLookSetting::On),
-            gardens: self.gardens(),
+            gardens: *self.gardens,
+            shader: *self.shader,
             card: *self.card,
-        }
-    }
-
-    fn gardens(&self) -> UltraGardens {
-        let stored = self
-            .settings
-            .as_deref()
-            .and_then(|settings| settings.game_value(GARDENS_SETTING));
-        if !is_ultra(stored) {
-            UltraGardens::Lacking
-        } else if !self.plants.is_empty() {
-            UltraGardens::Planted
-        } else if self.gardens_hold.as_ref().is_some_and(are_on_their_way) {
-            UltraGardens::ToCome
-        } else {
-            UltraGardens::Lacking
         }
     }
 }
 
-/// The gardens hold Home's first picture back while they are wanted, not refused and not yet
-/// fitted. They say so at the end of a frame, so a system's first run has no answer yet.
-fn are_on_their_way(hold: &Res<FirstPictureHold>) -> bool {
-    hold.0 || hold.is_added()
+/// Judges the gardens once a frame, for all that ask in it. They say only after this has run
+/// whether they hold the first picture back, so plants new in this frame are still to come.
+fn judge_the_gardens(
+    settings: Option<Res<Settings>>,
+    plants: Query<(), With<GardenDecoration>>,
+    new_plants: Query<(), Added<GardenDecoration>>,
+    hold: Option<Res<FirstPictureHold>>,
+    mut gardens: ResMut<UltraGardens>,
+) {
+    let stored = settings
+        .as_deref()
+        .and_then(|settings| settings.game_value(GARDENS_SETTING));
+    let is_held = hold.as_ref().is_some_and(|hold| hold.0);
+    // In a system's first run the gardens have not answered yet.
+    let is_unanswered = hold.is_some_and(|hold| hold.is_added());
+    let is_planted = !plants.is_empty();
+    let is_to_come = is_held || !new_plants.is_empty() || (!is_planted && is_unanswered);
+    let judged = if !is_ultra(stored) || !(is_planted || is_to_come) {
+        UltraGardens::Lacking
+    } else if is_to_come {
+        UltraGardens::ToCome
+    } else {
+        UltraGardens::Planted
+    };
+    gardens.set_if_neq(judged);
 }
 
 fn is_ultra(stored_gardens: Option<&str>) -> bool {
@@ -355,6 +366,8 @@ fn against(
 ) -> Option<Unused> {
     surroundings
         .lacking(index.picture_side())
+        // A wait holds back a new reading only: what is read or hangs stays through a replanting.
+        .filter(|why| !why.is_a_wait() || matches!(carrying, Carrying::Nowhere))
         .or_else(|| match carrying {
             Carrying::Nowhere => surroundings.lacking_room(index.picture_bytes()),
             Carrying::Lost(error) => Some(Unused::Unread(error.clone())),

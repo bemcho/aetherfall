@@ -3,7 +3,7 @@
 
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     thread,
     time::{Duration, Instant},
@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
-    Carrying, GARDENS_BELOW_ULTRA, GARDENS_SETTING, RECORD_TAG, RecordSources,
+    Carrying, GARDENS_BELOW_ULTRA, GARDENS_SETTING, RECORD_TAG, RecordSources, ShadowShader,
     conditions::{Card, SPARE_BYTES, Surroundings, UltraGardens, Unused},
     index::{Grain, INDEX, IndexError, Installed, SUMS, Slot, SunRecordIndex, WIND, read_index},
     is_ultra,
@@ -444,6 +444,7 @@ fn all_there() -> Surroundings {
         live_home: true,
         golden_light: false,
         gardens: UltraGardens::Planted,
+        shader: ShadowShader::ReadsTheRecord,
         card: card(),
     }
 }
@@ -451,7 +452,7 @@ fn all_there() -> Surroundings {
 #[test]
 fn each_missing_condition_gives_its_own_reason() {
     type Take = fn(&mut Surroundings);
-    let table: [(Take, Unused); 7] = [
+    let table: [(Take, Unused); 9] = [
         (|there| there.live_home = false, Unused::NotLiveHome),
         (|there| there.golden_light = true, Unused::GoldenLight),
         (
@@ -461,6 +462,14 @@ fn each_missing_condition_gives_its_own_reason() {
         (
             |there| there.gardens = UltraGardens::ToCome,
             Unused::PlantsToCome,
+        ),
+        (
+            |there| there.shader = ShadowShader::Awaited,
+            Unused::ShaderToCome,
+        ),
+        (
+            |there| there.shader = ShadowShader::Unknown,
+            Unused::UnknownShader,
         ),
         (
             |there| there.card.reads_16_bit = false,
@@ -487,19 +496,18 @@ fn each_missing_condition_gives_its_own_reason() {
     assert_eq!(all_there().lacking(SIDE), None);
 }
 
-/// What the card is asked by: gardens still to come are on their way, not lacking.
+/// What the card is asked by: nothing of its own answers.
 #[test]
-fn only_what_is_outside_the_card_holds_back_the_question_to_it() {
+fn what_is_lacking_or_waited_for_holds_back_the_question_to_the_card() {
     let mut there = all_there();
     there.card = Card::default();
+    assert_eq!(there.before_the_card(), None);
+
     there.gardens = UltraGardens::ToCome;
-    assert_eq!(there.lacking_outside_the_card(), None);
+    assert_eq!(there.before_the_card(), Some(Unused::PlantsToCome));
 
     there.gardens = UltraGardens::Lacking;
-    assert_eq!(
-        there.lacking_outside_the_card(),
-        Some(Unused::GardensNotAtUltra)
-    );
+    assert_eq!(there.before_the_card(), Some(Unused::GardensNotAtUltra));
 }
 
 #[test]
@@ -643,6 +651,8 @@ fn unstarted_home(scratch: &Scratch, sources: RecordSources) -> App {
     app.edit_schedule(PostUpdate, |schedule| {
         schedule.set_executor(SingleThreadedExecutor::new());
     });
+    // These apps have no engine shader to answer.
+    app.insert_resource(ShadowShader::ReadsTheRecord);
     app
 }
 
@@ -654,6 +664,8 @@ fn recorded_home(scratch: &Scratch, sources: RecordSources) -> App {
     app.insert_resource(card());
     app.world_mut()
         .spawn(GardenDecoration("cypress".to_owned()));
+    // In its first frame a plant still counts as to come.
+    app.update();
     app.update();
     app
 }
@@ -862,8 +874,9 @@ fn home_without_room(scratch: &Scratch) -> App {
     });
     app.world_mut()
         .spawn(GardenDecoration("cypress".to_owned()));
-    app.update();
-    app.update();
+    for _ in 0..3 {
+        app.update();
+    }
     app
 }
 
@@ -947,6 +960,114 @@ fn gardens_still_to_be_planted_are_waited_for_in_silence() {
     let lacking = "recorded shadows unused: no gardens are planted at Ultra";
     assert_eq!(logged.matches(lacking).count(), 1, "{logged}");
     assert!(!logged.contains("not planted yet"), "{logged}");
+}
+
+/// The gardens hold their first picture back until their files are on the card: only then does the
+/// card's free memory tell what is left for the record.
+#[test]
+fn a_new_reading_waits_for_the_gardens_to_be_fitted_and_the_card_is_not_asked() {
+    let scratch = Scratch::new("sun-record-waits-for-the-fit");
+    let made_up = MadeUp::in_scratch(&scratch);
+    let mut app = unstarted_home(&scratch, made_up.sources());
+    app.update();
+    app.insert_resource(card());
+    app.world_mut()
+        .spawn(GardenDecoration("cypress".to_owned()));
+
+    for _ in 0..3 {
+        app.insert_resource(FirstPictureHold(true));
+        app.update();
+        assert!(app.world().resource::<Carrying>().delivery().is_none());
+        assert_eq!(line_now(&app), Some("Loading the recording."));
+        assert!(!card_is_asked(&mut app));
+    }
+
+    app.update();
+    app.update();
+    on_the_way(&app);
+}
+
+#[test]
+fn a_record_that_hangs_stays_while_the_gardens_are_replanted() {
+    let scratch = Scratch::new("sun-record-replanted");
+    let made_up = MadeUp::in_scratch(&scratch);
+    let mut app = recorded_home(&scratch, made_up.sources());
+    assert_eq!(drained(&on_the_way(&app)).1, Ok(()));
+    app.update();
+    let world = app.world_mut();
+    let plant = world
+        .query_filtered::<Entity, With<GardenDecoration>>()
+        .single(world)
+        .expect("the plant");
+    world.despawn(plant);
+
+    app.insert_resource(FirstPictureHold(true));
+    app.update();
+
+    assert_eq!(record_decals(&mut app).len(), 1);
+    assert_eq!(line_now(&app), None);
+}
+
+#[test]
+fn nothing_is_loaded_for_a_shader_that_cannot_read_the_record() {
+    let scratch = Scratch::new("sun-record-unknown-shader");
+    let made_up = MadeUp::in_scratch(&scratch);
+
+    let logged = logged_by(&scratch, || {
+        let mut app = unstarted_home(&scratch, made_up.sources());
+        app.insert_resource(ShadowShader::Unknown);
+        app.insert_resource(card());
+        app.world_mut()
+            .spawn(GardenDecoration("cypress".to_owned()));
+        for _ in 0..3 {
+            app.update();
+        }
+        assert!(app.world().resource::<Carrying>().delivery().is_none());
+        assert!(!card_is_asked(&mut app));
+        assert_eq!(
+            line_now(&app),
+            Some("Not in use now: the recording could not be read, drawn live instead.")
+        );
+    });
+
+    let warning = "recorded shadows unused: the engine's shadow shader is not the one";
+    assert_eq!(logged.matches(warning).count(), 1, "{logged}");
+}
+
+/// The Rust files under `folder` but the tests' own.
+fn sources_under(folder: &Path) -> Vec<PathBuf> {
+    fs::read_dir(folder)
+        .expect("a source folder")
+        .map(|entry| entry.expect("a source").path())
+        .flat_map(|path| {
+            if path.is_dir() {
+                sources_under(&path)
+            } else {
+                vec![path]
+            }
+        })
+        .filter(|path| path.extension().is_some_and(|extension| extension == "rs"))
+        .filter(|path| !path.ends_with("tests.rs"))
+        .collect()
+}
+
+/// The shaders look for the record's tag through the whole decal buffer, stale entries too: see
+/// `record_carrier` in `recorded_light.wesl`.
+#[test]
+fn the_records_decal_is_the_only_one_the_game_builds() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let naming: Vec<(PathBuf, usize)> = sources_under(&source)
+        .into_iter()
+        .filter_map(|path| {
+            let text = fs::read_to_string(&path).expect("a source text");
+            let names_it = text
+                .split(|letter: char| !letter.is_alphanumeric() && letter != '_')
+                .any(|word| word == "ClusteredDecal");
+            names_it.then(|| (path, text.matches("ClusteredDecal {").count()))
+        })
+        .collect();
+
+    assert_eq!(naming, [(source.join("home/art/sun_record.rs"), 1)]);
 }
 
 #[test]
@@ -1108,6 +1229,8 @@ fn every_reason_has_its_line_but_a_view_with_a_light_of_its_own() {
         ),
         (Unused::Unread(ReadError::Broke), Some(Unread)),
         (Unused::PlantsToCome, Some(Loading)),
+        (Unused::ShaderToCome, Some(Loading)),
+        (Unused::UnknownShader, Some(Unread)),
         (Unused::GardensNotAtUltra, Some(NeedsGardens)),
         (Unused::MemoryShort { needed: 1 }, Some(NeedsMemory)),
         (Unused::No16BitPictures, Some(CardCannot)),
@@ -1238,6 +1361,7 @@ fn resting_on_the_row(scratch: &Scratch, sources: RecordSources, card: Card) -> 
         app.insert_resource(sources);
     });
     load_theme_fonts(&mut app);
+    app.insert_resource(ShadowShader::ReadsTheRecord);
     app.insert_resource(card);
     app.world_mut()
         .spawn(GardenDecoration("cypress".to_owned()));

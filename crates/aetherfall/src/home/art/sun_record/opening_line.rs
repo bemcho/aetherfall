@@ -36,7 +36,9 @@ impl OpeningLine {
             Unused::NoFolder => Some(Self::NoRecording),
             Unused::BadIndex(error) => Some(Self::of_the_index(error)),
             Unused::GardensNotAtUltra => Some(Self::NeedsGardens),
-            Unused::PlantsToCome => Some(Self::Loading),
+            Unused::PlantsToCome | Unused::ShaderToCome => Some(Self::Loading),
+            // Nothing is read; the log names the cause.
+            Unused::UnknownShader => Some(Self::Unread),
             Unused::MemoryShort { .. } => Some(Self::NeedsMemory),
             Unused::No16BitPictures
             | Unused::PictureTooWide { .. }

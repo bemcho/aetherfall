@@ -292,6 +292,13 @@ mod tests {
             "let sides_m = vec4<f32>(inside_m.x, left_m.x, inside_m.y, left_m.y);",
             "select(vec4<f32>(SQUARE_M), sides_m, square.open_sides)",
             "select(vec4<f32>(SQUARE_M), corners_m, square.open_corners)",
+            "let corners_m = vec4<f32>(
+        length(inside_m),
+        length(vec2<f32>(left_m.x, inside_m.y)),
+        length(vec2<f32>(inside_m.x, left_m.y)),
+        length(left_m),
+    );",
+            "return min(min(nearest_m.x, nearest_m.y), min(nearest_m.z, nearest_m.w));",
             "let past_border_m = metres_to_the_unrecorded(square, inside_m) - BORDER_M;",
             "return smoothstep(0.0, BORDER_MIX_M, past_border_m)
         * (1.0 - smoothstep(RANGE_MIX_FROM * RANGE_M, RANGE_M, from_eye_m));",
@@ -306,6 +313,68 @@ mod tests {
         ] {
             assert_eq!(in_the_shader(name), value, "{name}");
         }
+    }
+
+    /// The edges the owner liked hang on these numbers and rules, which the plan has frozen.
+    #[test]
+    fn the_frozen_edges_keep_their_numbers_and_rules() {
+        for (name, value) in [
+            ("SURFACE_REACH_M", 0.5),
+            ("LIFT_M", 0.03),
+            ("WIDE_COS", 0.15),
+            ("NARROW_COS", 0.25),
+            ("ONE_LOOK_FROM_M", 60.0),
+            ("PUSH_WHOLE_TO_M", 28.0),
+            ("LEAF_ON_LEAF_WHOLE_TO_M", 12.0),
+            ("LEAF_ON_LEAF_ENDS_M", 25.0),
+            ("CROWN_LIT_TO_M", 0.12),
+            ("CROWN_DARK_FROM_M", 0.45),
+            ("LEAF_LIFT_M", 0.008),
+            ("LEAST_LEAF_COS", 0.05),
+            ("MOST_LEAF_STEEPNESS", 6.0),
+            ("SAME_PLACE_M", 0.05),
+        ] {
+            assert_eq!(in_the_shader(name), value, "{name}");
+        }
+        for rule in [
+            "if (toward_sun_m >= ray.first_m) {
+        return ray.first_share;
+    }
+    let over_second_m = toward_sun_m - ray.second_m;
+    return select(0.0, ray.second_share, over_second_m >= 0.0 && over_second_m <= SURFACE_REACH_M);",
+            "let slope = clamp(1.0 - dot(normal, TO_SUN), 0.0, 1.0);
+    return city + normal * (point_m * (0.7 + slope)) + TO_SUN * LIFT_M;",
+            "left * left * left,
+        (3.0 * part - 6.0) * part * part + 4.0,
+        ((3.0 - 3.0 * part) * part + 3.0) * part + 1.0,
+        part * part * part,
+    ) / 6.0;",
+        ] {
+            assert!(RECORDED_LIGHT.contains(rule), "the shader changed: {rule}");
+        }
+    }
+
+    /// The twin of the shader's `standing_share` for a ray that meets two surfaces.
+    fn standing_share(surfaces_m: [f32; 2], shares: [f32; 2], toward_sun_m: f32) -> f32 {
+        let [first_m, second_m] = surfaces_m;
+        if toward_sun_m >= first_m {
+            return shares[0];
+        }
+        let over_second_m = toward_sun_m - second_m;
+        let reach_m = in_the_shader("SURFACE_REACH_M");
+        if (0.0..=reach_m).contains(&over_second_m) {
+            shares[1]
+        } else {
+            0.0
+        }
+    }
+
+    #[test]
+    fn under_the_first_surface_only_half_a_metre_over_the_second_has_its_share() {
+        let shares = [10.0, 9.99, 4.51, 4.5, 4.0, 3.99]
+            .map(|toward_sun_m| standing_share([10.0, 4.0], [0.25, 0.75], toward_sun_m));
+
+        assert_eq!(shares, [0.25, 0.0, 0.0, 0.75, 0.75, 0.0]);
     }
 
     #[test]
