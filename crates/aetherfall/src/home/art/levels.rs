@@ -1,6 +1,6 @@
 //! The levels of what stands in the city many times over or is finely made, such as lanterns, windows,
-//! roofs, kerbs, the wheels of the engine halls, the planets and the top of the Weigh House: which mesh
-//! draws at which camera distance.
+//! roofs, kerbs, the wheels of the engine halls, the planets and the top and the front of the Weigh
+//! House: which mesh draws at which camera distance.
 //!
 //! - **What.** A [`Family`] is one thing in several meshes (near, middle, far, and what always
 //!   draws), all at the same spot. A mesh is known by the name its model gives it; a number at the
@@ -29,11 +29,11 @@ use bevy::{
 
 use super::{
     barrel_roofs, flywheels, house_domes, kerbs, lanterns, orbit_rails, planets, sun,
-    weigh_house_top, windows,
+    weigh_house_front, weigh_house_top, windows,
 };
 
 /// Everything in the city that has levels.
-const FAMILIES: [&Family; 12] = [
+const FAMILIES: [&Family; 13] = [
     &lanterns::FAMILY,
     &windows::FAMILY,
     &barrel_roofs::FAMILY,
@@ -46,6 +46,7 @@ const FAMILIES: [&Family; 12] = [
     &weigh_house_top::POSTS,
     &weigh_house_top::BELT,
     &weigh_house_top::WALL,
+    &weigh_house_front::FAMILY,
 ];
 /// Sizes are told apart by hundredths: a turned node's size reads a little differently from node
 /// to node, and Bevy keeps every distinct range for good.
@@ -194,8 +195,9 @@ mod tests {
     const POSTS: &Family = &weigh_house_top::POSTS;
     const BELT: &Family = &weigh_house_top::BELT;
     const WALL: &Family = &weigh_house_top::WALL;
+    const FRONT: &Family = &weigh_house_front::FAMILY;
     /// Every mesh with levels as the city's models name it, told here once more on its own.
-    const CITY_MESHES: [(&str, &Family, Level); 38] = [
+    const CITY_MESHES: [(&str, &Family, Level); 41] = [
         ("stair-lantern-near", LANTERN, Level::Near),
         ("stair-lantern-middle", LANTERN, Level::Middle),
         ("stair-lantern-far", LANTERN, Level::Far),
@@ -234,6 +236,9 @@ mod tests {
         ("starred-belt-far", BELT, Level::Far),
         ("drum-wall-near", WALL, Level::Near),
         ("drum-wall-far", WALL, Level::Far),
+        ("house-front-near", FRONT, Level::Near),
+        ("house-front-middle", FRONT, Level::Middle),
+        ("house-front-far", FRONT, Level::Far),
     ];
 
     const LEVELS: [Level; 3] = [Level::Near, Level::Middle, Level::Far];

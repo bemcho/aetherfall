@@ -3928,6 +3928,13 @@ class TurningSphere(SyntheticCity):
                 self.top_with(lambda: self.top.append(self.node(holder)["children"].pop()))
                 self.refuse(f"holder {holder} .*not one level for each of near, far")
 
+    def test_the_front_holds_three_levels_below_its_holder(self):
+        levels = [("house-front-" + distance, None, True, []) for distance in release.DISTANCES]
+        self.nodes, self.top, self.meshes = glb_nodes([("house-front", [0, 9, 0], False, levels)])
+        self.assertEqual([box["min"] for box in self.boxes()], [[-1, 9, 0]] * 3)
+        self.top.append(self.node("house-front")["children"].pop())
+        self.refuse("holder house-front .*not one level for each of near, middle, far")
+
     def test_the_two_inner_planets_stand_in_their_rings_or_not_at_all(self):
         inner = [(f"orbit-{number}", [0, 6, 0], True, [
             (f"planet-{number}", [5, 0, 0], False,
