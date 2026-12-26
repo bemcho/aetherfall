@@ -1106,6 +1106,21 @@ def no_window_twice(windows, domes):
     require(not names, f"windows of a wall and of a dome too: {', '.join(sorted(names))}")
 
 
+# The windows of the Weigh House's round wall. The game's `round_wall.rs` knows them by these names
+# and keeps some of them lit all night.
+ROUND_WALL_HOUSE, ROUND_WALL = "weigh-house", "drum-wall"
+ROUND_WALL_WINDOWS = tuple(f"{ROUND_WALL_HOUSE}.window-{number}" for number in range(27, 47))
+
+
+def require_round_wall_windows(house, windows):
+    """A house that stands the round wall has each of its windows by name: one of another name would
+    sleep with the other houses. Both parts are given as their rules' places return them."""
+    if ROUND_WALL not in {name for name, *_ in house}:
+        return
+    missing = sorted(set(ROUND_WALL_WINDOWS) - {name for name, *_ in windows})
+    require(not missing, f"windows of the round wall missing: {', '.join(missing)}")
+
+
 TRIANGLES = 4  # The glTF mode of a primitive whose corners make a triangle by threes.
 
 
@@ -2505,6 +2520,8 @@ def rc_payloads(paths, version=None):
         require(used == maps.keys() - own_audits.keys(), f"wrong {tier} maps")
         if tier == "distance":
             require(bounds_digest(bounds) == version.distance_bounds, "distance bounds")
+    if version.window_part:
+        require_round_wall_windows(places.get(ROUND_WALL_HOUSE, ()), places[version.window_part])
     for part in version.dome_parts:
         no_window_twice(places[version.window_part], places[part])
     water = decode(data[WATER])

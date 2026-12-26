@@ -2949,6 +2949,27 @@ class TallWindows(SyntheticCity):
                 self.assertEqual((size,) * 3 in release.sizes_for(kind, "weigh-house", matrix),
                                  taken)
 
+    ROUND_WALL_STANDS = (("drum-wall", [0, 9, 0]), ("drum-wall-near", [0, 0, 0]))
+
+    def test_the_round_wall_has_its_windows_by_the_names_the_game_knows(self):
+        windows = [(f"weigh-house.window-{number}", []) for number in range(27, 47)]
+        release.require_round_wall_windows(self.ROUND_WALL_STANDS, windows)
+        renamed = [*windows[1:-1], ("weigh-house.window-47", [])]
+        with self.assertRaisesRegex(
+                ValueError, "missing: weigh-house.window-27, weigh-house.window-46$"):
+            release.require_round_wall_windows(self.ROUND_WALL_STANDS, renamed)
+
+    def test_an_older_weigh_house_has_no_such_windows(self):
+        release.require_round_wall_windows((("weigh-house", [0, 0, 0]),), ())
+
+    def test_a_release_whose_round_wall_misses_its_windows_is_refused(self):
+        house = FIRST.split(".")[0]
+        self.build_windows()
+        self.check_draft()
+        nameless = ""  # As the nodes of the small city's houses are: each of them stands the wall.
+        with patch.multiple(release, ROUND_WALL_HOUSE=house, ROUND_WALL=nameless):
+            self.refuse_draft("windows of the round wall missing: weigh-house.window-27, ")
+
     def test_a_window_fitted_to_its_house_has_a_size_of_that_house_alone(self):
         kind = release.TURNED_KINDS[release.WINDOW_PART]
         self.assertEqual(dict(kind.fitted_sizes), {
@@ -3950,6 +3971,14 @@ class TurningSphere(SyntheticCity):
         for name in ("top-posts", "drum-wall", "solar-cage", "sun"):
             with self.subTest(name=name):
                 self.top_with(partial(twice, name))
+                self.refuse(rf"holders of one name sphere: \['{name}'\]")
+
+    def test_a_bare_second_holder_is_refused(self):
+        """An older city's ring beside the new one would draw the ring twice."""
+        for name in ("orbit-21", "armillary"):
+            with self.subTest(name=name):
+                self.nodes, self.top, self.meshes = glb_nodes(
+                    [*sphere_nodes(), (name, [0, 9, 0], True, [])])
                 self.refuse(rf"holders of one name sphere: \['{name}'\]")
 
     def test_any_other_node_that_holds_levels_is_refused(self):
