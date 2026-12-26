@@ -186,9 +186,7 @@ def pack(record_dir: Path, out: Path) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     (out / INDEX).unlink(missing_ok=True)
     index = index_of(squares, write_pictures(squares, out))
-    part = out / (INDEX + ".part")
-    part.write_text(json.dumps(index, indent=1))
-    part.replace(out / INDEX)
+    record.write_whole(out / INDEX, json.dumps(index, indent=1))
     return index
 
 

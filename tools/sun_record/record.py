@@ -21,9 +21,13 @@ the plane, the values of VALUES:
 `--ground-models DIR` gives some species a finer model than the game can draw, DIR/NAME.glb in the
 game's form: one mesh, unmoved, in the frame, size and bend weights of species/close/NAME.glb. A
 plant of such a species that is FINER_FROM_M high or more throws its shade (`plants`) by that model;
-its leaf's height, which serves the shade of leaf on leaf, stays that of the drawn one. The pictures
-of a finer model lie in it or beside it under DIR. record.json lists every file read, with its
-SHA-256. No file comes from inside the release.
+its leaf's height, which serves the shade of leaf on leaf, stays that of the drawn one. A finer
+model is two-sided and cut out exactly when the drawn one is, and at the drawn model's points the
+bend weight of the nearest finer point differs by at most BEND_APART_MEDIAN in the median and
+BEND_APART_OF_99 for 99 of 100. The pictures of a finer model lie in it or beside it under DIR.
+record.json lists every file read, with its SHA-256. No file comes from inside the release.
+
+The gardens' layout and subtractions must be the files that the gardens' SHA256SUMS names.
 
 A finished square is a finished folder, and its square.json holds the SHA-256 of each recorded
 file. A second run keeps the squares whose files are those and whose inputs' sum is unchanged, and
@@ -44,6 +48,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -61,8 +66,8 @@ HERE = Path(__file__).resolve().parent
 TOOLS = HERE.parent
 sys.path[:0] = [str(TOOLS / "plant_shadows"), str(TOOLS)]
 import release as city_release  # noqa: E402
-from check_garden_layout import (LAYOUT, REGISTER, SUMS, TURNING, inside,  # noqa: E402
-                                 sha256_of, turning_nodes)
+from check_garden_layout import (LAYOUT, REGISTER, SUBTRACTIONS, SUMS, TURNING,  # noqa: E402
+                                 inside, sha256_of, turning_nodes)
 from release import TIER, TO_SUN, ReleaseError  # noqa: E402
 
 PROGRAM_VERSION = 1
@@ -95,9 +100,16 @@ POSES = ("mean", "still")
 FINER_FROM_M = 2.0
 # How far each side of a finer model's box may lie from the drawn one's, as a share of the height.
 OUTLINE_SHARE = 0.01
+# How far a finer model's bend weights may lie from the drawn one's: in the median, and for 99 of
+# 100.
+BEND_APART_MEDIAN, BEND_APART_OF_99 = 0.02, 0.1
+# The cells in which the nearest finer point is first looked for, as a share of the plant's height.
+NEAR_CELL_SHARE = 0.02
+DISTANCES_AT_ONCE = 1 << 21
 MODEL_SUFFIX = ".glb"
 GROUND_TIER = "ground"
 BEND_WEIGHTS = "TEXCOORD_1"
+FINER_NAMED_IN = "the list of finer files"
 NOTHING_M = -1e9
 VALUES = (("first", "<f4"), ("second", "<f4"), ("leaf", "<f4"),
           ("share1", "u1"), ("share2", "u1"), ("plants", "u1"))
@@ -298,6 +310,14 @@ def city_sums(release: Path) -> dict[str, str]:
             "gardens": sha256_of(release / "gardens" / SUMS)}
 
 
+def sealed_bytes(release: Path, sums: dict[str, str], name: str) -> bytes:
+    """A file of the gardens, if it is the one that their SHA256SUMS names."""
+    path = release / "gardens" / name
+    if name not in sums:
+        raise ReleaseError(f"{path} is not listed in {SUMS}")
+    return city_release.read_verified(path, sums[name], SUMS)
+
+
 class City:
     """A release's modules, plants and turning parts, without their points."""
 
@@ -305,11 +325,12 @@ class City:
 
     def __init__(self, release: Path):
         self.release = release
-        layout = city_release.read_json(release / "gardens" / LAYOUT)
+        self.sums = city_release.read_pins(release / "gardens")
+        layout = json.loads(sealed_bytes(release, self.sums, LAYOUT))
+        sealed_bytes(release, self.sums, SUBTRACTIONS)  # drawn_models reads it.
         city_release.fitted_city(release, layout)
         self.identity = city_sums(release)
         self.turning_names = turning_nodes()
-        self.sums = city_release.read_pins(release / "gardens")
         self.models: list[Model] = []
         self.turning: list[TurningPart] = []
         for drawn in city_release.drawn_models(release, self.sums):
@@ -406,7 +427,7 @@ def swept_radius(document: dict, index: int) -> float:
 class GroundModels:
     """The finer models that shade the ground: each species' one, and every file read for them."""
 
-    named_in = "the list of finer files"
+    named_in = FINER_NAMED_IN
 
     def __init__(self, kinds: dict[str, Kind], digests: dict[str, str]):
         self.kinds, self.digests = kinds, digests
@@ -421,8 +442,8 @@ class GroundModels:
     def cut_picture(self, kind: Kind, document: dict, binary: bytes,
                     cut: city_release.Cut) -> np.ndarray:
         name = picture_beside(kind.path, document, cut)
-        if name is None:  # In the model itself, or none: no other file is read.
-            return city_release.cut_picture(None, kind.path, document, binary, cut)
+        if name is None:  # In the model itself, or none: the folder named as release is not read.
+            return city_release.cut_picture(kind.path.parent, kind.path, document, binary, cut)
         picture = city_release.read_verified(kind.path.parent / name, self.digests[name],
                                              self.named_in)
         return city_release.held_points(city_release.alpha_of(picture), cut)
@@ -461,19 +482,114 @@ def picture_beside(model: Path, document: dict, cut: city_release.Cut | None) ->
     return name
 
 
-def game_primitive(path: Path, document: dict, drawn: Kind) -> dict:
-    """The one primitive of a finer model, held against the game's form."""
+class Primitive(NamedTuple):
+    """The first primitive of a species' model, with the file it is read from."""
+
+    document: dict
+    binary: bytes
+    data: dict
+
+    @classmethod
+    def of(cls, document: dict, binary: bytes) -> Primitive:
+        return cls(document, binary, document["meshes"][0]["primitives"][0])
+
+    def surface(self) -> city_release.Surface:
+        return city_release.surface_of(self.document, self.data)
+
+    def positions(self) -> np.ndarray:
+        return city_release.accessor(self.document, self.binary,
+                                     self.data["attributes"]["POSITION"])
+
+    def weights(self) -> np.ndarray:
+        """Each point's share of the bend and its flutter; the whole bend and no flutter where the
+        mesh brings none, as the game's shader takes it."""
+        attributes = self.data["attributes"]
+        if BEND_WEIGHTS in attributes:
+            return city_release.accessor(self.document, self.binary, attributes[BEND_WEIGHTS])
+        return np.tile((1.0, 0.0), (len(self.positions()), 1))
+
+
+def check_form(path: Path, document: dict) -> None:
+    """A finer model is one mesh of one primitive that no node moves."""
     meshes = document.get("meshes", [])
     if len(meshes) != 1 or len(meshes[0]["primitives"]) != 1:
         raise GroundModelError(f"{path}: a finer model is one mesh of one primitive")
     if not all(np.allclose(city_release.node_matrix(node), np.eye(4))
                for node in document.get("nodes", [])):
         raise GroundModelError(f"{path}: a node moves the mesh, which the game would not")
-    primitive = meshes[0]["primitives"][0]
-    of_drawn = city_release.glb_document(drawn.path)["meshes"][0]["primitives"][0]
-    if BEND_WEIGHTS in of_drawn["attributes"] and BEND_WEIGHTS not in primitive["attributes"]:
+
+
+def surface_in_words(surface: city_release.Surface) -> str:
+    sides = "two-sided" if surface.two_sided else "one-sided"
+    return f"{sides} and {'whole' if surface.cut is None else 'cut out'}"
+
+
+def check_surface(path: Path, finer: Primitive, drawn: Primitive) -> None:
+    words = surface_in_words(finer.surface()), surface_in_words(drawn.surface())
+    if words[0] != words[1]:
+        raise GroundModelError(f"{path}: it is {words[0]}, the drawn one {words[1]}")
+
+
+def cells_of(points: np.ndarray, cell: float) -> dict[tuple, np.ndarray]:
+    """The numbers of the points in each cell that holds some."""
+    keys, inverse = np.unique(np.floor(points / cell).astype(int), axis=0, return_inverse=True)
+    inverse = inverse.reshape(-1)
+    ends = np.cumsum(np.bincount(inverse))[:-1]
+    return dict(zip(map(tuple, keys.tolist()), np.split(np.argsort(inverse, kind="stable"), ends)))
+
+
+def closest(points: np.ndarray, among: np.ndarray,
+            candidates: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """For each point, the nearest of the candidates of `among`, and how far it is."""
+    found, apart = np.empty(len(points), int), np.empty(len(points))
+    at_once = max(1, DISTANCES_AT_ONCE // len(candidates))
+    for start in range(0, len(points), at_once):
+        part = slice(start, start + at_once)
+        distances = np.linalg.norm(points[part, None] - among[candidates][None], axis=2)
+        best = distances.argmin(axis=1)
+        found[part], apart[part] = candidates[best], distances[np.arange(len(best)), best]
+    return found, apart
+
+
+def nearest_points(points: np.ndarray, among: np.ndarray, cell: float) -> np.ndarray:
+    """For each of `points`, the number of the nearest of `among`: looked for in the cells of side
+    `cell` around it, and in all of `among` where that cannot be sure."""
+    held = cells_of(among, cell)
+    everyone = np.arange(len(among))
+    nearest = np.empty(len(points), int)
+    for key, members in cells_of(points, cell).items():
+        near = [held[around] for around in itertools.product(*(range(k - 1, k + 2) for k in key))
+                if around in held]
+        # In the order of `among`, so that of two as near the first is taken.
+        candidates = np.sort(np.concatenate(near)) if near else everyone
+        found, apart = closest(points[members], among, candidates)
+        unsure = apart >= cell
+        if unsure.any():
+            found[unsure] = closest(points[members[unsure]], among, everyone)[0]
+        nearest[members] = found
+    return nearest
+
+
+def check_bend_weights(path: Path, finer: Primitive, drawn: Primitive, height: float) -> None:
+    matched = nearest_points(drawn.positions(), finer.positions(), NEAR_CELL_SHARE * height)
+    apart = np.abs(finer.weights()[matched, 0] - drawn.weights()[:, 0])
+    median, of_99 = np.quantile(apart, (0.5, 0.99), method="higher")
+    if median > BEND_APART_MEDIAN or of_99 > BEND_APART_OF_99:
+        raise GroundModelError(
+            f"{path}: at the drawn model's points the nearest point's bend weight differs by "
+            f"{median:.3f} in the median and {of_99:.3f} for 99 of 100; at most "
+            f"{BEND_APART_MEDIAN} and {BEND_APART_OF_99} are taken")
+
+
+def check_against_drawn(path: Path, finer: Primitive, drawn: Kind, city: City) -> None:
+    """A finer model's surface and bend against those of the drawn one."""
+    data = city_release.read_verified(drawn.path, drawn.sha256, city.named_in)
+    of_drawn = Primitive.of(*city_release.split_glb(data))
+    if (BEND_WEIGHTS in of_drawn.data["attributes"]
+            and BEND_WEIGHTS not in finer.data["attributes"]):
         raise GroundModelError(f"{path}: the bend weights of the drawn model are missing")
-    return primitive
+    check_surface(path, finer, of_drawn)
+    check_bend_weights(path, finer, of_drawn, drawn.bounds["height"])
 
 
 def box_in_words(kind: Kind) -> str:
@@ -509,14 +625,17 @@ def read_ground_model(path: Path, city: City) -> tuple[Kind, dict[str, str]]:
     if drawn.is_soil:
         raise GroundModelError(f"{path}: {species} is soil, which throws no shade of plants")
     digests = {path.name: digest_outside(path, city.release)}
-    document = city_release.glb_document(path)
+    data = city_release.read_verified(path, digests[path.name], FINER_NAMED_IN)
     with city_release.naming(path):
-        primitive = game_primitive(path, document, drawn)
-        low, high = position_bounds(document, primitive)
+        document, binary = city_release.split_glb(data)
+        check_form(path, document)
+        model = Primitive.of(document, binary)
+        low, high = position_bounds(document, model.data)
         finer = drawn._replace(tier=GROUND_TIER, path=path, sha256=digests[path.name], low=low,
                                high=high, pictures=[])
         check_outline(finer, drawn)
-        digests.update(picture_digests_beside(path, document, primitive, city.release))
+        check_against_drawn(path, model, drawn, city)
+        digests.update(picture_digests_beside(path, document, model.data, city.release))
     return finer, digests
 
 
@@ -756,14 +875,12 @@ def species_mesh(scene: Scene, source: City | GroundModels, kind: Kind) -> Speci
 
 def mesh_of(scene: Scene, source: City | GroundModels, kind: Kind, document: dict,
             binary: bytes) -> SpeciesMesh:
-    primitive = document["meshes"][0]["primitives"][0]
-    attributes = primitive["attributes"]
-    positions = city_release.accessor(document, binary, attributes["POSITION"])
-    weights = (city_release.accessor(document, binary, attributes["TEXCOORD_1"])
-               if "TEXCOORD_1" in attributes else np.tile((1.0, 0.0), (len(positions), 1)))
+    model = Primitive.of(document, binary)
+    primitive, attributes = model.data, model.data["attributes"]
+    positions, weights = model.positions(), model.weights()
     indices = (city_release.accessor(document, binary, primitive["indices"]).reshape(-1)
                if "indices" in primitive else np.arange(len(positions)))
-    surface = city_release.surface_of(document, primitive)
+    surface = model.surface()
     uv, picture = np.zeros((len(positions), 2)), -1
     if surface.cut is not None:
         held = source.cut_picture(kind, document, binary, surface.cut)
@@ -943,11 +1060,15 @@ def described(city: City, squares: list[tuple[int, int]], form: Form, pose: str,
             "program": {"version": PROGRAM_VERSION, "sha256": program_digest()}}
 
 
-def write_json(path: Path, data: dict) -> None:
+def write_whole(path: Path, text: str) -> None:
     """Writes the file whole or not at all."""
     part = path.with_name(path.name + ".part")
-    part.write_text(json.dumps(data))
+    part.write_text(text)
     part.replace(path)
+
+
+def write_json(path: Path, data: dict) -> None:
+    write_whole(path, json.dumps(data))
 
 
 def record(release: Path, out: Path, squares, pose: str, threads: int, form: Form = FULL_FORM,

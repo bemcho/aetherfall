@@ -322,6 +322,32 @@ class Faults(Checked):
                 self.spoil_seam(name, share=0.08)
                 self.assertEqual(self.faults(), [])
 
+    def test_a_house_wall_that_is_missing_on_one_side_of_a_coarse_seam(self):
+        self.spoil_seam("first", grain="coarse", share=0.08)
+        self.assert_fault("squares 0,0 and 1,0 do not meet in first of the coarse")
+
+    def test_a_house_wall_that_is_moved_a_metre_on_one_side_of_a_coarse_seam(self):
+        square = self.index["squares"][1]
+        column, row = square["coarse_corner"]
+        metre = round(1.0 / square["codes"]["first"]["step"])
+        channel = pack.HEIGHTS.index("first")
+
+        def move(picture):
+            points = picture[row:row + round(0.08 * SIDE / 5), column, channel]
+            held = points != pack.NOTHING
+            self.assertTrue(held.all())
+            points[:] = np.where(points > metre, points - metre, points + metre)
+
+        self.change_picture(1, move)
+        self.assert_fault("squares 0,0 and 1,0 do not meet in first of the coarse")
+
+    def test_a_shadows_edge_along_a_coarse_seam_is_no_fault(self):
+        for name in ("share1", "share2"):
+            with self.subTest(name):
+                self.fresh_copy()
+                self.spoil_seam(name, grain="coarse", share=0.17)
+                self.assertEqual(self.faults(), [])
+
     def test_plants_shifted_on_one_side_of_the_seam(self):
         column, row = self.index["squares"][1]["corner"]
 

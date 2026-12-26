@@ -14,9 +14,17 @@ edges of joined squares, in the fine copies and the coarse.
 
 The edges are a judgement, not a proof: the two columns that meet are a point apart, not the same
 points, so they may differ about as often as neighbours inside the squares do. A fault along less of
-an edge than EDGE_LIMITS allows passes: at least 3 % of it for leaves and plants and 10 % for what
-stands, more where neighbours inside differ often. So a small plant that is missing, or plants that
-are shifted a little, may not be seen.
+an edge than EDGE_LIMITS allows passes, and along more where neighbours inside differ often. At the
+least that is 3 % of an edge for leaves and plants; for what stands 10 % in the fine copies, and in
+the coarse 5 % of the first height, 10 % of the second and 20 % of the shares. So a small plant that
+is missing, or plants that are shifted a little, may not be seen, and the missing wall of one house
+mostly is not.
+
+A good record can be refused too, mostly where a straight edge lies along a seam. One real square,
+with each column and row taken as a seam: of 2,550 coarse seams none was refused; of 12,790 fine
+ones 4 in the first height, 19 in the second and 3 in each share. On the same square a missing wall
+of 5 m is seen at 4 places in 100 and one of 10 m at 46; a side that is moved 1 m as a whole, at
+all of them. Look at a seam that is refused before recording again.
 
 A record may have its shade from finer models than the game draws. The checker has not their files:
 it takes the index's list of them for the inputs' sum as recorded, says which they are, and cannot
@@ -79,8 +87,13 @@ SAME_SHARE = 64
 # on so much of the edge more. A straight wall can lie along a seam, so what stands gets more room
 # than leaves and plants.
 STANDING_LIMIT, PLANTS_LIMIT = (3.0, 0.1), (1.5, 0.03)
-EDGE_LIMITS = {kind: PLANTS_LIMIT if kind in ("leaf", "plants") else STANDING_LIMIT
+FINE_LIMITS = {kind: PLANTS_LIMIT if kind in ("leaf", "plants") else STANDING_LIMIT
                for kind in record.VALUE_NAMES}
+# In the coarse copies a missing wall shows in the first height, so that is held tighter; a straight
+# shadow edge along a seam sets the shares apart, so they get more room.
+EDGE_LIMITS = {"fine": FINE_LIMITS,
+               "coarse": {**FINE_LIMITS, "first": (3.0, 0.05), "share1": (3.0, 0.2),
+                          "share2": (3.0, 0.2)}}
 
 
 class Unreadable(Exception):
@@ -414,7 +427,7 @@ def seam_faults(packed: Packed, numbers: tuple[int, int], grain: str, axis: int)
     for kind in record.VALUE_NAMES:
         at_edge = differing(kind, across[0][kind], across[1][kind])
         usual = max(differing(kind, before[kind], after[kind]) for before, after in inside)
-        times, more = EDGE_LIMITS[kind]
+        times, more = EDGE_LIMITS[grain][kind]
         if at_edge > times * usual + more:
             yield (f"squares {names} do not meet in {kind} of the {grain} copies: {at_edge:.0%} of "
                    f"the points along their edge differ, {usual:.0%} inside")
