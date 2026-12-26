@@ -4,23 +4,12 @@ use bevy::prelude::*;
 use gt_collision::{BodySize, SolidMesh, StepLimits};
 use serde::Deserialize;
 
-#[derive(Clone, Copy, Deserialize)]
-#[serde(transparent)]
-pub(super) struct PeopleScale(f32);
-
-impl PeopleScale {
-    pub(super) fn metres(self, real_m: f32) -> f32 {
-        real_m * self.0
-    }
-
-    pub(super) fn real(self, units: f32) -> f32 {
-        units / self.0
-    }
-}
+pub(super) use crate::home::city_scale::CityScale as PeopleScale;
 
 #[derive(Clone, Copy, Deserialize)]
 pub(super) struct WalkRules {
-    #[serde(rename = "city_units_per_m")]
+    /// The city's one scale, `data/home/city_scale.ron`.
+    #[serde(skip)]
     pub(super) scale: PeopleScale,
     pub(super) start_yaw_deg: f32,
     pub(super) walk_m_s: f32,
@@ -123,7 +112,7 @@ mod tests {
 
     fn unit_rules() -> WalkRules {
         WalkRules {
-            scale: PeopleScale(1.0),
+            scale: PeopleScale::of(1.0),
             ..WalkRules::trial()
         }
     }

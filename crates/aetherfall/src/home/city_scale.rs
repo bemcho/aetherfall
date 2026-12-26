@@ -63,6 +63,16 @@ impl CityScale {
     pub fn metres(self, real_m: f32) -> f32 {
         real_m * self.city_units_per_m
     }
+
+    /// `units` city units in real metres.
+    pub fn real(self, units: f32) -> f32 {
+        units / self.city_units_per_m
+    }
+
+    #[cfg(test)]
+    pub fn of(city_units_per_m: f32) -> Self {
+        Self { city_units_per_m }
+    }
 }
 
 #[cfg(test)]
