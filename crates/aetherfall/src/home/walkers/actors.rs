@@ -817,6 +817,11 @@ mod tests {
             std::thread::yield_now();
         }
         let world = app.world_mut();
+        let figures = &world.resource::<ResidentRules>().figures;
+        for (figure, file) in figures.iter().zip(&world.resource::<Models>().files) {
+            let is_ready = matches!(file, File::Ready(_));
+            assert!(is_ready, "{} cannot be drawn", figure.file);
+        }
         assert_eq!(world.query::<&SkinnedMesh>().iter(world).count(), 3);
         // Scene readiness, and even a partial set of compiled pipelines,
         // are insufficient. Hold back the dog's final mesh for one frame.

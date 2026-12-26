@@ -24,7 +24,8 @@ made to walk on the spot.
 Each file holds one mesh, one skin and three 512 px textures. The textures are
 the sources' own, packed as KTX2 with `ctt` 0.6.1: BC7 for colour and roughness,
 BC5 for the relief. Each has three sizes (512, 256 and 128) and no smaller ones,
-because the patches of the unwrapped body touch and would mix. `image/ktx2` is
+because the patches of the unwrapped body touch and would mix. A few points of the
+relief were shortened so that the game can work out their height. `image/ktx2` is
 not core glTF: Bevy opens it, Blender does not. The meshes are the source's, and
 so are the skins but for the weights of the long coats and gowns, which were
 mended for the longer steps. A small unpainted spot on the gown of `f01` was
@@ -44,8 +45,9 @@ from the walker's view.
 
 `rock-city-adult.glb`, `rock-city-child.glb` and `rock-city-dog.glb` were
 modelled, coloured, rigged and animated locally in Blender 4.5 LTS by the
-Aetherfall art team. The game draws them no longer; they stay until the owner
-has seen the new ones.
+Aetherfall art team. The city's people and dogs no longer use them. The walk on
+foot still falls back on `rock-city-adult.glb` when the player's own figure is
+missing.
 
 | Export | Bytes | Primitives | Triangles | Joints | Rest height |
 | --- | ---: | ---: | ---: | ---: | ---: |
