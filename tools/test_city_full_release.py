@@ -3973,6 +3973,14 @@ class TurningSphere(SyntheticCity):
                 self.top_with(partial(twice, name))
                 self.refuse(rf"holders of one name sphere: \['{name}'\]")
 
+    def test_a_bare_second_holder_is_refused(self):
+        """An older city's ring beside the new one would draw the ring twice."""
+        for name in ("orbit-21", "armillary"):
+            with self.subTest(name=name):
+                self.nodes, self.top, self.meshes = glb_nodes(
+                    [*sphere_nodes(), (name, [0, 9, 0], True, [])])
+                self.refuse(rf"holders of one name sphere: \['{name}'\]")
+
     def test_any_other_node_that_holds_levels_is_refused(self):
         for name, other in (("sun", "star"), ("planet-21", "planet-22"), ("orbit-33", "orbit-34"),
                             ("wheels-33", "wheels")):
