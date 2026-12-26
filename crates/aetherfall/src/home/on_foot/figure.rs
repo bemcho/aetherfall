@@ -258,12 +258,7 @@ fn animate(
         if walk.active {
             let dt = time.delta_secs().min(0.25);
             let distance = walk.walker.walked_m - gait.walked_m;
-            gait.phase = gt_anim::advance_phase(
-                gait.phase,
-                gait.cycle_m * walk.rules.proportions(),
-                [distance, 0.],
-                [1., 0.],
-            );
+            gait.phase = gt_anim::advance_phase(gait.phase, gait.cycle_m, [distance, 0.], [1., 0.]);
             gait.walked_m = walk.walker.walked_m;
             gait.idle_s = (gait.idle_s + dt) % gait.lengths_s[0];
             let blend = if walk.moving { dt } else { -dt };

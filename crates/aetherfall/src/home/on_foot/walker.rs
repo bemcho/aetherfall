@@ -26,13 +26,16 @@ pub(super) struct WalkRules {
     pub(super) walk_m_s: f32,
     radius_m: f32,
     height_m: f32,
-    tall_height_m: f32,
     step_up_m: f32,
     step_down_m: f32,
     steepest_deg: f32,
     eye_height_m: f32,
-    #[serde(skip)]
-    tall: bool,
+}
+
+impl Default for WalkRules {
+    fn default() -> Self {
+        Self::trial()
+    }
 }
 
 impl WalkRules {
@@ -41,26 +44,14 @@ impl WalkRules {
             .expect("built-in walk trial rules")
     }
 
-    pub(super) fn height_m(self) -> f32 {
-        if self.tall {
-            self.tall_height_m
-        } else {
-            self.height_m
-        }
-    }
-
-    pub(super) fn proportions(self) -> f32 {
-        self.height_m() / self.height_m
-    }
-
     pub(super) fn eye_height(self) -> f32 {
-        self.scale.metres(self.eye_height_m * self.proportions())
+        self.scale.metres(self.eye_height_m)
     }
 
     pub(super) fn body(self) -> BodySize {
         BodySize {
-            radius_m: self.scale.metres(self.radius_m * self.proportions()),
-            height_m: self.scale.metres(self.height_m()),
+            radius_m: self.scale.metres(self.radius_m),
+            height_m: self.scale.metres(self.height_m),
         }
     }
 
@@ -70,29 +61,6 @@ impl WalkRules {
             down_m: self.scale.metres(self.step_down_m),
             steepest_rad: self.steepest_deg.to_radians(),
         }
-    }
-
-    pub(super) fn rescaled(self, quarters: f32) -> Self {
-        Self {
-            scale: PeopleScale((self.scale.0 + 0.25 * quarters).clamp(1.0, 5.0)),
-            ..self
-        }
-    }
-
-    pub(super) fn of_the_other_height(self) -> Self {
-        Self {
-            tall: !self.tall,
-            ..self
-        }
-    }
-
-    /// Takes the size of `next` where that body has room.
-    pub(super) fn grow_into(&mut self, next: Self, feet: Vec3, solid: &SolidMesh) -> bool {
-        if next.body().height_m > self.body().height_m && !solid.is_clear(feet, next.body()) {
-            return false;
-        }
-        *self = next;
-        true
     }
 }
 
@@ -294,20 +262,5 @@ mod tests {
         walker.step(&yard(), Vec2::X * rules.scale.metres(0.07), &rules, 0.05);
         assert!((walker.walked_m - 0.07).abs() < 1e-5);
         assert!((walker.facing.to_degrees() + 36.).abs() < 0.01);
-    }
-
-    #[test]
-    fn growth_needs_room_and_never_moves_the_feet() {
-        let mut rules = WalkRules::trial();
-        let feet = Vec3::new(0., 0., -0.05);
-        let floor = yard();
-        assert!(!rules.grow_into(rules.rescaled(1.), feet, &floor));
-        assert_eq!(rules.scale.metres(1.), 3.);
-        assert!(rules.grow_into(rules.rescaled(-1.), feet, &floor));
-        assert_eq!(rules.scale.metres(1.), 2.75);
-        assert!(rules.grow_into(rules.of_the_other_height(), Vec3::Z, &floor));
-        assert_eq!(rules.height_m(), 2.30);
-        assert!(rules.grow_into(rules.of_the_other_height(), Vec3::Z, &floor));
-        assert_eq!(rules.height_m(), 1.74);
     }
 }

@@ -270,30 +270,32 @@ fn s_and_a_do_nothing_else_while_walking() {
 }
 
 #[test]
-fn size_keys_change_the_sign_body_and_view_together() {
+fn the_walk_shows_only_its_keys_and_the_size_stays() {
     let scratch = Scratch::new("foot-size");
     let (mut app, _) = trial(&scratch);
     let figure = begin(&mut app);
-    let at = feet(&app);
-    let words = crate::home::texts::<SizeSign>(&mut app);
-    assert!(words[0].starts_with("You are 1.74 m tall · a house door is 2.95 m high"));
-    key(&mut app, KeyCode::BracketRight, Pressed);
-    app.update();
-    let (orbit, camera) = view(&mut app);
-    assert!(
-        (orbit.distance - Vec3::from_array(orbit.focus).distance(camera.translation)).abs() < 0.001
-    );
-    assert!((orbit.distance - 16.25).abs() < 0.25);
+    let world = app.world_mut();
+    let words: Vec<_> = world
+        .query::<&Text>()
+        .iter(world)
+        .map(|text| text.0.clone())
+        .collect();
+    assert!(words.iter().any(|text| text == KEYS_WHILE_WALKING));
+    assert!(!words.iter().any(|text| text.contains("m tall")));
+    let before = view(&mut app);
+    for code in [
+        KeyCode::BracketRight,
+        KeyCode::BracketLeft,
+        KeyCode::BracketRight,
+        KeyCode::KeyH,
+    ] {
+        tap(&mut app, code);
+    }
     assert_eq!(
         app.world().get::<Transform>(figure).unwrap().scale,
-        Vec3::splat(3.25)
+        Vec3::splat(3.)
     );
-    tap(&mut app, KeyCode::KeyH);
-    assert!(
-        crate::home::texts::<SizeSign>(&mut app)[0]
-            .contains("You are 2.30 m tall · a house door is 2.72 m high")
-    );
-    assert_eq!(at, feet(&app));
+    assert_eq!(view(&mut app), before);
 }
 
 #[test]

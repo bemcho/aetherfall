@@ -4,7 +4,6 @@
     walk_m_s: 1.4,
     radius_m: 0.30,
     height_m: 1.74,
-    tall_height_m: 2.30,
     step_up_m: 0.35,
     step_down_m: 0.40,
     steepest_deg: 45.0,

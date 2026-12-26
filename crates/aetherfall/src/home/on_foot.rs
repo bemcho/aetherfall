@@ -39,7 +39,7 @@ pub(super) struct Trial {
     toggle: bool,
     mark: Option<Entity>,
     loading: Option<Task<Result<Square, SolidError>>>,
-    last_size: Option<WalkRules>,
+    rules: WalkRules,
 }
 
 struct SavedView {
@@ -95,7 +95,7 @@ pub(super) fn add(app: &mut App) {
                     .chain()
                     .in_set(Read),
                 step.in_set(Step).run_if(walking),
-                (pose, update_sign).in_set(Pose).run_if(walking),
+                pose.in_set(Pose).run_if(walking),
             ),
         )
         .add_systems(
@@ -181,6 +181,8 @@ impl Looking<'_> {
     }
 }
 
+const KEYS_WHILE_WALKING: &str =
+    "W A S D walk · mouse turn · right button look around · wheel closer · G leave";
 const POINT_AT_PAVING: &str = "Click clear paving by the Weigh House. Right click to cancel.";
 
 type CityView<'w, 's> = Query<
@@ -209,7 +211,6 @@ fn choose_start(
     let elsewhere = *access.mode != HomeMode::Live;
     if let Some(person) = walk {
         if pressed && access.may_leave() || person.leave || elsewhere {
-            trial.last_size = Some(person.rules);
             leave(&mut commands, &person, &mut cameras);
             // A press of this very moment was meant for the walk, not for the city's orbit.
             access.mouse.clear_just_pressed(MouseButton::Right);
@@ -340,7 +341,7 @@ fn point(
     let Ok(ray) = camera.viewport_to_world(eye, at) else {
         return;
     };
-    let rules = *trial.last_size.get_or_insert_with(WalkRules::trial);
+    let rules = trial.rules;
     let Some(feet) = square.paving(ray, rules, &access.look.table) else {
         return;
     };
@@ -356,7 +357,7 @@ fn point(
     let figure = commands
         .spawn((HomeScene, Transform::default(), Visibility::default()))
         .id();
-    let sign = sign(&mut commands, &theme, rules);
+    let sign = sign(&mut commands, &theme);
     commands.insert_resource(OnFoot {
         walker: Walker {
             feet,
@@ -385,7 +386,6 @@ fn read(
     access: Access,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     looking: Looking,
-    mut notices: Query<&mut Text, With<HomeNotice>>,
 ) {
     let (Some(mut person), Some(square)) = (walk, access.square.as_deref()) else {
         return;
@@ -403,16 +403,6 @@ fn read(
         return;
     }
     walk.steering = steering(&keys);
-    let quarters = keys.just_pressed(KeyCode::BracketRight) as i8
-        - keys.just_pressed(KeyCode::BracketLeft) as i8;
-    let mut wanted = walk.rules.rescaled(f32::from(quarters));
-    if keys.just_pressed(KeyCode::KeyH) {
-        wanted = wanted.of_the_other_height();
-    }
-    let feet = walk.walker.feet;
-    if !walk.rules.grow_into(wanted, feet, &square.mesh) {
-        show_in_notice(&mut notices, "No room here for that size.");
-    }
     let delta = if was_active {
         looking.motion.delta
     } else {
@@ -451,9 +441,7 @@ fn pose(walk: Res<OnFoot>, mut figures: Query<&mut Transform>) {
             .with_rotation(Quat::from_rotation_y(
                 walk.walker.facing + std::f32::consts::PI,
             ))
-            .with_scale(Vec3::splat(
-                walk.rules.scale.metres(walk.rules.proportions()),
-            ));
+            .with_scale(Vec3::splat(walk.rules.scale.metres(1.)));
     }
 }
 
@@ -490,7 +478,6 @@ fn exit(
         if *state.get() == AppState::Match {
             commands.insert_resource(super::travel::HomeView(person.saved.orbit));
         }
-        trial.last_size = Some(person.rules);
         commands.remove_resource::<OnFoot>();
         for mut cursor in &mut cursors {
             cursor.grab_mode = CursorGrabMode::None;
@@ -499,25 +486,7 @@ fn exit(
     }
 }
 
-#[derive(Component)]
-struct SizeSign;
-
-/// The ordinary house door of the city, measured on the west terrace.
-const HOUSE_DOOR_UNITS: f32 = 8.85;
-
-/// Only real metres: the owner never sees the city's own units.
-fn size_line(rules: WalkRules) -> String {
-    format!(
-        "You are {:.2} m tall · a house door is {:.2} m high",
-        rules.height_m(),
-        rules.scale.real(HOUSE_DOOR_UNITS)
-    )
-}
-
-fn sign(commands: &mut Commands, theme: &UiTheme, rules: WalkRules) -> Entity {
-    let line = |words: String, ink| {
-        widgets::label(theme, words, UiTheme::HUD_SMALL_PX, UiFont::BodyMedium, ink)
-    };
+fn sign(commands: &mut Commands, theme: &UiTheme) -> Entity {
     commands
         .spawn((
             HomeScene,
@@ -532,26 +501,17 @@ fn sign(commands: &mut Commands, theme: &UiTheme, rules: WalkRules) -> Entity {
             },
             children![(
                 widgets::panel_at(Node {
-                    flex_direction: FlexDirection::Column,
-                    align_items: AlignItems::Center,
                     padding: UiRect::axes(px(12), px(5)),
                     ..default()
                 }),
-                children![
-                    (SizeSign, line(size_line(rules), UiTheme::PRIMARY_TEXT)),
-                    line(
-                        "W A S D walk · mouse turn · right button look around · wheel closer · [ ] size · H height · G leave"
-                            .into(),
-                        UiTheme::ACCENT
-                    )
-                ]
+                children![widgets::label(
+                    theme,
+                    KEYS_WHILE_WALKING,
+                    UiTheme::HUD_SMALL_PX,
+                    UiFont::BodyMedium,
+                    UiTheme::ACCENT,
+                )]
             )],
         ))
         .id()
-}
-
-fn update_sign(walk: Res<OnFoot>, mut signs: Query<&mut Text, With<SizeSign>>) {
-    for mut text in &mut signs {
-        text.set_if_neq(Text::new(size_line(walk.rules)));
-    }
 }
