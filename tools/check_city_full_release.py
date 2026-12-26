@@ -9,7 +9,7 @@ tall-windows is judged by that form with the tall windows, and one that holds th
 by that form with windows and roofs. One that also holds stair-lanterns, turned by a rotation, is
 judged by the form with all three, one that holds flight-steps or city-lamps by R10's form, and one
 that holds house-domes, stair-rails, short-steps or roof-garden by R11's. One that holds tower-domes
-is judged by R12's, where no level of a dome may close its windows, and one that holds side-rails
+or great-doors is judged by R12's, where no level of a dome may close its windows, and one that holds side-rails
 by R13's. The windows, the roofs and the domes are the only parts whose nodes are turned by a
 matrix. A draft, and every version after R9, may draw no more than it needs: its ground is cut into
 cells, and every mesh named after a level or like a family of levels is one the game has a level
@@ -1351,7 +1351,7 @@ class LevelledKind(NamedTuple):
     """What a part of pieces with levels stands. Each node places one level of one piece."""
     noun: str           # one piece
     name: re.Pattern    # a node's name, with the groups `kind`, `distance` and `place`
-    counts: Mapping     # by kind, how many pieces the city has
+    counts: Mapping     # by kind, how many pieces the newest city has
     sizes: Mapping      # by kind, those it may have. The game changes levels nearer or farther by
                         # as much.
     meshes: Mapping     # by kind, what the names of its level meshes begin with
@@ -1364,7 +1364,8 @@ class LevelledKind(NamedTuple):
     def counts_of(self, shape):
         """How many pieces of the kind `shape` a city may have, the newest city's number first."""
         now = self.counts[shape]
-        return [now, *{self.earlier_counts.get(shape, now)} - {now}]
+        before = self.earlier_counts.get(shape, now)
+        return [now] if before == now else [now, before]
 
     def levels_of(self, shape, tier):
         """The levels a piece of the kind `shape` has in `tier`."""

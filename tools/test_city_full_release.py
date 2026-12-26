@@ -4146,7 +4146,8 @@ class PiecesCity(LanternCity):
     def setUp(self):
         super().setUp()
         self.real_kinds = release.LEVELLED_KINDS
-        few = {part: kind._replace(counts=dict.fromkeys(PIECES[part].kinds, PIECES[part].each))
+        few = {part: kind._replace(counts=dict.fromkeys(PIECES[part].kinds, PIECES[part].each),
+                                   earlier_counts={})
                for part, kind in release.LEVELLED_KINDS.items()}
         patched = patch.object(release, "LEVELLED_KINDS", few)
         patched.start()
@@ -4327,8 +4328,8 @@ class PiecesWithLevels(PieceRules, PiecesCity):
             with self.subTest(kind=kind, count=count), \
                     self.assertRaisesRegex(ValueError, f"{count} times piece of the stair {kind}"):
                 release.require_counts({**stair.counts, kind: count}, stair, "the stair")
-        self.assertEqual([part for part, kind in self.real_kinds.items() if kind.earlier_counts],
-                         ["flight-steps"])
+        self.assertEqual({part: dict(kind.earlier_counts) for part, kind in self.real_kinds.items()
+                          if kind.earlier_counts}, {"flight-steps": {"walked": 15}})
 
     def test_no_form_or_release_before_r10_holds_pieces_with_levels(self):
         for version in (release.original(), release.R6_KTX2, release.R7_KTX2, release.R8_KTX2,
@@ -5012,7 +5013,8 @@ class PiecesOfR12(PieceRules, TowersCity):
 
 
 class PiecesOfR13(PieceRules, TowersCity):
-    """R13 has the great stair's railing on the side stairs too, a whole bay in one piece."""
+    """R13 has the great stair's railing on the side stairs' landings too, a whole bay in one
+    piece."""
 
     parts = R13_PIECES
 
