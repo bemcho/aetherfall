@@ -83,7 +83,9 @@ pub(super) fn add(app: &mut App) {
             Update,
             (
                 furnish.run_if(resource_added::<OnFoot>),
-                (dress, open_the_house).chain().run_if(walking),
+                (dress, let_the_sun_through, open_the_house)
+                    .chain()
+                    .run_if(walking),
                 clear_out.run_if(resource_removed::<OnFoot>),
             ),
         );
@@ -212,7 +214,6 @@ fn dress(
     arrived: Query<(Entity, &MeshMaterial3d<StandardMaterial>), Added<Mesh3d>>,
     parents: Query<&ChildOf>,
     models: Query<(), With<HouseModel>>,
-    shadeless: Query<(), With<ShadesNothing>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut dim: Local<Option<Handle<Image>>>,
@@ -222,12 +223,22 @@ fn dress(
             continue;
         }
         commands.entity(surface).insert(Pickable::IGNORE);
-        if belongs_to(surface, &parents, &shadeless) {
-            commands.entity(surface).insert(NotShadowCaster);
-        }
         let dim = dim.get_or_insert_with(|| images.add(house_lamps::flat_occlusion(SKY_INDOORS)));
         if let Some(mut material) = materials.get_mut(material) {
             material.occlusion_texture = Some(dim.clone());
+        }
+    }
+}
+
+fn let_the_sun_through(
+    mut commands: Commands,
+    arrived: Query<Entity, Added<Mesh3d>>,
+    parents: Query<&ChildOf>,
+    shadeless: Query<(), With<ShadesNothing>>,
+) {
+    for surface in &arrived {
+        if belongs_to(surface, &parents, &shadeless) {
+            commands.entity(surface).insert(NotShadowCaster);
         }
     }
 }
@@ -463,7 +474,7 @@ mod tests {
         ]
         .map(|name| app.world_mut().spawn(Name::new(name)).id());
         app.update();
-        let known = |node| {
+        let known = |node: Entity| {
             let node = app.world().entity(node);
             (node.contains::<Piece>(), node.contains::<RockInTheRooms>())
         };
