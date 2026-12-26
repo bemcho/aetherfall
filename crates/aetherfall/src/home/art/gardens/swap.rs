@@ -6,11 +6,11 @@
 //! draw has arrived, every flowering cover is there and the plants' render pipelines are made
 //! (`Fitted`; `warming.rs`). Until then, and whenever the gardens go, the city stands as it was.
 //!
-//! A close mesh is the one file that is given up instead. While Ultra is chosen each is read against
-//! its line and then loaded; when either fails, or both have not ended long enough after every
-//! other file, its species loses it and the gardens are fitted without it. The maps the close
-//! meshes share are read against their lines too, all of them before any close mesh is asked for;
-//! when one fails, every species loses its close mesh.
+//! A close mesh is given up instead, and so is a middle form. While Ultra is chosen each close mesh
+//! is read against its line and then loaded; when either fails, or both have not ended long enough
+//! after every other file, its species loses it and the gardens are fitted without it. The maps the
+//! close meshes share are read against their lines too, all of them before any close mesh is asked
+//! for; when one fails, every species loses its close mesh.
 //!
 //! A middle form is asked for together with its species' close mesh, so that no plant is ranged
 //! for a form that is not asked for. The release check has read its file; one that then does not
@@ -488,7 +488,7 @@ struct CloseMeshes {
 }
 
 impl CloseMeshes {
-    /// Counts a frame in which only close meshes are waited for, and fails the awaited ones once
+    /// Counts a frame in which only these meshes are waited for, and fails the awaited ones once
     /// the wait that `load` holds has reached `limit_s`.
     fn count_the_wait(&mut self, load: &mut CloseLoad, frame_s: f32, limit_s: f32) {
         if self.awaited.is_empty() {

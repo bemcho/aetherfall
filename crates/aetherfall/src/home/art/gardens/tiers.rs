@@ -137,6 +137,7 @@ pub(super) struct NearForms {
 }
 
 /// The forms of a plant without a middle one.
+#[cfg(test)]
 impl From<Finest> for NearForms {
     fn from(finest: Finest) -> Self {
         Self {
@@ -192,7 +193,7 @@ impl SizeClass {
 pub(super) fn tier_ranges(
     choice: GardenChoice,
     lines: ViewLines,
-    near: impl Into<NearForms>,
+    near: NearForms,
     class: SizeClass,
 ) -> Vec<(Tier, VisibilityRange)> {
     match choice {
@@ -205,7 +206,7 @@ pub(super) fn tier_ranges(
             class.distance_at(STUDY_LINES, DETAIL_PX),
             class.distance_at(STUDY_LINES, CULL_PX),
         ),
-        GardenChoice::Ultra => ultra_ranges(lines, near.into(), class),
+        GardenChoice::Ultra => ultra_ranges(lines, near, class),
     }
 }
 
@@ -509,7 +510,7 @@ mod tests {
     }
 
     fn high_or_low(choice: GardenChoice, class: SizeClass) -> Vec<(Tier, VisibilityRange)> {
-        tier_ranges(choice, ViewLines::L720, Finest::Detail, class)
+        tier_ranges(choice, ViewLines::L720, Finest::Detail.into(), class)
     }
 
     fn vanishes_at(ranges: &[(Tier, VisibilityRange)]) -> Range<f32> {
@@ -632,7 +633,8 @@ mod tests {
             for lines in ViewLines::ALL {
                 for finest in EVERY_FINEST {
                     assert!(
-                        tier_ranges(choice, lines, finest, class) == high_or_low(choice, class),
+                        tier_ranges(choice, lines, finest.into(), class)
+                            == high_or_low(choice, class),
                         "{choice:?} {lines:?} {finest:?}"
                     );
                 }
@@ -664,8 +666,8 @@ mod tests {
     #[test]
     fn ultra_ranges_the_close_detail_and_distance_meshes() {
         let class = SizeClass::of(4.0);
-        let tiers = |finest| {
-            tier_ranges(GardenChoice::Ultra, ViewLines::L720, finest, class)
+        let tiers = |finest: Finest| {
+            tier_ranges(GardenChoice::Ultra, ViewLines::L720, finest.into(), class)
                 .into_iter()
                 .map(|(tier, _)| tier)
                 .collect::<Vec<_>>()
@@ -685,19 +687,16 @@ mod tests {
             .collect()
     }
 
-    /// Every size class of `sizes`.
-    fn every_class() -> Vec<SizeClass> {
-        let mut classes: Vec<_> = sizes().map(SizeClass::of).collect();
-        classes.dedup();
-        classes
+    /// Every size class from that of the least of `sizes` to that of the greatest.
+    fn every_class() -> impl Iterator<Item = SizeClass> {
+        (-6..=10).map(SizeClass)
     }
 
     /// The metres at which the bands of `choice`'s meshes begin and end their fading out, summed
     /// over every size class.
     fn band_ends_summed(choice: GardenChoice, lines: ViewLines, finest: Finest) -> f64 {
         every_class()
-            .into_iter()
-            .flat_map(|class| tier_ranges(choice, lines, finest, class))
+            .flat_map(|class| tier_ranges(choice, lines, finest.into(), class))
             .map(|(_, range)| f64::from(range.end_margin.start) + f64::from(range.end_margin.end))
             .sum()
     }
@@ -719,23 +718,15 @@ mod tests {
             (ViewLines::L1440, [54836.9, 57383.1, 54320.7, 52615.6]),
             (ViewLines::L2160, [82213.5, 86061.0, 80601.8, 78936.9]),
         ];
-        assert_eq!(every_class().len(), 17);
         for (lines, sums) in ultra_before {
             for (finest, before) in EVERY_FINEST.into_iter().zip(sums) {
-                let of = format!("{lines:?}, {finest:?}");
                 let found = band_ends_summed(GardenChoice::Ultra, lines, finest);
-                assert_the_sum(found, before, &of);
-                assert_the_sum(
-                    band_ends_summed(GardenChoice::Low, lines, finest),
-                    23673.2,
-                    &of,
-                );
-                assert_the_sum(
-                    band_ends_summed(GardenChoice::High, lines, finest),
-                    49976.8,
-                    &of,
-                );
+                assert_the_sum(found, before, &format!("{lines:?}, {finest:?}"));
             }
+        }
+        for (choice, before) in [(GardenChoice::Low, 23673.2), (GardenChoice::High, 49976.8)] {
+            let found = band_ends_summed(choice, ViewLines::L720, Finest::Detail);
+            assert_the_sum(found, before, &format!("{choice:?}"));
         }
     }
 
@@ -804,7 +795,7 @@ mod tests {
         let class = SizeClass::of(16.0);
         for lines in ViewLines::ALL {
             let with = tier_ranges(GardenChoice::Ultra, lines, near, class);
-            let without = tier_ranges(GardenChoice::Ultra, lines, Finest::Detail, class);
+            let without = tier_ranges(GardenChoice::Ultra, lines, Finest::Detail.into(), class);
             assert!(with == without, "{lines:?}");
         }
     }
@@ -901,7 +892,7 @@ mod tests {
         for lines in ViewLines::ALL {
             let focal = focal_px(lines.count() as f32, VERTICAL_FOV);
             for (finest, close_px) in [(Finest::Close, 175.0), (Finest::CloseForLonger, 80.0)] {
-                let ranges = tier_ranges(GardenChoice::Ultra, lines, finest, class);
+                let ranges = tier_ranges(GardenChoice::Ultra, lines, finest.into(), class);
                 for (pixels, (_, range)) in [close_px, DETAIL_PX].into_iter().zip(&ranges) {
                     let switch = distance_for_pixels(32.0, pixels, focal);
                     assert!(
@@ -926,7 +917,7 @@ mod tests {
             let ranges = tier_ranges(
                 GardenChoice::Ultra,
                 ViewLines::L2160,
-                Finest::CloseOnlyNear,
+                Finest::CloseOnlyNear.into(),
                 class,
             );
             let (tier, range) = &ranges[0];
@@ -949,7 +940,12 @@ mod tests {
     fn a_close_mesh_for_near_views_is_whole_a_tenth_beyond_twenty_five_metres() {
         for lines in ViewLines::ALL {
             for class in cypress_classes() {
-                let ranges = tier_ranges(GardenChoice::Ultra, lines, Finest::CloseOnlyNear, class);
+                let ranges = tier_ranges(
+                    GardenChoice::Ultra,
+                    lines,
+                    Finest::CloseOnlyNear.into(),
+                    class,
+                );
                 let fades = &ranges[0].1.end_margin;
                 assert!(
                     fades.start >= 27.5,
@@ -966,8 +962,13 @@ mod tests {
         for lines in ViewLines::ALL {
             let focal = focal_px(lines.count() as f32, VERTICAL_FOV);
             for class in cypress_classes() {
-                let ranges = tier_ranges(GardenChoice::Ultra, lines, Finest::CloseOnlyNear, class);
-                let others = tier_ranges(GardenChoice::Ultra, lines, Finest::Close, class);
+                let ranges = tier_ranges(
+                    GardenChoice::Ultra,
+                    lines,
+                    Finest::CloseOnlyNear.into(),
+                    class,
+                );
+                let others = tier_ranges(GardenChoice::Ultra, lines, Finest::Close.into(), class);
                 let switch = distance_for_pixels(class.size_m(), DETAIL_PX, focal);
                 assert!(
                     close(ranges[1].1.end_margin.start, switch * 0.97),
@@ -1001,7 +1002,12 @@ mod tests {
     #[test]
     fn ultras_vanishing_size_is_counted_in_the_real_lines() {
         let class = SizeClass::of(4.0);
-        let ranges = tier_ranges(GardenChoice::Ultra, ViewLines::L2160, Finest::Detail, class);
+        let ranges = tier_ranges(
+            GardenChoice::Ultra,
+            ViewLines::L2160,
+            Finest::Detail.into(),
+            class,
+        );
         let cull = distance_for_pixels(4.0, ULTRA_CULL_PX, focal_px(2160.0, VERTICAL_FOV));
         let fades = vanishes_at(&ranges);
         assert!(close(fades.start, cull * 0.9), "{fades:?}");

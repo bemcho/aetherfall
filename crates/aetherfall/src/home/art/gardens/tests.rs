@@ -770,7 +770,7 @@ fn assert_the_plants_are_ranged(
             _ => Finest::Close,
         };
         let class = SizeClass::of(projected_size(radius, height));
-        let (_, expected) = tier_ranges(choice, lines, finest, class)
+        let (_, expected) = tier_ranges(choice, lines, finest.into(), class)
             .into_iter()
             .find(|(known, _)| *known == tier)
             .unwrap_or_else(|| panic!("{choice:?}: {} draws no {tier:?}", plant.name));

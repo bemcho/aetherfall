@@ -670,14 +670,13 @@ pub(in crate::home) struct InstalledPlant {
     pub(in crate::home) radius_m: f32,
 }
 
-/// The meshes of all tiers of the plants of the release in `folder`, the city's origin at the
-/// world's.
+/// Every mesh of the plants of the release in `folder`, the city's origin at the world's.
 #[cfg(test)]
 pub(in crate::home) fn installed_plants(folder: &std::path::Path) -> Vec<InstalledPlant> {
     let release = super::layout::read_release(folder).unwrap();
     let installed = |(plant, tier): (&Plant, Tier)| {
         let placed = plant_transform(plant, tier, Vec3::ZERO)?;
-        let bounds = release.species[&plant.species].of(tier)?;
+        let bounds = release.bounds_of(&plant.species, tier)?;
         Some(InstalledPlant {
             mesh_file: species_file(tier, &plant.species),
             bounds: swaying_bounds(bounds, placed.scale),
@@ -686,7 +685,7 @@ pub(in crate::home) fn installed_plants(folder: &std::path::Path) -> Vec<Install
             radius_m: plant.radius,
         })
     };
-    let meshes = |plant| Tier::ALL.map(|tier| (plant, tier));
+    let meshes = |plant| Tier::EVERY_FORM.map(|tier| (plant, tier));
     release
         .plants
         .iter()

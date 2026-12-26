@@ -464,8 +464,8 @@ pub(super) enum GardenError {
         module: String,
         cover: String,
     },
-    /// A close mesh's file, or the folder of the close meshes' maps, that kept the gardens
-    /// waiting for too long.
+    /// The file of a close mesh or a middle form, or the folder of the close meshes' maps, that
+    /// kept the gardens waiting for too long.
     NotInTime {
         file: String,
     },
@@ -561,7 +561,8 @@ pub(super) fn species_file(tier: Tier, species: &str) -> String {
 }
 
 /// Reads and checks the release in `folder`, all but the close meshes' files; the first problem
-/// found refuses it, but for a close mesh without a line, which the release records.
+/// found refuses it, but for a close mesh without a line and a fault in a middle form's files,
+/// which the release records.
 pub(super) fn read_release(folder: &Path) -> Result<GardenRelease, GardenError> {
     if !folder.is_dir() {
         return Err(GardenError::MissingFolder(folder.to_owned()));
@@ -2315,21 +2316,25 @@ mod tests {
     }
 
     #[test]
-    fn a_replacement_among_the_close_meshes_is_invalid() {
-        let (_scratch, folder) = close_release_in("gardens-layout-close-replacement");
-        let mut value = subtractions();
-        value["detail"][2]["replacement"] = species_file(Tier::Close, CLOSE_SPECIES).into();
-        value["detail"][2]["replacement_sha256"] =
-            sha256(format!("{CLOSE_SPECIES} close").as_bytes()).into();
-        write(&folder, SUBTRACTIONS, value.to_string().as_bytes());
-        seal(&folder);
+    fn a_replacement_among_the_close_meshes_or_the_middle_forms_is_invalid() {
+        for tier in [Tier::Close, Tier::Middle] {
+            let name = tier.name();
+            let (_scratch, folder) =
+                middle_release_in(&format!("gardens-layout-{name}-replacement"));
+            let mut value = subtractions();
+            value["detail"][2]["replacement"] = species_file(tier, CLOSE_SPECIES).into();
+            value["detail"][2]["replacement_sha256"] =
+                sha256(format!("{CLOSE_SPECIES} {name}").as_bytes()).into();
+            write(&folder, SUBTRACTIONS, value.to_string().as_bytes());
+            seal(&folder);
 
-        let error = refusal(&folder);
+            let error = refusal(&folder);
 
-        assert!(
-            error.to_string().contains("among the close meshes"),
-            "{error}"
-        );
+            assert!(
+                error.to_string().contains("among the close meshes"),
+                "{name}: {error}"
+            );
+        }
     }
 
     #[test]
