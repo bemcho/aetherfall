@@ -1637,7 +1637,7 @@ mod tests {
         let shared = source(&mut app, "modules/maps/roof-stone-colour.ktx2");
         let materials = app.world().resource::<Assets<StandardMaterial>>();
         let shared = materials.get(&shared).expect("the source");
-        for lit in [GREENHOUSE_STONE, STONE_FOOT] {
+        for lit in ["Greenhouse | Terrace stone", "Greenhouse | Stone foot"] {
             assert_eq!(laying_of(shared, Some(lit)), Some(Laying::AsDrawn), "{lit}");
         }
         for other in [Some("Roof | Kerb stone"), Some("Lantern | Bronze"), None] {

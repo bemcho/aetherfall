@@ -113,14 +113,29 @@ fn a_lamps_flame_follows_its_nodes_place_turn_and_scale() {
 }
 
 #[test]
-fn no_height_ends_a_wall_lamps_light_on_its_wall() {
+fn no_height_ends_the_light_of_a_lamp_beside_a_wall_or_under_a_roof() {
     let table = table();
-    let lamp = &table.kinds[kind("city-lamp-wall-near-")];
+    for name in ["city-lamp-wall-near-", "greenhouse-lamp-near-"] {
+        let lamp = &table.kinds[kind(name)];
 
-    assert!(
-        lamp.above_m - shader_number("ABOVE_SOFT_M") >= lamp.reach_m,
-        "{lamp:?}"
-    );
+        assert!(
+            lamp.above_m - shader_number("ABOVE_SOFT_M") >= lamp.reach_m,
+            "{name}: {lamp:?}"
+        );
+    }
+}
+
+#[test]
+fn a_greenhouse_lamp_lights_the_paving_as_far_as_the_next_lamp() {
+    // As the installed house places them: the node above the paving, and from one lamp to the next.
+    const NODE_ABOVE_PAVING_M: f32 = 8.23;
+    const NEXT_LAMP_M: f32 = 2.67;
+    let table = table();
+    let lamp = &table.kinds[kind("greenhouse-lamp-near-")];
+
+    let under_the_next = Vec2::new(NODE_ABOVE_PAVING_M + lamp.flame.y, NEXT_LAMP_M);
+
+    assert!(under_the_next.length() < lamp.reach_m, "{lamp:?}");
 }
 
 /// A root and the plugin's own systems, without a renderer.

@@ -484,7 +484,6 @@ mod tests {
     use serde_json::json;
 
     use super::{fixtures::MadeHouse, *};
-    use crate::home::art::greenhouse::STONE_FOOT;
 
     #[test]
     fn a_house_as_it_was_delivered_passes() {
@@ -652,7 +651,7 @@ mod tests {
         let mut house = MadeHouse::new("greenhouse-stone-foot");
         house.model["textures"] = json!([{"source": 0}]);
         house.model["materials"] = json!([{
-            "name": STONE_FOOT,
+            "name": "Greenhouse | Stone foot",
             "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}
         }]);
         assert!(house.check(&house.deliver()).is_ok());
