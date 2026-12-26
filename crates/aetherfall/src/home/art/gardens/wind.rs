@@ -275,6 +275,7 @@ impl MaterialExtension for GardenWind {
         _: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
+        leave_the_depth_to_the_prepass(descriptor, key.mesh_key);
         add_the_gardens_stages(descriptor, key.mesh_key, key.bind_group_data);
         Ok(())
     }
@@ -284,6 +285,27 @@ impl MaterialExtension for GardenWind {
 pub(super) const THINNED_SHADOW: &str = "THINNED_SHADOW";
 /// The one under which it has the crossfading shadow maps' stages.
 pub(super) const BLENDED_SHADOW: &str = "BLENDED_SHADOW";
+
+/// Behind a depth prepass the light pass writes no depth again: the prepass has written all of it.
+/// Both passes must discard the same points, or a leaf is drawn whose depth is missing. Bevy has the
+/// light pass write it again, and a fragment that both discards and writes depth can keep the card
+/// from refusing a hidden leaf before its light is reckoned: on an RTX 5060 Ti that took up to two
+/// fifths of the picture's time.
+fn leave_the_depth_to_the_prepass(
+    descriptor: &mut RenderPipelineDescriptor,
+    mesh_key: MeshPipelineKey,
+) {
+    let draws_the_light = !descriptor
+        .vertex
+        .shader_defs
+        .contains(&"PREPASS_PIPELINE".into());
+    if draws_the_light
+        && mesh_key.contains(MeshPipelineKey::DEPTH_PREPASS)
+        && let Some(depth) = &mut descriptor.depth_stencil
+    {
+        depth.depth_write_enabled = Some(false);
+    }
+}
 
 /// The fragment stages that the gardens add to Bevy's pipelines.
 fn add_the_gardens_stages(
@@ -598,8 +620,10 @@ pub(super) fn farthest_bend_share(bounds: &SpeciesBounds, height_m: f32) -> f32 
 mod tests {
     use bevy::{
         asset::{AssetPath, uuid_handle},
+        core_pipeline::core_3d::CORE_3D_DEPTH_FORMAT,
         render::render_resource::{
-            BindlessDescriptor, BindlessIndex, BindlessResourceType, VertexState,
+            BindlessDescriptor, BindlessIndex, BindlessResourceType, CompareFunction,
+            DepthStencilState, VertexState,
             encase::internal::{WriteInto, Writer},
         },
     };
@@ -865,6 +889,62 @@ mod tests {
             let mut descriptor = pipeline(defs);
             dither_the_depth_prepass(&mut descriptor, key);
             assert_eq!(descriptor, pipeline(defs), "{name}");
+        }
+    }
+
+    /// Whether a pipeline with `defs`, which Bevy built to write depth, still does so.
+    fn writes_depth(defs: &[&'static str], mesh_key: MeshPipelineKey) -> bool {
+        let mut descriptor = pipeline(defs);
+        descriptor.depth_stencil = Some(DepthStencilState {
+            format: CORE_3D_DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(CompareFunction::GreaterEqual),
+            stencil: default(),
+            bias: default(),
+        });
+        let as_bevy_built_it = descriptor.clone();
+
+        leave_the_depth_to_the_prepass(&mut descriptor, mesh_key);
+
+        let depth = descriptor.depth_stencil.as_mut().expect("still a depth");
+        let writes = depth.depth_write_enabled == Some(true);
+        depth.depth_write_enabled = Some(true);
+        assert_eq!(descriptor, as_bevy_built_it, "nothing else changes");
+        writes
+    }
+
+    #[test]
+    fn the_light_pass_behind_a_depth_prepass_writes_no_depth_again() {
+        let behind_a_prepass = MeshPipelineKey::DEPTH_PREPASS;
+        for key in [
+            behind_a_prepass,
+            behind_a_prepass | MeshPipelineKey::MAY_DISCARD,
+            behind_a_prepass | MeshPipelineKey::VISIBILITY_RANGE_DITHER,
+        ] {
+            assert!(!writes_depth(&["DEPTH_PREPASS"], key), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn whatever_draws_the_first_depth_goes_on_writing_it() {
+        for (name, defs, key) in [
+            (
+                "a light pass without a prepass",
+                &[][..],
+                MeshPipelineKey::MAY_DISCARD,
+            ),
+            (
+                "the prepass itself",
+                &["PREPASS_PIPELINE", "DEPTH_PREPASS"][..],
+                MeshPipelineKey::DEPTH_PREPASS,
+            ),
+            (
+                "a shadow map",
+                &["PREPASS_PIPELINE", "DEPTH_PREPASS"][..],
+                MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO,
+            ),
+        ] {
+            assert!(writes_depth(defs, key), "{name}");
         }
     }
 
