@@ -1,0 +1,225 @@
+"""Small registered cities for the square's collision bake."""
+
+from contextlib import redirect_stderr, redirect_stdout
+import hashlib
+from io import StringIO
+import json
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bake_walk_solid as baker
+from check_city_walk_grid import COLUMNS, NORTH, ROWS, WEST
+from rock_city_heights import MISSING
+from test_check_city_buildings import triangle
+
+
+FLOOR = [(0, 0, 0), (0, 0, 2), (2, 0, 0)]
+PRIMITIVE = dict(attributes={"POSITION": 0}, indices=1, material=0)
+
+
+def mesh(name, *materials):
+    return dict(name=name, primitives=[dict(PRIMITIVE, material=i) for i in materials or (0,)])
+
+
+def quantized_triangle():
+    # Three signed shorts and two padding bytes per vertex. -32768 must become exactly -1.
+    raw = triangle(corners=FLOOR, bufferViews=[dict(buffer=0, byteLength=24, byteStride=8),
+                                               dict(buffer=0, byteOffset=36, byteLength=6)],
+                   accessors=[dict(bufferView=0, componentType=5122, normalized=True,
+                                   type="VEC3", count=3),
+                              dict(bufferView=1, componentType=5123, type="SCALAR", count=3)],
+                   nodes=[dict(children=[1], matrix=[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 4, 1, 5, 1]),
+                          dict(mesh=0, scale=[2, 1, 3], rotation=[0, 1, 0, 0]),
+                          dict(mesh=0)])
+    points = struct.pack("<3h2x3h2x3h2x", 0, 0, 0, 0, 0, -32768, 32767, 0, 0)
+    return raw[:-44] + points + raw[-20:]
+
+
+class WalkSolid(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        self.city = root / "city"
+        self.register = self.city / "release-2c4e6706/parts.json"
+        self.placement = self.city / "threshold/placement.json"
+        self.detail = self.city / "modules/detail"
+        for path in (self.register.parent, self.placement.parent, self.detail):
+            path.mkdir(parents=True)
+        self.out = root / "square.solid"
+        self.report = root / "square.json"
+        self.picture = root / "square.png"
+
+    def install(self, **models):
+        parts = []
+        for name, (raw, translation) in models.items():
+            (self.detail / f"{name}.glb").write_bytes(raw)
+            detail = dict(file=f"../modules/detail/{name}.glb", bytes=len(raw),
+                          sha256=hashlib.sha256(raw).hexdigest())
+            parts.append(dict(id=name, translation=translation, detail=detail))
+        self.placement.write_text(json.dumps(dict(parts=parts)))
+        self.register.write_text(json.dumps(dict(parts=parts), indent=2))
+
+    def heights(self, measured):
+        grid = np.full((ROWS, COLUMNS), MISSING, "<i2")
+        for (east, south), cm in measured.items():
+            grid[south - NORTH, east - WEST] = cm
+        (self.city / "heights.bin").write_bytes(grid.tobytes())
+
+    def bake(self, *options, status=0):
+        self.log = StringIO()
+        with redirect_stdout(self.log), redirect_stderr(self.log):
+            result = baker.main([str(self.city), str(self.out), "--report", str(self.report), *options])
+        self.assertEqual(result, status, self.log.getvalue())
+        if self.report.exists():
+            return json.loads(self.report.read_text())
+
+    def triangles(self):
+        raw = self.out.read_bytes()
+        magic, digest, count = struct.unpack_from("<8s32sI", raw)
+        self.assertEqual(magic, b"AFSOLID1")
+        self.assertEqual(digest, hashlib.sha256(self.register.read_bytes()).digest())
+        self.assertEqual(len(raw), 44 + 36 * count)
+        return np.frombuffer(raw, "<f4", offset=44).reshape(count, 3, 3)
+
+    def test_two_translations_once_header_counts_and_repeatable_bytes(self):
+        self.install(square=(triangle(corners=FLOOR), [3, 36, 100]),
+                     gate=(triangle(corners=FLOOR), [1, 57, -2]))
+        report = self.bake()
+        faces = self.triangles()
+        np.testing.assert_array_equal(faces[0], np.array(FLOOR) + [3, 36, 100])
+        np.testing.assert_array_equal(faces[1], np.array(FLOOR) + [1, 57, -2])
+        self.assertEqual(report["parts"], {"square": 1, "gate": 1})
+        self.assertIn("gate", self.log.getvalue())
+        self.assertEqual(report["triangles"], len(faces))
+        self.assertEqual(report["bytes"], self.out.stat().st_size)
+        self.assertEqual(report["box_low_m"], [-62, 30, -2])
+        self.assertEqual(report["box_high_m"], [62, 66, 142])
+        before = self.out.read_bytes()
+        self.bake()
+        self.assertEqual(before, self.out.read_bytes())
+
+    def test_default_scene_nested_matrix_rotation_scale_and_normalized_shorts(self):
+        self.install(gate=(quantized_triangle(), [3, 36, 100]))
+        self.assertEqual(self.bake()["parts"], {"gate": 1})
+        np.testing.assert_array_equal(self.triangles()[0], [[7, 37, 105], [7, 37, 108], [5, 37, 105]])
+
+    def test_near_and_unlevelled_only_turning_subtree_absent(self):
+        names = ["post-near-7", "post-middle-7", "post-far-7", "bracket", "wheel"]
+        nodes = [dict(mesh=i, translation=[i, 0, 0]) for i in range(len(names))]
+        nodes[4].update(name="orbit-21", children=[5])
+        nodes.append(dict(mesh=3))
+        raw = triangle(corners=FLOOR, scenes=[dict(nodes=list(range(5)))], nodes=nodes,
+                       meshes=[mesh(name) for name in names])
+        self.install(armillary=(raw, [3, 36, 100]))
+        self.assertEqual(self.bake()["parts"], {"armillary": 2})
+        self.assertCountEqual(self.triangles()[:2, 0, 0], [3, 6])
+
+    def test_panes_water_plants_and_light_pass_but_lamp_stone_and_brass_stay(self):
+        names = ["Canal | Still water.001", "Lit panes", "Window | Glass", "Lantern | Lamp",
+                 "Houses | Honey light", "Garden | Wisteria", "Houses | Myrtle",
+                 "Lamp | Stone", "Light brass", "Water | Panels"]
+        raw = triangle(corners=FLOOR, materials=[dict(name=n) for n in names],
+                       meshes=[mesh("lamp-near", *range(len(names)))])
+        self.install(lamp=(raw, [3, 36, 100]))
+        self.assertEqual(self.bake()["parts"], {"lamp": 3})
+
+    def test_box_keeps_crossings_and_touches_but_not_just_overlapping_bounds(self):
+        crossing = [(-5, 0, 0), (5, 0, 0), (3, 0, 8)]
+        miss = [(0, 0, 3), (3, 0, 0), (3, 0, 3)]
+        beyond = [(4, 0, 0), (0, 4, 0), (0, 0, 4)]
+        self.install(crossing=(triangle(corners=crossing), [0, 0, 0]),
+                     corner=(triangle(corners=miss), [0, 0, 0]),
+                     plane=(triangle(corners=beyond), [0, 0, 0]),
+                     touch=(triangle(corners=FLOOR), [1, 0, 1]),
+                     above=(triangle(corners=FLOOR), [0, 3, 0]))
+        result = self.bake("--box-low", "-1,-1,-1", "--box-high", "1,1,1")
+        self.assertEqual(result["parts"], dict(crossing=1, corner=0, plane=0, touch=1, above=0))
+        np.testing.assert_array_equal(self.triangles()[0], crossing)
+
+    def test_three_metre_rim_on_all_four_sides_at_floor_height(self):
+        self.install(paving=(triangle(corners=[(-5, 0, -5), (-5, 0, 10), (10, 0, -5)]), [0, 36, 0]))
+        result = self.bake("--box-low=-1,30,-1", "--box-high=1,66,1")
+        walls = self.triangles()[1:]
+        self.assertEqual(result["rim_triangles"], len(walls))
+        for axis in (0, 2):
+            for side in (-1, 1):
+                faces = walls[(walls[:, :, axis] == side).all(axis=1)]
+                self.assertGreaterEqual(len(faces), 2)
+                self.assertEqual(set(faces[:, :, 1].flat), {36, 39})
+                self.assertEqual((faces[:, :, 2-axis].min(), faces[:, :, 2-axis].max()), (-1, 1))
+
+    def test_floor_crossing_the_vertical_limits_only_raises_a_rim_inside_them(self):
+        slope = [(-5, 25, -5), (-5, 25, 10), (10, 40, -5)]
+        self.install(ramp=(triangle(corners=slope), [0, 0, 0]))
+        self.bake("--box-low", "-1,30,-1", "--box-high", "1,31,1")
+        walls = self.triangles()[1:]
+        self.assertEqual(walls[:, :, 1].min(), 30)
+        self.assertEqual(walls[:, :, 1].max(), 34)
+
+    def test_nonfinite_even_outside_the_box_is_refused_before_writing(self):
+        self.install(bad=(triangle(height=float("nan")), [900, 0, 0]))
+        self.bake(status=1)
+        self.assertIn("finite", self.log.getvalue())
+        self.assertIn("bad", self.log.getvalue())
+        self.assertFalse(self.out.exists())
+
+    def test_detail_and_placement_must_match_the_register(self):
+        self.install(square=(triangle(corners=FLOOR), [3, 36, 100]))
+        self.placement.write_text('{"parts": []}')
+        self.bake(status=1)
+        self.assertIn("placement", self.log.getvalue())
+        self.placement.write_bytes(self.register.read_bytes())
+        (self.detail / "square.glb").write_bytes(triangle(height=2))
+        self.bake(status=1)
+        self.assertIn("SHA256", self.log.getvalue())
+        self.assertFalse(self.out.exists())
+
+    def test_duplicate_placement_is_refused(self):
+        self.install(square=(triangle(corners=FLOOR), [3, 36, 100]))
+        parts = json.loads(self.placement.read_text())["parts"]
+        self.placement.write_text(json.dumps(dict(parts=parts * 2)))
+        self.bake(status=1)
+        self.assertIn("placement", self.log.getvalue())
+        self.assertFalse(self.out.exists())
+
+    def test_downward_hits_two_centimetres_missing_ground_and_picture(self):
+        self.install(square=(triangle(corners=FLOOR), [3, 36, 100]),
+                     lower=(triangle(corners=FLOOR), [3, 35, 100]))
+        self.heights({(3, 100): 3602, (4, 100): 3597, (7, 101): 3600, (300, 0): 3610})
+        report = self.bake("--picture", str(self.picture))
+        check = report["height_check"]
+        self.assertEqual(check["measured"], 3)
+        self.assertEqual(check["differences"], [
+            dict(east=4, south=100, expected_m=35.97, hit_m=36.0),
+            dict(east=7, south=101, expected_m=36.0, hit_m=None),
+        ])
+        with Image.open(self.picture) as image:
+            self.assertEqual(image.format, "PNG")
+            self.assertGreater(image.height, image.width)
+            scale = (image.width - 1) / 124
+            red, green, blue = image.getpixel((round(65 * scale) + 6, round(102 * scale)))
+            self.assertGreater(red, max(green, blue))
+
+    def test_over_budget_stops_before_floor_check_and_names_parts(self):
+        self.install(square=(triangle(corners=FLOOR), [3, 36, 100]))
+        self.heights({(3, 100): 3600})
+        with patch.object(baker, "MAX_TRIANGLES", 1):
+            report = self.bake(status=1)
+        self.assertGreater(report["triangles"], 1)
+        self.assertTrue(report["over_limit"])
+        self.assertEqual(report["parts"], {"square": 1})
+        self.assertIn("limit", self.log.getvalue())
+        self.assertNotIn("height_check", report)
+
+
+if __name__ == "__main__":
+    unittest.main()
