@@ -3966,8 +3966,8 @@ class TurningSphere(SyntheticCity):
             [("orbit-11", None, True, []), ("orbit-16", None, True, [])])
         self.assertEqual(len(self.boxes()), 2)
 
-    def test_the_cage_of_an_older_city_holds_nothing_but_no_posts_and_no_wall_do(self):
-        for name in ("solar-cage", "top-posts", "drum-wall"):
+    def test_the_cage_of_an_older_city_holds_nothing_but_no_posts_no_wall_and_no_bay_do(self):
+        for name in ("solar-cage", "top-posts", "drum-wall", "arcade-bay-1"):
             self.nodes, self.top, self.meshes = glb_nodes([(name, [0, 9, 0], True, [])])
             with self.subTest(name=name):
                 if name == "solar-cage":

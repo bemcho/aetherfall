@@ -4,16 +4,17 @@
 //!   as much as [`REACH_M`]. Every bay switches by itself.
 //! - **The switches.** Each lies past the place where all but one part in a thousand of the plainer
 //!   form are off the near one by less than a drawn point is wide, at 1440 lines and a render
-//!   scale of 2.
+//!   scale of 2. Measured on the 10 m bay and on six fitted ones, the widest (16.2 m)
+//!   and the one with the longest coping among them; the largest gap stands here.
 //! - **`gt_*`.** None fits: the template has no levels by distance.
 
 use super::levels::{Family, Level};
 
-/// From a bay's middle to its farthest corner, where the coping of a row's last bay runs on to the
-/// end of the deck.
+/// From a bay's middle to its farthest corner, where the coping of a row's outermost bay runs on to
+/// the end of the deck.
 const REACH_M: f32 = 41.0;
-/// The middle form lies within 4.8 cm of the near one.
-const MIDDLE_FROM_M: f32 = 170.0 + REACH_M;
+/// The middle form lies within 5.0 cm of the near one.
+const MIDDLE_FROM_M: f32 = 176.0 + REACH_M;
 /// The far form lies within 9.8 cm of it.
 const FAR_FROM_M: f32 = 345.0 + REACH_M;
 
@@ -46,7 +47,7 @@ mod tests {
     fn no_plainer_form_is_off_by_a_drawn_point_where_it_begins() {
         let reach_m = Vec3::from(FARTHEST_CORNER_M).length();
 
-        for (from_m, off_m) in [(FAMILY.middle_from_m, 0.048), (FAMILY.far_from_m, 0.098)] {
+        for (from_m, off_m) in [(FAMILY.middle_from_m, 0.050), (FAMILY.far_from_m, 0.098)] {
             let points = off_m * POINTS_A_METRE_AT_1_M / (from_m - reach_m);
 
             assert!(points < 1.0, "from {from_m} m: {points}");
