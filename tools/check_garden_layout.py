@@ -416,6 +416,7 @@ def check_layout(folder: Path, layout, sums: dict[str, str], problems: list[str]
     if not close_tier and layout.get("tiers") != list(TIERS):
         problems.append(f"{where}: tiers are {layout.get('tiers')!r}, "
                         f"not {list(TIERS)} or {[CLOSE, *TIERS]}")
+    known = len(problems)
     species, with_close = check_species(folder, layout.get("species"), close_tier, sums, problems)
     with_middle = check_middle(folder, layout.get(MIDDLE, {}), species, with_close, sums, problems)
     if species:
@@ -424,12 +425,13 @@ def check_layout(folder: Path, layout, sums: dict[str, str], problems: list[str]
                   | {(MIDDLE, name) for name in with_middle})
         check_no_other_mesh(folder, meshes, problems)
     tally = check_plants(layout.get("plants"), species, with_close, problems)
+    sound = close_tier and len(problems) == known
+    uneven = check_tier_scales(layout, with_close, problems) if sound else []
     lengths = check_shadows(folder, layout, sums, problems)
     check_counts(layout.get("counts"), tally, close_tier, problems)
     if "diffuse_transmission" in layout:
         check_leaf_light(layout["diffuse_transmission"], species, problems)
     shapes = check_far(folder, layout, species, problems)
-    uneven = [] if problems else check_tier_scales(layout, with_close, problems)
     plants = sum(tally[TIERS[0]].values()) if tally else 0
     close = f"{len(with_close)} with a close mesh, " if close_tier else ""
     middle = f"{len(with_middle)} with a middle form, " if with_middle else ""
@@ -847,7 +849,7 @@ def check_plant_tiers(plant: dict, tiers: tuple[str, ...], label: str, problems:
 
 
 def check_tier_scales(layout: dict, with_close: set[str], problems: list[str]) -> list[str]:
-    """Refuses plants that change their size with their form, in a layout that is sound otherwise;
+    """Refuses plants that change their size with their form, in a layout with sound species and plants;
     the species of several plants with a form that `is_uneven`."""
     scales: dict[str, list[tuple[str, dict]]] = {name: [] for name in with_close}
     for plant in layout["plants"]:

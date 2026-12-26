@@ -457,7 +457,8 @@ class TierScaleTests(unittest.TestCase):
                 tree["elevation"]["close"], tree["scale"] = 0.1, scale
                 value["plants"].append(tree)
             for tier in value["tiers"]:
-                value["counts"][tier]["cypress"] = len(scales)
+                value["counts"][tier].pop("cypress", None)
+                value["counts"][tier].update({"cypress": len(scales)} if scales else {})
         self.release.edit_json("garden-layout.json", change)
 
     @staticmethod
@@ -515,6 +516,21 @@ class TierScaleTests(unittest.TestCase):
         self.grow(SAME, SAME)
         self.assertIn("1 whose forms differ in size by over 20 % under one scale (cypress)",
                       check(self.release.folder))
+
+    def test_a_far_form_that_measures_less_under_one_scale_is_noted(self):
+        self.grow(SAME, SAME, detail=(0.5, 1.0), distance=(0.5, 0.8))
+        self.assertIn("under one scale (cypress)", check(self.release.folder))
+
+    def test_a_species_without_plants_passes(self):
+        self.grow()
+        check(self.release.folder)
+
+    def test_the_scales_are_judged_beside_a_shadow_trace_that_is_out_of_date(self):
+        self.grow({**SAME, "distance": [0.9, 1.0]})
+        self.release.edit_json("garden-layout.json", lambda value: value["plants"][0].update(shadow_m=4.0))
+        found = self.problems()
+        self.assertIn("shadow", found)
+        self.assertIn("cypress: distance: the scale over the close one", found)
 
     def test_a_species_of_a_single_plant_is_not_noted(self):
         self.grow(SAME)
