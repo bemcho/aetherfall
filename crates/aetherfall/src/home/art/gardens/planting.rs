@@ -513,8 +513,17 @@ pub(super) fn chunk_plans<'r>(
     release: &'r GardenRelease,
     ranging: Ranging<'_>,
 ) -> Vec<ChunkPlan<'r>> {
+    chunk_plans_of(&release.plants, release, ranging)
+}
+
+/// The chunks of `plants` of the species of `release`, as `ranging` draws them, ordered by cell.
+pub(super) fn chunk_plans_of<'p>(
+    plants: impl IntoIterator<Item = &'p Plant>,
+    release: &GardenRelease,
+    ranging: Ranging<'_>,
+) -> Vec<ChunkPlan<'p>> {
     let mut cells: BTreeMap<(i32, i32), Vec<&Plant>> = BTreeMap::new();
-    for plant in &release.plants {
+    for plant in plants {
         let cell = cell_of(plant);
         cells.entry((cell.x, cell.y)).or_default().push(plant);
     }
@@ -726,37 +735,49 @@ pub(super) fn plant(
         ))
         .id();
     for chunk in chunk_plans(release, ranging) {
-        let chunk_entity = commands
-            .spawn((
-                GardenChunk {
-                    reach_m: chunk.reach_m,
-                },
-                ChildOf(root),
-                Transform::from_translation(chunk.middle),
-                Visibility::Inherited,
-            ))
-            .id();
-        let mut close = Vec::new();
-        let mut others = Vec::new();
-        for planted in chunk.meshes {
-            let Some(meshes) = species.drawing(&planted) else {
-                continue;
-            };
-            let form = species.stand_in_form(&planted);
-            let parts = OptionalParts {
-                lit_through: ULTRA_SHADES_LEAF_BACKS && meshes.lets_light_through(),
-                traced: planted.traced,
-            };
-            let bundle = plant_bundle(chunk_entity, planted, meshes);
-            match form {
-                Some(form) => close.push((parts, (bundle, form))),
-                None => others.push((parts, bundle)),
-            }
-        }
-        spawn_plants(commands, close);
-        spawn_plants(commands, others);
+        spawn_chunk(commands, root, chunk, species);
     }
     far.plant(commands, root, release);
+}
+
+/// Spawns the plants of `chunk` under the gardens' `root`, and says which entity holds them. A mesh
+/// not requested is left out.
+pub(super) fn spawn_chunk(
+    commands: &mut Commands,
+    root: Entity,
+    chunk: ChunkPlan<'_>,
+    species: &GardenSpecies,
+) -> Entity {
+    let chunk_entity = commands
+        .spawn((
+            GardenChunk {
+                reach_m: chunk.reach_m,
+            },
+            ChildOf(root),
+            Transform::from_translation(chunk.middle),
+            Visibility::Inherited,
+        ))
+        .id();
+    let mut close = Vec::new();
+    let mut others = Vec::new();
+    for planted in chunk.meshes {
+        let Some(meshes) = species.drawing(&planted) else {
+            continue;
+        };
+        let form = species.stand_in_form(&planted);
+        let parts = OptionalParts {
+            lit_through: ULTRA_SHADES_LEAF_BACKS && meshes.lets_light_through(),
+            traced: planted.traced,
+        };
+        let bundle = plant_bundle(chunk_entity, planted, meshes);
+        match form {
+            Some(form) => close.push((parts, (bundle, form))),
+            None => others.push((parts, bundle)),
+        }
+    }
+    spawn_plants(commands, close);
+    spawn_plants(commands, others);
+    chunk_entity
 }
 
 /// What only some plant meshes spawn with.
