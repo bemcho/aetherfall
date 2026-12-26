@@ -1002,29 +1002,6 @@ mod tests {
     }
 
     #[test]
-    fn nothing_drawn_in_home_keeps_the_house_after_home_is_left() {
-        let mut app = app_with_built_shelves(&[PlotId(0)]);
-        let model = a_model(&app);
-        show_house(&mut app, Some(model.clone()));
-        assert_eq!(drawn_with(&mut app), [1, 0]);
-
-        app.world_mut()
-            .resource_mut::<NextState<AppState>>()
-            .set(AppState::Menu);
-        app.update();
-        app.insert_resource(ShownHouse::default());
-
-        let Handle::Strong(held) = &model else {
-            panic!("a model on the card is held by strong handles");
-        };
-        assert_eq!(
-            std::sync::Arc::strong_count(held),
-            1,
-            "only this test's own"
-        );
-    }
-
-    #[test]
     fn a_built_shelf_is_the_house_while_its_model_is_there_and_else_the_box() {
         let mut app = app_with_built_shelves(&[PlotId(0)]);
         assert_eq!(drawn_with(&mut app), [0, 1], "nothing is known of a house");

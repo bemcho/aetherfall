@@ -276,10 +276,20 @@ pub(super) mod stand_in {
 
 #[cfg(test)]
 mod tests {
-    use af_home::{command::HomeAction, ids::PlotId, sim::HomeSim, testkit};
+    use std::sync::Arc;
+
+    use af_home::{
+        command::HomeAction, ids::PlotId, rate::HomeSpeed, sim::HomeSim, testkit, time::dawn_of,
+        trace::HomeLog,
+    };
 
     use super::{files::fixtures::MadeHouse, *};
-    use crate::home::home_app_mounting;
+    use crate::{
+        home::{home_app_mounting, live_home_app},
+        tests::{Scratch, tap},
+    };
+
+    const HOUSE: &str = "greenhouse://level-1.glb";
 
     fn month_with_a_placed_shelf() -> HomeSim {
         let mut sim = testkit::home();
@@ -355,7 +365,7 @@ mod tests {
         let mut app = app_with(&made, made.deliver(), month_with_a_placed_shelf());
         finish_checking(&mut app);
         let mut models = StreamedModels::new(1 << 30);
-        models.insert_resident("greenhouse://level-1.glb", Handle::default());
+        models.insert_resident(HOUSE, Handle::default());
         app.insert_resource(models);
         app.update();
         let table = &app.world().resource::<HomeLook>().table;
@@ -364,25 +374,49 @@ mod tests {
         assert_eq!(shown.built_extent(table).south_m, 16.0);
     }
 
-    #[test]
-    fn a_house_that_leaves_the_card_outside_home_is_let_go_there() {
-        let made = MadeHouse::new("greenhouse-battle");
-        let mut app = app_with(&made, made.deliver(), month_with_a_placed_shelf());
-        finish_checking(&mut app);
-        let mut models = StreamedModels::new(1 << 30);
-        models.insert_resident("greenhouse://level-1.glb", Handle::default());
-        app.insert_resource(models);
-        app.world_mut()
-            .resource_mut::<NextState<AppState>>()
-            .set(AppState::Menu);
-        app.update();
-        let model = |app: &App| app.world().resource::<ShownHouse>().model().cloned();
-        assert!(model(&app).is_some());
+    /// The game itself, live in Home, over a Month whose one shelf is built.
+    fn game_with_a_built_shelf(scratch: &Scratch) -> App {
+        let mut month = month_with_a_placed_shelf();
+        testkit::run_to_tick(&mut month, dawn_of(5));
+        testkit::act_nothing(&mut month);
+        let mut app = live_home_app(scratch, |_| {});
+        let mut game = app.world_mut().resource_mut::<HomeGame>();
+        game.log = HomeLog::new(month.data().hash(), None, month.setup().clone());
+        game.sim = month;
+        game.speed = HomeSpeed::Paused;
+        game.outbox.clear();
+        app
+    }
 
+    #[test]
+    fn nothing_keeps_a_house_that_leaves_the_card_during_a_battle() {
+        let scratch = Scratch::new("greenhouse-battle");
+        let mut app = game_with_a_built_shelf(&scratch);
+        let model = Assets::<WorldAsset>::default().reserve_handle();
+        let mut models = StreamedModels::new(1 << 30);
+        models.insert_resident(HOUSE, model.clone());
+        app.insert_resource(models)
+            .insert_resource(Greenhouse::Checked {
+                path: HOUSE,
+                extent: Extent::of_box([40, 20, 8]),
+            });
+        app.update();
+        let world = app.world_mut();
+        let mut roots = world.query::<&WorldAssetRoot>();
+        assert!(roots.iter(world).any(|root| root.0 == model), "it stands");
+
+        tap(&mut app, KeyCode::F9);
+        assert_eq!(
+            *app.world().resource::<State<AppState>>().get(),
+            AppState::Match
+        );
         app.insert_resource(StreamedModels::new(1 << 30));
         app.update();
 
-        assert_eq!(model(&app), None);
+        let Handle::Strong(held) = &model else {
+            panic!("a model on the card is held by strong handles");
+        };
+        assert_eq!(Arc::strong_count(held), 1, "only this test's own");
     }
 
     #[test]
