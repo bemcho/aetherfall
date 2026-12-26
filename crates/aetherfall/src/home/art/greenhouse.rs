@@ -61,6 +61,9 @@ pub(super) const FAMILY: Family = Family {
         ("stair-post-near", Level::Near),
         ("stair-post-middle", Level::Middle),
         ("stair-post-far", Level::Far),
+        ("corner-post-near", Level::Near),
+        ("corner-post-middle", Level::Middle),
+        ("corner-post-far", Level::Far),
         ("finial-near", Level::Near),
         ("finial-middle", Level::Middle),
         ("finial-far", Level::Far),
@@ -388,10 +391,8 @@ mod tests {
         app
     }
 
-    #[test]
-    fn nothing_keeps_a_house_that_leaves_the_card_during_a_battle() {
-        let scratch = Scratch::new("greenhouse-battle");
-        let mut app = game_with_a_built_shelf(&scratch);
+    /// Puts a checked house on the card, so that it stands on the built shelf.
+    fn stand_the_house(app: &mut App) -> Handle<WorldAsset> {
         let model = Assets::<WorldAsset>::default().reserve_handle();
         let mut models = StreamedModels::new(1 << 30);
         models.insert_resident(HOUSE, model.clone());
@@ -401,15 +402,29 @@ mod tests {
                 extent: Extent::of_box([40, 20, 8]),
             });
         app.update();
+        assert_eq!(times_standing(app, &model), 1);
+        model
+    }
+
+    fn times_standing(app: &mut App, model: &Handle<WorldAsset>) -> usize {
         let world = app.world_mut();
         let mut roots = world.query::<&WorldAssetRoot>();
-        assert!(roots.iter(world).any(|root| root.0 == model), "it stands");
+        roots.iter(world).filter(|root| root.0 == *model).count()
+    }
 
-        tap(&mut app, KeyCode::F9);
-        assert_eq!(
-            *app.world().resource::<State<AppState>>().get(),
-            AppState::Match
-        );
+    /// Presses the key that goes from Home into a battle and from there back.
+    fn go_to(app: &mut App, state: AppState) {
+        tap(app, KeyCode::F9);
+        assert_eq!(*app.world().resource::<State<AppState>>().get(), state);
+    }
+
+    #[test]
+    fn nothing_keeps_a_house_that_leaves_the_card_during_a_battle() {
+        let scratch = Scratch::new("greenhouse-battle");
+        let mut app = game_with_a_built_shelf(&scratch);
+        let model = stand_the_house(&mut app);
+
+        go_to(&mut app, AppState::Match);
         app.insert_resource(StreamedModels::new(1 << 30));
         app.update();
 
@@ -417,6 +432,19 @@ mod tests {
             panic!("a model on the card is held by strong handles");
         };
         assert_eq!(Arc::strong_count(held), 1, "only this test's own");
+    }
+
+    #[test]
+    fn a_house_stands_once_again_after_a_battle() {
+        let scratch = Scratch::new("greenhouse-return");
+        let mut app = game_with_a_built_shelf(&scratch);
+        let model = stand_the_house(&mut app);
+
+        go_to(&mut app, AppState::Match);
+        assert_eq!(times_standing(&mut app, &model), 0);
+
+        go_to(&mut app, AppState::Home);
+        assert_eq!(times_standing(&mut app, &model), 1);
     }
 
     #[test]

@@ -114,9 +114,14 @@ pub(super) enum HouseProblem {
     LargerThanItsPlot,
     BrokenModel(String),
     UnknownMap(String),
+    /// A material with a city stone for its colour and another map of the house's own.
+    MixedMaterial(String),
     UnknownMesh(String),
     FormMissing(String),
-    LampsDiffer { listed: usize, found: usize },
+    LampsDiffer {
+        listed: usize,
+        found: usize,
+    },
 }
 
 impl From<CityProblem> for HouseProblem {
@@ -133,6 +138,10 @@ impl fmt::Display for HouseProblem {
             Self::LargerThanItsPlot => out.write_str("it does not fit on its Plot"),
             Self::BrokenModel(reason) => write!(out, "its model cannot be read: {reason}"),
             Self::UnknownMap(map) => write!(out, "neither it nor the city has the map {map}"),
+            Self::MixedMaterial(material) => write!(
+                out,
+                "its material {material} mixes the city's colour map with maps of its own"
+            ),
             Self::UnknownMesh(mesh) => write!(out, "the game does not know its mesh {mesh}"),
             Self::FormMissing(mesh) => write!(out, "it has no mesh {mesh}"),
             Self::LampsDiffer { listed, found } => {
@@ -166,6 +175,7 @@ pub(super) fn check_house(
     let model = read_model(&folder.join(&house.model.file))?;
     check_whole(&model)?;
     check_maps(&model, &house.maps, city)?;
+    check_materials(&model)?;
     check_meshes(&model)?;
     check_lamps(&model, house.lamps)?;
     Ok(CheckedHouse {
@@ -222,6 +232,39 @@ fn check_maps(model: &gltf::Document, own: &[Payload], city: &Path) -> Result<()
         }
     }
     Ok(())
+}
+
+/// The game knows a stone by its colour map alone and keeps its own copy of the whole material, so
+/// a map of the house's own in it would stay on the card after the house is gone.
+fn check_materials(model: &gltf::Document) -> Result<(), HouseProblem> {
+    match model.materials().find(mixes_city_and_own_maps) {
+        Some(material) => {
+            let name = material.name().unwrap_or("without a name");
+            Err(HouseProblem::MixedMaterial(name.to_owned()))
+        }
+        None => Ok(()),
+    }
+}
+
+fn mixes_city_and_own_maps(material: &gltf::Material) -> bool {
+    let surface = material.pbr_metallic_roughness();
+    let colour = surface.base_color_texture().map(|map| map.texture());
+    let others = [
+        surface
+            .metallic_roughness_texture()
+            .map(|map| map.texture()),
+        material.normal_texture().map(|map| map.texture()),
+        material.occlusion_texture().map(|map| map.texture()),
+        material.emissive_texture().map(|map| map.texture()),
+    ];
+    colour.is_some_and(|colour| is_the_citys(&colour)) && !others.iter().flatten().all(is_the_citys)
+}
+
+fn is_the_citys(texture: &gltf::Texture) -> bool {
+    matches!(
+        texture.source().source(),
+        gltf::image::Source::Uri { uri, .. } if uri.starts_with(CITY_MAP)
+    )
 }
 
 /// Every placed mesh is one the game draws at a known distance, and none lacks its other forms.
@@ -434,6 +477,27 @@ mod tests {
                 house.check(&house.deliver()),
                 Err(HouseProblem::UnknownMap(map.into()))
             );
+        }
+    }
+
+    #[test]
+    fn a_city_stone_with_a_map_of_the_houses_own_is_refused() {
+        let [own, citys] = [0, 1];
+        let stone = |colour: usize, normal: usize| {
+            json!([{"name": "Wall",
+                    "pbrMetallicRoughness": {"baseColorTexture": {"index": colour}},
+                    "normalTexture": {"index": normal}}])
+        };
+        let mut house = MadeHouse::new("greenhouse-mixed");
+        house.model["textures"] = json!([{"source": own}, {"source": citys}]);
+        house.model["materials"] = stone(citys, own);
+        assert_eq!(
+            house.check(&house.deliver()),
+            Err(HouseProblem::MixedMaterial("Wall".into()))
+        );
+        for whole in [stone(citys, citys), stone(own, own)] {
+            house.model["materials"] = whole;
+            assert!(house.check(&house.deliver()).is_ok());
         }
     }
 
