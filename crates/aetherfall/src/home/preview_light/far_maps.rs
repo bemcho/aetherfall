@@ -59,7 +59,7 @@ use self::{
     unrest::{Calm, WaitingCasters, tell_of_waiting_casters},
 };
 use super::{TODAYS_CASCADES, sun_penumbra::stretch_the_cascades_along_the_rays};
-use crate::AppState;
+use crate::{AppState, home::art::sun_record::RecordCarried};
 
 /// The maps before this one show what is near the eye.
 const FIRST_KEPT: usize = 2;
@@ -94,6 +94,7 @@ pub(super) fn add(app: &mut App) {
                     .before(SimulationLightSystems::UpdateLightFrusta),
                 decide_which_maps_stand
                     .in_set(FarMapsDecided)
+                    .after(RecordCarried)
                     .after(SimulationLightSystems::CheckLightVisibility)
                     // A mesh that has just loaded is drawn in this very picture.
                     .after(AssetEventSystems),
@@ -138,6 +139,9 @@ pub(crate) enum Redraw {
     Sun,
     /// Its width or its texels are others: the lens, the cascades or the shadow maps' size.
     Size,
+    /// The recorded sun shadows have come or gone. The plants they tell of are in no map, and Bevy's
+    /// lists, which [`Throwers`] compares, do not know it.
+    Record,
     /// A mesh has finished loading.
     Mesh,
     /// Something that throws a shadow into it has come, gone or been hidden.
@@ -304,6 +308,7 @@ mod tests {
         Redraw::View,
         Redraw::Sun,
         Redraw::Size,
+        Redraw::Record,
         Redraw::Mesh,
         Redraw::Throwers,
         Redraw::Arriving,
