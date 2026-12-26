@@ -12,7 +12,8 @@
 //    first surface it meets and at the second, which an outline hides from the sun's middle only.
 // 3. The plants' share lies on what stands, and a gust pushes it to and fro. A leaf in a crown asks
 //    how high the first leaf over it hangs.
-// 4. Far from the eye one look into the coarse copy answers everything.
+// 4. Far from the eye the coarse copy answers: what stands is read there as it is near, so its edges
+//    do not creep as the camera moves, and a leaf gets one look.
 //
 // Without the decal that carries the pictures nothing counts. "Across" is the plane square to the
 // sun's rays; "city" is the world with the city's root at height 0.
@@ -22,7 +23,7 @@ const RANGE_M: f32 = 250.0;
 const RANGE_MIX_FROM: f32 = 0.8;
 /// The width of the way from the live light to the record's inside the border of what is recorded.
 const BORDER_MIX_M: f32 = 4.0;
-const ONE_LOOK_FROM_M: f32 = 60.0;
+const COARSE_FROM_M: f32 = 60.0;
 
 /// A code that says nothing is there, and the height that then stands for it.
 const NOTHING_CODE: f32 = 65535.0;
@@ -349,6 +350,15 @@ fn is_over_all_recorded(ray: RecordedRay, toward_sun_m: f32) -> bool {
     return toward_sun_m > max(ray.first_m + SURFACE_REACH_M, ray.leaf_m);
 }
 
+fn plants_share_by_four(page: RecordPage, place: vec2<f32>) -> f32 {
+    let around = points_round(place);
+    var shares: vec4<f32>;
+    for (var number = 0u; number < 4u; number += 1u) {
+        shares[number] = plants_share_at(page, around.first + corner_step(number));
+    }
+    return between_four(shares, around.part);
+}
+
 /// The sun that the plants leave to a place on what stands, whose square's page is `page`.
 fn plants_share_on_what_stands(
     carrier: RecordCarrier,
@@ -366,12 +376,7 @@ fn plants_share_on_what_stands(
         return 1.0;
     }
     let pushed_page = fine_page(carrier, pushed_square);
-    let around = points_round(place_on(pushed_page, pushed_m));
-    var shares: vec4<f32>;
-    for (var number = 0u; number < 4u; number += 1u) {
-        shares[number] = plants_share_at(pushed_page, around.first + corner_step(number));
-    }
-    return between_four(shares, around.part);
+    return plants_share_by_four(pushed_page, place_on(pushed_page, pushed_m));
 }
 
 /// The sun at a depth under the first leaf of a crown.
@@ -430,19 +435,21 @@ fn light_in_the_crown(carrier: RecordCarrier, city: vec3<f32>, from_eye_m: f32) 
     return mix(by_depth, light_by_leaf_on_leaf(carrier), by_leaf);
 }
 
-fn light_by_one_look(page: RecordPage, city: vec3<f32>, normal: vec3<f32>) -> f32 {
+/// The light far from the eye, from the square's coarse page.
+fn light_far_off(page: RecordPage, city: vec3<f32>, normal: vec3<f32>, read_wide: f32) -> f32 {
     let point = off_the_surface(city, normal, page.point_m);
-    let texel = vec2<i32>(floor(place_on(page, across_m(point))));
+    let place = place_on(page, across_m(point));
     let toward_sun_m = dot(point, TO_SUN);
-    let ray = ray_at(page, texel);
-    let standing = standing_share(ray, toward_sun_m);
+    let ray = ray_at(page, vec2<i32>(floor(place)));
     if (is_a_leaf) {
-        return standing * light_under_the_first_leaf(ray.leaf_m, toward_sun_m);
+        return standing_share(ray, toward_sun_m)
+            * light_under_the_first_leaf(ray.leaf_m, toward_sun_m);
     }
+    let standing = standing_on_a_face(page, point, read_wide);
     if (is_over_all_recorded(ray, toward_sun_m)) {
         return standing;
     }
-    return standing * plants_share_at(page, texel);
+    return standing * plants_share_by_four(page, place);
 }
 
 fn recorded_light(
@@ -453,8 +460,8 @@ fn recorded_light(
     from_eye_m: f32,
     read_wide: f32,
 ) -> f32 {
-    if (from_eye_m > ONE_LOOK_FROM_M) {
-        return light_by_one_look(coarse_page(carrier, square), city, normal);
+    if (from_eye_m > COARSE_FROM_M) {
+        return light_far_off(coarse_page(carrier, square), city, normal, read_wide);
     }
     let page = fine_page(carrier, square);
     let point = off_the_surface(city, normal, page.point_m);

@@ -323,7 +323,7 @@ mod tests {
             ("LIFT_M", 0.03),
             ("WIDE_COS", 0.15),
             ("NARROW_COS", 0.25),
-            ("ONE_LOOK_FROM_M", 60.0),
+            ("COARSE_FROM_M", 60.0),
             ("PUSH_WHOLE_TO_M", 28.0),
             ("LEAF_ON_LEAF_WHOLE_TO_M", 12.0),
             ("LEAF_ON_LEAF_ENDS_M", 25.0),
