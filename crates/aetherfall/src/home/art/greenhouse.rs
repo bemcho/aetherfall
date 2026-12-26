@@ -92,8 +92,8 @@ pub(super) const FAMILY: Family = Family {
         ("treads-all", Level::Every),
         ("paving-all", Level::Every),
     ],
-    middle_from_m: 90.0,
-    far_from_m: 320.0,
+    middle_from_m: 45.0,
+    far_from_m: 160.0,
 };
 
 /// What a Garden shelf shows of the house now.
