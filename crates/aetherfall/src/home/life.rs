@@ -896,6 +896,7 @@ fn spots_of_size(
 struct Spacing {
     shoulders_m: f32,
     turn_m: f32,
+    strangers_m: f32,
     /// How far a resident falls behind its companions before a junction.
     lag_m: f32,
     play_radius_m: f32,
@@ -908,6 +909,7 @@ impl Spacing {
         Self {
             shoulders_m: residents.body_room.shoulders_m,
             turn_m: residents.body_room.turn_m,
+            strangers_m: residents.body_room.strangers_m,
             lag_m: residents.metres(rules.resident_lag_m()),
             play_radius_m: residents.metres(rules.play_radius_m()),
             ring_room_m: residents.metres(rules.ring_room_m()),
@@ -955,8 +957,9 @@ impl Town {
         Some(self.spots[index])
     }
 
-    /// For how many seconds from `from_s` somebody of `outing` meets somebody of `others`, or,
-    /// when it meets none, a companion. None on ways whose parties need not keep apart.
+    /// For how many seconds from `from_s` somebody of `outing` comes too near to somebody of
+    /// `others`, or, when it meets none, to a companion. None on ways whose parties need not keep
+    /// apart.
     fn contact_s<'a>(
         &self,
         outing: Outing,

@@ -66,6 +66,8 @@ struct Walk {
     parties_on_way: usize,
     people_walking: usize,
     people_standing: usize,
+    /// The least room between the bodies of two of different parties.
+    nearest_strangers_m: f32,
     /// The longest anybody has stayed on one spot.
     longest_stay_s: f32,
     /// The trips that ended on the great stair, by party and arrival time.
@@ -90,6 +92,7 @@ impl Walk {
             parties_on_way: 0,
             people_walking: 0,
             people_standing: 0,
+            nearest_strangers_m: f32::INFINITY,
             longest_stay_s: 0.0,
             trips_to_the_stair: BTreeSet::new(),
         };
@@ -200,6 +203,7 @@ impl Walk {
                     continue;
                 }
                 let room_m = distance(now[a].at, now[b].at) - first.reach_m - second.reach_m;
+                self.nearest_strangers_m = self.nearest_strangers_m.min(room_m);
                 let both_stand = now[a].state.speed_mps == 0.0 && now[b].state.speed_mps == 0.0;
                 let standing_room_m = self.residents.berth.between_parties_m;
                 let least_m = if both_stand { standing_room_m } else { 0.0 };
@@ -247,12 +251,13 @@ impl Walk {
         let steps = f32::from(STEPS) + 1.0;
         let mean = |sum: usize| sum as f32 / steps;
         let summary = format!(
-            "{place}: {} meetings of strangers, {:.1} pair-seconds, {:.1} pair-seconds of \
-             companions too close; on average {:.1} of {} parties on their way, {:.1} shown people \
-             walking and {:.1} standing; {} trips ended on the great stair, the longest stay on \
-             one spot was {:.1} s",
+            "{place}: {} meetings of strangers, {:.1} pair-seconds, the nearest {:.3} m apart, \
+             {:.1} pair-seconds of companions too close; on average {:.1} of {} parties on their \
+             way, {:.1} shown people walking and {:.1} standing; {} trips ended on the great \
+             stair, the longest stay on one spot was {:.1} s",
             self.meetings,
             self.meeting_samples as f32 * STEP_S,
+            self.nearest_strangers_m,
             self.companion_samples as f32 * STEP_S,
             mean(self.parties_on_way),
             self.parties,

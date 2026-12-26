@@ -45,7 +45,7 @@ impl Outing<'_> {
 }
 
 /// For how many seconds from `from_s` somebody of one party is closer to somebody of the other than
-/// their reaches, while both trips run.
+/// their reaches and the room between strangers, while both trips run.
 pub(super) fn contact_s(town: &Town, [one, other]: [Outing; 2], from_s: f32) -> f32 {
     let starts_s = from_s
         .max(one.trip.departs_s)
@@ -53,6 +53,7 @@ pub(super) fn contact_s(town: &Town, [one, other]: [Outing; 2], from_s: f32) -> 
         .max(0.0);
     let ends_s = one.trip.over_s().min(other.trip.over_s());
     let closing_m_s = town.fastest_m_s * CLOSING_PACES;
+    let strangers_m = town.spacing.strangers_m;
     let (mut here, mut there) = (Vec::new(), Vec::new());
     let (mut next_here, mut next_there) = (Vec::new(), Vec::new());
     one.places_at(town, starts_s, &mut here);
@@ -61,8 +62,9 @@ pub(super) fn contact_s(town: &Town, [one, other]: [Outing; 2], from_s: f32) -> 
     let mut clock_s = starts_s;
     let mut contact_s = 0.0;
     while clock_s < ends_s {
-        // Nobody can meet sooner than this.
-        let safe_s = least_room_m([one.band, other.band], [&here, &there]) / closing_m_s;
+        // Nobody can come too near sooner than this.
+        let spare_m = least_room_m([one.band, other.band], [&here, &there]) - strangers_m;
+        let safe_s = spare_m / closing_m_s;
         let step_s = safe_s.max(MIN_STEP_S).min(ends_s - clock_s);
         one.places_at(town, clock_s + step_s, &mut next_here);
         other.places_at(town, clock_s + step_s, &mut next_there);
@@ -71,6 +73,7 @@ pub(super) fn contact_s(town: &Town, [one, other]: [Outing; 2], from_s: f32) -> 
                 [one.band, other.band],
                 [&here, &there],
                 [&next_here, &next_there],
+                strangers_m,
             )
         {
             contact_s += step_s;
@@ -132,12 +135,13 @@ fn least_room_m([one, other]: [&Band; 2], [here, there]: [&[Point]; 2]) -> f32 {
     room_m
 }
 
-/// Whether two bodies come closer than their reaches while each goes straight from where it is to
-/// where it is next.
+/// Whether two bodies come closer than their reaches and `room_m` while each goes straight from
+/// where it is to where it is next.
 fn passes_too_close(
     [one, other]: [&Band; 2],
     [here, there]: [&[Point]; 2],
     [next_here, next_there]: [&[Point]; 2],
+    room_m: f32,
 ) -> bool {
     let offset = |a: Point, b: Point| [a[0] - b[0], a[1] - b[1]];
     let mut ones = one.companions.iter().zip(here.iter().zip(next_here));
@@ -146,7 +150,7 @@ fn passes_too_close(
         others.any(|(b, (&other_at, &other_next))| {
             // How the two lie to each other, at the first look and at the next.
             let way = [offset(at, other_at), offset(next_at, other_next)];
-            off_path_m(&way, [0.0, 0.0]) < a.reach_m + b.reach_m
+            off_path_m(&way, [0.0, 0.0]) < a.reach_m + b.reach_m + room_m
         })
     })
 }

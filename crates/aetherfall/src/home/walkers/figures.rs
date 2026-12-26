@@ -114,6 +114,9 @@ pub struct BodyRoom {
     /// How much farther apart than the lag asks for the rows that a party keeps walk: at a corner
     /// the file on the inside is shorter than the middle line, so rows close up there.
     pub turn_m: f32,
+    /// The least that those who walk plan to keep to everybody of another party. It is more than
+    /// what a look ahead in straight pieces can cut off the corners of two ways.
+    pub strangers_m: f32,
 }
 
 /// How long a party stays in a place of the city, from the least to the most.
@@ -240,6 +243,7 @@ impl ResidentRules {
             &mut self.heights.apart_m,
             &mut self.body_room.shoulders_m,
             &mut self.body_room.turn_m,
+            &mut self.body_room.strangers_m,
             &mut self.berth.reach_m,
             &mut self.berth.alone_reach_m,
             &mut self.berth.between_parties_m,
@@ -320,6 +324,7 @@ impl ResidentRules {
         let BodyRoom {
             shoulders_m,
             turn_m,
+            strangers_m,
         } = self.body_room;
         let BerthRoom {
             reach_m,
@@ -332,6 +337,7 @@ impl ResidentRules {
         let lengths_m = [
             shoulders_m,
             turn_m,
+            strangers_m,
             reach_m,
             alone_reach_m,
             between_parties_m,
@@ -583,6 +589,10 @@ mod tests {
             city.body_room.shoulders_m,
             written.body_room.shoulders_m
         ));
+        assert!(follows(
+            city.body_room.strangers_m,
+            written.body_room.strangers_m
+        ));
         assert!(follows(city.figure_range.new_m, written.figure_range.new_m));
         for (of_city, of_file) in city.figures.iter().zip(&written.figures) {
             assert!(follows(of_city.height_m, of_file.height_m));
@@ -641,6 +651,7 @@ mod tests {
         assert!(refused("to_m: 2.30", "to_m: 1.90").contains("heights"));
         assert!(refused("apart_m: 0.03", "apart_m: 0.3").contains("heights"));
         assert!(refused("shoulders_m: 0.05", "shoulders_m: 0.0").contains("body_room"));
+        assert!(refused("strangers_m: 0.1", "strangers_m: 0.0").contains("body_room"));
         assert!(refused("reach_m: 1.5", "reach_m: -1.0").contains("berth"));
         assert!(refused("level_m: 0.2", "level_m: 0.0").contains("berth"));
         assert!(refused("stand_s: (5, 20)", "stand_s: (20, 5)").contains("city_stays"));

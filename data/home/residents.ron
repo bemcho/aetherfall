@@ -19,9 +19,10 @@
         ],
         apart_m: 0.03,
     ),
-    // The room between two who walk or stand side by side, and by how much more than the lag the
-    // rows of a party walk apart, for the file on the inside of a corner is shorter.
-    body_room: (shoulders_m: 0.05, turn_m: 0.6),
+    // The room between two who walk or stand side by side, by how much more than the lag the rows of
+    // a party walk apart, for the file on the inside of a corner is shorter, and the room that those
+    // who walk keep to everybody of another party.
+    body_room: (shoulders_m: 0.05, turn_m: 0.6, strangers_m: 0.1),
     // A party's place beside a way or past its end: how far from its middle it may stand, the least
     // room to another party's bodies, how far past the end its place lies, and by how much the
     // ground under it may differ. A small place is for somebody who walks alone, `alone_reach_m` from
