@@ -10,6 +10,8 @@
 //!   four times a second, so the panes glide after it ([`glided`]) and stand still when it stands.
 //! - **The way back.** A city without the rooms' pictures, or a shader that cannot be built, leaves
 //!   the panes on their plain amber material.
+//! - **The hall.** The glass of the Weigh House's gates wears the same material with another room
+//!   behind it ([`hall`], [`Behind`]).
 //! - **`gt_*`.** None fits: the template has no room behind a pane.
 
 use std::collections::BTreeMap;
@@ -19,10 +21,15 @@ use bevy::{
     asset::{AssetEventSystems, AssetPath, LoadState},
     ecs::system::SystemParam,
     gltf::GltfMaterialName,
-    mesh::MeshTag,
-    pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin, PbrPlugin},
+    mesh::{MeshTag, MeshVertexBufferLayoutRef},
+    pbr::{
+        ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
+        MaterialPlugin, PbrPlugin,
+    },
     prelude::*,
-    render::render_resource::{AsBindGroup, ShaderType},
+    render::render_resource::{
+        AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
+    },
     shader::ShaderRef,
 };
 use gt_gpu::PipelineBacklog;
@@ -46,6 +53,7 @@ use crate::{
 };
 
 mod evening;
+mod hall;
 mod round_wall;
 
 /// The distances are a first choice: pictures decide both.
@@ -89,8 +97,60 @@ const ARRIVED_TICKS: f32 = 0.01;
 /// The shares of four lamps go into one vector of the shader's table.
 const LAMP_VECTORS: usize = LAMPS / 4;
 
+/// What stands behind a pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in crate::home) enum Behind {
+    /// One of the four rooms of the tall windows.
+    Room,
+    /// The Weigh House's hall.
+    Hall,
+}
+
+impl Behind {
+    const ALL: [Self; 2] = [Self::Room, Self::Hall];
+
+    /// What the glass shows that a model calls `material`, if that is a pane.
+    fn of_glass(material: &str) -> Option<Self> {
+        match material {
+            PANE => Some(Self::Room),
+            hall::GLASS => Some(Self::Hall),
+            _ => None,
+        }
+    }
+
+    /// The city's paths of its drawings: by the lamps, and by day.
+    fn drawings(self) -> [&'static str; 2] {
+        match self {
+            Self::Room => [LIT_ROOMS, DAY_ROOMS],
+            Self::Hall => [hall::LIT, hall::DAY],
+        }
+    }
+
+    /// The tag of the pane under a node of this name, if the node says so much.
+    fn tag_of_node(self, name: &str) -> Option<MeshTag> {
+        match self {
+            Self::Room => WindowTag::of_node(name).map(|WindowTag(tag)| MeshTag::new(tag)),
+            Self::Hall => hall::tag_of_node(name),
+        }
+    }
+
+    fn lamps_at(self, hour: Hour, night: Night) -> Lamps {
+        match self {
+            Self::Room => Lamps::at(hour, night),
+            Self::Hall => hall::lamps_at(hour),
+        }
+    }
+}
+
+impl From<&Rooms> for Behind {
+    fn from(rooms: &Rooms) -> Self {
+        rooms.behind
+    }
+}
+
 /// Bevy's standard surface with a room behind it.
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
+#[bind_group_data(Behind)]
 pub(in crate::home) struct Rooms {
     #[uniform(50)]
     surroundings: Surroundings,
@@ -101,16 +161,18 @@ pub(in crate::home) struct Rooms {
     lit: Handle<Image>,
     #[texture(54)]
     day: Handle<Image>,
+    behind: Behind,
 }
 
 impl Rooms {
     /// The rooms at midnight, mirroring nothing, until the hour is known.
-    fn new(lit: Handle<Image>, day: Handle<Image>) -> Self {
+    fn new(behind: Behind, [lit, day]: [Handle<Image>; 2]) -> Self {
         Self {
             surroundings: Surroundings::default(),
-            lamps: Lamps::at(Hour(0.0), Night::at(0)),
+            lamps: behind.lamps_at(Hour(0.0), Night::at(0)),
             lit,
             day,
+            behind,
         }
     }
 
@@ -124,9 +186,23 @@ impl MaterialExtension for Rooms {
     fn fragment_shader() -> ShaderRef {
         SHADER_PATH.into()
     }
+
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if key.bind_group_data == Behind::Hall
+            && let Some(fragment) = &mut descriptor.fragment
+        {
+            fragment.shader_defs.push(hall::SHADER_DEF.into());
+        }
+        Ok(())
+    }
 }
 
-/// What `city_window.wesl` reads of the hour, in its field order.
+/// What `room_box.wesl` reads of the hour, in its field order.
 #[derive(Clone, Copy, Debug, PartialEq, ShaderType)]
 struct Lamps {
     shares: [Vec4; LAMP_VECTORS],
@@ -140,9 +216,14 @@ impl Lamps {
         Self {
             shares: std::array::from_fn(|at| Vec4::from_slice(&shares[at * 4..])),
             lit_cd_m2: LIT_CD_M2,
-            day_cd_m2: DAY_CD_M2 * daylight_at(hour).powf(ROOM_DUSK_POWER),
+            day_cd_m2: DAY_CD_M2 * daylight_in_rooms(hour),
         }
     }
+}
+
+/// How much of the day's light is left in a room at `hour`, from 0 to 1.
+fn daylight_in_rooms(hour: Hour) -> f32 {
+    daylight_at(hour).powf(ROOM_DUSK_POWER)
 }
 
 /// How far it is day at `hour`, from 0 to 1, between the ticks too.
@@ -279,7 +360,9 @@ fn note_arrival(
 /// Whether a noted pane still wears its plain material. Without rooms to draw none is noted.
 pub(in crate::home) fn pending(world: &World) -> bool {
     world.get_resource::<Arrivals>().is_some_and(|arrivals| {
-        metal::still_plain(world, &arrivals.0, |_, name| name == Some(PANE))
+        metal::still_plain(world, &arrivals.0, |_, name| {
+            name.and_then(Behind::of_glass).is_some()
+        })
     })
 }
 
@@ -363,11 +446,12 @@ fn drop_panes_without_a_source(mut panes: ResMut<Panes>, plain: Res<Assets<Stand
     panes.0.retain(|source, _| plain.contains(*source));
 }
 
-/// The two pictures of the rooms, if the city lists both: by the lamp, and by day.
-fn room_pictures(city: Option<&NewCity>) -> Option<[Handle<Image>; 2]> {
+/// The two pictures of what is `behind` a pane, if the city lists both: by the lamps, and by day.
+fn pictures_of(behind: Behind, city: Option<&NewCity>) -> Option<[Handle<Image>; 2]> {
     let city = city?;
     let picture = |path| city.shared_map(&AssetPath::from(path).with_source(city::SOURCE));
-    Some([picture(LIT_ROOMS)?, picture(DAY_ROOMS)?])
+    let [lit, day] = behind.drawings();
+    Some([picture(lit)?, picture(day)?])
 }
 
 /// What a noted mesh wears, and the name its model gave that.
@@ -391,11 +475,11 @@ struct Models<'w, 's> {
 }
 
 impl Models<'_, '_> {
-    fn window_of(&self, mesh: Entity) -> Option<WindowTag> {
+    fn tag_of(&self, mesh: Entity, behind: Behind) -> Option<MeshTag> {
         self.parents
             .iter_ancestors(mesh)
             .filter_map(|node| self.names.get(node).ok())
-            .find_map(|name| WindowTag::of_node(name))
+            .find_map(|name| behind.tag_of_node(name))
     }
 }
 
@@ -417,27 +501,27 @@ fn swap_in_panes(
         let Ok((MeshMaterial3d(source), name)) = models.meshes.get(mesh) else {
             continue;
         };
-        if name.0 != PANE {
+        let Some(behind) = Behind::of_glass(&name.0) else {
             continue;
-        }
+        };
         let Some(material) = models.materials.get(source) else {
             arrivals.0.push(mesh);
             continue;
         };
-        let Some([lit, day]) = room_pictures(city.as_deref()) else {
+        let Some(pictures) = pictures_of(behind, city.as_deref()) else {
             warn_once!(
-                "Tall windows: the city lists no pictures of the rooms, the panes stay plain"
+                "Panes: the city lists no pictures of the {behind:?}, its glass stays plain"
             );
             continue;
         };
-        let Some(WindowTag(tag)) = models.window_of(mesh) else {
-            warn_once!("Tall windows: a pane stands under no node HOUSE{WINDOW_MARK}NN");
+        let Some(tag) = models.tag_of(mesh, behind) else {
+            warn_once!("Panes: no node says which pane of the {behind:?} a mesh is");
             continue;
         };
         let pane = panes.0.entry(source.id()).or_insert_with(|| {
             materials.add(PaneMaterial {
                 base: material.clone(),
-                extension: Rooms::new(lit, day),
+                extension: Rooms::new(behind, pictures),
             })
         });
         commands
@@ -445,7 +529,7 @@ fn swap_in_panes(
             .remove::<MeshMaterial3d<StandardMaterial>>()
             .insert((
                 MeshMaterial3d(pane.clone()),
-                MeshTag::new(tag),
+                tag,
                 PlainSource(source.clone()),
             ));
     }
@@ -530,27 +614,28 @@ fn follow_the_hour(
     } else {
         Surroundings::of_the_hour(view.now(), metal::darkness(&game))
     };
-    let lamps = Lamps::at(hour, night_of(&game));
+    let night = night_of(&game);
+    let lamps = Behind::ALL.map(|behind| behind.lamps_at(hour, night));
     for pane in panes.0.values() {
         let is_stale = materials.get(pane).is_some_and(|material| {
             let rooms = &material.extension;
-            rooms.surroundings != surroundings || rooms.lamps != lamps
+            rooms.surroundings != surroundings || rooms.lamps != lamps[rooms.behind as usize]
         });
         if is_stale && let Some(mut material) = materials.get_mut(pane) {
             material.extension.surroundings = surroundings;
-            material.extension.lamps = lamps;
+            material.extension.lamps = lamps[material.extension.behind as usize];
         }
     }
 }
 
-/// As long as the table in `city_window.wesl`.
+/// As long as the table in `room_box.wesl`.
 const _: () = assert!(LAMPS == 4 * LAMP_VECTORS && LAMP_VECTORS == 101);
 
 #[cfg(test)]
 pub(in crate::home) fn test_pane_material(lit: Handle<Image>, day: Handle<Image>) -> PaneMaterial {
     PaneMaterial {
         base: StandardMaterial::default(),
-        extension: Rooms::new(lit, day),
+        extension: Rooms::new(Behind::Room, [lit, day]),
     }
 }
 

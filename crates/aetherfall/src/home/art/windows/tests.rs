@@ -7,7 +7,10 @@ use bevy::{
 };
 
 use super::{
-    super::{look::home_daylight_at, water::ShaderReport},
+    super::{
+        look::home_daylight_at,
+        water::{ShaderReport, shader_build},
+    },
     *,
 };
 use crate::{
@@ -55,13 +58,23 @@ fn source(app: &mut App) -> Handle<StandardMaterial> {
 
 /// The pane of one level under a node called `window`, as the model has it.
 fn pane(app: &mut App, material: &Handle<StandardMaterial>, window: &str) -> Entity {
+    glass_under(app, material, window, PANE)
+}
+
+/// A pane whose model calls its glass `glass`, one level below a node called `window`.
+fn glass_under(
+    app: &mut App,
+    material: &Handle<StandardMaterial>,
+    window: &str,
+    glass: &str,
+) -> Entity {
     let window = app.world_mut().spawn(Name::new(window.to_owned())).id();
     let level = (Name::new("tall-window-far"), ChildOf(window));
     let level = app.world_mut().spawn(level).id();
     let mesh = (
         Mesh3d::default(),
         MeshMaterial3d(material.clone()),
-        GltfMaterialName(PANE.to_owned()),
+        GltfMaterialName(glass.to_owned()),
         ChildOf(level),
     );
     app.world_mut().spawn(mesh).id()
@@ -127,7 +140,8 @@ fn all_panes_share_one_material_and_each_carries_its_windows_tag() {
 
 /// Puts the pictures of the rooms into main memory only, as the city loads its shared maps.
 fn hold_the_pictures(app: &mut App) -> [Handle<Image>; 2] {
-    let pictures = room_pictures(app.world().get_resource::<NewCity>()).expect("both are listed");
+    let pictures =
+        pictures_of(Behind::Room, app.world().get_resource::<NewCity>()).expect("both are listed");
     let mut images = app.world_mut().resource_mut::<Assets<Image>>();
     for picture in &pictures {
         let held = Image {
@@ -430,23 +444,169 @@ fn a_room_grows_dark_faster_than_the_street() {
 /// `aetherfall::` belongs to the shaders this crate registers by hand, and none of those is
 /// borrowed from here: the pane's shader would wait for it for ever.
 #[test]
-fn the_shader_borrows_only_from_bevy_and_from_files_beside_it() {
+fn the_shaders_borrow_only_from_bevy_and_from_files_beside_them() {
     let assets = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets");
-    let source = std::fs::read_to_string(format!("{assets}/{SHADER_PATH}")).unwrap();
     let is_shader = |name: &str| std::path::Path::new(&format!("{assets}{name}.wesl")).is_file();
-    let mut files = 0;
-    for import in Shader::from_wesl(source, SHADER_PATH).imports {
-        match import {
-            // Bevy lists a file, and what is taken from it as if that were a file inside it.
-            ShaderImport::AssetPath(path) if is_shader(&path) => files += 1,
-            ShaderImport::AssetPath(path) => {
-                let file = path.rsplit_once('/').map(|(file, _)| file);
-                assert!(file.is_some_and(is_shader), "there is no shader {path}");
-            }
-            ShaderImport::Custom(name) => {
-                assert!(name.starts_with("bevy_"), "nobody registers {name}");
+    for (shader, borrowed_files) in [(SHADER_PATH, 4), (HALL_SHADER, 1), (BOX_SHADER, 0)] {
+        let mut files = 0;
+        for import in Shader::from_wesl(shader_build::source(shader), shader).imports {
+            match import {
+                // Bevy lists a file, and what is taken from it as if that were a file inside it.
+                ShaderImport::AssetPath(path) if is_shader(&path) => files += 1,
+                ShaderImport::AssetPath(path) => {
+                    let file = path.rsplit_once('/').map(|(file, _)| file);
+                    assert!(file.is_some_and(is_shader), "there is no shader {path}");
+                }
+                ShaderImport::Custom(name) => {
+                    assert!(name.starts_with("bevy_"), "nobody registers {name}");
+                }
             }
         }
+        assert_eq!(files, borrowed_files, "{shader}");
     }
-    assert_eq!(files, 2);
+}
+
+const HALL_SHADER: &str = "shaders/city_hall.wesl";
+const BOX_SHADER: &str = "shaders/room_box.wesl";
+
+/// The pane's shader as its pipeline with these defs gets it.
+fn built_pane(defs: &[&str], view: &[&str]) -> String {
+    const MESH: &[&str] = &[
+        "VERTEX_POSITIONS",
+        "VERTEX_NORMALS",
+        "VERTEX_UVS",
+        "VERTEX_UVS_A",
+        "VERTEX_TANGENTS",
+        "VERTEX_OUTPUT_INSTANCE_INDEX",
+        "VIEW_PROJECTION_PERSPECTIVE",
+        "SHADOW_FILTER_METHOD_GAUSSIAN",
+        "STANDARD_MATERIAL_NORMAL_MAP",
+    ];
+    // The harness finds no neighbour of a file, only a library's modules: the files beside the
+    // pane's are handed to it as one.
+    let beside = |file: &str| shader_build::source(file).replace("super::", "library::");
+    let [metal, sky, hall, room] = [
+        "shaders/city_metal.wesl",
+        "shaders/home_clear_sky.wesl",
+        HALL_SHADER,
+        BOX_SHADER,
+    ]
+    .map(beside);
+    let library = [
+        ("library::city_metal", metal.as_str()),
+        ("library::home_clear_sky", &sky),
+        ("library::city_hall", &hall),
+        ("library::room_box", &room),
+    ];
+    shader_build::compile(
+        SHADER_PATH,
+        &beside(SHADER_PATH),
+        &[MESH, defs, view],
+        &library,
+    )
+    .unwrap_or_else(|error| panic!("{defs:?} {view:?}: {error}"))
+}
+
+#[test]
+fn a_window_draws_its_room_and_a_gate_the_hall_at_every_hour_and_distance() {
+    for view in [shader_build::PLAIN_VIEW, shader_build::CITY_LOOK] {
+        for range in [&[][..], &["VISIBILITY_RANGE_DITHER"][..]] {
+            let window = built_pane(range, view);
+            assert!(window.contains("room_behind(") && !window.contains("hall_behind("));
+
+            let gate = built_pane(&[range, &[hall::SHADER_DEF]].concat(), view);
+            assert!(gate.contains("hall_behind("));
+        }
+    }
+}
+
+#[test]
+fn the_shader_reads_the_lamps_in_their_field_order() {
+    assert_eq!(
+        shader_build::wgsl_fields(&shader_build::source(BOX_SHADER), "Lamps"),
+        ["shares", "lit_cd_m2", "day_cd_m2"]
+    );
+}
+
+/// The nodes that hold the glass of the great gate and of the two at its sides.
+const GATES: [&str; 2] = ["meridian-great-doors", "weigh-house"];
+
+fn gate(app: &mut App, material: &Handle<StandardMaterial>, part: &str) -> Entity {
+    glass_under(app, material, part, hall::GLASS)
+}
+
+#[test]
+fn the_gates_show_the_hall_and_the_windows_beside_them_their_rooms() {
+    let mut app = pane_app();
+    list_pictures(&mut app, &[LIT_ROOMS, DAY_ROOMS, hall::LIT, hall::DAY]);
+    let [of_gates, of_window] = [(); 2].map(|()| source(&mut app));
+    let gates = GATES.map(|part| gate(&mut app, &of_gates, part));
+    let beside = pane(&mut app, &of_window, &window(0));
+
+    app.update();
+
+    let city = app.world().get_resource::<NewCity>();
+    for (behind, pane) in [
+        (Behind::Hall, gates[0]),
+        (Behind::Hall, gates[1]),
+        (Behind::Room, beside),
+    ] {
+        let rooms = rooms_of(&app, pane);
+        assert_eq!(rooms.behind, behind);
+        assert_eq!(
+            Some(rooms.pictures().map(Clone::clone)),
+            pictures_of(behind, city)
+        );
+    }
+    assert_eq!(gates.map(|gate| tag_of(&app, gate)), [Some(0), Some(1)]);
+    assert!(!pending(app.world()));
+}
+
+#[test]
+fn without_the_halls_pictures_the_gates_keep_their_own_glass_and_hold_no_cover() {
+    for maps in [
+        &[LIT_ROOMS, DAY_ROOMS][..],
+        &[LIT_ROOMS, DAY_ROOMS, hall::LIT],
+    ] {
+        let mut app = pane_app();
+        list_pictures(&mut app, maps);
+        let plain = source(&mut app);
+        let gates = GATES.map(|part| gate(&mut app, &plain, part));
+        let beside = pane(&mut app, &plain, &window(0));
+
+        app.update();
+
+        assert!(
+            gates.into_iter().all(|gate| is_plain(&app, gate)),
+            "{maps:?}"
+        );
+        assert!(glass_of(&app, beside).is_some(), "the windows have theirs");
+        assert!(!pending(app.world()));
+        assert_eq!(cover_misses(&mut app), [""; 0]);
+    }
+}
+
+#[test]
+fn the_halls_lamps_burn_as_one_from_dusk_until_the_morning() {
+    let share_at = |tick: u16| {
+        let shares = hall::lamps_at(Hour(f32::from(tick))).shares;
+        assert!(shares.iter().all(|four| *four == Vec4::splat(shares[0].x)));
+        shares[0].x
+    };
+
+    assert_eq!([100, 180].map(share_at), [0.0; 2], "by day");
+    assert!((184..188).map(share_at).is_sorted() && share_at(186) > 0.0);
+    assert_eq!([190, 215, 239, 0, 40].map(share_at), [1.0; 5], "by night");
+    assert_eq!(share_at(48), 0.0, "in the morning");
+}
+
+/// While the one light goes the other comes: the hall is never black.
+#[test]
+fn the_hall_always_has_the_lamps_or_the_day() {
+    let brightest = hall::lamps_at(Hour(100.0)).day_cd_m2;
+    for tick in 0..240_u16 {
+        let lamps = hall::lamps_at(Hour(f32::from(tick)));
+        let light = lamps.shares[0].x * lamps.lit_cd_m2 + lamps.day_cd_m2;
+        assert!(light > 0.5 * brightest, "tick {tick}: {light} cd/m²");
+    }
 }
