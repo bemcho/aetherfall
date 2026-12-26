@@ -1,0 +1,285 @@
+#!/usr/bin/env python3
+"""Group the stone that stands in the Weigh House's rooms, so that the game can hide it.
+
+    python3 -B tools/cut_weigh_house_rooms.py CITY_COPY Walking.glb
+
+No face is cut and none is lost: whole triangles go into nodes of their own, with their corners to
+the bit, so the house looks the same from outside. `PART | behind the gate` is what stands in the
+hall behind the glass, `PART | in the rooms` what stands in the stair and the upper rooms.
+CITY_COPY is a private copy. Its files may be hard links: each is written new.
+"""
+
+import argparse
+import hashlib
+import itertools
+import json
+import os
+from pathlib import Path
+import struct
+
+import numpy as np
+from scipy.spatial import ConvexHull
+
+from check_city_buildings import accessor, matrix_in_part, node_matrix, nodes_above, placed
+from check_city_full_release import (PLACEMENT, RC_REGISTER, SUMS, decode, glb_chunks, load,
+                                     require)
+
+PARTS = ("weigh-house", "meridian-great-doors", "great-stair", "infill")
+# The liked front, and the glass that the drawn hall stands behind.
+KEPT_PREFIX = "Weigh House | Front"
+KEPT = {"Weigh House | Hall glass", "Meridian | Lit glass"}
+FLOORS = {"Floor", "Landing", "Half landing", "Tread"}
+CEILINGS = {"Ceiling"}
+CORNERS = 8
+# City units, three to a real metre. The hall is the tallest room.
+TALLEST_ROOM = 32.0
+# A face on a room's wall would flicker against it, so the rooms reach this far into their walls.
+INTO_THE_WALL = 0.05
+GLASS_SOUTH = -9.2
+HALL_NORTH = -39.2
+BEHIND_THE_GATE = " | behind the gate"
+IN_THE_ROOMS = " | in the rooms"
+WIDTHS = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
+NUMBERS = {5121: "u1", 5123: "<u2", 5125: "<u4", 5126: "<f4"}
+
+
+class Room:
+    """The air over one floor and under one ceiling: half spaces `normal . point + offset <= 0`."""
+
+    def __init__(self, floor, ceiling):
+        sides = [ConvexHull(solid[:, [0, 2]]).equations for solid in (floor, ceiling)]
+        upright = [(east, 0, south, off - INTO_THE_WALL) for east, south, off in np.concatenate(sides)]
+        self.planes = np.array(upright + [(0, -1, 0, floor[:, 1].max() - INTO_THE_WALL),
+                                          (0, 1, 0, -ceiling[:, 1].min() - INTO_THE_WALL)])
+        self.low = np.maximum(floor.min(0), ceiling.min(0)) - INTO_THE_WALL
+        self.high = np.minimum(floor.max(0), ceiling.max(0)) + INTO_THE_WALL
+        self.low[1], self.high[1] = floor[:, 1].max() - INTO_THE_WALL, ceiling[:, 1].min() + INTO_THE_WALL
+
+    def holds(self, triangles):
+        """Which `triangles` (N x 3 x 3) have a point in the room."""
+        near = ((triangles.max(1) >= self.low) & (triangles.min(1) <= self.high)).all(1)
+        found = np.zeros(len(triangles), bool)
+        for index in np.flatnonzero(near):
+            found[index] = self._reaches(triangles[index])
+        return found
+
+    def _reaches(self, corners):
+        for normal in self.planes:
+            beyond = corners @ normal[:3] + normal[3]
+            if (beyond > 0).all():
+                return False
+            if (beyond <= 0).all():
+                continue
+            kept = []
+            for (start, a), (end, b) in zip(zip(corners, beyond),
+                                            zip(np.roll(corners, -1, 0), np.roll(beyond, -1))):
+                if a <= 0:
+                    kept.append(start)
+                if (a <= 0) != (b <= 0):
+                    kept.append(start + (end - start) * a / (a - b))
+            corners = np.array(kept)
+        return True
+
+
+def walked_rooms(raw):
+    """The rooms of the walking model, each over a floor and under any ceiling near above it."""
+    doc, data = glb_chunks(raw, "walking model")
+    floors, ceilings = [], []
+    for node in doc["nodes"]:
+        group = floors if node.get("name") in FLOORS else ceilings if node.get("name") in CEILINGS else None
+        if group is None or "mesh" not in node:
+            continue
+        for primitive in doc["meshes"][node["mesh"]]["primitives"]:
+            points = accessor(doc, data, primitive["attributes"]["POSITION"], True).astype(float)
+            require(len(points) % CORNERS == 0, "a walking solid without eight corners")
+            group.extend(placed(points, node_matrix(node)).reshape(-1, CORNERS, 3))
+    rooms = []
+    for floor, ceiling in itertools.product(floors, ceilings):
+        height = ceiling[:, 1].min() - floor[:, 1].max()
+        apart = np.maximum(floor.min(0), ceiling.min(0)) >= np.minimum(floor.max(0), ceiling.max(0))
+        if 0 < height <= TALLEST_ROOM and not apart[[0, 2]].any():
+            rooms.append(Room(floor, ceiling))
+    require(rooms, "the walking model has no room")
+    return rooms
+
+
+def groups(triangles, rooms):
+    """For each triangle the group it goes into, or None where it stays."""
+    inside = np.zeros(len(triangles), bool)
+    for room in rooms:
+        inside[~inside] = room.holds(triangles[~inside])
+    behind_the_glass = triangles[:, :, 2].max(1) <= GLASS_SOUTH + INTO_THE_WALL
+    in_the_hall = triangles[:, :, 2].max(1) > HALL_NORTH
+    return {BEHIND_THE_GATE: inside & behind_the_glass & in_the_hall,
+            IN_THE_ROOMS: inside & ~in_the_hall}
+
+
+class Model:
+    """A GLB that grows at its end: what stands in it keeps its place."""
+
+    def __init__(self, raw, name):
+        self.doc, data = glb_chunks(raw, name)
+        self.before = data
+        self.added = bytearray(-len(data) % 4)
+
+    def _append(self, values, like, **changes):
+        view = dict(buffer=0, byteOffset=len(self.before) + len(self.added), byteLength=values.nbytes)
+        self.added += values.tobytes() + bytes(-values.nbytes % 4)
+        self.doc["bufferViews"].append(view)
+        new = {key: value for key, value in like.items() if key not in ("byteOffset", "min", "max")}
+        new.update(changes, bufferView=len(self.doc["bufferViews"]) - 1, count=len(values))
+        self.doc["accessors"].append(new)
+        return len(self.doc["accessors"]) - 1
+
+    def _values(self, index):
+        like = self.doc["accessors"][index]
+        view = self.doc["bufferViews"][like["bufferView"]]
+        kind, width = np.dtype(NUMBERS[like["componentType"]]), WIDTHS[like["type"]]
+        start = view.get("byteOffset", 0) + like.get("byteOffset", 0)
+        stride = view.get("byteStride", kind.itemsize * width)
+        return like, np.ndarray((like["count"], width), kind, self.before, start, (stride, kind.itemsize))
+
+    def part_of(self, primitive, order):
+        """`primitive` with only the corners in `order` (N x 3), which keep every value they have."""
+        used, renumbered = np.unique(order, return_inverse=True)
+        attributes = {}
+        for name, index in primitive["attributes"].items():
+            like, values = self._values(index)
+            values = values[used]
+            ends = {} if name != "POSITION" else dict(min=values.min(0).tolist(), max=values.max(0).tolist())
+            attributes[name] = self._append(values, like, **ends)
+        return dict(primitive, attributes=attributes, indices=self._numbers(renumbered))
+
+    def without_others(self, primitive, order):
+        """`primitive` with only the triangles in `order`. Its corners stay where they are in the file."""
+        return dict(primitive, indices=self._numbers(order))
+
+    def _numbers(self, order):
+        return self._append(order.reshape(-1, 1).astype("<u4"), {"type": "SCALAR"}, componentType=5125)
+
+    def order(self, primitive):
+        return self._values(primitive["indices"])[1].reshape(-1, 3).astype("<u4")
+
+    def positions(self, primitive):
+        return self._values(primitive["attributes"]["POSITION"])[1].astype(float)
+
+    def bytes(self):
+        binary = bytes(self.before) + bytes(self.added)
+        self.doc["buffers"][0]["byteLength"] = len(binary)
+        return glb(self.doc, binary)
+
+
+def glb(doc, binary):
+    text = json.dumps(doc, separators=(",", ":"), ensure_ascii=False).encode()
+    text += b" " * (-len(text) % 4)
+    binary += b"\0" * (-len(binary) % 4)
+    return (struct.pack("<4sIII4s", b"glTF", 2, 28 + len(text) + len(binary), len(text), b"JSON") + text
+            + struct.pack("<I4s", len(binary), b"BIN\0") + binary)
+
+
+def stays_with_the_front(material):
+    return material.startswith(KEPT_PREFIX) or material in KEPT
+
+
+def regroup(raw, name, translation, rooms):
+    """The part with its stone in the rooms under nodes of their own, and how many triangles moved."""
+    model = Model(raw, name)
+    doc = model.doc
+    require(not any(node.get("name", "").endswith((BEHIND_THE_GATE, IN_THE_ROOMS)) for node in doc["nodes"]),
+            f"{name} is already grouped")
+    above, matrices = nodes_above(doc), [node_matrix(node) for node in doc["nodes"]]
+    holders = [node.get("mesh") for node in doc["nodes"]]
+    moved = {}
+    for index in range(len(holders)):
+        mesh = holders[index]
+        if mesh is None:
+            continue
+        require(holders.count(mesh) == 1, f"{name}: two nodes share a mesh")
+        world = matrix_in_part(matrices, above, index)
+        staying, leaving = [], {BEHIND_THE_GATE: [], IN_THE_ROOMS: []}
+        for primitive in doc["meshes"][mesh]["primitives"]:
+            material = doc["materials"][primitive["material"]].get("name", "")
+            if stays_with_the_front(material):
+                staying.append(primitive)
+                continue
+            order = model.order(primitive)
+            triangles = placed(model.positions(primitive), world)[order] + translation
+            taken = groups(triangles, rooms)
+            for group, chosen in taken.items():
+                if chosen.any():
+                    leaving[group].append(model.part_of(primitive, order[chosen]))
+                    moved[group, material] = moved.get((group, material), 0) + int(chosen.sum())
+            left = ~np.logical_or.reduce(list(taken.values()))
+            if left.all():
+                staying.append(primitive)
+            elif left.any():
+                staying.append(model.without_others(primitive, order[left]))
+        require(staying, f"{name}: node {index} would be empty")
+        doc["meshes"][mesh]["primitives"] = staying
+        for group, primitives in leaving.items():
+            if primitives:
+                add_beside(doc, above, index, group, primitives)
+    return model.bytes() if moved else raw, moved
+
+
+def add_beside(doc, above, index, group, primitives):
+    """A node beside node `index`, placed like it, that holds `primitives`."""
+    node = {key: value for key, value in doc["nodes"][index].items() if key != "children"}
+    label = node.get("name", "") + group
+    doc["meshes"].append(dict(name=label, primitives=primitives))
+    doc["nodes"].append(dict(node, name=label, mesh=len(doc["meshes"]) - 1))
+    home = doc["nodes"][above[index]]["children"] if index in above else doc["scenes"][doc.get("scene", 0)]["nodes"]
+    home.append(len(doc["nodes"]) - 1)
+
+
+def write_new(path, raw):
+    """Never through a hard link into another city."""
+    fresh = path.with_name(path.name + ".new")
+    fresh.write_bytes(raw)
+    os.replace(fresh, path)
+
+
+def renew_books(city, files):
+    """The placement, the register and the sums name the new `files` (path in the city: bytes)."""
+    digests = {name: hashlib.sha256(raw).hexdigest() for name, raw in files.items()}
+    for book in (PLACEMENT, RC_REGISTER):
+        rows = decode(load(city / book))
+        for part in rows["parts"]:
+            name = "modules/detail/" + Path(part["detail"]["file"]).name
+            if name in files:
+                part["detail"].update(sha256=digests[name], bytes=len(files[name]))
+        raw = (json.dumps(rows, indent=2) + "\n").encode()
+        write_new(city / book, raw)
+        digests[book] = hashlib.sha256(raw).hexdigest()
+    lines = (city / SUMS).read_text().splitlines()
+    renewed = [f"{digests.get(name, digest)}  {name}" for digest, name in (line.split("  ", 1) for line in lines)]
+    write_new(city / SUMS, ("\n".join(renewed) + "\n").encode())
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("city", type=Path)
+    parser.add_argument("walking", type=Path)
+    parser.add_argument("--part", action="append", choices=PARTS)
+    args = parser.parse_args(argv)
+    city = args.city.resolve()
+    require("aetherfall" not in {folder.name for folder in city.parent.parents} | {city.parent.name},
+            f"{city} is an installed city: work on a copy")
+    rooms = walked_rooms(load(args.walking))
+    rows = {part["id"]: part for part in decode(load(city / PLACEMENT))["parts"]}
+    files = {}
+    for part in args.part or PARTS:
+        name = "modules/detail/" + Path(rows[part]["detail"]["file"]).name
+        old = load(city / name)
+        new, moved = regroup(old, name, np.array(rows[part]["translation"], float), rooms)
+        if moved:
+            files[name] = new
+        for (group, material), count in sorted(moved.items()):
+            print(f"{part}{group}: {count} of {material}")
+    for name, raw in files.items():
+        write_new(city / name, raw)
+    renew_books(city, files)
+
+
+if __name__ == "__main__":
+    main()
