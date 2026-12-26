@@ -243,8 +243,10 @@ mod tests {
 
     #[test]
     fn real_distance_and_turn_rate_do_not_depend_on_city_scale() {
-        let rules = WalkRules::trial();
-        assert_eq!(rules.scale.metres(1.), 3.);
+        let rules = WalkRules {
+            scale: PeopleScale::of(3.0),
+            ..WalkRules::trial()
+        };
         assert!((rules.body().height_m - 5.22).abs() < 1e-5);
         assert!((rules.limits().up_m - 1.05).abs() < 1e-5);
         let mut walker = Walker::default();
