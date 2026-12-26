@@ -345,6 +345,9 @@ fn describe_menu_rows(
             Some(menu) => {
                 let offered = shown.enabled;
                 let place = menu_row(menu.page(), dialog.rows.len(), row.row);
+                if place == MenuRow::Surrender && *state.get() == AppState::Home {
+                    continue;
+                }
                 menu_words(&pen, place, offered, quit)
             }
             None => match slot_window {

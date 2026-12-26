@@ -1,0 +1,240 @@
+use bevy::input::ButtonState::{Pressed, Released};
+use gt_settings::{Dialog, SettingsOpen};
+
+use super::*;
+use crate::{
+    home::{
+        driver::{ChosenMonth, HomeGame, HomeSpeed},
+        input::{ShelfTool, test_view},
+        live_home_app, live_home_app_with, reach_tick,
+        tests::stand_the_clock_at,
+        watch::WatchView,
+    },
+    tests::{Scratch, key, mouse, tap},
+};
+
+fn trial(scratch: &Scratch) -> (App, Entity) {
+    let mut app = live_home_app_with(scratch, &["--walk-trial"], |_| {});
+    stand_the_clock_at(&mut app, 2);
+    let window = test_view(&mut app);
+    let world = app.world_mut();
+    let y = world
+        .resource::<HomeLook>()
+        .table
+        .ground_height_m([3., 100.]);
+    let at = Vec3::new(3., y, 100.);
+    let (camera, eye) = world
+        .query_filtered::<(&Camera, &GlobalTransform), With<OrbitCamera>>()
+        .single(world)
+        .unwrap();
+    let point = camera.world_to_viewport(eye, at).unwrap();
+    let mut win = world.get_mut::<Window>(window).unwrap();
+    win.focused = true;
+    win.set_cursor_position(Some(point));
+    world.insert_resource(Square::flat(at));
+    (app, window)
+}
+
+fn begin(app: &mut App) -> Entity {
+    tap(app, KeyCode::KeyG);
+    mouse(app, MouseButton::Left, Pressed);
+    app.update();
+    let figure = app.world().resource::<OnFoot>().figure;
+    mouse(app, MouseButton::Left, Released);
+    app.update();
+    figure
+}
+
+fn view(app: &mut App) -> (Orbit, Transform) {
+    let world = app.world_mut();
+    let (camera, position) = world
+        .query::<(&OrbitCamera, &Transform)>()
+        .single(world)
+        .unwrap();
+    (camera.0, *position)
+}
+
+fn feet(app: &App) -> Vec3 {
+    app.world().resource::<OnFoot>().walker.feet
+}
+
+#[test]
+fn without_the_flag_there_is_no_button_and_no_system() {
+    let scratch = Scratch::new("foot-off");
+    let mut app = live_home_app(&scratch, |_| {});
+    stand_the_clock_at(&mut app, 2);
+    tap(&mut app, KeyCode::KeyG);
+    let world = app.world_mut();
+    assert!(!world.contains_resource::<Trial>());
+    assert_eq!(world.query::<&WalkButton>().iter(world).count(), 0);
+}
+
+#[test]
+fn a_click_on_paving_starts_and_g_ends_where_the_view_was() {
+    let scratch = Scratch::new("foot-start");
+    let (mut app, win) = trial(&scratch);
+    let saved = view(&mut app);
+    let figure = begin(&mut app);
+    assert!(feet(&app).xz().distance(Vec2::new(3., 100.)) < 0.25);
+    assert!(!app.world().get::<CursorOptions>(win).unwrap().visible);
+    assert_ne!(saved.0, view(&mut app).0);
+    tap(&mut app, KeyCode::KeyG);
+    assert_eq!(view(&mut app).0, saved.0);
+    assert!(app.world().get_entity(figure).is_err());
+    assert!(app.world().get::<CursorOptions>(win).unwrap().visible);
+}
+
+#[test]
+fn w_moves_the_figure_and_the_camera_in_the_same_update() {
+    let scratch = Scratch::new("foot-w");
+    let (mut app, _) = trial(&scratch);
+    let figure = begin(&mut app);
+    let before = feet(&app);
+    let camera = view(&mut app).1;
+    key(&mut app, KeyCode::KeyW, Pressed);
+    app.update();
+    let delta = feet(&app) - before;
+    assert!((delta.z + 0.21).abs() < 0.001);
+    assert_eq!(
+        app.world().get::<Transform>(figure).unwrap().translation,
+        feet(&app)
+    );
+    assert!((view(&mut app).1.translation - camera.translation).distance(delta) < 0.001);
+}
+
+#[test]
+fn lost_focus_stops_and_does_not_go_on_by_itself() {
+    let scratch = Scratch::new("foot-focus");
+    let (mut app, win) = trial(&scratch);
+    begin(&mut app);
+    key(&mut app, KeyCode::KeyW, Pressed);
+    app.update();
+    let at = feet(&app);
+    app.world_mut().get_mut::<Window>(win).unwrap().focused = false;
+    app.update();
+    assert!(app.world().get::<CursorOptions>(win).unwrap().visible);
+    app.world_mut().get_mut::<Window>(win).unwrap().focused = true;
+    app.update();
+    assert_eq!(at, feet(&app));
+    key(&mut app, KeyCode::KeyW, Released);
+    app.update();
+    tap(&mut app, KeyCode::KeyW);
+    assert_ne!(at, feet(&app));
+}
+
+#[test]
+fn pause_settings_and_a_dialog_hold_the_walker() {
+    let scratch = Scratch::new("foot-hold");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    let at = feet(&app);
+    app.insert_resource(SettingsOpen);
+    tap(&mut app, KeyCode::KeyW);
+    app.world_mut().remove_resource::<SettingsOpen>();
+    let dialog = app.world_mut().spawn(Dialog::default()).id();
+    tap(&mut app, KeyCode::KeyW);
+    app.world_mut().despawn(dialog);
+    tap(&mut app, KeyCode::Escape);
+    tap(&mut app, KeyCode::KeyW);
+    assert_eq!(feet(&app), at);
+    let world = app.world_mut();
+    assert!(
+        world
+            .query::<&Dialog>()
+            .iter(world)
+            .any(|menu| menu.rows.iter().any(|row| row.name == "Leave walk"))
+    );
+}
+
+#[test]
+fn the_month_runs_on_and_its_hash_is_that_of_a_month_without_a_walk() {
+    let scratch = Scratch::new("foot-hash");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    key(&mut app, KeyCode::KeyW, Pressed);
+    app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
+    reach_tick(&mut app, 202);
+    let mut reference = af_home::testkit::home();
+    af_home::testkit::start_day1(&mut reference);
+    af_home::testkit::run_to_tick(&mut reference, 202);
+    assert_eq!(
+        app.world().resource::<HomeGame>().sim.state_hash(),
+        reference.state_hash()
+    );
+}
+
+#[test]
+fn loading_a_month_ends_the_walk() {
+    let scratch = Scratch::new("foot-load");
+    let (mut app, win) = trial(&scratch);
+    let figure = begin(&mut app);
+    app.insert_resource(ChosenMonth::Read {
+        sim: Box::new(af_home::testkit::home()),
+        path: scratch.0.join("slot.ron"),
+    });
+    app.world_mut()
+        .resource_mut::<NextState<AppState>>()
+        .set(AppState::Home);
+    app.update();
+    assert!(!app.world().contains_resource::<OnFoot>());
+    assert!(app.world().get_entity(figure).is_err());
+    assert!(app.world().get::<CursorOptions>(win).unwrap().visible);
+}
+
+#[test]
+fn s_and_a_do_nothing_else_while_walking() {
+    let scratch = Scratch::new("foot-input");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    let at = feet(&app);
+    for code in [KeyCode::KeyS, KeyCode::KeyA, KeyCode::KeyB, KeyCode::KeyV] {
+        key(&mut app, code, Pressed);
+    }
+    app.update();
+    let after = feet(&app);
+    assert!(after.z > at.z && after.x < at.x);
+    assert!(app.world().resource::<HomeGame>().outbox.is_empty());
+    assert!(!app.world().resource::<ShelfTool>().0);
+    assert!(app.world().resource::<WatchView>().saved.is_none());
+}
+
+#[test]
+fn size_keys_change_the_sign_body_and_view_together() {
+    let scratch = Scratch::new("foot-size");
+    let (mut app, _) = trial(&scratch);
+    let figure = begin(&mut app);
+    let at = feet(&app);
+    let words = crate::home::texts::<SizeSign>(&mut app);
+    assert!(words[0].starts_with("1 m = 3.0 units · you are 1.74 m · a house door is 2.95 m high"));
+    key(&mut app, KeyCode::BracketRight, Pressed);
+    app.update();
+    assert_eq!(view(&mut app).0.distance, 16.25);
+    assert_eq!(
+        app.world().get::<Transform>(figure).unwrap().scale,
+        Vec3::splat(3.25)
+    );
+    tap(&mut app, KeyCode::KeyH);
+    assert!(crate::home::texts::<SizeSign>(&mut app)[0].contains("3.25 units · you are 2.30 m"));
+    assert_eq!(at, feet(&app));
+}
+
+#[test]
+fn the_walk_trial_is_only_for_live_home() {
+    use crate::args::parse;
+    assert!(parse(&["--walk-trial".into()]).unwrap().walk_trial);
+    assert!(parse(&["--walk-trial".into(), "--speed".into(), "2".into()]).is_err());
+    for other in ["--rock-city", "--skip-menu", "--bot"] {
+        assert!(parse(&[other.into(), "--walk-trial".into()]).is_err());
+    }
+}
+
+#[test]
+fn f9_frees_the_pointer_before_battle() {
+    let scratch = Scratch::new("foot-f9");
+    let (mut app, win) = trial(&scratch);
+    let figure = begin(&mut app);
+    tap(&mut app, KeyCode::F9);
+    assert!(!app.world().contains_resource::<OnFoot>());
+    assert!(app.world().get_entity(figure).is_err());
+    assert!(app.world().get::<CursorOptions>(win).unwrap().visible);
+}

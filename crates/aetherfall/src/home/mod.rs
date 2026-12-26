@@ -118,6 +118,7 @@ mod news_panel;
 #[cfg(test)]
 pub(crate) use news_panel::TestNewsCache;
 pub(crate) use news_panel::no_news_panel;
+pub(crate) mod on_foot;
 mod pick;
 #[allow(dead_code, reason = "a lead's word count is read by its tests only")]
 mod reading;
@@ -290,6 +291,9 @@ pub fn add_home(app: &mut App, flags: &Flags) -> bool {
         light::add_light(app);
         hud::add_hud(app);
         time_buttons::add_time_buttons(app);
+        if flags.walk_trial {
+            on_foot::add(app);
+        }
         audio::add_home_audio(app, flags);
         input::add_begin_key(app);
         if driver::writes_the_save(flags) {
@@ -339,6 +343,10 @@ pub fn add_home(app: &mut App, flags: &Flags) -> bool {
 /// which build the asset sources once.
 pub fn register_city_source(app: &mut App) {
     art::city::register_source(app);
+}
+
+pub fn register_figure_source(app: &mut App) {
+    on_foot::register_source(app);
 }
 
 pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
