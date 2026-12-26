@@ -29,14 +29,20 @@ one species has `close` bounds, each plant of such a species has its `close` ele
 no other plant has them, and `counts.close` counts those species alone. A release without it has
 none of the four.
 
+A release with a close tier may have a `middle` block: a species that has a close mesh may have
+one more form there, which the game draws at Ultra from where its close mesh gives way to
+`until_m` metres, and its detail mesh from there. The form has no plant rows and no counts of its
+own: it is placed as the detail mesh is.
+
 `SHA256SUMS`
     One `<64 lowercase hex>  <relative path>` line (sha256sum format; `*` before the path and a
     leading `./` are accepted) for every other file in the folder. Every listed file must exist
     and match; no file may be left out. Paths stay inside the folder.
-    The game refuses the release for a file that fails this, but for those of `species/close/`.
-    It reads a close mesh's file when Ultra is chosen, and a bad one costs its species the close
-    mesh alone; a file there that no species declares it ignores. This tool refuses either like
-    any other file, and a GLB of no species.
+    The game refuses the release for a file that fails this, but for those of `species/close/`
+    and `species/middle/`. It reads a close mesh's file when Ultra is chosen, and a bad one costs
+    its species the close mesh alone; a bad middle form's file costs its species that form alone;
+    a file in those folders that no species declares it ignores. This tool refuses each like any
+    other file, and a GLB of no species.
 
 `garden-layout.json`
     {
@@ -44,6 +50,7 @@ none of the four.
       "city": "<sha256 of the city release's register the plants were fitted to>",
       "tiers": ["detail", "distance"],      or ["close", "detail", "distance"]
       "species": {"<species>": {"<tier>": {"radius": r, "base": b, "height": h}}},
+      "middle": {"<species>": {"radius": r, "base": b, "height": h, "until_m": 140}},
       "counts": {"<tier>": {"<species>": n}},
       "plants": [{
         "id": "sky-0", "species": "cypress",
@@ -64,6 +71,8 @@ none of the four.
     - `species`: every species of the release, with the bounds of its mesh in each tier as the
       study's assemblies.json gives them: `radius` the largest horizontal distance from the
       mesh's Y axis, `base` its lowest Y and `height` its Y extent, all in mesh units.
+    - `middle` (optional): the species with a middle form, each with the bounds of that mesh and
+      `until_m`, a positive number of metres. Each key is a species with `close` bounds.
     - `counts`: per tier, how many plants use each species. Every plant carries detail and
       distance, so those counts are equal; the check catches a truncated or mixed file.
     - Per plant: `id` unique; `species` a key of `species`; `east` and `south` the root's place;
@@ -109,6 +118,10 @@ none of the four.
     Ultra, all of them before any close mesh, and a bad, missing or unlisted one costs every species
     its close mesh.
 
+`species/middle/<species>.glb`
+    The middle form of each species of `middle`, made as the other species files are. Its maps,
+    if it names any, are in `species/middle/maps/`. No other GLB may stand there.
+
 `far/<name>.glb`
     The meshes of the far shapes, any number to a file, each one primitive with POSITION from the
     shape's middle, NORMAL and COLOR_0 and nothing else: one kind of point for all. No image and no
@@ -152,6 +165,7 @@ from urllib.parse import unquote
 
 TIERS = ("detail", "distance")  # Every species and plant has these; the city has no others.
 CLOSE = "close"
+MIDDLE = "middle"  # A species' form between its close mesh and its detail mesh.
 SUMS = "SHA256SUMS"
 LAYOUT = "garden-layout.json"
 SUBTRACTIONS = "subtractions.json"
@@ -320,7 +334,7 @@ def check_map_folders(folder: Path, problems: list[str]) -> None:
     """A `maps/` beside species holds files only: the game takes every entry of the close
     meshes' one for a map, so even an empty folder there costs them. `check_listed_files` refuses
     a file without a line."""
-    for tier in (CLOSE, *TIERS):
+    for tier in (CLOSE, MIDDLE, *TIERS):
         maps = folder / "species" / tier / "maps"
         for entry in sorted(maps.iterdir()) if maps.is_dir() else ():
             if not entry.is_file():
@@ -392,6 +406,12 @@ def check_layout(folder: Path, layout, sums: dict[str, str], problems: list[str]
         problems.append(f"{where}: tiers are {layout.get('tiers')!r}, "
                         f"not {list(TIERS)} or {[CLOSE, *TIERS]}")
     species, with_close = check_species(folder, layout.get("species"), close_tier, sums, problems)
+    with_middle = check_middle(folder, layout.get(MIDDLE, {}), species, with_close, sums, problems)
+    if species:
+        meshes = ({(tier, name) for tier in TIERS for name in species}
+                  | {(CLOSE, name) for name in with_close}
+                  | {(MIDDLE, name) for name in with_middle})
+        check_no_other_mesh(folder, meshes, problems)
     tally = check_plants(layout.get("plants"), species, with_close, problems)
     lengths = check_shadows(folder, layout, sums, problems)
     check_counts(layout.get("counts"), tally, close_tier, problems)
@@ -400,9 +420,10 @@ def check_layout(folder: Path, layout, sums: dict[str, str], problems: list[str]
     shapes = check_far(folder, layout, species, problems)
     plants = sum(tally[TIERS[0]].values()) if tally else 0
     close = f"{len(with_close)} with a close mesh, " if close_tier else ""
+    middle = f"{len(with_middle)} with a middle form, " if with_middle else ""
     far = f"{shapes} far shapes, " if shapes else ""
     shadows = f"{lengths} shadow lengths, " if lengths else ""
-    return f"{plants} plants, {len(species)} species, {close}{far}{shadows}"
+    return f"{plants} plants, {len(species)} species, {close}{middle}{far}{shadows}"
 
 
 def check_shadows(folder: Path, layout: dict, sums: dict[str, str], problems: list[str]) -> int:
@@ -472,27 +493,57 @@ def check_species(folder: Path, species, close_tier: bool, sums: dict[str, str],
             check_species_tier(folder, name, tier, tiers, sums, problems)
     if close_tier and not with_close:
         problems.append(f"{LAYOUT}: tiers lists close and no species has a close mesh")
-    meshes = {(tier, name) for tier in TIERS for name in names} | {(CLOSE, name) for name in with_close}
+    return names, with_close
+
+
+def check_middle(folder: Path, forms, species: set[str], with_close: set[str],
+                 sums: dict[str, str], problems: list[str]) -> set[str]:
+    """The species that have a middle form: each is one with a close mesh."""
+    where = f"{LAYOUT}: {MIDDLE}"
+    if not isinstance(forms, dict):
+        problems.append(f"{where}: not an object")
+        return set()
+    names = set()
+    for name, form in forms.items():
+        if name not in species:
+            problems.append(f"{where}: {name!r} is not in the species list")
+            continue
+        names.add(name)
+        if name not in with_close:
+            problems.append(f"{where}: {name} has no close mesh")
+        check_bounds(form, f"{MIDDLE}: {name}", problems)
+        if not (isinstance(form, dict) and positive(form.get("until_m"))):
+            problems.append(f"{where}: {name} needs a positive until_m")
+        check_glb(folder, f"species/{MIDDLE}/{name}.glb", sums, problems)
+    return names
+
+
+def check_no_other_mesh(folder: Path, meshes: set[tuple[str, str]], problems: list[str]) -> None:
+    """`species/` holds the GLBs of `meshes`, each (folder, species), and no other."""
     for path in (folder / "species").rglob("*.glb") if (folder / "species").is_dir() else ():
         relative = path.relative_to(folder / "species")
         if len(relative.parts) != 2 or (relative.parts[0], relative.stem) not in meshes:
             problems.append(f"species/{relative.as_posix()}: no species of the layout")
-    return names, with_close
 
 
 def check_species_tier(folder: Path, name: str, tier: str, tiers, sums: dict[str, str],
                        problems: list[str]) -> None:
     bounds = tiers.get(tier) if isinstance(tiers, dict) else None
+    check_bounds(bounds, f"species: {name}.{tier}", problems)
+    check_glb(folder, f"species/{tier}/{name}.glb", sums, problems)
+
+
+def check_bounds(bounds, label: str, problems: list[str]) -> None:
+    """The bounds of one mesh, as the layout gives them at `label`."""
     if not isinstance(bounds, dict) or not (
         positive(bounds.get("radius"))
         and finite(bounds.get("base"))
         and positive(bounds.get("height"))
     ):
-        problems.append(f"{LAYOUT}: species: {name}.{tier} needs a positive radius and height and a base")
+        problems.append(f"{LAYOUT}: {label} needs a positive radius and height and a base")
     elif as_f32(bounds["base"]) < -as_f32(bounds["height"]):
-        problems.append(f"{LAYOUT}: species: {name}.{tier} lies wholly below its origin with a gap: "
+        problems.append(f"{LAYOUT}: {label} lies wholly below its origin with a gap: "
                         f"base {bounds['base']} is under -height {bounds['height']}")
-    check_glb(folder, f"species/{tier}/{name}.glb", sums, problems)
 
 
 def check_leaf_light(shares, species: set[str], problems: list[str]) -> None:
