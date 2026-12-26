@@ -1,13 +1,14 @@
 //! Where the parties stand at the ends of the city's ways: each in a berth of its own off every
 //! lane, so that two which stand never come closer than their bodies allow, and those who walk
 //! pass clear of them. A berth is a stop of its own that one party has at a time: the rule holds by
-//! where the berths are, and all a party has to do is not to choose a taken one.
+//! where the berths are, and all a party has to do is not to choose a taken one. The ground under a
+//! berth is level, so that nobody stands on a step.
 
 use std::iter;
 
 use super::{
     super::{BERTH_REACH_M, Berth, Block, Point, Stop, StopKind, Streets, distance, off_path_m},
-    Cell, envelope, supported,
+    Cell, cell_heights_cm, envelope, supported,
 };
 use crate::home::ground::StreetGrid;
 
@@ -19,6 +20,8 @@ const APART_M: f32 = BERTH_REACH_M * 2.0 + BETWEEN_PARTIES_M;
 const ROW_M: f32 = 3.4;
 const ROWS_BACK_M: [f32; 2] = [0.0, ROW_M];
 const ROUNDING_M: f32 = 1e-4;
+/// The most the walk map differs under a party that stands.
+const LEVEL_CM: i32 = 20;
 
 /// The end of a lane that no other lane goes on from.
 struct DeadEnd {
@@ -90,6 +93,7 @@ pub(super) fn stops_at_dead_ends(
             if is_apart(&stops, berth)
                 && is_off_the_lanes(streets, berth)
                 && carries(grid, north_west_m, [turn, berth.at], half_width_m)
+                && is_level(grid, north_west_m, berth.at)
             {
                 stops.push(Stop {
                     node: end.node,
@@ -119,6 +123,18 @@ fn is_off_the_lanes(streets: &Streets, berth: Berth) -> bool {
         .lanes
         .iter()
         .all(|lane| off_path_m(&lane.path, berth.at) >= off_middle_m)
+}
+
+/// Whether a party stands level at `at`.
+fn is_level(grid: &StreetGrid, north_west_m: Cell, at: Point) -> bool {
+    let under = Block { min: at, max: at }.grown([BERTH_REACH_M; 2]);
+    cell_heights_cm(grid, north_west_m, &[under]).is_some_and(|heights| {
+        let lowest = heights.values().min();
+        let highest = heights.values().max();
+        lowest
+            .zip(highest)
+            .is_some_and(|(low, high)| high - low <= LEVEL_CM)
+    })
 }
 
 /// Whether the walk map carries a party on its way in and in its berth.

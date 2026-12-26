@@ -265,6 +265,8 @@ pub struct Streets {
     /// Whether a party waits for its last member before each junction. It waits in its lane, so
     /// only lanes with room to pass a standing party may ask for it.
     pub halts_at_junctions: bool,
+    /// Whether a party sets off only when nobody on its way walks into a stranger.
+    pub parties_keep_apart: bool,
     /// The raised stair strips as `scene.rs` draws them.
     strips: Vec<Block>,
     /// Whether these ways climb the city's drawn great stair, whose steps the walk map rounds off.
@@ -325,6 +327,7 @@ impl Streets {
             lanes,
             stops,
             halts_at_junctions: true,
+            parties_keep_apart: false,
             strips: segments
                 .iter()
                 .map(|segment| Block::strip(segment, half_width_m))
@@ -783,7 +786,12 @@ pub fn off_path_m(path: &[Point], at: Point) -> f32 {
 fn nearest_on_leg(at: Point, a: Point, b: Point) -> Point {
     let run = [0, 1].map(|axis| b[axis] - a[axis]);
     let along = (at[0] - a[0]) * run[0] + (at[1] - a[1]) * run[1];
-    let fraction = along / (run[0] * run[0] + run[1] * run[1]);
+    let square_m = run[0] * run[0] + run[1] * run[1];
+    let fraction = if square_m > 0.0 {
+        along / square_m
+    } else {
+        0.0
+    };
     between(a, b, fraction.clamp(0.0, 1.0))
 }
 
@@ -838,6 +846,11 @@ mod tests {
                 is_near(start, a) && is_near(end, b) || is_near(start, b) && is_near(end, a)
             })
             .unwrap_or_else(|| panic!("no lane from {a:?} to {b:?}"))
+    }
+
+    #[test]
+    fn a_path_that_goes_nowhere_is_as_far_as_its_point() {
+        assert_near(off_path_m(&[[1.0, 0.0], [1.0, 0.0]], [0.0, 0.0]), 1.0);
     }
 
     #[test]

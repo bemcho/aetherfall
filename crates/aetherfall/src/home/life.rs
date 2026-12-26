@@ -3,11 +3,18 @@
 //! from a walker's or a group's number and its trip's, so a visit always replays the same way. The
 //! planning is plain data; `walkers.rs` shows it.
 
+#[path = "walkers/apart.rs"]
+mod apart;
+
 use std::{collections::BTreeSet, error::Error, f32::consts::TAU, fmt};
 
-use bevy::prelude::{Component, Resource};
+use bevy::prelude::{Component, Resource, warn};
 use serde::Deserialize;
 
+use self::apart::{
+    FIRST_TRIPS_LOOKED_AT, Looked, MOST_WAITS, Outing, TRIPS_LOOKED_AT, WAIT_S, contact_s,
+    least_contact,
+};
 use super::figures::{Kind, ResidentRules};
 use crate::home::{
     crowd::{Point, Route, Stop, StopKind, Streets, between, distance, map_point, path_length_m},
@@ -297,6 +304,8 @@ enum Topic {
     Speaker,
     // 30 and 31 drew builds. The figures came after every other draw, so no earlier draw moved.
     Figure = 32,
+    /// The trips a party looks at when the one it drew first would meet somebody.
+    Retry,
 }
 
 /// One value of the integer hash every choice comes from. It has no state to carry: the same
@@ -315,6 +324,14 @@ impl Draw {
 
     fn nth(self, number: u64) -> Self {
         Self(splitmix(self.0 ^ number))
+    }
+
+    /// This draw for the trip looked at as number `look`, the first being 0.
+    fn retried(self, look: u64) -> Self {
+        match look {
+            0 => self,
+            _ => self.on(Topic::Retry).nth(look),
+        }
     }
 
     /// From 0 up to 1.
@@ -772,6 +789,28 @@ impl Town {
         Some(self.spots[index])
     }
 
+    /// For how many seconds from `from_s` somebody of `outing` meets somebody of `others`. None
+    /// on ways whose parties need not keep apart.
+    fn contact_s<'a>(
+        &self,
+        outing: Outing,
+        others: impl Iterator<Item = &'a Party>,
+        from_s: f32,
+    ) -> f32 {
+        if !self.streets.parties_keep_apart {
+            return 0.0;
+        }
+        others
+            .map(|other| {
+                let other = Outing {
+                    band: &other.band,
+                    trip: &other.trip,
+                };
+                contact_s(self, [outing, other], from_s)
+            })
+            .sum()
+    }
+
     /// Whether one party at a time has `stop`.
     fn is_one_partys(&self, stop: usize) -> bool {
         self.streets.stops[stop].berth.is_some()
@@ -1027,63 +1066,18 @@ impl Band {
             spot,
         }
     }
-}
 
-struct Party {
-    band: Band,
-    trip: Trip,
-}
-
-impl Party {
-    /// The party already on its way at 0 on the walk clock, somewhere in its first trip, to a
-    /// stop that is not in `taken`. One that comes from a berth has all left it by then. None when
-    /// there is no stop for it.
-    fn new(town: &Town, band: Band, taken: &BTreeSet<usize>) -> Option<Self> {
-        let home = town.choose_stop(band.draw.on(Topic::Home), |_, stop| town.pull(stop))?;
-        let mut trip = Planner { town, band: &band }.plan(0, home, 0.0, taken)?;
-        let left_s = if town.is_one_partys(home) {
-            trip.all_left_s()
-        } else {
-            0.0
-        };
-        let under_way_s = left_s + (trip.ends_s - left_s) * band.draw.on(Topic::HeadStart).unit();
-        trip.departs_s = -under_way_s;
-        Some(Self { band, trip })
-    }
-
-    fn moment(&self, town: &Town, seat: usize, clock_s: f32) -> Moment {
-        let trip = &self.trip;
-        let pose = self.pose(town, seat, clock_s - trip.departs_s);
-        let lasts_s = pose.ends_s - pose.starts_s;
-        let passed_s = clock_s - trip.departs_s - pose.starts_s;
-        Moment {
-            at: pose.at,
-            facing: pose.facing,
-            state: LifeState {
-                activity: pose.activity,
-                phase: (passed_s / lasts_s).clamp(0.0, 1.0),
-                speed_mps: pose.speed_m_s,
-                talk: self.talk(&town.rules.talk, seat, clock_s),
-                side: trip.slots[seat].side,
-                started_s: trip.departs_s + pose.starts_s,
-                ends_s: trip.departs_s + pose.ends_s,
-            },
-        }
-    }
-
-    fn pose(&self, town: &Town, seat: usize, at_s: f32) -> Pose {
-        let trip = &self.trip;
+    fn pose(&self, town: &Town, trip: &Trip, seat: usize, at_s: f32) -> Pose {
         if let Some(stage) = trip.stages.iter().find(|stage| at_s < stage.ends_s) {
-            return self.stage_pose(stage, seat, at_s);
+            return Self::stage_pose(trip, stage, seat, at_s);
         }
-        if trip.activity == Activity::Play && self.band.companions[seat].plays {
-            return self.play_pose(town, seat, at_s);
+        if trip.activity == Activity::Play && self.companions[seat].plays {
+            return self.play_pose(town, trip, seat, at_s);
         }
-        self.standing_pose(seat)
+        self.standing_pose(trip, seat)
     }
 
-    fn stage_pose(&self, stage: &Stage, seat: usize, at_s: f32) -> Pose {
-        let trip = &self.trip;
+    fn stage_pose(trip: &Trip, stage: &Stage, seat: usize, at_s: f32) -> Pose {
         let arrives_s = stage.arrives_s[seat];
         let pace_m_s = (stage.to_m - stage.from_m) / (arrives_s - stage.starts_s);
         let front_m = stage.from_m + pace_m_s * (at_s.min(arrives_s) - stage.starts_s);
@@ -1113,9 +1107,8 @@ impl Party {
     }
 
     /// In the ring, facing the companions. Someone alone faces the way they came.
-    fn standing_pose(&self, seat: usize) -> Pose {
-        let trip = &self.trip;
-        let at = self.band.ring.seat_at(trip.centre, seat);
+    fn standing_pose(&self, trip: &Trip, seat: usize) -> Pose {
+        let at = self.ring.seat_at(trip.centre, seat);
         let (_, way_ahead) = trip.route.at(trip.route.length_m(), 0.0);
         let activity = match trip.activity {
             Activity::Play => Activity::Stand,
@@ -1133,8 +1126,7 @@ impl Party {
 
     /// The players run out from the ring to the play circle, chase each other round it in whole
     /// laps, and run back to their seats.
-    fn play_pose(&self, town: &Town, seat: usize, at_s: f32) -> Pose {
-        let trip = &self.trip;
+    fn play_pose(&self, town: &Town, trip: &Trip, seat: usize, at_s: f32) -> Pose {
         let lasts_s = trip.ends_s - trip.closed_s;
         let run_s = lasts_s * PLAY_RUN_SHARE;
         let chase_s = lasts_s - run_s * 2.0;
@@ -1148,13 +1140,12 @@ impl Party {
         let played_s = at_s - trip.closed_s;
         let out = (played_s / run_s).min((lasts_s - played_s) / run_s);
         let chased = ((played_s - run_s) / chase_s).clamp(0.0, 1.0);
-        let radius_m =
-            self.band.ring.radius_m + (circle_m - self.band.ring.radius_m) * out.clamp(0.0, 1.0);
-        let angle = self.band.ring.angle(seat) + turn * chased;
+        let radius_m = self.ring.radius_m + (circle_m - self.ring.radius_m) * out.clamp(0.0, 1.0);
+        let angle = self.ring.angle(seat) + turn * chased;
         let outward = around([0.0, 0.0], 1.0, angle);
         let (facing, speed_m_s) = if out < 1.0 {
             let is_running_out = played_s < run_s;
-            let speed_m_s = (circle_m - self.band.ring.radius_m).abs() / run_s;
+            let speed_m_s = (circle_m - self.ring.radius_m).abs() / run_s;
             let facing = if is_running_out {
                 outward
             } else {
@@ -1172,6 +1163,68 @@ impl Party {
             speed_m_s,
             starts_s: trip.closed_s,
             ends_s: trip.ends_s,
+        }
+    }
+}
+
+struct Party {
+    band: Band,
+    trip: Trip,
+    /// How often in a row it has waited for a trip on which it meets nobody.
+    waited: u64,
+}
+
+impl Party {
+    /// The first trip of a party, to a stop that is not in `taken`: of the trips it looks at,
+    /// one that meets none of `others`, or else the one with the shortest contact. None when there
+    /// is no stop for it.
+    fn choose_first_trip(
+        town: &Town,
+        band: &Band,
+        others: &[Self],
+        taken: &BTreeSet<usize>,
+    ) -> Option<Looked> {
+        let trips =
+            (0..FIRST_TRIPS_LOOKED_AT).map(|look| Self::first_trip(town, band, look, taken));
+        least_contact(trips, |trip| {
+            let outing = Outing { band, trip };
+            town.contact_s(outing, others.iter(), 0.0)
+        })
+    }
+
+    /// A first trip that the party is somewhere in at 0 on the walk clock. One that comes from a
+    /// berth has all left it by then.
+    fn first_trip(town: &Town, band: &Band, look: u64, taken: &BTreeSet<usize>) -> Option<Trip> {
+        let home = band.draw.on(Topic::Home).retried(look);
+        let home = town.choose_stop(home, |_, stop| town.pull(stop))?;
+        let mut trip = Planner { town, band }.plan(0, look, home, 0.0, taken)?;
+        let left_s = if town.is_one_partys(home) {
+            trip.all_left_s()
+        } else {
+            0.0
+        };
+        let head_start = band.draw.on(Topic::HeadStart).retried(look).unit();
+        trip.departs_s = -(left_s + (trip.ends_s - left_s) * head_start);
+        Some(trip)
+    }
+
+    fn moment(&self, town: &Town, seat: usize, clock_s: f32) -> Moment {
+        let trip = &self.trip;
+        let pose = self.band.pose(town, trip, seat, clock_s - trip.departs_s);
+        let lasts_s = pose.ends_s - pose.starts_s;
+        let passed_s = clock_s - trip.departs_s - pose.starts_s;
+        Moment {
+            at: pose.at,
+            facing: pose.facing,
+            state: LifeState {
+                activity: pose.activity,
+                phase: (passed_s / lasts_s).clamp(0.0, 1.0),
+                speed_mps: pose.speed_m_s,
+                talk: self.talk(&town.rules.talk, seat, clock_s),
+                side: trip.slots[seat].side,
+                started_s: trip.departs_s + pose.starts_s,
+                ends_s: trip.departs_s + pose.ends_s,
+            },
         }
     }
 
@@ -1236,16 +1289,17 @@ struct Planner<'a> {
 }
 
 impl Planner<'_> {
-    /// Trip `number`, from the stop `from` at `departs_s` on the walk clock, to a stop that is
-    /// not in `taken`. None when every other stop is.
+    /// Trip `number` as looked at for the time `look`, from the stop `from` at `departs_s` on the
+    /// walk clock, to a stop that is not in `taken`. None when every other stop is.
     fn plan(
         &self,
         number: u64,
+        look: u64,
         from: usize,
         departs_s: f32,
         taken: &BTreeSet<usize>,
     ) -> Option<Trip> {
-        let draw = self.band.draw.on(Topic::Trip).nth(number);
+        let draw = self.band.draw.on(Topic::Trip).nth(number).retried(look);
         let (destination, route, junctions_m) = self.route(draw, from, taken)?;
         let slots = self.slots(draw);
         let centre = self.standing_point(destination);
@@ -1473,6 +1527,8 @@ pub struct StreetLife {
     parties: Vec<Party>,
     /// Each resident's party and its place among the companions.
     seats: Vec<(usize, usize)>,
+    /// The trips taken although somebody on them meets a stranger.
+    trips_in_contact: u32,
 }
 
 impl StreetLife {
@@ -1496,12 +1552,14 @@ impl StreetLife {
                 residents: Vec::new(),
                 parties: Vec::new(),
                 seats: Vec::new(),
+                trips_in_contact: 0,
             });
         }
         let (residents, lists) = Census::take(residents, &table.walkers.life).into_town(residents);
         let mut seats = vec![(0, 0); residents.len()];
         let mut parties = Vec::with_capacity(lists.len());
         let mut taken = BTreeSet::new();
+        let mut trips_in_contact = 0;
         for (index, list) in lists.iter().enumerate() {
             let members: Vec<usize> = list.people.iter().chain(&list.dogs).copied().collect();
             for (seat, &member) in members.iter().enumerate() {
@@ -1513,20 +1571,30 @@ impl StreetLife {
                 .collect();
             let spot = town.spot_of(index);
             let band = Band::of(&walkers, spot, town.rules.ring_room_m());
-            let party = Party::new(&town, band, &taken).ok_or(NoStopLeft {
-                parties: lists.len(),
-                stops: town.streets.stops.len(),
-            })?;
-            if town.is_one_partys(party.trip.destination) {
-                taken.insert(party.trip.destination);
+            let Looked { contact_s, trip } =
+                Party::choose_first_trip(&town, &band, &parties, &taken).ok_or(NoStopLeft {
+                    parties: lists.len(),
+                    stops: town.streets.stops.len(),
+                })?;
+            if contact_s > 0.0 {
+                trips_in_contact += 1;
+                warn!("Home life: party {index} starts {contact_s:.1} s into a stranger");
             }
-            parties.push(party);
+            if town.is_one_partys(trip.destination) {
+                taken.insert(trip.destination);
+            }
+            parties.push(Party {
+                band,
+                trip,
+                waited: 0,
+            });
         }
         Ok(Self {
             town,
             residents,
             parties,
             seats,
+            trips_in_contact,
         })
     }
 
@@ -1569,21 +1637,59 @@ impl StreetLife {
             .map(|(index, _)| index)
     }
 
-    /// Sends the party numbered `index` on its next trip, or lets it stay a little longer when
-    /// every other stop it could go to is taken.
+    /// Sends the party numbered `index` on its next trip, one that meets nobody. When the trips
+    /// it looks at all do, it waits and looks again, and after `MOST_WAITS` waits it takes the one
+    /// with the shortest contact. It stays a little longer when every other stop is taken.
     fn go_on(&mut self, index: usize) {
         let over_s = self.parties[index].trip.over_s();
         let taken = self.taken_stops(index, over_s);
-        let party = &mut self.parties[index];
+        let party = &self.parties[index];
         let planner = Planner {
             town: &self.town,
             band: &party.band,
         };
         let (number, from) = (party.trip.number + 1, party.trip.destination);
-        match planner.plan(number, from, over_s, &taken) {
-            Some(trip) => party.trip = trip,
+        let first_look = party.waited * TRIPS_LOOKED_AT;
+        let trips = (first_look..first_look + TRIPS_LOOKED_AT)
+            .map(|look| planner.plan(number, look, from, over_s, &taken));
+        let looked = least_contact(trips, |trip| self.contact_on(index, trip, over_s));
+        let party = &mut self.parties[index];
+        match looked {
+            Some(Looked { contact_s, trip }) if contact_s <= 0.0 || party.waited == MOST_WAITS => {
+                if contact_s > 0.0 {
+                    self.trips_in_contact += 1;
+                    warn!(
+                        "Home life: party {index} sets off {contact_s:.1} s into a stranger, \
+                         {} such trips so far",
+                        self.trips_in_contact
+                    );
+                }
+                party.trip = trip;
+                party.waited = 0;
+            }
+            Some(_) => {
+                party.trip.ends_s += WAIT_S;
+                party.waited += 1;
+            }
             None => party.trip.ends_s += STAY_ON_S,
         }
+    }
+
+    /// For how long from `from_s` the party numbered `index` would meet others on `trip`.
+    fn contact_on(&self, index: usize, trip: &Trip, from_s: f32) -> f32 {
+        let outing = Outing {
+            band: &self.parties[index].band,
+            trip,
+        };
+        let others = self.parties.iter().enumerate();
+        let others = others.filter_map(|(other, party)| (other != index).then_some(party));
+        self.town.contact_s(outing, others, from_s)
+    }
+
+    /// The trips taken so far although somebody on them meets a stranger.
+    #[cfg(test)]
+    pub(in crate::home) fn trips_in_contact(&self) -> u32 {
+        self.trips_in_contact
     }
 
     /// The stops that parties other than the one numbered `index` have to themselves at `at_s`:
@@ -1721,7 +1827,7 @@ pub(in crate::home) fn check_party_schedule(
             town: &town,
             band: &band,
         }
-        .plan(0, from, 0.0, &BTreeSet::new())
+        .plan(0, 0, from, 0.0, &BTreeSet::new())
         .expect("the other end");
         assert_eq!(trip.destination, 1 - from);
         assert_eq!(trip.centre, *points.last().unwrap());
@@ -1745,7 +1851,11 @@ pub(in crate::home) fn check_party_schedule(
             "junction pauses from {from}: expected {pauses:?}, got {actual:?}"
         );
         assert!(matches!(trip.activity, Activity::Stand | Activity::Greet));
-        let party = Party { band, trip };
+        let party = Party {
+            band,
+            trip,
+            waited: 0,
+        };
         for seat in 0..walkers.len() {
             party.check_schedule(&town, seat, &points, &expected, &supported);
         }

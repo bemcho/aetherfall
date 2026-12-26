@@ -31,7 +31,8 @@ const MAIN_STAIR: Run = [[3, 146], [3, 340]];
 const MAIN_STAIR_WIDTH_M: i32 = 6;
 /// The free square reaches from about east -54 to 60 and south 46 to 126. One run crosses it and
 /// goes on up the stair, two more cross it north to south and three east to west. Three short runs
-/// cross the stair on its landings. Parties wait in berths at the ends.
+/// cross the stair on its landings; they end 4 and 5 m from its middle, so that the place past each
+/// end lies on the landing too. Parties wait in berths at the ends.
 const CITY_RUNS: [Run; 9] = [
     [[3, 48], [3, 340]],
     [[-36, 48], [-36, 126]],
@@ -39,9 +40,9 @@ const CITY_RUNS: [Run; 9] = [
     [[-44, 56], [50, 56]],
     [[-50, 96], [56, 96]],
     [[-50, 124], [56, 124]],
-    [[-6, 184], [10, 184]],
-    [[-6, 229], [10, 229]],
-    [[-6, 274], [10, 274]],
+    [[-2, 184], [7, 184]],
+    [[-2, 229], [7, 229]],
+    [[-2, 274], [7, 274]],
 ];
 
 /// Why the residents have no ways to walk.
@@ -88,23 +89,9 @@ impl std::error::Error for WaysError {}
 /// Use the same north-west corner as StreetGrid::new. Subtract it in f32 before
 /// flooring either limit, since the subtraction can round onto the next cell.
 fn supported(grid: &StreetGrid, north_west_m: Cell, boxes: &[Block]) -> bool {
-    let origin = map_point(north_west_m);
-    let cell = |p: Point| [0, 1].map(|i| (p[i] - origin[i]).floor() as i32);
-    let mut heights = BTreeMap::new();
-    for block in boxes {
-        let [west, north] = cell(block.min);
-        let [east, south] = cell(block.max);
-        for z in north..=south {
-            for x in west..=east {
-                let at = [origin[0] + x as f32, origin[1] + z as f32];
-                let Some(m) = grid.street_height_m(at) else {
-                    return false;
-                };
-                // The export is signed centimetres. Recover them before subtracting.
-                heights.insert([x, z], (m * 100.0).round() as i32);
-            }
-        }
-    }
+    let Some(heights) = cell_heights_cm(grid, north_west_m, boxes) else {
+        return false;
+    };
     heights.iter().all(|(&[x, z], &cm)| {
         [[1, 0], [-1, 1], [0, 1], [1, 1]]
             .into_iter()
@@ -114,6 +101,30 @@ fn supported(grid: &StreetGrid, north_west_m: Cell, boxes: &[Block]) -> bool {
                     .is_none_or(|&other| cm.abs_diff(other) <= MAX_STEP_CM)
             })
     })
+}
+
+/// The height of every cell of the walk map under `boxes`, or none where one has no ground.
+fn cell_heights_cm(
+    grid: &StreetGrid,
+    north_west_m: Cell,
+    boxes: &[Block],
+) -> Option<BTreeMap<Cell, i32>> {
+    let origin = map_point(north_west_m);
+    let cell = |p: Point| [0, 1].map(|i| (p[i] - origin[i]).floor() as i32);
+    let mut heights = BTreeMap::new();
+    for block in boxes {
+        let [west, north] = cell(block.min);
+        let [east, south] = cell(block.max);
+        for z in north..=south {
+            for x in west..=east {
+                let at = [origin[0] + x as f32, origin[1] + z as f32];
+                let m = grid.street_height_m(at)?;
+                // The export is signed centimetres. Recover them before subtracting.
+                heights.insert([x, z], (m * 100.0).round() as i32);
+            }
+        }
+    }
+    Some(heights)
 }
 
 fn envelope(a: Block, b: Block) -> Block {
@@ -396,6 +407,7 @@ fn proven_ways(grid: &StreetGrid, origin: Cell, runs: &[Run]) -> Result<Streets,
     }
     // A party that waited before a junction would stand in the way of those who walk past.
     streets.halts_at_junctions = false;
+    streets.parties_keep_apart = true;
     Ok(streets)
 }
 
@@ -418,6 +430,7 @@ fn lanes(grid: &StreetGrid, origin: Cell, runs: &[Run], half_width_m: f32) -> Op
         lanes,
         stops: Vec::new(),
         halts_at_junctions: true,
+        parties_keep_apart: false,
         strips: Vec::new(), // Grid heights replace the old raised strips.
         climbs_the_drawn_stair: false,
     })
@@ -578,13 +591,18 @@ mod tests {
 
     /// A flat map under the city's runs, but for the cells `is_missing` picks.
     pub(super) fn square_map(is_missing: impl Fn(Cell) -> bool) -> (StreetGrid, Cell) {
+        square_map_of(|cell| (!is_missing(cell)).then_some(0.0))
+    }
+
+    /// A map under the city's runs with the height `height` gives each cell.
+    fn square_map_of(height: impl Fn(Cell) -> Option<f32>) -> (StreetGrid, Cell) {
         const WEST: i32 = -60;
         const NORTH: i32 = 40;
         const WIDTH: i32 = 125;
         const DEPTH: i32 = 310;
         let cells: Vec<_> = (0..WIDTH * DEPTH)
             .map(|i| [WEST + i % WIDTH, NORTH + i / WIDTH])
-            .map(|cell| (!is_missing(cell)).then_some(0.0))
+            .map(height)
             .collect();
         let grid = StreetGrid::new([WEST, NORTH], WIDTH as usize, &cells).unwrap();
         (grid, [WEST, NORTH])
@@ -676,11 +694,30 @@ mod tests {
     #[test]
     fn a_run_without_ground_fails_the_whole_network_and_is_named() {
         // In the middle of the run across the stair at 229, clear of every other run.
-        let landing = city_ways(|cell| cell == [8, 229]);
-        assert_eq!(landing.err(), Some(WaysError::Run([[-6, 229], [10, 229]])));
+        let landing = city_ways(|cell| cell == [6, 229]);
+        assert_eq!(landing.err(), Some(WaysError::Run([[-2, 229], [7, 229]])));
         // Under the western run across the square.
         let square = city_ways(|cell| cell == [-36, 80]);
         assert_eq!(square.err(), Some(WaysError::Run([[-36, 48], [-36, 126]])));
+    }
+
+    #[test]
+    fn no_party_stands_where_the_ground_under_it_is_not_level() {
+        // The place past the north end of the run up the stair.
+        let past = [3.0, 44.6];
+        let is_a_stop = |streets: &Streets| {
+            let mut berths = streets.stops.iter().filter_map(|stop| stop.berth);
+            berths.any(|berth| distance(berth.at, past) < 0.01)
+        };
+        for (step_m, stands) in [(0.2, true), (0.21, false)] {
+            // One cell under that place, outside every run.
+            let (grid, origin) = square_map_of(|cell| {
+                let height_m = if cell == [4, 44] { step_m } else { 0.0 };
+                Some(height_m)
+            });
+            let streets = proven_ways(&grid, origin, &CITY_RUNS).unwrap();
+            assert_eq!(is_a_stop(&streets), stands, "a step of {step_m} m");
+        }
     }
 
     #[test]
