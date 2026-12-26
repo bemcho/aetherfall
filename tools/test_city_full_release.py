@@ -4306,7 +4306,7 @@ class PiecesWithLevels(PieceRules, PiecesCity):
     def test_the_real_parts_are_as_many_as_their_makers_say(self):
         """The counts that the other tests make small."""
         self.assertEqual({part: dict(kind.counts) for part, kind in self.real_kinds.items()}, {
-            "flight-steps": {"step": 154, "walked": 15, "post": 66, "bars": 60, "rail": 60},
+            "flight-steps": {"step": 154, "walked": 18, "post": 66, "bars": 60, "rail": 60},
             "city-lamps": {"street": 202, "head": 52, "bridge": 10},
             "stair-rails": {"post": 124, "bars": 109, "rail": 109},
             "side-rails": {"bay": 253, "end": 50},
@@ -4314,6 +4314,21 @@ class PiecesWithLevels(PieceRules, PiecesCity):
             "roof-garden": {"stud": 287, "kerb": 27, "strip": 27, "soil": 27, "moss": 27,
                             "parapet": 15, "seat": 12, "hatch": 1, "paving": 1},
             "great-doors": {"great-door": 76, "city-lamp-wall": 76, "lift-leaf": 8}})
+
+    def test_the_stair_may_lack_only_the_stones_behind_its_top_steps(self):
+        """The installed R12 has 15 worn strips, R13 one more a flight. No other number passes, and
+        no other kind has two."""
+        stair = self.real_kinds["flight-steps"]
+        for walked in (15, 18):
+            with self.subTest(walked=walked):
+                release.require_counts({**stair.counts, "walked": walked}, stair, "the stair")
+        for kind, count in (("walked", 14), ("walked", 16), ("walked", 19), ("walked", 0),
+                            ("step", 153), ("step", 155)):
+            with self.subTest(kind=kind, count=count), \
+                    self.assertRaisesRegex(ValueError, f"{count} times piece of the stair {kind}"):
+                release.require_counts({**stair.counts, kind: count}, stair, "the stair")
+        self.assertEqual([part for part, kind in self.real_kinds.items() if kind.earlier_counts],
+                         ["flight-steps"])
 
     def test_no_form_or_release_before_r10_holds_pieces_with_levels(self):
         for version in (release.original(), release.R6_KTX2, release.R7_KTX2, release.R8_KTX2,

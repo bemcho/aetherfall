@@ -1359,6 +1359,12 @@ class LevelledKind(NamedTuple):
     turned: frozenset = frozenset()       # the kinds whose pieces may be turned upright
     without_far: frozenset = frozenset()  # the kinds that are not drawn far away
     without_place: frozenset = frozenset()  # the kinds of one piece, whose name tells no place
+    earlier_counts: Mapping = MappingProxyType({})  # by kind, how many the cities before had
+
+    def counts_of(self, shape):
+        """How many pieces of the kind `shape` a city may have, the newest city's number first."""
+        now = self.counts[shape]
+        return [now, *{self.earlier_counts.get(shape, now)} - {now}]
 
     def levels_of(self, shape, tier):
         """The levels a piece of the kind `shape` has in `tier`."""
@@ -1367,7 +1373,10 @@ class LevelledKind(NamedTuple):
 
 
 PIECES_APART_M = 0.01  # Nearer than this, two pieces of one kind are one piece laid twice.
-STEP_COUNTS = {"step": 154, "walked": 15, "post": 66, "bars": 60, "rail": 60}
+# R13 closes the crack behind the top step of each of the three flights with a row of stones, one more
+# worn strip a flight. The cities up to R12 do not have it.
+STEP_COUNTS = {"step": 154, "walked": 18, "post": 66, "bars": 60, "rail": 60}
+STEP_COUNTS_TO_R12 = {"walked": 15}
 RAIL_COUNTS = {"post": 124, "bars": 109, "rail": 109}
 # A bay is the bars and the rail with the post before them, an end the last post of a run. Where runs
 # meet, one post serves both.
@@ -1391,7 +1400,7 @@ def stone_kind(noun, counts, **more):
 
 
 LEVELLED_KINDS = MappingProxyType({
-    STEP_PART: stone_kind("piece of the stair", STEP_COUNTS),
+    STEP_PART: stone_kind("piece of the stair", STEP_COUNTS, earlier_counts=STEP_COUNTS_TO_R12),
     RAIL_PART: stone_kind("piece of the stairs' rails", RAIL_COUNTS,
                           turned=frozenset(RAIL_COUNTS)),
     SIDE_RAIL_PART: stone_kind("piece of the side stairs' rails", SIDE_RAIL_COUNTS,
@@ -1466,14 +1475,20 @@ def require_own_places(stands, kind):
                 f"{kind.noun} {shape}-{other}: stands at the place of {one}")
 
 
+def require_counts(found, kind, name):
+    """As many pieces of each kind as the newest city has, or as the cities before had."""
+    for shape in kind.counts:
+        counts = kind.counts_of(shape)
+        require(found[shape] in counts, f"{found[shape]} times {kind.noun} {shape}, "
+                                        f"not {' or '.join(map(str, counts))}: {name}")
+
+
 def levelled_boxes(doc, name, kind):
     """The form of a part of pieces with levels: every piece whole, and every mesh placed."""
     tier = "detail" if "/detail/" in name else "distance"
     distances, stands = levelled_pieces(doc, kind)
     found = Counter(shape for shape, _ in distances)
-    for shape, count in kind.counts.items():
-        require(found[shape] == count,
-                f"{found[shape]} times {kind.noun} {shape}, not {count}: {name}")
+    require_counts(found, kind, name)
     require_own_places(stands, kind)
     for (shape, place), held in distances.items():
         wanted = kind.levels_of(shape, tier)
