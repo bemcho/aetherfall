@@ -353,6 +353,11 @@ LEVEL_FAMILIES = MappingProxyType({
     "house-front-": ONE_LEVEL_EACH,
     "arcade-bay-": ONE_LEVEL_EACH,
     "vault-compass-": ONE_LEVEL_EACH,
+    "greenhouse-": {**{f"{piece}-{distance}": distance for distance in DISTANCES
+                       for piece in ("column", "corner-post", "door", "finial", "lamp", "rib",
+                                     "stair-post")},
+                    **dict.fromkeys(("bars-all", "beams-all", "glass-all", "paving-all",
+                                     "treads-all", "walls-all"), EVERY_DISTANCE)},
 })
 
 
