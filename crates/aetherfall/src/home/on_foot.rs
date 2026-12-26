@@ -430,17 +430,15 @@ fn exit(
 #[derive(Component)]
 struct SizeSign;
 
+/// The ordinary house door of the city, measured on the west terrace.
+const HOUSE_DOOR_UNITS: f32 = 8.85;
+
+/// Only real metres: the owner never sees the city's own units.
 fn size_line(rules: WalkRules) -> String {
-    let scale = rules.scale.metres(1.);
-    let units = if scale.fract() == 0. {
-        format!("{scale:.1}")
-    } else {
-        scale.to_string()
-    };
     format!(
-        "1 m = {units} units · you are {:.2} m · a house door is {:.2} m high",
+        "You are {:.2} m tall · a house door is {:.2} m high",
         rules.height_m(),
-        rules.scale.real(8.85)
+        rules.scale.real(HOUSE_DOOR_UNITS)
     )
 }
 

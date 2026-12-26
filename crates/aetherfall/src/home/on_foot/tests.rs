@@ -205,7 +205,7 @@ fn size_keys_change_the_sign_body_and_view_together() {
     let figure = begin(&mut app);
     let at = feet(&app);
     let words = crate::home::texts::<SizeSign>(&mut app);
-    assert!(words[0].starts_with("1 m = 3.0 units · you are 1.74 m · a house door is 2.95 m high"));
+    assert!(words[0].starts_with("You are 1.74 m tall · a house door is 2.95 m high"));
     key(&mut app, KeyCode::BracketRight, Pressed);
     app.update();
     let (orbit, camera) = view(&mut app);
@@ -218,7 +218,10 @@ fn size_keys_change_the_sign_body_and_view_together() {
         Vec3::splat(3.25)
     );
     tap(&mut app, KeyCode::KeyH);
-    assert!(crate::home::texts::<SizeSign>(&mut app)[0].contains("3.25 units · you are 2.30 m"));
+    assert!(
+        crate::home::texts::<SizeSign>(&mut app)[0]
+            .contains("You are 2.30 m tall · a house door is 2.72 m high")
+    );
     assert_eq!(at, feet(&app));
 }
 
