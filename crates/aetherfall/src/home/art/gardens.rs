@@ -71,6 +71,7 @@ mod far;
 mod far_tests;
 #[cfg(test)]
 mod first_picture_tests;
+mod house_plants;
 mod layout;
 mod leaf_shadows;
 mod planting;
@@ -290,6 +291,7 @@ pub(in crate::home) fn add(app: &mut App) {
     }
     add_wind_clock(app);
     add_planting(app);
+    house_plants::add(app);
     app.add_systems(
         Update,
         read_the_gardens_row.before(swap::uproot_the_gardens),

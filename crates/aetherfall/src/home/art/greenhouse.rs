@@ -11,6 +11,8 @@
 //!   part of the city, which would end the city.
 //! - **Every Plot shows the same model.** A second house costs drawing and next to no memory.
 //! - **Stone, metal and lamps** dress by the names of the maps and materials, like the city's.
+//! - **Its plants** are the gardens' own, set by `gardens/house_plants.rs` where a [`StandingHouse`]
+//!   is.
 //! - **`gt_*`.** Loading is `gt_stream`'s. The template has no levels by distance (`levels.rs`).
 
 mod files;
@@ -25,6 +27,7 @@ use bevy::{
 use gt_stream::{StreamSystems, StreamedModels};
 
 pub(crate) use self::files::Extent;
+pub(super) use self::files::HousePlant;
 use self::files::{CheckedHouse, HouseProblem, check_house};
 use super::{
     city::{self, GREENHOUSE_SOURCE, folder_of_this_launch, greenhouse_folder},
@@ -116,6 +119,14 @@ impl ShownHouse {
         }
     }
 }
+
+/// On a house that stands: the middle of its Plot, in the world.
+#[derive(Component, Clone, Copy, Debug)]
+pub(in crate::home) struct StandingHouse(pub(in crate::home) Vec3);
+
+/// What grows in every house; nothing until its files are known to be right.
+#[derive(Resource, Default)]
+pub(super) struct HousePlants(pub(super) Vec<HousePlant>);
 
 /// Where a delivered house lies and what it must be.
 #[derive(Clone, Debug)]
@@ -212,7 +223,11 @@ fn smallest_plot_m(table: &TableLayout) -> [f32; 2] {
         })
 }
 
-fn finish_the_check(mut house: ResMut<Greenhouse>, models: Option<ResMut<StreamedModels>>) {
+fn finish_the_check(
+    mut commands: Commands,
+    mut house: ResMut<Greenhouse>,
+    models: Option<ResMut<StreamedModels>>,
+) {
     let Greenhouse::Checking(check) = &mut *house else {
         return;
     };
@@ -226,6 +241,7 @@ fn finish_the_check(mut house: ResMut<Greenhouse>, models: Option<ResMut<Streame
             if let Some(mut models) = models {
                 models.estimate(path, checked.bytes);
             }
+            commands.insert_resource(HousePlants(checked.plants));
             Greenhouse::Checked {
                 path,
                 extent: checked.extent,

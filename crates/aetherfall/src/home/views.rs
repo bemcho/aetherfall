@@ -3,6 +3,7 @@
 
 use super::{
     HomeScene, HomeSystems, LiveLabel, ShownHouse,
+    art::greenhouse::StandingHouse,
     driver::{HomeGame, HomeLook},
     hud_format::whole_aether,
     layout::{Place, TableLayout},
@@ -326,6 +327,7 @@ impl ShelfPainter<'_, '_> {
                 Some(model) if view.built => {
                     prop.with_child((
                         WorldAssetRoot(model.clone()),
+                        StandingHouse(plot),
                         Transform::from_translation(plot),
                     ));
                 }
