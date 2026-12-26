@@ -9,8 +9,9 @@ tall-windows is judged by that form with the tall windows, and one that holds th
 by that form with windows and roofs. One that also holds stair-lanterns, turned by a rotation, is
 judged by the form with all three, one that holds flight-steps or city-lamps by R10's form, and one
 that holds house-domes, stair-rails, short-steps or roof-garden by R11's. One that holds tower-domes
-is judged by R12's, where no level of a dome may close its windows. The windows, the roofs
-and the domes are the only parts whose nodes are turned by a matrix. A draft, and every version after R9, may draw no more than it needs: its
+is judged by R12's, where no level of a dome may close its windows, and one that also holds
+side-rails by R13's. The windows, the roofs and the domes are the only parts whose nodes are turned
+by a matrix. A draft, and every version after R9, may draw no more than it needs: its
 ground is cut into cells, and every mesh named after a level or like a family of levels is one the
 game has a level for."""
 
@@ -289,11 +290,12 @@ DRUM_RADII_M = (3, 9)
 LOOKS_DEGREES = (-3, 0, 3)
 GLASS_MATERIAL = re.compile(r"\bglass\b", re.IGNORECASE)
 # The parts of the great stair's three flights, of the lamps of streets, bridges and houses, of the
-# short stairs' railings and steps, and of the garden on a roof.
+# short stairs' railings and steps, of the garden on a roof, and of the side stairs' railings.
 STEP_PART = "flight-steps"
 NEAR_STEPS = f"modules/detail/{STEP_PART}.glb"
 LAMP_PART = "city-lamps"
 RAIL_PART = "stair-rails"
+SIDE_RAIL_PART = "side-rails"
 SHORT_STEP_PART = "short-steps"
 ROOF_GARDEN_PART = "roof-garden"
 DOOR_PART = "great-doors"
@@ -414,8 +416,8 @@ class PartRules(NamedTuple):
 
 class Version(NamedTuple):
     """One RC-09 release this checker knows: the pins of its own bytes and the rules of its form.
-    R8_FORM, R8E_FORM, R8E_WINDOWS_FORM, R8E_ROOFS_FORM, R8E_LANTERNS_FORM, R10_FORM, R11_FORM
-    and R12_FORM hold the rules alone, their pins being None."""
+    R8_FORM, R8E_FORM, R8E_WINDOWS_FORM, R8E_ROOFS_FORM, R8E_LANTERNS_FORM, R10_FORM, R11_FORM,
+    R12_FORM and R13_FORM hold the rules alone, their pins being None."""
     name: str
     # placement, flow, maps, water, checkpoints and heights; a draft of R8e's form pins the
     # waterfall's maps too.
@@ -501,6 +503,8 @@ class Version(NamedTuple):
 
     @property
     def form_name(self):
+        if SIDE_RAIL_PART in self.levelled_parts:
+            return "R13's form with the side stairs' railings"
         if TOWER_DOME_PART in self.dome_parts:
             return "R12's form with the domes of the small towers and the doors"
         if self.dome_parts:
@@ -1360,6 +1364,8 @@ class LevelledKind(NamedTuple):
 PIECES_APART_M = 0.01  # Nearer than this, two pieces of one kind are one piece laid twice.
 STEP_COUNTS = {"step": 154, "walked": 15, "post": 66, "bars": 60, "rail": 60}
 RAIL_COUNTS = {"post": 124, "bars": 109, "rail": 109}
+# A bay is a post with the bars and the rail behind it, an end the post after the last bay of a run.
+SIDE_RAIL_COUNTS = {"bay": 253, "end": 50}
 ROOF_GARDEN_COUNTS = {"stud": 287, "kerb": 27, "strip": 27, "soil": 27, "moss": 27, "parapet": 15,
                       "seat": 12, "hatch": 1, "paving": 1}
 STONE_SIZE = 0.55  # Of every piece of the stairs and of the roof garden.
@@ -1382,6 +1388,8 @@ LEVELLED_KINDS = MappingProxyType({
     STEP_PART: stone_kind("piece of the stair", STEP_COUNTS),
     RAIL_PART: stone_kind("piece of the stairs' rails", RAIL_COUNTS,
                           turned=frozenset(RAIL_COUNTS)),
+    SIDE_RAIL_PART: stone_kind("piece of the side stairs' rails", SIDE_RAIL_COUNTS,
+                               turned=frozenset(SIDE_RAIL_COUNTS)),
     SHORT_STEP_PART: stone_kind("step of the short stairs", {"short": 216}),
     ROOF_GARDEN_PART: stone_kind("piece of the roof garden", ROOF_GARDEN_COUNTS,
                                  turned=frozenset({"stud"}), without_far=frozenset({"stud"}),
@@ -2664,6 +2672,8 @@ R11_FORM = R10_FORM._replace(dome_parts=frozenset({DOME_PART}),
 # window of a dome open at every distance, and with the doors and their lamps.
 R12_FORM = R11_FORM._replace(dome_parts=frozenset(DOME_KINDS),
                              levelled_parts=R11_FORM.levelled_parts | {DOOR_PART})
+# The same with the owner's railing on the side stairs.
+R13_FORM = R12_FORM._replace(levelled_parts=R12_FORM.levelled_parts | {SIDE_RAIL_PART})
 R8_KTX2 = R8_FORM._replace(
     name="2c4e6706-r8-ktx2", pins=R8_KTX2_PINS,
     register="1897f39a470192e59a3c69fb91b1ee9c5e355cb9d58e07860ed2326a4a5b31d1",
@@ -2747,13 +2757,16 @@ def holds_part(city, part):
 
 
 def draft_form(city, maps):
-    """R12's form where the copy holds the towers' domes or the doors. Without them R11's form where
+    """R13's form where the copy holds the side stairs' railings. Without them R12's form where it
+    holds the towers' domes or the doors. Without them R11's form where
     it holds a part that only R11 has, R10's where it holds a part of pieces with levels without
     one. Without any of these, R8e's form with windows, roofs and stair
     lanterns where the copy holds the lanterns' part, with windows and roofs where it holds the
     roofs' without them, and with tall windows where it holds theirs alone. Otherwise R8e's form
     where the copy holds anything only R8e has, so that half an R8e is judged as one and told what
     it lacks; otherwise R8's."""
+    if holds_part(city, SIDE_RAIL_PART):
+        return R13_FORM
     if any(holds_part(city, part) for part in R12_FORM.added_parts - R11_FORM.added_parts):
         return R12_FORM
     if any(holds_part(city, part) for part in R11_FORM.added_parts - R10_FORM.added_parts):
