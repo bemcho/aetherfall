@@ -19,6 +19,8 @@ use crate::home::art::city::{
 
 const LIST: &str = "house.json";
 const PLANTS: &str = "plants.json";
+/// Far more than a house of every bay holds; a longer list is a wrong delivery.
+const MOST_PLANTS: usize = 5_000;
 /// How a model names one of the city's shared maps.
 const CITY_MAP: &str = "city://modules/maps/";
 const CITY_MAPS_FOLDER: &str = "modules/maps";
@@ -37,13 +39,13 @@ pub(crate) struct Extent {
 }
 
 impl Extent {
-    /// Whether `plant` has a size and leaves the soil inside the house.
+    /// Whether `plant` has a size, leaves the soil inside the house and ends under its roof.
     fn holds(self, plant: &HousePlant) -> bool {
         (-self.west_m..=self.east_m).contains(&plant.east_m)
             && (-self.north_m..=self.south_m).contains(&plant.south_m)
             && (0.0..=self.height_m).contains(&plant.up_m)
             && plant.height_m > 0.0
-            && plant.height_m.is_finite()
+            && plant.up_m + plant.height_m <= self.height_m
             && plant.yaw.is_finite()
     }
 
@@ -150,6 +152,9 @@ pub(super) enum HouseProblem {
     MixedMaterial(String),
     UnknownMesh(String),
     FormMissing(String),
+    /// Its plants are in a file of this name, which the game does not read.
+    PlantsElsewhere(String),
+    TooManyPlants(usize),
     /// The plant of this row, from 0, has no place in the house or no size.
     MisplacedPlant(usize),
     LampsDiffer {
@@ -178,6 +183,12 @@ impl fmt::Display for HouseProblem {
             ),
             Self::UnknownMesh(mesh) => write!(out, "the game does not know its mesh {mesh}"),
             Self::FormMissing(mesh) => write!(out, "it has no mesh {mesh}"),
+            Self::PlantsElsewhere(file) => {
+                write!(out, "its plants are in {file}, not in {PLANTS}")
+            }
+            Self::TooManyPlants(count) => {
+                write!(out, "it lists {count} plants, more than {MOST_PLANTS}")
+            }
             Self::MisplacedPlant(row) => {
                 write!(out, "its plant {row} has no size or no place in it")
             }
@@ -227,7 +238,13 @@ fn read_plants(folder: &Path, house: &House) -> Result<Vec<HousePlant>, HousePro
     let Some(listed) = &house.plants else {
         return Ok(Vec::new());
     };
+    if listed.file != PLANTS {
+        return Err(HouseProblem::PlantsElsewhere(listed.file.clone()));
+    }
     let list: PlantList = read_json(folder, PLANTS, Some(&listed.sha256))?;
+    if list.plants.len() > MOST_PLANTS {
+        return Err(HouseProblem::TooManyPlants(list.plants.len()));
+    }
     match list
         .plants
         .iter()
@@ -477,30 +494,71 @@ mod tests {
         assert_eq!([plant.east_m, plant.up_m, plant.south_m], [3.0, 0.5, -2.0]);
     }
 
+    /// Checks `house` with its list changed after the delivery.
+    fn check_with_list(
+        house: &MadeHouse,
+        change: impl FnOnce(&mut serde_json::Value),
+    ) -> Result<CheckedHouse, HouseProblem> {
+        house.deliver();
+        let path = house.folder().join(LIST);
+        let mut list = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        change(&mut list);
+        fs::write(&path, list.to_string()).unwrap();
+        house.check(&fixtures::digest(list.to_string().as_bytes()))
+    }
+
     #[test]
     fn a_house_that_lists_no_plants_stands_without() {
         let house = MadeHouse::new("greenhouse-no-plants");
-        house.deliver();
-        let path = house.folder().join(LIST);
-        let mut list: serde_json::Value =
-            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        list.as_object_mut().unwrap().remove("plants");
-        fs::write(&path, list.to_string()).unwrap();
-        let checked = house.check(&fixtures::digest(list.to_string().as_bytes()));
+        let checked = check_with_list(&house, |list| {
+            list.as_object_mut().unwrap().remove("plants");
+        });
         assert!(checked.unwrap().plants.is_empty());
     }
 
     #[test]
+    fn plants_in_a_file_of_another_name_are_refused_with_that_name() {
+        let house = MadeHouse::new("greenhouse-plants-elsewhere");
+        let checked = check_with_list(&house, |list| {
+            let beds = house.folder().join("beds.json");
+            fs::copy(house.folder().join(PLANTS), beds).unwrap();
+            list["plants"]["file"] = json!("beds.json");
+        });
+        assert_eq!(
+            checked,
+            Err(HouseProblem::PlantsElsewhere("beds.json".into()))
+        );
+    }
+
+    #[test]
     fn a_plant_without_a_size_or_outside_the_house_is_refused() {
-        for (field, value) in [("height_m", 0.0), ("east_m", 20.0), ("up_m", -0.1)] {
+        let faults = [
+            ("height_m", 0.0),
+            ("height_m", 8.4),
+            ("height_m", 1e38),
+            ("east_m", 20.0),
+            ("up_m", -0.1),
+        ];
+        for (field, value) in faults {
             let mut house = MadeHouse::new("greenhouse-plant");
             house.plants[0][field] = json!(value);
             assert_eq!(
                 house.check(&house.deliver()),
                 Err(HouseProblem::MisplacedPlant(0)),
-                "{field}"
+                "{field} {value}"
             );
         }
+    }
+
+    #[test]
+    fn a_list_of_more_plants_than_any_house_holds_is_refused() {
+        let mut house = MadeHouse::new("greenhouse-many-plants");
+        let plant = house.plants[0].clone();
+        house.plants = vec![plant; MOST_PLANTS + 1].into();
+        assert_eq!(
+            house.check(&house.deliver()),
+            Err(HouseProblem::TooManyPlants(MOST_PLANTS + 1))
+        );
     }
 
     #[test]

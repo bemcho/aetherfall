@@ -6,15 +6,19 @@
 //! - **Where.** They hang under the gardens' root as chunks of their own, so distance forms, culling
 //!   and shadows near the camera are the gardens'. A root planted anew takes them along, and they are
 //!   planted again under the next.
+//! - **All or none.** A house with a plant that the gardens lack stands without plants, with one line
+//!   in the log that names every missing kind.
 //! - **The release is only read.** None of its plants, counts or sums changes. A house's plant has no
 //!   far shape and no traced shadow, which belong to the release's own plants.
 //! - **`gt_*`.** None fits, as for the gardens (`gardens.rs`).
+
+use std::collections::BTreeSet;
 
 use bevy::{ecs::system::SystemParam, prelude::*};
 
 use super::{
     GardenState, ReleaseCheck,
-    layout::{GardenRelease, PerTier, Plant},
+    layout::{GardenRelease, PerTier, Plant, SpeciesBounds},
     plant_the_gardens,
     planting::{GardenRoot, GardenSpecies, Ranging, chunk_plans_of, spawn_chunk},
     tiers::ViewLines,
@@ -32,7 +36,11 @@ use crate::{
 
 /// On a chunk of a house's plants: the place of that house.
 #[derive(Component)]
-struct InHouse(Vec3);
+pub(in crate::home) struct InHouse(pub(in crate::home) Vec3);
+
+/// On the gardens' root: the places of the houses whose plants were set under it, or refused.
+#[derive(Component, Clone, Default, PartialEq)]
+struct HousesSeen(Vec<Vec3>);
 
 pub(super) fn add(app: &mut App) {
     app.init_resource::<HousePlants>().add_systems(
@@ -51,7 +59,7 @@ struct Gardens<'w, 's> {
     state: Res<'w, GardenState>,
     species: Res<'w, GardenSpecies>,
     lines: Res<'w, ViewLines>,
-    roots: Query<'w, 's, (Entity, &'static GardenRoot)>,
+    roots: Query<'w, 's, (Entity, &'static GardenRoot, Option<&'static HousesSeen>)>,
     /// The city's root has no parent, so this is its place in the world, from its first frame on.
     cities: Query<'w, 's, &'static Transform, With<CityRoot>>,
 }
@@ -68,84 +76,107 @@ fn plant_the_houses(
             commands.entity(chunk).despawn();
         }
     }
-    let (ReleaseCheck::Ready(release), Ok((root, garden)), Ok(city)) = (
+    let (ReleaseCheck::Ready(release), Ok((root, garden, seen)), Ok(city)) = (
         &gardens.state.release,
         gardens.roots.single(),
         gardens.cities.single(),
     ) else {
         return;
     };
+    let seen = seen.cloned().unwrap_or_default();
+    let now = HousesSeen(houses.iter().map(|house| house.0).collect());
+    if now == seen {
+        return;
+    }
     let ranging = Ranging::new(release, garden.choice, *gardens.lines, &garden.close);
-    for house in &houses {
-        if chunks.iter().any(|(_, inside)| inside.0 == house.0) {
-            continue;
-        }
-        let plants = plants_at(house.0 - city.translation, &list.0, release);
+    for plot in now.0.iter().filter(|plot| !seen.0.contains(plot)) {
+        let plants = match plants_at(plot - city.translation, &list.0, release) {
+            Ok(plants) => plants,
+            Err(MissingSpecies(names)) => {
+                warn!(
+                    "Home: the greenhouse stands without its plants: the gardens have no {}",
+                    names.join(", ")
+                );
+                continue;
+            }
+        };
         for chunk in chunk_plans_of(&plants, release, ranging) {
             let chunk = spawn_chunk(&mut commands, root, chunk, &gardens.species);
-            commands.entity(chunk).insert(InHouse(house.0));
+            commands.entity(chunk).insert(InHouse(*plot));
         }
     }
+    commands.entity(root).insert(now);
 }
 
-/// The plants of a house on the Plot whose middle is `plot`, in the gardens' metres. A species that
-/// the gardens lack is left out.
-fn plants_at(plot: Vec3, list: &[HousePlant], release: &GardenRelease) -> Vec<Plant> {
-    list.iter()
-        .enumerate()
-        .filter_map(|(number, listed)| {
-            let plant = plant_at(plot, number, listed, release);
-            if plant.is_none() {
-                warn_once!(
-                    "Home: the gardens have no {} for the greenhouse, which stands without",
-                    listed.species
-                );
-            }
-            plant
-        })
-        .collect()
+/// The listed species that the gardens lack, each once.
+#[derive(Debug, PartialEq)]
+struct MissingSpecies(Vec<String>);
+
+/// The plants of a house on the Plot whose middle is `plot`, in the gardens' metres.
+fn plants_at(
+    plot: Vec3,
+    list: &[HousePlant],
+    release: &GardenRelease,
+) -> Result<Vec<Plant>, MissingSpecies> {
+    let missing: BTreeSet<&String> = list
+        .iter()
+        .map(|listed| &listed.species)
+        .filter(|species| !release.species.contains_key(*species))
+        .collect();
+    if !missing.is_empty() {
+        return Err(MissingSpecies(missing.into_iter().cloned().collect()));
+    }
+    let plants = list.iter().enumerate().filter_map(|(number, listed)| {
+        let forms = release.species.get(&listed.species)?;
+        Some(plant_at(plot, number, listed, forms))
+    });
+    Ok(plants.collect())
 }
 
+/// The plant as high as it is listed and as wide as its detail form is at that height. Each of its
+/// `forms` has a scale of its own, so that the plant keeps its size where they change.
 fn plant_at(
     plot: Vec3,
     number: usize,
     listed: &HousePlant,
-    release: &GardenRelease,
-) -> Option<Plant> {
-    let mesh = &release.species.get(&listed.species)?.detail;
-    let scale = listed.height_m / mesh.height;
+    forms: &PerTier<SpeciesBounds>,
+) -> Plant {
+    let radius = forms.detail.radius * listed.height_m / forms.detail.height;
+    let scale = |form: SpeciesBounds| [radius / form.radius, listed.height_m / form.height];
     let root = plot + Vec3::new(listed.east_m, listed.up_m, listed.south_m);
-    Some(Plant {
+    Plant {
         id: format!("house-{number}"),
         species: listed.species.clone(),
         east: root.x,
         south: root.z,
         yaw: listed.yaw,
         height: listed.height_m,
-        radius: mesh.radius * scale,
-        elevation: in_every_tier(root.y),
-        scale: in_every_tier([scale; 2]),
+        radius,
+        elevation: in_every_tier(forms, |_| root.y),
+        scale: in_every_tier(forms, scale),
         far: None,
         shadow_m: None,
-    })
+    }
 }
 
-fn in_every_tier<T: Copy>(value: T) -> PerTier<T> {
+/// `value` of each of the `forms` that the species has.
+fn in_every_tier<T>(
+    forms: &PerTier<SpeciesBounds>,
+    value: impl Fn(SpeciesBounds) -> T,
+) -> PerTier<T> {
     PerTier {
-        close: Some(value),
-        detail: value,
-        distance: value,
+        close: forms.close.map(&value),
+        detail: value(forms.detail),
+        distance: value(forms.distance),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use super::{
         super::{
             GardenChoice,
-            layout::fixtures,
+            layout::{Tier, fixtures},
             planting::GardenDecoration,
             swap_tests::{
                 HeldReader, Source, choose, city_with_gardens, fit, release_with_models, run_until,
@@ -169,17 +200,14 @@ mod tests {
         }
     }
 
-    /// The fitted gardens of a made-up city, in which every house has one cypress and one plant
-    /// that the gardens lack. The reader serves their files for as long as it is held.
+    /// The fitted gardens of a made-up city, in which every house has one cypress. The reader serves
+    /// their files for as long as it is held.
     fn city_whose_houses_have_a_cypress(scratch: &Scratch) -> (App, HeldReader) {
         let folder = release_with_models(scratch, &[INFILL_COVER]);
         let (mut app, reader) = city_with_gardens(&folder, Source::default());
         add(&mut app);
         fit(&mut app);
-        app.insert_resource(HousePlants(vec![
-            a_plant_of("cypress"),
-            a_plant_of("triffid"),
-        ]));
+        app.insert_resource(HousePlants(vec![a_plant_of("cypress")]));
         (app, reader)
     }
 
@@ -267,6 +295,54 @@ mod tests {
             count::<GardenRoot>(app) == 0
         });
         assert_eq!(planted_in_houses(&mut app), Vec::<String>::new());
+
+        choose(&mut app, GardenChoice::High);
+        run_until(&mut app, "the planting at High", |app| {
+            planted_in_houses(app) == BOTH_FORMS
+        });
+    }
+
+    #[test]
+    fn a_house_with_plants_the_gardens_lack_has_none_and_each_missing_kind_is_named_once() {
+        let scratch = Scratch::new("house-plants-lacking");
+        let (mut app, _reader) = city_whose_houses_have_a_cypress(&scratch);
+        let list = ["triffid", "cypress", "mandrake", "triffid"].map(a_plant_of);
+        let ReleaseCheck::Ready(release) = &app.world().resource::<GardenState>().release else {
+            panic!("the gardens are fitted");
+        };
+        assert_eq!(
+            plants_at(PLOT, &list, release),
+            Err(MissingSpecies(vec!["mandrake".into(), "triffid".into()]))
+        );
+
+        app.insert_resource(HousePlants(list.to_vec()));
+        stand_a_house(&mut app, PLOT);
+        assert_eq!(planted_in_houses(&mut app), Vec::<String>::new());
+        let mut roots = app.world_mut().query::<&HousesSeen>();
+        let seen = roots.single(app.world()).expect("the gardens' root");
+        assert_eq!(seen.0, [PLOT], "and it is not planned again");
+    }
+
+    #[test]
+    fn a_plant_keeps_its_size_in_every_form() {
+        let bounds = |radius, height| SpeciesBounds {
+            radius,
+            base: 0.0,
+            height,
+        };
+        let forms = PerTier {
+            close: Some(bounds(0.4, 1.0)),
+            detail: bounds(0.5, 1.0),
+            distance: bounds(0.6, 0.8),
+        };
+        let plant = plant_at(PLOT, 0, &a_plant_of("cypress"), &forms);
+        for tier in Tier::ALL {
+            let form = forms.of(tier).expect("a form");
+            let [across, up] = *plant.scale.of(tier).expect("a scale");
+            assert!((form.height * up - 2.0).abs() < 1e-5, "{tier:?}");
+            assert!((form.radius * across - 1.0).abs() < 1e-5, "{tier:?}");
+        }
+        assert_eq!(plant.radius, 1.0);
     }
 
     #[test]
