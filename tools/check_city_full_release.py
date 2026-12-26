@@ -1,7 +1,7 @@
 """Read-only integrity check for f09a4544 (default), --version 2c4e6706, --version
 2c4e6706-r6-ktx2, --version 2c4e6706-r7-ktx2, --version 2c4e6706-r8-ktx2,
---version 2c4e6706-r8e1-ktx2, --version 2c4e6706-r9-ktx2, --version 2c4e6706-r10-ktx2 or
---version 2c4e6706-r11-ktx2.
+--version 2c4e6706-r8e1-ktx2, --version 2c4e6706-r9-ktx2, --version 2c4e6706-r10-ktx2,
+--version 2c4e6706-r11-ktx2 or --version 2c4e6706-r12-ktx2.
 --version 2c4e6706-r8-draft judges an unsealed draft by R8's form and its own bytes and approves
 nothing. A draft that holds relief maps or water/fall is judged by R8e's form, which also takes
 the stone's grain maps and holds every base colour factor to 0 to 1. One that holds the part
@@ -77,7 +77,7 @@ RC09 = {
     "heights.bin": "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1",
 }
 # The compressed releases by the pins of their own bytes: the retired R6, R7, R8,
-# R8e1, R9 and R10 and the installed R11. R7 differs from R6 in its placement, maps, register,
+# R8e1, R9, R10 and R11 and the installed R12. R7 differs from R6 in its placement, maps, register,
 # island, street-slopes-and-retaining-edges and SHA256SUMS. R8 differs from R7 in many parts, 13 more
 # maps, its floor and table, and keeps its water and quays. Their history is told on INSTALLED in crates/aetherfall/src/home/art/city.rs.
 R6_KTX2_PINS = MappingProxyType({
@@ -154,6 +154,16 @@ R11_KTX2_PINS = MappingProxyType({
 R11_KTX2_CANAL = MappingProxyType({
     **R10_KTX2_CANAL,
     "island": "fa9e112b9036651aeb7a3df799d17be850099ddbbf9e6735d2c53a81321eef1b",
+})
+# R12 has R11's floor, water and quays. Its places, maps, table and island are its own.
+R12_KTX2_PINS = MappingProxyType({
+    **R11_KTX2_PINS,
+    "threshold/placement.json": "3c177c9e973c09aed529ea5733cba0a09bbf432cd25ff3dd8fb6aa91063fb609",
+    "modules/maps.json": "7e77533e6065282e3a4d65e4c26396bb6fdeae41be7f1ef849032e62943bede4",
+})
+R12_KTX2_CANAL = MappingProxyType({
+    **R11_KTX2_CANAL,
+    "island": "d51978d83bd01d25f4359305de26ef6756dd9daeb3bc76bc65d05b0318aed71c",
 })
 TIERS = ("detail", "distance")
 # The only models of a compressed release whose images may be PNG.
@@ -2698,9 +2708,19 @@ R11_KTX2 = R11_FORM._replace(
     canal=R11_KTX2_CANAL,
     sums="4949e8e899aeef3a3fa60a243d477d9ef31b442e430273aa5c88f30d9003a08f",
     map_count=193)
+R12_KTX2 = R12_FORM._replace(
+    name="2c4e6706-r12-ktx2", pins=R12_KTX2_PINS,
+    register="eb3a00285c7dc82af33253d3814feb384e40a1ba932962d38bb15d94aad74924",
+    register_size=167639, readme=RC_README_PIN,
+    table="b34d25700c6b61998acc76740dbf7d24b231f8ea67093bab2f2e4aa8de76a7d7",
+    distance_bounds="68c3b4d2c3508d622c78947a5c63adb3b5c37b84c720283741447ef8d06494da",
+    canal=R12_KTX2_CANAL,
+    sums="1748975cdbe3343e1136e3e726b20734a5625bfeaa3185994108a8a65825c142",
+    map_count=330)
 COMPRESSED = MappingProxyType(
     {version.name: version
-     for version in (R6_KTX2, R7_KTX2, R8_KTX2, R8E1_KTX2, R9_KTX2, R10_KTX2, R11_KTX2)})
+     for version in (R6_KTX2, R7_KTX2, R8_KTX2, R8E1_KTX2, R9_KTX2, R10_KTX2, R11_KTX2,
+                     R12_KTX2)})
 
 
 # What a city that cannot be accepted raises somewhere on its way through the checks.

@@ -463,7 +463,7 @@ fn the_installed_lamps_lie_inside_the_map_and_no_cell_lacks_one_that_reaches_it(
     };
     let table = table();
     let grid = Grid::of_root(Vec3::ZERO);
-    let flames: Vec<Flame> = ["city-lamps", "stair-lanterns"]
+    let flames: Vec<Flame> = ["city-lamps", "stair-lanterns", "great-doors"]
         .into_iter()
         .flat_map(|part| {
             let model = city.join(format!("modules/detail/{part}.glb"));
@@ -477,6 +477,7 @@ fn the_installed_lamps_lie_inside_the_map_and_no_cell_lacks_one_that_reaches_it(
         ("city-lamp-bridge-near-", 10),
         ("stair-lantern-near-", 54),
         ("stair-lantern-head-near-", 33),
+        ("city-lamp-wall-near-", 76),
     ] {
         let of_the_kind = flames.iter().filter(|flame| flame.kind == kind(node));
         assert_eq!(of_the_kind.count(), lamps, "{node}");

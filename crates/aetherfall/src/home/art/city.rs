@@ -107,18 +107,23 @@ struct FilePin<'a> {
 /// roof garden (`roof-garden`), so 200 parts. The sphere's sun, planets and moon turn as parts of
 /// their own, and the far kerb strips lie as high as the near stones. Its table is its own. The
 /// floor, the water and the quays are R9's.
+/// R12 is R11 with a new door and window in every house and hall and lamps beside the doors
+/// (`great-doors`), copper domes on the small towers (`tower-domes`), so 202 parts, a new front
+/// and top of the Weigh House with banners, a wall of rock in the west garden (`rc-03`), nineteen
+/// new bays in the north arcades and a compass on the roof of the Compass Vault. Its table is its
+/// own. The floor, the water and the quays are R9's.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r11/city",
+    folder_in_data: "release-2c4e6706-r12/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "e842dfea72461a79a60d1987a3f71b30e27078f7590301acb0a2a74083d82a76",
-        register_pin: "58259e1f71a13ccfcbd79d6441222b4de651d4f17bc1b70eb9c93f172713596d",
+        placement_pin: "3c177c9e973c09aed529ea5733cba0a09bbf432cd25ff3dd8fb6aa91063fb609",
+        register_pin: "eb3a00285c7dc82af33253d3814feb384e40a1ba932962d38bb15d94aad74924",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
         }),
     },
-    table_pin: "edbefa09214dc6404f61066fc49d3fb6ff1218a3838d04d973f63b2c5b3f7093",
+    table_pin: "b34d25700c6b61998acc76740dbf7d24b231f8ea67093bab2f2e4aa8de76a7d7",
     heights_pin: "9c9e82f7c53e113a714d51e49fbf792aacc246042755d293ee56c1644c67f6a6",
 };
 
