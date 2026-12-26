@@ -170,7 +170,10 @@ pub(in crate::home) fn add(app: &mut App) {
         .add_systems(
             PostUpdate,
             (
-                judge_the_gardens,
+                // Only then is the answer read below, in the same frame.
+                judge_the_gardens
+                    .run_if(resource_equals(SunShadows::Recorded))
+                    .run_if(resource_exists::<SunRecordIndex>),
                 card::read_the_card
                     .run_if(resource_exists::<RenderDevice>)
                     .run_if(the_card_is_asked),
@@ -251,6 +254,9 @@ impl Around<'_> {
 
 /// Judges the gardens once a frame, for all that ask in it. They say only after this has run
 /// whether they hold the first picture back, so plants new in this frame are still to come.
+///
+/// It passes over every plant, so it does not run while nothing asks. In its first frame back, the
+/// plants spawned meanwhile count as new, which costs that frame a wait.
 fn judge_the_gardens(
     settings: Option<Res<Settings>>,
     plants: Query<(), With<GardenDecoration>>,

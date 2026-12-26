@@ -510,6 +510,24 @@ fn what_is_lacking_or_waited_for_holds_back_the_question_to_the_card() {
     assert_eq!(there.before_the_card(), Some(Unused::GardensNotAtUltra));
 }
 
+/// Told after the gardens, it would send the player to a choice that changes nothing.
+#[test]
+fn an_unknown_engine_text_is_told_before_the_gardens() {
+    for gardens in [UltraGardens::Lacking, UltraGardens::ToCome] {
+        let there = Surroundings {
+            gardens,
+            shader: ShadowShader::Unknown,
+            ..all_there()
+        };
+
+        assert_eq!(
+            there.lacking(SIDE),
+            Some(Unused::UnknownShader),
+            "{gardens:?}"
+        );
+    }
+}
+
 #[test]
 fn a_reading_needs_room_for_the_pictures_and_a_gibibyte_more() {
     let bytes = 1000;
@@ -1006,6 +1024,84 @@ fn a_record_that_hangs_stays_while_the_gardens_are_replanted() {
 
     assert_eq!(record_decals(&mut app).len(), 1);
     assert_eq!(line_now(&app), None);
+}
+
+/// High to Ultra replants before the gardens say that they hold the first picture back.
+#[test]
+fn plants_new_in_a_frame_are_waited_for_though_nothing_is_held_back_yet() {
+    let scratch = Scratch::new("sun-record-new-plants");
+    let made_up = MadeUp::in_scratch(&scratch);
+    let mut app = recorded_home(&scratch, made_up.sources());
+    choose(&mut app, GARDENS_SETTING, "high");
+    assert!(!app.world().resource::<FirstPictureHold>().0);
+
+    app.world_mut().spawn(GardenDecoration("olive".to_owned()));
+    choose(&mut app, GARDENS_SETTING, "ultra");
+
+    assert!(app.world().resource::<Carrying>().delivery().is_none());
+    app.update();
+    on_the_way(&app);
+}
+
+fn judged_gardens(app: &App) -> UltraGardens {
+    *app.world().resource::<UltraGardens>()
+}
+
+#[test]
+fn without_a_record_the_gardens_are_never_judged() {
+    let scratch = Scratch::new("sun-record-never-judged");
+
+    let app = recorded_home(&scratch, RecordSources::none());
+
+    // Plants stand, so a judgement would say `Planted`.
+    assert_eq!(judged_gardens(&app), UltraGardens::Lacking);
+}
+
+#[test]
+fn the_gardens_are_not_judged_while_recorded_is_not_chosen() {
+    let scratch = Scratch::new("sun-record-not-judged-on-live");
+    let made_up = MadeUp::in_scratch(&scratch);
+    let mut app = recorded_home(&scratch, made_up.sources());
+    assert_eq!(judged_gardens(&app), UltraGardens::Planted);
+
+    choose(&mut app, SUN_SHADOWS_SETTING, "on");
+    choose(&mut app, GARDENS_SETTING, "high");
+
+    assert_eq!(judged_gardens(&app), UltraGardens::Planted);
+}
+
+/// The system has not seen them, so in its first frame back they count as new.
+#[test]
+fn plants_that_came_while_live_was_chosen_cost_one_frame_of_waiting_at_most() {
+    let scratch = Scratch::new("sun-record-plants-while-live");
+    let made_up = MadeUp::in_scratch(&scratch);
+    let mut app = recorded_home(&scratch, made_up.sources());
+    choose(&mut app, SUN_SHADOWS_SETTING, "on");
+    app.world_mut().spawn(GardenDecoration("olive".to_owned()));
+    app.update();
+
+    choose(&mut app, SUN_SHADOWS_SETTING, "recorded");
+    app.update();
+
+    on_the_way(&app);
+}
+
+/// The last answer, `Planted`, is stale by then: the gardens have gone to High meanwhile.
+#[test]
+fn an_answer_from_before_starts_no_reading_when_recorded_is_chosen_again() {
+    let scratch = Scratch::new("sun-record-stale-answer");
+    let made_up = MadeUp::in_scratch(&scratch);
+    let mut app = recorded_home(&scratch, made_up.sources());
+    choose(&mut app, SUN_SHADOWS_SETTING, "on");
+    choose(&mut app, GARDENS_SETTING, "high");
+
+    choose(&mut app, SUN_SHADOWS_SETTING, "recorded");
+
+    assert!(app.world().resource::<Carrying>().delivery().is_none());
+    assert_eq!(
+        line_now(&app),
+        Some("Not in use now: needs Gardens on Ultra.")
+    );
 }
 
 #[test]

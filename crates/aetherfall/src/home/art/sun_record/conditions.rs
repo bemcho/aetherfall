@@ -147,10 +147,11 @@ impl Surroundings {
             Some(Unused::NotLiveHome)
         } else if self.golden_light {
             Some(Unused::GoldenLight)
+        } else if self.shader == ShadowShader::Unknown {
+            // Before the gardens: no choice of theirs would help.
+            Some(Unused::UnknownShader)
         } else if self.gardens == UltraGardens::Lacking {
             Some(Unused::GardensNotAtUltra)
-        } else if self.shader == ShadowShader::Unknown {
-            Some(Unused::UnknownShader)
         } else if self.shader == ShadowShader::Awaited {
             Some(Unused::ShaderToCome)
         } else if self.gardens == UltraGardens::ToCome {
