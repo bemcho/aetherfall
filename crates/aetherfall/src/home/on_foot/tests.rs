@@ -1,10 +1,13 @@
 use bevy::input::ButtonState::{Pressed, Released};
+use bevy::tasks::AsyncComputeTaskPool;
+use gt_collision::SolidMesh;
 use gt_settings::{Dialog, SettingsOpen};
 
 use super::*;
 use crate::{
     home::{
         driver::{ChosenMonth, HomeGame, HomeSpeed},
+        ground::StreetGrid,
         input::{ShelfTool, test_view},
         live_home_app, live_home_app_with, reach_tick,
         tests::stand_the_clock_at,
@@ -354,6 +357,61 @@ fn the_walk_button_arms_a_mark_and_right_click_cancels_it() {
     app.update();
     assert!(app.world().get_entity(mark).is_err());
     assert!(!app.world().contains_resource::<OnFoot>());
+}
+
+fn click(app: &mut App) {
+    for state in [Pressed, Released] {
+        mouse(app, MouseButton::Left, state);
+        app.update();
+    }
+}
+
+#[test]
+fn a_roof_and_a_steep_slope_are_no_place_to_start() {
+    let scratch = Scratch::new("foot-paving");
+    let (mut app, _) = trial(&scratch);
+    let mut look = app.world_mut().resource_mut::<HomeLook>();
+    let street = StreetGrid::new([-20, 80], 40, &[Some(0.); 40 * 40]).unwrap();
+    look.table.street_grid = Some(street);
+    let paving = Vec3::new(3., look.table.ground_height_m([3., 100.]), 100.);
+    let x = Vec3::new(100., 119., 0.);
+    let z = Vec3::Z * 100.;
+    let slope = Square {
+        mesh: SolidMesh::new(&[
+            [paving - x - z, paving + x + z, paving + x - z],
+            [paving - x - z, paving - x + z, paving + x + z],
+        ])
+        .unwrap(),
+        ..Square::flat(paving)
+    };
+    tap(&mut app, KeyCode::KeyG);
+    for wrong in [Square::flat(paving + Vec3::Y * 12.), slope] {
+        app.insert_resource(wrong);
+        click(&mut app);
+        assert!(!app.world().contains_resource::<OnFoot>());
+    }
+    app.insert_resource(Square::flat(paving));
+    click(&mut app);
+    assert!(app.world().contains_resource::<OnFoot>());
+}
+
+#[test]
+fn a_square_that_cannot_be_used_says_why_and_takes_the_mark_away() {
+    let scratch = Scratch::new("foot-refused");
+    let (mut app, _) = trial(&scratch);
+    tap(&mut app, KeyCode::KeyG);
+    let refused = AsyncComputeTaskPool::get().spawn(async { Err(SolidError::WrongCity) });
+    app.world_mut().resource_mut::<Trial>().loading = Some(refused);
+    while app.world().resource::<Trial>().loading.is_some() {
+        app.update();
+    }
+    assert!(app.world().resource::<Trial>().mark.is_none());
+    let world = app.world_mut();
+    let said = world
+        .query_filtered::<&Text, With<HomeNotice>>()
+        .iter(world)
+        .any(|text| text.0 == SolidError::WrongCity.to_string());
+    assert!(said);
 }
 
 #[test]

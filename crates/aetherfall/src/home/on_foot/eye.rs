@@ -13,6 +13,9 @@ const ZOOM: f32 = 0.9;
 /// Up to here the eye keeps to its person: a wall behind them stops it, however high the roofs are.
 const COMPANION_M: f32 = 8.;
 const TURN_PER_PIXEL: f32 = 0.002;
+/// The room the eye needs. From the eyes' height it stays below the crown, so a lintel that the
+/// person passes does not press the eye onto them.
+const BALL_M: f32 = 0.11;
 
 // Signed wheel position from the join. Do the addition here so a fraction of a
 // line that crosses the join uses both curves, in either direction.
@@ -87,7 +90,7 @@ impl Eye {
         let shift = (turn * Vec3::X) * scale.metres(offset.x) + Vec3::Y * scale.metres(offset.y);
         let behind = self.arm_m - 0.10 * (1. - ease(self.arm_m / 0.6));
         let mut wanted = pivot + shift + (rotation * Vec3::Z) * scale.metres(behind);
-        let ball_m = scale.metres(0.20);
+        let ball_m = scale.metres(BALL_M);
         let held_close = self.arm_m <= COMPANION_M && mesh.ball_way(pivot, wanted, ball_m) < 1.;
         if !held_close
             && let Some(y) = floor(wanted)
@@ -158,7 +161,7 @@ pub(super) fn place(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gt_collision::SolidMesh;
+    use crate::home::on_foot::walker::WalkRules;
 
     #[test]
     fn twelve_lines_lead_from_five_metres_to_the_eyes_and_twelve_back() {
@@ -223,7 +226,7 @@ mod tests {
                 };
                 let at = eye.position(pivot, rules.scale, &mesh, |_| None, 0.05, false);
                 assert_eq!(
-                    mesh.ball_way(pivot, at.translation, rules.scale.metres(0.15)),
+                    mesh.ball_way(pivot, at.translation, rules.scale.metres(BALL_M - 0.02)),
                     1.
                 );
             }
@@ -254,6 +257,26 @@ mod tests {
         let reduced = eye.position(pivot, scale, &mesh, |_| None, 0.05, true);
         assert!(pivot.distance(reduced.translation) >= scale.metres(5.));
         assert_eq!(eye.arm_m, 5.);
+    }
+
+    #[test]
+    fn a_lintel_just_over_the_crown_does_not_press_the_eye_onto_the_person() {
+        let rules = WalkRules::trial();
+        let up = rules.body().height_m + rules.scale.metres(0.01);
+        let p = Vec3::new;
+        let lintel = SolidMesh::new(&[
+            [p(-9., up, -9.), p(9., up, 9.), p(9., up, -9.)],
+            [p(-9., up, -9.), p(-9., up, 9.), p(9., up, 9.)],
+        ])
+        .unwrap();
+        let mut eye = Eye {
+            arm_m: 2.,
+            ..default()
+        };
+        eye.pitch = -10_f32.to_radians();
+        let pivot = Vec3::Y * rules.eye_height();
+        let at = eye.position(pivot, rules.scale, &lintel, |_| None, 0.05, false);
+        assert!(rules.scale.real(pivot.distance(at.translation)) > 1.9);
     }
 
     #[test]

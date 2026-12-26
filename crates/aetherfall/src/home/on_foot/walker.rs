@@ -186,6 +186,29 @@ mod tests {
     }
 
     #[test]
+    fn many_small_pictures_lead_where_few_long_ones_do() {
+        let slanting = Steering {
+            right: 1.,
+            ..forward()
+        };
+        let after_two_seconds = |rate: u16| {
+            let seconds = 1. / f32::from(rate);
+            let mut walker = Walker::default();
+            for _ in 0..2 * rate {
+                let way = level_way(slanting, 0., 1.4, seconds);
+                walker.step(&yard(), way, &unit_rules(), seconds);
+            }
+            walker.feet
+        };
+        let slow = after_two_seconds(10);
+        assert!(slow.x > 1.9 && slow.z < -0.69, "{slow}");
+        for rate in [30, 200] {
+            let feet = after_two_seconds(rate);
+            assert!(feet.distance(slow) < 0.03, "{rate} pictures: {feet} {slow}");
+        }
+    }
+
+    #[test]
     fn letting_go_stops_in_the_same_picture() {
         let mut keys = ButtonInput::default();
         keys.press(KeyCode::KeyW);

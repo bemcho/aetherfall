@@ -7,6 +7,7 @@ mod tests;
 mod walker;
 
 use bevy::{
+    anti_alias::taa::TemporalAntiAliasing,
     ecs::system::SystemParam,
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollPixelsPerLine},
     prelude::*,
@@ -99,9 +100,12 @@ pub(super) fn add(app: &mut App) {
         )
         .add_systems(
             PostUpdate,
-            (eye::place, lock_pointer)
-                .before(OrbitCameraSystems)
-                .run_if(walking),
+            (
+                (eye::place, lock_pointer).run_if(walking),
+                forget_the_other_view
+                    .run_if(resource_added::<OnFoot>.or_else(resource_removed::<OnFoot>)),
+            )
+                .before(OrbitCameraSystems),
         )
         .add_systems(OnExit(AppState::Home), exit);
     figure::add(app);
@@ -157,93 +161,120 @@ impl Access<'_, '_> {
     }
 }
 
+const POINT_AT_PAVING: &str = "Click clear paving by the Weigh House. Right click to cancel.";
+
+type CityView<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut OrbitCamera,
+        &'static mut Transform,
+        &'static mut OrbitControls,
+    ),
+>;
+type Notice<'w, 's> = Query<'w, 's, &'static mut Text, With<HomeNotice>>;
+
 fn choose_start(
     mut commands: Commands,
     mut trial: ResMut<Trial>,
     walk: Option<Res<OnFoot>>,
     keys: Res<ButtonInput<KeyCode>>,
     access: Access,
-    mut cameras: Query<(&mut OrbitCamera, &mut Transform, &mut OrbitControls)>,
-    mut notices: Query<&mut Text, With<HomeNotice>>,
+    mut cameras: CityView,
+    mut notices: Notice,
 ) {
     let pressed = std::mem::take(&mut trial.toggle)
         || ((walk.is_some() || trial.mark.is_some() || access.world.keys)
             && keys.just_pressed(KeyCode::KeyG));
+    let elsewhere = *access.mode != HomeMode::Live;
     if let Some(person) = walk {
-        if pressed && access.may_leave() || person.leave || *access.mode != HomeMode::Live {
+        if pressed && access.may_leave() || person.leave || elsewhere {
             trial.last_size = Some(person.rules);
-            if let Ok((mut camera, mut transform, mut controls)) = cameras.single_mut() {
-                camera.0 = person.saved.orbit;
-                controls.grab_cursor = person.saved.grab_cursor;
-                *transform = person.saved.transform;
-            }
-            commands.entity(person.figure).try_despawn();
-            commands.entity(person.sign).try_despawn();
-            commands.remove_resource::<OnFoot>();
+            leave(&mut commands, &person, &mut cameras);
         }
         return;
     }
     let toggle = pressed && access.open();
-    if let Some(mark) = trial.mark {
-        if toggle || access.mouse.just_pressed(MouseButton::Right) || *access.mode != HomeMode::Live
-        {
-            commands.entity(mark).try_despawn();
-            trial.mark = None;
-            trial.loading = None;
+    if trial.mark.is_some() {
+        if toggle || access.mouse.just_pressed(MouseButton::Right) || elsewhere {
+            trial.disarm(&mut commands);
             return;
         }
     } else if toggle {
-        trial.mark = Some(
-            commands
-                .spawn((
-                    HomeScene,
-                    StartMark,
-                    Visibility::Hidden,
-                    Pickable::IGNORE,
-                    GlobalZIndex(10),
-                    Node {
-                        position_type: PositionType::Absolute,
-                        width: px(22),
-                        height: px(22),
-                        border: UiRect::all(px(3)),
-                        border_radius: BorderRadius::MAX,
-                        ..default()
-                    },
-                    BorderColor::all(UiTheme::ACCENT),
-                ))
-                .id(),
-        );
-        if access.square.is_none() {
-            trial.loading = Some(Square::load(access.look.table.root_height_m()));
-            show_in_notice(&mut notices, "Preparing the walking square…");
+        trial.arm(&mut commands, &access, &mut notices);
+    }
+    trial.take_the_loaded_square(&mut commands, &mut notices);
+}
+
+fn leave(commands: &mut Commands, person: &OnFoot, cameras: &mut CityView) {
+    if let Ok((mut camera, mut transform, mut controls)) = cameras.single_mut() {
+        camera.0 = person.saved.orbit;
+        controls.grab_cursor = person.saved.grab_cursor;
+        *transform = person.saved.transform;
+    }
+    commands.entity(person.figure).try_despawn();
+    commands.entity(person.sign).try_despawn();
+    commands.remove_resource::<OnFoot>();
+}
+
+impl Trial {
+    fn arm(&mut self, commands: &mut Commands, access: &Access, notices: &mut Notice) {
+        self.mark = Some(commands.spawn(start_mark()).id());
+        if access.square.is_some() {
+            show_in_notice(notices, POINT_AT_PAVING);
         } else {
-            show_in_notice(
-                &mut notices,
-                "Click clear paving by the Weigh House. Right click to cancel.",
-            );
+            self.loading = Some(Square::load(access.look.table.root_height_m()));
+            show_in_notice(notices, "Preparing the walking square…");
         }
     }
-    if let Some(task) = trial.loading.as_mut()
-        && let Some(result) = block_on(poll_once(task))
-    {
-        trial.loading = None;
+
+    fn disarm(&mut self, commands: &mut Commands) {
+        self.loading = None;
+        if let Some(mark) = self.mark.take() {
+            commands.entity(mark).try_despawn();
+        }
+    }
+
+    fn take_the_loaded_square(&mut self, commands: &mut Commands, notices: &mut Notice) {
+        let Some(result) = self
+            .loading
+            .as_mut()
+            .and_then(|task| block_on(poll_once(task)))
+        else {
+            return;
+        };
+        self.loading = None;
         match result {
             Ok(square) => {
                 commands.insert_resource(square);
-                show_in_notice(
-                    &mut notices,
-                    "Click clear paving by the Weigh House. Right click to cancel.",
-                );
+                show_in_notice(notices, POINT_AT_PAVING);
             }
             Err(error) => {
                 warn!("Walk on foot: {error}");
-                show_in_notice(&mut notices, &error.to_string());
-                if let Some(mark) = trial.mark.take() {
-                    commands.entity(mark).try_despawn();
-                }
+                show_in_notice(notices, &error.to_string());
+                self.disarm(commands);
             }
         }
     }
+}
+
+fn start_mark() -> impl Bundle {
+    (
+        HomeScene,
+        StartMark,
+        Visibility::Hidden,
+        Pickable::IGNORE,
+        GlobalZIndex(10),
+        Node {
+            position_type: PositionType::Absolute,
+            width: px(22),
+            height: px(22),
+            border: UiRect::all(px(3)),
+            border_radius: BorderRadius::MAX,
+            ..default()
+        },
+        BorderColor::all(UiTheme::ACCENT),
+    )
 }
 
 #[derive(Component)]
@@ -397,6 +428,14 @@ fn pose(walk: Res<OnFoot>, mut figures: Query<&mut Transform>) {
             .with_scale(Vec3::splat(
                 walk.rules.scale.metres(walk.rules.proportions()),
             ));
+    }
+}
+
+/// Between the city's view and the walk's lies a cut. The camera's own reset waits while the walk
+/// holds the camera.
+fn forget_the_other_view(mut cameras: Query<&mut TemporalAntiAliasing>) {
+    for mut taa in &mut cameras {
+        taa.reset = true;
     }
 }
 

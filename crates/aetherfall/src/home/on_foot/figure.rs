@@ -11,6 +11,13 @@ use bevy::{
 
 const FIGURE: &str = "figures://m04.glb";
 const ADULT: &str = "models/residents/rock-city-adult.glb";
+/// Makes the city's adult, 1.705 m in its file, as tall as the figure, 1.74 m.
+const ADULT_SCALE: f32 = 1.74 / 1.705;
+/// The ground covered by the two steps of one walk clip, by which the feet stand still.
+const FIGURE_CYCLE_M: f32 = 0.74;
+const ADULT_CYCLE_M: f32 = 0.75;
+/// How long standing and walking take to change into each other.
+const BLEND_S: f32 = 0.15;
 
 pub(in crate::home) fn register_source(app: &mut App) {
     let dir = std::env::var_os("AETHERFALL_FIGURES_DIR")
@@ -158,7 +165,7 @@ fn resolve(
     let lengths_s = [&animations[0], &animations[1]]
         .map(|clip| clip_files.get(clip).map_or(1., AnimationClip::duration));
     let (graph, clips) = AnimationGraph::from_clips(animations);
-    let scale = if load.fallback { 1.74 / 1.705 } else { 1. };
+    let scale = if load.fallback { ADULT_SCALE } else { 1. };
     commands.entity(walk.figure).remove::<Loading>();
     commands.spawn((
         ChildOf(walk.figure),
@@ -228,7 +235,11 @@ fn bind(
             Gait {
                 clips: rig.clips,
                 lengths_s: rig.lengths_s,
-                cycle_m: if rig.fallback { 0.75 } else { 0.74 },
+                cycle_m: if rig.fallback {
+                    ADULT_CYCLE_M
+                } else {
+                    FIGURE_CYCLE_M
+                },
                 walked_m: 0.,
                 phase: 0.,
                 weight: 0.,
@@ -256,7 +267,7 @@ fn animate(
             gait.walked_m = walk.walker.walked_m;
             gait.idle_s = (gait.idle_s + dt) % gait.lengths_s[0];
             let blend = if walk.moving { dt } else { -dt };
-            gait.weight = (gait.weight + blend / 0.15).clamp(0., 1.);
+            gait.weight = (gait.weight + blend / BLEND_S).clamp(0., 1.);
         }
         let [idle, step] = gait.clips;
         player
