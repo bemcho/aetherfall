@@ -13,6 +13,7 @@
 //! - **Stone, metal and lamps** dress by the names of the maps and materials, like the city's.
 //! - **Its plants** are the gardens' own, set by `gardens/house_plants.rs` where a [`StandingHouse`]
 //!   is.
+//! - **Its glass throws no shadow**: Bevy would draw a pane's as black as a wall's.
 //! - **`gt_*`.** Loading is `gt_stream`'s. The template has no levels by distance (`levels.rs`).
 
 mod files;
@@ -20,6 +21,9 @@ mod files;
 use std::path::PathBuf;
 
 use bevy::{
+    camera::visibility::VisibilitySystems,
+    gltf::GltfMaterialName,
+    light::NotShadowCaster,
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
     world_serialization::WorldAsset,
@@ -47,6 +51,8 @@ use crate::{
 const INSTALLED_LIST: Option<&str> = None;
 /// Any distance over 0 puts the house behind every part of the city.
 const BEHIND_THE_CITY_M: f32 = 1.0;
+/// How the material of its panes and of its lamps' bulbs begins.
+const GLASS: &str = "Lantern | Glass";
 
 /// Its pieces. Each switches by itself, like the stair lanterns and tall windows of their size.
 pub(super) const FAMILY: Family = Family {
@@ -188,7 +194,30 @@ fn add_house_of(app: &mut App, delivery: Option<Delivery>) {
                 .run_if(a_shelf_shows)
                 .run_if(city::own_picture_complete)
                 .before(StreamSystems),
+        )
+        .add_systems(
+            PostUpdate,
+            // A scene's meshes come between Update and here, so no picture shows the shadow.
+            let_the_sun_through_the_glass.before(VisibilitySystems::CheckVisibility),
         );
+}
+
+fn let_the_sun_through_the_glass(
+    mut commands: Commands,
+    arrived: Query<(Entity, &GltfMaterialName), Added<GltfMaterialName>>,
+    parents: Query<&ChildOf>,
+    houses: Query<(), With<StandingHouse>>,
+) {
+    for (mesh, material) in &arrived {
+        let is_a_houses = || {
+            parents
+                .iter_ancestors(mesh)
+                .any(|node| houses.contains(node))
+        };
+        if material.0.starts_with(GLASS) && is_a_houses() {
+            commands.entity(mesh).insert(NotShadowCaster);
+        }
+    }
 }
 
 /// Rock City hides its shelves.
@@ -309,6 +338,27 @@ mod tests {
     };
 
     const HOUSE: &str = "greenhouse://level-1.glb";
+
+    #[test]
+    fn only_the_glass_of_a_standing_house_throws_no_shadow() {
+        let mut app = App::new();
+        app.add_systems(PostUpdate, let_the_sun_through_the_glass);
+        let world = app.world_mut();
+        let house = world.spawn(StandingHouse(Vec3::ZERO)).id();
+        let node = world.spawn(ChildOf(house)).id();
+        let elsewhere = world.spawn_empty().id();
+        let mut mesh_of = |material: &str, parent| {
+            let material = GltfMaterialName(material.to_owned());
+            world.spawn((material, ChildOf(parent))).id()
+        };
+        let pane = mesh_of(GLASS, node);
+        let others = [mesh_of("Lantern | Bronze", node), mesh_of(GLASS, elsewhere)];
+        app.update();
+        assert!(app.world().get::<NotShadowCaster>(pane).is_some());
+        for other in others {
+            assert!(app.world().get::<NotShadowCaster>(other).is_none());
+        }
+    }
 
     fn month_with_a_placed_shelf() -> HomeSim {
         let mut sim = testkit::home();
