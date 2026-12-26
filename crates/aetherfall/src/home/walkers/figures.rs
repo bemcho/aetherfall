@@ -655,9 +655,9 @@ mod tests {
         assert!(refused("reach_m: 1.5", "reach_m: -1.0").contains("berth"));
         assert!(refused("level_m: 0.2", "level_m: 0.0").contains("berth"));
         assert!(refused("stand_s: (5, 20)", "stand_s: (20, 5)").contains("city_stays"));
-        assert!(refused("cycle_m: 0.58", "cycle_m: 0.0").contains("f01"));
+        assert!(refused("cycle_m: 1.305", "cycle_m: 0.0").contains("f01"));
         assert!(refused("height_m: 1.6785", "height_m: -1.0").contains("f01"));
-        assert!(refused("reach_m: 0.2786", "reach_m: 0.0").contains("f01"));
+        assert!(refused("reach_m: 0.3060", "reach_m: 0.0").contains("f01"));
         assert!(refused("\"f02\"", "\"f01\"").contains("twice"));
         assert!(refused("\"child01\", kind: Child", "\"child01\", kind: Man").contains("Child"));
         assert!(refused("people: 60,", "people: 60, scale: 4,").contains("scale"));
