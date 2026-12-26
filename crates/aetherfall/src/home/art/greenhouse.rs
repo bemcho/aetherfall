@@ -11,6 +11,9 @@
 //!   part of the city, which would end the city.
 //! - **Every Plot shows the same model.** A second house costs drawing and next to no memory.
 //! - **Stone, metal and lamps** dress by the names of the maps and materials, like the city's.
+//! - **Its plants** are the gardens' own, set by `gardens/house_plants.rs` where a [`StandingHouse`]
+//!   is.
+//! - **Its glass throws no shadow**: Bevy would draw a pane's as black as a wall's.
 //! - **`gt_*`.** Loading is `gt_stream`'s. The template has no levels by distance (`levels.rs`).
 
 mod files;
@@ -18,6 +21,9 @@ mod files;
 use std::path::PathBuf;
 
 use bevy::{
+    camera::visibility::VisibilitySystems,
+    gltf::GltfMaterialName,
+    light::NotShadowCaster,
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, block_on, poll_once},
     world_serialization::WorldAsset,
@@ -25,6 +31,7 @@ use bevy::{
 use gt_stream::{StreamSystems, StreamedModels};
 
 pub(crate) use self::files::Extent;
+pub(super) use self::files::HousePlant;
 use self::files::{CheckedHouse, HouseProblem, check_house};
 use super::{
     city::{self, GREENHOUSE_SOURCE, folder_of_this_launch, greenhouse_folder},
@@ -44,6 +51,11 @@ use crate::{
 const INSTALLED_LIST: Option<&str> = None;
 /// Any distance over 0 puts the house behind every part of the city.
 const BEHIND_THE_CITY_M: f32 = 1.0;
+/// How the material of its panes and of its lamps' bulbs begins.
+const GLASS: &str = "Lantern | Glass";
+/// The material of its walls and paving: stone that takes the city lamps' light and else stays as
+/// its maps draw it (`stone.rs`).
+pub(super) const GREENHOUSE_STONE: &str = "Greenhouse | Terrace stone";
 
 /// Its pieces. Each switches by itself, like the stair lanterns and tall windows of their size.
 pub(super) const FAMILY: Family = Family {
@@ -61,6 +73,9 @@ pub(super) const FAMILY: Family = Family {
         ("stair-post-near", Level::Near),
         ("stair-post-middle", Level::Middle),
         ("stair-post-far", Level::Far),
+        ("corner-post-near", Level::Near),
+        ("corner-post-middle", Level::Middle),
+        ("corner-post-far", Level::Far),
         ("finial-near", Level::Near),
         ("finial-middle", Level::Middle),
         ("finial-far", Level::Far),
@@ -113,6 +128,14 @@ impl ShownHouse {
         }
     }
 }
+
+/// On a house that stands: the middle of its Plot, in the world.
+#[derive(Component, Clone, Copy, Debug)]
+pub(in crate::home) struct StandingHouse(pub(in crate::home) Vec3);
+
+/// What grows in every house; nothing until its files are known to be right.
+#[derive(Resource, Default)]
+pub(super) struct HousePlants(pub(super) Vec<HousePlant>);
 
 /// Where a delivered house lies and what it must be.
 #[derive(Clone, Debug)]
@@ -174,7 +197,30 @@ fn add_house_of(app: &mut App, delivery: Option<Delivery>) {
                 .run_if(a_shelf_shows)
                 .run_if(city::own_picture_complete)
                 .before(StreamSystems),
+        )
+        .add_systems(
+            PostUpdate,
+            // A scene's meshes come between Update and here, so no picture shows the shadow.
+            let_the_sun_through_the_glass.before(VisibilitySystems::CheckVisibility),
         );
+}
+
+fn let_the_sun_through_the_glass(
+    mut commands: Commands,
+    arrived: Query<(Entity, &GltfMaterialName), Added<GltfMaterialName>>,
+    parents: Query<&ChildOf>,
+    houses: Query<(), With<StandingHouse>>,
+) {
+    for (mesh, material) in &arrived {
+        let is_a_houses = || {
+            parents
+                .iter_ancestors(mesh)
+                .any(|node| houses.contains(node))
+        };
+        if material.0.starts_with(GLASS) && is_a_houses() {
+            commands.entity(mesh).insert(NotShadowCaster);
+        }
+    }
 }
 
 /// Rock City hides its shelves.
@@ -209,7 +255,11 @@ fn smallest_plot_m(table: &TableLayout) -> [f32; 2] {
         })
 }
 
-fn finish_the_check(mut house: ResMut<Greenhouse>, models: Option<ResMut<StreamedModels>>) {
+fn finish_the_check(
+    mut commands: Commands,
+    mut house: ResMut<Greenhouse>,
+    models: Option<ResMut<StreamedModels>>,
+) {
     let Greenhouse::Checking(check) = &mut *house else {
         return;
     };
@@ -223,6 +273,7 @@ fn finish_the_check(mut house: ResMut<Greenhouse>, models: Option<ResMut<Streame
             if let Some(mut models) = models {
                 models.estimate(path, checked.bytes);
             }
+            commands.insert_resource(HousePlants(checked.plants));
             Greenhouse::Checked {
                 path,
                 extent: checked.extent,
@@ -290,6 +341,27 @@ mod tests {
     };
 
     const HOUSE: &str = "greenhouse://level-1.glb";
+
+    #[test]
+    fn only_the_glass_of_a_standing_house_throws_no_shadow() {
+        let mut app = App::new();
+        app.add_systems(PostUpdate, let_the_sun_through_the_glass);
+        let world = app.world_mut();
+        let house = world.spawn(StandingHouse(Vec3::ZERO)).id();
+        let node = world.spawn(ChildOf(house)).id();
+        let elsewhere = world.spawn_empty().id();
+        let mut mesh_of = |material: &str, parent| {
+            let material = GltfMaterialName(material.to_owned());
+            world.spawn((material, ChildOf(parent))).id()
+        };
+        let pane = mesh_of(GLASS, node);
+        let others = [mesh_of("Lantern | Bronze", node), mesh_of(GLASS, elsewhere)];
+        app.update();
+        assert!(app.world().get::<NotShadowCaster>(pane).is_some());
+        for other in others {
+            assert!(app.world().get::<NotShadowCaster>(other).is_none());
+        }
+    }
 
     fn month_with_a_placed_shelf() -> HomeSim {
         let mut sim = testkit::home();
@@ -388,10 +460,8 @@ mod tests {
         app
     }
 
-    #[test]
-    fn nothing_keeps_a_house_that_leaves_the_card_during_a_battle() {
-        let scratch = Scratch::new("greenhouse-battle");
-        let mut app = game_with_a_built_shelf(&scratch);
+    /// Puts a checked house on the card, so that it stands on the built shelf.
+    fn stand_the_house(app: &mut App) -> Handle<WorldAsset> {
         let model = Assets::<WorldAsset>::default().reserve_handle();
         let mut models = StreamedModels::new(1 << 30);
         models.insert_resident(HOUSE, model.clone());
@@ -401,15 +471,29 @@ mod tests {
                 extent: Extent::of_box([40, 20, 8]),
             });
         app.update();
+        assert_eq!(times_standing(app, &model), 1);
+        model
+    }
+
+    fn times_standing(app: &mut App, model: &Handle<WorldAsset>) -> usize {
         let world = app.world_mut();
         let mut roots = world.query::<&WorldAssetRoot>();
-        assert!(roots.iter(world).any(|root| root.0 == model), "it stands");
+        roots.iter(world).filter(|root| root.0 == *model).count()
+    }
 
-        tap(&mut app, KeyCode::F9);
-        assert_eq!(
-            *app.world().resource::<State<AppState>>().get(),
-            AppState::Match
-        );
+    /// Presses the key that goes from Home into a battle and from there back.
+    fn go_to(app: &mut App, state: AppState) {
+        tap(app, KeyCode::F9);
+        assert_eq!(*app.world().resource::<State<AppState>>().get(), state);
+    }
+
+    #[test]
+    fn nothing_keeps_a_house_that_leaves_the_card_during_a_battle() {
+        let scratch = Scratch::new("greenhouse-battle");
+        let mut app = game_with_a_built_shelf(&scratch);
+        let model = stand_the_house(&mut app);
+
+        go_to(&mut app, AppState::Match);
         app.insert_resource(StreamedModels::new(1 << 30));
         app.update();
 
@@ -417,6 +501,36 @@ mod tests {
             panic!("a model on the card is held by strong handles");
         };
         assert_eq!(Arc::strong_count(held), 1, "only this test's own");
+    }
+
+    #[test]
+    fn a_house_stands_once_again_after_a_battle() {
+        let scratch = Scratch::new("greenhouse-return");
+        let mut app = game_with_a_built_shelf(&scratch);
+        let model = stand_the_house(&mut app);
+
+        go_to(&mut app, AppState::Match);
+        assert_eq!(times_standing(&mut app, &model), 0);
+
+        go_to(&mut app, AppState::Home);
+        assert_eq!(times_standing(&mut app, &model), 1);
+    }
+
+    #[test]
+    fn in_the_game_itself_a_houses_glass_throws_no_shadow() {
+        let scratch = Scratch::new("greenhouse-glass");
+        let mut app = game_with_a_built_shelf(&scratch);
+        stand_the_house(&mut app);
+        let world = app.world_mut();
+        let house = world
+            .query_filtered::<Entity, With<StandingHouse>>()
+            .single(world)
+            .expect("the house stands");
+        let pane = world
+            .spawn((GltfMaterialName(GLASS.to_owned()), ChildOf(house)))
+            .id();
+        app.update();
+        assert!(app.world().get::<NotShadowCaster>(pane).is_some());
     }
 
     #[test]

@@ -33,7 +33,7 @@ use bevy::{
 
 use super::{
     art::city::HiddenByGardens,
-    art::gardens::{GardenDecoration, bending_tree_bounds, is_soil_sheet},
+    art::gardens::{GardenDecoration, InHouse, bending_tree_bounds, is_soil_sheet},
     art::levels::is_in_the_height_map,
     art::turning::TurningParts,
     city_ready,
@@ -699,12 +699,18 @@ struct Plants<'w, 's> {
         With<GardenDecoration>,
     >,
     parents: Query<'w, 's, &'static ChildOf>,
+    in_houses: Query<'w, 's, (), With<InHouse>>,
     shown: Query<'w, 's, Ref<'static, Visibility>>,
 }
 
 impl Plants<'_, '_> {
+    /// The root of the gardens over a plant of theirs. A plant in a house has none here: the eye
+    /// keeps over the whole house, so the house's coming and going reads no map anew.
     fn root_of(&self, plant: Entity) -> Option<Entity> {
         let cell = self.parents.get(plant).ok()?.parent();
+        if self.in_houses.contains(cell) {
+            return None;
+        }
         Some(self.parents.get(cell).ok()?.parent())
     }
 
@@ -1207,6 +1213,11 @@ mod tests {
     /// The crowns the map takes of one plant of `species` with its foot at the origin, in the
     /// bounds the gardens give it. `scale` is its mesh's, one unit tall and 0.3 wide.
     fn crowns_of(species: &str, scale: Vec3) -> Vec<Crown> {
+        crowns_under((), species, scale)
+    }
+
+    /// As `crowns_of`, with `held_by` on what holds the plant under the gardens' root.
+    fn crowns_under(held_by: impl Bundle, species: &str, scale: Vec3) -> Vec<Crown> {
         let mut app = reading_app();
         app.init_asset::<Mesh>();
         let mesh = app.world().resource::<AssetServer>().load(format!(
@@ -1214,7 +1225,9 @@ mod tests {
         ));
         let world = app.world_mut();
         let root = world.spawn(Visibility::Inherited).id();
-        let cell = world.spawn((ChildOf(root), Visibility::Inherited)).id();
+        let cell = world
+            .spawn((ChildOf(root), Visibility::Inherited, held_by))
+            .id();
         world.spawn((
             ChildOf(cell),
             Mesh3d(mesh),
@@ -1345,6 +1358,12 @@ mod tests {
             let crowns = crowns_of("elder", Vec3::new(8.0, height_m, 8.0));
             assert_eq!(crowns.len(), taken, "{height_m} m tall");
         }
+    }
+
+    #[test]
+    fn a_tall_plant_in_a_house_leaves_the_map_as_it_is() {
+        let crowns = crowns_under(InHouse(Vec3::ZERO), "elder", Vec3::new(8.0, 6.0, 8.0));
+        assert_eq!(crowns, []);
     }
 
     #[test]

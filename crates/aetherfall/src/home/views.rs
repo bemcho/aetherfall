@@ -3,6 +3,7 @@
 
 use super::{
     HomeScene, HomeSystems, LiveLabel, ShownHouse,
+    art::greenhouse::StandingHouse,
     driver::{HomeGame, HomeLook},
     hud_format::whole_aether,
     layout::{Place, TableLayout},
@@ -282,6 +283,11 @@ fn show_shelves(
     }
 }
 
+/// The middle of a Plot on the city's ground. Its box is a metre high, and nothing is drawn of it.
+fn plot_ground(table: &TableLayout, plot: PlotId) -> Vec3 {
+    plot_top(table, plot).with_y(table.foot_alt_m(table.place_box(Place::Plot(plot))))
+}
+
 /// A shelf prop or its label: what a repaint of the shelves clears.
 type IsDrawnShelf = Or<(With<ShelfProp>, With<ShelfLabel>)>;
 
@@ -306,13 +312,13 @@ impl ShelfPainter<'_, '_> {
         let built = self.materials.add(PROP_GREY);
         let placed = self.materials.add(PLACED_SHELF);
         for view in views {
-            let plot = plot_top(table, view.plot);
+            let ground = plot_ground(table, view.plot);
             let extent = if view.built {
                 house.built_extent(table)
             } else {
                 house.placed_extent(table)
             };
-            let (foot, size) = (plot + extent.foot(), extent.size());
+            let (foot, size) = (ground + extent.foot(), extent.size());
             let mut prop = self.commands.spawn((
                 ShelfProp {
                     plot: view.plot,
@@ -326,7 +332,8 @@ impl ShelfPainter<'_, '_> {
                 Some(model) if view.built => {
                     prop.with_child((
                         WorldAssetRoot(model.clone()),
-                        Transform::from_translation(plot),
+                        StandingHouse(ground),
+                        Transform::from_translation(ground),
                     ));
                 }
                 _ if view.built => {
@@ -1013,12 +1020,15 @@ mod tests {
     }
 
     #[test]
-    fn two_built_shelves_show_the_same_model_each_on_its_plot() {
+    fn two_built_shelves_show_the_same_model_each_on_the_ground_of_its_plot() {
         let mut app = app_with_built_shelves(&[PlotId(0), PlotId(1)]);
         let model = a_model(&app);
         show_house(&mut app, Some(model.clone()));
         let table = &app.world().resource::<HomeLook>().table;
-        let plots = [PlotId(0), PlotId(1)].map(|plot| plot_top(table, plot));
+        let plots = [PlotId(0), PlotId(1)].map(|plot| {
+            let box_ = table.place_box(Place::Plot(plot));
+            plot_top(table, plot) - Vec3::Y * box_.size_m[2] as f32
+        });
         let world = app.world_mut();
         let mut houses = world.query::<(&WorldAssetRoot, &Transform)>();
         let mut at: Vec<Vec3> = houses
@@ -1030,6 +1040,26 @@ mod tests {
             .collect();
         at.sort_by(|a, b| a.x.total_cmp(&b.x));
         assert_eq!(at, plots);
+    }
+
+    /// How high the lowest edge of the drawn shelves' boxes and bars lies over the first Plot's ground.
+    fn lowest_edge_over_the_ground_m(app: &mut App) -> f32 {
+        let ground = plot_ground(&app.world().resource::<HomeLook>().table, PlotId(0));
+        let world = app.world_mut();
+        let mut solids = world.query_filtered::<(&Transform, &ChildOf), With<Mesh3d>>();
+        let lowest_m = solids
+            .iter(world)
+            .filter(|(_, parent)| world.get::<ShelfProp>(parent.parent()).is_some())
+            .map(|(solid, _)| solid.translation.y - solid.scale.y * 0.5)
+            .fold(f32::MAX, f32::min);
+        lowest_m - ground.y
+    }
+
+    #[test]
+    fn the_box_of_a_built_shelf_stands_on_the_ground_as_its_house_does() {
+        let mut app = app_with_built_shelves(&[PlotId(0)]);
+        let over_m = lowest_edge_over_the_ground_m(&mut app);
+        assert!(over_m.abs() < 1e-3, "{over_m}");
     }
 
     #[test]
@@ -1053,5 +1083,7 @@ mod tests {
             .map(|(bar, _)| bar.translation.z + bar.scale.z * 0.5)
             .fold(f32::MIN, f32::max);
         assert!((reaches_m - south_edge_m).abs() < 1e-3, "{reaches_m}");
+        let over_m = lowest_edge_over_the_ground_m(&mut app);
+        assert!(over_m.abs() < 1e-3, "{over_m}");
     }
 }

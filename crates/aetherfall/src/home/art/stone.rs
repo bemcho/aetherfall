@@ -54,6 +54,7 @@ use crate::{
     home::{
         art::{
             city::{self, StrandedPipelines},
+            greenhouse::GREENHOUSE_STONE,
             lamp_light,
             metal::still_plain,
         },
@@ -1131,7 +1132,11 @@ fn stone_map_of(material: &StandardMaterial, name: Option<&str>) -> Option<Stone
 fn laying_of(material: &StandardMaterial, name: Option<&str>) -> Option<Laying> {
     stone_map_of(material, name)
         .map(|map| map.laying)
-        .or_else(|| shows_stone_as_drawn(material).then_some(Laying::AsDrawn))
+        .or_else(|| {
+            // By its name: its maps are those of the roof kerbs, which the lamps do not light.
+            let as_drawn = name == Some(GREENHOUSE_STONE) || shows_stone_as_drawn(material);
+            as_drawn.then_some(Laying::AsDrawn)
+        })
 }
 
 fn shows_stone_as_drawn(material: &StandardMaterial) -> bool {
@@ -1619,6 +1624,21 @@ mod tests {
         // What asks for a stone's joints, grain and cells finds none here.
         let steps = AssetPath::from(STEP_STONES);
         assert_eq!(stone_map_at(&steps, Some("Stairs | Step stones")), None);
+    }
+
+    #[test]
+    fn a_greenhouses_stone_is_as_drawn_and_the_roof_kerbs_with_its_maps_stay_plain() {
+        let mut app = stone_app(&[]);
+        let shared = source(&mut app, "modules/maps/roof-stone-colour.ktx2");
+        let materials = app.world().resource::<Assets<StandardMaterial>>();
+        let shared = materials.get(&shared).expect("the source");
+        assert_eq!(
+            laying_of(shared, Some(GREENHOUSE_STONE)),
+            Some(Laying::AsDrawn)
+        );
+        for other in [Some("Roof | Kerb stone"), None] {
+            assert_eq!(laying_of(shared, other), None, "{other:?}");
+        }
     }
 
     #[test]

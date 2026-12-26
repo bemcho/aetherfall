@@ -57,7 +57,7 @@ fn refusal(rows: &[String]) -> String {
 
 #[test]
 fn the_table_reads_and_refuses_a_bad_row() {
-    assert_eq!(table().kinds.len(), 6);
+    assert_eq!(table().kinds.len(), 7);
     let changed = |from: &str, to: &str| {
         assert!(ROW.contains(from), "{from}");
         ROW.replace(from, to)

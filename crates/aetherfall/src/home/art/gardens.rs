@@ -72,6 +72,7 @@ mod far;
 mod far_tests;
 #[cfg(test)]
 mod first_picture_tests;
+mod house_plants;
 mod layout;
 mod leaf_shadows;
 mod planting;
@@ -103,6 +104,7 @@ use bevy::{
 use gt_gpu::PipelineBacklog;
 use gt_settings::{GameChoice, GameRow, GameRows, Settings};
 
+pub(in crate::home) use self::house_plants::InHouse;
 pub(in crate::home) use self::planting::{GardenDecoration, bending_tree_bounds, is_soil_sheet};
 #[cfg(test)]
 pub(in crate::home) use self::planting::{InstalledPlant, installed_plants, swaying_tree_box};
@@ -291,6 +293,7 @@ pub(in crate::home) fn add(app: &mut App) {
     }
     add_wind_clock(app);
     add_planting(app);
+    house_plants::add(app);
     app.add_systems(
         Update,
         read_the_gardens_row.before(swap::uproot_the_gardens),
