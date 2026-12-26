@@ -29,6 +29,7 @@ af_news = { path = "crates/af_news" }
 gt_playtest = { git = "https://github.com/bemcho/rust-game-template", rev = "1aa94094ef3af429e2ca20fbaa1774b87951e18b" }
 gt_save = { git = "https://github.com/bemcho/rust-game-template", rev = "1aa94094ef3af429e2ca20fbaa1774b87951e18b" }
 gt_settings = { git = "https://github.com/bemcho/rust-game-template", rev = "1aa94094ef3af429e2ca20fbaa1774b87951e18b" }
+gt_sound = { git = "https://github.com/bemcho/rust-game-template", rev = "1aa94094ef3af429e2ca20fbaa1774b87951e18b" }
 gt_camera = { git = "https://github.com/bemcho/rust-game-template", rev = "1aa94094ef3af429e2ca20fbaa1774b87951e18b" }
 gt_gpu = { git = "https://github.com/bemcho/rust-game-template", rev = "1aa94094ef3af429e2ca20fbaa1774b87951e18b" }
 gt_hud = { git = "https://github.com/bemcho/rust-game-template", rev = "1aa94094ef3af429e2ca20fbaa1774b87951e18b" }

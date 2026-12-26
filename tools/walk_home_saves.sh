@@ -46,10 +46,10 @@ hash_on_line() {
 # The title's line of 30 has 6 px above its capitals, so the padding over it is 24 - 6 = 18.
 #
 # The Pause menu of live Home has no hint. From its top edge: border 1, padding 18, the title 30,
-# gap 22, then five rows of 44 with gaps of 12 (268), padding 24, border 1: 364 px, so it starts 182
-# above the middle. Row k, from 0, is centred 71 + 56k + 22 below the top edge, at -89 + 56k.
-pause_save_dy=-33
-pause_load_dy=23
+# gap 22, then six rows of 44 with gaps of 12 (324), padding 24, border 1: 420 px, so it starts 210
+# above the middle. Row k, from 0, is centred 71 + 56k + 22 below the top edge, at -117 + 56k.
+pause_save_dy=-61
+pause_load_dy=-5
 #
 # A slot window, from its top edge: border 1, padding 18, the title 30, gap 8, the hint of one line
 # 21, gap 12, then rows of 38 with gaps of 12. So the first row is centred 109 below the top edge and

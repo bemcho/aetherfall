@@ -37,6 +37,8 @@ To ask, open an issue in this repository.
 - **Scans in the city files:** some stone and metal surfaces are made from scans
   by [Poly Haven](https://polyhaven.com) and [ambientCG](https://ambientcg.com).
   Those scans are free for any use (CC0).
+- The [nature recordings](assets/audio/SOURCES.md#nature-in-rock-city) keep
+  their authors’ terms.
 - **Third-party parts:** the FluidR3 sounds used in some music are under the MIT
   License, see `assets/audio/SOURCES.md`. Any other file whose `SOURCES.md` names
   another author keeps that author's terms.

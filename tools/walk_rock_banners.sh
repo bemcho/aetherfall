@@ -32,19 +32,17 @@ directory = Path(sys.argv[1])
 motion = sys.argv[2] if len(sys.argv) == 3 else None
 scale = 1 if motion else 3
 size = (1280 * scale, 720 * scale)
-# The UI stays at logical size. At 720p Pause starts at y=164.
-resume_face = (size[0] // 2 - 110, size[1] // 2 - 89,
-               size[0] // 2 + 110, size[1] // 2 - 58)
-# Projected near island strips in rock-preview-vista-wide, above the dialog.
-# The two camera-facing cards slope inward in opposite directions.
-falls = {"left": (414, 144, 0.28), "right": (871, 136, -0.30)}
-# The 4K boxes are the 720p ones scaled by 3 in x and at the top. They run 32
-# source rows down. At 720p the reference crop ends at 161 and follows the probe.
-# The 720p boxes above were placed for the camera probe reading [4, 1] in the retained
-# integration runs. Another reading moves them by the difference, x with x and y with y
-# (see fall_boxes). The 4K probe is not measured, so the 4K boxes never move.
-PROBE_REFERENCE_720P = (4, 1)
-PAUSE_TOP = 164         # the Pause dialog starts at this row at 720p: a box ends above it
+# UI pixels stay at logical size at both resolutions.
+resume_face = (size[0] // 2 - 110, size[1] // 2 - 117,
+               size[0] // 2 + 110, size[1] // 2 - 86)
+PAUSE_TOP = size[1] // 2 - 224
+# The 4K walk keeps the wide view. At 720p one wheel step (two lines) brings the eye to
+# 1944 m. Project the falling strips from sky.rs at 60 degrees over the r12
+# start focus (0, 1619.95, 200). Each entry is (centre x at top, top y, dx/dy).
+if motion:
+    falls = {"left": (379, 103, 0.32), "right": (909, 92, -0.33)}
+else:
+    falls = {"left": (414, 144, 0.28), "right": (871, 136, -0.30)}
 
 # Waterfall motion score. Each animated phase has four frames. All six unordered pairs are
 # scored with one rule, and a phase moves when a strict majority of its pairs do (four of
@@ -53,6 +51,7 @@ PAUSE_TOP = 164         # the Pause dialog starts at this row at 720p: a box end
 # against the mean change of its own flank average, in gray levels per row. Island, cloud
 # and light drift moves streak and flank alike, so a fall moves only when its streak
 # changes more than its flanks.
+# Historical calibration at 2400 m. Check the new 1944 m crops against the first live run.
 # Measured on the retained 1280x720 runs, consecutive pairs 1 s apart, when only those three
 # pairs were scored: verify e39c1a66f71c477c8be8bf99508f4b59 (Reduce Motion off, then on in
 # its own walk).
@@ -111,9 +110,10 @@ def camera_position(frame):
         return max((abs(sample(i) - sample(i - 1)), i)
                    for i in range(-10 * scale, 10 * scale))
 
+    west, south, first_x = (146, 453, 205) if motion else (231, 433, 260)
     positions = []
-    for samples in ([edge(231, y, 1, 0) for y in range(354, 367)],
-                    [edge(x, 433, 0, 1) for x in range(260, 331, 5)]):
+    for samples in ([edge(west, y, 1, 0) for y in range(354, 367)],
+                    [edge(x, south, 0, 1) for x in range(first_x, first_x + 71, 5)]):
         if median(delta for delta, _ in samples) < 5:
             raise ValueError("Missing district edge for camera check")
         positions.append(median(i for _, i in samples))
@@ -121,14 +121,11 @@ def camera_position(frame):
 
 
 def fall_boxes(position):
-    # Crop boxes for both falls. At 720p the scene sits (dx, dy) from the reference probe
-    # reading, and the boxes sit with it: x with the first reading, y with the second.
-    # Every box keeps its height until the Pause dialog caps its bottom.
-    if scale > 1:
-        return {name: tuple(v * scale for v in (x - 18, y, x + 18, y + 32))
-                for name, (x, y, _) in falls.items()}
-    dx, dy = (found - wanted for found, wanted in zip(position, PROBE_REFERENCE_720P))
-    return {name: (x - 18 + dx, y + dy, x + 18 + dx, min(161 + dy, PAUSE_TOP))
+    # Follow the measured offset only at 720p. Every phase uses the same
+    # strip, capped above the panel even in frames with Pause closed.
+    dx, dy = position if motion else (0, 0)
+    return {name: ((x - 18) * scale + dx, y * scale + dy,
+                   (x + 18) * scale + dx, min((y + 32) * scale + dy, PAUSE_TOP))
             for name, (x, y, _) in falls.items()}
 
 
@@ -224,7 +221,7 @@ def unrequired_report(phase, name, moved, moving, pairs):
 def placement_report(position):
     if scale > 1:
         return []
-    return [f"Camera probe {list(position)} against reference {list(PROBE_REFERENCE_720P)}: "
+    return [f"Camera probe {list(position)} against reference [0, 0]: "
             "waterfall crops follow it"]
 
 
@@ -289,7 +286,8 @@ def review():
             rows.append((phase, path.name, captured, captured - start_time))
             frame = read_frame(path)
             face = frame.crop(resume_face)
-            gold = sum(r >= 120 and r - g >= 20 and g - b >= 60 for r, g, b in face.getdata())
+            pixels = (face.getpixel((x, y)) for y in range(face.height) for x in range(face.width))
+            gold = sum(r >= 120 and r - g >= 20 and g - b >= 60 for r, g, b in pixels)
             paused = phase in ("Pause", "paused")
             if (gold * 2 >= face.width * face.height) != paused:
                 raise ValueError(f"Expected {'visible' if paused else 'closed'} Pause in {shot}")

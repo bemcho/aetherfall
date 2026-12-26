@@ -186,7 +186,7 @@ press() {
 # presses of Up lead back to the first row, a fourth wraps to Back and a fifth reaches Apply, so
 # rows added after Gardens change nothing. $1 presses of Right move Off to Low or High.
 choose_gardens() {
-    printf '%s' 'key:Escape:0.1 sleep:0.5 at:640:442 drag:1:0:0:0.1 sleep:0.5'
+    printf '%s' 'key:Escape:0.1 sleep:0.5 at:640:467 drag:1:0:0:0.1 sleep:0.5'
     printf '%s' ' at:790:48 drag:1:0:0:0.1 sleep:0.5'
     press Down 3
     press Right "$1"

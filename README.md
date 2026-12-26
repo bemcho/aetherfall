@@ -271,6 +271,14 @@ what a button, value or sign does, and the key bound to it. **Settings → Game 
 Tooltips** turns these boxes off; the Settings screen keeps its own. The file
 stores it as `game.tooltips`.
 
+**Settings → Audio → Nature** adjusts Rock City’s wildlife and water in Home
+and the city preview. Move closer to a tree, flower bed, pond or the canal
+to hear its sounds. Birds and insects follow the hour and the weather. The
+clock can stand still while they call. **Pause → Sound credits** lists the
+recordists and licences. Select a row for its source and edits.
+The [audio sources](assets/audio/SOURCES.md#nature-in-rock-city) include links
+for all 20 recordings.
+
 **Settings → Game → Sun shadows** offers Recorded, Live and Off. Live, the
 default, lets buildings, trees and lamps cast shadows in the sun in live Home,
 drawn anew as the game runs, with a softer shade. Recorded shows finer
@@ -381,7 +389,7 @@ from the environment and drop the old `--show-frame-rate` flag before starting.
 | `--reduce-motion` | Force Reduce Motion for this run. |
 | `--no-edge-pan` | Disable camera panning at screen edges. |
 | `--short-splash` | Dismiss the splash as soon as Home is ready. |
-| `--no-sound` | Disable ambience and UI sound cues. |
+| `--no-sound` | Disable ambience, nature and UI sound cues. |
 | `--settings FILE` | Override the settings file path. |
 | `--allow-slow-gpu` | Bypass the slow-GPU startup check. |
 | `--target-fps N` | Set the GPU quality governor's frame-rate target. |
