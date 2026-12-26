@@ -657,6 +657,8 @@ def without_groups_in_the_hall(holder, nodes, meshes, levels, label):
     for group in groups:
         of_the_level = dict(nodes[group], name=nodes[group]["name"].removesuffix(BEHIND_THE_GATE))
         require_level(of_the_level, meshes, levels, label)
+    drawn = [nodes[child].get("mesh") for child in holder["children"]]
+    require(not groups or len(set(drawn)) == len(drawn), f"{label}: one mesh is drawn twice")
     return dict(holder, children=[child for child in holder["children"] if child not in groups])
 
 
@@ -2206,11 +2208,12 @@ def node_places(raw, name):
     """Each node of a model by its name, without its tier's mark, and its translation. What stands in
     the Weigh House's rooms counts to the node it was taken from: only the near model is parted so."""
     doc, _ = glb_chunks(raw, name)
-    places = [(TIER_MARK.sub("", node.get("name", "")), node.get("translation", [0, 0, 0]))
-              for node in doc["nodes"]]
-    return sorted((node, place) for node, place in places
-                  if not any(node.endswith(group) and (node.removesuffix(group), place) in places
-                             for group in GROUPS_IN_THE_ROOMS))
+    places = Counter((TIER_MARK.sub("", node.get("name", "")), tuple(node.get("translation", (0, 0, 0))))
+                     for node in doc["nodes"])
+    groups = [(node, place) for node, place in places
+              if any(node.endswith(group) and (node.removesuffix(group), place) in places
+                     for group in GROUPS_IN_THE_ROOMS)]
+    return sorted((places - Counter(groups)).elements())
 
 
 def table_roofs(raw):

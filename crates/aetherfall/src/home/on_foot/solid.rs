@@ -132,7 +132,7 @@ impl std::error::Error for SolidError {}
 const HEADER: usize = 44;
 const ROOMS_COUNT: usize = 4;
 const FACE: usize = 36;
-const MAX_BYTES: usize = HEADER + 1_500_000 * FACE;
+const MAX_BYTES: usize = HEADER + ROOMS_COUNT + 1_500_000 * FACE;
 
 fn read_solid(path: &Path, register: &str, root: f32) -> Result<Square, SolidError> {
     let file = File::open(path).map_err(|_| SolidError::Missing(path.into()))?;

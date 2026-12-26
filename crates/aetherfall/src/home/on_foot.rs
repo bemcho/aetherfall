@@ -426,15 +426,27 @@ fn read(
     }
 }
 
-fn step(mut person: ResMut<OnFoot>, square: Res<Square>, time: Res<Time<Real>>) {
+fn step(
+    mut person: ResMut<OnFoot>,
+    square: Res<Square>,
+    house: Res<rooms::House>,
+    look: Res<HomeLook>,
+    time: Res<Time<Real>>,
+) {
     let walk = &mut *person;
     let seconds = time.delta_secs();
-    let way = level_way(
+    let mut way = level_way(
         walk.steering,
         walk.eye.way_yaw(),
         walk.rules.scale.metres(walk.rules.walk_m_s),
         seconds,
     );
+    if !house.lets_a_body_through() {
+        let from = walk.walker.feet - Vec3::Y * look.table.root_height_m();
+        let to = from + Vec3::new(way.x, 0., way.y);
+        // Along the leaves the walker still gets on.
+        way.y *= gate::way_before_the_leaves(from, to, walk.rules.body().radius_m);
+    }
     let before = walk.walker.walked_m;
     walk.walker.step(&square.mesh, way, &walk.rules, seconds);
     walk.moving = walk.walker.walked_m > before;

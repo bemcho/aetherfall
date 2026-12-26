@@ -7,6 +7,7 @@ use gt_settings::{Dialog, SettingsOpen};
 use super::*;
 use crate::{
     home::{
+        cover_map::CoverMap,
         driver::{ChosenMonth, HomeGame, HomeSpeed},
         ground::StreetGrid,
         input::{ShelfTool, test_view},
@@ -587,4 +588,84 @@ fn returning_from_f9_recalls_the_view_from_before_the_walk() {
     tap(&mut app, KeyCode::F9);
     assert_eq!(view(&mut app).0, city);
     assert!(!app.world().contains_resource::<OnFoot>());
+}
+
+/// The walker 4 m before the great gate, turned away from it, on a floor that goes on through it.
+fn before_the_gate(app: &mut App) -> f32 {
+    begin(app);
+    let world = app.world_mut();
+    let root_m = world.resource::<HomeLook>().table.root_height_m();
+    let at = Vec3::new(2., root_m + 57., 2.8);
+    let mut square = Square::flat(at);
+    square.bounds = Rect::new(-90., -9.2, 90., 90.);
+    square.rooms = Some(solid::Extent {
+        low: Vec3::new(-50., root_m + 56., -160.),
+        high: Vec3::new(50., root_m + 106., -4.8),
+    });
+    world.insert_resource(square);
+    let mut walk = world.resource_mut::<OnFoot>();
+    walk.walker.feet = at;
+    walk.eye = eye::Eye::behind(std::f32::consts::PI);
+    root_m
+}
+
+fn updates(app: &mut App, count: u32) {
+    for _ in 0..count {
+        app.update();
+    }
+}
+
+#[test]
+fn the_shut_gate_stops_the_eye_and_the_open_one_lets_it_into_the_hall() {
+    let scratch = Scratch::new("foot-gate-eye");
+    let (mut app, _) = trial(&scratch);
+    before_the_gate(&mut app);
+    updates(&mut app, 3);
+    let shut = view(&mut app).1.translation;
+    assert!((-7.6..0.).contains(&shut.z), "before the leaves: {shut}");
+
+    app.insert_resource(rooms::House::ready());
+    updates(&mut app, 60);
+    let open = view(&mut app).1.translation;
+    assert!(open.z < -10., "behind them: {open}");
+}
+
+#[test]
+fn an_eye_far_behind_somebody_outside_goes_over_the_house() {
+    let scratch = Scratch::new("foot-over-the-house");
+    let (mut app, _) = trial(&scratch);
+    let root_m = before_the_gate(&mut app);
+    let roof_m = root_m + 95.;
+    app.insert_resource(CoverMap::of_boxes(&[(
+        [-60., root_m, -200.],
+        [60., roof_m, -12.],
+    )]));
+    app.insert_resource(rooms::House::ready());
+    app.world_mut().resource_mut::<OnFoot>().eye.arm_m = 20.;
+    updates(&mut app, 60);
+    let over = view(&mut app).1.translation;
+    assert!(over.z < -12. && over.y > roof_m, "{over}");
+
+    // The same place is in a room for somebody who is in the house.
+    let mut walk = app.world_mut().resource_mut::<OnFoot>();
+    walk.walker.feet.z = -20.;
+    updates(&mut app, 60);
+    let inside = view(&mut app).1.translation;
+    assert!(inside.y < roof_m, "{inside}");
+}
+
+#[test]
+fn without_its_rooms_nobody_walks_through_the_shut_gate() {
+    let scratch = Scratch::new("foot-gate-body");
+    let (mut app, _) = trial(&scratch);
+    before_the_gate(&mut app);
+    // Turned away from the gate, S leads to it.
+    key(&mut app, KeyCode::KeyS, Pressed);
+    updates(&mut app, 200);
+    let stopped = feet(&app);
+    assert!((-7.6..-5.).contains(&stopped.z), "{stopped}");
+
+    app.insert_resource(rooms::House::ready());
+    updates(&mut app, 200);
+    assert!(feet(&app).z < -9.2);
 }

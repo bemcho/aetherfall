@@ -250,16 +250,7 @@ class Rooms(unittest.TestCase):
         model = house_model({"Travertine": [upright(0, 60, -20), upright(0, 60, 5)]})
         self.install(model)
         gardens = self.city.with_name("gardens")
-        own = gardens / "replacements/detail/weigh-house.glb"
-        own.parent.mkdir(parents=True)
-        own.write_bytes(model)
-        old = hashlib.sha256((self.city / RC_REGISTER).read_bytes()).hexdigest()
-        (gardens / "garden-layout.json").write_text(json.dumps(dict(city=old, shadows=dict(city=old))))
-        before = hashlib.sha256(model).hexdigest()
-        (gardens / "subtractions.json").write_text(json.dumps(dict(detail=[dict(
-            module="weigh-house", original_sha256=before, replacement_sha256=before)])))
-        names = ["garden-layout.json", "subtractions.json", "replacements/detail/weigh-house.glb"]
-        (gardens / "SHA256SUMS").write_text("".join(f"{'0' * 64}  {name}\n" for name in names))
+        own = self.plant(gardens, model)
 
         rooms.main([str(self.city), str(self.walking), "--part", "weigh-house"])
 
@@ -274,6 +265,43 @@ class Rooms(unittest.TestCase):
         for line in (gardens / "SHA256SUMS").read_text().splitlines():
             digest, name = line.split("  ")
             self.assertEqual(digest, hashlib.sha256((gardens / name).read_bytes()).hexdigest(), name)
+
+    def plant(self, gardens, model):
+        """Gardens that belong to the city and draw its house from a file of their own."""
+        own = gardens / "replacements/detail/weigh-house.glb"
+        own.parent.mkdir(parents=True)
+        own.write_bytes(model)
+        old = hashlib.sha256((self.city / RC_REGISTER).read_bytes()).hexdigest()
+        (gardens / "garden-layout.json").write_text(json.dumps(dict(city=old, shadows=dict(city=old))))
+        before = hashlib.sha256(model).hexdigest()
+        (gardens / "subtractions.json").write_text(json.dumps(dict(detail=[dict(
+            module="weigh-house", original_sha256=before, replacement_sha256=before)])))
+        names = ["garden-layout.json", "subtractions.json", "replacements/detail/weigh-house.glb"]
+        (gardens / "SHA256SUMS").write_text("".join(f"{'0' * 64}  {name}\n" for name in names))
+        return own
+
+    def assert_refused_untouched(self, *folders, reason):
+        files = [path for folder in folders for path in folder.rglob("*") if path.is_file()]
+        before = [path.read_bytes() for path in files]
+        with self.assertRaisesRegex((ValueError, OSError), reason):
+            rooms.main([str(self.city), str(self.walking), "--part", "weigh-house"])
+        self.assertEqual([path.read_bytes() for path in files], before)
+
+    def test_a_missing_garden_book_leaves_the_city_as_it_was(self):
+        model = house_model({"Travertine": [upright(0, 60, -20), upright(0, 60, 5)]})
+        self.install(model)
+        gardens = self.city.with_name("gardens")
+        self.plant(gardens, model)
+        (gardens / "subtractions.json").unlink()
+        self.assert_refused_untouched(self.city, gardens, reason="subtractions")
+
+    def test_a_linked_folder_does_not_lead_the_tool_into_an_installed_city(self):
+        model = house_model({"Travertine": [upright(0, 60, -20), upright(0, 60, 5)]})
+        self.install(model)
+        installed = self.city.parent / "aetherfall/release-x/gardens"
+        self.plant(installed, model)
+        self.city.with_name("gardens").symlink_to(installed)
+        self.assert_refused_untouched(self.city, installed, reason="installed")
 
     def test_a_second_run_is_refused_and_changes_nothing(self):
         path = self.install(house_model({"Travertine": [upright(0, 60, -20), upright(0, 60, 5)]}))

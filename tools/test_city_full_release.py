@@ -2455,6 +2455,7 @@ class R8Draft(SyntheticCity):
         for case, detail, distance in (
                 ("another node", [back("hub"), back(group)], [back("hub")]),
                 ("away", [back("wheel")], [back("wheel"), back(group, (1, 500, 0))]),
+                ("twice", [back("wheel"), back(group), back(group)], [back("wheel")]),
                 ("another name", [back("wheel"), back("wheel | behind")], [back("wheel")])):
             with self.subTest(case=case):
                 self.build_tiers(detail, distance)
@@ -4031,6 +4032,14 @@ class TurningSphere(SyntheticCity):
     def test_a_level_has_one_group_in_the_hall(self):
         self.front_with_groups("house-front-near", "house-front-near")
         self.refuse("holder house-front .*groups of one name")
+
+    def test_a_group_in_the_hall_does_not_draw_its_level_again(self):
+        self.front_with_groups("house-front-near")
+        group = self.node("house-front-near" + release.BEHIND_THE_GATE)
+        self.assertEqual(group["mesh"], len(self.meshes) - 1)
+        self.meshes.pop()
+        group["mesh"] = self.node("house-front-near")["mesh"]
+        self.refuse("holder house-front .*one mesh is drawn twice")
 
     def test_no_holder_but_the_front_has_groups_in_the_hall(self):
         name = "top-post-near" + release.BEHIND_THE_GATE

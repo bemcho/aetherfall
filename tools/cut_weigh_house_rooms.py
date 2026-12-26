@@ -256,6 +256,7 @@ def regroup(raw, name, translation, rooms):
             if stays_with_the_front(material):
                 staying.append(primitive)
                 continue
+            require(primitive.get("mode", 4) == 4, f"{name}: node {index} is not made of triangles")
             order = model.order(primitive)
             corners = placed(model.positions(primitive), world) + translation
             triangles = corners[order]
@@ -308,13 +309,12 @@ def triangles_in(raw, name):
     return mesh_indices(glb_chunks(raw, name)[0]) // 3
 
 
-def renew_books(city, files):
-    """The placement, the register and the sums name the new `files` (path in the city: bytes).
-
-    Returns the old and the new digest of the register, which names the city."""
+def with_books(city, files):
+    """The new `files` (path in the city: bytes) with the placement, the register and the sums that name
+    them."""
     digests = {name: digest_of(raw) for name, raw in files.items()}
     counts = {name: triangles_in(raw, name) for name, raw in files.items()}
-    before = digest_of(load(city / RC_REGISTER))
+    files = dict(files)
     for book in (PLACEMENT, RC_REGISTER):
         rows = decode(load(city / book))
         for part in rows["parts"]:
@@ -323,17 +323,16 @@ def renew_books(city, files):
                 part["detail"].update(sha256=digests[name], bytes=len(files[name]), triangles=counts[name])
         if book == RC_REGISTER:
             rows["placement_sha256"] = digests[PLACEMENT]
-        raw = (json.dumps(rows, indent=2) + "\n").encode()
-        write_new(city / book, raw)
-        digests[book] = digest_of(raw)
-    renew_sums(city, digests)
-    return before, digests[RC_REGISTER]
+        files[book] = (json.dumps(rows, indent=2) + "\n").encode()
+        digests[book] = digest_of(files[book])
+    return with_sums(city, files)
 
 
-def renew_sums(folder, digests):
+def with_sums(folder, files):
+    digests = {name: digest_of(raw) for name, raw in files.items()}
     lines = (folder / SUMS).read_text().splitlines()
     renewed = [f"{digests.get(name, digest)}  {name}" for digest, name in (line.split("  ", 1) for line in lines)]
-    write_new(folder / SUMS, ("\n".join(renewed) + "\n").encode())
+    return {**files, SUMS: ("\n".join(renewed) + "\n").encode()}
 
 
 def group_files(folder, names, translations, rooms):
@@ -356,17 +355,23 @@ def layout_of(gardens, city):
     return layout
 
 
-def renew_gardens(gardens, files, layout, renewed):
-    """The gardens hold the new `files`. Their books name each digest of `renewed` (old: new) anew."""
+def with_garden_books(gardens, files, layout, renewed):
+    """The new `files` of the gardens with their books, which name each digest of `renewed` (old: new)
+    anew."""
     renewed = {**renewed, **{digest_of(load(gardens / name)): digest_of(raw) for name, raw in files.items()}}
     books = {GARDEN_LAYOUT: layout, GARDEN_SUBTRACTIONS: (gardens / GARDEN_SUBTRACTIONS).read_bytes()}
     for name, raw in books.items():
         for old, new in renewed.items():
             raw = raw.replace(old.encode(), new.encode())
         files = {**files, name: raw}
-    for name, raw in files.items():
-        write_new(gardens / name, raw)
-    renew_sums(gardens, {name: digest_of(raw) for name, raw in files.items()})
+    return with_sums(gardens, files)
+
+
+def refuse_an_installed_city(path):
+    """A folder of a private copy may be a link into the city that the game plays."""
+    path = path.resolve()
+    require("aetherfall" not in {folder.name for folder in path.parent.parents} | {path.parent.name},
+            f"{path} is in an installed city: work on a copy")
 
 
 def main(argv=None):
@@ -376,8 +381,7 @@ def main(argv=None):
     parser.add_argument("--part", action="append", choices=PARTS)
     args = parser.parse_args(argv)
     city = args.city.resolve()
-    require("aetherfall" not in {folder.name for folder in city.parent.parents} | {city.parent.name},
-            f"{city} is an installed city: work on a copy")
+    refuse_an_installed_city(city)
     rooms = walked_rooms(load(args.walking))
     rows = {part["id"]: part for part in decode(load(city / PLACEMENT))["parts"]}
     parts = args.part or PARTS
@@ -388,14 +392,16 @@ def main(argv=None):
     own = {part: f"replacements/detail/{part}.glb" for part in parts}
     own = {part: name for part, name in own.items() if (gardens / name).is_file()}
     garden_files = group_files(gardens, own, places, rooms)
-    layout = layout_of(gardens, city) if gardens.is_dir() else None
-    renewed = {digest_of(load(city / name)): digest_of(raw) for name, raw in files.items()}
-    for name, raw in files.items():
-        write_new(city / name, raw)
-    old_register, new_register = renew_books(city, files)
-    renewed[old_register] = new_register
-    if layout:
-        renew_gardens(gardens, garden_files, layout, renewed)
+    files = with_books(city, files)
+    new = {city / name: raw for name, raw in files.items()}
+    if gardens.is_dir():
+        renewed = {digest_of(load(city / name)): digest_of(raw) for name, raw in files.items() if name != SUMS}
+        garden_files = with_garden_books(gardens, garden_files, layout_of(gardens, city), renewed)
+        new.update({gardens / name: raw for name, raw in garden_files.items()})
+    for path in new:
+        refuse_an_installed_city(path)
+    for path, raw in new.items():
+        write_new(path, raw)
 
 
 if __name__ == "__main__":

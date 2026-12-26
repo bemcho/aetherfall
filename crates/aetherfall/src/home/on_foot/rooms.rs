@@ -6,7 +6,8 @@
 //!   The rock above keeps its shadow all the time, or the sun would shine into the passages.
 //! - **The gate.** Shut and seen from outside it is the city's own, to the bit. Otherwise two leaves
 //!   of the same metal stand in its place and turn inwards.
-//! - **The rooms** come with the walk and go with it. The gate stays shut until they are there.
+//! - **The rooms** come with the walk and go with it. The gate stays shut until they are there, and
+//!   nobody gets through it.
 
 use bevy::{
     asset::io::{AssetSourceBuilder, file::FileAssetReader},
@@ -19,7 +20,11 @@ use bevy::{
 use gt_camera::OrbitCamera;
 
 use super::{
-    OnFoot, OnFootSystems, Square, eye, gate::Gate, house_lamps, walker::PeopleScale, walking,
+    OnFoot, OnFootSystems, Square, eye,
+    gate::{GATEWAY, Gate},
+    house_lamps,
+    walker::PeopleScale,
+    walking,
 };
 use crate::home::{HomeScene, driver::HomeLook, preview_light::PreviewSun};
 
@@ -31,11 +36,6 @@ const GATE: &str = "Gate.glb";
 const OVER_THE_PAVING: f32 = 0.03;
 /// Each leaf's node stands at its hinge. Seen from above, a positive turn goes against the clock.
 const LEAVES: [(&str, f32); 2] = [("Gate | west leaf", 1.), ("Gate | east leaf", -1.)];
-
-/// The gateway's floor between its jambs, from the city's root.
-const GATEWAY: Segment3d = Segment3d {
-    vertices: [Vec3::new(-8.05, 57., -9.2), Vec3::new(12.05, 57., -9.2)],
-};
 
 const BEHIND_THE_GATE: &str = " | behind the gate";
 const IN_THE_ROOMS: &str = " | in the rooms";
@@ -106,6 +106,28 @@ impl House {
     /// Whether somebody can look into the hall, from either side of the gate.
     pub(super) fn is_open(&self) -> bool {
         self.furnished && (self.eye_indoors || !self.gate.is_shut())
+    }
+
+    pub(super) fn lets_a_body_through(&self) -> bool {
+        self.furnished
+    }
+
+    pub(super) fn lets_an_eye_through(&self) -> bool {
+        self.gate.lets_an_eye_through()
+    }
+
+    /// The eye stands in the house behind somebody who is in there, and close behind somebody who
+    /// has just come out. Any other goes over the roof.
+    pub(super) fn takes_in_the_eye(&self, walk: &OnFoot, square: &Square) -> bool {
+        square.is_indoors(walk.walker.feet) || self.lets_an_eye_through() && walk.eye.keeps_close()
+    }
+
+    #[cfg(test)]
+    pub(super) fn ready() -> Self {
+        Self {
+            furnished: true,
+            ..default()
+        }
     }
 
     fn shows(&self, piece: Piece) -> bool {
@@ -248,6 +270,7 @@ fn open_the_house(
     server: Res<AssetServer>,
     spawner: Res<WorldInstanceSpawner>,
     models: Query<(&WorldAssetRoot, Option<&WorldInstance>), With<HouseModel>>,
+    names: Query<&Name>,
 ) {
     if house.furnished || models.is_empty() {
         return;
@@ -257,13 +280,20 @@ fn open_the_house(
             warn_once!("Walk on foot: the Weigh House stays shut: {error}");
         }
     }
-    house.furnished = models.iter().all(|(WorldAssetRoot(model), instance)| {
+    let is_complete = models.iter().all(|(WorldAssetRoot(model), instance)| {
         server.is_loaded_with_dependencies(model)
             && instance.is_some_and(|instance| spawner.instance_is_ready(**instance))
     });
-    if house.furnished {
-        info!("Walk on foot: the Weigh House is open");
+    if !is_complete {
+        return;
     }
+    let is_there = |leaf: &str| names.iter().any(|name| name.as_str() == leaf);
+    if let Some((leaf, _)) = LEAVES.iter().find(|(leaf, _)| !is_there(leaf)) {
+        warn_once!("Walk on foot: the Weigh House stays shut: {GATE} has no '{leaf}'");
+        return;
+    }
+    house.furnished = true;
+    info!("Walk on foot: the Weigh House is open");
 }
 
 fn clear_out(
@@ -317,8 +347,10 @@ fn look_in(
     square: Option<Res<Square>>,
     eyes: Query<&Transform, With<OrbitCamera>>,
 ) {
-    let indoors = walk.is_some()
-        && square.is_some_and(|square| eyes.iter().any(|eye| square.is_indoors(eye.translation)));
+    let indoors = walk.zip(square).is_some_and(|(walk, square)| {
+        house.takes_in_the_eye(&walk, &square)
+            && eyes.iter().any(|eye| square.is_indoors(eye.translation))
+    });
     if house.eye_indoors != indoors {
         house.eye_indoors = indoors;
     }
@@ -504,6 +536,54 @@ mod tests {
         app.insert_resource(house(true, true, false));
         app.update();
         assert_eq!(layers(&app, surface), picture);
+    }
+
+    #[test]
+    fn both_leaves_turn_into_the_hall() {
+        let [west, east] = GATEWAY.vertices;
+        let middle = GATEWAY.center();
+        for ((leaf, way), hinge) in LEAVES.iter().zip([west, east]) {
+            let open = Quat::from_rotation_y(way * Gate::wide_open_rad());
+            let free_edge = hinge + open * (middle - hinge);
+            assert!(free_edge.z < hinge.z - 9., "{leaf} ends at {free_edge}");
+        }
+    }
+
+    #[test]
+    fn the_sun_shines_through_the_rooms_but_not_through_the_gate() {
+        let mut app = App::new();
+        app.add_systems(Update, let_the_sun_through);
+        let rooms = app.world_mut().spawn((HouseModel, ShadesNothing)).id();
+        let gate = app.world_mut().spawn(HouseModel).id();
+        let [wall, leaf] = [rooms, gate].map(|model| {
+            app.world_mut()
+                .spawn((Mesh3d::default(), ChildOf(model)))
+                .id()
+        });
+        app.update();
+        assert!(app.world().get::<NotShadowCaster>(wall).is_some());
+        assert!(app.world().get::<NotShadowCaster>(leaf).is_none());
+    }
+
+    #[test]
+    fn leaving_from_inside_gives_the_city_all_its_stone_back() {
+        let mut app = App::new();
+        app.insert_resource(house(true, true, true))
+            .add_systems(Update, (clear_out, show, show_the_rock).chain());
+        let world = app.world_mut();
+        let model = world.spawn((HouseModel, Piece::Room)).id();
+        let stone = world
+            .spawn((Piece::StoneBehindTheGate, Visibility::Hidden))
+            .id();
+        let rock = world.spawn(RockInTheRooms).id();
+        let hidden = RenderLayers::layer(FOR_THE_SUN);
+        let surface = world.spawn((Mesh3d::default(), hidden, ChildOf(rock))).id();
+        app.update();
+        let world = app.world();
+        assert!(world.get_entity(model).is_err());
+        assert_eq!(world.get(stone), Some(&Visibility::Inherited));
+        assert_eq!(world.get(surface), Some(&RenderLayers::default()));
+        assert!(world.resource::<House>().gate.is_shut());
     }
 
     #[test]
