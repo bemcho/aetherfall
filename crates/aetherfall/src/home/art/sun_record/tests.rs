@@ -1147,7 +1147,7 @@ fn the_lines_are_worded_as_approved() {
         ),
         (
             OpeningLine::NeedsMemory,
-            "Not in use now: needs 3 GB of free graphics memory.",
+            "Not in use now: needs about 4 GB of free graphics memory.",
         ),
         (
             OpeningLine::CardCannot,
@@ -1208,7 +1208,7 @@ fn the_opening_line_is_set_only_when_it_changes() {
 /// The tabs of the Settings screen: Display, Audio, Graphics, Controls, then Game.
 const SETTINGS_TAB_COUNT: usize = 5;
 const RECORDED_SAYS: &str = "Finer shadows of plants and houses in parts of the city, recorded \
-    beforehand; everywhere else they are drawn live. Needs Gardens on Ultra, about 3 GB of free \
+    beforehand; everywhere else they are drawn live. Needs Gardens on Ultra, about 4 GB of free \
     graphics memory and a recording made for this city. Not available on Mac.";
 
 fn shows(app: &mut App, line: &str) -> bool {
@@ -1267,7 +1267,7 @@ fn the_open_box_shows_the_line_as_it_comes_changes_and_goes() {
         ..card()
     };
     let mut app = resting_on_the_row(&scratch, made_up.sources(), no_room);
-    let memory = says("Not in use now: needs 3 GB of free graphics memory.");
+    let memory = says("Not in use now: needs about 4 GB of free graphics memory.");
     assert!(shows(&mut app, &memory));
 
     app.insert_resource(Card {
