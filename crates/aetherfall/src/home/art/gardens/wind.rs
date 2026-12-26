@@ -2181,9 +2181,10 @@ mod tests {
         assert!(every_plant(2.0).any(|standing| the_cap_touches(&standing)));
     }
 
-    /// What `sway` of `tools/sun_record/record.c` gives for points right over or under the root, as it
-    /// was run for this table: the model's height (below 0 it hangs), its scale, its turn, how far up
-    /// the point is, its bend, and how far it is moved.
+    /// What the steps of `sway` in `tools/sun_record/record.c` give for points right over or under the
+    /// root, worked out line by line in a script and not by the recorder itself: the model's height
+    /// (below 0 it hangs), its scale, its turn, how far up the point is, its bend, and how far it is
+    /// moved.
     #[test]
     fn the_mean_pose_is_the_one_in_which_the_suns_shadows_are_recorded() {
         const RECORDED: [(f32, f32, f32, f32, f32, [f32; 3]); 7] = [
