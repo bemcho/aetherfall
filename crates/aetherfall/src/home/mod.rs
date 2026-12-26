@@ -60,6 +60,7 @@ mod art {
 pub(crate) use art::sky::hold_sky_painting;
 mod audio;
 pub mod cards;
+mod city_scale;
 pub mod covenant_scene;
 pub(crate) mod cover_map;
 mod crowd;
@@ -247,17 +248,6 @@ fn previewing(mode: Option<Res<HomeMode>>) -> bool {
 #[require(DespawnOnExit<AppState> = DespawnOnExit(AppState::Home))]
 pub struct HomeScene;
 
-/// Only the common walker parent carries this marker. Keep it hidden even
-/// during loading and recovery, independent of the city and label systems.
-#[derive(Component)]
-struct OldCity;
-
-fn conceal_walkers(mut roots: Query<&mut Visibility, With<OldCity>>) {
-    for mut visibility in &mut roots {
-        visibility.set_if_neq(Visibility::Hidden);
-    }
-}
-
 /// Registers the Table scene, the sealed case, the hall labels, Trial kite state, the
 /// Tender card, the event cards and the Echo line, the tree wall, the leads card, the Library, the
 /// walkers, the F1 key that hides the windows, the F2 key that shows the district blocks and the
@@ -282,11 +272,8 @@ pub fn add_home(app: &mut App, flags: &Flags) -> bool {
     tree_wall::add_tree_wall(app);
     library::add_library(app, flags);
     watch::add_watch(app);
+    app.init_resource::<city_scale::CityScale>();
     walkers::add_walkers(app);
-    app.add_systems(
-        PostUpdate,
-        conceal_walkers.before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
-    );
     script::add_home_script(app, flags);
     nature::add_nature(app, flags);
     if mode == HomeMode::Live {

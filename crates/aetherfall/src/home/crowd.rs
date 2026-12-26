@@ -2,14 +2,10 @@
 //! stair-streets, the routes over them and the loops round the Bench halls. Points are map metres,
 //! east and south.
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the candidate city network still lacks hall and plaza access"
-    )
-)]
 mod city;
+
+#[cfg(test)]
+pub(in crate::home) use city::HALF_WIDTH_M as CITY_HALF_WIDTH_M;
 
 use af_home::{
     ledger::Bench,
@@ -35,10 +31,45 @@ const PLAZA_GATE_M: f32 = 8.0;
 /// Over how many metres beside a strip the ground rises from the deck to the strip's top.
 const KERB_RUN_M: f32 = 0.5;
 /// Points closer than this are one point.
-const SAME_POINT_M: f32 = 1e-3;
+pub(in crate::home) const SAME_POINT_M: f32 = 1e-3;
 
 /// A place on the map: metres east and south.
 pub type Point = [f32; 2];
+
+/// The room a party has at a berth, in the map's metres.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BerthRoom {
+    /// How far from the middle of its berth a party may stand, the bodies included.
+    pub reach_m: f32,
+    /// The same in a berth for somebody who walks alone.
+    pub alone_reach_m: f32,
+    /// The least room between the bodies of two parties that stand.
+    pub between_parties_m: f32,
+    /// How far past a lane's end a berth lies, and how far back from it the second row beside it.
+    pub row_m: f32,
+    /// The most the ground differs under those who stand.
+    pub level_m: f32,
+}
+
+impl BerthRoom {
+    /// How far from its middle those in a berth of `size` may stand.
+    pub fn reach_of_m(&self, size: BerthSize) -> f32 {
+        match size {
+            BerthSize::Party => self.reach_m,
+            BerthSize::Alone => self.alone_reach_m,
+        }
+    }
+}
+
+/// Who a berth has room for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BerthSize {
+    /// Any party.
+    Party,
+    /// Only somebody who walks alone.
+    Alone,
+}
 
 /// Sample the walker's feet after all offsets. Only the old Table has a continuous deck.
 pub(super) fn walker_altitude_m(
@@ -54,7 +85,7 @@ pub(super) fn walker_altitude_m(
 }
 
 /// The thousandths of the street walkers that show in each phase.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PhaseCounts {
     pub dawn_pm: u16,
@@ -89,25 +120,41 @@ pub struct WalkerRules {
     pub life: LifeRules,
 }
 
-impl WalkerRules {
-    /// The pace as drawn: drawn people take strides as much longer as they are taller.
-    pub fn speed_m_s(&self) -> f32 {
-        self.life.drawn_m(self.speed_cm_s as f32)
-    }
+/// Who may show on the streets, and how one phase's share takes over from the last one's.
+#[derive(Clone, Copy, Debug)]
+pub struct Crowding<'a> {
+    pub count: u16,
+    pub shares: &'a PhaseCounts,
+    /// How long a phase takes to move from the previous phase's count to its own.
+    pub ramp_ticks: u32,
+}
 
+impl Crowding<'_> {
     fn shown_during(&self, phase: DayPhase) -> i64 {
-        let shown = u32::from(self.count) * u32::from(self.visible.during(phase)) / WHOLE_CROWD_PM;
+        let shown = u32::from(self.count) * u32::from(self.shares.during(phase)) / WHOLE_CROWD_PM;
         i64::from(shown)
     }
 }
 
 /// How many street walkers show at `tick_of_day`, which lies in `phase`.
-pub fn visible_walkers(rules: &WalkerRules, phase: DayPhase, tick_of_day: HomeTick) -> u16 {
-    let before = rules.shown_during(phase_before(phase));
-    let after = rules.shown_during(phase);
-    let elapsed = (tick_of_day % TICKS_PER_PHASE).min(rules.ramp_ticks);
-    let shown = before + (after - before) * i64::from(elapsed) / i64::from(rules.ramp_ticks);
+pub fn visible_walkers(crowd: &Crowding, phase: DayPhase, tick_of_day: HomeTick) -> u16 {
+    let before = crowd.shown_during(phase_before(phase));
+    let after = crowd.shown_during(phase);
+    let elapsed = (tick_of_day % TICKS_PER_PHASE).min(crowd.ramp_ticks);
+    let shown = before + (after - before) * i64::from(elapsed) / i64::from(crowd.ramp_ticks);
     u16::try_from(shown).expect("a share of the walkers fits their count")
+}
+
+/// The ways the walkers walk. A city's are proven against its walk map, with places of `room` for
+/// the parties; a Table without one is walked along its own lanes.
+pub(super) fn walking_ways(
+    table: &TableLayout,
+    room: &BerthRoom,
+) -> Result<Streets, city::WaysError> {
+    match table.street_grid {
+        Some(_) => city::city_streets(table, room),
+        None => Ok(Streets::of(table)),
+    }
 }
 
 fn phase_before(phase: DayPhase) -> DayPhase {
@@ -198,6 +245,22 @@ pub enum StopKind {
 pub struct Stop {
     pub node: usize,
     pub kind: StopKind,
+    /// A stop with a berth is one party's at a time. Without one, the parties that come to a stop
+    /// meet on its node.
+    pub berth: Option<Berth>,
+}
+
+/// Where one party stands: beside a lane or beyond its end, off every lane.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Berth {
+    /// The middle of the party's ring.
+    pub at: Point,
+    /// Where on a lane of its stop's node the party turns off to it: the node itself where the
+    /// party goes straight on.
+    pub turn: Point,
+    /// The lane it lies beside or past the end of, as an index into `Streets::lanes`.
+    pub lane: usize,
+    pub size: BerthSize,
 }
 
 /// The middle line of a two-way lane between two nodes. Its sides are `half_width_m` away.
@@ -242,8 +305,16 @@ pub struct Streets {
     pub nodes: Vec<Point>,
     pub lanes: Vec<Lane>,
     pub stops: Vec<Stop>,
+    /// Whether a party waits for its last member before each junction. It waits in its lane, so
+    /// only lanes with room to pass a standing party may ask for it.
+    pub halts_at_junctions: bool,
+    /// Whether nobody walks into anybody: a party sets off only when nobody on its way meets a
+    /// stranger, and it keeps its own rows at every stop, which then has to be a berth.
+    pub parties_keep_apart: bool,
     /// The raised stair strips as `scene.rs` draws them.
     strips: Vec<Block>,
+    /// Whether these ways climb the city's drawn great stair, whose steps the walk map rounds off.
+    climbs_the_drawn_stair: bool,
 }
 
 impl Streets {
@@ -273,7 +344,11 @@ impl Streets {
                 let node = corners.node(end);
                 if stops.iter().all(|stop| stop.node != node) {
                     let kind = StopKind::StreetEnd;
-                    stops.push(Stop { node, kind });
+                    stops.push(Stop {
+                        node,
+                        kind,
+                        berth: None,
+                    });
                 }
             }
         }
@@ -282,6 +357,7 @@ impl Streets {
             stops.push(Stop {
                 node: lane.ends[1],
                 kind: spur.kind,
+                berth: None,
             });
             lanes.push(lane);
         }
@@ -294,10 +370,40 @@ impl Streets {
                 .collect(),
             lanes,
             stops,
+            halts_at_junctions: true,
+            parties_keep_apart: false,
             strips: segments
                 .iter()
                 .map(|segment| Block::strip(segment, half_width_m))
                 .collect(),
+            climbs_the_drawn_stair: false,
+        }
+    }
+
+    /// Whether a trip may lead from the stop `from` to the stop `to`. Berths beside one lane need
+    /// their turn-offs four half widths apart, and berths of two lanes round one node each two
+    /// half widths from it, so that no file folds back on a short leg.
+    pub fn is_a_trip(&self, from: Stop, to: Stop) -> bool {
+        match (from.berth, to.berth) {
+            (Some(one), Some(other)) if one.lane == other.lane => {
+                distance(one.turn, other.turn) >= self.half_width_m * 4.0
+            }
+            (Some(one), Some(other)) if from.node == to.node => [one, other].iter().all(|berth| {
+                distance(self.nodes[from.node], berth.turn) >= self.half_width_m * 2.0
+            }),
+            _ => from.node != to.node,
+        }
+    }
+
+    /// The lane points from where a party turns off to the berth of `from` to where it turns off to
+    /// that of `to`, where they lie on one lane or on two that meet at one node: straight along the
+    /// one, or round the corner of the two. None where the way leads over other lanes.
+    pub fn short_way(&self, from: Stop, to: Stop) -> Option<Vec<Point>> {
+        let (one, other) = (from.berth?, to.berth?);
+        if one.lane == other.lane {
+            Some(vec![one.turn, other.turn])
+        } else {
+            (from.node == to.node).then(|| vec![one.turn, self.nodes[from.node], other.turn])
         }
     }
 
@@ -316,6 +422,14 @@ impl Streets {
             .iter()
             .map(|lane| off_path_m(&lane.path, at))
             .fold(f32::INFINITY, f32::min)
+    }
+
+    /// The height over the root of the drawn step under `at`, where the walk map is not the ground
+    /// to stand on.
+    pub fn step_height_m(&self, at: Point) -> Option<f32> {
+        self.climbs_the_drawn_stair
+            .then(|| city::stair::height_m(at))
+            .flatten()
     }
 
     /// How far up from the deck to the strips' top the ground is at `at`, from 0 to 1.
@@ -688,6 +802,12 @@ impl Route {
         self.reached_m[self.reached_m.len() - 1]
     }
 
+    /// How long the first leg and the last one are.
+    pub fn end_legs_m(&self) -> [f32; 2] {
+        let before_the_last_m = self.reached_m[self.reached_m.len() - 2];
+        [self.reached_m[1], self.length_m() - before_the_last_m]
+    }
+
     /// How far from the route's middle line the file `right_m` to its right ever is: the most at
     /// its sharpest corner, where the mitre spreads the file.
     #[cfg(test)]
@@ -743,7 +863,12 @@ pub fn off_path_m(path: &[Point], at: Point) -> f32 {
 fn nearest_on_leg(at: Point, a: Point, b: Point) -> Point {
     let run = [0, 1].map(|axis| b[axis] - a[axis]);
     let along = (at[0] - a[0]) * run[0] + (at[1] - a[1]) * run[1];
-    let fraction = along / (run[0] * run[0] + run[1] * run[1]);
+    let square_m = run[0] * run[0] + run[1] * run[1];
+    let fraction = if square_m > 0.0 {
+        along / square_m
+    } else {
+        0.0
+    };
     between(a, b, fraction.clamp(0.0, 1.0))
 }
 
@@ -772,7 +897,13 @@ mod tests {
     }
 
     fn shown_at(tick: HomeTick) -> u16 {
-        visible_walkers(&builtin_table().walkers, phase_of(tick), tick_of_day(tick))
+        let rules = builtin_table().walkers;
+        let crowd = Crowding {
+            count: rules.count,
+            shares: &rules.visible,
+            ramp_ticks: rules.ramp_ticks,
+        };
+        visible_walkers(&crowd, phase_of(tick), tick_of_day(tick))
     }
 
     fn is_near(a: Point, b: Point) -> bool {
@@ -792,6 +923,11 @@ mod tests {
                 is_near(start, a) && is_near(end, b) || is_near(start, b) && is_near(end, a)
             })
             .unwrap_or_else(|| panic!("no lane from {a:?} to {b:?}"))
+    }
+
+    #[test]
+    fn a_path_that_goes_nowhere_is_as_far_as_its_point() {
+        assert_near(off_path_m(&[[1.0, 0.0], [1.0, 0.0]], [0.0, 0.0]), 1.0);
     }
 
     #[test]

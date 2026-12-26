@@ -79,9 +79,8 @@ fn count<T: Component>(world: &mut World) -> usize {
 
 pub(super) fn assert_no_legacy_effects(world: &mut World) {
     use super::{
-        OldCity,
         scene::{SealedCase, SilhouetteView},
-        walkers::life::Walker,
+        walkers::{Crowd, life::Walker},
     };
 
     // Count hidden entities too. Steam and cloth were independent shadowless meshes.
@@ -94,7 +93,7 @@ pub(super) fn assert_no_legacy_effects(world: &mut World) {
     assert_eq!(count::<PointLight>(world), 0);
     let decks = count::<TableDeck>(world);
     assert!(decks <= 1);
-    assert_eq!(count::<OldCity>(world), decks);
+    assert_eq!(count::<Crowd>(world), decks);
     assert_eq!(count::<PlaceView>(world), 11 * decks);
     assert_eq!(count::<SilhouetteView>(world), 6 * decks);
     assert_eq!(count::<GlowInsert>(world), 2 * decks);
@@ -106,15 +105,17 @@ pub(super) fn assert_no_legacy_effects(world: &mut World) {
         assert!(!case.contains::<Mesh3d>() && !case.contains::<Children>());
     }
 
-    // The old city's people are concealed, so nobody may stand under its hidden root.
-    assert_eq!(count::<Walker>(world), 0);
-    for root in world
-        .query_filtered::<EntityRef, With<OldCity>>()
+    // Every walker is one of the one crowd's, and no walker is there twice.
+    let roots: Vec<Entity> = world
+        .query_filtered::<Entity, With<Crowd>>()
         .iter(world)
-    {
-        assert_eq!(root.get::<Visibility>(), Some(&Visibility::Hidden));
-        assert!(!root.contains::<Mesh3d>() && !root.contains::<Children>());
+        .collect();
+    let mut ids = std::collections::BTreeSet::new();
+    for (walker, parent) in world.query::<(&Walker, &ChildOf)>().iter(world) {
+        assert!(roots.contains(&parent.parent()));
+        assert!(ids.insert(walker.id.0));
     }
+    assert_eq!(ids.len(), count::<Walker>(world));
 }
 
 fn assert_view(app: &mut App, state: AppState, hint: Option<&str>) {

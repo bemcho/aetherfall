@@ -1,0 +1,387 @@
+//! All the residents walk the city's ways for ten minutes, on a flat map and on the installed
+//! city: always on ground, never a jump, nobody into a stranger or a companion, no two parties
+//! standing too close, at least half of the parties on their way, a trip that ends on the great
+//! stair and nobody long on one spot. The city's ways lead to no plaza, so no game is played on
+//! them.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Write,
+    path::PathBuf,
+};
+
+use super::{
+    super::{Berth, BerthSize, Point, Streets, distance},
+    CITY_RUNS, berths, city_streets, proven_ways, stair,
+    tests::square_map,
+};
+use crate::home::{
+    ground::StreetGrid,
+    layout::{TableLayout, builtin_table},
+    walkers::{
+        figures::ResidentRules,
+        life::{Activity, Moment, Role, StreetLife, Walker},
+    },
+};
+
+const STEP_S: f32 = 0.05;
+/// Ten minutes of steps.
+const STEPS: u16 = 12_000;
+/// What two f32 places may lose of a distance.
+const ROUNDING_M: f32 = 1e-3;
+/// The longest anybody stays on one spot.
+const LONGEST_STAY_S: f32 = 120.0;
+/// The people shown by day.
+const SHOWN_BY_DAY: u16 = 54;
+
+/// Writes to the error stream itself: the test harness keeps back what `eprintln!` writes when a
+/// test passes.
+fn say(line: &str) {
+    std::io::stderr()
+        .write_all(format!("{line}\n").as_bytes())
+        .expect("the error stream takes a line");
+}
+
+fn flat_city_life(table: &TableLayout, grid: &StreetGrid, origin: [i32; 2]) -> StreetLife {
+    let residents = ResidentRules::shipped();
+    let streets = proven_ways(grid, origin, &CITY_RUNS, &residents.berth)
+        .expect("a flat map carries the city's ways");
+    StreetLife::on(table, streets, &residents).expect("room for every party")
+}
+
+/// What ten minutes showed: what broke a rule, how often two walked into each other and how busy
+/// the ways were.
+struct Walk {
+    /// The rules the residents keep.
+    residents: ResidentRules,
+    faults: Vec<String>,
+    /// Times two people of different parties came closer than their reaches, one of them
+    /// walking, and for how many steps in all.
+    meetings: usize,
+    meeting_samples: usize,
+    /// Times two companions were closer than they are side by side, over all steps.
+    companion_samples: usize,
+    parties: usize,
+    /// Summed over the steps: parties on their way, and the shown people who walk and stand.
+    parties_on_way: usize,
+    people_walking: usize,
+    people_standing: usize,
+    /// The least room between the bodies of two of different parties.
+    nearest_strangers_m: f32,
+    /// The longest anybody has stayed on one spot.
+    longest_stay_s: f32,
+    /// The trips that ended on the great stair, by party and arrival time.
+    trips_to_the_stair: BTreeSet<(usize, u32)>,
+}
+
+impl Walk {
+    fn of(mut life: StreetLife, grid: &StreetGrid) -> Self {
+        let residents = ResidentRules::shipped();
+        // The front row goes no faster than the fastest pace; the outer file of a turn covers up
+        // to twice the way of the front.
+        let longest_step_m = residents.fastest_pace_m_s() * 2.0 * STEP_S;
+        let walkers: Vec<Walker> = life.walkers().cloned().collect();
+        let parties: BTreeSet<usize> = walkers.iter().map(|w| life.party_of(w.id)).collect();
+        let mut walk = Self {
+            residents,
+            parties: parties.len(),
+            faults: Vec::new(),
+            meetings: 0,
+            meeting_samples: 0,
+            companion_samples: 0,
+            parties_on_way: 0,
+            people_walking: 0,
+            people_standing: 0,
+            nearest_strangers_m: f32::INFINITY,
+            longest_stay_s: 0.0,
+            trips_to_the_stair: BTreeSet::new(),
+        };
+        let mut sizes = BTreeMap::new();
+        for walker in &walkers {
+            *sizes.entry(life.party_of(walker.id)).or_insert(0) += 1;
+        }
+        let mut spots: Vec<(Point, f32)> = vec![([f32::INFINITY; 2], 0.0); walkers.len()];
+        let mut before: Vec<Moment> = Vec::new();
+        let mut meeting = BTreeSet::new();
+        for step in 0..=STEPS {
+            let clock_s = f32::from(step) * STEP_S;
+            life.advance(clock_s);
+            let now: Vec<Moment> = walkers
+                .iter()
+                .map(|walker| life.moment(walker.id, clock_s))
+                .collect();
+            for (walker, moment) in walkers.iter().zip(&now) {
+                if grid.street_height_m(moment.at).is_none() {
+                    let id = walker.id;
+                    walk.faults
+                        .push(format!("{id:?} off the ground at {clock_s}: {moment:?}"));
+                }
+            }
+            for ((walker, was), is) in walkers.iter().zip(&before).zip(&now) {
+                let step_m = distance(was.at, is.at);
+                if step_m > longest_step_m {
+                    let id = walker.id;
+                    walk.faults
+                        .push(format!("{id:?} jumps {step_m} m at {clock_s}"));
+                }
+            }
+            walk.count_who_walks(&life, &walkers, &now);
+            meeting = walk.compare_parties(&life, &walkers, &now, &meeting, clock_s);
+            walk.compare_companions(&life, &walkers, &now, clock_s);
+            walk.watch_the_places(&life, &walkers, &now, &sizes);
+            walk.time_the_stays(&now, &mut spots, clock_s);
+            before = now;
+        }
+        walk
+    }
+
+    fn count_who_walks(&mut self, life: &StreetLife, walkers: &[Walker], now: &[Moment]) {
+        let mut on_way = BTreeSet::new();
+        for (walker, moment) in walkers.iter().zip(now) {
+            let walks = moment.state.speed_mps > 0.0;
+            if walks {
+                on_way.insert(life.party_of(walker.id));
+            }
+            if walker.role != Role::Dog && life.is_among(walker.id, SHOWN_BY_DAY) {
+                self.people_walking += usize::from(walks);
+                self.people_standing += usize::from(!walks);
+            }
+        }
+        self.parties_on_way += on_way.len();
+    }
+
+    /// Checks that no party of two or more goes to a place for one, and notes the trips that
+    /// have ended on the great stair.
+    fn watch_the_places(
+        &mut self,
+        life: &StreetLife,
+        walkers: &[Walker],
+        now: &[Moment],
+        sizes: &BTreeMap<usize, usize>,
+    ) {
+        for (walker, moment) in walkers.iter().zip(now) {
+            let party = life.party_of(walker.id);
+            let berth = life.destination_of(walker.id).berth;
+            let berth = berth.expect("every stop of the city has a berth");
+            if berth.size == BerthSize::Alone && sizes[&party] > 1 {
+                let id = walker.id;
+                self.faults
+                    .push(format!("{id:?} of a party goes to a place for one"));
+            }
+            let is_there = matches!(moment.state.activity, Activity::Stand | Activity::Greet);
+            let has_arrived = is_there && moment.state.started_s > 0.0;
+            if has_arrived && stair::height_m(berth.at).is_some() {
+                self.trips_to_the_stair
+                    .insert((party, moment.state.started_s.to_bits()));
+            }
+        }
+    }
+
+    fn time_the_stays(&mut self, now: &[Moment], spots: &mut [(Point, f32)], clock_s: f32) {
+        for (moment, (spot, since_s)) in now.iter().zip(spots) {
+            if distance(*spot, moment.at) > ROUNDING_M {
+                (*spot, *since_s) = (moment.at, clock_s);
+            }
+            self.longest_stay_s = self.longest_stay_s.max(clock_s - *since_s);
+        }
+    }
+
+    /// Checks every two walkers of different parties, and gives the pairs that are now into
+    /// each other.
+    fn compare_parties(
+        &mut self,
+        life: &StreetLife,
+        walkers: &[Walker],
+        now: &[Moment],
+        meeting: &BTreeSet<(usize, usize)>,
+        clock_s: f32,
+    ) -> BTreeSet<(usize, usize)> {
+        let mut into_each_other = BTreeSet::new();
+        for (a, first) in walkers.iter().enumerate() {
+            for (b, second) in walkers.iter().enumerate().skip(a + 1) {
+                if life.party_of(first.id) == life.party_of(second.id) {
+                    continue;
+                }
+                let room_m = distance(now[a].at, now[b].at) - first.reach_m - second.reach_m;
+                self.nearest_strangers_m = self.nearest_strangers_m.min(room_m);
+                let both_stand = now[a].state.speed_mps == 0.0 && now[b].state.speed_mps == 0.0;
+                let standing_room_m = self.residents.berth.between_parties_m;
+                let least_m = if both_stand { standing_room_m } else { 0.0 };
+                if room_m < least_m {
+                    let ids = (first.id, second.id);
+                    self.faults
+                        .push(format!("{ids:?} {room_m} m apart at {clock_s}"));
+                    into_each_other.insert((a, b));
+                }
+            }
+        }
+        self.meetings += into_each_other.difference(meeting).count();
+        self.meeting_samples += into_each_other.len();
+        into_each_other
+    }
+
+    /// Checks every two walkers of one party: they are never closer than when they walk side by
+    /// side, their reaches and the room between shoulders.
+    fn compare_companions(
+        &mut self,
+        life: &StreetLife,
+        walkers: &[Walker],
+        now: &[Moment],
+        clock_s: f32,
+    ) {
+        for (a, first) in walkers.iter().enumerate() {
+            for (b, second) in walkers.iter().enumerate().skip(a + 1) {
+                if life.party_of(first.id) != life.party_of(second.id) {
+                    continue;
+                }
+                let shoulders_m = self.residents.body_room.shoulders_m;
+                let least_m = first.reach_m + second.reach_m + shoulders_m;
+                let room_m = distance(now[a].at, now[b].at) - least_m;
+                if room_m < -ROUNDING_M {
+                    let both = [(first.id, &now[a]), (second.id, &now[b])];
+                    self.faults
+                        .push(format!("companions {both:?} {room_m} m at {clock_s}"));
+                    self.companion_samples += 1;
+                }
+            }
+        }
+    }
+
+    fn assert_kept_the_rules(&self, place: &str) {
+        let steps = f32::from(STEPS) + 1.0;
+        let mean = |sum: usize| sum as f32 / steps;
+        let summary = format!(
+            "{place}: {} meetings of strangers, {:.1} pair-seconds, the nearest {:.3} m apart, \
+             {:.1} pair-seconds of companions too close; on average {:.1} of {} parties on their \
+             way, {:.1} shown people walking and {:.1} standing; {} trips ended on the great \
+             stair, the longest stay on one spot was {:.1} s",
+            self.meetings,
+            self.meeting_samples as f32 * STEP_S,
+            self.nearest_strangers_m,
+            self.companion_samples as f32 * STEP_S,
+            mean(self.parties_on_way),
+            self.parties,
+            mean(self.people_walking),
+            mean(self.people_standing),
+            self.trips_to_the_stair.len(),
+            self.longest_stay_s,
+        );
+        say(&summary);
+        let first: Vec<&String> = self.faults.iter().take(5).collect();
+        assert!(
+            self.faults.is_empty(),
+            "{} faults, first {first:#?}; {summary}",
+            self.faults.len()
+        );
+        assert!(
+            mean(self.parties_on_way) * 2.0 >= self.parties as f32,
+            "{summary}"
+        );
+        assert!(!self.trips_to_the_stair.is_empty(), "{summary}");
+        assert!(self.longest_stay_s <= LONGEST_STAY_S, "{summary}");
+    }
+}
+
+#[test]
+fn the_residents_keep_their_rules_for_ten_minutes_on_a_flat_map() {
+    let table = builtin_table();
+    let (grid, origin) = square_map(|_| false);
+    Walk::of(flat_city_life(&table, &grid, origin), &grid).assert_kept_the_rules("flat map");
+}
+
+#[test]
+fn a_jump_of_the_clock_leaves_everybody_where_small_steps_do() {
+    let table = builtin_table();
+    let (grid, origin) = square_map(|_| false);
+    let mut stepped = flat_city_life(&table, &grid, origin);
+    let mut jumped = flat_city_life(&table, &grid, origin);
+    let end_s = 600.0;
+    for half_second in 0..=1_200_u16 {
+        stepped.advance(f32::from(half_second) * 0.5);
+    }
+    jumped.advance(end_s);
+    for walker in stepped.walkers() {
+        let id = walker.id;
+        assert_eq!(
+            stepped.moment(id, end_s),
+            jumped.moment(id, end_s),
+            "{id:?}"
+        );
+    }
+}
+
+/// The installed release, or the one `AETHERFALL_CITY_DIR` names.
+fn installed_city() -> Option<PathBuf> {
+    std::env::var_os("AETHERFALL_CITY_DIR")
+        .map(PathBuf::from)
+        .or_else(|| {
+            let data = std::env::home_dir()?.join(".local/share/aetherfall");
+            Some(data.join(crate::home::art::city::INSTALLED.folder_in_data))
+        })
+        .filter(|city| city.is_dir())
+}
+
+/// The installed city's table and ways, or a line that says the test was skipped.
+fn installed_ways() -> Option<(TableLayout, Streets)> {
+    let Some(city) = installed_city() else {
+        say("skipped: no city is installed");
+        return None;
+    };
+    let table = TableLayout::of_installed_city(&city).expect("the installed city's table");
+    let residents = ResidentRules::shipped();
+    let streets = city_streets(&table, &residents.berth).unwrap_or_else(|error| panic!("{error}"));
+    Some((table, streets))
+}
+
+#[test]
+fn the_residents_keep_their_rules_for_ten_minutes_in_the_installed_city() {
+    let Some((table, streets)) = installed_ways() else {
+        return;
+    };
+    let life = StreetLife::on(&table, streets, &ResidentRules::shipped())
+        .unwrap_or_else(|error| panic!("{error}"));
+    let grid = table.street_grid.as_ref().expect("a city has a walk map");
+    Walk::of(life, grid).assert_kept_the_rules("installed city");
+}
+
+#[test]
+fn every_place_in_the_installed_city_is_level_on_the_drawn_stair() {
+    let Some((table, streets)) = installed_ways() else {
+        return;
+    };
+    let grid = table.street_grid.as_ref().expect("a city has a walk map");
+    let places: Vec<_> = streets.stops.iter().filter_map(|stop| stop.berth).collect();
+    let room = ResidentRules::shipped().berth;
+    for place in &places {
+        let reach_m = room.reach_of_m(place.size);
+        let differs_cm = berths::level_cm(grid, &streets, place.at, reach_m);
+        assert!(
+            differs_cm.is_some_and(|cm| cm <= (room.level_m * 100.0).round()),
+            "{:?} differs by {differs_cm:?} cm within {reach_m} m",
+            place.at
+        );
+    }
+    say(&format!(
+        "installed city: {} places, all level",
+        places.len()
+    ));
+}
+
+#[test]
+fn each_landing_of_the_installed_citys_great_stair_has_a_place_for_one() {
+    let Some((_, streets)) = installed_ways() else {
+        return;
+    };
+    for [north_m, south_m] in [[182.5, 186.7], [227.0, 231.7]] {
+        let is_on_it = |berth: Berth| {
+            berth.size == BerthSize::Alone
+                && (north_m..=south_m).contains(&berth.at[1])
+                && stair::height_m(berth.at).is_some()
+        };
+        let mut places = streets.stops.iter().filter_map(|stop| stop.berth);
+        assert!(
+            places.any(is_on_it),
+            "none from {north_m} to {south_m} south"
+        );
+    }
+}

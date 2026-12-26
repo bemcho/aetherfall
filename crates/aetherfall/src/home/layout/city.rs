@@ -421,8 +421,7 @@ impl RawStreets {
             }
         }
         let life = &table.walkers.life;
-        let radius = life.drawn_m(f32::from(life.child_near_m) * 100.0) * 0.5;
-        let room = radius.ceil() as i32;
+        let room = life.play_radius_m().ceil() as i32;
         if !play_spots(table, &Streets::of(table))
             .into_iter()
             .any(|[x, z]| {
