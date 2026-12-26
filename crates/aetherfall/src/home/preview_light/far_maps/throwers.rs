@@ -12,7 +12,6 @@ use super::{
 use crate::home::art::{
     city::{NewCity, ready},
     gardens::GardenDecoration,
-    sun_record::RecordInUse,
 };
 
 /// A drawing at once needs at least so many plants come and gone together. With a few in a square,
@@ -31,7 +30,8 @@ type Kinds<'w, 's> = Query<
     ),
 >;
 
-/// What throws shadows into a kept map, from Bevy's own list for its whole square.
+/// What throws shadows into a kept map, from Bevy's own list for its whole square, and what will
+/// be taken off that list.
 ///
 /// The camera changes that list all the time: plants come and go at the end of their shadows'
 /// reach and change their models, and so do lanterns. So there are three kinds.
@@ -54,7 +54,8 @@ pub(super) struct Throwers {
     /// mesh would not do: it also marks a mesh whose material was written, as the flowing water's
     /// is in every picture.
     meshes: Vec<AssetId<Mesh>>,
-    /// Whether the plants that the recorded sun shadows tell of are left out of the map after this.
+    /// Whether the recorded sun shadows are in use. Then the plants that they hold whole are taken
+    /// off Bevy's lists after these are read.
     without_the_recorded: bool,
 }
 
@@ -118,10 +119,10 @@ impl ForAMap {
         casters: &[Entity],
         kinds: &Kinds,
         new_mesh: Option<Redraw>,
-        record: &RecordInUse,
+        signs: &Signs,
     ) -> Self {
         let mut throwers = Throwers {
-            without_the_recorded: record.index().is_some(),
+            without_the_recorded: signs.shadows_are_recorded(),
             ..default()
         };
         let mut moved = Vec::new();
@@ -189,7 +190,6 @@ pub(super) fn decide_which_maps_stand(
     suns: Query<&CascadesVisibleEntities>,
     kinds: Kinds,
     signs: Signs,
-    record: RecordInUse,
     If(mut meshes): If<MessageReader<AssetEvent<Mesh>>>,
 ) {
     far.count_the_picture(ready(city));
@@ -218,7 +218,7 @@ pub(super) fn decide_which_maps_stand(
         .maps
         .iter()
         .zip(far_lists)
-        .map(|(map, list)| ForAMap::of(map, &list.entities, &kinds, new_mesh, &record))
+        .map(|(map, list)| ForAMap::of(map, &list.entities, &kinds, new_mesh, &signs))
         .collect();
     let sign = far.sign_of_change(&picture, &signs);
     far.calm

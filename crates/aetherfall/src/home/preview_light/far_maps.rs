@@ -139,8 +139,8 @@ pub(crate) enum Redraw {
     Sun,
     /// Its width or its texels are others: the lens, the cascades or the shadow maps' size.
     Size,
-    /// The recorded sun shadows have come or gone. The plants they tell of are in no map, and Bevy's
-    /// lists, which [`Throwers`] compares, do not know it.
+    /// The recorded sun shadows have come or gone. While they are in use, the plants that they hold
+    /// whole are in no map, and Bevy's lists, which [`Throwers`] compares, do not show it.
     Record,
     /// A mesh has finished loading.
     Mesh,
