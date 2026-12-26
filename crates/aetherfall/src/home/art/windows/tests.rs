@@ -571,8 +571,8 @@ fn hall_numbers(name: &str) -> Vec<f32> {
 #[test]
 fn the_halls_drawings_keep_clear_of_each_other_on_their_sheet() {
     let sides = hall_numbers("SIDES");
-    let [sheet, smallest_side] = [hall_numbers("SHEET_TEXELS")[0], sides[22]];
-    let gap = smallest_side.exp2();
+    let sheet = hall_numbers("SHEET_TEXELS")[0];
+    let gap = sides[22].max(hall_numbers("SMALLEST_LAMP_SIZE")[0]).exp2();
     let mut drawings: Vec<_> = sides[..20].chunks(4).map(Vec4::from_slice).collect();
     drawings.push(Vec4::from_slice(&hall_numbers("LAMP")));
 
@@ -606,10 +606,11 @@ fn every_part_with_a_gate_has_its_floor_and_every_lamp_its_reach() {
 }
 
 #[test]
-fn the_glass_before_the_hall_has_no_glow_of_its_own() {
+fn the_glass_before_the_hall_has_no_glow_or_picture_of_its_own() {
     let own = StandardMaterial {
         emissive: LinearRgba::RED,
         emissive_texture: Some(Handle::default()),
+        base_color_texture: Some(Handle::default()),
         perceptual_roughness: 0.3,
         ..default()
     };
@@ -617,10 +618,14 @@ fn the_glass_before_the_hall_has_no_glow_of_its_own() {
     let clear = Behind::Hall.glass(&own);
 
     assert_eq!(clear.emissive, LinearRgba::BLACK);
-    assert!(clear.emissive_texture.is_none());
+    assert!(clear.emissive_texture.is_none() && clear.base_color_texture.is_none());
     assert_eq!(clear.perceptual_roughness, own.perceptual_roughness);
     assert_eq!(Behind::Room.glass(&own).emissive, own.emissive);
 }
+
+/// The nodes that hold the glass of the great gate and of the two at its sides, in the order of the
+/// floors in the shader. Written out here, so that a change of the game's own list is noticed.
+const GATES: [&str; 2] = ["meridian-great-doors", "weigh-house"];
 
 fn gate(app: &mut App, material: &Handle<StandardMaterial>, part: &str) -> Entity {
     glass_under(app, material, part, hall::GLASS)
@@ -631,7 +636,7 @@ fn the_gates_show_the_hall_and_the_windows_beside_them_their_rooms() {
     let mut app = pane_app();
     list_pictures(&mut app, &[LIT_ROOMS, DAY_ROOMS, hall::LIT, hall::DAY]);
     let [of_gates, of_window] = [(); 2].map(|()| source(&mut app));
-    let gates = hall::PARTS.map(|part| gate(&mut app, &of_gates, part));
+    let gates = GATES.map(|part| gate(&mut app, &of_gates, part));
     let beside = pane(&mut app, &of_window, &window(0));
 
     app.update();
@@ -662,7 +667,7 @@ fn without_the_halls_pictures_the_gates_keep_their_own_glass_and_hold_no_cover()
         let mut app = pane_app();
         list_pictures(&mut app, maps);
         let plain = source(&mut app);
-        let gates = hall::PARTS.map(|part| gate(&mut app, &plain, part));
+        let gates = GATES.map(|part| gate(&mut app, &plain, part));
         let beside = pane(&mut app, &plain, &window(0));
 
         app.update();
@@ -696,7 +701,7 @@ fn a_gate_follows_the_clock_with_the_halls_lamps_and_not_the_windows() {
     let scratch = Scratch::new("gates-hours");
     let (mut app, window) = home_with_a_pane(&scratch);
     let glowing = source(&mut app);
-    let gate = gate(&mut app, &glowing, hall::PARTS[0]);
+    let gate = gate(&mut app, &glowing, GATES[0]);
     app.update();
 
     for tick in [NOON, EVENING] {
