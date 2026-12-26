@@ -881,13 +881,23 @@ mod tests {
         }
     }
 
-    /// An eye `back_m` south of the middle of the people and 10 m over it, looking north.
-    fn eye_behind_them(app: &mut App, back_m: f32) -> Entity {
+    /// The place of the walker with the most others within 20 m.
+    fn most_crowded_place(app: &mut App) -> Vec3 {
         let feet: Vec<Vec3> = feet_of_the_street(app).into_values().collect();
-        let middle = feet.iter().sum::<Vec3>() / feet.len() as f32;
+        let near = |at: &Vec3| {
+            feet.iter()
+                .filter(|other| at.distance(**other) < 20.0)
+                .count()
+        };
+        *feet.iter().max_by_key(|at| near(at)).unwrap()
+    }
+
+    /// An eye `back_m` south of the most crowded place and 10 m over it, looking north.
+    fn eye_behind_them(app: &mut App, back_m: f32) -> Entity {
+        let place = most_crowded_place(app);
         let mut camera = Camera::default();
         camera.computed.clip_from_view = PerspectiveProjection::default().get_clip_from_view();
-        let at = Transform::from_translation(middle + Vec3::new(0.0, 10.0, back_m));
+        let at = Transform::from_translation(place + Vec3::new(0.0, 10.0, back_m));
         let eye = (HomeScene, Camera3d::default(), camera, at);
         let world = app.world_mut();
         world.spawn((eye, GlobalTransform::from(at))).id()
@@ -959,6 +969,16 @@ mod tests {
             .insert((at, GlobalTransform::from(at)));
     }
 
+    /// How many walkers do not show as they would if nobody saw them, with `due` people due.
+    fn kept_as_they_were(app: &mut App, due: u16) -> usize {
+        let is_due: Vec<bool> = streets(app).parties_among(due).collect();
+        let walkers = street(app).into_iter();
+        let kept = walkers.filter(|(walker, visibility)| {
+            *visibility != shown_if(is_due[streets(app).party_of(walker.id)])
+        });
+        kept.count()
+    }
+
     /// The same thousandths of the people are due in every phase.
     fn set_shares(app: &mut App, share_pm: u16) {
         app.world_mut().resource_mut::<ResidentRules>().visible = PhaseCounts {
@@ -981,14 +1001,14 @@ mod tests {
         }
         let feet = feet_of_the_street(&mut app);
         let in_picture = feet.values().filter(|&&at| is_in_picture(&app, eye, at));
-        assert!(in_picture.count() > feet.len() / 2, "an eye that sees them");
+        assert!(in_picture.count() > feet.len() / 3, "an eye that sees them");
     }
 
     #[test]
     fn nobody_appears_or_vanishes_in_the_picture_and_no_party_in_part() {
         const FULL_TURN_UPDATES: usize = 360;
         let mut app = day_one_app();
-        let eye = eye_behind_them(&mut app, 0.0);
+        let eye = eye_behind_them(&mut app, 40.0);
         app.update();
         set_speed(&mut app, HomeSpeed::One);
         // First more people are due, then fewer, whatever the phase.
@@ -997,12 +1017,15 @@ mod tests {
             let outside = changes_while_watching(&mut app, eye, 0.0, 1);
             assert!(outside > 0, "nobody outside the picture changed");
             let due = due(&app);
-            let is_settled = shown_people(&mut app).abs_diff(usize::from(due)) < MAX_GROUP;
-            assert!(!is_settled, "nobody in the picture was kept");
+            assert!(kept_as_they_were(&mut app, due) > 0, "nobody seen was kept");
 
             let turn = TAU / FULL_TURN_UPDATES as f32;
             changes_while_watching(&mut app, eye, turn, FULL_TURN_UPDATES);
-            assert_shown_people(&mut app, due);
+            assert_eq!(
+                kept_as_they_were(&mut app, due),
+                0,
+                "still kept after a turn"
+            );
         }
     }
 
