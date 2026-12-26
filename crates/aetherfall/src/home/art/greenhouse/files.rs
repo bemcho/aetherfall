@@ -19,8 +19,8 @@ use crate::home::art::city::{
 
 const LIST: &str = "house.json";
 const PLANTS: &str = "plants.json";
-/// Far more than a house of every bay holds; a longer list is a wrong delivery.
-const MOST_PLANTS: usize = 5_000;
+/// Three times what a full house of eight bays holds; a longer list is a wrong delivery.
+const MOST_PLANTS: usize = 10_000;
 /// How a model names one of the city's shared maps.
 const CITY_MAP: &str = "city://modules/maps/";
 const CITY_MAPS_FOLDER: &str = "modules/maps";

@@ -312,13 +312,13 @@ impl ShelfPainter<'_, '_> {
         let built = self.materials.add(PROP_GREY);
         let placed = self.materials.add(PLACED_SHELF);
         for view in views {
-            let plot = plot_top(table, view.plot);
+            let ground = plot_ground(table, view.plot);
             let extent = if view.built {
                 house.built_extent(table)
             } else {
                 house.placed_extent(table)
             };
-            let (foot, size) = (plot + extent.foot(), extent.size());
+            let (foot, size) = (ground + extent.foot(), extent.size());
             let mut prop = self.commands.spawn((
                 ShelfProp {
                     plot: view.plot,
@@ -330,7 +330,6 @@ impl ShelfPainter<'_, '_> {
             ));
             match house.model() {
                 Some(model) if view.built => {
-                    let ground = plot_ground(table, view.plot);
                     prop.with_child((
                         WorldAssetRoot(model.clone()),
                         StandingHouse(ground),
@@ -1043,6 +1042,26 @@ mod tests {
         assert_eq!(at, plots);
     }
 
+    /// How high the lowest edge of the drawn shelves' boxes and bars lies over the first Plot's ground.
+    fn lowest_edge_over_the_ground_m(app: &mut App) -> f32 {
+        let ground = plot_ground(&app.world().resource::<HomeLook>().table, PlotId(0));
+        let world = app.world_mut();
+        let mut solids = world.query_filtered::<(&Transform, &ChildOf), With<Mesh3d>>();
+        let lowest_m = solids
+            .iter(world)
+            .filter(|(_, parent)| world.get::<ShelfProp>(parent.parent()).is_some())
+            .map(|(solid, _)| solid.translation.y - solid.scale.y * 0.5)
+            .fold(f32::MAX, f32::min);
+        lowest_m - ground.y
+    }
+
+    #[test]
+    fn the_box_of_a_built_shelf_stands_on_the_ground_as_its_house_does() {
+        let mut app = app_with_built_shelves(&[PlotId(0)]);
+        let over_m = lowest_edge_over_the_ground_m(&mut app);
+        assert!(over_m.abs() < 1e-3, "{over_m}");
+    }
+
     #[test]
     fn a_placed_shelf_is_outlined_as_far_as_the_house_will_reach() {
         let mut sim = home();
@@ -1064,5 +1083,7 @@ mod tests {
             .map(|(bar, _)| bar.translation.z + bar.scale.z * 0.5)
             .fold(f32::MIN, f32::max);
         assert!((reaches_m - south_edge_m).abs() < 1e-3, "{reaches_m}");
+        let over_m = lowest_edge_over_the_ground_m(&mut app);
+        assert!(over_m.abs() < 1e-3, "{over_m}");
     }
 }

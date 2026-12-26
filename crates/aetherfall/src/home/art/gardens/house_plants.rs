@@ -6,8 +6,8 @@
 //! - **Where.** They hang under the gardens' root as chunks of their own, so distance forms, culling
 //!   and shadows near the camera are the gardens'. A root planted anew takes them along, and they are
 //!   planted again under the next.
-//! - **All or none.** A house with a plant that the gardens lack stands without plants, with one line
-//!   in the log that names every missing kind.
+//! - **All or none.** A house with a plant that the gardens lack stands without plants. Each time it
+//!   would be planted, one line in the log names every missing kind.
 //! - **The release is only read.** None of its plants, counts or sums changes. A house's plant has no
 //!   far shape and no traced shadow, which belong to the release's own plants.
 //! - **`gt_*`.** None fits, as for the gardens (`gardens.rs`).
@@ -118,19 +118,21 @@ fn plants_at(
     list: &[HousePlant],
     release: &GardenRelease,
 ) -> Result<Vec<Plant>, MissingSpecies> {
-    let missing: BTreeSet<&String> = list
-        .iter()
-        .map(|listed| &listed.species)
-        .filter(|species| !release.species.contains_key(*species))
-        .collect();
-    if !missing.is_empty() {
-        return Err(MissingSpecies(missing.into_iter().cloned().collect()));
+    let mut plants = Vec::with_capacity(list.len());
+    let mut missing = BTreeSet::new();
+    for (number, listed) in list.iter().enumerate() {
+        match release.species.get(&listed.species) {
+            Some(forms) => plants.push(plant_at(plot, number, listed, forms)),
+            None => {
+                missing.insert(listed.species.clone());
+            }
+        }
     }
-    let plants = list.iter().enumerate().filter_map(|(number, listed)| {
-        let forms = release.species.get(&listed.species)?;
-        Some(plant_at(plot, number, listed, forms))
-    });
-    Ok(plants.collect())
+    if missing.is_empty() {
+        Ok(plants)
+    } else {
+        Err(MissingSpecies(missing.into_iter().collect()))
+    }
 }
 
 /// The plant as high as it is listed and as wide as its detail form is at that height. Each of its
@@ -251,6 +253,19 @@ mod tests {
         app.update();
         assert_eq!(count::<InHouse>(&mut app), 0);
         assert_eq!(count::<GardenDecoration>(&mut app), of_the_gardens);
+    }
+
+    #[test]
+    fn a_house_that_leaves_and_stands_again_under_the_same_gardens_has_its_plants_again() {
+        let scratch = Scratch::new("house-plants-return");
+        let (mut app, _reader) = city_whose_houses_have_a_cypress(&scratch);
+        let house = stand_a_house(&mut app, PLOT);
+        app.world_mut().entity_mut(house).despawn();
+        app.update();
+        assert_eq!(planted_in_houses(&mut app), Vec::<String>::new());
+
+        stand_a_house(&mut app, PLOT);
+        assert_eq!(planted_in_houses(&mut app), BOTH_FORMS);
     }
 
     #[test]

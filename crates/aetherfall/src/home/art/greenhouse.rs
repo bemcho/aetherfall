@@ -514,6 +514,23 @@ mod tests {
     }
 
     #[test]
+    fn in_the_game_itself_a_houses_glass_throws_no_shadow() {
+        let scratch = Scratch::new("greenhouse-glass");
+        let mut app = game_with_a_built_shelf(&scratch);
+        stand_the_house(&mut app);
+        let world = app.world_mut();
+        let house = world
+            .query_filtered::<Entity, With<StandingHouse>>()
+            .single(world)
+            .expect("the house stands");
+        let pane = world
+            .spawn((GltfMaterialName(GLASS.to_owned()), ChildOf(house)))
+            .id();
+        app.update();
+        assert!(app.world().get::<NotShadowCaster>(pane).is_some());
+    }
+
+    #[test]
     fn a_wrong_house_leaves_the_grey_box() {
         let made = MadeHouse::new("greenhouse-wrong");
         made.deliver();
