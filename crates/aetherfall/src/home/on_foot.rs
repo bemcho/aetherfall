@@ -354,12 +354,12 @@ fn read(
     walk.steering = steering(&keys);
     let quarters = keys.just_pressed(KeyCode::BracketRight) as i8
         - keys.just_pressed(KeyCode::BracketLeft) as i8;
-    let height = keys.just_pressed(KeyCode::KeyH);
-    if (quarters != 0 || height)
-        && !walk
-            .rules
-            .resize(f32::from(quarters), height, walk.walker.feet, &square.mesh)
-    {
+    let mut wanted = walk.rules.rescaled(f32::from(quarters));
+    if keys.just_pressed(KeyCode::KeyH) {
+        wanted = wanted.of_the_other_height();
+    }
+    let feet = walk.walker.feet;
+    if !walk.rules.grow_into(wanted, feet, &square.mesh) {
         show_in_notice(&mut notices, "No room here for that size.");
     }
     let delta = if was_active { motion.delta } else { Vec2::ZERO };

@@ -87,6 +87,7 @@ fn request(mut commands: Commands, server: Res<AssetServer>, walk: Res<OnFoot>) 
 struct PendingRig {
     graph: Handle<AnimationGraph>,
     clips: [AnimationNodeIndex; 2],
+    lengths_s: [f32; 2],
     fallback: bool,
 }
 
@@ -143,6 +144,7 @@ fn resolve(
     loading: Query<&Loading>,
     server: Res<AssetServer>,
     files: Res<Assets<Gltf>>,
+    clip_files: Res<Assets<AnimationClip>>,
     mut graphs: ResMut<Assets<AnimationGraph>>,
 ) {
     let Ok(load) = loading.get(walk.figure) else {
@@ -153,6 +155,8 @@ fn resolve(
         Err(error) => return Loading::retry(&mut commands, &server, &walk, load.fallback, error),
         Ok(Some(model)) => model,
     };
+    let lengths_s = [&animations[0], &animations[1]]
+        .map(|clip| clip_files.get(clip).map_or(1., AnimationClip::duration));
     let (graph, clips) = AnimationGraph::from_clips(animations);
     let scale = if load.fallback { 1.74 / 1.705 } else { 1. };
     commands.entity(walk.figure).remove::<Loading>();
@@ -164,6 +168,7 @@ fn resolve(
         PendingRig {
             graph: graphs.add(graph),
             clips: [clips[0], clips[1]],
+            lengths_s,
             fallback: load.fallback,
         },
     ));
@@ -172,6 +177,7 @@ fn resolve(
 #[derive(Component)]
 struct Gait {
     clips: [AnimationNodeIndex; 2],
+    lengths_s: [f32; 2],
     cycle_m: f32,
     walked_m: f32,
     phase: f32,
@@ -221,6 +227,7 @@ fn bind(
             AnimationGraphHandle(rig.graph.clone()),
             Gait {
                 clips: rig.clips,
+                lengths_s: rig.lengths_s,
                 cycle_m: if rig.fallback { 0.75 } else { 0.74 },
                 walked_m: 0.,
                 phase: 0.,
@@ -247,7 +254,7 @@ fn animate(
                 [1., 0.],
             );
             gait.walked_m = walk.walker.walked_m;
-            gait.idle_s = (gait.idle_s + dt) % 3.;
+            gait.idle_s = (gait.idle_s + dt) % gait.lengths_s[0];
             let blend = if walk.moving { dt } else { -dt };
             gait.weight = (gait.weight + blend / 0.15).clamp(0., 1.);
         }
@@ -262,7 +269,7 @@ fn animate(
             .play(step)
             .repeat()
             .pause()
-            .set_seek_time(gait.phase)
+            .set_seek_time(gait.phase * gait.lengths_s[1])
             .set_weight(gait.weight);
     }
 }

@@ -72,19 +72,22 @@ impl WalkRules {
         }
     }
 
-    pub(super) fn resize(
-        &mut self,
-        quarters: f32,
-        switch_height: bool,
-        feet: Vec3,
-        solid: &SolidMesh,
-    ) -> bool {
-        let scale = PeopleScale((self.scale.0 + 0.25 * quarters).clamp(1.0, 5.0));
-        let next = Self {
-            scale,
-            tall: self.tall ^ switch_height,
-            ..*self
-        };
+    pub(super) fn rescaled(self, quarters: f32) -> Self {
+        Self {
+            scale: PeopleScale((self.scale.0 + 0.25 * quarters).clamp(1.0, 5.0)),
+            ..self
+        }
+    }
+
+    pub(super) fn of_the_other_height(self) -> Self {
+        Self {
+            tall: !self.tall,
+            ..self
+        }
+    }
+
+    /// Takes the size of `next` where that body has room.
+    pub(super) fn grow_into(&mut self, next: Self, feet: Vec3, solid: &SolidMesh) -> bool {
         if next.body().height_m > self.body().height_m && !solid.is_clear(feet, next.body()) {
             return false;
         }
@@ -275,13 +278,13 @@ mod tests {
         let mut rules = WalkRules::trial();
         let feet = Vec3::new(0., 0., -0.05);
         let floor = yard();
-        assert!(!rules.resize(1., false, feet, &floor));
+        assert!(!rules.grow_into(rules.rescaled(1.), feet, &floor));
         assert_eq!(rules.scale.metres(1.), 3.);
-        assert!(rules.resize(-1., false, feet, &floor));
+        assert!(rules.grow_into(rules.rescaled(-1.), feet, &floor));
         assert_eq!(rules.scale.metres(1.), 2.75);
-        assert!(rules.resize(0., true, Vec3::Z, &floor));
+        assert!(rules.grow_into(rules.of_the_other_height(), Vec3::Z, &floor));
         assert_eq!(rules.height_m(), 2.30);
-        assert!(rules.resize(0., true, Vec3::Z, &floor));
+        assert!(rules.grow_into(rules.of_the_other_height(), Vec3::Z, &floor));
         assert_eq!(rules.height_m(), 1.74);
     }
 }

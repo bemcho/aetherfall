@@ -96,8 +96,8 @@ def main():
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     try:
-        if args.output.exists() and args.output.samefile(args.source):
-            parser.error("keep the source figure separate")
+        if args.output.exists():
+            parser.error(f"{args.output} exists; name a new file")
         doc, binary = glb_chunks(args.source.read_bytes(), str(args.source))
         args.output.parent.mkdir(exist_ok=True, parents=True)
         with tempfile.TemporaryDirectory(dir=args.output.parent) as temp:
