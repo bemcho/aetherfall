@@ -9,11 +9,11 @@ tall-windows is judged by that form with the tall windows, and one that holds th
 by that form with windows and roofs. One that also holds stair-lanterns, turned by a rotation, is
 judged by the form with all three, one that holds flight-steps or city-lamps by R10's form, and one
 that holds house-domes, stair-rails, short-steps or roof-garden by R11's. One that holds tower-domes
-is judged by R12's, where no level of a dome may close its windows, and one that also holds
-side-rails by R13's. The windows, the roofs and the domes are the only parts whose nodes are turned
-by a matrix. A draft, and every version after R9, may draw no more than it needs: its
-ground is cut into cells, and every mesh named after a level or like a family of levels is one the
-game has a level for."""
+is judged by R12's, where no level of a dome may close its windows, and one that holds side-rails
+by R13's. The windows, the roofs and the domes are the only parts whose nodes are turned by a
+matrix. A draft, and every version after R9, may draw no more than it needs: its ground is cut into
+cells, and every mesh named after a level or like a family of levels is one the game has a level
+for."""
 
 import argparse
 from array import array
@@ -1369,7 +1369,8 @@ class LevelledKind(NamedTuple):
 PIECES_APART_M = 0.01  # Nearer than this, two pieces of one kind are one piece laid twice.
 STEP_COUNTS = {"step": 154, "walked": 15, "post": 66, "bars": 60, "rail": 60}
 RAIL_COUNTS = {"post": 124, "bars": 109, "rail": 109}
-# A bay is a post with the bars and the rail behind it, an end the post after the last bay of a run.
+# A bay is the bars and the rail with the post before them, an end the last post of a run. Where runs
+# meet, one post serves both.
 SIDE_RAIL_COUNTS = {"bay": 253, "end": 50}
 ROOF_GARDEN_COUNTS = {"stud": 287, "kerb": 27, "strip": 27, "soil": 27, "moss": 27, "parapet": 15,
                       "seat": 12, "hatch": 1, "paving": 1}
@@ -2763,13 +2764,12 @@ def holds_part(city, part):
 
 def draft_form(city, maps):
     """R13's form where the copy holds the side stairs' railings. Without them R12's form where it
-    holds the towers' domes or the doors. Without them R11's form where
-    it holds a part that only R11 has, R10's where it holds a part of pieces with levels without
-    one. Without any of these, R8e's form with windows, roofs and stair
-    lanterns where the copy holds the lanterns' part, with windows and roofs where it holds the
-    roofs' without them, and with tall windows where it holds theirs alone. Otherwise R8e's form
-    where the copy holds anything only R8e has, so that half an R8e is judged as one and told what
-    it lacks; otherwise R8's."""
+    holds the towers' domes or the doors. Without them R11's form where it holds a part that only
+    R11 has, R10's where it holds a part of pieces with levels without one. Without any of these,
+    R8e's form with windows, roofs and stair lanterns where the copy holds the lanterns' part, with
+    windows and roofs where it holds the roofs' without them, and with tall windows where it holds
+    theirs alone. Otherwise R8e's form where the copy holds anything only R8e has, so that half an
+    R8e is judged as one and told what it lacks; otherwise R8's."""
     if holds_part(city, SIDE_RAIL_PART):
         return R13_FORM
     if any(holds_part(city, part) for part in R12_FORM.added_parts - R11_FORM.added_parts):

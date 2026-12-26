@@ -5030,11 +5030,11 @@ class PiecesOfR13(PieceRules, TowersCity):
             levelled={"side-rails": PIECES["side-rails"].tiers()}))
 
     def test_a_bay_and_an_end_are_turned_upright_only(self):
-        for number, kind in ((0, "bay"), (3, "end")):
+        for index, kind in ((0, "bay"), (3, "end")):
             with self.subTest(kind=kind):
                 self.refuse_pieces(
                     "not an upright turn", "side-rails",
-                    lambda nodes, number=number: nodes[number].update(
+                    lambda nodes, index=index: nodes[index].update(
                         rotation=[0.5 ** 0.5, 0, 0, 0.5 ** 0.5]))
 
 
