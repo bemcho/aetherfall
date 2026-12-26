@@ -158,8 +158,8 @@ R11_KTX2_CANAL = MappingProxyType({
 # R12 has R11's floor, water and quays. Its places, maps, table and island are its own.
 R12_KTX2_PINS = MappingProxyType({
     **R11_KTX2_PINS,
-    "threshold/placement.json": "3c177c9e973c09aed529ea5733cba0a09bbf432cd25ff3dd8fb6aa91063fb609",
-    "modules/maps.json": "7e77533e6065282e3a4d65e4c26396bb6fdeae41be7f1ef849032e62943bede4",
+    "threshold/placement.json": "2ddffaf5b7d5622f618cc5a8de895d5dd84c6b1b83f970927764550da6dfb58f",
+    "modules/maps.json": "1eb16ff1fcadfb2f9c7e45ba8c504b019cc7af998abc417dcf7d00e066f2d54e",
 })
 R12_KTX2_CANAL = MappingProxyType({
     **R11_KTX2_CANAL,
@@ -2710,12 +2710,12 @@ R11_KTX2 = R11_FORM._replace(
     map_count=193)
 R12_KTX2 = R12_FORM._replace(
     name="2c4e6706-r12-ktx2", pins=R12_KTX2_PINS,
-    register="eb3a00285c7dc82af33253d3814feb384e40a1ba932962d38bb15d94aad74924",
+    register="c79c30cd0059b09fac82ad29bc3a68d64383753a103cd636d7ae91ff28fd5574",
     register_size=167639, readme=RC_README_PIN,
     table="b34d25700c6b61998acc76740dbf7d24b231f8ea67093bab2f2e4aa8de76a7d7",
     distance_bounds="68c3b4d2c3508d622c78947a5c63adb3b5c37b84c720283741447ef8d06494da",
     canal=R12_KTX2_CANAL,
-    sums="1748975cdbe3343e1136e3e726b20734a5625bfeaa3185994108a8a65825c142",
+    sums="169c391b81b8fd0fcfbe2fc175336235eef8d8f7f4694b70141500f5c6661c73",
     map_count=330)
 COMPRESSED = MappingProxyType(
     {version.name: version

@@ -1862,18 +1862,18 @@ class R6Ktx2Release(SyntheticCity):
         self.assertEqual(r12.name, "2c4e6706-r12-ktx2")
         self.assertEqual({name: r12.pins[name] for name in r12.pins
                           if r12.pins[name] != r11.pins.get(name)}, {
-            release.PLACEMENT: "3c177c9e973c09aed529ea5733cba0a09bbf432cd25ff3dd8fb6aa91063fb609",
-            release.MAPS: "7e77533e6065282e3a4d65e4c26396bb6fdeae41be7f1ef849032e62943bede4",
+            release.PLACEMENT: "2ddffaf5b7d5622f618cc5a8de895d5dd84c6b1b83f970927764550da6dfb58f",
+            release.MAPS: "1eb16ff1fcadfb2f9c7e45ba8c504b019cc7af998abc417dcf7d00e066f2d54e",
         })
         self.assertEqual((r12.register, r12.register_size),
-                         ("eb3a00285c7dc82af33253d3814feb384e40a1ba932962d38bb15d94aad74924",
+                         ("c79c30cd0059b09fac82ad29bc3a68d64383753a103cd636d7ae91ff28fd5574",
                           167639))
         self.assertEqual(r12.table,
                          "b34d25700c6b61998acc76740dbf7d24b231f8ea67093bab2f2e4aa8de76a7d7")
         self.assertEqual(r12.distance_bounds,
                          "68c3b4d2c3508d622c78947a5c63adb3b5c37b84c720283741447ef8d06494da")
         self.assertEqual(r12.sums,
-                         "1748975cdbe3343e1136e3e726b20734a5625bfeaa3185994108a8a65825c142")
+                         "169c391b81b8fd0fcfbe2fc175336235eef8d8f7f4694b70141500f5c6661c73")
         self.assertEqual(dict(r12.canal), {
             "island": "d51978d83bd01d25f4359305de26ef6756dd9daeb3bc76bc65d05b0318aed71c",
             "rc-70-quays": r11.canal["rc-70-quays"],
