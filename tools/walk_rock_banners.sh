@@ -36,7 +36,7 @@ size = (1280 * scale, 720 * scale)
 resume_face = (size[0] // 2 - 110, size[1] // 2 - 117,
                size[0] // 2 + 110, size[1] // 2 - 86)
 PAUSE_TOP = size[1] // 2 - 224
-# The 4K walk keeps the wide view. At 720p two wheel steps bring the eye to
+# The 4K walk keeps the wide view. At 720p one wheel step (two lines) brings the eye to
 # 1944 m. Project the falling strips from sky.rs at 60 degrees over the r12
 # start focus (0, 1619.95, 200). Each entry is (centre x at top, top y, dx/dy).
 if motion:

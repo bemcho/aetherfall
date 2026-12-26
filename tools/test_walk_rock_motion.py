@@ -101,7 +101,7 @@ assert Path(os.environ["XAUTHORITY"]) == out / "xauthority"
 frame = r"""
     waitlog:^M019\sRock\sCity\sTable\svisible$:30
     key:KP_6:0.2 waitlog:(?:^|:\s)Home\sweather:\sislands\sfar\sout\sShown$:30
-    at:1100:600 sleep:0.5 scroll:-56 sleep:1 scroll:2 sleep:1
+    at:1100:600 sleep:0.5 scroll:-56 sleep:1 scroll:1 sleep:1
     key:F2:0.2 waitlog:(?:^|:\s)District\sblocks:\sShown$:30 sleep:1
 """
 # All framing is in the prelude. Four samples about a second apart, no input.
