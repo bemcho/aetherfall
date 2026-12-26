@@ -12,7 +12,7 @@ use std::{
 use bevy::{gltf::gltf, math::Vec3};
 use serde::Deserialize;
 
-use super::FAMILY;
+use super::{FAMILY, GREENHOUSE_STONE};
 use crate::home::art::city::{
     CityProblem, check_folder, check_payload, installed_register_digest, read_json,
 };
@@ -148,7 +148,7 @@ pub(super) enum HouseProblem {
     LargerThanItsPlot,
     BrokenModel(String),
     UnknownMap(String),
-    /// A material with a city stone for its colour and another map of the house's own.
+    /// A material that the game keeps as a stone, with a map of the house's own.
     MixedMaterial(String),
     UnknownMesh(String),
     FormMissing(String),
@@ -179,7 +179,7 @@ impl fmt::Display for HouseProblem {
             Self::UnknownMap(map) => write!(out, "neither it nor the city has the map {map}"),
             Self::MixedMaterial(material) => write!(
                 out,
-                "its material {material} mixes the city's colour map with maps of its own"
+                "its material {material} is a stone with maps of the house's own"
             ),
             Self::UnknownMesh(mesh) => write!(out, "the game does not know its mesh {mesh}"),
             Self::FormMissing(mesh) => write!(out, "it has no mesh {mesh}"),
@@ -304,10 +304,10 @@ fn check_maps(model: &gltf::Document, own: &[Payload], city: &Path) -> Result<()
     Ok(())
 }
 
-/// The game knows a stone by its colour map alone and keeps its own copy of the whole material, so
-/// a map of the house's own in it would stay on the card after the house is gone.
+/// The game keeps its own copy of the whole material of each stone it knows, by its colour map or by
+/// its name, so a map of the house's own in it would stay on the card after the house is gone.
 fn check_materials(model: &gltf::Document) -> Result<(), HouseProblem> {
-    match model.materials().find(mixes_city_and_own_maps) {
+    match model.materials().find(is_a_stone_with_own_maps) {
         Some(material) => {
             let name = material.name().unwrap_or("without a name");
             Err(HouseProblem::MixedMaterial(name.to_owned()))
@@ -316,10 +316,13 @@ fn check_materials(model: &gltf::Document) -> Result<(), HouseProblem> {
     }
 }
 
-fn mixes_city_and_own_maps(material: &gltf::Material) -> bool {
+fn is_a_stone_with_own_maps(material: &gltf::Material) -> bool {
     let surface = material.pbr_metallic_roughness();
     let colour = surface.base_color_texture().map(|map| map.texture());
-    let others = [
+    let is_kept =
+        material.name() == Some(GREENHOUSE_STONE) || colour.as_ref().is_some_and(is_the_citys);
+    let maps = [
+        colour,
         surface
             .metallic_roughness_texture()
             .map(|map| map.texture()),
@@ -327,7 +330,7 @@ fn mixes_city_and_own_maps(material: &gltf::Material) -> bool {
         material.occlusion_texture().map(|map| map.texture()),
         material.emissive_texture().map(|map| map.texture()),
     ];
-    colour.is_some_and(|colour| is_the_citys(&colour)) && !others.iter().flatten().all(is_the_citys)
+    is_kept && !maps.iter().flatten().all(is_the_citys)
 }
 
 fn is_the_citys(texture: &gltf::Texture) -> bool {
@@ -626,6 +629,20 @@ mod tests {
                 Err(HouseProblem::UnknownMap(map.into()))
             );
         }
+    }
+
+    #[test]
+    fn the_greenhouses_stone_with_only_maps_of_the_houses_own_is_refused() {
+        let mut house = MadeHouse::new("greenhouse-own-stone");
+        house.model["textures"] = json!([{"source": 0}]);
+        house.model["materials"] = json!([{
+            "name": GREENHOUSE_STONE,
+            "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}
+        }]);
+        assert_eq!(
+            house.check(&house.deliver()),
+            Err(HouseProblem::MixedMaterial(GREENHOUSE_STONE.into()))
+        );
     }
 
     #[test]

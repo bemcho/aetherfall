@@ -53,6 +53,9 @@ const INSTALLED_LIST: Option<&str> = None;
 const BEHIND_THE_CITY_M: f32 = 1.0;
 /// How the material of its panes and of its lamps' bulbs begins.
 const GLASS: &str = "Lantern | Glass";
+/// The material of its walls and paving: stone that takes the city lamps' light and else stays as
+/// its maps draw it (`stone.rs`).
+pub(super) const GREENHOUSE_STONE: &str = "Greenhouse | Terrace stone";
 
 /// Its pieces. Each switches by itself, like the stair lanterns and tall windows of their size.
 pub(super) const FAMILY: Family = Family {

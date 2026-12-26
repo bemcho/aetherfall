@@ -54,6 +54,7 @@ use crate::{
     home::{
         art::{
             city::{self, StrandedPipelines},
+            greenhouse::GREENHOUSE_STONE,
             lamp_light,
             metal::still_plain,
         },
@@ -160,10 +161,6 @@ const AS_DRAWN_FAMILIES: [&str; 7] = [
     "great-door-grey-middle-stone",
     "great-door-grey-far-stone",
 ];
-/// The material of a greenhouse's walls and paving, which takes the lamps' light and nothing else
-/// too. It is told by its name, because its maps are those of the roof gardens' kerbs, which the
-/// lamps do not light.
-const GREENHOUSE_STONE: &str = "Greenhouse | Terrace stone";
 
 /// The folders of the models whose own maps are looked at.
 const MODEL_FOLDERS: [&str; 2] = ["modules/detail", "modules/distance"];
@@ -1136,6 +1133,7 @@ fn laying_of(material: &StandardMaterial, name: Option<&str>) -> Option<Laying> 
     stone_map_of(material, name)
         .map(|map| map.laying)
         .or_else(|| {
+            // By its name: its maps are those of the roof kerbs, which the lamps do not light.
             let as_drawn = name == Some(GREENHOUSE_STONE) || shows_stone_as_drawn(material);
             as_drawn.then_some(Laying::AsDrawn)
         })
