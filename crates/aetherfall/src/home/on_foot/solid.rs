@@ -127,8 +127,10 @@ fn decode(bytes: &[u8], register: &str, root: f32) -> Result<Square, SolidError>
         return Err(SolidError::WrongCity);
     }
     let mut words = bytes[HEADER..]
-        .chunks_exact(4)
-        .map(|w| f32::from_le_bytes(w.try_into().unwrap()));
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|word| f32::from_le_bytes(*word));
     let mut faces = Vec::with_capacity(count);
     for _ in 0..count {
         faces.push(std::array::from_fn(|_| {

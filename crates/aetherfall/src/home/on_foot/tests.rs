@@ -487,6 +487,7 @@ fn g_leaves_the_walk_while_the_bench_panel_holds_the_clock() {
 fn the_names_over_the_city_are_gone_while_walking() {
     let scratch = Scratch::new("foot-names");
     let (mut app, _) = trial(&scratch);
+    app.insert_resource(crate::home::NewCity::showing());
     let names = |app: &mut App| {
         app.update();
         let world = app.world_mut();

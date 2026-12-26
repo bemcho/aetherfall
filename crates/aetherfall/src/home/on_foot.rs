@@ -161,6 +161,31 @@ impl Access<'_, '_> {
     }
 }
 
+#[derive(SystemParam)]
+struct Looking<'w> {
+    motion: Res<'w, AccumulatedMouseMotion>,
+    scroll: Res<'w, AccumulatedMouseScroll>,
+    pixels: Res<'w, MouseScrollPixelsPerLine>,
+    time: Res<'w, Time<Real>>,
+    reduced: Option<Res<'w, ReduceMotion>>,
+}
+
+impl Looking<'_> {
+    fn turn(&self, eye: &mut eye::Eye, aside: bool, delta: Vec2, farthest_m: f32) {
+        if aside {
+            eye.look_aside();
+        } else {
+            let reduced = self.reduced.as_ref().is_some_and(|motion| motion.on());
+            eye.look_ahead_again(self.time.delta_secs(), reduced);
+        }
+        eye.look(
+            delta,
+            self.scroll.to_lines(&self.pixels).delta.y,
+            farthest_m,
+        );
+    }
+}
+
 const POINT_AT_PAVING: &str = "Click clear paving by the Weigh House. Right click to cancel.";
 
 type CityView<'w, 's> = Query<
@@ -362,11 +387,7 @@ fn read(
     walk: Option<ResMut<OnFoot>>,
     access: Access,
     mut keys: ResMut<ButtonInput<KeyCode>>,
-    motion: Res<AccumulatedMouseMotion>,
-    scroll: Res<AccumulatedMouseScroll>,
-    pixels: Res<MouseScrollPixelsPerLine>,
-    time: Res<Time<Real>>,
-    reduced: Option<Res<ReduceMotion>>,
+    looking: Looking,
     mut notices: Query<&mut Text, With<HomeNotice>>,
 ) {
     let (Some(mut person), Some(square)) = (walk, access.square.as_deref()) else {
@@ -395,19 +416,14 @@ fn read(
     if !walk.rules.grow_into(wanted, feet, &square.mesh) {
         show_in_notice(&mut notices, "No room here for that size.");
     }
-    let delta = if was_active { motion.delta } else { Vec2::ZERO };
-    let lines = scroll.to_lines(&pixels).delta.y;
-    if access.mouse.pressed(MouseButton::Right) {
-        walk.eye.look_aside();
+    let delta = if was_active {
+        looking.motion.delta
     } else {
-        let reduced = reduced.is_some_and(|motion| motion.on());
-        walk.eye.look_ahead_again(time.delta_secs(), reduced);
-    }
-    walk.eye.look(
-        delta,
-        lines,
-        walk.rules.scale.real(walk.saved.orbit.max_distance),
-    );
+        Vec2::ZERO
+    };
+    let farthest_m = walk.rules.scale.real(walk.saved.orbit.max_distance);
+    let aside = access.mouse.pressed(MouseButton::Right);
+    looking.turn(&mut walk.eye, aside, delta, farthest_m);
 }
 
 fn step(mut person: ResMut<OnFoot>, square: Res<Square>, time: Res<Time<Real>>) {
