@@ -2,17 +2,21 @@
 //! up the great stair, turned into lanes and proven against the city's walk map. No way leads to a
 //! hall or into the plaza yet.
 
+mod berths;
+pub(super) mod stair;
+#[cfg(test)]
+mod walk_tests;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
 };
 
 use super::{
-    Block, Corners, Lane, Point, Route, Stop, StopKind, Streets, TableLayout, between, distance,
-    map_point,
+    Block, Corners, Lane, Point, Route, Streets, TableLayout, between, distance, map_point,
 };
 #[cfg(test)]
-use super::{SAME_POINT_M, mitre};
+use super::{SAME_POINT_M, Stop, StopKind, mitre};
 use crate::home::ground::StreetGrid;
 
 type Cell = [i32; 2];
@@ -27,7 +31,7 @@ const MAIN_STAIR: Run = [[3, 146], [3, 340]];
 const MAIN_STAIR_WIDTH_M: i32 = 6;
 /// The free square reaches from about east -54 to 60 and south 46 to 126. One run crosses it and
 /// goes on up the stair, two more cross it north to south and three east to west. Three short runs
-/// cross the stair at its landings. Every end is a place to wait.
+/// cross the stair on its landings. Parties wait in berths at the ends.
 const CITY_RUNS: [Run; 9] = [
     [[3, 48], [3, 340]],
     [[-36, 48], [-36, 126]],
@@ -35,9 +39,9 @@ const CITY_RUNS: [Run; 9] = [
     [[-44, 56], [50, 56]],
     [[-50, 96], [56, 96]],
     [[-50, 124], [56, 124]],
-    [[-6, 156], [10, 156]],
-    [[-6, 210], [10, 210]],
-    [[-6, 275], [10, 275]],
+    [[-6, 184], [10, 184]],
+    [[-6, 229], [10, 229]],
+    [[-6, 274], [10, 274]],
 ];
 
 /// Why the residents have no ways to walk.
@@ -48,11 +52,12 @@ pub(in crate::home) enum WaysError {
     AnotherStair,
     /// The walk map does not carry this run.
     Run(Run),
-    /// Each run is carried alone, but not the crossings and turns between them, or too few of
-    /// their ends.
+    /// Each run is carried alone, but not the crossings and turns between them.
     Joins,
-    /// The walk map does not carry a party waiting at this end of a run.
+    /// The walk map carries no party waiting at this end of a run.
     NoRoomToWait(Point),
+    /// The walk map does not have the drawn steps of the great stair here.
+    StairSteps(Point),
 }
 
 impl fmt::Display for WaysError {
@@ -66,6 +71,12 @@ impl fmt::Display for WaysError {
             Self::Joins => write!(f, "the walk map does not carry the runs joined"),
             Self::NoRoomToWait(at) => {
                 write!(f, "the walk map has no room to wait at the end {at:?}")
+            }
+            Self::StairSteps(at) => {
+                write!(
+                    f,
+                    "the walk map does not have the great stair's steps at {at:?}"
+                )
             }
         }
     }
@@ -360,47 +371,36 @@ pub(super) fn city_streets(table: &TableLayout) -> Result<Streets, WaysError> {
     if stairs != [MAIN_STAIR] || table.stair_width_m != MAIN_STAIR_WIDTH_M {
         return Err(WaysError::AnotherStair);
     }
-    let ring_m = table.walkers.life.ring_room_m();
-    proven_ways(grid, CITY_NORTH_WEST, &CITY_RUNS, ring_m)
+    let streets = proven_ways(grid, CITY_NORTH_WEST, &CITY_RUNS)?;
+    match stair::first_disagreement(grid, &CITY_RUNS, HALF_WIDTH_M) {
+        Some(at) => Err(WaysError::StairSteps(at)),
+        None => Ok(Streets {
+            climbs_the_drawn_stair: true,
+            ..streets
+        }),
+    }
 }
 
-/// The network of `runs`, only if the map carries every run, join and end of it.
-fn proven_ways(
-    grid: &StreetGrid,
-    origin: Cell,
-    runs: &[Run],
-    ring_m: f32,
-) -> Result<Streets, WaysError> {
-    let Some(streets) = network(grid, origin, runs, HALF_WIDTH_M, ring_m) else {
+/// The lanes of `runs` with the berths at their ends, only if the map carries every run and join
+/// of them and a party at every end.
+fn proven_ways(grid: &StreetGrid, origin: Cell, runs: &[Run]) -> Result<Streets, WaysError> {
+    let Some(mut streets) = lanes(grid, origin, runs, HALF_WIDTH_M).filter(is_joined) else {
         let is_missing = |run: &Run| split_crossings(grid, origin, &[*run], HALF_WIDTH_M).is_none();
         let missing = runs.iter().copied().find(is_missing);
         return Err(missing.map_or(WaysError::Joins, WaysError::Run));
     };
-    match end_without_room(&streets) {
-        Some(at) => Err(WaysError::NoRoomToWait(at)),
-        None => Ok(streets),
+    streets.stops =
+        berths::stops_at_dead_ends(grid, origin, &streets).map_err(WaysError::NoRoomToWait)?;
+    if streets.stops.len() < 2 {
+        return Err(WaysError::Joins);
     }
+    // A party that waited before a junction would stand in the way of those who walk past.
+    streets.halts_at_junctions = false;
+    Ok(streets)
 }
 
-/// A dead end where no party can wait, so that it would drop out of the trips unnoticed.
-fn end_without_room(streets: &Streets) -> Option<Point> {
-    let lanes_at = |node| {
-        let lanes = streets.lanes.iter();
-        lanes.filter(|lane| lane.ends.contains(&node)).count()
-    };
-    (0..streets.nodes.len())
-        .filter(|&node| lanes_at(node) == 1)
-        .find(|&node| streets.stops.iter().all(|stop| stop.node != node))
-        .map(|node| streets.nodes[node])
-}
-
-fn network(
-    grid: &StreetGrid,
-    origin: Cell,
-    runs: &[Run],
-    half_width_m: f32,
-    ring_m: f32,
-) -> Option<Streets> {
+/// The lanes of `runs`, without any stop yet.
+fn lanes(grid: &StreetGrid, origin: Cell, runs: &[Run], half_width_m: f32) -> Option<Streets> {
     // Canonical edge order also fixes node, stop and detour-draw indices.
     let edges = split_crossings(grid, origin, runs, half_width_m)?;
     let mut corners = Corners::default();
@@ -412,51 +412,25 @@ fn network(
             path: path.to_vec(),
         });
     }
-
-    // Only genuine dead ends are destinations. Never treat a cut, bend or
-    // isolated component as a substitute for an unreachable place.
-    let mut neighbours = vec![Vec::new(); corners.0.len()];
-    for lane in &lanes {
-        let [a, b] = lane.ends;
-        neighbours[a].push(b);
-        neighbours[b].push(a);
-    }
-    let stops: Vec<_> = neighbours
-        .iter()
-        .enumerate()
-        .filter_map(|(node, adjacent)| {
-            let &[other] = adjacent.as_slice() else {
-                return None;
-            };
-            // Life's Way joins each seat to the offset file by a straight
-            // segment, in either direction. Bound both by one rectangle:
-            // full file width across the lane, ring reach even past its end.
-            let at = corners.0[node];
-            let across = usize::from(at[0] != corners.0[other][0]);
-            let mut reach = [ring_m; 2];
-            reach[across] = ring_m.max(half_width_m);
-            let area = Block { min: at, max: at }.grown(reach);
-            supported(grid, origin, &[area]).then_some(Stop {
-                node,
-                kind: StopKind::StreetEnd,
-            })
-        })
-        .collect();
-    if stops.len() < 2 {
-        return None;
-    }
-    let streets = Streets {
+    Some(Streets {
         half_width_m,
         nodes: corners.0,
         lanes,
-        stops,
+        stops: Vec::new(),
+        halts_at_junctions: true,
         strips: Vec::new(), // Grid heights replace the old raised strips.
-    };
-    let ways = streets.ways_from(streets.stops[0].node, |_| 1.0);
-    ways.cost
-        .iter()
-        .all(|cost| cost.is_finite())
-        .then_some(streets)
+        climbs_the_drawn_stair: false,
+    })
+}
+
+/// Whether every node can be walked to from every other.
+fn is_joined(streets: &Streets) -> bool {
+    !streets.nodes.is_empty()
+        && streets
+            .ways_from(0, |_| 1.0)
+            .cost
+            .iter()
+            .all(|cost| cost.is_finite())
 }
 
 #[cfg(test)]
@@ -487,6 +461,42 @@ mod tests {
 
     const EAST: Run = [[-4, 0], [4, 0]];
     const SOUTH: Run = [[0, -4], [0, 4]];
+
+    /// Ways for the planner's tests: the lanes of `runs`, with a stop without a berth on every
+    /// dead end the map carries a ring round.
+    fn network(
+        grid: &StreetGrid,
+        origin: Cell,
+        runs: &[Run],
+        half_width_m: f32,
+        ring_m: f32,
+    ) -> Option<Streets> {
+        let mut streets = lanes(grid, origin, runs, half_width_m)?;
+        let carries_a_ring = |node: usize| {
+            let mut others = streets.lanes.iter().filter_map(|lane| lane.beyond(node));
+            let (Some(other), None) = (others.next(), others.next()) else {
+                return false;
+            };
+            // Life's Way joins each seat to the offset file by a straight segment, in either
+            // direction. Bound both by one rectangle: full file width across the lane, ring
+            // reach even past its end.
+            let at = streets.nodes[node];
+            let across = usize::from(at[0] != streets.nodes[other][0]);
+            let mut reach = [ring_m; 2];
+            reach[across] = ring_m.max(half_width_m);
+            supported(grid, origin, &[Block { min: at, max: at }.grown(reach)])
+        };
+        let stops = (0..streets.nodes.len())
+            .filter(|&node| carries_a_ring(node))
+            .map(|node| Stop {
+                node,
+                kind: StopKind::StreetEnd,
+                berth: None,
+            })
+            .collect();
+        streets.stops = stops;
+        (streets.stops.len() >= 2 && is_joined(&streets)).then_some(streets)
+    }
 
     fn check_trips(streets: &Streets, grid: &StreetGrid, origin: Cell) {
         for from in &streets.stops {
@@ -557,41 +567,6 @@ mod tests {
     }
 
     #[test]
-    fn only_supported_waits_survive_and_two_are_required() {
-        let runs = [[[-3, 0], [3, 0]], [[0, -3], [0, 3]]];
-        // Missing seats beyond both horizontal ends leave the vertical pair.
-        // The narrow lane itself would never check these cells.
-        let banks = grid(|[x, z]| (x.abs() != 5 || z != 0).then_some(0.0));
-        let streets = network(&banks, ORIGIN, &runs, 1.0, 2.0).unwrap();
-        assert_eq!(streets.lanes.len(), 4);
-        let stops: Vec<_> = streets
-            .stops
-            .iter()
-            .map(|s| streets.nodes[s.node])
-            .collect();
-        assert_eq!(stops, runs[1].map(map_point));
-        check_trips(&streets, &banks, ORIGIN);
-
-        let one = grid(|p| (!matches!(p, [-5, 0] | [5, 0] | [0, -5])).then_some(0.0));
-        assert!(split_crossings(&one, ORIGIN, &runs, 1.0).is_some());
-        assert!(network(&one, ORIGIN, &runs, 1.0, 2.0).is_none());
-    }
-
-    #[test]
-    fn seat_to_file_approaches_need_support_outside_the_ring_and_lane() {
-        for (run, gap) in [([[-3, 0], [3, 0]], [-4, 2]), ([[0, -3], [0, 3]], [2, -4])] {
-            // The cell just beyond the negative end, 2..3 m across,
-            // misses the ring. A seat 2 m past the end moving to the
-            // opposite corner of the file (3 m across) passes through it.
-            for (height, safe) in [(Some(0.36), true), (Some(0.37), false), (None, false)] {
-                let ground = grid(|p| if p == gap { height } else { Some(0.0) });
-                assert!(split_crossings(&ground, ORIGIN, &[run], 3.0).is_some());
-                assert_eq!(network(&ground, ORIGIN, &[run], 3.0, 2.0).is_some(), safe);
-            }
-        }
-    }
-
-    #[test]
     fn supported_legs_cannot_turn_across_a_missing_outer_corner() {
         let bend = [[[-4, 0], [0, 0]], [[0, 0], [0, 4]]];
         let gap = grid(|p| (p != [1, -1]).then_some(0.0));
@@ -602,7 +577,7 @@ mod tests {
     }
 
     /// A flat map under the city's runs, but for the cells `is_missing` picks.
-    fn square_map(is_missing: impl Fn(Cell) -> bool) -> (StreetGrid, Cell) {
+    pub(super) fn square_map(is_missing: impl Fn(Cell) -> bool) -> (StreetGrid, Cell) {
         const WEST: i32 = -60;
         const NORTH: i32 = 40;
         const WIDTH: i32 = 125;
@@ -617,16 +592,18 @@ mod tests {
 
     fn city_ways(is_missing: impl Fn(Cell) -> bool) -> Result<Streets, WaysError> {
         let (grid, origin) = square_map(is_missing);
-        proven_ways(&grid, origin, &CITY_RUNS, 2.0)
+        proven_ways(&grid, origin, &CITY_RUNS)
     }
 
     #[test]
     fn the_citys_runs_cross_the_square_both_ways_and_join_the_great_stair() {
         let (grid, origin) = square_map(|_| false);
-        let streets = proven_ways(&grid, origin, &CITY_RUNS, 2.0).unwrap();
+        let streets = proven_ways(&grid, origin, &CITY_RUNS).unwrap();
         assert_eq!(streets.half_width_m, 1.5);
-        // Every end of every run is a place to wait, and all reach one another.
-        assert_eq!(streets.stops.len(), 2 * CITY_RUNS.len());
+        assert!(!streets.halts_at_junctions);
+        // Every end of every run has berths, and all reach one another.
+        let ends: BTreeSet<usize> = streets.stops.iter().map(|stop| stop.node).collect();
+        assert_eq!(ends.len(), 2 * CITY_RUNS.len());
         check_trips(&streets, &grid, origin);
         let lanes_along = |axis: usize| {
             streets
@@ -640,11 +617,67 @@ mod tests {
         assert!(streets.nodes.contains(&head));
     }
 
+    /// Where a party turns off its lane for the berth of `stop`, and the berth.
+    fn way_in(streets: &Streets, stop: &Stop) -> [Point; 2] {
+        let berth = stop.berth.expect("every stop of the city has a berth");
+        let end = streets.nodes[stop.node];
+        let inward = streets.lanes.iter().find_map(|lane| lane.beyond(stop.node));
+        let from = streets.nodes[inward.expect("a berth lies at the end of a lane")];
+        let turn = between(end, from, berth.back_m / distance(end, from));
+        [turn, berth.at]
+    }
+
+    #[test]
+    fn berths_keep_apart_and_out_of_every_lane_and_every_other_way_in() {
+        let streets = city_ways(|_| false).unwrap();
+        for (index, stop) in streets.stops.iter().enumerate() {
+            let [_, at] = way_in(&streets, stop);
+            assert!(streets.off_lane_m(at) >= 3.0 - 1e-3, "{at:?} in a lane");
+            for (other, neighbour) in streets.stops.iter().enumerate() {
+                if other == index {
+                    continue;
+                }
+                let way = way_in(&streets, neighbour);
+                assert!(distance(at, way[1]) >= 3.3 - 1e-3, "{at:?} by {way:?}");
+                if distance(way[0], way[1]) > 0.0 {
+                    let off_m = super::super::off_path_m(&way, at);
+                    assert!(off_m >= 3.0 - 1e-3, "{at:?} in the way {way:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_party_can_walk_from_every_berth_to_every_berth_at_another_end() {
+        let (grid, origin) = square_map(|_| false);
+        let streets = proven_ways(&grid, origin, &CITY_RUNS).unwrap();
+        for from in &streets.stops {
+            let ways = streets.ways_from(from.node, |i| streets.lanes[i].length_m());
+            for to in streets.stops.iter().filter(|to| to.node != from.node) {
+                let mut points: Vec<Point> = Vec::new();
+                for (path, _) in streets.paths_to(&ways, to.node) {
+                    points.extend(path.into_iter().skip(usize::from(!points.is_empty())));
+                }
+                let [turn_from, berth_from] = way_in(&streets, from);
+                let [turn_to, berth_to] = way_in(&streets, to);
+                let last = points.len() - 1;
+                (points[0], points[last]) = (turn_from, turn_to);
+                points.insert(0, berth_from);
+                points.push(berth_to);
+                points.dedup_by(|a, b| distance(*a, *b) < SAME_POINT_M);
+                assert!(
+                    safe_corridor(&grid, origin, &points, streets.half_width_m),
+                    "{points:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_run_without_ground_fails_the_whole_network_and_is_named() {
-        // In the middle of the run across the stair at 210, clear of every other run.
-        let landing = city_ways(|cell| cell == [8, 210]);
-        assert_eq!(landing.err(), Some(WaysError::Run([[-6, 210], [10, 210]])));
+        // In the middle of the run across the stair at 229, clear of every other run.
+        let landing = city_ways(|cell| cell == [8, 229]);
+        assert_eq!(landing.err(), Some(WaysError::Run([[-6, 229], [10, 229]])));
         // Under the western run across the square.
         let square = city_ways(|cell| cell == [-36, 80]);
         assert_eq!(square.err(), Some(WaysError::Run([[-36, 48], [-36, 126]])));
@@ -652,8 +685,9 @@ mod tests {
 
     #[test]
     fn an_end_without_room_to_wait_fails_the_whole_network() {
-        // Past the head of the stair: the run is carried, the party waiting there is not.
-        let ways = city_ways(|cell| cell == [3, 342]);
+        // Past the head of the stair and on both sides of it: the run is carried, no party
+        // waiting there is.
+        let ways = city_ways(|[x, z]| [x, z] == [3, 342] || (z > 300 && (x == -1 || x == 7)));
         assert_eq!(ways.err(), Some(WaysError::NoRoomToWait([3.0, 340.0])));
     }
 
@@ -663,6 +697,20 @@ mod tests {
         assert_eq!(city_streets(&table).err(), Some(WaysError::NoWalkMap));
         table.street_grid = Some(grid(|_| Some(0.0)));
         assert_eq!(city_streets(&table).err(), Some(WaysError::AnotherStair));
+    }
+
+    #[test]
+    fn a_map_without_the_steps_of_the_great_stair_is_refused() {
+        // Every run has ground, and all of it is level.
+        let mut table = builtin_table();
+        table.stair_segments = vec![MAIN_STAIR];
+        table.stair_width_m = MAIN_STAIR_WIDTH_M;
+        table.street_grid = Some(square_map(|_| false).0);
+        let refused = city_streets(&table).err();
+        assert!(
+            matches!(refused, Some(WaysError::StairSteps([_, south_m])) if south_m >= 142.0),
+            "{refused:?}"
+        );
     }
 
     #[test]

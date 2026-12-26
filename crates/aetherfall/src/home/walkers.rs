@@ -173,17 +173,22 @@ fn spawn_walkers(
     let assets = WalkerAssets::new(table, &mut meshes, &mut materials);
     // Each visit starts its own walk clock, so it replays the same.
     commands.insert_resource(WalkClock::default());
-    let ways = match walking_ways(table) {
-        Ok(ways) => ways,
-        Err(error) => {
-            error!("Home life: no ways to walk, nobody spawned: {error}");
+    let street_life = walking_ways(table)
+        .map_err(|error| format!("no ways to walk, nobody spawned: {error}"))
+        .and_then(|ways| {
+            StreetLife::on(table, ways, &residents)
+                .map_err(|error| format!("no room to stand, nobody spawned: {error}"))
+        });
+    let streets = match street_life {
+        Ok(streets) => streets,
+        Err(why) => {
+            error!("Home life: {why}");
             commands.spawn(crowd_root());
             commands.remove_resource::<StreetLife>();
             commands.insert_resource(assets);
             return;
         }
     };
-    let streets = StreetLife::on(table, ways, &residents);
     commands.spawn(crowd_root()).with_children(|crowd| {
         for walker in streets.walkers() {
             let cloak = assets.household_cloak(walker);
@@ -282,6 +287,10 @@ fn place_street_walkers(
             visibility.set_if_neq(Visibility::Hidden);
             continue;
         };
+        // On the great stair the walk map rounds the drawn steps off.
+        let altitude = streets
+            .step_height_m(moment.at)
+            .map_or(altitude, |height_m| table.root_height_m() + height_m);
         let is_out = moment.state.activity != Activity::Inside;
         visibility.set_if_neq(shown_if(is_out && streets.is_among(walker.id, shown)));
         let stood = stood_at(*transform, moment.at, altitude).with_rotation(facing(moment.facing));
@@ -1076,10 +1085,71 @@ mod tests {
         }
     }
 
+    /// How long a walker must go straight to walk every column of the bridge.
+    const CROSSING_S: f32 = 9.0;
+
+    /// A companion who at `start_s` walks beside another in its row, straight towards `direction`
+    /// long enough to cross the bridge: its entity, where it is and its velocity.
+    fn companion_beside(app: &mut App, start_s: f32, direction: f32) -> Option<Crossing> {
+        use crate::home::crowd::Streets;
+        const CELL_M: f32 = 1.0;
+
+        app.world_mut().resource_mut::<WalkClock>().0 = start_s;
+        app.update();
+        let world = app.world_mut();
+        let mut people =
+            world.query_filtered::<(Entity, &Walker, &Visibility), With<StreetWalker>>();
+        let life = world.resource::<StreetLife>();
+        let lanes = Streets::of(&world.resource::<HomeLook>().table);
+        let figures = &world.resource::<ResidentRules>().figures;
+        let widths_m = figures.iter().map(|figure| figure.reach_m);
+        let narrowest_m = widths_m.fold(f32::INFINITY, f32::min);
+        // Beside another, a body is at least its own reach off the middle of their half of the
+        // lane. A cell or more from the lane's middle, it crosses the seams in a row of its own.
+        let half_middle_m = lanes.half_width_m * 0.5;
+        let is_beside = |at| {
+            let off_m = lanes.off_lane_m(at);
+            (off_m - half_middle_m).abs() >= narrowest_m && off_m >= CELL_M
+        };
+        // Choose by id on a straight leg. The offset file can cover a different distance from the
+        // middle line when the route turns at either end.
+        people
+            .iter(world)
+            .filter(|&(_, walker, visibility)| {
+                is_person(walker) && walker.group.is_some() && *visibility != Visibility::Hidden
+            })
+            .filter_map(|(entity, walker, _)| {
+                let start = life.moment(walker.id, start_s);
+                if start.state.activity != Activity::Walk
+                    || start.state.side == life::Side::Behind
+                    || start.state.ends_s <= start_s + CROSSING_S
+                    || start.facing != [direction, 0.0]
+                {
+                    return None;
+                }
+                let end = life.moment(walker.id, start_s + CROSSING_S);
+                let velocity = (end.at[0] - start.at[0]) / CROSSING_S;
+                let crossing = Crossing {
+                    entity,
+                    start_s,
+                    start: start.at,
+                    velocity,
+                };
+                (end.facing == start.facing
+                    && end.at[1] == start.at[1]
+                    && velocity * direction > 1.0
+                    && is_beside(start.at)
+                    && is_beside(end.at))
+                .then_some((walker.id, crossing))
+            })
+            .min_by_key(|&(id, _)| id)
+            .map(|(_, crossing)| crossing)
+    }
+
     #[test]
     fn street_companions_cross_both_bridge_seams_in_each_direction() {
-        use crate::home::crowd::Streets;
-        use std::f32::consts::SQRT_2;
+        // The parties walk their own trips: wait for one to head each way.
+        const WAIT_S: u16 = 600;
 
         for direction in [1.0, -1.0] {
             for broken in [false, true] {
@@ -1089,39 +1159,10 @@ mod tests {
                     sim.step(&[]);
                 }
                 let mut app = home_app_mounting(sim, add_walkers);
-                app.world_mut().resource_mut::<WalkClock>().0 = 1.0;
-                app.update();
-                let world = app.world_mut();
-                let mut people = world.query_filtered::<(Entity, &Walker), With<StreetWalker>>();
-                let life = world.resource::<StreetLife>();
-                let lanes = Streets::of(&world.resource::<HomeLook>().table);
-                // Choose by id on a straight leg. The offset file can cover a different
-                // distance from the middle line when the route turns at either end.
-                // Long enough to walk every column of the bridge.
-                const LOOKAHEAD_S: f32 = 10.0;
-                let (_, entity, start, velocity) = people
-                    .iter(world)
-                    .filter(|(_, walker)| is_person(walker) && walker.group.is_some())
-                    .filter_map(|(entity, walker)| {
-                        let start = life.moment(walker.id, 1.0);
-                        if start.state.activity != Activity::Walk
-                            || start.state.ends_s <= LOOKAHEAD_S
-                            || start.facing != [direction, 0.0]
-                        {
-                            return None;
-                        }
-                        let end = life.moment(walker.id, LOOKAHEAD_S);
-                        let velocity = (end.at[0] - start.at[0]) / (LOOKAHEAD_S - 1.0);
-                        (end.facing == start.facing
-                            && end.at[1] == start.at[1]
-                            && velocity * direction > 1.0
-                            && lanes.off_lane_m(start.at) > SQRT_2
-                            && lanes.off_lane_m(end.at) > SQRT_2)
-                            .then_some((walker.id, entity, start.at, velocity))
-                    })
-                    .min_by_key(|(id, ..)| *id)
-                    .expect("an offset companion walking straight long enough");
-                check_bridge_crossing(&mut app, entity, start, velocity, broken);
+                let crossing = (1..=WAIT_S)
+                    .find_map(|second| companion_beside(&mut app, f32::from(second), direction))
+                    .expect("a companion walking beside another, straight long enough");
+                check_bridge_crossing(&mut app, crossing, broken);
             }
         }
     }
@@ -1152,20 +1193,35 @@ mod tests {
                     x - direction * (width as f32 * 0.5 + offset) + velocity,
                     z - direction * (depth as f32 * 0.5 + offset),
                 ];
-                check_bridge_crossing(&mut app, entity, start, velocity, broken);
+                let crossing = Crossing {
+                    entity,
+                    start_s: 1.0,
+                    start,
+                    velocity,
+                };
+                check_bridge_crossing(&mut app, crossing, broken);
             }
         }
     }
 
-    // At one second the walker is one cell short of the crossing. Sample the centre
-    // of every column in travel order, keeping the same grid and walker throughout.
-    fn check_bridge_crossing(
-        app: &mut App,
+    /// A walker about to cross the bridge: where it is at `start_s`, and how fast it goes east.
+    #[derive(Clone, Copy)]
+    struct Crossing {
         entity: Entity,
-        [x, z]: [f32; 2],
+        start_s: f32,
+        start: [f32; 2],
         velocity: f32,
-        broken: bool,
-    ) {
+    }
+
+    // At its start the walker is one cell short of the crossing. Sample the centre
+    // of every column in travel order, keeping the same grid and walker throughout.
+    fn check_bridge_crossing(app: &mut App, crossing: Crossing, broken: bool) {
+        let Crossing {
+            entity,
+            start_s,
+            start: [x, z],
+            velocity,
+        } = crossing;
         const WIDTH: usize = 11;
         let eastbound = velocity > 0.0;
         let west = x.floor() as i32 + if eastbound { 1 } else { -(WIDTH as i32) };
@@ -1187,7 +1243,7 @@ mod tests {
         for step in 0..WIDTH {
             let column = if eastbound { step } else { WIDTH - 1 - step };
             let east = west as f32 + column as f32 + 0.5;
-            let clock = 1.0 + (east - x) / velocity;
+            let clock = start_s + (east - x) / velocity;
             app.world_mut().resource_mut::<WalkClock>().0 = clock;
             app.update();
 

@@ -45,6 +45,8 @@ pub struct Figure {
     pub height_m: f32,
     /// How far one cycle of its walk carries it.
     pub cycle_m: f32,
+    /// How far to a side of its middle line its skin reaches while it walks.
+    pub reach_m: f32,
 }
 
 #[derive(Resource, Clone, Debug, Deserialize)]
@@ -75,7 +77,12 @@ impl fmt::Display for ResidentRulesError {
             Self::Nobody => write!(f, "people must be more than 0"),
             Self::Pace(pace_m_s) => write!(f, "pace_m_s must be more than 0, not {pace_m_s}"),
             Self::Share(share_pm) => write!(f, "a visible share of {share_pm} is over {WHOLE_PM}"),
-            Self::Size { file } => write!(f, "{file}: height_m and cycle_m must be more than 0"),
+            Self::Size { file } => {
+                write!(
+                    f,
+                    "{file}: height_m, cycle_m and reach_m must be more than 0"
+                )
+            }
             Self::TwiceListed { file } => write!(f, "{file} is listed twice"),
             Self::TooFew { kind, needed } => {
                 write!(f, "at least {needed} figures of kind {kind:?} are needed")
@@ -125,7 +132,8 @@ impl ResidentRules {
         let mut files = BTreeSet::new();
         for figure in &self.figures {
             let file = || figure.file.clone();
-            if !is_a_length(figure.height_m) || !is_a_length(figure.cycle_m) {
+            let sizes_m = [figure.height_m, figure.cycle_m, figure.reach_m];
+            if !sizes_m.into_iter().all(is_a_length) {
                 return Err(ResidentRulesError::Size { file: file() });
             }
             if !files.insert(&figure.file) {
@@ -184,10 +192,13 @@ fn is_a_length(value: f32) -> bool {
 }
 
 #[cfg(test)]
+mod walk_reach;
+
+#[cfg(test)]
 mod tests {
     use serde_json::Value;
 
-    use super::*;
+    use super::{walk_reach::walking_reach_m, *};
 
     const PERSON_CLIPS: [(&str, f64); 7] = [
         ("Idle", 3.0),
@@ -277,6 +288,19 @@ mod tests {
     }
 
     #[test]
+    fn every_figure_reaches_as_far_to_a_side_as_its_model_does_while_it_walks() {
+        for figure in ResidentRules::shipped().figures {
+            let reach_m = walking_reach_m(&figure.file);
+            assert!(
+                (reach_m - figure.reach_m).abs() < 1e-3,
+                "{}: listed {} m, the model reaches {reach_m} m",
+                figure.file,
+                figure.reach_m
+            );
+        }
+    }
+
+    #[test]
     fn every_model_holds_the_clips_it_plays_at_the_lengths_they_are_played_at() {
         for figure in ResidentRules::shipped().figures {
             let model = model(&figure.file);
@@ -321,6 +345,7 @@ mod tests {
         assert!(refused("work_pm: 900", "work_pm: 1001").contains("1001"));
         assert!(refused("cycle_m: 0.58", "cycle_m: 0.0").contains("f01"));
         assert!(refused("height_m: 1.6785", "height_m: -1.0").contains("f01"));
+        assert!(refused("reach_m: 0.2786", "reach_m: 0.0").contains("f01"));
         assert!(refused("\"f02\"", "\"f01\"").contains("twice"));
         assert!(refused("\"child01\", kind: Child", "\"child01\", kind: Man").contains("Child"));
         assert!(refused("people: 60,", "people: 60, scale: 4,").contains("scale"));

@@ -29,6 +29,8 @@ const PLAZA_GATE_M: f32 = 8.0;
 const KERB_RUN_M: f32 = 0.5;
 /// Points closer than this are one point.
 const SAME_POINT_M: f32 = 1e-3;
+/// How far from the middle of its berth a party may stand, the bodies included.
+pub const BERTH_REACH_M: f32 = 1.5;
 
 /// A place on the map: metres east and south.
 pub type Point = [f32; 2];
@@ -204,6 +206,18 @@ pub enum StopKind {
 pub struct Stop {
     pub node: usize,
     pub kind: StopKind,
+    /// A stop with a berth is one party's at a time. Without one, the parties that come to a stop
+    /// meet on its node.
+    pub berth: Option<Berth>,
+}
+
+/// Where one party stands: beside or beyond a lane's end, off every lane.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Berth {
+    /// The middle of the party's ring.
+    pub at: Point,
+    /// How far before the lane's end the party turns off to it.
+    pub back_m: f32,
 }
 
 /// The middle line of a two-way lane between two nodes. Its sides are `half_width_m` away.
@@ -248,8 +262,13 @@ pub struct Streets {
     pub nodes: Vec<Point>,
     pub lanes: Vec<Lane>,
     pub stops: Vec<Stop>,
+    /// Whether a party waits for its last member before each junction. It waits in its lane, so
+    /// only lanes with room to pass a standing party may ask for it.
+    pub halts_at_junctions: bool,
     /// The raised stair strips as `scene.rs` draws them.
     strips: Vec<Block>,
+    /// Whether these ways climb the city's drawn great stair, whose steps the walk map rounds off.
+    climbs_the_drawn_stair: bool,
 }
 
 impl Streets {
@@ -279,7 +298,11 @@ impl Streets {
                 let node = corners.node(end);
                 if stops.iter().all(|stop| stop.node != node) {
                     let kind = StopKind::StreetEnd;
-                    stops.push(Stop { node, kind });
+                    stops.push(Stop {
+                        node,
+                        kind,
+                        berth: None,
+                    });
                 }
             }
         }
@@ -288,6 +311,7 @@ impl Streets {
             stops.push(Stop {
                 node: lane.ends[1],
                 kind: spur.kind,
+                berth: None,
             });
             lanes.push(lane);
         }
@@ -300,10 +324,12 @@ impl Streets {
                 .collect(),
             lanes,
             stops,
+            halts_at_junctions: true,
             strips: segments
                 .iter()
                 .map(|segment| Block::strip(segment, half_width_m))
                 .collect(),
+            climbs_the_drawn_stair: false,
         }
     }
 
@@ -322,6 +348,14 @@ impl Streets {
             .iter()
             .map(|lane| off_path_m(&lane.path, at))
             .fold(f32::INFINITY, f32::min)
+    }
+
+    /// The height over the root of the drawn step under `at`, where the walk map is not the ground
+    /// to stand on.
+    pub fn step_height_m(&self, at: Point) -> Option<f32> {
+        self.climbs_the_drawn_stair
+            .then(|| city::stair::height_m(at))
+            .flatten()
     }
 
     /// How far up from the deck to the strips' top the ground is at `at`, from 0 to 1.

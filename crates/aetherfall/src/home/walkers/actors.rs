@@ -23,7 +23,7 @@ use gt_settings::ReduceMotion;
 
 use super::{
     AppState, HomeGame, HomeScene, HomeSystems, WalkClock, WalkerAssets, figure_scale,
-    figures::{Kind, ResidentRules},
+    figures::{Figure, Kind, ResidentRules},
     life::{Activity, LifeState, Role, Side, Talk, Walker},
 };
 
@@ -54,6 +54,12 @@ const CLIPS: [&str; 7] = [
 /// How long the loops that every figure has last, in seconds.
 const IDLE_S: f32 = 3.0;
 const PLAY_S: f32 = 2.5;
+
+/// A longer step of the walk clock than this is a jump, with no way walked to measure.
+const LONGEST_STEP_S: f32 = 1.0;
+/// The outer file of a turn covers up to twice the way of the front; a walker that moved farther
+/// than this many times its speed allows has jumped.
+const JUMP_TIMES_BY_SPEED: f32 = 3.0;
 
 pub(super) fn install(app: &mut App) {
     // Headless Home has no glTF loader. Its simple meshes work without any files.
@@ -95,6 +101,8 @@ enum File {
 }
 
 struct Model {
+    /// The figure's file, to name it when it cannot be drawn.
+    file: String,
     scene: Handle<WorldAsset>,
     graph: Handle<AnimationGraph>,
     clips: Vec<AnimationNodeIndex>,
@@ -160,7 +168,7 @@ fn resolve(
             if !load.is_loaded() || !deps.is_loaded() {
                 continue;
             }
-            *slot = match Model::from_file(file, scene.clone(), figure.kind, &mut graphs) {
+            *slot = match Model::from_file(file, scene.clone(), figure, &mut graphs) {
                 Some(model) => File::Ready(model),
                 None => {
                     error!("Home resident {name} lacks a skin or clips, keeping the simple figure");
@@ -175,17 +183,22 @@ impl Model {
     fn from_file(
         file: &Gltf,
         scene: Handle<WorldAsset>,
-        kind: Kind,
+        figure: &Figure,
         graphs: &mut Assets<AnimationGraph>,
     ) -> Option<Self> {
         file.skins.first()?;
-        let count = if kind == Kind::Dog { 3 } else { CLIPS.len() };
+        let count = if figure.kind == Kind::Dog {
+            3
+        } else {
+            CLIPS.len()
+        };
         let animations = CLIPS[..count]
             .iter()
             .map(|&name| file.named_animations.get(name).cloned())
             .collect::<Option<Vec<_>>>()?;
         let (graph, clips) = AnimationGraph::from_clips(animations);
         Some(Self {
+            file: figure.file.clone(),
             scene,
             graph: graphs.add(graph),
             clips,
@@ -222,9 +235,17 @@ impl Actor {
             // The hall loop places its root without turning it. +Z is the GLB's nose.
             self.hall_turn = distance.x.atan2(distance.y);
         }
-        let travel = (now - then) * state.speed_mps;
-        self.cycles = (self.cycles + travel / walker.cycle_m) % 4.0;
+        let travel_m = walked_m(distance.length(), now - then, state.speed_mps);
+        self.cycles = (self.cycles + travel_m / walker.cycle_m) % 4.0;
     }
+}
+
+/// How far a walker's feet went from one frame to the next: the way it covered on the ground, so
+/// that they keep to it in a turn too. After a jump its speed stands in.
+fn walked_m(covered_m: f32, elapsed_s: f32, speed_m_s: f32) -> f32 {
+    let by_speed_m = elapsed_s * speed_m_s;
+    let is_jump = elapsed_s > LONGEST_STEP_S || covered_m > by_speed_m * JUMP_TIMES_BY_SPEED;
+    if is_jump { by_speed_m } else { covered_m }
 }
 
 /// The scale that undoes the walker's simple figure, so its model is drawn at its own size. The
@@ -429,8 +450,8 @@ fn show(
         if rig.player.is_none() {
             if instances.bind(&mut commands, rig, model).is_err() {
                 error!(
-                    "Home {:?} has no player or skin, keeping the simple figure",
-                    walker.role
+                    "Home resident {} has no player or skin, keeping the simple figure",
+                    model.file
                 );
                 actor.failed = true;
                 continue;
@@ -482,7 +503,10 @@ mod tests {
 
     use super::super::life::{StreetLife, WalkerId, crew_state, planner_residents};
     use super::*;
-    use crate::home::layout::{TableLayout, builtin_table};
+    use crate::home::{
+        crowd::Route,
+        layout::{TableLayout, builtin_table},
+    };
 
     /// Someone in the figure numbered `figure`.
     fn wearing(figure: usize, role: Role, id: u16) -> Walker {
@@ -494,6 +518,7 @@ mod tests {
             figure,
             height_m: model.height_m,
             cycle_m: model.cycle_m,
+            reach_m: model.reach_m,
             household: None,
             group: None,
             gait_offset: 0.125,
@@ -524,16 +549,18 @@ mod tests {
             let mut person = walker(role, 0);
             let mut actor = Actor::default();
             let state = crew_state(true, 0.0, 30.0, person.cycle_m);
-            actor.advance(0.0, Vec3::ZERO, &person, &state);
-            actor.advance(0.25, Vec3::X, &person, &state);
+            // Where it is after `s` seconds of walking east at its speed.
+            let at = |s: f32| Vec3::X * s * state.speed_mps;
+            actor.advance(0.0, at(0.0), &person, &state);
+            actor.advance(0.25, at(0.25), &person, &state);
             assert!((actor.cycles - 0.375).abs() < 1e-5);
             assert!((actor.hall_turn - PI / 2.0).abs() < 1e-5);
-            actor.advance(0.25, Vec3::X, &person, &state);
+            actor.advance(0.25, at(0.25), &person, &state);
             assert!((actor.cycles - 0.375).abs() < 1e-5);
-            actor.advance(1.0, Vec3::X, &person, &state);
+            actor.advance(1.0, at(1.0), &person, &state);
             assert!((actor.cycles - 1.125).abs() < 1e-5);
             person.cycle_m *= 1.5;
-            actor.advance(1.75, Vec3::X, &person, &state);
+            actor.advance(1.75, at(1.75), &person, &state);
             assert!((actor.cycles - 1.625).abs() < 1e-5);
         }
     }
@@ -552,13 +579,45 @@ mod tests {
             let step_m = model.cycle_m * drawn_scale.z;
             let mut actor = Actor::default();
             actor.advance(0.0, Vec3::ZERO, &person, &state);
-            actor.advance(seconds, Vec3::X, &person, &state);
+            actor.advance(seconds, Vec3::X * pace_m_s * seconds, &person, &state);
             let steps_per_s = (actor.cycles - person.gait_offset) / seconds;
             let feet_m_s = step_m * steps_per_s;
             assert!(
                 (feet_m_s - pace_m_s).abs() < pace_m_s * 1e-4,
                 "{}: feet {feet_m_s} m/s, pace {pace_m_s} m/s",
                 model.file
+            );
+        }
+    }
+
+    #[test]
+    fn the_stride_keeps_to_the_way_covered_beside_the_middle_of_a_turning_leg() {
+        // East, a short leg south between two turns to the same side, and back west. Beside the
+        // middle line, the leg is 1.5 m shorter or longer than the way of the front.
+        let route = Route::through(vec![[0.0, 0.0], [10.0, 0.0], [10.0, 4.0], [0.0, 4.0]]);
+        let person = walker(Role::Adult, 0);
+        let pace_m_s = ResidentRules::shipped().pace_m_s;
+        let state = crew_state(true, 0.0, 30.0, pace_m_s);
+        const STEPS: u16 = 60;
+        for (right_m, leg_m) in [(0.75, 2.5), (-0.75, 5.5)] {
+            let at = |step: u16| {
+                let front_m = 10.0 + 4.0 * f32::from(step) / f32::from(STEPS);
+                let [east, south] = route.at(front_m, right_m).0;
+                Vec3::new(east, 0.0, south)
+            };
+            let clock_s = |step: u16| 4.0 * f32::from(step) / f32::from(STEPS) / pace_m_s;
+            let mut actor = Actor::default();
+            actor.advance(0.0, at(0), &person, &state);
+            let mut strides = 0.0;
+            for step in 1..=STEPS {
+                let before = actor.cycles;
+                actor.advance(clock_s(step), at(step), &person, &state);
+                strides += (actor.cycles - before).rem_euclid(4.0);
+            }
+            let walked_m = strides * person.cycle_m;
+            assert!(
+                (walked_m - leg_m).abs() < leg_m * 0.01,
+                "{right_m} m beside: {walked_m} m of strides on {leg_m} m"
             );
         }
     }
@@ -571,7 +630,7 @@ mod tests {
         let state = crew_state(true, 0.0, 30.0, residents.pace_m_s);
         let mut actor = Actor::default();
         actor.advance(0.0, Vec3::ZERO, person, &state);
-        actor.advance(0.25, Vec3::X, person, &state);
+        actor.advance(0.25, Vec3::X * residents.pace_m_s * 0.25, person, &state);
         actor.cycles - person.gait_offset
     }
 

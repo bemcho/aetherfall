@@ -3,7 +3,7 @@
 //! from a walker's or a group's number and its trip's, so a visit always replays the same way. The
 //! planning is plain data; `walkers.rs` shows it.
 
-use std::f32::consts::TAU;
+use std::{collections::BTreeSet, error::Error, f32::consts::TAU, fmt};
 
 use bevy::prelude::{Component, Resource};
 use serde::Deserialize;
@@ -16,14 +16,11 @@ use crate::home::{
 
 /// The most people in a group.
 pub(super) const MAX_GROUP: usize = 5;
-/// The most walkers side by side.
+/// The most walkers side by side. The city's lanes have 1.5 m a side, so a row holds at most two
+/// there, and a pair too broad for that walks one behind the other.
 const MAX_ABREAST: usize = 3;
 /// The room between two bodies that stand or walk beside each other.
 const SHOULDER_GAP_M: f32 = 0.05;
-/// How far a person reaches from their middle, for each metre of height: their shoulders.
-const PERSON_REACH: f32 = 0.16;
-/// How far a dog reaches from its middle, for each metre of its height.
-const DOG_REACH: f32 = 0.8;
 /// The shortest walk between two waits, so a party does not stop twice at close junctions. It is
 /// longer than any companion's lag, so a whole file is on its way before its first row waits:
 /// `table.ron` is refused when `LifeRules::lag_m` is not shorter.
@@ -34,6 +31,8 @@ const MAX_LAG_SHARE: f32 = 0.2;
 const PLAY_RUN_SHARE: f32 = 0.125;
 /// The most of the play circle a party's ring takes.
 const RING_ROOM_SHARE: f32 = 0.8;
+/// How much longer a party stays when every other place it could go to is taken.
+const STAY_ON_S: f32 = 5.0;
 
 /// Set from the walker's slot for one Home visit, and never reused in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -85,6 +84,8 @@ pub struct Walker {
     pub height_m: f32,
     /// How far one cycle of its figure's walk carries it.
     pub cycle_m: f32,
+    /// How far its figure reaches to a side of its middle line as it walks.
+    pub reach_m: f32,
     /// None for a Bench hall's crew.
     pub household: Option<HouseholdId>,
     /// None for someone who walks alone. A dog has its party's group.
@@ -366,15 +367,6 @@ fn body_of(id: WalkerId, role: Role) -> Option<Body> {
     }
 }
 
-/// How far a body of `role` and `height_m` reaches from its middle.
-fn reach_m(role: Role, height_m: f32) -> f32 {
-    let for_each_metre = match role {
-        Role::Adult | Role::Child => PERSON_REACH,
-        Role::Dog => DOG_REACH,
-    };
-    height_m * for_each_metre
-}
-
 /// The kind of figure the walker numbered `id` is drawn as.
 fn kind_of(id: WalkerId, role: Role) -> Kind {
     match (role, body_of(id, role)) {
@@ -405,15 +397,11 @@ impl Walker {
             figure,
             height_m: model.height_m,
             cycle_m: model.cycle_m,
+            reach_m: model.reach_m,
             household: None,
             group: None,
             gait_offset: 0.0,
         }
-    }
-
-    /// How far the drawn body reaches from its middle.
-    pub fn reach_m(&self) -> f32 {
-        reach_m(self.role, self.height_m)
     }
 }
 
@@ -778,13 +766,19 @@ impl Town {
         !self.spots.is_empty() || stops.iter().all(|stop| stop.kind != StopKind::Plaza)
     }
 
-    /// The plaza spot of the party numbered `index`. Ways that do not lead there never ask for it.
-    fn spot_of(&self, index: usize) -> Point {
-        let spot = self.spots.get(index % self.spots.len().max(1));
-        spot.copied().unwrap_or_default()
+    /// The plaza spot of the party numbered `index`, where there is a plaza.
+    fn spot_of(&self, index: usize) -> Option<Point> {
+        let index = index.checked_rem(self.spots.len())?;
+        Some(self.spots[index])
     }
 
-    /// How often a trip ends at `stop`, before its distance counts.
+    /// Whether one party at a time has `stop`.
+    fn is_one_partys(&self, stop: usize) -> bool {
+        self.streets.stops[stop].berth.is_some()
+    }
+
+    /// How often a trip ends at `stop`, before its distance counts: its kind's share, split between
+    /// the nodes of that kind and then between the stops on one node.
     fn pull(&self, stop: Stop) -> f32 {
         let trips = &self.rules.trips;
         let kind_pm = match stop.kind {
@@ -792,31 +786,30 @@ impl Town {
             StopKind::Hall => trips.hall_pm,
             StopKind::StreetEnd => 1_000 - trips.plaza_pm - trips.hall_pm,
         };
-        let same_kind = self.streets.stops.iter();
-        let same_kind = same_kind.filter(|other| other.kind == stop.kind).count();
-        f32::from(kind_pm) / same_kind as f32
+        let stops = self.streets.stops.iter();
+        let same_kind: Vec<Stop> = stops
+            .copied()
+            .filter(|other| other.kind == stop.kind)
+            .collect();
+        let nodes: BTreeSet<usize> = same_kind.iter().map(|other| other.node).collect();
+        let on_its_node = same_kind.iter().filter(|other| other.node == stop.node);
+        let on_its_node = on_its_node.count();
+        f32::from(kind_pm) / nodes.len() as f32 / on_its_node as f32
     }
 
-    /// One of the stops, each drawn as often as its weight says.
-    fn choose_stop(&self, draw: Draw, weight: impl Fn(Stop) -> f32) -> usize {
-        let weights: Vec<f32> = self
-            .streets
-            .stops
-            .iter()
-            .map(|&stop| weight(stop))
-            .collect();
+    /// One of the stops, each drawn as often as its weight says; none when they all weigh nothing.
+    fn choose_stop(&self, draw: Draw, weight: impl Fn(usize, Stop) -> f32) -> Option<usize> {
+        let stops = self.streets.stops.iter().enumerate();
+        let weights: Vec<f32> = stops.map(|(index, &stop)| weight(index, stop)).collect();
         let mut left = draw.unit() * weights.iter().sum::<f32>();
         for (stop, &weight) in weights.iter().enumerate() {
             if left < weight {
-                return stop;
+                return Some(stop);
             }
             left -= weight;
         }
         // Rounding may leave a sliver past the last weight.
-        weights
-            .iter()
-            .rposition(|&weight| weight > 0.0)
-            .expect("a trip has somewhere to go")
+        weights.iter().rposition(|&weight| weight > 0.0)
     }
 }
 
@@ -940,7 +933,8 @@ impl FrontAt {
 struct Trip {
     number: u64,
     departs_s: f32,
-    /// An index into `Streets::stops`.
+    /// Indexes into `Streets::stops`.
+    origin: usize,
     destination: usize,
     centre: Point,
     route: Route,
@@ -956,6 +950,18 @@ struct Trip {
     ends_s: f32,
     /// Whether the players run round clockwise, seen from above.
     chases_clockwise: bool,
+}
+
+impl Trip {
+    /// When it is over, on the walk clock.
+    fn over_s(&self) -> f32 {
+        self.departs_s + self.ends_s
+    }
+
+    /// When the last companion has left the stop it came from, on the walk clock.
+    fn all_left_s(&self) -> f32 {
+        self.departs_s + self.leaves_s.iter().copied().fold(0.0, f32::max)
+    }
 }
 
 /// Where a walker is and what it does there. Times are from the trip's start.
@@ -987,13 +993,13 @@ struct Band {
     companions: Vec<Companion>,
     people: usize,
     draw: Draw,
-    /// Their own spot in the plaza.
-    spot: Point,
+    /// Their own spot in the plaza, where there is one.
+    spot: Option<Point>,
     ring: Ring,
 }
 
 impl Band {
-    fn of(walkers: &[&Walker], spot: Point, ring_room_m: f32) -> Self {
+    fn of(walkers: &[&Walker], spot: Option<Point>, ring_room_m: f32) -> Self {
         let draw = match walkers[0].group {
             Some(group) => Draw::of(Topic::Group).nth(group.0.into()),
             None => Draw::of(Topic::Solo).nth(walkers[0].id.0.into()),
@@ -1001,7 +1007,7 @@ impl Band {
         let companions: Vec<Companion> = walkers
             .iter()
             .map(|walker| Companion {
-                reach_m: walker.reach_m(),
+                reach_m: walker.reach_m,
                 plays: walker.role != Role::Adult,
             })
             .collect();
@@ -1029,27 +1035,20 @@ struct Party {
 }
 
 impl Party {
-    /// The party already on its way at 0 on the walk clock, somewhere in its first trip.
-    fn new(town: &Town, band: Band) -> Self {
-        let home = town.choose_stop(band.draw.on(Topic::Home), |stop| town.pull(stop));
-        let mut trip = Planner { town, band: &band }.plan(0, home, 0.0);
-        trip.departs_s = -trip.ends_s * band.draw.on(Topic::HeadStart).unit();
-        Self { band, trip }
-    }
-
-    /// Plans trips until one is under way at `clock_s`.
-    fn advance(&mut self, town: &Town, clock_s: f32) {
-        loop {
-            let over_s = self.trip.departs_s + self.trip.ends_s;
-            if clock_s < over_s {
-                return;
-            }
-            let planner = Planner {
-                town,
-                band: &self.band,
-            };
-            self.trip = planner.plan(self.trip.number + 1, self.trip.destination, over_s);
-        }
+    /// The party already on its way at 0 on the walk clock, somewhere in its first trip, to a
+    /// stop that is not in `taken`. One that comes from a berth has all left it by then. None when
+    /// there is no stop for it.
+    fn new(town: &Town, band: Band, taken: &BTreeSet<usize>) -> Option<Self> {
+        let home = town.choose_stop(band.draw.on(Topic::Home), |_, stop| town.pull(stop))?;
+        let mut trip = Planner { town, band: &band }.plan(0, home, 0.0, taken)?;
+        let left_s = if town.is_one_partys(home) {
+            trip.all_left_s()
+        } else {
+            0.0
+        };
+        let under_way_s = left_s + (trip.ends_s - left_s) * band.draw.on(Topic::HeadStart).unit();
+        trip.departs_s = -under_way_s;
+        Some(Self { band, trip })
     }
 
     fn moment(&self, town: &Town, seat: usize, clock_s: f32) -> Moment {
@@ -1225,6 +1224,11 @@ fn speaker(talk: Draw, rules: &TalkRules, talkers: usize, clock_s: f32) -> Optio
     })
 }
 
+/// Where a party turns off a lane `back_m` before its end at `end`, coming from `from`.
+fn turned_off(end: Point, from: Point, back_m: f32) -> Point {
+    between(end, from, back_m / distance(end, from))
+}
+
 /// Draws a band's trips.
 struct Planner<'a> {
     town: &'a Town,
@@ -1232,10 +1236,17 @@ struct Planner<'a> {
 }
 
 impl Planner<'_> {
-    /// Trip `number`, from the stop `from` at `departs_s` on the walk clock.
-    fn plan(&self, number: u64, from: usize, departs_s: f32) -> Trip {
+    /// Trip `number`, from the stop `from` at `departs_s` on the walk clock, to a stop that is
+    /// not in `taken`. None when every other stop is.
+    fn plan(
+        &self,
+        number: u64,
+        from: usize,
+        departs_s: f32,
+        taken: &BTreeSet<usize>,
+    ) -> Option<Trip> {
         let draw = self.band.draw.on(Topic::Trip).nth(number);
-        let (destination, route, junctions_m) = self.route(draw, from);
+        let (destination, route, junctions_m) = self.route(draw, from, taken)?;
         let slots = self.slots(draw);
         let centre = self.standing_point(destination);
 
@@ -1248,9 +1259,10 @@ impl Planner<'_> {
         let seated_s = Stage::when_each_reaches(&stages, &slots, seated);
         let closed_s = stages[stages.len() - 1].ends_s;
         let (activity, dwell_s) = self.dwell(draw, destination);
-        Trip {
+        Some(Trip {
             number,
             departs_s,
+            origin: from,
             destination,
             centre,
             route,
@@ -1263,7 +1275,7 @@ impl Planner<'_> {
             activity,
             ends_s: closed_s + dwell_s,
             chases_clockwise: draw.on(Topic::Chase).chance(500),
-        }
+        })
     }
 
     /// Each companion's way from its seat in the ring round `rings[0]` to its seat in the ring
@@ -1282,14 +1294,22 @@ impl Planner<'_> {
     fn standing_point(&self, stop: usize) -> Point {
         let stop = self.town.streets.stops[stop];
         match stop.kind {
-            StopKind::Plaza => self.band.spot,
-            StopKind::StreetEnd | StopKind::Hall => self.town.streets.nodes[stop.node],
+            StopKind::Plaza => self.band.spot.expect("ways into a plaza have its spots"),
+            StopKind::StreetEnd | StopKind::Hall => {
+                let node = self.town.streets.nodes[stop.node];
+                stop.berth.map_or(node, |berth| berth.at)
+            }
         }
     }
 
     /// A stop to go to, the nearer the likelier, the way there, and how far along it the party
-    /// crosses each junction.
-    fn route(&self, draw: Draw, from: usize) -> (usize, Route, Vec<f32>) {
+    /// halts at each junction.
+    fn route(
+        &self,
+        draw: Draw,
+        from: usize,
+        taken: &BTreeSet<usize>,
+    ) -> Option<(usize, Route, Vec<f32>)> {
         let town = self.town;
         let streets = &town.streets;
         let detour = f32::from(town.rules.trips.detour_pm) / 1_000.0;
@@ -1298,26 +1318,39 @@ impl Planner<'_> {
             let seems_longer = detour * draw.on(Topic::Detour).nth(lane as u64).unit();
             streets.lanes[lane].length_m() * (1.0 + seems_longer)
         });
-        let destination = town.choose_stop(draw.on(Topic::Destination), |stop| {
-            if stop.node == origin {
+        let destination = town.choose_stop(draw.on(Topic::Destination), |index, stop| {
+            if stop.node == origin || taken.contains(&index) {
                 0.0
             } else {
                 town.pull(stop) / ways.cost[stop.node]
             }
-        });
+        })?;
 
-        let mut points = vec![self.standing_point(from)];
-        let mut reached_m = distance(points[0], streets.nodes[origin]);
+        let paths = streets.paths_to(&ways, streets.stops[destination].node);
+        let along = paths.iter().flat_map(|(path, _)| path.iter().copied());
+        let mut along: Vec<Point> = along.collect();
+        let back_m = |stop: usize| streets.stops[stop].berth.map_or(0.0, |berth| berth.back_m);
+        // A party turns off to a berth before the lane's end.
+        let last = along.len() - 1;
+        let turns_off = [
+            turned_off(along[0], along[1], back_m(from)),
+            turned_off(along[last], along[last - 1], back_m(destination)),
+        ];
+        (along[0], along[last]) = (turns_off[0], turns_off[1]);
+
+        let start = self.standing_point(from);
+        let mut reached_m = distance(start, along[0]) - back_m(from);
         let mut junctions_m = Vec::new();
-        for (path, node) in streets.paths_to(&ways, streets.stops[destination].node) {
-            reached_m += path_length_m(&path);
-            points.extend(path);
-            if streets.is_junction(node) {
+        for (path, node) in &paths {
+            reached_m += path_length_m(path);
+            if streets.halts_at_junctions && streets.is_junction(*node) {
                 junctions_m.push(reached_m);
             }
         }
+        let mut points = vec![start];
+        points.append(&mut along);
         points.push(self.standing_point(destination));
-        (destination, Route::through(points), junctions_m)
+        Some((destination, Route::through(points), junctions_m))
     }
 
     /// Each companion's place in this trip's rows. The people start from a different companion each
@@ -1416,6 +1449,22 @@ pub struct Headcount {
     pub groups: usize,
 }
 
+/// The ways have no stop left for one of the parties.
+#[derive(Debug)]
+pub struct NoStopLeft {
+    pub parties: usize,
+    pub stops: usize,
+}
+
+impl fmt::Display for NoStopLeft {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { parties, stops } = self;
+        write!(f, "{parties} parties find only {stops} places to stand")
+    }
+}
+
+impl Error for NoStopLeft {}
+
 /// Everyone on the streets for one Home visit.
 #[derive(Resource)]
 pub struct StreetLife {
@@ -1430,24 +1479,29 @@ impl StreetLife {
     /// The street life on the Table's own lanes.
     #[cfg(test)]
     pub fn of(table: &TableLayout, residents: &ResidentRules) -> Self {
-        Self::on(table, Streets::of(table), residents)
+        Self::on(table, Streets::of(table), residents).expect("the Table's stops take any number")
     }
 
     /// The street life on `streets`, at 0 on the walk clock.
-    pub fn on(table: &TableLayout, streets: Streets, residents: &ResidentRules) -> Self {
+    pub fn on(
+        table: &TableLayout,
+        streets: Streets,
+        residents: &ResidentRules,
+    ) -> Result<Self, NoStopLeft> {
         let town = Town::of(table, streets, residents.pace_m_s);
         // Every party needs a plaza spot, even if its first trip ends elsewhere.
         if !town.has_the_spots_it_needs() {
-            return Self {
+            return Ok(Self {
                 town,
                 residents: Vec::new(),
                 parties: Vec::new(),
                 seats: Vec::new(),
-            };
+            });
         }
         let (residents, lists) = Census::take(residents, &table.walkers.life).into_town(residents);
         let mut seats = vec![(0, 0); residents.len()];
         let mut parties = Vec::with_capacity(lists.len());
+        let mut taken = BTreeSet::new();
         for (index, list) in lists.iter().enumerate() {
             let members: Vec<usize> = list.people.iter().chain(&list.dogs).copied().collect();
             for (seat, &member) in members.iter().enumerate() {
@@ -1459,14 +1513,21 @@ impl StreetLife {
                 .collect();
             let spot = town.spot_of(index);
             let band = Band::of(&walkers, spot, town.rules.ring_room_m());
-            parties.push(Party::new(&town, band));
+            let party = Party::new(&town, band, &taken).ok_or(NoStopLeft {
+                parties: lists.len(),
+                stops: town.streets.stops.len(),
+            })?;
+            if town.is_one_partys(party.trip.destination) {
+                taken.insert(party.trip.destination);
+            }
+            parties.push(party);
         }
-        Self {
+        Ok(Self {
             town,
             residents,
             parties,
             seats,
-        }
+        })
     }
 
     /// The walkers in order of their ids: the people, then the dogs.
@@ -1490,11 +1551,57 @@ impl StreetLife {
         }
     }
 
-    /// Brings every party to the trip it is on at `clock_s`, which never runs back.
+    /// Brings every party to the trip it is on at `clock_s`, which never runs back. Trips are
+    /// planned in the order in which the ones before them end, so that each party finds the stops
+    /// as they are at that time, however far the clock jumps.
     pub fn advance(&mut self, clock_s: f32) {
-        for party in &mut self.parties {
-            party.advance(&self.town, clock_s);
+        while let Some(index) = self.first_to_finish_by(clock_s) {
+            self.go_on(index);
         }
+    }
+
+    /// The party whose trip ends first, if it has ended by `clock_s`.
+    fn first_to_finish_by(&self, clock_s: f32) -> Option<usize> {
+        let ends = self.parties.iter().map(|party| party.trip.over_s());
+        ends.enumerate()
+            .filter(|&(_, over_s)| over_s <= clock_s)
+            .min_by(|(_, a), (_, b)| a.total_cmp(b))
+            .map(|(index, _)| index)
+    }
+
+    /// Sends the party numbered `index` on its next trip, or lets it stay a little longer when
+    /// every other stop it could go to is taken.
+    fn go_on(&mut self, index: usize) {
+        let over_s = self.parties[index].trip.over_s();
+        let taken = self.taken_stops(index, over_s);
+        let party = &mut self.parties[index];
+        let planner = Planner {
+            town: &self.town,
+            band: &party.band,
+        };
+        let (number, from) = (party.trip.number + 1, party.trip.destination);
+        match planner.plan(number, from, over_s, &taken) {
+            Some(trip) => party.trip = trip,
+            None => party.trip.ends_s += STAY_ON_S,
+        }
+    }
+
+    /// The stops that parties other than the one numbered `index` have to themselves at `at_s`:
+    /// where each is going, and where it has not all left yet.
+    fn taken_stops(&self, index: usize, at_s: f32) -> BTreeSet<usize> {
+        let mut taken = BTreeSet::new();
+        for (other, party) in self.parties.iter().enumerate() {
+            if other == index {
+                continue;
+            }
+            let trip = &party.trip;
+            taken.insert(trip.destination);
+            if at_s < trip.all_left_s() {
+                taken.insert(trip.origin);
+            }
+        }
+        taken.retain(|&stop| self.town.is_one_partys(stop));
+        taken
     }
 
     /// Where `walker` is at `clock_s`, to which the streets have advanced.
@@ -1511,6 +1618,17 @@ impl StreetLife {
     /// How high the ground is at `at`, from the deck at 0 to the stair strips' top at 1.
     pub fn strip_rise(&self, at: Point) -> f32 {
         self.town.streets.strip_rise(at)
+    }
+
+    /// The height over the root of the drawn step under `at`, if the ways climb one there.
+    pub fn step_height_m(&self, at: Point) -> Option<f32> {
+        self.town.streets.step_height_m(at)
+    }
+
+    /// The number of the party `walker` travels with. Someone alone is a party.
+    #[cfg(test)]
+    pub(in crate::home) fn party_of(&self, walker: WalkerId) -> usize {
+        self.seats[usize::from(walker.0)].0
     }
 }
 
@@ -1597,13 +1715,14 @@ pub(in crate::home) fn check_party_schedule(
     let mut points = path.to_vec();
     for (from, stop) in stops.iter().enumerate() {
         assert_eq!(town.streets.nodes[stop.node], points[0]);
-        // The plaza spot is unused. Zero departure keeps boundary clocks exact.
-        let band = Band::of(&walkers, points[0], town.rules.ring_room_m());
+        // There is no plaza. Zero departure keeps boundary clocks exact.
+        let band = Band::of(&walkers, None, town.rules.ring_room_m());
         let trip = Planner {
             town: &town,
             band: &band,
         }
-        .plan(0, from, 0.0);
+        .plan(0, from, 0.0, &BTreeSet::new())
+        .expect("the other end");
         assert_eq!(trip.destination, 1 - from);
         assert_eq!(trip.centre, *points.last().unwrap());
         let expected = Route::through(points.clone());
@@ -1734,11 +1853,9 @@ impl Party {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use super::*;
     use crate::home::{
-        crowd::Block,
+        crowd::{BERTH_REACH_M, Block},
         layout::{Place, builtin_table},
     };
 
@@ -1940,15 +2057,10 @@ mod tests {
     }
 
     #[test]
-    fn the_hall_loop_clears_the_tallest_adults_body() {
+    fn the_hall_loop_clears_the_broadest_adults_body() {
         let walkers = builtin_table().walkers;
-        let tallest_m = ResidentRules::shipped()
-            .figures
-            .iter()
-            .map(|figure| figure.height_m)
-            .fold(0.0, f32::max);
-        let reach = reach_m(Role::Adult, tallest_m);
-        assert!(reach < walkers.hall_loop_offset_m as f32, "{reach} m");
+        let reach_m = reach_of(&[Kind::Woman, Kind::Man], f32::max);
+        assert!(reach_m < walkers.hall_loop_offset_m as f32, "{reach_m} m");
     }
 
     #[test]
@@ -2194,25 +2306,25 @@ mod tests {
         assert_eq!(formation(&[0.48], 3.0, 3, 0.6)[0].side, Side::Right);
     }
 
-    /// The height of the tallest or the shortest of the figures of `kinds`.
-    fn height_m(kinds: &[Kind], pick: fn(f32, f32) -> f32) -> f32 {
+    /// The reach of the broadest or the narrowest of the figures of `kinds`.
+    fn reach_of(kinds: &[Kind], pick: fn(f32, f32) -> f32) -> f32 {
         let figures = ResidentRules::shipped().figures;
         let of_kinds = figures.iter().filter(|figure| kinds.contains(&figure.kind));
         of_kinds
-            .map(|figure| figure.height_m)
+            .map(|figure| figure.reach_m)
             .reduce(pick)
             .expect("a figure of each kind")
     }
 
-    /// The reaches of the residents' bodies, from the largest of each kind to the smallest.
+    /// The reaches of the residents' bodies, from the broadest of each kind to the narrowest.
     fn reaches_m() -> [f32; 5] {
         let adults = [Kind::Woman, Kind::Man];
         [
-            reach_m(Role::Adult, height_m(&adults, f32::max)),
-            reach_m(Role::Child, height_m(&[Kind::Child], f32::min)),
-            reach_m(Role::Dog, height_m(&[Kind::Dog], f32::max)),
-            reach_m(Role::Adult, height_m(&adults, f32::min)),
-            reach_m(Role::Dog, height_m(&[Kind::Dog], f32::min)),
+            reach_of(&adults, f32::max),
+            reach_of(&[Kind::Child], f32::min),
+            reach_of(&[Kind::Dog], f32::max),
+            reach_of(&adults, f32::min),
+            reach_of(&[Kind::Dog], f32::min),
         ]
     }
 
@@ -2304,6 +2416,16 @@ mod tests {
                 parties.flat_map(move |party| seated_round(party, centre))
             })
             .collect()
+    }
+
+    #[test]
+    fn every_partys_ring_fits_a_berth() {
+        for party in &life().parties {
+            let companions = party.band.companions.iter();
+            let widest_m = companions.map(|one| one.reach_m).fold(0.0, f32::max);
+            let reaches_m = party.band.ring.radius_m + widest_m;
+            assert!(reaches_m <= BERTH_REACH_M, "{reaches_m} m");
+        }
     }
 
     #[test]
