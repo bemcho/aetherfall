@@ -137,12 +137,13 @@ impl Walk {
 
     fn count_who_walks(&mut self, life: &StreetLife, walkers: &[Walker], now: &[Moment]) {
         let mut on_way = BTreeSet::new();
+        let shows: Vec<bool> = life.parties_among(SHOWN_BY_DAY).collect();
         for (walker, moment) in walkers.iter().zip(now) {
             let walks = moment.state.speed_mps > 0.0;
             if walks {
                 on_way.insert(life.party_of(walker.id));
             }
-            if walker.role != Role::Dog && life.is_among(walker.id, SHOWN_BY_DAY) {
+            if walker.role != Role::Dog && shows[life.party_of(walker.id)] {
                 self.people_walking += usize::from(walks);
                 self.people_standing += usize::from(!walks);
             }

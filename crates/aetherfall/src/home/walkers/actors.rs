@@ -374,7 +374,7 @@ impl Instances<'_, '_> {
     }
 }
 
-type HomeCamera<'w, 's> =
+pub(super) type HomeCamera<'w, 's> =
     Query<'w, 's, (&'static Camera, &'static GlobalTransform), (With<HomeScene>, With<Camera3d>)>;
 
 /// The eye, and how near it somebody is drawn as their figure.
@@ -385,14 +385,14 @@ struct Sight<'w, 's> {
 }
 
 /// What the picture of `camera` at `eye` holds.
-fn picture_of(camera: &Camera, eye: &GlobalTransform) -> Frustum {
+pub(super) fn picture_of(camera: &Camera, eye: &GlobalTransform) -> Frustum {
     let clip_from_world = camera.clip_from_view() * eye.to_matrix().inverse();
     Frustum(ViewFrustum::from_clip_from_world(&clip_from_world))
 }
 
 /// Whether `picture` holds some of somebody `height_m` tall with their feet at `feet`, or of their
 /// shadow. Their feet alone do not say: close by, they are under the picture while the rest is in it.
-fn holds_some_of(picture: &Frustum, feet: Vec3, height_m: f32) -> bool {
+pub(super) fn holds_some_of(picture: &Frustum, feet: Vec3, height_m: f32) -> bool {
     let around = Sphere {
         center: (feet + Vec3::Y * height_m * 0.5).into(),
         radius: height_m * LOOKED_ROUND_HEIGHTS,

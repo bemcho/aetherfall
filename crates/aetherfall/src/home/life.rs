@@ -491,8 +491,8 @@ struct PartyList {
 #[derive(Default)]
 struct Census {
     people: Vec<(Role, HouseholdId)>,
-    /// Each dog's household, and its owner as an index into `people`.
-    dogs: Vec<(HouseholdId, usize)>,
+    /// Each dog's household.
+    dogs: Vec<HouseholdId>,
     parties: Vec<PartyList>,
 }
 
@@ -520,17 +520,17 @@ impl Census {
             let child = draw.on(Topic::Children).nth(member as u64);
             child.chance(rules.child_pm)
         }));
-        let owner = self.people.len();
+        let first = self.people.len();
         self.people.extend((0..size).map(|member| {
             let is_child = (1..=children).contains(&member);
             let role = if is_child { Role::Child } else { Role::Adult };
             (role, household)
         }));
-        let first_party = self.send_out(draw, owner, children, rules);
+        let first_party = self.send_out(draw, first, children, rules);
         let has_room_for_a_dog = self.parties[first_party].dogs.len() < most_dogs;
         if draw.on(Topic::Dog).chance(rules.dog_pm) && has_room_for_a_dog {
             self.parties[first_party].dogs.push(self.dogs.len());
-            self.dogs.push((household, owner));
+            self.dogs.push(household);
         }
     }
 
@@ -582,38 +582,24 @@ impl Census {
     }
 
     /// The walkers numbered people first, then dogs, and their parties.
-    fn into_town(self, residents: &ResidentRules) -> (Vec<Resident>, Vec<PartyList>) {
+    fn into_town(self, residents: &ResidentRules) -> (Vec<Walker>, Vec<PartyList>) {
         let people = self.people.len();
         let mut parties = self.parties;
         for dog in parties.iter_mut().flat_map(|party| &mut party.dogs) {
             *dog += people;
         }
-        let dogs = self
-            .dogs
-            .iter()
-            .map(|&(home, owner)| (Role::Dog, home, owner));
-        let everyone = self
-            .people
-            .iter()
-            .enumerate()
-            .map(|(index, &(role, household))| (role, household, index))
-            .chain(dogs);
-        let everyone: Vec<(Role, HouseholdId, usize)> = everyone.collect();
+        let dogs = self.dogs.iter().map(|&household| (Role::Dog, household));
+        let everyone: Vec<(Role, HouseholdId)> = self.people.iter().copied().chain(dogs).collect();
         let figures = figures_worn(&parties, &everyone, residents);
         let heights_m = heights_m(&parties, &everyone, &figures, residents);
-        let mut town: Vec<Resident> = everyone
+        let mut town: Vec<Walker> = everyone
             .into_iter()
             .zip(figures.into_iter().zip(heights_m))
             .zip(0..)
-            .map(
-                |(((role, household, shows_with), (figure, height_m)), number)| {
-                    let walker = Walker {
-                        household: Some(household),
-                        ..Walker::dressed(WalkerId(number), role, figure, height_m, residents)
-                    };
-                    Resident { walker, shows_with }
-                },
-            )
+            .map(|(((role, household), (figure, height_m)), number)| Walker {
+                household: Some(household),
+                ..Walker::dressed(WalkerId(number), role, figure, height_m, residents)
+            })
             .collect();
 
         let mut groups = (0..).map(GroupId);
@@ -626,7 +612,7 @@ impl Census {
             let members: Vec<usize> = party.people.iter().chain(&party.dogs).copied().collect();
             let first_stride = Draw::of(Topic::Gait).nth(members[0] as u64).unit();
             for (seat, &member) in members.iter().enumerate() {
-                let walker = &mut town[member].walker;
+                let walker = &mut town[member];
                 walker.group = group;
                 walker.gait_offset = (first_stride + seat as f32 / members.len() as f32).fract();
             }
@@ -639,7 +625,7 @@ impl Census {
 /// party wears what a companion wears.
 fn figures_worn(
     parties: &[PartyList],
-    everyone: &[(Role, HouseholdId, usize)],
+    everyone: &[(Role, HouseholdId)],
     residents: &ResidentRules,
 ) -> Vec<usize> {
     let mut figures = vec![0; everyone.len()];
@@ -658,7 +644,7 @@ fn figures_worn(
 /// child's and a dog's that of its figure.
 fn heights_m(
     parties: &[PartyList],
-    everyone: &[(Role, HouseholdId, usize)],
+    everyone: &[(Role, HouseholdId)],
     figures: &[usize],
     residents: &ResidentRules,
 ) -> Vec<f32> {
@@ -676,12 +662,6 @@ fn heights_m(
         }
     }
     heights_m
-}
-
-struct Resident {
-    walker: Walker,
-    /// The person whose turn it is to show when this walker does: itself, or a dog's owner.
-    shows_with: usize,
 }
 
 /// A walker's place in its party's rows.
@@ -1406,6 +1386,8 @@ impl Band {
 }
 
 struct Party {
+    /// The number of its first person. Its other people's follow.
+    first_person: usize,
     band: Band,
     trip: Trip,
     /// How often in a row it has waited for a trip on which it meets nobody.
@@ -1883,7 +1865,7 @@ impl Error for NoStopLeft {}
 #[derive(Resource)]
 pub struct StreetLife {
     town: Town,
-    residents: Vec<Resident>,
+    residents: Vec<Walker>,
     parties: Vec<Party>,
     /// Each resident's party and its place among the companions.
     seats: Vec<(usize, usize)>,
@@ -1921,10 +1903,7 @@ impl StreetLife {
             for (seat, &member) in members.iter().enumerate() {
                 seats[member] = (index, seat);
             }
-            let walkers: Vec<&Walker> = members
-                .iter()
-                .map(|&member| &residents[member].walker)
-                .collect();
+            let walkers: Vec<&Walker> = members.iter().map(|&member| &residents[member]).collect();
             let spot = town.spot_of(index);
             let band = Band::of(&walkers, spot, &town.spacing);
             let trip =
@@ -1936,6 +1915,7 @@ impl StreetLife {
                 taken.insert(trip.destination);
             }
             parties.push(Party {
+                first_person: list.people[0],
                 band,
                 trip,
                 waited: 0,
@@ -1951,7 +1931,7 @@ impl StreetLife {
 
     /// The walkers in order of their ids: the people, then the dogs.
     pub fn walkers(&self) -> impl Iterator<Item = &Walker> {
-        self.residents.iter().map(|resident| &resident.walker)
+        self.residents.iter()
     }
 
     pub fn headcount(&self) -> Headcount {
@@ -2064,9 +2044,11 @@ impl StreetLife {
         self.parties[party].moment(&self.town, seat, clock_s)
     }
 
-    /// Whether `walker` is among the first `shown` people, or is the dog of one who is.
-    pub fn is_among(&self, walker: WalkerId, shown: u16) -> bool {
-        self.residents[usize::from(walker.0)].shows_with < usize::from(shown)
+    /// For each party whether it shows when `shown` people are to: when its first person is among
+    /// the first `shown`. It shows as a whole, so there may be a few people more.
+    pub fn parties_among(&self, shown: u16) -> impl Iterator<Item = bool> {
+        let firsts = self.parties.iter().map(|party| party.first_person);
+        firsts.map(move |first| first < usize::from(shown))
     }
 
     /// How high the ground is at `at`, from the deck at 0 to the stair strips' top at 1.
@@ -2087,7 +2069,6 @@ impl StreetLife {
     }
 
     /// The number of the party `walker` travels with. Someone alone is a party.
-    #[cfg(test)]
     pub(in crate::home) fn party_of(&self, walker: WalkerId) -> usize {
         self.seats[usize::from(walker.0)].0
     }
@@ -2169,7 +2150,7 @@ pub(in crate::home) fn check_party_schedule(
         .people
         .iter()
         .chain(&list.dogs)
-        .map(|&i| &residents[i].walker)
+        .map(|&i| &residents[i])
         .collect();
     assert!(walkers.iter().any(|w| w.role != Role::Dog));
     assert!(walkers.iter().any(|w| w.role == Role::Dog));
@@ -2208,6 +2189,7 @@ pub(in crate::home) fn check_party_schedule(
         );
         assert!(matches!(trip.activity, Activity::Stand | Activity::Greet));
         let party = Party {
+            first_person: list.people[0],
             band,
             trip,
             waited: 0,
@@ -2678,19 +2660,20 @@ mod tests {
     }
 
     #[test]
-    fn a_dog_shows_with_its_household_and_is_never_one_of_the_shown_people() {
+    fn a_party_shows_as_a_whole_with_the_first_of_its_people() {
         let life = life();
-        for shown in [0, 40, 80, 200] {
-            let people = life.walkers().take(200);
-            let shown_people = people.filter(|walker| life.is_among(walker.id, shown));
-            assert_eq!(shown_people.count(), usize::from(shown));
-            for dog in life.walkers().skip(200) {
-                let owner = life
-                    .walkers()
-                    .find(|walker| walker.household == dog.household)
-                    .unwrap();
-                assert_eq!(life.is_among(dog.id, shown), life.is_among(owner.id, shown));
+        let party_of = |walker: &Walker| life.party_of(walker.id);
+        for shown in [0, 20, 40, 60] {
+            let among: Vec<bool> = life.parties_among(shown).collect();
+            assert_eq!(among.len(), life.parties.len());
+            for (party, &shows) in among.iter().enumerate() {
+                let first = life.walkers().find(|walker| party_of(walker) == party);
+                assert_eq!(shows, first.unwrap().id.0 < shown, "party {party}");
             }
+            let people = life.walkers().filter(|walker| walker.role != Role::Dog);
+            let shown_people = people.filter(|walker| among[party_of(walker)]).count();
+            let more = shown_people - usize::from(shown);
+            assert!(more < MAX_GROUP, "{shown_people} for {shown}");
         }
     }
 
