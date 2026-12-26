@@ -81,12 +81,12 @@ own: it is placed as the detail mesh is.
       Y of the mesh origin (the support height less the base and the sink, as fitted);
       `scale` per tier [horizontal, vertical], applied to the tier's mesh as (h, v, h).
       A plant must not change its size when its form changes. So in a species with a close mesh
-      the plants share one ratio of each other tier's scale to the close one, and that ratio is
-      either 1, for forms made in one frame, or what the bounds ask: close size over the tier's
-      size, radius and height apart. A thinned form in one frame may measure less, because it lost
-      its longest tips, so a species whose forms differ by over 20 % under one scale is only named
-      in the summary: look at it. One of a single plant, as a bed's sheet, is fitted to its place
-      and not named.
+      the plants share, for each other tier, one ratio of its scale to the close one, and that
+      ratio is either 1, for forms made in one frame, or what the bounds ask: close size over the
+      tier's size, radius and height apart. Up to 3 % apart is the same ratio. A thinned form in
+      one frame may measure less, because it lost its longest tips. So a species with a form over
+      20 % off the close one under one scale is only named in the summary: look at it. A species
+      of a single plant, as a bed's sheet, is fitted to its place and not named.
     - `diffuse_transmission` (optional): species to the share of light, 0 to 1, that passes
       through its leaves. Each key is a species of `species`. The game uses the shares only in
       a release with a close tier.
@@ -194,6 +194,7 @@ SHADOWS_END_M = 60  # The game's plants throw shadows up to here (`casting.rs`).
 ROUNDING_M = 0.01  # The places in the layout are rounded to millimetres.
 SCALE_MARGIN = 0.03  # Two scale ratios no farther apart than this are one.
 NOTED_SIZE_GAP = 1.2  # Forms farther apart than this under one scale are named in the summary.
+Ratio = tuple[float, float]  # A form's scale over the close form's: horizontal and vertical.
 SHA256 = re.compile(r"[0-9a-f]{64}")
 SPECIES_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
 SUM_LINE = re.compile(r"([0-9a-f]{64}) [ *](.+)")
@@ -847,50 +848,57 @@ def check_plant_tiers(plant: dict, tiers: tuple[str, ...], label: str, problems:
 
 def check_tier_scales(layout: dict, with_close: set[str], problems: list[str]) -> list[str]:
     """Refuses plants that change their size with their form, in a layout that is sound otherwise;
-    the species to look at, as `check_species_scales` finds them."""
-    ratios: dict[str, dict[str, tuple[float, ...]]] = {name: {} for name in with_close}
+    the species of several plants with a form that `is_uneven`."""
+    scales: dict[str, list[tuple[str, dict]]] = {name: [] for name in with_close}
     for plant in layout["plants"]:
         if plant["species"] in with_close:
-            ratios[plant["species"]][plant["id"]] = scale_ratio(plant["scale"])
-    return [name for name, plants in sorted(ratios.items())
-            if plants and check_species_scales(name, plants, asked_ratio(layout["species"][name]), problems)]
+            scales[plant["species"]].append((plant["id"], plant["scale"]))
+    uneven = []
+    for name, plants in sorted(scales.items()):
+        for tier in TIERS if plants else ():
+            ratios = {ident: (scale[tier][0] / scale[CLOSE][0], scale[tier][1] / scale[CLOSE][1])
+                      for ident, scale in plants}
+            asked = asked_ratio(layout["species"][name], tier)
+            usual = usual_ratio(ratios)
+            check_ratios(f"{LAYOUT}: species: {name}: {tier}", ratios, usual, asked, problems)
+            if len(plants) > 1 and name not in uneven and is_uneven(usual, asked):
+                uneven.append(name)
+    return uneven
 
 
-def check_species_scales(name: str, plants: dict[str, tuple[float, ...]], asked: tuple[float, ...],
-                         problems: list[str]) -> bool:
-    """Checks the scale ratios of a species' plants, by their id; whether there are several of them
-    under one scale though their forms differ in size by more than `NOTED_SIZE_GAP`."""
-    where, asks = f"{LAYOUT}: species: {name}", rounded(asked)
-    usual = Counter(map(rounded, plants.values())).most_common(1)[0][0]
-    others = [ident for ident, ratio in plants.items() if not same_ratio(ratio, usual)]
+def check_ratios(where: str, ratios: dict[str, Ratio], usual: Ratio, asked: Ratio, problems: list[str]) -> None:
+    """The ratios of one form of a species, by plant: all `usual`, and that 1 or `asked`."""
+    others = [ident for ident, ratio in ratios.items() if not same_ratio(ratio, usual)]
     if others:
-        problems.append(f"{where}: {len(others)} of {len(plants)} plants have other scale ratios between "
-                        f"the forms than the rest, {others[0]} first; the rest have {usual}, "
-                        f"the sizes ask {asks}")
-    if same_ratio(usual, asked):
-        return False
-    if not same_ratio(usual, (1.0,) * len(usual)):
-        problems.append(f"{where}: its plants change their size between the forms: the scales have "
-                        f"the ratios {usual}, not 1 or {asks}")
-        return False
-    return len(plants) > 1 and any(max(part, 1 / part) > NOTED_SIZE_GAP for part in asked)
+        problems.append(f"{where}: {len(others)} of {len(ratios)} plants have another scale over the close one "
+                        f"than the rest, {others[0]} first; the rest have {rounded(usual)}, "
+                        f"the sizes ask {rounded(asked)}")
+    if not (same_ratio(usual, (1.0, 1.0)) or same_ratio(usual, asked)):
+        problems.append(f"{where}: the scale over the close one is {rounded(usual)}, not 1 or {rounded(asked)}")
 
 
-def rounded(ratio: tuple[float, ...]) -> tuple[float, ...]:
+def asked_ratio(bounds: dict, tier: str) -> Ratio:
+    """The scale over the close one that brings the tier's form to the size of the close form."""
+    return tuple(bounds[CLOSE][size] / bounds[tier][size] for size in ("radius", "height"))
+
+
+def usual_ratio(ratios: dict[str, Ratio]) -> Ratio:
+    """A ratio of the largest group: rounding only finds the group."""
+    group = Counter(map(rounded, ratios.values())).most_common(1)[0][0]
+    return next(ratio for ratio in ratios.values() if rounded(ratio) == group)
+
+
+def is_uneven(usual: Ratio, asked: Ratio) -> bool:
+    """Whether a form has the close one's scale and yet measures far more or less."""
+    return (same_ratio(usual, (1.0, 1.0))
+            and any(max(part, 1 / part) > NOTED_SIZE_GAP for part in asked))
+
+
+def rounded(ratio: Ratio) -> Ratio:
     return tuple(round(part, 2) for part in ratio)
 
 
-def scale_ratio(scale: dict) -> tuple[float, ...]:
-    """Each other tier's scale over the close one: wide and high of each of `TIERS`."""
-    return tuple(scale[tier][axis] / scale[CLOSE][axis] for tier in TIERS for axis in (0, 1))
-
-
-def asked_ratio(bounds: dict) -> tuple[float, ...]:
-    """The `scale_ratio` that brings every form to the size of the close one."""
-    return tuple(bounds[CLOSE][size] / bounds[tier][size] for tier in TIERS for size in ("radius", "height"))
-
-
-def same_ratio(one: tuple[float, ...], other: tuple[float, ...]) -> bool:
+def same_ratio(one: Ratio, other: Ratio) -> bool:
     return all(abs(a / b - 1) <= SCALE_MARGIN for a, b in zip(one, other))
 
 

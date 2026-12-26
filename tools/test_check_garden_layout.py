@@ -451,7 +451,7 @@ class TierScaleTests(unittest.TestCase):
                 close={"radius": 0.5, "base": 0.0, "height": 1.0},
                 detail={"radius": detail[0], "base": 0.0, "height": detail[1]},
                 distance={"radius": distance[0], "base": 0.0, "height": distance[1]})
-            value["plants"] = value["plants"][1:]
+            value["plants"] = [record for record in value["plants"] if record["species"] != "cypress"]
             for number, scale in enumerate(scales):
                 tree = plant(f"tree-{number}", "cypress")
                 tree["elevation"]["close"], tree["scale"] = 0.1, scale
@@ -479,18 +479,37 @@ class TierScaleTests(unittest.TestCase):
         check(self.release.folder)
 
     def test_two_ratios_in_one_species_fail_and_name_a_plant_of_the_smaller_group(self):
-        self.grow(self.ASKED, SAME, self.ASKED)
-        self.assertIn("species: cypress: 1 of 3 plants have other scale ratios between the forms than the "
-                      "rest, tree-1 first; the rest have (0.8, 0.9, 0.5, 0.67), the sizes ask "
-                      "(0.8, 0.9, 0.5, 0.67)", self.problems())
+        self.grow(SAME, self.ASKED, self.ASKED)
+        self.assertIn("species: cypress: distance: 1 of 3 plants have another scale over the close one than "
+                      "the rest, tree-0 first; the rest have (0.5, 0.67), the sizes ask (0.5, 0.67)",
+                      self.problems())
 
     def test_a_ratio_that_is_neither_one_nor_what_the_sizes_ask_fails(self):
         self.grow({**SAME, "distance": [0.9, 1.0]})
-        self.assertIn("species: cypress: its plants change their size between the forms", self.problems())
+        self.assertIn("species: cypress: distance: the scale over the close one is (0.9, 1.0), not 1 or "
+                      "(0.5, 0.67)", self.problems())
 
     def test_a_ratio_within_the_margin_passes(self):
-        self.grow(SAME, {**SAME, "distance": [1.02, 0.98]})
+        self.grow(SAME, SAME, {**SAME, "distance": [1.02, 0.98]})
         check(self.release.folder)
+
+    def test_a_ratio_just_over_the_margin_fails(self):
+        self.grow({**SAME, "distance": [1.034, 1.0]})
+        self.assertIn("cypress: distance: the scale over the close one", self.problems())
+
+    def test_each_form_has_its_own_choice_between_one_and_the_sizes(self):
+        self.grow({"close": [10, 10], "detail": [10, 10], "distance": [5, 10 / 1.5]}, detail=(0.45, 0.93))
+        check(self.release.folder)
+
+    def test_a_small_ratio_that_the_sizes_ask_passes(self):
+        for size in (6.905, 300):
+            with self.subTest(size=size):
+                self.grow({**SAME, "distance": [1 / size, 1 / size]}, distance=(0.5 * size, size))
+                check(self.release.folder)
+
+    def test_a_tiny_wrong_ratio_is_reported(self):
+        self.grow({**SAME, "distance": [1 / 300, 1 / 300]})
+        self.assertIn("cypress: distance: the scale over the close one", self.problems())
 
     def test_a_far_form_of_another_size_under_one_scale_is_noted_and_passes(self):
         self.grow(SAME, SAME)
