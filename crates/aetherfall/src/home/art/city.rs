@@ -107,7 +107,7 @@ struct FilePin<'a> {
 /// roof garden (`roof-garden`), so 200 parts. The sphere's sun, planets and moon turn as parts of
 /// their own, and the far kerb strips lie as high as the near stones. Its table is its own. The
 /// floor, the water and the quays are R9's.
-/// R12 is R11 with a new door and window in every house and hall and lamps beside the doors
+/// R12 is R11 with new doors and windows in the houses and halls and lamps beside the doors
 /// (`great-doors`), copper domes on the small towers (`tower-domes`), so 202 parts, a new front
 /// and top of the Weigh House with banners, a wall of rock in the west garden (`rc-03`), nineteen
 /// new bays in the north arcades and a compass on the roof of the Compass Vault. Its table is its
