@@ -17,14 +17,14 @@ use self::{
     climate::{air, solar_hour},
     perches::{Perches, Plant, Point},
     players::{Listening, View},
-    singers::{Activity, Perch, Singer},
+    singers::{Activity, Cut, Perch, Singer},
     timetable::Timetable,
 };
 use super::{
     HomeGame, HomeLook, HomeMode, HomeScene, HomeSystems, TableLight,
     art::{
         city,
-        gardens::{GardenDecoration, InHouse},
+        gardens::{GardenDecoration, GardenRoot, InHouse},
         storm::Storm,
     },
     driver::{HomeEventMsg, HomeSpeed},
@@ -46,6 +46,8 @@ struct Recordings {
 struct Entry {
     name: String,
     clips: Vec<(String, usize)>,
+    #[serde(default)]
+    fades: Vec<(usize, f32)>,
     reach_m: f32,
     volume_db: f32,
     perch: Perch,
@@ -54,11 +56,19 @@ struct Entry {
 
 impl From<Entry> for Singer {
     fn from(entry: Entry) -> Self {
-        let clips = entry
+        let mut clips: Vec<_> = entry
             .clips
             .into_iter()
-            .flat_map(|(name, count)| (1..=count).map(move |n| format!("{name}-{n}")))
+            .flat_map(|(name, count)| {
+                (1..=count).map(move |n| Cut {
+                    name: format!("{name}-{n}"),
+                    fade_s: 0.,
+                })
+            })
             .collect();
+        for (number, seconds) in entry.fades {
+            clips[number - 1].fade_s = seconds;
+        }
         Self {
             name: entry.name,
             clips,
@@ -174,16 +184,13 @@ type GardenMesh = (
 struct Gardens<'w, 's> {
     plants: Query<'w, 's, GardenMesh, With<GardenDecoration>>,
     cells: Query<'w, 's, &'static ChildOf, Without<InHouse>>,
-    roots: Query<'w, 's, &'static Visibility>,
+    roots: Query<'w, 's, (Entity, &'static Visibility), With<GardenRoot>>,
 }
 
 impl Gardens<'_, '_> {
     fn root(&self) -> Option<Entity> {
-        let root = self
-            .plants
-            .iter()
-            .find_map(|(_, _, _, cell)| self.cells.get(cell.parent()).ok().map(ChildOf::parent))?;
-        (self.roots.get(root).ok()? != &Visibility::Hidden).then_some(root)
+        let (root, visibility) = self.roots.single().ok()?;
+        (*visibility != Visibility::Hidden).then_some(root)
     }
 
     fn perches(&self, root: Entity, origin: Vec3, singers: &[Singer]) -> Perches {
@@ -215,7 +222,6 @@ fn read_city(
     time: Res<Time<Real>>,
     mut events: MessageReader<HomeEventMsg>,
     mut listening: ResMut<Listening>,
-    mut planted: Local<Option<Entity>>,
 ) {
     if *city.mode == HomeMode::Live
         && events
@@ -229,9 +235,8 @@ fn read_city(
     let Some(view) = view else { return };
     listening.view = Some(view);
     let root = gardens.root();
-    if root != *planted {
-        *planted = root;
-        listening.gardens = root.is_some();
+    if root != listening.garden {
+        listening.garden = root;
         let table = &mut listening.table;
         table.perches = match root {
             Some(root) => gardens.perches(root, view.root, &table.singers),
@@ -266,7 +271,140 @@ fn installed_perches(singers: &[Singer]) -> Option<Perches> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use bevy::{ecs::schedule::SingleThreadedExecutor, time::TimeUpdateStrategy};
+
     use super::*;
+    use crate::{
+        args,
+        home::{driver::build_home, tests::stand_the_clock_at},
+        tests::{Scratch, base_app},
+    };
+
+    fn plant_test_garden(world: &mut World) -> Entity {
+        let height = world.resource::<HomeLook>().table.root_height_m();
+        let city = world
+            .spawn((Transform::from_xyz(0., height, 0.), Visibility::Visible))
+            .id();
+        let root = world
+            .spawn((
+                GardenRoot::fixture(),
+                ChildOf(city),
+                Transform::IDENTITY,
+                Visibility::Hidden,
+            ))
+            .id();
+        let cell = world
+            .spawn((ChildOf(root), Transform::from_xyz(10., 0., 0.)))
+            .id();
+        // A path handle and bounds are enough. Put the distant shape first so an
+        // arbitrary decoration's grandparent would be the city, not the garden.
+        let tree = world
+            .resource::<AssetServer>()
+            .load("species/distance/cypress.glb#Mesh0/Primitive0");
+        for (parent, name, mesh) in [(root, "far", Handle::default()), (cell, "sky-0", tree)] {
+            world.spawn((
+                ChildOf(parent),
+                GardenDecoration(name.into()),
+                Mesh3d(mesh),
+                Aabb::from_min_max(Vec3::ZERO, Vec3::new(1., 10., 1.)),
+                Transform::from_xyz(2., 1., 3.),
+            ));
+        }
+        root
+    }
+
+    #[test]
+    fn the_city_supplies_the_hour_and_only_the_shown_gardens_perches() {
+        let scratch = Scratch::new("nature-city");
+        let flags = args::parse(&[
+            "--home".into(),
+            "--new".into(),
+            "--home-save".into(),
+            scratch.0.join("month.ron").to_str().unwrap().into(),
+        ])
+        .unwrap();
+        let mut app = base_app(&scratch, &[]);
+        app.insert_state(AppState::Home)
+            .insert_resource(HomeMode::Live)
+            .insert_resource(build_home(&flags).unwrap())
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                250,
+            )))
+            .add_message::<HomeEventMsg>()
+            .init_asset::<AudioSource>()
+            .init_asset::<Mesh>()
+            .init_resource::<Assets<WorldAsset>>();
+        city::stand_in::stream_into(&mut app, &scratch.0.join("city"));
+        add_nature(&mut app, &flags);
+        // Keep the stand-in city's log lines out of concurrent tests' captures.
+        app.edit_schedule(Update, |schedule| {
+            schedule.set_executor(SingleThreadedExecutor::new());
+        });
+        app.world_mut().spawn((
+            HomeScene,
+            OrbitView::default(),
+            Transform::from_xyz(0., 40., 0.),
+        ));
+        let root = plant_test_garden(app.world_mut());
+        for _ in 0..12 {
+            app.update();
+        }
+        assert!(app.world_mut().run_system_cached(city::ready).unwrap());
+        assert!(!app.world().resource::<Listening>().visible);
+        let world = app.world_mut();
+        let cover = world
+            .query_filtered::<Entity, With<HomeCover>>()
+            .single(world)
+            .unwrap();
+        world.despawn(cover);
+        stand_the_clock_at(&mut app, 30);
+        let listening = app.world().resource::<Listening>();
+        assert!(listening.visible);
+        let view = listening.view.unwrap();
+        assert_eq!(view.hour, solar_hour(30));
+        assert!(!view.running);
+        assert_eq!(view.distance, 40.);
+        assert!(listening.garden.is_none());
+
+        app.world_mut()
+            .entity_mut(root)
+            .insert(Visibility::Inherited);
+        app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::One;
+        app.update();
+        let listening = app.world().resource::<Listening>();
+        assert!(listening.view.unwrap().running);
+        assert_eq!(listening.garden, Some(root));
+        let table = &listening.table;
+        let kind = table
+            .singers
+            .iter()
+            .position(|s| s.name == "blackbird")
+            .unwrap();
+        let trees: Vec<_> = table.perches.near(kind, Point::default(), 60.).collect();
+        assert_eq!(trees, [Point([12., 9., 3.])]);
+
+        app.insert_resource(HomeMode::Preview)
+            .insert_resource(TableLight {
+                daylight_pm: daylight_pm(200),
+            });
+        app.world_mut().despawn(root);
+        app.update();
+        let listening = app.world().resource::<Listening>();
+        let view = listening.view.unwrap();
+        assert_eq!(view.hour, solar_hour(200));
+        assert!(!view.running);
+        assert!(listening.garden.is_none());
+        assert!(
+            listening
+                .table
+                .perches
+                .near(kind, Point::default(), 60.)
+                .next()
+                .is_none()
+        );
+    }
 
     #[test]
     fn preview_lights_choose_noon_dawn_and_night() {

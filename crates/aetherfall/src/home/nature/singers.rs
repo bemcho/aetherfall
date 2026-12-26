@@ -63,9 +63,14 @@ impl Rules {
     }
 }
 
+pub struct Cut {
+    pub name: String,
+    pub fade_s: f32,
+}
+
 pub struct Singer {
     pub name: String,
-    pub clips: Vec<String>,
+    pub clips: Vec<Cut>,
     pub reach_m: f32,
     pub volume: f32,
     pub perch: Perch,

@@ -2,6 +2,8 @@
 // Celsius is (start from, stop below, thin from, stop above).
 // Clouds is the share kept at full cover. Stops are (rain above, storm from).
 // Cool clips start at the given cut (one-based) at or below the threshold in Celsius.
+// Fades are (one-based cut across all recordings, seconds at each end).
+// Only the continuous choruses and nightjar bouts need more than the cut's own fade.
 // A shared solo group allows only one of its members to sing at a time.
 (
     water_release: "release-2c4e6706-r12/city",
@@ -35,6 +37,7 @@
          activity: Calls((hours: [(8,17)], celsius: (14,14,32,36),
                           clouds: 0.3, stops_in: (0,0.8), share: 0.8, solo_group: Some("summer-buzz")))),
         (name: "cicada", clips: [("cicada-orni",1),("cicada-provence",3),("cicada-group-ithaca",3)],
+         fades: [(2,0.5),(3,0.5),(4,0.5),(5,0.5),(6,0.5),(7,0.5)],
          reach_m: 45, volume_db: -10, perch: Plants(["olive","holm-oak","roof-olive"],0.4),
          activity: Calls((hours: [(9,19)], celsius: (25,22,36,38),
                           clouds: 0.15, stops_in: (0,0.8), share: 1, solo_group: Some("summer-buzz"), daylight_only: true))),
@@ -59,6 +62,7 @@
          activity: Calls((hours: [(19,29)], celsius: (10,10,28,31),
                           clouds: 1, stops_in: (0.5,0.8), share: 0.25, answers: true))),
         (name: "nightjar", clips: [("nightjar",3)],
+         fades: [(2,0.5),(3,0.5)],
          reach_m: 120, volume_db: -14, perch: Plants(["cliff-vine","cliff-raceme","juniper"],0.4),
          activity: Calls((hours: [(19,24),(27,29)], celsius: (13,13,27,29),
                           clouds: 0.6, stops_in: (0,0.8), share: 0.3))),

@@ -93,7 +93,7 @@ pub(super) struct Listening {
     pub table: Timetable,
     pub view: Option<View>,
     pub visible: bool,
-    pub gardens: bool,
+    pub garden: Option<Entity>,
     singing: Vec<Singing>,
     clips: Vec<Vec<Clip>>,
     ask_at: f64,
@@ -109,7 +109,7 @@ pub(super) fn add(app: &mut App, table: Timetable) {
             singer
                 .clips
                 .iter()
-                .map(|name| Clip::new(name, &mut sources))
+                .map(|cut| Clip::new(&cut.name, &mut sources))
                 .collect()
         })
         .collect();
@@ -119,12 +119,19 @@ pub(super) fn add(app: &mut App, table: Timetable) {
         clips,
         view: None,
         visible: false,
-        gardens: false,
+        garden: None,
         singing: Vec::with_capacity(2),
         ask_at: 0.,
         fade: 0.,
     })
     .add_systems(Update, mix);
+}
+
+#[derive(Clone, Copy)]
+enum Envelope {
+    Call { fade_s: f32, garden: Option<Entity> },
+    FirstWater,
+    Crossfade,
 }
 
 #[derive(Component)]
@@ -133,26 +140,45 @@ pub(super) struct Voice {
     start: f64,
     duration: f32,
     reach: f32,
-    water: bool,
-    overlap: bool,
+    envelope: Envelope,
+    garden_gain: f32,
 }
 
 impl Voice {
+    fn water(&self) -> bool {
+        matches!(self.envelope, Envelope::FirstWater | Envelope::Crossfade)
+    }
+
     fn age(&self, now: f64) -> f32 {
         (now - self.start) as f32
     }
 
     fn envelope(&self, now: f64) -> f32 {
-        if !self.water {
-            return 1.;
-        }
         let age = self.age(now);
-        let edge = if self.overlap {
-            age.min(self.duration - age)
-        } else {
-            self.duration - age
+        let left = self.duration - age;
+        let edge = match self.envelope {
+            Envelope::Call { fade_s, .. } => {
+                let gain = if fade_s > 0. {
+                    (age.min(left) / fade_s).clamp(0., 1.)
+                } else {
+                    1.
+                };
+                return gain * self.garden_gain;
+            }
+            Envelope::FirstWater => left,
+            Envelope::Crossfade => age.min(left),
         };
         (FRAC_PI_2 * (edge / OVERLAP_S).clamp(0., 1.)).sin()
+    }
+
+    fn fade_old_garden(&mut self, current: Option<Entity>, delta: f32) {
+        if let Envelope::Call {
+            garden: Some(root), ..
+        } = self.envelope
+            && (current != Some(root) || self.garden_gain < 1.)
+        {
+            self.garden_gain = (self.garden_gain - delta).max(0.);
+        }
     }
 
     fn gain(&self, moment: Moment, level: f32) -> f32 {
@@ -177,7 +203,7 @@ impl Listening {
         self.ask_at = now + 3.2;
     }
 
-    fn start(&self, commands: &mut Commands, call: Call, moment: Moment, overlap: bool) {
+    fn start(&self, commands: &mut Commands, call: Call, moment: Moment, envelope: Envelope) {
         let Some(view) = self.view else { return };
         let singer = &self.table.singers[call.kind];
         let clip = &self.clips[call.kind][call.clip];
@@ -186,8 +212,8 @@ impl Listening {
             start: moment.real_s,
             duration: clip.seconds,
             reach: singer.reach_m,
-            water: singer.water(),
-            overlap,
+            envelope,
+            garden_gain: 1.,
         };
         let volume = voice.gain(moment, self.fade * altitude_gain(view.distance));
         let [east, _, south] = call.at.0;
@@ -237,16 +263,16 @@ pub(super) fn mix(
     let nearest = listening.table.nearest_water(moment.listener);
     let mut another = true;
     for (entity, mut voice, mut volume) in &mut voices {
-        let garden_animal = listening.table.singers[voice.call.kind].needs_garden();
+        voice.fade_old_garden(listening.garden, delta);
         if (!audible && listening.fade <= f32::EPSILON)
             || voice.age(now) >= voice.duration + 0.1
-            || (!listening.gardens && garden_animal)
+            || voice.garden_gain <= f32::EPSILON
         {
             commands.entity(entity).despawn();
             continue;
         }
         // An orbit jump can bring a different stretch of water into earshot mid-clip.
-        if audible && voice.water && nearest != Some(voice.call.site()) {
+        if audible && voice.water() && nearest != Some(voice.call.site()) {
             let end = voice.age(now) + OVERLAP_S;
             if end < voice.duration {
                 voice.duration = end;
@@ -254,7 +280,7 @@ pub(super) fn mix(
         }
         volume.set_if_neq(BaseVolume(voice.gain(moment, level)));
         count += 1;
-        if voice.water {
+        if voice.water() {
             water += 1;
             if voice.age(now) < voice.duration - OVERLAP_S {
                 another = false;
@@ -272,13 +298,23 @@ pub(super) fn mix(
         && let Some(site) = nearest
     {
         let call = listening.table.call(site, moment.air);
-        listening.start(&mut commands, call, moment, water > 0);
+        let envelope = if water == 0 {
+            Envelope::FirstWater
+        } else {
+            Envelope::Crossfade
+        };
+        listening.start(&mut commands, call, moment, envelope);
         count += 1;
     }
     if now >= listening.ask_at && count < LIMIT {
         listening.ask_at = now + 0.25;
         if let Some(call) = listening.table.next(moment, &listening.singing) {
-            listening.start(&mut commands, call, moment, false);
+            let singer = &listening.table.singers[call.kind];
+            let envelope = Envelope::Call {
+                fade_s: singer.clips[call.clip].fade_s,
+                garden: listening.garden.filter(|_| singer.needs_garden()),
+            };
+            listening.start(&mut commands, call, moment, envelope);
         }
     }
 }
@@ -330,7 +366,7 @@ mod tests {
         if let Some(mut listening) = app.world_mut().get_resource_mut::<Listening>() {
             listening.view = Some(view(0));
             listening.visible = true;
-            listening.gardens = true;
+            listening.garden = Some(Entity::PLACEHOLDER);
             let mut table = Timetable::new(17).with_singers(load_singers().unwrap());
             let plants = [
                 "olive", "drygrass", "shrub", "dogrose", "cypress", "holm-oak",
@@ -367,7 +403,7 @@ mod tests {
             let world = app.world_mut();
             let mut voices = world.query::<&Voice>();
             let count = voices.iter(world).count();
-            let wet = voices.iter(world).filter(|v| v.water).count();
+            let wet = voices.iter(world).filter(|v| v.water()).count();
             overlap |= wet == 2;
             assert!(count <= LIMIT && count - wet <= 2);
             peak = peak.max(count);
@@ -380,6 +416,69 @@ mod tests {
             app.update();
         }
         assert!(players(&mut app).is_empty());
+    }
+
+    #[test]
+    fn a_replanted_garden_fades_its_call_even_when_the_new_root_is_ready() {
+        let scratch = Scratch::new("nature-replant");
+        let mut app = audio_app(&scratch, &[]);
+        let bird = (0..20)
+            .find_map(|_| {
+                app.update();
+                players(&mut app)
+                    .into_iter()
+                    .find(|&entity| !app.world().get::<Voice>(entity).unwrap().water())
+            })
+            .expect("a dawn call");
+        let replacement = app.world_mut().spawn_empty().id();
+        app.world_mut().resource_mut::<Listening>().garden = Some(replacement);
+        for frame in 1..6 {
+            app.update();
+            let voice = app.world().get::<Voice>(bird).unwrap();
+            let expected = 1. - frame as f32 / 6.;
+            assert!((voice.garden_gain - expected).abs() < 1e-5);
+            assert!(app.world().get::<BaseVolume>(bird).unwrap().0 > 0.);
+        }
+        app.update();
+        assert!(app.world().get::<Voice>(bird).is_none());
+        assert!(
+            players(&mut app)
+                .into_iter()
+                .any(|e| app.world().get::<Voice>(e).unwrap().water())
+        );
+    }
+
+    #[test]
+    fn continuous_cuts_fade_at_both_ends_and_quiet_cuts_keep_their_attack() {
+        let singers = load_singers().unwrap();
+        for singer in singers {
+            for (clip, cut) in singer.clips.iter().enumerate() {
+                let continuous = cut.name.starts_with("cicada-provence-")
+                    || cut.name.starts_with("cicada-group-ithaca-")
+                    || matches!(cut.name.as_str(), "nightjar-2" | "nightjar-3");
+                let voice = Voice {
+                    call: Call {
+                        kind: 0,
+                        clip,
+                        at: Point::default(),
+                        volume: 1.,
+                    },
+                    start: 0.,
+                    duration: 5.,
+                    reach: singer.reach_m,
+                    envelope: Envelope::Call {
+                        fade_s: cut.fade_s,
+                        garden: None,
+                    },
+                    garden_gain: 1.,
+                };
+                for (time, gain) in [(0., 0.), (0.25, 0.5), (0.5, 1.)] {
+                    let expected = if continuous { gain } else { 1. };
+                    assert_eq!(voice.envelope(time), expected, "{}", cut.name);
+                    assert_eq!(voice.envelope(5. - time), expected, "{}", cut.name);
+                }
+            }
+        }
     }
 
     #[test]
@@ -448,7 +547,7 @@ mod tests {
         }
         let entity = players(&mut app)
             .into_iter()
-            .find(|&e| app.world().get::<Voice>(e).unwrap().water)
+            .find(|&e| app.world().get::<Voice>(e).unwrap().water())
             .unwrap();
         let gain = |app: &App| {
             app.world()
@@ -487,14 +586,14 @@ mod tests {
                 volume: 1.,
             },
             start,
-            duration: 12.,
+            duration: 11.,
             reach: 90.,
-            water: true,
-            overlap: true,
+            envelope: Envelope::Crossfade,
+            garden_gain: 1.,
         };
         for step in 0..=20 {
-            let time = 10. + f64::from(step) / 10.;
-            let power = water(0.).envelope(time).powi(2) + water(10.).envelope(time).powi(2);
+            let time = 9. + f64::from(step) / 10.;
+            let power = water(0.).envelope(time).powi(2) + water(9.).envelope(time).powi(2);
             assert!((power - 1.).abs() < 1e-5);
         }
     }
@@ -532,8 +631,15 @@ mod tests {
                 start: now.real_s - 1.,
                 duration: 12.,
                 reach: 90.,
-                water: kind < 2,
-                overlap: true,
+                envelope: if kind < 2 {
+                    Envelope::Crossfade
+                } else {
+                    Envelope::Call {
+                        fade_s: 0.5,
+                        garden: None,
+                    }
+                },
+                garden_gain: 1.,
             })
             .collect();
         let timer = Instant::now();

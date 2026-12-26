@@ -498,7 +498,7 @@ mod tests {
             for _ in 0..32 {
                 let clip = table.call(site, moment(0, tick, false).air).clip;
                 assert!(!recent.contains(&Some(clip)));
-                assert!(table.singers[kind].clips[clip].starts_with(prefix));
+                assert!(table.singers[kind].clips[clip].name.starts_with(prefix));
                 recent = [Some(clip), recent[0]];
             }
         }
