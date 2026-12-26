@@ -292,12 +292,12 @@ class WalkSolid(unittest.TestCase):
         self.assertNotIn("height_check", report)
         self.assertFalse(self.out.exists())
 
-    def rooms_file(self):
+    def rooms_file(self, **more):
         """A hall behind the house's front, and the threshold that leads out of it through the gate."""
         path = self.city.parent / "Walking.glb"
         path.write_bytes(walking_model(
             Floor=[solid((-32, 56.5, -39), (36, 57, -9.2)), solid((-8, 56.5, -9.2), (12, 57, -4.8))],
-            Ceiling=[solid((-32, 88, -39), (36, 88.4, -9.2))]))
+            Ceiling=[solid((-32, 88, -39), (36, 88.4, -9.2))], **more))
         return str(path)
 
     def house(self, *names, material="Travertine"):
@@ -319,6 +319,17 @@ class WalkSolid(unittest.TestCase):
         inside = faces[count - report["rim_triangles"] - rooms:count - report["rim_triangles"]]
         self.assertEqual((inside[:, :, 2].min(), inside[:, :, 1].max()), (-39, np.float32(88.4)))
         self.assertEqual(report["rooms_triangles"], rooms)
+
+    def test_nothing_of_the_rooms_but_their_floor_stands_on_the_landing(self):
+        self.house("house", "house | behind the gate")
+        front = solid((-32, 57, -9.2), (-8, 88, -8.8))
+        beside_an_open_leaf = solid((-8.2, 57, -9.2), (-7.9, 85, 2.1))
+        self.assertEqual(self.bake("--rooms", self.rooms_file(Wall=[front]))["rooms_triangles"], 4 * 12)
+        report = self.bake("--rooms", self.rooms_file(Wall=[beside_an_open_leaf, front]))
+        self.assertEqual(report["rooms_triangles"], 4 * 12)
+        faces = np.frombuffer(self.out.read_bytes(), "<f4", offset=48).reshape(-1, 3, 3)
+        inside = faces[-report["rim_triangles"] - report["rooms_triangles"]:-report["rim_triangles"]]
+        self.assertEqual(inside[:, :, 2].max(), np.float32(-4.8))
 
     def test_hidden_stone_is_no_obstacle_once_there_are_rooms(self):
         self.house("house", "house | behind the gate", "house | in the rooms")

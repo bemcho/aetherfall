@@ -38,6 +38,9 @@ HEADER_WITH_ROOMS = struct.Struct("<8s32sII")
 SQUARE_NORTH = -2.0
 MAX_TRIANGLES = 1_500_000
 RIM_HEIGHT = 3.0
+# The rooms' front wall is this thick at most. Whatever reaches farther out, other than a floor, was
+# put there for leaves that open outwards; ours open into the hall.
+FRONT_WALL = 0.5
 START = (3, 100)
 INTEGER_TYPES = {5120: "i1", 5121: "u1", 5122: "<i2", 5123: "<u2"}
 LEVEL = re.compile(r"(?:^|[-_ ])(near|middle|far)(?=$|[-_. ])", re.IGNORECASE)
@@ -86,6 +89,13 @@ class Rooms(NamedTuple):
     gateways: list
 
 
+def off_the_landing(points, triangles):
+    """The triangles without the solids that stand before the front wall."""
+    solids = points.reshape(-1, 8, 3)[:, :, 2]
+    outside = (solids.min(1) >= GLASS_SOUTH - 1e-3) & (solids.max(1) > GLASS_SOUTH + FRONT_WALL)
+    return triangles[~outside[triangles[:, 0] // 8]]
+
+
 def read_rooms(path):
     doc, data = glb_chunks(load(path), path.name)
     faces, gateways = [], []
@@ -95,8 +105,10 @@ def read_rooms(path):
         for primitive in doc["meshes"][node["mesh"]]["primitives"]:
             points = placed(accessor(doc, data, primitive["attributes"]["POSITION"], True).astype(float),
                             node_matrix(node))
-            faces.append(points[accessor(doc, data, primitive["indices"], False).reshape(-1, 3)])
-            if node.get("name") in FLOORS:
+            triangles = accessor(doc, data, primitive["indices"], False).reshape(-1, 3)
+            is_floor = node.get("name") in FLOORS
+            faces.append(points[triangles if is_floor else off_the_landing(points, triangles)])
+            if is_floor:
                 gateways += [(low[0], high[0]) for low, high in
                              ((solid.min(0), solid.max(0)) for solid in points.reshape(-1, 8, 3))
                              if low[2] <= GLASS_SOUTH + 1e-3 < high[2] - 1e-3]
