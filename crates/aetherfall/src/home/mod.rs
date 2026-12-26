@@ -60,6 +60,7 @@ mod art {
 pub(crate) use art::sky::hold_sky_painting;
 mod audio;
 pub mod cards;
+mod city_scale;
 pub mod covenant_scene;
 pub(crate) mod cover_map;
 mod crowd;
@@ -269,6 +270,7 @@ pub fn add_home(app: &mut App, flags: &Flags) -> bool {
     tree_wall::add_tree_wall(app);
     library::add_library(app, flags);
     watch::add_watch(app);
+    app.init_resource::<city_scale::CityScale>();
     walkers::add_walkers(app);
     script::add_home_script(app, flags);
     if mode == HomeMode::Live {

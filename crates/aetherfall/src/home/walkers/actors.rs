@@ -248,10 +248,11 @@ fn walked_m(covered_m: f32, elapsed_s: f32, speed_m_s: f32) -> f32 {
     if is_jump { by_speed_m } else { covered_m }
 }
 
-/// The scale that undoes the walker's simple figure, so its model is drawn at its own size. The
-/// model's walk then covers its own way a cycle and the feet keep to the ground.
+/// The scale that undoes the walker's simple figure and draws its model `walker.size` times as
+/// large, in all directions alike. The model's walk then covers the walker's own way a cycle and
+/// the feet keep to the ground.
 fn rig_scale(walker: &Walker) -> Vec3 {
-    figure_scale(walker).recip()
+    figure_scale(walker).recip() * walker.size
 }
 
 fn pose(role: Role, state: &LifeState, cycles: f32, seconds: f32, reduced: bool) -> (Clip, f32) {
@@ -369,17 +370,24 @@ impl Instances<'_, '_> {
 type HomeCamera<'w, 's> =
     Query<'w, 's, (&'static Camera, &'static GlobalTransform), (With<HomeScene>, With<Camera3d>)>;
 
+/// The eye, and how near it somebody is drawn as their figure.
+#[derive(SystemParam)]
+struct Sight<'w, 's> {
+    cameras: HomeCamera<'w, 's>,
+    rules: Res<'w, ResidentRules>,
+}
+
 fn show(
     mut commands: Commands,
     clock: Res<WalkClock>,
     reduced: Res<ReduceMotion>,
     mut models: ResMut<Models>,
-    cameras: HomeCamera,
+    sight: Sight,
     mut residents: Query<Resident>,
     mut instances: Instances,
 ) {
     models.spawning = false;
-    let Ok((camera, eye)) = cameras.single() else {
+    let Ok((camera, eye)) = sight.cameras.single() else {
         return;
     };
     let mut near = Vec::new();
@@ -387,10 +395,14 @@ fn show(
         let point = person.transform.translation;
         let active = person.actor.rig.is_some();
         let distance = eye.translation().distance_squared(point);
-        let range = if active { 280.0_f32 } else { 250.0 };
+        let range_m = if active {
+            sight.rules.figure_range.kept_m
+        } else {
+            sight.rules.figure_range.new_m
+        };
         if *person.visibility != Visibility::Hidden
             && !person.actor.failed
-            && distance < range * range
+            && distance < range_m * range_m
             && camera.world_to_ndc(eye, point).is_some_and(|ndc| {
                 ndc.z > 0.0 && ndc.z <= 1.0 && ndc.xy().abs().max_element() < 1.15
             })
@@ -511,7 +523,8 @@ mod tests {
 
     /// Someone in the figure numbered `figure`.
     fn wearing(figure: usize, role: Role, id: u16) -> Walker {
-        let model = &ResidentRules::shipped().figures[figure];
+        let residents = ResidentRules::as_written();
+        let model = &residents.figures[figure];
         Walker {
             id: WalkerId(id),
             role,
@@ -520,6 +533,8 @@ mod tests {
             height_m: model.height_m,
             cycle_m: model.cycle_m,
             reach_m: model.reach_m,
+            size: 1.0,
+            pace_m_s: residents.pace_of_m_s(model.height_m),
             household: None,
             group: None,
             gait_offset: 0.125,
@@ -536,7 +551,7 @@ mod tests {
 
     /// Someone in the first figure of `role`.
     fn walker(role: Role, id: u16) -> Walker {
-        let figures = ResidentRules::shipped().figures;
+        let figures = ResidentRules::as_written().figures;
         let figure = figures
             .iter()
             .position(|figure| role_of(figure.kind) == role)
@@ -568,15 +583,20 @@ mod tests {
 
     #[test]
     fn a_step_times_the_step_rate_is_the_pace_in_every_figure_so_no_foot_slides() {
-        let residents = ResidentRules::shipped();
+        let residents = ResidentRules::as_written();
         let pace_m_s = residents.pace_m_s;
         let state = crew_state(true, 0.0, 30.0, pace_m_s);
         let seconds = 0.1;
         for (figure, model) in residents.figures.iter().enumerate() {
-            let person = wearing(figure, role_of(model.kind), 0);
-            // The model as drawn, through the figure's scale and the rig's: its own size.
+            let mut person = wearing(figure, role_of(model.kind), 0);
+            // Somebody a quarter larger than the model.
+            person.size = 1.25;
+            person.height_m *= 1.25;
+            person.cycle_m *= 1.25;
+            // The model as drawn, through the figure's scale and the rig's: the walker's size.
             let drawn_scale = figure_scale(&person) * rig_scale(&person);
-            assert!((drawn_scale - Vec3::ONE).abs().max_element() < 1e-5);
+            let meant = Vec3::splat(person.size);
+            assert!((drawn_scale - meant).abs().max_element() < 1e-5);
             let step_m = model.cycle_m * drawn_scale.z;
             let mut actor = Actor::default();
             actor.advance(0.0, Vec3::ZERO, &person, &state);
@@ -597,7 +617,7 @@ mod tests {
         // middle line, the leg is 1.5 m shorter or longer than the way of the front.
         let route = Route::through(vec![[0.0, 0.0], [10.0, 0.0], [10.0, 4.0], [0.0, 4.0]]);
         let person = walker(Role::Adult, 0);
-        let pace_m_s = ResidentRules::shipped().pace_m_s;
+        let pace_m_s = ResidentRules::as_written().pace_m_s;
         let state = crew_state(true, 0.0, 30.0, pace_m_s);
         const STEPS: u16 = 60;
         for (right_m, leg_m) in [(0.75, 2.5), (-0.75, 5.5)] {
@@ -713,7 +733,7 @@ mod tests {
         .init_asset::<AnimationGraph>()
         .init_resource::<WalkClock>()
         .init_resource::<ReduceMotion>()
-        .insert_resource(ResidentRules::shipped())
+        .insert_resource(ResidentRules::as_written())
         .add_systems(Startup, request)
         .add_systems(Update, (resolve, show).chain());
         app.finish();

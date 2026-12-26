@@ -1,13 +1,39 @@
-// The people and dogs of the city, drawn at their real size. This is the one source of how many walk,
-// how fast and how large they are: the Table's own walker sizes, heights, pace and count are its
-// sealed layout's and are not read for them.
+// The people and dogs of the city. This is the one source of how many walk, how fast and how large
+// they are: the Table's own walker sizes, heights, pace and count are its sealed layout's and are not
+// read for them. Every length and speed here is in real metres; in the city each follows from
+// `city_scale.ron`.
 (
     people: 60,      // owner: about 60 on the square and the great stair
-    pace_m_s: 1.4,   // a real walking pace
+    // A real walking pace: that of a grown person `pace_height_m` tall. Every other's is in step
+    // with their height, and a party keeps the pace of its shortest person.
+    pace_m_s: 1.4,
+    pace_height_m: 1.75,
+    // Each grown person has a height of their own, the same on every visit (owner, 26/12/2026:
+    // "people can be up to 2.3 m"): the thousandths of them in each band. No two companions are
+    // nearer in height than `apart_m`. A child and a dog are as tall as their figures.
+    heights: (
+        bands: [
+            (share_pm: 120, from_m: 1.60, to_m: 1.70),
+            (share_pm: 760, from_m: 1.70, to_m: 2.00),
+            (share_pm: 120, from_m: 2.00, to_m: 2.30),
+        ],
+        apart_m: 0.03,
+    ),
+    // The room between two who walk or stand side by side, and by how much more than the lag the
+    // rows of a party walk apart, for the file on the inside of a corner is shorter.
+    body_room: (shoulders_m: 0.05, turn_m: 0.6),
+    // A party waiting at the end of a way: how far from its middle it may stand, the least room to
+    // another party's bodies, and how far past the end its place lies.
+    berth: (reach_m: 1.5, between_parties_m: 0.3, row_m: 3.4),
+    // How near the eye somebody is drawn as their figure: somebody not yet so drawn, and somebody
+    // who is.
+    figure_range: (new_m: 250.0, kept_m: 280.0),
     // The thousandths of the people who show in each phase. The square is lively all day (owner: about 60).
     visible: (dawn_pm: 1000, work_pm: 900, commons_pm: 1000, night_pm: 200),
     // `file` is the model in assets/models/residents. `height_m` is its own vertex positions' range,
-    // soles to top. `cycle_m` is how far one cycle of its walk carries it, measured from its feet.
+    // soles to top. A grown person wears it larger or smaller in all directions alike, to their own
+    // height, and its walk and reach go with it. `cycle_m` is how far one cycle of its walk carries it,
+    // measured from its feet.
     // `reach_m` is how far to a side of its middle line its skin reaches at any key of its walk: people
     // abreast, and in a ring, keep clear by these.
     figures: [

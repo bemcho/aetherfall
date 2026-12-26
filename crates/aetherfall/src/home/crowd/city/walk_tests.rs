@@ -1,12 +1,12 @@
 //! All the residents walk the city's ways for ten minutes, on a flat map and on the installed
 //! city: always on ground, never a jump, nobody into a stranger or a companion, no two parties
-//! standing too close, and at least half of the parties on their way. The city's ways lead to no
+//! standing too close, and at least a third of the parties on their way. The city's ways lead to no
 //! plaza, so no game is played on them.
 
 use std::{collections::BTreeSet, io::Write, path::PathBuf};
 
 use super::{
-    super::{BERTH_REACH_M, Streets, distance},
+    super::{Streets, distance},
     CITY_RUNS, berths, city_streets, proven_ways,
     tests::square_map,
 };
@@ -15,15 +15,13 @@ use crate::home::{
     layout::{TableLayout, builtin_table},
     walkers::{
         figures::ResidentRules,
-        life::{Moment, Role, SHOULDER_GAP_M, StreetLife, Walker},
+        life::{Moment, Role, StreetLife, Walker},
     },
 };
 
 const STEP_S: f32 = 0.05;
 /// Ten minutes of steps.
 const STEPS: u16 = 12_000;
-/// The least room between two bodies of different parties that stand.
-const STANDING_ROOM_M: f32 = 0.3;
 /// What two f32 places may lose of a distance.
 const ROUNDING_M: f32 = 1e-3;
 /// The most the ground differs under a party that stands, in centimetres.
@@ -40,15 +38,17 @@ fn say(line: &str) {
 }
 
 fn flat_city_life(table: &TableLayout, grid: &StreetGrid, origin: [i32; 2]) -> StreetLife {
-    let streets =
-        proven_ways(grid, origin, &CITY_RUNS).expect("a flat map carries the city's ways");
-    StreetLife::on(table, streets, &ResidentRules::shipped()).expect("room for every party")
+    let residents = ResidentRules::shipped();
+    let streets = proven_ways(grid, origin, &CITY_RUNS, &residents.berth)
+        .expect("a flat map carries the city's ways");
+    StreetLife::on(table, streets, &residents).expect("room for every party")
 }
 
 /// What ten minutes showed: what broke a rule, how often two walked into each other and how busy
 /// the ways were.
-#[derive(Default)]
 struct Walk {
+    /// The rules the residents keep.
+    residents: ResidentRules,
     faults: Vec<String>,
     /// Times two people of different parties came closer than their reaches, one of them
     /// walking, and for how many steps in all.
@@ -65,14 +65,22 @@ struct Walk {
 
 impl Walk {
     fn of(mut life: StreetLife, grid: &StreetGrid) -> Self {
-        // The front row goes no faster than the pace; the outer file of a turn covers up to
-        // twice the way of the front.
-        let longest_step_m = ResidentRules::shipped().pace_m_s * 2.0 * STEP_S;
+        let residents = ResidentRules::shipped();
+        // The front row goes no faster than the fastest pace; the outer file of a turn covers up
+        // to twice the way of the front.
+        let longest_step_m = residents.fastest_pace_m_s() * 2.0 * STEP_S;
         let walkers: Vec<Walker> = life.walkers().cloned().collect();
         let parties: BTreeSet<usize> = walkers.iter().map(|w| life.party_of(w.id)).collect();
         let mut walk = Self {
+            residents,
             parties: parties.len(),
-            ..Self::default()
+            faults: Vec::new(),
+            meetings: 0,
+            meeting_samples: 0,
+            companion_samples: 0,
+            parties_on_way: 0,
+            people_walking: 0,
+            people_standing: 0,
         };
         let mut before: Vec<Moment> = Vec::new();
         let mut meeting = BTreeSet::new();
@@ -139,7 +147,8 @@ impl Walk {
                 }
                 let room_m = distance(now[a].at, now[b].at) - first.reach_m - second.reach_m;
                 let both_stand = now[a].state.speed_mps == 0.0 && now[b].state.speed_mps == 0.0;
-                let least_m = if both_stand { STANDING_ROOM_M } else { 0.0 };
+                let standing_room_m = self.residents.berth.between_parties_m;
+                let least_m = if both_stand { standing_room_m } else { 0.0 };
                 if room_m < least_m {
                     let ids = (first.id, second.id);
                     self.faults
@@ -167,7 +176,8 @@ impl Walk {
                 if life.party_of(first.id) != life.party_of(second.id) {
                     continue;
                 }
-                let least_m = first.reach_m + second.reach_m + SHOULDER_GAP_M;
+                let shoulders_m = self.residents.body_room.shoulders_m;
+                let least_m = first.reach_m + second.reach_m + shoulders_m;
                 let room_m = distance(now[a].at, now[b].at) - least_m;
                 if room_m < -ROUNDING_M {
                     let both = [(first.id, &now[a]), (second.id, &now[b])];
@@ -201,8 +211,10 @@ impl Walk {
             "{} faults, first {first:#?}; {summary}",
             self.faults.len()
         );
+        // People several times a real person's size walk as many times as fast and cross the same
+        // square sooner, while they stand as long as before: fewer are on their way at once.
         assert!(
-            mean(self.parties_on_way) * 2.0 >= self.parties as f32,
+            mean(self.parties_on_way) * 3.0 >= self.parties as f32,
             "{summary}"
         );
     }
@@ -254,7 +266,8 @@ fn installed_ways() -> Option<(TableLayout, Streets)> {
         return None;
     };
     let table = TableLayout::of_installed_city(&city).expect("the installed city's table");
-    let streets = city_streets(&table).unwrap_or_else(|error| panic!("{error}"));
+    let residents = ResidentRules::shipped();
+    let streets = city_streets(&table, &residents.berth).unwrap_or_else(|error| panic!("{error}"));
     Some((table, streets))
 }
 
@@ -276,11 +289,12 @@ fn every_place_in_the_installed_city_is_level_on_the_drawn_stair() {
     };
     let grid = table.street_grid.as_ref().expect("a city has a walk map");
     let places: Vec<_> = streets.stops.iter().filter_map(|stop| stop.berth).collect();
+    let reach_m = ResidentRules::shipped().berth.reach_m;
     for place in &places {
-        let differs_cm = berths::level_cm(grid, &streets, place.at);
+        let differs_cm = berths::level_cm(grid, &streets, place.at, reach_m);
         assert!(
             differs_cm.is_some_and(|cm| cm <= LEVEL_CM),
-            "{:?} differs by {differs_cm:?} cm within {BERTH_REACH_M} m",
+            "{:?} differs by {differs_cm:?} cm within {reach_m} m",
             place.at
         );
     }

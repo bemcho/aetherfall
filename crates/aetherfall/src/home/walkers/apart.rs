@@ -1,6 +1,8 @@
 //! Nobody walks through anybody. Before a party sets off on a trip, the trip is compared with every
 //! other party's over the time they share, and trips are planned one after the other, so the later
 //! of two compares them. A party that waits after that stands in its place, which is off every way.
+//! Its companions are compared with one another on the way too: where a short leg between two turns
+//! would close their rows up, it takes another trip.
 
 use super::{Band, Town, Trip};
 use crate::home::crowd::{Point, distance, off_path_m};
@@ -20,6 +22,8 @@ const MIN_STEP_S: f32 = 0.05;
 /// Two walkers close in at no more than this many paces: each may go twice the pace on the outside
 /// of a turn.
 const CLOSING_PACES: f32 = 4.0;
+/// What two f32 places may lose of a distance.
+const ROUNDING_M: f32 = 1e-3;
 
 /// A party on one of its trips.
 #[derive(Clone, Copy)]
@@ -48,7 +52,7 @@ pub(super) fn contact_s(town: &Town, [one, other]: [Outing; 2], from_s: f32) -> 
         .max(other.trip.departs_s)
         .max(0.0);
     let ends_s = one.trip.over_s().min(other.trip.over_s());
-    let closing_m_s = town.pace_m_s * CLOSING_PACES;
+    let closing_m_s = town.fastest_m_s * CLOSING_PACES;
     let (mut here, mut there) = (Vec::new(), Vec::new());
     let (mut next_here, mut next_there) = (Vec::new(), Vec::new());
     one.places_at(town, starts_s, &mut here);
@@ -76,6 +80,45 @@ pub(super) fn contact_s(town: &Town, [one, other]: [Outing; 2], from_s: f32) -> 
         clock_s += step_s;
     }
     contact_s
+}
+
+/// For how many seconds from `from_s` two companions are closer than they are side by side, their
+/// reaches and the room between shoulders, on the way of `outing` to its places.
+pub(super) fn companions_contact_s(town: &Town, outing: Outing, from_s: f32) -> f32 {
+    if outing.band.companions.len() < 2 {
+        return 0.0;
+    }
+    let starts_s = from_s.max(outing.trip.departs_s).max(0.0);
+    let ends_s = outing.trip.departs_s + outing.trip.closed_s;
+    let room_m = town.spacing.shoulders_m - ROUNDING_M;
+    let (mut here, mut next) = (Vec::new(), Vec::new());
+    outing.places_at(town, starts_s, &mut here);
+
+    let mut clock_s = starts_s;
+    let mut contact_s = 0.0;
+    while clock_s < ends_s {
+        let step_s = MIN_STEP_S.min(ends_s - clock_s);
+        outing.places_at(town, clock_s + step_s, &mut next);
+        if closes_up(outing.band, [&here, &next], room_m) {
+            contact_s += step_s;
+        }
+        std::mem::swap(&mut here, &mut next);
+        clock_s += step_s;
+    }
+    contact_s
+}
+
+/// Whether two companions come closer than their reaches and `room_m` while each goes straight
+/// from where it is to where it is next.
+fn closes_up(band: &Band, [here, next]: [&[Point]; 2], room_m: f32) -> bool {
+    let offset = |a: Point, b: Point| [a[0] - b[0], a[1] - b[1]];
+    let companions = &band.companions;
+    (0..companions.len()).any(|a| {
+        (a + 1..companions.len()).any(|b| {
+            let way = [offset(here[a], here[b]), offset(next[a], next[b])];
+            off_path_m(&way, [0.0, 0.0]) < companions[a].reach_m + companions[b].reach_m + room_m
+        })
+    })
 }
 
 /// The room left between the two nearest bodies; less than none when two are into each other.

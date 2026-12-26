@@ -16,6 +16,7 @@ use gt_settings::settings_closed;
 
 use super::{
     HomeScene, HomeSystems,
+    city_scale::CityScale,
     crowd::{
         HallCrew, hall_crew, hall_loop_m, hall_point, visible_walkers, walker_altitude_m,
         walking_ways,
@@ -132,8 +133,9 @@ impl WalkerAssets {
 /// clock stops with the Home clock: while paused, at an open card and behind the menus.
 pub fn add_walkers(app: &mut App) {
     actors::install(app);
-    app.init_resource::<WalkClock>()
-        .insert_resource(ResidentRules::shipped())
+    app.init_resource::<CityScale>()
+        .init_resource::<WalkClock>()
+        .insert_resource(ResidentRules::as_written())
         .add_systems(
             OnEnter(AppState::Home),
             spawn_walkers.run_if(resource_exists::<HomeGame>),
@@ -161,19 +163,30 @@ fn crowd_root() -> impl Bundle {
     (HomeScene, Crowd, Transform::IDENTITY, Visibility::Inherited)
 }
 
+/// The residents' rules in the units of `table`: the city's ways are in city units, and the old
+/// Table is drawn one unit to a real metre.
+fn residents_on(table: &TableLayout, scale: CityScale) -> ResidentRules {
+    let written = ResidentRules::as_written();
+    match table.street_grid {
+        Some(_) => written.in_city(scale),
+        None => written,
+    }
+}
+
 fn spawn_walkers(
     mut commands: Commands,
     game: Res<HomeGame>,
     look: Res<HomeLook>,
-    residents: Res<ResidentRules>,
+    scale: Res<CityScale>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let table = &look.table;
+    let residents = residents_on(table, *scale);
     let assets = WalkerAssets::new(table, &mut meshes, &mut materials);
     // Each visit starts its own walk clock, so it replays the same.
     commands.insert_resource(WalkClock::default());
-    let street_life = walking_ways(table)
+    let street_life = walking_ways(table, &residents.berth)
         .map_err(|error| format!("no ways to walk, nobody spawned: {error}"))
         .and_then(|ways| {
             StreetLife::on(table, ways, &residents)
@@ -186,6 +199,7 @@ fn spawn_walkers(
             commands.spawn(crowd_root());
             commands.remove_resource::<StreetLife>();
             commands.insert_resource(assets);
+            commands.insert_resource(residents);
             return;
         }
     };
@@ -215,6 +229,7 @@ fn spawn_walkers(
         groups,
     } = streets.headcount();
     info!("Home life: people {people} dogs {dogs} groups {groups}");
+    commands.insert_resource(residents);
     commands.insert_resource(assets);
     commands.insert_resource(streets);
 }
@@ -841,10 +856,9 @@ mod tests {
     }
 
     #[test]
-    fn every_simple_figure_is_as_tall_as_its_model_and_no_wider_than_it_is_scaled() {
+    fn every_simple_figure_is_as_tall_as_its_walker_and_no_wider_than_it_is_scaled() {
         let mut app = day_one_app();
         let world = app.world_mut();
-        let figures = world.resource::<ResidentRules>().figures.clone();
         let tops = [walker_mesh(), dog_mesh()].map(|mesh| {
             let corners = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap();
             let heights = corners.as_float3().unwrap().iter().map(|corner| corner[1]);
@@ -859,8 +873,8 @@ mod tests {
             };
             assert_eq!(transform.scale, Vec3::splat(transform.scale.y));
             let drawn_m = top * transform.scale.y;
-            let model_m = figures[walker.figure].height_m;
-            assert!((drawn_m - model_m).abs() < 1e-5, "{walker:?}: {drawn_m} m");
+            let own_m = walker.height_m;
+            assert!((drawn_m - own_m).abs() < 1e-5, "{walker:?}: {drawn_m} m");
         }
     }
 

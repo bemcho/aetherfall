@@ -4,6 +4,9 @@
 
 mod city;
 
+#[cfg(test)]
+pub(in crate::home) use city::HALF_WIDTH_M as CITY_HALF_WIDTH_M;
+
 use af_home::{
     ledger::Bench,
     time::{DayPhase, HomeTick, TICKS_PER_DAY},
@@ -28,12 +31,22 @@ const PLAZA_GATE_M: f32 = 8.0;
 /// Over how many metres beside a strip the ground rises from the deck to the strip's top.
 const KERB_RUN_M: f32 = 0.5;
 /// Points closer than this are one point.
-const SAME_POINT_M: f32 = 1e-3;
-/// How far from the middle of its berth a party may stand, the bodies included.
-pub const BERTH_REACH_M: f32 = 1.5;
+pub(in crate::home) const SAME_POINT_M: f32 = 1e-3;
 
 /// A place on the map: metres east and south.
 pub type Point = [f32; 2];
+
+/// The room a party has at a berth, in the map's metres.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BerthRoom {
+    /// How far from the middle of its berth a party may stand, the bodies included.
+    pub reach_m: f32,
+    /// The least room between the bodies of two parties that stand.
+    pub between_parties_m: f32,
+    /// How far past a lane's end a berth lies, and how far back from it the second row beside it.
+    pub row_m: f32,
+}
 
 /// Sample the walker's feet after all offsets. Only the old Table has a continuous deck.
 pub(super) fn walker_altitude_m(
@@ -109,11 +122,14 @@ pub fn visible_walkers(crowd: &Crowding, phase: DayPhase, tick_of_day: HomeTick)
     u16::try_from(shown).expect("a share of the walkers fits their count")
 }
 
-/// The ways the walkers walk. A city's are proven against its walk map; a Table without one is
-/// walked along its own lanes.
-pub(super) fn walking_ways(table: &TableLayout) -> Result<Streets, city::WaysError> {
+/// The ways the walkers walk. A city's are proven against its walk map, with places of `room` for
+/// the parties; a Table without one is walked along its own lanes.
+pub(super) fn walking_ways(
+    table: &TableLayout,
+    room: &BerthRoom,
+) -> Result<Streets, city::WaysError> {
     match table.street_grid {
-        Some(_) => city::city_streets(table),
+        Some(_) => city::city_streets(table, room),
         None => Ok(Streets::of(table)),
     }
 }
@@ -211,13 +227,14 @@ pub struct Stop {
     pub berth: Option<Berth>,
 }
 
-/// Where one party stands: beside or beyond a lane's end, off every lane.
+/// Where one party stands: beside a lane or beyond its end, off every lane.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Berth {
     /// The middle of the party's ring.
     pub at: Point,
-    /// How far before the lane's end the party turns off to it.
-    pub back_m: f32,
+    /// Where on a lane of its stop's node the party turns off to it: the node itself where the
+    /// party goes straight on.
+    pub turn: Point,
 }
 
 /// The middle line of a two-way lane between two nodes. Its sides are `half_width_m` away.

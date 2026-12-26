@@ -1,6 +1,8 @@
-//! Who the residents are drawn as, how many there are and how fast they walk, from
-//! `data/home/residents.ron`. It is the one source of these numbers: the city's table has walker
-//! numbers of its own for its sealed layout, and no resident is drawn or walked by them.
+//! Who the residents are drawn as, how many there are, how large they are and how fast they walk,
+//! from `data/home/residents.ron`. It is the one source of these numbers: the city's table has
+//! walker numbers of its own for its sealed layout, and no resident is drawn or walked by them.
+//! The file is written in real metres; `ResidentRules::in_city` takes every length and speed of it
+//! into the city's units.
 
 use std::{collections::BTreeSet, fmt};
 
@@ -8,10 +10,15 @@ use bevy::prelude::Resource;
 use serde::Deserialize;
 
 use super::life::MAX_GROUP;
-use crate::home::crowd::{Crowding, PhaseCounts};
+use crate::home::{
+    city_scale::CityScale,
+    crowd::{BerthRoom, Crowding, PhaseCounts},
+};
 
 const RESIDENTS_RON: &str = include_str!("../../../../../data/home/residents.ron");
 const WHOLE_PM: u16 = 1_000;
+/// What two f32 heights may lose of the room between them.
+const ROUNDING_M: f32 = 1e-4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 pub enum Kind {
@@ -49,14 +56,93 @@ pub struct Figure {
     pub reach_m: f32,
 }
 
+/// A part of the grown people and how tall they are.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeightBand {
+    /// Thousandths of the grown people.
+    pub share_pm: u16,
+    pub from_m: f32,
+    pub to_m: f32,
+}
+
+/// How tall the grown people are.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Heights {
+    pub bands: Vec<HeightBand>,
+    /// The least by which the heights of two grown companions differ.
+    pub apart_m: f32,
+}
+
+impl Heights {
+    pub fn shortest_m(&self) -> f32 {
+        let from_m = self.bands.iter().map(|band| band.from_m);
+        from_m.fold(f32::INFINITY, f32::min)
+    }
+
+    pub fn tallest_m(&self) -> f32 {
+        let to_m = self.bands.iter().map(|band| band.to_m);
+        to_m.fold(0.0, f32::max)
+    }
+
+    /// The height nearest to `drawn_m`, in steps of `apart_m` to either side of it, that differs
+    /// by `apart_m` from every one in `beside_m`: the heights of at most a party's other people.
+    pub fn clear_of(&self, drawn_m: f32, beside_m: &[f32]) -> f32 {
+        let within = self.shortest_m()..=self.tallest_m();
+        let is_free = |height_m: &f32| {
+            let is_apart = |&other_m: &f32| (height_m - other_m).abs() >= self.apart_m - ROUNDING_M;
+            within.contains(height_m) && beside_m.iter().all(is_apart)
+        };
+        let steps = ((self.tallest_m() - self.shortest_m()) / self.apart_m).ceil() as u16;
+        (0..=steps)
+            .flat_map(|step| {
+                let off_m = f32::from(step) * self.apart_m;
+                [drawn_m + off_m, drawn_m - off_m]
+            })
+            .find(is_free)
+            .expect("residents.ron's spread is checked to hold a party's heights")
+    }
+}
+
+/// The room bodies keep beside each other.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BodyRoom {
+    /// Between two that stand or walk side by side.
+    pub shoulders_m: f32,
+    /// How much farther apart than the lag asks for the rows that a party keeps walk: at a corner
+    /// the file on the inside is shorter than the middle line, so rows close up there.
+    pub turn_m: f32,
+}
+
+/// How near the eye a walker is drawn as its figure.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FigureRange {
+    /// Somebody not yet drawn so.
+    pub new_m: f32,
+    /// Somebody who is.
+    pub kept_m: f32,
+}
+
 #[derive(Resource, Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResidentRules {
     pub people: u16,
+    /// The pace of a person `pace_height_m` tall.
     pub pace_m_s: f32,
+    pub pace_height_m: f32,
     /// The thousandths of the people who show in each phase.
     pub visible: PhaseCounts,
+    pub heights: Heights,
+    pub body_room: BodyRoom,
+    pub berth: BerthRoom,
+    pub figure_range: FigureRange,
     pub figures: Vec<Figure>,
+    /// None as the file is written, in real metres.
+    #[serde(skip)]
+    pub(super) scale: Option<CityScale>,
 }
 
 #[derive(Debug)]
@@ -64,6 +150,8 @@ pub enum ResidentRulesError {
     Syntax(ron::error::SpannedError),
     Nobody,
     Pace(f32),
+    Heights,
+    Room,
     Share(u16),
     Size { file: String },
     TwiceListed { file: String },
@@ -75,7 +163,17 @@ impl fmt::Display for ResidentRulesError {
         match self {
             Self::Syntax(error) => write!(f, "{error}"),
             Self::Nobody => write!(f, "people must be more than 0"),
-            Self::Pace(pace_m_s) => write!(f, "pace_m_s must be more than 0, not {pace_m_s}"),
+            Self::Pace(pace_m_s) => write!(
+                f,
+                "pace_m_s and pace_height_m must be more than 0, with pace_m_s {pace_m_s}"
+            ),
+            Self::Heights => write!(
+                f,
+                "the heights bands must add up to {WHOLE_PM} thousandths, each from a length up to \
+                 a longer one, and span {} times apart_m",
+                2 * MAX_GROUP
+            ),
+            Self::Room => write!(f, "body_room, berth and figure_range must be lengths"),
             Self::Share(share_pm) => write!(f, "a visible share of {share_pm} is over {WHOLE_PM}"),
             Self::Size { file } => {
                 write!(
@@ -97,20 +195,77 @@ impl ResidentRules {
     pub fn parse(text: &str) -> Result<Self, ResidentRulesError> {
         let rules: Self = ron::from_str(text).map_err(ResidentRulesError::Syntax)?;
         rules.check_the_crowd()?;
+        rules.check_the_heights()?;
+        rules.check_the_room()?;
         rules.check_the_figures()?;
         Ok(rules)
     }
 
-    /// The rules the game is built with. Their test reads them, so a fault never ships.
-    pub fn shipped() -> Self {
+    /// The rules the game is built with, as written: in real metres, which are the old Table's own.
+    /// Their test reads them, so a fault never ships.
+    pub fn as_written() -> Self {
         Self::parse(RESIDENTS_RON).unwrap_or_else(|error| panic!("residents.ron: {error}"))
+    }
+
+    /// The rules the city's residents live by.
+    #[cfg(test)]
+    pub fn shipped() -> Self {
+        Self::as_written().in_city(CityScale::shipped())
+    }
+
+    /// These rules as written, with every length and speed taken into the units of a city of
+    /// `scale`. From then on every `_m` of them is in the map's metres.
+    pub fn in_city(mut self, scale: CityScale) -> Self {
+        debug_assert!(self.scale.is_none(), "rules are taken into a city once");
+        let bands = self.heights.bands.iter_mut();
+        let figures = self.figures.iter_mut();
+        let lengths = [
+            &mut self.pace_m_s,
+            &mut self.pace_height_m,
+            &mut self.heights.apart_m,
+            &mut self.body_room.shoulders_m,
+            &mut self.body_room.turn_m,
+            &mut self.berth.reach_m,
+            &mut self.berth.between_parties_m,
+            &mut self.berth.row_m,
+            &mut self.figure_range.new_m,
+            &mut self.figure_range.kept_m,
+        ];
+        lengths
+            .into_iter()
+            .chain(bands.flat_map(|band| [&mut band.from_m, &mut band.to_m]))
+            .chain(figures.flat_map(|figure| {
+                [
+                    &mut figure.height_m,
+                    &mut figure.cycle_m,
+                    &mut figure.reach_m,
+                ]
+            }))
+            .for_each(|length_m| *length_m = scale.metres(*length_m));
+        self.scale = Some(scale);
+        self
+    }
+
+    /// `real_m` real metres in the map's metres of these rules.
+    pub fn metres(&self, real_m: f32) -> f32 {
+        self.scale.map_or(real_m, |scale| scale.metres(real_m))
+    }
+
+    /// The pace of a person `height_m` tall.
+    pub fn pace_of_m_s(&self, height_m: f32) -> f32 {
+        self.pace_m_s * height_m / self.pace_height_m
+    }
+
+    /// No resident walks faster.
+    pub fn fastest_pace_m_s(&self) -> f32 {
+        self.pace_of_m_s(self.heights.tallest_m())
     }
 
     fn check_the_crowd(&self) -> Result<(), ResidentRulesError> {
         if self.people == 0 {
             return Err(ResidentRulesError::Nobody);
         }
-        if !is_a_length(self.pace_m_s) {
+        if !is_a_length(self.pace_m_s) || !is_a_length(self.pace_height_m) {
             return Err(ResidentRulesError::Pace(self.pace_m_s));
         }
         let PhaseCounts {
@@ -125,6 +280,49 @@ impl ResidentRules {
         {
             Some(share_pm) => Err(ResidentRulesError::Share(share_pm)),
             None => Ok(()),
+        }
+    }
+
+    fn check_the_heights(&self) -> Result<(), ResidentRulesError> {
+        let Heights { bands, apart_m } = &self.heights;
+        let shares: u32 = bands.iter().map(|band| u32::from(band.share_pm)).sum();
+        let are_spans = bands
+            .iter()
+            .all(|band| is_a_length(band.from_m) && is_a_length(band.to_m - band.from_m));
+        // Room for a party: each companion can rule out two steps of the search for a free height.
+        let spread_m = self.heights.tallest_m() - self.heights.shortest_m();
+        let holds_a_party = is_a_length(*apart_m) && spread_m >= *apart_m * (2 * MAX_GROUP) as f32;
+        if shares == u32::from(WHOLE_PM) && are_spans && holds_a_party {
+            Ok(())
+        } else {
+            Err(ResidentRulesError::Heights)
+        }
+    }
+
+    fn check_the_room(&self) -> Result<(), ResidentRulesError> {
+        let BodyRoom {
+            shoulders_m,
+            turn_m,
+        } = self.body_room;
+        let BerthRoom {
+            reach_m,
+            between_parties_m,
+            row_m,
+        } = self.berth;
+        let FigureRange { new_m, kept_m } = self.figure_range;
+        let lengths_m = [
+            shoulders_m,
+            turn_m,
+            reach_m,
+            between_parties_m,
+            row_m,
+            new_m,
+            kept_m,
+        ];
+        if lengths_m.into_iter().all(is_a_length) {
+            Ok(())
+        } else {
+            Err(ResidentRulesError::Room)
         }
     }
 
@@ -256,7 +454,7 @@ mod tests {
 
     #[test]
     fn sixty_people_walk_at_a_real_pace_as_twelve_adults_a_child_and_two_dogs() {
-        let rules = ResidentRules::shipped();
+        let rules = ResidentRules::as_written();
         assert_eq!(rules.people, 60);
         assert!((rules.pace_m_s - 1.4).abs() < 1e-6);
         let files = |kind| -> Vec<&str> {
@@ -276,7 +474,7 @@ mod tests {
 
     #[test]
     fn every_figure_has_the_height_of_its_own_model() {
-        for figure in ResidentRules::shipped().figures {
+        for figure in ResidentRules::as_written().figures {
             let height_m = model_height_m(&model(&figure.file));
             assert!(
                 (height_m - f64::from(figure.height_m)).abs() < 1e-3,
@@ -289,7 +487,7 @@ mod tests {
 
     #[test]
     fn every_figure_reaches_as_far_to_a_side_as_its_model_does_while_it_walks() {
-        for figure in ResidentRules::shipped().figures {
+        for figure in ResidentRules::as_written().figures {
             let reach_m = walking_reach_m(&figure.file);
             assert!(
                 (reach_m - figure.reach_m).abs() < 1e-3,
@@ -302,7 +500,7 @@ mod tests {
 
     #[test]
     fn every_model_holds_the_clips_it_plays_at_the_lengths_they_are_played_at() {
-        for figure in ResidentRules::shipped().figures {
+        for figure in ResidentRules::as_written().figures {
             let model = model(&figure.file);
             assert!(!entries(&model["skins"]).is_empty(), "{}", figure.file);
             let count = if figure.kind == Kind::Dog { 3 } else { 7 };
@@ -319,7 +517,7 @@ mod tests {
 
     #[test]
     fn a_figure_is_of_the_kind_asked_for_and_one_nobody_beside_wears() {
-        let rules = ResidentRules::shipped();
+        let rules = ResidentRules::as_written();
         for kind in Kind::ALL {
             let mut worn = Vec::new();
             for draw in 0..rules.of_kind(kind).count() {
@@ -333,6 +531,45 @@ mod tests {
     }
 
     #[test]
+    fn in_a_city_every_length_and_speed_follows_the_declared_number_and_shares_and_counts_do_not() {
+        let scale = CityScale::shipped();
+        let written = ResidentRules::as_written();
+        let city = written.clone().in_city(scale);
+        let follows = |of_city: f32, of_file: f32| (of_city - scale.metres(of_file)).abs() < 1e-4;
+        assert!(follows(city.pace_m_s, written.pace_m_s));
+        assert!(follows(
+            city.heights.tallest_m(),
+            written.heights.tallest_m()
+        ));
+        assert!(follows(city.berth.reach_m, written.berth.reach_m));
+        assert!(follows(
+            city.body_room.shoulders_m,
+            written.body_room.shoulders_m
+        ));
+        assert!(follows(city.figure_range.new_m, written.figure_range.new_m));
+        for (of_city, of_file) in city.figures.iter().zip(&written.figures) {
+            assert!(follows(of_city.height_m, of_file.height_m));
+            assert!(follows(of_city.cycle_m, of_file.cycle_m));
+            assert!(follows(of_city.reach_m, of_file.reach_m));
+        }
+        assert_eq!(city.people, written.people);
+        assert_eq!(city.metres(1.0), scale.metres(1.0));
+        assert_eq!(written.metres(1.0), 1.0);
+    }
+
+    #[test]
+    fn a_taken_height_is_passed_over_to_the_nearest_free_step_within_the_spread() {
+        let heights = ResidentRules::as_written().heights;
+        let apart_m = heights.apart_m;
+        let near = |found_m: f32, meant_m: f32| (found_m - meant_m).abs() < 1e-4;
+        assert!(near(heights.clear_of(1.80, &[]), 1.80));
+        assert!(near(heights.clear_of(1.80, &[1.81]), 1.80 - apart_m));
+        let tallest_m = heights.tallest_m();
+        let below_m = heights.clear_of(tallest_m, &[tallest_m]);
+        assert!(near(below_m, tallest_m - apart_m), "{below_m}");
+    }
+
+    #[test]
     fn faulty_rules_are_refused_with_their_fault() {
         let refused = |from: &str, to: &str| {
             assert!(RESIDENTS_RON.contains(from), "{from}");
@@ -342,7 +579,13 @@ mod tests {
         };
         assert!(refused("people: 60", "people: 0").contains("people"));
         assert!(refused("pace_m_s: 1.4", "pace_m_s: 0.0").contains("pace_m_s"));
+        assert!(refused("pace_height_m: 1.75", "pace_height_m: 0.0").contains("pace_height_m"));
         assert!(refused("work_pm: 900", "work_pm: 1001").contains("1001"));
+        assert!(refused("share_pm: 760", "share_pm: 700").contains("heights"));
+        assert!(refused("to_m: 2.30", "to_m: 1.90").contains("heights"));
+        assert!(refused("apart_m: 0.03", "apart_m: 0.3").contains("heights"));
+        assert!(refused("shoulders_m: 0.05", "shoulders_m: 0.0").contains("body_room"));
+        assert!(refused("reach_m: 1.5", "reach_m: -1.0").contains("berth"));
         assert!(refused("cycle_m: 0.58", "cycle_m: 0.0").contains("f01"));
         assert!(refused("height_m: 1.6785", "height_m: -1.0").contains("f01"));
         assert!(refused("reach_m: 0.2786", "reach_m: 0.0").contains("f01"));
