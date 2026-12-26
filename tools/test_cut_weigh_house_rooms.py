@@ -193,6 +193,29 @@ class Rooms(unittest.TestCase):
             digest, name = line.split("  ")
             self.assertEqual(digest, hashlib.sha256((self.city / name).read_bytes()).hexdigest(), name)
 
+    def test_the_gardens_own_copy_of_a_part_is_grouped_and_names_the_new_city(self):
+        model = house_model({"Travertine": [upright(0, 60, -20), upright(0, 60, 5)]})
+        self.install(model)
+        gardens = self.city.with_name("gardens")
+        own = gardens / "replacements/detail/weigh-house.glb"
+        own.parent.mkdir(parents=True)
+        own.write_bytes(model)
+        old = hashlib.sha256((self.city / RC_REGISTER).read_bytes()).hexdigest()
+        (gardens / "garden-layout.json").write_text(json.dumps(dict(city=old, shadows=dict(city=old))))
+        names = ["garden-layout.json", "replacements/detail/weigh-house.glb"]
+        (gardens / "SHA256SUMS").write_text("".join(f"{'0' * 64}  {name}\n" for name in names))
+
+        rooms.main([str(self.city), str(self.walking), "--part", "weigh-house"])
+
+        doc, _ = glb_chunks(own.read_bytes(), own.name)
+        self.assertEqual([node["name"] for node in doc["nodes"]], ["house", "house | behind the gate"])
+        new = hashlib.sha256((self.city / RC_REGISTER).read_bytes()).hexdigest()
+        layout = json.loads((gardens / "garden-layout.json").read_text())
+        self.assertEqual((layout["city"], layout["shadows"]["city"]), (new, new))
+        for line in (gardens / "SHA256SUMS").read_text().splitlines():
+            digest, name = line.split("  ")
+            self.assertEqual(digest, hashlib.sha256((gardens / name).read_bytes()).hexdigest(), name)
+
     def test_a_second_run_is_refused_and_changes_nothing(self):
         path = self.install(house_model({"Travertine": [upright(0, 60, -20), upright(0, 60, 5)]}))
         rooms.main([str(self.city), str(self.walking), "--part", "weigh-house"])

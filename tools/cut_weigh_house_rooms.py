@@ -6,7 +6,8 @@
 No face is cut and none is lost: whole triangles go into nodes of their own, with their corners to
 the bit, so the house looks the same from outside. `PART | behind the gate` is what stands in the
 hall behind the glass, `PART | in the rooms` what stands in the stair and the upper rooms.
-CITY_COPY is a private copy. Its files may be hard links: each is written new.
+CITY_COPY is a private copy. Its files may be hard links: each is written new. The gardens beside it
+draw some parts from files of their own: those are grouped too.
 """
 
 import argparse
@@ -37,6 +38,8 @@ TALLEST_ROOM = 32.0
 INTO_THE_WALL = 0.05
 GLASS_SOUTH = -9.2
 HALL_NORTH = -39.2
+GARDENS = "gardens"
+GARDEN_LAYOUT = "garden-layout.json"
 BEHIND_THE_GATE = " | behind the gate"
 IN_THE_ROOMS = " | in the rooms"
 WIDTHS = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
@@ -240,8 +243,11 @@ def write_new(path, raw):
 
 
 def renew_books(city, files):
-    """The placement, the register and the sums name the new `files` (path in the city: bytes)."""
+    """The placement, the register and the sums name the new `files` (path in the city: bytes).
+
+    Returns the old and the new digest of the register, which names the city."""
     digests = {name: hashlib.sha256(raw).hexdigest() for name, raw in files.items()}
+    before = hashlib.sha256(load(city / RC_REGISTER)).hexdigest()
     for book in (PLACEMENT, RC_REGISTER):
         rows = decode(load(city / book))
         for part in rows["parts"]:
@@ -251,9 +257,42 @@ def renew_books(city, files):
         raw = (json.dumps(rows, indent=2) + "\n").encode()
         write_new(city / book, raw)
         digests[book] = hashlib.sha256(raw).hexdigest()
-    lines = (city / SUMS).read_text().splitlines()
+    renew_sums(city, digests)
+    return before, digests[RC_REGISTER]
+
+
+def renew_sums(folder, digests):
+    lines = (folder / SUMS).read_text().splitlines()
     renewed = [f"{digests.get(name, digest)}  {name}" for digest, name in (line.split("  ", 1) for line in lines)]
-    write_new(city / SUMS, ("\n".join(renewed) + "\n").encode())
+    write_new(folder / SUMS, ("\n".join(renewed) + "\n").encode())
+
+
+def group_files(folder, names, translations, rooms):
+    """The new bytes of each file of `folder` (part: path) that has stone in the rooms."""
+    files = {}
+    for part, name in names.items():
+        new, moved = regroup(load(folder / name), name, translations[part], rooms)
+        if moved:
+            files[name] = new
+        for (group, material), count in sorted(moved.items()):
+            print(f"{name}{group}: {count} of {material}")
+    return files
+
+
+def layout_of(gardens, city):
+    """The gardens' layout, which has to go with this city."""
+    layout = (gardens / GARDEN_LAYOUT).read_bytes()
+    register = hashlib.sha256(load(city / RC_REGISTER)).hexdigest()
+    require(register.encode() in layout, "the gardens belong to another city")
+    return layout
+
+
+def renew_gardens(gardens, files, layout, old_city, new_city):
+    """The gardens hold the new `files`, and their `layout` names the city's new register."""
+    files = {**files, GARDEN_LAYOUT: layout.replace(old_city.encode(), new_city.encode())}
+    for name, raw in files.items():
+        write_new(gardens / name, raw)
+    renew_sums(gardens, {name: hashlib.sha256(raw).hexdigest() for name, raw in files.items()})
 
 
 def main(argv=None):
@@ -267,18 +306,20 @@ def main(argv=None):
             f"{city} is an installed city: work on a copy")
     rooms = walked_rooms(load(args.walking))
     rows = {part["id"]: part for part in decode(load(city / PLACEMENT))["parts"]}
-    files = {}
-    for part in args.part or PARTS:
-        name = "modules/detail/" + Path(rows[part]["detail"]["file"]).name
-        old = load(city / name)
-        new, moved = regroup(old, name, np.array(rows[part]["translation"], float), rooms)
-        if moved:
-            files[name] = new
-        for (group, material), count in sorted(moved.items()):
-            print(f"{part}{group}: {count} of {material}")
+    parts = args.part or PARTS
+    places = {part: np.array(rows[part]["translation"], float) for part in parts}
+    files = group_files(city, {part: "modules/detail/" + Path(rows[part]["detail"]["file"]).name
+                               for part in parts}, places, rooms)
+    gardens = city.with_name(GARDENS)
+    own = {part: f"replacements/detail/{part}.glb" for part in parts}
+    own = {part: name for part, name in own.items() if (gardens / name).is_file()}
+    garden_files = group_files(gardens, own, places, rooms)
+    layout = layout_of(gardens, city) if gardens.is_dir() else None
     for name, raw in files.items():
         write_new(city / name, raw)
-    renew_books(city, files)
+    registers = renew_books(city, files)
+    if layout:
+        renew_gardens(gardens, garden_files, layout, *registers)
 
 
 if __name__ == "__main__":
