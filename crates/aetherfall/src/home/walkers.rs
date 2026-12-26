@@ -778,8 +778,8 @@ mod tests {
     fn the_shown_people_ramp_from_dawns_count_to_works() {
         let mut app = day_one_app();
         set_speed(&mut app, HomeSpeed::One);
-        // Dawn shows all 60, Work 400 thousandths of them.
-        for (tick, people) in [(59, 60), (60, 60), (70, 42), (80, 24)] {
+        // Dawn shows all 60, Work 900 thousandths of them.
+        for (tick, people) in [(59, 60), (60, 60), (70, 57), (80, 54)] {
             reach_tick(&mut app, tick);
             assert_eq!(shown_people(&mut app), people, "at tick {tick}");
         }

@@ -318,7 +318,7 @@ mod tests {
         };
         assert!(refused("people: 60", "people: 0").contains("people"));
         assert!(refused("pace_m_s: 1.4", "pace_m_s: 0.0").contains("pace_m_s"));
-        assert!(refused("work_pm: 400", "work_pm: 1001").contains("1001"));
+        assert!(refused("work_pm: 900", "work_pm: 1001").contains("1001"));
         assert!(refused("cycle_m: 0.58", "cycle_m: 0.0").contains("f01"));
         assert!(refused("height_m: 1.6785", "height_m: -1.0").contains("f01"));
         assert!(refused("\"f02\"", "\"f01\"").contains("twice"));

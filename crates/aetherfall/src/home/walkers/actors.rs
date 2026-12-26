@@ -27,7 +27,8 @@ use super::{
     life::{Activity, LifeState, Role, Side, Talk, Walker},
 };
 
-const MAX_RIGS: usize = 48;
+/// Room for all the city's residents and their dogs, so that nobody close by stays a simple figure.
+const MAX_RIGS: usize = 80;
 // The dog only has the first three clips. Direction is the companion's side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Clip {

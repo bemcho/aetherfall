@@ -4,8 +4,8 @@
 (
     people: 60,      // owner: about 60 on the square and the great stair
     pace_m_s: 1.4,   // a real walking pace
-    // The thousandths of the people who show in each phase (V2 L1529; the shares are the Table's).
-    visible: (dawn_pm: 1000, work_pm: 400, commons_pm: 1000, night_pm: 200),
+    // The thousandths of the people who show in each phase. The square is lively all day (owner: about 60).
+    visible: (dawn_pm: 1000, work_pm: 900, commons_pm: 1000, night_pm: 200),
     // `file` is the model in assets/models/residents. `height_m` is its own vertex positions' range,
     // soles to top. `cycle_m` is how far one cycle of its walk carries it, measured from its feet.
     figures: [
