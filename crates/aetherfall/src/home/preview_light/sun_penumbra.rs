@@ -585,6 +585,7 @@ mod tests {
                 "far_thrower_in_sight",
                 "light_over_disc",
                 "light_past_near_throwers",
+                "sight_past_far_throwers",
             ] {
                 assert!(wgsl.contains(function), "no {function} for {material:?}");
             }
