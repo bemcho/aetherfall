@@ -274,7 +274,7 @@ stores it as `game.tooltips`.
 **Settings → Audio → Nature** adjusts Rock City’s wildlife and water in Home
 and the city preview. Move closer to a tree, flower bed, pond or the canal
 to hear its sounds. Birds and insects follow the hour and the weather. The
-clock can stand still while they call. **Pause → Sound credits** lists the
+clock can stand still while they call. **Pause → Credits** lists the
 recordists and licences. Select a row for its source and edits.
 The [audio sources](assets/audio/SOURCES.md#nature-in-rock-city) include links
 for all 20 recordings.

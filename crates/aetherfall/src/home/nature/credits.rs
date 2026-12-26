@@ -27,8 +27,8 @@ pub(crate) fn add(app: &mut App) {
 pub(crate) fn open(mut commands: Commands, look: Res<HomeLook>, defaults: Res<DialogDefaults>) {
     type Recording = (String, String, String, String, String, String);
     let records: Vec<Recording> =
-        ron::from_str(include_str!("../../../../../data/home/sound_credits.ron"))
-            .expect("the embedded sound credits");
+        ron::from_str(include_str!("../../../../../data/home/credits.ron"))
+            .expect("the embedded credits");
     let recordings: Vec<_> = records
         .into_iter()
         .map(

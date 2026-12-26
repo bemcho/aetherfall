@@ -216,7 +216,7 @@ pub(super) fn greenhouse_folder(city: &Path) -> PathBuf {
 }
 
 /// The SHA-256 of the installed city's part register, which names the city a release fits.
-pub(super) const fn installed_register_digest() -> &'static str {
+pub(in crate::home) const fn installed_register_digest() -> &'static str {
     INSTALLED.art.register_pin
 }
 

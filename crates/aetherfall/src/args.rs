@@ -15,7 +15,8 @@ const MOCK_BOARDS: std::ops::RangeInclusive<u8> = 1..=11;
 const SLOW_BELOW_FPS: std::ops::RangeInclusive<u32> = 5..=240;
 const DEFAULT_SLOW_BELOW_FPS: u32 = 25;
 /// The flags that ask for live Home, and so cannot stand beside `--rock-city`.
-const HOME_FLAGS: [&str; 9] = [
+const HOME_FLAGS: [&str; 10] = [
+    "--walk-trial",
     "--home",
     "--new-city",
     "--new",
@@ -74,6 +75,7 @@ pub struct Flags {
     /// `--rock-city`, temporary: opens the Rock City preview, which a plain launch opened until
     /// 2026-12-17. The owner's playtests and the walks and tests about the preview still need it.
     pub rock_city: bool,
+    pub walk_trial: bool,
     pub home_new: bool,
     pub home_save: Option<PathBuf>,
     pub home_debug: bool,
@@ -187,6 +189,7 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
         fade_rock: false,
         mock_board: None,
         rock_city: false,
+        walk_trial: false,
         home_new: false,
         home_save: None,
         home_debug: false,
@@ -208,6 +211,7 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
     let mut home = false;
     let mut continue_given = false;
     let mut home_conflict = None;
+    let mut trial_battle_flag = false;
     let mut rock_city_conflict = None;
     let mut args = args.iter().map(String::as_str);
     while let Some(flag) = args.next() {
@@ -230,6 +234,14 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
             }
             flag if flag.starts_with("--new-city=") => {
                 return Err("--new-city takes no value".into());
+            }
+            "--walk-trial" => {
+                flags.walk_trial = true;
+                home = true;
+                continue;
+            }
+            flag if flag.starts_with("--walk-trial=") => {
+                return Err("--walk-trial takes no value".into());
             }
             "--rock-city" => {
                 flags.rock_city = true;
@@ -404,12 +416,22 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
             home_conflict.get_or_insert(flag);
         }
         rock_city_conflict.get_or_insert(flag);
+        trial_battle_flag |= !matches!(flag, "--data" | "--trace-frames");
         flags.battle_requested = true;
     }
     if flags.rock_city
         && let Some(flag) = rock_city_conflict
     {
         return Err(format!("--rock-city cannot be combined with {flag}"));
+    }
+    if flags.walk_trial
+        && (flags.bot
+            || flags.paused_start
+            || flags.mock_board.is_some()
+            || flags.home_replay.is_some()
+            || trial_battle_flag)
+    {
+        return Err("--walk-trial requires live Home without battle flags".into());
     }
     if flags.home_replay.is_some() {
         if continue_given {

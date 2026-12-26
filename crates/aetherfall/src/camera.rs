@@ -316,6 +316,7 @@ pub(crate) fn add_camera(app: &mut App, no_edge_pan: bool) {
     .configure_sets(
         PostUpdate,
         OrbitCameraSystems
+            .run_if(not(crate::home::on_foot::walking))
             .run_if(pause_closed)
             .run_if(settings_closed())
             .run_if(not(any_with_component::<Dialog>))

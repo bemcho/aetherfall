@@ -12,8 +12,8 @@ use crate::{
     Action, AppState,
     driver::{BattlePace, Match},
     home::{
-        SaveOffer, SlotList, driver::HomeLook, nature::credits, no_news_panel, open_slot_window,
-        saves_on_offer, text::HomeText, travel::Weighing,
+        SaveOffer, SlotList, driver::HomeLook, nature::credits, no_news_panel, on_foot::OnFoot,
+        open_slot_window, saves_on_offer, text::HomeText, travel::Weighing,
     },
     text,
     ui_feedback::settings_closed_at_frame_start,
@@ -139,6 +139,7 @@ fn open_pause(
 fn spawn_menu(
     In(offer): In<SaveOffer>,
     weighing: Option<Res<Weighing>>,
+    walk: Option<Res<OnFoot>>,
     look: Res<HomeLook>,
     defaults: Res<DialogDefaults>,
     mut commands: Commands,
@@ -150,6 +151,9 @@ fn spawn_menu(
         })
         .into();
     game_rows.push(DialogRow::new(look.text.line("nature.credits")));
+    if walk.is_some() {
+        game_rows.push(DialogRow::new("Leave walk"));
+    }
     let styles = weighing.map(|_| {
         game_rows.push(surrender_row(&look.text));
         safe_answer_first(&defaults.0)
@@ -208,13 +212,13 @@ fn set_settings_available(In(available): In<bool>, mut menus: Query<(&PauseMenu,
     }
 }
 
-fn act_on_pause(
+pub(crate) fn act_on_pause(
+    mut walk: Option<ResMut<OnFoot>>,
     mut actions: MessageReader<PauseMenuAction>,
     menus: Query<(), With<PauseMenu>>,
     mut next: ResMut<NextState<MatchPhase>>,
     mut exits: MessageWriter<AppExit>,
-    mut battle: ResMut<Match>,
-    mut pace: ResMut<BattlePace>,
+    (mut battle, mut pace): (ResMut<Match>, ResMut<BattlePace>),
     mut commands: Commands,
 ) {
     for action in actions.read().filter(|action| menus.contains(action.menu)) {
@@ -228,10 +232,14 @@ fn act_on_pause(
                 commands.run_system_cached(credits::open);
             }
             PauseAction::GameRow(SURRENDER_ROW) => {
-                battle.outbox.push(af_sim::Action::Surrender);
-                // It ends the battle, so it cannot wait in a pause as an order does.
-                if pace.is_paused() {
-                    pace.run_at(HomeSpeed::One);
+                if let Some(person) = walk.as_deref_mut() {
+                    person.leave = true;
+                } else {
+                    battle.outbox.push(af_sim::Action::Surrender);
+                    // Surrender ends the battle, so it cannot wait in a paused order queue.
+                    if pace.is_paused() {
+                        pace.run_at(HomeSpeed::One);
+                    }
                 }
                 next.set(MatchPhase::Running);
             }

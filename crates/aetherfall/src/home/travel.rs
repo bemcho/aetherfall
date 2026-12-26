@@ -800,7 +800,7 @@ mod tests {
                 ("Resume", true),
                 ("Save game", false),
                 ("Load game", false),
-                ("Sound credits", true),
+                ("Credits", true),
                 ("Surrender", true),
                 ("Settings", true),
                 ("Quit", true),
