@@ -2,7 +2,7 @@
 //! that show them live.
 
 use super::{
-    Extent, HomeScene, HomeSystems, LiveLabel, ShownHouse,
+    HomeScene, HomeSystems, LiveLabel, ShownHouse,
     driver::{HomeGame, HomeLook},
     hud_format::whole_aether,
     layout::{Place, TableLayout},
@@ -544,6 +544,7 @@ mod tests {
     use bevy::world_serialization::WorldAsset;
 
     use crate::home::{
+        Extent,
         cards::card_homes::quiet_say_sim,
         driver::HomePack,
         home_app_mounting,
