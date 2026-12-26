@@ -129,8 +129,9 @@ impl Eye {
         let city = ease((self.arm_m - 3.) / 5.);
         let low = (-80. + 92. * city).to_radians();
         let high = (80. + 6. * city).to_radians();
+        let seen = self.pitch().clamp(low, high);
         self.way.pitch = self.way.pitch.clamp(low, high);
-        self.aside.pitch = self.pitch().clamp(low, high) - self.way.pitch;
+        self.aside.pitch = seen - self.way.pitch;
     }
 
     fn position(
@@ -395,14 +396,30 @@ mod tests {
 
     #[test]
     fn the_wheel_during_a_look_aside_does_not_hold_the_eye_there() {
-        for (pitch, first, then) in [(0., 0., -5.), (-60., 12., -20.), (86., -30., 40.)] {
+        for (first, pitch, then, back_at) in [(0., 0., -5., 12.), (-30., 86., 40., 80.)] {
             let mut eye = Eye::behind(0.);
             eye.zoom(first, 500.);
             eye.way.pitch = f32::to_radians(pitch);
-            eye.look_aside(Vec2::new(300., -100.));
+            eye.look_aside(Vec2::X * 300.);
             eye.zoom(then, 500.);
-            come_back(&mut eye);
-            assert_eq!((eye.yaw(), eye.pitch()), (0., eye.way.pitch));
+            for _ in 0..60 {
+                eye.zoom(0., 500.);
+                eye.look_ahead_again(0.05, false);
+                eye.turn(Vec2::ZERO);
+            }
+            assert_eq!(eye.yaw(), 0.);
+            assert!((eye.pitch().to_degrees() - back_at).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn the_wheel_does_not_nod_an_eye_that_looks_aside() {
+        let mut eye = Eye::behind(0.);
+        eye.way.pitch = 0.;
+        eye.look_aside(Vec2::Y * 30_f32.to_radians() / TURN_PER_PIXEL);
+        for _ in 0..5 {
+            eye.zoom(-1., 500.);
+            assert!((eye.pitch().to_degrees() - 30.).abs() < 1e-3);
         }
     }
 
