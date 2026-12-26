@@ -329,3 +329,74 @@ fn the_figure_loader_accepts_both_the_original_and_packed_maps() {
         );
     }
 }
+
+#[test]
+fn the_walk_button_arms_a_mark_and_right_click_cancels_it() {
+    let scratch = Scratch::new("foot-mark");
+    let (mut app, _) = trial(&scratch);
+    app.update();
+    let world = app.world_mut();
+    let entity = world
+        .query_filtered::<Entity, With<WalkButton>>()
+        .single(world)
+        .unwrap();
+    world.trigger(Activate { entity });
+    app.update();
+    let mark = app.world().resource::<Trial>().mark.unwrap();
+    assert_eq!(
+        *app.world().get::<Visibility>(mark).unwrap(),
+        Visibility::Visible
+    );
+    mouse(&mut app, MouseButton::Right, Pressed);
+    app.update();
+    assert!(app.world().get_entity(mark).is_err());
+    assert!(!app.world().contains_resource::<OnFoot>());
+}
+
+#[test]
+fn leave_walk_in_pause_restores_the_city() {
+    use gt_settings::{PauseAction, PauseMenu, PauseMenuAction};
+    let scratch = Scratch::new("foot-leave");
+    let (mut app, win) = trial(&scratch);
+    let saved = view(&mut app).0;
+    let figure = begin(&mut app);
+    tap(&mut app, KeyCode::Escape);
+    let world = app.world_mut();
+    let (menu, dialog) = world
+        .query_filtered::<(Entity, &Dialog), With<PauseMenu>>()
+        .single(world)
+        .unwrap();
+    let row = dialog
+        .rows
+        .iter()
+        .position(|row| row.name == "Leave walk")
+        .unwrap();
+    world.write_message(PauseMenuAction {
+        menu,
+        action: PauseAction::GameRow(row - 1),
+    });
+    app.update();
+    app.update();
+    assert_eq!(view(&mut app).0, saved);
+    assert!(app.world().get_entity(figure).is_err());
+    assert!(app.world().get::<CursorOptions>(win).unwrap().visible);
+}
+
+#[test]
+fn returning_from_f9_recalls_the_view_from_before_the_walk() {
+    let scratch = Scratch::new("foot-back");
+    let (mut app, _) = trial(&scratch);
+    let mut city = view(&mut app).0;
+    city.yaw += 0.1;
+    let world = app.world_mut();
+    world
+        .query::<&mut OrbitCamera>()
+        .single_mut(world)
+        .unwrap()
+        .0 = city;
+    begin(&mut app);
+    tap(&mut app, KeyCode::F9);
+    tap(&mut app, KeyCode::F9);
+    assert_eq!(view(&mut app).0, city);
+    assert!(!app.world().contains_resource::<OnFoot>());
+}

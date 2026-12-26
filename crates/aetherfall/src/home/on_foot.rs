@@ -162,7 +162,8 @@ fn choose_start(
     mut notices: Query<&mut Text, With<HomeNotice>>,
 ) {
     let pressed = std::mem::take(&mut trial.toggle)
-        || (access.world.keys && keys.just_pressed(KeyCode::KeyG));
+        || ((walk.is_some() || trial.mark.is_some() || access.world.keys)
+            && keys.just_pressed(KeyCode::KeyG));
     let toggle = pressed && access.open();
     if let Some(person) = walk {
         if toggle || person.leave || *access.mode != HomeMode::Live {
@@ -405,13 +406,19 @@ fn lock_pointer(walk: Res<OnFoot>, mut cursors: Query<&mut CursorOptions, With<P
 
 fn exit(
     mut commands: Commands,
+    state: Res<State<AppState>>,
     mut trial: ResMut<Trial>,
     walk: Option<Res<OnFoot>>,
     mut cursors: Query<&mut CursorOptions, With<PrimaryWindow>>,
 ) {
     trial.mark = None;
     trial.loading = None;
-    if walk.is_some() {
+    trial.toggle = false;
+    if let Some(person) = walk {
+        if *state.get() == AppState::Match {
+            commands.insert_resource(super::travel::HomeView(person.saved.orbit));
+        }
+        trial.last_size = Some(person.rules);
         commands.remove_resource::<OnFoot>();
         for mut cursor in &mut cursors {
             cursor.grab_mode = CursorGrabMode::None;
