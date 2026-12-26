@@ -19,6 +19,10 @@
 //! in the picture really drawn ([`ViewLines`]), draws the close mesh over [`CLOSE_PX`], and places
 //! no quick switch near a distance the close views look from ([`CLOSE_VIEWS_M`]). A slow one may come
 //! near one: a small cypress has just ended its change at 40 m.
+//!
+//! A plant may have one more form between its close mesh and its detail mesh ([`NearForms`]), which
+//! shows at Ultra to its own metres where its neighbours' bands leave room. Where they leave none,
+//! the other meshes are ranged as without it.
 
 use std::{f32::consts::FRAC_PI_4, ops::Range};
 
@@ -66,8 +70,8 @@ const CLEAR_OF_A_VIEW: f32 = 0.1;
 /// leaves in different places, so a plant resting in the dithered band looks full of holes: the
 /// band is narrow.
 const SWITCH_MARGIN: f32 = 0.03;
-/// How many switch margins the detail switch stays beyond the end of the close switch's band, so that
-/// their two bands cannot overlap.
+/// How many switch margins a switch stays beyond the end of the band before it, so that their two
+/// bands cannot overlap.
 const MARGINS_BEYOND_A_BAND: f32 = 2.0;
 /// The share of a cull distance its crossfade spans on either side: wide, as a plant of a few
 /// pixels shows no holes and should not pop.
@@ -123,6 +127,25 @@ pub(super) enum Finest {
     Detail,
 }
 
+/// The meshes a plant has at Ultra nearer than its detail mesh.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct NearForms {
+    pub(super) finest: Finest,
+    /// The metres to which the form between a close mesh and the detail mesh shows, where the
+    /// plant has one.
+    pub(super) middle_until_m: Option<f32>,
+}
+
+/// The forms of a plant without a middle one.
+impl From<Finest> for NearForms {
+    fn from(finest: Finest) -> Self {
+        Self {
+            finest,
+            middle_until_m: None,
+        }
+    }
+}
+
 /// The focal length in pixels of a view `view_height_px` high with the vertical field of view
 /// `vertical_fov` (radians).
 pub(super) fn focal_px(view_height_px: f32, vertical_fov: f32) -> f32 {
@@ -165,11 +188,11 @@ impl SizeClass {
 /// The meshes `choice` draws for a plant of `class`, each with the range it shows in, nearest
 /// first: Low the distance mesh alone, culled nearer; High the detail mesh up close and the distance
 /// mesh beyond, crossfading at the [`DETAIL_PX`] switch; Ultra as [`ultra_ranges`] says. `lines`
-/// and `finest` are Ultra's alone.
+/// and `near` are Ultra's alone.
 pub(super) fn tier_ranges(
     choice: GardenChoice,
     lines: ViewLines,
-    finest: Finest,
+    near: impl Into<NearForms>,
     class: SizeClass,
 ) -> Vec<(Tier, VisibilityRange)> {
     match choice {
@@ -182,7 +205,7 @@ pub(super) fn tier_ranges(
             class.distance_at(STUDY_LINES, DETAIL_PX),
             class.distance_at(STUDY_LINES, CULL_PX),
         ),
-        GardenChoice::Ultra => ultra_ranges(lines, finest, class),
+        GardenChoice::Ultra => ultra_ranges(lines, near.into(), class),
     }
 }
 
@@ -196,12 +219,13 @@ fn two_levels(switch: f32, cull: f32) -> Vec<(Tier, VisibilityRange)> {
     ]
 }
 
-/// Ultra's levels in a picture `lines` high: the close mesh of a plant that has one, then the detail
-/// and the distance mesh. A quick switch is moved outward off the close views, so that a view keeps
-/// the richer mesh, and the close mesh shows at the nearest zoom however small its plant is.
+/// Ultra's levels in a picture `lines` high: the close mesh of a plant that has one and its middle
+/// form, then the detail and the distance mesh. A quick switch is moved outward off the close views,
+/// so that a view keeps the richer mesh, and the close mesh shows at the nearest zoom however small
+/// its plant is.
 fn ultra_ranges(
     lines: ViewLines,
-    finest: Finest,
+    near: NearForms,
     class: SizeClass,
 ) -> Vec<(Tier, VisibilityRange)> {
     let at = |pixels| class.distance_at(lines, pixels);
@@ -210,7 +234,7 @@ fn ultra_ranges(
         let close = clear_of_the_close_views(close.max(CLOSE_VIEWS_M[0]));
         band(close, SWITCH_MARGIN)
     };
-    let close_gives_way = match finest {
+    let close_gives_way = match near.finest {
         Finest::Detail => return two_levels(clear_of_the_close_views(at(DETAIL_PX)), cull),
         Finest::Close => quickly(at(CLOSE_PX)),
         Finest::CloseForLonger => quickly(at(CLOSE_FOR_LONGER_PX)),
@@ -219,21 +243,54 @@ fn ultra_ranges(
             middle - SLOW_CHANGE_M / 2.0..middle + SLOW_CHANGE_M / 2.0
         }
     };
-    three_levels(close_gives_way, at(DETAIL_PX), cull)
+    three_levels(close_gives_way, near.middle_until_m, at(DETAIL_PX), cull)
 }
 
-/// The close mesh until it gives way over the band `nearer`, then the detail mesh to the `detail`
-/// distance, then the distance mesh to the `cull` distance.
-fn three_levels(nearer: Range<f32>, detail: f32, cull: f32) -> Vec<(Tier, VisibilityRange)> {
-    let middle = (nearer.start + nearer.end) / 2.0;
-    let beyond_close = nearer.end + MARGINS_BEYOND_A_BAND * SWITCH_MARGIN * middle;
-    let detail = clear_of_the_close_views(detail.max(beyond_close));
+/// The close mesh until it gives way over the band `nearer`, then the middle form of a plant that
+/// has one to `middle_until_m`, then the detail mesh to the `detail` distance, then the distance
+/// mesh to the `cull` distance. A middle form without room never shows, but stays in the list, as
+/// another picture can need it.
+fn three_levels(
+    nearer: Range<f32>,
+    middle_until_m: Option<f32>,
+    detail: f32,
+    cull: f32,
+) -> Vec<(Tier, VisibilityRange)> {
+    let detail = clear_of_the_close_views(detail.max(nearest_switch_beyond(&nearer)));
     let farther = band(detail, SWITCH_MARGIN);
-    vec![
-        (Tier::Close, from_the_camera_to(nearer.clone())),
-        (Tier::Detail, between(nearer, farther.clone())),
-        (Tier::Distance, between(farther, cull_band(cull))),
-    ]
+    let mut ranges = vec![(Tier::Close, from_the_camera_to(nearer.clone()))];
+    let mut detail_comes_in = nearer.clone();
+    if let Some(until_m) = middle_until_m {
+        let range = match middle_gives_way(until_m, &nearer, detail) {
+            Some(gives_way) => {
+                detail_comes_in = gives_way.clone();
+                between(nearer, gives_way)
+            }
+            None => never_shown(nearer.end),
+        };
+        ranges.push((Tier::Middle, range));
+    }
+    ranges.push((Tier::Detail, between(detail_comes_in, farther.clone())));
+    ranges.push((Tier::Distance, between(farther, cull_band(cull))));
+    ranges
+}
+
+/// The band over which the middle form gives way to the detail mesh: around `until_m`, or beyond a
+/// close view it would fade across. `None` where that leaves no room after the band `nearer` or
+/// before the switch at `detail`.
+fn middle_gives_way(until_m: f32, nearer: &Range<f32>, detail: f32) -> Option<Range<f32>> {
+    let until = clear_of_the_close_views(until_m);
+    let gives_way = band(until, SWITCH_MARGIN);
+    let fits =
+        until >= nearest_switch_beyond(nearer) && detail >= nearest_switch_beyond(&gives_way);
+    fits.then_some(gives_way)
+}
+
+/// The nearest a quick switch may come after the band `nearer`, so that the two bands cannot
+/// overlap.
+fn nearest_switch_beyond(nearer: &Range<f32>) -> f32 {
+    let middle = (nearer.start + nearer.end) / 2.0;
+    nearer.end + MARGINS_BEYOND_A_BAND * SWITCH_MARGIN * middle
 }
 
 /// Where a far shape shows that takes over `from_m` metres from its middle: whole from the end of
@@ -262,7 +319,7 @@ pub(super) fn ended_by(
     let mut ended = false;
     for (index, (_, range)) in ranges.iter_mut().enumerate() {
         if ended {
-            *range = between(gone.end..gone.end, gone.end..gone.end);
+            *range = never_shown(gone.end);
         } else if range.end_margin.end > gone.start || index == last {
             range.end_margin = gone.clone();
             ended = true;
@@ -296,6 +353,11 @@ fn cull_band(distance: f32) -> Range<f32> {
 
 fn from_the_camera_to(end_margin: Range<f32>) -> VisibilityRange {
     between(0.0..0.0, end_margin)
+}
+
+/// An empty range at `at_m`: the mesh shows at no distance.
+fn never_shown(at_m: f32) -> VisibilityRange {
+    between(at_m..at_m, at_m..at_m)
 }
 
 fn between(start_margin: Range<f32>, end_margin: Range<f32>) -> VisibilityRange {
@@ -352,6 +414,10 @@ mod tests {
         Finest::Detail,
     ];
 
+    /// No middle form, and ones that end before the near views, between two of them, at the
+    /// release's distance and beyond most detail switches.
+    const EVERY_MIDDLE: [Option<f32>; 5] = [None, Some(12.0), Some(40.0), Some(140.0), Some(600.0)];
+
     /// How Ultra ranges one plant, and which plant that is, for a failed assertion.
     struct UltraRanging {
         of: String,
@@ -363,8 +429,8 @@ mod tests {
     /// Every way Ultra ranges a plant of every size it can have.
     fn every_ultra_ranging() -> impl Iterator<Item = UltraRanging> {
         ViewLines::ALL.into_iter().flat_map(|lines| {
-            EVERY_FINEST.into_iter().flat_map(move |finest| {
-                let smallest = if finest == Finest::CloseOnlyNear {
+            every_near_forms().flat_map(move |near| {
+                let smallest = if near.finest == Finest::CloseOnlyNear {
                     SMALLEST_TREE_M
                 } else {
                     0.0
@@ -374,12 +440,21 @@ mod tests {
                     .map(move |size| {
                         let class = SizeClass::of(size);
                         UltraRanging {
-                            of: format!("{size} m, {lines:?}, {finest:?}"),
-                            finest,
+                            of: format!("{size} m, {lines:?}, {near:?}"),
+                            finest: near.finest,
                             class,
-                            ranges: tier_ranges(GardenChoice::Ultra, lines, finest, class),
+                            ranges: tier_ranges(GardenChoice::Ultra, lines, near, class),
                         }
                     })
+            })
+        })
+    }
+
+    fn every_near_forms() -> impl Iterator<Item = NearForms> {
+        EVERY_FINEST.into_iter().flat_map(|finest| {
+            EVERY_MIDDLE.map(|middle_until_m| NearForms {
+                finest,
+                middle_until_m,
             })
         })
     }
@@ -411,10 +486,7 @@ mod tests {
                 let gone = gone_to_its_far_shape(from_m, radius_m);
                 let ended = ended_by(&gone, ranges.clone());
                 assert_eq!(ended.len(), ranges.len(), "{of}: a mesh is left out");
-                let drawn: Vec<_> = ended
-                    .iter()
-                    .filter(|(_, range)| range.start_margin.start < range.end_margin.end)
-                    .collect();
+                let drawn = drawn(&ended);
                 assert_eq!(drawn[0].1.start_margin, 0.0..0.0, "{of}");
                 for pair in drawn.windows(2) {
                     assert_eq!(pair[0].1.end_margin, pair[1].1.start_margin, "{of}");
@@ -604,9 +676,176 @@ mod tests {
         assert_eq!(tiers(Finest::Detail), Tier::EVERY_PLANT);
     }
 
+    /// The meshes of `ranges` that show at some distance.
+    fn drawn(ranges: &[(Tier, VisibilityRange)]) -> Vec<(Tier, VisibilityRange)> {
+        ranges
+            .iter()
+            .filter(|(_, range)| range.start_margin.start < range.end_margin.end)
+            .cloned()
+            .collect()
+    }
+
+    /// Every size class of `sizes`.
+    fn every_class() -> Vec<SizeClass> {
+        let mut classes: Vec<_> = sizes().map(SizeClass::of).collect();
+        classes.dedup();
+        classes
+    }
+
+    /// The metres at which the bands of `choice`'s meshes begin and end their fading out, summed
+    /// over every size class.
+    fn band_ends_summed(choice: GardenChoice, lines: ViewLines, finest: Finest) -> f64 {
+        every_class()
+            .into_iter()
+            .flat_map(|class| tier_ranges(choice, lines, finest, class))
+            .map(|(_, range)| f64::from(range.end_margin.start) + f64::from(range.end_margin.end))
+            .sum()
+    }
+
+    fn assert_the_sum(found: f64, before: f64, of: &str) {
+        assert!(
+            (found - before).abs() <= before * 1e-5,
+            "{of}: {found}, not {before}"
+        );
+    }
+
+    /// The sums of the ranges as they were before a plant could have a middle form, worked out from
+    /// the rules of that time. A boundary of one size class moved by a metre changes its sum.
+    #[test]
+    fn a_plant_without_a_middle_form_is_ranged_as_before_there_was_one() {
+        let ultra_before = [
+            (ViewLines::L720, [51161.5, 52419.0, 51841.4, 49985.2]),
+            (ViewLines::L1080, [53003.4, 54917.9, 53055.4, 51318.1]),
+            (ViewLines::L1440, [54836.9, 57383.1, 54320.7, 52615.6]),
+            (ViewLines::L2160, [82213.5, 86061.0, 80601.8, 78936.9]),
+        ];
+        assert_eq!(every_class().len(), 17);
+        for (lines, sums) in ultra_before {
+            for (finest, before) in EVERY_FINEST.into_iter().zip(sums) {
+                let of = format!("{lines:?}, {finest:?}");
+                let found = band_ends_summed(GardenChoice::Ultra, lines, finest);
+                assert_the_sum(found, before, &of);
+                assert_the_sum(
+                    band_ends_summed(GardenChoice::Low, lines, finest),
+                    23673.2,
+                    &of,
+                );
+                assert_the_sum(
+                    band_ends_summed(GardenChoice::High, lines, finest),
+                    49976.8,
+                    &of,
+                );
+            }
+        }
+    }
+
+    /// The tiers of `ranges`, nearest first.
+    fn tiers_of(ranges: &[(Tier, VisibilityRange)]) -> Vec<Tier> {
+        ranges.iter().map(|(tier, _)| *tier).collect()
+    }
+
+    /// Ultra's ranges of a 16 m plant in 720 lines with a close mesh for near views, without a
+    /// middle form and with one to `until_m`. Its close mesh is gone at 39.8 m and its detail
+    /// switch stands at 193 m.
+    fn without_and_with_a_middle_form(until_m: f32) -> [Vec<(Tier, VisibilityRange)>; 2] {
+        [None, Some(until_m)].map(|middle_until_m| {
+            let near = NearForms {
+                finest: Finest::CloseOnlyNear,
+                middle_until_m,
+            };
+            tier_ranges(
+                GardenChoice::Ultra,
+                ViewLines::L720,
+                near,
+                SizeClass::of(16.0),
+            )
+        })
+    }
+
+    #[test]
+    fn a_middle_form_shows_from_the_close_mesh_to_its_metres_and_the_detail_mesh_from_there() {
+        let [without, with] = without_and_with_a_middle_form(140.0);
+
+        assert_eq!(tiers_of(&with), Tier::EVERY_FORM);
+        let [close_mesh, middle, detail, distance] = [0, 1, 2, 3].map(|level| &with[level].1);
+        assert_eq!(close_mesh, &without[0].1);
+        assert_eq!(middle.start_margin, close_mesh.end_margin);
+        assert!(close(middle.end_margin.start, 140.0 * 0.97), "{middle:?}");
+        assert!(close(middle.end_margin.end, 140.0 * 1.03), "{middle:?}");
+        assert_eq!(detail.start_margin, middle.end_margin);
+        assert_eq!(detail.end_margin, without[1].1.end_margin);
+        assert_eq!(distance, &without[2].1);
+    }
+
+    #[test]
+    fn without_room_between_its_neighbours_the_middle_form_is_left_out() {
+        // Before the close mesh is gone, against the detail switch and beyond it.
+        for until_m in [20.0, 180.0, 600.0] {
+            let [without, with] = without_and_with_a_middle_form(until_m);
+            assert!(
+                drawn(&with) == without,
+                "{until_m} m: {:?}",
+                tiers_of(&with)
+            );
+            assert_eq!(
+                tiers_of(&with),
+                Tier::EVERY_FORM,
+                "kept for another picture"
+            );
+        }
+    }
+
+    #[test]
+    fn a_plant_without_a_close_mesh_shows_no_middle_form() {
+        let near = NearForms {
+            finest: Finest::Detail,
+            middle_until_m: Some(140.0),
+        };
+        let class = SizeClass::of(16.0);
+        for lines in ViewLines::ALL {
+            let with = tier_ranges(GardenChoice::Ultra, lines, near, class);
+            let without = tier_ranges(GardenChoice::Ultra, lines, Finest::Detail, class);
+            assert!(with == without, "{lines:?}");
+        }
+    }
+
+    #[test]
+    fn a_middle_form_that_would_fade_across_a_close_view_ends_beyond_it() {
+        let near = NearForms {
+            finest: Finest::Close,
+            middle_until_m: Some(27.0),
+        };
+        let ranges = tier_ranges(
+            GardenChoice::Ultra,
+            ViewLines::L720,
+            near,
+            SizeClass::of(4.0),
+        );
+        assert_eq!(tiers_of(&ranges), Tier::EVERY_FORM);
+        assert!(
+            close(ranges[1].1.end_margin.start, 27.5),
+            "{:?}",
+            ranges[1].1
+        );
+    }
+
+    #[test]
+    fn a_middle_form_is_for_ultra_alone() {
+        let near = NearForms {
+            finest: Finest::Close,
+            middle_until_m: Some(140.0),
+        };
+        let class = SizeClass::of(16.0);
+        for choice in [GardenChoice::Off, GardenChoice::Low, GardenChoice::High] {
+            let ranges = tier_ranges(choice, ViewLines::L720, near, class);
+            assert!(ranges == high_or_low(choice, class), "{choice:?}");
+        }
+    }
+
     #[test]
     fn ultras_ranges_meet_without_a_gap_from_the_camera_to_the_cull() {
         for UltraRanging { of, ranges, .. } in every_ultra_ranging() {
+            let ranges = drawn(&ranges);
             assert_eq!(ranges[0].1.start_margin, 0.0..0.0, "{of}");
             for pair in ranges.windows(2) {
                 assert_eq!(pair[0].1.end_margin, pair[1].1.start_margin, "{of}");
@@ -628,6 +867,7 @@ mod tests {
         } in every_ultra_ranging()
         {
             let slow_changes = usize::from(finest == Finest::CloseOnlyNear);
+            let ranges = drawn(&ranges);
             for (_, range) in &ranges[slow_changes..ranges.len() - 1] {
                 let band = &range.end_margin;
                 for view in CLOSE_VIEWS_M {

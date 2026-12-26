@@ -585,7 +585,7 @@ fn the_gardens_row_offers_off_low_high_and_ultra_and_marks_the_default() {
     assert_eq!(GardenChoice::Off.held_tiers(), &[] as &[Tier]);
     assert_eq!(GardenChoice::Low.held_tiers(), &[Tier::Distance]);
     assert_eq!(GardenChoice::High.held_tiers(), &Tier::EVERY_PLANT);
-    assert_eq!(GardenChoice::Ultra.held_tiers(), &Tier::ALL);
+    assert_eq!(GardenChoice::Ultra.held_tiers(), &Tier::EVERY_FORM);
     assert_eq!(
         GardenChoice::Low.breeze(),
         0.0,
@@ -1083,7 +1083,7 @@ fn the_gardens_hang_from_the_city_root_and_place_each_plant_in_deck_metres() {
         let elevation = match tier {
             Tier::Detail => 1.0,
             Tier::Distance => 1.02,
-            Tier::Close => panic!("{name}: the fixture release has no close mesh"),
+            Tier::Close | Tier::Middle => panic!("{name}: the fixture release has no close mesh"),
         };
         let expected = Vec3::new(east, CITY_ALTITUDE_M + elevation, south);
         let found = transform.translation();

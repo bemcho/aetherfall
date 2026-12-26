@@ -23,6 +23,11 @@
 //!   `Home: garden close mesh unavailable file=<file> reason=<missing|pin|invalid>: <detail>`,
 //!   and while Ultra is chosen one line on the alerts bar says what it lacks. A mesh in
 //!   `species/close/` that no species declares is logged once and ignored.
+//! - **A middle form** (the release's `middle` block) stands for a species between its close mesh
+//!   and its detail mesh, to its own metres, at Ultra alone. It is asked for and let go with the
+//!   close mesh. One whose file is missing, unlisted, damaged, does not load or is late is given up
+//!   for the launch with one line, `Home: garden middle form unavailable file=<file> ...`, and the
+//!   species is drawn as without it.
 //! - **The close meshes share their maps** (`species/close/maps/`), which are checked before any of
 //!   those meshes is loaded. A map that is missing, differs from its line or has none costs every
 //!   species its close mesh.
@@ -199,7 +204,7 @@ impl GardenChoice {
             Self::Off => &[],
             Self::Low => &[Tier::Distance],
             Self::High => &Tier::EVERY_PLANT,
-            Self::Ultra => &Tier::ALL,
+            Self::Ultra => &Tier::EVERY_FORM,
         }
     }
 
@@ -562,7 +567,8 @@ fn restart_the_close_try(mut state: ResMut<GardenState>, mut load: ResMut<CloseL
     }
 }
 
-/// While Ultra is not chosen: lets go of the close meshes and of the samples that draw them.
+/// While Ultra is not chosen: lets go of the close meshes, the middle forms and the samples that
+/// draw them.
 fn drop_the_close_files(
     mut commands: Commands,
     mut species: ResMut<GardenSpecies>,
@@ -573,7 +579,7 @@ fn drop_the_close_files(
     }
     for (sample, _) in samples
         .iter()
-        .filter(|(_, sample)| sample.draws(Tier::Close))
+        .filter(|(_, sample)| sample.draws(Tier::Close) || sample.draws(Tier::Middle))
     {
         commands.entity(sample).despawn();
     }
@@ -673,6 +679,20 @@ fn give_up_close(release: &mut GardenRelease, species: &str, why: GardenError) {
     release.lose_close(species, why);
 }
 
+/// Gives up the middle form of `species` for what is wrong with its file, and says so in the log.
+fn give_up_middle(release: &mut GardenRelease, species: &str, why: &GardenError) {
+    log_lost_middle(species, why);
+    release.lose_middle(species);
+}
+
+fn log_lost_middle(species: &str, why: &GardenError) {
+    warn!(
+        "Home: garden middle form unavailable file={} reason={}: {why}",
+        species_file(Tier::Middle, species),
+        why.refusal()
+    );
+}
+
 fn log_lost_close(species: &str, why: &GardenError) {
     warn!(
         "Home: garden close mesh unavailable file={} reason={}: {why}",
@@ -736,11 +756,14 @@ fn finish_the_check(mut state: ResMut<GardenState>) {
     };
 }
 
-/// Says what the release check passed over: the close meshes without a line, and the files of the
-/// close meshes' folder that no species declares.
+/// Says what the release check passed over: the close meshes without a line, the middle forms
+/// with a bad file, and the files of the close meshes' folder that no species declares.
 fn log_what_the_check_left_out(release: &GardenRelease) {
     for (species, why) in release.lost_close() {
         log_lost_close(species, why);
+    }
+    for (species, why) in release.faulty_middle() {
+        log_lost_middle(species, why);
     }
     for file in release.stray_close() {
         warn!("Home: garden file ignored file={file}: no species declares it");
