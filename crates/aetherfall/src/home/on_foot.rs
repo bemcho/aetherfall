@@ -1,4 +1,5 @@
 //! The trial owns only the live Home view. All positions are in the city's world frame.
+mod eye;
 mod figure;
 mod solid;
 #[cfg(test)]
@@ -7,13 +8,13 @@ mod walker;
 
 use bevy::{
     ecs::system::SystemParam,
-    input::mouse::AccumulatedMouseMotion,
+    input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollPixelsPerLine},
     prelude::*,
     tasks::{Task, block_on, poll_once},
     ui_widgets::Activate,
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
-use gt_camera::{Orbit, OrbitCamera, OrbitCameraSystems};
+use gt_camera::{Orbit, OrbitCamera, OrbitCameraSystems, OrbitControls};
 use gt_hud::WorldInput;
 use gt_settings::Dialog;
 
@@ -40,16 +41,20 @@ pub(super) struct Trial {
     last_size: Option<WalkRules>,
 }
 
+struct SavedView {
+    orbit: Orbit,
+    transform: Transform,
+    grab_cursor: bool,
+}
+
 #[derive(Resource)]
 pub(crate) struct OnFoot {
     walker: Walker,
     rules: WalkRules,
-    saved: (Orbit, Transform),
+    saved: SavedView,
     figure: Entity,
     sign: Entity,
-    yaw: f32,
-    pitch: f32,
-    arm_m: f32,
+    eye: eye::Eye,
     steering: Steering,
     active: bool,
     moving: bool,
@@ -92,9 +97,12 @@ pub(super) fn add(app: &mut App) {
                 (pose, update_sign).in_set(Pose).run_if(walking),
             ),
         )
-        .add_systems(PostUpdate, place.before(OrbitCameraSystems).run_if(walking))
-        // The orbit's own grab system releases the pointer after a held rig in PostUpdate.
-        .add_systems(Last, lock_pointer.run_if(walking))
+        .add_systems(
+            PostUpdate,
+            (eye::place, lock_pointer)
+                .before(OrbitCameraSystems)
+                .run_if(walking),
+        )
         .add_systems(OnExit(AppState::Home), exit);
     figure::add(app);
 }
@@ -150,7 +158,7 @@ fn choose_start(
     walk: Option<Res<OnFoot>>,
     keys: Res<ButtonInput<KeyCode>>,
     access: Access,
-    mut cameras: Query<(&mut OrbitCamera, &mut Transform)>,
+    mut cameras: Query<(&mut OrbitCamera, &mut Transform, &mut OrbitControls)>,
     mut notices: Query<&mut Text, With<HomeNotice>>,
 ) {
     let pressed = std::mem::take(&mut trial.toggle)
@@ -159,9 +167,10 @@ fn choose_start(
     if let Some(person) = walk {
         if toggle || person.leave || *access.mode != HomeMode::Live {
             trial.last_size = Some(person.rules);
-            if let Ok((mut camera, mut transform)) = cameras.single_mut() {
-                camera.0 = person.saved.0;
-                *transform = person.saved.1;
+            if let Ok((mut camera, mut transform, mut controls)) = cameras.single_mut() {
+                camera.0 = person.saved.orbit;
+                controls.grab_cursor = person.saved.grab_cursor;
+                *transform = person.saved.transform;
             }
             commands.entity(person.figure).try_despawn();
             commands.entity(person.sign).try_despawn();
@@ -239,7 +248,13 @@ fn point(
     access: Access,
     theme: Res<UiTheme>,
     mut marks: Query<(&mut Node, &mut Visibility), With<StartMark>>,
-    cameras: Query<(&Camera, &GlobalTransform, &Transform, &OrbitCamera)>,
+    mut cameras: Query<(
+        &Camera,
+        &GlobalTransform,
+        &Transform,
+        &OrbitCamera,
+        &mut OrbitControls,
+    )>,
 ) {
     let (Some(mark), Some(square)) = (trial.mark, access.square.as_deref()) else {
         return;
@@ -259,7 +274,7 @@ fn point(
     else {
         return;
     };
-    let Ok((camera, eye, transform, orbit)) = cameras.single() else {
+    let Ok((camera, eye, transform, orbit, mut controls)) = cameras.single_mut() else {
         return;
     };
     let Ok(ray) = camera.viewport_to_world(eye, at) else {
@@ -288,12 +303,15 @@ fn point(
             walked_m: 0.,
         },
         rules,
-        saved: (orbit.0, *transform),
+        saved: SavedView {
+            orbit: orbit.0,
+            transform: *transform,
+            // The rig frees the cursor even when its motion systems are held.
+            grab_cursor: std::mem::take(&mut controls.grab_cursor),
+        },
         figure,
         sign: sign(&mut commands, &theme, rules),
-        yaw,
-        pitch: 15_f32.to_radians(),
-        arm_m: 5.,
+        eye: eye::Eye::behind(yaw),
         steering: Steering::default(),
         active: false,
         moving: false,
@@ -306,6 +324,8 @@ fn read(
     access: Access,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     motion: Res<AccumulatedMouseMotion>,
+    scroll: Res<AccumulatedMouseScroll>,
+    pixels: Res<MouseScrollPixelsPerLine>,
     mut notices: Query<&mut Text, With<HomeNotice>>,
 ) {
     let (Some(mut person), Some(square)) = (walk, access.square.as_deref()) else {
@@ -323,10 +343,6 @@ fn read(
         }
         return;
     }
-    if was_active {
-        walk.yaw -= motion.delta.x * 0.004;
-        walk.pitch = (walk.pitch + motion.delta.y * 0.004).clamp(-1.39, 1.39);
-    }
     walk.steering = steering(&keys);
     let quarters = keys.just_pressed(KeyCode::BracketRight) as i8
         - keys.just_pressed(KeyCode::BracketLeft) as i8;
@@ -338,6 +354,13 @@ fn read(
     {
         show_in_notice(&mut notices, "No room here for that size.");
     }
+    let delta = if was_active { motion.delta } else { Vec2::ZERO };
+    let lines = scroll.to_lines(&pixels).delta.y;
+    walk.eye.look(
+        delta,
+        lines,
+        walk.rules.scale.real(walk.saved.orbit.max_distance),
+    );
 }
 
 fn step(mut person: ResMut<OnFoot>, square: Res<Square>, time: Res<Time<Real>>) {
@@ -345,13 +368,16 @@ fn step(mut person: ResMut<OnFoot>, square: Res<Square>, time: Res<Time<Real>>) 
     let seconds = time.delta_secs();
     let way = level_way(
         walk.steering,
-        walk.yaw,
+        walk.eye.yaw,
         walk.rules.scale.metres(walk.rules.walk_m_s),
         seconds,
     );
     let before = walk.walker.walked_m;
     walk.walker.step(&square.mesh, way, &walk.rules, seconds);
     walk.moving = walk.walker.walked_m > before;
+    if walk.eye.arm_m == 0. {
+        walk.walker.facing = walk.eye.yaw;
+    }
 }
 
 fn pose(walk: Res<OnFoot>, mut figures: Query<&mut Transform>) {
@@ -363,18 +389,6 @@ fn pose(walk: Res<OnFoot>, mut figures: Query<&mut Transform>) {
             .with_scale(Vec3::splat(
                 walk.rules.scale.metres(walk.rules.proportions()),
             ));
-    }
-}
-
-fn place(walk: Res<OnFoot>, mut cameras: Query<(&mut OrbitCamera, &mut Transform)>) {
-    for (mut camera, mut transform) in &mut cameras {
-        let orbit = &mut camera.0;
-        orbit.focus = (walk.walker.feet + Vec3::Y * walk.rules.eye_height()).to_array();
-        orbit.yaw = walk.yaw;
-        orbit.pitch = walk.pitch;
-        orbit.distance = walk.rules.scale.metres(walk.arm_m);
-        *transform = Transform::from_translation(Vec3::from_array(orbit.eye()))
-            .looking_at(Vec3::from_array(orbit.focus), Vec3::Y);
     }
 }
 

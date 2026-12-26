@@ -2,6 +2,7 @@ use super::{OnFoot, OnFootSystems, walking};
 use bevy::{
     animation::graph::AnimationNodeIndex,
     asset::io::{AssetSourceBuilder, file::FileAssetReader},
+    camera::visibility::{VisibilitySystems, VisibleEntities},
     gltf::Gltf,
     mesh::skinning::SkinnedMesh,
     prelude::*,
@@ -28,6 +29,13 @@ pub(in crate::home) fn register_source(app: &mut App) {
 }
 
 pub(super) fn add(app: &mut App) {
+    app.add_systems(
+        PostUpdate,
+        hide_in_first_person
+            .after(VisibilitySystems::CheckVisibility)
+            .after(super::eye::place)
+            .run_if(walking),
+    );
     if app.world().contains_resource::<Assets<Gltf>>() {
         app.add_systems(
             Update,
@@ -191,7 +199,9 @@ fn bind(
                 player = Some(entity);
             }
             if skins.contains(entity) {
-                commands.entity(entity).insert(Pickable::IGNORE);
+                commands
+                    .entity(entity)
+                    .insert((FigureSkin, Pickable::IGNORE));
                 skinned = true;
             }
         }
@@ -254,5 +264,27 @@ fn animate(
             .pause()
             .set_seek_time(gait.phase)
             .set_weight(gait.weight);
+    }
+}
+
+#[derive(Component)]
+pub(super) struct FigureSkin;
+
+// The sun keeps its own lists of casters. Leave those and ViewVisibility alone.
+fn hide_in_first_person(
+    walk: Res<OnFoot>,
+    skins: Query<Entity, With<FigureSkin>>,
+    mut cameras: Query<&mut VisibleEntities, With<gt_camera::OrbitCamera>>,
+) {
+    if !walk.eye.hides_figure() {
+        return;
+    }
+    for mut camera in &mut cameras {
+        let meshes = camera.get_mut(std::any::TypeId::of::<Mesh3d>());
+        for skin in &skins {
+            if let Ok(index) = meshes.binary_search(&skin) {
+                meshes.remove(index);
+            }
+        }
     }
 }

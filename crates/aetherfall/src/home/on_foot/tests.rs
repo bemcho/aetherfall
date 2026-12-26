@@ -208,7 +208,11 @@ fn size_keys_change_the_sign_body_and_view_together() {
     assert!(words[0].starts_with("1 m = 3.0 units · you are 1.74 m · a house door is 2.95 m high"));
     key(&mut app, KeyCode::BracketRight, Pressed);
     app.update();
-    assert_eq!(view(&mut app).0.distance, 16.25);
+    let (orbit, camera) = view(&mut app);
+    assert!(
+        (orbit.distance - Vec3::from_array(orbit.focus).distance(camera.translation)).abs() < 0.001
+    );
+    assert!((orbit.distance - 16.25).abs() < 0.25);
     assert_eq!(
         app.world().get::<Transform>(figure).unwrap().scale,
         Vec3::splat(3.25)
@@ -237,4 +241,81 @@ fn f9_frees_the_pointer_before_battle() {
     assert!(!app.world().contains_resource::<OnFoot>());
     assert!(app.world().get_entity(figure).is_err());
     assert!(app.world().get::<CursorOptions>(win).unwrap().visible);
+}
+
+fn wheel(app: &mut App, window: Entity, lines: f32) {
+    use bevy::input::{
+        mouse::{MouseScrollUnit, MouseWheel},
+        touch::TouchPhase,
+    };
+    app.world_mut().write_message(MouseWheel {
+        unit: MouseScrollUnit::Line,
+        x: 0.,
+        y: lines,
+        window,
+        phase: TouchPhase::Moved,
+    });
+    app.update();
+}
+
+#[test]
+fn leaving_from_the_eyes_gives_the_city_view_back() {
+    let scratch = Scratch::new("foot-eyes");
+    let (mut app, win) = trial(&scratch);
+    let saved = view(&mut app);
+    begin(&mut app);
+    wheel(&mut app, win, 12.);
+    let (orbit, at) = view(&mut app);
+    assert!((orbit.distance - 0.30).abs() < 0.001);
+    assert!(at.rotation.is_finite());
+    assert_eq!(app.world().resource::<OnFoot>().eye.arm_m, 0.);
+    tap(&mut app, KeyCode::KeyG);
+    assert_eq!(view(&mut app).0, saved.0);
+}
+
+#[test]
+fn the_figure_vanishes_below_0_6_m_and_its_shadow_stays() {
+    use bevy::camera::visibility::{CascadesVisibleEntities, VisibleEntities, VisibleMeshEntities};
+    use std::any::TypeId;
+    let scratch = Scratch::new("foot-shadow");
+    let (mut app, win) = trial(&scratch);
+    let root = begin(&mut app);
+    let world = app.world_mut();
+    let skin = world.spawn((ChildOf(root), figure::FigureSkin)).id();
+    let mut camera = world.query_filtered::<(Entity, &mut VisibleEntities), With<OrbitCamera>>();
+    let (camera, mut visible) = camera.single_mut(world).unwrap();
+    let meshes = TypeId::of::<Mesh3d>();
+    visible.push(skin, meshes);
+    let mut lists = CascadesVisibleEntities::default();
+    lists.entities.insert(
+        camera,
+        vec![VisibleMeshEntities {
+            entities: vec![skin],
+        }],
+    );
+    let sun = world.spawn(lists).id();
+    wheel(&mut app, win, 9.);
+    assert!(
+        app.world()
+            .get::<VisibleEntities>(camera)
+            .unwrap()
+            .get(meshes)
+            .contains(&skin)
+    );
+    wheel(&mut app, win, 1.);
+    assert!(
+        !app.world()
+            .get::<VisibleEntities>(camera)
+            .unwrap()
+            .get(meshes)
+            .contains(&skin)
+    );
+    assert!(
+        app.world()
+            .get::<CascadesVisibleEntities>(sun)
+            .unwrap()
+            .entities[&camera][0]
+            .entities
+            .contains(&skin)
+    );
 }
