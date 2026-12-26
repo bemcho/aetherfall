@@ -45,6 +45,7 @@ mod art {
     #[path = "weather/storm.rs"]
     pub(super) mod storm;
     mod sun;
+    pub(super) mod sun_record;
     pub(super) mod surface;
     pub(super) mod turning;
     pub(super) mod water;
@@ -379,6 +380,7 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     art::look::add(app);
     cover_map::add(app);
     sun_shadows::add(app);
+    art::sun_record::add(app);
     art::metal::add(app);
     art::hall_lights::add(app);
     art::lamp_light::add(app);

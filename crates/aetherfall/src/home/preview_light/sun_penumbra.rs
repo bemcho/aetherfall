@@ -18,19 +18,29 @@
 //! - **What the plants say.** `garden_motion.wesl` tells here how much sun a tree's own crown lets
 //!   through, how a leaf is turned and how wide the edge of a shadow on it is. The functions for it
 //!   must be there: a text we do not know gets ones that do nothing.
+//! - **A record of the sun's shadows** (`art/sun_record.rs`), if this launch has one, is read here
+//!   too: [`with_the_record`] puts its own text behind the changed one, in the same frame. Without a
+//!   record the text and every shader made of it are as if there were no such thing. With one, the
+//!   shaders look at each pixel whether the record's decal hangs: the choice switches in the frame it
+//!   is made and no pipeline is built anew. The record is told whether it is read ([`ShadowShader`]):
+//!   for a text we do not know, none of it is loaded.
 //! - **`gt_*`.** None fits: `gt_gpu` sizes the shadow maps and `gt_atmos` places its own sun and
 //!   moon. No template crate filters shadows or changes an engine shader.
 
 use bevy::{
     light::{CascadeShadowConfig, Cascades, SimulationLightSystems, cascade::Cascade},
     prelude::*,
-    shader::Shader,
+    shader::{Shader, Source},
 };
 
 use super::{FARTHEST_FIRST_BOUND_M, PreviewSun, SHADOW_REACH_M, TODAYS_CASCADES};
 use crate::{
     AppState,
-    engine_shader::{self, EngineShaderChange, EngineText},
+    engine_shader::{self, EngineShaderChange, EngineText, put_the_change_in_place},
+    home::{
+        art::sun_record::{ShadowShader, index::SunRecordIndex, recorded_light::recorded_light},
+        driver::HomeLook,
+    },
 };
 
 const ENGINE_PATH: &str = "embedded://bevy_pbr/render/shadows.wesl";
@@ -38,6 +48,11 @@ const ENGINE_PATH: &str = "embedded://bevy_pbr/render/shadows.wesl";
 const ENGINE_SHA256: &str = "b4bc00ab8a5855f6fdf843b7da8315b3b06c6130c6bb79aa502d3798c6ad24b0";
 const ENGINE_FILTER: &str = "fn sample_directional_cascade(";
 const RENAMED_ENGINE_FILTER: &str = "fn sample_cascade_at_fixed_width(";
+/// What the filter of `sun_penumbra.wesl` is called once the record's stands in for it.
+const LIVE_FILTER: &str = "fn sample_live_cascade(";
+/// Under this shader def `garden_motion.wesl` tells the record where each leaf hangs. Bevy gives the
+/// defs of an imported shader to all that import it.
+pub(in crate::home) const SUN_RECORDED: &str = "SUN_RECORDED";
 pub(super) const PENUMBRA: &str = include_str!("sun_penumbra.wesl");
 /// What the plants' shader calls, for an engine's text without the penumbra.
 const DEAF_TO_THE_PLANTS: &str = "fn set_plant_own_shade(shade: f32) {}\n\
@@ -96,8 +111,32 @@ impl EngineShaderChange for EngineShadows {
 #[derive(Resource)]
 struct PenumbraInPlace;
 
+/// The same shader, until it can read the record too. It stays in a launch without a record.
+#[derive(Resource)]
+struct ShadowsWithoutRecord(Handle<Shader>);
+
 pub(super) fn add(app: &mut App) {
     engine_shader::add::<EngineShadows>(app);
+    if let Some(EngineShadows(shader)) = app.world().get_resource() {
+        let without_record = ShadowsWithoutRecord(shader.clone());
+        app.insert_resource(without_record).add_systems(
+            Update,
+            (
+                have_the_record_read.run_if(
+                    resource_exists::<ShadowsWithoutRecord>
+                        .and_then(resource_exists::<PenumbraInPlace>)
+                        .and_then(resource_exists::<SunRecordIndex>)
+                        .and_then(resource_exists::<HomeLook>),
+                ),
+                give_up_the_record.run_if(
+                    resource_exists::<ShadowsWithoutRecord>
+                        .and_then(not(resource_exists::<EngineShadows>))
+                        .and_then(not(resource_exists::<PenumbraInPlace>)),
+                ),
+            )
+                .after(put_the_change_in_place::<EngineShadows>),
+        );
+    }
     app.add_systems(
         PostUpdate,
         stretch_the_cascades_along_the_rays
@@ -106,6 +145,41 @@ pub(super) fn add(app: &mut App) {
             .run_if(resource_exists::<PenumbraInPlace>)
             .run_if(in_state(AppState::Home)),
     );
+}
+
+/// Changes the shader in the frame that the penumbra comes into it: the index is there from the
+/// start.
+fn have_the_record_read(
+    mut commands: Commands,
+    shadows: Res<ShadowsWithoutRecord>,
+    index: Res<SunRecordIndex>,
+    look: Res<HomeLook>,
+    mut shaders: ResMut<Assets<Shader>>,
+) {
+    if let Some(mut shader) = shaders.get_mut(&shadows.0) {
+        let text = with_the_record(shader.source.as_str(), &index, look.table.root_height_m());
+        shader.source = Source::Wesl(text.into());
+        shader.shader_defs.push(SUN_RECORDED.into());
+        commands.insert_resource(ShadowShader::ReadsTheRecord);
+        info!("Home sun shadows: the record can be read");
+    }
+    commands.remove_resource::<ShadowsWithoutRecord>();
+}
+
+/// Bevy's shader kept its own text, so nothing will read a record.
+fn give_up_the_record(mut commands: Commands) {
+    commands.insert_resource(ShadowShader::Unknown);
+    commands.remove_resource::<ShadowsWithoutRecord>();
+}
+
+/// The shadow shader with the penumbra, and with the record's light where that counts.
+pub(in crate::home) fn with_the_record(
+    with_penumbra: &str,
+    index: &SunRecordIndex,
+    city_level_m: f32,
+) -> String {
+    let live = with_penumbra.replacen(ENGINE_FILTER, LIVE_FILTER, 1);
+    format!("{live}\n{}", recorded_light(index, city_level_m))
 }
 
 /// The engine's shadow shader as it is, for plants that then have no shade of their
@@ -168,7 +242,7 @@ mod tests {
     use bevy::{
         ecs::system::RunSystemOnce,
         light::{DirectionalLightShadowMap, cascade::build_directional_light_cascades},
-        shader::{ShaderImport, Source},
+        shader::{ShaderDefVal, ShaderImport},
     };
     use sha2::{Digest, Sha256};
     use wesl::{
@@ -183,10 +257,13 @@ mod tests {
     };
     use crate::{
         engine_shader::{
-            EngineShaderError, put_the_change_in_place,
+            EngineShaderError,
             testing::{self, run_until},
         },
-        home::live_home_app,
+        home::{
+            art::sun_record::recorded_light::fixtures::full_size_index, layout::builtin_table,
+            live_home_app, text::HomeText,
+        },
         tests::{Scratch, tap},
     };
 
@@ -212,6 +289,70 @@ mod tests {
         assert_eq!(shadows.matches(RENAMED_ENGINE_FILTER).count(), 1);
         assert!(!app.world().contains_resource::<EngineShadows>());
         assert!(app.world().contains_resource::<PenumbraInPlace>());
+    }
+
+    fn home_look() -> HomeLook {
+        HomeLook {
+            table: builtin_table(),
+            text: HomeText::builtin().expect("Home's words"),
+        }
+    }
+
+    /// The penumbra in a launch that has read a record's index.
+    fn add_with_a_record(app: &mut App) {
+        app.insert_resource(full_size_index())
+            .insert_resource(home_look());
+        add(app);
+    }
+
+    fn shadow_defs(world: &World) -> Result<Vec<ShaderDefVal>, String> {
+        let shader = world.resource::<AssetServer>().load(ENGINE_PATH);
+        world
+            .resource::<Assets<Shader>>()
+            .get(&shader)
+            .map(|shader| shader.shader_defs.clone())
+            .ok_or_else(|| format!("{ENGINE_PATH} did not load"))
+    }
+
+    #[test]
+    fn without_a_record_the_text_stays_the_penumbras() {
+        let mut app = engine_app();
+        app.insert_resource(home_look());
+
+        let shadows = run_until(&mut app, engine_shadows);
+        app.update();
+
+        assert_eq!(engine_shadows(app.world()), Ok(shadows.clone()));
+        assert!(shadows.ends_with(PENUMBRA));
+        assert!(!shadows.contains(LIVE_FILTER));
+        assert_eq!(shadow_defs(app.world()), Ok(vec![]));
+    }
+
+    /// Later, the pipelines would be built twice.
+    #[test]
+    fn with_a_record_it_is_read_from_the_first_frame_the_shader_is_there() {
+        let mut app = testing::engine_app(add_with_a_record);
+
+        let shadows = run_until(&mut app, engine_shadows);
+
+        assert_eq!(shadows.matches(ENGINE_FILTER).count(), 1);
+        assert_eq!(shadows.matches(LIVE_FILTER).count(), 1);
+        let level_m = builtin_table().root_height_m();
+        assert!(shadows.ends_with(&recorded_light(&full_size_index(), level_m)));
+        assert_eq!(shadow_defs(app.world()), Ok(vec![SUN_RECORDED.into()]));
+        assert!(!app.world().contains_resource::<ShadowsWithoutRecord>());
+        let shader = *app.world().resource::<ShadowShader>();
+        assert_eq!(shader, ShadowShader::ReadsTheRecord);
+    }
+
+    #[test]
+    fn a_record_changes_nothing_before_its_own_text_but_the_filters_name() {
+        let with_penumbra = format!("{ENGINE_FILTER}) {{}}\n");
+
+        let text = with_the_record(&with_penumbra, &full_size_index(), 1600.0);
+
+        let recorded = recorded_light(&full_size_index(), 1600.0);
+        assert_eq!(text, format!("{LIVE_FILTER}) {{}}\n\n{recorded}"));
     }
 
     #[test]
@@ -267,7 +408,10 @@ mod tests {
             }
         });
 
+        app.update();
         assert!(!app.world().contains_resource::<PenumbraInPlace>());
+        let shader = *app.world().resource::<ShadowShader>();
+        assert_eq!(shader, ShadowShader::Unknown);
     }
 
     /// The shaders of a running Bevy by their import path, and the `constants` module that its
@@ -359,6 +503,12 @@ mod tests {
         for flag in FLAGS.iter().chain(material).chain(values) {
             options.features.flags.insert((*flag).into(), true.into());
         }
+        for def in shadow_defs(world)? {
+            let ShaderDefVal::Bool(flag, value) = def else {
+                panic!("a def with a number needs a constant: {def:?}");
+            };
+            options.features.flags.insert(flag.into(), value.into());
+        }
         let pbr = ModulePath::new(
             PathOrigin::Package("bevy_pbr".into()),
             vec!["render".into(), "pbr".into()],
@@ -442,6 +592,34 @@ mod tests {
                 wgsl.contains("LEAF_ENGINE_EDGE_M"),
                 is_leaf,
                 "only a leaf goes over to Bevy's edge with the distance: {material:?}"
+            );
+        }
+    }
+
+    /// Every kind of material that Bevy lights, where a decal can be read and where none can.
+    #[test]
+    fn bevys_lit_shader_builds_with_a_record() {
+        let mut app = testing::engine_app(add_with_a_record);
+        let decals: [&[&str]; 3] = [
+            &[],
+            &["CLUSTERED_DECALS_ARE_USABLE"],
+            &["CLUSTERED_DECALS_ARE_USABLE", "LIGHT_TEXTURES"],
+        ];
+        for (decals, material) in decals
+            .into_iter()
+            .flat_map(|decals| [&[] as &[&str], LEAF].map(|material| (decals, material)))
+        {
+            let flags = [decals, material].concat();
+
+            let wgsl = run_until(&mut app, |world| lit_fragment(world, &flags));
+
+            for function in ["sample_live_cascade", "recorded_sun", "sample_soft_cascade"] {
+                assert!(wgsl.contains(function), "no {function} for {flags:?}");
+            }
+            assert_eq!(
+                wgsl.contains("RECORD_TAG"),
+                !decals.is_empty(),
+                "the record hangs on a decal: {flags:?}"
             );
         }
     }

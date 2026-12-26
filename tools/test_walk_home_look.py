@@ -25,9 +25,11 @@ SHADOW_SHOTS = ("settings-row", "opening-off", "opening-on", "close-on", "close-
                 "opening-on-night", "opening-off-again-night")
 # Where the walk clicks: Pause's Settings row and the Game tab. The keys do the rest.
 PAUSE_SETTINGS, GAME_TAB = "1280:800", "1430:114"
-# Down from the tab's first row to Sun shadows and one step of its choice; then up past the first
-# row and Back to Apply.
-STEP_SUN_SHADOWS = "key:Down:0.1 sleep:0.2 key:Right:0.1 sleep:0.2"
+# The Sun shadows row's choices as the game logs them, in the row's order, and how far each key
+# steps along it. The row wraps.
+SUN_SHADOWS_ROW = ("Recorded", "On", "Off")
+ROW_STEPS = {"key:Left:0.1": -1, "key:Right:0.1": 1}
+# Up from Sun shadows past the first row and Back to Apply.
 APPLY_FROM_SUN_SHADOWS = "key:Up:0.1 sleep:0.2 " * 3 + "key:Return:0.1 sleep:0.5"
 # The walk's shadows visit and its judge alone, without the four golden light visits.
 SHADOWS_ALONE = ('. "$1"; look_setup; prepare_visit home-look-shadows-off off; '
@@ -232,7 +234,12 @@ class FakeShadowsGame(FakeGame):
         self.inputs("key:Escape:0.1 sleep:0.5")
         for place in (PAUSE_SETTINGS, GAME_TAB):
             self.click(place)
-        self.inputs(STEP_SUN_SHADOWS)
+        # Down from the tab's first row to Sun shadows, then one step of its choice.
+        self.inputs("key:Down:0.1 sleep:0.2")
+        step = ROW_STEPS[next(self.steps)]
+        self.inputs("sleep:0.2")
+        row_place = SUN_SHADOWS_ROW.index(self.sun_shadows) + step
+        self.stepped_to = SUN_SHADOWS_ROW[row_place % len(SUN_SHADOWS_ROW)]
 
     def switch_the_sun_shadows(self):
         self.step_the_sun_shadows_row()
@@ -240,8 +247,7 @@ class FakeShadowsGame(FakeGame):
 
     def apply_the_sun_shadows(self):
         self.inputs(APPLY_FROM_SUN_SHADOWS)
-        # The key steps the row's two choices round.
-        self.sun_shadows = "On" if self.sun_shadows == "Off" else "Off"
+        self.sun_shadows = self.stepped_to
         self.store(self.sun_shadows)
         self.wait(f"Home sun shadows: {self.sun_shadows}")
         self.inputs("key:Escape:0.1 sleep:0.5 key:Escape:0.1 sleep:0.5")
@@ -287,6 +293,8 @@ class FakeShadowsGame(FakeGame):
         self.date_the_pictures(night + 4 if self.mode == "moved-clock" else night)
         if self.mode == "extra-switch":
             self.lines.append("Home sun shadows: On")
+        if self.mode == "extra-recorded":
+            self.lines.append("Home sun shadows: Recorded")
         if self.mode == "stored-on":
             self.store("On")
 
@@ -364,10 +372,22 @@ class HomeLookWalk(unittest.TestCase):
         return subprocess.run(["bash", TOOLS / "walk_home_look.sh"], cwd=self.tree,
                               env=dict(self.env, CASE=case), capture_output=True, text=True)
 
-    def walk_the_shadows_alone(self, case):
-        return subprocess.run(["bash", "-c", SHADOWS_ALONE, "shadows-alone", TOOLS / "walk_home_look.sh"],
+    def walk_the_shadows_alone(self, case, script=TOOLS / "walk_home_look.sh"):
+        return subprocess.run(["bash", "-c", SHADOWS_ALONE, "shadows-alone", script],
                               cwd=self.tree, env=dict(self.env, CASE=case), capture_output=True,
                               text=True)
+
+    def walk_pressing(self, choice, right_key, wrong_key):
+        """A copy of the walk that presses `wrong_key` to step Sun shadows to `choice`."""
+        folder = self.tree / f"wrong-way-to-{choice}"
+        folder.mkdir()
+        (folder / "walk_flags.sh").write_bytes((TOOLS / "walk_flags.sh").read_bytes())
+        walk = (TOOLS / "walk_home_look.sh").read_text()
+        line = f"{choice}) key={right_key} ;;"
+        self.assertEqual(walk.count(line), 1, line)
+        script = folder / "walk_home_look.sh"
+        script.write_text(walk.replace(line, f"{choice}) key={wrong_key} ;;"))
+        return script
 
     def calls(self):
         calls = self.tree / "calls"
@@ -455,6 +475,18 @@ class HomeLookWalk(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.calls(), [SHADOWS_RUN])
 
+    def test_a_walk_that_steps_the_row_the_wrong_way_fails(self):
+        for choice, right_key, wrong_key in (("On", "Left", "Right"), ("Off", "Right", "Left")):
+            with self.subTest(choice=choice):
+                script = self.walk_pressing(choice, right_key, wrong_key)
+
+                result = self.walk_the_shadows_alone("ok", script)
+
+                self.assertNotEqual(result.returncode, 0)
+                # The game logs where the key took the row, and the walk waits for another line.
+                self.assertIn("Home sun shadows: Recorded", result.stderr)
+                self.assertIn("Dark Factory walk failed", result.stderr)
+
     def test_bad_shadow_evidence(self):
         for case, reason in (
                 ("shadows-off:walker", "Dark Factory walk failed"),
@@ -471,6 +503,7 @@ class HomeLookWalk(unittest.TestCase):
                 ("shadows-off:stuck-camera", "F9 left the camera at the House street"),
                 ("shadows-off:stored-on", "did not store Sun shadows off"),
                 ("shadows-off:extra-switch", "did not switch as asked"),
+                ("shadows-off:extra-recorded", "did not switch as asked"),
                 ("shadows-off:moved-clock", "clock did not stand still"),
                 ("shadows-off:night-at-1879", "clock did not stand still")):
             with self.subTest(case=case):

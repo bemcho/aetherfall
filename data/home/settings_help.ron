@@ -146,13 +146,14 @@
         row: Game("gfx_sun_shadows"),
         about: "In Home, buildings, trees and lamps cast shadows in the sun. No effect while Golden light in Home is on: that light has its own shadows.",
         choices: [
-            ("on", "Shadows, with more light in the shade."),
+            ("recorded", "Finer shadows of plants and houses in parts of the city, recorded beforehand; everywhere else they are drawn live. Needs Gardens on Ultra, about 4 GB of free graphics memory and a recording made for this city. Not available on Mac."),
+            ("on", "Shadows are drawn anew all the time as the game runs."),
             ("off", "No shadows from the sun."),
         ],
     ),
     (
         row: Game("gfx_leaf_shadows"),
-        about: "The edge of a shadow where it falls on leaves. Stone, ground, walls and people always have the soft edge. Needs Gardens on Ultra and Sun shadows on.",
+        about: "The edge of a shadow where it falls on leaves. Stone, ground, walls and people always have the soft edge. Needs Gardens on Ultra and Sun shadows not off.",
         choices: [
             ("fast", "A sharper edge where a shadow crosses leaves, and many more frames in the gardens."),
             ("soft", "A soft edge on leaves too. Needs a much faster graphics card."),

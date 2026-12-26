@@ -38,7 +38,10 @@ use super::{
     tiers::{
         Finest, SizeClass, ViewLines, ended_by, gone_to_its_far_shape, projected_size, tier_ranges,
     },
-    wind::{BREEZE, GardenMaterial, WindUniform, farthest_bend_share, garden_material},
+    wind::{
+        BREEZE, GardenMaterial, WindUniform, blending_in_shadow_maps, farthest_bend_share,
+        garden_material,
+    },
 };
 use crate::home::art::city::{GARDENS_SOURCE, HeldForFirstPicture};
 
@@ -60,9 +63,9 @@ const DETAIL_MESH_LOOKS_DIFFERENT: [&str; 8] = [
     "wisteria-mat",
     "wormwood",
 ];
-/// The kinds whose detail mesh looks like their close mesh at 300 pixels too: the lean cypress of
-/// release r8e1 (the owner saw no difference beside 225, 24/12/2026).
-const DETAIL_MESH_HOLDS_NEARER: [&str; 1] = ["cypress"];
+/// The kinds whose close mesh is made for near views alone: the cypress of cut-out sprays, beyond
+/// which the owner keeps the lean cypress (25/12/2026).
+const CLOSE_MESH_FOR_NEAR_VIEWS: [&str; 1] = ["cypress"];
 /// What starts the name of each of the beds' sheets of soil and moss, one kind for each cell.
 const SOIL_SHEET: &str = "bed-";
 /// The reflectance of every garden plant, in place of its file's 0.4 to 0.5, at which the ambient
@@ -115,7 +118,7 @@ impl<'a> Ranging<'a> {
             Finest::Detail
         } else if DETAIL_MESH_LOOKS_DIFFERENT.contains(&species) {
             Finest::CloseForLonger
-        } else if DETAIL_MESH_HOLDS_NEARER.contains(&species) {
+        } else if CLOSE_MESH_FOR_NEAR_VIEWS.contains(&species) {
             Finest::CloseOnlyNear
         } else {
             Finest::Close
@@ -380,6 +383,17 @@ impl MeshRequests<'_> {
     }
 }
 
+/// The material of `species` before its surface is adopted. A kind whose close mesh gives way slowly
+/// changes its shadow with it.
+fn species_material(species: &str, wind: WindUniform, clock: Handle<Image>) -> GardenMaterial {
+    let material = garden_material(StandardMaterial::default(), wind, clock);
+    if CLOSE_MESH_FOR_NEAR_VIEWS.contains(&species) {
+        blending_in_shadow_maps(material)
+    } else {
+        material
+    }
+}
+
 fn species_meshes(
     tier: Tier,
     species: &str,
@@ -398,7 +412,7 @@ fn species_meshes(
             .from_asset(file.clone()),
         ),
         surface: server.load(file.with_label(surface_label())),
-        material: materials.add(garden_material(StandardMaterial::default(), wind, clock)),
+        material: materials.add(species_material(species, wind, clock)),
         leaf_light: 0.0,
         full_glow: LinearRgba::BLACK,
         adopted: false,
@@ -857,7 +871,10 @@ pub(super) fn chunk_in_reach(middle: Vec3, reach_m: f32, cameras: &[Vec3]) -> bo
 
 #[cfg(test)]
 mod tests {
-    use super::super::layout::{GardenError, PerTier, fixtures, read_release};
+    use super::super::{
+        layout::{GardenError, PerTier, fixtures, read_release},
+        wind::ShadowMapStages,
+    };
     use super::*;
     use crate::tests::Scratch;
 
@@ -895,7 +912,7 @@ mod tests {
     }
 
     #[test]
-    fn the_cypress_gives_way_to_its_lean_mesh_sooner_than_the_other_trees() {
+    fn the_cypress_has_a_close_mesh_for_near_views_and_the_other_trees_have_not() {
         let close: BTreeSet<String> = ["cypress", "holm-oak", "olive"].map(str::to_owned).into();
         let ranging = Ranging {
             choice: GardenChoice::Ultra,
@@ -905,6 +922,26 @@ mod tests {
         assert_eq!(ranging.finest_of("cypress"), Finest::CloseOnlyNear);
         assert_eq!(ranging.finest_of("holm-oak"), Finest::Close);
         assert_eq!(ranging.finest_of("olive"), Finest::Close);
+    }
+
+    #[test]
+    fn the_cypress_alone_changes_its_shadow_with_its_meshes() {
+        let wind = WindUniform::new(2.0, BREEZE);
+        let plain = garden_material(StandardMaterial::default(), wind, Handle::default());
+        let blending = blending_in_shadow_maps(plain.clone());
+        for (species, expected) in [
+            ("cypress", &blending),
+            ("holm-oak", &plain),
+            ("olive", &plain),
+            ("wormwood", &plain),
+        ] {
+            let material = species_material(species, wind, Handle::default());
+            assert_eq!(
+                ShadowMapStages::from(&material.extension),
+                ShadowMapStages::from(&expected.extension),
+                "{species}"
+            );
+        }
     }
 
     fn plant_at(east: f32, south: f32) -> Plant {
