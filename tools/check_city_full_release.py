@@ -1373,14 +1373,15 @@ class LevelledKind(NamedTuple):
 
 
 PIECES_APART_M = 0.01  # Nearer than this, two pieces of one kind are one piece laid twice.
-# R13 closes the crack behind the top step of each of the three flights with a row of stones, one more
-# worn strip a flight. The cities up to R12 do not have it.
+# R13 closes the crack behind the top step of each of the three flights with a row of stones, one
+# more worn strip a flight. The cities up to R12 do not have it.
 STEP_COUNTS = {"step": 154, "walked": 18, "post": 66, "bars": 60, "rail": 60}
 STEP_COUNTS_TO_R12 = {"walked": 15}
 RAIL_COUNTS = {"post": 124, "bars": 109, "rail": 109}
-# A bay is the bars and the rail with the post before them, an end the last post of a run. Where runs
-# meet, one post serves both.
-SIDE_RAIL_COUNTS = {"bay": 253, "end": 50}
+# A bay is the bars and the rail with the post before them, an end the last post of a run. Where
+# runs meet, one post serves both. R13 has them on the 14 landings alone: the flights keep the old
+# bars.
+SIDE_RAIL_COUNTS = {"bay": 36, "end": 14}
 ROOF_GARDEN_COUNTS = {"stud": 287, "kerb": 27, "strip": 27, "soil": 27, "moss": 27, "parapet": 15,
                       "seat": 12, "hatch": 1, "paving": 1}
 STONE_SIZE = 0.55  # Of every piece of the stairs and of the roof garden.

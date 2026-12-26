@@ -4309,7 +4309,7 @@ class PiecesWithLevels(PieceRules, PiecesCity):
             "flight-steps": {"step": 154, "walked": 18, "post": 66, "bars": 60, "rail": 60},
             "city-lamps": {"street": 202, "head": 52, "bridge": 10},
             "stair-rails": {"post": 124, "bars": 109, "rail": 109},
-            "side-rails": {"bay": 253, "end": 50},
+            "side-rails": {"bay": 36, "end": 14},
             "short-steps": {"short": 216},
             "roof-garden": {"stud": 287, "kerb": 27, "strip": 27, "soil": 27, "moss": 27,
                             "parapet": 15, "seat": 12, "hatch": 1, "paving": 1},
