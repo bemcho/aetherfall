@@ -3261,11 +3261,14 @@ class BarrelRoofs(RoofedCity):
         self.refuse_roofs(f"roof {ROOF}: named twice",
                           roof_glb(*roof_nodes((ROOFS[0], ROOFS[0], *ROOFS[2:]))))
 
-    def test_the_scene_holds_31_roofs(self):
-        one_more = roof("part-60.roof-0", (0, 5, 0))
-        for count, roofs in ((30, ROOFS[:-1]), (32, (*ROOFS, one_more))):
+    def test_the_scene_holds_30_roofs_or_the_31_up_to_r12(self):
+        for count in (30, 31):
             with self.subTest(count=count):
-                self.refuse_roofs(f"{count} roofs, not 31",
+                release.require_every_roof({"scenes": [{"nodes": list(range(count))}]}, "roofs")
+        one_more = roof("part-60.roof-0", (0, 5, 0))
+        for count, roofs in ((29, ROOFS[:-2]), (32, (*ROOFS, one_more))):
+            with self.subTest(count=count):
+                self.refuse_roofs(f"{count} roofs, not 30 or 31",
                                   roof_glb(*roof_nodes(roofs)),
                                   registered_barrel_roofs={"triangles": 3 * count})
 
@@ -4314,11 +4317,23 @@ class PiecesWithLevels(PieceRules, PiecesCity):
             "short-steps": {"short": 216},
             "roof-garden": {"stud": 287, "kerb": 27, "strip": 27, "soil": 27, "moss": 27,
                             "parapet": 15, "seat": 12, "hatch": 1, "paving": 1},
-            "great-doors": {"great-door": 76, "city-lamp-wall": 76, "lift-leaf": 8}})
+            "great-doors": {"great-door": 75, "city-lamp-wall": 74, "lift-leaf": 8}})
+
+    def test_the_doors_may_be_those_with_the_old_courtyard_house(self):
+        """The installed R12 has the house's door and two wall lamps, R13 does not."""
+        doors = self.real_kinds["great-doors"]
+        for kind, count in (("great-door", 75), ("great-door", 76), ("city-lamp-wall", 74),
+                            ("city-lamp-wall", 76)):
+            with self.subTest(kind=kind, count=count):
+                release.require_counts({**doors.counts, kind: count}, doors, "the doors")
+        for kind, count in (("great-door", 74), ("great-door", 77), ("city-lamp-wall", 73),
+                            ("city-lamp-wall", 75), ("city-lamp-wall", 77), ("lift-leaf", 7)):
+            with self.subTest(kind=kind, count=count), \
+                    self.assertRaisesRegex(ValueError, f"{count} times piece of the doors {kind}"):
+                release.require_counts({**doors.counts, kind: count}, doors, "the doors")
 
     def test_the_stair_may_lack_only_the_stones_behind_its_top_steps(self):
-        """The installed R12 has 15 worn strips, R13 one more a flight. No other number passes, and
-        no other kind has two."""
+        """The installed R12 has 15 worn strips, R13 one more a flight. No other number passes."""
         stair = self.real_kinds["flight-steps"]
         for walked in (15, 18):
             with self.subTest(walked=walked):
@@ -4329,7 +4344,9 @@ class PiecesWithLevels(PieceRules, PiecesCity):
                     self.assertRaisesRegex(ValueError, f"{count} times piece of the stair {kind}"):
                 release.require_counts({**stair.counts, kind: count}, stair, "the stair")
         self.assertEqual({part: dict(kind.earlier_counts) for part, kind in self.real_kinds.items()
-                          if kind.earlier_counts}, {"flight-steps": {"walked": 15}})
+                          if kind.earlier_counts},
+                         {"flight-steps": {"walked": 15},
+                          "great-doors": {"great-door": 76, "city-lamp-wall": 76}})
 
     def test_no_form_or_release_before_r10_holds_pieces_with_levels(self):
         for version in (release.original(), release.R6_KTX2, release.R7_KTX2, release.R8_KTX2,

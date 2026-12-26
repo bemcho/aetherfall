@@ -249,7 +249,8 @@ FITTED_WINDOW_SIZES = MappingProxyType({
 ROOF_PART = "barrel-roofs"
 ROOF_NAME = re.compile(r"(?P<house>[a-z0-9_-]+)\.roof-(?P<number>[0-9])")
 ROOF_SIZES = ((1.0, 1.0, 1.0),)
-ROOF_COUNT = 31
+# The cities up to R12 also have the roof of the old courtyard house, which R13 no longer holds.
+ROOF_COUNTS = (30, 31)
 # The most that the near, middle and far bounds of one roof differ on a side.
 ROOF_LEVEL_SPREAD_M = 0.2
 ROOFS_APART_M = 0.5  # Nearer than this, two roofs are one roof laid twice.
@@ -842,9 +843,10 @@ def level_boxes(doc, top, child):
 
 
 def require_every_roof(doc, name):
-    """The city has ROOF_COUNT barrel roofs."""
+    """The city has one of the ROOF_COUNTS of barrel roofs."""
     roofs = len(scene_nodes(doc))
-    require(roofs == ROOF_COUNT, f"{roofs} roofs, not {ROOF_COUNT}: {name}")
+    require(roofs in ROOF_COUNTS,
+            f"{roofs} roofs, not {' or '.join(map(str, ROOF_COUNTS))}: {name}")
 
 
 def require_own_meshes(doc, name):
@@ -1380,6 +1382,9 @@ PIECES_APART_M = 0.01  # Nearer than this, two pieces of one kind are one piece 
 # more worn strip a flight. The cities up to R12 do not have it.
 STEP_COUNTS = {"step": 154, "walked": 18, "post": 66, "bars": 60, "rail": 60}
 STEP_COUNTS_TO_R12 = {"walked": 15}
+# With the old courtyard house its door and its two wall lamps leave the city in R13.
+DOOR_COUNTS = {"great-door": 75, "city-lamp-wall": 74, "lift-leaf": 8}
+DOOR_COUNTS_TO_R12 = {"great-door": 76, "city-lamp-wall": 76}
 RAIL_COUNTS = {"post": 124, "bars": 109, "rail": 109}
 # A bay is the bars and the rail with the post before them, an end the last post of a run. Where
 # runs meet, one post serves both. R13 has them on the 14 landings alone: the flights keep the old
@@ -1428,9 +1433,9 @@ LEVELLED_KINDS = MappingProxyType({
         "piece of the doors",
         re.compile(rf"(?P<kind>great-door|city-lamp-wall|lift-leaf)-(?P<distance>"
                    rf"{'|'.join(DISTANCES)})-(?P<place>[0-9]{{3}})"),
-        {"great-door": 76, "city-lamp-wall": 76, "lift-leaf": 8}, DOOR_SIZES,
+        DOOR_COUNTS, DOOR_SIZES,
         dict.fromkeys(DOOR_SIZES, "stair-lantern-"), {"detail": DISTANCES, "distance": DISTANCES},
-        turned=frozenset(DOOR_SIZES)),
+        turned=frozenset(DOOR_SIZES), earlier_counts=DOOR_COUNTS_TO_R12),
 })
 
 
