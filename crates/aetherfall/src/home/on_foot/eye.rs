@@ -10,6 +10,9 @@ const JOIN_M: f32 = 5.;
 const LINES: f32 = 12.;
 const POWER: f32 = 1.264;
 const ZOOM: f32 = 0.9;
+/// Up to here the eye keeps to its person: a wall behind them stops it, however high the roofs are.
+const COMPANION_M: f32 = 8.;
+const TURN_PER_PIXEL: f32 = 0.002;
 
 // Signed wheel position from the join. Do the addition here so a fraction of a
 // line that crosses the join uses both curves, in either direction.
@@ -62,11 +65,11 @@ impl Eye {
 
     pub(super) fn look(&mut self, delta: Vec2, lines: f32, max_m: f32) {
         self.arm_m = arm_after(self.arm_m, lines).min(max_m);
-        self.yaw -= delta.x * 0.004;
+        self.yaw -= delta.x * TURN_PER_PIXEL;
         let city = ease((self.arm_m - 3.) / 5.);
         let low = (-80. + 92. * city).to_radians();
         let high = (80. + 6. * city).to_radians();
-        self.pitch = (self.pitch + delta.y * 0.004).clamp(low, high);
+        self.pitch = (self.pitch + delta.y * TURN_PER_PIXEL).clamp(low, high);
     }
 
     fn position(
@@ -84,7 +87,10 @@ impl Eye {
         let shift = (turn * Vec3::X) * scale.metres(offset.x) + Vec3::Y * scale.metres(offset.y);
         let behind = self.arm_m - 0.10 * (1. - ease(self.arm_m / 0.6));
         let mut wanted = pivot + shift + (rotation * Vec3::Z) * scale.metres(behind);
-        if let Some(y) = floor(wanted)
+        let ball_m = scale.metres(0.20);
+        let held_close = self.arm_m <= COMPANION_M && mesh.ball_way(pivot, wanted, ball_m) < 1.;
+        if !held_close
+            && let Some(y) = floor(wanted)
             && y > wanted.y
         {
             wanted.y = y;
@@ -92,7 +98,7 @@ impl Eye {
             rotation = turn * Quat::from_rotation_x(-back.y.atan2(back.xz().length()));
         }
 
-        let way = mesh.ball_way(pivot, wanted, scale.metres(0.20));
+        let way = mesh.ball_way(pivot, wanted, ball_m);
         let length = scale.real(pivot.distance(wanted));
         let clear = length * way;
         let distance = match self.limited_m {
@@ -248,6 +254,17 @@ mod tests {
         let reduced = eye.position(pivot, scale, &mesh, |_| None, 0.05, true);
         assert!(pivot.distance(reduced.translation) >= scale.metres(5.));
         assert_eq!(eye.arm_m, 5.);
+    }
+
+    #[test]
+    fn a_house_behind_the_person_does_not_lift_the_eye_over_its_roof() {
+        let rules = WalkRules::trial();
+        let mut eye = Eye::behind(0.);
+        let pivot = Vec3::Y * rules.eye_height();
+        let roof = |_| Some(rules.scale.metres(20.));
+        let at = eye.position(pivot, rules.scale, &wall(rules), roof, 0.05, false);
+        assert!(rules.scale.real(pivot.distance(at.translation)) < 0.3);
+        assert!((at.forward().y + 15_f32.to_radians().sin()).abs() < 1e-4);
     }
 
     #[test]
