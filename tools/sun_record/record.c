@@ -6,6 +6,9 @@
 // FOLDER gets SIDE * SIDE values each, row by row up the sun plane: first.f32, second.f32,
 // share1.u8 and share2.u8 of what stands (edges.c), leaf.f32 and plants.u8 of the plants.
 //
+// SCENE holds two sets of plants: those that show the leaf, as the game draws them, and those that
+// throw the shade, some of which may have a finer model.
+//
 // A point is a place (u, v) of the plane square to the sun, w is the height towards the sun. For a
 // point of the sun's disc (sx, sy) from its middle, a surface point P is in the shade of Q where
 // both have the same (u - sx w, v - sy w) and Q is higher: so what throws is drawn once for each
@@ -47,7 +50,7 @@ typedef struct {
 
 typedef struct {
     double sun_radius;
-    uint32_t pictures, solids, cuts, meshes, plants, swayed;
+    uint32_t pictures, solids, cuts, meshes, leaf_plants, shade_plants, swayed, unused;
     float frame[3][3];  // Right, up and towards the sun.
     Wind wind;
 } Head;
@@ -68,7 +71,8 @@ typedef struct {
 typedef struct {
     const Head *head;
     const Mesh *meshes;
-    const Plant *plants;
+    const Plant *plants;  // One of the two sets.
+    uint32_t count;
     float (*spheres)[4];  // (u, v, w) of each plant's root and how far its points can be.
     const Picture *pictures;
     double point_m;
@@ -329,7 +333,7 @@ static void throw_mesh(const Canvas *canvas, const SunPoint *sun, const Planting
 static void throw_plants(const Canvas *canvas, const SunPoint *sun, const void *things) {
     const Planting *planting = things;
     float *stood = allocate(planting->most_verts, 3 * sizeof(float));
-    for (uint32_t i = 0; i < planting->head->plants; i++) {
+    for (uint32_t i = 0; i < planting->count; i++) {
         if (!may_show(canvas, sun, planting->point_m, planting->spheres[i])) continue;
         const Plant *plant = planting->plants + i;
         const Mesh *mesh = planting->meshes + plant->mesh;
@@ -340,8 +344,8 @@ static void throw_plants(const Canvas *canvas, const SunPoint *sun, const void *
 }
 
 static void measure_spheres(Planting *planting) {
-    planting->spheres = allocate(planting->head->plants, sizeof *planting->spheres);
-    for (uint32_t i = 0; i < planting->head->plants; i++) {
+    planting->spheres = allocate(planting->count, sizeof *planting->spheres);
+    for (uint32_t i = 0; i < planting->count; i++) {
         const Plant *plant = planting->plants + i;
         const Mesh *mesh = planting->meshes + plant->mesh;
         float farthest = 0;
@@ -436,16 +440,17 @@ static Mesh *read_meshes(FILE *file, uint32_t count, size_t *most_verts) {
     return meshes;
 }
 
-// What stays in memory of the pictures and the plants while the maps are drawn, with the points
-// that each thread stands a plant's mesh in.
-static size_t scene_bytes(const Planting *planting, int threads) {
-    const Head *head = planting->head;
-    size_t bytes = head->plants * (sizeof *planting->plants + sizeof *planting->spheres)
-                   + (size_t)threads * planting->most_verts * 3 * sizeof(float);
+// What stays in memory of the pictures and both sets of plants while the maps are drawn, with the
+// points that each thread stands a plant's mesh in.
+static size_t scene_bytes(const Planting *shown, const Planting *shading, int threads) {
+    const Head *head = shown->head;  // The pictures and the meshes are those of both sets.
+    size_t plants = (size_t)shown->count + shading->count;
+    size_t bytes = plants * (sizeof *shown->plants + sizeof *shown->spheres)
+                   + (size_t)threads * shown->most_verts * 3 * sizeof(float);
     for (uint32_t i = 0; i < head->pictures; i++)
-        bytes += (size_t)planting->pictures[i].wide * planting->pictures[i].high;
+        bytes += (size_t)shown->pictures[i].wide * shown->pictures[i].high;
     for (uint32_t i = 0; i < head->meshes; i++) {
-        const Mesh *mesh = planting->meshes + i;
+        const Mesh *mesh = shown->meshes + i;
         bytes += (size_t)mesh->verts * 7 * sizeof(float)
                  + (size_t)mesh->tris * 3 * sizeof(uint32_t);
     }
@@ -480,21 +485,26 @@ int main(int argc, char **argv) {
     Soup soup = {head->solids, head->cuts, NULL, NULL, pictures};
     soup.solid = take(file, soup.solids, 9 * sizeof(float));
     soup.cut = take(file, soup.cuts, sizeof *soup.cut);
-    Planting planting = {.head = head, .pictures = pictures, .point_m = square.point_m};
-    planting.meshes = read_meshes(file, head->meshes, &planting.most_verts);
-    planting.plants = take(file, head->plants, sizeof *planting.plants);
+    Planting shown = {.head = head, .pictures = pictures, .point_m = square.point_m};
+    shown.meshes = read_meshes(file, head->meshes, &shown.most_verts);
+    Planting shading = shown;
+    shown.count = head->leaf_plants;
+    shown.plants = take(file, shown.count, sizeof *shown.plants);
+    shading.count = head->shade_plants;
+    shading.plants = take(file, shading.count, sizeof *shading.plants);
     fclose(file);
 
     square.sun_radius = head->sun_radius;
     square.ground_slope = -head->frame[1][1] / head->frame[2][1];
-    square.scene_bytes = scene_bytes(&planting, square.threads);
+    square.scene_bytes = scene_bytes(&shown, &shading, square.threads);
     turn_the_soup(&soup, head->frame);
     float *first = allocate((size_t)square.side * square.side, sizeof(float));
     measure_standing(&square, &soup, first, folder);
     free(soup.solid);
     free(soup.cut);
-    measure_spheres(&planting);
-    write_leaves(&square, &planting, folder);
-    write_shade(&square, &planting, first, folder);
+    measure_spheres(&shown);
+    measure_spheres(&shading);
+    write_leaves(&square, &shown, folder);
+    write_shade(&square, &shading, first, folder);
     return 0;
 }
