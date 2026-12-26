@@ -263,7 +263,8 @@ pub(super) fn change_the_forms(
             let stands = chunks.get(chunk.parent()).ok()?;
             let root = stands.transform_point(plant.root);
             let nearest = eyes.iter().map(|eye| eye.distance(root));
-            let distance_m = nearest.min_by(f32::total_cmp)?;
+            // No camera is as good as one far away: one form alone stands there as well.
+            let distance_m = nearest.min_by(f32::total_cmp).unwrap_or(f32::INFINITY);
             let way = plant.next_way(part, distance_m, passed);
             if plant.way != Some(way) {
                 plant.way = Some(way);
@@ -431,6 +432,19 @@ mod tests {
             let stage = Stage::with_the_camera_at(distance_m);
             assert_eq!(stage.levels(), expected, "{distance_m} m");
         }
+    }
+
+    #[test]
+    fn a_plant_that_no_camera_sees_shows_one_form_and_the_right_one_once_seen() {
+        let mut stage = Stage::with_the_camera_at(28.0);
+        let camera = stage.camera;
+        stage.app.world_mut().despawn(camera);
+        stage.app.update();
+        assert_eq!(stage.levels(), NEXT_ALONE);
+
+        stage.camera = stage.app.world_mut().spawn(Camera3d::default()).id();
+        stage.picture_from(28.0, PICTURE);
+        assert_eq!(stage.levels(), NEAR_ALONE);
     }
 
     #[test]
