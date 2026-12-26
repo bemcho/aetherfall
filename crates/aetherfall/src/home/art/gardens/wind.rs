@@ -1624,6 +1624,34 @@ mod tests {
             p + Vec3::new(d.x, lift, d.y)
         }
 
+        /// The constant part of [`gust`].
+        const MEAN_GUST: Vec2 = Vec2::new(0.64 * 0.91, 0.64 * 0.34);
+
+        pub(super) fn in_the_mean_pose(
+            world: Vec3,
+            world_from_local: Mat4,
+            wind: WindUniform,
+            bend: f32,
+        ) -> Vec3 {
+            let up = world.y - world_from_local.w_axis.y;
+            let plant_height =
+                wind.model_height.abs() * world_from_local.y_axis.truncate().length();
+            let gust_by_bend = MEAN_GUST * wind.breeze.clamp(0.0, 2.0) * bend;
+            if wind.model_height < 0.0 {
+                let h = up.abs();
+                let strength = hanging_strength(plant_height);
+                let outward = world_from_local.z_axis.xz().normalize();
+                let push = off_the_rock(gust_by_bend * strength * h, outward);
+                let d = capped(push, strength, h);
+                let kept = h - (h * h - d.dot(d)).max(0.0).sqrt();
+                return world + Vec3::new(d.x, -up.signum() * kept, d.y);
+            }
+            let h = up.max(0.0);
+            let strength = upright_strength(plant_height);
+            let d = capped(gust_by_bend * strength * h, strength, h);
+            world + Vec3::new(d.x, (h * h - d.dot(d)).max(0.0).sqrt() - h, d.y)
+        }
+
         pub(super) fn swayed(
             world: Vec3,
             world_from_local: Mat4,
@@ -2153,6 +2181,56 @@ mod tests {
         assert!(every_plant(2.0).any(|standing| the_cap_touches(&standing)));
     }
 
+    /// What `sway` of `tools/sun_record/record.c` gives for points right over or under the root, as it
+    /// was run for this table: the model's height (below 0 it hangs), its scale, its turn, how far up
+    /// the point is, its bend, and how far it is moved.
+    #[test]
+    fn the_mean_pose_is_the_one_in_which_the_suns_shadows_are_recorded() {
+        const RECORDED: [(f32, f32, f32, f32, f32, [f32; 3]); 7] = [
+            (1.0, 0.5, 0.0, 0.5, 1.0, [0.03902, -0.00174, 0.01458]),
+            (1.0, 2.8, 0.7, 2.0, 1.0, [0.09085, -0.00235, 0.03395]),
+            (1.0, 12.0, -2.4, 9.0, 0.6, [0.06919, -0.00030, 0.02585]),
+            (-1.0, 6.0, 0.0, -6.0, 1.0, [0.08987, 0.00068, 0.01175]),
+            (-1.0, 6.0, 2.2, -6.0, 1.0, [0.07069, 0.00060, 0.04755]),
+            (-1.0, 1.0, 1.3, -0.8, 0.5, [0.01462, 0.00015, 0.00547]),
+            (-1.0, 1.0, 0.7, 0.1, 1.0, [0.00339, -0.00006, 0.00103]),
+        ];
+        // At the city's height a float steps by an eighth of a millimetre.
+        const ROUNDING_M: f32 = 2.0e-4;
+        let root = Vec3::new(-346.0, 1_580.0, 212.0);
+        for (model_height, high, yaw, up, bend, moved) in RECORDED {
+            let stands = Mat4::from_scale_rotation_translation(
+                Vec3::splat(high),
+                Quat::from_rotation_y(yaw),
+                root,
+            );
+            let wind = WindUniform::new(model_height, BREEZE);
+            let rest = root + Vec3::Y * up;
+
+            let found = mirror::in_the_mean_pose(rest, stands, wind, bend) - rest;
+
+            assert!(
+                found.abs_diff_eq(Vec3::from_array(moved), ROUNDING_M),
+                "{model_height} by {high}, {up} m up: {found}, recorded {moved:?}"
+            );
+        }
+    }
+
+    /// The table above was made with these steps of the recorder.
+    #[test]
+    fn the_recorder_stands_the_plants_as_it_did() {
+        let recorder = include_str!("../../../../../../tools/sun_record/record.c");
+        for step in [
+            "float push = wind->sway * fminf(fmaxf(wind->breeze, 0), 2) * strength * h * bend;",
+            "float outward_east = sinf(plant->yaw), outward_south = cosf(plant->yaw);",
+            "float folded = away * away / fmaxf(1e-6f, hypotf(east, south));",
+            "float left = sqrtf(fmaxf(0, h * h - east * east - south * south));",
+            "point[1] += hangs && up < 0 ? h - left : left - h;",
+        ] {
+            assert!(recorder.contains(step), "the recorder changed: {step}");
+        }
+    }
+
     /// The box and the mirror share these two, so only written numbers can show a slip in them.
     #[test]
     fn a_plants_strength_falls_with_its_height_as_the_shader_has_it() {
@@ -2190,7 +2268,7 @@ mod tests {
     /// The shader's functions that `mirror` and the crown's tests repeat, as they were when those
     /// were written. A change to one of them is made there too, and then here. The constants are checked by their
     /// values.
-    const MIRRORED_FUNCTIONS: [&str; 11] = [
+    const MIRRORED_FUNCTIONS: [&str; 12] = [
         r"fn painted_share(tag: u32) -> f32 {
     return f32(min(tag, PAINT_STEPS)) / f32(PAINT_STEPS);
 }",
@@ -2275,6 +2353,24 @@ mod tests {
     }
     return garden_position(wind, world, root, plant_height, weights, seconds);
 }",
+        r"fn in_the_mean_pose(wind: WindUniform, world: vec3<f32>, world_from_local: mat4x4<f32>,
+                    bend: f32) -> vec3<f32> {
+    let up = world.y - world_from_local[3].y;
+    let plant_height = abs(wind.model_height) * length(world_from_local[1].xyz);
+    let gust_by_bend = MEAN_GUST * clamp(wind.breeze, 0.0, 2.0) * bend;
+    if wind.model_height < 0.0 {
+        let h = abs(up);
+        let strength = HANGING_SWAY / sqrt(max(HANGING_SHORTEST_M, plant_height));
+        let outward = normalize(world_from_local[2].xz);
+        let d = capped(off_the_rock(gust_by_bend * strength * h, outward), strength, h);
+        let kept = h - sqrt(max(0.0, h * h - dot(d, d)));
+        return world + vec3<f32>(d.x, -sign(up) * kept, d.y);
+    }
+    let h = max(0.0, up);
+    let strength = mix(0.134, 0.022, smoothstep(1.8, 3.8, plant_height));
+    let d = capped(gust_by_bend * strength * h, strength, h);
+    return world + vec3<f32>(d.x, sqrt(max(0.0, h * h - dot(d, d))) - h, d.y);
+}",
     ];
 
     fn shader_text() -> String {
@@ -2355,5 +2451,7 @@ mod tests {
             let declared = format!("const {name}: f32 = {value};");
             assert!(shader.contains(&declared), "{declared}");
         }
+        let mean = "const MEAN_GUST: vec2<f32> = 0.64 * vec2<f32>(0.91, 0.34);";
+        assert!(shader.contains(mean), "{mean}");
     }
 }

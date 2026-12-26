@@ -90,7 +90,6 @@ impl Slot {
 }
 
 /// One copy of a square: its points a side and their distance.
-#[allow(dead_code, reason = "the shaders' side of the record reads it")]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::home) struct Grain {
     pub(in crate::home) side: u32,
@@ -98,9 +97,12 @@ pub(in crate::home) struct Grain {
 }
 
 /// The grid of squares on the plane square to the sun.
-#[allow(dead_code, reason = "the shaders' side of the record reads it")]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::home) struct Grid {
+    #[allow(
+        dead_code,
+        reason = "the tests read it; the light takes each square's own low_m"
+    )]
     pub(in crate::home) corner_m: Vec2,
     pub(in crate::home) cell_m: f32,
     pub(in crate::home) fine: Grain,
@@ -108,7 +110,6 @@ pub(in crate::home) struct Grid {
 }
 
 /// The points round a square that the sun's disc can reach, in each copy.
-#[allow(dead_code, reason = "the shaders' side of the record reads it")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 pub(in crate::home) struct Borders {
     pub(in crate::home) fine: u32,
@@ -116,7 +117,6 @@ pub(in crate::home) struct Borders {
 }
 
 /// How one kind of height is coded: `low + code * step`.
-#[allow(dead_code, reason = "the shaders' side of the record reads it")]
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 pub(in crate::home) struct Code {
     pub(in crate::home) low: f32,
@@ -124,7 +124,6 @@ pub(in crate::home) struct Code {
 }
 
 /// The codes of a square's three heights.
-#[allow(dead_code, reason = "the shaders' side of the record reads it")]
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 pub(in crate::home) struct Heights {
     pub(in crate::home) first: Code,
@@ -133,7 +132,6 @@ pub(in crate::home) struct Heights {
 }
 
 /// One recorded square.
-#[allow(dead_code, reason = "the shaders' side of the record reads it")]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::home) struct Square {
     pub(in crate::home) cell: IVec2,
@@ -147,8 +145,14 @@ pub(in crate::home) struct Square {
     pub(in crate::home) heights: Heights,
 }
 
+impl Square {
+    /// Whether its fine copy lies in the second picture of each kind.
+    pub(super) fn is_in_the_second_pictures(&self) -> bool {
+        self.place / PLACES_IN_A_PICTURE == 1
+    }
+}
+
 /// A checked record.
-#[allow(dead_code, reason = "the shaders' side of the record reads it")]
 #[derive(Resource, Clone, Debug, PartialEq)]
 pub(in crate::home) struct SunRecordIndex {
     pub(super) folder: PathBuf,
@@ -372,8 +376,14 @@ fn check_city(city: &RawCity, installed: &Installed) -> Result<(), IndexError> {
     }
 }
 
+/// How Home's sun is turned: its rays come from its back, and the plane square to them has its
+/// right and up.
+pub(super) fn homes_sun() -> Transform {
+    Transform::from_translation(SUN_STANDS_AT).looking_at(Vec3::ZERO, Vec3::Y)
+}
+
 fn check_sun(sun: &RawSun) -> Result<(), IndexError> {
-    let home = Transform::from_translation(SUN_STANDS_AT).looking_at(Vec3::ZERO, Vec3::Y);
+    let home = homes_sun();
     let directions = [
         (sun.to_sun, home.back()),
         (sun.right, home.right()),

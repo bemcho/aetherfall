@@ -21,7 +21,10 @@ use wesl::{
 use sha2::{Digest, Sha256};
 
 use super::wind::{BLENDED_SHADOW, SHADER_PATH, THINNED_SHADOW, WindUniform};
-use crate::home::preview_light::sun_penumbra;
+use crate::home::{
+    art::sun_record::recorded_light::fixtures::full_size_index,
+    preview_light::sun_penumbra::{self, SUN_RECORDED},
+};
 
 /// The Bevy whose shaders are imported, as `water.rs`'s check holds it to the lock file.
 const BEVY: &str = "0.20.1";
@@ -199,17 +202,35 @@ fn shader_source() -> String {
 enum EngineShadows {
     /// `sun_penumbra.rs` knows the text.
     WithThePenumbra,
+    /// It does, and the launch has a record of the sun's shadows.
+    WithARecord,
     /// It does not, as after an update of Bevy.
     Unknown,
 }
 
 impl EngineShadows {
     fn as_the_game_has_it(self, engine: &str) -> Result<String, String> {
+        let with_the_penumbra =
+            || sun_penumbra::with_the_penumbra(engine).map_err(|error| error.to_string());
         match self {
-            Self::WithThePenumbra => {
-                sun_penumbra::with_the_penumbra(engine).map_err(|error| error.to_string())
+            Self::WithThePenumbra => with_the_penumbra(),
+            Self::WithARecord => {
+                let live = with_the_penumbra()?;
+                Ok(sun_penumbra::with_the_record(
+                    &live,
+                    &full_size_index(),
+                    1600.0,
+                ))
             }
             Self::Unknown => Ok(sun_penumbra::without_own_shade(engine)),
+        }
+    }
+
+    /// The defs that all who import the shader get with it.
+    fn defs(self) -> &'static [&'static str] {
+        match self {
+            Self::WithARecord => &[SUN_RECORDED],
+            Self::WithThePenumbra | Self::Unknown => &[],
         }
     }
 }
@@ -307,7 +328,8 @@ fn check_with(
         ..Default::default()
     };
     let names = VALUES.iter().map(|(name, _)| name);
-    for flag in mesh.iter().chain(DESKTOP_DEVICE).chain(pass).chain(names) {
+    let flags = mesh.iter().chain(DESKTOP_DEVICE).chain(pass);
+    for flag in flags.chain(shadows.defs()).chain(names) {
         options.features.flags.insert((*flag).into(), true.into());
     }
     let modules = Modules {
@@ -721,6 +743,71 @@ fn the_plants_compile_against_a_shadow_shader_we_do_not_know() {
             let flags = [pass, form].concat();
             check_with(&shader_source(), PLANT_MESH, &flags, EngineShadows::Unknown)
                 .unwrap_or_else(|error| panic!("{flags:?}: {error}"));
+        }
+    }
+}
+
+/// Bevy's defs where a decal can be read, without and with the pattern that the clouds hang before
+/// the sun, and where none can.
+const DECALS: [&[&str]; 3] = [
+    &[],
+    &["CLUSTERED_DECALS_ARE_USABLE"],
+    &["CLUSTERED_DECALS_ARE_USABLE", "LIGHT_TEXTURES"],
+];
+
+#[test]
+fn the_plants_compile_where_the_sun_is_recorded() {
+    let leaf = [FORWARD, &[LEAF]].concat();
+    for pass in PASSES.into_iter().chain([leaf.as_slice()]) {
+        for (form, decals) in FORMS
+            .into_iter()
+            .flat_map(|form| DECALS.map(|had| (form, had)))
+        {
+            let flags = [pass, form, decals].concat();
+            let wgsl = check_with(
+                &shader_source(),
+                PLANT_MESH,
+                &flags,
+                EngineShadows::WithARecord,
+            )
+            .unwrap_or_else(|error| panic!("{flags:?}: {error}"));
+            assert_eq!(
+                wgsl.contains("in_the_mean_pose"),
+                !pass.contains(&"PREPASS_PIPELINE"),
+                "{flags:?}: only the light asks for the mean pose"
+            );
+            assert_eq!(
+                wgsl.contains("set_leaf_in_the_mean_pose"),
+                pass.contains(&LEAF),
+                "{flags:?}: soil and moss are ground to the record, not leaves"
+            );
+        }
+    }
+}
+
+/// A mesh without wind weights bends whole, for the recorder too.
+#[test]
+fn a_mesh_without_wind_weights_compiles_where_the_sun_is_recorded() {
+    let bare = [
+        "VERTEX_POSITIONS",
+        "VERTEX_NORMALS",
+        "VERTEX_OUTPUT_INSTANCE_INDEX",
+    ];
+    let flags = [FORWARD, &[LEAF], DECALS[1]].concat();
+
+    check_with(&shader_source(), &bare, &flags, EngineShadows::WithARecord)
+        .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A launch without a record draws the plants with the shader it always had.
+#[test]
+fn without_a_record_nothing_of_it_is_in_the_plants_shader() {
+    for decals in DECALS {
+        let flags = [FORWARD, &[LEAF], decals].concat();
+        for wgsl in compiled_in_both_forms(&flags) {
+            for part in ["mean_pos", "MEAN_GUST", "recorded", "sample_live_cascade"] {
+                assert!(!wgsl.contains(part), "{flags:?}: {part}");
+            }
         }
     }
 }

@@ -11,6 +11,8 @@
 //! - **All or nothing.** Once all four are on the card and their sums are right, one clustered
 //!   decal holds them, marked [`RECORD_TAG`]. Whatever stands against the record takes the decal
 //!   away in the same frame and lets the pictures go.
+//! - **The light** reads the pictures by `recorded_light.wesl`, wherever the decal hangs. The decal
+//!   also tells it the wind's time, by its place.
 //! - **A record that is not used** is never silent: `Home: recorded shadows unused: <why>`, once
 //!   each time the reason changes. The tooltip of the Recorded choice opens with a line that says
 //!   so (`opening_line.rs`), and with another while the pictures are read.
@@ -20,6 +22,7 @@ mod conditions;
 pub(in crate::home) mod index;
 mod opening_line;
 mod reading;
+pub(in crate::home) mod recorded_light;
 #[cfg(test)]
 mod tests;
 
@@ -53,6 +56,7 @@ use crate::{
             city::{folder_of_this_launch, gardens_folder, installed_register_digest},
             gardens::GardenDecoration,
             look::HomeLookSetting,
+            sky::WeatherClock,
         },
         sun_shadows::{SUN_SHADOWS_SETTING, SunShadows},
         text::HomeText,
@@ -156,6 +160,7 @@ pub(in crate::home) fn add(app: &mut App) {
                     .run_if(resource_exists::<RenderDevice>)
                     .run_if(the_card_is_asked),
                 carry_the_record.run_if(resource_exists::<Assets<Image>>),
+                tell_the_winds_time.run_if(resource_exists::<WeatherClock>),
                 open_the_tooltip.run_if(resource_exists::<HomeText>),
             )
                 .chain()
@@ -251,6 +256,20 @@ fn carry_the_record(
                 *carrying = next;
             }
         }
+    }
+}
+
+/// Moves the decal as many metres east as the wind has seconds: by its place the shaders push the
+/// plants' shade with the gusts that sway the plants. Colouring nothing, it may hang anywhere.
+fn tell_the_winds_time(
+    clock: Res<WeatherClock>,
+    carrying: Res<Carrying>,
+    mut places: Query<&mut Transform>,
+) {
+    if let Carrying::Hung(entity) = *carrying
+        && let Ok(mut place) = places.get_mut(entity)
+    {
+        place.translation.x = clock.seconds();
     }
 }
 

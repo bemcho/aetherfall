@@ -28,7 +28,7 @@ use super::{
 };
 use crate::{
     home::{
-        art::{city::installed_register_digest, gardens::GardenDecoration},
+        art::{city::installed_register_digest, gardens::GardenDecoration, sky::WeatherClock},
         live_home_app,
         preview_light::PreviewSun,
         row_conditions::fixtures::rest_on_row,
@@ -612,6 +612,31 @@ fn the_decal_hangs_only_once_all_four_pictures_are_on_the_card() {
         };
         assert_eq!(picture.texture_descriptor.format, format);
     }
+}
+
+/// By its place the shaders push the plants' shade with the gusts that sway the plants.
+#[test]
+fn the_decal_hangs_as_far_east_as_the_wind_has_seconds() {
+    let scratch = Scratch::new("sun-record-winds-time");
+    let made_up = MadeUp::in_scratch(&scratch);
+    let mut app = recorded_home(&scratch, made_up.sources());
+    assert_eq!(drained(&on_the_way(&app)).1, Ok(()));
+
+    for _ in 0..3 {
+        app.update();
+    }
+
+    let world = app.world_mut();
+    let seconds = world.resource::<WeatherClock>().seconds();
+    let place = world
+        .query_filtered::<&GlobalTransform, With<ClusteredDecal>>()
+        .single(world)
+        .expect("the record's decal")
+        .affine()
+        .inverse()
+        .translation;
+    assert!(seconds > 0.0, "the wind stands still");
+    assert_eq!(-place.x, seconds);
 }
 
 #[test]
