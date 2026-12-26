@@ -18,8 +18,8 @@
 // sun's rays; "city" is the world with the city's root at height 0.
 
 /// The record counts nearer to the eye than this, in full up to RANGE_MIX_FROM of it.
-const RANGE_M: f32 = 85.0;
-const RANGE_MIX_FROM: f32 = 0.9;
+const RANGE_M: f32 = 250.0;
+const RANGE_MIX_FROM: f32 = 0.8;
 /// The width of the way from the live light to the record's inside the border of what is recorded.
 const BORDER_MIX_M: f32 = 4.0;
 const ONE_LOOK_FROM_M: f32 = 60.0;

@@ -307,8 +307,8 @@ mod tests {
             assert!(RECORDED_LIGHT.contains(step), "the shader changed: {step}");
         }
         for (name, value) in [
-            ("RANGE_M", 85.0),
-            ("RANGE_MIX_FROM", 0.9),
+            ("RANGE_M", 250.0),
+            ("RANGE_MIX_FROM", 0.8),
             ("BORDER_MIX_M", 4.0),
         ] {
             assert_eq!(in_the_shader(name), value, "{name}");
@@ -421,7 +421,7 @@ mod tests {
         let index = full_size_index();
         let middle = index.squares[0].low_m + 32.0;
 
-        let shares = [0.0, 76.4, 85.0, 200.0]
+        let shares = [0.0, 199.9, 250.0, 400.0]
             .map(|from_eye_m| share_of_the_record(&index, middle, from_eye_m));
 
         assert_eq!(shares, [1.0, 1.0, 0.0, 0.0]);

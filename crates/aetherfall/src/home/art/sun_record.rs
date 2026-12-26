@@ -268,7 +268,8 @@ fn judge_the_gardens(
         .as_deref()
         .and_then(|settings| settings.game_value(GARDENS_SETTING));
     let is_held = hold.as_ref().is_some_and(|hold| hold.0);
-    // In a system's first run the gardens have not answered yet.
+    // At the start of the game the gardens have not answered yet. Where this first runs later, a
+    // refusal of theirs is told one frame late.
     let is_unanswered = hold.is_some_and(|hold| hold.is_added());
     let is_planted = !plants.is_empty();
     let is_to_come = is_held || !new_plants.is_empty() || (!is_planted && is_unanswered);
