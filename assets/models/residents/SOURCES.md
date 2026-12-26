@@ -37,9 +37,18 @@ in [`data/home/residents.ron`](../../../data/home/residents.ron).
 | --- | --- | --- |
 | `Idle` 3 s, `Walk` 1 s, `Play` 2.5 s | yes | yes |
 | `WalkTalkL`, `WalkListenL`, `WalkTalkR`, `WalkListenR`, 4 s each | yes | no |
+| `StopL`, `StopR` 0.8 s, `GoL`, `GoR` 0.85 s | yes | no |
+| `TurnL90`, `TurnR90` 0.9 s, `TurnL180`, `TurnR180` 1.5 s | yes | no |
 
 A talking walk runs over four walk cycles. L and R are the companion's side
 from the walker's view.
+
+`StopL` is the last step of a walk and `GoL` the first: L and R there are the foot
+that stands or steps first. They are made from each figure's own `Walk` and `Idle`
+and join them without a gap: `StopL` begins at the walk's 0 and `StopR` at 0.5,
+`GoL` ends at 0.25 and `GoR` at 0.75, and the other ends are the first picture of
+`Idle`. In the turns the figure steps round to its left or right while the game
+turns it; they begin and end in the first picture of `Idle`.
 
 ## The three first figures
 
