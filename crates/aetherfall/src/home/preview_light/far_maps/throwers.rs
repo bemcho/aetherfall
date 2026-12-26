@@ -30,7 +30,8 @@ type Kinds<'w, 's> = Query<
     ),
 >;
 
-/// What throws shadows into a kept map, from Bevy's own list for its whole square.
+/// What throws shadows into a kept map, from Bevy's own list for its whole square, and what will
+/// be taken off that list.
 ///
 /// The camera changes that list all the time: plants come and go at the end of their shadows'
 /// reach and change their models, and so do lanterns. So there are three kinds.
@@ -53,6 +54,9 @@ pub(super) struct Throwers {
     /// mesh would not do: it also marks a mesh whose material was written, as the flowing water's
     /// is in every picture.
     meshes: Vec<AssetId<Mesh>>,
+    /// Whether the recorded sun shadows are in use. Then the plants that they hold whole are taken
+    /// off Bevy's lists after these are read.
+    without_the_recorded: bool,
 }
 
 impl Throwers {
@@ -88,10 +92,16 @@ impl Throwers {
 impl FarMap {
     /// Why the map is drawn in this very picture, if so.
     fn drawn_at_once(&self, throwers: &Throwers, new_mesh: Option<Redraw>) -> Option<Redraw> {
+        let record_came_or_went = (throwers.without_the_recorded
+            != self.thrown_by.without_the_recorded)
+            .then_some(Redraw::Record);
         let others_throw = throwers
             .differ_from(&self.thrown_by)
             .then_some(Redraw::Throwers);
-        self.drawn_anew.or(new_mesh).or(others_throw)
+        self.drawn_anew
+            .or(record_came_or_went)
+            .or(new_mesh)
+            .or(others_throw)
     }
 }
 
@@ -104,8 +114,17 @@ struct ForAMap {
 }
 
 impl ForAMap {
-    fn of(map: &FarMap, casters: &[Entity], kinds: &Kinds, new_mesh: Option<Redraw>) -> Self {
-        let mut throwers = Throwers::default();
+    fn of(
+        map: &FarMap,
+        casters: &[Entity],
+        kinds: &Kinds,
+        new_mesh: Option<Redraw>,
+        signs: &Signs,
+    ) -> Self {
+        let mut throwers = Throwers {
+            without_the_recorded: signs.shadows_are_recorded(),
+            ..default()
+        };
         let mut moved = Vec::new();
         let known = casters.iter().filter_map(|&caster| {
             let kind = kinds.get(caster).ok()?;
@@ -199,7 +218,7 @@ pub(super) fn decide_which_maps_stand(
         .maps
         .iter()
         .zip(far_lists)
-        .map(|(map, list)| ForAMap::of(map, &list.entities, &kinds, new_mesh))
+        .map(|(map, list)| ForAMap::of(map, &list.entities, &kinds, new_mesh, &signs))
         .collect();
     let sign = far.sign_of_change(&picture, &signs);
     far.calm
@@ -224,7 +243,13 @@ mod tests {
         },
         *,
     };
-    use crate::AppState;
+    use crate::{
+        AppState,
+        home::art::sun_record::{
+            fixtures::{Pictures, put},
+            recorded_light::fixtures::full_size_index,
+        },
+    };
 
     #[test]
     fn a_building_that_comes_goes_or_is_hidden_draws_both() {
@@ -245,6 +270,20 @@ mod tests {
         let _loaded = meshes.add(Cuboid::default());
         assert_eq!(scene.picture(), both(Redraw::Mesh));
         assert_eq!(scene.picture(), NOTHING);
+    }
+
+    /// No plant stands here: Bevy's lists stay the same, as they do in the game.
+    #[test]
+    fn recorded_shadows_that_come_or_go_draw_both_once() {
+        let mut scene = Scene::at_rest();
+        scene.app.insert_resource(full_size_index());
+        put(scene.app.world_mut(), Pictures::Nowhere);
+        assert_eq!(scene.picture(), NOTHING, "read, but not in use yet");
+        for pictures in [Pictures::OnTheDecal, Pictures::Nowhere] {
+            put(scene.app.world_mut(), pictures);
+            assert_eq!(scene.picture(), both(Redraw::Record), "{pictures:?}");
+            assert_eq!(scene.picture_but_turns(), NOTHING, "{pictures:?}");
+        }
     }
 
     #[test]

@@ -20,7 +20,7 @@ use bevy::{ecs::system::SystemParam, pbr::PendingShadowQueues, prelude::*};
 use gt_gpu::PipelineBacklog;
 
 use super::PICTURES_A_ROUND;
-use crate::home::art::turning::Turning;
+use crate::home::art::{sun_record::RecordInUse, turning::Turning};
 
 /// The turns go on for so many pictures after a change, so that each map has two.
 pub(super) const PICTURES_TO_SETTLE: u32 = 2 * PICTURES_A_ROUND;
@@ -124,6 +124,7 @@ pub(super) struct Signs<'w, 's> {
     eyes: Query<'w, 's, &'static GlobalTransform, With<Camera3d>>,
     turning: Query<'w, 's, (), With<Turning>>,
     parents: Query<'w, 's, &'static ChildOf>,
+    record: RecordInUse<'w>,
 }
 
 impl Signs<'_, '_> {
@@ -133,6 +134,10 @@ impl Signs<'_, '_> {
 
     pub(super) fn eye(&self) -> Option<GlobalTransform> {
         self.eyes.single().ok().copied()
+    }
+
+    pub(super) fn shadows_are_recorded(&self) -> bool {
+        self.record.index().is_some()
     }
 
     /// Whether the renderer has waited for a caster or a pipeline since this was last asked.

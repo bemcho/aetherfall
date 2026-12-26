@@ -19,6 +19,8 @@
 //!   each time the reason changes. The tooltip of the Recorded choice opens with a line that says
 //!   so (`opening_line.rs`), and with another while the record is loading: while the gardens are
 //!   still to be planted, which is logged as no reason, and while the pictures are read.
+//! - **Who else asks** ([`RecordInUse`]): what need not be drawn while the light reads the record,
+//!   as the plants of `gardens/shadow_maps.rs`.
 
 mod card;
 mod conditions;
@@ -152,6 +154,26 @@ impl Carrying {
     }
 }
 
+/// Hangs the record's decal or takes it away. What asks [`RecordInUse`] for a picture comes after
+/// it.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub(in crate::home) struct RecordCarried;
+
+/// The record while the light reads it: from the picture in which its decal hangs to the one in
+/// which the decal is taken away.
+#[derive(SystemParam)]
+pub(in crate::home) struct RecordInUse<'w> {
+    index: Option<Res<'w, SunRecordIndex>>,
+    carrying: Option<Res<'w, Carrying>>,
+}
+
+impl RecordInUse<'_> {
+    pub(in crate::home) fn index(&self) -> Option<&SunRecordIndex> {
+        let is_hung = matches!(self.carrying.as_deref(), Some(Carrying::Hung(_)));
+        self.index.as_deref().filter(|_| is_hung)
+    }
+}
+
 pub(in crate::home) fn add(app: &mut App) {
     if !app.world().contains_resource::<RecordSources>() {
         app.insert_resource(if cfg!(test) {
@@ -177,7 +199,9 @@ pub(in crate::home) fn add(app: &mut App) {
                 card::read_the_card
                     .run_if(resource_exists::<RenderDevice>)
                     .run_if(the_card_is_asked),
-                carry_the_record.run_if(resource_exists::<Assets<Image>>),
+                carry_the_record
+                    .in_set(RecordCarried)
+                    .run_if(resource_exists::<Assets<Image>>),
                 tell_the_winds_time.run_if(resource_exists::<WeatherClock>),
                 open_the_tooltip.run_if(resource_exists::<HomeText>),
             )
@@ -491,4 +515,58 @@ fn decal(pictures: [Handle<Image>; 4]) -> impl Bundle {
         Transform::from_translation(HIGH_ABOVE_THE_CITY_M),
         NoFrustumCulling,
     )
+}
+
+/// The record's pictures wherever a test wants them, for the tests of those who ask
+/// [`RecordInUse`].
+#[cfg(test)]
+pub(in crate::home) mod fixtures {
+    use bevy::prelude::*;
+
+    use super::{
+        Carrying, ShadowShader, add, conditions::Card, index::SunRecordIndex, reading::ReadError,
+        start_reading,
+    };
+    use crate::home::{HomeMode, sun_shadows::SunShadows};
+
+    /// Where the pictures can be.
+    #[derive(Clone, Copy, Debug)]
+    pub(in crate::home) enum Pictures {
+        Nowhere,
+        OnTheWay,
+        OnTheDecal,
+        Lost,
+    }
+
+    /// Puts the pictures of the world's record there.
+    pub(in crate::home) fn put(world: &mut World, pictures: Pictures) {
+        let carrying = match pictures {
+            Pictures::Nowhere => Carrying::Nowhere,
+            Pictures::OnTheWay => {
+                start_reading(world.resource::<SunRecordIndex>(), &mut Assets::default())
+            }
+            Pictures::OnTheDecal => Carrying::Hung(world.spawn_empty().id()),
+            Pictures::Lost => Carrying::Lost(ReadError::NoThread("made up".to_owned())),
+        };
+        world.insert_resource(carrying);
+    }
+
+    /// Adds the record's own systems to a game in live Home, with Recorded chosen, the record of
+    /// `index` on its decal and all there that it asks of the card and the shader.
+    pub(in crate::home) fn add_with_a_hung_record(app: &mut App, index: SunRecordIndex) {
+        let card = Card {
+            reads_16_bit: true,
+            widest_picture: u32::MAX,
+            clustered_decals: true,
+            free_bytes: Some(u64::MAX),
+        };
+        app.init_resource::<Time<Real>>()
+            .insert_resource(index)
+            .insert_resource(card)
+            .insert_resource(ShadowShader::ReadsTheRecord)
+            .insert_resource(SunShadows::Recorded)
+            .insert_resource(HomeMode::Live);
+        add(app);
+        put(app.world_mut(), Pictures::OnTheDecal);
+    }
 }
