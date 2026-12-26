@@ -16,9 +16,10 @@
 //!   A map that stays standing (`preview_light/far_maps.rs`) is not cut to the view this way: it is
 //!   still read when the view has moved.
 //! - **The record.** While the light reads the recorded sun shadows (`art/sun_record.rs`), a plant
-//!   goes out of every map, a kept one too, where the record alone lights all that it can shade: no
-//!   place there asks a map. Only the lists change, so every plant is back in them in the picture in
-//!   which the record goes.
+//!   goes out of every map, a kept one too, where the record alone lights all that it can shade for
+//!   as long as it throws a shadow at all: no place there asks a map. A kept map is read in later
+//!   pictures than its own, so this asks nothing of where the plant is seen from in this one. Only
+//!   the lists change, so every plant is back in them in the picture in which the record goes.
 //!
 //! No `gt_*` crate has casters.
 
@@ -35,7 +36,7 @@ use bevy::{
     prelude::*,
 };
 
-use super::{planting::GardenDecoration, wind::GardenMaterial};
+use super::{casting::REACH_M, planting::GardenDecoration, wind::GardenMaterial};
 use crate::{
     AppState,
     home::{
@@ -166,23 +167,24 @@ fn choose_the_casters(
 ) {
     let record = record
         .index()
-        .zip(look.map(|look| look.table.root_height_m()));
+        .zip(look.map(|look| look.table.root_height_m()))
+        .map(|(index, city_level_m)| RecordOverTheCity {
+            index,
+            city_level_m,
+        });
     for (sun, config, cascades, mut lists) in &mut suns {
         let to_sun = Vec3A::from(*sun.back());
-        let record = record.filter(|_| to_sun.distance(to_the_recorded_sun()) < SAME_SUN);
+        let record = record
+            .as_ref()
+            .filter(|_| to_sun.distance(to_the_recorded_sun()) < SAME_SUN);
         for (view, lists) in &mut lists.entities {
             let (Ok((camera, Projection::Perspective(lens))), Some(maps)) =
                 (cameras.get(*view), cascades.cascades.get(view))
             else {
                 continue;
             };
-            let record = record.map(|(index, city_level_m)| RecordFromTheEye {
-                index,
-                city_level_m,
-                eye: camera.translation_vec3a(),
-            });
             for (map, (list, cascade)) in lists.iter_mut().zip(maps).enumerate() {
-                if let Some(record) = &record {
+                if let Some(record) = record {
                     leave_out_plants(&mut list.entities, &plants, |stands, bounds, traced| {
                         record.tells_all_of(stands, bounds, traced, to_sun)
                     });
@@ -332,23 +334,26 @@ impl ShadowWay {
         }
     }
 
-    /// Whether all of it lies within `reach_m` of the eye. It goes straight, so its ends tell.
-    fn lies_within(&self, reach_m: f32, eye: Vec3A) -> bool {
-        [self.from, self.to]
-            .iter()
-            .all(|end| end.distance(eye) <= reach_m - self.radius_m)
+    fn length_m(&self) -> f32 {
+        self.from.distance(self.to)
     }
 }
 
-/// The record in use as one eye has it, with the city's level, over which the places on the record's
-/// plane are counted.
-struct RecordFromTheEye<'a> {
-    index: &'a SunRecordIndex,
-    city_level_m: f32,
-    eye: Vec3A,
+/// Whether the record alone counts wherever such a plant can shade while it throws a shadow at all.
+/// It throws only within [`REACH_M`] of the eye (`casting.rs`). From where it stands no part of its
+/// box is farther than the box's diameter, and its shadow goes on from there for its length.
+fn fits_the_records_reach(shadow_m: f32, box_diameter_m: f32) -> bool {
+    REACH_M + shadow_m + box_diameter_m <= ALONE_WITHIN_M
 }
 
-impl RecordFromTheEye<'_> {
+/// The record in use, with the city's level, over which the places on the record's plane are
+/// counted.
+struct RecordOverTheCity<'a> {
+    index: &'a SunRecordIndex,
+    city_level_m: f32,
+}
+
+impl RecordOverTheCity<'_> {
     /// Whether the record alone lights all that a plant with these bounds can shade, itself too.
     fn tells_all_of(
         &self,
@@ -357,8 +362,9 @@ impl RecordFromTheEye<'_> {
         traced: Option<&TracedShadow>,
         to_sun: Vec3A,
     ) -> bool {
-        is_wholly_recorded(self.index, self.city_level_m, stands, bounds)
-            && ShadowWay::of(stands, bounds, traced, to_sun).lies_within(ALONE_WITHIN_M, self.eye)
+        let way = ShadowWay::of(stands, bounds, traced, to_sun);
+        fits_the_records_reach(way.length_m(), 2.0 * way.radius_m)
+            && is_wholly_recorded(self.index, self.city_level_m, stands, bounds)
     }
 }
 
@@ -1075,13 +1081,16 @@ mod tests {
         }
     }
 
-    /// The record alone counts to 200 m, and the ball round the plant has a radius of 1 m.
+    /// The longest shadow with which a plant of the tests still fits the record's reach.
+    const LONGEST_M: f32 = ALONE_WITHIN_M - REACH_M - 2.0 * PLANT_RADIUS_M;
+    /// The longest shadow traced in the recorded squares of the installed city r11.
+    const LONGEST_RECORDED_SHADOW_M: f32 = 56.0;
+
     #[test]
-    fn a_plant_whose_shadow_ends_beyond_the_records_reach_stays() {
+    fn a_plant_goes_only_when_its_sum_fits_the_records_reach() {
         let at = at_the_plane(IN_THE_RECORD, OVER_THE_CITY_M);
-        let to_sun = Vec3::from(homes_to_sun());
-        let stays = |eye: Vec3, traced_m: Option<f32>| {
-            let mut scene = UnderTheRecord::seen_from(eye, |world| {
+        let stays = |traced_m: Option<f32>| {
+            let mut scene = UnderTheRecord::seen_from(at + TO_A_NEAR_EYE, |world| {
                 vec![match traced_m {
                     Some(length_m) => traced_plant(world, at, length_m),
                     None => plant_standing(world, at),
@@ -1089,12 +1098,92 @@ mod tests {
             });
             !scene.picture()[3].is_empty()
         };
-        // An eye on the sun's side of the plant: the shadow goes away from it.
-        let sunward = at + to_sun * 150.0;
-        assert!(!stays(sunward, Some(48.5)));
-        assert!(stays(sunward, Some(49.5)), "the end and the plant's radius");
-        assert!(stays(sunward, None), "down to the keel");
-        assert!(stays(at - to_sun * 210.0, Some(20.0)), "the plant itself");
+        assert!(!stays(Some(LONGEST_M - 0.5)), "just inside");
+        assert!(stays(Some(LONGEST_M + 0.5)), "just outside");
+        assert!(stays(None), "down to the keel");
+    }
+
+    /// Whoever lengthens the casting's reach sees here when it takes the leave-out from the plants
+    /// of the recorded squares.
+    #[test]
+    fn the_longest_shadow_in_the_squares_still_fits_with_a_box_of_20_m() {
+        assert!(fits_the_records_reach(LONGEST_RECORDED_SHADOW_M, 20.0));
+    }
+
+    #[test]
+    fn the_same_plant_goes_for_an_eye_near_it_and_for_one_far_off() {
+        let at = at_the_plane(IN_THE_RECORD, OVER_THE_CITY_M);
+        // The far eye stands on the sun's side of the plant: the shadow goes away from it.
+        for eye_from_it in [TO_A_NEAR_EYE, Vec3::from(homes_to_sun()) * 150.0] {
+            let mut scene = UnderTheRecord::seen_from(at + eye_from_it, |world| {
+                vec![traced_plant(world, at, LONGEST_RECORDED_SHADOW_M)]
+            });
+            let plant = scene.casters[0];
+            assert_eq!(scene.picture(), no_caster_in_any_map(), "{eye_from_it}");
+            put(&mut scene.world, Pictures::Nowhere);
+            let lists = scene.picture();
+            assert_eq!(lists[2..], [vec![plant], vec![plant]], "{eye_from_it}");
+        }
+    }
+
+    /// An eye `metres` to the sun's side of a place and 10 m over it, which looks at that place.
+    fn eye_looking_at(place: Vec3, metres: f32) -> GlobalTransform {
+        let level = Vec3::from(homes_to_sun()).with_y(0.0).normalize_or_zero();
+        let [right, _] = homes_plane();
+        let at = place + level * metres + Vec3::Y * 10.0;
+        Transform::from_translation(at)
+            .looking_at(place, right)
+            .into()
+    }
+
+    /// Every step of a glide, for the kept maps and the others alike: a map drawn in one picture and
+    /// read in a later one lacks only what no picture between them needs.
+    #[test]
+    fn under_a_gliding_eye_every_map_lacks_the_same_plants_in_every_picture() {
+        let middle = at_the_plane(IN_THE_RECORD, OVER_THE_CITY_M);
+        // In a row across the glide: how far along the row, and the traced length.
+        let row = [
+            (0.0, LONGEST_M - 0.5),
+            (-4.0, TRACED_M),
+            (4.0, LONGEST_M + 0.5),
+            // Its shadow's end passes the record's reach from the eye on the way.
+            (8.0, 190.0),
+        ];
+        let places = row
+            .map(|(along_m, _)| at_the_plane(IN_THE_RECORD + vec2(along_m, 0.0), OVER_THE_CITY_M));
+        let mut scene = UnderTheRecord::seen_from(middle + TO_A_NEAR_EYE, |world| {
+            row.iter()
+                .zip(places)
+                .map(|(&(_, length_m), at)| traced_plant(world, at, length_m))
+                .collect()
+        });
+        let gone = scene.casters[..2].to_vec();
+        // As a map from the second on lists them.
+        let mut all = scene.casters.clone();
+        all.sort_unstable();
+
+        for step in -10..=30_i16 {
+            let eye = eye_looking_at(middle, f32::from(step));
+            *scene.world.get_mut::<GlobalTransform>(scene.view).unwrap() = eye;
+            put(&mut scene.world, Pictures::Nowhere);
+            let mut expected = scene.picture();
+            assert_eq!(expected[2..], [all.clone(), all.clone()], "step {step}");
+            assert!(expected[1].contains(&gone[0]), "step {step}: in view");
+            for list in &mut expected {
+                list.retain(|plant| !gone.contains(plant));
+            }
+            put(&mut scene.world, Pictures::OnTheDecal);
+            assert_eq!(scene.picture(), expected, "step {step}");
+
+            for (&(_, length_m), at) in row.iter().zip(places).take(gone.len()) {
+                assert!(eye.translation().distance(at) <= REACH_M, "it throws");
+                let stands = GlobalTransform::from_translation(at);
+                for place in places_shaded(&stands, &plant_bounds(), length_m, homes_to_sun()) {
+                    let from_eye_m = place.distance(eye.translation());
+                    assert!(from_eye_m <= ALONE_WITHIN_M, "step {step}: {place}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -1142,9 +1231,22 @@ mod tests {
         })
     }
 
-    /// Plants of all sizes, turned any way, in and round the squares, for eyes near and far. What
-    /// the record takes out of the maps it lights alone, itself and down the ray to its shadow's
-    /// end.
+    /// The places all over a plant's box, and those moved `down_m` down the sun's ray.
+    fn places_shaded(
+        stands: &GlobalTransform,
+        bounds: &Aabb,
+        down_m: f32,
+        to_sun: Vec3A,
+    ) -> impl Iterator<Item = Vec3> {
+        let down = Vec3::from(to_sun) * down_m;
+        points_all_over(bounds)
+            .map(move |point| stands.transform_point(point))
+            .flat_map(move |point| [point, point - down])
+    }
+
+    /// Plants of all sizes, turned any way, in and round the squares, for eyes anywhere within the
+    /// casting's reach of them. What the record takes out of the maps it lights alone, itself and
+    /// down the ray to its shadow's end.
     #[test]
     fn whatever_the_record_takes_out_of_the_maps_it_lights_with_its_whole_share() {
         let index = full_size_index();
@@ -1167,15 +1269,14 @@ mod tests {
                 half_extents: Vec3A::new(random.range(0.1, 1.0), 0.5, random.range(0.1, 1.0)),
             };
             let traced = (random.next_f32() < 0.8).then(|| TracedShadow {
-                length_m: random.range(0.0, 60.0),
+                length_m: random.range(0.0, 200.0),
                 to_sun,
             });
             let aside = Vec3::from_array([(); 3].map(|()| random.range(-1.0, 1.0)));
-            let eye = at + aside.normalize_or_zero() * random.range(0.0, 260.0);
-            let record = RecordFromTheEye {
+            let eye = at + aside.normalize_or_zero() * random.range(0.0, REACH_M);
+            let record = RecordOverTheCity {
                 index: &index,
                 city_level_m: city_level_m(),
-                eye: eye.into(),
             };
             if !record.tells_all_of(&stands, &bounds, traced.as_ref(), to_sun) {
                 continue;
@@ -1185,13 +1286,11 @@ mod tests {
             let radius_m = stands.radius_vec3a(bounds.half_extents);
             let to_the_keel_m = (middle.y + radius_m - LOWEST_M) / to_sun.y;
             let down_m = traced.map_or(to_the_keel_m, |traced| traced.length_m.min(to_the_keel_m));
-            for of_the_box in points_all_over(&bounds).map(|point| stands.transform_point(point)) {
-                for point in [of_the_box, of_the_box - Vec3::from(to_sun) * down_m] {
-                    let city = point - Vec3::Y * city_level_m();
-                    let across_m = vec2(city.dot(right), city.dot(up));
-                    let share = share_of_the_record(&index, across_m, point.distance(eye));
-                    assert_eq!(share, 1.0, "plant {plant} at {point}, seen from {eye}");
-                }
+            for point in places_shaded(&stands, &bounds, down_m, to_sun) {
+                let city = point - Vec3::Y * city_level_m();
+                let across_m = vec2(city.dot(right), city.dot(up));
+                let share = share_of_the_record(&index, across_m, point.distance(eye));
+                assert_eq!(share, 1.0, "plant {plant} at {point}, seen from {eye}");
             }
         }
         assert!(
