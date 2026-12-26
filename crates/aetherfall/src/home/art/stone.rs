@@ -54,7 +54,7 @@ use crate::{
     home::{
         art::{
             city::{self, StrandedPipelines},
-            greenhouse::GREENHOUSE_STONE,
+            greenhouse::{GREENHOUSE_STONE, STONE_FOOT},
             lamp_light,
             metal::still_plain,
         },
@@ -1133,10 +1133,15 @@ fn laying_of(material: &StandardMaterial, name: Option<&str>) -> Option<Laying> 
     stone_map_of(material, name)
         .map(|map| map.laying)
         .or_else(|| {
-            // By its name: its maps are those of the roof kerbs, which the lamps do not light.
-            let as_drawn = name == Some(GREENHOUSE_STONE) || shows_stone_as_drawn(material);
+            let as_drawn = is_the_greenhouses_stone(name) || shows_stone_as_drawn(material);
             as_drawn.then_some(Laying::AsDrawn)
         })
+}
+
+/// By its name: its maps are also those of the roof kerbs and of its own bronze, which the lamps do
+/// not light.
+fn is_the_greenhouses_stone(name: Option<&str>) -> bool {
+    name.is_some_and(|name| [GREENHOUSE_STONE, STONE_FOOT].contains(&name))
 }
 
 fn shows_stone_as_drawn(material: &StandardMaterial) -> bool {
@@ -1632,11 +1637,10 @@ mod tests {
         let shared = source(&mut app, "modules/maps/roof-stone-colour.ktx2");
         let materials = app.world().resource::<Assets<StandardMaterial>>();
         let shared = materials.get(&shared).expect("the source");
-        assert_eq!(
-            laying_of(shared, Some(GREENHOUSE_STONE)),
-            Some(Laying::AsDrawn)
-        );
-        for other in [Some("Roof | Kerb stone"), None] {
+        for lit in [GREENHOUSE_STONE, STONE_FOOT] {
+            assert_eq!(laying_of(shared, Some(lit)), Some(Laying::AsDrawn), "{lit}");
+        }
+        for other in [Some("Roof | Kerb stone"), Some("Lantern | Bronze"), None] {
             assert_eq!(laying_of(shared, other), None, "{other:?}");
         }
     }

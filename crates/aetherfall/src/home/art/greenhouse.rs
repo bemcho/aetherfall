@@ -56,6 +56,9 @@ const GLASS: &str = "Lantern | Glass";
 /// The material of its walls and paving: stone that takes the city lamps' light and else stays as
 /// its maps draw it (`stone.rs`).
 pub(super) const GREENHOUSE_STONE: &str = "Greenhouse | Terrace stone";
+/// The material of its columns' feet and its stair's posts: lit and drawn like the terrace stone, but
+/// with the maps of the pieces they belong to, which are the house's own.
+pub(super) const STONE_FOOT: &str = "Greenhouse | Stone foot";
 
 /// Its pieces. Each switches by itself, like the stair lanterns and tall windows of their size.
 pub(super) const FAMILY: Family = Family {
@@ -89,8 +92,8 @@ pub(super) const FAMILY: Family = Family {
         ("treads-all", Level::Every),
         ("paving-all", Level::Every),
     ],
-    middle_from_m: 45.0,
-    far_from_m: 160.0,
+    middle_from_m: 90.0,
+    far_from_m: 320.0,
 };
 
 /// What a Garden shelf shows of the house now.
