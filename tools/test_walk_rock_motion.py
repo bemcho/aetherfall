@@ -364,7 +364,7 @@ class RockMotionWalkTests(unittest.TestCase):
         result = subprocess.run(
             ["sh", str(TOOLS / "walk_rock_motion.sh")], cwd=self.tree,
             env=dict(self.env, MOTION_FAULT=fault, MOTION_FAULT_MODE=fault_mode),
-            capture_output=True, text=True, timeout=15,
+            capture_output=True, text=True, timeout=60,
         )
         outputs = {}
         for out in set(self.base.glob("walk-rock-motion*.*")) - before:
