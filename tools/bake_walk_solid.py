@@ -252,23 +252,27 @@ def rim(faces, box):
 
 def height_check(faces, box, raw):
     grid = cells(raw, "heights.bin")
+    floor = grid / 100
     hits = np.full(grid.shape, -np.inf)
     for start in range(0, len(faces), 4096):
         row, column, y = heights_at_cells(faces[start:start + 4096].astype(float))
-        inside = (y >= box.low[1]) & (y <= box.high[1])
+        inside = (y >= box.low[1]) & (y <= box.high[1]) & (y <= floor[row, column] + 0.5)
         np.maximum.at(hits, (row[inside], column[inside]), y[inside])
 
     south, east = np.ogrid[NORTH:NORTH + grid.shape[0], WEST:WEST + grid.shape[1]]
     measured = ((grid != MISSING) & (box.low[0] <= east) & (east <= box.high[0])
+                & (box.low[1] <= floor) & (floor <= box.high[1])
                 & (box.low[2] <= south) & (south <= box.high[2]))
     # One micrometre of rounding keeps the inclusive 2 cm limit stable at a seam.
-    wrong = measured & (np.abs(hits - grid / 100).round(6) > 0.02)
-    differences = [
-        dict(east=int(col) + WEST, south=int(row) + NORTH, expected_m=int(grid[row, col]) / 100,
-             hit_m=round(float(hits[row, col]), 6) if np.isfinite(hits[row, col]) else None)
-        for row, col in np.argwhere(wrong)
-    ]
-    return dict(measured=int(measured.sum()), differences=differences)
+    wrong = measured & (np.abs(hits - floor).round(6) > 0.02)
+    differences, missing_hits = [], []
+    for row, col in np.argwhere(wrong):
+        cell = dict(east=int(col) + WEST, south=int(row) + NORTH, expected_m=float(floor[row, col]))
+        if np.isfinite(hits[row, col]):
+            differences.append(dict(cell, hit_m=round(float(hits[row, col]), 6)))
+        else:
+            missing_hits.append(cell)
+    return dict(measured=int(measured.sum()), differences=differences, missing_hits=missing_hits)
 
 
 def draw_square(path, faces, box):
@@ -278,8 +282,8 @@ def draw_square(path, faces, box):
     extent = box.high - box.low
     scale = 1152 / max(extent[0], extent[2])
     width, height = np.ceil(extent[[0, 2]] * scale).astype(int) + 1
-    image = Image.new("RGB", (width, height + 48), "#e8e5dc")
-    pen = ImageDraw.Draw(image)
+    plan = Image.new("RGB", (width, height), "#e8e5dc")
+    pen = ImageDraw.Draw(plan)
     dark = "#182634"
 
     def colour(t):
@@ -297,6 +301,9 @@ def draw_square(path, faces, box):
     if 0 <= x < width and 0 <= y < height:
         pen.ellipse((x - 11, y - 11, x + 11, y + 11), "#d63736", "white", width=3)
         pen.polygon([(x, y - 6), (x + 4, y + 4), (x - 4, y + 4)], "white")
+    image = Image.new("RGB", (width, height + 48), "#e8e5dc")
+    image.paste(plan)
+    pen = ImageDraw.Draw(image)
     for x in range(width):
         pen.line((x, height, x, height + 10), colour(x / max(width - 1, 1)))
     pen.text((6, height + 17), f"{box.low[1]:g} m", fill=dark, font_size=16)
@@ -327,22 +334,20 @@ def bake(city, out, box):
     del chunks
     walls = rim(faces, box)
     count = len(faces) + len(walls)
-    with out.open("wb") as stream:
-        stream.write(HEADER.pack(b"AFSOLID1", digest, count))
-        faces.tofile(stream)
-        walls.tofile(stream)
+    over = count > MAX_TRIANGLES
+    written = 0
+    if not over:
+        with out.open("wb") as stream:
+            stream.write(HEADER.pack(b"AFSOLID1", digest, count))
+            faces.tofile(stream)
+            walls.tofile(stream)
+            written = stream.tell()
     seconds = time.monotonic() - started
-    print(f"{count} triangles including {len(walls)} rim, {out.stat().st_size} bytes, {seconds:.3f} s")
+    print(f"{count} triangles including {len(walls)} rim, {written} bytes, {seconds:.3f} s")
     return faces, dict(register_sha256=digest.hex(), box_low_m=box.low.tolist(),
                        box_high_m=box.high.tolist(), parts=counts, rim_triangles=len(walls),
-                       triangles=count, bytes=out.stat().st_size, seconds=round(seconds, 6))
-
-
-def corner(text):
-    xyz = np.asarray(text.split(","), dtype=float)
-    if xyz.shape != (3,) or not np.isfinite(xyz).all():
-        raise argparse.ArgumentTypeError("expected finite E,UP,S")
-    return xyz
+                       triangles=count, bytes=written, seconds=round(seconds, 6),
+                       triangle_limit=MAX_TRIANGLES, over_limit=over)
 
 
 def arguments(argv):
@@ -351,26 +356,25 @@ def arguments(argv):
     parser.add_argument("out", type=Path)
     parser.add_argument("--report", type=Path)
     parser.add_argument("--picture", type=Path)
-    parser.add_argument("--box-low", type=corner, default="-62,30,-2", metavar="E,UP,S")
-    parser.add_argument("--box-high", type=corner, default="62,66,142", metavar="E,UP,S")
-    # argparse otherwise treats a comma-separated negative coordinate as a flag.
-    tokens = iter(argv)
-    args = parser.parse_args([f"{arg}={next(tokens, '')}" if arg in ("--box-low", "--box-high")
-                              else arg for arg in tokens])
+    for flag, default in (("--box-low", (-62, 30, -2)), ("--box-high", (62, 66, 142))):
+        parser.add_argument(flag, nargs=3, type=float, default=default, metavar=("E", "UP", "S"))
+    args = parser.parse_args(argv)
+    args.box_low = np.asarray(args.box_low, dtype=float)
+    args.box_high = np.asarray(args.box_high, dtype=float)
+    if not np.isfinite([args.box_low, args.box_high]).all():
+        parser.error("box coordinates must be finite")
     if not (args.box_low < args.box_high).all():
         parser.error("box-low must be below box-high on every axis")
     return args
 
 
 def main(argv=None):
-    args = arguments(sys.argv[1:] if argv is None else argv)
+    args = arguments(argv)
     box = Box(args.box_low, args.box_high)
     try:
         faces, report = bake(args.city, args.out, box)
-        over = report["triangles"] > MAX_TRIANGLES
-        report["triangle_limit"] = MAX_TRIANGLES
-        report["over_limit"] = over
-        if over:
+        failed = report["over_limit"]
+        if failed:
             print(f"Stopped above the {MAX_TRIANGLES} triangle limit", file=sys.stderr)
             biggest = sorted(report["parts"].items(), key=lambda p: p[1], reverse=True)[:5]
             for name, count in biggest:
@@ -378,16 +382,26 @@ def main(argv=None):
         else:
             heights = args.city / "heights.bin"
             pinned = report["register_sha256"] == R12_KTX2.register
-            if pinned or heights.exists():
+            if heights.exists():
                 raw = read(heights, R12_KTX2.pins["heights.bin"]) if pinned else load(heights)
                 check = height_check(faces, box, raw)
                 report["height_check"] = check
-                print(f"{check['measured']} measured cells, {len(check['differences'])} differ")
-            if args.picture:
+                print(f"{check['measured']} measured cells, {len(check['differences'])} differ, "
+                      f"{len(check['missing_hits'])} without a hit")
+            elif pinned:
+                reason = "required heights.bin is missing"
+                report["height_check"] = dict(error=reason)
+                print(f"Height check failed: {reason}", file=sys.stderr)
+                failed = True
+            else:
+                reason = "heights.bin is missing"
+                report["height_check"] = dict(skipped=reason)
+                print(f"Height check skipped: {reason}")
+            if args.picture and not failed:
                 draw_square(args.picture, faces, box)
         if args.report:
             args.report.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
-        return int(over)
+        return int(failed)
     except (OSError, ValueError, KeyError, TypeError, IndexError, struct.error) as error:
         print(f"Cannot bake square: {error}", file=sys.stderr)
         return 1

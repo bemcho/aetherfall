@@ -5,6 +5,7 @@ import hashlib
 from io import StringIO
 import json
 from pathlib import Path
+import re
 import struct
 import sys
 import tempfile
@@ -141,6 +142,15 @@ class WalkSolid(unittest.TestCase):
         self.install(lamp=(raw, [3, 36, 100]))
         self.assertEqual(self.bake()["parts"], {"lamp": 3})
 
+    def test_pass_through_lists_match_home_cover_map(self):
+        source = (Path(__file__).resolve().parents[1] /
+                  "crates/aetherfall/src/home/cover_map.rs").read_text()
+        for name in ("PASSED_THROUGH", "LOW_PLANTS"):
+            with self.subTest(name=name):
+                array = re.search(rf"const {name}:.*?=\s*\[(.*?)\];", source, re.S)
+                self.assertIsNotNone(array)
+                self.assertCountEqual(getattr(baker, name), re.findall(r'"([^"]+)"', array[1]))
+
     def test_box_keeps_crossings_and_touches_but_not_just_overlapping_bounds(self):
         crossing = [(-5, 0, 0), (5, 0, 0), (3, 0, 8)]
         miss = [(0, 0, 3), (3, 0, 0), (3, 0, 3)]
@@ -150,13 +160,13 @@ class WalkSolid(unittest.TestCase):
                      plane=(triangle(corners=beyond), [0, 0, 0]),
                      touch=(triangle(corners=FLOOR), [1, 0, 1]),
                      above=(triangle(corners=FLOOR), [0, 3, 0]))
-        result = self.bake("--box-low", "-1,-1,-1", "--box-high", "1,1,1")
+        result = self.bake("--box-low", "-1", "-1", "-1", "--box-high", "1", "1", "1")
         self.assertEqual(result["parts"], dict(crossing=1, corner=0, plane=0, touch=1, above=0))
         np.testing.assert_array_equal(self.triangles()[0], crossing)
 
     def test_three_metre_rim_on_all_four_sides_at_floor_height(self):
         self.install(paving=(triangle(corners=[(-5, 0, -5), (-5, 0, 10), (10, 0, -5)]), [0, 36, 0]))
-        result = self.bake("--box-low=-1,30,-1", "--box-high=1,66,1")
+        result = self.bake("--box-low", "-1", "30", "-1", "--box-high", "1", "66", "1")
         walls = self.triangles()[1:]
         self.assertEqual(result["rim_triangles"], len(walls))
         for axis in (0, 2):
@@ -169,7 +179,7 @@ class WalkSolid(unittest.TestCase):
     def test_floor_crossing_the_vertical_limits_only_raises_a_rim_inside_them(self):
         slope = [(-5, 25, -5), (-5, 25, 10), (10, 40, -5)]
         self.install(ramp=(triangle(corners=slope), [0, 0, 0]))
-        self.bake("--box-low", "-1,30,-1", "--box-high", "1,31,1")
+        self.bake("--box-low", "-1", "30", "-1", "--box-high", "1", "31", "1")
         walls = self.triangles()[1:]
         self.assertEqual(walls[:, :, 1].min(), 30)
         self.assertEqual(walls[:, :, 1].max(), 34)
@@ -200,6 +210,55 @@ class WalkSolid(unittest.TestCase):
         self.assertIn("placement", self.log.getvalue())
         self.assertFalse(self.out.exists())
 
+    def test_roof_hides_neither_a_floor_nor_a_hole(self):
+        self.install(square=(triangle(corners=FLOOR), [3, 36, 100]),
+                     roof=(triangle(corners=FLOOR), [4, 40, 100]))
+        self.heights({(4, 100): 3600, (6, 100): 3600})
+        check = self.bake()["height_check"]
+        self.assertEqual(check["differences"], [])
+        self.assertEqual(check["missing_hits"], [dict(east=6, south=100, expected_m=36)])
+
+    def test_only_measured_floors_inside_vertical_limits_count(self):
+        self.install(square=(triangle(corners=FLOOR), [3, 36, 100]))
+        self.heights({(3, 100): 2999, (4, 100): 6601, (5, 100): 3000, (6, 100): 6600})
+        check = self.bake()["height_check"]
+        self.assertEqual(check["measured"], 2)
+        self.assertEqual([cell["east"] for cell in check["missing_hits"]], [5, 6])
+
+    def test_half_metre_above_measured_floor_is_inclusive(self):
+        self.install(square=(triangle(corners=FLOOR), [3, 36, 100]))
+        self.heights({(3, 100): 3550, (4, 100): 3549})
+        check = self.bake()["height_check"]
+        self.assertEqual([cell["east"] for cell in check["differences"]], [3])
+        self.assertEqual([cell["east"] for cell in check["missing_hits"]], [4])
+
+    def test_absent_height_grid_is_reported(self):
+        self.install(square=(triangle(corners=FLOOR), [3, 36, 100]))
+        report = self.bake()
+        self.assertIn("heights.bin", self.log.getvalue())
+        self.assertIn("heights.bin", report["height_check"]["skipped"])
+
+    def test_absent_pinned_height_grid_is_reported_and_still_fails(self):
+        self.install(square=(triangle(corners=FLOOR), [3, 36, 100]))
+        with patch.object(baker, "R12_KTX2") as release:
+            release.register = hashlib.sha256(self.register.read_bytes()).hexdigest()
+            release.pins = {baker.PLACEMENT: hashlib.sha256(self.placement.read_bytes()).hexdigest()}
+            report = self.bake(status=1)
+        self.assertIn("heights.bin", self.log.getvalue())
+        self.assertIsNotNone(report)
+        self.assertIn("heights.bin", report["height_check"]["error"])
+
+    def test_faces_beyond_the_south_rim_do_not_paint_the_legend(self):
+        self.install(paving=(triangle(corners=FLOOR), [3, 36, 100]))
+        self.bake("--picture", str(self.picture))
+        with Image.open(self.picture) as image:
+            legend = np.array(image)[-48:]
+        self.install(paving=(triangle(corners=[(-50, 0, 140), (50, 0, 140), (0, 0, 170)]),
+                             [0, 36, 0]))
+        self.bake("--picture", str(self.picture))
+        with Image.open(self.picture) as image:
+            np.testing.assert_array_equal(np.array(image)[-48:], legend)
+
     def test_downward_hits_two_centimetres_missing_ground_and_picture(self):
         self.install(square=(triangle(corners=FLOOR), [3, 36, 100]),
                      lower=(triangle(corners=FLOOR), [3, 35, 100]))
@@ -209,7 +268,9 @@ class WalkSolid(unittest.TestCase):
         self.assertEqual(check["measured"], 3)
         self.assertEqual(check["differences"], [
             dict(east=4, south=100, expected_m=35.97, hit_m=36.0),
-            dict(east=7, south=101, expected_m=36.0, hit_m=None),
+        ])
+        self.assertEqual(check["missing_hits"], [
+            dict(east=7, south=101, expected_m=36.0),
         ])
         with Image.open(self.picture) as image:
             self.assertEqual(image.format, "PNG")
@@ -228,6 +289,14 @@ class WalkSolid(unittest.TestCase):
         self.assertEqual(report["parts"], {"square": 1})
         self.assertIn("limit", self.log.getvalue())
         self.assertNotIn("height_check", report)
+        self.assertFalse(self.out.exists())
+
+    def test_over_budget_preserves_previous_solid(self):
+        self.install(square=(triangle(corners=FLOOR), [3, 36, 100]))
+        self.out.write_bytes(b"previous bake")
+        with patch.object(baker, "MAX_TRIANGLES", 1):
+            self.bake(status=1)
+        self.assertEqual(self.out.read_bytes(), b"previous bake")
 
 
 if __name__ == "__main__":
