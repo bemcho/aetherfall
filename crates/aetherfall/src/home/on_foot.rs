@@ -135,18 +135,23 @@ struct Access<'w, 's> {
     mode: Res<'w, HomeMode>,
     holds: ClockHolds<'w, 's>,
     world: Res<'w, WorldInput>,
-    city: Option<Res<'w, super::NewCity>>,
+    city: Option<Res<'w, super::art::city::NewCity>>,
     mouse: Res<'w, ButtonInput<MouseButton>>,
     look: Res<'w, HomeLook>,
     square: Option<Res<'w, Square>>,
 }
 
 impl Access<'_, '_> {
-    fn open(&self) -> bool {
+    /// A held clock, as under a card or in a closed Month, keeps nobody in the walk.
+    fn may_leave(&self) -> bool {
         self.windows.single().is_ok_and(|win| win.focused)
-            && *self.mode == HomeMode::Live
             && self.dialogs.is_empty()
             && self.covers.is_empty()
+    }
+
+    fn open(&self) -> bool {
+        self.may_leave()
+            && *self.mode == HomeMode::Live
             && city_ready(self.city.as_ref().map(Res::clone))
             && self.holds.hold(&self.game).is_none()
     }
@@ -164,9 +169,8 @@ fn choose_start(
     let pressed = std::mem::take(&mut trial.toggle)
         || ((walk.is_some() || trial.mark.is_some() || access.world.keys)
             && keys.just_pressed(KeyCode::KeyG));
-    let toggle = pressed && access.open();
     if let Some(person) = walk {
-        if toggle || person.leave || *access.mode != HomeMode::Live {
+        if pressed && access.may_leave() || person.leave || *access.mode != HomeMode::Live {
             trial.last_size = Some(person.rules);
             if let Ok((mut camera, mut transform, mut controls)) = cameras.single_mut() {
                 camera.0 = person.saved.orbit;
@@ -179,6 +183,7 @@ fn choose_start(
         }
         return;
     }
+    let toggle = pressed && access.open();
     if let Some(mark) = trial.mark {
         if toggle || access.mouse.just_pressed(MouseButton::Right) || *access.mode != HomeMode::Live
         {
@@ -231,6 +236,7 @@ fn choose_start(
                 );
             }
             Err(error) => {
+                warn!("Walk on foot: {error}");
                 show_in_notice(&mut notices, &error.to_string());
                 if let Some(mark) = trial.mark.take() {
                     commands.entity(mark).try_despawn();
@@ -297,6 +303,7 @@ fn point(
     let figure = commands
         .spawn((HomeScene, Transform::default(), Visibility::default()))
         .id();
+    let sign = sign(&mut commands, &theme, rules);
     commands.insert_resource(OnFoot {
         walker: Walker {
             feet,
@@ -311,7 +318,7 @@ fn point(
             grab_cursor: std::mem::take(&mut controls.grab_cursor),
         },
         figure,
-        sign: sign(&mut commands, &theme, rules),
+        sign,
         eye: eye::Eye::behind(yaw),
         steering: Steering::default(),
         active: false,

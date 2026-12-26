@@ -386,6 +386,42 @@ fn leave_walk_in_pause_restores_the_city() {
 }
 
 #[test]
+fn g_leaves_the_walk_while_the_bench_panel_holds_the_clock() {
+    let scratch = Scratch::new("foot-held");
+    let (mut app, _) = trial(&scratch);
+    let saved = view(&mut app).0;
+    begin(&mut app);
+    app.world_mut().spawn(crate::home::cards::BenchPanelCard {
+        picks: [None, None],
+    });
+    app.update();
+    tap(&mut app, KeyCode::KeyG);
+    assert!(!app.world().contains_resource::<OnFoot>());
+    assert_eq!(view(&mut app).0, saved);
+}
+
+#[test]
+fn the_near_shadows_are_fitted_to_the_walkers_eye() {
+    let scratch = Scratch::new("foot-shadow");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    app.update();
+    let (orbit, eye) = view(&mut app);
+    let away = eye.translation.distance(Vec3::from_array(orbit.focus));
+    let world = app.world_mut();
+    let sun = world
+        .query::<&bevy::light::CascadeShadowConfig>()
+        .iter(world)
+        .next()
+        .unwrap();
+    assert!(
+        away < 20. && sun.bounds[0] < 2. * away,
+        "{away} {:?}",
+        sun.bounds
+    );
+}
+
+#[test]
 fn returning_from_f9_recalls_the_view_from_before_the_walk() {
     let scratch = Scratch::new("foot-back");
     let (mut app, _) = trial(&scratch);
