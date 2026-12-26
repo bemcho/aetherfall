@@ -6,7 +6,10 @@ use std::f32::consts::PI;
 
 use bevy::{
     animation::graph::AnimationNodeIndex,
-    camera::visibility::VisibilityClass,
+    camera::{
+        primitives::{Frustum, Sphere},
+        visibility::VisibilityClass,
+    },
     ecs::{query::QueryData, system::SystemParam},
     gltf::Gltf,
     light::NotShadowCaster,
@@ -17,6 +20,7 @@ use bevy::{
         Extract, ExtractSchedule, MainWorld, RenderApp, render_resource::PipelineCache,
         sync_world::MainEntity, view::RetainedViewEntity,
     },
+    shape::ViewFrustum,
     world_serialization::{WorldAsset, WorldAssetRoot, WorldInstance, WorldInstanceSpawner},
 };
 use gt_settings::ReduceMotion;
@@ -29,6 +33,9 @@ use super::{
 
 /// Room for all the city's residents and their dogs, so that nobody close by stays a simple figure.
 const MAX_RIGS: usize = 80;
+/// How far round the middle of somebody the picture is asked for them, in their own heights: far
+/// enough for their shadow, so that it does not go while its thrower is just outside.
+const LOOKED_ROUND_HEIGHTS: f32 = 2.0;
 // The dog only has the first three clips. Direction is the companion's side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Clip {
@@ -377,6 +384,22 @@ struct Sight<'w, 's> {
     rules: Res<'w, ResidentRules>,
 }
 
+/// What the picture of `camera` at `eye` holds.
+fn picture_of(camera: &Camera, eye: &GlobalTransform) -> Frustum {
+    let clip_from_world = camera.clip_from_view() * eye.to_matrix().inverse();
+    Frustum(ViewFrustum::from_clip_from_world(&clip_from_world))
+}
+
+/// Whether `picture` holds some of somebody `height_m` tall with their feet at `feet`, or of their
+/// shadow. Their feet alone do not say: close by, they are under the picture while the rest is in it.
+fn holds_some_of(picture: &Frustum, feet: Vec3, height_m: f32) -> bool {
+    let around = Sphere {
+        center: (feet + Vec3::Y * height_m * 0.5).into(),
+        radius: height_m * LOOKED_ROUND_HEIGHTS,
+    };
+    picture.intersects_sphere(&around, false)
+}
+
 fn show(
     mut commands: Commands,
     clock: Res<WalkClock>,
@@ -390,6 +413,7 @@ fn show(
     let Ok((camera, eye)) = sight.cameras.single() else {
         return;
     };
+    let picture = picture_of(camera, eye);
     let mut near = Vec::new();
     for person in &residents {
         let point = person.transform.translation;
@@ -403,9 +427,7 @@ fn show(
         if *person.visibility != Visibility::Hidden
             && !person.actor.failed
             && distance < range_m * range_m
-            && camera.world_to_ndc(eye, point).is_some_and(|ndc| {
-                ndc.z > 0.0 && ndc.z <= 1.0 && ndc.xy().abs().max_element() < 1.15
-            })
+            && holds_some_of(&picture, point, person.walker.height_m)
         {
             // A small preference for existing rigs avoids churn at the budget boundary.
             near.push((
@@ -716,6 +738,20 @@ mod tests {
     }
 
     #[test]
+    fn the_picture_holds_somebody_whose_feet_are_under_it_and_nobody_behind_the_eye() {
+        let mut camera = Camera::default();
+        camera.computed.clip_from_view = PerspectiveProjection::default().get_clip_from_view();
+        // An eye that looks north from 1.6 m over the ground.
+        let picture = picture_of(&camera, &GlobalTransform::from_xyz(0.0, 1.6, 0.0));
+        let holds =
+            |east: f32, south: f32| holds_some_of(&picture, Vec3::new(east, 0.0, south), 1.7);
+        assert!(holds(0.0, -1.0), "an arm's length ahead");
+        assert!(holds(0.0, -100.0), "far ahead");
+        assert!(!holds(0.0, 10.0), "behind");
+        assert!(!holds(-30.0, -10.0), "far to the side");
+    }
+
+    #[test]
     fn shipped_skins_replace_their_own_mesh_only_while_near() {
         let mut app = App::new();
         app.add_plugins((
@@ -817,6 +853,18 @@ mod tests {
                 .unwrap()
                 .last_changed()
         };
+        // An eye so close that all their feet are under the picture.
+        world
+            .entity_mut(eye)
+            .insert(GlobalTransform::from_xyz(0.0, 1.6, 1.5));
+        app.update();
+        let world = app.world_mut();
+        for id in residents {
+            assert!(
+                world.get::<Mesh3d>(id).is_none(),
+                "a simple figure close by"
+            );
+        }
         let before = residents.map(|id| material_tick(world, id));
         world
             .entity_mut(eye)
