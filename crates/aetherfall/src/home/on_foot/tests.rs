@@ -401,6 +401,26 @@ fn g_leaves_the_walk_while_the_bench_panel_holds_the_clock() {
 }
 
 #[test]
+fn the_names_over_the_city_are_gone_while_walking() {
+    let scratch = Scratch::new("foot-names");
+    let (mut app, _) = trial(&scratch);
+    let names = |app: &mut App| {
+        app.update();
+        let world = app.world_mut();
+        world
+            .query_filtered::<(), (With<crate::home::LiveLabel>, With<widgets::WorldAnchor>)>()
+            .iter(world)
+            .count()
+    };
+    let before = names(&mut app);
+    assert!(before > 0);
+    begin(&mut app);
+    assert_eq!(names(&mut app), 0);
+    tap(&mut app, KeyCode::KeyG);
+    assert_eq!(names(&mut app), before);
+}
+
+#[test]
 fn the_near_shadows_are_fitted_to_the_walkers_eye() {
     let scratch = Scratch::new("foot-shadow");
     let (mut app, _) = trial(&scratch);
