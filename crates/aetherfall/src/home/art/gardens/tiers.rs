@@ -759,13 +759,14 @@ mod tests {
 
         assert_eq!(tiers_of(&with), Tier::EVERY_FORM);
         let [close_mesh, middle, detail, distance] = [0, 1, 2, 3].map(|level| &with[level].1);
-        assert_eq!(close_mesh, &without[0].1);
+        assert!(close_mesh == &without[0].1, "the close mesh is ranged anew");
         assert_eq!(middle.start_margin, close_mesh.end_margin);
-        assert!(close(middle.end_margin.start, 140.0 * 0.97), "{middle:?}");
-        assert!(close(middle.end_margin.end, 140.0 * 1.03), "{middle:?}");
+        let gives_way = &middle.end_margin;
+        assert!(close(gives_way.start, 140.0 * 0.97), "{gives_way:?}");
+        assert!(close(gives_way.end, 140.0 * 1.03), "{gives_way:?}");
         assert_eq!(detail.start_margin, middle.end_margin);
         assert_eq!(detail.end_margin, without[1].1.end_margin);
-        assert_eq!(distance, &without[2].1);
+        assert!(distance == &without[2].1, "the distance mesh is ranged anew");
     }
 
     #[test]
@@ -813,11 +814,8 @@ mod tests {
             SizeClass::of(4.0),
         );
         assert_eq!(tiers_of(&ranges), Tier::EVERY_FORM);
-        assert!(
-            close(ranges[1].1.end_margin.start, 27.5),
-            "{:?}",
-            ranges[1].1
-        );
+        let gives_way = &ranges[1].1.end_margin;
+        assert!(close(gives_way.start, 27.5), "{gives_way:?}");
     }
 
     #[test]
