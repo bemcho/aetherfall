@@ -289,8 +289,8 @@ ROOF_GARDEN_PART = "roof-garden"
 DOOR_PART = "great-doors"
 UNTURNED = [0, 0, 0, 1]
 # The only nodes of a part without turned copies that may hold others, by what they hold: the levels
-# of one mesh, or nodes of just these names. They are the wheels of the engine halls, the sphere on
-# the Weigh House, and the posts and the wall of its round upper part.
+# of one mesh, or nodes of just these names. They are the wheels of the engine halls and, on the
+# Weigh House, the sphere, the posts and the wall of its round upper part, and its front.
 HOLDERS_OF_LEVELS = MappingProxyType({
     "north-flywheel": "flywheel-", "south-flywheel": "flywheel-",
     "armillary": "orbit-rails-", "sun": "sun-",
