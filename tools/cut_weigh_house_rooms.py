@@ -40,6 +40,7 @@ GLASS_SOUTH = -9.2
 HALL_NORTH = -39.2
 GARDENS = "gardens"
 GARDEN_LAYOUT = "garden-layout.json"
+GARDEN_SUBTRACTIONS = "subtractions.json"
 BEHIND_THE_GATE = " | behind the gate"
 IN_THE_ROOMS = " | in the rooms"
 WIDTHS = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
@@ -235,6 +236,10 @@ def add_beside(doc, above, index, group, primitives):
     home.append(len(doc["nodes"]) - 1)
 
 
+def digest_of(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
 def write_new(path, raw):
     """Never through a hard link into another city."""
     fresh = path.with_name(path.name + ".new")
@@ -246,8 +251,8 @@ def renew_books(city, files):
     """The placement, the register and the sums name the new `files` (path in the city: bytes).
 
     Returns the old and the new digest of the register, which names the city."""
-    digests = {name: hashlib.sha256(raw).hexdigest() for name, raw in files.items()}
-    before = hashlib.sha256(load(city / RC_REGISTER)).hexdigest()
+    digests = {name: digest_of(raw) for name, raw in files.items()}
+    before = digest_of(load(city / RC_REGISTER))
     for book in (PLACEMENT, RC_REGISTER):
         rows = decode(load(city / book))
         for part in rows["parts"]:
@@ -256,7 +261,7 @@ def renew_books(city, files):
                 part["detail"].update(sha256=digests[name], bytes=len(files[name]))
         raw = (json.dumps(rows, indent=2) + "\n").encode()
         write_new(city / book, raw)
-        digests[book] = hashlib.sha256(raw).hexdigest()
+        digests[book] = digest_of(raw)
     renew_sums(city, digests)
     return before, digests[RC_REGISTER]
 
@@ -282,17 +287,22 @@ def group_files(folder, names, translations, rooms):
 def layout_of(gardens, city):
     """The gardens' layout, which has to go with this city."""
     layout = (gardens / GARDEN_LAYOUT).read_bytes()
-    register = hashlib.sha256(load(city / RC_REGISTER)).hexdigest()
+    register = digest_of(load(city / RC_REGISTER))
     require(register.encode() in layout, "the gardens belong to another city")
     return layout
 
 
-def renew_gardens(gardens, files, layout, old_city, new_city):
-    """The gardens hold the new `files`, and their `layout` names the city's new register."""
-    files = {**files, GARDEN_LAYOUT: layout.replace(old_city.encode(), new_city.encode())}
+def renew_gardens(gardens, files, layout, renewed):
+    """The gardens hold the new `files`. Their books name each digest of `renewed` (old: new) anew."""
+    renewed = {**renewed, **{digest_of(load(gardens / name)): digest_of(raw) for name, raw in files.items()}}
+    books = {GARDEN_LAYOUT: layout, GARDEN_SUBTRACTIONS: (gardens / GARDEN_SUBTRACTIONS).read_bytes()}
+    for name, raw in books.items():
+        for old, new in renewed.items():
+            raw = raw.replace(old.encode(), new.encode())
+        files = {**files, name: raw}
     for name, raw in files.items():
         write_new(gardens / name, raw)
-    renew_sums(gardens, {name: hashlib.sha256(raw).hexdigest() for name, raw in files.items()})
+    renew_sums(gardens, {name: digest_of(raw) for name, raw in files.items()})
 
 
 def main(argv=None):
@@ -315,11 +325,13 @@ def main(argv=None):
     own = {part: name for part, name in own.items() if (gardens / name).is_file()}
     garden_files = group_files(gardens, own, places, rooms)
     layout = layout_of(gardens, city) if gardens.is_dir() else None
+    renewed = {digest_of(load(city / name)): digest_of(raw) for name, raw in files.items()}
     for name, raw in files.items():
         write_new(city / name, raw)
-    registers = renew_books(city, files)
+    old_register, new_register = renew_books(city, files)
+    renewed[old_register] = new_register
     if layout:
-        renew_gardens(gardens, garden_files, layout, *registers)
+        renew_gardens(gardens, garden_files, layout, renewed)
 
 
 if __name__ == "__main__":

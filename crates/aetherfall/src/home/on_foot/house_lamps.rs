@@ -26,6 +26,8 @@ struct Lamp {
 #[derive(Deserialize)]
 struct Places {
     pendants: Vec<Vec3>,
+    /// On the half landings, each the only lamp over the two flights beside it.
+    stair_lamps: Vec<Vec3>,
     wall_lamps: Vec<Vec3>,
 }
 
@@ -41,12 +43,17 @@ impl Lamps {
             lumens: 1_200_000.,
             range_m: 34.,
         });
+        let stair_lamps = places.stair_lamps.into_iter().map(|place| Lamp {
+            place,
+            lumens: 700_000.,
+            range_m: 26.,
+        });
         let wall_lamps = places.wall_lamps.into_iter().map(|place| Lamp {
             place,
             lumens: 250_000.,
             range_m: 18.,
         });
-        Self(pendants.chain(wall_lamps).collect())
+        Self(pendants.chain(stair_lamps).chain(wall_lamps).collect())
     }
 
     /// The lamps nearest to `feet` with their share of light. The first one that finds no light has

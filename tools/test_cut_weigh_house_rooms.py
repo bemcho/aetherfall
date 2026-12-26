@@ -202,7 +202,10 @@ class Rooms(unittest.TestCase):
         own.write_bytes(model)
         old = hashlib.sha256((self.city / RC_REGISTER).read_bytes()).hexdigest()
         (gardens / "garden-layout.json").write_text(json.dumps(dict(city=old, shadows=dict(city=old))))
-        names = ["garden-layout.json", "replacements/detail/weigh-house.glb"]
+        before = hashlib.sha256(model).hexdigest()
+        (gardens / "subtractions.json").write_text(json.dumps(dict(detail=[dict(
+            module="weigh-house", original_sha256=before, replacement_sha256=before)])))
+        names = ["garden-layout.json", "subtractions.json", "replacements/detail/weigh-house.glb"]
         (gardens / "SHA256SUMS").write_text("".join(f"{'0' * 64}  {name}\n" for name in names))
 
         rooms.main([str(self.city), str(self.walking), "--part", "weigh-house"])
@@ -212,6 +215,9 @@ class Rooms(unittest.TestCase):
         new = hashlib.sha256((self.city / RC_REGISTER).read_bytes()).hexdigest()
         layout = json.loads((gardens / "garden-layout.json").read_text())
         self.assertEqual((layout["city"], layout["shadows"]["city"]), (new, new))
+        row = json.loads((gardens / "subtractions.json").read_text())["detail"][0]
+        grouped = hashlib.sha256(own.read_bytes()).hexdigest()
+        self.assertEqual((row["original_sha256"], row["replacement_sha256"]), (grouped, grouped))
         for line in (gardens / "SHA256SUMS").read_text().splitlines():
             digest, name = line.split("  ")
             self.assertEqual(digest, hashlib.sha256((gardens / name).read_bytes()).hexdigest(), name)
