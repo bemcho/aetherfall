@@ -414,8 +414,28 @@ pub(in crate::home) mod tests {
         ((3.0 - 3.0 * part) * part + 3.0) * part + 1.0,
         part * part * part,
     ) / 6.0;",
+            "return standing_by_one(page, point) * light_in_the_crown(carrier, city, from_eye_m);",
+            "return standing_on_a_face(page, point, read_wide)
+        * plants_share_on_what_stands(carrier, page, city, from_eye_m);",
         ] {
             assert!(RECORDED_LIGHT.contains(rule), "the shader changed: {rule}");
+        }
+    }
+
+    /// One point for each place would show the points themselves as teeth on every far edge.
+    #[test]
+    fn far_off_an_edge_is_read_by_several_points_and_a_leaf_by_one() {
+        let (_, far_off) = RECORDED_LIGHT
+            .split_once("fn light_far_off(")
+            .expect("the shader reads the coarse copy far off");
+        let (far_off, _) = far_off.split_once("\n}\n").expect("the function ends");
+        for reading in [
+            "return standing_share(ray, toward_sun_m)
+            * light_under_the_first_leaf(ray.leaf_m, toward_sun_m);",
+            "standing_on_a_face(coarse, point, read_wide)",
+            "standing * plants_share_by_four(coarse, place)",
+        ] {
+            assert!(far_off.contains(reading), "the shader changed: {reading}");
         }
     }
 

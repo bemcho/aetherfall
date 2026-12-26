@@ -12,8 +12,8 @@
 //    first surface it meets and at the second, which an outline hides from the sun's middle only.
 // 3. The plants' share lies on what stands, and a gust pushes it to and fro. A leaf in a crown asks
 //    how high the first leaf over it hangs.
-// 4. Far from the eye the coarse copy answers: what stands is read there as it is near, so its edges
-//    do not creep as the camera moves, and a leaf gets one look.
+// 4. Far from the eye the coarse copy answers. What stands is read there by four points or sixteen
+//    too, which smooths the teeth of its edges, and a leaf gets one look.
 //
 // Without the decal that carries the pictures nothing counts. "Across" is the plane square to the
 // sun's rays; "city" is the world with the city's root at height 0.
@@ -318,7 +318,7 @@ fn standing_by_sixteen(page: RecordPage, point: vec3<f32>) -> f32 {
 }
 
 /// How much a face needs the wide reading. One that runs nearly along the sun's rays stretches a
-/// point of the record to a hand's length, and its rim would show the teeth of a comb.
+/// fine point of the record to a hand's length, and its rim would show the teeth of a comb.
 fn share_read_wide(at: vec3<f32>) -> f32 {
     let across = cross(dpdx(at), dpdy(at));
     let cos_to_sun = abs(dot(across, TO_SUN)) / max(length(across), 1e-12);
@@ -435,21 +435,21 @@ fn light_in_the_crown(carrier: RecordCarrier, city: vec3<f32>, from_eye_m: f32) 
     return mix(by_depth, light_by_leaf_on_leaf(carrier), by_leaf);
 }
 
-/// The light far from the eye, from the square's coarse page.
-fn light_far_off(page: RecordPage, city: vec3<f32>, normal: vec3<f32>, read_wide: f32) -> f32 {
-    let point = off_the_surface(city, normal, page.point_m);
-    let place = place_on(page, across_m(point));
-    let toward_sun_m = dot(point, TO_SUN);
-    let ray = ray_at(page, vec2<i32>(floor(place)));
+/// The light far from the eye.
+fn light_far_off(coarse: RecordPage, city: vec3<f32>, normal: vec3<f32>, read_wide: f32) -> f32 {
+    let point = off_the_surface(city, normal, coarse.point_m);
     if (is_a_leaf) {
+        let toward_sun_m = dot(point, TO_SUN);
+        let ray = ray_at(coarse, vec2<i32>(floor(place_on(coarse, across_m(point)))));
         return standing_share(ray, toward_sun_m)
             * light_under_the_first_leaf(ray.leaf_m, toward_sun_m);
     }
-    let standing = standing_on_a_face(page, point, read_wide);
-    if (is_over_all_recorded(ray, toward_sun_m)) {
+    let standing = standing_on_a_face(coarse, point, read_wide);
+    let place = place_on(coarse, across_m(city));
+    if (is_over_all_recorded(ray_at(coarse, vec2<i32>(floor(place))), dot(city, TO_SUN))) {
         return standing;
     }
-    return standing * plants_share_by_four(page, place);
+    return standing * plants_share_by_four(coarse, place);
 }
 
 fn recorded_light(
