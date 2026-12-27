@@ -1281,10 +1281,11 @@ fn finish_checking(
         });
         return;
     }
-    let finished = match &mut city.phase {
-        Phase::Checking(check) => block_on(poll_once(check)),
-        _ => None,
+    // Polling the task alone changes no city data. Publishing its answer below does.
+    let Phase::Checking(check) = &mut city.bypass_change_detection().phase else {
+        return;
     };
+    let finished = block_on(poll_once(check));
     match finished {
         Some(Ok(checked)) if !card_reads(&checked.maps, card.as_deref()) => city.fail(
             &CityProblem::NoBlockCompression,
@@ -1428,14 +1429,16 @@ fn stream_city(
         backlog,
         stranded,
         time,
-        flow: water,
+        flow_readings,
         hold,
         covers,
+        mut standing_at,
     } = frame;
     let Ok(root) = roots.single() else {
         return;
     };
-    let mut standing_at = vec![None; city.parts.len()];
+    standing_at.clear();
+    standing_at.resize(city.parts.len(), None);
     for (entity, number) in &standing {
         standing_at[number.0] = Some(entity);
     }
@@ -1469,9 +1472,20 @@ fn stream_city(
             }
         }
     }
+    let flow_progress = city.flow_progress(&flow_readings);
+    let held = hold.0 && !covers.is_empty();
+    // Keep checking residency and water failures. A settled picture needs no
+    // instance readiness sweep or writes to NewCity (which move the name anchors).
+    if city.shows()
+        && missing == 0
+        && flow_progress.settled()
+        && city.shader_retry_s == 0.0
+        && (!held || city.held_this_visit)
+    {
+        return;
+    }
     let settled =
         city.has_what_it_streams(&models) && (missing > 0 || instances.complete(city.parts.len()));
-    let flow = city.flow_progress(&water);
     let waiting = backlog.pending();
     city.advance(
         &Progress {
@@ -1480,8 +1494,8 @@ fn stream_city(
             settled,
             pipelines_waiting: stranded
                 .map_or(waiting, |stranded| stranded.still_compiling(waiting)),
-            flow,
-            held: hold.0 && !covers.is_empty(),
+            flow: flow_progress,
+            held,
             delta_s: time.delta_secs(),
         },
         writer.map(ResMut::into_inner),
@@ -1495,9 +1509,10 @@ struct FrameReadings<'w, 's> {
     backlog: Res<'w, PipelineBacklog>,
     stranded: Option<Res<'w, StrandedPipelines>>,
     time: Res<'w, Time<Real>>,
-    flow: FlowReadings<'w, 's>,
+    flow_readings: FlowReadings<'w, 's>,
     hold: Res<'w, FirstPictureHold>,
     covers: Query<'w, 's, (), HomeLoadingCover>,
+    standing_at: Local<'s, Vec<Option<Entity>>>,
 }
 
 fn show_the_root(city: Res<NewCity>, mut roots: Query<&mut Visibility, With<CityRoot>>) {

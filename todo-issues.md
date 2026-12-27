@@ -338,17 +338,6 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   scope runs only its own tasks. Walk `tools/walk_few_threads.sh` must pass without the cure first.
 - **Owner:** Agent 4.
 
-## City flow water: `FrameReadings` field `flow` is bound as `water` (city-flow-harden NIT-1)
-
-- **What:** The destructuring binds the field `flow` as `water`, and the name `flow` is then
-  reused for the `FlowProgress`. One name carries two meanings in one function.
-- **Where:** `crates/aetherfall/src/home/art/city.rs:873-878` (the `FrameReadings`
-  destructuring, `flow: water`) and `:913` (`let flow = city.flow_progress(&water)`).
-- **Found:** 21/12/2026, city-flow-harden review (`reports/city-flow-harden-review1.md`, NIT-1).
-- **Suggested fix:** Give each name one meaning: bind the field as `flow_readings` (or rename
-  the field) and call the progress `flow_progress`.
-- **Owner:** Agent 2.
-
 ## City flow water: a `sheets_bound` that ignored the material would stay green (city-flow-harden NIT-2)
 
 - **What:** The bound test cannot tell "bound" from "has meshes". The material swap takes
