@@ -14,14 +14,14 @@ use bevy::{
 };
 
 use super::{
-    LampMap, LampShare, MAP,
+    LampMap, LampPixels, LampShare, MAP,
     map::{SHARE_AT, TEXEL_BYTES, texel},
 };
 
 /// What the render world is to draw with.
 #[derive(Resource, Default)]
 pub(super) struct ExtractedLamps {
-    pub(super) map: Option<Arc<[u8]>>,
+    pub(super) map: Option<LampPixels>,
     pub(super) share: f32,
 }
 
@@ -29,14 +29,14 @@ pub(super) struct ExtractedLamps {
 #[derive(Default)]
 pub(super) struct Written {
     texture: Option<TextureId>,
-    map: Option<Arc<[u8]>>,
+    map: Option<LampPixels>,
     share: f32,
 }
 
 /// What has to be written into the texture now.
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Due {
-    pub(super) map: Option<Arc<[u8]>>,
+    pub(super) map: Option<LampPixels>,
     pub(super) share: Option<f32>,
 }
 
@@ -54,11 +54,11 @@ impl Written {
             map: (!holds_the_map).then(|| map.clone()),
             share: (!holds_the_map || self.share != lamps.share).then_some(lamps.share),
         };
-        *self = Self {
-            texture: Some(texture),
-            map: Some(map.clone()),
-            share: lamps.share,
-        };
+        if !holds_the_map {
+            self.texture = Some(texture);
+            self.map = Some(map.clone());
+        }
+        self.share = lamps.share;
         due
     }
 }
