@@ -144,12 +144,19 @@ type PeoplesLight<'w, 's> = Query<
     With<PeoplesSun>,
 >;
 
+type HomesEye<'w, 's> = Query<
+    'w,
+    's,
+    (&'static Transform, &'static OrbitCamera),
+    (With<HomeScene>, Without<PeoplesSun>),
+>;
+
 /// Turns the people's sun as the sun, fits its near map to the eye, and says whether somebody is in
 /// the picture: figures are there only while they or their shadows can be.
 fn follow_the_sun(
     scale: Res<CityScale>,
     sun: RealSun,
-    eye: Query<(&Transform, &OrbitCamera), (With<HomeScene>, Without<PeoplesSun>)>,
+    eye: HomesEye,
     throwers: Query<(), With<ThrowsPeopleShadow>>,
     mut people: PeoplesLight,
 ) {
@@ -277,7 +284,7 @@ mod tests {
         let mut lights =
             world.query_filtered::<(&DirectionalLight, &Transform), With<PeoplesSun>>();
         let (light, place) = lights.single(world).unwrap();
-        (light.clone(), *place)
+        (*light, *place)
     }
 
     /// Bevy orders lights of one kind by their entities: here the people's sun comes first.
