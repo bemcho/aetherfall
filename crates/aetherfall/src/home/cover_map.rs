@@ -317,6 +317,8 @@ pub(crate) struct CoverMap {
     read: Option<Arc<Scenery>>,
     /// Whether the gardens have spawned what they put in a part's place and not yet shown it.
     gardens_arriving: bool,
+    /// Roots of city modules and their replacements. A removed root no longer has a path.
+    modules: Vec<Entity>,
     /// What the gardens show and hide: the roots of their tall plants and of what they put in a
     /// part's place.
     switches: Vec<Entity>,
@@ -820,7 +822,7 @@ struct Changes<'w, 's> {
     state: Option<Res<'w, State<AppState>>>,
     // Outdoor plants arrive and leave with their root. Greenhouses add no crowns.
     gardens: Query<'w, 's, (), Added<GardenRoot>>,
-    parts: Query<'w, 's, (), Added<WorldAssetRoot>>,
+    parts: Query<'w, 's, (Entity, &'static WorldAssetRoot), Changed<WorldAssetRoot>>,
     hidden: Query<'w, 's, (), Added<HiddenByGardens>>,
     gardens_gone: RemovedComponents<'w, 's, GardenRoot>,
     parts_gone: RemovedComponents<'w, 's, WorldAssetRoot>,
@@ -829,16 +831,24 @@ struct Changes<'w, 's> {
 
 impl Changes<'_, '_> {
     /// Whether anything did since this was last asked.
-    fn any(&mut self) -> bool {
+    fn any(&mut self, modules: &[Entity]) -> bool {
+        // Residents gain and lose a scene as the eye moves. Only a city module coming,
+        // going or changing its file warrants another pass over all the garden meshes.
+        let changed = self.parts.iter().any(|(entity, root)| {
+            root.0.path().and_then(detail_module).is_some() || modules.contains(&entity)
+        });
         // Every reader is drained, so that none tells its news a second time.
         let gone = self.gardens_gone.read().count()
-            + self.parts_gone.read().count()
+            + self
+                .parts_gone
+                .read()
+                .filter(|entity| modules.contains(entity))
+                .count()
             + self.given_back.read().count();
         // A battle stops the systems here, its removals are forgotten, and Settings can still take
         // the gardens away there.
         let came_back = self.state.as_ref().is_some_and(|state| state.is_changed());
-        let came = !(self.gardens.is_empty() && self.parts.is_empty() && self.hidden.is_empty());
-        gone > 0 || came_back || came
+        gone > 0 || came_back || changed || !self.gardens.is_empty() || !self.hidden.is_empty()
     }
 }
 
@@ -849,13 +859,18 @@ fn note_the_scenery(
     standing: Query<Standing>,
     plants: Plants,
 ) {
-    if !changes.any() && !plants.any_shown_or_hidden(&cover.switches) {
+    if !changes.any(&cover.modules) && !plants.any_shown_or_hidden(&cover.switches) {
         return;
     }
     let (crowns, mut switches) = plants.crowns();
     let mut arriving = false;
+    cover.modules.clear();
     for (entity, root, _, shown, _) in &standing {
-        if root.0.path().is_some_and(is_replacement) {
+        let Some(path) = root.0.path().filter(|path| detail_module(path).is_some()) else {
+            continue;
+        };
+        cover.modules.push(entity);
+        if is_replacement(path) {
             switches.push(entity);
             arriving |= shown == Some(&Visibility::Hidden);
         }
@@ -1908,6 +1923,52 @@ mod tests {
         gardens.assert_reads(REPLACED, 1);
         gardens.app.world_mut().despawn(gardens.planting);
         gardens.assert_reads(REPLACED, 0);
+    }
+
+    #[test]
+    fn a_residents_rig_coming_and_going_leaves_the_camera_map_untouched() {
+        let mut gardens = Gardens::planted();
+        gardens.show();
+        gardens.assert_reads(REPLACED, 1);
+        let changed = |app: &App| app.world().resource_ref::<CoverMap>().last_changed();
+        let settled = changed(&gardens.app);
+        let world = gardens.app.world_mut();
+        let scene = world
+            .resource::<AssetServer>()
+            .load("models/residents/person.glb#Scene0");
+        let rig = world
+            .spawn((WorldAssetRoot(scene), GlobalTransform::IDENTITY))
+            .id();
+        gardens.app.update();
+        assert_eq!(changed(&gardens.app), settled);
+        gardens.app.world_mut().despawn(rig);
+        gardens.app.update();
+        assert_eq!(changed(&gardens.app), settled);
+    }
+
+    #[test]
+    fn changing_a_modules_file_in_place_and_removing_it_both_update_the_map() {
+        let mut gardens = Gardens::planted();
+        gardens.show();
+        gardens.assert_reads(REPLACED, 1);
+        let world = gardens.app.world_mut();
+        let server = world.resource::<AssetServer>().clone();
+        let scene = server.load("models/residents/person.glb#Scene0");
+        world
+            .entity_mut(gardens.replacement)
+            .insert(WorldAssetRoot(scene));
+        let island = String::from("city://modules/detail/island.glb");
+        assert_eq!(gardens.reading(), Some((vec![island.clone()], 1)));
+
+        let scene = server.load("gardens://replacements/detail/grove-0-0.glb#Scene0");
+        gardens
+            .app
+            .world_mut()
+            .entity_mut(gardens.replacement)
+            .insert(WorldAssetRoot(scene));
+        gardens.assert_reads(REPLACED, 1);
+        gardens.app.world_mut().despawn(gardens.replacement);
+        assert_eq!(gardens.reading(), Some((vec![island], 1)));
     }
 
     #[test]

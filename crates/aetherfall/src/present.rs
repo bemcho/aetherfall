@@ -8,7 +8,7 @@
 use bevy::{
     camera::{
         CameraOutputMode, CameraUpdateSystems, Hdr, ImageRenderTarget, RenderTarget,
-        ShadowLodOrigin,
+        ShadowLodOrigin, visibility::RenderLayers,
     },
     core_pipeline::tonemapping::{DebandDither, Tonemapping},
     image::ImageSampler,
@@ -454,7 +454,7 @@ fn keep_the_presenter(
                 projection.set_changed();
             }
         }
-        Err(_) => set_hdr(&mut commands.spawn(presenter()), hdr),
+        Err(_) => set_hdr(&mut commands.spawn((Presenter, picture_camera())), hdr),
     }
     match shown.single_mut() {
         Ok((_, mut node)) if node.image != image.handle => node.image = image.handle.clone(),
@@ -473,11 +473,12 @@ fn set_hdr(camera: &mut EntityCommands, hdr: bool) {
     }
 }
 
-/// Draws after the 3D camera and changes no colour of its own.
-fn presenter() -> impl Bundle {
+/// The window and the film both show a UI image after the scene has been drawn. Empty
+/// layers reject world meshes before Bevy looks up their ranges and tests their bounds.
+fn picture_camera() -> impl Bundle {
     (
-        Presenter,
         Camera2d,
+        RenderLayers::none(),
         Camera {
             order: 1,
             ..default()
@@ -526,7 +527,13 @@ fn keep_the_film_camera(
         Ok(mut node) if node.image != image.handle => node.image = image.handle.clone(),
         Ok(_) => {}
         Err(_) => {
-            let camera = commands.spawn(film_camera(film.output.clone())).id();
+            let camera = commands
+                .spawn((
+                    FilmCamera,
+                    picture_camera(),
+                    RenderTarget::from(film.output.clone()),
+                ))
+                .id();
             commands.spawn((
                 FilmPicture,
                 whole_picture(image.handle.clone()),
@@ -536,25 +543,12 @@ fn keep_the_film_camera(
     }
 }
 
-/// Draws after the 3D cameras, into an image of the film's size.
-fn film_camera(output: Handle<Image>) -> impl Bundle {
-    (
-        FilmCamera,
-        Camera2d,
-        Camera {
-            order: 1,
-            ..default()
-        },
-        RenderTarget::from(output),
-        Msaa::Off,
-        Tonemapping::None,
-        DebandDither::Disabled,
-    )
-}
-
 #[cfg(test)]
 mod tests {
+    use std::any::TypeId;
+
     use bevy::{
+        camera::visibility::{VisibilityClass, VisibleEntities, check_visibility_cpu_culling},
         ecs::system::RunSystemOnce,
         image::ImageFilterMode,
         light::get_shadow_lod_origin,
@@ -753,6 +747,54 @@ mod tests {
             assert_eq!(camera.0, film);
             assert_eq!(node.image, image_target(&app, scene).unwrap().handle);
         }
+    }
+
+    #[test]
+    fn only_the_scene_camera_collects_world_meshes_for_a_film_and_its_window() {
+        let scratch = Scratch::new("present-visibility");
+        let mut app = present_app(&scratch, "", 1.0);
+        let scene = scene_camera(&mut app);
+        let size = UVec2::new(640, 360);
+        let output = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(new_image(size));
+        app.insert_resource(Offscreen {
+            size,
+            render_scale: 2.0,
+            output,
+        });
+        app.update();
+
+        let window = presenter_of(&mut app);
+        assert_eq!(ui_camera(&mut app), window);
+        let world = app.world_mut();
+        let film = world
+            .query_filtered::<Entity, With<FilmCamera>>()
+            .single(world)
+            .unwrap();
+        // Without bounds this mesh passes every frustum. The headless app has no mesh hooks.
+        let mesh_class = TypeId::of::<Mesh3d>();
+        let mut class = VisibilityClass::default();
+        class.push(mesh_class);
+        let mesh = world
+            .spawn((
+                Mesh3d::default(),
+                class,
+                InheritedVisibility::VISIBLE,
+                ViewVisibility::default(),
+            ))
+            .id();
+        world.run_system_once(check_visibility_cpu_culling).unwrap();
+        let visible = |camera| {
+            world
+                .get::<VisibleEntities>(camera)
+                .unwrap()
+                .get(mesh_class)
+        };
+        assert_eq!(visible(scene), &[mesh]);
+        assert!(visible(window).is_empty());
+        assert!(visible(film).is_empty());
     }
 
     #[test]
