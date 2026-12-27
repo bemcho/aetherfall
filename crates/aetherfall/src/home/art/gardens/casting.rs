@@ -761,6 +761,24 @@ mod tests {
     }
 
     #[test]
+    fn switching_a_stationary_camera_off_and_on_changes_which_plants_cast() {
+        let mut scene = Scene::seen_from(Vec3::ZERO);
+        assert_eq!(scene.shows(scene.tree), FULL_SHADOW);
+        scene
+            .world
+            .get_mut::<Camera>(scene.camera)
+            .unwrap()
+            .is_active = false;
+        assert_eq!(scene.shown_after(&WAY_OUT).last(), Some(&NO_SHADOW));
+        scene
+            .world
+            .get_mut::<Camera>(scene.camera)
+            .unwrap()
+            .is_active = true;
+        assert_eq!(scene.shown_after(&WAY_IN).last(), Some(&FULL_SHADOW));
+    }
+
+    #[test]
     fn a_terrace_moving_under_a_still_camera_brings_its_shadows_with_it() {
         let mut scene = Scene::seen_from(Vec3::Y * 1700.0);
         let chunk = scene.world.get::<ChildOf>(scene.tree).unwrap().parent();

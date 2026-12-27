@@ -842,12 +842,16 @@ pub(super) mod tests {
 
     /// A level island 800 m square and 60 m thick, its top at height 0.
     fn level_island() -> CoverMap {
+        level_island_at(0.0)
+    }
+
+    fn level_island_at(top_m: f32) -> CoverMap {
         let corners = |height_m: f32| {
             [(-1.0, -1.0), (-1.0, 1.0), (1.0, 1.0), (1.0, -1.0)]
                 .map(|(x, z)| Vec3::new(x * 400.0, height_m, z * 400.0))
         };
-        let [a, b, c, d] = corners(-60.0);
-        let faces = [square(corners(0.0)), square([d, c, b, a])];
+        let [a, b, c, d] = corners(top_m - 60.0);
+        let faces = [square(corners(top_m)), square([d, c, b, a])];
         CoverMap::of_island(faces.as_flattened())
     }
 
@@ -888,6 +892,28 @@ pub(super) mod tests {
         scene.app.insert_resource(CoverMap::given_up());
         scene.look(eye, lens(USUAL));
         assert!(!scene.maps_with(missing).is_empty());
+    }
+
+    #[test]
+    fn a_still_camera_reads_the_new_ground_when_one_island_replaces_another() {
+        let eye = eye_on_the_middle();
+        let planes = |scene: &Scene| {
+            scene
+                .maps()
+                .iter()
+                .map(|map| map.half_spaces)
+                .collect::<Vec<_>>()
+        };
+        let mut scene = Scene::over(level_island());
+        scene.look(eye, lens(USUAL));
+        let before = planes(&scene);
+
+        scene.app.insert_resource(level_island_at(-80.0));
+        scene.look(eye, lens(USUAL));
+        let mut fresh = Scene::over(level_island_at(-80.0));
+        fresh.look(eye, lens(USUAL));
+        assert_ne!(before, planes(&fresh));
+        assert_eq!(planes(&scene), planes(&fresh));
     }
 
     /// Without an order between the two, Bevy's check may still come second by chance, so the
