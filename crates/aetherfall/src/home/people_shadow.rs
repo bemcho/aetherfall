@@ -246,7 +246,7 @@ impl EngineShaderChange for EngineLightLoop {
     }
 
     fn report(_commands: &mut Commands) {
-        info!("Home: Bevy's light loop passes over a black light");
+        info!("People shadows: Bevy's light loop passes over a black light");
     }
 }
 
