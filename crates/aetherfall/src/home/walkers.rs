@@ -1154,7 +1154,7 @@ mod tests {
         }
     }
 
-    // Raise only the cell under the paused walker's feet. Clear the previous position
+    // Raise only the cell under the feet of a walker whom Settings hold. Clear the previous position
     // so sampling it instead of the newly computed point would miss the cell.
     fn check_raised_cell(app: &mut App, entity: Entity) {
         let world = app.world_mut();
@@ -1164,6 +1164,7 @@ mod tests {
         world.resource_mut::<HomeLook>().table.street_grid =
             Some(StreetGrid::new(cell, 1, &[Some(7.5)]).unwrap());
         world.get_mut::<Transform>(entity).unwrap().translation = Vec3::ZERO;
+        world.insert_resource(SettingsOpen);
         app.update();
         assert_eq!(
             app.world().get::<Transform>(entity).unwrap().translation,
