@@ -305,7 +305,8 @@ fn check_maps(model: &gltf::Document, own: &[Payload], city: &Path) -> Result<()
 }
 
 /// The game keeps its own copy of the whole material of each stone it knows, by its colour map or by
-/// its name, so a map of the house's own in it would stay on the card after the house is gone.
+/// its name, so a map of the house's own in it would stay on the card after the house is gone. The
+/// stone feet are let through all the same: they share their maps with the metal above them.
 fn check_materials(model: &gltf::Document) -> Result<(), HouseProblem> {
     match model.materials().find(is_a_stone_with_own_maps) {
         Some(material) => {
@@ -643,6 +644,17 @@ mod tests {
             house.check(&house.deliver()),
             Err(HouseProblem::MixedMaterial(GREENHOUSE_STONE.into()))
         );
+    }
+
+    #[test]
+    fn the_stone_feet_may_wear_the_maps_of_their_columns() {
+        let mut house = MadeHouse::new("greenhouse-stone-foot");
+        house.model["textures"] = json!([{"source": 0}]);
+        house.model["materials"] = json!([{
+            "name": "Greenhouse | Stone foot",
+            "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}
+        }]);
+        assert!(house.check(&house.deliver()).is_ok());
     }
 
     #[test]
