@@ -78,8 +78,8 @@ pub struct HallWalker {
 #[derive(Resource, Default)]
 pub struct WalkClock(pub f32);
 
-/// Holds the [`WalkClock`]: everybody stands where their walk begins. A walk that compares pictures
-/// asks for it.
+/// Holds the [`WalkClock`]: everybody stands where their walk begins. The playtest
+/// walks ask for it, so that pictures taken moments apart compare.
 #[derive(Resource)]
 pub(super) struct StillPeople;
 

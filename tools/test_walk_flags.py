@@ -93,6 +93,11 @@ class WalkFlagsTests(unittest.TestCase):
             output = subprocess.check_output(["bash", FLAGS, *args], text=True)
             self.assertEqual(output.splitlines(), expected)
 
+    def test_people_walk_only_in_the_walks_that_film_or_time_them(self):
+        omitting = {script.name for script in TOOLS.glob("walk_*.sh")
+                    if "walk_omit_flag --still-people" in script.read_text().splitlines()}
+        self.assertEqual(omitting, {"walk_home_skeleton.sh", "walk_home_frames.sh"})
+
     def test_only_adapters_switch_to_bash_before_any_other_command(self):
         self.assertNotRegex(FLAGS.read_text(), r"\bexec\b")
         for script in TOOLS.glob("*.sh"):
