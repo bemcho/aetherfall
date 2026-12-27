@@ -263,7 +263,7 @@ LANTERN_NAME = re.compile(
     r"-(?P<number>[0-9]{2})")
 LANTERNS_TO_R12 = frozenset(range(1, 88))
 # The owner took these out in R13. The others keep their numbers.
-LANTERNS_GONE = frozenset({3, 6, 10, 14, 18, 22, 25, 26, 27, 28, 30, 32, 33, 34, 35, 36})
+LANTERNS_GONE = frozenset({3, 6, 10, 14, 18, 22, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36})
 LANTERN_SIZES = (0.5, 1.1)  # The smallest and the largest a lantern may stand.
 LANTERNS_APART_M = 0.5  # Nearer than this, two lanterns are one lantern laid twice.
 # The part of the domes on the houses' roofs. Its scene holds a node for each dome, with its levels
@@ -1418,7 +1418,7 @@ RAIL_COUNTS = {"post": 124, "bars": 109, "rail": 109}
 # A bay is the bars and the rail with the post before them, an end the last post of a run. Where
 # runs meet, one post serves both. R13 has them on the 14 landings alone: the flights keep the old
 # bars.
-SIDE_RAIL_COUNTS = {"bay": 36, "end": 14}
+SIDE_RAIL_COUNTS = {"bay": 40, "end": 14}
 ROOF_GARDEN_COUNTS = {"stud": 287, "kerb": 27, "strip": 27, "soil": 27, "moss": 27, "parapet": 15,
                       "seat": 12, "hatch": 1, "paving": 1}
 STONE_SIZE = 0.55  # Of every piece of the stairs and of the roof garden.
