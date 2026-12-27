@@ -10,6 +10,9 @@ mod row;
 #[path = "life/steps.rs"]
 mod steps;
 #[cfg(test)]
+#[path = "life/tests_give_way.rs"]
+mod tests_give_way;
+#[cfg(test)]
 #[path = "life/tests_steps.rs"]
 mod tests_steps;
 #[path = "life/track.rs"]

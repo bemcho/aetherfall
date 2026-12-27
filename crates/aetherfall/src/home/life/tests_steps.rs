@@ -277,8 +277,8 @@ fn no_person_jumps_or_slides_as_they_turn_set_off_and_halt() {
     }
 }
 
-/// The residents as shipped in the installed city, or a line that says there is none.
-fn city_life() -> Option<(StreetLife, ResidentRules)> {
+/// The installed city's table, or a line that says there is none.
+pub(super) fn city_table() -> Option<TableLayout> {
     let installed = || {
         let data = std::env::home_dir()?.join(".local/share/aetherfall");
         Some(data.join(INSTALLED.folder_in_data))
@@ -291,12 +291,19 @@ fn city_life() -> Option<(StreetLife, ResidentRules)> {
         eprintln!("skipped: no city is installed");
         return None;
     };
-    let table = TableLayout::of_installed_city(&city).expect("the installed city's table");
+    Some(TableLayout::of_installed_city(&city).expect("the installed city's table"))
+}
+
+/// The residents as shipped in the city of `table`.
+pub(super) fn life_in(table: &TableLayout) -> (StreetLife, ResidentRules) {
     let residents = ResidentRules::shipped();
-    let streets = walking_ways(&table, &residents.berth).unwrap_or_else(|error| panic!("{error}"));
-    let life =
-        StreetLife::on(&table, streets, &residents).unwrap_or_else(|error| panic!("{error}"));
-    Some((life, residents))
+    let streets = walking_ways(table, &residents.berth).unwrap_or_else(|error| panic!("{error}"));
+    let life = StreetLife::on(table, streets, &residents).unwrap_or_else(|error| panic!("{error}"));
+    (life, residents)
+}
+
+fn city_life() -> Option<(StreetLife, ResidentRules)> {
+    city_table().as_ref().map(life_in)
 }
 
 /// Whether somebody who moved as `before` may move as `after` in the next picture.
