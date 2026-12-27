@@ -46,9 +46,10 @@ use crate::{
     },
 };
 
-/// The SHA-256 of the installed house's `house.json`. None until a house is delivered: then every
-/// built shelf is a grey box, and nothing is looked for.
-const INSTALLED_LIST: Option<&str> = None;
+/// The SHA-256 of the installed house's `house.json`, which names the city it was made for: a new
+/// city needs a new list. With None every built shelf is a grey box, and nothing is looked for.
+const INSTALLED_LIST: Option<&str> =
+    Some("c72e8711aff441d00397bd12814c7cbf246229dfdf1d9dbcd4cea81dd6b54e82");
 /// Any distance over 0 puts the house behind every part of the city.
 const BEHIND_THE_CITY_M: f32 = 1.0;
 /// How the material of its panes and of its lamps' bulbs begins.
