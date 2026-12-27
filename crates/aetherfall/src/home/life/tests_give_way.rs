@@ -105,8 +105,10 @@ impl Count<'_> {
             .map(|cell| cell.map(|line| line as f32 * cell_m))
             .filter(|&at| self.altitude_m(at).is_some())
             .collect();
-        let every = spots.len().div_ceil(PLACES).max(1);
-        spots.into_iter().step_by(every).collect()
+        let spread = spots.len().max(PLACES);
+        (0..PLACES.min(spots.len()))
+            .map(|place| spots[place * spread / PLACES])
+            .collect()
     }
 
     fn is_touched(&self, by: &Watched, picture: usize, player: Point, shift_m: f32) -> bool {
@@ -168,27 +170,76 @@ impl Count<'_> {
         found
     }
 
-    /// The least shift to either side with which `party` goes by, in steps, or what is in the way
-    /// of the one that comes farthest.
-    fn way_round(
+    /// The least shift to `side`, in steps, with which `group` goes by, or what is in the way of the
+    /// one that comes farthest. Nobody moves whom the player does not touch.
+    fn least_shift(
         &self,
-        party: &[&Watched],
+        group: &[&Watched],
         [first, last]: [usize; 2],
         player: Point,
+        side: f32,
     ) -> Result<u16, Hindrance> {
+        let is_in_the_way = |one: &&Watched| {
+            (first..=last).any(|picture| self.is_touched(one, picture, player, 0.0))
+        };
+        if !group.iter().any(is_in_the_way) {
+            return Ok(0);
+        }
         let pictures = first.saturating_sub(FULL_FOR_PICTURES)
             ..(last + FULL_FOR_PICTURES + 1).min(PICTURES.into());
         let mut hindered = Hindrance::Breadth;
         for steps in 1..=SHIFT_STEPS {
-            for side in [1.0, -1.0] {
-                let shift_m = side * self.residents.metres(f32::from(steps) * SHIFT_STEP_M);
-                match self.hindrance(party, pictures.clone(), player, shift_m) {
-                    None => return Ok(steps),
-                    Some(hindrance) => hindered = hindered.max(hindrance),
-                }
+            let shift_m = side * self.residents.metres(f32::from(steps) * SHIFT_STEP_M);
+            match self.hindrance(group, pictures.clone(), player, shift_m) {
+                None => return Ok(steps),
+                Some(hindrance) => hindered = hindered.max(hindrance),
             }
         }
         Err(hindered)
+    }
+
+    /// The least shift with which all of `party` go by on one side.
+    fn way_round(
+        &self,
+        party: &[&Watched],
+        touch: [usize; 2],
+        player: Point,
+    ) -> Result<u16, Hindrance> {
+        let [right, left] = [1.0, -1.0].map(|side| self.least_shift(party, touch, player, side));
+        shorter(right, left)
+    }
+
+    /// The least largest shift with which `party` goes by where it may part, some to the left of the
+    /// player and some to the right.
+    fn way_round_parted(
+        &self,
+        party: &[&Watched],
+        touch: [usize; 2],
+        player: Point,
+    ) -> Result<u16, Hindrance> {
+        let seen = party[0].seen[touch[0]];
+        let right_m = |one: &Watched| {
+            let [east, south] = one.seen[touch[0]].at;
+            (south - player[1]) * seen.facing[0] - (east - player[0]) * seen.facing[1]
+        };
+        let mut from_the_left = party.to_vec();
+        from_the_left.sort_by(|one, other| right_m(one).total_cmp(&right_m(other)));
+        (0..=party.len())
+            .map(|cut| {
+                let (left, right) = from_the_left.split_at(cut);
+                let left = self.least_shift(left, touch, player, -1.0)?;
+                Ok(left.max(self.least_shift(right, touch, player, 1.0)?))
+            })
+            .reduce(shorter)
+            .expect("a party can be cut somewhere")
+    }
+}
+
+fn shorter(one: Result<u16, Hindrance>, other: Result<u16, Hindrance>) -> Result<u16, Hindrance> {
+    match (one, other) {
+        (Ok(one), Ok(other)) => Ok(one.min(other)),
+        (Ok(steps), Err(_)) | (Err(_), Ok(steps)) => Ok(steps),
+        (Err(one), Err(other)) => Err(one.max(other)),
     }
 }
 
@@ -214,7 +265,8 @@ fn how_often_a_party_can_go_round_a_player_who_stands() {
     };
     let places = count.places();
     let (mut stood_there, mut halts_there) = (0, 0);
-    let mut ways: Vec<(usize, Result<u16, Hindrance>)> = Vec::new();
+    let mut together: Vec<(usize, Result<u16, Hindrance>)> = Vec::new();
+    let mut parted = Vec::new();
     for index in 0..parties {
         let party: Vec<&Watched> = count
             .everybody
@@ -228,7 +280,9 @@ fn how_often_a_party_can_go_round_a_player_who_stands() {
                     [false, _] => stood_there += 1,
                     [true, false] => halts_there += 1,
                     [true, true] => {
-                        ways.push((party.len(), count.way_round(&party, touch, player)))
+                        let size = party.len();
+                        together.push((size, count.way_round(&party, touch, player)));
+                        parted.push((size, count.way_round_parted(&party, touch, player)));
                     }
                 }
             }
@@ -238,9 +292,18 @@ fn how_often_a_party_can_go_round_a_player_who_stands() {
         "{} places, 10 minutes: {} passes, {halts_there} halts on the player, {stood_there} stood \
          there before",
         places.len(),
-        ways.len()
+        together.len()
     );
-    for size in 0..=6 {
+    print_ways("together", &together);
+    print_ways("parted", &parted);
+    assert!(
+        together.len() > places.len(),
+        "too few passes to say anything"
+    );
+}
+
+fn print_ways(how: &str, ways: &[(usize, Result<u16, Hindrance>)]) {
+    for size in 0..=5 {
         let of_size: Vec<&Result<u16, Hindrance>> = ways
             .iter()
             .filter(|(companions, _)| size == 0 || *companions == size)
@@ -258,17 +321,16 @@ fn how_often_a_party_can_go_round_a_player_who_stands() {
                 .count()
         };
         println!(
-            "party of {size} (0 = all): {} passes; shift up to 0.5 m {}, 0.9 m {}, 1.5 m {}, 2 m {}; \
+            "{how}, party of {size} (0 = all): {} passes; shift up to 0.5 m {}, 0.9 m {}, 1.2 m {}, 2 m {}; \
              none: breadth {}, ground {}, strangers {}",
             of_size.len(),
             within(10),
             within(18),
-            within(30),
+            within(24),
             within(SHIFT_STEPS),
             by(Hindrance::Breadth),
             by(Hindrance::Ground),
             by(Hindrance::Strangers),
         );
     }
-    assert!(ways.len() > places.len(), "too few passes to say anything");
 }
