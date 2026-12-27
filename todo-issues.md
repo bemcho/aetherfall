@@ -1,5 +1,14 @@
 # Open issues
 
+## Garden walk loses textures when comparing Ultra to detail meshes
+
+On 27 December 2026 during the Rust performance playtest, the Ultra comparison in
+`tools/walk_home_gardens.sh` failed in job `53a18aa732304cfcb5a47803a163076b`.
+`stage_stand_ins` moved the detail GLBs to the close tier without their relative
+textures. Bevy could not read five maps in the copies run. The two tiers in r13
+also share names for ten maps with different contents. Stage and seal the detail
+maps beside the copied meshes and test that the installed files stay unchanged.
+
 ## B035 marker checker accepts unreadable badges
 
 During branch recovery on 2026-12-16, the review of `1fa87fa` showed that
