@@ -757,6 +757,16 @@ RETIRED_R11 = {"e842dfea72461a79a60d1987a3f71b30e27078f7590301acb0a2a74083d82a76
                "edbefa09214dc6404f61066fc49d3fb6ff1218a3838d04d973f63b2c5b3f7093",
                "fa9e112b9036651aeb7a3df799d17be850099ddbbf9e6735d2c53a81321eef1b",
                "bbe0a22baa42927629d0f4e346242d75219310ad439148866db920ec0e64dfdb"}
+# The retired R12: its placement, register, maps.json, SHA256SUMS, floor, table, island and
+# distance bounds. R13 keeps its quays and water, so neither is listed.
+RETIRED_R12 = {"2ddffaf5b7d5622f618cc5a8de895d5dd84c6b1b83f970927764550da6dfb58f",
+               "c79c30cd0059b09fac82ad29bc3a68d64383753a103cd636d7ae91ff28fd5574",
+               "1eb16ff1fcadfb2f9c7e45ba8c504b019cc7af998abc417dcf7d00e066f2d54e",
+               "169c391b81b8fd0fcfbe2fc175336235eef8d8f7f4694b70141500f5c6661c73",
+               "9c9e82f7c53e113a714d51e49fbf792aacc246042755d293ee56c1644c67f6a6",
+               "b34d25700c6b61998acc76740dbf7d24b231f8ea67093bab2f2e4aa8de76a7d7",
+               "d51978d83bd01d25f4359305de26ef6756dd9daeb3bc76bc65d05b0318aed71c",
+               "68c3b4d2c3508d622c78947a5c63adb3b5c37b84c720283741447ef8d06494da"}
 KTX2_SIGNATURE = b"\xabKTX 20\xbb\r\n\x1a\n"
 BC5_NORMAL, BC7_DATA, BC7_COLOUR, RGBA8 = 141, 145, 146, 37
 MAP_SLOTS = (("baseColorTexture", BC7_COLOUR), ("emissiveTexture", BC7_COLOUR),
@@ -1898,6 +1908,43 @@ class R6Ktx2Release(SyntheticCity):
             with self.subTest(field=field):
                 self.assertEqual(getattr(r12, field), getattr(release.R12_FORM, field))
 
+    def test_the_r13_ktx2_pins_are_fixed_and_it_is_the_installed_one(self):
+        r12, r13 = release.R12_KTX2, release.R13_KTX2
+        self.assertIs(release.INSTALLED, r13)
+        self.assertEqual(r13.name, "2c4e6706-r13-ktx2")
+        self.assertEqual({name: r13.pins[name] for name in r13.pins
+                          if r13.pins[name] != r12.pins.get(name)}, {
+            release.PLACEMENT: "6767b514b0f911a577ad8b64e292eda30517df8eae641ab8833bb1f9cbb0c8d7",
+            release.MAPS: "8dbcb1b69066df9d1a7c31fc568910dd053f00ff8d62db5db48a7cf2e2fb6e21",
+            "heights.bin": "a8aae30a7ffe93e0dc62ffb1762c27553bb768e36e95e90908c02319d52db2d4",
+        })
+        self.assertEqual((r13.register, r13.register_size),
+                         ("a69647834b5f120469ddbeba3e98e13e5587c2b3b177765116f574178cb77688",
+                          168347))
+        self.assertEqual(r13.table,
+                         "12d42bb0973037bfc7cd36e38992b8f95764d15b4c00902d02aa21c58f375c8e")
+        self.assertEqual(r13.distance_bounds,
+                         "89fdcb2f81defe9d507e07580d944d16884435928a3eb12d5c8d09351bfff319")
+        self.assertEqual(r13.sums,
+                         "b29eb6b2458db25ce98a7e0be9dfc447c700253e0967267f46e5ebfbde38e772")
+        self.assertEqual(dict(r13.canal), {
+            "island": "e15da1508be0bfc5914c7aedf2f549f4fc9327274b661d3c32f415fa3b5a352c",
+            "rc-70-quays": r12.canal["rc-70-quays"],
+        })
+        self.assertEqual((r13.map_count, r13.part_count, r13.file_count), (335, 203, 756))
+
+    def test_r13_keeps_r12s_water_and_is_judged_by_its_own_form(self):
+        r12, r13 = release.R12_KTX2, release.R13_KTX2
+        self.assertEqual(r12.pins.keys(), r13.pins.keys())
+        for field in ("readme", "exclusions"):
+            with self.subTest(field=field):
+                self.assertEqual(getattr(r13, field), getattr(r12, field))
+        given = {"name", "pins", "register", "register_size", "readme", "table",
+                 "distance_bounds", "canal", "sums", "map_count"}
+        for field in set(r13._fields) - given:
+            with self.subTest(field=field):
+                self.assertEqual(getattr(r13, field), getattr(release.R13_FORM, field))
+
     def test_the_compressed_versions_are_distinct_from_the_original_and_the_retired(self):
         original = release.original()
         self.assertEqual(original.name, "2c4e6706")
@@ -1914,7 +1961,10 @@ class R6Ktx2Release(SyntheticCity):
                                  (release.R11_KTX2, by_r7 | RETIRED_R7 | RETIRED_R8
                                   | RETIRED_R8E1 | RETIRED_R9 | RETIRED_R10),
                                  (release.R12_KTX2, by_r7 | RETIRED_R7 | RETIRED_R8
-                                  | RETIRED_R8E1 | RETIRED_R9 | RETIRED_R10 | RETIRED_R11)):
+                                  | RETIRED_R8E1 | RETIRED_R9 | RETIRED_R10 | RETIRED_R11),
+                                 (release.R13_KTX2, by_r7 | RETIRED_R7 | RETIRED_R8
+                                  | RETIRED_R8E1 | RETIRED_R9 | RETIRED_R10 | RETIRED_R11
+                                  | RETIRED_R12)):
             with self.subTest(version=version.name):
                 for field in ("register", "distance_bounds", "canal"):
                     with self.subTest(field=field):
@@ -1935,7 +1985,7 @@ class R6Ktx2Release(SyntheticCity):
     def test_the_command_line_names_the_compressed_versions_and_no_retired_one(self):
         for version in (release.R6_KTX2, release.R7_KTX2, release.R8_KTX2, release.R8E1_KTX2,
                         release.R9_KTX2, release.R10_KTX2, release.R11_KTX2,
-                        release.R12_KTX2):
+                        release.R12_KTX2, release.R13_KTX2):
             with self.subTest(version=version.name):
                 with patch.object(release, "check_rc09", return_value="ab" * 32) as check, \
                         patch("sys.argv", ["check", "city", "--version", version.name]), \
@@ -4743,8 +4793,8 @@ class HouseDomes(DomesCity):
     def test_no_form_or_release_before_r11_holds_domes(self):
         earlier = {**release.COMPRESSED}
         self.assertEqual(earlier.pop(release.R11_KTX2.name).dome_parts, frozenset({DOMES_PART}))
-        self.assertEqual(earlier.pop(release.R12_KTX2.name).dome_parts,
-                         frozenset(release.DOME_KINDS))
+        for later in (release.R12_KTX2, release.R13_KTX2):
+            self.assertEqual(earlier.pop(later.name).dome_parts, frozenset(release.DOME_KINDS))
         for version in (release.original(), *earlier.values(), release.R8_FORM,
                         release.R8E_FORM, release.R8E_WINDOWS_FORM, release.R8E_ROOFS_FORM,
                         release.R8E_LANTERNS_FORM, release.R10_FORM):
@@ -5386,18 +5436,25 @@ class InstalledR12Ktx2(SealedCompressedRelease, unittest.TestCase):
     ORIGINAL_REFUSAL = "unexpected"  # Its 330 maps are more files than the original has.
 
 
-class InstalledOthers(unittest.TestCase):
-    """The retired releases on disk stay distinct inputs: the installed R12 Version refuses them."""
+class InstalledR13Ktx2(SealedCompressedRelease, unittest.TestCase):
+    VERSION = release.R13_KTX2
+    PACKAGE = "release-2c4e6706-r13"
+    LABEL = "R13"
+    ORIGINAL_REFUSAL = "unexpected"  # Its 335 maps are more files than the original has.
 
-    def test_the_version_refuses_the_installed_r8e1_r9_r10_and_r11(self):
-        for other in ("r8e1", "r9", "r10", "r11"):
+
+class InstalledOthers(unittest.TestCase):
+    """The retired releases on disk stay distinct inputs: the installed Version refuses them."""
+
+    def test_the_version_refuses_the_installed_r8e1_r9_r10_r11_and_r12(self):
+        for other in ("r8e1", "r9", "r10", "r11", "r12"):
             city = Path(os.environ.get(f"AETHERFALL_{other.upper()}_CITY_DIR",
                                        data_home() / f"release-2c4e6706-{other}/city"))
             with self.subTest(other=other):
                 if not (city / release.SUMS).is_file():
                     self.skipTest(f"{other} not installed: {city}")
                 with self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
-                    release.check_rc09(city, version=release.R12_KTX2)
+                    release.check_rc09(city, version=release.INSTALLED)
 
     def test_the_version_refuses_the_installed_retired_releases(self):
         for other in ("r4c", "r8b"):
@@ -5408,7 +5465,7 @@ class InstalledOthers(unittest.TestCase):
                 if not (city / release.SUMS).is_file():
                     self.skipTest(f"{other} not installed: {city}")
                 with self.assertRaisesRegex(ValueError, "missing water/fall"):
-                    release.check_rc09(city, version=release.R12_KTX2)
+                    release.check_rc09(city, version=release.INSTALLED)
 
 
 if __name__ == "__main__":

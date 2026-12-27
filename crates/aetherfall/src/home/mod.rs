@@ -275,6 +275,9 @@ pub fn add_home(app: &mut App, flags: &Flags) -> bool {
     watch::add_watch(app);
     app.init_resource::<city_scale::CityScale>();
     walkers::add_walkers(app);
+    if flags.still_people {
+        app.insert_resource(walkers::StillPeople);
+    }
     people_shadow::add(app);
     script::add_home_script(app, flags);
     nature::add_nature(app, flags);

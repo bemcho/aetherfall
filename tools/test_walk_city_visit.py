@@ -56,7 +56,7 @@ refusal = "Home: city unavailable reason=missing"
 ready = refusal if missing else "Home shown after"
 assert args[6:15] == ["-S", "1280x720", "-T", "600", "-F", "0", "-r", ready, "-i"], args
 still = ["--", "--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash",
-         "--no-sky-flashes", "--no-sound"]
+         "--no-sky-flashes", "--no-sound", "--still-people"]
 assert args[16:] == still + ([] if is_preview else ["--rock-city"]), args
 assert not ({"DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_DATA_HOME", "XDG_CONFIG_HOME"}
             & os.environ.keys())

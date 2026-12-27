@@ -17,7 +17,7 @@ SHADERS = (Path("assets/shaders/city_flow.wesl"), Path("assets/shaders/city_flow
 HASH = "ff1ac78a6bc92b18"
 SETTINGS = ("display.mode = windowed\ndisplay.size = 1920x1080\ndisplay.vsync = on\ngame.gfx_aa = smaa\n"
             "game.gardens = off\ngame.clouds = off\ngame.tooltips = off\n")
-FLAGS = ["--no-frame-rate", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound"]
+FLAGS = ["--no-frame-rate", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound", "--still-people"]
 # Inside the walk's water rectangle and outside it.
 WATER_PIXELS = [(x, y) for x in range(640, 920, 4) for y in range(270, 590, 4)]
 BANK_PIXEL = (100, 100)

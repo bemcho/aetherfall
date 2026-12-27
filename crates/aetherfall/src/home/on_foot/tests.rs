@@ -19,6 +19,18 @@ use crate::{
     tests::{Scratch, key, mouse, tap},
 };
 
+#[test]
+fn the_walk_takes_the_named_place_then_the_citys_then_the_data_folders() {
+    let scratch = Scratch::new("walk-places");
+    let with_city = scratch.0.join("square.solid");
+    let [named, in_data] = ["named", "in-data"].map(PathBuf::from);
+    let place = |named| first_place(named, Some(with_city.clone()), Some(in_data.clone()));
+    assert_eq!(place(None), Some(in_data.clone()), "the city has none");
+    std::fs::write(&with_city, b"paving").unwrap();
+    assert_eq!(place(None), Some(with_city.clone()));
+    assert_eq!(place(Some(named.clone())), Some(named));
+}
+
 fn trial(scratch: &Scratch) -> (App, Entity) {
     let mut app = live_home_app_with(scratch, &["--walk-trial"], |_| {});
     stand_the_clock_at(&mut app, 2);

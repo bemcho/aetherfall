@@ -188,7 +188,7 @@ class ShellLoadWalkTests(unittest.TestCase):
                 self.assertEqual(
                     [
                         "--no-frame-rate", "--reduce-motion", "--no-edge-pan",
-                        "--short-splash", "--no-sky-flashes", "--no-sound",
+                        "--short-splash", "--no-sky-flashes", "--no-sound", "--still-people",
                         "--skip-menu", "--seat", "west", "--seed", "1", "--speed", "1",
                         "--scenario", str(SCENARIO), "--soldiers", "full",
                         "--record", str(self.out(take) / "load.log"),

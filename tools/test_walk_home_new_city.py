@@ -240,7 +240,7 @@ def fake_walk(args):
     save = out / "scratch" / FIXTURE.name
     assert save.read_bytes() == FIXTURE.read_bytes() and not save.samefile(FIXTURE)
     flags = ["--", "--no-frame-rate", "--no-edge-pan", "--short-splash",
-             "--no-sky-flashes", "--no-sound", "--no-sky", "--home", "--continue", "--home-save", str(save)]
+             "--no-sky-flashes", "--no-sound", "--still-people", "--no-sky", "--home", "--continue", "--home-save", str(save)]
     assert args[16:] == flags
     key = "Q" if mode == "quit-q" else "F12"
     shortcut = "" if mode == "no-shortcut" else f"Agent playtest quit shortcut: {key}\n"
