@@ -322,6 +322,13 @@ HOLDERS_OF_NODES = MappingProxyType({
 HOLDERS_WITH_A_MESH = frozenset({"armillary", "orbit-11", "orbit-16", "orbit-21", "solar-cage"})
 # The families whose levels stand below a holder and nowhere else.
 HELD_FAMILIES = frozenset(HOLDERS_OF_LEVELS.values())
+# What stands in the Weigh House's rooms has nodes of its own, which the game hides: in the hall while
+# the gate is open, in the rooms above while somebody is in the house. A node is named after the one
+# it was taken from. Those of the front are each beside a level, whose mesh name they keep.
+FRONT_OF_THE_GATE = "house-front"
+BEHIND_THE_GATE = " | behind the gate"
+IN_THE_ROOMS = " | in the rooms"
+GROUPS_IN_THE_ROOMS = (BEHIND_THE_GATE, IN_THE_ROOMS)
 # The holders that hold nothing in an older city, where a mesh of their own is all they have.
 ONCE_ALONE = HOLDERS_WITH_A_MESH | {"north-flywheel", "south-flywheel"}
 # The ground reaches over the whole city. Uncut, all of it is drawn when a corner is in view. A
@@ -393,8 +400,10 @@ FALL_MAPS = MappingProxyType({
         ("stone-distance", VolumeLayout(R8_UNORM, 1, 1)),
         ("web", VolumeLayout(R8G8_UNORM, 2, 5)),
     )})
-# What an export adds to a node's name to tell the tiers apart: a copy number or the tier's word.
-TIER_MARK = re.compile(r"\.\d{3}$|\b(?:detail|distance)\b")
+# What an export adds to a node's name to tell the tiers apart: a copy number or the tier's word. A
+# group in the rooms is named after its node, copy number and all.
+TIER_MARK = re.compile(r"\.\d{3}(?=(?:%s)?$)|\b(?:detail|distance)\b"
+                       % "|".join(map(re.escape, GROUPS_IN_THE_ROOMS)))
 # Roofs of table_city.ron measured from something other than one placement part.
 MEASURED_ROOFS = frozenset({"east-arcade-and-steps", "great-stair-annex", "inner-edge",
                             "inner-fragment", "west-arcade-slab"})
@@ -640,6 +649,21 @@ def child_nodes(doc):
     return [child for node in doc["nodes"] for child in node.get("children", [])]
 
 
+def without_groups_in_the_hall(holder, nodes, meshes, levels, label):
+    """`holder` with its levels alone. What stands in the hall is there once at most for a level."""
+    require_children_are_nodes(holder, nodes, label)
+    groups = [child for child in holder["children"]
+              if str(nodes[child].get("name")).endswith(BEHIND_THE_GATE)]
+    names = [nodes[group]["name"] for group in groups]
+    require(len(set(names)) == len(names), f"{label}: groups of one name {names}")
+    for group in groups:
+        of_the_level = dict(nodes[group], name=nodes[group]["name"].removesuffix(BEHIND_THE_GATE))
+        require_level(of_the_level, meshes, levels, label)
+    drawn = [nodes[child].get("mesh") for child in holder["children"]]
+    require(not groups or len(set(drawn)) == len(drawn), f"{label}: one mesh is drawn twice")
+    return dict(holder, children=[child for child in holder["children"] if child not in groups])
+
+
 def require_holder(holder, nodes, meshes, name):
     """A holder is stood by a translation at most, and holds what its name allows, no more, no
     less."""
@@ -649,6 +673,8 @@ def require_holder(holder, nodes, meshes, name):
             f"{label}: its node does not hold just a name, a translation and children")
     if holder["name"] in HOLDERS_OF_LEVELS:
         levels = level_meshes(HOLDERS_OF_LEVELS[holder["name"]])
+        if holder["name"] == FRONT_OF_THE_GATE:
+            holder = without_groups_in_the_hall(holder, nodes, meshes, levels, label)
         require_one_level_each(holder, nodes, meshes, levels, label)
         return
     require_children_are_nodes(holder, nodes, label)
@@ -2181,10 +2207,15 @@ def turned_places(raw, name):
 
 
 def node_places(raw, name):
-    """Each node of a model by its name, without its tier's mark, and its translation."""
+    """Each node of a model by its name, without its tier's mark, and its translation. What stands in
+    the Weigh House's rooms counts to the node it was taken from: only the near model is parted so."""
     doc, _ = glb_chunks(raw, name)
-    return sorted((TIER_MARK.sub("", node.get("name", "")), node.get("translation", [0, 0, 0]))
-                  for node in doc["nodes"])
+    places = Counter((TIER_MARK.sub("", node.get("name", "")), tuple(node.get("translation", (0, 0, 0))))
+                     for node in doc["nodes"])
+    groups = [(node, place) for node, place in places
+              if any(node.endswith(group) and (node.removesuffix(group), place) in places
+                     for group in GROUPS_IN_THE_ROOMS)]
+    return sorted((places - Counter(groups)).elements())
 
 
 def table_roofs(raw):

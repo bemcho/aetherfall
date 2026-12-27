@@ -20,6 +20,7 @@ import bake_walk_solid as baker
 from check_city_walk_grid import COLUMNS, NORTH, ROWS, WEST
 from rock_city_heights import MISSING
 from test_check_city_buildings import triangle
+from test_cut_weigh_house_rooms import solid, walking_model
 
 
 FLOOR = [(0, 0, 0), (0, 0, 2), (2, 0, 0)]
@@ -289,6 +290,72 @@ class WalkSolid(unittest.TestCase):
         self.assertEqual(report["parts"], {"square": 1})
         self.assertIn("limit", self.log.getvalue())
         self.assertNotIn("height_check", report)
+        self.assertFalse(self.out.exists())
+
+    def rooms_file(self, **more):
+        """A hall behind the house's front, and the threshold that leads out of it through the gate."""
+        path = self.city.parent / "Walking.glb"
+        path.write_bytes(walking_model(
+            Floor=[solid((-32, 56.5, -39), (36, 57, -9.2)), solid((-8, 56.5, -9.2), (12, 57, -4.8))],
+            Ceiling=[solid((-32, 88, -39), (36, 88.4, -9.2))], **more))
+        return str(path)
+
+    def house(self, *names, material="Travertine"):
+        """A paving before the house, and a node of each of `names` with a floor at its door."""
+        nodes = [dict(name=name, mesh=0, translation=[n, 0, 0]) for n, name in enumerate(names)]
+        raw = triangle(corners=FLOOR, scenes=[dict(nodes=list(range(len(nodes))))], nodes=nodes,
+                       materials=[dict(name=material)])
+        paving = triangle(corners=[(-60, 0, -9.5), (-60, 0, 140), (400, 0, -9.5)])
+        self.install(paving=(paving, [0, 57, 0]), house=(raw, [0, 57, -1]))
+
+    def test_the_rooms_stand_before_the_rim_and_are_counted(self):
+        self.house("house", "house | behind the gate")
+        report = self.bake("--rooms", self.rooms_file())
+        raw = self.out.read_bytes()
+        magic, digest, count, rooms = struct.unpack_from("<8s32sII", raw)
+        self.assertEqual((magic, rooms), (b"AFSOLID2", 3 * 12))
+        self.assertEqual(len(raw), 48 + 36 * count)
+        faces = np.frombuffer(raw, "<f4", offset=48).reshape(count, 3, 3)
+        inside = faces[count - report["rim_triangles"] - rooms:count - report["rim_triangles"]]
+        self.assertEqual((inside[:, :, 2].min(), inside[:, :, 1].max()), (-39, np.float32(88.4)))
+        self.assertEqual(report["rooms_triangles"], rooms)
+
+    def test_nothing_of_the_rooms_but_their_floor_stands_on_the_landing(self):
+        self.house("house", "house | behind the gate")
+        front = solid((-32, 57, -9.2), (-8, 88, -8.8))
+        beside_an_open_leaf = solid((-8.2, 57, -9.2), (-7.9, 85, 2.1))
+        self.assertEqual(self.bake("--rooms", self.rooms_file(Wall=[front]))["rooms_triangles"], 4 * 12)
+        report = self.bake("--rooms", self.rooms_file(Wall=[beside_an_open_leaf, front]))
+        self.assertEqual(report["rooms_triangles"], 4 * 12)
+        faces = np.frombuffer(self.out.read_bytes(), "<f4", offset=48).reshape(-1, 3, 3)
+        inside = faces[-report["rim_triangles"] - report["rooms_triangles"]:-report["rim_triangles"]]
+        self.assertEqual(inside[:, :, 2].max(), np.float32(-4.8))
+
+    def test_hidden_stone_is_no_obstacle_once_there_are_rooms(self):
+        self.house("house", "house | behind the gate", "house | in the rooms")
+        self.assertEqual(self.bake("--rooms", self.rooms_file())["parts"]["house"], 1)
+
+    def test_the_leaves_of_the_great_gate_are_no_obstacle_once_there_are_rooms(self):
+        self.house("house | behind the gate", "house", material="Weigh House | Front great-gate middle")
+        self.assertEqual(self.bake()["parts"]["house"], 2)
+        self.assertEqual(self.bake("--rooms", self.rooms_file())["parts"]["house"], 0)
+
+    def test_the_rim_leaves_the_gateway_open_and_only_that(self):
+        self.house("house", "house | behind the gate")
+        report = self.bake("--rooms", self.rooms_file())
+        self.assertEqual(report["box_low_m"][2], -9.2)
+        faces = np.frombuffer(self.out.read_bytes(), "<f4", offset=48).reshape(-1, 3, 3)
+        rim = faces[-report["rim_triangles"]:]
+        north = rim[(rim[:, :, 2] == np.float32(-9.2)).all(1)][:, :, 0]
+        self.assertEqual((north.min(), north.max()), (-62, 62))
+        in_the_gateway = (north.max(1) > -8) & (north.min(1) < 12)
+        self.assertFalse(in_the_gateway.any())
+        self.assertTrue({-8, 12} <= set(north.flat))
+
+    def test_rooms_in_a_city_whose_stone_still_fills_them_are_refused(self):
+        self.house("house")
+        self.bake("--rooms", self.rooms_file(), status=1)
+        self.assertIn("cut_weigh_house_rooms", self.log.getvalue())
         self.assertFalse(self.out.exists())
 
     def test_over_budget_preserves_previous_solid(self):

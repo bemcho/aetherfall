@@ -19,7 +19,7 @@ const ADULT_CYCLE_M: f32 = 0.75;
 /// How long standing and walking take to change into each other.
 const BLEND_S: f32 = 0.15;
 
-pub(in crate::home) fn register_source(app: &mut App) {
+pub(super) fn register_source(app: &mut App) {
     let dir = std::env::var_os("AETHERFALL_FIGURES_DIR")
         .map(std::path::PathBuf::from)
         .or_else(|| {

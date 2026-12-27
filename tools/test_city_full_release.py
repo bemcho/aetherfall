@@ -2444,6 +2444,24 @@ class R8Draft(SyntheticCity):
                 self.build_tiers(both, distance)
                 self.refuse_draft("nodes differ between the tiers part-3")
 
+    def test_what_stands_in_the_rooms_counts_to_the_node_it_was_taken_from(self):
+        for group in release.GROUPS_IN_THE_ROOMS:
+            with self.subTest(group):
+                for node in ("wheel", "wheel.001"):
+                    self.build_tiers([back(node), back(node + group)], [back("wheel")])
+                    self.check_draft()
+
+    def test_a_group_without_its_node_or_away_from_it_is_a_node_like_any(self):
+        group = "wheel" + release.BEHIND_THE_GATE
+        for case, detail, distance in (
+                ("another node", [back("hub"), back(group)], [back("hub")]),
+                ("away", [back("wheel")], [back("wheel"), back(group, (1, 500, 0))]),
+                ("twice", [back("wheel"), back(group), back(group)], [back("wheel")]),
+                ("another name", [back("wheel"), back("wheel | behind")], [back("wheel")])):
+            with self.subTest(case=case):
+                self.build_tiers(detail, distance)
+                self.refuse_draft("nodes differ between the tiers part-3")
+
     def test_the_marks_an_export_gives_a_tier_are_no_part_of_a_name(self):
         self.build_tiers([back("Bed"), back("detail | edge"), back("masonry | detail")],
                          [back("masonry | distance"), back("Bed.001"), back("distance | edge")])
@@ -3987,6 +4005,48 @@ class TurningSphere(SyntheticCity):
         self.assertEqual([box["min"] for box in self.boxes()], [[-1, 9, 0]] * 3)
         self.top.append(self.node("house-front")["children"].pop())
         self.refuse("holder house-front .*not one level for each of near, middle, far")
+
+    def front_with_groups(self, *names, mesh=None):
+        """The front with its levels, and what of them stands in the hall."""
+        levels = [("house-front-" + distance, None, True, []) for distance in release.DISTANCES]
+        groups = [(name + release.BEHIND_THE_GATE, None, True, []) for name in names]
+        self.nodes, self.top, self.meshes = glb_nodes([("house-front", [0, 9, 0], False, levels + groups)])
+        for node in self.nodes:
+            if node["name"].endswith(release.BEHIND_THE_GATE):
+                self.meshes[node["mesh"]] = mesh or node["name"].removesuffix(release.BEHIND_THE_GATE)
+
+    def test_what_of_a_level_of_the_front_stands_in_the_hall_is_beside_it(self):
+        self.front_with_groups("house-front-near", "house-front-far")
+        self.assertEqual([box["min"] for box in self.boxes()], [[-1, 9, 0]] * 5)
+
+    def test_a_group_in_the_hall_does_not_stand_for_its_level(self):
+        self.front_with_groups("house-front-near")
+        self.top.append(self.node("house-front")["children"].pop(0))
+        self.refuse("holder house-front .*not one level for each of near, middle, far")
+
+    def test_a_group_in_the_hall_has_the_mesh_name_of_its_level(self):
+        self.front_with_groups("house-front-near", mesh="house-front-far")
+        self.refuse("holder house-front .*node house-front-near places mesh house-front-far")
+        self.front_with_groups("top-post-near")
+        self.refuse("holder house-front .*top-post-near is no level")
+
+    def test_a_level_has_one_group_in_the_hall(self):
+        self.front_with_groups("house-front-near", "house-front-near")
+        self.refuse("holder house-front .*groups of one name")
+
+    def test_a_group_in_the_hall_does_not_draw_its_level_again(self):
+        self.front_with_groups("house-front-near")
+        group = self.node("house-front-near" + release.BEHIND_THE_GATE)
+        self.assertEqual(group["mesh"], len(self.meshes) - 1)
+        self.meshes.pop()
+        group["mesh"] = self.node("house-front-near")["mesh"]
+        self.refuse("holder house-front .*one mesh is drawn twice")
+
+    def test_no_holder_but_the_front_has_groups_in_the_hall(self):
+        name = "top-post-near" + release.BEHIND_THE_GATE
+        levels = [(level, None, True, []) for level in ("top-post-near", "top-post-far", name)]
+        self.nodes, self.top, self.meshes = glb_nodes([("top-posts", None, False, levels)])
+        self.refuse("holder top-posts")
 
     def test_the_compass_holds_three_levels_below_its_holder(self):
         levels = [("vault-compass-" + distance, None, True, []) for distance in release.DISTANCES]
