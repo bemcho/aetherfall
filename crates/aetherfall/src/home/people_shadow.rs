@@ -13,7 +13,6 @@
 use bevy::{
     camera::visibility::RenderLayers,
     light::{CascadeShadowConfig, CascadeShadowConfigBuilder},
-    mesh::skinning::SkinnedMesh,
     pbr::{ExtractedDirectionalLight, LightEntity, ViewLightEntities, prepare_lights},
     prelude::*,
     render::{Render, RenderApp, RenderSystems},
@@ -25,7 +24,6 @@ use gt_camera::{OrbitCamera, OrbitCameraSystems};
 use super::{
     HomeScene,
     city_scale::CityScale,
-    on_foot,
     preview_light::{PreviewSun, in_bound_steps, sun_penumbra::SUNS},
 };
 use crate::{
@@ -90,11 +88,7 @@ fn add_the_light(app: &mut App) {
         .add_systems(OnEnter(AppState::Home), raise_the_peoples_sun)
         .add_systems(
             PostUpdate,
-            (
-                mark_the_figure_on_foot.run_if(on_foot::walking),
-                follow_the_sun,
-            )
-                .chain()
+            follow_the_sun
                 .after(OrbitCameraSystems)
                 .before(TransformSystems::Propagate)
                 .run_if(in_state(AppState::Home)),
@@ -129,17 +123,6 @@ fn people_maps(scale: CityScale, eye_units: f32) -> CascadeShadowConfig {
         ..default()
     }
     .build()
-}
-
-/// The figure on foot is put together in `on_foot`: while the walk is on, every skinned mesh that
-/// does not yet wear the marker is given it.
-fn mark_the_figure_on_foot(
-    mut commands: Commands,
-    skins: Query<Entity, (With<SkinnedMesh>, Without<ThrowsPeopleShadow>)>,
-) {
-    for skin in &skins {
-        commands.entity(skin).insert(ThrowsPeopleShadow);
-    }
 }
 
 type RealSun<'w, 's> = Query<

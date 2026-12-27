@@ -9,6 +9,8 @@ use bevy::{
     world_serialization::{WorldAsset, WorldAssetRoot, WorldInstance, WorldInstanceSpawner},
 };
 
+use crate::home::people_shadow::ThrowsPeopleShadow;
+
 const FIGURE: &str = "figures://m04-natural-walk.glb";
 const ADULT: &str = "models/residents/rock-city-adult.glb";
 /// Makes the city's adult, 1.705 m in its file, as tall as the figure, 1.74 m.
@@ -214,7 +216,7 @@ fn bind(
             if skins.contains(entity) {
                 commands
                     .entity(entity)
-                    .insert((FigureSkin, Pickable::IGNORE));
+                    .insert((FigureSkin, Pickable::IGNORE, ThrowsPeopleShadow));
                 skinned = true;
             }
         }
