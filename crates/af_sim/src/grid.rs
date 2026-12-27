@@ -282,40 +282,45 @@ fn nearest_cell(
     grid: &Grid,
     under: Cell,
     at: Pos2,
-    allowed: impl Fn(Cell) -> bool,
+    mut allowed: impl FnMut(Cell) -> bool,
 ) -> Option<Cell> {
-    if grid.walkable(under) && allowed(under) {
-        return Some(under);
-    }
     let last_col = grid.cols.checked_sub(1)?;
     let last_row = grid.rows.checked_sub(1)?;
     let col = under.col.min(last_col);
     let row = under.row.min(last_row);
-    let mut radius = 1_u16;
-    loop {
-        let west = col.saturating_sub(radius);
-        let east = col.saturating_add(radius).min(last_col);
-        let north = row.saturating_sub(radius);
-        let south = row.saturating_add(radius).min(last_row);
-        let mut best = None;
-        for row in north..=south {
-            for col in west..=east {
-                let cell = Cell { col, row };
-                if grid.walkable(cell) && allowed(cell) {
-                    let key = (grid.centre(cell).dist2(at), grid.index(cell));
-                    if best.is_none_or(|(held, _)| key < held) {
-                        best = Some((key, cell));
-                    }
+    let centre = Cell { col, row };
+    if grid.walkable(centre) && allowed(centre) {
+        return Some(centre);
+    }
+
+    let mut best = None;
+    for radius in 1..=last_col.max(last_row) {
+        let sides = |mid: u16, last: u16| {
+            let low = mid.checked_sub(radius);
+            let high = mid.checked_add(radius).filter(|&value| value <= last);
+            low.into_iter().chain(high)
+        };
+        // The horizontal edges own the corners. Only visit a side if it lies on the grid.
+        let columns = col.saturating_sub(radius)..=col.saturating_add(radius).min(last_col);
+        let rows = row.saturating_sub(radius - 1)..=row.saturating_add(radius - 1).min(last_row);
+        let horizontal =
+            sides(row, last_row).flat_map(|row| columns.clone().map(move |col| Cell { col, row }));
+        let vertical =
+            sides(col, last_col).flat_map(|col| rows.clone().map(move |row| Cell { col, row }));
+        for cell in horizontal.chain(vertical) {
+            if grid.walkable(cell) && allowed(cell) {
+                let key = (grid.centre(cell).dist2(at), grid.index(cell));
+                if best.is_none_or(|(held, _)| key < held) {
+                    best = Some((key, cell));
                 }
             }
         }
-        let covers_grid = west == 0 && north == 0 && east == last_col && south == last_row;
         let outside = Len::from(radius) * CELL_LEN + CELL_LEN / 2;
-        if covers_grid || best.is_some_and(|((d2, _), _)| d2 < outside * outside) {
-            return best.map(|(_, cell)| cell);
+        if best.is_some_and(|((d2, _), _)| d2 < outside * outside) {
+            break;
         }
-        radius = radius.saturating_mul(2);
     }
+    best.map(|(_, cell)| cell)
 }
 
 /// Validation only needs to know whether a route exists. Try a walk of cardinal
@@ -781,7 +786,22 @@ mod tests {
             cell != under
         });
         assert_eq!(found, Some(c(64, 63)));
-        assert!(calls.get() <= 10);
+        assert_eq!(calls.get(), 9);
+    }
+
+    #[test]
+    fn a_search_without_a_free_cell_visits_each_cell_once() {
+        for (cols, rows) in [(130, 130), (1, 13), (31, 1), (6, 9)] {
+            let grid = Grid::new(cols, rows);
+            let under = c(cols / 2, rows / 2);
+            let mut visits = vec![0; grid.flags.len()];
+            let found = nearest_cell(&grid, under, grid.centre(under), |cell| {
+                visits[grid.index(cell) as usize] += 1;
+                false
+            });
+            assert_eq!(found, None);
+            assert!(visits.into_iter().all(|count| count == 1));
+        }
     }
 
     #[test]
