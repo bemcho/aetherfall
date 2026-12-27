@@ -172,7 +172,7 @@ class VerifyResizeTests(unittest.TestCase):
                 self.assertEqual(json.loads((out / "args.json").read_text()), [
                     "-t", tag, "-c", str(self.tree), "-b", "target/playtest/aetherfall",
                     "-S", "2560x1440", "-r", "Home shown after", "-i", steps, *forwarded, "--",
-                    "--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound", "--no-sky",
+                    "--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound", "--still-people", "--no-sky",
                 ])
         self.assertEqual((self.tree / "walks.txt").read_text(), "resize\nrestart\n")
 

@@ -78,6 +78,11 @@ pub struct HallWalker {
 #[derive(Resource, Default)]
 pub struct WalkClock(pub f32);
 
+/// Holds the [`WalkClock`]: everybody stands where their walk begins. A walk that compares pictures
+/// asks for it.
+#[derive(Resource)]
+pub(super) struct StillPeople;
+
 /// Who takes less of the picture's height than this is too small for their coming or going to be
 /// seen: 16 points of 1440, a person of 1.75 m from 190 real metres on. The whole city is seen from farther,
 /// with everybody in the picture, and there the crowd has to follow the hour.
@@ -156,7 +161,7 @@ impl WalkerAssets {
 }
 
 /// Spawns the walkers with the Home scene, then walks them in `HomeSystems::Sync`. The walking
-/// clock keeps real time whatever the Home clock does. Only the menus stop it.
+/// clock keeps real time whatever the Home clock does. Only the menus and [`StillPeople`] stop it.
 pub fn add_walkers(app: &mut App) {
     actors::install(app);
     app.init_resource::<CityScale>()
@@ -171,7 +176,8 @@ pub fn add_walkers(app: &mut App) {
             (
                 advance_walk_clock
                     .run_if(pause_closed)
-                    .run_if(settings_closed()),
+                    .run_if(settings_closed())
+                    .run_if(not(resource_exists::<StillPeople>)),
                 (
                     (choose_shown_parties, place_street_walkers).chain(),
                     place_hall_walkers,
@@ -494,7 +500,7 @@ mod tests {
     use crate::{
         home::{
             crowd::PhaseCounts, driver::HomeSpeed, ground::StreetGrid, home_app_mounting,
-            live_home_app, reach_tick, scene::StairSegment,
+            live_home_app, live_home_app_with, reach_tick, scene::StairSegment,
         },
         tests::Scratch,
     };
@@ -732,6 +738,24 @@ mod tests {
         assert!(sim.blocked(), "the start card holds the clock");
         let mut app = home_app_mounting(sim, add_walkers);
         check_a_frame_is_walked_in_real_time(&mut app);
+    }
+
+    #[test]
+    fn still_people_stand_where_their_walk_begins_and_are_drawn() {
+        let scratch = Scratch::new("still-people");
+        let mut app = live_home_app_with(&scratch, &["--still-people"], |_| {});
+        set_speed(&mut app, HomeSpeed::One);
+        app.update();
+        let before = walker_transforms(&mut app);
+        for _ in 0..20 {
+            app.update();
+            assert_eq!(walked_s(&app), 0.0);
+        }
+        assert_eq!(walker_transforms(&mut app), before);
+        let shown = |(walker, visibility): &(Walker, Visibility)| {
+            is_person(walker) && *visibility != Visibility::Hidden
+        };
+        assert!(street(&mut app).iter().any(shown), "nobody is drawn");
     }
 
     #[test]

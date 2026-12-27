@@ -162,7 +162,7 @@ class ShellFightWalkTests(unittest.TestCase):
         self.assertEqual(
             game[:game.index("--skip-menu")],
             ["--no-frame-rate", *([] if motion else ["--reduce-motion"]), "--no-edge-pan",
-             "--short-splash", "--no-sky-flashes", "--no-sound"],
+             "--short-splash", "--no-sky-flashes", "--no-sound", "--still-people"],
         )
         for flag, value in {
             "--seat": "west",

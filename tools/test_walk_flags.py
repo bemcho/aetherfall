@@ -13,7 +13,7 @@ TOOLS = Path(__file__).resolve().parent
 FLAGS = TOOLS / "walk_flags.sh"
 STILL = [
     "--no-frame-rate", "--reduce-motion", "--no-edge-pan",
-    "--short-splash", "--no-sky-flashes", "--no-sound",
+    "--short-splash", "--no-sky-flashes", "--no-sound", "--still-people",
 ]
 
 
