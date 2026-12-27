@@ -30,8 +30,14 @@ release_of_the_game() {
 }
 
 check_sums() {
-    for part in city gardens; do
-        [ -f "$1/$part/SHA256SUMS" ] || return 1
+    for part in city gardens greenhouse walk; do
+        if [ ! -f "$1/$part/SHA256SUMS" ]; then
+            # Older archives came without these two, or without their lists.
+            case $part in
+                greenhouse | walk) continue ;;
+                *) return 1 ;;
+            esac
+        fi
         # Every Mac has shasum. The options are the ones that all versions of both programs know.
         if command -v shasum > /dev/null; then
             (cd "$1/$part" && shasum -a 256 -c SHA256SUMS > /dev/null) || return 1

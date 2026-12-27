@@ -9,6 +9,8 @@ mod solid;
 mod tests;
 mod walker;
 
+use std::path::PathBuf;
+
 use bevy::{
     anti_alias::taa::TemporalAntiAliasing,
     ecs::system::SystemParam,
@@ -23,7 +25,9 @@ use gt_hud::WorldInput;
 use gt_settings::{Dialog, ReduceMotion};
 
 use super::{
-    HomeMode, HomeScene, HomeSystems, city_ready,
+    HomeMode, HomeScene, HomeSystems,
+    art::city,
+    city_ready,
     driver::{HomeGame, HomeLook},
     hud::{ClockButtonRow, HomeHud, HomeNotice, show_in_notice},
     time_buttons::ClockHolds,
@@ -77,6 +81,29 @@ enum OnFootSystems {
     Read,
     Step,
     Pose,
+}
+
+/// Where the walk finds one of its files or folders: where `variable` says, else at `with_city` in
+/// the walk folder that came with the city, else at `in_data` in the player's data folder.
+fn place_of(variable: &str, with_city: &str, in_data: &str) -> Option<PathBuf> {
+    first_place(
+        std::env::var_os(variable).map(PathBuf::from),
+        city::walk_folder().map(|folder| folder.join(with_city)),
+        gt_settings::data_folder(crate::GAME_ID)
+            .ok()
+            .map(|folder| folder.join(in_data)),
+    )
+}
+
+/// A city that came without it leaves the place in the data folder, so that a message names that.
+fn first_place(
+    named: Option<PathBuf>,
+    with_city: Option<PathBuf>,
+    in_data: Option<PathBuf>,
+) -> Option<PathBuf> {
+    named
+        .or(with_city.filter(|place| place.exists()))
+        .or(in_data)
 }
 
 pub(super) fn register_source(app: &mut App) {
