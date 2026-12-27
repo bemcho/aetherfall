@@ -593,6 +593,10 @@ fn returning_from_f9_recalls_the_view_from_before_the_walk() {
 /// The walker 4 m before the great gate, turned away from it, on a floor that goes on through it.
 fn before_the_gate(app: &mut App) -> f32 {
     begin(app);
+    stand_before_the_gate(app)
+}
+
+fn stand_before_the_gate(app: &mut App) -> f32 {
     let world = app.world_mut();
     let root_m = world.resource::<HomeLook>().table.root_height_m();
     let at = Vec3::new(2., root_m + 57., 2.8);
@@ -659,8 +663,9 @@ fn an_eye_behind_somebody_who_leaves_the_house_comes_out_without_a_leap() {
     const EASED: f32 = 4.;
     let scratch = Scratch::new("foot-out-of-the-house");
     let (mut app, _) = trial(&scratch);
+    begin(&mut app);
     for (starts_at_z, arm_m, to_z) in [(-20., 20., 40.), (-20., 20., 10.3), (2.8, 7.9, 10.3)] {
-        let root_m = before_the_gate(&mut app);
+        let root_m = stand_before_the_gate(&mut app);
         app.insert_resource(CoverMap::of_boxes(&[(
             [-60., root_m, -200.],
             [60., root_m + 95., -12.],
@@ -675,7 +680,6 @@ fn an_eye_behind_somebody_who_leaves_the_house_comes_out_without_a_leap() {
         assert!(leap < EASED, "{arm_m} m behind, to {to_z}: {leap}");
         let eye = view(&mut app).1.translation;
         assert!(eye.z > -9.2 && eye.y < root_m + 70., "{eye}");
-        tap(&mut app, KeyCode::KeyG);
     }
 }
 
