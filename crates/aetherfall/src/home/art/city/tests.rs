@@ -1511,18 +1511,18 @@ fn the_installed_release_is_compressed_r13_in_its_own_folder_with_one_flow_pin()
     assert_eq!(INSTALLED.art.register, "release-2c4e6706/parts.json");
     assert_eq!(
         INSTALLED.art.placement_pin,
-        "d024f64ea876c4321b7f72aa75b0dbcff6b87f4fe0023a16bf41def13d6555be"
+        "86ca5b3f9144ebf4db6d95e520c13e627e937e52c37afe66dd5df7bea263d6fa"
     );
     assert_eq!(
         INSTALLED.art.register_pin,
-        "460830985db81762c9ac00383401bcfda2f4c5d279c800e34544a3353dbe114a"
+        "3bd952e51a66fb1569f9d0f8b75319ccc1dd5ade1e862ccdbd59591c68afe9d1"
     );
     assert_eq!(
         INSTALLED.table_pin, "12d42bb0973037bfc7cd36e38992b8f95764d15b4c00902d02aa21c58f375c8e",
         "R13's own table"
     );
     assert_eq!(
-        INSTALLED.heights_pin, "281e6f47acb00ccda5e4f3dacff58ca5e8bb9c24a6f450d94b68f848ed4c204b",
+        INSTALLED.heights_pin, "a8aae30a7ffe93e0dc62ffb1762c27553bb768e36e95e90908c02319d52db2d4",
         "R13's own floor: its gardens are mended"
     );
     let water = INSTALLED

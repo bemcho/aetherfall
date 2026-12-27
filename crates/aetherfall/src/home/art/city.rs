@@ -118,15 +118,15 @@ pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
     folder_in_data: "release-2c4e6706-r13/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "d024f64ea876c4321b7f72aa75b0dbcff6b87f4fe0023a16bf41def13d6555be",
-        register_pin: "460830985db81762c9ac00383401bcfda2f4c5d279c800e34544a3353dbe114a",
+        placement_pin: "86ca5b3f9144ebf4db6d95e520c13e627e937e52c37afe66dd5df7bea263d6fa",
+        register_pin: "3bd952e51a66fb1569f9d0f8b75319ccc1dd5ade1e862ccdbd59591c68afe9d1",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
         }),
     },
     table_pin: "12d42bb0973037bfc7cd36e38992b8f95764d15b4c00902d02aa21c58f375c8e",
-    heights_pin: "281e6f47acb00ccda5e4f3dacff58ca5e8bb9c24a6f450d94b68f848ed4c204b",
+    heights_pin: "a8aae30a7ffe93e0dc62ffb1762c27553bb768e36e95e90908c02319d52db2d4",
 };
 
 /// The release the game checks and shows.

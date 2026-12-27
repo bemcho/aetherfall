@@ -142,7 +142,7 @@ pub(super) mod paired {
     /// The floor of release 2c4e6706's R13: the main stair of the RC-09 refit, the mended gardens'
     /// own cells, and a table of its own.
     pub(super) const RC09_FLOOR: FloorProfile = FloorProfile {
-        street_cells: 227_796,
+        street_cells: 227_797,
         stair_top_cm: 3_495,
         stair_foot_cm: 79,
     };
@@ -163,7 +163,7 @@ pub(super) mod paired {
 
     pub(super) const RC09_PINS: ReleasePins<'static> = ReleasePins {
         table_pin: "12d42bb0973037bfc7cd36e38992b8f95764d15b4c00902d02aa21c58f375c8e",
-        heights_pin: "281e6f47acb00ccda5e4f3dacff58ca5e8bb9c24a6f450d94b68f848ed4c204b",
+        heights_pin: "a8aae30a7ffe93e0dc62ffb1762c27553bb768e36e95e90908c02319d52db2d4",
         floor: &RC09_FLOOR,
     };
 
@@ -869,7 +869,7 @@ mod release_tests {
         assert_eq!(
             RC09_FLOOR,
             FloorProfile {
-                street_cells: 227_796,
+                street_cells: 227_797,
                 stair_top_cm: 3_495,
                 stair_foot_cm: 79,
             },
@@ -1039,7 +1039,7 @@ mod release_tests {
         assert_eq!(RC09_PINS.floor, &RC09_FLOOR);
         assert_eq!(
             RC09_PINS.heights_pin,
-            "281e6f47acb00ccda5e4f3dacff58ca5e8bb9c24a6f450d94b68f848ed4c204b",
+            "a8aae30a7ffe93e0dc62ffb1762c27553bb768e36e95e90908c02319d52db2d4",
             "the heights of R13, never R7's 2f2b9d76, R5a's fb6d055c or R2's ff129580"
         );
         // The offline control names its own digests and does not follow INSTALLED.
