@@ -13,6 +13,15 @@ struct Knot {
     walked_m: f32,
 }
 
+/// How much of the way from `from` to `to` lies before `value`: all of it where there is none.
+pub(super) fn share_between([from, to]: [f32; 2], value: f32) -> f32 {
+    if to - from > f32::EPSILON {
+        ((value - from) / (to - from)).clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Track {
     knots: Vec<Knot>,
@@ -111,12 +120,7 @@ impl Track {
         let reached = self.knots.partition_point(|knot| measure(knot) <= value);
         let leg = reached.saturating_sub(1).min(self.knots.len() - 2);
         let [from, to] = [leg, leg + 1].map(|index| measure(&self.knots[index]));
-        let share = if to - from > f32::EPSILON {
-            ((value - from) / (to - from)).clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
-        (leg, share)
+        (leg, share_between([from, to], value))
     }
 
     fn leg_at_walked(&self, walked_m: f32) -> (usize, f32) {

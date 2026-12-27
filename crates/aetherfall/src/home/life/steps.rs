@@ -7,7 +7,7 @@ use std::f32::consts::{FRAC_PI_2, PI};
 use super::{
     Activity, Pose,
     row::{HALT_COVERS, RowWalk, SET_OFF_COVERS, halt_way, set_off_way, share_at},
-    track::Track,
+    track::{Track, share_between},
 };
 use crate::home::crowd::Point;
 
@@ -257,8 +257,7 @@ impl Steps {
                 done: 1.0 - share_at(halt_way, halt_way(row_left) / self.shares[1]),
             }
         } else {
-            let [from_m, to_m] = self.walks_m;
-            let walked = ((walked_m - from_m) / (to_m - from_m)).clamp(0.0, 1.0);
+            let walked = share_between(self.walks_m, walked_m);
             Gait::Walks {
                 cycles: self.first.set_off_ends_at() + self.cycles * walked,
                 for_s: at_s - sets_off_until_s,

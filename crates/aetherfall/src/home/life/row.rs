@@ -87,15 +87,19 @@ impl RowWalk {
         HALT_LASTS * self.strides_m[1] / self.pace_m_s
     }
 
-    /// How far along the route it is at `at_s`, from when it leaves until it stands.
+    /// How far along the route it is at `at_s`.
     pub fn along_at(&self, at_s: f32) -> f32 {
         let [from_m, to_m] = self.along_m;
         let [sets_off_m, halts_m] = self.strides_m;
         let (gone_s, left_s) = (at_s - self.leaves_s, self.stands_s - at_s);
-        let along_m = if gone_s < self.set_off_s() {
-            from_m + sets_off_m * set_off_way(gone_s.max(0.0) / self.set_off_s())
+        let along_m = if gone_s <= 0.0 {
+            from_m
+        } else if left_s <= 0.0 {
+            to_m
+        } else if gone_s < self.set_off_s() {
+            from_m + sets_off_m * set_off_way(gone_s / self.set_off_s())
         } else if left_s < self.halt_s() {
-            to_m - halts_m * halt_way(left_s.max(0.0) / self.halt_s())
+            to_m - halts_m * halt_way(left_s / self.halt_s())
         } else {
             let paced_m = self.pace_m_s * (gone_s - self.set_off_s());
             from_m + SET_OFF_COVERS * sets_off_m + paced_m

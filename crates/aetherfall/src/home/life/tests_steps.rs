@@ -8,6 +8,7 @@ use bevy::prelude::{Quat, Vec3};
 use super::{
     row::{halt_way, set_off_way},
     steps::Walk,
+    track::share_between,
     *,
 };
 use crate::home::{
@@ -109,6 +110,43 @@ fn a_way_too_short_for_both_steps_is_walked_at_the_pace() {
     assert_eq!([row.leaves_s, row.stands_s], [0.0, 0.5]);
     let walk = Walk::of(&track, row, Some(stepper));
     assert_eq!(walk.at(&track, 0.25), (0.5, Gait::Follows));
+}
+
+#[test]
+fn a_row_stands_where_it_begins_and_ends_with_steps_and_without() {
+    for strides_m in [None, Some([1.4; 2])] {
+        let row = RowWalk::over([3.0, 9.0], 1.3, strides_m);
+        for early_s in [0.0, 0.5] {
+            assert_eq!(row.along_at(row.leaves_s - early_s), 3.0);
+            assert_eq!(row.along_at(row.stands_s + early_s), 9.0);
+        }
+    }
+}
+
+#[test]
+fn a_way_with_just_room_for_both_steps_has_a_place_and_a_stride_in_every_picture() {
+    assert_eq!(share_between([2.0, 2.0], 2.0), 1.0);
+    for step in 0..200_u8 {
+        let cycle_m = 0.9 + f32::from(step) * 0.005;
+        let length_m = 0.436 * cycle_m + 0.30 * cycle_m;
+        let track = straight_track(length_m);
+        let row = RowWalk::over([0.0, length_m], 1.3, Some([cycle_m; 2]));
+        let walk = Walk::of(&track, row, Some(Stepper::of(cycle_m, 0.1)));
+        for picture in 0..=1000_u16 {
+            let share = f32::from(picture) / 1000.0;
+            let at_s = row.leaves_s + (row.stands_s - row.leaves_s) * share;
+            let (walked_m, gait) = walk.at(&track, at_s);
+            let shown = match gait {
+                Gait::SetsOff { done, .. } | Gait::Halts { done, .. } => done,
+                Gait::Walks { cycles, .. } => cycles,
+                other => panic!("{other:?} on {length_m} m"),
+            };
+            assert!(
+                walked_m.is_finite() && shown.is_finite(),
+                "{gait:?} after {walked_m} m of {length_m} m"
+            );
+        }
+    }
 }
 
 /// The clips the game shows for `pose` at `at_s`, mixed as Bevy mixes them, where they put the
