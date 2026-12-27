@@ -80,7 +80,7 @@ sys.exit(result.returncode)
 '''
 
 BINARY = """#!/bin/sh
-[ "$*" = "--no-frame-rate --reduce-motion --no-edge-pan --short-splash --no-sky-flashes --no-sound --rock-city" ] || exit 4
+[ "$*" = "--no-frame-rate --reduce-motion --no-edge-pan --short-splash --no-sky-flashes --no-sound --still-people --rock-city" ] || exit 4
 printf '%s\\n' '2026-12-13T12:00:00Z INFO aetherfall::home: Home ready'
 echo 'Home shown after 3100 ms: rock-city'
 case "$PILOT_FAULT" in

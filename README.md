@@ -389,6 +389,7 @@ from the environment and drop the old `--show-frame-rate` flag before starting.
 | `--no-frame-rate` | Hide the frame rate counter. |
 | `--reduce-motion` | Force Reduce Motion for this run. |
 | `--no-edge-pan` | Disable camera panning at screen edges. |
+| `--still-people` | For playtest pictures. Everybody in the city stands still where their walk begins. |
 | `--short-splash` | Dismiss the splash as soon as Home is ready. |
 | `--no-sound` | Disable ambience, nature and UI sound cues. |
 | `--settings FILE` | Override the settings file path. |

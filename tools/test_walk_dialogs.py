@@ -17,7 +17,7 @@ import json, os, struct, sys, zlib
 from pathlib import Path
 
 args = sys.argv[1:]
-assert args[13:-1] == ["--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound"]
+assert args[13:-1] == ["--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound", "--still-people"]
 args = args[:13] + args[-1:]
 assert len(args) == 14
 options = dict(zip(args[::2], args[1::2]))

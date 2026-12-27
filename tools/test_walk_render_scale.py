@@ -12,7 +12,7 @@ import unittest
 
 TOOLS = Path(__file__).resolve().parent
 STILL = ["--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash",
-         "--no-sky-flashes", "--no-sound"]
+         "--no-sky-flashes", "--no-sound", "--still-people"]
 RUNS = ["settings", "small", "pick-1x", "pick-15x", "pick-2x", "move-1x", "move-15x", "move-2x"]
 SIZES = ["1280x720", "720x400"] + ["1280x720"] * 3 + ["2560x1440"] * 3
 LIVE_HOME_RUNS = RUNS[2:]
