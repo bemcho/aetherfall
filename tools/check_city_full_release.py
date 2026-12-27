@@ -1416,8 +1416,8 @@ DOOR_COUNTS = {"great-door": 75, "city-lamp-wall": 74, "lift-leaf": 8}
 DOOR_COUNTS_TO_R12 = {"great-door": 76, "city-lamp-wall": 76}
 RAIL_COUNTS = {"post": 124, "bars": 109, "rail": 109}
 # A bay is the bars and the rail with the post before them, an end the last post of a run. Where
-# runs meet, one post serves both. R13 has them on the 14 landings alone: the flights keep the old
-# bars.
+# runs meet, one post serves both. R13 has them on the 14 landings and in the 4 bays of the
+# forecourt: the flights keep the old bars.
 SIDE_RAIL_COUNTS = {"bay": 40, "end": 14}
 ROOF_GARDEN_COUNTS = {"stud": 287, "kerb": 27, "strip": 27, "soil": 27, "moss": 27, "parapet": 15,
                       "seat": 12, "hatch": 1, "paving": 1}

@@ -320,7 +320,7 @@ def fake_walk(args):
     assert save.read_bytes() == FIXTURE.read_bytes() and not save.samefile(FIXTURE)
     assert args[15:] == [
         "--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash",
-        "--no-sky-flashes", "--no-sound", "--home", "--continue", "--home-save", str(save),
+        "--no-sky-flashes", "--no-sound", "--still-people", "--home", "--continue", "--home-save", str(save),
     ], args[15:]
     settings = SETTINGS + (f"game.gfx_home_look = {golden_light}\ngame.gardens = off\n"
                            "game.gfx_sun_shadows = off\ngame.clouds = off\ngame.tooltips = off\n")
