@@ -9,6 +9,8 @@
 //! and drops from the main world, and `gt_collision` holds pillars and solids on the ground plane,
 //! not drawn faces. So the triangles are read, on a task, from the very files the standing parts
 //! were loaded from.
+//! Each part raises the same grid, then gives its triangle buffer to the next part. The
+//! clearance and slope are applied once, after all the parts and tree crowns are in.
 //!
 //! A node that turns (`art/turning.rs`) is not taken in the pose its file holds it in but as the
 //! round space it sweeps over a whole turn, so the map stands for every angle of it.
@@ -169,6 +171,7 @@ impl fmt::Display for CoverError {
 
 /// The height the eye keeps over every cell of the ground, in the world: `size` cells from the
 /// cell `first`, row by row.
+#[derive(Default)]
 pub(crate) struct HeightMap {
     first: IVec2,
     size: IVec2,
@@ -176,40 +179,73 @@ pub(crate) struct HeightMap {
 }
 
 impl HeightMap {
+    #[cfg(test)]
     fn of(faces: &[Triangle], crowns: &[Crown]) -> Result<Self, CoverError> {
-        if faces.is_empty() && crowns.is_empty() {
-            return Err(CoverError::Nothing);
+        let mut map = Self::default();
+        map.add_part(faces)?;
+        map.finish(crowns)
+    }
+
+    /// Keep a full margin around the points seen so far. The lowest corner of this
+    /// part is also needed by the island, independently of any garden crowns.
+    fn include(&mut self, mut points: impl Iterator<Item = Vec3>) -> Result<f32, CoverError> {
+        let Some(start) = points.next() else {
+            return Ok(f32::MAX);
+        };
+        let (low, high) = points.fold((start, start), |(low, high), point| {
+            (low.min(point), high.max(point))
+        });
+        let mut first = cell_of(low - Vec3::splat(BEYOND_M));
+        let mut last = cell_of(high + Vec3::splat(BEYOND_M));
+        if !self.heights.is_empty() {
+            first = first.min(self.first);
+            last = last.max(self.first + (self.size - IVec2::ONE));
         }
-        let (low, high) = faces
-            .iter()
-            .flatten()
-            .copied()
-            .chain(crowns.iter().flat_map(Crown::corners))
-            .fold((Vec3::MAX, Vec3::MIN), |(low, high), corner| {
-                (low.min(corner), high.max(corner))
-            });
-        let first = cell_of(low - Vec3::splat(BEYOND_M));
-        let size = cell_of(high + Vec3::splat(BEYOND_M)) - first + IVec2::ONE;
-        let cells = (size.x as usize).saturating_mul(size.y as usize);
-        if cells > MOST_CELLS {
+        let size = last.as_i64vec2() - first.as_i64vec2() + 1;
+        if size.min_element() <= 0 || size.x.saturating_mul(size.y) > MOST_CELLS as i64 {
             return Err(CoverError::TooWide);
         }
-        let mut map = Self {
-            first,
-            size,
-            heights: vec![f32::MIN; cells],
-        };
+        let size = size.as_ivec2();
+        if size != self.size {
+            let mut heights = vec![f32::MIN; (size.x * size.y) as usize];
+            if !self.heights.is_empty() {
+                let offset = self.first - first;
+                let start = (offset.y * size.x + offset.x) as usize;
+                for (row, old) in self.heights.chunks_exact(self.size.x as usize).enumerate() {
+                    let at = start + row * size.x as usize;
+                    heights[at..at + old.len()].copy_from_slice(old);
+                }
+            }
+            *self = Self {
+                first,
+                size,
+                heights,
+            };
+        }
+        Ok(low.y)
+    }
+
+    fn add_part(&mut self, faces: &[Triangle]) -> Result<f32, CoverError> {
+        let foot = self.include(faces.iter().flatten().copied())?;
         for &face in faces {
-            map.raise(face);
+            self.raise(face);
+        }
+        Ok(foot)
+    }
+
+    fn finish(mut self, crowns: &[Crown]) -> Result<Self, CoverError> {
+        self.include(crowns.iter().flat_map(Crown::corners))?;
+        if self.heights.is_empty() {
+            return Err(CoverError::Nothing);
         }
         for crown in crowns {
-            map.raise_over(crown);
+            self.raise_over(crown);
         }
-        for height in &mut map.heights {
+        for height in &mut self.heights {
             *height += ROOM_M;
         }
-        map.lay_slope();
-        Ok(map)
+        self.lay_slope();
+        Ok(self)
     }
 
     /// Raises the cells under the triangle to it, by points spread over it, its corners among
@@ -246,12 +282,30 @@ impl HeightMap {
     /// Two sweeps, there and back, carry every height down the slope to every cell.
     fn lay_slope(&mut self) {
         let falls = PASSED.map(|step| step.as_vec2().length() * CELL_M * SLOPE);
-        let cells = 0..self.heights.len();
-        for index in cells.clone() {
-            self.lean_on_neighbours(index, 1, &falls);
-        }
-        for index in cells.rev() {
-            self.lean_on_neighbours(index, -1, &falls);
+        for sweep in [1, -1] {
+            let offsets = PASSED.map(|step| (step.y * self.size.x + step.x) * sweep);
+            for row in 0..self.size.y {
+                for col in 0..self.size.x {
+                    let index = (row * self.size.x + col) as usize;
+                    let index = if sweep == 1 {
+                        index
+                    } else {
+                        self.heights.len() - 1 - index
+                    };
+                    // The longest neighbour step is two cells in either direction.
+                    // Only at an edge can an offset wrap to the next row or leave the map.
+                    if row < 2 || col < 2 || col >= self.size.x - 2 {
+                        self.lean_on_neighbours(index, sweep, &falls);
+                        continue;
+                    }
+                    let mut height = self.heights[index];
+                    for (&offset, &fall) in offsets.iter().zip(&falls) {
+                        let neighbour = (index as i32 + offset) as usize;
+                        height = height.max(self.heights[neighbour] - fall);
+                    }
+                    self.heights[index] = height;
+                }
+            }
         }
     }
 
@@ -790,8 +844,12 @@ async fn read_map(
     // Timed here: a battle holds the system that takes the map, not this task.
     let started = Instant::now();
     let mut faces = Vec::new();
+    let mut map = HeightMap::default();
+    let mut city_foot_m = f32::MAX;
+    let mut triangles = 0;
     let mut island = None;
     for part in &scenery.parts {
+        faces.clear();
         let bytes = read_file(&server, &part.path).await?;
         let malformed = || CoverError::Malformed {
             file: part.path.to_string(),
@@ -802,16 +860,19 @@ async fn read_map(
                 ground::island_faces(&glb, part.placed, &turning).ok_or_else(malformed)?;
             island = Some((island_faces, part.placed.translation.y));
         }
+        triangles += faces.len();
+        city_foot_m = city_foot_m.min(map.add_part(&faces)?);
     }
-    let city_foot_m = faces
-        .iter()
-        .flatten()
-        .fold(f32::MAX, |lowest, corner| lowest.min(corner.y));
+    info!(
+        "Home camera map scratch: capacity for {} triangles across {triangles} total",
+        faces.capacity()
+    );
+    drop(faces);
     Ok(Read {
-        map: HeightMap::of(&faces, &scenery.crowns)?,
+        map: map.finish(&scenery.crowns)?,
         ground: island
             .and_then(|(island_faces, origin_m)| Ground::of(&island_faces, origin_m, city_foot_m)),
-        triangles: faces.len(),
+        triangles,
         seconds: started.elapsed().as_secs_f32(),
     })
 }
@@ -1141,6 +1202,67 @@ mod tests {
             HeightMap::of(&[far_apart], &[]),
             Err(CoverError::TooWide)
         ));
+    }
+
+    #[test]
+    fn streamed_parts_and_crowns_match_a_single_grid_cell_for_cell() {
+        let faces = [
+            [Vec3::ZERO, Vec3::X, Vec3::Y * 4.0],
+            [Vec3::new(-8., -3., 1.), Vec3::new(-6., 0., 2.), Vec3::Y],
+            [Vec3::new(0., 5., -8.), Vec3::new(1., 5., -7.), Vec3::Y],
+            [Vec3::new(6., 9., 7.), Vec3::new(7., 8., 7.), Vec3::Y],
+        ];
+        let crown = Crown {
+            middle: [10., 4., -12.],
+            radius_m: 2.,
+            half_height_m: 9.,
+        };
+        let mut streamed = HeightMap::default();
+        let mut foot = f32::MAX;
+        for part in faces.chunks(1) {
+            foot = foot.min(streamed.add_part(part).unwrap());
+        }
+        assert_eq!(streamed.add_part(&[]).unwrap(), f32::MAX);
+        assert_eq!(foot, -3.0, "crowns do not lower the island");
+        let actual = streamed.finish(&[crown]).unwrap();
+
+        // The original algorithm allocated the entire extent before raising any cell,
+        // and checked all eight neighbours even in the middle of the grid.
+        let mut expected = HeightMap::default();
+        expected
+            .include(faces.iter().flatten().copied().chain(crown.corners()))
+            .unwrap();
+        for face in faces {
+            expected.raise(face);
+        }
+        expected.raise_over(&crown);
+        for height in &mut expected.heights {
+            *height += ROOM_M;
+        }
+        let falls = PASSED.map(|step| step.as_vec2().length() * CELL_M * SLOPE);
+        for index in 0..expected.heights.len() {
+            expected.lean_on_neighbours(index, 1, &falls);
+        }
+        for index in (0..expected.heights.len()).rev() {
+            expected.lean_on_neighbours(index, -1, &falls);
+        }
+        assert_eq!(actual.first, expected.first);
+        assert_eq!(actual.size, expected.size);
+        assert!(
+            actual
+                .heights
+                .iter()
+                .zip(expected.heights)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+    }
+
+    #[test]
+    fn the_grid_limit_holds_across_individually_small_parts() {
+        let mut map = HeightMap::default();
+        map.add_part(&[[Vec3::ZERO; 3]]).unwrap();
+        let distant = [Vec3::new(10_000., 0., 10_000.); 3];
+        assert!(matches!(map.add_part(&[distant]), Err(CoverError::TooWide)));
     }
 
     #[test]
@@ -2139,6 +2261,43 @@ mod tests {
                 Some((axis, origin, faces))
             })
             .collect()
+    }
+
+    #[test]
+    #[ignore = "reads the installed city and builds both the streamed and single-buffer maps"]
+    fn streamed_city_matches_every_height_of_the_full_mesh() {
+        let city = PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(".local/share/aetherfall")
+            .join(crate::home::art::city::INSTALLED.folder_in_data);
+        let turning = TurningParts::shipped();
+        let mut streamed = HeightMap::default();
+        let mut all = Vec::new();
+        let mut largest = 0;
+        let mut modules = installed_modules(&city, 1600.0);
+        modules.sort_by(|a, b| a.0.cmp(&b.0));
+        for (file, placed) in &modules {
+            let start = all.len();
+            add_faces(&std::fs::read(file).unwrap(), *placed, &turning, &mut all).unwrap();
+            streamed.add_part(&all[start..]).unwrap();
+            largest = largest.max(all.len() - start);
+        }
+        let streamed = streamed.finish(&[]).unwrap();
+        let reference = HeightMap::of(&all, &[]).unwrap();
+        assert_eq!(streamed.first, reference.first);
+        assert_eq!(streamed.size, reference.size);
+        assert!(
+            streamed
+                .heights
+                .iter()
+                .zip(&reference.heights)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+        println!(
+            "{} modules, {} triangles, largest part {largest}, {} identical cells",
+            modules.len(),
+            all.len(),
+            streamed.heights.len()
+        );
     }
 
     #[test]
