@@ -23,7 +23,7 @@ use sha2::{Digest, Sha256};
 use super::wind::{BLENDED_SHADOW, SHADER_PATH, THINNED_SHADOW, WindUniform};
 use crate::home::{
     art::sun_record::recorded_light::fixtures::full_size_index,
-    preview_light::sun_penumbra::{self, SUN_RECORDED},
+    preview_light::sun_penumbra::{self, PEOPLE_SUN, SUN_RECORDED},
 };
 
 /// The Bevy whose shaders are imported, as `water.rs`'s check holds it to the lock file.
@@ -229,8 +229,9 @@ impl EngineShadows {
     /// The defs that all who import the shader get with it.
     fn defs(self) -> &'static [&'static str] {
         match self {
-            Self::WithARecord => &[SUN_RECORDED],
-            Self::WithThePenumbra | Self::Unknown => &[],
+            Self::WithThePenumbra => &[PEOPLE_SUN],
+            Self::WithARecord => &[PEOPLE_SUN, SUN_RECORDED],
+            Self::Unknown => &[],
         }
     }
 }
@@ -871,4 +872,18 @@ fn a_broken_garden_shader_fails_the_check() {
     let error = check(&broken, FORWARD).expect_err("a renamed import");
 
     assert!(error.contains("get_no_world_from_local"), "{error}");
+}
+
+/// What stands behind `@if(PEOPLE_SUN)` is built only where the game defines it.
+#[test]
+fn a_wrong_name_behind_the_peoples_sun_fails_the_check() {
+    let shader = shader_source();
+    let broken = shader.replace("is_the_sun", "is_the_son");
+    assert_ne!(broken, shader, "the name to break is gone");
+    check_with(&broken, PLANT_MESH, FORWARD, EngineShadows::Unknown)
+        .unwrap_or_else(|error| panic!("without the def: {error}"));
+
+    let error = check(&broken, FORWARD).expect_err("a wrong name");
+
+    assert!(error.contains("is_the_son"), "{error}");
 }

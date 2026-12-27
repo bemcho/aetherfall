@@ -60,7 +60,7 @@ const LIVE_FILTER: &str = "fn sample_live_cascade(";
 pub(in crate::home) const SUN_RECORDED: &str = "SUN_RECORDED";
 /// Under this shader def the shaders that go through all lights pass over a black one:
 /// `is_the_sun` is in the shadow shader.
-const PEOPLE_SUN: &str = "PEOPLE_SUN";
+pub(in crate::home) const PEOPLE_SUN: &str = "PEOPLE_SUN";
 /// Which directional light is the sun, for every shader that asks.
 pub(in crate::home) const SUNS: &str = include_str!("../../../../../assets/shaders/suns.wesl");
 pub(super) const PENUMBRA: &str = include_str!("sun_penumbra.wesl");

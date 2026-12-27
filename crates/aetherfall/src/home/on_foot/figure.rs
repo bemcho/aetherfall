@@ -216,7 +216,7 @@ fn bind(
             if skins.contains(entity) {
                 commands
                     .entity(entity)
-                    .insert((FigureSkin, Pickable::IGNORE, ThrowsPeopleShadow));
+                    .insert((FigureSkin, Pickable::IGNORE));
                 skinned = true;
             }
         }
@@ -283,6 +283,7 @@ fn animate(
 }
 
 #[derive(Component)]
+#[require(ThrowsPeopleShadow)]
 pub(super) struct FigureSkin;
 
 // The sun keeps its own lists of casters. Leave those and ViewVisibility alone.
@@ -301,5 +302,20 @@ fn hide_in_first_person(
                 meshes.remove(index);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::home::people_shadow::assert_throws_a_peoples_shadow;
+
+    #[test]
+    fn a_skin_of_the_figure_on_foot_throws_a_peoples_shadow() {
+        let mut world = World::new();
+
+        let skin = world.spawn(FigureSkin).id();
+
+        assert_throws_a_peoples_shadow(&world, skin);
     }
 }

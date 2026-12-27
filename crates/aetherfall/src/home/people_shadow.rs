@@ -51,7 +51,7 @@ const PASSES_OVER_BLACK: &str = "        if (!is_the_sun((*light).color.rgb)) {
 ";
 
 /// Whoever wears this throws its shadow into the people's maps, and into no map of the sun's.
-#[derive(Component)]
+#[derive(Component, Default)]
 #[require(RenderLayers = RenderLayers::layer(PEOPLE_LAYER))]
 pub(super) struct ThrowsPeopleShadow;
 
@@ -62,6 +62,20 @@ struct PeoplesSun;
 /// What Home's camera sees: all that it saw before, and the people.
 pub(super) fn seen_by_the_eye() -> RenderLayers {
     RenderLayers::from_layers(&[0, PEOPLE_LAYER])
+}
+
+/// Asserts that `skin` throws into the people's maps and into no map of the sun's.
+#[cfg(test)]
+pub(super) fn assert_throws_a_peoples_shadow(world: &World, skin: Entity) {
+    assert!(
+        world.get::<ThrowsPeopleShadow>(skin).is_some(),
+        "{skin} throws no people's shadow"
+    );
+    assert_eq!(
+        world.get::<RenderLayers>(skin),
+        Some(&RenderLayers::layer(PEOPLE_LAYER)),
+        "the layers of {skin}"
+    );
 }
 
 pub(super) fn add(app: &mut App) {
@@ -287,9 +301,8 @@ mod tests {
         (*light, *place)
     }
 
-    /// Bevy orders lights of one kind by their entities: here the people's sun comes first.
     #[test]
-    fn the_peoples_sun_made_first_follows_the_real_one_and_tells_of_somebody() {
+    fn the_peoples_sun_follows_the_sun_and_is_flagged_only_with_somebody() {
         let mut world = World::new();
         world.init_resource::<CityScale>();
         world.run_system_once(raise_the_peoples_sun).unwrap();
@@ -393,29 +406,37 @@ mod tests {
     /// Bevy may put the people's sun first, so no shader takes a light for the sun by its place.
     #[test]
     fn every_shader_that_reads_the_lights_asks_which_is_the_sun() {
-        for (shader, text) in [
+        for (shader, text, guard) in [
             (
                 "joint_depth",
                 include_str!("../../../../assets/shaders/joint_depth.wesl"),
+                "if is_the_sun(lights.directional_lights[i].color.rgb) {",
             ),
             (
                 "home_waterfall",
                 include_str!("../../../../assets/shaders/home_waterfall.wesl"),
+                "if is_the_sun(lights.directional_lights[i].color.rgb) {",
             ),
             (
                 "city_flow",
                 include_str!("../../../../assets/shaders/city_flow.wesl"),
+                "if !is_the_sun(lights.directional_lights[i].color.rgb) {",
             ),
             (
                 "garden_motion",
                 include_str!("../../../../assets/shaders/garden_motion.wesl"),
+                "if !is_the_sun((*light).color.rgb) {",
             ),
             (
                 "sun_penumbra",
                 include_str!("preview_light/sun_penumbra.wesl"),
+                "if (!is_the_sun(view_bindings::lights.directional_lights[light_id].color.rgb)) {",
             ),
         ] {
-            assert!(text.contains("is_the_sun("), "{shader}");
+            assert!(
+                text.lines().any(|line| line.trim() == guard),
+                "{shader} lost its guard: {guard}"
+            );
             assert!(!text.contains("directional_lights[0]"), "{shader}");
         }
     }
