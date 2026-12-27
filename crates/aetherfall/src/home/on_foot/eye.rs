@@ -74,6 +74,8 @@ pub(super) struct Eye {
     /// How much of it the room allows, where the person is in one.
     room_m: Option<f32>,
     limited_m: Option<f32>,
+    /// The person is in the house, or has come out of it and still has it behind them.
+    follows_out: bool,
 }
 
 impl Eye {
@@ -105,8 +107,18 @@ impl Eye {
         self.arm_m.min(self.room_m.unwrap_or(f32::INFINITY))
     }
 
-    pub(super) fn keeps_close(&self) -> bool {
+    fn keeps_close(&self) -> bool {
         self.reach_m() <= COMPANION_M
+    }
+
+    /// The eye stands in the house behind somebody who is in there, and close behind somebody who
+    /// has just come out. Any other goes over the roof.
+    pub(super) fn may_be_indoors(&self) -> bool {
+        self.follows_out || self.keeps_close()
+    }
+
+    fn follow_out(&mut self, is_indoors: bool, has_the_house_behind: bool) {
+        self.follows_out = is_indoors || self.follows_out && has_the_house_behind;
     }
 
     /// Comes as near as the room needs; outside, the wheel's own distance returns.
@@ -128,9 +140,11 @@ impl Eye {
         };
     }
 
-    /// In a room the wheel goes on from the distance that is seen.
+    /// In a room the wheel goes on from the distance that is seen. It also sends an eye that
+    /// follows somebody out of the house on over its roof.
     pub(super) fn zoom(&mut self, lines: f32, max_m: f32) {
         if lines != 0. {
+            self.follows_out = false;
             self.arm_m = arm_after(self.reach_m(), lines);
         }
         self.arm_m = self.arm_m.min(max_m);
@@ -173,6 +187,17 @@ impl Eye {
         self.aside.pitch = seen - self.way.pitch;
     }
 
+    /// The eye's place `arm_m` behind the person, from their eyes: to the side, and back.
+    fn behind_by(&self, arm_m: f32, scale: PeopleScale) -> (Vec3, Vec3) {
+        let turn = Quat::from_rotation_y(self.yaw());
+        let wide = ease(self.room_m.map_or(1., |room| room - NARROW_M));
+        let offset = shoulder(arm_m) * wide;
+        let shift = (turn * Vec3::X) * scale.metres(offset.x) + Vec3::Y * scale.metres(offset.y);
+        let behind = arm_m - 0.10 * (1. - ease(arm_m / 0.6));
+        let back = turn * Quat::from_rotation_x(-self.pitch()) * Vec3::Z;
+        (shift, back * scale.metres(behind))
+    }
+
     /// `way` is the share of a way that a ball gets before it touches.
     fn position(
         &mut self,
@@ -185,12 +210,8 @@ impl Eye {
     ) -> Transform {
         let turn = Quat::from_rotation_y(self.yaw());
         let mut rotation = turn * Quat::from_rotation_x(-self.pitch());
-        let arm_m = self.reach_m();
-        let wide = ease(self.room_m.map_or(1., |room| room - NARROW_M));
-        let offset = shoulder(arm_m) * wide;
-        let shift = (turn * Vec3::X) * scale.metres(offset.x) + Vec3::Y * scale.metres(offset.y);
-        let behind = arm_m - 0.10 * (1. - ease(arm_m / 0.6));
-        let mut wanted = pivot + shift + (rotation * Vec3::Z) * scale.metres(behind);
+        let (shift, back) = self.behind_by(self.reach_m(), scale);
+        let mut wanted = pivot + shift + back;
         let ball_m = scale.metres(BALL_M);
         let held_close = self.keeps_close() && way(pivot, wanted, ball_m) < 1.;
         if !held_close
@@ -214,7 +235,7 @@ impl Eye {
     }
 
     pub(super) fn hides_figure(&self) -> bool {
-        self.limited_m.unwrap_or(self.arm_m) < 0.6 || self.arm_m < 0.6
+        self.limited_m.unwrap_or(f32::INFINITY).min(self.reach_m()) < 0.6
     }
 }
 
@@ -236,6 +257,27 @@ impl Surroundings<'_> {
         let root = Vec3::Y * self.look.table.root_height_m();
         before_the_walls.min(gate::way_before_the_leaves(from - root, to - root, radius))
     }
+
+    /// How far, in real metres, the eye may stand from the person at `pivot` so that it neither
+    /// leaves the room nor meets the leaves of the gate. `wheels_place` is where the wheel wants it.
+    fn room_m(&self, walk: &OnFoot, pivot: Vec3, wheels_place: Vec3) -> Option<f32> {
+        let room_m = self.square.reach_m(walk.walker.feet);
+        if room_m.is_some() {
+            return room_m;
+        }
+        let scale = walk.rules.scale;
+        let root = Vec3::Y * self.look.table.root_height_m();
+        let before_the_leaves = || {
+            let ball_m = scale.metres(BALL_M);
+            let share = gate::way_before_the_leaves(pivot - root, wheels_place - root, ball_m);
+            (share < 1.).then(|| share * scale.real(pivot.distance(wheels_place)))
+        };
+        let gate_m = (walk.eye.may_be_indoors() && self.house.keeps_an_eye_out())
+            .then(before_the_leaves)
+            .flatten();
+        let behind_the_person = walk.eye.follows_out.then_some(COMPANION_M);
+        gate_m.into_iter().chain(behind_the_person).reduce(f32::min)
+    }
 }
 
 pub(super) fn place(
@@ -254,16 +296,22 @@ pub(super) fn place(
         0.
     };
     let reduced = reduced.is_some_and(|motion| motion.on());
-    walk.eye
-        .settle_into(around.square.reach_m(walk.walker.feet), seconds, reduced);
-    let stays_in_the_house = around.house.takes_in_the_eye(walk, &around.square);
+    let square = &around.square;
+    let (shift, back) = walk.eye.behind_by(walk.eye.arm_m, scale);
+    let wheels_place = pivot + shift + back;
+    walk.eye.follow_out(
+        square.is_indoors(walk.walker.feet),
+        square.leads_indoors(pivot, wheels_place),
+    );
+    let room_m = around.room_m(walk, pivot, wheels_place);
+    walk.eye.settle_into(room_m, seconds, reduced);
+    let may_be_indoors = walk.eye.may_be_indoors();
     let position = walk.eye.position(
         pivot,
         scale,
         |from, to, radius| around.way(from, to, radius),
         |at| {
-            let square = &around.square;
-            if square.bounds.contains(at.xz()) || stays_in_the_house && square.is_indoors(at) {
+            if square.bounds.contains(at.xz()) || may_be_indoors && square.is_indoors(at) {
                 None
             } else {
                 around.cover.standing()?.height_m(at)

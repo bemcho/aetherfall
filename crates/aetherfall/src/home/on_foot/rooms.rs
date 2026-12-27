@@ -116,10 +116,10 @@ impl House {
         self.gate.lets_an_eye_through()
     }
 
-    /// The eye stands in the house behind somebody who is in there, and close behind somebody who
-    /// has just come out. Any other goes over the roof.
-    pub(super) fn takes_in_the_eye(&self, walk: &OnFoot, square: &Square) -> bool {
-        square.is_indoors(walk.walker.feet) || self.lets_an_eye_through() && walk.eye.keeps_close()
+    /// An eye behind somebody outside waits for the leaves to stand aside, and comes out again
+    /// before they meet.
+    pub(super) fn keeps_an_eye_out(&self) -> bool {
+        !(self.gate.is_opening() && self.gate.lets_an_eye_through())
     }
 
     #[cfg(test)]
@@ -137,7 +137,7 @@ impl House {
         }
     }
 
-    fn shows_the_rock(&self) -> bool {
+    pub(super) fn shows_the_rock(&self) -> bool {
         !(self.furnished && self.eye_indoors)
     }
 }
@@ -348,8 +348,7 @@ fn look_in(
     eyes: Query<&Transform, With<OrbitCamera>>,
 ) {
     let indoors = walk.zip(square).is_some_and(|(walk, square)| {
-        house.takes_in_the_eye(&walk, &square)
-            && eyes.iter().any(|eye| square.is_indoors(eye.translation))
+        walk.eye.may_be_indoors() && eyes.iter().any(|eye| square.is_indoors(eye.translation))
     });
     if house.eye_indoors != indoors {
         house.eye_indoors = indoors;

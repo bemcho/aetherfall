@@ -46,6 +46,12 @@ impl Square {
         })
     }
 
+    /// Whether the straight way from one place to the other leads through the house's rooms.
+    pub(super) fn leads_indoors(&self, from: Vec3, to: Vec3) -> bool {
+        const LOOKS: u16 = 32;
+        (1..=LOOKS).any(|look| self.is_indoors(from.lerp(to, f32::from(look) / f32::from(LOOKS))))
+    }
+
     /// The eye's farthest distance from a person at `at`, in real metres, where a room limits it.
     pub(super) fn reach_m(&self, at: Vec3) -> Option<f32> {
         self.is_indoors(at).then_some(if at.z > HALL_NORTH {

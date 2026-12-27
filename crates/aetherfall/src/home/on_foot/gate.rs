@@ -18,6 +18,8 @@ const OPENS_WITHIN_M: f32 = 5.;
 const LEFT_BEYOND_M: f32 = 6.;
 const WAITS_S: f32 = 2.;
 const SWING_S: f32 = 1.5;
+/// From this share of their way on the leaves stand aside for an eye.
+const ASIDE: f32 = 0.5;
 /// Inwards, round each leaf's hinge.
 const WIDE_OPEN_DEG: f32 = 88.;
 
@@ -44,8 +46,12 @@ impl Gate {
         self.swung = (self.swung + way / SWING_S).clamp(0., 1.);
     }
 
-    /// An eye behind somebody who leaves comes out before the leaves meet.
     pub(super) fn lets_an_eye_through(self) -> bool {
+        self.swung >= ASIDE
+    }
+
+    /// It opens or stands open, until its time is over.
+    pub(super) fn is_opening(self) -> bool {
         self.opening
     }
 
@@ -152,6 +158,21 @@ mod tests {
         assert_eq!(gate.turn_rad(), WIDE_OPEN_DEG.to_radians());
         stand(&mut gate, 6.5, 0.2 + SWING_S);
         assert!(gate.is_shut());
+    }
+
+    #[test]
+    fn an_eye_gets_through_only_while_the_leaves_are_aside() {
+        let mut gate = Gate::default();
+        stand(&mut gate, 4., 0.4);
+        assert!(gate.is_opening() && !gate.lets_an_eye_through());
+        stand(&mut gate, 4., 0.6);
+        assert!(gate.lets_an_eye_through());
+
+        let mut gate = open();
+        stand(&mut gate, 6.5, WAITS_S + 0.3);
+        assert!(!gate.is_opening() && gate.lets_an_eye_through());
+        stand(&mut gate, 6.5, 0.7);
+        assert!(!gate.is_shut() && !gate.lets_an_eye_through());
     }
 
     #[test]
