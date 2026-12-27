@@ -1,13 +1,5 @@
 # Open issues
 
-## The Rock City preview compares pictures at different hours
-
-During the performance audit on 2026-12-28, walk 34 of receipt
-`e0e441da925a41a8b170e748df8bf474` hit the cover limit on startup. Its retained
-bursts also show changes at dawn and dusk with still people. Both paused bursts
-are stable. In `tools/walk_rock_preview.sh`, hold the Home clock for stills,
-run it for the natural Bench day and F5, and keep every pixel threshold.
-
 ## B035 marker checker accepts unreadable badges
 
 During branch recovery on 2026-12-16, the review of `1fa87fa` showed that

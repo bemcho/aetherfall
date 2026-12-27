@@ -320,6 +320,8 @@ pub fn add_home(app: &mut App, flags: &Flags) -> bool {
     if flags.agent_playtest {
         if mode == HomeMode::Live {
             input::add_city_walk(app, art::city::shows);
+        } else if flags.scene() == LaunchScene::RockCity {
+            preview::add_clock_key(app);
         }
         app.add_systems(
             Update,
