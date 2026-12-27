@@ -106,8 +106,13 @@ impl Cells {
         };
         let mut numbers = corner_numbers(mesh)?;
         let mut found = HashSet::new();
+        let mut pieces = Vec::new();
         while let (Some(a), Some(b), Some(c)) = (numbers.next(), numbers.next(), numbers.next()) {
-            note_cells_of([corner(a)?, corner(b)?, corner(c)?], &mut found);
+            note_cells_of(
+                [corner(a)?, corner(b)?, corner(c)?],
+                &mut found,
+                &mut pieces,
+            );
         }
         Ok(Self(found.into_iter().collect()))
     }
@@ -118,13 +123,16 @@ impl Cells {
 
     /// How far `point`, in the mesh's space, is from the nearest cell: 0 inside one.
     pub(super) fn distance_to(&self, point: Vec3) -> f32 {
-        self.0
-            .iter()
-            .map(|cell| {
-                let low = cell.as_vec3() * CELL_M;
-                distance_to_box(point, low, low + CELL_M)
-            })
-            .fold(f32::INFINITY, f32::min)
+        let mut nearest_squared = f32::INFINITY;
+        for cell in &self.0 {
+            let low = cell.as_vec3() * CELL_M;
+            let squared = point.distance_squared(point.clamp(low, low + CELL_M));
+            if squared == 0.0 {
+                return 0.0;
+            }
+            nearest_squared = nearest_squared.min(squared);
+        }
+        nearest_squared.sqrt()
     }
 
     #[cfg(test)]
@@ -156,8 +164,7 @@ fn cell_of(point: Vec3) -> IVec3 {
 
 /// Takes every cell of the triangle's box, halving the triangle until each box spans at most two
 /// cells along each axis: the box of a long slanted triangle holds far more cells than it touches.
-fn note_cells_of(triangle: [Vec3; 3], found: &mut HashSet<IVec3>) {
-    let mut pieces = Vec::new();
+fn note_cells_of(triangle: [Vec3; 3], found: &mut HashSet<IVec3>, pieces: &mut Vec<[Vec3; 3]>) {
     let mut next = Some(triangle);
     while let Some(piece @ [a, b, c]) = next.take().or_else(|| pieces.pop()) {
         let low = cell_of(a.min(b).min(c) - MARGIN_M);
@@ -638,6 +645,30 @@ pub(super) mod tests {
         let mut found: Vec<_> = cells.0.iter().map(|cell| cell.to_array()).collect();
         found.sort_unstable();
         found
+    }
+
+    #[test]
+    fn the_nearest_cell_matches_measuring_every_box_in_metres() {
+        let mut random = Sequence(37);
+        let cells = cells_of(&[
+            patch(0.0),
+            patch(300.0),
+            [Vec3::NEG_ONE * 90., Vec3::X, Vec3::Y],
+        ]);
+        for point in (0..256)
+            .map(|_| random.point(500.))
+            .chain([Vec3::ZERO, Vec3::splat(CELL_M)])
+        {
+            let metres = cells
+                .0
+                .iter()
+                .map(|cell| {
+                    let low = cell.as_vec3() * CELL_M;
+                    distance_to_box(point, low, low + CELL_M)
+                })
+                .fold(f32::INFINITY, f32::min);
+            assert_eq!(cells.distance_to(point).to_bits(), metres.to_bits());
+        }
     }
 
     #[test]

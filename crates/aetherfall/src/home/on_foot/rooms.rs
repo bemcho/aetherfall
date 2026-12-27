@@ -26,7 +26,9 @@ use super::{
     walker::PeopleScale,
     walking,
 };
-use crate::home::{HomeScene, driver::HomeLook, preview_light::PreviewSun};
+use crate::home::{
+    HomeScene, art::gardens::GardenDecoration, driver::HomeLook, preview_light::PreviewSun,
+};
 
 const SOURCE: &str = "house";
 const ROOMS: [&str; 2] = ["Interior.glb", "Cap.glb"];
@@ -248,10 +250,15 @@ fn dress(
 
 fn let_the_sun_through(
     mut commands: Commands,
-    arrived: Query<Entity, Added<Mesh3d>>,
+    // Garden meshes are always under garden chunks. Exclude their archetypes before
+    // testing per-entity change ticks, including on an idle frame inside the house.
+    arrived: Query<Entity, (Without<GardenDecoration>, Added<Mesh3d>)>,
     parents: Query<&ChildOf>,
     shadeless: Query<(), With<ShadesNothing>>,
 ) {
+    if shadeless.is_empty() {
+        return;
+    }
     for surface in &arrived {
         if belongs_to(surface, &parents, &shadeless) {
             commands.entity(surface).insert(NotShadowCaster);
@@ -553,9 +560,18 @@ mod tests {
                 .spawn((Mesh3d::default(), ChildOf(model)))
                 .id()
         });
+        let plant = app
+            .world_mut()
+            .spawn((
+                Mesh3d::default(),
+                GardenDecoration("cypress".into()),
+                ChildOf(rooms),
+            ))
+            .id();
         app.update();
         assert!(app.world().get::<NotShadowCaster>(wall).is_some());
         assert!(app.world().get::<NotShadowCaster>(leaf).is_none());
+        assert!(app.world().get::<NotShadowCaster>(plant).is_none());
     }
 
     #[test]
