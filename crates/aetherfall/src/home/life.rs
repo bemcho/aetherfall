@@ -1035,6 +1035,13 @@ impl Town {
 }
 
 /// A walk of the party's front row between two waits. Times are from the trip's start.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the walks are what is shown; the tests ask for the party's stages"
+    )
+)]
 struct Stage {
     starts_s: f32,
     ends_s: f32,
@@ -1078,6 +1085,13 @@ struct Trip {
     route: Route,
     slots: Vec<Slot>,
     itineraries: Vec<Itinerary>,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the itineraries hold every walk; the tests ask for the stages"
+        )
+    )]
     stages: Vec<Stage>,
     /// When the last companion is on its seat and has turned to the others.
     closed_s: f32,
