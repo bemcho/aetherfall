@@ -323,9 +323,9 @@ fn the_same_hour_of_another_night_has_other_lamps() {
     const DEAD_OF_NIGHT: HomeTick = 228;
     let scratch = Scratch::new("tall-windows-nights");
     let (mut app, glass) = home_with_a_pane(&scratch);
-    // From noon it is a jump, so that the panes do not glide there.
+    // Jump from noon once, then change nights without changing the displayed hour.
+    stand_the_clock_at(&mut app, NOON);
     let mut lamps_at = |tick| {
-        stand_the_clock_at(&mut app, NOON);
         stand_the_clock_at(&mut app, tick);
         rooms_of(&app, glass).lamps
     };
