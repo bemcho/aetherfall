@@ -9,7 +9,9 @@ use af_sim::{Action, Seat};
 use bevy::audio::{AudioSource, PlaybackMode, PlaybackSettings};
 use bevy::{
     camera::{
-        CameraProjection, RenderTargetInfo, primitives::MeshAabb, visibility::VisibilityPlugin,
+        CameraProjection, RenderTargetInfo,
+        primitives::MeshAabb,
+        visibility::{RenderLayers, VisibilityPlugin},
     },
     input::{
         ButtonState,
@@ -35,6 +37,7 @@ use super::{
     layout::Place,
     light::daylight_look,
     live_home_app, live_home_playtest_app,
+    people_shadow::seen_by_the_eye,
     preview_light::{PreviewLight, PreviewSun},
     reach_tick,
     scene::{AmberWindowAnchor, PlaceLabel, PlaceView, TableDeck},
@@ -849,6 +852,18 @@ pub(super) fn stand_the_clock_at(app: &mut App, tick: af_home::time::HomeTick) {
     game.sim = sim;
     game.speed = HomeSpeed::Paused;
     app.update();
+}
+
+/// Without the people's layer the eye would see no skin that throws a people's shadow.
+#[test]
+fn homes_eye_sees_the_people_who_throw_shadows() {
+    let scratch = Scratch::new("home-eye-layers");
+    let mut app = live_home_app(&scratch, |_| {});
+    let world = app.world_mut();
+
+    let mut eyes = world.query_filtered::<&RenderLayers, (With<Camera3d>, With<HomeScene>)>();
+
+    assert_eq!(*eyes.single(world).unwrap(), seen_by_the_eye());
 }
 
 #[test]

@@ -31,6 +31,9 @@ import bevy_pbr::render::{
     mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
     shadows::fetch_directional_shadow,
 };
+// Not Bevy's own: `sun_penumbra.rs` puts it there and then defines PEOPLE_SUN.
+@if(MAY_DISCARD && PEOPLE_SUN)
+import bevy_pbr::render::shadows::is_the_sun;
 
 // `FlowUniform` of water.rs.
 struct FlowUniform {
@@ -222,6 +225,10 @@ fn light_through(water: TornWater, arrival_s: f32, normal: vec3<f32>, in: Vertex
 
     var sum = vec3<f32>(0.0);
     for (var i = 0u; i < lights.n_directional_lights; i++) {
+        @if(PEOPLE_SUN)
+        if !is_the_sun(lights.directional_lights[i].color.rgb) {
+            continue;
+        }
         let to_sun = lights.directional_lights[i].direction_to_light;
         var seen = 1.0;
         if ((lights.directional_lights[i].flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u) {

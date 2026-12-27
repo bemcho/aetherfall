@@ -9,6 +9,8 @@ use bevy::{
     world_serialization::{WorldAsset, WorldAssetRoot, WorldInstance, WorldInstanceSpawner},
 };
 
+use crate::home::people_shadow::ThrowsPeopleShadow;
+
 const FIGURE: &str = "figures://m04-natural-walk.glb";
 const ADULT: &str = "models/residents/rock-city-adult.glb";
 /// Makes the city's adult, 1.705 m in its file, as tall as the figure, 1.74 m.
@@ -281,6 +283,7 @@ fn animate(
 }
 
 #[derive(Component)]
+#[require(ThrowsPeopleShadow)]
 pub(super) struct FigureSkin;
 
 // The sun keeps its own lists of casters. Leave those and ViewVisibility alone.
@@ -299,5 +302,20 @@ fn hide_in_first_person(
                 meshes.remove(index);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::home::people_shadow::assert_throws_a_peoples_shadow;
+
+    #[test]
+    fn a_skin_of_the_figure_on_foot_throws_a_peoples_shadow() {
+        let mut world = World::new();
+
+        let skin = world.spawn(FigureSkin).id();
+
+        assert_throws_a_peoples_shadow(&world, skin);
     }
 }

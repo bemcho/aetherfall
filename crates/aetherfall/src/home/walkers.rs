@@ -952,13 +952,23 @@ mod tests {
     }
 
     fn assert_unseen(app: &App, eye: Entity, feet: &BTreeMap<u16, Vec3>, walkers: &[u16]) {
-        const SURELY_SEEN_WITHIN_M: f32 = 100.0;
         let from = app.world().get::<Transform>(eye).unwrap().translation;
-        for id in walkers {
-            let is_near = from.distance(feet[id]) < SURELY_SEEN_WITHIN_M;
-            let is_seen = is_near && is_in_picture(app, eye, feet[id]);
+        for &id in walkers {
+            let is_near = from.distance(feet[&id]) < surely_seen_within_m(app, eye, id);
+            let is_seen = is_near && is_in_picture(app, eye, feet[&id]);
             assert!(!is_seen, "walker {id} in the picture");
         }
+    }
+
+    /// How near walker `id` must be to count as seen for sure: well short of the distance at which
+    /// someone so tall takes too little of the picture.
+    fn surely_seen_within_m(app: &App, eye: Entity, id: u16) -> f32 {
+        const SHORT_OF_THE_LIMIT: f32 = 0.9;
+        let camera = app.world().get::<Camera>(eye).unwrap();
+        let walker = streets(app).walkers().find(|walker| walker.id.0 == id);
+        let height_m = walker.unwrap().height_m;
+        let share_at_1_m = share_of_picture(camera, Vec3::ZERO, Vec3::X, height_m);
+        SHORT_OF_THE_LIMIT * share_at_1_m / LEAST_SEEN_SHARE
     }
 
     fn turn_eye(app: &mut App, eye: Entity, turn: f32) {
