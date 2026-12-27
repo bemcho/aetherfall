@@ -522,7 +522,7 @@ mod tests {
     fn every_kind_is_heard_across_five_r12_views_in_45_days() {
         let mut table = Timetable::new(37).with_singers(load_singers().unwrap());
         let Some(perches) = super::super::installed_perches(&table.singers) else {
-            eprintln!("Skipping the r12 listening tour without installed gardens");
+            eprintln!("Skipping the listening tour without installed gardens");
             return;
         };
         table.perches = perches;

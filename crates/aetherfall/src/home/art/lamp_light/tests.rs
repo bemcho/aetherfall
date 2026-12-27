@@ -475,9 +475,9 @@ fn the_installed_lamps_lie_inside_the_map_and_no_cell_lacks_one_that_reaches_it(
         ("city-lamp-street-near-", 202),
         ("city-lamp-head-near-", 52),
         ("city-lamp-bridge-near-", 10),
-        ("stair-lantern-near-", 54),
-        ("stair-lantern-head-near-", 33),
-        ("city-lamp-wall-near-", 76),
+        ("stair-lantern-near-", 38),
+        ("stair-lantern-head-near-", 31),
+        ("city-lamp-wall-near-", 74),
     ] {
         let of_the_kind = flames.iter().filter(|flame| flame.kind == kind(node));
         assert_eq!(of_the_kind.count(), lamps, "{node}");

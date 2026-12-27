@@ -2197,10 +2197,10 @@ class FileLimits(unittest.TestCase):
                 self.assertIn("size limit", str(refusal))
                 return False
 
-    def test_the_near_island_of_the_roofs_form_may_have_160_mib(self):
+    def test_the_near_island_of_the_roofs_form_may_have_256_mib(self):
         mib = 1024**2
-        self.assertTrue(self.accepts(release.ISLAND, release.R8E_ROOFS_FORM, 160 * mib))
-        self.assertFalse(self.accepts(release.ISLAND, release.R8E_ROOFS_FORM, 160 * mib + 1))
+        self.assertTrue(self.accepts(release.ISLAND, release.R8E_ROOFS_FORM, 256 * mib))
+        self.assertFalse(self.accepts(release.ISLAND, release.R8E_ROOFS_FORM, 256 * mib + 1))
 
     def test_the_near_steps_of_r10s_form_may_have_144_mib(self):
         mib = 1024**2
@@ -3279,11 +3279,14 @@ class BarrelRoofs(RoofedCity):
         self.refuse_roofs(f"roof {ROOF}: named twice",
                           roof_glb(*roof_nodes((ROOFS[0], ROOFS[0], *ROOFS[2:]))))
 
-    def test_the_scene_holds_31_roofs(self):
-        one_more = roof("part-60.roof-0", (0, 5, 0))
-        for count, roofs in ((30, ROOFS[:-1]), (32, (*ROOFS, one_more))):
+    def test_the_scene_holds_30_roofs_or_the_31_up_to_r12(self):
+        for count in (30, 31):
             with self.subTest(count=count):
-                self.refuse_roofs(f"{count} roofs, not 31",
+                release.require_every_roof({"scenes": [{"nodes": list(range(count))}]}, "roofs")
+        one_more = roof("part-60.roof-0", (0, 5, 0))
+        for count, roofs in ((29, ROOFS[:-2]), (32, (*ROOFS, one_more))):
+            with self.subTest(count=count):
+                self.refuse_roofs(f"{count} roofs, not 30 or 31",
                                   roof_glb(*roof_nodes(roofs)),
                                   registered_barrel_roofs={"triangles": 3 * count})
 
@@ -3574,6 +3577,24 @@ class StairLanterns(LanternCity):
                              ("88", one_more)):
             with self.subTest(case=case):
                 self.refuse_changed("not the lanterns 01 to 87", change)
+
+    def test_the_lanterns_that_left_in_r13_go_together(self):
+        gone = release.LANTERNS_GONE
+        stay = min(release.LANTERNS_TO_R12 - gone)
+
+        def without(numbers):
+            return {tier: lantern_glb([node for node in lantern_nodes(tier)
+                                       if int(node["name"][-2:]) not in numbers])
+                    for tier in release.TIERS}
+
+        fewer = {tier: count - len(gone) * (3 if tier == "detail" else 1)
+                 for tier, count in LANTERN_TRIANGLES.items()}
+        pinned = self.build_lanterns(without(gone), registered_lanterns={"triangles": fewer})
+        self.assertEqual(self.check_draft(), pinned.sums)
+        for case, numbers in (("one is still there", gone - {max(gone)}),
+                              ("one too many", gone | {stay})):
+            with self.subTest(case=case):
+                self.refuse_lanterns("not the lanterns 01 to 87", without(numbers))
 
     def test_a_lantern_has_a_post_at_every_distance_or_at_none(self):
         def headless(nodes):
@@ -4206,7 +4227,8 @@ class PiecesCity(LanternCity):
     def setUp(self):
         super().setUp()
         self.real_kinds = release.LEVELLED_KINDS
-        few = {part: kind._replace(counts=dict.fromkeys(PIECES[part].kinds, PIECES[part].each))
+        few = {part: kind._replace(counts=dict.fromkeys(PIECES[part].kinds, PIECES[part].each),
+                                   earlier_counts={})
                for part, kind in release.LEVELLED_KINDS.items()}
         patched = patch.object(release, "LEVELLED_KINDS", few)
         patched.start()
@@ -4366,14 +4388,43 @@ class PiecesWithLevels(PieceRules, PiecesCity):
     def test_the_real_parts_are_as_many_as_their_makers_say(self):
         """The counts that the other tests make small."""
         self.assertEqual({part: dict(kind.counts) for part, kind in self.real_kinds.items()}, {
-            "flight-steps": {"step": 154, "walked": 15, "post": 66, "bars": 60, "rail": 60},
+            "flight-steps": {"step": 154, "walked": 18, "post": 66, "bars": 60, "rail": 60},
             "city-lamps": {"street": 202, "head": 52, "bridge": 10},
             "stair-rails": {"post": 124, "bars": 109, "rail": 109},
-            "side-rails": {"bay": 253, "end": 50},
+            "side-rails": {"bay": 40, "end": 14},
             "short-steps": {"short": 216},
             "roof-garden": {"stud": 287, "kerb": 27, "strip": 27, "soil": 27, "moss": 27,
                             "parapet": 15, "seat": 12, "hatch": 1, "paving": 1},
-            "great-doors": {"great-door": 76, "city-lamp-wall": 76, "lift-leaf": 8}})
+            "great-doors": {"great-door": 75, "city-lamp-wall": 74, "lift-leaf": 8}})
+
+    def test_the_doors_may_be_those_with_the_old_courtyard_house(self):
+        """The installed R12 has the house's door and two wall lamps, R13 does not."""
+        doors = self.real_kinds["great-doors"]
+        for kind, count in (("great-door", 75), ("great-door", 76), ("city-lamp-wall", 74),
+                            ("city-lamp-wall", 76)):
+            with self.subTest(kind=kind, count=count):
+                release.require_counts({**doors.counts, kind: count}, doors, "the doors")
+        for kind, count in (("great-door", 74), ("great-door", 77), ("city-lamp-wall", 73),
+                            ("city-lamp-wall", 75), ("city-lamp-wall", 77), ("lift-leaf", 7)):
+            with self.subTest(kind=kind, count=count), \
+                    self.assertRaisesRegex(ValueError, f"{count} times piece of the doors {kind}"):
+                release.require_counts({**doors.counts, kind: count}, doors, "the doors")
+
+    def test_the_stair_may_lack_only_the_stones_behind_its_top_steps(self):
+        """The installed R12 has 15 worn strips, R13 one more a flight. No other number passes."""
+        stair = self.real_kinds["flight-steps"]
+        for walked in (15, 18):
+            with self.subTest(walked=walked):
+                release.require_counts({**stair.counts, "walked": walked}, stair, "the stair")
+        for kind, count in (("walked", 14), ("walked", 16), ("walked", 19), ("walked", 0),
+                            ("step", 153), ("step", 155)):
+            with self.subTest(kind=kind, count=count), \
+                    self.assertRaisesRegex(ValueError, f"{count} times piece of the stair {kind}"):
+                release.require_counts({**stair.counts, kind: count}, stair, "the stair")
+        self.assertEqual({part: dict(kind.earlier_counts) for part, kind in self.real_kinds.items()
+                          if kind.earlier_counts},
+                         {"flight-steps": {"walked": 15},
+                          "great-doors": {"great-door": 76, "city-lamp-wall": 76}})
 
     def test_no_form_or_release_before_r10_holds_pieces_with_levels(self):
         for version in (release.original(), release.R6_KTX2, release.R7_KTX2, release.R8_KTX2,
@@ -5057,7 +5108,8 @@ class PiecesOfR12(PieceRules, TowersCity):
 
 
 class PiecesOfR13(PieceRules, TowersCity):
-    """R13 has the great stair's railing on the side stairs too, a whole bay in one piece."""
+    """R13 has the great stair's railing on the side stairs' landings too, a whole bay in one
+    piece."""
 
     parts = R13_PIECES
 

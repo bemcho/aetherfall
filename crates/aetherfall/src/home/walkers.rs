@@ -1,11 +1,11 @@
 //! The residents on the city's square and great stair, and the walkers of the Table's streets and
 //! Bench halls (V2 L1524, L1529). Each is as large as its own model. Nearby walkers are drawn as
 //! their animated figures. Distant walkers share two meshes and six materials for instanced
-//! drawing. They walk in Home time. `life.rs` decides what the street walkers do.
+//! drawing. They walk in real time. `life.rs` decides what the street walkers do.
 
 use std::f32::consts::TAU;
 
-use af_home::{ids::BenchId, rate::DOUBLE_MULTIPLIER, time::tick_of_day};
+use af_home::{ids::BenchId, time::tick_of_day};
 use bevy::{
     asset::RenderAssetUsages,
     light::NotShadowCaster,
@@ -21,7 +21,7 @@ use super::{
         HallCrew, hall_crew, hall_loop_m, hall_point, visible_walkers, walker_altitude_m,
         walking_ways,
     },
-    driver::{HomeGame, HomeLook, HomeSpeed},
+    driver::{HomeGame, HomeLook},
     layout::{Place, TableLayout},
 };
 use crate::{AppState, pause::pause_closed};
@@ -74,7 +74,7 @@ pub struct HallWalker {
     pub slot: u8,
 }
 
-/// Seconds of Home walking time since this visit to Home began.
+/// Seconds everybody has walked since this visit to Home began: real time without the menus.
 #[derive(Resource, Default)]
 pub struct WalkClock(pub f32);
 
@@ -156,7 +156,7 @@ impl WalkerAssets {
 }
 
 /// Spawns the walkers with the Home scene, then walks them in `HomeSystems::Sync`. The walking
-/// clock stops with the Home clock: while paused, at an open card and behind the menus.
+/// clock keeps real time whatever the Home clock does. Only the menus stop it.
 pub fn add_walkers(app: &mut App) {
     actors::install(app);
     app.init_resource::<CityScale>()
@@ -287,22 +287,8 @@ fn hall_state(
     crew_state(is_working, clock_s, lap_s, pace_m_s)
 }
 
-fn advance_walk_clock(time: Res<Time<Virtual>>, game: Res<HomeGame>, mut clock: ResMut<WalkClock>) {
-    clock.0 += time.delta_secs() * walking_pace(&game);
-}
-
-/// How many seconds the walkers walk in one second of app time.
-fn walking_pace(game: &HomeGame) -> f32 {
-    let sim = &game.sim;
-    if sim.blocked() || sim.ledger().closed {
-        return 0.0;
-    }
-    match game.speed {
-        HomeSpeed::Paused => 0.0,
-        HomeSpeed::One => 1.0,
-        HomeSpeed::Two => DOUBLE_MULTIPLIER as f32,
-        HomeSpeed::Three => sim.data().clock.fast_multiplier as f32,
-    }
+fn advance_walk_clock(time: Res<Time<Virtual>>, mut clock: ResMut<WalkClock>) {
+    clock.0 += time.delta_secs();
 }
 
 /// Asks the last picture, with everybody where they stood in it.
@@ -507,8 +493,8 @@ mod tests {
     use super::{life::MAX_GROUP, *};
     use crate::{
         home::{
-            crowd::PhaseCounts, ground::StreetGrid, home_app_mounting, live_home_app, reach_tick,
-            scene::StairSegment,
+            crowd::PhaseCounts, driver::HomeSpeed, ground::StreetGrid, home_app_mounting,
+            live_home_app, reach_tick, scene::StairSegment,
         },
         tests::Scratch,
     };
@@ -530,6 +516,14 @@ mod tests {
 
     fn walked_s(app: &App) -> f32 {
         app.world().resource::<WalkClock>().0
+    }
+
+    /// Shows everybody as they are at `clock_s`. The open Settings hold the clock there.
+    fn show_at(app: &mut App, clock_s: f32) {
+        app.insert_resource(SettingsOpen);
+        app.world_mut().resource_mut::<WalkClock>().0 = clock_s;
+        app.update();
+        assert_eq!(walked_s(app), clock_s);
     }
 
     fn count<C: Component>(app: &mut App) -> usize {
@@ -703,36 +697,41 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_paused_home_freezes_the_walkers() {
-        let mut app = day_one_app();
-        let before = walker_transforms(&mut app);
-        set_speed(&mut app, HomeSpeed::One);
+    /// Plays a frame and checks that everybody walked for as long as it took.
+    fn check_a_frame_is_walked_in_real_time(app: &mut App) {
+        let (clock_s, before) = (walked_s(app), walker_transforms(app));
         app.update();
-        let walking = walker_transforms(&mut app);
-        assert_ne!(walking, before);
+        let frame_s = app.world().resource::<Time<Virtual>>().delta_secs();
+        assert!(frame_s > 0.0);
+        let walked_s = walked_s(app) - clock_s;
+        assert!(
+            (walked_s - frame_s).abs() < 1e-4,
+            "{walked_s} s in {frame_s} s"
+        );
+        assert_ne!(walker_transforms(app), before);
+    }
 
-        set_speed(&mut app, HomeSpeed::Paused);
-        let clock = walked_s(&app);
-        for _ in 0..20 {
-            app.update();
-            assert_eq!(walked_s(&app), clock);
-            assert_eq!(walker_transforms(&mut app), walking);
+    #[test]
+    fn the_walkers_keep_real_time_at_every_speed_of_the_home_clock() {
+        let mut app = day_one_app();
+        for speed in [
+            HomeSpeed::Paused,
+            HomeSpeed::One,
+            HomeSpeed::Two,
+            HomeSpeed::Three,
+        ] {
+            set_speed(&mut app, speed);
+            check_a_frame_is_walked_in_real_time(&mut app);
         }
     }
 
     #[test]
-    fn an_open_card_freezes_the_walkers() {
+    fn the_walkers_walk_on_at_an_open_card() {
         let mut sim = home();
         sim.step(&[]);
         assert!(sim.blocked(), "the start card holds the clock");
         let mut app = home_app_mounting(sim, add_walkers);
-        set_speed(&mut app, HomeSpeed::One);
-        let clock = walked_s(&app);
-        for _ in 0..20 {
-            app.update();
-        }
-        assert_eq!(walked_s(&app), clock);
+        check_a_frame_is_walked_in_real_time(&mut app);
     }
 
     #[test]
@@ -782,15 +781,16 @@ mod tests {
         places
     }
 
-    /// Leaves Home and comes back with the clock paused.
+    /// Leaves Home and comes back, with nobody walking yet.
     fn visit_again(app: &mut App) {
-        set_speed(app, HomeSpeed::Paused);
+        app.insert_resource(SettingsOpen);
         for state in [AppState::Menu, AppState::Home] {
             app.world_mut()
                 .resource_mut::<NextState<AppState>>()
                 .set(state);
             app.update();
         }
+        app.world_mut().remove_resource::<SettingsOpen>();
     }
 
     #[test]
@@ -798,7 +798,6 @@ mod tests {
         let mut app = day_one_app();
         visit_again(&mut app);
         let first = street_places(&mut app);
-        set_speed(&mut app, HomeSpeed::One);
         for _ in 0..40 {
             app.update();
         }
@@ -807,23 +806,6 @@ mod tests {
         visit_again(&mut app);
         assert_eq!(walked_s(&app), 0.0);
         assert_eq!(street_places(&mut app), first);
-    }
-
-    #[test]
-    fn the_faster_speeds_walk_twice_and_three_times_as_far() {
-        let mut app = day_one_app();
-        let mut walked_at = |speed| {
-            set_speed(&mut app, speed);
-            let before = walked_s(&app);
-            app.update();
-            walked_s(&app) - before
-        };
-        let slow = walked_at(HomeSpeed::One);
-        assert!(slow > 0.0);
-        for (speed, times) in [(HomeSpeed::Two, 2.0), (HomeSpeed::Three, 3.0)] {
-            let fast = walked_at(speed);
-            assert!((fast - slow * times).abs() < 1e-4, "{slow} then {fast}");
-        }
     }
 
     #[test]
@@ -1172,7 +1154,7 @@ mod tests {
         }
     }
 
-    // Raise only the cell under the paused walker's feet. Clear the previous position
+    // Raise only the cell under the feet of a walker whom Settings hold. Clear the previous position
     // so sampling it instead of the newly computed point would miss the cell.
     fn check_raised_cell(app: &mut App, entity: Entity) {
         let world = app.world_mut();
@@ -1182,6 +1164,7 @@ mod tests {
         world.resource_mut::<HomeLook>().table.street_grid =
             Some(StreetGrid::new(cell, 1, &[Some(7.5)]).unwrap());
         world.get_mut::<Transform>(entity).unwrap().translation = Vec3::ZERO;
+        world.insert_resource(SettingsOpen);
         app.update();
         assert_eq!(
             app.world().get::<Transform>(entity).unwrap().translation,
@@ -1278,10 +1261,7 @@ mod tests {
     #[test]
     fn a_working_crew_crosses_a_gap_on_the_offset_loop() {
         let mut app = day_one_app();
-        // Home runs one frame before the fixture pauses. Match the crossing's time origin.
-        app.world_mut().resource_mut::<WalkClock>().0 = 0.0;
-        app.update();
-        assert_eq!(walked_s(&app), 0.0);
+        show_at(&mut app, 0.0);
         let speed = pace_m_s(&app);
         let world = app.world_mut();
         let (entity, _, transform) = world
@@ -1314,8 +1294,7 @@ mod tests {
         let mut previous_phase = None;
         for (step, shown) in [(0.0, true), (1.0, false), (2.0, true)] {
             let clock = step * GAP_STEP_S;
-            app.world_mut().resource_mut::<WalkClock>().0 = clock;
-            app.update();
+            show_at(app, clock);
             let world = app.world();
             let state = world.get::<LifeState>(entity).unwrap();
             assert_eq!(state.activity, Activity::Walk);
@@ -1338,8 +1317,7 @@ mod tests {
         use crate::home::crowd::Streets;
         const CELL_M: f32 = 1.0;
 
-        app.world_mut().resource_mut::<WalkClock>().0 = start_s;
-        app.update();
+        show_at(app, start_s);
         let world = app.world_mut();
         let mut people =
             world.query_filtered::<(Entity, &Walker, &Visibility), With<StreetWalker>>();
@@ -1492,8 +1470,7 @@ mod tests {
             let column = if eastbound { step } else { WIDTH - 1 - step };
             let east = west as f32 + column as f32 + 0.5;
             let clock = start_s + (east - x) / velocity;
-            app.world_mut().resource_mut::<WalkClock>().0 = clock;
-            app.update();
+            show_at(app, clock);
 
             let world = app.world();
             let table = &world.resource::<HomeLook>().table;

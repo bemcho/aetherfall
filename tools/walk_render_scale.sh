@@ -27,7 +27,7 @@ fail() {
     exit 1
 }
 
-city_shown='waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s202\sparts$:300'
+city_shown='waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s203\sparts$:300'
 # The pointer waits in a corner, so no menu row takes the focus from the keys. Settings is the row
 # before Quit, two steps up from a fresh Pause menu, and Graphics is two tabs after Display.
 open_graphics_tab='at:0:0 key:Escape:0.2 sleep:0.5 key:Up:0.2 sleep:0.3 key:Up:0.2 sleep:0.3

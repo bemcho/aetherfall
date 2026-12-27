@@ -359,7 +359,7 @@ impl SettingsLayout<'_, '_> {
         };
         let gap = self.spacing.gap;
         let needed = rows.len() as f32 * (VALUE_PX + gap) - gap;
-        // Display has four fixed rows and no viewport at 720×400.
+        // Display and Audio have four fixed rows each and no viewport at 720×400.
         let (padding, height) = if needed + ACTION_HEIGHT_PX > room {
             (
                 UiRect {

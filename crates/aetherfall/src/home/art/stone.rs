@@ -2547,6 +2547,24 @@ mod tests {
         }
     }
 
+    /// The four shares of the first `count` corner tints in `tints`: 16-bit fractions, or floats in
+    /// the parts of the island that R13 made anew.
+    fn corner_shares(component: &Value, tints: &[u8], count: usize) -> Vec<[f64; 4]> {
+        match component.as_u64() {
+            Some(5123) => {
+                let share = |bytes| f64::from(u16::from_le_bytes(bytes)) / f64::from(u16::MAX);
+                let corners = tints[..8 * count].as_chunks::<2>().0.as_chunks::<4>().0;
+                corners.iter().map(|corner| corner.map(share)).collect()
+            }
+            Some(5126) => {
+                let share = |bytes| f64::from(f32::from_le_bytes(bytes));
+                let corners = tints[..16 * count].as_chunks::<4>().0.as_chunks::<4>().0;
+                corners.iter().map(|corner| corner.map(share)).collect()
+            }
+            _ => panic!("corner tints of component type {component}"),
+        }
+    }
+
     /// The middle colour that `material` gives its map in `model`: its factor times the mean of its
     /// corner tints.
     fn mean_tint(model: &Path, material: &str) -> [f64; 3] {
@@ -2566,17 +2584,15 @@ mod tests {
             .filter(|primitive| number(&primitive["material"]) == worn)
         {
             let tints = &json["accessors"][number(&primitive["attributes"]["COLOR_0"])];
-            assert_eq!(tints["componentType"], 5123, "16-bit shares");
             assert_eq!(tints["type"], "VEC4", "four shares a corner");
             let view = &json["bufferViews"][number(&tints["bufferView"])];
             assert!(view["byteStride"].is_null(), "corner beside corner");
             let start =
                 28 + json_length + offset(&view["byteOffset"]) + offset(&tints["byteOffset"]);
             let count = number(&tints["count"]);
-            for corner in glb[start..start + 8 * count].as_chunks::<8>().0 {
-                for (channel, total) in sum.iter_mut().enumerate() {
-                    let share = [corner[2 * channel], corner[2 * channel + 1]];
-                    *total += f64::from(u16::from_le_bytes(share)) / f64::from(u16::MAX);
+            for corner in corner_shares(&tints["componentType"], &glb[start..], count) {
+                for (total, share) in sum.iter_mut().zip(corner) {
+                    *total += share;
                 }
             }
             corners += count;

@@ -739,10 +739,10 @@ class InstalledCity(unittest.TestCase):
         self.assertEqual((wall.plaque.low, wall.plaque.high), ((-59.0, 1614.0, 142.0), (-53.0, 1636.0, 144.0)))
         self.assertEqual(wall.names, tuple((-56, 1633 - 2*i, 144) for i in range(9)))
 
-    def test_the_opening_cursor_reaches_plot_two_past_the_reservoir_towers(self):
-        # On this release's higher floor the opening focus rises 12.4 m and Plot 2 shows past
-        # rc-04 (on the control floor no cursor reached it, ControlCity below).
-        for size, total, own in zip(SIZES, (856, 958, 1326, 1960, 1960), (399, 467, 622, 948, 948)):
+    def test_the_opening_cursor_reaches_plot_two_past_the_inlet_lantern(self):
+        # Since R13 Plot 2 stands east of Plot 1, clear of rc-04, which hid it on the control floor
+        # (ControlCity below) and half of it until R12.
+        for size, total, own in zip(SIZES, (852, 953, 1368, 1887, 1887), (814, 913, 1299, 1803, 1803)):
             with self.subTest(size=size):
                 project = plots.opening_camera(size, 970, self.focus)
                 one, two = self.solids[:2]
@@ -750,7 +750,7 @@ class InstalledCity(unittest.TestCase):
                 hits = witnesses(project, self.solids, two)
                 self.assertEqual(sum(hits.values()), total)
                 self.assertEqual(hits['plot_2'], own, hits)
-                self.assertLessEqual(set(hits), {'plot_2', 'rc-04-reservoir-towers', 'rc-16-northwest-courtyard'})
+                self.assertLessEqual(set(hits), {'plot_2', 'works-01-inlet-lantern'})
                 self.assertEqual(witnesses(project, [two], two), {'plot_2': total})
 
     def test_the_question_walk_picks_only_the_library_chip_from_the_logged_names(self):

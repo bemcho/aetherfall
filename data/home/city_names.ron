@@ -30,8 +30,8 @@
         (text: "places.covenant_lamp", anchor: PlaceRoof(CovenantLamp)),
         // Its module has no dome: the domes of the houses are in the part house-domes.
         (text: "places.watch_stair", anchor: PlaceRoof(WatchStair)),
-        // The two free courts in the north-west, 56 x 40 m at east -337 to -281.
-        (text: "places.plot_1", anchor: Court(east: -309.0, south: -270.0, ground_m: 1.6)),
-        (text: "places.plot_2", anchor: Court(east: -309.0, south: -228.0, ground_m: 1.6)),
+        // The two free courts in the north-west, 56 x 40 m each, side by side at south -261 to -221.
+        (text: "places.plot_1", anchor: Court(east: -309.0, south: -241.0, ground_m: 1.6)),
+        (text: "places.plot_2", anchor: Court(east: -251.0, south: -241.0, ground_m: 1.6)),
     ],
 )

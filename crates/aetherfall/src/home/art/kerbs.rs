@@ -57,10 +57,15 @@ mod tests {
 
     #[test]
     fn the_installed_strips_lie_as_high_as_the_stones_they_stand_for() {
-        let home = std::env::var_os("HOME").unwrap_or_default();
-        let city = std::path::Path::new(&home)
-            .join(".local/share/aetherfall")
-            .join(crate::home::art::city::INSTALLED.folder_in_data);
+        let city = std::env::var_os("AETHERFALL_CITY_DIR").map_or_else(
+            || {
+                std::env::home_dir()
+                    .unwrap_or_default()
+                    .join(".local/share/aetherfall")
+                    .join(crate::home::art::city::INSTALLED.folder_in_data)
+            },
+            std::path::PathBuf::from,
+        );
         if !city.is_dir() {
             return eprintln!("skipped: no city at {}", city.display());
         }
