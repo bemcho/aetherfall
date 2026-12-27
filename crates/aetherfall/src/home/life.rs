@@ -1,5 +1,5 @@
 //! Rock City's street life (LIFE-04): who the walkers are, which of them travel together, and what
-//! each one does at any moment of the Home walk clock. Every choice is drawn with an integer hash
+//! each one does at any moment of the walk clock. Every choice is drawn with an integer hash
 //! from a walker's or a group's number and its trip's, so a visit always replays the same way. The
 //! planning is plain data; `walkers.rs` shows it.
 
@@ -157,7 +157,7 @@ pub enum Side {
     Behind,
 }
 
-/// What a walker is doing. Its times are on the Home walk clock, so they stop with it.
+/// What a walker is doing. Its times are on the walk clock: real time without the menus.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct LifeState {
     pub activity: Activity,
