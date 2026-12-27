@@ -1788,6 +1788,36 @@ fn choose_ultra_for_one_frame(app: &mut App) {
 }
 
 #[test]
+fn ultra_waits_for_the_last_close_check_before_planting_any_chunks() {
+    let scratch = Scratch::new("gardens-plant-once");
+    let folder = release_with_two_close_models(&scratch);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    let file = other_close_file();
+    let bytes = std::fs::read(folder.join(&file)).expect("the close file");
+    make_the_read_never_return(&folder, &file);
+    fit(&mut app);
+    choose_ultra_for_one_frame(&mut app);
+    run_until(&mut app, "one close mesh requested", |app| {
+        close_meshes_asked_for(app) == [fixtures::CLOSE_SPECIES]
+    });
+    for _ in 0..QUIET_FRAMES {
+        app.update();
+        assert_nothing_has_swapped(&mut app);
+        assert_eq!(count::<GardenChunk>(&mut app), 0);
+        assert_eq!(count::<GardenDecoration>(&mut app), 0);
+    }
+
+    std::fs::write(folder.join(&file), bytes).expect("the FIFO takes the file");
+    fit(&mut app);
+    assert_the_gardens_are_whole(&mut app, "last check passed");
+    assert_every_plant_is_drawn_whole(
+        &mut app,
+        &[fixtures::CLOSE_SPECIES, fixtures::OTHER_SPECIES],
+        "both checks passed",
+    );
+}
+
+#[test]
 fn a_close_read_that_has_not_answered_is_kept_and_its_answer_used() {
     type TryUltra = fn(&mut App);
     let cases: [(&str, TryUltra); 2] = [
@@ -1934,7 +1964,7 @@ fn a_close_file_that_arrives_after_ultra_is_left_changes_nothing() {
         assert!(garden_root_shown(&mut app));
         assert_eq!(hidden_modules(&mut app), SUPERSEDED);
     }
-    assert_eq!(app.world().resource::<GardenSpecies>().close_count(), 0);
+    assert!(!app.world().resource::<GardenSpecies>().has_close_meshes());
     assert_eq!(samples(&mut app).len(), EVERY_SAMPLE_AT_ULTRA - 1);
 }
 
@@ -2178,6 +2208,8 @@ fn no_close_mesh_is_asked_for_before_the_close_maps_are_read() {
     for _ in 0..QUIET_FRAMES {
         app.update();
         assert_eq!(close_meshes_asked_for(&app), Vec::<String>::new());
+        assert_eq!(count::<GardenDecoration>(&mut app), 0);
+        assert_nothing_has_swapped(&mut app);
     }
 
     // The limit on the close meshes covers their maps too, and the maps are named as late.
@@ -2185,6 +2217,7 @@ fn no_close_mesh_is_asked_for_before_the_close_maps_are_read() {
     let log = logged_by(&scratch, || fit(&mut app));
     assert_the_gardens_are_whole(&mut app, "given up");
     assert_eq!(close_meshes_asked_for(&app), Vec::<String>::new());
+    assert_every_plant_is_drawn_whole(&mut app, &[], "all close checks timed out");
     for file in [close_file(), other_close_file()] {
         let line = format!(
             "Home: garden close mesh unavailable file={file} reason=invalid: \

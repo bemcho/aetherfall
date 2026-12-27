@@ -308,12 +308,9 @@ impl GardenSpecies {
         self.held_at(choice).all(|(_, meshes)| meshes.adopted)
     }
 
-    /// How many species have their close mesh asked for.
-    pub(super) fn close_count(&self) -> usize {
-        self.0
-            .keys()
-            .filter(|(tier, _)| *tier == Tier::Close)
-            .count()
+    /// Low and High check this every frame to release the Ultra meshes when leaving Ultra.
+    pub(super) fn has_close_meshes(&self) -> bool {
+        self.close_species().next().is_some()
     }
 
     /// Lets go of the meshes Ultra alone draws.
@@ -321,24 +318,21 @@ impl GardenSpecies {
         self.0.retain(|(tier, _), _| !tier.is_ultras_alone());
     }
 
-    /// The species whose close mesh has been asked for.
-    fn close_species(&self) -> BTreeSet<String> {
+    /// The species whose close mesh has been asked for, in name order within the tier.
+    fn close_species(&self) -> impl Iterator<Item = &String> {
         self.0
-            .keys()
-            .filter(|(tier, _)| *tier == Tier::Close)
-            .map(|(_, species)| species.clone())
-            .collect()
+            .range((Tier::Close, String::new())..)
+            .take_while(|((tier, _), _)| *tier == Tier::Close)
+            .map(|((_, species), _)| species)
     }
 
-    /// The species to plant with a close mesh, once every usable one of `release` has been asked
-    /// for.
-    pub(super) fn close_to_plant(&self, release: &GardenRelease) -> Option<BTreeSet<String>> {
+    /// Both maps are ordered, so waiting for the last check needs no temporary owned names.
+    pub(super) fn all_close_requested(&self, release: &GardenRelease) -> bool {
         release
             .species
             .keys()
             .filter(|species| release.has_usable_close(species))
-            .all(|species| self.close_of(species).is_some())
-            .then(|| self.close_species())
+            .eq(self.close_species())
     }
 
     /// The close mesh of `species`, if it has been asked for.
@@ -783,36 +777,34 @@ pub(in crate::home) fn installed_plants(folder: &std::path::Path) -> Vec<Install
         .collect()
 }
 
-/// Spawns `release` as `choice` asks under the city root `city`, ranged for a picture `lines` high.
+/// Plants `release` on the city's waiting `root`, ranged for a picture `lines` high.
 /// A mesh not requested is left out. A plant whose leaves let light through takes the sun's shadows
 /// on their backs too, where [`ULTRA_SHADES_LEAF_BACKS`].
 pub(super) fn plant(
     commands: &mut Commands,
-    city: Entity,
+    root: Entity,
     release: &GardenRelease,
     choice: GardenChoice,
     lines: ViewLines,
     species: &GardenSpecies,
     far: &FarGreen,
 ) {
-    let close = species.close_species();
+    let close = species.close_species().cloned().collect();
     let ranging = Ranging::new(release, choice, lines, &close);
-    let root = commands
-        .spawn((
-            Name::new("Gardens"),
-            GardenRoot {
-                choice,
-                ranged_as: ranging.choice,
-                close: close.clone(),
-            },
-            ChildOf(city),
-            Transform::IDENTITY,
-            // Shown once the gardens are fitted into the city (`swap.rs`).
-            Visibility::Hidden,
-        ))
-        .id();
+    let chunks = chunk_plans(release, ranging);
+    commands.entity(root).insert((
+        Name::new("Gardens"),
+        GardenRoot {
+            choice,
+            ranged_as: ranging.choice,
+            close,
+        },
+        Transform::IDENTITY,
+        // Shown once the gardens are fitted into the city (`swap.rs`).
+        Visibility::Hidden,
+    ));
     let meshes = species.for_planting();
-    for chunk in chunk_plans(release, ranging) {
+    for chunk in chunks {
         spawn_chunk(commands, root, chunk, &meshes);
     }
     far.plant(commands, root, release);

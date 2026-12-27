@@ -10,10 +10,10 @@
 //! - **Ultra** is High with more, from a release that has a close tier: the close files are checked
 //!   and loaded when it is chosen, and held until it is left. A species whose close mesh can be had
 //!   draws it where its plants stand large on screen, and Ultra's distances follow the lines of the
-//!   picture drawn (`tiers.rs`). The plants are planted anew once every such mesh is asked for, and
-//!   when one is lost. Light passes through the leaves by the release's shares, with the back of a
-//!   leaf shaded by the sun's shadows. A release without a close tier is planted at Ultra exactly
-//!   as at High.
+//!   picture drawn (`tiers.rs`). Planting waits until every such mesh is asked for. A later load
+//!   failure replants without it. Light passes through the leaves by the release's shares, with
+//!   the back of a leaf shaded by the sun's shadows. A release without a close tier is planted at
+//!   Ultra exactly as at High.
 //! - **A bad close file** refuses nothing, and Low and High never read one. It may have no line
 //!   (`layout.rs`), be missing or differ from it, not load or decode, or not be checked and loaded
 //!   `CLOSE_WAIT_LIMIT_S` after every other file (`swap.rs`). That species loses its close mesh
@@ -248,6 +248,11 @@ struct GardenFolder(Result<PathBuf, GardenError>);
 #[derive(Resource, Clone, Copy, Debug)]
 struct CloseWaitLimit(f32);
 
+/// The city child that holds the file requests open for this choice. It becomes a `GardenRoot`
+/// only when we know which tiers to plant, so a pending check needs no throwaway plant entities.
+#[derive(Component)]
+struct GardenBed(GardenChoice);
+
 /// How far the release check has come. It runs once a launch.
 enum ReleaseCheck {
     NotAsked,
@@ -384,10 +389,11 @@ fn add_planting(app: &mut App) {
                 (ask_for_the_release, finish_the_check)
                     .chain()
                     .run_if(gardens_wanted),
+                uproot_changed_gardens,
                 swap::load_the_close_files
                     .run_if(gardens_standing)
-                    .run_if(ultra_chosen),
-                uproot_changed_gardens,
+                    .run_if(ultra_chosen)
+                    .run_if(not(any_with_component::<GardenRoot>)),
                 read_the_far_files.run_if(gardens_standing),
                 (
                     swap::take_over_the_city.run_if(not(any_with_component::<Superseded>)),
@@ -419,7 +425,7 @@ fn add_planting(app: &mut App) {
                 planting::range_the_plants_anew.run_if(resource_changed::<ViewLines>),
                 swap::refuse_a_broken_shader.run_if(gardens_standing),
                 warming::keep_warm,
-                swap::fit_the_gardens.run_if(any_with_component::<GardenRoot>),
+                swap::fit_the_gardens.run_if(any_with_component::<GardenBed>),
                 swap::tell_the_fit.run_if(any_with_component::<Fitted>),
                 swap::show_the_gardens,
                 // Bevy looks for changed materials after the asset events: a swap made later
@@ -581,7 +587,7 @@ fn drop_the_close_files(
     mut species: ResMut<GardenSpecies>,
     samples: Query<(Entity, &PipelineSample)>,
 ) {
-    if species.close_count() == 0 {
+    if !species.has_close_meshes() {
         return;
     }
     for (sample, _) in samples
@@ -786,23 +792,14 @@ fn refused(error: GardenError) -> ReleaseCheck {
     ReleaseCheck::Refused(error)
 }
 
-/// Takes away gardens planted for another choice than the row's, Off included, or with other close
-/// meshes than are now to be planted (`planting.rs`): what took them away plants them anew in the
-/// same frame.
+/// A change of quality cancels a pending planting as well as replacing a standing one.
 fn uproot_changed_gardens(
     mut commands: Commands,
     row: Res<GardenRow>,
-    state: Res<GardenState>,
-    species: Res<GardenSpecies>,
-    gardens: Query<(Entity, &GardenRoot)>,
+    gardens: Query<(Entity, &GardenBed)>,
 ) {
-    let close = match &state.release {
-        ReleaseCheck::Ready(release) => species.close_to_plant(release),
-        ReleaseCheck::NotAsked | ReleaseCheck::Checking(_) | ReleaseCheck::Refused(_) => None,
-    };
     for (entity, garden) in &gardens {
-        let other_close = close.as_ref().is_some_and(|close| *close != garden.close);
-        if garden.choice != row.0 || other_close {
+        if garden.0 != row.0 {
             commands.entity(entity).despawn();
         }
     }
@@ -836,6 +833,7 @@ struct Planting<'w, 's> {
     far: ResMut<'w, FarGreen>,
     lines: Res<'w, ViewLines>,
     cities: Query<'w, 's, Entity, With<CityRoot>>,
+    beds: Query<'w, 's, Entity, With<GardenBed>>,
 }
 
 /// Plants the checked release under the city root as the row asks, asking first for the species
@@ -852,6 +850,7 @@ fn plant_the_gardens(mut commands: Commands, planting: Planting) {
         mut far,
         lines,
         cities,
+        beds,
     } = planting;
     let (ReleaseCheck::Ready(release), Ok(city)) = (&state.release, cities.single()) else {
         return;
@@ -859,17 +858,23 @@ fn plant_the_gardens(mut commands: Commands, planting: Planting) {
     if row.0.draws_far_shapes() && !far.files_have_answered(&server) {
         return;
     }
-    MeshRequests {
-        release,
-        choice: row.0,
-        clock: &wind.buffer,
-        server: &server,
-        materials: &mut materials,
-        species: &mut species,
+    let bed = beds.single().unwrap_or_else(|_| {
+        MeshRequests {
+            release,
+            choice: row.0,
+            clock: &wind.buffer,
+            server: &server,
+            materials: &mut materials,
+            species: &mut species,
+        }
+        .every_species_meshes();
+        far.ask(release, row.0, &wind.buffer, &server, &mut materials);
+        commands.spawn((GardenBed(row.0), ChildOf(city))).id()
+    });
+    if row.0 == GardenChoice::Ultra && !species.all_close_requested(release) {
+        return;
     }
-    .every_species_meshes();
-    far.ask(release, row.0, &wind.buffer, &server, &mut materials);
-    planting::plant(&mut commands, city, release, row.0, *lines, &species, &far);
+    planting::plant(&mut commands, bed, release, row.0, *lines, &species, &far);
 }
 
 fn adopt_the_surfaces(
