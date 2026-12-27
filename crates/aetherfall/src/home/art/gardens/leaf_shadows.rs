@@ -242,8 +242,17 @@ mod tests {
             &scratch,
             "game.gardens = off\ngame.gfx_leaf_shadows = soft\n",
         );
+        for _ in 0..3 {
+            app.update();
+        }
+        let last_write = |app: &App| {
+            app.world()
+                .resource_ref::<Assets<GardenMaterial>>()
+                .last_changed()
+        };
+        let idle = last_write(&app);
         app.update();
-        app.update();
+        assert_eq!(last_write(&app), idle);
         let wind = WindUniform::new(1.0, BREEZE);
         let plant = app
             .world_mut()

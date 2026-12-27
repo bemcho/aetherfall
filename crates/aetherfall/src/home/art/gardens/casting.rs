@@ -39,7 +39,7 @@ use bevy::{
 };
 
 use super::{
-    active_eyes,
+    ActiveEyes,
     planting::GardenChunk,
     shadow_maps::{ShadowedBy, StandIn, StandInForm},
     warming::{TwinSample, Warmth},
@@ -50,6 +50,7 @@ use super::{
 pub(super) const REACH_M: f32 = 60.0;
 /// The share of the reach over which the plants' limits are spread.
 const SPREAD: f32 = 1.0 / 6.0;
+const NEAREST_LIMIT_M: f32 = REACH_M * (1.0 - SPREAD);
 /// Leave room for rounding when placing a chunk's box and its individual roots in the world.
 const ROOT_MARGIN_M: f32 = 0.02;
 /// How long the sun's shadow maps take to fill, and to empty: the shadow on the ground. It is time
@@ -364,9 +365,8 @@ impl Dresser<'_, '_> {
 /// Where the active cameras stand, and whether one of them has only just opened.
 #[derive(SystemParam)]
 pub(super) struct Sight<'w, 's> {
-    cameras: Query<'w, 's, (&'static Camera, &'static GlobalTransform), With<Camera3d>>,
+    cameras: ActiveEyes<'w, 's>,
     opened: Query<'w, 's, (), (With<Camera3d>, Added<Camera>)>,
-    previous: Local<'s, Vec<Vec3>>,
 }
 
 type ChunkSeen = (
@@ -388,16 +388,16 @@ pub(super) fn cast_only_near_the_camera(
     mut dresser: Dresser,
     time: Res<Time<Real>>,
 ) {
-    let eyes = active_eyes(&sight.cameras);
+    let (eyes, previous) = sight.cameras.sample();
     // A camera that has only just opened has shown nothing that a shadow could pop against.
     let first_look = !sight.opened.is_empty();
-    let same_eyes = !first_look && *sight.previous == eyes;
+    let same_eyes = !first_look && previous == eyes;
     for (chunk, middle, chunk_plants, was_near, planted) in &chunks {
         // Plants are fixed in their chunk. Fades still advance in the second loop.
         if same_eyes && !middle.is_changed() && !chunk_plants.is_changed() && !planted.is_added() {
             continue;
         }
-        let is_near = chunk_is_near(&planted, &middle, &eyes);
+        let is_near = chunk_is_near(&planted, &middle, eyes);
         if !(is_near || was_near) {
             continue;
         }
@@ -413,7 +413,7 @@ pub(super) fn cast_only_near_the_camera(
             if plant.fade.is_some() {
                 continue;
             }
-            let wanted = shadow_wanted(plant.stands.translation(), &eyes);
+            let wanted = shadow_wanted(plant.stands.translation(), eyes);
             if wanted == plant.done() {
                 continue;
             }
@@ -425,14 +425,13 @@ pub(super) fn cast_only_near_the_camera(
         }
     }
     for plant in fading.iter().filter_map(|plant| plants.get(plant).ok()) {
-        let wanted = shadow_wanted(plant.stands.translation(), &eyes);
+        let wanted = shadow_wanted(plant.stands.translation(), eyes);
         if first_look {
             dresser.settle(&plant, wanted);
         } else {
             take_a_step(&plant, wanted, time.delta(), &mut twins, &mut dresser);
         }
     }
-    *sight.previous = eyes;
     twins.forget();
 }
 
@@ -513,8 +512,13 @@ fn shadow_wanted(at: Vec3, eyes: &[Vec3]) -> Duration {
 }
 
 fn casts_a_shadow(at: Vec3, eyes: &[Vec3]) -> bool {
-    let limit_m = limit_m(at);
-    eyes.iter().any(|eye| eye.distance(at) <= limit_m)
+    // Only the last ten metres need the position-dependent sine and remainder. Keep
+    // the same rounded distance and inclusive comparison at each plant's boundary.
+    let nearest = eyes
+        .iter()
+        .map(|eye| eye.distance(at))
+        .fold(f32::INFINITY, f32::min);
+    nearest <= NEAREST_LIMIT_M || (nearest <= REACH_M && nearest <= limit_m(at))
 }
 
 /// How near the camera must be to a plant that stands at `at`. It hangs on the place alone, so all
@@ -552,7 +556,6 @@ mod tests {
         tests::Scratch,
     };
 
-    const NEAREST_LIMIT_M: f32 = REACH_M * (1.0 - SPREAD);
     const FAR_AWAY: Vec3 = Vec3::new(5000.0, 0.0, 0.0);
     /// Half the time the shadow maps take to fill: eight steps of the tag.
     const HALF_THE_MAP: Duration = Duration::from_millis(225);
@@ -788,6 +791,25 @@ mod tests {
         assert_eq!(scene.shown_after(&WAY_IN).last(), Some(&FULL_SHADOW));
         scene.look_from(Vec3::Y * 1721.0);
         assert_eq!(scene.shown_after(&WAY_OUT).last(), Some(&NO_SHADOW));
+    }
+
+    #[test]
+    fn shadow_shortcuts_agree_with_the_exact_cutoff_at_each_boundary() {
+        for i in -512..512 {
+            let at = Vec3::new(i as f32 * 0.37, 0.0, i as f32 * 0.91);
+            let limit = limit_m(at);
+            let far = at + Vec3::Y * (REACH_M + 1.0);
+            assert!(!casts_a_shadow(at, &[]));
+            for boundary in [NEAREST_LIMIT_M, limit, REACH_M] {
+                for distance in [boundary.next_down(), boundary, boundary.next_up()] {
+                    let eye = at + Vec3::Y * distance;
+                    let expected = eye.distance(at) <= limit;
+                    assert_eq!(casts_a_shadow(at, &[eye]), expected);
+                    assert_eq!(casts_a_shadow(at, &[far, eye]), expected);
+                    assert_eq!(casts_a_shadow(at, &[eye, far]), expected);
+                }
+            }
+        }
     }
 
     #[test]

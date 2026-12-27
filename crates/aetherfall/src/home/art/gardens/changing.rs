@@ -22,7 +22,7 @@ use std::{ops::Range, time::Duration};
 
 use bevy::{camera::visibility::VisibilityRange, mesh::MeshTag, prelude::*};
 
-use super::{active_eyes, layout::Tier};
+use super::{ActiveEyes, layout::Tier};
 use crate::GameFlags;
 
 /// How long a plant takes to change its form.
@@ -95,6 +95,12 @@ impl Way {
     }
 
     fn steps(self) -> u32 {
+        if self.done.is_zero() {
+            return 0;
+        }
+        if self.done == CHANGE {
+            return STEPS;
+        }
         let steps = u128::from(STEPS) * self.done.as_micros() / CHANGE.as_micros();
         u32::try_from(steps).unwrap_or(STEPS)
     }
@@ -188,6 +194,11 @@ impl ChangesInTime {
         let Some(way) = self.way else {
             return Way::arrived(heads_for);
         };
+        // A settled near form has no time left to subtract. A settled next form
+        // stays beyond the whole band until the camera crosses back into it.
+        if way.heads_for == heads_for && !way.is_under_way() {
+            return way;
+        }
         let done = match heads_for {
             Form::Near => way.done.saturating_sub(passed),
             Form::Next => (way.done + passed).min(CHANGE),
@@ -237,18 +248,9 @@ fn with_level(tag: u32, level: Option<i32>) -> u32 {
     (tag & SHADOW_BITS) | (level << CHANGE_SHIFT)
 }
 
-/// Where the cameras stood in the last picture, and how many meshes were changing.
-#[derive(Default)]
-pub(super) struct LastPicture {
-    eyes: Vec<Vec3>,
-    changing: usize,
-}
-
-impl LastPicture {
-    fn has_jumped_to(&self, eyes: &[Vec3]) -> bool {
-        let moved_far = |(eye, before): (&Vec3, &Vec3)| eye.distance(*before) > JUMP_M;
-        self.eyes.len() != eyes.len() || eyes.iter().zip(&self.eyes).any(moved_far)
-    }
+fn camera_jumped(eyes: &[Vec3], previous: &[Vec3]) -> bool {
+    let moved_far = |(eye, before): (&Vec3, &Vec3)| eye.distance(*before) > JUMP_M;
+    eyes.len() != previous.len() || eyes.iter().zip(previous).any(moved_far)
 }
 
 type ChangingMesh = (
@@ -263,20 +265,20 @@ type ChangingMesh = (
 /// further. It runs after the shadows, which write their part of the tag alone.
 pub(super) fn change_the_forms(
     mut commands: Commands,
-    cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
+    mut cameras: ActiveEyes,
     chunks: Query<&GlobalTransform>,
     mut meshes: Query<ChangingMesh>,
     time: Res<Time<Real>>,
     flags: Option<Res<GameFlags>>,
-    mut last: Local<LastPicture>,
+    mut was_changing: Local<bool>,
 ) {
-    let eyes = active_eyes(&cameras);
-    let passed = if last.has_jumped_to(&eyes) {
+    let (eyes, previous) = cameras.sample();
+    let passed = if camera_jumped(eyes, previous) {
         CHANGE
     } else {
         time.delta()
     };
-    let mut changing = 0;
+    let mut changing = false;
     for (mesh, chunk, mut plant, mut visibility, tag) in &mut meshes {
         let steps = plant.part.and_then(|part| {
             let stands = chunks.get(chunk.parent()).ok()?;
@@ -288,7 +290,7 @@ pub(super) fn change_the_forms(
             if plant.way != Some(way) {
                 plant.way = Some(way);
             }
-            changing += usize::from(way.is_under_way());
+            changing |= way.is_under_way();
             Some((part.form, way.steps()))
         });
         let level = steps.map_or(0, |(form, steps)| form.level(steps));
@@ -303,10 +305,10 @@ pub(super) fn change_the_forms(
     }
     // A walk waits for this line before it takes a picture.
     let is_told = flags.is_some_and(|flags| flags.0.agent_playtest);
-    if is_told && changing == 0 && last.changing > 0 {
+    if is_told && !changing && *was_changing {
         info!("Plant forms at rest");
     }
-    *last = LastPicture { eyes, changing };
+    *was_changing = changing;
 }
 
 /// Writes the mesh's share into its tag where the tag has another. A tag left with nothing goes.
@@ -439,6 +441,33 @@ mod tests {
 
     const NEAR_ALONE: [Option<i32>; 2] = [Some(0), None];
     const NEXT_ALONE: [Option<i32>; 2] = [None, Some(0)];
+
+    #[test]
+    fn resting_forms_match_the_full_transition_at_both_switches() {
+        let part = part(Form::Near);
+        for form in [Form::Near, Form::Next] {
+            let mut plant = ChangesInTime::new(PLANT_AT, Some(part));
+            let resting = Way::arrived(form);
+            plant.way = Some(resting);
+            for line in [NEAR_TO_M, NEXT_FROM_M, TURNS_BACK_AT_M] {
+                for distance in [line.next_down(), line, line.next_up()] {
+                    let heads_for = part.form_at(distance, Some(form));
+                    let done = match heads_for {
+                        Form::Near => resting.done.saturating_sub(PICTURE),
+                        Form::Next => (resting.done + PICTURE).min(CHANGE),
+                    };
+                    let expected = Way {
+                        heads_for,
+                        done: done.min(part.farthest_done(distance)),
+                    };
+                    let actual = plant.next_way(part, distance, PICTURE);
+                    assert_eq!(actual, expected);
+                    let steps = u128::from(STEPS) * expected.done.as_micros() / CHANGE.as_micros();
+                    assert_eq!(u128::from(actual.steps()), steps);
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_plant_first_looked_at_shows_one_form_at_every_distance() {
