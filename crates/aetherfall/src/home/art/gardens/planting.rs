@@ -556,36 +556,46 @@ pub(super) struct ChunkPlan<'a> {
 }
 
 /// The chunks of `release` as `ranging` draws them, ordered by cell.
+#[cfg(test)]
 pub(super) fn chunk_plans<'r>(
     release: &'r GardenRelease,
     ranging: Ranging<'_>,
 ) -> Vec<ChunkPlan<'r>> {
-    chunk_plans_of(&release.plants, release, ranging)
+    let mut chunks = Vec::new();
+    for_each_chunk(&release.plants, release, ranging, |chunk| {
+        chunks.push(chunk)
+    });
+    chunks
 }
 
-/// The chunks of `plants` of the species of `release`, as `ranging` draws them, ordered by cell.
-pub(super) fn chunk_plans_of<'p>(
+/// Finish one cell before planning the next. Only the small references and shared
+/// ranges need to span the whole planting, not every tier's transform and bounds.
+pub(super) fn for_each_chunk<'p>(
     plants: impl IntoIterator<Item = &'p Plant>,
     release: &GardenRelease,
     ranging: Ranging<'_>,
-) -> Vec<ChunkPlan<'p>> {
+    mut visit: impl FnMut(ChunkPlan<'p>),
+) {
     let mut cells: BTreeMap<(i32, i32), Vec<&Plant>> = BTreeMap::new();
     for plant in plants {
         let cell = cell_of(plant);
         cells.entry((cell.x, cell.y)).or_default().push(plant);
     }
     let mut plans = LevelPlans::new(ranging.choice, ranging.lines);
-    let chunks: Vec<_> = cells
-        .into_iter()
-        .map(|((x, y), plants)| chunk_plan(IVec2::new(x, y), &plants, release, ranging, &mut plans))
-        .collect();
+    let mut meshes = 0;
+    let mut largest = 0;
+    for ((x, y), plants) in cells {
+        let chunk = chunk_plan(IVec2::new(x, y), &plants, release, ranging, &mut plans);
+        meshes += chunk.meshes.len();
+        largest = largest.max(chunk.meshes.len());
+        visit(chunk);
+    }
     info!(
-        "Home garden ranges: planting {} meshes with {} range plans at {} lines",
-        chunks.iter().map(|chunk| chunk.meshes.len()).sum::<usize>(),
+        "Home garden ranges: planting {meshes} meshes with {} range plans at {} lines",
         plans.by_reach.len(),
         ranging.lines.count(),
     );
-    chunks
+    debug!("Home garden ranges: largest chunk planned {largest} meshes");
 }
 
 pub(super) fn cell_of(plant: &Plant) -> IVec2 {
@@ -791,7 +801,12 @@ pub(super) fn plant(
 ) {
     let close = species.close_species().cloned().collect();
     let ranging = Ranging::new(release, choice, lines, &close);
-    let chunks = chunk_plans(release, ranging);
+    let meshes = species.for_planting();
+    // The waiting bed already exists. Queue the chunks while the range plan
+    // borrows the close species, then move that set onto the same root.
+    for_each_chunk(&release.plants, release, ranging, |chunk| {
+        spawn_chunk(commands, root, chunk, &meshes);
+    });
     commands.entity(root).insert((
         Name::new("Gardens"),
         GardenRoot {
@@ -803,10 +818,6 @@ pub(super) fn plant(
         // Shown once the gardens are fitted into the city (`swap.rs`).
         Visibility::Hidden,
     ));
-    let meshes = species.for_planting();
-    for chunk in chunks {
-        spawn_chunk(commands, root, chunk, &meshes);
-    }
     far.plant(commands, root, release);
 }
 
@@ -831,88 +842,100 @@ pub(super) fn spawn_chunk(
             Visibility::Inherited,
         ))
         .id();
-    let mut close = Vec::new();
-    let mut others = Vec::new();
+    let mut close = PlantBatches::new();
+    let mut others = PlantBatches::new();
     for planted in chunk.meshes {
         let Some(meshes) = species.0.get(&(planted.ranged.tier, planted.species)) else {
             continue;
         };
         let form = species.stand_in_form(&planted);
-        let parts = OptionalParts {
-            lit_through: ULTRA_SHADES_LEAF_BACKS && meshes.lets_light_through(),
-            traced: planted.traced,
-            change: planted.change,
-        };
+        let lit = ULTRA_SHADES_LEAF_BACKS && meshes.lets_light_through();
+        let change = planted.change;
+        let traced = planted.traced;
         let bundle = plant_bundle(chunk_entity, planted, meshes);
         match form {
-            Some(form) => close.push((parts, (bundle, form))),
-            None => others.push((parts, bundle)),
+            Some(form) => close.push((bundle, form), change, traced, lit),
+            None => others.push(bundle, change, traced, lit),
         }
     }
-    spawn_plants(commands, close);
-    spawn_plants(commands, others);
+    close.spawn(commands);
+    others.spawn(commands);
     chunk_entity
 }
 
-/// What only some plant meshes spawn with.
-#[derive(Clone, Copy)]
-struct OptionalParts {
-    /// Whether its leaves take the sun's shadows on their backs too.
-    lit_through: bool,
-    traced: Option<TracedShadow>,
-    change: Option<ChangesInTime>,
+/// Each combination is a different Bevy bundle. Put a mesh directly into
+/// its final batch without copying all the meshes through successive partitions.
+struct PlantBatches<B> {
+    changing_traced: LeafBatches<((B, ChangesInTime), TracedShadow)>,
+    changing: LeafBatches<(B, ChangesInTime)>,
+    traced: LeafBatches<(B, TracedShadow)>,
+    plain: LeafBatches<B>,
 }
 
-/// Spawns `plants`, each with the parts it has. A batch is of one set of components, so they are
-/// parted by what they have.
-fn spawn_plants<B: Bundle<Effect: NoBundleEffect>>(
-    commands: &mut Commands,
-    plants: Vec<(OptionalParts, B)>,
-) {
-    let mut changing = Vec::new();
-    let mut others = Vec::new();
-    for (parts, plant) in plants {
-        match parts.change {
-            Some(change) => changing.push((parts, (plant, change))),
-            None => others.push((parts, plant)),
+impl<B: Bundle<Effect: NoBundleEffect>> PlantBatches<B> {
+    fn new() -> Self {
+        Self {
+            changing_traced: LeafBatches::new(),
+            changing: LeafBatches::new(),
+            traced: LeafBatches::new(),
+            plain: LeafBatches::new(),
         }
     }
-    spawn_by_traced_shadow(commands, changing);
-    spawn_by_traced_shadow(commands, others);
-}
 
-/// Spawns `plants`, each with its traced shadow where the release knows it.
-fn spawn_by_traced_shadow<B: Bundle<Effect: NoBundleEffect>>(
-    commands: &mut Commands,
-    plants: Vec<(OptionalParts, B)>,
-) {
-    let mut traced = Vec::new();
-    let mut untraced = Vec::new();
-    for (parts, plant) in plants {
-        match parts.traced {
-            Some(shadow) => traced.push((parts.lit_through, (plant, shadow))),
-            None => untraced.push((parts.lit_through, plant)),
+    fn push(
+        &mut self,
+        mesh: B,
+        change: Option<ChangesInTime>,
+        trace: Option<TracedShadow>,
+        lit: bool,
+    ) {
+        match (change, trace) {
+            (Some(change), Some(trace)) => self.changing_traced.push(((mesh, change), trace), lit),
+            (Some(change), None) => self.changing.push((mesh, change), lit),
+            (None, Some(trace)) => self.traced.push((mesh, trace), lit),
+            (None, None) => self.plain.push(mesh, lit),
         }
     }
-    spawn_by_leaf_light(commands, traced);
-    spawn_by_leaf_light(commands, untraced);
+
+    fn spawn(self, commands: &mut Commands) {
+        // Preserve the original ordering both between and within batches.
+        self.changing_traced.spawn(commands);
+        self.changing.spawn(commands);
+        self.traced.spawn(commands);
+        self.plain.spawn(commands);
+    }
 }
 
-/// Spawns `plants`, each told whether its leaves take the sun's shadows on their backs too.
-fn spawn_by_leaf_light<B: Bundle<Effect: NoBundleEffect>>(
-    commands: &mut Commands,
-    plants: Vec<(bool, B)>,
-) {
-    let (lit_through, opaque): (Vec<_>, Vec<_>) = plants
-        .into_iter()
-        .partition(|(lit_through, _)| *lit_through);
-    let shaded: Vec<_> = lit_through
-        .into_iter()
-        .map(|(_, plant)| (plant, TransmittedShadowReceiver))
-        .collect();
-    commands.spawn_batch(shaded);
-    let opaque: Vec<_> = opaque.into_iter().map(|(_, plant)| plant).collect();
-    commands.spawn_batch(opaque);
+/// Some leaves take the sun's shadows on their backs as well.
+struct LeafBatches<B> {
+    lit: Vec<(B, TransmittedShadowReceiver)>,
+    opaque: Vec<B>,
+}
+
+impl<B: Bundle<Effect: NoBundleEffect>> LeafBatches<B> {
+    fn new() -> Self {
+        Self {
+            lit: Vec::new(),
+            opaque: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, mesh: B, lit: bool) {
+        if lit {
+            self.lit.push((mesh, TransmittedShadowReceiver));
+        } else {
+            self.opaque.push(mesh);
+        }
+    }
+
+    fn spawn(self, commands: &mut Commands) {
+        if !self.lit.is_empty() {
+            commands.spawn_batch(self.lit);
+        }
+        if !self.opaque.is_empty() {
+            commands.spawn_batch(self.opaque);
+        }
+    }
 }
 
 /// What one plant mesh spawns with.
@@ -1056,6 +1079,40 @@ mod tests {
         assert!(species.0.values().all(|meshes| meshes.adopted));
         let worn = &materials.get(&plant).expect("the plant's material").base;
         assert_eq!(worn.specular_transmission.to_bits(), 0.0_f32.to_bits());
+    }
+
+    #[test]
+    fn planting_keeps_the_component_sets_and_child_order_of_every_batch() {
+        #[derive(Component)]
+        struct Number(u8);
+
+        let mut world = World::new();
+        let chunk = world.spawn_empty().id();
+        let mut batches = PlantBatches::new();
+        for id in 0..16 {
+            let change = (id & 4 != 0).then(|| ChangesInTime::new(Vec3::ZERO, None));
+            let trace = (id & 2 != 0).then_some(TracedShadow {
+                length_m: 10.0,
+                to_sun: Vec3A::Y,
+            });
+            batches.push((Number(id), ChildOf(chunk)), change, trace, id & 1 != 0);
+        }
+        batches.spawn(&mut world.commands());
+        world.flush();
+        let children = world.get::<Children>(chunk).unwrap();
+        let mut numbers = Vec::new();
+        for child in children.iter() {
+            let entity = world.entity(child);
+            let id = entity.get::<Number>().unwrap().0;
+            assert_eq!(entity.contains::<ChangesInTime>(), id & 4 != 0);
+            assert_eq!(entity.contains::<TracedShadow>(), id & 2 != 0);
+            assert_eq!(entity.contains::<TransmittedShadowReceiver>(), id & 1 != 0);
+            numbers.push(id);
+        }
+        assert_eq!(
+            numbers,
+            [7, 15, 6, 14, 5, 13, 4, 12, 3, 11, 2, 10, 1, 9, 0, 8]
+        );
     }
 
     #[test]

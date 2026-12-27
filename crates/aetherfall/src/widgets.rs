@@ -1410,7 +1410,9 @@ fn project_anchors(
     else {
         for (.., mut visibility, fan) in &mut anchors {
             visibility.set_if_neq(Visibility::Hidden);
-            if let Some(mut fan) = fan {
+            if let Some(mut fan) = fan
+                && fan.last.is_some()
+            {
                 fan.forget();
             }
         }

@@ -20,7 +20,7 @@ use super::{
     GardenState, ReleaseCheck,
     layout::{GardenRelease, PerTier, Plant, SpeciesBounds},
     plant_the_gardens,
-    planting::{GardenRoot, GardenSpecies, Ranging, chunk_plans_of, spawn_chunk},
+    planting::{GardenRoot, GardenSpecies, Ranging, for_each_chunk, spawn_chunk},
     tiers::ViewLines,
 };
 use crate::{
@@ -101,10 +101,10 @@ fn plant_the_houses(
                 continue;
             }
         };
-        for chunk in chunk_plans_of(&plants, release, ranging) {
+        for_each_chunk(&plants, release, ranging, |chunk| {
             let chunk = spawn_chunk(&mut commands, root, chunk, &meshes);
             commands.entity(chunk).insert(InHouse(*plot));
-        }
+        });
     }
     commands.entity(root).insert(now);
 }
