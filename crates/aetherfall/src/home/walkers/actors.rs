@@ -1,5 +1,5 @@
 //! Detailed residents live below the same roots as the distant, instanced figures. Each is the
-//! model of its own figure, at its own size and in its own clothes. Only the Home clock drives the
+//! model of its own figure, at its own size and in its own clothes. Only the walk clock drives the
 //! poses. Switching detail never resets a stride.
 
 use std::f32::consts::PI;

@@ -13,6 +13,7 @@ use crate::{
         input::{ShelfTool, test_view},
         live_home_app, live_home_app_with, reach_tick,
         tests::stand_the_clock_at,
+        walkers::WalkClock,
         watch::WatchView,
     },
     tests::{Scratch, key, mouse, tap},
@@ -216,6 +217,22 @@ fn pause_settings_and_a_dialog_hold_the_walker() {
             .iter(world)
             .any(|menu| menu.rows.iter().any(|row| row.name == "Leave walk"))
     );
+}
+
+#[test]
+fn the_city_walks_on_beside_the_player_while_the_month_is_paused() {
+    let scratch = Scratch::new("foot-beside");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    let walked_s = |app: &App| app.world().resource::<WalkClock>().0;
+    let before = walked_s(&app);
+    app.update();
+    let after = walked_s(&app);
+    assert_eq!(app.world().resource::<HomeGame>().speed, HomeSpeed::Paused);
+    assert!(after > before);
+    app.insert_resource(SettingsOpen);
+    app.update();
+    assert_eq!(walked_s(&app), after);
 }
 
 #[test]
