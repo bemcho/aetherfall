@@ -5,6 +5,8 @@
 
 #[path = "walkers/apart.rs"]
 mod apart;
+#[path = "life/row.rs"]
+mod row;
 #[path = "life/steps.rs"]
 mod steps;
 #[cfg(test)]
@@ -18,14 +20,18 @@ use std::{collections::BTreeSet, error::Error, f32::consts::TAU, fmt};
 use bevy::prelude::{Component, Resource, warn};
 use serde::Deserialize;
 
-pub use self::steps::{Foot, Gait, HALT_LASTS, SET_OFF_LASTS, TurnClip};
 use self::{
     apart::{
         FIRST_TRIPS_LOOKED_AT, Outing, TRIPS_LOOKED_AT, WAIT_S, WAITS_BEFORE_WARNING,
         companions_contact_s, contact_s,
     },
-    steps::{Itinerary, Stepper, Walk},
+    row::RowWalk,
+    steps::{Itinerary, Stepper},
     track::Track,
+};
+pub use self::{
+    row::{HALT_LASTS, SET_OFF_LASTS},
+    steps::{Foot, Gait, TurnClip},
 };
 use super::figures::{Heights, Kind, ResidentRules};
 use crate::home::{
@@ -1738,10 +1744,8 @@ impl Planner<'_> {
     ) -> Stage {
         let length_m = to_m - from_m;
         let lags = draw.on(Topic::Lag).nth(index as u64);
-        let walks: Vec<Option<Walk>> = itineraries
-            .iter()
-            .enumerate()
-            .map(|(seat, itinerary)| {
+        let rows: Vec<Option<RowWalk>> = (0..slots.len())
+            .map(|seat| {
                 let lag_m = if self.band.companions.len() > 1 {
                     lags.nth(self.lag_number(slots, seat)).unit() * self.town.spacing.lag_m
                 } else {
@@ -1749,27 +1753,24 @@ impl Planner<'_> {
                 };
                 let lag_share = (lag_m / length_m).min(MAX_LAG_SHARE);
                 let pace_m_s = self.band.pace_m_s * (1.0 - lag_share);
-                itinerary.walk_behind(slots[seat].back_m, [from_m, to_m], pace_m_s)
+                self.row_walk(seat, [from_m, to_m], pace_m_s, slots, itineraries)
             })
             .collect();
         let late_s = itineraries
             .iter()
-            .zip(&walks)
-            .filter_map(|(itinerary, walk)| {
-                Some(itinerary.turns_first_s() - walk.as_ref()?.leaves_s)
-            })
+            .zip(&rows)
+            .filter_map(|(itinerary, row)| Some(itinerary.turns_first_s() - row.as_ref()?.leaves_s))
             .fold(0.0, f32::max);
         let arrives_s: Vec<f32> = itineraries
             .iter_mut()
-            .zip(walks)
-            .map(|(itinerary, walk)| {
-                let Some(walk) = walk else {
+            .zip(rows)
+            .map(|(itinerary, row)| {
+                let Some(row) = row else {
                     return starts_s;
                 };
-                let walk = walk.delayed(starts_s + late_s);
-                let stands_s = walk.stands_s;
-                itinerary.walks.push(walk);
-                stands_s
+                let row = row.delayed(starts_s + late_s);
+                itinerary.walk_in(row);
+                row.stands_s
             })
             .collect();
         Stage {
@@ -1779,6 +1780,28 @@ impl Planner<'_> {
             to_m,
             arrives_s,
         }
+    }
+
+    /// How the row of the companion in `seat` goes as the party's front goes over `front_m`, timed
+    /// from when the front would be under way at full pace. None when it does not walk then.
+    fn row_walk(
+        &self,
+        seat: usize,
+        front_m: [f32; 2],
+        pace_m_s: f32,
+        slots: &[Slot],
+        itineraries: &[Itinerary],
+    ) -> Option<RowWalk> {
+        let back_m = slots[seat].back_m;
+        let along_m = itineraries[seat].along_behind(back_m, front_m)?;
+        let is_abreast =
+            |other: usize| self.town.streets.parties_keep_apart && slots[other].back_m == back_m;
+        let strides_m = (0..slots.len())
+            .filter(|&other| other == seat || is_abreast(other))
+            .filter_map(|other| itineraries[other].strides_m(along_m))
+            .reduce(|longest_m, own_m| [0, 1].map(|end| longest_m[end].max(own_m[end])));
+        let waits_s = (along_m[0] + back_m - front_m[0]) / pace_m_s;
+        Some(RowWalk::over(along_m, pace_m_s, strides_m).delayed(waits_s))
     }
 
     /// The number of the draw of a companion's lag: its own, or its row's in rows that are kept.
@@ -2228,10 +2251,10 @@ impl Party {
                 assert_eq!(m.state.activity, Activity::Wait);
                 assert_eq!(m.state.speed_mps, 0.0);
                 assert_eq!(m.state.started_s, arrives);
-                assert_eq!(m.state.ends_s, itinerary.walks[index + 1].leaves_s);
+                assert_eq!(m.state.ends_s, itinerary.walks[index + 1].row.leaves_s);
             }
             // Walks are half-open. As it leaves, the next walk owns the pose.
-            let leaves = itinerary.walks[index + 1].leaves_s;
+            let leaves = itinerary.walks[index + 1].row.leaves_s;
             assert!(leaves >= stage.ends_s);
             let resumed = sample(leaves);
             near(resumed.at, target);

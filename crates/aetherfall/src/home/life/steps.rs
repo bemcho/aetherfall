@@ -4,17 +4,12 @@
 
 use std::f32::consts::{FRAC_PI_2, PI};
 
-use super::{Activity, Pose, track::Track};
+use super::{
+    Activity, Pose,
+    row::{HALT_COVERS, RowWalk, SET_OFF_COVERS, halt_way, set_off_way, share_at},
+    track::Track,
+};
 use crate::home::crowd::Point;
-
-// The steps as the people's `GoL/R` and `StopL/R` clips are drawn, in cycles of the walk: how long
-// each takes, as that many cycles' time at the pace of its seam, and the way it covers.
-pub const SET_OFF_LASTS: f32 = 0.85;
-const SET_OFF_COVERS: f32 = 0.436;
-pub const HALT_LASTS: f32 = 0.80;
-const HALT_COVERS: f32 = 0.30;
-/// A shorter walk has no room for both steps and is walked without them.
-const SHORTEST_STEPPED: f32 = 0.74;
 
 const QUARTER_TURN_S: f32 = 0.9;
 const HALF_TURN_S: f32 = 1.5;
@@ -183,16 +178,6 @@ fn smooth(share: f32) -> f32 {
     share * share * (3.0 - 2.0 * share)
 }
 
-/// The cycles covered once `done` of setting off has passed.
-fn set_off_way(done: f32) -> f32 {
-    SET_OFF_COVERS * smooth(done) + SET_OFF_LASTS * done * done * (done - 1.0)
-}
-
-/// The cycles covered once `done` of halting has passed.
-fn halt_way(done: f32) -> f32 {
-    HALT_LASTS * done * (1.0 - done) * (1.0 - done) + HALT_COVERS * smooth(done)
-}
-
 /// The cycles walked between the two steps: the nearest to `between` that bring the walk to where
 /// a halt can begin.
 fn cycles_between_steps(between: f32) -> f32 {
@@ -216,169 +201,98 @@ impl Stepper {
         };
         Self { cycle_m, first }
     }
+
+    /// How far along the route one cycle of its walk goes at either end of `along_m`.
+    fn strides_m(self, track: &Track, along_m: [f32; 2]) -> [f32; 2] {
+        along_m.map(|along_m| self.cycle_m / track.walked_per_along(along_m))
+    }
 }
 
+/// A person's own steps in the walk of its row.
 #[derive(Clone, Copy, Debug)]
 struct Steps {
-    stepper: Stepper,
-    set_off_s: f32,
-    halt_s: f32,
+    first: Foot,
+    /// Its stride as a share of the row's longest, where it sets off and where it halts.
+    shares: [f32; 2],
+    /// When its first step has ended and when its last one begins, and how far it has walked then.
+    walks_s: [f32; 2],
+    walks_m: [f32; 2],
     /// The cycles of the walk between the steps.
     cycles: f32,
 }
 
-/// A companion's walk through one stage of a trip, from standing to standing. Between its steps it
-/// goes along the route at its stage's pace, so those who walk together are abreast whatever their
-/// steps.
+impl Steps {
+    fn of(stepper: Stepper, track: &Track, row: &RowWalk) -> Self {
+        let own_m = stepper.strides_m(track, row.along_m);
+        let shares = [0, 1].map(|end| (own_m[end] / row.strides_m[end]).min(1.0));
+        let walks_s = [
+            row.leaves_s + row.set_off_s() * share_at(set_off_way, SET_OFF_COVERS * shares[0]),
+            row.stands_s - row.halt_s() * share_at(halt_way, HALT_COVERS * shares[1]),
+        ];
+        let walks_m = walks_s.map(|at_s| track.walked_at(row.along_at(at_s)));
+        Self {
+            first: stepper.first,
+            shares,
+            walks_s,
+            walks_m,
+            cycles: cycles_between_steps((walks_m[1] - walks_m[0]) / stepper.cycle_m),
+        }
+    }
+
+    /// Its gait at `at_s`, when it has walked `walked_m`. Its feet go by the way it covers, so its
+    /// steps are over the sooner, and begin the later, the shorter its stride is in its row.
+    fn gait(&self, row: &RowWalk, at_s: f32, walked_m: f32) -> Gait {
+        let [sets_off_until_s, halts_from_s] = self.walks_s;
+        let halts_from_phase = self.first.set_off_ends_at() + self.cycles;
+        if at_s < sets_off_until_s {
+            let row_done = (at_s - row.leaves_s) / row.set_off_s();
+            Gait::SetsOff {
+                first: self.first,
+                done: share_at(set_off_way, set_off_way(row_done) / self.shares[0]),
+            }
+        } else if at_s >= halts_from_s {
+            let row_left = (row.stands_s - at_s) / row.halt_s();
+            Gait::Halts {
+                first: Foot::halting_from(halts_from_phase),
+                done: 1.0 - share_at(halt_way, halt_way(row_left) / self.shares[1]),
+            }
+        } else {
+            let [from_m, to_m] = self.walks_m;
+            let walked = ((walked_m - from_m) / (to_m - from_m)).clamp(0.0, 1.0);
+            Gait::Walks {
+                cycles: self.first.set_off_ends_at() + self.cycles * walked,
+                for_s: at_s - sets_off_until_s,
+                left_s: halts_from_s - at_s,
+            }
+        }
+    }
+}
+
+/// A companion's walk through one stage of a trip, from standing to standing: on its own way, as far
+/// along the route as its row is.
 #[derive(Debug)]
 pub(super) struct Walk {
-    /// How far it has walked on its own way as it begins and as it ends.
-    way_m: [f32; 2],
-    /// The same as places along the route.
-    along_m: [f32; 2],
-    /// Along the route.
-    pub pace_m_s: f32,
-    /// When it would leave its first place if it were at its full pace at once.
-    paced_from_s: f32,
-    pub leaves_s: f32,
-    pub stands_s: f32,
-    /// None for a dog, and for a walk too short for them.
+    pub row: RowWalk,
+    /// None for a dog, and in a row that takes no steps.
     steps: Option<Steps>,
 }
 
 impl Walk {
-    /// The walk over `along_m` of the route on `track`, timed as if it were at full pace at 0.
-    pub fn over(track: &Track, along_m: [f32; 2], pace_m_s: f32, stepper: Option<Stepper>) -> Self {
-        let way_m = along_m.map(|along_m| track.walked_at(along_m));
-        let unstepped = Self {
-            way_m,
-            along_m,
-            pace_m_s,
-            paced_from_s: 0.0,
-            leaves_s: 0.0,
-            stands_s: (along_m[1] - along_m[0]) / pace_m_s,
-            steps: None,
-        };
-        let Some(stepper) = stepper else {
-            return unstepped;
-        };
-        if way_m[1] - way_m[0] < SHORTEST_STEPPED * stepper.cycle_m {
-            return unstepped;
-        }
-        let seams_m = unstepped.seams_m(stepper);
-        let ground_m_s = |walked_m: f32| pace_m_s * track.walked_per_along(walked_m);
-        let set_off_s = SET_OFF_LASTS * stepper.cycle_m / ground_m_s(seams_m[0]);
-        let halt_s = HALT_LASTS * stepper.cycle_m / ground_m_s(seams_m[1]);
-        let paced_s = seams_m.map(|seam_m| (track.along_at(seam_m) - along_m[0]) / pace_m_s);
-        let between = (seams_m[1] - seams_m[0]) / stepper.cycle_m;
-        Self {
-            leaves_s: paced_s[0] - set_off_s,
-            stands_s: paced_s[1] + halt_s,
-            steps: Some(Steps {
-                stepper,
-                set_off_s,
-                halt_s,
-                cycles: cycles_between_steps(between),
-            }),
-            ..unstepped
-        }
-    }
-
-    /// Where on its way its first step ends and its last one begins.
-    fn seams_m(&self, stepper: Stepper) -> [f32; 2] {
-        [
-            self.way_m[0] + SET_OFF_COVERS * stepper.cycle_m,
-            self.way_m[1] - HALT_COVERS * stepper.cycle_m,
-        ]
-    }
-
-    pub fn delayed(self, by_s: f32) -> Self {
-        Self {
-            paced_from_s: self.paced_from_s + by_s,
-            leaves_s: self.leaves_s + by_s,
-            stands_s: self.stands_s + by_s,
-            ..self
-        }
-    }
-
-    /// How much sooner it leaves than a walk without a first step would.
-    #[cfg(test)]
-    pub fn head_start_s(&self) -> f32 {
-        self.paced_from_s - self.leaves_s
+    pub fn of(track: &Track, row: RowWalk, stepper: Option<Stepper>) -> Self {
+        let steps = stepper
+            .filter(|_| row.has_steps())
+            .map(|stepper| Steps::of(stepper, track, &row));
+        Self { row, steps }
     }
 
     /// How far it has walked at `at_s`, from when it leaves until it stands, and its gait there.
     pub(super) fn at(&self, track: &Track, at_s: f32) -> (f32, Gait) {
-        let paced_m = || {
-            let along_m = self.along_m[0] + self.pace_m_s * (at_s - self.paced_from_s);
-            track.walked_at(along_m.clamp(self.along_m[0], self.along_m[1]))
-        };
-        let Some(steps) = self.steps else {
-            return (paced_m(), Gait::Follows);
-        };
-        let Stepper { cycle_m, first } = steps.stepper;
-        let sets_off_until_s = self.leaves_s + steps.set_off_s;
-        let halts_from_s = self.stands_s - steps.halt_s;
-        let halts_from_phase = first.set_off_ends_at() + steps.cycles;
-        if at_s < sets_off_until_s {
-            let done = (at_s - self.leaves_s) / steps.set_off_s;
-            let walked_m = self.way_m[0] + cycle_m * set_off_way(done);
-            (walked_m, Gait::SetsOff { first, done })
-        } else if at_s >= halts_from_s {
-            let done = (at_s - halts_from_s) / steps.halt_s;
-            let walked_m = self.way_m[1] - cycle_m * (HALT_COVERS - halt_way(done));
-            let first = Foot::halting_from(halts_from_phase);
-            (walked_m, Gait::Halts { first, done })
-        } else {
-            let walked_m = paced_m();
-            let [from_m, to_m] = self.seams_m(steps.stepper);
-            let walks = Gait::Walks {
-                cycles: first.set_off_ends_at()
-                    + steps.cycles * (walked_m - from_m) / (to_m - from_m),
-                for_s: at_s - sets_off_until_s,
-                left_s: halts_from_s - at_s,
-            };
-            (walked_m, walks)
-        }
+        let walked_m = track.walked_at(self.row.along_at(at_s));
+        let gait = self
+            .steps
+            .map_or(Gait::Follows, |steps| steps.gait(&self.row, at_s, walked_m));
+        (walked_m, gait)
     }
-
-    /// When it is `along_m` along the route.
-    #[cfg(test)]
-    fn reaches_s(&self, track: &Track, along_m: f32) -> f32 {
-        let paced_s = self.paced_from_s + (along_m - self.along_m[0]) / self.pace_m_s;
-        let Some(steps) = self.steps else {
-            return paced_s;
-        };
-        let cycle_m = steps.stepper.cycle_m;
-        let walked_m = track.walked_at(along_m);
-        let [from_m, to_m] = self.seams_m(steps.stepper);
-        if walked_m < from_m {
-            let covered = (walked_m - self.way_m[0]) / cycle_m;
-            self.leaves_s + steps.set_off_s * done_at(set_off_way, covered)
-        } else if walked_m > to_m {
-            let covered = HALT_COVERS - (self.way_m[1] - walked_m) / cycle_m;
-            self.stands_s - steps.halt_s * (1.0 - done_at(halt_way, covered))
-        } else {
-            paced_s
-        }
-    }
-}
-
-/// How much of a step has passed once it has covered `cycles`, found by halving, as its way only
-/// grows.
-#[cfg(test)]
-fn done_at(way: fn(f32) -> f32, cycles: f32) -> f32 {
-    const HALVINGS: u8 = 24;
-    let (mut low, mut high) = (0.0_f32, 1.0_f32);
-    for _ in 0..HALVINGS {
-        let middle = low.midpoint(high);
-        if way(middle) < cycles {
-            low = middle;
-        } else {
-            high = middle;
-        }
-    }
-    high
 }
 
 /// One companion's trip: its own way, its walks on it between the party's waits, and the turns at
@@ -424,24 +338,25 @@ impl Itinerary {
         }
     }
 
-    pub fn walk_over(&self, along_m: [f32; 2], pace_m_s: f32) -> Walk {
-        Walk::over(&self.track, along_m, pace_m_s, self.stepper)
-    }
-
-    /// Its walk `back_m` behind a front that goes from `from_m` to `to_m` along the route and is at
-    /// `from_m` at 0. None when all of that lies before or past its own way.
-    pub fn walk_behind(
-        &self,
-        back_m: f32,
-        [from_m, to_m]: [f32; 2],
-        pace_m_s: f32,
-    ) -> Option<Walk> {
+    /// The stretch of the route it walks `back_m` behind a front that goes from `from_m` to `to_m`.
+    /// None when all of that lies before or past its own way.
+    pub fn along_behind(&self, back_m: f32, [from_m, to_m]: [f32; 2]) -> Option<[f32; 2]> {
         let along_m = [
             (from_m - back_m).max(self.track.leaves_seat_m()),
             (to_m - back_m).min(self.track.seated_m()),
         ];
-        let waits_s = (along_m[0] + back_m - from_m) / pace_m_s;
-        (along_m[0] < along_m[1]).then(|| self.walk_over(along_m, pace_m_s).delayed(waits_s))
+        (along_m[0] < along_m[1]).then_some(along_m)
+    }
+
+    /// How far along the route one cycle of its walk goes at either end of `along_m`. None for a
+    /// dog.
+    pub fn strides_m(&self, along_m: [f32; 2]) -> Option<[f32; 2]> {
+        Some(self.stepper?.strides_m(&self.track, along_m))
+    }
+
+    /// Its next walk, in `row`.
+    pub fn walk_in(&mut self, row: RowWalk) {
+        self.walks.push(Walk::of(&self.track, row, self.stepper));
     }
 
     /// How long it turns before the walk that it takes next: only its first begins with a turn.
@@ -455,21 +370,23 @@ impl Itinerary {
 
     /// When it leaves its place.
     pub fn leaves_s(&self) -> f32 {
-        self.walks.first().map_or(0.0, |walk| walk.leaves_s)
+        self.walks.first().map_or(0.0, |walk| walk.row.leaves_s)
     }
 
     /// When it stands at its place at the next stop.
     pub fn seated_s(&self) -> f32 {
-        self.walks.last().map_or(0.0, |walk| walk.stands_s)
+        self.walks.last().map_or(0.0, |walk| walk.row.stands_s)
     }
 
     /// When it is `along_m` along the route.
     #[cfg(test)]
     pub fn reaches_s(&self, along_m: f32) -> f32 {
-        let index = self.walks.partition_point(|walk| walk.along_m[1] < along_m);
+        let index = self
+            .walks
+            .partition_point(|walk| walk.row.along_m[1] < along_m);
         // The last walk, should rounding leave `along_m` a hair past its end.
         let walk = &self.walks[index.min(self.walks.len() - 1)];
-        walk.reaches_s(&self.track, along_m)
+        walk.row.reaches_s(along_m)
     }
 
     /// The gait its figure is told when a person's would be `gait`.
@@ -483,10 +400,10 @@ impl Itinerary {
 
     /// Where it is and what it does at `at_s`, before its party has gathered at `closed_s`.
     pub(super) fn under_way(&self, at_s: f32, closed_s: f32) -> Pose {
-        let begun = self.walks.partition_point(|walk| walk.leaves_s <= at_s);
+        let begun = self.walks.partition_point(|walk| walk.row.leaves_s <= at_s);
         let pose = match begun.checked_sub(1).map(|index| &self.walks[index]) {
             None => self.before_leaving(at_s),
-            Some(walk) if at_s < walk.stands_s => self.walking(walk, at_s),
+            Some(walk) if at_s < walk.row.stands_s => self.walking(walk, at_s),
             Some(walk) => match self.walks.get(begun) {
                 Some(resumes) => self.waiting_on_the_way(walk, resumes, at_s),
                 None => self.arrived(at_s, closed_s),
@@ -523,26 +440,26 @@ impl Itinerary {
             at: self.track.place_at(walked_m),
             facing: self.track.swung_heading_at(walked_m, self.swing_m),
             activity: Activity::Walk,
-            speed_m_s: walk.pace_m_s,
-            starts_s: walk.leaves_s,
-            ends_s: walk.stands_s,
+            speed_m_s: walk.row.pace_m_s,
+            starts_s: walk.row.leaves_s,
+            ends_s: walk.row.stands_s,
             gait,
         }
     }
 
     /// Before a junction, until the party goes on.
     fn waiting_on_the_way(&self, walked: &Walk, resumes: &Walk, at_s: f32) -> Pose {
-        let walked_m = walked.way_m[1];
+        let walked_m = self.track.walked_at(walked.row.along_m[1]);
         Pose {
             at: self.track.place_at(walked_m),
             facing: self.track.swung_heading_at(walked_m, self.swing_m),
             activity: Activity::Wait,
             speed_m_s: 0.0,
-            starts_s: walked.stands_s,
-            ends_s: resumes.leaves_s,
+            starts_s: walked.row.stands_s,
+            ends_s: resumes.row.leaves_s,
             gait: Gait::Stands {
-                for_s: at_s - walked.stands_s,
-                left_s: resumes.leaves_s - at_s,
+                for_s: at_s - walked.row.stands_s,
+                left_s: resumes.row.leaves_s - at_s,
             },
         }
     }

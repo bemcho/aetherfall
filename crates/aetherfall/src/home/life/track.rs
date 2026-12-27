@@ -129,20 +129,14 @@ impl Track {
         from.walked_m + (to.walked_m - from.walked_m) * share
     }
 
-    pub fn along_at(&self, walked_m: f32) -> f32 {
-        let (leg, share) = self.leg_at_walked(walked_m);
-        let [from, to] = [self.knots[leg], self.knots[leg + 1]];
-        from.along_m + (to.along_m - from.along_m) * share
-    }
-
     pub fn place_at(&self, walked_m: f32) -> Point {
         let (leg, share) = self.leg_at_walked(walked_m);
         between(self.knots[leg].at, self.knots[leg + 1].at, share)
     }
 
-    /// The metres walked for each metre along the route at `walked_m`.
-    pub fn walked_per_along(&self, walked_m: f32) -> f32 {
-        let (leg, _) = self.leg_at_walked(walked_m);
+    /// The metres walked for each metre along the route at `along_m`.
+    pub fn walked_per_along(&self, along_m: f32) -> f32 {
+        let (leg, _) = self.leg_by(along_m, |knot| knot.along_m);
         let [from, to] = [self.knots[leg], self.knots[leg + 1]];
         let along_m = to.along_m - from.along_m;
         if along_m > f32::EPSILON {
