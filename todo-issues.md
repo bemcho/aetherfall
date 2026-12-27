@@ -1,16 +1,5 @@
 # Open issues
 
-## Far-shape tests can lose their fixture during Ultra planting
-
-During the camera optimization audit on 2026-12-27, gate
-`e7bfba136ccc4f4e99afc73255bd4a1b` found zero far shapes instead of two in
-`a_far_shape_stands_in_its_box_from_its_distance_on_without_shadow_or_tag`.
-In `crates/aetherfall/src/home/art/gardens/tests.rs`, `gardens_with_far_shapes`
-waits for a planted root before supplying the mock assets. Their handles can
-be requested several updates earlier while the files are checked. Deliver
-each requested mesh, surface and replacement before advancing the next frame,
-and check that the fixture fitted all the way through Ultra.
-
 ## B035 marker checker accepts unreadable badges
 
 During branch recovery on 2026-12-16, the review of `1fa87fa` showed that

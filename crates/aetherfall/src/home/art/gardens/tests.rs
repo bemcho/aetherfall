@@ -2518,9 +2518,19 @@ fn gardens_with_far_shapes(scratch: &Scratch, quality: &str) -> App {
     let mut app = gardens_app_with(scratch, folder, &[(GARDENS_SETTING, quality)], |app| {
         app.init_asset::<Gltf>();
     });
-    run_until(&mut app, "the planting", |app| count::<GardenRoot>(app) > 0);
-    hand_over_the_far_glow(&mut app);
-    dress_the_gardens(&mut app);
+    // Requests can precede planting while the far files or Ultra checks are pending. Supply
+    // each asset before the next update can report its missing loader. Give glow first.
+    run_until(&mut app, "the planting", |app| {
+        hand_over_the_far_glow(app);
+        hand_over_the_files(app);
+        count::<GardenRoot>(app) > 0
+    });
+    warm_the_pipelines(&mut app);
+    assert_eq!(count::<Fitted>(&mut app), 1, "{quality}: fitted");
+    if quality == "ultra" {
+        let species = app.world().resource::<GardenSpecies>();
+        assert!(species.close_of(fixtures::CLOSE_SPECIES).is_some());
+    }
     app
 }
 
@@ -2563,7 +2573,6 @@ fn far_shapes_stand_at_high_and_ultra_and_not_at_low() {
         let scratch = Scratch::new(&format!("gardens-far-{quality}"));
         let mut app = gardens_with_far_shapes(&scratch, quality);
         assert_eq!(count::<FarGroup>(&mut app), expected, "{quality}");
-        assert_eq!(count::<Fitted>(&mut app), 1, "{quality}: fitted");
     }
 }
 
