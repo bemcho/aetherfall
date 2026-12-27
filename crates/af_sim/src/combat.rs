@@ -44,6 +44,29 @@ pub(crate) fn effective_range(unit: &UnitDef) -> Len {
     metres(i64::from(unit.weapon.range_m.min(unit.sight_m)))
 }
 
+fn in_weapon_range(unit: &UnitDef, distance_squared: i64) -> bool {
+    let minimum = metres(i64::from(unit.weapon.min_range_m));
+    distance_squared >= minimum.pow(2) && distance_squared <= effective_range(unit).pow(2)
+}
+
+/// Return the distance used to rank eligible enemies. The effective range already
+/// includes the shooter's sight, so one distance covers both tests in the same space.
+fn squad_shot_distance_squared(
+    state: &MatchState,
+    data: &GameData,
+    shooter: &Squad,
+    enemy: &Squad,
+) -> Option<i64> {
+    if enemy.hp <= 0
+        || enemy.seat == shooter.seat
+        || !vision::same_space(&shooter.place, &enemy.place)
+    {
+        return None;
+    }
+    let distance = world_pos(state, data, shooter).dist2(world_pos(state, data, enemy));
+    in_weapon_range(data.unit(shooter.unit), distance).then_some(distance)
+}
+
 pub(crate) fn can_engage(
     state: &MatchState,
     data: &GameData,
@@ -52,16 +75,9 @@ pub(crate) fn can_engage(
 ) -> bool {
     let distance = match target {
         Target::Squad(id) => {
-            let Some(enemy) = state.squads.get(&id) else {
-                return false;
-            };
-            if enemy.hp <= 0
-                || enemy.seat == shooter.seat
-                || !vision::squad_sees(state, data, shooter, enemy)
-            {
-                return false;
-            }
-            world_pos(state, data, shooter).dist2(world_pos(state, data, enemy))
+            return state.squads.get(&id).is_some_and(|enemy| {
+                squad_shot_distance_squared(state, data, shooter, enemy).is_some()
+            });
         }
         Target::Pylon(id) => {
             if !matches!(
@@ -91,9 +107,7 @@ pub(crate) fn can_engage(
         }
         _ => return false,
     };
-    let unit = data.unit(shooter.unit);
-    let minimum = metres(i64::from(unit.weapon.min_range_m));
-    distance >= minimum.pow(2) && distance <= effective_range(unit).pow(2)
+    in_weapon_range(data.unit(shooter.unit), distance)
 }
 
 pub fn hit_damage(
@@ -149,17 +163,14 @@ fn volley_damage(
     squad: &Squad,
     unit: &UnitDef,
     target: Target,
+    cover: Cover,
 ) -> MilliHp {
-    let (armour, value, cover) = match target {
+    let (armour, value) = match target {
         Target::Squad(id) => {
             let defender = &state.squads[&id];
-            (
-                ArmourType::Infantry,
-                data.unit(defender.unit).armour,
-                cover_of(state, data, defender),
-            )
+            (ArmourType::Infantry, data.unit(defender.unit).armour)
         }
-        Target::Pylon(_) => (ArmourType::Structure, 0, Cover::None),
+        Target::Pylon(_) => (ArmourType::Structure, 0),
         _ => unreachable!("can_engage only accepts squads and pylons"),
     };
     let hit = hit_damage(&data.balance.combat, &unit.weapon, armour, value, cover);
@@ -170,11 +181,10 @@ fn volley_damage(
 pub(crate) fn fire(state: &mut MatchState, data: &GameData, events: &mut Vec<SimEvent>) {
     let full = i64::from(data.balance.combat.accumulator_full);
     let suppression = &data.balance.suppression;
-    let ids: Vec<_> = state.squads.keys().copied().collect();
+    let mut accumulators = Vec::with_capacity(state.squads.len());
     let mut volleys = Vec::new();
-    let mut suppression_gains = std::collections::BTreeMap::<crate::SquadId, MilliHp>::new();
-    for id in ids {
-        let squad = &state.squads[&id];
+    let mut suppression_gains = std::collections::BTreeMap::new();
+    for (&id, squad) in &state.squads {
         let unit = data.unit(squad.unit);
         let rate = fire_rate_now(unit, squad.pinned(suppression), suppression);
         let filled = i64::from(squad.accumulator) + i64::from(rate);
@@ -184,28 +194,32 @@ pub(crate) fn fire(state: &mut MatchState, data: &GameData, events: &mut Vec<Sim
             .flatten()
             .filter(|_| still_seconds >= unit.weapon.set_s)
             .filter(|&target| can_engage(state, data, squad, target));
-        if let Some(Target::Squad(defender)) = firing {
-            *suppression_gains.entry(defender).or_default() += suppression_gain(
-                &data.balance.combat,
-                &unit.weapon,
-                cover_of(state, data, &state.squads[&defender]),
-            );
-        }
+        // Positions do not change during the volley. Every shooter sees the
+        // same cover at a defender, for both suppression and damage.
+        let cover = if let Some(Target::Squad(defender)) = firing {
+            let (cover, gain) = suppression_gains
+                .entry(defender)
+                .or_insert_with(|| (cover_of(state, data, &state.squads[&defender]), 0));
+            *gain += suppression_gain(&data.balance.combat, &unit.weapon, *cover);
+            *cover
+        } else {
+            Cover::None
+        };
         let accumulator = if let Some(target) = firing.filter(|_| filled >= full) {
-            let damage = volley_damage(state, data, squad, unit, target);
+            let damage = volley_damage(state, data, squad, unit, target, cover);
             volleys.push((id, squad.seat, target, damage));
             filled - full
         } else {
             filled.min(full)
         };
-        state
-            .squads
-            .get_mut(&id)
-            .expect("existing shooter")
-            .accumulator = i32::try_from(accumulator).expect("combat accumulator fits in i32");
+        accumulators.push(i32::try_from(accumulator).expect("combat accumulator fits in i32"));
     }
 
-    for (defender, gain) in suppression_gains {
+    // Both passes use squad ID order. No hit or removal has taken place yet.
+    for (squad, charge) in state.squads.values_mut().zip(accumulators) {
+        squad.accumulator = charge;
+    }
+    for (defender, (_, gain)) in suppression_gains {
         let squad = state.squads.get_mut(&defender).expect("engaged squad");
         squad.suppression = (squad.suppression + gain).min(hp(i64::from(suppression.max)));
         squad.last_fired_on = state.tick;
@@ -454,6 +468,41 @@ mod tests {
 
     fn target(sim: &Sim, id: SquadId) -> Option<Target> {
         sim.squad(id).unwrap().target
+    }
+
+    #[test]
+    fn ranking_and_firing_agree_with_sight_at_both_weapon_limits() {
+        for name in ["Bulwark Squad", "Siege Mortar Team"] {
+            let (sim, ids) = encounter(name, &[(30, 37)]);
+            let shooter = sim.squad(ids[0]).unwrap();
+            let mut enemy = sim.squad(ids[1]).unwrap().clone();
+            let unit = sim.data().unit(shooter.unit);
+            let minimum = metres(i64::from(unit.weapon.min_range_m));
+            let maximum = metres(i64::from(unit.weapon.range_m));
+            let sight = metres(i64::from(unit.sight_m));
+            let Place::Ground { island, layer, pos } = shooter.place else {
+                unreachable!()
+            };
+            for limit in [minimum, maximum, sight] {
+                for offset in [limit - 1, limit, limit + 1] {
+                    enemy.place = Place::Ground {
+                        island,
+                        layer,
+                        pos: crate::Pos2 {
+                            x: pos.x + offset,
+                            ..pos
+                        },
+                    };
+                    let visible = vision::squad_sees(&sim.state, sim.data(), shooter, &enemy);
+                    let in_range = (minimum.pow(2)..=maximum.pow(2)).contains(&offset.pow(2));
+                    assert_eq!(
+                        squad_shot_distance_squared(&sim.state, sim.data(), shooter, &enemy),
+                        (visible && in_range).then_some(offset.pow(2)),
+                        "{name} at {offset}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
