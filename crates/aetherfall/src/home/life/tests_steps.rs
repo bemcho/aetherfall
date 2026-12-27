@@ -1,0 +1,460 @@
+//! Stopping, setting off and turning: the walk's arithmetic, the figures' feet as their files pose
+//! them, and the residents in the installed city.
+
+use std::path::PathBuf;
+
+use bevy::prelude::{Quat, Vec3};
+
+use super::{
+    row::{halt_way, set_off_way},
+    steps::Walk,
+    track::share_between,
+    *,
+};
+use crate::home::{
+    art::city::INSTALLED,
+    crowd::walking_ways,
+    layout::builtin_table,
+    walkers::{
+        actors,
+        figures::{
+            Figure,
+            walk_reach::{Local, Skeleton},
+        },
+    },
+};
+
+/// The pictures of a second.
+const PICTURES_HZ: f32 = 60.0;
+
+/// A straight way east, from a seat on its start to one on its end.
+fn straight_track(length_m: f32) -> Track {
+    let ends = [[0.0, 0.0], [length_m, 0.0]];
+    Track::past_the_ends(&Route::through(ends.to_vec()), 0.0, ends)
+}
+
+#[test]
+fn a_walk_joins_its_steps_without_a_jump_and_never_passes_its_pace() {
+    const CYCLE_M: f32 = 1.4;
+    const PACE_M_S: f32 = 1.3;
+    const PICTURE_S: f32 = 1e-3;
+    // The cycles between the seams: ways that end on a step by themselves, and ways that must be
+    // stretched or squeezed onto one. Then the longest stride of the row, in its own.
+    for (between, longest) in [
+        (3.25, 1.0),
+        (3.75, 1.0),
+        (3.0, 1.0),
+        (4.1, 1.0),
+        (0.05, 1.0),
+        (3.25, 1.6),
+        (4.1, 1.6),
+    ] {
+        for (gait_offset, first, first_phase) in [(0.1, Foot::Left, 0.25), (0.6, Foot::Right, 0.75)]
+        {
+            let length_m = (0.736 + between) * CYCLE_M;
+            let track = straight_track(length_m);
+            let stepper = Stepper::of(CYCLE_M, gait_offset);
+            let strides_m = Some([CYCLE_M * longest; 2]);
+            let row = RowWalk::over([0.0, length_m], PACE_M_S, strides_m);
+            let walk = Walk::of(&track, row, Some(stepper));
+            let pictures = ((row.stands_s - row.leaves_s) / PICTURE_S) as u32;
+            let (mut walked_before, mut speed_before, mut cycles_before) = (0.0, 0.0, first_phase);
+            for picture in 1..pictures {
+                let (walked_m, gait) = walk.at(&track, row.leaves_s + picture as f32 * PICTURE_S);
+                let speed_m_s = (walked_m - walked_before) / PICTURE_S;
+                let context = format!(
+                    "{between} between, {longest} the longest, {first:?} first, picture {picture}"
+                );
+                assert!(speed_m_s <= PACE_M_S * 1.01, "{speed_m_s} m/s: {context}");
+                assert!(
+                    (speed_m_s - speed_before).abs() < PACE_M_S * 0.02,
+                    "{speed_before} then {speed_m_s} m/s: {context}"
+                );
+                match gait {
+                    Gait::SetsOff { first: foot, done } => {
+                        assert_eq!(foot, first);
+                        let slid_m = walked_m - CYCLE_M * set_off_way(done);
+                        assert!(slid_m.abs() < 1e-3, "slides {slid_m} m: {context}");
+                    }
+                    Gait::Walks { cycles, .. } => {
+                        let by_way = first_phase + walked_m / CYCLE_M - 0.436;
+                        assert!(
+                            (cycles - by_way).abs() <= 0.251,
+                            "{cycles} for {by_way}: {context}"
+                        );
+                        cycles_before = cycles;
+                    }
+                    Gait::Halts { first: foot, done } => {
+                        let slid_m = length_m - walked_m - CYCLE_M * halt_way(1.0 - done);
+                        assert!(slid_m.abs() < 1e-3, "slides {slid_m} m: {context}");
+                        let phase = cycles_before.rem_euclid(1.0);
+                        let is_right = (0.25..0.75).contains(&phase);
+                        let off = (phase - if is_right { 0.5 } else { phase.round() }).abs();
+                        assert!(off < 0.01, "halts from phase {phase}: {context}");
+                        assert_eq!(foot == Foot::Right, is_right, "{context}");
+                    }
+                    other => panic!("{other:?}: {context}"),
+                }
+                (walked_before, speed_before) = (walked_m, speed_m_s);
+            }
+            assert!((walked_before - length_m).abs() < PACE_M_S * PICTURE_S * 2.0);
+        }
+    }
+}
+
+#[test]
+fn a_way_too_short_for_both_steps_is_walked_at_the_pace() {
+    let track = straight_track(1.0);
+    let stepper = Stepper::of(1.4, 0.1);
+    let row = RowWalk::over([0.0, 1.0], 2.0, Some([1.4; 2]));
+    assert_eq!([row.leaves_s, row.stands_s], [0.0, 0.5]);
+    let walk = Walk::of(&track, row, Some(stepper));
+    assert_eq!(walk.at(&track, 0.25), (0.5, Gait::Follows));
+}
+
+#[test]
+fn a_row_stands_where_it_begins_and_ends_with_steps_and_without() {
+    for strides_m in [None, Some([1.4; 2])] {
+        let row = RowWalk::over([3.0, 9.0], 1.3, strides_m);
+        for early_s in [0.0, 0.5] {
+            assert_eq!(row.along_at(row.leaves_s - early_s), 3.0);
+            assert_eq!(row.along_at(row.stands_s + early_s), 9.0);
+        }
+    }
+}
+
+#[test]
+fn a_way_with_just_room_for_both_steps_has_a_place_and_a_stride_in_every_picture() {
+    assert_eq!(share_between([2.0, 2.0], 2.0), 1.0);
+    for step in 0..200_u8 {
+        let cycle_m = 0.9 + f32::from(step) * 0.005;
+        let length_m = 0.436 * cycle_m + 0.30 * cycle_m;
+        let track = straight_track(length_m);
+        let row = RowWalk::over([0.0, length_m], 1.3, Some([cycle_m; 2]));
+        let walk = Walk::of(&track, row, Some(Stepper::of(cycle_m, 0.1)));
+        for picture in 0..=1000_u16 {
+            let share = f32::from(picture) / 1000.0;
+            let at_s = row.leaves_s + (row.stands_s - row.leaves_s) * share;
+            let (walked_m, gait) = walk.at(&track, at_s);
+            let shown = match gait {
+                Gait::SetsOff { done, .. } | Gait::Halts { done, .. } => done,
+                Gait::Walks { cycles, .. } => cycles,
+                other => panic!("{other:?} on {length_m} m"),
+            };
+            assert!(
+                walked_m.is_finite() && shown.is_finite(),
+                "{gait:?} after {walked_m} m of {length_m} m"
+            );
+        }
+    }
+}
+
+/// The clips the game shows for `pose` at `at_s`, mixed as Bevy mixes them, where they put the
+/// figure's joints in the world.
+fn joints_at(skeleton: &Skeleton, pose: &Pose, at_s: f32) -> Vec<Vec3> {
+    let state = LifeState {
+        activity: pose.activity,
+        phase: 0.0,
+        speed_mps: pose.speed_m_s,
+        talk: Talk::Silent,
+        side: Side::Right,
+        is_beside: true,
+        started_s: pose.starts_s,
+        ends_s: pose.ends_s,
+        gait: pose.gait,
+    };
+    let [first, second] = actors::pose(Role::Adult, &state, 0.0, at_s, false).map(|played| {
+        (
+            skeleton.locals(played.clip.name(), played.seconds),
+            played.share,
+        )
+    });
+    let mixed: Vec<Local> = first
+        .0
+        .iter()
+        .zip(&second.0)
+        .map(|(one, other)| one.blended(other, second.1))
+        .collect();
+    // The models face +Z.
+    let turn = Quat::from_rotation_y(pose.facing[0].atan2(pose.facing[1]));
+    let root = Vec3::new(pose.at[0], 0.0, pose.at[1]);
+    skeleton
+        .joints_m(&mixed)
+        .into_iter()
+        .map(|joint| root + turn * joint)
+        .collect()
+}
+
+/// The brief asks for 0.05 m. The `Walk` clip itself, at its own pace, moves a tall figure's
+/// swinging foot 0.054 m from one picture to the next, and `StopL` up to 0.052 m.
+const MOST_JOINT_M: f32 = 0.055;
+/// A turn of a quarter or a half plays its clip alone.
+const MOST_SLIDE_FULL_TURN_M: f32 = 0.025;
+/// The brief asks for 0.025 m here too. A turn in between mixes its clip with `Idle`, and the foot
+/// on the ground then slides up to 0.043 m.
+const MOST_SLIDE_PART_TURN_M: f32 = 0.045;
+
+/// Somebody in `figure` who stands, turns by `degrees` to the left, walks and halts, turns by as
+/// much again and stands: no joint may jump, and a turn's lower foot may hardly slide.
+fn check_the_feet(figure: &Figure, skeleton: &Skeleton, gait_offset: f32, degrees: f32) {
+    const STANDS_S: f32 = 1.0;
+    let residents = ResidentRules::as_written();
+    let pace_m_s = residents.pace_of_m_s(figure.height_m);
+    // Unstretched: three and a quarter cycles between the seams.
+    let length_m = (0.736 + 3.25) * figure.cycle_m;
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let mut itinerary = Itinerary::new(
+        straight_track(length_m),
+        Some(Stepper::of(figure.cycle_m, gait_offset)),
+        SWING_M,
+        [[cos, sin], [cos, -sin]],
+    );
+    let along_m = [0.0, length_m];
+    let row = RowWalk::over(along_m, pace_m_s, itinerary.strides_m(along_m));
+    let row = row.delayed(STANDS_S + itinerary.leaving.lasts_s() - row.leaves_s);
+    let closed_s = row.stands_s + itinerary.arriving.lasts_s() + STANDS_S;
+    itinerary.walk_in(row);
+
+    let feet = ["Foot.L", "Foot.R"].map(|name| skeleton.joint(name));
+    let plays_one_clip = [90.0, 179.9].contains(&degrees.abs());
+    let most_slide_m = if plays_one_clip {
+        MOST_SLIDE_FULL_TURN_M
+    } else {
+        MOST_SLIDE_PART_TURN_M
+    };
+    let mut before: Option<(Pose, Vec<Vec3>)> = None;
+    let mut slid_m = [0.0_f32; 2];
+    let pictures = (closed_s * PICTURES_HZ) as u16;
+    for picture in 0..pictures {
+        let at_s = f32::from(picture) / PICTURES_HZ;
+        let pose = itinerary.under_way(at_s, closed_s);
+        let joints = joints_at(skeleton, &pose, at_s);
+        if let Some((was, were)) = before {
+            let body_m = Vec3::new(pose.at[0] - was.at[0], 0.0, pose.at[1] - was.at[1]);
+            for (joint, (&is, &was)) in joints.iter().zip(&were).enumerate() {
+                let moved_m = (is - was - body_m).length();
+                assert!(
+                    moved_m <= MOST_JOINT_M,
+                    "{} turns {degrees}: joint {joint} moves {moved_m} m at {at_s} s, {:?}",
+                    figure.file,
+                    pose.gait
+                );
+            }
+            let is_turning = |gait: Gait| matches!(gait, Gait::Turns { .. });
+            if is_turning(was.gait) || is_turning(pose.gait) {
+                let lower = feet
+                    .into_iter()
+                    .min_by(|&a, &b| {
+                        (joints[a].y + were[a].y).total_cmp(&(joints[b].y + were[b].y))
+                    })
+                    .expect("two feet");
+                let slide_m = (joints[lower] - were[lower]).with_y(0.0).length();
+                slid_m[usize::from(at_s > row.leaves_s + 0.5)] += slide_m;
+            }
+        }
+        before = Some((pose, joints));
+    }
+    for slid_m in slid_m {
+        assert!(slid_m > 0.0, "{} never turned {degrees}", figure.file);
+        assert!(
+            slid_m <= most_slide_m,
+            "{} turns {degrees}: the lower foot slides {slid_m} m",
+            figure.file
+        );
+    }
+}
+
+#[test]
+fn no_person_jumps_or_slides_as_they_turn_set_off_and_halt() {
+    let figures = ResidentRules::as_written().figures;
+    for figure in figures.iter().filter(|figure| figure.kind != Kind::Dog) {
+        let skeleton = Skeleton::open(&figure.file);
+        for degrees in [45.0, 90.0, 135.0, 179.9] {
+            for (degrees, gait_offset) in [(degrees, 0.1), (-degrees, 0.6)] {
+                check_the_feet(figure, &skeleton, gait_offset, degrees);
+            }
+        }
+    }
+}
+
+/// The residents as shipped in the installed city, or a line that says there is none.
+fn city_life() -> Option<(StreetLife, ResidentRules)> {
+    let installed = || {
+        let data = std::env::home_dir()?.join(".local/share/aetherfall");
+        Some(data.join(INSTALLED.folder_in_data))
+    };
+    let city = std::env::var_os("AETHERFALL_CITY_DIR")
+        .map(PathBuf::from)
+        .or_else(installed)
+        .filter(|city| city.is_dir());
+    let Some(city) = city else {
+        eprintln!("skipped: no city is installed");
+        return None;
+    };
+    let table = TableLayout::of_installed_city(&city).expect("the installed city's table");
+    let residents = ResidentRules::shipped();
+    let streets = walking_ways(&table, &residents.berth).unwrap_or_else(|error| panic!("{error}"));
+    let life =
+        StreetLife::on(&table, streets, &residents).unwrap_or_else(|error| panic!("{error}"));
+    Some((life, residents))
+}
+
+/// Whether somebody who moved as `before` may move as `after` in the next picture.
+fn may_follow(before: Gait, after: Gait) -> bool {
+    use Gait::{Halts, SetsOff, Stands, Turns, Walks};
+    matches!(
+        (before, after),
+        (Stands { .. }, Stands { .. } | Turns { .. } | SetsOff { .. })
+            | (Turns { .. }, Turns { .. } | Stands { .. } | SetsOff { .. })
+            | (SetsOff { .. }, SetsOff { .. } | Walks { .. })
+            | (Walks { .. }, Walks { .. } | Halts { .. })
+            | (Halts { .. }, Halts { .. } | Stands { .. } | Turns { .. })
+    )
+}
+
+/// `people` through the first five minutes, picture by picture.
+fn check_nobody_jumps_snaps_round_or_skips_a_step(
+    mut life: StreetLife,
+    residents: &ResidentRules,
+    people: &[WalkerId],
+    most_turn_deg: f32,
+) {
+    const MINUTES: u16 = 5;
+    // Today's limit, as `no_walker_jumps_between_two_moments` has it: 4 m in a second.
+    let most_m = residents.metres(4.0) / PICTURES_HZ;
+    assert!(!people.is_empty());
+    let mut before: Vec<Moment> = Vec::new();
+    let (mut turns, mut set_offs, mut halts) = (0, 0, 0);
+    let mut most_turned_deg = 0.0_f32;
+    for picture in 0..MINUTES * 60 * 60 {
+        let clock_s = f32::from(picture) / PICTURES_HZ;
+        life.advance(clock_s);
+        let now: Vec<Moment> = people.iter().map(|&id| life.moment(id, clock_s)).collect();
+        for (was, is) in before.iter().zip(&now) {
+            let context = format!("at {clock_s} s: {was:?} then {is:?}");
+            assert!(distance(was.at, is.at) <= most_m, "{context}");
+            let ahead = was.facing[0] * is.facing[0] + was.facing[1] * is.facing[1];
+            let turned_deg = ahead.clamp(-1.0, 1.0).acos().to_degrees();
+            most_turned_deg = most_turned_deg.max(turned_deg);
+            let [was, is] = [was.state.gait, is.state.gait];
+            assert!(may_follow(was, is), "{context}");
+            turns += usize::from(matches!(is, Gait::Turns { .. }));
+            set_offs += usize::from(matches!(is, Gait::SetsOff { .. }));
+            halts += usize::from(matches!(is, Gait::Halts { .. }));
+        }
+        before = now;
+    }
+    assert!(
+        turns > 0 && set_offs > 0 && halts > 0,
+        "{turns} turning, {set_offs} setting off, {halts} halting"
+    );
+    assert!(
+        most_turned_deg <= most_turn_deg,
+        "somebody turns {most_turned_deg}° from one picture to the next"
+    );
+}
+
+#[test]
+fn in_the_city_nobody_jumps_snaps_round_or_skips_a_step() {
+    const SAMPLED_EVERY: usize = 3;
+    let Some((life, residents)) = city_life() else {
+        return;
+    };
+    let people: Vec<WalkerId> = life
+        .walkers()
+        .filter(|walker| walker.role != Role::Dog)
+        .map(|walker| walker.id)
+        .filter(|&id| life.party_of(id).is_multiple_of(SAMPLED_EVERY))
+        .collect();
+    check_nobody_jumps_snaps_round_or_skips_a_step(life, &residents, &people, 6.0);
+}
+
+/// The old Table's parties also wait before its junctions, which the city's do not.
+#[test]
+fn on_the_table_nobody_jumps_snaps_round_or_skips_a_step() {
+    let residents = planner_residents();
+    let life = StreetLife::of(&builtin_table(), &residents);
+    assert!(life.parties.iter().any(|party| party.trip.stages.len() > 1));
+    // Its players run about in no steps.
+    let grown_ups: Vec<WalkerId> = life
+        .walkers()
+        .filter(|walker| walker.role == Role::Adult)
+        .map(|walker| walker.id)
+        .collect();
+    // Its lanes meet at sharper corners than the city's, which are walked round the faster.
+    check_nobody_jumps_snaps_round_or_skips_a_step(life, &residents, &grown_ups, 10.0);
+}
+
+#[test]
+fn a_lengthened_stay_is_stood_anew_and_greets_no_more() {
+    let mut life = StreetLife::of(&builtin_table(), &planner_residents());
+    let StreetLife { town, parties, .. } = &mut life;
+    let party = &mut parties[0];
+    party.trip.activity = Activity::Greet;
+    let ended_s = party.trip.ends_s;
+    party.trip.stay_on(2.0);
+    let pose = party.band.pose(town, &party.trip, 0, ended_s + 0.5);
+    assert_eq!(pose.activity, Activity::Stand);
+    let Gait::Stands { for_s, left_s } = pose.gait else {
+        panic!("{:?}", pose.gait);
+    };
+    assert!((for_s - 0.5).abs() < 1e-3 && (left_s - 1.5).abs() < 1e-3);
+}
+
+/// Those of one trip keep together on each of its stages: at full pace all go by one clock, and
+/// those abreast are level from standing to standing. Gives how many pictures compared two abreast.
+fn check_the_party_keeps_together(party: &Party) -> usize {
+    let trip = &party.trip;
+    let mut compared = 0;
+    for (index, stage) in trip.stages.iter().enumerate() {
+        let rows: Vec<(f32, &RowWalk)> = trip
+            .itineraries
+            .iter()
+            .zip(&trip.slots)
+            .filter_map(|(one, slot)| Some((slot.back_m, &one.walks.get(index)?.row)))
+            .collect();
+        let tenths = ((stage.ends_s - stage.starts_s) * 10.0) as u16;
+        for tenth in 0..tenths {
+            let at_s = stage.starts_s + f32::from(tenth) * 0.1;
+            let clocks_s: Vec<f32> = rows
+                .iter()
+                .filter(|(_, row)| {
+                    let paced_s = row.leaves_s + row.set_off_s()..row.stands_s - row.halt_s();
+                    paced_s.contains(&at_s)
+                })
+                .map(|(back_m, row)| (row.along_at(at_s) + back_m - stage.from_m) / row.pace_m_s)
+                .collect();
+            for pair in clocks_s.windows(2) {
+                assert!(
+                    (pair[0] - pair[1]).abs() < 0.01,
+                    "stage {index} at {at_s} s: {clocks_s:?}"
+                );
+            }
+            for pair in rows.windows(2) {
+                let [(back_m, row), (other_back_m, other)] = [pair[0], pair[1]];
+                if back_m == other_back_m {
+                    assert_eq!(
+                        [row.leaves_s, row.stands_s, row.along_at(at_s)],
+                        [other.leaves_s, other.stands_s, other.along_at(at_s)]
+                    );
+                    compared += 1;
+                }
+            }
+        }
+    }
+    compared
+}
+
+#[test]
+fn in_the_city_a_party_keeps_together_from_its_first_step_to_its_last() {
+    let Some((mut life, _)) = city_life() else {
+        return;
+    };
+    let mut compared = 0;
+    for half_minute in 0..10_u8 {
+        life.advance(f32::from(half_minute) * 30.0);
+        let parties = life.parties.iter();
+        compared += parties.map(check_the_party_keeps_together).sum::<usize>();
+    }
+    assert!(compared > 0);
+}

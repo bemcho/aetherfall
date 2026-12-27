@@ -28,7 +28,10 @@ use gt_settings::ReduceMotion;
 use super::{
     AppState, HomeGame, HomeScene, HomeSystems, WalkClock, WalkerAssets, figure_scale,
     figures::{Figure, Kind, ResidentRules},
-    life::{Activity, LifeState, Role, Side, Talk, Walker},
+    life::{
+        Activity, Foot, Gait, HALT_LASTS, LifeState, Role, SET_OFF_LASTS, Side, Talk, TurnClip,
+        Walker,
+    },
 };
 
 /// Room for all the city's residents and their dogs, so that nobody close by stays a simple figure.
@@ -36,9 +39,10 @@ const MAX_RIGS: usize = 80;
 /// How far round the middle of somebody the picture is asked for them, in their own heights: far
 /// enough for their shadow, so that it does not go while its thrower is just outside.
 const LOOKED_ROUND_HEIGHTS: f32 = 2.0;
-// The dog only has the first three clips. Direction is the companion's side.
+// The dog only has the first three clips. A talk clip's direction is the companion's side; a step's
+// or a turn's is the walker's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Clip {
+pub(super) enum Clip {
     Idle,
     Walk,
     Play,
@@ -46,9 +50,20 @@ enum Clip {
     ListenLeft,
     TalkRight,
     ListenRight,
+    SetOffLeft,
+    SetOffRight,
+    HaltLeft,
+    HaltRight,
+    QuarterLeft,
+    QuarterRight,
+    HalfLeft,
+    HalfRight,
+    /// `Idle` held at its start, under whatever is mixed in: it breaks no seam.
+    Rest,
 }
 
-const CLIPS: [&str; 7] = [
+/// The names of the clips in the model files, in the order of `Clip`.
+const CLIPS: [&str; 15] = [
     "Idle",
     "Walk",
     "Play",
@@ -56,11 +71,36 @@ const CLIPS: [&str; 7] = [
     "WalkListenL",
     "WalkTalkR",
     "WalkListenR",
+    "GoL",
+    "GoR",
+    "StopL",
+    "StopR",
+    "TurnL90",
+    "TurnR90",
+    "TurnL180",
+    "TurnR180",
 ];
+
+#[cfg(test)]
+impl Clip {
+    /// Its name in the model files.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Rest => CLIPS[Self::Idle as usize],
+            clip => CLIPS[clip as usize],
+        }
+    }
+}
 
 /// How long the loops that every figure has last, in seconds.
 const IDLE_S: f32 = 3.0;
 const PLAY_S: f32 = 2.5;
+/// In every clip of people's steps, a cycle of the walk lasts this long.
+const CYCLE_S: f32 = 1.0;
+/// The strides in one loop of talk, a second each.
+const TALK_CYCLES: f32 = 4.0;
+/// The time over which a loop of standing or talk comes and goes.
+const EASE_S: f32 = 0.5;
 
 /// A longer step of the walk clock than this is a jump, with no way walked to measure.
 const LONGEST_STEP_S: f32 = 1.0;
@@ -113,6 +153,8 @@ struct Model {
     scene: Handle<WorldAsset>,
     graph: Handle<AnimationGraph>,
     clips: Vec<AnimationNodeIndex>,
+    /// A second node of the `Idle` loop, for `Clip::Rest`.
+    rest: AnimationNodeIndex,
 }
 
 pub(in crate::home) fn pending(world: &World) -> bool {
@@ -199,17 +241,27 @@ impl Model {
         } else {
             CLIPS.len()
         };
-        let animations = CLIPS[..count]
+        let mut animations = CLIPS[..count]
             .iter()
             .map(|&name| file.named_animations.get(name).cloned())
             .collect::<Option<Vec<_>>>()?;
-        let (graph, clips) = AnimationGraph::from_clips(animations);
+        animations.push(animations[Clip::Idle as usize].clone());
+        let (graph, mut clips) = AnimationGraph::from_clips(animations);
+        let rest = clips.pop()?;
         Some(Self {
             file: figure.file.clone(),
             scene,
             graph: graphs.add(graph),
             clips,
+            rest,
         })
+    }
+
+    fn node(&self, clip: Clip) -> AnimationNodeIndex {
+        match clip {
+            Clip::Rest => self.rest,
+            clip => self.clips[clip as usize],
+        }
     }
 }
 
@@ -243,7 +295,7 @@ impl Actor {
             self.hall_turn = distance.x.atan2(distance.y);
         }
         let travel_m = walked_m(distance.length(), now - then, state.speed_mps);
-        self.cycles = (self.cycles + travel_m / walker.cycle_m) % 4.0;
+        self.cycles = (self.cycles + travel_m / walker.cycle_m) % TALK_CYCLES;
     }
 }
 
@@ -262,26 +314,177 @@ fn rig_scale(walker: &Walker) -> Vec3 {
     figure_scale(walker).recip() * walker.size
 }
 
-fn pose(role: Role, state: &LifeState, cycles: f32, seconds: f32, reduced: bool) -> (Clip, f32) {
-    if state.speed_mps > 0.0 {
-        // Talking turns the arms to a side, where a companion abreast is.
-        let talking = role != Role::Dog && !reduced && !state.is_beside;
-        let clip = match (talking, state.talk, state.side) {
-            (true, Talk::Speaker, Side::Left) => Clip::TalkRight,
-            (true, Talk::Speaker, _) => Clip::TalkLeft,
-            (true, Talk::Listener, Side::Left) => Clip::ListenRight,
-            (true, Talk::Listener, _) => Clip::ListenLeft,
-            _ => return (Clip::Walk, cycles.fract()),
-        };
-        return (clip, cycles);
+/// A clip held at one of its seconds, and its share of the figure.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Played {
+    pub clip: Clip,
+    pub seconds: f32,
+    pub share: f32,
+}
+
+/// The two clips a figure shows, with shares that make one. `cycles` is the stride of a walker whose
+/// figure follows its way, and `seconds` the time in its loop of standing.
+pub(super) fn pose(
+    role: Role,
+    state: &LifeState,
+    cycles: f32,
+    seconds: f32,
+    reduced: bool,
+) -> [Played; 2] {
+    match state.gait {
+        Gait::Stands { for_s, left_s } => {
+            let (clip, at_s) = standing(state.activity, seconds, reduced);
+            over_rest(clip, at_s, eased(for_s, left_s))
+        }
+        Gait::Turns { angle, done } => turning(angle, done),
+        Gait::SetsOff { first, done } => {
+            let clip = match first {
+                Foot::Left => Clip::SetOffLeft,
+                Foot::Right => Clip::SetOffRight,
+            };
+            alone(clip, done * SET_OFF_LASTS * CYCLE_S)
+        }
+        Gait::Halts { first, done } => {
+            let clip = match first {
+                Foot::Left => Clip::HaltLeft,
+                Foot::Right => Clip::HaltRight,
+            };
+            alone(clip, done * HALT_LASTS * CYCLE_S)
+        }
+        Gait::Walks {
+            cycles,
+            for_s,
+            left_s,
+        } => walking(
+            talk_clip(role, state, reduced),
+            cycles,
+            eased(for_s, left_s),
+        ),
+        Gait::Follows => {
+            let (clip, at_s) = following(role, state, cycles, seconds, reduced);
+            alone(clip, at_s)
+        }
     }
+}
+
+fn over_rest(clip: Clip, seconds: f32, share: f32) -> [Played; 2] {
+    let shown = Played {
+        clip,
+        seconds,
+        share,
+    };
+    let rest = Played {
+        clip: Clip::Rest,
+        seconds: 0.0,
+        share: 1.0 - share,
+    };
+    [shown, rest]
+}
+
+fn alone(clip: Clip, seconds: f32) -> [Played; 2] {
+    over_rest(clip, seconds, 1.0)
+}
+
+/// The share of a loop that has played `for_s` and has `left_s` to go.
+fn eased(for_s: f32, left_s: f32) -> f32 {
+    (for_s.min(left_s) / EASE_S).clamp(0.0, 1.0)
+}
+
+fn turning(angle: f32, done: f32) -> [Played; 2] {
+    let turn = TurnClip::for_angle(angle);
+    let clip = match (turn, angle > 0.0) {
+        (TurnClip::Quarter, true) => Clip::QuarterLeft,
+        (TurnClip::Quarter, false) => Clip::QuarterRight,
+        (TurnClip::Half, true) => Clip::HalfLeft,
+        (TurnClip::Half, false) => Clip::HalfRight,
+    };
+    let share = (angle.abs() / turn.angle()).min(1.0);
+    over_rest(clip, done * turn.lasts_s(), share)
+}
+
+/// The walk, with `talk` mixed over it by its share.
+fn walking(talk: Option<Clip>, cycles: f32, share: f32) -> [Played; 2] {
+    let stride = cycles.fract();
+    let Some(talk) = talk else {
+        return alone(Clip::Walk, stride);
+    };
+    let talking = Played {
+        clip: talk,
+        seconds: cycles % TALK_CYCLES,
+        share,
+    };
+    let walk = Played {
+        clip: Clip::Walk,
+        seconds: stride,
+        share: 1.0 - share,
+    };
+    [talking, walk]
+}
+
+/// The walk with talk for somebody who has a word to say or hear.
+fn talk_clip(role: Role, state: &LifeState, reduced: bool) -> Option<Clip> {
+    // Talking turns the arms to a side, where a companion abreast is.
+    if role == Role::Dog || reduced || state.is_beside {
+        return None;
+    }
+    match (state.talk, state.side) {
+        (Talk::Speaker, Side::Left) => Some(Clip::TalkRight),
+        (Talk::Speaker, _) => Some(Clip::TalkLeft),
+        (Talk::Listener, Side::Left) => Some(Clip::ListenRight),
+        (Talk::Listener, _) => Some(Clip::ListenLeft),
+        (Talk::Silent, _) => None,
+    }
+}
+
+fn standing(activity: Activity, seconds: f32, reduced: bool) -> (Clip, f32) {
     if reduced {
         return (Clip::Idle, 0.0);
     }
-    if matches!(state.activity, Activity::Play | Activity::Greet) {
+    if matches!(activity, Activity::Play | Activity::Greet) {
         (Clip::Play, seconds % PLAY_S)
     } else {
         (Clip::Idle, seconds % IDLE_S)
+    }
+}
+
+/// What a figure shows whose stride follows the way it covers.
+fn following(
+    role: Role,
+    state: &LifeState,
+    cycles: f32,
+    seconds: f32,
+    reduced: bool,
+) -> (Clip, f32) {
+    if state.speed_mps <= 0.0 {
+        return standing(state.activity, seconds, reduced);
+    }
+    match talk_clip(role, state, reduced) {
+        Some(clip) => (clip, cycles),
+        None => (Clip::Walk, cycles.fract()),
+    }
+}
+
+/// Holds `player` on the clips of `played`, each still at its second and with its share. One without
+/// a share does not play.
+fn hold(player: &mut AnimationPlayer, model: &Model, played: [Played; 2]) {
+    let wanted = played.map(|one| (one.share > 0.0).then_some(model.node(one.clip)));
+    let unwanted: Vec<AnimationNodeIndex> = player
+        .playing_animations()
+        .map(|(&node, _)| node)
+        .filter(|&node| !wanted.contains(&Some(node)))
+        .collect();
+    for node in unwanted {
+        player.stop(node);
+    }
+    for (one, node) in played.into_iter().zip(wanted) {
+        if let Some(node) = node {
+            player
+                .play(node)
+                .repeat()
+                .set_weight(one.share)
+                .pause()
+                .set_seek_time(one.seconds);
+        }
     }
 }
 
@@ -511,18 +714,14 @@ fn show(
         if let Some(player) = rig.player
             && let Ok(mut player) = instances.players.get_mut(player)
         {
-            let (clip, time) = pose(
+            let played = pose(
                 walker.role,
                 person.state,
                 actor.cycles,
                 clock.0 - person.state.started_s + walker.gait_offset,
                 reduced.on(),
             );
-            let node = model.clips[clip as usize];
-            if !player.is_playing_animation(node) {
-                player.stop_all();
-            }
-            player.play(node).repeat().pause().set_seek_time(time);
+            hold(&mut player, model, played);
         }
     }
 }
@@ -701,44 +900,125 @@ mod tests {
         state.side = Side::Left;
         assert_eq!(
             pose(Role::Adult, &state, 3.25, 0.0, false),
-            (Clip::TalkRight, 3.25)
+            alone(Clip::TalkRight, 3.25)
         );
         state.talk = Talk::Listener;
         state.side = Side::Right;
         assert_eq!(
             pose(Role::Child, &state, 3.25, 0.0, false),
-            (Clip::ListenLeft, 3.25)
+            alone(Clip::ListenLeft, 3.25)
         );
         assert_eq!(
             pose(Role::Child, &state, 3.25, 0.0, true),
-            (Clip::Walk, 0.25)
+            alone(Clip::Walk, 0.25)
         );
         assert_eq!(
             pose(Role::Dog, &state, 3.25, 0.0, false),
-            (Clip::Walk, 0.25)
+            alone(Clip::Walk, 0.25)
         );
         state.is_beside = true;
         assert_eq!(
             pose(Role::Adult, &state, 3.25, 0.0, false),
-            (Clip::Walk, 0.25)
+            alone(Clip::Walk, 0.25)
         );
         state.speed_mps = 0.0;
         state.activity = Activity::Play;
         assert_eq!(
             pose(Role::Dog, &state, 3.25, 2.75, false),
-            (Clip::Play, 0.25)
+            alone(Clip::Play, 0.25)
         );
-        assert_eq!(pose(Role::Dog, &state, 3.25, 2.75, true), (Clip::Idle, 0.0));
+        assert_eq!(
+            pose(Role::Dog, &state, 3.25, 2.75, true),
+            alone(Clip::Idle, 0.0)
+        );
         // People and dogs share the lengths of their loops.
         assert_eq!(
             pose(Role::Adult, &state, 3.25, 2.75, false),
-            (Clip::Play, 0.25)
+            alone(Clip::Play, 0.25)
         );
         state.activity = Activity::Stand;
         assert_eq!(
             pose(Role::Child, &state, 3.25, 3.5, false),
-            (Clip::Idle, 0.5)
+            alone(Clip::Idle, 0.5)
         );
+    }
+
+    #[test]
+    fn standing_and_talk_come_and_go_over_the_clip_that_breaks_no_seam() {
+        let mut state = crew_state(false, 0.0, 30.0, 1.4);
+        state.gait = Gait::Stands {
+            for_s: 0.25,
+            left_s: 9.0,
+        };
+        let [idle, rest] = pose(Role::Adult, &state, 0.0, 1.0, false);
+        assert_eq!(
+            (idle.clip, idle.seconds, idle.share),
+            (Clip::Idle, 1.0, 0.5)
+        );
+        assert_eq!(
+            (rest.clip, rest.seconds, rest.share),
+            (Clip::Rest, 0.0, 0.5)
+        );
+        state.talk = Talk::Speaker;
+        state.gait = Gait::Walks {
+            cycles: 5.25,
+            for_s: 9.0,
+            left_s: 0.125,
+        };
+        let [talk, walk] = pose(Role::Adult, &state, 0.0, 0.0, false);
+        assert_eq!(
+            (talk.clip, talk.seconds, talk.share),
+            (Clip::TalkLeft, 1.25, 0.25)
+        );
+        assert_eq!(
+            (walk.clip, walk.seconds, walk.share),
+            (Clip::Walk, 0.25, 0.75)
+        );
+    }
+
+    #[test]
+    fn a_figure_is_held_on_both_clips_by_their_shares_and_on_no_other() {
+        let node = AnimationNodeIndex::new;
+        let model = Model {
+            file: String::new(),
+            scene: Handle::default(),
+            graph: Handle::default(),
+            clips: (0..CLIPS.len()).map(node).collect(),
+            rest: node(CLIPS.len()),
+        };
+        let mut player = AnimationPlayer::default();
+        for played in [
+            over_rest(Clip::Idle, 1.0, 0.25),
+            over_rest(Clip::HalfLeft, 0.5, 0.75),
+            alone(Clip::Walk, 0.125),
+        ] {
+            hold(&mut player, &model, played);
+            let shown = played.into_iter().filter(|one| one.share > 0.0);
+            assert_eq!(player.playing_animations().count(), shown.clone().count());
+            for one in shown {
+                let held = player.animation(model.node(one.clip)).expect("it plays");
+                assert!(held.is_paused());
+                assert_eq!((held.seek_time(), held.weight()), (one.seconds, one.share));
+            }
+        }
+    }
+
+    #[test]
+    fn a_turn_shows_the_clip_of_its_side_by_as_much_as_it_turns() {
+        let mut state = crew_state(false, 0.0, 30.0, 1.4);
+        for (angle, clip, share, seconds) in [
+            (PI / 4.0, Clip::QuarterLeft, 0.5, 0.45),
+            (-PI / 2.0, Clip::QuarterRight, 1.0, 0.45),
+            (PI * 0.75, Clip::HalfLeft, 0.75, 0.75),
+            (-PI, Clip::HalfRight, 1.0, 0.75),
+        ] {
+            state.gait = Gait::Turns { angle, done: 0.5 };
+            let [turn, rest] = pose(Role::Adult, &state, 0.0, 0.0, true);
+            assert_eq!(turn.clip, clip);
+            assert!((turn.share - share).abs() < 1e-5, "{turn:?}");
+            assert!((turn.seconds - seconds).abs() < 1e-5, "{turn:?}");
+            assert_eq!(rest.clip, Clip::Rest);
+        }
     }
 
     #[test]

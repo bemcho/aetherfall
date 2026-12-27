@@ -1354,9 +1354,13 @@ mod tests {
             })
             .filter_map(|(entity, walker, _)| {
                 let start = life.moment(walker.id, start_s);
-                if start.state.activity != Activity::Walk
+                // At its full pace until it has crossed, its halting step still to come.
+                let keeps_its_pace = matches!(
+                    start.state.gait,
+                    life::Gait::Walks { left_s, .. } if left_s >= CROSSING_S
+                );
+                if !keeps_its_pace
                     || start.state.side == life::Side::Behind
-                    || start.state.ends_s <= start_s + CROSSING_S
                     || start.facing != [direction, 0.0]
                 {
                     return None;

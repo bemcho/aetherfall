@@ -427,15 +427,18 @@ fn is_a_length(value: f32) -> bool {
 }
 
 #[cfg(test)]
-mod walk_reach;
+pub(super) mod walk_reach;
 
 #[cfg(test)]
 mod tests {
     use serde_json::Value;
 
-    use super::{walk_reach::walking_reach_m, *};
+    use super::{
+        walk_reach::{Skeleton, walking_reach_m},
+        *,
+    };
 
-    const PERSON_CLIPS: [(&str, f64); 7] = [
+    const PERSON_CLIPS: [(&str, f64); 15] = [
         ("Idle", 3.0),
         ("Walk", 1.0),
         ("Play", 2.5),
@@ -443,6 +446,37 @@ mod tests {
         ("WalkListenL", 4.0),
         ("WalkTalkR", 4.0),
         ("WalkListenR", 4.0),
+        ("GoL", 0.85),
+        ("GoR", 0.85),
+        ("StopL", 0.8),
+        ("StopR", 0.8),
+        ("TurnL90", 0.9),
+        ("TurnR90", 0.9),
+        ("TurnL180", 1.5),
+        ("TurnR180", 1.5),
+    ];
+
+    /// A clip and a second of it.
+    type Instant = (&'static str, f32);
+
+    /// Where one clip gives over to another, so that both must stand alike.
+    const SEAMS: [(Instant, Instant); 16] = [
+        (("StopL", 0.0), ("Walk", 0.0)),
+        (("StopR", 0.0), ("Walk", 0.5)),
+        (("GoL", 0.85), ("Walk", 0.25)),
+        (("GoR", 0.85), ("Walk", 0.75)),
+        (("StopL", 0.8), ("Idle", 0.0)),
+        (("StopR", 0.8), ("Idle", 0.0)),
+        (("GoL", 0.0), ("Idle", 0.0)),
+        (("GoR", 0.0), ("Idle", 0.0)),
+        (("TurnL90", 0.0), ("Idle", 0.0)),
+        (("TurnL90", 0.9), ("Idle", 0.0)),
+        (("TurnR90", 0.0), ("Idle", 0.0)),
+        (("TurnR90", 0.9), ("Idle", 0.0)),
+        (("TurnL180", 0.0), ("Idle", 0.0)),
+        (("TurnL180", 1.5), ("Idle", 0.0)),
+        (("TurnR180", 0.0), ("Idle", 0.0)),
+        (("TurnR180", 1.5), ("Idle", 0.0)),
     ];
 
     /// The JSON part of a shipped model.
@@ -540,7 +574,11 @@ mod tests {
         for figure in ResidentRules::as_written().figures {
             let model = model(&figure.file);
             assert!(!entries(&model["skins"]).is_empty(), "{}", figure.file);
-            let count = if figure.kind == Kind::Dog { 3 } else { 7 };
+            let count = if figure.kind == Kind::Dog {
+                3
+            } else {
+                PERSON_CLIPS.len()
+            };
             for (name, length_s) in &PERSON_CLIPS[..count] {
                 let found_s = clip_length_s(&model, name);
                 assert!(
@@ -548,6 +586,26 @@ mod tests {
                     "{} {name}: {found_s:?} s, not {length_s} s",
                     figure.file
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn at_every_seam_between_two_clips_no_joint_of_a_person_is_a_millimetre_apart() {
+        let figures = ResidentRules::as_written().figures;
+        for figure in figures.iter().filter(|figure| figure.kind != Kind::Dog) {
+            let skeleton = Skeleton::open(&figure.file);
+            for (one, other) in SEAMS {
+                let [at_one, at_other] = [one, other]
+                    .map(|(clip, at_s)| skeleton.joints_m(&skeleton.locals(clip, at_s)));
+                for (joint, (here, there)) in at_one.iter().zip(&at_other).enumerate() {
+                    let apart_m = here.distance(*there);
+                    assert!(
+                        apart_m <= 1e-3,
+                        "{}: joint {joint} is {apart_m} m apart between {one:?} and {other:?}",
+                        figure.file
+                    );
+                }
             }
         }
     }
