@@ -1,0 +1,591 @@
+//! The Weigh House from inside, for a walk whose solid copy goes on through its great gate.
+//!
+//! - **The city's stone.** `tools/cut_weigh_house_rooms.py` has put the triangles that reach into the
+//!   rooms into nodes of their own. They are drawn as ever until somebody could see that they stand
+//!   in a room: those of the hall while the gate is open, those of the rooms above only from inside.
+//!   The rock above keeps its shadow all the time, or the sun would shine into the passages.
+//! - **The gate.** Shut and seen from outside it is the city's own, to the bit. Otherwise two leaves
+//!   of the same metal stand in its place and turn inwards.
+//! - **The rooms** come with the walk and go with it. The gate stays shut until they are there, and
+//!   nobody gets through it.
+
+use bevy::{
+    asset::io::{AssetSourceBuilder, file::FileAssetReader},
+    camera::visibility::{RenderLayers, VisibilitySystems},
+    gltf::{GltfAssetLabel, GltfMaterialName},
+    light::NotShadowCaster,
+    prelude::*,
+    world_serialization::{WorldAsset, WorldAssetRoot, WorldInstance, WorldInstanceSpawner},
+};
+use gt_camera::OrbitCamera;
+
+use super::{
+    OnFoot, OnFootSystems, Square, eye,
+    gate::{GATEWAY, Gate},
+    house_lamps,
+    walker::PeopleScale,
+    walking,
+};
+use crate::home::{HomeScene, driver::HomeLook, preview_light::PreviewSun};
+
+const SOURCE: &str = "house";
+const ROOMS: [&str; 2] = ["Interior.glb", "Cap.glb"];
+const GATE: &str = "Gate.glb";
+/// The city's paving goes on through the gateway at the height of the hall's floor. The rooms stand
+/// a centimetre higher, so that the two do not flicker.
+const OVER_THE_PAVING: f32 = 0.03;
+/// Each leaf's node stands at its hinge. Seen from above, a positive turn goes against the clock.
+const LEAVES: [(&str, f32); 2] = [("Gate | west leaf", 1.), ("Gate | east leaf", -1.)];
+
+const BEHIND_THE_GATE: &str = " | behind the gate";
+const IN_THE_ROOMS: &str = " | in the rooms";
+const GATE_METAL: &str = "Weigh House | Front great-gate";
+/// The part that holds the great gate's glass, and what the glass is called with and without the
+/// drawn hall behind it.
+const GLASS_PART: &str = "meridian-great-doors";
+const GLASS: [&str; 2] = ["Weigh House | Hall glass", "Meridian | Lit glass"];
+
+/// What only the sun sees: it throws its shadow and is in no picture.
+const FOR_THE_SUN: usize = 1;
+
+/// The share of the sky's light that a surface under the mountain still gets, of 255.
+const SKY_INDOORS: u8 = 64;
+
+pub(super) fn register_source(app: &mut App) {
+    let dir = std::env::var_os("AETHERFALL_HOUSE_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            gt_settings::data_folder(crate::GAME_ID)
+                .ok()
+                .map(|dir| dir.join("walk/house"))
+        });
+    if let Some(dir) = dir {
+        app.register_asset_source(
+            SOURCE,
+            AssetSourceBuilder::new(move || Box::new(FileAssetReader::new(&dir))),
+        );
+    }
+}
+
+pub(super) fn add(app: &mut App) {
+    app.init_resource::<House>()
+        .add_systems(Update, (note_the_citys_stone, let_the_sun_see_the_rock))
+        .add_systems(Update, swing.in_set(OnFootSystems::Pose).run_if(walking))
+        .add_systems(
+            PostUpdate,
+            (look_in, (show, show_the_rock))
+                .chain()
+                .after(eye::place)
+                .before(VisibilitySystems::VisibilityPropagate),
+        );
+    if app.world().contains_resource::<Assets<WorldAsset>>() {
+        app.add_systems(
+            Update,
+            (
+                furnish.run_if(resource_added::<OnFoot>),
+                (dress, let_the_sun_through, open_the_house)
+                    .chain()
+                    .run_if(walking),
+                clear_out.run_if(resource_removed::<OnFoot>),
+            ),
+        );
+    }
+    house_lamps::add(app);
+}
+
+/// What the walk knows of the house at this moment.
+#[derive(Resource, Default)]
+pub(super) struct House {
+    /// Its models stand in the scene.
+    furnished: bool,
+    gate: Gate,
+    eye_indoors: bool,
+}
+
+impl House {
+    /// Whether somebody can look into the hall, from either side of the gate.
+    pub(super) fn is_open(&self) -> bool {
+        self.furnished && (self.eye_indoors || !self.gate.is_shut())
+    }
+
+    pub(super) fn lets_a_body_through(&self) -> bool {
+        self.furnished
+    }
+
+    pub(super) fn holds_an_eye(&self) -> f32 {
+        self.gate.holds_an_eye()
+    }
+
+    #[cfg(test)]
+    pub(super) fn ready() -> Self {
+        Self {
+            furnished: true,
+            ..default()
+        }
+    }
+
+    fn shows(&self, piece: Piece) -> bool {
+        match piece {
+            Piece::Room => self.is_open(),
+            Piece::StoneBehindTheGate => !self.is_open(),
+        }
+    }
+
+    pub(super) fn shows_the_rock(&self) -> bool {
+        !(self.furnished && self.eye_indoors)
+    }
+}
+
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+enum Piece {
+    /// The rooms themselves, and the leaves of the gate.
+    Room,
+    StoneBehindTheGate,
+}
+
+/// The city's rock that reaches into the passages, the stair or Home 48.
+#[derive(Component)]
+struct RockInTheRooms;
+
+fn note_the_citys_stone(
+    mut commands: Commands,
+    nodes: Query<(Entity, &Name), Added<Name>>,
+    surfaces: Query<(Entity, &GltfMaterialName), Added<GltfMaterialName>>,
+    parents: Query<&ChildOf>,
+    names: Query<&Name>,
+    models: Query<(), With<HouseModel>>,
+) {
+    for (node, name) in &nodes {
+        if name.ends_with(BEHIND_THE_GATE) {
+            commands.entity(node).insert(Piece::StoneBehindTheGate);
+        } else if name.ends_with(IN_THE_ROOMS) {
+            commands.entity(node).insert(RockInTheRooms);
+        }
+    }
+    for (surface, GltfMaterialName(material)) in &surfaces {
+        // The opening leaves are of the same metal and glass.
+        if belongs_to(surface, &parents, &models) {
+            continue;
+        }
+        let is_of_the_gate = material.starts_with(GATE_METAL)
+            || GLASS.contains(&material.as_str())
+                && parents.iter_ancestors(surface).any(|node| {
+                    names
+                        .get(node)
+                        .is_ok_and(|name| name.as_str() == GLASS_PART)
+                });
+        if is_of_the_gate {
+            commands.entity(surface).insert(Piece::StoneBehindTheGate);
+        }
+    }
+}
+
+#[derive(Component)]
+struct HouseModel;
+
+/// The sun shines through the rooms' own shapes. The mountain and the city's front shade them.
+#[derive(Component)]
+struct ShadesNothing;
+
+fn belongs_to<F: bevy::ecs::query::QueryFilter>(
+    part: Entity,
+    parents: &Query<&ChildOf>,
+    wholes: &Query<(), F>,
+) -> bool {
+    parents
+        .iter_ancestors(part)
+        .any(|node| wholes.contains(node))
+}
+
+fn furnish(
+    mut commands: Commands,
+    server: Res<AssetServer>,
+    square: Res<Square>,
+    look: Res<HomeLook>,
+) {
+    if square.rooms.is_none() {
+        return;
+    }
+    let root_m = look.table.root_height_m();
+    let model = |file: &str, height: f32| {
+        let scene = GltfAssetLabel::Scene(0).from_asset(format!("{SOURCE}://{file}"));
+        (
+            HomeScene,
+            HouseModel,
+            Piece::Room,
+            WorldAssetRoot(server.load(scene)),
+            Transform::from_xyz(0., height, 0.),
+            Visibility::Hidden,
+        )
+    };
+    for rooms in ROOMS {
+        commands.spawn((model(rooms, root_m + OVER_THE_PAVING), ShadesNothing));
+    }
+    commands.spawn(model(GATE, root_m));
+}
+
+/// The sky's light hardly gets into the house.
+fn dress(
+    mut commands: Commands,
+    arrived: Query<(Entity, &MeshMaterial3d<StandardMaterial>), Added<Mesh3d>>,
+    parents: Query<&ChildOf>,
+    models: Query<(), With<HouseModel>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    mut dim: Local<Option<Handle<Image>>>,
+) {
+    for (surface, MeshMaterial3d(material)) in &arrived {
+        if !belongs_to(surface, &parents, &models) {
+            continue;
+        }
+        commands.entity(surface).insert(Pickable::IGNORE);
+        let dim = dim.get_or_insert_with(|| images.add(house_lamps::flat_occlusion(SKY_INDOORS)));
+        if let Some(mut material) = materials.get_mut(material) {
+            material.occlusion_texture = Some(dim.clone());
+        }
+    }
+}
+
+fn let_the_sun_through(
+    mut commands: Commands,
+    arrived: Query<Entity, Added<Mesh3d>>,
+    parents: Query<&ChildOf>,
+    shadeless: Query<(), With<ShadesNothing>>,
+) {
+    for surface in &arrived {
+        if belongs_to(surface, &parents, &shadeless) {
+            commands.entity(surface).insert(NotShadowCaster);
+        }
+    }
+}
+
+fn open_the_house(
+    mut house: ResMut<House>,
+    server: Res<AssetServer>,
+    spawner: Res<WorldInstanceSpawner>,
+    models: Query<(&WorldAssetRoot, Option<&WorldInstance>), With<HouseModel>>,
+    names: Query<&Name>,
+) {
+    if house.furnished || models.is_empty() {
+        return;
+    }
+    for (WorldAssetRoot(model), _) in &models {
+        if let Some(bevy::asset::LoadState::Failed(error)) = server.get_load_state(model) {
+            warn_once!("Walk on foot: the Weigh House stays shut: {error}");
+        }
+    }
+    let is_complete = models.iter().all(|(WorldAssetRoot(model), instance)| {
+        server.is_loaded_with_dependencies(model)
+            && instance.is_some_and(|instance| spawner.instance_is_ready(**instance))
+    });
+    if !is_complete {
+        return;
+    }
+    let is_there = |leaf: &str| names.iter().any(|name| name.as_str() == leaf);
+    if let Some((leaf, _)) = LEAVES.iter().find(|(leaf, _)| !is_there(leaf)) {
+        warn_once!("Walk on foot: the Weigh House stays shut: {GATE} has no '{leaf}'");
+        return;
+    }
+    house.furnished = true;
+    info!("Walk on foot: the Weigh House is open");
+}
+
+fn clear_out(
+    mut commands: Commands,
+    mut house: ResMut<House>,
+    models: Query<Entity, With<HouseModel>>,
+) {
+    for model in &models {
+        commands.entity(model).try_despawn();
+    }
+    *house = House::default();
+}
+
+/// The way from a person to the gateway, in real metres.
+fn way_to_the_gate_m(feet: Vec3, root_m: f32, scale: PeopleScale) -> f32 {
+    let feet = feet - Vec3::Y * root_m;
+    scale.real(feet.distance(GATEWAY.closest_point(feet)))
+}
+
+fn swing(
+    mut house: ResMut<House>,
+    walk: Res<OnFoot>,
+    look: Res<HomeLook>,
+    time: Res<Time<Real>>,
+    mut leaves: Query<(&Name, &mut Transform)>,
+) {
+    if !house.furnished || !walk.active {
+        return;
+    }
+    let way_m = way_to_the_gate_m(
+        walk.walker.feet,
+        look.table.root_height_m(),
+        walk.rules.scale,
+    );
+    let before = house.gate.turn_rad();
+    house.gate.step(way_m, time.delta_secs().min(0.25));
+    let turn = house.gate.turn_rad();
+    if turn == before {
+        return;
+    }
+    for (name, mut leaf) in &mut leaves {
+        if let Some((_, way)) = LEAVES.iter().find(|(leaf, _)| *leaf == name.as_str()) {
+            leaf.rotation = Quat::from_rotation_y(way * turn);
+        }
+    }
+}
+
+fn look_in(
+    mut house: ResMut<House>,
+    walk: Option<Res<OnFoot>>,
+    square: Option<Res<Square>>,
+    eyes: Query<&Transform, With<OrbitCamera>>,
+) {
+    let indoors = walk.zip(square).is_some_and(|(walk, square)| {
+        walk.eye.may_be_indoors() && eyes.iter().any(|eye| square.is_indoors(eye.translation))
+    });
+    if house.eye_indoors != indoors {
+        house.eye_indoors = indoors;
+    }
+}
+
+fn show(house: Res<House>, mut pieces: Query<(&Piece, &mut Visibility)>) {
+    for (&piece, mut seen) in &mut pieces {
+        seen.set_if_neq(if house.shows(piece) {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+}
+
+fn let_the_sun_see_the_rock(mut commands: Commands, suns: Query<Entity, Added<PreviewSun>>) {
+    for sun in &suns {
+        commands
+            .entity(sun)
+            .insert(RenderLayers::default().with(FOR_THE_SUN));
+    }
+}
+
+/// Layers do not go down to a node's children, so each surface gets its own.
+fn show_the_rock(
+    mut commands: Commands,
+    house: Res<House>,
+    rocks: Query<Entity, With<RockInTheRooms>>,
+    children: Query<&Children>,
+    surfaces: Query<Option<&RenderLayers>, With<Mesh3d>>,
+) {
+    let wanted = if house.shows_the_rock() {
+        RenderLayers::default()
+    } else {
+        RenderLayers::layer(FOR_THE_SUN)
+    };
+    for rock in &rocks {
+        for surface in children.iter_descendants(rock) {
+            let Ok(layers) = surfaces.get(surface) else {
+                continue;
+            };
+            if layers.cloned().unwrap_or_default() != wanted {
+                commands.entity(surface).insert(wanted.clone());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn house(furnished: bool, gate_open: bool, eye_indoors: bool) -> House {
+        let mut gate = Gate::default();
+        if gate_open {
+            gate.step(0., 0.1);
+        }
+        House {
+            furnished,
+            gate,
+            eye_indoors,
+        }
+    }
+
+    #[test]
+    fn a_shut_gate_seen_from_outside_leaves_the_city_as_it_is() {
+        for house in [
+            house(true, false, false),
+            house(false, false, true),
+            House::default(),
+        ] {
+            assert!(!house.shows(Piece::Room));
+            assert!(house.shows(Piece::StoneBehindTheGate));
+            assert!(house.shows_the_rock());
+        }
+    }
+
+    #[test]
+    fn an_open_gate_shows_the_hall_and_keeps_the_rock_above_it() {
+        let house = house(true, true, false);
+        assert!(house.shows(Piece::Room));
+        assert!(!house.shows(Piece::StoneBehindTheGate));
+        assert!(house.shows_the_rock());
+    }
+
+    #[test]
+    fn from_inside_no_stone_stands_in_a_room() {
+        for gate_open in [false, true] {
+            let house = house(true, gate_open, true);
+            assert!(house.shows(Piece::Room));
+            assert!(!house.shows(Piece::StoneBehindTheGate));
+            assert!(!house.shows_the_rock());
+        }
+    }
+
+    #[test]
+    fn the_great_gate_and_its_glass_are_told_from_the_side_gates() {
+        let mut app = App::new();
+        app.add_systems(Update, note_the_citys_stone);
+        let mut surface = |node: &str, material: &str| {
+            let node = app.world_mut().spawn(Name::new(node.to_owned())).id();
+            let material = GltfMaterialName(material.to_owned());
+            app.world_mut().spawn((material, ChildOf(node))).id()
+        };
+        let [metal, glass, new_glass] = [
+            (
+                "house-front-far",
+                "Weigh House | Front great-gate-far metal",
+            ),
+            (GLASS_PART, "Meridian | Lit glass"),
+            (GLASS_PART, "Weigh House | Hall glass"),
+        ]
+        .map(|(node, material)| surface(node, material));
+        let [side, side_glass, bars] = [
+            ("house-front-far", "Weigh House | Front side-gate-far metal"),
+            ("weigh-house", "Meridian | Lit glass"),
+            (GLASS_PART, "Meridian | Drawn bronze"),
+        ]
+        .map(|(node, material)| surface(node, material));
+        app.update();
+        for of_the_gate in [metal, glass, new_glass] {
+            let piece = app.world().get::<Piece>(of_the_gate);
+            assert_eq!(piece, Some(&Piece::StoneBehindTheGate));
+        }
+        for other in [side, side_glass, bars] {
+            assert_eq!(app.world().get::<Piece>(other), None);
+        }
+    }
+
+    #[test]
+    fn the_opening_leaves_are_not_taken_for_the_citys_gate() {
+        let mut app = App::new();
+        app.add_systems(Update, note_the_citys_stone);
+        let model = app.world_mut().spawn(HouseModel).id();
+        let leaf = app
+            .world_mut()
+            .spawn((Name::new(LEAVES[0].0), ChildOf(model)))
+            .id();
+        let metal = GltfMaterialName("Weigh House | Front great-gate-far metal".to_owned());
+        let surface = app.world_mut().spawn((metal, ChildOf(leaf))).id();
+        app.update();
+        assert_eq!(app.world().get::<Piece>(surface), None);
+    }
+
+    #[test]
+    fn a_group_is_known_by_the_end_of_its_nodes_name() {
+        let mut app = App::new();
+        app.add_systems(Update, note_the_citys_stone);
+        let [hall, rock, house] = [
+            "weigh-house | behind the gate",
+            "great-stair | in the rooms",
+            "weigh-house",
+        ]
+        .map(|name| app.world_mut().spawn(Name::new(name)).id());
+        app.update();
+        let known = |node: Entity| {
+            let node = app.world().entity(node);
+            (node.contains::<Piece>(), node.contains::<RockInTheRooms>())
+        };
+        assert_eq!(known(hall), (true, false));
+        assert_eq!(known(rock), (false, true));
+        assert_eq!(known(house), (false, false));
+    }
+
+    #[test]
+    fn from_inside_only_the_sun_sees_the_rock_in_the_rooms() {
+        let mut app = App::new();
+        app.insert_resource(house(true, false, true))
+            .add_systems(Update, (let_the_sun_see_the_rock, show_the_rock));
+        let rock = app.world_mut().spawn(RockInTheRooms).id();
+        let surface = app
+            .world_mut()
+            .spawn((Mesh3d::default(), ChildOf(rock)))
+            .id();
+        let sun = app.world_mut().spawn(PreviewSun).id();
+        app.update();
+        let layers = |app: &App, of| app.world().get::<RenderLayers>(of).unwrap().clone();
+        let picture = RenderLayers::default();
+        assert!(!layers(&app, surface).intersects(&picture));
+        assert!(layers(&app, sun).intersects(&layers(&app, surface)));
+        assert!(layers(&app, sun).intersects(&picture));
+
+        app.insert_resource(house(true, true, false));
+        app.update();
+        assert_eq!(layers(&app, surface), picture);
+    }
+
+    #[test]
+    fn both_leaves_turn_into_the_hall() {
+        let [west, east] = GATEWAY.vertices;
+        let middle = GATEWAY.center();
+        for ((leaf, way), hinge) in LEAVES.iter().zip([west, east]) {
+            let open = Quat::from_rotation_y(way * Gate::wide_open_rad());
+            let free_edge = hinge + open * (middle - hinge);
+            assert!(free_edge.z < hinge.z - 9., "{leaf} ends at {free_edge}");
+        }
+    }
+
+    #[test]
+    fn the_sun_shines_through_the_rooms_but_not_through_the_gate() {
+        let mut app = App::new();
+        app.add_systems(Update, let_the_sun_through);
+        let rooms = app.world_mut().spawn((HouseModel, ShadesNothing)).id();
+        let gate = app.world_mut().spawn(HouseModel).id();
+        let [wall, leaf] = [rooms, gate].map(|model| {
+            app.world_mut()
+                .spawn((Mesh3d::default(), ChildOf(model)))
+                .id()
+        });
+        app.update();
+        assert!(app.world().get::<NotShadowCaster>(wall).is_some());
+        assert!(app.world().get::<NotShadowCaster>(leaf).is_none());
+    }
+
+    #[test]
+    fn leaving_from_inside_gives_the_city_all_its_stone_back() {
+        let mut app = App::new();
+        app.insert_resource(house(true, true, true))
+            .add_systems(Update, (clear_out, show, show_the_rock).chain());
+        let world = app.world_mut();
+        let model = world.spawn((HouseModel, Piece::Room)).id();
+        let stone = world
+            .spawn((Piece::StoneBehindTheGate, Visibility::Hidden))
+            .id();
+        let rock = world.spawn(RockInTheRooms).id();
+        let hidden = RenderLayers::layer(FOR_THE_SUN);
+        let surface = world.spawn((Mesh3d::default(), hidden, ChildOf(rock))).id();
+        app.update();
+        let world = app.world();
+        assert!(world.get_entity(model).is_err());
+        assert_eq!(world.get(stone), Some(&Visibility::Inherited));
+        assert_eq!(world.get(surface), Some(&RenderLayers::default()));
+        assert!(world.resource::<House>().gate.is_shut());
+    }
+
+    #[test]
+    fn the_way_to_the_gate_ends_anywhere_between_its_jambs() {
+        let scale = super::super::walker::WalkRules::trial().scale;
+        let units = scale.metres(5.);
+        for east in [-8., 2., 12.] {
+            let feet = Vec3::new(east, 177., -9.2 + units);
+            assert!((way_to_the_gate_m(feet, 120., scale) - 5.).abs() < 1e-4);
+        }
+    }
+}

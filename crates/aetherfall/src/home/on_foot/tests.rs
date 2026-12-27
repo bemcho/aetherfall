@@ -7,6 +7,7 @@ use gt_settings::{Dialog, SettingsOpen};
 use super::*;
 use crate::{
     home::{
+        cover_map::CoverMap,
         driver::{ChosenMonth, HomeGame, HomeSpeed},
         ground::StreetGrid,
         input::{ShelfTool, test_view},
@@ -587,4 +588,207 @@ fn returning_from_f9_recalls_the_view_from_before_the_walk() {
     tap(&mut app, KeyCode::F9);
     assert_eq!(view(&mut app).0, city);
     assert!(!app.world().contains_resource::<OnFoot>());
+}
+
+/// The walker 4 m before the great gate, turned away from it, on a floor that goes on through it.
+fn before_the_gate(app: &mut App) -> f32 {
+    begin(app);
+    stand_before_the_gate(app)
+}
+
+fn stand_before_the_gate(app: &mut App) -> f32 {
+    let world = app.world_mut();
+    let root_m = world.resource::<HomeLook>().table.root_height_m();
+    let at = Vec3::new(2., root_m + 57., 2.8);
+    let mut square = Square::flat(at);
+    square.bounds = Rect::new(-90., -9.2, 90., 90.);
+    square.rooms = Some(solid::Extent {
+        low: Vec3::new(-50., root_m + 56., -160.),
+        high: Vec3::new(50., root_m + 106., -4.8),
+    });
+    world.insert_resource(square);
+    let mut walk = world.resource_mut::<OnFoot>();
+    walk.walker.feet = at;
+    walk.eye = eye::Eye::behind(std::f32::consts::PI);
+    root_m
+}
+
+fn updates(app: &mut App, count: u32) {
+    for _ in 0..count {
+        app.update();
+    }
+}
+
+#[test]
+fn the_shut_gate_stops_the_eye_and_the_open_one_lets_it_into_the_hall() {
+    let scratch = Scratch::new("foot-gate-eye");
+    let (mut app, _) = trial(&scratch);
+    before_the_gate(&mut app);
+    updates(&mut app, 3);
+    let shut = view(&mut app).1.translation;
+    assert!((-7.6..0.).contains(&shut.z), "before the leaves: {shut}");
+
+    app.insert_resource(rooms::House::ready());
+    updates(&mut app, 60);
+    let open = view(&mut app).1.translation;
+    assert!(open.z < -10., "behind them: {open}");
+    let shows_the_rock = app.world().resource::<rooms::House>().shows_the_rock();
+    assert!(!shows_the_rock, "no stone stands before an eye in the hall");
+}
+
+/// How far the eye goes in one picture, at most, while the walker goes south to `to_z` and then
+/// stands there for a while.
+fn farthest_leap(app: &mut App, to_z: f32) -> f32 {
+    let mut leap = 0_f32;
+    let mut last = view(app).1.translation;
+    let mut stands = 0;
+    while stands < 80 {
+        let mut walk = app.world_mut().resource_mut::<OnFoot>();
+        if walk.walker.feet.z < to_z {
+            walk.walker.feet.z += 0.2;
+        } else {
+            stands += 1;
+        }
+        app.update();
+        let eye = view(app).1.translation;
+        leap = leap.max(eye.distance(last));
+        last = eye;
+    }
+    leap
+}
+
+#[test]
+fn an_eye_behind_somebody_who_leaves_the_house_comes_out_without_a_leap() {
+    // In a twentieth of a second an eye 8 m away eases by 1.2 m, and closing leaves bring one that
+    // is 22 m away nearer by 1.1 m.
+    const EASED: f32 = 4.;
+    let scratch = Scratch::new("foot-out-of-the-house");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    for (starts_at_z, arm_m, to_z) in [
+        (-20., 20., 40.),
+        (-20., 20., 10.3),
+        (2.8, 7.9, 10.3),
+        (2.8, 20., 10.3),
+    ] {
+        let root_m = stand_before_the_gate(&mut app);
+        app.insert_resource(CoverMap::of_boxes(&[(
+            [-60., root_m, -200.],
+            [60., root_m + 95., -12.],
+        )]));
+        app.insert_resource(rooms::House::ready());
+        let mut walk = app.world_mut().resource_mut::<OnFoot>();
+        walk.walker.feet.z = starts_at_z;
+        walk.eye.arm_m = arm_m;
+        updates(&mut app, 60);
+        assert!(view(&mut app).1.translation.z < -9.2, "behind the gate");
+        let leap = farthest_leap(&mut app, to_z);
+        assert!(leap < EASED, "{arm_m} m behind, to {to_z}: {leap}");
+        let eye = view(&mut app).1.translation;
+        assert!(eye.z > -9.2 && eye.y < root_m + 75., "{eye}");
+    }
+}
+
+#[test]
+fn far_from_the_house_the_wheels_distance_returns() {
+    let scratch = Scratch::new("foot-far-from-the-house");
+    let (mut app, _) = trial(&scratch);
+    before_the_gate(&mut app);
+    app.insert_resource(rooms::House::ready());
+    let mut walk = app.world_mut().resource_mut::<OnFoot>();
+    walk.walker.feet.z = -20.;
+    walk.eye.arm_m = 20.;
+    let mut away_at = |to_z: f32| {
+        farthest_leap(&mut app, to_z);
+        let (orbit, eye) = view(&mut app);
+        eye.translation.distance(Vec3::from_array(orbit.focus))
+    };
+    let [near, far] = [40., 60.].map(&mut away_at);
+    assert!((23. ..25.).contains(&near), "it still follows: {near}");
+    assert!(
+        (59. ..61.).contains(&far),
+        "20 m, as the wheel wants: {far}"
+    );
+}
+
+#[test]
+fn a_glance_aside_does_not_send_an_eye_in_the_hall_over_the_roof() {
+    let scratch = Scratch::new("foot-glance");
+    let (mut app, _) = trial(&scratch);
+    let root_m = before_the_gate(&mut app);
+    app.insert_resource(CoverMap::of_boxes(&[(
+        [-60., root_m, -200.],
+        [60., root_m + 95., -9.2],
+    )]));
+    app.insert_resource(rooms::House::ready());
+    let mut walk = app.world_mut().resource_mut::<OnFoot>();
+    walk.walker.feet.z = -20.;
+    walk.eye.arm_m = 20.;
+    updates(&mut app, 60);
+    app.world_mut().resource_mut::<OnFoot>().walker.feet.z = -4.1;
+    updates(&mut app, 40);
+    assert!(view(&mut app).1.translation.z < -20., "it follows");
+
+    mouse(&mut app, MouseButton::Right, Pressed);
+    app.world_mut().write_message(MouseMotion {
+        delta: Vec2::X * 785.,
+    });
+    updates(&mut app, 10);
+    assert!(view(&mut app).1.translation.z > -9.2, "it looks aside");
+    mouse(&mut app, MouseButton::Right, Released);
+    for _ in 0..40 {
+        app.update();
+        let eye = view(&mut app).1.translation;
+        assert!(eye.y < root_m + 75., "{eye}");
+    }
+    assert!(view(&mut app).1.translation.z < -20., "it is back");
+}
+
+#[test]
+fn an_eye_far_behind_somebody_outside_goes_over_the_house() {
+    let scratch = Scratch::new("foot-over-the-house");
+    let (mut app, _) = trial(&scratch);
+    let root_m = before_the_gate(&mut app);
+    let roof_m = root_m + 95.;
+    app.insert_resource(CoverMap::of_boxes(&[(
+        [-60., root_m, -200.],
+        [60., roof_m, -12.],
+    )]));
+    app.insert_resource(rooms::House::ready());
+    app.world_mut().resource_mut::<OnFoot>().eye.arm_m = 20.;
+    updates(&mut app, 100);
+    let over = view(&mut app).1.translation;
+    assert!(over.z < -12. && over.y > roof_m, "{over}");
+    let world = app.world();
+    assert!(world.resource::<Square>().is_indoors(over));
+    let shows_the_rock = world.resource::<rooms::House>().shows_the_rock();
+    assert!(shows_the_rock, "above a low roof one is not in a room");
+
+    // The same place is in a room for somebody who is in the house.
+    let mut walk = app.world_mut().resource_mut::<OnFoot>();
+    walk.walker.feet.z = -20.;
+    updates(&mut app, 60);
+    let inside = view(&mut app).1.translation;
+    assert!(inside.y < roof_m, "{inside}");
+}
+
+#[test]
+fn without_its_rooms_nobody_walks_through_the_shut_gate() {
+    let scratch = Scratch::new("foot-gate-body");
+    let (mut app, _) = trial(&scratch);
+    before_the_gate(&mut app);
+    // Turned away from the gate, S leads to it.
+    key(&mut app, KeyCode::KeyS, Pressed);
+    updates(&mut app, 200);
+    let stopped = feet(&app);
+    assert!((-7.6..-5.).contains(&stopped.z), "{stopped}");
+    key(&mut app, KeyCode::KeyD, Pressed);
+    updates(&mut app, 20);
+    let along = (feet(&app).x - stopped.x).abs();
+    assert!(along > 1., "along the leaves one gets on: {along}");
+    key(&mut app, KeyCode::KeyD, Released);
+
+    app.insert_resource(rooms::House::ready());
+    updates(&mut app, 200);
+    assert!(feet(&app).z < -9.2);
 }
