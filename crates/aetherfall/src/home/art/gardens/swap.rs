@@ -6,11 +6,16 @@
 //! draw has arrived, every flowering cover is there and the plants' render pipelines are made
 //! (`Fitted`; `warming.rs`). Until then, and whenever the gardens go, the city stands as it was.
 //!
-//! A close mesh is the one file that is given up instead. While Ultra is chosen each is read against
-//! its line and then loaded; when either fails, or both have not ended long enough after every
-//! other file, its species loses it and the gardens are fitted without it. The maps the close
-//! meshes share are read against their lines too, all of them before any close mesh is asked for;
-//! when one fails, every species loses its close mesh.
+//! A close mesh is given up instead, and so is a middle form. While Ultra is chosen each close mesh
+//! is read against its line and then loaded; when either fails, or both have not ended long enough
+//! after every other file, its species loses it and the gardens are fitted without it. The maps the
+//! close meshes share are read against their lines too, all of them before any close mesh is asked
+//! for; when one fails, every species loses its close mesh.
+//!
+//! A middle form is asked for together with its species' close mesh, so that no plant is ranged
+//! for a form that is not asked for. The release check has read its file; one that then does not
+//! load, or is late once its close mesh is here, is given up, and the gardens are planted anew
+//! without it.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -34,7 +39,7 @@ use bevy::{
 use super::{
     CloseWaitLimit, GardenChoice, GardenFolder, GardenRow, GardenState, ReleaseCheck,
     far::FarGreen,
-    give_up_close,
+    give_up_close, give_up_middle,
     layout::{
         GardenError, GardenRelease, Tier, check_close_file, check_close_maps, close_maps_folder,
         species_file,
@@ -328,7 +333,7 @@ impl Arrivals {
         self.note_surface(files, &files.materials, meshes.surface.id(), |plain| plain);
     }
 
-    /// Every mesh `choice` holds but the close ones, which `note_close` notes.
+    /// Every mesh `choice` holds but those Ultra alone draws, which `note_close` notes.
     fn note_every_plants_meshes(
         &mut self,
         files: &DrawnFiles,
@@ -340,15 +345,15 @@ impl Arrivals {
             self.note_mesh(files, mesh.id());
         }
         for ((tier, _), meshes) in species.held_at(choice) {
-            if *tier != Tier::Close {
+            if !tier.is_ultras_alone() {
                 self.note_species(files, meshes);
             }
         }
     }
 
-    /// Notes the usable close mesh of each species, where `choice` holds them. One that is here
-    /// counts with the other files; the failed and the awaited are returned. One that is not asked
-    /// for yet, its file still being read, is awaited.
+    /// Notes the usable close mesh of each species, where `choice` holds them, and its middle
+    /// form. One that is here counts with the other files; the failed and the awaited are
+    /// returned. A close mesh that is not asked for yet, its file still being read, is awaited.
     fn note_close(
         &mut self,
         files: &DrawnFiles,
@@ -365,21 +370,43 @@ impl Arrivals {
                 continue;
             }
             let Some(meshes) = species.close_of(name) else {
-                close.awaited.push(name.clone());
+                close.awaited.push((Tier::Close, name.clone()));
                 continue;
             };
-            let mut one = Self::default();
-            one.note_species(files, meshes);
-            if let Some(why) = one.loss() {
-                close.failed.push((name.clone(), why));
-            } else if one.waiting {
-                close.awaited.push(name.clone());
-            } else {
-                self.meshes.extend(one.meshes);
-                self.images.extend(one.images);
+            // The middle form is judged only once the close mesh is here: a close mesh that
+            // cannot be had takes it along, and one that is late costs it nothing.
+            if self.note_ultra_mesh(files, (Tier::Close, name), meshes, &mut close)
+                && let Some(middle) = species.0.get(&(Tier::Middle, name.clone()))
+            {
+                self.note_ultra_mesh(files, (Tier::Middle, name), middle, &mut close);
             }
         }
         close
+    }
+
+    /// Notes one mesh that Ultra alone draws, and says whether it is here: then it counts with the
+    /// other files, and else it goes to `absent`.
+    fn note_ultra_mesh(
+        &mut self,
+        files: &DrawnFiles,
+        (tier, species): (Tier, &str),
+        meshes: &SpeciesMeshes,
+        absent: &mut CloseMeshes,
+    ) -> bool {
+        let mut one = Self::default();
+        one.note_species(files, meshes);
+        let mesh = || (tier, species.to_owned());
+        if let Some(why) = one.loss() {
+            absent.failed.push((mesh(), why));
+            false
+        } else if one.waiting {
+            absent.awaited.push(mesh());
+            false
+        } else {
+            self.meshes.extend(one.meshes);
+            self.images.extend(one.images);
+            true
+        }
     }
 
     /// Why the files noted cannot all be had, if any is lost.
@@ -448,17 +475,20 @@ impl Arrivals {
     }
 }
 
-/// The close meshes that are not here.
+/// A mesh that Ultra alone draws: its tier and species.
+type UltraMesh = (Tier, String);
+
+/// The close meshes and middle forms that are not here.
 #[derive(Default)]
 struct CloseMeshes {
-    /// The species whose close mesh cannot be had, each with why.
-    failed: Vec<(String, GardenError)>,
-    /// The species whose close mesh has yet to arrive.
-    awaited: Vec<String>,
+    /// Those that cannot be had, each with why.
+    failed: Vec<(UltraMesh, GardenError)>,
+    /// Those that have yet to arrive.
+    awaited: Vec<UltraMesh>,
 }
 
 impl CloseMeshes {
-    /// Counts a frame in which only close meshes are waited for, and fails the awaited ones once
+    /// Counts a frame in which only these meshes are waited for, and fails the awaited ones once
     /// the wait that `load` holds has reached `limit_s`.
     fn count_the_wait(&mut self, load: &mut CloseLoad, frame_s: f32, limit_s: f32) {
         if self.awaited.is_empty() {
@@ -468,10 +498,11 @@ impl CloseMeshes {
         if load.waited_s < limit_s {
             return;
         }
-        self.failed.extend(self.awaited.drain(..).map(|species| {
-            let file = load.late_file(&species);
-            (species, GardenError::NotInTime { file })
-        }));
+        self.failed
+            .extend(self.awaited.drain(..).map(|(tier, species)| {
+                let file = load.late_file(tier, &species);
+                ((tier, species), GardenError::NotInTime { file })
+            }));
     }
 }
 
@@ -509,12 +540,13 @@ impl CloseLoad {
         }
     }
 
-    /// What is named when the close mesh of `species` is not here in time: the maps while they
-    /// are being read, since no mesh is asked for before them, and else the mesh's own file.
-    fn late_file(&self, species: &str) -> String {
-        match self.maps {
-            MapsRead::Reading(_) => close_maps_folder(),
-            MapsRead::Unread | MapsRead::Passed => species_file(Tier::Close, species),
+    /// What is named when the mesh of `species` in `tier` is not here in time: the maps while
+    /// they are being read for a close mesh, since none is asked for before them, and else the
+    /// mesh's own file.
+    fn late_file(&self, tier: Tier, species: &str) -> String {
+        match (&self.maps, tier) {
+            (MapsRead::Reading(_), Tier::Close) => close_maps_folder(),
+            _ => species_file(tier, species),
         }
     }
 
@@ -673,15 +705,18 @@ pub(super) fn load_the_close_files(mut state: ResMut<GardenState>, files: CloseF
     for (name, _) in unasked {
         match load.answer(&name) {
             Poll::Pending => {}
-            Poll::Ready(Ok(())) => MeshRequests {
-                release,
-                choice: row.0,
-                clock: &wind.buffer,
-                server: &server,
-                materials: &mut materials,
-                species: &mut species,
+            Poll::Ready(Ok(())) => {
+                let mut requests = MeshRequests {
+                    release,
+                    choice: row.0,
+                    clock: &wind.buffer,
+                    server: &server,
+                    materials: &mut materials,
+                    species: &mut species,
+                };
+                requests.mesh(Tier::Close, &name);
+                requests.mesh(Tier::Middle, &name);
             }
-            .mesh(Tier::Close, &name),
             Poll::Ready(Err(why)) => give_up_close(release, &name, why),
         }
     }
@@ -794,9 +829,8 @@ pub(super) fn fit_the_gardens(
         );
     }
     let lost = !close.failed.is_empty();
-    for (species, why) in close.failed {
-        sampled.species.drop_close_of(&species);
-        give_up_close(release, &species, why);
+    if give_up_lost(release, &mut sampled.species, close.failed) {
+        commands.entity(root).despawn();
     }
     // Plants of a lost close mesh are still ranged for it: they are planted anew first.
     if lost || arrivals.waiting || !close.awaited.is_empty() {
@@ -821,6 +855,27 @@ pub(super) fn fit_the_gardens(
         state.weighed = Some(bytes);
     }
     commands.entity(root).insert(Fitted);
+}
+
+/// Gives up each mesh of `lost`. Whether the planted gardens have to go at once, as they do for a
+/// middle form: their plants are ranged for it, and no change of the close meshes replants them.
+fn give_up_lost(
+    release: &mut GardenRelease,
+    species: &mut GardenSpecies,
+    lost: Vec<(UltraMesh, GardenError)>,
+) -> bool {
+    let mut replant = false;
+    for ((tier, name), why) in lost {
+        if tier == Tier::Middle {
+            species.0.remove(&(tier, name.clone()));
+            give_up_middle(release, &name, &why);
+            replant = true;
+        } else {
+            species.drop_close_of(&name);
+            give_up_close(release, &name, why);
+        }
+    }
+    replant
 }
 
 /// Once for each choice whose gardens are fitted: says which close meshes Ultra draws, and marks

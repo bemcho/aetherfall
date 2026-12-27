@@ -1,6 +1,7 @@
 // The still water of the two lantern towers' ponds (`PondMaterial`, home/art/pond_water.rs): Bevy's
 // PBR path for the sun and its shadows, and on top what still water mirrors: the sky of the hour
-// and, at night, the tower's lamp as a long path the ripples break up.
+// and, at night, the tower's lamp as a long path the ripples break up. The ripples are small waves
+// that travel with the wind, higher in the gusts that wander over the pond.
 //
 // The colour leaves here premultiplied: what the surface mirrors is not thinned by clear water.
 // COLOR_0's alpha is the water's depth, as a share of FULL_DEPTH_M.
@@ -27,9 +28,15 @@ struct PondUniform {
     // How much of the mirrored sky the water adds itself: none where the view brings its own.
     sky_share: f32,
     horizon: vec3<f32>,
-    // How far the broad (xy) and the fine (zw) reading of the ripples have moved, in repeats of the
-    // map. The swell moves with the broad one.
-    drift: vec4<f32>,
+    // 1 a light breeze to 2 a lively one: the waves' height grows with it.
+    breeze: f32,
+    // How far the breeze has carried the long waves (x), the short ones (y) and the lamp's swell
+    // (z), in repeats of the map.
+    waves: vec3<f32>,
+    // How far the three waves of the gusts have moved, in repeats of their own.
+    gusts: vec3<f32>,
+    // The way the wind blows across the ground (x, z), a unit vector.
+    downwind: vec2<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(50) var<uniform> pond: PondUniform;
@@ -39,18 +46,35 @@ struct PondUniform {
 
 const PI: f32 = 3.14159265;
 
-// Metres one repeat of the map covers in each reading, and the turn of the second one. The two
-// repeats share no small multiple, so the eye finds no pattern.
+// Metres one repeat of the map covers in the long and in the short waves. The two repeats share no
+// small multiple, so the eye finds no pattern.
 const BROAD_REPEAT_M: f32 = 8.0;
 const FINE_REPEAT_M: f32 = 3.4;
-const FINE_TURN: mat2x2<f32> = mat2x2<f32>(0.7986, 0.6018, -0.6018, 0.7986);
 const FINE_SHARE: f32 = 0.6;
-// The variance of both readings' tilt together, and the pixel width in metres at which half of it
+// The variance of both waves' tilt together, and the pixel width in metres at which half of it
 // is lost, as ripple_map.py prints them for its map.
 const TILT_VARIANCE: f32 = 0.0101;
 const HALF_LOST_M: f32 = 0.089;
 // A pixel wider than the largest ripple shows none: the map is not read there.
 const LARGEST_RIPPLE_M: f32 = 1.2;
+
+// The breeze's long and short waves head 0.25 rad to one side of the wind and 0.35 rad to the
+// other, so that they cross and change their shape.
+const LONG_SWERVE: mat2x2<f32> = mat2x2<f32>(0.9689, 0.2474, -0.2474, 0.9689);
+const SHORT_SWERVE: mat2x2<f32> = mat2x2<f32>(0.9394, -0.3429, 0.3429, 0.9394);
+// The waves' height as a share of the map's own in a breeze of 1: between the gusts, where the
+// water is nearly a mirror, and in the middle of one.
+const CALM_HEIGHT: f32 = 0.3;
+const GUST_HEIGHT: f32 = 1.4;
+// Over the shallows at the rim the waves are lower, so that the bed stays clear.
+const RIM_HEIGHT: f32 = 0.25;
+const RIM_DEPTH_M: f32 = 0.6;
+// The three waves whose sum is the gusts, in radians a metre across the wind and along it.
+const GUST_WAVE_1: vec2<f32> = vec2<f32>(0.0, 0.27);
+const GUST_WAVE_2: vec2<f32> = vec2<f32>(0.31, 0.2);
+const GUST_WAVE_3: vec2<f32> = vec2<f32>(-0.17, 0.11);
+// The lamp breaks on gentler waves than the eye sees, so that its light stays a path.
+const LAMP_WAVE_SHARE: f32 = 0.6;
 
 // The body under the surface, linear, from the approved water study.
 const SHALLOW_WATER: vec3<f32> = vec3<f32>(0.010, 0.046, 0.046);
@@ -100,38 +124,73 @@ fn fresnel(cosine: f32) -> f32 {
     return 0.02 + 0.98 * pow(1.0 - saturate(cosine), 5.0);
 }
 
-// The surface's tilt at a point: the x and z of a normal whose y is 1.
-// `across` and `down` say how far the point moves from one pixel to the next. Dividing all three by
-// a number makes the ripples that many times larger.
-fn ripple_tilt(at: vec2<f32>, across: vec2<f32>, down: vec2<f32>) -> vec2<f32> {
-    let broad = textureSampleGrad(
+// The frame of waves that head `heading`: across them and along their way, as columns.
+fn wave_frame(heading: vec2<f32>) -> mat2x2<f32> {
+    return mat2x2<f32>(vec2<f32>(heading.y, -heading.x), heading);
+}
+
+// The tilt of one reading of the map whose waves head `heading` and have come `travelled` repeats:
+// the x and z of a normal whose y is 1. `across` and `down` say how far the point moves from one
+// pixel to the next. Dividing them and the point by a number makes the ripples that many times
+// larger.
+fn travelling_tilt(
+    at: vec2<f32>,
+    across: vec2<f32>,
+    down: vec2<f32>,
+    heading: vec2<f32>,
+    repeat_m: f32,
+    travelled: f32,
+) -> vec2<f32> {
+    let turn = wave_frame(heading);
+    let texel = textureSampleGrad(
         ripples,
         ripples_sampler,
-        at / BROAD_REPEAT_M + pond.drift.xy,
-        across / BROAD_REPEAT_M,
-        down / BROAD_REPEAT_M,
+        at * turn / repeat_m - vec2<f32>(0.0, travelled),
+        across * turn / repeat_m,
+        down * turn / repeat_m,
     ).xy;
-    let fine = textureSampleGrad(
-        ripples,
-        ripples_sampler,
-        FINE_TURN * at / FINE_REPEAT_M + pond.drift.zw,
-        FINE_TURN * across / FINE_REPEAT_M,
-        FINE_TURN * down / FINE_REPEAT_M,
-    ).xy;
-    // A row vector times the matrix turns back.
-    return (broad * 2.0 - 1.0) + FINE_SHARE * ((fine * 2.0 - 1.0) * FINE_TURN);
+    return turn * (texel * 2.0 - 1.0);
+}
+
+fn long_waves(at: vec2<f32>, across: vec2<f32>, down: vec2<f32>) -> vec2<f32> {
+    let heading = LONG_SWERVE * pond.downwind;
+    return travelling_tilt(at, across, down, heading, BROAD_REPEAT_M, pond.waves.x);
+}
+
+// The surface's tilt at a point before the waves' height there: all of it for the eye, and the
+// part that the lamp's light breaks on.
+struct SurfaceTilt {
+    eye: vec2<f32>,
+    lamp: vec2<f32>,
+}
+
+fn surface_tilt(at: vec2<f32>, across: vec2<f32>, down: vec2<f32>) -> SurfaceTilt {
+    let broad = long_waves(at, across, down);
+    let heading = SHORT_SWERVE * pond.downwind;
+    let fine = travelling_tilt(at, across, down, heading, FINE_REPEAT_M, pond.waves.y);
+    return SurfaceTilt(broad + FINE_SHARE * fine, broad);
+}
+
+// How deep in a gust a place is: 0 in the calm, 1 in the middle of a patch 5 to 15 m wide. The
+// patches wander downwind.
+fn gust_at(at: vec2<f32>) -> f32 {
+    let place = at * wave_frame(pond.downwind);
+    let phase = 2.0 * PI * pond.gusts;
+    let sum = sin(dot(place, GUST_WAVE_1) - phase.x)
+        + sin(dot(place, GUST_WAVE_2) - phase.y)
+        + sin(dot(place, GUST_WAVE_3) - phase.z);
+    return smoothstep(-0.4, 1.4, sum);
+}
+
+// How high the waves stand at a place, as a share of the map's own height.
+fn wave_height(at: vec2<f32>, depth_m: f32) -> f32 {
+    let rim = mix(RIM_HEIGHT, 1.0, smoothstep(0.0, RIM_DEPTH_M, depth_m));
+    return pond.breeze * mix(CALM_HEIGHT, GUST_HEIGHT, gust_at(at)) * rim;
 }
 
 // The slow swell that breaks the lamp's path into bars.
 fn swell_tilt(at: vec2<f32>, across: vec2<f32>, down: vec2<f32>) -> vec2<f32> {
-    let swell = textureSampleGrad(
-        ripples,
-        ripples_sampler,
-        FINE_TURN * at / PATH_REPEAT_M + pond.drift.xy,
-        FINE_TURN * across / PATH_REPEAT_M,
-        FINE_TURN * down / PATH_REPEAT_M,
-    ).xy;
-    return (swell * 2.0 - 1.0) * FINE_TURN;
+    return travelling_tilt(at, across, down, pond.downwind, PATH_REPEAT_M, pond.waves.z);
 }
 
 // The tilts that carry the lamp's light: the ripples in xy, the swell in zw.
@@ -157,17 +216,25 @@ fn lamp_ripples(
     let part = fract(octave);
     let mixed = mix(
         vec4<f32>(
-            ripple_tilt(at * small, across * small, down * small),
+            long_waves(at * small, across * small, down * small),
             swell_tilt(at * small, across * small, down * small),
         ),
         vec4<f32>(
-            ripple_tilt(at * large, across * large, down * large),
+            long_waves(at * large, across * large, down * large),
             swell_tilt(at * large, across * large, down * large),
         ),
         part,
     );
     let steepness = inverseSqrt((1.0 - part) * (1.0 - part) + part * part);
     return LampRipples(mixed * steepness, lost_variance(FINEST_BARS_M));
+}
+
+// The lamp's ripples where the waves stand `height` high. They stay gentler than the eye's, and no
+// higher than the map's own.
+fn at_height(found: LampRipples, height: f32) -> LampRipples {
+    let share = LAMP_WAVE_SHARE * min(height, 1.0);
+    let tilts = vec4<f32>(found.tilts.xy * share, found.tilts.zw);
+    return LampRipples(tilts, found.lost * share * share);
 }
 
 // The variance of the ripples a pixel this wide can no longer show. The map's smaller steps have
@@ -249,16 +316,19 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let across = dpdx(at);
     let down = dpdy(at);
     let pixel_m = max(length(across), length(down));
-    var tilt = vec2<f32>(0.0);
-    if pixel_m < LARGEST_RIPPLE_M {
-        tilt = ripple_tilt(at, across, down);
-    }
-    let lost = lost_variance(pixel_m);
-    let normal = normalize(vec3<f32>(tilt.x, 1.0, tilt.y));
-
     var depth_m = FULL_DEPTH_M;
 @if(VERTEX_COLORS)
     depth_m = in.color.a * FULL_DEPTH_M;
+
+    let height = wave_height(at, depth_m);
+    var surface = SurfaceTilt(vec2<f32>(0.0), vec2<f32>(0.0));
+    if pixel_m < LARGEST_RIPPLE_M {
+        surface = surface_tilt(at, across, down);
+    }
+    let tilt = surface.eye * height;
+    let lost = lost_variance(pixel_m) * height * height;
+    let normal = normalize(vec3<f32>(tilt.x, 1.0, tilt.y));
+
     let murk = 1.0 - exp(-MURK_PER_M * depth_m);
 
     var pbr_input = pbr_input_from_standard_material(in, is_front);
@@ -273,11 +343,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var light = out.color.rgb + mirrored_sky(pbr_input.V, normal) * mirror;
     // By day the lamp is out, and its ripples would be read for nothing.
     if pond.lamp_strength > 0.0 {
-        light += lamp_path(
-            in.world_position.xyz,
-            pbr_input.V,
-            lamp_ripples(at, across, down, tilt, pixel_m),
-        );
+        let found = lamp_ripples(at, across, down, surface.lamp, pixel_m);
+        light += lamp_path(in.world_position.xyz, pbr_input.V, at_height(found, height));
     }
     out.color = vec4<f32>(light, mix(murk, 1.0, mirror));
     // Bevy's fog adds its whole colour, but the bed under clear water has its own fog already: the

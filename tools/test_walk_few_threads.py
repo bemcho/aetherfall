@@ -62,7 +62,7 @@ if fault != "no-limit-line":
                + f"Open files limit: {in_force} (was {started['open_files']})")
 if fault != "no-quit-key":
     log.append(prefix + "Agent playtest quit shortcut: F12")
-log.append(prefix + "New Rock City checked: 191 parts, loading")
+log.append(prefix + "New Rock City checked: 203 parts, loading")
 status = 0
 if fault == "abort":
     log += ["thread 'IO Task Pool (0)' (1015225) has overflowed its stack",

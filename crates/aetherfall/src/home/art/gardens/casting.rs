@@ -515,13 +515,14 @@ mod tests {
             visibility::{RenderLayers, VisibilityRange},
         },
         ecs::{
-            schedule::{InternedSystemSet, ScheduleBuildError},
+            schedule::{InternedSystemSet, ScheduleBuildError, graph::DiGraphToposortError},
             system::RunSystemOnce,
         },
     };
 
     use super::{
         super::{
+            changing::change_the_forms,
             light_the_plants,
             planting::GardenDecoration,
             wind::{BREEZE, InShadowMaps, WindUniform, garden_material},
@@ -1082,7 +1083,9 @@ mod tests {
     struct Between;
 
     /// Whether `wanted`, added to the game's `PostUpdate`, asks for the opposite of an order that
-    /// is set there already. It must name a system of the game, for then Bevy's error says so.
+    /// is set there already. It must name a system of the game, for then Bevy's error says so: a
+    /// crossed dependency where the game orders a system by the name of another, and a cycle among
+    /// the systems themselves where it chains the two.
     fn contradicts_the_games_order<M>(
         test: &str,
         wanted: impl IntoScheduleConfigs<InternedSystemSet, M>,
@@ -1100,7 +1103,10 @@ mod tests {
             .expect("the game has a PostUpdate schedule");
         match built {
             Ok(()) => false,
-            Err(ScheduleBuildError::CrossDependency(_)) => true,
+            Err(
+                ScheduleBuildError::CrossDependency(_)
+                | ScheduleBuildError::FlatDependencySort(DiGraphToposortError::Cycle(_)),
+            ) => true,
             Err(other) => panic!("another fault: {other:?}"),
         }
     }
@@ -1121,6 +1127,23 @@ mod tests {
             Between
                 .after(cast_only_near_the_camera)
                 .before(light_the_plants)
+        ));
+    }
+
+    /// A shadow is written as a whole tag, and the change of the plant's form is added to it.
+    #[test]
+    fn the_shadows_write_their_tags_before_the_forms_add_their_share() {
+        assert!(contradicts_the_games_order(
+            "gardens-casting-order-forms",
+            Between
+                .after(change_the_forms)
+                .before(cast_only_near_the_camera)
+        ));
+        assert!(!contradicts_the_games_order(
+            "gardens-casting-order-forms-as-it-is",
+            Between
+                .after(cast_only_near_the_camera)
+                .before(change_the_forms)
         ));
     }
 

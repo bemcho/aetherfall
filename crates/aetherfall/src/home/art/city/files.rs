@@ -111,7 +111,8 @@ pub(in crate::home::art) enum CityProblem {
     /// The city was not shown in time: it stopped at this phase when the limit ran out.
     TooSlow {
         phase: &'static str,
-        limit_s: u64,
+        /// What the player waited: more than the limit counted when pictures came slowly.
+        waited_s: u64,
     },
 }
 
@@ -168,8 +169,8 @@ impl fmt::Display for CityProblem {
                 formatter,
                 "{missing} city parts unavailable, first {first}. Check graphics memory and the installation."
             ),
-            Self::TooSlow { phase, limit_s } => {
-                write!(formatter, "not shown after {limit_s} s, still {phase}")
+            Self::TooSlow { phase, waited_s } => {
+                write!(formatter, "not shown after {waited_s} s, still {phase}")
             }
         }
     }
@@ -192,7 +193,7 @@ impl CityProblem {
 }
 
 /// Where the game looks for the city: the variable if it is set, else the installed release's
-/// own folder (`aetherfall/release-2c4e6706-r8e1/city`) in the player's data
+/// own folder (`aetherfall/release-2c4e6706-r13/city`) in the player's data
 /// folder. A folder that is not there is the first problem of the check, not of this.
 pub(super) fn city_folder(
     variable: Option<OsString>,
@@ -320,7 +321,7 @@ pub(super) fn check_fixture(folder: &Path) -> Result<Vec<CityPart>, CityProblem>
     check_parts(folder, placement, register)
 }
 
-fn check_folder(folder: &Path) -> Result<(), CityProblem> {
+pub(in crate::home::art) fn check_folder(folder: &Path) -> Result<(), CityProblem> {
     if !folder.is_dir() {
         return Err(CityProblem::MissingFolder(folder.to_owned()));
     }
@@ -379,7 +380,7 @@ fn check_parts(
     Ok(parts)
 }
 
-fn read_json<T: DeserializeOwned>(
+pub(in crate::home::art) fn read_json<T: DeserializeOwned>(
     folder: &Path,
     file: &'static str,
     pin: Option<&str>,
@@ -431,7 +432,12 @@ fn path_in_folder(file: &str) -> Result<String, CityProblem> {
 }
 
 /// Checks the file `file` under the city folder against its registered size and SHA-256.
-fn check_payload(folder: &Path, file: &str, bytes: u64, sha256: &str) -> Result<(), CityProblem> {
+pub(in crate::home::art) fn check_payload(
+    folder: &Path,
+    file: &str,
+    bytes: u64,
+    sha256: &str,
+) -> Result<(), CityProblem> {
     let path = folder.join(file);
     let changed = |what| CityProblem::ChangedFile {
         path: file.to_owned(),
@@ -1118,8 +1124,8 @@ mod tests {
         );
         assert_eq!(
             city_folder(None, data.clone()),
-            Ok(PathBuf::from("/data/aetherfall/release-2c4e6706-r8e1/city")),
-            "R8e1's own folder, never R8b's, R7's, another retired release's, the original 2c4e6706 folder or the retired aetherfall/city"
+            Ok(PathBuf::from("/data/aetherfall/release-2c4e6706-r13/city")),
+            "R13's own folder, never R12's, R11's, R10's, R9's, R8e1's, R8b's, R7's, another retired release's, the original 2c4e6706 folder or the retired aetherfall/city"
         );
         assert_eq!(
             city_folder(Some("relative/city".into()), data),

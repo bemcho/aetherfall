@@ -7,8 +7,8 @@ assets instead: the models, textures, pictures, icons, music and
 sounds under `assets/`.
 
 It also covers the city files that are shared separately from this repository
-(`aetherfall-city-r8e1.zip`): the models, textures and layout of the city and its
-gardens.
+(the archives named `aetherfall-city-….zip`, whole or in pieces): the models,
+textures and layout of the city, its gardens and its greenhouse.
 
 This includes the original [Rock City residents](assets/models/residents/SOURCES.md)
 and their animations.
@@ -37,6 +37,13 @@ To ask, open an issue in this repository.
 - **Scans in the city files:** some stone and metal surfaces are made from scans
   by [Poly Haven](https://polyhaven.com) and [ambientCG](https://ambientcg.com).
   Those scans are free for any use (CC0).
+- The [nature recordings](assets/audio/SOURCES.md#nature-in-rock-city) keep
+  their authors’ terms.
+- **Movements:** the walk of the player's figure and of the city's people
+  (`assets/models/residents`) is made from
+  [The 100STYLE Dataset - Ian Mason](https://zenodo.org/records/8127870), under the
+  [CC BY 4.0 licence](https://creativecommons.org/licenses/by/4.0/). Changed: one step cycle
+  averaged, fitted to each figure, steps lengthened, arms swing wider.
 - **Third-party parts:** the FluidR3 sounds used in some music are under the MIT
   License, see `assets/audio/SOURCES.md`. Any other file whose `SOURCES.md` names
   another author keeps that author's terms.

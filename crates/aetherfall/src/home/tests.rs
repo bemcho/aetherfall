@@ -9,7 +9,9 @@ use af_sim::{Action, Seat};
 use bevy::audio::{AudioSource, PlaybackMode, PlaybackSettings};
 use bevy::{
     camera::{
-        CameraProjection, RenderTargetInfo, primitives::MeshAabb, visibility::VisibilityPlugin,
+        CameraProjection, RenderTargetInfo,
+        primitives::MeshAabb,
+        visibility::{RenderLayers, VisibilityPlugin},
     },
     input::{
         ButtonState,
@@ -35,6 +37,7 @@ use super::{
     layout::Place,
     light::daylight_look,
     live_home_app, live_home_playtest_app,
+    people_shadow::seen_by_the_eye,
     preview_light::{PreviewLight, PreviewSun},
     reach_tick,
     scene::{AmberWindowAnchor, PlaceLabel, PlaceView, TableDeck},
@@ -79,9 +82,8 @@ fn count<T: Component>(world: &mut World) -> usize {
 
 pub(super) fn assert_no_legacy_effects(world: &mut World) {
     use super::{
-        OldCity,
         scene::{SealedCase, SilhouetteView},
-        walkers::life::Walker,
+        walkers::{Crowd, life::Walker},
     };
 
     // Count hidden entities too. Steam and cloth were independent shadowless meshes.
@@ -94,7 +96,7 @@ pub(super) fn assert_no_legacy_effects(world: &mut World) {
     assert_eq!(count::<PointLight>(world), 0);
     let decks = count::<TableDeck>(world);
     assert!(decks <= 1);
-    assert_eq!(count::<OldCity>(world), decks);
+    assert_eq!(count::<Crowd>(world), decks);
     assert_eq!(count::<PlaceView>(world), 11 * decks);
     assert_eq!(count::<SilhouetteView>(world), 6 * decks);
     assert_eq!(count::<GlowInsert>(world), 2 * decks);
@@ -106,15 +108,17 @@ pub(super) fn assert_no_legacy_effects(world: &mut World) {
         assert!(!case.contains::<Mesh3d>() && !case.contains::<Children>());
     }
 
-    // The old city's people are concealed, so nobody may stand under its hidden root.
-    assert_eq!(count::<Walker>(world), 0);
-    for root in world
-        .query_filtered::<EntityRef, With<OldCity>>()
+    // Every walker is one of the one crowd's, and no walker is there twice.
+    let roots: Vec<Entity> = world
+        .query_filtered::<Entity, With<Crowd>>()
         .iter(world)
-    {
-        assert_eq!(root.get::<Visibility>(), Some(&Visibility::Hidden));
-        assert!(!root.contains::<Mesh3d>() && !root.contains::<Children>());
+        .collect();
+    let mut ids = std::collections::BTreeSet::new();
+    for (walker, parent) in world.query::<(&Walker, &ChildOf)>().iter(world) {
+        assert!(roots.contains(&parent.parent()));
+        assert!(ids.insert(walker.id.0));
     }
+    assert_eq!(ids.len(), count::<Walker>(world));
 }
 
 fn assert_view(app: &mut App, state: AppState, hint: Option<&str>) {
@@ -848,6 +852,18 @@ pub(super) fn stand_the_clock_at(app: &mut App, tick: af_home::time::HomeTick) {
     game.sim = sim;
     game.speed = HomeSpeed::Paused;
     app.update();
+}
+
+/// Without the people's layer the eye would see no skin that throws a people's shadow.
+#[test]
+fn homes_eye_sees_the_people_who_throw_shadows() {
+    let scratch = Scratch::new("home-eye-layers");
+    let mut app = live_home_app(&scratch, |_| {});
+    let world = app.world_mut();
+
+    let mut eyes = world.query_filtered::<&RenderLayers, (With<Camera3d>, With<HomeScene>)>();
+
+    assert_eq!(*eyes.single(world).unwrap(), seen_by_the_eye());
 }
 
 #[test]

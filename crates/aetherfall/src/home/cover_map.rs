@@ -13,8 +13,7 @@
 //! A node that turns (`art/turning.rs`) is not taken in the pose its file holds it in but as the
 //! round space it sweeps over a whole turn, so the map stands for every angle of it.
 //!
-//! Of the levels of a lantern or a window (`art/levels.rs`), which stand in one place, one alone is
-//! read.
+//! Of the levels of one thing (`art/levels.rs`), which stand in one place, one alone is read.
 //!
 //! `ground.rs` keeps from the same reading where the island ends a look.
 
@@ -34,7 +33,7 @@ use bevy::{
 
 use super::{
     art::city::HiddenByGardens,
-    art::gardens::{GardenDecoration, bending_tree_bounds, is_soil_sheet},
+    art::gardens::{GardenDecoration, InHouse, bending_tree_bounds, is_soil_sheet},
     art::levels::is_in_the_height_map,
     art::turning::TurningParts,
     city_ready,
@@ -285,6 +284,12 @@ impl HeightMap {
         let south = mix(corner(0, 1)?, corner(1, 1)?, share.x);
         Some(mix(north, south, share.y))
     }
+}
+
+/// The height the eye keeps `outside_m` before a wall whose top is at `top_m`: what the map would
+/// hold there if it had read the wall.
+pub(crate) fn height_beside_m(top_m: f32, outside_m: f32) -> f32 {
+    top_m + ROOM_M - SLOPE * outside_m
 }
 
 fn cell_of(at: Vec3) -> IVec2 {
@@ -694,12 +699,18 @@ struct Plants<'w, 's> {
         With<GardenDecoration>,
     >,
     parents: Query<'w, 's, &'static ChildOf>,
+    in_houses: Query<'w, 's, (), With<InHouse>>,
     shown: Query<'w, 's, Ref<'static, Visibility>>,
 }
 
 impl Plants<'_, '_> {
+    /// The root of the gardens over a plant of theirs. A plant in a house has none here: the eye
+    /// keeps over the whole house, so the house's coming and going reads no map anew.
     fn root_of(&self, plant: Entity) -> Option<Entity> {
         let cell = self.parents.get(plant).ok()?.parent();
+        if self.in_houses.contains(cell) {
+            return None;
+        }
         Some(self.parents.get(cell).ok()?.parent())
     }
 
@@ -1202,6 +1213,11 @@ mod tests {
     /// The crowns the map takes of one plant of `species` with its foot at the origin, in the
     /// bounds the gardens give it. `scale` is its mesh's, one unit tall and 0.3 wide.
     fn crowns_of(species: &str, scale: Vec3) -> Vec<Crown> {
+        crowns_under((), species, scale)
+    }
+
+    /// As `crowns_of`, with `held_by` on what holds the plant under the gardens' root.
+    fn crowns_under(held_by: impl Bundle, species: &str, scale: Vec3) -> Vec<Crown> {
         let mut app = reading_app();
         app.init_asset::<Mesh>();
         let mesh = app.world().resource::<AssetServer>().load(format!(
@@ -1209,7 +1225,9 @@ mod tests {
         ));
         let world = app.world_mut();
         let root = world.spawn(Visibility::Inherited).id();
-        let cell = world.spawn((ChildOf(root), Visibility::Inherited)).id();
+        let cell = world
+            .spawn((ChildOf(root), Visibility::Inherited, held_by))
+            .id();
         world.spawn((
             ChildOf(cell),
             Mesh3d(mesh),
@@ -1340,6 +1358,12 @@ mod tests {
             let crowns = crowns_of("elder", Vec3::new(8.0, height_m, 8.0));
             assert_eq!(crowns.len(), taken, "{height_m} m tall");
         }
+    }
+
+    #[test]
+    fn a_tall_plant_in_a_house_leaves_the_map_as_it_is() {
+        let crowns = crowns_under(InHouse(Vec3::ZERO), "elder", Vec3::new(8.0, 6.0, 8.0));
+        assert_eq!(crowns, []);
     }
 
     #[test]
@@ -1671,6 +1695,24 @@ mod tests {
     }
 
     #[test]
+    fn of_the_levels_under_a_turning_node_the_far_one_alone_is_swept() {
+        let turning = TurningParts::about(&[("wheel", Vec3::Z)]);
+        let swept = |mesh_name: &str, nodes: &str| {
+            let glb = glb_with_mesh_named(mesh_name, nodes);
+            let mut faces = Vec::new();
+            add_faces(&glb, Affine3A::IDENTITY, &turning, &mut faces).unwrap();
+            faces
+        };
+        let as_a_child = r#"[{"name": "wheel", "children": [1]}, {"mesh": 0}]"#;
+        let as_its_own = swept("wheel", r#"[{"name": "wheel", "mesh": 0}]"#);
+
+        assert!(!as_its_own.is_empty());
+        assert_eq!(swept("flywheel-far", as_a_child), as_its_own);
+        assert!(swept("flywheel-near", as_a_child).is_empty());
+        assert!(swept("flywheel-middle", as_a_child).is_empty());
+    }
+
+    #[test]
     fn a_turning_nodes_own_rotation_and_the_game_writing_over_it_are_both_covered() {
         // Three times as tall, then a quarter turn about east that lays it flat towards the south.
         let swept = faces_with_arm_and_wheel(
@@ -1977,7 +2019,10 @@ mod tests {
         turning: &TurningParts,
     ) -> Vec<(Dir3, Affine3A, Vec<Triangle>)> {
         let glb = gltf::Gltf::from_slice(bytes).unwrap();
-        let binary = glb.blob.as_deref().unwrap();
+        let model = Model {
+            binary: glb.blob.as_deref().unwrap(),
+            turning,
+        };
         let scene = glb.default_scene().unwrap();
         scene
             .nodes()
@@ -1986,9 +2031,8 @@ mod tests {
                 let (translation, _, scale) = node.transform().decomposed();
                 let mut faces = Vec::new();
                 let scaled = Affine3A::from_scale(Vec3::from(scale));
-                for primitive in node.mesh()?.primitives() {
-                    add_primitive(&primitive, binary, scaled, &mut faces).unwrap();
-                }
+                model.add_faces_under(&node, scaled, &mut faces).unwrap();
+                assert!(!faces.is_empty(), "{:?} draws nothing", node.name());
                 let origin = placed * Affine3A::from_translation(Vec3::from(translation));
                 Some((axis, origin, faces))
             })
@@ -2029,8 +2073,9 @@ mod tests {
             add_faces(&bytes, placed, &turning, &mut faces).unwrap();
             nodes.extend(turning_nodes(&bytes, placed, &turning));
         }
-        // Both halls' 13 parts, the sphere's three rings and its cage.
-        assert_eq!(nodes.len(), 30, "turning nodes");
+        // Both halls' 13 parts, the sphere's four rings, its sun and its cage. What rides on a ring
+        // is read with it.
+        assert_eq!(nodes.len(), 32, "turning nodes");
         let map = HeightMap::of(&faces, &[]).unwrap();
         for (axis, origin, faces) in nodes {
             for turn in a_whole_turn(*axis, 15) {

@@ -21,6 +21,12 @@
 // Close to the camera the joints between laid blocks are really deep (`JOINT_DEPTH`,
 // joint_depth.wesl), and the finished stone has the grain of rock (`STONE_GRAIN`,
 // near_stone.wesl).
+//
+// While the stone is on, the city's lamps light it too (`LAMP_LIGHT`, lamp_light.wesl).
+//
+// Stone that stays as its maps draw it (`STONE_AS_DRAWN`), the great stair's steps and the doors,
+// gets the lamps' light and nothing else of all this, also where its mesh has a second texture
+// coordinate: there it is for its own maps.
 
 import bevy_pbr::{
     decal::clustered::apply_decals,
@@ -61,6 +67,9 @@ import aetherfall::joint_depth::jointed;
 
 @if(STONE_GRAIN)
 import aetherfall::near_stone::near_stone;
+
+@if(LAMP_LIGHT)
+import aetherfall::lamp_light::lamp_light;
 
 @if(STONE_GRAIN || VERTEX_UVS_B)
 import aetherfall::near_stone::{place_of, slot_of};
@@ -520,8 +529,8 @@ fn map_light(pbr_input: PbrInput, in: VertexOutput) -> f32 {
 
 // Moss and earth over the rock, whole at its foot and thinning out to single specks: they fill the
 // cracks first. Steep rock wears moss, level rock earth, and wide stretches lean to one of them.
-// `light` is the rock's `map_light`, and `room` the share of the surface that is rock. Only rock
-// carries the mark for it: paving has no second coordinate.
+// `light` is the rock's `map_light`, and `room` the share of the surface that is rock. Paving has no
+// second coordinate, and so no mark for it.
 @if(VERTEX_UVS_B)
 fn grown_over(pbr_input: PbrInput, in: VertexOutput, light: f32, room: f32) -> PbrInput {
     let p = in.world_position.xyz;
@@ -570,8 +579,14 @@ fn sand_over_grey(in: VertexOutput, stone: StoneUniform, sides: RockSides) -> Bo
     return BorderLayer(sand * SAND_TINT, patch_share(nearness, dot(sand, LUMINANCE)));
 }
 
+// The mesh's surface as its maps draw it.
+@if(STONE_AS_DRAWN && !BORDER_BLEND)
+fn surface(in: VertexOutput, is_front: bool) -> PbrInput {
+    return pbr_input_from_standard_material(in, is_front);
+}
+
 // The mesh's surface, weathered.
-@if(!BORDER_BLEND)
+@if(!STONE_AS_DRAWN && !BORDER_BLEND)
 fn surface(in: VertexOutput, is_front: bool) -> PbrInput {
     var pbr_input = without_jumps(pbr_input_from_standard_material(in, is_front), in);
     let gloss = pbr_input.material.reflectance.x;
@@ -646,6 +661,8 @@ fn fragment(
     var out: FragmentOutput;
     if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
         out.color = apply_pbr_lighting(pbr_input);
+@if(LAMP_LIGHT)
+        out.color += vec4<f32>(lamp_light(pbr_input, instance_of(vertex_output)), 0.0);
     } else {
         out.color = pbr_input.material.base_color;
     }

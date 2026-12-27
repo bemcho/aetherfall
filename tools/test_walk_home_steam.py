@@ -456,6 +456,26 @@ def turning_nodes():
     return {hall: set(re.findall(r'node: "([^"]+)"', parts)) for hall, parts in halls}
 
 
+def placed_meshes(document, node, origin):
+    """Each mesh of a node and of the nodes it holds, with the place of its own origin."""
+    turned = {"rotation", "scale", "matrix"} & set(node)
+    assert not turned, f"{node.get('name')}: only a shift is followed, not {turned}"
+    place = [start + own for start, own in zip(origin, node.get("translation", (0, 0, 0)))]
+    if "mesh" in node:
+        yield document["meshes"][node["mesh"]], place
+    for child in node.get("children", ()):
+        yield from placed_meshes(document, document["nodes"][child], place)
+
+
+def bounds_corners(document, node, origin):
+    """The corners of the box round everything a node draws."""
+    boxes = [(document["accessors"][primitive["attributes"]["POSITION"]], place)
+             for mesh, place in placed_meshes(document, node, origin) for primitive in mesh["primitives"]]
+    ends = [(min(place[axis] + box["min"][axis] for box, place in boxes),
+             max(place[axis] + box["max"][axis] for box, place in boxes)) for axis in range(3)]
+    return list(itertools.product(*ends))
+
+
 def turning_boxes():
     """Each turning part of the installed engine halls: its name and the corners of its bounds,
     east, up and south of the city root."""
@@ -465,12 +485,7 @@ def turning_boxes():
     for hall, names in turning_nodes().items():
         document, _ = glb_document(city / f"modules/detail/{hall}.glb")
         for node in (node for node in document["nodes"] if node.get("name") in names):
-            bounds = [document["accessors"][primitive["attributes"]["POSITION"]]
-                      for primitive in document["meshes"][node["mesh"]]["primitives"]]
-            at = [place + own for place, own in zip(places[hall], node.get("translation", (0, 0, 0)))]
-            ends = [(at[axis] + min(accessor["min"][axis] for accessor in bounds),
-                     at[axis] + max(accessor["max"][axis] for accessor in bounds)) for axis in range(3)]
-            yield node["name"], list(itertools.product(*ends))
+            yield node["name"], bounds_corners(document, node, places[hall])
 
 
 def screen_rect(pose, corners):
@@ -676,6 +691,19 @@ class Plan(unittest.TestCase):
                 first = next(index for index, step in enumerate(after) if step.startswith("shot:"))
                 waited = sum(map(waited_s, after[:first]))
                 self.assertGreater(waited, settles_s)
+
+    def test_a_turning_parts_box_holds_the_meshes_of_the_nodes_it_carries(self):
+        """City r12's flywheels draw nothing themselves: they carry a near, a middle and a far wheel."""
+        wheel = {"name": "wheel", "translation": [10, 0, 0], "children": [1, 2]}
+        document = {
+            "nodes": [wheel, {"mesh": 0}, {"mesh": 1, "translation": [0, 5, 0]}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": index}}]} for index in range(2)],
+            "accessors": [{"min": [-1, -1, -1], "max": [1, 1, 1]}, {"min": [-2, 0, 0], "max": [0, 2, 3]}],
+        }
+        corners = bounds_corners(document, wheel, [100, 0, 0])
+        self.assertEqual((min(corners), max(corners)), ((108, -1, -1), (111, 7, 3)))
+        with self.assertRaisesRegex(AssertionError, "only a shift is followed"):
+            bounds_corners(document, {**wheel, "rotation": [0, 0, 0, 1]}, [100, 0, 0])
 
     @unittest.skipUnless(INSTALLED_LAYOUT, "no installed city")
     def test_no_box_that_judges_against_off_touches_a_turning_part(self):

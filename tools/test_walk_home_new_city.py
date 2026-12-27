@@ -32,10 +32,10 @@ MEMORY_LINES = {"memory": [SHOWN_MEMORY, SHOWN_MEMORY + EARLY, QUIT_MEMORY],
 PLACES = [
     ("bench_hall_1", "588:386", -141, 279),
     ("bench_hall_2", "596:344", -263, 235),
-    ("covenant_lamp", "724:359", -34, 244),
+    ("covenant_lamp", "723:360", -34, 244),
     ("tally_wall", "630:324", -62, 141),
-    ("plot_2", "557:259", -309, -228),
-    ("plot_1", "640:347", -309, -270),
+    ("plot_2", "577:256", -251, -241),
+    ("plot_1", "619:360", -309, -241),
     ("weigh_house", "763:403", 9, -108),
     ("vault", "709:342", 203, -175),
     ("watch_stair", "718:336", 420, -240),
@@ -345,7 +345,7 @@ class LiveCityWalk(unittest.TestCase):
         # The fake walker compares path strings without opening installed city files.
         # The installed release under the player's own HOME, never the retired city folder.
         self.env["HOME"] = "/player home"
-        default = "/player home/.local/share/aetherfall/release-2c4e6706-r8e1/city"
+        default = "/player home/.local/share/aetherfall/release-2c4e6706-r13/city"
         art = "AETHERFALL_CITY_WALK_DIR"
         layout = "AETHERFALL_CITY_WALK_LAYOUT_DIR"
         for overrides, expected_art, expected_layout in [

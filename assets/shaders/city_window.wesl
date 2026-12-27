@@ -6,6 +6,9 @@
 // Every level of a window and every distance goes through the same steps, so that a pane's light
 // does not change where one level hands over to the next.
 //
+// With the def HALL it is the glass of the Weigh House's gates, with the hall behind it
+// (`city_hall.wesl`) in the room's stead.
+//
 // All places are in the window's own axes: x to the right seen from the street, y up from the foot
 // of the glass, z towards the street, in metres before the node's scale.
 
@@ -20,22 +23,16 @@ import bevy_pbr::{
 };
 import super::city_metal::{mirrored, surroundings};
 import super::home_clear_sky::fbm;
+import super::room_box::{
+    Sides, Sight, Spot, day_rooms, lamps, lit_rooms, rooms_sampler, sheet_uv, side_met,
+    size_of_texels, ways,
+};
+
+@if(HALL)
+import super::city_hall::hall_behind;
 
 @if(VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
-
-struct Lamps {
-    // How far each lamp of the city burns, four to a vector.
-    shares: array<vec4<f32>, 96>,
-    // What a picture value of 1 shines with, in cd/m²: the lit rooms', and at this hour the day's.
-    lit_cd_m2: f32,
-    day_cd_m2: f32,
-}
-
-@group(constants::MATERIAL_BIND_GROUP) @binding(51) var<uniform> lamps: Lamps;
-@group(constants::MATERIAL_BIND_GROUP) @binding(52) var lit_rooms: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(53) var rooms_sampler: sampler;
-@group(constants::MATERIAL_BIND_GROUP) @binding(54) var day_rooms: texture_2d<f32>;
 
 // What a window's tag holds, as `WindowTag` packs it: its room, whether that is mirrored, its lamp.
 const ROOM_MASK: u32 = 3u;
@@ -49,18 +46,19 @@ const FLOOR_BELOW: f32 = 0.15;
 // Both pictures hold four rooms, one in each quarter, in the same places.
 const PICTURE_TEXELS: f32 = 2048.0;
 const QUARTER_TEXELS: f32 = 1024.0;
-// Every layer's place in a quarter: left, top, width and height in texels.
-const BACK: vec4<f32> = vec4(0.0, 0.0, 460.0, 1024.0);
-const LEFT: vec4<f32> = vec4(464.0, 0.0, 256.0, 512.0);
-const RIGHT: vec4<f32> = vec4(464.0, 516.0, 256.0, 508.0);
-const FLOOR: vec4<f32> = vec4(724.0, 0.0, 230.0, 256.0);
-const CEILING: vec4<f32> = vec4(724.0, 260.0, 230.0, 256.0);
+// Every layer's place in a quarter: left, top, width and height in texels. The layers' edges are
+// repeated two texels outwards.
+const SIDES: Sides = Sides(
+    vec4(0.0, 0.0, 460.0, 1024.0),
+    vec4(464.0, 0.0, 256.0, 512.0),
+    vec4(464.0, 516.0, 256.0, 508.0),
+    vec4(724.0, 0.0, 230.0, 256.0),
+    vec4(724.0, 260.0, 230.0, 256.0),
+    128.0,
+    64.0,
+    3.0,
+);
 const LAMP: vec4<f32> = vec4(724.0, 520.0, 128.0, 504.0);
-const BACK_TEXELS_PER_M: f32 = 128.0;
-const SIDE_TEXELS_PER_M: f32 = 64.0;
-// The layers' edges are repeated two texels outwards: at a smaller size than this one the
-// neighbouring layer bleeds in.
-const SMALLEST_SIZE: f32 = 3.0;
 
 // The lamp's own picture: how wide and high, and how far it reaches over the shade's rim.
 const LAMP_SIZE: vec2<f32> = vec2(1.0, 4.0);
@@ -116,71 +114,16 @@ const MEAN_CLOUDS: f32 = 0.337;
 
 const LEAST_DEPTH: f32 = 0.001;
 
-// A line of sight that has passed the pane: where, and in which direction, with z into the room.
-struct Sight {
-    origin: vec3<f32>,
-    direction: vec3<f32>,
-}
-
-// A place in a layer, from 0 to 1 with v down, and how small a size of the picture shows it.
-struct Spot {
-    layer: vec4<f32>,
-    uv: vec2<f32>,
-    size: f32,
-}
-
 // The line of sight as the relief bends it, with z counted into the room.
 fn bent(direction: vec3<f32>, normal: vec3<f32>, share: f32) -> vec3<f32> {
     let ray = normalize(direction - vec3(share * normal.xy, 0.0));
     return vec3(ray.xy, max(-ray.z, LEAST_DEPTH));
 }
 
-// How far it is to the wall of one pair that the sight runs towards.
-fn way_to_wall(origin: f32, direction: f32, size: f32) -> f32 {
-    let steepness = max(abs(direction), 0.00001);
-    return select(origin, size - origin, direction > 0.0) / steepness;
-}
-
-// How far it is to each pair of walls. The pane is where the depth begins.
-fn ways(sight: Sight) -> vec3<f32> {
-    return vec3(
-        way_to_wall(sight.origin.x, sight.direction.x, ROOM.x),
-        way_to_wall(sight.origin.y, sight.direction.y, ROOM.y),
-        ROOM.z / sight.direction.z,
-    );
-}
-
-fn size_of_texels(texels_per_m: f32, metres_per_pixel: f32) -> f32 {
-    return clamp(log2(texels_per_m * metres_per_pixel), 0.0, SMALLEST_SIZE);
-}
-
-// What of the room's five sides the sight meets first.
-fn side_met(sight: Sight, way: vec3<f32>, metres_per_pixel: f32) -> Spot {
-    let nearest = min(way.x, min(way.y, way.z));
-    let at = clamp((sight.origin + sight.direction * nearest) / ROOM, vec3(0.0), vec3(1.0));
-    let back = size_of_texels(BACK_TEXELS_PER_M, metres_per_pixel);
-    let side = size_of_texels(SIDE_TEXELS_PER_M, metres_per_pixel);
-    if way.z <= nearest {
-        return Spot(BACK, vec2(at.x, 1.0 - at.y), back);
-    }
-    if way.x <= nearest {
-        if sight.direction.x > 0.0 {
-            return Spot(RIGHT, vec2(1.0 - at.z, 1.0 - at.y), side);
-        }
-        return Spot(LEFT, vec2(at.z, 1.0 - at.y), side);
-    }
-    if sight.direction.y > 0.0 {
-        return Spot(CEILING, vec2(at.x, at.z), side);
-    }
-    return Spot(FLOOR, vec2(at.x, 1.0 - at.z), side);
-}
-
-// Where in both pictures a spot of `room` is, never past its own layer's edge.
+// Where in both pictures a spot of `room` is.
 fn picture_uv(room: u32, spot: Spot) -> vec2<f32> {
     let quarter = vec2(f32(room % 2u), f32(room / 2u)) * QUARTER_TEXELS;
-    let margin = 0.5 * exp2(ceil(spot.size));
-    let texel = clamp(spot.uv * spot.layer.zw, vec2(margin), spot.layer.zw - margin);
-    return (quarter + spot.layer.xy + texel) / PICTURE_TEXELS;
+    return sheet_uv(spot, quarter, PICTURE_TEXELS);
 }
 
 // What the lamp does to the light on the pane where the sight passes it at `off`, from the lamp.
@@ -214,11 +157,11 @@ fn room_behind(
     let sight = Sight(origin, bent(direction * flip, bumps, BEND));
     let to_lamp = bent(direction * flip, bumps, LAMP_BEND);
 
-    let way = ways(sight);
+    let way = ways(sight, ROOM);
     let wall_m = min(way.x, min(way.y, way.z));
     // One pixel's width one metre away.
     let pixel = 2.0 / (view.clip_from_view[1][1] * view.viewport.w);
-    let wall = side_met(sight, way, pixel * (camera_m + wall_m));
+    let wall = side_met(sight, way, ROOM, SIDES, pixel * (camera_m + wall_m));
     let wall_uv = picture_uv(room, wall);
 
     let place = LAMP_PLACES[room];
@@ -228,7 +171,8 @@ fn room_behind(
     let lamp_uv = vec2(off.x, LAMP_OVER_RIM - off.y) / LAMP_SIZE + vec2(0.5, 0.0);
     let is_on_lamp = all(lamp_uv > vec2(0.0)) && all(lamp_uv < vec2(1.0))
         && passed.y < ROOM.y && lamp_m < wall_m;
-    let lamp_size = size_of_texels(BACK_TEXELS_PER_M, pixel * (camera_m + lamp_m));
+    let lamp_pixel_m = pixel * (camera_m + lamp_m);
+    let lamp_size = size_of_texels(SIDES.back_texels_per_m, lamp_pixel_m, SIDES.smallest_size);
     let lamp_picture_uv = picture_uv(room, Spot(LAMP, lamp_uv, lamp_size));
 
     var light = vec3(0.0);
@@ -281,6 +225,7 @@ fn fragment(
     visibility_range_dither(vertex_output.position, vertex_output.visibility_range_dither);
 
     var pbr_input = pbr_input_from_standard_material(vertex_output, is_front);
+@if(!HALL)
     let amber = pbr_input.material.base_color.rgb;
     // Glass scatters nothing: only its highlight is left to the lamps of the scene. The even fill of
     // the shade has a mirrored part too, which would lie on the pane as a grey veil.
@@ -295,13 +240,16 @@ fn fragment(
     let normal = normalize((vec4(pbr_input.N, 0.0) * from_window).xyz);
     let camera_m = distance(view.world_position, vertex_output.world_position.xyz);
     let tag = get_tag(vertex_output.instance_index);
-    let room = room_behind(tag, at.xy, direction, normal, camera_m);
+@if(HALL)
+    let behind = hall_behind(tag, at.xy, direction, camera_m);
+@if(!HALL)
+    let behind = room_behind(tag, at.xy, direction, normal, camera_m) * amber;
 
     let straight = saturate(dot(pbr_input.N, pbr_input.V));
     let reflectance = GLASS_REFLECTANCE + (1.0 - GLASS_REFLECTANCE) * pow(1.0 - straight, 5.0);
     let roughness = pbr_input.material.perceptual_roughness;
     let sky = mirrored_sky(reflect(direction, normal), roughness, tag, camera_m);
-    let glass = mix(room * amber, sky, reflectance);
+    let glass = mix(behind, sky, reflectance);
 
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);

@@ -807,7 +807,7 @@ impl CityFlow {
 /// `constants` module, then validated by naga. After gt_terrain's `tests/ground_shader.rs` (the
 /// template has no shared harness).
 #[cfg(test)]
-mod shader_build {
+pub(super) mod shader_build {
     use std::{borrow::Cow, env, fs, path::PathBuf};
 
     use wesl::{
@@ -815,6 +815,8 @@ mod shader_build {
         error::ResolveError,
         syntax::{ModulePath, PathOrigin},
     };
+
+    use crate::home::preview_light::sun_penumbra;
 
     /// The Bevy whose shaders are imported: the workspace's, as
     /// `the_imported_bevy_is_the_locked_one` holds it to be.
@@ -838,7 +840,7 @@ mod shader_build {
     /// single-sampled, with a depth prepass and no normal prepass, SMAA or TAA smoothing its
     /// edges. Without the weather's HDR it tonemaps in the shader with TonyMcMapface
     /// (`look.rs`) and dithers.
-    pub(super) const PLAIN_VIEW: &[&str] = &[
+    pub(in crate::home::art) const PLAIN_VIEW: &[&str] = &[
         "TONEMAP_IN_SHADER",
         "TONEMAP_METHOD_TONY_MC_MAPFACE",
         "DEBAND_DITHER",
@@ -847,7 +849,7 @@ mod shader_build {
 
     /// The Rock City look (`home/art/look.rs`): HDR for the bloom, depth and normal
     /// prepasses for the SSAO without MSAA, the generated environment light and the fog.
-    pub(super) const CITY_LOOK: &[&str] = &[
+    pub(in crate::home::art) const CITY_LOOK: &[&str] = &[
         "DEPTH_PREPASS",
         "NORMAL_PREPASS",
         "LOAD_PREPASS_NORMALS",
@@ -872,7 +874,7 @@ mod shader_build {
     ];
 
     /// The source of the shader asset at `asset_path`.
-    pub(super) fn source(asset_path: &str) -> String {
+    pub(in crate::home::art) fn source(asset_path: &str) -> String {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../assets")
             .join(asset_path);
@@ -880,7 +882,7 @@ mod shader_build {
     }
 
     /// The field names of `struct NAME { .. }` in the shader source, in order.
-    pub(super) fn wgsl_fields<'a>(source: &'a str, name: &str) -> Vec<&'a str> {
+    pub(in crate::home::art) fn wgsl_fields<'a>(source: &'a str, name: &str) -> Vec<&'a str> {
         let (_, rest) = source
             .split_once(&format!("struct {name} {{"))
             .unwrap_or_else(|| panic!("no struct {name}"));
@@ -954,6 +956,20 @@ mod shader_build {
             .ok_or_else(|| format!("{package} {BEVY} is not in {}", registries.display()))
     }
 
+    /// The import path of Bevy's shadow shader. A library of this name stands in for Bevy's file.
+    pub(in crate::home::art) const SHADOWS_IMPORT: &str = "bevy_pbr::render::shadows";
+
+    /// Bevy's shadow shader as the game changes it (`sun_penumbra.rs`), to be compiled against as
+    /// the library [`SHADOWS_IMPORT`]. The game then defines `PEOPLE_SUN` for all who import it.
+    pub(in crate::home::art) fn shadows_with_the_penumbra() -> String {
+        let file = registry_source("bevy_pbr")
+            .expect("Bevy's source")
+            .join("render/shadows.wesl");
+        let engine =
+            fs::read_to_string(&file).unwrap_or_else(|error| panic!("{}: {error}", file.display()));
+        sun_penumbra::with_the_penumbra(&engine).unwrap_or_else(|error| panic!("{error}"))
+    }
+
     /// The module path Bevy gives a `.wesl` asset: its asset path without the extension.
     fn asset_module(asset_path: &str) -> ModulePath {
         let (stem, _) = asset_path.rsplit_once('.').expect("an extension");
@@ -965,7 +981,7 @@ mod shader_build {
 
     /// Compiles the shader at `asset_path` with the source `shader` under the shader defs `flags`,
     /// validates it and returns the WGSL.
-    pub(super) fn compile(
+    pub(in crate::home::art) fn compile(
         asset_path: &str,
         shader: &str,
         flags: &[&[&str]],
@@ -1552,6 +1568,7 @@ mod tests {
             super::{PREPASS_IMPORT, PREPASS_SOURCE, SHADER_PATH},
             shader_build, shader_source,
         };
+        use crate::home::preview_light::sun_penumbra::PEOPLE_SUN;
 
         /// The shader defs of Bevy's forward main pass for a flow sheet: positions, normals, UVs
         /// and COLOR_0 without tangents, a perspective camera and the material's clear coat.
@@ -1573,6 +1590,21 @@ mod tests {
                 shader,
                 &[SHEET_PASS, view],
                 &[(PREPASS_IMPORT, PREPASS_SOURCE)],
+            )
+        }
+
+        /// `check` as the game builds it: against Bevy's shadow shader with the penumbra, and with
+        /// the def that the shader then gives.
+        fn check_with_the_peoples_sun(shader: &str, view: &[&str]) -> Result<String, String> {
+            let shadows = shader_build::shadows_with_the_penumbra();
+            shader_build::compile(
+                SHADER_PATH,
+                shader,
+                &[SHEET_PASS, view, &[PEOPLE_SUN]],
+                &[
+                    (PREPASS_IMPORT, PREPASS_SOURCE),
+                    (shader_build::SHADOWS_IMPORT, shadows.as_str()),
+                ],
             )
         }
 
@@ -1711,12 +1743,23 @@ mod tests {
             );
         }
 
-        /// The compiled shader lights the water with Bevy's PBR functions. Unused declarations
-        /// are stripped, so a function that is in the output is called.
+        /// The compiled shader lights the water with Bevy's PBR functions, for a whole sheet and a
+        /// torn one, against Bevy's own shadow shader and the game's. Unused declarations are
+        /// stripped, so a function that is in the output is called.
         fn assert_on_the_lighting_path(view: &[&str]) {
-            let wgsl = check(&shader_source(), view).unwrap_or_else(|error| panic!("{error}"));
-            for function in ["apply_pbr_lighting", "main_pass_post_lighting_processing"] {
-                assert!(wgsl.contains(function), "the water skips {function}");
+            for view in [view.to_vec(), [view, TORN].concat()] {
+                for built in [
+                    check(&shader_source(), &view),
+                    check_with_the_peoples_sun(&shader_source(), &view),
+                ] {
+                    let wgsl = built.unwrap_or_else(|error| panic!("{view:?}: {error}"));
+                    for function in ["apply_pbr_lighting", "main_pass_post_lighting_processing"] {
+                        assert!(
+                            wgsl.contains(function),
+                            "{view:?}: the water skips {function}"
+                        );
+                    }
+                }
             }
         }
 
@@ -1757,6 +1800,20 @@ mod tests {
             let error = check(&broken, shader_build::CITY_LOOK).expect_err("a renamed import");
 
             assert!(error.contains("apply_no_lighting"), "{error}");
+        }
+
+        /// What stands behind `@if(PEOPLE_SUN)` is built only as the game builds the shader.
+        #[test]
+        fn a_wrong_name_behind_the_peoples_sun_fails_the_check() {
+            let shader = shader_source();
+            let broken = shader.replace("is_the_sun", "is_the_son");
+            assert_ne!(broken, shader, "the name to break is gone");
+            let torn = [shader_build::CITY_LOOK, TORN].concat();
+            check(&broken, &torn).unwrap_or_else(|error| panic!("without the def: {error}"));
+
+            let error = check_with_the_peoples_sun(&broken, &torn).expect_err("a wrong name");
+
+            assert!(error.contains("is_the_son"), "{error}");
         }
     }
 

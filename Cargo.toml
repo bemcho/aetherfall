@@ -26,18 +26,20 @@ af_bot = { path = "crates/af_bot" }
 af_cards = { path = "crates/af_cards" }
 af_home = { path = "crates/af_home" }
 af_news = { path = "crates/af_news" }
-gt_playtest = { git = "https://github.com/bemcho/rust-game-template", rev = "a082b54d298efca825d6632f7a4726240b9901ec" }
-gt_save = { git = "https://github.com/bemcho/rust-game-template", rev = "a082b54d298efca825d6632f7a4726240b9901ec" }
-gt_settings = { git = "https://github.com/bemcho/rust-game-template", rev = "a082b54d298efca825d6632f7a4726240b9901ec" }
-gt_camera = { git = "https://github.com/bemcho/rust-game-template", rev = "a082b54d298efca825d6632f7a4726240b9901ec" }
-gt_gpu = { git = "https://github.com/bemcho/rust-game-template", rev = "a082b54d298efca825d6632f7a4726240b9901ec" }
-gt_hud = { git = "https://github.com/bemcho/rust-game-template", rev = "a082b54d298efca825d6632f7a4726240b9901ec" }
-gt_splash = { git = "https://github.com/bemcho/rust-game-template", rev = "a082b54d298efca825d6632f7a4726240b9901ec" }
-gt_synth = { git = "https://github.com/bemcho/rust-game-template", rev = "a082b54d298efca825d6632f7a4726240b9901ec" }
-gt_anim = { git = "https://github.com/bemcho/rust-game-template", rev = "a082b54d298efca825d6632f7a4726240b9901ec" }
-gt_select = { git = "https://github.com/bemcho/rust-game-template", rev = "a082b54d298efca825d6632f7a4726240b9901ec" }
-gt_stream = { git = "https://github.com/bemcho/rust-game-template", rev = "a082b54d298efca825d6632f7a4726240b9901ec" }
-gt_surface = { git = "https://github.com/bemcho/rust-game-template", rev = "a082b54d298efca825d6632f7a4726240b9901ec" }
+gt_playtest = { git = "https://github.com/bemcho/rust-game-template", rev = "ebaf5c4cb5c7c995732eae2f7f231370107bd740" }
+gt_save = { git = "https://github.com/bemcho/rust-game-template", rev = "ebaf5c4cb5c7c995732eae2f7f231370107bd740" }
+gt_settings = { git = "https://github.com/bemcho/rust-game-template", rev = "ebaf5c4cb5c7c995732eae2f7f231370107bd740" }
+gt_sound = { git = "https://github.com/bemcho/rust-game-template", rev = "ebaf5c4cb5c7c995732eae2f7f231370107bd740" }
+gt_collision = { git = "https://github.com/bemcho/rust-game-template", rev = "ebaf5c4cb5c7c995732eae2f7f231370107bd740", features = ["sweep"] }
+gt_camera = { git = "https://github.com/bemcho/rust-game-template", rev = "ebaf5c4cb5c7c995732eae2f7f231370107bd740" }
+gt_gpu = { git = "https://github.com/bemcho/rust-game-template", rev = "ebaf5c4cb5c7c995732eae2f7f231370107bd740" }
+gt_hud = { git = "https://github.com/bemcho/rust-game-template", rev = "ebaf5c4cb5c7c995732eae2f7f231370107bd740" }
+gt_splash = { git = "https://github.com/bemcho/rust-game-template", rev = "ebaf5c4cb5c7c995732eae2f7f231370107bd740" }
+gt_synth = { git = "https://github.com/bemcho/rust-game-template", rev = "ebaf5c4cb5c7c995732eae2f7f231370107bd740" }
+gt_anim = { git = "https://github.com/bemcho/rust-game-template", rev = "ebaf5c4cb5c7c995732eae2f7f231370107bd740" }
+gt_select = { git = "https://github.com/bemcho/rust-game-template", rev = "ebaf5c4cb5c7c995732eae2f7f231370107bd740" }
+gt_stream = { git = "https://github.com/bemcho/rust-game-template", rev = "ebaf5c4cb5c7c995732eae2f7f231370107bd740" }
+gt_surface = { git = "https://github.com/bemcho/rust-game-template", rev = "ebaf5c4cb5c7c995732eae2f7f231370107bd740" }
 
 [profile.release]
 lto = "thin"

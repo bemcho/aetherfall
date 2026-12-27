@@ -270,7 +270,7 @@ def tally_wall(table):
 
 def roof_middle(table, place):
     """The middle of the top of the one roof the table gives this Place."""
-    owner = re.sub(r'(?<!^)(?=[A-Z])', '_', place).lower()
+    owner = key(place)
     _, solids = geometry(table)
     roofs = [box for box in solids if box.owner == owner]
     if len(roofs) != 1:
@@ -293,7 +293,7 @@ def authored(parts, table, ron=None):
         points[text] = wall.marker
     for text, index in re.findall(r'\(text: "([^"]+)", anchor: TallyName\((\d)\)\)', ron):
         points[text] = wall.names[int(index)]
-    for text, place in re.findall(r'\(text: "([^"]+)", anchor: PlaceRoof\((\w+)\)\)', ron):
+    for text, place in re.findall(r'\(text: "([^"]+)", anchor: PlaceRoof\((\w+(?:\(\d\))?)\)\)', ron):
         points[text] = roof_middle(table, place)
     unknown = set(re.findall(r'^ *\(text: "([^"]+)"', ron, re.MULTILINE)) - points.keys()
     if unknown:
@@ -739,10 +739,10 @@ class InstalledCity(unittest.TestCase):
         self.assertEqual((wall.plaque.low, wall.plaque.high), ((-59.0, 1614.0, 142.0), (-53.0, 1636.0, 144.0)))
         self.assertEqual(wall.names, tuple((-56, 1633 - 2*i, 144) for i in range(9)))
 
-    def test_the_opening_cursor_reaches_plot_two_past_the_reservoir_towers(self):
-        # On this release's higher floor the opening focus rises 12.4 m and Plot 2 shows past
-        # rc-04 (on the control floor no cursor reached it, ControlCity below).
-        for size, total, own in zip(SIZES, (856, 958, 1326, 1960, 1960), (399, 467, 622, 948, 948)):
+    def test_the_opening_cursor_reaches_plot_two_past_the_inlet_lantern(self):
+        # Since R13 Plot 2 stands east of Plot 1, clear of rc-04, which hid it on the control floor
+        # (ControlCity below) and half of it until R12.
+        for size, total, own in zip(SIZES, (852, 953, 1368, 1887, 1887), (814, 913, 1299, 1803, 1803)):
             with self.subTest(size=size):
                 project = plots.opening_camera(size, 970, self.focus)
                 one, two = self.solids[:2]
@@ -750,7 +750,7 @@ class InstalledCity(unittest.TestCase):
                 hits = witnesses(project, self.solids, two)
                 self.assertEqual(sum(hits.values()), total)
                 self.assertEqual(hits['plot_2'], own, hits)
-                self.assertLessEqual(set(hits), {'plot_2', 'rc-04-reservoir-towers', 'rc-16-northwest-courtyard'})
+                self.assertLessEqual(set(hits), {'plot_2', 'works-01-inlet-lantern'})
                 self.assertEqual(witnesses(project, [two], two), {'plot_2': total})
 
     def test_the_question_walk_picks_only_the_library_chip_from_the_logged_names(self):
@@ -778,9 +778,9 @@ class InstalledCity(unittest.TestCase):
         selected = []
         for expected, px, py, _, _ in rows:
             project = plots.opening_camera(SIZES[0], 2400, focus)
-            hit = first(project.ray(px, py), self.solids)
-            self.assertIsNotNone(hit, expected)
-            self.assertEqual(hit.owner, expected, hit)
+            for dx, dy in product((-2, 2, 0), repeat=2):
+                hit = first(project.ray(px+dx, py+dy), self.solids)
+                self.assertEqual(hit and hit.owner, expected, (dx, dy, hit))
             x, _, z = self.places[hit.owner]
             selected.append((hit.owner, px, py, x, z))
             focus = focus_at(self.grid, x, z)
@@ -851,12 +851,14 @@ class InstalledCity(unittest.TestCase):
             with self.subTest(count=count), self.assertRaisesRegex(ValueError, f'has {count} roofs'):
                 authored(self.parts, self.table.replace(row, roofs))
 
-    def test_only_the_lamps_name_left_its_modules_middle(self):
+    def test_only_three_names_left_their_modules_middles(self):
         ron = plots.current_ron()
         by_module = ron.replace('PlaceRoof(CovenantLamp)', 'Roof("rc-50-west-stair-lantern")')
-        self.assertNotEqual(ron, by_module)
+        by_module = by_module.replace('PlaceRoof(BenchHall(1))', 'Roof("rc-33-west-long-hall")')
+        by_module = by_module.replace('PlaceRoof(WatchStair)', 'Roof("rc-52-northeast-dome")')
         now, before = authored(self.parts, self.table), authored(self.parts, self.table, by_module)
-        self.assertEqual({text for text in now if now[text] != before[text]}, {'places.covenant_lamp'})
+        self.assertEqual({text for text in now if now[text] != before[text]},
+                         {'places.covenant_lamp', 'places.bench_hall_2', 'places.watch_stair'})
 
     def test_the_rust_fixture_is_the_installed_city(self):
         points = authored(self.parts, self.table)

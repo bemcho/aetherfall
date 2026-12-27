@@ -14,7 +14,14 @@ use crate::{
     ui_theme::fixtures::{light_quit, light_settings},
 };
 
-const MENU_ROWS: [&str; 5] = ["Resume", "Save game", "Load game", "Settings", "Quit"];
+const MENU_ROWS: [&str; 6] = [
+    "Resume",
+    "Save game",
+    "Load game",
+    "Credits",
+    "Settings",
+    "Quit",
+];
 
 fn tick(app: &App) -> af_sim::Tick {
     app.world().resource::<Match>().sim.tick()
@@ -79,10 +86,10 @@ fn opened_rows(app: &mut App) -> Vec<(String, bool)> {
 }
 
 #[test]
-fn the_five_rows_keep_their_order_and_a_battle_turns_the_saves_off() {
+fn the_six_rows_keep_their_order_and_a_battle_turns_the_saves_off() {
     let scratch = Scratch::new("pause-rows");
     let rows = |saves_on: bool| {
-        [true, saves_on, saves_on, true, true]
+        [true, saves_on, saves_on, true, true, true]
             .into_iter()
             .zip(MENU_ROWS)
             .map(|(on, name)| (name.to_owned(), on))
@@ -433,8 +440,22 @@ fn each_cursor_move_uses_the_cue_path_once() {
     assert!(cues(&mut app).is_empty());
     app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(super::FRAME));
 
-    let down = ["Save game", "Load game", "Settings", "Quit", "Resume"];
-    let up = ["Quit", "Settings", "Load game", "Save game", "Resume"];
+    let down = [
+        "Save game",
+        "Load game",
+        "Credits",
+        "Settings",
+        "Quit",
+        "Resume",
+    ];
+    let up = [
+        "Quit",
+        "Settings",
+        "Credits",
+        "Load game",
+        "Save game",
+        "Resume",
+    ];
     let moves = down
         .map(|lit| (KeyCode::ArrowDown, lit))
         .into_iter()
@@ -475,4 +496,60 @@ fn fresh_escape_after_resume_reopens_pause_before_the_fixed_loop() {
     assert_eq!(tick(&app), paused_at);
     tap(&mut app, KeyCode::Enter);
     assert_resumed(&mut app, paused_at);
+}
+
+#[test]
+fn credits_list_every_recording_and_go_back_to_pause() {
+    let scratch = Scratch::new("pause-sound-credits");
+    let mut app = app(&scratch, &[]);
+    tap(&mut app, KeyCode::Escape);
+    light_settings(&mut app);
+    tap(&mut app, KeyCode::ArrowUp);
+    let menu_root = menu(&mut app, "Credits");
+    tap(&mut app, KeyCode::Enter);
+    let world = app.world_mut();
+    let (window, credits) = world
+        .query::<(Entity, &Dialog)>()
+        .iter(world)
+        .find(|(_, dialog)| dialog.title == "Credits")
+        .expect("credits over Pause");
+    assert_eq!(credits.rows.len(), 21);
+    assert!(credits.rows[20].detail.contains("Ian Mason"));
+    assert!(credits.rows[0].detail.contains("W. J. Reynolds"));
+    assert!(credits.rows[0].detail.contains("CC BY 4.0"));
+    tap(&mut app, KeyCode::ArrowDown);
+    tap(&mut app, KeyCode::Enter);
+    assert!(
+        app.world()
+            .get::<Dialog>(window)
+            .unwrap()
+            .hint
+            .contains("824430")
+    );
+    tap(&mut app, KeyCode::Escape);
+    assert_eq!(menu(&mut app, "Credits"), menu_root);
+}
+
+#[test]
+fn the_mouse_can_open_the_credits_and_go_back() {
+    let scratch = Scratch::new("pause-sound-credits-mouse");
+    let mut app = ui_app(&scratch, &[], false);
+    tap(&mut app, KeyCode::Escape);
+    let root = menu(&mut app, "Resume");
+    let sound = row_entity(&mut app, root, "Credits");
+    release(&mut app, sound);
+    let world = app.world_mut();
+    let back = world
+        .query_filtered::<Entity, With<gt_settings::DialogBack>>()
+        .single(world)
+        .expect("Back above the pause menu");
+    release(&mut app, back);
+    let world = app.world_mut();
+    assert_eq!(
+        world
+            .query_filtered::<Entity, With<Dialog>>()
+            .single(world)
+            .unwrap(),
+        root
+    );
 }

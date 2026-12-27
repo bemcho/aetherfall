@@ -315,11 +315,11 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   IO pool itself, with a stack for every load it can queue (`IO_STACK_BYTES`).
 - **Where:** `prepare_task_pools` in `crates/aetherfall/src/main.rs`;
   `bevy_gltf-0.20.1/src/loader/mod.rs:646`, `bevy_tasks-0.20.1/src/task_pool.rs:519`.
-- **Keep in step:** `GLTF_LOADS_AT_ONCE` is counted by hand from city release `2c4e6706-r8b`. The
-  margin covers four times as many loads. `2c4e6706-r8e1` loads 1,135 files (counted 24/12/2026). Count again
-  when a release brings many more.
+- **Keep in step:** `GLTF_LOADS_AT_ONCE` is counted by hand from city release `2c4e6706-r9`: 1,514
+  loads (counted 25/12/2026). The margin covers four times as many. Count again when a release
+  brings many more.
 - **Open files:** every waiting load keeps its file open, at most 430 with `2c4e6706-r8b`
-  (`2c4e6706-r8e1` has 46 files more, not measured). macOS
+  (not measured with `2c4e6706-r9`, which has many more). macOS
   starts a program with a soft limit of 256, so the game raises it to 4,096 (`open_files` in
   `main.rs`).
 - **Not covered:** on Linux `prepare_windows` (`bevy_render-0.20.1/src/view/window/mod.rs:298`) also
@@ -1708,15 +1708,6 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
 - **Found:** 24/12/2026, agent2. `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/r8e/pairs/FLECK-parted.jpg`.
 - **Suggested fix:** a normal offset by the face's own slope, or no smoothing over such creases.
 
-## A map shared by many city parts is counted once for each part
-
-- **What and how it shows:** the template's loader adds all pictures of a part to its size, so a shared map counts for
-  every part that names it (rc-14: 207 MB for a file of 1.5 MB). With pictures at one a second its books said 22.1 of
-  13.2 GB while the driver counted 2.0. In a quick start it stays hidden.
-- **Where:** `gt_stream`, `plugin/residency.rs`, `model_bytes`; cure ready on the template branch
-  `shared-maps-count-once` (b631b1be), then a new pin here.
-- **Found:** 24/12/2026, agent2. `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/r8e/green-zoom/log-dark-screen.txt`.
-
 ## An island's name jumps 5 px when its squad is selected, in some starts only
 
 - **What and how it shows:** battle, Vigil walk, 55 m, 720x400, 2x: the squad's chip moves 5 px down on selection; the
@@ -1724,3 +1715,23 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
 - **Where:** `NamePlace::beside` and `NameShifts` in `crates/aetherfall/src/hud.rs`. A guess: frame timing decides
   whether the name still has its last spot.
 - **Found:** 24/12/2026, agent3. `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/vigil-label-alarm/`.
+
+## The save writer's tests give up after 10 s of real time
+
+- **What and how it shows:** `a_save_due_during_a_write_is_written_after_it` in
+  `crates/aetherfall/src/home/driver.rs` failed with "the save writer is still busy" (`WRITER_LIMIT`).
+  Its write goes through the one `IoTaskPool` that all tests of the program share, and to the disk.
+- **Found** on 25/12/2026 while pinning city r9, once in 2,447 `home::` tests (test job
+  `6b5d7651f6e449099fd20f2d64314d19`), with a computer short of memory and a slow disk beside it.
+- **Not known:** whether the disk was slow or another test held the pool's threads.
+- **Suggested fix:** Give the writer's tests a pool of their own or a write that needs no disk, and
+  measure how long the write waits for a thread before raising the limit.
+
+## The F3 preview shows black roofs and names without plates for some seconds
+
+- **What and how it shows:** After the first F3 in live Home the Rock City preview is still half
+  drawn: roofs are black and names have no plates. Live Home hides this under its loading cover;
+  the preview has none.
+- **Found** on 25/12/2026 by walk 57 (`tools/walk_city_visit.sh`), whose picture came 2 s after
+  F3; it now waits 8 s. Seen with city r9 and with r8e1.
+- **Suggested fix:** None planned: it goes away with the F3 view.

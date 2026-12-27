@@ -28,9 +28,9 @@ PREVIEW_SHOTS = (
     "city-preview", "city-preview-names-off", "city-preview-222m", "city-preview-40m",
     "city-preview-2400m", "city-preview-orbit",
 ) + LABEL_SHOTS
-SHOWN = "New Rock City shown: 191 parts"
+SHOWN = "New Rock City shown: 203 parts"
 MAP_LINE = r"Home\scamera\smap:\s(?:[0-9]+\striangles|not\smade|the\sroof\sboxes\sstay)"
-SHOWN_OR_MAP = rf"waitlog:(?:(?:^|:\s)New\sRock\sCity\sshown:\s191\sparts$|{MAP_LINE}):300"
+SHOWN_OR_MAP = rf"waitlog:(?:(?:^|:\s)New\sRock\sCity\sshown:\s203\sparts$|{MAP_LINE}):300"
 READY_OR_MAP = rf"waitlog:(?:(?:^|:\s)Home:\snew\scity\sready$|{MAP_LINE}):60"
 
 BLOCKS_SHOWN_WAIT = r"waitlog:(?:^|:\s)District\sblocks:\sShown$:30"
@@ -194,7 +194,7 @@ else:
 rock = "Home view: Rock City at tick 0 hash 0123456789abcdef"
 live = "Home view: live Home at tick 0 hash 0123456789abcdef"
 stopped = "Home: city stopped steps=0 writes=0 renames=0"
-loading = "New Rock City checked: 191 parts, loading"
+loading = "New Rock City checked: 203 parts, loading"
 height_map = "Home camera map: 936516 triangles, 800 x 900 cells, read and made in 2.00 s"
 no_height_map = {
     "map-not-made": "Home camera map: not made, the eye is held as before: a part cannot be read",
@@ -444,7 +444,7 @@ class NewRockCityWalkTest(unittest.TestCase):
                 READY_OR_MAP, READY_OR_MAP,
                 "key:F3:0.2",
                 r"waitlog:(?:^|:\s)Home\sview:\sRock\sCity\sat\stick\s[0-9]+\shash\s[0-9a-f]{16}$:60",
-                "sleep:2", "shot:city-preview",
+                "sleep:8", "shot:city-preview",
                 "key:L:0.2", "sleep:1", "shot:city-preview-names-off",
                 "key:L:0.2", "sleep:1",
                 "at:640:360", "scroll:7", "sleep:1", "shot:city-preview-222m",

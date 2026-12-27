@@ -643,7 +643,7 @@ fn completed_job(sim: &HomeSim, bench: BenchId, labels: &text::HomeText) -> Opti
 
 #[cfg(test)]
 mod tests {
-    use std::{path::Path, time::Duration};
+    use std::time::Duration;
 
     use super::*;
     use af_cards::use_row::Area;
@@ -661,7 +661,7 @@ mod tests {
         mesh::MeshPlugin,
         picking::DefaultPickingPlugins,
         render::{camera::camera_system, texture::ManualTextureViews},
-        text::{FontSource, TextLayoutInfo, TextPlugin},
+        text::{TextLayoutInfo, TextPlugin},
         time::TimeUpdateStrategy,
         ui::{
             ComputedUiRenderTargetInfo, ComputedUiTargetCamera, IsDefaultUiCamera,
@@ -676,6 +676,7 @@ mod tests {
         driver::Match,
         home::{cards::card_homes::quiet_say_sim, live_home_playtest_app},
         tests::{FRAME, Scratch, key, launch_app_with, tap},
+        widgets::ui_fixtures::load_theme_fonts,
     };
 
     fn launch(scratch: &Scratch) -> App {
@@ -798,28 +799,7 @@ mod tests {
             .id();
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
         app.update();
-        // Make the theme fonts available to the layout schedule without waiting for asset I/O.
-        let world = app.world_mut();
-        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
-        for role in [
-            UiFont::Heading,
-            UiFont::Body,
-            UiFont::BodyMedium,
-            UiFont::Mono,
-        ] {
-            let FontSource::Handle(font) = world.resource::<UiTheme>().font(role, 12.0).font else {
-                panic!("expected a bundled font for {role:?}");
-            };
-            let path = assets.join(font.path().unwrap().path());
-            world
-                .resource_mut::<Assets<Font>>()
-                .get_or_insert_with(font.id(), || {
-                    let bytes = std::fs::read(&path)
-                        .unwrap_or_else(|error| panic!("reading font {}: {error}", path.display()));
-                    Font::from_bytes(bytes)
-                })
-                .unwrap();
-        }
+        load_theme_fonts(&mut app);
         (app, camera)
     }
 

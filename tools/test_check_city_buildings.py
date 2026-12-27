@@ -142,11 +142,93 @@ class PlacedNodes(unittest.TestCase):
         raw = level_glb(scale=[2, 1, 3], rotation=quarter_about_up, translation=[0, 5, 0])
         self.assert_corners(raw, [(0, 5, 0), (0, 5, -20), (30, 5, 0)])
 
-    def test_a_matrix_a_child_or_an_unusable_number_is_refused(self):
-        for node in (dict(matrix=[1, 0, 0, 0] * 4), dict(children=[]), dict(translation=[0, float("nan"), 0]),
+    def test_a_broken_matrix_an_unknown_key_or_an_unusable_number_is_refused(self):
+        for node in (dict(matrix=[1, 0, 0, 0] * 4), dict(skin=0), dict(translation=[0, float("nan"), 0]),
                      dict(translation=[0, 0]), dict(scale=[1, float("inf"), 1]), dict(rotation=[0, 0, 0, 2])):
             with self.subTest(node=node), self.assertRaises(ValueError):
                 glb_triangles(level_glb(**node))
+
+
+def window_glb(*nodes, level=None):
+    """The LEVEL triangle of node 0 under node 1: a quarter turn about up, wide by 2, then moved."""
+    matrix = [0, 0, -2, 0, 0, 1, 0, 0, 1, 0, 0, 0, 5, 7, 9, 1]
+    return triangle(corners=LEVEL, nodes=[
+        {"mesh": 0, **(level or {})}, {"name": "hall.window-00", "matrix": matrix, "children": [0]}, *nodes])
+
+
+class TurnedWindows(unittest.TestCase):
+    """The tall windows hang their meshes under a node with a matrix."""
+
+    def test_a_mesh_under_a_matrix_is_turned_and_moved_once(self):
+        np.testing.assert_allclose(glb_triangles(window_glb(), (100, 0, 0)),
+                                   [[(105, 7, 9), (105, 7, -11), (115, 7, 9)]], atol=1e-6)
+
+    def test_a_mesh_takes_its_own_place_before_the_matrix_above_it(self):
+        raw = window_glb(level=dict(translation=[1, 2, 3]))
+        np.testing.assert_allclose(glb_triangles(raw), [[(8, 9, 7), (8, 9, -13), (18, 9, 7)]],
+                                   atol=1e-6)
+
+    def test_a_matrix_below_a_matrix_places_its_own_mesh_first(self):
+        raw = window_glb(level=dict(matrix=[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 2, 3, 1]))
+        np.testing.assert_allclose(glb_triangles(raw), [[(8, 9, 7), (8, 9, -13), (18, 9, 7)]],
+                                   atol=1e-6)
+
+    def test_a_node_with_a_matrix_has_no_other_placement(self):
+        for other in ({"translation": [1, 0, 0]}, {"rotation": [0, 0, 0, 1]}, {"scale": [1, 1, 1]}):
+            both = {"matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], **other}
+            with self.subTest(other=other), \
+                    self.assertRaisesRegex(ValueError, "unexpected node transform"):
+                glb_triangles(window_glb(both))
+
+    def test_children_that_are_no_list_are_refused(self):
+        for children in (None, 5, {"0": 0}):
+            with self.subTest(children=children), \
+                    self.assertRaisesRegex(ValueError, "invalid node children"):
+                glb_triangles(window_glb({"children": children}))
+
+    def test_a_node_under_two_others_is_refused(self):
+        second = {"matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], "children": [0]}
+        with self.assertRaisesRegex(ValueError, "node below two others"):
+            glb_triangles(window_glb(second))
+
+    def test_a_child_that_is_no_node_is_refused(self):
+        for child in (7, -1, None):
+            with self.subTest(child=child), self.assertRaisesRegex(ValueError, "invalid reference"):
+                glb_triangles(window_glb({"children": [child]}))
+
+    def test_a_matrix_that_is_no_placement_is_refused(self):
+        flat = {"matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2], "children": []}
+        with self.assertRaisesRegex(ValueError, "matrix"):
+            glb_triangles(window_glb(flat))
+
+
+class HeldNodes(unittest.TestCase):
+    """The wheels of the engine halls and the planets hang several nodes deep, and some that hold
+    others have a mesh of their own."""
+
+    QUARTER_ABOUT_UP = (0, 0.5 ** 0.5, 0, 0.5 ** 0.5)
+
+    def test_every_node_above_places_a_mesh_from_the_lowest_up(self):
+        raw = triangle(corners=LEVEL, nodes=[
+            {"name": "orbit", "translation": [100, 0, 0], "children": [1]},
+            {"name": "wheels", "rotation": self.QUARTER_ABOUT_UP, "children": [2]},
+            {"mesh": 0, "translation": [1, 2, 3]}])
+        np.testing.assert_allclose(glb_triangles(raw), [[(103, 2, -1), (103, 2, -11), (113, 2, -1)]],
+                                   atol=1e-6)
+
+    def test_a_node_that_holds_others_draws_its_own_mesh_too(self):
+        raw = triangle(corners=LEVEL, nodes=[
+            {"mesh": 0, "translation": [0, 5, 0], "children": [1]}, {"mesh": 0}])
+        np.testing.assert_allclose(glb_triangles(raw), [[(0, 5, 0), (10, 5, 0), (0, 5, 10)]] * 2,
+                                   atol=1e-6)
+
+    def test_a_node_with_an_empty_list_of_children_draws_its_mesh(self):
+        self.assertEqual(len(glb_triangles(level_glb(children=[]))), 1)
+
+    def test_nodes_that_hold_each_other_are_refused(self):
+        with self.assertRaisesRegex(ValueError, "node below itself"):
+            glb_triangles(triangle(corners=LEVEL, nodes=[{"mesh": 0, "children": [1]},
+                                                         {"children": [0]}]))
 
 
 class CanalOfMovedNodes(unittest.TestCase):
@@ -182,9 +264,9 @@ class CanalOfMovedNodes(unittest.TestCase):
 
 
 class InstalledRelease(unittest.TestCase):
-    def test_the_installed_r8e1_passes_the_canal_check(self):
+    def test_the_installed_r12_passes_the_canal_check(self):
         data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-        city = data / "aetherfall/release-2c4e6706-r8e1/city"
+        city = data / "aetherfall/release-2c4e6706-r12/city"
         if not city.is_dir():
             self.skipTest(f"private city missing: {city}")
         output = io.StringIO()
@@ -202,18 +284,18 @@ class Pins(unittest.TestCase):
         self.assertEqual(check_city_buildings.CONTROL.register_path, "release-51e4bd78/parts.json")
         self.assertEqual(check_city_buildings.CONTROL.parts, 190)
 
-    def test_the_canal_check_reads_the_installed_r8e1_ktx2_and_its_one_flow_file(self):
+    def test_the_canal_check_reads_the_installed_r12_ktx2_and_its_one_flow_file(self):
         canal = check_city_buildings.CANAL
-        self.assertEqual(canal.placement, "c714d59311f9904ce129e258aa8880fb45ec448de0ba62c9597bc4f941da3588")
-        self.assertEqual(canal.register, "1557caca2d2294f56873bbd959e3703ce6924d3e709faeb0eeff3f9bedad18b1")
+        self.assertEqual(canal.placement, "2ddffaf5b7d5622f618cc5a8de895d5dd84c6b1b83f970927764550da6dfb58f")
+        self.assertEqual(canal.register, "c79c30cd0059b09fac82ad29bc3a68d64383753a103cd636d7ae91ff28fd5574")
         self.assertEqual(canal.register_path, "release-2c4e6706/parts.json")
-        self.assertEqual(canal.parts, 191)
+        self.assertEqual(canal.parts, 202)
         self.assertEqual((canal.flow_bytes, canal.flow),
                          (3_572_996, "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58"))
         self.assertEqual((canal.placement, canal.register, canal.flow),
-                         (full_release.R8E1_KTX2.pins["threshold/placement.json"],
-                          full_release.R8E1_KTX2.register,
-                          full_release.R8E1_KTX2.pins["water/flow.glb"]))
+                         (full_release.R12_KTX2.pins["threshold/placement.json"],
+                          full_release.R12_KTX2.register,
+                          full_release.R12_KTX2.pins["water/flow.glb"]))
         self.assertNotIn("replaced", check_city_buildings.Release._fields)
 
 
@@ -238,6 +320,21 @@ class RegisteredDetail(unittest.TestCase):
 
     def test_the_registered_bytes_are_read(self):
         self.assertEqual(self.detail(self.REGISTERED), self.REGISTERED)
+
+    def read_of_size(self, name, size):
+        """`name` as a file of `size` zero bytes, registered as it is."""
+        path = self.city / "modules/detail" / name
+        with path.open("w+b") as stream:
+            stream.truncate(size)
+            sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
+        self.part["detail"] = {"file": f"../modules/detail/{name}", "bytes": size, "sha256": sha256}
+        return len(check_city_buildings.read_detail(self.city, self.part))
+
+    def test_the_near_island_alone_may_be_larger_than_a_model_as_in_the_release_check(self):
+        larger = 128 * full_release.MIB + 1
+        self.assertEqual(self.read_of_size("island.glb", larger), larger)
+        with self.assertRaisesRegex(ValueError, "size limit"):
+            self.read_of_size("tower.glb", larger)
 
     def test_other_bytes_are_refused_without_any_replacement(self):
         changed = bytes([self.REGISTERED[0] ^ 0xff]) + self.REGISTERED[1:]

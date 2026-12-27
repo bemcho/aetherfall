@@ -88,7 +88,7 @@ def plant(ident, species, east=1.0):
         "height": 3.0,
         "radius": 1.0,
         "elevation": {"detail": 0.1, "distance": 0.12},
-        "scale": {"detail": [1.5, 3.0], "distance": [1.6, 3.1]},
+        "scale": {"detail": [1.5, 3.0], "distance": [1.5, 3.0]},
     }
 
 
@@ -422,6 +422,126 @@ def add_close_tier(release: Release):
     release.edit_json("garden-layout.json", change)
 
 
+def add_middle_form(release: Release):
+    """`add_close_tier`, and a middle form of the cypress."""
+    add_close_tier(release)
+    release.write("species/middle/cypress.glb", glb())
+    release.seal()
+    form = {"radius": 0.5, "base": 0.0, "height": 1.0, "until_m": 140}
+    release.edit_json("garden-layout.json", lambda value: value.update(middle={"cypress": form}))
+
+
+class TierScaleTests(unittest.TestCase):
+    """Whether a plant keeps its size when its form changes."""
+
+    ASKED = {"close": [1.0, 1.0], "detail": [0.8, 0.9], "distance": [0.5, 1 / 1.5]}
+
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.release = Release(Path(self.scratch.name))
+        add_close_tier(self.release)
+
+    def tearDown(self):
+        self.scratch.cleanup()
+
+    def grow(self, *scales, detail=(0.625, 1 / 0.9), distance=(1.0, 1.5)):
+        """Cypresses with these scales. The close form measures 0.5 and 1, radius and height."""
+        def change(value):
+            value["species"]["cypress"].update(
+                close={"radius": 0.5, "base": 0.0, "height": 1.0},
+                detail={"radius": detail[0], "base": 0.0, "height": detail[1]},
+                distance={"radius": distance[0], "base": 0.0, "height": distance[1]})
+            value["plants"] = [record for record in value["plants"] if record["species"] != "cypress"]
+            for number, scale in enumerate(scales):
+                tree = plant(f"tree-{number}", "cypress")
+                tree["elevation"]["close"], tree["scale"] = 0.1, scale
+                value["plants"].append(tree)
+            for tier in value["tiers"]:
+                value["counts"][tier].pop("cypress", None)
+                value["counts"][tier].update({"cypress": len(scales)} if scales else {})
+        self.release.edit_json("garden-layout.json", change)
+
+    @staticmethod
+    def sized(scale, wide, high):
+        return {tier: [pair[0] * wide, pair[1] * high] for tier, pair in scale.items()}
+
+    def problems(self):
+        with self.assertRaises(GardenReleaseInvalid) as raised:
+            check(self.release.folder)
+        return "\n".join(raised.exception.problems)
+
+    def test_plants_of_any_size_pass_when_their_forms_are_brought_to_one_size(self):
+        self.grow(self.sized(self.ASKED, 2, 3),
+                  self.sized(self.ASKED, 0.7, 1.1))
+        self.assertIn("2 species", check(self.release.folder))
+
+    def test_one_scale_for_all_forms_passes(self):
+        self.grow(self.sized(SAME, 2, 3))
+        check(self.release.folder)
+
+    def test_two_ratios_in_one_species_fail_and_name_a_plant_of_the_smaller_group(self):
+        self.grow(SAME, self.ASKED, self.ASKED)
+        self.assertIn("species: cypress: distance: 1 of 3 plants have another scale over the close one than "
+                      "the rest, tree-0 first; the rest have (0.5, 0.67), the sizes ask (0.5, 0.67)",
+                      self.problems())
+
+    def test_a_ratio_that_is_neither_one_nor_what_the_sizes_ask_fails(self):
+        self.grow({**SAME, "distance": [0.9, 1.0]})
+        self.assertIn("species: cypress: distance: the scale over the close one is (0.9, 1.0), not 1 or "
+                      "(0.5, 0.67)", self.problems())
+
+    def test_a_ratio_within_the_margin_passes(self):
+        self.grow(SAME, SAME, {**SAME, "distance": [1.02, 0.98]})
+        check(self.release.folder)
+
+    def test_a_ratio_just_over_the_margin_fails(self):
+        self.grow({**SAME, "distance": [1.034, 1.0]})
+        self.assertIn("cypress: distance: the scale over the close one", self.problems())
+
+    def test_each_form_has_its_own_choice_between_one_and_the_sizes(self):
+        self.grow({"close": [10, 10], "detail": [10, 10], "distance": [5, 10 / 1.5]}, detail=(0.45, 0.93))
+        check(self.release.folder)
+
+    def test_a_small_ratio_that_the_sizes_ask_passes(self):
+        for size in (6.905, 300):
+            with self.subTest(size=size):
+                self.grow({**SAME, "distance": [1 / size, 1 / size]}, distance=(0.5 * size, size))
+                check(self.release.folder)
+
+    def test_a_tiny_wrong_ratio_is_reported(self):
+        self.grow({**SAME, "distance": [1 / 300, 1 / 300]})
+        self.assertIn("cypress: distance: the scale over the close one", self.problems())
+
+    def test_a_far_form_of_another_size_under_one_scale_is_noted_and_passes(self):
+        self.grow(SAME, SAME)
+        self.assertIn("1 whose forms differ in size by over 20 % under one scale (cypress)",
+                      check(self.release.folder))
+
+    def test_a_far_form_that_measures_less_under_one_scale_is_noted(self):
+        self.grow(SAME, SAME, detail=(0.5, 1.0), distance=(0.5, 0.8))
+        self.assertIn("under one scale (cypress)", check(self.release.folder))
+
+    def test_a_species_without_plants_passes(self):
+        self.grow()
+        check(self.release.folder)
+
+    def test_the_scales_are_judged_beside_a_shadow_trace_that_is_out_of_date(self):
+        self.grow({**SAME, "distance": [0.9, 1.0]})
+        self.release.edit_json("garden-layout.json", lambda value: value["plants"][0].update(shadow_m=4.0))
+        found = self.problems()
+        self.assertIn("shadow", found)
+        self.assertIn("cypress: distance: the scale over the close one", found)
+
+    def test_a_species_of_a_single_plant_is_not_noted(self):
+        self.grow(SAME)
+        self.assertNotIn("differ in size", check(self.release.folder))
+
+    def test_forms_of_nearly_one_size_are_not_noted(self):
+        self.grow(SAME, SAME, detail=(0.55, 1.1), distance=(0.55, 1.1))
+        self.assertNotIn("differ in size", check(self.release.folder))
+
+
+SAME = {tier: [1.0, 1.0] for tier in ("close", "detail", "distance")}
 TRACE_AGAIN = "trace the shadows again"
 
 
@@ -760,7 +880,7 @@ class SharedMapTests(unittest.TestCase):
         self.assertIn("species/close/maps/leaf.ktx2 is not listed in SHA256SUMS", self.problems())
 
     def test_a_folder_among_the_maps_fails_empty_or_with_listed_files(self):
-        for tier in ("close", "detail", "distance"):
+        for tier in ("close", "middle", "detail", "distance"):
             with self.subTest(tier=tier):
                 fault = f"species/{tier}/maps/sub: not a file"
                 (self.release.folder / f"species/{tier}/maps/sub").mkdir(parents=True)
@@ -778,6 +898,103 @@ class SharedMapTests(unittest.TestCase):
         self.release.write("species/detail/maps/leaf.ktx2", b"a leaf")
         self.name_map("detail", "maps/leaf.ktx2", buffer_uri="../cypress.bin")
         self.assertIn("uri '../cypress.bin' is not a file in species/detail/maps/", self.problems())
+
+
+class MiddleFormTests(unittest.TestCase):
+    """The `middle` block and `species/middle/`."""
+
+    FILE = "species/middle/cypress.glb"
+
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.release = Release(Path(self.scratch.name))
+        add_middle_form(self.release)
+
+    def tearDown(self):
+        self.scratch.cleanup()
+
+    def problems(self):
+        with self.assertRaises(GardenReleaseInvalid) as raised:
+            check(self.release.folder)
+        return "\n".join(raised.exception.problems)
+
+    def edit(self, change):
+        self.release.edit_json("garden-layout.json", change)
+
+    def test_a_release_with_a_middle_form_passes_and_says_how_many_species_have_one(self):
+        self.assertIn("1 with a close mesh, 1 with a middle form, ", check(self.release.folder))
+
+    def test_a_form_of_a_species_that_is_not_listed_fails(self):
+        self.edit(lambda value: value["middle"].update(pine=value["middle"]["cypress"]))
+        self.assertIn("middle: 'pine' is not in the species list", self.problems())
+
+    def test_a_form_of_a_species_without_a_close_mesh_fails(self):
+        self.release.write("species/middle/dandelion.glb", glb())
+        self.release.seal()
+        self.edit(lambda value: value["middle"].update(dandelion=value["middle"]["cypress"]))
+        self.assertIn("middle: dandelion has no close mesh", self.problems())
+
+    def test_a_number_that_is_not_positive_and_finite_fails(self):
+        bounds_fault = "middle: cypress needs a positive radius and height and a base"
+        distance_fault = "middle: cypress needs a positive until_m"
+        cases = (
+            ("radius", 0, bounds_fault),
+            ("height", -1.0, bounds_fault),
+            ("base", "low", bounds_fault),
+            ("until_m", 0, distance_fault),
+            ("until_m", -140, distance_fault),
+            ("until_m", 1e39, distance_fault),
+            ("until_m", True, distance_fault),
+            ("until_m", None, distance_fault),
+        )
+        for key, number, fault in cases:
+            with self.subTest(key=key, number=number):
+                add_middle_form(self.release)
+                self.edit(lambda value: value["middle"]["cypress"].update({key: number}))
+                self.assertIn(fault, self.problems())
+
+    def test_a_form_that_lies_wholly_below_its_origin_fails(self):
+        self.edit(lambda value: value["middle"]["cypress"].update(base=-1.001))
+        self.assertIn("middle: cypress lies wholly below its origin", self.problems())
+
+    def test_a_block_or_a_form_that_is_no_object_fails(self):
+        for block, fault in (
+            ([], "middle: not an object"),
+            (None, "middle: not an object"),
+            ({"cypress": 140}, "middle: cypress needs a positive until_m"),
+        ):
+            with self.subTest(block=block):
+                self.edit(lambda value: value.update(middle=block))
+                self.assertIn(fault, self.problems())
+
+    def test_a_form_whose_file_is_absent_fails(self):
+        (self.release.folder / self.FILE).unlink()
+        self.assertIn(f"{self.FILE}: listed in SHA256SUMS but missing", self.problems())
+
+        self.release.seal()
+        self.assertIn(f"{self.FILE}: missing", self.problems())
+
+    def test_a_form_whose_file_is_not_listed_fails(self):
+        sums = self.release.folder / "SHA256SUMS"
+        kept = [line for line in sums.read_text().splitlines() if self.FILE not in line]
+        sums.write_text("".join(f"{line}\n" for line in kept))
+        self.assertIn(f"{self.FILE}: not listed in SHA256SUMS", self.problems())
+
+    def test_a_damaged_form_fails(self):
+        self.release.write(self.FILE, b"changed after sealing")
+        self.assertIn(f"{self.FILE}: SHA-256 differs from SHA256SUMS", self.problems())
+
+        self.release.seal()
+        self.assertIn(f"{self.FILE}: not a GLB", self.problems())
+
+    def test_a_form_without_the_wind_weights_fails(self):
+        self.release.write(self.FILE, glb(("POSITION", "NORMAL", "TEXCOORD_0")))
+        self.release.seal()
+        self.assertIn(f"{self.FILE}: lacks TEXCOORD_1", self.problems())
+
+    def test_a_middle_glb_that_no_form_declares_fails(self):
+        self.edit(lambda value: value.pop("middle"))
+        self.assertIn(f"{self.FILE}: no species of the layout", self.problems())
 
 
 class City:

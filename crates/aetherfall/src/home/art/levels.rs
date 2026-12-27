@@ -1,8 +1,11 @@
-//! The levels of what stands in the city many times over, lanterns, windows and barrel roofs: which
+//! The levels of what stands in the city many times over or is finely made, such as lanterns, windows,
+//! roofs, kerbs, the bays of the north arcade, the wheels of the engine halls, the planets, the top and
+//! the front of the Weigh House, the compass on the vault's roof and the greenhouse's pieces: which
 //! mesh draws at which camera distance.
 //!
 //! - **What.** A [`Family`] is one thing in several meshes (near, middle, far, and what always
-//!   draws), all at the same spot. A mesh is known by the name its model gives it.
+//!   draws), all at the same spot. A mesh is known by the name its model gives it; a number at the
+//!   end, as in `kerb-near-7`, only tells it from its like.
 //! - **How.** Bevy's abrupt `VisibilityRange`: each switch happens at one distance, so exactly one
 //!   level draws. A thing smaller than full size switches nearer by as much. The far level has no
 //!   end, so it stays in the city view.
@@ -25,10 +28,30 @@ use bevy::{
     transform::TransformSystems,
 };
 
-use super::{barrel_roofs, lanterns, windows};
+use super::{
+    arcade_bays, barrel_roofs, flywheels, greenhouse, house_domes, kerbs, lanterns, orbit_rails,
+    planets, sun, vault_compass, weigh_house_front, weigh_house_top, windows,
+};
 
 /// Everything in the city that has levels.
-const FAMILIES: [&Family; 3] = [&lanterns::FAMILY, &windows::FAMILY, &barrel_roofs::FAMILY];
+const FAMILIES: [&Family; 16] = [
+    &lanterns::FAMILY,
+    &windows::FAMILY,
+    &barrel_roofs::FAMILY,
+    &house_domes::FAMILY,
+    &kerbs::FAMILY,
+    &flywheels::FAMILY,
+    &sun::FAMILY,
+    &planets::FAMILY,
+    &orbit_rails::FAMILY,
+    &weigh_house_top::POSTS,
+    &weigh_house_top::BELT,
+    &weigh_house_top::WALL,
+    &weigh_house_front::FAMILY,
+    &arcade_bays::FAMILY,
+    &vault_compass::FAMILY,
+    &greenhouse::FAMILY,
+];
 /// Sizes are told apart by hundredths: a turned node's size reads a little differently from node
 /// to node, and Bevy keeps every distinct range for good.
 const SIZE_STEPS: f32 = 100.0;
@@ -37,7 +60,7 @@ const SIZE_STEPS: f32 = 100.0;
 pub(super) struct Family {
     /// What the names of all its meshes begin with.
     pub(super) prefix: &'static str,
-    /// What each of its meshes draws, by the rest of the name.
+    /// What each of its meshes draws, by the rest of the name without its number.
     pub(super) meshes: &'static [(&'static str, Level)],
     /// Where the near level of a full-size one hands over to the middle one.
     pub(super) middle_from_m: f32,
@@ -62,9 +85,22 @@ struct UnknownLevel;
 impl Family {
     /// What a mesh of this name draws; none for a mesh of another family or of none.
     fn level_of(&self, mesh_name: &str) -> Option<Result<Level, UnknownLevel>> {
-        let rest = mesh_name.strip_prefix(self.prefix)?;
-        let known = self.meshes.iter().find(|(name, _)| *name == rest);
-        Some(known.map(|&(_, level)| level).ok_or(UnknownLevel))
+        mesh_name.strip_prefix(self.prefix)?;
+        Some(
+            self.known(mesh_name)
+                .map(|(_, level)| level)
+                .ok_or(UnknownLevel),
+        )
+    }
+
+    /// Which of the family's meshes a mesh of this name is, by the name the family knows it by.
+    pub(super) fn mesh_called(&self, mesh_name: &str) -> Option<&'static str> {
+        self.known(mesh_name).map(|(name, _)| name)
+    }
+
+    fn known(&self, mesh_name: &str) -> Option<(&'static str, Level)> {
+        let rest = without_number(mesh_name.strip_prefix(self.prefix)?);
+        self.meshes.iter().find(|(name, _)| *name == rest).copied()
     }
 
     /// The range in which `level` shows for one `size` times the full one.
@@ -79,6 +115,18 @@ impl Family {
             Level::Every => (0.0, without_end),
         };
         VisibilityRange::abrupt(from_m, to_m)
+    }
+}
+
+/// The name without the `-NUMBER` at its end, if it has one.
+fn without_number(name: &str) -> &str {
+    match name.rsplit_once('-') {
+        Some((start, number))
+            if !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            start
+        }
+        _ => name,
     }
 }
 
@@ -155,8 +203,21 @@ mod tests {
 
     const WINDOW: &Family = &windows::FAMILY;
     const ROOF: &Family = &barrel_roofs::FAMILY;
+    const DOME: &Family = &house_domes::FAMILY;
+    const KERB: &Family = &kerbs::FAMILY;
+    const FLYWHEEL: &Family = &flywheels::FAMILY;
+    const SUN: &Family = &sun::FAMILY;
+    const PLANET: &Family = &planets::FAMILY;
+    const RAILS: &Family = &orbit_rails::FAMILY;
+    const POSTS: &Family = &weigh_house_top::POSTS;
+    const BELT: &Family = &weigh_house_top::BELT;
+    const WALL: &Family = &weigh_house_top::WALL;
+    const FRONT: &Family = &weigh_house_front::FAMILY;
+    const BAY: &Family = &arcade_bays::FAMILY;
+    const COMPASS: &Family = &vault_compass::FAMILY;
+    const HOUSE: &Family = &greenhouse::FAMILY;
     /// Every mesh with levels as the city's models name it, told here once more on its own.
-    const CITY_MESHES: [(&str, &Family, Level); 15] = [
+    const CITY_MESHES: [(&str, &Family, Level); 54] = [
         ("stair-lantern-near", LANTERN, Level::Near),
         ("stair-lantern-middle", LANTERN, Level::Middle),
         ("stair-lantern-far", LANTERN, Level::Far),
@@ -172,6 +233,45 @@ mod tests {
         ("barrel-roof-near", ROOF, Level::Near),
         ("barrel-roof-middle", ROOF, Level::Middle),
         ("barrel-roof-far", ROOF, Level::Far),
+        ("house-dome-near", DOME, Level::Near),
+        ("house-dome-middle", DOME, Level::Middle),
+        ("house-dome-far", DOME, Level::Far),
+        ("house-dome-pane", DOME, Level::Every),
+        ("kerb-near-508", KERB, Level::Near),
+        ("kerb-far-508", KERB, Level::Far),
+        ("flywheel-near", FLYWHEEL, Level::Near),
+        ("flywheel-middle", FLYWHEEL, Level::Middle),
+        ("flywheel-far", FLYWHEEL, Level::Far),
+        ("sun-near", SUN, Level::Near),
+        ("sun-middle", SUN, Level::Middle),
+        ("sun-far", SUN, Level::Far),
+        ("planet-near", PLANET, Level::Near),
+        ("planet-middle", PLANET, Level::Middle),
+        ("planet-far", PLANET, Level::Far),
+        ("orbit-rails-near", RAILS, Level::Near),
+        ("orbit-rails-far", RAILS, Level::Far),
+        ("top-post-near", POSTS, Level::Near),
+        ("top-post-far", POSTS, Level::Far),
+        ("starred-belt-near", BELT, Level::Near),
+        ("starred-belt-far", BELT, Level::Far),
+        ("drum-wall-near", WALL, Level::Near),
+        ("drum-wall-far", WALL, Level::Far),
+        ("house-front-near", FRONT, Level::Near),
+        ("house-front-middle", FRONT, Level::Middle),
+        ("house-front-far", FRONT, Level::Far),
+        ("arcade-bay-near", BAY, Level::Near),
+        ("arcade-bay-middle", BAY, Level::Middle),
+        ("arcade-bay-far", BAY, Level::Far),
+        ("vault-compass-near", COMPASS, Level::Near),
+        ("vault-compass-middle", COMPASS, Level::Middle),
+        ("vault-compass-far", COMPASS, Level::Far),
+        ("greenhouse-column-near-7", HOUSE, Level::Near),
+        ("greenhouse-rib-middle", HOUSE, Level::Middle),
+        ("greenhouse-lamp-far", HOUSE, Level::Far),
+        ("greenhouse-stair-post-near", HOUSE, Level::Near),
+        ("greenhouse-finial-far", HOUSE, Level::Far),
+        ("greenhouse-door-middle", HOUSE, Level::Middle),
+        ("greenhouse-glass-all", HOUSE, Level::Every),
     ];
 
     const LEVELS: [Level; 3] = [Level::Near, Level::Middle, Level::Far];
@@ -342,6 +442,9 @@ mod tests {
             "stair-lantern",
             "tall-window",
             "barrel-roofs",
+            "house-domes",
+            "north-flywheel",
+            "Kerb stone",
             "great-stair",
             "Lantern | Glass",
         ]
@@ -353,6 +456,44 @@ mod tests {
             assert_eq!(margins_on(&app, other), None);
         }
         assert!(app.world().resource::<UnknownLevels>().0.is_empty());
+    }
+
+    #[test]
+    fn only_a_number_behind_a_dash_is_left_out_of_a_name() {
+        fn known(name: &str) -> Result<Level, UnknownLevel> {
+            KERB.level_of(name).expect("a kerb")
+        }
+
+        for number in ["0", "7", "0508", "99999"] {
+            assert_eq!(known(&format!("kerb-near-{number}")), Ok(Level::Near));
+            assert_eq!(known(&format!("kerb-far-{number}")), Ok(Level::Far));
+        }
+        for name in [
+            "kerb-near.001",
+            "kerb-near-7.001",
+            "kerb-near7",
+            "kerb-near-",
+            "kerb-near-7a",
+            "kerb-near-7-7",
+            "kerb-7",
+        ] {
+            assert_eq!(known(name), Err(UnknownLevel), "{name}");
+        }
+    }
+
+    #[test]
+    fn two_meshes_of_one_name_both_get_its_range() {
+        let mut app = levels_app();
+        let low = spawn_mesh(&mut app, "house-dome-near", Transform::IDENTITY);
+        let steep = spawn_mesh(&mut app, "house-dome-near", Transform::IDENTITY);
+
+        app.update();
+
+        let expected = Some(margins(&DOME.range(Level::Near, 1.0)));
+        assert_eq!(
+            [low, steep].map(|dome| margins_on(&app, dome)),
+            [expected.clone(), expected]
+        );
     }
 
     #[test]

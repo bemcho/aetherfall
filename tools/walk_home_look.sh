@@ -101,11 +101,11 @@ click_at() {
 }
 
 # Settings' places at 2560x1440, computed and not seen at this size; the walks that click here were
-# measured at 1280x720. The Pause menu is centred and Settings, its fourth row, is about 80 px under
+# measured at 1280x720. The Pause menu is centred and Settings, its fifth row, is about 107 px under
 # the middle (walk_home_news_europe.sh). Settings' window is 560 px wide and starts 73 px down
 # (ui_theme/template_surfaces.rs): the tabs are centred at 114, the Game tab 150 px right of the
 # middle.
-pause_settings=1280:800
+pause_settings=1280:827
 game_tab=1430:114
 # The Game tab opens on its first row. Sun shadows is this many rows under it.
 sun_shadows_row=1
@@ -118,14 +118,21 @@ press_in_settings() {
     done
 }
 
-# Opens Pause's Settings and steps the Sun shadows row once. The row's two choices wrap, so the same
-# key switches both ways.
-step_the_sun_shadows_row() {
+# step_the_sun_shadows_row_to CHOICE: opens Pause's Settings and steps the Sun shadows row from the
+# other one of On and Off to CHOICE. The row is Recorded, Live (which the game logs as On), Off:
+# Right steps from Live to Off and Left steps back. Right from Off would come round to Recorded.
+step_the_sun_shadows_row_to() {
+    local key
+    case $1 in
+        On) key=Left ;;
+        Off) key=Right ;;
+        *) fail "the walk does not step Sun shadows to $1" ;;
+    esac
     steps+=' key:Escape:0.1 sleep:0.5'
     click_at "$pause_settings"
     click_at "$game_tab"
     press_in_settings Down "$sun_shadows_row"
-    press_in_settings Right 1
+    press_in_settings "$key" 1
 }
 
 # Applies the stepped row and returns to the game. $1 is the choice the game must then log, On or Off.
@@ -138,7 +145,7 @@ apply_the_sun_shadows() {
 }
 
 switch_the_sun_shadows_to() {
-    step_the_sun_shadows_row
+    step_the_sun_shadows_row_to "$1"
     apply_the_sun_shadows "$1"
 }
 
@@ -217,7 +224,7 @@ hours=$steps
 open_the_bare_table
 shoot_with_the_pointer_away opening-off
 # A wrong row logs nothing: this picture of Settings, before Apply, shows the row the keys stepped.
-step_the_sun_shadows_row
+step_the_sun_shadows_row_to On
 steps+=' shot:settings-row'
 apply_the_sun_shadows On
 shoot_with_the_pointer_away opening-on
@@ -426,7 +433,7 @@ def darker_percent(off, on):
 
 
 def check_shadow_switches(out, text):
-    switches = re.findall(r"Home sun shadows: (On|Off)$", text, re.M)
+    switches = re.findall(r"Home sun shadows: (Recorded|On|Off)$", text, re.M)
     if switches != SHADOW_SWITCHES:
         sys.exit(f"{out}: the Sun shadows row did not switch as asked: {switches}")
     settings = (out / "data/aetherfall/settings.txt").read_text().splitlines()

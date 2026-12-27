@@ -7,7 +7,8 @@
 // height is the species mesh height (`WindUniform`) times the length of the matrix's Y column. The
 // wind weights are TEXCOORD_1: x the share of the bend, y the leaf flutter. This file has three
 // fragment stages of its own: the depth-only prepass, the sun's shadow maps of a plant whose shadow
-// is on its way in or out, and the main pass with a plant's own shade. All others are Bevy's.
+// is on its way in or out or whose meshes change in time, and the main pass with a plant's own shade.
+// All others are Bevy's.
 //
 // An upright plant grows up from its root. A hanging one (ivy from the rock, a beam's bunches)
 // holds on at its root and hangs below it, with what it hangs before at its local -Z.
@@ -18,9 +19,9 @@ import bevy_pbr::render::{
 };
 @if(PREPASS_PIPELINE) import bevy_pbr::prepass::io::{Vertex, VertexOutput, decompress_vertex};
 @else import bevy_pbr::render::forward_io::{Vertex, VertexOutput, decompress_vertex};
-@if(PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER && !PREPASS_FRAGMENT)
+@if(PREPASS_PIPELINE && (BLENDED_SHADOW || (VISIBILITY_RANGE_DITHER && !PREPASS_FRAGMENT)))
 import bevy_pbr::render::pbr_functions;
-@if(PREPASS_PIPELINE && (THINNED_SHADOW || (VISIBILITY_RANGE_DITHER && !PREPASS_FRAGMENT)))
+@if(PREPASS_PIPELINE && (THINNED_SHADOW || BLENDED_SHADOW || (VISIBILITY_RANGE_DITHER && !PREPASS_FRAGMENT)))
 import bevy_pbr::render::pbr_prepass_functions;
 @if(THINNED_SHADOW)
 import bevy_pbr::render::pbr_functions::DITHER_THRESHOLD_MAP;
@@ -37,10 +38,17 @@ import bevy_pbr::render::{
     shadows::set_plant_normals,
     shadows::set_plant_own_shade,
 };
+// There only in a launch with a record of the sun's shadows (`home/art/sun_record.rs`), which then
+// defines SUN_RECORDED.
+@if(!PREPASS_PIPELINE && SUN_RECORDED && STANDARD_MATERIAL_DIFFUSE_TRANSMISSION)
+import bevy_pbr::render::shadows::set_leaf_in_the_mean_pose;
+// Not Bevy's own either, and there only with PEOPLE_SUN.
+@if(!PREPASS_PIPELINE && PEOPLE_SUN)
+import bevy_pbr::render::shadows::is_the_sun;
 @if(!PREPASS_PIPELINE) import bevy_pbr::decal::clustered::apply_decals;
 @if(!PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
-@if(BINDLESS) import bevy_pbr::render::mesh_bindings::mesh;
+@if(BINDLESS || BLENDED_SHADOW) import bevy_pbr::render::mesh_bindings::mesh;
 @if(BINDLESS) import bevy_render::bindless::bindless_textures_2d;
 
 // `WindUniform` of wind.rs.
@@ -251,6 +259,32 @@ fn swayed(wind: WindUniform, world: vec3<f32>, world_from_local: mat4x4<f32>,
     return garden_position(wind, world, root, plant_height, weights, seconds);
 }
 
+// The constant part of `gust`: its sway along its way over the ground.
+@if(!PREPASS_PIPELINE && SUN_RECORDED)
+const MEAN_GUST: vec2<f32> = 0.64 * vec2<f32>(0.91, 0.34);
+
+// The plant's world point where the wind holds it on the mean: every sine of `gust` at 0, and no
+// body near. So `sway` of tools/sun_record/record.c stands the plants whose shadows it records.
+@if(!PREPASS_PIPELINE && SUN_RECORDED)
+fn in_the_mean_pose(wind: WindUniform, world: vec3<f32>, world_from_local: mat4x4<f32>,
+                    bend: f32) -> vec3<f32> {
+    let up = world.y - world_from_local[3].y;
+    let plant_height = abs(wind.model_height) * length(world_from_local[1].xyz);
+    let gust_by_bend = MEAN_GUST * clamp(wind.breeze, 0.0, 2.0) * bend;
+    if wind.model_height < 0.0 {
+        let h = abs(up);
+        let strength = HANGING_SWAY / sqrt(max(HANGING_SHORTEST_M, plant_height));
+        let outward = normalize(world_from_local[2].xz);
+        let d = capped(off_the_rock(gust_by_bend * strength * h, outward), strength, h);
+        let kept = h - sqrt(max(0.0, h * h - dot(d, d)));
+        return world + vec3<f32>(d.x, -sign(up) * kept, d.y);
+    }
+    let h = max(0.0, up);
+    let strength = mix(0.134, 0.022, smoothstep(1.8, 3.8, plant_height));
+    let d = capped(gust_by_bend * strength * h, strength, h);
+    return world + vec3<f32>(d.x, sqrt(max(0.0, h * h - dot(d, d))) - h, d.y);
+}
+
 fn placed_vertex(vertex_in: Vertex) -> VertexOutput {
     var out: VertexOutput;
     let vertex = decompress_vertex(vertex_in, vertex_in.instance_index);
@@ -314,13 +348,27 @@ fn placed_vertex(vertex_in: Vertex) -> VertexOutput {
 @if(VISIBILITY_RANGE_DITHER)
     out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(
         vertex_in.instance_index, world_from_local[3]);
+@if(BLENDED_SHADOW) {
+    // A mesh without a range, such as a plant's stand-in, is drawn whole. Bevy never asks for its
+    // level, and would get one at which nothing is drawn.
+    if (mesh[vertex_in.instance_index].flags & 0xffffu) == 0xffffu {
+        out.visibility_range_dither = 0;
+    }
+}
+@if(VISIBILITY_RANGE_DITHER) {
+    // A plant that changes its form in time says how far it is, wherever the camera stands.
+    let change = mesh_functions::get_tag(vertex_in.instance_index) >> CHANGE_SHIFT;
+    if change != 0u {
+        out.visibility_range_dither = i32(change) - NO_LEVEL;
+    }
+}
 
     return out;
 }
 
 // The depth-only prepass's fragment, which wind.rs gives a crossfading plant: the main pass's
 // dithered discards, and a masked surface's alpha cut as Bevy's own fallback makes it.
-@if(PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER && !PREPASS_FRAGMENT)
+@if(PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER && !PREPASS_FRAGMENT && !BLENDED_SHADOW)
 @fragment
 fn fragment(in: VertexOutput) {
     pbr_functions::visibility_range_dither(in.position, in.visibility_range_dither);
@@ -342,6 +390,12 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 // shade, and from there down to 0 the own shade goes under the whole shadow. With both half way at
 // once the dark side would light up, for `sun_penumbra.wesl` multiplies the one by the other. A
 // plant without a tag has the shadow alone.
+//
+// That is the lower byte of the tag. Above it stands how far the plant is in changing its form
+// (`changing.rs`): Bevy's level from -16 to 16 with `NO_LEVEL` added, or 0 for no change.
+const SHADOW_BITS: u32 = 0xffu;
+const CHANGE_SHIFT: u32 = 8u;
+const NO_LEVEL: i32 = 17;
 const PAINT_STEPS: u32 = 16u;
 // As many as the texels of Bevy's 4 by 4 dither.
 const MAP_STEPS: u32 = 16u;
@@ -369,26 +423,34 @@ fn is_thinned_away(texel: vec4<f32>, tag: u32) -> bool {
     return empty_texels(tag) + threshold >= MAP_STEPS;
 }
 
-@if(PREPASS_PIPELINE && THINNED_SHADOW)
-fn thin_the_shadow(in: VertexOutput) {
-    if is_thinned_away(in.position, mesh_functions::get_tag(in.instance_index)) {
-        discard;
+// Discards what a plant leaves empty in a shadow map: while its mesh changes, the other mesh's
+// texels, in the same dots as in the picture; while its shadow is on its way, those of its tag.
+@if(PREPASS_PIPELINE && (THINNED_SHADOW || BLENDED_SHADOW))
+fn leave_texels_empty(in: VertexOutput) {
+    @if(BLENDED_SHADOW)
+    pbr_functions::visibility_range_dither(in.position, in.visibility_range_dither);
+    @if(THINNED_SHADOW) {
+        let tag = mesh_functions::get_tag(in.instance_index) & SHADOW_BITS;
+        if is_thinned_away(in.position, tag) {
+            discard;
+        }
     }
     pbr_prepass_functions::prepass_sample_color_and_alpha_discard(in);
 }
 
-// The shadow maps' fragment, which wind.rs gives a plant whose shadow is on its way.
-@if(PREPASS_PIPELINE && THINNED_SHADOW && !UNCLIPPED_DEPTH_ORTHO_EMULATION)
+// The shadow maps' fragment, which wind.rs gives a plant whose shadow is on its way or whose meshes
+// change in time.
+@if(PREPASS_PIPELINE && (THINNED_SHADOW || BLENDED_SHADOW) && !UNCLIPPED_DEPTH_ORTHO_EMULATION)
 @fragment
 fn fragment(in: VertexOutput) {
-    thin_the_shadow(in);
+    leave_texels_empty(in);
 }
 
 // The same on a card without unclipped depth: the depth is written here, as Bevy's fragment would.
-@if(PREPASS_PIPELINE && THINNED_SHADOW && UNCLIPPED_DEPTH_ORTHO_EMULATION)
+@if(PREPASS_PIPELINE && (THINNED_SHADOW || BLENDED_SHADOW) && UNCLIPPED_DEPTH_ORTHO_EMULATION)
 @fragment
 fn fragment(in: VertexOutput) -> @builtin(frag_depth) f32 {
-    thin_the_shadow(in);
+    leave_texels_empty(in);
     return in.unclipped_depth;
 }
 
@@ -418,6 +480,9 @@ struct PlantVertexOutput {
     @location(11) @interpolate(flat) leaf_shadow_softness: f32,
     // The share of the own shade left: 1 on a plant that throws no shadow, and while the maps fill.
     @location(12) @interpolate(flat) own_shade_left: f32,
+    // The world place in the wind's mean pose.
+    @if(SUN_RECORDED)
+    @location(13) mean_position: vec3<f32>,
 }
 
 @if(!PREPASS_PIPELINE)
@@ -447,10 +512,20 @@ fn vertex(vertex_in: Vertex) -> PlantVertexOutput {
     // A species without a crown has radii of 0.
     out.crown_radii = max(wind.crown_radii, vec3<f32>(0.001));
     out.in_crown = (resting - wind.crown_middle) / out.crown_radii;
-    let tag = mesh_functions::get_tag(vertex_in.instance_index);
+    let tag = mesh_functions::get_tag(vertex_in.instance_index) & SHADOW_BITS;
     out.own_shade_left = painted_share(tag);
     out.sun_way = select(vec2<f32>(0.0), vec2<f32>(wind.sun_to, wind.shade_from), tag > 0u);
     out.leaf_shadow_softness = wind.leaf_shadow_softness;
+@if(SUN_RECORDED) {
+    let world_from_local = mesh_functions::get_world_from_local(vertex_in.instance_index);
+    let rest = mesh_functions::mesh_position_local_to_world(
+        world_from_local, vec4<f32>(resting, 1.0));
+@if(VERTEX_UVS_B)
+    let bend = placed.uv_b.x;
+@else
+    let bend = NO_WEIGHTS.x;
+    out.mean_position = in_the_mean_pose(wind, rest.xyz, world_from_local, bend);
+}
     return out;
 }
 
@@ -491,6 +566,10 @@ fn own_shade(in: PlantVertexOutput) -> f32 {
     let lights = &view_bindings::lights;
     for (var i = 0u; i < (*lights).n_directional_lights; i += 1u) {
         let light = &(*lights).directional_lights[i];
+        @if(PEOPLE_SUN)
+        if !is_the_sun((*light).color.rgb) {
+            continue;
+        }
         if ((*light).flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
             let to_sun = in_model_units((*light).direction_to_light, in.instance_index);
             let way = way_through_crown(in.in_crown, in.crown_radii, to_sun);
@@ -501,7 +580,9 @@ fn own_shade(in: PlantVertexOutput) -> f32 {
 }
 
 // The steps of Bevy's `pbr.wesl` in the main pass, with the own shade and the normals set before the
-// light. A test in shader_check.rs fails when that file changes.
+// light. A test in shader_check.rs fails when that file changes. A plant that Bevy leaves out of the
+// prepass, one with specular transmission, would lack the depth that this pass relies on:
+// planting.rs gives no plant any.
 @if(!PREPASS_PIPELINE)
 @fragment
 fn fragment(plant: PlantVertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
@@ -521,6 +602,10 @@ fn fragment(plant: PlantVertexOutput, @builtin(front_facing) is_front: bool) -> 
     in.instance_index = plant.instance_index;
 @if(VISIBILITY_RANGE_DITHER)
     in.visibility_range_dither = plant.visibility_range_dither;
+
+@if(SUN_RECORDED && STANDARD_MATERIAL_DIFFUSE_TRANSMISSION)
+    set_leaf_in_the_mean_pose(
+        plant.mean_position, cross(dpdx(plant.mean_position), dpdy(plant.mean_position)));
 
 @if(VISIBILITY_RANGE_DITHER)
     visibility_range_dither(in.position, in.visibility_range_dither);

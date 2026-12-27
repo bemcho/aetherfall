@@ -20,8 +20,11 @@ use wesl::{
 
 use sha2::{Digest, Sha256};
 
-use super::wind::{SHADER_PATH, THINNED_SHADOW, WindUniform};
-use crate::home::preview_light::sun_penumbra;
+use super::wind::{BLENDED_SHADOW, SHADER_PATH, THINNED_SHADOW, WindUniform};
+use crate::home::{
+    art::sun_record::recorded_light::fixtures::full_size_index,
+    preview_light::sun_penumbra::{self, PEOPLE_SUN, SUN_RECORDED},
+};
 
 /// The Bevy whose shaders are imported, as `water.rs`'s check holds it to the lock file.
 const BEVY: &str = "0.20.1";
@@ -78,7 +81,7 @@ const MASKED_DEPTH_ONLY: &[&str] = &[
 ];
 
 /// A directional light's shadow map: an orthographic depth-only prepass on a device that
-/// emulates unclipped depth. Bevy never dithers a shadow map.
+/// emulates unclipped depth. Bevy never dithers a shadow map; the gardens do (`blended`).
 const SHADOW: &[&str] = &[
     "PREPASS_PIPELINE",
     "VIEW_PROJECTION_ORTHOGRAPHIC",
@@ -88,8 +91,7 @@ const SHADOW: &[&str] = &[
 ];
 
 /// The shadow maps of a plant whose shadow is on its way, on a card with unclipped depth: of an
-/// opaque species surface and of one with an alpha mask. Bevy dithers no shadow map, so there is
-/// none of these with `VISIBILITY_RANGE_DITHER`, under which the shader has another fragment.
+/// opaque species surface and of one with an alpha mask.
 const THINNED: [&[&str]; 2] = [
     &[
         "PREPASS_PIPELINE",
@@ -126,6 +128,19 @@ const THINNED_WITH_ITS_OWN_DEPTH: [&[&str]; 2] = [
         THINNED_SHADOW,
     ],
 ];
+
+/// The shadow maps of a plant whose meshes change slowly: `thinned` as wind.rs makes it for a plant
+/// whose shadow is on its way as well, and for one whose shadow is whole.
+fn blended(thinned: &[&'static str]) -> [Vec<&'static str>; 2] {
+    let crossfade = ["VISIBILITY_RANGE_DITHER", BLENDED_SHADOW];
+    let both = [thinned, &crossfade].concat();
+    let whole = both
+        .iter()
+        .copied()
+        .filter(|flag| *flag != THINNED_SHADOW)
+        .collect();
+    [both, whole]
+}
 
 /// Every pass the gardens are drawn in with their plain materials.
 const PASSES: [&[&str]; 5] = [FORWARD, PREPASS, DEPTH_ONLY, MASKED_DEPTH_ONLY, SHADOW];
@@ -187,17 +202,36 @@ fn shader_source() -> String {
 enum EngineShadows {
     /// `sun_penumbra.rs` knows the text.
     WithThePenumbra,
+    /// It does, and the launch has a record of the sun's shadows.
+    WithARecord,
     /// It does not, as after an update of Bevy.
     Unknown,
 }
 
 impl EngineShadows {
     fn as_the_game_has_it(self, engine: &str) -> Result<String, String> {
+        let with_the_penumbra =
+            || sun_penumbra::with_the_penumbra(engine).map_err(|error| error.to_string());
         match self {
-            Self::WithThePenumbra => {
-                sun_penumbra::with_the_penumbra(engine).map_err(|error| error.to_string())
+            Self::WithThePenumbra => with_the_penumbra(),
+            Self::WithARecord => {
+                let live = with_the_penumbra()?;
+                Ok(sun_penumbra::with_the_record(
+                    &live,
+                    &full_size_index(),
+                    1600.0,
+                ))
             }
             Self::Unknown => Ok(sun_penumbra::without_own_shade(engine)),
+        }
+    }
+
+    /// The defs that all who import the shader get with it.
+    fn defs(self) -> &'static [&'static str] {
+        match self {
+            Self::WithThePenumbra => &[PEOPLE_SUN],
+            Self::WithARecord => &[PEOPLE_SUN, SUN_RECORDED],
+            Self::Unknown => &[],
         }
     }
 }
@@ -295,7 +329,8 @@ fn check_with(
         ..Default::default()
     };
     let names = VALUES.iter().map(|(name, _)| name);
-    for flag in mesh.iter().chain(DESKTOP_DEVICE).chain(pass).chain(names) {
+    let flags = mesh.iter().chain(DESKTOP_DEVICE).chain(pass);
+    for flag in flags.chain(shadows.defs()).chain(names) {
         options.features.flags.insert((*flag).into(), true.into());
     }
     let modules = Modules {
@@ -597,6 +632,27 @@ fn the_thinned_shadow_maps_compile_with_a_fragment_that_thins() {
 }
 
 #[test]
+fn the_blended_shadow_maps_compile_with_a_fragment_that_crossfades() {
+    let by_depth = [(THINNED, false), (THINNED_WITH_ITS_OWN_DEPTH, true)];
+    for (passes, writes_depth) in by_depth {
+        for pass in passes.into_iter().flat_map(blended) {
+            for wgsl in compiled_in_both_forms(&pass) {
+                assert!(
+                    has_a_fragment_stage(&wgsl),
+                    "{pass:?}: nothing to crossfade with"
+                );
+                assert!(
+                    wgsl.contains("get_visibility_range_dither_level")
+                        && wgsl.contains("DITHER_THRESHOLD_MAP"),
+                    "{pass:?}: the shadow does not crossfade"
+                );
+                assert_eq!(wgsl.contains("frag_depth"), writes_depth, "{pass:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_mesh_without_wind_weights_still_compiles() {
     let without_weights: Vec<&str> = PLANT_MESH
         .iter()
@@ -692,6 +748,71 @@ fn the_plants_compile_against_a_shadow_shader_we_do_not_know() {
     }
 }
 
+/// Bevy's defs where a decal can be read, without and with the pattern that the clouds hang before
+/// the sun, and where none can.
+const DECALS: [&[&str]; 3] = [
+    &[],
+    &["CLUSTERED_DECALS_ARE_USABLE"],
+    &["CLUSTERED_DECALS_ARE_USABLE", "LIGHT_TEXTURES"],
+];
+
+#[test]
+fn the_plants_compile_where_the_sun_is_recorded() {
+    let leaf = [FORWARD, &[LEAF]].concat();
+    for pass in PASSES.into_iter().chain([leaf.as_slice()]) {
+        for (form, decals) in FORMS
+            .into_iter()
+            .flat_map(|form| DECALS.map(|had| (form, had)))
+        {
+            let flags = [pass, form, decals].concat();
+            let wgsl = check_with(
+                &shader_source(),
+                PLANT_MESH,
+                &flags,
+                EngineShadows::WithARecord,
+            )
+            .unwrap_or_else(|error| panic!("{flags:?}: {error}"));
+            assert_eq!(
+                wgsl.contains("in_the_mean_pose"),
+                !pass.contains(&"PREPASS_PIPELINE"),
+                "{flags:?}: only the light asks for the mean pose"
+            );
+            assert_eq!(
+                wgsl.contains("set_leaf_in_the_mean_pose"),
+                pass.contains(&LEAF),
+                "{flags:?}: soil and moss are ground to the record, not leaves"
+            );
+        }
+    }
+}
+
+/// A mesh without wind weights bends whole, for the recorder too.
+#[test]
+fn a_mesh_without_wind_weights_compiles_where_the_sun_is_recorded() {
+    let bare = [
+        "VERTEX_POSITIONS",
+        "VERTEX_NORMALS",
+        "VERTEX_OUTPUT_INSTANCE_INDEX",
+    ];
+    let flags = [FORWARD, &[LEAF], DECALS[1]].concat();
+
+    check_with(&shader_source(), &bare, &flags, EngineShadows::WithARecord)
+        .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A launch without a record draws the plants with the shader it always had.
+#[test]
+fn without_a_record_nothing_of_it_is_in_the_plants_shader() {
+    for decals in DECALS {
+        let flags = [FORWARD, &[LEAF], decals].concat();
+        for wgsl in compiled_in_both_forms(&flags) {
+            for part in ["mean_pos", "MEAN_GUST", "recorded", "sample_live_cascade"] {
+                assert!(!wgsl.contains(part), "{flags:?}: {part}");
+            }
+        }
+    }
+}
+
 /// The main pass of `garden_motion.wesl` takes the steps of Bevy's `pbr.wesl` and hands on the
 /// fields of its `VertexOutput`. When this fails, compare them and then take the new checksum.
 #[test]
@@ -751,4 +872,18 @@ fn a_broken_garden_shader_fails_the_check() {
     let error = check(&broken, FORWARD).expect_err("a renamed import");
 
     assert!(error.contains("get_no_world_from_local"), "{error}");
+}
+
+/// What stands behind `@if(PEOPLE_SUN)` is built only where the game defines it.
+#[test]
+fn a_wrong_name_behind_the_peoples_sun_fails_the_check() {
+    let shader = shader_source();
+    let broken = shader.replace("is_the_sun", "is_the_son");
+    assert_ne!(broken, shader, "the name to break is gone");
+    check_with(&broken, PLANT_MESH, FORWARD, EngineShadows::Unknown)
+        .unwrap_or_else(|error| panic!("without the def: {error}"));
+
+    let error = check(&broken, FORWARD).expect_err("a wrong name");
+
+    assert!(error.contains("is_the_son"), "{error}");
 }

@@ -4,6 +4,9 @@
 //!
 //! `gt_settings` draws the box and checks each description; this module only reads the file.
 //!
+//! A module may have one choice of a game row open its box with a line of the moment
+//! ([`OpeningLines`]): `gt_settings` takes a row's words once, and gives none back.
+//!
 //! The same report names a condition of a grey row (`RowConditions`, registered by the rows' own
 //! modules) that wants a row or value the screen does not offer.
 //!
@@ -12,12 +15,13 @@
 //! text.
 
 use std::{
+    collections::BTreeMap,
     error::Error,
     fmt, fs, io,
     path::{Path, PathBuf},
 };
 
-use bevy::prelude::*;
+use bevy::{prelude::*, ui::UiSystems};
 use gt_settings::{RowConditions, RowHelp, RowHelps, RowId, rows_without_help};
 use serde::Deserialize;
 
@@ -62,7 +66,7 @@ impl Error for SettingsHelpError {
 }
 
 /// A row as the file names it.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 enum Row {
     Mode,
     Resolution,
@@ -91,7 +95,7 @@ impl From<Row> for RowId {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
     row: Row,
@@ -110,21 +114,96 @@ impl Entry {
     }
 }
 
+/// The entries this launch described.
+#[derive(Resource)]
+struct DescribedEntries(Vec<Entry>);
+
+impl DescribedEntries {
+    /// What is said of the choice `value` of the game row `row`.
+    fn said_of(&self, row: &str, value: &str) -> Option<&str> {
+        let entry = self
+            .0
+            .iter()
+            .find(|entry| matches!(&entry.row, Row::Game(key) if key == row))?;
+        entry
+            .choices
+            .iter()
+            .find_map(|(known, said)| (known == value).then_some(said.as_str()))
+    }
+}
+
+/// The lines that open what is said of single choices of game rows, for as long as they hold.
+#[derive(Resource, Default)]
+pub(crate) struct OpeningLines(BTreeMap<(String, String), String>);
+
+impl OpeningLines {
+    /// Sets the line before what is said of the choice `value` of the game row `row`, or with
+    /// `None` clears it. An open box follows at once.
+    pub(crate) fn set(&mut self, row: &str, value: &str, line: Option<&str>) {
+        let choice = (row.to_owned(), value.to_owned());
+        match line {
+            Some(line) => self.0.insert(choice, line.to_owned()),
+            None => self.0.remove(&choice),
+        };
+    }
+
+    #[cfg(test)]
+    pub(crate) fn line_of(&self, row: &str, value: &str) -> Option<&str> {
+        self.0
+            .get(&(row.to_owned(), value.to_owned()))
+            .map(String::as_str)
+    }
+}
+
 /// Describes the rows of the Settings screen. A battle launch loads no Home and so offers none of
 /// its rows; describing one there would name a row the screen does not have.
 pub(crate) fn add(app: &mut App, flags: &Flags) {
     let has_home = flags.scene() != LaunchScene::Battle;
     let mut helps = app.world_mut().resource_mut::<RowHelps>();
-    load(flags.data.as_deref())
+    let described = load(flags.data.as_deref())
         .and_then(|entries| {
-            let offered = entries
+            let offered: Vec<Entry> = entries
                 .into_iter()
-                .filter(|entry| has_home || !entry.is_for_a_row_of_home());
-            describe(&mut helps, offered)
+                .filter(|entry| has_home || !entry.is_for_a_row_of_home())
+                .collect();
+            describe(&mut helps, offered.clone())?;
+            Ok(offered)
         })
         .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
-    // Every row is registered by the first frame's `Update`.
-    app.add_systems(Update, report_row_problems.run_if(run_once));
+    app.insert_resource(DescribedEntries(described))
+        .init_resource::<OpeningLines>()
+        // Every row is registered by the first frame's `Update`.
+        .add_systems(Update, report_row_problems.run_if(run_once))
+        .add_systems(
+            PostUpdate,
+            open_the_boxes_with_their_lines.before(UiSystems::Content),
+        );
+}
+
+/// `gt_settings` writes an open box's words anew each frame in `Update`, so the line goes into
+/// them after that and before they are laid out.
+fn open_the_boxes_with_their_lines(
+    lines: Res<OpeningLines>,
+    described: Res<DescribedEntries>,
+    mut texts: Query<&mut Text>,
+) {
+    for ((row, value), line) in &lines.0 {
+        let Some(said) = described.said_of(row, value) else {
+            continue;
+        };
+        for mut text in &mut texts {
+            if let Some(opened) = opened_with(&text.0, said, line) {
+                text.0 = opened;
+            }
+        }
+    }
+}
+
+/// `shown` with `line` before `said`, if it is the box's line about that choice, which
+/// `gt_settings` words as `"<shown choice>: <text>"`.
+fn opened_with(shown: &str, said: &str, line: &str) -> Option<String> {
+    let head = shown.strip_suffix(said)?;
+    head.ends_with(": ").then(|| format!("{head}{line} {said}"))
 }
 
 fn load(data: Option<&Path>) -> Result<Vec<Entry>, SettingsHelpError> {
@@ -206,10 +285,59 @@ mod tests {
     }
 
     #[test]
+    fn nature_has_its_own_volume_help() {
+        let entries = shipped();
+        let nature = entries.iter().find(|entry| {
+            matches!(&entry.row, Row::Volume(name) if name == crate::home::nature::NATURE)
+        }).expect("Nature volume");
+        assert!(nature.about.contains("Birds") && nature.about.contains("water"));
+    }
+
+    #[test]
     fn every_row_and_choice_of_live_home_has_a_text_and_every_text_a_row() {
         let scratch = Scratch::new("settings-help-live-home");
 
         assert_complete(&live_home_app(&scratch, |_| {}));
+    }
+
+    #[test]
+    fn a_line_goes_between_the_shown_choice_and_its_text_and_only_once() {
+        let said = "The full weathering.";
+        let opened = opened_with("Strong: The full weathering.", said, "Not now.");
+
+        assert_eq!(
+            opened.as_deref(),
+            Some("Strong: Not now. The full weathering.")
+        );
+        let opened = opened.expect("opened");
+        assert_eq!(opened_with(&opened, said, "Not now."), None);
+        assert_eq!(opened_with(said, said, "Not now."), None);
+    }
+
+    #[test]
+    fn a_line_is_set_and_cleared_for_one_choice_alone() {
+        let mut lines = OpeningLines::default();
+
+        lines.set("clouds", "ultra", Some("First."));
+        lines.set("clouds", "ultra", Some("Second."));
+
+        assert_eq!(lines.line_of("clouds", "ultra"), Some("Second."));
+        assert_eq!(lines.line_of("clouds", "off"), None);
+        lines.set("clouds", "ultra", None);
+        assert_eq!(lines.line_of("clouds", "ultra"), None);
+    }
+
+    #[test]
+    fn a_line_for_a_row_a_battle_does_not_have_is_left_alone() {
+        let scratch = Scratch::new("settings-help-battle-line");
+        let mut app = app(&scratch, &[]);
+        app.world_mut()
+            .resource_mut::<OpeningLines>()
+            .set("clouds", "ultra", Some("Not now."));
+
+        app.update();
+
+        assert_complete(&app);
     }
 
     #[test]

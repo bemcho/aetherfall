@@ -55,12 +55,13 @@ const PAVING_SIDE: u32 = 0u;
 const ROCK_SIDE: u32 = 1u;
 const GREY_SIDE: u32 = 2u;
 
-// One entry for each binding of the extension, used or not: the game fills all three.
+// One entry for each binding of the extension, used or not: the game fills all four.
 @if(BINDLESS)
 struct StoneIndices {
     material: u32,
     incoming: u32,
     incoming_sampler: u32,
+    lamps: u32,
 }
 
 @if(BINDLESS)

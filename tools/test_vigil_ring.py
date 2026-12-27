@@ -519,13 +519,19 @@ class NameOverTheRingTests(unittest.TestCase):
     def test_a_name_that_moved_over_the_ring_is_no_marker(self):
         self.assertIn("compact marker expected hidden", self.check(self.moved()))
 
+    def test_the_excused_box_is_the_letters_own(self):
+        scale, middle = 2, CROP // 2
+        letter = {(middle + x, middle + y) for x in range(-38, -24) for y in range(-4, 9)}
+
+        self.assertEqual(label_box(frame(self.letter(-4)), scale), letter)
+
     def test_a_marker_beside_the_name_still_fails(self):
         for radius in (8, 16):
             with self.subTest(radius=radius), self.assertRaisesRegex(ValueError, "should be hidden"):
                 self.check(self.moved() | annulus(radius, radius))
 
     def test_a_single_new_mint_sample_beside_the_letter_still_fails(self):
-        for beside in ((-24, 0), (-30, 14), (-30, -6)):
+        for beside in ((-24, 0), (-30, 14), (-30, -5)):
             deck = self.RING | self.BARE_RING | self.letter(-4) | {beside: BACKGROUND}
             with self.subTest(beside=beside), self.assertRaisesRegex(ValueError, "should be hidden"):
                 self.check(self.moved() | {beside: MINT}, deck)

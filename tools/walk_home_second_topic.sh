@@ -45,7 +45,7 @@ send_the_courier=640:255   # walk_home_free_use.sh
 # See shot tender of run 4. The left seal, the People, of the same Tender card.
 people_seal=296:412
 # See shots surrender-question and result of run 4. walk_month_end.sh's places.
-pause_surrender=640:423
+pause_surrender=640:451
 confirm_surrender=850:408
 back_to_the_table=800:450
 
@@ -126,7 +126,7 @@ salt_steps="$salt_steps waitlog:TenderFiled\s\{\sfaction:\sTidewardens:15 sleep:
 # The clock runs while the first card is dragged, so Storm Salt is proved on day 10 or 11. Long Count
 # is the Month's fourth project, after the nets, Storm Salt and the nets again.
 salt_steps="$salt_steps $(pick_up "$long_count_card") key:0:0.1"
-salt_steps="$salt_steps waitlog:$bench_1_works,\sproject:\sProjectId\(4\):30 shot:second-topic"
+salt_steps="$salt_steps waitlog:$bench_1_works,\sproject:\sProjectId\(4\):30 sleep:1 shot:second-topic"
 play "$salt_run" "$salt_steps" --new
 
 log="$(run_folder "$salt_run")/game.log"

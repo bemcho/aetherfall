@@ -12,11 +12,12 @@ use std::time::Duration;
 /// the driver, or a release check while loading.
 const PIPELINE_BUILDS_LIMIT: Duration = Duration::from_secs(10);
 
-/// The most glTF loads the game can queue at once, with city release `2c4e6706-r8e1` and the gardens
-/// on Ultra: 191 city parts, 16 garden modules, the water, 3 residents, 60 table models, a battle's
-/// 2 soldiers, 46 files of far shapes, and 136 plants in three tiers, each loaded for its mesh and
-/// again for its material.
-const GLTF_LOADS_AT_ONCE: usize = 191 + 16 + 1 + 3 + 60 + 2 + 46 + 136 * 3 * 2;
+/// The most glTF loads the game can queue at once, with city release `2c4e6706-r13` and the gardens
+/// on Ultra: 203 city parts, 13 garden modules, the water, 15 resident models, 60 table models, a
+/// battle's 2 soldiers, 59 files of far shapes, and 212 plants in three tiers, each loaded for its
+/// mesh and again for its material. The parts, modules, far shapes and plants are counted in the
+/// release's files.
+const GLTF_LOADS_AT_ONCE: usize = 203 + 13 + 1 + 15 + 60 + 2 + 59 + 212 * 3 * 2;
 
 /// The stack one glTF load takes: 109 of them, one inside the other, filled a stack of 2 MiB.
 const GLTF_LOAD_STACK_BYTES: usize = (2 << 20) / 109;
@@ -31,8 +32,8 @@ const IO_STACK_BYTES: usize =
     (GLTF_LOADS_AT_ONCE * GLTF_LOAD_STACK_BYTES * IO_STACK_MARGIN).next_multiple_of(1 << 20);
 
 /// Every glTF load that waits for another keeps its file open, at most 430 with city release
-/// `2c4e6706-r8b` (`2c4e6706-r8e1` has 46 files more, not measured yet), and macOS starts a program
-/// with room for 256.
+/// `2c4e6706-r8b` (`2c4e6706-r8e1` has 46 files more and `2c4e6706-r12` more still, neither
+/// measured yet), and macOS starts a program with room for 256.
 #[cfg(unix)]
 mod open_files {
     use bevy::prelude::*;
@@ -200,6 +201,9 @@ fn run(plugin: AetherfallPlugin) -> Result<AppExit, String> {
     }
     // The new Rock City's files are an asset source of their own, built with `DefaultPlugins`.
     home::register_city_source(&mut app);
+    if flags.walk_trial {
+        home::register_figure_source(&mut app);
+    }
     app.add_plugins(plugins);
     if let Some(film) = film {
         app.insert_resource(film);

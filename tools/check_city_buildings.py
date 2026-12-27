@@ -2,7 +2,7 @@
 
   check_city_buildings.py audit CITY CROWNS   the 76 buildings of the 51e4bd78 control (CONTROL)
                                               against the archived building map in CROWNS
-  check_city_buildings.py canal CITY          the installed compressed R8e1 (CANAL): static
+  check_city_buildings.py canal CITY          the installed compressed R12 (CANAL): static
                                               canal surfaces closer to the flowing water than
                                               Z_FIGHT_M
 
@@ -17,7 +17,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from check_city_full_release import R8E1_KTX2, TIERS, decode, read, require, vector
+from check_city_full_release import R12_KTX2, TIERS, decode, read, require, size_limit, vector
 
 
 class Release(NamedTuple):
@@ -33,9 +33,9 @@ class Release(NamedTuple):
 CONTROL = Release("51e4bd7815ca056a58159a32fd597850a29e6a9fdc678ca3416ee07ce239ff32",
                   "a7517b233db4577be3f9af35bc6bebd793f792250412a98428e8e8643d600e68",
                   "release-51e4bd78/parts.json", 190)
-# The installed compressed R8e1, with its one flow file outside the 191 parts.
-CANAL = Release(R8E1_KTX2.pins["threshold/placement.json"], R8E1_KTX2.register,
-                "release-2c4e6706/parts.json", 191, R8E1_KTX2.pins["water/flow.glb"], 3_572_996)
+# The installed compressed R12, with its one flow file outside the 202 parts.
+CANAL = Release(R12_KTX2.pins["threshold/placement.json"], R12_KTX2.register,
+                "release-2c4e6706/parts.json", 202, R12_KTX2.pins["water/flow.glb"], 3_572_996)
 PLACEMENT = CONTROL.placement
 MAP = "7ab06633ecf502fa233f1d75ebaf53a45a0b5da939ff41d658ade2a264ae41be"
 # Two surfaces closer than this flicker against each other at the 40 m canal view.
@@ -278,6 +278,9 @@ def flow_overlaps(flow, static, tolerance=Z_FIGHT_M):
     return sorted(found, key=lambda row: row[1])
 
 
+NODE_KEYS = frozenset({"mesh", "name", "children", "matrix", "translation", "rotation", "scale"})
+
+
 def node_numbers(node, key, default):
     """The node's finite numbers under `key`, as many as `default` holds; `default` without them."""
     values = np.asarray(node.get(key, default), float)
@@ -285,23 +288,66 @@ def node_numbers(node, key, default):
     return values
 
 
-def node_placed(points, node):
-    """`points` (N x 3) where `node` puts its mesh: scaled, then turned by the unit quaternion
-    (x, y, z, w), then moved, in glTF's order."""
+def node_matrix(node):
+    """How `node` places what it holds, as a 4 x 4 matrix: its matrix, or else its scale, then its
+    unit quaternion (x, y, z, w), then its translation, in glTF's order."""
+    require(set(node) <= NODE_KEYS, "unexpected node transform")
+    if "matrix" in node:
+        require(not {"translation", "rotation", "scale"} & set(node), "unexpected node transform")
+        # glTF writes a matrix column by column.
+        matrix = node_numbers(node, "matrix", np.eye(4).reshape(-1)).reshape(4, 4).T
+        require(np.array_equal(matrix[3], (0, 0, 0, 1)), "invalid node matrix")
+        return matrix
     rotation = node_numbers(node, "rotation", (0, 0, 0, 1))
     require(abs(np.linalg.norm(rotation) - 1) <= 1e-4, "rotation is not a unit quaternion")
     x, y, z, w = rotation
     turn = np.array([[1 - 2 * (y*y + z*z), 2 * (x*y - z*w), 2 * (x*z + y*w)],
                      [2 * (x*y + z*w), 1 - 2 * (x*x + z*z), 2 * (y*z - x*w)],
                      [2 * (x*z - y*w), 2 * (y*z + x*w), 1 - 2 * (x*x + y*y)]])
-    scaled = points * node_numbers(node, "scale", (1, 1, 1))
-    return scaled @ turn.T + node_numbers(node, "translation", (0, 0, 0))
+    matrix = np.eye(4)
+    matrix[:3, :3] = turn * node_numbers(node, "scale", (1, 1, 1))
+    matrix[:3, 3] = node_numbers(node, "translation", (0, 0, 0))
+    return matrix
+
+
+def placed(points, matrix):
+    """`points` (N x 3) where the 4 x 4 `matrix` puts them."""
+    return points @ matrix[:3, :3].T + matrix[:3, 3]
+
+
+def node_placed(points, node):
+    """`points` (N x 3) where `node` by itself puts its mesh."""
+    return placed(points, node_matrix(node))
+
+
+def nodes_above(doc):
+    """The index of the node each held node hangs under. No node hangs under two."""
+    above = {}
+    for index, node in enumerate(doc["nodes"]):
+        children = node.get("children", [])
+        require(isinstance(children, list), "invalid node children")
+        for child in children:
+            item(doc["nodes"], child)
+            require(child not in above, "node below two others")
+            above[child] = index
+    return above
+
+
+def matrix_in_part(matrices, above, index):
+    """How node `index` places its mesh in the part: by its own of the `matrices`, then by that of
+    every node above it. Nodes above it that hold each other are refused."""
+    matrix, passed = matrices[index], {index}
+    while index in above:
+        index = above[index]
+        require(index not in passed, "node below itself")
+        passed.add(index)
+        matrix = matrices[index] @ matrix
+    return matrix
 
 
 def glb_triangles(raw, translation=(0.0, 0.0, 0.0)):
-    """Every triangle of every mesh node of a GLB, placed by its node's translation, rotation and
-    scale (a matrix or a child node is refused), then moved by `translation` (east, up, south) in
-    metres."""
+    """Every triangle of every mesh node of a GLB, placed by its node and by all nodes above it,
+    then moved by `translation` (east, up, south) in metres."""
     magic, version, total, length, kind = struct.unpack_from("<4sIII4s", raw)
     require((magic, version, total, kind) == (b"glTF", 2, len(raw), b"JSON"), "GLB header")
     end = 20 + length
@@ -310,25 +356,28 @@ def glb_triangles(raw, translation=(0.0, 0.0, 0.0)):
     data = memoryview(raw)[end + 8:end + 8 + size]
     require(kind == b"BIN\0", "GLB buffer")
     result = []
-    for node in doc["nodes"]:
-        require(set(node) <= {"mesh", "name", "translation", "rotation", "scale"},
-                "unexpected node transform")
+    matrices = [node_matrix(node) for node in doc["nodes"]]
+    above = nodes_above(doc)
+    for index, node in enumerate(doc["nodes"]):
         if "mesh" not in node:
             continue
+        matrix = matrix_in_part(matrices, above, index)
         for primitive in item(doc["meshes"], node["mesh"])["primitives"]:
             require(primitive.get("mode", 4) == 4, "non-triangle mode")
             positions = accessor(doc, data, primitive["attributes"]["POSITION"], True).astype(float)
             indices = accessor(doc, data, primitive["indices"], False).reshape(-1)
             require(indices.max() < len(positions), "invalid index")
-            placed = node_placed(positions[indices], node) + np.asarray(translation, float)
-            result.append(placed.reshape(-1, 3, 3))
+            points = placed(positions[indices], matrix) + np.asarray(translation, float)
+            result.append(points.reshape(-1, 3, 3))
     return np.concatenate(result) if result else np.zeros((0, 3, 3))
 
 
 def read_detail(city, part):
     """The detail file of `part` by exactly its registered size and SHA-256."""
     detail = part["detail"]
-    return read((city / "threshold" / detail["file"]).resolve(), detail["sha256"], detail["bytes"])
+    path = (city / "threshold" / detail["file"]).resolve()
+    name = path.relative_to(city.resolve()).as_posix()
+    return read(path, detail["sha256"], detail["bytes"], size_limit(name, R12_KTX2))
 
 
 def canal(city):

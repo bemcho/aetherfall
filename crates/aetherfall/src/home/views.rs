@@ -2,13 +2,14 @@
 //! that show them live.
 
 use super::{
-    HomeScene, HomeSystems, LiveLabel,
+    HomeScene, HomeSystems, LiveLabel, ShownHouse,
+    art::greenhouse::StandingHouse,
     driver::{HomeGame, HomeLook},
     hud_format::whole_aether,
     layout::{Place, TableLayout},
     scene::{
-        CaseSpot, PROP_GREY, box_size, grounded_box, label_at, mesh_box, outline_bars, place_roof,
-        plot_top, proved_findings, sealed_case_spot,
+        CaseSpot, PROP_GREY, grounded_box, label_at, mesh_box, outline_bars, place_roof, plot_top,
+        proved_findings, sealed_case_spot,
     },
     text::{HomeText, area_name, use_line},
 };
@@ -27,7 +28,7 @@ use af_home::{
 };
 use bevy::{ecs::system::SystemParam, prelude::*};
 
-// A placed shelf is a pale outline on its Plot; a built one is a grey box.
+// A placed shelf is a pale outline on its Plot; a built one is the greenhouse or a grey box.
 const PLACED_SHELF: Color = Color::srgb(0.78, 0.78, 0.74);
 // A shelf's label stands this far over the shelf, clear of the Plot's own label.
 const SHELF_LABEL_RISE_M: f32 = 30.0;
@@ -219,7 +220,8 @@ pub fn shelf_views(sim: &HomeSim, text: &HomeText) -> Vec<ShelfView> {
     views
 }
 
-/// A Garden shelf on its Plot (V2 L1528): a flat outline until it is built, then a grey box.
+/// A Garden shelf on its Plot (V2 L1528): a flat outline until it is built, then the greenhouse, or
+/// a grey box where it cannot be shown.
 #[derive(Component, Debug, PartialEq, Eq)]
 pub struct ShelfProp {
     pub plot: PlotId,
@@ -230,45 +232,60 @@ pub struct ShelfProp {
 #[derive(Component)]
 pub struct ShelfLabel;
 
-/// The shelf views the Table shows now; the shelves are drawn again only when these change.
+/// The shelf views and the house the Table shows now; the shelves are drawn again only when these
+/// change.
 #[derive(Resource, Default)]
-struct ShownShelves(Vec<ShelfView>);
+struct ShownShelves {
+    views: Vec<ShelfView>,
+    house: ShownHouse,
+}
 
 /// Draws the ledger's shelves on entering Home and again whenever their views change.
 fn add_shelf_views(app: &mut App) {
     app.init_resource::<ShownShelves>()
+        .init_resource::<ShownHouse>()
         .add_systems(
             OnEnter(AppState::Home),
-            (
-                forget_shown_shelves,
-                show_shelves.run_if(resource_exists::<HomeGame>),
-            )
-                .chain(),
+            show_shelves.run_if(resource_exists::<HomeGame>),
         )
+        .add_systems(OnExit(AppState::Home), forget_shown_shelves)
         .add_systems(
             Update,
             show_shelves
                 .in_set(HomeSystems::Sync)
-                .run_if(resource_exists_and_changed::<HomeGame>),
+                .run_if(resource_exists::<HomeGame>)
+                .run_if(
+                    resource_exists_and_changed::<HomeGame>.or_else(resource_changed::<ShownHouse>),
+                ),
         );
 }
 
-/// The shelves drawn before despawned with the scene, so a new entry draws them all.
+/// The drawn shelves despawn with the scene, so the next entry draws them all. A house held here
+/// through a battle would keep its memory on the graphics card.
 fn forget_shown_shelves(mut shown: ResMut<ShownShelves>) {
-    shown.0.clear();
+    *shown = ShownShelves::default();
 }
 
 fn show_shelves(
     game: Res<HomeGame>,
     look: Res<HomeLook>,
+    house: Res<ShownHouse>,
     mut shown: ResMut<ShownShelves>,
     mut painter: ShelfPainter,
 ) {
     let views = shelf_views(&game.sim, &look.text);
-    if views != shown.0 {
-        painter.paint(&look.table, &views);
-        shown.0 = views;
+    if views != shown.views || *house != shown.house {
+        painter.paint(&look.table, &views, &house);
+        *shown = ShownShelves {
+            views,
+            house: house.clone(),
+        };
     }
+}
+
+/// The middle of a Plot on the city's ground. Its box is a metre high, and nothing is drawn of it.
+fn plot_ground(table: &TableLayout, plot: PlotId) -> Vec3 {
+    plot_top(table, plot).with_y(table.foot_alt_m(table.place_box(Place::Plot(plot))))
 }
 
 /// A shelf prop or its label: what a repaint of the shelves clears.
@@ -287,38 +304,47 @@ struct ShelfPainter<'w, 's> {
 
 impl ShelfPainter<'_, '_> {
     /// Replaces the drawn shelves with one prop and one label per view.
-    fn paint(&mut self, table: &TableLayout, views: &[ShelfView]) {
+    fn paint(&mut self, table: &TableLayout, views: &[ShelfView], house: &ShownHouse) {
         for entity in &self.drawn {
             self.commands.entity(entity).despawn();
         }
         let cube = self.meshes.add(Cuboid::new(1.0, 1.0, 1.0));
         let built = self.materials.add(PROP_GREY);
         let placed = self.materials.add(PLACED_SHELF);
-        let size = box_size(table.shelf_box_m);
         for view in views {
-            let foot = plot_top(table, view.plot);
-            let parts = if view.built {
-                vec![mesh_box(&cube, &built, grounded_box(foot, size))]
+            let ground = plot_ground(table, view.plot);
+            let extent = if view.built {
+                house.built_extent(table)
             } else {
-                outline_bars(foot, [size.x, size.z])
-                    .map(|bar| mesh_box(&cube, &placed, bar))
-                    .into()
+                house.placed_extent(table)
             };
-            self.commands
-                .spawn((
-                    ShelfProp {
-                        plot: view.plot,
-                        built: view.built,
-                    },
-                    HomeScene,
-                    Transform::IDENTITY,
-                    Visibility::Inherited,
-                ))
-                .with_children(|prop| {
-                    for part in parts {
-                        prop.spawn(part);
+            let (foot, size) = (ground + extent.foot(), extent.size());
+            let mut prop = self.commands.spawn((
+                ShelfProp {
+                    plot: view.plot,
+                    built: view.built,
+                },
+                HomeScene,
+                Transform::IDENTITY,
+                Visibility::Inherited,
+            ));
+            match house.model() {
+                Some(model) if view.built => {
+                    prop.with_child((
+                        WorldAssetRoot(model.clone()),
+                        StandingHouse(ground),
+                        Transform::from_translation(ground),
+                    ));
+                }
+                _ if view.built => {
+                    prop.with_child(mesh_box(&cube, &built, grounded_box(foot, size)));
+                }
+                _ => {
+                    for bar in outline_bars(foot, [size.x, size.z]) {
+                        prop.with_child(mesh_box(&cube, &placed, bar));
                     }
-                });
+                }
+            }
             let over = foot + Vec3::Y * (size.y + SHELF_LABEL_RISE_M);
             self.commands.spawn((
                 ShelfLabel,
@@ -526,8 +552,10 @@ mod tests {
 
     use af_cards::testkit::test_pack;
     use af_sim::ids::Faction;
+    use bevy::world_serialization::WorldAsset;
 
     use crate::home::{
+        Extent,
         cards::card_homes::quiet_say_sim,
         driver::HomePack,
         home_app_mounting,
@@ -930,5 +958,132 @@ mod tests {
                 line: "Garden shelf: ready on day 3".into(),
             }),
         );
+    }
+
+    const HOUSE: Extent = Extent {
+        west_m: 19.9,
+        north_m: 4.0,
+        east_m: 19.9,
+        south_m: 16.0,
+        height_m: 8.8,
+    };
+
+    /// The live shelf views over a Month with shelves on `plots`, all of them built.
+    fn app_with_built_shelves(plots: &[PlotId]) -> App {
+        let mut sim = home();
+        dismiss_start_card(&mut sim);
+        for &plot in plots {
+            act(&mut sim, HomeAction::PlaceShelf { plot });
+        }
+        run_to_tick(&mut sim, dawn_of(5));
+        act_nothing(&mut sim);
+        let mut app = home_app_mounting(sim, |app| {
+            app.init_asset::<WorldAsset>();
+            add_shelf_views(app);
+        });
+        app.update();
+        app
+    }
+
+    fn show_house(app: &mut App, model: Option<Handle<WorldAsset>>) {
+        app.insert_resource(ShownHouse::made(HOUSE, model));
+        app.update();
+    }
+
+    fn a_model(app: &App) -> Handle<WorldAsset> {
+        app.world()
+            .resource::<Assets<WorldAsset>>()
+            .reserve_handle()
+    }
+
+    /// How many houses and how many plain boxes the shelves are drawn with.
+    fn drawn_with(app: &mut App) -> [usize; 2] {
+        let world = app.world_mut();
+        let mut props = world.query_filtered::<&Children, With<ShelfProp>>();
+        let parts: Vec<Entity> = props.iter(world).flatten().copied().collect();
+        let houses = parts
+            .iter()
+            .filter(|&&part| world.get::<WorldAssetRoot>(part).is_some())
+            .count();
+        [houses, parts.len() - houses]
+    }
+
+    #[test]
+    fn a_built_shelf_is_the_house_while_its_model_is_there_and_else_the_box() {
+        let mut app = app_with_built_shelves(&[PlotId(0)]);
+        assert_eq!(drawn_with(&mut app), [0, 1], "nothing is known of a house");
+        let model = a_model(&app);
+        show_house(&mut app, Some(model));
+        assert_eq!(drawn_with(&mut app), [1, 0]);
+        show_house(&mut app, None);
+        assert_eq!(drawn_with(&mut app), [0, 1], "the card dropped it");
+    }
+
+    #[test]
+    fn two_built_shelves_show_the_same_model_each_on_the_ground_of_its_plot() {
+        let mut app = app_with_built_shelves(&[PlotId(0), PlotId(1)]);
+        let model = a_model(&app);
+        show_house(&mut app, Some(model.clone()));
+        let table = &app.world().resource::<HomeLook>().table;
+        let plots = [PlotId(0), PlotId(1)].map(|plot| {
+            let box_ = table.place_box(Place::Plot(plot));
+            plot_top(table, plot) - Vec3::Y * box_.size_m[2] as f32
+        });
+        let world = app.world_mut();
+        let mut houses = world.query::<(&WorldAssetRoot, &Transform)>();
+        let mut at: Vec<Vec3> = houses
+            .iter(world)
+            .map(|(house, placed)| {
+                assert_eq!(house.0, model);
+                placed.translation
+            })
+            .collect();
+        at.sort_by(|a, b| a.x.total_cmp(&b.x));
+        assert_eq!(at, plots);
+    }
+
+    /// How high the lowest edge of the drawn shelves' boxes and bars lies over the first Plot's ground.
+    fn lowest_edge_over_the_ground_m(app: &mut App) -> f32 {
+        let ground = plot_ground(&app.world().resource::<HomeLook>().table, PlotId(0));
+        let world = app.world_mut();
+        let mut solids = world.query_filtered::<(&Transform, &ChildOf), With<Mesh3d>>();
+        let lowest_m = solids
+            .iter(world)
+            .filter(|(_, parent)| world.get::<ShelfProp>(parent.parent()).is_some())
+            .map(|(solid, _)| solid.translation.y - solid.scale.y * 0.5)
+            .fold(f32::MAX, f32::min);
+        lowest_m - ground.y
+    }
+
+    #[test]
+    fn the_box_of_a_built_shelf_stands_on_the_ground_as_its_house_does() {
+        let mut app = app_with_built_shelves(&[PlotId(0)]);
+        let over_m = lowest_edge_over_the_ground_m(&mut app);
+        assert!(over_m.abs() < 1e-3, "{over_m}");
+    }
+
+    #[test]
+    fn a_placed_shelf_is_outlined_as_far_as_the_house_will_reach() {
+        let mut sim = home();
+        dismiss_start_card(&mut sim);
+        act(&mut sim, HomeAction::PlaceShelf { plot: PlotId(0) });
+        let mut app = home_app_mounting(sim, |app| {
+            app.init_asset::<WorldAsset>();
+            add_shelf_views(app);
+        });
+        let model = a_model(&app);
+        show_house(&mut app, Some(model));
+        assert_eq!(drawn_with(&mut app), [0, 4], "an outline, and no house yet");
+        let south_edge_m = plot_top(&app.world().resource::<HomeLook>().table, PlotId(0)).z + 16.0;
+        let world = app.world_mut();
+        let mut bars = world.query_filtered::<(&Transform, &ChildOf), With<Mesh3d>>();
+        let reaches_m = bars
+            .iter(world)
+            .filter(|(_, parent)| world.get::<ShelfProp>(parent.parent()).is_some())
+            .map(|(bar, _)| bar.translation.z + bar.scale.z * 0.5)
+            .fold(f32::MIN, f32::max);
+        assert!((reaches_m - south_edge_m).abs() < 1e-3, "{reaches_m}");
+        let over_m = lowest_edge_over_the_ground_m(&mut app);
+        assert!(over_m.abs() < 1e-3, "{over_m}");
     }
 }

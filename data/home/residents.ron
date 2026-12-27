@@ -1,0 +1,62 @@
+// The people and dogs of the city. This is the one source of how many walk, how fast and how large
+// they are: the Table's own walker sizes, heights, pace and count are its sealed layout's and are not
+// read for them. Every length and speed here is in real metres; in the city each follows from
+// `city_scale.ron`.
+(
+    people: 60,      // owner: about 60 on the square and the great stair
+    // A real walking pace: that of a grown person `pace_height_m` tall. Every other's is in step
+    // with their height, and a party keeps the pace of its shortest person.
+    pace_m_s: 1.4,
+    pace_height_m: 1.75,
+    // Each grown person has a height of their own, the same on every visit (owner, 26/12/2026:
+    // "people can be up to 2.3 m"): the thousandths of them in each band. No two companions are
+    // nearer in height than `apart_m`. A child and a dog are as tall as their figures.
+    heights: (
+        bands: [
+            (share_pm: 120, from_m: 1.60, to_m: 1.70),
+            (share_pm: 760, from_m: 1.70, to_m: 2.00),
+            (share_pm: 120, from_m: 2.00, to_m: 2.30),
+        ],
+        apart_m: 0.03,
+    ),
+    // The room between two who walk or stand side by side, by how much more than the lag the rows of
+    // a party walk apart, for the file on the inside of a corner is shorter, and the room that those
+    // who walk keep to everybody of another party.
+    body_room: (shoulders_m: 0.05, turn_m: 0.6, strangers_m: 0.1),
+    // A party's place beside a way or past its end: how far from its middle it may stand, the least
+    // room to another party's bodies, how far past the end its place lies, and by how much the
+    // ground under it may differ. A small place is for somebody who walks alone, `alone_reach_m` from
+    // its middle: the largest person, 2.3 m tall, reaches less than that to a side.
+    berth: (reach_m: 1.5, alone_reach_m: 0.5, between_parties_m: 0.3, row_m: 3.4, level_m: 0.2),
+    // How long a party stays in a place of the city, in seconds, and how long when it greets
+    // somebody. The old Table has stays of its own.
+    city_stays: (stand_s: (5, 20), greet_s: (4, 10)),
+    // How near the eye somebody is drawn as their figure: somebody not yet so drawn, and somebody
+    // who is.
+    figure_range: (new_m: 250.0, kept_m: 280.0),
+    // The thousandths of the people who show in each phase. The square is lively all day (owner: about 60).
+    visible: (dawn_pm: 1000, work_pm: 900, commons_pm: 1000, night_pm: 200),
+    // `file` is the model in assets/models/residents. `height_m` is its own vertex positions' range,
+    // soles to top. A grown person wears it larger or smaller in all directions alike, to their own
+    // height, and its walk and reach go with it. `cycle_m` is how far one cycle of its walk carries it,
+    // measured from its feet.
+    // `reach_m` is how far to a side of its middle line its skin reaches at any key of its walk: people
+    // abreast, and in a ring, keep clear by these.
+    figures: [
+        (file: "f01", kind: Woman, height_m: 1.6785, cycle_m: 1.305, reach_m: 0.3002),
+        (file: "f02", kind: Woman, height_m: 1.7083, cycle_m: 1.328, reach_m: 0.3208),
+        (file: "f03", kind: Woman, height_m: 1.6299, cycle_m: 1.267, reach_m: 0.2868),
+        (file: "f04", kind: Woman, height_m: 1.7178, cycle_m: 1.336, reach_m: 0.3294),
+        (file: "f05", kind: Woman, height_m: 1.6563, cycle_m: 1.288, reach_m: 0.3110),
+        (file: "f06", kind: Woman, height_m: 1.6892, cycle_m: 1.313, reach_m: 0.3319),
+        (file: "m01", kind: Man, height_m: 1.7878, cycle_m: 1.390, reach_m: 0.3464),
+        (file: "m02", kind: Man, height_m: 1.8391, cycle_m: 1.430, reach_m: 0.3947),
+        (file: "m03", kind: Man, height_m: 1.7678, cycle_m: 1.375, reach_m: 0.3494),
+        (file: "m04", kind: Man, height_m: 1.7362, cycle_m: 1.350, reach_m: 0.3438),
+        (file: "m05", kind: Man, height_m: 1.8069, cycle_m: 1.405, reach_m: 0.3767),
+        (file: "m06", kind: Man, height_m: 1.7775, cycle_m: 1.382, reach_m: 0.3564),
+        (file: "child01", kind: Child, height_m: 1.2270, cycle_m: 0.954, reach_m: 0.2266),
+        (file: "dog01", kind: Dog, height_m: 0.6782, cycle_m: 0.23, reach_m: 0.2801),
+        (file: "dog02", kind: Dog, height_m: 0.6273, cycle_m: 0.21, reach_m: 0.2941),
+    ],
+)

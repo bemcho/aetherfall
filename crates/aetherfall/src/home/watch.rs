@@ -95,6 +95,7 @@ pub(crate) fn add_watch(app: &mut App) {
         .add_systems(
             Update,
             hold_watch_stair
+                .run_if(super::on_foot::city_input)
                 .before(HomeSystems::Input)
                 .run_if(in_state(AppState::Home))
                 .run_if(resource_exists::<CameraBounds>),
@@ -106,6 +107,7 @@ pub(crate) fn add_watch(app: &mut App) {
         .add_systems(
             PostUpdate,
             land_looks
+                .run_if(not(super::on_foot::walking))
                 .before(OrbitCameraSystems)
                 .run_if(in_state(AppState::Home)),
         );

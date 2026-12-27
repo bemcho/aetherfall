@@ -1,0 +1,11 @@
+// The size of people in the city, declared as one number: city units for one real metre. The city
+// counts a storey as 4 to 5 m and a house door as 2.5 to 3 m, so beside it a person of real size is
+// too small (owner, 26/12/2026: no building changes, only declare the new dimensions).
+//
+// The owner chose to declare this number and picks it from pictures, 3.0 or 3.5; it is 3.0 until
+// then. Every length and speed of people is written in real metres and follows from it, and so does
+// the walk on foot with its eye. Footsteps and the inside of houses will read it too. It stands here
+// and nowhere else.
+(
+    city_units_per_m: 3.0,
+)

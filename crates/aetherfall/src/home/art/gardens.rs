@@ -23,6 +23,11 @@
 //!   `Home: garden close mesh unavailable file=<file> reason=<missing|pin|invalid>: <detail>`,
 //!   and while Ultra is chosen one line on the alerts bar says what it lacks. A mesh in
 //!   `species/close/` that no species declares is logged once and ignored.
+//! - **A middle form** (the release's `middle` block) stands for a species between its close mesh
+//!   and its detail mesh, to its own metres, at Ultra alone. It is asked for and let go with the
+//!   close mesh. One whose file is missing, unlisted, damaged, does not load or is late is given up
+//!   for the launch with one line, `Home: garden middle form unavailable file=<file> ...`, and the
+//!   species is drawn as without it.
 //! - **The close meshes share their maps** (`species/close/maps/`), which are checked before any of
 //!   those meshes is loaded. A map that is missing, differs from its line or has none costs every
 //!   species its close mesh.
@@ -43,8 +48,8 @@
 //! - **The far shapes** (`far.rs`), if the release has some: from its distance on, one simple mesh
 //!   stands for all plants of a small cell, at High and Ultra.
 //! - **Home's first picture** has them. They are planted and warmed while the city is made ready
-//!   under Home's loading cover, and the city waits for them (`FirstPictureHold`), at most for its
-//!   warm-up's time cap. Past that the city opens whole and they swap in when they are ready.
+//!   under Home's loading cover, and the city waits for them (`FirstPictureHold`), at most for
+//!   `city::HOLD_LIMIT_S`. Past that the city opens whole and they swap in when they are ready.
 //! - **A glow** in a species file (its emissive) is out by day, rises at dusk and is the file's own
 //!   by night, as the city's lamps do (`lamp_share` of `art/glow.rs`).
 //! - **The wind** (`wind.rs`) runs on the weather's clock, so Pause, Settings and Reduce Motion
@@ -61,11 +66,13 @@
 //!   rest: `VisibilityRange`, `ExtendedMaterial` and GPU preprocessing.
 
 mod casting;
+mod changing;
 mod far;
 #[cfg(test)]
 mod far_tests;
 #[cfg(test)]
 mod first_picture_tests;
+mod house_plants;
 mod layout;
 mod leaf_shadows;
 mod planting;
@@ -97,7 +104,10 @@ use bevy::{
 use gt_gpu::PipelineBacklog;
 use gt_settings::{GameChoice, GameRow, GameRows, Settings};
 
-pub(in crate::home) use self::planting::{GardenDecoration, bending_tree_bounds, is_soil_sheet};
+pub(in crate::home) use self::house_plants::InHouse;
+pub(in crate::home) use self::planting::{
+    GardenDecoration, GardenRoot, bending_tree_bounds, is_soil_sheet,
+};
 #[cfg(test)]
 pub(in crate::home) use self::planting::{InstalledPlant, installed_plants, swaying_tree_box};
 pub(super) use self::warming::three_corners;
@@ -106,7 +116,7 @@ use self::{
     layout::{
         GardenError, GardenRelease, Tier, discover_gardens_folder, read_release, species_file,
     },
-    planting::{GardenChunk, GardenRoot, GardenSpecies, MeshRequests},
+    planting::{GardenChunk, GardenSpecies, MeshRequests},
     swap::{CloseLoad, Fitted, GardenScenes, Superseded},
     tiers::ViewLines,
     warming::{PipelineSample, Warmth},
@@ -135,9 +145,9 @@ use crate::{
 const GARDENS_SETTING: &str = "gardens";
 /// How long checking and loading the close files may keep the gardens waiting once every other file
 /// is in; leaving Ultra or Home starts it over. A frame counts at most 0.1 s of it. It is well
-/// under the warm-up's time cap, at which Home's first picture stops waiting for the gardens, but
-/// does not promise them that picture: the other files and the samples' pipelines take their own
-/// time of the cap.
+/// under `city::HOLD_LIMIT_S`, at which Home's first picture stops waiting for the gardens, but does
+/// not promise them that picture: the other files and the samples' pipelines take their own time of
+/// that limit.
 const CLOSE_WAIT_LIMIT_S: f32 = 4.0;
 
 /// The Gardens row's choices.
@@ -199,7 +209,7 @@ impl GardenChoice {
             Self::Off => &[],
             Self::Low => &[Tier::Distance],
             Self::High => &Tier::EVERY_PLANT,
-            Self::Ultra => &Tier::ALL,
+            Self::Ultra => &Tier::EVERY_FORM,
         }
     }
 
@@ -285,6 +295,7 @@ pub(in crate::home) fn add(app: &mut App) {
     }
     add_wind_clock(app);
     add_planting(app);
+    house_plants::add(app);
     app.add_systems(
         Update,
         read_the_gardens_row.before(swap::uproot_the_gardens),
@@ -417,6 +428,7 @@ fn add_planting(app: &mut App) {
                 casting::cast_only_near_the_camera
                     .after(light_the_plants)
                     .before(AssetEventSystems),
+                changing::change_the_forms,
             )
                 .chain()
                 .in_set(GardenSwap)
@@ -562,7 +574,8 @@ fn restart_the_close_try(mut state: ResMut<GardenState>, mut load: ResMut<CloseL
     }
 }
 
-/// While Ultra is not chosen: lets go of the close meshes and of the samples that draw them.
+/// While Ultra is not chosen: lets go of the close meshes, the middle forms and the samples that
+/// draw them.
 fn drop_the_close_files(
     mut commands: Commands,
     mut species: ResMut<GardenSpecies>,
@@ -573,7 +586,7 @@ fn drop_the_close_files(
     }
     for (sample, _) in samples
         .iter()
-        .filter(|(_, sample)| sample.draws(Tier::Close))
+        .filter(|(_, sample)| sample.draws(Tier::Close) || sample.draws(Tier::Middle))
     {
         commands.entity(sample).despawn();
     }
@@ -673,6 +686,20 @@ fn give_up_close(release: &mut GardenRelease, species: &str, why: GardenError) {
     release.lose_close(species, why);
 }
 
+/// Gives up the middle form of `species` for what is wrong with its file, and says so in the log.
+fn give_up_middle(release: &mut GardenRelease, species: &str, why: &GardenError) {
+    log_lost_middle(species, why);
+    release.lose_middle(species);
+}
+
+fn log_lost_middle(species: &str, why: &GardenError) {
+    warn!(
+        "Home: garden middle form unavailable file={} reason={}: {why}",
+        species_file(Tier::Middle, species),
+        why.refusal()
+    );
+}
+
 fn log_lost_close(species: &str, why: &GardenError) {
     warn!(
         "Home: garden close mesh unavailable file={} reason={}: {why}",
@@ -736,11 +763,14 @@ fn finish_the_check(mut state: ResMut<GardenState>) {
     };
 }
 
-/// Says what the release check passed over: the close meshes without a line, and the files of the
-/// close meshes' folder that no species declares.
+/// Says what the release check passed over: the close meshes without a line, the middle forms
+/// with a bad file, and the files of the close meshes' folder that no species declares.
 fn log_what_the_check_left_out(release: &GardenRelease) {
     for (species, why) in release.lost_close() {
         log_lost_close(species, why);
+    }
+    for (species, why) in release.faulty_middle() {
+        log_lost_middle(species, why);
     }
     for file in release.stray_close() {
         warn!("Home: garden file ignored file={file}: no species declares it");

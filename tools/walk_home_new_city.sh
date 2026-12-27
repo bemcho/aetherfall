@@ -56,8 +56,9 @@ steps+=' key:L:0.2'
 wait_for 'City names: Hidden'
 # Projected roof pixels at the zoom-out stop, then the step 6b centre in metres.
 # The next projection starts at the preceding arrival, with Tree Wall last. Re-measured on
-# release 2c4e6706 with test_city_label_distribution.py's first-hit mirror: each pixel and the
-# pixels 2 px around it (3 px for all but the Tally Wall's 11 x 6 px slab) hit only its place.
+# release 2c4e6706-r9 with test_city_label_distribution.py's first-hit mirror: each pixel and the
+# pixels 2 px around it hit only its place. The Tally Wall's slab and the Covenant Lamp's tower are
+# too small for more.
 while read -r place px py x y; do
     steps+=" at:640:360 sleep:0.3 scroll:-36 sleep:1 at:$px:$py sleep:0.3 drag:1:0:0:0.2"
     expect_event "Home picked $place"
@@ -66,10 +67,10 @@ while read -r place px py x y; do
 done <<'PLACES'
 bench_hall_1 588 386 -141 279
 bench_hall_2 596 344 -263 235
-covenant_lamp 724 359 -34 244
+covenant_lamp 723 360 -34 244
 tally_wall 630 324 -62 141
-plot_2 557 259 -309 -228
-plot_1 640 347 -309 -270
+plot_2 577 256 -251 -241
+plot_1 619 360 -309 -241
 weigh_house 763 403 9 -108
 vault 709 342 203 -175
 watch_stair 718 336 420 -240

@@ -1,6 +1,7 @@
 //! Home entry and the Rock City preview.
 
 mod art {
+    mod arcade_bays;
     #[cfg_attr(
         not(test),
         expect(
@@ -9,11 +10,17 @@ mod art {
         )
     )]
     mod assets;
+    pub(super) mod banners;
     pub(super) mod barrel_roofs;
     pub(super) mod city;
+    mod flywheels;
     pub(super) mod gardens;
     pub(super) mod glow;
+    pub(crate) mod greenhouse;
     pub(super) mod hall_lights;
+    mod house_domes;
+    mod kerbs;
+    pub(super) mod lamp_light;
     pub(super) mod lanterns;
     #[cfg_attr(
         not(test),
@@ -27,25 +34,33 @@ mod art {
     pub(super) mod look;
     pub(super) mod metal;
     pub(super) mod motion;
+    mod orbit_rails;
     #[cfg(test)]
     #[expect(
         dead_code,
         reason = "pilot preparation and live LOD updates await the retained baseline"
     )]
     mod pilot;
+    mod planets;
     pub(super) mod registration;
     pub(super) mod sky;
     #[path = "weather/storm.rs"]
     pub(super) mod storm;
+    mod sun;
+    pub(super) mod sun_record;
     pub(super) mod surface;
     pub(super) mod turning;
+    mod vault_compass;
     pub(super) mod water;
+    mod weigh_house_front;
+    mod weigh_house_top;
     pub(super) mod windows;
 }
 #[cfg(test)]
 pub(crate) use art::sky::hold_sky_painting;
 mod audio;
 pub mod cards;
+mod city_scale;
 pub mod covenant_scene;
 pub(crate) mod cover_map;
 mod crowd;
@@ -53,6 +68,7 @@ mod districts;
 pub mod ground;
 pub mod layout;
 mod light;
+mod people_shadow;
 mod picture;
 #[cfg(test)]
 pub(crate) use art::city::NewCity;
@@ -75,6 +91,7 @@ pub(crate) mod travel;
 mod views;
 
 pub(crate) use self::art::glow::TableLight;
+pub(crate) use self::art::greenhouse::{Extent, ShownHouse};
 use art::city::LiveLabel;
 
 mod browser;
@@ -92,6 +109,7 @@ mod hud_model;
 mod input;
 mod kite;
 mod library;
+pub(crate) mod nature;
 #[allow(
     dead_code,
     reason = "the news panel mounts the fetch and the view; some helpers wait for the walks"
@@ -103,6 +121,7 @@ mod news_panel;
 #[cfg(test)]
 pub(crate) use news_panel::TestNewsCache;
 pub(crate) use news_panel::no_news_panel;
+pub(crate) mod on_foot;
 mod pick;
 #[allow(dead_code, reason = "a lead's word count is read by its tests only")]
 mod reading;
@@ -230,17 +249,6 @@ fn previewing(mode: Option<Res<HomeMode>>) -> bool {
 #[require(DespawnOnExit<AppState> = DespawnOnExit(AppState::Home))]
 pub struct HomeScene;
 
-/// Only the common walker parent carries this marker. Keep it hidden even
-/// during loading and recovery, independent of the city and label systems.
-#[derive(Component)]
-struct OldCity;
-
-fn conceal_walkers(mut roots: Query<&mut Visibility, With<OldCity>>) {
-    for mut visibility in &mut roots {
-        visibility.set_if_neq(Visibility::Hidden);
-    }
-}
-
 /// Registers the Table scene, the sealed case, the hall labels, Trial kite state, the
 /// Tender card, the event cards and the Echo line, the tree wall, the leads card, the Library, the
 /// walkers, the F1 key that hides the windows, the F2 key that shows the district blocks and the
@@ -265,16 +273,18 @@ pub fn add_home(app: &mut App, flags: &Flags) -> bool {
     tree_wall::add_tree_wall(app);
     library::add_library(app, flags);
     watch::add_watch(app);
+    app.init_resource::<city_scale::CityScale>();
     walkers::add_walkers(app);
-    app.add_systems(
-        PostUpdate,
-        conceal_walkers.before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
-    );
+    people_shadow::add(app);
     script::add_home_script(app, flags);
+    nature::add_nature(app, flags);
     if mode == HomeMode::Live {
         light::add_light(app);
         hud::add_hud(app);
         time_buttons::add_time_buttons(app);
+        if flags.walk_trial {
+            on_foot::add(app);
+        }
         audio::add_home_audio(app, flags);
         input::add_begin_key(app);
         if driver::writes_the_save(flags) {
@@ -326,6 +336,10 @@ pub fn register_city_source(app: &mut App) {
     art::city::register_source(app);
 }
 
+pub fn register_figure_source(app: &mut App) {
+    on_foot::register_source(app);
+}
+
 pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     let text = app.world().resource::<HomeLook>().text.clone();
     add_news_settings(app, text);
@@ -367,15 +381,19 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     art::city::add(app);
     art::city::add_names(app);
     art::gardens::add(app);
+    art::greenhouse::add(app);
     art::look::add(app);
     cover_map::add(app);
     sun_shadows::add(app);
+    art::sun_record::add(app);
     art::metal::add(app);
     art::hall_lights::add(app);
+    art::lamp_light::add(app);
     art::turning::add(app);
     art::levels::add(app);
     art::windows::add(app);
     art::barrel_roofs::add(app);
+    art::banners::add(app);
 }
 
 /// F3, temporary and for `--agent-playtest` only (owner, 2026-12-22: obsolete for players). The
@@ -439,6 +457,7 @@ fn spawn_home(
         camera::controls(false),
         preview_light::PreviewLight::new(sun.illuminance, camera::SKY),
         camera::HomeEye::default(),
+        people_shadow::seen_by_the_eye(),
         HomeScene,
     ));
     commands.spawn((

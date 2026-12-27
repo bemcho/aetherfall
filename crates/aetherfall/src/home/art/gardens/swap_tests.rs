@@ -33,8 +33,8 @@ use bevy::{
     image::{CompressedImageFormatSupport, CompressedImageFormats, ImageLoader},
     light::{EnvironmentMapLight, NotShadowCaster},
     mesh::{
-        Indices, MeshPlugin, MeshVertexBufferLayoutRef, MeshVertexBufferLayouts, PrimitiveTopology,
-        VertexAttributeValues, morph::MorphAttributes,
+        Indices, MeshPlugin, MeshTag, MeshVertexBufferLayoutRef, MeshVertexBufferLayouts,
+        PrimitiveTopology, VertexAttributeValues, morph::MorphAttributes,
     },
     pbr::{DistanceFog, ScreenSpaceAmbientOcclusion, gltf::standard_material_from_gltf_material},
     render::{camera::TemporalJitter, render_resource::TextureFormat, view::Msaa},
@@ -47,6 +47,8 @@ use gt_gpu::{PipelineBacklog, WarmUpRules};
 use serde_json::{Value, json};
 
 use super::{
+    casting::OWN_SHADE,
+    changing::ChangesInTime,
     layout::{Refusal, fixtures},
     planting::{GardenDecoration, SpeciesMeshes},
     swap::{CloseLoad, Fitted, GardenBytes},
@@ -247,6 +249,20 @@ pub(super) fn close_file() -> String {
 
 fn other_close_file() -> String {
     layout::species_file(Tier::Close, fixtures::OTHER_SPECIES)
+}
+
+fn middle_file() -> String {
+    layout::species_file(Tier::Middle, fixtures::CLOSE_SPECIES)
+}
+
+/// `release_with_close_models` with a middle form of `CLOSE_SPECIES`.
+fn release_with_a_middle_model(scratch: &Scratch) -> PathBuf {
+    let folder = release_with_close_models(scratch);
+    let layout = fixtures::middle_layout().to_string();
+    fixtures::write(&folder, "garden-layout.json", layout.as_bytes());
+    fixtures::write(&folder, &middle_file(), &close_model());
+    fixtures::seal(&folder);
+    folder
 }
 
 fn close_model() -> Vec<u8> {
@@ -1230,7 +1246,7 @@ fn to_and_from_ultra_every_sample_is_drawn_anew_and_the_city_waits_for_them() {
     }
 }
 
-/// How the gardens' source serves a close file that the release check passed, or not.
+/// How the gardens' source serves a file of Ultra's that the release check passed, or not.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Served {
     AsItIs,
@@ -1254,57 +1270,57 @@ impl Served {
     }
 }
 
-/// One way for the close file of `OTHER_SPECIES` to be bad.
-struct BadClose {
+/// One way for a mesh file of Ultra's to be bad.
+struct BadFile {
     name: &'static str,
-    /// Changes the release before the game reads it.
-    spoil: fn(&Path),
+    /// Changes the release, at that file, before the game reads it.
+    spoil: fn(&Path, &str),
     served: Served,
     reason: Refusal,
 }
 
-fn bad_close_files() -> [BadClose; 6] {
+fn bad_files() -> [BadFile; 6] {
     [
-        BadClose {
+        BadFile {
             name: "missing",
-            spoil: |folder| {
-                std::fs::remove_file(folder.join(other_close_file())).expect("the file goes");
+            spoil: |folder, file| {
+                std::fs::remove_file(folder.join(file)).expect("the file goes");
             },
             served: Served::AsItIs,
             reason: Refusal::Missing,
         },
-        BadClose {
+        BadFile {
             name: "wrong-checksum",
-            spoil: |folder| {
-                fixtures::write(folder, &other_close_file(), b"changed after sealing");
+            spoil: |folder, file| {
+                fixtures::write(folder, file, b"changed after sealing");
             },
             served: Served::AsItIs,
             reason: Refusal::Pin,
         },
-        BadClose {
+        BadFile {
             name: "unlisted",
-            spoil: |folder| fixtures::unlist(folder, &other_close_file()),
+            spoil: fixtures::unlist,
             served: Served::AsItIs,
             reason: Refusal::Invalid,
         },
-        BadClose {
+        BadFile {
             name: "does-not-load",
-            spoil: |_| {},
+            spoil: |_, _| {},
             served: Served::Absent,
             reason: Refusal::Invalid,
         },
-        BadClose {
+        BadFile {
             name: "does-not-decode",
-            spoil: |folder| {
-                fixtures::write(folder, &other_close_file(), b"no glTF at all");
+            spoil: |folder, file| {
+                fixtures::write(folder, file, b"no glTF at all");
                 fixtures::seal(folder);
             },
             served: Served::AsItIs,
             reason: Refusal::Invalid,
         },
-        BadClose {
+        BadFile {
             name: "times-out",
-            spoil: |_| {},
+            spoil: |_, _| {},
             served: Served::Never,
             reason: Refusal::Invalid,
         },
@@ -1317,9 +1333,9 @@ fn frames_under_the_close_limit() -> usize {
     (CLOSE_WAIT_LIMIT_S / TEST_FRAME.as_secs_f32()) as usize - 5
 }
 
-/// Chooses Ultra under the game's own limit, with a close file of `OTHER_SPECIES` that never
-/// arrives, and checks that the gardens wait for it up to the limit while the city stands whole.
-/// Leaves no limit behind.
+/// Chooses Ultra under the game's own limit, with a mesh file of Ultra's that never arrives
+/// while the close mesh of `CLOSE_SPECIES` does, and checks that the gardens wait for it up to the
+/// limit while the city stands whole. Leaves no limit behind.
 fn wait_out_the_close_file(app: &mut App) {
     app.insert_resource(CloseWaitLimit(CLOSE_WAIT_LIMIT_S));
     set_frame_time(app, Duration::ZERO);
@@ -1341,8 +1357,7 @@ fn wait_out_the_close_file(app: &mut App) {
     app.insert_resource(CloseWaitLimit(f32::INFINITY));
 }
 
-/// Chooses Ultra and runs until its gardens are fitted, waiting out a close file that is never
-/// served.
+/// Chooses Ultra and runs until its gardens are fitted, waiting out a file that is never served.
 fn fit_ultra(app: &mut App, served: Served) {
     match served {
         Served::Never => wait_out_the_close_file(app),
@@ -1369,14 +1384,15 @@ fn close_meshes_asked_for(app: &App) -> Vec<String> {
 /// One planted mesh of a plant: its tier, the mesh and where it shows.
 type Level = (Tier, AssetId<Mesh>, VisibilityRange);
 
-/// The planted meshes of each plant, by the plant's id, nearest first.
+/// The planted meshes of each plant, by the plant's id, nearest first. Two that take turns are in
+/// range together, so the tiers tell the order.
 fn planted_levels(app: &mut App) -> BTreeMap<String, Vec<Level>> {
     let world = app.world_mut();
     let mut levels: BTreeMap<String, Vec<Level>> = BTreeMap::new();
     let mut planted = world.query::<(&GardenDecoration, &Mesh3d, &VisibilityRange)>();
     for (decoration, mesh, range) in planted.iter(world) {
         let (id, tier) = decoration.0.split_once(' ').expect("`<id> <tier>`");
-        let tier = Tier::ALL
+        let tier = Tier::EVERY_FORM
             .into_iter()
             .find(|known| known.name() == tier)
             .expect("a tier");
@@ -1386,22 +1402,65 @@ fn planted_levels(app: &mut App) -> BTreeMap<String, Vec<Level>> {
             .push((tier, mesh.id(), range.clone()));
     }
     for of_one_plant in levels.values_mut() {
-        of_one_plant.sort_by(|(.., a), (.., b)| a.end_margin.start.total_cmp(&b.end_margin.start));
+        of_one_plant
+            .sort_by_key(|(tier, ..)| Tier::EVERY_FORM.iter().position(|form| form == tier));
     }
     levels
 }
 
+/// The plants whose close mesh and next one take turns, by the plant's id. Of each pair one mesh is
+/// shown whole and the other hidden, whatever the camera does: no camera moves here.
+fn plants_that_take_turns(app: &mut App, when: &str) -> BTreeSet<String> {
+    let world = app.world_mut();
+    let mut pairs: BTreeMap<String, Vec<(ChangesInTime, bool, u32)>> = BTreeMap::new();
+    let mut changing = world.query::<(
+        &GardenDecoration,
+        &ChangesInTime,
+        &Visibility,
+        Option<&MeshTag>,
+    )>();
+    for (decoration, change, visibility, tag) in changing.iter(world) {
+        if change.takes_turns() {
+            let (id, _) = decoration.0.split_once(' ').expect("`<id> <tier>`");
+            let is_shown = *visibility != Visibility::Hidden;
+            let tag = tag.map_or(0, |tag| tag.value);
+            pairs
+                .entry(id.to_owned())
+                .or_default()
+                .push((*change, is_shown, tag));
+        }
+    }
+    for (id, pair) in &pairs {
+        let [(one, one_shown, one_tag), (other, other_shown, other_tag)] = pair[..] else {
+            panic!("{when}: {id} has {} meshes that take turns", pair.len());
+        };
+        assert!(one.takes_turns_with(&other), "{when}: {id}");
+        assert!(one_shown != other_shown, "{when}: {id} shows both or none");
+        assert!(one_tag.max(other_tag) <= OWN_SHADE, "{when}: {id} is mixed");
+    }
+    pairs.into_keys().collect()
+}
+
 /// Every fixture plant draws from the camera to where it vanishes with meshes that were asked for
-/// and are here, each range beginning where the one before ends, and with a close mesh just if its
-/// species is in `close`.
+/// and are here, and with a close mesh just if its species is in `close`. Each range begins where
+/// the one before ends, save for a close mesh and the next one that take turns: they are in range
+/// together and one of them is shown.
 fn assert_every_plant_is_drawn_whole(app: &mut App, close: &[&str], when: &str) {
     let levels = planted_levels(app);
+    let take_turns = plants_that_take_turns(app, when);
     assert_eq!(levels.len(), fixtures::PLANTS.len(), "{when}");
     for (id, species, ..) in fixtures::PLANTS {
         let of_one_plant = &levels[id];
         assert_eq!(of_one_plant[0].2.start_margin, 0.0..0.0, "{when}: {id}");
         for pair in of_one_plant.windows(2) {
-            assert_eq!(pair[0].2.end_margin, pair[1].2.start_margin, "{when}: {id}");
+            if pair[0].0 == Tier::Close && take_turns.contains(id) {
+                assert!(
+                    pair[0].2 == pair[1].2,
+                    "{when}: {id} takes turns in one range"
+                );
+            } else {
+                assert_eq!(pair[0].2.end_margin, pair[1].2.start_margin, "{when}: {id}");
+            }
         }
         assert_eq!(
             of_one_plant.iter().any(|(tier, ..)| *tier == Tier::Close),
@@ -1442,16 +1501,16 @@ fn fit_ultra_without_a_hole(app: &mut App, close: &[&str], when: &str) {
 
 #[test]
 fn every_plant_is_drawn_whole_at_ultra_however_its_close_file_fares() {
-    type Spoil = fn(&Path);
+    type Spoil = fn(&Path, &str);
     let both = [fixtures::CLOSE_SPECIES, fixtures::OTHER_SPECIES];
     let one = [fixtures::CLOSE_SPECIES];
-    let present: (&str, Spoil, Served, &[&str]) = ("present", |_| {}, Served::AsItIs, &both);
-    let bad = bad_close_files().map(|case| (case.name, case.spoil, case.served, &one[..]));
+    let present: (&str, Spoil, Served, &[&str]) = ("present", |_, _| {}, Served::AsItIs, &both);
+    let bad = bad_files().map(|case| (case.name, case.spoil, case.served, &one[..]));
     for (name, spoil, served, close) in [present].into_iter().chain(bad) {
         let scratch = Scratch::new(&format!("gardens-whole-{name}"));
         let folder = release_with_two_close_models(&scratch);
-        spoil(&folder);
         let file = other_close_file();
+        spoil(&folder, &file);
         let files = [file.as_str()];
         let (mut app, _source) = city_with_gardens(&folder, served.source(&files));
         fit(&mut app);
@@ -1502,12 +1561,12 @@ fn a_close_mesh_lost_at_fit_time_shows_no_frame_with_a_hole() {
 
 #[test]
 fn a_bad_close_file_costs_its_species_the_close_mesh_and_nothing_else() {
-    for case in bad_close_files() {
+    for case in bad_files() {
         let name = case.name;
         let scratch = Scratch::new(&format!("gardens-close-{name}"));
         let folder = release_with_two_close_models(&scratch);
-        (case.spoil)(&folder);
         let file = other_close_file();
+        (case.spoil)(&folder, &file);
         let files = [file.as_str()];
         let (mut app, _source) = city_with_gardens(&folder, case.served.source(&files));
 
@@ -1578,6 +1637,114 @@ fn a_late_close_file_is_used_when_ultra_is_chosen_again() {
     let both = [fixtures::CLOSE_SPECIES, fixtures::OTHER_SPECIES];
     assert_eq!(close_meshes_asked_for(&app), both);
     assert_every_plant_is_drawn_whole(&mut app, &both, "tried again");
+}
+
+fn holds_a_middle_form(app: &App) -> bool {
+    let species = &app.world().resource::<GardenSpecies>().0;
+    species.keys().any(|(tier, _)| *tier == Tier::Middle)
+}
+
+/// Where the planted meshes of each plant show, by the plant's id.
+fn planted_ranges(app: &mut App) -> BTreeMap<String, Vec<(Tier, VisibilityRange)>> {
+    planted_levels(app)
+        .into_iter()
+        .map(|(id, levels)| {
+            let ranges = levels.into_iter().map(|(tier, _, range)| (tier, range));
+            (id, ranges.collect())
+        })
+        .collect()
+}
+
+#[test]
+fn a_middle_form_is_loaded_and_planted_at_ultra_alone() {
+    let scratch = Scratch::new("gardens-middle-held");
+    let folder = release_with_a_middle_model(&scratch);
+    let (mut app, source) = city_with_gardens(&folder, Source::default());
+    fit(&mut app);
+    assert!(!holds_a_middle_form(&app));
+    assert_eq!(source.times_read(&middle_file()), 0);
+
+    fit_ultra_without_a_hole(&mut app, &[fixtures::CLOSE_SPECIES], "with a middle form");
+
+    assert_eq!(samples(&mut app).len(), EVERY_SAMPLE_AT_ULTRA + 1);
+    let levels = planted_levels(&mut app);
+    for (id, species, ..) in fixtures::PLANTS {
+        let expected: &[Tier] = if species == fixtures::CLOSE_SPECIES {
+            &Tier::EVERY_FORM
+        } else {
+            &Tier::EVERY_PLANT
+        };
+        let tiers: Vec<Tier> = levels[id].iter().map(|(tier, ..)| *tier).collect();
+        assert_eq!(tiers, expected, "{id}");
+    }
+    for choice in [GardenChoice::High, GardenChoice::Low] {
+        fit_anew(&mut app, choice);
+        assert!(!holds_a_middle_form(&app), "{choice:?}");
+        assert_every_plant_is_drawn_whole(&mut app, &[], "after Ultra");
+    }
+}
+
+#[test]
+fn a_bad_middle_file_costs_the_middle_form_and_nothing_else() {
+    let reference = Scratch::new("gardens-middle-without");
+    let folder = release_with_close_models(&reference);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    fit(&mut app);
+    fit_anew(&mut app, GardenChoice::Ultra);
+    let without = planted_ranges(&mut app);
+
+    for case in bad_files() {
+        let name = case.name;
+        let scratch = Scratch::new(&format!("gardens-middle-{name}"));
+        let folder = release_with_a_middle_model(&scratch);
+        let file = middle_file();
+        (case.spoil)(&folder, &file);
+        let files = [file.as_str()];
+        let (mut app, _source) = city_with_gardens(&folder, case.served.source(&files));
+
+        let log = logged_by(&scratch, || {
+            fit(&mut app);
+            assert_the_gardens_are_whole(&mut app, name);
+            fit_ultra(&mut app, case.served);
+            assert_the_gardens_are_whole(&mut app, name);
+            assert!(planted_ranges(&mut app) == without, "{name}");
+            assert_eq!(samples(&mut app).len(), EVERY_SAMPLE_AT_ULTRA, "{name}");
+            for choice in [GardenChoice::High, GardenChoice::Ultra] {
+                fit_anew(&mut app, choice);
+                assert_the_gardens_are_whole(&mut app, name);
+            }
+            assert!(planted_ranges(&mut app) == without, "{name}: chosen again");
+        });
+
+        let line = format!(
+            "Home: garden middle form unavailable file={file} reason={}",
+            case.reason
+        );
+        assert_eq!(log.matches(&line).count(), 1, "{name}: {log}");
+        assert!(
+            !log.contains("garden close mesh unavailable"),
+            "{name}: {log}"
+        );
+        assert!(!holds_a_middle_form(&app), "{name}");
+    }
+}
+
+#[test]
+fn a_lost_close_mesh_takes_its_middle_form_along() {
+    let scratch = Scratch::new("gardens-middle-close-lost");
+    let folder = release_with_a_middle_model(&scratch);
+    let file = close_file();
+    let files = [file.as_str()];
+    let (mut app, _source) = city_with_gardens(&folder, Served::Absent.source(&files));
+
+    let log = logged_by(&scratch, || {
+        fit(&mut app);
+        fit_ultra_without_a_hole(&mut app, &[], "the close mesh lost");
+    });
+
+    assert!(!holds_a_middle_form(&app));
+    assert_every_plant_is_drawn_whole(&mut app, &[], "the close mesh lost");
+    assert!(!log.contains("garden middle form unavailable"), "{log}");
 }
 
 /// Puts a FIFO where `file` stands: opening it to read waits for a writer that never comes.

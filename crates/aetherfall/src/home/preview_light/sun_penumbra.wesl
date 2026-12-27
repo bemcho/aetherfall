@@ -2,8 +2,9 @@
 // The edges of the sun's shadows in live Home's own light, as wide as the real sun makes them.
 //
 // `sun_penumbra.rs` appends this text to Bevy's `bevy_pbr/render/shadows.wesl`, whose own
-// `sample_directional_cascade` it renames to `sample_cascade_at_fixed_width`, and writes the
-// constants TODAYS_CASCADES, SHADOW_REACH_M and FARTHEST_FIRST_BOUND_M before it.
+// `sample_directional_cascade` it renames to `sample_cascade_at_fixed_width` and whose
+// `fetch_directional_shadow` to `fetch_one_lights_shadow`. Before it it writes the constants
+// TODAYS_CASCADES, SHADOW_REACH_M, FARTHEST_FIRST_BOUND_M and PEOPLE_MAPS, and `suns.wesl`.
 //
 // 1. What throws a shadow from less than NEAR_THROW_M off is drawn by Bevy's own filter, in full
 //    detail. The map holds only the topmost thrower, so under a far one the shade of the near is
@@ -17,6 +18,8 @@
 //    in sight, on an edge hardly wider than a pixel, and far from the eye on leaves that let light
 //    through, which the plants have in the finest gardens only. The player can choose it for all
 //    such leaves, near ones too (`leaf_shadow_softness`).
+// 5. Where Bevy's filter sees past the far throwers, the near ones are its own to draw: a point it
+//    then finds dark is dark to within a thousandth of the sun, and else no tap asks for them.
 //
 // The looks are the same for every pixel, and the number of taps changes only with the edge's width
 // in pixels, so nothing here can show as grain. Lengths "across" are in the plane square to the sun's rays.
@@ -47,7 +50,7 @@ const RING_LOOKS: u32 = 8u;
 const TURN_IN_RING: mat2x2<f32> = mat2x2<f32>(0.7071068, 0.7071068, -0.7071068, 0.7071068);
 /// The inner ring looks between the directions of the outer one.
 const HALF_TURN_IN_RING: mat2x2<f32> = mat2x2<f32>(0.9238795, 0.3826834, -0.3826834, 0.9238795);
-/// Bevy's filter gives this much light where all it reads is lit.
+/// Bevy's filter gives more light than this where all it reads is lit.
 const FULLY_LIT: f32 = 0.999;
 
 /// Fewer taps show as stripes along the edge.
@@ -259,11 +262,11 @@ fn share_by_distance(eye_distance_m: f32) -> f32 {
 struct DiscLight {
     past_far_throwers: f32,
     /// The share of that light which near throwers let through, where the taps nearest to the point
-    /// count most.
+    /// count most. 0 where nobody asked.
     share_past_near: f32,
 }
 
-fn light_over_disc(map: SunMap, width_m: f32, taps: u32) -> DiscLight {
+fn light_over_disc(map: SunMap, width_m: f32, taps: u32, asks_for_near: bool) -> DiscLight {
     var direction = vec2(1.0, 0.0);
     var past_far = 0.0;
     var weighted_past_far = 0.0;
@@ -277,16 +280,18 @@ fn light_over_disc(map: SunMap, width_m: f32, taps: u32) -> DiscLight {
             map.depth + (surface_m + NEAR_THROW_M) * map.depth_per_m,
             map.layer,
         );
-        let light_past_all = package::render::shadow_sampling::sample_shadow_map_hardware(
-            uv,
-            map.depth + (surface_m + map.clearance_m) * map.depth_per_m,
-            map.layer,
-        );
-        // One over the square of the tap's distance.
-        let nearness = 1.0 / (f32(tap) + 0.5);
         past_far += light_past_far;
-        weighted_past_far += nearness * light_past_far;
-        weighted_past_all += nearness * light_past_all;
+        if (asks_for_near) {
+            let light_past_all = package::render::shadow_sampling::sample_shadow_map_hardware(
+                uv,
+                map.depth + (surface_m + map.clearance_m) * map.depth_per_m,
+                map.layer,
+            );
+            // One over the square of the tap's distance.
+            let nearness = 1.0 / (f32(tap) + 0.5);
+            weighted_past_far += nearness * light_past_far;
+            weighted_past_all += nearness * light_past_all;
+        }
         direction = GOLDEN_TURN * direction;
     }
     return DiscLight(
@@ -305,41 +310,41 @@ fn light_through_far_edge(
     surface_normal: vec3<f32>,
     width_m: f32,
     taps: u32,
+    asks_for_near: bool,
 ) -> DiscLight {
     let next_share = smoothstep(NEXT_CASCADE_FROM_TEXELS, WIDEST_DISC_TEXELS, width_m / map.texel_m);
     if (next_share == 0.0 || cascade_index + 1u >= TODAYS_CASCADES) {
-        return light_over_disc(map, width_m, taps);
+        return light_over_disc(map, width_m, taps, asks_for_near);
     }
     let next_map = sun_map(light_id, cascade_index + 1u, point, surface_normal);
     if (!next_map.holds_the_point) {
-        return light_over_disc(map, width_m, taps);
+        return light_over_disc(map, width_m, taps, asks_for_near);
     }
-    let next_light = light_over_disc(next_map, width_m, taps);
+    let next_light = light_over_disc(next_map, width_m, taps, asks_for_near);
     if (next_share == 1.0) {
         return next_light;
     }
-    let light = light_over_disc(map, width_m, taps);
+    let light = light_over_disc(map, width_m, taps, asks_for_near);
     return DiscLight(
         mix(light.past_far_throwers, next_light.past_far_throwers, next_share),
         mix(light.share_past_near, next_light.share_past_near, next_share),
     );
 }
 
-/// The light past far and near throwers. Where Bevy's filter sees past the far ones it finds the near
-/// ones in full detail, else the disc's taps beside the far ones tell of them.
-fn light_past_near_throwers(
-    map: SunMap,
-    disc: DiscLight,
-    engine_light: f32,
-    frag_coord_xy: vec2<f32>,
-) -> f32 {
-    let sight_past_far = package::render::shadow_sampling::sample_shadow_map(
+/// How much of what Bevy's filter reads round the point lies free of far throwers.
+fn sight_past_far_throwers(map: SunMap, frag_coord_xy: vec2<f32>) -> f32 {
+    return package::render::shadow_sampling::sample_shadow_map(
         map.uv,
         map.depth + NEAR_THROW_M * map.depth_per_m,
         map.layer,
         frag_coord_xy,
         map.texel_m,
     );
+}
+
+/// The light past far and near throwers. Where Bevy's filter sees past the far ones it finds the near
+/// ones in full detail, else the disc's taps beside the far ones tell of them.
+fn light_past_near_throwers(disc: DiscLight, engine_light: f32, sight_past_far: f32) -> f32 {
     return disc.past_far_throwers
         * (engine_light + (1.0 - sight_past_far) * disc.share_past_near);
 }
@@ -398,6 +403,11 @@ fn sample_soft_cascade(
     if (engine_light > FULLY_LIT && !far_thrower_in_sight(map, farthest_look_m)) {
         return engine_light;
     }
+    let sight_past_far = sight_past_far_throwers(map, frag_coord_xy);
+    let asks_for_near = sight_past_far <= FULLY_LIT;
+    if (engine_light == 0.0 && !asks_for_near) {
+        return 0.0;
+    }
     let narrowest_m = ENGINE_FILTER_ALONE * own_width_m;
     let width_m = sought_edge_width_m(map, farthest_look_m, least_m, narrowest_m);
     let width_pixels = pixels_along(width_on_the_surface_m(map, width_m), eye_distance_m);
@@ -415,8 +425,9 @@ fn sample_soft_cascade(
         surface_normal,
         width_m,
         clamp(u32(TAPS_PER_PIXEL * width_pixels), FEWEST_TAPS, MOST_TAPS),
+        asks_for_near,
     );
-    return mix(engine_light, light_past_near_throwers(map, disc, engine_light, frag_coord_xy), share);
+    return mix(engine_light, light_past_near_throwers(disc, engine_light, sight_past_far), share);
 }
 
 /// The share of the sun that a plant's own crown lets through to this point. Only the plants' shader
@@ -517,4 +528,81 @@ fn sample_directional_cascade(
     }
     return plant_own_shade
         * sample_soft_cascade(light_id, cascade_index, frag_position, surface_normal, frag_coord_xy);
+}
+
+// The people's shadow. Beside the sun Home has a second light without brightness, turned as the sun,
+// whose two maps hold only people and dogs (`home/people_shadow.rs`). What it says is multiplied
+// into the sun's light, recorded or live, here and nowhere else.
+
+/// Over this last share of its reach the people's shadow fades out.
+const PEOPLE_FADE_SHARE: f32 = 0.1;
+
+/// Whether this light holds somebody's shadow for this picture. The game flags the people's sun only
+/// while somebody's figure or shadow can be in the picture. The flag says what a lightmapped mesh
+/// takes from the light, and a black light gives such a mesh nothing either way.
+fn shows_somebody(light_id: u32) -> bool {
+    let light = &view_bindings::lights.directional_lights[light_id];
+    return !is_the_sun((*light).color.rgb)
+        && (*light).num_cascades == PEOPLE_MAPS
+        && ((*light).flags
+            & package::render::mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_AFFECTS_LIGHTMAPPED_MESH_DIFFUSE_BIT)
+            != 0u;
+}
+
+/// The share of the sun that the people leave at a point, from whichever of their two maps serves
+/// its depth. The last fifth of the near map is mixed into the far one, as Bevy does with the sun's
+/// own maps. Bevy's own filter reads them: neither the record nor the soft edges know of a person.
+fn sun_past_the_people(
+    people_id: u32,
+    frag_position: vec4<f32>,
+    surface_normal: vec3<f32>,
+    view_z: f32,
+    frag_coord_xy: vec2<f32>,
+) -> f32 {
+    let light = &view_bindings::lights.directional_lights[people_id];
+    let depth_m = -view_z;
+    let near_end_m = (*light).cascades[0].far_bound;
+    let reach_m = (*light).cascades[1].far_bound;
+    if (depth_m >= reach_m) {
+        return 1.0;
+    }
+    let mixed_from_m = (1.0 - (*light).cascades_overlap_proportion) * near_end_m;
+    let far_share = saturate((depth_m - mixed_from_m) / (near_end_m - mixed_from_m));
+    var seen = 1.0;
+    if (far_share < 1.0) {
+        seen = sample_cascade_at_fixed_width(
+            people_id, 0u, frag_position, surface_normal, frag_coord_xy);
+    }
+    if (far_share > 0.0) {
+        let far_seen = sample_cascade_at_fixed_width(
+            people_id, 1u, frag_position, surface_normal, frag_coord_xy);
+        seen = mix(seen, far_seen, far_share);
+    }
+    return mix(seen, 1.0, saturate((depth_m / reach_m - 1.0) / PEOPLE_FADE_SHARE + 1.0));
+}
+
+/// What Bevy asks for a directional light at a point: the sun's light past all else and past the
+/// people. For the people's own sun, which is black, nothing is asked.
+fn fetch_directional_shadow(
+    light_id: u32,
+    frag_position: vec4<f32>,
+    surface_normal: vec3<f32>,
+    view_z: f32,
+    frag_coord_xy: vec2<f32>,
+) -> f32 {
+    if (!is_the_sun(view_bindings::lights.directional_lights[light_id].color.rgb)) {
+        return 1.0;
+    }
+    let past_all_else =
+        fetch_one_lights_shadow(light_id, frag_position, surface_normal, view_z, frag_coord_xy);
+    if (past_all_else == 0.0) {
+        return 0.0;
+    }
+    for (var other = 0u; other < view_bindings::lights.n_directional_lights; other += 1u) {
+        if (shows_somebody(other)) {
+            return past_all_else
+                * sun_past_the_people(other, frag_position, surface_normal, view_z, frag_coord_xy);
+        }
+    }
+    return past_all_else;
 }

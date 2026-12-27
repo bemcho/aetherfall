@@ -24,13 +24,14 @@
         (text: "nine_falls.8", anchor: TallyName(8)),
         (text: "places.vault", anchor: Roof("rc-10-compass-vault")),
         (text: "places.bench_hall_1", anchor: Roof("rc-39-southwest-house")),
-        (text: "places.bench_hall_2", anchor: Roof("rc-33-west-long-hall")),
+        (text: "places.bench_hall_2", anchor: PlaceRoof(BenchHall(1))),
         (text: "places.tree_wall", anchor: Roof("garden-15-copper-conservatory")),
         // Its module holds the pond about the tower too.
         (text: "places.covenant_lamp", anchor: PlaceRoof(CovenantLamp)),
-        (text: "places.watch_stair", anchor: Roof("rc-52-northeast-dome")),
-        // The two free courts in the north-west, 56 x 40 m at east -337 to -281.
-        (text: "places.plot_1", anchor: Court(east: -309.0, south: -270.0, ground_m: 1.6)),
-        (text: "places.plot_2", anchor: Court(east: -309.0, south: -228.0, ground_m: 1.6)),
+        // Its module has no dome: the domes of the houses are in the part house-domes.
+        (text: "places.watch_stair", anchor: PlaceRoof(WatchStair)),
+        // The two free courts in the north-west, 56 x 40 m each, side by side at south -261 to -221.
+        (text: "places.plot_1", anchor: Court(east: -309.0, south: -241.0, ground_m: 1.6)),
+        (text: "places.plot_2", anchor: Court(east: -251.0, south: -241.0, ground_m: 1.6)),
     ],
 )

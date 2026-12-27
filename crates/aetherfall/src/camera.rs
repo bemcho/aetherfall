@@ -16,7 +16,12 @@ use gt_settings::{Actions, Dialog, ReduceMotion, settings_closed};
 
 use crate::convert::mix;
 use crate::driver::{LookAt, Match};
-use crate::home::{HomeMode, cover_map::CoverMap, driver::HomeLook, layout::TableLayout};
+use crate::home::{
+    HomeMode, ShownHouse,
+    cover_map::{self, CoverMap, HeightMap},
+    driver::{HomeGame, HomeLook},
+    layout::{Roof, TableLayout},
+};
 use crate::input::{MouseGestures, Selection};
 use crate::pause::pause_closed;
 use crate::pick::{DeckRect, DeckSurface, nearest_deck};
@@ -272,6 +277,7 @@ pub(crate) fn add_camera(app: &mut App, no_edge_pan: bool) {
     }
     app.insert_resource(CameraBounds::strait())
         .init_resource::<CoverMap>()
+        .init_resource::<ShownHouse>()
         .add_message::<LookAt>();
     app.add_systems(
         OnEnter(AppState::Match),
@@ -310,6 +316,7 @@ pub(crate) fn add_camera(app: &mut App, no_edge_pan: bool) {
     .configure_sets(
         PostUpdate,
         OrbitCameraSystems
+            .run_if(not(crate::home::on_foot::walking))
             .run_if(pause_closed)
             .run_if(settings_closed())
             .run_if(not(any_with_component::<Dialog>))
@@ -681,14 +688,48 @@ fn keep_above(view: &mut OrbitView, floor: Option<f32>, clearance_m: f32) {
 
 /// The height the eye has to clear at `at_m`: a roof's over its building, easing down to the
 /// building's foot over the last `ROOF_APPROACH_M` outside it. None away from every building.
-fn roof_floor(table: &TableLayout, at_m: [f32; 2]) -> Option<f32> {
-    table
-        .roofs()
+fn roof_floor(roofs: impl Iterator<Item = Roof>, at_m: [f32; 2]) -> Option<f32> {
+    roofs
         .filter_map(|roof| {
             let nearness = 1.0 - roof.outside_m(at_m) / ROOF_APPROACH_M;
             (nearness > 0.0).then(|| mix(roof.foot_alt_m, roof.alt_m, smoothstep(nearness)))
         })
         .max_by(f32::total_cmp)
+}
+
+/// The height the eye keeps over at `at`: that of the city's `map`, and of the shelves the player
+/// has built in it, which no file of the city holds.
+fn city_floor(map: &HeightMap, shelves: &[Roof], at: Vec3) -> Option<f32> {
+    shelves
+        .iter()
+        .map(|shelf| cover_map::height_beside_m(shelf.alt_m, shelf.outside_m([at.x, at.z])))
+        .chain(map.height_m(at))
+        .max_by(f32::total_cmp)
+}
+
+/// What the Home eye keeps over.
+#[derive(SystemParam)]
+struct HomeSolids<'w> {
+    look: Res<'w, HomeLook>,
+    cover: Res<'w, CoverMap>,
+    game: Option<Res<'w, HomeGame>>,
+    house: Res<'w, ShownHouse>,
+    mode: Res<'w, HomeMode>,
+}
+
+impl HomeSolids<'_> {
+    /// The roofs of the built Garden shelves. The Rock City view shows none (`art/city/hide.rs`).
+    fn shelf_roofs(&self) -> Vec<Roof> {
+        let table = &self.look.table;
+        let extent = self.house.built_extent(table);
+        self.game
+            .iter()
+            .filter(|_| *self.mode != HomeMode::RockCity)
+            .flat_map(|game| &game.sim.ledger().shelves)
+            .filter(|shelf| shelf.built)
+            .map(|shelf| table.built_shelf_roof(shelf.plot, extent))
+            .collect()
+    }
 }
 
 /// Exercise the same eye position, roof easing and clearance as the live Home camera while the
@@ -700,7 +741,7 @@ pub(crate) fn assert_close_view_clear(table: &TableLayout, name: &str, at: [i32;
     orbit.focus = [x, table.ground_height_m([x, z]), z];
     orbit.distance = PROBE_M;
     let [x, y, z] = orbit.eye();
-    let floor = roof_floor(table, [x, z]).expect("the probe must exercise a roof");
+    let floor = roof_floor(table.roofs(), [x, z]).expect("the probe must exercise a roof");
     assert!(
         y >= floor + ROOF_CLEARANCE_M,
         "{name} at {at:?}: eye {y} m over ({x}, {z}) must clear roof floor {floor} m"
@@ -872,16 +913,16 @@ fn note_the_wheel(mut cameras: Query<(&OrbitCamera, &mut HomeEye)>) {
     }
 }
 
-/// Places the Home eye: straight over its place on the orbit, over the city's height map, or over
-/// the roof boxes while there is none.
+/// Places the Home eye: straight over its place on the orbit, over the city's height map and the
+/// built shelves, or over the roof boxes while there is no map.
 fn place_home_eye(
     time: Res<Time>,
     reduced: Option<Res<ReduceMotion>>,
-    look: Res<HomeLook>,
-    cover: Res<CoverMap>,
+    solids: HomeSolids,
     mut cameras: Query<(&OrbitCamera, &OrbitView, &mut HomeEye, &mut Transform)>,
 ) {
     let dt = time.delta_secs();
+    let shelves = solids.shelf_roofs();
     let reduced = reduced.is_some_and(|reduced| reduced.on());
     for (camera, view, mut eye, mut transform) in &mut cameras {
         let lag = eye.zoom_lag * (1.0 - response(WHEEL_RATE, dt));
@@ -900,15 +941,22 @@ fn place_home_eye(
         let speed = eye.last.map_or_else(Speed::default, |last| {
             last.speed.after(moved_since(orbit, last), dt)
         });
-        let rise_m = match cover.standing() {
+        let rise_m = match solids.cover.standing() {
             Some(map) => {
                 let from = eye.last.filter(|_| !reduced);
                 let velocity = speed.metres_per_s();
-                rise(orbit, from, velocity, |at| map.height_m(at), dt)
+                rise(
+                    orbit,
+                    from,
+                    velocity,
+                    |at| city_floor(map, &shelves, at),
+                    dt,
+                )
             }
             None => {
                 let over_the_roofs = |at: Vec3| {
-                    roof_floor(&look.table, [at.x, at.z]).map(|roof_m| roof_m + ROOF_CLEARANCE_M)
+                    let roofs = solids.look.table.roofs().chain(shelves.iter().copied());
+                    roof_floor(roofs, [at.x, at.z]).map(|roof_m| roof_m + ROOF_CLEARANCE_M)
                 };
                 rise(orbit, None, Vec3::ZERO, over_the_roofs, dt)
             }
@@ -1427,13 +1475,13 @@ mod tests {
             (107.5, Some(1_620.0)),
             (115.0, None),
         ] {
-            assert_eq!(roof_floor(&table, [x, -60.0]), floor, "at {x}");
+            assert_eq!(roof_floor(table.roofs(), [x, -60.0]), floor, "at {x}");
         }
         let beside_the_wall = [104.0, -60.0];
-        let floor = roof_floor(&table, beside_the_wall);
+        let floor = roof_floor(table.roofs(), beside_the_wall);
         table.window_boxes = vec![[110, -60]];
-        assert_eq!(roof_floor(&table, beside_the_wall), floor);
-        assert_eq!(roof_floor(&table, [116.0, -60.0]), Some(1_610.0));
+        assert_eq!(roof_floor(table.roofs(), beside_the_wall), floor);
+        assert_eq!(roof_floor(table.roofs(), [116.0, -60.0]), Some(1_610.0));
     }
 
     fn raise_the_weigh_house(table: &mut TableLayout) {
@@ -1459,7 +1507,7 @@ mod tests {
         let mut table = builtin_table();
         raise_the_weigh_house(&mut table);
         // Half of the way between the foot at 1,610 m and the roof at 1,650 m.
-        assert_eq!(roof_floor(&table, [107.5, -60.0]), Some(1_630.0));
+        assert_eq!(roof_floor(table.roofs(), [107.5, -60.0]), Some(1_630.0));
     }
 
     /// Home over a street 13 m higher east of the middle line than west of it, its focus on the
@@ -2428,6 +2476,14 @@ mod tests {
     mod home_eye {
         use std::{f32::consts::FRAC_PI_2, path::PathBuf};
 
+        use af_home::{
+            command::HomeAction,
+            ids::PlotId,
+            sim::HomeSim,
+            testkit::{act, act_nothing, dismiss_start_card, home, run_to_tick},
+            time::dawn_of,
+        };
+
         use super::*;
 
         const FRAMES_PER_SECOND: f32 = 60.0;
@@ -2852,8 +2908,7 @@ mod tests {
         #[test]
         fn once_the_map_stands_the_roof_boxes_hold_the_eye_no_more() {
             let scratch = Scratch::new("camera-eye-no-boxes");
-            let far_off = ([500.0, 1_600.0, -300.0], [501.0, 1_601.0, -299.0]);
-            let mut app = walled_app(&scratch, &[far_off]);
+            let mut app = walled_app(&scratch, &[FAR_OFF]);
             let weigh_house = builtin_table().place_box(TablePlace::WeighHouse).centre_m;
             let pose = Pose {
                 distance_m: 40.0,
@@ -2862,6 +2917,86 @@ mod tests {
             };
             stand_the_eye(&mut app, pose, IVec2::from(weigh_house).as_vec2());
             assert_eq!(shot(&mut app).risen_m(), 0.0);
+        }
+
+        /// The first Plot of the built-in Table, and a wall so far off that it holds no eye there.
+        const PLOT: Vec2 = Vec2::new(-200.0, 330.0);
+        const FAR_OFF: ([f32; 3], [f32; 3]) = ([500.0, 1_600.0, -300.0], [501.0, 1_601.0, -299.0]);
+        const CLOSEST: Pose = Pose {
+            distance_m: MIN_ZOOM_M,
+            yaw_deg: 0.0,
+            pitch_deg: 12.0,
+        };
+        /// The built-in shelf's roof over the deck, and the 1.3 m the city's map keeps over a face.
+        const OVER_THE_SHELF_M: f32 = 1_609.0 + 1.3;
+
+        /// A Month whose shelf on the first Plot has been placed and, on its day, built.
+        fn month_with_a_built_shelf() -> HomeSim {
+            let mut sim = home();
+            dismiss_start_card(&mut sim);
+            act(&mut sim, HomeAction::PlaceShelf { plot: PlotId(0) });
+            run_to_tick(&mut sim, dawn_of(5));
+            act_nothing(&mut sim);
+            assert!(sim.ledger().shelves[0].built);
+            sim
+        }
+
+        /// The eye over `at` in `pose`, with the shelf built on the first Plot, in `mode`.
+        fn eye_with_a_built_shelf(app: &mut App, mode: HomeMode, pose: Pose, at: Vec2) -> Shot {
+            app.insert_resource(mode);
+            app.world_mut().resource_mut::<HomeGame>().sim = month_with_a_built_shelf();
+            stand_the_eye(app, pose, at);
+            shot(app)
+        }
+
+        #[test]
+        fn the_eye_stands_over_a_built_shelf_the_map_does_not_hold() {
+            let scratch = Scratch::new("camera-eye-shelf");
+            let mut app = walled_app(&scratch, &[FAR_OFF]);
+            stand_the_eye(&mut app, LOW_30, PLOT);
+            assert_eq!(shot(&mut app).risen_m(), 0.0, "nothing is built yet");
+
+            let over = eye_with_a_built_shelf(&mut app, HomeMode::Live, LOW_30, PLOT);
+            assert!((over.eye.translation.y - OVER_THE_SHELF_M).abs() < 1e-3);
+        }
+
+        #[test]
+        fn the_closest_view_of_a_built_shelfs_wall_is_not_lifted() {
+            let scratch = Scratch::new("camera-eye-shelf-near");
+            let mut app = walled_app(&scratch, &[FAR_OFF]);
+            // The south wall stands 10 m from the Plot's middle.
+            let before_the_wall = PLOT + Vec2::Y * (10.0 + MIN_ZOOM_M);
+            let near = eye_with_a_built_shelf(&mut app, HomeMode::Live, CLOSEST, before_the_wall);
+            assert_eq!(near.risen_m(), 0.0);
+        }
+
+        #[test]
+        fn the_eye_stands_over_a_built_shelf_while_there_is_no_map() {
+            let scratch = Scratch::new("camera-eye-shelf-boxes");
+            let mut app = framed_home_app(&scratch);
+            let over = eye_with_a_built_shelf(&mut app, HomeMode::Live, LOW_30, PLOT);
+            assert!((over.eye.translation.y - (1_609.0 + ROOF_CLEARANCE_M)).abs() < 1e-3);
+        }
+
+        #[test]
+        fn a_shelf_that_is_only_placed_holds_no_eye() {
+            let scratch = Scratch::new("camera-eye-shelf-placed");
+            let mut app = walled_app(&scratch, &[FAR_OFF]);
+            let mut month = home();
+            dismiss_start_card(&mut month);
+            act(&mut month, HomeAction::PlaceShelf { plot: PlotId(0) });
+            assert!(!month.ledger().shelves[0].built);
+            app.world_mut().resource_mut::<HomeGame>().sim = month;
+            stand_the_eye(&mut app, LOW_30, PLOT);
+            assert_eq!(shot(&mut app).risen_m(), 0.0);
+        }
+
+        #[test]
+        fn a_shelf_that_rock_city_hides_holds_no_eye() {
+            let scratch = Scratch::new("camera-eye-shelf-hidden");
+            let mut app = walled_app(&scratch, &[FAR_OFF]);
+            let hidden = eye_with_a_built_shelf(&mut app, HomeMode::RockCity, LOW_30, PLOT);
+            assert_eq!(hidden.risen_m(), 0.0);
         }
 
         #[test]

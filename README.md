@@ -26,7 +26,7 @@ command-line tools opens. Run the command again when that window is done.
 If you already have the source, run `sh install.sh` in its folder.
 
 The script says what is missing and asks before it installs any tool. The city is
-a 2.5 GB download and 4.1 GB unpacked. Keep about 10 GB free for the city, as the
+a 4.9 GB download and 7.6 GB unpacked. Keep about 18 GB free for the city, as the
 download is also joined and unpacked, and several GB more for the first build,
 which takes long. At the end it asks, one by one, whether to delete downloaded
 city archives, other city versions and build leftovers. Enter means no. Saves and
@@ -66,13 +66,13 @@ arguments after `--` with any of these commands.
 ### The city files
 
 The models of the city and its gardens are not in this repository. They come as
-one archive in two pieces. Download `aetherfall-city-r8e1.zip.1` and
-`aetherfall-city-r8e1.zip.2` from the
-[city-r8e1 release](https://github.com/bemcho/aetherfall/releases/tag/city-r8e1)
+one archive in three pieces. Download `aetherfall-city-r13.zip.1`,
+`aetherfall-city-r13.zip.2` and `aetherfall-city-r13.zip.3` from the
+[city-r13 release](https://github.com/bemcho/aetherfall/releases/tag/city-r13)
 and join them in your Downloads folder. On macOS and Linux:
-`cat aetherfall-city-r8e1.zip.1 aetherfall-city-r8e1.zip.2 > aetherfall-city-r8e1.zip`.
+`cat aetherfall-city-r13.zip.1 aetherfall-city-r13.zip.2 aetherfall-city-r13.zip.3 > aetherfall-city-r13.zip`.
 On Windows, in the Command Prompt:
-`copy /b aetherfall-city-r8e1.zip.1+aetherfall-city-r8e1.zip.2 aetherfall-city-r8e1.zip`.
+`copy /b aetherfall-city-r13.zip.1+aetherfall-city-r13.zip.2+aetherfall-city-r13.zip.3 aetherfall-city-r13.zip`.
 With the joined archive in your Downloads folder, run `sh tools/install_city.sh` (Windows:
 `powershell -ExecutionPolicy Bypass -File tools\install_city.ps1`). If it is
 somewhere else, add its path. The script checks every file and refuses a city
@@ -80,7 +80,7 @@ that belongs to another version of the game.
 
 To install without the script, unpack the archive into the data folder below and
 keep the name of its single folder, so that you end up with
-`aetherfall/release-2c4e6706-r8e1/city` and `aetherfall/release-2c4e6706-r8e1/gardens`.
+`aetherfall/release-2c4e6706-r13/city` and `aetherfall/release-2c4e6706-r13/gardens`.
 
 | System | Data folder |
 |---|---|
@@ -110,7 +110,7 @@ The current version has not been tried on a Mac yet.
 2. Delete the data folder (table above). It holds the city, your settings and your
    saves. **This deletes them.** On macOS an earlier version used
    `~/.local/share/aetherfall`: delete that folder too, if you have it.
-3. Delete `aetherfall-city-r8e1.zip` and its two pieces from Downloads, if you put
+3. Delete `aetherfall-city-r13.zip` and its three pieces from Downloads, if you put
    them there.
 4. Only if nothing else uses Rust: `rustup self uninstall`. If Rust stays, remove
    the version the game used with `rustup toolchain uninstall 1.100.0`, unless
@@ -271,12 +271,36 @@ what a button, value or sign does, and the key bound to it. **Settings → Game 
 Tooltips** turns these boxes off; the Settings screen keeps its own. The file
 stores it as `game.tooltips`.
 
-**Settings → Game → Sun shadows** is on by default. In live Home it lets
-buildings, trees and lamps cast shadows in the sun, with a softer shade. Off
-gives even light without shadows. It has no effect while Golden light in Home
-(on the same tab) is on, since that light has its own shadows, and it does not
-change Rock City or battle. The file stores it as `game.gfx_sun_shadows`, and
-the log says `Home sun shadows: On` or `Off`.
+**Settings → Audio → Nature** adjusts Rock City’s wildlife and water in Home
+and the city preview. Move closer to a tree, flower bed, pond or the canal
+to hear its sounds. Birds and insects follow the hour and the weather. The
+clock can stand still while they call. **Pause → Credits** lists the
+recordists and licences. Select a row for its source and edits.
+The [audio sources](assets/audio/SOURCES.md#nature-in-rock-city) include links
+for all 20 recordings.
+
+**Settings → Game → Sun shadows** offers Recorded, Live and Off. Live, the
+default, lets buildings, trees and lamps cast shadows in the sun in live Home,
+drawn anew as the game runs, with a softer shade. Recorded shows finer
+shadows of plants and houses in parts of the city, recorded beforehand;
+everywhere else they are drawn live. Off gives even light without shadows. The row has no effect
+while Golden light in Home (on the same tab) is on, since that light has its own
+shadows, and it does not change Rock City or battle. The file stores it as
+`game.gfx_sun_shadows` = `recorded`, `on` (Live) or `off`, and the log says
+`Home sun shadows: Recorded`, `On` or `Off`.
+
+Recorded needs a recording of this city, made by `tools/sun_record`. Name its
+folder in `AETHERFALL_SUN_RECORD_DIR`; without the variable nothing is read and
+Recorded is as Live. At the start the game reads only its index,
+`sun-record.json`. It reads the pictures, about 3 GB of graphics memory, while
+Recorded is chosen in live Home with Golden light off and Gardens planted at
+Ultra, on a card that takes 16-bit pictures that large, uses clustered decals
+(Macs do not) and has 1 GiB free beside them: about 4 GB in all. The log says
+`Home: recorded shadows ready: N squares in S s`, or
+`Home: recorded shadows unused: <why>` each time the reason changes. While
+Recorded is chosen and not in use, its tooltip in Settings begins with the
+reason, or with "Loading the recording." while the gardens are still being
+planted and while the pictures are read.
 
 **Settings → Game → Clouds** draws more clouds and mist around the city in live
 Home and Rock City: Off, Low, High or Ultra. Ultra, a sea of clouds with a sky of
@@ -343,6 +367,7 @@ from the environment and drop the old `--show-frame-rate` flag before starting.
 | `--new` | Open live Home on a new Month. |
 | `--continue` | Open live Home on the saved Month, as a launch without flags does. |
 | `--rock-city` | Temporary. Open the Rock City preview on a sample Month, without reading or writing the Home save. |
+| `--walk-trial` | A trial, not a finished feature: walk on foot on the square by the Weigh House, in live Home. It needs a walking file, `walk/square.solid` in the [data folder](#the-city-files), that is not part of the city download. Without it the game says so and stays as it is. |
 | `--seat west` or `--seat east` | Choose the human seat. Defaults to west. |
 | `--bot` | Let the seat you do not play give its own orders. Cannot be combined with `--replay`. |
 | `--seed N` | Set the match seed. Defaults to 1. |
@@ -357,7 +382,7 @@ from the environment and drop the old `--show-frame-rate` flag before starting.
 | `--agent-playtest` | Enable F12 to quit and F3 to show the Rock City preview over live Home, log playtest diagnostics and prevent news fetches and browser launches. |
 | `--paused-start` | Open a battle paused, also where it would run at once, as with `--agent-playtest` or `--scenario`. |
 | `--trace-frames FILE` | Write one CSV row per frame of the state the launch opens: the battle, or Home with `--home`. Without `--home` this flag starts directly in battle. |
-| `--slow-spots DIR` | Record where the City is slow into a new folder under DIR (absolute): every frame in `frames.csv`, and for each slow place a row in `spots.csv`, a picture and a shot file (`--rock-city --capture spot-01.ron --capture-out FOLDER` films it). `elapsed_s` counts seconds spent at Home; `hour_after_dawn` is in hours, of the 24 of the City's day, from the start of its dawn. A picture that cannot be read ends the pictures, not the rows. |
+| `--slow-spots DIR` | Record where the City is slow into a new folder under DIR (absolute): every frame in `frames.csv`, and for each slow place a row in `spots.csv`, a picture and a shot file (`--rock-city --capture spot-01.ron --capture-out FOLDER` films it). The folder's `track.csv` has one row for each row of `frames.csv`: the frame's time, where the camera stood and where it looked. What a place costs shows a row or more after the camera came there. `elapsed_s` counts seconds spent at Home; `hour_after_dawn` is in hours, of the 24 of the City's day, from the start of its dawn. A picture that cannot be read ends the pictures, not the rows. |
 | `--slow-spots-below FPS` | With `--slow-spots`: the last second, rolling with the frames, is slow under FPS, 5 to 240, default 25. A sudden fall under 60 % of the median of the last 10 s is recorded too, so a fall through the limit is a `drop` first and `below` 5 s later if it lasts. |
 | `--no-sky` | Start each Home visit without the sky. F6 still toggles it. |
 | `--no-sky-flashes` | Disable distant lightning and the lightning in the fog. |
@@ -365,7 +390,7 @@ from the environment and drop the old `--show-frame-rate` flag before starting.
 | `--reduce-motion` | Force Reduce Motion for this run. |
 | `--no-edge-pan` | Disable camera panning at screen edges. |
 | `--short-splash` | Dismiss the splash as soon as Home is ready. |
-| `--no-sound` | Disable ambience and UI sound cues. |
+| `--no-sound` | Disable ambience, nature and UI sound cues. |
 | `--settings FILE` | Override the settings file path. |
 | `--allow-slow-gpu` | Bypass the slow-GPU startup check. |
 | `--target-fps N` | Set the GPU quality governor's frame-rate target. |
