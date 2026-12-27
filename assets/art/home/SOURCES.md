@@ -25,7 +25,7 @@ sha256 above.
 - **Origin.** Made by `tools/bake_cloud_sea.py` in this repository.
 - **What they are.** `heads`, `cloud_map`, `tops`, `deck` and `extra` are procedural: random numbers with fixed
   seeds, and no image, scan, photograph or service output. `outline` is measured from the meshes of the project's own
-  Rock City release `release-2c4e6706-r8`. All are project-authored content under
+  Rock City release `release-2c4e6706-r13`. All are project-authored content under
   [LICENSE-ASSETS.md](../../../LICENSE-ASSETS.md).
 - **Format.** Uncompressed KTX2, linear. The head of the tool says what each channel holds. `heads` is a seamless
   128 × 128 × 128 volume of RGBA8, `extra` 1024 × 1024 of RGBA8, the others 1024 × 1024 of RGBA half floats. All

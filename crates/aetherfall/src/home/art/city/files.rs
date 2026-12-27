@@ -1125,7 +1125,7 @@ mod tests {
         assert_eq!(
             city_folder(None, data.clone()),
             Ok(PathBuf::from("/data/aetherfall/release-2c4e6706-r13/city")),
-            "R12's own folder, never R11's, R10's, R9's, R8e1's, R8b's, R7's, another retired release's, the original 2c4e6706 folder or the retired aetherfall/city"
+            "R13's own folder, never R12's, R11's, R10's, R9's, R8e1's, R8b's, R7's, another retired release's, the original 2c4e6706 folder or the retired aetherfall/city"
         );
         assert_eq!(
             city_folder(Some("relative/city".into()), data),
