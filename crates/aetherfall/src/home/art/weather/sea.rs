@@ -70,7 +70,7 @@ const STORM_STEP: f32 = 0.25;
 
 /// The SHA-256 of `heights.bin` in the city release that `outline.ktx2` was baked from. The bake
 /// prints it.
-const OUTLINE_CITY_PIN: &str = "9c9e82f7c53e113a714d51e49fbf792aacc246042755d293ee56c1644c67f6a6";
+const OUTLINE_CITY_PIN: &str = "281e6f47acb00ccda5e4f3dacff58ca5e8bb9c24a6f450d94b68f848ed4c204b";
 
 /// The march's budget for a picture of `picture_scale` pixels per window pixel along each side: the
 /// sea keeps its steps in its shader, and is marched at half the window. A larger picture smooths

@@ -1500,24 +1500,24 @@ const R11_REGISTER_PIN: &str = "58259e1f71a13ccfcbd79d6441222b4de651d4f17bc1b70e
 const R11_TABLE_PIN: &str = "edbefa09214dc6404f61066fc49d3fb6ff1218a3838d04d973f63b2c5b3f7093";
 
 #[test]
-fn the_installed_release_is_compressed_r12_in_its_own_folder_with_one_flow_pin() {
-    assert_eq!(INSTALLED.folder_in_data, "release-2c4e6706-r12/city");
+fn the_installed_release_is_compressed_r13_in_its_own_folder_with_one_flow_pin() {
+    assert_eq!(INSTALLED.folder_in_data, "release-2c4e6706-r13/city");
     assert_eq!(INSTALLED.art.register, "release-2c4e6706/parts.json");
     assert_eq!(
         INSTALLED.art.placement_pin,
-        "2ddffaf5b7d5622f618cc5a8de895d5dd84c6b1b83f970927764550da6dfb58f"
+        "d024f64ea876c4321b7f72aa75b0dbcff6b87f4fe0023a16bf41def13d6555be"
     );
     assert_eq!(
         INSTALLED.art.register_pin,
-        "c79c30cd0059b09fac82ad29bc3a68d64383753a103cd636d7ae91ff28fd5574"
+        "460830985db81762c9ac00383401bcfda2f4c5d279c800e34544a3353dbe114a"
     );
     assert_eq!(
-        INSTALLED.table_pin, "b34d25700c6b61998acc76740dbf7d24b231f8ea67093bab2f2e4aa8de76a7d7",
-        "R12's own table: its new domes and doors stand at other heights than R11's"
+        INSTALLED.table_pin, "12d42bb0973037bfc7cd36e38992b8f95764d15b4c00902d02aa21c58f375c8e",
+        "R13's own table"
     );
     assert_eq!(
-        INSTALLED.heights_pin, "9c9e82f7c53e113a714d51e49fbf792aacc246042755d293ee56c1644c67f6a6",
-        "R12 moves no floor: R8's heights"
+        INSTALLED.heights_pin, "281e6f47acb00ccda5e4f3dacff58ca5e8bb9c24a6f450d94b68f848ed4c204b",
+        "R13's own floor: its gardens are mended"
     );
     let water = INSTALLED
         .art
@@ -1529,7 +1529,7 @@ fn the_installed_release_is_compressed_r12_in_its_own_folder_with_one_flow_pin()
             3_572_996,
             "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58"
         ),
-        "R12 keeps R7's water"
+        "R13 keeps R7's water"
     );
     assert!(
         NewCity::fixture(Err(CityProblem::NoDataFolder))
@@ -1542,7 +1542,7 @@ fn the_installed_release_is_compressed_r12_in_its_own_folder_with_one_flow_pin()
 }
 
 #[test]
-fn compressed_r12_never_stands_for_the_original_its_png_source_a_retired_release_or_the_control() {
+fn compressed_r13_never_stands_for_the_original_its_png_source_a_retired_release_or_the_control() {
     assert_ne!(INSTALLED.folder_in_data, "release-2c4e6706/city");
     assert_ne!(INSTALLED.art.placement_pin, ORIGINAL_PLACEMENT_PIN);
     assert_ne!(INSTALLED.art.register_pin, ORIGINAL_REGISTER_PIN);

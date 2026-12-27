@@ -112,19 +112,21 @@ struct FilePin<'a> {
 /// and top of the Weigh House with banners, a wall of rock in the west garden (`rc-03`), nineteen
 /// new bays in the north arcades and a compass on the roof of the Compass Vault. Its table is its
 /// own. The floor, the water and the quays are R9's.
+/// R13 is R12 with the rock and the ground of both big gardens mended, and with the lit hall
+/// behind the glass of the Weigh House's three gates. Its table and its floor are its own.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r12/city",
+    folder_in_data: "release-2c4e6706-r13/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "2ddffaf5b7d5622f618cc5a8de895d5dd84c6b1b83f970927764550da6dfb58f",
-        register_pin: "c79c30cd0059b09fac82ad29bc3a68d64383753a103cd636d7ae91ff28fd5574",
+        placement_pin: "d024f64ea876c4321b7f72aa75b0dbcff6b87f4fe0023a16bf41def13d6555be",
+        register_pin: "460830985db81762c9ac00383401bcfda2f4c5d279c800e34544a3353dbe114a",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
         }),
     },
-    table_pin: "b34d25700c6b61998acc76740dbf7d24b231f8ea67093bab2f2e4aa8de76a7d7",
-    heights_pin: "9c9e82f7c53e113a714d51e49fbf792aacc246042755d293ee56c1644c67f6a6",
+    table_pin: "12d42bb0973037bfc7cd36e38992b8f95764d15b4c00902d02aa21c58f375c8e",
+    heights_pin: "281e6f47acb00ccda5e4f3dacff58ca5e8bb9c24a6f450d94b68f848ed4c204b",
 };
 
 /// The release the game checks and shows.
