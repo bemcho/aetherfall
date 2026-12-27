@@ -2447,8 +2447,9 @@ class R8Draft(SyntheticCity):
     def test_what_stands_in_the_rooms_counts_to_the_node_it_was_taken_from(self):
         for group in release.GROUPS_IN_THE_ROOMS:
             with self.subTest(group):
-                self.build_tiers([back("wheel"), back("wheel" + group)], [back("wheel")])
-                self.check_draft()
+                for node in ("wheel", "wheel.001"):
+                    self.build_tiers([back(node), back(node + group)], [back("wheel")])
+                    self.check_draft()
 
     def test_a_group_without_its_node_or_away_from_it_is_a_node_like_any(self):
         group = "wheel" + release.BEHIND_THE_GATE

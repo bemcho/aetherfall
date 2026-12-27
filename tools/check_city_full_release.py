@@ -400,8 +400,10 @@ FALL_MAPS = MappingProxyType({
         ("stone-distance", VolumeLayout(R8_UNORM, 1, 1)),
         ("web", VolumeLayout(R8G8_UNORM, 2, 5)),
     )})
-# What an export adds to a node's name to tell the tiers apart: a copy number or the tier's word.
-TIER_MARK = re.compile(r"\.\d{3}$|\b(?:detail|distance)\b")
+# What an export adds to a node's name to tell the tiers apart: a copy number or the tier's word. A
+# group in the rooms is named after its node, copy number and all.
+TIER_MARK = re.compile(r"\.\d{3}(?=(?:%s)?$)|\b(?:detail|distance)\b"
+                       % "|".join(map(re.escape, GROUPS_IN_THE_ROOMS)))
 # Roofs of table_city.ron measured from something other than one placement part.
 MEASURED_ROOFS = frozenset({"east-arcade-and-steps", "great-stair-annex", "inner-edge",
                             "inner-fragment", "west-arcade-slab"})
