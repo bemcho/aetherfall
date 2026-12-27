@@ -17,7 +17,11 @@ FILES = {"city": {"table city.ron": b"table", "modules/wall.glb": b"wall"},
          "gardens": {"garden-layout.json": b"{}"}}
 
 
-def write_archive(path, release=RELEASE, damaged=None):
+LATER_FILES = {"greenhouse": {"greenhouse.glb": b"glass"},
+               "walk": {"square.solid": b"paving", "figures/walker.glb": b"figure"}}
+
+
+def write_archive(path, release=RELEASE, damaged=None, parts=FILES):
     with zipfile.ZipFile(path, "w") as archive:
         def add(name, data, mode=0o100444):
             entry = zipfile.ZipInfo(f"{release}/{name}")
@@ -25,7 +29,7 @@ def write_archive(path, release=RELEASE, damaged=None):
             entry.external_attr = mode << 16
             archive.writestr(entry, data)
 
-        for part, files in FILES.items():
+        for part, files in parts.items():
             add(f"{part}/", b"", 0o040555)
             for name, data in files.items():
                 add(f"{part}/{name}", b"other" if name == damaged else data)
@@ -103,6 +107,25 @@ class InstallCity(unittest.TestCase):
         write_archive(self.archive, damaged="modules/wall.glb")
         self.assert_refused(self.install(), "the archive is damaged")
         self.assertEqual(list(self.data.iterdir()), [])
+
+    def test_the_greenhouse_and_the_walk_are_checked_where_they_have_a_list(self):
+        for damaged in ("greenhouse.glb", "square.solid", "figures/walker.glb"):
+            with self.subTest(damaged=damaged):
+                write_archive(self.archive, damaged=damaged, parts=FILES | LATER_FILES)
+                self.assert_refused(self.install(), "the archive is damaged")
+        write_archive(self.archive, parts=FILES | LATER_FILES)
+        self.assert_installed(self.install(), self.data)
+        self.assertEqual((self.data / RELEASE / "walk/square.solid").read_bytes(), b"paving")
+
+    def test_a_greenhouse_without_a_list_is_installed(self):
+        write_archive(self.archive)
+        with zipfile.ZipFile(self.archive, "a") as archive:
+            archive.writestr(f"{RELEASE}/greenhouse/greenhouse.glb", b"glass")
+        self.assert_installed(self.install(), self.data)
+
+    def test_the_gardens_must_have_their_list(self):
+        write_archive(self.archive, parts={"city": FILES["city"]})
+        self.assert_refused(self.install(), "the archive is damaged")
 
     def test_a_held_lock_is_named_and_nothing_is_unpacked(self):
         write_archive(self.archive)

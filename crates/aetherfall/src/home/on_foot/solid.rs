@@ -71,14 +71,9 @@ impl Square {
 
     pub(super) fn load(root: f32) -> Task<Result<Self, SolidError>> {
         AsyncComputeTaskPool::get().spawn(async move {
-            let path = std::env::var_os("AETHERFALL_WALK_SOLID")
-                .map(PathBuf::from)
-                .or_else(|| {
-                    gt_settings::data_folder(crate::GAME_ID)
-                        .ok()
-                        .map(|dir| dir.join("walk/square.solid"))
-                })
-                .ok_or(SolidError::NoFolder)?;
+            let path =
+                super::place_of("AETHERFALL_WALK_SOLID", "square.solid", "walk/square.solid")
+                    .ok_or(SolidError::NoFolder)?;
             read_solid(&path, city::installed_register_digest(), root)
         })
     }
