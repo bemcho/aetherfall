@@ -1877,7 +1877,9 @@ mod tests {
             rect_on_screen(app, rows[0]).min.y - tab_line.max.y,
             2.0 * gap
         );
-        let value_height = if size.y <= SMALL_SCREEN.y && tab == "Display" {
+        // The small window holds three fixed rows at full height. A tab with more has lower ones.
+        let fixed_rows = parts.len() > 2;
+        let value_height = if size.y <= SMALL_SCREEN.y && fixed_rows && rows.len() > 3 {
             30.
         } else {
             38.
