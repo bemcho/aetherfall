@@ -730,6 +730,7 @@ struct FanSurroundings<'w, 's> {
     time: Option<Res<'w, Time<Real>>>,
     reduced: Option<Res<'w, ReduceMotion>>,
     count: ResMut<'w, FanCount>,
+    layout: Local<'s, Option<FanLayout>>,
 }
 
 impl FanSurroundings<'_, '_> {
@@ -1375,7 +1376,9 @@ impl Projected<'_> {
 
     fn hide(&mut self) {
         self.visibility.set_if_neq(Visibility::Hidden);
-        if let Some(fan) = self.fan.as_mut() {
+        if let Some(fan) = self.fan.as_mut()
+            && fan.last.is_some()
+        {
             fan.forget();
         }
     }
@@ -1465,7 +1468,7 @@ fn project_anchors(
     occupied.extend(readout);
     occupied.extend(keep_off_rects(&surroundings.keep_off));
     let now_s = surroundings.now_s();
-    let count = place_fanned_labels(fanned, occupied, view_size, now_s);
+    let count = place_fanned_labels(fanned, occupied, view_size, now_s, &mut surroundings.layout);
     surroundings.count.set_if_neq(count);
 }
 
@@ -1505,43 +1508,71 @@ fn place_plain_labels(
     }
 }
 
+/// Only the layout targets are shared across frames. The glide clock and the nodes
+/// themselves still advance even when the projected inputs are identical.
+struct FanLayout {
+    labels: Vec<FanLabel>,
+    area: FanArea,
+    targets: Vec<Option<Placed>>,
+    count: FanCount,
+}
+
+impl FanLayout {
+    fn new(labels: Vec<FanLabel>, area: FanArea) -> Self {
+        let targets = label_fan::fan(&labels, &area, ANCHOR_GAP_PX);
+        let placed: Vec<_> = labels
+            .iter()
+            .zip(&targets)
+            .filter_map(|(label, spot)| spot.map(|spot| (spot, label.size)))
+            .collect();
+        let count = FanCount::of(&placed, labels.len() - placed.len(), &area.blocked);
+        Self {
+            labels,
+            area,
+            targets,
+            count,
+        }
+    }
+}
+
 /// Fan the marked labels around everything already on screen.
 fn place_fanned_labels(
     mut labels: Vec<Projected>,
     blocked: Vec<Rect>,
     view_size: Vec2,
     now_s: Option<f64>,
+    cached: &mut Option<FanLayout>,
 ) -> FanCount {
-    let inputs: Vec<FanLabel> = labels
-        .iter()
-        .map(|label| FanLabel {
-            anchor: label.position,
-            size: label.size,
-            last: label.fan.as_ref().and_then(|fan| fan.last),
-        })
-        .collect();
+    let inputs = labels.iter().map(|label| FanLabel {
+        anchor: label.position,
+        size: label.size,
+        last: label.fan.as_ref().and_then(|fan| fan.last),
+    });
     let area = FanArea {
         view: Rect::from_corners(Vec2::ZERO, view_size),
         blocked,
     };
-    let mut placed = Vec::new();
-    for (label, spot) in labels
-        .iter_mut()
-        .zip(label_fan::fan(&inputs, &area, ANCHOR_GAP_PX))
-    {
-        let fan = label
-            .fan
-            .as_mut()
-            .map(|fan| spot.map(|spot| fan.follow(spot, now_s)));
-        match fan.flatten() {
-            Some(shown) => label.stand_at(shown),
-            None => label.hide(),
+    let layout = match cached {
+        Some(previous)
+            if previous.area == area && previous.labels.iter().copied().eq(inputs.clone()) =>
+        {
+            previous
         }
-        if let Some(spot) = spot {
-            placed.push((spot, label.size));
+        _ => cached.insert(FanLayout::new(inputs.collect(), area)),
+    };
+    for (label, &spot) in labels.iter_mut().zip(&layout.targets) {
+        if let (Some(fan), Some(spot)) = (label.fan.as_mut(), spot) {
+            let shown = if fan.last == Some(spot) && fan.glide.is_none() {
+                fan.shown
+            } else {
+                fan.follow(spot, now_s)
+            };
+            label.stand_at(shown);
+        } else {
+            label.hide();
         }
     }
-    FanCount::of(&placed, labels.len() - placed.len(), &area.blocked)
+    layout.count
 }
 
 /// A label taken off the scene (L, F3) starts over: its next placement snaps into place.
@@ -3757,6 +3788,34 @@ mod tests {
                 overlaps: 2,
                 far: 1
             }
+        );
+    }
+
+    #[test]
+    fn a_settled_label_stays_unwritten_until_a_window_covers_it() {
+        let mut app = projecting_app();
+        let label = spawn_fanned(&mut app, Vec3::NEG_Z);
+        let changed = |app: &App| {
+            app.world()
+                .entity(label)
+                .get_ref::<FanState>()
+                .unwrap()
+                .last_changed()
+        };
+        for _ in 0..3 {
+            app.update();
+        }
+        let before = chip_rect(&app, label);
+        let settled = changed(&app);
+        app.update();
+        assert_eq!(changed(&app), settled);
+        spawn_window_over(&mut app, before.center(), before.size() + 10.0);
+        app.update();
+        assert_ne!(changed(&app), settled);
+        assert!(
+            chip_rect(&app, label)
+                .intersect(before.inflate(5.0))
+                .is_empty()
         );
     }
 
