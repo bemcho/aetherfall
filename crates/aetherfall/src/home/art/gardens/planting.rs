@@ -26,7 +26,8 @@ use bevy::{
     ecs::bundle::NoBundleEffect,
     gltf::GltfAssetLabel,
     light::TransmittedShadowReceiver,
-    math::Vec3A,
+    math::{FloatOrd, Vec3A},
+    platform::collections::HashMap,
     prelude::*,
 };
 
@@ -154,43 +155,42 @@ pub(super) struct Ranged {
 }
 
 /// What of a plant decides how far each of its meshes shows.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct PlantReach {
-    near: NearForms,
+    finest: Finest,
+    middle_until_m: Option<FloatOrd>,
     class: SizeClass,
-    far_shape: Option<Relief>,
+    /// Start and end of the fade to the far shape, after the usual radius rounding.
+    far_shape: Option<[FloatOrd; 2]>,
 }
 
-/// Where a plant's far shape takes over from it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Relief {
-    /// From the shape's middle.
-    from_m: f32,
-    /// The farthest from that middle that the plant may stand.
-    radius_m: f32,
+fn far_transition(from_m: f32, radius_m: f32) -> [FloatOrd; 2] {
+    let gone = gone_to_its_far_shape(from_m, radius_m);
+    [FloatOrd(gone.start), FloatOrd(gone.end)]
 }
 
 impl PlantReach {
     fn of(plant: &Plant, release: &GardenRelease, ranging: Ranging<'_>) -> Self {
         Self {
-            near: NearForms {
-                finest: ranging.finest_of(&plant.species),
-                middle_until_m: release.middle_until_m(&plant.species),
-            },
+            finest: ranging.finest_of(&plant.species),
+            middle_until_m: release.middle_until_m(&plant.species).map(FloatOrd),
             class: SizeClass::of(projected_size(plant.radius, plant.height)),
-            far_shape: release.far_shape_of(plant).map(|shape| Relief {
-                from_m: shape.from_m,
-                radius_m: shape.radius_m(),
-            }),
+            far_shape: release
+                .far_shape_of(plant)
+                .map(|shape| far_transition(shape.from_m, shape.radius_m())),
         }
     }
 
     /// The meshes `choice` draws in a picture `lines` high, nearest first.
     fn levels(self, choice: GardenChoice, lines: ViewLines) -> Vec<Level> {
-        let ranges = tier_ranges(choice, lines, self.near, self.class);
+        let near = NearForms {
+            finest: self.finest,
+            middle_until_m: self.middle_until_m.map(|until| until.0),
+        };
+        let ranges = tier_ranges(choice, lines, near, self.class);
         let mut ranges = match self.far_shape {
-            Some(Relief { from_m, radius_m }) if choice.draws_far_shapes() => {
-                ended_by(&gone_to_its_far_shape(from_m, radius_m), ranges)
+            Some([FloatOrd(start), FloatOrd(end)]) if choice.draws_far_shapes() => {
+                ended_by(&(start..end), ranges)
             }
             _ => ranges,
         };
@@ -208,11 +208,12 @@ impl PlantReach {
 
     /// Whether the plant's close mesh gives way in time, wherever `choice` draws one.
     fn changes_in_time(self, choice: GardenChoice) -> bool {
-        choice == GardenChoice::Ultra && self.near.finest == Finest::CloseOnlyNear
+        choice == GardenChoice::Ultra && self.finest == Finest::CloseOnlyNear
     }
 }
 
 /// One mesh of a plant as it shows.
+#[derive(Clone, PartialEq)]
 struct Level {
     tier: Tier,
     range: VisibilityRange,
@@ -220,13 +221,27 @@ struct Level {
     part: Option<Part>,
 }
 
-impl Ranged {
-    /// How `choice` shows this mesh in a picture `lines` high, if it draws its tier.
-    fn level(self, choice: GardenChoice, lines: ViewLines) -> Option<Level> {
-        self.reach
-            .levels(choice, lines)
-            .into_iter()
-            .find(|level| level.tier == self.tier)
+/// Share ranges across all chunks of one planting or resize. The next pass may have
+/// another height or quality. Each mesh keeps its own progress through a timed change.
+struct LevelPlans {
+    choice: GardenChoice,
+    lines: ViewLines,
+    by_reach: HashMap<PlantReach, Vec<Level>>,
+}
+
+impl LevelPlans {
+    fn new(choice: GardenChoice, lines: ViewLines) -> Self {
+        Self {
+            choice,
+            lines,
+            by_reach: default(),
+        }
+    }
+
+    fn for_plant(&mut self, reach: PlantReach) -> &[Level] {
+        self.by_reach
+            .entry(reach)
+            .or_insert_with(|| reach.levels(self.choice, self.lines))
     }
 }
 
@@ -565,10 +580,18 @@ pub(super) fn chunk_plans_of<'p>(
         let cell = cell_of(plant);
         cells.entry((cell.x, cell.y)).or_default().push(plant);
     }
-    cells
+    let mut plans = LevelPlans::new(ranging.choice, ranging.lines);
+    let chunks: Vec<_> = cells
         .into_iter()
-        .map(|((x, y), plants)| chunk_plan(IVec2::new(x, y), &plants, release, ranging))
-        .collect()
+        .map(|((x, y), plants)| chunk_plan(IVec2::new(x, y), &plants, release, ranging, &mut plans))
+        .collect();
+    info!(
+        "Home garden ranges: planting {} meshes with {} range plans at {} lines",
+        chunks.iter().map(|chunk| chunk.meshes.len()).sum::<usize>(),
+        plans.by_reach.len(),
+        ranging.lines.count(),
+    );
+    chunks
 }
 
 pub(super) fn cell_of(plant: &Plant) -> IVec2 {
@@ -583,6 +606,7 @@ fn chunk_plan<'a>(
     plants: &[&'a Plant],
     release: &GardenRelease,
     ranging: Ranging<'_>,
+    plans: &mut LevelPlans,
 ) -> ChunkPlan<'a> {
     let middle = Vec3::new(
         (cell.x as f32 + 0.5) * CELL_M,
@@ -605,14 +629,22 @@ fn chunk_plan<'a>(
             let aabb = swaying_bounds(release.bounds_of(&plant.species, tier)?, transform.scale);
             Some((transform, aabb))
         };
-        // Both forms of a change count from one place, or one would leave before the other comes.
-        let changes_at = placed(Tier::Close)
-            .filter(|_| reach.changes_in_time(ranging.choice))
-            .map(|(near, _)| near.translation);
-        for Level { tier, range, part } in reach.levels(ranging.choice, ranging.lines) {
-            let Some((transform, aabb)) = placed(tier) else {
+        // Levels are nearest first. Both forms of a timed change count from the close root.
+        let mut changes_at = None;
+        // The close and middle meshes use the same detail mesh for their shadow stand-ins.
+        let detail = std::cell::LazyCell::new(|| placed(Tier::Detail));
+        for Level { tier, range, part } in plans.for_plant(reach).iter().cloned() {
+            let placement = if tier == Tier::Detail {
+                *detail
+            } else {
+                placed(tier)
+            };
+            let Some((transform, aabb)) = placement else {
                 continue;
             };
+            if tier == Tier::Close && reach.changes_in_time(ranging.choice) {
+                changes_at = Some(transform.translation);
+            }
             reach_m = reach_m.max(transform.translation.length() + range.end_margin.end);
             meshes.push(PlantedMesh {
                 #[cfg(test)]
@@ -623,10 +655,11 @@ fn chunk_plan<'a>(
                 transform,
                 range,
                 traced,
-                detail: tier
-                    .is_ultras_alone()
-                    .then(|| placed(Tier::Detail))
-                    .flatten(),
+                detail: if tier.is_ultras_alone() {
+                    *detail
+                } else {
+                    None
+                },
                 change: changes_at.map(|root| ChangesInTime::new(root, part)),
             });
         }
@@ -943,6 +976,12 @@ pub(super) fn range_the_plants_anew(
     mut plants: Query<RangedPlant>,
 ) {
     for (root, root_chunks) in &roots {
+        // Low, High and the Ultra fallback for releases without close meshes use fixed ranges.
+        if root.ranged_as != GardenChoice::Ultra {
+            continue;
+        }
+        let mut plans = LevelPlans::new(root.ranged_as, *lines);
+        let mut ranged_meshes = 0;
         for &chunk in root_chunks {
             let Ok((mut chunk, chunk_plants)) = chunks.get_mut(chunk) else {
                 continue;
@@ -952,8 +991,13 @@ pub(super) fn range_the_plants_anew(
                 let Ok((ranged, transform, mut range, change)) = plants.get_mut(plant) else {
                     continue;
                 };
-                if let Some(level) = ranged.level(root.ranged_as, *lines) {
-                    range.set_if_neq(level.range);
+                if let Some(level) = plans
+                    .for_plant(ranged.reach)
+                    .iter()
+                    .find(|level| level.tier == ranged.tier)
+                {
+                    ranged_meshes += 1;
+                    range.set_if_neq(level.range.clone());
                     if let Some(mut change) = change
                         && !change.has_the_part(level.part)
                     {
@@ -966,6 +1010,11 @@ pub(super) fn range_the_plants_anew(
                 chunk.reach_m = reach_m;
             }
         }
+        info!(
+            "Home garden ranges: resized {ranged_meshes} meshes with {} range plans at {} lines",
+            plans.by_reach.len(),
+            lines.count(),
+        );
     }
 }
 
@@ -1199,15 +1248,68 @@ mod tests {
         assert_eq!(with_a_stand_in, BTreeSet::from([Tier::Close, Tier::Middle]));
     }
 
+    #[test]
+    fn shared_ranges_keep_distinct_sizes_forms_and_far_transitions() {
+        let usual = PlantReach {
+            finest: Finest::Close,
+            middle_until_m: None,
+            class: SizeClass::of(11.3),
+            far_shape: None,
+        };
+        let reaches = [
+            usual,
+            PlantReach {
+                class: SizeClass::of(20.0),
+                ..usual
+            },
+            PlantReach {
+                finest: Finest::CloseOnlyNear,
+                ..usual
+            },
+            PlantReach {
+                middle_until_m: Some(FloatOrd(140.0)),
+                ..usual
+            },
+            PlantReach {
+                far_shape: Some(far_transition(400.0, 1.0)),
+                ..usual
+            },
+            PlantReach {
+                far_shape: Some(far_transition(400.0, 3.9)),
+                ..usual
+            },
+            PlantReach {
+                far_shape: Some(far_transition(400.0, 4.1)),
+                ..usual
+            },
+            PlantReach {
+                far_shape: Some(far_transition(410.0, 1.0)),
+                ..usual
+            },
+        ];
+        for lines in [
+            ViewLines::L720,
+            ViewLines::L1080,
+            ViewLines::L1440,
+            ViewLines::L2160,
+        ] {
+            let mut plans = LevelPlans::new(GardenChoice::Ultra, lines);
+            for reach in reaches.into_iter().chain(reaches.into_iter().rev()) {
+                let expected = reach.levels(GardenChoice::Ultra, lines);
+                assert!(plans.for_plant(reach) == expected, "{reach:?} at {lines:?}");
+            }
+            // Only 1.0 and 3.9 m share the same four-metre radius step.
+            assert_eq!(plans.by_reach.len(), reaches.len() - 1);
+        }
+    }
+
     /// A plant of 11.3 m has room for its middle form in 1080 lines and none in 720, while the
     /// place of its change stays. Whatever form it stood in, the camera at rest there sees one.
     #[test]
     fn a_plant_whose_next_form_becomes_another_one_still_shows_one_form() {
         let reach = PlantReach {
-            near: NearForms {
-                finest: Finest::CloseOnlyNear,
-                middle_until_m: Some(140.0),
-            },
+            finest: Finest::CloseOnlyNear,
+            middle_until_m: Some(FloatOrd(140.0)),
             class: SizeClass::of(11.3),
             far_shape: None,
         };

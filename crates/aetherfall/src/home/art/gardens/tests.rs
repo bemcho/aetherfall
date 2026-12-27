@@ -867,7 +867,11 @@ fn ultra_ranges_its_standing_plants_anew_when_the_picture_takes_another_step() {
         "a step that stays writes nothing"
     );
 
-    for (height, lines) in [(1440, ViewLines::L1440), (2160, ViewLines::L2160)] {
+    for (height, lines) in [
+        (1080, ViewLines::L1080),
+        (1440, ViewLines::L1440),
+        (2160, ViewLines::L2160),
+    ] {
         draw_a_picture(&mut app, height);
         assert_the_plants_are_ranged(&mut app, GardenChoice::Ultra, lines, &close);
         assert_the_chunks_reach_their_plants(&mut app);
@@ -878,6 +882,11 @@ fn ultra_ranges_its_standing_plants_anew_when_the_picture_takes_another_step() {
     };
     assert_eq!(planted(&large), planted(&small), "nothing is planted anew");
     assert!(large != small, "the ranges follow the lines of the picture");
+
+    draw_a_picture(&mut app, 720);
+    assert_the_plants_are_ranged(&mut app, GardenChoice::Ultra, ViewLines::L720, &close);
+    assert_the_chunks_reach_their_plants(&mut app);
+    assert_eq!(planted(&ranges_written(&mut app)), planted(&small));
 }
 
 /// A minimized window can report a picture of no size.
