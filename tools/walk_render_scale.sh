@@ -187,10 +187,12 @@ def check_settings(directory, pictures):
     print(f"render-scale: mean difference of the city at 1x and 2x: {mean:.2f} of 255")
 
 
-def check_pick(log, text):
+def check_pick(log, text, scale_line):
     picked = re.findall(r"Home picked \S+$", text, re.M)
     if picked != [PICKED]:
         fail(f"{log}: expected only {PICKED!r}, saw {picked}")
+    if scale_line and scale_line not in text.partition(PICKED)[0]:
+        fail(f"{log}: expected {scale_line!r} before the pick")
 
 
 directory, tag, kind, size, steps, scale_line = sys.argv[1:]
@@ -206,7 +208,7 @@ pictures = {
 if kind == "settings":
     check_settings(directory, pictures)
 elif kind == "pick":
-    check_pick(log, text)
+    check_pick(log, text, scale_line)
 PY
 }
 

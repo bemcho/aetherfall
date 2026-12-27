@@ -84,6 +84,9 @@ if "key:Return:0.2" in steps and any(step.startswith("key:Right") for step in st
         settings.write_text(settings.read_text().replace("gfx_scale = 1", "gfx_scale = 2"))
 if "drag:1:0:0:0.2" in steps:
     lines.append("Home picked " + ("plot_1" if fault == "other-pick" else "bench_hall_1"))
+    if fault == "late-scale":
+        lines.remove(scale_line(scale))
+        lines.append(scale_line(scale))
 if fault == "error":
     lines.append("2026-12-22T08:00:00Z ERROR wgpu: something broke")
 log = out / "game.log"
@@ -188,6 +191,9 @@ class WalkRenderScaleTests(unittest.TestCase):
 
     def test_a_wrong_pick_at_the_saved_fractional_scale_fails(self):
         self.assert_fails("pick-15x:other-pick", "expected only 'Home picked bench_hall_1'")
+
+    def test_scaling_only_after_the_click_fails(self):
+        self.assert_fails("pick-15x:late-scale", "before the pick")
 
     def test_2x_is_applied_by_keys_counted_from_the_first_row(self):
         self.assertEqual(self.walk().returncode, 0)
