@@ -549,7 +549,7 @@ mod tests {
 
     use bevy::{
         camera::visibility::{VisibilityClass, VisibleEntities, check_visibility_cpu_culling},
-        ecs::system::RunSystemOnce,
+        ecs::{schedule::SingleThreadedExecutor, system::RunSystemOnce},
         image::ImageFilterMode,
         light::get_shadow_lod_origin,
         render::{camera::camera_system, texture::ManualTextureViews},
@@ -561,7 +561,7 @@ mod tests {
     use super::*;
     use crate::{
         graphics::add_antialiasing_row,
-        tests::{Scratch, base_app},
+        tests::{Scratch, base_app, logged_by},
         ui_feedback::fixtures::ui_tap,
         ui_theme::add_ui_theme,
     };
@@ -809,6 +809,29 @@ mod tests {
         assert_eq!(count::<Presenter>(&mut app), 0);
         assert_eq!(count::<ShownPicture>(&mut app), 0);
         assert_eq!(image_count(&app), images);
+    }
+
+    #[test]
+    fn idle_native_frames_do_not_mark_the_picture_or_camera_changed() {
+        let scratch = Scratch::new("present-idle");
+        let mut app = present_app(&scratch, "", 1.0);
+        let scene = scene_camera(&mut app);
+        let ticks = |world: &World| {
+            let camera = world.entity(scene);
+            [
+                world.resource_ref::<WantedSize>().last_changed(),
+                world.resource_ref::<Picture>().last_changed(),
+                camera.get_ref::<Camera>().unwrap().last_changed(),
+                camera.get_ref::<Projection>().unwrap().last_changed(),
+                camera.get_ref::<RenderTarget>().unwrap().last_changed(),
+            ]
+        };
+        app.update();
+        let settled = ticks(app.world());
+        app.update();
+        assert_eq!(ticks(app.world()), settled);
+        choose(&mut app, RenderScale::Double);
+        assert_ne!(ticks(app.world()), settled);
     }
 
     #[test]
@@ -1122,6 +1145,31 @@ mod tests {
 
         assert_eq!(*app.world().resource::<RenderScale>(), RenderScale::Native);
         assert!(image_target(&app, scene).is_none());
+    }
+
+    #[test]
+    fn a_bad_scale_or_a_texture_limit_warns_once_despite_repeated_reads() {
+        for (scale, warning) in [
+            ("4", "unknown Render scale value"),
+            ("2", "does not fit a 1280 pixel texture"),
+        ] {
+            let scratch = Scratch::new("present-warnings");
+            let settings = format!("game.gfx_scale = {scale}\n");
+            let mut app = present_app(&scratch, &settings, 1.0);
+            app.insert_resource(LargestTexture(1280));
+            // Capture the scheduled systems' warnings on this test's thread.
+            app.edit_schedule(PostUpdate, |schedule| {
+                schedule.set_executor(SingleThreadedExecutor::new());
+            });
+            let log = logged_by(&scratch, || {
+                app.update();
+                for _ in 0..2 {
+                    app.world_mut().resource_mut::<Settings>().set_changed();
+                    app.update();
+                }
+            });
+            assert_eq!(log.matches(warning).count(), 1, "{log}");
+        }
     }
 
     #[test]

@@ -13,8 +13,8 @@ import unittest
 TOOLS = Path(__file__).resolve().parent
 STILL = ["--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash",
          "--no-sky-flashes", "--no-sound"]
-RUNS = ["settings", "small", "pick-1x", "pick-2x", "move-1x", "move-15x", "move-2x"]
-SIZES = ["1280x720", "720x400", "1280x720", "1280x720", "2560x1440", "2560x1440", "2560x1440"]
+RUNS = ["settings", "small", "pick-1x", "pick-15x", "pick-2x", "move-1x", "move-15x", "move-2x"]
+SIZES = ["1280x720", "720x400"] + ["1280x720"] * 3 + ["2560x1440"] * 3
 LIVE_HOME_RUNS = RUNS[2:]
 
 # It plays what the game would log and writes what the walker would capture.
@@ -181,6 +181,13 @@ class WalkRenderScaleTests(unittest.TestCase):
             self.assertNotIn("-f", run["walker"])
         saved = [run["settings"][-2] for run in receipts if run["name"].startswith("move-")]
         self.assertEqual(saved, ["game.gfx_scale = 1", "game.gfx_scale = 1.5", "game.gfx_scale = 2"])
+        picks = [run for run in receipts if run["name"] in ("pick-1x", "pick-15x")]
+        self.assertIn("game.gfx_scale = 1.5", picks[1]["settings"])
+        first, second = [run["walker"][run["walker"].index("-i") + 1] for run in picks]
+        self.assertEqual(first, second)
+
+    def test_a_wrong_pick_at_the_saved_fractional_scale_fails(self):
+        self.assert_fails("pick-15x:other-pick", "expected only 'Home picked bench_hall_1'")
 
     def test_2x_is_applied_by_keys_counted_from_the_first_row(self):
         self.assertEqual(self.walk().returncode, 0)
