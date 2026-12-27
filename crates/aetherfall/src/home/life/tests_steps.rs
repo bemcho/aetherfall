@@ -9,6 +9,7 @@ use super::{steps::Walk, *};
 use crate::home::{
     art::city::INSTALLED,
     crowd::walking_ways,
+    layout::builtin_table,
     walkers::{
         actors,
         figures::{
@@ -250,22 +251,16 @@ fn may_follow(before: Gait, after: Gait) -> bool {
     )
 }
 
-#[test]
-fn in_the_city_nobody_jumps_snaps_round_or_skips_a_step() {
+/// `people` through the first five minutes, picture by picture.
+fn check_nobody_jumps_snaps_round_or_skips_a_step(
+    mut life: StreetLife,
+    residents: &ResidentRules,
+    people: &[WalkerId],
+) {
     const MINUTES: u16 = 5;
-    const SAMPLED_EVERY: usize = 3;
     const MOST_TURN_DEG: f32 = 6.0;
-    let Some((mut life, residents)) = city_life() else {
-        return;
-    };
     // Today's limit, as `no_walker_jumps_between_two_moments` has it: 4 m in a second.
     let most_m = residents.metres(4.0) / PICTURES_HZ;
-    let people: Vec<WalkerId> = life
-        .walkers()
-        .filter(|walker| walker.role != Role::Dog)
-        .map(|walker| walker.id)
-        .filter(|&id| life.party_of(id).is_multiple_of(SAMPLED_EVERY))
-        .collect();
     assert!(!people.is_empty());
     let mut before: Vec<Moment> = Vec::new();
     let (mut turns, mut set_offs, mut halts) = (0, 0, 0);
@@ -293,12 +288,57 @@ fn in_the_city_nobody_jumps_snaps_round_or_skips_a_step() {
     );
 }
 
+#[test]
+fn in_the_city_nobody_jumps_snaps_round_or_skips_a_step() {
+    const SAMPLED_EVERY: usize = 3;
+    let Some((life, residents)) = city_life() else {
+        return;
+    };
+    let people: Vec<WalkerId> = life
+        .walkers()
+        .filter(|walker| walker.role != Role::Dog)
+        .map(|walker| walker.id)
+        .filter(|&id| life.party_of(id).is_multiple_of(SAMPLED_EVERY))
+        .collect();
+    check_nobody_jumps_snaps_round_or_skips_a_step(life, &residents, &people);
+}
+
+/// The old Table's parties also wait before its junctions, which the city's do not.
+#[test]
+fn on_the_table_nobody_jumps_snaps_round_or_skips_a_step() {
+    let residents = planner_residents();
+    let life = StreetLife::of(&builtin_table(), &residents);
+    assert!(life.parties.iter().any(|party| party.trip.stages.len() > 1));
+    // Its players run about in no steps.
+    let grown_ups: Vec<WalkerId> = life
+        .walkers()
+        .filter(|walker| walker.role == Role::Adult)
+        .map(|walker| walker.id)
+        .collect();
+    check_nobody_jumps_snaps_round_or_skips_a_step(life, &residents, &grown_ups);
+}
+
+#[test]
+fn a_lengthened_stay_is_stood_anew_and_greets_no_more() {
+    let mut life = StreetLife::of(&builtin_table(), &planner_residents());
+    let StreetLife { town, parties, .. } = &mut life;
+    let party = &mut parties[0];
+    party.trip.activity = Activity::Greet;
+    let ended_s = party.trip.ends_s;
+    party.trip.stay_on(2.0);
+    let pose = party.band.pose(town, &party.trip, 0, ended_s + 0.5);
+    assert_eq!(pose.activity, Activity::Stand);
+    let Gait::Stands { for_s, left_s } = pose.gait else {
+        panic!("{:?}", pose.gait);
+    };
+    assert!((for_s - 0.5).abs() < 1e-3 && (left_s - 1.5).abs() < 1e-3);
+}
+
 /// Those of one trip keep together on each of its stages. Gives how many pictures showed two at
-/// full pace.
-fn check_the_party_keeps_together(party: &Party) -> usize {
-    const APART_S: f32 = 0.3;
+/// full pace, and the longest that two people abreast set off or stood apart.
+fn check_the_party_keeps_together(party: &Party) -> (usize, f32) {
     let trip = &party.trip;
-    let mut compared = 0;
+    let (mut compared, mut most_apart_s) = (0, 0.0_f32);
     for (index, stage) in trip.stages.iter().enumerate() {
         let walking: Vec<(usize, &Itinerary, &Walk)> = trip
             .itineraries
@@ -342,14 +382,13 @@ fn check_the_party_keeps_together(party: &Party) -> usize {
                     walk.leaves_s - beside.leaves_s,
                     walk.stands_s - beside.stands_s,
                 ];
-                assert!(
-                    apart_s.iter().all(|apart_s| apart_s.abs() <= APART_S),
-                    "seats {seat} and {other}: {apart_s:?} s apart"
-                );
+                most_apart_s = apart_s
+                    .iter()
+                    .fold(most_apart_s, |most_s, apart_s| most_s.max(apart_s.abs()));
             }
         }
     }
-    compared
+    (compared, most_apart_s)
 }
 
 #[test]
@@ -357,14 +396,19 @@ fn in_the_city_a_party_keeps_together_from_its_first_step_to_its_last() {
     let Some((mut life, _)) = city_life() else {
         return;
     };
-    let mut compared = 0;
+    const MOST_APART_S: f32 = 0.3;
+    let (mut compared, mut most_apart_s) = (0, 0.0_f32);
     for half_minute in 0..10_u8 {
         life.advance(f32::from(half_minute) * 30.0);
-        compared += life
-            .parties
-            .iter()
-            .map(check_the_party_keeps_together)
-            .sum::<usize>();
+        for party in &life.parties {
+            let (pictures, apart_s) = check_the_party_keeps_together(party);
+            compared += pictures;
+            most_apart_s = most_apart_s.max(apart_s);
+        }
     }
     assert!(compared > 0);
+    assert!(
+        most_apart_s <= MOST_APART_S,
+        "two abreast set off or stood {most_apart_s} s apart"
+    );
 }

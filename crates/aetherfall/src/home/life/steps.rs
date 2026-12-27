@@ -9,9 +9,9 @@ use crate::home::crowd::Point;
 
 // The steps as the people's `GoL/R` and `StopL/R` clips are drawn, in cycles of the walk: how long
 // each takes, as that many cycles' time at the pace of its seam, and the way it covers.
-const SET_OFF_LASTS: f32 = 0.85;
+pub const SET_OFF_LASTS: f32 = 0.85;
 const SET_OFF_COVERS: f32 = 0.436;
-const HALT_LASTS: f32 = 0.80;
+pub const HALT_LASTS: f32 = 0.80;
 const HALT_COVERS: f32 = 0.30;
 /// A shorter walk has no room for both steps and is walked without them.
 const SHORTEST_STEPPED: f32 = 0.74;
@@ -302,6 +302,7 @@ impl Walk {
     }
 
     /// How much sooner it leaves than a walk without a first step would.
+    #[cfg(test)]
     pub fn head_start_s(&self) -> f32 {
         self.paced_from_s - self.leaves_s
     }
@@ -425,6 +426,31 @@ impl Itinerary {
 
     pub fn walk_over(&self, along_m: [f32; 2], pace_m_s: f32) -> Walk {
         Walk::over(&self.track, along_m, pace_m_s, self.stepper)
+    }
+
+    /// Its walk `back_m` behind a front that goes from `from_m` to `to_m` along the route and is at
+    /// `from_m` at 0. None when all of that lies before or past its own way.
+    pub fn walk_behind(
+        &self,
+        back_m: f32,
+        [from_m, to_m]: [f32; 2],
+        pace_m_s: f32,
+    ) -> Option<Walk> {
+        let along_m = [
+            (from_m - back_m).max(self.track.leaves_seat_m()),
+            (to_m - back_m).min(self.track.seated_m()),
+        ];
+        let waits_s = (along_m[0] + back_m - from_m) / pace_m_s;
+        (along_m[0] < along_m[1]).then(|| self.walk_over(along_m, pace_m_s).delayed(waits_s))
+    }
+
+    /// How long it turns before the walk that it takes next: only its first begins with a turn.
+    pub fn turns_first_s(&self) -> f32 {
+        if self.walks.is_empty() {
+            self.leaving.lasts_s()
+        } else {
+            0.0
+        }
     }
 
     /// When it leaves its place.

@@ -18,13 +18,13 @@ use std::{collections::BTreeSet, error::Error, f32::consts::TAU, fmt};
 use bevy::prelude::{Component, Resource, warn};
 use serde::Deserialize;
 
-pub use self::steps::{Foot, Gait, TurnClip};
+pub use self::steps::{Foot, Gait, HALT_LASTS, SET_OFF_LASTS, TurnClip};
 use self::{
     apart::{
         FIRST_TRIPS_LOOKED_AT, Outing, TRIPS_LOOKED_AT, WAIT_S, WAITS_BEFORE_WARNING,
         companions_contact_s, contact_s,
     },
-    steps::{Itinerary, Stepper},
+    steps::{Itinerary, Stepper, Walk},
     track::Track,
 };
 use super::figures::{Heights, Kind, ResidentRules};
@@ -1107,10 +1107,13 @@ impl Trip {
         standing_facing(at, self.centre, &self.route)
     }
 
-    /// Stays `by_s` longer at its stop, standing anew.
+    /// Stays `by_s` longer at its stop, standing anew. A greeting is over by then.
     fn stay_on(&mut self, by_s: f32) {
         self.stands_from_s = self.ends_s;
         self.ends_s += by_s;
+        if self.activity == Activity::Greet {
+            self.activity = Activity::Stand;
+        }
     }
 
     /// When the companion in `seat` has its own front row `front_m` along the route.
@@ -1721,8 +1724,7 @@ impl Planner<'_> {
     ) -> Stage {
         let length_m = to_m - from_m;
         let lags = draw.on(Topic::Lag).nth(index as u64);
-        // Each one's walk, and how long after the front it leaves its place.
-        let walks: Vec<_> = itineraries
+        let walks: Vec<Option<Walk>> = itineraries
             .iter()
             .enumerate()
             .map(|(seat, itinerary)| {
@@ -1733,37 +1735,24 @@ impl Planner<'_> {
                 };
                 let lag_share = (lag_m / length_m).min(MAX_LAG_SHARE);
                 let pace_m_s = self.band.pace_m_s * (1.0 - lag_share);
-                let back_m = slots[seat].back_m;
-                let along_m = [
-                    (from_m - back_m).max(itinerary.track.leaves_seat_m()),
-                    (to_m - back_m).min(itinerary.track.seated_m()),
-                ];
-                let wait_s = (along_m[0] + back_m - from_m) / pace_m_s;
-                (along_m[0] < along_m[1]).then(|| (itinerary.walk_over(along_m, pace_m_s), wait_s))
+                itinerary.walk_behind(slots[seat].back_m, [from_m, to_m], pace_m_s)
             })
             .collect();
         let late_s = itineraries
             .iter()
             .zip(&walks)
             .filter_map(|(itinerary, walk)| {
-                let (walk, wait_s) = walk.as_ref()?;
-                // Only the first walk of a trip begins with a turn.
-                let turn_s = if index == 0 {
-                    itinerary.leaving.lasts_s()
-                } else {
-                    0.0
-                };
-                Some(turn_s + walk.head_start_s() - wait_s)
+                Some(itinerary.turns_first_s() - walk.as_ref()?.leaves_s)
             })
             .fold(0.0, f32::max);
         let arrives_s: Vec<f32> = itineraries
             .iter_mut()
             .zip(walks)
             .map(|(itinerary, walk)| {
-                let Some((walk, wait_s)) = walk else {
+                let Some(walk) = walk else {
                     return starts_s;
                 };
-                let walk = walk.delayed(starts_s + late_s + wait_s);
+                let walk = walk.delayed(starts_s + late_s);
                 let stands_s = walk.stands_s;
                 itinerary.walks.push(walk);
                 stands_s

@@ -28,7 +28,10 @@ use gt_settings::ReduceMotion;
 use super::{
     AppState, HomeGame, HomeScene, HomeSystems, WalkClock, WalkerAssets, figure_scale,
     figures::{Figure, Kind, ResidentRules},
-    life::{Activity, Foot, Gait, LifeState, Role, Side, Talk, TurnClip, Walker},
+    life::{
+        Activity, Foot, Gait, HALT_LASTS, LifeState, Role, SET_OFF_LASTS, Side, Talk, TurnClip,
+        Walker,
+    },
 };
 
 /// Room for all the city's residents and their dogs, so that nobody close by stays a simple figure.
@@ -92,9 +95,8 @@ impl Clip {
 /// How long the loops that every figure has last, in seconds.
 const IDLE_S: f32 = 3.0;
 const PLAY_S: f32 = 2.5;
-/// How long the first and the last step last.
-const SET_OFF_S: f32 = 0.85;
-const HALT_S: f32 = 0.80;
+/// In every clip of people's steps, a cycle of the walk lasts this long.
+const CYCLE_S: f32 = 1.0;
 /// The strides in one loop of talk, a second each.
 const TALK_CYCLES: f32 = 4.0;
 /// The time over which a loop of standing or talk comes and goes.
@@ -340,14 +342,14 @@ pub(super) fn pose(
                 Foot::Left => Clip::SetOffLeft,
                 Foot::Right => Clip::SetOffRight,
             };
-            alone(clip, done * SET_OFF_S)
+            alone(clip, done * SET_OFF_LASTS * CYCLE_S)
         }
         Gait::Halts { first, done } => {
             let clip = match first {
                 Foot::Left => Clip::HaltLeft,
                 Foot::Right => Clip::HaltRight,
             };
-            alone(clip, done * HALT_S)
+            alone(clip, done * HALT_LASTS * CYCLE_S)
         }
         Gait::Walks {
             cycles,
@@ -972,6 +974,33 @@ mod tests {
             (walk.clip, walk.seconds, walk.share),
             (Clip::Walk, 0.25, 0.75)
         );
+    }
+
+    #[test]
+    fn a_figure_is_held_on_both_clips_by_their_shares_and_on_no_other() {
+        let node = AnimationNodeIndex::new;
+        let model = Model {
+            file: String::new(),
+            scene: Handle::default(),
+            graph: Handle::default(),
+            clips: (0..CLIPS.len()).map(node).collect(),
+            rest: node(CLIPS.len()),
+        };
+        let mut player = AnimationPlayer::default();
+        for played in [
+            over_rest(Clip::Idle, 1.0, 0.25),
+            over_rest(Clip::HalfLeft, 0.5, 0.75),
+            alone(Clip::Walk, 0.125),
+        ] {
+            hold(&mut player, &model, played);
+            let shown = played.into_iter().filter(|one| one.share > 0.0);
+            assert_eq!(player.playing_animations().count(), shown.clone().count());
+            for one in shown {
+                let held = player.animation(model.node(one.clip)).expect("it plays");
+                assert!(held.is_paused());
+                assert_eq!((held.seek_time(), held.weight()), (one.seconds, one.share));
+            }
+        }
     }
 
     #[test]
