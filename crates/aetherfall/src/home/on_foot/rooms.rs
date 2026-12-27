@@ -112,14 +112,8 @@ impl House {
         self.furnished
     }
 
-    pub(super) fn lets_an_eye_through(&self) -> bool {
-        self.gate.lets_an_eye_through()
-    }
-
-    /// An eye behind somebody outside waits for the leaves to stand aside, and comes out again
-    /// before they meet.
-    pub(super) fn keeps_an_eye_out(&self) -> bool {
-        !(self.gate.is_opening() && self.gate.lets_an_eye_through())
+    pub(super) fn holds_an_eye(&self) -> f32 {
+        self.gate.holds_an_eye()
     }
 
     #[cfg(test)]

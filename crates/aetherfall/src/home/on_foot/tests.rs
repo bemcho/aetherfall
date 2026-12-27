@@ -659,12 +659,18 @@ fn farthest_leap(app: &mut App, to_z: f32) -> f32 {
 
 #[test]
 fn an_eye_behind_somebody_who_leaves_the_house_comes_out_without_a_leap() {
-    // In a twentieth of a second an eye 8 m away eases by 1.2 m.
+    // In a twentieth of a second an eye 8 m away eases by 1.2 m, and closing leaves bring one that
+    // is 22 m away nearer by 1.1 m.
     const EASED: f32 = 4.;
     let scratch = Scratch::new("foot-out-of-the-house");
     let (mut app, _) = trial(&scratch);
     begin(&mut app);
-    for (starts_at_z, arm_m, to_z) in [(-20., 20., 40.), (-20., 20., 10.3), (2.8, 7.9, 10.3)] {
+    for (starts_at_z, arm_m, to_z) in [
+        (-20., 20., 40.),
+        (-20., 20., 10.3),
+        (2.8, 7.9, 10.3),
+        (2.8, 20., 10.3),
+    ] {
         let root_m = stand_before_the_gate(&mut app);
         app.insert_resource(CoverMap::of_boxes(&[(
             [-60., root_m, -200.],
@@ -675,11 +681,11 @@ fn an_eye_behind_somebody_who_leaves_the_house_comes_out_without_a_leap() {
         walk.walker.feet.z = starts_at_z;
         walk.eye.arm_m = arm_m;
         updates(&mut app, 60);
-        assert!(view(&mut app).1.translation.z < -9.2, "it starts indoors");
+        assert!(view(&mut app).1.translation.z < -9.2, "behind the gate");
         let leap = farthest_leap(&mut app, to_z);
         assert!(leap < EASED, "{arm_m} m behind, to {to_z}: {leap}");
         let eye = view(&mut app).1.translation;
-        assert!(eye.z > -9.2 && eye.y < root_m + 70., "{eye}");
+        assert!(eye.z > -9.2 && eye.y < root_m + 75., "{eye}");
     }
 }
 
@@ -695,7 +701,7 @@ fn an_eye_far_behind_somebody_outside_goes_over_the_house() {
     )]));
     app.insert_resource(rooms::House::ready());
     app.world_mut().resource_mut::<OnFoot>().eye.arm_m = 20.;
-    updates(&mut app, 60);
+    updates(&mut app, 100);
     let over = view(&mut app).1.translation;
     assert!(over.z < -12. && over.y > roof_m, "{over}");
     let world = app.world();

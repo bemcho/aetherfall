@@ -235,7 +235,7 @@ impl Eye {
     }
 
     pub(super) fn hides_figure(&self) -> bool {
-        self.limited_m.unwrap_or(f32::INFINITY).min(self.reach_m()) < 0.6
+        self.limited_m.unwrap_or(self.arm_m) < 0.6 || self.arm_m < 0.6
     }
 }
 
@@ -251,32 +251,9 @@ pub(super) struct Surroundings<'w> {
 impl Surroundings<'_> {
     fn way(&self, from: Vec3, to: Vec3, radius: f32) -> f32 {
         let before_the_walls = self.square.mesh.ball_way(from, to, radius);
-        if self.house.lets_an_eye_through() {
-            return before_the_walls;
-        }
         let root = Vec3::Y * self.look.table.root_height_m();
-        before_the_walls.min(gate::way_before_the_leaves(from - root, to - root, radius))
-    }
-
-    /// How far, in real metres, the eye may stand from the person at `pivot` so that it neither
-    /// leaves the room nor meets the leaves of the gate. `wheels_place` is where the wheel wants it.
-    fn room_m(&self, walk: &OnFoot, pivot: Vec3, wheels_place: Vec3) -> Option<f32> {
-        let room_m = self.square.reach_m(walk.walker.feet);
-        if room_m.is_some() {
-            return room_m;
-        }
-        let scale = walk.rules.scale;
-        let root = Vec3::Y * self.look.table.root_height_m();
-        let before_the_leaves = || {
-            let ball_m = scale.metres(BALL_M);
-            let share = gate::way_before_the_leaves(pivot - root, wheels_place - root, ball_m);
-            (share < 1.).then(|| share * scale.real(pivot.distance(wheels_place)))
-        };
-        let gate_m = (walk.eye.may_be_indoors() && self.house.keeps_an_eye_out())
-            .then(before_the_leaves)
-            .flatten();
-        let behind_the_person = walk.eye.follows_out.then_some(COMPANION_M);
-        gate_m.into_iter().chain(behind_the_person).reduce(f32::min)
+        let before_the_leaves = gate::way_before_the_leaves(from - root, to - root, radius);
+        before_the_walls.min(1_f32.lerp(before_the_leaves, self.house.holds_an_eye()))
     }
 }
 
@@ -303,8 +280,10 @@ pub(super) fn place(
         square.is_indoors(walk.walker.feet),
         square.leads_indoors(pivot, wheels_place),
     );
-    let room_m = around.room_m(walk, pivot, wheels_place);
-    walk.eye.settle_into(room_m, seconds, reduced);
+    let room_m = square.reach_m(walk.walker.feet);
+    let behind_somebody_who_left = walk.eye.follows_out.then_some(COMPANION_M);
+    walk.eye
+        .settle_into(room_m.or(behind_somebody_who_left), seconds, reduced);
     let may_be_indoors = walk.eye.may_be_indoors();
     let position = walk.eye.position(
         pivot,

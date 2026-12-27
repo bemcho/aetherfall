@@ -18,7 +18,7 @@ const OPENS_WITHIN_M: f32 = 5.;
 const LEFT_BEYOND_M: f32 = 6.;
 const WAITS_S: f32 = 2.;
 const SWING_S: f32 = 1.5;
-/// From this share of their way on the leaves stand aside for an eye.
+/// From this share of their way on opening leaves stand aside for an eye.
 const ASIDE: f32 = 0.5;
 /// Inwards, round each leaf's hinge.
 const WIDE_OPEN_DEG: f32 = 88.;
@@ -46,13 +46,14 @@ impl Gate {
         self.swung = (self.swung + way / SWING_S).clamp(0., 1.);
     }
 
-    pub(super) fn lets_an_eye_through(self) -> bool {
-        self.swung >= ASIDE
-    }
-
-    /// It opens or stands open, until its time is over.
-    pub(super) fn is_opening(self) -> bool {
-        self.opening
+    /// How much of an eye's way beyond the leaves they take from it: 0 none, 1 all. Closing leaves
+    /// bring the eye out little by little, before they meet.
+    pub(super) fn holds_an_eye(self) -> f32 {
+        if self.opening {
+            f32::from(self.swung < ASIDE)
+        } else {
+            ((1. - self.swung) / (1. - ASIDE)).min(1.)
+        }
     }
 
     pub(super) fn is_shut(self) -> bool {
@@ -161,18 +162,25 @@ mod tests {
     }
 
     #[test]
-    fn an_eye_gets_through_only_while_the_leaves_are_aside() {
+    fn an_eye_waits_for_the_leaves_and_is_out_again_before_they_meet() {
         let mut gate = Gate::default();
+        assert_eq!(gate.holds_an_eye(), 1.);
         stand(&mut gate, 4., 0.4);
-        assert!(gate.is_opening() && !gate.lets_an_eye_through());
+        assert_eq!(gate.holds_an_eye(), 1.);
         stand(&mut gate, 4., 0.6);
-        assert!(gate.lets_an_eye_through());
+        assert_eq!(gate.holds_an_eye(), 0.);
 
         let mut gate = open();
-        stand(&mut gate, 6.5, WAITS_S + 0.3);
-        assert!(!gate.is_opening() && gate.lets_an_eye_through());
-        stand(&mut gate, 6.5, 0.7);
-        assert!(!gate.is_shut() && !gate.lets_an_eye_through());
+        stand(&mut gate, 6.5, WAITS_S - 0.1);
+        let mut held = gate.holds_an_eye();
+        assert_eq!(held, 0.);
+        while held < 1. {
+            gate.step(6.5, 0.05);
+            let now = gate.holds_an_eye();
+            assert!(now >= held && now - held < 0.1, "from {held} to {now}");
+            held = now;
+        }
+        assert!(gate.turn_rad() > 0.4 * WIDE_OPEN_DEG.to_radians());
     }
 
     #[test]
