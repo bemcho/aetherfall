@@ -59,7 +59,7 @@ HOME_RETURN_WAITS = [
     r"waitlog:Home\sready:30",
 ]
 MARKERS = (
-    "Agent playtest quit shortcut: F12", REWARM, "Home ready", HELD, *LIGHT_MESSAGES,
+    "Agent playtest quit shortcut: F12", REWARM, "Home ready", HELD, RUNNING, HELD, *LIGHT_MESSAGES,
     "Home sky disabled", "Home sky enabled", "Home overview opened", OVERVIEW_CLOSED,
     RUNNING, *CLOCK_DAY, HELD,
     "Science Bench opened", RUNNING, "Science Bench advanced", *F5_DAY, HELD, "Science Bench closed",
@@ -273,8 +273,8 @@ class RockPreviewWalkTests(unittest.TestCase):
         expected = [
             r"waitlog:Home\sready:30", *hold, "sleep:1", "shot:home-warmup-early",
             "sleep:2", "shot:home-warmup-later", "sleep:2", *take("home-start"), "sleep:2", *take("home-start-later"),
-            "key:Escape:0.2", "sleep:1", *take("home-pause"), "sleep:2", *take("home-pause-later"),
-            "key:Escape:0.2", "sleep:1", *take("home-resumed"),
+            *resume, "key:Escape:0.2", "sleep:1", *take("home-pause"), "sleep:2", *take("home-pause-later"),
+            "key:Escape:0.2", *hold, "sleep:1", *take("home-resumed"),
         ]
         for message, shot in zip(LIGHT_MESSAGES, LIGHT_SHOTS, strict=True):
             expected += [*light_step(message), "sleep:1", *take(shot)]

@@ -43,8 +43,8 @@ clock_day_wait='waitlog:(?:^|:\s)Home\s[0-9]+\x3a\sBenchDay\s\{\sbench\x3a\sBenc
 # On first battle entry, pin the X11 window for the firefight walk's Bellwether box drag.
 steps='waitlog:Home\sready:30 '"$hold"' sleep:1 shot:home-warmup-early
 sleep:2 shot:home-warmup-later sleep:2 shot:home-start sleep:2 shot:home-start-later
-key:Escape:0.2 sleep:1 shot:home-pause sleep:2 shot:home-pause-later
-key:Escape:0.2 sleep:1 shot:home-resumed
+'"$resume"' key:Escape:0.2 sleep:1 shot:home-pause sleep:2 shot:home-pause-later
+key:Escape:0.2 '"$hold"' sleep:1 shot:home-resumed
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\sdawn$:30 sleep:1 shot:home-light-dawn
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\snight$:30 sleep:1 shot:home-light-night
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\soriginal$:30 sleep:1 shot:home-light-original
@@ -138,6 +138,8 @@ rewarm='New Rock City shown: 203 parts'
 before_return="Agent playtest quit shortcut: F12
 $rewarm
 Home ready
+Home speed: paused
+Home speed: 1x
 Home speed: paused
 Home light dawn
 Home light night
