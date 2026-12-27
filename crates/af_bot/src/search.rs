@@ -94,22 +94,25 @@ impl Search {
                 .filter(|member| reaches(member.squad.id, goal))
                 .collect()
         };
-        let goal = field.dest(sim, self.point());
+        let mut goal = field.dest(sim, self.point());
         let point = field.grid(sim).centre(goal.cell);
-        let going = able(goal);
+        let mut going = able(goal);
         let arrived = |member: &Member<'_>| member.pos.dist2(point) <= arrived_within.pow(2);
         if !going.is_empty() && going.iter().all(arrived) {
             self.reached += 1;
+            goal = field.dest(sim, self.point());
+            going = able(goal);
         }
         // One whole round is enough to know there is no point any of them can reach.
         for _ in 0..self.round.len() {
-            if !able(field.dest(sim, self.point())).is_empty() {
+            if !going.is_empty() {
                 break;
             }
             self.reached += 1;
+            goal = field.dest(sim, self.point());
+            going = able(goal);
         }
-        let goal = field.dest(sim, self.point());
-        (goal, able(goal))
+        (goal, going)
     }
 
     fn point(&self) -> Pos2 {
@@ -185,6 +188,18 @@ mod tests {
             layer: Layer::Deck,
             cell: Cell { col, row },
         })
+    }
+
+    #[test]
+    fn each_candidate_is_checked_once_per_squad() {
+        for (skip_first, expected) in [(false, 2), (true, 4)] {
+            let calls = std::cell::Cell::new(0);
+            first_wishes(|_, to| {
+                calls.set(calls.get() + 1);
+                !skip_first || to.cell != (Cell { col: 57, row: 37 })
+            });
+            assert_eq!(calls.get(), expected);
+        }
     }
 
     #[test]

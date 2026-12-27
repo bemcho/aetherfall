@@ -21,6 +21,7 @@ use std::array;
 
 use bevy::{
     camera::primitives::{CascadesFrusta, Frustum},
+    ecs::entity::EntityHashMap,
     light::{CascadeShadowConfig, Cascades, SimulationLightSystems},
     math::Vec3A,
     prelude::*,
@@ -81,7 +82,13 @@ fn leave_out_what_shades_nothing_in_the_picture(
     far_maps: Option<Res<FarMaps>>,
     cameras: Query<(&GlobalTransform, &Projection), With<Camera3d>>,
     mut suns: Query<ShadowMaps, With<PreviewSun>>,
+    mut sights: Local<EntityHashMap<(View, Sight)>>,
 ) {
+    if cover.is_changed() {
+        sights.clear();
+    } else {
+        sights.retain(|view, _| cameras.contains(*view));
+    }
     for (sun, placed, config, cascades, mut frusta) in &mut suns {
         if !sun.shadow_maps_enabled {
             continue;
@@ -97,14 +104,22 @@ fn leave_out_what_shades_nothing_in_the_picture(
             let Some(ground) = cover.ground_seen_from(camera.translation()) else {
                 continue;
             };
-            let sight = Sight::of(camera, projection, ground, reach_m);
+            // Only the ends of the beams are independent of the light and its cascades.
+            let current = View::new(camera, projection, reach_m);
+            let (last, sight) = sights
+                .entry(*view)
+                .or_insert_with(|| (current, Sight::of(&current, ground)));
+            if *last != current {
+                *last = current;
+                *sight = Sight::of(&current, ground);
+            }
             let texels_m: Vec<f32> = cascades.iter().map(|cascade| cascade.texel_size).collect();
             for (index, (map, slice)) in maps.iter_mut().zip(slices(config, &texels_m)).enumerate()
             {
                 if far_maps.as_ref().is_some_and(|far| far.keeps(index)) {
                     continue;
                 }
-                if let Some(planes) = caster_planes(&sight, slice, placed) {
+                if let Some(planes) = caster_planes(sight, slice, placed) {
                     put_in(map, planes);
                 }
             }
@@ -216,17 +231,35 @@ impl Ray {
     }
 }
 
+/// The exact inputs to a camera's beams over a given ground, including custom projections.
+#[derive(Clone, Copy, PartialEq)]
+struct View {
+    camera: GlobalTransform,
+    corners: [Vec3A; 8],
+    reach_m: f32,
+}
+
+impl View {
+    fn new(camera: &GlobalTransform, projection: &Projection, reach_m: f32) -> Self {
+        Self {
+            camera: *camera,
+            corners: projection.get_frustum_corners(0.0, -1.0),
+            reach_m,
+        }
+    }
+}
+
 /// The corners of the beams, row by row from the picture's top left.
-fn rays_of(camera: &GlobalTransform, projection: &Projection) -> Vec<Ray> {
-    let corners = projection.get_frustum_corners(0.0, -1.0);
-    let turned = camera.affine().matrix3;
+fn rays_of(view: &View) -> Vec<Ray> {
+    let corners = &view.corners;
+    let turned = view.camera.affine().matrix3;
     // Bevy's order is bottom right, top right, top left, bottom left.
     let inside = |[_, top_right, top_left, bottom_left]: [Vec3A; 4], share: Vec2| {
         top_left + (top_right - top_left) * share.x + (bottom_left - top_left) * share.y
     };
     let [near, far]: [[Vec3A; 4]; 2] =
         [0, 4].map(|first| array::from_fn(|corner| corners[first + corner]));
-    let mut rays = Vec::new();
+    let mut rays = Vec::with_capacity(usize::from(BEAMS_DOWN + 1) * usize::from(BEAMS_ACROSS + 1));
     for down in 0..=BEAMS_DOWN {
         for across in 0..=BEAMS_ACROSS {
             let share = Vec2::new(
@@ -251,14 +284,9 @@ struct Sight {
 }
 
 impl Sight {
-    fn of(
-        camera: &GlobalTransform,
-        projection: &Projection,
-        ground: &Ground,
-        reach_m: f32,
-    ) -> Self {
-        let eye = camera.translation_vec3a();
-        let rays = rays_of(camera, projection);
+    fn of(view: &View, ground: &Ground) -> Self {
+        let eye = view.camera.translation_vec3a();
+        let rays = rays_of(view);
         let mut ends_m = vec![0.0_f32; rays.len()];
         let row = usize::from(BEAMS_ACROSS) + 1;
         for down in 0..usize::from(BEAMS_DOWN) {
@@ -269,7 +297,7 @@ impl Sight {
                     eye,
                     rays: corners.map(|corner| rays[corner]),
                 };
-                let end_m = beam.end_m(ground, reach_m);
+                let end_m = beam.end_m(ground, view.reach_m);
                 for corner in corners {
                     ends_m[corner] = ends_m[corner].max(end_m);
                 }
@@ -850,11 +878,16 @@ pub(super) mod tests {
         let shading = scene.stand(far_off, 5.0);
         let missing = scene.stand(far_off_and_aside(), 5.0);
 
+        // Bevy rebuilds its planes even on a cache hit.
+        for _ in 0..2 {
+            scene.look(eye, lens(USUAL));
+            assert!(!keeps(&picture_from(&eye), far_off, 5.0), "in sight");
+            assert_shades(&scene, shading, &eye, Vec3::ZERO);
+            assert!(scene.only_bevy_keeps(missing, far_off_and_aside(), 5.0));
+        }
+        scene.app.insert_resource(CoverMap::given_up());
         scene.look(eye, lens(USUAL));
-
-        assert!(!keeps(&picture_from(&eye), far_off, 5.0), "in sight");
-        assert_shades(&scene, shading, &eye, Vec3::ZERO);
-        assert!(scene.only_bevy_keeps(missing, far_off_and_aside(), 5.0));
+        assert!(!scene.maps_with(missing).is_empty());
     }
 
     /// Without an order between the two, Bevy's check may still come second by chance, so the
@@ -1030,7 +1063,7 @@ pub(super) mod tests {
             let camera = GlobalTransform::from(eye);
             let lens = lens(chance.one_of([SQUARE, USUAL, VERY_WIDE]));
             let ground = city.ground_seen_from(eye.translation).unwrap();
-            let sight = Sight::of(&camera, &lens, ground, config.bounds[3]);
+            let sight = Sight::of(&View::new(&camera, &lens, config.bounds[3]), ground);
             for slice in slices(&config, &texels_m) {
                 let planes = caster_planes(&sight, slice, &sun).expect("an outline");
                 for corner in sight.corners_in(slice) {
@@ -1120,7 +1153,7 @@ pub(super) mod tests {
         let camera = Transform::from_translation(eye).looking_at(Vec3::Y * -30.0, Vec3::Y);
         let ground = city.ground_seen_from(eye).expect("clear of the island");
         let reach_m = super::super::SHADOW_REACH_M;
-        let sight = Sight::of(&camera.into(), &lens(USUAL), ground, reach_m);
+        let sight = Sight::of(&View::new(&camera.into(), &lens(USUAL), reach_m), ground);
         for (ray, end_m) in &sight.rays {
             let foot_m = ray.depth_under(ground.lowest_m() - eye.y).min(reach_m);
             assert!(*end_m >= foot_m, "{end_m} m of {foot_m} m");

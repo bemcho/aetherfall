@@ -164,6 +164,7 @@ pub struct Driver {
     pub script: VecDeque<ScriptEvent>,
     pub record: Option<PathBuf>,
     pub hashes: Vec<String>,
+    /// The initial or most recent checkpoint hash, updated every step for a battle trace.
     pub last_hash: u64,
     pub sim_ms: f32,
 }
@@ -358,6 +359,7 @@ fn frame_preview_battle(game: Res<Match>, mut looks: MessageWriter<LookAt>) {
 fn step_match(
     mut game: ResMut<Match>,
     mut driver: ResMut<Driver>,
+    tracing: Option<Res<crate::show::BattleTrace>>,
     opponent: Option<ResMut<Opponent>>,
     weighing: Option<ResMut<Weighing>>,
     mut looks: MessageWriter<LookAt>,
@@ -435,9 +437,13 @@ fn step_match(
     if let Some(mut weighing) = weighing {
         weighing.tally.observe(sim);
     }
-    let hash = sim.state_hash();
+    let completed = sim.tick();
+    let checkpoint =
+        completed != tick && (sim.outcome().is_some() || completed.is_multiple_of(cadence));
+    if checkpoint || tracing.is_some() {
+        driver.last_hash = sim.state_hash();
+    }
     driver.sim_ms += start.elapsed().as_secs_f32() * 1_000.0;
-    driver.last_hash = hash;
 
     for event in sim.events() {
         events.write(SimEventMsg {
@@ -447,9 +453,8 @@ fn step_match(
         });
     }
 
-    let completed = sim.tick();
-    let ended = sim.outcome().is_some();
-    if completed != tick && (ended || completed.is_multiple_of(cadence)) {
+    if checkpoint {
+        let hash = driver.last_hash;
         driver.hashes.push(hash_line(completed, hash));
         if let Some(path) = &driver.record {
             write_recording(path, log, &driver.hashes);
@@ -1119,6 +1124,21 @@ mod tests {
         set_frame(&mut app, FRAME);
         frames(&mut app, 5);
         assert_eq!(tick(&app), 15);
+    }
+
+    #[test]
+    fn untraced_play_keeps_the_checkpoint_hash_between_checkpoints() {
+        let scratch = Scratch::new("driver-no-trace");
+        let mut app = app(&scratch, &["--scenario", SCENARIO]);
+        let initial = app.world().resource::<Driver>().last_hash;
+        let start = tick(&app);
+        frames(&mut app, (39 - start) as usize);
+        assert_eq!(app.world().resource::<Driver>().last_hash, initial);
+        app.update();
+        let checkpoint = game(&app).sim.state_hash();
+        assert_eq!(app.world().resource::<Driver>().last_hash, checkpoint);
+        app.update();
+        assert_eq!(app.world().resource::<Driver>().last_hash, checkpoint);
     }
 
     #[test]

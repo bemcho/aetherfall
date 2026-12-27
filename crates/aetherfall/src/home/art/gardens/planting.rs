@@ -235,22 +235,14 @@ impl Ranged {
 #[derive(Component, Debug)]
 pub(super) struct GardenChunk {
     pub(super) reach_m: f32,
+    /// Roots of all tiers, in chunk space. The wind moves the leaves, never these points.
+    pub(super) roots: Aabb,
 }
 
 /// Every garden plant carries this: decoration that routes, picking and label occlusion ignore.
-/// It holds the plant's id and tier (`<id> <tier>`) in place of a `Name`, which every query for
-/// newly named entities would have to look at, plant by plant.
+/// Only tests need a label for each tier. Keep the marker zero-sized in the game.
 #[derive(Component, Debug)]
-pub(in crate::home) struct GardenDecoration(
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "only tests and a debugger tell one plant from another"
-        )
-    )]
-    pub(in crate::home) String,
-);
+pub(in crate::home) struct GardenDecoration(#[cfg(test)] pub(in crate::home) String);
 
 /// The shared handles of one species in one tier.
 pub(super) struct SpeciesMeshes {
@@ -354,17 +346,25 @@ impl GardenSpecies {
             .map(|meshes| meshes.glow_at(share))
     }
 
-    /// The meshes `planted` is drawn from, if they have been asked for.
-    fn drawing(&self, planted: &PlantedMesh<'_>) -> Option<&SpeciesMeshes> {
-        self.0
-            .get(&(planted.ranged.tier, planted.species.to_owned()))
+    /// Borrow the keys once per planting instead of allocating a species name per mesh.
+    pub(super) fn for_planting(&self) -> PlantingMeshes<'_> {
+        PlantingMeshes(
+            self.0
+                .iter()
+                .map(|((tier, name), meshes)| ((*tier, name.as_str()), meshes))
+                .collect(),
+        )
     }
+}
 
+pub(super) struct PlantingMeshes<'a>(BTreeMap<(Tier, &'a str), &'a SpeciesMeshes>);
+
+impl PlantingMeshes<'_> {
     /// What stands in for `planted` in the coarser shadow maps: the detail mesh, for a close mesh
     /// or a middle form.
     fn stand_in_form(&self, planted: &PlantedMesh<'_>) -> Option<StandInForm> {
         let (transform, aabb) = planted.detail?;
-        let meshes = self.0.get(&(Tier::Detail, planted.species.to_owned()))?;
+        let meshes = self.0.get(&(Tier::Detail, planted.species))?;
         Some(StandInForm {
             mesh: meshes.mesh.clone(),
             material: meshes.material.clone(),
@@ -520,6 +520,7 @@ pub(super) fn light_the_glow(
 /// One mesh of one plant, ready to spawn in its chunk.
 #[derive(Clone, PartialEq)]
 pub(super) struct PlantedMesh<'a> {
+    #[cfg(test)]
     pub(super) name: String,
     pub(super) ranged: Ranged,
     pub(super) species: &'a str,
@@ -614,6 +615,7 @@ fn chunk_plan<'a>(
             };
             reach_m = reach_m.max(transform.translation.length() + range.end_margin.end);
             meshes.push(PlantedMesh {
+                #[cfg(test)]
                 name: format!("{} {}", plant.id, tier.name()),
                 ranged: Ranged { tier, reach },
                 species: &plant.species,
@@ -776,8 +778,9 @@ pub(super) fn plant(
             Visibility::Hidden,
         ))
         .id();
+    let meshes = species.for_planting();
     for chunk in chunk_plans(release, ranging) {
-        spawn_chunk(commands, root, chunk, species);
+        spawn_chunk(commands, root, chunk, &meshes);
     }
     far.plant(commands, root, release);
 }
@@ -788,12 +791,15 @@ pub(super) fn spawn_chunk(
     commands: &mut Commands,
     root: Entity,
     chunk: ChunkPlan<'_>,
-    species: &GardenSpecies,
+    species: &PlantingMeshes<'_>,
 ) -> Entity {
+    let roots = Aabb::enclosing(chunk.meshes.iter().map(|mesh| mesh.transform.translation))
+        .unwrap_or_default();
     let chunk_entity = commands
         .spawn((
             GardenChunk {
                 reach_m: chunk.reach_m,
+                roots,
             },
             ChildOf(root),
             Transform::from_translation(chunk.middle),
@@ -803,7 +809,7 @@ pub(super) fn spawn_chunk(
     let mut close = Vec::new();
     let mut others = Vec::new();
     for planted in chunk.meshes {
-        let Some(meshes) = species.drawing(&planted) else {
+        let Some(meshes) = species.0.get(&(planted.ranged.tier, planted.species)) else {
             continue;
         };
         let form = species.stand_in_form(&planted);
@@ -902,7 +908,10 @@ type PlantBundle = (
 
 fn plant_bundle(chunk: Entity, planted: PlantedMesh<'_>, meshes: &SpeciesMeshes) -> PlantBundle {
     (
-        GardenDecoration(planted.name),
+        GardenDecoration(
+            #[cfg(test)]
+            planted.name,
+        ),
         HeldForFirstPicture,
         ChildOf(chunk),
         Mesh3d(meshes.mesh.clone()),
@@ -1223,7 +1232,10 @@ mod tests {
             };
             let root = world.spawn(root).id();
             let chunk = (
-                GardenChunk { reach_m: 0.0 },
+                GardenChunk {
+                    reach_m: 0.0,
+                    roots: Aabb::default(),
+                },
                 GlobalTransform::IDENTITY,
                 ChildOf(root),
             );

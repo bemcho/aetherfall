@@ -89,6 +89,7 @@ fn plant_the_houses(
         return;
     }
     let ranging = Ranging::new(release, garden.choice, *gardens.lines, &garden.close);
+    let meshes = gardens.species.for_planting();
     for plot in now.0.iter().filter(|plot| !seen.0.contains(plot)) {
         let plants = match plants_at(plot - city.translation, &list.0, release) {
             Ok(plants) => plants,
@@ -101,7 +102,7 @@ fn plant_the_houses(
             }
         };
         for chunk in chunk_plans_of(&plants, release, ranging) {
-            let chunk = spawn_chunk(&mut commands, root, chunk, &gardens.species);
+            let chunk = spawn_chunk(&mut commands, root, chunk, &meshes);
             commands.entity(chunk).insert(InHouse(*plot));
         }
     }

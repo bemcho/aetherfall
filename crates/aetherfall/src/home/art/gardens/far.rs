@@ -235,7 +235,7 @@ fn surface(paint: &FarPaint, leaf_light: f32) -> StandardMaterial {
 pub(super) struct FarGroup;
 
 fn shape_bundle(
-    number: usize,
+    _number: usize,
     shape: &FarShape,
     mesh: &Handle<Mesh>,
     material: &Handle<GardenMaterial>,
@@ -243,7 +243,10 @@ fn shape_bundle(
     let half = Vec3::from(shape.half);
     (
         FarGroup,
-        GardenDecoration(format!("far {number}")),
+        GardenDecoration(
+            #[cfg(test)]
+            format!("far {_number}"),
+        ),
         HeldForFirstPicture,
         Mesh3d(mesh.clone()),
         MeshMaterial3d(material.clone()),
