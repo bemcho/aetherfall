@@ -269,15 +269,36 @@ fn scattered_bytes(bytes: impl Iterator<Item = u8>) -> usize {
 
 /// How far each lamp burns at `hour` of `night`, from 0 to 1, by [`Lamp::index`].
 pub(super) fn shares(hour: Hour, night: Night) -> [f32; LAMPS] {
-    let mut shares = evening_shares(hour);
-    for (lamp, span) in wakings(night) {
-        let share = &mut shares[lamp.index()];
-        *share = share.max(span.share(hour));
+    NightPlan::new(night).shares(hour)
+}
+
+/// The draws for this night are independent of the hour the panes currently show.
+pub(super) struct NightPlan {
+    pub(super) night: Night,
+    wakings: Vec<(Lamp, Span)>,
+    wall: Vec<(usize, Span)>,
+}
+
+impl NightPlan {
+    pub(super) fn new(night: Night) -> Self {
+        Self {
+            night,
+            wakings: wakings(night),
+            wall: round_wall::burning(night),
+        }
     }
-    for (window, span) in round_wall::burning(night) {
-        shares[HOUSE_LAMPS + window] = span.share(hour);
+
+    pub(super) fn shares(&self, hour: Hour) -> [f32; LAMPS] {
+        let mut shares = evening_shares(hour);
+        for &(lamp, span) in &self.wakings {
+            let share = &mut shares[lamp.index()];
+            *share = share.max(span.share(hour));
+        }
+        for &(window, span) in &self.wall {
+            shares[HOUSE_LAMPS + window] = span.share(hour);
+        }
+        shares
     }
-    shares
 }
 
 /// The lamps that wake late in `night`, and when they burn then. They come at no fixed beat,

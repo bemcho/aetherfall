@@ -348,6 +348,7 @@ fn a_clock_that_stands_writes_no_material() {
     let (mut app, _) = home_with_a_pane(&scratch);
     stand_the_clock_at(&mut app, EVENING);
     app.update();
+    let shown_at = app.world().resource_ref::<ShownHour>().last_changed();
     let mut cursor = app
         .world()
         .resource::<Messages<AssetEvent<PaneMaterial>>>()
@@ -362,9 +363,17 @@ fn a_clock_that_stands_writes_no_material() {
     };
 
     assert_eq!((0..5).map(|_| writes(&mut app)).sum::<usize>(), 0);
+    assert_eq!(
+        app.world().resource_ref::<ShownHour>().last_changed(),
+        shown_at
+    );
 
     stand_the_clock_at(&mut app, NOON);
     assert!(writes(&mut app) > 0, "a new hour is written");
+    assert_ne!(
+        app.world().resource_ref::<ShownHour>().last_changed(),
+        shown_at
+    );
 }
 
 #[test]

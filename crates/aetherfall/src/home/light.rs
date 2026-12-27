@@ -66,6 +66,11 @@ pub(super) fn daylight_fraction(daylight_pm: u32) -> f32 {
     (daylight_pm - NIGHT_PM) as f32 / (DAY_PM - NIGHT_PM) as f32
 }
 
+/// 0 by day and 1 at night, by the Home clock.
+pub(super) fn darkness(game: &HomeGame) -> f32 {
+    1.0 - daylight_fraction(daylight_pm(tick_of_day(game.sim.tick())))
+}
+
 /// Per-mille daylight for a tick within one day, as returned by `tick_of_day`.
 pub fn daylight_pm(tick_of_day: HomeTick) -> u32 {
     if tick_of_day < DAWN_TICKS {

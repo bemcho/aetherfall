@@ -1397,13 +1397,6 @@ meets none of these cases.
 - **Found:** 22/12/2026, task `city-r8-pin` (read only).
 - **Suggested fix:** Subtract the stranded pipelines there too.
 
-## `darkness(&HomeGame)` is written twice
-
-- **What and how it shows:** The same function stands in the metals and in the hall windows.
-- **Where:** `crates/aetherfall/src/home/art/metal.rs` and `hall_lights.rs` beside it.
-- **Found:** 22/12/2026, task `city-r8-pin`.
-- **Suggested fix:** One function in `crates/aetherfall/src/home/light.rs`.
-
 ## No walk pictures the hall windows by day, dusk and night
 
 - **What and how it shows:** No walk aims at the engine halls' windows at those hours or reads the
