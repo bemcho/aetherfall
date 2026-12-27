@@ -60,7 +60,7 @@ tag, size, steps = options["-t"], options["-S"], options["-i"].split()
 game = args[args.index("--") + 1:]
 assert options["-r"] == "Home shown after"
 save = Path(game[game.index("--home-save") + 1])
-assert game == ["--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound", "--no-sky", "--home", "--continue", "--home-save", str(save), "--speed", "4"]
+assert game == ["--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound", "--still-people", "--no-sky", "--home", "--continue", "--home-save", str(save), "--speed", "4"]
 out = Path(options["-c"]) / f"target/playtest/walk-{tag}"
 assert save.read_text() == "state: ( tick: 1800, )"
 (out / "steps.json").write_text(json.dumps(steps))
