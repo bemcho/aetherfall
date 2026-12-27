@@ -442,7 +442,7 @@ impl Streets {
         (1.0 - outside_m / KERB_RUN_M).clamp(0.0, 1.0)
     }
 
-    /// The best ways from the node `from` to every node, when each lane costs `cost`.
+    /// The best ways from `from` when each lane has a nonnegative `cost`.
     pub fn ways_from(&self, from: usize, cost: impl Fn(usize) -> f32) -> Ways {
         let mut ways = Ways {
             cost: vec![f32::INFINITY; self.nodes.len()],
@@ -458,6 +458,11 @@ impl Streets {
                 let Some(other) = lane.beyond(node) else {
                     continue;
                 };
+                // A return along this lane cannot improve the cheaper end. In particular
+                // there is no need to measure the whole lane again from the other end.
+                if ways.cost[other] <= ways.cost[node] {
+                    continue;
+                }
                 let total = ways.cost[node] + cost(index);
                 if total < ways.cost[other] {
                     ways.cost[other] = total;
@@ -1009,6 +1014,22 @@ mod tests {
         lane_between(&streets, [0.0, 270.0], [-6.5, 270.0]);
         lane_between(&streets, [150.0, 320.0], [150.0, 308.5]);
         lane_between(&streets, [0.0, 100.0], [8.0, 100.0]);
+    }
+
+    #[test]
+    fn a_route_search_measures_each_lane_at_most_once() {
+        let streets = streets();
+        let measured = vec![std::cell::Cell::new(false); streets.lanes.len()];
+        let ways = streets.ways_from(0, |lane| {
+            assert!(!measured[lane].replace(true));
+            streets.lanes[lane].length_m()
+        });
+        assert!(
+            streets
+                .stops
+                .iter()
+                .all(|stop| ways.cost[stop.node].is_finite())
+        );
     }
 
     #[test]
