@@ -1,4 +1,5 @@
-//! The lamps of the Weigh House. Its model has some sixty; the ones nearest to the walker give light.
+//! The lamps of the Weigh House, in its lobby and around its great hall. The ones nearest to the
+//! walker give light.
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -26,9 +27,8 @@ struct Lamp {
 #[derive(Deserialize)]
 struct Places {
     pendants: Vec<Vec3>,
-    /// On the half landings, each the only lamp over the two flights beside it.
-    stair_lamps: Vec<Vec3>,
-    wall_lamps: Vec<Vec3>,
+    /// On the wall of the great hall.
+    hall_lamps: Vec<Vec3>,
 }
 
 #[derive(Resource)]
@@ -43,17 +43,12 @@ impl Lamps {
             lumens: 1_200_000.,
             range_m: 34.,
         });
-        let stair_lamps = places.stair_lamps.into_iter().map(|place| Lamp {
-            place,
-            lumens: 700_000.,
-            range_m: 26.,
-        });
-        let wall_lamps = places.wall_lamps.into_iter().map(|place| Lamp {
+        let hall_lamps = places.hall_lamps.into_iter().map(|place| Lamp {
             place,
             lumens: 250_000.,
             range_m: 18.,
         });
-        Self(pendants.chain(stair_lamps).chain(wall_lamps).collect())
+        Self(pendants.chain(hall_lamps).collect())
     }
 
     /// The lamps nearest to `feet` with their share of light. The first one that finds no light has
@@ -151,8 +146,8 @@ mod tests {
     fn a_light_changes_its_lamp_only_when_it_is_out() {
         let lamps = Lamps::of_the_house();
         let mut before: Vec<_> = lamps.nearest(Vec3::new(2., 57., -12.)).collect();
-        // Along the hall and up the first gallery, a tenth of a metre at a time.
-        for step in 1..500 {
+        // From the lobby across the great hall, a tenth of a unit at a time.
+        for step in 1..1300 {
             let feet = Vec3::new(2., 57., -12. - 0.1 * step as f32);
             let now: Vec<_> = lamps.nearest(feet).collect();
             for (lamp, share) in &before {
@@ -165,9 +160,20 @@ mod tests {
     }
 
     #[test]
-    fn somebody_in_a_passage_has_a_burning_lamp_near() {
+    fn past_the_lobby_every_lamp_hangs_on_the_great_halls_wall() {
         let lamps = Lamps::of_the_house();
-        let feet = Vec3::new(1.6, 99.6, -60.);
+        let middle = Vec2::new(1.6, -108.);
+        let beyond = lamps.0.iter().filter(|lamp| lamp.place.z < -35.);
+        assert_eq!(beyond.clone().count(), 20);
+        for lamp in beyond {
+            assert!(lamp.place.xz().distance(middle) < 39., "{lamp:?}");
+        }
+    }
+
+    #[test]
+    fn somebody_by_the_halls_wall_has_a_burning_lamp_near() {
+        let lamps = Lamps::of_the_house();
+        let feet = Vec3::new(7.2, 57., -141.);
         let (lamp, share) = lamps.nearest(feet).next().unwrap();
         assert!(lamp.place.distance(feet) < 12. && share == 1.);
     }
