@@ -155,10 +155,7 @@ pub(super) fn add(app: &mut App) {
 }
 
 fn find_the_panes(
-    arrived: Query<
-        (Entity, &GltfMaterialName, &MeshMaterial3d<StandardMaterial>),
-        Added<MeshMaterial3d<StandardMaterial>>,
-    >,
+    arrived: Query<(Entity, &GltfMaterialName, &MeshMaterial3d<StandardMaterial>), Added<Mesh3d>>,
     parents: Query<&ChildOf>,
     models: Query<(), With<HouseModel>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -276,6 +273,7 @@ mod tests {
             .resource_mut::<Assets<StandardMaterial>>()
             .add(StandardMaterial::default());
         app.world_mut().spawn((
+            Mesh3d::default(),
             GltfMaterialName(name.to_owned()),
             MeshMaterial3d(material.clone()),
             ChildOf(model),
