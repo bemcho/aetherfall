@@ -69,8 +69,8 @@ bench_hall_1 588 386 -141 279
 bench_hall_2 596 344 -263 235
 covenant_lamp 723 360 -34 244
 tally_wall 630 324 -62 141
-plot_2 557 259 -309 -228
-plot_1 640 347 -309 -270
+plot_2 577 256 -251 -241
+plot_1 619 360 -309 -241
 weigh_house 763 403 9 -108
 vault 709 342 203 -175
 watch_stair 718 336 420 -240

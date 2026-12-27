@@ -1,11 +1,11 @@
 """Each Plot name points at the middle of its own court, and the shared camera and chip model.
 
-The two free courts in the north-west are 56 x 40 m, east -337 to -281, south -290 to -250 and
--248 to -208, 1.6 m over the city root. Since the label fan (design 2026-12-21-city-label-fan) a
+The two free courts in the north-west are 56 x 40 m each and stand side by side since R13: south
+-261 to -221, east -337 to -281 and -279 to -223, 1.6 m over the city root. Since the label fan (design 2026-12-21-city-label-fan) a
 name no longer stands level with its court: `data/home/city_names.ron` gives one point per name,
 the court's middle for a Plot, and `label_fan.rs` moves the chip off the other names and the HUD
 with a line back to that point. So the row must point at its own court, and the point must land
-on that court's rows of the picture, not the other court's.
+on that court in the picture, not on the other one.
 
 The camera and chip model here is shared with test_city_label_distribution.py. This file's
 fixture uses a nominal opening focus (0, 1600, 200) rather than the installed street height
@@ -32,8 +32,8 @@ CHIP_HEIGHT_PX = CHIP_TEXT_PX * 1.2 + 2 * 4 + 2 * CHIP_BORDER_PX
 CHIP_SIDES_PX = 2 * 10 + 2 * CHIP_BORDER_PX
 COURT_GROUND_M = 1.6
 COURTS_M = {  # east0, east1, south0, south1
-    "places.plot_1": (-337.0, -281.0, -290.0, -250.0),
-    "places.plot_2": (-337.0, -281.0, -248.0, -208.0),
+    "places.plot_1": (-337.0, -281.0, -261.0, -221.0),
+    "places.plot_2": (-279.0, -223.0, -261.0, -221.0),
 }
 
 
@@ -108,10 +108,12 @@ def game_anchor_gap_px():
     return float(re.search(r"const ANCHOR_GAP_PX: f32 = ([\d.]+);", widgets).group(1))
 
 
-def court_rows_px(project, text):
-    east0, east1, south0, south1 = COURTS_M[text]
-    ys = [project(e, CITY_ROOT_M + COURT_GROUND_M, s)[1] for e in (east0, east1) for s in (south0, south1)]
-    return min(ys), max(ys)
+def court_box_px(project, court_m):
+    """The court's columns and rows in the picture: left, right, top, bottom."""
+    east0, east1, south0, south1 = court_m
+    corners = [project(e, CITY_ROOT_M + COURT_GROUND_M, s)[:2] for e in (east0, east1) for s in (south0, south1)]
+    xs, ys = zip(*corners)
+    return min(xs), max(xs), min(ys), max(ys)
 
 
 class PlotNamesPointAtTheirCourts(unittest.TestCase):
@@ -119,11 +121,12 @@ class PlotNamesPointAtTheirCourts(unittest.TestCase):
         self.project = opening_camera()
 
     def test_the_model_reproduces_the_measured_court_rows(self):
-        # Reviewer's projection of review 2: court 1 at y 56-76, court 2 at y 77-98.
-        for text, (top, bottom) in (("places.plot_1", (56, 76)), ("places.plot_2", (77, 98))):
-            rows = court_rows_px(self.project, text)
-            self.assertAlmostEqual(rows[0], top, delta=1.5, msg=text)
-            self.assertAlmostEqual(rows[1], bottom, delta=1.5, msg=text)
+        # Reviewer's projection of review 2, of the courts as they stood until R12: rows 56-76 and 77-98.
+        for court_m, (top, bottom) in (((-337.0, -281.0, -290.0, -250.0), (56, 76)),
+                                       ((-337.0, -281.0, -248.0, -208.0), (77, 98))):
+            _, _, *rows = court_box_px(self.project, court_m)
+            self.assertAlmostEqual(rows[0], top, delta=1.5, msg=str(court_m))
+            self.assertAlmostEqual(rows[1], bottom, delta=1.5, msg=str(court_m))
 
     def test_the_model_reproduces_the_chip_measured_in_the_failed_picture(self):
         # Verify 0fe93fa7: Plot 2's chip, border included, x 339-396, rows 77-102, standing on
@@ -144,14 +147,16 @@ class PlotNamesPointAtTheirCourts(unittest.TestCase):
                 text,
             )
 
-    def test_each_plot_point_lands_on_its_own_courts_rows_and_not_the_others(self):
+    def test_each_plot_point_lands_on_its_own_court_and_not_on_the_other(self):
         anchors = plot_anchors_m(current_ron())
-        other = {"places.plot_1": "places.plot_2", "places.plot_2": "places.plot_1"}
         for text, anchor in anchors.items():
-            y = self.project(*anchor)[1]
-            own, foreign = court_rows_px(self.project, text), court_rows_px(self.project, other[text])
-            self.assertTrue(own[0] <= y <= own[1], (text, y, own))
-            self.assertFalse(foreign[0] < y < foreign[1], (text, y, foreign))
+            x, y = self.project(*anchor)[:2]
+            under = set()
+            for court, court_m in COURTS_M.items():
+                left, right, top, bottom = court_box_px(self.project, court_m)
+                if left <= x <= right and top <= y <= bottom:
+                    under.add(court)
+            self.assertEqual(under, {text}, (x, y))
 
     def test_the_rows_carry_no_clearance_or_face_offsets(self):
         rows = "\n".join(
