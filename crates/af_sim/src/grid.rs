@@ -264,23 +264,94 @@ fn snap_start(count: u16, pos: Len, size: u16) -> i64 {
 }
 
 pub fn nearest_free(grid: &Grid, around: Cell) -> Option<Cell> {
-    let mut best = None;
-    for row in 0..grid.rows {
-        for col in 0..grid.cols {
-            let cell = Cell { col, row };
-            if !grid.walkable(cell) || grid.resting(cell).is_some() {
-                continue;
-            }
+    nearest_cell(grid, around, grid.centre(around), |cell| {
+        grid.resting(cell).is_none()
+    })
+}
 
-            let dc = i64::from(col) - i64::from(around.col);
-            let dr = i64::from(row) - i64::from(around.row);
-            let key = (dc * dc + dr * dr, grid.index(cell));
-            if best.is_none_or(|(best_key, _)| key < best_key) {
-                best = Some((key, cell));
+/// The cell under a point on the grid, or the nearest walkable alternative.
+/// Resting squads do not affect this terrain-only query.
+pub fn nearest_walkable(grid: &Grid, at: Pos2) -> Option<Cell> {
+    nearest_cell(grid, grid.cell_at(at)?, at, |_| true)
+}
+
+/// Search progressively wider squares. Beyond a square of radius r the nearest
+/// cell centre is at least r + 1/2 cells away, even if `at` is on a cell edge.
+/// A corner of the current square can be farther than the next square's side.
+fn nearest_cell(
+    grid: &Grid,
+    under: Cell,
+    at: Pos2,
+    allowed: impl Fn(Cell) -> bool,
+) -> Option<Cell> {
+    if grid.walkable(under) && allowed(under) {
+        return Some(under);
+    }
+    let last_col = grid.cols.checked_sub(1)?;
+    let last_row = grid.rows.checked_sub(1)?;
+    let col = under.col.min(last_col);
+    let row = under.row.min(last_row);
+    let mut radius = 1_u16;
+    loop {
+        let west = col.saturating_sub(radius);
+        let east = col.saturating_add(radius).min(last_col);
+        let north = row.saturating_sub(radius);
+        let south = row.saturating_add(radius).min(last_row);
+        let mut best = None;
+        for row in north..=south {
+            for col in west..=east {
+                let cell = Cell { col, row };
+                if grid.walkable(cell) && allowed(cell) {
+                    let key = (grid.centre(cell).dist2(at), grid.index(cell));
+                    if best.is_none_or(|(held, _)| key < held) {
+                        best = Some((key, cell));
+                    }
+                }
             }
         }
+        let covers_grid = west == 0 && north == 0 && east == last_col && south == last_row;
+        let outside = Len::from(radius) * CELL_LEN + CELL_LEN / 2;
+        if covers_grid || best.is_some_and(|((d2, _), _)| d2 < outside * outside) {
+            return best.map(|(_, cell)| cell);
+        }
+        radius = radius.saturating_mul(2);
     }
-    best.map(|(_, cell)| cell)
+}
+
+/// Validation only needs to know whether a route exists. Try a walk of cardinal
+/// steps towards the goal without building a path. A detour still asks A*.
+/// Actual movement always uses A* with its costs and cell-index tie breaks.
+pub(crate) fn reachable(grid: &Grid, from: Cell, to: Cell) -> bool {
+    if !grid.contains(from) || !grid.walkable(to) {
+        return false;
+    }
+    let mut cell = from;
+    while cell != to {
+        if cell.col != to.col {
+            let col = if cell.col < to.col {
+                cell.col + 1
+            } else {
+                cell.col - 1
+            };
+            if grid.walkable(Cell { col, ..cell }) {
+                cell.col = col;
+                continue;
+            }
+        }
+        if cell.row != to.row {
+            let row = if cell.row < to.row {
+                cell.row + 1
+            } else {
+                cell.row - 1
+            };
+            if grid.walkable(Cell { row, ..cell }) {
+                cell.row = row;
+                continue;
+            }
+        }
+        return astar(grid, from, to).is_some();
+    }
+    true
 }
 
 /// Returns the cells to enter through the goal, starting after the origin.
@@ -634,6 +705,83 @@ mod tests {
         let mut full = Grid::new(1, 1);
         full.set_resting(c(0, 0), Some(SquadId(1)));
         assert_eq!(nearest_free(&full, c(0, 0)), None);
+    }
+
+    #[test]
+    fn route_validation_matches_astar_for_every_three_by_three_blocking_pattern() {
+        let cells = (0..3).flat_map(|row| (0..3).map(move |col| c(col, row)));
+        for mask in 0..512_u16 {
+            let mut grid = Grid::new(3, 3);
+            for (index, cell) in cells.clone().enumerate() {
+                let area = rect(cell.col, cell.row, 1, 1);
+                grid.set_blocked(area, mask & (1 << index) != 0);
+                grid.set_slow(area, index % 2 == 0);
+            }
+            for from in cells.clone() {
+                for to in cells.clone() {
+                    assert_eq!(
+                        reachable(&grid, from, to),
+                        astar(&grid, from, to).is_some(),
+                        "mask {mask}, {from:?} to {to:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn expanding_squares_match_full_scans_for_free_and_walkable_cells() {
+        let mut grid = Grid::new(13, 9);
+        grid.set_blocked(rect(2, 1, 8, 7), true);
+        grid.set_removed(rect(10, 4, 3, 3));
+        grid.set_resting(c(1, 3), Some(SquadId(1)));
+        grid.set_resting(c(6, 8), Some(SquadId(2)));
+        let nearest = |point: Pos2, free: bool| {
+            (0..grid.rows())
+                .flat_map(|row| (0..grid.cols()).map(move |col| c(col, row)))
+                .filter(|&cell| grid.walkable(cell) && (!free || grid.resting(cell).is_none()))
+                .min_by_key(|&cell| (grid.centre(cell).dist2(point), grid.index(cell)))
+        };
+        for row in 0..=grid.rows() {
+            for col in 0..=grid.cols() {
+                let cell = c(col, row);
+                let centre = grid.centre(cell);
+                assert_eq!(nearest_free(&grid, cell), nearest(centre, true));
+                for dx in [-CELL_LEN / 2, -1, 0, CELL_LEN / 2] {
+                    for dy in [-CELL_LEN / 2, 0, 1, CELL_LEN / 2] {
+                        let at = Pos2 {
+                            x: centre.x + dx,
+                            y: centre.y + dy,
+                        };
+                        let expected = grid.cell_at(at).and_then(|under| {
+                            grid.walkable(under)
+                                .then_some(under)
+                                .or_else(|| nearest(at, false))
+                        });
+                        assert_eq!(nearest_walkable(&grid, at), expected, "{at:?}");
+                    }
+                }
+            }
+        }
+        let outside = c(u16::MAX, u16::MAX);
+        assert_eq!(
+            nearest_free(&grid, outside),
+            nearest(grid.centre(outside), true)
+        );
+        assert_eq!(nearest_free(&Grid::new(0, 0), c(0, 0)), None);
+    }
+
+    #[test]
+    fn a_single_occupied_cell_only_checks_the_neighbourhood() {
+        let grid = Grid::new(130, 130);
+        let under = c(64, 64);
+        let calls = std::cell::Cell::new(0);
+        let found = nearest_cell(&grid, under, grid.centre(under), |cell| {
+            calls.set(calls.get() + 1);
+            cell != under
+        });
+        assert_eq!(found, Some(c(64, 63)));
+        assert!(calls.get() <= 10);
     }
 
     #[test]

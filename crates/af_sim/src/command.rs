@@ -107,9 +107,7 @@ fn check_squads(state: &MatchState, seat: Seat, squads: &[SquadId]) -> Result<()
 }
 
 fn check_route(state: &MatchState, squads: &[SquadId], to: Dest) -> Result<(), Refusal> {
-    let unreachable = squads
-        .iter()
-        .any(|&id| movement::plan(state, id, to).is_none());
+    let unreachable = squads.iter().any(|&id| !movement::can_reach(state, id, to));
     if unreachable {
         return Err(Refusal::Unreachable);
     }
