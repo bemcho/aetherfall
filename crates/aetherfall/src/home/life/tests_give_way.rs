@@ -356,7 +356,7 @@ impl Pass<'_> {
     }
 
     /// The party from its left to its right as it comes up to the player.
-    fn from_the_left(&self) -> Vec<&Watched> {
+    fn left_to_right(&self) -> Vec<&Watched> {
         let coming = self.pictures.start;
         let [ahead_east, ahead_south] = self.party[0].seen[coming].facing;
         let right_m = |one: &Watched| {
@@ -370,7 +370,7 @@ impl Pass<'_> {
 
     /// The least largest shift with which the party goes by.
     fn way_round(&self, means: Means) -> Result<u16, Hindrance> {
-        let party = self.from_the_left();
+        let party = self.left_to_right();
         (0..=party.len())
             .filter(|&cut| means.parts || cut == 0 || cut == party.len())
             .map(|cut| {
