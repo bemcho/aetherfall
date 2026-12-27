@@ -1492,12 +1492,18 @@ const R10_FOLDER: &str = "release-2c4e6706-r10/city";
 const R10_PLACEMENT_PIN: &str = "32b2bc2bbbdeac680dd4b5d2399851604abf190e02bdfe08a2ee8ba807b80244";
 const R10_REGISTER_PIN: &str = "e06948a85fa4eed3404a6fbe8a2407154a1a8913e667b0a78b846a0ae73a0b2c";
 const R10_TABLE_PIN: &str = "5a5a67acad06560eed893ff22d9055d8636226c9c66f99828a5afdb870accecf";
-/// The release before, R11: its folder, placement, register and table, which R12 must not stand
-/// for. Its floor is R12's too.
+/// The next release, R11: its folder, placement, register and table, which R13 must not stand for.
 const R11_FOLDER: &str = "release-2c4e6706-r11/city";
 const R11_PLACEMENT_PIN: &str = "e842dfea72461a79a60d1987a3f71b30e27078f7590301acb0a2a74083d82a76";
 const R11_REGISTER_PIN: &str = "58259e1f71a13ccfcbd79d6441222b4de651d4f17bc1b70eb9c93f172713596d";
 const R11_TABLE_PIN: &str = "edbefa09214dc6404f61066fc49d3fb6ff1218a3838d04d973f63b2c5b3f7093";
+/// The release before, R12: its folder, placement, register, table and floor, which R13 must not
+/// stand for.
+const R12_FOLDER: &str = "release-2c4e6706-r12/city";
+const R12_PLACEMENT_PIN: &str = "2ddffaf5b7d5622f618cc5a8de895d5dd84c6b1b83f970927764550da6dfb58f";
+const R12_REGISTER_PIN: &str = "c79c30cd0059b09fac82ad29bc3a68d64383753a103cd636d7ae91ff28fd5574";
+const R12_TABLE_PIN: &str = "b34d25700c6b61998acc76740dbf7d24b231f8ea67093bab2f2e4aa8de76a7d7";
+const R12_HEIGHTS_PIN: &str = "9c9e82f7c53e113a714d51e49fbf792aacc246042755d293ee56c1644c67f6a6";
 
 #[test]
 fn the_installed_release_is_compressed_r13_in_its_own_folder_with_one_flow_pin() {
@@ -1598,6 +1604,11 @@ fn compressed_r13_never_stands_for_the_original_its_png_source_a_retired_release
     assert_ne!(INSTALLED.art.placement_pin, R11_PLACEMENT_PIN);
     assert_ne!(INSTALLED.art.register_pin, R11_REGISTER_PIN);
     assert_ne!(INSTALLED.table_pin, R11_TABLE_PIN);
+    assert_ne!(INSTALLED.folder_in_data, R12_FOLDER);
+    assert_ne!(INSTALLED.art.placement_pin, R12_PLACEMENT_PIN);
+    assert_ne!(INSTALLED.art.register_pin, R12_REGISTER_PIN);
+    assert_ne!(INSTALLED.table_pin, R12_TABLE_PIN);
+    assert_ne!(INSTALLED.heights_pin, R12_HEIGHTS_PIN);
     assert_ne!(
         INSTALLED.art.placement_pin,
         "51e4bd7815ca056a58159a32fd597850a29e6a9fdc678ca3416ee07ce239ff32"
