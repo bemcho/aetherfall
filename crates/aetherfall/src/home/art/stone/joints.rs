@@ -46,7 +46,11 @@ pub(super) const SHADER: Handle<Shader> = uuid_handle!("0da04b02-b3a5-4d3b-a302-
 pub(super) const IMPORT: &str = "aetherfall::joint_depth";
 /// The path that gives the shader that import.
 const SHADER_PATH: &str = "embedded://aetherfall/joint_depth.wesl";
-pub(super) const SOURCE: &str = include_str!("../../../../../../assets/shaders/joint_depth.wesl");
+pub(super) const SOURCE: &str = concat!(
+    include_str!("../../../../../../assets/shaders/joint_depth.wesl"),
+    // It asks which light is the sun.
+    include_str!("../../../../../../assets/shaders/suns.wesl"),
+);
 /// Set on the pipelines that draw the joints deep.
 pub(super) const DEPTH_DEF: &str = "JOINT_DEPTH";
 /// Set beside it for a [`JointSheet::TwelveMetres`].

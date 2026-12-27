@@ -42,6 +42,9 @@ import bevy_pbr::render::{
 // defines SUN_RECORDED.
 @if(!PREPASS_PIPELINE && SUN_RECORDED && STANDARD_MATERIAL_DIFFUSE_TRANSMISSION)
 import bevy_pbr::render::shadows::set_leaf_in_the_mean_pose;
+// Not Bevy's own either, and there only with PEOPLE_SUN.
+@if(!PREPASS_PIPELINE && PEOPLE_SUN)
+import bevy_pbr::render::shadows::is_the_sun;
 @if(!PREPASS_PIPELINE) import bevy_pbr::decal::clustered::apply_decals;
 @if(!PREPASS_PIPELINE && VISIBILITY_RANGE_DITHER)
 import bevy_pbr::render::pbr_functions::visibility_range_dither;
@@ -563,6 +566,10 @@ fn own_shade(in: PlantVertexOutput) -> f32 {
     let lights = &view_bindings::lights;
     for (var i = 0u; i < (*lights).n_directional_lights; i += 1u) {
         let light = &(*lights).directional_lights[i];
+        @if(PEOPLE_SUN)
+        if !is_the_sun((*light).color.rgb) {
+            continue;
+        }
         if ((*light).flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u {
             let to_sun = in_model_units((*light).direction_to_light, in.instance_index);
             let way = way_through_crown(in.in_crown, in.crown_radii, to_sun);

@@ -471,10 +471,15 @@ fn todays_cascades(first_bound_m: f32) -> CascadeShadowConfig {
 /// across, and snaps the map to that grid. The grid holds while the bounds do; a bound that followed
 /// the zoom smoothly would lay a new grid in almost every frame.
 fn first_bound_m(eye_m: f32) -> f32 {
-    let steps = ((FIRST_BOUND_PER_EYE_M * eye_m).log2() * BOUND_STEPS_PER_OCTAVE).round();
-    (steps / BOUND_STEPS_PER_OCTAVE)
-        .exp2()
+    in_bound_steps(FIRST_BOUND_PER_EYE_M * eye_m)
         .clamp(NEAREST_FIRST_BOUND_M, FARTHEST_FIRST_BOUND_M)
+}
+
+/// `bound_m` moved to the nearest eighth of an octave, so that a map's grid holds while the eye
+/// moves a little.
+pub(super) fn in_bound_steps(bound_m: f32) -> f32 {
+    let steps = (bound_m.log2() * BOUND_STEPS_PER_OCTAVE).round();
+    (steps / BOUND_STEPS_PER_OCTAVE).exp2()
 }
 
 /// The sun Home spawns, unchanged but for its shadows.

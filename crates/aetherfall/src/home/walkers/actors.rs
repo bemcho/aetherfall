@@ -12,7 +12,6 @@ use bevy::{
     },
     ecs::{query::QueryData, system::SystemParam},
     gltf::Gltf,
-    light::NotShadowCaster,
     mesh::skinning::SkinnedMesh,
     pbr::SpecializedMaterialPipelineCache,
     prelude::*,
@@ -33,6 +32,7 @@ use super::{
         Walker,
     },
 };
+use crate::home::people_shadow::ThrowsPeopleShadow;
 
 /// Room for all the city's residents and their dogs, so that nobody close by stays a simple figure.
 const MAX_RIGS: usize = 80;
@@ -564,7 +564,7 @@ impl Instances<'_, '_> {
                 skinned.push(entity);
                 commands
                     .entity(entity)
-                    .insert((Pickable::IGNORE, NotShadowCaster));
+                    .insert((Pickable::IGNORE, ThrowsPeopleShadow));
             }
         }
         if skinned.is_empty() || rig.player.is_none() {
@@ -744,6 +744,7 @@ mod tests {
     use crate::home::{
         crowd::Route,
         layout::{TableLayout, builtin_table},
+        people_shadow::assert_throws_a_peoples_shadow,
     };
 
     /// Someone in the figure numbered `figure`.
@@ -1102,7 +1103,15 @@ mod tests {
             let is_ready = matches!(file, File::Ready(_));
             assert!(is_ready, "{} cannot be drawn", figure.file);
         }
-        assert_eq!(world.query::<&SkinnedMesh>().iter(world).count(), 3);
+        // One skin each of a near grown-up, child and dog.
+        let skins: Vec<_> = world
+            .query_filtered::<Entity, With<SkinnedMesh>>()
+            .iter(world)
+            .collect();
+        assert_eq!(skins.len(), 3);
+        for skin in skins {
+            assert_throws_a_peoples_shadow(world, skin);
+        }
         // Scene readiness, and even a partial set of compiled pipelines,
         // are insufficient. Hold back the dog's final mesh for one frame.
         let dog = world
