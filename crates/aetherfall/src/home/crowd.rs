@@ -821,12 +821,30 @@ impl Route {
         let along_m = along_m.clamp(0.0, self.length_m());
         let inner_points = &self.reached_m[1..self.headings.len()];
         let leg = inner_points.partition_point(|&reached_m| reached_m <= along_m);
-        let [from, to] = [leg, leg + 1].map(|index| {
-            [0, 1].map(|axis| self.points[index][axis] + self.rights[index][axis] * right_m)
-        });
+        let [from, to] = [leg, leg + 1].map(|index| self.file_point(index, right_m));
         let leg_m = self.reached_m[leg + 1] - self.reached_m[leg];
         let walked = (along_m - self.reached_m[leg]) / leg_m;
         (between(from, to, walked), self.headings[leg])
+    }
+
+    /// The corners of the file `right_m` to the right strictly between `from_m` and `to_m` along
+    /// the route, each with how far along the route it is.
+    pub fn corners(
+        &self,
+        right_m: f32,
+        [from_m, to_m]: [f32; 2],
+    ) -> impl Iterator<Item = (f32, Point)> + '_ {
+        let is_between = move |reached_m: f32| {
+            from_m + SAME_POINT_M < reached_m && reached_m < to_m - SAME_POINT_M
+        };
+        (1..self.headings.len())
+            .filter(move |&index| is_between(self.reached_m[index]))
+            .map(move |index| (self.reached_m[index], self.file_point(index, right_m)))
+    }
+
+    /// Where the file `right_m` to the right passes the route's point numbered `index`.
+    fn file_point(&self, index: usize, right_m: f32) -> Point {
+        [0, 1].map(|axis| self.points[index][axis] + self.rights[index][axis] * right_m)
     }
 }
 

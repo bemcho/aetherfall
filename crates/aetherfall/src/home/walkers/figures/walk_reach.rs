@@ -1,4 +1,6 @@
-//! How far to a side a model's skin reaches in its walk, measured from the model file itself.
+//! Where a model's joints and skin are as its clips pose them, measured from the model file itself.
+
+use std::collections::BTreeMap;
 
 use bevy::{
     gltf::gltf::{self, animation::util::ReadOutputs},
@@ -8,38 +10,36 @@ use bevy::{
 /// The widest reach from the middle line at any key of the `Walk` clip. The models face along Z,
 /// so X is to their side.
 pub(super) fn walking_reach_m(file: &str) -> f32 {
-    let path = format!(
-        "{}/../../assets/models/residents/{file}.glb",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let glb = std::fs::read(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
-    let model = gltf::Gltf::from_slice(&glb).unwrap_or_else(|error| panic!("{path}: {error}"));
-    let blob = model.blob.as_deref().expect("a GLB carries its own data");
-    let walk = model
-        .animations()
-        .find(|clip| clip.name() == Some("Walk"))
-        .expect("a walk clip");
-    key_times_s(&walk, blob)
+    let skeleton = Skeleton::open(file);
+    skeleton
+        .key_times_s("Walk")
         .into_iter()
-        .map(|at_s| widest_m(&model, blob, &poses(&model, &walk, blob, at_s)))
+        .map(|at_s| skeleton.widest_m(&skeleton.locals("Walk", at_s)))
         .fold(0.0, f32::max)
 }
 
-fn key_times_s(clip: &gltf::Animation, blob: &[u8]) -> Vec<f32> {
-    let mut times: Vec<f32> = clip
-        .channels()
-        .flat_map(|channel| {
-            let reader = channel.reader(|buffer| (buffer.index() == 0).then_some(blob));
-            reader.read_inputs().expect("key times")
-        })
-        .collect();
-    times.sort_by(f32::total_cmp);
-    times.dedup();
-    times
+/// A shipped model and its clips, read once.
+pub(in crate::home::walkers) struct Skeleton {
+    model: gltf::Gltf,
+    clips: BTreeMap<String, Vec<Channel>>,
+}
+
+/// What one clip does to one part of one node's transform.
+struct Channel {
+    node: usize,
+    times_s: Vec<f32>,
+    keys: Keys,
+}
+
+enum Keys {
+    Translations(Vec<Vec3>),
+    Rotations(Vec<Quat>),
+    Scales(Vec<Vec3>),
 }
 
 /// A node's own transform, which a clip changes part by part.
-struct Local {
+#[derive(Clone, Copy)]
+pub(in crate::home::walkers) struct Local {
     translation: Vec3,
     rotation: Quat,
     scale: Vec3,
@@ -55,50 +55,183 @@ impl Local {
         }
     }
 
+    /// As Bevy mixes two clips: `share` of the way from this one to `other`.
+    pub(in crate::home::walkers) fn blended(&self, other: &Self, share: f32) -> Self {
+        Self {
+            translation: self.translation.lerp(other.translation, share),
+            rotation: self.rotation.slerp(other.rotation, share),
+            scale: self.scale.lerp(other.scale, share),
+        }
+    }
+
     fn matrix(&self) -> Mat4 {
         Mat4::from_scale_rotation_translation(self.scale, self.rotation, self.translation)
     }
 }
 
-/// Every node's place in the model at `at_s` of `clip`.
-fn poses(model: &gltf::Gltf, clip: &gltf::Animation, blob: &[u8], at_s: f32) -> Vec<Mat4> {
-    let mut locals: Vec<Local> = model.nodes().map(|node| Local::of(&node)).collect();
-    for channel in clip.channels() {
-        let reader = channel.reader(|buffer| (buffer.index() == 0).then_some(blob));
-        let times: Vec<f32> = reader.read_inputs().expect("key times").collect();
-        let local = &mut locals[channel.target().node().index()];
-        match reader.read_outputs().expect("key values") {
-            ReadOutputs::Translations(values) => {
-                let keys: Vec<Vec3> = values.map(Vec3::from_array).collect();
-                local.translation = sampled(&times, &keys, at_s, Vec3::lerp);
-            }
-            ReadOutputs::Rotations(values) => {
-                let keys: Vec<Quat> = values.into_f32().map(Quat::from_array).collect();
-                local.rotation = sampled(&times, &keys, at_s, Quat::slerp);
-            }
-            ReadOutputs::Scales(values) => {
-                let keys: Vec<Vec3> = values.map(Vec3::from_array).collect();
-                local.scale = sampled(&times, &keys, at_s, Vec3::lerp);
-            }
-            ReadOutputs::MorphTargetWeights(_) => {}
-        }
-    }
-
-    let mut poses = vec![Mat4::IDENTITY; locals.len()];
-    let mut open: Vec<(gltf::Node, Mat4)> = model
-        .scenes()
-        .flat_map(|scene| scene.nodes())
-        .map(|node| (node, Mat4::IDENTITY))
-        .collect();
-    while let Some((node, parent)) = open.pop() {
-        let pose = parent * locals[node.index()].matrix();
-        poses[node.index()] = pose;
-        open.extend(node.children().map(|child| (child, pose)));
-    }
-    poses
+fn channels(clip: &gltf::Animation, blob: &[u8]) -> Vec<Channel> {
+    clip.channels()
+        .filter_map(|channel| {
+            let reader = channel.reader(|buffer| (buffer.index() == 0).then_some(blob));
+            let times_s = reader.read_inputs().expect("key times").collect();
+            let keys = match reader.read_outputs().expect("key values") {
+                ReadOutputs::Translations(values) => {
+                    Keys::Translations(values.map(Vec3::from_array).collect())
+                }
+                ReadOutputs::Rotations(values) => {
+                    Keys::Rotations(values.into_f32().map(Quat::from_array).collect())
+                }
+                ReadOutputs::Scales(values) => Keys::Scales(values.map(Vec3::from_array).collect()),
+                ReadOutputs::MorphTargetWeights(_) => return None,
+            };
+            Some(Channel {
+                node: channel.target().node().index(),
+                times_s,
+                keys,
+            })
+        })
+        .collect()
 }
 
-/// The value between the two keys round `at_s`; the shipped walks are all linear.
+impl Skeleton {
+    pub(in crate::home::walkers) fn open(file: &str) -> Self {
+        let path = format!(
+            "{}/../../assets/models/residents/{file}.glb",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let glb = std::fs::read(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
+        let model = gltf::Gltf::from_slice(&glb).unwrap_or_else(|error| panic!("{path}: {error}"));
+        let blob = model.blob.as_deref().expect("a GLB carries its own data");
+        let clips = model
+            .animations()
+            .map(|clip| {
+                let name = clip.name().expect("a named clip").to_owned();
+                (name, channels(&clip, blob))
+            })
+            .collect();
+        Self { model, clips }
+    }
+
+    fn blob(&self) -> &[u8] {
+        self.model
+            .blob
+            .as_deref()
+            .expect("a GLB carries its own data")
+    }
+
+    fn clip(&self, name: &str) -> &[Channel] {
+        self.clips
+            .get(name)
+            .unwrap_or_else(|| panic!("no clip {name}"))
+    }
+
+    fn key_times_s(&self, clip: &str) -> Vec<f32> {
+        let channels = self.clip(clip).iter();
+        let mut times_s: Vec<f32> = channels
+            .flat_map(|channel| channel.times_s.iter().copied())
+            .collect();
+        times_s.sort_by(f32::total_cmp);
+        times_s.dedup();
+        times_s
+    }
+
+    /// Every node's own transform `at_s` of the clip named `clip`.
+    pub(in crate::home::walkers) fn locals(&self, clip: &str, at_s: f32) -> Vec<Local> {
+        let mut locals: Vec<Local> = self.model.nodes().map(|node| Local::of(&node)).collect();
+        for Channel {
+            node,
+            times_s,
+            keys,
+        } in self.clip(clip)
+        {
+            let local = &mut locals[*node];
+            match keys {
+                Keys::Translations(keys) => {
+                    local.translation = sampled(times_s, keys, at_s, Vec3::lerp);
+                }
+                Keys::Rotations(keys) => {
+                    local.rotation = sampled(times_s, keys, at_s, Quat::slerp);
+                }
+                Keys::Scales(keys) => local.scale = sampled(times_s, keys, at_s, Vec3::lerp),
+            }
+        }
+        locals
+    }
+
+    /// Every node's place in the model when the nodes stand as `locals` say.
+    fn poses(&self, locals: &[Local]) -> Vec<Mat4> {
+        let mut poses = vec![Mat4::IDENTITY; locals.len()];
+        let mut open: Vec<(gltf::Node, Mat4)> = self
+            .model
+            .scenes()
+            .flat_map(|scene| scene.nodes())
+            .map(|node| (node, Mat4::IDENTITY))
+            .collect();
+        while let Some((node, parent)) = open.pop() {
+            let pose = parent * locals[node.index()].matrix();
+            poses[node.index()] = pose;
+            open.extend(node.children().map(|child| (child, pose)));
+        }
+        poses
+    }
+
+    fn joint_nodes(&self) -> Vec<gltf::Node<'_>> {
+        let skin = self.model.skins().next().expect("a skin");
+        skin.joints().collect()
+    }
+
+    /// Where the joints are in the model when its nodes stand as `locals` say.
+    pub(in crate::home::walkers) fn joints_m(&self, locals: &[Local]) -> Vec<Vec3> {
+        let poses = self.poses(locals);
+        self.joint_nodes()
+            .into_iter()
+            .map(|joint| poses[joint.index()].w_axis.truncate())
+            .collect()
+    }
+
+    /// The place of the joint named `name` in `joints_m`.
+    pub(in crate::home::walkers) fn joint(&self, name: &str) -> usize {
+        self.joint_nodes()
+            .into_iter()
+            .position(|joint| joint.name() == Some(name))
+            .unwrap_or_else(|| panic!("no joint {name}"))
+    }
+
+    /// The furthest to a side any vertex of a skinned mesh stands when its nodes stand as `locals`
+    /// say.
+    fn widest_m(&self, locals: &[Local]) -> f32 {
+        let poses = self.poses(locals);
+        let blob = self.blob();
+        let mut widest_m = 0.0_f32;
+        let skinned = self
+            .model
+            .nodes()
+            .filter_map(|node| Some((node.mesh()?, node.skin()?)));
+        for (mesh, skin) in skinned {
+            let bones = bones(&skin, blob, &poses);
+            for primitive in mesh.primitives() {
+                let reader = primitive.reader(|buffer| (buffer.index() == 0).then_some(blob));
+                let positions = reader.read_positions().expect("positions");
+                let joints = reader.read_joints(0).expect("joints").into_u16();
+                let weights = reader.read_weights(0).expect("weights").into_f32();
+                for ((position, joints), weights) in positions.zip(joints).zip(weights) {
+                    let at = Vec3::from_array(position);
+                    let side_m: f32 = joints
+                        .into_iter()
+                        .zip(weights)
+                        .map(|(joint, weight)| {
+                            weight * bones[usize::from(joint)].transform_point3(at).x
+                        })
+                        .sum();
+                    widest_m = widest_m.max((side_m / weights.iter().sum::<f32>()).abs());
+                }
+            }
+        }
+        widest_m
+    }
+}
+
+/// The value between the two keys round `at_s`; the shipped clips are all linear.
 fn sampled<T: Copy>(times: &[f32], keys: &[T], at_s: f32, blend: impl Fn(T, T, f32) -> T) -> T {
     let next = times.partition_point(|&time| time <= at_s);
     if next == 0 || next == times.len() {
@@ -106,35 +239,6 @@ fn sampled<T: Copy>(times: &[f32], keys: &[T], at_s: f32, blend: impl Fn(T, T, f
     }
     let share = (at_s - times[next - 1]) / (times[next] - times[next - 1]);
     blend(keys[next - 1], keys[next], share)
-}
-
-/// The furthest to a side any vertex of a skinned mesh stands in `poses`.
-fn widest_m(model: &gltf::Gltf, blob: &[u8], poses: &[Mat4]) -> f32 {
-    let mut widest_m = 0.0_f32;
-    let skinned = model
-        .nodes()
-        .filter_map(|node| Some((node.mesh()?, node.skin()?)));
-    for (mesh, skin) in skinned {
-        let bones = bones(&skin, blob, poses);
-        for primitive in mesh.primitives() {
-            let reader = primitive.reader(|buffer| (buffer.index() == 0).then_some(blob));
-            let positions = reader.read_positions().expect("positions");
-            let joints = reader.read_joints(0).expect("joints").into_u16();
-            let weights = reader.read_weights(0).expect("weights").into_f32();
-            for ((position, joints), weights) in positions.zip(joints).zip(weights) {
-                let at = Vec3::from_array(position);
-                let side_m: f32 = joints
-                    .into_iter()
-                    .zip(weights)
-                    .map(|(joint, weight)| {
-                        weight * bones[usize::from(joint)].transform_point3(at).x
-                    })
-                    .sum();
-                widest_m = widest_m.max((side_m / weights.iter().sum::<f32>()).abs());
-            }
-        }
-    }
-    widest_m
 }
 
 /// What each joint of `skin` does to the vertices bound to it.
