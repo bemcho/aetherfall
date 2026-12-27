@@ -35,7 +35,7 @@ sha256 above.
   - `deck.ktx2` `728ec335d2cd102fabb7d28a619c595cbbcb79e3013d3bc20cccf5c5d0c4e317`
   - `extra.ktx2` `3c7a7ef15e016f12541ba05dec948a31ccad2e2255c08adf37dced7be75ef714`
   - `heads.ktx2` `ad5ba4fb6603677aef5c7b70aa265ce78631976f84fcd735262576491f9c042b`
-  - `outline.ktx2` `d65a1e308e6448992d9a852abace56e3823d2b756b12519128da173181bfbbff`
+  - `outline.ktx2` `d301cf57677d6d441ea1faaee1a684ccf56f588424384c8f96decb55e8f437fe`
   - `tops.ktx2` `c1d0320b5b1eafc800019147133b907c969880bac52084bf5815500cfbb43f4e`
 - **Storage.** A normal file in git (`.gitattributes` in this folder marks `*.ktx2` as binary).
 - **Used by.** `crates/aetherfall/src/home/art/weather/sea.rs` and `assets/shaders/home_cloud_sea.wesl`.
