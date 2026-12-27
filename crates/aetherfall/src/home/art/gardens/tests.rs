@@ -2440,6 +2440,41 @@ fn a_standing_hour_writes_no_garden_material() {
 }
 
 #[test]
+fn settled_gardens_leave_species_and_materials_unchanged_until_a_surface_changes() {
+    let scratch = Scratch::new("gardens-glow-idle");
+    let mut app = glowing_gardens(&scratch);
+    turn_to(&mut app, NIGHT_TICK);
+    // Let Bevy publish the last material changes and the systems observe them.
+    for _ in 0..3 {
+        app.update();
+    }
+    let ticks = |app: &App| {
+        let world = app.world();
+        (
+            world.resource_ref::<GardenSpecies>().last_changed(),
+            world
+                .resource_ref::<Assets<GardenMaterial>>()
+                .last_changed(),
+        )
+    };
+    let settled = ticks(&app);
+    for _ in 0..3 {
+        app.update();
+        assert_eq!(ticks(&app), settled);
+    }
+
+    let id = materials_of(&mut app, GLOWING_SPECIES)[0];
+    app.world_mut()
+        .resource_mut::<Assets<GardenMaterial>>()
+        .get_mut(id)
+        .unwrap()
+        .base
+        .emissive = LinearRgba::BLACK;
+    app.update();
+    assert_eq!(the_garden_material(&app, id).base.emissive, file_glow());
+}
+
+#[test]
 fn a_surface_adopted_at_noon_or_at_night_has_the_glow_of_its_hour_at_once() {
     for (name, tick, expected) in [
         ("noon", NOON_TICK, [0.0; 3]),

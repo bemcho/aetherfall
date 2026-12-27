@@ -507,6 +507,7 @@ pub(super) fn refused_error(app: &App) -> GardenError {
 fn assert_the_city_is_as_it_was(app: &mut App) {
     assert_eq!(hidden_modules(app), Vec::<String>::new());
     assert_eq!(count::<GardenReplacement>(app), 0);
+    assert_eq!(count::<GardenBed>(app), 0);
     assert_eq!(count::<GardenRoot>(app), 0);
     assert_eq!(count::<GardenDecoration>(app), 0);
     let world = app.world_mut();
@@ -1800,6 +1801,11 @@ fn ultra_waits_for_the_last_close_check_before_planting_any_chunks() {
     run_until(&mut app, "one close mesh requested", |app| {
         close_meshes_asked_for(app) == [fixtures::CLOSE_SPECIES]
     });
+    let world = app.world_mut();
+    let bed = world
+        .query_filtered::<Entity, With<GardenBed>>()
+        .single(world)
+        .unwrap();
     for _ in 0..QUIET_FRAMES {
         app.update();
         assert_nothing_has_swapped(&mut app);
@@ -1809,6 +1815,7 @@ fn ultra_waits_for_the_last_close_check_before_planting_any_chunks() {
 
     std::fs::write(folder.join(&file), bytes).expect("the FIFO takes the file");
     fit(&mut app);
+    assert!(app.world().get::<Fitted>(bed).is_some());
     assert_the_gardens_are_whole(&mut app, "last check passed");
     assert_every_plant_is_drawn_whole(
         &mut app,

@@ -402,7 +402,9 @@ fn add_planting(app: &mut App) {
                     .chain()
                     .run_if(gardens_standing)
                     .run_if(city::drawn),
-                adopt_the_surfaces,
+                // Fitting requires all held surfaces to have been adopted. A new quality or
+                // a replant removes the fitted root before new requests are made.
+                adopt_the_surfaces.run_if(not(any_with_component::<Fitted>)),
             )
                 .chain()
                 .after(drop_the_close_files)
@@ -891,8 +893,19 @@ fn light_the_plants(
     species: Res<GardenSpecies>,
     far: Res<FarGreen>,
     mut materials: ResMut<Assets<GardenMaterial>>,
+    mut last_share: Local<Option<f32>>,
 ) {
     let share = lamp_share(light.daylight_pm);
+    // Daytime and the darkest hours have a constant share. A new surface or a material
+    // replacement still needs its glow even when the hour has not changed.
+    if *last_share == Some(share)
+        && !species.is_changed()
+        && !far.is_changed()
+        && !materials.is_changed()
+    {
+        return;
+    }
+    *last_share = Some(share);
     planting::light_the_glow(&species, share, &mut materials);
     far.light_the_glow(&species, share, &mut materials);
 }
