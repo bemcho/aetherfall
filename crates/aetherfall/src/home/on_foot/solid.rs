@@ -7,7 +7,7 @@ use std::{
 
 use bevy::{
     prelude::*,
-    shape::Ray3d,
+    shape::{Aabb3d, IntersectsVolume, Ray3d, RayCast3d},
     tasks::{AsyncComputeTaskPool, Task},
 };
 use gt_collision::{SolidMesh, SolidMeshError};
@@ -48,8 +48,16 @@ impl Square {
 
     /// Whether the straight way from one place to the other leads through the house's rooms.
     pub(super) fn leads_indoors(&self, from: Vec3, to: Vec3) -> bool {
-        const LOOKS: u16 = 32;
-        (1..=LOOKS).any(|look| self.is_indoors(from.lerp(to, f32::from(look) / f32::from(LOOKS))))
+        let Some((Extent { low, high }, (way, length))) =
+            self.rooms.zip(Dir3::new_and_length(to - from).ok())
+        else {
+            return false;
+        };
+        let rooms = Aabb3d {
+            min: low.into(),
+            max: high.with_z(high.z.min(self.bounds.min.y)).into(),
+        };
+        RayCast3d::new(from, way, length).intersects(&rooms)
     }
 
     /// The eye's farthest distance from a person at `at`, in real metres, where a room limits it.

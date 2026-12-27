@@ -117,6 +117,12 @@ impl Eye {
         self.follows_out || self.keeps_close()
     }
 
+    /// Where the wheel wants the eye behind the walk, also during a look aside.
+    fn wheels_place(&self, pivot: Vec3, scale: PeopleScale) -> Vec3 {
+        let turn = Quat::from_rotation_y(self.way.yaw) * Quat::from_rotation_x(-self.way.pitch);
+        pivot + turn * Vec3::Z * scale.metres(self.arm_m)
+    }
+
     fn follow_out(&mut self, is_indoors: bool, has_the_house_behind: bool) {
         self.follows_out = is_indoors || self.follows_out && has_the_house_behind;
     }
@@ -187,17 +193,6 @@ impl Eye {
         self.aside.pitch = seen - self.way.pitch;
     }
 
-    /// The eye's place `arm_m` behind the person, from their eyes: to the side, and back.
-    fn behind_by(&self, arm_m: f32, scale: PeopleScale) -> (Vec3, Vec3) {
-        let turn = Quat::from_rotation_y(self.yaw());
-        let wide = ease(self.room_m.map_or(1., |room| room - NARROW_M));
-        let offset = shoulder(arm_m) * wide;
-        let shift = (turn * Vec3::X) * scale.metres(offset.x) + Vec3::Y * scale.metres(offset.y);
-        let behind = arm_m - 0.10 * (1. - ease(arm_m / 0.6));
-        let back = turn * Quat::from_rotation_x(-self.pitch()) * Vec3::Z;
-        (shift, back * scale.metres(behind))
-    }
-
     /// `way` is the share of a way that a ball gets before it touches.
     fn position(
         &mut self,
@@ -210,8 +205,12 @@ impl Eye {
     ) -> Transform {
         let turn = Quat::from_rotation_y(self.yaw());
         let mut rotation = turn * Quat::from_rotation_x(-self.pitch());
-        let (shift, back) = self.behind_by(self.reach_m(), scale);
-        let mut wanted = pivot + shift + back;
+        let arm_m = self.reach_m();
+        let wide = ease(self.room_m.map_or(1., |room| room - NARROW_M));
+        let offset = shoulder(arm_m) * wide;
+        let shift = (turn * Vec3::X) * scale.metres(offset.x) + Vec3::Y * scale.metres(offset.y);
+        let behind = arm_m - 0.10 * (1. - ease(arm_m / 0.6));
+        let mut wanted = pivot + shift + (rotation * Vec3::Z) * scale.metres(behind);
         let ball_m = scale.metres(BALL_M);
         let held_close = self.keeps_close() && way(pivot, wanted, ball_m) < 1.;
         if !held_close
@@ -274,12 +273,9 @@ pub(super) fn place(
     };
     let reduced = reduced.is_some_and(|motion| motion.on());
     let square = &around.square;
-    let (shift, back) = walk.eye.behind_by(walk.eye.arm_m, scale);
-    let wheels_place = pivot + shift + back;
-    walk.eye.follow_out(
-        square.is_indoors(walk.walker.feet),
-        square.leads_indoors(pivot, wheels_place),
-    );
+    let has_the_house_behind = square.leads_indoors(pivot, walk.eye.wheels_place(pivot, scale));
+    walk.eye
+        .follow_out(square.is_indoors(walk.walker.feet), has_the_house_behind);
     let room_m = square.reach_m(walk.walker.feet);
     let behind_somebody_who_left = walk.eye.follows_out.then_some(COMPANION_M);
     walk.eye

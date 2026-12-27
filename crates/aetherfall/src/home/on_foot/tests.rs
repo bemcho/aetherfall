@@ -690,6 +690,61 @@ fn an_eye_behind_somebody_who_leaves_the_house_comes_out_without_a_leap() {
 }
 
 #[test]
+fn far_from_the_house_the_wheels_distance_returns() {
+    let scratch = Scratch::new("foot-far-from-the-house");
+    let (mut app, _) = trial(&scratch);
+    before_the_gate(&mut app);
+    app.insert_resource(rooms::House::ready());
+    let mut walk = app.world_mut().resource_mut::<OnFoot>();
+    walk.walker.feet.z = -20.;
+    walk.eye.arm_m = 20.;
+    let mut away_at = |to_z: f32| {
+        farthest_leap(&mut app, to_z);
+        let (orbit, eye) = view(&mut app);
+        eye.translation.distance(Vec3::from_array(orbit.focus))
+    };
+    let [near, far] = [40., 60.].map(&mut away_at);
+    assert!((23. ..25.).contains(&near), "it still follows: {near}");
+    assert!(
+        (59. ..61.).contains(&far),
+        "20 m, as the wheel wants: {far}"
+    );
+}
+
+#[test]
+fn a_glance_aside_does_not_send_an_eye_in_the_hall_over_the_roof() {
+    let scratch = Scratch::new("foot-glance");
+    let (mut app, _) = trial(&scratch);
+    let root_m = before_the_gate(&mut app);
+    app.insert_resource(CoverMap::of_boxes(&[(
+        [-60., root_m, -200.],
+        [60., root_m + 95., -9.2],
+    )]));
+    app.insert_resource(rooms::House::ready());
+    let mut walk = app.world_mut().resource_mut::<OnFoot>();
+    walk.walker.feet.z = -20.;
+    walk.eye.arm_m = 20.;
+    updates(&mut app, 60);
+    app.world_mut().resource_mut::<OnFoot>().walker.feet.z = -4.1;
+    updates(&mut app, 40);
+    assert!(view(&mut app).1.translation.z < -20., "it follows");
+
+    mouse(&mut app, MouseButton::Right, Pressed);
+    app.world_mut().write_message(MouseMotion {
+        delta: Vec2::X * 785.,
+    });
+    updates(&mut app, 10);
+    assert!(view(&mut app).1.translation.z > -9.2, "it looks aside");
+    mouse(&mut app, MouseButton::Right, Released);
+    for _ in 0..40 {
+        app.update();
+        let eye = view(&mut app).1.translation;
+        assert!(eye.y < root_m + 75., "{eye}");
+    }
+    assert!(view(&mut app).1.translation.z < -20., "it is back");
+}
+
+#[test]
 fn an_eye_far_behind_somebody_outside_goes_over_the_house() {
     let scratch = Scratch::new("foot-over-the-house");
     let (mut app, _) = trial(&scratch);
