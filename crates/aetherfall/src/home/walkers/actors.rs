@@ -12,7 +12,6 @@ use bevy::{
     },
     ecs::{query::QueryData, system::SystemParam},
     gltf::Gltf,
-    light::NotShadowCaster,
     mesh::skinning::SkinnedMesh,
     pbr::SpecializedMaterialPipelineCache,
     prelude::*,
@@ -30,6 +29,7 @@ use super::{
     figures::{Figure, Kind, ResidentRules},
     life::{Activity, LifeState, Role, Side, Talk, Walker},
 };
+use crate::home::people_shadow::ThrowsPeopleShadow;
 
 /// Room for all the city's residents and their dogs, so that nobody close by stays a simple figure.
 const MAX_RIGS: usize = 80;
@@ -361,7 +361,7 @@ impl Instances<'_, '_> {
                 skinned.push(entity);
                 commands
                     .entity(entity)
-                    .insert((Pickable::IGNORE, NotShadowCaster));
+                    .insert((Pickable::IGNORE, ThrowsPeopleShadow));
             }
         }
         if skinned.is_empty() || rig.player.is_none() {

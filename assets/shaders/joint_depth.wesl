@@ -443,8 +443,17 @@ fn met_by_the_eye(
     return vec3<f32>(sheet.uv + slide * t, t * floor_m);
 }
 
-// How much of the sun reaches a place `depth` metres deep, 0 to 1. The first directional light is
-// the sun; Home has no other.
+// The way to the sun, or nothing in a picture without one. `suns.wesl` is joined to this text.
+fn way_to_the_sun() -> vec3<f32> {
+    for (var i = 0u; i < lights.n_directional_lights; i += 1u) {
+        if is_the_sun(lights.directional_lights[i].color.rgb) {
+            return lights.directional_lights[i].direction_to_light;
+        }
+    }
+    return vec3<f32>(0.0);
+}
+
+// How much of the sun reaches a place `depth` metres deep, 0 to 1.
 fn sun_reaching(
     slot: u32,
     sheet: Sheet,
@@ -453,10 +462,13 @@ fn sun_reaching(
     uv: vec2<f32>,
     depth: f32,
 ) -> f32 {
-    if depth <= FACE_M * trench.scale || lights.n_directional_lights == 0u {
+    if depth <= FACE_M * trench.scale {
         return 1.0;
     }
-    let sun = lights.directional_lights[0].direction_to_light;
+    let sun = way_to_the_sun();
+    if all(sun == vec3<f32>(0.0)) {
+        return 1.0;
+    }
     let height = dot(sun, normal);
     if height <= 0.0 {
         return LEAST_SUN;

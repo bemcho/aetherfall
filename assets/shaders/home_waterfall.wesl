@@ -14,6 +14,7 @@ import super::home_weather::{
     NO_SURFACE, CLEAR,
 };
 import bevy_pbr::render::mesh_view_types::Lights;
+import super::suns::is_the_sun;
 @if(CLOUD_SEA)
 import super::home_cloud_sea::{cloud_sea, texel_angle, sea_jitter};
 @else
@@ -169,12 +170,23 @@ fn water_to_sun(p: vec3<f32>) -> f32 {
     return textureSampleLevel(light_grid, clamped, at, 0.0).r;
 }
 
+// Which of the directional lights is the sun; their number where none is.
+fn sun_light() -> u32 {
+    for (var i = 0u; i < lights.n_directional_lights; i += 1u) {
+        if is_the_sun(lights.directional_lights[i].color.rgb) {
+            return i;
+        }
+    }
+    return lights.n_directional_lights;
+}
+
 // The sun the city leaves at a point: one compared tap of Bevy's cascades.
 fn sun_seen(p: vec3<f32>) -> f32 {
-    let sun = &lights.directional_lights[0];
-    if lights.n_directional_lights == 0u || ((*sun).flags & 1u) == 0u {
+    let found = sun_light();
+    if found == lights.n_directional_lights || (lights.directional_lights[found].flags & 1u) == 0u {
         return 1.0;
     }
+    let sun = &lights.directional_lights[found];
     let world = p + fall.origin_dt.xyz + (*sun).shadow_depth_bias * (*sun).direction_to_light;
     let away = dot(p - fall.eye_time.xyz, fall.forward.xyz);
     var cascade = 0u;

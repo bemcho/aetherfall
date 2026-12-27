@@ -2,8 +2,9 @@
 // The edges of the sun's shadows in live Home's own light, as wide as the real sun makes them.
 //
 // `sun_penumbra.rs` appends this text to Bevy's `bevy_pbr/render/shadows.wesl`, whose own
-// `sample_directional_cascade` it renames to `sample_cascade_at_fixed_width`, and writes the
-// constants TODAYS_CASCADES, SHADOW_REACH_M and FARTHEST_FIRST_BOUND_M before it.
+// `sample_directional_cascade` it renames to `sample_cascade_at_fixed_width` and whose
+// `fetch_directional_shadow` to `fetch_one_lights_shadow`. Before it it writes the constants
+// TODAYS_CASCADES, SHADOW_REACH_M, FARTHEST_FIRST_BOUND_M and PEOPLE_MAPS, and `suns.wesl`.
 //
 // 1. What throws a shadow from less than NEAR_THROW_M off is drawn by Bevy's own filter, in full
 //    detail. The map holds only the topmost thrower, so under a far one the shade of the near is
@@ -527,4 +528,81 @@ fn sample_directional_cascade(
     }
     return plant_own_shade
         * sample_soft_cascade(light_id, cascade_index, frag_position, surface_normal, frag_coord_xy);
+}
+
+// The people's shadow. Beside the sun Home has a second light without brightness, turned as the sun,
+// whose two maps hold only people and dogs (`home/people_shadow.rs`). What it says is multiplied
+// into the sun's light, recorded or live, here and nowhere else.
+
+/// Over this last share of its reach the people's shadow fades out.
+const PEOPLE_FADE_SHARE: f32 = 0.1;
+
+/// Whether this light holds somebody's shadow for this picture. The game flags the people's sun only
+/// while somebody's figure or shadow can be in the picture. The flag says what a lightmapped mesh
+/// takes from the light, and a black light gives such a mesh nothing either way.
+fn shows_somebody(light_id: u32) -> bool {
+    let light = &view_bindings::lights.directional_lights[light_id];
+    return !is_the_sun((*light).color.rgb)
+        && (*light).num_cascades == PEOPLE_MAPS
+        && ((*light).flags
+            & package::render::mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_AFFECTS_LIGHTMAPPED_MESH_DIFFUSE_BIT)
+            != 0u;
+}
+
+/// The share of the sun that the people leave at a point, from whichever of their two maps serves
+/// its depth. The last fifth of the near map is mixed into the far one, as Bevy does with the sun's
+/// own maps. Bevy's own filter reads them: neither the record nor the soft edges know of a person.
+fn sun_past_the_people(
+    people_id: u32,
+    frag_position: vec4<f32>,
+    surface_normal: vec3<f32>,
+    view_z: f32,
+    frag_coord_xy: vec2<f32>,
+) -> f32 {
+    let light = &view_bindings::lights.directional_lights[people_id];
+    let depth_m = -view_z;
+    let near_end_m = (*light).cascades[0].far_bound;
+    let reach_m = (*light).cascades[1].far_bound;
+    if (depth_m >= reach_m) {
+        return 1.0;
+    }
+    let mixed_from_m = (1.0 - (*light).cascades_overlap_proportion) * near_end_m;
+    let far_share = saturate((depth_m - mixed_from_m) / (near_end_m - mixed_from_m));
+    var seen = 1.0;
+    if (far_share < 1.0) {
+        seen = sample_cascade_at_fixed_width(
+            people_id, 0u, frag_position, surface_normal, frag_coord_xy);
+    }
+    if (far_share > 0.0) {
+        let far_seen = sample_cascade_at_fixed_width(
+            people_id, 1u, frag_position, surface_normal, frag_coord_xy);
+        seen = mix(seen, far_seen, far_share);
+    }
+    return mix(seen, 1.0, saturate((depth_m / reach_m - 1.0) / PEOPLE_FADE_SHARE + 1.0));
+}
+
+/// What Bevy asks for a directional light at a point: the sun's light past all else and past the
+/// people. For the people's own sun, which is black, nothing is asked.
+fn fetch_directional_shadow(
+    light_id: u32,
+    frag_position: vec4<f32>,
+    surface_normal: vec3<f32>,
+    view_z: f32,
+    frag_coord_xy: vec2<f32>,
+) -> f32 {
+    if (!is_the_sun(view_bindings::lights.directional_lights[light_id].color.rgb)) {
+        return 1.0;
+    }
+    let past_all_else =
+        fetch_one_lights_shadow(light_id, frag_position, surface_normal, view_z, frag_coord_xy);
+    if (past_all_else == 0.0) {
+        return 0.0;
+    }
+    for (var other = 0u; other < view_bindings::lights.n_directional_lights; other += 1u) {
+        if (shows_somebody(other)) {
+            return past_all_else
+                * sun_past_the_people(other, frag_position, surface_normal, view_z, frag_coord_xy);
+        }
+    }
+    return past_all_else;
 }

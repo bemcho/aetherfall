@@ -2628,6 +2628,12 @@ mod tests {
             assert!(dogs <= 1);
             assert!((1..=6).contains(&(home.len() - dogs)), "{household:?}");
             assert!(home.iter().any(|walker| walker.role == Role::Adult));
+            let walks_with_its_own = |dog: &&Walker| {
+                home.iter()
+                    .any(|of| of.role != Role::Dog && life.party_of(of.id) == life.party_of(dog.id))
+            };
+            let mut own_dogs = home.iter().filter(|walker| walker.role == Role::Dog);
+            assert!(own_dogs.all(walks_with_its_own), "{household:?}");
         }
     }
 
