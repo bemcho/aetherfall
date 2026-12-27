@@ -2,6 +2,7 @@
 mod eye;
 mod figure;
 mod gate;
+mod great_hall;
 mod house_lamps;
 mod rooms;
 mod solid;
@@ -144,6 +145,7 @@ pub(super) fn add(app: &mut App) {
         .add_systems(OnExit(AppState::Home), exit);
     figure::add(app);
     rooms::add(app);
+    great_hall::add(app);
 }
 
 #[derive(Component)]

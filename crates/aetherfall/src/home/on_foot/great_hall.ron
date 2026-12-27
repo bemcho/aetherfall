@@ -1,0 +1,15 @@
+// The great hall of the Weigh House and its ten opal windows: places in city units (east, up from
+// the city's root, south), bearings in degrees clockwise from north.
+(
+    centre: (1.6, 57.0, -108.0),
+    wall_radius: 39.0,
+    inward: 3.0,
+    window_middle: 28.5,
+    pairs: [
+        (18.0, 54.0),
+        (90.0, 126.0),
+        (144.0, 216.0),
+        (234.0, 270.0),
+        (306.0, 342.0),
+    ],
+)

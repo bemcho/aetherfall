@@ -8,6 +8,8 @@
 //!   of the same metal stand in its place and turn inwards.
 //! - **The rooms** come with the walk and go with it. The gate stays shut until they are there, and
 //!   nobody gets through it.
+//! - **The great hall** has two models: the near one for an eye indoors, the far one for a look
+//!   through the gate from outside.
 
 use bevy::{
     asset::io::{AssetSourceBuilder, file::FileAssetReader},
@@ -29,7 +31,11 @@ use super::{
 use crate::home::{HomeScene, driver::HomeLook, preview_light::PreviewSun};
 
 const SOURCE: &str = "house";
-const ROOMS: [&str; 2] = ["Interior.glb", "Cap.glb"];
+const ROOMS: [(&str, Piece); 3] = [
+    ("Approach.glb", Piece::Room),
+    ("GreatHall-near.glb", Piece::NearHall),
+    ("GreatHall-far.glb", Piece::FarHall),
+];
 const GATE: &str = "Gate.glb";
 /// The city's paving goes on through the gateway at the height of the hall's floor. The rooms stand
 /// a centimetre higher, so that the two do not flicker.
@@ -117,9 +123,19 @@ impl House {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn seen_from_inside() -> Self {
+        Self {
+            eye_indoors: true,
+            ..Self::ready()
+        }
+    }
+
     fn shows(&self, piece: Piece) -> bool {
         match piece {
             Piece::Room => self.is_open(),
+            Piece::NearHall => self.is_open() && self.eye_indoors,
+            Piece::FarHall => self.is_open() && !self.eye_indoors,
             Piece::StoneBehindTheGate => !self.is_open(),
         }
     }
@@ -133,6 +149,8 @@ impl House {
 enum Piece {
     /// The rooms themselves, and the leaves of the gate.
     Room,
+    NearHall,
+    FarHall,
     StoneBehindTheGate,
 }
 
@@ -174,13 +192,13 @@ fn note_the_citys_stone(
 }
 
 #[derive(Component)]
-struct HouseModel;
+pub(super) struct HouseModel;
 
 /// The sun shines through the rooms' own shapes. The mountain and the city's front shade them.
 #[derive(Component)]
 struct ShadesNothing;
 
-fn belongs_to<F: bevy::ecs::query::QueryFilter>(
+pub(super) fn belongs_to<F: bevy::ecs::query::QueryFilter>(
     part: Entity,
     parents: &Query<&ChildOf>,
     wholes: &Query<(), F>,
@@ -200,21 +218,22 @@ fn furnish(
         return;
     }
     let root_m = look.table.root_height_m();
-    let model = |file: &str, height: f32| {
+    let model = |file: &str, piece: Piece, height: f32| {
         let scene = GltfAssetLabel::Scene(0).from_asset(format!("{SOURCE}://{file}"));
         (
             HomeScene,
             HouseModel,
-            Piece::Room,
+            piece,
             WorldAssetRoot(server.load(scene)),
             Transform::from_xyz(0., height, 0.),
             Visibility::Hidden,
         )
     };
-    for rooms in ROOMS {
-        commands.spawn((model(rooms, root_m + OVER_THE_PAVING), ShadesNothing));
+    for (file, piece) in ROOMS {
+        let rooms = model(file, piece, root_m + OVER_THE_PAVING);
+        commands.spawn((rooms, ShadesNothing));
     }
-    commands.spawn(model(GATE, root_m));
+    commands.spawn(model(GATE, Piece::Room, root_m));
 }
 
 /// The sky's light hardly gets into the house.
@@ -430,6 +449,16 @@ mod tests {
             assert!(!house.shows(Piece::StoneBehindTheGate));
             assert!(!house.shows_the_rock());
         }
+    }
+
+    #[test]
+    fn the_near_hall_is_for_an_eye_indoors_and_the_far_one_for_a_look_from_outside() {
+        let halls = |house: House| [Piece::NearHall, Piece::FarHall].map(|hall| house.shows(hall));
+        assert_eq!(halls(house(true, false, true)), [true, false]);
+        assert_eq!(halls(house(true, true, true)), [true, false]);
+        assert_eq!(halls(house(true, true, false)), [false, true]);
+        assert_eq!(halls(house(true, false, false)), [false, false]);
+        assert_eq!(halls(house(false, true, true)), [false, false]);
     }
 
     #[test]
