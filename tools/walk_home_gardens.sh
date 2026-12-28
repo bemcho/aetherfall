@@ -182,7 +182,7 @@ exchange='key:semicolon:0.2 waitlog:Home\sarrived\sbuilding\sid=site-18-east-exc
 exchange+=' sleep:1 settle:exchange'
 # F9 to battle and back. The Home camera opens at the same view again; the picture is taken as
 # soon as the loading cover is gone, without waiting for it to settle.
-round_trip='settle:before key:F9:0.2 waitlog:Battle\sshown\safter:30 sleep:1'
+round_trip='settle:before key:F9:0.2 waitlog:Battle\s(?:shown\safter|loading\scover\sexpired):30 sleep:1'
 round_trip+=' key:F9:0.2 waitlog:Home\sshown\safter:60 shot:return'
 
 # $2 presses of the key $1.
@@ -256,6 +256,11 @@ play() {
         -r 'Home shown after' "${walker_options[@]}" -i "$steps" -- "${walk_still_flags[@]}" \
         "${walk_live_home_flags[@]}" --home --continue --home-save "$save" --agent-playtest ||
         walker_failure "$name" "$out" "$tag" "$steps" > "$out/walker-failed"
+    # Expiry also ends the wait, but only a drawn Battle counts as a successful visit.
+    local expired
+    if [[ -f $out/game.log ]] && expired=$(grep -m1 'Battle loading cover expired' "$out/game.log"); then
+        printf 'Dark Factory walk %s failed: %s\n' "$name" "$expired" > "$out/walker-failed"
+    fi
 }
 
 # A run whose failure ends the walk at once. It takes what play takes.
@@ -449,12 +454,13 @@ def log_of(run):
     return text
 
 
-def fit_line():
+def fit_line(plant_count=None):
     """What the game logs once the whole release is in."""
-    layout = json.loads((gardens / "garden-layout.json").read_bytes())
+    if plant_count is None:
+        plant_count = len(json.loads((gardens / "garden-layout.json").read_bytes())["plants"])
     detail = json.loads((gardens / "subtractions.json").read_bytes())["detail"]
     omitted = sum(entry["action"] == "omit" for entry in detail)
-    return (f"Home gardens: fitted plants={len(layout['plants'])} "
+    return (f"Home gardens: fitted plants={plant_count} "
             f"replaced={len(detail) - omitted} omitted={omitted} mesh_bytes=")
 
 
@@ -472,12 +478,13 @@ def require_no_gardens(run):
         fail(f"the gardens were touched with Gardens Off in run {run}")
 
 
-def require_fitted_gardens(run, visits):
+def require_fitted_gardens(run, visits, plant_count=None):
     text = log_of(run)
     if "gardens unavailable" in text:
         fail(f"the gardens were refused in run {run}")
-    if text.count(fit_line()) != visits:
-        fail(f"run {run} did not log exactly once a visit to Home: {fit_line()}")
+    expected = fit_line(plant_count)
+    if text.count(expected) != visits or text.count("Home gardens: fitted plants=") != visits:
+        fail(f"run {run} did not log exactly once a visit to Home: {expected}")
 
 
 def golden_light_logged(run):
@@ -640,6 +647,7 @@ main() {
     stage_stand_ins
     run_pictures
     judge_gardens <<'PY'
+import hashlib
 import math
 
 import home_city_projection as projection
@@ -844,10 +852,19 @@ def windows_of(camera, roofs, plants):
     return windows
 
 
-def check_placement(run):
+def always_kept(plant):
+    return not plant["species"].startswith("bed-") and (
+        plant["height"] >= 4 or plant["radius"] >= 2 or
+        plant["species"] in {"cypress", "holm-oak", "holm-oak-wide", "olive", "roof-cypress-tub", "roof-olive"})
+
+
+def check_placement(run, reduced=False):
     """The run differs from bare where the release's layout puts the plants."""
     layout = projection.read_layout(city_layout)
     plants = json.loads((gardens / "garden-layout.json").read_bytes())["plants"]
+    if reduced:
+        # Project only plants guaranteed to survive every budget, excluding bed sheets.
+        plants = [plant for plant in plants if always_kept(plant)]
     roofs = projection.roofs(layout.table)
     for view in PLACEMENT_VIEWS:
         windows = windows_of(view_camera(layout, view), roofs, plants)
@@ -867,26 +884,59 @@ def require_unstored_gardens(run):
         fail(f"the settings of run {run} name a Gardens choice, so it does not show the default")
 
 
+# Independently measured from R13. Counts are outdoor plants, detail meshes,
+# close meshes and complete far groups, in that order. Beds are extra placements.
+R13_LAYOUT = "20c0b6b2d102ca9e351440c1fd49ed5c821a106317848abf0365eeae921355b2"
+AUTO_GARDENS = {
+    "Minimum": (4, 15, (19543, 55, 0, 0)),
+    "Compact": (6, 20, (26058, 212, 29, 344)),
+    "Balanced": (8, 50, (65146, 212, 120, 553)),
+    "High": (12, 80, (104234, 212, 120, 927)),
+}
+
+
+def check_auto_gardens(profile, log):
+    gb, percent, measured = AUTO_GARDENS[profile]
+    chosen = re.findall(rf"Home garden preset: {gb} GB plants=(\d+) beds=(\d+) "
+                        r"detail=(\d+) close=(\d+) far=(\d+)", log)
+    if len(chosen) != 1:
+        fail(f"run {NEW_PLAYER} expected one Auto selection for {profile}")
+    count, beds, detail, close, far = map(int, chosen[0])
+    raw = (gardens / "garden-layout.json").read_bytes()
+    layout = json.loads(raw)
+    plants = layout["plants"]
+    sheets = sum(p["species"].startswith("bed-") for p in plants)
+    total = len(plants) - sheets
+    if beds != sheets or not max(total * percent // 100, sum(map(always_kept, plants))) <= count <= total:
+        fail(f"run {NEW_PLAYER} has the wrong number of plants or beds on {profile}")
+    if hashlib.sha256(raw).hexdigest() == R13_LAYOUT and (count, detail, close, far) != measured:
+        fail(f"run {NEW_PLAYER} does not match the measured R13 selection for {profile}")
+    expected = f"Home gardens: Auto fitted {gb} GB detail={detail} close={close} far={far}"
+    if log.count(expected) != 1 or "Home: garden close mesh unavailable" in log:
+        fail(f"run {NEW_PLAYER} did not fit the selected models: {expected}")
+    require_fitted_gardens(NEW_PLAYER, 1, count + beds)
+
+
 def check_new_player():
     """The first picture must fit the gardens selected from the driver's available memory."""
     require_unstored_gardens(NEW_PLAYER)
-    require_fitted_gardens(NEW_PLAYER, 1)
     log = log_of(NEW_PLAYER)
     profile = re.search(r"Startup graphics: .* profile=(\w+) ", log)
-    choices = {"Minimum": "low", "Compact": "high", "Balanced": "high", "High": "ultra", "Full": "ultra"}
-    if not profile or profile[1] not in choices:
+    if not profile or profile[1] not in (*AUTO_GARDENS, "Full"):
         fail(f"run {NEW_PLAYER} did not identify its startup graphics profile")
-    default = choices[profile[1]]
-    if ("Home gardens: Ultra draws " in log) != (default == "ultra"):
-        fail(f"run {NEW_PLAYER} expected {default} gardens on {profile[1]}")
-    if default != "ultra":
-        require_the_fit_of(default, NEW_PLAYER)
+    reduced = profile[1] != "Full"
+    if reduced:
+        check_auto_gardens(profile[1], log)
+    else:
+        require_fitted_gardens(NEW_PLAYER, 1)
+        if "Home gardens: Ultra draws " not in log:
+            fail(f"run {NEW_PLAYER} expected Ultra gardens on Full")
     require_fits_under_the_covers(NEW_PLAYER, first_picture_marks(NEW_PLAYER), 1)
     for shot in CLOSE:
         require_one_camera(shot, "bare", NEW_PLAYER)
         require_other((NEW_PLAYER, shot), ("off", shot), "a new player sees the old plants")
         require_other((NEW_PLAYER, shot), ("bare", shot), "a new player sees no new plant")
-    check_placement(NEW_PLAYER)
+    check_placement(NEW_PLAYER, reduced)
 
 
 def drawn_from_close(camera, plant):

@@ -110,7 +110,9 @@ settings = out / "data/aetherfall/settings.txt"
 stored = dict(line.split(" = ") for line in settings.read_text().splitlines())
 assert stored.get("game.steam") == "off", "plumes would move in the compared pictures"
 profile = fault.title() if fault in ("minimum", "compact", "balanced", "high") else "Full"
-default = {"Minimum": "low", "Compact": "high", "Balanced": "high", "High": "ultra", "Full": "ultra"}[profile]
+if fault.startswith("bad-auto-"):
+    profile = "Compact"
+default = "high" if profile == "Minimum" else "ultra"
 quality = stored.get("game.gardens", default)
 # The game draws the golden light only when it is stored on.
 lit = stored.get("game.gfx_home_look", "off") == "on" or fault == f"lit-{run}"
@@ -193,7 +195,17 @@ elif quality != "off":
         lines.append(f"Home gardens: fitted plants={count} replaced=1 omitted=1 "
                      f"mesh_bytes={ {'low': 41, 'high': 71, 'ultra': 91}[drawn_as]} "
                      f"texture_bytes={20 + (fault == f'other-textures-{run}')}")
-    if quality == "ultra":
+    if "game.gardens" not in stored and profile != "Full":
+        gb = {"Minimum": 4, "Compact": 6, "Balanced": 8, "High": 12}[profile]
+        detail = 1 if profile == "Minimum" else 2
+        close_count = len(close - {"dandelion"}) if profile == "Compact" else len(close)
+        if profile == "Minimum":
+            close_count = 0
+        lines.append(f"Home garden preset: {gb} GB plants={count - (fault == 'bad-auto-count')} beds=0 "
+                     f"detail={detail} close={close_count} far=0")
+        lines.append(f"Home gardens: Auto fitted {gb} GB detail={detail} "
+                     f"close={close_count + (fault == 'bad-auto-meshes')} far=0")
+    elif quality == "ultra":
         drawn = len(close) - (fault == f"fewer-close-{run}")
         rows = 720 if fault == f"wrong-lines-{run}" else int(value("-S").split("x")[1])
         if fault == f"wrong-lines-{run}" and value("-S") == "1280x720":
@@ -251,7 +263,10 @@ log.append(height_map)
 returns = "key:F9:0.2" in steps
 old_on_return = returns and fault in ("old-on-return", f"old-on-return-{run}")
 if returns:
-    log += ["Battle shown after 100 ms",
+    battle = "Battle shown after 100 ms"
+    if fault == "expired-battle":
+        battle = "Battle loading cover expired after 3s: 2 frames, waiting for pipelines"
+    log += ["Game ready", battle,
             *home_entry(old_on_return
                         or fault in ("late-fit-on-return", f"late-return-{run}"))]
 (out / "game.log").write_text("".join(f"INFO aetherfall: {line}\n" for line in log))
@@ -437,7 +452,7 @@ def plants_around_the_views():
     for view, ((east, south), *_) in (VIEWS | {"exchange": EXCHANGE}).items():
         for index, (across, down) in enumerate(AROUND):
             record = plant(f"{view}-{index}", VIEWED_SPECIES, east + across)
-            tall = {"height": EXCHANGE_PLANT_HEIGHT} if view == "exchange" else {}
+            tall = {"height": EXCHANGE_PLANT_HEIGHT if view == "exchange" else 4.0}
             plants.append(record | {"south": south + down} | tall)
     return plants
 
@@ -459,6 +474,15 @@ class EveryRunWaitsForTheHeightMap(unittest.TestCase):
     def setUp(self):
         self.waits = subprocess.run(["bash", "-c", '. "$1"; printf "%s" "$city_ready"', "bash", str(WALK)],
                                     capture_output=True, text=True, check=True).stdout.split()
+
+    def test_battle_wait_stops_on_a_drawn_picture_or_expiry_but_never_game_ready(self):
+        steps = subprocess.check_output(
+            ["bash", "-c", '. "$1"; printf "%s" "$round_trip"', "bash", str(WALK)], text=True)
+        waits = [step for step in steps.split() if step.startswith("waitlog:Battle")]
+        self.assertEqual(len(waits), 1)
+        self.assertFalse(waits_pass(waits, ["Game ready"]))
+        for result in ("Battle shown after 500 ms", "Battle loading cover expired after 3s"):
+            self.assertTrue(waits_pass(waits, ["Game ready", result]))
 
     def test_the_citys_line_and_the_maps_may_come_in_either_order(self):
         for said in self.SAID:
@@ -579,6 +603,10 @@ class WalkHomeGardens(GardensTree):
             with self.subTest(profile=profile):
                 self.run_through(profile)
 
+    def test_auto_must_keep_protected_plants_and_fit_the_selected_models(self):
+        self.assert_fails("bad-auto-count", "wrong number of plants or beds")
+        self.assert_fails("bad-auto-meshes", "did not fit the selected models")
+
     def test_a_release_without_close_meshes_skips_the_ultra_runs_and_says_so(self):
         run = self.run_through()
         self.assertIn("the runs ultra, ultra-copies and ultra-large are skipped", run.stdout)
@@ -650,6 +678,10 @@ class WalkHomeGardens(GardensTree):
                           ("orchard", "new-player")):
             with self.subTest(shot=shot, run=run):
                 self.assert_fails(f"other-camera-{shot}-{run}", f"the cameras differ in {shot}")
+
+    def test_an_expired_battle_is_a_failure_even_if_home_returns(self):
+        self.assert_fails("expired-battle", "Battle loading cover expired after 3s: 2 frames, waiting for pipelines")
+        self.assertEqual(tuple(self.runs()), PICTURE_RUNS[:2])
 
     def test_old_plants_on_a_return_from_battle_fail(self):
         self.assert_fails("old-on-return", "the return shows the old plants")
