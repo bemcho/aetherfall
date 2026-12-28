@@ -140,7 +140,7 @@ impl WalkRules {
         self.upright(height_m)
     }
 
-    /// One of the three that carry a lying body.
+    /// One of those that carry a lying body.
     pub(super) fn lying_post(self) -> BodySize {
         self.upright(self.lying_height_m)
     }
@@ -385,7 +385,7 @@ impl Walker {
             return Vec2::ZERO;
         }
         let landing = if let Posture::Lying(lying) = &mut self.posture {
-            let (landing, moved) = lying.crawl(self.feet, self.facing, way, solid, rules);
+            let (landing, moved) = lying.crawl(self.feet, way, solid, rules);
             *lying = moved;
             landing
         } else {
