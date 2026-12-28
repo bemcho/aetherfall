@@ -684,15 +684,15 @@ fn in_made_up_crowds_between_walls_nobody_is_stuck_or_led_back_or_through_a_wall
     }
 }
 
-/// Somebody in the city's units, 6 units north of where the walk starts.
-fn stand_in_the_way(app: &mut App, visibility: Visibility) {
+/// Somebody in the city's units, so far from the walker's feet.
+fn stand_beside(app: &mut App, away: Vec3, visibility: Visibility) {
     let residents = ResidentRules::as_written().in_city(CityScale::shipped());
     let who = Resident {
         reach_m: residents.metres(0.35),
         ..crew_member(WalkerId(0), &residents)
     };
     let state: LifeState = crew_state(false, 0., 1., 1.);
-    let stands = Transform::from_translation(feet(app) - Vec3::Z * 6.);
+    let stands = Transform::from_translation(feet(app) + away);
     app.world_mut().spawn((who, state, stands, visibility));
 }
 
@@ -706,11 +706,38 @@ fn in_the_game_the_walk_stops_at_somebody_shown_and_not_at_somebody_hidden() {
         let scratch = Scratch::new("foot-somebody");
         let (mut app, _) = trial(&scratch);
         begin(&mut app);
-        stand_in_the_way(&mut app, visibility);
+        stand_beside(&mut app, Vec3::NEG_Z * 6., visibility);
         let from = feet(&app);
         key(&mut app, KeyCode::KeyW, Pressed);
         updates(&mut app, 40);
         let covered = from.z - feet(&app).z;
         assert!((covered - covers).abs() < 0.02, "{visibility:?}: {covered}");
+    }
+}
+
+/// Fails if somebody's side leads the body through the leaves: the way is turned after the walk has
+/// asked for it, so the leaves have to be asked on every piece of it.
+#[test]
+fn along_the_shut_gate_nobody_leads_the_body_through_its_leaves() {
+    let scratch = Scratch::new("foot-somebody-gate");
+    let (mut app, _) = trial(&scratch);
+    before_the_gate(&mut app);
+    // Turned away from the gate, S leads to it.
+    key(&mut app, KeyCode::KeyS, Pressed);
+    updates(&mut app, 100);
+    key(&mut app, KeyCode::KeyS, Released);
+    let at_the_leaves = feet(&app);
+    for side in [-4., 4.] {
+        // A little farther from the leaves than the body, so that their side turns it to the gate.
+        stand_beside(&mut app, Vec3::new(side, 0., 0.9), Visibility::Inherited);
+    }
+    for along in [KeyCode::KeyD, KeyCode::KeyA] {
+        let from = feet(&app);
+        key(&mut app, along, Pressed);
+        updates(&mut app, 80);
+        key(&mut app, along, Released);
+        let to = feet(&app);
+        assert!(to.z > at_the_leaves.z - 0.05, "{along:?}: {to}");
+        assert!((to.x - from.x).abs() > 1.5, "it got to them: {to}");
     }
 }

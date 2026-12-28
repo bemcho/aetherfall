@@ -29,7 +29,7 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
 use gt_camera::{Orbit, OrbitCamera, OrbitCameraSystems, OrbitControls};
-use gt_collision::{KeyState, RollDirection};
+use gt_collision::{BodySize, KeyState, RollDirection, StepLimits, Stepped};
 use gt_hud::WorldInput;
 use gt_settings::{Actions, Binding, Bindings, Dialog, ReduceMotion, SettingsSystems};
 
@@ -53,7 +53,7 @@ use crate::{
 pub(super) use people::step_in_the_open;
 use people::{AmongPeople, People};
 use solid::SolidError;
-use stone::Stone;
+use stone::{Footing, Stone};
 use walker::{CROUCH_TOO, CROUCH_TOO_NAME, FIXED_KEYS, Steering, WalkRules, Walker, steering};
 
 #[derive(Resource, Default)]
@@ -653,6 +653,36 @@ fn read(
     }
 }
 
+/// The stone, and the leaves of the great gate while they let no body through. The stone knows only
+/// their frame.
+struct AsTheGateStands<'a> {
+    stone: &'a Stone,
+    is_open: bool,
+    root: Vec3,
+}
+
+impl Footing for AsTheGateStands<'_> {
+    fn step(&self, feet: Vec3, along: Vec2, body: BodySize, limits: StepLimits) -> Stepped {
+        if self.is_open {
+            return self.stone.step(feet, along, body, limits);
+        }
+        let from = feet - self.root;
+        let to = from + Vec3::new(along.x, 0., along.y);
+        // Along the leaves the walker still gets on.
+        let share = gate::way_before_the_leaves(from, to, body.radius_m);
+        let possible = Vec2::new(along.x, along.y * share);
+        let landed = self.stone.step(feet, possible, body, limits);
+        Stepped {
+            blocked: landed.blocked || share < 1.,
+            ..landed
+        }
+    }
+
+    fn is_clear(&self, feet: Vec3, body: BodySize) -> bool {
+        self.stone.is_clear(feet, body)
+    }
+}
+
 fn step(
     mut person: ResMut<OnFoot>,
     (stone, people): (Res<Stone>, People),
@@ -671,28 +701,22 @@ fn step(
     let seconds = time.delta_secs();
     let gate_is_open = house.lets_a_body_through();
     let allowed = stone.velocities(walk.walker.feet, gate_is_open, &walk.rules);
+    let solid = AsTheGateStands {
+        stone: &stone,
+        is_open: gate_is_open,
+        root: Vec3::Y * look.table.root_height_m(),
+    };
     walk.walker
-        .follow_keys(walk.steering, walk.eye.way_yaw(), &*stone, &walk.rules);
-    let mut way = walk.walker.pace(
+        .follow_keys(walk.steering, walk.eye.way_yaw(), &solid, &walk.rules);
+    let way = walk.walker.pace(
         walk.steering,
         walk.eye.way_yaw(),
         allowed,
         &walk.rules,
         seconds,
     );
-    if !gate_is_open {
-        let from = walk.walker.feet - Vec3::Y * look.table.root_height_m();
-        let to = from + Vec3::new(way.x, 0., way.y);
-        // Along the leaves the walker still gets on.
-        let share = gate::way_before_the_leaves(from, to, walk.rules.body().radius_m);
-        way.y *= share;
-        walk.walker.velocity_m_s.y *= share;
-        if share < 1. {
-            walk.walker.stop_roll();
-        }
-    }
     let before = walk.walker.walked_m;
-    let among_people = AmongPeople::near(walk.walker.feet, &people, &*stone, &walk.rules);
+    let among_people = AmongPeople::near(walk.walker.feet, &people, &solid, &walk.rules);
     walk.walker.step(&among_people, way, &walk.rules, seconds);
     walk.moving = walk.walker.walked_m > before;
     // Asked a body's width ahead: right at the stop the feet still creep now and then.
