@@ -602,11 +602,52 @@ impl Nearby {
 }
 
 /// Whom a party looks out for among the strangers.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum LooksOutFor {
     Everybody,
     /// Who walks can be asked for room.
     WhoStands,
+}
+
+/// How crowded one way is by the player and the strangers: by those who stand, and by everybody.
+#[derive(Clone, Copy)]
+struct Weighed {
+    by_who_stands: Crowding,
+    by_everybody: Crowding,
+}
+
+impl Weighed {
+    const WITHOUT_GROUND: Self = Self {
+        by_who_stands: Crowding::WITHOUT_GROUND,
+        by_everybody: Crowding::WITHOUT_GROUND,
+    };
+
+    fn by(self, whom: LooksOutFor) -> Crowding {
+        match whom {
+            LooksOutFor::Everybody => self.by_everybody,
+            LooksOutFor::WhoStands => self.by_who_stands,
+        }
+    }
+}
+
+/// How crowded each of a party is step by step to a side. It holds whatever the party itself aims
+/// at now, and until another one steps aside.
+struct WeighedSteps {
+    /// The companions from the left to the right. The rows are in the same order.
+    seats: Vec<usize>,
+    most_m: f32,
+    to_the_left: Vec<Vec<Weighed>>,
+    to_the_right: Vec<Vec<Weighed>>,
+}
+
+impl WeighedSteps {
+    fn aim_m(&self, step: u16) -> f32 {
+        aim_at_m(step, self.most_m)
+    }
+}
+
+fn aim_at_m(step: u16, most_m: f32) -> f32 {
+    most_m * f32::from(step) / f32::from(AIMS_A_SIDE)
 }
 
 /// One look of all parties near the player.
@@ -625,15 +666,20 @@ impl LookAhead<'_> {
     /// Chooses how far to their right each of the party numbered `index` goes, and makes room
     /// among those who walk beside it where it has no way past without.
     fn decide(&mut self, index: usize) {
-        let alone = self.crowding_after_own_choice(index);
+        let now = self.crowding_at_home_or_as_now(index);
+        if now.is_as_good_as_free(self.as_good_m()) {
+            return;
+        }
+        let steps = self.weigh_steps(index);
+        let alone = self.take_a_better_way(index, now, &steps);
         if !alone.is_as_good_as_free(self.as_good_m()) {
-            self.ask_who_walks(index, alone);
+            self.ask_who_walks(index, alone, &steps);
         }
     }
 
-    /// The party goes its planned way if that is free, else on as it does, else the best way past.
-    /// Gives how crowded it is then.
-    fn crowding_after_own_choice(&mut self, index: usize) -> Crowding {
+    /// The party goes its planned way if that is free, else on as it does. Gives how crowded it is
+    /// then.
+    fn crowding_at_home_or_as_now(&mut self, index: usize) -> Crowding {
         let party = &self.parties[index];
         let steps_aside = party.companions.iter().any(|one| !one.now.is_over());
         let room_m = if steps_aside {
@@ -646,13 +692,14 @@ impl LookAhead<'_> {
             self.take(index, &home);
             return Crowding::default();
         }
-        let current = self.crowding(index, &party.aims_m(), 0.0);
-        if current.is_as_good_as_free(self.as_good_m()) {
-            return current;
-        }
-        let (best, crowding) = self.best_way_past(index, LooksOutFor::Everybody);
-        if !crowding.is_better_than(current, self.as_good_m()) {
-            return current;
+        self.crowding(index, &party.aims_m(), 0.0)
+    }
+
+    /// The party takes the best way past if it is better than `now`. Gives how crowded it is then.
+    fn take_a_better_way(&mut self, index: usize, now: Crowding, steps: &WeighedSteps) -> Crowding {
+        let (best, crowding) = self.best_way_past(steps, LooksOutFor::Everybody);
+        if !crowding.is_better_than(now, self.as_good_m()) {
+            return now;
         }
         self.take(index, &best);
         crowding
@@ -661,14 +708,15 @@ impl LookAhead<'_> {
     /// Lets the party numbered `index` take the way past that is free but for people who walk, if
     /// each of them can make room without being worse off than now. Else all stays as it is, for
     /// which the party is as crowded as `alone`.
-    fn ask_who_walks(&mut self, index: usize, alone: Crowding) {
+    fn ask_who_walks(&mut self, index: usize, alone: Crowding, steps: &WeighedSteps) {
         let as_good_m = self.as_good_m();
-        let (aims_m, crowding) = self.best_way_past(index, LooksOutFor::WhoStands);
+        let (aims_m, crowding) = self.best_way_past(steps, LooksOutFor::WhoStands);
         if !crowding.is_better_than(alone, as_good_m) {
             return;
         }
+        let ways = self.ways_with(index, &aims_m);
         let asked: Vec<usize> = (0..self.parties.len())
-            .filter(|&other| other != index && self.is_in_the_way(other, index, &aims_m))
+            .filter(|&other| other != index && self.is_in_the_way(other, &ways))
             .collect();
         let before: Vec<(usize, Vec<f32>, Crowding)> = asked
             .iter()
@@ -681,7 +729,7 @@ impl LookAhead<'_> {
         let own_before = self.parties[index].aims_m();
         self.take(index, &aims_m);
         for &party in &asked {
-            let (reply, _) = self.best_way_past(party, LooksOutFor::Everybody);
+            let (reply, _) = self.best_way_past(&self.weigh_steps(party), LooksOutFor::Everybody);
             self.take(party, &reply);
         }
         let helps = self
@@ -699,14 +747,17 @@ impl LookAhead<'_> {
         }
     }
 
-    /// Whether somebody who walks in the party numbered `other` is in the way of the one numbered
-    /// `index` with `aims_m`.
-    fn is_in_the_way(&self, other: usize, index: usize, aims_m: &[f32]) -> bool {
-        let as_good_m = self.as_good_m();
-        let party = self.parties[index].companions.iter().zip(aims_m);
-        let ways: Vec<(&Companion, Way)> = party
+    /// The companions of the party numbered `index`, each with their way with `aims_m`.
+    fn ways_with(&self, index: usize, aims_m: &[f32]) -> Vec<(&Companion, Way)> {
+        let companions = self.parties[index].companions.iter().zip(aims_m);
+        companions
             .map(|(companion, &aim_m)| (companion, companion.way_with(aim_m, self.residents)))
-            .collect();
+            .collect()
+    }
+
+    /// Whether somebody who walks in the party numbered `other` is in one of `ways`.
+    fn is_in_the_way(&self, other: usize, ways: &[(&Companion, Way)]) -> bool {
+        let as_good_m = self.as_good_m();
         let who_walk = self.parties[other].companions.iter();
         who_walk.filter(|one| one.walks()).any(|one| {
             ways.iter().any(|(companion, way)| {
@@ -720,30 +771,40 @@ impl LookAhead<'_> {
         self.parties[index].take(aims_m, self.residents);
     }
 
-    /// The aims with which the party gets by best, some to the left and the rest to the right, and
-    /// how crowded it is then. Of ways as good as each other, the one with the shortest sidestep.
-    fn best_way_past(&self, index: usize, looks_out_for: LooksOutFor) -> (Vec<f32>, Crowding) {
+    /// Weighs every step of the party numbered `index` to either side.
+    fn weigh_steps(&self, index: usize) -> WeighedSteps {
         let party = &self.parties[index];
         let most_m = self.farthest_m(index);
-        let aim_m = |step: u16| most_m * f32::from(step) / f32::from(AIMS_A_SIDE);
         let seats = party.left_to_right();
-        let crowding_to = |side: f32| -> Vec<Vec<Crowding>> {
+        let weigh_to = |side: f32| -> Vec<Vec<Weighed>> {
             let steps = |&seat: &usize| {
                 let companion = &party.companions[seat];
                 (0..=AIMS_A_SIDE)
                     .map(|step| {
-                        let way = companion.way_with(side * aim_m(step), self.residents);
-                        self.crowding_on(index, companion, &way, 0.0, looks_out_for)
+                        let way = companion.way_with(side * aim_at_m(step, most_m), self.residents);
+                        self.weigh(index, companion, &way, 0.0)
                     })
                     .collect()
             };
             seats.iter().map(steps).collect()
         };
-        let [to_the_left, to_the_right] = [-1.0, 1.0].map(crowding_to);
+        let [to_the_left, to_the_right] = [-1.0, 1.0].map(weigh_to);
+        WeighedSteps {
+            seats,
+            most_m,
+            to_the_left,
+            to_the_right,
+        }
+    }
+
+    /// The aims with which a party gets by best, some to the left and the rest to the right, and
+    /// how crowded it is then. Of ways as good as each other, the one with the shortest sidestep.
+    fn best_way_past(&self, steps: &WeighedSteps, whom: LooksOutFor) -> (Vec<f32>, Crowding) {
+        let seats = &steps.seats;
         let ways: Vec<PartedWay> = (0..=seats.len())
             .map(|cut| {
-                let left = self.least_sidestep(&to_the_left[..cut]);
-                let right = self.least_sidestep(&to_the_right[cut..]);
+                let left = self.least_sidestep(&steps.to_the_left[..cut], whom);
+                let right = self.least_sidestep(&steps.to_the_right[cut..], whom);
                 PartedWay {
                     cut,
                     steps: [left.1, right.1],
@@ -755,7 +816,7 @@ impl LookAhead<'_> {
         let least_into_m = ways.iter().map(|way| way.crowding.into_strangers_m);
         let least_into_m = least_into_m.fold(f32::INFINITY, f32::min);
         let worth = |way: &PartedWay| {
-            let sidestep_m = aim_m(way.steps[0].max(way.steps[1]));
+            let sidestep_m = steps.aim_m(way.steps[0].max(way.steps[1]));
             way.crowding.too_near_m.max(as_good_m) + sidestep_m * SIDESTEP_WEIGHT
         };
         let best = ways
@@ -766,9 +827,9 @@ impl LookAhead<'_> {
         let mut aims_m = vec![0.0; seats.len()];
         for (place, &seat) in seats.iter().enumerate() {
             aims_m[seat] = if place < best.cut {
-                -aim_m(best.steps[0])
+                -steps.aim_m(best.steps[0])
             } else {
-                aim_m(best.steps[1])
+                steps.aim_m(best.steps[1])
             };
         }
         (aims_m, best.crowding)
@@ -776,11 +837,11 @@ impl LookAhead<'_> {
 
     /// The least sidestep of a group among those that are as good as its best, for companions who
     /// are each as crowded as their row says step by step.
-    fn least_sidestep(&self, group: &[Vec<Crowding>]) -> (Crowding, u16) {
+    fn least_sidestep(&self, group: &[Vec<Weighed>], whom: LooksOutFor) -> (Crowding, u16) {
         let as_good_m = self.as_good_m();
         let steps: Vec<Crowding> = (0..=usize::from(AIMS_A_SIDE))
             .map(|step| {
-                let companions = group.iter().map(|steps| steps[step]);
+                let companions = group.iter().map(|steps| steps[step].by(whom));
                 companions.fold(Crowding::default(), Crowding::worst_of)
             })
             .collect();
@@ -832,39 +893,38 @@ impl LookAhead<'_> {
         companions
             .map(|(companion, &aim_m)| {
                 if companion.now.aim_m.to_bits() == aim_m.to_bits() {
-                    return self.crowding_on(
-                        index,
-                        companion,
-                        &companion.way,
-                        room_m,
-                        LooksOutFor::Everybody,
-                    );
+                    return self.weigh(index, companion, &companion.way, room_m);
                 }
                 let way = companion.way_with(aim_m, self.residents);
-                self.crowding_on(index, companion, &way, room_m, LooksOutFor::Everybody)
+                self.weigh(index, companion, &way, room_m)
             })
+            .map(|weighed| weighed.by_everybody)
             .fold(Crowding::default(), Crowding::worst_of)
     }
 
-    fn crowding_on(
-        &self,
-        index: usize,
-        companion: &Companion,
-        way: &Way,
-        room_m: f32,
-        looks_out_for: LooksOutFor,
-    ) -> Crowding {
+    fn weigh(&self, index: usize, companion: &Companion, way: &Way, room_m: f32) -> Weighed {
         if !self.stays_level(companion, way) {
-            return Crowding::WITHOUT_GROUND;
+            return Weighed::WITHOUT_GROUND;
         }
         let by_the_player = Crowding {
             into_strangers_m: 0.0,
             too_near_m: self.crowded_by_the_player_m(companion, way, room_m),
         };
-        self.strangers_of(index)
-            .filter(|other| looks_out_for == LooksOutFor::Everybody || !other.walks())
-            .map(|other| self.crowding_by(companion, way, other))
-            .fold(by_the_player, Crowding::worst_of)
+        let alone = Weighed {
+            by_who_stands: by_the_player,
+            by_everybody: by_the_player,
+        };
+        self.strangers_of(index).fold(alone, |so_far, other| {
+            let crowding = self.crowding_by(companion, way, other);
+            Weighed {
+                by_who_stands: if other.walks() {
+                    so_far.by_who_stands
+                } else {
+                    so_far.by_who_stands.worst_of(crowding)
+                },
+                by_everybody: so_far.by_everybody.worst_of(crowding),
+            }
+        })
     }
 
     /// How crowded somebody who goes `way` is by `other`.
@@ -1022,6 +1082,15 @@ pub(in crate::home) mod tests {
         player: Option<[f32; 2]>,
         check: impl FnOnce(&mut LookAhead),
     ) {
+        with_parties(people.chunks(1), player, check);
+    }
+
+    /// The same for `parties` of several.
+    fn with_parties<'p>(
+        parties: impl Iterator<Item = &'p [Someone]>,
+        player: Option<[f32; 2]>,
+        check: impl FnOnce(&mut LookAhead),
+    ) {
         let table = builtin_table();
         let residents = ResidentRules::as_written();
         let player = player.map(|[east, ahead_m]| Player {
@@ -1030,14 +1099,20 @@ pub(in crate::home) mod tests {
             goes_m_s: Vec2::ZERO,
         });
         let looks = (residents.gives_way.looks_ahead_s / LOOK_STEP_S).ceil() as u16;
-        let parties = people.iter().zip(0..).map(|(someone, number)| Nearby {
-            companions: vec![Companion::who_goes(
-                (number, REACH_M),
-                someone.now,
-                someone.planned(looks),
-                (&table, &residents),
-                player,
-            )],
+        let mut numbers = 0..;
+        let parties = parties.map(|people| {
+            let companions = people.iter().zip(&mut numbers).map(|(someone, number)| {
+                Companion::who_goes(
+                    (number, REACH_M),
+                    someone.now,
+                    someone.planned(looks),
+                    (&table, &residents),
+                    player,
+                )
+            });
+            Nearby {
+                companions: companions.collect(),
+            }
         });
         check(&mut LookAhead {
             table: &table,
@@ -1049,6 +1124,13 @@ pub(in crate::home) mod tests {
 
     fn aim_m(look: &LookAhead, party: usize) -> f32 {
         look.parties[party].aims_m()[0]
+    }
+
+    /// Lets a party that is not free choose for itself. Gives how crowded it is then.
+    fn choose_alone(look: &mut LookAhead, party: usize) -> (Crowding, WeighedSteps) {
+        let now = look.crowding_at_home_or_as_now(party);
+        let steps = look.weigh_steps(party);
+        (look.take_a_better_way(party, now, &steps), steps)
     }
 
     fn is_past(look: &LookAhead, party: usize) -> bool {
@@ -1094,7 +1176,7 @@ pub(in crate::home) mod tests {
             Someone::who_stands(-0.8, 3.3),
         ];
         with_a_look(&people, Some([0.0, 3.3]), |look| {
-            let alone = look.crowding_after_own_choice(0);
+            let (alone, _) = choose_alone(look, 0);
             assert!(!alone.is_as_good_as_free(look.as_good_m()), "{alone:?}");
 
             look.decide(0);
@@ -1114,10 +1196,10 @@ pub(in crate::home) mod tests {
             Someone::who_stands(1.7, 3.3),
         ];
         with_a_look(&people, Some([0.0, 3.3]), |look| {
-            let alone = look.crowding_after_own_choice(0);
+            let (alone, steps) = choose_alone(look, 0);
             let before = [0, 1].map(|party| aim_m(look, party));
 
-            look.ask_who_walks(0, alone);
+            look.ask_who_walks(0, alone, &steps);
 
             assert_eq!([0, 1].map(|party| aim_m(look, party)), before);
         });
@@ -1140,7 +1222,8 @@ pub(in crate::home) mod tests {
                 assert!(!alone.is_as_good_as_free(look.as_good_m()), "{alone:?}");
                 assert!(look.crowding(1, &[0.0], 0.0).is_free());
 
-                look.ask_who_walks(0, alone);
+                let steps = look.weigh_steps(0);
+                look.ask_who_walks(0, alone, &steps);
 
                 let aims_m = [0, 1].map(|party| aim_m(look, party));
                 if makes_room {
@@ -1160,6 +1243,208 @@ pub(in crate::home) mod tests {
             assert!(aim_m(look, 0).abs() > look.residents.gives_way.neighbour_m);
             assert!(is_past(look, 0));
         });
+    }
+
+    /// The look ahead with every way built and weighed anew for each question, once for everybody
+    /// and once for who stands: what weighing them once has to come to.
+    mod anew {
+        use super::*;
+
+        pub fn decide(look: &mut LookAhead, index: usize) {
+            let as_good_m = look.as_good_m();
+            let now = look.crowding_at_home_or_as_now(index);
+            if now.is_as_good_as_free(as_good_m) {
+                return;
+            }
+            let (best, crowding) = best_way_past(look, index, LooksOutFor::Everybody);
+            let alone = if crowding.is_better_than(now, as_good_m) {
+                look.take(index, &best);
+                crowding
+            } else {
+                now
+            };
+            if !alone.is_as_good_as_free(as_good_m) {
+                ask_who_walks(look, index, alone);
+            }
+        }
+
+        fn ask_who_walks(look: &mut LookAhead, index: usize, alone: Crowding) {
+            let as_good_m = look.as_good_m();
+            let (aims_m, crowding) = best_way_past(look, index, LooksOutFor::WhoStands);
+            if !crowding.is_better_than(alone, as_good_m) {
+                return;
+            }
+            let is_asked = |&other: &usize| {
+                other != index && look.is_in_the_way(other, &look.ways_with(index, &aims_m))
+            };
+            let asked: Vec<usize> = (0..look.parties.len()).filter(is_asked).collect();
+            let before: Vec<(usize, Vec<f32>, Crowding)> = asked
+                .iter()
+                .map(|&party| {
+                    (
+                        party,
+                        look.parties[party].aims_m(),
+                        crowding_of(look, party),
+                    )
+                })
+                .collect();
+            let own_before = look.parties[index].aims_m();
+            look.take(index, &aims_m);
+            for &party in &asked {
+                let (reply, _) = best_way_past(look, party, LooksOutFor::Everybody);
+                look.take(party, &reply);
+            }
+            let helps = crowding_of(look, index).is_better_than(alone, as_good_m)
+                && before.iter().all(|(party, _, was)| {
+                    !was.is_better_than(crowding_of(look, *party), as_good_m)
+                });
+            if !helps {
+                look.take(index, &own_before);
+                for (party, aims_m, _) in &before {
+                    look.take(*party, aims_m);
+                }
+            }
+        }
+
+        fn best_way_past(
+            look: &LookAhead,
+            index: usize,
+            whom: LooksOutFor,
+        ) -> (Vec<f32>, Crowding) {
+            let most_m = look.farthest_m(index);
+            let seats = look.parties[index].left_to_right();
+            let weigh_to = |side: f32| {
+                let row = |&seat: &usize| {
+                    let companion = &look.parties[index].companions[seat];
+                    let weigh = |step| {
+                        let way = companion.way_with(side * aim_at_m(step, most_m), look.residents);
+                        let crowding = crowding_on(look, index, companion, &way, whom);
+                        Weighed {
+                            by_who_stands: crowding,
+                            by_everybody: crowding,
+                        }
+                    };
+                    (0..=AIMS_A_SIDE).map(weigh).collect()
+                };
+                seats.iter().map(row).collect()
+            };
+            let steps = WeighedSteps {
+                to_the_left: weigh_to(-1.0),
+                to_the_right: weigh_to(1.0),
+                most_m,
+                seats: seats.clone(),
+            };
+            look.best_way_past(&steps, whom)
+        }
+
+        /// How crowded a party is as it goes now.
+        pub fn crowding_of(look: &LookAhead, index: usize) -> Crowding {
+            look.parties[index]
+                .companions
+                .iter()
+                .map(|one| crowding_on(look, index, one, &one.way, LooksOutFor::Everybody))
+                .fold(Crowding::default(), Crowding::worst_of)
+        }
+
+        fn crowding_on(
+            look: &LookAhead,
+            index: usize,
+            companion: &Companion,
+            way: &Way,
+            whom: LooksOutFor,
+        ) -> Crowding {
+            if !look.stays_level(companion, way) {
+                return Crowding::WITHOUT_GROUND;
+            }
+            let by_the_player = Crowding {
+                into_strangers_m: 0.0,
+                too_near_m: look.crowded_by_the_player_m(companion, way, 0.0),
+            };
+            look.strangers_of(index)
+                .filter(|other| matches!(whom, LooksOutFor::Everybody) || !other.walks())
+                .map(|other| look.crowding_by(companion, way, other))
+                .fold(by_the_player, Crowding::worst_of)
+        }
+    }
+
+    /// From 0 to 1, and always the same.
+    fn drawn(number: u32) -> f32 {
+        let mixed = number.wrapping_mul(0x9E37_79B9);
+        let mixed = (mixed ^ (mixed >> 15)).wrapping_mul(0x85EB_CA6B);
+        f32::from((mixed >> 16) as u16) / 65_536.0
+    }
+
+    /// Three to six people close together, some of whom stand or step aside already.
+    fn made_up_people(scene: u32) -> Vec<Someone> {
+        let people = (0..3 + scene % 4).map(|one| {
+            let draw = |nth: u32| drawn(scene * 64 + one * 8 + nth);
+            let east = 2.8 * draw(1) - 1.4;
+            let mut someone = if draw(0) < 0.4 {
+                Someone::who_stands(east, 2.0 + 2.0 * draw(2))
+            } else {
+                Someone::who_walks(east)
+            };
+            someone.at.y -= draw(5);
+            if draw(4) < 0.5 {
+                let aside_m = 0.3 * draw(3) - 0.15;
+                someone.now.by.x = aside_m;
+                someone.now.aim_m = aside_m;
+            }
+            someone
+        });
+        people.collect()
+    }
+
+    /// Every aim and every crowding after each party has decided, in bits, and in how many of the
+    /// decisions somebody else stepped aside too.
+    fn decided(scene: u32, decide: impl Fn(&mut LookAhead, usize)) -> (Vec<[u32; 3]>, u32) {
+        let people = made_up_people(scene);
+        let [east, ahead_m] = [60, 61].map(|nth| 2.0 * drawn(scene * 64 + nth));
+        let player = (!scene.is_multiple_of(5)).then_some([east - 1.0, ahead_m + 2.0]);
+        let (mut bits, mut asked) = (Vec::new(), 0);
+        with_parties(people.chunks(1 + scene as usize % 2), player, |look| {
+            for index in 0..look.parties.len() {
+                let aims_m = |look: &LookAhead| -> Vec<Vec<f32>> {
+                    look.parties.iter().map(Nearby::aims_m).collect()
+                };
+                let before = aims_m(look);
+                decide(look, index);
+                let after = aims_m(look);
+                let others = before.iter().zip(&after).enumerate();
+                asked += u32::from(
+                    others
+                        .filter(|(other, _)| *other != index)
+                        .any(|(_, (a, b))| a != b),
+                );
+                for (party, aims_m) in after.iter().enumerate() {
+                    let crowding = anew::crowding_of(look, party);
+                    let crowding = [crowding.into_strangers_m, crowding.too_near_m];
+                    bits.extend(
+                        aims_m
+                            .iter()
+                            .map(|aim_m| [*aim_m, crowding[0], crowding[1]].map(f32::to_bits)),
+                    );
+                }
+            }
+        });
+        (bits, asked)
+    }
+
+    /// Fails if a way weighed once is used where it no longer holds, or if who stands and who walks
+    /// are mixed up.
+    #[test]
+    fn ways_weighed_once_lead_everybody_where_ways_weighed_anew_do_to_the_bit() {
+        let mut others_asked = 0;
+        for scene in 0..200 {
+            let (once, asked) = decided(scene, LookAhead::decide);
+            let (anew, _) = decided(scene, anew::decide);
+            assert_eq!(once, anew, "scene {scene}");
+            others_asked += asked;
+        }
+        assert!(
+            others_asked > 10,
+            "only {others_asked} decisions ask others"
+        );
     }
 
     /// Somebody at a bench by their timetable, `at` there.

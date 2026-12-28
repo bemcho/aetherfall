@@ -273,9 +273,6 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ### People step aside and sit on benches, follow-up (agent2, 28/12/2026)
 
-- [ ] **[agent2]** **The look ahead builds the same ways twice** (`home/walkers/gives_way.rs`). `is_in_the_way` builds the
-  asker's ways anew for every other party, and `best_way_past` runs once for everybody and once for who stands. Build
-  the ways once and keep the two kinds of strangers apart in one pass. No behaviour changes. Same review, with step 3. S.
 - [ ] **[agent2]** **The figures sit on the benches** (step 3). The timetable knows the visits (`home/life/bench.rs`), and
   `benches.visits_pm` in `data/home/residents.ron` is 0 until `walkers/actors.rs` plays the clips for `TurnsToSit`,
   `SitsDown`, `Sits` and `GetsUp`. Whoever comes along a bench turns a quarter, not a half. Then set the share. M.
