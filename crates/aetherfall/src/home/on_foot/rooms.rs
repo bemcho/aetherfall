@@ -492,7 +492,17 @@ fn show_the_rock(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+    use gt_camera::OrbitCamera;
+
+    use super::{
+        super::{
+            SavedView, eye,
+            solid::{Extent, Square},
+            walker::{Steering, WalkRules, Walker},
+        },
+        *,
+    };
 
     fn house(furnished: bool, gate_open: bool, eye_indoors: bool) -> House {
         let mut gate = Gate::default();
@@ -525,6 +535,61 @@ mod tests {
             between.after(say_where_to_look_out).before(look_in),
         );
         assert!(!has_an_order(&mut app));
+    }
+
+    /// The Weigh House's real rooms and their glass, heights with the city's root at 0.
+    fn weigh_house() -> Stone {
+        let mut square = Square::flat(Vec3::ZERO);
+        square.bounds.min.y = -9.2;
+        square.rooms = Some(Extent {
+            low: Vec3::new(-37.4, 56.41, -147.),
+            high: Vec3::new(40.63, 124.92, -4.8),
+        });
+        Stone::Square(square)
+    }
+
+    fn somebody_at(feet: Vec3) -> OnFoot {
+        OnFoot {
+            walker: Walker { feet, ..default() },
+            rules: WalkRules::default(),
+            saved: SavedView {
+                orbit: OrbitCamera::default().0,
+                transform: Transform::IDENTITY,
+                grab_cursor: false,
+            },
+            figure: Entity::PLACEHOLDER,
+            eye: eye::Eye::default(),
+            steering: Steering::default(),
+            active: false,
+            moving: false,
+            leave: false,
+        }
+    }
+
+    /// Fails if the rooms that limit the eye's reach and those that shut the outside away differ.
+    #[test]
+    fn the_eye_is_kept_near_and_shut_in_in_the_same_rooms() {
+        let mut world = World::new();
+        world.insert_resource(weigh_house());
+        world.insert_resource(House::seen_from_inside());
+        world.init_resource::<LookOut>();
+        for (place, feet, reach_m) in [
+            ("great hall", Vec3::new(1.6, 57., -108.), Some(5.)),
+            ("broad way", Vec3::new(1.6, 57., -55.), Some(5.)),
+            ("small way", Vec3::new(-20., 57., -55.), Some(1.6)),
+            ("terrace east", Vec3::new(46.5, 97.5, -75.5), None),
+        ] {
+            world.insert_resource(somebody_at(feet));
+
+            world.run_system_once(say_where_to_look_out).unwrap();
+
+            let looks_out = match reach_m {
+                Some(_) => LookOut::OnlyThrough(gate::opening()),
+                None => LookOut::Everywhere,
+            };
+            assert_eq!(world.resource::<Stone>().reach_m(feet), reach_m, "{place}");
+            assert_eq!(*world.resource::<LookOut>(), looks_out, "{place}");
+        }
     }
 
     #[test]
