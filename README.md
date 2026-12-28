@@ -18,8 +18,8 @@ builds it and offers to start it:
 curl -fsSL https://raw.githubusercontent.com/bemcho/aetherfall/main/install.sh | sh
 ```
 
-The source that this page belongs to is newer. It needs the city city-r16, which
-is not published yet. Before you run `sh install.sh` in its folder, join the
+The source that this page belongs to is newer. This checkout needs the unpublished
+city-r16 archive. Before you run `sh install.sh` in its folder, join the
 [city's three pieces](#the-city-files) and put `aetherfall-city-r16.zip` into your
 Downloads folder. Without the city the script stops before the build.
 
@@ -57,7 +57,9 @@ deletes. `--into FOLDER` says where to put the game, for example
 2. Install Rust from <https://rustup.rs>. The version in
    [rust-toolchain.toml](rust-toolchain.toml) is fetched by the first build.
    Then close the terminal and open a new one, so that it finds `cargo`.
-3. Get the source: `git clone https://github.com/bemcho/aetherfall.git`, then `cd aetherfall`.
+3. Open a terminal in this checkout. If you got the public version with
+   `git clone https://github.com/bemcho/aetherfall.git`, follow the README in that
+   folder from here on.
 4. Put [the city files](#the-city-files) in place.
 5. Start the game: `cargo run --release -p aetherfall`.
 
