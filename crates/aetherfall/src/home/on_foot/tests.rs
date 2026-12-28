@@ -682,7 +682,14 @@ fn the_walks_action_is_refused_on_every_key_that_does_something_else() {
             .resource::<Bindings<Action>>()
             .binding(Action::FootCrouch)
     };
-    for binding in taken_keys().chain([Binding::Key(WALK_KEY)]) {
+    // Written out, so that a key lost from the list fails here.
+    use KeyCode::*;
+    let keys = [
+        Escape, Enter, F1, F2, F3, F4, F5, F6, F7, F8, F9, KeyL, Numpad1, Numpad2, Numpad3,
+        Numpad6, KeyW, KeyA, KeyS, KeyD, ShiftLeft, ShiftRight, AltLeft, KeyG,
+    ];
+    let right_button = Binding::Mouse(MouseButton::Right);
+    for binding in keys.map(Binding::Key).into_iter().chain([right_button]) {
         app.world_mut().write_message(Rebind {
             action: Action::FootCrouch,
             binding,

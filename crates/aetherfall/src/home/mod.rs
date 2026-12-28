@@ -421,6 +421,7 @@ fn add_rock_city_key(app: &mut App) {
         )
             .chain()
             .after(SettingsSystems::Actions)
+            .after(on_foot::WalkTakesItsKeys)
             .run_if(in_state(AppState::Home)),
     );
 }

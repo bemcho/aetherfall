@@ -169,8 +169,9 @@ pub(super) fn add(app: &mut App) {
 pub(crate) struct WalkTakesItsKeys;
 
 /// Keys that the city reads by themselves, not as an action, also while somebody walks.
-const CITY_KEYS: [KeyCode; 11] = [
+const CITY_KEYS: [KeyCode; 16] = [
     KeyCode::Escape,
+    KeyCode::Enter,
     KeyCode::F1,
     KeyCode::F2,
     KeyCode::F3,
@@ -181,6 +182,10 @@ const CITY_KEYS: [KeyCode; 11] = [
     KeyCode::F8,
     KeyCode::F9,
     KeyCode::KeyL,
+    KeyCode::Numpad1,
+    KeyCode::Numpad2,
+    KeyCode::Numpad3,
+    KeyCode::Numpad6,
 ];
 
 /// What no action of the walk can be put on, for it would do two things at once.
