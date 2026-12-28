@@ -493,11 +493,10 @@ fn show_the_rock(
 #[cfg(test)]
 mod tests {
     use bevy::ecs::system::RunSystemOnce;
-    use gt_camera::OrbitCamera;
 
     use super::{
         super::{
-            SavedView, eye,
+            SavedView,
             solid::{Extent, Square},
             walker::{Steering, WalkRules, Walker},
         },
