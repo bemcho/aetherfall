@@ -1,4 +1,5 @@
 //! The trial owns only the live Home view. All positions are in the city's world frame.
+mod edge;
 mod eye;
 mod figure;
 mod gate;
@@ -40,7 +41,7 @@ use crate::{
     widgets,
 };
 use solid::{SolidError, Square};
-use walker::{Steering, WalkRules, Walker, level_way, steering};
+use walker::{Steering, WalkRules, Walker, steering};
 
 #[derive(Resource, Default)]
 pub(super) struct Trial {
@@ -249,7 +250,7 @@ impl Looking<'_> {
 }
 
 const KEYS_WHILE_WALKING: &str =
-    "W A S D walk · mouse turn · right button look around · wheel closer · G leave";
+    "W A S D walk · Shift run · mouse turn · right button look around · wheel closer · G leave";
 const CLOSE_FIRST: &str = "Close the open card or window first, then walk.";
 const POINT_AT_PAVING: &str = "Click clear paving by the Weigh House. Right click to cancel.";
 
@@ -434,6 +435,7 @@ fn point(
             feet,
             facing: yaw,
             walked_m: 0.,
+            velocity_m_s: Vec2::ZERO,
         },
         rules,
         saved: SavedView {
@@ -466,8 +468,16 @@ fn read(
     walk.active = access.open();
     walk.steering = Steering::default();
     if !walk.active {
+        walk.walker.halt();
         if !access.windows.single().is_ok_and(|win| win.focused) {
-            for key in [KeyCode::KeyW, KeyCode::KeyA, KeyCode::KeyS, KeyCode::KeyD] {
+            for key in [
+                KeyCode::KeyW,
+                KeyCode::KeyA,
+                KeyCode::KeyS,
+                KeyCode::KeyD,
+                KeyCode::ShiftLeft,
+                KeyCode::ShiftRight,
+            ] {
                 keys.reset(key);
             }
         }
@@ -498,17 +508,23 @@ fn step(
 ) {
     let walk = &mut *person;
     let seconds = time.delta_secs();
-    let mut way = level_way(
+    let gate_is_open = house.lets_a_body_through();
+    let allowed =
+        edge::velocities_before_the_edge(walk.walker.feet, &square, gate_is_open, &walk.rules);
+    let mut way = walk.walker.pace(
         walk.steering,
         walk.eye.way_yaw(),
-        walk.rules.scale.metres(walk.rules.walk_m_s),
+        allowed,
+        &walk.rules,
         seconds,
     );
-    if !house.lets_a_body_through() {
+    if !gate_is_open {
         let from = walk.walker.feet - Vec3::Y * look.table.root_height_m();
         let to = from + Vec3::new(way.x, 0., way.y);
         // Along the leaves the walker still gets on.
-        way.y *= gate::way_before_the_leaves(from, to, walk.rules.body().radius_m);
+        let share = gate::way_before_the_leaves(from, to, walk.rules.body().radius_m);
+        way.y *= share;
+        walk.walker.velocity_m_s.y *= share;
     }
     let before = walk.walker.walked_m;
     walk.walker.step(&square.mesh, way, &walk.rules, seconds);
