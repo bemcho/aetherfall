@@ -707,6 +707,9 @@ mod tests {
         jump_by(&WalkRules::in_metres(), walker, solid, steering, rate)
     }
 
+    /// A jump that lasts longer hangs in the air for good.
+    const NEVER_LANDS_S: f32 = 5.;
+
     fn jump_by(
         rules: &WalkRules,
         walker: &mut Walker,
@@ -723,7 +726,7 @@ mod tests {
         loop {
             walker.follow_keys(asked, 0., solid, rules);
             asked = steering;
-            if !matches!(walker.posture, Posture::InTheAir(_)) {
+            if !matches!(walker.posture, Posture::InTheAir(_)) || seconds > NEVER_LANDS_S {
                 return (seconds, height_m);
             }
             let way = walker.pace(steering, 0., ANY_VELOCITY, rules, picture);
@@ -871,6 +874,7 @@ mod tests {
             &[KeyCode::KeyD, KeyCode::KeyW],
             &[KeyCode::KeyA],
         ];
+        let mut worst_of_all_s = 0_f32;
         for degrees in [0_f32, 10., 30.] {
             for codes in keys {
                 let (mut worst_s, mut late, mut all) = (0_f32, 0, 0);
@@ -903,6 +907,14 @@ mod tests {
                             let late_s = seconds - due;
                             all += 1;
                             late += u32::from(late_s > 0.03);
+                            if late_s > 0.03 {
+                                println!(
+                                    "LATE {late_s} s: {degrees} degrees, {codes:?}, uphill {uphill}, \
+                                     at {at}, lean {lean}, gap {gap}+{farther}, {rate} a second, \
+                                     feet {:?}, {:?}",
+                                    walker.feet, walker.posture
+                                );
+                            }
                             worst_s = worst_s.max(late_s);
                         }
                     }
@@ -910,12 +922,10 @@ mod tests {
                 println!(
                     "{degrees} degrees, {codes:?}: {late} of {all} over 30 ms late, at most {worst_s} s"
                 );
-                assert!(
-                    worst_s < LATEST_S,
-                    "{degrees} degrees, {codes:?}: {worst_s} s"
-                );
+                worst_of_all_s = worst_of_all_s.max(worst_s);
             }
         }
+        assert!(worst_of_all_s < LATEST_S, "{worst_of_all_s} s");
     }
 
     #[test]
