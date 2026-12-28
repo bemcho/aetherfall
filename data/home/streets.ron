@@ -12,8 +12,8 @@
 //
 // Made from these files, by SHA-256. A test compares the installed city's ground and gardens with
 // them, not its furniture.
-// heights.bin a8aae30a7ffe93e0dc62ffb1762c27553bb768e36e95e90908c02319d52db2d4
-// garden-layout.json 968b94383ae3fa86286c39040ae8c8a4f4bac50b20cce4caf362b3de48c83efd
+// heights.bin 1b5e3fdea936c623485240fb6973a595d76c8be1ae92638020a0d7191307c30b
+// garden-layout.json 4905c8be5530409e043596b87a72f5d5baba9fa524f8e49cf806243eb659cae6
 // placements.csv 481af01fdbf8c49a909be8eab833b38b6fd8f3242daa449b3006c4027086fee6
 (
     areas: [

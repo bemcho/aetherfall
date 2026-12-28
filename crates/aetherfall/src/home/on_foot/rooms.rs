@@ -11,6 +11,9 @@
 //! - **The great hall** has two models: the near one for an eye indoors, the far one for a look
 //!   through the gate from outside. Its surfaces take as much of the light all round as its file
 //!   of strengths says, every other room a quarter.
+//! - **The roof over it.** Some of the house's stone reaches through the ground of the terrace above.
+//!   The rooms up there show only to an eye indoors, no look through the gate meets them. The stair
+//!   and the far hall do not show to an eye outdoors that stands too high to see past the lobby.
 
 use std::collections::BTreeMap;
 
@@ -52,6 +55,11 @@ const OVER_THE_PAVING: f32 = 0.03;
 /// Each leaf's node stands at its hinge. Seen from above, a positive turn goes against the clock.
 const LEAVES: [(&str, f32); 2] = [("Gate | west leaf", 1.), ("Gate | east leaf", -1.)];
 
+/// How the names of the nodes of Home 48 and of its dome begin.
+const UPPER_ROOMS: [&str; 3] = ["Home 48 ", "C2 | ", "C3 | "];
+/// The stone of the broad way and of the stair in one mesh.
+const STAIR: &str = "East return / stone";
+
 const BEHIND_THE_GATE: &str = " | behind the gate";
 const IN_THE_ROOMS: &str = " | in the rooms";
 const GATE_METAL: &str = "Weigh House | Front great-gate";
@@ -79,7 +87,14 @@ pub(super) fn add(app: &mut App) {
     app.init_resource::<House>()
         .init_resource::<LookOut>()
         .add_systems(PostUpdate, say_where_to_look_out.after(look_in))
-        .add_systems(Update, (note_the_citys_stone, let_the_sun_see_the_rock))
+        .add_systems(
+            Update,
+            (
+                note_the_citys_stone,
+                note_what_reaches_the_roof,
+                let_the_sun_see_the_rock,
+            ),
+        )
         .add_systems(Update, swing.in_set(OnFootSystems::Pose).run_if(walking))
         .add_systems(
             PostUpdate,
@@ -117,6 +132,8 @@ pub(super) struct House {
     furnished: bool,
     gate: Gate,
     eye_indoors: bool,
+    /// The eye is outdoors and too high to see past the lobby.
+    eye_high: bool,
 }
 
 impl House {
@@ -164,7 +181,9 @@ impl House {
         match piece {
             Piece::Room => self.is_open(),
             Piece::NearHall => self.is_open() && self.eye_indoors,
-            Piece::FarHall => self.is_open() && !self.eye_indoors,
+            Piece::FarHall => self.is_open() && !self.eye_indoors && !self.eye_high,
+            Piece::Stair => self.is_open() && !self.eye_high,
+            Piece::UpperRoom => self.is_open() && self.eye_indoors,
             Piece::StoneBehindTheGate => !self.is_open(),
         }
     }
@@ -180,6 +199,8 @@ enum Piece {
     Room,
     NearHall,
     FarHall,
+    Stair,
+    UpperRoom,
     StoneBehindTheGate,
 }
 
@@ -216,6 +237,27 @@ fn note_the_citys_stone(
                 });
         if is_of_the_gate {
             commands.entity(surface).insert(Piece::StoneBehindTheGate);
+        }
+    }
+}
+
+/// The terrace has places whose names begin alike, so only the house's own nodes count.
+fn note_what_reaches_the_roof(
+    mut commands: Commands,
+    nodes: Query<(Entity, &Name), Added<Name>>,
+    parents: Query<&ChildOf>,
+    models: Query<(), With<HouseModel>>,
+) {
+    for (node, name) in &nodes {
+        let piece = if name.as_str() == STAIR {
+            Piece::Stair
+        } else if UPPER_ROOMS.iter().any(|room| name.starts_with(room)) {
+            Piece::UpperRoom
+        } else {
+            continue;
+        };
+        if belongs_to(node, &parents, &models) {
+            commands.entity(node).insert(piece);
         }
     }
 }
@@ -269,7 +311,7 @@ fn furnish(
 fn share_of_the_light(piece: Piece, strengths: &HallStrengths) -> u8 {
     match piece {
         Piece::NearHall | Piece::FarHall => (strengths.hall_takes() * 255.).round() as u8,
-        Piece::Room | Piece::StoneBehindTheGate => SKY_INDOORS,
+        Piece::Room | Piece::Stair | Piece::UpperRoom | Piece::StoneBehindTheGate => SKY_INDOORS,
     }
 }
 
@@ -414,13 +456,23 @@ pub(super) fn look_in(
     mut house: ResMut<House>,
     walk: Option<Res<OnFoot>>,
     stone: Option<Res<Stone>>,
+    look: Option<Res<HomeLook>>,
     eyes: Query<&Transform, With<OrbitCamera>>,
 ) {
+    let is_walking = walk.is_some();
     let indoors = walk.zip(stone).is_some_and(|(walk, stone)| {
         walk.eye.may_be_indoors() && eyes.iter().any(|eye| stone.is_indoors(eye.translation))
     });
-    if house.eye_indoors != indoors {
+    let high = is_walking
+        && !indoors
+        && look.is_some_and(|look| {
+            let root = Vec3::Y * look.table.root_height_m();
+            eyes.iter()
+                .any(|eye| gate::is_eye_high(eye.translation - root, house.eye_high))
+        });
+    if (house.eye_indoors, house.eye_high) != (indoors, high) {
         house.eye_indoors = indoors;
+        house.eye_high = high;
     }
 }
 
@@ -502,6 +554,7 @@ mod tests {
         },
         *,
     };
+    use crate::home::{layout::builtin_table, text::HomeText};
 
     fn house(furnished: bool, gate_open: bool, eye_indoors: bool) -> House {
         let mut gate = Gate::default();
@@ -512,6 +565,14 @@ mod tests {
             furnished,
             gate,
             eye_indoors,
+            eye_high: false,
+        }
+    }
+
+    fn seen_from_high_above(gate_open: bool) -> House {
+        House {
+            eye_high: true,
+            ..house(true, gate_open, false)
         }
     }
 
@@ -538,11 +599,15 @@ mod tests {
 
     /// The Weigh House's real rooms and their glass, heights with the city's root at 0.
     fn weigh_house() -> Stone {
+        weigh_house_over(Vec3::ZERO)
+    }
+
+    fn weigh_house_over(root: Vec3) -> Stone {
         let mut square = Square::flat(Vec3::ZERO);
         square.bounds.min.y = -9.2;
         square.rooms = Some(Extent {
-            low: Vec3::new(-37.4, 56.41, -147.),
-            high: Vec3::new(40.63, 124.92, -4.8),
+            low: root + Vec3::new(-37.4, 56.41, -147.),
+            high: root + Vec3::new(40.63, 124.92, -4.8),
         });
         Stone::Square(square)
     }
@@ -633,6 +698,96 @@ mod tests {
         assert_eq!(halls(house(true, true, false)), [false, true]);
         assert_eq!(halls(house(true, false, false)), [false, false]);
         assert_eq!(halls(house(false, true, true)), [false, false]);
+    }
+
+    /// Fails if stone of the house stands on the terrace under a high eye, or if the way behind the
+    /// open gate has a hole for a low one.
+    #[test]
+    fn only_an_eye_that_can_meet_them_gets_the_stair_the_rooms_above_and_the_far_hall() {
+        let shown = |house: House| {
+            [Piece::Room, Piece::Stair, Piece::FarHall, Piece::UpperRoom]
+                .map(|piece| house.shows(piece))
+        };
+        assert_eq!(shown(house(true, true, false)), [true, true, true, false]);
+        assert_eq!(
+            shown(seen_from_high_above(true)),
+            [true, false, false, false]
+        );
+        assert_eq!(shown(house(true, true, true)), [true, true, false, true]);
+        assert_eq!(shown(seen_from_high_above(false)), [false; 4]);
+    }
+
+    /// Fails if the eye's height is not taken from the city's root, or if a walk's end leaves the
+    /// eye high.
+    #[test]
+    fn a_walkers_eye_is_high_over_the_gate_only_outdoors_and_only_on_a_walk() {
+        let mut world = World::new();
+        world.insert_resource(House::ready());
+        world.insert_resource(HomeLook {
+            table: builtin_table(),
+            text: HomeText::builtin().expect("Home's words"),
+        });
+        let root = Vec3::Y * world.resource::<HomeLook>().table.root_height_m();
+        assert!(root.y > 0., "the test needs a root over the ground");
+        world.insert_resource(weigh_house_over(root));
+        let camera = world.spawn(OrbitCamera::default()).id();
+        let is_high = |world: &mut World, eye: Vec3| {
+            world
+                .entity_mut(camera)
+                .insert(Transform::from_translation(root + eye));
+            world.run_system_once(look_in).unwrap();
+            world.resource::<House>().eye_high
+        };
+        let above = Vec3::new(2., 200., 5.);
+        assert!(!is_high(&mut world, above), "nobody walks");
+
+        world.insert_resource(somebody_at(root + Vec3::new(2., 57., 0.)));
+        assert!(is_high(&mut world, above));
+        assert!(!is_high(&mut world, Vec3::new(2., 62., 13.)), "behind them");
+        assert!(is_high(&mut world, above));
+        // At z 5 the limit lies 102.2 over the root.
+        let in_the_gap = Vec3::new(2., 104., 5.);
+        assert!(is_high(&mut world, in_the_gap), "coming from above");
+        assert!(!is_high(&mut world, Vec3::new(2., 62., 13.)));
+        assert!(!is_high(&mut world, in_the_gap), "coming from below");
+        assert!(is_high(&mut world, above));
+        let in_the_hall = Vec3::new(1.6, 65., -108.);
+        assert!(!is_high(&mut world, in_the_hall), "indoors");
+        assert!(is_high(&mut world, above));
+
+        world.remove_resource::<OnFoot>();
+        assert!(!is_high(&mut world, above), "the walk is over");
+    }
+
+    #[test]
+    fn what_reaches_the_roof_is_told_by_name_in_the_house_and_nowhere_else() {
+        let mut app = App::new();
+        app.add_systems(Update, note_what_reaches_the_roof);
+        let house = app.world_mut().spawn(HouseModel).id();
+        let city = app.world_mut().spawn_empty().id();
+        let mut node = |name: &'static str, parent: Entity| {
+            app.world_mut()
+                .spawn((Name::new(name), ChildOf(parent)))
+                .id()
+        };
+        let wanted = [
+            (STAIR, house, Some(Piece::Stair)),
+            ("East return / bronze", house, None),
+            (
+                "Home 48 · east recess · Passage blocks",
+                house,
+                Some(Piece::UpperRoom),
+            ),
+            ("C2 | Pale reveals", house, Some(Piece::UpperRoom)),
+            ("C3 | Copper lining", house, Some(Piece::UpperRoom)),
+            ("A2 | Bay 1 limestone base", house, None),
+            ("C2 | Pale reveals", city, None),
+        ]
+        .map(|(name, parent, piece)| (name, node(name, parent), piece));
+        app.update();
+        for (name, node, piece) in wanted {
+            assert_eq!(app.world().get::<Piece>(node), piece.as_ref(), "{name}");
+        }
     }
 
     #[test]
