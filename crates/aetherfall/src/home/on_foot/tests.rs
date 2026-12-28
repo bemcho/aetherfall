@@ -968,6 +968,30 @@ fn from_the_own_eyes_the_lying_body_turns_no_faster_while_it_crawls() {
 }
 
 #[test]
+fn whoever_lies_down_on_rising_ground_comes_to_lie_along_it() {
+    let scratch = Scratch::new("foot-crawl-slope");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    let at = feet(&app);
+    let (x, up_north) = (Vec3::X * 100., Vec3::new(0., 0.3, -1.) * 100.);
+    let mesh = SolidMesh::new(&[
+        [at - x - up_north, at + x - up_north, at + x + up_north],
+        [at - x - up_north, at + x + up_north, at - x + up_north],
+    ])
+    .unwrap();
+    app.insert_resource(Stone::Square(Square {
+        mesh,
+        ..Square::flat(at)
+    }));
+    app.world_mut().resource_mut::<OnFoot>().walker.facing = 0.;
+    key(&mut app, KeyCode::ControlLeft, Pressed);
+    updates(&mut app, 60);
+    assert!(is_lying(&app));
+    let pitch = app.world().resource::<OnFoot>().walker.slope.pitch;
+    assert!((pitch - 0.3_f32.atan()).abs() < 0.02, "{pitch}");
+}
+
+#[test]
 fn a_lying_figure_has_its_head_up_where_the_ground_rises() {
     let level = figure_place(Vec3::ZERO, 0., Slope::default(), 3.);
     let rising = Slope {

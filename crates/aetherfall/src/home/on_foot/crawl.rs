@@ -14,6 +14,9 @@ use super::{
 const SETTLES_S: f32 = 0.12;
 /// Along a wall a post ends up this little off the place that it was sent to, in city units.
 const ARRIVED: f32 = 0.01;
+/// A body that lies this close already may go on along its length: over the seam of each piece of a
+/// step a wall pushes a hair further, and at `ARRIVED` itself every way would end.
+const STILL_ARRIVED: f32 = 2. * ARRIVED;
 
 /// Where the two ends of a lying body rest on the ground. Its middle is the walker's place.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,13 +52,24 @@ pub(super) fn room_to_lie(
     solid: &impl Footing,
     rules: &WalkRules,
 ) -> Option<Lying> {
+    ends_within(ARRIVED, middle, facing, solid, rules)
+}
+
+/// Both ends of a body lying at `middle`, unless a wall keeps one more than `leeway` from its place.
+fn ends_within(
+    leeway: f32,
+    middle: Vec3,
+    facing: f32,
+    solid: &impl Footing,
+    rules: &WalkRules,
+) -> Option<Lying> {
     let ahead = direction_of(facing);
     // Each end goes there from the middle, so that no wall can stand between them.
     let end = |along: Vec2| {
         let landed = solid
             .step(middle, along, rules.lying_post(), rules.limits())
             .feet;
-        let is_there = landed.xz().distance(middle.xz() + along) <= ARRIVED;
+        let is_there = landed.xz().distance(middle.xz() + along) <= leeway;
         is_there.then_some(landed)
     };
     Some(Lying {
@@ -87,13 +101,15 @@ impl Lying {
         // only, or only aside.
         let ahead = direction_of(facing);
         let lengthwise = ahead * possible.dot(ahead);
-        for (part, way) in [possible, lengthwise, possible - lengthwise]
-            .into_iter()
-            .enumerate()
-        {
+        let ways = [
+            (possible, ARRIVED, blocked),
+            (lengthwise, STILL_ARRIVED, true),
+            (possible - lengthwise, ARRIVED, true),
+        ];
+        for (way, leeway, blocked) in ways {
             let landed = step(middle, way);
-            if let Some(lying) = room_to_lie(landed.feet, facing, solid, rules) {
-                let blocked = blocked || landed.blocked || part > 0;
+            if let Some(lying) = ends_within(leeway, landed.feet, facing, solid, rules) {
+                let blocked = blocked || landed.blocked;
                 return (Stepped { blocked, ..landed }, lying);
             }
         }
@@ -132,7 +148,7 @@ mod tests {
     use gt_collision::{RollDirection, SolidMesh};
 
     use super::*;
-    use crate::home::on_foot::walker::{ANY_VELOCITY, Posture, Steering, Walker};
+    use crate::home::on_foot::walker::{ANY_VELOCITY, Posture, Steering, Walker, turn_between};
 
     const CRAWL: Steering = Steering {
         forward: 1.,
@@ -241,18 +257,34 @@ mod tests {
     }
 
     #[test]
-    fn a_wall_end_between_the_posts_stops_only_the_way_aside() {
+    fn a_key_held_against_a_wall_end_beside_the_body_takes_it_past() {
         // Beside the body, between its middle and its head.
         let solid = ground_with(&[([0.5, 0., -0.5], [3., 3., -0.4])]);
         let rules = WalkRules::in_metres();
         let mut middle = Vec3::ZERO;
         let mut lying = room_to_lie(middle, 0., &solid, &rules).unwrap();
-        for _ in 0..60 {
+        for picture in 0..240 {
+            let before = middle.z;
             let way = Vec2::new(0.008, -0.008);
             let (landed, moved) = lying.crawl(middle, 0., way, &solid, &rules);
             (middle, lying) = (landed.feet, moved);
+            assert!(middle.z < before, "stuck at {middle} in picture {picture}");
+            for post in [middle, lying.head, lying.heels] {
+                assert!(solid.is_clear(post, rules.lying_post()), "{post}");
+            }
         }
-        assert!((middle.z + 0.48).abs() < 0.01, "{middle}");
+        assert!(middle.z < -1.6, "{middle}");
+    }
+
+    #[test]
+    fn a_lying_body_reaches_as_far_as_its_hands() {
+        let solid = ground_with(&[]);
+        let rules = WalkRules::in_metres();
+        let mut walker = Walker::default();
+        assert!((walker.reach(&rules) - 0.3).abs() < 1e-5);
+        go(&mut walker, &solid, LIE, 0., 60, 0.1);
+        lying(&walker);
+        assert!((walker.reach(&rules) - 1.2).abs() < 1e-5);
     }
 
     #[test]
@@ -291,7 +323,8 @@ mod tests {
         assert!(walker.feet.z > -1.7, "heels first: {}", walker.feet);
         assert!(walker.facing.abs() < 0.2, "{}", walker.facing);
         go(&mut walker, &solid, CRAWL, PI, 60, 8.);
-        assert!((walker.facing - PI).abs() < 0.1, "{}", walker.facing);
+        let still_to_turn = turn_between(walker.facing, PI);
+        assert!(still_to_turn.abs() < 0.1, "{}", walker.facing);
     }
 
     #[test]
