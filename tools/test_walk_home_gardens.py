@@ -109,6 +109,24 @@ subprocess.run([sys.executable, "-B", os.environ["WALKER_STEPS"], "names", value
 settings = out / "data/aetherfall/settings.txt"
 stored = dict(line.split(" = ") for line in settings.read_text().splitlines())
 assert stored.get("game.steam") == "off", "plumes would move in the compared pictures"
+if run == "auto-switch":
+    assert stored["game.gfx_memory"] == "4" and stored["game.gardens"] == "auto"
+    assert [s for s in steps if s.startswith(("key:Right:", "key:Left:"))] == ["key:Left:0.1", "key:Right:0.1"]
+    assert steps.count("key:Return:0.1") == 2
+    fit = "Home gardens: fitted plants=36 replaced=1 omitted=1 mesh_bytes=900"
+    auto = ["Home garden preset: 4 GB plants=36 beds=0 detail=1 close=0 far=0",
+            fit, "Home gardens: Auto fitted 4 GB detail=1 close=0 far=0"]
+    manual = [fit, "Home gardens: Ultra draws the close meshes of 1 species, ranged for 720 lines"]
+    if fault == "limited-ultra":
+        manual[0] = fit.replace("36", "18")
+    lines = ["Startup graphics: adapter=test profile=Minimum auto_shadows=1024", *auto,
+             "Home shown after 1 ms", *manual, *auto]
+    (out / "game.log").write_text("\n".join(lines))
+    for shot in (s.split(":")[1] for s in steps if s.startswith("settle:")):
+        green = shot == "full" or (shot == "restored" and fault == "not-restored")
+        Image.new("RGB", (1280, 720), "green" if green else "blue").save(out / f"{tag}-{shot}.png")
+    sys.exit(0)
+
 profile = fault.title() if fault in ("minimum", "compact", "balanced", "high") else "Full"
 if fault.startswith("bad-auto-"):
     profile = "Compact"
@@ -915,6 +933,16 @@ class WalkHomeGardensAtUltra(GardensTree):
     def setUp(self):
         super().setUp()
         add_close_meshes(self.gardens_release)
+
+    def test_one_visit_can_check_auto_to_ultra_and_back(self):
+        for fault, reason in [("", ""), ("limited-ultra", "full planting"),
+                              ("not-restored", "did not restore")]:
+            with self.subTest(fault=fault):
+                run = subprocess.run(["bash", str(WALK), "--auto-switch"],
+                                     env=self.environment(fault), capture_output=True, text=True)
+                self.assertEqual(run.returncode == 0, not fault, run.stderr)
+                if reason:
+                    self.assertIn(reason, run.stderr)
 
     def test_a_working_game_passes_with_the_ultra_runs_after_the_others(self):
         before = self.release_snapshot()
