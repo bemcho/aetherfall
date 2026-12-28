@@ -142,9 +142,9 @@ pub(super) struct AmongPeople<'a, S> {
     /// less: people asked by that would let it turn into them, and the next picture would lead it out.
     radius: f32,
     /// Whether people leave the body no way out. Then they do not count in this picture: nobody is
-    /// ever held for good by others. Asked once, where the picture's first step begins. For a lying
-    /// body that is its middle alone, so people at both sides can hold it until it gets up: that they
-    /// never hinder.
+    /// ever held for good by others. Asked once, for the first post of the body that has somebody within
+    /// reach. A lying body has more of them, so people at both sides can hold it until it gets up: that
+    /// they never hinder.
     is_shut_in: OnceCell<bool>,
 }
 

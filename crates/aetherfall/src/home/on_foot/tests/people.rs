@@ -516,33 +516,36 @@ fn nobody_lies_down_onto_somebody_who_stands_before_them() {
 }
 
 /// Fails if the body turns into somebody and out again while it slides round them: at 60 pictures a
-/// second its head once swung 45 times. It turns out of the way and, past them, back: once.
+/// second its head once swung 45 times. It turns out of the way and, past them, back: once. In the
+/// city's units, for the stone's allowances are the same in every scale and in metres they are felt.
 #[test]
 fn a_crawl_round_somebody_does_not_shake() {
     let solid = stone([open_ground()]);
-    for rate in [20, 60] {
-        for x in [-0.5, -0.3, -0.15, 0.1, 0.45] {
-            let mut walker = lying(&solid);
-            let one = |_| vec![Somebody::at(x, -3.)];
+    let rules = WalkRules::trial();
+    let radius = rules.body().radius_m;
+    for rate in RATES {
+        let picture = 1. / f32::from(rate);
+        for x in [-1.5, -0.9, -0.45, 0.3, 1.35] {
+            let mut somebody = Somebody::at(x, -3.);
+            somebody.who.reach_m = 1.05;
+            somebody.who.height_m = 5.4;
+            let among = AmongPeople::of(somebody.posts(), radius, &solid);
+            let mut walker = walker_at(0., 6.);
             let mut turns = Vec::new();
             for _ in 0..5 * rate {
                 let before = walker.facing;
-                walk(
-                    &mut walker,
-                    &solid,
-                    one,
-                    CRAWL_NORTH,
-                    rate,
-                    1. / f32::from(rate),
-                );
+                walker.follow_keys(CRAWL_NORTH, 0., &among, &rules);
+                let way = walker.pace(CRAWL_NORTH, 0., ANY_VELOCITY, &rules, picture);
+                walker.step(&among, way, &rules, picture);
                 let turned = walker.facing - before;
                 if turned.abs() > 1e-3 {
                     turns.push(turned);
                 }
             }
             let turned_back = turns.windows(2).filter(|pair| pair[0] * pair[1] < 0.);
-            assert!(turned_back.count() <= 1, "{x} at {rate}");
-            assert!(walker.feet.z < -2.5, "{x} at {rate}: {}", walker.feet);
+            assert!(turned_back.count() <= 1, "{x} at {rate}: {turns:?}");
+            assert!(is_lying(&walker));
+            assert!(walker.feet.z < -1.5, "{x} at {rate}: {}", walker.feet);
         }
     }
 }
@@ -562,8 +565,8 @@ fn a_lying_body_gets_out_from_under_somebody() {
     assert!(covered > 0.4, "{covered} m in a second");
 }
 
-/// People at both sides, closer than the body is wide, hold it while it lies. Fails if they hinder it
-/// from getting up, or hold it then.
+/// Two people 1.2 m apart, one at each side, can hold a lying body. Fails if they hinder it from
+/// getting up, or hold it then.
 #[test]
 fn between_two_people_a_lying_body_gets_up_at_once_and_walks_out() {
     let solid = stone([open_ground()]);
@@ -735,8 +738,8 @@ fn with_nobody_near_a_step_is_the_stones_to_the_bit() {
         floor(0.2, Vec2::new(0.4, -0.5), Vec2::new(5., 5.)),
     ]);
     let far = posts_of(&[Somebody::at(3., 0.), Somebody::dog(-3., 1.)]);
-    let among = AmongPeople::of(far, &solid);
     let rules = WalkRules::in_metres();
+    let among = AmongPeople::of(far, rules.body().radius_m, &solid);
     let (body, limits) = (rules.body(), rules.limits());
     for heading in all_round() {
         for length in [0.01, 0.07, 0.225, 1.1] {
