@@ -187,7 +187,7 @@ the screen edge and middle drag pan; the wheel zooms. Escape opens Pause.
 | Left click on the tree-wall board | Open or close the tree wall. |
 | Drag a tree-wall card | Drop it on a Bench hall on the Table, or on a hall target at the bottom of the panel, to assign it. |
 | Right click on a tree-wall card | Assign it to the one selected Bench. |
-| G, or **Walk** beside the date | Walk on foot on the square by the Weigh House: click clear paving to start, right click to cancel. W, A, S and D walk, the mouse turns, G leaves. |
+| G, or **Walk** beside the date | Walk on foot on the square by the Weigh House: click clear paving to start, right click to cancel. W, A, S and D walk, Shift held runs, the mouse turns, G leaves. |
 
 Walking is a trial, not a finished feature. It needs a walking file,
 `walk/square.solid`: the game looks beside the `city` folder that it uses, then in
