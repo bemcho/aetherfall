@@ -3,6 +3,7 @@ mod edge;
 mod eye;
 mod figure;
 mod gate;
+mod great_hall;
 mod house_lamps;
 mod roll;
 mod rooms;
@@ -164,6 +165,7 @@ pub(super) fn add(app: &mut App) {
         .add_systems(OnExit(AppState::Home), exit);
     figure::add(app);
     rooms::add(app);
+    great_hall::add(app);
 }
 
 /// Whoever reads an action before `Update` comes after this, or one press does two things.
