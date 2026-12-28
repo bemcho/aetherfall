@@ -158,6 +158,9 @@ impl Plugin for AetherfallPlugin {
         let flags = self
             .launch_flags()
             .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
+        if flags.walk_trial {
+            info!("--walk-trial changes nothing: walking on foot is always there in live Home");
+        }
         if let Some(board) = flags.mock_board {
             mock_ui::add_mock_board(app, board)
                 .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
