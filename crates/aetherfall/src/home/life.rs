@@ -10,6 +10,9 @@ mod row;
 #[path = "life/steps.rs"]
 mod steps;
 #[cfg(test)]
+#[path = "life/tests_give_way.rs"]
+mod tests_give_way;
+#[cfg(test)]
 #[path = "life/tests_steps.rs"]
 mod tests_steps;
 #[path = "life/track.rs"]
@@ -2048,6 +2051,13 @@ impl StreetLife {
     pub fn moment(&self, walker: WalkerId, clock_s: f32) -> Moment {
         let (party, seat) = self.seats[usize::from(walker.0)];
         self.parties[party].moment(&self.town, seat, clock_s)
+    }
+
+    /// Where `walker` will be at `clock_s`, as far as that is planned: at the end of its trip it
+    /// stays where it is.
+    pub(in crate::home) fn foreseen(&self, walker: WalkerId, clock_s: f32) -> Moment {
+        let trip = &self.parties[self.party_of(walker)].trip;
+        self.moment(walker, clock_s.min(trip.over_s()))
     }
 
     /// For each party whether it shows when `shown` people are to: when its first person is among
