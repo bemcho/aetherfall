@@ -149,21 +149,28 @@ fn a_way_with_just_room_for_both_steps_has_a_place_and_a_stride_in_every_picture
     }
 }
 
+/// The facing in every picture of a walk over `track`, and the most degrees it turns by from one
+/// picture to the next.
+fn swung_over(track: &Track) -> (Vec<Point>, f32) {
+    const WALKS_ON_M: f32 = 1.4 / PICTURES_HZ;
+    let pictures = (track.length_m() / WALKS_ON_M) as u16;
+    let facings: Vec<Point> = (0..=pictures)
+        .map(|picture| track.swung_heading_at(f32::from(picture) * WALKS_ON_M, SWING_M))
+        .collect();
+    let most_deg = facings
+        .windows(2)
+        .map(|pair| left_angle(pair[0], pair[1]).abs().to_degrees())
+        .fold(0.0, f32::max);
+    (facings, most_deg)
+}
+
 /// A place at a stop may lie a little back along the way that leads there.
 #[test]
 fn somebody_who_goes_back_the_way_they_came_swings_round_evenly() {
-    const WALKS_ON_M: f32 = 1.4 / PICTURES_HZ;
     let route = Route::through(vec![[0.0, 0.0], [10.0, 0.0]]);
     for aside_m in [0.012, 0.0, -0.012] {
         let track = Track::past_the_ends(&route, 0.0, [[0.0, 0.0], [9.0, aside_m]]);
-        let pictures = (track.length_m() / WALKS_ON_M) as u16;
-        let facings: Vec<Point> = (0..=pictures)
-            .map(|picture| track.swung_heading_at(f32::from(picture) * WALKS_ON_M, SWING_M))
-            .collect();
-        let most_deg = facings
-            .windows(2)
-            .map(|pair| left_angle(pair[0], pair[1]).abs().to_degrees())
-            .fold(0.0, f32::max);
+        let (facings, most_deg) = swung_over(&track);
         assert!(
             (3.0..4.0).contains(&most_deg),
             "{aside_m} m aside: {most_deg}° from one picture to the next"
@@ -171,6 +178,44 @@ fn somebody_who_goes_back_the_way_they_came_swings_round_evenly() {
         assert!(facings[0][0] > 0.999, "{:?}", facings[0]);
         let last = facings[facings.len() - 1];
         assert!(last[0] < -0.99, "{last:?}");
+    }
+}
+
+/// The place at the stop that once made somebody whirl round lay less than one swing back.
+#[test]
+fn a_place_a_step_back_is_reached_without_a_snap() {
+    let route = Route::through(vec![[480.0, 20.0], [420.0, 20.0]]);
+    let seats = [[480.364, 19.285], [420.364, 19.285]];
+    let (_, most_deg) = swung_over(&Track::past_the_ends(&route, 0.702_43, seats));
+    assert!(most_deg < 4.0, "{most_deg}° from one picture to the next");
+}
+
+#[test]
+fn nobody_turns_about_for_a_place_a_few_centimetres_back() {
+    let route = Route::through(vec![[0.0, 0.0], [10.0, 0.0]]);
+    let seats = [[0.05, 0.004], [9.95, 0.004]];
+    let (facings, most_deg) = swung_over(&Track::past_the_ends(&route, 0.0, seats));
+    assert!(most_deg < 4.0, "{most_deg}° from one picture to the next");
+    let least_ahead = facings.iter().map(|facing| facing[0]).fold(1.0, f32::min);
+    assert!(least_ahead > 0.99, "{least_ahead} of the way ahead");
+}
+
+/// The lane may turn a corner just before the end that somebody walks back from.
+#[test]
+fn an_about_turn_close_to_another_corner_is_swung_round_without_a_snap() {
+    for between_m in [0.05, 0.3, 0.5, 0.8, 1.1, 1.3] {
+        for side in [1.0, -1.0] {
+            for (back_m, aside_m) in [(0.36, 0.012), (0.36, -0.012), (2.0, 0.012), (2.0, -0.012)] {
+                let route = Route::through(vec![[0.0, 0.0], [4.0, 0.0], [4.0, side * between_m]]);
+                let seat = [4.0 + aside_m, side * (between_m - back_m)];
+                let track = Track::past_the_ends(&route, 0.0, [[0.0, 0.0], seat]);
+                let (_, most_deg) = swung_over(&track);
+                assert!(
+                    most_deg < 7.0,
+                    "{between_m} m apart, {back_m} m back, {aside_m} m aside: {most_deg}°"
+                );
+            }
+        }
     }
 }
 
