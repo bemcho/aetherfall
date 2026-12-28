@@ -816,6 +816,8 @@ pub(super) mod shader_build {
         syntax::{ModulePath, PathOrigin},
     };
 
+    use crate::home::preview_light::sun_penumbra;
+
     /// The Bevy whose shaders are imported: the workspace's, as
     /// `the_imported_bevy_is_the_locked_one` holds it to be.
     const BEVY: &str = "0.20.1";
@@ -828,7 +830,8 @@ pub(super) mod shader_build {
     /// `light_probe_iterator_next` in `bevy_pbr/src/light_probe.wesl` reads a bare
     /// `is_irradiance_volume` (line 213) where its sibling reads
     /// `(*iterator).is_irradiance_volume`, so any build with an environment map fails there.
-    /// That is Bevy's bug, not the shaders'.
+    /// Add the WebGL shader variant to the tests once the pinned Bevy revision fixes
+    /// that lookup. See the WebGL light-probe issue in `todo-issues.md`.
     const DESKTOP_DEVICE: &[&str] = &[
         "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3",
         "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_6",
@@ -952,6 +955,20 @@ pub(super) mod shader_build {
             .map(|registry| registry.path().join(format!("{package}-{BEVY}/src")))
             .find(|source| source.is_dir())
             .ok_or_else(|| format!("{package} {BEVY} is not in {}", registries.display()))
+    }
+
+    /// The import path of Bevy's shadow shader. A library of this name stands in for Bevy's file.
+    pub(in crate::home::art) const SHADOWS_IMPORT: &str = "bevy_pbr::render::shadows";
+
+    /// Bevy's shadow shader as the game changes it (`sun_penumbra.rs`), to be compiled against as
+    /// the library [`SHADOWS_IMPORT`]. The game then defines `PEOPLE_SUN` for all who import it.
+    pub(in crate::home::art) fn shadows_with_the_penumbra() -> String {
+        let file = registry_source("bevy_pbr")
+            .expect("Bevy's source")
+            .join("render/shadows.wesl");
+        let engine =
+            fs::read_to_string(&file).unwrap_or_else(|error| panic!("{}: {error}", file.display()));
+        sun_penumbra::with_the_penumbra(&engine).unwrap_or_else(|error| panic!("{error}"))
     }
 
     /// The module path Bevy gives a `.wesl` asset: its asset path without the extension.
@@ -1107,7 +1124,18 @@ mod tests {
         let elsewhere = world
             .spawn((Mesh3d::default(), MeshMaterial3d(standard.clone())))
             .id();
+        let progress = |world: &mut World| {
+            world
+                .run_system_once(|flow: FlowReadings| flow.progress())
+                .unwrap()
+        };
+        assert_eq!(
+            progress(world),
+            FlowProgress::Loading,
+            "plain sheets are still waiting"
+        );
         app.update();
+        assert_eq!(progress(app.world_mut()), FlowProgress::Bound);
 
         for sheet in sheets {
             let sheet = app.world().entity(sheet);
@@ -1552,6 +1580,7 @@ mod tests {
             super::{PREPASS_IMPORT, PREPASS_SOURCE, SHADER_PATH},
             shader_build, shader_source,
         };
+        use crate::home::preview_light::sun_penumbra::PEOPLE_SUN;
 
         /// The shader defs of Bevy's forward main pass for a flow sheet: positions, normals, UVs
         /// and COLOR_0 without tangents, a perspective camera and the material's clear coat.
@@ -1573,6 +1602,21 @@ mod tests {
                 shader,
                 &[SHEET_PASS, view],
                 &[(PREPASS_IMPORT, PREPASS_SOURCE)],
+            )
+        }
+
+        /// `check` as the game builds it: against Bevy's shadow shader with the penumbra, and with
+        /// the def that the shader then gives.
+        fn check_with_the_peoples_sun(shader: &str, view: &[&str]) -> Result<String, String> {
+            let shadows = shader_build::shadows_with_the_penumbra();
+            shader_build::compile(
+                SHADER_PATH,
+                shader,
+                &[SHEET_PASS, view, &[PEOPLE_SUN]],
+                &[
+                    (PREPASS_IMPORT, PREPASS_SOURCE),
+                    (shader_build::SHADOWS_IMPORT, shadows.as_str()),
+                ],
             )
         }
 
@@ -1711,12 +1755,23 @@ mod tests {
             );
         }
 
-        /// The compiled shader lights the water with Bevy's PBR functions. Unused declarations
-        /// are stripped, so a function that is in the output is called.
+        /// The compiled shader lights the water with Bevy's PBR functions, for a whole sheet and a
+        /// torn one, against Bevy's own shadow shader and the game's. Unused declarations are
+        /// stripped, so a function that is in the output is called.
         fn assert_on_the_lighting_path(view: &[&str]) {
-            let wgsl = check(&shader_source(), view).unwrap_or_else(|error| panic!("{error}"));
-            for function in ["apply_pbr_lighting", "main_pass_post_lighting_processing"] {
-                assert!(wgsl.contains(function), "the water skips {function}");
+            for view in [view.to_vec(), [view, TORN].concat()] {
+                for built in [
+                    check(&shader_source(), &view),
+                    check_with_the_peoples_sun(&shader_source(), &view),
+                ] {
+                    let wgsl = built.unwrap_or_else(|error| panic!("{view:?}: {error}"));
+                    for function in ["apply_pbr_lighting", "main_pass_post_lighting_processing"] {
+                        assert!(
+                            wgsl.contains(function),
+                            "{view:?}: the water skips {function}"
+                        );
+                    }
+                }
             }
         }
 
@@ -1757,6 +1812,20 @@ mod tests {
             let error = check(&broken, shader_build::CITY_LOOK).expect_err("a renamed import");
 
             assert!(error.contains("apply_no_lighting"), "{error}");
+        }
+
+        /// What stands behind `@if(PEOPLE_SUN)` is built only as the game builds the shader.
+        #[test]
+        fn a_wrong_name_behind_the_peoples_sun_fails_the_check() {
+            let shader = shader_source();
+            let broken = shader.replace("is_the_sun", "is_the_son");
+            assert_ne!(broken, shader, "the name to break is gone");
+            let torn = [shader_build::CITY_LOOK, TORN].concat();
+            check(&broken, &torn).unwrap_or_else(|error| panic!("without the def: {error}"));
+
+            let error = check_with_the_peoples_sun(&broken, &torn).expect_err("a wrong name");
+
+            assert!(error.contains("is_the_son"), "{error}");
         }
     }
 

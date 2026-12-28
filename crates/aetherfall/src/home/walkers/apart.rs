@@ -4,7 +4,7 @@
 //! Its companions are compared with one another on the way too: where a short leg between two turns
 //! would close their rows up, it takes another trip.
 
-use super::{Band, Town, Trip};
+use super::{Band, MAX_GROUP, Town, Trip};
 use crate::home::crowd::{Point, distance, off_path_m};
 
 /// How many trips a party looks at before it waits, where it may.
@@ -32,42 +32,45 @@ pub(super) struct Outing<'a> {
     pub trip: &'a Trip,
 }
 
+// A party has at most MAX_GROUP people. Each household brings at most one dog
+// and only to a party that includes one of its people.
+type Places = [Point; 2 * MAX_GROUP];
+
 impl Outing<'_> {
-    /// Fills `places` with where each companion is at `clock_s`.
-    fn places_at(&self, town: &Town, clock_s: f32, places: &mut Vec<Point>) {
+    /// Only the entries for this band's companions are read.
+    fn places_at(&self, town: &Town, clock_s: f32) -> Places {
         let at_s = clock_s - self.trip.departs_s;
-        places.clear();
-        places.extend(
-            (0..self.band.companions.len())
-                .map(|seat| self.band.pose(town, self.trip, seat, at_s).at),
-        );
+        let mut places = [[0.0; 2]; 2 * MAX_GROUP];
+        for (seat, place) in places[..self.band.companions.len()].iter_mut().enumerate() {
+            *place = self.band.pose(town, self.trip, seat, at_s).at;
+        }
+        places
     }
 }
 
-/// For how many seconds from `from_s` somebody of one party is closer to somebody of the other than
-/// their reaches and the room between strangers, while both trips run.
-pub(super) fn contact_s(town: &Town, [one, other]: [Outing; 2], from_s: f32) -> f32 {
+/// Whether two parties ever come too close while both trips run.
+pub(super) fn parties_meet(town: &Town, [one, other]: [Outing; 2], from_s: f32) -> bool {
     let starts_s = from_s
         .max(one.trip.departs_s)
         .max(other.trip.departs_s)
         .max(0.0);
     let ends_s = one.trip.over_s().min(other.trip.over_s());
+    if starts_s >= ends_s {
+        return false;
+    }
     let closing_m_s = town.fastest_m_s * CLOSING_PACES;
     let strangers_m = town.spacing.strangers_m;
-    let (mut here, mut there) = (Vec::new(), Vec::new());
-    let (mut next_here, mut next_there) = (Vec::new(), Vec::new());
-    one.places_at(town, starts_s, &mut here);
-    other.places_at(town, starts_s, &mut there);
+    let mut here = one.places_at(town, starts_s);
+    let mut there = other.places_at(town, starts_s);
 
     let mut clock_s = starts_s;
-    let mut contact_s = 0.0;
     while clock_s < ends_s {
         // Nobody can come too near sooner than this.
         let spare_m = least_room_m([one.band, other.band], [&here, &there]) - strangers_m;
         let safe_s = spare_m / closing_m_s;
         let step_s = safe_s.max(MIN_STEP_S).min(ends_s - clock_s);
-        one.places_at(town, clock_s + step_s, &mut next_here);
-        other.places_at(town, clock_s + step_s, &mut next_there);
+        let next_here = one.places_at(town, clock_s + step_s);
+        let next_there = other.places_at(town, clock_s + step_s);
         if safe_s < step_s
             && passes_too_close(
                 [one.band, other.band],
@@ -76,39 +79,39 @@ pub(super) fn contact_s(town: &Town, [one, other]: [Outing; 2], from_s: f32) -> 
                 strangers_m,
             )
         {
-            contact_s += step_s;
+            return true;
         }
-        std::mem::swap(&mut here, &mut next_here);
-        std::mem::swap(&mut there, &mut next_there);
+        here = next_here;
+        there = next_there;
         clock_s += step_s;
     }
-    contact_s
+    false
 }
 
-/// For how many seconds from `from_s` two companions are closer than they are side by side, their
-/// reaches and the room between shoulders, on the way of `outing` to its places.
-pub(super) fn companions_contact_s(town: &Town, outing: Outing, from_s: f32) -> f32 {
+/// Whether two companions ever come closer than their reaches and the room between shoulders.
+pub(super) fn companions_meet(town: &Town, outing: Outing, from_s: f32) -> bool {
     if outing.band.companions.len() < 2 {
-        return 0.0;
+        return false;
     }
     let starts_s = from_s.max(outing.trip.departs_s).max(0.0);
     let ends_s = outing.trip.departs_s + outing.trip.closed_s;
     let room_m = town.spacing.shoulders_m - ROUNDING_M;
-    let (mut here, mut next) = (Vec::new(), Vec::new());
-    outing.places_at(town, starts_s, &mut here);
+    if starts_s >= ends_s {
+        return false;
+    }
+    let mut here = outing.places_at(town, starts_s);
 
     let mut clock_s = starts_s;
-    let mut contact_s = 0.0;
     while clock_s < ends_s {
         let step_s = MIN_STEP_S.min(ends_s - clock_s);
-        outing.places_at(town, clock_s + step_s, &mut next);
+        let next = outing.places_at(town, clock_s + step_s);
         if closes_up(outing.band, [&here, &next], room_m) {
-            contact_s += step_s;
+            return true;
         }
-        std::mem::swap(&mut here, &mut next);
+        here = next;
         clock_s += step_s;
     }
-    contact_s
+    false
 }
 
 /// Whether two companions come closer than their reaches and `room_m` while each goes straight

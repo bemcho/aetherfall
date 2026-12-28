@@ -25,7 +25,7 @@ pub(crate) const TRAVEL_CAP_PX: f32 = 160.0;
 pub(crate) const DOT_PX: f32 = 4.0;
 
 /// One label to place. `anchor` is its building's point on screen.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct FanLabel {
     pub anchor: Vec2,
     pub size: Vec2,
@@ -35,7 +35,7 @@ pub(crate) struct FanLabel {
 
 /// Where chips may stand: inside `view`, clear of `blocked`. The blocked rectangles already
 /// include their gap.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct FanArea {
     pub view: Rect,
     pub blocked: Vec<Rect>,
@@ -61,7 +61,7 @@ pub(crate) fn fan(labels: &[FanLabel], area: &FanArea, gap_px: f32) -> Vec<Optio
     let free = shrink(area.view, EDGE_MARGIN_PX);
     let middle = middle_of(labels, area.view);
     let mut placed = vec![None; labels.len()];
-    let mut taken: Vec<Rect> = Vec::new();
+    let mut taken = Vec::with_capacity(labels.len());
     for index in placing_order(labels, middle) {
         let label = labels[index];
         if !area.view.contains(label.anchor) {
@@ -139,27 +139,34 @@ impl Spot<'_> {
     }
 
     fn nearest_free(&self) -> Option<Vec2> {
-        let mut centres = self.grid();
-        centres.sort_by(|a, b| by_distance(*a, *b, self.label.anchor));
-        centres.into_iter().find(|&centre| self.fits(centre))
-    }
-
-    /// Every chip centre on the step grid that keeps the chip inside the free area.
-    fn grid(&self) -> Vec<Vec2> {
         let half = self.label.size / 2.0;
         let low = self.free.min + half;
         let high = self.free.max - half;
         if low.cmpgt(high).any() {
-            return Vec::new();
+            return None;
         }
         let columns = ((high.x - low.x) / STEP_PX) as u32;
         let rows = ((high.y - low.y) / STEP_PX) as u32;
-        (0..=rows)
-            .flat_map(|row| {
-                (0..=columns)
-                    .map(move |column| low + Vec2::new(column as f32, row as f32) * STEP_PX)
-            })
-            .collect()
+        // Keep the first equally close fit in row order, as in the stable distance sort.
+        // A whole row can be skipped once its vertical distance alone is too large.
+        let mut nearest = None;
+        let mut best = f32::INFINITY;
+        for row in 0..=rows {
+            let y = low.y + row as f32 * STEP_PX;
+            let dy = y - self.label.anchor.y;
+            if dy * dy >= best {
+                continue;
+            }
+            for col in 0..=columns {
+                let centre = Vec2::new(low.x + col as f32 * STEP_PX, y);
+                let distance = centre.distance_squared(self.label.anchor);
+                if distance < best && self.fits(centre) {
+                    nearest = Some(centre);
+                    best = distance;
+                }
+            }
+        }
+        nearest
     }
 
     /// The nearest centre whose chip lies inside the free area.
@@ -189,15 +196,18 @@ impl Spot<'_> {
 
 /// The middle of the anchors in the picture, or of the picture when none is.
 fn middle_of(labels: &[FanLabel], view: Rect) -> Vec2 {
-    let inside: Vec<Vec2> = labels
-        .iter()
-        .map(|label| label.anchor)
-        .filter(|&anchor| view.contains(anchor))
-        .collect();
-    if inside.is_empty() {
+    let mut sum = Vec2::ZERO;
+    let mut count = 0;
+    for label in labels {
+        if view.contains(label.anchor) {
+            sum += label.anchor;
+            count += 1;
+        }
+    }
+    if count == 0 {
         view.center()
     } else {
-        inside.iter().sum::<Vec2>() / inside.len() as f32
+        sum / count as f32
     }
 }
 
@@ -256,8 +266,8 @@ mod tests {
         ("Tree wall", 283.0, 1634.5, 222.3),
         ("Covenant lamp", -36.0, 1643.8, 250.0),
         ("Watch Stair", 420.5, 1644.8, -240.5),
-        ("Plot 1", -309.0, 1601.6, -270.0),
-        ("Plot 2", -309.0, 1601.6, -228.0),
+        ("Plot 1", -309.0, 1601.6, -241.0),
+        ("Plot 2", -251.0, 1601.6, -241.0),
         ("Ember Shelf", -56.0, 1617.0, 144.0),
     ];
 
@@ -574,6 +584,42 @@ mod tests {
         assert!(placed[1].is_some(), "the second name shows");
         assert_eq!(first.offset.x, 0.0, "the first name takes the spot above");
         assert!(first.offset.y < 0.0);
+    }
+
+    #[test]
+    fn a_grid_search_keeps_the_stable_order_of_equal_distance_fits() {
+        let free = Rect::from_corners(Vec2::ZERO, Vec2::new(280., 160.));
+        let blocked = [Rect::from_corners(Vec2::splat(35.), Vec2::new(180., 95.))];
+        let taken = [Rect::from_corners(
+            Vec2::new(192., 40.),
+            Vec2::new(256., 120.),
+        )];
+        let size = Vec2::new(40., 16.);
+        let low = free.min + size * 0.5;
+        for row in 0..=11 {
+            for col in 0..=19 {
+                let anchor = Vec2::new(col as f32 * 14., row as f32 * 14.);
+                let spot = Spot {
+                    label: FanLabel {
+                        anchor,
+                        size,
+                        last: None,
+                    },
+                    free,
+                    blocked: &blocked,
+                    taken: &taken,
+                    gap_px: GAP_PX,
+                };
+                let mut candidates: Vec<_> = (0..=18)
+                    .flat_map(|row| {
+                        (0..=30).map(move |col| low + Vec2::new(col as f32, row as f32) * STEP_PX)
+                    })
+                    .collect();
+                candidates.sort_by(|a, b| by_distance(*a, *b, anchor));
+                let expected = candidates.into_iter().find(|&centre| spot.fits(centre));
+                assert_eq!(spot.nearest_free(), expected, "anchor {anchor:?}");
+            }
+        }
     }
 
     #[test]

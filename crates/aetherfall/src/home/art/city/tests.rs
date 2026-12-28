@@ -717,7 +717,6 @@ fn playtest_stream(scratch: &Scratch) -> App {
 }
 
 fn live_stream_with(scratch: &Scratch, extra: &[&str]) -> App {
-    write_city(&scratch.0);
     let save = scratch.0.join("month.ron");
     let mut flags = vec![
         "--home",
@@ -726,7 +725,12 @@ fn live_stream_with(scratch: &Scratch, extra: &[&str]) -> App {
         save.to_str().unwrap(),
     ];
     flags.extend_from_slice(extra);
-    let mut app = launch_app_with(scratch, &flags, |app| {
+    stream_with(scratch, &flags)
+}
+
+fn stream_with(scratch: &Scratch, flags: &[&str]) -> App {
+    write_city(&scratch.0);
+    let mut app = launch_app_with(scratch, flags, |app| {
         crate::home::tests::add_headless_visibility(app);
         let mut models = StreamedModels::new(PLENTY);
         let mut city = NewCity::fixture(Ok(scratch.0.clone()));
@@ -738,6 +742,36 @@ fn live_stream_with(scratch: &Scratch, extra: &[&str]) -> App {
     app.world_mut().resource_mut::<HomeLook>().table.street_grid =
         Some(StreetGrid::new([0, 0], 1, &[Some(0.0)]).unwrap());
     app
+}
+
+#[test]
+fn only_the_standalone_playtest_can_hold_the_streamed_preview_clock() {
+    for agent in [false, true] {
+        let scratch = Scratch::new("rock-city-clock");
+        let mut flags = vec!["--rock-city"];
+        if agent {
+            flags.push("--agent-playtest");
+        }
+        let mut app = stream_with(&scratch, &flags);
+        run(&mut app, 2);
+        land(&mut app, 0..PARTS.len());
+        run(&mut app, 22);
+        assert!(city(&app).shows());
+        lift_the_cover(&mut app);
+        let speed = |app: &App| app.world().resource::<HomeGame>().speed;
+        assert_eq!(speed(&app), HomeSpeed::One);
+        tap(&mut app, KeyCode::Space);
+        assert_eq!(speed(&app) == HomeSpeed::Paused, agent);
+        if agent {
+            let tick = app.world().resource::<HomeGame>().sim.tick();
+            run(&mut app, 12);
+            assert_eq!(app.world().resource::<HomeGame>().sim.tick(), tick);
+            tap(&mut app, KeyCode::Space);
+            assert_eq!(speed(&app), HomeSpeed::One);
+            run(&mut app, 12);
+            assert!(app.world().resource::<HomeGame>().sim.tick() > tick);
+        }
+    }
 }
 
 #[test]
@@ -1080,6 +1114,22 @@ fn a_city_that_fails_at_twenty_pictures_a_second_names_the_limit_itself() {
 }
 
 #[test]
+fn a_shown_city_preserves_its_change_tick_until_a_part_is_lost() {
+    let scratch = Scratch::new("city-quiet");
+    let mut app = shown_city(&scratch);
+    let written = |app: &App| app.world().resource_ref::<NewCity>().last_changed();
+    let settled = written(&app);
+    for _ in 0..3 {
+        app.update();
+        assert_eq!(written(&app), settled);
+    }
+    card_with(&mut app, 0..PARTS.len() - 1);
+    app.update();
+    assert_ne!(written(&app), settled);
+    assert!(matches!(city(&app).phase, Phase::Failed));
+}
+
+#[test]
 fn a_shown_city_has_forgotten_how_long_it_was_waited_for() {
     let scratch = Scratch::new("city-wait-forgotten");
 
@@ -1412,25 +1462,25 @@ fn write_flow(folder: &std::path::Path, bytes: &[u8]) -> FilePin<'static> {
     }
 }
 
-/// Release 2c4e6706 as first installed: its placement and register, which R12 must not stand for.
+/// Release 2c4e6706 as first installed: its placement and register, which R13 must not stand for.
 const ORIGINAL_PLACEMENT_PIN: &str =
     "2c4e6706d343469df3bad4ab0c9d7a13975ff149dc685dc1b8c2d437c17ea769";
 const ORIGINAL_REGISTER_PIN: &str =
     "bad92f2e04ddd14297f9df86a89a2fbb1cbc66b3dba87a3307b58bdd33f3bf5c";
-/// The retired R2: its folder, placement, register and floor, which R12 must not stand for.
+/// The retired R2: its folder, placement, register and floor, which R13 must not stand for.
 const R2_FOLDER: &str = "release-2c4e6706-r2/city";
 const R2_PLACEMENT_PIN: &str = "d94c2d6d8122a3856f77864c15296123ebcee3789df27d92d7aa1ead1e62ead5";
 const R2_REGISTER_PIN: &str = "e702c2acafbfec8368ba5779d6fbba8eafdf8fdefd424f1c560d8a69b61547c4";
 const R2_HEIGHTS_PIN: &str = "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1";
-/// The retired R4: its folder, placement and register, which R12 must not stand for.
+/// The retired R4: its folder, placement and register, which R13 must not stand for.
 const R4_FOLDER: &str = "release-2c4e6706-r4/city";
 const R4_PLACEMENT_PIN: &str = "39cf52c1ecdbd0d7b6d302bce959a3c22710d571a8360dfa07a2d647bb8d03ba";
 const R4_REGISTER_PIN: &str = "bb2f567534c048076c867306490b11d9e34035496da32827a89adecd7515b3e5";
-/// The retired R4a: its folder, placement and register, which R12 must not stand for.
+/// The retired R4a: its folder, placement and register, which R13 must not stand for.
 const R4A_FOLDER: &str = "release-2c4e6706-r4a/city";
 const R4A_PLACEMENT_PIN: &str = "570332a2bf35a6977ebafda80e20bffe6d781b092a0ddc552bee1c390c4945e8";
 const R4A_REGISTER_PIN: &str = "5e4d2d2d42659350adda73b30cdd13985fb5cb11d9e69e7e1eeefb871fd4bd89";
-/// The retired R4c: its folder, placement and register, which R12 must not stand for.
+/// The retired R4c: its folder, placement and register, which R13 must not stand for.
 const R4C_FOLDER: &str = "release-2c4e6706-r4c/city";
 const R4C_PLACEMENT_PIN: &str = "bd52a849b734eb834e257d91e16001b9d53f7e78b58cbd5aa8c68619558f34a0";
 const R4C_REGISTER_PIN: &str = "6b7ab0691c753ffe42cfaa6b901d1d343d2e007c5d989161d2573f4f44d385a9";
@@ -1440,7 +1490,7 @@ const PNG_R5A_PLACEMENT_PIN: &str =
     "87b57db5045dfed44f1235a110bafbaaf9a1a84b8430d5e85c922caafb7b8e7d";
 const PNG_R5A_REGISTER_PIN: &str =
     "9248e69106fae890d707aa3bf85dacc1aa34c998a8c7ce2a26d989b0a5d04278";
-/// The retired compressed R5a: its folder, placement, register and floor, which R12 must
+/// The retired compressed R5a: its folder, placement, register and floor, which R13 must
 /// not stand for.
 const R5A_FOLDER: &str = "release-2c4e6706-r5a-ktx2/city";
 const R5A_PLACEMENT_PIN: &str = "1b0a6fd28387acfb3407fe59e23da8cb84992f964e7296939c0f2b21233a10b2";
@@ -1452,7 +1502,7 @@ const PNG_R6_PLACEMENT_PIN: &str =
     "6d2260a17b9cd658e6e3048bbdcb24f5e112581d0af76385c05a616d7a3f8a22";
 const PNG_R6_REGISTER_PIN: &str =
     "9636d8e6ecc7ea27768aed84bc17b3377e1f7be5476b85b41d37011dc7dde263";
-/// The retired compressed R6: its folder, placement and register, which R12 must not stand for.
+/// The retired compressed R6: its folder, placement and register, which R13 must not stand for.
 /// Its table and floor are R7's.
 const R6_FOLDER: &str = "release-2c4e6706-r6-look02-ktx2/city";
 const R6_PLACEMENT_PIN: &str = "ae0aecafed401cb86076dab64110be49a673330498b01e96058a9359b08582ef";
@@ -1463,61 +1513,67 @@ const PNG_R7_PLACEMENT_PIN: &str =
     "3e734966c4b358c8c625a31d54700f96e151a6799b96a94418766ab89a03a08a";
 const PNG_R7_REGISTER_PIN: &str =
     "e7f2064961c3fbb9eca3b57de7ea28606c9475abb2b3f754fb99dfc30861279a";
-/// The retired compressed R7: its folder, placement, register, table and floor, which R12 must
+/// The retired compressed R7: its folder, placement, register, table and floor, which R13 must
 /// not stand for.
 const R7_FOLDER: &str = "release-2c4e6706-r7-map38-ktx2/city";
 const R7_PLACEMENT_PIN: &str = "0528dcd3ffba0f56ab3bc39a53f77ca4e8194c222784a74c70aa10f02d6dd5cf";
 const R7_REGISTER_PIN: &str = "6fde3a20981fd43d621655ecca280d5c02483d11b51a9d55e5801418c7f11bb9";
 const R7_TABLE_PIN: &str = "b6e6d0708ee27ce3ade7e1797c5ca1ce24679986a63ad95e7b64cf9478d8c620";
 const R7_HEIGHTS_PIN: &str = "2f2b9d769af5281ca03a279cafc0e9b18abcc7b7be727865bd11c66f421bdc1e";
-/// The retired R8b: its folder, placement and register, which R12 must not stand for. Its floor
+/// The retired R8b: its folder, placement and register, which R13 must not stand for. Its floor
 /// is R12's too.
 const R8B_FOLDER: &str = "release-2c4e6706-r8b/city";
 const R8B_PLACEMENT_PIN: &str = "c02f06cb59eef6eb316870d3d43ac1e4df0040402b75871677a7c487747276f2";
 const R8B_REGISTER_PIN: &str = "1897f39a470192e59a3c69fb91b1ee9c5e355cb9d58e07860ed2326a4a5b31d1";
-/// The retired R8e1: its folder, placement and register, which R12 must not stand for.
+/// The retired R8e1: its folder, placement and register, which R13 must not stand for.
 /// Its table is R8's, its floor is R12's too.
 const R8E1_FOLDER: &str = "release-2c4e6706-r8e1/city";
 const R8E1_PLACEMENT_PIN: &str = "c714d59311f9904ce129e258aa8880fb45ec448de0ba62c9597bc4f941da3588";
 const R8E1_REGISTER_PIN: &str = "1557caca2d2294f56873bbd959e3703ce6924d3e709faeb0eeff3f9bedad18b1";
 const R8E1_TABLE_PIN: &str = "04133c4f2913c152eff6ff476f61bd1b856bbfb63e0ba5cec01d76a12944c95f";
-/// The retired R9: its folder, placement and register, which R12 must not stand for.
+/// The retired R9: its folder, placement and register, which R13 must not stand for.
 /// Its floor is R12's too, its table R10's.
 const R9_FOLDER: &str = "release-2c4e6706-r9/city";
 const R9_PLACEMENT_PIN: &str = "1568e6132b3dc9c7ca262664b122c164e4d45f6d910e87c0b40724fc5bf6505c";
 const R9_REGISTER_PIN: &str = "66916b813f8c5b7dc93dc28ae6058d133eeabb7713a844786614653788b7279c";
-/// The retired R10: its folder, placement, register and table, which R12 must not stand
+/// The retired R10: its folder, placement, register and table, which R13 must not stand
 /// for. Its floor is R12's too.
 const R10_FOLDER: &str = "release-2c4e6706-r10/city";
 const R10_PLACEMENT_PIN: &str = "32b2bc2bbbdeac680dd4b5d2399851604abf190e02bdfe08a2ee8ba807b80244";
 const R10_REGISTER_PIN: &str = "e06948a85fa4eed3404a6fbe8a2407154a1a8913e667b0a78b846a0ae73a0b2c";
 const R10_TABLE_PIN: &str = "5a5a67acad06560eed893ff22d9055d8636226c9c66f99828a5afdb870accecf";
-/// The release before, R11: its folder, placement, register and table, which R12 must not stand
-/// for. Its floor is R12's too.
+/// The next release, R11: its folder, placement, register and table, which R13 must not stand for.
 const R11_FOLDER: &str = "release-2c4e6706-r11/city";
 const R11_PLACEMENT_PIN: &str = "e842dfea72461a79a60d1987a3f71b30e27078f7590301acb0a2a74083d82a76";
 const R11_REGISTER_PIN: &str = "58259e1f71a13ccfcbd79d6441222b4de651d4f17bc1b70eb9c93f172713596d";
 const R11_TABLE_PIN: &str = "edbefa09214dc6404f61066fc49d3fb6ff1218a3838d04d973f63b2c5b3f7093";
+/// The release before, R12: its folder, placement, register, table and floor, which R13 must not
+/// stand for.
+const R12_FOLDER: &str = "release-2c4e6706-r12/city";
+const R12_PLACEMENT_PIN: &str = "2ddffaf5b7d5622f618cc5a8de895d5dd84c6b1b83f970927764550da6dfb58f";
+const R12_REGISTER_PIN: &str = "c79c30cd0059b09fac82ad29bc3a68d64383753a103cd636d7ae91ff28fd5574";
+const R12_TABLE_PIN: &str = "b34d25700c6b61998acc76740dbf7d24b231f8ea67093bab2f2e4aa8de76a7d7";
+const R12_HEIGHTS_PIN: &str = "9c9e82f7c53e113a714d51e49fbf792aacc246042755d293ee56c1644c67f6a6";
 
 #[test]
-fn the_installed_release_is_compressed_r12_in_its_own_folder_with_one_flow_pin() {
-    assert_eq!(INSTALLED.folder_in_data, "release-2c4e6706-r12/city");
+fn the_installed_release_is_compressed_r13_in_its_own_folder_with_one_flow_pin() {
+    assert_eq!(INSTALLED.folder_in_data, "release-2c4e6706-r13/city");
     assert_eq!(INSTALLED.art.register, "release-2c4e6706/parts.json");
     assert_eq!(
         INSTALLED.art.placement_pin,
-        "2ddffaf5b7d5622f618cc5a8de895d5dd84c6b1b83f970927764550da6dfb58f"
+        "6767b514b0f911a577ad8b64e292eda30517df8eae641ab8833bb1f9cbb0c8d7"
     );
     assert_eq!(
         INSTALLED.art.register_pin,
-        "c79c30cd0059b09fac82ad29bc3a68d64383753a103cd636d7ae91ff28fd5574"
+        "a69647834b5f120469ddbeba3e98e13e5587c2b3b177765116f574178cb77688"
     );
     assert_eq!(
-        INSTALLED.table_pin, "b34d25700c6b61998acc76740dbf7d24b231f8ea67093bab2f2e4aa8de76a7d7",
-        "R12's own table: its new domes and doors stand at other heights than R11's"
+        INSTALLED.table_pin, "12d42bb0973037bfc7cd36e38992b8f95764d15b4c00902d02aa21c58f375c8e",
+        "R13's own table"
     );
     assert_eq!(
-        INSTALLED.heights_pin, "9c9e82f7c53e113a714d51e49fbf792aacc246042755d293ee56c1644c67f6a6",
-        "R12 moves no floor: R8's heights"
+        INSTALLED.heights_pin, "a8aae30a7ffe93e0dc62ffb1762c27553bb768e36e95e90908c02319d52db2d4",
+        "R13's own floor: its gardens are mended"
     );
     let water = INSTALLED
         .art
@@ -1529,7 +1585,7 @@ fn the_installed_release_is_compressed_r12_in_its_own_folder_with_one_flow_pin()
             3_572_996,
             "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58"
         ),
-        "R12 keeps R7's water"
+        "R13 keeps R7's water"
     );
     assert!(
         NewCity::fixture(Err(CityProblem::NoDataFolder))
@@ -1542,7 +1598,7 @@ fn the_installed_release_is_compressed_r12_in_its_own_folder_with_one_flow_pin()
 }
 
 #[test]
-fn compressed_r12_never_stands_for_the_original_its_png_source_a_retired_release_or_the_control() {
+fn compressed_r13_never_stands_for_the_original_its_png_source_a_retired_release_or_the_control() {
     assert_ne!(INSTALLED.folder_in_data, "release-2c4e6706/city");
     assert_ne!(INSTALLED.art.placement_pin, ORIGINAL_PLACEMENT_PIN);
     assert_ne!(INSTALLED.art.register_pin, ORIGINAL_REGISTER_PIN);
@@ -1598,6 +1654,11 @@ fn compressed_r12_never_stands_for_the_original_its_png_source_a_retired_release
     assert_ne!(INSTALLED.art.placement_pin, R11_PLACEMENT_PIN);
     assert_ne!(INSTALLED.art.register_pin, R11_REGISTER_PIN);
     assert_ne!(INSTALLED.table_pin, R11_TABLE_PIN);
+    assert_ne!(INSTALLED.folder_in_data, R12_FOLDER);
+    assert_ne!(INSTALLED.art.placement_pin, R12_PLACEMENT_PIN);
+    assert_ne!(INSTALLED.art.register_pin, R12_REGISTER_PIN);
+    assert_ne!(INSTALLED.table_pin, R12_TABLE_PIN);
+    assert_ne!(INSTALLED.heights_pin, R12_HEIGHTS_PIN);
     assert_ne!(
         INSTALLED.art.placement_pin,
         "51e4bd7815ca056a58159a32fd597850a29e6a9fdc678ca3416ee07ce239ff32"

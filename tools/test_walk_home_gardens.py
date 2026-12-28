@@ -21,7 +21,7 @@ from PIL import Image, ImageDraw
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 import home_city_projection as city_projection  # noqa: E402
-from test_check_garden_layout import City, Release, glb, layout, plant  # noqa: E402
+from test_check_garden_layout import City, Release, glb, layout, mapped_glb, plant  # noqa: E402
 
 WALK = TOOLS / "walk_home_gardens.sh"
 INPUT_RS = TOOLS.parent / "crates/aetherfall/src/home/input.rs"
@@ -165,6 +165,8 @@ elif quality != "off":
         # The game takes a stand-in only if it is a release.
         subprocess.run([sys.executable, "-B", os.environ["CHECK_LAYOUT"], str(gardens)],
                        stdout=subprocess.DEVNULL, check=True)
+        for texture in (gardens / "species/detail/maps").glob("*"):
+            assert (gardens / "species/close/maps" / texture.name).read_bytes() == texture.read_bytes()
     close = {name for name, meshes in release["species"].items() if "close" in meshes}
     mesh = lambda tier, name: (gardens / f"species/{tier}/{name}.glb").read_bytes()
     own_close_meshes = any(mesh("close", name) != mesh("detail", name) for name in close)
@@ -902,6 +904,17 @@ class WalkHomeGardensAtUltra(GardensTree):
         self.assertEqual({folder.stat().st_mode & 0o777 for folder in folders}, {0o555})
         self.assertFalse((self.tree / "target/playtest/walk-home-gardens-releases").exists())
 
+    def test_detail_copies_take_their_maps_even_when_the_close_tier_has_the_same_name(self):
+        release = self.gardens_release
+        release.write(f"species/detail/{VIEWED_SPECIES}.glb", mapped_glb("maps/leaf.ktx2"))
+        release.write("species/detail/maps/leaf.ktx2", b"leaves")
+        release.write("species/detail/maps/bark.ktx2", b"detail bark")
+        release.write("species/close/maps/bark.ktx2", b"close bark")
+        release.seal()
+        before = self.release_snapshot()
+        self.run_through()
+        self.assertEqual(self.release_snapshot(), before)
+
     def test_close_meshes_that_are_not_drawn_fail(self):
         self.assert_fails("close-hole", "Ultra shows no plant where its close meshes stand")
 
@@ -1105,7 +1118,7 @@ class TheWalkOnTheInstalledCity(unittest.TestCase):
             self.assertEqual(hit and hit.owner, "tally_wall", (dx, dy, hit))
 
     def test_the_installed_plants_stand_in_both_judged_views(self):
-        release = Path.home() / ".local/share/aetherfall/release-2c4e6706-r12"
+        release = Path.home() / ".local/share/aetherfall/release-2c4e6706-r13"
         if not (release / "gardens/garden-layout.json").is_file():
             self.skipTest(f"the installed gardens are not at {release}")
         judge = the_walks_judge()

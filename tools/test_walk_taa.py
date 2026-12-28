@@ -30,7 +30,7 @@ LIVE_RUNS = {
 }
 TRUTH_STILLS = ["canal", "pan-settled", "orbit-settled", "at-40"]
 # The still flags of walk_flags.sh without --reduce-motion.
-MOVING = ["--no-frame-rate", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound"]
+MOVING = ["--no-frame-rate", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound", "--still-people"]
 PAIRS = ["steam", "water-near", "garden-wind", "cloud-sea"]
 
 # It plays the game's log in the order the game writes it, so a wait in the wrong order times out as

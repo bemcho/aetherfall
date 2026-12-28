@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 . "$(dirname "${BASH_SOURCE[0]}")/walk_flags.sh"
+# Its times are those of a player, whose people walk.
+walk_omit_flag --still-people
 # Home view walk. pwq verify supplies the playtest binary. A new Month runs at 1920x1080 and is
 # pictured from the opening view, close up and far out. tools/speed/frames.sh sources this walk and
 # times the same views, which is why vsync is off.

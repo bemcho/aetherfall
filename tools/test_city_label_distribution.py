@@ -400,9 +400,18 @@ def fan(labels, view, blocked, gap=GAP):
         spot = next((c for c in spots if fits(c)), None)
         lo, hi = (free[0]+hx, free[1]+hy), (free[2]-hx, free[3]-hy)
         if spot is None and lo[0] <= hi[0] and lo[1] <= hi[1]:
-            grid = [(lo[0]+x*step, lo[1]+y*step) for y in range(int((hi[1]-lo[1])/step)+1)
-                    for x in range(int((hi[0]-lo[0])/step)+1)]
-            spot = next((g for g in sorted(grid, key=lambda g: math.dist(g, anchor)) if fits(g)), None)
+            # Match the game's row order and keep the first fit on a tie.
+            best = math.inf
+            for row in range(int((hi[1]-lo[1])/step)+1):
+                y = lo[1] + row*step
+                dy2 = (y-anchor[1])**2
+                if dy2 >= best:
+                    continue
+                for column in range(int((hi[0]-lo[0])/step)+1):
+                    x = lo[0] + column*step
+                    distance = (x-anchor[0])**2 + dy2
+                    if distance < best and fits((x, y)):
+                        best, spot = distance, (x, y)
         if spot is None:
             continue
         r = centred(spot, size)
@@ -549,7 +558,7 @@ class PortableTests(unittest.TestCase):
     def test_the_python_fan_follows_label_fan_rs(self):
         self.assertEqual([fan_constant(k) for k in
                           ('STEP_PX', 'EDGE_MARGIN_PX', 'TRAVEL_CAP_PX', 'DOT_PX')], [8, 8, 160, 4])
-        self.assertIn('label_fan::fan(&inputs, &area, ANCHOR_GAP_PX)', source('widgets.rs'))
+        self.assertRegex(source('widgets.rs'), r'label_fan::fan\(&\w+, &area, ANCHOR_GAP_PX\)')
         for name, _ in FIXTURE:
             self.assertIn(f'("{name}", ', FAN.read_text())
 
@@ -739,10 +748,10 @@ class InstalledCity(unittest.TestCase):
         self.assertEqual((wall.plaque.low, wall.plaque.high), ((-59.0, 1614.0, 142.0), (-53.0, 1636.0, 144.0)))
         self.assertEqual(wall.names, tuple((-56, 1633 - 2*i, 144) for i in range(9)))
 
-    def test_the_opening_cursor_reaches_plot_two_past_the_reservoir_towers(self):
-        # On this release's higher floor the opening focus rises 12.4 m and Plot 2 shows past
-        # rc-04 (on the control floor no cursor reached it, ControlCity below).
-        for size, total, own in zip(SIZES, (856, 958, 1326, 1960, 1960), (399, 467, 622, 948, 948)):
+    def test_the_opening_cursor_reaches_plot_two_past_the_inlet_lantern(self):
+        # Since R13 Plot 2 stands east of Plot 1, clear of rc-04, which hid it on the control floor
+        # (ControlCity below) and half of it until R12.
+        for size, total, own in zip(SIZES, (852, 953, 1368, 1887, 1887), (814, 913, 1299, 1803, 1803)):
             with self.subTest(size=size):
                 project = plots.opening_camera(size, 970, self.focus)
                 one, two = self.solids[:2]
@@ -750,7 +759,7 @@ class InstalledCity(unittest.TestCase):
                 hits = witnesses(project, self.solids, two)
                 self.assertEqual(sum(hits.values()), total)
                 self.assertEqual(hits['plot_2'], own, hits)
-                self.assertLessEqual(set(hits), {'plot_2', 'rc-04-reservoir-towers', 'rc-16-northwest-courtyard'})
+                self.assertLessEqual(set(hits), {'plot_2', 'works-01-inlet-lantern'})
                 self.assertEqual(witnesses(project, [two], two), {'plot_2': total})
 
     def test_the_question_walk_picks_only_the_library_chip_from_the_logged_names(self):

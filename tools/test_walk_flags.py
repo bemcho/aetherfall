@@ -13,7 +13,7 @@ TOOLS = Path(__file__).resolve().parent
 FLAGS = TOOLS / "walk_flags.sh"
 STILL = [
     "--no-frame-rate", "--reduce-motion", "--no-edge-pan",
-    "--short-splash", "--no-sky-flashes", "--no-sound",
+    "--short-splash", "--no-sky-flashes", "--no-sound", "--still-people",
 ]
 
 
@@ -24,7 +24,7 @@ class WalkFlagsTests(unittest.TestCase):
         env = {"PWQ_TREE": tree, "BEVY_ASSET_ROOT": tree, "HOME": f"{private}/home",
                "XDG_DATA_HOME": f"{private}/data", "XDG_CONFIG_HOME": f"{private}/config"}
         home = pwd.getpwuid(os.getuid()).pw_dir
-        city = f"{home}/.local/share/aetherfall/release-2c4e6706-r12/city"
+        city = f"{home}/.local/share/aetherfall/release-2c4e6706-r13/city"
         for overrides, art, layout in [
             ({}, city, city),
             ({"AETHERFALL_CITY_WALK_DIR": "/other art"}, "/other art", city),
@@ -45,7 +45,7 @@ class WalkFlagsTests(unittest.TestCase):
     def test_sourced_city_inputs_ignore_host_paths_and_preserve_scratch_roots(self):
         # The installed release in the player's own data folder, never the retired city folder
         # and never the walk's scratch XDG root.
-        default = "/player home/.local/share/aetherfall/release-2c4e6706-r12/city"
+        default = "/player home/.local/share/aetherfall/release-2c4e6706-r13/city"
         scratch = {"HOME": "/player home", "XDG_DATA_HOME": "/scratch/data",
                    "XDG_CONFIG_HOME": "/scratch/config"}
         host = {"AETHERFALL_CITY_DIR": "/host/art", "AETHERFALL_CITY_LAYOUT_DIR": "/host/layout"}
@@ -92,6 +92,11 @@ class WalkFlagsTests(unittest.TestCase):
         for args, expected in [([], STILL), (["--live-home"], STILL + ["--no-sky"])]:
             output = subprocess.check_output(["bash", FLAGS, *args], text=True)
             self.assertEqual(output.splitlines(), expected)
+
+    def test_people_walk_only_in_the_walks_that_film_or_time_them(self):
+        omitting = {script.name for script in TOOLS.glob("walk_*.sh")
+                    if "walk_omit_flag --still-people" in script.read_text().splitlines()}
+        self.assertEqual(omitting, {"walk_home_skeleton.sh", "walk_home_frames.sh"})
 
     def test_only_adapters_switch_to_bash_before_any_other_command(self):
         self.assertNotRegex(FLAGS.read_text(), r"\bexec\b")

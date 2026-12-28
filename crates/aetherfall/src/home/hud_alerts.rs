@@ -8,7 +8,7 @@
 use af_cards::use_row::Measure;
 use af_home::{
     command::{HomeAction, HomeEvent},
-    time::{HomeTick, day_of},
+    time::day_of,
 };
 use bevy::{prelude::*, text::LineHeight, ui_widgets::Activate};
 use gt_settings::{Actions, settings_closed};
@@ -183,40 +183,30 @@ fn collect_alerts(
     game: Res<HomeGame>,
     look: Res<HomeLook>,
     mut alerts: ResMut<HomeAlerts>,
+    mut step: Local<Vec<HomeEvent>>,
 ) {
-    let messages: Vec<HomeEventMsg> = events.read().cloned().collect();
-    let mut raised = Vec::new();
-    for step in messages.chunk_by(|left, right| left.tick == right.tick) {
-        step_alerts(step[0].tick, step, &game, &look, &mut raised);
-    }
-    for alert in raised {
-        info!("Home alert {}: {}", alert.kind.name(), alert.text);
-        alerts.0.push(alert);
-    }
-}
-
-fn step_alerts(
-    tick: HomeTick,
-    step: &[HomeEventMsg],
-    game: &HomeGame,
-    look: &HomeLook,
-    raised: &mut Vec<Alert>,
-) {
-    let day = day_of(tick);
-    let events: Vec<HomeEvent> = step.iter().map(|msg| msg.event.clone()).collect();
-    for event in &events {
-        let found = alert_for(
-            event,
-            &events,
-            day,
-            game.sim.ledger(),
-            game.sim.data(),
-            &look.text,
-            &look.table,
-        );
-        if let Some(alert) = found {
-            raised.push(alert);
+    let mut messages = events.read().peekable();
+    while let Some(first) = messages.next() {
+        let day = day_of(first.tick);
+        step.push(first.event.clone());
+        while let Some(next) = messages.next_if(|next| next.tick == first.tick) {
+            step.push(next.event.clone());
         }
+        for event in step.iter() {
+            if let Some(alert) = alert_for(
+                event,
+                &step,
+                day,
+                game.sim.ledger(),
+                game.sim.data(),
+                &look.text,
+                &look.table,
+            ) {
+                info!("Home alert {}: {}", alert.kind.name(), alert.text);
+                alerts.0.push(alert);
+            }
+        }
+        step.clear();
     }
 }
 
@@ -1063,6 +1053,33 @@ mod tests {
         assert_eq!(count::<StartingDiscovery>(&mut app), 12);
         assert_eq!(card_line(&mut app, 0, 0), "Field: Planetary science");
         assert_eq!(count::<StopButton>(&mut app), 0);
+    }
+
+    #[test]
+    fn a_frame_with_two_days_of_alerts_keeps_their_days_and_newest_first_order() {
+        let mut app = alert_app(Staged::ShelfDayEight);
+        app.update();
+        for (tick, plot) in [(0, 0), (0, 1), (af_home::time::TICKS_PER_DAY, 0)] {
+            app.world_mut().write_message(HomeEventMsg {
+                tick,
+                event: HomeEvent::ShelfBuilt { plot: PlotId(plot) },
+            });
+        }
+        app.update();
+        app.update();
+        let alerts = app.world().resource::<HomeAlerts>().0.list();
+        let ordered: Vec<_> = alerts
+            .iter()
+            .map(|alert| (alert.day, alert.place))
+            .collect();
+        assert_eq!(
+            ordered,
+            [
+                (2, Some(Place::Plot(PlotId(0)))),
+                (1, Some(Place::Plot(PlotId(1)))),
+                (1, Some(Place::Plot(PlotId(0)))),
+            ]
+        );
     }
 
     #[test]

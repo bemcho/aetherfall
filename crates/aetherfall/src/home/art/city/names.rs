@@ -616,11 +616,11 @@ mod tests {
     #[test]
     fn each_plot_name_stands_on_the_middle_of_its_court() {
         let places = places_over_the_made_up_city();
-        // The courts of tools/test_city_plot_rows.py, 56 x 40 m at east -337 to -281.
-        for (text, south) in [("places.plot_1", -270.0), ("places.plot_2", -228.0)] {
+        // The courts of tools/test_city_plot_rows.py, 56 x 40 m each, side by side.
+        for (text, east) in [("places.plot_1", -309.0), ("places.plot_2", -251.0)] {
             assert_eq!(
                 point_of(&places, text),
-                Vec3::new(-309.0, ROOT_M + 1.6, south),
+                Vec3::new(east, ROOT_M + 1.6, -241.0),
                 "{text}"
             );
         }

@@ -1,11 +1,11 @@
 //! The residents on the city's square and great stair, and the walkers of the Table's streets and
 //! Bench halls (V2 L1524, L1529). Each is as large as its own model. Nearby walkers are drawn as
 //! their animated figures. Distant walkers share two meshes and six materials for instanced
-//! drawing. They walk in Home time. `life.rs` decides what the street walkers do.
+//! drawing. They walk in real time. `life.rs` decides what the street walkers do.
 
 use std::f32::consts::TAU;
 
-use af_home::{ids::BenchId, rate::DOUBLE_MULTIPLIER, time::tick_of_day};
+use af_home::{ids::BenchId, time::tick_of_day};
 use bevy::{
     asset::RenderAssetUsages,
     light::NotShadowCaster,
@@ -21,7 +21,7 @@ use super::{
         HallCrew, hall_crew, hall_loop_m, hall_point, visible_walkers, walker_altitude_m,
         walking_ways,
     },
-    driver::{HomeGame, HomeLook, HomeSpeed},
+    driver::{HomeGame, HomeLook},
     layout::{Place, TableLayout},
 };
 use crate::{AppState, pause::pause_closed};
@@ -74,9 +74,14 @@ pub struct HallWalker {
     pub slot: u8,
 }
 
-/// Seconds of Home walking time since this visit to Home began.
+/// Seconds everybody has walked since this visit to Home began: real time without the menus.
 #[derive(Resource, Default)]
 pub struct WalkClock(pub f32);
+
+/// Holds the [`WalkClock`]: everybody stands where their walk begins. The playtest
+/// walks ask for it, so that pictures taken moments apart compare.
+#[derive(Resource)]
+pub(super) struct StillPeople;
 
 /// Who takes less of the picture's height than this is too small for their coming or going to be
 /// seen: 16 points of 1440, a person of 1.75 m from 190 real metres on. The whole city is seen from farther,
@@ -85,22 +90,10 @@ const LEAST_SEEN_SHARE: f32 = 1.0 / 90.0;
 
 /// Whether each party of the street life shows, by its number. Empty until the first are chosen.
 #[derive(Resource, Default)]
-struct ShownParties(Vec<bool>);
-
-impl ShownParties {
-    /// Shows the parties that are `due` and hides the others. One that is `seen` stays as it is, so
-    /// that nobody appears or vanishes before the eye. Before the first choice nobody is seen.
-    fn choose(&mut self, due: Vec<bool>, seen: &[bool]) {
-        if self.0.is_empty() {
-            self.0 = due;
-            return;
-        }
-        for ((shows, due), &is_seen) in self.0.iter_mut().zip(due).zip(seen) {
-            if !is_seen {
-                *shows = due;
-            }
-        }
-    }
+struct ShownParties {
+    shown: Vec<bool>,
+    /// Scratch for switches delayed until everybody in a party leaves the picture.
+    seen: Vec<bool>,
 }
 
 /// The meshes the walkers share, and one cloak for each of `table.ron`'s `faction_colours`.
@@ -156,7 +149,7 @@ impl WalkerAssets {
 }
 
 /// Spawns the walkers with the Home scene, then walks them in `HomeSystems::Sync`. The walking
-/// clock stops with the Home clock: while paused, at an open card and behind the menus.
+/// clock keeps real time whatever the Home clock does. Only the menus and [`StillPeople`] stop it.
 pub fn add_walkers(app: &mut App) {
     actors::install(app);
     app.init_resource::<CityScale>()
@@ -171,7 +164,8 @@ pub fn add_walkers(app: &mut App) {
             (
                 advance_walk_clock
                     .run_if(pause_closed)
-                    .run_if(settings_closed()),
+                    .run_if(settings_closed())
+                    .run_if(not(resource_exists::<StillPeople>)),
                 (
                     (choose_shown_parties, place_street_walkers).chain(),
                     place_hall_walkers,
@@ -287,22 +281,8 @@ fn hall_state(
     crew_state(is_working, clock_s, lap_s, pace_m_s)
 }
 
-fn advance_walk_clock(time: Res<Time<Virtual>>, game: Res<HomeGame>, mut clock: ResMut<WalkClock>) {
-    clock.0 += time.delta_secs() * walking_pace(&game);
-}
-
-/// How many seconds the walkers walk in one second of app time.
-fn walking_pace(game: &HomeGame) -> f32 {
-    let sim = &game.sim;
-    if sim.blocked() || sim.ledger().closed {
-        return 0.0;
-    }
-    match game.speed {
-        HomeSpeed::Paused => 0.0,
-        HomeSpeed::One => 1.0,
-        HomeSpeed::Two => DOUBLE_MULTIPLIER as f32,
-        HomeSpeed::Three => sim.data().clock.fast_multiplier as f32,
-    }
+fn advance_walk_clock(time: Res<Time<Virtual>>, mut clock: ResMut<WalkClock>) {
+    clock.0 += time.delta_secs();
 }
 
 /// Asks the last picture, with everybody where they stood in it.
@@ -320,8 +300,23 @@ fn choose_shown_parties(
         game.sim.phase(),
         tick_of_day(game.sim.tick()),
     );
-    let due: Vec<bool> = streets.parties_among(people).collect();
-    let mut seen = vec![false; due.len()];
+    // On the first picture nobody has been seen. Once all parties have their
+    // requested visibility, no camera motion can change the decision.
+    if parties.shown.is_empty() {
+        parties.shown.extend(streets.parties_among(people));
+        return;
+    }
+    if parties
+        .shown
+        .iter()
+        .copied()
+        .eq(streets.parties_among(people))
+    {
+        return;
+    }
+    let ShownParties { shown, seen } = &mut *parties;
+    seen.clear();
+    seen.resize(shown.len(), false);
     if let Ok((camera, eye)) = cameras.single() {
         let picture = picture_of(camera, eye);
         for (walker, transform) in &walkers {
@@ -332,7 +327,13 @@ fn choose_shown_parties(
             }
         }
     }
-    parties.choose(due, &seen);
+    // Keep checking delayed switches even on a held tick. A party must only
+    // appear or vanish when every one of its members is out of sight.
+    for (index, due) in streets.parties_among(people).enumerate() {
+        if !seen[index] {
+            shown[index] = due;
+        }
+    }
 }
 
 /// How much of the picture's height somebody `height_m` tall takes with their feet at `feet`.
@@ -367,7 +368,9 @@ fn place_street_walkers(
             .step_height_m(moment.at)
             .map_or(altitude, |height_m| table.root_height_m() + height_m);
         let is_out = moment.state.activity != Activity::Inside;
-        visibility.set_if_neq(shown_if(is_out && parties.0[streets.party_of(walker.id)]));
+        visibility.set_if_neq(shown_if(
+            is_out && parties.shown[streets.party_of(walker.id)],
+        ));
         let stood = stood_at(*transform, moment.at, altitude).with_rotation(facing(moment.facing));
         transform.set_if_neq(stood);
     }
@@ -507,8 +510,8 @@ mod tests {
     use super::{life::MAX_GROUP, *};
     use crate::{
         home::{
-            crowd::PhaseCounts, ground::StreetGrid, home_app_mounting, live_home_app, reach_tick,
-            scene::StairSegment,
+            crowd::PhaseCounts, driver::HomeSpeed, ground::StreetGrid, home_app_mounting,
+            live_home_app, live_home_app_with, reach_tick, scene::StairSegment,
         },
         tests::Scratch,
     };
@@ -530,6 +533,14 @@ mod tests {
 
     fn walked_s(app: &App) -> f32 {
         app.world().resource::<WalkClock>().0
+    }
+
+    /// Shows everybody as they are at `clock_s`. The open Settings hold the clock there.
+    fn show_at(app: &mut App, clock_s: f32) {
+        app.insert_resource(SettingsOpen);
+        app.world_mut().resource_mut::<WalkClock>().0 = clock_s;
+        app.update();
+        assert_eq!(walked_s(app), clock_s);
     }
 
     fn count<C: Component>(app: &mut App) -> usize {
@@ -703,36 +714,59 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_paused_home_freezes_the_walkers() {
-        let mut app = day_one_app();
-        let before = walker_transforms(&mut app);
-        set_speed(&mut app, HomeSpeed::One);
+    /// Plays a frame and checks that everybody walked for as long as it took.
+    fn check_a_frame_is_walked_in_real_time(app: &mut App) {
+        let (clock_s, before) = (walked_s(app), walker_transforms(app));
         app.update();
-        let walking = walker_transforms(&mut app);
-        assert_ne!(walking, before);
+        let frame_s = app.world().resource::<Time<Virtual>>().delta_secs();
+        assert!(frame_s > 0.0);
+        let walked_s = walked_s(app) - clock_s;
+        assert!(
+            (walked_s - frame_s).abs() < 1e-4,
+            "{walked_s} s in {frame_s} s"
+        );
+        assert_ne!(walker_transforms(app), before);
+    }
 
-        set_speed(&mut app, HomeSpeed::Paused);
-        let clock = walked_s(&app);
-        for _ in 0..20 {
-            app.update();
-            assert_eq!(walked_s(&app), clock);
-            assert_eq!(walker_transforms(&mut app), walking);
+    #[test]
+    fn the_walkers_keep_real_time_at_every_speed_of_the_home_clock() {
+        let mut app = day_one_app();
+        for speed in [
+            HomeSpeed::Paused,
+            HomeSpeed::One,
+            HomeSpeed::Two,
+            HomeSpeed::Three,
+        ] {
+            set_speed(&mut app, speed);
+            check_a_frame_is_walked_in_real_time(&mut app);
         }
     }
 
     #[test]
-    fn an_open_card_freezes_the_walkers() {
+    fn the_walkers_walk_on_at_an_open_card() {
         let mut sim = home();
         sim.step(&[]);
         assert!(sim.blocked(), "the start card holds the clock");
         let mut app = home_app_mounting(sim, add_walkers);
+        check_a_frame_is_walked_in_real_time(&mut app);
+    }
+
+    #[test]
+    fn still_people_stand_where_their_walk_begins_and_are_drawn() {
+        let scratch = Scratch::new("still-people");
+        let mut app = live_home_app_with(&scratch, &["--still-people"], |_| {});
         set_speed(&mut app, HomeSpeed::One);
-        let clock = walked_s(&app);
+        app.update();
+        let before = walker_transforms(&mut app);
         for _ in 0..20 {
             app.update();
+            assert_eq!(walked_s(&app), 0.0);
         }
-        assert_eq!(walked_s(&app), clock);
+        assert_eq!(walker_transforms(&mut app), before);
+        let shown = |(walker, visibility): &(Walker, Visibility)| {
+            is_person(walker) && *visibility != Visibility::Hidden
+        };
+        assert!(street(&mut app).iter().any(shown), "nobody is drawn");
     }
 
     #[test]
@@ -782,15 +816,16 @@ mod tests {
         places
     }
 
-    /// Leaves Home and comes back with the clock paused.
+    /// Leaves Home and comes back, with nobody walking yet.
     fn visit_again(app: &mut App) {
-        set_speed(app, HomeSpeed::Paused);
+        app.insert_resource(SettingsOpen);
         for state in [AppState::Menu, AppState::Home] {
             app.world_mut()
                 .resource_mut::<NextState<AppState>>()
                 .set(state);
             app.update();
         }
+        app.world_mut().remove_resource::<SettingsOpen>();
     }
 
     #[test]
@@ -798,7 +833,6 @@ mod tests {
         let mut app = day_one_app();
         visit_again(&mut app);
         let first = street_places(&mut app);
-        set_speed(&mut app, HomeSpeed::One);
         for _ in 0..40 {
             app.update();
         }
@@ -807,23 +841,6 @@ mod tests {
         visit_again(&mut app);
         assert_eq!(walked_s(&app), 0.0);
         assert_eq!(street_places(&mut app), first);
-    }
-
-    #[test]
-    fn the_faster_speeds_walk_twice_and_three_times_as_far() {
-        let mut app = day_one_app();
-        let mut walked_at = |speed| {
-            set_speed(&mut app, speed);
-            let before = walked_s(&app);
-            app.update();
-            walked_s(&app) - before
-        };
-        let slow = walked_at(HomeSpeed::One);
-        assert!(slow > 0.0);
-        for (speed, times) in [(HomeSpeed::Two, 2.0), (HomeSpeed::Three, 3.0)] {
-            let fast = walked_at(speed);
-            assert!((fast - slow * times).abs() < 1e-4, "{slow} then {fast}");
-        }
     }
 
     #[test]
@@ -952,13 +969,23 @@ mod tests {
     }
 
     fn assert_unseen(app: &App, eye: Entity, feet: &BTreeMap<u16, Vec3>, walkers: &[u16]) {
-        const SURELY_SEEN_WITHIN_M: f32 = 100.0;
         let from = app.world().get::<Transform>(eye).unwrap().translation;
-        for id in walkers {
-            let is_near = from.distance(feet[id]) < SURELY_SEEN_WITHIN_M;
-            let is_seen = is_near && is_in_picture(app, eye, feet[id]);
+        for &id in walkers {
+            let is_near = from.distance(feet[&id]) < surely_seen_within_m(app, eye, id);
+            let is_seen = is_near && is_in_picture(app, eye, feet[&id]);
             assert!(!is_seen, "walker {id} in the picture");
         }
+    }
+
+    /// How near walker `id` must be to count as seen for sure: well short of the distance at which
+    /// someone so tall takes too little of the picture.
+    fn surely_seen_within_m(app: &App, eye: Entity, id: u16) -> f32 {
+        const SHORT_OF_THE_LIMIT: f32 = 0.9;
+        let camera = app.world().get::<Camera>(eye).unwrap();
+        let walker = streets(app).walkers().find(|walker| walker.id.0 == id);
+        let height_m = walker.unwrap().height_m;
+        let share_at_1_m = share_of_picture(camera, Vec3::ZERO, Vec3::X, height_m);
+        SHORT_OF_THE_LIMIT * share_at_1_m / LEAST_SEEN_SHARE
     }
 
     fn turn_eye(app: &mut App, eye: Entity, turn: f32) {
@@ -1162,7 +1189,7 @@ mod tests {
         }
     }
 
-    // Raise only the cell under the paused walker's feet. Clear the previous position
+    // Raise only the cell under the feet of a walker whom Settings hold. Clear the previous position
     // so sampling it instead of the newly computed point would miss the cell.
     fn check_raised_cell(app: &mut App, entity: Entity) {
         let world = app.world_mut();
@@ -1172,6 +1199,7 @@ mod tests {
         world.resource_mut::<HomeLook>().table.street_grid =
             Some(StreetGrid::new(cell, 1, &[Some(7.5)]).unwrap());
         world.get_mut::<Transform>(entity).unwrap().translation = Vec3::ZERO;
+        world.insert_resource(SettingsOpen);
         app.update();
         assert_eq!(
             app.world().get::<Transform>(entity).unwrap().translation,
@@ -1268,10 +1296,7 @@ mod tests {
     #[test]
     fn a_working_crew_crosses_a_gap_on_the_offset_loop() {
         let mut app = day_one_app();
-        // Home runs one frame before the fixture pauses. Match the crossing's time origin.
-        app.world_mut().resource_mut::<WalkClock>().0 = 0.0;
-        app.update();
-        assert_eq!(walked_s(&app), 0.0);
+        show_at(&mut app, 0.0);
         let speed = pace_m_s(&app);
         let world = app.world_mut();
         let (entity, _, transform) = world
@@ -1304,8 +1329,7 @@ mod tests {
         let mut previous_phase = None;
         for (step, shown) in [(0.0, true), (1.0, false), (2.0, true)] {
             let clock = step * GAP_STEP_S;
-            app.world_mut().resource_mut::<WalkClock>().0 = clock;
-            app.update();
+            show_at(app, clock);
             let world = app.world();
             let state = world.get::<LifeState>(entity).unwrap();
             assert_eq!(state.activity, Activity::Walk);
@@ -1328,8 +1352,7 @@ mod tests {
         use crate::home::crowd::Streets;
         const CELL_M: f32 = 1.0;
 
-        app.world_mut().resource_mut::<WalkClock>().0 = start_s;
-        app.update();
+        show_at(app, start_s);
         let world = app.world_mut();
         let mut people =
             world.query_filtered::<(Entity, &Walker, &Visibility), With<StreetWalker>>();
@@ -1482,8 +1505,7 @@ mod tests {
             let column = if eastbound { step } else { WIDTH - 1 - step };
             let east = west as f32 + column as f32 + 0.5;
             let clock = start_s + (east - x) / velocity;
-            app.world_mut().resource_mut::<WalkClock>().0 = clock;
-            app.update();
+            show_at(app, clock);
 
             let world = app.world();
             let table = &world.resource::<HomeLook>().table;

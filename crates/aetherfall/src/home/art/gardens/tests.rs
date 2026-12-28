@@ -867,7 +867,11 @@ fn ultra_ranges_its_standing_plants_anew_when_the_picture_takes_another_step() {
         "a step that stays writes nothing"
     );
 
-    for (height, lines) in [(1440, ViewLines::L1440), (2160, ViewLines::L2160)] {
+    for (height, lines) in [
+        (1080, ViewLines::L1080),
+        (1440, ViewLines::L1440),
+        (2160, ViewLines::L2160),
+    ] {
         draw_a_picture(&mut app, height);
         assert_the_plants_are_ranged(&mut app, GardenChoice::Ultra, lines, &close);
         assert_the_chunks_reach_their_plants(&mut app);
@@ -878,6 +882,11 @@ fn ultra_ranges_its_standing_plants_anew_when_the_picture_takes_another_step() {
     };
     assert_eq!(planted(&large), planted(&small), "nothing is planted anew");
     assert!(large != small, "the ranges follow the lines of the picture");
+
+    draw_a_picture(&mut app, 720);
+    assert_the_plants_are_ranged(&mut app, GardenChoice::Ultra, ViewLines::L720, &close);
+    assert_the_chunks_reach_their_plants(&mut app);
+    assert_eq!(planted(&ranges_written(&mut app)), planted(&small));
 }
 
 /// A minimized window can report a picture of no size.
@@ -2431,6 +2440,41 @@ fn a_standing_hour_writes_no_garden_material() {
 }
 
 #[test]
+fn settled_gardens_leave_species_and_materials_unchanged_until_a_surface_changes() {
+    let scratch = Scratch::new("gardens-glow-idle");
+    let mut app = glowing_gardens(&scratch);
+    turn_to(&mut app, NIGHT_TICK);
+    // Let Bevy publish the last material changes and the systems observe them.
+    for _ in 0..3 {
+        app.update();
+    }
+    let ticks = |app: &App| {
+        let world = app.world();
+        (
+            world.resource_ref::<GardenSpecies>().last_changed(),
+            world
+                .resource_ref::<Assets<GardenMaterial>>()
+                .last_changed(),
+        )
+    };
+    let settled = ticks(&app);
+    for _ in 0..3 {
+        app.update();
+        assert_eq!(ticks(&app), settled);
+    }
+
+    let id = materials_of(&mut app, GLOWING_SPECIES)[0];
+    app.world_mut()
+        .resource_mut::<Assets<GardenMaterial>>()
+        .get_mut(id)
+        .unwrap()
+        .base
+        .emissive = LinearRgba::BLACK;
+    app.update();
+    assert_eq!(the_garden_material(&app, id).base.emissive, file_glow());
+}
+
+#[test]
 fn a_surface_adopted_at_noon_or_at_night_has_the_glow_of_its_hour_at_once() {
     for (name, tick, expected) in [
         ("noon", NOON_TICK, [0.0; 3]),
@@ -2474,9 +2518,19 @@ fn gardens_with_far_shapes(scratch: &Scratch, quality: &str) -> App {
     let mut app = gardens_app_with(scratch, folder, &[(GARDENS_SETTING, quality)], |app| {
         app.init_asset::<Gltf>();
     });
-    run_until(&mut app, "the planting", |app| count::<GardenRoot>(app) > 0);
-    hand_over_the_far_glow(&mut app);
-    dress_the_gardens(&mut app);
+    // Requests can precede planting while the far files or Ultra checks are pending. Supply
+    // each asset before the next update can report its missing loader. Give glow first.
+    run_until(&mut app, "the planting", |app| {
+        hand_over_the_far_glow(app);
+        hand_over_the_files(app);
+        count::<GardenRoot>(app) > 0
+    });
+    warm_the_pipelines(&mut app);
+    assert_eq!(count::<Fitted>(&mut app), 1, "{quality}: fitted");
+    if quality == "ultra" {
+        let species = app.world().resource::<GardenSpecies>();
+        assert!(species.close_of(fixtures::CLOSE_SPECIES).is_some());
+    }
     app
 }
 
@@ -2519,7 +2573,6 @@ fn far_shapes_stand_at_high_and_ultra_and_not_at_low() {
         let scratch = Scratch::new(&format!("gardens-far-{quality}"));
         let mut app = gardens_with_far_shapes(&scratch, quality);
         assert_eq!(count::<FarGroup>(&mut app), expected, "{quality}");
-        assert_eq!(count::<Fitted>(&mut app), 1, "{quality}: fitted");
     }
 }
 

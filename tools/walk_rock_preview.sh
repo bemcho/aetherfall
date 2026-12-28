@@ -17,10 +17,10 @@ startup_shots='home-warmup-early home-warmup-later home-start home-start-later'
 # cursor, then require one of each in the full log below.
 return_wait='waitlog:(?:^|:\s)(Game\sready|Battle\sshown\safter\s0\sms)$:30'
 
-# Every return to Home re-warms the 202-part city under a cover and logs
+# Every return to Home re-warms the 203-part city under a cover and logs
 # `Home ready` once, when that cover clears. Wait for both in order so input
 # never lands under the cover.
-home_return_wait='waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s202\sparts$:30
+home_return_wait='waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s203\sparts$:30
 waitlog:Home\sready:30'
 
 # Shadows and lighting can still move a second after a scene change, so each shot
@@ -32,18 +32,19 @@ burst_shots='home-start home-start-later home-pause home-pause-later home-resume
 home-light-original home-light-night home-light-night-before-battle sky-off sky-on
 bench-open bench-progress home-closed home-return-1 home-return-2 bench-return vista-start'
 
-# The Home clock ticks a bench day every minute, and F5 steps one whole day, so it keeps that
-# rhythm. The Bench shots start just after a day of the clock's own, whose last line is Bench 2's,
-# and so have the minute to the next one to themselves.
+# Even with --still-people the hour changes the crowd size and the lamps.
+# Hold the clock for pictures. Let it earn one Bench day and run again for F5,
+# which advances one full day only when the clock is running.
+hold='key:space:0.1 waitlog:(?:^|:\s)Home\sspeed:\spaused$:15'
+resume='key:space:0.1 waitlog:(?:^|:\s)Home\sspeed:\s1x$:15'
 clock_day_wait='waitlog:(?:^|:\s)Home\s[0-9]+\x3a\sBenchDay\s\{\sbench\x3a\sBenchId\(1\),:90'
 
-# Keep the early startup frames at the old capture times. Allow two more
-# seconds of warmup, then take two separate samples before sending any keys.
+# Sample the warmup and the two startup frames at the same hour.
 # On first battle entry, pin the X11 window for the firefight walk's Bellwether box drag.
-steps='waitlog:Home\sready:30 sleep:1 shot:home-warmup-early
+steps='waitlog:Home\sready:30 '"$hold"' sleep:1 shot:home-warmup-early
 sleep:2 shot:home-warmup-later sleep:2 shot:home-start sleep:2 shot:home-start-later
-key:Escape:0.2 sleep:1 shot:home-pause sleep:2 shot:home-pause-later
-key:Escape:0.2 sleep:1 shot:home-resumed
+'"$resume"' key:Escape:0.2 sleep:1 shot:home-pause sleep:2 shot:home-pause-later
+key:Escape:0.2 '"$hold"' sleep:1 shot:home-resumed
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\sdawn$:30 sleep:1 shot:home-light-dawn
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\snight$:30 sleep:1 shot:home-light-night
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\soriginal$:30 sleep:1 shot:home-light-original
@@ -51,9 +52,9 @@ key:F6:0.2 waitlog:(?:^|:\s)Home\ssky\sdisabled$:30 sleep:1 shot:sky-off
 key:F6:0.2 waitlog:(?:^|:\s)Home\ssky\senabled$:30 sleep:1 shot:sky-on
 key:F7:0.2 waitlog:(?:^|:\s)Home\soverview\sopened$:30 sleep:1 shot:home-overview
 key:F7:0.2 waitlog:(?:^|:\s)Home\soverview\sclosed$:30
-'"$clock_day_wait"'
+'"$resume $clock_day_wait $hold"'
 key:F8:0.2 waitlog:(?:^|:\s)Science\sBench\sopened$:30 sleep:1 shot:bench-open
-key:F5:0.2 waitlog:(?:^|:\s)Science\sBench\sadvanced$:30 sleep:1 shot:bench-progress
+'"$resume"' key:F5:0.2 waitlog:(?:^|:\s)Science\sBench\sadvanced$:30 '"$hold"' sleep:1 shot:bench-progress
 key:F8:0.2 waitlog:(?:^|:\s)Science\sBench\sclosed$:30 sleep:1 shot:home-closed
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\sdawn$:30
 key:F4:0.2 waitlog:^\S+\s+INFO\s+\S+:\sHome\slight\snight$:30 sleep:1 shot:home-light-night-before-battle
@@ -133,10 +134,13 @@ if ! awk '
 fi
 
 # Compare all occurrences, including any duplicates the live waits skipped.
-rewarm='New Rock City shown: 202 parts'
+rewarm='New Rock City shown: 203 parts'
 before_return="Agent playtest quit shortcut: F12
 $rewarm
 Home ready
+Home speed: paused
+Home speed: 1x
+Home speed: paused
 Home light dawn
 Home light night
 Home light original
@@ -144,8 +148,12 @@ Home sky disabled
 Home sky enabled
 Home overview opened
 Home overview closed
+Home speed: 1x
+Home speed: paused
 Science Bench opened
+Home speed: 1x
 Science Bench advanced
+Home speed: paused
 Science Bench closed
 Home light dawn
 Home light night

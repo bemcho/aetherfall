@@ -1,5 +1,5 @@
 //! Detailed residents live below the same roots as the distant, instanced figures. Each is the
-//! model of its own figure, at its own size and in its own clothes. Only the Home clock drives the
+//! model of its own figure, at its own size and in its own clothes. Only the walk clock drives the
 //! poses. Switching detail never resets a stride.
 
 use std::f32::consts::PI;
@@ -12,7 +12,6 @@ use bevy::{
     },
     ecs::{query::QueryData, system::SystemParam},
     gltf::Gltf,
-    light::NotShadowCaster,
     mesh::skinning::SkinnedMesh,
     pbr::SpecializedMaterialPipelineCache,
     prelude::*,
@@ -33,6 +32,7 @@ use super::{
         Walker,
     },
 };
+use crate::home::people_shadow::ThrowsPeopleShadow;
 
 /// Room for all the city's residents and their dogs, so that nobody close by stays a simple figure.
 const MAX_RIGS: usize = 80;
@@ -468,12 +468,14 @@ fn following(
 /// a share does not play.
 fn hold(player: &mut AnimationPlayer, model: &Model, played: [Played; 2]) {
     let wanted = played.map(|one| (one.share > 0.0).then_some(model.node(one.clip)));
-    let unwanted: Vec<AnimationNodeIndex> = player
-        .playing_animations()
-        .map(|(&node, _)| node)
-        .filter(|&node| !wanted.contains(&Some(node)))
-        .collect();
-    for node in unwanted {
+    // The previous pose plays at most two clips. Remove an outgoing clip
+    // directly, without allocating a list at every transition.
+    loop {
+        let unwanted = player
+            .playing_animations()
+            .map(|(&node, _)| node)
+            .find(|&node| !wanted.contains(&Some(node)));
+        let Some(node) = unwanted else { break };
         player.stop(node);
     }
     for (one, node) in played.into_iter().zip(wanted) {
@@ -564,7 +566,7 @@ impl Instances<'_, '_> {
                 skinned.push(entity);
                 commands
                     .entity(entity)
-                    .insert((Pickable::IGNORE, NotShadowCaster));
+                    .insert((Pickable::IGNORE, ThrowsPeopleShadow));
             }
         }
         if skinned.is_empty() || rig.player.is_none() {
@@ -585,6 +587,7 @@ pub(super) type HomeCamera<'w, 's> =
 struct Sight<'w, 's> {
     cameras: HomeCamera<'w, 's>,
     rules: Res<'w, ResidentRules>,
+    near: Local<'s, RigSelection>,
 }
 
 /// What the picture of `camera` at `eye` holds.
@@ -603,12 +606,42 @@ pub(super) fn holds_some_of(picture: &Frustum, feet: Vec3, height_m: f32) -> boo
     picture.intersects_sphere(&around, false)
 }
 
+/// Walker ids are assigned consecutively for each visit. Reuse the two buffers
+/// and partition by distance only when there are more candidates than rigs.
+#[derive(Default)]
+struct RigSelection {
+    candidates: Vec<(f32, u16)>,
+    chosen: Vec<bool>,
+}
+
+impl RigSelection {
+    fn choose(&mut self) {
+        if self.candidates.len() > MAX_RIGS {
+            self.candidates
+                .select_nth_unstable_by(MAX_RIGS, |a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            self.candidates.truncate(MAX_RIGS);
+        }
+        self.chosen.fill(false);
+        for (_, id) in self.candidates.drain(..) {
+            let index = usize::from(id);
+            if index >= self.chosen.len() {
+                self.chosen.resize(index + 1, false);
+            }
+            self.chosen[index] = true;
+        }
+    }
+
+    fn contains(&self, id: u16) -> bool {
+        self.chosen.get(usize::from(id)).copied().unwrap_or(false)
+    }
+}
+
 fn show(
     mut commands: Commands,
     clock: Res<WalkClock>,
     reduced: Res<ReduceMotion>,
     mut models: ResMut<Models>,
-    sight: Sight,
+    mut sight: Sight,
     mut residents: Query<Resident>,
     mut instances: Instances,
 ) {
@@ -617,7 +650,7 @@ fn show(
         return;
     };
     let picture = picture_of(camera, eye);
-    let mut near = Vec::new();
+    let near = &mut *sight.near;
     for person in &residents {
         let point = person.transform.translation;
         let active = person.actor.rig.is_some();
@@ -633,19 +666,18 @@ fn show(
             && holds_some_of(&picture, point, person.walker.height_m)
         {
             // A small preference for existing rigs avoids churn at the budget boundary.
-            near.push((
+            near.candidates.push((
                 distance * if active { 0.85 } else { 1.0 },
                 person.walker.id.0,
             ));
         }
     }
-    near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    near.truncate(MAX_RIGS);
+    near.choose();
     for person in &mut residents {
         let walker = person.walker;
         let actor = person.actor.into_inner();
         actor.advance(clock.0, person.transform.translation, walker, person.state);
-        if !near.iter().any(|&(_, id)| id == walker.id.0) {
+        if !near.contains(walker.id.0) {
             if let Some(rig) = actor.rig.take() {
                 commands.entity(rig.root).despawn();
                 let mesh = if walker.role == Role::Dog {
@@ -670,20 +702,20 @@ fn show(
             PI
         };
         let local =
-            Transform::from_rotation(Quat::from_rotation_y(turn)).with_scale(rig_scale(walker));
+            || Transform::from_rotation(Quat::from_rotation_y(turn)).with_scale(rig_scale(walker));
         let rig = actor.rig.get_or_insert_with(|| Rig {
             root: commands
                 .spawn((
                     ChildOf(person.entity),
                     WorldAssetRoot(model.scene.clone()),
-                    local,
+                    local(),
                     Visibility::Hidden,
                 ))
                 .id(),
             player: None,
         });
         if walker.household.is_none() {
-            commands.entity(rig.root).insert(local);
+            commands.entity(rig.root).insert(local());
         }
         if rig.player.is_none() {
             if instances.bind(&mut commands, rig, model).is_err() {
@@ -744,6 +776,7 @@ mod tests {
     use crate::home::{
         crowd::Route,
         layout::{TableLayout, builtin_table},
+        people_shadow::assert_throws_a_peoples_shadow,
     };
 
     /// Someone in the figure numbered `figure`.
@@ -1036,6 +1069,27 @@ mod tests {
     }
 
     #[test]
+    fn rig_selection_matches_the_sorted_budget_and_forgets_the_last_picture() {
+        let mut selection = RigSelection::default();
+        for count in [MAX_RIGS + 37, 1, MAX_RIGS, 0] {
+            let mut reference: Vec<_> = (0..count as u16)
+                .rev()
+                .map(|id| (f32::from(id % 5), id))
+                .collect();
+            selection.candidates.extend_from_slice(&reference);
+            selection.choose();
+            reference.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            reference.truncate(MAX_RIGS);
+            for id in 0..(MAX_RIGS + 37) as u16 {
+                assert_eq!(
+                    selection.contains(id),
+                    reference.iter().any(|&(_, other)| id == other)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn shipped_skins_replace_their_own_mesh_only_while_near() {
         let mut app = App::new();
         app.add_plugins((
@@ -1102,7 +1156,15 @@ mod tests {
             let is_ready = matches!(file, File::Ready(_));
             assert!(is_ready, "{} cannot be drawn", figure.file);
         }
-        assert_eq!(world.query::<&SkinnedMesh>().iter(world).count(), 3);
+        // One skin each of a near grown-up, child and dog.
+        let skins: Vec<_> = world
+            .query_filtered::<Entity, With<SkinnedMesh>>()
+            .iter(world)
+            .collect();
+        assert_eq!(skins.len(), 3);
+        for skin in skins {
+            assert_throws_a_peoples_shadow(world, skin);
+        }
         // Scene readiness, and even a partial set of compiled pipelines,
         // are insufficient. Hold back the dog's final mesh for one frame.
         let dog = world

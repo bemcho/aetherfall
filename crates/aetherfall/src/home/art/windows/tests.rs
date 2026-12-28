@@ -323,9 +323,9 @@ fn the_same_hour_of_another_night_has_other_lamps() {
     const DEAD_OF_NIGHT: HomeTick = 228;
     let scratch = Scratch::new("tall-windows-nights");
     let (mut app, glass) = home_with_a_pane(&scratch);
-    // From noon it is a jump, so that the panes do not glide there.
+    // Jump from noon once, then change nights without changing the displayed hour.
+    stand_the_clock_at(&mut app, NOON);
     let mut lamps_at = |tick| {
-        stand_the_clock_at(&mut app, NOON);
         stand_the_clock_at(&mut app, tick);
         rooms_of(&app, glass).lamps
     };
@@ -348,6 +348,7 @@ fn a_clock_that_stands_writes_no_material() {
     let (mut app, _) = home_with_a_pane(&scratch);
     stand_the_clock_at(&mut app, EVENING);
     app.update();
+    let shown_at = app.world().resource_ref::<ShownHour>().last_changed();
     let mut cursor = app
         .world()
         .resource::<Messages<AssetEvent<PaneMaterial>>>()
@@ -362,9 +363,17 @@ fn a_clock_that_stands_writes_no_material() {
     };
 
     assert_eq!((0..5).map(|_| writes(&mut app)).sum::<usize>(), 0);
+    assert_eq!(
+        app.world().resource_ref::<ShownHour>().last_changed(),
+        shown_at
+    );
 
     stand_the_clock_at(&mut app, NOON);
     assert!(writes(&mut app) > 0, "a new hour is written");
+    assert_ne!(
+        app.world().resource_ref::<ShownHour>().last_changed(),
+        shown_at
+    );
 }
 
 #[test]

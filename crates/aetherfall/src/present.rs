@@ -8,7 +8,7 @@
 use bevy::{
     camera::{
         CameraOutputMode, CameraUpdateSystems, Hdr, ImageRenderTarget, RenderTarget,
-        ShadowLodOrigin,
+        ShadowLodOrigin, visibility::RenderLayers,
     },
     core_pipeline::tonemapping::{DebandDither, Tonemapping},
     image::ImageSampler,
@@ -454,7 +454,7 @@ fn keep_the_presenter(
                 projection.set_changed();
             }
         }
-        Err(_) => set_hdr(&mut commands.spawn(presenter()), hdr),
+        Err(_) => set_hdr(&mut commands.spawn((Presenter, picture_camera())), hdr),
     }
     match shown.single_mut() {
         Ok((_, mut node)) if node.image != image.handle => node.image = image.handle.clone(),
@@ -473,11 +473,12 @@ fn set_hdr(camera: &mut EntityCommands, hdr: bool) {
     }
 }
 
-/// Draws after the 3D camera and changes no colour of its own.
-fn presenter() -> impl Bundle {
+/// The window and the film both show a UI image after the scene has been drawn. Empty
+/// layers reject world meshes before Bevy looks up their ranges and tests their bounds.
+fn picture_camera() -> impl Bundle {
     (
-        Presenter,
         Camera2d,
+        RenderLayers::none(),
         Camera {
             order: 1,
             ..default()
@@ -526,7 +527,13 @@ fn keep_the_film_camera(
         Ok(mut node) if node.image != image.handle => node.image = image.handle.clone(),
         Ok(_) => {}
         Err(_) => {
-            let camera = commands.spawn(film_camera(film.output.clone())).id();
+            let camera = commands
+                .spawn((
+                    FilmCamera,
+                    picture_camera(),
+                    RenderTarget::from(film.output.clone()),
+                ))
+                .id();
             commands.spawn((
                 FilmPicture,
                 whole_picture(image.handle.clone()),
@@ -536,26 +543,13 @@ fn keep_the_film_camera(
     }
 }
 
-/// Draws after the 3D cameras, into an image of the film's size.
-fn film_camera(output: Handle<Image>) -> impl Bundle {
-    (
-        FilmCamera,
-        Camera2d,
-        Camera {
-            order: 1,
-            ..default()
-        },
-        RenderTarget::from(output),
-        Msaa::Off,
-        Tonemapping::None,
-        DebandDither::Disabled,
-    )
-}
-
 #[cfg(test)]
 mod tests {
+    use std::any::TypeId;
+
     use bevy::{
-        ecs::system::RunSystemOnce,
+        camera::visibility::{VisibilityClass, VisibleEntities, check_visibility_cpu_culling},
+        ecs::{schedule::SingleThreadedExecutor, system::RunSystemOnce},
         image::ImageFilterMode,
         light::get_shadow_lod_origin,
         render::{camera::camera_system, texture::ManualTextureViews},
@@ -567,7 +561,7 @@ mod tests {
     use super::*;
     use crate::{
         graphics::add_antialiasing_row,
-        tests::{Scratch, base_app},
+        tests::{Scratch, base_app, logged_by},
         ui_feedback::fixtures::ui_tap,
         ui_theme::add_ui_theme,
     };
@@ -756,6 +750,54 @@ mod tests {
     }
 
     #[test]
+    fn only_the_scene_camera_collects_world_meshes_for_a_film_and_its_window() {
+        let scratch = Scratch::new("present-visibility");
+        let mut app = present_app(&scratch, "", 1.0);
+        let scene = scene_camera(&mut app);
+        let size = UVec2::new(640, 360);
+        let output = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(new_image(size));
+        app.insert_resource(Offscreen {
+            size,
+            render_scale: 2.0,
+            output,
+        });
+        app.update();
+
+        let window = presenter_of(&mut app);
+        assert_eq!(ui_camera(&mut app), window);
+        let world = app.world_mut();
+        let film = world
+            .query_filtered::<Entity, With<FilmCamera>>()
+            .single(world)
+            .unwrap();
+        // Without bounds this mesh passes every frustum. The headless app has no mesh hooks.
+        let mesh_class = TypeId::of::<Mesh3d>();
+        let mut class = VisibilityClass::default();
+        class.push(mesh_class);
+        let mesh = world
+            .spawn((
+                Mesh3d::default(),
+                class,
+                InheritedVisibility::VISIBLE,
+                ViewVisibility::default(),
+            ))
+            .id();
+        world.run_system_once(check_visibility_cpu_culling).unwrap();
+        let visible = |camera| {
+            world
+                .get::<VisibleEntities>(camera)
+                .unwrap()
+                .get(mesh_class)
+        };
+        assert_eq!(visible(scene), &[mesh]);
+        assert!(visible(window).is_empty());
+        assert!(visible(film).is_empty());
+    }
+
+    #[test]
     fn native_scale_draws_to_the_window_with_no_second_camera_and_no_image() {
         let scratch = Scratch::new("present-native");
         let mut app = present_app(&scratch, "", 1.0);
@@ -767,6 +809,29 @@ mod tests {
         assert_eq!(count::<Presenter>(&mut app), 0);
         assert_eq!(count::<ShownPicture>(&mut app), 0);
         assert_eq!(image_count(&app), images);
+    }
+
+    #[test]
+    fn idle_native_frames_do_not_mark_the_picture_or_camera_changed() {
+        let scratch = Scratch::new("present-idle");
+        let mut app = present_app(&scratch, "", 1.0);
+        let scene = scene_camera(&mut app);
+        let ticks = |world: &World| {
+            let camera = world.entity(scene);
+            [
+                world.resource_ref::<WantedSize>().last_changed(),
+                world.resource_ref::<Picture>().last_changed(),
+                camera.get_ref::<Camera>().unwrap().last_changed(),
+                camera.get_ref::<Projection>().unwrap().last_changed(),
+                camera.get_ref::<RenderTarget>().unwrap().last_changed(),
+            ]
+        };
+        app.update();
+        let settled = ticks(app.world());
+        app.update();
+        assert_eq!(ticks(app.world()), settled);
+        choose(&mut app, RenderScale::Double);
+        assert_ne!(ticks(app.world()), settled);
     }
 
     #[test]
@@ -1080,6 +1145,31 @@ mod tests {
 
         assert_eq!(*app.world().resource::<RenderScale>(), RenderScale::Native);
         assert!(image_target(&app, scene).is_none());
+    }
+
+    #[test]
+    fn a_bad_scale_or_a_texture_limit_warns_once_despite_repeated_reads() {
+        for (scale, warning) in [
+            ("4", "unknown Render scale value"),
+            ("2", "does not fit a 1280 pixel texture"),
+        ] {
+            let scratch = Scratch::new("present-warnings");
+            let settings = format!("game.gfx_scale = {scale}\n");
+            let mut app = present_app(&scratch, &settings, 1.0);
+            app.insert_resource(LargestTexture(1280));
+            // Capture the scheduled systems' warnings on this test's thread.
+            app.edit_schedule(PostUpdate, |schedule| {
+                schedule.set_executor(SingleThreadedExecutor::new());
+            });
+            let log = logged_by(&scratch, || {
+                app.update();
+                for _ in 0..2 {
+                    app.world_mut().resource_mut::<Settings>().set_changed();
+                    app.update();
+                }
+            });
+            assert_eq!(log.matches(warning).count(), 1, "{log}");
+        }
     }
 
     #[test]

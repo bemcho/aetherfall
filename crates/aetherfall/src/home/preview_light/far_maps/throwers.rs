@@ -91,41 +91,40 @@ impl Throwers {
 
 impl FarMap {
     /// Why the map is drawn in this very picture, if so.
-    fn drawn_at_once(&self, throwers: &Throwers, new_mesh: Option<Redraw>) -> Option<Redraw> {
+    fn drawn_at_once(&self, new_mesh: Option<Redraw>) -> Option<Redraw> {
+        let throwers = &self.picture.throwers;
         let record_came_or_went = (throwers.without_the_recorded
             != self.thrown_by.without_the_recorded)
             .then_some(Redraw::Record);
-        let others_throw = throwers
-            .differ_from(&self.thrown_by)
-            .then_some(Redraw::Throwers);
         self.drawn_anew
             .or(record_came_or_went)
             .or(new_mesh)
-            .or(others_throw)
+            .or_else(|| {
+                throwers
+                    .differ_from(&self.thrown_by)
+                    .then_some(Redraw::Throwers)
+            })
     }
 }
 
 /// What a picture has for one kept map.
-struct ForAMap {
+#[derive(Default)]
+pub(super) struct ForAMap {
     throwers: Throwers,
     /// Which of them are at another place than in the last picture, and where.
     moved: Vec<(Entity, Vec3)>,
-    drawn_at_once: Option<Redraw>,
 }
 
 impl ForAMap {
-    fn of(
-        map: &FarMap,
-        casters: &[Entity],
-        kinds: &Kinds,
-        new_mesh: Option<Redraw>,
-        signs: &Signs,
-    ) -> Self {
-        let mut throwers = Throwers {
-            without_the_recorded: signs.shadows_are_recorded(),
-            ..default()
-        };
-        let mut moved = Vec::new();
+    fn read(&mut self, casters: &[Entity], kinds: &Kinds, signs: &Signs) {
+        let throwers = &mut self.throwers;
+        throwers.without_the_recorded = signs.shadows_are_recorded();
+        throwers.steady.clear();
+        throwers.levelled_at.clear();
+        throwers.plants.clear();
+        throwers.meshes.clear();
+        throwers.meshes.reserve(casters.len());
+        self.moved.clear();
         let known = casters.iter().filter_map(|&caster| {
             let kind = kinds.get(caster).ok()?;
             Some((caster, kind))
@@ -133,7 +132,7 @@ impl ForAMap {
         for (caster, (stands, mesh, has_levels, is_plant)) in known {
             let place = stands.translation();
             if stands.is_changed() {
-                moved.push((caster, place));
+                self.moved.push((caster, place));
             }
             throwers.meshes.push(mesh.id());
             if is_plant {
@@ -148,32 +147,22 @@ impl ForAMap {
         }
         throwers.levelled_at.sort_unstable();
         throwers.levelled_at.dedup();
-        Self {
-            drawn_at_once: map.drawn_at_once(&throwers, new_mesh),
-            throwers,
-            moved,
-        }
     }
 }
 
 impl FarMaps {
     /// The first sign that a kept map may show something wrongly, if there is any.
-    fn sign_of_change(&self, picture: &[ForAMap], signs: &Signs) -> Option<Sign> {
-        let any_map = |has: &dyn Fn(&FarMap, &ForAMap) -> bool| {
-            self.maps
-                .iter()
-                .zip(picture)
-                .any(|(map, new)| has(map, new))
-        };
+    fn sign_of_change(&self, count: usize, signs: &Signs) -> Option<Sign> {
+        let maps = || self.maps.iter().take(count);
         if self.calm.last_eye() != signs.eye() {
             Some(Sign::Eye)
         } else if self.city_is_arriving() {
             Some(Sign::CityArrives)
-        } else if any_map(&|_, new| new.drawn_at_once.is_some()) {
+        } else if maps().any(|map| map.drawn_anew.is_some()) {
             Some(Sign::DrawnAtOnce)
-        } else if any_map(&|map, new| new.throwers != map.thrown_by) {
+        } else if maps().any(|map| map.picture.throwers != map.thrown_by) {
             Some(Sign::OtherThrowers)
-        } else if any_map(&|_, new| signs.one_moves_in_sight(&new.moved)) {
+        } else if maps().any(|map| signs.one_moves_in_sight(&map.picture.moved)) {
             Some(Sign::OneMoves)
         } else {
             signs.renderer_waited().then_some(Sign::RendererWaits)
@@ -214,22 +203,21 @@ pub(super) fn decide_which_maps_stand(
         return;
     };
     let far_lists = lists.iter().skip(FIRST_KEPT);
-    let picture: Vec<ForAMap> = far
-        .maps
-        .iter()
-        .zip(far_lists)
-        .map(|(map, list)| ForAMap::of(map, &list.entities, &kinds, new_mesh, &signs))
-        .collect();
-    let sign = far.sign_of_change(&picture, &signs);
+    let count = far_lists.len();
+    for (map, list) in far.maps.iter_mut().zip(far_lists) {
+        map.picture.read(&list.entities, &kinds, &signs);
+        map.drawn_anew = map.drawn_at_once(new_mesh);
+    }
+    let sign = far.sign_of_change(count, &signs);
     far.calm
         .count_the_picture(sign, signs.eye(), signs.picture_took());
     let routine = far.routine();
-    for (kept, (map, new)) in far.maps.iter_mut().zip(picture).enumerate() {
-        let why = new.drawn_at_once.or(routine[kept]);
+    for (kept, map) in far.maps.iter_mut().take(count).enumerate() {
+        let why = map.drawn_anew.or(routine[kept]);
         map.stands = why.is_none();
         if let Some(why) = why {
             redraws.count(kept, why);
-            map.thrown_by = new.throwers;
+            std::mem::swap(&mut map.thrown_by, &mut map.picture.throwers);
         }
     }
 }
@@ -250,6 +238,34 @@ mod tests {
             recorded_light::fixtures::full_size_index,
         },
     };
+
+    #[test]
+    fn redraws_reuse_the_previous_lists_without_keeping_removed_casters() {
+        let mut scene = Scene::at_rest();
+        let mut building = scene.stand(());
+        assert_eq!(scene.picture(), both(Redraw::Throwers));
+        let first = scene.far_maps().maps[0].thrown_by.steady.as_ptr();
+        for turn in 1..=2 {
+            scene.remove(building);
+            building = scene.stand(());
+            assert_eq!(scene.picture(), both(Redraw::Throwers));
+            for map in &scene.far_maps().maps {
+                assert_eq!(map.thrown_by.steady, [building]);
+                assert_eq!(map.thrown_by.meshes.len(), 1);
+            }
+            let map = &scene.far_maps().maps[0];
+            let reused = if turn == 1 {
+                &map.picture.throwers
+            } else {
+                &map.thrown_by
+            };
+            assert_eq!(reused.steady.as_ptr(), first);
+        }
+        assert_eq!(scene.picture_but_turns(), NOTHING);
+        for map in &scene.far_maps().maps {
+            assert!(map.picture.moved.is_empty());
+        }
+    }
 
     #[test]
     fn a_building_that_comes_goes_or_is_hidden_draws_both() {

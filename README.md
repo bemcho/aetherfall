@@ -26,7 +26,7 @@ command-line tools opens. Run the command again when that window is done.
 If you already have the source, run `sh install.sh` in its folder.
 
 The script says what is missing and asks before it installs any tool. The city is
-a 4.6 GB download and 7.2 GB unpacked. Keep about 17 GB free for the city, as the
+a 4.9 GB download and 7.6 GB unpacked. Keep about 18 GB free for the city, as the
 download is also joined and unpacked, and several GB more for the first build,
 which takes long. At the end it asks, one by one, whether to delete downloaded
 city archives, other city versions and build leftovers. Enter means no. Saves and
@@ -66,13 +66,13 @@ arguments after `--` with any of these commands.
 ### The city files
 
 The models of the city and its gardens are not in this repository. They come as
-one archive in three pieces. Download `aetherfall-city-r12.zip.1`,
-`aetherfall-city-r12.zip.2` and `aetherfall-city-r12.zip.3` from the
-[city-r12 release](https://github.com/bemcho/aetherfall/releases/tag/city-r12)
+one archive in three pieces. Download `aetherfall-city-r13.zip.1`,
+`aetherfall-city-r13.zip.2` and `aetherfall-city-r13.zip.3` from the
+[city-r13 release](https://github.com/bemcho/aetherfall/releases/tag/city-r13)
 and join them in your Downloads folder. On macOS and Linux:
-`cat aetherfall-city-r12.zip.1 aetherfall-city-r12.zip.2 aetherfall-city-r12.zip.3 > aetherfall-city-r12.zip`.
+`cat aetherfall-city-r13.zip.1 aetherfall-city-r13.zip.2 aetherfall-city-r13.zip.3 > aetherfall-city-r13.zip`.
 On Windows, in the Command Prompt:
-`copy /b aetherfall-city-r12.zip.1+aetherfall-city-r12.zip.2+aetherfall-city-r12.zip.3 aetherfall-city-r12.zip`.
+`copy /b aetherfall-city-r13.zip.1+aetherfall-city-r13.zip.2+aetherfall-city-r13.zip.3 aetherfall-city-r13.zip`.
 With the joined archive in your Downloads folder, run `sh tools/install_city.sh` (Windows:
 `powershell -ExecutionPolicy Bypass -File tools\install_city.ps1`). If it is
 somewhere else, add its path. The script checks every file and refuses a city
@@ -80,7 +80,7 @@ that belongs to another version of the game.
 
 To install without the script, unpack the archive into the data folder below and
 keep the name of its single folder, so that you end up with
-`aetherfall/release-2c4e6706-r12/city` and `aetherfall/release-2c4e6706-r12/gardens`.
+`aetherfall/release-2c4e6706-r13/city` and `aetherfall/release-2c4e6706-r13/gardens`.
 
 | System | Data folder |
 |---|---|
@@ -110,7 +110,7 @@ The current version has not been tried on a Mac yet.
 2. Delete the data folder (table above). It holds the city, your settings and your
    saves. **This deletes them.** On macOS an earlier version used
    `~/.local/share/aetherfall`: delete that folder too, if you have it.
-3. Delete `aetherfall-city-r12.zip` and its three pieces from Downloads, if you put
+3. Delete `aetherfall-city-r13.zip` and its three pieces from Downloads, if you put
    them there.
 4. Only if nothing else uses Rust: `rustup self uninstall`. If Rust stays, remove
    the version the game used with `rustup toolchain uninstall 1.100.0`, unless
@@ -367,6 +367,7 @@ from the environment and drop the old `--show-frame-rate` flag before starting.
 | `--new` | Open live Home on a new Month. |
 | `--continue` | Open live Home on the saved Month, as a launch without flags does. |
 | `--rock-city` | Temporary. Open the Rock City preview on a sample Month, without reading or writing the Home save. |
+| `--walk-trial` | A trial, not a finished feature: walk on foot on the square by the Weigh House, in live Home. It needs a walking file, `walk/square.solid` in the [data folder](#the-city-files), that is not part of the city download. Without it the game says so and stays as it is. |
 | `--seat west` or `--seat east` | Choose the human seat. Defaults to west. |
 | `--bot` | Let the seat you do not play give its own orders. Cannot be combined with `--replay`. |
 | `--seed N` | Set the match seed. Defaults to 1. |
@@ -388,6 +389,7 @@ from the environment and drop the old `--show-frame-rate` flag before starting.
 | `--no-frame-rate` | Hide the frame rate counter. |
 | `--reduce-motion` | Force Reduce Motion for this run. |
 | `--no-edge-pan` | Disable camera panning at screen edges. |
+| `--still-people` | For playtest pictures. Everybody in the city stands still where their walk begins. |
 | `--short-splash` | Dismiss the splash as soon as Home is ready. |
 | `--no-sound` | Disable ambience, nature and UI sound cues. |
 | `--settings FILE` | Override the settings file path. |

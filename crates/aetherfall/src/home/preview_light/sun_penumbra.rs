@@ -5,6 +5,8 @@
 //! - **How.** `sun_penumbra.wesl` tells how the filter works. Bevy has no hook for one, so the game
 //!   appends it to Bevy's own `shadows.wesl` and renames the one function it stands in for. The
 //!   rest of the engine's text stays, and every other sun goes on through the renamed function.
+//! - **The people's shadow.** The same text stands in for Bevy's `fetch_directional_shadow` too:
+//!   there the sun's light is multiplied by what the people's maps say (`home/people_shadow.rs`).
 //! - **When.** In the frame Bevy's shader arrives (`engine_shader.rs`): no pipeline is ever built
 //!   twice and no picture shows the other edges.
 //! - **Which sun.** The one with today's four cascades out to [`SHADOW_REACH_M`]. The city's sun has
@@ -40,6 +42,7 @@ use crate::{
     home::{
         art::sun_record::{ShadowShader, index::SunRecordIndex, recorded_light::recorded_light},
         driver::HomeLook,
+        people_shadow::PEOPLE_MAPS,
     },
 };
 
@@ -48,11 +51,18 @@ const ENGINE_PATH: &str = "embedded://bevy_pbr/render/shadows.wesl";
 const ENGINE_SHA256: &str = "b4bc00ab8a5855f6fdf843b7da8315b3b06c6130c6bb79aa502d3798c6ad24b0";
 const ENGINE_FILTER: &str = "fn sample_directional_cascade(";
 const RENAMED_ENGINE_FILTER: &str = "fn sample_cascade_at_fixed_width(";
+const ENGINE_FETCH: &str = "fn fetch_directional_shadow(";
+const RENAMED_ENGINE_FETCH: &str = "fn fetch_one_lights_shadow(";
 /// What the filter of `sun_penumbra.wesl` is called once the record's stands in for it.
 const LIVE_FILTER: &str = "fn sample_live_cascade(";
 /// Under this shader def `garden_motion.wesl` tells the record where each leaf hangs. Bevy gives the
 /// defs of an imported shader to all that import it.
 pub(in crate::home) const SUN_RECORDED: &str = "SUN_RECORDED";
+/// Under this shader def the shaders that go through all lights pass over a black one:
+/// `is_the_sun` is in the shadow shader.
+pub(in crate::home) const PEOPLE_SUN: &str = "PEOPLE_SUN";
+/// Which directional light is the sun, for every shader that asks.
+pub(in crate::home) const SUNS: &str = include_str!("../../../../../assets/shaders/suns.wesl");
 pub(super) const PENUMBRA: &str = include_str!("sun_penumbra.wesl");
 /// What the plants' shader calls, for an engine's text without the penumbra.
 const DEAF_TO_THE_PLANTS: &str = "fn set_plant_own_shade(shade: f32) {}\n\
@@ -87,12 +97,16 @@ impl EngineShaderChange for EngineShadows {
 
     /// The engine's shadow shader with our filter in the place of its own.
     fn changed(known: &str) -> String {
-        let engine = known.replacen(ENGINE_FILTER, RENAMED_ENGINE_FILTER, 1);
+        let engine = known
+            .replacen(ENGINE_FILTER, RENAMED_ENGINE_FILTER, 1)
+            .replacen(ENGINE_FETCH, RENAMED_ENGINE_FETCH, 1);
         format!(
             "{engine}\n\
              const TODAYS_CASCADES: u32 = {TODAYS_CASCADES}u;\n\
              const SHADOW_REACH_M: f32 = {SHADOW_REACH_M:?};\n\
              const FARTHEST_FIRST_BOUND_M: f32 = {FARTHEST_FIRST_BOUND_M:?};\n\
+             const PEOPLE_MAPS: u32 = {PEOPLE_MAPS}u;\n\
+             {SUNS}\n\
              {PENUMBRA}"
         )
     }
@@ -122,6 +136,9 @@ pub(super) fn add(app: &mut App) {
         app.insert_resource(without_record).add_systems(
             Update,
             (
+                tell_who_imports_the_shadows
+                    .run_if(resource_added::<PenumbraInPlace>)
+                    .before(have_the_record_read),
                 have_the_record_read.run_if(
                     resource_exists::<ShadowsWithoutRecord>
                         .and_then(resource_exists::<PenumbraInPlace>)
@@ -145,6 +162,17 @@ pub(super) fn add(app: &mut App) {
             .run_if(resource_exists::<PenumbraInPlace>)
             .run_if(in_state(AppState::Home)),
     );
+}
+
+/// Bevy gives the defs of an imported shader to all that import it, so this one says to each that
+/// `is_the_sun` can be had there.
+fn tell_who_imports_the_shadows(
+    shadows: Res<ShadowsWithoutRecord>,
+    mut shaders: ResMut<Assets<Shader>>,
+) {
+    if let Some(mut shader) = shaders.get_mut(&shadows.0) {
+        shader.shader_defs.push(PEOPLE_SUN.into());
+    }
 }
 
 /// Changes the shader in the frame that the penumbra comes into it: the index is there from the
@@ -287,6 +315,9 @@ mod tests {
         );
         assert_eq!(shadows.matches(ENGINE_FILTER).count(), 1);
         assert_eq!(shadows.matches(RENAMED_ENGINE_FILTER).count(), 1);
+        assert_eq!(shadows.matches(ENGINE_FETCH).count(), 1);
+        assert_eq!(shadows.matches(RENAMED_ENGINE_FETCH).count(), 1);
+        assert!(shadows.contains(SUNS));
         assert!(!app.world().contains_resource::<EngineShadows>());
         assert!(app.world().contains_resource::<PenumbraInPlace>());
     }
@@ -325,7 +356,7 @@ mod tests {
         assert_eq!(engine_shadows(app.world()), Ok(shadows.clone()));
         assert!(shadows.ends_with(PENUMBRA));
         assert!(!shadows.contains(LIVE_FILTER));
-        assert_eq!(shadow_defs(app.world()), Ok(vec![]));
+        assert_eq!(shadow_defs(app.world()), Ok(vec![PEOPLE_SUN.into()]));
     }
 
     /// Later, the pipelines would be built twice.
@@ -339,7 +370,8 @@ mod tests {
         assert_eq!(shadows.matches(LIVE_FILTER).count(), 1);
         let level_m = builtin_table().root_height_m();
         assert!(shadows.ends_with(&recorded_light(&full_size_index(), level_m)));
-        assert_eq!(shadow_defs(app.world()), Ok(vec![SUN_RECORDED.into()]));
+        let defs = vec![PEOPLE_SUN.into(), SUN_RECORDED.into()];
+        assert_eq!(shadow_defs(app.world()), Ok(defs));
         assert!(!app.world().contains_resource::<ShadowsWithoutRecord>());
         let shader = *app.world().resource::<ShadowShader>();
         assert_eq!(shader, ShadowShader::ReadsTheRecord);
@@ -589,7 +621,10 @@ mod tests {
     /// It proves that the text builds within Bevy's own shader, not how the edges look.
     #[test]
     fn bevys_lit_shader_builds_with_the_penumbra() {
-        let mut app = engine_app();
+        let mut app = testing::engine_app(|app| {
+            add(app);
+            crate::home::people_shadow::add_light_loop_change(app);
+        });
 
         for (material, is_leaf) in [(&[] as &[&str], false), (LEAF, true)] {
             let wgsl = run_until(&mut app, |world| lit_fragment(world, material));
@@ -600,6 +635,9 @@ mod tests {
                 "light_over_disc",
                 "light_past_near_throwers",
                 "sight_past_far_throwers",
+                "shows_somebody",
+                "sun_past_the_people",
+                "fetch_one_lights_shadow",
             ] {
                 assert!(wgsl.contains(function), "no {function} for {material:?}");
             }

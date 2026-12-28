@@ -140,7 +140,7 @@ fn spawn_node(app: &mut App, name: &str, at: Vec3) -> Entity {
         .id()
 }
 
-fn map_of(app: &App) -> Option<Arc<[u8]>> {
+fn map_of(app: &App) -> Option<LampPixels> {
     app.world().resource::<LampMap>().0.clone()
 }
 
@@ -276,6 +276,35 @@ fn a_half_float_holds_a_lamps_place_to_4_cm() {
     for whole in [grid.west, grid.north, CELL_M, grid.base] {
         assert_eq!(half_value(half_bits(whole)), whole);
     }
+}
+
+#[test]
+fn quiet_frames_between_streamed_lamps_publish_only_the_finished_map() {
+    use crate::home::NewCity;
+
+    let mut app = lamp_app();
+    app.insert_resource(NewCity::awaiting());
+    let lamp = spawn_node(&mut app, "stair-lantern-near-01", ROOT);
+    for _ in 0..4 {
+        app.update();
+        assert!(map_of(&app).is_none());
+    }
+    let at = ROOT + Vec3::X * 50.0;
+    spawn_node(&mut app, "stair-lantern-near-02", at);
+    app.world_mut().despawn(lamp);
+    for _ in 0..4 {
+        app.update();
+        assert!(map_of(&app).is_none());
+    }
+    app.insert_resource(NewCity::showing());
+    app.update();
+    app.update();
+    let grid = Grid::of_root(ROOT);
+    let map = map_of(&app).expect("a map after streaming");
+    assert!(held_by(&map, grid, 246, 190).is_empty());
+    assert_eq!(held_by(&map, grid, 271, 190).len(), 1);
+    app.update();
+    assert!(Arc::ptr_eq(&map, &map_of(&app).unwrap()));
 }
 
 #[test]
@@ -475,9 +504,9 @@ fn the_installed_lamps_lie_inside_the_map_and_no_cell_lacks_one_that_reaches_it(
         ("city-lamp-street-near-", 202),
         ("city-lamp-head-near-", 52),
         ("city-lamp-bridge-near-", 10),
-        ("stair-lantern-near-", 54),
-        ("stair-lantern-head-near-", 33),
-        ("city-lamp-wall-near-", 76),
+        ("stair-lantern-near-", 38),
+        ("stair-lantern-head-near-", 31),
+        ("city-lamp-wall-near-", 74),
     ] {
         let of_the_kind = flames.iter().filter(|flame| flame.kind == kind(node));
         assert_eq!(of_the_kind.count(), lamps, "{node}");

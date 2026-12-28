@@ -5,21 +5,19 @@
 #   settings (--rock-city, 1280x720): opens the Graphics tab by keys, chooses 2x and applies, with a
 #     picture of the tab and of the city before and after. Their mean difference is printed.
 #   small (--rock-city, 720x400): the same tab in the small window.
-#   pick-1x, pick-2x (live Home, 1280x720): one click on one roof picks the same building at 1x and
-#     after 2x is applied. This runs in live Home because --rock-city logs no pick. Then 2x goes
+#   pick-1x, pick-15x, pick-2x (live Home, 1280x720): one click on one roof picks the same building
+#     at 1x, at a saved 1.5x and after applying 2x. Only live Home logs the pick. Then 2x goes
 #     through F9 to the battle and back, and through a smaller window and back.
 #   move-1x, move-15x, move-2x (live Home, 2560x1440, vsync off): with windows and names hidden,
 #     the wheel takes the opening view of the main stair in to 77 m, clear of the roof lift, and
 #     three short right-drags turn it slowly over roofs and stairs. The same start and steps at
 #     each scale, as video and stills. What each scale costs is measured by
 #     tools/speed/render_scale.sh, which plays these moves.
-# Each live Home run works on its own copy of a save. Live Home, with its golden light off as by
-# default, and Rock City smooth edges with TAA unless SMAA is chosen, and no run here chooses, so the
-# moves and picks compare the player's own view.
+# Each live Home run works on its own copy of a save. All runs use the game's default
+# antialiasing (currently SMAA). Check the antialiasing line in the game log.
 # Look at the pictures and videos: edges must crawl less above 1x, colours must stay the same and
 # no UI may be scaled. The move's stills are not taken at the same frame in every run, so compare by
-# eye: a pixel comparison between runs is not possible. The walk does not prove a pick at 1.5x, nor
-# that no single frame is wrong when the scale changes.
+# eye. The walk can miss a single wrong frame when the scale changes.
 set -eu
 
 fail() {
@@ -27,7 +25,7 @@ fail() {
     exit 1
 }
 
-city_shown='waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s202\sparts$:300'
+city_shown='waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s203\sparts$:300'
 # The pointer waits in a corner, so no menu row takes the focus from the keys. Settings is the row
 # before Quit, two steps up from a fresh Pause menu, and Graphics is two tabs after Display.
 open_graphics_tab='at:0:0 key:Escape:0.2 sleep:0.5 key:Up:0.2 sleep:0.3 key:Up:0.2 sleep:0.3
@@ -54,7 +52,7 @@ key:L:0.2 waitlog:(?:^|:\s)City\snames:\sHidden$:30'
 hide_ui="$live_city at:640:360 sleep:1 $hide_windows_and_names"
 click_roof='at:640:360 sleep:0.3 scroll:-36 sleep:1 at:588:386 sleep:0.3 drag:1:0:0:0.2
 waitlog:(?:^|:\s)Home\spicked\sbench_hall_1$:30 sleep:2 shot:picked'
-pick_1x_steps="$hide_ui $click_roof"
+saved_pick_steps="$hide_ui $click_roof"
 # F9 to the battle and back, then a smaller window and back, all at 2x.
 battle_and_back='key:F9:0.2 waitlog:(?:^|:\s)Battle\sshown\safter\s[0-9]+\sms$:30 sleep:1 shot:battle-2x
 key:F9:0.2 waitlog:(?:^|:\s)Home\sshown\safter\s[0-9]+\sms$:60 sleep:1 shot:home-again-2x'
@@ -189,10 +187,12 @@ def check_settings(directory, pictures):
     print(f"render-scale: mean difference of the city at 1x and 2x: {mean:.2f} of 255")
 
 
-def check_pick(log, text):
+def check_pick(log, text, scale_line):
     picked = re.findall(r"Home picked \S+$", text, re.M)
     if picked != [PICKED]:
         fail(f"{log}: expected only {PICKED!r}, saw {picked}")
+    if scale_line and scale_line not in text.partition(PICKED)[0]:
+        fail(f"{log}: expected {scale_line!r} before the pick")
 
 
 directory, tag, kind, size, steps, scale_line = sys.argv[1:]
@@ -208,7 +208,7 @@ pictures = {
 if kind == "settings":
     check_settings(directory, pictures)
 elif kind == "pick":
-    check_pick(log, text)
+    check_pick(log, text, scale_line)
 PY
 }
 
@@ -223,8 +223,8 @@ walk_live_home() {
 }
 
 pick() {
-    local name=$1 steps=$2 scale_line=$3
-    new_run "$name" 1280x720 1
+    local name=$1 scale=$2 steps=$3 scale_line=$4
+    new_run "$name" 1280x720 "$scale"
     walk_live_home 1280x720 "$steps"
     check_run pick 1280x720 "$steps" "$scale_line"
 }
@@ -279,8 +279,9 @@ main() {
     walk_game 720x400 "$small_steps" -- "${walk_still_flags[@]}" --rock-city
     check_run small 720x400 "$small_steps" ''
 
-    pick pick-1x "$pick_1x_steps" ''
-    pick pick-2x "$pick_2x_steps" "$applied_line"
+    pick pick-1x 1 "$saved_pick_steps" ''
+    pick pick-15x 1.5 "$saved_pick_steps" 'Render scale: 1.5x, picture 1920x1080, window 1280x720'
+    pick pick-2x 1 "$pick_2x_steps" "$applied_line"
 
     for entry in "${render_scale_moves[@]}"; do
         read -r name scale image <<<"$entry"
@@ -289,7 +290,7 @@ main() {
         check_video
     done
 
-    printf '%s\n' 'Render scale applied from Settings, and the same click picked bench_hall_1 at 1x and 2x.' \
+    printf '%s\n' 'Render scale applied from Settings, and the same click picked bench_hall_1 at 1x, 1.5x and 2x.' \
         'Check the graphics-tab pictures at 1280x720 and 720x400, and city-1x against city-2x.' \
         'Check battle-2x, home-again-2x and resized-2x: the whole window filled, sharp UI, no stretched picture.' \
         'Compare the move-* videos and stills by eye: less edge crawl above 1x and the same colours.'

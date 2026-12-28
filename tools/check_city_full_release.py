@@ -9,7 +9,7 @@ tall-windows is judged by that form with the tall windows, and one that holds th
 by that form with windows and roofs. One that also holds stair-lanterns, turned by a rotation, is
 judged by the form with all three, one that holds flight-steps or city-lamps by R10's form, and one
 that holds house-domes, stair-rails, short-steps or roof-garden by R11's. One that holds tower-domes
-is judged by R12's, where no level of a dome may close its windows, and one that holds side-rails
+or great-doors is judged by R12's, where no level of a dome may close its windows, and one that holds side-rails
 by R13's. The windows, the roofs and the domes are the only parts whose nodes are turned by a
 matrix. A draft, and every version after R9, may draw no more than it needs: its ground is cut into
 cells, and every mesh named after a level or like a family of levels is one the game has a level
@@ -185,7 +185,9 @@ MAP_LIMIT = 8 * MIB  # One shared map up to R7.
 SIZE_LIMITS = MappingProxyType({".glb": 128 * MIB, ".png": MAP_LIMIT, ".ktx2": MAP_LIMIT})
 OTHER_LIMIT = 2 * MIB
 ISLAND = "modules/detail/island.glb"
-ISLAND_LIMIT = 160 * MIB  # The near island with borders, seams and ponds, in the form with roofs.
+# The near island with borders, seams and ponds, in the form with roofs. R13's also holds the closed
+# rocks, earth and edge stones of both garden courts: 227 MiB, R12's was 139.
+ISLAND_LIMIT = 256 * MIB
 STEPS_LIMIT = 144 * MIB  # The near steps of the great stair, each stone a shape of its own.
 R8_MAP_LIMIT = 24 * MIB
 FALL_MAP_LIMIT = 48 * MIB  # One waterfall map, stored as it is.
@@ -247,7 +249,8 @@ FITTED_WINDOW_SIZES = MappingProxyType({
 ROOF_PART = "barrel-roofs"
 ROOF_NAME = re.compile(r"(?P<house>[a-z0-9_-]+)\.roof-(?P<number>[0-9])")
 ROOF_SIZES = ((1.0, 1.0, 1.0),)
-ROOF_COUNT = 31
+# The cities up to R12 also have the roof of the old courtyard house, which R13 no longer holds.
+ROOF_COUNTS = (30, 31)
 # The most that the near, middle and far bounds of one roof differ on a side.
 ROOF_LEVEL_SPREAD_M = 0.2
 ROOFS_APART_M = 0.5  # Nearer than this, two roofs are one roof laid twice.
@@ -258,7 +261,9 @@ LANTERN_PART = "stair-lanterns"
 LANTERN_NAME = re.compile(
     r"(?P<mesh>stair-lantern-(?:(?P<head>head-)?(?P<distance>near|middle|far)|bracket))"
     r"-(?P<number>[0-9]{2})")
-LANTERN_COUNT = 87
+LANTERNS_TO_R12 = frozenset(range(1, 88))
+# The owner took these out in R13. The others keep their numbers.
+LANTERNS_GONE = frozenset({3, 6, 10, 14, 18, 22, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36})
 LANTERN_SIZES = (0.5, 1.1)  # The smallest and the largest a lantern may stand.
 LANTERNS_APART_M = 0.5  # Nearer than this, two lanterns are one lantern laid twice.
 # The part of the domes on the houses' roofs. Its scene holds a node for each dome, with its levels
@@ -866,9 +871,10 @@ def level_boxes(doc, top, child):
 
 
 def require_every_roof(doc, name):
-    """The city has ROOF_COUNT barrel roofs."""
+    """The city has one of the ROOF_COUNTS of barrel roofs."""
     roofs = len(scene_nodes(doc))
-    require(roofs == ROOF_COUNT, f"{roofs} roofs, not {ROOF_COUNT}: {name}")
+    require(roofs in ROOF_COUNTS,
+            f"{roofs} roofs, not {' or '.join(map(str, ROOF_COUNTS))}: {name}")
 
 
 def require_own_meshes(doc, name):
@@ -1339,8 +1345,9 @@ def lantern_boxes(doc, name):
     distance model the far one alone."""
     distances = DISTANCES if "/detail/" in name else DISTANCES[-1:]
     named, stands = lanterns_by_number(doc)
-    require(sorted(named) == [f"{number:02}" for number in range(1, LANTERN_COUNT + 1)],
-            f"not the lanterns 01 to {LANTERN_COUNT}: {name}")
+    require({int(number) for number in named} in (LANTERNS_TO_R12, LANTERNS_TO_R12 - LANTERNS_GONE),
+            f"not the lanterns 01 to {max(LANTERNS_TO_R12)}, with or without the "
+            f"{len(LANTERNS_GONE)} that left in R13: {name}")
     for number, found in named.items():
         require_whole_lantern(number, found, distances)
     require_lanterns_apart(stands)
@@ -1377,7 +1384,7 @@ class LevelledKind(NamedTuple):
     """What a part of pieces with levels stands. Each node places one level of one piece."""
     noun: str           # one piece
     name: re.Pattern    # a node's name, with the groups `kind`, `distance` and `place`
-    counts: Mapping     # by kind, how many pieces the city has
+    counts: Mapping     # by kind, how many pieces the newest city has
     sizes: Mapping      # by kind, those it may have. The game changes levels nearer or farther by
                         # as much.
     meshes: Mapping     # by kind, what the names of its level meshes begin with
@@ -1385,6 +1392,13 @@ class LevelledKind(NamedTuple):
     turned: frozenset = frozenset()       # the kinds whose pieces may be turned upright
     without_far: frozenset = frozenset()  # the kinds that are not drawn far away
     without_place: frozenset = frozenset()  # the kinds of one piece, whose name tells no place
+    earlier_counts: Mapping = MappingProxyType({})  # by kind, how many the cities before had
+
+    def counts_of(self, shape):
+        """How many pieces of the kind `shape` a city may have, the newest city's number first."""
+        now = self.counts[shape]
+        before = self.earlier_counts.get(shape, now)
+        return [now] if before == now else [now, before]
 
     def levels_of(self, shape, tier):
         """The levels a piece of the kind `shape` has in `tier`."""
@@ -1393,11 +1407,18 @@ class LevelledKind(NamedTuple):
 
 
 PIECES_APART_M = 0.01  # Nearer than this, two pieces of one kind are one piece laid twice.
-STEP_COUNTS = {"step": 154, "walked": 15, "post": 66, "bars": 60, "rail": 60}
+# R13 closes the crack behind the top step of each of the three flights with a row of stones, one
+# more worn strip a flight. The cities up to R12 do not have it.
+STEP_COUNTS = {"step": 154, "walked": 18, "post": 66, "bars": 60, "rail": 60}
+STEP_COUNTS_TO_R12 = {"walked": 15}
+# With the old courtyard house its door and its two wall lamps leave the city in R13.
+DOOR_COUNTS = {"great-door": 75, "city-lamp-wall": 74, "lift-leaf": 8}
+DOOR_COUNTS_TO_R12 = {"great-door": 76, "city-lamp-wall": 76}
 RAIL_COUNTS = {"post": 124, "bars": 109, "rail": 109}
-# A bay is the bars and the rail with the post before them, an end the last post of a run. Where runs
-# meet, one post serves both.
-SIDE_RAIL_COUNTS = {"bay": 253, "end": 50}
+# A bay is the bars and the rail with the post before them, an end the last post of a run. Where
+# runs meet, one post serves both. R13 has them on the 14 landings and in the 4 bays of the
+# forecourt: the flights keep the old bars.
+SIDE_RAIL_COUNTS = {"bay": 40, "end": 14}
 ROOF_GARDEN_COUNTS = {"stud": 287, "kerb": 27, "strip": 27, "soil": 27, "moss": 27, "parapet": 15,
                       "seat": 12, "hatch": 1, "paving": 1}
 STONE_SIZE = 0.55  # Of every piece of the stairs and of the roof garden.
@@ -1417,7 +1438,7 @@ def stone_kind(noun, counts, **more):
 
 
 LEVELLED_KINDS = MappingProxyType({
-    STEP_PART: stone_kind("piece of the stair", STEP_COUNTS),
+    STEP_PART: stone_kind("piece of the stair", STEP_COUNTS, earlier_counts=STEP_COUNTS_TO_R12),
     RAIL_PART: stone_kind("piece of the stairs' rails", RAIL_COUNTS,
                           turned=frozenset(RAIL_COUNTS)),
     SIDE_RAIL_PART: stone_kind("piece of the side stairs' rails", SIDE_RAIL_COUNTS,
@@ -1441,9 +1462,9 @@ LEVELLED_KINDS = MappingProxyType({
         "piece of the doors",
         re.compile(rf"(?P<kind>great-door|city-lamp-wall|lift-leaf)-(?P<distance>"
                    rf"{'|'.join(DISTANCES)})-(?P<place>[0-9]{{3}})"),
-        {"great-door": 76, "city-lamp-wall": 76, "lift-leaf": 8}, DOOR_SIZES,
+        DOOR_COUNTS, DOOR_SIZES,
         dict.fromkeys(DOOR_SIZES, "stair-lantern-"), {"detail": DISTANCES, "distance": DISTANCES},
-        turned=frozenset(DOOR_SIZES)),
+        turned=frozenset(DOOR_SIZES), earlier_counts=DOOR_COUNTS_TO_R12),
 })
 
 
@@ -1492,14 +1513,20 @@ def require_own_places(stands, kind):
                 f"{kind.noun} {shape}-{other}: stands at the place of {one}")
 
 
+def require_counts(found, kind, name):
+    """As many pieces of each kind as the newest city has, or as the cities before had."""
+    for shape in kind.counts:
+        counts = kind.counts_of(shape)
+        require(found[shape] in counts, f"{found[shape]} times {kind.noun} {shape}, "
+                                        f"not {' or '.join(map(str, counts))}: {name}")
+
+
 def levelled_boxes(doc, name, kind):
     """The form of a part of pieces with levels: every piece whole, and every mesh placed."""
     tier = "detail" if "/detail/" in name else "distance"
     distances, stands = levelled_pieces(doc, kind)
     found = Counter(shape for shape, _ in distances)
-    for shape, count in kind.counts.items():
-        require(found[shape] == count,
-                f"{found[shape]} times {kind.noun} {shape}, not {count}: {name}")
+    require_counts(found, kind, name)
     require_own_places(stands, kind)
     for (shape, place), held in distances.items():
         wanted = kind.levels_of(shape, tier)

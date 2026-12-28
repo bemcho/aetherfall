@@ -4,7 +4,8 @@
 //! - **Which lamps.** A node of the city whose name is a `node` of `data/home/lamp_light.ron` and
 //!   then a number. The light stands at the kind's `flame` in the node's own axes, so a lamp that
 //!   is moved, turned or scaled takes its light along.
-//! - **The map.** One small texture that every stone material holds, made once. Its first row is
+//! - **The map.** One texture shared by all stone materials. Wait for city streaming to finish
+//!   before building it, then replace it only when the lamps change. Its first row is
 //!   the head, below it each 2 m cell's nearest lamps that reach it. It is written in place in
 //!   the render world, so no asset changes and no material is prepared again.
 //! - **When.** By the daylight Home shows ([`TableLight`]): [`lamp_share`]. The Game tab's
@@ -61,9 +62,12 @@ pub(in crate::home) const SOURCE: &str =
 /// Set for a stone that the lamps light.
 pub(in crate::home) const SHADER_DEF: &str = "LAMP_LIGHT";
 
+/// Share the original pixel allocation with the renderer without copying it into a new slice.
+type LampPixels = Arc<Vec<u8>>;
+
 /// The whole map as the texture is to hold it; none until lamps were read.
 #[derive(Resource, Default)]
-struct LampMap(Option<Arc<[u8]>>);
+struct LampMap(Option<LampPixels>);
 
 /// How far the lamps are lit, 0 to 1.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]

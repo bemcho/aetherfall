@@ -1,6 +1,7 @@
 //! Home entry and the Rock City preview.
 
 mod art {
+    mod active_eyes;
     mod arcade_bays;
     #[cfg_attr(
         not(test),
@@ -68,6 +69,7 @@ mod districts;
 pub mod ground;
 pub mod layout;
 mod light;
+mod people_shadow;
 mod picture;
 #[cfg(test)]
 pub(crate) use art::city::NewCity;
@@ -274,6 +276,10 @@ pub fn add_home(app: &mut App, flags: &Flags) -> bool {
     watch::add_watch(app);
     app.init_resource::<city_scale::CityScale>();
     walkers::add_walkers(app);
+    if flags.still_people {
+        app.insert_resource(walkers::StillPeople);
+    }
+    people_shadow::add(app);
     script::add_home_script(app, flags);
     nature::add_nature(app, flags);
     if mode == HomeMode::Live {
@@ -315,6 +321,8 @@ pub fn add_home(app: &mut App, flags: &Flags) -> bool {
     if flags.agent_playtest {
         if mode == HomeMode::Live {
             input::add_city_walk(app, art::city::shows);
+        } else if flags.scene() == LaunchScene::RockCity {
+            preview::add_clock_key(app);
         }
         app.add_systems(
             Update,
@@ -455,6 +463,7 @@ fn spawn_home(
         camera::controls(false),
         preview_light::PreviewLight::new(sun.illuminance, camera::SKY),
         camera::HomeEye::default(),
+        people_shadow::seen_by_the_eye(),
         HomeScene,
     ));
     commands.spawn((

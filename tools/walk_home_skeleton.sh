@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 [ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 . "$(dirname "$0")/walk_flags.sh"
+# Its life pictures show the people walking.
+walk_omit_flag --still-people
 # M9 Home skeleton walk. pwq verify supplies the existing playtest binaries.
 set -eu
 export LC_ALL=C
