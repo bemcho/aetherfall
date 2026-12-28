@@ -90,9 +90,11 @@ impl BeforeSeat {
         sits.then(|| {
             let rules = &residents.benches;
             let forward_m = rules.forward * (walker.height_m - rules.upright_to_m).max(0.0);
+            // `size` draws the model in the city, so the city's scale is in it, as it is in the rules.
+            let grown = walker.size / residents.metres(1.0);
             Self {
-                arrives_m: rules.arrives_m * walker.size + forward_m,
-                stands_m: rules.stands_m * walker.size + forward_m,
+                arrives_m: rules.arrives_m * grown + forward_m,
+                stands_m: rules.stands_m * grown + forward_m,
             }
         })
     }
@@ -319,17 +321,21 @@ mod tests {
     }
 
     #[test]
-    fn the_place_before_a_seat_grows_with_the_person() {
-        let residents = ResidentRules::as_written();
-        // Height, size, and how far before the edge they come and stand by hand.
+    fn the_place_before_a_seat_grows_with_the_person_in_the_city_too() {
+        // Height, size, and how far before the edge they come and stand by hand, in real metres.
         for (height_m, size, arrives_m, stands_m) in [
             (1.60, 0.95, 0.247, 0.095),
             (1.75, 1.0, 0.26, 0.10),
             (2.30, 1.25, 0.325 + 0.1815, 0.125 + 0.1815),
         ] {
-            let before = BeforeSeat::of(&somebody(height_m, size), &residents).unwrap();
-            assert!((before.arrives_m - arrives_m).abs() < NEAR_M, "{before:?}");
-            assert!((before.stands_m - stands_m).abs() < NEAR_M, "{before:?}");
+            for residents in [ResidentRules::as_written(), ResidentRules::shipped()] {
+                let metres = |real_m: f32| residents.metres(real_m);
+                let walker = somebody(metres(height_m), metres(size));
+                let before = BeforeSeat::of(&walker, &residents).unwrap();
+                let off = |is_m: f32, real_m: f32| (is_m - metres(real_m)).abs();
+                assert!(off(before.arrives_m, arrives_m) < NEAR_M, "{before:?}");
+                assert!(off(before.stands_m, stands_m) < NEAR_M, "{before:?}");
+            }
         }
     }
 

@@ -1591,15 +1591,17 @@ impl OnBenches {
         }
     }
 
-    /// The same trips with the turning round before the bench reached, and with the getting up from
-    /// the one left if the party `gets_up` there.
-    fn over_them(&self, mut itineraries: Vec<Itinerary>, gets_up: bool) -> Vec<Itinerary> {
-        if self.left.is_some() && gets_up {
-            itineraries = itineraries
-                .into_iter()
-                .map(Itinerary::leaving_a_bench)
-                .collect();
+    /// The same trips with the getting up from the bench left, where there is one.
+    fn getting_up(&self, itineraries: Vec<Itinerary>) -> Vec<Itinerary> {
+        if self.left.is_none() {
+            return itineraries;
         }
+        let itineraries = itineraries.into_iter();
+        itineraries.map(Itinerary::leaving_a_bench).collect()
+    }
+
+    /// The same trips with the turning round before the bench reached, where there is one.
+    fn turning_round(&self, itineraries: Vec<Itinerary>) -> Vec<Itinerary> {
         let Some(places) = &self.reached else {
             return itineraries;
         };
@@ -1614,7 +1616,9 @@ impl OnBenches {
 struct Stood {
     /// The way each companion faces.
     facings: Vec<Point>,
-    /// Whether they sit on a bench.
+    /// Their places on the bench, where the stop is one.
+    on_the_bench: Option<Vec<BenchPlace>>,
+    /// Whether they sit there.
     sits: bool,
 }
 
@@ -1638,7 +1642,7 @@ impl Planner<'_> {
         let (slots, tracks, on_benches) = if self.town.streets.parties_keep_apart {
             let rows = self.kept_rows(number);
             let mut seats = seats_in_berths(&route, &rows);
-            let on_benches = self.places_on_benches(&seats, [from, destination]);
+            let on_benches = self.places_on_benches(&seats, [from, destination], stood);
             on_benches.bring_to_them(&mut seats);
             let tracks = tracks_from_rows(&route, &rows, &seats);
             (rows.walking, tracks, on_benches)
@@ -1650,8 +1654,10 @@ impl Planner<'_> {
         };
         let front = FrontAt::of(&tracks, &slots);
         let itineraries = self.itineraries(tracks, &route, centre, stood);
-        let gets_up = stood.is_none_or(|stood| stood.sits);
-        let mut itineraries = on_benches.over_them(itineraries, gets_up);
+        let mut itineraries = on_benches.turning_round(itineraries);
+        if stood.is_none_or(|stood| stood.sits) {
+            itineraries = on_benches.getting_up(itineraries);
+        }
         let stages = self.stages(draw, &junctions_m, &front, &slots, &mut itineraries);
         let closed_s = itineraries
             .iter()
@@ -1709,10 +1715,18 @@ impl Planner<'_> {
     }
 
     /// The places of the companions on the benches among the stops a trip leaves and reaches, by the
-    /// `seats` they would have there without a bench.
-    fn places_on_benches(&self, seats: &[Vec<Point>; 2], [from, to]: [usize; 2]) -> OnBenches {
+    /// `seats` they would have there without a bench. They leave the places in which they `stood`.
+    fn places_on_benches(
+        &self,
+        seats: &[Vec<Point>; 2],
+        [from, to]: [usize; 2],
+        stood: Option<&Stood>,
+    ) -> OnBenches {
         OnBenches {
-            left: self.places_on_a_bench(&seats[0], from),
+            left: stood.map_or_else(
+                || self.places_on_a_bench(&seats[0], from),
+                |stood| stood.on_the_bench.clone(),
+            ),
             reached: self.places_on_a_bench(&seats[1], to),
         }
     }
@@ -2164,6 +2178,9 @@ impl StreetLife {
             facings: (0..party.band.companions.len())
                 .map(|seat| party.trip.standing_facing(seat))
                 .collect(),
+            on_the_bench: (0..party.band.companions.len())
+                .map(|seat| party.trip.bench_place(seat).copied())
+                .collect(),
             sits: party.trip.activity == Activity::Sit,
         };
         let (has_somewhere_to_go, free) = {
@@ -2514,7 +2531,7 @@ mod tests {
     use super::*;
     use crate::home::{
         city_scale::CityScale,
-        crowd::{Block, CITY_HALF_WIDTH_M},
+        crowd::{BenchSeat, Block, CITY_HALF_WIDTH_M},
         layout::{Place, builtin_table},
     };
 
@@ -3221,6 +3238,21 @@ mod tests {
         assert_eq!(
             stop_pulls(&streets, trips, 0),
             [share, share, f32::from(trips.hall_pm), street_end, share]
+        );
+        // Two benches share a tenth of all visits.
+        let bench = Stop {
+            kind: StopKind::Bench(BenchSeat {
+                edge: [0.0; 2],
+                looks: [0.0, 1.0],
+            }),
+            ..first
+        };
+        streets.stops.extend([bench; 2]);
+        let pulls = stop_pulls(&streets, trips, 100);
+        let all: f32 = pulls.iter().sum();
+        assert!(
+            (pulls[5] / all - 0.05).abs() < 1e-5 && pulls[5] == pulls[6],
+            "{pulls:?}"
         );
     }
 

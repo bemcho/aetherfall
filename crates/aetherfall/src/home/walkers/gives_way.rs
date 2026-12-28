@@ -213,30 +213,39 @@ impl Sidestep {
 
 impl Sidestep {
     /// The same for somebody whose timetable has them at a bench. Nobody sits beside the seat or
-    /// steps back into the player: they turn round where they are and stand there until they walk on.
+    /// steps back or sits down into the player: they turn round where they are and stand there until
+    /// they walk on. Of two, the first may wait for the second with the player before the seat.
     fn before_a_bench(self, moment: &Moment, player_is_in_the_way: bool, off_seat_m: f32) -> Self {
+        let is_beside = self.by.length() > off_seat_m;
+        let must_stay_up = match moment.state.gait {
+            Gait::TurnsToSit { .. } => player_is_in_the_way || is_beside,
+            Gait::Stands { .. } => player_is_in_the_way,
+            Gait::SitsDown { .. } | Gait::Sits { .. } => is_beside,
+            _ => false,
+        };
+        let here = Vec2::from(moment.at) + self.by;
+        let stays_up_at = self.stays_up_at.or(must_stay_up.then_some(here));
+        Self {
+            stays_up_at,
+            ..self
+        }
+        .staying_up(moment)
+    }
+
+    /// The same as whoever stays up keeps their place, until they walk on.
+    fn staying_up(self, moment: &Moment) -> Self {
+        let Some(stays_at) = self.stays_up_at else {
+            return self;
+        };
         if walks(moment) {
             return Self {
                 stays_up_at: None,
                 ..self
             };
         }
-        let at = Vec2::from(moment.at);
-        let must_stay_up = match moment.state.gait {
-            Gait::TurnsToSit { .. } => player_is_in_the_way || self.by.length() > off_seat_m,
-            Gait::SitsDown { .. } | Gait::Sits { .. } => self.by.length() > off_seat_m,
-            _ => false,
-        };
-        let stays_up_at = self
-            .stays_up_at
-            .or_else(|| must_stay_up.then_some(at + self.by));
-        let Some(stays_at) = stays_up_at else {
-            return self;
-        };
         Self {
-            by: stays_at - at,
+            by: stays_at - Vec2::from(moment.at),
             velocity_m_s: Vec2::ZERO,
-            stays_up_at,
             ..self
         }
     }
@@ -299,7 +308,7 @@ impl GivesWay {
                 // They have left the bench, or never went to one.
                 if let Some(sidestep) = self.sidesteps.get_mut(&walker.id.0) {
                     let moment = streets.moment(walker.id, self.clock_s);
-                    *sidestep = sidestep.before_a_bench(&moment, false, off_seat_m);
+                    *sidestep = sidestep.staying_up(&moment);
                 }
                 continue;
             };
@@ -1170,6 +1179,16 @@ pub(in crate::home) mod tests {
         };
         assert!(stays_up(&turns, true));
         assert!(!stays_up(&turns, false));
+        // The first of two waits there for the second.
+        let waits = at_a_bench(
+            Vec2::ZERO,
+            Gait::Stands {
+                for_s: 0.5,
+                left_s: 1.0,
+            },
+        );
+        assert!(stays_up(&waits, true));
+        assert!(!stays_up(&waits, false));
         assert!(!stays_up(&sits, true));
     }
 
