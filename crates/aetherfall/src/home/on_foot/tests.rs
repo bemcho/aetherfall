@@ -3,10 +3,11 @@ use bevy::input::mouse::MouseMotion;
 use bevy::tasks::AsyncComputeTaskPool;
 use bevy::ui_widgets::ButtonPlugin;
 use gt_collision::SolidMesh;
-use gt_settings::{Dialog, SettingsOpen};
+use gt_settings::{Binding, Bindings, Dialog, SettingsOpen};
 
 use super::*;
 use crate::{
+    Action,
     home::{
         cover_map::CoverMap,
         driver::{ChosenMonth, HomeGame, HomeSpeed},
@@ -577,12 +578,39 @@ fn a_square_that_cannot_be_used_says_why_and_takes_the_mark_away() {
         app.update();
     }
     assert!(app.world().resource::<Trial>().mark.is_none());
+    assert!(says(&mut app, &SolidError::WrongCity.to_string()));
+}
+
+fn says(app: &mut App, words: &str) -> bool {
     let world = app.world_mut();
-    let said = world
-        .query_filtered::<&Text, With<HomeNotice>>()
-        .iter(world)
-        .any(|text| text.0 == SolidError::WrongCity.to_string());
-    assert!(said);
+    let mut notices = world.query_filtered::<&Text, With<HomeNotice>>();
+    notices.iter(world).any(|text| text.0 == words)
+}
+
+#[test]
+fn a_press_on_walk_under_a_window_says_what_to_do() {
+    let scratch = Scratch::new("foot-under-a-window");
+    let (mut app, _) = trial(&scratch);
+    app.world_mut().spawn(Dialog::default());
+    app.world_mut().resource_mut::<Trial>().toggle = true;
+    app.update();
+    assert!(app.world().resource::<Trial>().mark.is_none());
+    assert!(says(&mut app, CLOSE_FIRST));
+}
+
+#[test]
+fn an_action_that_a_settings_file_puts_on_the_walks_key_goes_back_to_its_own() {
+    let scratch = Scratch::new("foot-key");
+    let stored = "version = 1\nkeys.follow = KeyG\nkeys.hold = KeyJ\n";
+    std::fs::write(scratch.0.join("settings.txt"), stored).unwrap();
+    let app = live_home_app(&scratch, |_| {});
+    let bindings = app.world().resource::<Bindings<Action>>();
+    for (action, code) in [
+        (Action::Follow, KeyCode::KeyF),
+        (Action::Hold, KeyCode::KeyJ),
+    ] {
+        assert_eq!(bindings.binding(action), Binding::Key(code), "{action:?}");
+    }
 }
 
 #[test]
