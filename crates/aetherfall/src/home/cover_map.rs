@@ -17,8 +17,10 @@
 //!
 //! Of the levels of one thing (`art/levels.rs`), which stand in one place, one alone is read.
 //!
-//! `ground.rs` keeps from the same reading where the island ends a look.
+//! `ground.rs` keeps from the same reading where the island ends a look. `cache.rs` keeps
+//! both grids together between launches, only for parts the asset loaders have checked.
 
+mod cache;
 mod ground;
 
 use std::{cmp::Ordering, f32::consts::TAU, fmt, sync::Arc, time::Instant};
@@ -34,7 +36,7 @@ use bevy::{
 };
 
 use super::{
-    art::city::HiddenByGardens,
+    art::city::{HiddenByGardens, ModuleDigest},
     art::gardens::{GardenDecoration, GardenRoot, InHouse, bending_tree_bounds, is_soil_sheet},
     art::levels::is_in_the_height_map,
     art::turning::TurningParts,
@@ -709,6 +711,7 @@ fn append_faces<T>(
 struct PartFile {
     path: AssetPath<'static>,
     placed: Affine3A,
+    digest: Option<String>,
 }
 
 /// What a standing part is told by.
@@ -718,6 +721,7 @@ type Standing = (
     &'static GlobalTransform,
     Option<&'static Visibility>,
     Has<HiddenByGardens>,
+    Option<&'static ModuleDigest>,
 );
 
 /// The part as the map takes it: none where the gardens have hidden it, or have not yet shown what
@@ -727,12 +731,14 @@ fn part_file(
     placed: &GlobalTransform,
     shown: Option<&Visibility>,
     hidden: bool,
+    digest: Option<&ModuleDigest>,
 ) -> Option<PartFile> {
     let path = root.0.path().filter(|path| is_mapped_module(path))?;
     let waits = is_replacement(path) && shown == Some(&Visibility::Hidden);
     (!hidden && !waits).then(|| PartFile {
         path: path.without_label().into_owned(),
         placed: placed.affine(),
+        digest: digest.map(|digest| digest.0.clone()),
     })
 }
 
@@ -740,7 +746,9 @@ fn part_file(
 fn standing_parts(standing: &Query<Standing>) -> Vec<PartFile> {
     let mut parts: Vec<PartFile> = standing
         .iter()
-        .filter_map(|(_, root, placed, shown, hidden)| part_file(root, placed, shown, hidden))
+        .filter_map(|(_, root, placed, shown, hidden, digest)| {
+            part_file(root, placed, shown, hidden, digest)
+        })
         .collect();
     parts.sort_by_cached_key(|part| part.path.to_string());
     parts
@@ -840,9 +848,15 @@ async fn read_map(
     server: AssetServer,
     scenery: Arc<Scenery>,
     turning: TurningParts,
+    folder: Option<std::path::PathBuf>,
 ) -> Result<Read, CoverError> {
     // Timed here: a battle holds the system that takes the map, not this task.
     let started = Instant::now();
+    let mut cache = folder.and_then(|folder| cache::Entry::new(folder, &scenery, &turning));
+    if let Some(read) = cache.as_ref().and_then(|entry| entry.load(started)) {
+        info!("Home camera map cache: restored heights and ground");
+        return Ok(read);
+    }
     let mut faces = Vec::new();
     let mut map = HeightMap::default();
     let mut city_foot_m = f32::MAX;
@@ -851,6 +865,10 @@ async fn read_map(
     for part in &scenery.parts {
         faces.clear();
         let bytes = read_file(&server, &part.path).await?;
+        // A file replaced after the release check must never populate the old key.
+        if cache.is_some() && !cache::matches_file(part, &bytes) {
+            cache = None;
+        }
         let malformed = || CoverError::Malformed {
             file: part.path.to_string(),
         };
@@ -868,10 +886,17 @@ async fn read_map(
         faces.capacity()
     );
     drop(faces);
+    let map = map.finish(&scenery.crowns)?;
+    let ground = island
+        .and_then(|(island_faces, origin_m)| Ground::of(&island_faces, origin_m, city_foot_m));
+    if let (Some(entry), Some(ground)) = (cache, &ground)
+        && let Err(error) = entry.store(&map, ground, triangles)
+    {
+        debug!("Home camera map cache: could not store the map: {error}");
+    }
     Ok(Read {
-        map: map.finish(&scenery.crowns)?,
-        ground: island
-            .and_then(|(island_faces, origin_m)| Ground::of(&island_faces, origin_m, city_foot_m)),
+        map,
+        ground,
         triangles,
         seconds: started.elapsed().as_secs_f32(),
     })
@@ -884,6 +909,16 @@ struct Changes<'w, 's> {
     // Outdoor plants arrive and leave with their root. Greenhouses add no crowns.
     gardens: Query<'w, 's, (), Added<GardenRoot>>,
     parts: Query<'w, 's, (Entity, &'static WorldAssetRoot), Changed<WorldAssetRoot>>,
+    moved: Query<
+        'w,
+        's,
+        (),
+        (
+            With<ModuleDigest>,
+            Or<(Changed<GlobalTransform>, Changed<ModuleDigest>)>,
+        ),
+    >,
+    unpinned: RemovedComponents<'w, 's, ModuleDigest>,
     hidden: Query<'w, 's, (), Added<HiddenByGardens>>,
     gardens_gone: RemovedComponents<'w, 's, GardenRoot>,
     parts_gone: RemovedComponents<'w, 's, WorldAssetRoot>,
@@ -900,6 +935,7 @@ impl Changes<'_, '_> {
         });
         // Every reader is drained, so that none tells its news a second time.
         let gone = self.gardens_gone.read().count()
+            + self.unpinned.read().count()
             + self
                 .parts_gone
                 .read()
@@ -909,7 +945,12 @@ impl Changes<'_, '_> {
         // A battle stops the systems here, its removals are forgotten, and Settings can still take
         // the gardens away there.
         let came_back = self.state.as_ref().is_some_and(|state| state.is_changed());
-        gone > 0 || came_back || changed || !self.gardens.is_empty() || !self.hidden.is_empty()
+        gone > 0
+            || came_back
+            || changed
+            || !self.moved.is_empty()
+            || !self.gardens.is_empty()
+            || !self.hidden.is_empty()
     }
 }
 
@@ -926,7 +967,7 @@ fn note_the_scenery(
     let (crowns, mut switches) = plants.crowns();
     let mut arriving = false;
     cover.modules.clear();
-    for (entity, root, _, shown, _) in &standing {
+    for (entity, root, _, shown, ..) in &standing {
         let Some(path) = root.0.path().filter(|path| detail_module(path).is_some()) else {
             continue;
         };
@@ -969,8 +1010,12 @@ fn start_reading(
          the eye",
         scenery.parts.len()
     );
-    let task =
-        AsyncComputeTaskPool::get().spawn(read_map(server.clone(), scenery, turning.clone()));
+    let task = AsyncComputeTaskPool::get().spawn(read_map(
+        server.clone(),
+        scenery,
+        turning.clone(),
+        cache::folder(),
+    ));
     cover.reading = Some(task);
 }
 
@@ -1593,6 +1638,67 @@ mod tests {
     }
 
     #[test]
+    fn a_checked_scene_can_reopen_both_grids_without_decoding_the_model_again() {
+        use bevy::asset::io::{AssetSourceBuilder, memory::MemoryAssetReader};
+        use sha2::{Digest, Sha256};
+
+        let scratch = crate::tests::Scratch::new("camera-cache");
+        let glb = small_glb();
+        let files = MemoryAssetReader::default();
+        let source = files.clone();
+        let mut app = App::new();
+        app.register_asset_source(
+            "city",
+            AssetSourceBuilder::new(move || Box::new(source.clone())),
+        )
+        .add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()));
+        let server = app.world().resource::<AssetServer>();
+        let path = AssetPath::from("city://modules/detail/island.glb");
+        files.root.insert_asset(path.path(), glb.clone());
+        let mut scenery = Scenery {
+            parts: vec![PartFile {
+                path: path.clone(),
+                placed: Affine3A::IDENTITY,
+                digest: Some(format!("{:x}", Sha256::digest(&glb))),
+            }],
+            crowns: Vec::new(),
+        };
+        let read = |scene: &Scenery, turning| {
+            block_on(read_map(
+                server.clone(),
+                Arc::new(scene.clone()),
+                turning,
+                Some(scratch.0.clone()),
+            ))
+        };
+        let fresh = read(&scenery, nothing_turns()).unwrap();
+        assert!(fresh.ground.is_some());
+        files.root.remove_asset(path.path()).unwrap();
+        // The first loader already validated the release. A hit needs no second file read.
+        let restored = read(&scenery, nothing_turns()).unwrap();
+        assert_eq!(fresh.ground, restored.ground);
+        assert_eq!(fresh.triangles, restored.triangles);
+        assert_eq!(fresh.map.first, restored.map.first);
+        assert_eq!(fresh.map.size, restored.map.size);
+        assert_eq!(fresh.map.heights, restored.map.heights);
+
+        assert!(read(&scenery, TurningParts::about(&[("wheel", Vec3::Z)])).is_err());
+        scenery.parts[0].placed.translation.x += 1.0;
+        assert!(read(&scenery, nothing_turns()).is_err());
+        scenery.parts[0].placed = Affine3A::IDENTITY;
+        scenery.parts[0].digest = Some("0".repeat(64));
+        assert!(read(&scenery, nothing_turns()).is_err());
+        // If a file changes after the pin check we can use its geometry now, but
+        // may never keep that geometry under the digest of the earlier file.
+        files.root.insert_asset(path.path(), glb);
+        assert!(read(&scenery, nothing_turns()).is_ok());
+        files.root.remove_asset(path.path()).unwrap();
+        assert!(read(&scenery, nothing_turns()).is_err());
+        scenery.parts[0].digest = None;
+        assert!(read(&scenery, nothing_turns()).is_err());
+    }
+
+    #[test]
     fn a_parts_file_gives_its_masonry_where_the_part_stands() {
         let mut triangles = Vec::new();
         let placed = Affine3A::from_translation(Vec3::new(0.0, 1_600.0, 0.0));
@@ -2021,6 +2127,31 @@ mod tests {
     ];
 
     #[test]
+    fn a_changed_pin_or_placement_invalidates_a_settled_map() {
+        let mut gardens = Gardens::planted();
+        gardens.assert_reads(ORIGINALS, 0);
+        let entity = gardens.grove;
+        gardens
+            .app
+            .world_mut()
+            .entity_mut(entity)
+            .insert(ModuleDigest("a".repeat(64)));
+        gardens.assert_reads(ORIGINALS, 0);
+        gardens
+            .app
+            .world_mut()
+            .entity_mut(entity)
+            .insert(GlobalTransform::from_xyz(0., 3., 0.));
+        gardens.assert_reads(ORIGINALS, 0);
+        gardens
+            .app
+            .world_mut()
+            .entity_mut(entity)
+            .remove::<ModuleDigest>();
+        gardens.assert_reads(ORIGINALS, 0);
+    }
+
+    #[test]
     fn a_change_during_a_reading_is_kept_unless_the_original_scenery_returns() {
         let mut gardens = Gardens::planted();
         gardens.app.update();
@@ -2188,6 +2319,7 @@ mod tests {
         scenery.parts.push(PartFile {
             path: AssetPath::from("city://modules/detail/island.glb"),
             placed: Affine3A::IDENTITY,
+            digest: None,
         });
         cover.note(scenery);
         assert!(cover.ground_seen_from(eye).is_none(), "another part stands");
@@ -2266,6 +2398,8 @@ mod tests {
     #[test]
     #[ignore = "reads the installed city and builds both the streamed and single-buffer maps"]
     fn streamed_city_matches_every_height_of_the_full_mesh() {
+        use sha2::{Digest, Sha256};
+
         let city = PathBuf::from(std::env::var_os("HOME").unwrap())
             .join(".local/share/aetherfall")
             .join(crate::home::art::city::INSTALLED.folder_in_data);
@@ -2273,16 +2407,54 @@ mod tests {
         let mut streamed = HeightMap::default();
         let mut all = Vec::new();
         let mut largest = 0;
+        let mut scene = Scenery::default();
+        let mut foot = f32::MAX;
+        let mut island = None;
         let mut modules = installed_modules(&city, 1600.0);
         modules.sort_by(|a, b| a.0.cmp(&b.0));
         for (file, placed) in &modules {
+            let bytes = std::fs::read(file).unwrap();
+            let path = AssetPath::from(format!(
+                "city://modules/detail/{}",
+                file.file_name().unwrap().to_str().unwrap()
+            ));
             let start = all.len();
-            add_faces(&std::fs::read(file).unwrap(), *placed, &turning, &mut all).unwrap();
-            streamed.add_part(&all[start..]).unwrap();
+            let model = add_faces(&bytes, *placed, &turning, &mut all).unwrap();
+            if is_island(&path) {
+                island = Some((
+                    ground::island_faces(&model, *placed, &turning).unwrap(),
+                    placed.translation.y,
+                ));
+            }
+            scene.parts.push(PartFile {
+                path,
+                placed: *placed,
+                digest: Some(format!("{:x}", Sha256::digest(&bytes))),
+            });
+            foot = foot.min(streamed.add_part(&all[start..]).unwrap());
             largest = largest.max(all.len() - start);
         }
         let streamed = streamed.finish(&[]).unwrap();
         let reference = HeightMap::of(&all, &[]).unwrap();
+        let (faces, origin) = island.unwrap();
+        let ground = Ground::of(&faces, origin, foot).unwrap();
+        let scratch = crate::tests::Scratch::new("cover-cache-installed");
+        let entry = cache::Entry::new(scratch.0.clone(), &scene, &turning).unwrap();
+        entry.store(&streamed, &ground, all.len()).unwrap();
+        let cached = entry.load(Instant::now()).unwrap();
+        assert_eq!(cached.triangles, all.len());
+        assert_eq!(cached.ground.as_ref(), Some(&ground));
+        assert_eq!(cached.map.first, reference.first);
+        assert_eq!(cached.map.size, reference.size);
+        assert_eq!(cached.map.heights.len(), reference.heights.len());
+        assert!(
+            cached
+                .map
+                .heights
+                .iter()
+                .zip(&reference.heights)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
         assert_eq!(streamed.first, reference.first);
         assert_eq!(streamed.size, reference.size);
         assert!(
@@ -2293,7 +2465,7 @@ mod tests {
                 .all(|(a, b)| a.to_bits() == b.to_bits())
         );
         println!(
-            "{} modules, {} triangles, largest part {largest}, {} identical cells",
+            "{} modules, {} triangles, largest part {largest}, {} identical cells, cached heights and island ground identical",
             modules.len(),
             all.len(),
             streamed.heights.len()

@@ -159,6 +159,13 @@ impl TurningParts {
         self.of_node(node).map(|turning| turning.axis)
     }
 
+    /// Only the node and its axis affect the space swept over a whole turn.
+    pub(in crate::home) fn axes(&self) -> impl Iterator<Item = (&str, Dir3)> {
+        self.parts
+            .iter()
+            .map(|(name, part)| (name.as_str(), part.axis))
+    }
+
     /// The parts of the table that are not among the `turning` nodes.
     fn missing<'a>(&'a self, turning: &BTreeSet<&str>) -> Vec<&'a str> {
         let nodes = self.parts.iter().map(|(node, _)| node.as_str());
