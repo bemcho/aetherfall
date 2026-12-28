@@ -1123,6 +1123,35 @@ pub(in crate::home) mod tests {
         });
     }
 
+    /// Fails if whoever is asked for room counts only as crowded by strangers, not by the player.
+    #[test]
+    fn a_neighbour_is_asked_for_room_but_not_to_step_into_the_player() {
+        // Straight on and on the left people stand, on the right a neighbour with a free way walks
+        // abreast. Beside them the player stands far enough away, and then where they would go.
+        let people = [
+            Someone::who_walks(0.0),
+            Someone::who_walks(1.0),
+            Someone::who_stands(0.0, 3.3),
+            Someone::who_stands(-0.8, 3.3),
+        ];
+        for (player_east, makes_room) in [(2.5, true), (1.7, false)] {
+            with_a_look(&people, Some([player_east, 3.3]), |look| {
+                let alone = look.crowding(0, &[0.0], 0.0);
+                assert!(!alone.is_as_good_as_free(look.as_good_m()), "{alone:?}");
+                assert!(look.crowding(1, &[0.0], 0.0).is_free());
+
+                look.ask_who_walks(0, alone);
+
+                let aims_m = [0, 1].map(|party| aim_m(look, party));
+                if makes_room {
+                    assert!(aims_m[1] > 0.1, "{aims_m:?}");
+                } else {
+                    assert_eq!(aims_m, [0.0, 0.0]);
+                }
+            });
+        }
+    }
+
     #[test]
     fn somebody_who_stands_beside_their_place_is_walked_round_without_a_player() {
         let people = [Someone::who_walks(0.0), Someone::who_stands(0.0, 3.3)];

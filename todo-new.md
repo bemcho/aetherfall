@@ -273,10 +273,6 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ### People step aside and sit on benches, follow-up (agent2, 28/12/2026)
 
-- [ ] **[agent2]** **No test says that a neighbour is not asked to step into the player** (`home/walkers/gives_way.rs`,
-  `ask_who_walks`). Case: A walks at 0 and B at 1.0 m, people stand at (0, 3.3) and (-0.8, 3.3), the player at
-  (1.7, 3.3): B keeps an aim of 0. Found in review 3 of `task/people-give-way`. Do it with step 3, the player's body
-  stops at people. S.
 - [ ] **[agent2]** **The look ahead builds the same ways twice** (`home/walkers/gives_way.rs`). `is_in_the_way` builds the
   asker's ways anew for every other party, and `best_way_past` runs once for everybody and once for who stands. Build
   the ways once and keep the two kinds of strangers apart in one pass. No behaviour changes. Same review, with step 3. S.
