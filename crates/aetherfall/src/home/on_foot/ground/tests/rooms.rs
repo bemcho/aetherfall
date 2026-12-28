@@ -187,7 +187,7 @@ fn late_rooms_stop_the_body_before_their_box_and_then_let_it_in() {
     }
 
     assert!(blocked && feet.z > 24. && feet.z < 24. + RUN, "{feet}");
-    assert_eq!(ground.state_at(inside), CellState::Coming);
+    assert_eq!(ground.state_at(inside), GroundState::Coming);
     assert!(!ground.is_clear(inside, BODY), "the cell must not answer");
     assert_eq!(ground.floor(inside, 1., 1.), None);
     ground.coming = None;
@@ -209,7 +209,7 @@ fn a_body_leaves_the_rooms_only_onto_a_held_cell() {
     let feet = walk(&ground, at(16., 12.), Vec2::Y * RUN, 30);
 
     assert!(feet.z <= 24. && feet.z > 24. - RUN, "{feet}");
-    assert_eq!(ground.state_at(feet + Vec3::Z * RUN), CellState::Coming);
+    assert_eq!(ground.state_at(feet + Vec3::Z * RUN), GroundState::Coming);
 }
 
 #[test]
@@ -275,13 +275,40 @@ fn a_ball_from_the_square_meets_the_city_before_the_box_and_the_rooms_in_it() {
 fn a_ball_through_the_whole_box_meets_the_city_on_the_far_side() {
     let (_scratch, mut ground) = house("ball-across");
     settle(&mut ground, at(16., 30.));
-    // Over the hall's walls, 6 high, and through the box, which ends at 8.
-    let (north, south) = (Vec3::new(16., 7., -4.), Vec3::new(16., 7., 40.));
+    // Over the hall's far wall and through the city's wall in the box, which does not count there.
+    let (north, south) = (Vec3::new(16., 7., -4.), Vec3::new(16., 4., 40.));
 
-    assert_eq!(ground.ball_way(north, south, 0.3), 1.0);
-    // Down to the wall in the square, met only behind the box.
-    let way = ground.ball_way(north, Vec3::new(16., 4., 40.), 0.3);
+    let way = ground.ball_way(north, south, 0.3);
+
     assert!((way - 39.7 / 44.).abs() < 0.01, "{way}");
+}
+
+#[test]
+fn a_ball_past_the_box_or_along_its_face_goes_all_the_way() {
+    let (_scratch, mut ground) = house("ball-past");
+    settle(&mut ground, at(16., 30.));
+
+    for (from, to) in [
+        (at(16., 50.), at(16., 40.)),
+        (at(16., 26.), at(16., 34.)),
+        // The box ends at z = 24 and at x = 23.
+        (at(14., 24.), at(18., 24.)),
+        (at(23., 30.), at(23., 24.)),
+    ] {
+        let up = Vec3::Y * 1.5;
+        assert_eq!(ground.ball_way(from + up, to + up, 0.3), 1.0, "{from}");
+    }
+}
+
+#[test]
+fn while_the_rooms_are_not_held_a_ball_meets_the_front_of_the_house() {
+    let (_scratch, mut ground) = house("ball-late-rooms");
+    settle(&mut ground, at(16., 30.));
+    ground.held.remove(&Tile::Rooms);
+
+    let way = ground.ball_way(Vec3::new(12., 1.5, 30.), Vec3::new(12., 1.5, 14.), 0.3);
+
+    assert!((way - 9.7 / 16.).abs() < 0.01, "{way}");
 }
 
 #[test]
@@ -346,7 +373,7 @@ fn failed_rooms_stop_the_body_at_their_box_and_the_city_still_works() {
     reads.extend(settle(&mut ground, at(16., 29.)));
 
     assert_eq!(reads.iter().filter(|&&tile| tile == Tile::Rooms).count(), 1);
-    assert_eq!(ground.state_at(at(16., 22.)), CellState::Failed);
+    assert_eq!(ground.state_at(at(16., 22.)), GroundState::Failed);
     let feet = walk(&ground, at(16., 30.), Vec2::NEG_Y * RUN, 16);
     assert!(feet.z > 24. && feet.z < 24. + RUN, "{feet}");
     let aside = walk(&ground, feet, Vec2::X * RUN, 6);
@@ -361,7 +388,7 @@ fn a_city_without_rooms_is_asked_of_its_cells_everywhere() {
     let reads = settle(&mut ground, inside);
 
     assert!(!reads.contains(&Tile::Rooms), "{reads:?}");
-    assert_eq!(ground.state_at(inside), CellState::Held);
+    assert_eq!(ground.state_at(inside), GroundState::Held);
     assert!(!ground.is_clear(at(16., 12.), BODY));
     assert!(!ground.is_indoors(inside));
     assert!(!ground.leads_indoors(at(16., 30.), inside));
@@ -459,7 +486,7 @@ fn the_baked_rooms_are_read_and_the_gateway_leads_into_the_hall() {
     let register = index["register_sha256"].as_str().unwrap().to_owned();
     AsyncComputeTaskPool::get_or_init(TaskPool::default);
     let mut ground = block_on(Ground::open(folder, register.clone(), 0.)).unwrap();
-    read_cell(&ground.sources[&Tile::Rooms], &register, 0.).unwrap();
+    read_tile(&ground.sources[&Tile::Rooms], &register, 0.).unwrap();
     // Before the great gate, and in the hall, where no cell has a floor.
     let square = Vec3::new(2., 57., 2.);
     settle(&mut ground, square);

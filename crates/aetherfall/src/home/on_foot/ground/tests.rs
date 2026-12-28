@@ -522,7 +522,7 @@ fn a_late_cell_stops_the_body_until_it_is_there() {
 
     assert!(blocked && feet.x < CELL && feet.x > CELL - RUN, "{feet}");
     assert!(feet.y.abs() < MM, "{feet}");
-    assert_eq!(ground.state_at(feet + Vec3::X * RUN), CellState::Coming);
+    assert_eq!(ground.state_at(feet + Vec3::X * RUN), GroundState::Coming);
 
     ground.coming = None;
     settle(&mut ground, feet);
@@ -578,7 +578,7 @@ fn only_held_ground_is_floor_and_room() {
     let scratch = baked("questions", &open_country());
     let mut ground = open_at(&scratch.0, 100.).unwrap();
     let feet = Vec3::new(16., 100., 16.);
-    assert_eq!(ground.state_at(feet), CellState::Coming);
+    assert_eq!(ground.state_at(feet), GroundState::Coming);
     assert!(!ground.is_clear(feet, BODY));
     assert_eq!(ground.floor(feet, 1., 1.), None);
     assert_eq!(ground.ball_way(Vec3::NAN, feet, 0.3), 0.0);
@@ -588,9 +588,9 @@ fn only_held_ground_is_floor_and_room() {
     let (height, _) = ground.floor(feet, 1., 1.).unwrap();
     assert!((height - 100.).abs() < MM, "{height}");
     assert!(ground.is_clear(feet, BODY));
-    assert_eq!(ground.state_at(feet), CellState::Held);
-    assert_eq!(ground.state_at(at(400., 16.)), CellState::NotInCity);
-    assert_eq!(ground.state_at(at(f32::NAN, 16.)), CellState::NotInCity);
+    assert_eq!(ground.state_at(feet), GroundState::Held);
+    assert_eq!(ground.state_at(at(400., 16.)), GroundState::NotInCity);
+    assert_eq!(ground.state_at(at(f32::NAN, 16.)), GroundState::NotInCity);
 }
 
 #[test]
@@ -752,7 +752,7 @@ fn a_failed_cell_is_asked_for_once_and_stops_the_body() {
 
     assert_eq!(reads.iter().filter(|&&tile| tile == EAST_TILE).count(), 1);
     assert_eq!(ground.held.len(), 8);
-    assert_eq!(ground.state_at(at(34., 16.)), CellState::Failed);
+    assert_eq!(ground.state_at(at(34., 16.)), GroundState::Failed);
     let feet = walk(&ground, at(28., 16.), Vec2::X * RUN, 12);
     assert!(feet.x < CELL && feet.x > CELL - RUN, "{feet}");
     // Not held fast there.
@@ -777,10 +777,10 @@ fn a_failed_cell_is_read_again_only_by_a_ground_opened_anew() {
         reads.contains(&HOME_TILE) && !reads.contains(&EAST_TILE),
         "{reads:?}"
     );
-    assert_eq!(ground.state_at(at(34., 16.)), CellState::Failed);
+    assert_eq!(ground.state_at(at(34., 16.)), GroundState::Failed);
     let mut anew = open(&scratch.0).unwrap();
     settle(&mut anew, at(28., 16.));
-    assert_eq!(anew.state_at(at(34., 16.)), CellState::Held);
+    assert_eq!(anew.state_at(at(34., 16.)), GroundState::Held);
 }
 
 #[test]
@@ -928,7 +928,7 @@ fn refused_file(test: &str, change: impl FnOnce(&mut Vec<u8>)) -> GroundError {
     let mut bytes = fs::read(&source.path).unwrap();
     change(&mut bytes);
     fs::write(&source.path, bytes).unwrap();
-    read_cell(source, &register(), 0.).unwrap_err()
+    read_tile(source, &register(), 0.).unwrap_err()
 }
 
 /// The same for a file whose size and sum the index was told.
@@ -939,7 +939,7 @@ fn refused_content(test: &str, change: impl FnOnce(&mut Vec<u8>)) -> GroundError
     change(&mut bytes);
     (source.bytes, source.sha256) = (bytes.len() as u64, sum(&bytes));
     fs::write(&source.path, bytes).unwrap();
-    read_cell(&source, &register(), 0.).unwrap_err()
+    read_tile(&source, &register(), 0.).unwrap_err()
 }
 
 fn put(bytes: &mut [u8], at: usize, word: [u8; 4]) {
@@ -1037,7 +1037,7 @@ fn an_index_may_not_ask_for_an_endless_file() {
     let mut source = ground.sources[&HOME_TILE].clone();
     source.bytes = u64::MAX;
 
-    let refused = read_cell(&source, &register(), 0.).unwrap_err();
+    let refused = read_tile(&source, &register(), 0.).unwrap_err();
 
     assert!(matches!(refused, GroundError::DamagedIndex), "{refused:?}");
 }
@@ -1053,7 +1053,7 @@ fn every_baked_cell_is_read_and_the_square_has_floor() {
     let mut ground = block_on(Ground::open(folder, register.to_owned(), 0.)).unwrap();
     assert!(!ground.sources.is_empty());
     for source in ground.sources.values() {
-        if let Err(error) = read_cell(source, register, 0.) {
+        if let Err(error) = read_tile(source, register, 0.) {
             panic!("{}: {error}", source.path.display());
         }
     }

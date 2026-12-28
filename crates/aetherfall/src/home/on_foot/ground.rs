@@ -105,14 +105,6 @@ enum Tile {
 }
 
 impl Tile {
-    fn is_cell(self) -> bool {
-        matches!(self, Self::Cell(_))
-    }
-
-    fn is_rooms(self) -> bool {
-        self == Self::Rooms
-    }
-
     /// The cell that the header of its file names.
     fn written_place(self) -> Cell {
         match self {
@@ -148,7 +140,7 @@ struct Coming {
 
 /// Why a body can or cannot walk at a place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum CellState {
+pub(super) enum GroundState {
     Held,
     /// Read as soon as the walker is near it.
     Coming,
@@ -302,32 +294,33 @@ impl Ground {
     }
 
     /// As `SolidMesh::ball_way`: the part of the way in the rooms' box is asked of the rooms, the
-    /// parts before and behind it of all the held cells.
+    /// parts before and behind it of the cells. While the rooms are not held the city's stone, the
+    /// front of the house in it, answers for the whole way.
     pub(super) fn ball_way(&self, from: Vec3, to: Vec3, radius: f32) -> f32 {
         if !(from.is_finite() && to.is_finite() && radius.is_finite()) {
             return 0.0;
         }
-        let (enter, leave) = self
+        let part = self
             .rooms
             .as_ref()
-            .and_then(|rooms| rooms.part_of_way(from, to))
-            .unwrap_or((1.0, 1.0));
-        let parts: [(f32, f32, fn(Tile) -> bool); 3] = [
-            (0.0, enter, Tile::is_cell),
-            (enter, leave, Tile::is_rooms),
-            (leave, 1.0, Tile::is_cell),
-        ];
-        for (start, end, is_asked) in parts {
+            .and_then(|rooms| rooms.part_of_way(from, to));
+        let Some((in_the_box, (enter, leave))) = self.held.get(&Tile::Rooms).zip(part) else {
+            return self.way_among_cells(from, to, radius);
+        };
+        for (start, end, rooms) in [
+            (0.0, enter, None),
+            (enter, leave, Some(in_the_box)),
+            (leave, 1.0, None),
+        ] {
+            // A ball that does not move could still touch stone that does not count here.
             if start >= end {
                 continue;
             }
             let (from, to) = (from.lerp(to, start), from.lerp(to, end));
-            let way = self
-                .held
-                .iter()
-                .filter(|&(&tile, _)| is_asked(tile))
-                .map(|(_, mesh)| mesh.ball_way(from, to, radius))
-                .fold(1.0, f32::min);
+            let way = match rooms {
+                Some(rooms) => rooms.ball_way(from, to, radius),
+                None => self.way_among_cells(from, to, radius),
+            };
             if way < 1.0 {
                 return start.lerp(end, way);
             }
@@ -335,12 +328,20 @@ impl Ground {
         1.0
     }
 
-    pub(super) fn state_at(&self, at: Vec3) -> CellState {
+    fn way_among_cells(&self, from: Vec3, to: Vec3, radius: f32) -> f32 {
+        self.held
+            .iter()
+            .filter(|&(&tile, _)| tile != Tile::Rooms)
+            .map(|(_, mesh)| mesh.ball_way(from, to, radius))
+            .fold(1.0, f32::min)
+    }
+
+    pub(super) fn state_at(&self, at: Vec3) -> GroundState {
         match self.tile_of(at) {
-            Some(tile) if self.held.contains_key(&tile) => CellState::Held,
-            Some(tile) if self.failed.contains(&tile) => CellState::Failed,
-            Some(tile) if self.sources.contains_key(&tile) => CellState::Coming,
-            _ => CellState::NotInCity,
+            Some(tile) if self.held.contains_key(&tile) => GroundState::Held,
+            Some(tile) if self.failed.contains(&tile) => GroundState::Failed,
+            Some(tile) if self.sources.contains_key(&tile) => GroundState::Coming,
+            _ => GroundState::NotInCity,
         }
     }
 
@@ -470,7 +471,7 @@ impl Ground {
         Coming {
             tile: source.tile,
             read: AsyncComputeTaskPool::get()
-                .spawn(async move { read_cell(&source, &register, root) }),
+                .spawn(async move { read_tile(&source, &register, root) }),
         }
     }
 }
@@ -582,7 +583,7 @@ fn read_at_most(path: &Path, limit: u64) -> Result<Vec<u8>, GroundError> {
     Ok(bytes)
 }
 
-fn read_cell(source: &Source, register: &str, root: f32) -> Result<SolidMesh, GroundError> {
+fn read_tile(source: &Source, register: &str, root: f32) -> Result<SolidMesh, GroundError> {
     if source.bytes > MAX_CELL_BYTES {
         return Err(GroundError::DamagedIndex);
     }
@@ -763,15 +764,15 @@ impl fmt::Display for GroundError {
                 f.write_str("The walking cells are of a kind this game does not know.")
             }
             Self::WrongCity => f.write_str("The walking cells belong to another city."),
-            Self::WrongLength => f.write_str("A walking cell has the wrong size."),
-            Self::WrongSum => f.write_str("A walking cell was changed after it was made."),
-            Self::WrongPlace => f.write_str("A walking cell belongs to another place."),
-            Self::DamagedCell => f.write_str("A walking cell is damaged."),
+            Self::WrongLength => f.write_str("A walking file has the wrong size."),
+            Self::WrongSum => f.write_str("A walking file was changed after it was made."),
+            Self::WrongPlace => f.write_str("A walking file belongs to another place."),
+            Self::DamagedCell => f.write_str("A walking file is damaged."),
             Self::OffTheGrid => f.write_str("The walking cells do not fit together."),
             Self::CornerOutOfRange => {
-                f.write_str("A walking cell names a corner that it does not have.")
+                f.write_str("A walking file names a corner that it does not have.")
             }
-            Self::Mesh(error) => write!(f, "A walking cell is unusable ({error})."),
+            Self::Mesh(error) => write!(f, "A walking file is unusable ({error})."),
         }
     }
 }
