@@ -698,29 +698,19 @@ mod tests {
             .collect()
     }
 
-    /// Where every street walker stands on the map, by number.
-    fn shown_places(app: &mut App) -> BTreeMap<u16, [f32; 2]> {
-        let world = app.world_mut();
-        world
-            .query_filtered::<(&Walker, &Transform), With<StreetWalker>>()
-            .iter(world)
-            .map(|(walker, place)| (walker.id.0, [place.translation.x, place.translation.z]))
-            .collect()
-    }
-
-    fn planned_places(app: &App) -> BTreeMap<u16, [f32; 2]> {
-        let streets = streets(app);
-        streets
-            .walkers()
-            .map(|walker| (walker.id.0, streets.moment(walker.id, walked_s(app)).at))
-            .collect()
+    /// Whether every street walker stands on the map where the timetable says.
+    fn all_stand_as_planned(app: &mut App) -> bool {
+        let clock_s = walked_s(app);
+        street_places(app)
+            .into_iter()
+            .all(|(id, place)| streets(app).moment(WalkerId(id), clock_s).at == [place.x, place.z])
     }
 
     #[test]
     fn whoever_is_on_foot_is_stepped_aside_for_in_the_running_home() {
         let mut app = day_one_app();
         app.update();
-        assert_eq!(shown_places(&mut app), planned_places(&app));
+        assert!(all_stand_as_planned(&mut app));
         let somebody = streets(&app)
             .walkers()
             .map(|walker| streets(&app).foreseen(walker.id, walked_s(&app) + 2.0))
@@ -733,7 +723,7 @@ mod tests {
 
         let steps_aside = (0..200).any(|_| {
             app.update();
-            shown_places(&mut app) != planned_places(&app)
+            !all_stand_as_planned(&mut app)
         });
 
         assert!(steps_aside, "nobody after {} s", walked_s(&app));
