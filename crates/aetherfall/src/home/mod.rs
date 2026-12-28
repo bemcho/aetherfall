@@ -44,6 +44,7 @@ mod art {
     mod pilot;
     mod planets;
     pub(super) mod registration;
+    pub(super) mod resident_cloth;
     pub(super) mod sky;
     #[path = "weather/storm.rs"]
     pub(super) mod storm;
@@ -400,6 +401,7 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     art::windows::add(app);
     art::barrel_roofs::add(app);
     art::banners::add(app);
+    art::resident_cloth::add(app);
 }
 
 /// F3, temporary and for `--agent-playtest` only (owner, 2026-12-22: obsolete for players). The

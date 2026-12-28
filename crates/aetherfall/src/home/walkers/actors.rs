@@ -1,18 +1,22 @@
 //! Detailed residents live below the same roots as the distant, instanced figures. Each is the
 //! model of its own figure, at its own size and in its own clothes. Only the walk clock drives the
 //! poses. Switching detail never resets a stride.
+//!
+//! A person's skin wears their figure's cloth material and their outfit as its `MeshTag` before it
+//! shows; a dog keeps the surface of its model.
 
-use std::f32::consts::PI;
+use std::{f32::consts::PI, fmt};
 
 use bevy::{
     animation::graph::AnimationNodeIndex,
+    asset::LoadState,
     camera::{
         primitives::{Frustum, Sphere},
         visibility::VisibilityClass,
     },
     ecs::{query::QueryData, system::SystemParam},
     gltf::Gltf,
-    mesh::skinning::SkinnedMesh,
+    mesh::{MeshTag, skinning::SkinnedMesh},
     pbr::SpecializedMaterialPipelineCache,
     prelude::*,
     render::{
@@ -25,14 +29,19 @@ use bevy::{
 use gt_settings::ReduceMotion;
 
 use super::{
-    AppState, HomeGame, HomeScene, HomeSystems, WalkClock, WalkerAssets, figure_scale,
+    AppState, HomeGame, HomeScene, HomeSystems, WalkClock, WalkerAssets,
+    clothes::{ClothesRules, FigureClothes, Outfit},
+    figure_scale,
     figures::{Figure, Kind, ResidentRules},
     life::{
         Activity, Foot, Gait, HALT_LASTS, LifeState, Role, SET_OFF_LASTS, Side, Talk, TurnClip,
         Walker,
     },
 };
-use crate::home::people_shadow::ThrowsPeopleShadow;
+use crate::home::{
+    art::resident_cloth::{self, ClothMaterial, ClothUnavailable},
+    people_shadow::ThrowsPeopleShadow,
+};
 
 /// Room for all the city's residents and their dogs, so that nobody close by stays a simple figure.
 const MAX_RIGS: usize = 80;
@@ -142,9 +151,20 @@ struct Models {
 }
 
 enum File {
-    Loading(Handle<Gltf>),
+    Loading {
+        gltf: Handle<Gltf>,
+        wardrobe: Option<Wardrobe>,
+    },
     Ready(Model),
     Failed,
+}
+
+/// What dresses a person's figure close by. A dog has none.
+struct Wardrobe {
+    clothes: FigureClothes,
+    mask: Handle<Image>,
+    /// The figure's one cloth, made from its model's surface when its first skin is bound.
+    cloth: Option<Handle<ClothMaterial>>,
 }
 
 struct Model {
@@ -155,6 +175,7 @@ struct Model {
     clips: Vec<AnimationNodeIndex>,
     /// A second node of the `Idle` loop, for `Clip::Rest`.
     rest: AnimationNodeIndex,
+    wardrobe: Option<Wardrobe>,
 }
 
 pub(in crate::home) fn pending(world: &World) -> bool {
@@ -163,15 +184,28 @@ pub(in crate::home) fn pending(world: &World) -> bool {
             || models
                 .files
                 .iter()
-                .any(|file| matches!(file, File::Loading(_)))
+                .any(|file| matches!(file, File::Loading { .. }))
     })
 }
 
-fn request(mut commands: Commands, server: Res<AssetServer>, residents: Res<ResidentRules>) {
+fn request(
+    mut commands: Commands,
+    server: Res<AssetServer>,
+    residents: Res<ResidentRules>,
+    clothes: Res<ClothesRules>,
+) {
     let files = residents
         .figures
         .iter()
-        .map(|figure| File::Loading(server.load(format!("models/residents/{}.glb", figure.file))));
+        .enumerate()
+        .map(|(index, figure)| File::Loading {
+            gltf: server.load(format!("models/residents/{}.glb", figure.file)),
+            wardrobe: clothes.of(index).map(|clothes| Wardrobe {
+                clothes: clothes.clone(),
+                mask: resident_cloth::load_mask(&server, &figure.file),
+                cloth: None,
+            }),
+        });
     commands.insert_resource(Models {
         files: files.collect(),
         spawning: false,
@@ -187,9 +221,25 @@ fn resolve(
 ) {
     for (slot, figure) in models.files.iter_mut().zip(&residents.figures) {
         let name = &figure.file;
-        let File::Loading(handle) = slot else {
+        let File::Loading {
+            gltf: handle,
+            wardrobe,
+        } = slot
+        else {
             continue;
         };
+        let mask = wardrobe
+            .as_ref()
+            .map(|wardrobe| server.load_state(wardrobe.mask.id()));
+        match mask {
+            Some(LoadState::Failed(_)) => {
+                error!("Home resident {name} has no clothing mask, keeping the simple figure");
+                *slot = File::Failed;
+                continue;
+            }
+            Some(LoadState::Loaded) | None => {}
+            Some(_) => continue,
+        }
         let Some((load, _, dependencies)) = server.get_load_states(handle.id()) else {
             continue;
         };
@@ -218,7 +268,10 @@ fn resolve(
                 continue;
             }
             *slot = match Model::from_file(file, scene.clone(), figure, &mut graphs) {
-                Some(model) => File::Ready(model),
+                Some(model) => File::Ready(Model {
+                    wardrobe: wardrobe.take(),
+                    ..model
+                }),
                 None => {
                     error!("Home resident {name} lacks a skin or clips, keeping the simple figure");
                     File::Failed
@@ -254,6 +307,7 @@ impl Model {
             graph: graphs.add(graph),
             clips,
             rest,
+            wardrobe: None,
         })
     }
 
@@ -523,6 +577,22 @@ fn confirm_draw(world: &mut World, ready: impl Fn(Entity) -> bool) {
     }
 }
 
+/// Why an instance cannot be drawn.
+#[derive(Debug)]
+enum Unbindable {
+    NoPlayerOrSkin,
+    NoSurface,
+}
+
+impl fmt::Display for Unbindable {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::NoPlayerOrSkin => "has no player or skin",
+            Self::NoSurface => "has no surface to make its cloth of",
+        })
+    }
+}
+
 #[derive(QueryData)]
 #[query_data(mutable)]
 struct Resident {
@@ -532,6 +602,7 @@ struct Resident {
     transform: &'static Transform,
     visibility: &'static Visibility,
     cloak: &'static MeshMaterial3d<StandardMaterial>,
+    outfit: &'static Outfit,
     actor: &'static mut Actor,
 }
 
@@ -540,14 +611,22 @@ struct Instances<'w, 's> {
     fallback: Res<'w, WalkerAssets>,
     roots: Query<'w, 's, &'static WorldInstance>,
     spawner: Res<'w, WorldInstanceSpawner>,
-    skins: Query<'w, 's, (), With<SkinnedMesh>>,
+    skins: Query<'w, 's, Option<&'static MeshMaterial3d<StandardMaterial>>, With<SkinnedMesh>>,
     waiting: Query<'w, 's, &'static AwaitDraw>,
     players: Query<'w, 's, &'static mut AnimationPlayer>,
+    surfaces: Res<'w, Assets<StandardMaterial>>,
+    cloths: ResMut<'w, Assets<ClothMaterial>>,
 }
 
 impl Instances<'_, '_> {
     /// Wait for this particular instance, keeping the distant mesh until its skin can draw.
-    fn bind(&self, commands: &mut Commands, rig: &mut Rig, model: &Model) -> Result<(), ()> {
+    fn bind(
+        &mut self,
+        commands: &mut Commands,
+        rig: &mut Rig,
+        model: &mut Model,
+        outfit: Outfit,
+    ) -> Result<(), Unbindable> {
         let Ok(instance) = self.roots.get(rig.root) else {
             return Ok(());
         };
@@ -570,12 +649,55 @@ impl Instances<'_, '_> {
             }
         }
         if skinned.is_empty() || rig.player.is_none() {
-            return Err(());
+            return Err(Unbindable::NoPlayerOrSkin);
+        }
+        if let Some(wardrobe) = &mut model.wardrobe {
+            self.dress(commands, &skinned, wardrobe, outfit)?;
         }
         commands
             .entity(rig.root)
             .insert((Visibility::Inherited, AwaitDraw(skinned)));
         Ok(())
+    }
+
+    /// Puts the figure's cloth on `skins` in place of the model's surface, worn as `outfit`.
+    fn dress(
+        &mut self,
+        commands: &mut Commands,
+        skins: &[Entity],
+        wardrobe: &mut Wardrobe,
+        outfit: Outfit,
+    ) -> Result<(), Unbindable> {
+        let cloth = match &wardrobe.cloth {
+            Some(cloth) => cloth.clone(),
+            None => {
+                let cloth = self.cloth_of(skins, wardrobe)?;
+                wardrobe.cloth.insert(cloth).clone()
+            }
+        };
+        for &skin in skins {
+            commands
+                .entity(skin)
+                .remove::<MeshMaterial3d<StandardMaterial>>()
+                .insert((MeshMaterial3d(cloth.clone()), MeshTag::new(outfit.tag())));
+        }
+        Ok(())
+    }
+
+    /// A new cloth of the surface that `skins` came with.
+    fn cloth_of(
+        &mut self,
+        skins: &[Entity],
+        wardrobe: &Wardrobe,
+    ) -> Result<Handle<ClothMaterial>, Unbindable> {
+        let surface = skins
+            .iter()
+            .find_map(|&skin| self.skins.get(skin).ok().flatten())
+            .and_then(|surface| self.surfaces.get(&surface.0))
+            .ok_or(Unbindable::NoSurface)?;
+        let cloth =
+            resident_cloth::cloth_material(surface, &wardrobe.clothes, wardrobe.mask.clone());
+        Ok(self.cloths.add(cloth))
     }
 }
 
@@ -587,6 +709,7 @@ pub(super) type HomeCamera<'w, 's> =
 struct Sight<'w, 's> {
     cameras: HomeCamera<'w, 's>,
     rules: Res<'w, ResidentRules>,
+    cloth_lost: Option<Res<'w, ClothUnavailable>>,
     near: Local<'s, RigSelection>,
 }
 
@@ -645,6 +768,7 @@ fn show(
     mut residents: Query<Resident>,
     mut instances: Instances,
 ) {
+    let models = &mut *models;
     models.spawning = false;
     let Ok((camera, eye)) = sight.cameras.single() else {
         return;
@@ -660,7 +784,9 @@ fn show(
         } else {
             sight.rules.figure_range.new_m
         };
+        let has_its_surface = person.walker.role == Role::Dog || sight.cloth_lost.is_none();
         if *person.visibility != Visibility::Hidden
+            && has_its_surface
             && !person.actor.failed
             && distance < range_m * range_m
             && holds_some_of(&picture, point, person.walker.height_m)
@@ -693,7 +819,7 @@ fn show(
             }
             continue;
         }
-        let File::Ready(model) = &models.files[walker.figure] else {
+        let File::Ready(model) = &mut models.files[walker.figure] else {
             continue;
         };
         let turn = if walker.household.is_none() {
@@ -718,9 +844,9 @@ fn show(
             commands.entity(rig.root).insert(local());
         }
         if rig.player.is_none() {
-            if instances.bind(&mut commands, rig, model).is_err() {
+            if let Err(fault) = instances.bind(&mut commands, rig, model, *person.outfit) {
                 error!(
-                    "Home resident {} has no player or skin, keeping the simple figure",
+                    "Home resident {} {fault}, keeping the simple figure",
                     model.file
                 );
                 actor.failed = true;
@@ -766,15 +892,12 @@ mod tests {
         asset::AssetPlugin,
         camera::CameraProjection,
         gltf::GltfPlugin,
-        image::{CompressedImageFormatSupport, CompressedImageFormats},
+        image::{CompressedImageFormatSupport, CompressedImageFormats, ImageLoader},
         mesh::MeshPlugin,
         world_serialization::WorldSerializationPlugin,
     };
 
-    use super::super::{
-        clothes::Outfit,
-        life::{StreetLife, WalkerId, crew_state, planner_residents},
-    };
+    use super::super::life::{StreetLife, WalkerId, crew_state, planner_residents};
     use super::*;
     use crate::home::{
         crowd::Route,
@@ -1021,6 +1144,7 @@ mod tests {
             graph: Handle::default(),
             clips: (0..CLIPS.len()).map(node).collect(),
             rest: node(CLIPS.len()),
+            wardrobe: None,
         };
         let mut player = AnimationPlayer::default();
         for played in [
@@ -1092,72 +1216,219 @@ mod tests {
         }
     }
 
+    /// The shipped figures in a headless app, with one near grown-up, child and dog.
+    struct Street {
+        app: App,
+        eye: Entity,
+        /// The grown-up, the child and the dog, in that order.
+        residents: [Entity; 3],
+    }
+
+    /// The surface every headless skin starts with: the one Bevy's PBR would give it from its file.
+    #[derive(Resource)]
+    struct FileSurface(Handle<StandardMaterial>);
+
+    fn surface_the_skin(
+        inserted: On<Insert<SkinnedMesh>>,
+        surface: Res<FileSurface>,
+        mut commands: Commands,
+    ) {
+        commands
+            .entity(inserted.entity)
+            .insert(MeshMaterial3d(surface.0.clone()));
+    }
+
+    fn eye_at(x: f32, y: f32, z: f32) -> GlobalTransform {
+        GlobalTransform::from_xyz(x, y, z)
+    }
+
+    impl Street {
+        /// Built and run until every figure's files have come.
+        fn loaded() -> Self {
+            let mut app = App::new();
+            app.add_plugins((
+                MinimalPlugins,
+                AssetPlugin {
+                    file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets").to_owned(),
+                    ..default()
+                },
+                WorldSerializationPlugin,
+                MeshPlugin,
+                GltfPlugin::default(),
+            ))
+            // No card is asked here what it can read; the figures' textures are BC5 and BC7.
+            .insert_resource(CompressedImageFormatSupport(CompressedImageFormats::BC))
+            .init_asset::<Image>()
+            .register_asset_loader(ImageLoader::new(CompressedImageFormats::BC))
+            .init_asset::<AnimationClip>()
+            .init_asset::<AnimationGraph>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<ClothMaterial>()
+            .init_resource::<WalkClock>()
+            .init_resource::<ReduceMotion>()
+            .insert_resource(ResidentRules::as_written())
+            .insert_resource(ClothesRules::as_written())
+            .add_observer(surface_the_skin)
+            .add_systems(Startup, request)
+            .add_systems(Update, (resolve, show).chain());
+            app.finish();
+            app.cleanup();
+
+            let mut camera = Camera::default();
+            camera.computed.clip_from_view = PerspectiveProjection::default().get_clip_from_view();
+            let world = app.world_mut();
+            let surface = world
+                .resource_mut::<Assets<StandardMaterial>>()
+                .add(StandardMaterial::default());
+            world.insert_resource(FileSurface(surface));
+            let eye = world
+                .spawn((
+                    HomeScene,
+                    Camera3d::default(),
+                    camera,
+                    eye_at(0.0, 0.0, 40.0),
+                ))
+                .id();
+            let assets = WalkerAssets {
+                person: Handle::default(),
+                dog: Handle::default(),
+                cloaks: vec![Handle::default()],
+                coats: default(),
+            };
+            let outfits = [Outfit::ALL[1], Outfit::ALL[2], Outfit::AS_MODELLED];
+            let roles = [Role::Adult, Role::Child, Role::Dog];
+            let residents = std::array::from_fn(|place| {
+                let mut root = world.spawn(assets.figure(
+                    walker(roles[place], place as u16),
+                    Handle::default(),
+                    outfits[place],
+                    crew_state(true, 0.0, 30.0, 1.4),
+                ));
+                root.insert((Visibility::Inherited, VisibilityClass::default()))
+                    .id()
+            });
+            app.insert_resource(assets);
+            let mut street = Self {
+                app,
+                eye,
+                residents,
+            };
+            street.wait_for_the_figures();
+            street
+        }
+
+        /// Runs until no figure is still on its way.
+        fn wait_for_the_figures(&mut self) {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                self.app.update();
+                if !pending(self.app.world()) {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "resident loading cover never lifted"
+                );
+                std::thread::yield_now();
+            }
+        }
+
+        fn look_from(&mut self, eye: GlobalTransform) {
+            self.app.world_mut().entity_mut(self.eye).insert(eye);
+            self.app.update();
+        }
+
+        /// The skin of each resident who is drawn as their figure.
+        fn skins(&mut self) -> [Option<Entity>; 3] {
+            let world = self.app.world_mut();
+            let skins: Vec<Entity> = world
+                .query_filtered::<Entity, With<SkinnedMesh>>()
+                .iter(world)
+                .collect();
+            self.residents.map(|resident| {
+                skins.iter().copied().find(|&skin| {
+                    std::iter::successors(Some(skin), |&entity| {
+                        world.get::<ChildOf>(entity).map(ChildOf::parent)
+                    })
+                    .any(|entity| entity == resident)
+                })
+            })
+        }
+
+        /// The tag and cloth on a person's skin.
+        fn worn(&self, skin: Entity) -> Option<(u32, Handle<ClothMaterial>)> {
+            let world = self.app.world();
+            let tag = world.get::<MeshTag>(skin)?;
+            let cloth = world.get::<MeshMaterial3d<ClothMaterial>>(skin)?;
+            Some((tag.value, cloth.0.clone()))
+        }
+
+        fn keeps_its_surface(&self, skin: Entity) -> bool {
+            let world = self.app.world();
+            world
+                .get::<MeshMaterial3d<StandardMaterial>>(skin)
+                .is_some()
+        }
+    }
+
+    #[test]
+    fn a_person_wears_their_outfit_before_their_figure_shows_and_again_on_a_second_visit() {
+        let mut street = Street::loaded();
+        let [adult, child, dog] = street.skins().map(|skin| skin.expect("a near figure"));
+        // Nobody's figure has been confirmed as drawable yet, so none of them shows alone.
+        let residents = street.residents;
+        let world = street.app.world();
+        for resident in residents {
+            assert!(world.get::<Mesh3d>(resident).is_some());
+        }
+
+        let first = [adult, child].map(|skin| street.worn(skin).expect("tag and cloth"));
+        assert_eq!(first[0].0, Outfit::ALL[1].tag());
+        assert_eq!(first[1].0, Outfit::ALL[2].tag());
+        assert_ne!(first[0].1, first[1].1, "each figure has its own cloth");
+        assert!(!street.keeps_its_surface(adult) && !street.keeps_its_surface(child));
+        assert!(street.keeps_its_surface(dog));
+        assert!(street.worn(dog).is_none());
+
+        confirm_draw(street.app.world_mut(), |_| true);
+        street.app.update();
+        street.look_from(eye_at(0.0, 0.0, 970.0));
+        assert_eq!(street.skins(), [None; 3]);
+        street.look_from(eye_at(0.0, 0.0, 40.0));
+        street.wait_for_the_figures();
+
+        let [adult, child, _] = street.skins().map(|skin| skin.expect("near again"));
+        let again = [adult, child].map(|skin| street.worn(skin).expect("tag and cloth"));
+        assert_eq!(again, first);
+        assert_eq!(
+            street.app.world().resource::<Assets<ClothMaterial>>().len(),
+            2
+        );
+    }
+
+    #[test]
+    fn without_its_shader_a_person_stays_their_simple_figure_and_a_dog_does_not() {
+        let mut street = Street::loaded();
+
+        street.app.insert_resource(ClothUnavailable);
+        street.app.update();
+
+        let [adult, child, dog] = street.skins();
+        assert_eq!([adult, child], [None; 2]);
+        assert!(dog.is_some());
+        let world = street.app.world();
+        for person in &street.residents[..2] {
+            assert!(world.get::<Mesh3d>(*person).is_some());
+        }
+    }
+
     #[test]
     fn shipped_skins_replace_their_own_mesh_only_while_near() {
-        let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            AssetPlugin {
-                file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets").to_owned(),
-                ..default()
-            },
-            WorldSerializationPlugin,
-            MeshPlugin,
-            GltfPlugin::default(),
-        ))
-        // No card is asked here what it can read; the figures' textures are BC5 and BC7.
-        .insert_resource(CompressedImageFormatSupport(CompressedImageFormats::BC))
-        .init_asset::<Image>()
-        .init_asset::<AnimationClip>()
-        .init_asset::<AnimationGraph>()
-        .init_resource::<WalkClock>()
-        .init_resource::<ReduceMotion>()
-        .insert_resource(ResidentRules::as_written())
-        .add_systems(Startup, request)
-        .add_systems(Update, (resolve, show).chain());
-        app.finish();
-        app.cleanup();
-
-        let mut camera = Camera::default();
-        camera.computed.clip_from_view = PerspectiveProjection::default().get_clip_from_view();
-        let world = app.world_mut();
-        let eye = world
-            .spawn((
-                HomeScene,
-                Camera3d::default(),
-                camera,
-                GlobalTransform::from_xyz(0.0, 0.0, 40.0),
-            ))
-            .id();
-        let assets = WalkerAssets {
-            person: Handle::default(),
-            dog: Handle::default(),
-            cloaks: vec![Handle::default()],
-            coats: default(),
-        };
-        let residents = [(Role::Adult, 0), (Role::Child, 1), (Role::Dog, 2)].map(|(role, id)| {
-            let mut root = world.spawn(assets.figure(
-                walker(role, id),
-                Handle::default(),
-                Outfit::AS_MODELLED,
-                crew_state(true, 0.0, 30.0, 1.4),
-            ));
-            root.insert((Visibility::Inherited, VisibilityClass::default()))
-                .id()
-        });
-        app.insert_resource(assets);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            app.update();
-            if !pending(app.world()) {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "resident loading cover never lifted"
-            );
-            std::thread::yield_now();
-        }
+        let Street {
+            mut app,
+            eye,
+            residents,
+        } = Street::loaded();
         let world = app.world_mut();
         let figures = &world.resource::<ResidentRules>().figures;
         for (figure, file) in figures.iter().zip(&world.resource::<Models>().files) {
