@@ -1658,4 +1658,20 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
   the preview has none.
 - **Found** on 25/12/2026 by walk 57 (`tools/walk_city_visit.sh`), whose picture came 2 s after
   F3; it now waits 8 s. Seen with city r9 and with r8e1.
+- **28/12/2026 camera buffer audit:** Walk 64 on R13, revision `94ba71b3`, job
+  `1f7575f876f54624b15c712a18e2ca94`, captured black roofs with Home Look Off
+  two seconds after F3. The live night view rendered normally on return.
+  `tools/walk_home_look.sh` now allows the same eight seconds as walk 57.
+  The preview itself still lacks a readiness signal.
 - **Suggested fix:** None planned: it goes away with the F3 view.
+
+## Garden round trip waits for an impossible Battle readiness message after cover expiry
+
+- Found 28/12/2026 during the Compact GPU allocation audit on `2f75e8d9`, job
+  `776d0d6157be4844a16f2ac840bdc7a1`, walk 62, Off round trip during a Rust build.
+- In `crates/aetherfall/src/scene/cover.rs` the Battle cover expired at 3 s waiting for
+  pipelines. Expiry removes the cover without logging `Battle shown after`. Simulation
+  reached tick 600 while `tools/walk_home_gardens.sh` waited 30 s for that line.
+- Keep expiry distinct from a successful frame. Have the walk report the expiry and
+  pending pipelines immediately, and test the delayed case without treating Game ready
+  as proof that the picture was drawn.
