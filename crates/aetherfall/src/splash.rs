@@ -8,6 +8,8 @@ use bevy::{prelude::*, render::RenderApp, ui::FocusPolicy, window::PrimaryWindow
 use gt_settings::ReduceMotion;
 use gt_splash::{Splash, SplashClosed, SplashPlugin, SplashReady, SplashSystems};
 
+mod loading;
+
 use crate::{
     AppState, GAME_ID,
     args::Flags,
@@ -89,7 +91,11 @@ pub(crate) fn add_splash(app: &mut App, flags: &Flags) {
     }
     app.add_plugins(SplashPlugin)
         .add_systems(Startup, spawn)
-        .add_systems(Update, place_caption.run_if(any_with_component::<Caption>));
+        .add_systems(Update, place_caption.run_if(any_with_component::<Caption>))
+        .add_systems(
+            Update,
+            loading::update.run_if(any_with_component::<Loading>),
+        );
     if flags.short_splash {
         // Extraction can release Home after Last. The next First already belongs to the walker.
         app.add_systems(
@@ -276,7 +282,9 @@ fn caption(root: &mut ChildSpawnerCommands, theme: &UiTheme) {
             flex_direction: FlexDirection::Column,
             align_items: AlignItems::Start,
             row_gap: px(4),
-            height: px(96),
+            height: px(112),
+            width: px(410),
+            max_width: vw(82),
             ..default()
         },
         Pickable::IGNORE,
@@ -288,13 +296,7 @@ fn caption(root: &mut ChildSpawnerCommands, theme: &UiTheme) {
             TextColor(UiTheme::PRIMARY_TEXT),
             Pickable::IGNORE,
         ));
-        caption.spawn((
-            Loading,
-            Text::new(text::SPLASH_LOADING),
-            theme.font(UiFont::Body, 20.),
-            TextColor(UiTheme::PRIMARY_TEXT),
-            Pickable::IGNORE,
-        ));
+        loading::spawn(caption, theme);
     });
 }
 
@@ -448,22 +450,23 @@ pub(crate) mod tests {
 
     #[test]
     fn the_splash_goes_after_the_home_cover() {
-        for expiry in [false, true] {
+        for slow in [false, true] {
             let scratch = Scratch::new("splash-cover");
             let mut app = loaded_home(&scratch);
             assert!(has::<Loading>(&mut app));
             assert!(!has::<SplashReady>(&mut app));
-            if expiry {
-                // `scene::cover`'s limit for Home.
-                advance(&mut app, 20_000);
-            } else {
-                uncover(&mut app);
+            if slow {
+                advance(&mut app, 90_000);
+                assert!(has::<Cover>(&mut app));
+                assert!(has::<Loading>(&mut app));
+                assert!(!has::<SplashReady>(&mut app));
             }
+            uncover(&mut app);
             assert!(!has::<Cover>(&mut app));
             advance(&mut app, 0);
             assert!(has::<SplashReady>(&mut app));
             assert!(!has::<Loading>(&mut app));
-            if !expiry {
+            if !slow {
                 advance(&mut app, 2600);
             }
             advance(&mut app, 200);
@@ -668,6 +671,17 @@ pub(crate) mod tests {
                 .unwrap();
             let caption = Rect::from_center_size(transform.translation, node.size());
             assert!((height - caption.max.y - inset).abs() <= 1.);
+            let track = world
+                .query_filtered::<&ChildOf, With<loading::Fill>>()
+                .single(world)
+                .unwrap()
+                .parent();
+            let track_size = world.get::<ComputedNode>(track).unwrap().size();
+            let position = world.get::<UiGlobalTransform>(track).unwrap().translation;
+            let bar = Rect::from_center_size(position, track_size);
+            assert!(track_size.x >= 300. && track_size.y >= 4.);
+            assert!(bar.min.x >= inset - 1. && bar.max.x <= width - inset + 1.);
+            assert!(bar.max.y <= height - inset + 1.);
             let mut seen = 0;
             for (text, node, transform) in world
                 .query::<(&Text, &ComputedNode, &UiGlobalTransform)>()

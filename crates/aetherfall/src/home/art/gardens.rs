@@ -16,7 +16,7 @@
 //!   Ultra exactly as at High.
 //! - **A bad close file** refuses nothing, and Low and High never read one. It may have no line
 //!   (`layout.rs`), be missing or differ from it, not load or decode, or not be checked and loaded
-//!   `CLOSE_WAIT_LIMIT_S` after every other file (`swap.rs`). That species loses its close mesh
+//!   within a playtest deadline after every other file (`swap.rs`). That species loses its close mesh
 //!   (`GardenRelease::has_usable_close`) for the launch, but a late file is tried once more when
 //!   Ultra is chosen again, with the read still under way for it if there is one. A line names the
 //!   file and the reason,
@@ -48,8 +48,7 @@
 //! - **The far shapes** (`far.rs`), if the release has some: from its distance on, one simple mesh
 //!   stands for all plants of a small cell, at High and Ultra.
 //! - **Home's first picture** has them. They are planted and warmed while the city is made ready
-//!   under Home's loading cover, and the city waits for them (`FirstPictureHold`), at most for
-//!   `city::HOLD_LIMIT_S`. Past that the city opens whole and they swap in when they are ready.
+//!   under Home's loading cover. The city waits until they are planted or explicitly refused.
 //! - **A glow** in a species file (its emissive) is out by day, rises at dusk and is the file's own
 //!   by night, as the city's lamps do (`lamp_share` of `art/glow.rs`).
 //! - **The wind** (`wind.rs`) runs on the weather's clock, so Pause, Settings and Reduce Motion
@@ -145,11 +144,7 @@ use crate::{
 
 /// The Settings row's key: `game.gardens` in the settings file.
 const GARDENS_SETTING: &str = "gardens";
-/// How long checking and loading the close files may keep the gardens waiting once every other file
-/// is in; leaving Ultra or Home starts it over. A frame counts at most 0.1 s of it. It is well
-/// under `city::HOLD_LIMIT_S`, at which Home's first picture stops waiting for the gardens, but does
-/// not promise them that picture: the other files and the samples' pipelines take their own time of
-/// that limit.
+/// An optional development deadline for the Ultra close meshes after every other file is in.
 const CLOSE_WAIT_LIMIT_S: f32 = 4.0;
 
 /// The Gardens row's choices.
@@ -295,7 +290,7 @@ struct GardenState {
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct GardenSwap;
 
-pub(in crate::home) fn add(app: &mut App) {
+pub(in crate::home) fn add(app: &mut App, playtest: bool) {
     add_gardens_setting(app);
     leaf_shadows::add(app);
     if !app.world().contains_resource::<GardenFolder>() {
@@ -309,7 +304,7 @@ pub(in crate::home) fn add(app: &mut App) {
         app.init_asset::<GardenMaterial>();
     }
     add_wind_clock(app);
-    add_planting(app);
+    add_planting(app, playtest);
     house_plants::add(app);
     app.add_systems(
         Update,
@@ -355,7 +350,7 @@ fn folder_to_read() -> Result<PathBuf, GardenError> {
 
 /// The gardens' resources, and the systems that read the release, plant it, fit it into the city
 /// and take it away again, as `GardenRow` asks.
-fn add_planting(app: &mut App) {
+fn add_planting(app: &mut App, playtest: bool) {
     shadow_maps::add(app);
     ShaderWatch::<Plants>::add_to(app);
     app.insert_resource(GardenRow(GardenChoice::DEFAULT))
@@ -369,7 +364,11 @@ fn add_planting(app: &mut App) {
             close_line: None,
             told_close: false,
         })
-        .insert_resource(CloseWaitLimit(CLOSE_WAIT_LIMIT_S))
+        .insert_resource(CloseWaitLimit(if playtest {
+            CLOSE_WAIT_LIMIT_S
+        } else {
+            f32::INFINITY
+        }))
         .init_resource::<CloseLoad>()
         .init_resource::<GardenSpecies>()
         .init_resource::<FarGreen>()

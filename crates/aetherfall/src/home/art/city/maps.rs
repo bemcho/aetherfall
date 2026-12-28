@@ -7,8 +7,8 @@ pub(super) fn limit_size(handles: &[Handle<Image>], images: &mut Assets<Image>, 
     let mut saved = 0;
     let mut changed = 0;
     for handle in handles {
-        if let Some(image) = images.get_mut(handle)
-            && let Some(bytes) = drop_large_mips(image, edge)
+        if let Some(mut image) = images.get_mut(handle)
+            && let Some(bytes) = drop_large_mips(&mut image, edge)
         {
             saved += bytes;
             changed += 1;

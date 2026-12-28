@@ -2289,7 +2289,7 @@ fn a_test_build_reads_no_installed_gardens() {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()));
 
-    add(&mut app);
+    add(&mut app, false);
 
     assert!(matches!(
         app.world().resource::<GardenFolder>().0,

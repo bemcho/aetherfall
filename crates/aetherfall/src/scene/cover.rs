@@ -50,10 +50,7 @@ impl Cover {
         }
     }
 
-    /// The Home cover stays up while the new Rock City is waited for: the city has a limit of its
-    /// own, fails on it, and only then lets the cover go over the old city. Its own limit counts
-    /// from the last frame the city was awaited, so a city that shows after 30 s still leaves the
-    /// cover to lift the normal way.
+    /// The development check for the final picture starts after the city finishes loading.
     fn hold_for_the_city(&mut self, now: Duration) {
         if self.view == View::Home {
             self.limit_from = now;
@@ -213,12 +210,16 @@ fn expire(
     mut commands: Commands,
     time: Res<Time<Real>>,
     mode: Res<HomeMode>,
+    flags: Res<crate::GameFlags>,
     city: home::CityWait,
     mut covers: Query<(Entity, &mut Cover)>,
 ) {
     let now = time.elapsed();
     let city_awaited = city.awaited();
     for (entity, mut cover) in &mut covers {
+        if cover.view == View::Home && !flags.0.agent_playtest {
+            continue;
+        }
         if city_awaited {
             cover.hold_for_the_city(now);
         }
@@ -806,6 +807,10 @@ mod tests {
         };
         use std::fs;
 
+        app.world_mut()
+            .resource_mut::<crate::GameFlags>()
+            .0
+            .agent_playtest = true;
         app.edit_schedule(Last, |schedule| {
             schedule.set_executor(SingleThreadedExecutor::new());
         });
@@ -1301,9 +1306,13 @@ mod tests {
     }
 
     #[test]
-    fn the_cover_still_expires_a_limit_after_the_city_stopped_being_awaited() {
+    fn a_playtest_can_expire_the_cover_after_the_city_stopped_being_awaited() {
         let scratch = Scratch::new("cover-city-stopped");
         let mut app = rock_city_waiting_for_the_new_city(&scratch);
+        app.world_mut()
+            .resource_mut::<crate::GameFlags>()
+            .0
+            .agent_playtest = true;
         pass(&mut app, Duration::from_secs(30));
         pass(&mut app, Duration::from_secs(30));
         app.insert_resource(home::NewCity::showing());
