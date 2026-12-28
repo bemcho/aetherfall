@@ -315,6 +315,10 @@
         about: "On a walk through the city, hold it to crouch: slower, and low enough for a low roof. Left Alt does the same.",
     ),
     (
+        row: Action("foot_crawl"),
+        about: "On a walk through the city, hold it to lie down and crawl under what is too low to crouch. It needs 2.2 m of room.",
+    ),
+    (
         row: Action("foot_roll_ahead"),
         about: "On a walk through the city, rolls the way you face. A tap rolls 2 m, a held key up to 6 m.",
     ),

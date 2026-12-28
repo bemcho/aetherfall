@@ -1,0 +1,379 @@
+//! Lying: a body as long as it is tall. An upright post cannot be long, so three of them carry it:
+//! one in the middle, where the walker is, one at the head and one at the heels.
+
+use bevy::prelude::*;
+use gt_collision::Stepped;
+
+use super::{
+    stone::Footing,
+    walker::{WalkRules, direction_of},
+};
+
+/// About two thirds of the way to a new slope are done in this time, so that the figure does not leap
+/// on stairs.
+const SETTLES_S: f32 = 0.12;
+/// Along a wall a post ends up this little off the place that it was sent to, in city units.
+const ARRIVED: f32 = 0.01;
+
+/// Where the two ends of a lying body rest on the ground. Its middle is the walker's place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Lying {
+    head: Vec3,
+    heels: Vec3,
+}
+
+/// How a lying body lies on uneven ground.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Slope {
+    /// In radians, above 0 with the head higher than the heels.
+    pub(super) pitch: f32,
+    /// How far the body's middle is held over the ground there, in city units.
+    pub(super) lift: f32,
+}
+
+impl Slope {
+    pub(super) fn nearer_to(self, wanted: Self, seconds: f32) -> Self {
+        let share = 1. - (-seconds / SETTLES_S).exp();
+        Self {
+            pitch: self.pitch.lerp(wanted.pitch, share),
+            lift: self.lift.lerp(wanted.lift, share),
+        }
+    }
+}
+
+/// The body lying with its middle at `middle`, or nothing where it has no room for its length. The
+/// only place that asks for that room: whoever lies down, crawls or turns has the answer from here.
+pub(super) fn room_to_lie(
+    middle: Vec3,
+    facing: f32,
+    solid: &impl Footing,
+    rules: &WalkRules,
+) -> Option<Lying> {
+    let ahead = direction_of(facing);
+    // Each end goes there from the middle, so that no wall can stand between them.
+    let end = |along: Vec2| {
+        let landed = solid
+            .step(middle, along, rules.lying_post(), rules.limits())
+            .feet;
+        let is_there = landed.xz().distance(middle.xz() + along) <= ARRIVED;
+        is_there.then_some(landed)
+    };
+    Some(Lying {
+        head: end(ahead * rules.scale.metres(rules.lying_ahead_m))?,
+        heels: end(-ahead * rules.scale.metres(rules.lying_back_m))?,
+    })
+}
+
+impl Lying {
+    /// Moves the whole body by `way`, or along the walls that one of its posts meets.
+    pub(super) fn crawl(
+        self,
+        middle: Vec3,
+        facing: f32,
+        way: Vec2,
+        solid: &impl Footing,
+        rules: &WalkRules,
+    ) -> (Stepped, Self) {
+        let step = |post, way| solid.step(post, way, rules.lying_post(), rules.limits());
+        let (mut possible, mut blocked) = (way, false);
+        for post in [middle, self.head, self.heels] {
+            let landed = step(post, possible);
+            if landed.blocked {
+                possible = (landed.feet - post).xz();
+                blocked = true;
+            }
+        }
+        let landed = step(middle, possible);
+        match room_to_lie(landed.feet, facing, solid, rules) {
+            Some(lying) => (
+                Stepped {
+                    blocked: blocked || landed.blocked,
+                    ..landed
+                },
+                lying,
+            ),
+            None => (
+                Stepped {
+                    feet: middle,
+                    blocked: true,
+                    ..landed
+                },
+                self,
+            ),
+        }
+    }
+
+    pub(super) fn slope(self, middle: Vec3, rules: &WalkRules) -> Slope {
+        let rise = self.head.y - self.heels.y;
+        let length = self.head.xz().distance(self.heels.xz());
+        let steepest = rules.limits().steepest_rad;
+        let pitch = rise.atan2(length).clamp(-steepest, steepest);
+        let from_the_heels = middle.xz().distance(self.heels.xz());
+        // In a hollow the ends carry the body, on a ridge the middle does.
+        let carried_at = self.heels.y + from_the_heels * pitch.tan();
+        Slope {
+            pitch,
+            lift: (carried_at - middle.y).max(0.),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+
+    use gt_collision::{RollDirection, SolidMesh};
+
+    use super::*;
+    use crate::home::on_foot::walker::{ANY_VELOCITY, Posture, Steering, Walker};
+
+    const CRAWL: Steering = Steering {
+        forward: 1.,
+        right: 0.,
+        runs: true,
+        crouches: false,
+        crawls: true,
+        rolls: None,
+        roll_keys: [gt_collision::KeyState {
+            held: false,
+            released: false,
+        }; 4],
+    };
+    const LIE: Steering = Steering {
+        forward: 0.,
+        ..CRAWL
+    };
+    const LET_GO: Steering = Steering {
+        crawls: false,
+        ..LIE
+    };
+
+    /// The faces of an upright box from one corner to the opposite one.
+    fn block(low: [f32; 3], high: [f32; 3]) -> Vec<[Vec3; 3]> {
+        let (low, high) = (Vec3::from(low), Vec3::from(high));
+        let corner = |index: u8| {
+            let side = |bit: u8| index & bit != 0;
+            Vec3::select(BVec3::new(side(1), side(2), side(4)), high, low)
+        };
+        [
+            [0, 1, 3, 2],
+            [4, 5, 7, 6],
+            [0, 1, 5, 4],
+            [2, 3, 7, 6],
+            [0, 2, 6, 4],
+            [1, 3, 7, 5],
+        ]
+        .into_iter()
+        .flat_map(|face| {
+            let [a, b, c, d] = face.map(corner);
+            [[a, b, c], [a, c, d]]
+        })
+        .collect()
+    }
+
+    /// Level ground 40 m wide with these blocks on it.
+    fn ground_with(blocks: &[([f32; 3], [f32; 3])]) -> SolidMesh {
+        let mut faces = block([-20., -1., -20.], [20., 0., 20.]);
+        for &(low, high) in blocks {
+            faces.extend(block(low, high));
+        }
+        SolidMesh::new(&faces).unwrap()
+    }
+
+    fn lying(walker: &Walker) -> Lying {
+        match walker.posture {
+            Posture::Lying(lying) => lying,
+            other => panic!("not lying but {other:?} at {}", walker.feet),
+        }
+    }
+
+    /// Pictures over `solid`, seen towards `yaw`. No post of a lying body ever stands in stone.
+    fn go(
+        walker: &mut Walker,
+        solid: &SolidMesh,
+        steering: Steering,
+        yaw: f32,
+        rate: u16,
+        seconds: f32,
+    ) {
+        let (rules, picture) = (WalkRules::in_metres(), 1. / f32::from(rate));
+        for _ in 0..(seconds * f32::from(rate)).round() as u32 {
+            walker.follow_keys(steering, yaw, solid, &rules);
+            let way = walker.pace(steering, yaw, ANY_VELOCITY, &rules, picture);
+            walker.step(solid, way, &rules, picture);
+            if let Posture::Lying(lying) = walker.posture {
+                for post in [walker.feet, lying.head, lying.heels] {
+                    assert!(solid.is_clear(post, rules.lying_post()), "{post}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_crawl_goes_at_0_7_m_a_second_at_every_picture_rate_also_with_shift() {
+        for rate in [20, 60, 144] {
+            let mut walker = Walker::default();
+            go(&mut walker, &ground_with(&[]), CRAWL, 0., rate, 2.);
+            lying(&walker);
+            assert!(
+                (walker.feet.z + 1.4).abs() < 0.01,
+                "{rate}: {}",
+                walker.feet
+            );
+        }
+    }
+
+    #[test]
+    fn head_first_the_hands_stop_at_the_wall_and_not_the_middle() {
+        let solid = ground_with(&[([-5., 0., -4.], [5., 3., -3.])]);
+        let mut walker = Walker::default();
+        go(&mut walker, &solid, CRAWL, 0., 60, 5.);
+        assert!((walker.feet.z + 1.8).abs() < 0.02, "{}", walker.feet);
+        assert!(walker.velocity_m_s.length() < 0.05);
+    }
+
+    #[test]
+    fn a_wall_met_aslant_leads_the_crawl_along_it() {
+        let solid = ground_with(&[([-19., 0., -4.], [5., 3., -3.])]);
+        let mut walker = Walker::default();
+        go(&mut walker, &solid, CRAWL, FRAC_PI_4, 60, 12.);
+        assert!(walker.feet.x < -5., "{}", walker.feet);
+        assert!((walker.facing - FRAC_PI_2).abs() < 0.1, "{}", walker.facing);
+    }
+
+    /// A lane 0.8 m wide from z = 0 to z = -8.
+    fn lane() -> SolidMesh {
+        ground_with(&[
+            ([-2., 0., -8.], [-0.4, 3., 0.]),
+            ([0.4, 0., -8.], [2., 3., 0.]),
+        ])
+    }
+
+    #[test]
+    fn in_a_narrow_lane_the_body_waits_for_room_to_follow_the_eyes() {
+        let (solid, rules) = (lane(), WalkRules::in_metres());
+        let mut walker = Walker {
+            feet: Vec3::new(0., 0., -3.),
+            ..default()
+        };
+        for _ in 0..120 {
+            walker.follow_keys(LIE, PI, &solid, &rules);
+            walker.follow_the_eyes(PI, &solid, &rules, 1. / 60.);
+            for post in [lying(&walker).head, lying(&walker).heels] {
+                assert!(solid.is_clear(post, rules.lying_post()), "{post}");
+            }
+        }
+        assert!(walker.facing.abs() < 0.2, "{}", walker.facing);
+        go(&mut walker, &solid, CRAWL, PI, 60, 2.);
+        assert!(walker.feet.z > -1.7, "heels first: {}", walker.feet);
+        assert!(walker.facing.abs() < 0.2, "{}", walker.facing);
+        go(&mut walker, &solid, CRAWL, PI, 60, 8.);
+        assert!((walker.facing - PI).abs() < 0.1, "{}", walker.facing);
+    }
+
+    #[test]
+    fn a_crawl_goes_under_0_8_m_and_not_under_0_7() {
+        let under = |height| {
+            let solid = ground_with(&[([-5., height, -6.], [5., 3., -2.])]);
+            let mut walker = Walker::default();
+            go(&mut walker, &solid, CRAWL, 0., 60, 11.);
+            walker.feet.z
+        };
+        assert!((under(0.8) + 7.7).abs() < 0.05, "{}", under(0.8));
+        assert!((-1.05..-0.9).contains(&under(0.7)), "{}", under(0.7));
+    }
+
+    #[test]
+    fn whoever_lets_go_gets_up_as_far_as_the_roof_allows() {
+        for (height, stays_down) in [(0.8, true), (1.5, false)] {
+            let solid = ground_with(&[([-5., height, -6.], [5., 3., -2.])]);
+            let mut walker = Walker::default();
+            go(&mut walker, &solid, CRAWL, 0., 60, 5.);
+            go(&mut walker, &solid, LET_GO, 0., 60, 0.1);
+            if stays_down {
+                lying(&walker);
+            } else {
+                assert_eq!(walker.posture, Posture::Crouched);
+            }
+            let on = Steering {
+                forward: 1.,
+                ..LET_GO
+            };
+            go(&mut walker, &solid, on, 0., 60, 6.);
+            assert_eq!(walker.posture, Posture::Standing, "{}", walker.feet);
+        }
+    }
+
+    #[test]
+    fn where_the_length_has_no_room_the_body_only_crouches_and_lies_down_later() {
+        let wall = |z: f32| ([-5., 0., z - 0.5], [5., 3., z + 0.5]);
+        let niche = ground_with(&[wall(-1.5), wall(1.5)]);
+        let mut walker = Walker::default();
+        go(&mut walker, &niche, LIE, 0., 60, 0.1);
+        assert_eq!(walker.posture, Posture::Crouched);
+        go(&mut walker, &ground_with(&[]), LIE, 0., 60, 0.1);
+        lying(&walker);
+    }
+
+    #[test]
+    fn a_crawl_goes_up_and_down_stairs_and_lies_along_them() {
+        const STEPS: u8 = 10;
+        let steps: Vec<_> = (0..STEPS)
+            .map(|step| {
+                let step = f32::from(step);
+                ([-5., 0., -19.], [5., (step + 1.) * 0.17, -2. - step * 0.3])
+            })
+            .collect();
+        let solid = ground_with(&steps);
+        let rules = WalkRules::in_metres();
+        let mut walker = Walker::default();
+        go(&mut walker, &solid, CRAWL, 0., 60, 5.);
+        let slope = walker.slope(&rules);
+        assert!((slope.pitch - 0.516).abs() < 0.12, "{slope:?}");
+        go(&mut walker, &solid, CRAWL, 0., 60, 6.);
+        assert!((walker.feet.y - 1.7).abs() < 0.01, "{}", walker.feet);
+        assert!(walker.slope(&rules).pitch.abs() < 0.01);
+        go(&mut walker, &solid, CRAWL, PI, 60, 7.);
+        assert!(walker.slope(&rules).pitch < -0.3, "{}", walker.feet);
+        go(&mut walker, &solid, CRAWL, PI, 60, 7.);
+        assert!(walker.feet.y.abs() < 0.01, "{}", walker.feet);
+    }
+
+    #[test]
+    fn the_head_does_not_go_out_over_a_deep_edge() {
+        let solid = SolidMesh::new(&block([-20., -5., -2.], [20., 0., 20.])).unwrap();
+        let mut walker = Walker::default();
+        go(&mut walker, &solid, CRAWL, 0., 60, 5.);
+        assert!((-1.2..-0.9).contains(&walker.feet.z), "{}", walker.feet);
+    }
+
+    #[test]
+    fn nobody_rolls_from_lying() {
+        let mut walker = Walker::default();
+        let rolls = Steering {
+            rolls: Some(RollDirection::Forward),
+            ..LIE
+        };
+        go(&mut walker, &ground_with(&[]), rolls, 0., 60, 0.5);
+        lying(&walker);
+        assert_eq!(walker.feet, Vec3::ZERO);
+    }
+
+    #[test]
+    fn a_hollow_is_bridged_a_ridge_carries_and_a_slope_has_its_limit() {
+        let rules = WalkRules::in_metres();
+        let slope = |head_y, middle_y| {
+            let lying = Lying {
+                head: Vec3::new(0., head_y, -0.9),
+                heels: Vec3::new(0., 0., 0.66),
+            };
+            lying.slope(Vec3::Y * middle_y, &rules)
+        };
+        let level = |lift| Slope { pitch: 0., lift };
+        assert_eq!(slope(0., -0.2), level(0.2));
+        assert_eq!(slope(0., 0.2), level(0.));
+        assert_eq!(slope(5., 0.).pitch, FRAC_PI_4);
+        let half_way = Slope::default().nearer_to(level(1.), SETTLES_S);
+        assert!((half_way.lift - 0.632).abs() < 0.001, "{half_way:?}");
+    }
+}

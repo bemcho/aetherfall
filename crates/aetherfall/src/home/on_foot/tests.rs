@@ -679,8 +679,9 @@ fn a_menu_key_put_on_the_crouch_opens_no_menu_while_walking() {
     assert_eq!(menus(&mut app), 1, "outside the walk it is the menu's");
 }
 
-const OWN_KEYS: [(Action, KeyCode); 5] = [
+const OWN_KEYS: [(Action, KeyCode); 6] = [
     (Action::FootCrouch, KeyCode::KeyC),
+    (Action::FootCrawl, KeyCode::ControlLeft),
     (Action::FootRollAhead, KeyCode::Digit2),
     (Action::FootRollBack, KeyCode::Digit3),
     (Action::FootRollLeft, KeyCode::KeyQ),
@@ -829,6 +830,115 @@ fn an_old_settings_file_keeps_its_keys_and_the_walk_has_them_too() {
     for (action, code) in old.into_iter().chain(OWN_KEYS) {
         assert_eq!(bindings.binding(action), Binding::Key(code), "{action:?}");
     }
+}
+
+fn is_lying(app: &App) -> bool {
+    matches!(posture(app), Posture::Lying(_))
+}
+
+#[test]
+fn left_ctrl_lies_down_and_crawls_and_the_eye_goes_down_and_up_again() {
+    let scratch = Scratch::new("foot-crawl");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    let eyes_over_the_feet = |app: &mut App| view(app).0.focus[1] - feet(app).y;
+    app.update();
+    let standing = eyes_over_the_feet(&mut app);
+    // It wins over the crouch.
+    for code in [KeyCode::KeyW, KeyCode::KeyC, KeyCode::ControlLeft] {
+        key(&mut app, code, Pressed);
+    }
+    updates(&mut app, 60);
+    assert!(is_lying(&app));
+    assert!((speed_m_s(&app) - 0.7).abs() < 1e-4);
+    assert!((standing - eyes_over_the_feet(&mut app) - 3. * 1.27).abs() < 0.01);
+    key(&mut app, KeyCode::ControlLeft, Released);
+    updates(&mut app, 2);
+    assert_eq!(posture(&app), Posture::Crouched);
+    key(&mut app, KeyCode::KeyC, Released);
+    updates(&mut app, 60);
+    assert_eq!(posture(&app), Posture::Standing);
+    assert!((standing - eyes_over_the_feet(&mut app)).abs() < 0.01);
+}
+
+#[test]
+fn from_the_own_eyes_the_view_turns_at_once_and_the_lying_body_after_it() {
+    let scratch = Scratch::new("foot-crawl-eyes");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    app.world_mut().resource_mut::<OnFoot>().eye.arm_m = 0.;
+    key(&mut app, KeyCode::ControlLeft, Pressed);
+    updates(&mut app, 2);
+    let turned = |app: &App| {
+        let walk = app.world().resource::<OnFoot>();
+        (walk.eye.way_yaw(), walk.walker.facing)
+    };
+    let (before, _) = turned(&app);
+    app.world_mut()
+        .resource_mut::<OnFoot>()
+        .eye
+        .turn(Vec2::X * -1000.);
+    app.update();
+    let (eye, body) = turned(&app);
+    assert!((eye - before - 2.).abs() < 0.01, "{eye}");
+    assert!((0.0..0.5).contains(&(body - before)), "{body}");
+    updates(&mut app, 100);
+    let (eye, body) = turned(&app);
+    assert!((eye - body).abs() < 0.01, "{eye} {body}");
+}
+
+#[test]
+fn lost_focus_lets_go_of_the_crawl() {
+    let scratch = Scratch::new("foot-crawl-focus");
+    let (mut app, win) = trial(&scratch);
+    begin(&mut app);
+    key(&mut app, KeyCode::ControlLeft, Pressed);
+    app.update();
+    assert!(is_lying(&app));
+    app.world_mut().get_mut::<Window>(win).unwrap().focused = false;
+    app.update();
+    app.world_mut().get_mut::<Window>(win).unwrap().focused = true;
+    updates(&mut app, 2);
+    assert_eq!(posture(&app), Posture::Standing);
+}
+
+#[test]
+fn the_crawl_key_does_nothing_else_while_walking() {
+    let scratch = Scratch::new("foot-crawl-key");
+    let (mut app, _) = trial(&scratch);
+    for (action, code) in [
+        (Action::GroupModifier, KeyCode::KeyM),
+        (Action::HomeDouble, KeyCode::ControlLeft),
+    ] {
+        let binding = Binding::Key(code);
+        app.world_mut().write_message(Rebind { action, binding });
+        app.update();
+    }
+    let speed = |app: &App| app.world().resource::<HomeGame>().speed;
+    let before = speed(&app);
+    begin(&mut app);
+    tap(&mut app, KeyCode::ControlLeft);
+    assert_eq!(speed(&app), before);
+    tap(&mut app, KeyCode::KeyG);
+    tap(&mut app, KeyCode::ControlLeft);
+    assert_ne!(speed(&app), before, "it is the city's again");
+}
+
+#[test]
+fn nobody_lies_through_the_shut_leaves() {
+    let scratch = Scratch::new("foot-crawl-gate");
+    let (mut app, _) = trial(&scratch);
+    before_the_gate(&mut app);
+    // Turned away from the gate, S leads to it.
+    key(&mut app, KeyCode::KeyS, Pressed);
+    updates(&mut app, 100);
+    key(&mut app, KeyCode::ControlLeft, Pressed);
+    updates(&mut app, 2);
+    assert_eq!(posture(&app), Posture::Crouched, "{}", feet(&app));
+    key(&mut app, KeyCode::KeyS, Released);
+    key(&mut app, KeyCode::KeyW, Pressed);
+    updates(&mut app, 100);
+    assert!(is_lying(&app), "{}", feet(&app));
 }
 
 fn is_rolling(app: &App) -> bool {
@@ -1009,7 +1119,9 @@ fn the_corner_names_the_walks_keys_as_they_are_bound_and_then_the_citys_again() 
     let (mut app, _) = trial(&scratch);
     assert_eq!(corner_words(&mut app), LIVE_TO_BATTLE);
     begin(&mut app);
-    assert!(corner_words(&mut app).contains(" C or Left Alt crouch · 2 3 Q E roll "));
+    assert!(
+        corner_words(&mut app).contains(" C or Left Alt crouch · Left Ctrl crawl · 2 3 Q E roll ")
+    );
     app.world_mut().write_message(Rebind {
         action: Action::FootCrouch,
         binding: Binding::Key(KeyCode::KeyX),
@@ -1019,14 +1131,16 @@ fn the_corner_names_the_walks_keys_as_they_are_bound_and_then_the_citys_again() 
         binding: Binding::Key(KeyCode::KeyR),
     });
     updates(&mut app, 2);
-    assert!(corner_words(&mut app).contains(" X or Left Alt crouch · 2 3 R E roll "));
+    assert!(
+        corner_words(&mut app).contains(" X or Left Alt crouch · Left Ctrl crawl · 2 3 R E roll ")
+    );
     tap(&mut app, KeyCode::KeyG);
     app.update();
     assert_eq!(corner_words(&mut app), LIVE_TO_BATTLE);
 }
 
-/// Room for the names of the jump and the crawl.
-const ROOM_FOR_MORE_KEYS_PX: f32 = 150.;
+/// Room for the name of the jump.
+const ROOM_FOR_MORE_KEYS_PX: f32 = 80.;
 
 #[test]
 fn the_walks_keys_stand_whole_in_the_corner_and_cover_nothing() {

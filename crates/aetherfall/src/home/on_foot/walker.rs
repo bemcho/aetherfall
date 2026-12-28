@@ -7,6 +7,7 @@ use gt_collision::{BodySize, RollDirection, RollRules, StepLimits};
 use serde::Deserialize;
 
 use super::{
+    crawl::{Lying, Slope, room_to_lie},
     roll::{MELT_S, Roll, RollKeys, RollNumbers},
     stone::Footing,
 };
@@ -18,6 +19,8 @@ const LONGEST_PICTURE_S: f32 = 0.25;
 const SAME_PACE_M_S: f32 = 0.001;
 /// How fast the body turns to where it goes, in radians a second.
 const TURN_RATE: f32 = 2. * TAU;
+/// Lying, the whole length has to come round.
+const LYING_TURN_RATE: f32 = PI;
 /// In a roll it is turned round before the tumble shows.
 const ROLL_TURN_RATE: f32 = PI / MELT_S;
 /// Crouches beside the key that the player chose for it.
@@ -51,6 +54,7 @@ pub(super) enum Posture {
     Standing,
     Crouched,
     Rolling(Roll),
+    Lying(Lying),
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -62,6 +66,7 @@ pub(super) struct WalkRules {
     pub(super) walk_m_s: f32,
     pub(super) run_m_s: f32,
     pub(super) crouch_m_s: f32,
+    crawl_m_s: f32,
     speed_up_m_s2: f32,
     pub(super) slow_down_m_s2: f32,
     radius_m: f32,
@@ -73,6 +78,10 @@ pub(super) struct WalkRules {
     crouched_height_m: f32,
     crouched_eye_height_m: f32,
     rolling_eye_height_m: f32,
+    lying_height_m: f32,
+    lying_eye_height_m: f32,
+    pub(super) lying_ahead_m: f32,
+    pub(super) lying_back_m: f32,
     #[serde(with = "RollNumbers")]
     pub(super) roll: RollRules,
 }
@@ -110,6 +119,7 @@ impl WalkRules {
             Posture::Standing => self.eye_height_m,
             Posture::Crouched => self.crouched_eye_height_m,
             Posture::Rolling(_) => self.rolling_eye_height_m,
+            Posture::Lying(_) => self.lying_eye_height_m,
         }
     }
 
@@ -123,7 +133,17 @@ impl WalkRules {
             Posture::Standing => self.height_m,
             // As high as the crouch, so that whoever gets up from a roll fits there.
             Posture::Crouched | Posture::Rolling(_) => self.crouched_height_m,
+            Posture::Lying(_) => return self.lying_post(),
         };
+        self.upright(height_m)
+    }
+
+    /// One of the three that carry a lying body.
+    pub(super) fn lying_post(self) -> BodySize {
+        self.upright(self.lying_height_m)
+    }
+
+    fn upright(self, height_m: f32) -> BodySize {
         BodySize {
             radius_m: self.scale.metres(self.radius_m),
             height_m: self.scale.metres(height_m),
@@ -145,6 +165,7 @@ pub(super) struct Steering {
     pub(super) right: f32,
     pub(super) runs: bool,
     pub(super) crouches: bool,
+    pub(super) crawls: bool,
     /// A roll asked for in this very picture.
     pub(super) rolls: Option<RollDirection>,
     pub(super) roll_keys: RollKeys,
@@ -245,29 +266,41 @@ impl Walker {
         let ended = match self.posture {
             Posture::Rolling(roll) if !roll.is_over(&rules.roll) => return,
             Posture::Rolling(roll) => Some(roll),
-            Posture::Standing | Posture::Crouched => None,
+            Posture::Standing | Posture::Crouched | Posture::Lying(_) => None,
         };
-        self.take_posture(steering.crouches, solid, rules);
+        self.take_posture(steering, solid, rules);
         if let Some(roll) = ended {
             self.velocity_m_s = self.wanted_velocity(steering, view_yaw, rules);
             self.rest_s = if roll.was_stopped() { MELT_S } else { 0. };
         }
         if let Some(direction) = steering.rolls
             && self.rest_s <= 0.
+            && !matches!(self.posture, Posture::Lying(_))
         {
             self.posture = Posture::Rolling(Roll::new(direction, self.facing));
         }
     }
 
-    /// Down at once, up again only where the standing body fits.
-    fn take_posture(&mut self, crouches: bool, solid: &impl Footing, rules: &WalkRules) {
-        let has_to_stay_low =
-            || self.posture != Posture::Standing && !solid.is_clear(self.feet, rules.body());
-        self.posture = if crouches || has_to_stay_low() {
-            Posture::Crouched
-        } else {
-            Posture::Standing
-        };
+    /// Down at once, to lie only where the whole length fits. Up again as far as there is room.
+    fn take_posture(&mut self, steering: Steering, solid: &impl Footing, rules: &WalkRules) {
+        if steering.crawls {
+            let lying = match self.posture {
+                Posture::Lying(lying) => Some(lying),
+                _ => room_to_lie(self.feet, self.facing, solid, rules),
+            };
+            if let Some(lying) = lying {
+                self.posture = Posture::Lying(lying);
+                return;
+            }
+        }
+        let fits = |posture| solid.is_clear(self.feet, rules.body_in(posture));
+        let is_low = self.posture != Posture::Standing;
+        let keeps_low = steering.crouches || steering.crawls;
+        if !keeps_low && (!is_low || fits(Posture::Standing)) {
+            self.posture = Posture::Standing;
+        } else if !matches!(self.posture, Posture::Lying(_)) || fits(Posture::Crouched) {
+            self.posture = Posture::Crouched;
+        }
     }
 
     /// Something that the solid does not know stands in the way of a roll.
@@ -280,6 +313,7 @@ impl Walker {
     fn wanted_velocity(&self, steering: Steering, view_yaw: f32, rules: &WalkRules) -> Vec2 {
         let speed = match self.posture {
             Posture::Crouched => rules.crouch_m_s,
+            Posture::Lying(_) => rules.crawl_m_s,
             _ if steering.runs => rules.run_m_s,
             _ => rules.walk_m_s,
         };
@@ -326,8 +360,14 @@ impl Walker {
         if way == Vec2::ZERO {
             return;
         }
-        let body = rules.body_in(self.posture);
-        let landing = solid.step(self.feet, way, body, rules.limits());
+        let landing = if let Posture::Lying(lying) = &mut self.posture {
+            let (landing, moved) = lying.crawl(self.feet, self.facing, way, solid, rules);
+            *lying = moved;
+            landing
+        } else {
+            let body = rules.body_in(self.posture);
+            solid.step(self.feet, way, body, rules.limits())
+        };
         let delta = landing.feet - self.feet;
         self.feet = landing.feet;
         self.walked_m += rules.scale.real(delta.length());
@@ -340,12 +380,52 @@ impl Walker {
             self.stop_roll();
         }
         if delta.xz() != Vec2::ZERO {
-            let rate = match self.posture {
-                Posture::Rolling(_) => ROLL_TURN_RATE,
-                Posture::Standing | Posture::Crouched => TURN_RATE,
+            self.turn(yaw_of(delta.xz()), solid, rules, seconds);
+        }
+    }
+
+    /// The body of somebody who looks out of its eyes goes with them: at once, but lying it takes its
+    /// time and waits for room.
+    pub(super) fn follow_the_eyes(
+        &mut self,
+        yaw: f32,
+        solid: &impl Footing,
+        rules: &WalkRules,
+        seconds: f32,
+    ) {
+        if matches!(self.posture, Posture::Lying(_)) {
+            self.turn(yaw, solid, rules, seconds);
+        } else {
+            self.facing = yaw;
+        }
+    }
+
+    /// Turns the body on the spot towards `yaw`. Lying it stays as it is where it has no room for that.
+    fn turn(&mut self, yaw: f32, solid: &impl Footing, rules: &WalkRules, seconds: f32) {
+        let rate = match self.posture {
+            Posture::Rolling(_) => ROLL_TURN_RATE,
+            Posture::Standing | Posture::Crouched => TURN_RATE,
+            Posture::Lying(_) => LYING_TURN_RATE,
+        };
+        let limit = rate * counted(seconds);
+        let turn = turn_between(self.facing, yaw).clamp(-limit, limit);
+        let facing = self.facing + turn;
+        if let Posture::Lying(lying) = &mut self.posture {
+            if turn == 0. {
+                return;
+            }
+            let Some(turned) = room_to_lie(self.feet, facing, solid, rules) else {
+                return;
             };
-            let limit = rate * counted(seconds);
-            self.facing += turn_between(self.facing, yaw_of(delta.xz())).clamp(-limit, limit);
+            *lying = turned;
+        }
+        self.facing = facing;
+    }
+
+    pub(super) fn slope(&self, rules: &WalkRules) -> Slope {
+        match self.posture {
+            Posture::Lying(lying) => lying.slope(self.feet, rules),
+            _ => default(),
         }
     }
 }

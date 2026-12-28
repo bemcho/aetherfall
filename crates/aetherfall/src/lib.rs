@@ -123,6 +123,7 @@ pub enum Action {
     HomeTriple,
     WatchStair,
     FootCrouch,
+    FootCrawl,
     FootRollAhead,
     FootRollBack,
     FootRollLeft,
@@ -453,6 +454,13 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
             Binding::Key(KeyCode::KeyC),
         )
         .label("foot_crouch", "Hold to crouch")
+        .action_in(
+            "On foot",
+            "foot_crawl",
+            Action::FootCrawl,
+            Binding::Key(KeyCode::ControlLeft),
+        )
+        .label("foot_crawl", "Hold to crawl")
         .action_in(
             "On foot",
             "foot_roll_ahead",
