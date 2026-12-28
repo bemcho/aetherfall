@@ -966,7 +966,6 @@ mod tests {
                 grab_cursor: false,
             },
             figure: Entity::PLACEHOLDER,
-            sign: Entity::PLACEHOLDER,
             eye: eye::Eye::default(),
             steering: Steering::default(),
             active: false,
