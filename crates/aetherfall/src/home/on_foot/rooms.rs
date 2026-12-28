@@ -9,11 +9,15 @@
 //! - **The rooms** come with the walk and go with it. The gate stays shut until they are there, and
 //!   nobody gets through it.
 //! - **The great hall** has two models: the near one for an eye indoors, the far one for a look
-//!   through the gate from outside.
+//!   through the gate from outside. Its surfaces take as much of the light all round as its file
+//!   of strengths says, every other room a quarter.
+
+use std::collections::BTreeMap;
 
 use bevy::{
     asset::io::{AssetSourceBuilder, file::FileAssetReader},
     camera::visibility::{RenderLayers, VisibilitySystems},
+    ecs::system::SystemParam,
     gltf::{GltfAssetLabel, GltfMaterialName},
     light::NotShadowCaster,
     prelude::*,
@@ -24,6 +28,7 @@ use gt_camera::OrbitCamera;
 use super::{
     OnFoot, OnFootSystems, Square, eye,
     gate::{GATEWAY, Gate},
+    great_hall::HallStrengths,
     house_lamps,
     walker::PeopleScale,
     walking,
@@ -32,7 +37,7 @@ use crate::home::{
     HomeScene, art::gardens::GardenDecoration, driver::HomeLook, preview_light::PreviewSun,
 };
 
-const SOURCE: &str = "house";
+pub(super) const SOURCE: &str = "house";
 const ROOMS: [(&str, Piece); 3] = [
     ("Approach.glb", Piece::Room),
     ("GreatHall-near.glb", Piece::NearHall),
@@ -124,12 +129,23 @@ impl House {
         self.gate.holds_an_eye()
     }
 
+    pub(super) fn eye_is_indoors(&self) -> bool {
+        self.eye_indoors
+    }
+
     #[cfg(test)]
     pub(super) fn ready() -> Self {
         Self {
             furnished: true,
             ..default()
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn open_to_the_square() -> Self {
+        let mut house = Self::ready();
+        house.gate.step(0., 0.1);
+        house
     }
 
     #[cfg(test)]
@@ -245,25 +261,54 @@ fn furnish(
     commands.spawn(model(GATE, Piece::Room, root_m));
 }
 
-/// The sky's light hardly gets into the house.
+/// The share of the light all round that the surfaces of `piece` take, of 255.
+fn share_of_the_light(piece: Piece, strengths: &HallStrengths) -> u8 {
+    match piece {
+        Piece::NearHall | Piece::FarHall => (strengths.hall_takes() * 255.).round() as u8,
+        Piece::Room | Piece::StoneBehindTheGate => SKY_INDOORS,
+    }
+}
+
+/// Lets a material take its share of the light all round, by an occlusion picture for each share.
+#[derive(SystemParam)]
+struct Shading<'w, 's> {
+    materials: ResMut<'w, Assets<StandardMaterial>>,
+    images: ResMut<'w, Assets<Image>>,
+    shades: Local<'s, BTreeMap<u8, Handle<Image>>>,
+}
+
+impl Shading<'_, '_> {
+    fn let_take(&mut self, material: &Handle<StandardMaterial>, share: u8) {
+        let images = &mut self.images;
+        let shade = self
+            .shades
+            .entry(share)
+            .or_insert_with(|| images.add(house_lamps::flat_occlusion(share)))
+            .clone();
+        if let Some(mut material) = self.materials.get_mut(material) {
+            material.occlusion_texture = Some(shade);
+        }
+    }
+}
+
+/// The sky's light hardly gets into the house. The great hall has its own.
 fn dress(
     mut commands: Commands,
     arrived: Query<(Entity, &MeshMaterial3d<StandardMaterial>), Added<Mesh3d>>,
     parents: Query<&ChildOf>,
-    models: Query<(), With<HouseModel>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut images: ResMut<Assets<Image>>,
-    mut dim: Local<Option<Handle<Image>>>,
+    models: Query<&Piece, With<HouseModel>>,
+    strengths: Res<HallStrengths>,
+    mut shading: Shading,
 ) {
     for (surface, MeshMaterial3d(material)) in &arrived {
-        if !belongs_to(surface, &parents, &models) {
+        let Some(&piece) = parents
+            .iter_ancestors(surface)
+            .find_map(|node| models.get(node).ok())
+        else {
             continue;
-        }
+        };
         commands.entity(surface).insert(Pickable::IGNORE);
-        let dim = dim.get_or_insert_with(|| images.add(house_lamps::flat_occlusion(SKY_INDOORS)));
-        if let Some(mut material) = materials.get_mut(material) {
-            material.occlusion_texture = Some(dim.clone());
-        }
+        shading.let_take(material, share_of_the_light(piece, &strengths));
     }
 }
 
@@ -333,7 +378,7 @@ fn way_to_the_gate_m(feet: Vec3, root_m: f32, scale: PeopleScale) -> f32 {
     scale.real(feet.distance(GATEWAY.closest_point(feet)))
 }
 
-fn swing(
+pub(super) fn swing(
     mut house: ResMut<House>,
     walk: Res<OnFoot>,
     look: Res<HomeLook>,
@@ -361,7 +406,7 @@ fn swing(
     }
 }
 
-fn look_in(
+pub(super) fn look_in(
     mut house: ResMut<House>,
     walk: Option<Res<OnFoot>>,
     square: Option<Res<Square>>,
@@ -666,6 +711,47 @@ mod tests {
         app.world_mut().run_system_cached(clear_out).unwrap();
         app.update();
         assert_eq!(seen(&app, stone), Visibility::Inherited);
+    }
+
+    /// Fails if the hall keeps the rooms' share, another room takes the hall's, or a surface
+    /// outside the house is touched.
+    #[test]
+    fn the_hall_takes_its_own_share_of_the_light_and_every_other_room_the_old_one() {
+        let mut app = App::new();
+        app.init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Image>>()
+            .insert_resource(HallStrengths::built_in())
+            .add_systems(Update, dress);
+        let mut surface = |model: Option<Piece>| {
+            let material = app
+                .world_mut()
+                .resource_mut::<Assets<StandardMaterial>>()
+                .add(StandardMaterial::default());
+            let parent = match model {
+                Some(piece) => app.world_mut().spawn((HouseModel, piece)).id(),
+                None => app.world_mut().spawn_empty().id(),
+            };
+            let mesh = MeshMaterial3d(material.clone());
+            app.world_mut()
+                .spawn((Mesh3d::default(), mesh, ChildOf(parent)));
+            material
+        };
+        let [near, far, lobby] =
+            [Piece::NearHall, Piece::FarHall, Piece::Room].map(|piece| surface(Some(piece)));
+        let outside = surface(None);
+        app.update();
+        let share = |material: &Handle<StandardMaterial>| -> Option<u8> {
+            let materials = app.world().resource::<Assets<StandardMaterial>>();
+            let material = materials.get(material).expect("a material of the test");
+            let shade = material.occlusion_texture.as_ref()?;
+            let images = app.world().resource::<Assets<Image>>();
+            let texels = images.get(shade)?.data.as_ref()?;
+            texels.first().copied()
+        };
+        assert_eq!(share(&near), Some(255));
+        assert_eq!(share(&far), Some(255));
+        assert_eq!(share(&lobby), Some(64));
+        assert_eq!(share(&outside), None);
     }
 
     #[test]
