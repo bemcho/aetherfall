@@ -396,7 +396,8 @@ pub(super) fn city_streets(table: &TableLayout, room: &BerthRoom) -> Result<Stre
         ..streets
     };
     let streets = with_places(grid, CITY_NORTH_WEST, climbing, room, &Benches::shipped())?;
-    info!("Home life: ways to {} benches", streets.benches.len());
+    let benches = streets.stops.iter().filter(|stop| stop.is_before_a_bench());
+    info!("Home life: ways to {} benches", benches.count());
     Ok(streets)
 }
 
@@ -432,10 +433,11 @@ fn with_places(
 ) -> Result<Streets, WaysError> {
     let places = places(grid, origin, &streets, room, benches).map_err(WaysError::NoRoomToWait)?;
     streets.stops = places.berths;
-    streets.benches = places.benches;
     if streets.stops.len() < 2 {
         return Err(WaysError::Joins);
     }
+    // After the others, whose numbers stay the same with and without benches.
+    streets.stops.extend(places.benches);
     // A party that waited before a junction would stand in the way of those who walk past.
     streets.halts_at_junctions = false;
     streets.parties_keep_apart = true;
@@ -764,8 +766,18 @@ mod tests {
         with_places(&grid, origin, lanes, &room(), &Benches::shipped()).unwrap()
     }
 
-    fn berths_of(stops: &[Stop]) -> Vec<Berth> {
-        stops.iter().filter_map(|stop| stop.berth).collect()
+    /// The places to wait in, without those before the benches.
+    fn waits_of(streets: &Streets) -> Vec<Berth> {
+        let stops = streets
+            .stops
+            .iter()
+            .filter(|stop| !stop.is_before_a_bench());
+        stops.filter_map(|stop| stop.berth).collect()
+    }
+
+    fn benches_of(streets: &Streets) -> Vec<Berth> {
+        let stops = streets.stops.iter().filter(|stop| stop.is_before_a_bench());
+        stops.filter_map(|stop| stop.berth).collect()
     }
 
     #[test]
@@ -773,9 +785,9 @@ mod tests {
         let streets = ways_with_benches(|_| false);
         let room = room();
         let shipped = Benches::shipped();
-        let benches = berths_of(&streets.benches);
+        let benches = benches_of(&streets);
         assert_eq!(benches.len(), shipped.all.len());
-        let waiting = berths_of(&streets.stops);
+        let waiting = waits_of(&streets);
         let waiting = waiting.iter().map(|one| (*one, room.reach_of_m(one.size)));
         let everybody: Vec<(Berth, f32)> = benches
             .iter()
@@ -809,7 +821,7 @@ mod tests {
         };
         let corners = (0..streets.nodes.len()).filter(|&node| lanes_at(node) > 1);
         let corners: Vec<Point> = corners.map(|node| streets.nodes[node]).collect();
-        for bench in berths_of(&streets.benches) {
+        for bench in benches_of(&streets) {
             for &corner in &corners {
                 let off_m = distance(bench.turn, corner);
                 assert!(off_m > HALF_WIDTH_M * 2.0, "{bench:?} at {corner:?}");
@@ -856,7 +868,7 @@ mod tests {
         let shipped = Benches::shipped();
         let first = shipped.stand_at(shipped.all[0]);
         let ways = ways_with_benches(|_| false);
-        let ways = berths_of(&ways.benches);
+        let ways = benches_of(&ways);
         let way = ways.iter().find(|bench| bench.at == first).expect("a way");
         // Past the lane's edge, and too far from the bench to lie under those who stand there.
         let past_the_edge = (HALF_WIDTH_M + 2.0) / distance(way.turn, way.at);
@@ -866,7 +878,7 @@ mod tests {
 
         let streets = ways_with_benches(|cell| cell == hole);
 
-        let benches = berths_of(&streets.benches);
+        let benches = benches_of(&streets);
         assert_eq!(benches.len(), shipped.all.len() - 1);
         assert!(benches.iter().all(|bench| bench.at != first));
     }
@@ -879,7 +891,7 @@ mod tests {
 
         let streets = ways_with_benches(|cell| cell == under_it);
 
-        let benches = berths_of(&streets.benches);
+        let benches = benches_of(&streets);
         assert_eq!(benches.len(), shipped.all.len() - 1);
         assert!(benches.iter().all(|bench| bench.at != at));
     }
@@ -901,9 +913,9 @@ mod tests {
 
         let streets = with_places(&grid, origin, lanes, &room(), &benches).unwrap();
 
-        assert!(streets.benches.is_empty());
+        assert!(benches_of(&streets).is_empty());
         let without = city_ways(is_missing).unwrap();
-        assert_eq!(berths_of(&streets.stops), berths_of(&without.stops));
+        assert_eq!(waits_of(&streets), waits_of(&without));
     }
 
     #[test]

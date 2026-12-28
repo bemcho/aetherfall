@@ -250,10 +250,10 @@ fn way_in(berth: Berth) -> [Point; 2] {
     [berth.turn, berth.at]
 }
 
-fn stop(node: usize, berth: Berth) -> Stop {
+fn stop(node: usize, kind: StopKind, berth: Berth) -> Stop {
     Stop {
         node,
-        kind: StopKind::StreetEnd,
+        kind,
         berth: Some(berth),
     }
 }
@@ -267,7 +267,7 @@ impl Taken<'_> {
         };
         if self.is_free(&spot) && self.carries(berth) && self.is_level_within(berth, spot.reach_m) {
             self.spots.push(spot);
-            self.stops.push(stop(node, berth));
+            self.stops.push(stop(node, StopKind::StreetEnd, berth));
         }
     }
 
@@ -295,7 +295,7 @@ impl Taken<'_> {
             return Err(BenchRefusal::NotLevel);
         }
         self.spots.push(spot);
-        Ok(stop(node, berth))
+        Ok(stop(node, StopKind::Bench(benches.seat_of(bench)), berth))
     }
 
     /// The shortest way in to a bench's place `at`, with the node it is reached from. People turn

@@ -14,8 +14,9 @@ use super::{
     super::{Berth, BerthSize, Point, Stop, Streets, distance},
     CITY_NORTH_WEST, CITY_RUNS,
     benches::Benches,
-    berths, city_streets, proven_ways, stair,
+    berths, city_streets, proven_lanes, proven_ways, stair,
     tests::square_map,
+    with_places,
 };
 use crate::home::{
     city_scale::CityScale,
@@ -75,6 +76,11 @@ struct Walk {
     longest_stay_s: f32,
     /// The trips that ended on the great stair, by party and arrival time.
     trips_to_the_stair: BTreeSet<(usize, u32)>,
+    /// The visits to benches: by bench and arrival time, how many sat there.
+    visits: BTreeMap<([u32; 2], u32), usize>,
+    /// Summed over the steps: parties on a bench.
+    parties_sitting: usize,
+    longest_visit_s: f32,
 }
 
 impl Walk {
@@ -98,6 +104,9 @@ impl Walk {
             nearest_strangers_m: f32::INFINITY,
             longest_stay_s: 0.0,
             trips_to_the_stair: BTreeSet::new(),
+            visits: BTreeMap::new(),
+            parties_sitting: 0,
+            longest_visit_s: 0.0,
         };
         let mut sizes = BTreeMap::new();
         for walker in &walkers {
@@ -133,6 +142,7 @@ impl Walk {
             walk.compare_companions(&life, &walkers, &now, clock_s);
             walk.watch_the_places(&life, &walkers, &now, &sizes);
             walk.time_the_stays(&now, &mut spots, clock_s);
+            walk.count_who_sits(&life, &walkers, &now, &sizes);
             before = now;
         }
         walk
@@ -181,9 +191,59 @@ impl Walk {
         }
     }
 
+    fn count_who_sits(
+        &mut self,
+        life: &StreetLife,
+        walkers: &[Walker],
+        now: &[Moment],
+        sizes: &BTreeMap<usize, usize>,
+    ) {
+        let mut sitting = BTreeSet::new();
+        for (walker, moment) in walkers.iter().zip(now) {
+            if moment.state.activity != Activity::Sit {
+                continue;
+            }
+            let party = life.party_of(walker.id);
+            sitting.insert(party);
+            let berth = life.destination_of(walker.id).berth;
+            let bench = berth.expect("a bench has a place").at.map(f32::to_bits);
+            let started_s = moment.state.started_s;
+            self.visits
+                .insert((bench, started_s.to_bits()), sizes[&party]);
+            let lasts_s = moment.state.ends_s - started_s;
+            self.longest_visit_s = self.longest_visit_s.max(lasts_s);
+        }
+        self.parties_sitting += sitting.len();
+    }
+
+    /// How many visits each bench had, and how many of them were by two.
+    fn say_the_visits(&self, place: &str) {
+        let mut benches: BTreeMap<[u32; 2], [usize; 2]> = BTreeMap::new();
+        for (&(bench, _), &people) in &self.visits {
+            let [all, by_two] = benches.entry(bench).or_default();
+            *all += 1;
+            *by_two += usize::from(people == 2);
+        }
+        let benches: Vec<String> = benches
+            .iter()
+            .map(|(bench, [all, by_two])| {
+                format!("{:?}: {all}, {by_two} by two", bench.map(f32::from_bits))
+            })
+            .collect();
+        say(&format!(
+            "{place}: on average {:.1} parties sit, {} visits in all, the longest {:.0} s; {}",
+            self.parties_sitting as f32 / (f32::from(STEPS) + 1.0),
+            self.visits.len(),
+            self.longest_visit_s,
+            benches.join("; "),
+        ));
+    }
+
+    /// The stays on the feet: who sits is timed by their visit.
     fn time_the_stays(&mut self, now: &[Moment], spots: &mut [(Point, f32)], clock_s: f32) {
         for (moment, (spot, since_s)) in now.iter().zip(spots) {
-            if distance(*spot, moment.at) > ROUNDING_M {
+            let sits = moment.state.activity == Activity::Sit;
+            if sits || distance(*spot, moment.at) > ROUNDING_M {
                 (*spot, *since_s) = (moment.at, clock_s);
             }
             self.longest_stay_s = self.longest_stay_s.max(clock_s - *since_s);
@@ -277,10 +337,9 @@ impl Walk {
             "{} faults, first {first:#?}; {summary}",
             self.faults.len()
         );
-        assert!(
-            mean(self.parties_on_way) * 2.0 >= self.parties as f32,
-            "{summary}"
-        );
+        // Who sits on a bench is not idle either.
+        let busy = self.parties_on_way + self.parties_sitting;
+        assert!(mean(busy) * 2.0 >= self.parties as f32, "{summary}");
         assert!(!self.trips_to_the_stair.is_empty(), "{summary}");
         assert!(self.longest_stay_s <= LONGEST_STAY_S, "{summary}");
     }
@@ -348,6 +407,15 @@ fn the_residents_keep_their_rules_for_ten_minutes_in_the_installed_city() {
     Walk::of(life, grid).assert_kept_the_rules("installed city");
 }
 
+/// The places to wait in and those before the benches.
+fn places_of(streets: &Streets) -> [Vec<Berth>; 2] {
+    let (benches, waits): (Vec<&Stop>, Vec<&Stop>) = streets
+        .stops
+        .iter()
+        .partition(|stop| stop.is_before_a_bench());
+    [waits, benches].map(|stops| stops.iter().filter_map(|stop| stop.berth).collect())
+}
+
 #[test]
 fn every_place_in_the_installed_city_is_level_on_the_drawn_stair() {
     let Some((table, streets)) = installed_ways() else {
@@ -355,11 +423,14 @@ fn every_place_in_the_installed_city_is_level_on_the_drawn_stair() {
     };
     let grid = table.street_grid.as_ref().expect("a city has a walk map");
     let room = ResidentRules::shipped().berth;
-    let waits = streets.stops.iter().filter_map(|stop| stop.berth);
-    let waits = waits.map(|place| (place, room.reach_of_m(place.size)));
+    let [waits, benches] = places_of(&streets);
+    let waits = waits
+        .into_iter()
+        .map(|place| (place, room.reach_of_m(place.size)));
     // Two stand before a bench, who reach less far than a party that waits.
-    let benches = streets.benches.iter().filter_map(|stop| stop.berth);
-    let benches = benches.map(|place| (place, Benches::shipped().side_m));
+    let benches = benches
+        .into_iter()
+        .map(|place| (place, Benches::shipped().side_m));
     let places: Vec<(Berth, f32)> = waits.chain(benches).collect();
     for &(place, reach_m) in &places {
         let differs_cm = berths::level_cm(grid, &streets, place.at, reach_m);
@@ -373,6 +444,45 @@ fn every_place_in_the_installed_city_is_level_on_the_drawn_stair() {
         "installed city: {} places, all level",
         places.len()
     ));
+}
+
+fn with_visits(visits_pm: u16) -> ResidentRules {
+    let mut residents = ResidentRules::shipped();
+    residents.benches.visits_pm = visits_pm;
+    residents
+}
+
+#[test]
+fn people_sit_on_the_benches_of_a_flat_map_and_keep_their_rules() {
+    let table = builtin_table();
+    let (grid, origin) = square_map(|_| false);
+    let residents = with_visits(100);
+    let lanes = proven_lanes(&grid, origin, &CITY_RUNS).unwrap();
+    let streets = with_places(&grid, origin, lanes, &residents.berth, &Benches::shipped()).unwrap();
+    let life = StreetLife::on(&table, streets, &residents).expect("room for every party");
+    let walk = Walk::of(life, &grid);
+    walk.say_the_visits("flat map");
+    walk.assert_kept_the_rules("flat map");
+    assert!(walk.visits.values().any(|&people| people == 1));
+    assert!(walk.visits.values().any(|&people| people == 2));
+}
+
+/// How lively the square is with so many visits, for the choice of `visits_pm`.
+#[test]
+fn people_sit_on_the_benches_of_the_installed_city_and_keep_their_rules() {
+    for visits_pm in [50, 100, 150] {
+        let Some((table, streets)) = installed_ways() else {
+            return;
+        };
+        let life = StreetLife::on(&table, streets, &with_visits(visits_pm))
+            .unwrap_or_else(|error| panic!("{error}"));
+        let grid = table.street_grid.as_ref().expect("a city has a walk map");
+        let walk = Walk::of(life, grid);
+        let place = format!("installed city, visits {visits_pm}");
+        walk.say_the_visits(&place);
+        walk.assert_kept_the_rules(&place);
+        assert!(!walk.visits.is_empty(), "nobody sat down");
+    }
 }
 
 /// How many places of `before` have none of their own within a real metre in `after`.
@@ -409,18 +519,21 @@ fn the_benches_of_the_installed_city_leave_the_parties_places_enough() {
         &Benches::none(),
     )
     .unwrap_or_else(|at| panic!("no room to wait at {at:?}"));
-    let places =
-        |stops: &[Stop]| -> Vec<Berth> { stops.iter().filter_map(|stop| stop.berth).collect() };
-    let [before, after] = [&without.berths, &streets.stops].map(|stops| places(stops.as_slice()));
+    let before: Vec<Berth> = without
+        .berths
+        .iter()
+        .filter_map(|stop| stop.berth)
+        .collect();
+    let [after, benches] = places_of(&streets);
     say(&format!(
         "installed city: {} benches; {} places to wait, {} without the benches; {} of those have \
-         none within a metre now; nobody goes to a bench yet",
-        streets.benches.len(),
+         none within a metre now",
+        benches.len(),
         after.len(),
         before.len(),
         gone_from(&before, &after),
     ));
-    assert_eq!(streets.benches.len(), Benches::shipped().all.len());
+    assert_eq!(benches.len(), Benches::shipped().all.len());
     let life = StreetLife::on(&table, streets, &ResidentRules::shipped())
         .unwrap_or_else(|error| panic!("{error}"));
     let walkers = life.walkers();

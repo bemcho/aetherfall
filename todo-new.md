@@ -271,6 +271,21 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
   Settings. Then the hint names a key that no longer opens the menu. Show the bound key.
   Found in the review of `task/f3-esc-hints`.
 
+### People step aside and sit on benches, follow-up (agent2, 28/12/2026)
+
+- [ ] **[agent2]** **No test says that a neighbour is not asked to step into the player** (`home/walkers/gives_way.rs`,
+  `ask_who_walks`). Case: A walks at 0 and B at 1.0 m, people stand at (0, 3.3) and (-0.8, 3.3), the player at
+  (1.7, 3.3): B keeps an aim of 0. Found in review 3 of `task/people-give-way`. Do it with step 3, the player's body
+  stops at people. S.
+- [ ] **[agent2]** **The look ahead builds the same ways twice** (`home/walkers/gives_way.rs`). `is_in_the_way` builds the
+  asker's ways anew for every other party, and `best_way_past` runs once for everybody and once for who stands. Build
+  the ways once and keep the two kinds of strangers apart in one pass. No behaviour changes. Same review, with step 3. S.
+- [ ] **[agent2]** **The figures sit on the benches** (step 3). The timetable knows the visits (`home/life/bench.rs`), and
+  `benches.visits_pm` in `data/home/residents.ron` is 0 until `walkers/actors.rs` plays the clips for `TurnsToSit`,
+  `SitsDown`, `Sits` and `GetsUp`. Whoever comes along a bench turns a quarter, not a half. Then set the share. M.
+- [ ] **[agent2]** **Families on the benches.** A party with a child or a dog passes every bench. A grown person could sit
+  while the child stands or plays beside them; an own piece after step 3. M.
+
 ### Time buttons, follow-up (23/12/2026)
 
 - [ ] `clock.fast_locked` in `data/home/text.ron` is not listed in `HUD_LINES` (`home/text.rs`), so a

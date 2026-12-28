@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use bevy::math::Vec2;
 
 use super::{
+    tests_bench::life_with_many_visits,
     tests_steps::{city_table, life_in},
     *,
 };
@@ -39,8 +40,13 @@ struct Scene {
 
 impl Scene {
     fn of_the_city() -> Option<Self> {
+        Self::with(life_in)
+    }
+
+    /// The city's people as `live` makes them.
+    fn with(live: impl Fn(&TableLayout) -> (StreetLife, ResidentRules)) -> Option<Self> {
         let table = city_table()?;
-        let (life, residents) = life_in(&table);
+        let (life, residents) = live(&table);
         Some(Self {
             shown_parties: life.parties_among(u16::MAX).collect(),
             table,
@@ -262,6 +268,93 @@ fn a_player_who_follows_somebody_slowly_does_not_drive_them_aside() {
             bits(&scene.shown()[id..=id]),
             bits(&scene.planned()[id..=id])
         );
+    }
+}
+
+/// Somebody who comes to a bench after `after_s`, and when they begin to turn round there. The
+/// timetable is the same on every visit, so a life of its own tells.
+fn next_to_a_bench(after_s: f32) -> Option<(WalkerId, f32)> {
+    let (mut life, _) = life_with_many_visits(&city_table()?);
+    let ids: Vec<WalkerId> = life.walkers().map(|walker| walker.id).collect();
+    let pictures = (after_s * f32::from(PICTURES_HZ)) as u32..600 * u32::from(PICTURES_HZ);
+    let found = pictures.into_iter().find_map(|picture| {
+        let clock_s = picture as f32 * PICTURE_S;
+        life.advance(clock_s);
+        let turns = |&id: &WalkerId| {
+            let gait = life.moment(id, clock_s).state.gait;
+            matches!(gait, Gait::TurnsToSit { done, .. } if done < 0.1)
+        };
+        ids.iter().copied().find(turns).map(|id| (id, clock_s))
+    });
+    Some(found.expect("somebody comes to a bench within ten minutes"))
+}
+
+fn is_seated(moment: &Moment) -> bool {
+    use Gait::{GetsUp, Sits, SitsDown, TurnsToSit};
+    matches!(
+        moment.state.gait,
+        TurnsToSit { .. } | SitsDown { .. } | Sits { .. } | GetsUp { .. }
+    )
+}
+
+#[test]
+fn who_comes_to_a_bench_with_the_player_before_it_stays_up_until_they_walk_on() {
+    let Some((sitter, turns_at_s)) = next_to_a_bench(10.0) else {
+        return;
+    };
+    let mut scene = Scene::with(life_with_many_visits).expect("the city is there");
+    let id = usize::from(sitter.0);
+    while scene.clock_s < turns_at_s - 4.0 {
+        scene.picture(None);
+    }
+    let seat = scene.life.before_its_bench(sitter).expect("on the way");
+    let player = scene.player_at(seat, Vec2::ZERO);
+    let leaves = |scene: &Scene| scene.life.before_its_bench(sitter) != Some(seat);
+    let fastest_m = 1.5 * scene.residents.fastest_pace_m_s() * PICTURE_S;
+    let mut before = scene.shown()[id];
+    let mut stood_at = None;
+    // The player goes away after a while. That does not make them sit down.
+    while !leaves(&scene) {
+        let is_there = scene.clock_s < turns_at_s + 20.0;
+        scene.picture(player.filter(|_| is_there));
+        let (planned, shown) = (scene.planned()[id], scene.shown()[id]);
+        assert!(!is_seated(&shown), "{shown:?} at {}", scene.clock_s);
+        assert_ne!(shown.state.activity, Activity::Sit);
+        let moved_m = distance(before.at, shown.at);
+        assert!(moved_m <= fastest_m, "jumps {moved_m} m");
+        if is_seated(&planned) {
+            let first = *stood_at.get_or_insert(shown.at);
+            assert!(distance(first, shown.at) < 1e-3, "{shown:?} moved");
+            assert_eq!(shown.facing, planned.facing);
+        }
+        before = shown;
+    }
+    assert!(stood_at.is_some(), "they never came to the bench");
+    // Once they are on their way they go back to it.
+    for _ in 0..300 * u32::from(PICTURES_HZ) {
+        scene.picture(None);
+    }
+    assert_eq!(bits(&scene.shown()), bits(&scene.planned()));
+}
+
+#[test]
+fn who_sits_stays_seated_as_the_player_comes_up_to_them() {
+    let Some((sitter, turns_at_s)) = next_to_a_bench(10.0) else {
+        return;
+    };
+    let mut scene = Scene::with(life_with_many_visits).expect("the city is there");
+    let id = usize::from(sitter.0);
+    while scene.clock_s < turns_at_s + 12.0 {
+        scene.picture(None);
+    }
+    let there = scene.shown()[id];
+    assert!(matches!(there.state.gait, Gait::Sits { .. }), "{there:?}");
+    let player = scene.player_at(there.at, Vec2::ZERO);
+    for _ in 0..10 * PICTURES_HZ {
+        scene.picture(player);
+        let (planned, shown) = (scene.planned()[id], scene.shown()[id]);
+        assert_eq!(shown, planned);
+        assert!(is_seated(&shown), "{shown:?}");
     }
 }
 

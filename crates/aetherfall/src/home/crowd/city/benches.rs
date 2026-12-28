@@ -5,7 +5,7 @@ use std::fmt;
 
 use serde::Deserialize;
 
-use super::super::Point;
+use super::super::{BenchSeat, Point};
 use crate::home::city_scale::CityScale;
 
 const BENCHES_RON: &str = include_str!("../../../../../../data/home/benches.ron");
@@ -19,6 +19,13 @@ pub(super) struct Bench {
     pub at: Point,
     /// The way a seated person looks, one long.
     pub looks: Point,
+}
+
+impl Bench {
+    /// The point `ahead_m` before its middle.
+    fn before(self, ahead_m: f32) -> Point {
+        [0, 1].map(|axis| self.at[axis] + self.looks[axis] * ahead_m)
+    }
 }
 
 /// The benches and the room before one, in the units of the map once they are `in_city`.
@@ -105,8 +112,14 @@ impl Benches {
 
     /// The middle between the two who stand before `bench`.
     pub fn stand_at(&self, bench: Bench) -> Point {
-        let before_m = self.front_edge_m + self.stands_m;
-        [0, 1].map(|axis| bench.at[axis] + bench.looks[axis] * before_m)
+        bench.before(self.front_edge_m + self.stands_m)
+    }
+
+    pub fn seat_of(&self, bench: Bench) -> BenchSeat {
+        BenchSeat {
+            edge: bench.before(self.front_edge_m),
+            looks: bench.looks,
+        }
     }
 }
 

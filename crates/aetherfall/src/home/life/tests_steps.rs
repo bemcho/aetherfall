@@ -375,9 +375,17 @@ pub(super) fn city_table() -> Option<TableLayout> {
 /// The residents as shipped in the city of `table`.
 pub(super) fn life_in(table: &TableLayout) -> (StreetLife, ResidentRules) {
     let residents = ResidentRules::shipped();
-    let streets = walking_ways(table, &residents.berth).unwrap_or_else(|error| panic!("{error}"));
-    let life = StreetLife::on(table, streets, &residents).unwrap_or_else(|error| panic!("{error}"));
-    (life, residents)
+    (life_of(table, &residents), residents)
+}
+
+/// `residents` in the city of `table`.
+pub(super) fn life_of(table: &TableLayout, residents: &ResidentRules) -> StreetLife {
+    StreetLife::on(table, ways_of(table, residents), residents)
+        .unwrap_or_else(|error| panic!("{error}"))
+}
+
+pub(super) fn ways_of(table: &TableLayout, residents: &ResidentRules) -> Streets {
+    walking_ways(table, &residents.berth).unwrap_or_else(|error| panic!("{error}"))
 }
 
 fn city_life() -> Option<(StreetLife, ResidentRules)> {
