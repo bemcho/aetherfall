@@ -163,6 +163,8 @@ mod tests {
         for (profile, preset, expected) in [
             (StartupGraphics::Minimum, "Auto", 1024),
             (StartupGraphics::Compact, "Auto", 2048),
+            (StartupGraphics::Balanced, "Auto", 2048),
+            (StartupGraphics::High, "Auto", 4096),
             (StartupGraphics::Full, "Auto", 4096),
             (StartupGraphics::Minimum, "High", 4096),
             (StartupGraphics::Compact, "Low", 1024),

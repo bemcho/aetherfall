@@ -751,7 +751,7 @@ fn time_the_retry(
 /// Whether a noted mesh still wears plain what the stone material is to replace, so that Home's
 /// cover waits for it: a marked material's border, and while the stone is on a stone map. A shader
 /// given up on notes no mesh.
-pub(in crate::home) fn border_pending(world: &World) -> bool {
+pub(in crate::home) fn stone_pending(world: &World) -> bool {
     world.get_resource::<Arrivals>().is_some_and(|arrivals| {
         still_plain(world, &arrivals.0, |source, name| {
             border::is_marked(source, name) || is_to_wear_stone(world, source, name)
@@ -1648,11 +1648,11 @@ mod tests {
         let steps = source(&mut app, STEP_STONES);
         mesh(&mut app, &steps);
         app.update();
-        assert!(border_pending(app.world()), "while the shader loads");
+        assert!(stone_pending(app.world()), "while the shader loads");
 
         app.world_mut().remove_resource::<StoneShader>();
         app.update();
-        assert!(!border_pending(app.world()));
+        assert!(!stone_pending(app.world()));
     }
 
     #[test]
@@ -1697,17 +1697,17 @@ mod tests {
         let garden = source(&mut app, "modules/maps/garden-colour.ktx2");
         mesh(&mut app, &garden);
         app.update();
-        assert!(!border_pending(app.world()), "no stone to wait for");
+        assert!(!stone_pending(app.world()), "no stone to wait for");
 
         let ashlar = source(&mut app, ASHLAR);
         let wall = mesh(&mut app, &ashlar);
         app.update();
-        assert!(border_pending(app.world()), "while the shader loads");
+        assert!(stone_pending(app.world()), "while the shader loads");
 
         app.world_mut().remove_resource::<StoneShader>();
         app.update();
         assert!(stone_of(&app, wall).is_some());
-        assert!(!border_pending(app.world()));
+        assert!(!stone_pending(app.world()));
     }
 
     #[test]

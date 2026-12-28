@@ -57,7 +57,7 @@
         row: Preset,
         about: "Sets how sharp the sun's shadows may be, and nothing else. Home always draws them that sharp; a battle may draw them coarser to run smoothly. No effect in Home while Sun shadows and Golden light in Home are both off.",
         choices: [
-            ("Auto", "Allows the sharpest shadows, the same as High."),
+            ("Auto", "Uses the shadow size for the active GPU preset."),
             ("Low", "The coarsest shadows, and the least work for the graphics card."),
             ("Reduced", "Allows sharper shadows than Low."),
             ("Balanced", "The same limit as Reduced."),
@@ -80,6 +80,18 @@
         choices: [
             ("smaa", "Smooths each picture by itself. It is steady and fairly sharp."),
             ("taa", "Blends several pictures, so edges crawl less in motion. It is softer, can leave faint trails, and far stairs can flicker."),
+        ],
+    ),
+    (
+        row: Game("gfx_memory"),
+        about: "Apply and restart to load new textures and defaults. The active preset in parentheses can be lower when memory is limited. Saved Gardens, Clouds and shadow settings take priority.",
+        choices: [
+            ("auto", "Choose at startup using the graphics memory available to the game."),
+            ("4", "Small textures, Low gardens, clouds off and coarse shadows."),
+            ("6", "Textures up to 1024 pixels, High gardens and High clouds."),
+            ("8", "Textures up to 2048 pixels, High gardens and Ultra clouds."),
+            ("12", "City textures up to 4096 pixels, garden textures up to 2048, Ultra gardens and Ultra clouds."),
+            ("16", "Original textures, Ultra gardens, Ultra clouds and the sharpest shadows."),
         ],
     ),
     (
@@ -120,7 +132,7 @@
     ),
     (
         row: Game("clouds"),
-        about: "Extra clouds and mist below, around and over the city in Home. Ultra is the default, Off on a graphics card with under 5 GB.",
+        about: "Extra clouds and mist around the city in Home. The GPU preset starts them at Off for 4 GB, High for 6 GB and Ultra for 8 GB or more.",
         choices: [
             ("off", "No extra clouds: the sky is as usual."),
             ("low", "Rougher clouds, less work for the graphics card."),
@@ -130,7 +142,7 @@
     ),
     (
         row: Game("gardens"),
-        about: "Extra trees, bushes and flowers around the city in Home. They need the garden files; without them the city keeps its usual trees. Ultra is the default.",
+        about: "Extra trees, bushes and flowers around the city in Home. With the garden files installed, the GPU preset starts them at Low for 4 GB, High for 6 or 8 GB and Ultra for 12 GB or more.",
         choices: [
             ("off", "Only the city's usual trees."),
             ("low", "Simpler plants that stand still and drop out of sight sooner."),

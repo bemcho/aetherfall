@@ -140,6 +140,7 @@ use crate::{
         table_light_consumers,
         text::HomeText,
     },
+    settings_help::OpeningLines,
 };
 
 /// The Settings row's key: `game.gardens` in the settings file.
@@ -183,7 +184,7 @@ impl GardenChoice {
         match graphics {
             StartupGraphics::Minimum => Self::Low,
             StartupGraphics::Compact | StartupGraphics::Balanced => Self::High,
-            StartupGraphics::Full => Self::DEFAULT,
+            StartupGraphics::High | StartupGraphics::Full => Self::DEFAULT,
         }
     }
 
@@ -473,22 +474,32 @@ fn add_planting(app: &mut App, playtest: bool) {
 
 /// Registers the Game tab's Gardens row in its place.
 fn add_gardens_setting(app: &mut App) {
-    app.init_resource::<StartupGraphics>().add_systems(
-        Startup,
-        register_gardens_setting
-            .in_set(GameTabRow::Gardens)
-            .run_if(resource_exists::<GameRows>)
-            .run_if(resource_exists::<HomeText>),
-    );
+    app.init_resource::<StartupGraphics>()
+        .init_resource::<OpeningLines>()
+        .add_systems(
+            Startup,
+            register_gardens_setting
+                .in_set(GameTabRow::Gardens)
+                .run_if(resource_exists::<GameRows>)
+                .run_if(resource_exists::<HomeText>),
+        );
 }
 
 fn register_gardens_setting(
     text: Res<HomeText>,
     graphics: Res<StartupGraphics>,
     mut rows: ResMut<GameRows>,
+    mut tips: ResMut<OpeningLines>,
 ) {
     rows.register_game_row(gardens_row(&text, GardenChoice::unchosen(*graphics)))
         .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
+    if *graphics <= StartupGraphics::Compact {
+        tips.set(
+            GARDENS_SETTING,
+            GardenChoice::Ultra.word(),
+            Some(text.line("gardens.ultra_memory")),
+        );
+    }
 }
 
 /// Mark the same default the renderer will use when the player has made no choice.

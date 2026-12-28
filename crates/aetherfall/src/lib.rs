@@ -179,7 +179,6 @@ impl Plugin for AetherfallPlugin {
             ))
             .add_systems(Update, apply_preset.before(GovernorSystems))
             .add_systems(Update, log_display_settings);
-        graphics::add_startup_graphics(app);
         shadow_size::add_governor(app, args.clone());
         add_game(app, flags, game);
     }
@@ -268,6 +267,7 @@ pub(crate) fn deck_rects(game: &Match) -> DeckRects {
 }
 
 pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
+    graphics::add_startup_graphics(app);
     let decks = deck_rects(&game);
     let no_edge_pan = flags.no_edge_pan;
     capture::add_capture(app);

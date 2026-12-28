@@ -12,8 +12,8 @@
 //! - **When.** In Home only, on the one active perspective camera, while [`PassRequest`] asks:
 //!   for the clouds while the sky shows (F6 hides both) and the Settings row "Clouds" is Low, High
 //!   or Ultra, for the workshop steam while its own row is on and the city shows. The steam's row
-//!   is High by default. A new player's Clouds is Ultra (owner, 23/12/2026: "yes ultra
-//!   default"), or Off, today's sky, on the minimum graphics profile ([`StartupGraphics`]). A
+//!   is High by default. A new player's Clouds follow [`StartupGraphics`]. They are Off on
+//!   the 4 GB preset, High at 6 GB and Ultra at 8 GB or more. A
 //!   stored choice is never changed. With Low or High the days are brighter than with Off. Leaving
 //!   Home takes the pass off.
 //! - **Ultra** draws one sea of clouds in place of all those layers (`sea.rs`,
@@ -263,7 +263,7 @@ impl fmt::Display for UnknownClouds {
 impl std::error::Error for UnknownClouds {}
 
 impl CloudQuality {
-    /// The owner's decision (23/12/2026, "yes ultra default"): a new player starts with Ultra.
+    /// Full weather where the graphics budget allows.
     const DEFAULT: Self = Self::Ultra;
 
     /// The quality a stored `game.clouds` value names; without one it is `unchosen`.
@@ -317,6 +317,7 @@ impl StartupGraphics {
     fn unchosen_clouds(self) -> CloudQuality {
         match self {
             Self::Minimum => CloudQuality::Off,
+            Self::Compact => CloudQuality::High,
             _ => CloudQuality::DEFAULT,
         }
     }
@@ -3239,8 +3240,9 @@ mod tests {
     fn only_the_minimum_profile_starts_with_todays_sky() {
         for (profile, unchosen) in [
             (StartupGraphics::Minimum, CloudQuality::Off),
-            (StartupGraphics::Compact, CloudQuality::Ultra),
+            (StartupGraphics::Compact, CloudQuality::High),
             (StartupGraphics::Balanced, CloudQuality::Ultra),
+            (StartupGraphics::High, CloudQuality::Ultra),
             (StartupGraphics::Full, CloudQuality::Ultra),
         ] {
             assert_eq!(profile.unchosen_clouds(), unchosen, "{profile:?}");

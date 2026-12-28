@@ -873,7 +873,7 @@ def check_new_player():
     require_fitted_gardens(NEW_PLAYER, 1)
     log = log_of(NEW_PLAYER)
     profile = re.search(r"Startup graphics: .* profile=(\w+) ", log)
-    choices = {"Minimum": "low", "Compact": "high", "Balanced": "high", "Full": "ultra"}
+    choices = {"Minimum": "low", "Compact": "high", "Balanced": "high", "High": "ultra", "Full": "ultra"}
     if not profile or profile[1] not in choices:
         fail(f"run {NEW_PLAYER} did not identify its startup graphics profile")
     default = choices[profile[1]]
