@@ -236,8 +236,8 @@ fn baked_with(test: &str, faces: &[Face], sizes: Sizes) -> Scratch {
         .collect();
     let index = json!({
         "format": "AFCELL01", "register_sha256": register(), "flow_sha256": "",
-        "cell_units": sizes.cell, "border_units": sizes.border, "rim_triangles": 0,
-        "cells": entries,
+        "cell_units": sizes.cell, "border_units": sizes.border, "steps_per_unit": 128,
+        "rim_triangles": 0, "cells": entries,
     });
     fs::write(scratch.0.join(INDEX_NAME), index.to_string()).unwrap();
     scratch
@@ -840,6 +840,21 @@ fn an_index_that_leads_out_of_its_folder_is_refused() {
         assert!(
             matches!(refused, Some(GroundError::OutsideFolder)),
             "{file}: {refused:?}"
+        );
+    }
+}
+
+#[test]
+fn a_city_whose_index_names_no_common_grid_is_refused() {
+    let other = refused_index("other-grid", |index| index["steps_per_unit"] = json!(64));
+    let none = refused_index("no-grid", |index| {
+        index.as_object_mut().unwrap().remove("steps_per_unit");
+    });
+
+    for refused in [other, none] {
+        assert!(
+            matches!(refused, Some(GroundError::OffTheGrid)),
+            "{refused:?}"
         );
     }
 }

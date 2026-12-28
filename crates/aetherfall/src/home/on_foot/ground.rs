@@ -27,7 +27,8 @@ const MAX_INDEX_BYTES: u64 = 4 << 20;
 /// The bound of `tools/check_walk_tiles.py`.
 const MAX_CELL_BYTES: u64 = 64 << 20;
 /// One grid for all cells: a cell on a grid of its own would hold a body fast at its border.
-const GRID_STEP: f32 = 1.0 / 128.0;
+const STEPS_PER_UNIT: f32 = 128.0;
+const GRID_STEP: f32 = 1.0 / STEPS_PER_UNIT;
 /// A corner is three 16-bit numbers.
 const CORNER_BYTES: usize = 6;
 /// A cell with more corners names them with 32 bits.
@@ -134,6 +135,9 @@ impl Ground {
         }
         if index.register_sha256 != register {
             return Err(GroundError::WrongCity);
+        }
+        if index.steps_per_unit != Some(STEPS_PER_UNIT) {
+            return Err(GroundError::OffTheGrid);
         }
         let is_length = |units: f32| units.is_finite() && units > 0.0;
         if !(is_length(index.cell_units) && is_length(index.border_units)) {
@@ -358,6 +362,8 @@ struct IndexFile {
     register_sha256: String,
     cell_units: f32,
     border_units: f32,
+    /// Cells made before there was one common grid do not name it.
+    steps_per_unit: Option<f32>,
     cells: Vec<IndexEntry>,
 }
 
@@ -588,7 +594,7 @@ impl fmt::Display for GroundError {
             Self::WrongSum => f.write_str("A walking cell was changed after it was made."),
             Self::WrongPlace => f.write_str("A walking cell belongs to another place."),
             Self::DamagedCell => f.write_str("A walking cell is damaged."),
-            Self::OffTheGrid => f.write_str("A walking cell does not fit the cells beside it."),
+            Self::OffTheGrid => f.write_str("The walking cells do not fit together."),
             Self::CornerOutOfRange => {
                 f.write_str("A walking cell names a corner that it does not have.")
             }
