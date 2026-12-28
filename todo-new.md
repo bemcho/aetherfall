@@ -260,6 +260,8 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 ### Rock City names and light, follow-ups (agent4, 2026-12-18)
 
 - [ ] **[agent3]** **After a walk on foot the city's name labels stand in other places than before it.** `home/on_foot.rs` (`leave`), the label fan in `widgets.rs`. S. Enter the walk with the Walk button, leave it with G: the camera is back at the same view, the names are not. Seen in the game on 28/12/2026 (`/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/walk-default/played-28-12/walk.png`). Wanted: the same view has the same places.
+- [ ] **[agent3]** **Walking aslant against a deep edge stops the walker instead of leading them along it.** `gt_collision`'s `sweep.rs` (`piece`: no landing means no motion at all), so standing, crouched and lying. S. Read in the code on 28/12/2026, not seen in the game (`/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/walk-crawl-confirm-2.md`). Wanted: as along a wall.
+- [ ] **[agent3]** **Huge triangles: the collision library says "touches" where nothing touches.** Belongs to the template: `gt_collision/src/sweep.rs`, `SolidMesh::is_clear` (parry3d 0.31.1, `intersection_test` of a capsule against a triangle mesh). M. From a side of about 10 city units on, a free post is now and then refused, with 200 units mostly. In the city about 0.03 % of the places that one can reach: there Left Ctrl may do nothing, or a crawl stops until the body moves another way. Reckoned on 28/12/2026, not seen in the game (`/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/CRAWL-STOP-28-12.md`, tools in `reports/walk-on-foot/huge-triangles/`). Wanted: `is_clear` reckons the distance from the capsule's middle line to each near triangle itself, in f64. Test on ground of two triangles 200 units long.
 - [ ] **[agent3]** **Hidden district names still take room in the label fan.** `widgets.rs` (where the fan's labels are gathered), `home/districts.rs`. S. The six district blocks start hidden and their names with them, but the fan still places those names, so a visible chip can stand further from its building than it must (in the opening view two hidden ones have a place: The Roots and The Stillworks). Wanted: a hidden district name takes no room, and pressing F2 gives it one without the other names jumping. Then `walk_city_visit.sh` and `walk_home_new_city.sh` expect fewer (`--expect-shown`). Found in `city-blocks-hidden`, 22/12/2026.
 - [ ] **[agent4]** **The cloud sea and sky cards take no fog.** `table_clouds.wgsl`. S. The shader never applies fog, so the sunset haze of the city light step (`task/city-look-light`) stops at the city's edge and the sea behind it stays clear. Wanted: a distance haze in `FOG_COLOUR`, the same colour and reach as the city's. Source: the report of fix round 1 of `city-look-light`. `pwq verify` → a Rock City picture where the far clouds take the haze.
 - [ ] **[agent4]** **L can collide with a rebound action in Settings.** `lib.rs` (`Action` bindings), `home/art/city/names.rs`. S. The place names toggle on `KeyCode::KeyL`, which `gt_settings` lists as a bindable key. A player who rebinds another action to L gets that action and the names toggle together; F2 and F3 are not bindable that way. Found in the review of `city-names` (finding 9, `reports/city-names-review.md`). Wanted: reserve L for the Rock City names (Settings refuses it), or let Settings warn when a key is bound to L. `lib.rs` is a reserved file, so this is its own task.
@@ -273,18 +275,25 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ### People step aside and sit on benches, follow-up (agent2, 28/12/2026)
 
-- [ ] **[agent2]** **No test says that a neighbour is not asked to step into the player** (`home/walkers/gives_way.rs`,
-  `ask_who_walks`). Case: A walks at 0 and B at 1.0 m, people stand at (0, 3.3) and (-0.8, 3.3), the player at
-  (1.7, 3.3): B keeps an aim of 0. Found in review 3 of `task/people-give-way`. Do it with step 3, the player's body
-  stops at people. S.
-- [ ] **[agent2]** **The look ahead builds the same ways twice** (`home/walkers/gives_way.rs`). `is_in_the_way` builds the
-  asker's ways anew for every other party, and `best_way_past` runs once for everybody and once for who stands. Build
-  the ways once and keep the two kinds of strangers apart in one pass. No behaviour changes. Same review, with step 3. S.
 - [ ] **[agent2]** **The figures sit on the benches** (step 3). The timetable knows the visits (`home/life/bench.rs`), and
   `benches.visits_pm` in `data/home/residents.ron` is 0 until `walkers/actors.rs` plays the clips for `TurnsToSit`,
   `SitsDown`, `Sits` and `GetsUp`. Whoever comes along a bench turns a quarter, not a half. Then set the share. M.
 - [ ] **[agent2]** **Families on the benches.** A party with a child or a dog passes every bench. A grown person could sit
   while the child stands or plays beside them; an own piece after step 3. M.
+- [ ] **[agent2]** **A jump goes through people** (`home/on_foot/people.rs`; needs `task/walk-jump`). `Jump::fly` asks
+  `SolidMesh::step_in_air` itself, and `Footing` has no step through the air, so people do not count until the feet are
+  down. Give `Footing` that step and let `AmongPeople` shorten its level part. Feet above a head already count as free, and
+  whoever comes down in somebody can go every way that leads off. Test: a jump onto somebody ends beside them. M.
+- [ ] **[agent2]** **People make room for the middle of a lying player only** (`player_on` in `home/walkers.rs`,
+  `home/walkers/gives_way.rs`). They walk over the head and the legs. Two at both sides, less than 1.3 m apart, then hold
+  the body until the player lets go of Left Ctrl, and with somebody on the legs the key for one side can lead slowly to
+  the other (`way_for_all` in `on_foot/crawl.rs` never asks for the wanted way). By calculation, not seen in the game.
+  Give `Player` the body's length and let people keep off all of it. Test: nobody who walks comes over a lying player. S.
+- [ ] **[agent2]** **A neighbour can still step into the player when somebody else crowds them first**
+  (`home/walkers/gives_way.rs`, `decide`). A walks at 0 and B at 1.0 m, people stand at (0, 3.3) and (-0.8, 3.3), the
+  player at (1.7, 3.3): A's own choice already comes 0.15 m too near to B, so B is worse off than before and may be
+  moved 0.33 m toward the player, 0.23 m into their body. By calculation, not seen in the game. It follows from
+  "strangers before the player"; decide whether it is wanted. S.
 
 ### Time buttons, follow-up (23/12/2026)
 

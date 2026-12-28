@@ -108,7 +108,7 @@ pub(super) fn holds(companions: usize) -> bool {
 /// Which of the companions sits to the right of the middle, as a seated person sees it: `spots` is
 /// where each would stand in the `berth` if there were no bench. Whoever is farther to that side
 /// does. Of two who come along the bench the one farther from it goes past the other, and so has the
-/// farther seat. It follows from their spots alone, so each finds the same seat as they leave.
+/// farther seat. They leave from the seats they took.
 pub(super) fn who_sits_to_the_right(spots: &[Point], bench: BenchSeat, berth: Berth) -> usize {
     let [east, south] = bench.looks;
     let dot = |[a, b]: Point, [c, d]: Point| a * c + b * d;
