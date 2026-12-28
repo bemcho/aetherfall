@@ -915,12 +915,8 @@ fn read_the_far_files(
     }
 }
 
-type BedsToPlant<'w, 's> = Query<
-    'w,
-    's,
-    (Entity, Has<BedBeingPlanted>),
-    (With<GardenBed>, Without<OutgoingBed>),
->;
+type BedsToPlant<'w, 's> =
+    Query<'w, 's, (Entity, Has<BedBeingPlanted>), (With<GardenBed>, Without<OutgoingBed>)>;
 
 /// What laying out a bed reads and writes besides the commands.
 #[derive(SystemParam)]
