@@ -574,9 +574,13 @@ mod tests {
             feet: Vec3::new(0., 0., -0.6),
             ..default()
         };
-        roll(&mut walker, &low_passage(1.2), Steering::default(), 60);
+        let solid = low_passage(1.2);
+        roll(&mut walker, &solid, Steering::default(), 60);
         assert!(walker.feet.z > -2., "{}", walker.feet);
-        assert_eq!(walker.posture, Posture::Standing);
+        // The low body's round top lets it closer to the edge than a standing one fits.
+        assert_eq!(walker.posture, Posture::Crouched, "{}", walker.feet);
+        go(&mut walker, &solid, &[KeyCode::KeyS], 60, 0.5);
+        assert_eq!(walker.posture, Posture::Standing, "{}", walker.feet);
     }
 
     #[test]
