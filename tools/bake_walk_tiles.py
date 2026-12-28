@@ -127,7 +127,8 @@ def unpacked(raw, digest, cell):
     require(len(raw) >= HEADER.size, "short cell file")
     magic, own_digest, east, south, corners, triangles, *box = HEADER.unpack_from(raw)
     require(magic == MAGIC and own_digest == digest and (east, south) == cell, "cell of another city or place")
-    require(tuple(box[3:]) == STEP, "cell of another grid")
+    on_the_grid = all((low * STEPS_PER_UNIT).is_integer() for low in box[:3])
+    require(tuple(box[3:]) == STEP and on_the_grid, "cell of another grid")
     kind = np.dtype(index_type(corners))
     require(len(raw) == HEADER.size + 6 * corners + 3 * kind.itemsize * triangles, "cell file length")
     grid = np.frombuffer(raw, "<u2", 3 * corners, HEADER.size).reshape(-1, 3)
@@ -162,8 +163,10 @@ class House:
         self.city += [faces[~behind_the_glass], self.outside_the_rooms(faces[behind_the_glass])]
 
     def outside_the_rooms(self, faces):
+        """Without the faces that lie wholly in one room. What only reaches into a room stands outside too."""
         for room in self.rooms:
-            faces = faces[~room.holds(faces.astype(float))]
+            beyond = faces.astype(float) @ room.planes[:, :3].T + room.planes[:, 3]
+            faces = faces[(beyond > 0).any((1, 2))]
         return faces
 
     def write(self, out, digest):

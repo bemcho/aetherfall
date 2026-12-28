@@ -185,13 +185,18 @@ class Tiles(unittest.TestCase):
         ways = np.cross(cell[:, 1] - cell[:, 0], cell[:, 2] - cell[:, 0])
         self.assertEqual(np.abs(ways[:, 1]).sum() / 2, 400)
 
+    def test_three_corners_on_one_line_are_no_triangle(self):
+        line = np.array([[(0, 1, 0), (1, 1, 0.001), (2, 1, 0)]], "<f4")
+        self.assertEqual(len(self.cell(self.bake((STONE, slab(0, 30, 0, 30, 0)), (STONE, line)), 0, 0)), 2)
+
     def test_a_damaged_or_foreign_cell_is_refused(self):
         index = self.bake((STONE, slab(0, 30, 0, 30, 0)))
         raw, digest = (self.out / "0_0.solid").read_bytes(), bytes.fromhex(index["register_sha256"])
         for damaged, register, cell in ((raw[:-1], digest, (0, 0)), (raw[:20], digest, (0, 0)),
                                         (raw, bytes(32), (0, 0)), (raw, digest, (0, 1)),
                                         (raw[:-2] + b"\xff\xff", digest, (0, 0)),
-                                        (raw.replace(struct.pack("<f", 1 / 128), struct.pack("<f", 1 / 100)), digest, (0, 0))):
+                                        (raw.replace(struct.pack("<f", 1 / 128), struct.pack("<f", 1 / 100)), digest, (0, 0)),
+                                        (raw[:56] + struct.pack("<f", 0.001) + raw[60:], digest, (0, 0))):
             with self.assertRaises(ValueError):
                 baker.unpacked(damaged, register, cell)
 
@@ -234,6 +239,20 @@ class Tiles(unittest.TestCase):
             self.assertTrue(all(found), side)
         self.assertEqual(index["rooms"]["asked_low"], [-32 - reach, 56.5 - BODY_HEIGHT, -39 - reach])
         np.testing.assert_allclose(index["rooms"]["asked_high"], [36 + reach, 88.4 + reach, -4.8 + reach], atol=1e-4)
+
+    def test_the_rooms_file_holds_what_a_body_at_the_edge_of_its_box_meets(self):
+        edge = baker.BORDER + 1.5
+        sides = dict(west=slab(-60, -32 - edge, -30, -20, 57), east=slab(36 + edge, 60, -30, -20, 57),
+                     north=slab(-8, 12, -60, -39 - edge, 57))
+        rooms = self.rooms_of(self.bake_house(*house(), *((STONE, faces) for faces in sides.values())))
+        for side, faces in sides.items():
+            self.assertTrue(all(np.abs(rooms - face).max((1, 2)).min() < 0.01 for face in faces), side)
+
+    def test_a_terrace_that_reaches_into_a_room_stays_in_the_rooms_file(self):
+        terrace, inside = slab(-45, -31, -30, -20, 57), slab(-20, -10, -30, -20, 57)
+        rooms = self.rooms_of(self.bake_house(*house(), (STONE, terrace), (STONE, inside)))
+        held = [[np.abs(rooms - face).max((1, 2)).min() < 0.01 for face in faces] for faces in (terrace, inside)]
+        self.assertEqual(held, [[True, True], [False, False]])
 
     def test_water_before_the_house_has_its_rim_in_the_rooms_file_too(self):
         dry = self.rooms_of(self.bake_house(name="dry"), "dry")
