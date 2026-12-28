@@ -304,7 +304,12 @@ pub(super) fn add(app: &mut App) {
                 .in_set(OnFootSystems::Pose),
             // Not in the walk's sets, which close when Home is left in the middle of a walk: Bevy
             // still asks a closed system's own condition, and that would use the removal up.
-            take_down.run_if(resource_removed::<OnFoot>),
+            // After them all the same: asked before `Read` has had its sync point, the condition
+            // would still see a walk that ends in this frame, and the probes would light the city
+            // for one picture.
+            take_down
+                .run_if(resource_removed::<OnFoot>)
+                .after(OnFootSystems::Pose),
         ),
     )
     .add_systems(
@@ -970,9 +975,17 @@ mod tests {
         }
     }
 
-    /// Has a sync point put before the probes' systems, so that whatever is not ordered after them
-    /// runs before they come or go, and not as the executor happens to choose.
-    fn hold_the_probes_back(_: Commands) {}
+    /// Asks [`end_the_walk_when_asked`] to end the walk in the next frame.
+    #[derive(Resource)]
+    struct EndOfTheWalk;
+
+    /// Ends the walk as `choose_start` does: from `Read`, by a command.
+    fn end_the_walk_when_asked(mut commands: Commands, asked: Option<Res<EndOfTheWalk>>) {
+        if asked.is_some() {
+            commands.remove_resource::<EndOfTheWalk>();
+            commands.remove_resource::<OnFoot>();
+        }
+    }
 
     /// Home with the hall as `great_hall::add` wires it, beside a sky map, before any walk. The
     /// walk's sets are configured as `on_foot::add` does it.
@@ -998,12 +1011,7 @@ mod tests {
             .init_resource::<Trial>()
             .insert_resource(square)
             .add_systems(OnExit(AppState::Home), exit)
-            .add_systems(
-                Update,
-                hold_the_probes_back
-                    .in_set(OnFootSystems::Pose)
-                    .before(HangOrDrop),
-            );
+            .add_systems(Update, end_the_walk_when_asked.in_set(OnFootSystems::Read));
         add_the_hall(&mut app);
         app.insert_resource(ChangedStrengths::Nowhere);
         let camera = camera_at_the_gate(&mut app);
@@ -1044,7 +1052,7 @@ mod tests {
     }
 
     fn end_the_walk(app: &mut App) {
-        app.world_mut().remove_resource::<OnFoot>();
+        app.world_mut().insert_resource(EndOfTheWalk);
     }
 
     fn leave_home(app: &mut App) {
@@ -1053,8 +1061,9 @@ mod tests {
             .set(AppState::Match);
     }
 
-    /// Fails if `great_hall::add` loses `request_the_pictures`, one of the two `take_down`s or the
-    /// windows' order after the probes, or if anything stays when Home is left during a walk.
+    /// Fails if `great_hall::add` loses `request_the_pictures`, one of the two `take_down`s, its
+    /// order after the walk's sets or the windows' order after the probes, or if anything stays
+    /// when Home is left during a walk.
     #[test]
     fn a_walk_brings_the_halls_light_and_its_end_or_leaving_home_takes_it_away() {
         let (mut app, camera) = home_with_the_hall();
@@ -1080,8 +1089,9 @@ mod tests {
             assert_windows_at(&mut app, windows.beside_the_record.day);
             way_out(&mut app);
             app.update();
-            app.update();
             assert_eq!(what_hangs(&mut app), (0, 0, false), "the walk is over");
+            // The assets are dropped at the start of the frame after their last handle.
+            app.update();
             assert!(app.world().resource::<Assets<Image>>().is_empty());
         }
     }
