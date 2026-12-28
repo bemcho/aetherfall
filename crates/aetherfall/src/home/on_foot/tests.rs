@@ -688,6 +688,35 @@ const OWN_KEYS: [(Action, KeyCode); 6] = [
     (Action::FootRollRight, KeyCode::KeyE),
 ];
 
+/// What a settings file from before the walk's keys holds, with the default keys.
+const CITY_KEYS: [(&str, Action, KeyCode); 21] = [
+    ("settings", Action::Pause, KeyCode::Escape),
+    ("stop", Action::Stop, KeyCode::KeyS),
+    ("attack_move", Action::AttackMove, KeyCode::KeyA),
+    ("hold", Action::Hold, KeyCode::KeyH),
+    ("follow", Action::Follow, KeyCode::KeyF),
+    (
+        "group_modifier",
+        Action::GroupModifier,
+        KeyCode::ControlLeft,
+    ),
+    ("group_1", Action::Group1, KeyCode::Digit1),
+    ("group_2", Action::Group2, KeyCode::Digit2),
+    ("group_3", Action::Group3, KeyCode::Digit3),
+    ("group_4", Action::Group4, KeyCode::Digit4),
+    ("group_5", Action::Group5, KeyCode::Digit5),
+    ("group_6", Action::Group6, KeyCode::Digit6),
+    ("group_7", Action::Group7, KeyCode::Digit7),
+    ("group_8", Action::Group8, KeyCode::Digit8),
+    ("group_9", Action::Group9, KeyCode::Digit9),
+    ("home_alerts", Action::HomeAlerts, KeyCode::Tab),
+    ("home_pause", Action::HomePause, KeyCode::Space),
+    ("home_normal", Action::HomeNormal, KeyCode::Digit0),
+    ("home_slower", Action::HomeDouble, KeyCode::Minus),
+    ("home_faster", Action::HomeTriple, KeyCode::Equal),
+    ("watch_stair", Action::WatchStair, KeyCode::KeyV),
+];
+
 #[test]
 fn the_walks_actions_are_refused_on_every_key_that_does_something_else() {
     let scratch = Scratch::new("foot-refused");
@@ -711,29 +740,6 @@ fn the_walks_actions_are_refused_on_every_key_that_does_something_else() {
 
 #[test]
 fn what_a_player_put_on_a_key_of_the_city_stays_there() {
-    const ACTIONS: [(&str, Action); 21] = [
-        ("settings", Action::Pause),
-        ("stop", Action::Stop),
-        ("attack_move", Action::AttackMove),
-        ("hold", Action::Hold),
-        ("follow", Action::Follow),
-        ("group_modifier", Action::GroupModifier),
-        ("group_1", Action::Group1),
-        ("group_2", Action::Group2),
-        ("group_3", Action::Group3),
-        ("group_4", Action::Group4),
-        ("group_5", Action::Group5),
-        ("group_6", Action::Group6),
-        ("group_7", Action::Group7),
-        ("group_8", Action::Group8),
-        ("group_9", Action::Group9),
-        ("home_alerts", Action::HomeAlerts),
-        ("home_pause", Action::HomePause),
-        ("home_normal", Action::HomeNormal),
-        ("home_slower", Action::HomeDouble),
-        ("home_faster", Action::HomeTriple),
-        ("watch_stair", Action::WatchStair),
-    ];
     // Keys that nothing has by default, the reserved ones first.
     let keys = [
         KeyCode::F1,
@@ -752,12 +758,12 @@ fn what_a_player_put_on_a_key_of_the_city_stays_there() {
         KeyCode::ShiftRight,
         KeyCode::AltLeft,
     ];
-    for (round, actions) in ACTIONS.chunks(keys.len()).enumerate() {
+    for (round, actions) in CITY_KEYS.chunks(keys.len()).enumerate() {
         let scratch = Scratch::new(&format!("foot-old-keys-{round}"));
         let stored: String = actions
             .iter()
             .zip(keys)
-            .map(|((name, _), code)| format!("keys.{name} = {code:?}\n"))
+            .map(|((name, ..), code)| format!("keys.{name} = {code:?}\n"))
             .collect();
         std::fs::write(
             scratch.0.join("settings.txt"),
@@ -766,7 +772,7 @@ fn what_a_player_put_on_a_key_of_the_city_stays_there() {
         .unwrap();
         let app = live_home_app(&scratch, |_| {});
         let bindings = app.world().resource::<Bindings<Action>>();
-        for ((name, action), code) in actions.iter().zip(keys) {
+        for ((name, action, _), code) in actions.iter().zip(keys) {
             assert_eq!(bindings.binding(*action), Binding::Key(code), "{name}");
         }
     }
@@ -832,6 +838,61 @@ fn an_old_settings_file_keeps_its_keys_and_the_walk_has_them_too() {
     }
 }
 
+#[test]
+fn a_full_settings_file_from_before_the_walks_keys_moves_no_key() {
+    // One that the player chose among the defaults.
+    let stored = CITY_KEYS.map(|(name, action, code)| match action {
+        Action::Follow => (name, action, KeyCode::KeyJ),
+        _ => (name, action, code),
+    });
+    let lines = stored.map(|(name, _, code)| format!("keys.{name} = {code:?}\n"));
+    let scratch = Scratch::new("foot-keys-full-file");
+    std::fs::write(
+        scratch.0.join("settings.txt"),
+        format!("version = 1\n{}", lines.concat()),
+    )
+    .unwrap();
+    let app = live_home_app(&scratch, |_| {});
+    let bindings = app.world().resource::<Bindings<Action>>();
+    let old = stored.map(|(_, action, code)| (action, code));
+    for (action, code) in old.into_iter().chain(OWN_KEYS) {
+        assert_eq!(bindings.binding(action), Binding::Key(code), "{action:?}");
+    }
+}
+
+#[test]
+fn a_crouch_key_from_before_the_rolls_stays_and_the_roll_moves() {
+    let scratch = Scratch::new("foot-keys-crouch-file");
+    let stored = "version = 1\nkeys.foot_crouch = Digit2\n";
+    std::fs::write(scratch.0.join("settings.txt"), stored).unwrap();
+    let app = live_home_app(&scratch, |_| {});
+    let bindings = app.world().resource::<Bindings<Action>>();
+    for (action, code) in [
+        (Action::FootCrouch, KeyCode::Digit2),
+        (Action::FootRollAhead, KeyCode::KeyC),
+        (Action::FootRollBack, KeyCode::Digit3),
+    ] {
+        assert_eq!(bindings.binding(action), Binding::Key(code), "{action:?}");
+    }
+}
+
+#[test]
+fn a_crouch_key_from_before_the_crawl_stays_and_the_crawl_moves() {
+    let scratch = Scratch::new("foot-keys-crouch-on-ctrl");
+    let stored = "version = 1\nkeys.foot_crouch = ControlLeft\nkeys.foot_roll_left = KeyX\n";
+    std::fs::write(scratch.0.join("settings.txt"), stored).unwrap();
+    let app = live_home_app(&scratch, |_| {});
+    let bindings = app.world().resource::<Bindings<Action>>();
+    for (action, code) in [
+        (Action::FootCrouch, KeyCode::ControlLeft),
+        (Action::FootCrawl, KeyCode::KeyC),
+        (Action::FootRollLeft, KeyCode::KeyX),
+        (Action::FootRollRight, KeyCode::KeyE),
+    ] {
+        assert_eq!(bindings.binding(action), Binding::Key(code), "{action:?}");
+    }
+}
+
 fn is_lying(app: &App) -> bool {
     matches!(posture(app), Posture::Lying(_))
 }
@@ -888,6 +949,41 @@ fn from_the_own_eyes_the_view_turns_at_once_and_the_lying_body_after_it() {
 }
 
 #[test]
+fn from_the_own_eyes_the_lying_body_turns_no_faster_while_it_crawls() {
+    let scratch = Scratch::new("foot-crawl-eyes-on");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    app.world_mut().resource_mut::<OnFoot>().eye.arm_m = 0.;
+    key(&mut app, KeyCode::ControlLeft, Pressed);
+    key(&mut app, KeyCode::KeyW, Pressed);
+    updates(&mut app, 2);
+    let facing = |app: &App| app.world().resource::<OnFoot>().walker.facing;
+    let before = facing(&app);
+    let mut walk = app.world_mut().resource_mut::<OnFoot>();
+    walk.eye.turn(Vec2::X * -1000.);
+    app.update();
+    let turned = facing(&app) - before;
+    let half_a_turn_a_second = std::f32::consts::PI * picture_s(&app);
+    assert!((turned - half_a_turn_a_second).abs() < 1e-3, "{turned}");
+}
+
+#[test]
+fn a_lying_figure_has_its_head_up_where_the_ground_rises() {
+    let level = figure_place(Vec3::ZERO, 0., Slope::default(), 3.);
+    let rising = Slope {
+        pitch: 0.4,
+        lift: 0.5,
+    };
+    let raised = figure_place(Vec3::ZERO, 0., rising, 3.);
+    // The models look to their own +z, the walk's north is -z.
+    let head = Vec3::Z * 0.9;
+    assert!(level.transform_point(head).distance(Vec3::Z * -2.7) < 1e-5);
+    let head = raised.transform_point(head);
+    assert!((head.y - 0.5 - 2.7 * 0.4_f32.sin()).abs() < 1e-5, "{head}");
+    assert!(head.z < 0., "{head}");
+}
+
+#[test]
 fn lost_focus_lets_go_of_the_crawl() {
     let scratch = Scratch::new("foot-crawl-focus");
     let (mut app, win) = trial(&scratch);
@@ -939,6 +1035,31 @@ fn nobody_lies_through_the_shut_leaves() {
     key(&mut app, KeyCode::KeyW, Pressed);
     updates(&mut app, 100);
     assert!(is_lying(&app), "{}", feet(&app));
+}
+
+#[test]
+fn a_lying_body_neither_crawls_nor_turns_through_the_shut_leaves() {
+    let scratch = Scratch::new("foot-crawl-into-gate");
+    let (mut app, _) = trial(&scratch);
+    before_the_gate(&mut app);
+    // S leads to the gate. In front of the leaves it turns round.
+    key(&mut app, KeyCode::ControlLeft, Pressed);
+    for (code, pictures) in [(KeyCode::KeyS, 600), (KeyCode::KeyW, 200)] {
+        key(&mut app, code, Pressed);
+        for _ in 0..pictures {
+            app.update();
+            let Posture::Lying(lying) = posture(&app) else {
+                panic!("not lying at {}", feet(&app));
+            };
+            for post in lying.ends() {
+                assert!(post.z > -6.75, "{post}");
+            }
+        }
+        key(&mut app, code, Released);
+        if code == KeyCode::KeyS {
+            assert!((feet(&app).z + 4.).abs() < 0.2, "{}", feet(&app));
+        }
+    }
 }
 
 fn is_rolling(app: &App) -> bool {

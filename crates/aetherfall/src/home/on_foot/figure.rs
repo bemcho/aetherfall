@@ -256,34 +256,30 @@ fn model(
             .ok_or(ModelError::MissingClip)
     };
     let has_every_move = loading.figure.has_every_move();
+    let low = |idle, walk| {
+        has_every_move
+            .then(|| {
+                Ok::<_, ModelError>(Low {
+                    idle: clip(idle)?,
+                    walk: clip(walk)?,
+                })
+            })
+            .transpose()
+    };
     let clips = Clips {
         idle: clip("Idle")?,
         walk: clip("Walk")?,
         run: loading.figure.has_run().then(|| clip("Run")).transpose()?,
-        crouched: if has_every_move {
-            Some(Low {
-                idle: clip("CrouchIdle")?,
-                walk: clip("CrouchWalk")?,
+        crouched: low("CrouchIdle", "CrouchWalk")?,
+        lying: low("Lie", "Crawl")?,
+        roll: has_every_move
+            .then(|| {
+                Ok::<_, ModelError>(Rolled {
+                    tumble: clip("Roll")?,
+                    rise: clip("RollUp")?,
+                })
             })
-        } else {
-            None
-        },
-        lying: if has_every_move {
-            Some(Low {
-                idle: clip("Lie")?,
-                walk: clip("Crawl")?,
-            })
-        } else {
-            None
-        },
-        roll: if has_every_move {
-            Some(Rolled {
-                tumble: clip("Roll")?,
-                rise: clip("RollUp")?,
-            })
-        } else {
-            None
-        },
+            .transpose()?,
     };
     Ok(Some((scene.clone(), clips)))
 }

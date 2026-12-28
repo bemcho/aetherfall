@@ -83,24 +83,31 @@ impl Lying {
                 blocked = true;
             }
         }
-        let landed = step(middle, possible);
-        match room_to_lie(landed.feet, facing, solid, rules) {
-            Some(lying) => (
-                Stepped {
-                    blocked: blocked || landed.blocked,
-                    ..landed
-                },
-                lying,
-            ),
-            None => (
-                Stepped {
-                    feet: middle,
-                    blocked: true,
-                    ..landed
-                },
-                self,
-            ),
+        // Between its posts the body may still meet something: then it goes on along its own length
+        // only, or only aside.
+        let ahead = direction_of(facing);
+        let lengthwise = ahead * possible.dot(ahead);
+        for (part, way) in [possible, lengthwise, possible - lengthwise]
+            .into_iter()
+            .enumerate()
+        {
+            let landed = step(middle, way);
+            if let Some(lying) = room_to_lie(landed.feet, facing, solid, rules) {
+                let blocked = blocked || landed.blocked || part > 0;
+                return (Stepped { blocked, ..landed }, lying);
+            }
         }
+        let stays = Stepped {
+            feet: middle,
+            blocked: true,
+            ..step(middle, Vec2::ZERO)
+        };
+        (stays, self)
+    }
+
+    #[cfg(test)]
+    pub(super) fn ends(self) -> [Vec3; 2] {
+        [self.head, self.heels]
     }
 
     pub(super) fn slope(self, middle: Vec3, rules: &WalkRules) -> Slope {
@@ -230,6 +237,22 @@ mod tests {
         go(&mut walker, &solid, CRAWL, 0., 60, 5.);
         assert!((walker.feet.z + 1.8).abs() < 0.02, "{}", walker.feet);
         assert!(walker.velocity_m_s.length() < 0.05);
+        assert!(walker.facing.abs() < 0.01, "{}", walker.facing);
+    }
+
+    #[test]
+    fn a_wall_end_between_the_posts_stops_only_the_way_aside() {
+        // Beside the body, between its middle and its head.
+        let solid = ground_with(&[([0.5, 0., -0.5], [3., 3., -0.4])]);
+        let rules = WalkRules::in_metres();
+        let mut middle = Vec3::ZERO;
+        let mut lying = room_to_lie(middle, 0., &solid, &rules).unwrap();
+        for _ in 0..60 {
+            let way = Vec2::new(0.008, -0.008);
+            let (landed, moved) = lying.crawl(middle, 0., way, &solid, &rules);
+            (middle, lying) = (landed.feet, moved);
+        }
+        assert!((middle.z + 0.48).abs() < 0.01, "{middle}");
     }
 
     #[test]
@@ -328,13 +351,13 @@ mod tests {
         let rules = WalkRules::in_metres();
         let mut walker = Walker::default();
         go(&mut walker, &solid, CRAWL, 0., 60, 5.);
-        let slope = walker.slope(&rules);
+        let slope = walker.wanted_slope(&rules);
         assert!((slope.pitch - 0.516).abs() < 0.12, "{slope:?}");
         go(&mut walker, &solid, CRAWL, 0., 60, 6.);
         assert!((walker.feet.y - 1.7).abs() < 0.01, "{}", walker.feet);
-        assert!(walker.slope(&rules).pitch.abs() < 0.01);
+        assert!(walker.wanted_slope(&rules).pitch.abs() < 0.01);
         go(&mut walker, &solid, CRAWL, PI, 60, 7.);
-        assert!(walker.slope(&rules).pitch < -0.3, "{}", walker.feet);
+        assert!(walker.wanted_slope(&rules).pitch < -0.3, "{}", walker.feet);
         go(&mut walker, &solid, CRAWL, PI, 60, 7.);
         assert!(walker.feet.y.abs() < 0.01, "{}", walker.feet);
     }
@@ -357,6 +380,31 @@ mod tests {
         go(&mut walker, &ground_with(&[]), rolls, 0., 60, 0.5);
         lying(&walker);
         assert_eq!(walker.feet, Vec3::ZERO);
+    }
+
+    #[test]
+    fn a_run_goes_over_into_the_crawl_and_a_roll_ends_first() {
+        let solid = ground_with(&[]);
+        let mut walker = Walker::default();
+        let run = Steering {
+            crawls: false,
+            ..CRAWL
+        };
+        go(&mut walker, &solid, run, 0., 60, 1.);
+        go(&mut walker, &solid, CRAWL, 0., 60, 1.);
+        lying(&walker);
+        assert!((walker.velocity_m_s.length() - 0.7).abs() < 1e-4);
+
+        let mut walker = Walker::default();
+        let roll = Steering {
+            rolls: Some(RollDirection::Forward),
+            ..LET_GO
+        };
+        go(&mut walker, &solid, roll, 0., 60, 1. / 60.);
+        go(&mut walker, &solid, LIE, 0., 60, 0.1);
+        assert!(matches!(walker.posture, Posture::Rolling(_)));
+        go(&mut walker, &solid, LIE, 0., 60, 1.);
+        lying(&walker);
     }
 
     #[test]

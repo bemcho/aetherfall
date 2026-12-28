@@ -21,6 +21,8 @@ const SAME_PACE_M_S: f32 = 0.001;
 const TURN_RATE: f32 = 2. * TAU;
 /// Lying, the whole length has to come round.
 const LYING_TURN_RATE: f32 = PI;
+/// Less than this share of a way is what rounding leaves of it.
+const NOISE: f32 = 0.01;
 /// In a roll it is turned round before the tumble shows.
 const ROLL_TURN_RATE: f32 = PI / MELT_S;
 /// Crouches beside the key that the player chose for it.
@@ -251,6 +253,8 @@ pub(super) struct Walker {
     /// After a roll that something stopped, no other one starts until its pose has melted into the
     /// getting up. From there a tumble can start without a jump.
     pub(super) rest_s: f32,
+    /// How the figure lies now. It comes near the ground's own slope little by little.
+    pub(super) slope: Slope,
 }
 
 impl Walker {
@@ -275,7 +279,7 @@ impl Walker {
         }
         if let Some(direction) = steering.rolls
             && self.rest_s <= 0.
-            && !matches!(self.posture, Posture::Lying(_))
+            && !self.is_lying()
         {
             self.posture = Posture::Rolling(Roll::new(direction, self.facing));
         }
@@ -294,11 +298,14 @@ impl Walker {
             }
         }
         let fits = |posture| solid.is_clear(self.feet, rules.body_in(posture));
-        let is_low = self.posture != Posture::Standing;
-        let keeps_low = steering.crouches || steering.crawls;
-        if !keeps_low && (!is_low || fits(Posture::Standing)) {
+        let wants_up = !steering.crouches && !steering.crawls;
+        let stands = self.posture == Posture::Standing;
+        if wants_up && (stands || fits(Posture::Standing)) {
             self.posture = Posture::Standing;
-        } else if !matches!(self.posture, Posture::Lying(_)) || fits(Posture::Crouched) {
+            return;
+        }
+        let must_stay_down = self.is_lying() && !fits(Posture::Crouched);
+        if !must_stay_down {
             self.posture = Posture::Crouched;
         }
     }
@@ -350,6 +357,7 @@ impl Walker {
         self.velocity_m_s = Vec2::ZERO;
     }
 
+    /// Goes on by `way` and turns the way that was covered.
     pub(super) fn step(
         &mut self,
         solid: &impl Footing,
@@ -357,8 +365,24 @@ impl Walker {
         rules: &WalkRules,
         seconds: f32,
     ) {
+        let covered = self.go(solid, way, rules, seconds);
+        // What is left of a way straight into a wall points anywhere.
+        let is_noise = covered.length() < way.length() * NOISE;
+        if covered != Vec2::ZERO && !(self.is_lying() && is_noise) {
+            self.turn(yaw_of(covered), solid, rules, seconds);
+        }
+    }
+
+    /// Goes on by `way` without a turn. Returns the level way that was covered.
+    pub(super) fn go(
+        &mut self,
+        solid: &impl Footing,
+        way: Vec2,
+        rules: &WalkRules,
+        seconds: f32,
+    ) -> Vec2 {
         if way == Vec2::ZERO {
-            return;
+            return Vec2::ZERO;
         }
         let landing = if let Posture::Lying(lying) = &mut self.posture {
             let (landing, moved) = lying.crawl(self.feet, self.facing, way, solid, rules);
@@ -379,8 +403,20 @@ impl Walker {
             self.velocity_m_s = covered.clamp_length_max(self.velocity_m_s.length());
             self.stop_roll();
         }
-        if delta.xz() != Vec2::ZERO {
-            self.turn(yaw_of(delta.xz()), solid, rules, seconds);
+        delta.xz()
+    }
+
+    fn is_lying(&self) -> bool {
+        matches!(self.posture, Posture::Lying(_))
+    }
+
+    /// How far before its middle the body meets something, in city units.
+    pub(super) fn reach(&self, rules: &WalkRules) -> f32 {
+        let radius = rules.body().radius_m;
+        if self.is_lying() {
+            radius + rules.scale.metres(rules.lying_ahead_m)
+        } else {
+            radius
         }
     }
 
@@ -393,7 +429,7 @@ impl Walker {
         rules: &WalkRules,
         seconds: f32,
     ) {
-        if matches!(self.posture, Posture::Lying(_)) {
+        if self.is_lying() {
             self.turn(yaw, solid, rules, seconds);
         } else {
             self.facing = yaw;
@@ -422,7 +458,12 @@ impl Walker {
         self.facing = facing;
     }
 
-    pub(super) fn slope(&self, rules: &WalkRules) -> Slope {
+    /// Brings the figure one picture nearer to how it lies on the ground here.
+    pub(super) fn settle(&mut self, rules: &WalkRules, seconds: f32) {
+        self.slope = self.slope.nearer_to(self.wanted_slope(rules), seconds);
+    }
+
+    pub(super) fn wanted_slope(&self, rules: &WalkRules) -> Slope {
         match self.posture {
             Posture::Lying(lying) => lying.slope(self.feet, rules),
             _ => default(),

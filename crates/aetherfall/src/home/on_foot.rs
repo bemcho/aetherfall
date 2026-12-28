@@ -677,36 +677,43 @@ fn step(
         seconds,
     );
     let before = walk.walker.walked_m;
-    walk.walker.step(&solid, way, &walk.rules, seconds);
+    if walk.eye.arm_m == 0. {
+        // Out of its own eyes the body turns with them and not with its way.
+        let yaw = walk.eye.way_yaw();
+        walk.walker.go(&solid, way, &walk.rules, seconds);
+        walk.walker
+            .follow_the_eyes(yaw, &solid, &walk.rules, seconds);
+    } else {
+        walk.walker.step(&solid, way, &walk.rules, seconds);
+    }
+    walk.walker.settle(&walk.rules, seconds);
     walk.moving = walk.walker.walked_m > before;
     // Asked a body's width ahead: right at the stop the feet still creep now and then.
-    let is_lost_ahead = stone.is_lost_ahead(walk.walker.feet, way, walk.rules.body().radius_m);
+    let is_lost_ahead = stone.is_lost_ahead(walk.walker.feet, way, walk.walker.reach(&walk.rules));
     if is_lost_ahead && !*was_lost_ahead {
         show_in_notice(&mut notices, NOT_WALKED_YET);
     }
     *was_lost_ahead = is_lost_ahead;
-    if walk.eye.arm_m == 0. {
-        let yaw = walk.eye.way_yaw();
-        walk.walker
-            .follow_the_eyes(yaw, &solid, &walk.rules, seconds);
+}
+
+fn pose(walk: Res<OnFoot>, mut figures: Query<&mut Transform>) {
+    if let Ok(mut root) = figures.get_mut(walk.figure) {
+        let Walker {
+            feet,
+            facing,
+            slope,
+            ..
+        } = walk.walker;
+        *root = figure_place(feet, facing, slope, walk.rules.scale.metres(1.));
     }
 }
 
-fn pose(
-    walk: Res<OnFoot>,
-    time: Res<Time<Real>>,
-    mut slope: Local<Slope>,
-    mut figures: Query<&mut Transform>,
-) {
-    if walk.active {
-        *slope = slope.nearer_to(walk.walker.slope(&walk.rules), time.delta_secs());
-    }
-    if let Ok(mut root) = figures.get_mut(walk.figure) {
-        let turn = Quat::from_rotation_y(walk.walker.facing + std::f32::consts::PI);
-        *root = Transform::from_translation(walk.walker.feet + Vec3::Y * slope.lift)
-            .with_rotation(turn * Quat::from_rotation_x(-slope.pitch))
-            .with_scale(Vec3::splat(walk.rules.scale.metres(1.)));
-    }
+/// Where the figure stands or lies. The models look the other way than the walk's yaw does.
+fn figure_place(feet: Vec3, facing: f32, slope: Slope, scale: f32) -> Transform {
+    let turn = Quat::from_rotation_y(facing + std::f32::consts::PI);
+    Transform::from_translation(feet + Vec3::Y * slope.lift)
+        .with_rotation(turn * Quat::from_rotation_x(-slope.pitch))
+        .with_scale(Vec3::splat(scale))
 }
 
 /// Between the city's view and the walk's lies a cut. The camera's own reset waits while the walk

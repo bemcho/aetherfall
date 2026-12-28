@@ -426,8 +426,7 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
             Binding::Key(KeyCode::Digit0),
         )
         .label("home_normal", "Normal speed")
-        // Settings files hold this name with Minus. Under another name 2x would clash with it there,
-        // and a clash resets every key the player chose.
+        // Settings files hold this name with the player's own key. Under another name 2x would lose it.
         .action(
             "home_slower",
             Action::HomeDouble,
