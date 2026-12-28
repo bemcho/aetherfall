@@ -527,7 +527,7 @@
     "summary_quiet_say": (text: "{topic}: first used for {area}. Nobody objected.", draft: true, source: "lead 24/12/2026, H2 texts"),
     "summary_measures_head": (text: "Measure, Day 1, Day 46", source: "MOCK SummaryCard"),
     "summary_aims_head": (text: "Aims", source: "MOCK SummaryCard"),
-    "main_menu": (text: "Main menu", source: "M14 Task 10"),
+    "main_menu": (text: "Start a new Month", source: "M14 Task 10"),
     // M16 Task 7: the summary's V3 lines, after M14's.
     "aim_question": (text: "A question asked and answered", source: "V3 L6060"),
     "sealed_line": (text: "Sealed for next Month: {name}", source: "V3 L6061"),

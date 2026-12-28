@@ -5398,7 +5398,7 @@ mod tests {
         ] {
             assert!(texts.iter().any(|text| text == words), "{words}: {texts:?}");
         }
-        assert_eq!(texts.last().map(String::as_str), Some("Main menu"));
+        assert_eq!(texts.last().map(String::as_str), Some("Start a new Month"));
     }
 
     /// What the filing toasts up now say, one entry per toast.
