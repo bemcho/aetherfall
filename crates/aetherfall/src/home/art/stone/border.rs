@@ -1293,9 +1293,11 @@ mod tests {
     fn the_grey_rock_beside_the_sand_takes_the_sands_map_and_the_other_grey_rock_stays_plain() {
         let mut app = city_app(&[]);
         let colour = "city://modules/maps/rift-colour.png";
-        let source = material_of(&mut app, ISLAND, 3, colour);
-        let beside = named(&mut app, &source, GREY);
-        let elsewhere = named(&mut app, &source, "Basalt");
+        // The island holds the two as materials of their own, and the stone is kept by material.
+        let sandy = material_of(&mut app, ISLAND, 22, colour);
+        let plain = material_of(&mut app, ISLAND, 1, colour);
+        let beside = named(&mut app, &sandy, GREY);
+        let elsewhere = named(&mut app, &plain, "Basalt");
 
         app.update();
 
@@ -1303,7 +1305,7 @@ mod tests {
             incoming_of(&app, beside),
             "city://modules/maps/bank-rock-colour.png"
         );
-        assert_eq!(plain_of(&app, elsewhere), Some(source.id()));
+        assert_eq!(plain_of(&app, elsewhere), Some(plain.id()));
         assert_eq!(wearing_border(&mut app), 1);
 
         switch(&mut app, SurfaceDetail::Procedural);
