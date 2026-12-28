@@ -293,6 +293,46 @@ class Rooms(unittest.TestCase):
         (gardens / "SHA256SUMS").write_text("".join(f"{'0' * 64}  {name}\n" for name in names))
         return own
 
+    def test_the_greenhouse_names_the_new_city(self):
+        self.install(house_model({"Travertine": [upright(0, 60, -20), upright(0, 60, 5)]}))
+        greenhouse = self.city.with_name("greenhouse")
+        greenhouse.mkdir()
+        old = hashlib.sha256((self.city / RC_REGISTER).read_bytes()).hexdigest()
+        (greenhouse / "house.json").write_text(json.dumps(dict(city=old, model={})))
+        (greenhouse / "SHA256SUMS").write_text(f"{'0' * 64}  house.json\n{'1' * 64}  level-1.glb\n")
+
+        rooms.main([str(self.city), str(self.walking), "--part", "weigh-house"])
+
+        raw = (greenhouse / "house.json").read_bytes()
+        self.assertEqual(json.loads(raw)["city"], hashlib.sha256((self.city / RC_REGISTER).read_bytes()).hexdigest())
+        self.assertEqual((greenhouse / "SHA256SUMS").read_text(),
+                         f"{hashlib.sha256(raw).hexdigest()}  house.json\n{'1' * 64}  level-1.glb\n")
+
+    def test_another_citys_greenhouse_leaves_the_city_as_it_was(self):
+        self.install(house_model({"Travertine": [upright(0, 60, -20), upright(0, 60, 5)]}))
+        greenhouse = self.city.with_name("greenhouse")
+        greenhouse.mkdir()
+        (greenhouse / "house.json").write_text(json.dumps(dict(city="0" * 64)))
+        self.assert_refused_untouched(self.city, greenhouse, reason="another city")
+
+    def test_a_linked_greenhouse_does_not_lead_the_tool_into_an_installed_city(self):
+        self.install(house_model({"Travertine": [upright(0, 60, -20), upright(0, 60, 5)]}))
+        installed = self.city.parent / "aetherfall/release-x/greenhouse"
+        installed.mkdir(parents=True)
+        register = hashlib.sha256((self.city / RC_REGISTER).read_bytes()).hexdigest()
+        (installed / "house.json").write_text(json.dumps(dict(city=register)))
+        (installed / "SHA256SUMS").write_text(f"{'0' * 64}  house.json\n")
+        self.city.with_name("greenhouse").symlink_to(installed)
+        self.assert_refused_untouched(self.city, installed, reason="installed")
+
+    def test_a_greenhouse_without_its_sums_is_refused_by_name(self):
+        self.install(house_model({"Travertine": [upright(0, 60, -20), upright(0, 60, 5)]}))
+        greenhouse = self.city.with_name("greenhouse")
+        greenhouse.mkdir()
+        register = hashlib.sha256((self.city / RC_REGISTER).read_bytes()).hexdigest()
+        (greenhouse / "house.json").write_text(json.dumps(dict(city=register)))
+        self.assert_refused_untouched(self.city, greenhouse, reason="greenhouse: no SHA256SUMS")
+
     def assert_refused_untouched(self, *folders, reason):
         files = [path for folder in folders for path in folder.rglob("*") if path.is_file()]
         before = [path.read_bytes() for path in files]

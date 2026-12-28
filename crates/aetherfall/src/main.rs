@@ -12,12 +12,12 @@ use std::time::Duration;
 /// the driver, or a release check while loading.
 const PIPELINE_BUILDS_LIMIT: Duration = Duration::from_secs(10);
 
-/// The most glTF loads the game can queue at once, with city release `2c4e6706-r14` and the gardens
-/// on Ultra: 203 city parts, 13 garden modules, the water, 28 resident models, 60 table models, a
+/// The most glTF loads the game can queue at once, with city release `2c4e6706-r15` and the gardens
+/// on Ultra: 205 city parts, 13 garden modules, the water, 28 resident models, 60 table models, a
 /// battle's 2 soldiers, 59 files of far shapes, and 212 plants in three tiers, each loaded for its
 /// mesh and again for its material. The parts, modules, far shapes and plants are counted in the
 /// release's files.
-const GLTF_LOADS_AT_ONCE: usize = 203 + 13 + 1 + 28 + 60 + 2 + 59 + 212 * 3 * 2;
+const GLTF_LOADS_AT_ONCE: usize = 205 + 13 + 1 + 28 + 60 + 2 + 59 + 212 * 3 * 2;
 
 /// The stack one glTF load takes: 109 of them, one inside the other, filled a stack of 2 MiB.
 const GLTF_LOAD_STACK_BYTES: usize = (2 << 20) / 109;
