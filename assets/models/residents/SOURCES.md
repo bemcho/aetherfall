@@ -63,6 +63,11 @@ in [`data/home/residents.ron`](../../../data/home/residents.ron).
 | `WalkTalkL`, `WalkListenL`, `WalkTalkR`, `WalkListenR`, 4 s each | yes | no |
 | `StopL`, `StopR` 0.8 s, `GoL`, `GoR` 0.85 s | yes | no |
 | `TurnL90`, `TurnR90` 0.9 s, `TurnL180`, `TurnR180` 1.5 s | yes | no |
+| `TurnRound` 1.5 s | yes | no |
+| `SitDown.H` 2.2 s, `StandUp.H` 1.9 s | grown | no |
+| `Sit.H`, `SitListenL.H`, `SitListenR.H`, `SitTalkL.H`, `SitTalkR.H`, 6 s each | grown | no |
+| `BenchUp` 2 s, `BenchDown` 1.8 s | children | no |
+| `BenchSit`, `BenchListenL`, `BenchListenR`, `BenchTalkL`, `BenchTalkR`, 6 s each | children | no |
 
 A talking walk runs over four walk cycles. L and R are the companion's side
 from the walker's view.
@@ -73,6 +78,14 @@ and join them without a gap: `StopL` begins at the walk's 0 and `StopR` at 0.5,
 `GoL` ends at 0.25 and `GoR` at 0.75, and the other ends are the first picture of
 `Idle`. In the turns the figure steps round to its left or right while the game
 turns it; they begin and end in the first picture of `Idle`.
+
+The clips for a bench are made for a seat 0.45 m high. `H` is `160`, `189` or `230`: the
+clip fits a person drawn 1.60, 1.89 or 2.30 m tall, and heights between are a mix of two.
+A child has one fit, for its own height, and its feet hang. In `TurnRound` the figure
+steps round with its back to the seat while the game turns it by 180 degrees to its left.
+L and R are the neighbour's side from the sitter's view. All sitting clips of one fit
+begin and end in the same pose, and the feet stay where they are from `SitDown` to
+`StandUp`. The game does not play these clips yet.
 
 ## Clothing masks
 
