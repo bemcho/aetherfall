@@ -746,6 +746,52 @@ fn minimum_auto_keeps_detail_on_trees_and_uses_one_mesh_for_dandelions() {
 }
 
 #[test]
+fn reduced_auto_keeps_earth_but_never_draws_the_plants_baked_into_its_distance_mesh() {
+    use StartupGraphics::*;
+    let earth = "bed-earth-p2p0";
+    for profile in [Minimum, Compact, Balanced, High, Full] {
+        let scratch = Scratch::new("gardens-baked-crowns");
+        let folder = fixture_release(&scratch);
+        let layout = fixtures::layout().to_string().replace("dandelion", earth);
+        fixtures::write(&folder, "garden-layout.json", layout.as_bytes());
+        for tier in Tier::EVERY_PLANT {
+            std::fs::rename(
+                folder.join(species_file(tier, "dandelion")),
+                folder.join(species_file(tier, earth)),
+            )
+            .unwrap();
+        }
+        fixtures::seal(&folder);
+        let mut app = gardens_app_with(&scratch, folder, NO_GARDENS_ROW, |app| {
+            app.insert_resource(profile);
+        });
+        settle_the_check(&mut app);
+        dress_the_gardens(&mut app);
+        let held = &app.world().resource::<GardenSpecies>().0;
+        assert!(
+            held.contains_key(&(Tier::Detail, earth.to_owned())),
+            "{profile}"
+        );
+        assert_eq!(
+            held.contains_key(&(Tier::Distance, earth.to_owned())),
+            profile == Full
+        );
+        let drawn = plants(&mut app);
+        for id in ["sky-1", "sky-3"] {
+            assert!(drawn.iter().any(|p| p.name == format!("{id} detail")));
+            assert_eq!(
+                drawn.iter().any(|p| p.name == format!("{id} distance")),
+                profile == Full
+            );
+        }
+        set_gardens(&mut app, "low");
+        settle_the_check(&mut app);
+        dress_the_gardens(&mut app);
+        assert!(plants(&mut app).iter().any(|p| p.name == "sky-1 distance"));
+    }
+}
+
+#[test]
 fn an_unknown_gardens_value_is_warned_once_and_is_the_default() {
     let scratch = Scratch::new("gardens-unknown");
     let folder = scratch.0.join("no-gardens");
