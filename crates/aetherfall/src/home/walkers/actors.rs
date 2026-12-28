@@ -771,7 +771,10 @@ mod tests {
         world_serialization::WorldSerializationPlugin,
     };
 
-    use super::super::life::{StreetLife, WalkerId, crew_state, planner_residents};
+    use super::super::{
+        clothes::Outfit,
+        life::{StreetLife, WalkerId, crew_state, planner_residents},
+    };
     use super::*;
     use crate::home::{
         crowd::Route,
@@ -1130,10 +1133,15 @@ mod tests {
             person: Handle::default(),
             dog: Handle::default(),
             cloaks: vec![Handle::default()],
+            coats: default(),
         };
         let residents = [(Role::Adult, 0), (Role::Child, 1), (Role::Dog, 2)].map(|(role, id)| {
-            let mut root =
-                world.spawn(assets.figure(walker(role, id), 0, crew_state(true, 0.0, 30.0, 1.4)));
+            let mut root = world.spawn(assets.figure(
+                walker(role, id),
+                Handle::default(),
+                Outfit::AS_MODELLED,
+                crew_state(true, 0.0, 30.0, 1.4),
+            ));
             root.insert((Visibility::Inherited, VisibilityClass::default()))
                 .id()
         });
