@@ -978,6 +978,62 @@ fn a_sample_needs_only_three_corners_of_a_large_mesh() {
 }
 
 #[test]
+fn packed_close_plants_still_warm_from_three_corners() {
+    let mut whole = many_corners();
+    whole.compress_normals().unwrap();
+    whole.compress_tangents().unwrap();
+    whole
+        .quantize_colors(bevy::mesh::AttributeQuantization::Float16)
+        .unwrap();
+    let mut layouts = MeshVertexBufferLayouts::default();
+    let corners = three_corners(&whole).expect("a small sample for a packed plant");
+    assert_eq!(corners.count_vertices(), 3);
+    assert_eq!(
+        drawn_like(&corners, &mut layouts),
+        drawn_like(&whole, &mut layouts)
+    );
+}
+
+#[test]
+fn only_small_presets_pack_close_plants_and_leave_other_tiers_unchanged() {
+    use StartupGraphics::{Balanced, Compact, Full, High, Minimum};
+
+    let scratch = Scratch::new("gardens-small-presets");
+    let folder = release_with_a_middle_model(&scratch);
+    for preset in [Minimum, Compact, Balanced, High, Full] {
+        let (mut app, source) = city_with_gardens(&folder, Source::default());
+        app.insert_resource(preset);
+        choose(&mut app, GardenChoice::Ultra);
+        fit(&mut app);
+
+        let species = app.world().resource::<GardenSpecies>();
+        let meshes = app.world().resource::<Assets<Mesh>>();
+        for tier in Tier::EVERY_FORM {
+            let plant = &species.0[&(tier, fixtures::CLOSE_SPECIES.to_owned())];
+            let mesh = meshes.get(&plant.mesh).unwrap();
+            let packed = matches!(
+                mesh.attribute(Mesh::ATTRIBUTE_NORMAL),
+                Some(VertexAttributeValues::Snorm16x2(_))
+            );
+            assert_eq!(
+                packed,
+                tier == Tier::Close && matches!(preset, Minimum | Compact),
+                "{preset} {tier:?}"
+            );
+            assert!(matches!(
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION),
+                Some(VertexAttributeValues::Float32x3(_))
+            ));
+            assert!(matches!(
+                mesh.attribute(Mesh::ATTRIBUTE_UV_0),
+                Some(VertexAttributeValues::Float32x2(_))
+            ));
+        }
+        assert_eq!(source.times_read(&close_file()), 1);
+    }
+}
+
+#[test]
 fn a_corner_format_no_plant_has_is_not_guessed() {
     let corners = many_corners().count_vertices();
     let packed = many_corners().with_inserted_attribute(
