@@ -190,13 +190,13 @@ R14_KTX2_CANAL = MappingProxyType({
 # R15 has R14's water and quays. Its places, maps, floor, table and island are its own.
 R15_KTX2_PINS = MappingProxyType({
     **R14_KTX2_PINS,
-    "threshold/placement.json": "a7d3747d79036fcb7e89fa95af8c4f3152d51483d9373ac13e71d769e9b15911",
+    "threshold/placement.json": "1c845ec97358c8681170ca9df84d11346ce3a35195d829a785069acf26db7c7c",
     "modules/maps.json": "6809e09208fa8a2d294ccdea49f9a5a6437737f2f3857bbbce918b4c3d672b88",
     "heights.bin": "1b5e3fdea936c623485240fb6973a595d76c8be1ae92638020a0d7191307c30b",
 })
 R15_KTX2_CANAL = MappingProxyType({
     **R14_KTX2_CANAL,
-    "island": "4d2da49d85c59a05ab88ea0a6016ca0f0ee0bcc88826ef19d1f0133f28ee3614",
+    "island": "616bde2b7fd93efd671ce724e183ca2d42093a43bce16e2c4104e19d2b2ee644",
 })
 TIERS = ("detail", "distance")
 # The only models of a compressed release whose images may be PNG.
@@ -2950,12 +2950,12 @@ R14_KTX2 = R13_FORM._replace(
     map_count=335)
 R15_KTX2 = R15_FORM._replace(
     name="2c4e6706-r15-ktx2", pins=R15_KTX2_PINS,
-    register="af703ea8e03c0b54eeac76fe79ae0379a45a1d3f5becddc61735a93e33d851fb",
-    register_size=169982, readme=RC_README_PIN,
-    table="ac173baefa988853689f9b523d17cf3a1aefbdd5775a6221357d2051561566b8",
-    distance_bounds="6f6b17d43f00307f69f645aeeb0b0bcc41d3ac805b15c000f3c186a223d19457",
+    register="ef48e7433f4770d5d9c89ef5233ab4666fde3463efaa9a3ff93aac6765edc96e",
+    register_size=169986, readme=RC_README_PIN,
+    table="88f0190a45ab0d5dd2915f996d4ce3be4c180e900cc153758acafa5a02e47101",
+    distance_bounds="36ab6d045e49dbc393cc6628c746c08ae89da79c6e9c808b997dc5984b65e31d",
     canal=R15_KTX2_CANAL,
-    sums="7b7ba5982d77535b18100f5e7166deeab55e2aa0d4c54e9f32be877df3eded77",
+    sums="88166addbd6669ec9fea935a479533607924eb318249c73aafce30f31f0e78e3",
     map_count=363)
 # The release the game reads, for the tools that look at the installed city alone.
 INSTALLED = R15_KTX2
