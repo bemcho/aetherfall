@@ -55,7 +55,7 @@ pub(crate) fn add_antialiasing_row(app: &mut App) {
     );
 }
 
-fn register_antialiasing_row(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
+pub(super) fn register_antialiasing_row(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
     rows.register_graphics_row(antialiasing_row(&text))
         .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
 }

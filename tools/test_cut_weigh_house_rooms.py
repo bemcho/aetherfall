@@ -92,6 +92,12 @@ WALKING = walking_model(
              solid((0, 105, -80), (10, 105.4, -70))],
     Wall=[solid((-33, 57, -39.2), (-32, 88, -9.2))])
 
+# The great hall is round, 67.5 high, and walked as two crossed boxes about its middle.
+CROSSED = [((-34.4, -123), (37.6, -93)), ((-13.4, -144), (16.6, -72))]
+GREAT_HALL = walking_model(
+    Floor=[solid((west, 56.5, north), (east, 57, south)) for (west, north), (east, south) in CROSSED],
+    Ceiling=[solid((west, 124.5, north), (east, 124.9, south)) for (west, north), (east, south) in CROSSED])
+
 
 class Rooms(unittest.TestCase):
     def setUp(self):
@@ -182,6 +188,13 @@ class Rooms(unittest.TestCase):
     def test_the_upper_rooms_have_a_group_of_their_own(self):
         found = self.grouped([upright(5, 100, -75), upright(0, 60, 5)])
         self.assertEqual(sorted(found), ["house", "house | in the rooms"])
+
+    def test_a_disc_that_hangs_high_in_the_great_hall_is_in_its_rooms(self):
+        self.walking.write_bytes(GREAT_HALL)
+        hanging, beyond_the_circle = upright(10, 105, -108, 4), upright(31, 105, -138, 4)
+        found = self.grouped([hanging, beyond_the_circle])
+        self.assertEqual(found["house | in the rooms"], [list(map(list, hanging))])
+        self.assertEqual(found["house"], [list(map(list, beyond_the_circle))])
 
     def test_stone_beside_a_passage_that_runs_askew_stays(self):
         self.assertEqual(list(self.grouped([upright(8.5, 100, -79.5), upright(0, 60, 5)])), ["house"])

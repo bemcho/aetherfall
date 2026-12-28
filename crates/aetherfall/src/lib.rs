@@ -122,6 +122,39 @@ pub enum Action {
     HomeDouble,
     HomeTriple,
     WatchStair,
+    FootCrouch,
+    FootRollAhead,
+    FootRollBack,
+    FootRollLeft,
+    FootRollRight,
+}
+
+impl Action {
+    /// All but the walk's own. They may hold every key that the city reads by itself, as a player
+    /// may have stored one of them long ago.
+    const BESIDE_THE_WALK: [Self; 21] = [
+        Self::Pause,
+        Self::Stop,
+        Self::AttackMove,
+        Self::Hold,
+        Self::Follow,
+        Self::GroupModifier,
+        Self::Group1,
+        Self::Group2,
+        Self::Group3,
+        Self::Group4,
+        Self::Group5,
+        Self::Group6,
+        Self::Group7,
+        Self::Group8,
+        Self::Group9,
+        Self::HomeAlerts,
+        Self::HomePause,
+        Self::HomeNormal,
+        Self::HomeDouble,
+        Self::HomeTriple,
+        Self::WatchStair,
+    ];
 }
 
 #[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -158,6 +191,9 @@ impl Plugin for AetherfallPlugin {
         let flags = self
             .launch_flags()
             .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
+        if flags.walk_trial {
+            info!("--walk-trial changes nothing: walking on foot is always there in live Home");
+        }
         if let Some(board) = flags.mock_board {
             mock_ui::add_mock_board(app, board)
                 .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
@@ -267,6 +303,7 @@ pub(crate) fn deck_rects(game: &Match) -> DeckRects {
 }
 
 pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
+    graphics::add_startup_graphics(app);
     let decks = deck_rects(&game);
     let no_edge_pan = flags.no_edge_pan;
     capture::add_capture(app);
@@ -311,16 +348,26 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
     );
 }
 
-fn apply_preset(mut changed: MessageReader<PresetChanged>, mut ceiling: ResMut<QualityCeiling>) {
+fn apply_preset(
+    mut changed: MessageReader<PresetChanged>,
+    mut ceiling: ResMut<QualityCeiling>,
+    graphics: Res<graphics::StartupGraphics>,
+) {
     for &PresetChanged(preset) in changed.read() {
-        let rung = preset.checked_sub(1).unwrap_or(DEFAULT_LADDER.len() - 1);
+        let rung = preset
+            .checked_sub(1)
+            .unwrap_or_else(|| graphics.auto_ceiling());
         *ceiling = QualityCeiling(rung);
     }
 }
 
 pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
-    SettingsPlugin::from_args(args, GAME_ID)
+    home::on_foot::taken_keys()
+        .fold(SettingsPlugin::from_args(args, GAME_ID), |settings, key| {
+            settings.reserve_except(key, &Action::BESIDE_THE_WALK)
+        })
         .reduce_motion_row(true)
+        .reserve(&[Binding::Key(home::on_foot::WALK_KEY)])
         // Keep the saved binding for the old direct Settings shortcut.
         .action("settings", Action::Pause, Binding::Key(KeyCode::Escape))
         .label("settings", text::PAUSE_CONTROL)
@@ -398,6 +445,42 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
             Binding::Key(KeyCode::KeyV),
         )
         .label("watch_stair", "Hold to look from the Watch Stair")
+        // A group of its own: a new key here cannot clash with one the player has stored elsewhere.
+        .action_in(
+            "On foot",
+            "foot_crouch",
+            Action::FootCrouch,
+            Binding::Key(KeyCode::KeyC),
+        )
+        .label("foot_crouch", "Hold to crouch")
+        .action_in(
+            "On foot",
+            "foot_roll_ahead",
+            Action::FootRollAhead,
+            Binding::Key(KeyCode::Digit2),
+        )
+        .label("foot_roll_ahead", "Roll ahead")
+        .action_in(
+            "On foot",
+            "foot_roll_back",
+            Action::FootRollBack,
+            Binding::Key(KeyCode::Digit3),
+        )
+        .label("foot_roll_back", "Roll back")
+        .action_in(
+            "On foot",
+            "foot_roll_left",
+            Action::FootRollLeft,
+            Binding::Key(KeyCode::KeyQ),
+        )
+        .label("foot_roll_left", "Roll left")
+        .action_in(
+            "On foot",
+            "foot_roll_right",
+            Action::FootRollRight,
+            Binding::Key(KeyCode::KeyE),
+        )
+        .label("foot_roll_right", "Roll right")
         .graphics_presets(&DEFAULT_LADDER.map(|rung| rung.name))
         .volume_channel(ui_feedback::UI, "UI")
         .volume_channel(ambience::AMBIENCE, "Ambience")

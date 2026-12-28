@@ -6,7 +6,7 @@ Game features and bugs, by priority. Work top down within your line, skipping bl
 
 | Lead | Slots | First independent work | Follow-through |
 | --- | ---: | --- | --- |
-| [agent2] | 4 | Delivered R113–R117, R125–R127 and R132, the event cards and Echo line of R123, the Home look fixes R-LOOK-4, 8, 14, 16 and 18, window minimize, hide and drag, the small-window fit of the event cards (`r-event-card-fit`) and the plain Home launch (`r-home-default`). R118, the first half of R119, R129 and the Braid rules R151 to R153 are in main. So are saves from earlier rules, the ground height (R-GROUND-2 is left) and the rules and staged evenings of the Hearth lighting (R120). Next: save and load, then R121. R-LOOK-10 waits for R131 and R-LOOK-17 for B108. Packsmith R035–R037: the owner approved the live run on 2026-12-17 (arXiv, Crossref, at most 15 dollars in AI checks); it is in work, then R040 → R104. | Home rules, saves, interactive Bench, research, digest and Braid. Own the R104 switch, Home fixtures and Packsmith R035–R040 and R148–R149. Keep signed inputs and spend records with one producer. |
+| [agent2] | 4 | Delivered R113–R117, R125–R127 and R132, the event cards and Echo line of R123, the Home look fixes R-LOOK-4, 8, 14, 16 and 18, window minimize, hide and drag, the small-window fit of the event cards (`r-event-card-fit`) and the plain Home launch (`r-home-default`). R118, the first half of R119, R129 and the Braid rules R151 to R153 are in main. So are saves from earlier rules, the ground height (R-GROUND-2 is left) and the rules and staged evenings of the Hearth lighting (R120). Next: save and load, then R121. R-LOOK-10 waits for R131. Packsmith R035–R037: the owner approved the live run on 2026-12-17 (arXiv, Crossref, at most 15 dollars in AI checks); it is in work, then R040 → R104. | Home rules, saves, interactive Bench, research, digest and Braid. Own the R104 switch, Home fixtures and Packsmith R035–R040 and R148–R149. Keep signed inputs and spend records with one producer. |
 | [agent3] | 4 | Reconcile the M013–M015 pilot with M012 framing. Resume U019 and the M005/U001 reference audit before U003. | Dressed Table M012–M021, Tally R146 and R161–R175, UI comparisons and all U boards. |
 | [agent4] | 3 | Delivered B014 to B017. BT-07 in work. BT-02 waits for DF-orc-1's word. B030 still needs the M3 Task 13 hands-on playtest. | B through B116, M011 and the live battle adapters R012–R013, R059 and R065. |
 
@@ -257,6 +257,7 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ### Rock City names and light, follow-ups (agent4, 2026-12-18)
 
+- [ ] **[agent3]** **After a walk on foot the city's name labels stand in other places than before it.** `home/on_foot.rs` (`leave`), the label fan in `widgets.rs`. S. Enter the walk with the Walk button, leave it with G: the camera is back at the same view, the names are not. Seen in the game on 28/12/2026 (`/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/walk-default/played-28-12/walk.png`). Wanted: the same view has the same places.
 - [ ] **[agent3]** **Hidden district names still take room in the label fan.** `widgets.rs` (where the fan's labels are gathered), `home/districts.rs`. S. The six district blocks start hidden and their names with them, but the fan still places those names, so a visible chip can stand further from its building than it must (in the opening view two hidden ones have a place: The Roots and The Stillworks). Wanted: a hidden district name takes no room, and pressing F2 gives it one without the other names jumping. Then `walk_city_visit.sh` and `walk_home_new_city.sh` expect fewer (`--expect-shown`). Found in `city-blocks-hidden`, 22/12/2026.
 - [ ] **[agent4]** **The cloud sea and sky cards take no fog.** `table_clouds.wgsl`. S. The shader never applies fog, so the sunset haze of the city light step (`task/city-look-light`) stops at the city's edge and the sea behind it stays clear. Wanted: a distance haze in `FOG_COLOUR`, the same colour and reach as the city's. Source: the report of fix round 1 of `city-look-light`. `pwq verify` → a Rock City picture where the far clouds take the haze.
 - [ ] **[agent4]** **L can collide with a rebound action in Settings.** `lib.rs` (`Action` bindings), `home/art/city/names.rs`. S. The place names toggle on `KeyCode::KeyL`, which `gt_settings` lists as a bindable key. A player who rebinds another action to L gets that action and the names toggle together; F2 and F3 are not bindable that way. Found in the review of `city-names` (finding 9, `reports/city-names-review.md`). Wanted: reserve L for the Rock City names (Settings refuses it), or let Settings warn when a key is bound to L. `lib.rs` is a reserved file, so this is its own task.
@@ -432,6 +433,26 @@ Use deterministic Home reports from R053–R058 for the Say matrix, staged saves
 
 ## Low priority
 
+### Garden beds planted in portions, what stays open (agent4, 28/12/2026)
+
+Found by the two reviews of `task/bed-in-portions`; not seen in the game.
+
+- [ ] **[agent4]** **The whole new garden is shown in one picture.** `home/art/gardens/swap.rs:1079`, `:1192`. M. The player may
+  see one short stop when it appears after a change of the Gardens row or when the fine plants arrive. Wanted, only if so:
+  hand over cell by cell, which gives up "the whole garden at once" and so needs the owner's word. Waits for: the owner's
+  playtest of the steps for garden beds in portions.
+- [ ] **[agent4]** **The camera's height map walks every garden plant up to three times per change of a bed.**
+  `home/cover_map.rs:911`. S. The player may notice longer pictures at that moment. Wanted: one walk, over the shown bed only.
+  Waits for: a free `cover_map.rs` (rust-perf-audit).
+- [ ] **[agent4]** **A changed camera look, for example antialiasing, hides the old garden until the new one is planted.**
+  `home/art/gardens/warming.rs:419`. S. In the seconds of a takeover the player sees the city without gardens. Wanted: the
+  outgoing bed shows again once the pipelines are warm. Waits for: the owner's playtest of the same steps.
+- [ ] **[agent4]** **Birds on garden plants fall silent while a new bed is planted.** `home/nature/mod.rs:190`. S. Wanted: keep
+  the old perches until the new bed shows. Waits for: the second item, which needs the same signal.
+- [ ] **[agent4]** **The recorded sun counts the plants of a bed that is being removed.** `home/art/sun_record.rs:287`. S. After
+  a refusal of the gardens the recorded shadows may start to load and be dropped again; the player sees nothing. Wanted:
+  count only the plants of a standing bed. Waits for: the next change in that file.
+
 ### Plain green ground in gardens and lawns, close up (agent2, 23/12/2026)
 
 - [ ] **[agent2]** **The ground under the garden plants is one plain green with a hard edge, no blade and no soil; close up it looks drawn.** Seen in the flower bed beside the Weigh House at 20 m and in the two beds beside the great stairs at 40 m. Give it real turf and soil (from the Roadside set, in the city archive, no LFS), after the speed work.
@@ -443,7 +464,6 @@ Use deterministic Home reports from R053–R058 for the Say matrix, staged saves
 - [ ] **The first-card walk does not check the card that waits for dawn.** `tools/walk_home_news.sh`. S. `check_tree_wall_shots` could prove half of it.
 - [ ] **See whether banners and pond should share one small helper for their moving clock.** `home/art/banners.rs`, `home/art/pond_water.rs`. S. For their moving cloth and water clock; look whether it is worth it.
 - [ ] **[agent3]** **R-LOOK-18 Unfanned Table labels sit under HUD rows.** `widgets.rs` `place_plain_labels`. The shelf, hall-job, Vault card and prop labels keep the old rule: they avoid only `WorldAnchorExclusion`, not `KeepLabelsOff`, so in live Home the "Garden shelf" chip stands about 12 px under the "Science news from the web: On" row (`NewsSlot`). Expected: they keep off the HUD like the fanned city names, or join the fan. Seen in walk 58 `labels-opening`, verify 473c0eeb, `integration-label-fan` 75f30c9; the same at base 4410246, where the row had no exclusion at all. Found in the city-label-fan playtest, 2026-12-21.
-- [ ] **[agent2]** **R-LOOK-17 Gap: Main menu after the summary draws nothing (needs B108).** `home/cards.rs`. “Main menu” lands on `AppState::Menu`, which has no rows yet, and Escape and F9 are inert, so closing the window is the only way out. Needs B108's menu with “The Table”. R090 review, 3a17822, 2026-12-15. needs: B108.
 - [ ] **[agent2]** **The film camera says when the screen shows nothing.** `capture.rs`. S. With the screen asleep and vsync on, frames come at about one a second and `--capture` waits for minutes. Wanted: it says “the screen shows nothing” and ends. Proven 22/12/2026: `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/clouds-before-after/covered-133957/result.txt`. See also “The film camera's warm-up has no time limit and logs nothing” in `todo-issues.md`. `pwq test` → frames a second apart end the film with that message.
 
 - [ ] **[agent2]** **Film a hanging ivy in the wind on the sheltered east rim.** Once new ivy hangs there: the wind that blows into the rock is proven by tests only. Script `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/ultra-stills/wind.sh`.

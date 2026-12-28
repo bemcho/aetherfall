@@ -12,7 +12,7 @@ if [[ -n ${PWQ_TREE:-} && ${BEVY_ASSET_ROOT:-} == "$PWQ_TREE" &&
     walk_city_home=$(getent passwd "$UID" | cut -d: -f6)
     [[ $walk_city_home == /* ]] || { echo "Cannot locate the installed city home" >&2; exit 1; }
 fi
-walk_installed_city="$walk_city_home/.local/share/aetherfall/release-2c4e6706-r13/city"
+walk_installed_city="$walk_city_home/.local/share/aetherfall/release-2c4e6706-r14/city"
 export AETHERFALL_CITY_DIR="${AETHERFALL_CITY_WALK_DIR:-$walk_installed_city}"
 export AETHERFALL_CITY_LAYOUT_DIR="${AETHERFALL_CITY_WALK_LAYOUT_DIR:-$walk_installed_city}"
 
@@ -34,7 +34,7 @@ walk_omit_flag() {
 }
 
 # Prints a walk's settings file: the walk's own lines, one an argument, and Clouds and Tooltips off
-# unless one of them names a value. A new player starts with Clouds Ultra and with Tooltips; the
+# unless one of them names a value. A new player starts with preset clouds and with Tooltips; the
 # walks keep their pictures and times under today's sky, with no box where the pointer rests. A walk
 # with Clouds Ultra has the same sun every day unless it names Clouds over the city, which need Ultra.
 walk_settings() {

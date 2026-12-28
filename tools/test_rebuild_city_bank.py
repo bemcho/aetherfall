@@ -1,4 +1,4 @@
-"""Synthetic fixtures only. No private inputs or publication directory needed."""
+"""Synthetic cases and one optional reference rebuild from the private bank study."""
 import argparse
 from contextlib import redirect_stderr
 from io import StringIO
@@ -188,7 +188,10 @@ class Outputs(unittest.TestCase):
         self.assertIn("absolute path required: relative-crowns", errors.getvalue())
 
 
-@unittest.skipUnless(CROWNS.is_dir(), f"archive crowns absent: {CROWNS}")
+# The default archive can predate the study. A supplied archive is an explicit
+# request to check it, and any missing files inside the study must still fail.
+@unittest.skipUnless("AETHERFALL_CROWNS" in os.environ or (CROWNS / bank.BANK).exists(),
+                     f"archive study absent: {CROWNS / bank.BANK}")
 class ReferenceRebuild(unittest.TestCase):
     def test_two_rebuilds_give_the_reference_bank_bytes(self):
         first, second = (bank.build(CROWNS, bank.inputs(CROWNS))[0] for _ in range(2))

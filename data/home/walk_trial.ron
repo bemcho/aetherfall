@@ -1,10 +1,26 @@
 (
     start_yaw_deg: 0.0,
     walk_m_s: 1.4,
+    run_m_s: 4.5,
+    crouch_m_s: 1.0,
+    speed_up_m_s2: 15.0,
+    slow_down_m_s2: 20.0,
     radius_m: 0.30,
     height_m: 1.74,
     step_up_m: 0.35,
     step_down_m: 0.40,
     steepest_deg: 45.0,
     eye_height_m: 1.62,
+    crouched_height_m: 1.40,
+    crouched_eye_height_m: 1.28,
+    rolling_eye_height_m: 0.80,
+    // A tap rolls speed * clip_seconds / 3 = 2 m in 0.5 s, a held key speed * clip_seconds = 6 m in
+    // full_hold_seconds.
+    roll: (
+        speed: 4.0,
+        clip_seconds: 1.5,
+        tap_window: 0.1,
+        full_hold_seconds: 0.8,
+        steer_rate: 0.8,
+    ),
 )

@@ -1,8 +1,8 @@
 //! The owner's vegetation in Home (veg-01): the planting study's gardens, drawn as instanced plants
 //! with the study's wind.
 //!
-//! - **Ultra by default** (owner, 22/12/2026). The Settings row "Gardens" (`game.gardens`) is Off,
-//!   Low, High or Ultra, and a stored value wins over the default. With Off nothing of the release
+//! - **Default by graphics budget.** The Settings row "Gardens" (`game.gardens`) is Off,
+//!   Low, High or Ultra. A stored value wins over the default. With Off nothing of the release
 //!   is read, loaded or spawned (only the plants' shader is held), and turning it Off lets go of
 //!   the species already loaded.
 //!   Low draws the distance meshes alone, culled nearer and without wind; High draws the detail
@@ -15,19 +15,24 @@
 //!   the back of a leaf shaded by the sun's shadows. A release without a close tier is planted at
 //!   Ultra exactly as at High.
 //! - **A bad close file** refuses nothing, and Low and High never read one. It may have no line
-//!   (`layout.rs`), be missing or differ from it, not load or decode, or not be checked and loaded
-//!   `CLOSE_WAIT_LIMIT_S` after every other file (`swap.rs`). That species loses its close mesh
-//!   (`GardenRelease::has_usable_close`) for the launch, but a late file is tried once more when
-//!   Ultra is chosen again, with the read still under way for it if there is one. A line names the
-//!   file and the reason,
+//!   (`layout.rs`), be missing or differ from it, or not load or decode (`swap.rs`). That species
+//!   loses its close mesh (`GardenRelease::has_usable_close`) for the launch. A line names the file
+//!   and the reason,
 //!   `Home: garden close mesh unavailable file=<file> reason=<missing|pin|invalid>: <detail>`,
 //!   and while Ultra is chosen one line on the alerts bar says what it lacks. A mesh in
 //!   `species/close/` that no species declares is logged once and ignored.
+//! - **A late close file is late, not lost.** A player's gardens wait for every close file. In a
+//!   playtest a close mesh or middle form that is not checked and loaded `CLOSE_WAIT_LIMIT_S` after
+//!   every other file is done without for now: the gardens open
+//!   with what is there, with one log line and no alert, and its read and load go on. Once all the
+//!   late ones have arrived or failed, the gardens are planted anew with them, the planted ones
+//!   standing until the new ones are fitted. A read that never ends keeps the others out too.
+//!   Leaving Ultra or Home ends the lateness: the next visit waits for them with the whole limit.
 //! - **A middle form** (the release's `middle` block) stands for a species between its close mesh
 //!   and its detail mesh, to its own metres, at Ultra alone. It is asked for and let go with the
-//!   close mesh. One whose file is missing, unlisted, damaged, does not load or is late is given up
-//!   for the launch with one line, `Home: garden middle form unavailable file=<file> ...`, and the
-//!   species is drawn as without it.
+//!   close mesh. One whose file is missing, unlisted, damaged or does not load is given up for the
+//!   launch with one line, `Home: garden middle form unavailable file=<file> ...`, and the species
+//!   is drawn as without it.
 //! - **The close meshes share their maps** (`species/close/maps/`), which are checked before any of
 //!   those meshes is loaded. A map that is missing, differs from its line or has none costs every
 //!   species its close mesh.
@@ -45,11 +50,15 @@
 //!   chunks, decoration only. Each tier shows over the distances its projected size gives it
 //!   (`tiers.rs`), crossfading at the switch. They show in Home's city view only, hide with the
 //!   city and leave with Home.
+//! - **No long picture.** Once the city shows, a picture plants or removes `MESHES_PER_PICTURE`
+//!   meshes at most, in whole chunks. A bed goes in hidden and is a `GardenRoot` when whole; one
+//!   that goes is out of the picture at once (`Uprooted`) and removed portion by portion, after any
+//!   planting. Behind the loading cover a bed goes in whole, and leaving Home takes all at
+//!   once.
 //! - **The far shapes** (`far.rs`), if the release has some: from its distance on, one simple mesh
 //!   stands for all plants of a small cell, at High and Ultra.
 //! - **Home's first picture** has them. They are planted and warmed while the city is made ready
-//!   under Home's loading cover, and the city waits for them (`FirstPictureHold`), at most for
-//!   `city::HOLD_LIMIT_S`. Past that the city opens whole and they swap in when they are ready.
+//!   under Home's loading cover. The city waits until they are planted or explicitly refused.
 //! - **A glow** in a species file (its emissive) is out by day, rises at dusk and is the file's own
 //!   by night, as the city's lamps do (`lamp_share` of `art/glow.rs`).
 //! - **The wind** (`wind.rs`) runs on the weather's clock, so Pause, Settings and Reduce Motion
@@ -116,8 +125,8 @@ use self::{
     layout::{
         GardenError, GardenRelease, Tier, discover_gardens_folder, read_release, species_file,
     },
-    planting::{GardenChunk, GardenSpecies, MeshRequests},
-    swap::{CloseLoad, Fitted, GardenScenes, Superseded},
+    planting::{BedBeingPlanted, GardenChunk, GardenSpecies, MeshRequests, Stock},
+    swap::{CloseLoad, Fitted, GardenScenes, LateSpecies, OutgoingBed, Superseded},
     tiers::ViewLines,
     warming::{PipelineSample, Warmth},
     wind::{BREEZE, GardenMaterial, GardenShader, Plants, SHADER_PATH, WindClock, add_wind_clock},
@@ -125,10 +134,11 @@ use self::{
 use super::active_eyes::ActiveEyes;
 use crate::{
     AppState,
+    graphics::StartupGraphics,
     home::{
         TableLight,
         art::{
-            city::{self, CityRoot, FirstPictureHold},
+            city::{self, CityRoot, FirstPictureHold, LoadingStep},
             glow::lamp_share,
             sky::{HomeCameraRiding, SkyPrepasses, WeatherClock},
             water::ShaderWatch,
@@ -140,15 +150,15 @@ use crate::{
         table_light_consumers,
         text::HomeText,
     },
+    settings_help::OpeningLines,
 };
 
 /// The Settings row's key: `game.gardens` in the settings file.
 const GARDENS_SETTING: &str = "gardens";
-/// How long checking and loading the close files may keep the gardens waiting once every other file
-/// is in; leaving Ultra or Home starts it over. A frame counts at most 0.1 s of it. It is well
-/// under `city::HOLD_LIMIT_S`, at which Home's first picture stops waiting for the gardens, but does
-/// not promise them that picture: the other files and the samples' pipelines take their own time of
-/// that limit.
+/// A playtest's deadline for the close files, once every other file is in: past it the gardens are
+/// planted without the late ones, which come in later (`swap.rs`). Leaving Ultra or Home starts it
+/// over. A frame counts at most 0.1 s of it. A player's gardens have no deadline: the loading
+/// picture shows how far they are.
 const CLOSE_WAIT_LIMIT_S: f32 = 4.0;
 
 /// The Gardens row's choices.
@@ -180,8 +190,16 @@ impl GardenChoice {
     /// The row's order.
     const ALL: [Self; 4] = [Self::Off, Self::Low, Self::High, Self::Ultra];
 
-    /// The choice of a player whose settings name none.
+    /// Full quality where the close meshes and their maps fit.
     const DEFAULT: Self = Self::Ultra;
+
+    fn unchosen(graphics: StartupGraphics) -> Self {
+        match graphics {
+            StartupGraphics::Minimum => Self::Low,
+            StartupGraphics::Compact | StartupGraphics::Balanced => Self::High,
+            StartupGraphics::High | StartupGraphics::Full => Self::DEFAULT,
+        }
+    }
 
     /// The word the settings file stores for this choice.
     const fn word(self) -> &'static str {
@@ -194,9 +212,9 @@ impl GardenChoice {
     }
 
     /// The choice a stored `game.gardens` value names; a missing one is the default.
-    fn from_setting(value: Option<&str>) -> Result<Self, UnknownGardens> {
+    fn from_setting(value: Option<&str>, unchosen: Self) -> Result<Self, UnknownGardens> {
         let Some(value) = value else {
-            return Ok(Self::DEFAULT);
+            return Ok(unchosen);
         };
         Self::ALL
             .into_iter()
@@ -249,6 +267,61 @@ struct GardenFolder(Result<PathBuf, GardenError>);
 #[derive(Resource, Clone, Copy, Debug)]
 struct CloseWaitLimit(f32);
 
+/// The most plant meshes that one picture plants or removes once the city shows. By the game's
+/// measure of 28/12/2026 (2560x1440, 391,155 meshes: 0.7 to 0.9 µs a mesh to plan and spawn, 1.3
+/// with all that follows in the picture) that adds 11 to 20 ms to a picture. A chunk goes in
+/// whole; the installed city's largest holds 8,922 meshes.
+const MESHES_PER_PICTURE: usize = 15_000;
+
+/// What this picture may still plant or remove of the gardens' beds.
+#[derive(Resource)]
+struct Portion {
+    /// The most meshes of a picture once the city shows; a test sets a small one.
+    size: usize,
+    /// The most meshes of this picture.
+    limit: usize,
+    taken: usize,
+}
+
+impl Default for Portion {
+    fn default() -> Self {
+        Self {
+            size: MESHES_PER_PICTURE,
+            limit: MESHES_PER_PICTURE,
+            taken: 0,
+        }
+    }
+}
+
+impl Portion {
+    fn open_for_a_picture(&mut self, limit: usize) {
+        self.limit = limit;
+        self.taken = 0;
+    }
+
+    /// Takes `meshes` from this picture's portion, or says that they wait for a later one. The
+    /// first take of a picture is always granted, so that a chunk larger than the portion goes in
+    /// a picture of its own.
+    fn take(&mut self, meshes: usize) -> bool {
+        let wanted = self.taken.saturating_add(meshes);
+        let granted = meshes == 0 || self.taken == 0 || wanted <= self.limit;
+        if granted {
+            self.taken = wanted;
+        }
+        granted
+    }
+
+    fn taken(&self) -> usize {
+        self.taken
+    }
+}
+
+/// Behind the loading cover no picture is seen, so a bed goes in whole there.
+fn open_the_portion(In(city_shows): In<bool>, mut portion: ResMut<Portion>) {
+    let limit = if city_shows { portion.size } else { usize::MAX };
+    portion.open_for_a_picture(limit);
+}
+
 /// The city child that holds the file requests open for this choice. It becomes a `GardenRoot`
 /// only when we know which tiers to plant, so a pending check needs no throwaway plant entities.
 #[derive(Component)]
@@ -286,7 +359,7 @@ struct GardenState {
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct GardenSwap;
 
-pub(in crate::home) fn add(app: &mut App) {
+pub(in crate::home) fn add(app: &mut App, playtest: bool) {
     add_gardens_setting(app);
     leaf_shadows::add(app);
     if !app.world().contains_resource::<GardenFolder>() {
@@ -300,7 +373,7 @@ pub(in crate::home) fn add(app: &mut App) {
         app.init_asset::<GardenMaterial>();
     }
     add_wind_clock(app);
-    add_planting(app);
+    add_planting(app, playtest);
     house_plants::add(app);
     app.add_systems(
         Update,
@@ -346,7 +419,7 @@ fn folder_to_read() -> Result<PathBuf, GardenError> {
 
 /// The gardens' resources, and the systems that read the release, plant it, fit it into the city
 /// and take it away again, as `GardenRow` asks.
-fn add_planting(app: &mut App) {
+fn add_planting(app: &mut App, playtest: bool) {
     shadow_maps::add(app);
     ShaderWatch::<Plants>::add_to(app);
     app.insert_resource(GardenRow(GardenChoice::DEFAULT))
@@ -360,9 +433,15 @@ fn add_planting(app: &mut App) {
             close_line: None,
             told_close: false,
         })
-        .insert_resource(CloseWaitLimit(CLOSE_WAIT_LIMIT_S))
+        .insert_resource(CloseWaitLimit(if playtest {
+            CLOSE_WAIT_LIMIT_S
+        } else {
+            f32::INFINITY
+        }))
         .init_resource::<CloseLoad>()
+        .init_resource::<LateSpecies>()
         .init_resource::<GardenSpecies>()
+        .init_resource::<Portion>()
         .init_resource::<FarGreen>()
         .init_resource::<GardenScenes>()
         .init_resource::<Warmth>()
@@ -391,21 +470,33 @@ fn add_planting(app: &mut App) {
                     .chain()
                     .run_if(gardens_wanted),
                 uproot_changed_gardens,
+                swap::uproot_the_unfinished.run_if(city::stopped),
+                city::ready.pipe(open_the_portion),
                 swap::load_the_close_files
                     .run_if(gardens_standing)
                     .run_if(ultra_chosen)
                     .run_if(not(any_with_component::<GardenRoot>)),
+                swap::bring_in_the_late
+                    .run_if(gardens_standing)
+                    .run_if(ultra_chosen),
                 read_the_far_files.run_if(gardens_standing),
                 (
                     swap::take_over_the_city.run_if(not(any_with_component::<Superseded>)),
-                    plant_the_gardens.run_if(not(any_with_component::<GardenRoot>)),
+                    lay_out_the_bed.run_if(not(any_with_component::<GardenRoot>)),
+                    plant_the_gardens,
                 )
                     .chain()
                     .run_if(gardens_standing)
                     .run_if(city::drawn),
+                // After the planting, which so has the portion first: the city is without its
+                // gardens until the next bed is whole, while the one that goes is hidden.
+                swap::remove_the_uprooted,
                 // Fitting requires all held surfaces to have been adopted. A new quality or
-                // a replant removes the fitted root before new requests are made.
-                adopt_the_surfaces.run_if(not(any_with_component::<Fitted>)),
+                // a replant removes the fitted root before new requests are made, but for the
+                // one that brings in the late meshes: its bed stays beside the next.
+                adopt_the_surfaces.run_if(
+                    not(any_with_component::<Fitted>).or_else(any_with_component::<OutgoingBed>),
+                ),
             )
                 .chain()
                 .after(drop_the_close_files)
@@ -445,7 +536,7 @@ fn add_planting(app: &mut App) {
         )
         .add_systems(
             OnExit(AppState::Home),
-            (swap::uproot_the_gardens, end_the_visit),
+            (swap::take_the_gardens_away, end_the_visit),
         )
         // In every state: Home's entry asks before the first frame there.
         .add_systems(
@@ -465,22 +556,36 @@ fn add_planting(app: &mut App) {
 
 /// Registers the Game tab's Gardens row in its place.
 fn add_gardens_setting(app: &mut App) {
-    app.add_systems(
-        Startup,
-        register_gardens_setting
-            .in_set(GameTabRow::Gardens)
-            .run_if(resource_exists::<GameRows>)
-            .run_if(resource_exists::<HomeText>),
-    );
+    app.init_resource::<StartupGraphics>()
+        .init_resource::<OpeningLines>()
+        .add_systems(
+            Startup,
+            register_gardens_setting
+                .in_set(GameTabRow::Gardens)
+                .run_if(resource_exists::<GameRows>)
+                .run_if(resource_exists::<HomeText>),
+        );
 }
 
-fn register_gardens_setting(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
-    rows.register_game_row(gardens_row(&text))
+fn register_gardens_setting(
+    text: Res<HomeText>,
+    graphics: Res<StartupGraphics>,
+    mut rows: ResMut<GameRows>,
+    mut tips: ResMut<OpeningLines>,
+) {
+    rows.register_game_row(gardens_row(&text, GardenChoice::unchosen(*graphics)))
         .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
+    if *graphics <= StartupGraphics::Compact {
+        tips.set(
+            GARDENS_SETTING,
+            GardenChoice::Ultra.word(),
+            Some(text.line("gardens.ultra_memory")),
+        );
+    }
 }
 
-/// The Game tab's "Gardens" row: Off, Low, High and Ultra, with `GardenChoice::DEFAULT` marked.
-fn gardens_row(text: &HomeText) -> GameRow {
+/// Mark the same default the renderer will use when the player has made no choice.
+fn gardens_row(text: &HomeText, unchosen: GardenChoice) -> GameRow {
     let choice = |value: &str| GameChoice {
         value: value.to_owned(),
         label: text.line(&format!("gardens.quality.{value}")).to_owned(),
@@ -492,20 +597,22 @@ fn gardens_row(text: &HomeText) -> GameRow {
             .map(GardenChoice::word)
             .map(choice)
             .to_vec(),
-        default: GardenChoice::DEFAULT.word().to_owned(),
+        default: unchosen.word().to_owned(),
     }
 }
 
 /// Reads the Gardens row; an unknown value is the default, and is reported once.
 fn read_the_gardens_row(
     settings: Option<Res<Settings>>,
+    graphics: Res<StartupGraphics>,
     mut state: ResMut<GardenState>,
     mut row: ResMut<GardenRow>,
 ) {
     let value = settings
         .as_deref()
         .and_then(|settings| settings.game_value(GARDENS_SETTING));
-    let named = GardenChoice::from_setting(value);
+    let unchosen = GardenChoice::unchosen(*graphics);
+    let named = GardenChoice::from_setting(value, unchosen);
     let quality_stored = value.is_some() && named.is_ok();
     if state.quality_stored != quality_stored {
         state.quality_stored = quality_stored;
@@ -513,12 +620,9 @@ fn read_the_gardens_row(
     let choice = named.unwrap_or_else(|unknown| {
         if !state.warned_unknown {
             state.warned_unknown = true;
-            warn!(
-                "Home gardens: {unknown}; Gardens falls back to {:?}",
-                GardenChoice::DEFAULT
-            );
+            warn!("Home gardens: {unknown}; Gardens falls back to {unchosen:?}");
         }
-        GardenChoice::DEFAULT
+        unchosen
     });
     row.set_if_neq(GardenRow(choice));
 }
@@ -534,6 +638,40 @@ fn ultra_chosen(row: Res<GardenRow>) -> bool {
 /// The gardens are wanted and nothing has refused them.
 fn gardens_standing(row: Res<GardenRow>, state: Res<GardenState>) -> bool {
     row.0 != GardenChoice::Off && !matches!(state.release, ReleaseCheck::Refused(_))
+}
+
+/// Read the same files and shader samples that the first picture is waiting for.
+/// The splash also runs in headless tests without the gardens plugin.
+#[derive(SystemParam)]
+pub(crate) struct GardenLoading<'w, 's> {
+    state: Option<Res<'w, GardenState>>,
+    row: Option<Res<'w, GardenRow>>,
+    species: Option<Res<'w, GardenSpecies>>,
+    samples: Query<'w, 's, (), With<PipelineSample>>,
+    shaders: city::CityShaders<'w>,
+}
+
+impl GardenLoading<'_, '_> {
+    pub(crate) fn step(&self) -> LoadingStep {
+        if self.state.as_ref().is_some_and(|s| {
+            matches!(
+                s.release,
+                ReleaseCheck::NotAsked | ReleaseCheck::Checking(_)
+            )
+        }) {
+            return LoadingStep::CheckingGardens;
+        }
+        if !self.samples.is_empty() {
+            return LoadingStep::GardenShaders(self.shaders.pending());
+        }
+        if let (Some(row), Some(species)) = (&self.row, &self.species) {
+            let (done, total) = species.surface_progress(row.0);
+            if done < total {
+                return LoadingStep::PlantSurfaces(done, total);
+            }
+        }
+        LoadingStep::Gardens
+    }
 }
 
 /// Holds the city back from Home's first picture while wanted gardens have yet to stand in it.
@@ -553,6 +691,7 @@ fn drop_the_files(
     mut commands: Commands,
     mut state: ResMut<GardenState>,
     mut species: ResMut<GardenSpecies>,
+    mut late: ResMut<LateSpecies>,
     mut far: ResMut<FarGreen>,
     mut scenes: ResMut<GardenScenes>,
     samples: Query<Entity, With<PipelineSample>>,
@@ -563,8 +702,11 @@ fn drop_the_files(
     for sample in &samples {
         commands.entity(sample).despawn();
     }
-    if !species.0.is_empty() {
+    if !species.is_empty() {
         species.0.clear();
+    }
+    if !late.0.is_empty() {
+        late.0.0.clear();
     }
     if !far.is_empty() {
         far.let_go();
@@ -574,13 +716,15 @@ fn drop_the_files(
     }
 }
 
-/// While Ultra is not chosen: its next choice has the whole limit, and a close file that was only
-/// late is owed another try.
-fn restart_the_close_try(mut state: ResMut<GardenState>, mut load: ResMut<CloseLoad>) {
+/// While Ultra is not chosen: its next choice has the whole limit, for what was late too.
+fn restart_the_close_try(
+    mut state: ResMut<GardenState>,
+    mut load: ResMut<CloseLoad>,
+    mut species: ResMut<GardenSpecies>,
+    mut late: ResMut<LateSpecies>,
+) {
     load.restart_the_wait();
-    if let ReleaseCheck::Ready(release) = &mut state.release {
-        release.retry_late_close();
-    }
+    swap::wait_for_the_late_again(&mut state.release, &mut species, &mut late);
 }
 
 /// While Ultra is not chosen: lets go of the close meshes, the middle forms and the samples that
@@ -602,8 +746,14 @@ fn drop_the_close_files(
     species.drop_close();
 }
 
-fn end_the_visit(mut state: ResMut<GardenState>, mut load: ResMut<CloseLoad>) {
+fn end_the_visit(
+    mut state: ResMut<GardenState>,
+    mut load: ResMut<CloseLoad>,
+    mut species: ResMut<GardenSpecies>,
+    mut late: ResMut<LateSpecies>,
+) {
     load.restart_the_wait();
+    swap::wait_for_the_late_again(&mut state.release, &mut species, &mut late);
     state.told_unavailable = false;
     state.weighed = None;
     state.told_fit = None;
@@ -803,7 +953,7 @@ fn uproot_changed_gardens(
 ) {
     for (entity, garden) in &gardens {
         if garden.0 != row.0 {
-            commands.entity(entity).despawn();
+            swap::uproot(&mut commands, entity);
         }
     }
 }
@@ -824,9 +974,12 @@ fn read_the_far_files(
     }
 }
 
-/// What planting reads and writes besides the commands.
+type BedsToPlant<'w, 's> =
+    Query<'w, 's, (Entity, Has<BedBeingPlanted>), (With<GardenBed>, Without<OutgoingBed>)>;
+
+/// What laying out a bed reads and writes besides the commands.
 #[derive(SystemParam)]
-struct Planting<'w, 's> {
+struct Laying<'w, 's> {
     state: Res<'w, GardenState>,
     row: Res<'w, GardenRow>,
     wind: Res<'w, WindClock>,
@@ -834,16 +987,17 @@ struct Planting<'w, 's> {
     materials: ResMut<'w, Assets<GardenMaterial>>,
     species: ResMut<'w, GardenSpecies>,
     far: ResMut<'w, FarGreen>,
-    lines: Res<'w, ViewLines>,
     cities: Query<'w, 's, Entity, With<CityRoot>>,
-    beds: Query<'w, 's, Entity, With<GardenBed>>,
+    /// The bed to plant into, and whether its planting has begun. One that is on its way out has
+    /// its plants.
+    beds: BedsToPlant<'w, 's>,
 }
 
-/// Plants the checked release under the city root as the row asks, asking first for the species
-/// meshes it holds, with the wind and the light through the leaves the row asks for. It waits for
-/// the far shapes' files.
-fn plant_the_gardens(mut commands: Commands, planting: Planting) {
-    let Planting {
+/// Lays the bed the row asks for under the city root: asks for the species meshes it holds, with
+/// the wind and the light through the leaves the row asks for, and once every one is asked for
+/// begins its planting. It waits for the far shapes' files.
+fn lay_out_the_bed(mut commands: Commands, laying: Laying) {
+    let Laying {
         state,
         row,
         wind,
@@ -851,17 +1005,16 @@ fn plant_the_gardens(mut commands: Commands, planting: Planting) {
         mut materials,
         mut species,
         mut far,
-        lines,
         cities,
         beds,
-    } = planting;
+    } = laying;
     let (ReleaseCheck::Ready(release), Ok(city)) = (&state.release, cities.single()) else {
         return;
     };
     if row.0.draws_far_shapes() && !far.files_have_answered(&server) {
         return;
     }
-    let bed = beds.single().unwrap_or_else(|_| {
+    let (bed, begun) = beds.single().unwrap_or_else(|_| {
         MeshRequests {
             release,
             choice: row.0,
@@ -872,12 +1025,42 @@ fn plant_the_gardens(mut commands: Commands, planting: Planting) {
         }
         .every_species_meshes();
         far.ask(release, row.0, &wind.buffer, &server, &mut materials);
-        commands.spawn((GardenBed(row.0), ChildOf(city))).id()
+        let bed = commands.spawn((GardenBed(row.0), ChildOf(city))).id();
+        (bed, false)
     });
-    if row.0 == GardenChoice::Ultra && !species.all_close_requested(release) {
+    if begun || (row.0 == GardenChoice::Ultra && !species.all_close_requested(release)) {
         return;
     }
-    planting::plant(&mut commands, bed, release, row.0, *lines, &species, &far);
+    planting::begin(
+        &mut commands,
+        bed,
+        BedBeingPlanted::new(release, row.0, &species),
+    );
+}
+
+/// Plants into the bed as many chunks as this picture's portion still holds.
+fn plant_the_gardens(
+    mut commands: Commands,
+    state: Res<GardenState>,
+    species: Res<GardenSpecies>,
+    far: Res<FarGreen>,
+    lines: Res<ViewLines>,
+    mut portion: ResMut<Portion>,
+    mut beds: Query<(Entity, &mut BedBeingPlanted)>,
+) {
+    let ReleaseCheck::Ready(release) = &state.release else {
+        return;
+    };
+    let stock = Stock {
+        release,
+        lines: *lines,
+        species: &species,
+        far: &far,
+    };
+    for (bed, mut being_planted) in &mut beds {
+        being_planted.plant_a_portion(&mut commands, bed, &stock, &mut portion);
+        planting::close_the_portion(&mut commands, bed);
+    }
 }
 
 fn adopt_the_surfaces(
@@ -944,10 +1127,10 @@ fn follow_the_weather_clock(
 }
 
 /// Tells the wind whether this frame shows swaying plants: the next one reports their sway only
-/// if it did (`wind.rs`).
+/// if it did (`wind.rs`). The beds are asked, as an outgoing one shows its plants too.
 fn note_whether_the_plants_sway(
     row: Res<GardenRow>,
-    gardens: Query<&InheritedVisibility, With<GardenRoot>>,
+    gardens: Query<&InheritedVisibility, With<GardenBed>>,
     mut wind: ResMut<WindClock>,
 ) {
     wind.sways = row.0.breeze() > 0.0 && gardens.iter().any(|shown| shown.get());

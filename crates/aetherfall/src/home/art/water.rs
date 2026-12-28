@@ -57,7 +57,7 @@ pub(in crate::home) use pond_water::{PondMaterial, ponds_pending};
 #[path = "stone.rs"]
 mod stone;
 pub(super) use stone::release_held_map;
-pub(in crate::home) use stone::{StoneMaterial, border_pending};
+pub(in crate::home) use stone::{StoneMaterial, stone_pending};
 #[cfg(test)]
 pub(in crate::home) use stone::{test_bordered_stone_material, test_stone_material};
 
@@ -288,7 +288,7 @@ pub(super) enum FlowProgress {
     /// The scene cannot load, for this reason.
     Failed(String),
     /// Bevy queues a pipeline of the flow shader again each frame, for this reason: an import or
-    /// the shader itself has not arrived yet. The city times it out (`FLOW_SHADER_RETRY_LIMIT_S`).
+    /// the shader itself has not arrived yet. This is still a pending load.
     ShaderRetrying(String),
     /// A pipeline of the flow shader cannot be built, for this reason.
     ShaderFailed(String),
@@ -810,6 +810,7 @@ impl CityFlow {
 pub(super) mod shader_build {
     use std::{borrow::Cow, env, fs, path::PathBuf};
 
+    use sha2::{Digest, Sha256};
     use wesl::{
         CompileOptions, Resolver,
         error::ResolveError,
@@ -969,6 +970,15 @@ pub(super) mod shader_build {
         let engine =
             fs::read_to_string(&file).unwrap_or_else(|error| panic!("{}: {error}", file.display()));
         sun_penumbra::with_the_penumbra(&engine).unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// Holds a game shader that was written after one of Bevy's texts to that text.
+    pub(in crate::home::art) fn assert_text_of_bevys(package: &str, file: &str, sha256: &str) {
+        let path = registry_source(package).expect("Bevy's source").join(file);
+        let text =
+            fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let found = format!("{:x}", Sha256::digest(text));
+        assert_eq!(found, sha256, "{}", path.display());
     }
 
     /// The module path Bevy gives a `.wesl` asset: its asset path without the extension.

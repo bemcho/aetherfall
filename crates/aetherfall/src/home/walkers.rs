@@ -1,9 +1,10 @@
 //! The residents on the city's square and great stair, and the walkers of the Table's streets and
 //! Bench halls (V2 L1524, L1529). Each is as large as its own model. Nearby walkers are drawn as
-//! their animated figures. Distant walkers share two meshes and six materials for instanced
-//! drawing. They walk in real time. `life.rs` decides what the street walkers do.
+//! their animated figures. Distant walkers share two meshes and, for instanced drawing, one
+//! material a colour: a person's is that of their coat (`clothes.rs`). They walk in real time.
+//! `life.rs` decides what the street walkers do.
 
-use std::f32::consts::TAU;
+use std::{collections::BTreeMap, f32::consts::TAU};
 
 use af_home::{ids::BenchId, time::tick_of_day};
 use bevy::{
@@ -27,6 +28,7 @@ use super::{
 use crate::{AppState, pause::pause_closed};
 
 pub(super) mod actors;
+pub mod clothes;
 pub mod figures;
 
 // Mounted here because the walkers run it.
@@ -34,6 +36,7 @@ pub mod figures;
 pub mod life;
 
 use actors::{HomeCamera, holds_some_of, picture_of};
+use clothes::{ClothesRules, CoatColour, Outfit};
 use figures::ResidentRules;
 use life::{
     Activity, Headcount, LifeState, Role, StreetLife, Walker, WalkerId, crew_member, crew_state,
@@ -96,12 +99,14 @@ struct ShownParties {
     seen: Vec<bool>,
 }
 
-/// The meshes the walkers share, and one cloak for each of `table.ron`'s `faction_colours`.
+/// The meshes the walkers share, one cloak for each of `table.ron`'s `faction_colours`, which the
+/// dogs and the hall crews wear, and one for each coat colour of the people in the streets.
 #[derive(Resource)]
 pub struct WalkerAssets {
     pub person: Handle<Mesh>,
     pub dog: Handle<Mesh>,
     pub cloaks: Vec<Handle<StandardMaterial>>,
+    pub coats: BTreeMap<CoatColour, Handle<StandardMaterial>>,
 }
 
 impl WalkerAssets {
@@ -118,33 +123,55 @@ impl WalkerAssets {
                 .iter()
                 .map(|(_, [red, green, blue])| materials.add(Color::srgb(*red, *green, *blue)))
                 .collect(),
+            coats: BTreeMap::new(),
         }
     }
 
     /// A walker at its figure's height, hidden until it is placed.
-    fn figure(&self, walker: Walker, cloak: usize, state: LifeState) -> impl Bundle {
+    fn figure(
+        &self,
+        walker: Walker,
+        cloak: Handle<StandardMaterial>,
+        outfit: Outfit,
+        state: LifeState,
+    ) -> impl Bundle {
         let mesh = match walker.role {
             Role::Adult | Role::Child => &self.person,
             Role::Dog => &self.dog,
         };
         (
             Mesh3d(mesh.clone()),
-            MeshMaterial3d(self.cloaks[cloak].clone()),
+            MeshMaterial3d(cloak),
             Transform::from_scale(figure_scale(&walker)),
             Visibility::Hidden,
             NotShadowCaster,
             Pickable::IGNORE,
             actors::Actor::default(),
             walker,
+            outfit,
             state,
         )
     }
 
-    /// A household's cloaks share a colour. Only the distant figure wears it.
-    fn household_cloak(&self, walker: &Walker) -> usize {
-        walker
+    /// A household's cloaks share a colour. Only the distant figure of a dog wears it.
+    fn household_cloak(&self, walker: &Walker) -> Handle<StandardMaterial> {
+        let cloak = walker
             .household
-            .map_or(0, |household| usize::from(household.0) % self.cloaks.len())
+            .map_or(0, |household| usize::from(household.0) % self.cloaks.len());
+        self.cloaks[cloak].clone()
+    }
+
+    /// The one material of all distant people whose coats are `coat`.
+    fn coat_cloak(
+        &mut self,
+        coat: CoatColour,
+        clothes: &ClothesRules,
+        materials: &mut Assets<StandardMaterial>,
+    ) -> Handle<StandardMaterial> {
+        self.coats
+            .entry(coat)
+            .or_insert_with(|| materials.add(clothes.colour(coat)))
+            .clone()
     }
 }
 
@@ -155,6 +182,7 @@ pub fn add_walkers(app: &mut App) {
     app.init_resource::<CityScale>()
         .init_resource::<WalkClock>()
         .insert_resource(ResidentRules::as_written())
+        .insert_resource(ClothesRules::as_written())
         .add_systems(
             OnEnter(AppState::Home),
             spawn_walkers.run_if(resource_exists::<HomeGame>),
@@ -201,12 +229,13 @@ fn spawn_walkers(
     game: Res<HomeGame>,
     look: Res<HomeLook>,
     scale: Res<CityScale>,
+    clothes: Res<ClothesRules>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let table = &look.table;
     let residents = residents_on(table, *scale);
-    let assets = WalkerAssets::new(table, &mut meshes, &mut materials);
+    let mut assets = WalkerAssets::new(table, &mut meshes, &mut materials);
     // Each visit starts its own walk clock, so it replays the same.
     commands.insert_resource(WalkClock::default());
     commands.insert_resource(ShownParties::default());
@@ -227,11 +256,18 @@ fn spawn_walkers(
             return;
         }
     };
+    let outfits = clothes.dress(&streets);
     commands.spawn(crowd_root()).with_children(|crowd| {
         for walker in streets.walkers() {
-            let cloak = assets.household_cloak(walker);
+            let outfit = outfits.get(&walker.id).copied().unwrap_or_default();
+            // A dog has no coat.
+            let cloak = match clothes.coat(walker.figure, outfit) {
+                Some(coat) => assets.coat_cloak(coat, &clothes, &mut materials),
+                None => assets.household_cloak(walker),
+            };
             let state = streets.moment(walker.id, 0.0).state;
-            crowd.spawn((StreetWalker, assets.figure(walker.clone(), cloak, state)));
+            let figure = assets.figure(walker.clone(), cloak, outfit, state);
+            crowd.spawn((StreetWalker, figure));
         }
         // The crews' ids follow the street walkers'.
         let crew_ids = (0..).map(WalkerId).skip(streets.walkers().count());
@@ -241,9 +277,10 @@ fn spawn_walkers(
         for ((bench, slot), id) in posts.zip(crew_ids) {
             let state = hall_state(table, residents.pace_m_s, bench, false, 0.0);
             let member = crew_member(id, &residents);
+            let rust = assets.cloaks[table.hall_crew_cloak()].clone();
             crowd.spawn((
                 HallWalker { bench, slot },
-                assets.figure(member, table.hall_crew_cloak(), state),
+                assets.figure(member, rust, Outfit::AS_MODELLED, state),
             ));
         }
     });
@@ -682,7 +719,7 @@ mod tests {
     }
 
     #[test]
-    fn the_walkers_share_a_person_a_dog_and_six_materials() {
+    fn the_walkers_share_a_person_a_dog_and_one_material_a_colour() {
         let mut app = day_one_app();
         let world = app.world_mut();
         let mut bodies = world.query_filtered::<(
@@ -690,15 +727,44 @@ mod tests {
             &MeshMaterial3d<StandardMaterial>,
             Has<NotShadowCaster>,
         ), AnyWalker>();
+        let materials = world.resource::<Assets<StandardMaterial>>();
         let mut meshes = HashSet::new();
-        let mut materials = HashSet::new();
+        let mut colours = BTreeMap::new();
         for (mesh, material, casts_no_shadow) in bodies.iter(world) {
             meshes.insert(mesh.0.id());
-            materials.insert(material.0.id());
+            let colour = materials.get(&material.0).unwrap().base_color;
+            let shared = colours
+                .entry(colour.to_srgba().to_hex())
+                .or_insert(material.0.id());
+            assert_eq!(*shared, material.0.id(), "two materials of one colour");
             assert!(casts_no_shadow);
         }
         assert_eq!(meshes.len(), 2);
-        assert_eq!(materials.len(), 6);
+    }
+
+    #[test]
+    fn a_distant_person_wears_the_colour_of_their_coat_and_a_dog_its_households() {
+        let mut app = day_one_app();
+        let world = app.world_mut();
+        let mut walkers = world.query_filtered::<(
+            &Walker,
+            &Outfit,
+            &MeshMaterial3d<StandardMaterial>,
+        ), With<StreetWalker>>();
+        let clothes = world.resource::<ClothesRules>();
+        let materials = world.resource::<Assets<StandardMaterial>>();
+        let assets = world.resource::<WalkerAssets>();
+        let mut outfits = HashSet::new();
+        for (walker, &outfit, cloak) in walkers.iter(world) {
+            let Some(coat) = clothes.coat(walker.figure, outfit) else {
+                assert_eq!(cloak.0, assets.household_cloak(walker), "{walker:?}");
+                continue;
+            };
+            let worn = materials.get(&cloak.0).unwrap().base_color;
+            assert_eq!(worn, clothes.colour(coat), "{walker:?}");
+            outfits.insert(outfit.tag());
+        }
+        assert_eq!(outfits.len(), Outfit::ALL.len());
     }
 
     #[test]
@@ -1056,18 +1122,22 @@ mod tests {
         }
     }
 
-    /// Every street and hall walker's figure and height, by id and kind.
-    fn walker_bodies(app: &mut App) -> Vec<(bool, u16, usize, u32)> {
+    /// Whether on the street, the id, figure, height and outfit of one walker.
+    type Dressed = (bool, u16, usize, u32, Outfit);
+
+    /// Every street and hall walker's body and clothes, by id and kind.
+    fn walker_bodies(app: &mut App) -> Vec<Dressed> {
         let world = app.world_mut();
-        let mut bodies: Vec<(bool, u16, usize, u32)> = world
-            .query_filtered::<(&Walker, Has<StreetWalker>), AnyWalker>()
+        let mut bodies: Vec<Dressed> = world
+            .query_filtered::<(&Walker, &Outfit, Has<StreetWalker>), AnyWalker>()
             .iter(world)
-            .map(|(walker, on_street)| {
+            .map(|(walker, &outfit, on_street)| {
                 (
                     on_street,
                     walker.id.0,
                     walker.figure,
                     walker.height_m.to_bits(),
+                    outfit,
                 )
             })
             .collect();
@@ -1088,14 +1158,13 @@ mod tests {
     }
 
     #[test]
-    fn every_walker_keeps_its_figure_and_height_through_a_save_and_a_reload() {
+    fn every_walker_keeps_its_figure_height_and_clothes_through_a_save_and_a_reload() {
         let scratch = Scratch::new("walker-bodies-reload");
         let mut app = day_one_app();
         set_speed(&mut app, HomeSpeed::One);
         reach_tick(&mut app, 30);
         let before = walker_bodies(&mut app);
-        let on_street =
-            |bodies: &[(bool, u16, usize, u32)]| bodies.iter().filter(|(is, ..)| *is).count();
+        let on_street = |bodies: &[Dressed]| bodies.iter().filter(|(is, ..)| *is).count();
         assert!(on_street(&before) > 0 && on_street(&before) < before.len());
 
         let mut reloaded = saved_and_reloaded(&app, &scratch);

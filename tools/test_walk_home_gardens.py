@@ -109,7 +109,9 @@ subprocess.run([sys.executable, "-B", os.environ["WALKER_STEPS"], "names", value
 settings = out / "data/aetherfall/settings.txt"
 stored = dict(line.split(" = ") for line in settings.read_text().splitlines())
 assert stored.get("game.steam") == "off", "plumes would move in the compared pictures"
-quality = stored.get("game.gardens", "ultra")
+profile = fault.title() if fault in ("minimum", "compact", "balanced", "high") else "Full"
+default = {"Minimum": "low", "Compact": "high", "Balanced": "high", "High": "ultra", "Full": "ultra"}[profile]
+quality = stored.get("game.gardens", default)
 # The game draws the golden light only when it is stored on.
 lit = stored.get("game.gfx_home_look", "off") == "on" or fault == f"lit-{run}"
 
@@ -150,7 +152,7 @@ if turned_on_in_game:
 
 gardens = Path(os.environ["AETHERFALL_CITY_DIR"]).parent / "gardens"
 assert Path(os.environ["AETHERFALL_CITY_LAYOUT_DIR"]) == Path(os.environ["EXPECTED_CITY"])
-lines = []
+lines = [f"Startup graphics: adapter=test profile={profile} auto_shadows=2048"]
 old, new, plants = True, False, []
 close, own_close_meshes = set(), False
 if quality != "off" and not gardens.is_dir():
@@ -572,6 +574,11 @@ class GardensTree(unittest.TestCase):
 
 
 class WalkHomeGardens(GardensTree):
+    def test_an_unset_choice_follows_the_startup_profile(self):
+        for profile in ("minimum", "compact", "balanced", "high"):
+            with self.subTest(profile=profile):
+                self.run_through(profile)
+
     def test_a_release_without_close_meshes_skips_the_ultra_runs_and_says_so(self):
         run = self.run_through()
         self.assertIn("the runs ultra, ultra-copies and ultra-large are skipped", run.stdout)
@@ -1118,7 +1125,7 @@ class TheWalkOnTheInstalledCity(unittest.TestCase):
             self.assertEqual(hit and hit.owner, "tally_wall", (dx, dy, hit))
 
     def test_the_installed_plants_stand_in_both_judged_views(self):
-        release = Path.home() / ".local/share/aetherfall/release-2c4e6706-r13"
+        release = Path.home() / ".local/share/aetherfall/release-2c4e6706-r14"
         if not (release / "gardens/garden-layout.json").is_file():
             self.skipTest(f"the installed gardens are not at {release}")
         judge = the_walks_judge()

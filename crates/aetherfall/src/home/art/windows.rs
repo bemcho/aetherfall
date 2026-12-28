@@ -569,7 +569,19 @@ fn release_the_rooms(
 
 /// The hour the panes show, on its way to the clock's; none before the first.
 #[derive(Resource, Default, PartialEq)]
-struct ShownHour(Option<Hour>);
+pub(in crate::home) struct ShownHour(Option<Hour>);
+
+impl ShownHour {
+    /// How much of the day's light is left in a room at this hour, from 0 to 1.
+    pub(in crate::home) fn daylight_in_rooms(&self) -> Option<f32> {
+        self.0.map(daylight_in_rooms)
+    }
+
+    #[cfg(test)]
+    pub(in crate::home) fn at(tick: f32) -> Self {
+        Self(Some(Hour(tick)))
+    }
+}
 
 fn glide_to_the_clock(game: Res<HomeGame>, time: Res<Time>, mut shown: ResMut<ShownHour>) {
     let clock = clock_of(&game);

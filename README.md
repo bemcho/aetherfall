@@ -66,13 +66,13 @@ arguments after `--` with any of these commands.
 ### The city files
 
 The models of the city and its gardens are not in this repository. They come as
-one archive in three pieces. Download `aetherfall-city-r13.zip.1`,
-`aetherfall-city-r13.zip.2` and `aetherfall-city-r13.zip.3` from the
-[city-r13 release](https://github.com/bemcho/aetherfall/releases/tag/city-r13)
+one archive in three pieces. Download `aetherfall-city-r14.zip.1`,
+`aetherfall-city-r14.zip.2` and `aetherfall-city-r14.zip.3` from the
+[city-r14 release](https://github.com/bemcho/aetherfall/releases/tag/city-r14)
 and join them in your Downloads folder. On macOS and Linux:
-`cat aetherfall-city-r13.zip.1 aetherfall-city-r13.zip.2 aetherfall-city-r13.zip.3 > aetherfall-city-r13.zip`.
+`cat aetherfall-city-r14.zip.1 aetherfall-city-r14.zip.2 aetherfall-city-r14.zip.3 > aetherfall-city-r14.zip`.
 On Windows, in the Command Prompt:
-`copy /b aetherfall-city-r13.zip.1+aetherfall-city-r13.zip.2+aetherfall-city-r13.zip.3 aetherfall-city-r13.zip`.
+`copy /b aetherfall-city-r14.zip.1+aetherfall-city-r14.zip.2+aetherfall-city-r14.zip.3 aetherfall-city-r14.zip`.
 With the joined archive in your Downloads folder, run `sh tools/install_city.sh` (Windows:
 `powershell -ExecutionPolicy Bypass -File tools\install_city.ps1`). If it is
 somewhere else, add its path. The script checks every file and refuses a city
@@ -80,7 +80,7 @@ that belongs to another version of the game.
 
 To install without the script, unpack the archive into the data folder below and
 keep the name of its single folder, so that you end up with
-`aetherfall/release-2c4e6706-r13/city` and `aetherfall/release-2c4e6706-r13/gardens`.
+`aetherfall/release-2c4e6706-r14/city` and `aetherfall/release-2c4e6706-r14/gardens`.
 
 | System | Data folder |
 |---|---|
@@ -110,7 +110,7 @@ The current version has not been tried on a Mac yet.
 2. Delete the data folder (table above). It holds the city, your settings and your
    saves. **This deletes them.** On macOS an earlier version used
    `~/.local/share/aetherfall`: delete that folder too, if you have it.
-3. Delete `aetherfall-city-r13.zip` and its three pieces from Downloads, if you put
+3. Delete `aetherfall-city-r14.zip` and its three pieces from Downloads, if you put
    them there.
 4. Only if nothing else uses Rust: `rustup self uninstall`. If Rust stays, remove
    the version the game used with `rustup toolchain uninstall 1.100.0`, unless
@@ -187,6 +187,13 @@ the screen edge and middle drag pan; the wheel zooms. Escape opens Pause.
 | Left click on the tree-wall board | Open or close the tree wall. |
 | Drag a tree-wall card | Drop it on a Bench hall on the Table, or on a hall target at the bottom of the panel, to assign it. |
 | Right click on a tree-wall card | Assign it to the one selected Bench. |
+| G, or **Walk** beside the date | Walk on foot on the square by the Weigh House: click clear paving to start, right click to cancel. W, A, S and D walk, Shift held runs, C or Left Alt held crouches, 2, 3, Q and E roll ahead, back, left and right (hold for a long roll), the mouse turns, G leaves. The C and the roll keys are yours to change in Settings, Controls, On foot. |
+
+Walking is a trial, not a finished feature. It needs a walking file,
+`walk/square.solid`: the game looks beside the `city` folder that it uses, then in
+the [data folder](#the-city-files). The city download of this version does not
+hold it yet. Without it the game says so and stays as it is. Starts with
+`--bot`, `--paused-start`, `--home-replay` or a battle flag have no walk.
 
 Live Home saves to `home/save.ron` in the [data folder](#the-city-files), with the
 player's save slots in `home/save-slots` beside it, or to `--home-save FILE`, at
@@ -303,11 +310,8 @@ reason, or with "Loading the recording." while the gardens are still being
 planted and while the pictures are read.
 
 **Settings → Game → Clouds** draws more clouds and mist around the city in live
-Home and Rock City: Off, Low, High or Ultra. Ultra, a sea of clouds with a sky of
-its own, is the default. On a graphics card whose driver reports less than 5 GB
-of memory the default is Off, the usual sky. Some drivers report no size (Mesa's
-AMD driver, macOS), and the default stays Ultra there. A value your settings file
-already holds wins. The file stores it as `game.clouds`.
+Home and Rock City. Choose Off for the usual sky, Low, High or Ultra for a sea
+of clouds with a sky of its own. The file stores it as `game.clouds`.
 
 **Settings → Game → Clouds over the city** lets clouds pass over live Home on
 four days in five: their shade drifts over the city with the wind, and by night
@@ -315,9 +319,8 @@ they dim the moon. On is the default. It needs Clouds on Ultra. Reduce Motion
 keeps the shade in its place. The file stores it as `game.gfx_city_clouds`.
 
 **Settings → Game → Gardens** draws trees, bushes and flowers in live Home and
-Rock City: Off, Low, High or Ultra. Ultra is the default. A value your settings
-file already holds wins, so a file that says `game.gardens = high` stays High.
-Choose Ultra in Settings to change it. Ultra also draws the finest leaves and
+Rock City. Choose Off, Low, High or Ultra. The file stores it as `game.gardens`.
+Ultra also draws the finest leaves and
 flowers close up where the garden files beside the city hold those meshes, and
 needs more graphics memory. Without them it draws as High. With no garden files
 at all, the city shows its usual trees.
@@ -329,10 +332,39 @@ is there only when the installed city holds the waterfall's maps
 (`water/fall/`). Without them the city keeps its painted fall and the log says
 why. The file stores it as `game.real_waterfall`.
 
-In Home and Rock City the size of the shadow maps follows the graphics preset:
-4096 texels for Auto, High and Extended, 2048 for Balanced and Reduced, 1024
-for Low. In battle it follows the GPU quality level as measured. A level pinned
-with `--gpu-quality` counts everywhere.
+The startup bar shows which step is running. It counts files as they pass
+validation, textures as they load and city parts as they arrive. It also shows
+when the game assembles the city, prepares water and shaders, validates gardens,
+loads plant materials, plants the gardens and renders the first frame.
+The bar measures work completed. A slow load can
+wait at one step without timing out. A missing or unreadable file still gets
+an error message. Below the bar, **Detected** shows the card's memory tier.
+**Active** shows the preset for this launch after accounting for available
+memory and any lower limit you chose. A busy 6 GB card can run the 4 GB
+preset even on Auto. Shared or unknown memory uses the 4 GB tier.
+
+In Settings → Graphics, **GPU preset** shows the active tier in parentheses.
+Auto checks the driver's available graphics memory on each launch. Pick a
+smaller tier to leave more room for other programs. Choose Apply and restart
+to load the new textures. A higher saved tier never overrides a smaller
+available budget. Your individual Gardens, Clouds and shadow settings still
+take priority. The installed files stay at full resolution.
+
+| GPU preset | Available memory on Auto | City texture limit | Garden texture limit | Gardens | Clouds | Auto shadows |
+|---|---|---|---|---|---|---|
+| 4 GB | Below 5 GiB, shared memory or unknown budget | 512 | 512 | Low | Off | 1024 |
+| 6 GB | 5 to under 7 GiB | 1024 | 1024 | High | High | 2048 |
+| 8 GB | 7 to under 10 GiB | 2048 | 2048 | High | Ultra | 2048 |
+| 12 GB | 10 to under 14 GiB | 4096 | 2048 | Ultra | Ultra | 4096 |
+| 16 GB | 14 GiB or more | Original | Original | Ultra | Ultra | 4096 |
+
+Texture limits apply to the longest edge in pixels. The game selects an
+existing mip level before upload. It never stretches a smaller image.
+
+Other graphics presets set the size of shadow maps in Home and Rock City to
+4096 texels for High and Extended, 2048 for Balanced and Reduced, and 1024 for
+Low. In battle it follows the measured GPU quality level. A level pinned with
+`--gpu-quality` counts everywhere.
 
 ## Battle controls
 
@@ -367,7 +399,7 @@ from the environment and drop the old `--show-frame-rate` flag before starting.
 | `--new` | Open live Home on a new Month. |
 | `--continue` | Open live Home on the saved Month, as a launch without flags does. |
 | `--rock-city` | Temporary. Open the Rock City preview on a sample Month, without reading or writing the Home save. |
-| `--walk-trial` | A trial, not a finished feature: walk on foot on the square by the Weigh House, in live Home. It needs a walking file, `walk/square.solid`: the game looks beside the `city` folder that it uses, then in the [data folder](#the-city-files). The city download of this version does not hold it yet. Without it the game says so and stays as it is. |
+| `--walk-trial` | Not needed any more: walking on foot is always there in live Home. The flag is accepted and changes nothing. |
 | `--seat west` or `--seat east` | Choose the human seat. Defaults to west. |
 | `--bot` | Let the seat you do not play give its own orders. Cannot be combined with `--replay`. |
 | `--seed N` | Set the match seed. Defaults to 1. |

@@ -24,7 +24,7 @@ class WalkFlagsTests(unittest.TestCase):
         env = {"PWQ_TREE": tree, "BEVY_ASSET_ROOT": tree, "HOME": f"{private}/home",
                "XDG_DATA_HOME": f"{private}/data", "XDG_CONFIG_HOME": f"{private}/config"}
         home = pwd.getpwuid(os.getuid()).pw_dir
-        city = f"{home}/.local/share/aetherfall/release-2c4e6706-r13/city"
+        city = f"{home}/.local/share/aetherfall/release-2c4e6706-r14/city"
         for overrides, art, layout in [
             ({}, city, city),
             ({"AETHERFALL_CITY_WALK_DIR": "/other art"}, "/other art", city),
@@ -45,7 +45,7 @@ class WalkFlagsTests(unittest.TestCase):
     def test_sourced_city_inputs_ignore_host_paths_and_preserve_scratch_roots(self):
         # The installed release in the player's own data folder, never the retired city folder
         # and never the walk's scratch XDG root.
-        default = "/player home/.local/share/aetherfall/release-2c4e6706-r13/city"
+        default = "/player home/.local/share/aetherfall/release-2c4e6706-r14/city"
         scratch = {"HOME": "/player home", "XDG_DATA_HOME": "/scratch/data",
                    "XDG_CONFIG_HOME": "/scratch/config"}
         host = {"AETHERFALL_CITY_DIR": "/host/art", "AETHERFALL_CITY_LAYOUT_DIR": "/host/layout"}
@@ -155,7 +155,7 @@ class WalkFlagsTests(unittest.TestCase):
         self.assertIn("game.tooltips = off", settings.splitlines())
 
     def test_every_walk_of_home_or_rock_city_names_its_clouds(self):
-        # A player with no stored choice starts with Clouds Ultra. A walk that must keep its pictures
+        # A new player's clouds follow the GPU preset. A walk that must keep its pictures
         # and times writes its settings file through walk_settings. Battle walks skip the menu, and
         # the plain-start walk is the one that shows what a new player gets.
         writes_settings = re.compile(r'(?<!>)>(?!>)\s*"(?:\$settings|[^"]*/settings\.txt)"')
@@ -169,6 +169,8 @@ class WalkFlagsTests(unittest.TestCase):
                     self.assertNotIn("walk_settings", source)
                     self.assertRegex(source, r"(?m)^require_the_default_clouds$")
                     self.assertIn("first frame drawn quality=Ultra", source)
+                    self.assertIn("first frame drawn quality=High", source)
+                    self.assertIn("Clouds starts Off", source)
                     continue
                 self.assertRegex(source, r"(?m)^\s*walk_settings\b")
                 for line in source.replace("\\\n", " ").splitlines():

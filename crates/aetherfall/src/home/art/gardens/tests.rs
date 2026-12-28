@@ -40,8 +40,8 @@ use super::{
     planting::{GardenDecoration, PLANT_REFLECTANCE, ULTRA_SHADES_LEAF_BACKS},
     swap::{CloseLoad, GardenBytes},
     swap_tests::{
-        REPLACED, SUPERSEDED, garden_root_shown, run_the_logging_schedules_on_this_thread,
-        run_until,
+        REPLACED, SUPERSEDED, garden_root_shown, make_the_read_never_return,
+        run_the_logging_schedules_on_this_thread, run_until,
     },
     tiers::{
         Finest, SizeClass, ViewLines, far_shape_range, gone_to_its_far_shape, projected_size,
@@ -551,7 +551,7 @@ fn collect_texts(world: &World, entity: Entity, texts: &mut Vec<String>) {
 #[test]
 fn the_gardens_row_offers_off_low_high_and_ultra_and_marks_the_default() {
     let text = HomeText::builtin().expect("the home text");
-    let row = gardens_row(&text);
+    let row = gardens_row(&text, GardenChoice::DEFAULT);
     assert_eq!(row.key, "gardens");
     assert_eq!(row.label, "Gardens");
     assert_eq!(row.default, GardenChoice::DEFAULT.word());
@@ -577,10 +577,14 @@ fn the_gardens_row_offers_off_low_high_and_ultra_and_marks_the_default() {
         (Some("high"), GardenChoice::High),
         (Some("ultra"), GardenChoice::Ultra),
     ] {
-        assert_eq!(GardenChoice::from_setting(value), Ok(choice), "{value:?}");
+        assert_eq!(
+            GardenChoice::from_setting(value, GardenChoice::DEFAULT),
+            Ok(choice),
+            "{value:?}"
+        );
     }
     assert_eq!(
-        GardenChoice::from_setting(Some("lush")),
+        GardenChoice::from_setting(Some("lush"), GardenChoice::DEFAULT),
         Err(UnknownGardens("lush".into()))
     );
     assert_eq!(GardenChoice::Off.held_tiers(), &[] as &[Tier]);
@@ -648,6 +652,46 @@ fn the_gardens_choice_persists_and_replants_at_the_new_quality() {
         "Off takes the gardens away"
     );
     assert_eq!(count::<GardenDecoration>(&mut app), 0);
+}
+
+#[test]
+fn a_small_budget_changes_the_gardens_default_without_storing_a_choice() {
+    let text = HomeText::builtin().expect("the home text");
+    for (profile, expected) in [
+        (StartupGraphics::Minimum, GardenChoice::Low),
+        (StartupGraphics::Compact, GardenChoice::High),
+        (StartupGraphics::Balanced, GardenChoice::High),
+        (StartupGraphics::High, GardenChoice::Ultra),
+        (StartupGraphics::Full, GardenChoice::Ultra),
+    ] {
+        let scratch = Scratch::new("gardens-startup");
+        let mut app = gardens_app_with(
+            &scratch,
+            scratch.0.join("no-gardens"),
+            NO_GARDENS_ROW,
+            |app| {
+                app.insert_resource(profile);
+            },
+        );
+        assert_eq!(row(&app), expected);
+        assert_eq!(
+            gardens_row(&text, GardenChoice::unchosen(profile)).default,
+            expected.word()
+        );
+        let tips = app.world().resource::<OpeningLines>();
+        let warning = matches!(profile, StartupGraphics::Minimum | StartupGraphics::Compact)
+            .then(|| text.line("gardens.ultra_memory"));
+        assert_eq!(tips.line_of(GARDENS_SETTING, "ultra"), warning);
+        assert_eq!(tips.line_of(GARDENS_SETTING, "high"), None);
+        assert_eq!(
+            app.world()
+                .resource::<Settings>()
+                .game_value(GARDENS_SETTING),
+            None
+        );
+        choose_gardens(&mut app, "off");
+        assert_eq!(row(&app), GardenChoice::Off);
+    }
 }
 
 #[test]
@@ -2014,6 +2058,31 @@ fn a_close_mesh_lost_while_fitting_is_named_too() {
 }
 
 #[test]
+fn a_late_close_file_puts_no_line_on_the_alerts_bar_until_it_fails() {
+    let scratch = Scratch::new("gardens-close-notice-late");
+    let folder = scratch.0.join(GARDENS_FOLDER);
+    fixtures::write_close_release(&folder);
+    let mut app = live_gardens_app_on(&scratch, folder.clone());
+    let file = layout::species_file(Tier::Close, fixtures::CLOSE_SPECIES);
+    make_the_read_never_return(&folder, &file);
+    let line = close_line_naming(&app, &file);
+
+    app.insert_resource(CloseWaitLimit(0.0));
+    set_gardens(&mut app, "ultra");
+    run_until(&mut app, "the fit without the late mesh", |app| {
+        hand_over_the_files(app);
+        count::<Fitted>(app) > 0
+    });
+    for _ in 0..WARM_FRAMES {
+        app.update();
+    }
+    assert_eq!(on_the_bar(&app, &line).len(), 0, "late is not lost");
+
+    std::fs::write(folder.join(&file), b"damaged on the way").expect("the FIFO takes the bytes");
+    run_until_on_the_bar(&mut app, &line);
+}
+
+#[test]
 fn a_refused_release_tells_the_player_why_while_gardens_are_chosen() {
     type Spoil = fn(&Path);
     let cases: [(&str, Spoil, &str); 2] = [
@@ -2251,7 +2320,7 @@ fn a_test_build_reads_no_installed_gardens() {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()));
 
-    add(&mut app);
+    add(&mut app, false);
 
     assert!(matches!(
         app.world().resource::<GardenFolder>().0,

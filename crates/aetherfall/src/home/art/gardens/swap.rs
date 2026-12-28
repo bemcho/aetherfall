@@ -7,15 +7,21 @@
 //! (`Fitted`; `warming.rs`). Until then, and whenever the gardens go, the city stands as it was.
 //!
 //! A close mesh is given up instead, and so is a middle form. While Ultra is chosen each close mesh
-//! is read against its line and then loaded; when either fails, or both have not ended long enough
-//! after every other file, its species loses it and the gardens are fitted without it. The maps the
-//! close meshes share are read against their lines too, all of them before any close mesh is asked
-//! for; when one fails, every species loses its close mesh.
+//! is read against its line and then loaded; when either fails, its species loses it and the gardens
+//! are fitted without it. The maps the close meshes share are read against their lines too, all of
+//! them before any close mesh is asked for; when one fails, every species loses its close mesh.
 //!
 //! A middle form is asked for together with its species' close mesh, so that no plant is ranged
 //! for a form that is not asked for. The release check has read its file; one that then does not
-//! load, or is late once its close mesh is here, is given up, and the gardens are planted anew
-//! without it.
+//! load is given up, and the gardens are planted anew without it.
+//!
+//! What has not ended long enough after every other file is late, not lost. The gardens are planted
+//! without it and open, while its handles and reads are kept aside (`LateSpecies`) and seen to as
+//! before. Once all of it has settled, the gardens are planted anew with what has come: the shown
+//! bed stays (`OutgoingBed`) and goes in the frame in which the new one is `Fitted`.
+//!
+//! A bed that goes is out of the picture at once (`Uprooted`) and then removed a portion a picture,
+//! but on leaving Home, where all of it goes at once.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -27,7 +33,7 @@ use std::{
 
 use bevy::{
     asset::{AssetPath, UntypedAssetId, VisitAssetDependencies},
-    ecs::system::SystemParam,
+    ecs::{error::warn, system::SystemParam},
     gltf::{DefaultGltfImageSampler, GltfAssetLabel, GltfLoaderSettings, GltfMaterialName},
     image::ImageSamplerDescriptor,
     platform::collections::{HashMap, HashSet},
@@ -37,14 +43,18 @@ use bevy::{
 };
 
 use super::{
-    CloseWaitLimit, GardenBed, GardenChoice, GardenFolder, GardenRow, GardenState, ReleaseCheck,
+    CloseWaitLimit, GardenBed, GardenChoice, GardenFolder, GardenRow, GardenState, Portion,
+    ReleaseCheck,
     far::FarGreen,
     give_up_close, give_up_middle,
     layout::{
         GardenError, GardenRelease, Tier, check_close_file, check_close_maps, close_maps_folder,
         species_file,
     },
-    planting::{GardenRoot, GardenSpecies, MeshRequests, SpeciesMeshes},
+    planting::{
+        BedBeingPlanted, BedRanging, GardenChunk, GardenRoot, GardenSpecies, MeshRequests,
+        SpeciesMeshes,
+    },
     refused,
     subtractions::{LoadedModule, ModuleAction, plan_subtractions},
     tiers::ViewLines,
@@ -62,6 +72,10 @@ use crate::home::art::{
 /// The most waiting for close meshes that one frame may count: a long frame must not stand in for
 /// the frames in which they would have arrived.
 const MOST_WAIT_PER_FRAME_S: f32 = 0.1;
+/// How long late files are awaited before the log says which.
+const LONG_LATE_WAIT_S: f32 = 60.0;
+/// The most files that the line about a long wait names.
+const MOST_FILES_NAMED: usize = 10;
 
 /// The replacement modules' scenes by module name, held while the gardens are wanted.
 #[derive(Resource, Default)]
@@ -75,6 +89,33 @@ pub(super) struct Superseded;
 /// present look.
 #[derive(Component)]
 pub(super) struct Fitted;
+
+/// On the bed that stays shown while the next one is planted with the late meshes. It is no longer
+/// a `GardenRoot`, so whatever plants into the gardens plants into the next one.
+#[derive(Component)]
+pub(super) struct OutgoingBed {
+    /// How many species the next bed has late meshes of.
+    late_species: usize,
+}
+
+/// The close meshes and middle forms that are late, as far as they have been asked for.
+#[derive(Resource, Default)]
+pub(super) struct LateSpecies(pub(super) GardenSpecies);
+
+/// Has what was late waited for like the rest again, with its handles and reads kept.
+pub(super) fn wait_for_the_late_again(
+    release: &mut ReleaseCheck,
+    species: &mut ResMut<GardenSpecies>,
+    late: &mut ResMut<LateSpecies>,
+) {
+    if let ReleaseCheck::Ready(release) = release {
+        release.end_lateness();
+    }
+    // Only a change is to be marked as one.
+    if !late.0.is_empty() {
+        species.take_all(&mut late.0);
+    }
+}
 
 /// The bytes of the meshes and textures the gardens hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,8 +149,13 @@ type Originals<'w, 's> = Query<
     With<Superseded>,
 >;
 
-/// The bed (even while still waiting for checks) and the replacement modules.
-type Additions = Or<(With<GardenBed>, With<GardenReplacement>)>;
+/// The beds, those on their way out too.
+type EveryBed = Or<(With<GardenBed>, With<Uprooted>)>;
+
+/// On a bed on its way out: it is not shown, no system takes it for a bed, and its plants are
+/// removed a portion a picture.
+#[derive(Component)]
+pub(super) struct Uprooted;
 
 /// What taking over the city loads with.
 #[derive(SystemParam)]
@@ -371,22 +417,52 @@ impl Arrivals {
             return close;
         }
         for name in release.species.keys() {
-            if !release.has_usable_close(name) {
-                continue;
-            }
-            let Some(meshes) = species.close_of(name) else {
-                close.awaited.push((Tier::Close, name.clone()));
-                continue;
-            };
-            // The middle form is judged only once the close mesh is here: a close mesh that
-            // cannot be had takes it along, and one that is late costs it nothing.
-            if self.note_ultra_mesh(files, (Tier::Close, name), meshes, &mut close)
-                && let Some(middle) = species.0.get(&(Tier::Middle, name.clone()))
-            {
-                self.note_ultra_mesh(files, (Tier::Middle, name), middle, &mut close);
+            if release.has_usable_close(name) {
+                self.note_forms_of(files, name, species, &mut close);
             }
         }
         close
+    }
+
+    /// The late meshes, as `note_close` notes those waited for.
+    fn note_the_late(
+        &mut self,
+        files: &DrawnFiles,
+        release: &GardenRelease,
+        late: &GardenSpecies,
+    ) -> CloseMeshes {
+        let mut absent = CloseMeshes::default();
+        for name in release.late_close() {
+            self.note_forms_of(files, name, late, &mut absent);
+        }
+        // A middle form that is late on its own stands beside a close mesh the gardens have.
+        for name in release.late_middle().difference(release.late_close()) {
+            if let Some(middle) = late.0.get(&(Tier::Middle, name.clone())) {
+                self.note_ultra_mesh(files, (Tier::Middle, name), middle, &mut absent);
+            }
+        }
+        absent
+    }
+
+    /// Notes the close mesh of `name` in `species` and its middle form. The middle form is judged
+    /// only once the close mesh is here: a close mesh that cannot be had takes it along, and one
+    /// that is late costs it nothing.
+    fn note_forms_of(
+        &mut self,
+        files: &DrawnFiles,
+        name: &str,
+        species: &GardenSpecies,
+        absent: &mut CloseMeshes,
+    ) {
+        let Some(meshes) = species.close_of(name) else {
+            absent.awaited.push((Tier::Close, name.to_owned()));
+            return;
+        };
+        if self.note_ultra_mesh(files, (Tier::Close, name), meshes, absent)
+            && let Some(middle) = species.0.get(&(Tier::Middle, name.to_owned()))
+        {
+            self.note_ultra_mesh(files, (Tier::Middle, name), middle, absent);
+        }
     }
 
     /// Notes one mesh that Ultra alone draws, and says whether it is here: then it counts with the
@@ -493,21 +569,48 @@ struct CloseMeshes {
 }
 
 impl CloseMeshes {
-    /// Counts a frame in which only these meshes are waited for, and fails the awaited ones once
-    /// the wait that `load` holds has reached `limit_s`.
-    fn count_the_wait(&mut self, load: &mut CloseLoad, frame_s: f32, limit_s: f32) {
+    /// Counts a frame in which only these meshes are waited for, and once the wait that `load`
+    /// holds has reached `limit_s` takes the awaited ones out as late.
+    fn take_the_late(
+        &mut self,
+        load: &mut CloseLoad,
+        frame_s: f32,
+        limit_s: f32,
+    ) -> Vec<UltraMesh> {
         if self.awaited.is_empty() {
-            return;
+            return Vec::new();
         }
         load.waited_s += frame_s.min(MOST_WAIT_PER_FRAME_S);
         if load.waited_s < limit_s {
-            return;
+            return Vec::new();
         }
-        self.failed
-            .extend(self.awaited.drain(..).map(|(tier, species)| {
-                let file = load.late_file(tier, &species);
-                ((tier, species), GardenError::NotInTime { file })
-            }));
+        load.late_wait = LateWait::default();
+        mem::take(&mut self.awaited)
+    }
+}
+
+/// Notes the `awaited` as late, so that the gardens are planted without them, and keeps what has
+/// been asked for of them in `late`. A late close mesh takes its middle form with it.
+fn set_aside(
+    release: &mut GardenRelease,
+    species: &mut GardenSpecies,
+    late: &mut GardenSpecies,
+    awaited: &[UltraMesh],
+) {
+    warn!(
+        "Home gardens: {} close meshes are late, the gardens open without them",
+        awaited.len()
+    );
+    for (tier, name) in awaited {
+        let forms: &[Tier] = if *tier == Tier::Close {
+            &[Tier::Close, Tier::Middle]
+        } else {
+            &[Tier::Middle]
+        };
+        for &form in forms {
+            release.note_late(form, name);
+            species.hand_over(form, name, late);
+        }
     }
 }
 
@@ -523,6 +626,27 @@ enum MapsRead {
     Passed,
 }
 
+/// How long what is late has been awaited, and whether the log has said what that is.
+#[derive(Default)]
+struct LateWait {
+    waited_s: f32,
+    told: bool,
+}
+
+/// The line that names what is still awaited after [`LONG_LATE_WAIT_S`].
+pub(super) fn long_wait_line(awaited: &[UltraMesh]) -> String {
+    let named: Vec<String> = awaited
+        .iter()
+        .take(MOST_FILES_NAMED)
+        .map(|(tier, species)| species_file(*tier, species))
+        .collect();
+    format!(
+        "Home gardens: still waiting for {} close files after {LONG_LATE_WAIT_S} s: {}",
+        awaited.len(),
+        named.join(", ")
+    )
+}
+
 /// The reading of the close files, and the wait for their meshes.
 #[derive(Resource, Default)]
 pub(super) struct CloseLoad {
@@ -533,6 +657,7 @@ pub(super) struct CloseLoad {
     maps: MapsRead,
     /// How long the close meshes alone have kept the gardens from being fitted.
     waited_s: f32,
+    late_wait: LateWait,
 }
 
 impl CloseLoad {
@@ -540,18 +665,20 @@ impl CloseLoad {
     /// another close mesh is asked for.
     pub(super) fn restart_the_wait(&mut self) {
         self.waited_s = 0.0;
+        self.late_wait = LateWait::default();
         if matches!(self.maps, MapsRead::Passed) {
             self.maps = MapsRead::Unread;
         }
     }
 
-    /// What is named when the mesh of `species` in `tier` is not here in time: the maps while
-    /// they are being read for a close mesh, since none is asked for before them, and else the
-    /// mesh's own file.
-    fn late_file(&self, tier: Tier, species: &str) -> String {
-        match (&self.maps, tier) {
-            (MapsRead::Reading(_), Tier::Close) => close_maps_folder(),
-            _ => species_file(tier, species),
+    /// Counts a frame in which what is late is still awaited, and says once, after a long wait,
+    /// what that is. It goes on being awaited.
+    fn tell_a_long_wait(&mut self, frame_s: f32, awaited: &[UltraMesh]) {
+        let wait = &mut self.late_wait;
+        wait.waited_s += frame_s.min(MOST_WAIT_PER_FRAME_S);
+        if !wait.told && wait.waited_s >= LONG_LATE_WAIT_S {
+            wait.told = true;
+            warn!("{}", long_wait_line(awaited));
         }
     }
 
@@ -654,7 +781,7 @@ fn unchecked(file: String, reason: &str) -> GardenError {
     }
 }
 
-/// What loading the close files reads and writes.
+/// What loading the close files reads and writes, but for where the meshes are kept.
 #[derive(SystemParam)]
 pub(super) struct CloseFiles<'w> {
     folder: Res<'w, GardenFolder>,
@@ -662,69 +789,139 @@ pub(super) struct CloseFiles<'w> {
     wind: Res<'w, WindClock>,
     server: Res<'w, AssetServer>,
     materials: ResMut<'w, Assets<GardenMaterial>>,
-    species: ResMut<'w, GardenSpecies>,
     load: ResMut<'w, CloseLoad>,
+    time: Res<'w, Time<Real>>,
 }
 
-/// Reads each usable close file not asked for yet, and the maps they share, against the lines. Once
-/// the maps pass, asks for the mesh of each file that matches; one that does not is given up, and
-/// so is every one when a map fails. Runs only before planting at Ultra.
-pub(super) fn load_the_close_files(mut state: ResMut<GardenState>, files: CloseFiles) {
-    let CloseFiles {
-        folder,
-        row,
-        wind,
-        server,
-        mut materials,
-        mut species,
-        mut load,
-    } = files;
-    let (ReleaseCheck::Ready(release), Ok(folder)) = (&mut state.release, &folder.0) else {
+impl CloseFiles<'_> {
+    /// Reads the close file of each of `unasked`, and the maps they share, against the lines. Once
+    /// the maps pass, asks into `species` for the mesh of each file that matches; one that does not
+    /// is given up, and so is every one when a map fails.
+    fn ask_for(
+        &mut self,
+        release: &mut GardenRelease,
+        species: &mut GardenSpecies,
+        unasked: &[String],
+    ) {
+        let Ok(folder) = &self.folder.0 else {
+            return;
+        };
+        // The files are read side by side with the maps.
+        for name in unasked {
+            if let Some(sha256) = release.close_pin(name)
+                && let Err(why) = self.load.start(folder, name, sha256)
+            {
+                give_up_close(release, name, why);
+            }
+        }
+        match self.load.maps_checked(folder, release.close_map_pins()) {
+            Poll::Pending => return,
+            Poll::Ready(Err(why)) => {
+                for name in unasked {
+                    give_up_close(release, name, why.clone());
+                }
+                return;
+            }
+            Poll::Ready(Ok(())) => {}
+        }
+        for name in unasked {
+            match self.load.answer(name) {
+                Poll::Pending => {}
+                Poll::Ready(Ok(())) => {
+                    let mut requests = MeshRequests {
+                        release,
+                        choice: self.row.0,
+                        clock: &self.wind.buffer,
+                        server: &self.server,
+                        materials: &mut self.materials,
+                        species,
+                    };
+                    requests.mesh(Tier::Close, name);
+                    requests.mesh(Tier::Middle, name);
+                }
+                Poll::Ready(Err(why)) => give_up_close(release, name, why),
+            }
+        }
+    }
+}
+
+/// Reads and asks for each usable close mesh not asked for yet. Runs only before planting at Ultra.
+pub(super) fn load_the_close_files(
+    mut state: ResMut<GardenState>,
+    mut files: CloseFiles,
+    mut species: ResMut<GardenSpecies>,
+) {
+    let ReleaseCheck::Ready(release) = &mut state.release else {
         return;
     };
-    let unasked: Vec<(String, String)> = release
+    let unasked: Vec<String> = release
         .species
         .keys()
         .filter(|name| release.has_usable_close(name) && species.close_of(name).is_none())
-        .filter_map(|name| Some((name.clone(), release.close_pin(name)?.to_owned())))
+        .cloned()
         .collect();
-    if unasked.is_empty() {
+    if !unasked.is_empty() {
+        files.ask_for(release, &mut species, &unasked);
+    }
+}
+
+/// The bed that is shown and that no other is on its way to replace.
+type ShownBed<'w, 's> = Query<
+    'w,
+    's,
+    (Entity, &'static ChildOf),
+    (With<GardenBed>, With<Fitted>, Without<OutgoingBed>),
+>;
+
+/// Goes on reading and asking for what is late, and gives up what cannot be had. Once all of it has
+/// settled and the gardens are shown, plants them anew with what has come: the shown bed stays until
+/// the new one is fitted.
+pub(super) fn bring_in_the_late(
+    mut commands: Commands,
+    mut state: ResMut<GardenState>,
+    mut files: CloseFiles,
+    drawn: DrawnFiles,
+    mut species: ResMut<GardenSpecies>,
+    mut late: ResMut<LateSpecies>,
+    shown: ShownBed,
+) {
+    let ReleaseCheck::Ready(release) = &mut state.release else {
+        return;
+    };
+    if !release.has_late() {
         return;
     }
-    // The files are read side by side with the maps.
-    for (name, sha256) in &unasked {
-        if let Err(why) = load.start(folder, name, sha256) {
-            give_up_close(release, name, why);
-        }
+    let unasked: Vec<String> = release
+        .late_close()
+        .iter()
+        .filter(|name| late.0.close_of(name).is_none())
+        .cloned()
+        .collect();
+    if !unasked.is_empty() {
+        files.ask_for(release, &mut late.0, &unasked);
     }
-    match load.maps_checked(folder, release.close_map_pins()) {
-        Poll::Pending => return,
-        Poll::Ready(Err(why)) => {
-            for (name, _) in &unasked {
-                give_up_close(release, name, why.clone());
-            }
-            return;
-        }
-        Poll::Ready(Ok(())) => {}
+    let absent = Arrivals::default().note_the_late(&drawn, release, &late.0);
+    give_up_lost(release, &mut late.0, absent.failed);
+    if !absent.awaited.is_empty() {
+        let frame_s = files.time.delta_secs();
+        files.load.tell_a_long_wait(frame_s, &absent.awaited);
+        return;
     }
-    for (name, _) in unasked {
-        match load.answer(&name) {
-            Poll::Pending => {}
-            Poll::Ready(Ok(())) => {
-                let mut requests = MeshRequests {
-                    release,
-                    choice: row.0,
-                    clock: &wind.buffer,
-                    server: &server,
-                    materials: &mut materials,
-                    species: &mut species,
-                };
-                requests.mesh(Tier::Close, &name);
-                requests.mesh(Tier::Middle, &name);
-            }
-            Poll::Ready(Err(why)) => give_up_close(release, &name, why),
-        }
+    let Ok((bed, city)) = shown.single() else {
+        return;
+    };
+    let late_species = late.0.species_count();
+    release.end_lateness();
+    species.take_all(&mut late.0);
+    if late_species == 0 {
+        return;
     }
+    commands
+        .entity(bed)
+        .remove::<GardenRoot>()
+        .insert(OutgoingBed { late_species });
+    // The bed is spawned here and not by the planting, which would ask for every file again.
+    commands.spawn((GardenBed(files.row.0), ChildOf(city.parent())));
 }
 
 /// A texture's bytes with every mip, from its description: its pixels may have left main memory
@@ -773,8 +970,12 @@ fn lost_cover(replacements: &Replacements) -> Option<GardenError> {
         })
 }
 
-type UnfittedBeds<'w, 's> =
-    Query<'w, 's, (Entity, Has<GardenRoot>), (With<GardenBed>, Without<Fitted>)>;
+type UnfittedBeds<'w, 's> = Query<
+    'w,
+    's,
+    (Entity, Has<GardenRoot>, Has<BedBeingPlanted>),
+    (With<GardenBed>, Without<Fitted>, Without<OutgoingBed>),
+>;
 
 /// Track arrivals and timeouts even before planting. Only a planted bed can be fitted.
 #[derive(SystemParam)]
@@ -784,6 +985,8 @@ pub(super) struct Unfitted<'w, 's> {
     time: Res<'w, Time<Real>>,
     close_limit: Res<'w, CloseWaitLimit>,
     close: ResMut<'w, CloseLoad>,
+    late: ResMut<'w, LateSpecies>,
+    outgoing: Query<'w, 's, (Entity, &'static OutgoingBed)>,
 }
 
 /// Refuses the gardens when a pipeline of the plants' shader cannot be built. Bevy then draws
@@ -801,7 +1004,9 @@ pub(super) fn refuse_a_broken_shader(
 
 /// Marks the planted gardens `Fitted` once every file they draw has arrived, every flower is there
 /// and the plants' pipelines are made, or refuses them when a file or a flower cannot be. A close
-/// mesh that cannot be had refuses nothing: the release loses it.
+/// mesh that cannot be had refuses nothing: the release loses it. One that is late is set aside and
+/// the gardens are planted without it. The bed that stayed shown meanwhile goes as this one is
+/// fitted.
 pub(super) fn fit_the_gardens(
     mut commands: Commands,
     mut state: ResMut<GardenState>,
@@ -810,7 +1015,7 @@ pub(super) fn fit_the_gardens(
     replacements: Replacements,
     mut unfitted: Unfitted,
 ) {
-    let Ok((root, planted)) = unfitted.roots.single() else {
+    let Ok((root, planted, being_planted)) = unfitted.roots.single() else {
         return;
     };
     let ReleaseCheck::Ready(release) = &mut state.release else {
@@ -830,18 +1035,23 @@ pub(super) fn fit_the_gardens(
         return;
     }
     let mut close = arrivals.note_close(&files, release, &sampled.species, choice);
-    if !arrivals.waiting {
-        close.count_the_wait(
+    let late = if arrivals.waiting {
+        Vec::new()
+    } else {
+        close.take_the_late(
             &mut unfitted.close,
             unfitted.time.delta_secs(),
             unfitted.close_limit.0,
-        );
-    }
-    if !close.failed.is_empty() {
+        )
+    };
+    if !close.failed.is_empty() || !late.is_empty() {
         give_up_lost(release, &mut sampled.species, close.failed);
+        if !late.is_empty() {
+            set_aside(release, &mut sampled.species, &mut unfitted.late.0, &late);
+        }
         // A planted tier must be replaced. An empty bed will use the survivors on its first try.
-        if planted {
-            commands.entity(root).despawn();
+        if planted || being_planted {
+            uproot(&mut commands, root);
         }
         return;
     }
@@ -867,9 +1077,19 @@ pub(super) fn fit_the_gardens(
         state.weighed = Some(bytes);
     }
     commands.entity(root).insert(Fitted);
+    if let Ok((bed, outgoing)) = unfitted.outgoing.single() {
+        // In the same frame as the new one shows: never none, never both.
+        uproot(&mut commands, bed);
+        info!(
+            "Home gardens: the late close meshes are in, planted anew with {} species",
+            outgoing.late_species
+        );
+        // The fit's close meshes and graphics memory are others now.
+        state.told_fit = None;
+    }
 }
 
-/// A lost close mesh takes its middle form with it.
+/// Gives up what of `species` cannot be had. A lost close mesh takes its middle form with it.
 fn give_up_lost(
     release: &mut GardenRelease,
     species: &mut GardenSpecies,
@@ -919,6 +1139,8 @@ pub(super) fn tell_the_fit(
 fn tell_what_ultra_draws(release: &GardenRelease, close_meshes: usize, lines: ViewLines) {
     if !release.has_close_tier() {
         info!("Home gardens: Ultra draws as High: this release has no close meshes");
+    } else if close_meshes == 0 && release.has_late() {
+        info!("Home gardens: Ultra holds no close mesh yet: the release's are late");
     } else if close_meshes == 0 {
         info!("Home gardens: Ultra holds no close mesh: none of the release's can be used");
     } else {
@@ -948,21 +1170,38 @@ fn plant_bytes(
     bytes.meshes + bytes.textures
 }
 
+/// The beds, fitted or not.
+type Beds<'w, 's> =
+    Query<'w, 's, (&'static mut Visibility, Has<Fitted>), (With<GardenBed>, Without<Superseded>)>;
+
+/// The replacement modules.
+type ReplacementModules<'w, 's> = Query<
+    'w,
+    's,
+    &'static mut Visibility,
+    (
+        With<GardenReplacement>,
+        Without<GardenBed>,
+        Without<Superseded>,
+    ),
+>;
+
 /// Shows the fitted gardens and their replacements and hides the modules they supersede, all in
-/// one frame. Before they are fitted, the city stands as it was.
+/// one frame. Before they are fitted, the city stands as it was. A bed that is not fitted stays
+/// hidden beside a shown one.
 pub(super) fn show_the_gardens(
     mut commands: Commands,
     fitted: Query<(), With<Fitted>>,
-    mut additions: Query<&mut Visibility, (Additions, Without<Superseded>)>,
+    mut beds: Beds,
+    mut replacements: ReplacementModules,
     mut originals: Originals,
 ) {
     let shown = !fitted.is_empty();
-    for mut visibility in &mut additions {
-        visibility.set_if_neq(if shown {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
+    for (mut visibility, is_fitted) in &mut beds {
+        visibility.set_if_neq(shown_if(is_fitted));
+    }
+    for mut visibility in &mut replacements {
+        visibility.set_if_neq(shown_if(shown));
     }
     for (entity, mut visibility, hidden) in &mut originals {
         match (shown, hidden) {
@@ -978,6 +1217,14 @@ pub(super) fn show_the_gardens(
     }
 }
 
+fn shown_if(shown: bool) -> Visibility {
+    if shown {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    }
+}
+
 fn show_again(
     commands: &mut Commands,
     original: Entity,
@@ -988,18 +1235,104 @@ fn show_again(
     commands.entity(original).try_remove::<HiddenByGardens>();
 }
 
-/// Takes the gardens and their replacements away and gives the city back its own modules.
+/// Takes `bed` out of the picture at once. Its plants stay, hidden, to be removed in portions
+/// ([`remove_the_uprooted`]).
+pub(super) fn uproot(commands: &mut Commands, bed: Entity) {
+    commands.entity(bed).queue_handled(leave_the_gardens, warn);
+}
+
+/// From here on no system takes the bed, or a chunk of it, for one of the gardens'.
+fn leave_the_gardens(mut bed: EntityWorldMut) {
+    bed.remove::<(
+        GardenBed,
+        GardenRoot,
+        Fitted,
+        OutgoingBed,
+        BedBeingPlanted,
+        BedRanging,
+    )>()
+    .insert((Uprooted, Visibility::Hidden));
+    let parts: Vec<Entity> = bed
+        .get::<Children>()
+        .map_or_else(Vec::new, |parts| parts.to_vec());
+    bed.world_scope(|world| {
+        for part in parts {
+            world.entity_mut(part).remove::<GardenChunk>();
+        }
+    });
+}
+
+/// A city that has stopped is drawn no more, so a bed that is not whole would stay for ever.
+pub(super) fn uproot_the_unfinished(
+    mut commands: Commands,
+    unfinished: Query<Entity, With<BedBeingPlanted>>,
+) {
+    for bed in &unfinished {
+        uproot(&mut commands, bed);
+    }
+}
+
+/// Removes the beds on their way out, as much as this picture's portion holds: each chunk with its
+/// plants, from the end of the bed's list, where taking one costs no search, and the bed after the
+/// last.
+pub(super) fn remove_the_uprooted(
+    mut commands: Commands,
+    mut portion: ResMut<Portion>,
+    beds: Query<(Entity, Option<&Children>), With<Uprooted>>,
+    under: Query<&Children>,
+) {
+    for (bed, parts) in &beds {
+        let parts = parts.map_or(&[][..], |parts| &parts[..]);
+        for &part in parts.iter().rev() {
+            // A far shape has nothing under it and counts as one.
+            let meshes = under.get(part).map_or(1, |plants| plants.len());
+            if !portion.take(meshes) {
+                return;
+            }
+            commands.entity(part).despawn();
+        }
+        commands.entity(bed).despawn();
+    }
+}
+
+/// Takes the gardens and their replacements out of the picture and gives the city back its own
+/// modules.
 pub(super) fn uproot_the_gardens(
     mut commands: Commands,
-    additions: Query<Entity, Additions>,
+    beds: Query<Entity, With<GardenBed>>,
+    replacements: Query<Entity, With<GardenReplacement>>,
+    originals: Originals,
+) {
+    for bed in &beds {
+        uproot(&mut commands, bed);
+    }
+    give_the_city_back(&mut commands, &replacements, originals);
+}
+
+/// On leaving Home: the gardens go at once, what was on its way out too.
+pub(super) fn take_the_gardens_away(
+    mut commands: Commands,
+    beds: Query<Entity, EveryBed>,
+    replacements: Query<Entity, With<GardenReplacement>>,
+    originals: Originals,
+) {
+    for bed in &beds {
+        commands.entity(bed).despawn();
+    }
+    give_the_city_back(&mut commands, &replacements, originals);
+}
+
+fn give_the_city_back(
+    commands: &mut Commands,
+    replacements: &Query<Entity, With<GardenReplacement>>,
     mut originals: Originals,
 ) {
-    for entity in &additions {
-        commands.entity(entity).despawn();
+    for replacement in replacements {
+        commands.entity(replacement).despawn();
     }
     for (entity, mut visibility, hidden) in &mut originals {
         if let Some(hidden) = hidden {
-            show_again(&mut commands, entity, &mut visibility, hidden);
+            show_again(commands, entity, &mut visibility, hidden);
         }
         commands.entity(entity).try_remove::<Superseded>();
     }

@@ -49,15 +49,31 @@ fn shared_maps_stay_alive_after_streaming_starts_and_wait_for_the_last_image() {
     let last_id = last.id();
     city.shared_maps = vec![first, last];
     city.phase = Phase::Maps(Vec::new());
-    city.wait_for_maps(&mut models, None, |id| {
-        if id == last_id {
-            LoadState::Loading
-        } else {
-            LoadState::Loaded
-        }
-    });
+    city.wait_for_maps(
+        &mut models,
+        None,
+        |id| {
+            if id == last_id {
+                LoadState::Loading
+            } else {
+                LoadState::Loaded
+            }
+        },
+        |_| panic!("one map is still loading"),
+    );
     assert!(matches!(city.phase, Phase::Maps(_)));
-    city.wait_for_maps(&mut models, None, |_| LoadState::Loaded);
+    assert_eq!(city.loading_step(), Some(LoadingStep::Textures(1, 2)));
+    let mut prepared = false;
+    city.wait_for_maps(
+        &mut models,
+        None,
+        |_| LoadState::Loaded,
+        |maps| {
+            assert_eq!(maps.len(), 2);
+            prepared = true;
+        },
+    );
+    assert!(prepared);
     assert!(matches!(city.phase, Phase::Streaming));
     assert_eq!(city.shared_maps.len(), 2);
     assert_eq!(city.shared_maps[1].id(), last_id);
@@ -126,7 +142,7 @@ fn checked_map_city(scratch: &Scratch, map: &str, card: Option<CompressedImageFo
         app.insert_resource(CompressedImageFormatSupport(formats));
     }
     let deadline = Instant::now() + Duration::from_secs(10);
-    while matches!(city(&app).phase, Phase::Idle | Phase::Checking(_)) {
+    while matches!(city(&app).phase, Phase::Idle | Phase::Checking { .. }) {
         assert!(Instant::now() < deadline, "the check did not end");
         app.update();
         std::thread::yield_now();
@@ -646,7 +662,7 @@ fn a_consistent_export_without_the_release_pin_is_refused() {
         .insert_resource(NewCity::new(Ok(scratch.0.clone())))
         .add_systems(Update, (begin_checking, finish_checking).chain());
     let deadline = Instant::now() + Duration::from_secs(10);
-    while matches!(city(&app).phase, Phase::Idle | Phase::Checking(_)) {
+    while matches!(city(&app).phase, Phase::Idle | Phase::Checking { .. }) {
         assert!(Instant::now() < deadline, "the check did not end");
         app.update();
         std::thread::yield_now();
@@ -1025,28 +1041,19 @@ fn late_loss_stops_the_month_and_cannot_flush_a_queued_save() {
 }
 
 #[test]
-fn the_cover_is_held_while_the_city_warms_up_and_the_city_fails_on_its_limit() {
-    let scratch = Scratch::new("city-limit");
-    let mut app = streaming_app(&scratch, HomeMode::RockCity, PLENTY);
-    land(&mut app, 0..PARTS.len());
+fn the_cover_waits_for_the_last_shader_even_after_minutes_of_compilation() {
+    let scratch = Scratch::new("city-slow-shaders");
+    let mut app = landed_city(&scratch);
     app.world().resource::<PipelineBacklog>().publish(2);
-    let frames_per_limit = (WAIT_LIMIT_S * 10.0) as usize;
-
-    run_watched(&mut app, frames_per_limit / 2);
-    assert!(
-        matches!(city(&app).phase, Phase::Warming(_)),
-        "the warm-up's own 12 s cap is not accepted while shaders still compile"
-    );
-    assert!(awaited(app.world()), "the cover is held while Warming");
-
-    run_watched(&mut app, frames_per_limit / 2 + 10);
-    assert!(
-        matches!(city(&app).phase, Phase::Failed),
-        "the city fails on its limit, and the cover stays up"
-    );
+    run_watched(&mut app, frames_in(125.0));
+    assert_eq!(city(&app).loading_step(), Some(LoadingStep::Shaders(2)));
+    assert!(matches!(city(&app).phase, Phase::Warming(_)));
     assert!(awaited(app.world()));
-    assert!(placed(&mut app).is_empty(), "no part is left standing");
-    assert_eq!(root_visibility(&mut app), Some(Visibility::Hidden));
+    assert_eq!(placed(&mut app).len(), PARTS.len());
+    app.world().resource::<PipelineBacklog>().publish(0);
+    run_watched(&mut app, 2 * QUIET_FRAMES);
+    assert!(city(&app).shows());
+    assert_eq!(city(&app).loading_step(), Some(LoadingStep::FirstFrame));
 }
 
 /// As behind a dark screen, where a window that waits for it gets one picture a second.
@@ -1057,7 +1064,11 @@ fn a_city_that_gets_a_picture_a_second_is_not_given_up_while_its_parts_still_arr
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs(1)));
     land(&mut app, 0..PARTS.len() - 1);
 
-    run_watched(&mut app, WAIT_LIMIT_S as usize + 10);
+    run_watched(&mut app, 650);
+    assert_eq!(
+        city(&app).loading_step(),
+        Some(LoadingStep::CityParts(PARTS.len() - 1, PARTS.len()))
+    );
     assert!(
         matches!(city(&app).phase, Phase::Streaming),
         "{:?}",
@@ -1073,44 +1084,18 @@ fn a_city_that_gets_a_picture_a_second_is_not_given_up_while_its_parts_still_arr
     );
 }
 
-/// A city one part of which never arrives, after `frames` frames that each take `frame`.
-fn city_missing_a_part(scratch: &Scratch, frame: Duration, frames: usize) -> App {
-    let mut app = streaming_app(scratch, HomeMode::RockCity, PLENTY);
-    app.insert_resource(TimeUpdateStrategy::ManualDuration(frame));
+#[test]
+fn a_slow_upload_completes_after_the_playtest_diagnostic() {
+    let scratch = Scratch::new("city-slow-part");
+    let mut app = streaming_app(&scratch, HomeMode::RockCity, PLENTY);
+    app.add_systems(Update, report_stalled_load.after(CityUpdate));
     land(&mut app, 0..PARTS.len() - 1);
-    run_watched(&mut app, frames);
-    app
-}
-
-fn assert_failed_after(app: &App, seconds: u64) {
-    assert!(matches!(city(app).phase, Phase::Failed));
-    let failure = city(app).failure.clone().expect("a failed city says why");
-    assert!(
-        failure.contains(&format!("not shown after {seconds} s,")),
-        "{failure}"
-    );
-}
-
-#[test]
-fn a_city_whose_part_never_arrives_fails_at_a_picture_a_second_too() {
-    let scratch = Scratch::new("city-dark-screen-limit");
-    let frames = (WAIT_LIMIT_S / MOST_WAIT_PER_FRAME_S) as usize + 10;
-
-    let app = city_missing_a_part(&scratch, Duration::from_secs(1), frames);
-
-    // 601 frames of a tenth, as their sum in `f32` falls just short of 60 after 600.
-    assert_failed_after(&app, 601);
-}
-
-#[test]
-fn a_city_that_fails_at_twenty_pictures_a_second_names_the_limit_itself() {
-    let scratch = Scratch::new("city-short-frames-limit");
-    let frame = Duration::from_millis(50);
-    let frames = (WAIT_LIMIT_S / frame.as_secs_f32()) as usize + 10;
-
-    let app = city_missing_a_part(&scratch, frame, frames);
-
-    assert_failed_after(&app, 60);
+    run_watched(&mut app, frames_in(65.0));
+    assert!(matches!(city(&app).phase, Phase::Streaming));
+    assert!(city(&app).failure.is_none());
+    land(&mut app, PARTS.len() - 1..PARTS.len());
+    run_watched(&mut app, 2 * QUIET_FRAMES);
+    assert!(city(&app).shows());
 }
 
 #[test]
@@ -1127,16 +1112,6 @@ fn a_shown_city_preserves_its_change_tick_until_a_part_is_lost() {
     app.update();
     assert_ne!(written(&app), settled);
     assert!(matches!(city(&app).phase, Phase::Failed));
-}
-
-#[test]
-fn a_shown_city_has_forgotten_how_long_it_was_waited_for() {
-    let scratch = Scratch::new("city-wait-forgotten");
-
-    let app = shown_city(&scratch);
-
-    assert_eq!(city(&app).counted_waited_s, 0.0);
-    assert_eq!(city(&app).real_waited_s, 0.0);
 }
 
 #[test]
@@ -1159,15 +1134,14 @@ fn a_computer_that_slept_while_the_city_loaded_does_not_fail_it() {
 }
 
 #[test]
-fn the_failure_names_the_phase_it_stopped_at() {
-    let problem = CityProblem::TooSlow {
-        phase: Phase::Warming(WarmUp::default()).name(),
-        waited_s: WAIT_LIMIT_S as u64,
+fn a_residency_failure_does_not_blame_the_installation() {
+    let problem = CityProblem::Incomplete {
+        missing: 1,
+        first: "armillary.glb".to_owned(),
     };
-    assert_eq!(
-        problem.to_string(),
-        "not shown after 60 s, still warming up the shaders"
-    );
+    assert!(problem.to_string().contains("armillary.glb"));
+    assert!(problem.advice().contains("graphics memory"));
+    assert!(!problem.advice().contains("Restore"));
 }
 
 #[test]
@@ -1462,25 +1436,25 @@ fn write_flow(folder: &std::path::Path, bytes: &[u8]) -> FilePin<'static> {
     }
 }
 
-/// Release 2c4e6706 as first installed: its placement and register, which R13 must not stand for.
+/// Release 2c4e6706 as first installed: its placement and register, which R14 must not stand for.
 const ORIGINAL_PLACEMENT_PIN: &str =
     "2c4e6706d343469df3bad4ab0c9d7a13975ff149dc685dc1b8c2d437c17ea769";
 const ORIGINAL_REGISTER_PIN: &str =
     "bad92f2e04ddd14297f9df86a89a2fbb1cbc66b3dba87a3307b58bdd33f3bf5c";
-/// The retired R2: its folder, placement, register and floor, which R13 must not stand for.
+/// The retired R2: its folder, placement, register and floor, which R14 must not stand for.
 const R2_FOLDER: &str = "release-2c4e6706-r2/city";
 const R2_PLACEMENT_PIN: &str = "d94c2d6d8122a3856f77864c15296123ebcee3789df27d92d7aa1ead1e62ead5";
 const R2_REGISTER_PIN: &str = "e702c2acafbfec8368ba5779d6fbba8eafdf8fdefd424f1c560d8a69b61547c4";
 const R2_HEIGHTS_PIN: &str = "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1";
-/// The retired R4: its folder, placement and register, which R13 must not stand for.
+/// The retired R4: its folder, placement and register, which R14 must not stand for.
 const R4_FOLDER: &str = "release-2c4e6706-r4/city";
 const R4_PLACEMENT_PIN: &str = "39cf52c1ecdbd0d7b6d302bce959a3c22710d571a8360dfa07a2d647bb8d03ba";
 const R4_REGISTER_PIN: &str = "bb2f567534c048076c867306490b11d9e34035496da32827a89adecd7515b3e5";
-/// The retired R4a: its folder, placement and register, which R13 must not stand for.
+/// The retired R4a: its folder, placement and register, which R14 must not stand for.
 const R4A_FOLDER: &str = "release-2c4e6706-r4a/city";
 const R4A_PLACEMENT_PIN: &str = "570332a2bf35a6977ebafda80e20bffe6d781b092a0ddc552bee1c390c4945e8";
 const R4A_REGISTER_PIN: &str = "5e4d2d2d42659350adda73b30cdd13985fb5cb11d9e69e7e1eeefb871fd4bd89";
-/// The retired R4c: its folder, placement and register, which R13 must not stand for.
+/// The retired R4c: its folder, placement and register, which R14 must not stand for.
 const R4C_FOLDER: &str = "release-2c4e6706-r4c/city";
 const R4C_PLACEMENT_PIN: &str = "bd52a849b734eb834e257d91e16001b9d53f7e78b58cbd5aa8c68619558f34a0";
 const R4C_REGISTER_PIN: &str = "6b7ab0691c753ffe42cfaa6b901d1d343d2e007c5d989161d2573f4f44d385a9";
@@ -1490,7 +1464,7 @@ const PNG_R5A_PLACEMENT_PIN: &str =
     "87b57db5045dfed44f1235a110bafbaaf9a1a84b8430d5e85c922caafb7b8e7d";
 const PNG_R5A_REGISTER_PIN: &str =
     "9248e69106fae890d707aa3bf85dacc1aa34c998a8c7ce2a26d989b0a5d04278";
-/// The retired compressed R5a: its folder, placement, register and floor, which R13 must
+/// The retired compressed R5a: its folder, placement, register and floor, which R14 must
 /// not stand for.
 const R5A_FOLDER: &str = "release-2c4e6706-r5a-ktx2/city";
 const R5A_PLACEMENT_PIN: &str = "1b0a6fd28387acfb3407fe59e23da8cb84992f964e7296939c0f2b21233a10b2";
@@ -1502,7 +1476,7 @@ const PNG_R6_PLACEMENT_PIN: &str =
     "6d2260a17b9cd658e6e3048bbdcb24f5e112581d0af76385c05a616d7a3f8a22";
 const PNG_R6_REGISTER_PIN: &str =
     "9636d8e6ecc7ea27768aed84bc17b3377e1f7be5476b85b41d37011dc7dde263";
-/// The retired compressed R6: its folder, placement and register, which R13 must not stand for.
+/// The retired compressed R6: its folder, placement and register, which R14 must not stand for.
 /// Its table and floor are R7's.
 const R6_FOLDER: &str = "release-2c4e6706-r6-look02-ktx2/city";
 const R6_PLACEMENT_PIN: &str = "ae0aecafed401cb86076dab64110be49a673330498b01e96058a9359b08582ef";
@@ -1513,67 +1487,72 @@ const PNG_R7_PLACEMENT_PIN: &str =
     "3e734966c4b358c8c625a31d54700f96e151a6799b96a94418766ab89a03a08a";
 const PNG_R7_REGISTER_PIN: &str =
     "e7f2064961c3fbb9eca3b57de7ea28606c9475abb2b3f754fb99dfc30861279a";
-/// The retired compressed R7: its folder, placement, register, table and floor, which R13 must
+/// The retired compressed R7: its folder, placement, register, table and floor, which R14 must
 /// not stand for.
 const R7_FOLDER: &str = "release-2c4e6706-r7-map38-ktx2/city";
 const R7_PLACEMENT_PIN: &str = "0528dcd3ffba0f56ab3bc39a53f77ca4e8194c222784a74c70aa10f02d6dd5cf";
 const R7_REGISTER_PIN: &str = "6fde3a20981fd43d621655ecca280d5c02483d11b51a9d55e5801418c7f11bb9";
 const R7_TABLE_PIN: &str = "b6e6d0708ee27ce3ade7e1797c5ca1ce24679986a63ad95e7b64cf9478d8c620";
 const R7_HEIGHTS_PIN: &str = "2f2b9d769af5281ca03a279cafc0e9b18abcc7b7be727865bd11c66f421bdc1e";
-/// The retired R8b: its folder, placement and register, which R13 must not stand for. Its floor
+/// The retired R8b: its folder, placement and register, which R14 must not stand for. Its floor
 /// is R12's too.
 const R8B_FOLDER: &str = "release-2c4e6706-r8b/city";
 const R8B_PLACEMENT_PIN: &str = "c02f06cb59eef6eb316870d3d43ac1e4df0040402b75871677a7c487747276f2";
 const R8B_REGISTER_PIN: &str = "1897f39a470192e59a3c69fb91b1ee9c5e355cb9d58e07860ed2326a4a5b31d1";
-/// The retired R8e1: its folder, placement and register, which R13 must not stand for.
+/// The retired R8e1: its folder, placement and register, which R14 must not stand for.
 /// Its table is R8's, its floor is R12's too.
 const R8E1_FOLDER: &str = "release-2c4e6706-r8e1/city";
 const R8E1_PLACEMENT_PIN: &str = "c714d59311f9904ce129e258aa8880fb45ec448de0ba62c9597bc4f941da3588";
 const R8E1_REGISTER_PIN: &str = "1557caca2d2294f56873bbd959e3703ce6924d3e709faeb0eeff3f9bedad18b1";
 const R8E1_TABLE_PIN: &str = "04133c4f2913c152eff6ff476f61bd1b856bbfb63e0ba5cec01d76a12944c95f";
-/// The retired R9: its folder, placement and register, which R13 must not stand for.
+/// The retired R9: its folder, placement and register, which R14 must not stand for.
 /// Its floor is R12's too, its table R10's.
 const R9_FOLDER: &str = "release-2c4e6706-r9/city";
 const R9_PLACEMENT_PIN: &str = "1568e6132b3dc9c7ca262664b122c164e4d45f6d910e87c0b40724fc5bf6505c";
 const R9_REGISTER_PIN: &str = "66916b813f8c5b7dc93dc28ae6058d133eeabb7713a844786614653788b7279c";
-/// The retired R10: its folder, placement, register and table, which R13 must not stand
+/// The retired R10: its folder, placement, register and table, which R14 must not stand
 /// for. Its floor is R12's too.
 const R10_FOLDER: &str = "release-2c4e6706-r10/city";
 const R10_PLACEMENT_PIN: &str = "32b2bc2bbbdeac680dd4b5d2399851604abf190e02bdfe08a2ee8ba807b80244";
 const R10_REGISTER_PIN: &str = "e06948a85fa4eed3404a6fbe8a2407154a1a8913e667b0a78b846a0ae73a0b2c";
 const R10_TABLE_PIN: &str = "5a5a67acad06560eed893ff22d9055d8636226c9c66f99828a5afdb870accecf";
-/// The next release, R11: its folder, placement, register and table, which R13 must not stand for.
+/// The retired R11: its folder, placement, register and table, which R14 must not stand for.
 const R11_FOLDER: &str = "release-2c4e6706-r11/city";
 const R11_PLACEMENT_PIN: &str = "e842dfea72461a79a60d1987a3f71b30e27078f7590301acb0a2a74083d82a76";
 const R11_REGISTER_PIN: &str = "58259e1f71a13ccfcbd79d6441222b4de651d4f17bc1b70eb9c93f172713596d";
 const R11_TABLE_PIN: &str = "edbefa09214dc6404f61066fc49d3fb6ff1218a3838d04d973f63b2c5b3f7093";
-/// The release before, R12: its folder, placement, register, table and floor, which R13 must not
+/// The retired R12: its folder, placement, register, table and floor, which R14 must not
 /// stand for.
 const R12_FOLDER: &str = "release-2c4e6706-r12/city";
 const R12_PLACEMENT_PIN: &str = "2ddffaf5b7d5622f618cc5a8de895d5dd84c6b1b83f970927764550da6dfb58f";
 const R12_REGISTER_PIN: &str = "c79c30cd0059b09fac82ad29bc3a68d64383753a103cd636d7ae91ff28fd5574";
 const R12_TABLE_PIN: &str = "b34d25700c6b61998acc76740dbf7d24b231f8ea67093bab2f2e4aa8de76a7d7";
 const R12_HEIGHTS_PIN: &str = "9c9e82f7c53e113a714d51e49fbf792aacc246042755d293ee56c1644c67f6a6";
+/// The release before, R13: its folder, placement and register, which R14 must not stand for. Its
+/// table and its floor are R14's too.
+const R13_FOLDER: &str = "release-2c4e6706-r13/city";
+const R13_PLACEMENT_PIN: &str = "6767b514b0f911a577ad8b64e292eda30517df8eae641ab8833bb1f9cbb0c8d7";
+const R13_REGISTER_PIN: &str = "a69647834b5f120469ddbeba3e98e13e5587c2b3b177765116f574178cb77688";
 
 #[test]
-fn the_installed_release_is_compressed_r13_in_its_own_folder_with_one_flow_pin() {
-    assert_eq!(INSTALLED.folder_in_data, "release-2c4e6706-r13/city");
+fn the_installed_release_is_compressed_r14_in_its_own_folder_with_one_flow_pin() {
+    assert_eq!(INSTALLED.folder_in_data, "release-2c4e6706-r14/city");
     assert_eq!(INSTALLED.art.register, "release-2c4e6706/parts.json");
     assert_eq!(
         INSTALLED.art.placement_pin,
-        "6767b514b0f911a577ad8b64e292eda30517df8eae641ab8833bb1f9cbb0c8d7"
+        "abbba6c4edac0e3d047bb4a723ea7718fcd64d475baf90563d402bbdc0411982"
     );
     assert_eq!(
         INSTALLED.art.register_pin,
-        "a69647834b5f120469ddbeba3e98e13e5587c2b3b177765116f574178cb77688"
+        "b994f420f8e92c81b491363e75a734ab6b92763507ddf179a1f498bdedfc13af"
     );
     assert_eq!(
         INSTALLED.table_pin, "12d42bb0973037bfc7cd36e38992b8f95764d15b4c00902d02aa21c58f375c8e",
-        "R13's own table"
+        "R13's table"
     );
     assert_eq!(
         INSTALLED.heights_pin, "a8aae30a7ffe93e0dc62ffb1762c27553bb768e36e95e90908c02319d52db2d4",
-        "R13's own floor: its gardens are mended"
+        "R13's floor"
     );
     let water = INSTALLED
         .art
@@ -1585,7 +1564,7 @@ fn the_installed_release_is_compressed_r13_in_its_own_folder_with_one_flow_pin()
             3_572_996,
             "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58"
         ),
-        "R13 keeps R7's water"
+        "R14 keeps R7's water"
     );
     assert!(
         NewCity::fixture(Err(CityProblem::NoDataFolder))
@@ -1598,7 +1577,7 @@ fn the_installed_release_is_compressed_r13_in_its_own_folder_with_one_flow_pin()
 }
 
 #[test]
-fn compressed_r13_never_stands_for_the_original_its_png_source_a_retired_release_or_the_control() {
+fn compressed_r14_never_stands_for_the_original_its_png_source_a_retired_release_or_the_control() {
     assert_ne!(INSTALLED.folder_in_data, "release-2c4e6706/city");
     assert_ne!(INSTALLED.art.placement_pin, ORIGINAL_PLACEMENT_PIN);
     assert_ne!(INSTALLED.art.register_pin, ORIGINAL_REGISTER_PIN);
@@ -1659,6 +1638,9 @@ fn compressed_r13_never_stands_for_the_original_its_png_source_a_retired_release
     assert_ne!(INSTALLED.art.register_pin, R12_REGISTER_PIN);
     assert_ne!(INSTALLED.table_pin, R12_TABLE_PIN);
     assert_ne!(INSTALLED.heights_pin, R12_HEIGHTS_PIN);
+    assert_ne!(INSTALLED.folder_in_data, R13_FOLDER);
+    assert_ne!(INSTALLED.art.placement_pin, R13_PLACEMENT_PIN);
+    assert_ne!(INSTALLED.art.register_pin, R13_REGISTER_PIN);
     assert_ne!(
         INSTALLED.art.placement_pin,
         "51e4bd7815ca056a58159a32fd597850a29e6a9fdc678ca3416ee07ce239ff32"
@@ -1919,10 +1901,6 @@ fn a_flow_that_cannot_load_fails_the_city_and_names_the_flow_file() {
         )),
         "{failure}"
     );
-    assert!(
-        city(&app).counted_waited_s < WAIT_LIMIT_S,
-        "the load failure ends the wait, not the time limit"
-    );
     assert!(awaited(app.world()), "the cover stays over a failed city");
 }
 
@@ -1941,7 +1919,7 @@ fn a_wrong_flow_digest_fails_the_real_check_and_never_asks_for_the_flow() {
         .insert_resource(NewCity::new(Ok(scratch.0.clone())).with_release(release))
         .add_systems(Update, (begin_checking, finish_checking).chain());
     let deadline = Instant::now() + Duration::from_secs(10);
-    while matches!(city(&app).phase, Phase::Idle | Phase::Checking(_)) {
+    while matches!(city(&app).phase, Phase::Idle | Phase::Checking { .. }) {
         assert!(Instant::now() < deadline, "the check did not end");
         assert_eq!(city(&app).flow_scene(), None, "{}", city(&app).phase.name());
         app.update();
@@ -1986,10 +1964,6 @@ fn assert_failed_naming_the_shader(app: &App, detail: &str) {
         "{failure}"
     );
     assert!(failure.contains(detail), "{failure}");
-    assert!(
-        city(app).counted_waited_s < WAIT_LIMIT_S,
-        "the shader ends the wait, not the time limit"
-    );
     assert!(awaited(app.world()), "the cover stays over a failed city");
 }
 
@@ -2025,66 +1999,19 @@ fn a_flow_shader_that_fails_after_the_city_shows_still_fails_the_city() {
 }
 
 #[test]
-fn a_flow_shader_import_that_stays_unresolved_fails_the_city_before_the_wait_limit() {
+fn a_pending_water_shader_is_not_a_compile_error_even_on_a_slow_machine() {
     let scratch = Scratch::new("city-flow-shader-import");
     let mut app = bound_water(&scratch);
     report_flow_shader(
         &mut app,
         FlowShaderReport::Retrying("Shader import not yet available.".into()),
     );
-    // flow_app's frames last 100 ms.
-    let half = (FLOW_SHADER_RETRY_LIMIT_S / 0.2) as usize;
-    run(&mut app, half);
-    assert!(
-        matches!(city(&app).phase, Phase::Warming(_)),
-        "a retry inside the limit is still a wait, not a failure or a shown city"
-    );
-    run(&mut app, half + 3);
-    assert_failed_naming_the_shader(&app, "Shader import not yet available.");
-    const _: () = assert!(FLOW_SHADER_RETRY_LIMIT_S < WAIT_LIMIT_S);
-}
-
-#[test]
-fn a_flow_shader_import_may_take_many_long_frames_behind_a_dark_screen() {
-    let scratch = Scratch::new("city-flow-shader-dark-screen");
-    let mut app = bound_water(&scratch);
-    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs(1)));
-    report_flow_shader(
-        &mut app,
-        FlowShaderReport::Retrying("Shader import not yet available.".into()),
-    );
-    run(&mut app, 2 * FLOW_SHADER_RETRY_LIMIT_S as usize);
-    assert!(
-        matches!(city(&app).phase, Phase::Warming(_)),
-        "{:?}",
-        city(&app).failure
-    );
-}
-
-#[test]
-fn a_flow_shader_import_that_resolves_in_time_lets_the_city_show() {
-    let scratch = Scratch::new("city-flow-shader-resolved");
-    let mut app = bound_water(&scratch);
-    report_flow_shader(
-        &mut app,
-        FlowShaderReport::Retrying("Shader import not yet available.".into()),
-    );
-    let half = (FLOW_SHADER_RETRY_LIMIT_S / 0.2) as usize;
-    run(&mut app, half);
+    run(&mut app, frames_in(65.0));
+    assert!(matches!(city(&app).phase, Phase::Warming(_)));
+    assert_eq!(city(&app).loading_step(), Some(LoadingStep::Water));
     report_flow_shader(&mut app, FlowShaderReport::Clear);
-    run(&mut app, 8);
+    run(&mut app, QUIET_FRAMES);
     assert!(city(&app).shows());
-    report_flow_shader(
-        &mut app,
-        FlowShaderReport::Retrying("Shader import not yet available.".into()),
-    );
-    run(&mut app, half);
-    report_flow_shader(&mut app, FlowShaderReport::Clear);
-    run(&mut app, half + 3);
-    assert!(
-        city(&app).shows(),
-        "each retry is timed from its own start, not added to an earlier one"
-    );
 }
 
 /// Frames in which a quiet city warms up and any hold of it takes effect.
@@ -2110,7 +2037,7 @@ fn come_back(app: &mut App) {
 
 fn assert_holding(app: &mut App) {
     assert!(
-        matches!(city(app).phase, Phase::Holding(_)),
+        matches!(city(app).phase, Phase::Holding),
         "{}",
         city(app).phase.name()
     );
@@ -2272,46 +2199,20 @@ fn long_frames_do_not_run_the_hold_out() {
 }
 
 #[test]
-fn the_hold_ends_at_its_limit_and_the_city_opens_whole() {
-    let scratch = Scratch::new("city-first-picture-cap");
+fn a_slow_first_picture_waits_for_the_last_shader() {
+    let scratch = Scratch::new("city-first-picture-slow");
     let mut app = landed_city(&scratch);
     hold_the_first_picture(&mut app, true);
     run(&mut app, QUIET_FRAMES);
     assert_holding(&mut app);
-    // What the holder draws never finishes compiling.
     app.world().resource::<PipelineBacklog>().publish(1);
-
-    run_watched(&mut app, frames_in(HOLD_LIMIT_S) - QUIET_FRAMES - 5);
+    hold_the_first_picture(&mut app, false);
+    run_watched(&mut app, frames_in(65.0));
     assert_holding(&mut app);
-
-    run_watched(&mut app, 2 * QUIET_FRAMES);
-    assert!(
-        matches!(city(&app).phase, Phase::Shown),
-        "it gave up waiting"
-    );
-    assert_eq!(placed(&mut app).len(), PARTS.len(), "and opened whole");
-    run_watched(&mut app, QUIET_FRAMES);
-    assert!(
-        matches!(city(&app).phase, Phase::Shown),
-        "a cover that has not lifted yet does not hold it again"
-    );
-}
-
-#[test]
-fn the_citys_own_limit_opens_a_held_city_instead_of_failing_it() {
-    let scratch = Scratch::new("city-first-picture-limit");
-    let mut app = landed_city(&scratch);
-    hold_the_first_picture(&mut app, true);
-    run(&mut app, QUIET_FRAMES);
-    app.world_mut().resource_mut::<NewCity>().counted_waited_s = WAIT_LIMIT_S - 0.05;
-
+    app.world().resource::<PipelineBacklog>().publish(0);
     app.update();
-
-    assert!(
-        matches!(city(&app).phase, Phase::Shown),
-        "{:?}",
-        city(&app).failure
-    );
+    assert!(matches!(city(&app).phase, Phase::Shown));
+    assert_eq!(placed(&mut app).len(), PARTS.len());
 }
 
 #[test]
@@ -2330,7 +2231,7 @@ fn a_part_lost_while_the_city_is_held_still_fails_it() {
 #[test]
 fn a_held_city_keeps_its_flowing_water() {
     let mut city = NewCity::new(Err(CityProblem::NoDataFolder));
-    city.phase = Phase::Holding(0.0);
+    city.phase = Phase::Holding;
     assert!(city.flow_scene().is_some());
 }
 
@@ -2340,7 +2241,7 @@ fn what_the_city_carries_is_prepared_once_drawn_and_sampled_once_its_own_picture
     let cases = [
         (Phase::Streaming, false, false),
         (Phase::Warming(WarmUp::default()), true, false),
-        (Phase::Holding(0.0), true, true),
+        (Phase::Holding, true, true),
         (Phase::Shown, true, true),
         (Phase::Failed, false, false),
     ];

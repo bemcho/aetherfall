@@ -222,6 +222,7 @@
     // Garden shelves on the Plots (M10 Task 12).
     "shelf.placed": (text: "Garden shelf: ready on day {day}", draft: true, source: "V2 L1528"),
     "shelf.built": (text: "Garden shelf", draft: true, source: "V2 L1528"),
+    "shelf.gives": (text: "Gives Hearth {hearth}", draft: true, source: "V2 L1528; the number is home.ron's shelf.hearth"),
 
     // The leads card and the Library (M16 Task 10). The labels and the status are V3's; the
     // digest headings and the arXiv lines are MOCK Library's drafts.
@@ -288,6 +289,8 @@
     "antialiasing.label": (text: "Antialiasing", draft: true, source: "GFX-01"),
     "antialiasing.choice.smaa": (text: "SMAA", draft: true, source: "GFX-01"),
     "antialiasing.choice.taa": (text: "TAA", draft: true, source: "GFX-01"),
+    "gpu_memory.label": (text: "GPU preset", draft: true, source: "Owner 2026-12-28"),
+    "gpu_memory.auto": (text: "Auto", draft: true, source: "Owner 2026-12-28"),
     // The Settings row of live Home's look, on the Game tab (LOOK-02, home/art/look.rs). Off by default.
     "home_look.golden_light_label": (text: "Golden light in Home", draft: true, source: "LOOK-02"),
     "home_look.golden_light.on": (text: "On", draft: true, source: "LOOK-02"),
@@ -309,6 +312,7 @@
     "gardens.quality.low": (text: "Low", draft: true, source: "veg-01"),
     "gardens.quality.high": (text: "High", draft: true, source: "veg-01"),
     "gardens.quality.ultra": (text: "Ultra", draft: true, source: "veg-04"),
+    "gardens.ultra_memory": (text: "Ultra may run out of graphics memory on this preset.", draft: true, source: "Graphics memory limits"),
     // Told on Home's alerts bar while Low, High or Ultra is chosen and the garden files are refused.
     "gardens.unavailable.missing": (text: "Garden files are missing: the city shows its usual trees.", draft: true, source: "veg-01"),
     "gardens.unavailable.pin": (text: "Garden files are damaged: the city shows its usual trees.", draft: true, source: "veg-01"),
@@ -527,7 +531,7 @@
     "summary_quiet_say": (text: "{topic}: first used for {area}. Nobody objected.", draft: true, source: "lead 24/12/2026, H2 texts"),
     "summary_measures_head": (text: "Measure, Day 1, Day 46", source: "MOCK SummaryCard"),
     "summary_aims_head": (text: "Aims", source: "MOCK SummaryCard"),
-    "main_menu": (text: "Main menu", source: "M14 Task 10"),
+    "start_a_new_month": (text: "Start a new Month", source: "M14 Task 10"),
     // M16 Task 7: the summary's V3 lines, after M14's.
     "aim_question": (text: "A question asked and answered", source: "V3 L6060"),
     "sealed_line": (text: "Sealed for next Month: {name}", source: "V3 L6061"),

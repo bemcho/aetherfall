@@ -339,6 +339,8 @@ enum Topic {
     Retry,
     /// How tall a grown person is.
     Stature,
+    /// What a person wears.
+    Outfit,
 }
 
 /// One value of the integer hash every choice comes from. It has no state to carry: the same
@@ -397,6 +399,11 @@ impl Draw {
         }
         shares_pm.len() - 1
     }
+}
+
+/// Which of `count` choices of clothes the walker numbered `id` likes best.
+pub(super) fn first_choice_of(id: WalkerId, count: usize) -> usize {
+    Draw::of(Topic::Outfit).nth(id.0.into()).below(count)
 }
 
 /// The splitmix64 step and finaliser.
@@ -541,7 +548,7 @@ impl Census {
     fn settle(&mut self, household: HouseholdId, room: usize, most_dogs: usize, rules: &LifeRules) {
         let draw = Draw::of(Topic::Household).nth(household.0.into());
         let size = (1 + draw.on(Topic::Size).pick(&rules.household_size_pm)).min(room);
-        // At most one: there is one child's figure, and nobody has a twin beside them.
+        // At most one child, so a party needs only one child's figure to dress it.
         let children = usize::from((1..size).any(|member| {
             let child = draw.on(Topic::Children).nth(member as u64);
             child.chance(rules.child_pm)

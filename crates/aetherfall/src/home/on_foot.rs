@@ -1,8 +1,11 @@
 //! The trial owns only the live Home view. All positions are in the city's world frame.
+mod edge;
 mod eye;
 mod figure;
 mod gate;
+mod great_hall;
 mod house_lamps;
+mod roll;
 mod rooms;
 mod solid;
 #[cfg(test)]
@@ -17,28 +20,32 @@ use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollPixelsPerLine},
     prelude::*,
     tasks::{Task, block_on, poll_once},
+    text::LineHeight,
     ui_widgets::Activate,
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
 use gt_camera::{Orbit, OrbitCamera, OrbitCameraSystems, OrbitControls};
+use gt_collision::{KeyState, RollDirection};
 use gt_hud::WorldInput;
-use gt_settings::{Dialog, ReduceMotion};
+use gt_settings::{Actions, Binding, Bindings, Dialog, ReduceMotion, SettingsSystems};
 
 use super::{
-    HomeMode, HomeScene, HomeSystems,
+    HomeMode, HomeScene, HomeSystems, LIVE_TO_BATTLE, LiveHint,
     art::city,
     city_ready,
     driver::{HomeGame, HomeLook},
     hud::{ClockButtonRow, HomeHud, HomeNotice, show_in_notice},
-    time_buttons::ClockHolds,
+    time_buttons::{BesideTheTimeButtons, ClockHold, ClockHolds, add_buttons_beside_the_date},
+    tooltips::key_cap,
 };
 use crate::{
-    AppState,
+    Action, AppState,
+    time_buttons::BUTTON_PX,
     ui_theme::{UiFont, UiTheme},
     widgets,
 };
 use solid::{SolidError, Square};
-use walker::{Steering, WalkRules, Walker, level_way, steering};
+use walker::{CROUCH_TOO, CROUCH_TOO_NAME, FIXED_KEYS, Steering, WalkRules, Walker, steering};
 
 #[derive(Resource, Default)]
 pub(super) struct Trial {
@@ -60,7 +67,6 @@ pub(crate) struct OnFoot {
     rules: WalkRules,
     saved: SavedView,
     figure: Entity,
-    sign: Entity,
     eye: eye::Eye,
     steering: Steering,
     active: bool,
@@ -124,13 +130,28 @@ pub(super) fn add(app: &mut App) {
         .add_systems(
             Update,
             (
-                add_button.in_set(HomeSystems::Sync),
+                // After the row's maker, or the button comes a frame later than its row.
+                add_button
+                    .after(add_buttons_beside_the_date)
+                    .in_set(HomeSystems::Sync),
                 (choose_start.after(crate::pause::act_on_pause), point, read)
                     .chain()
                     .in_set(Read),
                 step.in_set(Step).run_if(walking),
                 pose.in_set(Pose).run_if(walking),
+                name_the_keys.in_set(Pose).run_if(
+                    resource_added::<OnFoot>
+                        .or_eager(resource_removed::<OnFoot>)
+                        .or_eager(resource_exists_and_changed::<Bindings<Action>>),
+                ),
             ),
+        )
+        .add_systems(
+            PreUpdate,
+            keep_the_walks_keys
+                .in_set(WalkTakesItsKeys)
+                .after(SettingsSystems::Actions)
+                .run_if(|walk: Option<Res<OnFoot>>| walk.is_some_and(|walk| walk.active)),
         )
         .add_systems(
             PostUpdate,
@@ -144,10 +165,71 @@ pub(super) fn add(app: &mut App) {
         .add_systems(OnExit(AppState::Home), exit);
     figure::add(app);
     rooms::add(app);
+    great_hall::add(app);
 }
 
+/// Whoever reads an action before `Update` comes after this, or one press does two things.
+#[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct WalkTakesItsKeys;
+
+/// Keys that the city reads by themselves, not as an action, also while somebody walks.
+const CITY_KEYS: [KeyCode; 16] = [
+    KeyCode::Escape,
+    KeyCode::Enter,
+    KeyCode::F1,
+    KeyCode::F2,
+    KeyCode::F3,
+    KeyCode::F4,
+    KeyCode::F5,
+    KeyCode::F6,
+    KeyCode::F7,
+    KeyCode::F8,
+    KeyCode::F9,
+    KeyCode::KeyL,
+    KeyCode::Numpad1,
+    KeyCode::Numpad2,
+    KeyCode::Numpad3,
+    KeyCode::Numpad6,
+];
+
+/// What no action of the walk can be put on, for it would do two things at once.
+pub(crate) fn taken_keys() -> impl Iterator<Item = Binding> {
+    CITY_KEYS
+        .into_iter()
+        .chain(FIXED_KEYS)
+        .map(Binding::Key)
+        .chain([Binding::Mouse(LOOK_AROUND)])
+}
+
+/// What the player can put on other keys, each a row of On foot in Settings.
+const WALK_ACTIONS: [Action; 5] = [
+    Action::FootCrouch,
+    Action::FootRollAhead,
+    Action::FootRollBack,
+    Action::FootRollLeft,
+    Action::FootRollRight,
+];
+
+fn roll_action(direction: RollDirection) -> Action {
+    match direction {
+        RollDirection::Forward => Action::FootRollAhead,
+        RollDirection::Back => Action::FootRollBack,
+        RollDirection::Left => Action::FootRollLeft,
+        RollDirection::Right => Action::FootRollRight,
+    }
+}
+
+/// Held, the mouse turns the view and not the walk.
+const LOOK_AROUND: MouseButton = MouseButton::Right;
+
+/// The key that does what the Walk button does. It is kept from the actions of the key table.
+pub(crate) const WALK_KEY: KeyCode = KeyCode::KeyG;
+/// The word's line, which also fits the low button of a low window.
+const WORD_LINE_PX: f32 = 16.;
+
 #[derive(Component)]
-struct WalkButton;
+#[require(BesideTheTimeButtons)]
+pub(super) struct WalkButton;
 
 fn add_button(
     mut commands: Commands,
@@ -155,11 +237,21 @@ fn add_button(
     theme: Res<UiTheme>,
 ) {
     for row in &rows {
+        let word = (
+            widgets::label(
+                &theme,
+                "Walk",
+                UiTheme::HUD_SMALL_PX,
+                UiFont::BodyMedium,
+                UiTheme::PRIMARY_TEXT,
+            ),
+            LineHeight::Px(WORD_LINE_PX),
+        );
         commands
             .spawn((
                 ChildOf(row),
                 HomeHud,
-                widgets::secondary_button(&theme, "Walk", WalkButton),
+                widgets::icon_button(WalkButton, BUTTON_PX, word),
             ))
             .observe(|_: On<Activate>, mut trial: ResMut<Trial>| trial.toggle = true);
     }
@@ -194,6 +286,17 @@ impl Access<'_, '_> {
             && city_ready(self.city.as_ref().map(Res::clone))
             && self.holds.hold(&self.game).is_none()
     }
+
+    /// What a player reads who presses Walk while it is not `open`.
+    fn refusal(&self) -> &'static str {
+        if !city_ready(self.city.as_ref().map(Res::clone)) {
+            "The city is still loading."
+        } else if self.holds.hold(&self.game) == Some(ClockHold::ClosedMonth) {
+            "This Month is over. Start a new one to walk."
+        } else {
+            CLOSE_FIRST
+        }
+    }
 }
 
 #[derive(SystemParam)]
@@ -216,8 +319,19 @@ impl Looking<'_> {
     }
 }
 
-const KEYS_WHILE_WALKING: &str =
-    "W A S D walk · mouse turn · right button look around · wheel closer · G leave";
+fn keys_while_walking(bindings: &Bindings<Action>) -> String {
+    let key = |action| key_cap(bindings.binding(action));
+    let crouch = key(Action::FootCrouch);
+    let rolls = RollDirection::ALL
+        .map(|way| key(roll_action(way)))
+        .join(" ");
+    format!(
+        "W A S D walk · Shift run · {crouch} or {CROUCH_TOO_NAME} crouch · {rolls} roll · mouse turn · \
+         right button look around · wheel closer · G leave · Esc Menu"
+    )
+}
+
+const CLOSE_FIRST: &str = "Close the open card or window first, then walk.";
 const POINT_AT_PAVING: &str = "Click clear paving by the Weigh House. Right click to cancel.";
 
 type CityView<'w, 's> = Query<
@@ -242,7 +356,7 @@ fn choose_start(
 ) {
     let pressed = std::mem::take(&mut trial.toggle)
         || ((walk.is_some() || trial.mark.is_some() || access.world.keys)
-            && keys.just_pressed(KeyCode::KeyG));
+            && keys.just_pressed(WALK_KEY));
     let elsewhere = *access.mode != HomeMode::Live;
     if let Some(person) = walk {
         if pressed && access.may_leave() || person.leave || elsewhere {
@@ -253,6 +367,9 @@ fn choose_start(
         return;
     }
     let toggle = pressed && access.open();
+    if pressed && !toggle && !elsewhere {
+        show_in_notice(&mut notices, access.refusal());
+    }
     if trial.mark.is_some() {
         if toggle || access.mouse.just_pressed(MouseButton::Right) || elsewhere {
             trial.disarm(&mut commands);
@@ -271,7 +388,6 @@ fn leave(commands: &mut Commands, person: &OnFoot, cameras: &mut CityView) {
         *transform = person.saved.transform;
     }
     commands.entity(person.figure).try_despawn();
-    commands.entity(person.sign).try_despawn();
     commands.remove_resource::<OnFoot>();
 }
 
@@ -342,7 +458,6 @@ fn point(
     mut commands: Commands,
     mut trial: ResMut<Trial>,
     access: Access,
-    theme: Res<UiTheme>,
     mut marks: Query<(&mut Node, &mut Visibility), With<StartMark>>,
     mut cameras: Query<(
         &Camera,
@@ -392,12 +507,11 @@ fn point(
     let figure = commands
         .spawn((HomeScene, Transform::default(), Visibility::default()))
         .id();
-    let sign = sign(&mut commands, &theme);
     commands.insert_resource(OnFoot {
         walker: Walker {
             feet,
             facing: yaw,
-            walked_m: 0.,
+            ..default()
         },
         rules,
         saved: SavedView {
@@ -407,7 +521,6 @@ fn point(
             grab_cursor: std::mem::take(&mut controls.grab_cursor),
         },
         figure,
-        sign,
         eye: eye::Eye::behind(yaw),
         steering: Steering::default(),
         active: false,
@@ -416,9 +529,18 @@ fn point(
     });
 }
 
+/// While somebody walks, their keys do nothing else in the city, whatever the player has put on them.
+fn keep_the_walks_keys(mut actions: ResMut<Actions<Action>>, bindings: Res<Bindings<Action>>) {
+    let own = WALK_ACTIONS.map(|action| bindings.binding(action));
+    let is_taken = |key| key == Binding::Key(CROUCH_TOO) || own.contains(&key);
+    actions.retain(|action| WALK_ACTIONS.contains(&action) || !is_taken(bindings.binding(action)));
+}
+
 fn read(
     walk: Option<ResMut<OnFoot>>,
-    access: Access,
+    mut access: Access,
+    actions: Res<Actions<Action>>,
+    bindings: Res<Bindings<Action>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     looking: Looking,
 ) {
@@ -430,14 +552,29 @@ fn read(
     walk.active = access.open();
     walk.steering = Steering::default();
     if !walk.active {
+        walk.walker.halt();
         if !access.windows.single().is_ok_and(|win| win.focused) {
-            for key in [KeyCode::KeyW, KeyCode::KeyA, KeyCode::KeyS, KeyCode::KeyD] {
+            for key in FIXED_KEYS {
                 keys.reset(key);
+            }
+            for action in WALK_ACTIONS {
+                match bindings.binding(action) {
+                    Binding::Key(key) => keys.reset(key),
+                    Binding::Mouse(button) => access.mouse.reset(button),
+                }
             }
         }
         return;
     }
     walk.steering = steering(&keys);
+    walk.steering.crouches |= actions.pressed(Action::FootCrouch);
+    walk.steering.rolls = RollDirection::ALL
+        .into_iter()
+        .find(|&way| actions.just_pressed(roll_action(way)));
+    walk.steering.roll_keys = RollDirection::ALL.map(|way| KeyState {
+        held: actions.pressed(roll_action(way)),
+        released: actions.just_released(roll_action(way)),
+    });
     let delta = if was_active {
         looking.motion.delta
     } else {
@@ -445,7 +582,7 @@ fn read(
     };
     let farthest_m = walk.rules.scale.real(walk.saved.orbit.max_distance);
     looking.zoom(&mut walk.eye, farthest_m);
-    if access.mouse.pressed(MouseButton::Right) {
+    if access.mouse.pressed(LOOK_AROUND) {
         walk.eye.look_aside(delta);
     } else {
         looking.come_back(&mut walk.eye);
@@ -461,18 +598,33 @@ fn step(
     time: Res<Time<Real>>,
 ) {
     let walk = &mut *person;
+    if !walk.active {
+        walk.moving = false;
+        return;
+    }
     let seconds = time.delta_secs();
-    let mut way = level_way(
+    let gate_is_open = house.lets_a_body_through();
+    let allowed =
+        edge::velocities_before_the_edge(walk.walker.feet, &square, gate_is_open, &walk.rules);
+    walk.walker
+        .follow_keys(walk.steering, walk.eye.way_yaw(), &square.mesh, &walk.rules);
+    let mut way = walk.walker.pace(
         walk.steering,
         walk.eye.way_yaw(),
-        walk.rules.scale.metres(walk.rules.walk_m_s),
+        allowed,
+        &walk.rules,
         seconds,
     );
-    if !house.lets_a_body_through() {
+    if !gate_is_open {
         let from = walk.walker.feet - Vec3::Y * look.table.root_height_m();
         let to = from + Vec3::new(way.x, 0., way.y);
         // Along the leaves the walker still gets on.
-        way.y *= gate::way_before_the_leaves(from, to, walk.rules.body().radius_m);
+        let share = gate::way_before_the_leaves(from, to, walk.rules.body().radius_m);
+        way.y *= share;
+        walk.walker.velocity_m_s.y *= share;
+        if share < 1. {
+            walk.walker.stop_roll();
+        }
     }
     let before = walk.walker.walked_m;
     walk.walker.step(&square.mesh, way, &walk.rules, seconds);
@@ -533,32 +685,22 @@ fn exit(
     }
 }
 
-fn sign(commands: &mut Commands, theme: &UiTheme) -> Entity {
-    commands
-        .spawn((
-            HomeScene,
-            Pickable::IGNORE,
-            GlobalZIndex(widgets::MODAL_LAYER - 1),
-            Node {
-                position_type: PositionType::Absolute,
-                top: px(64),
-                width: percent(100),
-                justify_content: JustifyContent::Center,
-                ..default()
-            },
-            children![(
-                widgets::panel_at(Node {
-                    padding: UiRect::axes(px(12), px(5)),
-                    ..default()
-                }),
-                children![widgets::label(
-                    theme,
-                    KEYS_WHILE_WALKING,
-                    UiTheme::HUD_SMALL_PX,
-                    UiFont::BodyMedium,
-                    UiTheme::ACCENT,
-                )]
-            )],
-        ))
-        .id()
+/// The line in the corner that names the city's keys names the walk's while somebody walks.
+fn name_the_keys(
+    walk: Option<Res<OnFoot>>,
+    bindings: Res<Bindings<Action>>,
+    hints: Query<&Children, With<LiveHint>>,
+    mut texts: Query<&mut Text>,
+) {
+    let words = match walk {
+        Some(_) => keys_while_walking(&bindings),
+        None => LIVE_TO_BATTLE.to_owned(),
+    };
+    for children in &hints {
+        for &child in children {
+            if let Ok(mut line) = texts.get_mut(child) {
+                line.set_if_neq(Text::new(words.as_str()));
+            }
+        }
+    }
 }
