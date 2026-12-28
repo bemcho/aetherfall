@@ -36,7 +36,7 @@ use super::{
     art::city,
     driver::{
         ChosenMonth, HomeActivity, HomeGame, HomeLook, HomePack, HomeReplay, SaveWriter,
-        write_the_save_now,
+        alert_save_failed, write_the_save_now,
     },
     finished_months::{self, KeptMonth},
     hud_alerts::HomeAlerts,
@@ -910,10 +910,11 @@ impl SlotRequests<'_> {
     }
 }
 
-/// The way into a Month that was read: Home is entered again on it.
+/// The way into another Month: Home is entered again on it.
 #[derive(SystemParam)]
 pub(super) struct Opening<'w, 's> {
-    writer: ResMut<'w, SaveWriter>,
+    /// None where nothing of the player's is written: the Rock City preview, a replay and a film.
+    writer: Option<ResMut<'w, SaveWriter>>,
     next_state: ResMut<'w, NextState<AppState>>,
     next_phase: ResMut<'w, NextState<MatchPhase>>,
     alerts: Option<ResMut<'w, HomeAlerts>>,
@@ -928,36 +929,70 @@ impl Opening<'_, '_> {
 
     fn enter_home_on(&mut self, month: ChosenMonth) {
         // A save still queued is of the Month the player leaves.
-        self.writer.settle();
+        if let Some(writer) = &mut self.writer {
+            writer.settle();
+        }
         self.commands.insert_resource(month);
         self.next_state.set(AppState::Home);
         self.next_phase.set(MatchPhase::Running);
     }
 
-    /// Saves the running Month before the player only looks at another one, and gives the key of
-    /// the line that says why nothing was loaded when that fails.
+    /// Saves the Month the player leaves, here and now, and gives the key of the line that says why
+    /// nothing was loaded when that fails. A view that writes no save has nothing to save.
     fn save_first(&mut self, left: &HomeGame, text: &HomeText) -> Result<(), &'static str> {
-        write_the_save_now(left, &mut self.writer, self.alerts.as_deref_mut(), text)
+        let Some(writer) = &mut self.writer else {
+            return Ok(());
+        };
+        write_the_save_now(left, writer, self.alerts.as_deref_mut(), text)
             .map_err(|_alerted| NOT_SAVED_FIRST)
     }
 
     /// Keeps a finished Month that the player leaves for another one: the save it was closed with
     /// may have failed, and then it lies in no file. `HomeGame::save_no_more` ends that.
-    fn keep_a_finished_month_left(&mut self, left: &HomeGame) -> Result<(), &'static str> {
+    fn keep_a_finished_month_left(&mut self, left: &HomeGame) -> Result<(), SaveError> {
+        let Some(writer) = &mut self.writer else {
+            return Ok(());
+        };
         if !left.sim.ledger().closed || left.is_never_saved() {
             return Ok(());
         }
         // That write may be keeping a Month of its own, which takes the next number.
-        self.writer.finish_the_write_in_flight();
-        finished_months::keep_the_month_left(left.save_job()).map_err(|error: SaveError| {
-            warn!("Home: nothing was loaded: {error}");
-            NOT_SAVED_FIRST
-        })
+        writer.finish_the_write_in_flight();
+        finished_months::keep_the_month_left(left.save_job())
+    }
+
+    /// Lets no write of the Month with `hash` come later: the player deletes it.
+    fn forget(&mut self, hash: u64) {
+        if let Some(writer) = &mut self.writer {
+            writer.forget(hash);
+        }
     }
 }
 
 /// The line of a load that was given up because the Month to be left could not be saved.
 const NOT_SAVED_FIRST: &str = "saves.not_saved_first";
+
+/// Logs why the finished Month to be left was not kept, and gives the key of the line that says so.
+fn nothing_loaded(error: SaveError) -> &'static str {
+    warn!("Home: nothing was loaded: {error}");
+    NOT_SAVED_FIRST
+}
+
+/// The button of the plain summary writes the closed Month (HA 3.16), keeps it for the Load window
+/// and opens a new one at once. When either fails there is one alert, and the player stays on the
+/// summary to press again.
+pub(super) fn start_a_new_month(left: Res<HomeGame>, look: Res<HomeLook>, mut opening: Opening) {
+    if opening.save_first(&left, &look.text).is_err() {
+        return;
+    }
+    if let Err(error) = opening.keep_a_finished_month_left(&left) {
+        if let Some(alerts) = opening.alerts.as_deref_mut() {
+            alert_save_failed(alerts, &look.text, left.sim.tick(), &error);
+        }
+        return;
+    }
+    opening.enter_home_on(ChosenMonth::AfterTheClose);
+}
 
 /// "Back" on the summary of a Month that was only looked at: the saved Month is opened again, or
 /// what a start of the game opens where none runs in the save.
@@ -1033,7 +1068,9 @@ fn pick_a_slot(
     opening: &mut Opening,
 ) -> Result<(), &'static str> {
     if list == SlotList::Load {
-        opening.keep_a_finished_month_left(game)?;
+        opening
+            .keep_a_finished_month_left(game)
+            .map_err(nothing_loaded)?;
     }
     requests.pick(list, slot, &game.save_path);
     Ok(())
@@ -1054,7 +1091,9 @@ fn look_at(
         "saves.load_failed"
     })?;
     if saved.game.sim.ledger().closed {
-        opening.keep_a_finished_month_left(&saved.game)?;
+        opening
+            .keep_a_finished_month_left(&saved.game)
+            .map_err(nothing_loaded)?;
     } else {
         opening.save_first(&saved.game, &saved.look.text)?;
     }
@@ -1067,7 +1106,7 @@ fn delete_finished(
     saved: &SavedGames,
     opening: &mut Opening,
 ) -> Result<(), &'static str> {
-    opening.writer.forget(month.hash);
+    opening.forget(month.hash);
     saved.delete_finished(month)?;
     let hash = month.hash;
     opening
@@ -1149,7 +1188,7 @@ mod tests {
     use crate::{
         home::{
             cards::{
-                BackToTheSavedMonthButton, FreeUseLater, MainMenuButton, SummaryDialog,
+                BackToTheSavedMonthButton, FreeUseLater, NewMonthButton, SummaryDialog,
                 card_homes::free_use_sim,
             },
             hud::{FlyQueue, HomeHud},
@@ -2126,7 +2165,7 @@ mod tests {
         frames(&mut app, 20);
         assert_eq!(fs::read(autosave_path(&scratch)).unwrap(), before);
 
-        assert_eq!(count::<MainMenuButton>(&mut app), 0);
+        assert_eq!(count::<NewMonthButton>(&mut app), 0);
         go_back(&mut app);
         assert_eq!(game(&app).sim.state_hash(), running);
     }

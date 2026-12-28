@@ -128,7 +128,9 @@ impl fmt::Display for SolidError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoFolder => f.write_str("Walk needs the game data folder."),
-            Self::Missing(path) => write!(f, "Walk cannot open {}.", path.display()),
+            Self::Missing(path) => {
+                write!(f, "This city has no walking file yet: {}", path.display())
+            }
             Self::WrongCity => f.write_str("The walking square belongs to another city."),
             Self::Damaged => f.write_str("The walking square is damaged."),
             Self::Mesh(error) => write!(f, "The walking square is unusable ({error})."),

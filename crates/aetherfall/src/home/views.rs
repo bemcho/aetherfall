@@ -19,10 +19,10 @@ use af_cards::{
     use_row::Area,
 };
 use af_home::{
-    data::HomeData,
+    data::{HomeData, ShelfRules},
     ids::{BenchId, PlotId},
     jobs::{self, JobChoice},
-    ledger::{DiscoveryState, Job, Project},
+    ledger::{DiscoveryState, Job, Project, Shelf},
     sim::HomeSim,
     time::BenchDays,
 };
@@ -195,25 +195,26 @@ pub struct ShelfView {
     pub line: String,
 }
 
+/// What the Table says of a shelf: that it stands, or the day it will.
+pub fn shelf_line(shelf: &Shelf, rules: &ShelfRules, text: &HomeText) -> String {
+    if shelf.built {
+        return text.line("shelf.built").to_owned();
+    }
+    let ready_day = shelf.placed_day + rules.appears_after_days;
+    text.line("shelf.placed")
+        .replace("{day}", &ready_day.to_string())
+}
+
 pub fn shelf_views(sim: &HomeSim, text: &HomeText) -> Vec<ShelfView> {
-    let delay = sim.data().shelf.appears_after_days;
+    let rules = &sim.data().shelf;
     let mut views: Vec<_> = sim
         .ledger()
         .shelves
         .iter()
-        .map(|shelf| {
-            let line = if shelf.built {
-                text.line("shelf.built").to_owned()
-            } else {
-                let ready_day = shelf.placed_day + delay;
-                text.line("shelf.placed")
-                    .replace("{day}", &ready_day.to_string())
-            };
-            ShelfView {
-                plot: shelf.plot,
-                built: shelf.built,
-                line,
-            }
+        .map(|shelf| ShelfView {
+            plot: shelf.plot,
+            built: shelf.built,
+            line: shelf_line(shelf, rules, text),
         })
         .collect();
     views.sort_unstable_by_key(|view| view.plot);
