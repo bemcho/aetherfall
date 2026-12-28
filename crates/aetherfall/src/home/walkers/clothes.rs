@@ -604,7 +604,6 @@ mod tests {
         });
         assert_eq!(parties.len(), how_many);
         for (number, figures) in parties.iter().enumerate() {
-            // Numbers that differ, so that the members like the outfits in different orders.
             let party: Vec<(WalkerId, usize)> = (0..)
                 .zip(figures)
                 .map(|(place, &figure)| (WalkerId(number as u16 ^ place), figure))

@@ -48,7 +48,8 @@ body touch and would mix. A few points of the relief were shortened so that the 
 can work out their height. `image/ktx2` is not core glTF: Bevy opens it, Blender does
 not. The meshes of the earlier figures are the source's, and so are their skins but
 for the weights of the long coats and gowns, which were mended for the longer steps.
-A small unpainted spot on the gown of `f01` was painted over.
+A small unpainted spot on the gown of `f01` was painted over, and a
+small patch of colour on the calves of `f11` was repainted.
 Which figure is drawn, its rest height and the way one walk cycle carries it stand
 in [`data/home/residents.ron`](../../../data/home/residents.ron).
 
