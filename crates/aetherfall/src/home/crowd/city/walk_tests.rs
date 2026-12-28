@@ -601,15 +601,8 @@ fn each_landing_of_the_installed_citys_great_stair_has_a_place_for_one() {
     }
 }
 
-/// The shipped areas that the installed city has too little room for: with so many people every
-/// place for a group would be taken, and nobody could go anywhere.
-const WITHOUT_ROOM: [&str; 2] = [
-    "the north-east terrace",
-    "the terrace behind the Weigh House",
-];
-
 #[test]
-fn every_shipped_area_has_its_people_in_the_installed_city_or_is_named_as_empty() {
+fn every_shipped_area_has_its_people_in_the_installed_city() {
     let Some(table) = installed_table() else {
         return;
     };
@@ -634,7 +627,6 @@ fn every_shipped_area_has_its_people_in_the_installed_city_or_is_named_as_empty(
     for walker in life.walkers().filter(|walker| walker.role != Role::Dog) {
         *people.entry(life.area_of(walker.id)).or_default() += 1;
     }
-    let mut empty = Vec::new();
     for plan in areas::shipped() {
         let name = plan.name.as_str();
         let lives_here = people.get(name).copied();
@@ -643,12 +635,8 @@ fn every_shipped_area_has_its_people_in_the_installed_city_or_is_named_as_empty(
             "{name}: {} people; {ways}",
             lives_here.unwrap_or(0)
         ));
-        match lives_here {
-            Some(count) => assert_eq!(count, plan.people, "{name}"),
-            None => empty.push(plan.name),
-        }
+        assert_eq!(lives_here, Some(plan.people), "{name}");
     }
-    assert_eq!(empty, WITHOUT_ROOM);
 }
 
 #[test]

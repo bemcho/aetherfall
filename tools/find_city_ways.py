@@ -112,9 +112,9 @@ AREAS = (
     SQUARE,
     Area("the north-west field", 30, (-445, -330, -190, -181)),
     Area("the west field", 15, (-450, 30, -300, 170)),
-    Area("the north-east terrace", 15, (226, -336, 405, -251)),
+    # Its ways have room for no more groups than these people make.
+    Area("the north-east terrace", 12, (226, -336, 405, -251)),
     Area("the court before the Cradle", 10, (137, -42, 345, 60)),
-    Area("the terrace behind the Weigh House", 10, (-130, -262, 0, -215)),
     Area("the south-west water side", 10, (-215, 214, -110, 310)),
 )
 

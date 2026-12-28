@@ -207,8 +207,8 @@ ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 RUST_LOG='warn,aetherfall
 
 require_file "$log"
 check_log
-grep -E 'Home life: people 60 dogs [1-9][0-9]* groups [1-9][0-9]*$' "$log" ||
-    fail "missing the Home life line of the city's 60 residents"
+grep -E 'Home life: people 137 dogs [1-9][0-9]* groups [1-9][0-9]*$' "$log" ||
+    fail "missing the Home life line of the city's 137 residents"
 require_file "$out/frames.csv"
 set -f
 for step in $steps; do
