@@ -683,9 +683,9 @@ struct StoppingPlayer {
     steps: usize,
     /// Those that led deeper into somebody, as only people who leave no way out allow.
     steps_deeper: usize,
-    /// The pictures in a row without a tenth of the way that the key asks for, now and at the most.
-    held_for: u16,
-    held_for_most: u16,
+    /// The pictures in which people held them, and those of them in which no other key led away.
+    steps_held: usize,
+    steps_without_a_way_out: usize,
 }
 
 impl StoppingPlayer {
@@ -713,8 +713,16 @@ impl StoppingPlayer {
         });
         let went = (self.feet - from).xz();
         let is_held = went.length() < 0.1 * along.length();
-        self.held_for = if is_held { self.held_for + 1 } else { 0 };
-        self.held_for_most = self.held_for_most.max(self.held_for);
+        if is_held {
+            let walks_m = scene.residents.metres(1.4);
+            let leads_out = |way: u8| {
+                let along = Vec2::from_angle(TAU * f32::from(way) / 12.0) * walks_m;
+                let end = step_in_the_open(people.iter().copied(), self.feet, along);
+                end.distance(self.feet) > scene.residents.metres(0.5)
+            };
+            self.steps_held += 1;
+            self.steps_without_a_way_out += usize::from(!(0..12).any(leads_out));
+        }
         self.steps += 1;
         self.steps_deeper += usize::from(is_deeper);
         went / PICTURE_S
@@ -744,7 +752,6 @@ fn check_a_stopping_player_at(pace_m_s: f32) {
                 if after_s == 0.0 {
                     let start = Vec2::from(place) - wants_m_s * f32::from(LASTS_S) / 2.0;
                     player.feet = Vec3::new(start.x, 0.0, start.y);
-                    player.held_for = 0;
                 }
                 let at = player.feet.xz().into();
                 player.feet.y = walker_altitude_m(&scene.table, at, || 0.0)?;
@@ -756,11 +763,10 @@ fn check_a_stopping_player_at(pace_m_s: f32) {
     let player = player.into_inner();
     println!("a player at {pace_m_s} m/s whose body stops: {count:?}");
     println!(
-        "{} of {} steps lead deeper into somebody, held for {:.1} s at the most",
-        player.steps_deeper,
-        player.steps,
-        f32::from(player.held_for_most) * PICTURE_S
+        "{} of {} steps lead nearer to the middle of somebody touched; held in {}, {} without a way out",
+        player.steps_deeper, player.steps, player.steps_held, player.steps_without_a_way_out
     );
+    assert_eq!(player.steps_without_a_way_out, 0);
     assert!(count.ahead.all > 5, "too few passes: {count:?}");
     assert!(count.ahead.touched * 10 <= count.ahead.all * 3, "{count:?}");
     assert!(player.steps_deeper * 100 <= player.steps);
@@ -769,11 +775,11 @@ fn check_a_stopping_player_at(pace_m_s: f32) {
 
 /// Fails if the body stops at places other than those where people are shown.
 #[test]
-fn a_player_whose_body_stops_goes_into_nobody() {
+fn a_player_whose_body_stops_seldom_goes_deeper_into_anybody_and_is_never_shut_in() {
     check_a_stopping_player_at(1.4);
 }
 
 #[test]
-fn a_runner_whose_body_stops_goes_into_nobody() {
+fn a_runner_whose_body_stops_seldom_goes_deeper_into_anybody_and_is_never_shut_in() {
     check_a_stopping_player_at(4.5);
 }

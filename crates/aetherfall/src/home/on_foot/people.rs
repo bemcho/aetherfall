@@ -25,6 +25,10 @@ const PIECE: f32 = 0.5;
 const DOG_ENDS: f32 = 0.9;
 /// How far behind their place before a bench somebody sits, as large as their model. In real metres.
 const SEAT_BEHIND_M: f32 = 0.3;
+/// A way that hits somebody so squarely that less than this share of it would lead round them ends
+/// there: 0.065 of a grown person's 0.35 real metres to each side. Without it the body would creep
+/// round everybody, and the figure turn sideways for it.
+const SQUARE_ON: f32 = 0.1;
 /// How many ways out are looked for all round.
 const WAYS_OUT: u8 = 12;
 /// A way leads out if so many pieces of it end so many radii away: 0.9 of 1.2 real metres, which a
@@ -126,6 +130,10 @@ struct Touch {
     away: Vec2,
 }
 
+fn is_near(stands: &Transform, feet: Vec3, rules: &WalkRules) -> bool {
+    stands.translation.distance(feet) < rules.scale.metres(NEAR_M)
+}
+
 /// What a body stands on, with the people who stand there too. Lives for one picture.
 pub(super) struct AmongPeople<'a, S> {
     solid: &'a S,
@@ -137,11 +145,10 @@ pub(super) struct AmongPeople<'a, S> {
 
 impl<'a, S: Footing> AmongPeople<'a, S> {
     pub(super) fn near(feet: Vec3, people: &People, solid: &'a S, rules: &WalkRules) -> Self {
-        let near = rules.scale.metres(NEAR_M);
         let posts = people
             .iter()
             .filter(|&(_, _, stands, visibility)| {
-                *visibility != Visibility::Hidden && stands.translation.distance(feet) < near
+                *visibility != Visibility::Hidden && is_near(stands, feet, rules)
             })
             .flat_map(|(walker, state, stands, _)| Post::row_of(walker, state.gait, stands))
             .collect();
@@ -174,8 +181,9 @@ impl<'a, S: Footing> AmongPeople<'a, S> {
             .min_by(|(_, one), (_, other)| one.share.total_cmp(&other.share))
     }
 
-    /// `along` as far as people let the body go, round each one it touches. It ends where it would
-    /// lead back, or into somebody it has just gone round: turning on there would shake.
+    /// `along` as far as people let the body go, round each one it touches. It ends at whom it hits
+    /// square on, and where it would lead back or into somebody it has just gone round: turning on
+    /// there would shake.
     fn way_past(&self, feet: Vec3, along: Vec2, body: BodySize) -> Vec2 {
         let mut ahead: Vec<&Post> = self.beside(feet.y, body).collect();
         let mut gone_round: Vec<Vec2> = Vec::new();
@@ -184,9 +192,13 @@ impl<'a, S: Footing> AmongPeople<'a, S> {
             Self::first_touched(ahead.iter().copied(), feet.xz() + went, left, body)
         {
             went += left * share;
-            left *= 1. - share;
-            left -= away * left.dot(away);
-            if left.dot(along) <= 0. || gone_round.iter().any(|away| left.dot(*away) < 0.) {
+            let ahead_of_them = left * (1. - share);
+            left = ahead_of_them - away * ahead_of_them.dot(away);
+            let is_square_on = left.length() < SQUARE_ON * ahead_of_them.length();
+            if is_square_on
+                || left.dot(along) <= 0.
+                || gone_round.iter().any(|away| left.dot(*away) < 0.)
+            {
                 return went;
             }
             gone_round.push(away);
@@ -284,7 +296,14 @@ impl<'a, S: Footing> AmongPeople<'a, S> {
 
     fn leads_out(&self, feet: Vec3, way: Vec2, body: BodySize, limits: StepLimits) -> bool {
         let along = way * (body.radius_m * PIECE);
-        let end = (0..PIECES_OUT).fold(feet, |at, _| self.piece(at, along, body, limits).feet);
+        let mut end = feet;
+        for _ in 0..PIECES_OUT {
+            let next = self.piece(end, along, body, limits).feet;
+            if next == end {
+                break;
+            }
+            end = next;
+        }
         end.xz().distance(feet.xz()) >= body.radius_m * RADII_OUT
     }
 }
@@ -339,9 +358,8 @@ pub(in crate::home) fn step_in_the_open<'p>(
     }
 
     let rules = WalkRules::trial();
-    let near = rules.scale.metres(NEAR_M);
     let posts = people
-        .filter(|(_, _, stands)| stands.translation.distance(feet) < near)
+        .filter(|(_, _, stands)| is_near(stands, feet, &rules))
         .flat_map(|(walker, gait, stands)| Post::row_of(walker, gait, &stands))
         .collect();
     let among = AmongPeople::of(posts, &OpenGround);

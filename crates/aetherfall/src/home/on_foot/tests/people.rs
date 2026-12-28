@@ -237,6 +237,28 @@ fn a_run_straight_into_somebody_stops_at_them_and_stays_still() {
     }
 }
 
+/// Fails if whoever is not hit to the hair in the middle is crept round, with the figure turned aside.
+#[test]
+fn a_run_nearly_straight_into_somebody_stops_too_and_the_figure_looks_at_them() {
+    let solid = stone([open_ground()]);
+    for rate in RATES {
+        for beside in [0.01, -0.03, 0.05] {
+            let mut walker = walker_at(beside, 0.);
+            let one = |_| vec![Somebody::at(0., -3.)];
+            let way = walk(&mut walker, &solid, one, RUN_NORTH, rate, 2.);
+            let case = format!(
+                "{beside} m beside, {rate} pictures a second: {}",
+                walker.feet
+            );
+            assert!(walker.feet.z > -3. + APART_M - 0.01, "{case}");
+            assert!((walker.feet.x - beside).abs() < NEARLY, "{case}");
+            assert!(walker.facing.abs() < 0.01, "{case}, {}", walker.facing);
+            let at_rest = &way[way.len() - usize::from(rate) / 2..];
+            assert!(at_rest.iter().all(|feet| *feet == at_rest[0]), "{case}");
+        }
+    }
+}
+
 /// Fails if the body only stops, if it is turned back and forth, or if a picture leaps.
 #[test]
 fn a_run_past_somebodys_side_slides_round_them() {
@@ -574,6 +596,22 @@ fn somebody_who_sits_is_met_on_the_seat_and_before_it() {
     let from_ahead_m = stops_before_m(&sitter.clone().turned(PI).sits());
     assert!((from_ahead_m - APART_M).abs() < NEARLY);
     assert!((stops_before_m(&sitter) - APART_M).abs() < NEARLY, "stands");
+}
+
+/// Fails if the city's scale, which a resident's sizes hold already, is counted twice.
+#[test]
+fn in_the_city_somebody_who_sits_is_met_at_three_units_to_the_metre() {
+    let mut sitter = Somebody::at(0., -6.).sits();
+    sitter.who.size = 3.;
+    sitter.who.reach_m = 1.05;
+    sitter.who.height_m = 5.4;
+    let solid = stone([open_ground()]);
+    let among = AmongPeople::of(sitter.posts(), &solid);
+    let rules = WalkRules::trial();
+    let north = Vec2::NEG_Y * 5.;
+    let stopped = Footing::step(&among, Vec3::ZERO, north, rules.body(), rules.limits());
+    // The seat is 0.9 behind z = -6, and the two bodies are 1.05 and 0.9 wide to a side.
+    assert!((stopped.feet.z + 3.15).abs() < NEARLY, "{}", stopped.feet);
 }
 
 // All of it.
