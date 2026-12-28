@@ -647,20 +647,43 @@ impl Model<'_> {
     }
 }
 
-/// Adds the faces that hold the eye, including the sweep of turning nodes. Return the parsed GLB
-/// so the island's opaque ground can be read from it as well.
-fn add_faces(
-    bytes: &[u8],
+/// Keep the large binary chunk in the file buffer while both grids read it.
+/// Gltf::from_slice would copy that chunk into an owned Vec for each part.
+struct PartModel<'a> {
+    document: gltf::Document,
+    binary: std::borrow::Cow<'a, [u8]>,
+}
+
+impl<'a> PartModel<'a> {
+    fn parse(bytes: &'a [u8]) -> Option<Self> {
+        let glb = gltf::Glb::from_slice(bytes).ok()?;
+        let json = gltf::json::deserialize::from_slice(&glb.json).ok()?;
+        Some(Self {
+            document: gltf::Document::from_json(json).ok()?,
+            binary: glb.bin?,
+        })
+    }
+
+    fn scene(&self) -> Option<gltf::Scene<'_>> {
+        self.document
+            .default_scene()
+            .or_else(|| self.document.scenes().next())
+    }
+}
+
+/// Adds the faces that hold the eye, including the sweep of turning nodes.
+fn add_faces<'a>(
+    bytes: &'a [u8],
     placed: Affine3A,
     turning: &TurningParts,
     triangles: &mut Vec<Triangle>,
-) -> Option<gltf::Gltf> {
-    let glb = gltf::Gltf::from_slice(bytes).ok()?;
+) -> Option<PartModel<'a>> {
+    let glb = PartModel::parse(bytes)?;
     let model = Model {
-        binary: glb.blob.as_deref()?,
+        binary: &glb.binary,
         turning,
     };
-    let scene = glb.default_scene().or_else(|| glb.scenes().next())?;
+    let scene = glb.scene()?;
     for node in scene.nodes() {
         model.add_node(&node, placed, triangles)?;
     }
@@ -1711,6 +1734,21 @@ mod tests {
     }
 
     #[test]
+    fn both_grids_read_the_binary_chunk_in_place() {
+        let bytes = small_glb();
+        let model = PartModel::parse(&bytes).unwrap();
+        let original = gltf::Gltf::from_slice(&bytes).unwrap().blob.unwrap();
+        assert_eq!(model.binary.as_ref(), original.as_slice());
+        assert!(bytes.as_ptr_range().contains(&model.binary.as_ptr()));
+    }
+
+    #[test]
+    fn a_part_with_an_invalid_mesh_reference_is_refused() {
+        let bytes = glb_of(r#"[{"mesh": 9}]"#);
+        assert!(PartModel::parse(&bytes).is_none());
+    }
+
+    #[test]
     fn a_parts_file_gives_its_masonry_where_the_part_stands() {
         let mut triangles = Vec::new();
         let placed = Affine3A::from_translation(Vec3::new(0.0, 1_600.0, 0.0));
@@ -2357,7 +2395,8 @@ mod tests {
     fn the_islands_opaque_faces_are_its_ground_and_what_turns_is_not() {
         let turning = TurningParts::about(&[("wheel", Vec3::Z)]);
         let count = |nodes: &str| {
-            let glb = gltf::Gltf::from_slice(&glb_of(nodes)).unwrap();
+            let bytes = glb_of(nodes);
+            let glb = PartModel::parse(&bytes).unwrap();
             let faces = ground::island_faces(&glb, Affine3A::IDENTITY, &turning);
             faces.unwrap().len()
         };

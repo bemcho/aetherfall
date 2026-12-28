@@ -52,15 +52,14 @@ impl Face {
 /// The opaque faces of the island's GLB, standing as `placed`; none where it cannot be read. What
 /// turns is left out: it covers one place now and another later.
 pub(super) fn island_faces(
-    glb: &gltf::Gltf,
+    glb: &super::PartModel<'_>,
     placed: Affine3A,
     turning: &TurningParts,
 ) -> Option<Vec<Face>> {
-    let binary = glb.blob.as_deref()?;
-    let scene = glb.default_scene().or_else(|| glb.scenes().next())?;
+    let scene = glb.scene()?;
     let mut faces = Vec::new();
     for node in scene.nodes() {
-        add_node(&node, placed, binary, turning, &mut faces)?;
+        add_node(&node, placed, &glb.binary, turning, &mut faces)?;
     }
     Some(faces)
 }
