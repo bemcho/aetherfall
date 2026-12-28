@@ -23,6 +23,9 @@ mod tests_steps;
 #[path = "life/track.rs"]
 mod track;
 
+#[cfg(test)]
+pub(in crate::home) use self::tests_steps::city_table;
+
 use std::{collections::BTreeSet, error::Error, f32::consts::TAU, fmt};
 
 use bevy::prelude::{Component, Resource, warn};
