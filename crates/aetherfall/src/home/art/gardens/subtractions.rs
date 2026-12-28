@@ -82,6 +82,8 @@ pub(super) enum ModuleAction {
     /// Draw this file of the gardens release instead, relative to its folder.
     Replace {
         file: String,
+        /// Checked against the gardens release before this plan is made.
+        sha256: String,
         /// The flowering covers the replacement must still show.
         keep_covers: Vec<String>,
     },
@@ -193,8 +195,9 @@ fn action(subtraction: &Subtraction, keep_covers: Vec<String>) -> ModuleAction {
     match subtraction.replacement() {
         None if keep_covers.is_empty() => ModuleAction::Omit,
         None => ModuleAction::Keep,
-        Some((file, _)) => ModuleAction::Replace {
+        Some((file, sha256)) => ModuleAction::Replace {
             file: file.to_owned(),
+            sha256: sha256.to_owned(),
             keep_covers,
         },
     }
@@ -265,6 +268,7 @@ mod tests {
             plan["grove-0-0"],
             ModuleAction::Replace {
                 file: "replacements/detail/grove-0-0.glb".to_owned(),
+                sha256: NEW_GROVE.to_owned(),
                 keep_covers: Vec::new(),
             }
         );
@@ -326,6 +330,7 @@ mod tests {
             plan["infill"],
             ModuleAction::Replace {
                 file: "replacements/detail/infill.glb".to_owned(),
+                sha256: NEW_INFILL.to_owned(),
                 keep_covers: vec![
                     "east gallery hanging flowers".to_owned(),
                     "Houses | Ivory flower".to_owned(),
