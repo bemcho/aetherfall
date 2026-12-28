@@ -2,7 +2,7 @@
 //! one in the middle, where the walker is, and as many before it as behind it.
 
 use bevy::prelude::*;
-use gt_collision::Stepped;
+use gt_collision::{BodySize, Stepped};
 
 use super::{
     stone::Footing,
@@ -13,10 +13,14 @@ use super::{
 /// on stairs.
 const SETTLES_S: f32 = 0.12;
 /// Along a wall a post ends up this little off the place that it was sent to, in city units.
-const ARRIVED: f32 = 0.01;
-/// How many posts carry each half of the body. They stand half a radius apart, so that the end of a
-/// wall that comes to stand between two of them reaches less than 1 cm into the body's side.
+const ARRIVED: f32 = 0.002;
+/// How many posts carry each half of the body. They stand half a radius apart or less, so that the
+/// end of a wall that comes to stand between two of them reaches less than 1 cm into the body's side.
 const POSTS: usize = 6;
+const ALL_POSTS: usize = 1 + 2 * POSTS;
+/// So much of its radius has a post that feels the way to the next one: it passes the end of a wall
+/// that stands between the two of them.
+const FEELER: f32 = 0.96;
 /// The post that a wall turns aside may send another one into a wall: so often the way is tried anew.
 const TRIES: u8 = 4;
 
@@ -56,12 +60,23 @@ pub(super) fn room_to_lie(
     rules: &WalkRules,
 ) -> Option<Lying> {
     let ahead = direction_of(facing);
+    let post = rules.lying_post();
+    let feeler = BodySize {
+        radius_m: post.radius_m * FEELER,
+        ..post
+    };
     // Each post goes to its place from the one before it, so that no wall can stand between them.
     let half = |along: Vec2| {
         let (mut posts, mut at) = ([middle; POSTS], middle);
         for (post, number) in posts.iter_mut().zip(1_u8..) {
             let place = middle.xz() + along * (f32::from(number) / POSTS as f32);
-            let landed = solid.step(at, place - at.xz(), rules.lying_post(), rules.limits());
+            let there = solid.step(at, place - at.xz(), feeler, rules.limits()).feet;
+            let landed = solid.step(
+                there,
+                place - there.xz(),
+                rules.lying_post(),
+                rules.limits(),
+            );
             at = standing_at(place, landed.feet, solid, rules)?;
             *post = at;
         }
@@ -78,6 +93,30 @@ fn standing_at(place: Vec2, landed: Vec3, solid: &impl Footing, rules: &WalkRule
     let post = Vec3::new(place.x, landed.y, place.y);
     let stands = post.distance(landed) <= ARRIVED && solid.is_clear(post, rules.lying_post());
     stands.then_some(post)
+}
+
+/// What is left of `way` when each post that meets a wall turns it aside for all of them, and where
+/// that takes them.
+fn way_for_all(
+    posts: &[Vec3; ALL_POSTS],
+    way: Vec2,
+    step: impl Fn(Vec3, Vec2) -> Stepped,
+) -> (Vec2, [Stepped; ALL_POSTS]) {
+    let mut possible = way;
+    for _ in 0..TRIES {
+        let tried = possible;
+        let landed = posts.map(|post| {
+            let landed = step(post, possible);
+            if landed.blocked {
+                possible = (landed.feet - post).xz();
+            }
+            landed
+        });
+        if possible == tried {
+            return (possible, landed);
+        }
+    }
+    (possible, posts.map(|post| step(post, possible)))
 }
 
 impl Lying {
@@ -99,51 +138,43 @@ impl Lying {
         rules: &WalkRules,
     ) -> (Stepped, Self) {
         let step = |post, way| solid.step(post, way, rules.lying_post(), rules.limits());
-        let (mut possible, mut blocked) = (way, false);
-        for _ in 0..TRIES {
-            let mut is_free = true;
-            for post in self.posts(middle) {
-                let landed = step(post, possible);
-                if landed.blocked {
-                    possible = (landed.feet - post).xz();
-                    is_free = false;
-                }
-            }
-            if is_free {
-                break;
-            }
-            blocked = true;
-        }
-        let moved = |post: Vec3| {
-            let landed = step(post, possible);
-            let feet = standing_at(post.xz() + possible, landed.feet, solid, rules)?;
-            Some(Stepped { feet, ..landed })
-        };
-        let all_moved = || {
-            let mut lying = self;
-            for post in lying.ahead.iter_mut().chain(&mut lying.behind) {
-                *post = moved(*post)?.feet;
-            }
-            Some((moved(middle)?, lying))
-        };
-        match all_moved() {
-            Some((landed, lying)) => {
-                let blocked = blocked || landed.blocked;
-                (Stepped { blocked, ..landed }, lying)
-            }
-            None => {
+        let posts = self.posts(middle);
+        let (possible, landed) = way_for_all(&posts, way, step);
+        let blocked = possible != way || landed.iter().any(|post| post.blocked);
+        let mut moved = posts;
+        for (post, landed) in moved.iter_mut().zip(&landed) {
+            let Some(stands) = standing_at(post.xz() + possible, landed.feet, solid, rules) else {
                 let stays = Stepped {
                     feet: middle,
                     blocked: true,
                     ..step(middle, Vec2::ZERO)
                 };
-                (stays, self)
-            }
+                return (stays, self);
+            };
+            *post = stands;
         }
+        let stepped = Stepped {
+            feet: moved[0],
+            blocked,
+            ..landed[0]
+        };
+        (stepped, Self::of_posts(&moved))
     }
 
-    fn posts(self, middle: Vec3) -> impl Iterator<Item = Vec3> {
-        [middle].into_iter().chain(self.ahead).chain(self.behind)
+    /// The middle first, then those ahead, then those behind.
+    fn posts(self, middle: Vec3) -> [Vec3; ALL_POSTS] {
+        let mut posts = [middle; ALL_POSTS];
+        posts[1..=POSTS].copy_from_slice(&self.ahead);
+        posts[1 + POSTS..].copy_from_slice(&self.behind);
+        posts
+    }
+
+    fn of_posts(posts: &[Vec3; ALL_POSTS]) -> Self {
+        let half = |first| std::array::from_fn(|post| posts[first + post]);
+        Self {
+            ahead: half(1),
+            behind: half(1 + POSTS),
+        }
     }
 
     #[cfg(test)]
@@ -316,6 +347,33 @@ mod tests {
             }
         }
         assert!(middle.xz().dot(ahead) > 1.6, "{facing} {side}: {middle}");
+    }
+
+    #[test]
+    fn a_key_held_against_a_wall_end_leaves_the_body_free_to_turn_away() {
+        // Half way between the middle and the next post.
+        let solid = ground_with(&[([0.5, 0., -0.08], [0.6, 3., -0.07])]);
+        let rules = WalkRules::in_metres();
+        let mut walker = Walker::default();
+        walker.follow_keys(LIE, 0., &solid, &rules);
+        for _ in 0..120 {
+            walker.go(&solid, Vec2::new(0.008, 0.), &rules, 1. / 60.);
+        }
+        assert!((0.2..0.215).contains(&walker.feet.x), "{}", walker.feet);
+        for _ in 0..60 {
+            walker.follow_the_eyes(0.3, &solid, &rules, 1. / 60.);
+            for post in lying(&walker).posts(walker.feet) {
+                assert!(solid.is_clear(post, rules.lying_post()), "{post}");
+            }
+        }
+        assert!((walker.facing - 0.3).abs() < 0.01, "{}", walker.facing);
+    }
+
+    #[test]
+    fn the_posts_of_a_body_stand_half_a_radius_apart_or_less() {
+        let rules = WalkRules::in_metres();
+        let apart = rules.lying_ahead_m.max(rules.lying_back_m) / POSTS as f32;
+        assert!(apart <= 0.5 * rules.lying_post().radius_m + 1e-6, "{apart}");
     }
 
     #[test]
