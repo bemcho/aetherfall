@@ -14,17 +14,18 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bake_walk_tiles as baker
+from test_cut_weigh_house_rooms import solid, walking_model
 from test_walk_water import slab
 
 STONE, WATER = "Houses | Stone", "Pond | Still water"
 NO_FLOW = np.zeros((1, 3, 3), "<f4")
 
 
-def model(faces, material):
+def model(faces, material, node="stone"):
     points = np.asarray(faces, "<f4").reshape(-1, 3)
     binary = points.tobytes()
     primitive = dict(attributes=dict(POSITION=0)) | (dict(material=0) if material else {})
-    doc = dict(scene=0, scenes=[dict(nodes=[0])], nodes=[dict(mesh=0)], materials=[dict(name=material)],
+    doc = dict(scene=0, scenes=[dict(nodes=[0])], nodes=[dict(name=node, mesh=0)], materials=[dict(name=material)],
                meshes=[dict(primitives=[primitive])],
                buffers=[dict(byteLength=len(binary))], bufferViews=[dict(buffer=0, byteLength=len(binary))],
                accessors=[dict(bufferView=0, count=len(points), componentType=5126, type="VEC3")])
@@ -35,14 +36,14 @@ def model(faces, material):
 
 
 def build_city(root, *parts, flow=NO_FLOW, flow_material=None):
-    """A city of (material, faces) parts, and `flow` as its flowing water."""
+    """A city of (material, faces) or (material, faces, node) parts, and `flow` as its flowing water."""
     city = root / "city"
     folders = {name: city / name for name in ("release-2c4e6706", "threshold", "modules/detail", "water")}
     for folder in folders.values():
         folder.mkdir(parents=True)
     entries = []
-    for number, (material, faces) in enumerate(parts):
-        raw, name = model(faces, material), f"part-{number}"
+    for number, (material, faces, *node) in enumerate(parts):
+        raw, name = model(faces, material, *node), f"part-{number}"
         (folders["modules/detail"] / f"{name}.glb").write_bytes(raw)
         entries.append(dict(id=name, translation=[0, 0, 0],
                             detail=dict(file=f"../modules/detail/{name}.glb", bytes=len(raw),
@@ -57,6 +58,31 @@ def wall(east, south, bottom, top):
     """An upright piece that runs from north to south for one unit."""
     a, b, c, d = (east, bottom, south), (east, bottom, south + 1), (east, top, south + 1), (east, top, south)
     return np.array([[a, b, c], [a, c, d]], "<f4")
+
+
+LEAF = "Weigh House | Front great-gate middle"
+BESIDE_THE_GATE = [solid((-32, 57, -9.2), (-8, 88, -8.8)), solid((12, 57, -9.2), (36, 88, -8.8))]
+
+
+def front(west, east, south):
+    """An upright piece from west to east, as of the front or of its gate."""
+    a, b, c, d = (west, 57, south), (east, 57, south), (east, 88, south), (west, 88, south)
+    return np.array([[a, b, c], [a, c, d]], "<f4")
+
+
+def house():
+    """Paving up to the glass, the shut gate, and stone that the game hides in the rooms."""
+    return ((STONE, slab(-60, 60, -11, 60, 57)), (LEAF, front(-8, 12, -9)),
+            (STONE, front(-30, 30, -20), "house | behind the gate"))
+
+
+def rooms_file(root, **more):
+    """A hall behind the front, and its floor that leads out through the gate."""
+    path = root / "Walking.glb"
+    path.write_bytes(walking_model(
+        Floor=[solid((-32, 56.5, -39), (36, 57, -9.2)), solid((-8, 56.5, -9.2), (12, 57, -4.8))],
+        Ceiling=[solid((-32, 88, -39), (36, 88.4, -9.2))], Wall=BESIDE_THE_GATE, **more))
+    return path
 
 
 class Tiles(unittest.TestCase):
@@ -141,6 +167,45 @@ class Tiles(unittest.TestCase):
                                         (raw[:-2] + b"\xff\xff", digest, (0, 0))):
             with self.assertRaises(ValueError):
                 baker.unpacked(damaged, register, cell)
+
+    def bake_house(self, *parts, name="tiles", **more):
+        self.city = build_city(self.root, *(parts or house()))
+        return baker.bake(self.city, self.root / name, rooms_file(self.root, **more))
+
+    def rooms_of(self, index, name="tiles"):
+        raw = (self.root / name / baker.ROOMS).read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), index["rooms"]["sha256"])
+        return baker.unpacked(raw, bytes.fromhex(index["register_sha256"]), baker.NO_CELL)
+
+    def test_the_gate_stands_open_in_the_cells_and_the_rooms_have_a_file_of_their_own(self):
+        index = self.bake_house()
+        self.out = self.root / "tiles"
+        paving = self.cell(index, 0, -1)
+        self.assertEqual((len(paving), np.ptp(paving[:, :, 1])), (2, 0), "no leaf, no hidden stone, no room")
+        self.assertEqual(index["rooms"]["low"], [-32, 56.5, -39])
+        self.assertEqual(index["rooms"]["asked_high"][2], np.float32(-4.8) + baker.BORDER)
+        rooms = self.rooms_of(index)
+        self.assertEqual(len(rooms), 5 * 12 + 2)
+
+    def test_the_rooms_file_knows_the_stone_that_a_body_meets_before_the_glass(self):
+        near, far = -4.8 + 2 * baker.BORDER - 0.1, -4.8 + 2 * baker.BORDER + 0.1
+        post = lambda south: (STONE, front(3, 4, south))
+        index = self.bake_house(*house(), post(near), post(far), post(-12))
+        rooms = self.rooms_of(index)
+        posts = [(abs(rooms[:, :, 2] - south) < 0.01).all(1).sum() for south in (near, far, -12)]
+        self.assertEqual(posts, [2, 0, 0])
+
+    def test_other_rooms_change_their_own_file_alone(self):
+        self.bake_house(name="first")
+        first = {path.name: path.read_bytes() for path in (self.root / "first").glob("*.solid")}
+        baker.bake(self.city, self.root / "second", rooms_file(self.root, Pillar=[solid((0, 57, -30), (2, 88, -28))]))
+        second = {path.name: path.read_bytes() for path in (self.root / "second").glob("*.solid")}
+        self.assertEqual({name for name in first if first[name] != second[name]}, {baker.ROOMS})
+        self.assertEqual(first.keys(), second.keys())
+
+    def test_rooms_full_of_stone_are_refused(self):
+        with self.assertRaisesRegex(ValueError, "cut_weigh_house_rooms"):
+            self.bake_house((STONE, slab(-60, 60, -11, 60, 57)))
 
     def test_a_city_that_cannot_be_read_ends_with_a_reason(self):
         city = build_city(self.root, (STONE, slab(0, 30, 0, 30, 0)))

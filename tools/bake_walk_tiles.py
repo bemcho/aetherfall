@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Bake what stops a walking body in the whole city, in cells that the game loads around the walker.
 
-    python3 -B tools/bake_walk_tiles.py CITY OUT
+    python3 -B tools/bake_walk_tiles.py CITY OUT [--rooms Walking.glb]
 
 OUT is a new folder. It gets one file EAST_SOUTH.solid for each cell with anything solid in it, and
 cells.json with the sums of the city's register and flowing water, and each file's triangles, size
@@ -13,6 +13,13 @@ border meets the same walls from either side. Its file is a header (`HEADER`), i
 16-bit numbers from `low` in steps of `step`, and three corner numbers a triangle: 16-bit where the
 cell has at most 65,536 corners, else 32-bit. All numbers are little-endian. Water deeper than
 10 real cm has the unseen rim of walk_water.py.
+
+With --rooms the great gate stands open in the cells and the Weigh House's rooms go into ROOMS, a file
+of the same kind that belongs to no cell. CITY has to be one that cut_weigh_house_rooms.py has been
+through. The game asks that file, and no cell, while the feet are between `asked_low` and `asked_high`
+of cells.json: the rooms' own box, `low` to `high`, and a body's width around it. It also holds the
+city's stone before the glass that a body meets there. So the feet change from one file to the other
+on the landing, where both know all that is near, and another set of rooms changes ROOMS alone.
 """
 
 import argparse
@@ -25,7 +32,8 @@ import tempfile
 
 import numpy as np
 
-from bake_walk_solid import BakeError, Box, Obstacles, part_faces, registered_parts
+from bake_walk_solid import (GLASS_SOUTH, BakeError, Box, Obstacles, part_faces, read_rooms,
+                             registered_parts)
 from check_city_full_release import require
 from walk_water import FLOW, UNITS_PER_M, Square, WaterRim, water_faces
 
@@ -37,6 +45,9 @@ BORDER = 2.0
 TOP = 65535
 COARSEST_STEP = 0.003 * UNITS_PER_M
 INDEX = "cells.json"
+ROOMS = "rooms.solid"
+# Stands in the file of the rooms where a cell has its numbers.
+NO_CELL = (-2**31, -2**31)
 
 
 def cells_near(faces):
@@ -117,19 +128,46 @@ def unpacked(raw, digest, cell):
     return (low + grid.astype("<f4") * step)[index]
 
 
-def heap_up(city, heaps):
+class House:
+    """The Weigh House's rooms, and what of the city a body meets on its way into them."""
+
+    def __init__(self, walking):
+        self.rooms = read_rooms(walking).faces
+        self.low, self.high = self.rooms.min((0, 1)).astype(float), self.rooms.max((0, 1)).astype(float)
+        self.asked = Box(self.low - BORDER, self.high + BORDER)
+        self.before_the_glass = []
+
+    def add(self, faces):
+        low, high = self.asked.low - BORDER, self.asked.high + BORDER
+        near = ((faces.max(1) >= (low[0], low[1], GLASS_SOUTH)) & (faces.min(1) <= high)).all(1)
+        self.before_the_glass.append(faces[near])
+
+    def write(self, out, digest):
+        """The entry of cells.json."""
+        raw = packed(np.concatenate([self.rooms, *self.before_the_glass]), digest, NO_CELL)
+        (out / ROOMS).write_bytes(raw)
+        return dict(file=ROOMS, triangles=triangles_in(raw), bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest(),
+                    low=self.low.tolist(), high=self.high.tolist(), glass_south=GLASS_SOUTH,
+                    asked_low=self.asked.low.tolist(), asked_high=self.asked.high.tolist())
+
+
+def heap_up(city, heaps, house=None):
     """All solid triangles of the city into their cells. Gives the register's sum."""
     digest, parts = registered_parts(city)
     everywhere = Box(np.full(3, -np.inf), np.full(3, np.inf))
-    obstacles = Obstacles(with_rooms=False)
+    obstacles = Obstacles(with_rooms=house is not None)
     for part in parts:
         try:
             for faces in part_faces(city, part, obstacles, everywhere):
                 heaps.add(faces)
+                if house:
+                    house.add(faces)
         except (ValueError, KeyError, TypeError, IndexError, struct.error) as error:
             raise BakeError(f"{part['id']}: {error}") from error
     if not heaps.cells:
         raise BakeError("nothing in this city is solid")
+    if house and not obstacles.hidden_nodes:
+        raise BakeError("stone fills the rooms of this city: run cut_weigh_house_rooms.py on it first")
     return digest
 
 
@@ -146,21 +184,22 @@ def flow_sum(city):
     return hashlib.sha256((city / FLOW).read_bytes()).hexdigest()
 
 
-def bake(city, out):
+def bake(city, out, walking=None):
     """`out` appears only when all of it is there."""
     require(not out.exists(), f"{out} exists already")
+    house = House(walking) if walking else None
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent, prefix=f"{out.name}-") as folder:
         baked, plain = (Path(folder) / name for name in ("baked", "plain"))
         baked.mkdir()
         plain.mkdir()
-        index = bake_into(city, baked, Heaps(plain))
+        index = bake_into(city, baked, Heaps(plain), house)
         baked.rename(out)
     return index
 
 
-def bake_into(city, out, heaps):
-    digest = heap_up(city, heaps)
+def bake_into(city, out, heaps, house=None):
+    digest = heap_up(city, heaps, house)
     rim = rim_of_the_water(city, heaps)
     heaps.add(rim)
     files = []
@@ -174,6 +213,8 @@ def bake_into(city, out, heaps):
                           sha256=hashlib.sha256(raw).hexdigest()))
     index = dict(format=MAGIC.decode(), register_sha256=digest.hex(), flow_sha256=flow_sum(city), cell_units=CELL,
                  border_units=BORDER, rim_triangles=len(rim), cells=files)
+    if house:
+        index["rooms"] = house.write(out, digest)
     (out / INDEX).write_text(json.dumps(index, indent=1) + "\n")
     return index
 
@@ -182,9 +223,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("city", type=Path)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--rooms", type=Path, help="Walking.glb: the rooms of the Weigh House")
     args = parser.parse_args(argv)
     try:
-        index = bake(args.city, args.out)
+        index = bake(args.city, args.out, args.rooms)
     except (OSError, ValueError, KeyError, TypeError, IndexError, struct.error) as error:
         print(f"Cannot bake the walking tiles: {error}", file=sys.stderr)
         return 1
