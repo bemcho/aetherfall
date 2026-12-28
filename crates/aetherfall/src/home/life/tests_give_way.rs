@@ -237,6 +237,7 @@ fn passes(
         // about to touch as the player appears cannot step aside in time and is not counted.
         let mut overlaps_m: BTreeMap<usize, [f32; 2]> = BTreeMap::new();
         let mut had_no_time = BTreeSet::new();
+        let mut first_touch: BTreeMap<usize, String> = BTreeMap::new();
         for picture in 0..lasts_s * PICTURES_HZ {
             let after_s = f32::from(picture) * PICTURE_S;
             let player = player_after(scene, place, after_s);
@@ -255,7 +256,23 @@ fn passes(
                 if after_s < scene.residents.gives_way.looks_ahead_s || !walks(&shown[id]) {
                     had_no_time.insert(id);
                 }
-                let most_m = overlaps_m.entry(id).or_insert([0.0; 2]);
+                let most_m = overlaps_m.entry(id).or_insert_with(|| {
+                    let facing = Vec2::from(shown[id].facing);
+                    let to_the_player = player.at - Vec2::from(shown[id].at);
+                    first_touch.insert(
+                        id,
+                        format!(
+                            "player {:.0} degrees off their way, goes {:.0} degrees off it, {:.1} \
+                             s after they set off, {:?}, stepped {:.2} m aside",
+                            facing.angle_to(to_the_player).to_degrees(),
+                            facing.angle_to(player.goes_m_s).to_degrees(),
+                            scene.clock_s - shown[id].state.started_s,
+                            shown[id].state.activity,
+                            distance(shown[id].at, planned[id].at) / real_m,
+                        ),
+                    );
+                    [0.0; 2]
+                });
                 *most_m = [most_m[0].max(planned_m), most_m[1].max(shown_m)];
             }
             for one in 0..shown.len() {
@@ -280,6 +297,12 @@ fn passes(
                 continue;
             }
             let shown_m = shown_m / real_m;
+            if shown_m > ROUGHLY_M {
+                println!(
+                    "walker {id} touched by {shown_m:.2} m: {}",
+                    first_touch[&id]
+                );
+            }
             passes.all += 1;
             passes.touched += usize::from(shown_m > ROUGHLY_M);
             passes.overlapped_by_more_than_a_hand += usize::from(shown_m > HAND_M);
@@ -321,12 +344,17 @@ fn comes_through(scene: &mut Scene, pace_m_s: f32) -> Passes {
 
 #[test]
 fn most_people_find_a_way_past_a_player_who_walks_or_runs() {
-    for pace_m_s in [1.4, 4.5] {
+    let paces_m_s = [1.4, 4.5];
+    let mut all = Vec::new();
+    for pace_m_s in paces_m_s {
         let Some(mut scene) = Scene::of_the_city() else {
             return;
         };
         let passes = comes_through(&mut scene, pace_m_s);
         println!("a player at {pace_m_s} m/s: {passes:?}");
+        all.push(passes);
+    }
+    for passes in all {
         assert!(passes.all > 20, "too few passes: {passes:?}");
         assert!(passes.touched * 10 <= passes.all, "{passes:?}");
     }
