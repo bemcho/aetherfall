@@ -128,10 +128,10 @@ AREAS = (
     SQUARE,
     Area("the north-west field", 30, (-445, -330, -190, -181)),
     Area("the west field", 15, (-450, 30, -300, 170)),
-    # Its ways have room for no more groups than these people make.
-    Area("the north-east terrace", 12, (226, -336, 405, -251)),
-    Area("the court before the Cradle", 10, (137, -42, 345, 60)),
-    Area("the south-west water side", 10, (-215, 214, -110, 310)),
+    # The next three have so few places that a few more people would stand for minutes, or find none.
+    Area("the north-east terrace", 6, (226, -336, 405, -251)),
+    Area("the court before the Cradle", 3, (137, -42, 345, 60)),
+    Area("the south-west water side", 7, (-215, 214, -110, 310)),
 )
 
 

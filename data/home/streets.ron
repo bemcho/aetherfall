@@ -73,7 +73,7 @@
         ),
         (
             name: "the north-east terrace",
-            people: 12,
+            people: 6,
             runs: [
                 ((341, -302), (372, -302)),
                 ((372, -302), (372, -272)),
@@ -93,7 +93,7 @@
         ),
         (
             name: "the court before the Cradle",
-            people: 10,
+            people: 3,
             runs: [
                 ((240, 30), (253, 30)),
                 ((253, 7), (253, 30)),
@@ -104,7 +104,7 @@
         ),
         (
             name: "the south-west water side",
-            people: 10,
+            people: 7,
             runs: [
                 ((-169, 251), (-125, 251)),
             ],
