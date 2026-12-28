@@ -21,7 +21,7 @@ SPECIES = ("cypress", "dandelion")
 
 
 def pack(document) -> bytes:
-    """A GLB with only a JSON chunk: what the checker reads."""
+    """A GLB with only a JSON chunk."""
     body = json.dumps(document).encode()
     body += b" " * (-len(body) % 4)
     return struct.pack("<4sII", b"glTF", 2, 20 + len(body)) + struct.pack("<I4s", len(body), b"JSON") + body
@@ -699,6 +699,39 @@ class CloseTierTests(unittest.TestCase):
             problems = []
             check_garden_layout.check_glb(self.release.folder, file, {}, problems)
             self.assertEqual(problems, [] if allowed else [f"{file}: lacks TEXCOORD_1"])
+
+    def bed_problems(self, species, marked, last, truncate=False):
+        file = f"species/close/{species}.glb"
+        # Interleaved weights with both offsets and deliberately stale accessor extrema.
+        primitive = {"attributes": {"POSITION": 0, "NORMAL": 0, "TEXCOORD_0": 0, "TEXCOORD_1": 1}}
+        if marked:
+            primitive["extras"] = {"stationaryBed": True}
+        binary = struct.pack("<7f", 9, 8, 0, -0., 7, *last)
+        data = bytearray(pack({
+            "meshes": [{"primitives": [primitive]}], "materials": [{}],
+            "buffers": [{"byteLength": len(binary)}],
+            "bufferViews": [{"buffer": 0, "byteOffset": 4, "byteLength": 24, "byteStride": 12}],
+            "accessors": [{"count": 2}, {"bufferView": 0, "byteOffset": 4, "count": 2,
+                           "componentType": 5126, "type": "VEC2", "min": [0, 0], "max": [0, 0]}],
+        }))
+        data.extend(struct.pack("<I4s", len(binary), b"BIN\0") + binary)
+        struct.pack_into("<I", data, 8, len(data))
+        self.release.write(file, data[:-1] if truncate else data)
+        problems = []
+        check_garden_layout.check_glb(self.release.folder, file, {}, problems)
+        return problems
+
+    def test_close_bed_wind_must_be_zero_with_or_without_the_marker(self):
+        for species in ("bed-earth-p0p0", "bed-moss-p0p0"):
+            for marked in (False, True):
+                with self.subTest(species=species, marked=marked):
+                    self.assertEqual(self.bed_problems(species, marked, (0, 0)), [])
+                    for last in ((.01, 0), (0, -.01), (0, float("nan"))):
+                        self.assertIn("non-zero TEXCOORD_1", self.bed_problems(species, marked, last)[0])
+        self.assertEqual(self.bed_problems("cypress", True, (1, 1)), [])
+
+    def test_truncated_close_bed_weights_are_not_assumed_zero(self):
+        self.assertIn("TEXCOORD_1", self.bed_problems("bed-moss-p0p0", True, (0, 0), True)[0])
 
     def setUp(self):
         self.scratch = tempfile.TemporaryDirectory()

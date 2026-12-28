@@ -35,8 +35,8 @@ use bevy::{
     image::{CompressedImageFormatSupport, CompressedImageFormats, ImageLoader},
     light::{EnvironmentMapLight, NotShadowCaster, TransmittedShadowReceiver},
     mesh::{
-        Indices, MeshPlugin, MeshTag, MeshVertexBufferLayoutRef, MeshVertexBufferLayouts,
-        PrimitiveTopology, VertexAttributeValues, morph::MorphAttributes,
+        Indices, MeshAttributeCompressionFlags, MeshPlugin, MeshTag, MeshVertexBufferLayoutRef,
+        MeshVertexBufferLayouts, PrimitiveTopology, VertexAttributeValues, morph::MorphAttributes,
     },
     pbr::{DistanceFog, ScreenSpaceAmbientOcclusion, gltf::standard_material_from_gltf_material},
     render::{camera::TemporalJitter, render_resource::TextureFormat, view::Msaa},
@@ -2302,11 +2302,77 @@ fn stored(app: &App, mesh: AssetId<Mesh>, map: AssetId<Image>) -> (bool, bool) {
     )
 }
 
+/// The close sheets use authored directions, repeating UVs and u32 indices on disk.
+/// Pad the legacy case to put its last corner beyond the u16 compression limit.
+fn close_bed_glb(name: &str, legacy: bool) -> Vec<u8> {
+    let count = if legacy { 65_537_u32 } else { 3 };
+    let mut binary = Vec::new();
+    let mut views = Vec::new();
+    let mut accessors = Vec::new();
+    let mut attributes = json!({});
+    let mut stream = |key: &str, values: &[f32]| {
+        let index = views.len();
+        let start = binary.len();
+        for (corner, row) in values.chunks_exact(values.len() / 3).enumerate() {
+            let bytes: Vec<_> = row.iter().flat_map(|x| x.to_le_bytes()).collect();
+            let copies = if corner == 1 { count - 2 } else { 1 };
+            for _ in 0..copies {
+                binary.extend_from_slice(&bytes);
+            }
+        }
+        views.push(json!({"buffer": 0, "byteOffset": start, "byteLength": binary.len() - start}));
+        accessors.push(
+            json!({"bufferView": index, "componentType": 5126, "count": count,
+                              "type": format!("VEC{}", values.len() / 3)}),
+        );
+        attributes[key] = json!(index);
+    };
+    stream("POSITION", &[0., 0., 0., 1., 0., 0., 0., 1., 0.]);
+    stream("TEXCOORD_0", &[-9.25, 11.5, -9., 11.5, -9.25, 11.]);
+    stream("NORMAL", &[0., 0., 1.].repeat(3));
+    stream("TANGENT", &[1., 0., 0., -1.].repeat(3));
+    if legacy || name.starts_with("bed-earth-") {
+        stream("COLOR_0", &[1., 2., 4., 1.].repeat(3));
+    }
+    if legacy {
+        stream("TEXCOORD_1", &[0.; 6]);
+    }
+    accessors[0]["min"] = json!([0, 0, 0]);
+    accessors[0]["max"] = json!([1, 1, 0]);
+    let index = views.len();
+    views.push(json!({"buffer": 0, "byteOffset": binary.len(), "byteLength": 12}));
+    binary.extend([0, 1, count - 1].into_iter().flat_map(u32::to_le_bytes));
+    accessors
+        .push(json!({"bufferView": index, "componentType": 5125, "count": 3, "type": "SCALAR"}));
+    let mut primitive = json!({"attributes": attributes, "indices": index, "material": 0});
+    if !legacy {
+        primitive["extras"] = json!({"stationaryBed": true});
+    }
+    let map = ktx2();
+    views.push(json!({"buffer": 0, "byteOffset": binary.len(), "byteLength": map.len()}));
+    binary.extend(map);
+    let doc = json!({
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}], "meshes": [{"primitives": [primitive]}],
+        "materials": [{"name": name, "doubleSided": true,
+                       "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
+        "textures": [{"source": 0}], "images": [{"mimeType": "image/ktx2", "bufferView": index + 1}],
+        "accessors": accessors, "bufferViews": views, "buffers": [{"byteLength": binary.len()}],
+    });
+    container(doc.to_string().into_bytes(), binary)
+}
+
 #[test]
 fn a_close_bed_arrives_packed_and_still_and_leaves_with_ultra() {
+    check_loaded_bed("bed-earth-p0p0", true, 40);
+    check_loaded_bed("bed-earth-p0p0", false, 36);
+    check_loaded_bed("bed-moss-p0p0", false, 28);
+}
+
+fn check_loaded_bed(name: &str, legacy: bool, stride: u64) {
     let scratch = Scratch::new("gardens-packed-bed");
     let folder = release_with_close_models(&scratch);
-    let name = "bed-moss-p0p0";
+    fixtures::write(&folder, &close_file(), &close_bed_glb(name, legacy));
     let layout = fixtures::close_layout()
         .to_string()
         .replace(fixtures::CLOSE_SPECIES, name);
@@ -2331,13 +2397,43 @@ fn a_close_bed_arrives_packed_and_still_and_leaves_with_ultra() {
     let close = &species.0[&(Tier::Close, name.to_owned())];
     let id = close.mesh.id();
     let meshes = world.resource::<Assets<Mesh>>();
-    // The test GLB has no wind stream. Bevy generates its normals.
     let mesh = meshes.get(id).expect("the packed close mesh");
     assert!(matches!(
         mesh.attribute(Mesh::ATTRIBUTE_NORMAL),
         Some(VertexAttributeValues::Snorm16x2(_))
     ));
-    assert_eq!(mesh.get_vertex_size(), 12 + 4 + 8);
+    assert!(matches!(
+        mesh.attribute(Mesh::ATTRIBUTE_POSITION),
+        Some(VertexAttributeValues::Float32x3(_))
+    ));
+    assert!(matches!(mesh.attribute(Mesh::ATTRIBUTE_TANGENT),
+        Some(VertexAttributeValues::Snorm16x2(t)) if t[0][1] < 0));
+    assert!(matches!(mesh.attribute(Mesh::ATTRIBUTE_UV_0),
+        Some(VertexAttributeValues::Float32x2(uv)) if uv[0] == [-9.25, 11.5]));
+    if name.starts_with("bed-earth-") {
+        assert!(matches!(mesh.attribute(Mesh::ATTRIBUTE_COLOR),
+            Some(VertexAttributeValues::Float16x4(c)) if c[0][2].to_f32() == 4.));
+    } else {
+        assert!(mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_none());
+    }
+    if legacy {
+        assert!(matches!(mesh.attribute(Mesh::ATTRIBUTE_UV_1),
+            Some(VertexAttributeValues::Float16x2(w)) if w[0].map(|v| v.to_f32()) == [0., 0.]));
+        assert!(matches!(mesh.indices(), Some(Indices::U32(i)) if i == &[0, 1, 65_536]));
+    } else {
+        assert!(mesh.attribute(Mesh::ATTRIBUTE_UV_1).is_none());
+        assert!(matches!(mesh.indices(), Some(Indices::U16(i)) if i == &[0, 1, 2]));
+    }
+    assert_eq!(mesh.get_vertex_size(), stride);
+    let mut layouts = MeshVertexBufferLayouts::default();
+    let layout = mesh.get_mesh_vertex_buffer_layout(&mut layouts);
+    assert_eq!(
+        layout.0.get_attribute_compression(),
+        MeshAttributeCompressionFlags::COMPRESS_NORMAL
+            | MeshAttributeCompressionFlags::COMPRESS_TANGENT
+    );
+    let sample = three_corners(mesh).expect("a packed warm-up sample");
+    assert_eq!(sample.get_mesh_vertex_buffer_layout(&mut layouts), layout);
     let detail = &species.0[&(Tier::Detail, name.to_owned())];
     assert_eq!(
         meshes
@@ -2346,12 +2442,13 @@ fn a_close_bed_arrives_packed_and_still_and_leaves_with_ultra() {
             .get_vertex_size(),
         12 + 12 + 8
     );
-    let wind = world
+    let material = world
         .resource::<Assets<GardenMaterial>>()
         .get(&close.material)
-        .expect("the close bed material")
-        .extension
-        .wind;
+        .expect("the close bed material");
+    assert!(material.base.double_sided && material.base.cull_mode.is_none());
+    assert!(material.base.base_color_texture.is_some());
+    let wind = material.extension.wind;
     assert_eq!((wind.breeze, wind.contact_gain), (0., 0.));
     fit_anew(&mut app, GardenChoice::High);
     run_until(&mut app, "close bed released", |app| {
