@@ -1086,6 +1086,7 @@ mod tests {
                                 / fall
                                 + 1. / f32::from(rate);
                             let late_s = seconds - due;
+                            put_back += u8::from(walker.feet == start);
                             if late_s > 0.03 {
                                 let case = format!(
                                     "{degrees} degrees, {codes:?}, uphill {uphill}, {at}, lean {lean}, \
@@ -1093,8 +1094,8 @@ mod tests {
                                 );
                                 let is_known = codes.is_empty() || codes == [KeyCode::KeyS];
                                 assert!(degrees > 0. && is_known, "{case}");
-                                put_back += u8::from(walker.feet == start);
-                                late.push(case);
+                                println!("{case}");
+                                late.push(late_s);
                             }
                         }
                     }
@@ -1105,7 +1106,7 @@ mod tests {
     }
 
     #[test]
-    fn whoever_hangs_over_a_slope_stands_again_after_a_second_and_a_half_at_the_latest() {
+    fn whoever_hangs_over_a_slope_stands_again_after_little_more_than_two_seconds() {
         use KeyCode::{KeyA, KeyD, KeyS, KeyW};
         let rules = rules_in_the_city();
         let at = Vec3::new(175., 1600., 485.);
@@ -1119,7 +1120,7 @@ mod tests {
         };
         let mut without_a_key = start;
         let (seconds, _) = jump_by(&rules, &mut without_a_key, &solid, default(), 20);
-        assert!((1.45..1.6).contains(&seconds), "without a key: {seconds} s");
+        assert!((2.05..2.2).contains(&seconds), "without a key: {seconds} s");
         assert_eq!(without_a_key.feet, start.feet);
         let ways: [&[KeyCode]; 8] = [
             &[KeyW],
@@ -1139,7 +1140,7 @@ mod tests {
             };
             walker.follow_keys(up, 0., &solid, &rules);
             // The landing was due after 0.74 s. Some keys lead to the ground at once, others do not.
-            for picture in 0..31 {
+            for picture in 0..43 {
                 let keys = if picture < 20 { default() } else { held(codes) };
                 if picture == 20 {
                     let hangs = matches!(walker.posture, Posture::InTheAir(_));
@@ -1261,6 +1262,51 @@ mod tests {
                 assert!((1.2..1.3).contains(&seconds), "{rate}: {seconds} s");
             }
         }
+    }
+
+    /// The round foot comes down on the rim of the terrace, its middle already past it.
+    #[test]
+    fn whoever_comes_down_on_a_rim_while_they_go_along_it_rolls_off_it() {
+        const WALK: [KeyCode; 1] = [KeyCode::KeyD];
+        const RUN_ALONG: [KeyCode; 2] = [KeyCode::KeyD, KeyCode::ShiftLeft];
+        const INTO_IT: [KeyCode; 2] = [KeyCode::KeyD, KeyCode::KeyS];
+        for drop_m in [0.45, 2., 2.9] {
+            for past_m in [0.01, 0.02, 0.06, 0.12] {
+                for (codes, pace_m_s) in [(&WALK[..], 1.4), (&RUN_ALONG, 4.5), (&INTO_IT, 1.4)] {
+                    for rate in [20, 60, 144] {
+                        let start = Vec3::new(-4.9, 0., -1. - past_m);
+                        let mut walker = Walker {
+                            feet: start,
+                            velocity_m_s: Vec2::X * pace_m_s,
+                            ..default()
+                        };
+                        let solid = long_terrace(drop_m);
+                        let (seconds, _) = jump(&mut walker, &solid, held(codes), rate);
+                        let feet = walker.feet;
+                        let case = format!(
+                            "{drop_m} m, {past_m} m past, {codes:?}, {rate}: {feet} after {seconds} s"
+                        );
+                        println!("{case}");
+                        let is_down = (feet.y + drop_m).abs() < 0.01;
+                        // S leads back onto the terrace.
+                        let is_up = codes == INTO_IT && feet.y.abs() < 0.01 && feet.x > -4.;
+                        assert!(is_down || is_up, "{case}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// As `terrace`, long enough for a run along its rim.
+    fn long_terrace(drop_m: f32) -> SolidMesh {
+        let long = |[[a, b, c], [d, e, f]]: [[Vec3; 3]; 2]| {
+            let stretched = |at: Vec3| at.with_x(at.x * 4.);
+            [[a, b, c].map(stretched), [d, e, f].map(stretched)]
+        };
+        let faces = [ground(0., 5., -1.), ground(-drop_m, 5., -9.)]
+            .map(long)
+            .concat();
+        SolidMesh::new(&faces).unwrap()
     }
 
     #[test]

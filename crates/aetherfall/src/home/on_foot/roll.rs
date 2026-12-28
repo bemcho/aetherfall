@@ -243,6 +243,22 @@ mod tests {
     }
 
     #[test]
+    fn a_tumble_that_goes_on_soon_after_one_never_shows_the_getting_up() {
+        for pictures in 1..8 {
+            let mut show = RollShow::default();
+            for share in 0..=30 {
+                show.tumble_on(f32::from(share as u8) * 0.01, 0.0167);
+            }
+            for _ in 0..pictures {
+                show.melt_away(0.0167);
+            }
+            assert!(show.weights().tumble > 0., "{pictures}: it is gone");
+            show.tumble_on(0.007, 0.0167);
+            assert_eq!(show.weights().rise, 0., "{pictures}");
+        }
+    }
+
+    #[test]
     fn each_way_goes_there_from_where_the_body_faces() {
         for facing in [0., 1.] {
             for (direction, aside) in [

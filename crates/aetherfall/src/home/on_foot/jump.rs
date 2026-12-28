@@ -13,8 +13,9 @@ use super::{
 /// How long the figure takes to come upright again from a jump on the spot.
 const RISE_S: f32 = 0.6;
 
-/// A steep face or a wall may slow a fall by so much. Whoever is in the air even longer hangs there.
-const SLOWED: f32 = 1.2;
+/// So long the round foot may roll off the rim of a drop. Whoever is in the air even longer hangs
+/// there.
+const OFF_A_RIM_S: f32 = 0.85;
 
 /// In real metres and seconds, over level ground.
 #[derive(Clone, Copy, Deserialize)]
@@ -36,11 +37,11 @@ impl JumpRules {
         8. * self.height_m / (self.seconds * self.seconds)
     }
 
-    /// How long a jump may take that ends as deep as it may: 1.5 s, where a free fall needs 1.23.
+    /// How long a jump may take that ends as deep as it may: 2.1 s, where a free fall needs 1.23.
     fn longest_s(&self) -> f32 {
         let from_the_top_m = self.height_m + self.deepest_fall_m;
         let falls_s = (2. * from_the_top_m / self.gravity_m_s2()).sqrt();
-        (0.5 * self.seconds + falls_s) * SLOWED
+        0.5 * self.seconds + falls_s + OFF_A_RIM_S
     }
 }
 
@@ -51,6 +52,9 @@ pub(super) struct Jump {
     /// The level velocity as the keys want it to go on, whatever a wall takes of it meanwhile: over
     /// the top of the wall it is there again.
     level_m_s: Vec2,
+    /// What the rim of a drop or a slope gave to it, level. No key holds against that, or the round foot
+    /// would stay on the rim.
+    pushed_m_s: Vec2,
     /// Steering takes nobody beyond this.
     fastest_m_s: f32,
     flown_s: f32,
@@ -70,6 +74,7 @@ impl Jump {
             } else {
                 velocity_m_s
             },
+            pushed_m_s: Vec2::ZERO,
             rises_m_s: rules.jump.take_off_m_s(),
             fastest_m_s: velocity_m_s.length().max(rules.walk_m_s),
             flown_s: 0.,
@@ -87,13 +92,17 @@ impl Jump {
         seconds: f32,
     ) -> (Vec2, Vec2) {
         let (from, to) = if heading == Vec2::ZERO {
+            self.pushed_m_s = Vec2::ZERO;
             (velocity_m_s, velocity_m_s)
         } else {
             let (wanted, most) = (heading * self.fastest_m_s, rules.jump.bend_m_s2 * seconds);
             (self.level_m_s, self.level_m_s.move_towards(wanted, most))
         };
         self.level_m_s = to;
-        (to, from.midpoint(to) * seconds)
+        (
+            to + self.pushed_m_s,
+            (from.midpoint(to) + self.pushed_m_s) * seconds,
+        )
     }
 
     /// Goes on from `feet` for `seconds`, covering `way` unless something stops it. Nothing if that
@@ -117,6 +126,7 @@ impl Jump {
             rules.limits(),
         )?;
         self.rises_m_s = rules.scale.real(flown.velocity.y);
+        self.pushed_m_s += push(level, flown.velocity.xz()) * rules.scale.real(1.);
         self.flown_s += seconds - flown.seconds_left;
         let fallen_m = rules.scale.real(self.from.y - flown.feet.y);
         let can_go_on = match flown.support {
@@ -130,6 +140,13 @@ impl Jump {
     pub(super) fn flown_s(&self) -> f32 {
         self.flown_s
     }
+}
+
+/// What a face gave to the level velocity `wanted` that became `got`: only speed away from it. A wall
+/// that takes speed gives none.
+fn push(wanted: Vec2, got: Vec2) -> Vec2 {
+    let away = (got - wanted).normalize_or_zero();
+    away * (got.dot(away) - wanted.dot(away).max(0.)).max(0.)
 }
 
 /// One thing for each of the clips that show a jump. In the first two the figure is in the air.
