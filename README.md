@@ -188,13 +188,16 @@ the screen edge and middle drag pan; the wheel zooms. Escape opens Pause.
 | Left click on the tree-wall board | Open or close the tree wall. |
 | Drag a tree-wall card | Drop it on a Bench hall on the Table, or on a hall target at the bottom of the panel, to assign it. |
 | Right click on a tree-wall card | Assign it to the one selected Bench. |
-| G, or **Walk** beside the date | Walk on foot on the square by the Weigh House: click clear paving to start, right click to cancel. W, A, S and D walk, Shift held runs, Space jumps, C or Left Alt held crouches, Left Ctrl held crawls, 2, 3, Q and E roll ahead, back, left and right (hold for a long roll), the mouse turns, G leaves. The keys of the jump, the crouch (C), the crawl and the rolls are yours to change in Settings, Controls, On foot. |
+| G, or **Walk** beside the date | Walk on foot through the city: click any clear street to start, right click to cancel. W, A, S and D walk, Shift held runs, Space jumps, C or Left Alt held crouches, Left Ctrl held crawls, 2, 3, Q and E roll ahead, back, left and right (hold for a long roll), the mouse turns, G leaves. The keys of the jump, the crouch (C), the crawl and the rolls are yours to change in Settings, Controls, On foot. |
 
-Walking is a trial, not a finished feature. It needs a walking file,
-`walk/square.solid`: the game looks beside the `city` folder that it uses, then in
-the [data folder](#the-city-files). The city download of this version does not
-hold it yet. Without it the game says so and stays as it is. Starts with
-`--bot`, `--paused-start`, `--home-replay` or a battle flag have no walk.
+Walking needs the city's `walk` folder, which this version's city archive holds beside
+`city`: `walk/cells` is the ground of the whole city, `walk/square.solid` only the square
+by the Weigh House. The game takes the cells, and the square where they are missing or
+belong to another city. It looks for each of the two in this order: the place that
+`AETHERFALL_WALK_CELLS` (a folder) or `AETHERFALL_WALK_SOLID` (a file) names, then
+beside the `city` folder that it uses, then in `walk` in the
+[data folder](#the-city-files). With neither the game says so and stays as it is.
+Starts with `--bot`, `--paused-start`, `--home-replay` or a battle flag have no walk.
 
 Live Home saves to `home/save.ron` in the [data folder](#the-city-files), with the
 player's save slots in `home/save-slots` beside it, or to `--home-save FILE`, at
