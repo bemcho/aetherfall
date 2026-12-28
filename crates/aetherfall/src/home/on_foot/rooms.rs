@@ -573,6 +573,9 @@ mod tests {
         world.insert_resource(House::seen_from_inside());
         world.init_resource::<LookOut>();
         for (place, feet, reach_m) in [
+            ("lobby", Vec3::new(1.6, 57., -20.), Some(5.)),
+            ("beside the lobby", Vec3::new(38., 57., -11.), None),
+            ("in the glass", Vec3::new(30., 57., -9.2), None),
             ("great hall", Vec3::new(1.6, 57., -108.), Some(5.)),
             ("broad way", Vec3::new(1.6, 57., -55.), Some(5.)),
             ("small way", Vec3::new(-20., 57., -55.), Some(1.6)),

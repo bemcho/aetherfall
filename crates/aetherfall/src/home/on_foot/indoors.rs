@@ -145,6 +145,7 @@ mod tests {
             // Its floor east and west of where the broad way comes in.
             (-25., -90., Some(WIDE_REACH_M)),
             (28., -90., Some(WIDE_REACH_M)),
+            (-11.5, -72., Some(WIDE_REACH_M)),
             // Just outside, in the rock.
             (-37.5, -108., None),
             (40.7, -108., None),
