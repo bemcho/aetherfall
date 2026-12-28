@@ -936,6 +936,7 @@ struct Planting<'w, 's> {
     row: Res<'w, GardenRow>,
     wind: Res<'w, WindClock>,
     server: Res<'w, AssetServer>,
+    meshes: ResMut<'w, Assets<Mesh>>,
     materials: ResMut<'w, Assets<GardenMaterial>>,
     species: ResMut<'w, GardenSpecies>,
     far: ResMut<'w, FarGreen>,
@@ -953,6 +954,7 @@ fn plant_the_gardens(mut commands: Commands, planting: Planting) {
         row,
         wind,
         server,
+        mut meshes,
         mut materials,
         mut species,
         mut far,
@@ -976,7 +978,14 @@ fn plant_the_gardens(mut commands: Commands, planting: Planting) {
             species: &mut species,
         }
         .every_species_meshes();
-        far.ask(release, row.0, &wind.buffer, &server, &mut materials);
+        far.ask(
+            release,
+            row.0,
+            &wind.buffer,
+            &server,
+            &mut meshes,
+            &mut materials,
+        );
         commands.spawn((GardenBed(row.0), ChildOf(city))).id()
     });
     if row.0 == GardenChoice::Ultra && !species.all_close_requested(release) {
