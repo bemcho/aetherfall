@@ -1,0 +1,28 @@
+// The strengths of the light in the Weigh House's great hall, for a walk. Every number is required
+// and none may be below 0.
+//
+// A changed copy needs no new build: put it at walk/great_hall_light.ron in the game's data folder
+// (or name it in AETHERFALL_HALL_LIGHT), leave the walk and go in again.
+(
+    // The light recorded all round, in cd/m2.
+    recorded: (day: 700.0, night: 800.0),
+    // The box that the recorded light lights is whole while the eye is indoors or within
+    // whole_within_m real metres of the middle of the gateway. From low_beyond_m on its top stands at
+    // low (city units over the city's root: above 56, at most 125), and between the two it goes evenly.
+    box_top: (low: 101.0, whole_within_m: 8.0, low_beyond_m: 11.0),
+    // The share of the light all round that the hall's own surfaces take, 0 to 1.
+    hall_takes: 1.0,
+    // The five soft lights before the tall windows: range, radius and distance from the wall in city units.
+    windows: (
+        // Lumens each beside the recorded light.
+        beside_the_record: (day: 300000.0, night: 80000.0),
+        // Lumens each while no recorded light hangs: golden light off in Settings (the default), or a picture is missing.
+        // Measured in the game on 28/12/2026 except the day's number with golden light off, which is calculated.
+        alone: (day: 35000000.0, night: 10000000.0),
+        range: 60.0,
+        radius: 6.0,
+        inward: 14.0,
+    ),
+    // The lamps on the hall's wall: lumens each.
+    wall_lamps: 250000.0,
+)
