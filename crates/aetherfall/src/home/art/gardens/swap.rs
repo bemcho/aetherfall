@@ -44,7 +44,7 @@ use super::{
         GardenError, GardenRelease, Tier, check_close_file, check_close_maps, close_maps_folder,
         species_file,
     },
-    planting::{GardenRoot, GardenSpecies, MeshRequests, SpeciesMeshes},
+    planting::{GardenRoot, GardenSpecies, MeshRequests, SpeciesMeshes, close_compression},
     refused,
     subtractions::{LoadedModule, ModuleAction, plan_subtractions},
     tiers::ViewLines,
@@ -662,6 +662,7 @@ fn unchecked(file: String, reason: &str) -> GardenError {
 /// What loading the close files reads and writes.
 #[derive(SystemParam)]
 pub(super) struct CloseFiles<'w> {
+    graphics: Res<'w, super::StartupGraphics>,
     folder: Res<'w, GardenFolder>,
     row: Res<'w, GardenRow>,
     wind: Res<'w, WindClock>,
@@ -676,6 +677,7 @@ pub(super) struct CloseFiles<'w> {
 /// so is every one when a map fails. Runs only before planting at Ultra.
 pub(super) fn load_the_close_files(mut state: ResMut<GardenState>, files: CloseFiles) {
     let CloseFiles {
+        graphics,
         folder,
         row,
         wind,
@@ -724,8 +726,8 @@ pub(super) fn load_the_close_files(mut state: ResMut<GardenState>, files: CloseF
                     materials: &mut materials,
                     species: &mut species,
                 };
-                requests.mesh(Tier::Close, &name);
-                requests.mesh(Tier::Middle, &name);
+                requests.mesh(Tier::Close, &name, close_compression(*graphics));
+                requests.mesh(Tier::Middle, &name, None);
             }
             Poll::Ready(Err(why)) => give_up_close(release, &name, why),
         }

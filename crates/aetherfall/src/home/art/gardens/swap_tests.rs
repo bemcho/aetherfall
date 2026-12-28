@@ -980,11 +980,19 @@ fn a_sample_needs_only_three_corners_of_a_large_mesh() {
 #[test]
 fn packed_close_plants_still_warm_from_three_corners() {
     let mut whole = many_corners();
-    whole.compress_normals().unwrap();
-    whole.compress_tangents().unwrap();
-    whole
-        .quantize_colors(bevy::mesh::AttributeQuantization::Float16)
-        .unwrap();
+    let vertices = whole.count_vertices();
+    whole.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[5.5, 0.5, 0.0, 1.0]; vertices]);
+    let original = whole.get_vertex_buffer_size();
+    let args = planting::close_compression(StartupGraphics::Compact).unwrap();
+    whole.compress_mesh(&args).unwrap();
+    assert_eq!(whole.get_vertex_buffer_size(), vertices * 44);
+    assert_eq!(original, vertices * 72);
+    assert!(matches!(whole.indices(), Some(Indices::U16(_))));
+    let Some(VertexAttributeValues::Float16x4(colors)) = whole.attribute(Mesh::ATTRIBUTE_COLOR)
+    else {
+        panic!("bright vertex colors must retain their range");
+    };
+    assert_eq!(colors[0][0].to_f32().to_bits(), 5.5_f32.to_bits());
     let mut layouts = MeshVertexBufferLayouts::default();
     let corners = three_corners(&whole).expect("a small sample for a packed plant");
     assert_eq!(corners.count_vertices(), 3);

@@ -718,6 +718,25 @@ fn a_plant_says_how_it_is_turned_before_it_is_lit() {
     }
 }
 
+#[test]
+fn packed_close_plants_compile_with_and_without_tangents() {
+    let source = shader_source();
+    for tangents in [false, true] {
+        let mut mesh = PLANT_MESH.to_vec();
+        mesh.extend(["VERTEX_COLORS", "VERTEX_NORMALS_COMPRESSED"]);
+        if tangents {
+            mesh.extend(["VERTEX_TANGENTS", "VERTEX_TANGENTS_COMPRESSED"]);
+        }
+        for pass in [FORWARD, PREPASS, DEPTH_ONLY, SHADOW] {
+            for form in FORMS {
+                let flags = [pass, form, &[LEAF]].concat();
+                check_mesh(&source, &mesh, &flags)
+                    .unwrap_or_else(|error| panic!("{mesh:?} {flags:?}: {error}"));
+            }
+        }
+    }
+}
+
 /// A far shape has colours and no texture places.
 #[test]
 fn a_mesh_with_colours_alone_compiles_for_every_pass() {
