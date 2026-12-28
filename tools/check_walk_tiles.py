@@ -148,7 +148,7 @@ def depth_under_water(floors, faces, water, square):
     return depth
 
 
-def near(sheets, square):
+def water_over(sheets, square):
     """The parts of the water that can lie over the square."""
     low, high = (square.west, square.north), (square.west + square.wide, square.north + square.deep)
     for faces in sheets:
@@ -202,7 +202,7 @@ def read_tiles(city, folder):
 def check(city, folder, start=START, places=PLACES):
     """What is wrong, line by line, and the floors that the body reaches."""
     water = list(water_faces(city))
-    found = [standing_places(faces, square, near(water, square)) for faces, square in read_tiles(city, folder)]
+    found = [standing_places(faces, square, water_over(water, square)) for faces, square in read_tiles(city, folder)]
     reached = reached_from(Floors(*map(np.concatenate, zip(*found))), start)
     depth = reached.depth
     faults = [f"not reached: {name}" for name, place in places.items() if not is_reached(reached, place)]
