@@ -122,7 +122,7 @@ size=1280x720
 # only moves forward, so one wait for either stands twice. It also ends on the two warnings that
 # there is no map; check_evidence fails on them.
 map_line='Home\scamera\smap:\s(?:[0-9]+\striangles|not\smade|the\sroof\sboxes\sstay)'
-shown_or_map='waitlog:(?:(?:^|:\s)New\sRock\sCity\sshown:\s203\sparts$|'"$map_line"'):300'
+shown_or_map='waitlog:(?:(?:^|:\s)New\sRock\sCity\sshown:\s205\sparts$|'"$map_line"'):300'
 ready_or_map='waitlog:(?:(?:^|:\s)Home:\snew\scity\sready$|'"$map_line"'):60'
 city_steps="$shown_or_map $shown_or_map"'
 at:640:360 sleep:1 shot:city-opening
