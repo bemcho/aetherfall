@@ -432,6 +432,26 @@ Use deterministic Home reports from R053–R058 for the Say matrix, staged saves
 
 ## Low priority
 
+### Garden beds planted in portions, what stays open (agent4, 28/12/2026)
+
+Found by the two reviews of `task/bed-in-portions`; not seen in the game.
+
+- [ ] **[agent4]** **The whole new garden is shown in one picture.** `home/art/gardens/swap.rs:1079`, `:1192`. M. The player may
+  see one short stop when it appears after a change of the Gardens row or when the fine plants arrive. Wanted, only if so:
+  hand over cell by cell, which gives up "the whole garden at once" and so needs the owner's word. Waits for: the owner's
+  playtest of the steps for garden beds in portions.
+- [ ] **[agent4]** **The camera's height map walks every garden plant up to three times per change of a bed.**
+  `home/cover_map.rs:911`. S. The player may notice longer pictures at that moment. Wanted: one walk, over the shown bed only.
+  Waits for: a free `cover_map.rs` (rust-perf-audit).
+- [ ] **[agent4]** **A changed camera look, for example antialiasing, hides the old garden until the new one is planted.**
+  `home/art/gardens/warming.rs:419`. S. In the seconds of a takeover the player sees the city without gardens. Wanted: the
+  outgoing bed shows again once the pipelines are warm. Waits for: the owner's playtest of the same steps.
+- [ ] **[agent4]** **Birds on garden plants fall silent while a new bed is planted.** `home/nature/mod.rs:190`. S. Wanted: keep
+  the old perches until the new bed shows. Waits for: the second item, which needs the same signal.
+- [ ] **[agent4]** **The recorded sun counts the plants of a bed that is being removed.** `home/art/sun_record.rs:287`. S. After
+  a refusal of the gardens the recorded shadows may start to load and be dropped again; the player sees nothing. Wanted:
+  count only the plants of a standing bed. Waits for: the next change in that file.
+
 ### Plain green ground in gardens and lawns, close up (agent2, 23/12/2026)
 
 - [ ] **[agent2]** **The ground under the garden plants is one plain green with a hard edge, no blade and no soil; close up it looks drawn.** Seen in the flower bed beside the Weigh House at 20 m and in the two beds beside the great stairs at 40 m. Give it real turf and soil (from the Roadside set, in the city archive, no LFS), after the speed work.
