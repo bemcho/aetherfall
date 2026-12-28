@@ -43,6 +43,7 @@ use crate::{
             ShelfItem, SourceLink,
         },
         news_panel::{NewsButton, NewsClose, NewsOpen, NewsSwitchButton},
+        on_foot::{WALK_KEY, WalkButton},
         reading::LabelPillKind,
         saved_games::SlotWindow,
         scene::{
@@ -136,6 +137,7 @@ pub(super) fn add(app: &mut App) {
             describe_assign_buttons,
             describe_free_use_buttons,
             describe_hall_labels,
+            describe_walk_button,
         ),
     )
     .add_systems(
@@ -555,6 +557,17 @@ fn describe_time_buttons(
     let hold = holds.hold(&game);
     for (node, &button) in &buttons {
         let words = time_words(&pen, &game, button, hold);
+        pen.put(node, words);
+    }
+}
+
+/// The walk's key is not in the key table, so its cap is written from the walk's own key.
+fn describe_walk_button(mut pen: Pen, bare: Query<Entity, (With<WalkButton>, Without<Tooltip>)>) {
+    for node in &bare {
+        let key = key_cap(Binding::Key(WALK_KEY));
+        let words = pen
+            .about(Tip::TimeWalk)
+            .with_detail(pen.filled(Tip::KeyPress, &[("key", &key)]));
         pen.put(node, words);
     }
 }

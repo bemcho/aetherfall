@@ -51,6 +51,7 @@ tips! {
     TimePlay = "time.play" [],
     TimeDouble = "time.double" [],
     TimeTriple = "time.triple" [],
+    TimeWalk = "time.walk" [],
     TimeLocked = "time.locked" ["day"],
     HeldByReplay = "time.held.replay" [],
     HeldByClose = "time.held.closed" [],

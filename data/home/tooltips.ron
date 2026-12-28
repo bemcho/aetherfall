@@ -13,6 +13,7 @@
     "time.play": "Starts the clock again at its last speed.",
     "time.double": "Twice the speed. Click it again for normal.",
     "time.triple": "Three times the speed. Click it again for normal.",
+    "time.walk": "Walk by the Weigh House on foot. Then click paving.",
     "time.locked": "3x works from day {day}.",
     "time.held.replay": "A replay keeps its own pace.",
     "time.held.closed": "The Month is closed.",
