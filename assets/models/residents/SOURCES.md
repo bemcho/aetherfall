@@ -81,6 +81,25 @@ turns it; they begin and end in the first picture of `Idle`.
 
 The clips for a bench are made for a seat 0.45 m high. `H` is `160`, `189` or `230`: the
 clip fits a person drawn 1.60, 1.89 or 2.30 m tall, and heights between are a mix of two.
+The share of the two is even in 1 / height, not in height. A child has one fit, for its own
+height, and its feet hang. "Size" is how much larger a figure is drawn than its model.
+`TurnRound` starts facing the bench, 0.26 m times the size before the seat's front edge.
+While it plays, the game turns the figure by 180 degrees to its left and moves it 0.16 m
+times the size towards the seat, both by u * u * (3 - 2 * u) of the clip's share u: with
+another curve the standing foot slides. It ends 0.10 m times the size before the edge.
+People drawn taller than 1.75 m do all this further from the bench, by 0.33 m for each
+metre over that, or their backs go into the backrest. L and R are the companion's side
+from the walker's view.
+
+`StopL` is the last step of a walk and `GoL` the first: L and R there are the foot
+that stands or steps first. They are made from each figure's own `Walk` and `Idle`
+and join them without a gap: `StopL` begins at the walk's 0 and `StopR` at 0.5,
+`GoL` ends at 0.25 and `GoR` at 0.75, and the other ends are the first picture of
+`Idle`. In the turns the figure steps round to its left or right while the game
+turns it; they begin and end in the first picture of `Idle`.
+
+The clips for a bench are made for a seat 0.45 m high. `H` is `160`, `189` or `230`: the
+clip fits a person drawn 1.60, 1.89 or 2.30 m tall, and heights between are a mix of two.
 A child has one fit, for its own height, and its feet hang. In `TurnRound` a figure that
 faces the bench steps round until its back is to it, while the game turns it by 180
 degrees to its left and moves it back by 0.16 m, times how much larger it is drawn than
