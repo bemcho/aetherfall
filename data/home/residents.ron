@@ -26,8 +26,10 @@
     // A party's place beside a way or past its end: how far from its middle it may stand, the least
     // room to another party's bodies, how far past the end its place lies, and by how much the
     // ground under it may differ. A small place is for somebody who walks alone, `alone_reach_m` from
-    // its middle: the largest person, 2.3 m tall, reaches less than that to a side.
-    berth: (reach_m: 1.5, alone_reach_m: 0.5, between_parties_m: 0.3, row_m: 3.4, level_m: 0.2),
+    // its middle: the largest person, 2.3 m tall, reaches less than that to a side. From about 0.517
+    // on, the places along a way lie 5 map metres apart, no longer 4, and the great stair's landings
+    // lose theirs.
+    berth: (reach_m: 1.5, alone_reach_m: 0.506, between_parties_m: 0.3, row_m: 3.4, level_m: 0.2),
     // How long a party stays in a place of the city, in seconds, and how long when it greets
     // somebody. The old Table has stays of its own.
     city_stays: (stand_s: (5, 20), greet_s: (4, 10)),
@@ -49,13 +51,26 @@
         (file: "f04", kind: Woman, height_m: 1.7178, cycle_m: 1.336, reach_m: 0.3294),
         (file: "f05", kind: Woman, height_m: 1.6563, cycle_m: 1.288, reach_m: 0.3110),
         (file: "f06", kind: Woman, height_m: 1.6892, cycle_m: 1.313, reach_m: 0.3319),
+        (file: "f07", kind: Woman, height_m: 1.7000, cycle_m: 1.322, reach_m: 0.3734),
+        (file: "f08", kind: Woman, height_m: 1.6600, cycle_m: 1.291, reach_m: 0.3045),
+        (file: "f09", kind: Woman, height_m: 1.5900, cycle_m: 1.236, reach_m: 0.2949),
+        (file: "f10", kind: Woman, height_m: 1.7100, cycle_m: 1.330, reach_m: 0.3416),
+        (file: "f11", kind: Woman, height_m: 1.6700, cycle_m: 1.298, reach_m: 0.3488),
         (file: "m01", kind: Man, height_m: 1.7878, cycle_m: 1.390, reach_m: 0.3464),
         (file: "m02", kind: Man, height_m: 1.8391, cycle_m: 1.430, reach_m: 0.3947),
         (file: "m03", kind: Man, height_m: 1.7678, cycle_m: 1.375, reach_m: 0.3494),
         (file: "m04", kind: Man, height_m: 1.7362, cycle_m: 1.350, reach_m: 0.3438),
         (file: "m05", kind: Man, height_m: 1.8069, cycle_m: 1.405, reach_m: 0.3767),
         (file: "m06", kind: Man, height_m: 1.7775, cycle_m: 1.382, reach_m: 0.3564),
+        (file: "m07", kind: Man, height_m: 1.8300, cycle_m: 1.423, reach_m: 0.3581),
+        (file: "m08", kind: Man, height_m: 1.7700, cycle_m: 1.376, reach_m: 0.3111),
+        (file: "m09", kind: Man, height_m: 1.8100, cycle_m: 1.407, reach_m: 0.3399),
         (file: "child01", kind: Child, height_m: 1.2270, cycle_m: 0.954, reach_m: 0.2266),
+        (file: "child02", kind: Child, height_m: 1.1500, cycle_m: 0.894, reach_m: 0.2088),
+        (file: "child03", kind: Child, height_m: 1.4000, cycle_m: 1.088, reach_m: 0.2617),
+        (file: "child04", kind: Child, height_m: 1.3300, cycle_m: 1.034, reach_m: 0.2445),
+        (file: "child05", kind: Child, height_m: 1.3200, cycle_m: 1.026, reach_m: 0.2228),
+        (file: "child06", kind: Child, height_m: 1.2900, cycle_m: 1.003, reach_m: 0.2224),
         (file: "dog01", kind: Dog, height_m: 0.6782, cycle_m: 0.23, reach_m: 0.2801),
         (file: "dog02", kind: Dog, height_m: 0.6273, cycle_m: 0.21, reach_m: 0.2941),
     ],
