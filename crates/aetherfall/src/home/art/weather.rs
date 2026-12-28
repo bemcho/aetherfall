@@ -12,8 +12,8 @@
 //! - **When.** In Home only, on the one active perspective camera, while [`PassRequest`] asks:
 //!   for the clouds while the sky shows (F6 hides both) and the Settings row "Clouds" is Low, High
 //!   or Ultra, for the workshop steam while its own row is on and the city shows. The steam's row
-//!   is High by default. A new player's Clouds is Ultra (owner, 23/12/2026: "yes ultra
-//!   default"), or Off, today's sky, on a card the driver reports under 5 GiB ([`CardMemory`]). A
+//!   is High by default. A new player's Clouds follow [`StartupGraphics`]. They are Off on
+//!   the 4 GB preset, High at 6 GB and Ultra at 8 GB or more. A
 //!   stored choice is never changed. With Low or High the days are brighter than with Off. Leaving
 //!   Home takes the pass off.
 //! - **Ultra** draws one sea of clouds in place of all those layers (`sea.rs`,
@@ -161,7 +161,7 @@ use super::{
 };
 use crate::{
     AppState,
-    graphics::WeatherNeedsHdr,
+    graphics::{StartupGraphics, WeatherNeedsHdr},
     home::{
         TableLight, game_tab::GameTabRow, light::daylight_fraction, table_light_consumers,
         text::HomeText,
@@ -263,7 +263,7 @@ impl fmt::Display for UnknownClouds {
 impl std::error::Error for UnknownClouds {}
 
 impl CloudQuality {
-    /// The owner's decision (23/12/2026, "yes ultra default"): a new player starts with Ultra.
+    /// Full weather where the graphics budget allows.
     const DEFAULT: Self = Self::Ultra;
 
     /// The quality a stored `game.clouds` value names; without one it is `unchosen`.
@@ -313,42 +313,27 @@ impl CloudQuality {
     }
 }
 
-/// The smallest card on which Ultra is a new player's default. By the memory budget's own sum,
-/// Home's other defaults with the sea and the whole city held come to some 4.75 GiB.
-const ULTRA_BY_DEFAULT_FROM_BYTES: u64 = 5 << 30;
-
-/// The graphics card's own memory in bytes. `None` where the driver reports none, as Mesa's AMD
-/// driver, macOS and a headless app do.
-#[derive(Resource, Clone, Copy, Debug, Default)]
-struct CardMemory(Option<u64>);
-
-impl CardMemory {
-    /// The quality of a player with no stored choice: the default, or today's sky on a card too
-    /// small for it.
+impl StartupGraphics {
     fn unchosen_clouds(self) -> CloudQuality {
-        match self.0 {
-            Some(bytes) if bytes < ULTRA_BY_DEFAULT_FROM_BYTES => CloudQuality::Off,
+        match self {
+            Self::Minimum => CloudQuality::Off,
+            Self::Compact => CloudQuality::High,
             _ => CloudQuality::DEFAULT,
         }
     }
 }
 
-/// For the painted sky's tests in an app with no Settings file to store Clouds off in: a card too
-/// small for the default.
+/// For painted sky tests without a Settings file.
 #[cfg(test)]
 pub(super) fn keep_todays_sky(app: &mut App) {
-    app.insert_resource(CardMemory(Some(0)));
-}
-
-fn read_the_card(device: Res<RenderDevice>, mut card: ResMut<CardMemory>) {
-    card.0 = gt_stream::read_vram(&device).map(|reading| reading.card);
+    app.insert_resource(StartupGraphics::Minimum);
 }
 
 /// The Clouds row as it is in force: the stored choice, or without one what the card allows.
 #[derive(SystemParam)]
 struct CloudsRow<'w> {
     settings: Option<Res<'w, Settings>>,
-    card: Option<Res<'w, CardMemory>>,
+    card: Option<Res<'w, StartupGraphics>>,
 }
 
 impl CloudsRow<'_> {
@@ -358,13 +343,13 @@ impl CloudsRow<'_> {
             .and_then(|settings| settings.game_value(CLOUDS_SETTING))
     }
 
-    fn card(&self) -> CardMemory {
+    fn profile(&self) -> StartupGraphics {
         self.card.as_deref().copied().unwrap_or_default()
     }
 
     /// The quality in force, and the stored value it stands in for when that one names none.
     fn in_force(&self) -> (CloudQuality, Option<UnknownClouds>) {
-        let unchosen = self.card().unchosen_clouds();
+        let unchosen = self.profile().unchosen_clouds();
         or_default(
             CloudQuality::from_setting(self.stored(), unchosen),
             unchosen,
@@ -705,41 +690,31 @@ pub(super) fn add(app: &mut App) {
 
 /// Registers the Game tab's Clouds row in its place, once the card's size is known.
 fn add_clouds_setting(app: &mut App) {
-    app.init_resource::<CardMemory>().add_systems(
+    app.init_resource::<StartupGraphics>().add_systems(
         Startup,
-        (
-            read_the_card.run_if(resource_exists::<RenderDevice>),
-            register_clouds_setting
-                .in_set(GameTabRow::Clouds)
-                .run_if(resource_exists::<GameRows>)
-                .run_if(resource_exists::<HomeText>),
-        )
-            .chain(),
+        register_clouds_setting
+            .in_set(GameTabRow::Clouds)
+            .run_if(resource_exists::<GameRows>)
+            .run_if(resource_exists::<HomeText>),
     );
 }
 
 /// The row's default is the quality a player with no stored choice gets on this card, so that
 /// Settings shows what is in force.
 fn register_clouds_setting(text: Res<HomeText>, clouds: CloudsRow, mut rows: ResMut<GameRows>) {
-    if let Some(report) = small_card_report(clouds.stored(), clouds.card()) {
+    if let Some(report) = small_card_report(clouds.stored(), clouds.profile()) {
         warn!("{report}");
     }
-    rows.register_game_row(clouds_row(&text, clouds.card().unchosen_clouds()))
+    rows.register_game_row(clouds_row(&text, clouds.profile().unchosen_clouds()))
         .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
 }
 
 /// What the log says once, at the start, where `card` keeps a player with no stored choice from the
 /// default.
-fn small_card_report(stored: Option<&str>, card: CardMemory) -> Option<String> {
+fn small_card_report(stored: Option<&str>, card: StartupGraphics) -> Option<String> {
     let unchosen = card.unchosen_clouds();
-    (stored.is_none() && unchosen != CloudQuality::DEFAULT).then(|| {
-        format!(
-            "Home weather: the graphics card has under {} GiB of memory, so Clouds starts \
-             {unchosen:?}, not {:?}",
-            ULTRA_BY_DEFAULT_FROM_BYTES >> 30,
-            CloudQuality::DEFAULT
-        )
-    })
+    (stored.is_none() && unchosen != CloudQuality::DEFAULT)
+        .then(|| format!("Home weather: limited graphics memory, so Clouds starts {unchosen:?}"))
 }
 
 /// The Game tab's "Clouds" row: Off, Low, High and Ultra, at `unchosen` while none is stored.
@@ -970,7 +945,7 @@ fn ride_the_home_camera(
     fresh: FreshWeather,
 ) {
     let wanted = request.wanted();
-    report_unknown_values(&wanted, request.clouds.card(), &mut visit);
+    report_unknown_values(&wanted, request.clouds.profile(), &mut visit);
     let rider = if wanted.is_nothing() {
         None
     } else {
@@ -991,7 +966,7 @@ fn ride_the_home_camera(
 }
 
 /// An unknown row value is the default, and is reported once a visit.
-fn report_unknown_values(wanted: &Wanted, card: CardMemory, visit: &mut WeatherVisit) {
+fn report_unknown_values(wanted: &Wanted, card: StartupGraphics, visit: &mut WeatherVisit) {
     if let Some(unknown) = &wanted.unknown_clouds
         && visit.first_time(VisitLine::UnknownClouds)
     {
@@ -3214,14 +3189,15 @@ mod tests {
         }
     }
 
-    const GIB: u64 = 1 << 30;
-
-    /// The Rock City preview, with the Clouds row stored as `choice` or not at all, on a card the
-    /// driver reports to hold `card_bytes`.
-    fn rock_city_app_on_a_card(scratch: &Scratch, choice: Option<&str>, card_bytes: u64) -> App {
+    /// The Rock City preview, with the Clouds row stored as `choice` or not at all.
+    fn rock_city_app_on_a_card(
+        scratch: &Scratch,
+        choice: Option<&str>,
+        profile: StartupGraphics,
+    ) -> App {
         clouds_settings(scratch, choice);
         let mut app = launch_app_with(scratch, &["--rock-city"], |app| {
-            app.insert_resource(CardMemory(Some(card_bytes)));
+            app.insert_resource(profile);
         });
         app.update();
         app.update();
@@ -3261,23 +3237,22 @@ mod tests {
     }
 
     #[test]
-    fn only_a_card_reported_under_five_gib_starts_with_todays_sky() {
-        for (card, unchosen) in [
-            (None, CloudQuality::Ultra),
-            (Some(2 * GIB), CloudQuality::Off),
-            (Some(4 * GIB), CloudQuality::Off),
-            (Some(5 * GIB - 1), CloudQuality::Off),
-            (Some(5 * GIB), CloudQuality::Ultra),
-            (Some(8 * GIB), CloudQuality::Ultra),
+    fn only_the_minimum_profile_starts_with_todays_sky() {
+        for (profile, unchosen) in [
+            (StartupGraphics::Minimum, CloudQuality::Off),
+            (StartupGraphics::Compact, CloudQuality::High),
+            (StartupGraphics::Balanced, CloudQuality::Ultra),
+            (StartupGraphics::High, CloudQuality::Ultra),
+            (StartupGraphics::Full, CloudQuality::Ultra),
         ] {
-            assert_eq!(CardMemory(card).unchosen_clouds(), unchosen, "{card:?}");
+            assert_eq!(profile.unchosen_clouds(), unchosen, "{profile:?}");
         }
     }
 
     #[test]
     fn a_new_player_on_a_small_card_has_todays_sky_and_settings_says_off() {
         let scratch = Scratch::new("weather-small-card");
-        let mut app = rock_city_app_on_a_card(&scratch, None, 4 * GIB);
+        let mut app = rock_city_app_on_a_card(&scratch, None, StartupGraphics::Minimum);
 
         assert!(weather_cameras(&mut app).is_empty());
         assert_todays_sky(&mut app, "a small card");
@@ -3287,19 +3262,16 @@ mod tests {
 
     #[test]
     fn the_log_names_a_small_card_only_to_a_player_with_no_stored_choice() {
-        let small = CardMemory(Some(4 * GIB));
+        let small = StartupGraphics::Minimum;
         assert_eq!(
             small_card_report(None, small).as_deref(),
-            Some(
-                "Home weather: the graphics card has under 5 GiB of memory, so Clouds starts Off, \
-                 not Ultra"
-            )
+            Some("Home weather: limited graphics memory, so Clouds starts Off")
         );
         for (stored, card) in [
             (Some("off"), small),
             (Some("ultra"), small),
-            (None, CardMemory(Some(8 * GIB))),
-            (None, CardMemory(None)),
+            (None, StartupGraphics::Balanced),
+            (None, StartupGraphics::Full),
         ] {
             assert_eq!(small_card_report(stored, card), None, "{stored:?} {card:?}");
         }
@@ -3307,7 +3279,10 @@ mod tests {
 
     #[test]
     fn applying_another_row_stores_no_clouds_choice() {
-        for (name, card) in [("small", 4 * GIB), ("large", 8 * GIB)] {
+        for (name, card) in [
+            ("small", StartupGraphics::Minimum),
+            ("large", StartupGraphics::Balanced),
+        ] {
             let scratch = Scratch::new(&format!("weather-another-row-{name}"));
             let mut app = rock_city_app_on_a_card(&scratch, None, card);
 
@@ -3327,7 +3302,7 @@ mod tests {
     #[test]
     fn a_stored_choice_stands_on_a_small_card() {
         let scratch = Scratch::new("weather-small-card-chosen");
-        let mut app = rock_city_app_on_a_card(&scratch, Some("ultra"), 4 * GIB);
+        let mut app = rock_city_app_on_a_card(&scratch, Some("ultra"), StartupGraphics::Minimum);
 
         assert_eq!(the_weather(&mut app).quality(), CloudQuality::Ultra);
         assert_eq!(seas(&mut app), 1);
@@ -3366,7 +3341,7 @@ mod tests {
     #[test]
     fn an_unknown_clouds_value_on_a_small_card_is_off() {
         let scratch = Scratch::new("weather-unknown-value-small-card");
-        let mut app = rock_city_app_on_a_card(&scratch, Some("bright"), 4 * GIB);
+        let mut app = rock_city_app_on_a_card(&scratch, Some("bright"), StartupGraphics::Minimum);
 
         assert!(weather_cameras(&mut app).is_empty());
         assert_eq!(logged(&app, VisitLine::UnknownClouds), 1);

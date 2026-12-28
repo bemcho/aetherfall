@@ -185,7 +185,7 @@ mod tests {
     }
 
     #[test]
-    fn the_graphics_tab_lists_preset_render_scale_and_antialiasing() {
+    fn the_graphics_tab_names_the_active_gpu_preset_after_antialiasing() {
         let scratch = Scratch::new("graphics-tab-order");
         let mut app = live_home_app(&scratch, |_| {});
 
@@ -193,8 +193,69 @@ mod tests {
 
         assert_eq!(
             row_labels(&mut app),
-            ["Preset", "Render scale", "Antialiasing"]
+            [
+                "Preset",
+                "Render scale",
+                "Antialiasing",
+                "GPU preset (16 GB)"
+            ]
         );
+        assert_eq!(value_of(&mut app, "GPU preset (16 GB)"), "Auto");
+    }
+
+    #[test]
+    fn a_saved_gpu_preset_takes_effect_only_on_the_next_launch() {
+        use crate::{graphics::StartupGraphics, ui_feedback::fixtures::ui_tap};
+        let scratch = Scratch::new("graphics-memory-restart");
+        let settings = scratch.0.join("settings.txt");
+        std::fs::write(&settings, "game.clouds = high\n").unwrap();
+        let mut app = live_home_app(&scratch, add_headless_visibility);
+        open_the_tab_with(&mut app, "Render scale");
+        for key in [
+            KeyCode::ArrowDown,
+            KeyCode::ArrowDown,
+            KeyCode::ArrowDown,
+            KeyCode::ArrowRight,
+            KeyCode::ArrowDown,
+            KeyCode::Enter,
+        ] {
+            ui_tap(&mut app, key);
+        }
+        let saved = std::fs::read_to_string(settings).unwrap();
+        assert!(
+            saved.lines().any(|line| line == "game.gfx_memory = 4"),
+            "{saved}"
+        );
+        assert!(saved.lines().any(|line| line == "game.clouds = high"));
+        assert!(!saved.contains("game.gardens"));
+        assert_eq!(
+            *app.world().resource::<StartupGraphics>(),
+            StartupGraphics::Full
+        );
+        drop(app);
+
+        let mut app = live_home_app(&scratch, add_headless_visibility);
+        assert_eq!(
+            *app.world().resource::<StartupGraphics>(),
+            StartupGraphics::Minimum
+        );
+        open_the_tab_with(&mut app, "Render scale");
+        assert_eq!(value_of(&mut app, "GPU preset (4 GB)"), "4 GB");
+    }
+
+    #[test]
+    fn a_larger_saved_preset_shows_the_smaller_active_budget_without_rewriting_it() {
+        use crate::graphics::StartupGraphics;
+        let scratch = Scratch::new("graphics-memory-limit");
+        let settings = scratch.0.join("settings.txt");
+        let requested = "game.gfx_memory = 12\n";
+        std::fs::write(&settings, requested).unwrap();
+        let mut app = live_home_app(&scratch, |app| {
+            app.insert_resource(StartupGraphics::Compact);
+        });
+        open_the_tab_with(&mut app, "Render scale");
+        assert_eq!(value_of(&mut app, "GPU preset (6 GB)"), "12 GB");
+        assert_eq!(std::fs::read_to_string(settings).unwrap(), requested);
     }
 
     #[test]

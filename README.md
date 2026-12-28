@@ -310,11 +310,8 @@ reason, or with "Loading the recording." while the gardens are still being
 planted and while the pictures are read.
 
 **Settings → Game → Clouds** draws more clouds and mist around the city in live
-Home and Rock City: Off, Low, High or Ultra. Ultra, a sea of clouds with a sky of
-its own, is the default. On a graphics card whose driver reports less than 5 GB
-of memory the default is Off, the usual sky. Some drivers report no size (Mesa's
-AMD driver, macOS), and the default stays Ultra there. A value your settings file
-already holds wins. The file stores it as `game.clouds`.
+Home and Rock City. Choose Off for the usual sky, Low, High or Ultra for a sea
+of clouds with a sky of its own. The file stores it as `game.clouds`.
 
 **Settings → Game → Clouds over the city** lets clouds pass over live Home on
 four days in five: their shade drifts over the city with the wind, and by night
@@ -322,9 +319,8 @@ they dim the moon. On is the default. It needs Clouds on Ultra. Reduce Motion
 keeps the shade in its place. The file stores it as `game.gfx_city_clouds`.
 
 **Settings → Game → Gardens** draws trees, bushes and flowers in live Home and
-Rock City: Off, Low, High or Ultra. Ultra is the default. A value your settings
-file already holds wins, so a file that says `game.gardens = high` stays High.
-Choose Ultra in Settings to change it. Ultra also draws the finest leaves and
+Rock City. Choose Off, Low, High or Ultra. The file stores it as `game.gardens`.
+Ultra also draws the finest leaves and
 flowers close up where the garden files beside the city hold those meshes, and
 needs more graphics memory. Without them it draws as High. With no garden files
 at all, the city shows its usual trees.
@@ -336,10 +332,39 @@ is there only when the installed city holds the waterfall's maps
 (`water/fall/`). Without them the city keeps its painted fall and the log says
 why. The file stores it as `game.real_waterfall`.
 
-In Home and Rock City the size of the shadow maps follows the graphics preset:
-4096 texels for Auto, High and Extended, 2048 for Balanced and Reduced, 1024
-for Low. In battle it follows the GPU quality level as measured. A level pinned
-with `--gpu-quality` counts everywhere.
+The startup bar shows which step is running. It counts files as they pass
+validation, textures as they load and city parts as they arrive. It also shows
+when the game assembles the city, prepares water and shaders, validates gardens,
+loads plant materials, plants the gardens and renders the first frame.
+The bar measures work completed. A slow load can
+wait at one step without timing out. A missing or unreadable file still gets
+an error message. Below the bar, **Detected** shows the card's memory tier.
+**Active** shows the preset for this launch after accounting for available
+memory and any lower limit you chose. A busy 6 GB card can run the 4 GB
+preset even on Auto. Shared or unknown memory uses the 4 GB tier.
+
+In Settings → Graphics, **GPU preset** shows the active tier in parentheses.
+Auto checks the driver's available graphics memory on each launch. Pick a
+smaller tier to leave more room for other programs. Choose Apply and restart
+to load the new textures. A higher saved tier never overrides a smaller
+available budget. Your individual Gardens, Clouds and shadow settings still
+take priority. The installed files stay at full resolution.
+
+| GPU preset | Available memory on Auto | City texture limit | Garden texture limit | Gardens | Clouds | Auto shadows |
+|---|---|---|---|---|---|---|
+| 4 GB | Below 5 GiB, shared memory or unknown budget | 512 | 512 | Low | Off | 1024 |
+| 6 GB | 5 to under 7 GiB | 1024 | 1024 | High | High | 2048 |
+| 8 GB | 7 to under 10 GiB | 2048 | 2048 | High | Ultra | 2048 |
+| 12 GB | 10 to under 14 GiB | 4096 | 2048 | Ultra | Ultra | 4096 |
+| 16 GB | 14 GiB or more | Original | Original | Ultra | Ultra | 4096 |
+
+Texture limits apply to the longest edge in pixels. The game selects an
+existing mip level before upload. It never stretches a smaller image.
+
+Other graphics presets set the size of shadow maps in Home and Rock City to
+4096 texels for High and Extended, 2048 for Balanced and Reduced, and 1024 for
+Low. In battle it follows the measured GPU quality level. A level pinned with
+`--gpu-quality` counts everywhere.
 
 ## Battle controls
 

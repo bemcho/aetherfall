@@ -303,6 +303,7 @@ pub(crate) fn deck_rects(game: &Match) -> DeckRects {
 }
 
 pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
+    graphics::add_startup_graphics(app);
     let decks = deck_rects(&game);
     let no_edge_pan = flags.no_edge_pan;
     capture::add_capture(app);
@@ -347,9 +348,15 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
     );
 }
 
-fn apply_preset(mut changed: MessageReader<PresetChanged>, mut ceiling: ResMut<QualityCeiling>) {
+fn apply_preset(
+    mut changed: MessageReader<PresetChanged>,
+    mut ceiling: ResMut<QualityCeiling>,
+    graphics: Res<graphics::StartupGraphics>,
+) {
     for &PresetChanged(preset) in changed.read() {
-        let rung = preset.checked_sub(1).unwrap_or(DEFAULT_LADDER.len() - 1);
+        let rung = preset
+            .checked_sub(1)
+            .unwrap_or_else(|| graphics.auto_ceiling());
         *ceiling = QualityCeiling(rung);
     }
 }

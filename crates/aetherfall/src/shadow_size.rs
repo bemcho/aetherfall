@@ -130,6 +130,7 @@ mod tests {
     fn app_with_settings(scratch: &Scratch, settings: &str, args: &[&str]) -> App {
         std::fs::write(scratch.0.join("settings.txt"), settings).expect("a settings file");
         let mut app = base_app(scratch, &[]);
+        crate::graphics::add_startup_graphics(&mut app);
         app.init_state::<AppState>()
             .init_resource::<DirectionalLightShadowMap>()
             .add_systems(Update, apply_preset.before(GovernorSystems));
@@ -154,6 +155,28 @@ mod tests {
         app.update();
         enter(&mut app, AppState::Home);
         map_size(&app)
+    }
+
+    #[test]
+    fn only_auto_lowers_the_ceiling_on_a_small_card() {
+        use crate::graphics::StartupGraphics;
+        for (profile, preset, expected) in [
+            (StartupGraphics::Minimum, "Auto", 1024),
+            (StartupGraphics::Compact, "Auto", 2048),
+            (StartupGraphics::Balanced, "Auto", 2048),
+            (StartupGraphics::High, "Auto", 4096),
+            (StartupGraphics::Full, "Auto", 4096),
+            (StartupGraphics::Minimum, "High", 4096),
+            (StartupGraphics::Compact, "Low", 1024),
+        ] {
+            let scratch = Scratch::new("shadow-startup");
+            let mut app =
+                app_with_settings(&scratch, &format!("graphics.preset = {preset}\n"), &[]);
+            app.insert_resource(profile);
+            app.update();
+            enter(&mut app, AppState::Home);
+            assert_eq!(map_size(&app), expected, "{profile:?} {preset}");
+        }
     }
 
     #[test]
