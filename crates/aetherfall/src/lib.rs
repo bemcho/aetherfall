@@ -179,6 +179,7 @@ impl Plugin for AetherfallPlugin {
             ))
             .add_systems(Update, apply_preset.before(GovernorSystems))
             .add_systems(Update, log_display_settings);
+        graphics::add_startup_graphics(app);
         shadow_size::add_governor(app, args.clone());
         add_game(app, flags, game);
     }
@@ -311,9 +312,15 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
     );
 }
 
-fn apply_preset(mut changed: MessageReader<PresetChanged>, mut ceiling: ResMut<QualityCeiling>) {
+fn apply_preset(
+    mut changed: MessageReader<PresetChanged>,
+    mut ceiling: ResMut<QualityCeiling>,
+    graphics: Res<graphics::StartupGraphics>,
+) {
     for &PresetChanged(preset) in changed.read() {
-        let rung = preset.checked_sub(1).unwrap_or(DEFAULT_LADDER.len() - 1);
+        let rung = preset
+            .checked_sub(1)
+            .unwrap_or_else(|| graphics.auto_ceiling());
         *ceiling = QualityCeiling(rung);
     }
 }

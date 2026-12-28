@@ -49,15 +49,31 @@ fn shared_maps_stay_alive_after_streaming_starts_and_wait_for_the_last_image() {
     let last_id = last.id();
     city.shared_maps = vec![first, last];
     city.phase = Phase::Maps(Vec::new());
-    city.wait_for_maps(&mut models, None, |id| {
-        if id == last_id {
-            LoadState::Loading
-        } else {
-            LoadState::Loaded
-        }
-    });
+    city.wait_for_maps(
+        &mut models,
+        None,
+        |id| {
+            if id == last_id {
+                LoadState::Loading
+            } else {
+                LoadState::Loaded
+            }
+        },
+        |_| panic!("one map is still loading"),
+    );
     assert!(matches!(city.phase, Phase::Maps(_)));
-    city.wait_for_maps(&mut models, None, |_| LoadState::Loaded);
+    assert_eq!(city.loading_step(), Some(LoadingStep::Textures(1, 2)));
+    let mut prepared = false;
+    city.wait_for_maps(
+        &mut models,
+        None,
+        |_| LoadState::Loaded,
+        |maps| {
+            assert_eq!(maps.len(), 2);
+            prepared = true;
+        },
+    );
+    assert!(prepared);
     assert!(matches!(city.phase, Phase::Streaming));
     assert_eq!(city.shared_maps.len(), 2);
     assert_eq!(city.shared_maps[1].id(), last_id);
@@ -126,7 +142,7 @@ fn checked_map_city(scratch: &Scratch, map: &str, card: Option<CompressedImageFo
         app.insert_resource(CompressedImageFormatSupport(formats));
     }
     let deadline = Instant::now() + Duration::from_secs(10);
-    while matches!(city(&app).phase, Phase::Idle | Phase::Checking(_)) {
+    while matches!(city(&app).phase, Phase::Idle | Phase::Checking { .. }) {
         assert!(Instant::now() < deadline, "the check did not end");
         app.update();
         std::thread::yield_now();
@@ -646,7 +662,7 @@ fn a_consistent_export_without_the_release_pin_is_refused() {
         .insert_resource(NewCity::new(Ok(scratch.0.clone())))
         .add_systems(Update, (begin_checking, finish_checking).chain());
     let deadline = Instant::now() + Duration::from_secs(10);
-    while matches!(city(&app).phase, Phase::Idle | Phase::Checking(_)) {
+    while matches!(city(&app).phase, Phase::Idle | Phase::Checking { .. }) {
         assert!(Instant::now() < deadline, "the check did not end");
         app.update();
         std::thread::yield_now();
@@ -1025,28 +1041,19 @@ fn late_loss_stops_the_month_and_cannot_flush_a_queued_save() {
 }
 
 #[test]
-fn the_cover_is_held_while_the_city_warms_up_and_the_city_fails_on_its_limit() {
-    let scratch = Scratch::new("city-limit");
-    let mut app = streaming_app(&scratch, HomeMode::RockCity, PLENTY);
-    land(&mut app, 0..PARTS.len());
+fn the_cover_waits_for_the_last_shader_even_after_minutes_of_compilation() {
+    let scratch = Scratch::new("city-slow-shaders");
+    let mut app = landed_city(&scratch);
     app.world().resource::<PipelineBacklog>().publish(2);
-    let frames_per_limit = (WAIT_LIMIT_S * 10.0) as usize;
-
-    run_watched(&mut app, frames_per_limit / 2);
-    assert!(
-        matches!(city(&app).phase, Phase::Warming(_)),
-        "the warm-up's own 12 s cap is not accepted while shaders still compile"
-    );
-    assert!(awaited(app.world()), "the cover is held while Warming");
-
-    run_watched(&mut app, frames_per_limit / 2 + 10);
-    assert!(
-        matches!(city(&app).phase, Phase::Failed),
-        "the city fails on its limit, and the cover stays up"
-    );
+    run_watched(&mut app, frames_in(125.0));
+    assert_eq!(city(&app).loading_step(), Some(LoadingStep::Shaders(2)));
+    assert!(matches!(city(&app).phase, Phase::Warming(_)));
     assert!(awaited(app.world()));
-    assert!(placed(&mut app).is_empty(), "no part is left standing");
-    assert_eq!(root_visibility(&mut app), Some(Visibility::Hidden));
+    assert_eq!(placed(&mut app).len(), PARTS.len());
+    app.world().resource::<PipelineBacklog>().publish(0);
+    run_watched(&mut app, 2 * QUIET_FRAMES);
+    assert!(city(&app).shows());
+    assert_eq!(city(&app).loading_step(), Some(LoadingStep::FirstFrame));
 }
 
 /// As behind a dark screen, where a window that waits for it gets one picture a second.
@@ -1057,7 +1064,11 @@ fn a_city_that_gets_a_picture_a_second_is_not_given_up_while_its_parts_still_arr
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs(1)));
     land(&mut app, 0..PARTS.len() - 1);
 
-    run_watched(&mut app, WAIT_LIMIT_S as usize + 10);
+    run_watched(&mut app, 650);
+    assert_eq!(
+        city(&app).loading_step(),
+        Some(LoadingStep::CityParts(PARTS.len() - 1, PARTS.len()))
+    );
     assert!(
         matches!(city(&app).phase, Phase::Streaming),
         "{:?}",
@@ -1073,44 +1084,18 @@ fn a_city_that_gets_a_picture_a_second_is_not_given_up_while_its_parts_still_arr
     );
 }
 
-/// A city one part of which never arrives, after `frames` frames that each take `frame`.
-fn city_missing_a_part(scratch: &Scratch, frame: Duration, frames: usize) -> App {
-    let mut app = streaming_app(scratch, HomeMode::RockCity, PLENTY);
-    app.insert_resource(TimeUpdateStrategy::ManualDuration(frame));
+#[test]
+fn a_slow_upload_completes_after_the_playtest_diagnostic() {
+    let scratch = Scratch::new("city-slow-part");
+    let mut app = streaming_app(&scratch, HomeMode::RockCity, PLENTY);
+    app.add_systems(Update, report_stalled_load.after(CityUpdate));
     land(&mut app, 0..PARTS.len() - 1);
-    run_watched(&mut app, frames);
-    app
-}
-
-fn assert_failed_after(app: &App, seconds: u64) {
-    assert!(matches!(city(app).phase, Phase::Failed));
-    let failure = city(app).failure.clone().expect("a failed city says why");
-    assert!(
-        failure.contains(&format!("not shown after {seconds} s,")),
-        "{failure}"
-    );
-}
-
-#[test]
-fn a_city_whose_part_never_arrives_fails_at_a_picture_a_second_too() {
-    let scratch = Scratch::new("city-dark-screen-limit");
-    let frames = (WAIT_LIMIT_S / MOST_WAIT_PER_FRAME_S) as usize + 10;
-
-    let app = city_missing_a_part(&scratch, Duration::from_secs(1), frames);
-
-    // 601 frames of a tenth, as their sum in `f32` falls just short of 60 after 600.
-    assert_failed_after(&app, 601);
-}
-
-#[test]
-fn a_city_that_fails_at_twenty_pictures_a_second_names_the_limit_itself() {
-    let scratch = Scratch::new("city-short-frames-limit");
-    let frame = Duration::from_millis(50);
-    let frames = (WAIT_LIMIT_S / frame.as_secs_f32()) as usize + 10;
-
-    let app = city_missing_a_part(&scratch, frame, frames);
-
-    assert_failed_after(&app, 60);
+    run_watched(&mut app, frames_in(65.0));
+    assert!(matches!(city(&app).phase, Phase::Streaming));
+    assert!(city(&app).failure.is_none());
+    land(&mut app, PARTS.len() - 1..PARTS.len());
+    run_watched(&mut app, 2 * QUIET_FRAMES);
+    assert!(city(&app).shows());
 }
 
 #[test]
@@ -1127,16 +1112,6 @@ fn a_shown_city_preserves_its_change_tick_until_a_part_is_lost() {
     app.update();
     assert_ne!(written(&app), settled);
     assert!(matches!(city(&app).phase, Phase::Failed));
-}
-
-#[test]
-fn a_shown_city_has_forgotten_how_long_it_was_waited_for() {
-    let scratch = Scratch::new("city-wait-forgotten");
-
-    let app = shown_city(&scratch);
-
-    assert_eq!(city(&app).counted_waited_s, 0.0);
-    assert_eq!(city(&app).real_waited_s, 0.0);
 }
 
 #[test]
@@ -1159,15 +1134,14 @@ fn a_computer_that_slept_while_the_city_loaded_does_not_fail_it() {
 }
 
 #[test]
-fn the_failure_names_the_phase_it_stopped_at() {
-    let problem = CityProblem::TooSlow {
-        phase: Phase::Warming(WarmUp::default()).name(),
-        waited_s: WAIT_LIMIT_S as u64,
+fn a_residency_failure_does_not_blame_the_installation() {
+    let problem = CityProblem::Incomplete {
+        missing: 1,
+        first: "armillary.glb".to_owned(),
     };
-    assert_eq!(
-        problem.to_string(),
-        "not shown after 60 s, still warming up the shaders"
-    );
+    assert!(problem.to_string().contains("armillary.glb"));
+    assert!(problem.advice().contains("graphics memory"));
+    assert!(!problem.advice().contains("Restore"));
 }
 
 #[test]
@@ -1919,10 +1893,6 @@ fn a_flow_that_cannot_load_fails_the_city_and_names_the_flow_file() {
         )),
         "{failure}"
     );
-    assert!(
-        city(&app).counted_waited_s < WAIT_LIMIT_S,
-        "the load failure ends the wait, not the time limit"
-    );
     assert!(awaited(app.world()), "the cover stays over a failed city");
 }
 
@@ -1941,7 +1911,7 @@ fn a_wrong_flow_digest_fails_the_real_check_and_never_asks_for_the_flow() {
         .insert_resource(NewCity::new(Ok(scratch.0.clone())).with_release(release))
         .add_systems(Update, (begin_checking, finish_checking).chain());
     let deadline = Instant::now() + Duration::from_secs(10);
-    while matches!(city(&app).phase, Phase::Idle | Phase::Checking(_)) {
+    while matches!(city(&app).phase, Phase::Idle | Phase::Checking { .. }) {
         assert!(Instant::now() < deadline, "the check did not end");
         assert_eq!(city(&app).flow_scene(), None, "{}", city(&app).phase.name());
         app.update();
@@ -1986,10 +1956,6 @@ fn assert_failed_naming_the_shader(app: &App, detail: &str) {
         "{failure}"
     );
     assert!(failure.contains(detail), "{failure}");
-    assert!(
-        city(app).counted_waited_s < WAIT_LIMIT_S,
-        "the shader ends the wait, not the time limit"
-    );
     assert!(awaited(app.world()), "the cover stays over a failed city");
 }
 
@@ -2025,66 +1991,19 @@ fn a_flow_shader_that_fails_after_the_city_shows_still_fails_the_city() {
 }
 
 #[test]
-fn a_flow_shader_import_that_stays_unresolved_fails_the_city_before_the_wait_limit() {
+fn a_pending_water_shader_is_not_a_compile_error_even_on_a_slow_machine() {
     let scratch = Scratch::new("city-flow-shader-import");
     let mut app = bound_water(&scratch);
     report_flow_shader(
         &mut app,
         FlowShaderReport::Retrying("Shader import not yet available.".into()),
     );
-    // flow_app's frames last 100 ms.
-    let half = (FLOW_SHADER_RETRY_LIMIT_S / 0.2) as usize;
-    run(&mut app, half);
-    assert!(
-        matches!(city(&app).phase, Phase::Warming(_)),
-        "a retry inside the limit is still a wait, not a failure or a shown city"
-    );
-    run(&mut app, half + 3);
-    assert_failed_naming_the_shader(&app, "Shader import not yet available.");
-    const _: () = assert!(FLOW_SHADER_RETRY_LIMIT_S < WAIT_LIMIT_S);
-}
-
-#[test]
-fn a_flow_shader_import_may_take_many_long_frames_behind_a_dark_screen() {
-    let scratch = Scratch::new("city-flow-shader-dark-screen");
-    let mut app = bound_water(&scratch);
-    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs(1)));
-    report_flow_shader(
-        &mut app,
-        FlowShaderReport::Retrying("Shader import not yet available.".into()),
-    );
-    run(&mut app, 2 * FLOW_SHADER_RETRY_LIMIT_S as usize);
-    assert!(
-        matches!(city(&app).phase, Phase::Warming(_)),
-        "{:?}",
-        city(&app).failure
-    );
-}
-
-#[test]
-fn a_flow_shader_import_that_resolves_in_time_lets_the_city_show() {
-    let scratch = Scratch::new("city-flow-shader-resolved");
-    let mut app = bound_water(&scratch);
-    report_flow_shader(
-        &mut app,
-        FlowShaderReport::Retrying("Shader import not yet available.".into()),
-    );
-    let half = (FLOW_SHADER_RETRY_LIMIT_S / 0.2) as usize;
-    run(&mut app, half);
+    run(&mut app, frames_in(65.0));
+    assert!(matches!(city(&app).phase, Phase::Warming(_)));
+    assert_eq!(city(&app).loading_step(), Some(LoadingStep::Water));
     report_flow_shader(&mut app, FlowShaderReport::Clear);
-    run(&mut app, 8);
+    run(&mut app, QUIET_FRAMES);
     assert!(city(&app).shows());
-    report_flow_shader(
-        &mut app,
-        FlowShaderReport::Retrying("Shader import not yet available.".into()),
-    );
-    run(&mut app, half);
-    report_flow_shader(&mut app, FlowShaderReport::Clear);
-    run(&mut app, half + 3);
-    assert!(
-        city(&app).shows(),
-        "each retry is timed from its own start, not added to an earlier one"
-    );
 }
 
 /// Frames in which a quiet city warms up and any hold of it takes effect.
@@ -2110,7 +2029,7 @@ fn come_back(app: &mut App) {
 
 fn assert_holding(app: &mut App) {
     assert!(
-        matches!(city(app).phase, Phase::Holding(_)),
+        matches!(city(app).phase, Phase::Holding),
         "{}",
         city(app).phase.name()
     );
@@ -2272,46 +2191,20 @@ fn long_frames_do_not_run_the_hold_out() {
 }
 
 #[test]
-fn the_hold_ends_at_its_limit_and_the_city_opens_whole() {
-    let scratch = Scratch::new("city-first-picture-cap");
+fn a_slow_first_picture_waits_for_the_last_shader() {
+    let scratch = Scratch::new("city-first-picture-slow");
     let mut app = landed_city(&scratch);
     hold_the_first_picture(&mut app, true);
     run(&mut app, QUIET_FRAMES);
     assert_holding(&mut app);
-    // What the holder draws never finishes compiling.
     app.world().resource::<PipelineBacklog>().publish(1);
-
-    run_watched(&mut app, frames_in(HOLD_LIMIT_S) - QUIET_FRAMES - 5);
+    hold_the_first_picture(&mut app, false);
+    run_watched(&mut app, frames_in(65.0));
     assert_holding(&mut app);
-
-    run_watched(&mut app, 2 * QUIET_FRAMES);
-    assert!(
-        matches!(city(&app).phase, Phase::Shown),
-        "it gave up waiting"
-    );
-    assert_eq!(placed(&mut app).len(), PARTS.len(), "and opened whole");
-    run_watched(&mut app, QUIET_FRAMES);
-    assert!(
-        matches!(city(&app).phase, Phase::Shown),
-        "a cover that has not lifted yet does not hold it again"
-    );
-}
-
-#[test]
-fn the_citys_own_limit_opens_a_held_city_instead_of_failing_it() {
-    let scratch = Scratch::new("city-first-picture-limit");
-    let mut app = landed_city(&scratch);
-    hold_the_first_picture(&mut app, true);
-    run(&mut app, QUIET_FRAMES);
-    app.world_mut().resource_mut::<NewCity>().counted_waited_s = WAIT_LIMIT_S - 0.05;
-
+    app.world().resource::<PipelineBacklog>().publish(0);
     app.update();
-
-    assert!(
-        matches!(city(&app).phase, Phase::Shown),
-        "{:?}",
-        city(&app).failure
-    );
+    assert!(matches!(city(&app).phase, Phase::Shown));
+    assert_eq!(placed(&mut app).len(), PARTS.len());
 }
 
 #[test]
@@ -2330,7 +2223,7 @@ fn a_part_lost_while_the_city_is_held_still_fails_it() {
 #[test]
 fn a_held_city_keeps_its_flowing_water() {
     let mut city = NewCity::new(Err(CityProblem::NoDataFolder));
-    city.phase = Phase::Holding(0.0);
+    city.phase = Phase::Holding;
     assert!(city.flow_scene().is_some());
 }
 
@@ -2340,7 +2233,7 @@ fn what_the_city_carries_is_prepared_once_drawn_and_sampled_once_its_own_picture
     let cases = [
         (Phase::Streaming, false, false),
         (Phase::Warming(WarmUp::default()), true, false),
-        (Phase::Holding(0.0), true, true),
+        (Phase::Holding, true, true),
         (Phase::Shown, true, true),
         (Phase::Failed, false, false),
     ];

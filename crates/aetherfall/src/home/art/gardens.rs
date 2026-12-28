@@ -1,8 +1,8 @@
 //! The owner's vegetation in Home (veg-01): the planting study's gardens, drawn as instanced plants
 //! with the study's wind.
 //!
-//! - **Ultra by default** (owner, 22/12/2026). The Settings row "Gardens" (`game.gardens`) is Off,
-//!   Low, High or Ultra, and a stored value wins over the default. With Off nothing of the release
+//! - **Default by graphics budget.** The Settings row "Gardens" (`game.gardens`) is Off,
+//!   Low, High or Ultra. A stored value wins over the default. With Off nothing of the release
 //!   is read, loaded or spawned (only the plants' shader is held), and turning it Off lets go of
 //!   the species already loaded.
 //!   Low draws the distance meshes alone, culled nearer and without wind; High draws the detail
@@ -16,7 +16,7 @@
 //!   Ultra exactly as at High.
 //! - **A bad close file** refuses nothing, and Low and High never read one. It may have no line
 //!   (`layout.rs`), be missing or differ from it, not load or decode, or not be checked and loaded
-//!   `CLOSE_WAIT_LIMIT_S` after every other file (`swap.rs`). That species loses its close mesh
+//!   within a playtest deadline after every other file (`swap.rs`). That species loses its close mesh
 //!   (`GardenRelease::has_usable_close`) for the launch, but a late file is tried once more when
 //!   Ultra is chosen again, with the read still under way for it if there is one. A line names the
 //!   file and the reason,
@@ -48,8 +48,7 @@
 //! - **The far shapes** (`far.rs`), if the release has some: from its distance on, one simple mesh
 //!   stands for all plants of a small cell, at High and Ultra.
 //! - **Home's first picture** has them. They are planted and warmed while the city is made ready
-//!   under Home's loading cover, and the city waits for them (`FirstPictureHold`), at most for
-//!   `city::HOLD_LIMIT_S`. Past that the city opens whole and they swap in when they are ready.
+//!   under Home's loading cover. The city waits until they are planted or explicitly refused.
 //! - **A glow** in a species file (its emissive) is out by day, rises at dusk and is the file's own
 //!   by night, as the city's lamps do (`lamp_share` of `art/glow.rs`).
 //! - **The wind** (`wind.rs`) runs on the weather's clock, so Pause, Settings and Reduce Motion
@@ -125,10 +124,11 @@ use self::{
 use super::active_eyes::ActiveEyes;
 use crate::{
     AppState,
+    graphics::StartupGraphics,
     home::{
         TableLight,
         art::{
-            city::{self, CityRoot, FirstPictureHold},
+            city::{self, CityRoot, FirstPictureHold, LoadingStep},
             glow::lamp_share,
             sky::{HomeCameraRiding, SkyPrepasses, WeatherClock},
             water::ShaderWatch,
@@ -144,11 +144,7 @@ use crate::{
 
 /// The Settings row's key: `game.gardens` in the settings file.
 const GARDENS_SETTING: &str = "gardens";
-/// How long checking and loading the close files may keep the gardens waiting once every other file
-/// is in; leaving Ultra or Home starts it over. A frame counts at most 0.1 s of it. It is well
-/// under `city::HOLD_LIMIT_S`, at which Home's first picture stops waiting for the gardens, but does
-/// not promise them that picture: the other files and the samples' pipelines take their own time of
-/// that limit.
+/// An optional development deadline for the Ultra close meshes after every other file is in.
 const CLOSE_WAIT_LIMIT_S: f32 = 4.0;
 
 /// The Gardens row's choices.
@@ -180,8 +176,16 @@ impl GardenChoice {
     /// The row's order.
     const ALL: [Self; 4] = [Self::Off, Self::Low, Self::High, Self::Ultra];
 
-    /// The choice of a player whose settings name none.
+    /// Full quality where the close meshes and their maps fit.
     const DEFAULT: Self = Self::Ultra;
+
+    fn unchosen(graphics: StartupGraphics) -> Self {
+        match graphics {
+            StartupGraphics::Minimum => Self::Low,
+            StartupGraphics::Compact | StartupGraphics::Balanced => Self::High,
+            StartupGraphics::Full => Self::DEFAULT,
+        }
+    }
 
     /// The word the settings file stores for this choice.
     const fn word(self) -> &'static str {
@@ -194,9 +198,9 @@ impl GardenChoice {
     }
 
     /// The choice a stored `game.gardens` value names; a missing one is the default.
-    fn from_setting(value: Option<&str>) -> Result<Self, UnknownGardens> {
+    fn from_setting(value: Option<&str>, unchosen: Self) -> Result<Self, UnknownGardens> {
         let Some(value) = value else {
-            return Ok(Self::DEFAULT);
+            return Ok(unchosen);
         };
         Self::ALL
             .into_iter()
@@ -286,7 +290,7 @@ struct GardenState {
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct GardenSwap;
 
-pub(in crate::home) fn add(app: &mut App) {
+pub(in crate::home) fn add(app: &mut App, playtest: bool) {
     add_gardens_setting(app);
     leaf_shadows::add(app);
     if !app.world().contains_resource::<GardenFolder>() {
@@ -300,7 +304,7 @@ pub(in crate::home) fn add(app: &mut App) {
         app.init_asset::<GardenMaterial>();
     }
     add_wind_clock(app);
-    add_planting(app);
+    add_planting(app, playtest);
     house_plants::add(app);
     app.add_systems(
         Update,
@@ -346,7 +350,7 @@ fn folder_to_read() -> Result<PathBuf, GardenError> {
 
 /// The gardens' resources, and the systems that read the release, plant it, fit it into the city
 /// and take it away again, as `GardenRow` asks.
-fn add_planting(app: &mut App) {
+fn add_planting(app: &mut App, playtest: bool) {
     shadow_maps::add(app);
     ShaderWatch::<Plants>::add_to(app);
     app.insert_resource(GardenRow(GardenChoice::DEFAULT))
@@ -360,7 +364,11 @@ fn add_planting(app: &mut App) {
             close_line: None,
             told_close: false,
         })
-        .insert_resource(CloseWaitLimit(CLOSE_WAIT_LIMIT_S))
+        .insert_resource(CloseWaitLimit(if playtest {
+            CLOSE_WAIT_LIMIT_S
+        } else {
+            f32::INFINITY
+        }))
         .init_resource::<CloseLoad>()
         .init_resource::<GardenSpecies>()
         .init_resource::<FarGreen>()
@@ -465,7 +473,7 @@ fn add_planting(app: &mut App) {
 
 /// Registers the Game tab's Gardens row in its place.
 fn add_gardens_setting(app: &mut App) {
-    app.add_systems(
+    app.init_resource::<StartupGraphics>().add_systems(
         Startup,
         register_gardens_setting
             .in_set(GameTabRow::Gardens)
@@ -474,13 +482,17 @@ fn add_gardens_setting(app: &mut App) {
     );
 }
 
-fn register_gardens_setting(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
-    rows.register_game_row(gardens_row(&text))
+fn register_gardens_setting(
+    text: Res<HomeText>,
+    graphics: Res<StartupGraphics>,
+    mut rows: ResMut<GameRows>,
+) {
+    rows.register_game_row(gardens_row(&text, GardenChoice::unchosen(*graphics)))
         .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
 }
 
-/// The Game tab's "Gardens" row: Off, Low, High and Ultra, with `GardenChoice::DEFAULT` marked.
-fn gardens_row(text: &HomeText) -> GameRow {
+/// Mark the same default the renderer will use when the player has made no choice.
+fn gardens_row(text: &HomeText, unchosen: GardenChoice) -> GameRow {
     let choice = |value: &str| GameChoice {
         value: value.to_owned(),
         label: text.line(&format!("gardens.quality.{value}")).to_owned(),
@@ -492,20 +504,22 @@ fn gardens_row(text: &HomeText) -> GameRow {
             .map(GardenChoice::word)
             .map(choice)
             .to_vec(),
-        default: GardenChoice::DEFAULT.word().to_owned(),
+        default: unchosen.word().to_owned(),
     }
 }
 
 /// Reads the Gardens row; an unknown value is the default, and is reported once.
 fn read_the_gardens_row(
     settings: Option<Res<Settings>>,
+    graphics: Res<StartupGraphics>,
     mut state: ResMut<GardenState>,
     mut row: ResMut<GardenRow>,
 ) {
     let value = settings
         .as_deref()
         .and_then(|settings| settings.game_value(GARDENS_SETTING));
-    let named = GardenChoice::from_setting(value);
+    let unchosen = GardenChoice::unchosen(*graphics);
+    let named = GardenChoice::from_setting(value, unchosen);
     let quality_stored = value.is_some() && named.is_ok();
     if state.quality_stored != quality_stored {
         state.quality_stored = quality_stored;
@@ -513,12 +527,9 @@ fn read_the_gardens_row(
     let choice = named.unwrap_or_else(|unknown| {
         if !state.warned_unknown {
             state.warned_unknown = true;
-            warn!(
-                "Home gardens: {unknown}; Gardens falls back to {:?}",
-                GardenChoice::DEFAULT
-            );
+            warn!("Home gardens: {unknown}; Gardens falls back to {unchosen:?}");
         }
-        GardenChoice::DEFAULT
+        unchosen
     });
     row.set_if_neq(GardenRow(choice));
 }
@@ -534,6 +545,40 @@ fn ultra_chosen(row: Res<GardenRow>) -> bool {
 /// The gardens are wanted and nothing has refused them.
 fn gardens_standing(row: Res<GardenRow>, state: Res<GardenState>) -> bool {
     row.0 != GardenChoice::Off && !matches!(state.release, ReleaseCheck::Refused(_))
+}
+
+/// Read the same files and shader samples that the first picture is waiting for.
+/// The splash also runs in headless tests without the gardens plugin.
+#[derive(SystemParam)]
+pub(crate) struct GardenLoading<'w, 's> {
+    state: Option<Res<'w, GardenState>>,
+    row: Option<Res<'w, GardenRow>>,
+    species: Option<Res<'w, GardenSpecies>>,
+    samples: Query<'w, 's, (), With<PipelineSample>>,
+    shaders: city::CityShaders<'w>,
+}
+
+impl GardenLoading<'_, '_> {
+    pub(crate) fn step(&self) -> LoadingStep {
+        if self.state.as_ref().is_some_and(|s| {
+            matches!(
+                s.release,
+                ReleaseCheck::NotAsked | ReleaseCheck::Checking(_)
+            )
+        }) {
+            return LoadingStep::CheckingGardens;
+        }
+        if !self.samples.is_empty() {
+            return LoadingStep::GardenShaders(self.shaders.pending());
+        }
+        if let (Some(row), Some(species)) = (&self.row, &self.species) {
+            let (done, total) = species.surface_progress(row.0);
+            if done < total {
+                return LoadingStep::PlantSurfaces(done, total);
+            }
+        }
+        LoadingStep::Gardens
+    }
 }
 
 /// Holds the city back from Home's first picture while wanted gardens have yet to stand in it.
