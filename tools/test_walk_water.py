@@ -8,7 +8,8 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from walk_water import DEEP, RIM_OVER_WATER, Square, WaterRim, shoreline
+from bake_walk_solid import BakeError
+from walk_water import BODY_HEIGHT, DEEP, RIM_OVER_WATER, Square, WaterRim, shoreline
 
 PLAN = Square(0, 0, 64, 64)
 
@@ -33,11 +34,12 @@ BED = slab(0, 40, 0, 20, 2)
 
 
 class Rim(unittest.TestCase):
-    def test_on_a_beach_it_stands_where_the_water_is_ten_centimetres_deep(self):
+    def test_on_a_beach_it_stands_within_half_a_unit_of_the_ten_centimetre_line(self):
         faces = rim(WATER, slab(0, 40, 0, 20, 7, 3))
         inland = faces[(faces[:, :, 2].min(1) > 2) & (faces[:, :, 2].max(1) < 18) & (faces[:, :, 0].max(1) < 38)]
         self.assertTrue(len(inland))
-        np.testing.assert_allclose(inland[:, :, 0], 20 + DEEP * 10, atol=0.01)
+        self.assertGreaterEqual(inland[:, :, 0].min(), 20 + DEEP * 10 - 0.01)
+        self.assertLessEqual(inland[:, :, 0].max(), 20 + DEEP * 10 + 0.5)
 
     def test_it_reaches_from_under_the_water_to_a_metre_and_a_half_over_it(self):
         heights = rim(WATER, BED)[:, :, 1]
@@ -52,24 +54,31 @@ class Rim(unittest.TestCase):
         np.testing.assert_array_equal(rim(WATER, BED), rim(WATER, BED, slab(10, 20, 0, 20, 12)))
 
     def test_it_never_stands_on_a_low_deck(self):
-        for shift, top in product(np.linspace(0, 0.5, 11), (5.2, 6.5, 9)):
+        for shift, top, bed in product(np.linspace(0, 0.5, 11), (5, 5.2, 6.5, 9), (2, 4.3)):
             west, east = 10 + shift, 13 + shift
-            faces = rim(WATER, BED, slab(west, east, -2, 22, top)).astype(float)
+            faces = rim(WATER, slab(0, 40, 0, 20, bed), slab(west, east, -2, 22, top)).astype(float)
             middle = faces[(faces[:, :, 2].min(1) > 1) & (faces[:, :, 2].max(1) < 19)]
             on_deck = (middle[:, :, 0] > west + 0.001) & (middle[:, :, 0] < east - 0.001)
             self.assertTrue(len(middle))
             self.assertFalse(on_deck.any(), f"deck from {west} at {top}")
 
+    def test_what_a_body_can_wade_below_does_not_make_the_water_dry(self):
+        np.testing.assert_array_equal(rim(WATER, BED), rim(WATER, BED, slab(10, 13, 0, 20, 5 + BODY_HEIGHT - 0.1)))
+
     def test_ground_counts_only_in_its_own_square(self):
-        laid = WaterRim([WATER])
-        laid.lay_ground(BED, PLAN)
-        laid.lay_ground(slab(0, 40, 0, 20, 5), Square(100, 0, 64, 64))
-        np.testing.assert_array_equal(laid.faces(), rim(WATER, BED))
+        halves = WaterRim([WATER])
+        halves.lay_ground(slab(0, 40, 0, 20, 5), Square(0, 0, 20, 64))
+        halves.lay_ground(BED, Square(20, 0, 20, 64))
+        np.testing.assert_array_equal(halves.faces(), rim(WATER, slab(0, 20, 0, 20, 5), slab(20, 40, 0, 20, 2)))
+
+    def test_a_pool_over_another_is_refused(self):
+        with self.assertRaisesRegex(BakeError, "water over water"):
+            WaterRim([WATER, slab(5, 10, 5, 10, 20)])
 
     def test_the_line_is_closed_round_every_deep_place(self):
-        depth = np.random.default_rng(7).choice([-1.0, 1.0], (40, 40))
-        depth[[0, -1]] = depth[:, [0, -1]] = -1
-        ends = shoreline(depth).reshape(-1, 2).round(9)
+        is_deep = np.random.default_rng(7).choice([False, True], (40, 40))
+        is_deep[[0, -1]] = is_deep[:, [0, -1]] = False
+        ends = shoreline(is_deep).reshape(-1, 2).round(9)
         self.assertTrue((np.unique(ends, axis=0, return_counts=True)[1] == 2).all())
 
 

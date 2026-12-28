@@ -4,8 +4,9 @@
     python3 -B tools/bake_walk_tiles.py CITY OUT
 
 OUT is a new folder. It gets one file EAST_SOUTH.solid for each cell with anything solid in it, and
-cells.json with the city's register sum and each file's triangles, size and SHA-256. The same city gives the
-same bytes. Coordinates are east, up from the city root, south, 3 to a real metre.
+cells.json with the sums of the city's register and flowing water, and each file's triangles, size
+and SHA-256. The same city gives the same bytes. Coordinates are east, up from the city root, south,
+3 to a real metre. Only the registered parts are in it: no garden plant and no greenhouse.
 
 A cell holds every whole triangle that comes within a body's width of it, so that a body near its
 border meets the same walls from either side. Its file is a header (`HEADER`), its corners as three
@@ -26,12 +27,12 @@ import numpy as np
 
 from bake_walk_solid import BakeError, Box, Obstacles, part_faces, registered_parts
 from check_city_full_release import require
-from walk_water import UNITS_PER_M, Square, WaterRim, water_faces
+from walk_water import FLOW, UNITS_PER_M, Square, WaterRim, water_faces
 
 MAGIC = b"AFCELL01"
 # magic, register, cell east and south, corners, triangles, low corner, step
 HEADER = struct.Struct("<8s32s2i2I3f3f")
-CELL = 64
+CELL = 32
 BORDER = 2.0
 TOP = 65535
 COARSEST_STEP = 0.003 * UNITS_PER_M
@@ -140,24 +141,38 @@ def rim_of_the_water(city, heaps):
     return rim.faces()
 
 
+def flow_sum(city):
+    """The flowing water is not in the register."""
+    return hashlib.sha256((city / FLOW).read_bytes()).hexdigest()
+
+
 def bake(city, out):
-    out.mkdir(parents=True)
-    with tempfile.TemporaryDirectory(dir=out, prefix="heaps-") as folder:
-        heaps = Heaps(Path(folder))
-        digest = heap_up(city, heaps)
-        rim = rim_of_the_water(city, heaps)
-        if len(rim):
-            heaps.add(rim)
-        files = []
-        for cell in sorted(heaps.cells):
-            raw = packed(heaps.faces(cell), digest, cell)
-            if raw is None:
-                continue
-            name = "{}_{}.solid".format(*cell)
-            (out / name).write_bytes(raw)
-            files.append(dict(file=name, east=cell[0], south=cell[1], triangles=triangles_in(raw), bytes=len(raw),
-                              sha256=hashlib.sha256(raw).hexdigest()))
-    index = dict(format=MAGIC.decode(), register_sha256=digest.hex(), cell_units=CELL,
+    """`out` appears only when all of it is there."""
+    require(not out.exists(), f"{out} exists already")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out.parent, prefix=f"{out.name}-") as folder:
+        baked, plain = (Path(folder) / name for name in ("baked", "plain"))
+        baked.mkdir()
+        plain.mkdir()
+        index = bake_into(city, baked, Heaps(plain))
+        baked.rename(out)
+    return index
+
+
+def bake_into(city, out, heaps):
+    digest = heap_up(city, heaps)
+    rim = rim_of_the_water(city, heaps)
+    heaps.add(rim)
+    files = []
+    for cell in sorted(heaps.cells):
+        raw = packed(heaps.faces(cell), digest, cell)
+        if raw is None:
+            continue
+        name = "{}_{}.solid".format(*cell)
+        (out / name).write_bytes(raw)
+        files.append(dict(file=name, east=cell[0], south=cell[1], triangles=triangles_in(raw), bytes=len(raw),
+                          sha256=hashlib.sha256(raw).hexdigest()))
+    index = dict(format=MAGIC.decode(), register_sha256=digest.hex(), flow_sha256=flow_sum(city), cell_units=CELL,
                  border_units=BORDER, rim_triangles=len(rim), cells=files)
     (out / INDEX).write_text(json.dumps(index, indent=1) + "\n")
     return index

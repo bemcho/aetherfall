@@ -8,8 +8,9 @@ names, when the tiles belong to another city, when the body reaches a floor unde
 deeper than 10 real cm, or when it does not reach one of PLACES.
 
 The body stands on a floor of at most 45 degrees where there is room for it between a step's height
-and its own. It goes on to the next column of the grid where the floors differ by at most a step.
-The grid is one unit, a third of a real metre: a gap that is only just wide enough may be missed.
+and its own, both within 3 real cm. It goes on to the next column of the grid where the floors differ
+by at most a step. The grid is one unit, a third of a real metre: a gap narrower than about a real metre
+may be missed. So a place that is reached can be walked to; one that is not needs a look at the place.
 """
 
 import argparse
@@ -24,19 +25,19 @@ import numpy as np
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
-from bake_walk_tiles import BORDER, INDEX, unpacked
+from bake_walk_tiles import BORDER, INDEX, flow_sum, unpacked
 from check_city_full_release import MIB, RC_REGISTER, load, read, require
-from walk_water import BODY_HEIGHT, DEEP, PROBE, UNITS_PER_M, Square, surfaces, water_faces
+from walk_water import ALMOST_UPRIGHT, BODY_HEIGHT, DEEP, PROBE, UNITS_PER_M, Square, surfaces, water_faces
 
 CELL_LIMIT = 64 * MIB
 RADIUS = 0.30 * UNITS_PER_M
 STEP = 0.35 * UNITS_PER_M
 STEEPEST = np.cos(np.radians(45))
-# Water that hangs higher over a floor than this has a floor of its own between them.
-WATER_ABOVE = 12.0
+# More than any height in the city, to put a column and a height into one number.
+TALLEST = 10_000.0
 # The body's room is looked up in small boxes of this size in plan and in height. Every surface is
-# walked over in steps that miss no box.
-PLAN, UP, SAMPLE = 0.5, 0.25, 0.4
+# walked over in smaller steps than a body is wide and has room, its edges and corners too.
+PLAN, UP, SAMPLE = 0.25, 0.1, 0.4
 POINTS_AT_ONCE = 2_000_000
 START = (3.0, 36.0, 100.0)
 # Places that a walker must reach: east, up, south.
@@ -59,10 +60,11 @@ PLACES = {
 
 
 class Floors(NamedTuple):
-    """Places to stand: the grid's column east and south, and the height."""
+    """Places to stand: the grid's column east and south, the height, and how deep under water."""
     east: np.ndarray
     south: np.ndarray
     up: np.ndarray
+    depth: np.ndarray
 
     def where(self, chosen):
         return Floors(*(line[chosen] for line in self))
@@ -103,7 +105,7 @@ def room_for_a_body(faces, floors, square):
         at = np.floor((points - corner) / (PLAN, UP, PLAN)).astype(int)
         at = at[((at >= 0) & (at < (wide, tall, deep))).all(1)]
         taken[at[:, 0], at[:, 2], at[:, 1]] = True
-    below = np.concatenate([np.zeros((wide, deep, 1), np.int32), np.cumsum(taken, 2, dtype=np.int32)], 2)
+    below = np.concatenate([np.zeros((wide, deep, 1), np.uint16), np.cumsum(taken, 2, dtype=np.uint16)], 2)
     column_east = ((floors.east + PROBE - corner[0]) / PLAN).astype(int)
     column_south = ((floors.south + PROBE - corner[2]) / PLAN).astype(int)
     knee = np.ceil((floors.up + STEP - corner[1]) / UP).astype(int)
@@ -118,9 +120,40 @@ def room_for_a_body(faces, floors, square):
     return free
 
 
-def standing_places(faces, square):
-    floors = without_covered(Floors(*surfaces(faces, square, STEEPEST)))
-    return floors.where(room_for_a_body(faces, floors, square)) if len(floors.up) else floors
+def standing_places(faces, square, water):
+    east, south, up = surfaces(faces, square, STEEPEST)
+    floors = without_covered(Floors(east, south, up, np.zeros(len(up))))
+    if not len(floors.up):
+        return floors
+    floors = floors._replace(depth=depth_under_water(floors, faces, water, square))
+    return floors.where(room_for_a_body(faces, floors, square))
+
+
+def depth_under_water(floors, faces, water, square):
+    """Water covers the floor that it lies on, with nothing solid more than a step over the floor between."""
+    def in_one_number(east, south, up):
+        return ((east - square.west) * square.deep + south - square.north) * TALLEST + up + TALLEST / 2
+
+    depth = np.zeros(len(floors.up))
+    standing = in_one_number(floors.east, floors.south, floors.up)
+    solid = np.sort(in_one_number(*surfaces(faces, square, ALMOST_UPRIGHT)))
+    for sheet in water:
+        surface = in_one_number(*surfaces(sheet, square, ALMOST_UPRIGHT))
+        floor = np.searchsorted(standing, surface, "right") - 1
+        own = (floor >= 0) & (standing[floor] // TALLEST == surface // TALLEST)
+        floor, surface = floor[own], surface[own]
+        bed = solid[np.searchsorted(solid, surface, "right") - 1]
+        covers = bed - standing[floor] <= STEP
+        np.maximum.at(depth, floor[covers], (surface - standing[floor])[covers])
+    return depth
+
+
+def near(sheets, square):
+    """The parts of the water that can lie over the square."""
+    low, high = (square.west, square.north), (square.west + square.wide, square.north + square.deep)
+    for faces in sheets:
+        plan = faces[:, :, [0, 2]]
+        yield faces[((plan.max(1) >= low) & (plan.min(1) <= high)).all(1)]
 
 
 def reached_from(floors, start):
@@ -140,28 +173,9 @@ def reached_from(floors, start):
     here, there = np.concatenate(pairs, 1)
     graph = coo_matrix((np.ones(len(here), bool), (here, there)), (len(column),) * 2)
     piece = connected_components(graph, directed=False)[1]
-    away = np.linalg.norm(np.stack(floors, 1) + (0.5, 0.5, 0) - np.array(start)[[0, 2, 1]], axis=1)
+    away = np.linalg.norm(np.stack(floors[:3], 1) + (0.5, 0.5, 0) - np.array(start)[[0, 2, 1]], axis=1)
     require(away.min() <= 2 * STEP, "no floor at the start")
     return floors.where(piece == piece[np.argmin(away)])
-
-
-def under_water(floors, water):
-    """How deep each floor lies under water; `floors` are in order."""
-    depth = np.zeros(len(floors.up))
-    west, north = floors.east.min(), floors.south.min()
-    long = int(np.ptp(floors.south)) + 1
-    square = Square(int(west), int(north), int(np.ptp(floors.east)) + 1, long)
-    column = (floors.east - west) * long + floors.south - north
-    for faces in water:
-        east, south, up = surfaces(faces, square, STEEPEST)
-        wanted = (east - west) * long + south - north
-        first, last = (np.searchsorted(column, wanted, side) for side in ("left", "right"))
-        for level in range(int((last - first).max(initial=0))):
-            wet = np.flatnonzero(first + level < last)
-            at = first[wet] + level
-            over = up[wet] - floors.up[at]
-            np.maximum.at(depth, at, np.where(over < WATER_ABOVE, over, 0))
-    return depth
 
 
 def is_reached(floors, place):
@@ -174,7 +188,10 @@ def read_tiles(city, folder):
     """Each cell's triangles and its square, every file checked against cells.json."""
     index = json.loads(load(folder / INDEX))
     digest = hashlib.sha256(load(city / RC_REGISTER)).digest()
-    require(index["register_sha256"] == digest.hex(), "the tiles belong to another city")
+    require(index["register_sha256"] == digest.hex() and index["flow_sha256"] == flow_sum(city),
+            "the tiles belong to another city")
+    require({path.name for path in folder.glob("*.solid")} == {cell["file"] for cell in index["cells"]},
+            "files that cells.json does not name, or names without a file")
     size = index["cell_units"]
     for cell in index["cells"]:
         raw = read(folder / cell["file"], cell["sha256"], cell["bytes"], CELL_LIMIT)
@@ -184,9 +201,10 @@ def read_tiles(city, folder):
 
 def check(city, folder, start=START, places=PLACES):
     """What is wrong, line by line, and the floors that the body reaches."""
-    found = [standing_places(faces, square) for faces, square in read_tiles(city, folder)]
+    water = list(water_faces(city))
+    found = [standing_places(faces, square, near(water, square)) for faces, square in read_tiles(city, folder)]
     reached = reached_from(Floors(*map(np.concatenate, zip(*found))), start)
-    depth = under_water(reached, water_faces(city))
+    depth = reached.depth
     faults = [f"not reached: {name}" for name, place in places.items() if not is_reached(reached, place)]
     if (depth > DEEP).any():
         worst = np.argmax(depth)

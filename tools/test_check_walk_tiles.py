@@ -16,6 +16,7 @@ import bake_walk_tiles as baker
 import check_walk_tiles as checker
 from test_bake_walk_tiles import STONE, WATER, build_city
 from test_walk_water import slab
+from walk_water import Square
 
 START = (5.5, 0, 30.5)
 GROUND = slab(0, 50, 0, 60, 0)
@@ -58,8 +59,12 @@ class Reach(unittest.TestCase):
         self.assertEqual(self.faults(GROUND, barrier(20.3, 0, 9)), ["not reached: there"])
         self.assertEqual(self.faults(GROUND, barrier(20.3, 0, 9, 0, 27), barrier(20.3, 0, 9, 31, 60)), [])
 
+    def test_a_wall_just_over_a_step_stops_the_body(self):
+        self.assertEqual(self.faults(GROUND, barrier(20.3, 0, 1.2)), ["not reached: there"])
+
     def test_a_low_ceiling_stops_and_a_high_one_does_not(self):
-        self.assertEqual(self.faults(GROUND, slab(18, 22, 0, 60, 4)), ["not reached: there"])
+        for height in (4, 5.1):
+            self.assertEqual(self.faults(GROUND, slab(18, 22, 0, 60, height)), ["not reached: there"])
         self.assertEqual(self.faults(GROUND, slab(18, 22, 0, 60, 6)), [])
 
     def test_the_border_of_two_cells_is_crossed_and_a_wall_just_behind_it_is_seen(self):
@@ -81,6 +86,20 @@ class Reach(unittest.TestCase):
             faults = self.faults(slab(0, 50, 0, 60, 0, -4), place=(10.5, -0.84, 30.5), water=[slab(20, 50, 0, 60, 0)])
         self.assertEqual(len(faults), 1)
         self.assertIn("under water", faults[0])
+
+    def test_water_covers_the_floor_it_lies_on_and_no_floor_below_that(self):
+        square = Square(0, 0, 32, 32)
+        ground, trough = slab(0, 32, 0, 32, 0), slab(0, 32, 0, 32, 7)
+        both = np.concatenate([ground, trough])
+        for solid, height, depth in ((ground, 13, 13), (both, 7.2, 0.2), (ground, 0.5, 0.5)):
+            floors = checker.standing_places(solid.astype(float), square, [slab(0, 32, 0, 32, height).astype(float)])
+            self.assertAlmostEqual(floors.depth.max(), depth, places=5)
+            self.assertAlmostEqual(floors.depth[floors.up == 0].max(), depth if len(solid) == 2 else 0, places=5)
+
+    def test_a_file_that_is_not_named_is_refused(self):
+        self.bake(GROUND)
+        (self.tiles / "9_9.solid").write_bytes(b"left over")
+        self.assertIn("does not name", self.refusal())
 
     def test_a_changed_file_and_another_city_are_refused(self):
         self.bake(GROUND)

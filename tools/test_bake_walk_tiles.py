@@ -17,13 +17,15 @@ import bake_walk_tiles as baker
 from test_walk_water import slab
 
 STONE, WATER = "Houses | Stone", "Pond | Still water"
+NO_FLOW = np.zeros((1, 3, 3), "<f4")
 
 
 def model(faces, material):
     points = np.asarray(faces, "<f4").reshape(-1, 3)
     binary = points.tobytes()
+    primitive = dict(attributes=dict(POSITION=0)) | (dict(material=0) if material else {})
     doc = dict(scene=0, scenes=[dict(nodes=[0])], nodes=[dict(mesh=0)], materials=[dict(name=material)],
-               meshes=[dict(primitives=[dict(attributes=dict(POSITION=0), material=0)])],
+               meshes=[dict(primitives=[primitive])],
                buffers=[dict(byteLength=len(binary))], bufferViews=[dict(buffer=0, byteLength=len(binary))],
                accessors=[dict(bufferView=0, count=len(points), componentType=5126, type="VEC3")])
     text = json.dumps(doc).encode()
@@ -32,7 +34,7 @@ def model(faces, material):
             + struct.pack("<I4s", len(binary), b"BIN\0") + binary)
 
 
-def build_city(root, *parts, flow=None):
+def build_city(root, *parts, flow=NO_FLOW, flow_material=None):
     """A city of (material, faces) parts, and `flow` as its flowing water."""
     city = root / "city"
     folders = {name: city / name for name in ("release-2c4e6706", "threshold", "modules/detail", "water")}
@@ -45,8 +47,7 @@ def build_city(root, *parts, flow=None):
         entries.append(dict(id=name, translation=[0, 0, 0],
                             detail=dict(file=f"../modules/detail/{name}.glb", bytes=len(raw),
                                         sha256=hashlib.sha256(raw).hexdigest())))
-    if flow is not None:
-        (folders["water"] / "flow.glb").write_bytes(model(flow, WATER))
+    (folders["water"] / "flow.glb").write_bytes(model(flow, flow_material))
     for file in (folders["threshold"] / "placement.json", folders["release-2c4e6706"] / "parts.json"):
         file.write_text(json.dumps(dict(parts=entries)))
     return city
@@ -78,14 +79,14 @@ class Tiles(unittest.TestCase):
         return faces
 
     def test_a_cell_gives_back_its_triangles(self):
-        faces = np.concatenate([slab(3, 40, 5, 50, 1.25, 7), wall(20, 20, 1, 9)])
-        own = self.cell(self.bake((STONE, faces)), 0, 0)
+        faces = np.concatenate([slab(-29, -3, -27, -5, 1.25, 7), wall(-20, -20, 1, 9)])
+        own = self.cell(self.bake((STONE, faces)), -1, -1)
         key = lambda triangles: sorted(sorted(map(tuple, t)) for t in triangles.astype(float).round(2).tolist())
         self.assertEqual(key(own), key(faces))
 
     def test_a_wall_beside_the_border_stands_in_both_cells(self):
-        near, far = 64 + baker.BORDER - 0.1, 64 + baker.BORDER + 0.1
-        index = self.bake((STONE, slab(10, 60, 10, 60, 0)), (STONE, wall(near, 30, 0, 6)), (STONE, wall(far, 40, 0, 6)))
+        near, far = baker.CELL + baker.BORDER - 0.1, baker.CELL + baker.BORDER + 0.1
+        index = self.bake((STONE, slab(10, 28, 10, 28, 0)), (STONE, wall(near, 20, 0, 6)), (STONE, wall(far, 24, 0, 6)))
         east_ends = self.cell(index, 0, 0)[:, :, 0].max(1)
         self.assertEqual((abs(east_ends - near) < 0.01).sum(), 2)
         self.assertEqual((abs(east_ends - far) < 0.01).sum(), 0)
@@ -98,6 +99,8 @@ class Tiles(unittest.TestCase):
         first, second = ({path.name: path.read_bytes() for path in (self.root / name).iterdir()}
                          for name in ("first", "second"))
         self.assertGreater(len(first), 4)
+        cells = [(cell["east"], cell["south"]) for cell in json.loads(first[baker.INDEX])["cells"]]
+        self.assertEqual(cells, sorted(cells))
         self.assertEqual(first, second)
 
     def test_still_and_flowing_water_have_a_rim_and_are_not_solid_themselves(self):
@@ -105,9 +108,25 @@ class Tiles(unittest.TestCase):
         still = self.bake((STONE, bed), (WATER, water))
         self.assertGreater(still["rim_triangles"], 0)
         self.assertEqual(len(self.cell(still, 0, 0)), len(bed) + still["rim_triangles"])
-        with tempfile.TemporaryDirectory() as folder:
-            flowing = baker.bake(build_city(Path(folder), (STONE, bed), flow=water), Path(folder) / "tiles")
-        self.assertEqual(flowing["rim_triangles"], still["rim_triangles"])
+        for name in (None, "Foam"):
+            with tempfile.TemporaryDirectory() as folder:
+                city = build_city(Path(folder), (STONE, bed), flow=water, flow_material=name)
+                flowing = baker.bake(city, Path(folder) / "tiles")
+            self.assertEqual(flowing["rim_triangles"], still["rim_triangles"])
+
+    def test_water_that_cannot_be_told_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "without a material"):
+            self.bake((None, slab(0, 30, 0, 30, 0)))
+
+    def test_a_city_without_its_flowing_water_is_refused(self):
+        city = build_city(self.root, (STONE, slab(0, 30, 0, 30, 0)))
+        (city / "water/flow.glb").unlink()
+        with self.assertRaises(OSError):
+            baker.bake(city, self.root / "tiles")
+
+    def test_a_cell_too_large_for_sixteen_bits_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "real mm"):
+            self.bake((STONE, slab(0, 1000, 0, 30, 0)))
 
     def test_more_corners_than_sixteen_bits_count(self):
         strips = np.concatenate([slab(0.1 * i, 0.1 * i + 0.05, 0.1 * j, 0.1 * j + 0.05, 0)
@@ -118,7 +137,8 @@ class Tiles(unittest.TestCase):
         index = self.bake((STONE, slab(0, 30, 0, 30, 0)))
         raw, digest = (self.out / "0_0.solid").read_bytes(), bytes.fromhex(index["register_sha256"])
         for damaged, register, cell in ((raw[:-1], digest, (0, 0)), (raw[:20], digest, (0, 0)),
-                                        (raw, bytes(32), (0, 0)), (raw, digest, (0, 1)), (raw[:-2] + b"\xff\xff", digest, (0, 0))):
+                                        (raw, bytes(32), (0, 0)), (raw, digest, (0, 1)),
+                                        (raw[:-2] + b"\xff\xff", digest, (0, 0))):
             with self.assertRaises(ValueError):
                 baker.unpacked(damaged, register, cell)
 
@@ -129,7 +149,7 @@ class Tiles(unittest.TestCase):
         with redirect_stderr(said), redirect_stdout(StringIO()):
             self.assertEqual(baker.main([str(city), str(self.root / "tiles")]), 1)
         self.assertIn("part-0", said.getvalue())
-        self.assertFalse((self.root / "tiles" / baker.INDEX).exists())
+        self.assertEqual([path.name for path in self.root.iterdir()], ["city"], "nothing half done is left")
 
 
 if __name__ == "__main__":

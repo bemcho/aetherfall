@@ -2,7 +2,9 @@
 
 Coordinates are the city's: east, up, south, 3 to a real metre. Water is as deep as it lies over
 the ground below it. Ground that rises over the water counts as dry, and so does all that hangs over
-it lower than a body is tall: a low deck, a rail. The rim goes round such a piece and never across it.
+it too low for a body to wade below: a low deck, a rail. The rim goes round such a piece and never
+across it. It stands at most half a unit on the deep side of the true line: less than a body's radius,
+so no body's middle comes into deep water.
 """
 
 import hashlib
@@ -10,7 +12,9 @@ from typing import NamedTuple
 
 import numpy as np
 
-from bake_walk_solid import Box, part_faces, registered_parts
+from bake_walk_solid import BakeError, Box, part_faces, registered_parts
+from check_city_buildings import read_detail
+from check_city_full_release import glb_chunks
 from check_garden_layout import turning_nodes
 
 UNITS_PER_M = 3.0
@@ -18,12 +22,14 @@ BODY_HEIGHT = 1.74 * UNITS_PER_M
 DEEP = 0.10 * UNITS_PER_M
 RIM_OVER_WATER = 1.5 * UNITS_PER_M
 RIM_UNDER_WATER = 1.0
-# The rim is drawn through a grid of half a unit. On a slope it stands where the water is DEEP. Where
-# the depth jumps by more than JUMP, at a deck or a quay, it keeps to the deep point.
+# A body can wade below what hangs higher than this over the water.
+WADING_ROOM = BODY_HEIGHT - DEEP
+# The rim is drawn through a grid of half a unit, close beside its deep points.
 FINE = 2
-JUMP = 0.8
 BESIDE_THE_DEEP_POINT = 0.002
-FAR = 100.0
+# Level waters of one column that differ by more than this are two waters.
+ONE_WATER = 1.0
+LEVEL = 0.9
 # Where in its square a column of the grid is looked at. The city's edges lie on round numbers, and a
 # column on such an edge can fall between two pieces that touch.
 PROBE = 0.5137
@@ -53,19 +59,34 @@ class Water:
         return "water" in name.split(".", 1)[0].rsplit(" | ", 1)[-1].lower()
 
 
+class Everything:
+    """All of a file: the flowing water's has no names."""
+
+    def node(self, _name):
+        return True
+
+    def material(self, _name):
+        return True
+
+
 def water_faces(city):
     """The still water of the registered parts and the flowing water, which stands beside them."""
-    parts = list(registered_parts(city)[1])
-    flow = city / FLOW
-    if flow.exists():
-        raw = flow.read_bytes()
-        parts.append(dict(id="flow", translation=[0, 0, 0],
-                          detail=dict(file=f"../{FLOW}", bytes=len(raw),
-                                      sha256=hashlib.sha256(raw).hexdigest())))
     everywhere = Box(np.full(3, -np.inf), np.full(3, np.inf))
     water = Water()
-    for part in parts:
+    for part in registered_parts(city)[1]:
+        require_named_materials(city, part)
         yield from part_faces(city, part, water, everywhere)
+    raw = (city / FLOW).read_bytes()
+    flow = dict(id="flow", translation=[0, 0, 0],
+                detail=dict(file=f"../{FLOW}", bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest()))
+    yield from part_faces(city, flow, Everything(), everywhere)
+
+
+def require_named_materials(city, part):
+    """Water is known by its material's name alone, and `part_faces` lets through what has none."""
+    doc = glb_chunks(read_detail(city, part), part["id"])[0]
+    if any("material" not in primitive for mesh in doc.get("meshes", []) for primitive in mesh["primitives"]):
+        raise BakeError(f"{part['id']}: a piece without a material, water or not")
 
 
 def surfaces(faces, square, steepest):
@@ -96,11 +117,11 @@ def surfaces(faces, square, steepest):
     return east[inside], south[inside], height[inside]
 
 
-def fine_surfaces(faces, square):
+def fine_surfaces(faces, square, steepest):
     """The same over a grid of half a unit, some faces at a time."""
     fine = Square(*(FINE * line for line in square))
     for start in range(0, len(faces), AT_ONCE):
-        yield surfaces(faces[start:start + AT_ONCE] * (FINE, 1, FINE), fine, ALMOST_UPRIGHT)
+        yield surfaces(faces[start:start + AT_ONCE] * (FINE, 1, FINE), fine, steepest)
 
 
 class WaterRim:
@@ -118,8 +139,18 @@ class WaterRim:
         self.level = np.full((deep * FINE, wide * FINE), -np.inf)
         self.ground = np.full(self.level.shape, -np.inf)
         for faces in water:
-            for east, south, height in fine_surfaces(faces, self.square):
+            for east, south, height in fine_surfaces(faces, self.square, ALMOST_UPRIGHT):
                 np.maximum.at(self.level, self.at(east, south), height)
+        self.require_one_level(water)
+
+    def require_one_level(self, water):
+        """A column has one rim, so a pool over another one cannot be fenced. Only falling
+        water is steep, and it may hang over other water."""
+        for faces in water:
+            for east, south, height in fine_surfaces(faces, self.square, LEVEL):
+                lower = height < self.level[self.at(east, south)] - ONE_WATER
+                if lower.any():
+                    raise BakeError(f"water over water near ({east[lower][0] // FINE}, {south[lower][0] // FINE})")
 
     def at(self, east, south):
         return south - self.square.north * FINE, east - self.square.west * FINE
@@ -129,19 +160,19 @@ class WaterRim:
         own = self.square and overlap(self.square, square)
         if not own:
             return
-        for east, south, height in fine_surfaces(faces, own):
+        for east, south, height in fine_surfaces(faces, own, ALMOST_UPRIGHT):
             row, column = self.at(east, south)
-            low = height <= self.level[row, column] + BODY_HEIGHT
+            low = height <= self.level[row, column] + WADING_ROOM
             np.maximum.at(self.ground, (row[low], column[low]), height[low])
 
     def faces(self):
         if not self.square:
             return np.zeros((0, 3, 3), "<f4")
         wet = np.isfinite(self.level)
-        depth = np.full(self.level.shape, -FAR)
-        depth[wet] = np.clip(self.level[wet] - self.ground[wet], -FAR, FAR)
-        lines = shoreline(depth)
-        row, column = np.floor(lines[:, :2]).astype(int).T
+        is_deep = np.zeros(self.level.shape, bool)
+        is_deep[wet] = self.level[wet] - self.ground[wet] > DEEP
+        lines = shoreline(is_deep)
+        row, column = np.floor((lines[:, :2] + lines[:, 2:]) / 2).astype(int).T
         water = np.maximum.reduce([self.level[row + r, column + c] for r in (0, 1) for c in (0, 1)])
         ends = [np.stack([(lines[:, i + 1] + PROBE) / FINE + self.square.west, np.zeros(len(lines)),
                           (lines[:, i] + PROBE) / FINE + self.square.north], 1) for i in (0, 2)]
@@ -167,27 +198,21 @@ CROSSINGS = {1: [(3, 0)], 2: [(0, 1)], 3: [(3, 1)], 4: [(1, 2)], 5: [(3, 0), (1,
              13: [(1, 0)], 14: [(0, 3)]}
 
 
-def crossing(here, there):
-    """How far the line crosses from one point to the next; exactly one of the two is deep."""
-    beside = np.where(here > DEEP, BESIDE_THE_DEEP_POINT, 1 - BESIDE_THE_DEEP_POINT)
-    return np.where(np.abs(there - here) > JUMP, beside, (DEEP - here) / (there - here))
-
-
-def shoreline(depth):
+def shoreline(is_deep):
     """Segments (row, column, row, column) that part the deep points of a grid from the others."""
-    rows, columns = np.array(depth.shape) - 1
-    values = [depth[r:rows + r, c:columns + c] for r, c in CORNERS]
-    kind = sum((value > DEEP).astype(int) << i for i, value in enumerate(values))
+    rows, columns = np.array(is_deep.shape) - 1
+    deep = [is_deep[r:rows + r, c:columns + c] for r, c in CORNERS]
+    kind = sum(corner.astype(int) << i for i, corner in enumerate(deep))
     found = [np.zeros((0, 4))]
     for deep_corners, pairs in CROSSINGS.items():
-        row, column = np.nonzero(kind == deep_corners)
+        squares = np.argwhere(kind == deep_corners)
         for pair in pairs:
-            ends = []
-            for side in pair:
-                one, next_one = side, (side + 1) % 4
-                here, there = values[one][row, column], values[next_one][row, column]
-                share = crossing(here, there)
-                ends += [start + CORNERS[one][i] + share * (CORNERS[next_one][i] - CORNERS[one][i])
-                         for i, start in enumerate((row, column))]
-            found.append(np.stack(ends, 1))
+            found.append(np.concatenate([squares + crossing(side, deep_corners) for side in pair], 1))
     return np.concatenate(found)
+
+
+def crossing(side, deep_corners):
+    """Where the line crosses a side of a small square: beside the side's deep corner."""
+    ends = np.array([CORNERS[side], CORNERS[(side + 1) % 4]], float)
+    deep, dry = ends if deep_corners >> side & 1 else ends[::-1]
+    return deep + BESIDE_THE_DEEP_POINT * (dry - deep)
