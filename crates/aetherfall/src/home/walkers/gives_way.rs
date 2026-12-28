@@ -44,6 +44,11 @@ const OVER_M: f32 = 0.002;
 const OVERTAKES_BY_M_S: f32 = 1.0;
 /// Ground no foot may be set on counts as this crowded: far more than any body.
 const NO_GROUND_M: f32 = 100.0;
+/// Stepping into somebody of another party counts as this crowded and more: rather into the player.
+const INTO_A_STRANGER_M: f32 = 10.0;
+/// Who comes nearer than this to a stranger's body counts as stepping into them, for the looks
+/// ahead are a little rough. In real metres.
+const ROOM_TO_A_STRANGER_M: f32 = 0.05;
 /// A party in the way that walks can step aside itself, so it counts for less than one that stands.
 const WALKING_STRANGER_SHARE: f32 = 0.5;
 
@@ -72,6 +77,12 @@ pub(super) struct Player {
     pub at: Vec2,
     pub altitude_m: f32,
     pub goes_m_s: Vec2,
+}
+
+impl Player {
+    fn at_look(&self, look: usize) -> Vec2 {
+        self.at + self.goes_m_s * (look as f32 * LOOK_STEP_S)
+    }
 }
 
 /// What the parties look at.
@@ -150,20 +161,14 @@ impl GivesWay {
     pub fn bring_to(&mut self, clock_s: f32, around: Surroundings, player: Option<Player>) {
         let lasts_s = (clock_s - self.clock_s).max(0.0);
         self.clock_s = clock_s;
-        match player {
-            Some(player) => {
-                self.next_look_in_s -= lasts_s;
-                if self.next_look_in_s <= 0.0 {
-                    self.next_look_in_s = LOOKS_EVERY_S;
-                    self.look_ahead(around, player, clock_s);
-                }
-            }
-            None => {
-                self.next_look_in_s = 0.0;
-                for sidestep in self.sidesteps.values_mut() {
-                    sidestep.aim_m = 0.0;
-                }
-            }
+        if player.is_none() && self.sidesteps.is_empty() {
+            self.next_look_in_s = 0.0;
+            return;
+        }
+        self.next_look_in_s -= lasts_s;
+        if self.next_look_in_s <= 0.0 {
+            self.next_look_in_s = LOOKS_EVERY_S;
+            self.look_ahead(around, player, clock_s);
         }
         for (&walker, sidestep) in &mut self.sidesteps {
             let moment = around.streets.moment(WalkerId(walker), clock_s);
@@ -185,7 +190,7 @@ impl GivesWay {
         }
     }
 
-    fn look_ahead(&mut self, around: Surroundings, player: Player, clock_s: f32) {
+    fn look_ahead(&mut self, around: Surroundings, player: Option<Player>, clock_s: f32) {
         let mut look = LookAhead {
             around,
             player,
@@ -204,35 +209,55 @@ impl GivesWay {
         }
     }
 
-    /// The parties that somebody could meet at the player within the look ahead, and all that step
-    /// aside already.
-    fn parties_near(&self, around: Surroundings, player: Player, clock_s: f32) -> Vec<Nearby> {
+    /// All that step aside or could meet the player within the look ahead, with every party that
+    /// one of them could meet.
+    fn parties_near(
+        &self,
+        around: Surroundings,
+        player: Option<Player>,
+        clock_s: f32,
+    ) -> Vec<Nearby> {
         let Surroundings {
             streets, residents, ..
         } = around;
         let rules = &residents.gives_way;
-        let closing_m_s = residents.fastest_pace_m_s() + player.goes_m_s.length();
-        let near_m = closing_m_s * rules.looks_ahead_s + 2.0 * rules.most_m;
-        let mut parties: BTreeMap<usize, (bool, Vec<&Walker>)> = BTreeMap::new();
+        let pace_m_s = residents.fastest_pace_m_s();
+        let meets_within_m =
+            |other_m_s: f32| (pace_m_s + other_m_s) * rules.looks_ahead_s + 2.0 * rules.most_m;
+        let mut parties: BTreeMap<usize, Vec<(&Walker, Vec2)>> = BTreeMap::new();
         for walker in streets.walkers() {
             let at = Vec2::from(streets.moment(walker.id, clock_s).at);
-            let is_near =
-                at.distance(player.at) < near_m || self.sidesteps.contains_key(&walker.id.0);
-            let (counts, companions) = parties.entry(streets.party_of(walker.id)).or_default();
-            *counts |= is_near;
-            companions.push(walker);
+            let companions = parties.entry(streets.party_of(walker.id)).or_default();
+            companions.push((walker, at));
         }
+        let steps_aside_or_may = |&&(walker, at): &&(&Walker, Vec2)| {
+            self.sidesteps.contains_key(&walker.id.0)
+                || player.is_some_and(|player| {
+                    at.distance(player.at) < meets_within_m(player.goes_m_s.length())
+                })
+        };
+        let asked: Vec<Vec2> = parties
+            .values()
+            .flatten()
+            .filter(steps_aside_or_may)
+            .map(|&(_, at)| at)
+            .collect();
+        let near_m = meets_within_m(pace_m_s);
         parties
             .into_values()
-            .filter(|(is_near, _)| *is_near)
-            .map(|(_, walkers)| {
-                let companions = walkers.into_iter().map(|walker| {
-                    let now = self.sidesteps.get(&walker.id.0).copied();
-                    Companion::of(walker, now.unwrap_or_default(), around, player, clock_s)
-                });
-                Nearby {
-                    companions: companions.collect(),
-                }
+            .filter(|companions| {
+                companions
+                    .iter()
+                    .any(|(_, at)| asked.iter().any(|one| one.distance(*at) < near_m))
+            })
+            .map(|companions| Nearby {
+                companions: companions
+                    .into_iter()
+                    .map(|(walker, _)| {
+                        let now = self.sidesteps.get(&walker.id.0).copied();
+                        Companion::of(walker, now.unwrap_or_default(), around, player, clock_s)
+                    })
+                    .collect(),
             })
             .collect()
     }
@@ -256,7 +281,7 @@ impl Companion {
         walker: &Walker,
         now: Sidestep,
         around: Surroundings,
-        player: Player,
+        player: Option<Player>,
         clock_s: f32,
     ) -> Self {
         let Surroundings {
@@ -273,9 +298,11 @@ impl Companion {
             .iter()
             .map(|moment| walker_altitude_m(table, moment.at, || 0.0))
             .collect();
-        let is_on_their_storey = planned_altitudes_m[0]
-            .is_some_and(|altitude_m| (altitude_m - player.altitude_m).abs() < rules.storey_m);
-        let is_followed = is_left_behind(player, player.at, &planned[0], now.by, residents);
+        let heeds_the_player = player.is_some_and(|player| {
+            planned_altitudes_m[0]
+                .is_some_and(|altitude_m| (altitude_m - player.altitude_m).abs() < rules.storey_m)
+                && !is_left_behind(player, player.at, &planned[0], now.by, residents)
+        });
         Self {
             walker: walker.id.0,
             reach_m: walker.reach_m,
@@ -283,7 +310,7 @@ impl Companion {
             way: Way::of(now, &planned, residents),
             planned,
             planned_altitudes_m,
-            heeds_the_player: is_on_their_storey && !is_followed,
+            heeds_the_player,
         }
     }
 
@@ -373,10 +400,10 @@ impl Nearby {
         }
     }
 
-    /// Its companions from its left to its right, as they come up to the player.
-    fn left_to_right(&self, player: Vec2) -> Vec<usize> {
+    /// Its companions from its left to its right.
+    fn left_to_right(&self) -> Vec<usize> {
         let right = to_the_right(self.companions[0].planned[0].facing);
-        let right_m = |&seat: &usize| (self.companions[seat].way.places[0] - player).dot(right);
+        let right_m = |&seat: &usize| self.companions[seat].way.places[0].dot(right);
         let mut seats: Vec<usize> = (0..self.companions.len()).collect();
         seats.sort_by(|one, other| right_m(one).total_cmp(&right_m(other)));
         seats
@@ -386,7 +413,7 @@ impl Nearby {
 /// One look of all parties near the player.
 struct LookAhead<'a> {
     around: Surroundings<'a>,
-    player: Player,
+    player: Option<Player>,
     parties: Vec<Nearby>,
 }
 
@@ -433,7 +460,7 @@ impl LookAhead<'_> {
             rules.neighbour_m
         };
         let aim_m = |step: u16| most_m * f32::from(step) / f32::from(AIMS_A_SIDE);
-        let seats = party.left_to_right(self.player.at);
+        let seats = party.left_to_right();
         let crowded_m = |side: f32| -> Vec<Vec<f32>> {
             seats
                 .iter()
@@ -515,12 +542,17 @@ impl LookAhead<'_> {
         if way.is_as_planned && other.now.is_over() {
             return 0.0;
         }
-        let strangers_m = self.around.residents.body_room.strangers_m;
+        let residents = self.around.residents;
+        let strangers_m = residents.body_room.strangers_m;
         let needed_m = companion.reach_m + other.reach_m + strangers_m;
         if !way.may_meet(&other.way, needed_m) {
             return 0.0;
         }
         let crowded_m = (needed_m - way.least_distance_m(&other.way)).max(0.0);
+        let into_them_m = crowded_m - strangers_m + residents.metres(ROOM_TO_A_STRANGER_M);
+        if into_them_m > 0.0 {
+            return INTO_A_STRANGER_M + into_them_m;
+        }
         if walks(&other.planned[0]) {
             crowded_m * WALKING_STRANGER_SHARE
         } else {
@@ -535,28 +567,24 @@ impl LookAhead<'_> {
     }
 
     fn crowded_by_the_player_on_m(&self, companion: &Companion, way: &Way, room_m: f32) -> f32 {
-        if !companion.heeds_the_player {
+        let Some(player) = self.player.filter(|_| companion.heeds_the_player) else {
             return 0.0;
-        }
+        };
         let residents = self.around.residents;
         let kept_m = residents.metres(ROOM_TO_THE_PLAYER_M) + room_m;
         let needed_m = companion.reach_m + residents.gives_way.player_m + kept_m;
         let looks = way.places.windows(2).zip(&companion.planned).enumerate();
         looks
             .map(|(look, (leg, moment))| {
-                let from = self.player_at(look);
+                let from = player.at_look(look);
                 let sidestep = leg[0] - Vec2::from(moment.at);
-                if is_left_behind(self.player, from, moment, sidestep, residents) {
+                if is_left_behind(player, from, moment, sidestep, residents) {
                     return 0.0;
                 }
-                let to = self.player_at(look + 1);
+                let to = player.at_look(look + 1);
                 needed_m - off_path_m(&[(leg[0] - from).into(), (leg[1] - to).into()], [0.0; 2])
             })
             .fold(0.0, f32::max)
-    }
-
-    fn player_at(&self, look: usize) -> Vec2 {
-        self.player.at + self.player.goes_m_s * (look as f32 * LOOK_STEP_S)
     }
 
     /// Whether there is ground, as high as on the planned way, all along `way`.
