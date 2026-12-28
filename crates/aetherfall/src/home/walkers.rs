@@ -24,12 +24,14 @@ use super::{
     },
     driver::{HomeGame, HomeLook},
     layout::{Place, TableLayout},
+    on_foot::OnFoot,
 };
 use crate::{AppState, pause::pause_closed};
 
 pub(super) mod actors;
 pub mod clothes;
 pub mod figures;
+pub(super) mod gives_way;
 
 // Mounted here because the walkers run it.
 #[path = "life.rs"]
@@ -38,6 +40,7 @@ pub mod life;
 use actors::{HomeCamera, holds_some_of, picture_of};
 use clothes::{ClothesRules, CoatColour, Outfit};
 use figures::ResidentRules;
+use gives_way::{GivesWay, Player, Surroundings};
 use life::{
     Activity, Headcount, LifeState, Role, StreetLife, Walker, WalkerId, crew_member, crew_state,
 };
@@ -181,6 +184,7 @@ pub fn add_walkers(app: &mut App) {
     actors::install(app);
     app.init_resource::<CityScale>()
         .init_resource::<WalkClock>()
+        .init_resource::<GivesWay>()
         .insert_resource(ResidentRules::as_written())
         .insert_resource(ClothesRules::as_written())
         .add_systems(
@@ -195,7 +199,7 @@ pub fn add_walkers(app: &mut App) {
                     .run_if(settings_closed())
                     .run_if(not(resource_exists::<StillPeople>)),
                 (
-                    (choose_shown_parties, place_street_walkers).chain(),
+                    (choose_shown_parties, give_way_on_foot, place_street_walkers).chain(),
                     place_hall_walkers,
                 ),
             )
@@ -239,6 +243,7 @@ fn spawn_walkers(
     // Each visit starts its own walk clock, so it replays the same.
     commands.insert_resource(WalkClock::default());
     commands.insert_resource(ShownParties::default());
+    commands.insert_resource(GivesWay::default());
     let street_life = walking_ways(table, &residents.berth)
         .map_err(|error| format!("no ways to walk, nobody spawned: {error}"))
         .and_then(|ways| {
@@ -379,24 +384,56 @@ fn share_of_picture(camera: &Camera, eye: Vec3, feet: Vec3, height_m: f32) -> f3
     height_m * picture_heights_per_m_at_1_m / eye.distance(feet)
 }
 
+/// Brings the street life to this picture and lets it step aside for whoever is on foot.
+fn give_way_on_foot(
+    clock: Res<WalkClock>,
+    look: Res<HomeLook>,
+    residents: Res<ResidentRules>,
+    walk: Option<Res<OnFoot>>,
+    mut streets: ResMut<StreetLife>,
+    mut gives_way: ResMut<GivesWay>,
+    mut last_s: Local<f32>,
+) {
+    let clock_s = clock.0;
+    streets.advance(clock_s);
+    // A new visit starts the clock again.
+    let lasts_s = (clock_s - *last_s).max(0.0);
+    *last_s = clock_s;
+    let player = walk.map(|walk| {
+        let feet = walk.feet();
+        Player {
+            at: Vec2::new(feet.x, feet.z),
+            altitude_m: feet.y,
+            goes_m_s: walk.goes_m_s() * residents.metres(1.0),
+        }
+    });
+    let around = Surroundings {
+        table: &look.table,
+        streets: &streets,
+        residents: &residents,
+    };
+    gives_way.go_on(around, player, clock_s, lasts_s);
+}
+
 fn place_street_walkers(
     clock: Res<WalkClock>,
     look: Res<HomeLook>,
+    residents: Res<ResidentRules>,
+    gives_way: Res<GivesWay>,
     parties: Res<ShownParties>,
-    mut streets: ResMut<StreetLife>,
+    streets: Res<StreetLife>,
     mut walkers: Query<
         (&Walker, &mut LifeState, &mut Transform, &mut Visibility),
         With<StreetWalker>,
     >,
 ) {
     let table = &look.table;
-    streets.advance(clock.0);
+    let altitude_m = |at| walker_altitude_m(table, at, || STREET_TOP_M * streets.strip_rise(at));
     for (walker, mut state, mut transform, mut visibility) in &mut walkers {
-        let moment = streets.moment(walker.id, clock.0);
+        let planned = streets.moment(walker.id, clock.0);
+        let moment = gives_way.beside(walker.id, planned, residents.pace_m_s);
         state.set_if_neq(moment.state);
-        let Some(altitude) = walker_altitude_m(table, moment.at, || {
-            STREET_TOP_M * streets.strip_rise(moment.at)
-        }) else {
+        let Some(altitude) = altitude_m(moment.at).or_else(|| altitude_m(planned.at)) else {
             visibility.set_if_neq(Visibility::Hidden);
             continue;
         };

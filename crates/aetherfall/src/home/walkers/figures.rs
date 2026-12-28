@@ -9,7 +9,7 @@ use std::{collections::BTreeSet, fmt};
 use bevy::prelude::Resource;
 use serde::Deserialize;
 
-use super::life::MAX_GROUP;
+use super::{gives_way::GiveWayRules, life::MAX_GROUP};
 use crate::home::{
     city_scale::CityScale,
     crowd::{BerthRoom, Crowding, PhaseCounts},
@@ -150,6 +150,7 @@ pub struct ResidentRules {
     pub body_room: BodyRoom,
     pub berth: BerthRoom,
     pub city_stays: Stays,
+    pub gives_way: GiveWayRules,
     pub figure_range: FigureRange,
     pub figures: Vec<Figure>,
     /// None as the file is written, in real metres.
@@ -165,6 +166,7 @@ pub enum ResidentRulesError {
     Heights,
     Room,
     Stays,
+    GivesWay,
     Share(u16),
     Size { file: String },
     TwiceListed { file: String },
@@ -191,6 +193,10 @@ impl fmt::Display for ResidentRulesError {
                 f,
                 "city_stays must be ranges of seconds, each from more than 0 to no less"
             ),
+            Self::GivesWay => write!(
+                f,
+                "gives_way must be numbers over 0, and neighbour_m no more than most_m"
+            ),
             Self::Share(share_pm) => write!(f, "a visible share of {share_pm} is over {WHOLE_PM}"),
             Self::Size { file } => {
                 write!(
@@ -215,6 +221,7 @@ impl ResidentRules {
         rules.check_the_heights()?;
         rules.check_the_room()?;
         rules.check_the_stays()?;
+        rules.check_the_giving_way()?;
         rules.check_the_figures()?;
         Ok(rules)
     }
@@ -249,6 +256,11 @@ impl ResidentRules {
             &mut self.berth.between_parties_m,
             &mut self.berth.row_m,
             &mut self.berth.level_m,
+            &mut self.gives_way.most_m,
+            &mut self.gives_way.neighbour_m,
+            &mut self.gives_way.player_m,
+            &mut self.gives_way.level_m,
+            &mut self.gives_way.storey_m,
             &mut self.figure_range.new_m,
             &mut self.figure_range.kept_m,
         ];
@@ -360,6 +372,32 @@ impl ResidentRules {
             Ok(())
         } else {
             Err(ResidentRulesError::Stays)
+        }
+    }
+
+    fn check_the_giving_way(&self) -> Result<(), ResidentRulesError> {
+        let GiveWayRules {
+            most_m,
+            neighbour_m,
+            player_m,
+            level_m,
+            storey_m,
+            looks_ahead_s,
+            slant,
+        } = self.gives_way;
+        let values = [
+            most_m,
+            neighbour_m,
+            player_m,
+            level_m,
+            storey_m,
+            looks_ahead_s,
+            slant,
+        ];
+        if values.into_iter().all(is_a_length) && neighbour_m <= most_m {
+            Ok(())
+        } else {
+            Err(ResidentRulesError::GivesWay)
         }
     }
 
@@ -725,6 +763,8 @@ mod tests {
         assert!(refused("reach_m: 1.5", "reach_m: -1.0").contains("berth"));
         assert!(refused("level_m: 0.2", "level_m: 0.0").contains("berth"));
         assert!(refused("stand_s: (5, 20)", "stand_s: (20, 5)").contains("city_stays"));
+        assert!(refused("slant: 0.35", "slant: 0.0").contains("gives_way"));
+        assert!(refused("neighbour_m: 0.5", "neighbour_m: 1.0").contains("gives_way"));
         assert!(refused("cycle_m: 1.305", "cycle_m: 0.0").contains("f01"));
         assert!(refused("height_m: 1.6785", "height_m: -1.0").contains("f01"));
         assert!(refused("reach_m: 0.3002", "reach_m: 0.0").contains("f01"));

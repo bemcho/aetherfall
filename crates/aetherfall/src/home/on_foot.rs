@@ -74,6 +74,22 @@ pub(crate) struct OnFoot {
     pub(crate) leave: bool,
 }
 
+impl OnFoot {
+    /// Where the player's feet are, in city units.
+    pub(super) fn feet(&self) -> Vec3 {
+        self.walker.feet
+    }
+
+    /// Which way the player goes and how fast, level on (x, z), in real metres a second.
+    pub(super) fn goes_m_s(&self) -> Vec2 {
+        if self.moving {
+            self.walker.velocity_m_s
+        } else {
+            Vec2::ZERO
+        }
+    }
+}
+
 pub(crate) fn walking(walk: Option<Res<OnFoot>>) -> bool {
     walk.is_some()
 }
