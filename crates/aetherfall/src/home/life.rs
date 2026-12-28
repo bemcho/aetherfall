@@ -336,6 +336,8 @@ enum Topic {
     Retry,
     /// How tall a grown person is.
     Stature,
+    /// What a person wears.
+    Outfit,
 }
 
 /// One value of the integer hash every choice comes from. It has no state to carry: the same
@@ -394,6 +396,11 @@ impl Draw {
         }
         shares_pm.len() - 1
     }
+}
+
+/// Which of `count` choices of clothes the walker numbered `id` likes best.
+pub(super) fn first_choice_of(id: WalkerId, count: usize) -> usize {
+    Draw::of(Topic::Outfit).nth(id.0.into()).below(count)
 }
 
 /// The splitmix64 step and finaliser.
