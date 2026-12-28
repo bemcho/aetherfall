@@ -27,7 +27,7 @@
     // room to another party's bodies, how far past the end its place lies, and by how much the
     // ground under it may differ. A small place is for somebody who walks alone, `alone_reach_m` from
     // its middle: the largest person, 2.3 m tall, reaches less than that to a side.
-    berth: (reach_m: 1.5, alone_reach_m: 0.5, between_parties_m: 0.3, row_m: 3.4, level_m: 0.2),
+    berth: (reach_m: 1.5, alone_reach_m: 0.54, between_parties_m: 0.3, row_m: 3.4, level_m: 0.2),
     // How long a party stays in a place of the city, in seconds, and how long when it greets
     // somebody. The old Table has stays of its own.
     city_stays: (stand_s: (5, 20), greet_s: (4, 10)),
