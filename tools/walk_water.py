@@ -10,9 +10,17 @@ Level water that lies under other water, a pool under a slanting fall too, is re
 height there. Where deep water meets deep water of another height there is no rim between them, so a
 body below the higher one could come into the lower one: check_walk_tiles.py finds that where the
 body can walk in, not where it would have to drop.
+
+For whoever comes down inside the rim, `deep_water` writes where deep water is: one small file for the
+whole city, that the game asks when a jump ends. It holds the deep points of the rim's grid in rows from
+north to south, each row in runs from west to east. All numbers are little-endian:
+the header (`WATER_HEADER`), a `RUN` for each run, then for all points in the order of the runs `HEIGHTS`,
+the water's surface and the ground under it in steps of 1/`HEIGHT_STEPS` unit, then the SHA-256 of all
+before it. Point (row, column) stands at east (column + `PROBE`) / `FINE`, south (row + `PROBE`) / `FINE`.
 """
 
 import hashlib
+import struct
 from typing import NamedTuple
 
 import numpy as np
@@ -42,6 +50,14 @@ PROBE = 0.5137
 ALMOST_UPRIGHT = 0.02
 AT_ONCE = 10_000
 FLOW = "water/flow.glb"
+WATER_MAGIC = b"AFWATER1"
+# magic, sum of the city's register, sum of its flowing water, points in a unit, place of a point
+# between two lines, height steps in a unit, runs, points
+WATER_HEADER = struct.Struct("<8s32s32sIfIII")
+# row, first column, points
+RUN = np.dtype([("row", "<i4"), ("column", "<i4"), ("points", "<u4")])
+HEIGHTS = np.dtype([("surface", "<i4"), ("ground", "<i4")])
+HEIGHT_STEPS = 128
 
 
 class Square(NamedTuple):
@@ -170,12 +186,34 @@ class WaterRim:
             low = height <= self.level[row, column] + WADING_ROOM
             np.maximum.at(self.ground, (row[low], column[low]), height[low])
 
-    def faces(self):
-        if not self.square:
-            return np.zeros((0, 3, 3), "<f4")
+    def is_deep(self):
         wet = np.isfinite(self.level)
         is_deep = np.zeros(self.level.shape, bool)
         is_deep[wet] = self.level[wet] - self.ground[wet] > DEEP
+        return is_deep
+
+    def deep_water(self, register, flow):
+        """The bytes of the file, for the city with these two sums. Nobody comes down where no ground is."""
+        runs, heights = np.zeros(0, RUN), np.zeros(0, HEIGHTS)
+        if self.square:
+            is_deep = self.is_deep() & np.isfinite(self.ground)
+            row, column = np.nonzero(is_deep)
+            first = np.flatnonzero((np.diff(row, prepend=-2) != 0) | (np.diff(column, prepend=-2) != 1))
+            runs = np.zeros(len(first), RUN)
+            runs["row"] = row[first] + self.square.north * FINE
+            runs["column"] = column[first] + self.square.west * FINE
+            runs["points"] = np.diff(first, append=len(row))
+            heights = np.zeros(len(row), HEIGHTS)
+            for name, grid in (("surface", self.level), ("ground", self.ground)):
+                heights[name] = np.rint(grid[is_deep] * HEIGHT_STEPS)
+        header = WATER_HEADER.pack(WATER_MAGIC, register, flow, FINE, PROBE, HEIGHT_STEPS, len(runs), len(heights))
+        raw = header + runs.tobytes() + heights.tobytes()
+        return raw + hashlib.sha256(raw).digest()
+
+    def faces(self):
+        if not self.square:
+            return np.zeros((0, 3, 3), "<f4")
+        is_deep = self.is_deep()
         lines = shoreline(is_deep)
         row, column = np.floor((lines[:, :2] + lines[:, 2:]) / 2).astype(int).T
         corners = [(row + r, column + c) for r, c in CORNERS]

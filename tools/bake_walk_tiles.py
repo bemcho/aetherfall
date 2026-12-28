@@ -2,6 +2,7 @@
 """Bake what stops a walking body in the whole city, in cells that the game loads around the walker.
 
     python3 -B tools/bake_walk_tiles.py CITY OUT --gardens GARDENS --greenhouse GREENHOUSE [--rooms Walking.glb]
+    python3 -B tools/bake_walk_tiles.py CITY OUT --only-water
 
 OUT is a new folder. It gets one file EAST_SOUTH.solid for each cell with anything solid in it, and
 cells.json with the sums of the city's register and flowing water, and each file's triangles, size
@@ -15,6 +16,10 @@ border meets the same walls from either side. Its file is a header (`HEADER`), i
 16-bit numbers from `low` in steps of `step`, the same in every file, and three corner numbers a triangle: 16-bit where the
 cell has at most 65,536 corners, else 32-bit. All numbers are little-endian. Water deeper than
 10 real cm has the unseen rim of walk_water.py.
+
+WATER_FILE says where that deep water is, for whoever comes down inside the rim (walk_water.py). It is made from
+the finished cells and cells.json does not name it: it names the city's sums and its own itself. With
+--only-water it is added to the finished cells in OUT, with the same bytes.
 
 With --rooms the great gate stands open in the cells and the Weigh House's rooms go into ROOMS, a file
 of the same kind that belongs to no cell. CITY has to be one that cut_weigh_house_rooms.py has been
@@ -42,7 +47,7 @@ from check_city_full_release import require
 from cut_weigh_house_rooms import walked_rooms
 from walk_gardens import Gardens
 from walk_greenhouse import greenhouse_faces, list_sum
-from walk_water import BODY_HEIGHT, FLOW, Square, WaterRim, water_faces
+from walk_water import BODY_HEIGHT, FLOW, Square, WaterRim, overlap, water_faces
 
 MAGIC = b"AFCELL01"
 # magic, register, cell east and south, corners, triangles, low corner, step
@@ -56,6 +61,7 @@ STEPS_PER_UNIT = 128
 STEP = 3 * (1 / STEPS_PER_UNIT,)
 INDEX = "cells.json"
 ROOMS = "rooms.solid"
+WATER_FILE = "deep.water"
 GREENHOUSE = "greenhouse.solid"
 # Stands in the files of the rooms and the greenhouse where a cell has its numbers.
 NO_CELL = (-2**31, -2**31)
@@ -217,6 +223,25 @@ def flow_sum(city):
     return hashlib.sha256((city / FLOW).read_bytes()).hexdigest()
 
 
+def add_water(city, out):
+    """Writes the city's deep water beside its finished cells in `out`, and gives back the file's bytes."""
+    index = json.loads((out / INDEX).read_text())
+    register, flow = registered_parts(city)[0], flow_sum(city)
+    require((index["register_sha256"], index["flow_sha256"]) == (register.hex(), flow), "cells of another city")
+    rim = WaterRim(water_faces(city))
+    for entry in index["cells"]:
+        cell = entry["east"], entry["south"]
+        square = Square(cell[0] * CELL, cell[1] * CELL, CELL, CELL)
+        if not (rim.square and overlap(rim.square, square)):
+            continue
+        raw = (out / entry["file"]).read_bytes()
+        require(hashlib.sha256(raw).hexdigest() == entry["sha256"], f"{entry['file']} is damaged")
+        rim.lay_ground(unpacked(raw, register, cell), square)
+    raw = rim.deep_water(register, bytes.fromhex(flow))
+    (out / WATER_FILE).write_bytes(raw)
+    return raw
+
+
 def bake(city, out, walking=None, gardens_folder=None, greenhouse=None):
     """`out` appears only when all of it is there. `gardens_folder` and `greenhouse` are the folders of the city's
     gardens and of its greenhouse."""
@@ -268,6 +293,7 @@ def bake_into(city, out, heaps, house=None, gardens_folder=None, greenhouse=None
     if greenhouse:
         index["greenhouse"] = write_greenhouse(greenhouse, greenhouse_stone, out, digest)
     (out / INDEX).write_text(json.dumps(index, indent=1) + "\n")
+    add_water(city, out)
     return index
 
 
@@ -275,11 +301,20 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("city", type=Path)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--gardens", type=Path, required=True, help="the folder of the city's gardens")
-    parser.add_argument("--greenhouse", type=Path, required=True, help="the folder of the city's greenhouse")
+    parser.add_argument("--gardens", type=Path, help="the folder of the city's gardens")
+    parser.add_argument("--greenhouse", type=Path, help="the folder of the city's greenhouse")
     parser.add_argument("--rooms", type=Path, help="Walking.glb: the rooms of the Weigh House")
+    parser.add_argument("--only-water", action="store_true", help=f"only write {WATER_FILE} beside finished cells")
     args = parser.parse_args(argv)
+    if args.only_water == any((args.gardens, args.greenhouse, args.rooms)):
+        parser.error("either --only-water or the folders of the gardens and the greenhouse")
+    if not args.only_water and not (args.gardens and args.greenhouse):
+        parser.error("--gardens and --greenhouse are both needed")
     try:
+        if args.only_water:
+            raw = add_water(args.city, args.out)
+            print(f"{WATER_FILE}: {len(raw)} bytes, SHA-256 {hashlib.sha256(raw).hexdigest()}")
+            return 0
         index = bake(args.city, args.out, args.rooms, args.gardens, args.greenhouse)
     except (OSError, ValueError, KeyError, TypeError, IndexError, struct.error) as error:
         print(f"Cannot bake the walking tiles: {error}", file=sys.stderr)
