@@ -298,4 +298,8 @@
         row: Action("watch_stair"),
         about: "In Home, hold it to look from the Watch Stair. Let go to go back.",
     ),
+    (
+        row: Action("foot_crouch"),
+        about: "On a walk through the city, hold it to crouch: slower, and low enough for a low roof. Left Alt does the same.",
+    ),
 ]

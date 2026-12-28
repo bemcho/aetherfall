@@ -23,6 +23,8 @@ const BACK_S: f32 = 0.10;
 /// in a second.
 const CLOSES_PER_S: f32 = 6.;
 const OPENS_PER_S: f32 = 3.;
+/// About two thirds of the way down to a crouch, or up again, are done in this time.
+const SINK_S: f32 = 0.10;
 /// The eye looks over the shoulder only where a room lets it stand farther off than this.
 const NARROW_M: f32 = 1.6;
 
@@ -74,6 +76,8 @@ pub(super) struct Eye {
     /// How much of it the room allows, where the person is in one.
     room_m: Option<f32>,
     limited_m: Option<f32>,
+    /// Of the person's eyes over the feet, on its way to where the posture has them.
+    height_m: Option<f32>,
     /// The person is in the house, or has come out of it and still has it behind them.
     follows_out: bool,
 }
@@ -144,6 +148,18 @@ impl Eye {
                 })
             }
         };
+    }
+
+    /// Sinks and rises softly with the person. Returns the height, in real metres.
+    pub(super) fn follow_height(&mut self, wanted_m: f32, seconds: f32, reduced: bool) -> f32 {
+        let height_m = match self.height_m {
+            Some(last) if !reduced && (last - wanted_m).abs() > 0.001 => {
+                wanted_m + (last - wanted_m) * (-seconds / SINK_S).exp()
+            }
+            _ => wanted_m,
+        };
+        self.height_m = Some(height_m);
+        height_m
     }
 
     /// In a room the wheel goes on from the distance that is seen. It also sends an eye that
@@ -265,13 +281,15 @@ pub(super) fn place(
 ) {
     let walk = &mut *person;
     let scale = walk.rules.scale;
-    let pivot = walk.walker.feet + Vec3::Y * walk.rules.eye_height();
     let seconds = if walk.active {
         time.delta_secs().min(0.25)
     } else {
         0.
     };
     let reduced = reduced.is_some_and(|motion| motion.on());
+    let wanted_m = walk.rules.eye_height_m(walk.walker.posture);
+    let height_m = walk.eye.follow_height(wanted_m, seconds, reduced);
+    let pivot = walk.walker.feet + Vec3::Y * scale.metres(height_m);
     let square = &around.square;
     let has_the_house_behind = square.leads_indoors(pivot, walk.eye.wheels_place(pivot, scale));
     walk.eye
@@ -389,6 +407,35 @@ mod tests {
         assert_eq!(shoulder(1.5), Vec2::new(0.45, 0.15));
         assert_eq!(shoulder(6.), shoulder(1.5));
         assert_eq!(shoulder(12.), Vec2::ZERO);
+    }
+
+    #[test]
+    fn the_eye_sinks_softly_alike_at_every_picture_rate() {
+        let after = |rate: u16, seconds: f32| {
+            let mut eye = Eye::default();
+            assert_eq!(
+                eye.follow_height(1.62, 0., false),
+                1.62,
+                "a walk begins there"
+            );
+            let pictures = (seconds * f32::from(rate)).round() as u32;
+            (0..pictures).fold(1.62, |last, _| {
+                let next = eye.follow_height(1.28, 1. / f32::from(rate), false);
+                assert!(next <= last);
+                next
+            })
+        };
+        for rate in [20, 30, 200] {
+            assert!((after(rate, 0.1) - 1.405).abs() < 0.001, "{rate} pictures");
+            assert_eq!(after(rate, 1.), 1.28, "{rate} pictures");
+        }
+    }
+
+    #[test]
+    fn with_reduced_motion_the_eye_is_down_at_once() {
+        let mut eye = Eye::default();
+        eye.follow_height(1.62, 0.05, true);
+        assert_eq!(eye.follow_height(1.28, 0.05, true), 1.28);
     }
 
     fn wall(rules: WalkRules) -> SolidMesh {

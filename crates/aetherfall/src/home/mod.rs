@@ -361,6 +361,7 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
                 // A Weighing is left by its card, never by a key.
                 .run_if(not(resource_exists::<travel::Weighing>))
                 .after(SettingsSystems::Actions)
+                .after(on_foot::WalkTakesItsKeys)
                 .run_if(pause_closed)
                 .run_if(settings_closed()),
         )
@@ -420,6 +421,7 @@ fn add_rock_city_key(app: &mut App) {
         )
             .chain()
             .after(SettingsSystems::Actions)
+            .after(on_foot::WalkTakesItsKeys)
             .run_if(in_state(AppState::Home)),
     );
 }
