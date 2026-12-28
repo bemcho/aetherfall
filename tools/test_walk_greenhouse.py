@@ -21,13 +21,14 @@ from walk_greenhouse import greenhouse_faces
 
 REGISTER = bytes(range(32))
 GLASS = "Lantern | Glass"
+PANE = slab(-6, 6, -5, 5, 0.1)
 
 
-def delivered(root, city, material=GLASS, node="greenhouse-glass-all"):
+def delivered(root, city, material=GLASS, node="greenhouse-glass-all", faces=PANE):
     """A greenhouse of one piece, made for the city whose register has the sum `city`."""
     folder = root / "greenhouse"
     folder.mkdir()
-    raw = model(slab(-6, 6, -5, 5, 0.1), material, node)
+    raw = model(faces, material, node)
     (folder / "level-1.glb").write_bytes(raw)
     listed = dict(file="level-1.glb", bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest())
     (folder / "house.json").write_text(json.dumps(dict(city=city.hex(), model=listed)))
@@ -50,6 +51,12 @@ class Greenhouse(unittest.TestCase):
                 folder = delivered(Path(root), REGISTER, "Lantern | Bronze", f"greenhouse-{piece}")
                 with self.assertRaises(ValueError):
                     greenhouse_faces(folder, REGISTER)
+
+    def test_a_lantern_post_is_half_as_wide_and_as_high_at_its_place(self):
+        post = [[[2, 0.5, 4], [3, 1.5, 4], [2, 1.5, 5]]]
+        folder = delivered(self.root, REGISTER, "Lantern | Bronze", "greenhouse-stair-post-middle-2", post)
+        faces = greenhouse_faces(folder, REGISTER)
+        np.testing.assert_allclose(faces, [[[2.25, 0.5, 4.25], [2.75, 1.5, 4.25], [2.25, 1.5, 4.75]]])
 
     def test_another_citys_greenhouse_is_refused(self):
         with self.assertRaisesRegex(ValueError, f"{self.root}/greenhouse: greenhouse of another city"):
