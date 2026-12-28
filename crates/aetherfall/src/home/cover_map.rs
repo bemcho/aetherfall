@@ -2662,7 +2662,7 @@ mod tests {
     #[ignore = "reads two real cities named by environment variables"]
     fn a_real_island_keeps_its_ground_when_its_seams_move_to_a_part_of_their_own() {
         // A cut triangle reaches less far down its slope, so a column's lowest height over it may
-        // come out higher, by no more than a steep slope falls in half a column.
+        // come out higher: by 0.175 at most in the city this was measured on, in 84 cells.
         const ENDS_WITHIN_M: f32 = 0.25;
 
         let given =

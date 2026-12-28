@@ -11,8 +11,9 @@
 //!
 //! A release without marks (R6 and before) loads and draws nothing more. A marked mesh that cannot
 //! be blended (no vertex colour, no city root, or the city does not list the other map) keeps the
-//! hard seam and says so once, and so does a mesh of the seams part with an unknown name. Grey rock
-//! also needs its second texture coordinate: without it the seam stays hard and nothing is said.
+//! hard seam and says so once, and so does a mesh of the seams part with an unknown name. Grey and
+//! dark rock also need their second texture coordinate: without it the seam stays hard and nothing is
+//! said.
 
 use std::path::Path;
 
@@ -435,6 +436,7 @@ mod tests {
     use af_home::time::{DUSK_TICK, HomeTick};
     use bevy::{
         asset::{RenderAssetUsages, uuid::Uuid},
+        camera::CameraProjection,
         gltf::GltfMaterialName,
         mesh::{MeshVertexBufferLayouts, PrimitiveTopology},
         render::render_resource::{CachedPipelineState, FragmentState},
@@ -592,6 +594,14 @@ mod tests {
     fn slot_of(stone: &StoneMaterial) -> Option<String> {
         let map = stone.base.emissive_texture.as_ref()?;
         map.path().map(ToString::to_string)
+    }
+
+    /// What a stone of this side has to bind there: its floor's map, on sandy dark rock alone.
+    fn floors_map(side: Side) -> Option<String> {
+        match side {
+            Side::SandyDarkRock(family) => Some(colour_map(family.looks().maps)),
+            _ => None,
+        }
     }
 
     fn incoming_of(app: &App, mesh: Entity) -> String {
@@ -1034,13 +1044,9 @@ mod tests {
                 switch(&mut app, detail);
 
                 for &(name, side, mesh) in &meshes {
-                    let floor = match side {
-                        Side::SandyDarkRock(family) => Some(colour_map(family.looks().maps)),
-                        _ => None,
-                    };
                     let stone = weathered(&app, mesh);
                     let why = format!("{name}, {detail:?}, {joints:?}, {grain:?}");
-                    assert_eq!(slot_of(stone), floor, "{why}");
+                    assert_eq!(slot_of(stone), floors_map(side), "{why}");
                     assert_eq!(stone.base.emissive, LinearRgba::BLACK, "{why}");
                     let awaited: Vec<_> = stone.extension.further_maps().collect();
                     assert!(
@@ -1110,7 +1116,9 @@ mod tests {
         assert_eq!(weathered(&app, lit).base.emissive, glow);
         assert_eq!(slot_of(weathered(&app, lit)), None);
         assert_eq!(slot_of(weathered(&app, mapped)).as_deref(), Some(own));
-        assert_eq!(log.matches("City border:").count(), 1, "{log}");
+        // Both wear the border material, and the log says that too.
+        let warnings = log.matches("its line to the floor stays hard").count();
+        assert_eq!(warnings, 1, "{log}");
     }
 
     /// In live Home, with every system that follows the hour.
@@ -1129,7 +1137,7 @@ mod tests {
         let rocks: Vec<_> = (0_u8..)
             .zip(MEASURED)
             .filter(|(_, (_, side))| !matches!(side, Side::Meets(_)))
-            .map(|(number, (name, _))| (name, seam(&mut app, number, name)))
+            .map(|(number, (name, side))| (name, side, seam(&mut app, number, name)))
             .collect();
         assert_eq!(rocks.len(), 4);
         let lights = ["Lantern | Glass", "Works | Room1"].map(|name| {
@@ -1152,8 +1160,9 @@ mod tests {
         for hour in [DAY, DUSK, NIGHT] {
             stand_the_clock_at(&mut app, hour);
 
-            for (name, (mesh, source)) in &rocks {
+            for (name, side, (mesh, source)) in &rocks {
                 let stone = weathered(&app, *mesh);
+                assert_eq!(slot_of(stone), floors_map(*side), "{name} at {hour}");
                 assert_eq!(stone.base.emissive, LinearRgba::BLACK, "{name} at {hour}");
                 assert_eq!(glow_of(&app, source), LinearRgba::BLACK, "{name} at {hour}");
             }
@@ -1472,14 +1481,33 @@ mod tests {
     }
 
     /// `shows` of gt_surface: how much of the band a pixel this wide still sees.
-    fn band_seen(pixel: f32) -> f32 {
-        1.0 - smoothstep(0.25, 0.5, pixel / 1.2)
+    fn band_seen(away: f32) -> f32 {
+        1.0 - smoothstep(0.25, 0.5, away / 1.2)
     }
 
-    /// `floor_share` of city_border.wesl. `wave` and `wear` are its two noises, -1 to 1.
-    fn floor_share(distance: f32, wave: f32, wear: f32, pixel: f32) -> f32 {
+    /// `PixelSize` of city_border.wesl.
+    struct PixelSize {
+        away: f32,
+        on_level: f32,
+    }
+
+    /// `pixel_at` of city_border.wesl for Bevy's lens of 45 degrees and 1440 lines. `ray` runs from
+    /// the eye to the point.
+    fn pixel_at(ray: Vec3) -> PixelSize {
+        let clip_from_view = PerspectiveProjection::default().get_clip_from_view();
+        let reach = ray.length();
+        let away = 2.0 * reach / (clip_from_view.y_axis.y * 1440.0);
+        PixelSize {
+            away,
+            on_level: away / (ray.y.abs() / reach).max(0.05),
+        }
+    }
+
+    /// `floor_share` of city_border.wesl. `wave` and `wear` are its two noises, -1 to 1, and `away`
+    /// the pixel's size by which the band fades.
+    fn floor_share(distance: f32, wave: f32, wear: f32, away: f32) -> f32 {
         let plain = if distance > 0.0 { 1.0 } else { 0.0 };
-        let seen = band_seen(pixel);
+        let seen = band_seen(away);
         if distance.abs() >= 0.75 || seen <= 0.0 {
             return plain;
         }
@@ -1489,6 +1517,8 @@ mod tests {
     }
 
     const CLOSE_BY: f32 = 0.005;
+    const UNITS_PER_METRE: f32 = 3.0;
+    const EYE_HEIGHT_M: f32 = 1.74;
     /// Both ends and the middle of either noise.
     const NOISES: [f32; 3] = [-1.0, 0.0, 1.0];
 
@@ -1516,6 +1546,7 @@ mod tests {
             "const WEAR_AT: vec2<f32> = vec2<f32>(31.7, 11.3);",
             "const LINE_OCTAVES: i32 = 3;",
             "const LINE_NOISE_SPAN: f32 = 0.35;",
+            "const LEAST_UP: f32 = 0.05;",
             "return clamp(fbm(place, period, LINE_OCTAVES, pixel).x / LINE_NOISE_SPAN, -1.0, 1.0);",
         ] {
             assert!(SOURCE.contains(line), "{line}");
@@ -1523,15 +1554,24 @@ mod tests {
         let sum = body_of("fn floor_share(");
         for line in [
             "let plain = select(0.0, 1.0, distance > 0.0);",
-            "let seen = shows(BAND, pixel);",
+            "let seen = shows(BAND, pixel.away);",
             "if abs(distance) >= BAND_REACH || seen <= 0.0 {\n        return plain;",
-            "let wave = WAVE * line_noise(place, WAVE_PERIOD, pixel);",
+            "let wave = WAVE * line_noise(place, WAVE_PERIOD, pixel.on_level);",
             "let near = clamp(0.5 + (distance + wave) / BAND, 0.0, 1.0);",
-            "let wear = line_noise(place + WEAR_AT, WEAR_PERIOD, pixel);",
+            "let wear = line_noise(place + WEAR_AT, WEAR_PERIOD, pixel.on_level);",
             "let worn = smoothstep(0.25, 0.75, near + wear * WEAR * 4.0 * near * (1.0 - near));",
             "return mix(plain, worn, seen);",
         ] {
             assert!(sum.contains(line), "{line}");
+        }
+        let size = body_of("fn pixel_at(");
+        for line in [
+            "let ray = world_position - view.world_position;",
+            "let reach = length(ray);",
+            "let away = 2.0 * reach / (view.clip_from_view[1][1] * view.viewport.w);",
+            "return PixelSize(away, away / max(abs(ray.y) / reach, LEAST_UP));",
+        ] {
+            assert!(size.contains(line), "{line}");
         }
         let filter = gt_surface::SHADER_LIBRARY
             .into_iter()
@@ -1578,15 +1618,74 @@ mod tests {
     fn far_away_the_plain_line_is_left() {
         for (wave, wear) in every_noise() {
             // 20 and 25 real centimetres.
-            for pixel in [0.6, 0.75] {
+            for away in [0.6, 0.75] {
                 for (distance, expected) in [(-0.1, 0.0), (0.0, 0.0), (0.1, 1.0)] {
-                    assert_eq!(floor_share(distance, wave, wear, pixel), expected);
+                    assert_eq!(floor_share(distance, wave, wear, away), expected);
                 }
             }
         }
         let halfway = floor_share(0.1, -1.0, 0.0, 0.45);
         let whole = floor_share(0.1, -1.0, 0.0, CLOSE_BY);
         assert!(near(halfway, 0.5 * (1.0 + whole)), "{halfway} of {whole}");
+    }
+
+    /// The numbers of `level_pixel.py`: how steeply the eye looks down, how many real metres off the
+    /// point is, and the pixel's size square to the ray and on level ground.
+    #[test]
+    fn a_pixels_size_is_the_one_the_border_was_reckoned_with() {
+        for (degrees, metres, away, on_level) in [
+            (8.0_f32, 30.0, 0.051777, 0.372031),
+            (15.0, 60.0, 0.103553, 0.4001),
+            (30.0, 90.0, 0.15533, 0.31066),
+            (80.0, 180.0, 0.31066, 0.315453),
+        ] {
+            let (down, along) = degrees.to_radians().sin_cos();
+            let pixel = pixel_at(Vec3::new(0.0, -down, -along) * metres * UNITS_PER_METRE);
+            assert!(near(pixel.away, away), "{degrees}: {}", pixel.away);
+            assert!(
+                near(pixel.on_level, on_level),
+                "{degrees}: {}",
+                pixel.on_level
+            );
+        }
+        let level = pixel_at(Vec3::new(0.0, 0.0, -90.0));
+        assert!(near(level.on_level, 20.0 * level.away), "it has an end");
+    }
+
+    #[test]
+    fn a_person_on_foot_sees_the_whole_band_at_120_metres_and_the_plain_line_from_370() {
+        let seen_from = |metres: f32| {
+            let ray = Vec3::new(0.0, -EYE_HEIGHT_M, -metres) * UNITS_PER_METRE;
+            band_seen(pixel_at(ray).away)
+        };
+        for metres in [30.0, 60.0, 120.0] {
+            assert_eq!(seen_from(metres), 1.0, "{metres}");
+        }
+        assert!((seen_from(250.0) - 0.5921).abs() < 1.0e-3);
+        for metres in [370.0, 1000.0] {
+            assert_eq!(seen_from(metres), 0.0, "{metres}");
+        }
+    }
+
+    /// Either would bring in the surface's tilt, and with it another share on each side of a line.
+    #[test]
+    fn no_surface_normal_and_no_derivative_goes_into_the_floors_share() {
+        for function in ["fn pixel_at(", "fn line_noise(", "fn floor_share("] {
+            let body = body_of(function);
+            for word in ["normal", "authored", "dpd", "ddx", "ddy", "fwidth"] {
+                assert!(!body.contains(word), "{function} has {word}");
+            }
+        }
+        for line in [
+            "let place = city_metres(world_position, stone).xz;",
+            "let pixel = pixel_at(world_position.xyz);",
+        ] {
+            assert!(body_of("fn measured_amount(").contains(line), "{line}");
+        }
+        for pass in [SOURCE, MAIN_PASS] {
+            let asks = "measured_amount(stone, in.world_position, authored, in.color.a, mark)";
+            assert!(pass.contains(asks), "{asks}");
+        }
     }
 
     #[test]
@@ -1602,7 +1701,7 @@ mod tests {
 
     #[test]
     fn the_floors_share_knows_no_colour_and_no_map() {
-        let named = "fn floor_share(distance: f32, place: vec2<f32>, pixel: f32) -> f32 {";
+        let named = "fn floor_share(distance: f32, place: vec2<f32>, pixel: PixelSize) -> f32 {";
         assert!(SOURCE.contains(named), "{named}");
         for function in ["fn floor_share(", "fn line_noise("] {
             let body = body_of(function);
@@ -1664,7 +1763,7 @@ mod tests {
     #[test]
     fn a_floor_lays_the_rock_by_what_the_share_leaves() {
         let amount = body_of("fn measured_amount(");
-        let share = "let share = floor_share(line_distance(stone, alpha, mark), metres.xz, pixel);";
+        let share = "let share = floor_share(line_distance(stone, alpha, mark), place, pixel);";
         assert!(amount.contains(share), "{share}");
         assert!(
             amount.contains("if stone.incoming_from_sides != 0u {\n        return 1.0 - share;")

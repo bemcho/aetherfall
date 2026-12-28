@@ -5,7 +5,8 @@
 //
 // A mesh of the city's seams part says instead how far each point lies from the line where a floor
 // and a rock meet. Band, waves and worn edge are made from that here, by one sum for both sides
-// (`floor_share`), so that they agree wherever they touch. No map has a say in it.
+// (`floor_share`), so that they agree wherever they touch. No map has a say in it, nor has the
+// surface's own tilt.
 //
 // Compiled into the game. The stone's main pass (city_stone.wesl) imports the material's bindings
 // and the mix from here. In a normal prepass this module is the marked mesh's fragment shader, so
@@ -150,6 +151,9 @@ const WEAR_AT: vec2<f32> = vec2<f32>(31.7, 11.3);
 const LINE_OCTAVES: i32 = 3;
 // The noise value that takes a full swing.
 const LINE_NOISE_SPAN: f32 = 0.35;
+// How flat a ray from the eye may count, as the share of it that goes down. Seen from the side, a
+// pixel on level ground would have no end.
+const LEAST_UP: f32 = 0.05;
 
 // The point in the contract's metres: from the city's root, x east, y up, z south.
 @if(BORDER_BLEND)
@@ -241,10 +245,7 @@ fn border_rock(
     if stone.side == GREY_SIDE {
         return vec3<f32>(0.0);
     }
-@if(BINDLESS)
     let slot = stone_slot(instance);
-@else
-    let slot = 0u;
     let p = blender(metres);
     let px = blender(ddx);
     let py = blender(ddy);
@@ -285,24 +286,44 @@ fn line_distance(stone: StoneUniform, alpha: f32, mark: f32) -> f32 {
     return -ALPHA_SPAN;
 }
 
+// How large a pixel is at a point, by the point's place and the camera alone. The screen derivatives
+// hold the surface's tilt too, and would give a level floor and a leaning rock two sizes at one point
+// of their line.
+@if(BORDER_BLEND)
+struct PixelSize {
+    // Square to the ray from the eye.
+    away: f32,
+    // On level ground, where a low view draws it out.
+    on_level: f32,
+}
+
+@if(BORDER_BLEND)
+fn pixel_at(world_position: vec3<f32>) -> PixelSize {
+    let ray = world_position - view.world_position;
+    let reach = length(ray);
+    let away = 2.0 * reach / (view.clip_from_view[1][1] * view.viewport.w);
+    return PixelSize(away, away / max(abs(ray.y) / reach, LEAST_UP));
+}
+
 @if(BORDER_BLEND)
 fn line_noise(place: vec2<f32>, period: f32, pixel: f32) -> f32 {
     return clamp(fbm(place, period, LINE_OCTAVES, pixel).x / LINE_NOISE_SPAN, -1.0, 1.0);
 }
 
 // How much of the floor shows `distance` from the line, at `place` east and south of the city's root:
-// the same on both sides. A band narrower than a `pixel` fades to the plain line. It takes no
-// derivative.
+// the same on both sides, whichever way each of them leans. The band fades to the plain line as it
+// gets too narrow to see, so it stays soft at a low view. The noise fades by the pixel on level
+// ground, so that it does not sparkle there.
 @if(BORDER_BLEND)
-fn floor_share(distance: f32, place: vec2<f32>, pixel: f32) -> f32 {
+fn floor_share(distance: f32, place: vec2<f32>, pixel: PixelSize) -> f32 {
     let plain = select(0.0, 1.0, distance > 0.0);
-    let seen = shows(BAND, pixel);
+    let seen = shows(BAND, pixel.away);
     if abs(distance) >= BAND_REACH || seen <= 0.0 {
         return plain;
     }
-    let wave = WAVE * line_noise(place, WAVE_PERIOD, pixel);
+    let wave = WAVE * line_noise(place, WAVE_PERIOD, pixel.on_level);
     let near = clamp(0.5 + (distance + wave) / BAND, 0.0, 1.0);
-    let wear = line_noise(place + WEAR_AT, WEAR_PERIOD, pixel);
+    let wear = line_noise(place + WEAR_AT, WEAR_PERIOD, pixel.on_level);
     let worn = smoothstep(0.25, 0.75, near + wear * WEAR * 4.0 * near * (1.0 - near));
     return mix(plain, worn, seen);
 }
@@ -312,15 +333,14 @@ fn floor_share(distance: f32, place: vec2<f32>, pixel: f32) -> f32 {
 @if(BORDER_BLEND)
 fn measured_amount(
     stone: StoneUniform,
-    metres: vec3<f32>,
-    ddx: vec3<f32>,
-    ddy: vec3<f32>,
+    world_position: vec4<f32>,
     authored: vec3<f32>,
     alpha: f32,
     mark: f32,
 ) -> f32 {
-    let pixel = max(length(ddx), length(ddy));
-    let share = floor_share(line_distance(stone, alpha, mark), metres.xz, pixel);
+    let place = city_metres(world_position, stone).xz;
+    let pixel = pixel_at(world_position.xyz);
+    let share = floor_share(line_distance(stone, alpha, mark), place, pixel);
     if stone.incoming_from_sides != 0u {
         return 1.0 - share;
     }
@@ -368,7 +388,8 @@ fn border_amount(stone: StoneUniform, rock: vec3<f32>, authored: vec3<f32>, alph
 }
 
 // How much of the mesh's own relief is left under `amount` of the other side. The two rocks share
-// one relief map, so the grey rock keeps all of it.
+// one relief map, so the grey rock keeps all of it, and the sand on dark rock takes none: there
+// `amount` is the floor's alone.
 @if(BORDER_BLEND)
 fn relief_left(stone: StoneUniform, amount: f32) -> f32 {
     return select(1.0 - amount, 1.0, stone.side == GREY_SIDE);
@@ -502,7 +523,7 @@ fn fragment(
         var mark = 0.0;
 @if(VERTEX_UVS_B)
         mark = in.uv_b.y;
-        amount = measured_amount(stone, metres, ddx, ddy, authored, in.color.a, mark);
+        amount = measured_amount(stone, in.world_position, authored, in.color.a, mark);
     } else {
         let rock = border_rock(in.instance_index, stone, metres, ddx, ddy, authored);
         amount = border_amount(stone, rock, authored, in.color.a);

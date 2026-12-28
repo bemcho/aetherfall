@@ -58,8 +58,11 @@ import aetherfall::city_border::{StoneUniform, stone_values};
 import aetherfall::city_border::{
     GREY_SIDE, SANDY_DARK_SIDE, border_amount, border_rock, city_metres, face_normal,
     floor_from_above, incoming_colour, measured_amount, measures_its_line, relief_left,
-    rock_brightness, rock_sample, stone_slot,
+    rock_brightness, rock_sample,
 };
+
+@if(STONE_GRAIN || VERTEX_UVS_B || BORDER_BLEND)
+import aetherfall::city_border::stone_slot;
 
 @if(JOINT_DEPTH)
 import aetherfall::joint_depth::jointed;
@@ -71,7 +74,7 @@ import aetherfall::near_stone::near_stone;
 import aetherfall::lamp_light::lamp_light;
 
 @if(STONE_GRAIN || VERTEX_UVS_B)
-import aetherfall::near_stone::{place_of, slot_of};
+import aetherfall::near_stone::place_of;
 
 @if(VERTEX_UVS_B || BORDER_BLEND)
 import bevy_pbr::render::mesh_view_bindings::view as seen_from;
@@ -327,7 +330,7 @@ fn from_close_by(pbr_input: PbrInput, in: VertexOutput, gloss: f32) -> PbrInput 
     let authored = normalize(in.world_normal);
     let face = select(-authored, authored, dot(pbr_input.N, authored) >= 0.0);
     let gloss_left = pbr_input.material.reflectance.x / max(gloss, 1.0e-4);
-    return near_stone(pbr_input, slot_of(instance_of(in)), place, face, gloss_left);
+    return near_stone(pbr_input, stone_slot(instance_of(in)), place, face, gloss_left);
 }
 
 @if(!STONE_GRAIN)
@@ -497,7 +500,7 @@ fn without_jumps(pbr_input: PbrInput, in: VertexOutput) -> PbrInput {
     if nearness <= 0.0 {
         return pbr_input;
     }
-    let slot = slot_of(instance_of(in));
+    let slot = stone_slot(instance_of(in));
     let authored = normalize(in.world_normal);
     let sides = rock_sides(place.p, place.px, place.py, authored, SEAMLESS_REPEAT_M);
     let rock = seamless_rock(slot, sides);
@@ -525,7 +528,7 @@ fn without_jumps(pbr_input: PbrInput, in: VertexOutput) -> PbrInput {
 // How light the rock's own map is here, whatever tints it: its cracks and pits are dark.
 @if(VERTEX_UVS_B)
 fn map_light(pbr_input: PbrInput, in: VertexOutput) -> f32 {
-    var tint = material_tint(slot_of(instance_of(in)));
+    var tint = material_tint(stone_slot(instance_of(in)));
 @if(VERTEX_COLORS)
     tint *= in.color.rgb;
     return dot(pbr_input.material.base_color.rgb, LUMINANCE) / max(dot(tint, LUMINANCE), 1.0e-4);
@@ -584,7 +587,7 @@ fn sand_over_grey(in: VertexOutput, stone: StoneUniform, sides: RockSides) -> Bo
     if nearness <= 0.0 {
         return BorderLayer(vec3<f32>(0.0), 0.0);
     }
-    let sand = neighbour_rock(slot_of(instance_of(in)), stone, sides);
+    let sand = neighbour_rock(stone_slot(instance_of(in)), stone, sides);
     return BorderLayer(sand * SAND_TINT, patch_share(nearness, dot(sand, LUMINANCE)));
 }
 
@@ -612,7 +615,7 @@ fn over_the_line(
     authored: vec3<f32>,
 ) -> BorderLayer {
     let mark = second_coordinate(in).y;
-    let amount = measured_amount(stone, metres, ddx, ddy, authored, in.color.a, mark);
+    let amount = measured_amount(stone, in.world_position, authored, in.color.a, mark);
     if amount <= 0.0 {
         return BorderLayer(vec3<f32>(0.0), 0.0);
     }
