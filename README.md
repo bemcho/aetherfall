@@ -331,7 +331,9 @@ when the game assembles the city, prepares water and shaders, validates gardens,
 loads plant materials, plants the gardens and renders the first frame.
 The bar measures work completed. A slow load can
 wait at one step without timing out. A missing or unreadable file still gets
-an error message.
+an error message. Below the bar, **Detected** is the GPU preset Auto recommends
+from available memory. **Active** is the preset used for this launch after
+applying any lower limit you chose.
 
 In Settings → Graphics, **GPU preset** shows the active tier in parentheses.
 Auto checks the driver's available graphics memory on each launch. Pick a

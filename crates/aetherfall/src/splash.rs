@@ -14,6 +14,7 @@ use crate::{
     AppState, GAME_ID,
     args::Flags,
     camera::SKY,
+    graphics::{DetectedPreset, StartupGraphics},
     scene::{Cover, HomeCover},
     text,
     ui_theme::{UiFont, UiTheme},
@@ -228,6 +229,8 @@ fn spawn(
     assets: Res<AssetServer>,
     theme: Res<UiTheme>,
     folder: Option<Res<SplashFolder>>,
+    detected: Res<DetectedPreset>,
+    active: Res<StartupGraphics>,
 ) {
     let name = choose(folder.as_deref());
     commands.insert_resource(PictureName(name));
@@ -247,7 +250,8 @@ fn spawn(
         ))
         .with_children(|root| {
             root.spawn(shade());
-            caption(root, &theme);
+            let preset = format!("GPU preset · Detected {} · Active {}", detected.0, *active);
+            caption(root, &theme, preset);
         });
 }
 
@@ -258,7 +262,7 @@ fn shade() -> impl Bundle {
             left: px(0),
             bottom: px(0),
             width: px(680),
-            height: px(290),
+            height: px(330),
             ..default()
         },
         BackgroundGradient::from(RadialGradient::new(
@@ -274,7 +278,7 @@ fn shade() -> impl Bundle {
     )
 }
 
-fn caption(root: &mut ChildSpawnerCommands, theme: &UiTheme) {
+fn caption(root: &mut ChildSpawnerCommands, theme: &UiTheme, preset: String) {
     root.spawn((
         Caption,
         Node {
@@ -282,7 +286,7 @@ fn caption(root: &mut ChildSpawnerCommands, theme: &UiTheme) {
             flex_direction: FlexDirection::Column,
             align_items: AlignItems::Start,
             row_gap: px(4),
-            height: px(112),
+            height: px(140),
             width: px(410),
             max_width: vw(82),
             ..default()
@@ -296,7 +300,7 @@ fn caption(root: &mut ChildSpawnerCommands, theme: &UiTheme) {
             TextColor(UiTheme::PRIMARY_TEXT),
             Pickable::IGNORE,
         ));
-        loading::spawn(caption, theme);
+        loading::spawn(caption, theme, preset);
     });
 }
 
@@ -641,6 +645,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_splash_distinguishes_the_detected_tier_from_the_active_preset() {
+        let scratch = Scratch::new("splash-preset");
+        fs::write(scratch.0.join("settings.txt"), "game.gfx_memory = 4\n").unwrap();
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |app| {
+            mock_renderer(app);
+            app.insert_resource(crate::graphics::StartupGraphics::Compact);
+        });
+        app.update();
+        let world = app.world_mut();
+        assert!(
+            world
+                .query::<&Text>()
+                .iter(world)
+                .any(|line| { line.0 == "GPU preset · Detected 6 GB · Active 4 GB" })
+        );
+    }
+
+    #[test]
     fn the_words_stay_inside_small_windows() {
         let scratch = Scratch::new("splash-layout");
         let mut app = launch_app_with(&scratch, &["--rock-city"], |app| {
@@ -687,16 +709,20 @@ pub(crate) mod tests {
                 .query::<(&Text, &ComputedNode, &UiGlobalTransform)>()
                 .iter(world)
             {
-                if !matches!(text.0.as_str(), "AETHERFALL" | "Loading…") {
+                let preset = text.0 == "GPU preset · Detected 16 GB · Active 16 GB";
+                if !preset && !matches!(text.0.as_str(), "AETHERFALL" | "Loading…") {
                     continue;
                 }
                 let rect = Rect::from_center_size(transform.translation, node.size());
+                if preset {
+                    assert!(rect.min.y >= bar.max.y && node.size().y < 30.);
+                }
                 assert!(node.size().min_element() > 0. && rect.min.y >= 0. && rect.max.x <= width);
                 assert!((rect.min.x - inset).abs() <= 1.);
                 assert!(rect.max.y <= height - inset + 1.);
                 seen += 1;
             }
-            assert_eq!(seen, 2);
+            assert_eq!(seen, 3);
         }
     }
 }

@@ -21,7 +21,7 @@ pub(super) enum Label {
     Count,
 }
 
-pub(super) fn spawn(caption: &mut ChildSpawnerCommands, theme: &UiTheme) {
+pub(super) fn spawn(caption: &mut ChildSpawnerCommands, theme: &UiTheme, preset: String) {
     caption
         .spawn((
             Loading,
@@ -76,6 +76,12 @@ pub(super) fn spawn(caption: &mut ChildSpawnerCommands, theme: &UiTheme) {
                     BackgroundColor(UiTheme::ACCENT),
                     Pickable::IGNORE,
                 ));
+            loading.spawn((
+                Text::new(preset),
+                theme.font(UiFont::BodyMedium, 17.),
+                TextColor(UiTheme::PRIMARY_TEXT),
+                Pickable::IGNORE,
+            ));
         });
 }
 

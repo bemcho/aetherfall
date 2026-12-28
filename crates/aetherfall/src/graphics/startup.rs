@@ -26,6 +26,16 @@ pub(crate) enum StartupGraphics {
     Full,
 }
 
+/// Auto's recommendation before applying the player's preferred limit.
+#[derive(Resource)]
+pub(crate) struct DetectedPreset(pub(crate) StartupGraphics);
+
+impl std::fmt::Display for StartupGraphics {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} GB", self.setting())
+    }
+}
+
 impl StartupGraphics {
     const ALL: [Self; 5] = [
         Self::Minimum,
@@ -125,6 +135,7 @@ pub(crate) fn add_startup_graphics(app: &mut App) {
 }
 
 fn detect(
+    mut commands: Commands,
     device: Option<Res<RenderDevice>>,
     info: Option<Res<RenderAdapterInfo>>,
     settings: Option<Res<Settings>>,
@@ -134,15 +145,15 @@ fn detect(
         .as_deref()
         .and_then(|settings| settings.game_value(MEMORY_SETTING))
         .unwrap_or(AUTO);
-    let (Some(device), Some(info)) = (device, info) else {
-        // A renderer-free app can supply its own card for the same settings path.
-        *graphics = graphics.limited_to(requested);
-        return;
-    };
-    let adapter = Adapter::from(&*info);
-    let reading = read_vram(&device);
-    let detected = StartupGraphics::select(adapter.kind, reading);
+    // A renderer-free app can supply its own card for the same settings path.
+    let adapter = info.as_deref().map(Adapter::from);
+    let reading = device.as_deref().and_then(read_vram);
+    let detected = adapter.as_ref().map_or(*graphics, |adapter| {
+        StartupGraphics::select(adapter.kind, reading)
+    });
+    commands.insert_resource(DetectedPreset(detected));
     *graphics = detected.limited_to(requested);
+    let Some(adapter) = adapter else { return };
     let memory = reading.map_or_else(
         || "driver budget unavailable".to_owned(),
         |r| {
@@ -176,15 +187,11 @@ fn register_memory_row(
     }];
     choices.extend(StartupGraphics::ALL.map(|tier| GameChoice {
         value: tier.setting().to_owned(),
-        label: format!("{} GB", tier.setting()),
+        label: tier.to_string(),
     }));
     rows.register_graphics_row(GameRow {
         key: MEMORY_SETTING.to_owned(),
-        label: format!(
-            "{} ({} GB)",
-            text.line("gpu_memory.label"),
-            graphics.setting()
-        ),
+        label: format!("{} ({})", text.line("gpu_memory.label"), *graphics),
         choices,
         default: AUTO.to_owned(),
     })
