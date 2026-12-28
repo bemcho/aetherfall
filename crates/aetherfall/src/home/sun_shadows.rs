@@ -320,6 +320,17 @@ mod tests {
     }
 
     #[test]
+    fn minimum_starts_with_no_sun_shadows_and_keeps_a_manual_choice() {
+        let scratch = Scratch::new("sun-shadows-minimum");
+        let mut app = unstarted_live_home(&scratch);
+        app.insert_resource(crate::graphics::StartupGraphics::Minimum);
+        app.update();
+        assert_eq!(*app.world().resource::<SunShadows>(), SunShadows::Off);
+        choose(&mut app, SUN_SHADOWS_SETTING, "on");
+        assert_eq!(*app.world().resource::<SunShadows>(), SunShadows::On);
+    }
+
+    #[test]
     fn sun_shadows_are_on_by_default() {
         let table = [
             (None, Ok(SunShadows::On)),

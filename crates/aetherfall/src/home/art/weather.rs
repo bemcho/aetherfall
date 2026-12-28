@@ -3240,8 +3240,8 @@ mod tests {
     fn only_the_minimum_profile_starts_with_todays_sky() {
         for (profile, unchosen) in [
             (StartupGraphics::Minimum, CloudQuality::Off),
-            (StartupGraphics::Compact, CloudQuality::High),
-            (StartupGraphics::Balanced, CloudQuality::Ultra),
+            (StartupGraphics::Compact, CloudQuality::Low),
+            (StartupGraphics::Balanced, CloudQuality::High),
             (StartupGraphics::High, CloudQuality::Ultra),
             (StartupGraphics::Full, CloudQuality::Ultra),
         ] {
