@@ -581,7 +581,10 @@ pub(super) fn files_loaded_but_the_close_meshes(app: &App) -> bool {
 fn is_loaded(app: &App, meshes: &SpeciesMeshes) -> bool {
     let server = app.world().resource::<AssetServer>();
     server.is_loaded_with_dependencies(&meshes.mesh)
-        && server.is_loaded_with_dependencies(&meshes.surface)
+        && meshes
+            .surface
+            .as_ref()
+            .is_some_and(|surface| server.is_loaded_with_dependencies(surface))
 }
 
 /// The gardens have asked for species meshes, and each of them in `tiers` is loaded.
