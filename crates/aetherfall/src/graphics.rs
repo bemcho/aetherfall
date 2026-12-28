@@ -16,10 +16,12 @@
 mod antialiasing;
 mod plan;
 mod skip_hidden;
+mod startup;
 
 #[cfg(test)]
 pub(crate) use self::antialiasing::{add_antialiasing_row, renderer};
 pub(crate) use self::skip_hidden::RegisterSkipHiddenRow;
+pub(crate) use self::startup::{DetectedPreset, StartupGraphics, add_startup_graphics};
 
 use bevy::{
     anti_alias::{
