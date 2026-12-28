@@ -5,11 +5,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use bevy::{
-    prelude::*,
-    shape::{Aabb3d, IntersectsVolume, RayCast3d},
-};
+use bevy::prelude::*;
 use gt_collision::{SolidMesh, SolidMeshError};
+
+use super::indoors::Indoors;
 
 pub(super) struct Square {
     pub(super) mesh: SolidMesh,
@@ -24,42 +23,12 @@ pub(super) struct Extent {
     pub(super) high: Vec3,
 }
 
-/// Where the hall ends and the passages begin.
-const HALL_NORTH: f32 = -39.2;
-/// How far the eye may stand from the person, in real metres: the walls are near in there.
-const HALL_REACH_M: f32 = 5.;
-const PASSAGE_REACH_M: f32 = 1.6;
-
 impl Square {
     /// The square ends at the glass of the house's front: what lies beyond it, as far as the rooms
     /// reach, is indoors.
-    pub(super) fn is_indoors(&self, at: Vec3) -> bool {
-        self.rooms.is_some_and(|Extent { low, high }| {
-            at.z < self.bounds.min.y && at.cmpge(low).all() && at.cmple(high).all()
-        })
-    }
-
-    /// Whether the straight way from one place to the other leads through the house's rooms.
-    pub(super) fn leads_indoors(&self, from: Vec3, to: Vec3) -> bool {
-        let Some((Extent { low, high }, (way, length))) =
-            self.rooms.zip(Dir3::new_and_length(to - from).ok())
-        else {
-            return false;
-        };
-        let rooms = Aabb3d {
-            min: low.into(),
-            max: high.with_z(high.z.min(self.bounds.min.y)).into(),
-        };
-        RayCast3d::new(from, way, length).intersects(&rooms)
-    }
-
-    /// The eye's farthest distance from a person at `at`, in real metres, where a room limits it.
-    pub(super) fn reach_m(&self, at: Vec3) -> Option<f32> {
-        self.is_indoors(at).then_some(if at.z > HALL_NORTH {
-            HALL_REACH_M
-        } else {
-            PASSAGE_REACH_M
-        })
+    pub(super) fn indoors(&self) -> Option<Indoors> {
+        self.rooms
+            .map(|rooms| Indoors::behind(self.bounds.min.y, rooms))
     }
 
     #[cfg(test)]
@@ -285,6 +254,7 @@ pub(super) mod tests {
             high: p(4., 9., -1.),
         };
         assert_eq!(square.rooms, Some(rooms));
+        let house = square.indoors().unwrap();
         for (at, indoors) in [
             (p(0., 0., -2.), false),
             (p(0., 0., -4.), true),
@@ -292,11 +262,8 @@ pub(super) mod tests {
             (p(0., 10., -4.), false),
             (p(-7., 0., -4.), false),
         ] {
-            assert_eq!(square.is_indoors(at), indoors, "{at}");
+            assert_eq!(house.is_at(at), indoors, "{at}");
         }
-        assert_eq!(square.reach_m(p(0., 0., 5.)), None);
-        assert_eq!(square.reach_m(p(0., 0., -5.)), Some(HALL_REACH_M));
-        assert_eq!(square.reach_m(p(0., 0., -50.)), Some(PASSAGE_REACH_M));
     }
 
     #[test]
