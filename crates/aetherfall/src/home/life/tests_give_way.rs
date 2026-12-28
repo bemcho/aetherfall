@@ -649,7 +649,7 @@ fn count_a_player_who_comes_through(pace_m_s: f32) -> Option<Count> {
 /// benches in. DF-orc-1 then set the limit, 3 in 10. It ends for good when the player's body stops at
 /// people.
 #[test]
-fn no_more_are_touched_by_a_walking_player_they_see_come_than_now() {
+fn at_most_three_in_ten_are_touched_by_a_walking_player_they_see_come() {
     let Some(count) = count_a_player_who_comes_through(1.4) else {
         return;
     };

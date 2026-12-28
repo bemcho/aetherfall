@@ -212,7 +212,7 @@ impl Sidestep {
 }
 
 impl Sidestep {
-    /// The same for somebody whose timetable has them at a bench. Nobody sits beside the seat or
+    /// The same for somebody who goes to a bench or is on one by their timetable. Nobody sits beside the seat or
     /// steps back or sits down into the player: they turn round where they are and stand there until
     /// they walk on. Of two, the first may wait for the second with the player before the seat.
     fn before_a_bench(self, moment: &Moment, player_is_in_the_way: bool, off_seat_m: f32) -> Self {
