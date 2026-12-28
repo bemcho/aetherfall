@@ -1,6 +1,8 @@
 //! People step aside for the player in the installed city. How often they find a way past is
 //! measured in `most_people_find_a_way_past_a_player_who_stands`.
 
+use std::collections::BTreeMap;
+
 use bevy::math::Vec2;
 
 use super::{
