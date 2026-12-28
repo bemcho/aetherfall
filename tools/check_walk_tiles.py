@@ -6,7 +6,7 @@
 TILES is a folder of bake_walk_tiles.py. The check fails when a file is not the one that cells.json
 names, when the tiles belong to another city, when the body reaches a floor under water that is
 deeper than 10 real cm, or when it does not reach one of PLACES. Still water is known only by the
-word "water" in its material's name, here as in the bake: look at a new city's pools by eye.
+word "water" in the last part of its material's name, here as in the bake: look at a new city's pools by eye.
 
 The body stands on a floor of at most 45 degrees where there is room for it between a step's height
 and its own, both within 3 real cm. It goes on to the next column of the grid where the floors differ

@@ -9,7 +9,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bake_walk_solid import BakeError
-from walk_water import BODY_HEIGHT, DEEP, RIM_OVER_WATER, Square, WaterRim, shoreline
+from walk_water import BODY_HEIGHT, DEEP, RIM_OVER_WATER, RIM_UNDER_WATER, Square, WaterRim, shoreline
 
 PLAN = Square(0, 0, 64, 64)
 
@@ -76,15 +76,15 @@ class Rim(unittest.TestCase):
             with self.assertRaisesRegex(BakeError, "water over water"):
                 WaterRim([WATER, other])
 
-    def test_beside_higher_water_it_still_reaches_down_to_the_lower(self):
+    def test_beside_higher_shallow_water_it_keeps_to_its_own_deep_water(self):
         laid = WaterRim([slab(0, 20, 0, 40, 0), slab(20, 30, 0, 40, 20)])
         for ground in (slab(0, 20, 0, 40, -1), slab(20, 40, 0, 40, 0), slab(20, 30, 0, 40, 19.8)):
             laid.lay_ground(ground, PLAN)
         faces = laid.faces()
         between = faces[(faces[:, :, 0].min(1) > 19) & (faces[:, :, 2].min(1) > 2) & (faces[:, :, 2].max(1) < 38)]
         self.assertTrue(len(between))
-        self.assertLess(between[:, :, 1].min(1).max(), 0)
-        self.assertGreaterEqual(between[:, :, 1].max(1).min(), RIM_OVER_WATER)
+        np.testing.assert_allclose(between[:, :, 1].min(1), -RIM_UNDER_WATER, atol=1e-5)
+        np.testing.assert_allclose(between[:, :, 1].max(1), RIM_OVER_WATER, atol=1e-5)
 
     def test_the_line_is_closed_round_every_deep_place(self):
         is_deep = np.random.default_rng(7).choice([False, True], (40, 40))

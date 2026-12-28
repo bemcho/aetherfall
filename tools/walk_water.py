@@ -6,9 +6,10 @@ it too low for a body to wade below: a low deck, a rail. The rim goes round such
 across it. It stands at most half a unit on the deep side of the true line: less than a body's radius,
 so no body's middle comes into deep water.
 
-Two waters over one place, a fall into a pool too, are refused: the rim has one height there. Where
-deep water meets deep water of another height there is no rim between them, so a body below the
-higher one could come into the lower one: check_walk_tiles.py finds that.
+Level water that lies under other water, a pool under a slanting fall too, is refused: the rim has one
+height there. Where deep water meets deep water of another height there is no rim between them, so a
+body below the higher one could come into the lower one: check_walk_tiles.py finds that where the
+body can walk in, not where it would have to drop.
 """
 
 import hashlib
@@ -177,12 +178,13 @@ class WaterRim:
         is_deep[wet] = self.level[wet] - self.ground[wet] > DEEP
         lines = shoreline(is_deep)
         row, column = np.floor((lines[:, :2] + lines[:, 2:]) / 2).astype(int).T
-        beside = np.stack([self.level[row + r, column + c] for r in (0, 1) for c in (0, 1)])
-        lowest = np.where(np.isfinite(beside), beside, np.inf).min(0)
+        corners = [(row + r, column + c) for r, c in CORNERS]
+        level, deep = (np.stack([grid[corner] for corner in corners]) for grid in (self.level, is_deep))
+        lowest, highest = np.where(deep, level, np.inf).min(0), np.where(deep, level, -np.inf).max(0)
         ends = [np.stack([(lines[:, i + 1] + PROBE) / FINE + self.square.west, np.zeros(len(lines)),
                           (lines[:, i] + PROBE) / FINE + self.square.north], 1) for i in (0, 2)]
         up = np.array([[0, 1, 0]])
-        foot, top = lowest[:, None] - RIM_UNDER_WATER, beside.max(0)[:, None] + RIM_OVER_WATER
+        foot, top = lowest[:, None] - RIM_UNDER_WATER, highest[:, None] + RIM_OVER_WATER
         (low_a, high_a), (low_b, high_b) = ((end + up * foot, end + up * top) for end in ends)
         return np.concatenate([np.stack([low_a, low_b, high_b], 1),
                                np.stack([low_a, high_b, high_a], 1)]).astype("<f4")
