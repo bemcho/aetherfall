@@ -302,7 +302,7 @@ pub(super) struct GardenRelease {
 }
 
 impl GardenRelease {
-    /// Apply only after validating the complete, signed layout. Preserve source order
+    /// Apply only after validating the complete layout and its file checksums. Preserve source order
     /// and keep species declarations for plants added later inside greenhouses.
     pub(super) fn for_profile(mut self, profile: StartupGraphics) -> Self {
         if profile == StartupGraphics::Full {
@@ -318,24 +318,17 @@ impl GardenRelease {
                 whole[group] = false;
             }
         }
-        let mut next = 0;
-        let remap: Vec<_> = whole
-            .into_iter()
-            .map(|whole| {
-                whole.then(|| {
-                    next += 1;
-                    next - 1
-                })
-            })
-            .collect();
-        let mut retained = remap.iter();
-        self.far
-            .shapes
-            .retain(|_| retained.next().unwrap().is_some());
+        let mut remap = vec![None; whole.len()];
+        for (i, shape) in std::mem::take(&mut self.far.shapes).into_iter().enumerate() {
+            if whole[i] {
+                remap[i] = Some(self.far.shapes.len());
+                self.far.shapes.push(shape);
+            }
+        }
         let mut kept = keep.into_iter();
         self.plants.retain_mut(|plant| {
             plant.far = plant.far.and_then(|group| remap[group]);
-            kept.next().unwrap()
+            kept.next().expect("one decision per plant")
         });
         self.close_pins
             .retain(|name, _| preset::close(profile, name));

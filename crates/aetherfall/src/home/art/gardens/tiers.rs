@@ -200,12 +200,10 @@ pub(super) fn tier_ranges(
     near: NearForms,
     class: SizeClass,
 ) -> Vec<(Tier, VisibilityRange)> {
-    if near.finest == Finest::Distance && choice != GardenChoice::Off {
-        return distance_only(class);
-    }
     match choice {
         GardenChoice::Off => Vec::new(),
         GardenChoice::Low => distance_only(class),
+        GardenChoice::High if near.finest == Finest::Distance => distance_only(class),
         GardenChoice::High => two_levels(
             class.distance_at(STUDY_LINES, DETAIL_PX),
             class.distance_at(STUDY_LINES, CULL_PX),
