@@ -726,7 +726,11 @@ pub(super) fn load_the_close_files(mut state: ResMut<GardenState>, files: CloseF
                     materials: &mut materials,
                     species: &mut species,
                 };
-                requests.mesh(Tier::Close, &name, close_compression(*graphics));
+                requests.mesh(
+                    Tier::Close,
+                    &name,
+                    close_compression(*graphics, release.profile),
+                );
                 requests.mesh(Tier::Middle, &name, None);
             }
             Poll::Ready(Err(why)) => give_up_close(release, &name, why),
@@ -913,12 +917,17 @@ pub(super) fn tell_the_fit(
     }
     state.told_fit = Some(choice);
     if choice == GardenChoice::Ultra
+        && state.profile == StartupGraphics::Full
         && let ReleaseCheck::Ready(release) = &state.release
     {
         tell_what_ultra_draws(release, garden.close.len(), *lines);
     }
     moments.write(MemoryMoment::GardensFitted {
-        quality: choice.word(),
+        quality: if state.profile == StartupGraphics::Full {
+            choice.word()
+        } else {
+            super::AUTO
+        },
         plant_bytes: plant_bytes(&files, &species, &far, choice),
     });
 }

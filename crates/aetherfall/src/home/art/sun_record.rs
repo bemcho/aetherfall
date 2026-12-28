@@ -60,13 +60,14 @@ use self::{
 };
 use crate::{
     AppState,
+    graphics::StartupGraphics,
     home::{
         HomeMode,
         art::{
             city::{
                 FirstPictureHold, folder_of_this_launch, gardens_folder, installed_register_digest,
             },
-            gardens::{GardenDecoration, GardenRoot, InHouse},
+            gardens::{GARDENS_SETTING, GardenDecoration, GardenRoot, InHouse, matches_recording},
             look::HomeLookSetting,
             sky::WeatherClock,
         },
@@ -79,10 +80,6 @@ use crate::{
 /// The `tag` of the decal that holds the record, by which the shaders know it.
 pub(in crate::home) const RECORD_TAG: u32 = 5179;
 const FOLDER_VARIABLE: &str = "AETHERFALL_SUN_RECORD_DIR";
-/// The Gardens row's key and its choices below Ultra. Any other stored value, and none, plants at
-/// Ultra, as `GardenChoice` of `gardens.rs` has it.
-const GARDENS_SETTING: &str = "gardens";
-const GARDENS_BELOW_ULTRA: [&str; 3] = ["off", "low", "high"];
 /// About as much of a picture as one frame writes to the card.
 const STRIP_BYTES: usize = 32 << 20;
 /// After a no of the card's own, how soon it is asked again.
@@ -283,6 +280,7 @@ type NewPlanting = Or<(Added<GardenRoot>, Added<InHouse>)>;
 /// The first-picture hold is updated later in the frame. Wait one frame on a new planting,
 /// including one that arrived while Recorded was off.
 fn judge_the_gardens(
+    graphics: Option<Res<StartupGraphics>>,
     settings: Option<Res<Settings>>,
     plants: Query<(), With<GardenDecoration>>,
     new_plantings: Query<(), NewPlanting>,
@@ -299,7 +297,9 @@ fn judge_the_gardens(
     let is_planted = !plants.is_empty();
     let is_to_come =
         is_held || (is_planted && !new_plantings.is_empty()) || (!is_planted && is_unanswered);
-    let judged = if !is_ultra(stored) || !(is_planted || is_to_come) {
+    let judged = if !matches_recording(stored, graphics.as_deref().copied().unwrap_or_default())
+        || !(is_planted || is_to_come)
+    {
         UltraGardens::Lacking
     } else if is_to_come {
         UltraGardens::ToCome
@@ -307,10 +307,6 @@ fn judge_the_gardens(
         UltraGardens::Planted
     };
     gardens.set_if_neq(judged);
-}
-
-fn is_ultra(stored_gardens: Option<&str>) -> bool {
-    !stored_gardens.is_some_and(|value| GARDENS_BELOW_ULTRA.contains(&value))
 }
 
 /// Brings the record on its way, keeps it or lets it go, as the choice and the surroundings ask.

@@ -307,6 +307,7 @@
     "weather.clouds.ultra": (text: "Ultra", draft: true, source: "FX-06"),
     // The Settings row of the Home gardens (veg-01, home/art/gardens.rs). Ultra by default.
     "gardens.quality_label": (text: "Gardens", draft: true, source: "veg-01"),
+    "gardens.quality.auto": (text: "Auto", draft: true, source: "GPU presets"),
     "gardens.quality.off": (text: "Off", draft: true, source: "veg-01"),
     "gardens.quality.low": (text: "Low", draft: true, source: "veg-01"),
     "gardens.quality.high": (text: "High", draft: true, source: "veg-01"),
@@ -375,7 +376,7 @@
     "real_waterfall.label": (text: "Real waterfall", draft: true, source: "lead 2026-12-23"),
     "real_waterfall.on": (text: "On", draft: true, source: "lead 2026-12-23"),
     "real_waterfall.off": (text: "Off", draft: true, source: "lead 2026-12-23"),
-    "real_waterfall.about": (text: "The canal falls over the city's edge as real water: a clear sheet that tears into foam and mist.", draft: true, source: "lead 2026-12-23"),
+    "real_waterfall.about": (text: "The canal falls over the city's edge in a sheet of water, foam and mist. The 4 and 6 GB presets start with the painted fall.", draft: true, source: "lead 2026-12-23"),
     "real_waterfall.about.on": (text: "Water, spray and wet stone. Uses more graphics power and memory.", draft: true, source: "lead 2026-12-23"),
     "real_waterfall.about.off": (text: "The simpler painted fall.", draft: true, source: "lead 2026-12-23"),
     "news.field.ENG": (text: "Engineering", source: "NEWS 4"),

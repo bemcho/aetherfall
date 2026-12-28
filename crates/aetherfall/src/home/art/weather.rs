@@ -317,7 +317,8 @@ impl StartupGraphics {
     fn unchosen_clouds(self) -> CloudQuality {
         match self {
             Self::Minimum => CloudQuality::Off,
-            Self::Compact => CloudQuality::High,
+            Self::Compact => CloudQuality::Low,
+            Self::Balanced => CloudQuality::High,
             _ => CloudQuality::DEFAULT,
         }
     }
@@ -3267,10 +3268,20 @@ mod tests {
             small_card_report(None, small).as_deref(),
             Some("Home weather: limited graphics memory, so Clouds starts Off")
         );
+        for (profile, quality) in [
+            (StartupGraphics::Compact, "Low"),
+            (StartupGraphics::Balanced, "High"),
+        ] {
+            assert_eq!(
+                small_card_report(None, profile),
+                Some(format!(
+                    "Home weather: limited graphics memory, so Clouds starts {quality}"
+                ))
+            );
+        }
         for (stored, card) in [
             (Some("off"), small),
             (Some("ultra"), small),
-            (None, StartupGraphics::Balanced),
             (None, StartupGraphics::Full),
         ] {
             assert_eq!(small_card_report(stored, card), None, "{stored:?} {card:?}");

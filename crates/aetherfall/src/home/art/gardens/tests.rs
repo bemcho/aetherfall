@@ -562,7 +562,7 @@ fn collect_texts(world: &World, entity: Entity, texts: &mut Vec<String>) {
 #[test]
 fn the_gardens_row_offers_off_low_high_and_ultra_and_marks_the_default() {
     let text = HomeText::builtin().expect("the home text");
-    let row = gardens_row(&text, GardenChoice::DEFAULT);
+    let row = gardens_row(&text);
     assert_eq!(row.key, "gardens");
     assert_eq!(row.label, "Gardens");
     assert_eq!(row.default, "auto");
@@ -687,10 +687,7 @@ fn a_small_budget_changes_the_gardens_default_without_storing_a_choice() {
             },
         );
         assert_eq!(row(&app), expected);
-        assert_eq!(
-            gardens_row(&text, GardenChoice::unchosen(profile)).default,
-            "auto"
-        );
+        assert_eq!(gardens_row(&text).default, "auto");
         let tips = app.world().resource::<OpeningLines>();
         let warning = matches!(profile, StartupGraphics::Minimum | StartupGraphics::Compact)
             .then(|| text.line("gardens.ultra_memory"));

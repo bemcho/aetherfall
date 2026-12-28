@@ -48,8 +48,9 @@ use bevy::{
 use serde::{Deserialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
-use super::casting::REACH_M;
 use super::subtractions::{FloweringCover, PlanError, Subtraction};
+use super::{casting::REACH_M, is_soil_sheet, preset};
+use crate::graphics::StartupGraphics;
 use crate::home::art::city::{
     CityProblem, folder_of_this_launch, gardens_folder, installed_register_digest,
 };
@@ -275,6 +276,7 @@ struct FloweringFile {
 /// A checked release: its species, its plants, and what it changes in the city.
 #[derive(Clone, Debug)]
 pub(super) struct GardenRelease {
+    pub(super) profile: StartupGraphics,
     pub(super) species: BTreeMap<String, PerTier<SpeciesBounds>>,
     pub(super) plants: Vec<Plant>,
     pub(super) subtractions: Subtractions,
@@ -300,6 +302,71 @@ pub(super) struct GardenRelease {
 }
 
 impl GardenRelease {
+    /// Apply only after validating the complete, signed layout. Preserve source order
+    /// and keep species declarations for plants added later inside greenhouses.
+    pub(super) fn for_profile(mut self, profile: StartupGraphics) -> Self {
+        if profile == StartupGraphics::Full {
+            return self;
+        }
+        self.profile = profile;
+        let keep = preset::select(&self.plants, profile);
+        // A far mesh depicts its whole group. If even one member was removed, let the
+        // survivors use their own distance meshes out to their normal cull range.
+        let mut whole = vec![profile != StartupGraphics::Minimum; self.far.shapes.len()];
+        for (plant, keep) in self.plants.iter().zip(&keep) {
+            if !keep && let Some(group) = plant.far {
+                whole[group] = false;
+            }
+        }
+        let mut next = 0;
+        let remap: Vec<_> = whole
+            .into_iter()
+            .map(|whole| {
+                whole.then(|| {
+                    next += 1;
+                    next - 1
+                })
+            })
+            .collect();
+        let mut retained = remap.iter();
+        self.far
+            .shapes
+            .retain(|_| retained.next().unwrap().is_some());
+        let mut kept = keep.into_iter();
+        self.plants.retain_mut(|plant| {
+            plant.far = plant.far.and_then(|group| remap[group]);
+            kept.next().unwrap()
+        });
+        self.close_pins
+            .retain(|name, _| preset::close(profile, name));
+        self.lost_close
+            .retain(|name, _| preset::close(profile, name));
+        self.middle.retain(|name, _| preset::close(profile, name));
+        self.faulty_middle
+            .retain(|name, _| preset::close(profile, name));
+        let beds = self
+            .plants
+            .iter()
+            .filter(|p| is_soil_sheet(&p.species))
+            .count();
+        let detail = self
+            .species
+            .keys()
+            .filter(|name| preset::detail(profile, name))
+            .count();
+        info!(
+            "Home garden preset: {profile} plants={} beds={beds} detail={detail} close={} far={}",
+            self.plants.len() - beds,
+            self.close_pins.len(),
+            self.far.shapes.len()
+        );
+        self
+    }
+
+    pub(super) fn uses_detail(&self, name: &str) -> bool {
+        preset::detail(self.profile, name)
+    }
+
     /// Whether any species of the release has a close mesh, usable or not.
     pub(super) fn has_close_tier(&self) -> bool {
         self.species.values().any(|bounds| bounds.close.is_some())
@@ -584,6 +651,7 @@ pub(super) fn read_release(folder: &Path) -> Result<GardenRelease, GardenError> 
     let traced_to_sun = sun_of_usable_lengths(layout.shadows.as_ref(), &layout.plants);
     let (middle, faulty_middle) = check_middle_files(folder, layout.middle, &sums);
     Ok(GardenRelease {
+        profile: StartupGraphics::Full,
         species: layout.species,
         plants: layout.plants,
         subtractions,

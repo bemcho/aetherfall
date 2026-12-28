@@ -1,5 +1,5 @@
 //! Soft sun shadows in live Home's own light: the Game tab's "Sun shadows" row, stored as
-//! `game.gfx_sun_shadows`, Live by default (owner, 22/12/2026) and stored as `on`. With Live and
+//! `game.gfx_sun_shadows`, Live by default except on 4 GB. With Live and
 //! with Recorded the sun casts shadows (`preview_light.rs`) and the shade gets a stronger fill
 //! (`light.rs`); the sun, the sky and the haze stay. Recorded also brings the shadows recorded for
 //! the city on their way (`art/sun_record.rs`). Golden light in Home and Rock City bring shadows
@@ -18,6 +18,7 @@ use super::{
     row_conditions::RowNeed,
     text::HomeText,
 };
+use crate::graphics::StartupGraphics;
 
 /// The choice's key: `game.gfx_sun_shadows` in the settings file.
 pub(in crate::home) const SUN_SHADOWS_SETTING: &str = "gfx_sun_shadows";
@@ -87,6 +88,14 @@ impl ViewLight {
 }
 
 impl SunShadows {
+    fn unchosen(graphics: Option<&StartupGraphics>) -> Self {
+        if graphics == Some(&StartupGraphics::Minimum) {
+            Self::Off
+        } else {
+            Self::On
+        }
+    }
+
     /// The row's order.
     const ALL: [Self; 3] = [Self::Recorded, Self::On, Self::Off];
 
@@ -100,9 +109,9 @@ impl SunShadows {
     }
 
     /// The setting a stored value names; a missing one is the default.
-    fn from_stored(value: Option<&str>) -> Result<Self, UnknownSunShadows> {
+    fn from_stored(value: Option<&str>, unchosen: Self) -> Result<Self, UnknownSunShadows> {
         let Some(value) = value else {
-            return Ok(Self::default());
+            return Ok(unchosen);
         };
         Self::ALL
             .into_iter()
@@ -129,6 +138,7 @@ pub(super) fn add(app: &mut App) {
 /// Keeps [`SunShadows`] at the stored choice. An unknown value counts as the default and is warned
 /// of once. The walks wait for the line it logs.
 fn read_the_sun_shadows_setting(
+    graphics: Option<Res<StartupGraphics>>,
     settings: Option<Res<Settings>>,
     mut shadows: ResMut<SunShadows>,
     mut has_warned: Local<bool>,
@@ -136,8 +146,8 @@ fn read_the_sun_shadows_setting(
     let stored = settings
         .as_deref()
         .and_then(|settings| settings.game_value(SUN_SHADOWS_SETTING));
-    let chosen = SunShadows::from_stored(stored).unwrap_or_else(|unknown| {
-        let default = SunShadows::default();
+    let default = SunShadows::unchosen(graphics.as_deref());
+    let chosen = SunShadows::from_stored(stored, default).unwrap_or_else(|unknown| {
         if !std::mem::replace(&mut *has_warned, true) {
             warn!("{unknown}; it counts as {}", default.stored());
         }
@@ -150,17 +160,21 @@ fn read_the_sun_shadows_setting(
 }
 
 fn register_sun_shadows_row(
+    graphics: Option<Res<StartupGraphics>>,
     text: Res<HomeText>,
     mut rows: ResMut<GameRows>,
     mut conditions: ResMut<RowConditions>,
 ) {
-    rows.register_game_row(sun_shadows_row(&text))
-        .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
+    rows.register_game_row(sun_shadows_row(
+        &text,
+        SunShadows::unchosen(graphics.as_deref()),
+    ))
+    .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
     SHADOWS_NEED_THE_PLAIN_LIGHT.register(&text, &mut conditions);
 }
 
-/// The Game tab's "Sun shadows" row: Recorded, Live and Off, Live by default.
-fn sun_shadows_row(text: &HomeText) -> GameRow {
+/// The Game tab's "Sun shadows" row: Recorded, Live and Off.
+fn sun_shadows_row(text: &HomeText, default: SunShadows) -> GameRow {
     let choice = |setting: SunShadows| GameChoice {
         value: setting.stored().to_owned(),
         label: text
@@ -171,7 +185,7 @@ fn sun_shadows_row(text: &HomeText) -> GameRow {
         key: SUN_SHADOWS_SETTING.to_owned(),
         label: text.line("sun_shadows.label").to_owned(),
         choices: SunShadows::ALL.map(choice).to_vec(),
-        default: SunShadows::default().stored().to_owned(),
+        default: default.stored().to_owned(),
     }
 }
 
@@ -340,9 +354,13 @@ mod tests {
             (Some("soft"), Err(UnknownSunShadows("soft".to_owned()))),
         ];
         for (stored, expected) in table {
-            assert_eq!(SunShadows::from_stored(stored), expected, "{stored:?}");
+            assert_eq!(
+                SunShadows::from_stored(stored, SunShadows::On),
+                expected,
+                "{stored:?}"
+            );
         }
-        let row = sun_shadows_row(&HomeText::builtin().expect("the home text"));
+        let row = sun_shadows_row(&HomeText::builtin().expect("the home text"), SunShadows::On);
         let choices: Vec<_> = row
             .choices
             .iter()

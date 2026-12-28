@@ -109,6 +109,7 @@ dependencies = [
  "af_news",
  "af_sim",
  "bevy",
+ "crc32fast",
  "gt_anim",
  "gt_camera",
  "gt_collision",

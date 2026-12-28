@@ -173,7 +173,11 @@ fn far_transition(from_m: f32, radius_m: f32) -> [FloatOrd; 2] {
 impl PlantReach {
     fn of(plant: &Plant, release: &GardenRelease, ranging: Ranging<'_>) -> Self {
         Self {
-            finest: ranging.finest_of(&plant.species),
+            finest: if release.uses_detail(&plant.species) {
+                ranging.finest_of(&plant.species)
+            } else {
+                Finest::Distance
+            },
             middle_until_m: release.middle_until_m(&plant.species).map(FloatOrd),
             class: SizeClass::of(projected_size(plant.radius, plant.height)),
             far_shape: release
@@ -412,7 +416,9 @@ impl MeshRequests<'_> {
                 continue;
             }
             for name in release.species.keys() {
-                self.mesh(tier, name, None);
+                if tier != Tier::Detail || release.uses_detail(name) {
+                    self.mesh(tier, name, None);
+                }
             }
         }
     }
@@ -481,13 +487,19 @@ fn species_material(species: &str, wind: WindUniform, clock: Handle<Image>) -> G
 /// R13's close tier alone has over 15 million vertices. Keep positions,
 /// texture coordinates and wind weights exact. Colors can exceed 1, so the
 /// normalized colors in Bevy's regular compression would clip highlights.
-pub(super) fn close_compression(graphics: StartupGraphics) -> Option<MeshCompressionArgs> {
-    (graphics <= StartupGraphics::Compact).then_some(MeshCompressionArgs {
-        compress_indices: true,
-        quantize_attributes: (&[(Mesh::ATTRIBUTE_COLOR.id, AttributeQuantization::Float16)]).into(),
-        compress_attributes: MeshAttributeCompressionFlags::COMPRESS_NORMAL
-            | MeshAttributeCompressionFlags::COMPRESS_TANGENT,
-    })
+pub(super) fn close_compression(
+    graphics: StartupGraphics,
+    profile: StartupGraphics,
+) -> Option<MeshCompressionArgs> {
+    (graphics <= StartupGraphics::Compact || profile == StartupGraphics::Balanced).then_some(
+        MeshCompressionArgs {
+            compress_indices: true,
+            quantize_attributes: (&[(Mesh::ATTRIBUTE_COLOR.id, AttributeQuantization::Float16)])
+                .into(),
+            compress_attributes: MeshAttributeCompressionFlags::COMPRESS_NORMAL
+                | MeshAttributeCompressionFlags::COMPRESS_TANGENT,
+        },
+    )
 }
 
 /// A species file as the gardens' asset source names it.
