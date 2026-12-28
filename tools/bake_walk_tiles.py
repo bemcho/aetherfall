@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Bake what stops a walking body in the whole city, in cells that the game loads around the walker.
 
-    python3 -B tools/bake_walk_tiles.py CITY OUT [--rooms Walking.glb]
+    python3 -B tools/bake_walk_tiles.py CITY OUT --gardens GARDENS [--rooms Walking.glb]
 
 OUT is a new folder. It gets one file EAST_SOUTH.solid for each cell with anything solid in it, and
 cells.json with the sums of the city's register and flowing water, and each file's triangles, size
 and SHA-256. The same city gives the same bytes. Coordinates are east, up from the city root, south,
-3 to a real metre. Only the registered parts are in it: no garden plant and no greenhouse.
+3 to a real metre. In it are the registered parts as they stand once the gardens of GARDENS are planted,
+and the trunks of its trees (walk_gardens.py). A greenhouse is not: the player builds it.
 
 A cell holds every whole triangle that comes within a body's width of it, so that a body near its
 border meets the same walls from either side. Its file is a header (`HEADER`), its corners as three
@@ -33,10 +34,12 @@ import tempfile
 
 import numpy as np
 
-from bake_walk_solid import (GLASS_SOUTH, BakeError, Box, Obstacles, part_faces, read_rooms,
-                             registered_parts)
+from bake_walk_solid import (GLASS_SOUTH, BakeError, Box, Obstacles, read_rooms, registered_parts,
+                             solid_faces)
+from check_city_buildings import read_detail
 from check_city_full_release import require
 from cut_weigh_house_rooms import walked_rooms
+from walk_gardens import Gardens
 from walk_water import BODY_HEIGHT, FLOW, Square, WaterRim, water_faces
 
 MAGIC = b"AFCELL01"
@@ -177,14 +180,16 @@ class House:
             asked_low=self.asked.low.tolist(), asked_high=self.asked.high.tolist())
 
 
-def heap_up(city, heaps, house=None):
-    """All solid triangles of the city into their cells. Gives the register's sum."""
-    digest, parts = registered_parts(city)
+def heap_up(city, parts, heaps, house=None, gardens=None):
+    """All solid triangles of the city's parts into their cells."""
     everywhere = Box(np.full(3, -np.inf), np.full(3, np.inf))
     obstacles = Obstacles(with_rooms=house is not None)
     for part in parts:
         try:
-            for faces in part_faces(city, part, obstacles, everywhere):
+            raw = gardens.standing(city, part) if gardens else read_detail(city, part)
+            if raw is None:
+                continue
+            for faces in solid_faces(raw, part, obstacles, everywhere):
                 heaps.add(faces)
                 if house:
                     house.add(faces)
@@ -194,7 +199,6 @@ def heap_up(city, heaps, house=None):
         raise BakeError("nothing in this city is solid")
     if house and not obstacles.hidden_nodes:
         raise BakeError("stone fills the rooms of this city: run cut_weigh_house_rooms.py on it first")
-    return digest
 
 
 def rim_of_the_water(city, heaps):
@@ -210,8 +214,8 @@ def flow_sum(city):
     return hashlib.sha256((city / FLOW).read_bytes()).hexdigest()
 
 
-def bake(city, out, walking=None):
-    """`out` appears only when all of it is there."""
+def bake(city, out, walking=None, planted=None):
+    """`out` appears only when all of it is there. `planted` is the folder of the city's gardens."""
     require(not out.exists(), f"{out} exists already")
     house = House(walking) if walking else None
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -219,17 +223,20 @@ def bake(city, out, walking=None):
         baked, plain = (Path(folder) / name for name in ("baked", "plain"))
         baked.mkdir()
         plain.mkdir()
-        index = bake_into(city, baked, Heaps(plain), house)
+        index = bake_into(city, baked, Heaps(plain), house, planted)
         baked.rename(out)
     return index
 
 
-def bake_into(city, out, heaps, house=None):
-    digest = heap_up(city, heaps, house)
+def bake_into(city, out, heaps, house=None, planted=None):
+    digest, parts = registered_parts(city)
+    gardens = Gardens(planted, digest) if planted else None
+    heap_up(city, parts, heaps, house, gardens)
     rim = rim_of_the_water(city, heaps)
-    heaps.add(rim)
-    if house:
-        house.add(rim)
+    for faces in (rim, gardens.trunks()) if gardens else (rim,):
+        heaps.add(faces)
+        if house:
+            house.add(faces)
     files = []
     for cell in sorted(heaps.cells):
         raw = packed(heaps.faces(cell), digest, cell)
@@ -238,6 +245,8 @@ def bake_into(city, out, heaps, house=None):
         files.append(written(out, cell, raw) | dict(east=cell[0], south=cell[1]))
     index = dict(format=MAGIC.decode(), register_sha256=digest.hex(), flow_sha256=flow_sum(city), cell_units=CELL,
                  border_units=BORDER, steps_per_unit=STEPS_PER_UNIT, rim_triangles=len(rim), cells=files)
+    if gardens:
+        index["gardens"] = gardens.entry()
     if house:
         index["rooms"] = house.write(out, digest)
     (out / INDEX).write_text(json.dumps(index, indent=1) + "\n")
@@ -248,15 +257,17 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("city", type=Path)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--gardens", type=Path, required=True, help="the folder of the city's gardens")
     parser.add_argument("--rooms", type=Path, help="Walking.glb: the rooms of the Weigh House")
     args = parser.parse_args(argv)
     try:
-        index = bake(args.city, args.out, args.rooms)
+        index = bake(args.city, args.out, args.rooms, args.gardens)
     except (OSError, ValueError, KeyError, TypeError, IndexError, struct.error) as error:
         print(f"Cannot bake the walking tiles: {error}", file=sys.stderr)
         return 1
     total = sum(cell["bytes"] for cell in index["cells"])
-    print(f"{len(index['cells'])} cells, {total / 1e6:.0f} MB, {index['rim_triangles']} triangles of rim")
+    print(f"{len(index['cells'])} cells, {total / 1e6:.0f} MB, {index['rim_triangles']} triangles of rim, "
+          f"{index['gardens']['trees']} trees")
     return 0
 
 

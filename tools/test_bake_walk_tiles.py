@@ -15,6 +15,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bake_walk_tiles as baker
+from test_walk_gardens import planted
 from test_cut_weigh_house_rooms import solid, walking_model
 from test_walk_water import slab
 from walk_water import BODY_HEIGHT
@@ -282,9 +283,9 @@ class Tiles(unittest.TestCase):
         (city / "modules/detail/part-0.glb").write_bytes(b"other")
         said = StringIO()
         with redirect_stderr(said), redirect_stdout(StringIO()):
-            self.assertEqual(baker.main([str(city), str(self.root / "tiles")]), 1)
+            self.assertEqual(baker.main([str(city), str(self.root / "tiles"), "--gardens", str(planted(self.root, city))]), 1)
         self.assertIn("part-0", said.getvalue())
-        self.assertEqual([path.name for path in self.root.iterdir()], ["city"], "nothing half done is left")
+        self.assertEqual(sorted(path.name for path in self.root.iterdir()), ["city", "gardens"], "nothing half done is left")
 
 
 if __name__ == "__main__":
