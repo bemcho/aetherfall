@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -51,14 +52,21 @@ class Greenhouse(unittest.TestCase):
                     greenhouse_faces(folder, REGISTER)
 
     def test_another_citys_greenhouse_is_refused(self):
-        with self.assertRaisesRegex(ValueError, "another city"):
+        with self.assertRaisesRegex(ValueError, f"{self.root}/greenhouse: greenhouse of another city"):
             greenhouse_faces(delivered(self.root, bytes(32)), REGISTER)
+
+    def test_another_citys_greenhouse_is_told_before_the_long_work(self):
+        city = build_city(self.root, (STONE, slab(0, 30, 0, 30, 0)))
+        house = delivered(self.root, bytes(32))
+        with mock.patch.object(baker, "heap_up", side_effect=AssertionError("the long work began")):
+            with self.assertRaisesRegex(ValueError, "another city"):
+                baker.bake(city, self.root / "tiles", greenhouse=house)
 
     def test_a_changed_model_is_refused(self):
         folder = delivered(self.root, REGISTER)
         with (folder / "level-1.glb").open("ab") as stream:
             stream.write(b"\0")
-        with self.assertRaisesRegex(ValueError, "damaged"):
+        with self.assertRaisesRegex(ValueError, "level-1.glb: damaged"):
             greenhouse_faces(folder, REGISTER)
 
     def test_the_tiles_hold_it_in_a_file_of_its_own(self):

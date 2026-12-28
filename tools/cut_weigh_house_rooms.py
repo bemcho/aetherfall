@@ -354,13 +354,14 @@ def naming_this_city(book, city):
     """The bytes of `book`, which has to go with this city."""
     raw = book.read_bytes()
     register = digest_of(load(city / RC_REGISTER))
-    require(register.encode() in raw, f"the {book.parent.name} belong to another city: {book}")
+    require(register.encode() in raw, f"{book.parent}: made for another city")
     return raw
 
 
 def greenhouse_files(greenhouse, city, register):
     """The greenhouse's books, which name the city with the new `register`."""
     raw = naming_this_city(greenhouse / GREENHOUSE_LIST, city)
+    require((greenhouse / SUMS).is_file(), f"{greenhouse}: no {SUMS} to renew")
     raw = raw.replace(digest_of(load(city / RC_REGISTER)).encode(), digest_of(register).encode())
     print(f"{GREENHOUSE}/{GREENHOUSE_LIST}: the game has to expect {digest_of(raw)}")
     return with_sums(greenhouse, {GREENHOUSE_LIST: raw})
