@@ -179,12 +179,17 @@ pub(super) fn take_over_the_city(
             Some(ModuleAction::Omit) => {
                 commands.entity(entity).insert(Superseded);
             }
-            Some(ModuleAction::Replace { file, keep_covers }) => {
+            Some(ModuleAction::Replace {
+                file,
+                sha256,
+                keep_covers,
+            }) => {
                 commands.entity(entity).insert(Superseded);
                 commands
                     .spawn((
                         ChildOf(city),
                         module.clone(),
+                        ModuleDigest(sha256.clone()),
                         GardenReplacement {
                             keep_covers: keep_covers.clone(),
                         },
