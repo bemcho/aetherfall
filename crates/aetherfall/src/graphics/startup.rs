@@ -156,7 +156,10 @@ fn limit_mesh_growth(
         && let Some(mut settings) = settings
     {
         let slabs = &mut settings.slab_allocator_settings;
-        slabs.max_slab_size = slabs.max_slab_size.min(64 << 20);
+        // gt_gpu allows Vulkan suballocation blocks up to 128 MiB. Keep
+        // full slabs just above that so they receive exact-sized blocks.
+        // A 64 MiB cap increased High gardens by over 400 MiB on the RTX 2060.
+        slabs.max_slab_size = slabs.max_slab_size.min(129 << 20);
         info!(
             "Mesh buffer limit: {} MiB per shared slab",
             slabs.max_slab_size >> 20
@@ -247,7 +250,7 @@ mod tests {
                 .world()
                 .resource::<MeshAllocatorSettings>();
             let expected = if tier <= StartupGraphics::Compact {
-                64 << 20
+                129 << 20
             } else {
                 MeshAllocatorSettings::default()
                     .slab_allocator_settings
