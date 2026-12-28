@@ -31,7 +31,7 @@ use super::{
     city_ready,
     driver::{HomeGame, HomeLook},
     hud::{ClockButtonRow, HomeHud, HomeNotice, show_in_notice},
-    time_buttons::{BesideTheTimeButtons, ClockHold, ClockHolds},
+    time_buttons::{BesideTheTimeButtons, ClockHold, ClockHolds, add_buttons_beside_the_date},
 };
 use crate::{
     AppState,
@@ -126,7 +126,10 @@ pub(super) fn add(app: &mut App) {
         .add_systems(
             Update,
             (
-                add_button.in_set(HomeSystems::Sync),
+                // After the row's maker, or the button comes a frame later than its row.
+                add_button
+                    .after(add_buttons_beside_the_date)
+                    .in_set(HomeSystems::Sync),
                 (choose_start.after(crate::pause::act_on_pause), point, read)
                     .chain()
                     .in_set(Read),
