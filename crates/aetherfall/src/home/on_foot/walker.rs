@@ -6,6 +6,16 @@ use serde::Deserialize;
 
 pub(super) use crate::home::city_scale::CityScale as PeopleScale;
 
+/// A picture counts as at most this long, so that a stall does not throw the walker far.
+const LONGEST_PICTURE_S: f32 = 0.25;
+/// A speed this little over the walk's pace still is the walk's pace.
+const SAME_PACE_M_S: f32 = 0.001;
+/// No limit on the velocity.
+pub(super) const ANY_VELOCITY: Rect = Rect {
+    min: Vec2::MIN,
+    max: Vec2::MAX,
+};
+
 #[derive(Clone, Copy, Deserialize)]
 pub(super) struct WalkRules {
     /// The city's one scale, `data/home/city_scale.ron`.
@@ -13,6 +23,9 @@ pub(super) struct WalkRules {
     pub(super) scale: PeopleScale,
     pub(super) start_yaw_deg: f32,
     pub(super) walk_m_s: f32,
+    pub(super) run_m_s: f32,
+    speed_up_m_s2: f32,
+    pub(super) slow_down_m_s2: f32,
     radius_m: f32,
     height_m: f32,
     step_up_m: f32,
@@ -57,6 +70,7 @@ impl WalkRules {
 pub(super) struct Steering {
     pub(super) forward: f32,
     pub(super) right: f32,
+    pub(super) runs: bool,
 }
 
 pub(super) fn steering(keys: &ButtonInput<KeyCode>) -> Steering {
@@ -64,12 +78,51 @@ pub(super) fn steering(keys: &ButtonInput<KeyCode>) -> Steering {
     Steering {
         forward: held(KeyCode::KeyW) - held(KeyCode::KeyS),
         right: held(KeyCode::KeyD) - held(KeyCode::KeyA),
+        runs: keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]),
     }
 }
 
-pub(super) fn level_way(steering: Steering, view_yaw: f32, speed: f32, seconds: f32) -> Vec2 {
+/// The level direction that the keys mean, of length 1, or nothing.
+fn heading(steering: Steering, view_yaw: f32) -> Vec2 {
     let local = Vec2::new(steering.right, -steering.forward).normalize_or_zero();
-    Vec2::from_angle(-view_yaw).rotate(local) * speed * seconds.min(0.25)
+    Vec2::from_angle(-view_yaw).rotate(local)
+}
+
+fn counted(seconds: f32) -> f32 {
+    seconds.min(LONGEST_PICTURE_S)
+}
+
+/// Up to the walk's pace a new velocity is had at once. Above it the velocity moves in a straight
+/// line towards the wanted one, losing speed by `slow_down_m_s2` and gaining it by
+/// `speed_up_m_s2`, so that a new direction bends the way. Returns the velocity after `seconds`
+/// and the way of that time, in real metres. Both are exact, so the picture rate does not matter.
+fn changed_pace(from: Vec2, wanted: Vec2, rules: &WalkRules, seconds: f32) -> (Vec2, Vec2) {
+    let change = wanted - from;
+    let (toward, length) = (change.normalize_or_zero(), change.length());
+    // On the line `from + toward * along` the speed is least at `nearest`, and within the walk's
+    // pace for `free` on either side of it.
+    let nearest = -from.dot(toward);
+    let walk = rules.walk_m_s + SAME_PACE_M_S;
+    let free = (walk * walk - from.length_squared() + nearest * nearest)
+        .max(0.)
+        .sqrt();
+    let slows = (0., (nearest - free).clamp(0., length), rules.slow_down_m_s2);
+    let gains = (
+        (nearest + free).clamp(0., length),
+        length,
+        rules.speed_up_m_s2,
+    );
+    let (mut left, mut way) = (seconds, Vec2::ZERO);
+    for (start, end, rate) in [slows, gains] {
+        let reach = (end - start).min(left * rate);
+        let took = reach / rate;
+        way += (from + toward * (start + reach * 0.5)) * took;
+        left -= took;
+        if reach < end - start {
+            return (from + toward * (start + reach), way);
+        }
+    }
+    (wanted, way + wanted * left)
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -77,9 +130,38 @@ pub(super) struct Walker {
     pub(super) feet: Vec3,
     pub(super) facing: f32,
     pub(super) walked_m: f32,
+    /// Level, in real metres a second, on (x, z).
+    pub(super) velocity_m_s: Vec2,
 }
 
 impl Walker {
+    /// Brings the velocity one picture nearer to what the keys ask for, within `allowed`, and
+    /// returns the level way of this picture, in city units.
+    pub(super) fn pace(
+        &mut self,
+        steering: Steering,
+        view_yaw: f32,
+        allowed: Rect,
+        rules: &WalkRules,
+        seconds: f32,
+    ) -> Vec2 {
+        let seconds = counted(seconds);
+        let speed = if steering.runs {
+            rules.run_m_s
+        } else {
+            rules.walk_m_s
+        };
+        let wanted = heading(steering, view_yaw) * speed;
+        let (velocity, way_m) = changed_pace(self.velocity_m_s, wanted, rules, seconds);
+        self.velocity_m_s = velocity.clamp(allowed.min, allowed.max);
+        way_m.clamp(allowed.min * seconds, allowed.max * seconds) * rules.scale.metres(1.)
+    }
+
+    /// Whatever held the play also took the speed.
+    pub(super) fn halt(&mut self) {
+        self.velocity_m_s = Vec2::ZERO;
+    }
+
     pub(super) fn step(&mut self, solid: &SolidMesh, way: Vec2, rules: &WalkRules, seconds: f32) {
         if way == Vec2::ZERO {
             return;
@@ -88,10 +170,15 @@ impl Walker {
         let delta = landing.feet - self.feet;
         self.feet = landing.feet;
         self.walked_m += rules.scale.real(delta.length());
+        // Against a wall or before an edge only the speed of what was covered is left, so that the
+        // legs do not run on the spot.
+        if landing.blocked {
+            self.velocity_m_s = delta.xz() * rules.scale.real(1.) / counted(seconds);
+        }
         if delta.xz() != Vec2::ZERO {
             let target = (-delta.x).atan2(-delta.z);
             let turn = (target - self.facing + PI).rem_euclid(TAU) - PI;
-            let limit = 2.0 * TAU * seconds.min(0.25);
+            let limit = 2.0 * TAU * counted(seconds);
             self.facing += turn.clamp(-limit, limit);
         }
     }
@@ -101,6 +188,238 @@ impl Walker {
 mod tests {
     use super::*;
     use std::f32::consts::FRAC_PI_2;
+
+    /// The walk's way of one picture: at once, at one speed. The walk must stay this.
+    fn level_way(steering: Steering, view_yaw: f32, speed: f32, seconds: f32) -> Vec2 {
+        heading(steering, view_yaw) * speed * counted(seconds)
+    }
+
+    fn held(codes: &[KeyCode]) -> Steering {
+        let mut keys = ButtonInput::default();
+        for &code in codes {
+            keys.press(code);
+        }
+        steering(&keys)
+    }
+
+    const RUN: [KeyCode; 2] = [KeyCode::KeyW, KeyCode::ShiftLeft];
+
+    /// Pictures in open country. Returns the way they cover.
+    fn paced(walker: &mut Walker, codes: &[KeyCode], rate: u16, seconds: f32) -> Vec2 {
+        let picture = 1. / f32::from(rate);
+        (0..(seconds * f32::from(rate)).round() as u32)
+            .map(|_| walker.pace(held(codes), 0., ANY_VELOCITY, &unit_rules(), picture))
+            .sum()
+    }
+
+    /// Pictures over `solid`.
+    fn go(walker: &mut Walker, solid: &SolidMesh, codes: &[KeyCode], rate: u16, seconds: f32) {
+        let (rules, picture) = (unit_rules(), 1. / f32::from(rate));
+        for _ in 0..(seconds * f32::from(rate)).round() as u32 {
+            let way = walker.pace(held(codes), 0., ANY_VELOCITY, &rules, picture);
+            walker.step(solid, way, &rules, picture);
+        }
+    }
+
+    fn quad(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> [[Vec3; 3]; 2] {
+        [[a, b, c], [a, c, d]]
+    }
+
+    /// Level ground 10 m wide from `south` to `north`, at height `y`.
+    fn ground(y: f32, south: f32, north: f32) -> [[Vec3; 3]; 2] {
+        let p = Vec3::new;
+        quad(
+            p(-5., y, south),
+            p(5., y, south),
+            p(5., y, north),
+            p(-5., y, north),
+        )
+    }
+
+    /// An upright face 10 m wide at `z`, from `low` to `high`.
+    fn face(z: f32, low: f32, high: f32) -> [[Vec3; 3]; 2] {
+        let p = Vec3::new;
+        quad(
+            p(-5., low, z),
+            p(5., low, z),
+            p(5., high, z),
+            p(-5., high, z),
+        )
+    }
+
+    const STEPS: u8 = 6;
+    const TREAD_M: f32 = 0.4;
+
+    /// Six steps of `rise` up to the north, from z = -1.
+    fn stairs(rise: f32) -> SolidMesh {
+        let mut faces = ground(0., 12., -1.).to_vec();
+        for step in 0..STEPS {
+            let (z, low) = (-1. - f32::from(step) * TREAD_M, f32::from(step) * rise);
+            faces.extend(face(z, low, low + rise));
+            faces.extend(ground(low + rise, z, z - TREAD_M));
+        }
+        let top = -1. - f32::from(STEPS) * TREAD_M;
+        faces.extend(ground(f32::from(STEPS) * rise, top, -20.));
+        SolidMesh::new(&faces).unwrap()
+    }
+
+    #[test]
+    fn without_shift_the_pace_is_the_walks_in_every_picture() {
+        for rate in [20_u16, 30, 200] {
+            let picture = 1. / f32::from(rate);
+            let mut walker = Walker::default();
+            for codes in [
+                &[KeyCode::KeyW][..],
+                &[KeyCode::KeyW, KeyCode::KeyD],
+                &[KeyCode::KeyS],
+                &[],
+                &[KeyCode::KeyA],
+            ] {
+                let way = walker.pace(held(codes), 0.3, ANY_VELOCITY, &unit_rules(), picture);
+                let expected = level_way(held(codes), 0.3, 1.4, picture);
+                assert!(way.distance(expected) < 1e-6, "{codes:?}: {way} {expected}");
+                if codes.is_empty() {
+                    assert_eq!((way, walker.velocity_m_s), (Vec2::ZERO, Vec2::ZERO));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_run_starts_at_the_walks_pace_and_gains_softly() {
+        let mut walker = Walker::default();
+        paced(&mut walker, &RUN, 20, 0.05);
+        assert!((walker.velocity_m_s.length() - 2.15).abs() < 0.01);
+        paced(&mut walker, &RUN, 20, 0.2);
+        assert_eq!(walker.velocity_m_s, Vec2::new(0., -4.5));
+    }
+
+    #[test]
+    fn the_run_leads_to_one_place_at_every_picture_rate() {
+        let after_two_seconds = |rate: u16| {
+            let mut walker = Walker::default();
+            paced(&mut walker, &RUN, rate, 1.)
+                + paced(
+                    &mut walker,
+                    &[KeyCode::KeyD, KeyCode::ShiftRight],
+                    rate,
+                    0.5,
+                )
+                + paced(&mut walker, &[], rate, 0.5)
+        };
+        let slow = after_two_seconds(20);
+        assert!(slow.x > 1.5 && slow.y < -4., "{slow}");
+        for rate in [30, 200] {
+            let way = after_two_seconds(rate);
+            assert!(way.distance(slow) < 0.03, "{rate} pictures: {way} {slow}");
+        }
+    }
+
+    #[test]
+    fn letting_go_of_a_run_brakes_on_half_a_metre() {
+        for rate in [20, 30, 200] {
+            let mut walker = Walker::default();
+            paced(&mut walker, &RUN, rate, 1.);
+            let way = paced(&mut walker, &[], rate, 0.5);
+            assert!((way.y + 0.457).abs() < 0.005, "{rate} pictures: {way}");
+            assert_eq!(walker.velocity_m_s, Vec2::ZERO);
+        }
+    }
+
+    #[test]
+    fn letting_go_of_shift_slows_down_to_the_walk() {
+        let mut walker = Walker::default();
+        paced(&mut walker, &RUN, 20, 1.);
+        paced(&mut walker, &[KeyCode::KeyW], 20, 0.05);
+        assert!((walker.velocity_m_s.length() - 3.5).abs() < 0.01);
+        paced(&mut walker, &[KeyCode::KeyW], 20, 0.5);
+        assert_eq!(walker.velocity_m_s, Vec2::new(0., -1.4));
+    }
+
+    #[test]
+    fn a_new_direction_bends_the_way_of_a_run() {
+        let mut walker = Walker::default();
+        paced(&mut walker, &RUN, 20, 1.);
+        paced(&mut walker, &[KeyCode::KeyD, KeyCode::ShiftLeft], 20, 0.1);
+        let bent = walker.velocity_m_s;
+        assert!(bent.x > 0.5 && bent.y < -2., "{bent}");
+    }
+
+    #[test]
+    fn turning_back_brakes_first_and_then_runs() {
+        let mut walker = Walker::default();
+        paced(&mut walker, &RUN, 200, 1.);
+        let back = [KeyCode::KeyS, KeyCode::ShiftLeft];
+        let (mut at, mut farthest) = (0_f32, 0_f32);
+        for _ in 0..200 {
+            at += paced(&mut walker, &back, 200, 0.005).y;
+            farthest = farthest.min(at);
+        }
+        assert!((farthest + 0.457).abs() < 0.02, "{farthest}");
+        assert_eq!(walker.velocity_m_s, Vec2::new(0., 4.5));
+    }
+
+    #[test]
+    fn a_run_does_not_pass_a_wall_of_a_centimetre() {
+        let mut faces = ground(0., 5., -5.).to_vec();
+        faces.extend(face(-1., 0., 5.));
+        faces.extend(face(-1.01, 0., 5.));
+        let wall = SolidMesh::new(&faces).unwrap();
+        let mut walker = Walker::default();
+        go(&mut walker, &wall, &RUN, 4, 3.);
+        assert!((walker.feet.z + 0.70).abs() < 0.02, "{}", walker.feet);
+        assert!(walker.velocity_m_s.length() < 0.05);
+    }
+
+    #[test]
+    fn a_run_follows_steps_up_and_down() {
+        for rise in [0.18, 0.30] {
+            let solid = stairs(rise);
+            let mut walker = Walker::default();
+            go(&mut walker, &solid, &RUN, 30, 1.5);
+            let top = f32::from(STEPS) * rise;
+            assert!(
+                (walker.feet.y - top).abs() < 0.01,
+                "{rise}: {}",
+                walker.feet
+            );
+            assert!(walker.feet.z < -4., "{rise}: {}", walker.feet);
+            go(
+                &mut walker,
+                &solid,
+                &[KeyCode::KeyS, KeyCode::ShiftLeft],
+                30,
+                2.,
+            );
+            assert!(walker.feet.y.abs() < 0.01, "{rise}: {}", walker.feet);
+            assert!(walker.feet.z > -1., "{rise}: {}", walker.feet);
+        }
+    }
+
+    #[test]
+    fn a_deep_edge_stops_the_run_as_it_stops_the_walk() {
+        let mut faces = ground(0., 5., -2.).to_vec();
+        faces.extend(ground(-0.5, -2., -9.));
+        let ledge = SolidMesh::new(&faces).unwrap();
+        for codes in [&RUN[..], &[KeyCode::KeyW]] {
+            let mut walker = Walker::default();
+            go(&mut walker, &ledge, codes, 30, 4.);
+            assert!(walker.feet.y.abs() < 0.01, "{codes:?}: {}", walker.feet);
+            assert!(
+                (-2.01..-1.8).contains(&walker.feet.z),
+                "{codes:?}: {}",
+                walker.feet
+            );
+            assert!(walker.velocity_m_s.length() < 0.05, "{codes:?}");
+        }
+    }
+
+    #[test]
+    fn shift_alone_asks_for_no_way() {
+        let mut walker = Walker::default();
+        let way = paced(&mut walker, &[KeyCode::ShiftLeft], 20, 1.);
+        assert_eq!((way, walker.velocity_m_s), (Vec2::ZERO, Vec2::ZERO));
+    }
 
     fn forward() -> Steering {
         steering(&{

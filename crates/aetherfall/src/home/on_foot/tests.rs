@@ -201,6 +201,115 @@ fn w_moves_the_figure_and_the_camera_in_the_same_update() {
     assert!((view(&mut app).1.translation - camera.translation).distance(delta) < 0.001);
 }
 
+fn speed_m_s(app: &App) -> f32 {
+    app.world()
+        .resource::<OnFoot>()
+        .walker
+        .velocity_m_s
+        .length()
+}
+
+#[test]
+fn either_shift_runs_and_shift_alone_does_not_move() {
+    for shift in [KeyCode::ShiftLeft, KeyCode::ShiftRight] {
+        let scratch = Scratch::new("foot-shift");
+        let (mut app, _) = trial(&scratch);
+        begin(&mut app);
+        let at = feet(&app);
+        key(&mut app, shift, Pressed);
+        updates(&mut app, 10);
+        assert_eq!(feet(&app), at, "{shift:?} alone");
+        key(&mut app, KeyCode::KeyW, Pressed);
+        updates(&mut app, 10);
+        assert!((speed_m_s(&app) - 4.5).abs() < 1e-4, "{shift:?}");
+    }
+}
+
+#[test]
+fn the_eye_keeps_up_with_a_run() {
+    let scratch = Scratch::new("foot-run-eye");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    app.update();
+    let rules = WalkRules::trial();
+    // What a picture of the fixture's twentieth of a second may cover at the run's pace.
+    let farthest = rules.scale.metres(rules.run_m_s) * 0.05 + 0.001;
+    let away = |app: &mut App| {
+        let pivot = feet(app) + Vec3::Y * rules.eye_height();
+        view(app).1.translation.distance(pivot)
+    };
+    let distance = away(&mut app);
+    let (mut last_eye, mut last_feet) = (view(&mut app).1.translation, feet(&app));
+    key(&mut app, KeyCode::ShiftLeft, Pressed);
+    // Starting and running, turning back, stopping.
+    for (pressed, released, pictures) in [
+        (Some(KeyCode::KeyW), None, 20),
+        (Some(KeyCode::KeyS), Some(KeyCode::KeyW), 20),
+        (None, Some(KeyCode::KeyS), 10),
+    ] {
+        if let Some(code) = released {
+            key(&mut app, code, Released);
+        }
+        if let Some(code) = pressed {
+            key(&mut app, code, Pressed);
+        }
+        for _ in 0..pictures {
+            app.update();
+            let (eye, now) = (view(&mut app).1.translation, feet(&app));
+            let way = now - last_feet;
+            assert!(way.length() <= farthest, "{way}");
+            assert!((eye - last_eye).distance(way) < 0.001, "{eye} {way}");
+            assert!((away(&mut app) - distance).abs() < 0.001);
+            (last_eye, last_feet) = (eye, now);
+        }
+    }
+    assert_eq!(speed_m_s(&app), 0.);
+}
+
+#[test]
+fn a_card_in_the_middle_of_a_run_leaves_no_speed() {
+    let scratch = Scratch::new("foot-run-card");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    for code in [KeyCode::ShiftLeft, KeyCode::KeyW] {
+        key(&mut app, code, Pressed);
+    }
+    updates(&mut app, 10);
+    assert!(speed_m_s(&app) > 4.);
+    let at = feet(&app);
+    let card = app
+        .world_mut()
+        .spawn(crate::home::cards::BenchPanelCard {
+            picks: [None, None],
+        })
+        .id();
+    app.update();
+    assert_eq!((feet(&app), speed_m_s(&app)), (at, 0.));
+    for code in [KeyCode::ShiftLeft, KeyCode::KeyW] {
+        key(&mut app, code, Released);
+    }
+    app.update();
+    app.world_mut().despawn(card);
+    updates(&mut app, 10);
+    assert_eq!(feet(&app), at, "no sliding on");
+}
+
+#[test]
+fn a_run_into_the_shut_leaves_stops_there() {
+    let scratch = Scratch::new("foot-run-gate");
+    let (mut app, _) = trial(&scratch);
+    before_the_gate(&mut app);
+    // Turned away from the gate, S leads to it.
+    for code in [KeyCode::ShiftLeft, KeyCode::KeyS] {
+        key(&mut app, code, Pressed);
+    }
+    updates(&mut app, 100);
+    let stopped = feet(&app);
+    // The leaves' front and the body's radius before the gateway.
+    assert!((stopped.z + 6.7).abs() < 0.05, "{stopped}");
+    assert!(speed_m_s(&app) < 0.05);
+}
+
 #[test]
 fn the_right_button_looks_around_while_the_walk_goes_on_straight() {
     let scratch = Scratch::new("foot-aside");
