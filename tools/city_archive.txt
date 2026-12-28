@@ -6,9 +6,9 @@
 # plain cuts of the archive: joined end to end they are the archive again.
 #
 # Free space is needed for the download, for the unpacked city and for a margin, all in bytes.
-unpacked-bytes 7674907681
+unpacked-bytes 8436825835
 margin-bytes 500000000
-aetherfall-city-r14.zip 4928513857 4f5f026eb0d64183625b5aef521b29f77d38b8cdb8ff605f6e966a31596977f2
-aetherfall-city-r14.zip.1 1900000000 95cf9fe7d439a2c7c787d8a41ed87ecf20020073d68a08bc9410d72612037747
-aetherfall-city-r14.zip.2 1900000000 ba4a2c7d82f1c1d5476762680d70706f929af709d9c6c0db31448bb2613c3c6a
-aetherfall-city-r14.zip.3 1128513857 f820b7f8811589d87c7795ae3aed42fd67e37fe0994973a847c1576729fb5ae9
+aetherfall-city-r16.zip 5447899411 1e915c321e0c2729f86fce4bafbfc9d57f32ac5924fe031f6399b9b5f2120bcd
+aetherfall-city-r16.zip.1 1900000000 156e5a039cb638e3e800afdaa89f627d39b9c941454c7e61b0e3e31d3e3fefd0
+aetherfall-city-r16.zip.2 1900000000 a072777c0b68041fe268ca41aa20293c29e6e305c2d2295f5cd5ce453d0304e0
+aetherfall-city-r16.zip.3 1647899411 a69d754edbafb66a05438ab7aea8576815ed11a8beb5f18455bd14d6155cb67a
