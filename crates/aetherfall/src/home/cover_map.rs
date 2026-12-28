@@ -1050,9 +1050,9 @@ fn finish_reading(mut cover: ResMut<CoverMap>) {
     }
 }
 
-/// `camera::add_camera` sets up the `CoverMap` this fills.
+/// `camera::add_camera` makes the `CoverMap` this fills too: a Home without a camera reads it as well.
 pub(super) fn add(app: &mut App) {
-    app.add_systems(
+    app.init_resource::<CoverMap>().add_systems(
         Last,
         (
             note_the_scenery,

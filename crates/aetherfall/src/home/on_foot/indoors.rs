@@ -20,8 +20,9 @@ const BROAD_WAY_EAST: f32 = 13.8;
 /// Where the broad way opens into the great hall. The hall is round and as wide as all the rooms;
 /// the last of the small stairs ends before it, at -70.65.
 const GREAT_HALL_SOUTH: f32 = -71.4;
-/// How far the eye may stand from the person, in real metres: the walls are near in there.
+/// How far the eye may stand from the person in the wide rooms, in real metres.
 const WIDE_REACH_M: f32 = 5.;
+/// The same in the small ways, where the walls are near.
 const SMALL_REACH_M: f32 = 1.6;
 
 #[derive(Clone, Copy)]
@@ -141,6 +142,9 @@ mod tests {
             (1.6, -146.4, Some(WIDE_REACH_M)),
             (-10., -71.5, Some(WIDE_REACH_M)),
             (13.2, -71.5, Some(WIDE_REACH_M)),
+            // Its floor east and west of where the broad way comes in.
+            (-25., -90., Some(WIDE_REACH_M)),
+            (28., -90., Some(WIDE_REACH_M)),
             // Just outside, in the rock.
             (-37.5, -108., None),
             (40.7, -108., None),
