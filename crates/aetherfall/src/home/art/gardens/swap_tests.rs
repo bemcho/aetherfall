@@ -1393,14 +1393,15 @@ pub(super) fn fitted_bed(app: &mut App) -> Entity {
         .expect("one fitted garden")
 }
 
-/// The fitted garden shows and no other, and the city stays swapped for it.
+/// The fitted garden shows and no other, not even one on its way out, and the city stays
+/// swapped for it.
 pub(super) fn assert_one_garden_is_shown(app: &mut App) {
     let fitted = fitted_bed(app);
     let world = app.world_mut();
     let shown: Vec<Entity> = world
-        .query_filtered::<(Entity, &Visibility), With<GardenBed>>()
+        .query_filtered::<(Entity, &Visibility), Or<(With<GardenBed>, With<Uprooted>)>>()
         .iter(world)
-        .filter(|(_, visibility)| **visibility == Visibility::Inherited)
+        .filter(|(_, visibility)| **visibility != Visibility::Hidden)
         .map(|(bed, _)| bed)
         .collect();
     assert_eq!(shown, [fitted], "the gardens shown");
@@ -2882,6 +2883,12 @@ fn a_bed_on_its_way_out_is_no_bed_to_anyone() {
     assert_eq!(count::<GardenBed>(&mut app), 0);
     assert_eq!(count::<GardenRoot>(&mut app), 0);
     assert_eq!(count::<GardenChunk>(&mut app), 0);
+    let world = app.world_mut();
+    let shown = world
+        .query_filtered::<&Visibility, With<Uprooted>>()
+        .single(world)
+        .expect("the bed on its way out");
+    assert_eq!(*shown, Visibility::Hidden);
     assert_nothing_has_swapped(&mut app);
     run_until_nothing_is_uprooted(&mut app);
     assert_no_bed_and_no_plant(&mut app);
@@ -2924,7 +2931,7 @@ fn a_refused_release_mid_planting_ends_it() {
 }
 
 #[test]
-fn a_close_mesh_lost_mid_planting_starts_the_bed_anew_without_it() {
+fn a_close_mesh_late_mid_planting_starts_the_bed_anew_without_it() {
     let scratch = Scratch::new("gardens-portions-lost-close");
     let folder = release_with_two_close_models(&scratch);
     let file = other_close_file();
@@ -2994,7 +3001,7 @@ fn two_beds_going_at_once_and_a_third_choice_leave_nothing() {
 
     choose(&mut app, GardenChoice::High);
     app.update();
-    assert!(count::<Uprooted>(&mut app) >= 1);
+    assert_eq!(count::<Uprooted>(&mut app), 2);
     assert_eq!(count::<GardenBed>(&mut app), 1, "the High one");
     choose(&mut app, GardenChoice::Off);
     app.update();

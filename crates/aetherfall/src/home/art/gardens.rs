@@ -260,10 +260,10 @@ struct GardenFolder(Result<PathBuf, GardenError>);
 struct CloseWaitLimit(f32);
 
 /// The most plant meshes that one picture plants or removes once the city shows. By the game's
-/// measure of 28/12/2026 (2560x1440, 391,155 meshes: planning and spawning about 1.1 µs a mesh)
-/// that adds some 23 ms to a picture. A chunk goes in whole; the installed city's largest holds
-/// 8,922 meshes.
-const MESHES_PER_PICTURE: usize = 20_000;
+/// measure of 28/12/2026 (2560x1440, 391,155 meshes: 0.7 to 0.9 µs a mesh to plan and spawn, 1.3
+/// with all that follows in the picture) that adds 11 to 20 ms to a picture. A chunk goes in
+/// whole; the installed city's largest holds 8,922 meshes.
+const MESHES_PER_PICTURE: usize = 15_000;
 
 /// What this picture may still plant or remove of the gardens' beds.
 #[derive(Resource)]
