@@ -3,6 +3,11 @@ mod edge;
 mod eye;
 mod figure;
 mod gate;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the walk is wired to it in the next step")
+)]
+mod ground;
 mod house_lamps;
 mod rooms;
 mod solid;
