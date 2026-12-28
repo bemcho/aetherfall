@@ -203,6 +203,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("leads_close", &[]),
     ("shelf.placed", &["day"]),
     ("shelf.built", &[]),
+    ("shelf.gives", &["hearth"]),
     // M16 Task 10's reading strings (V3 L6058 to L6064, MOCK Library).
     ("real_science", &[]),
     ("primer_label", &[]),
@@ -3057,6 +3058,10 @@ mod tests {
             "Garden shelf: ready on day 5"
         );
         assert_eq!(text.line("shelf.built"), "Garden shelf");
+        assert_eq!(
+            filled(&text, "shelf.gives", &[("hearth", "+1")]),
+            "Gives Hearth +1"
+        );
     }
 
     #[test]
@@ -3078,6 +3083,7 @@ mod tests {
             "tree_wall.target",
             "shelf.placed",
             "shelf.built",
+            "shelf.gives",
         ] {
             assert!(text.entry(key).draft, "{key}");
         }

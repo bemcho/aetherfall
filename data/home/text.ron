@@ -222,6 +222,7 @@
     // Garden shelves on the Plots (M10 Task 12).
     "shelf.placed": (text: "Garden shelf: ready on day {day}", draft: true, source: "V2 L1528"),
     "shelf.built": (text: "Garden shelf", draft: true, source: "V2 L1528"),
+    "shelf.gives": (text: "Gives Hearth {hearth}", draft: true, source: "V2 L1528; the number is home.ron's shelf.hearth"),
 
     // The leads card and the Library (M16 Task 10). The labels and the status are V3's; the
     // digest headings and the arXiv lines are MOCK Library's drafts.
