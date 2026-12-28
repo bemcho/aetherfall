@@ -264,17 +264,17 @@ pub struct CloseDialog;
 #[derive(Component)]
 pub struct CloseMonthButton;
 
-/// The plain summary of the closed Month, with "Main menu".
+/// The plain summary of the closed Month, with "Start a new Month".
 #[derive(Component)]
 pub struct SummaryDialog;
 
-/// "Back" on the summary of a Month that is only looked at, in the place of "Main menu".
+/// "Back" on the summary of a Month that is only looked at, in the place of "Start a new Month".
 #[derive(Component)]
 pub(super) struct BackToTheSavedMonthButton;
 
-/// "Main menu" on the plain summary.
+/// "Start a new Month" on the plain summary.
 #[derive(Component)]
-pub struct MainMenuButton;
+pub struct NewMonthButton;
 
 /// "The Weighing was not finished": it shows when Home opens on a gate save, until the player goes
 /// to the Cradle or the result is in.
@@ -2996,7 +2996,7 @@ fn show_the_summary_dialog(
             commands
                 .spawn((
                     ChildOf(actions),
-                    widgets::button(&theme, look.text.line("main_menu"), MainMenuButton),
+                    widgets::button(&theme, look.text.line("main_menu"), NewMonthButton),
                     DefaultButton,
                 ))
                 .observe(go_to_the_main_menu);
@@ -3866,7 +3866,7 @@ mod tests {
         let entity = the_one::<CloseMonthButton>(&mut app);
         app.world_mut().trigger(Activate { entity });
         frames(&mut app, 3);
-        check_card_wheel::<SummaryDialog, MainMenuButton>(&mut app);
+        check_card_wheel::<SummaryDialog, NewMonthButton>(&mut app);
     }
 
     /// The Say card's footer: the scrolling text above it and the ledger column beside the Cantor.
@@ -4176,7 +4176,7 @@ mod tests {
             let entity = the_one::<CloseMonthButton>(&mut app);
             app.world_mut().trigger(Activate { entity });
             frames(&mut app, 3);
-            check_card::<SummaryDialog, MainMenuButton>(&mut app, "Summary");
+            check_card::<SummaryDialog, NewMonthButton>(&mut app, "Summary");
         }
     }
 

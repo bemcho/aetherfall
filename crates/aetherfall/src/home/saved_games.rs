@@ -1149,7 +1149,7 @@ mod tests {
     use crate::{
         home::{
             cards::{
-                BackToTheSavedMonthButton, FreeUseLater, MainMenuButton, SummaryDialog,
+                BackToTheSavedMonthButton, FreeUseLater, NewMonthButton, SummaryDialog,
                 card_homes::free_use_sim,
             },
             hud::{FlyQueue, HomeHud},
@@ -2126,7 +2126,7 @@ mod tests {
         frames(&mut app, 20);
         assert_eq!(fs::read(autosave_path(&scratch)).unwrap(), before);
 
-        assert_eq!(count::<MainMenuButton>(&mut app), 0);
+        assert_eq!(count::<NewMonthButton>(&mut app), 0);
         go_back(&mut app);
         assert_eq!(game(&app).sim.state_hash(), running);
     }

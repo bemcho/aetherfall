@@ -20,7 +20,7 @@ use crate::{
         cards::{
             AssignButton, BackToTheSavedMonthButton, BenchOption, CallBanner, CloseButton,
             CloseDialog, CloseMonthButton, ConfirmButton, ContinueButton, FiledToast,
-            FreeUseButton, GoToTheCradleButton, GoToWeighingButton, LaterButton, MainMenuButton,
+            FreeUseButton, GoToTheCradleButton, GoToWeighingButton, LaterButton, NewMonthButton,
             SayCard, SealColumn, StoryBox, StoryContinueButton, SummaryDialog,
             WeighingNotFinishedCard,
         },
@@ -204,7 +204,7 @@ fn add_fixed_words(app: &mut App) {
     fixed::<CloseDialog>(app, Tip::MonthWindow);
     fixed::<SummaryDialog>(app, Tip::MonthWindow);
     fixed::<CloseMonthButton>(app, Tip::MonthClose);
-    fixed::<MainMenuButton>(app, Tip::MonthMenu);
+    fixed::<NewMonthButton>(app, Tip::MonthMenu);
     fixed::<BackToTheSavedMonthButton>(app, Tip::MonthBack);
     fixed::<WeighingNotFinishedCard>(app, Tip::WeighingUnfinished);
     fixed::<GoToTheCradleButton>(app, Tip::WeighingGo);
