@@ -203,6 +203,49 @@ fn the_mark_waits_for_the_ground_under_the_pointer() {
     until(app, mark_is_shown);
 }
 
+/// `town` under a height map that has stone 60 units over the street: the pointer's ray goes under it
+/// south of z = 128, in the cell behind the street's.
+fn town_in_a_ravine(test: &str) -> Town {
+    let mut town = town(test, paving);
+    let y = town.at.y;
+    town.app.insert_resource(CoverMap::of_boxes(&[(
+        [-30., y - 1., 70.],
+        [30., y + 60., 170.],
+    )]));
+    town
+}
+
+#[test]
+fn the_mark_waits_for_all_cells_whose_stone_could_hide_the_street() {
+    let mut sound = town_in_a_ravine("sound-sight");
+    tap(&mut sound.app, KeyCode::KeyG);
+    until(&mut sound.app, mark_is_shown);
+    let before_the_street = Vec3::new(3., sound.at.y, 129.);
+    assert!(is_held(&sound.app, before_the_street));
+
+    let mut hidden = town_in_a_ravine("lost-sight");
+    let south = hidden.cells.0.join("0_4.solid");
+    let mut bytes = std::fs::read(&south).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::write(&south, bytes).unwrap();
+    let at = hidden.at;
+    tap(&mut hidden.app, KeyCode::KeyG);
+    until(&mut hidden.app, |app| is_held(app, at));
+    updates(&mut hidden.app, 20);
+
+    assert!(!mark_is_shown(&mut hidden.app));
+}
+
+#[test]
+fn a_city_without_a_height_map_can_be_walked_too() {
+    let mut town = town("no-map", paving);
+    town.app.insert_resource(CoverMap::given_up());
+
+    tap(&mut town.app, KeyCode::KeyG);
+
+    until(&mut town.app, mark_is_shown);
+}
+
 #[test]
 fn no_mark_shows_where_a_body_has_no_room() {
     let mut town = town("no-room", |height| {
@@ -230,7 +273,7 @@ fn the_stone_is_held_before_the_step_and_before_the_mark_of_the_same_picture() {
     assert!(!has_an_order_with(
         &mut app,
         between_the_step_and_the_hold
-            .after(OnFootSystems::Step)
+            .after(step)
             .before(stone::hold)
     ));
     let scratch = Scratch::new("walk-town-mark-order");
@@ -254,7 +297,8 @@ fn leaving_takes_the_citys_stone_and_the_next_walk_reads_it_again() {
     let app = &mut town.app;
     for walk in ["first", "second"] {
         let figure = start(app);
-        assert_eq!(house_models(app), 3, "{walk}");
+        // Three rooms and the gate.
+        assert_eq!(house_models(app), 4, "{walk}");
 
         tap(app, KeyCode::KeyG);
 
@@ -314,17 +358,18 @@ fn a_cell_that_cannot_be_read_says_so_once_where_it_stops_the_body() {
     std::fs::write(&north, bytes).unwrap();
     let app = &mut town.app;
     start(app);
-
     key(app, KeyCode::KeyW, Pressed);
     until(app, |app| says(app, NOT_WALKED_YET));
-
-    assert!((96. ..96.25).contains(&feet(app).z), "{}", feet(app));
     let world = app.world_mut();
     let mut notices = world.query_filtered::<&mut Text, With<HomeNotice>>();
     for mut notice in notices.iter_mut(world) {
         notice.0.clear();
     }
-    updates(app, 20);
+
+    // From here the body creeps on to the border in steps that are stopped again and again.
+    updates(app, 60);
+
+    assert!((96. ..96.25).contains(&feet(app).z), "{}", feet(app));
     assert!(!says(app, NOT_WALKED_YET));
 }
 

@@ -1,4 +1,5 @@
-//! The edge of the walking square brakes a runner. It goes once the whole city can be walked.
+//! The edge of the walking square brakes a runner. It goes with the square, once every city has its
+//! ground cells.
 
 use bevy::prelude::*;
 

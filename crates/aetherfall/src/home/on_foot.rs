@@ -33,6 +33,7 @@ use super::{
     HomeMode, HomeScene, HomeSystems, LIVE_TO_BATTLE, LiveHint,
     art::city,
     city_ready,
+    cover_map::CoverMap,
     driver::{HomeGame, HomeLook},
     hud::{ClockButtonRow, HomeHud, HomeNotice, show_in_notice},
     time_buttons::{BesideTheTimeButtons, ClockHold, ClockHolds, add_buttons_beside_the_date},
@@ -259,6 +260,7 @@ struct Access<'w, 's> {
     look: Res<'w, HomeLook>,
     stone: Option<Res<'w, Stone>>,
     files: Option<Res<'w, stone::StoneFiles>>,
+    cover: Res<'w, CoverMap>,
 }
 
 impl Access<'_, '_> {
@@ -480,7 +482,8 @@ fn point(
         return;
     };
     let rules = trial.rules;
-    let Some(feet) = stone.paving(ray, rules, &access.look.table) else {
+    let map = access.cover.standing();
+    let Some(feet) = stone.paving(ray, rules, &access.look.table, map) else {
         return;
     };
     node.left = px(at.x - 11.);
@@ -580,7 +583,7 @@ fn step(
     look: Res<HomeLook>,
     time: Res<Time<Real>>,
     mut notices: Notice,
-    mut was_stopped: Local<bool>,
+    mut was_lost_ahead: Local<bool>,
 ) {
     let walk = &mut *person;
     let seconds = time.delta_secs();
@@ -605,14 +608,15 @@ fn step(
         way.y *= share;
         walk.walker.velocity_m_s.y *= share;
     }
-    let (before, from) = (walk.walker.walked_m, walk.walker.feet);
+    let before = walk.walker.walked_m;
     walk.walker.step(&*stone, way, &walk.rules, seconds);
     walk.moving = walk.walker.walked_m > before;
-    let is_stopped = walk.walker.feet == from && stone.is_lost_ahead(from, way);
-    if is_stopped && !*was_stopped {
+    // Asked a body's width ahead: right at the stop the feet still creep now and then.
+    let is_lost_ahead = stone.is_lost_ahead(walk.walker.feet, way, walk.rules.body().radius_m);
+    if is_lost_ahead && !*was_lost_ahead {
         show_in_notice(&mut notices, NOT_WALKED_YET);
     }
-    *was_stopped = is_stopped;
+    *was_lost_ahead = is_lost_ahead;
     if walk.eye.arm_m == 0. {
         walk.walker.facing = walk.eye.way_yaw();
     }

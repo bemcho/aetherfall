@@ -651,6 +651,34 @@ fn one_read_at_a_time_the_cell_under_the_feet_first_then_the_one_ahead() {
 }
 
 #[test]
+fn a_line_of_sight_is_read_from_its_end_and_nothing_beside_it() {
+    let (_scratch, mut ground) = city_of("sight", &open_country());
+    let sight = [at(70., 16.), at(68., 16.), at(40., 16.), at(10., 16.)];
+    let mut reads = Vec::new();
+    assert!(!ground.is_held_at(&sight));
+    let began = Instant::now();
+    loop {
+        ground.hold_in_sight(&sight);
+        let Some(tile) = ground.coming.as_ref().map(|coming| coming.tile) else {
+            break;
+        };
+        if reads.last() != Some(&tile) {
+            reads.push(tile);
+        }
+        assert!(began.elapsed() < WAIT, "still reading");
+        std::thread::yield_now();
+    }
+
+    let far_east = Tile::Cell(Cell { east: 2, south: 0 });
+    assert_eq!(reads, [far_east, EAST_TILE, HOME_TILE]);
+    assert!(ground.is_held_at(&sight));
+    // Past the city stands nothing that could be in the way.
+    assert!(ground.is_held_at(&[at(10., 16.), at(900., 16.)]));
+    ground.held.remove(&EAST_TILE);
+    assert!(!ground.is_held_at(&sight));
+}
+
+#[test]
 fn a_walk_to_and_fro_over_a_border_reads_no_cell_twice() {
     let (_scratch, mut ground) = city_of("to-and-fro", &open_country());
     let mut reads = Vec::new();
@@ -1111,9 +1139,13 @@ fn only_a_failed_cell_ahead_is_lost_a_late_one_is_not() {
 
     let failed = Stone::City(failed);
 
-    assert!(failed.is_lost_ahead(feet, Vec2::X * RUN));
-    assert!(!failed.is_lost_ahead(feet, Vec2::NEG_X * RUN));
-    assert!(!Stone::City(late).is_lost_ahead(feet, Vec2::X * RUN));
+    // However short the way of a picture is.
+    let east = Vec2::X * 0.001;
+    let reach = BODY.radius_m;
+    assert!(failed.is_lost_ahead(feet, east, reach));
+    assert!(!failed.is_lost_ahead(feet, -east, reach));
+    assert!(!failed.is_lost_ahead(feet, Vec2::ZERO, reach));
+    assert!(!Stone::City(late).is_lost_ahead(feet, east, reach));
 }
 
 #[test]

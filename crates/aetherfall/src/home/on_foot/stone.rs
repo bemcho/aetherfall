@@ -19,10 +19,12 @@ use super::{
 };
 use crate::home::{
     cover_map::{CoverMap, HeightMap},
+    driver::HomeLook,
     layout::TableLayout,
 };
 
-/// The march over the height map only finds what to read. The stone itself says where the pointer is.
+/// The march along the pointer's ray only finds what to read. The stone itself says where the pointer
+/// is.
 const MARCH_UNITS: f32 = 1.0;
 /// The size of what looks for the place under the pointer.
 const POINTER_BALL: f32 = 0.01;
@@ -148,12 +150,14 @@ impl Stone {
         }
     }
 
-    /// Whether the way leads from `feet` to stone that cannot be read.
-    pub(super) fn is_lost_ahead(&self, feet: Vec3, way: Vec2) -> bool {
+    /// Whether stone that cannot be read begins within `reach` of `feet` on their `way`.
+    pub(super) fn is_lost_ahead(&self, feet: Vec3, way: Vec2, reach: f32) -> bool {
         match self {
             Self::City(ground) => {
+                let ahead = way.normalize_or_zero() * reach;
                 way != Vec2::ZERO
-                    && ground.state_at(feet + Vec3::new(way.x, 0., way.y)) == GroundState::Failed
+                    && ground.state_at(feet + Vec3::new(ahead.x, 0., ahead.y))
+                        == GroundState::Failed
             }
             Self::Square(_) => false,
         }
@@ -200,9 +204,20 @@ impl Stone {
         }
     }
 
-    /// Where a walk can begin under a pointer whose ray is `ray`: on known stone out of doors, level
-    /// enough, on the street and with room for a body.
-    pub(super) fn paving(&self, ray: Ray3d, rules: WalkRules, table: &TableLayout) -> Option<Vec3> {
+    /// Where a walk can begin under a pointer whose ray is `ray`: on known stone out of doors that
+    /// nothing unknown can hide, level enough, on the street and with room for a body.
+    pub(super) fn paving(
+        &self,
+        ray: Ray3d,
+        rules: WalkRules,
+        table: &TableLayout,
+        map: Option<&HeightMap>,
+    ) -> Option<Vec3> {
+        if let Self::City(ground) = self
+            && !ground.is_held_at(&sight_of_the_street(ray, &rules, table, map)?)
+        {
+            return None;
+        }
         let reach = crate::camera::FAR_M;
         let way = self.ball_way(ray.origin, ray.get_point(reach), POINTER_BALL);
         let hit = ray.get_point(way * reach);
@@ -233,12 +248,18 @@ impl Stone {
         }
     }
 
-    /// As `hold_around`, round the place that the pointer's ray comes to.
-    fn hold_under(&mut self, ray: Ray3d, map: &HeightMap) {
+    /// As `hold_around`, for what `paving` asks of the same ray.
+    fn hold_in_sight(
+        &mut self,
+        ray: Ray3d,
+        rules: &WalkRules,
+        table: &TableLayout,
+        map: Option<&HeightMap>,
+    ) {
         if let Self::City(ground) = self
-            && let Some(place) = place_under(ray, map)
+            && let Some(places) = sight_of_the_street(ray, rules, table, map)
         {
-            ground.hold_around(place, Vec2::ZERO);
+            ground.hold_in_sight(&places);
         }
     }
 
@@ -251,21 +272,46 @@ impl Stone {
     }
 }
 
-/// About where the ray first goes under the height map, which keeps room over all stone: what the
-/// ray meets lies there or behind it.
-fn place_under(ray: Ray3d, map: &HeightMap) -> Option<Vec3> {
-    (1..=(crate::camera::FAR_M / MARCH_UNITS) as u32)
-        .map(|step| ray.get_point(step as f32 * MARCH_UNITS))
-        .find(|&at| map.height_m(at).is_some_and(|height_m| at.y <= height_m))
+/// Where stone could hide the street from a pointer whose ray is `ray`: the places on the ray under
+/// the height map, which keeps room over all stone, from the street back to the eye. None where the
+/// ray meets no street.
+fn sight_of_the_street(
+    ray: Ray3d,
+    rules: &WalkRules,
+    table: &TableLayout,
+    map: Option<&HeightMap>,
+) -> Option<Vec<Vec3>> {
+    if ray.direction.y >= 0.0 {
+        return None;
+    }
+    let mut places = Vec::new();
+    for step in 1..=(crate::camera::FAR_M / MARCH_UNITS) as u32 {
+        let at = ray.get_point(step as f32 * MARCH_UNITS);
+        // Paving is looked for as far below the street as a body steps down.
+        let is_past_the_street =
+            at.y <= table.ground_height_m(at.xz().to_array()) - rules.limits().up_m;
+        let could_be_in_stone = map
+            .and_then(|map| map.height_m(at))
+            .is_some_and(|height_m| at.y <= height_m);
+        if is_past_the_street || could_be_in_stone {
+            places.push(at);
+        }
+        if is_past_the_street {
+            places.reverse();
+            return Some(places);
+        }
+    }
+    None
 }
 
-/// Before `Step`: the stone round the walker, or round the place under the pointer while the start
+/// Before `Step`: the stone round the walker, or on the way of the pointer's ray while the start
 /// mark is out. Step, eye and mark of one picture then meet the same stone.
 pub(super) fn hold(
     stone: Option<ResMut<Stone>>,
     walk: Option<Res<OnFoot>>,
     trial: Res<Trial>,
     cover: Res<CoverMap>,
+    look: Res<HomeLook>,
     windows: Query<&Window, With<PrimaryWindow>>,
     cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
 ) {
@@ -283,8 +329,8 @@ pub(super) fn hold(
     let ray = pointer
         .zip(cameras.single().ok())
         .and_then(|(at, (camera, eye))| camera.viewport_to_world(eye, at).ok());
-    if let Some((ray, map)) = ray.zip(cover.standing()) {
-        stone.hold_under(ray, map);
+    if let Some(ray) = ray {
+        stone.hold_in_sight(ray, &trial.rules, &look.table, cover.standing());
     }
 }
 

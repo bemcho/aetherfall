@@ -42,6 +42,8 @@ const SHORT_CORNERS: usize = 1 << 16;
 const READ_RINGS: i32 = 1;
 /// A held cell is kept up to this far, 5 x 5, so that a walk along a border reads nothing twice.
 const KEPT_RINGS: u32 = 2;
+/// So many tiles at most are read along one line of sight.
+const TILES_IN_SIGHT: usize = 9;
 /// A neighbour is ahead if it lies within 60 degrees of the heading.
 const AHEAD_COS: f32 = 0.5;
 /// `SolidMesh::step` looks a little past the capsule: its slide's cast and its tread probes. A step
@@ -236,12 +238,48 @@ impl Ground {
             return;
         };
         // After the take, so that what arrives too late is let go at once.
-        self.release_what_is_far(feet, under);
+        self.keep_near(feet, under, &[]);
         if self.coming.is_none() {
             self.coming = self
                 .next_to_read(under, feet, heading)
                 .map(|source| self.read_off_the_picture(source));
         }
+    }
+
+    /// As `hold_around`, for the tiles of a line of sight that ends at the first of `places`. They
+    /// are read in that order.
+    pub(super) fn hold_in_sight(&mut self, places: &[Vec3]) {
+        self.take_the_finished_read();
+        let Some((&end, under)) = places
+            .first()
+            .and_then(|end| Some((end, self.cell_of(*end)?)))
+        else {
+            return;
+        };
+        let wanted: Vec<Tile> = self.tiles_at(places).take(TILES_IN_SIGHT).collect();
+        self.keep_near(end, under, &wanted);
+        if self.coming.is_none() {
+            self.coming = wanted
+                .iter()
+                .filter(|&tile| !self.held.contains_key(tile) && !self.failed.contains(tile))
+                .find_map(|tile| self.sources.get(tile))
+                .map(|source| self.read_off_the_picture(source.clone()));
+        }
+    }
+
+    /// Whether all the stone that could stand at `places` is held.
+    pub(super) fn is_held_at(&self, places: &[Vec3]) -> bool {
+        self.tiles_at(places)
+            .all(|tile| self.held.contains_key(&tile) || !self.sources.contains_key(&tile))
+    }
+
+    /// The tiles that answer at `places`, each run of the same one once.
+    fn tiles_at(&self, places: &[Vec3]) -> impl Iterator<Item = Tile> {
+        let mut last = None;
+        places
+            .iter()
+            .filter_map(|&place| self.tile_of(place))
+            .filter(move |&tile| last.replace(tile) != Some(tile))
     }
 
     /// As `SolidMesh::step`, over the ground: each piece of the way is asked of what answers at
@@ -434,14 +472,18 @@ impl Ground {
         }
     }
 
-    fn release_what_is_far(&mut self, feet: Vec3, under: Cell) {
+    /// Lets go of what is far from `feet` and not among `wanted`.
+    fn keep_near(&mut self, feet: Vec3, under: Cell, wanted: &[Tile]) {
         let rooms = self.rooms.as_ref();
         let kept_units = KEPT_RINGS as f32 * self.cell_units;
         let far: BTreeMap<Tile, SolidMesh> = self
             .held
-            .extract_if(.., |&tile, _| match tile {
-                Tile::Cell(cell) => cell.rings_from(under) > KEPT_RINGS,
-                Tile::Rooms => rooms.is_some_and(|rooms| rooms.distance(feet) > kept_units),
+            .extract_if(.., |&tile, _| {
+                let is_far = match tile {
+                    Tile::Cell(cell) => cell.rings_from(under) > KEPT_RINGS,
+                    Tile::Rooms => rooms.is_some_and(|rooms| rooms.distance(feet) > kept_units),
+                };
+                is_far && !wanted.contains(&tile)
             })
             .collect();
         if !far.is_empty() {
