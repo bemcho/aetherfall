@@ -630,9 +630,10 @@ fn name_the_keys(
         None => LIVE_TO_BATTLE.to_owned(),
     };
     for children in &hints {
-        let mut lines = texts.iter_many_mut(children);
-        while let Some(mut line) = lines.fetch_next() {
-            line.set_if_neq(Text::new(words.as_str()));
+        for &child in children {
+            if let Ok(mut line) = texts.get_mut(child) {
+                line.set_if_neq(Text::new(words.as_str()));
+            }
         }
     }
 }
