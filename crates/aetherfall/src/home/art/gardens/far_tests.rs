@@ -90,6 +90,36 @@ fn a_file_of_two_shapes_is_read_once_for_both_and_for_every_quality() {
 }
 
 #[test]
+fn unused_far_meshes_in_a_shared_file_are_released_without_rereading_it() {
+    use bevy::{asset::AssetPath, gltf::GltfAssetLabel};
+
+    // Two groups survive the selection. The same file also contains a third.
+    let scratch = Scratch::new("gardens-far-shared-file");
+    let folder = release_with_far_shapes(&scratch, &far_model(3));
+    let (mut app, source) = city_with_gardens(&folder, Source::default());
+    fit(&mut app);
+    for choice in [GardenChoice::High, GardenChoice::Ultra] {
+        fit_at(&mut app, choice);
+        // Allow the file, glTF mesh and primitive asset drops to propagate.
+        for _ in 0..5 {
+            app.update();
+        }
+        let server = app.world().resource::<AssetServer>();
+        for mesh in 0..3 {
+            let path = AssetPath::from(fixtures::FAR_FILE).with_source(GARDENS_SOURCE);
+            let label = GltfAssetLabel::Primitive { mesh, primitive: 0 };
+            assert_eq!(
+                server.get_handle::<Mesh>(label.from_asset(path)).is_some(),
+                mesh < 2,
+                "{choice:?} far primitive {mesh}"
+            );
+        }
+        assert_eq!(source.times_read(fixtures::FAR_FILE), 1);
+        assert_eq!(count::<FarGroup>(&mut app), 2);
+    }
+}
+
+#[test]
 fn low_lets_go_of_the_far_shapes_and_high_brings_them_back() {
     let scratch = Scratch::new("gardens-far-low-and-back");
     let (mut app, source) = city_with_far_shapes(&scratch, Source::default());
