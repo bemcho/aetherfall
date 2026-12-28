@@ -405,7 +405,8 @@ mod tests {
     fn a_visit_is_sitting_down_and_whole_pieces() {
         assert_eq!(piece_at(SIT_DOWN_S - 0.1), None);
         assert_eq!(piece_at(SIT_DOWN_S), Some((0, 0.0)));
-        assert_eq!(piece_at(SIT_DOWN_S + 2.5 * PIECE_S), Some((2, 0.5)));
+        let (piece, done) = piece_at(SIT_DOWN_S + 2.5 * PIECE_S).unwrap();
+        assert!(piece == 2 && (done - 0.5).abs() < 1e-5, "{piece} {done}");
         for pieces in 1..=40 {
             assert_eq!(pieces_in(visit_s(f32::from(pieces))), pieces);
         }

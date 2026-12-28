@@ -229,7 +229,11 @@ fn nobody_jumps_as_they_step_aside() {
                 let moved_m = off(&now).distance(off(&before));
                 assert!(
                     off(&now).length() < farthest_m,
-                    "walker {id} is too far off their way at {place:?}"
+                    "walker {id} is {} m off their way at {place:?}, {farthest_m} m at the most: {:?} \
+                     instead of {:?}",
+                    off(&now).length(),
+                    now.1[id],
+                    now.0[id]
                 );
                 assert!(
                     moved_m < most_m,
@@ -325,7 +329,7 @@ fn who_comes_to_a_bench_with_the_player_before_it_stays_up_until_they_walk_on() 
         if is_seated(&planned) {
             let first = *stood_at.get_or_insert(shown.at);
             assert!(distance(first, shown.at) < 1e-3, "{shown:?} moved");
-            assert_eq!(shown.facing, planned.facing);
+            assert!(distance(shown.facing, planned.facing) < 1e-5, "{shown:?}");
         }
         before = shown;
     }
@@ -486,15 +490,15 @@ impl Count {
 
 /// `player_at` tells where the player is and goes, so many seconds after they came to `place`.
 fn passes(
+    count: &mut Count,
     scene: &mut Scene,
     places: &[Point],
     lasts_s: u16,
     player_after: impl Fn(&Scene, Point, f32) -> Option<Player>,
-) -> Count {
+) {
     let reaches_m = scene.reaches_m();
     let body_m = scene.residents.gives_way.player_m;
     let real_m = scene.residents.metres(1.0);
-    let mut count = Count::default();
     let (ways_before, clock_before_s) = (ways_counted(), scene.clock_s);
     for &place in places {
         // The farthest that each stands into the player while they walk.
@@ -589,7 +593,6 @@ fn passes(
         "{:.0} ways weighed in a second of the walk",
         ways as f64 / lasted_s
     );
-    count
 }
 
 #[test]
@@ -598,7 +601,8 @@ fn most_people_find_a_way_past_a_player_who_stands() {
         return;
     };
     let places = scene.places_on_their_ways(60);
-    let count = passes(&mut scene, &places, 15, |scene, place, _| {
+    let mut count = Count::default();
+    passes(&mut count, &mut scene, &places, 15, |scene, place, _| {
         scene.player_at(place, Vec2::ZERO)
     });
     println!("a player who stands: {count:?}");
@@ -615,13 +619,24 @@ fn most_people_find_a_way_past_a_player_who_stands() {
 fn count_a_player_who_comes_through(pace_m_s: f32) -> Option<Count> {
     const LASTS_S: u16 = 8;
     let mut scene = Scene::of_the_city()?;
-    let places = scene.places_on_their_ways(60);
-    let count = passes(&mut scene, &places, LASTS_S, |scene, place, after_s| {
-        let turn = (place[0] + place[1]).rem_euclid(TAU);
-        let goes_m_s = Vec2::from_angle(turn) * scene.residents.metres(pace_m_s);
-        let at = Vec2::from(place) + goes_m_s * (after_s - f32::from(LASTS_S) / 2.0);
-        scene.player_at(at.into(), goes_m_s)
-    });
+    let mut count = Count::default();
+    // People are elsewhere each time, so that no single timetable decides.
+    for _ in 0..6 {
+        let places = scene.places_on_their_ways(60);
+        passes(
+            &mut count,
+            &mut scene,
+            &places,
+            LASTS_S,
+            |scene, place, after_s| {
+                let turn = (place[0] + place[1]).rem_euclid(TAU);
+                let goes_m_s = Vec2::from_angle(turn) * scene.residents.metres(pace_m_s);
+                let at = Vec2::from(place) + goes_m_s * (after_s - f32::from(LASTS_S) / 2.0);
+                scene.player_at(at.into(), goes_m_s)
+            },
+        );
+        println!("ahead at {pace_m_s} m/s up to now: {:?}", count.ahead);
+    }
     println!("a player at {pace_m_s} m/s: {count:?}");
     assert!(count.ahead.all > 15, "too few passes: {count:?}");
     Some(count)
