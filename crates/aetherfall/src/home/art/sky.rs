@@ -400,6 +400,7 @@ impl AetherfallPlugin {
                 PreUpdate,
                 toggle_sky
                     .after(SettingsSystems::Actions)
+                    .after(crate::home::on_foot::WalkTakesItsKeys)
                     .after(AssetTrackingSystems)
                     .run_if(fresh_sky_press)
                     .run_if(in_state(AppState::Home))

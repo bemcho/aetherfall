@@ -122,6 +122,35 @@ pub enum Action {
     HomeDouble,
     HomeTriple,
     WatchStair,
+    FootCrouch,
+}
+
+impl Action {
+    /// All but the walk's own. They may hold every key that the city reads by itself, as a player
+    /// may have stored one of them long ago.
+    const BESIDE_THE_WALK: [Self; 21] = [
+        Self::Pause,
+        Self::Stop,
+        Self::AttackMove,
+        Self::Hold,
+        Self::Follow,
+        Self::GroupModifier,
+        Self::Group1,
+        Self::Group2,
+        Self::Group3,
+        Self::Group4,
+        Self::Group5,
+        Self::Group6,
+        Self::Group7,
+        Self::Group8,
+        Self::Group9,
+        Self::HomeAlerts,
+        Self::HomePause,
+        Self::HomeNormal,
+        Self::HomeDouble,
+        Self::HomeTriple,
+        Self::WatchStair,
+    ];
 }
 
 #[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -322,7 +351,10 @@ fn apply_preset(mut changed: MessageReader<PresetChanged>, mut ceiling: ResMut<Q
 }
 
 pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
-    SettingsPlugin::from_args(args, GAME_ID)
+    home::on_foot::taken_keys()
+        .fold(SettingsPlugin::from_args(args, GAME_ID), |settings, key| {
+            settings.reserve_except(key, &Action::BESIDE_THE_WALK)
+        })
         .reduce_motion_row(true)
         .reserve(&[Binding::Key(home::on_foot::WALK_KEY)])
         // Keep the saved binding for the old direct Settings shortcut.
@@ -402,6 +434,14 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
             Binding::Key(KeyCode::KeyV),
         )
         .label("watch_stair", "Hold to look from the Watch Stair")
+        // A group of its own: a new key here cannot clash with one the player has stored elsewhere.
+        .action_in(
+            "On foot",
+            "foot_crouch",
+            Action::FootCrouch,
+            Binding::Key(KeyCode::KeyC),
+        )
+        .label("foot_crouch", "Hold to crouch")
         .graphics_presets(&DEFAULT_LADDER.map(|rung| rung.name))
         .volume_channel(ui_feedback::UI, "UI")
         .volume_channel(ambience::AMBIENCE, "Ambience")
