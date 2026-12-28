@@ -119,7 +119,7 @@ impl ViewLines {
 }
 
 /// The finest mesh a plant has at Ultra.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Finest {
     Close,
     /// A close mesh that shows farther out, down to [`CLOSE_FOR_LONGER_PX`].
@@ -166,7 +166,7 @@ pub(super) fn projected_size(radius_m: f32, height_m: f32) -> f32 {
 }
 
 /// A plant size rounded up to the next step of the square root of two.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct SizeClass(i32);
 
 impl SizeClass {

@@ -830,7 +830,8 @@ pub(super) mod shader_build {
     /// `light_probe_iterator_next` in `bevy_pbr/src/light_probe.wesl` reads a bare
     /// `is_irradiance_volume` (line 213) where its sibling reads
     /// `(*iterator).is_irradiance_volume`, so any build with an environment map fails there.
-    /// That is Bevy's bug, not the shaders'.
+    /// Add the WebGL shader variant to the tests once the pinned Bevy revision fixes
+    /// that lookup. See the WebGL light-probe issue in `todo-issues.md`.
     const DESKTOP_DEVICE: &[&str] = &[
         "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3",
         "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_6",
@@ -1123,7 +1124,18 @@ mod tests {
         let elsewhere = world
             .spawn((Mesh3d::default(), MeshMaterial3d(standard.clone())))
             .id();
+        let progress = |world: &mut World| {
+            world
+                .run_system_once(|flow: FlowReadings| flow.progress())
+                .unwrap()
+        };
+        assert_eq!(
+            progress(world),
+            FlowProgress::Loading,
+            "plain sheets are still waiting"
+        );
         app.update();
+        assert_eq!(progress(app.world_mut()), FlowProgress::Bound);
 
         for sheet in sheets {
             let sheet = app.world().entity(sheet);

@@ -1,10 +1,10 @@
 //! The lamps' map: its layout, as `lamp_light.wesl` has it too, and what stands in it.
 
-use std::{ops::Range, sync::Arc};
+use std::ops::Range;
 
 use bevy::prelude::*;
 
-use super::{lamps::Flame, table::LampTable};
+use super::{LampPixels, lamps::Flame, table::LampTable};
 
 // The head's points, as `lamp_light.wesl` has them.
 pub(super) const SHARE_AT: usize = 0;
@@ -86,14 +86,14 @@ fn cells_about(from_edge: f32, reach: f32, count: usize) -> Range<usize> {
 
 /// A cell's nearest lamps with their squared distances from its middle, the nearest first.
 #[derive(Clone, Copy, Default)]
-pub(super) struct Nearest {
-    kept: [Option<(f32, Flame)>; LAMPS_PER_CELL],
+pub(super) struct Nearest<'a> {
+    kept: [Option<(f32, &'a Flame)>; LAMPS_PER_CELL],
     /// Whether a lamp that reaches the cell found no place.
     has_dropped: bool,
 }
 
-impl Nearest {
-    fn offer(&mut self, distance: f32, flame: Flame) {
+impl<'a> Nearest<'a> {
+    fn offer(&mut self, distance: f32, flame: &'a Flame) {
         let mut offered = (distance, flame);
         for place in &mut self.kept {
             if place.is_none_or(|(held, _)| offered.0 < held) {
@@ -108,9 +108,13 @@ impl Nearest {
 }
 
 /// Every cell's nearest lamps among those that reach it, row by row.
-pub(super) fn nearest_by_cell(table: &LampTable, grid: Grid, flames: &[Flame]) -> Vec<Nearest> {
+pub(super) fn nearest_by_cell<'a>(
+    table: &LampTable,
+    grid: Grid,
+    flames: &'a [Flame],
+) -> Vec<Nearest<'a>> {
     let mut cells = vec![Nearest::default(); CELL_COLUMNS * CELL_ROWS];
-    for &flame in flames {
+    for flame in flames {
         let place = flame.at.xz();
         for (column, row) in grid.cells_within(place, table.kinds[flame.kind].reach_m) {
             let distance = grid.middle(column, row).distance_squared(place);
@@ -121,7 +125,7 @@ pub(super) fn nearest_by_cell(table: &LampTable, grid: Grid, flames: &[Flame]) -
 }
 
 /// How many cells more lamps reach than they hold: there the light can end in a straight line.
-pub(super) fn overfull(cells: &[Nearest]) -> usize {
+pub(super) fn overfull(cells: &[Nearest<'_>]) -> usize {
     cells.iter().filter(|cell| cell.has_dropped).count()
 }
 
@@ -138,13 +142,13 @@ impl Texels {
         self.0[start..start + TEXEL_BYTES].copy_from_slice(&texel(point));
     }
 
-    pub(super) fn into_bytes(self) -> Arc<[u8]> {
+    pub(super) fn into_bytes(self) -> LampPixels {
         self.0.into()
     }
 }
 
 /// The whole map, but for the hour's point.
-pub(super) fn make_map(table: &LampTable, grid: Grid, cells: &[Nearest]) -> Texels {
+pub(super) fn make_map(table: &LampTable, grid: Grid, cells: &[Nearest<'_>]) -> Texels {
     let mut texels = Texels::blank();
     write_head(&mut texels, table, grid);
     write_cells(&mut texels, grid, cells);
@@ -160,8 +164,11 @@ fn write_head(texels: &mut Texels, table: &LampTable, grid: Grid) {
     }
 }
 
-fn write_cells(texels: &mut Texels, grid: Grid, cells: &[Nearest]) {
+fn write_cells(texels: &mut Texels, grid: Grid, cells: &[Nearest<'_>]) {
     for (index, cell) in cells.iter().enumerate() {
+        if cell.kept[0].is_none() {
+            continue;
+        }
         let (column, row) = (index % CELL_COLUMNS, index / CELL_COLUMNS);
         let middle = grid.middle(column, row);
         let middle = Vec3::new(middle.x, grid.base, middle.y);

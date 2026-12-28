@@ -23,7 +23,7 @@ use serde::Deserialize;
 use self::{
     apart::{
         FIRST_TRIPS_LOOKED_AT, Outing, TRIPS_LOOKED_AT, WAIT_S, WAITS_BEFORE_WARNING,
-        companions_contact_s, contact_s,
+        companions_meet, parties_meet,
     },
     row::RowWalk,
     steps::{Itinerary, Stepper},
@@ -926,6 +926,8 @@ impl Spacing {
 /// What every party shares: the streets, the plaza's spots and the rules.
 struct Town {
     streets: Streets,
+    /// Base trip weights, in the same order as the stops for this visit.
+    pulls: Vec<f32>,
     spots: Vec<Point>,
     rules: LifeRules,
     spacing: Spacing,
@@ -943,6 +945,7 @@ impl Town {
         }
         Self {
             spots: spots_of_size(table, &streets, |real_m| residents.metres(real_m)),
+            pulls: stop_pulls(&streets, &rules.trips),
             streets,
             spacing: Spacing::of(&rules, residents),
             rules,
@@ -962,31 +965,23 @@ impl Town {
         Some(self.spots[index])
     }
 
-    /// For how many seconds from `from_s` somebody of `outing` comes too near to somebody of
-    /// `others`, or, when it meets none, to a companion. None on ways whose parties need not keep
-    /// apart.
-    fn contact_s<'a>(
+    /// One encounter rules out a route. There is no need to measure how long it lasts.
+    fn is_free<'a>(
         &self,
         outing: Outing,
-        others: impl Iterator<Item = &'a Party>,
+        mut others: impl Iterator<Item = &'a Party>,
         from_s: f32,
-    ) -> f32 {
+    ) -> bool {
         if !self.streets.parties_keep_apart {
-            return 0.0;
+            return true;
         }
-        let with_others_s: f32 = others
-            .map(|other| {
-                let other = Outing {
-                    band: &other.band,
-                    trip: &other.trip,
-                };
-                contact_s(self, [outing, other], from_s)
-            })
-            .sum();
-        if with_others_s > 0.0 {
-            return with_others_s;
-        }
-        companions_contact_s(self, outing, from_s)
+        !others.any(|other| {
+            let other = Outing {
+                band: &other.band,
+                trip: &other.trip,
+            };
+            parties_meet(self, [outing, other], from_s)
+        }) && !companions_meet(self, outing, from_s)
     }
 
     /// Whether one party at a time has `stop`.
@@ -994,33 +989,12 @@ impl Town {
         self.streets.stops[stop].berth.is_some()
     }
 
-    /// How often a trip ends at `stop`, before its distance counts: its kind's share, split between
-    /// the nodes of that kind and then between the stops on one node.
-    fn pull(&self, stop: Stop) -> f32 {
-        let trips = &self.rules.trips;
-        let kind_pm = match stop.kind {
-            StopKind::Plaza => trips.plaza_pm,
-            StopKind::Hall => trips.hall_pm,
-            StopKind::StreetEnd => 1_000 - trips.plaza_pm - trips.hall_pm,
-        };
-        let stops = self.streets.stops.iter();
-        let same_kind: Vec<Stop> = stops
-            .copied()
-            .filter(|other| other.kind == stop.kind)
-            .collect();
-        let nodes: BTreeSet<usize> = same_kind.iter().map(|other| other.node).collect();
-        let on_its_node = same_kind.iter().filter(|other| other.node == stop.node);
-        let on_its_node = on_its_node.count();
-        f32::from(kind_pm) / nodes.len() as f32 / on_its_node as f32
-    }
-
-    /// How often a trip ends at `stop`, which lies `way_m` along the lanes: the nearer the
-    /// likelier. In the city every node pulls alike however far, so that people walk farther.
-    fn pull_over(&self, stop: Stop, way_m: f32) -> f32 {
+    /// Only the Table weights a destination by route length.
+    fn pull_over(&self, stop: usize, way_m: impl FnOnce() -> f32) -> f32 {
         if self.streets.parties_keep_apart {
-            self.pull(stop)
+            self.pulls[stop]
         } else {
-            self.pull(stop) / way_m
+            self.pulls[stop] / way_m()
         }
     }
 
@@ -1038,6 +1012,31 @@ impl Town {
         // Rounding may leave a sliver past the last weight.
         weights.iter().rposition(|&weight| weight > 0.0)
     }
+}
+
+/// Divide each kind's share between its nodes and then between that kind's stops
+/// on each node. Keep the two divisions in order so the same draw picks the same trip.
+fn stop_pulls(streets: &Streets, trips: &TripRules) -> Vec<f32> {
+    let mut pulls = vec![0.0; streets.stops.len()];
+    let mut counts = vec![0_usize; streets.nodes.len()];
+    for (kind, share) in [
+        (StopKind::Plaza, trips.plaza_pm),
+        (StopKind::Hall, trips.hall_pm),
+        (StopKind::StreetEnd, 1_000 - trips.plaza_pm - trips.hall_pm),
+    ] {
+        counts.fill(0);
+        let mut nodes = 0;
+        for stop in streets.stops.iter().filter(|stop| stop.kind == kind) {
+            nodes += usize::from(counts[stop.node] == 0);
+            counts[stop.node] += 1;
+        }
+        for (pull, stop) in pulls.iter_mut().zip(&streets.stops) {
+            if stop.kind == kind {
+                *pull = f32::from(share) / nodes as f32 / counts[stop.node] as f32;
+            }
+        }
+    }
+    pulls
 }
 
 /// A walk of the party's front row between two waits. Times are from the trip's start.
@@ -1325,7 +1324,7 @@ impl Party {
     ) -> Option<Trip> {
         let free = Self::first_trips(town, band, taken).find(|trip| {
             let outing = Outing { band, trip };
-            town.contact_s(outing, others.iter(), 0.0) <= 0.0
+            town.is_free(outing, others.iter(), 0.0)
         });
         free.or_else(|| {
             let mut trip = Self::first_trips(town, band, taken).next()?;
@@ -1351,9 +1350,9 @@ impl Party {
     /// berth has all left it by then.
     fn first_trip(town: &Town, band: &Band, look: u64, taken: &BTreeSet<usize>) -> Option<Trip> {
         let home = band.draw.on(Topic::Home).retried(look);
-        let home = town.choose_stop(home, |_, stop| {
+        let home = town.choose_stop(home, |index, stop| {
             if band.fits(stop) {
-                town.pull(stop)
+                town.pulls[index]
             } else {
                 0.0
             }
@@ -1616,15 +1615,19 @@ impl Planner<'_> {
         let streets = &town.streets;
         let detour = f32::from(town.rules.trips.detour_pm) / 1_000.0;
         let origin = streets.stops[from];
-        let ways = streets.ways_from(origin.node, |lane| {
-            let seems_longer = detour * draw.on(Topic::Detour).nth(lane as u64).unit();
-            streets.lanes[lane].length_m() * (1.0 + seems_longer)
-        });
+        let find_ways = || {
+            streets.ways_from(origin.node, |lane| {
+                let seems_longer = detour * draw.on(Topic::Detour).nth(lane as u64).unit();
+                streets.lanes[lane].length_m() * (1.0 + seems_longer)
+            })
+        };
+        // City trips along a shared lane can go straight to their berth without a graph search.
+        let ways = std::cell::LazyCell::new(find_ways);
         let destination = town.choose_stop(draw.on(Topic::Destination), |index, stop| {
             let is_open =
                 !taken.contains(&index) && self.band.fits(stop) && streets.is_a_trip(origin, stop);
             if is_open {
-                town.pull_over(stop, ways.cost[stop.node])
+                town.pull_over(index, || ways.cost[stop.node])
             } else {
                 0.0
             }
@@ -1983,7 +1986,7 @@ impl StreetLife {
                 .map_while(|look| planner.plan(number, look, from, over_s, &taken, Some(&stood)))
                 .peekable();
             let has_somewhere_to_go = trips.peek().is_some();
-            let free = trips.find(|trip| self.contact_on(index, trip, over_s) <= 0.0);
+            let free = trips.find(|trip| self.route_is_free(index, trip, over_s));
             (has_somewhere_to_go, free)
         };
         let party = &mut self.parties[index];
@@ -2006,15 +2009,14 @@ impl StreetLife {
         }
     }
 
-    /// For how long from `from_s` the party numbered `index` would meet others on `trip`.
-    fn contact_on(&self, index: usize, trip: &Trip, from_s: f32) -> f32 {
+    fn route_is_free(&self, index: usize, trip: &Trip, from_s: f32) -> bool {
         let outing = Outing {
             band: &self.parties[index].band,
             trip,
         };
         let others = self.parties.iter().enumerate();
         let others = others.filter_map(|(other, party)| (other != index).then_some(party));
-        self.town.contact_s(outing, others, from_s)
+        self.town.is_free(outing, others, from_s)
     }
 
     /// The stops that parties other than the one numbered `index` have to themselves at `at_s`:
@@ -2129,6 +2131,7 @@ pub(in crate::home) fn check_party_schedule(
 ) {
     let residents = planner_residents();
     let town = Town {
+        pulls: stop_pulls(&streets, &table.walkers.life.trips),
         streets,
         spots: Vec::new(),
         spacing: Spacing::of(&table.walkers.life, &residents),
@@ -2991,9 +2994,51 @@ mod tests {
         let written = &table.walkers.life.activities;
         assert_eq!(table_town.rules.activities.stand_s, written.stand_s);
         assert_eq!(table_town.rules.activities.greet_s, written.greet_s);
-        let stop = city.streets.stops[0];
-        assert_eq!(city.pull_over(stop, 10.0), city.pull_over(stop, 100.0));
-        assert!(table_town.pull_over(stop, 10.0) > table_town.pull_over(stop, 100.0));
+        assert_eq!(
+            city.pull_over(0, || panic!("no route needed")),
+            city.pulls[0]
+        );
+        assert!(table_town.pull_over(0, || 10.0) > table_town.pull_over(0, || 100.0));
+    }
+
+    #[test]
+    fn shared_nodes_keep_their_weight_per_kind_and_per_stop() {
+        let table = builtin_table();
+        let mut streets = Streets::of(&table);
+        let mut first = streets.stops[0];
+        first.kind = StopKind::StreetEnd;
+        let mut second = first;
+        second.node = (first.node + 1) % streets.nodes.len();
+        let hall = Stop {
+            kind: StopKind::Hall,
+            ..first
+        };
+        streets.stops = vec![first, first, hall, second, first];
+        let trips = &table.walkers.life.trips;
+        let street_end = f32::from(1_000 - trips.plaza_pm - trips.hall_pm) / 2.0;
+        let share = street_end / 3.0;
+        assert_eq!(
+            stop_pulls(&streets, trips),
+            [share, share, f32::from(trips.hall_pm), street_end, share]
+        );
+    }
+
+    #[test]
+    fn the_first_encounter_rejects_a_trip_without_looking_at_later_parties() {
+        let mut life = life();
+        life.town.streets.parties_keep_apart = true;
+        let first = &life.parties[0];
+        let outing = Outing {
+            band: &first.band,
+            trip: &first.trip,
+        };
+        let others = std::iter::once(first).chain(std::iter::from_fn(|| panic!("already blocked")));
+        assert!(!life.town.is_free(outing, others, 0.0));
+        assert!(!parties_meet(
+            &life.town,
+            [outing, outing],
+            first.trip.over_s()
+        ));
     }
 
     #[test]

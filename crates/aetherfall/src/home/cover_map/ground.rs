@@ -22,7 +22,7 @@ use bevy::{
     shape::Aabb3d,
 };
 
-use super::{MOST_CELLS, Triangle, TurningParts, primitive_faces};
+use super::{MOST_CELLS, Triangle, TurningParts, append_faces};
 
 const CELL_M: f32 = 8.0;
 const COLUMN_M: f32 = 0.5;
@@ -52,11 +52,10 @@ impl Face {
 /// The opaque faces of the island's GLB, standing as `placed`; none where it cannot be read. What
 /// turns is left out: it covers one place now and another later.
 pub(super) fn island_faces(
-    bytes: &[u8],
+    glb: &gltf::Gltf,
     placed: Affine3A,
     turning: &TurningParts,
 ) -> Option<Vec<Face>> {
-    let glb = gltf::Gltf::from_slice(bytes).ok()?;
     let binary = glb.blob.as_deref()?;
     let scene = glb.default_scene().or_else(|| glb.scenes().next())?;
     let mut faces = Vec::new();
@@ -88,12 +87,10 @@ fn add_node(
             continue;
         }
         let two_sided = material.double_sided();
-        let corners = primitive_faces(&primitive, binary, standing)?;
-        faces.extend(
-            corners
-                .into_iter()
-                .map(|corners| Face { corners, two_sided }),
-        );
+        append_faces(&primitive, binary, standing, faces, |corners| Face {
+            corners,
+            two_sided,
+        })?;
     }
     for child in node.children() {
         add_node(&child, standing, binary, turning, faces)?;

@@ -328,7 +328,7 @@ pub(super) fn lay_the_far_maps(
     let turn = placed.rotation();
     let light_from_world = Mat3A::from_quat(turn).transpose();
     let scene = scene_along(light_from_world, city);
-    let texels_m: Vec<f32> = maps.iter().map(|map| map.texel_size).collect();
+    let texels_m: [f32; TODAYS_CASCADES] = std::array::from_fn(|i| maps[i].texel_size);
     let far_ones = maps
         .iter_mut()
         .zip(slices(config, &texels_m))
@@ -539,7 +539,7 @@ mod tests {
         let texels_m: Vec<f32> = maps.iter().map(|map| map.texel_size).collect();
         let half_height = (FRAC_PI_4 / 2.0).tan();
         let mut places = 0;
-        for (map, slice) in slices(config, &texels_m).into_iter().enumerate() {
+        for (map, slice) in slices(config, &texels_m).enumerate() {
             if !scene.keeps(map) {
                 continue;
             }

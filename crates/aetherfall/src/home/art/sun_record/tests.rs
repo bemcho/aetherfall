@@ -38,7 +38,7 @@ use crate::{
     home::{
         art::{
             city::{FirstPictureHold, installed_register_digest},
-            gardens::GardenDecoration,
+            gardens::{GardenDecoration, GardenRoot, InHouse},
             sky::WeatherClock,
         },
         live_home_app,
@@ -674,14 +674,29 @@ fn unstarted_home(scratch: &Scratch, sources: RecordSources) -> App {
     app
 }
 
+fn plant_garden(app: &mut App, name: &str) -> Entity {
+    let world = app.world_mut();
+    let root = world.spawn(GardenRoot::fixture()).id();
+    world.spawn((GardenDecoration(name.to_owned()), ChildOf(root)));
+    root
+}
+
+fn uproot_garden(app: &mut App) {
+    let world = app.world_mut();
+    let root = world
+        .query_filtered::<Entity, With<GardenRoot>>()
+        .single(world)
+        .unwrap();
+    world.despawn(root);
+}
+
 /// [`unstarted_home`] run until the card can hold the made-up record and a plant stands for the
 /// gardens.
 fn recorded_home(scratch: &Scratch, sources: RecordSources) -> App {
     let mut app = unstarted_home(scratch, sources);
     app.update();
     app.insert_resource(card());
-    app.world_mut()
-        .spawn(GardenDecoration("cypress".to_owned()));
+    plant_garden(&mut app, "cypress");
     // In its first frame a plant still counts as to come.
     app.update();
     app.update();
@@ -890,8 +905,7 @@ fn home_without_room(scratch: &Scratch) -> App {
         free_bytes: Some(0),
         ..card()
     });
-    app.world_mut()
-        .spawn(GardenDecoration("cypress".to_owned()));
+    plant_garden(&mut app, "cypress");
     for _ in 0..3 {
         app.update();
     }
@@ -989,8 +1003,7 @@ fn a_new_reading_waits_for_the_gardens_to_be_fitted_and_the_card_is_not_asked() 
     let mut app = unstarted_home(&scratch, made_up.sources());
     app.update();
     app.insert_resource(card());
-    app.world_mut()
-        .spawn(GardenDecoration("cypress".to_owned()));
+    plant_garden(&mut app, "cypress");
 
     for _ in 0..3 {
         app.insert_resource(FirstPictureHold(true));
@@ -1012,12 +1025,7 @@ fn a_record_that_hangs_stays_while_the_gardens_are_replanted() {
     let mut app = recorded_home(&scratch, made_up.sources());
     assert_eq!(drained(&on_the_way(&app)).1, Ok(()));
     app.update();
-    let world = app.world_mut();
-    let plant = world
-        .query_filtered::<Entity, With<GardenDecoration>>()
-        .single(world)
-        .expect("the plant");
-    world.despawn(plant);
+    uproot_garden(&mut app);
 
     app.insert_resource(FirstPictureHold(true));
     app.update();
@@ -1035,7 +1043,8 @@ fn plants_new_in_a_frame_are_waited_for_though_nothing_is_held_back_yet() {
     choose(&mut app, GARDENS_SETTING, "high");
     assert!(!app.world().resource::<FirstPictureHold>().0);
 
-    app.world_mut().spawn(GardenDecoration("olive".to_owned()));
+    uproot_garden(&mut app);
+    plant_garden(&mut app, "olive");
     choose(&mut app, GARDENS_SETTING, "ultra");
 
     assert!(app.world().resource::<Carrying>().delivery().is_none());
@@ -1045,6 +1054,33 @@ fn plants_new_in_a_frame_are_waited_for_though_nothing_is_held_back_yet() {
 
 fn judged_gardens(app: &App) -> UltraGardens {
     *app.world().resource::<UltraGardens>()
+}
+
+#[test]
+fn greenhouse_chunks_count_as_new_for_one_frame_without_replacing_the_garden() {
+    let mut app = App::new();
+    app.init_resource::<UltraGardens>()
+        .add_systems(PostUpdate, super::judge_the_gardens);
+    let root = plant_garden(&mut app, "cypress");
+    app.update();
+    assert_eq!(judged_gardens(&app), UltraGardens::ToCome);
+    app.update();
+    assert_eq!(judged_gardens(&app), UltraGardens::Planted);
+
+    let world = app.world_mut();
+    let chunk = world.spawn((InHouse(Vec3::ZERO), ChildOf(root))).id();
+    world.spawn((GardenDecoration("olive".to_owned()), ChildOf(chunk)));
+    app.update();
+    assert_eq!(judged_gardens(&app), UltraGardens::ToCome);
+    app.update();
+    assert_eq!(judged_gardens(&app), UltraGardens::Planted);
+
+    app.world_mut().despawn(chunk);
+    app.update();
+    assert_eq!(judged_gardens(&app), UltraGardens::Planted);
+    uproot_garden(&mut app);
+    app.update();
+    assert_eq!(judged_gardens(&app), UltraGardens::Lacking);
 }
 
 #[test]
@@ -1077,10 +1113,13 @@ fn plants_that_came_while_live_was_chosen_cost_one_frame_of_waiting_at_most() {
     let made_up = MadeUp::in_scratch(&scratch);
     let mut app = recorded_home(&scratch, made_up.sources());
     choose(&mut app, SUN_SHADOWS_SETTING, "on");
-    app.world_mut().spawn(GardenDecoration("olive".to_owned()));
+    uproot_garden(&mut app);
+    plant_garden(&mut app, "olive");
     app.update();
 
     choose(&mut app, SUN_SHADOWS_SETTING, "recorded");
+    assert_eq!(judged_gardens(&app), UltraGardens::ToCome);
+    assert!(app.world().resource::<Carrying>().delivery().is_none());
     app.update();
 
     on_the_way(&app);
@@ -1113,8 +1152,7 @@ fn nothing_is_loaded_for_a_shader_that_cannot_read_the_record() {
         let mut app = unstarted_home(&scratch, made_up.sources());
         app.insert_resource(ShadowShader::Unknown);
         app.insert_resource(card());
-        app.world_mut()
-            .spawn(GardenDecoration("cypress".to_owned()));
+        plant_garden(&mut app, "cypress");
         for _ in 0..3 {
             app.update();
         }
@@ -1459,8 +1497,7 @@ fn resting_on_the_row(scratch: &Scratch, sources: RecordSources, card: Card) -> 
     load_theme_fonts(&mut app);
     app.insert_resource(ShadowShader::ReadsTheRecord);
     app.insert_resource(card);
-    app.world_mut()
-        .spawn(GardenDecoration("cypress".to_owned()));
+    plant_garden(&mut app, "cypress");
     app.world_mut().write_message(OpenSettings);
     app.update();
     for _ in 0..SETTINGS_TAB_COUNT {

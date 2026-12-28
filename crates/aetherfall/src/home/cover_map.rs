@@ -9,6 +9,8 @@
 //! and drops from the main world, and `gt_collision` holds pillars and solids on the ground plane,
 //! not drawn faces. So the triangles are read, on a task, from the very files the standing parts
 //! were loaded from.
+//! Each part raises the same grid, then gives its triangle buffer to the next part. The
+//! clearance and slope are applied once, after all the parts and tree crowns are in.
 //!
 //! A node that turns (`art/turning.rs`) is not taken in the pose its file holds it in but as the
 //! round space it sweeps over a whole turn, so the map stands for every angle of it.
@@ -19,7 +21,7 @@
 
 mod ground;
 
-use std::{cmp::Ordering, f32::consts::TAU, fmt, time::Instant};
+use std::{cmp::Ordering, f32::consts::TAU, fmt, sync::Arc, time::Instant};
 
 use bevy::{
     asset::AssetPath,
@@ -33,7 +35,7 @@ use bevy::{
 
 use super::{
     art::city::HiddenByGardens,
-    art::gardens::{GardenDecoration, InHouse, bending_tree_bounds, is_soil_sheet},
+    art::gardens::{GardenDecoration, GardenRoot, InHouse, bending_tree_bounds, is_soil_sheet},
     art::levels::is_in_the_height_map,
     art::turning::TurningParts,
     city_ready,
@@ -169,6 +171,7 @@ impl fmt::Display for CoverError {
 
 /// The height the eye keeps over every cell of the ground, in the world: `size` cells from the
 /// cell `first`, row by row.
+#[derive(Default)]
 pub(crate) struct HeightMap {
     first: IVec2,
     size: IVec2,
@@ -176,40 +179,73 @@ pub(crate) struct HeightMap {
 }
 
 impl HeightMap {
+    #[cfg(test)]
     fn of(faces: &[Triangle], crowns: &[Crown]) -> Result<Self, CoverError> {
-        if faces.is_empty() && crowns.is_empty() {
-            return Err(CoverError::Nothing);
+        let mut map = Self::default();
+        map.add_part(faces)?;
+        map.finish(crowns)
+    }
+
+    /// Keep a full margin around the points seen so far. The lowest corner of this
+    /// part is also needed by the island, independently of any garden crowns.
+    fn include(&mut self, mut points: impl Iterator<Item = Vec3>) -> Result<f32, CoverError> {
+        let Some(start) = points.next() else {
+            return Ok(f32::MAX);
+        };
+        let (low, high) = points.fold((start, start), |(low, high), point| {
+            (low.min(point), high.max(point))
+        });
+        let mut first = cell_of(low - Vec3::splat(BEYOND_M));
+        let mut last = cell_of(high + Vec3::splat(BEYOND_M));
+        if !self.heights.is_empty() {
+            first = first.min(self.first);
+            last = last.max(self.first + (self.size - IVec2::ONE));
         }
-        let (low, high) = faces
-            .iter()
-            .flatten()
-            .copied()
-            .chain(crowns.iter().flat_map(Crown::corners))
-            .fold((Vec3::MAX, Vec3::MIN), |(low, high), corner| {
-                (low.min(corner), high.max(corner))
-            });
-        let first = cell_of(low - Vec3::splat(BEYOND_M));
-        let size = cell_of(high + Vec3::splat(BEYOND_M)) - first + IVec2::ONE;
-        let cells = (size.x as usize).saturating_mul(size.y as usize);
-        if cells > MOST_CELLS {
+        let size = last.as_i64vec2() - first.as_i64vec2() + 1;
+        if size.min_element() <= 0 || size.x.saturating_mul(size.y) > MOST_CELLS as i64 {
             return Err(CoverError::TooWide);
         }
-        let mut map = Self {
-            first,
-            size,
-            heights: vec![f32::MIN; cells],
-        };
+        let size = size.as_ivec2();
+        if size != self.size {
+            let mut heights = vec![f32::MIN; (size.x * size.y) as usize];
+            if !self.heights.is_empty() {
+                let offset = self.first - first;
+                let start = (offset.y * size.x + offset.x) as usize;
+                for (row, old) in self.heights.chunks_exact(self.size.x as usize).enumerate() {
+                    let at = start + row * size.x as usize;
+                    heights[at..at + old.len()].copy_from_slice(old);
+                }
+            }
+            *self = Self {
+                first,
+                size,
+                heights,
+            };
+        }
+        Ok(low.y)
+    }
+
+    fn add_part(&mut self, faces: &[Triangle]) -> Result<f32, CoverError> {
+        let foot = self.include(faces.iter().flatten().copied())?;
         for &face in faces {
-            map.raise(face);
+            self.raise(face);
+        }
+        Ok(foot)
+    }
+
+    fn finish(mut self, crowns: &[Crown]) -> Result<Self, CoverError> {
+        self.include(crowns.iter().flat_map(Crown::corners))?;
+        if self.heights.is_empty() {
+            return Err(CoverError::Nothing);
         }
         for crown in crowns {
-            map.raise_over(crown);
+            self.raise_over(crown);
         }
-        for height in &mut map.heights {
+        for height in &mut self.heights {
             *height += ROOM_M;
         }
-        map.lay_slope();
-        Ok(map)
+        self.lay_slope();
+        Ok(self)
     }
 
     /// Raises the cells under the triangle to it, by points spread over it, its corners among
@@ -246,12 +282,30 @@ impl HeightMap {
     /// Two sweeps, there and back, carry every height down the slope to every cell.
     fn lay_slope(&mut self) {
         let falls = PASSED.map(|step| step.as_vec2().length() * CELL_M * SLOPE);
-        let cells = 0..self.heights.len();
-        for index in cells.clone() {
-            self.lean_on_neighbours(index, 1, &falls);
-        }
-        for index in cells.rev() {
-            self.lean_on_neighbours(index, -1, &falls);
+        for sweep in [1, -1] {
+            let offsets = PASSED.map(|step| (step.y * self.size.x + step.x) * sweep);
+            for row in 0..self.size.y {
+                for col in 0..self.size.x {
+                    let index = (row * self.size.x + col) as usize;
+                    let index = if sweep == 1 {
+                        index
+                    } else {
+                        self.heights.len() - 1 - index
+                    };
+                    // The longest neighbour step is two cells in either direction.
+                    // Only at an edge can an offset wrap to the next row or leave the map.
+                    if row < 2 || col < 2 || col >= self.size.x - 2 {
+                        self.lean_on_neighbours(index, sweep, &falls);
+                        continue;
+                    }
+                    let mut height = self.heights[index];
+                    for (&offset, &fall) in offsets.iter().zip(&falls) {
+                        let neighbour = (index as i32 + offset) as usize;
+                        height = height.max(self.heights[neighbour] - fall);
+                    }
+                    self.heights[index] = height;
+                }
+            }
         }
     }
 
@@ -311,12 +365,14 @@ pub(crate) struct CoverMap {
     /// Made with the map; none where the last reading failed or found no island.
     ground: Option<Ground>,
     reading: Option<Task<Result<Read, CoverError>>>,
-    /// What stands now.
-    scenery: Scenery,
-    /// What the last reading took, none before the first.
-    read: Option<Scenery>,
+    /// Only a change since the last request, including changes while a reading runs.
+    pending: Option<Scenery>,
+    /// The last request, shared with the worker. Compare the crowns only on scenery changes.
+    read: Option<Arc<Scenery>>,
     /// Whether the gardens have spawned what they put in a part's place and not yet shown it.
     gardens_arriving: bool,
+    /// Roots of city modules and their replacements. A removed root no longer has a path.
+    modules: Vec<Entity>,
     /// What the gardens show and hide: the roots of their tall plants and of what they put in a
     /// part's place.
     switches: Vec<Entity>,
@@ -329,16 +385,21 @@ impl CoverMap {
 
     /// Whether no reading runs or is due: the map stands, or has been given up.
     pub(crate) fn settled(&self) -> bool {
-        self.reading.is_none() && self.read.as_ref() == Some(&self.scenery)
+        self.reading.is_none() && self.read.is_some() && self.pending.is_none()
+    }
+
+    fn note(&mut self, now: Scenery) {
+        self.pending = (self.read.as_deref() != Some(&now)).then_some(now);
     }
 
     /// The ground under an eye that is clear of the city. None while other parts stand than it was
     /// made of, and for an eye that may be inside something.
     pub(crate) fn ground_seen_from(&self, eye: Vec3) -> Option<&Ground> {
-        let parts_were_read = self
-            .read
-            .as_ref()
-            .is_some_and(|read| read.parts == self.scenery.parts);
+        let parts_were_read = self.read.as_ref().is_some_and(|read| {
+            self.pending
+                .as_ref()
+                .is_none_or(|now| read.parts == now.parts)
+        });
         let clear = self
             .standing()?
             .height_m(eye)
@@ -584,14 +645,14 @@ impl Model<'_> {
     }
 }
 
-/// Adds the faces of a part's GLB that hold the eye, standing as `placed`, a turning node as all it
-/// sweeps; none where it cannot be read.
+/// Adds the faces that hold the eye, including the sweep of turning nodes. Return the parsed GLB
+/// so the island's opaque ground can be read from it as well.
 fn add_faces(
     bytes: &[u8],
     placed: Affine3A,
     turning: &TurningParts,
     triangles: &mut Vec<Triangle>,
-) -> Option<()> {
+) -> Option<gltf::Gltf> {
     let glb = gltf::Gltf::from_slice(bytes).ok()?;
     let model = Model {
         binary: glb.blob.as_deref()?,
@@ -601,7 +662,7 @@ fn add_faces(
     for node in scene.nodes() {
         model.add_node(&node, placed, triangles)?;
     }
-    Some(())
+    Some(glb)
 }
 
 fn add_primitive(
@@ -614,31 +675,33 @@ fn add_primitive(
     if primitive.mode() != gltf::mesh::Mode::Triangles || !holds {
         return Some(());
     }
-    triangles.extend(primitive_faces(primitive, binary, placed)?);
-    Some(())
+    append_faces(primitive, binary, placed, triangles, |face| face)
 }
 
-/// The primitive's triangles, standing as `placed`; none where they cannot be read.
-fn primitive_faces(
+/// Transform each vertex once and append directly to the map or the island's faces.
+fn append_faces<T>(
     primitive: &gltf::Primitive,
     binary: &[u8],
     placed: Affine3A,
-) -> Option<Vec<Triangle>> {
+    faces: &mut Vec<T>,
+    face: impl Fn(Triangle) -> T,
+) -> Option<()> {
     let reader = primitive.reader(|buffer| (buffer.index() == 0).then_some(binary));
-    let points: Vec<Vec3> = reader.read_positions()?.map(Vec3::from).collect();
-    let order: Vec<u32> = match primitive.indices() {
-        Some(_) => reader.read_indices()?.into_u32().collect(),
-        None => (0..u32::try_from(points.len()).ok()?).collect(),
-    };
-    order
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .map(|triangle| {
-            let [a, b, c] = triangle.map(|index| points.get(index as usize).copied());
-            Some([a?, b?, c?].map(|point| placed.transform_point3(point)))
-        })
-        .collect()
+    let points: Vec<_> = reader
+        .read_positions()?
+        .map(|point| placed.transform_point3(Vec3::from(point)))
+        .collect();
+    if let Some(indices) = primitive.indices() {
+        let mut order = reader.read_indices()?.into_u32();
+        faces.reserve(indices.count() / 3);
+        for _ in 0..indices.count() / 3 {
+            let mut next = || points.get(order.next()? as usize).copied();
+            faces.push(face([next()?, next()?, next()?]));
+        }
+    } else {
+        faces.extend(points.as_chunks::<3>().0.iter().copied().map(face));
+    }
+    Some(())
 }
 
 /// A standing part of the city: the file it was loaded from and where it stands.
@@ -775,35 +838,41 @@ async fn read_file(server: &AssetServer, path: &AssetPath<'static>) -> Result<Ve
 
 async fn read_map(
     server: AssetServer,
-    parts: Vec<PartFile>,
+    scenery: Arc<Scenery>,
     turning: TurningParts,
-    crowns: Vec<Crown>,
 ) -> Result<Read, CoverError> {
     // Timed here: a battle holds the system that takes the map, not this task.
     let started = Instant::now();
     let mut faces = Vec::new();
+    let mut map = HeightMap::default();
+    let mut city_foot_m = f32::MAX;
+    let mut triangles = 0;
     let mut island = None;
-    for part in parts {
+    for part in &scenery.parts {
+        faces.clear();
         let bytes = read_file(&server, &part.path).await?;
         let malformed = || CoverError::Malformed {
             file: part.path.to_string(),
         };
-        add_faces(&bytes, part.placed, &turning, &mut faces).ok_or_else(malformed)?;
+        let glb = add_faces(&bytes, part.placed, &turning, &mut faces).ok_or_else(malformed)?;
         if is_island(&part.path) {
             let island_faces =
-                ground::island_faces(&bytes, part.placed, &turning).ok_or_else(malformed)?;
+                ground::island_faces(&glb, part.placed, &turning).ok_or_else(malformed)?;
             island = Some((island_faces, part.placed.translation.y));
         }
+        triangles += faces.len();
+        city_foot_m = city_foot_m.min(map.add_part(&faces)?);
     }
-    let city_foot_m = faces
-        .iter()
-        .flatten()
-        .fold(f32::MAX, |lowest, corner| lowest.min(corner.y));
+    info!(
+        "Home camera map scratch: capacity for {} triangles across {triangles} total",
+        faces.capacity()
+    );
+    drop(faces);
     Ok(Read {
-        map: HeightMap::of(&faces, &crowns)?,
+        map: map.finish(&scenery.crowns)?,
         ground: island
             .and_then(|(island_faces, origin_m)| Ground::of(&island_faces, origin_m, city_foot_m)),
-        triangles: faces.len(),
+        triangles,
         seconds: started.elapsed().as_secs_f32(),
     })
 }
@@ -812,26 +881,35 @@ async fn read_map(
 #[derive(SystemParam)]
 struct Changes<'w, 's> {
     state: Option<Res<'w, State<AppState>>>,
-    plants: Query<'w, 's, (), Added<GardenDecoration>>,
-    parts: Query<'w, 's, (), Added<WorldAssetRoot>>,
+    // Outdoor plants arrive and leave with their root. Greenhouses add no crowns.
+    gardens: Query<'w, 's, (), Added<GardenRoot>>,
+    parts: Query<'w, 's, (Entity, &'static WorldAssetRoot), Changed<WorldAssetRoot>>,
     hidden: Query<'w, 's, (), Added<HiddenByGardens>>,
-    plants_gone: RemovedComponents<'w, 's, GardenDecoration>,
+    gardens_gone: RemovedComponents<'w, 's, GardenRoot>,
     parts_gone: RemovedComponents<'w, 's, WorldAssetRoot>,
     given_back: RemovedComponents<'w, 's, HiddenByGardens>,
 }
 
 impl Changes<'_, '_> {
     /// Whether anything did since this was last asked.
-    fn any(&mut self) -> bool {
+    fn any(&mut self, modules: &[Entity]) -> bool {
+        // Residents gain and lose a scene as the eye moves. Only a city module coming,
+        // going or changing its file warrants another pass over all the garden meshes.
+        let changed = self.parts.iter().any(|(entity, root)| {
+            root.0.path().and_then(detail_module).is_some() || modules.contains(&entity)
+        });
         // Every reader is drained, so that none tells its news a second time.
-        let gone = self.plants_gone.read().count()
-            + self.parts_gone.read().count()
+        let gone = self.gardens_gone.read().count()
+            + self
+                .parts_gone
+                .read()
+                .filter(|entity| modules.contains(entity))
+                .count()
             + self.given_back.read().count();
         // A battle stops the systems here, its removals are forgotten, and Settings can still take
         // the gardens away there.
         let came_back = self.state.as_ref().is_some_and(|state| state.is_changed());
-        let came = !(self.plants.is_empty() && self.parts.is_empty() && self.hidden.is_empty());
-        gone > 0 || came_back || came
+        gone > 0 || came_back || changed || !self.gardens.is_empty() || !self.hidden.is_empty()
     }
 }
 
@@ -842,23 +920,28 @@ fn note_the_scenery(
     standing: Query<Standing>,
     plants: Plants,
 ) {
-    if !changes.any() && !plants.any_shown_or_hidden(&cover.switches) {
+    if !changes.any(&cover.modules) && !plants.any_shown_or_hidden(&cover.switches) {
         return;
     }
     let (crowns, mut switches) = plants.crowns();
     let mut arriving = false;
+    cover.modules.clear();
     for (entity, root, _, shown, _) in &standing {
-        if root.0.path().is_some_and(is_replacement) {
+        let Some(path) = root.0.path().filter(|path| detail_module(path).is_some()) else {
+            continue;
+        };
+        cover.modules.push(entity);
+        if is_replacement(path) {
             switches.push(entity);
             arriving |= shown == Some(&Visibility::Hidden);
         }
     }
     cover.gardens_arriving = arriving;
     cover.switches = switches;
-    cover.scenery = Scenery {
+    cover.note(Scenery {
         parts: standing_parts(&standing),
         crowns,
-    };
+    });
 }
 
 /// Reads the city once it stands, and again when other parts or other tall plants do.
@@ -869,31 +952,31 @@ fn start_reading(
 ) {
     // While the gardens fit what they put in the parts' place, the last map holds.
     let waits = cover.gardens_arriving && cover.standing.is_some();
-    if waits || cover.reading.is_some() || cover.read.as_ref() == Some(&cover.scenery) {
+    if waits || cover.reading.is_some() || cover.settled() {
         return;
     }
     let Some(server) = server else {
         return;
     };
-    let scenery = cover.scenery.clone();
+    let scenery = Arc::new(cover.pending.take().unwrap_or_default());
     cover.read = Some(scenery.clone());
-    let Scenery { parts, crowns } = scenery;
-    if parts.is_empty() {
+    if scenery.parts.is_empty() {
         warn!("Home camera map: the roof boxes stay, no standing part of the city is solid");
         return;
     }
     info!(
         "Home camera map: reading {} parts; until it stands the roof boxes, or the last map, hold \
          the eye",
-        parts.len()
+        scenery.parts.len()
     );
     let task =
-        AsyncComputeTaskPool::get().spawn(read_map(server.clone(), parts, turning.clone(), crowns));
+        AsyncComputeTaskPool::get().spawn(read_map(server.clone(), scenery, turning.clone()));
     cover.reading = Some(task);
 }
 
 fn finish_reading(mut cover: ResMut<CoverMap>) {
-    let Some(reading) = &mut cover.reading else {
+    // Polling alone changes no ground. Shadow visibility uses the map's change tick.
+    let Some(reading) = &mut cover.bypass_change_detection().reading else {
         return;
     };
     let Some(read) = block_on(poll_once(reading)) else {
@@ -977,7 +1060,7 @@ mod made {
         fn made_of(triangles: &[Triangle]) -> Self {
             Self {
                 standing: Some(HeightMap::of(triangles, &[]).expect("faces make a map")),
-                read: Some(Scenery::default()),
+                read: Some(Arc::default()),
                 ..default()
             }
         }
@@ -997,7 +1080,7 @@ mod made {
         /// A city whose map cannot be made.
         pub(crate) fn given_up() -> Self {
             Self {
-                read: Some(Scenery::default()),
+                read: Some(Arc::default()),
                 ..default()
             }
         }
@@ -1119,6 +1202,67 @@ mod tests {
             HeightMap::of(&[far_apart], &[]),
             Err(CoverError::TooWide)
         ));
+    }
+
+    #[test]
+    fn streamed_parts_and_crowns_match_a_single_grid_cell_for_cell() {
+        let faces = [
+            [Vec3::ZERO, Vec3::X, Vec3::Y * 4.0],
+            [Vec3::new(-8., -3., 1.), Vec3::new(-6., 0., 2.), Vec3::Y],
+            [Vec3::new(0., 5., -8.), Vec3::new(1., 5., -7.), Vec3::Y],
+            [Vec3::new(6., 9., 7.), Vec3::new(7., 8., 7.), Vec3::Y],
+        ];
+        let crown = Crown {
+            middle: [10., 4., -12.],
+            radius_m: 2.,
+            half_height_m: 9.,
+        };
+        let mut streamed = HeightMap::default();
+        let mut foot = f32::MAX;
+        for part in faces.chunks(1) {
+            foot = foot.min(streamed.add_part(part).unwrap());
+        }
+        assert_eq!(streamed.add_part(&[]).unwrap(), f32::MAX);
+        assert_eq!(foot, -3.0, "crowns do not lower the island");
+        let actual = streamed.finish(&[crown]).unwrap();
+
+        // The original algorithm allocated the entire extent before raising any cell,
+        // and checked all eight neighbours even in the middle of the grid.
+        let mut expected = HeightMap::default();
+        expected
+            .include(faces.iter().flatten().copied().chain(crown.corners()))
+            .unwrap();
+        for face in faces {
+            expected.raise(face);
+        }
+        expected.raise_over(&crown);
+        for height in &mut expected.heights {
+            *height += ROOM_M;
+        }
+        let falls = PASSED.map(|step| step.as_vec2().length() * CELL_M * SLOPE);
+        for index in 0..expected.heights.len() {
+            expected.lean_on_neighbours(index, 1, &falls);
+        }
+        for index in (0..expected.heights.len()).rev() {
+            expected.lean_on_neighbours(index, -1, &falls);
+        }
+        assert_eq!(actual.first, expected.first);
+        assert_eq!(actual.size, expected.size);
+        assert!(
+            actual
+                .heights
+                .iter()
+                .zip(expected.heights)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+    }
+
+    #[test]
+    fn the_grid_limit_holds_across_individually_small_parts() {
+        let mut map = HeightMap::default();
+        map.add_part(&[[Vec3::ZERO; 3]]).unwrap();
+        let distant = [Vec3::new(10_000., 0., 10_000.); 3];
+        assert!(matches!(map.add_part(&[distant]), Err(CoverError::TooWide)));
     }
 
     #[test]
@@ -1751,7 +1895,7 @@ mod tests {
         app.world_mut().run_system_once(start_reading).unwrap();
         let cover = app.world().resource::<CoverMap>();
         assert!(cover.standing().is_none() && cover.reading.is_none());
-        assert!(cover.read.as_ref() == Some(&Scenery::default()));
+        assert!(cover.read.as_deref() == Some(&Scenery::default()));
     }
 
     /// A city of an island and a grove, and the gardens ready to take the grove's place: their
@@ -1794,7 +1938,9 @@ mod tests {
                     Visibility::Hidden,
                 ))
                 .id();
-            let planting = world.spawn(Visibility::Hidden).id();
+            let planting = world
+                .spawn((GardenRoot::fixture(), Visibility::Hidden))
+                .id();
             let cell = world.spawn((ChildOf(planting), Visibility::Inherited)).id();
             let cypress = server.load("gardens://species/detail/cypress.glb#Mesh0/Primitive0");
             world.spawn((
@@ -1873,6 +2019,79 @@ mod tests {
         "city://modules/detail/island.glb",
         "gardens://replacements/detail/grove-0-0.glb",
     ];
+
+    #[test]
+    fn a_change_during_a_reading_is_kept_unless_the_original_scenery_returns() {
+        let mut gardens = Gardens::planted();
+        gardens.app.update();
+        let pending_crowns = |app: &App| {
+            let cover = app.world().resource::<CoverMap>();
+            assert!(cover.reading.is_some());
+            cover.pending.as_ref().map(|scenery| scenery.crowns.len())
+        };
+        assert_eq!(pending_crowns(&gardens.app), None);
+        gardens.show();
+        gardens.app.update();
+        assert_eq!(pending_crowns(&gardens.app), Some(1));
+        gardens.uproot();
+        gardens.app.update();
+        assert_eq!(pending_crowns(&gardens.app), None);
+    }
+
+    #[test]
+    fn a_garden_root_leaving_without_a_building_change_removes_its_crowns() {
+        let mut gardens = Gardens::planted();
+        gardens.show();
+        gardens.assert_reads(REPLACED, 1);
+        gardens.app.world_mut().despawn(gardens.planting);
+        gardens.assert_reads(REPLACED, 0);
+    }
+
+    #[test]
+    fn a_residents_rig_coming_and_going_leaves_the_camera_map_untouched() {
+        let mut gardens = Gardens::planted();
+        gardens.show();
+        gardens.assert_reads(REPLACED, 1);
+        let changed = |app: &App| app.world().resource_ref::<CoverMap>().last_changed();
+        let settled = changed(&gardens.app);
+        let world = gardens.app.world_mut();
+        let scene = world
+            .resource::<AssetServer>()
+            .load("models/residents/person.glb#Scene0");
+        let rig = world
+            .spawn((WorldAssetRoot(scene), GlobalTransform::IDENTITY))
+            .id();
+        gardens.app.update();
+        assert_eq!(changed(&gardens.app), settled);
+        gardens.app.world_mut().despawn(rig);
+        gardens.app.update();
+        assert_eq!(changed(&gardens.app), settled);
+    }
+
+    #[test]
+    fn changing_a_modules_file_in_place_and_removing_it_both_update_the_map() {
+        let mut gardens = Gardens::planted();
+        gardens.show();
+        gardens.assert_reads(REPLACED, 1);
+        let world = gardens.app.world_mut();
+        let server = world.resource::<AssetServer>().clone();
+        let scene = server.load("models/residents/person.glb#Scene0");
+        world
+            .entity_mut(gardens.replacement)
+            .insert(WorldAssetRoot(scene));
+        let island = String::from("city://modules/detail/island.glb");
+        assert_eq!(gardens.reading(), Some((vec![island.clone()], 1)));
+
+        let scene = server.load("gardens://replacements/detail/grove-0-0.glb#Scene0");
+        gardens
+            .app
+            .world_mut()
+            .entity_mut(gardens.replacement)
+            .insert(WorldAssetRoot(scene));
+        gardens.assert_reads(REPLACED, 1);
+        gardens.app.world_mut().despawn(gardens.replacement);
+        assert_eq!(gardens.reading(), Some((vec![island], 1)));
+    }
 
     #[test]
     fn with_the_gardens_on_what_they_hide_is_left_out_and_back_when_they_go() {
@@ -1956,16 +2175,21 @@ mod tests {
     fn the_ground_counts_only_for_the_parts_it_was_read_from() {
         let eye = Vec3::new(10.0, 50.0, 10.0);
         let mut cover = small_island();
-        cover.scenery.crowns = crowns_of("cypress", Vec3::new(20.0, 15.0, 20.0));
+        let mut scenery = Scenery {
+            crowns: crowns_of("cypress", Vec3::new(20.0, 15.0, 20.0)),
+            ..default()
+        };
+        cover.note(scenery.clone());
         assert!(
             cover.ground_seen_from(eye).is_some(),
             "plants are no ground"
         );
 
-        cover.scenery.parts.push(PartFile {
+        scenery.parts.push(PartFile {
             path: AssetPath::from("city://modules/detail/island.glb"),
             placed: Affine3A::IDENTITY,
         });
+        cover.note(scenery);
         assert!(cover.ground_seen_from(eye).is_none(), "another part stands");
     }
 
@@ -1989,14 +2213,14 @@ mod tests {
     fn the_islands_opaque_faces_are_its_ground_and_what_turns_is_not() {
         let turning = TurningParts::about(&[("wheel", Vec3::Z)]);
         let count = |nodes: &str| {
-            let faces = ground::island_faces(&glb_of(nodes), Affine3A::IDENTITY, &turning);
+            let glb = gltf::Gltf::from_slice(&glb_of(nodes)).unwrap();
+            let faces = ground::island_faces(&glb, Affine3A::IDENTITY, &turning);
             faces.unwrap().len()
         };
         assert_eq!(count(r#"[{"mesh": 0}]"#), 2);
         assert_eq!(count(r#"[{"name": "wheel", "mesh": 0}]"#), 0);
         let with_glass = r#"[{"mesh": 0, "children": [1]}, {"mesh": 1}]"#;
         assert_eq!(count(with_glass), 2, "a look goes on through glass");
-        assert!(ground::island_faces(b"glTF", Affine3A::IDENTITY, &turning).is_none());
     }
 
     #[test]
@@ -2037,6 +2261,43 @@ mod tests {
                 Some((axis, origin, faces))
             })
             .collect()
+    }
+
+    #[test]
+    #[ignore = "reads the installed city and builds both the streamed and single-buffer maps"]
+    fn streamed_city_matches_every_height_of_the_full_mesh() {
+        let city = PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(".local/share/aetherfall")
+            .join(crate::home::art::city::INSTALLED.folder_in_data);
+        let turning = TurningParts::shipped();
+        let mut streamed = HeightMap::default();
+        let mut all = Vec::new();
+        let mut largest = 0;
+        let mut modules = installed_modules(&city, 1600.0);
+        modules.sort_by(|a, b| a.0.cmp(&b.0));
+        for (file, placed) in &modules {
+            let start = all.len();
+            add_faces(&std::fs::read(file).unwrap(), *placed, &turning, &mut all).unwrap();
+            streamed.add_part(&all[start..]).unwrap();
+            largest = largest.max(all.len() - start);
+        }
+        let streamed = streamed.finish(&[]).unwrap();
+        let reference = HeightMap::of(&all, &[]).unwrap();
+        assert_eq!(streamed.first, reference.first);
+        assert_eq!(streamed.size, reference.size);
+        assert!(
+            streamed
+                .heights
+                .iter()
+                .zip(&reference.heights)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+        println!(
+            "{} modules, {} triangles, largest part {largest}, {} identical cells",
+            modules.len(),
+            all.len(),
+            streamed.heights.len()
+        );
     }
 
     #[test]

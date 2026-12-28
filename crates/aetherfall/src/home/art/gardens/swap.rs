@@ -37,7 +37,7 @@ use bevy::{
 };
 
 use super::{
-    CloseWaitLimit, GardenChoice, GardenFolder, GardenRow, GardenState, ReleaseCheck,
+    CloseWaitLimit, GardenBed, GardenChoice, GardenFolder, GardenRow, GardenState, ReleaseCheck,
     far::FarGreen,
     give_up_close, give_up_middle,
     layout::{
@@ -108,8 +108,8 @@ type Originals<'w, 's> = Query<
     With<Superseded>,
 >;
 
-/// What the gardens put into the city: their root and the replacement modules.
-type Additions = Or<(With<GardenRoot>, With<GardenReplacement>)>;
+/// The bed (even while still waiting for checks) and the replacement modules.
+type Additions = Or<(With<GardenBed>, With<GardenReplacement>)>;
 
 /// What taking over the city loads with.
 #[derive(SystemParam)]
@@ -663,7 +663,7 @@ pub(super) struct CloseFiles<'w> {
 
 /// Reads each usable close file not asked for yet, and the maps they share, against the lines. Once
 /// the maps pass, asks for the mesh of each file that matches; one that does not is given up, and
-/// so is every one when a map fails. It runs while Ultra is chosen.
+/// so is every one when a map fails. Runs only before planting at Ultra.
 pub(super) fn load_the_close_files(mut state: ResMut<GardenState>, files: CloseFiles) {
     let CloseFiles {
         folder,
@@ -768,12 +768,14 @@ fn lost_cover(replacements: &Replacements) -> Option<GardenError> {
         })
 }
 
-/// The planted gardens that are not fitted yet, what the row asks of them, and how long their
-/// close meshes may be and have been waited for.
+type UnfittedBeds<'w, 's> =
+    Query<'w, 's, (Entity, Has<GardenRoot>), (With<GardenBed>, Without<Fitted>)>;
+
+/// Track arrivals and timeouts even before planting. Only a planted bed can be fitted.
 #[derive(SystemParam)]
 pub(super) struct Unfitted<'w, 's> {
     row: Res<'w, GardenRow>,
-    roots: Query<'w, 's, Entity, (With<GardenRoot>, Without<Fitted>)>,
+    roots: UnfittedBeds<'w, 's>,
     time: Res<'w, Time<Real>>,
     close_limit: Res<'w, CloseWaitLimit>,
     close: ResMut<'w, CloseLoad>,
@@ -803,8 +805,10 @@ pub(super) fn fit_the_gardens(
     replacements: Replacements,
     mut unfitted: Unfitted,
 ) {
-    let (ReleaseCheck::Ready(release), Ok(root)) = (&mut state.release, unfitted.roots.single())
-    else {
+    let Ok((root, planted)) = unfitted.roots.single() else {
+        return;
+    };
+    let ReleaseCheck::Ready(release) = &mut state.release else {
         return;
     };
     let choice = unfitted.row.0;
@@ -828,12 +832,15 @@ pub(super) fn fit_the_gardens(
             unfitted.close_limit.0,
         );
     }
-    let lost = !close.failed.is_empty();
-    if give_up_lost(release, &mut sampled.species, close.failed) {
-        commands.entity(root).despawn();
+    if !close.failed.is_empty() {
+        give_up_lost(release, &mut sampled.species, close.failed);
+        // A planted tier must be replaced. An empty bed will use the survivors on its first try.
+        if planted {
+            commands.entity(root).despawn();
+        }
+        return;
     }
-    // Plants of a lost close mesh are still ranged for it: they are planted anew first.
-    if lost || arrivals.waiting || !close.awaited.is_empty() {
+    if !planted || arrivals.waiting || !close.awaited.is_empty() {
         return;
     }
     if !sampled.species.dressed_for(choice) || !sampled.warmed(&mut commands, choice) {
@@ -857,25 +864,21 @@ pub(super) fn fit_the_gardens(
     commands.entity(root).insert(Fitted);
 }
 
-/// Gives up each mesh of `lost`. Whether the planted gardens have to go at once, as they do for a
-/// middle form: their plants are ranged for it, and no change of the close meshes replants them.
+/// A lost close mesh takes its middle form with it.
 fn give_up_lost(
     release: &mut GardenRelease,
     species: &mut GardenSpecies,
     lost: Vec<(UltraMesh, GardenError)>,
-) -> bool {
-    let mut replant = false;
+) {
     for ((tier, name), why) in lost {
         if tier == Tier::Middle {
             species.0.remove(&(tier, name.clone()));
             give_up_middle(release, &name, &why);
-            replant = true;
         } else {
             species.drop_close_of(&name);
             give_up_close(release, &name, why);
         }
     }
-    replant
 }
 
 /// Once for each choice whose gardens are fitted: says which close meshes Ultra draws, and marks

@@ -55,7 +55,7 @@ use bevy::{
 use self::{
     square::{Candidate, Kept, lay_the_far_maps, learn_the_citys_box},
     standing::{Standing, leave_standing_maps_alone, take_over_which_maps_stand},
-    throwers::{Throwers, decide_which_maps_stand},
+    throwers::{ForAMap, Throwers, decide_which_maps_stand},
     unrest::{Calm, WaitingCasters, tell_of_waiting_casters},
 };
 use super::{TODAYS_CASCADES, sun_penumbra::stretch_the_cascades_along_the_rays};
@@ -204,7 +204,9 @@ struct FarMap {
     drawn_anew: Option<Redraw>,
     /// The square that will be kept if the view rests.
     candidate: Option<Candidate>,
+    /// Keep the last drawing intact while collecting this frame's casters.
     thrown_by: Throwers,
+    picture: ForAMap,
     stands: bool,
 }
 

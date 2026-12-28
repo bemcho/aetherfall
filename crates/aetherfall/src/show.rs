@@ -6,7 +6,7 @@ use bevy::{
     prelude::*,
 };
 use gt_gpu::GpuFrameTime;
-use gt_playtest::{FrameTraceSystems, TraceColumns};
+use gt_playtest::{FrameTracePlugin, FrameTraceSystems, TraceColumns};
 
 use crate::{
     AppState,
@@ -24,12 +24,27 @@ pub(crate) const COLUMNS: &[&str] = &[
     "seen",
 ];
 
-/// Fills the trace in `traced_state` alone. A row empties the cells when it is written, so a value
+/// A battle trace needs an up-to-date hash even between recording checkpoints.
+#[derive(Resource)]
+pub(crate) struct BattleTrace;
+
+/// Fills the trace in the requested state alone. A row empties the cells when it is written, so a value
 /// set in any other state would wait there and land in the next recorded row.
-pub(crate) fn add_show(app: &mut App, traced_state: AppState) {
+pub(crate) fn add_show(app: &mut App) {
+    app.add_systems(Update, log_events.run_if(in_state(AppState::Match)));
+    // gt_playtest installs TraceColumns even when no file was requested.
+    let Some(traced_state) = app
+        .get_added_plugins::<FrameTracePlugin<AppState>>()
+        .into_iter()
+        .find(|plugin| plugin.path.is_some())
+        .map(|plugin| plugin.active_in)
+    else {
+        return;
+    };
     let fill_trace: ScheduleConfigs<ScheduleSystem> = if traced_state == AppState::Home {
         fill_home_trace.into_configs()
     } else {
+        app.insert_resource(BattleTrace);
         fill_battle_trace.into_configs()
     };
     app.add_systems(
@@ -37,8 +52,7 @@ pub(crate) fn add_show(app: &mut App, traced_state: AppState) {
         (fill_trace, fill_gpu_time)
             .before(FrameTraceSystems)
             .run_if(in_state(traced_state)),
-    )
-    .add_systems(Update, log_events.run_if(in_state(AppState::Match)));
+    );
 }
 
 fn fill_gpu_time(gpu: Res<GpuFrameTime>, mut columns: ResMut<TraceColumns>) {
@@ -202,7 +216,7 @@ mod tests {
         app.world_mut().resource_mut::<GpuFrameTime>().ms = None;
         app.update();
         let tick = app.world().resource::<Match>().sim.tick();
-        let hash = app.world().resource::<Driver>().last_hash;
+        let hash = app.world().resource::<Match>().sim.state_hash();
         drop(app);
 
         let csv = std::fs::read_to_string(path).unwrap();

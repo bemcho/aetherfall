@@ -35,7 +35,7 @@ use bevy::{
 use gt_gpu::PipelineBacklog;
 
 pub(super) use self::evening::Lamp;
-use self::evening::{Hour, LAMPS, Night};
+use self::evening::{Hour, LAMPS, Night, NightPlan};
 use super::{
     city::{self, NewCity},
     levels::{Family, Level},
@@ -48,7 +48,7 @@ use crate::{
     home::{
         HomeMode,
         driver::HomeGame,
-        light::{daylight_fraction, daylight_pm},
+        light::{darkness, daylight_fraction, daylight_pm},
     },
 };
 
@@ -223,7 +223,10 @@ struct Lamps {
 
 impl Lamps {
     fn at(hour: Hour, night: Night) -> Self {
-        let shares = evening::shares(hour, night);
+        Self::from_shares(hour, &evening::shares(hour, night))
+    }
+
+    fn from_shares(hour: Hour, shares: &[f32; LAMPS]) -> Self {
         Self {
             shares: std::array::from_fn(|at| Vec4::from_slice(&shares[at * 4..])),
             lit_cd_m2: LIT_CD_M2,
@@ -565,7 +568,7 @@ fn release_the_rooms(
 }
 
 /// The hour the panes show, on its way to the clock's; none before the first.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, PartialEq)]
 struct ShownHour(Option<Hour>);
 
 fn glide_to_the_clock(game: Res<HomeGame>, time: Res<Time>, mut shown: ResMut<ShownHour>) {
@@ -573,7 +576,7 @@ fn glide_to_the_clock(game: Res<HomeGame>, time: Res<Time>, mut shown: ResMut<Sh
     let hour = shown
         .0
         .map_or(clock, |shown| glided(shown, clock, time.delta_secs()));
-    shown.0 = Some(hour);
+    shown.set_if_neq(ShownHour(Some(hour)));
 }
 
 /// When [`BurningLamps`] takes the hour of this picture.
@@ -600,9 +603,41 @@ impl BurningLamps {
     }
 }
 
-fn burn_the_lamps(game: Res<HomeGame>, shown: Res<ShownHour>, mut lamps: ResMut<BurningLamps>) {
-    if let Some(hour) = shown.0 {
-        lamps.set_if_neq(BurningLamps(evening::shares(hour, night_of(&game))));
+fn burn_the_lamps(
+    game: Res<HomeGame>,
+    shown: Res<ShownHour>,
+    mut lamps: ResMut<BurningLamps>,
+    mut plan: Local<Option<NightPlan>>,
+) {
+    let Some(hour) = shown.0 else {
+        return;
+    };
+    let night = night_of(&game);
+    let plan = match &mut *plan {
+        Some(held) if held.night == night => {
+            if !shown.is_changed() && !lamps.is_added() {
+                return;
+            }
+            held
+        }
+        _ => plan.insert(NightPlan::new(night)),
+    };
+    lamps.set_if_neq(BurningLamps(plan.shares(hour)));
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+struct WindowLight<'w> {
+    shown: Res<'w, ShownHour>,
+    burning: Res<'w, BurningLamps>,
+}
+
+impl WindowLight<'_> {
+    fn rooms_and_hall(&self) -> Option<(Lamps, Lamps)> {
+        let hour = self.shown.0?;
+        Some((
+            Lamps::from_shares(hour, &self.burning.0),
+            hall::lamps_at(hour),
+        ))
     }
 }
 
@@ -613,24 +648,22 @@ fn follow_the_hour(
     mode: Res<HomeMode>,
     golden: Res<HomeLookSetting>,
     game: Res<HomeGame>,
-    shown: Res<ShownHour>,
+    light: WindowLight,
     panes: Res<Panes>,
     mut materials: ResMut<Assets<PaneMaterial>>,
 ) {
-    let Some(hour) = shown.0 else {
-        return;
-    };
     if panes.0.is_empty() {
         return;
     }
+    let Some((of_rooms, of_hall)) = light.rooms_and_hall() else {
+        return;
+    };
     // The golden look brings a sky of its own.
     let surroundings = if view_carries_the_look(*mode, *golden) {
         Surroundings::default()
     } else {
-        Surroundings::of_the_hour(view.now(), metal::darkness(&game))
+        Surroundings::of_the_hour(view.now(), darkness(&game))
     };
-    let night = night_of(&game);
-    let [of_rooms, of_hall] = [Behind::Room, Behind::Hall].map(|it| it.lamps_at(hour, night));
     let lamps = |behind| match behind {
         Behind::Room => of_rooms,
         Behind::Hall => of_hall,

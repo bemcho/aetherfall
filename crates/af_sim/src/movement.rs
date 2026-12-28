@@ -6,7 +6,7 @@ use crate::{
     Cell, Dir8, IslandId, Layer, Len, Pos2, Speed, SquadId, Target, Tick,
     combat::can_engage,
     data::GameData,
-    grid::{Grid, astar, nearest_free},
+    grid::{Grid, astar, nearest_free, reachable},
     mul_pm,
     sim::MatchState,
     speed_from_mps,
@@ -51,6 +51,19 @@ pub(crate) fn resolve_dest(grid: &Grid, squad: SquadId, wanted: Cell) -> Option<
 }
 
 pub(crate) fn plan(state: &MatchState, squad: SquadId, to: Dest) -> Option<(Cell, Route)> {
+    let (grid, start, pos) = departure(state, squad, to)?;
+    plan_from(grid, squad, start, pos, to.cell)
+}
+
+pub(crate) fn can_reach(state: &MatchState, squad: SquadId, to: Dest) -> bool {
+    let Some((grid, start, _)) = departure(state, squad, to) else {
+        return false;
+    };
+    resolve_dest(grid, squad, to.cell).is_some_and(|goal| reachable(grid, start, goal))
+}
+
+/// Validation and planning both depart from the next waypoint of a moving squad.
+fn departure(state: &MatchState, squad: SquadId, to: Dest) -> Option<(&Grid, Cell, Pos2)> {
     let Place::Ground { island, layer, pos } = state.squads.get(&squad)?.place else {
         return None;
     };
@@ -71,7 +84,7 @@ pub(crate) fn plan(state: &MatchState, squad: SquadId, to: Dest) -> Option<(Cell
             .and_then(|route| route.cells.front().copied())
             .unwrap_or(here)
     };
-    plan_from(grid, squad, start, pos, to.cell)
+    Some((grid, start, pos))
 }
 
 fn plan_from(
