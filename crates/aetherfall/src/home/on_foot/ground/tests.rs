@@ -10,7 +10,7 @@ use bevy::tasks::{TaskPool, block_on};
 use serde_json::{Value, json};
 
 use super::super::stone::Stone;
-use super::super::walker::{Posture, WalkRules, Walker};
+use super::super::walker::{Posture, Steering, WalkRules, Walker};
 use super::*;
 use crate::tests::Scratch;
 
@@ -1197,7 +1197,7 @@ fn under_a_low_roof_on_a_border_or_off_the_held_ground_one_stays_down() {
             posture: Posture::Crouched,
             ..default()
         };
-        walker.take_posture(false, &stone, &WalkRules::trial());
+        walker.follow_keys(Steering::default(), 0., &stone, &WalkRules::trial());
         walker.posture
     };
 
