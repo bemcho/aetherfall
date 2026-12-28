@@ -1253,6 +1253,7 @@ mod tests {
         near: RigSelection,
         most_detailed: usize,
         most_simple: usize,
+        /// Infinite while there is none.
         nearest_simple_m: f32,
     }
 
@@ -1374,8 +1375,8 @@ mod tests {
         for view in &views {
             writeln!(
                 std::io::stderr(),
-                "{}: of {} people and dogs at most {} detailed and {} simple, those from {:.0} \
-                 real metres on",
+                "{}: of {} people and dogs at most {} detailed and {} simple, the nearest of \
+                 those {:.0} real metres away",
                 view.name,
                 walkers.len(),
                 view.most_detailed,
