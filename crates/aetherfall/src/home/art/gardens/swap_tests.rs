@@ -2846,6 +2846,27 @@ fn a_new_quality_mid_planting_leaves_nothing_of_the_half_bed() {
 }
 
 #[test]
+fn the_next_bed_is_whole_before_anything_of_the_last_one_is_removed() {
+    let scratch = Scratch::new("gardens-portions-next-first");
+    let folder = release_with_models(&scratch, &[INFILL_COVER]);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    fit(&mut app);
+    let last = count::<GardenDecoration>(&mut app);
+    set_portion(&mut app, 1);
+
+    choose(&mut app, GardenChoice::Low);
+    run_until(&mut app, "the next bed", |app| {
+        count::<GardenRoot>(app) == 1
+    });
+
+    assert_eq!(count::<Uprooted>(&mut app), 1);
+    assert_eq!(
+        count::<GardenDecoration>(&mut app),
+        last + fixtures::PLANTS.len()
+    );
+}
+
+#[test]
 fn a_bed_on_its_way_out_is_no_bed_to_anyone() {
     let scratch = Scratch::new("gardens-portions-off");
     let mut app = mid_planting(&scratch);

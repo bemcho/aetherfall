@@ -51,8 +51,8 @@
 //!   city and leave with Home.
 //! - **No long picture.** Once the city shows, a picture plants or removes `MESHES_PER_PICTURE`
 //!   meshes at most, in whole chunks. A bed goes in hidden and is a `GardenRoot` when whole; one
-//!   that goes is out of the picture at once (`Uprooted`) and removed portion by portion, ahead of
-//!   any planting. Behind the loading cover a bed goes in whole, and leaving Home takes all at
+//!   that goes is out of the picture at once (`Uprooted`) and removed portion by portion, after any
+//!   planting. Behind the loading cover a bed goes in whole, and leaving Home takes all at
 //!   once.
 //! - **The far shapes** (`far.rs`), if the release has some: from its distance on, one simple mesh
 //!   stands for all plants of a small cell, at High and Ultra.
@@ -460,7 +460,6 @@ fn add_planting(app: &mut App) {
                 uproot_changed_gardens,
                 swap::uproot_the_unfinished.run_if(city::stopped),
                 city::ready.pipe(open_the_portion),
-                swap::remove_the_uprooted,
                 swap::load_the_close_files
                     .run_if(gardens_standing)
                     .run_if(ultra_chosen)
@@ -477,6 +476,9 @@ fn add_planting(app: &mut App) {
                     .chain()
                     .run_if(gardens_standing)
                     .run_if(city::drawn),
+                // After the planting, which so has the portion first: the city is without its
+                // gardens until the next bed is whole, while the one that goes is hidden.
+                swap::remove_the_uprooted,
                 // Fitting requires all held surfaces to have been adopted. A new quality or
                 // a replant removes the fitted root before new requests are made, but for the
                 // one that brings in the late meshes: its bed stays beside the next.
