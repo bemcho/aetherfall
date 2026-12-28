@@ -12,14 +12,14 @@ use super::{
 /// About two thirds of the way to a new slope are done in this time, so that the figure does not leap
 /// on stairs.
 const SETTLES_S: f32 = 0.12;
-/// Along a wall a post ends up this little off the place that it was sent to, in city units.
+/// At the most a post ends up so far off the place that it was sent to, in city units.
 const ARRIVED: f32 = 0.002;
 /// How many posts carry each half of the body. They stand half a radius apart or less, so that the
-/// end of a wall that comes to stand between two of them reaches less than 1 cm into the body's side.
+/// end of a wall that comes to stand between two of them reaches about 1 cm into the body's side.
 const POSTS: usize = 6;
 const ALL_POSTS: usize = 1 + 2 * POSTS;
 /// So much of its radius has a post that feels the way to the next one: it passes the end of a wall
-/// that stands between the two of them.
+/// that stands between the two of them, however deep that reaches into the body.
 const FEELER: f32 = 0.96;
 /// The post that a wall turns aside may send another one into a wall: so often the way is tried anew.
 const TRIES: u8 = 4;
@@ -60,10 +60,10 @@ pub(super) fn room_to_lie(
     rules: &WalkRules,
 ) -> Option<Lying> {
     let ahead = direction_of(facing);
-    let post = rules.lying_post();
+    let full = rules.lying_post();
     let feeler = BodySize {
-        radius_m: post.radius_m * FEELER,
-        ..post
+        radius_m: full.radius_m * FEELER,
+        ..full
     };
     // Each post goes to its place from the one before it, so that no wall can stand between them.
     let half = |along: Vec2| {
@@ -71,12 +71,7 @@ pub(super) fn room_to_lie(
         for (post, number) in posts.iter_mut().zip(1_u8..) {
             let place = middle.xz() + along * (f32::from(number) / POSTS as f32);
             let there = solid.step(at, place - at.xz(), feeler, rules.limits()).feet;
-            let landed = solid.step(
-                there,
-                place - there.xz(),
-                rules.lying_post(),
-                rules.limits(),
-            );
+            let landed = solid.step(there, place - there.xz(), full, rules.limits());
             at = standing_at(place, landed.feet, solid, rules)?;
             *post = at;
         }
