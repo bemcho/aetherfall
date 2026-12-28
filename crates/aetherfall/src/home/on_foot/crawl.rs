@@ -306,6 +306,21 @@ mod tests {
         }
     }
 
+    /// `assert_free` for upright walls from one point to another, by the exact distance: beside a
+    /// slanting wall `is_clear` calls a post that is free by 0.0005 touching in up to 22 % of cases.
+    fn assert_free_of(walls: &[[Vec2; 2]], lying: &Lying, middle: Vec3) {
+        let radius = f64::from(WalkRules::in_metres().lying_post().radius_m);
+        for post in lying.posts(middle) {
+            for wall in walls {
+                let [a, b] = wall.map(Vec2::as_dvec2);
+                let (to_post, along) = (post.xz().as_dvec2() - a, b - a);
+                let share = (to_post.dot(along) / along.length_squared()).clamp(0., 1.);
+                let free = to_post.distance(along * share) - radius;
+                assert!(free >= 0.0001, "{post} is free of {wall:?} by {free}");
+            }
+        }
+    }
+
     /// Pictures over `solid`, seen towards `yaw`. No post of a lying body ever touches a wall.
     fn go(
         walker: &mut Walker,
@@ -315,13 +330,27 @@ mod tests {
         rate: u16,
         seconds: f32,
     ) {
+        let is_free = |lying: &Lying, middle| assert_free(lying, middle, solid, "on the way");
+        go_with(walker, solid, steering, yaw, rate, seconds, is_free);
+    }
+
+    /// `go` with its own `assert_free` after each picture of a lying body.
+    fn go_with(
+        walker: &mut Walker,
+        solid: &SolidMesh,
+        steering: Steering,
+        yaw: f32,
+        rate: u16,
+        seconds: f32,
+        assert_free: impl Fn(&Lying, Vec3),
+    ) {
         let (rules, picture) = (WalkRules::in_metres(), 1. / f32::from(rate));
         for _ in 0..(seconds * f32::from(rate)).round() as u32 {
             walker.follow_keys(steering, yaw, solid, &rules);
             let way = walker.pace(steering, yaw, ANY_VELOCITY, &rules, picture);
             walker.step(solid, way, &rules, picture);
             if let Posture::Lying(lying) = walker.posture {
-                assert_free(&lying, walker.feet, solid, "on the way");
+                assert_free(&lying, walker.feet);
             }
         }
     }
@@ -536,8 +565,8 @@ mod tests {
                 let (tip, side) = (ahead * 3., ahead.perp());
                 let back = if corner { ahead * -4. } else { Vec2::ZERO };
                 let mut faces = block([-20., -1., -20.], [20., 0., 20.]);
-                faces.extend(upright(tip, tip + side * 4. + back));
-                faces.extend(upright(tip, tip - side * 4. + back));
+                let walls = [side, -side].map(|side| [tip, tip + side * 4. + back]);
+                faces.extend(walls.into_iter().flat_map(|[a, b]| upright(a, b)));
                 let solid = SolidMesh::new(&faces).unwrap();
                 for rate in [20_u16, 60, 144] {
                     for off in [0., 0.02, -0.05, 0.1] {
@@ -546,11 +575,15 @@ mod tests {
                             ..default()
                         };
                         let yaw = turned + off;
-                        go(&mut walker, &solid, CRAWL, yaw, rate, 5.);
+                        let crawl = |walker: &mut Walker, seconds| {
+                            let is_free = |lying: &Lying, at| assert_free_of(&walls, lying, at);
+                            go_with(walker, &solid, CRAWL, yaw, rate, seconds, is_free);
+                        };
+                        crawl(&mut walker, 5.);
                         let (mut left_m, mut right_m) = (0_f32, 0_f32);
                         for _ in 0..2 * rate {
                             let before = walker.feet;
-                            go(&mut walker, &solid, CRAWL, yaw, rate, 1. / f32::from(rate));
+                            crawl(&mut walker, 1. / f32::from(rate));
                             let aside = (walker.feet - before).xz().dot(side);
                             left_m += (-aside).max(0.);
                             right_m += aside.max(0.);
