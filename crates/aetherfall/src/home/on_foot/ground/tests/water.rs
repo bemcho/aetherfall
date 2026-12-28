@@ -1,22 +1,22 @@
 use super::super::super::walker::ANY_VELOCITY;
 use super::*;
 
-const FILE_NAME: &str = "deep.water";
+pub(in crate::home::on_foot) const FILE_NAME: &str = "deep.water";
 /// The grid of the file: points in a unit, and where a point stands between two lines.
 const FINE: f32 = 2.;
 const PROBE: f32 = 0.5137;
 const HEIGHT_STEPS: f32 = 128.;
 
 /// Level water from `low` to `high`, east and south, over level ground.
-struct Pond {
-    low: Vec2,
-    high: Vec2,
-    surface: f32,
-    bed: f32,
+pub(in crate::home::on_foot) struct Pond {
+    pub(in crate::home::on_foot) low: Vec2,
+    pub(in crate::home::on_foot) high: Vec2,
+    pub(in crate::home::on_foot) surface: f32,
+    pub(in crate::home::on_foot) bed: f32,
 }
 
 /// The file as `tools/walk_water.py` writes it. The ponds lie from north to south, none beside another.
-fn water_file(ponds: &[Pond]) -> Vec<u8> {
+pub(in crate::home::on_foot) fn water_file(ponds: &[Pond]) -> Vec<u8> {
     let lines = |low: f32, high: f32| {
         let first = (low * FINE - PROBE).ceil() as i32;
         first..=(high * FINE - PROBE).floor() as i32
@@ -145,7 +145,9 @@ fn each_of_two_ponds_has_a_height_of_its_own_west_and_east_of_nought() {
         },
     ];
     let (_scratch, ground) = city_with_water("water-ponds", &open_country(), &ponds, HIGH_ROOT);
-    let is_wet = |x: f32, y: f32, z: f32| ground.is_in_deep_water(Vec3::new(x, HIGH_ROOT + y, z));
+    let is_wet = |x: f32, y: f32, z: f32| {
+        ground.is_in_deep_water(Vec3::new(x, HIGH_ROOT + y, z), WalkRules::trial().limits())
+    };
     for middle in [-15., 15.] {
         let (surface, bed) = if middle < 0. { (5., 2.) } else { (9., 6.5) };
         assert!(is_wet(middle, bed, middle) && is_wet(middle, surface - 0.31, middle));
@@ -187,6 +189,19 @@ fn a_city_without_the_file_or_with_a_wrong_one_is_walked_as_before() {
             Some(resealed(|bytes| bytes.truncate(bytes.len() - 8))),
         ),
         ("long", Some(resealed(|bytes| bytes.extend([0; 8])))),
+        (
+            "points in no unit",
+            Some(resealed(|bytes| bytes[72..76].fill(0))),
+        ),
+        (
+            "no height steps",
+            Some(resealed(|bytes| bytes[80..84].fill(0))),
+        ),
+        // The row of the second run is that of the first.
+        (
+            "order",
+            Some(resealed(|bytes| bytes.copy_within(92..96, 104))),
+        ),
     ];
     for (name, file) in files {
         let scratch = baked(&format!("water-file-{name}"), &open_country());
@@ -197,4 +212,42 @@ fn a_city_without_the_file_or_with_a_wrong_one_is_walked_as_before() {
         assert!(ground.water.is_none(), "{name}");
         assert!(after_a_jump(ground, at(8., 10.)).x > 10.5, "{name}");
     }
+}
+
+/// `two-ponds.water` is what the baker wrote for an oblong pond from (-12, 4) to (-2, 7) with its
+/// surface at 1 and another from (4, 4) to (24, 10) with its surface at 3.25, over ground that rises
+/// from -1.5 at 32 west to 1.5 at 32 east.
+#[test]
+fn the_bakers_own_file_is_read_as_it_was_meant() {
+    let scratch = baked("water-bakers", &open_country());
+    fs::write(scratch.0.join(FILE_NAME), include_bytes!("two-ponds.water")).unwrap();
+    let ground = open_at(&scratch.0, HIGH_ROOT).unwrap();
+    let water = ground.water.as_ref().unwrap();
+    let is_wet = |x: f32, y: f32, z: f32| water.is_over(Vec3::new(x, HIGH_ROOT + y, z));
+    for (west, east, south, surface) in [(-12., -2., 7., 1.), (4., 24., 10., 3.25)] {
+        for (x, z, is_inside) in [
+            (west + 0.4, 4.4, true),
+            (east - 0.4, south - 0.4, true),
+            (west - 0.4, 4.4, false),
+            (east + 0.4, south - 0.4, false),
+            (west + 0.4, 3.6, false),
+            (east - 0.4, south + 0.4, false),
+        ] {
+            let bed = x * 3. / 64.;
+            assert_eq!(is_wet(x, bed, z), is_inside, "({x}, {z}) on the bed");
+            assert_eq!(is_wet(x, surface - 0.31, z), is_inside, "({x}, {z})");
+            assert!(!is_wet(x, surface - 0.29, z), "({x}, {z})");
+            assert!(!is_wet(x, bed - 1.1, z), "({x}, {z}) under the bed");
+        }
+    }
+}
+
+#[test]
+fn an_edge_that_holds_the_feet_over_deep_water_is_in_it() {
+    let (_scratch, mut ground) =
+        city_with_water("water-edge", &open_country(), &[pond_of(11.)], 0.);
+    settle(&mut ground, at(8., 10.));
+    let limits = WalkRules::trial().limits();
+    assert!(ground.is_in_deep_water(at(8., 10.) + Vec3::Y * 0.9, limits));
+    assert!(!ground.is_in_deep_water(at(8., 10.) + Vec3::Y * (limits.down_m + 0.1), limits));
 }

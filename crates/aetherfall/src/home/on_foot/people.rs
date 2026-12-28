@@ -377,8 +377,8 @@ impl<S: Footing> Footing for AmongPeople<'_, S> {
         self.solid.is_clear(feet, body)
     }
 
-    fn is_in_deep_water(&self, feet: Vec3) -> bool {
-        self.solid.is_in_deep_water(feet)
+    fn is_in_deep_water(&self, feet: Vec3, limits: StepLimits) -> bool {
+        self.solid.is_in_deep_water(feet, limits)
     }
 }
 
@@ -416,7 +416,7 @@ pub(in crate::home) fn step_in_the_open<'p>(
             true
         }
 
-        fn is_in_deep_water(&self, _: Vec3) -> bool {
+        fn is_in_deep_water(&self, _: Vec3, _: StepLimits) -> bool {
             false
         }
     }

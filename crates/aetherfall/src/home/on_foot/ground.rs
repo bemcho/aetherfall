@@ -60,6 +60,8 @@ const AHEAD_COS: f32 = 0.5;
 const BEYOND_THE_BODY: f32 = 0.1;
 /// Shorter pieces would make one picture's way endless work.
 const SHORTEST_PIECE: f32 = 0.1;
+/// Feet may press this far into the floor that they stand on, in city units.
+const PRESSED_IN: f32 = 0.05;
 /// Up to here a corner on the common grid is exact in 32 bits.
 const FARTHEST_CORNER: f32 = 65_536.0;
 /// A SHA-256 as the index writes it.
@@ -248,9 +250,7 @@ impl Ground {
                  that is drawn."
             );
         }
-        let water = DeepWater::read(folder, &pins, root)
-            .inspect_err(|error| warn!("Walk on foot: a jump may end in deep water. {error}"))
-            .ok();
+        let water = DeepWater::read(folder, &pins, root);
         Ok(Self {
             register: pins.register,
             root,
@@ -325,9 +325,14 @@ impl Ground {
         })
     }
 
-    /// Whether whoever stands at `feet` stands in water too deep to walk in.
-    pub(super) fn is_in_deep_water(&self, feet: Vec3) -> bool {
-        self.water.as_ref().is_some_and(|water| water.is_over(feet))
+    /// Whether whoever came down at `feet` is in water too deep to walk in, or will be: from an edge
+    /// that holds the feet over lower floor the next step leads down.
+    pub(super) fn is_in_deep_water(&self, feet: Vec3, limits: StepLimits) -> bool {
+        self.water.as_ref().is_some_and(|water| {
+            let floor = self.floor(feet, PRESSED_IN, limits.down_m);
+            let soles = floor.map_or(feet, |(height, _)| feet.with_y(height));
+            water.is_over(soles)
+        })
     }
 
     /// Whether `at` could be in the stone of a greenhouse that the picture shows.
@@ -923,7 +928,7 @@ fn read_faces(source: &Source, register: &str, root: f32) -> Result<Vec<[Vec3; 3
     decode(&bytes, register, source.place, root)
 }
 
-/// What is left to read of a cell's header, little-endian.
+/// What is left to read of a walking file, little-endian.
 struct Fields<'a>(&'a [u8]);
 
 impl Fields<'_> {

@@ -131,7 +131,7 @@ impl Jump {
         let fallen_m = rules.scale.real(self.from.y - flown.feet.y);
         let can_go_on = match flown.support {
             Support::Air => self.flown_s <= rules.jump.longest_s(),
-            Support::Floor { .. } => !solid.is_in_deep_water(flown.feet),
+            Support::Floor { .. } => !solid.is_in_deep_water(flown.feet, rules.limits()),
             Support::Wedged => false,
         };
         (can_go_on && fallen_m <= rules.jump.deepest_fall_m).then_some(flown)

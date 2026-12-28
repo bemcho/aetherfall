@@ -49,8 +49,8 @@ pub(super) trait Footing {
     ) -> Option<Flown>;
     /// Whether the body fits here.
     fn is_clear(&self, feet: Vec3, body: BodySize) -> bool;
-    /// Whether whoever stands at `feet` stands in water too deep to walk in.
-    fn is_in_deep_water(&self, feet: Vec3) -> bool;
+    /// Whether whoever came down at `feet` is in water too deep to walk in.
+    fn is_in_deep_water(&self, feet: Vec3, limits: StepLimits) -> bool;
 }
 
 impl Footing for SolidMesh {
@@ -74,7 +74,7 @@ impl Footing for SolidMesh {
         SolidMesh::is_clear(self, feet, body)
     }
 
-    fn is_in_deep_water(&self, _feet: Vec3) -> bool {
+    fn is_in_deep_water(&self, _: Vec3, _: StepLimits) -> bool {
         false
     }
 }
@@ -125,10 +125,10 @@ impl Footing for Stone {
         }
     }
 
-    fn is_in_deep_water(&self, feet: Vec3) -> bool {
+    fn is_in_deep_water(&self, feet: Vec3, limits: StepLimits) -> bool {
         match self {
-            Self::City(ground) => ground.is_in_deep_water(feet),
-            Self::Square(square) => square.mesh.is_in_deep_water(feet),
+            Self::City(ground) => ground.is_in_deep_water(feet, limits),
+            Self::Square(square) => square.mesh.is_in_deep_water(feet, limits),
         }
     }
 }

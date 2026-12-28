@@ -19,6 +19,7 @@ use super::super::{
         ground_tiles, pins,
         rooms::{HOUSE, add_rooms},
         wall,
+        water::{FILE_NAME, Pond, water_file},
     },
     solid,
     stone::{self, Footing, StoneFiles},
@@ -590,4 +591,37 @@ fn in_the_city_too_the_shut_gate_stops_body_and_eye() {
     app.insert_resource(rooms::House::ready());
     updates(&mut app, 200);
     assert!(feet(&app).z < -9.2, "{}", feet(&app));
+}
+
+/// The whole way from the key to the water's file, with the gate and the people between.
+#[test]
+fn a_jump_into_deep_water_leads_back_to_the_take_off() {
+    for is_there_water in [true, false] {
+        let mut town = town(&format!("water-{is_there_water}"), paving);
+        let app = &mut town.app;
+        let street = town.at.y - app.world().resource::<HomeLook>().table.root_height_m();
+        if is_there_water {
+            let pond = Pond {
+                low: Vec2::new(-20., 75.),
+                high: Vec2::new(20., 98.5),
+                surface: street + 0.6,
+                bed: street,
+            };
+            std::fs::write(town.cells.0.join(FILE_NAME), water_file(&[pond])).unwrap();
+        }
+        start(app);
+        until(app, |app| is_held(app, town.at - Vec3::Z * 6.));
+        key(app, KeyCode::KeyW, Pressed);
+        updates(app, 2);
+        let from = feet(app);
+        assert!(from.z > 99., "{from}");
+        tap(app, KeyCode::Space);
+        highest_until_landed(app);
+        let end = feet(app);
+        if is_there_water {
+            assert_eq!(end, from);
+        } else {
+            assert!(end.z < 98., "{end}");
+        }
+    }
 }
