@@ -381,6 +381,101 @@ fn walk_alike(ground: &Ground, whole: &SolidMesh, start: Vec3, legs: &[(Vec2, u8
     here
 }
 
+/// The gravity of the walk's jump, in city units.
+const GRAVITY: f32 = 42.;
+
+/// Flies over the cells and over the one mesh side by side until the one mesh has the body down.
+fn fly_alike(ground: &Ground, whole: &SolidMesh, start: Vec3, velocity: Vec3, rate: u8) -> Flown {
+    let picture_s = 1. / f32::from(rate);
+    let (mut here, mut there) = ((start, velocity), (start, velocity));
+    for picture in 0..rate * 2 {
+        let fly = |(feet, velocity)| (feet, velocity, GRAVITY, picture_s, BODY, LIMITS);
+        let (feet, velocity, gravity, seconds, body, limits) = fly(here);
+        let cells = ground
+            .step_in_air(feet, velocity, gravity, seconds, body, limits)
+            .unwrap();
+        let (feet, velocity, gravity, seconds, body, limits) = fly(there);
+        let mesh = whole
+            .step_in_air(feet, velocity, gravity, seconds, body, limits)
+            .unwrap();
+        assert!(
+            cells.feet.distance(mesh.feet) < 2. * MM
+                && cells.velocity.distance(mesh.velocity) < 0.05
+                && (cells.seconds_left - mesh.seconds_left).abs() < 0.001
+                && cells.met_wall == mesh.met_wall
+                && matches!(cells.support, Support::Floor { .. })
+                    == matches!(mesh.support, Support::Floor { .. }),
+            "{rate} a second, picture {picture}: {cells:?} on the cells, {mesh:?} on one mesh"
+        );
+        if matches!(cells.support, Support::Floor { .. }) {
+            return cells;
+        }
+        (here, there) = ((cells.feet, cells.velocity), (mesh.feet, mesh.velocity));
+    }
+    panic!("{rate} a second: still in the air at {}", here.0);
+}
+
+/// The speed of a running jump, in city units.
+const LEAP: Vec3 = Vec3::new(13.5, 13., 0.);
+
+#[test]
+fn a_running_jump_over_a_border_is_a_jump_on_one_mesh_at_every_picture_rate() {
+    for (name, faces) in [
+        ("leap", open_country()),
+        ("leap-up", kerb_on_the_border()),
+        ("leap-wall", with_wall_at(34.5)),
+    ] {
+        let (_scratch, mut ground, whole) = city_and_mesh(name, &faces, 0.);
+        settle(&mut ground, at(29., 16.));
+        for rate in [4, 20, 60, 100] {
+            let landed = fly_alike(&ground, &whole, at(29., 16.), LEAP, rate);
+            assert!(landed.feet.x > CELL, "{name} {rate}: {landed:?}");
+        }
+    }
+}
+
+#[test]
+fn a_jump_stops_before_a_cell_that_is_not_there_and_comes_down() {
+    let (_scratch, mut ground) = city_of("late-leap", &open_country());
+    settle(&mut ground, at(28., 16.));
+    ground.held.remove(&EAST_TILE);
+    let (mut feet, mut velocity, mut met_wall) = (at(28., 16.), LEAP, false);
+    for _ in 0..40 {
+        // As the keys have it, the level speed is there again in each picture.
+        velocity = Vec3::new(LEAP.x, velocity.y, 0.);
+        let flown = ground
+            .step_in_air(feet, velocity, GRAVITY, 0.05, BODY, LIMITS)
+            .unwrap();
+        (feet, velocity) = (flown.feet, flown.velocity);
+        met_wall |= flown.met_wall;
+        assert!(feet.x < CELL, "{feet}");
+        if matches!(flown.support, Support::Floor { .. }) {
+            assert!(
+                met_wall && feet.x > CELL - 1. && feet.y.abs() < MM,
+                "{feet}"
+            );
+            return;
+        }
+    }
+    panic!("still in the air at {feet}");
+}
+
+#[test]
+fn nobody_flies_over_ground_that_is_not_held_or_wider_than_the_border() {
+    let (_scratch, mut ground) = city_of("no-leap", &open_country());
+    settle(&mut ground, at(28., 16.));
+    let fly =
+        |ground: &Ground, body| ground.step_in_air(at(28., 16.), LEAP, GRAVITY, 0.05, body, LIMITS);
+    let wide = BodySize {
+        radius_m: BORDER,
+        ..BODY
+    };
+    assert!(fly(&ground, BODY).is_some());
+    assert_eq!(fly(&ground, wide), None);
+    ground.held.remove(&HOME_TILE);
+    assert_eq!(fly(&ground, BODY), None);
+}
+
 /// Stone far under the walk, in one cell only: that cell's numbers start much lower.
 fn deep_under(x: f32, z: f32) -> Face {
     let corner = Vec3::new(x, -300.3, z);

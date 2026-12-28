@@ -35,6 +35,7 @@ const NORTH: Steering = Steering {
     runs: false,
     crouches: false,
     crawls: false,
+    jumps: false,
     rolls: None,
     roll_keys: [KeyState {
         held: false,
@@ -166,6 +167,7 @@ fn walk(
     for count in 0..(seconds * f32::from(rate)).round() as u16 {
         let steering = Steering {
             rolls: keys.rolls.filter(|_| count == 0),
+            jumps: keys.jumps && count == 0,
             ..keys
         };
         let everybody = posts_of(&people(f32::from(count) * picture));
@@ -899,4 +901,100 @@ fn in_the_game_a_lying_body_does_not_turn_through_somebody() {
     updates(&mut app, 100);
     let turned = facing(&app) - before;
     assert!((0.1..1.).contains(&turned), "{turned}");
+}
+
+// The jump.
+
+const JUMP: Steering = Steering {
+    jumps: true,
+    ..NO_KEY
+};
+
+/// Fails if a jump goes through people, hangs on them, or throws the body back.
+#[test]
+fn a_running_jump_at_somebody_comes_down_before_or_beside_them() {
+    let solid = stone([open_ground()]);
+    for rate in RATES {
+        for beside in [0., 0.03, 0.3, 0.6] {
+            let one = Somebody::at(0., -3.);
+            let still = |_: f32| vec![one.clone()];
+            let mut walker = walker_at(beside, 0.);
+            walk(&mut walker, &solid, still, RUN_NORTH, rate, 0.3);
+            let jumps = Steering {
+                jumps: true,
+                ..RUN_NORTH
+            };
+            let way = walk(&mut walker, &solid, still, jumps, rate, 1.);
+            let case = format!("{beside} m beside at {rate}: {}", walker.feet);
+            assert_eq!(walker.posture, Posture::Standing, "{case}");
+            assert!(walker.feet.y.abs() < NEARLY, "{case}");
+            assert!(way.iter().any(|feet| feet.y > 0.6), "{case}: it jumped");
+            assert_eq!(led_back(&way, Vec2::NEG_Y), 0., "{case}");
+            for feet in &way {
+                assert!(one.away_from(*feet) > APART_M - NEARLY, "{case}: {feet}");
+            }
+            assert_eq!(walker.feet.z < -3.5, beside > 0.1, "{case}");
+        }
+    }
+}
+
+/// Fails if feet over a head count as inside somebody.
+#[test]
+fn a_running_jump_leads_over_somebody_low() {
+    let solid = stone([open_ground()]);
+    for rate in RATES {
+        let mut low = Somebody::dog(0., -2.6);
+        low.who.height_m = 0.35;
+        low.who.reach_m = 0.15;
+        let still = |_: f32| vec![low.clone()];
+        let mut walker = walker_at(0., 0.);
+        walk(&mut walker, &solid, still, RUN_NORTH, rate, 0.3);
+        let jumps = Steering {
+            jumps: true,
+            ..RUN_NORTH
+        };
+        walk(&mut walker, &solid, still, jumps, rate, 0.9);
+        assert!(walker.feet.z < -3.2, "{rate}: {}", walker.feet);
+        assert!(walker.feet.x.abs() < NEARLY, "{rate}: {}", walker.feet);
+    }
+}
+
+/// Fails if people hold somebody up in the air, or hold them after they came down.
+#[test]
+fn whoever_jumps_in_a_crowd_comes_down_in_time_and_gets_out() {
+    let solid = stone([open_ground()]);
+    let ring: Vec<_> = all_round()
+        .map(|out| Somebody::at(out.x * 0.6, out.y * 0.6))
+        .collect();
+    for rate in RATES {
+        for keys in [
+            JUMP,
+            Steering {
+                jumps: true,
+                ..NORTH
+            },
+        ] {
+            let mut walker = walker_at(0., 0.);
+            walk(&mut walker, &solid, |_| ring.clone(), keys, rate, 0.8);
+            assert_eq!(walker.posture, Posture::Standing, "{rate}: {}", walker.feet);
+            assert!(walker.feet.y.abs() < NEARLY, "{rate}: {}", walker.feet);
+            assert!(way_out_m(walker.feet, &solid, &ring) > 0.9, "{rate}");
+        }
+    }
+}
+
+/// Fails if somebody who steps under a jump keeps the body from the ground or from going on.
+#[test]
+fn whoever_comes_down_onto_somebody_stands_and_walks_out() {
+    let solid = stone([open_ground()]);
+    let comes = |seconds: f32| vec![Somebody::at(0.1, (-2. + 3. * seconds).min(0.))];
+    for rate in RATES {
+        let mut walker = walker_at(0., 0.);
+        walk(&mut walker, &solid, comes, JUMP, rate, 0.8);
+        assert_eq!(walker.posture, Posture::Standing);
+        assert!(walker.feet.length() < NEARLY, "{rate}: {}", walker.feet);
+        let away = keys_for(Vec2::NEG_X);
+        walk(&mut walker, &solid, |_| comes(9.), away, rate, 1.);
+        assert!(walker.feet.x < -1., "{rate}: {}", walker.feet);
+    }
 }

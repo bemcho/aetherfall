@@ -30,4 +30,11 @@
         full_hold_seconds: 0.8,
         steer_rate: 0.8,
     ),
+    // Leaves the ground at 3.68 m/s. From the run it covers 3.3 m.
+    jump: (
+        height_m: 0.68,
+        seconds: 0.74,
+        bend_m_s2: 3.0,
+        deepest_fall_m: 3.0,
+    ),
 )

@@ -122,6 +122,7 @@ pub enum Action {
     HomeDouble,
     HomeTriple,
     WatchStair,
+    FootJump,
     FootCrouch,
     FootCrawl,
     FootRollAhead,
@@ -446,6 +447,14 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
         )
         .label("watch_stair", "Hold to look from the Watch Stair")
         // A group of its own: a new key here cannot clash with one the player has stored elsewhere.
+        // In a walk it takes the key of Pause or play from the city.
+        .action_in(
+            "On foot",
+            "foot_jump",
+            Action::FootJump,
+            Binding::Key(KeyCode::Space),
+        )
+        .label("foot_jump", "Jump")
         .action_in(
             "On foot",
             "foot_crouch",
