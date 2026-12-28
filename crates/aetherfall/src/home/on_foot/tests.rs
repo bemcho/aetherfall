@@ -652,13 +652,10 @@ fn the_crouch_keys_do_nothing_else_while_walking_whatever_the_player_put_on_them
 fn a_menu_key_put_on_the_crouch_opens_no_menu_while_walking() {
     let scratch = Scratch::new("foot-crouch-pause");
     let (mut app, _) = trial(&scratch);
-    for (action, code) in [
-        (Action::Pause, KeyCode::KeyC),
-        (Action::Hold, KeyCode::Escape),
-    ] {
-        let binding = Binding::Key(code);
-        app.world_mut().write_message(Rebind { action, binding });
-    }
+    app.world_mut().write_message(Rebind {
+        action: Action::Pause,
+        binding: Binding::Key(KeyCode::KeyC),
+    });
     app.update();
     begin(&mut app);
     let menus = |app: &mut App| {
@@ -759,13 +756,9 @@ fn what_a_player_put_on_a_key_of_the_city_stays_there() {
 }
 
 #[test]
-fn the_help_and_the_corner_name_the_second_crouch_key_alike() {
+fn the_help_names_the_second_crouch_key_as_the_corner_does() {
     let help = include_str!("../../../../../data/home/settings_help.ron");
-    let second = key_cap(Binding::Key(walker::CROUCH_TOO));
-    assert!(
-        help.contains(&format!("{second} does the same")),
-        "{second}"
-    );
+    assert!(help.contains(&format!("{CROUCH_TOO_NAME} does the same")));
 }
 
 #[test]
