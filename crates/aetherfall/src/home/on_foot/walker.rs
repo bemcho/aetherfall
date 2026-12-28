@@ -860,8 +860,8 @@ mod tests {
         };
         let (height, time) = (rules.jump.height_m, rules.jump.seconds);
         let (rise, fall) = (4. * height / time, 8. * height / time.powi(2));
-        // Such a landing is rare and hangs on the last digits, so each is tried at eight places.
-        let places = (0_u8..8).map(|place| {
+        // Such a landing is rare and hangs on the last digits, so each is tried at many places.
+        let places = (0_u8..24).map(|place| {
             let on = f32::from(place);
             (
                 Vec3::new(on * 119. - 420., 1600., 900. - on * 83.),
@@ -875,7 +875,7 @@ mod tests {
             &[KeyCode::KeyA],
         ];
         let mut worst_of_all_s = 0_f32;
-        for degrees in [0_f32, 10., 30.] {
+        for degrees in [0_f32, 5., 10., 20., 30.] {
             for codes in keys {
                 let (mut worst_s, mut late, mut all) = (0_f32, 0, 0);
                 let floors = [Vec2::NEG_Y, Vec2::Y, Vec2::X, Vec2::NEG_X].into_iter();
@@ -897,6 +897,7 @@ mod tests {
                                 ..default()
                             };
                             let from = walker.feet.y;
+                            let mut again = walker;
                             let (seconds, _) =
                                 jump_by(&rules, &mut walker, &solid, held(codes), rate);
                             // So long takes the fall to where the feet came down, and a picture more.
@@ -908,11 +909,30 @@ mod tests {
                             all += 1;
                             late += u32::from(late_s > 0.03);
                             if late_s > 0.03 {
+                                let mut asked = held(codes);
+                                asked.jumps = true;
+                                let (mut hung, mut most) = (0, f32::MIN);
+                                for _ in 0..5 * rate {
+                                    let picture = 1. / f32::from(rate);
+                                    again.follow_keys(asked, 0., &solid, &rules);
+                                    asked = held(codes);
+                                    if !matches!(again.posture, Posture::InTheAir(_)) {
+                                        break;
+                                    }
+                                    let way = again.pace(asked, 0., ANY_VELOCITY, &rules, picture);
+                                    let before = again.feet.y;
+                                    again.step(&solid, way, &rules, picture);
+                                    if (before - again.feet.y).abs() < 0.001 {
+                                        let floor = solid.floor(again.feet, 0.1, 3.).unwrap();
+                                        let rest = 0.9 * (1. / floor.1.y - 1.);
+                                        hung += 1;
+                                        most = most.max(again.feet.y - floor.0 - rest);
+                                    }
+                                }
                                 println!(
                                     "LATE {late_s} s: {degrees} degrees, {codes:?}, uphill {uphill}, \
                                      at {at}, lean {lean}, gap {gap}+{farther}, {rate} a second, \
-                                     feet {:?}, {:?}",
-                                    walker.feet, walker.posture
+                                     hangs {hung} pictures, {most} over its rest"
                                 );
                             }
                             worst_s = worst_s.max(late_s);
