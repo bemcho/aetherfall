@@ -3,11 +3,7 @@
 
 use bevy::{
     prelude::*,
-    render::{
-        Extract, ExtractSchedule, RenderApp,
-        mesh::allocator::MeshAllocatorSettings,
-        renderer::{RenderAdapterInfo, RenderDevice},
-    },
+    render::renderer::{RenderAdapterInfo, RenderDevice},
 };
 use gt_gpu::{Adapter, DEFAULT_LADDER, DEFAULT_START, Kind};
 use gt_settings::{GameChoice, GameRow, GameRows, Settings};
@@ -131,9 +127,6 @@ impl StartupGraphics {
 }
 
 pub(crate) fn add_startup_graphics(app: &mut App) {
-    if let Some(render) = app.get_sub_app_mut(RenderApp) {
-        render.add_systems(ExtractSchedule, limit_mesh_growth.run_if(run_once));
-    }
     app.init_resource::<StartupGraphics>()
         .add_systems(PreStartup, detect)
         .add_systems(
@@ -143,28 +136,6 @@ pub(crate) fn add_startup_graphics(app: &mut App) {
                 .run_if(resource_exists::<GameRows>)
                 .run_if(resource_exists::<HomeText>),
         );
-}
-
-/// Growing a shared mesh buffer keeps the old one alive during the copy. Limit
-/// that overlap on small cards before Bevy allocates the first city meshes.
-/// A single mesh larger than this still gets its own buffer.
-fn limit_mesh_growth(
-    tier: Extract<Res<StartupGraphics>>,
-    settings: Option<ResMut<MeshAllocatorSettings>>,
-) {
-    if **tier <= StartupGraphics::Compact
-        && let Some(mut settings) = settings
-    {
-        let slabs = &mut settings.slab_allocator_settings;
-        // gt_gpu allows Vulkan suballocation blocks up to 128 MiB. Keep
-        // full slabs just above that so they receive exact-sized blocks.
-        // A 64 MiB cap increased High gardens by over 400 MiB on the RTX 2060.
-        slabs.max_slab_size = slabs.max_slab_size.min(129 << 20);
-        info!(
-            "Mesh buffer limit: {} MiB per shared slab",
-            slabs.max_slab_size >> 20
-        );
-    }
 }
 
 fn detect(
@@ -234,34 +205,6 @@ fn register_memory_row(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn small_presets_limit_mesh_growth_before_the_first_upload() {
-        for tier in StartupGraphics::ALL {
-            let mut app = App::new();
-            super::super::renderer::attach(&mut app);
-            app.sub_app_mut(RenderApp)
-                .init_resource::<MeshAllocatorSettings>();
-            app.insert_resource(tier);
-            add_startup_graphics(&mut app);
-            app.update();
-            let settings = app
-                .sub_app(RenderApp)
-                .world()
-                .resource::<MeshAllocatorSettings>();
-            let expected = if tier <= StartupGraphics::Compact {
-                129 << 20
-            } else {
-                MeshAllocatorSettings::default()
-                    .slab_allocator_settings
-                    .max_slab_size
-            };
-            assert_eq!(
-                settings.slab_allocator_settings.max_slab_size, expected,
-                "{tier}"
-            );
-        }
-    }
 
     #[test]
     fn startup_counts_only_memory_the_game_can_still_use() {
