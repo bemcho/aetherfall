@@ -167,7 +167,7 @@ impl fmt::Display for CityProblem {
             }
             Self::Incomplete { missing, first } => write!(
                 formatter,
-                "{missing} city parts unavailable, first {first}. Check graphics memory and the installation."
+                "The renderer could not keep the whole city loaded. {missing} missing, starting with {first}."
             ),
             Self::TooSlow { phase, waited_s } => {
                 write!(formatter, "not shown after {waited_s} s, still {phase}")
@@ -180,6 +180,9 @@ impl CityProblem {
     /// What the player can do about the problem.
     pub(super) fn advice(&self) -> &'static str {
         match self {
+            Self::Incomplete { .. } => {
+                "Close other programs using graphics memory and restart. The game checks the available memory at startup."
+            }
             Self::NoBlockCompression => {
                 "Restoring the city files will not help: use a graphics card and driver that \
                  read BC textures, then restart."

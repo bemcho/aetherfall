@@ -49,15 +49,30 @@ fn shared_maps_stay_alive_after_streaming_starts_and_wait_for_the_last_image() {
     let last_id = last.id();
     city.shared_maps = vec![first, last];
     city.phase = Phase::Maps(Vec::new());
-    city.wait_for_maps(&mut models, None, |id| {
-        if id == last_id {
-            LoadState::Loading
-        } else {
-            LoadState::Loaded
-        }
-    });
+    city.wait_for_maps(
+        &mut models,
+        None,
+        |id| {
+            if id == last_id {
+                LoadState::Loading
+            } else {
+                LoadState::Loaded
+            }
+        },
+        |_| panic!("one map is still loading"),
+    );
     assert!(matches!(city.phase, Phase::Maps(_)));
-    city.wait_for_maps(&mut models, None, |_| LoadState::Loaded);
+    let mut prepared = false;
+    city.wait_for_maps(
+        &mut models,
+        None,
+        |_| LoadState::Loaded,
+        |maps| {
+            assert_eq!(maps.len(), 2);
+            prepared = true;
+        },
+    );
+    assert!(prepared);
     assert!(matches!(city.phase, Phase::Streaming));
     assert_eq!(city.shared_maps.len(), 2);
     assert_eq!(city.shared_maps[1].id(), last_id);

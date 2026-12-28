@@ -1,8 +1,8 @@
 //! The owner's vegetation in Home (veg-01): the planting study's gardens, drawn as instanced plants
 //! with the study's wind.
 //!
-//! - **Ultra by default** (owner, 22/12/2026). The Settings row "Gardens" (`game.gardens`) is Off,
-//!   Low, High or Ultra, and a stored value wins over the default. With Off nothing of the release
+//! - **Default by graphics budget.** The Settings row "Gardens" (`game.gardens`) is Off,
+//!   Low, High or Ultra. A stored value wins over the default. With Off nothing of the release
 //!   is read, loaded or spawned (only the plants' shader is held), and turning it Off lets go of
 //!   the species already loaded.
 //!   Low draws the distance meshes alone, culled nearer and without wind; High draws the detail
@@ -125,6 +125,7 @@ use self::{
 use super::active_eyes::ActiveEyes;
 use crate::{
     AppState,
+    graphics::StartupGraphics,
     home::{
         TableLight,
         art::{
@@ -180,8 +181,16 @@ impl GardenChoice {
     /// The row's order.
     const ALL: [Self; 4] = [Self::Off, Self::Low, Self::High, Self::Ultra];
 
-    /// The choice of a player whose settings name none.
+    /// Full quality where the close meshes and their maps fit.
     const DEFAULT: Self = Self::Ultra;
+
+    fn unchosen(graphics: StartupGraphics) -> Self {
+        match graphics {
+            StartupGraphics::Minimum => Self::Low,
+            StartupGraphics::Compact | StartupGraphics::Balanced => Self::High,
+            StartupGraphics::Full => Self::DEFAULT,
+        }
+    }
 
     /// The word the settings file stores for this choice.
     const fn word(self) -> &'static str {
@@ -194,9 +203,9 @@ impl GardenChoice {
     }
 
     /// The choice a stored `game.gardens` value names; a missing one is the default.
-    fn from_setting(value: Option<&str>) -> Result<Self, UnknownGardens> {
+    fn from_setting(value: Option<&str>, unchosen: Self) -> Result<Self, UnknownGardens> {
         let Some(value) = value else {
-            return Ok(Self::DEFAULT);
+            return Ok(unchosen);
         };
         Self::ALL
             .into_iter()
@@ -465,7 +474,7 @@ fn add_planting(app: &mut App) {
 
 /// Registers the Game tab's Gardens row in its place.
 fn add_gardens_setting(app: &mut App) {
-    app.add_systems(
+    app.init_resource::<StartupGraphics>().add_systems(
         Startup,
         register_gardens_setting
             .in_set(GameTabRow::Gardens)
@@ -474,13 +483,17 @@ fn add_gardens_setting(app: &mut App) {
     );
 }
 
-fn register_gardens_setting(text: Res<HomeText>, mut rows: ResMut<GameRows>) {
-    rows.register_game_row(gardens_row(&text))
+fn register_gardens_setting(
+    text: Res<HomeText>,
+    graphics: Res<StartupGraphics>,
+    mut rows: ResMut<GameRows>,
+) {
+    rows.register_game_row(gardens_row(&text, GardenChoice::unchosen(*graphics)))
         .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
 }
 
-/// The Game tab's "Gardens" row: Off, Low, High and Ultra, with `GardenChoice::DEFAULT` marked.
-fn gardens_row(text: &HomeText) -> GameRow {
+/// Mark the same default the renderer will use when the player has made no choice.
+fn gardens_row(text: &HomeText, unchosen: GardenChoice) -> GameRow {
     let choice = |value: &str| GameChoice {
         value: value.to_owned(),
         label: text.line(&format!("gardens.quality.{value}")).to_owned(),
@@ -492,20 +505,22 @@ fn gardens_row(text: &HomeText) -> GameRow {
             .map(GardenChoice::word)
             .map(choice)
             .to_vec(),
-        default: GardenChoice::DEFAULT.word().to_owned(),
+        default: unchosen.word().to_owned(),
     }
 }
 
 /// Reads the Gardens row; an unknown value is the default, and is reported once.
 fn read_the_gardens_row(
     settings: Option<Res<Settings>>,
+    graphics: Res<StartupGraphics>,
     mut state: ResMut<GardenState>,
     mut row: ResMut<GardenRow>,
 ) {
     let value = settings
         .as_deref()
         .and_then(|settings| settings.game_value(GARDENS_SETTING));
-    let named = GardenChoice::from_setting(value);
+    let unchosen = GardenChoice::unchosen(*graphics);
+    let named = GardenChoice::from_setting(value, unchosen);
     let quality_stored = value.is_some() && named.is_ok();
     if state.quality_stored != quality_stored {
         state.quality_stored = quality_stored;
@@ -513,12 +528,9 @@ fn read_the_gardens_row(
     let choice = named.unwrap_or_else(|unknown| {
         if !state.warned_unknown {
             state.warned_unknown = true;
-            warn!(
-                "Home gardens: {unknown}; Gardens falls back to {:?}",
-                GardenChoice::DEFAULT
-            );
+            warn!("Home gardens: {unknown}; Gardens falls back to {unchosen:?}");
         }
-        GardenChoice::DEFAULT
+        unchosen
     });
     row.set_if_neq(GardenRow(choice));
 }

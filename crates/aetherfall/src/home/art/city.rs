@@ -8,6 +8,7 @@
 mod files;
 mod graphics_memory;
 mod hide;
+mod maps;
 mod names;
 #[cfg(test)]
 mod tests;
@@ -47,6 +48,7 @@ use super::water::{FlowProgress, FlowReadings, SHADER_PATH as FLOW_SHADER};
 use crate::{
     AppState,
     args::Flags,
+    graphics::StartupGraphics,
     home::{
         HomeMode, HomeSystems,
         driver::{HomeActivity, HomeLook, SaveWriter},
@@ -558,6 +560,7 @@ impl NewCity {
             | CityProblem::MissingFile(_)
             | CityProblem::NoDataFolder
             | CityProblem::Layout { missing: true, .. } => "missing",
+            CityProblem::Incomplete { .. } => "residency",
             _ => "invalid",
         };
         let folder = self.folder.as_ref().map_or_else(
@@ -579,6 +582,7 @@ impl NewCity {
         models: &mut StreamedModels,
         writer: Option<&mut SaveWriter>,
         state: impl Fn(AssetId<Image>) -> LoadState,
+        prepare: impl FnOnce(&[Handle<Image>]),
     ) {
         let mut waiting = false;
         for handle in &self.shared_maps {
@@ -598,6 +602,8 @@ impl NewCity {
             }
         }
         if !waiting && let Phase::Maps(parts) = &mut self.phase {
+            // These are still MAIN_WORLD images. The first model to use each map uploads it.
+            prepare(&self.shared_maps);
             let parts = std::mem::take(parts);
             self.start_streaming(parts, models);
         }
@@ -1266,19 +1272,36 @@ fn card_reads(maps: &[SharedMap], card: Option<&CompressedImageFormatSupport>) -
     reads_bc || maps.iter().all(|map| map.format == MapFormat::Png)
 }
 
+#[derive(SystemParam)]
+struct MapAssets<'w> {
+    server: Option<Res<'w, AssetServer>>,
+    sampler: Option<Res<'w, DefaultGltfImageSampler>>,
+    card: Option<Res<'w, CompressedImageFormatSupport>>,
+    images: Option<ResMut<'w, Assets<Image>>>,
+    graphics: Option<Res<'w, StartupGraphics>>,
+}
+
 fn finish_checking(
     mut city: ResMut<NewCity>,
     mut models: ResMut<StreamedModels>,
     writer: Option<ResMut<SaveWriter>>,
-    server: Option<Res<AssetServer>>,
-    sampler: Option<Res<DefaultGltfImageSampler>>,
-    card: Option<Res<CompressedImageFormatSupport>>,
+    maps: MapAssets,
 ) {
     if matches!(city.phase, Phase::Maps(_)) {
-        let server = server.expect("the shared maps were requested from this server");
-        city.wait_for_maps(&mut models, writer.map(ResMut::into_inner), |id| {
-            server.load_state(id)
-        });
+        let server = maps
+            .server
+            .expect("the shared maps were requested from this server");
+        city.wait_for_maps(
+            &mut models,
+            writer.map(ResMut::into_inner),
+            |id| server.load_state(id),
+            |handles| {
+                if let Some(edge) = maps.graphics.and_then(|g| g.city_map_edge()) {
+                    let mut images = maps.images.expect("the city's loaded images");
+                    maps::limit_size(handles, &mut images, edge);
+                }
+            },
+        );
         return;
     }
     // Polling the task alone changes no city data. Publishing its answer below does.
@@ -1287,7 +1310,7 @@ fn finish_checking(
     };
     let finished = block_on(poll_once(check));
     match finished {
-        Some(Ok(checked)) if !card_reads(&checked.maps, card.as_deref()) => city.fail(
+        Some(Ok(checked)) if !card_reads(&checked.maps, maps.card.as_deref()) => city.fail(
             &CityProblem::NoBlockCompression,
             writer.map(ResMut::into_inner),
         ),
@@ -1295,8 +1318,10 @@ fn finish_checking(
             city.start_streaming(checked.parts, &mut models)
         }
         Some(Ok(checked)) => {
-            let server = server.expect("city maps need the asset server");
-            let sampler = sampler.map_or_else(ImageSamplerDescriptor::linear, |s| s.get());
+            let server = maps.server.expect("city maps need the asset server");
+            let sampler = maps
+                .sampler
+                .map_or_else(ImageSamplerDescriptor::linear, |s| s.get());
             city.shared_maps = checked
                 .maps
                 .into_iter()

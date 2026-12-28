@@ -16,8 +16,8 @@ export LC_ALL=C
 # return is the one taken before leaving. A stored Off goes to battle and back as well: its
 # gardens stay untouched, and it comes back to the same picture. Workshop steam is Off in every
 # run, so no plume moves in a compared picture.
-# Ultra is the default, so every run stores its Gardens value, Off too, except "new-player". That
-# run's settings name no choice: its log has to show Ultra, and its pictures, the first one on, the
+# Every run stores its Gardens value, Off too, except "new-player". That
+# run's settings name no choice. Its log must match the startup profile and its pictures show the
 # new plants where the layout puts them.
 # Five runs have a 2560x1440 window and look at the opening view (970 m) and the view two wheel
 # notches nearer (636 m), windows and names hidden: Off, Low and High in Home's plain light, then
@@ -868,12 +868,19 @@ def require_unstored_gardens(run):
 
 
 def check_new_player():
-    """A player who never chose sees the Ultra gardens: no stored choice, Ultra in the log, and the
-    new plants in the pictures, from the first one on."""
+    """The first picture must fit the gardens selected from the driver's available memory."""
     require_unstored_gardens(NEW_PLAYER)
     require_fitted_gardens(NEW_PLAYER, 1)
-    if "Home gardens: Ultra draws " not in log_of(NEW_PLAYER):
-        fail(f"run {NEW_PLAYER} did not log that Ultra draws its gardens")
+    log = log_of(NEW_PLAYER)
+    profile = re.search(r"Startup graphics: .* profile=(\w+) ", log)
+    choices = {"Minimum": "low", "Compact": "high", "Balanced": "high", "Full": "ultra"}
+    if not profile or profile[1] not in choices:
+        fail(f"run {NEW_PLAYER} did not identify its startup graphics profile")
+    default = choices[profile[1]]
+    if ("Home gardens: Ultra draws " in log) != (default == "ultra"):
+        fail(f"run {NEW_PLAYER} expected {default} gardens on {profile[1]}")
+    if default != "ultra":
+        require_the_fit_of(default, NEW_PLAYER)
     require_fits_under_the_covers(NEW_PLAYER, first_picture_marks(NEW_PLAYER), 1)
     for shot in CLOSE:
         require_one_camera(shot, "bare", NEW_PLAYER)
