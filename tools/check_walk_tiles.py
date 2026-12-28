@@ -195,7 +195,7 @@ def read_index(city, folder):
     digest = hashlib.sha256(load(city / RC_REGISTER)).digest()
     require(index["register_sha256"] == digest.hex() and index["flow_sha256"] == flow_sum(city),
             "the tiles belong to another city")
-    files = index["cells"] + ([index["rooms"]] if "rooms" in index else [])
+    files = index["cells"] + [index[extra] for extra in ("rooms", "greenhouse") if extra in index]
     require({path.name for path in folder.glob("*.solid")} == {entry["file"] for entry in files},
             "files that cells.json does not name, or names without a file")
     return index, digest
@@ -231,6 +231,9 @@ def all_standing_places(city, folder, index, digest):
 def check(city, folder, start=START, places=PLACES):
     """What is wrong, line by line, and the floors that the body reaches."""
     index, digest = read_index(city, folder)
+    if "greenhouse" in index:
+        # Only that it is whole: it stands where the player builds it.
+        triangles_of(folder, index["greenhouse"], digest, NO_CELL)
     found = list(all_standing_places(city, folder, index, digest))
     if "rooms" in index:
         places = places | IN_THE_ROOMS

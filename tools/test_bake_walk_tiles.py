@@ -283,7 +283,8 @@ class Tiles(unittest.TestCase):
         (city / "modules/detail/part-0.glb").write_bytes(b"other")
         said = StringIO()
         with redirect_stderr(said), redirect_stdout(StringIO()):
-            self.assertEqual(baker.main([str(city), str(self.root / "tiles"), "--gardens", str(planted(self.root, city))]), 1)
+            self.assertEqual(baker.main([str(city), str(self.root / "tiles"), "--gardens", str(planted(self.root, city)),
+                                         "--greenhouse", str(self.root / "greenhouse")]), 1)
         self.assertIn("part-0", said.getvalue())
         self.assertEqual(sorted(path.name for path in self.root.iterdir()), ["city", "gardens"], "nothing half done is left")
 

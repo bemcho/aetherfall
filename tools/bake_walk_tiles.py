@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Bake what stops a walking body in the whole city, in cells that the game loads around the walker.
 
-    python3 -B tools/bake_walk_tiles.py CITY OUT --gardens GARDENS [--rooms Walking.glb]
+    python3 -B tools/bake_walk_tiles.py CITY OUT --gardens GARDENS --greenhouse GREENHOUSE [--rooms Walking.glb]
 
 OUT is a new folder. It gets one file EAST_SOUTH.solid for each cell with anything solid in it, and
 cells.json with the sums of the city's register and flowing water, and each file's triangles, size
 and SHA-256. The same city gives the same bytes. Coordinates are east, up from the city root, south,
 3 to a real metre. In it are the registered parts as they stand once the gardens of GARDENS are planted,
-and the trunks of its trees (walk_gardens.py). A greenhouse is not: the player builds it.
+and the trunks of its trees (walk_gardens.py). The greenhouse, which the player builds, has a file of the same
+kind that belongs to no cell (walk_greenhouse.py).
 
 A cell holds every whole triangle that comes within a body's width of it, so that a body near its
 border meets the same walls from either side. Its file is a header (`HEADER`), its corners as three
@@ -40,6 +41,7 @@ from check_city_buildings import read_detail
 from check_city_full_release import require
 from cut_weigh_house_rooms import walked_rooms
 from walk_gardens import Gardens
+from walk_greenhouse import greenhouse_faces
 from walk_water import BODY_HEIGHT, FLOW, Square, WaterRim, water_faces
 
 MAGIC = b"AFCELL01"
@@ -54,12 +56,13 @@ STEPS_PER_UNIT = 128
 STEP = 3 * (1 / STEPS_PER_UNIT,)
 INDEX = "cells.json"
 ROOMS = "rooms.solid"
-# Stands in the file of the rooms where a cell has its numbers.
+GREENHOUSE = "greenhouse.solid"
+# Stands in the files of the rooms and the greenhouse where a cell has its numbers.
 NO_CELL = (-2**31, -2**31)
 
 
 def file_name(cell):
-    return ROOMS if cell == NO_CELL else "{}_{}.solid".format(*cell)
+    return "{}_{}.solid".format(*cell)
 
 
 def cells_near(faces):
@@ -100,13 +103,13 @@ class Heaps:
         return np.fromfile(self.path(cell), "<f4").reshape(-1, 3, 3)
 
 
-def packed(faces, digest, cell):
-    """The bytes of a cell's file, or None where no triangle with an area is left."""
+def packed(faces, digest, cell, name):
+    """The bytes of the file `name`, or None where no triangle with an area is left."""
     corners = faces.reshape(-1, 3).astype(float) * STEPS_PER_UNIT
     low = np.floor(corners.min(0))
     grid = (np.rint(corners) - low).astype(int)
     if grid.max() > TOP:
-        raise BakeError(f"{file_name(cell)}: longer than {(TOP + 1) // STEPS_PER_UNIT} units")
+        raise BakeError(f"{name}: longer than {(TOP + 1) // STEPS_PER_UNIT} units")
     grid, index = np.unique(grid, axis=0, return_inverse=True)
     index = index.reshape(-1, 3)
     a, b, c = (grid[corner] for corner in index.T)
@@ -141,10 +144,10 @@ def unpacked(raw, digest, cell):
     return (low + grid.astype("<f4") * step)[index]
 
 
-def written(out, cell, raw):
+def written(out, name, raw):
     """What cells.json says of every file."""
-    (out / file_name(cell)).write_bytes(raw)
-    return dict(file=file_name(cell), triangles=triangles_in(raw), bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest())
+    (out / name).write_bytes(raw)
+    return dict(file=name, triangles=triangles_in(raw), bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest())
 
 
 class House:
@@ -174,8 +177,8 @@ class House:
 
     def write(self, out, digest):
         """The entry of cells.json."""
-        raw = packed(np.concatenate([self.stone, *self.city]), digest, NO_CELL)
-        return written(out, NO_CELL, raw) | dict(
+        raw = packed(np.concatenate([self.stone, *self.city]), digest, NO_CELL, ROOMS)
+        return written(out, ROOMS, raw) | dict(
             walking_sha256=self.walking_sum, low=self.low.tolist(), high=self.high.tolist(), glass_south=GLASS_SOUTH,
             asked_low=self.asked.low.tolist(), asked_high=self.asked.high.tolist())
 
@@ -214,8 +217,9 @@ def flow_sum(city):
     return hashlib.sha256((city / FLOW).read_bytes()).hexdigest()
 
 
-def bake(city, out, walking=None, planted=None):
-    """`out` appears only when all of it is there. `planted` is the folder of the city's gardens."""
+def bake(city, out, walking=None, planted=None, greenhouse=None):
+    """`out` appears only when all of it is there. `planted` and `greenhouse` are the folders of the city's
+    gardens and of its greenhouse."""
     require(not out.exists(), f"{out} exists already")
     house = House(walking) if walking else None
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -223,12 +227,19 @@ def bake(city, out, walking=None, planted=None):
         baked, plain = (Path(folder) / name for name in ("baked", "plain"))
         baked.mkdir()
         plain.mkdir()
-        index = bake_into(city, baked, Heaps(plain), house, planted)
+        index = bake_into(city, baked, Heaps(plain), house, planted, greenhouse)
         baked.rename(out)
     return index
 
 
-def bake_into(city, out, heaps, house=None, planted=None):
+def write_greenhouse(folder, out, digest):
+    """The entry of cells.json."""
+    raw = packed(greenhouse_faces(folder, digest), digest, NO_CELL, GREENHOUSE)
+    corners = unpacked(raw, digest, NO_CELL).reshape(-1, 3).astype(float)
+    return written(out, GREENHOUSE, raw) | dict(low=corners.min(0).tolist(), high=corners.max(0).tolist())
+
+
+def bake_into(city, out, heaps, house=None, planted=None, greenhouse=None):
     digest, parts = registered_parts(city)
     gardens = Gardens(planted, digest) if planted else None
     heap_up(city, parts, heaps, house, gardens)
@@ -239,16 +250,18 @@ def bake_into(city, out, heaps, house=None, planted=None):
             house.add(faces)
     files = []
     for cell in sorted(heaps.cells):
-        raw = packed(heaps.faces(cell), digest, cell)
+        raw = packed(heaps.faces(cell), digest, cell, file_name(cell))
         if raw is None:
             continue
-        files.append(written(out, cell, raw) | dict(east=cell[0], south=cell[1]))
+        files.append(written(out, file_name(cell), raw) | dict(east=cell[0], south=cell[1]))
     index = dict(format=MAGIC.decode(), register_sha256=digest.hex(), flow_sha256=flow_sum(city), cell_units=CELL,
                  border_units=BORDER, steps_per_unit=STEPS_PER_UNIT, rim_triangles=len(rim), cells=files)
     if gardens:
         index["gardens"] = gardens.entry()
     if house:
         index["rooms"] = house.write(out, digest)
+    if greenhouse:
+        index["greenhouse"] = write_greenhouse(greenhouse, out, digest)
     (out / INDEX).write_text(json.dumps(index, indent=1) + "\n")
     return index
 
@@ -258,10 +271,11 @@ def main(argv=None):
     parser.add_argument("city", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--gardens", type=Path, required=True, help="the folder of the city's gardens")
+    parser.add_argument("--greenhouse", type=Path, required=True, help="the folder of the city's greenhouse")
     parser.add_argument("--rooms", type=Path, help="Walking.glb: the rooms of the Weigh House")
     args = parser.parse_args(argv)
     try:
-        index = bake(args.city, args.out, args.rooms, args.gardens)
+        index = bake(args.city, args.out, args.rooms, args.gardens, args.greenhouse)
     except (OSError, ValueError, KeyError, TypeError, IndexError, struct.error) as error:
         print(f"Cannot bake the walking tiles: {error}", file=sys.stderr)
         return 1
