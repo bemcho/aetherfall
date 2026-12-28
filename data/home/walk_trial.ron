@@ -3,6 +3,7 @@
     walk_m_s: 1.4,
     run_m_s: 4.5,
     crouch_m_s: 1.0,
+    crawl_m_s: 0.7,
     speed_up_m_s2: 15.0,
     slow_down_m_s2: 20.0,
     radius_m: 0.30,
@@ -14,6 +15,12 @@
     crouched_height_m: 1.40,
     crouched_eye_height_m: 1.28,
     rolling_eye_height_m: 0.80,
+    // Measured on the figure's crawl: it is 0.70 high and reaches 1.20 ahead and 0.96 back. The posts at
+    // its head and heels stand one radius nearer.
+    lying_height_m: 0.72,
+    lying_eye_height_m: 0.35,
+    lying_ahead_m: 0.90,
+    lying_back_m: 0.66,
     // A tap rolls speed * clip_seconds / 3 = 2 m in 0.5 s, a held key speed * clip_seconds = 6 m in
     // full_hold_seconds.
     roll: (

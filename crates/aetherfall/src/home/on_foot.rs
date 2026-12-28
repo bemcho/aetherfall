@@ -1,4 +1,5 @@
 //! The trial owns only the live Home view. All positions are in the city's world frame.
+mod crawl;
 mod edge;
 mod eye;
 mod figure;
@@ -7,6 +8,7 @@ mod great_hall;
 mod ground;
 mod house_lamps;
 mod indoors;
+mod people;
 mod roll;
 mod rooms;
 mod solid;
@@ -28,7 +30,7 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
 use gt_camera::{Orbit, OrbitCamera, OrbitCameraSystems, OrbitControls};
-use gt_collision::{KeyState, RollDirection};
+use gt_collision::{BodySize, KeyState, RollDirection, StepLimits, Stepped};
 use gt_hud::WorldInput;
 use gt_settings::{Actions, Binding, Bindings, Dialog, ReduceMotion, SettingsSystems};
 
@@ -48,8 +50,12 @@ use crate::{
     ui_theme::{UiFont, UiTheme},
     widgets,
 };
+use crawl::Slope;
+#[cfg(test)]
+pub(super) use people::step_in_the_open;
+use people::{AmongPeople, People};
 use solid::SolidError;
-use stone::Stone;
+use stone::{Footing, Stone};
 use walker::{CROUCH_TOO, CROUCH_TOO_NAME, FIXED_KEYS, Steering, WalkRules, Walker, steering};
 
 #[derive(Resource, Default)]
@@ -79,6 +85,46 @@ pub(crate) struct OnFoot {
     pub(crate) leave: bool,
 }
 
+impl OnFoot {
+    /// Where the player's feet are, in city units.
+    pub(super) fn feet(&self) -> Vec3 {
+        self.walker.feet
+    }
+
+    /// Which way the player goes and how fast, level on (x, z), in real metres a second.
+    pub(super) fn goes_m_s(&self) -> Vec2 {
+        if self.moving {
+            self.walker.velocity_m_s
+        } else {
+            Vec2::ZERO
+        }
+    }
+
+    /// Somebody at `feet` who goes `goes_m_s`, for tests of what the city does about them.
+    #[cfg(test)]
+    pub(super) fn at(feet: Vec3, goes_m_s: Vec2) -> Self {
+        Self {
+            walker: Walker {
+                feet,
+                velocity_m_s: goes_m_s,
+                ..default()
+            },
+            rules: WalkRules::trial(),
+            saved: SavedView {
+                orbit: OrbitCamera::default().0,
+                transform: Transform::IDENTITY,
+                grab_cursor: false,
+            },
+            figure: Entity::PLACEHOLDER,
+            eye: eye::Eye::default(),
+            steering: Steering::default(),
+            active: false,
+            moving: goes_m_s != Vec2::ZERO,
+            leave: false,
+        }
+    }
+}
+
 pub(crate) fn walking(walk: Option<Res<OnFoot>>) -> bool {
     walk.is_some()
 }
@@ -88,7 +134,7 @@ pub(super) fn city_input(trial: Option<Res<Trial>>, walk: Option<Res<OnFoot>>) -
 }
 
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum OnFootSystems {
+pub(super) enum OnFootSystems {
     Read,
     Step,
     Pose,
@@ -215,8 +261,9 @@ pub(crate) fn taken_keys() -> impl Iterator<Item = Binding> {
 }
 
 /// What the player can put on other keys, each a row of On foot in Settings.
-const WALK_ACTIONS: [Action; 5] = [
+const WALK_ACTIONS: [Action; 6] = [
     Action::FootCrouch,
+    Action::FootCrawl,
     Action::FootRollAhead,
     Action::FootRollBack,
     Action::FootRollLeft,
@@ -335,13 +382,16 @@ impl Looking<'_> {
 }
 
 fn keys_while_walking(bindings: &Bindings<Action>) -> String {
-    let key = |action| key_cap(bindings.binding(action));
-    let crouch = key(Action::FootCrouch);
+    let key = |action| match bindings.binding(action) {
+        Binding::Key(KeyCode::ControlLeft) => "Left Ctrl".to_owned(),
+        other => key_cap(other),
+    };
+    let [crouch, crawl] = [Action::FootCrouch, Action::FootCrawl].map(key);
     let rolls = RollDirection::ALL
         .map(|way| key(roll_action(way)))
         .join(" ");
     format!(
-        "W A S D walk · Shift run · {crouch} or {CROUCH_TOO_NAME} crouch · {rolls} roll · mouse turn · \
+        "W A S D walk · Shift run · {crouch} or {CROUCH_TOO_NAME} crouch · {crawl} crawl · {rolls} roll · mouse turn · \
          right button look around · wheel closer · G leave · Esc Menu"
     )
 }
@@ -587,6 +637,7 @@ fn read(
     }
     walk.steering = steering(&keys);
     walk.steering.crouches |= actions.pressed(Action::FootCrouch);
+    walk.steering.crawls = actions.pressed(Action::FootCrawl);
     walk.steering.rolls = RollDirection::ALL
         .into_iter()
         .find(|&way| actions.just_pressed(roll_action(way)));
@@ -609,9 +660,39 @@ fn read(
     }
 }
 
+/// The stone, and the leaves of the great gate while they let no body through. The stone knows only
+/// their frame.
+struct AsTheGateStands<'a> {
+    stone: &'a Stone,
+    is_open: bool,
+    root: Vec3,
+}
+
+impl Footing for AsTheGateStands<'_> {
+    fn step(&self, feet: Vec3, along: Vec2, body: BodySize, limits: StepLimits) -> Stepped {
+        if self.is_open {
+            return self.stone.step(feet, along, body, limits);
+        }
+        let from = feet - self.root;
+        let to = from + Vec3::new(along.x, 0., along.y);
+        // Along the leaves the walker still gets on.
+        let share = gate::way_before_the_leaves(from, to, body.radius_m);
+        let possible = Vec2::new(along.x, along.y * share);
+        let landed = self.stone.step(feet, possible, body, limits);
+        Stepped {
+            blocked: landed.blocked || share < 1.,
+            ..landed
+        }
+    }
+
+    fn is_clear(&self, feet: Vec3, body: BodySize) -> bool {
+        self.stone.is_clear(feet, body)
+    }
+}
+
 fn step(
     mut person: ResMut<OnFoot>,
-    stone: Res<Stone>,
+    (stone, people): (Res<Stone>, People),
     house: Res<rooms::House>,
     look: Res<HomeLook>,
     time: Res<Time<Real>>,
@@ -627,48 +708,63 @@ fn step(
     let seconds = time.delta_secs();
     let gate_is_open = house.lets_a_body_through();
     let allowed = stone.velocities(walk.walker.feet, gate_is_open, &walk.rules);
-    walk.walker
-        .follow_keys(walk.steering, walk.eye.way_yaw(), &*stone, &walk.rules);
-    let mut way = walk.walker.pace(
+    let solid = AsTheGateStands {
+        stone: &stone,
+        is_open: gate_is_open,
+        root: Vec3::Y * look.table.root_height_m(),
+    };
+    let among_people = AmongPeople::near(walk.walker.feet, &people, &solid, &walk.rules);
+    walk.walker.follow_keys(
+        walk.steering,
+        walk.eye.way_yaw(),
+        &among_people,
+        &walk.rules,
+    );
+    let way = walk.walker.pace(
         walk.steering,
         walk.eye.way_yaw(),
         allowed,
         &walk.rules,
         seconds,
     );
-    if !gate_is_open {
-        let from = walk.walker.feet - Vec3::Y * look.table.root_height_m();
-        let to = from + Vec3::new(way.x, 0., way.y);
-        // Along the leaves the walker still gets on.
-        let share = gate::way_before_the_leaves(from, to, walk.rules.body().radius_m);
-        way.y *= share;
-        walk.walker.velocity_m_s.y *= share;
-        if share < 1. {
-            walk.walker.stop_roll();
-        }
-    }
     let before = walk.walker.walked_m;
-    walk.walker.step(&*stone, way, &walk.rules, seconds);
+    if walk.eye.arm_m == 0. {
+        // Out of its own eyes the body turns with them and not with its way.
+        let yaw = walk.eye.way_yaw();
+        walk.walker.go(&among_people, way, &walk.rules, seconds);
+        walk.walker
+            .follow_the_eyes(yaw, &among_people, &walk.rules, seconds);
+    } else {
+        walk.walker.step(&among_people, way, &walk.rules, seconds);
+    }
+    walk.walker.settle(&walk.rules, seconds);
     walk.moving = walk.walker.walked_m > before;
     // Asked a body's width ahead: right at the stop the feet still creep now and then.
-    let is_lost_ahead = stone.is_lost_ahead(walk.walker.feet, way, walk.rules.body().radius_m);
+    let is_lost_ahead = stone.is_lost_ahead(walk.walker.feet, way, walk.walker.reach(&walk.rules));
     if is_lost_ahead && !*was_lost_ahead {
         show_in_notice(&mut notices, NOT_WALKED_YET);
     }
     *was_lost_ahead = is_lost_ahead;
-    if walk.eye.arm_m == 0. {
-        walk.walker.facing = walk.eye.way_yaw();
-    }
 }
 
 fn pose(walk: Res<OnFoot>, mut figures: Query<&mut Transform>) {
     if let Ok(mut root) = figures.get_mut(walk.figure) {
-        *root = Transform::from_translation(walk.walker.feet)
-            .with_rotation(Quat::from_rotation_y(
-                walk.walker.facing + std::f32::consts::PI,
-            ))
-            .with_scale(Vec3::splat(walk.rules.scale.metres(1.)));
+        let Walker {
+            feet,
+            facing,
+            slope,
+            ..
+        } = walk.walker;
+        *root = figure_place(feet, facing, slope, walk.rules.scale.metres(1.));
     }
+}
+
+/// Where the figure stands or lies. The models look the other way than the walk's yaw does.
+fn figure_place(feet: Vec3, facing: f32, slope: Slope, scale: f32) -> Transform {
+    let turn = Quat::from_rotation_y(facing + std::f32::consts::PI);
+    Transform::from_translation(feet + Vec3::Y * slope.lift)
+        .with_rotation(turn * Quat::from_rotation_x(-slope.pitch))
+        .with_scale(Vec3::splat(scale))
 }
 
 /// Between the city's view and the walk's lies a cut. The camera's own reset waits while the walk
