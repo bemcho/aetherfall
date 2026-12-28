@@ -224,8 +224,8 @@ impl Track {
     }
 
     /// The way from one place to the other as if each about-turn at a corner between them were
-    /// folded open, so that the two never come close to each other. The about-turns are added
-    /// again by how much of the swing about `walked_m` lies past them.
+    /// folded open, so that it does not bring the two close to each other. The about-turns are
+    /// added again by how much of the swing about `walked_m` lies past them.
     fn swung_round_about_turns(
         &self,
         corners: RangeInclusive<usize>,

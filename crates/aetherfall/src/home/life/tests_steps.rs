@@ -200,6 +200,14 @@ fn nobody_turns_about_for_a_place_a_few_centimetres_back() {
     assert!(least_ahead > 0.99, "{least_ahead} of the way ahead");
 }
 
+#[test]
+fn two_about_turns_within_one_swing_are_swung_round_without_a_snap() {
+    let route = Route::through(vec![[0.0, 0.0], [0.5, 0.0]]);
+    let seats = [[0.6, 0.012], [-0.5, 0.012]];
+    let (_, most_deg) = swung_over(&Track::past_the_ends(&route, 0.0, seats));
+    assert!(most_deg < 8.0, "{most_deg}° from one picture to the next");
+}
+
 /// The lane may turn a corner just before the end that somebody walks back from.
 #[test]
 fn an_about_turn_close_to_another_corner_is_swung_round_without_a_snap() {
