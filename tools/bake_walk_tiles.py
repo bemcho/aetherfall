@@ -41,7 +41,7 @@ from check_city_buildings import read_detail
 from check_city_full_release import require
 from cut_weigh_house_rooms import walked_rooms
 from walk_gardens import Gardens
-from walk_greenhouse import greenhouse_faces
+from walk_greenhouse import greenhouse_faces, list_sum
 from walk_water import BODY_HEIGHT, FLOW, Square, WaterRim, water_faces
 
 MAGIC = b"AFCELL01"
@@ -217,8 +217,8 @@ def flow_sum(city):
     return hashlib.sha256((city / FLOW).read_bytes()).hexdigest()
 
 
-def bake(city, out, walking=None, planted=None, greenhouse=None):
-    """`out` appears only when all of it is there. `planted` and `greenhouse` are the folders of the city's
+def bake(city, out, walking=None, gardens_folder=None, greenhouse=None):
+    """`out` appears only when all of it is there. `gardens_folder` and `greenhouse` are the folders of the city's
     gardens and of its greenhouse."""
     require(not out.exists(), f"{out} exists already")
     house = House(walking) if walking else None
@@ -227,7 +227,7 @@ def bake(city, out, walking=None, planted=None, greenhouse=None):
         baked, plain = (Path(folder) / name for name in ("baked", "plain"))
         baked.mkdir()
         plain.mkdir()
-        index = bake_into(city, baked, Heaps(plain), house, planted, greenhouse)
+        index = bake_into(city, baked, Heaps(plain), house, gardens_folder, greenhouse)
         baked.rename(out)
     return index
 
@@ -236,12 +236,15 @@ def write_greenhouse(folder, out, digest):
     """The entry of cells.json."""
     raw = packed(greenhouse_faces(folder, digest), digest, NO_CELL, GREENHOUSE)
     corners = unpacked(raw, digest, NO_CELL).reshape(-1, 3).astype(float)
-    return written(out, GREENHOUSE, raw) | dict(low=corners.min(0).tolist(), high=corners.max(0).tolist())
+    return written(out, GREENHOUSE, raw) | dict(list_sha256=list_sum(folder), low=corners.min(0).tolist(),
+                                                high=corners.max(0).tolist())
 
 
-def bake_into(city, out, heaps, house=None, planted=None, greenhouse=None):
+def bake_into(city, out, heaps, house=None, gardens_folder=None, greenhouse=None):
     digest, parts = registered_parts(city)
-    gardens = Gardens(planted, digest) if planted else None
+    gardens = Gardens(gardens_folder, digest) if gardens_folder else None
+    if gardens:
+        gardens.check_parts(parts)
     heap_up(city, parts, heaps, house, gardens)
     rim = rim_of_the_water(city, heaps)
     for faces in (rim, gardens.trunks()) if gardens else (rim,):

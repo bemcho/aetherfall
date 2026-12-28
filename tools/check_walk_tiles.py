@@ -228,12 +228,18 @@ def all_standing_places(city, folder, index, digest):
         yield floors.where(are_asked_of(rooms, floors))
 
 
+def check_greenhouse(folder, entry, digest):
+    """That it is whole and fills its box, by which the game finds its cells. It stands where the player builds it."""
+    corners = triangles_of(folder, entry, digest, NO_CELL).reshape(-1, 3)
+    require(entry["low"] == corners.min(0).tolist() and entry["high"] == corners.max(0).tolist(),
+            "cells.json names another box than the greenhouse has")
+
+
 def check(city, folder, start=START, places=PLACES):
     """What is wrong, line by line, and the floors that the body reaches."""
     index, digest = read_index(city, folder)
     if "greenhouse" in index:
-        # Only that it is whole: it stands where the player builds it.
-        triangles_of(folder, index["greenhouse"], digest, NO_CELL)
+        check_greenhouse(folder, index["greenhouse"], digest)
     found = list(all_standing_places(city, folder, index, digest))
     if "rooms" in index:
         places = places | IN_THE_ROOMS

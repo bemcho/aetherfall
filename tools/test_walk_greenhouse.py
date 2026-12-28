@@ -1,6 +1,8 @@
 """A small greenhouse for the walking tiles."""
 
+from contextlib import redirect_stdout
 import hashlib
+from io import StringIO
 import json
 from pathlib import Path
 import sys
@@ -11,6 +13,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bake_walk_tiles as baker
+import check_walk_tiles as checker
 from test_bake_walk_tiles import STONE, build_city, model
 from test_walk_water import slab
 from walk_greenhouse import greenhouse_faces
@@ -41,9 +44,11 @@ class Greenhouse(unittest.TestCase):
         np.testing.assert_allclose(faces, slab(-6, 6, -5, 5, 0.1))
 
     def test_what_hangs_overhead_is_left_out(self):
-        folder = delivered(self.root, REGISTER, "Lantern | Bronze", "greenhouse-lamp-middle-3")
-        with self.assertRaises(ValueError):
-            greenhouse_faces(folder, REGISTER)
+        for piece in ("lamp-middle-3", "rib-middle-1", "end-rib-middle-2", "finial-middle"):
+            with self.subTest(piece), tempfile.TemporaryDirectory() as root:
+                folder = delivered(Path(root), REGISTER, "Lantern | Bronze", f"greenhouse-{piece}")
+                with self.assertRaises(ValueError):
+                    greenhouse_faces(folder, REGISTER)
 
     def test_another_citys_greenhouse_is_refused(self):
         with self.assertRaisesRegex(ValueError, "another city"):
@@ -66,9 +71,31 @@ class Greenhouse(unittest.TestCase):
         self.assertEqual((len(raw), hashlib.sha256(raw).hexdigest()), (entry["bytes"], entry["sha256"]))
         faces = baker.unpacked(raw, register, baker.NO_CELL)
         self.assertEqual((len(faces), cell["triangles"]), (entry["triangles"], len(slab(0, 30, 0, 30, 0))))
+        self.assertEqual(entry["list_sha256"], hashlib.sha256((self.root / "greenhouse/house.json").read_bytes()).hexdigest())
         half_a_step = 0.5 / baker.STEPS_PER_UNIT
         for name, ends in (("low", (-6, 0.1, -5)), ("high", (6, 0.1, 5))):
             np.testing.assert_allclose(entry[name], ends, atol=half_a_step)
+
+    def test_the_check_wants_its_file_and_its_true_box(self):
+        city = build_city(self.root, (STONE, slab(0, 30, 0, 30, 0)))
+        out = self.root / "tiles"
+        index = baker.bake(city, out, greenhouse=delivered(self.root, baker.registered_parts(city)[0]))
+        digest = checker.read_index(city, out)[1]
+        checker.check_greenhouse(out, index["greenhouse"], digest)
+        with self.assertRaisesRegex(ValueError, "another box"):
+            checker.check_greenhouse(out, index["greenhouse"] | dict(high=[9, 0, 5]), digest)
+        (out / index["greenhouse"]["file"]).unlink()
+        with self.assertRaisesRegex(ValueError, "does not name"):
+            checker.read_index(city, out)
+
+    def test_the_command_bakes_the_house_of_its_folder(self):
+        from test_walk_gardens import planted
+        city = build_city(self.root, (STONE, slab(0, 30, 0, 30, 0)))
+        house = delivered(self.root, baker.registered_parts(city)[0])
+        out = self.root / "tiles"
+        with redirect_stdout(StringIO()):
+            done = baker.main([str(city), str(out), "--gardens", str(planted(self.root, city)), "--greenhouse", str(house)])
+        self.assertEqual((done or 0, (out / baker.GREENHOUSE).is_file()), (0, True))
 
 
 if __name__ == "__main__":

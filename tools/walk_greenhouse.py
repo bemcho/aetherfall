@@ -27,6 +27,11 @@ class Panes:
         return True
 
 
+def list_sum(folder):
+    """By this the game knows whether it is the house that it draws."""
+    return hashlib.sha256((folder / LIST).read_bytes()).hexdigest()
+
+
 def greenhouse_faces(folder, register):
     """The triangles of the greenhouse in `folder`, which has to be made for the city of `register`."""
     house = json.loads((folder / LIST).read_bytes())
