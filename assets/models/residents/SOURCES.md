@@ -23,8 +23,8 @@ from the Aetherfall art team (3d_assets). Each of the eleven of them that are no
 eight clips that `child02` and `child03` lacked are `child01`'s, with the thighs turned
 out by at most 3.15 degrees. A few points at the upper rims of `f11`'s legs were moved
 under the skirt. In the four turns of all thirteen the legs were worked out anew, so
-that a foot which stands does not slide on their own, wider or narrower stance; the
-rest of each file is that of the packs. Their models come from these:
+that a foot which stands does not slide on their own, wider or narrower stance, and
+the clips for a bench were added; the rest of each file is that of the packs. Their models come from these:
 
 | Here | Pack | Name there |
 | --- | --- | --- |
@@ -63,9 +63,9 @@ in [`data/home/residents.ron`](../../../data/home/residents.ron).
 | `WalkTalkL`, `WalkListenL`, `WalkTalkR`, `WalkListenR`, 4 s each | yes | no |
 | `StopL`, `StopR` 0.8 s, `GoL`, `GoR` 0.85 s | yes | no |
 | `TurnL90`, `TurnR90` 0.9 s, `TurnL180`, `TurnR180` 1.5 s | yes | no |
-| `TurnRound` 1.5 s | yes | no |
-| `SitDown.H` 2.2 s, `StandUp.H` 1.9 s | grown | no |
-| `Sit.H`, `SitListenL.H`, `SitListenR.H`, `SitTalkL.H`, `SitTalkR.H`, 6 s each | grown | no |
+| `TurnRound` 1.5 s | all but `m05` | no |
+| `SitDown.H` 2.2 s, `StandUp.H` 1.9 s | grown but `m05` | no |
+| `Sit.H`, `SitListenL.H`, `SitListenR.H`, `SitTalkL.H`, `SitTalkR.H`, 6 s each | grown but `m05` | no |
 | `BenchUp` 2 s, `BenchDown` 1.8 s | children | no |
 | `BenchSit`, `BenchListenL`, `BenchListenR`, `BenchTalkL`, `BenchTalkR`, 6 s each | children | no |
 
@@ -81,11 +81,15 @@ turns it; they begin and end in the first picture of `Idle`.
 
 The clips for a bench are made for a seat 0.45 m high. `H` is `160`, `189` or `230`: the
 clip fits a person drawn 1.60, 1.89 or 2.30 m tall, and heights between are a mix of two.
-A child has one fit, for its own height, and its feet hang. In `TurnRound` the figure
-steps round with its back to the seat while the game turns it by 180 degrees to its left.
-L and R are the neighbour's side from the sitter's view. All sitting clips of one fit
-begin and end in the same pose, and the feet stay where they are from `SitDown` to
-`StandUp`. The game does not play these clips yet.
+A child has one fit, for its own height, and its feet hang. In `TurnRound` a figure that
+faces the bench steps round until its back is to it, while the game turns it by 180
+degrees to its left and moves it back by 0.16 m, times how much larger it is drawn than
+its model. It then stands 0.10 m, times the same, before the seat's front edge; tall
+people stand further forward, or their backs go into the backrest. L and R are the
+neighbour's side from the sitter's view. All sitting clips of one fit begin and end in
+the same pose, and the feet stay where they are from `SitDown` to `StandUp`. `m05` has
+none of these clips: when he sits, his trousers come through his robe. The game does not
+play these clips yet.
 
 ## Clothing masks
 
