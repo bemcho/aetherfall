@@ -31,6 +31,7 @@ use crate::{
 };
 
 mod in_the_city;
+mod looking_out;
 
 #[test]
 fn the_walk_takes_the_named_place_then_the_citys_then_the_data_folders() {

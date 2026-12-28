@@ -24,7 +24,7 @@ pub(in super::super::super) const HOUSE: Reach = Reach {
     low: Vec3::new(11., 0., 4.),
     high: Vec3::new(21., 6., 22.),
 };
-/// Its passages lie north of the hall.
+/// It reaches north of the lobby, past the broad way's east wall.
 const DEEP_HOUSE: Reach = Reach {
     low: Vec3::new(11., 0., -60.),
     high: Vec3::new(21., 9., 22.),
