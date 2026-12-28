@@ -42,8 +42,9 @@ const SHORT_CORNERS: usize = 1 << 16;
 const READ_RINGS: i32 = 1;
 /// A held cell is kept up to this far, 5 x 5, so that a walk along a border reads nothing twice.
 const KEPT_RINGS: u32 = 2;
-/// So many tiles at most are read along one line of sight.
-const TILES_IN_SIGHT: usize = 9;
+/// So many tiles at most are read along one line of sight, as many as a walker keeps. A flatter
+/// view over more stone finds no place to start.
+const TILES_IN_SIGHT: usize = 25;
 /// A neighbour is ahead if it lies within 60 degrees of the heading.
 const AHEAD_COS: f32 = 0.5;
 /// `SolidMesh::step` looks a little past the capsule: its slide's cast and its tread probes. A step
@@ -246,8 +247,8 @@ impl Ground {
         }
     }
 
-    /// As `hold_around`, for the tiles of a line of sight that ends at the first of `places`. They
-    /// are read in that order.
+    /// As `hold_around`, for a line of sight that ends at the first of `places`: its tiles are read
+    /// in that order, then those round its end, where a walk may begin.
     pub(super) fn hold_in_sight(&mut self, places: &[Vec3]) {
         self.take_the_finished_read();
         let Some((&end, under)) = places
@@ -262,8 +263,9 @@ impl Ground {
             self.coming = wanted
                 .iter()
                 .filter(|&tile| !self.held.contains_key(tile) && !self.failed.contains(tile))
-                .find_map(|tile| self.sources.get(tile))
-                .map(|source| self.read_off_the_picture(source.clone()));
+                .find_map(|tile| self.sources.get(tile).cloned())
+                .or_else(|| self.next_to_read(under, end, Vec2::ZERO))
+                .map(|source| self.read_off_the_picture(source));
         }
     }
 

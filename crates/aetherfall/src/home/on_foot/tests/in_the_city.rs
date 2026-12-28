@@ -7,6 +7,7 @@ use std::{
 
 use bevy::{
     tasks::{TaskPool, block_on},
+    time::TimeUpdateStrategy,
     world_serialization::{WorldAsset, WorldAssetRoot, WorldInstanceSpawner},
 };
 use serde_json::{Value, json};
@@ -366,10 +367,12 @@ fn a_cell_that_cannot_be_read_says_so_once_where_it_stops_the_body() {
         notice.0.clear();
     }
 
-    // From here the body creeps on to the border in steps that are stopped again and again.
+    // In short pictures the body walks some steps more and is stopped after them.
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(5)));
+    app.world_mut().resource_mut::<OnFoot>().walker.feet.z = 96.1;
     updates(app, 60);
 
-    assert!((96. ..96.25).contains(&feet(app).z), "{}", feet(app));
+    assert!((96. ..96.05).contains(&feet(app).z), "{}", feet(app));
     assert!(!says(app, NOT_WALKED_YET));
 }
 

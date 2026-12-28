@@ -651,9 +651,9 @@ fn one_read_at_a_time_the_cell_under_the_feet_first_then_the_one_ahead() {
 }
 
 #[test]
-fn a_line_of_sight_is_read_from_its_end_and_nothing_beside_it() {
+fn a_line_of_sight_is_read_from_its_end_then_what_is_round_it() {
     let (_scratch, mut ground) = city_of("sight", &open_country());
-    let sight = [at(70., 16.), at(68., 16.), at(40., 16.), at(10., 16.)];
+    let sight = [70., 68., 40., 10., -10.].map(|x| at(x, 16.));
     let mut reads = Vec::new();
     assert!(!ground.is_held_at(&sight));
     let began = Instant::now();
@@ -669,8 +669,13 @@ fn a_line_of_sight_is_read_from_its_end_and_nothing_beside_it() {
         std::thread::yield_now();
     }
 
-    let far_east = Tile::Cell(Cell { east: 2, south: 0 });
-    assert_eq!(reads, [far_east, EAST_TILE, HOME_TILE]);
+    let row = |east| Tile::Cell(Cell { east, south: 0 });
+    assert_eq!(reads[..4], [row(2), row(1), row(0), row(-1)], "{reads:?}");
+    let beside: BTreeSet<Tile> = reads[4..].iter().copied().collect();
+    let round_the_end =
+        [(1, -1), (1, 1), (2, -1), (2, 1)].map(|(east, south)| Tile::Cell(Cell { east, south }));
+    assert_eq!(beside, BTreeSet::from(round_the_end), "{reads:?}");
+    assert_eq!(reads.len(), 8, "{reads:?}");
     assert!(ground.is_held_at(&sight));
     // Past the city stands nothing that could be in the way.
     assert!(ground.is_held_at(&[at(10., 16.), at(900., 16.)]));

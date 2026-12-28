@@ -287,16 +287,16 @@ fn sight_of_the_street(
     let mut places = Vec::new();
     for step in 1..=(crate::camera::FAR_M / MARCH_UNITS) as u32 {
         let at = ray.get_point(step as f32 * MARCH_UNITS);
-        // Paving is looked for as far below the street as a body steps down.
-        let is_past_the_street =
-            at.y <= table.ground_height_m(at.xz().to_array()) - rules.limits().up_m;
+        // Paving is looked for as far over and under the street as a body steps.
+        let over_the_street = at.y - table.ground_height_m(at.xz().to_array());
+        let is_at_the_street = over_the_street <= rules.limits().up_m;
         let could_be_in_stone = map
             .and_then(|map| map.height_m(at))
             .is_some_and(|height_m| at.y <= height_m);
-        if is_past_the_street || could_be_in_stone {
+        if is_at_the_street || could_be_in_stone {
             places.push(at);
         }
-        if is_past_the_street {
+        if over_the_street <= -rules.limits().up_m {
             places.reverse();
             return Some(places);
         }
