@@ -80,10 +80,12 @@ class Greenhouse(unittest.TestCase):
         city = build_city(self.root, (STONE, slab(0, 30, 0, 30, 0)))
         out = self.root / "tiles"
         index = baker.bake(city, out, greenhouse=delivered(self.root, baker.registered_parts(city)[0]))
-        digest = checker.read_index(city, out)[1]
-        checker.check_greenhouse(out, index["greenhouse"], digest)
-        with self.assertRaisesRegex(ValueError, "another box"):
-            checker.check_greenhouse(out, index["greenhouse"] | dict(high=[9, 0, 5]), digest)
+        checker.check_greenhouse(out, index["greenhouse"], checker.read_index(city, out)[1])
+        for side in ("low", "high"):
+            wrong = index | dict(greenhouse=index["greenhouse"] | {side: [9, 0, 5]})
+            (out / checker.INDEX).write_text(json.dumps(wrong))
+            with self.assertRaisesRegex(ValueError, "another box"):
+                checker.check(city, out)
         (out / index["greenhouse"]["file"]).unlink()
         with self.assertRaisesRegex(ValueError, "does not name"):
             checker.read_index(city, out)

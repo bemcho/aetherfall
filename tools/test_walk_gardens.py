@@ -16,6 +16,8 @@ from test_walk_water import slab
 import walk_gardens
 from walk_water import BODY_HEIGHT
 
+# Round a square, in plan.
+CORNERS = np.array([(-1, -1), (1, -1), (1, 1), (-1, 1)])
 REGISTER = "release-2c4e6706/parts.json"
 
 
@@ -120,6 +122,20 @@ class WalkGardens(unittest.TestCase):
         np.testing.assert_allclose(half[[0, 2]], round_it, atol=0.01)
         np.testing.assert_allclose([low[1], high[1]], [2 - walk_gardens.ROOT, 2 + 6], atol=0.01)
 
+    def test_a_tapering_trunk_is_measured_where_a_body_meets_it(self):
+        foot, top = 0.15 * CORNERS, 0.05 * CORNERS
+        side = [[(*foot[at], 0), (*foot[at - 1], 0), (*top[at], 0.2)] for at in range(4)]
+        side += [[(*foot[at - 1], 0), (*top[at - 1], 0.2), (*top[at], 0.2)] for at in range(4)]
+        crown = [(-0.5, -0.5, 0.3), (0.5, -0.5, 0.3), (0, 0.5, 1)]
+        faces = np.float32(side + [crown])[:, :, [0, 2, 1]]
+
+        outline = walk_gardens.outline_of(faces, "olive")
+
+        # Between 0.05 and 0.1 of the tree it is widest at the lower end.
+        half_wide = 0.15 - 0.1 * 0.05 / 0.2
+        reach = half_wide * 2 ** 0.5 / np.cos(np.pi / walk_gardens.SIDES)
+        np.testing.assert_allclose(np.linalg.norm(outline, axis=1), reach, atol=1e-5)
+
     def test_a_turned_tree_has_its_trunk_where_the_game_draws_it(self):
         # Bevy turns what lies east of the root to the north by a quarter.
         corners = self.trunk(yaw=np.pi / 2)
@@ -212,7 +228,8 @@ class WalkGardens(unittest.TestCase):
         from test_bake_walk_tiles import WATER, STONE, build_city
         city = build_city(self.root, (STONE, slab(0, 30, 0, 30, 0)), (WATER, slab(5, 25, 5, 25, 3)))
         without = baker.bake(city, self.root / "without")["rim_triangles"]
-        gardens = planted(self.root, city, plant(elevation=0))
+        # Its lid covers more than one point of the rim's grid.
+        gardens = planted(self.root, city, plant(elevation=0, wide=12))
         self.assertEqual(self.bake(city, gardens)[1]["rim_triangles"], without)
 
     def test_the_rooms_file_knows_the_gardens_too(self):

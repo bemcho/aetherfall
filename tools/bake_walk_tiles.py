@@ -5,8 +5,8 @@
 
 OUT is a new folder. It gets one file EAST_SOUTH.solid for each cell with anything solid in it, and
 cells.json with the sums of the city's register and flowing water, and each file's triangles, size
-and SHA-256. The same city gives the same bytes. Coordinates are east, up from the city root, south,
-3 to a real metre. In it are the registered parts as they stand once the gardens of GARDENS are planted,
+and SHA-256. The same city, gardens, greenhouse and rooms give the same bytes. Coordinates are east,
+up from the city root, south, 3 to a real metre. In it are the registered parts as they stand once the gardens of GARDENS are planted,
 and the trunks of its trees (walk_gardens.py). The greenhouse, which the player builds, has a file of the same
 kind that belongs to no cell (walk_greenhouse.py).
 
@@ -232,9 +232,9 @@ def bake(city, out, walking=None, gardens_folder=None, greenhouse=None):
     return index
 
 
-def write_greenhouse(folder, out, digest):
+def write_greenhouse(folder, faces, out, digest):
     """The entry of cells.json."""
-    raw = packed(greenhouse_faces(folder, digest), digest, NO_CELL, GREENHOUSE)
+    raw = packed(faces, digest, NO_CELL, GREENHOUSE)
     corners = unpacked(raw, digest, NO_CELL).reshape(-1, 3).astype(float)
     return written(out, GREENHOUSE, raw) | dict(list_sha256=list_sum(folder), low=corners.min(0).tolist(),
                                                 high=corners.max(0).tolist())
@@ -245,6 +245,8 @@ def bake_into(city, out, heaps, house=None, gardens_folder=None, greenhouse=None
     gardens = Gardens(gardens_folder, digest) if gardens_folder else None
     if gardens:
         gardens.check_parts(parts)
+    # Before the long work, so that a wrong folder is told at once.
+    greenhouse_stone = greenhouse_faces(greenhouse, digest) if greenhouse else None
     heap_up(city, parts, heaps, house, gardens)
     rim = rim_of_the_water(city, heaps)
     for faces in (rim, gardens.trunks()) if gardens else (rim,):
@@ -264,7 +266,7 @@ def bake_into(city, out, heaps, house=None, gardens_folder=None, greenhouse=None
     if house:
         index["rooms"] = house.write(out, digest)
     if greenhouse:
-        index["greenhouse"] = write_greenhouse(greenhouse, out, digest)
+        index["greenhouse"] = write_greenhouse(greenhouse, greenhouse_stone, out, digest)
     (out / INDEX).write_text(json.dumps(index, indent=1) + "\n")
     return index
 

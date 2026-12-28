@@ -35,8 +35,10 @@ def list_sum(folder):
 def greenhouse_faces(folder, register):
     """The triangles of the greenhouse in `folder`, which has to be made for the city of `register`."""
     house = json.loads((folder / LIST).read_bytes())
-    require(house["city"] == register.hex(), "greenhouse of another city")
-    raw = (folder / house["model"]["file"]).read_bytes()
-    require(hashlib.sha256(raw).hexdigest() == house["model"]["sha256"], "damaged greenhouse")
+    require(house["city"] == register.hex(),
+            f"{folder}: greenhouse of another city; take the one that was made with this one")
+    model = folder / house["model"]["file"]
+    raw = model.read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == house["model"]["sha256"], f"{model}: damaged, it changed after {LIST} was written")
     everywhere = Box(np.full(3, -np.inf), np.full(3, np.inf))
     return np.concatenate(list(solid_faces(raw, dict(id="greenhouse", translation=[0, 0, 0]), Panes(), everywhere)))

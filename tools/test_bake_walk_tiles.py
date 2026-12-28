@@ -279,14 +279,17 @@ class Tiles(unittest.TestCase):
             self.bake_house((STONE, slab(-60, 60, -11, 60, 57)))
 
     def test_a_city_that_cannot_be_read_ends_with_a_reason(self):
+        from test_walk_greenhouse import delivered
         city = build_city(self.root, (STONE, slab(0, 30, 0, 30, 0)))
+        house = delivered(self.root, baker.registered_parts(city)[0])
         (city / "modules/detail/part-0.glb").write_bytes(b"other")
         said = StringIO()
         with redirect_stderr(said), redirect_stdout(StringIO()):
             self.assertEqual(baker.main([str(city), str(self.root / "tiles"), "--gardens", str(planted(self.root, city)),
-                                         "--greenhouse", str(self.root / "greenhouse")]), 1)
+                                         "--greenhouse", str(house)]), 1)
         self.assertIn("part-0", said.getvalue())
-        self.assertEqual(sorted(path.name for path in self.root.iterdir()), ["city", "gardens"], "nothing half done is left")
+        self.assertEqual(sorted(path.name for path in self.root.iterdir()), ["city", "gardens", "greenhouse"],
+                         "nothing half done is left")
 
 
 if __name__ == "__main__":
