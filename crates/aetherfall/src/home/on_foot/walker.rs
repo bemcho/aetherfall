@@ -3,14 +3,16 @@ use std::f32::consts::{PI, TAU};
 use bevy::prelude::*;
 #[cfg(test)]
 use gt_collision::SolidMesh;
-use gt_collision::{BodySize, RollDirection, RollRules, StepLimits};
+use gt_collision::{BodySize, RollDirection, RollRules, StepLimits, Support};
 use serde::Deserialize;
 
 use super::{
     crawl::{Lying, Slope, room_to_lie},
+    jump::{Jump, JumpRules},
     roll::{MELT_S, Roll, RollKeys, RollNumbers},
     stone::Footing,
 };
+
 pub(super) use crate::home::city_scale::CityScale as PeopleScale;
 
 /// A picture counts as at most this long, so that a stall does not throw the walker far.
@@ -57,6 +59,7 @@ pub(super) enum Posture {
     Crouched,
     Rolling(Roll),
     Lying(Lying),
+    InTheAir(Jump),
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -69,7 +72,7 @@ pub(super) struct WalkRules {
     pub(super) run_m_s: f32,
     pub(super) crouch_m_s: f32,
     crawl_m_s: f32,
-    speed_up_m_s2: f32,
+    pub(super) speed_up_m_s2: f32,
     pub(super) slow_down_m_s2: f32,
     radius_m: f32,
     height_m: f32,
@@ -86,6 +89,7 @@ pub(super) struct WalkRules {
     pub(super) lying_back_m: f32,
     #[serde(with = "RollNumbers")]
     pub(super) roll: RollRules,
+    pub(super) jump: JumpRules,
 }
 
 impl Default for WalkRules {
@@ -118,7 +122,7 @@ impl WalkRules {
     /// Over the feet, in real metres.
     pub(super) fn eye_height_m(&self, posture: Posture) -> f32 {
         match posture {
-            Posture::Standing => self.eye_height_m,
+            Posture::Standing | Posture::InTheAir(_) => self.eye_height_m,
             Posture::Crouched => self.crouched_eye_height_m,
             Posture::Rolling(_) => self.rolling_eye_height_m,
             Posture::Lying(_) => self.lying_eye_height_m,
@@ -132,7 +136,7 @@ impl WalkRules {
 
     fn body_in(self, posture: Posture) -> BodySize {
         let height_m = match posture {
-            Posture::Standing => self.height_m,
+            Posture::Standing | Posture::InTheAir(_) => self.height_m,
             // As high as the crouch, so that whoever gets up from a roll fits there.
             Posture::Crouched | Posture::Rolling(_) => self.crouched_height_m,
             Posture::Lying(_) => return self.lying_post(),
@@ -168,6 +172,8 @@ pub(super) struct Steering {
     pub(super) runs: bool,
     pub(super) crouches: bool,
     pub(super) crawls: bool,
+    /// A jump asked for in this very picture.
+    pub(super) jumps: bool,
     /// A roll asked for in this very picture.
     pub(super) rolls: Option<RollDirection>,
     pub(super) roll_keys: RollKeys,
@@ -255,11 +261,14 @@ pub(super) struct Walker {
     pub(super) rest_s: f32,
     /// How the figure lies now. It comes near the ground's own slope little by little.
     pub(super) slope: Slope,
+    /// How far the last picture's way through the air led up, in real metres.
+    pub(super) flown_up_m: f32,
 }
 
 impl Walker {
     /// Brings the body to where the keys want it, before the way of this picture. A roll goes on
-    /// until it is over, and then the walk does at the pace that the keys ask for.
+    /// until it is over, and then the walk does at the pace that the keys ask for. In the air
+    /// everything but the steering waits for the ground.
     pub(super) fn follow_keys(
         &mut self,
         steering: Steering,
@@ -267,9 +276,13 @@ impl Walker {
         solid: &impl Footing,
         rules: &WalkRules,
     ) {
-        let ended = match self.posture {
+        let ended = match &mut self.posture {
+            Posture::InTheAir(jump) => {
+                jump.then_rolls = steering.rolls.or(jump.then_rolls);
+                return;
+            }
             Posture::Rolling(roll) if !roll.is_over(&rules.roll) => return,
-            Posture::Rolling(roll) => Some(roll),
+            Posture::Rolling(roll) => Some(*roll),
             Posture::Standing | Posture::Crouched | Posture::Lying(_) => None,
         };
         self.take_posture(steering, solid, rules);
@@ -277,7 +290,16 @@ impl Walker {
             self.velocity_m_s = self.wanted_velocity(steering, view_yaw, rules);
             self.rest_s = if roll.was_stopped() { MELT_S } else { 0. };
         }
-        if let Some(direction) = steering.rolls
+        if steering.jumps && self.posture == Posture::Standing {
+            let mut jump = Jump::new(
+                self.feet,
+                self.velocity_m_s,
+                heading(steering, view_yaw),
+                rules,
+            );
+            jump.then_rolls = steering.rolls;
+            self.posture = Posture::InTheAir(jump);
+        } else if let Some(direction) = steering.rolls
             && self.rest_s <= 0.
             && !self.is_lying()
         {
@@ -340,21 +362,28 @@ impl Walker {
     ) -> Vec2 {
         let seconds = counted(seconds);
         self.rest_s = (self.rest_s - seconds).max(0.);
-        let (velocity, way_m) = if let Posture::Rolling(roll) = &mut self.posture {
-            let wanted = heading(steering, view_yaw);
-            let way_m = roll.advance(&steering.roll_keys, wanted, &rules.roll, seconds);
-            (way_m / seconds.max(f32::EPSILON), way_m)
-        } else {
-            let wanted = self.wanted_velocity(steering, view_yaw, rules);
-            changed_pace(self.velocity_m_s, wanted, rules, seconds)
+        let heading = heading(steering, view_yaw);
+        let (velocity, way_m) = match &mut self.posture {
+            Posture::Rolling(roll) => {
+                let way_m = roll.advance(&steering.roll_keys, heading, &rules.roll, seconds);
+                (way_m / seconds.max(f32::EPSILON), way_m)
+            }
+            Posture::InTheAir(jump) => jump.steer(self.velocity_m_s, heading, rules, seconds),
+            Posture::Standing | Posture::Crouched | Posture::Lying(_) => {
+                let wanted = self.wanted_velocity(steering, view_yaw, rules);
+                changed_pace(self.velocity_m_s, wanted, rules, seconds)
+            }
         };
         self.velocity_m_s = velocity.clamp(allowed.min, allowed.max);
         way_m.clamp(allowed.min * seconds, allowed.max * seconds) * rules.scale.metres(1.)
     }
 
-    /// Whatever held the play also took the speed.
+    /// Whatever held the play also took the speed, but a jump goes on after it as it was.
     pub(super) fn halt(&mut self) {
-        self.velocity_m_s = Vec2::ZERO;
+        self.flown_up_m = 0.;
+        if !matches!(self.posture, Posture::InTheAir(_)) {
+            self.velocity_m_s = Vec2::ZERO;
+        }
     }
 
     /// Goes on by `way` and turns the way that was covered.
@@ -375,6 +404,57 @@ impl Walker {
 
     /// Goes on by `way` without a turn. Returns the level way that was covered.
     pub(super) fn go(
+        &mut self,
+        solid: &impl Footing,
+        way: Vec2,
+        rules: &WalkRules,
+        seconds: f32,
+    ) -> Vec2 {
+        self.flown_up_m = 0.;
+        if let Posture::InTheAir(jump) = self.posture {
+            self.fly(jump, solid, way, rules, counted(seconds))
+        } else {
+            self.go_on_the_ground(solid, way, rules, seconds)
+        }
+    }
+
+    /// Goes through the air, and what is left of the picture over the ground it comes down on.
+    fn fly(
+        &mut self,
+        mut jump: Jump,
+        solid: &impl Footing,
+        way: Vec2,
+        rules: &WalkRules,
+        seconds: f32,
+    ) -> Vec2 {
+        if seconds == 0. {
+            return Vec2::ZERO;
+        }
+        let Some(flown) = jump.fly(solid, self.feet, way, rules, seconds) else {
+            self.feet = jump.from;
+            self.velocity_m_s = Vec2::ZERO;
+            self.posture = Posture::Standing;
+            return Vec2::ZERO;
+        };
+        let delta = flown.feet - self.feet;
+        self.feet = flown.feet;
+        self.flown_up_m = rules.scale.real(delta.y);
+        self.walked_m += rules.scale.real(delta.xz().length());
+        self.velocity_m_s = flown.velocity.xz() * rules.scale.real(1.);
+        self.posture = match (flown.support, jump.then_rolls) {
+            (Support::Air, _) => Posture::InTheAir(jump),
+            (_, None) => Posture::Standing,
+            (_, Some(direction)) => Posture::Rolling(Roll::new(direction, self.facing)),
+        };
+        if self.posture != Posture::Standing {
+            return delta.xz();
+        }
+        let left_s = flown.seconds_left;
+        let left = flown.velocity.xz() * left_s;
+        delta.xz() + self.go_on_the_ground(solid, left, rules, left_s)
+    }
+
+    fn go_on_the_ground(
         &mut self,
         solid: &impl Footing,
         way: Vec2,
@@ -440,7 +520,7 @@ impl Walker {
     fn turn(&mut self, yaw: f32, solid: &impl Footing, rules: &WalkRules, seconds: f32) {
         let rate = match self.posture {
             Posture::Rolling(_) => ROLL_TURN_RATE,
-            Posture::Standing | Posture::Crouched => TURN_RATE,
+            Posture::Standing | Posture::Crouched | Posture::InTheAir(_) => TURN_RATE,
             Posture::Lying(_) => LYING_TURN_RATE,
         };
         let limit = rate * counted(seconds);
@@ -750,6 +830,463 @@ mod tests {
         }
         assert!(walker.feet.z > 0.4, "{}", walker.feet);
         assert!(turn_between(walker.facing, PI).abs() < 0.01);
+    }
+
+    /// Jumps once and goes on until the feet stand. Returns for how long they were in the air, up to
+    /// one picture more, and how high they came.
+    fn jump(walker: &mut Walker, solid: &SolidMesh, steering: Steering, rate: u16) -> (f32, f32) {
+        jump_by(&WalkRules::in_metres(), walker, solid, steering, rate)
+    }
+
+    /// A jump that lasts longer hangs in the air for good.
+    const NEVER_LANDS_S: f32 = 5.;
+
+    fn jump_by(
+        rules: &WalkRules,
+        walker: &mut Walker,
+        solid: &SolidMesh,
+        steering: Steering,
+        rate: u16,
+    ) -> (f32, f32) {
+        let picture = 1. / f32::from(rate);
+        let (from_m, mut seconds, mut height_m) = (walker.feet.y, 0., 0_f32);
+        let mut asked = Steering {
+            jumps: true,
+            ..steering
+        };
+        loop {
+            walker.follow_keys(asked, 0., solid, rules);
+            asked = steering;
+            if !matches!(walker.posture, Posture::InTheAir(_)) || seconds > NEVER_LANDS_S {
+                return (seconds, height_m);
+            }
+            let way = walker.pace(steering, 0., ANY_VELOCITY, rules, picture);
+            walker.step(solid, way, rules, picture);
+            seconds += picture;
+            height_m = height_m.max(walker.feet.y - from_m);
+        }
+    }
+
+    fn yard_with(more: &[[[Vec3; 3]; 2]]) -> SolidMesh {
+        let faces = [&[ground(0., 5., -9.)], more].concat().concat();
+        SolidMesh::new(&faces).unwrap()
+    }
+
+    fn running() -> Walker {
+        Walker {
+            velocity_m_s: Vec2::NEG_Y * 4.5,
+            ..default()
+        }
+    }
+
+    #[test]
+    fn a_jump_is_as_high_as_long_and_as_far_at_every_picture_rate() {
+        let paces: [(f32, &[KeyCode]); 3] = [(0., &[]), (1.4, &[KeyCode::KeyW]), (4.5, &RUN)];
+        for rate in [20, 60, 144] {
+            for (pace_m_s, codes) in paces {
+                let mut walker = Walker {
+                    velocity_m_s: Vec2::NEG_Y * pace_m_s,
+                    ..default()
+                };
+                let (seconds, height_m) = jump(&mut walker, &yard_with(&[]), held(codes), rate);
+                let at = format!("{pace_m_s} m/s at {rate}: {}", walker.feet);
+                // One picture may miss the highest point by half its time.
+                assert!((0.675..0.681).contains(&height_m), "{at}, {height_m} high");
+                let picture = 1. / f32::from(rate);
+                let late_s = seconds - 0.74;
+                assert!(
+                    late_s > -0.001 && late_s < picture + 0.001,
+                    "{at}, {seconds} s"
+                );
+                // The rest of the last picture is walked.
+                assert!((walker.feet.z + pace_m_s * seconds).abs() < 0.01, "{at}");
+                assert!(walker.feet.y.abs() < 0.01, "{at}");
+                assert_eq!(walker.posture, Posture::Standing, "{at}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_keys_bend_a_running_jump_but_do_not_turn_it_round() {
+        for rate in [20, 60, 144] {
+            let mut back = running();
+            jump(&mut back, &yard_with(&[]), held(&[KeyCode::KeyS]), rate);
+            // 3.33 m less half of 3 m/s2 for 0.74 s.
+            assert!((back.feet.z + 2.51).abs() < 0.12, "{rate}: {}", back.feet);
+            let mut aside = running();
+            jump(&mut aside, &yard_with(&[]), held(&[KeyCode::KeyD]), rate);
+            assert!((aside.feet.x - 0.58).abs() < 0.12, "{rate}: {}", aside.feet);
+            assert!(aside.feet.z < -2.6, "{rate}: {}", aside.feet);
+        }
+    }
+
+    #[test]
+    fn whoever_jumps_into_a_cleft_where_nobody_can_stand_is_put_back() {
+        // Two faces of 60 degrees that meet 1.7 m below the take-off's edge.
+        let (near, far, low) = (-1., -3., -1.732);
+        let leaf = |a: [f32; 2], b: [f32; 2]| {
+            let at = |x: f32, [y, z]: [f32; 2]| Vec3::new(x, y, z);
+            [
+                [at(-5., a), at(5., a), at(5., b)],
+                [at(-5., a), at(5., b), at(-5., b)],
+            ]
+        };
+        let faces = [
+            ground(0., 5., near),
+            leaf([0., near], [low, -2.]),
+            leaf([low, -2.], [0., far]),
+        ];
+        let solid = SolidMesh::new(&faces.concat()).unwrap();
+        for rate in [20, 60, 144] {
+            let mut walker = Walker {
+                velocity_m_s: Vec2::NEG_Y * 2.7,
+                ..default()
+            };
+            let (seconds, _) = jump(&mut walker, &solid, default(), rate);
+            assert!(seconds < 2., "{rate}: {}", walker.feet);
+            assert_eq!(walker.feet, Vec3::ZERO, "{rate}");
+        }
+    }
+
+    #[test]
+    fn from_standing_before_it_a_jump_leads_onto_a_bench() {
+        let bench = [face(-0.5, 0., 0.45), ground(0.45, -0.5, -3.)];
+        let mut walker = Walker::default();
+        let solid = yard_with(&bench);
+        go(&mut walker, &solid, &[KeyCode::KeyW], 60, 1.);
+        assert!(walker.feet.y < 0.01, "it is too high to walk onto");
+        jump(&mut walker, &solid, held(&[KeyCode::KeyW]), 60);
+        assert!((walker.feet.y - 0.45).abs() < 0.01, "{}", walker.feet);
+    }
+
+    #[test]
+    fn a_roof_ends_the_rise_and_the_fall_begins_there() {
+        let mut walker = Walker::default();
+        let low = yard_with(&[ground(2., 5., -9.)]);
+        let (seconds, height_m) = jump(&mut walker, &low, default(), 60);
+        assert!((0.2..0.27).contains(&height_m), "{height_m}");
+        assert!(seconds < 0.4, "{seconds}");
+        assert!(walker.feet.y.abs() < 0.01, "{}", walker.feet);
+    }
+
+    #[test]
+    fn a_wall_stops_a_jump_and_takes_its_speed() {
+        let mut walker = running();
+        let wall = yard_with(&[face(-1.5, 0., 4.)]);
+        jump(&mut walker, &wall, default(), 60);
+        assert!((walker.feet.z + 1.2).abs() < 0.02, "{}", walker.feet);
+        assert!(
+            walker.velocity_m_s.length() < 0.01,
+            "{}",
+            walker.velocity_m_s
+        );
+    }
+
+    #[test]
+    fn whoever_stands_in_touch_with_a_wall_jumps_away_from_it() {
+        let wall = yard_with(&[face(-1.5, 0., 4.)]);
+        let away = [KeyCode::KeyS];
+        for rate in [20, 60, 144] {
+            // Just free of the wall and up to 0.3 mm in it.
+            for hundredths_mm in 0_u8..=30 {
+                let start = Vec3::NEG_Z * (1.2 + f32::from(hundredths_mm) * 1e-5);
+                let mut walker = Walker {
+                    feet: start,
+                    ..default()
+                };
+                jump(&mut walker, &wall, held(&away), rate);
+                go(&mut walker, &wall, &away, rate, 0.5);
+                assert!(walker.feet.z > -0.7, "{rate}, {start}: {}", walker.feet);
+            }
+        }
+    }
+
+    /// A floor in the city that rises by `slope` towards `uphill`, and a wall to the east, `off` the
+    /// middle of the floor and leaning away by `lean`. All in small triangles.
+    fn slope_beside_a_wall(at: Vec3, slope: f32, uphill: Vec2, off: f32, lean: f32) -> SolidMesh {
+        let floor = |east: i8, south: i8| {
+            let level = Vec2::new(f32::from(east), f32::from(south)) * 3.;
+            at + Vec3::new(level.x, level.dot(uphill) * slope.tan(), level.y)
+        };
+        let wall = |up: i8, south: i8| {
+            let up = f32::from(up) * 3.;
+            at + Vec3::new(off + up * lean.tan(), up, f32::from(south) * 3.)
+        };
+        let cells = (-5..5).flat_map(|i| (-5..5).map(move |k| (i, k)));
+        let faces: Vec<_> = cells
+            .flat_map(|(i, k)| {
+                let of = |p: &dyn Fn(i8, i8) -> Vec3| {
+                    quad(p(i, k), p(i + 1, k), p(i + 1, k + 1), p(i, k + 1))
+                };
+                [of(&floor), of(&wall)].concat()
+            })
+            .collect();
+        SolidMesh::new(&faces).unwrap()
+    }
+
+    fn rules_in_the_city() -> WalkRules {
+        WalkRules {
+            scale: PeopleScale::of(3.),
+            ..WalkRules::trial()
+        }
+    }
+
+    /// A known limit of `gt_collision` (its `todo-issues.md`): beside a wall, over a slope, a body may
+    /// hang before it lands. Counted on 28/12/2026 at three times as many places, on level floor and
+    /// four slopes, of 7,200 landings each: 15 late without a key, one of them for good, and 27 with
+    /// S, by 0.68 s at the most. Whoever hangs for good is put back at the take-off.
+    #[test]
+    fn beside_a_wall_a_jump_lands_in_time_but_for_a_few_on_slopes() {
+        const MOST_LATE: usize = 14;
+        let rules = rules_in_the_city();
+        let (height, time) = (rules.jump.height_m, rules.jump.seconds);
+        let (rise, fall) = (4. * height / time, 8. * height / time.powi(2));
+        // Such a landing is rare and hangs on the last digits, so each is tried at many places.
+        let places = (0_u8..8).map(|place| {
+            let on = f32::from(place);
+            (
+                Vec3::new(on * 119. - 420., 1600., 900. - on * 83.),
+                on * 0.043,
+            )
+        });
+        let keys: [&[KeyCode]; 5] = [
+            &[],
+            &[KeyCode::KeyS],
+            &[KeyCode::KeyD],
+            &[KeyCode::KeyD, KeyCode::KeyW],
+            &[KeyCode::KeyA],
+        ];
+        let (mut late, mut put_back) = (Vec::new(), 0);
+        for degrees in [0_f32, 10., 30.] {
+            for codes in keys {
+                let floors = [Vec2::NEG_Y, Vec2::Y, Vec2::X, Vec2::NEG_X].into_iter();
+                for (uphill, (at, farther)) in
+                    floors.flat_map(|uphill| places.clone().map(move |place| (uphill, place)))
+                {
+                    for (lean, gap) in [(0_f32, 0.02), (0., 0.3), (5., 0.1), (20., 0.1), (35., 0.1)]
+                    {
+                        // The round foot of 0.9 beside the leaning face, over the slope.
+                        let off = 1.2 / lean.to_radians().cos() + gap + farther;
+                        let slope = degrees.to_radians();
+                        let solid = slope_beside_a_wall(at, slope, uphill, off, lean.to_radians());
+                        for rate in [20, 60, 144] {
+                            let mut walker = Walker {
+                                feet: solid
+                                    .step(at, Vec2::ZERO, rules.body(), rules.limits())
+                                    .feet,
+                                velocity_m_s: Vec2::X * 1.4,
+                                ..default()
+                            };
+                            let start = walker.feet;
+                            let (seconds, _) =
+                                jump_by(&rules, &mut walker, &solid, held(codes), rate);
+                            // So long takes the fall to where the feet came down, and a picture more.
+                            let higher = rules.scale.real(walker.feet.y - start.y);
+                            let due = (rise + (rise * rise - 2. * fall * higher).max(0.).sqrt())
+                                / fall
+                                + 1. / f32::from(rate);
+                            let late_s = seconds - due;
+                            if late_s > 0.03 {
+                                let case = format!(
+                                    "{degrees} degrees, {codes:?}, uphill {uphill}, {at}, lean {lean}, \
+                                     {rate} a second: {late_s} s"
+                                );
+                                let is_known = codes.is_empty() || codes == [KeyCode::KeyS];
+                                assert!(degrees > 0. && is_known, "{case}");
+                                put_back += u8::from(walker.feet == start);
+                                late.push(case);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(late.len() <= MOST_LATE && put_back <= 1, "{late:#?}");
+    }
+
+    #[test]
+    fn whoever_hangs_over_a_slope_stands_again_after_a_second_and_a_half_at_the_latest() {
+        use KeyCode::{KeyA, KeyD, KeyS, KeyW};
+        let rules = rules_in_the_city();
+        let at = Vec3::new(175., 1600., 485.);
+        let solid = slope_beside_a_wall(at, 10_f32.to_radians(), Vec2::NEG_Y, 1.435, 0.);
+        let start = Walker {
+            feet: solid
+                .step(at, Vec2::ZERO, rules.body(), rules.limits())
+                .feet,
+            velocity_m_s: Vec2::X * 1.4,
+            ..default()
+        };
+        let mut without_a_key = start;
+        let (seconds, _) = jump_by(&rules, &mut without_a_key, &solid, default(), 20);
+        assert!((1.45..1.6).contains(&seconds), "without a key: {seconds} s");
+        assert_eq!(without_a_key.feet, start.feet);
+        let ways: [&[KeyCode]; 8] = [
+            &[KeyW],
+            &[KeyW, KeyD],
+            &[KeyD],
+            &[KeyD, KeyS],
+            &[KeyS],
+            &[KeyS, KeyA],
+            &[KeyA],
+            &[KeyA, KeyW],
+        ];
+        for codes in ways {
+            let mut walker = start;
+            let up = Steering {
+                jumps: true,
+                ..default()
+            };
+            walker.follow_keys(up, 0., &solid, &rules);
+            // The landing was due after 0.74 s. Some keys lead to the ground at once, others do not.
+            for picture in 0..31 {
+                let keys = if picture < 20 { default() } else { held(codes) };
+                if picture == 20 {
+                    let hangs = matches!(walker.posture, Posture::InTheAir(_));
+                    assert!(hangs, "it landed by itself, so this proves nothing");
+                }
+                walker.follow_keys(keys, 0., &solid, &rules);
+                let way = walker.pace(keys, 0., ANY_VELOCITY, &rules, 0.05);
+                walker.step(&solid, way, &rules, 0.05);
+            }
+            let stands = matches!(walker.posture, Posture::Standing);
+            assert!(stands, "{codes:?}: {:?}", walker.posture);
+        }
+    }
+
+    #[test]
+    fn whoever_is_crouched_or_in_a_roll_does_not_jump() {
+        let (solid, rules) = (yard_with(&[]), WalkRules::in_metres());
+        let jumps = Steering {
+            jumps: true,
+            ..default()
+        };
+        let mut walker = Walker::default();
+        let crouched = Steering {
+            crouches: true,
+            ..jumps
+        };
+        walker.follow_keys(crouched, 0., &solid, &rules);
+        assert_eq!(walker.posture, Posture::Crouched);
+
+        let rolls = Steering {
+            rolls: Some(RollDirection::Forward),
+            ..default()
+        };
+        let mut walker = Walker::default();
+        walker.follow_keys(rolls, 0., &solid, &rules);
+        walker.follow_keys(jumps, 0., &solid, &rules);
+        assert!(matches!(walker.posture, Posture::Rolling(_)));
+    }
+
+    #[test]
+    fn a_crouch_and_a_roll_wait_for_the_ground() {
+        let (solid, rules) = (yard_with(&[]), WalkRules::in_metres());
+        let mut walker = Walker::default();
+        let crouches = Steering {
+            crouches: true,
+            ..default()
+        };
+        let mut asked = Steering {
+            jumps: true,
+            ..default()
+        };
+        for _ in 0..40 {
+            walker.follow_keys(asked, 0., &solid, &rules);
+            asked = crouches;
+            walker.pace(asked, 0., ANY_VELOCITY, &rules, 1. / 60.);
+            walker.step(&solid, Vec2::ZERO, &rules, 1. / 60.);
+            assert!(matches!(walker.posture, Posture::InTheAir(_)));
+        }
+        go(&mut walker, &solid, &[KeyCode::AltLeft], 60, 0.2);
+        assert_eq!(walker.posture, Posture::Crouched);
+
+        let mut walker = Walker::default();
+        let mut asked = Steering {
+            jumps: true,
+            ..default()
+        };
+        let mut pressed = Some(RollDirection::Back);
+        while !matches!(walker.posture, Posture::Rolling(_)) {
+            walker.follow_keys(asked, 0., &solid, &rules);
+            asked = Steering {
+                rolls: pressed.take(),
+                ..default()
+            };
+            walker.pace(asked, 0., ANY_VELOCITY, &rules, 1. / 60.);
+            walker.step(&solid, Vec2::ZERO, &rules, 1. / 60.);
+            assert_ne!(walker.posture, Posture::Standing, "the roll was forgotten");
+        }
+        assert!(walker.feet.y.abs() < 0.01, "{}", walker.feet);
+    }
+
+    /// A terrace that ends at -1, over a yard this much lower.
+    fn terrace(drop_m: f32) -> SolidMesh {
+        let faces = [ground(0., 5., -1.), ground(-drop_m, 5., -9.)].concat();
+        SolidMesh::new(&faces).unwrap()
+    }
+
+    #[test]
+    fn a_jump_leads_two_metres_down_but_no_deeper_than_three() {
+        let mut walker = running();
+        jump(&mut walker, &terrace(2.), held(&RUN), 60);
+        assert!((walker.feet.y + 2.).abs() < 0.01, "{}", walker.feet);
+        for rate in [20, 60, 144] {
+            let mut walker = running();
+            jump(&mut walker, &terrace(3.2), held(&RUN), rate);
+            assert_eq!(walker.feet, Vec3::ZERO, "back where it took off");
+            assert_eq!(walker.velocity_m_s, Vec2::ZERO);
+            assert_eq!(
+                walker.flown_up_m, 0.,
+                "the eye does not follow the way back"
+            );
+        }
+    }
+
+    #[test]
+    fn a_fall_as_deep_as_it_may_be_is_not_taken_for_hanging() {
+        for rate in [20, 60, 144] {
+            for pace_m_s in [1.4, 4.5] {
+                let mut walker = Walker {
+                    velocity_m_s: Vec2::NEG_Y * pace_m_s,
+                    feet: Vec3::NEG_Z * 0.6,
+                    ..default()
+                };
+                let (seconds, _) = jump(&mut walker, &terrace(2.99), default(), rate);
+                assert!(
+                    (walker.feet.y + 2.99).abs() < 0.01,
+                    "{rate}: {}",
+                    walker.feet
+                );
+                assert!((1.2..1.3).contains(&seconds), "{rate}: {seconds} s");
+            }
+        }
+    }
+
+    #[test]
+    fn whoever_jumps_off_all_ground_is_put_back() {
+        let mut walker = running();
+        let island = SolidMesh::new(&ground(0., 5., -1.)).unwrap();
+        jump(&mut walker, &island, held(&RUN), 60);
+        assert_eq!(walker.feet, Vec3::ZERO);
+        assert_eq!(walker.posture, Posture::Standing);
+    }
+
+    #[test]
+    fn what_holds_the_play_holds_a_jump_with_its_speed() {
+        let (solid, rules) = (yard_with(&[]), WalkRules::in_metres());
+        let mut walker = running();
+        let asked = Steering {
+            jumps: true,
+            ..default()
+        };
+        walker.follow_keys(asked, 0., &solid, &rules);
+        let way = walker.pace(default(), 0., ANY_VELOCITY, &rules, 0.1);
+        walker.step(&solid, way, &rules, 0.1);
+        let before = (walker.posture, walker.velocity_m_s);
+        walker.halt();
+        assert_eq!((walker.posture, walker.velocity_m_s), before);
+        assert_eq!(walker.flown_up_m, 0.);
     }
 
     fn quad(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> [[Vec3; 3]; 2] {

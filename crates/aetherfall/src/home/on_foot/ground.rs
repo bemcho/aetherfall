@@ -16,7 +16,7 @@ use bevy::{
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
-use gt_collision::{BodySize, SolidMesh, SolidMeshError, StepLimits, Stepped};
+use gt_collision::{BodySize, Flown, SolidMesh, SolidMeshError, StepLimits, Stepped, Support};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -425,9 +425,7 @@ impl Ground {
                 .map_or(Vec3::Y, |(_, normal)| normal),
             blocked: false,
         };
-        // A file knows what stands within the border of where it is asked: a longer piece could
-        // pass a wall.
-        let longest = self.border_units - body.radius_m - BEYOND_THE_BODY;
+        let longest = self.longest_piece(body);
         let pieces = (along.length() / longest).ceil();
         // Also false where the number of pieces is not finite or a `u32` cannot count it.
         if !(longest >= SHORTEST_PIECE && pieces < u32::MAX as f32) {
@@ -449,6 +447,61 @@ impl Ground {
             result.feet = piece.feet;
         }
         result
+    }
+
+    /// A file knows what stands within the border of where it is asked: a longer piece of a way
+    /// could pass a wall.
+    fn longest_piece(&self, body: BodySize) -> f32 {
+        self.border_units - body.radius_m - BEYOND_THE_BODY
+    }
+
+    /// As `SolidMesh::step_in_air`, over the ground: each piece of the flight is asked of what
+    /// answers at the feet. Ground that is not held is a wall: before it the body only falls.
+    /// `None` also where the feet are not over held ground or the body is too wide for the border.
+    pub(super) fn step_in_air(
+        &self,
+        feet: Vec3,
+        velocity: Vec3,
+        gravity: f32,
+        seconds: f32,
+        body: BodySize,
+        limits: StepLimits,
+    ) -> Option<Flown> {
+        let longest = self.longest_piece(body);
+        if longest < SHORTEST_PIECE {
+            return None;
+        }
+        let mut left_s = seconds;
+        let (mut met_wall, mut met_roof) = (false, false);
+        let mut from = (feet, velocity);
+        loop {
+            let (feet, velocity) = from;
+            // A slope turns up to the whole speed of the fall into level speed.
+            let fastest = velocity.xz().length() + velocity.y.abs() + gravity.abs() * left_s;
+            let pieces = (fastest * left_s / longest).ceil().max(1.);
+            let piece_s = left_s / pieces;
+            let fly = |velocity| {
+                self.mesh_under(feet)?
+                    .step_in_air(feet, velocity, gravity, piece_s, body, limits)
+                    .filter(|flown| self.mesh_under(flown.feet).is_some())
+            };
+            let flown = fly(velocity).or_else(|| {
+                met_wall = true;
+                fly(Vec3::Y * velocity.y)
+            })?;
+            met_wall |= flown.met_wall;
+            met_roof |= flown.met_roof;
+            left_s = if pieces > 1. { left_s - piece_s } else { 0. };
+            if left_s <= 0. || matches!(flown.support, Support::Floor { .. }) {
+                return Some(Flown {
+                    met_wall,
+                    met_roof,
+                    seconds_left: flown.seconds_left + left_s,
+                    ..flown
+                });
+            }
+            from = (flown.feet, flown.velocity);
+        }
     }
 
     fn piece(
