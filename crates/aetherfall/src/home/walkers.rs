@@ -400,6 +400,7 @@ fn give_way_on_foot(
     look: Res<HomeLook>,
     residents: Res<ResidentRules>,
     walk: Option<Res<OnFoot>>,
+    parties: Res<ShownParties>,
     streets: Res<StreetLife>,
     mut gives_way: ResMut<GivesWay>,
 ) {
@@ -408,6 +409,7 @@ fn give_way_on_foot(
         table: &look.table,
         streets: &streets,
         residents: &residents,
+        shown: &parties.shown,
     };
     gives_way.bring_to(clock.0, around, player);
 }
@@ -731,14 +733,13 @@ mod tests {
 
     #[test]
     fn the_player_goes_in_the_maps_metres() {
-        let app = day_one_app();
-        let residents = app.world().resource::<ResidentRules>();
+        let residents = ResidentRules::as_written().in_city(CityScale::default());
         let feet = Vec3::new(3.0, 57.0, -4.0);
 
-        let player = player_on(&OnFoot::at(feet, Vec2::new(1.5, 0.0)), residents);
+        let player = player_on(&OnFoot::at(feet, Vec2::new(1.5, 0.0)), &residents);
 
         assert_eq!((player.at, player.altitude_m), (Vec2::new(3.0, -4.0), 57.0));
-        assert_eq!(player.goes_m_s, Vec2::new(residents.metres(1.5), 0.0));
+        assert_eq!(player.goes_m_s, Vec2::new(4.5, 0.0));
     }
 
     #[test]

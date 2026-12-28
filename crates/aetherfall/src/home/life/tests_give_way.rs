@@ -11,7 +11,7 @@ use super::{
 };
 use crate::home::{
     crowd::walker_altitude_m,
-    walkers::gives_way::{GivesWay, Player, Surroundings},
+    walkers::gives_way::{GivesWay, Player, Surroundings, tests::ways_counted},
 };
 
 const PICTURES_HZ: u16 = 30;
@@ -32,6 +32,8 @@ struct Scene {
     life: StreetLife,
     residents: ResidentRules,
     gives_way: GivesWay,
+    /// Whether each party shows.
+    shown_parties: Vec<bool>,
     clock_s: f32,
 }
 
@@ -40,6 +42,7 @@ impl Scene {
         let table = city_table()?;
         let (life, residents) = life_in(&table);
         Some(Self {
+            shown_parties: life.parties_among(u16::MAX).collect(),
             table,
             life,
             residents,
@@ -55,6 +58,7 @@ impl Scene {
             table: &self.table,
             streets: &self.life,
             residents: &self.residents,
+            shown: &self.shown_parties,
         };
         self.gives_way.bring_to(self.clock_s, around, player);
     }
@@ -148,6 +152,50 @@ fn after_the_player_has_gone_everybody_goes_back_to_their_way_to_the_bit() {
         scene.picture(None);
     }
     assert_eq!(bits(&scene.shown()), bits(&scene.planned()));
+}
+
+#[test]
+fn who_is_not_shown_neither_steps_aside_nor_is_stepped_aside_for() {
+    let Some(mut scene) = Scene::of_the_city() else {
+        return;
+    };
+    let ahead_s = 4.0;
+    let met = scene
+        .life
+        .walkers()
+        .find(|walker| {
+            let mut ahead = (0..8).map(|at_s| scene.life.foreseen(walker.id, at_s as f32));
+            ahead.all(|moment| walks(&moment))
+        })
+        .map(|walker| walker.id)
+        .expect("somebody is on their way");
+    let place = scene.life.foreseen(met, ahead_s).at;
+    let player = scene.player_at(place, Vec2::ZERO);
+    let parties: Vec<usize> = scene
+        .life
+        .walkers()
+        .map(|walker| scene.life.party_of(walker.id))
+        .collect();
+    let shown = parties[usize::from(met.0)];
+    for (party, is_shown) in scene.shown_parties.iter_mut().enumerate() {
+        *is_shown = party == shown;
+    }
+    let mut stepped_aside = false;
+    for picture in 0..8 * PICTURES_HZ {
+        // Halfway they are gone too.
+        if picture == 4 * PICTURES_HZ {
+            scene.shown_parties.fill(false);
+        }
+        scene.picture(player);
+        for (id, (planned, beside)) in scene.planned().iter().zip(scene.shown()).enumerate() {
+            if scene.shown_parties[parties[id]] {
+                stepped_aside |= planned.at != beside.at;
+            } else {
+                assert_eq!(planned.at, beside.at, "walker {id} at picture {picture}");
+            }
+        }
+    }
+    assert!(stepped_aside, "nobody stepped aside at {place:?}");
 }
 
 #[test]
@@ -354,6 +402,7 @@ fn passes(
     let body_m = scene.residents.gives_way.player_m;
     let real_m = scene.residents.metres(1.0);
     let mut count = Count::default();
+    let (ways_before, clock_before_s) = (ways_counted(), scene.clock_s);
     for &place in places {
         // The farthest that each stands into the player while they walk.
         let mut overlaps_m: BTreeMap<usize, f32> = BTreeMap::new();
@@ -441,6 +490,12 @@ fn passes(
             count.look_for_strangers(scene, [&scene.planned(), &scene.shown()], false);
         }
     }
+    let ways = ways_counted() - ways_before;
+    let lasted_s = f64::from(scene.clock_s - clock_before_s);
+    println!(
+        "{:.0} ways weighed in a second of the walk",
+        ways as f64 / lasted_s
+    );
     count
 }
 
