@@ -97,6 +97,36 @@ pub(super) fn add(app: &mut App) {
     );
 }
 
+/// The streamed city disables live controls in a standalone preview. Give its
+/// playtest the same pause key so lamps and crowds can hold an hour for a picture.
+/// On the fallback Table the usual input system already handles this key.
+pub(super) fn add_clock_key(app: &mut App) {
+    app.add_systems(
+        Update,
+        pause_the_clock
+            .after(HomeSystems::Input)
+            .before(handle_keys)
+            .run_if(in_state(AppState::Home))
+            .run_if(resource_equals(HomeMode::RockCity))
+            .run_if(super::art::city::shows)
+            .run_if(not(any_with_component::<crate::scene::HomeCover>))
+            .run_if(gt_hud::keys_on_world())
+            .run_if(pause_closed)
+            .run_if(settings_closed())
+            .run_if(settings_closed_at_frame_start),
+    );
+}
+
+fn pause_the_clock(
+    actions: Res<Actions<Action>>,
+    mut game: ResMut<HomeGame>,
+    mut previous: ResMut<super::input::PreviousSpeed>,
+) {
+    if actions.just_pressed(Action::HomePause) && !actions.just_pressed(Action::Pause) {
+        super::input::toggle_pause(&mut game, &mut previous);
+    }
+}
+
 fn handle_keys(
     keys: Res<ButtonInput<KeyCode>>,
     actions: Res<Actions<Action>>,

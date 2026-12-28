@@ -614,7 +614,7 @@ fn hang_vault_cards(
             LiveLabel,
             VaultCard(index),
             label_at(point, &theme, &line, UiTheme::PRIMARY_TEXT),
-            VaultCardLine(line.clone()),
+            VaultCardLine(line),
         ));
     }
 }
@@ -628,7 +628,7 @@ fn add_covenant_props(app: &mut App) {
         Update,
         (hang_vault_cards, show_prop_labels, show_tally_line)
             .in_set(HomeSystems::Sync)
-            .run_if(resource_exists::<HomeGame>),
+            .run_if(covenant_labels_changed),
     )
     .add_systems(
         OnEnter(AppState::Home),
@@ -641,6 +641,28 @@ fn add_covenant_props(app: &mut App) {
             .in_set(HomeSystems::Sync)
             .run_if(resource_exists::<HudState>),
     );
+}
+
+/// A held action can alter the ledger at the same tick. A return to Home
+/// needs the labels again even when the ledger itself has not changed.
+fn covenant_labels_changed(
+    game: Option<Res<HomeGame>>,
+    look: Option<Res<HomeLook>>,
+    state: Option<Res<State<AppState>>>,
+    mut cards: RemovedComponents<VaultCard>,
+    mut props: RemovedComponents<PropLabel>,
+    mut tallies: RemovedComponents<TallyWallLine>,
+) -> bool {
+    let removed = !cards.is_empty() || !props.is_empty() || !tallies.is_empty();
+    cards.clear();
+    props.clear();
+    tallies.clear();
+    game.is_some_and(|game| {
+        game.is_changed()
+            || removed
+            || look.is_some_and(|look| look.is_changed())
+            || state.is_some_and(|state| state.is_changed())
+    })
 }
 
 /// The plate hangs under the lamp post's south face; its words come from `HudState` each frame.
@@ -1974,6 +1996,23 @@ mod tests {
             vault_cards(&mut app),
             [(0, "Tidewardens: Planet, Fallow Trim".to_owned())]
         );
+    }
+
+    #[test]
+    fn a_missing_vault_card_is_restored_even_on_a_held_tick() {
+        let mut app = props_app(day_twelve());
+        app.update();
+        let before = vault_cards(&mut app);
+        assert_eq!(before.len(), 2);
+        let world = app.world_mut();
+        let first = world
+            .query_filtered::<Entity, With<VaultCard>>()
+            .iter(world)
+            .next()
+            .unwrap();
+        world.despawn(first);
+        app.update();
+        assert_eq!(vault_cards(&mut app), before);
     }
 
     #[test]

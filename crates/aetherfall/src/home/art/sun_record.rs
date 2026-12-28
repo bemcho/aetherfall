@@ -66,7 +66,7 @@ use crate::{
             city::{
                 FirstPictureHold, folder_of_this_launch, gardens_folder, installed_register_digest,
             },
-            gardens::GardenDecoration,
+            gardens::{GardenDecoration, GardenRoot, InHouse},
             look::HomeLookSetting,
             sky::WeatherClock,
         },
@@ -276,15 +276,16 @@ impl Around<'_> {
     }
 }
 
-/// Judges the gardens once a frame, for all that ask in it. They say only after this has run
-/// whether they hold the first picture back, so plants new in this frame are still to come.
-///
-/// It passes over every plant, so it does not run while nothing asks. In its first frame back, the
-/// plants spawned meanwhile count as new, which costs that frame a wait.
+/// Outdoor plants and far groups arrive with the root. A greenhouse adds its own chunks later.
+/// Testing `Added` on these batches avoids reading every decoration's change tick on idle frames.
+type NewPlanting = Or<(Added<GardenRoot>, Added<InHouse>)>;
+
+/// The first-picture hold is updated later in the frame. Wait one frame on a new planting,
+/// including one that arrived while Recorded was off.
 fn judge_the_gardens(
     settings: Option<Res<Settings>>,
     plants: Query<(), With<GardenDecoration>>,
-    new_plants: Query<(), Added<GardenDecoration>>,
+    new_plantings: Query<(), NewPlanting>,
     hold: Option<Res<FirstPictureHold>>,
     mut gardens: ResMut<UltraGardens>,
 ) {
@@ -296,7 +297,8 @@ fn judge_the_gardens(
     // refusal of theirs is told one frame late.
     let is_unanswered = hold.is_some_and(|hold| hold.is_added());
     let is_planted = !plants.is_empty();
-    let is_to_come = is_held || !new_plants.is_empty() || (!is_planted && is_unanswered);
+    let is_to_come =
+        is_held || (is_planted && !new_plantings.is_empty()) || (!is_planted && is_unanswered);
     let judged = if !is_ultra(stored) || !(is_planted || is_to_come) {
         UltraGardens::Lacking
     } else if is_to_come {

@@ -1,13 +1,13 @@
 //! The lamps that stand in the city, read from its nodes.
 
-use bevy::prelude::*;
+use bevy::{ecs::system::SystemParam, prelude::*};
 
 use super::{
     LampMap,
     map::{Grid, make_map, nearest_by_cell, overfull},
     table::LampTable,
 };
-use crate::home::art::city::CityRoot;
+use crate::home::art::city::{self, CityRoot, NewCity};
 
 /// A node of the city that is a lamp, of the kind at this place in the table.
 #[derive(Component)]
@@ -35,6 +35,8 @@ impl Flame {
 pub(super) struct Standing {
     flames: Vec<Flame>,
     is_new: bool,
+    /// Removals can expire before the next part arrives.
+    needs_read: bool,
 }
 
 impl Standing {
@@ -70,17 +72,29 @@ type ArrivedOrMoved = (
     Or<(Added<LampNode>, Changed<GlobalTransform>)>,
 );
 
+#[derive(SystemParam)]
+pub(super) struct LampChanges<'w, 's> {
+    moved: Query<'w, 's, (), ArrivedOrMoved>,
+    left: RemovedComponents<'w, 's, LampNode>,
+}
+
 pub(super) fn map_the_lamps(
     table: Res<LampTable>,
     lamps: Query<(&LampNode, &GlobalTransform)>,
-    moved: Query<(), ArrivedOrMoved>,
-    mut left: RemovedComponents<LampNode>,
+    mut changes: LampChanges,
+    city: Option<Res<NewCity>>,
     root: Single<&GlobalTransform, With<CityRoot>>,
     mut standing: Local<Standing>,
     mut map: ResMut<LampMap>,
 ) {
-    let has_left = left.read().count() > 0;
-    let read = (has_left || !moved.is_empty()).then(|| table.flames(lamps.iter()));
+    // A quiet frame between two city files is not the end of streaming. Remember
+    // every change but gather the final set only when the city can be drawn.
+    standing.needs_read |= !changes.left.is_empty() || !changes.moved.is_empty();
+    changes.left.clear();
+    if !city::drawn(city) {
+        return;
+    }
+    let read = std::mem::take(&mut standing.needs_read).then(|| table.flames(lamps.iter()));
     let Some(flames) = standing.settle(read) else {
         return;
     };

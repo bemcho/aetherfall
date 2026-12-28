@@ -1,11 +1,5 @@
-use super::can_engage;
-use crate::{
-    Order, Squad, Target,
-    data::GameData,
-    movement,
-    sim::{MatchState, world_pos},
-    vision,
-};
+use super::{can_engage, squad_shot_distance_squared};
+use crate::{Order, Squad, Target, data::GameData, movement, sim::MatchState, vision};
 
 fn keep_order(state: &MatchState, shooter: &Squad, target: Target) -> bool {
     match target {
@@ -21,15 +15,13 @@ fn automatic_target(state: &MatchState, data: &GameData, shooter: &Squad) -> Opt
     let nearest = state
         .squads
         .values()
-        .filter(|enemy| can_engage(state, data, shooter, Target::Squad(enemy.id)))
-        .min_by_key(|enemy| {
-            (
-                world_pos(state, data, shooter).dist2(world_pos(state, data, enemy)),
-                enemy.id,
-            )
-        });
-    if let Some(enemy) = nearest {
-        return Some(Target::Squad(enemy.id));
+        .filter_map(|enemy| {
+            let distance = squad_shot_distance_squared(state, data, shooter, enemy)?;
+            Some((distance, enemy.id))
+        })
+        .min();
+    if let Some((_, id)) = nearest {
+        return Some(Target::Squad(id));
     }
     if !matches!(shooter.order, Order::AttackMove { .. }) {
         return None;

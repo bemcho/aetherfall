@@ -117,7 +117,9 @@ impl HomeScript {
 /// game and not to a Month, so a walk can load a save and go on.
 fn feed_the_home_script(mut script: ResMut<HomeScript>, mut game: ResMut<HomeGame>) {
     let due = script.take_due(game.sim.tick());
-    game.outbox.extend(due);
+    if !due.is_empty() {
+        game.outbox.extend(due);
+    }
 }
 
 #[cfg(test)]

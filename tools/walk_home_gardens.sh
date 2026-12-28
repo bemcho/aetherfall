@@ -74,7 +74,7 @@ enter_tree() {
 
 # The stand-in releases lie in the walk's own folder; the installed one is only read.
 # "bare" is the installed release with every plant scaled to a tenth of a millimetre. "copies", made
-# from a release with close meshes, has copies of its detail meshes for them.
+# from a release with close meshes, has copies of its detail meshes and their maps for them.
 # They link to the installed city, so they go when the walk ends: whoever keeps the walk's folder
 # must not follow the links and copy the city.
 stage_stand_ins() {
@@ -127,11 +127,23 @@ if close:
         shutil.copyfile(installed / f"species/detail/{name}.glb",
                         copies / f"species/close/{name}.glb")
         layout["species"][name]["close"] = layout["species"][name]["detail"]
+    # Each GLB looks up maps beside itself. Even equal filenames can hold different textures
+    # in the two tiers. Replace only the scratch links, never their installed targets.
+    changed = [f"species/close/{name}.glb" for name in close]
+    for texture in (installed / "species/detail/maps").glob("*"):
+        if not texture.is_file():
+            continue
+        name = f"species/close/maps/{texture.name}"
+        link = copies / name
+        link.parent.mkdir(exist_ok=True)
+        link.unlink(missing_ok=True)
+        link.symlink_to(texture)
+        changed.append(name)
     for plant in layout["plants"]:
         if plant["species"] in close:
             plant["elevation"]["close"] = plant["elevation"]["detail"]
             plant["scale"]["close"] = plant["scale"]["detail"]
-    seal(copies, layout, [f"species/close/{name}.glb" for name in close])
+    seal(copies, layout, changed)
 PY
 }
 

@@ -467,8 +467,10 @@ pub(crate) fn add_begin_key(app: &mut App) {
 }
 
 fn press_begin_on_enter(keys: Res<ButtonInput<KeyCode>>, mut game: ResMut<HomeGame>) {
-    let game = &mut *game;
-    enter_begins(&keys, &game.sim.ledger().prompts, &mut game.outbox);
+    let home = game.bypass_change_detection();
+    if enter_begins(&keys, &home.sim.ledger().prompts, &mut home.outbox) {
+        game.set_changed();
+    }
 }
 
 fn read_home_keys(

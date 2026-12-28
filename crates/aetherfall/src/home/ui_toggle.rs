@@ -50,11 +50,10 @@ impl HomeWindows {
 #[derive(Component)]
 pub(super) struct RockCityView;
 
-/// A window F1, F3 or its own Hide button keeps off the screen.
-#[derive(Component)]
-struct HiddenByPlayer {
-    shown_as: Visibility,
-}
+/// Restore the visibility each window chose before we hid it for drawing. Keep one list
+/// across frames so hiding a window doesn't move it between archetypes twice per frame.
+#[derive(Resource, Default)]
+struct HiddenWindows(Vec<(Entity, Visibility)>);
 
 type RootNodes<'w, 's> = Query<
     'w,
@@ -73,6 +72,7 @@ type RootNodes<'w, 's> = Query<
 pub(super) fn add_ui_toggle(app: &mut App) {
     windows::add_window_buttons(app);
     app.init_resource::<HomeWindows>()
+        .init_resource::<HiddenWindows>()
         .add_systems(
             PreUpdate,
             (
@@ -119,33 +119,36 @@ fn toggle_windows_on_f1(keys: Res<ButtonInput<KeyCode>>, mut windows: ResMut<Hom
 /// window with nothing to show can be told from one the player hid. Nothing is drawn or picked
 /// meanwhile.
 fn show_hidden_windows(
-    mut commands: Commands,
-    mut windows: Query<(Entity, &mut Visibility, &HiddenByPlayer)>,
+    mut hidden: ResMut<HiddenWindows>,
+    mut windows: Query<&mut Visibility, With<Node>>,
 ) {
-    for (window, mut visibility, hidden) in &mut windows {
-        *visibility = hidden.shown_as;
-        commands.entity(window).remove::<HiddenByPlayer>();
+    // F3 replaces the key hint. A window that has closed needs no restoration.
+    for (window, shown_as) in hidden.0.drain(..) {
+        if let Ok(mut visibility) = windows.get_mut(window) {
+            *visibility = shown_as;
+        }
     }
 }
 
 /// Runs on every frame, so a window that opens or shows itself while hidden is caught before it is
 /// drawn. A window already hidden for its own reasons is left alone.
 fn hide_windows(
-    mut commands: Commands,
+    mut restore: ResMut<HiddenWindows>,
     all: Res<HomeWindows>,
     mode: Option<Res<HomeMode>>,
     put_away: Res<PutAwayWindows>,
     mut roots: RootNodes,
 ) {
     let previewing = previewing(mode);
+    if *all == HomeWindows::Shown && !previewing && !put_away.hides_any() {
+        return;
+    }
     for (root, scope, window, in_rock_city, table_label, mut visibility) in &mut roots {
         let hidden = *all == HomeWindows::Hidden
             || (previewing && !in_rock_city && !table_label)
             || window.is_some_and(|window| put_away.hides(*window));
         if hidden && scope.0 == AppState::Home && *visibility != Visibility::Hidden {
-            commands.entity(root).insert(HiddenByPlayer {
-                shown_as: *visibility,
-            });
+            restore.0.push((root, *visibility));
             *visibility = Visibility::Hidden;
         }
     }
@@ -298,6 +301,31 @@ mod tests {
         let mut app = live_home_playtest_app(scratch, |_| {});
         settle(&mut app);
         app
+    }
+
+    #[test]
+    fn hidden_windows_keep_their_archetype_and_f3_replaces_only_the_hint() {
+        let scratch = Scratch::new("ui-hidden-f3");
+        let mut app = live_playtest_home(&scratch);
+        let window = app.world_mut().spawn((HomeScene, Node::default())).id();
+        app.update();
+        let archetype = app.world().entity(window).archetype().id();
+        let tick = app.world().resource::<HomeGame>().sim.tick();
+        tap(&mut app, KeyCode::F1);
+        for words in [PREVIEW_TO_HOME, LIVE_TO_BATTLE] {
+            tap(&mut app, KeyCode::F3);
+            let hint = window_reading(&mut app, words);
+            let hidden = windows(&mut app);
+            assert_eq!(hidden[&hint], Visibility::Hidden);
+            assert_eq!(hidden[&window], Visibility::Hidden);
+            assert_eq!(app.world().entity(window).archetype().id(), archetype);
+            assert_eq!(app.world().resource::<HomeGame>().sim.tick(), tick);
+        }
+        tap(&mut app, KeyCode::F1);
+        let hint = window_reading(&mut app, LIVE_TO_BATTLE);
+        let shown = windows(&mut app);
+        assert_eq!(shown[&window], Visibility::Inherited);
+        assert_eq!(shown[&hint], Visibility::Inherited);
     }
 
     #[test]

@@ -148,7 +148,7 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 - [ ] **[agent2]** **Known limit: the lamps' light has no shadow.** `assets/shaders/lamp_light.wesl`. M. It also reaches the far side of a thin wall: seen at night in the court at (-82, 67.5), on the inner face of the left pier. The 76 wall lamps beside the doors pass walls in the same way. A cure needs shadows for the lamps, measured on the card first.
 - [ ] **[agent2]** **Four lamps a cell are exactly enough.** `home/art/lamp_light/map.rs` (`LAMPS_PER_CELL`). S. In every new city copy look for the warning "City lamps: more reach" in the log.
-- [ ] **[agent2]** **The lamp map is made again at every pause while a city still arrives**, `home/art/lamp_light/lamps.rs`, and **the On/Off row repeats the one of the stone grain**, `home/art/lamp_light/setting.rs` and `home/art/stone/grain.rs`. S. Reviews of 25/12/2026, findings 3 and 5.
+- [ ] **[agent2]** **The On/Off row repeats the one of the stone grain**, `home/art/lamp_light/setting.rs` and `home/art/stone/grain.rs`. S. Review of 25/12/2026, finding 5.
 
 ### Slow spots recorder, what stays open (agent4, 23/12/2026)
 

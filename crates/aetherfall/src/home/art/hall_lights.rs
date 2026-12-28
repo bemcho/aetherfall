@@ -19,7 +19,6 @@ use std::{
     fmt,
 };
 
-use af_home::time::tick_of_day;
 use bevy::{
     asset::AssetEventSystems, ecs::system::SystemParam, gltf::GltfMaterialName, prelude::*,
     transform::TransformSystems,
@@ -32,11 +31,7 @@ use super::{
 };
 use crate::{
     AppState,
-    home::{
-        HomeMode,
-        driver::HomeGame,
-        light::{daylight_fraction, daylight_pm},
-    },
+    home::{HomeMode, driver::HomeGame, light::darkness},
 };
 
 const HALL_LIGHTS_RON: &str = include_str!("../../../../../data/home/hall_lights.ron");
@@ -340,11 +335,6 @@ impl Evening<'_> {
             darkness(&self.game)
         }
     }
-}
-
-/// 0 by day and 1 at night, by the Home clock.
-fn darkness(game: &HomeGame) -> f32 {
-    1.0 - daylight_fraction(daylight_pm(tick_of_day(game.sim.tick())))
 }
 
 /// A material is written only when its glow changes, so a still hour prepares nothing again.

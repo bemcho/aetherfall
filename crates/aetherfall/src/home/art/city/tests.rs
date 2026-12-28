@@ -717,7 +717,6 @@ fn playtest_stream(scratch: &Scratch) -> App {
 }
 
 fn live_stream_with(scratch: &Scratch, extra: &[&str]) -> App {
-    write_city(&scratch.0);
     let save = scratch.0.join("month.ron");
     let mut flags = vec![
         "--home",
@@ -726,7 +725,12 @@ fn live_stream_with(scratch: &Scratch, extra: &[&str]) -> App {
         save.to_str().unwrap(),
     ];
     flags.extend_from_slice(extra);
-    let mut app = launch_app_with(scratch, &flags, |app| {
+    stream_with(scratch, &flags)
+}
+
+fn stream_with(scratch: &Scratch, flags: &[&str]) -> App {
+    write_city(&scratch.0);
+    let mut app = launch_app_with(scratch, flags, |app| {
         crate::home::tests::add_headless_visibility(app);
         let mut models = StreamedModels::new(PLENTY);
         let mut city = NewCity::fixture(Ok(scratch.0.clone()));
@@ -738,6 +742,36 @@ fn live_stream_with(scratch: &Scratch, extra: &[&str]) -> App {
     app.world_mut().resource_mut::<HomeLook>().table.street_grid =
         Some(StreetGrid::new([0, 0], 1, &[Some(0.0)]).unwrap());
     app
+}
+
+#[test]
+fn only_the_standalone_playtest_can_hold_the_streamed_preview_clock() {
+    for agent in [false, true] {
+        let scratch = Scratch::new("rock-city-clock");
+        let mut flags = vec!["--rock-city"];
+        if agent {
+            flags.push("--agent-playtest");
+        }
+        let mut app = stream_with(&scratch, &flags);
+        run(&mut app, 2);
+        land(&mut app, 0..PARTS.len());
+        run(&mut app, 22);
+        assert!(city(&app).shows());
+        lift_the_cover(&mut app);
+        let speed = |app: &App| app.world().resource::<HomeGame>().speed;
+        assert_eq!(speed(&app), HomeSpeed::One);
+        tap(&mut app, KeyCode::Space);
+        assert_eq!(speed(&app) == HomeSpeed::Paused, agent);
+        if agent {
+            let tick = app.world().resource::<HomeGame>().sim.tick();
+            run(&mut app, 12);
+            assert_eq!(app.world().resource::<HomeGame>().sim.tick(), tick);
+            tap(&mut app, KeyCode::Space);
+            assert_eq!(speed(&app), HomeSpeed::One);
+            run(&mut app, 12);
+            assert!(app.world().resource::<HomeGame>().sim.tick() > tick);
+        }
+    }
 }
 
 #[test]
@@ -1077,6 +1111,22 @@ fn a_city_that_fails_at_twenty_pictures_a_second_names_the_limit_itself() {
     let app = city_missing_a_part(&scratch, frame, frames);
 
     assert_failed_after(&app, 60);
+}
+
+#[test]
+fn a_shown_city_preserves_its_change_tick_until_a_part_is_lost() {
+    let scratch = Scratch::new("city-quiet");
+    let mut app = shown_city(&scratch);
+    let written = |app: &App| app.world().resource_ref::<NewCity>().last_changed();
+    let settled = written(&app);
+    for _ in 0..3 {
+        app.update();
+        assert_eq!(written(&app), settled);
+    }
+    card_with(&mut app, 0..PARTS.len() - 1);
+    app.update();
+    assert_ne!(written(&app), settled);
+    assert!(matches!(city(&app).phase, Phase::Failed));
 }
 
 #[test]

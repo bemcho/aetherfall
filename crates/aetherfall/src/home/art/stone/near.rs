@@ -6,8 +6,8 @@
 //! (`samples`). A mesh that nothing is known of has no sample and wears the near one everywhere.
 
 use bevy::{
-    asset::AssetEventSystems, camera::primitives::Aabb, ecs::system::SystemParam, log::warn_once,
-    prelude::*, transform::TransformSystems,
+    asset::AssetEventSystems, camera::primitives::Aabb, log::warn_once, prelude::*,
+    transform::TransformSystems,
 };
 
 use super::{
@@ -15,7 +15,10 @@ use super::{
     cells::{self, Cells, KnownMeshes, distance_to_box},
     grain, joints, samples, swap_in_stone,
 };
-use crate::{AppState, home::art::city::CityRoot};
+use crate::{
+    AppState,
+    home::art::{active_eyes::ActiveEyes, city::CityRoot},
+};
 
 /// How near a mesh is to a camera, by what can be seen of its stone from there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,42 +116,16 @@ impl ReachMaterials {
     }
 }
 
-/// Where the active 3D cameras stood when the meshes were last measured.
-#[derive(SystemParam)]
-struct Eyes<'w, 's> {
-    cameras: Query<'w, 's, (&'static Camera, &'static GlobalTransform), With<Camera3d>>,
-    seen: Local<'s, Vec<Vec3>>,
-}
-
-impl Eyes<'_, '_> {
-    /// Looks again, and says whether any eye came, went or moved.
-    fn have_moved(&mut self) -> bool {
-        let now: Vec<Vec3> = self
-            .cameras
-            .iter()
-            .filter(|(camera, _)| camera.is_active)
-            .map(|(_, placed)| placed.translation())
-            .collect();
-        let has_moved = *self.seen != now;
-        if has_moved {
-            *self.seen = now;
-        }
-        has_moved
+/// The nearest eye sets the detail. Without a usable scale, keep the near material.
+fn reach_of(eyes: &[Vec3], shape: &Shape, before: Reach) -> Option<Reach> {
+    if eyes.is_empty() {
+        return None;
     }
-
-    /// The reach of a mesh from the nearest eye: none without an eye, and near where the mesh
-    /// cannot be measured.
-    fn reach_of(&self, shape: &Shape, before: Reach) -> Option<Reach> {
-        if self.seen.is_empty() {
-            return None;
-        }
-        let nearest = self
-            .seen
-            .iter()
-            .filter_map(|&eye| shape.distance_m(eye, grain::SEEN_WITHIN.far_m))
-            .reduce(f32::min);
-        Some(nearest.map_or(Reach::Near, |metres| Reach::at(metres, before)))
-    }
+    let nearest = eyes
+        .iter()
+        .filter_map(|&eye| shape.distance_m(eye, grain::SEEN_WITHIN.far_m))
+        .reduce(f32::min);
+    Some(nearest.map_or(Reach::Near, |metres| Reach::at(metres, before)))
 }
 
 /// The meshes with a material for each reach. A plain material that other code put on one wins.
@@ -183,11 +160,11 @@ fn wear_by_nearness(
     look: Look,
     known: Res<KnownMeshes>,
     restless: Query<(), Restless>,
-    mut eyes: Eyes,
+    mut cameras: ActiveEyes,
     mut wearers: Wearers,
 ) {
-    let have_moved = eyes.have_moved();
-    let is_settled = !have_moved && !look.close_detail_switched() && restless.is_empty();
+    let (eyes, previous) = cameras.sample();
+    let is_settled = eyes == previous && !look.close_detail_switched() && restless.is_empty();
     if is_settled || !look.close_detail_is_drawn() {
         return;
     }
@@ -199,7 +176,7 @@ fn wear_by_nearness(
                 bounds,
                 cells: &mesh.cells,
             };
-            eyes.reach_of(&shape, before)
+            reach_of(eyes, &shape, before)
         } else {
             warn_once!("City stone: nothing is known of a mesh, it keeps its joints and its grain");
             Some(Reach::Near)

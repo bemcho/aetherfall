@@ -400,9 +400,18 @@ def fan(labels, view, blocked, gap=GAP):
         spot = next((c for c in spots if fits(c)), None)
         lo, hi = (free[0]+hx, free[1]+hy), (free[2]-hx, free[3]-hy)
         if spot is None and lo[0] <= hi[0] and lo[1] <= hi[1]:
-            grid = [(lo[0]+x*step, lo[1]+y*step) for y in range(int((hi[1]-lo[1])/step)+1)
-                    for x in range(int((hi[0]-lo[0])/step)+1)]
-            spot = next((g for g in sorted(grid, key=lambda g: math.dist(g, anchor)) if fits(g)), None)
+            # Match the game's row order and keep the first fit on a tie.
+            best = math.inf
+            for row in range(int((hi[1]-lo[1])/step)+1):
+                y = lo[1] + row*step
+                dy2 = (y-anchor[1])**2
+                if dy2 >= best:
+                    continue
+                for column in range(int((hi[0]-lo[0])/step)+1):
+                    x = lo[0] + column*step
+                    distance = (x-anchor[0])**2 + dy2
+                    if distance < best and fits((x, y)):
+                        best, spot = distance, (x, y)
         if spot is None:
             continue
         r = centred(spot, size)
@@ -549,7 +558,7 @@ class PortableTests(unittest.TestCase):
     def test_the_python_fan_follows_label_fan_rs(self):
         self.assertEqual([fan_constant(k) for k in
                           ('STEP_PX', 'EDGE_MARGIN_PX', 'TRAVEL_CAP_PX', 'DOT_PX')], [8, 8, 160, 4])
-        self.assertIn('label_fan::fan(&inputs, &area, ANCHOR_GAP_PX)', source('widgets.rs'))
+        self.assertRegex(source('widgets.rs'), r'label_fan::fan\(&\w+, &area, ANCHOR_GAP_PX\)')
         for name, _ in FIXTURE:
             self.assertIn(f'("{name}", ', FAN.read_text())
 
