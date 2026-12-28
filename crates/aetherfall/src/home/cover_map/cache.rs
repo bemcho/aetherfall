@@ -235,7 +235,8 @@ mod tests {
     #[test]
     fn a_changed_crown_replaces_only_the_garden_cache() {
         let scratch = Scratch::new("cover-cache-crowns");
-        let entry = |scene| Entry::new(scratch.0.clone(), scene, &TurningParts::shipped()).unwrap();
+        let turning = TurningParts::shipped();
+        let entry = |scene: &Scenery| Entry::new(scratch.0.clone(), scene, &turning).unwrap();
         let mut scene = landscape();
         let gardens = entry(&scene);
         scene.crowns[0].radius_m += 0.001;

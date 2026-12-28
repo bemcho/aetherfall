@@ -902,6 +902,11 @@ async fn read_map(
     })
 }
 
+type ChangedModule = (
+    With<ModuleDigest>,
+    Or<(Changed<GlobalTransform>, Changed<ModuleDigest>)>,
+);
+
 /// What may change which parts stand and which tall plants are shown over them.
 #[derive(SystemParam)]
 struct Changes<'w, 's> {
@@ -909,15 +914,7 @@ struct Changes<'w, 's> {
     // Outdoor plants arrive and leave with their root. Greenhouses add no crowns.
     gardens: Query<'w, 's, (), Added<GardenRoot>>,
     parts: Query<'w, 's, (Entity, &'static WorldAssetRoot), Changed<WorldAssetRoot>>,
-    moved: Query<
-        'w,
-        's,
-        (),
-        (
-            With<ModuleDigest>,
-            Or<(Changed<GlobalTransform>, Changed<ModuleDigest>)>,
-        ),
-    >,
+    moved: Query<'w, 's, (), ChangedModule>,
     unpinned: RemovedComponents<'w, 's, ModuleDigest>,
     hidden: Query<'w, 's, (), Added<HiddenByGardens>>,
     gardens_gone: RemovedComponents<'w, 's, GardenRoot>,
