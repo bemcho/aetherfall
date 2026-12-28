@@ -173,10 +173,10 @@ fn far_transition(from_m: f32, radius_m: f32) -> [FloatOrd; 2] {
 impl PlantReach {
     fn of(plant: &Plant, release: &GardenRelease, ranging: Ranging<'_>) -> Self {
         Self {
-            finest: if release.uses_detail(&plant.species) {
-                ranging.finest_of(&plant.species)
-            } else {
-                Finest::Distance
+            finest: match release.base_tiers(&plant.species) {
+                [Tier::Detail] => Finest::DetailOnly,
+                [Tier::Distance] => Finest::Distance,
+                _ => ranging.finest_of(&plant.species),
             },
             middle_until_m: release.middle_until_m(&plant.species).map(FloatOrd),
             class: SizeClass::of(projected_size(plant.radius, plant.height)),
@@ -416,7 +416,7 @@ impl MeshRequests<'_> {
                 continue;
             }
             for name in release.species.keys() {
-                if tier != Tier::Detail || release.uses_detail(name) {
+                if release.base_tiers(name).contains(&tier) {
                     self.mesh(tier, name, None);
                 }
             }

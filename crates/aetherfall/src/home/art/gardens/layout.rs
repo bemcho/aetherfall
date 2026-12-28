@@ -345,7 +345,7 @@ impl GardenRelease {
         let detail = self
             .species
             .keys()
-            .filter(|name| preset::detail(profile, name))
+            .filter(|name| self.base_tiers(name).contains(&Tier::Detail))
             .count();
         info!(
             "Home garden preset: {profile} plants={} beds={beds} detail={detail} close={} far={}",
@@ -356,8 +356,8 @@ impl GardenRelease {
         self
     }
 
-    pub(super) fn uses_detail(&self, name: &str) -> bool {
-        preset::detail(self.profile, name)
+    pub(super) fn base_tiers(&self, name: &str) -> &'static [Tier] {
+        preset::base_tiers(self.profile, name)
     }
 
     /// Whether any species of the release has a close mesh, usable or not.

@@ -410,6 +410,28 @@ fn gardens_switched_to_low_while_the_city_is_held_keep_it_until_they_stand() {
 }
 
 #[test]
+fn the_first_picture_is_held_even_before_home_can_request_the_release() {
+    let scratch = Scratch::new("gardens-hold-before-home");
+    let folder = release_with_models(&scratch, &[INFILL_COVER]);
+    let (mut app, _reader) = city_with_gardens(&folder, Source::default());
+    go_to(&mut app, AppState::Loading);
+    assert!(matches!(
+        app.world().resource::<GardenState>().release,
+        ReleaseCheck::NotAsked
+    ));
+    assert!(app.world().resource::<FirstPictureHold>().0);
+    choose(&mut app, GardenChoice::Off);
+    app.update();
+    assert!(!app.world().resource::<FirstPictureHold>().0);
+    choose(&mut app, GardenChoice::Ultra);
+    app.update();
+    assert!(app.world().resource::<FirstPictureHold>().0);
+    go_to(&mut app, AppState::Home);
+    fit(&mut app);
+    assert!(!app.world().resource::<FirstPictureHold>().0);
+}
+
+#[test]
 fn gardens_off_never_hold_the_city() {
     let scratch = Scratch::new("gardens-first-off");
     let (mut app, _source) = launch(&scratch, Source::default());

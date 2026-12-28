@@ -119,6 +119,8 @@ if run == "auto-switch":
     manual = [fit, "Home gardens: Ultra draws the close meshes of 1 species, ranged for 720 lines"]
     if fault == "limited-ultra":
         manual[0] = fit.replace("36", "18")
+    if fault == "late-ultra":
+        manual.append("Home: garden close mesh unavailable file=species/close/cypress.glb")
     lines = ["Startup graphics: adapter=test profile=Minimum auto_shadows=1024", *auto,
              "Home shown after 1 ms", *manual, *auto]
     (out / "game.log").write_text("\n".join(lines))
@@ -936,7 +938,7 @@ class WalkHomeGardensAtUltra(GardensTree):
 
     def test_one_visit_can_check_auto_to_ultra_and_back(self):
         for fault, reason in [("", ""), ("limited-ultra", "full planting"),
-                              ("not-restored", "did not restore")]:
+                              ("late-ultra", "lost a close mesh"), ("not-restored", "did not restore")]:
             with self.subTest(fault=fault):
                 run = subprocess.run(["bash", str(WALK), "--auto-switch"],
                                      env=self.environment(fault), capture_output=True, text=True)
