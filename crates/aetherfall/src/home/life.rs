@@ -47,7 +47,7 @@ use super::figures::{Heights, Kind, ResidentRules};
 use crate::home::{
     crowd::{
         Area, BerthSize, Point, Route, SAME_POINT_M, Stop, StopKind, Streets, Ways, distance,
-        map_point, on_spot, path_length_m,
+        map_point, on_spot, path_length_m, report_empty,
     },
     layout::TableLayout,
 };
@@ -525,7 +525,8 @@ pub fn crew_state(is_working: bool, clock_s: f32, lap_s: f32, pace_m_s: f32) -> 
 }
 
 /// The first numbers that nobody has yet. Every draw comes from a number, so the people of each area
-/// go on from those before them: they are other people, and move none of those.
+/// go on from those before them: they are other people, and move none of those. The people of an
+/// area that stays empty keep their numbers, and nobody else gets them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct FreeNumbers {
     walker: u16,
@@ -2102,24 +2103,53 @@ pub struct Headcount {
     pub groups: usize,
 }
 
-/// The ways have no stop left for one of the parties, or none left over to go to.
-#[derive(Debug)]
-pub struct NoStopLeft {
-    pub parties: usize,
-    pub stops: usize,
+/// Why the ways of an area have no room for its people.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoStopLeft {
+    /// As many groups as places for them, or more.
+    ForAnyGroupToGoTo { groups: usize, places: usize },
+    /// Those `before` it have a place to go to, and the next of the `parties` has none.
+    ForOneParty { before: usize, parties: usize },
 }
 
 impl fmt::Display for NoStopLeft {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self { parties, stops } = self;
-        write!(
-            f,
-            "{parties} parties find only {stops} places, and nobody goes anywhere unless one is left over"
-        )
+        match self {
+            Self::ForAnyGroupToGoTo { groups, places } => write!(
+                f,
+                "it has {groups} groups and {places} places for groups, and none of them goes \
+                 anywhere unless a place is left over"
+            ),
+            Self::ForOneParty { before, parties } => write!(
+                f,
+                "{before} of its {parties} parties find a place to go to, and the next one none"
+            ),
+        }
     }
 }
 
 impl Error for NoStopLeft {}
+
+/// The people and dogs of one area, whether they find room there or not.
+struct Residents {
+    /// In order of their ids, which follow each other.
+    walkers: Vec<Walker>,
+    parties: Vec<PartyList>,
+}
+
+impl Residents {
+    /// The `people` of an area, numbered from `free`.
+    fn numbered_from(
+        free: FreeNumbers,
+        people: u16,
+        table: &TableLayout,
+        rules: &ResidentRules,
+    ) -> Self {
+        let census = Census::take(people, free.household, rules, &table.walkers.life);
+        let (walkers, parties) = census.into_town(free, rules);
+        Self { walkers, parties }
+    }
+}
 
 /// Everyone who lives in one area. They never leave its ways, and nobody else comes there, so its
 /// parties choose, wait and look out for each other among themselves.
@@ -2133,15 +2163,8 @@ struct AreaLife {
 }
 
 impl AreaLife {
-    /// The life of `area` at 0 on the walk clock, its people numbered from `free`.
-    fn on(
-        table: &TableLayout,
-        area: Area,
-        free: FreeNumbers,
-        residents: &ResidentRules,
-    ) -> Result<Self, NoStopLeft> {
-        let people = area.people.unwrap_or(residents.people);
-        let town = Town::of(table, area.name, area.streets, residents);
+    /// The life of `residents` in `town` at 0 on the walk clock.
+    fn of(town: Town, residents: Residents, rules: &ResidentRules) -> Result<Self, NoStopLeft> {
         // Every party needs a plaza spot, even if its first trip ends elsewhere.
         if !town.has_the_spots_it_needs() {
             return Ok(Self {
@@ -2151,19 +2174,17 @@ impl AreaLife {
                 seats: Vec::new(),
             });
         }
-        let rules = residents;
-        let census = Census::take(people, free.household, rules, &table.walkers.life);
-        let (residents, lists) = census.into_town(free, rules);
+        let Residents {
+            walkers: residents,
+            parties: lists,
+        } = residents;
         let groups = lists.iter().filter(|list| list.members().count() > 1);
         let groups = groups.count();
         if let Some(places) = town
             .places_for_groups()
             .filter(|&places| groups > 0 && places <= groups)
         {
-            return Err(NoStopLeft {
-                parties: groups,
-                stops: places,
-            });
+            return Err(NoStopLeft::ForAnyGroupToGoTo { groups, places });
         }
         let mut seats = vec![(0, 0); residents.len()];
         let mut parties = Vec::with_capacity(lists.len());
@@ -2176,11 +2197,12 @@ impl AreaLife {
             let walkers: Vec<&Walker> = members.iter().map(|&member| &residents[member]).collect();
             let spot = town.spot_of(index);
             let band = Band::of(&walkers, spot, &town.spacing, rules);
-            let trip =
-                Party::choose_first_trip(&town, &band, &parties, &taken).ok_or(NoStopLeft {
+            let trip = Party::choose_first_trip(&town, &band, &parties, &taken).ok_or(
+                NoStopLeft::ForOneParty {
+                    before: index,
                     parties: lists.len(),
-                    stops: town.streets.stops.len(),
-                })?;
+                },
+            )?;
             if town.is_one_partys(trip.destination) {
                 taken.insert(trip.destination);
             }
@@ -2197,6 +2219,13 @@ impl AreaLife {
             parties,
             seats,
         })
+    }
+
+    /// Which of the residents `walker` is, if they live here.
+    fn member(&self, walker: WalkerId) -> Option<usize> {
+        let first = self.residents.first()?.id;
+        let member = usize::from(walker.0.checked_sub(first.0)?);
+        (member < self.residents.len()).then_some(member)
     }
 
     /// How many people live here, without their dogs.
@@ -2313,7 +2342,8 @@ impl AreaLife {
 /// Everyone on the streets for one Home visit, area by area.
 #[derive(Resource)]
 pub struct StreetLife {
-    /// The walkers, and the parties, are numbered through all of them in this order.
+    /// Only those with people. The parties are numbered through all of them in this order, and the
+    /// walkers' ids rise in it, with a gap where an area stayed empty.
     areas: Vec<AreaLife>,
     /// Of how many people the number to show is said.
     counted_of: u16,
@@ -2327,8 +2357,9 @@ impl StreetLife {
         Self::on(table, areas, residents).expect("the Table's stops take any number")
     }
 
-    /// The street life of `areas`, at 0 on the walk clock. An area without room for its people has
-    /// none, and moves nobody of the others. It fails when no area has anybody.
+    /// The street life of `areas`, at 0 on the walk clock. In an area without ways, or without room
+    /// for its people, nobody walks, and that moves nobody of the others: each planned area takes
+    /// its numbers first. It fails when no area has room.
     pub fn on(
         table: &TableLayout,
         areas: Vec<Area>,
@@ -2337,15 +2368,18 @@ impl StreetLife {
         let mut free = FreeNumbers::default();
         let mut settled: Vec<AreaLife> = Vec::with_capacity(areas.len());
         let mut without_room = None;
-        for area in areas {
-            let name = area.name.clone();
-            match AreaLife::on(table, area, free, residents) {
-                Ok(life) => {
-                    free = free.after(&life.residents);
-                    settled.push(life);
-                }
+        for (index, area) in areas.into_iter().enumerate() {
+            let people = area.people.unwrap_or(residents.people);
+            let its_own = Residents::numbered_from(free, people, table, residents);
+            free = free.after(&its_own.walkers);
+            let Some(streets) = area.streets else {
+                continue;
+            };
+            let town = Town::of(table, area.name.clone(), streets, residents);
+            match AreaLife::of(town, its_own, residents) {
+                Ok(life) => settled.push(life),
                 Err(error) => {
-                    warn!("Home life: nobody lives in the area {name}: {error}");
+                    report_empty(index, &area.name, &error);
                     without_room = Some(error);
                 }
             }
@@ -2400,15 +2434,10 @@ impl StreetLife {
 
     /// The number of `walker`'s area, and which of its residents they are.
     fn home_of(&self, walker: WalkerId) -> (usize, usize) {
-        let mut before = 0;
-        for (index, area) in self.areas.iter().enumerate() {
-            let member = usize::from(walker.0) - before;
-            if member < area.residents.len() {
-                return (index, member);
-            }
-            before += area.residents.len();
-        }
-        panic!("{walker:?} lives in no area")
+        let mut areas = self.areas.iter().enumerate();
+        areas
+            .find_map(|(index, area)| Some((index, area.member(walker)?)))
+            .unwrap_or_else(|| panic!("{walker:?} lives in no area"))
     }
 
     /// `walker`'s area, their party in it and their place among the companions.
@@ -2467,6 +2496,19 @@ impl StreetLife {
     pub(in crate::home) fn destination_of(&self, walker: WalkerId) -> Stop {
         let (area, party, _) = self.place_of(walker);
         area.town.streets.stops[party.trip.destination]
+    }
+
+    /// How many trips `walker`'s party has begun after 0 and ended by `clock_s`, to which the
+    /// streets have advanced. The first trip of all is under way at 0.
+    #[cfg(test)]
+    pub(in crate::home) fn trips_ended(&self, walker: WalkerId, clock_s: f32) -> u64 {
+        let (_, party, _) = self.place_of(walker);
+        let trip = &party.trip;
+        if clock_s - trip.departs_s >= trip.closed_s {
+            trip.number
+        } else {
+            trip.number.saturating_sub(1)
+        }
     }
 
     /// The number of the party `walker` travels with. Someone alone is a party.
@@ -3032,7 +3074,7 @@ mod tests {
         let area = |name: &str, people| Area {
             name: name.to_owned(),
             people: Some(people),
-            streets: Streets::of(&builtin_table()),
+            streets: Some(Streets::of(&builtin_table())),
         };
         vec![area("first", 60), area("second", 10)]
     }

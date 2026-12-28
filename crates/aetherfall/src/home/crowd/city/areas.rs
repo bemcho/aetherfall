@@ -13,7 +13,7 @@ use super::{
     map_point,
 };
 
-const STREETS_RON: &str = include_str!("../../../../../../data/home/streets.ron");
+pub(super) const STREETS_RON: &str = include_str!("../../../../../../data/home/streets.ron");
 /// How far from the ways of their area people may stand, beside a way or past its end. Areas are
 /// never compared with each other, so between two of them there is room for the people of both.
 pub(super) const REACHES_M: f32 = 15.0;
@@ -207,7 +207,7 @@ mod tests {
     }
 
     #[test]
-    fn the_shipped_areas_are_the_square_and_the_six_new_ones() {
+    fn the_shipped_areas_are_the_square_and_the_five_new_ones() {
         let people: Vec<(String, u16)> = shipped()
             .into_iter()
             .map(|area| (area.name, area.people))
@@ -216,10 +216,9 @@ mod tests {
             ("the square", 60),
             ("the north-west field", 30),
             ("the west field", 15),
-            ("the north-east terrace", 15),
-            ("the court before the Cradle", 10),
-            ("the terrace behind the Weigh House", 10),
-            ("the south-west water side", 10),
+            ("the north-east terrace", 6),
+            ("the court before the Cradle", 3),
+            ("the south-west water side", 7),
         ];
         assert_eq!(
             people,

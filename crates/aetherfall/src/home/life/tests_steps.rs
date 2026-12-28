@@ -356,7 +356,7 @@ fn no_person_jumps_or_slides_as_they_turn_set_off_and_halt() {
 }
 
 /// The installed city's table, or a line that says there is none.
-pub(super) fn city_table() -> Option<TableLayout> {
+pub(in crate::home) fn city_table() -> Option<TableLayout> {
     let installed = || {
         let data = std::env::home_dir()?.join(".local/share/aetherfall");
         Some(data.join(INSTALLED.folder_in_data))
@@ -391,7 +391,8 @@ pub(super) fn life_of(table: &TableLayout, residents: &ResidentRules) -> StreetL
 
 pub(super) fn ways_of(table: &TableLayout, residents: &ResidentRules) -> Streets {
     let mut areas = walking_ways(table, &residents.berth).unwrap_or_else(|error| panic!("{error}"));
-    areas.swap_remove(0).streets
+    let square = areas.swap_remove(0);
+    square.streets.expect("the city carries its square")
 }
 
 fn city_life() -> Option<(StreetLife, ResidentRules)> {

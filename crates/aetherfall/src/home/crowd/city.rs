@@ -1,6 +1,6 @@
 //! The residents' ways through the city: the straight runs of each area, turned into lanes and
-//! proven against the city's walk map. An area that is not carried has no people, and the others
-//! keep theirs. No way leads to a hall or into the plaza yet.
+//! proven against the city's walk map. In an area that is not carried nobody walks, and the others
+//! keep their people. No way leads to a hall or into the plaza yet.
 
 mod areas;
 mod benches;
@@ -19,7 +19,7 @@ use bevy::log::{info, warn};
 use self::{areas::AreaPlan, benches::Benches, berths::Places};
 use super::{
     Area, BerthRoom, Block, Corners, Lane, Point, Route, Streets, TableLayout, between, distance,
-    map_point,
+    map_point, report_empty,
 };
 #[cfg(test)]
 use super::{Berth, BerthSize, Circle, SAME_POINT_M, Stop, StopKind, mitre, off_path_m};
@@ -366,44 +366,47 @@ pub(super) fn split_crossings(
     supported(grid, north_west_m, &boxes).then_some(edges)
 }
 
-/// The areas of the city whose ways its walk map carries, with places of `room`. It fails when
-/// there is none.
+/// The areas of the city, with places of `room` where its walk map carries their ways. It fails
+/// when it carries none.
 pub(super) fn city_areas(table: &TableLayout, room: &BerthRoom) -> Result<Vec<Area>, WaysError> {
-    let areas = carried_areas(table, room, &areas::shipped())?;
-    let stops = areas.iter().flat_map(|area| &area.streets.stops);
+    let areas = proven_areas(table, room, &areas::shipped())?;
+    let ways = areas.iter().filter_map(|area| area.streets.as_ref());
+    let stops = ways.flat_map(|streets| &streets.stops);
     let benches = stops.filter(|stop| stop.is_before_a_bench()).count();
     info!("Home life: ways to {benches} benches");
     Ok(areas)
 }
 
-/// Those of `plans` that the city carries. Each is proven by itself, so one that is not carried
-/// stays empty and takes nobody from the others.
-fn carried_areas(
+/// The areas of `plans`. Each is proven by itself, so one that the city does not carry has no ways
+/// and changes none of the others.
+fn proven_areas(
     table: &TableLayout,
     room: &BerthRoom,
     plans: &[AreaPlan],
 ) -> Result<Vec<Area>, WaysError> {
     let grid = table.street_grid.as_ref().ok_or(WaysError::NoWalkMap)?;
     let all_benches = Benches::shipped();
-    let mut carried = Vec::with_capacity(plans.len());
+    let mut proven = Vec::with_capacity(plans.len());
     let mut refusal = None;
     for (index, plan) in plans.iter().enumerate() {
         let benches = areas::benches_of(index, plans, &all_benches);
-        match area_streets(table, grid, plan, room, &benches) {
-            Ok(streets) => carried.push(Area {
-                name: plan.name.clone(),
-                people: Some(plan.people),
-                streets,
-            }),
+        let streets = match area_streets(table, grid, plan, room, &benches) {
+            Ok(streets) => Some(streets),
             Err(error) => {
-                warn!("Home life: nobody lives in the area {}: {error}", plan.name);
+                report_empty(index, &plan.name, &error);
                 refusal = Some(error);
+                None
             }
-        }
+        };
+        proven.push(Area {
+            name: plan.name.clone(),
+            people: Some(plan.people),
+            streets,
+        });
     }
     match refusal {
-        Some(error) if carried.is_empty() => Err(error),
-        _ => Ok(carried),
+        Some(error) if proven.iter().all(|area| area.streets.is_none()) => Err(error),
+        _ => Ok(proven),
     }
 }
 
@@ -1120,7 +1123,7 @@ mod tests {
     fn a_city_without_its_stair_or_a_walk_map_has_no_ways() {
         let mut table = builtin_table();
         let square = &areas::shipped()[..1];
-        let refused = |table: &TableLayout| carried_areas(table, &room(), square).err();
+        let refused = |table: &TableLayout| proven_areas(table, &room(), square).err();
         assert_eq!(refused(&table), Some(WaysError::NoWalkMap));
         table.street_grid = Some(grid(|_| Some(0.0)));
         assert_eq!(refused(&table), Some(WaysError::AnotherStair));
@@ -1133,7 +1136,7 @@ mod tests {
         table.stair_segments = vec![MAIN_STAIR];
         table.stair_width_m = MAIN_STAIR_WIDTH_M;
         table.street_grid = Some(square_map(|_| false).0);
-        let refused = carried_areas(&table, &room(), &areas::shipped()[..1]).err();
+        let refused = proven_areas(&table, &room(), &areas::shipped()[..1]).err();
         assert!(
             matches!(refused, Some(WaysError::StairSteps([_, south_m])) if south_m >= 142.0),
             "{refused:?}"

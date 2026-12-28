@@ -6,6 +6,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fs,
     io::Write,
     path::PathBuf,
 };
@@ -17,7 +18,7 @@ use super::{
     CITY_NORTH_WEST, WaysError,
     areas::{self, AreaPlan},
     benches::Benches,
-    berths, carried_areas, city_areas, proven_lanes, proven_ways, stair,
+    berths, city_areas, proven_areas, proven_lanes, proven_ways, stair,
     tests::{square_map, square_runs},
     with_places,
 };
@@ -27,9 +28,10 @@ use crate::home::{
     layout::{TableLayout, builtin_table},
     walkers::{
         figures::ResidentRules,
-        life::{Activity, Moment, Role, StreetLife, Walker},
+        life::{Activity, Moment, NoStopLeft, Role, StreetLife, Walker},
     },
 };
+use crate::tests::{Scratch, logged_by};
 
 const STEP_S: f32 = 0.05;
 /// Ten minutes of steps.
@@ -79,13 +81,39 @@ struct Walk {
     longest_stay_s: f32,
     /// The trips that ended on the great stair, by party and arrival time.
     trips_to_the_stair: BTreeSet<(usize, u32)>,
-    /// The parties that have come to a place since the walk began.
-    arrived: BTreeSet<usize>,
+    areas: BTreeMap<String, AreaWalk>,
     /// The visits to benches: by bench and arrival time, how many sat there.
     visits: BTreeMap<([u32; 2], u32), usize>,
     /// Summed over the steps: parties on a bench.
     parties_sitting: usize,
     longest_visit_s: f32,
+}
+
+/// What ten minutes showed of the people of one area.
+#[derive(Default)]
+struct AreaWalk {
+    /// The longest anybody of a party stayed on one spot, by party.
+    longest_stays_s: BTreeMap<usize, f32>,
+    /// The trips begun after 0 that ended somewhere, by party.
+    trips_ended: BTreeMap<usize, u64>,
+}
+
+impl AreaWalk {
+    fn longest_stay_s(&self) -> f32 {
+        self.longest_stays_s.values().copied().fold(0.0, f32::max)
+    }
+
+    fn fewest_trips(&self) -> u64 {
+        self.trips_ended.values().copied().min().unwrap_or(0)
+    }
+}
+
+/// Where somebody stands, since when, and the longest they have stood anywhere.
+#[derive(Clone, Copy)]
+struct Stay {
+    at: Point,
+    since_s: f32,
+    longest_s: f32,
 }
 
 impl Walk {
@@ -109,7 +137,7 @@ impl Walk {
             nearest_strangers_m: f32::INFINITY,
             longest_stay_s: 0.0,
             trips_to_the_stair: BTreeSet::new(),
-            arrived: BTreeSet::new(),
+            areas: BTreeMap::new(),
             visits: BTreeMap::new(),
             parties_sitting: 0,
             longest_visit_s: 0.0,
@@ -118,7 +146,12 @@ impl Walk {
         for walker in &walkers {
             *sizes.entry(life.party_of(walker.id)).or_insert(0) += 1;
         }
-        let mut spots: Vec<(Point, f32)> = vec![([f32::INFINITY; 2], 0.0); walkers.len()];
+        let nowhere_yet = Stay {
+            at: [f32::INFINITY; 2],
+            since_s: 0.0,
+            longest_s: 0.0,
+        };
+        let mut stays = vec![nowhere_yet; walkers.len()];
         let mut before: Vec<Moment> = Vec::new();
         let mut meeting = BTreeSet::new();
         for step in 0..=STEPS {
@@ -147,11 +180,23 @@ impl Walk {
             meeting = walk.compare_parties(&life, &walkers, &now, &meeting, clock_s);
             walk.compare_companions(&life, &walkers, &now, clock_s);
             walk.watch_the_places(&life, &walkers, &now, &sizes);
-            walk.time_the_stays(&now, &mut spots, clock_s);
+            walk.time_the_stays(&now, &mut stays, clock_s);
             walk.count_who_sits(&life, &walkers, &now, &sizes);
             before = now;
         }
+        walk.count_by_area(&life, &walkers, &stays);
         walk
+    }
+
+    fn count_by_area(&mut self, life: &StreetLife, walkers: &[Walker], stays: &[Stay]) {
+        let end_s = f32::from(STEPS) * STEP_S;
+        for (id, stay) in walkers.iter().map(|walker| walker.id).zip(stays) {
+            let area = self.areas.entry(life.area_of(id).to_owned()).or_default();
+            let party = life.party_of(id);
+            let longest_s = area.longest_stays_s.entry(party).or_default();
+            *longest_s = longest_s.max(stay.longest_s);
+            area.trips_ended.insert(party, life.trips_ended(id, end_s));
+        }
     }
 
     fn count_who_walks(&mut self, life: &StreetLife, walkers: &[Walker], now: &[Moment]) {
@@ -190,9 +235,6 @@ impl Walk {
             }
             let is_there = matches!(moment.state.activity, Activity::Stand | Activity::Greet);
             let has_arrived = is_there && moment.state.started_s > 0.0;
-            if has_arrived {
-                self.arrived.insert(party);
-            }
             if has_arrived && stair::height_m(berth.at).is_some() {
                 self.trips_to_the_stair
                     .insert((party, moment.state.started_s.to_bits()));
@@ -249,13 +291,14 @@ impl Walk {
     }
 
     /// The stays on the feet: who sits is timed by their visit.
-    fn time_the_stays(&mut self, now: &[Moment], spots: &mut [(Point, f32)], clock_s: f32) {
-        for (moment, (spot, since_s)) in now.iter().zip(spots) {
+    fn time_the_stays(&mut self, now: &[Moment], stays: &mut [Stay], clock_s: f32) {
+        for (moment, stay) in now.iter().zip(stays) {
             let sits = moment.state.activity == Activity::Sit;
-            if sits || distance(*spot, moment.at) > ROUNDING_M {
-                (*spot, *since_s) = (moment.at, clock_s);
+            if sits || distance(stay.at, moment.at) > ROUNDING_M {
+                (stay.at, stay.since_s) = (moment.at, clock_s);
             }
-            self.longest_stay_s = self.longest_stay_s.max(clock_s - *since_s);
+            stay.longest_s = stay.longest_s.max(clock_s - stay.since_s);
+            self.longest_stay_s = self.longest_stay_s.max(stay.longest_s);
         }
     }
 
@@ -424,7 +467,7 @@ fn installed_ways() -> Option<(TableLayout, Streets)> {
     let table = installed_table()?;
     let square = areas_on(&table).swap_remove(0);
     assert_eq!(square.name, areas::shipped()[0].name);
-    Some((table, square.streets))
+    Some((table, square.streets.expect("the city carries its square")))
 }
 
 #[test]
@@ -608,9 +651,12 @@ fn every_shipped_area_has_its_people_in_the_installed_city() {
     };
     let mut places = BTreeMap::new();
     for area in areas_on(&table) {
-        let lengths_m = area.streets.lanes.iter().map(|lane| lane.length_m());
+        let Some(streets) = area.streets else {
+            continue;
+        };
+        let lengths_m = streets.lanes.iter().map(|lane| lane.length_m());
         let length_m: f32 = lengths_m.sum::<f32>() / CityScale::shipped().metres(1.0);
-        let [waits, benches] = places_of(&area.streets);
+        let [waits, benches] = places_of(&streets);
         let for_groups = waits.iter().filter(|one| one.size == BerthSize::Party);
         let for_groups = for_groups.count();
         let said = format!(
@@ -640,7 +686,7 @@ fn every_shipped_area_has_its_people_in_the_installed_city() {
 }
 
 #[test]
-fn the_people_of_every_area_of_the_installed_city_meet_nobody_and_all_go_somewhere() {
+fn the_people_of_every_area_of_the_installed_city_meet_nobody_and_none_stands_for_long() {
     let Some(table) = installed_table() else {
         return;
     };
@@ -648,14 +694,19 @@ fn the_people_of_every_area_of_the_installed_city_meet_nobody_and_all_go_somewhe
     let life = StreetLife::on(&table, areas_on(&table), &residents).expect("people in the city");
     let grid = table.street_grid.as_ref().expect("a city has a walk map");
     let walk = Walk::of(life, grid);
-    let summary = walk.assert_nobody_met("installed city, every area");
-    let stayed: Vec<usize> = (0..walk.parties)
-        .filter(|party| !walk.arrived.contains(party))
-        .collect();
-    assert!(
-        stayed.is_empty(),
-        "parties {stayed:?} went nowhere; {summary}"
-    );
+    walk.assert_nobody_met("installed city, every area");
+    for (name, area) in &walk.areas {
+        say(&format!(
+            "{name}: the longest stay {:.0} s, by party {:.0?}; trips by party {:?}",
+            area.longest_stay_s(),
+            area.longest_stays_s.values().collect::<Vec<_>>(),
+            area.trips_ended.values().collect::<Vec<_>>(),
+        ));
+    }
+    for (name, area) in &walk.areas {
+        assert!(area.longest_stay_s() <= LONGEST_STAY_S, "{name}");
+        assert!(area.fewest_trips() > 0, "a party of {name} went nowhere");
+    }
 }
 
 #[test]
@@ -665,9 +716,9 @@ fn everybody_in_the_installed_city_stays_in_their_area() {
     };
     let ways: BTreeMap<String, Vec<Vec<Point>>> = areas_on(&table)
         .into_iter()
-        .map(|area| {
-            let lanes = area.streets.lanes.into_iter();
-            (area.name, lanes.map(|lane| lane.path).collect())
+        .filter_map(|area| {
+            let lanes = area.streets?.lanes.into_iter();
+            Some((area.name, lanes.map(|lane| lane.path).collect()))
         })
         .collect();
     let residents = ResidentRules::shipped();
@@ -728,23 +779,37 @@ fn the_square_is_the_same_to_the_bit_with_and_without_the_other_areas() {
     assert_eq!(digest, digest_of_the_square(&mut all, here));
 }
 
-/// Two meadows on the flat map, far enough from each other and from the great stair.
-const MEADOWS: [&str; 2] = [
-    r#"(name: "west meadow", people: 6, runs: [((-32, 50), (-32, 111))])"#,
-    r#"(name: "east meadow", people: 6, runs: [((36, 50), (36, 111))])"#,
-];
+/// Two meadows on the flat map, far enough from each other, from the one between them and from the
+/// great stair.
+const WEST_MEADOW: &str = r#"(name: "west meadow", people: 6, runs: [((-32, 50), (-32, 111))])"#;
+const EAST_MEADOW: &str = r#"(name: "east meadow", people: 6, runs: [((36, 50), (36, 111))])"#;
+
+/// The plans of the two meadows with one of 9 people between them, on the way `run`.
+fn meadows_with_a_middle(run: &str) -> Vec<AreaPlan> {
+    let middle = format!(r#"(name: "middle meadow", people: 9, runs: [{run}])"#);
+    plans(&[WEST_MEADOW, &middle, EAST_MEADOW])
+}
 
 fn plans(areas: &[&str]) -> Vec<AreaPlan> {
     areas::parse(&format!("(areas: [{}])", areas.join(", "))).unwrap_or_else(|e| panic!("{e}"))
 }
 
-/// The life on the flat map of those of `plans` it carries.
-fn flat_life(plans: &[AreaPlan]) -> StreetLife {
+/// The builtin table over the flat map.
+fn flat_table() -> TableLayout {
     let mut table = builtin_table();
     table.street_grid = Some(square_map(|_| false).0);
+    table
+}
+
+/// The life of `plans` on `table`.
+fn life_on(table: &TableLayout, plans: &[AreaPlan]) -> Result<StreetLife, NoStopLeft> {
     let residents = ResidentRules::shipped();
-    let areas = carried_areas(&table, &residents.berth, plans).expect("a carried meadow");
-    StreetLife::on(&table, areas, &residents).unwrap_or_else(|error| panic!("{error}"))
+    let areas = proven_areas(table, &residents.berth, plans).expect("a carried meadow");
+    StreetLife::on(table, areas, &residents)
+}
+
+fn flat_life(plans: &[AreaPlan]) -> StreetLife {
+    life_on(&flat_table(), plans).unwrap_or_else(|error| panic!("{error}"))
 }
 
 fn names_of(life: &StreetLife) -> BTreeSet<&str> {
@@ -752,19 +817,25 @@ fn names_of(life: &StreetLife) -> BTreeSet<&str> {
     ids.map(|id| life.area_of(id)).collect()
 }
 
+fn walkers_in(life: &StreetLife, area: &str) -> Vec<Walker> {
+    let walkers = life.walkers();
+    let here = walkers.filter(|walker| life.area_of(walker.id) == area);
+    here.cloned().collect()
+}
+
 #[test]
-fn an_area_without_ground_or_room_stays_empty_and_the_others_keep_their_people() {
-    let [west, east] = MEADOWS;
-    let without_ground = r#"(name: "nowhere", people: 6, runs: [((300, 50), (300, 111))])"#;
-    let without_room = r#"(name: "crowded", people: 200, runs: [((3, 50), (3, 90))])"#;
+fn whether_an_area_lives_or_fails_the_others_are_the_same_to_the_bit() {
+    let living = meadows_with_a_middle("((3, 50), (3, 111))");
+    let without_ground = meadows_with_a_middle("((300, 50), (300, 111))");
+    let without_room = meadows_with_a_middle("((3, 50), (3, 66))");
+    let others = ["west meadow", "east meadow"];
+    assert_eq!(names_of(&flat_life(&living)).len(), 3);
     for failing in [without_ground, without_room] {
-        let mut with = flat_life(&plans(&[west, failing, east]));
-        let mut without = flat_life(&plans(&MEADOWS));
-        assert_eq!(
-            names_of(&with),
-            BTreeSet::from(["west meadow", "east meadow"])
-        );
-        assert!(with.walkers().eq(without.walkers()));
+        let (mut with, mut without) = (flat_life(&living), flat_life(&failing));
+        assert_eq!(names_of(&without), BTreeSet::from(others));
+        for area in others {
+            assert_eq!(walkers_in(&with, area), walkers_in(&without, area));
+        }
         let ids: Vec<_> = without.walkers().map(|walker| walker.id).collect();
         for second in 0..=600_u16 {
             let clock_s = f32::from(second);
@@ -778,10 +849,78 @@ fn an_area_without_ground_or_room_stays_empty_and_the_others_keep_their_people()
 }
 
 #[test]
+fn an_area_with_as_many_groups_as_places_for_them_stays_empty() {
+    let mut table = flat_table();
+    // Everybody walks in twos.
+    let rules = &mut table.walkers.life;
+    rules.household_size_pm = [0, 1_000, 0, 0, 0, 0];
+    rules.group_size_pm = [0, 1_000, 0, 0, 0];
+    (rules.mixed_party_pm, rules.dog_pm) = (0, 0);
+    let meadow = |people: usize| {
+        let meadow = format!(r#"(name: "meadow", people: {people}, runs: [((3, 55), (3, 95))])"#);
+        plans(&[&meadow])
+    };
+    let berth = ResidentRules::shipped().berth;
+    let mut areas = proven_areas(&table, &berth, &meadow(2)).expect("a carried meadow");
+    let streets = areas.remove(0).streets.expect("a carried meadow");
+    let waits = streets.stops.iter().filter_map(|stop| stop.berth);
+    let places = waits.filter(|berth| berth.size == BerthSize::Party).count();
+    let refusal = NoStopLeft::ForAnyGroupToGoTo {
+        groups: places,
+        places,
+    };
+    assert_eq!(life_on(&table, &meadow(places * 2)).err(), Some(refusal));
+    assert!(life_on(&table, &meadow(places * 2 - 2)).is_ok());
+}
+
+#[test]
+fn an_empty_first_area_is_an_error_and_another_one_a_warning() {
+    let nowhere = r#"(name: "nowhere", people: 6, runs: [((300, 50), (300, 111))])"#;
+    let crowded = r#"(name: "crowded", people: 200, runs: [((3, 50), (3, 111))])"#;
+    for (empty, level) in [
+        ([nowhere, EAST_MEADOW], "ERROR"),
+        ([crowded, EAST_MEADOW], "ERROR"),
+        ([EAST_MEADOW, nowhere], "WARN"),
+        ([EAST_MEADOW, crowded], "WARN"),
+    ] {
+        let scratch = Scratch::new("empty-areas");
+        let log = logged_by(&scratch, || {
+            flat_life(&plans(&empty));
+        });
+        let said: Vec<&str> = log
+            .lines()
+            .filter(|line| line.contains("nobody lives"))
+            .collect();
+        assert_eq!(said.len(), 1, "{log}");
+        assert!(said[0].contains(level), "{level}: {said:?}");
+    }
+}
+
+#[test]
+fn the_ways_were_made_from_the_installed_citys_ground_and_gardens() {
+    let Some(city) = installed_city() else {
+        say("skipped: no city is installed");
+        return;
+    };
+    let gardens = city.with_file_name("gardens");
+    for path in [city.join("heights.bin"), gardens.join("garden-layout.json")] {
+        let bytes = fs::read(&path).unwrap_or_else(|error| panic!("{path:?}: {error}"));
+        let name = path.file_name().expect("a file").to_string_lossy();
+        let source = format!("// {name} {:x}", Sha256::digest(&bytes));
+        assert!(
+            areas::STREETS_RON.lines().any(|line| line == source),
+            "data/home/streets.ron was made from another {name} than {path:?}. Run `python3 -B \
+             tools/find_city_ways.py {} --furniture placements.csv > data/home/streets.ron` with \
+             the furniture of that city",
+            city.display()
+        );
+    }
+}
+
+#[test]
 fn a_city_that_carries_no_area_says_why() {
-    let mut table = builtin_table();
-    table.street_grid = Some(square_map(|_| false).0);
+    let table = flat_table();
     let nowhere = plans(&[r#"(name: "nowhere", people: 6, runs: [((300, 50), (300, 111))])"#]);
-    let refusal = carried_areas(&table, &ResidentRules::shipped().berth, &nowhere);
+    let refusal = proven_areas(&table, &ResidentRules::shipped().berth, &nowhere);
     assert_eq!(refusal.err(), Some(WaysError::Run([[300, 50], [300, 111]])));
 }

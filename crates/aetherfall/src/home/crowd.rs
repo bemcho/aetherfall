@@ -7,10 +7,13 @@ mod city;
 #[cfg(test)]
 pub(in crate::home) use city::HALF_WIDTH_M as CITY_HALF_WIDTH_M;
 
+use std::fmt;
+
 use af_home::{
     ledger::Bench,
     time::{DayPhase, HomeTick, TICKS_PER_DAY},
 };
+use bevy::log::{error, warn};
 use serde::Deserialize;
 
 use super::{
@@ -152,7 +155,9 @@ pub struct Area {
     pub name: String,
     /// How many people walk there; none for as many as `residents.ron` says.
     pub people: Option<u16>,
-    pub streets: Streets,
+    /// None where the city does not carry its ways. Nobody walks there, and still its people count,
+    /// so that those of the other areas are the same with and without it.
+    pub streets: Option<Streets>,
 }
 
 impl Area {
@@ -161,8 +166,18 @@ impl Area {
         Self {
             name: "the town".to_owned(),
             people: None,
-            streets,
+            streets: Some(streets),
         }
+    }
+}
+
+/// Says that nobody lives in the area numbered `index`, and why. The first one is the great
+/// stair's square, the only one the game must not be without.
+pub(super) fn report_empty(index: usize, name: &str, reason: &dyn fmt::Display) {
+    if index == 0 {
+        error!("Home life: nobody lives in the area {name}: {reason}");
+    } else {
+        warn!("Home life: nobody lives in the area {name}: {reason}");
     }
 }
 
