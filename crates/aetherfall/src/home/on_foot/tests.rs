@@ -20,7 +20,7 @@ use crate::{
         news_panel::{NewsButton, NewsSwitchButton},
         reach_tick,
         tests::stand_the_clock_at,
-        walkers::WalkClock,
+        walkers::{WalkClock, life},
         watch::WatchView,
     },
     tests::{Scratch, key, mouse, tap},
@@ -32,6 +32,7 @@ use crate::{
 
 mod in_the_city;
 mod looking_out;
+mod people;
 
 #[test]
 fn the_walk_takes_the_named_place_then_the_citys_then_the_data_folders() {
@@ -49,9 +50,11 @@ fn trial(scratch: &Scratch) -> (App, Entity) {
     trial_with(scratch, |_| {})
 }
 
+/// Nobody else is out: the old Table's people walk past the place under the pointer.
 fn trial_with(scratch: &Scratch, prepare: impl FnOnce(&mut App)) -> (App, Entity) {
     let mut app = live_home_app(scratch, prepare);
     stand_the_clock_at(&mut app, 2);
+    take_everybody_away(&mut app);
     let window = test_view(&mut app);
     let world = app.world_mut();
     let y = world
@@ -69,6 +72,17 @@ fn trial_with(scratch: &Scratch, prepare: impl FnOnce(&mut App)) -> (App, Entity
     win.set_cursor_position(Some(point));
     world.insert_resource(Stone::Square(Square::flat(at)));
     (app, window)
+}
+
+fn take_everybody_away(app: &mut App) {
+    let world = app.world_mut();
+    let everybody: Vec<Entity> = world
+        .query_filtered::<Entity, With<life::Walker>>()
+        .iter(world)
+        .collect();
+    for one in everybody {
+        world.despawn(one);
+    }
 }
 
 fn begin(app: &mut App) -> Entity {

@@ -275,18 +275,25 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ### People step aside and sit on benches, follow-up (agent2, 28/12/2026)
 
-- [ ] **[agent2]** **No test says that a neighbour is not asked to step into the player** (`home/walkers/gives_way.rs`,
-  `ask_who_walks`). Case: A walks at 0 and B at 1.0 m, people stand at (0, 3.3) and (-0.8, 3.3), the player at
-  (1.7, 3.3): B keeps an aim of 0. Found in review 3 of `task/people-give-way`. Do it with step 3, the player's body
-  stops at people. S.
-- [ ] **[agent2]** **The look ahead builds the same ways twice** (`home/walkers/gives_way.rs`). `is_in_the_way` builds the
-  asker's ways anew for every other party, and `best_way_past` runs once for everybody and once for who stands. Build
-  the ways once and keep the two kinds of strangers apart in one pass. No behaviour changes. Same review, with step 3. S.
 - [ ] **[agent2]** **The figures sit on the benches** (step 3). The timetable knows the visits (`home/life/bench.rs`), and
   `benches.visits_pm` in `data/home/residents.ron` is 0 until `walkers/actors.rs` plays the clips for `TurnsToSit`,
   `SitsDown`, `Sits` and `GetsUp`. Whoever comes along a bench turns a quarter, not a half. Then set the share. M.
 - [ ] **[agent2]** **Families on the benches.** A party with a child or a dog passes every bench. A grown person could sit
   while the child stands or plays beside them; an own piece after step 3. M.
+- [ ] **[agent2]** **A jump goes through people** (`home/on_foot/people.rs`; needs `task/walk-jump`). `Jump::fly` asks
+  `SolidMesh::step_in_air` itself, and `Footing` has no step through the air, so people do not count until the feet are
+  down. Give `Footing` that step and let `AmongPeople` shorten its level part. Feet above a head already count as free, and
+  whoever comes down in somebody can go every way that leads off. Test: a jump onto somebody ends beside them. M.
+- [ ] **[agent2]** **People make room for the middle of a lying player only** (`player_on` in `home/walkers.rs`,
+  `home/walkers/gives_way.rs`). They walk over the head and the legs. Two at both sides, less than 1.3 m apart, then hold
+  the body until the player lets go of Left Ctrl, and with somebody on the legs the key for one side can lead slowly to
+  the other (`way_for_all` in `on_foot/crawl.rs` never asks for the wanted way). By calculation, not seen in the game.
+  Give `Player` the body's length and let people keep off all of it. Test: nobody who walks comes over a lying player. S.
+- [ ] **[agent2]** **A neighbour can still step into the player when somebody else crowds them first**
+  (`home/walkers/gives_way.rs`, `decide`). A walks at 0 and B at 1.0 m, people stand at (0, 3.3) and (-0.8, 3.3), the
+  player at (1.7, 3.3): A's own choice already comes 0.15 m too near to B, so B is worse off than before and may be
+  moved 0.33 m toward the player, 0.23 m into their body. By calculation, not seen in the game. It follows from
+  "strangers before the player"; decide whether it is wanted. S.
 
 ### Time buttons, follow-up (23/12/2026)
 
