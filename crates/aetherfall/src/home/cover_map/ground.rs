@@ -124,6 +124,7 @@ pub(crate) enum Way {
     BesideTheIsland,
 }
 
+#[derive(Debug, PartialEq)]
 pub(crate) struct Ground {
     first: IVec2,
     size: IVec2,
@@ -133,6 +134,61 @@ pub(crate) struct Ground {
 }
 
 impl Ground {
+    pub(super) fn encoded_capacity(&self) -> usize {
+        24 + self.cells.len() * 13
+    }
+
+    pub(super) fn encode(&self, bytes: &mut Vec<u8>) {
+        super::cache::put_grid(bytes, self.first, self.size);
+        bytes.extend(self.highest_m.to_le_bytes());
+        bytes.extend(self.lowest_m.to_le_bytes());
+        for &cell in &self.cells {
+            match cell {
+                Cell::Open => bytes.push(0),
+                Cell::Covered { lowest_m, rock } => {
+                    bytes.push(if rock.is_some() { 2 } else { 1 });
+                    bytes.extend(lowest_m.to_le_bytes());
+                    if let Some(rock) = rock {
+                        bytes.extend(rock.bottom_m.to_le_bytes());
+                        bytes.extend(rock.top_m.to_le_bytes());
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn decode(input: &mut super::cache::Input) -> Option<Self> {
+        let (first, size, count) =
+            input.grid(MOST_CELLS / (COLUMNS_A_SIDE * COLUMNS_A_SIDE) as usize)?;
+        let highest_m = input.height()?;
+        let lowest_m = input.height()?;
+        let mut cells = Vec::with_capacity(count);
+        for _ in 0..count {
+            cells.push(match input.take()? {
+                [0] => Cell::Open,
+                [1] => Cell::Covered {
+                    lowest_m: input.height()?,
+                    rock: None,
+                },
+                [2] => Cell::Covered {
+                    lowest_m: input.height()?,
+                    rock: Some(Rock {
+                        bottom_m: input.height()?,
+                        top_m: input.height()?,
+                    }),
+                },
+                _ => return None,
+            });
+        }
+        Some(Self {
+            first,
+            size,
+            cells,
+            highest_m,
+            lowest_m,
+        })
+    }
+
     /// The ground of an island with its origin at `origin_m`, in a city whose lowest corner is at
     /// `city_foot_m`. None without a face, or with faces too far apart for a city.
     pub(super) fn of(faces: &[Face], origin_m: f32, city_foot_m: f32) -> Option<Self> {
