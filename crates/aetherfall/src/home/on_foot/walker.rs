@@ -909,42 +909,77 @@ mod tests {
                             all += 1;
                             late += u32::from(late_s > 0.03);
                             if late_s > 0.03 {
-                                let mut asked = held(codes);
-                                asked.jumps = true;
-                                let mut hangs: Vec<(f32, f32, u32)> = Vec::new();
-                                let mut top = f32::MIN;
-                                for _ in 0..5 * rate {
-                                    let picture = 1. / f32::from(rate);
-                                    again.follow_keys(asked, 0., &solid, &rules);
-                                    asked = held(codes);
-                                    if !matches!(again.posture, Posture::InTheAir(_)) {
+                                let picture = 1. / f32::from(rate);
+                                let on = |walker: &mut Walker, asked: Steering| {
+                                    walker.follow_keys(asked, 0., &solid, &rules);
+                                    if !matches!(walker.posture, Posture::InTheAir(_)) {
+                                        return false;
+                                    }
+                                    let way = walker.pace(asked, 0., ANY_VELOCITY, &rules, picture);
+                                    walker.step(&solid, way, &rules, picture);
+                                    matches!(walker.posture, Posture::InTheAir(_))
+                                };
+                                let jumps = Steering {
+                                    jumps: true,
+                                    ..default()
+                                };
+                                on(&mut again, jumps);
+                                let (mut top, mut hangs) = (again.feet.y, 0);
+                                let wanted = if late_s > 1. { rate } else { 1 };
+                                loop {
+                                    let before = again.feet.y;
+                                    if !on(&mut again, default()) {
                                         break;
                                     }
-                                    let way = again.pace(asked, 0., ANY_VELOCITY, &rules, picture);
-                                    let before = again.feet.y;
-                                    again.step(&solid, way, &rules, picture);
                                     top = top.max(again.feet.y);
-                                    let falls = again.feet.y < top - 0.1;
-                                    if falls && (before - again.feet.y).abs() < 0.001 {
-                                        let (y, normal) =
-                                            solid.floor(again.feet, 0.1, 9.).unwrap_or_default();
-                                        let over = again.feet.y - y;
-                                        let rest = 0.9 * (1. / normal.y - 1.);
-                                        match hangs.last_mut() {
-                                            Some((last, _, count))
-                                                if (*last - over).abs() < 0.001 =>
-                                            {
-                                                *count += 1;
-                                            }
-                                            _ => hangs.push((over, over - rest, 1)),
-                                        }
+                                    let hangs_now = again.feet.y < top - 0.1
+                                        && (before - again.feet.y).abs() < 0.001;
+                                    hangs += u16::from(hangs_now);
+                                    if hangs == wanted {
+                                        break;
                                     }
                                 }
                                 println!(
-                                    "LATE {late_s} s: {degrees} degrees, {codes:?}, uphill {uphill}, \
-                                     at {at}, lean {lean}, gap {gap}+{farther}, {rate} a second, \
-                                     over the floor, over its rest, pictures: {hangs:?}"
+                                    "LATE {late_s} s: {degrees} degrees, uphill {uphill}, at {at}, \
+                                     lean {lean}, {rate} a second, {hangs} pictures hung, {:?}",
+                                    again.feet
                                 );
+                                use KeyCode::{KeyA, KeyD, KeyS, KeyW};
+                                let ways: [&[KeyCode]; 9] = [
+                                    &[],
+                                    &[KeyW],
+                                    &[KeyW, KeyD],
+                                    &[KeyD],
+                                    &[KeyD, KeyS],
+                                    &[KeyS],
+                                    &[KeyS, KeyA],
+                                    &[KeyA],
+                                    &[KeyA, KeyW],
+                                ];
+                                for (keys, space) in ways
+                                    .map(|keys| (keys, false))
+                                    .into_iter()
+                                    .chain([(ways[0], true)])
+                                {
+                                    let mut freed = again;
+                                    let mut asked = held(keys);
+                                    asked.jumps = space;
+                                    let mut pictures = 0;
+                                    while pictures < 5 * rate && on(&mut freed, asked) {
+                                        pictures += 1;
+                                        asked.jumps = false;
+                                    }
+                                    println!(
+                                        "KEYS {keys:?} space {space}: {} s, feet moved {:?}, {}",
+                                        f32::from(pictures) * picture,
+                                        freed.feet - again.feet,
+                                        if matches!(freed.posture, Posture::InTheAir(_)) {
+                                            "STILL IN THE AIR"
+                                        } else {
+                                            "stands"
+                                        }
+                                    );
+                                }
                             }
                             worst_s = worst_s.max(late_s);
                         }
