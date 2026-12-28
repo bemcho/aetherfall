@@ -9,6 +9,7 @@ mod ground;
 mod house_lamps;
 mod indoors;
 mod jump;
+mod people;
 mod roll;
 mod rooms;
 mod solid;
@@ -51,6 +52,9 @@ use crate::{
     widgets,
 };
 use crawl::Slope;
+#[cfg(test)]
+pub(super) use people::step_in_the_open;
+use people::{AmongPeople, People};
 use solid::SolidError;
 use stone::{Footing, Stone};
 use walker::{CROUCH_TOO, CROUCH_TOO_NAME, FIXED_KEYS, Steering, WalkRules, Walker, steering};
@@ -720,7 +724,7 @@ impl Footing for AsTheGateStands<'_> {
 
 fn step(
     mut person: ResMut<OnFoot>,
-    stone: Res<Stone>,
+    (stone, people): (Res<Stone>, People),
     house: Res<rooms::House>,
     look: Res<HomeLook>,
     time: Res<Time<Real>>,
@@ -741,8 +745,13 @@ fn step(
         is_open: gate_is_open,
         root: Vec3::Y * look.table.root_height_m(),
     };
-    walk.walker
-        .follow_keys(walk.steering, walk.eye.way_yaw(), &solid, &walk.rules);
+    let among_people = AmongPeople::near(walk.walker.feet, &people, &solid, &walk.rules);
+    walk.walker.follow_keys(
+        walk.steering,
+        walk.eye.way_yaw(),
+        &among_people,
+        &walk.rules,
+    );
     let way = walk.walker.pace(
         walk.steering,
         walk.eye.way_yaw(),
@@ -754,11 +763,11 @@ fn step(
     if walk.eye.arm_m == 0. {
         // Out of its own eyes the body turns with them and not with its way.
         let yaw = walk.eye.way_yaw();
-        walk.walker.go(&solid, way, &walk.rules, seconds);
+        walk.walker.go(&among_people, way, &walk.rules, seconds);
         walk.walker
-            .follow_the_eyes(yaw, &solid, &walk.rules, seconds);
+            .follow_the_eyes(yaw, &among_people, &walk.rules, seconds);
     } else {
-        walk.walker.step(&solid, way, &walk.rules, seconds);
+        walk.walker.step(&among_people, way, &walk.rules, seconds);
     }
     walk.walker.settle(&walk.rules, seconds);
     walk.moving = walk.walker.walked_m > before;
