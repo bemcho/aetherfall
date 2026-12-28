@@ -25,7 +25,7 @@ use bevy::{
     asset::{AssetLoadError, LoadState, RenderAssetUsages},
     ecs::system::SystemParam,
     image::ImageLoaderSettings,
-    light::{EnvironmentMapLight, LightProbe},
+    light::{EnvironmentMapLight, LightProbe, ParallaxCorrection},
     prelude::*,
     render::render_resource::{TextureFormat, TextureViewDimension},
 };
@@ -264,14 +264,20 @@ impl RecordedPictures {
             .all(|is_ready| is_ready)
     }
 
-    fn send_to_the_graphics_card(&mut self, images: &mut Assets<Image>) {
+    /// Whether any picture is sent only now. Bevy passes a probe by until its pictures are on the
+    /// card, and they get there at the end of the frame that sends them. It would take longer under
+    /// a limit of bytes a frame (`RenderAssetBytesPerFrame`), which the game does not set.
+    fn send_to_the_graphics_card(&mut self, images: &mut Assets<Image>) -> bool {
+        let mut is_sending = false;
         for picture in self.all() {
             if let Some(mut image) = images.get_mut(&picture.handle)
                 && image.asset_usage != RenderAssetUsages::default()
             {
                 image.asset_usage = RenderAssetUsages::default();
+                is_sending = true;
             }
         }
+        is_sending
     }
 }
 
@@ -286,16 +292,20 @@ pub(super) fn add(app: &mut App) {
     app.add_systems(
         Update,
         (
-            request_the_pictures.run_if(resource_added::<OnFoot>),
-            (keep_the_probes, follow_the_hour)
+            (
+                request_the_pictures.run_if(resource_added::<OnFoot>),
+                (keep_the_probes, follow_the_hour)
+                    .chain()
+                    .in_set(HangOrDrop)
+                    .after(rooms::swing)
+                    .run_if(walking),
+            )
                 .chain()
-                .in_set(HangOrDrop)
-                .after(rooms::swing)
-                .run_if(walking),
+                .in_set(OnFootSystems::Pose),
+            // Not in the walk's sets, which close when Home is left in the middle of a walk: Bevy
+            // still asks a closed system's own condition, and that would use the removal up.
             take_down.run_if(resource_removed::<OnFoot>),
-        )
-            .chain()
-            .in_set(OnFootSystems::Pose),
+        ),
     )
     .add_systems(
         PostUpdate,
@@ -343,10 +353,12 @@ fn keep_the_probes(
             commands.entity(probe).try_despawn();
         }
     } else if probes.is_empty() {
-        pictures.send_to_the_graphics_card(&mut images);
-        let whole = box_up_to(TOP, look.table.root_height_m());
-        for kind in Recorded::BOTH {
-            commands.spawn(probe(kind, pictures.of(kind), whole));
+        let is_still_on_its_way = pictures.send_to_the_graphics_card(&mut images);
+        if !is_still_on_its_way {
+            let whole = box_up_to(TOP, look.table.root_height_m());
+            for kind in Recorded::BOTH {
+                commands.spawn(probe(kind, pictures.of(kind), whole));
+            }
         }
     }
 }
@@ -359,6 +371,8 @@ fn probe(kind: Recorded, cubes: &Cubes, place: Transform) -> impl Bundle + use<>
         LightProbe {
             falloff: Vec3::splat(FALLOFF),
         },
+        // Bevy would add it itself, but maybe only after the probe's first frame.
+        ParallaxCorrection::Auto,
         EnvironmentMapLight {
             diffuse_map: cubes.diffuse.handle.clone(),
             specular_map: cubes.specular.handle.clone(),
@@ -426,12 +440,24 @@ mod tests {
             AssetSourceBuilder,
             memory::{Dir, MemoryAssetReader},
         },
-        ecs::system::RunSystemOnce,
         image::{CompressedImageFormats, ImageLoader},
+        state::app::StatesPlugin,
     };
 
+    use super::super::{ChangedStrengths, HallLight, add as add_the_hall};
     use super::*;
-    use crate::home::{layout::builtin_table, text::HomeText};
+    use crate::{
+        AppState,
+        home::{
+            layout::builtin_table,
+            on_foot::{
+                SavedView, Trial, exit, eye,
+                solid::Extent,
+                walker::{Steering, WalkRules, Walker},
+            },
+            text::HomeText,
+        },
+    };
 
     const MIDNIGHT: f32 = 0.;
     const NOON: f32 = 120.;
@@ -499,9 +525,8 @@ mod tests {
             .insert(Transform::from_translation(gate + way));
     }
 
-    /// A walk that has begun at the open gate, with `folder` as the house's files and a camera
-    /// without a sky map.
-    fn walk(folder: Dir) -> (App, Entity) {
+    /// Home at noon before the open gate, with `folder` as the house's files.
+    fn before_the_house(folder: Dir) -> App {
         let mut app = App::new();
         app.register_asset_source(
             rooms::SOURCE,
@@ -512,21 +537,33 @@ mod tests {
             }),
         );
         let mut app = with_images(app);
+        app.insert_resource(HomeLook {
+            table: builtin_table(),
+            text: HomeText::builtin().expect("Home's words"),
+        })
+        .insert_resource(ShownHour::at(NOON))
+        .insert_resource(House::open_to_the_square())
+        .init_resource::<CityScale>();
+        app
+    }
+
+    /// A camera at the gate, without a sky map.
+    fn camera_at_the_gate(app: &mut App) -> Entity {
+        let camera = app.world_mut().spawn(OrbitCamera::default()).id();
+        put_the_eye(app, camera, 0.);
+        camera
+    }
+
+    /// A walk that has begun, its probes' systems alone.
+    fn walk(folder: Dir) -> (App, Entity) {
+        let mut app = before_the_house(folder);
         app.insert_resource(HallStrengths::built_in())
-            .insert_resource(HomeLook {
-                table: builtin_table(),
-                text: HomeText::builtin().expect("Home's words"),
-            })
-            .insert_resource(ShownHour::at(NOON))
-            .insert_resource(House::open_to_the_square())
-            .init_resource::<CityScale>()
             .add_systems(Update, (keep_the_probes, follow_the_hour).chain())
             .add_systems(PostUpdate, set_the_top);
         let server = app.world().resource::<AssetServer>();
         let pictures = RecordedPictures::request(server);
         app.insert_resource(pictures);
-        let camera = app.world_mut().spawn(OrbitCamera::default()).id();
-        put_the_eye(&mut app, camera, 0.);
+        let camera = camera_at_the_gate(&mut app);
         (app, camera)
     }
 
@@ -581,6 +618,12 @@ mod tests {
             .collect()
     }
 
+    fn each_picture(pictures: &RecordedPictures) -> impl Iterator<Item = &Picture> {
+        [&pictures.day, &pictures.evening]
+            .into_iter()
+            .flat_map(|cubes| [&cubes.diffuse, &cubes.specular])
+    }
+
     /// Runs frames until every picture has arrived or failed, and one more.
     fn settle(app: &mut App) {
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -590,9 +633,7 @@ mod tests {
             let server = world.resource::<AssetServer>();
             let images = world.resource::<Assets<Image>>();
             let pictures = world.resource::<RecordedPictures>();
-            let is_settled = [&pictures.day, &pictures.evening]
-                .into_iter()
-                .flat_map(|cubes| [&cubes.diffuse, &cubes.specular])
+            let is_settled = each_picture(pictures)
                 .all(|picture| !matches!(picture.arrived(server, images), Ok(false)));
             if is_settled {
                 app.update();
@@ -603,10 +644,12 @@ mod tests {
         panic!("the pictures neither arrived nor failed");
     }
 
+    /// Two frames: pictures that are not on the graphics card yet are sent in the first.
     fn give_a_sky_map(app: &mut App, camera: Entity) {
         app.world_mut()
             .entity_mut(camera)
             .insert(EnvironmentMapLight::default());
+        app.update();
         app.update();
     }
 
@@ -634,7 +677,8 @@ mod tests {
         }
     }
 
-    /// Fails if the probes hang before there is a sky map, or stay when it goes.
+    /// Fails if the probes hang before there is a sky map, stay when it goes, or start without
+    /// parallax correction.
     #[test]
     fn the_probes_hang_only_beside_a_sky_map() {
         let (mut app, camera) = walk(all_four());
@@ -645,6 +689,12 @@ mod tests {
         let noon = [(Recorded::Day, day), (Recorded::Evening, 0.)];
         let hung = probes(&mut app);
         assert_eq!(hung.len(), noon.len());
+        let world = app.world_mut();
+        let mut corrections = world.query_filtered::<&ParallaxCorrection, With<Recorded>>();
+        let automatic = corrections
+            .iter(world)
+            .filter(|correction| matches!(correction, ParallaxCorrection::Auto));
+        assert_eq!(automatic.count(), noon.len());
         for ((kind, strength), (wanted_kind, wanted)) in hung.into_iter().zip(noon) {
             assert_eq!(kind, wanted_kind);
             assert!(
@@ -675,6 +725,7 @@ mod tests {
         give_a_sky_map(&mut app, camera);
         assert!(probes(&mut app).is_empty());
         app.insert_resource(House::open_to_the_square());
+        app.update();
         app.update();
         let first = maps(&mut app);
         assert_eq!(first.len(), 2);
@@ -827,22 +878,31 @@ mod tests {
         }
     }
 
-    /// Fails if an unchecked picture is bound for the graphics card, or a checked one is not.
+    /// Fails if a probe hangs in the frame that sends its pictures to the graphics card, where
+    /// Bevy would pass it by, if a picture is left behind, or if one is sent before it is wanted.
     #[test]
-    fn a_picture_goes_to_the_graphics_card_only_with_its_probe() {
+    fn the_probes_hang_a_frame_after_their_pictures_are_sent_to_the_graphics_card() {
         let (mut app, camera) = walk(all_four());
         settle(&mut app);
-        let usage = |app: &App| {
-            let pictures = app.world().resource::<RecordedPictures>();
-            let images = app.world().resource::<Assets<Image>>();
-            images
-                .get(&pictures.day.specular.handle)
-                .expect("the day's picture")
-                .asset_usage
-        };
-        assert_eq!(usage(&app), RenderAssetUsages::MAIN_WORLD);
-        give_a_sky_map(&mut app, camera);
-        assert_eq!(usage(&app), RenderAssetUsages::default());
+        assert_eq!(usages(&app), [RenderAssetUsages::MAIN_WORLD; 4]);
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(EnvironmentMapLight::default());
+        app.update();
+        assert_eq!(usages(&app), [RenderAssetUsages::default(); 4]);
+        assert!(probes(&mut app).is_empty());
+        app.update();
+        assert_eq!(probes(&mut app).len(), 2);
+    }
+
+    fn usages(app: &App) -> Vec<RenderAssetUsages> {
+        let images = app.world().resource::<Assets<Image>>();
+        each_picture(app.world().resource::<RecordedPictures>())
+            .map(|picture| {
+                let image = images.get(&picture.handle).expect(&picture.path);
+                image.asset_usage
+            })
+            .collect()
     }
 
     /// Fails if a still hour writes the probes again, which would mark them changed.
@@ -890,18 +950,140 @@ mod tests {
         }
     }
 
-    /// Fails if a probe or a picture outlives the walk.
-    #[test]
-    fn the_probes_and_their_pictures_go_with_the_walk() {
-        let (mut app, camera) = walk(all_four());
-        settle(&mut app);
-        give_a_sky_map(&mut app, camera);
+    /// A walk as far as the hall's light asks about it.
+    fn a_walk() -> OnFoot {
+        OnFoot {
+            walker: Walker::default(),
+            rules: WalkRules::default(),
+            saved: SavedView {
+                orbit: OrbitCamera::default().0,
+                transform: Transform::IDENTITY,
+                grab_cursor: false,
+            },
+            figure: Entity::PLACEHOLDER,
+            sign: Entity::PLACEHOLDER,
+            eye: eye::Eye::default(),
+            steering: Steering::default(),
+            active: false,
+            moving: false,
+            leave: false,
+        }
+    }
+
+    /// Has a sync point put before the probes' systems, so that whatever is not ordered after them
+    /// runs before they come or go, and not as the executor happens to choose.
+    fn hold_the_probes_back(_: Commands) {}
+
+    /// Home with the hall as `great_hall::add` wires it, beside a sky map, before any walk. The
+    /// walk's sets are configured as `on_foot::add` does it.
+    fn home_with_the_hall() -> (App, Entity) {
+        let mut app = before_the_house(all_four());
+        let mut square = Square::flat(Vec3::ZERO);
+        square.rooms = Some(Extent {
+            low: Vec3::ZERO,
+            high: Vec3::ONE,
+        });
+        app.add_plugins(StatesPlugin)
+            .insert_state(AppState::Home)
+            .configure_sets(
+                Update,
+                (
+                    OnFootSystems::Read,
+                    OnFootSystems::Step,
+                    OnFootSystems::Pose,
+                )
+                    .chain()
+                    .run_if(in_state(AppState::Home)),
+            )
+            .init_resource::<Trial>()
+            .insert_resource(square)
+            .add_systems(OnExit(AppState::Home), exit)
+            .add_systems(
+                Update,
+                hold_the_probes_back
+                    .in_set(OnFootSystems::Pose)
+                    .before(HangOrDrop),
+            );
+        add_the_hall(&mut app);
+        app.insert_resource(ChangedStrengths::Nowhere);
+        let camera = camera_at_the_gate(&mut app);
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(EnvironmentMapLight::default());
+        (app, camera)
+    }
+
+    /// The lights before the windows, the probes, and whether the pictures are held.
+    fn what_hangs(app: &mut App) -> (usize, usize, bool) {
         let world = app.world_mut();
-        let mut scene = world.query_filtered::<(), (With<Recorded>, With<HomeScene>)>();
-        assert_eq!(scene.iter(world).count(), 2);
-        world.run_system_once(take_down).expect("the walk ends");
-        assert_eq!(scene.iter(world).count(), 0);
-        assert!(!world.contains_resource::<RecordedPictures>());
+        let lights = world
+            .query_filtered::<(), (With<HallLight>, With<HomeScene>)>()
+            .iter(world)
+            .count();
+        let probes = world
+            .query_filtered::<(), (With<Recorded>, With<HomeScene>)>()
+            .iter(world)
+            .count();
+        (
+            lights,
+            probes,
+            world.contains_resource::<RecordedPictures>(),
+        )
+    }
+
+    fn assert_windows_at(app: &mut App, lumens: f32) {
+        let world = app.world_mut();
+        let mut lights = world.query_filtered::<&PointLight, With<HallLight>>();
+        for light in lights.iter(world) {
+            assert!(
+                (light.intensity - lumens).abs() < 1.,
+                "{} is not {lumens}",
+                light.intensity
+            );
+        }
+    }
+
+    fn end_the_walk(app: &mut App) {
+        app.world_mut().remove_resource::<OnFoot>();
+    }
+
+    fn leave_home(app: &mut App) {
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Match);
+    }
+
+    /// Fails if `great_hall::add` loses `request_the_pictures`, one of the two `take_down`s or the
+    /// windows' order after the probes, or if anything stays when Home is left during a walk.
+    #[test]
+    fn a_walk_brings_the_halls_light_and_its_end_or_leaving_home_takes_it_away() {
+        let (mut app, camera) = home_with_the_hall();
+        let windows = HallStrengths::built_in().windows;
+        let ways_out: [fn(&mut App); 2] = [end_the_walk, leave_home];
+        for way_out in ways_out {
+            app.world_mut().insert_resource(a_walk());
+            app.update();
+            assert_eq!(what_hangs(&mut app), (5, 0, true), "a walk begins");
+            settle(&mut app);
+            assert_eq!(what_hangs(&mut app), (5, 2, true));
+            assert_windows_at(&mut app, windows.beside_the_record.day);
+            app.world_mut()
+                .entity_mut(camera)
+                .remove::<EnvironmentMapLight>();
+            app.update();
+            assert_eq!(what_hangs(&mut app), (5, 0, true));
+            assert_windows_at(&mut app, windows.alone.day);
+            app.world_mut()
+                .entity_mut(camera)
+                .insert(EnvironmentMapLight::default());
+            app.update();
+            assert_windows_at(&mut app, windows.beside_the_record.day);
+            way_out(&mut app);
+            app.update();
+            app.update();
+            assert_eq!(what_hangs(&mut app), (0, 0, false), "the walk is over");
+            assert!(app.world().resource::<Assets<Image>>().is_empty());
+        }
     }
 
     /// Fails if the recorded pictures are not cubes of the sizes the probes were made for.

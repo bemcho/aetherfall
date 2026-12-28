@@ -5,7 +5,8 @@
 //!   of the city burns all night, so the lamps' share is what the day leaves.
 //! - **The lights.** Glowing panes light nothing by themselves. Five soft lights without shadows
 //!   stand before the ten opal windows, one for each neighbouring pair.
-//! - **The light all round** is in `recorded_light`. While it hangs, the five burn lower.
+//! - **The light all round** is in `recorded_light`. While it hangs, the five burn lower, also on a
+//!   graphics card without binding arrays, where Bevy shows no probe.
 //! - **The strengths** are in `data/home/great_hall_light.ron`. A changed copy of that file, in the
 //!   player's data folder or named by a variable, is read when a walk begins.
 //! - **`gt_*`.** None fits: the template has no glass that follows an hour.
@@ -362,9 +363,10 @@ pub(super) fn add(app: &mut App) {
                     light_the_hall
                         .after(recorded_light::HangOrDrop)
                         .run_if(super::walking),
-                    take_down.run_if(resource_removed::<OnFoot>),
                 )
                     .in_set(OnFootSystems::Pose),
+                // Not in the walk's sets, which close when Home is left in the middle of a walk.
+                take_down.run_if(resource_removed::<OnFoot>),
             ),
         );
     recorded_light::add(app);
@@ -704,49 +706,6 @@ mod tests {
         assert_burning_at(&mut app, windows.alone.day);
     }
 
-    /// Fails if the windows learn of the probes only a frame after they come or go.
-    #[test]
-    fn the_windows_change_over_in_the_frame_the_probes_come_or_go() {
-        #[derive(Resource)]
-        struct Wanted(bool);
-        fn hang_or_drop(
-            mut commands: Commands,
-            wanted: Res<Wanted>,
-            probes: Query<Entity, With<Recorded>>,
-        ) {
-            if wanted.0 {
-                commands.spawn(Recorded::Day);
-            } else {
-                for probe in &probes {
-                    commands.entity(probe).despawn();
-                }
-            }
-        }
-        let mut app = hall_at_midnight();
-        app.insert_resource(Wanted(true)).add_systems(
-            Update,
-            (
-                hang_or_drop.in_set(recorded_light::HangOrDrop),
-                light_the_hall.after(recorded_light::HangOrDrop),
-            ),
-        );
-        let windows = HallStrengths::built_in().windows;
-        for (wanted, lumens) in [
-            (true, windows.beside_the_record.night),
-            (false, windows.alone.night),
-        ] {
-            app.insert_resource(Wanted(wanted));
-            app.update();
-            let world = app.world_mut();
-            let mut lights = world.query_filtered::<&PointLight, With<HallLight>>();
-            assert!(
-                lights
-                    .iter(world)
-                    .all(|light| (light.intensity - lumens).abs() < 1.)
-            );
-        }
-    }
-
     /// Fails if the five lights lose their range, radius or distance from the wall to the file.
     #[test]
     fn the_window_lights_take_their_shape_from_the_file() {
@@ -765,14 +724,23 @@ mod tests {
     /// Fails if a still hour writes the lights again, which would mark them changed.
     #[test]
     fn a_still_hour_writes_no_light() {
+        #[derive(Resource, Default)]
+        struct Written(usize);
         let mut app = hall_at_midnight();
-        app.add_systems(Update, light_the_hall);
+        app.init_resource::<Written>()
+            .add_systems(Update, light_the_hall)
+            .add_systems(
+                Last,
+                |lights: Query<(), (With<HallLight>, Changed<PointLight>)>,
+                 mut written: ResMut<Written>| written.0 += lights.iter().count(),
+            );
         app.update();
-        app.world_mut().clear_trackers();
+        let written = app.world().resource::<Written>().0;
         app.update();
-        let world = app.world_mut();
-        let mut written = world.query_filtered::<(), Changed<PointLight>>();
-        assert_eq!(written.iter(world).count(), 0);
+        assert_eq!(app.world().resource::<Written>().0, written);
+        app.insert_resource(ShownHour::at(NOON));
+        app.update();
+        assert_eq!(app.world().resource::<Written>().0, written + 5);
     }
 
     /// Fails if a number of the file that is built in changes without this test.

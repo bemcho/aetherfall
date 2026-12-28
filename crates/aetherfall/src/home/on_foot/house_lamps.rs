@@ -1,5 +1,5 @@
 //! The lamps of the Weigh House, in its lobby and around its great hall. Every one of them gives
-//! light, without a shadow, while the house is open.
+//! light, without a shadow, while the house is open. Places and lengths are in city units.
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -12,16 +12,16 @@ use super::{OnFoot, OnFootSystems, great_hall::HallStrengths, rooms::House};
 use crate::home::{HomeScene, driver::HomeLook};
 
 const COLOUR: Color = Color::srgb(1.0, 0.72, 0.45);
-const RADIUS_M: f32 = 0.6;
+const RADIUS_UNITS: f32 = 0.6;
 const PENDANT_LUMENS: f32 = 1_200_000.;
-const PENDANT_RANGE_M: f32 = 34.;
-const HALL_LAMP_RANGE_M: f32 = 18.;
+const PENDANT_RANGE_UNITS: f32 = 34.;
+const HALL_LAMP_RANGE_UNITS: f32 = 18.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Lamp {
     place: Vec3,
     lumens: f32,
-    range_m: f32,
+    range_units: f32,
 }
 
 #[derive(Resource, Deserialize)]
@@ -40,12 +40,12 @@ impl Places {
         let pendants = self.pendants.iter().map(|&place| Lamp {
             place,
             lumens: PENDANT_LUMENS,
-            range_m: PENDANT_RANGE_M,
+            range_units: PENDANT_RANGE_UNITS,
         });
         let hall_lamps = self.hall_lamps.iter().map(move |&place| Lamp {
             place,
             lumens: hall_lamp_lumens,
-            range_m: HALL_LAMP_RANGE_M,
+            range_units: HALL_LAMP_RANGE_UNITS,
         });
         pendants.chain(hall_lamps)
     }
@@ -81,8 +81,8 @@ fn hang(
             PointLight {
                 color: COLOUR,
                 intensity: lamp.lumens,
-                range: lamp.range_m,
-                radius: RADIUS_M,
+                range: lamp.range_units,
+                radius: RADIUS_UNITS,
                 shadow_maps_enabled: false,
                 ..default()
             },
@@ -158,7 +158,7 @@ mod tests {
             let found = lights.iter().any(|(light, place)| {
                 place.translation == at
                     && light.intensity == lamp.lumens
-                    && light.range == lamp.range_m
+                    && light.range == lamp.range_units
                     && !light.shadow_maps_enabled
             });
             assert!(found, "{lamp:?}");
