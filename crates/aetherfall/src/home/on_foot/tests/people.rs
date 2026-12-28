@@ -169,7 +169,7 @@ fn walk(
             ..keys
         };
         let everybody = posts_of(&people(f32::from(count) * picture));
-        let among = AmongPeople::of(everybody, solid);
+        let among = AmongPeople::of(everybody, rules.body().radius_m, solid);
         walker.follow_keys(steering, 0., &among, &rules);
         let along = walker.pace(steering, 0., ANY_VELOCITY, &rules, picture);
         walker.step(&among, along, &rules, picture);
@@ -515,27 +515,64 @@ fn nobody_lies_down_onto_somebody_who_stands_before_them() {
     assert!(is_lying(&walker));
 }
 
-/// Fails if people beside a lying body hold it, or if whoever stands on its legs does. Standing up
-/// is a way out too.
+/// Fails if the body turns into somebody and out again while it slides round them: at 60 pictures a
+/// second its head once swung 45 times. It turns out of the way and, past them, back: once.
 #[test]
-fn a_lying_body_gets_out_between_people_and_from_under_them() {
+fn a_crawl_round_somebody_does_not_shake() {
     let solid = stone([open_ground()]);
-    let beside = vec![Somebody::at(-0.7, 0.), Somebody::at(0.7, 0.)];
-    let on_the_legs = vec![Somebody::at(0.1, 0.5)];
-    let west = keys_for(Vec2::NEG_X);
-    for (people, forward, right) in [(beside, 1., 0.), (on_the_legs, west.forward, west.right)] {
-        let mut walker = lying(&solid);
-        let keys = Steering {
-            forward,
-            right,
-            ..CRAWL_NORTH
-        };
-        walk(&mut walker, &solid, |_| people.clone(), keys, 20, 1.);
-        let covered = walker.feet.length();
-        assert!(covered > 0.4, "{covered} m in a second");
-        walk(&mut walker, &solid, |_| people.clone(), NO_KEY, 20, 0.1);
-        assert_eq!(walker.posture, Posture::Standing);
+    for rate in [20, 60] {
+        for x in [-0.5, -0.3, -0.15, 0.1, 0.45] {
+            let mut walker = lying(&solid);
+            let one = |_| vec![Somebody::at(x, -3.)];
+            let mut turns = Vec::new();
+            for _ in 0..5 * rate {
+                let before = walker.facing;
+                walk(
+                    &mut walker,
+                    &solid,
+                    one,
+                    CRAWL_NORTH,
+                    rate,
+                    1. / f32::from(rate),
+                );
+                let turned = walker.facing - before;
+                if turned.abs() > 1e-3 {
+                    turns.push(turned);
+                }
+            }
+            let turned_back = turns.windows(2).filter(|pair| pair[0] * pair[1] < 0.);
+            assert!(turned_back.count() <= 1, "{x} at {rate}");
+            assert!(walker.feet.z < -2.5, "{x} at {rate}: {}", walker.feet);
+        }
     }
+}
+
+/// Fails if whoever stands on the legs of a lying body holds it.
+#[test]
+fn a_lying_body_gets_out_from_under_somebody() {
+    let solid = stone([open_ground()]);
+    let on_the_legs = |_| vec![Somebody::at(0.1, 0.5)];
+    let mut walker = lying(&solid);
+    let west = Steering {
+        crawls: true,
+        ..keys_for(Vec2::NEG_X)
+    };
+    walk(&mut walker, &solid, on_the_legs, west, 20, 1.);
+    let covered = walker.feet.length();
+    assert!(covered > 0.4, "{covered} m in a second");
+}
+
+/// People at both sides, closer than the body is wide, hold it while it lies. Fails if they hinder it
+/// from getting up, or hold it then.
+#[test]
+fn between_two_people_a_lying_body_gets_up_at_once_and_walks_out() {
+    let solid = stone([open_ground()]);
+    let beside = |_| vec![Somebody::at(-0.6, 0.), Somebody::at(0.6, 0.)];
+    let mut walker = lying(&solid);
+    walk(&mut walker, &solid, beside, NO_KEY, 20, 0.05);
+    assert_eq!(walker.posture, Posture::Standing);
+    walk(&mut walker, &solid, beside, NORTH, 20, 1.);
+    assert!(walker.feet.z < -0.6, "{}", walker.feet);
 }
 
 /// Fails if whoever is on another storey counts, or somebody a step higher or lower does not.
@@ -679,8 +716,8 @@ fn in_the_city_somebody_who_sits_is_met_at_three_units_to_the_metre() {
     sitter.who.reach_m = 1.05;
     sitter.who.height_m = 5.4;
     let solid = stone([open_ground()]);
-    let among = AmongPeople::of(sitter.posts(), &solid);
     let rules = WalkRules::trial();
+    let among = AmongPeople::of(sitter.posts(), rules.body().radius_m, &solid);
     let north = Vec2::NEG_Y * 5.;
     let stopped = Footing::step(&among, Vec3::ZERO, north, rules.body(), rules.limits());
     // The seat is 0.9 behind z = -6, and the two bodies are 1.05 and 0.9 wide to a side.
@@ -776,16 +813,21 @@ fn stand_beside(app: &mut App, away: Vec3, visibility: Visibility) {
     app.world_mut().spawn((who, state, stands, visibility));
 }
 
-/// Fails if the walk does not ask for the people who are drawn, or asks for hidden ones.
+/// Fails if the walk does not ask for the people who are drawn, or asks for hidden ones, or if only
+/// one of its two views does.
 #[test]
 fn in_the_game_the_walk_stops_at_somebody_shown_and_not_at_somebody_hidden() {
-    for (visibility, covers) in [
-        (Visibility::Inherited, 6. - 3. * APART_M),
-        (Visibility::Hidden, 8.4),
+    for (visibility, from_own_eyes, covers) in [
+        (Visibility::Inherited, false, 6. - 3. * APART_M),
+        (Visibility::Inherited, true, 6. - 3. * APART_M),
+        (Visibility::Hidden, false, 8.4),
     ] {
         let scratch = Scratch::new("foot-somebody");
         let (mut app, _) = trial(&scratch);
         begin(&mut app);
+        if from_own_eyes {
+            app.world_mut().resource_mut::<OnFoot>().eye.arm_m = 0.;
+        }
         stand_beside(&mut app, Vec3::NEG_Z * 6., visibility);
         let from = feet(&app);
         key(&mut app, KeyCode::KeyW, Pressed);
@@ -820,4 +862,38 @@ fn along_the_shut_gate_nobody_leads_the_body_through_its_leaves() {
         assert!(to.z > at_the_leaves.z - 0.05, "{along:?}: {to}");
         assert!((to.x - from.x).abs() > 1.5, "it got to them: {to}");
     }
+}
+
+/// Fails if the key for lying down asks the stone alone.
+#[test]
+fn in_the_game_nobody_lies_down_onto_somebody() {
+    let scratch = Scratch::new("foot-somebody-crawl");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    stand_beside(&mut app, Vec3::NEG_Z * 3.6, Visibility::Inherited);
+    key(&mut app, KeyCode::ControlLeft, Pressed);
+    updates(&mut app, 3);
+    assert_eq!(posture(&app), Posture::Crouched);
+}
+
+/// Fails if a lying body that follows its eyes turns through somebody.
+#[test]
+fn in_the_game_a_lying_body_does_not_turn_through_somebody() {
+    let scratch = Scratch::new("foot-somebody-turn");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    app.world_mut().resource_mut::<OnFoot>().eye.arm_m = 0.;
+    key(&mut app, KeyCode::ControlLeft, Pressed);
+    updates(&mut app, 2);
+    assert!(matches!(posture(&app), Posture::Lying(_)));
+    let facing = |app: &App| app.world().resource::<OnFoot>().walker.facing;
+    let before = facing(&app);
+    // The eyes turn two radians to the left, and somebody stands halfway.
+    let halfway = Quat::from_rotation_y(1.) * Vec3::NEG_Z * 3.6;
+    stand_beside(&mut app, halfway, Visibility::Inherited);
+    let mut walk = app.world_mut().resource_mut::<OnFoot>();
+    walk.eye.turn(Vec2::X * -1000.);
+    updates(&mut app, 100);
+    let turned = facing(&app) - before;
+    assert!((0.1..1.).contains(&turned), "{turned}");
 }

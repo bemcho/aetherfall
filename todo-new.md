@@ -284,11 +284,11 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
   `SolidMesh::step_in_air` itself, and `Footing` has no step through the air, so people do not count until the feet are
   down. Give `Footing` that step and let `AmongPeople` shorten its level part. Feet above a head already count as free, and
   whoever comes down in somebody can go every way that leads off. Test: a jump onto somebody ends beside them. M.
-- [ ] **[agent2]** **A lying body and the shut gate among people** (`home/on_foot.rs`, `home/on_foot/people.rs`; needs
-  `task/walk-crawl`, before this goes into pre). Put `AmongPeople` round `AsTheGateStands` and give it to `follow_keys`
-  too, or a slide round somebody can lead into the shut leaves, and one lies down through somebody. Whether people leave a
-  way out is asked for the first of the body's posts only: somebody on the legs could hold it. Tests: a shut gate with one
-  person beside it; lying between two people there is a way out within a second. S.
+- [ ] **[agent2]** **People make room for the middle of a lying player only** (`player_on` in `home/walkers.rs`,
+  `home/walkers/gives_way.rs`). They walk over the head and the legs. Two at both sides, less than 1.3 m apart, then hold
+  the body until the player lets go of Left Ctrl, and with somebody on the legs the key for one side can lead slowly to
+  the other (`way_for_all` in `on_foot/crawl.rs` never asks for the wanted way). By calculation, not seen in the game.
+  Give `Player` the body's length and let people keep off all of it. Test: nobody who walks comes over a lying player. S.
 - [ ] **[agent2]** **A neighbour can still step into the player when somebody else crowds them first**
   (`home/walkers/gives_way.rs`, `decide`). A walks at 0 and B at 1.0 m, people stand at (0, 3.3) and (-0.8, 3.3), the
   player at (1.7, 3.3): A's own choice already comes 0.15 m too near to B, so B is worse off than before and may be

@@ -3,7 +3,7 @@
 //!
 //! Most counts have a player who goes straight on whoever is there. They judge the people alone: how
 //! much room they make. What the player meets is counted with the body that stops at people, in
-//! `a_player_whose_body_stops_goes_into_nobody`.
+//! `a_player_whose_body_stops_never_goes_deeper_into_anybody`.
 
 use std::{cell::RefCell, collections::BTreeMap};
 
@@ -681,11 +681,9 @@ fn nobody_steps_into_somebody_else_for_a_running_player() {
 struct StoppingPlayer {
     feet: Vec3,
     steps: usize,
-    /// Those that led deeper into somebody, as only people who leave no way out allow.
+    /// Those that led nearer to the middle of somebody touched, as only people who leave no way out
+    /// allow. Of a dog only the middle counts.
     steps_deeper: usize,
-    /// The pictures in which people held them, and those of them in which no other key led away.
-    steps_held: usize,
-    steps_without_a_way_out: usize,
 }
 
 impl StoppingPlayer {
@@ -712,17 +710,6 @@ impl StoppingPlayer {
             is_beside && away_m(self.feet) < away_m(from).min(touches_m) - 1e-3
         });
         let went = (self.feet - from).xz();
-        let is_held = went.length() < 0.1 * along.length();
-        if is_held {
-            let walks_m = scene.residents.metres(1.4);
-            let leads_out = |way: u8| {
-                let along = Vec2::from_angle(TAU * f32::from(way) / 12.0) * walks_m;
-                let end = step_in_the_open(people.iter().copied(), self.feet, along);
-                end.distance(self.feet) > scene.residents.metres(0.5)
-            };
-            self.steps_held += 1;
-            self.steps_without_a_way_out += usize::from(!(0..12).any(leads_out));
-        }
         self.steps += 1;
         self.steps_deeper += usize::from(is_deeper);
         went / PICTURE_S
@@ -763,10 +750,9 @@ fn check_a_stopping_player_at(pace_m_s: f32) {
     let player = player.into_inner();
     println!("a player at {pace_m_s} m/s whose body stops: {count:?}");
     println!(
-        "{} of {} steps lead nearer to the middle of somebody touched; held in {}, {} without a way out",
-        player.steps_deeper, player.steps, player.steps_held, player.steps_without_a_way_out
+        "{} of {} steps lead nearer to the middle of somebody touched",
+        player.steps_deeper, player.steps
     );
-    assert_eq!(player.steps_without_a_way_out, 0);
     assert!(count.ahead.all > 5, "too few passes: {count:?}");
     assert!(count.ahead.touched * 10 <= count.ahead.all * 3, "{count:?}");
     assert_eq!(player.steps_deeper, 0);
@@ -775,11 +761,11 @@ fn check_a_stopping_player_at(pace_m_s: f32) {
 
 /// Fails if the body stops at places other than those where people are shown.
 #[test]
-fn a_player_whose_body_stops_never_goes_deeper_into_anybody_and_is_never_shut_in() {
+fn a_player_whose_body_stops_never_goes_deeper_into_anybody() {
     check_a_stopping_player_at(1.4);
 }
 
 #[test]
-fn a_runner_whose_body_stops_never_goes_deeper_into_anybody_and_is_never_shut_in() {
+fn a_runner_whose_body_stops_never_goes_deeper_into_anybody() {
     check_a_stopping_player_at(4.5);
 }

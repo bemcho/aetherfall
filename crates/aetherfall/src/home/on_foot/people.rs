@@ -91,19 +91,19 @@ impl Post {
         feet_y < self.top && feet_y + body.height_m > self.soles
     }
 
-    fn room_to(&self, at: Vec2, body: BodySize) -> f32 {
-        self.at.distance(at) - self.radius - body.radius_m
+    fn room_to(&self, at: Vec2, radius: f32) -> f32 {
+        self.at.distance(at) - self.radius - radius
     }
 
-    /// Where the body on its way `along` from `from` first touches this. Never where the way leads
+    /// Where a body of `radius` on its way `along` from `from` first touches this. Never where the way leads
     /// off: from a round post that way never comes back.
-    fn touched(&self, from: Vec2, along: Vec2, body: BodySize) -> Option<Touch> {
+    fn touched(&self, from: Vec2, along: Vec2, radius: f32) -> Option<Touch> {
         let off = from - self.at;
         let nears = off.dot(along);
         if nears >= 0. {
             return None;
         }
-        let apart = self.radius + body.radius_m;
+        let apart = self.radius + radius;
         let outside = off.length_squared() - apart * apart;
         let share = if outside <= 0. {
             0.
@@ -138,8 +138,13 @@ fn is_near(stands: &Transform, feet: Vec3, rules: &WalkRules) -> bool {
 pub(super) struct AmongPeople<'a, S> {
     solid: &'a S,
     posts: Vec<Post>,
+    /// How far the body reaches to each side. A lying one feels its way over the stone with a little
+    /// less: people asked by that would let it turn into them, and the next picture would lead it out.
+    radius: f32,
     /// Whether people leave the body no way out. Then they do not count in this picture: nobody is
-    /// ever held for good by others. Asked once, where the picture's first step begins.
+    /// ever held for good by others. Asked once, where the picture's first step begins. For a lying
+    /// body that is its middle alone, so people at both sides can hold it until it gets up: that they
+    /// never hinder.
     is_shut_in: OnceCell<bool>,
 }
 
@@ -152,13 +157,14 @@ impl<'a, S: Footing> AmongPeople<'a, S> {
             })
             .flat_map(|(walker, state, stands, _)| Post::row_of(walker, state.gait, stands))
             .collect();
-        Self::of(posts, solid)
+        Self::of(posts, rules.body().radius_m, solid)
     }
 
-    pub(super) fn of(posts: Vec<Post>, solid: &'a S) -> Self {
+    pub(super) fn of(posts: Vec<Post>, radius: f32, solid: &'a S) -> Self {
         Self {
             solid,
             posts,
+            radius,
             is_shut_in: OnceCell::new(),
         }
     }
@@ -171,13 +177,13 @@ impl<'a, S: Footing> AmongPeople<'a, S> {
 
     /// The first of `posts` that the way touches.
     fn first_touched<'p>(
+        &self,
         posts: impl Iterator<Item = &'p Post>,
         from: Vec2,
         along: Vec2,
-        body: BodySize,
     ) -> Option<(&'p Post, Touch)> {
         posts
-            .filter_map(|post| Some((post, post.touched(from, along, body)?)))
+            .filter_map(|post| Some((post, post.touched(from, along, self.radius)?)))
             .min_by(|(_, one), (_, other)| one.share.total_cmp(&other.share))
     }
 
@@ -189,7 +195,7 @@ impl<'a, S: Footing> AmongPeople<'a, S> {
         let mut gone_round: Vec<Vec2> = Vec::new();
         let (mut went, mut left) = (Vec2::ZERO, along);
         while let Some((touched, Touch { share, away })) =
-            Self::first_touched(ahead.iter().copied(), feet.xz() + went, left, body)
+            self.first_touched(ahead.iter().copied(), feet.xz() + went, left)
         {
             went += left * share;
             let ahead_of_them = left * (1. - share);
@@ -211,7 +217,8 @@ impl<'a, S: Footing> AmongPeople<'a, S> {
     fn is_fair(&self, from: Vec3, to: Vec3, along: Vec2, body: BodySize) -> bool {
         (to - from).xz().dot(along) >= 0.
             && self.beside(to.y, body).all(|post| {
-                post.room_to(to.xz(), body) >= post.room_to(from.xz(), body).min(0.) - ROUNDING
+                post.room_to(to.xz(), self.radius)
+                    >= post.room_to(from.xz(), self.radius).min(0.) - ROUNDING
             })
     }
 
@@ -244,7 +251,8 @@ impl<'a, S: Footing> AmongPeople<'a, S> {
             };
         }
         let led = (stepped.feet - feet).xz();
-        let share = Self::first_touched(self.beside(stepped.feet.y, body), feet.xz(), led, body)
+        let share = self
+            .first_touched(self.beside(stepped.feet.y, body), feet.xz(), led)
             .map_or(1., |(_, touch)| touch.share);
         let nearer = self.step_on_the_solid(feet, led * share, body, limits);
         Stepped {
@@ -280,7 +288,7 @@ impl<'a, S: Footing> AmongPeople<'a, S> {
     fn shuts_in(&self, feet: Vec3, body: BodySize, limits: StepLimits) -> bool {
         let nearest = self
             .beside(feet.y, body)
-            .map(|post| (post.room_to(feet.xz(), body), post))
+            .map(|post| (post.room_to(feet.xz(), self.radius), post))
             .filter(|(room, _)| *room <= body.radius_m * PIECE)
             .min_by(|(one, _), (other, _)| one.total_cmp(other));
         let Some((_, nearest)) = nearest else {
@@ -314,7 +322,7 @@ impl<S: Footing> Footing for AmongPeople<'_, S> {
         let is_alone = || {
             self.posts
                 .iter()
-                .all(|post| post.room_to(feet.xz(), body) > reaches)
+                .all(|post| post.room_to(feet.xz(), self.radius) > reaches)
         };
         let is_shut_in = || {
             *self
@@ -362,6 +370,6 @@ pub(in crate::home) fn step_in_the_open<'p>(
         .filter(|(_, _, stands)| is_near(stands, feet, &rules))
         .flat_map(|(walker, gait, stands)| Post::row_of(walker, gait, &stands))
         .collect();
-    let among = AmongPeople::of(posts, &OpenGround);
+    let among = AmongPeople::of(posts, rules.body().radius_m, &OpenGround);
     among.step(feet, along, rules.body(), rules.limits()).feet
 }
