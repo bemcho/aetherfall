@@ -1074,6 +1074,7 @@ fn install_streaming(app: &mut App) {
     #[derive(States, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
     struct CityStreaming;
     app.init_state::<CityStreaming>()
+        .init_resource::<StartupGraphics>()
         .insert_resource(RenderErrorHandler(recover_from_out_of_memory))
         .add_systems(
             PostUpdate,
