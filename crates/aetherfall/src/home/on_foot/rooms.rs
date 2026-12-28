@@ -54,14 +54,7 @@ const FOR_THE_SUN: usize = 1;
 const SKY_INDOORS: u8 = 64;
 
 pub(super) fn register_source(app: &mut App) {
-    let dir = std::env::var_os("AETHERFALL_HOUSE_DIR")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            gt_settings::data_folder(crate::GAME_ID)
-                .ok()
-                .map(|dir| dir.join("walk/house"))
-        });
-    if let Some(dir) = dir {
+    if let Some(dir) = super::place_of("AETHERFALL_HOUSE_DIR", "house", "walk/house") {
         app.register_asset_source(
             SOURCE,
             AssetSourceBuilder::new(move || Box::new(FileAssetReader::new(&dir))),

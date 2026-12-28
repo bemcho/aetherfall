@@ -8,9 +8,13 @@ param([string]$Archive, [switch]$Target)
 $ErrorActionPreference = 'Stop'
 
 function Test-Sums([string]$Folder) {
-    foreach ($part in 'city', 'gardens') {
+    foreach ($part in 'city', 'gardens', 'greenhouse', 'walk') {
         $sums = Join-Path $Folder "$part\SHA256SUMS"
-        if (-not (Test-Path -LiteralPath $sums)) { return $false }
+        if (-not (Test-Path -LiteralPath $sums)) {
+            # Older archives came without these two, or without their lists.
+            if ($part -in 'greenhouse', 'walk') { continue }
+            return $false
+        }
         foreach ($line in Get-Content -LiteralPath $sums -Encoding UTF8) {
             $expected, $name = $line -split '  ', 2
             $file = Join-Path (Join-Path $Folder $part) $name

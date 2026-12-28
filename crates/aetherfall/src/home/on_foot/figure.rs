@@ -22,14 +22,7 @@ const ADULT_CYCLE_M: f32 = 0.75;
 const BLEND_S: f32 = 0.15;
 
 pub(super) fn register_source(app: &mut App) {
-    let dir = std::env::var_os("AETHERFALL_FIGURES_DIR")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            gt_settings::data_folder(crate::GAME_ID)
-                .ok()
-                .map(|dir| dir.join("figures"))
-        });
-    if let Some(dir) = dir {
+    if let Some(dir) = super::place_of("AETHERFALL_FIGURES_DIR", "figures", "figures") {
         app.register_asset_source(
             "figures",
             AssetSourceBuilder::new(move || Box::new(FileAssetReader::new(&dir))),

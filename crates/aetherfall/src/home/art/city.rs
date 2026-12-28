@@ -141,6 +141,8 @@ pub(super) const GARDENS_FOLDER: &str = "gardens";
 pub(super) const GREENHOUSE_SOURCE: &str = "greenhouse";
 /// The greenhouse's folder beside the city folder.
 const GREENHOUSE_FOLDER: &str = "greenhouse";
+/// The folder beside the city folder with what the walk on foot needs.
+const WALK_FOLDER: &str = "walk";
 /// The log line a walk waits for.
 const SHOWN_LINE: &str = "New Rock City shown";
 /// Logged when the city shows without waiting longer for the rest of its first picture.
@@ -215,6 +217,13 @@ pub(super) fn gardens_folder(city: &Path) -> PathBuf {
 /// The greenhouse's folder, which stands beside the city folder.
 pub(super) fn greenhouse_folder(city: &Path) -> PathBuf {
     city.with_file_name(GREENHOUSE_FOLDER)
+}
+
+/// The folder of the walk on foot that came with this launch's city, whether it is there or not.
+pub(in crate::home) fn walk_folder() -> Option<PathBuf> {
+    folder_of_this_launch()
+        .ok()
+        .map(|city| city.with_file_name(WALK_FOLDER))
 }
 
 /// The SHA-256 of the installed city's part register, which names the city a release fits.

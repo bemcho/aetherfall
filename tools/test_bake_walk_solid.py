@@ -241,7 +241,7 @@ class WalkSolid(unittest.TestCase):
 
     def test_absent_pinned_height_grid_is_reported_and_still_fails(self):
         self.install(square=(triangle(corners=FLOOR), [3, 36, 100]))
-        with patch.object(baker, "R12_KTX2") as release:
+        with patch.object(baker, "INSTALLED") as release:
             release.register = hashlib.sha256(self.register.read_bytes()).hexdigest()
             release.pins = {baker.PLACEMENT: hashlib.sha256(self.placement.read_bytes()).hexdigest()}
             report = self.bake(status=1)
