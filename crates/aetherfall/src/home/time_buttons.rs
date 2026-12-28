@@ -142,7 +142,7 @@ pub(super) fn add_time_buttons(app: &mut App) {
 
 /// The date takes the room of its longest line, or each press would move the buttons away from
 /// under the pointer: "Paused" is longer than "1x".
-fn add_buttons_beside_the_date(
+pub(super) fn add_buttons_beside_the_date(
     panels: Query<(Entity, &Children), Added<ClockPanel>>,
     mut dates: Query<&mut Node, With<DateText>>,
     game: Res<HomeGame>,
