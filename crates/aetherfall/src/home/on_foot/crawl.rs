@@ -283,27 +283,43 @@ mod tests {
 
     #[test]
     fn a_key_held_against_a_wall_end_beside_the_body_takes_it_past() {
-        // Beside the body, between its middle and its head.
-        let solid = ground_with(&[([0.5, 0., -0.5], [3., 3., -0.4])]);
+        for facing in [0., 0.35, FRAC_PI_4] {
+            for side in [-1., 1.] {
+                slides_past_a_wall_end(facing, side);
+            }
+        }
+    }
+
+    /// The wall ends on this `side` of the body, between its middle and its head.
+    fn slides_past_a_wall_end(facing: f32, side: f32) {
+        let ahead = direction_of(facing);
+        let aside = ahead.perp() * side;
+        let end = ahead * 0.45 + aside * 0.5;
+        let solid = ground_with(&[(
+            [end.x - 0.05, 0., end.y - 0.05],
+            [end.x + 0.05, 3., end.y + 0.05],
+        )]);
         let rules = WalkRules::in_metres();
         let mut middle = Vec3::ZERO;
-        let mut lying = room_to_lie(middle, 0., &solid, &rules).unwrap();
+        let mut lying = room_to_lie(middle, facing, &solid, &rules).unwrap();
         for picture in 0..240 {
-            let before = middle.z;
-            let way = Vec2::new(0.008, -0.008);
+            let before = middle.xz().dot(ahead);
+            let way = (ahead + aside) * 0.008;
             let (landed, moved) = lying.crawl(middle, way, &solid, &rules);
             (middle, lying) = (landed.feet, moved);
-            assert!(middle.z < before, "stuck at {middle} in picture {picture}");
+            assert!(
+                middle.xz().dot(ahead) > before,
+                "facing {facing}, side {side}: stuck at {middle} in picture {picture}"
+            );
             for post in lying.posts(middle) {
                 assert!(solid.is_clear(post, rules.lying_post()), "{post}");
             }
         }
-        assert!(middle.z < -1.6, "{middle}");
+        assert!(middle.xz().dot(ahead) > 1.6, "{facing} {side}: {middle}");
     }
 
     #[test]
     fn a_key_held_for_seconds_against_a_plain_wall_beside_the_body_takes_it_along() {
-        // Its corner far behind and its end far ahead: the body lies along the wall.
         let solid = ground_with(&[([0.31, 0., -9.], [3., 3., 9.])]);
         let rules = WalkRules::in_metres();
         let mut middle = Vec3::ZERO;
