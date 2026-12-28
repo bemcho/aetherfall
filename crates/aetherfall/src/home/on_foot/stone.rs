@@ -9,7 +9,7 @@ use bevy::{
     window::PrimaryWindow,
 };
 use gt_camera::OrbitCamera;
-use gt_collision::{BodySize, SolidMesh, StepLimits, Stepped};
+use gt_collision::{BodySize, Flown, SolidMesh, StepLimits, Stepped};
 
 use super::{
     OnFoot, Trial, edge,
@@ -37,6 +37,16 @@ const FLOOR_NEAR: f32 = 0.05;
 pub(super) trait Footing {
     /// As `SolidMesh::step`.
     fn step(&self, feet: Vec3, along: Vec2, body: BodySize, limits: StepLimits) -> Stepped;
+    /// As `SolidMesh::step_in_air`. Nothing also where the ground is not held.
+    fn step_in_air(
+        &self,
+        feet: Vec3,
+        velocity: Vec3,
+        gravity: f32,
+        seconds: f32,
+        body: BodySize,
+        limits: StepLimits,
+    ) -> Option<Flown>;
     /// Whether the body fits here.
     fn is_clear(&self, feet: Vec3, body: BodySize) -> bool;
 }
@@ -44,6 +54,18 @@ pub(super) trait Footing {
 impl Footing for SolidMesh {
     fn step(&self, feet: Vec3, along: Vec2, body: BodySize, limits: StepLimits) -> Stepped {
         SolidMesh::step(self, feet, along, body, limits)
+    }
+
+    fn step_in_air(
+        &self,
+        feet: Vec3,
+        velocity: Vec3,
+        gravity: f32,
+        seconds: f32,
+        body: BodySize,
+        limits: StepLimits,
+    ) -> Option<Flown> {
+        SolidMesh::step_in_air(self, feet, velocity, gravity, seconds, body, limits)
     }
 
     fn is_clear(&self, feet: Vec3, body: BodySize) -> bool {
@@ -68,6 +90,25 @@ impl Footing for Stone {
         match self {
             Self::City(ground) => ground.step(feet, along, body, limits),
             Self::Square(square) => square.mesh.step(feet, along, body, limits),
+        }
+    }
+
+    fn step_in_air(
+        &self,
+        feet: Vec3,
+        velocity: Vec3,
+        gravity: f32,
+        seconds: f32,
+        body: BodySize,
+        limits: StepLimits,
+    ) -> Option<Flown> {
+        match self {
+            Self::City(ground) => {
+                ground.step_in_air(feet, velocity, gravity, seconds, body, limits)
+            }
+            Self::Square(square) => square
+                .mesh
+                .step_in_air(feet, velocity, gravity, seconds, body, limits),
         }
     }
 

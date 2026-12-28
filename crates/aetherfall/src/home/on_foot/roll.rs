@@ -134,6 +134,19 @@ impl RollShow {
         self.weight = (self.weight + melt).min(1.);
     }
 
+    /// The tumble as far as `share`, or as far as it already shows: it never springs back in view.
+    pub(super) fn tumble_on(&mut self, share: f32, seconds: f32) {
+        let shows = self.weights().tumble > 0.;
+        self.tumble(
+            if shows {
+                share.max(self.tumbled)
+            } else {
+                share
+            },
+            seconds,
+        );
+    }
+
     /// For somebody who stands there: they get up in full before the roll melts away.
     pub(super) fn get_up(&mut self, rise_length_s: f32, seconds: f32) {
         self.rise(rise_length_s, seconds);
@@ -153,7 +166,7 @@ impl RollShow {
         self.risen_s = (self.risen_s + seconds).min(rise_length_s);
     }
 
-    fn melt_away(&mut self, seconds: f32) {
+    pub(super) fn melt_away(&mut self, seconds: f32) {
         self.weight = (self.weight - seconds / MELT_S).max(0.);
     }
 
@@ -226,6 +239,22 @@ mod tests {
                     "{rate}: {seconds} s"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_tumble_that_goes_on_soon_after_one_never_shows_the_getting_up() {
+        for pictures in 1..8 {
+            let mut show = RollShow::default();
+            for share in 0..=30 {
+                show.tumble_on(f32::from(share as u8) * 0.01, 0.0167);
+            }
+            for _ in 0..pictures {
+                show.melt_away(0.0167);
+            }
+            assert!(show.weights().tumble > 0., "{pictures}: it is gone");
+            show.tumble_on(0.007, 0.0167);
+            assert_eq!(show.weights().rise, 0., "{pictures}");
         }
     }
 
