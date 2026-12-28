@@ -32,7 +32,7 @@ use bevy::{
 use gt_camera::OrbitCamera;
 use serde::Deserialize;
 
-use super::{DayNight, HallStrengths};
+use super::strengths::{DayNight, HallStrengths};
 use crate::home::{
     HomeScene,
     art::windows::ShownHour,
@@ -449,7 +449,7 @@ mod tests {
         state::app::StatesPlugin,
     };
 
-    use super::super::{ChangedStrengths, HallLight, add as add_the_hall};
+    use super::super::{HallLight, add as add_the_hall, strengths::ChangedStrengths};
     use super::*;
     use crate::{
         AppState,
