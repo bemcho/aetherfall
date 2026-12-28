@@ -223,7 +223,8 @@ pub(super) struct Walker {
     /// Level, in real metres a second, on (x, z).
     pub(super) velocity_m_s: Vec2,
     pub(super) posture: Posture,
-    /// Until the figure is out of a roll that something stopped, no other one starts.
+    /// After a roll that something stopped, no other one starts until its pose has melted into the
+    /// getting up. From there a tumble can start without a jump.
     pub(super) rest_s: f32,
 }
 
@@ -237,15 +238,15 @@ impl Walker {
         solid: &SolidMesh,
         rules: &WalkRules,
     ) {
-        if let Posture::Rolling(roll) = self.posture {
-            if !roll.is_over(&rules.roll) {
-                return;
-            }
-            self.take_posture(steering.crouches, solid, rules);
+        let ended = match self.posture {
+            Posture::Rolling(roll) if !roll.is_over(&rules.roll) => return,
+            Posture::Rolling(roll) => Some(roll),
+            Posture::Standing | Posture::Crouched => None,
+        };
+        self.take_posture(steering.crouches, solid, rules);
+        if let Some(roll) = ended {
             self.velocity_m_s = self.wanted_velocity(steering, view_yaw, rules);
             self.rest_s = if roll.was_stopped() { MELT_S } else { 0. };
-        } else {
-            self.take_posture(steering.crouches, solid, rules);
         }
         if let Some(direction) = steering.rolls
             && self.rest_s <= 0.
@@ -282,7 +283,8 @@ impl Walker {
     }
 
     /// Brings the velocity one picture nearer to what the keys ask for, within `allowed`, and
-    /// returns the level way of this picture, in city units.
+    /// returns the level way of this picture, in city units. A roll and the rest after it go on by the
+    /// same time.
     pub(super) fn pace(
         &mut self,
         steering: Steering,
