@@ -605,7 +605,7 @@ fn step(
     let allowed =
         edge::velocities_before_the_edge(walk.walker.feet, &square, gate_is_open, &walk.rules);
     walk.walker
-        .take_posture(walk.steering, walk.eye.way_yaw(), &square.mesh, &walk.rules);
+        .follow_keys(walk.steering, walk.eye.way_yaw(), &square.mesh, &walk.rules);
     let mut way = walk.walker.pace(
         walk.steering,
         walk.eye.way_yaw(),

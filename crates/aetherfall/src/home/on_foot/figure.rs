@@ -391,40 +391,37 @@ impl Gait {
         let roll = clips.roll.zip(lengths_s.roll).zip(weights.roll);
         if let Some(((clip, lengths_s), weight)) = roll {
             let at_s = self.roll.moments(lengths_s);
-            hold_last_pose(player, clip.tumble, at_s.tumble, weight.tumble);
-            hold_last_pose(player, clip.rise, at_s.rise, weight.rise);
+            hold_played_once(player, clip.tumble, at_s.tumble, weight.tumble);
+            hold_played_once(player, clip.rise, at_s.rise, weight.rise);
         }
     }
 
     fn advance(&mut self, walker: &Walker, moving: bool, rules: &WalkRules, seconds: f32) {
-        // The clips below a roll wait for its end.
-        if !self.show_a_roll(walker, moving, rules, seconds) {
-            self.blend(walker, moving, rules, seconds);
-        }
+        let is_hidden = self.roll.leaves() == 0.;
+        self.show_roll(walker, moving, rules, seconds);
+        // Below a roll the other clips wait. Once it is over they are at once as the walker is now,
+        // where the roll still hides them.
+        let blended_s = match walker.posture {
+            Posture::Rolling(_) if self.clips.roll.is_some() => 0.,
+            _ if is_hidden => BLEND_S.max(LOWER_S),
+            _ => seconds,
+        };
+        self.blend(walker, moving, rules, blended_s);
         let distance = walker.walked_m - self.walked_m;
         self.phase = gt_anim::advance_phase(self.phase, self.cycle_m(), [distance, 0.], [1., 0.]);
         self.walked_m = walker.walked_m;
         self.idle_s += seconds;
     }
 
-    /// Whether the walker is in a roll that this figure can show.
-    fn show_a_roll(
-        &mut self,
-        walker: &Walker,
-        moving: bool,
-        rules: &WalkRules,
-        seconds: f32,
-    ) -> bool {
+    fn show_roll(&mut self, walker: &Walker, moving: bool, rules: &WalkRules, seconds: f32) {
         let Some(lengths_s) = self.lengths_s.roll else {
-            return false;
+            return;
         };
-        if let Posture::Rolling(roll) = walker.posture {
-            self.roll.tumble(roll.share(&rules.roll), seconds);
-            return true;
+        match walker.posture {
+            Posture::Rolling(roll) => self.roll.tumble(roll.share(&rules.roll), seconds),
+            Posture::Standing if !moving => self.roll.get_up(lengths_s.rise, seconds),
+            Posture::Standing | Posture::Crouched => self.roll.go_on(lengths_s.rise, seconds),
         }
-        let stays = !moving && walker.posture == Posture::Standing;
-        self.roll.get_up(stays, lengths_s.rise, seconds);
-        false
     }
 
     fn blend(&mut self, walker: &Walker, moving: bool, rules: &WalkRules, seconds: f32) {
@@ -500,7 +497,12 @@ fn bind(
 }
 
 /// Shows one moment of a clip that is played once. It never goes round to its first pose.
-fn hold_last_pose(player: &mut AnimationPlayer, clip: AnimationNodeIndex, at_s: f32, weight: f32) {
+fn hold_played_once(
+    player: &mut AnimationPlayer,
+    clip: AnimationNodeIndex,
+    at_s: f32,
+    weight: f32,
+) {
     player
         .play(clip)
         .set_repeat(RepeatAnimation::Never)
@@ -558,7 +560,9 @@ fn hide_in_first_person(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use gt_collision::RollDirection;
+
+    use super::{super::roll::Roll, *};
     use crate::home::people_shadow::assert_throws_a_peoples_shadow;
 
     #[test]
@@ -640,6 +644,93 @@ mod tests {
         assert_eq!(shown_after(Posture::Crouched, 1.).0, [0., 0., 0., 1.]);
         let upright = shown_after(Posture::Standing, 1.4);
         assert_eq!(upright, ([0., 1., 0., 0.], FIGURE_CYCLE_M));
+    }
+
+    /// Every clip on a node of its own.
+    fn whole_gait() -> Gait {
+        let mut graph = AnimationGraph::new();
+        let root = graph.root;
+        let mut node = || graph.add_clip(default(), 1., root);
+        let clips = Clips {
+            idle: node(),
+            walk: node(),
+            run: Some(node()),
+            crouched: Some(Crouched {
+                idle: node(),
+                walk: node(),
+            }),
+            roll: Some(Rolled {
+                tumble: node(),
+                rise: node(),
+            }),
+        };
+        let lengths_s = Clips {
+            roll: Some(Rolled {
+                tumble: 0.76,
+                rise: 0.44,
+            }),
+            ..clips.map(|_| 1.)
+        };
+        Gait::new(clips, lengths_s, FIGURE_CYCLE_M)
+    }
+
+    fn stopped_roll() -> Posture {
+        let mut roll = Roll::new(RollDirection::Forward, 0.);
+        roll.advance(&default(), Vec2::ZERO, &WalkRules::trial().roll, 0.3);
+        Posture::Rolling(roll)
+    }
+
+    #[test]
+    fn a_roll_hides_the_other_clips_and_all_together_are_one() {
+        let (mut gait, mut player) = (whole_gait(), AnimationPlayer::default());
+        let (rules, picture) = (WalkRules::trial(), 1. / 60.);
+        let all = |player: &AnimationPlayer| -> f32 {
+            player
+                .playing_animations()
+                .map(|(_, clip)| clip.weight())
+                .sum()
+        };
+        let mut show = |posture, pictures| {
+            let walker = Walker {
+                posture,
+                ..default()
+            };
+            for _ in 0..pictures {
+                gait.advance(&walker, false, &rules, picture);
+                gait.show_on(&mut player);
+                assert!((all(&player) - 1.).abs() < 1e-5);
+            }
+            let roll = gait.clips.roll.unwrap();
+            let tumble = player.animation(roll.tumble).unwrap();
+            assert_eq!(tumble.repeat_mode(), RepeatAnimation::Never);
+            assert!(tumble.is_paused());
+            let rise = player.animation(roll.rise).unwrap();
+            (tumble.weight(), tumble.seek_time(), rise.weight())
+        };
+        assert_eq!(show(Posture::Standing, 5), (0., 0., 0.));
+        let (tumble, at_s, rise) = show(stopped_roll(), 10);
+        assert_eq!((tumble, rise), (1., 0.));
+        assert!((at_s - 0.6 * 0.76).abs() < 1e-3, "{at_s}");
+        let (_, held_s, _) = show(Posture::Standing, 3);
+        assert_eq!(held_s, at_s, "it holds the pose that it was stopped in");
+        assert_eq!(show(Posture::Standing, 40), (0., at_s, 0.));
+    }
+
+    #[test]
+    fn whoever_stays_low_after_a_roll_is_crouched_before_the_roll_has_melted() {
+        let (mut gait, rules) = (whole_gait(), WalkRules::trial());
+        let mut advance = |posture, pictures| {
+            let walker = Walker {
+                posture,
+                ..default()
+            };
+            for _ in 0..pictures {
+                gait.advance(&walker, false, &rules, 1. / 60.);
+            }
+            gait.lowered
+        };
+        assert_eq!(advance(stopped_roll(), 10), 0.);
+        assert_eq!(advance(Posture::Crouched, 1), 1.);
     }
 
     #[test]

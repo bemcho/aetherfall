@@ -933,6 +933,31 @@ fn a_roll_into_the_shut_leaves_ends_there() {
     }
     let stopped = feet(&app);
     assert!((stopped.z + 6.7).abs() < 0.05, "{stopped}");
+    let rolled_s = pictures as f32 * picture_s(&app);
+    assert!(
+        rolled_s < 0.7,
+        "not on the spot until the key is let go: {rolled_s}"
+    );
+}
+
+fn picture_s(app: &App) -> f32 {
+    app.world().resource::<Time<Real>>().delta_secs()
+}
+
+#[test]
+fn lost_focus_lets_go_of_a_roll_key() {
+    let scratch = Scratch::new("foot-roll-focus");
+    let (mut app, win) = trial(&scratch);
+    begin(&mut app);
+    let from = feet(&app);
+    key(&mut app, KeyCode::Digit2, Pressed);
+    app.update();
+    app.world_mut().get_mut::<Window>(win).unwrap().focused = false;
+    app.update();
+    app.world_mut().get_mut::<Window>(win).unwrap().focused = true;
+    updates(&mut app, 100);
+    let covered = (feet(&app) - from) / 3.;
+    assert!((covered.z + 2.).abs() < 0.02, "a short roll: {covered}");
 }
 
 #[test]

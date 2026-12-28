@@ -13,7 +13,6 @@
     eye_height_m: 1.62,
     crouched_height_m: 1.40,
     crouched_eye_height_m: 1.28,
-    rolling_height_m: 1.00,
     rolling_eye_height_m: 0.80,
     // A tap rolls speed * clip_seconds / 3 = 2 m in 0.5 s, a held key speed * clip_seconds = 6 m in
     // full_hold_seconds.

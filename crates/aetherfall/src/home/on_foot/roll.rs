@@ -7,7 +7,7 @@ use serde::Deserialize;
 use super::walker::{direction_of, turn_between, yaw_of};
 
 /// How long the figure's clips take to melt into each other around a roll.
-const MELT_S: f32 = 0.12;
+pub(super) const MELT_S: f32 = 0.12;
 
 /// The template's rules as `walk_trial.ron` holds them, in real metres.
 #[derive(Deserialize)]
@@ -75,6 +75,10 @@ impl Roll {
         self.stopped || self.clock.finished(rules)
     }
 
+    pub(super) fn was_stopped(&self) -> bool {
+        self.stopped
+    }
+
     /// How much of the one tumble is done, 0 to 1.
     pub(super) fn share(&self, rules: &RollRules) -> f32 {
         self.clock.clip_share(rules)
@@ -115,7 +119,8 @@ impl RollShow {
         let melt = seconds / MELT_S;
         let is_a_new_roll = share < self.tumbled;
         if is_a_new_roll {
-            // The clip goes back to its start only where it does not show.
+            // The tumble goes back to its start only where it does not show. Getting up begins with
+            // the pose that a whole tumble ends in, so taking its place at once is not seen.
             self.rising = 1.;
         }
         if self.weight == 0. {
@@ -129,14 +134,27 @@ impl RollShow {
         self.weight = (self.weight + melt).min(1.);
     }
 
-    /// `stays` is somebody who stands there upright and has the time to get up.
-    pub(super) fn get_up(&mut self, stays: bool, rise_length_s: f32, seconds: f32) {
-        let melt = seconds / MELT_S;
-        self.rising = (self.rising + melt).min(1.);
-        self.risen_s = (self.risen_s + seconds).min(rise_length_s);
-        if !stays || self.risen_s >= rise_length_s - MELT_S {
-            self.weight = (self.weight - melt).max(0.);
+    /// For somebody who stands there: they get up in full before the roll melts away.
+    pub(super) fn get_up(&mut self, rise_length_s: f32, seconds: f32) {
+        self.rise(rise_length_s, seconds);
+        if self.risen_s >= rise_length_s - MELT_S {
+            self.melt_away(seconds);
         }
+    }
+
+    /// For somebody who walks on or stays low: the roll melts away at once.
+    pub(super) fn go_on(&mut self, rise_length_s: f32, seconds: f32) {
+        self.rise(rise_length_s, seconds);
+        self.melt_away(seconds);
+    }
+
+    fn rise(&mut self, rise_length_s: f32, seconds: f32) {
+        self.rising = (self.rising + seconds / MELT_S).min(1.);
+        self.risen_s = (self.risen_s + seconds).min(rise_length_s);
+    }
+
+    fn melt_away(&mut self, seconds: f32) {
+        self.weight = (self.weight - seconds / MELT_S).max(0.);
     }
 
     /// How much of the figure the roll leaves to the other clips.
@@ -255,8 +273,12 @@ mod tests {
         assert!(turned > 0.5 && turned <= 0.8 * 0.8 + 1e-3, "{turned}");
     }
 
-    /// Every moment and weight of a figure that rolls for `tumble_s` and then gets up.
-    fn shown(show: &mut RollShow, until: f32, stays: bool) -> Vec<(Rolled<f32>, Rolled<f32>)> {
+    type AfterRoll = fn(&mut RollShow, f32, f32);
+    const STAYS: AfterRoll = RollShow::get_up;
+    const GOES_ON: AfterRoll = RollShow::go_on;
+
+    /// Every moment and weight of a figure that rolls up to this share and what comes `after`.
+    fn shown(show: &mut RollShow, until: f32, after: AfterRoll) -> Vec<(Rolled<f32>, Rolled<f32>)> {
         const PICTURE: f32 = 1. / 60.;
         let mut all = Vec::new();
         let mut share = 0.;
@@ -266,7 +288,7 @@ mod tests {
             all.push((show.moments(LENGTHS), show.weights()));
         }
         while show.leaves() < 1. {
-            show.get_up(stays, LENGTHS.rise, PICTURE);
+            after(show, LENGTHS.rise, PICTURE);
             all.push((show.moments(LENGTHS), show.weights()));
         }
         all
@@ -274,9 +296,9 @@ mod tests {
 
     #[test]
     fn a_roll_melts_away_from_its_last_pose_and_never_from_its_first() {
-        for stays in [true, false] {
+        for after in [STAYS, GOES_ON] {
             for until in [1., 0.4] {
-                let all = shown(&mut RollShow::default(), until, stays);
+                let all = shown(&mut RollShow::default(), until, after);
                 for pair in all.windows(2) {
                     let ((before, _), (now, _)) = (pair[0], pair[1]);
                     assert!(now.tumble >= before.tumble, "the tumble never goes back");
@@ -294,12 +316,12 @@ mod tests {
 
     #[test]
     fn somebody_who_stands_there_gets_up_in_full_and_a_walker_goes_on_at_once() {
-        let seconds_after = |stays| {
+        let seconds_after = |after| {
             let mut show = RollShow::default();
-            let all = shown(&mut show, 1., stays);
+            let all = shown(&mut show, 1., after);
             all.iter().filter(|(_, weight)| weight.rise > 0.).count() as f32 / 60.
         };
-        let (stood, walked) = (seconds_after(true), seconds_after(false));
+        let (stood, walked) = (seconds_after(STAYS), seconds_after(GOES_ON));
         assert!((stood - 0.44).abs() < 0.04, "{stood}");
         assert!((walked - MELT_S).abs() < 0.04, "{walked}");
     }

@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use gt_collision::{BodySize, RollDirection, RollRules, SolidMesh, StepLimits};
 use serde::Deserialize;
 
-use super::roll::{Roll, RollKeys, RollNumbers};
+use super::roll::{MELT_S, Roll, RollKeys, RollNumbers};
 
 pub(super) use crate::home::city_scale::CityScale as PeopleScale;
 
@@ -15,7 +15,7 @@ const SAME_PACE_M_S: f32 = 0.001;
 /// How fast the body turns to where it goes, in radians a second.
 const TURN_RATE: f32 = 2. * TAU;
 /// In a roll it is turned round before the tumble shows.
-const ROLL_TURN_RATE: f32 = PI / 0.12;
+const ROLL_TURN_RATE: f32 = PI / MELT_S;
 /// Crouches beside the key that the player chose for it.
 pub(super) const CROUCH_TOO: KeyCode = KeyCode::AltLeft;
 pub(super) const CROUCH_TOO_NAME: &str = "Left Alt";
@@ -68,7 +68,6 @@ pub(super) struct WalkRules {
     eye_height_m: f32,
     crouched_height_m: f32,
     crouched_eye_height_m: f32,
-    rolling_height_m: f32,
     rolling_eye_height_m: f32,
     #[serde(with = "RollNumbers")]
     pub(super) roll: RollRules,
@@ -118,8 +117,8 @@ impl WalkRules {
     fn body_in(self, posture: Posture) -> BodySize {
         let height_m = match posture {
             Posture::Standing => self.height_m,
-            Posture::Crouched => self.crouched_height_m,
-            Posture::Rolling(_) => self.rolling_height_m,
+            // As high as the crouch, so that whoever gets up from a roll fits there.
+            Posture::Crouched | Posture::Rolling(_) => self.crouched_height_m,
         };
         BodySize {
             radius_m: self.scale.metres(self.radius_m),
@@ -224,36 +223,46 @@ pub(super) struct Walker {
     /// Level, in real metres a second, on (x, z).
     pub(super) velocity_m_s: Vec2,
     pub(super) posture: Posture,
+    /// Until the figure is out of a roll that something stopped, no other one starts.
+    rest_s: f32,
 }
 
 impl Walker {
-    /// Down at once, up again only where the standing body fits. A roll is not left before it is
-    /// over, and then goes on at the pace that the keys ask for.
-    pub(super) fn take_posture(
+    /// Brings the body to where the keys want it, before the way of this picture. A roll goes on
+    /// until it is over, and then the walk does at the pace that the keys ask for.
+    pub(super) fn follow_keys(
         &mut self,
         steering: Steering,
         view_yaw: f32,
         solid: &SolidMesh,
         rules: &WalkRules,
     ) {
-        let after_a_roll = match self.posture {
-            Posture::Rolling(roll) if !roll.is_over(&rules.roll) => return,
-            Posture::Rolling(_) => true,
-            Posture::Standing | Posture::Crouched => false,
-        };
+        if let Posture::Rolling(roll) = self.posture {
+            if !roll.is_over(&rules.roll) {
+                return;
+            }
+            self.take_posture(steering.crouches, solid, rules);
+            self.velocity_m_s = self.wanted_velocity(steering, view_yaw, rules);
+            self.rest_s = if roll.was_stopped() { MELT_S } else { 0. };
+        } else {
+            self.take_posture(steering.crouches, solid, rules);
+        }
+        if let Some(direction) = steering.rolls
+            && self.rest_s <= 0.
+        {
+            self.posture = Posture::Rolling(Roll::new(direction, self.facing));
+        }
+    }
+
+    /// Down at once, up again only where the standing body fits.
+    fn take_posture(&mut self, crouches: bool, solid: &SolidMesh, rules: &WalkRules) {
         let has_to_stay_low =
             || self.posture != Posture::Standing && !solid.is_clear(self.feet, rules.body());
-        self.posture = if steering.crouches || has_to_stay_low() {
+        self.posture = if crouches || has_to_stay_low() {
             Posture::Crouched
         } else {
             Posture::Standing
         };
-        if after_a_roll {
-            self.velocity_m_s = self.wanted_velocity(steering, view_yaw, rules);
-        }
-        if let Some(direction) = steering.rolls {
-            self.posture = Posture::Rolling(Roll::new(direction, self.facing));
-        }
     }
 
     /// Something that the solid does not know stands in the way of a roll.
@@ -283,6 +292,7 @@ impl Walker {
         seconds: f32,
     ) -> Vec2 {
         let seconds = counted(seconds);
+        self.rest_s = (self.rest_s - seconds).max(0.);
         let (velocity, way_m) = if let Posture::Rolling(roll) = &mut self.posture {
             let wanted = heading(steering, view_yaw);
             let way_m = roll.advance(&steering.roll_keys, wanted, &rules.roll, seconds);
@@ -369,7 +379,7 @@ mod tests {
     fn go(walker: &mut Walker, solid: &SolidMesh, codes: &[KeyCode], rate: u16, seconds: f32) {
         let (rules, picture) = (WalkRules::in_metres(), 1. / f32::from(rate));
         for _ in 0..(seconds * f32::from(rate)).round() as u32 {
-            walker.take_posture(held(codes), 0., solid, &rules);
+            walker.follow_keys(held(codes), 0., solid, &rules);
             let way = walker.pace(held(codes), 0., ANY_VELOCITY, &rules, picture);
             walker.step(solid, way, &rules, picture);
         }
@@ -462,7 +472,7 @@ mod tests {
             ..steering
         };
         loop {
-            walker.take_posture(asked, 0., solid, &rules);
+            walker.follow_keys(asked, 0., solid, &rules);
             asked = steering;
             if !matches!(walker.posture, Posture::Rolling(_)) {
                 return seconds;
@@ -520,10 +530,18 @@ mod tests {
     }
 
     #[test]
-    fn a_roll_goes_up_stairs_and_stops_before_a_drop() {
-        let mut walker = Walker::default();
-        roll(&mut walker, &stairs(0.18), long(), 60);
-        assert!(walker.feet.y > 0.5, "{}", walker.feet);
+    fn a_roll_goes_up_and_down_stairs_and_stops_before_a_drop() {
+        for rise in [0.18, 0.30] {
+            let (solid, top) = (stairs(rise), f32::from(STEPS) * rise);
+            let mut walker = Walker::default();
+            roll(&mut walker, &solid, long(), 60);
+            assert!((walker.feet.y - top).abs() < 0.01, "up {}", walker.feet);
+
+            walker.feet.z = -4.;
+            walker.facing = PI;
+            roll(&mut walker, &solid, long(), 60);
+            assert!(walker.feet.y.abs() < 0.01, "down {}", walker.feet);
+        }
 
         let mut faces = ground(0., 5., -2.).to_vec();
         faces.extend(ground(-1., -2., -9.));
@@ -549,6 +567,35 @@ mod tests {
     }
 
     #[test]
+    fn a_roof_lower_than_the_crouch_stops_a_roll_before_it() {
+        let mut walker = Walker {
+            feet: Vec3::new(0., 0., -0.6),
+            ..default()
+        };
+        roll(&mut walker, &low_passage(1.2), Steering::default(), 60);
+        assert!(walker.feet.z > -2., "{}", walker.feet);
+        assert_eq!(walker.posture, Posture::Standing);
+    }
+
+    #[test]
+    fn after_a_stopped_roll_the_next_one_waits_until_the_figure_is_out_of_it() {
+        let mut faces = ground(0., 5., -9.).to_vec();
+        faces.extend(face(-0.5, 0., 3.));
+        let (solid, rules) = (SolidMesh::new(&faces).unwrap(), WalkRules::in_metres());
+        let mut walker = Walker::default();
+        roll(&mut walker, &solid, long(), 60);
+        let pressed = Steering {
+            rolls: Some(RollDirection::Back),
+            ..default()
+        };
+        walker.follow_keys(pressed, 0., &solid, &rules);
+        assert_eq!(walker.posture, Posture::Standing);
+        walker.pace(default(), 0., ANY_VELOCITY, &rules, MELT_S);
+        walker.follow_keys(pressed, 0., &solid, &rules);
+        assert!(matches!(walker.posture, Posture::Rolling(_)));
+    }
+
+    #[test]
     fn a_body_is_turned_round_early_in_a_roll_back() {
         let (rules, solid) = (
             WalkRules::in_metres(),
@@ -559,7 +606,7 @@ mod tests {
             rolls: Some(RollDirection::Back),
             ..default()
         };
-        walker.take_posture(back, 0., &solid, &rules);
+        walker.follow_keys(back, 0., &solid, &rules);
         for _ in 0..8 {
             let way = walker.pace(default(), 0., ANY_VELOCITY, &rules, 1. / 60.);
             walker.step(&solid, way, &rules, 1. / 60.);
