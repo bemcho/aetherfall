@@ -25,7 +25,7 @@ sha256 above.
 - **Origin.** Made by `tools/bake_cloud_sea.py` in this repository.
 - **What they are.** `heads`, `cloud_map`, `tops`, `deck` and `extra` are procedural: random numbers with fixed
   seeds, and no image, scan, photograph or service output. `outline` is measured from the meshes of the project's own
-  Rock City release `release-2c4e6706-r13`. All are project-authored content under
+  Rock City release `release-2c4e6706-r15`. All are project-authored content under
   [LICENSE-ASSETS.md](../../../LICENSE-ASSETS.md).
 - **Format.** Uncompressed KTX2, linear. The head of the tool says what each channel holds. `heads` is a seamless
   128 × 128 × 128 volume of RGBA8, `extra` 1024 × 1024 of RGBA8, the others 1024 × 1024 of RGBA half floats. All
@@ -35,7 +35,7 @@ sha256 above.
   - `deck.ktx2` `728ec335d2cd102fabb7d28a619c595cbbcb79e3013d3bc20cccf5c5d0c4e317`
   - `extra.ktx2` `3c7a7ef15e016f12541ba05dec948a31ccad2e2255c08adf37dced7be75ef714`
   - `heads.ktx2` `ad5ba4fb6603677aef5c7b70aa265ce78631976f84fcd735262576491f9c042b`
-  - `outline.ktx2` `d301cf57677d6d441ea1faaee1a684ccf56f588424384c8f96decb55e8f437fe`
+  - `outline.ktx2` `1d925e24593f408ac885307c6d4d993e49d30345071305f3de4d9a50955e20d4`
   - `tops.ktx2` `c1d0320b5b1eafc800019147133b907c969880bac52084bf5815500cfbb43f4e`
 - **Storage.** A normal file in git (`.gitattributes` in this folder marks `*.ktx2` as binary).
 - **Used by.** `crates/aetherfall/src/home/art/weather/sea.rs` and `assets/shaders/home_cloud_sea.wesl`.

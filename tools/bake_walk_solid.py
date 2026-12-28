@@ -214,7 +214,12 @@ def touching(faces, box):
 
 
 def part_faces(city, part, obstacles, box):
-    doc, data = glb_chunks(read_detail(city, part), part["id"])
+    yield from solid_faces(read_detail(city, part), part, obstacles, box)
+
+
+def solid_faces(raw, part, obstacles, box):
+    """The solid triangles of the model `raw` in the place of `part`."""
+    doc, data = glb_chunks(raw, part["id"])
     for mesh, world in meshes(doc, part["translation"], obstacles):
         for primitive in mesh["primitives"]:
             require(primitive.get("mode", 4) == 4, "non-triangle primitive")
