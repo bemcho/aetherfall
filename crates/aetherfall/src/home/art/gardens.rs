@@ -370,6 +370,7 @@ fn add_planting(app: &mut App, playtest: bool) {
         } else {
             f32::INFINITY
         }))
+        .init_resource::<StartupGraphics>()
         .init_resource::<CloseLoad>()
         .init_resource::<GardenSpecies>()
         .init_resource::<FarGreen>()

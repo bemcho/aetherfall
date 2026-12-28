@@ -24,15 +24,16 @@ use bevy::{
         visibility::{NoAutoAabb, VisibilityRange},
     },
     ecs::bundle::NoBundleEffect,
-    gltf::GltfAssetLabel,
+    gltf::{GltfAssetLabel, GltfLoaderSettings},
     light::TransmittedShadowReceiver,
     math::{FloatOrd, Vec3A},
+    mesh::{AttributeQuantization, MeshAttributeCompressionFlags, MeshCompressionArgs},
     platform::collections::HashMap,
     prelude::*,
 };
 
 use super::{
-    GardenChoice,
+    GardenChoice, StartupGraphics,
     casting::ThrowsNoShadow,
     changing::{ChangesInTime, Part, change_in_time},
     far::FarGreen,
@@ -411,14 +412,19 @@ impl MeshRequests<'_> {
                 continue;
             }
             for name in release.species.keys() {
-                self.mesh(tier, name);
+                self.mesh(tier, name, None);
             }
         }
     }
 
     /// Asks for the mesh of one species in one tier, if it has that tier, and sets its wind and
     /// the light through its leaves.
-    pub(super) fn mesh(&mut self, tier: Tier, name: &str) {
+    pub(super) fn mesh(
+        &mut self,
+        tier: Tier,
+        name: &str,
+        compression: Option<MeshCompressionArgs>,
+    ) {
         let Some(bounds) = self.release.bounds_of(name, tier) else {
             return;
         };
@@ -429,7 +435,29 @@ impl MeshRequests<'_> {
             .entry((tier, name.to_owned()))
             .or_insert_with(|| {
                 let clock = self.clock.clone();
-                species_meshes(tier, name, wind, clock, self.server, self.materials)
+                let path = GltfAssetLabel::Primitive {
+                    mesh: 0,
+                    primitive: 0,
+                }
+                .from_asset(species_asset(tier, name));
+                let mesh = match compression {
+                    Some(args) => self
+                        .server
+                        .load_builder()
+                        .with_settings(move |settings: &mut GltfLoaderSettings| {
+                            settings.mesh_compression = Some(args.clone());
+                        })
+                        .load(path),
+                    None => self.server.load(path),
+                };
+                SpeciesMeshes {
+                    mesh,
+                    surface: None,
+                    material: self.materials.add(species_material(name, wind, clock)),
+                    leaf_light: 0.0,
+                    full_glow: LinearRgba::BLACK,
+                    adopted: false,
+                }
             });
         meshes.leaf_light = self.choice.leaf_light(self.release, name);
         if let Some(mut material) = self.materials.get_mut(&meshes.material) {
@@ -450,29 +478,16 @@ fn species_material(species: &str, wind: WindUniform, clock: Handle<Image>) -> G
     }
 }
 
-fn species_meshes(
-    tier: Tier,
-    species: &str,
-    wind: WindUniform,
-    clock: Handle<Image>,
-    server: &AssetServer,
-    materials: &mut Assets<GardenMaterial>,
-) -> SpeciesMeshes {
-    let file = species_asset(tier, species);
-    SpeciesMeshes {
-        mesh: server.load(
-            GltfAssetLabel::Primitive {
-                mesh: 0,
-                primitive: 0,
-            }
-            .from_asset(file),
-        ),
-        surface: None,
-        material: materials.add(species_material(species, wind, clock)),
-        leaf_light: 0.0,
-        full_glow: LinearRgba::BLACK,
-        adopted: false,
-    }
+/// R13's close tier alone has over 15 million vertices. Keep positions,
+/// texture coordinates and wind weights exact. Colors can exceed 1, so the
+/// normalized colors in Bevy's regular compression would clip highlights.
+pub(super) fn close_compression(graphics: StartupGraphics) -> Option<MeshCompressionArgs> {
+    (graphics <= StartupGraphics::Compact).then_some(MeshCompressionArgs {
+        compress_indices: true,
+        quantize_attributes: (&[(Mesh::ATTRIBUTE_COLOR.id, AttributeQuantization::Float16)]).into(),
+        compress_attributes: MeshAttributeCompressionFlags::COMPRESS_NORMAL
+            | MeshAttributeCompressionFlags::COMPRESS_TANGENT,
+    })
 }
 
 /// A species file as the gardens' asset source names it.
