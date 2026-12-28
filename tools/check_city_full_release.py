@@ -207,7 +207,7 @@ SIZE_LIMITS = MappingProxyType({".glb": 128 * MIB, ".png": MAP_LIMIT, ".ktx2": M
 OTHER_LIMIT = 2 * MIB
 ISLAND = "modules/detail/island.glb"
 # The near island with borders, seams and ponds, in the form with roofs. R13's also holds the closed
-# rocks, earth and edge stones of both garden courts: 227 MiB, R12's was 139.
+# rocks, earth and edge stones of both garden courts: 227 MiB, R12's was 139. R14's is 255.6 MiB.
 ISLAND_LIMIT = 256 * MIB
 STEPS_LIMIT = 144 * MIB  # The near steps of the great stair, each stone a shape of its own.
 R8_MAP_LIMIT = 24 * MIB

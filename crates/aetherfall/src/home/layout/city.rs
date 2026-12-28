@@ -139,8 +139,8 @@ pub(super) mod paired {
         table_error,
     };
 
-    /// The floor of release 2c4e6706's R13 and R14: the main stair of the RC-09 refit, the mended gardens'
-    /// own cells, and a table of its own.
+    /// The floor of release 2c4e6706's R13 and R14, which share it and their table: the main stair of
+    /// the RC-09 refit and the mended gardens' own cells.
     pub(super) const RC09_FLOOR: FloorProfile = FloorProfile {
         street_cells: 227_797,
         stair_top_cm: 3_495,
