@@ -34,6 +34,11 @@ const MONO_SIGN_WIDTH: f32 = 0.6;
 pub(super) const FULL_ROW_PX: f32 = row_px(ButtonRoom::Full);
 pub(super) const SLIM_ROW_PX: f32 = row_px(ButtonRoom::Slim);
 
+/// A button that stands after the three, in their row. It takes their height, and the clock panel
+/// counts its room.
+#[derive(Component, Default)]
+pub(super) struct BesideTheTimeButtons;
+
 impl From<ClockButtons> for ButtonRoom {
     fn from(buttons: ClockButtons) -> Self {
         match buttons {
@@ -226,6 +231,7 @@ fn draw_time_signs(game: Res<HomeGame>, buttons: LitButtons<TimeButton>, mut sig
 fn fit_time_buttons(
     panels: Query<&ClockButtons>,
     buttons: Query<(Entity, &TimeButton)>,
+    beside: Query<Entity, With<BesideTheTimeButtons>>,
     mut nodes: TimeButtonNodes,
 ) {
     let Ok(&room) = panels.single() else {
@@ -233,6 +239,9 @@ fn fit_time_buttons(
     };
     for (entity, &button) in &buttons {
         nodes.fit(entity, button, room.into());
+    }
+    for entity in &beside {
+        nodes.fit_beside(entity, room.into());
     }
 }
 
@@ -866,7 +875,8 @@ mod tests {
         for (size, scale, room) in [
             (SCREEN, 1., ClockButtons::Full),
             (full_hd, 1., ClockButtons::Full),
-            (UVec2::new(1152, 864), 1., ClockButtons::Slim),
+            (UVec2::new(1240, 864), 1., ClockButtons::Slim),
+            (UVec2::new(1152, 864), 1., ClockButtons::Compact),
             (UVec2::new(720, 400), 1., ClockButtons::Compact),
             (SCREEN, 2., ClockButtons::Compact),
             (full_hd, 2., ClockButtons::Compact),

@@ -17,6 +17,7 @@ use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollPixelsPerLine},
     prelude::*,
     tasks::{Task, block_on, poll_once},
+    text::LineHeight,
     ui_widgets::Activate,
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
@@ -30,10 +31,11 @@ use super::{
     city_ready,
     driver::{HomeGame, HomeLook},
     hud::{ClockButtonRow, HomeHud, HomeNotice, show_in_notice},
-    time_buttons::ClockHolds,
+    time_buttons::{BesideTheTimeButtons, ClockHolds},
 };
 use crate::{
     AppState,
+    time_buttons::BUTTON_PX,
     ui_theme::{UiFont, UiTheme},
     widgets,
 };
@@ -146,8 +148,14 @@ pub(super) fn add(app: &mut App) {
     rooms::add(app);
 }
 
+/// The key that does what the Walk button does. No action of the key table has it.
+pub(super) const WALK_KEY: KeyCode = KeyCode::KeyG;
+/// The word's line, which also fits the low button of a low window.
+const WORD_LINE_PX: f32 = 16.;
+
 #[derive(Component)]
-struct WalkButton;
+#[require(BesideTheTimeButtons)]
+pub(super) struct WalkButton;
 
 fn add_button(
     mut commands: Commands,
@@ -155,11 +163,21 @@ fn add_button(
     theme: Res<UiTheme>,
 ) {
     for row in &rows {
+        let word = (
+            widgets::label(
+                &theme,
+                "Walk",
+                UiTheme::HUD_SMALL_PX,
+                UiFont::BodyMedium,
+                UiTheme::PRIMARY_TEXT,
+            ),
+            LineHeight::Px(WORD_LINE_PX),
+        );
         commands
             .spawn((
                 ChildOf(row),
                 HomeHud,
-                widgets::secondary_button(&theme, "Walk", WalkButton),
+                widgets::icon_button(WalkButton, BUTTON_PX, word),
             ))
             .observe(|_: On<Activate>, mut trial: ResMut<Trial>| trial.toggle = true);
     }
@@ -242,7 +260,7 @@ fn choose_start(
 ) {
     let pressed = std::mem::take(&mut trial.toggle)
         || ((walk.is_some() || trial.mark.is_some() || access.world.keys)
-            && keys.just_pressed(KeyCode::KeyG));
+            && keys.just_pressed(WALK_KEY));
     let elsewhere = *access.mode != HomeMode::Live;
     if let Some(person) = walk {
         if pressed && access.may_leave() || person.leave || elsewhere {
