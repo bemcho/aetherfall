@@ -485,7 +485,7 @@ fn a_lengthened_stay_is_stood_anew_and_greets_no_more() {
     let party = &mut parties[0];
     party.trip.activity = Activity::Greet;
     let ended_s = party.trip.ends_s;
-    party.trip.stay_on(2.0);
+    party.trip.stay_on(2.0, town.benches.most_pieces);
     let pose = party.band.pose(town, &party.trip, 0, ended_s + 0.5);
     assert_eq!(pose.activity, Activity::Stand);
     let Gait::Stands { for_s, left_s } = pose.gait else {

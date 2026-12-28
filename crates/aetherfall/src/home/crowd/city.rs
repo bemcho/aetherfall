@@ -493,7 +493,6 @@ fn lanes(grid: &StreetGrid, origin: Cell, runs: &[Run], half_width_m: f32) -> Op
         nodes: corners.0,
         lanes,
         stops: Vec::new(),
-        benches: Vec::new(),
         halts_at_junctions: true,
         parties_keep_apart: false,
         strips: Vec::new(), // Grid heights replace the old raised strips.
