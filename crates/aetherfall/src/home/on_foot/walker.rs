@@ -181,7 +181,7 @@ impl Walker {
         self.walked_m += rules.scale.real(delta.length());
         // Against a wall or before an edge only the speed of what was covered is left, so that the
         // legs do not run on the spot.
-        // A push out of a wall gives no speed.
+        // A push out of a wall adds no speed.
         if landing.blocked {
             let covered = delta.xz() * rules.scale.real(1.) / counted(seconds);
             self.velocity_m_s = covered.clamp_length_max(self.velocity_m_s.length());
@@ -567,6 +567,15 @@ mod tests {
             walker.step(&floor, Vec2::NEG_Y * 0.03, &rules, 0.02);
         }
         assert!((walker.walked_m - stopped).abs() < 0.001);
+    }
+
+    #[test]
+    fn being_moved_along_a_wall_gives_no_speed_of_its_own() {
+        let mut walker = Walker::default();
+        let into_the_wall = Vec2::new(0.4, -1.);
+        walker.step(&yard(), into_the_wall, &WalkRules::in_metres(), 0.25);
+        assert!(walker.feet.x > 0.2, "{}", walker.feet);
+        assert_eq!(walker.velocity_m_s, Vec2::ZERO);
     }
 
     #[test]
