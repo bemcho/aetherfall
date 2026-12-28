@@ -840,6 +840,7 @@ mod tests {
             UVec2::new(1100, 700),
             UVec2::new(1152, 864),
             UVec2::new(1160, 864),
+            UVec2::new(1200, 864),
             SCREEN,
         ] {
             resize_view(&mut app, screen, size, 1.);
@@ -875,7 +876,8 @@ mod tests {
         for (size, scale, room) in [
             (SCREEN, 1., ClockButtons::Full),
             (full_hd, 1., ClockButtons::Full),
-            (UVec2::new(1240, 864), 1., ClockButtons::Slim),
+            (UVec2::new(1245, 864), 1., ClockButtons::Full),
+            (UVec2::new(1200, 864), 1., ClockButtons::Slim),
             (UVec2::new(1152, 864), 1., ClockButtons::Compact),
             (UVec2::new(720, 400), 1., ClockButtons::Compact),
             (SCREEN, 2., ClockButtons::Compact),
@@ -895,6 +897,12 @@ mod tests {
             ]
             .concat();
             let window = Rect::from_corners(Vec2::ZERO, size.as_vec2());
+            let walk = rects::<BesideTheTimeButtons>(&mut app)[0];
+            assert!(window.contains(walk.max), "{walk:?} at {size:?} x{scale}");
+            for other in &others {
+                let over = walk.intersect(*other);
+                assert!(over.is_empty(), "Walk at {size:?} x{scale} over {other:?}");
+            }
             for kind in TimeButton::ALL {
                 let button = entity_of(&mut app, kind);
                 let hit = rect_on_screen(&app, button);

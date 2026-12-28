@@ -32,7 +32,7 @@ use super::{
     city_ready,
     driver::{HomeGame, HomeLook},
     hud::{ClockButtonRow, HomeHud, HomeNotice, show_in_notice},
-    time_buttons::{BesideTheTimeButtons, ClockHolds},
+    time_buttons::{BesideTheTimeButtons, ClockHold, ClockHolds},
 };
 use crate::{
     AppState,
@@ -149,8 +149,8 @@ pub(super) fn add(app: &mut App) {
     rooms::add(app);
 }
 
-/// The key that does what the Walk button does. No action of the key table has it.
-pub(super) const WALK_KEY: KeyCode = KeyCode::KeyG;
+/// The key that does what the Walk button does. It is kept from the actions of the key table.
+pub(crate) const WALK_KEY: KeyCode = KeyCode::KeyG;
 /// The word's line, which also fits the low button of a low window.
 const WORD_LINE_PX: f32 = 16.;
 
@@ -213,6 +213,17 @@ impl Access<'_, '_> {
             && city_ready(self.city.as_ref().map(Res::clone))
             && self.holds.hold(&self.game).is_none()
     }
+
+    /// What a player reads who presses Walk while it is not `open`.
+    fn refusal(&self) -> &'static str {
+        if !city_ready(self.city.as_ref().map(Res::clone)) {
+            "The city is still loading."
+        } else if self.holds.hold(&self.game) == Some(ClockHold::ClosedMonth) {
+            "This Month is over. Start a new one to walk."
+        } else {
+            CLOSE_FIRST
+        }
+    }
 }
 
 #[derive(SystemParam)]
@@ -237,6 +248,7 @@ impl Looking<'_> {
 
 const KEYS_WHILE_WALKING: &str =
     "W A S D walk · Shift run · mouse turn · right button look around · wheel closer · G leave";
+const CLOSE_FIRST: &str = "Close the open card or window first, then walk.";
 const POINT_AT_PAVING: &str = "Click clear paving by the Weigh House. Right click to cancel.";
 
 type CityView<'w, 's> = Query<
@@ -272,6 +284,9 @@ fn choose_start(
         return;
     }
     let toggle = pressed && access.open();
+    if pressed && !toggle && !elsewhere {
+        show_in_notice(&mut notices, access.refusal());
+    }
     if trial.mark.is_some() {
         if toggle || access.mouse.just_pressed(MouseButton::Right) || elsewhere {
             trial.disarm(&mut commands);
