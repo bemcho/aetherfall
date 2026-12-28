@@ -81,6 +81,46 @@ pub(crate) struct OnFoot {
     pub(crate) leave: bool,
 }
 
+impl OnFoot {
+    /// Where the player's feet are, in city units.
+    pub(super) fn feet(&self) -> Vec3 {
+        self.walker.feet
+    }
+
+    /// Which way the player goes and how fast, level on (x, z), in real metres a second.
+    pub(super) fn goes_m_s(&self) -> Vec2 {
+        if self.moving {
+            self.walker.velocity_m_s
+        } else {
+            Vec2::ZERO
+        }
+    }
+
+    /// Somebody at `feet` who goes `goes_m_s`, for tests of what the city does about them.
+    #[cfg(test)]
+    pub(super) fn at(feet: Vec3, goes_m_s: Vec2) -> Self {
+        Self {
+            walker: Walker {
+                feet,
+                velocity_m_s: goes_m_s,
+                ..default()
+            },
+            rules: WalkRules::trial(),
+            saved: SavedView {
+                orbit: OrbitCamera::default().0,
+                transform: Transform::IDENTITY,
+                grab_cursor: false,
+            },
+            figure: Entity::PLACEHOLDER,
+            eye: eye::Eye::default(),
+            steering: Steering::default(),
+            active: false,
+            moving: goes_m_s != Vec2::ZERO,
+            leave: false,
+        }
+    }
+}
+
 pub(crate) fn walking(walk: Option<Res<OnFoot>>) -> bool {
     walk.is_some()
 }
@@ -90,7 +130,7 @@ pub(super) fn city_input(trial: Option<Res<Trial>>, walk: Option<Res<OnFoot>>) -
 }
 
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum OnFootSystems {
+pub(super) enum OnFootSystems {
     Read,
     Step,
     Pose,
