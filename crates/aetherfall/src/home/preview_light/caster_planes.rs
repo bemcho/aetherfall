@@ -76,13 +76,66 @@ type ShadowMaps = (
     &'static mut CascadesFrusta,
 );
 
+type Planes = [HalfSpace; TESTED_PLANES.len()];
+
+/// A failed outline is also a result: leave Bevy's planes alone for this slice.
+struct Outline {
+    sun: GlobalTransform,
+    slice: Slice,
+    planes: Option<Planes>,
+}
+
+/// Each camera owns one set of beams and at most one outline per cascade.
+struct CachedSight {
+    view: View,
+    sight: Sight,
+    outlines: Vec<Option<Outline>>,
+}
+
+impl CachedSight {
+    fn new(view: View, ground: &Ground) -> Self {
+        Self {
+            view,
+            sight: Sight::of(&view, ground),
+            outlines: Vec::new(),
+        }
+    }
+
+    fn update(&mut self, view: View, ground: &Ground, maps: usize) {
+        if self.view != view {
+            self.view = view;
+            self.sight = Sight::of(&view, ground);
+            self.outlines.clear();
+        }
+        self.outlines.resize_with(maps, || None);
+    }
+
+    fn planes(&mut self, index: usize, slice: Slice, sun: &GlobalTransform) -> Option<Planes> {
+        let cached = &mut self.outlines[index];
+        if let Some(outline) = cached
+            && outline.sun == *sun
+            && outline.slice == slice
+        {
+            return outline.planes;
+        }
+        let planes = caster_planes(&self.sight, slice, sun);
+        *cached = Some(Outline {
+            sun: *sun,
+            slice,
+            planes,
+        });
+        planes
+    }
+}
+
 /// Bevy lays the planes of a sun with shadows anew each frame, so these start from Bevy's each time.
 fn leave_out_what_shades_nothing_in_the_picture(
     cover: Res<CoverMap>,
     far_maps: Option<Res<FarMaps>>,
     cameras: Query<(&GlobalTransform, &Projection), With<Camera3d>>,
     mut suns: Query<ShadowMaps, With<PreviewSun>>,
-    mut sights: Local<EntityHashMap<(View, Sight)>>,
+    mut sights: Local<EntityHashMap<CachedSight>>,
+    mut texels_m: Local<Vec<f32>>,
 ) {
     if cover.is_changed() {
         sights.clear();
@@ -104,22 +157,19 @@ fn leave_out_what_shades_nothing_in_the_picture(
             let Some(ground) = cover.ground_seen_from(camera.translation()) else {
                 continue;
             };
-            // Only the ends of the beams are independent of the light and its cascades.
             let current = View::new(camera, projection, reach_m);
-            let (last, sight) = sights
+            let sight = sights
                 .entry(*view)
-                .or_insert_with(|| (current, Sight::of(&current, ground)));
-            if *last != current {
-                *last = current;
-                *sight = Sight::of(&current, ground);
-            }
-            let texels_m: Vec<f32> = cascades.iter().map(|cascade| cascade.texel_size).collect();
+                .or_insert_with(|| CachedSight::new(current, ground));
+            sight.update(current, ground, maps.len());
+            texels_m.clear();
+            texels_m.extend(cascades.iter().map(|cascade| cascade.texel_size));
             for (index, (map, slice)) in maps.iter_mut().zip(slices(config, &texels_m)).enumerate()
             {
                 if far_maps.as_ref().is_some_and(|far| far.keeps(index)) {
                     continue;
                 }
-                if let Some(planes) = caster_planes(sight, slice, placed) {
+                if let Some(planes) = sight.planes(index, slice, placed) {
                     put_in(map, planes);
                 }
             }
@@ -127,7 +177,7 @@ fn leave_out_what_shades_nothing_in_the_picture(
     }
 }
 
-fn put_in(map: &mut Frustum, planes: [HalfSpace; TESTED_PLANES.len()]) {
+fn put_in(map: &mut Frustum, planes: Planes) {
     for (index, plane) in TESTED_PLANES.into_iter().zip(planes) {
         map.half_spaces[index] = plane;
     }
@@ -135,15 +185,18 @@ fn put_in(map: &mut Frustum, planes: [HalfSpace; TESTED_PLANES.len()]) {
 
 /// The part of the view, by its distance from the eye, for which the shader reads one map, and how
 /// far aside of a place it may read there.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Slice {
     pub(super) near_m: f32,
     pub(super) far_m: f32,
     pub(super) margin_m: f32,
 }
 
-pub(super) fn slices(config: &CascadeShadowConfig, texels_m: &[f32]) -> Vec<Slice> {
-    let first_read_m = |map: usize| {
+pub(super) fn slices<'a>(
+    config: &'a CascadeShadowConfig,
+    texels_m: &'a [f32],
+) -> impl Iterator<Item = Slice> + 'a {
+    let first_read_m = move |map: usize| {
         map.checked_sub(1).map_or(0.0, |before| {
             (1.0 - config.overlap_proportion) * config.bounds[before]
         })
@@ -153,7 +206,7 @@ pub(super) fn slices(config: &CascadeShadowConfig, texels_m: &[f32]) -> Vec<Slic
         .iter()
         .zip(texels_m)
         .enumerate()
-        .map(|(map, (&far_m, &texel_m))| {
+        .map(move |(map, (&far_m, &texel_m))| {
             // A wide edge in the map before is filtered in this one.
             let taken_over = map.checked_sub(1).filter(|&before| {
                 widest_edge_m(config, texels_m, before)
@@ -166,7 +219,6 @@ pub(super) fn slices(config: &CascadeShadowConfig, texels_m: &[f32]) -> Vec<Slic
                 margin_m: MARGIN_M + MARGIN_TEXELS * texel_m + farthest_look_m,
             }
         })
-        .collect()
 }
 
 /// No soft edge the shader draws in this map is wider; 0 under a sun without them.
@@ -369,11 +421,7 @@ impl Beam {
 }
 
 /// The planes round whatever can shade what is seen in the slice; none where they cannot be drawn.
-fn caster_planes(
-    sight: &Sight,
-    slice: Slice,
-    sun: &GlobalTransform,
-) -> Option<[HalfSpace; TESTED_PLANES.len()]> {
+fn caster_planes(sight: &Sight, slice: Slice, sun: &GlobalTransform) -> Option<Planes> {
     let [right, up] = [sun.right(), sun.up()].map(|axis| Vec3A::from(*axis));
     let seen: Vec<Vec2> = sight
         .corners_in(slice)
@@ -817,7 +865,6 @@ pub(super) mod tests {
         let coarse = [10.0; 4];
         let starts = |texels_m: &[f32]| -> Vec<f32> {
             slices(&config, texels_m)
-                .iter()
                 .map(|slice| slice.near_m)
                 .collect()
         };
@@ -835,7 +882,7 @@ pub(super) mod tests {
     #[test]
     fn golden_lights_maps_have_no_soft_edge() {
         let texels_m = [0.5, 1.5];
-        for (slice, texel_m) in slices(&city_cascades(), &texels_m).iter().zip(texels_m) {
+        for (slice, texel_m) in slices(&city_cascades(), &texels_m).zip(texels_m) {
             assert_eq!(slice.margin_m, MARGIN_M + MARGIN_TEXELS * texel_m);
         }
     }
@@ -892,6 +939,46 @@ pub(super) mod tests {
         scene.app.insert_resource(CoverMap::given_up());
         scene.look(eye, lens(USUAL));
         assert!(!scene.maps_with(missing).is_empty());
+    }
+
+    #[test]
+    fn a_still_views_cached_planes_follow_each_sun_slice_and_lens() {
+        let city = level_island();
+        let eye = GlobalTransform::from(eye_on_the_middle());
+        let ground = city.ground_seen_from(eye.translation()).unwrap();
+        let view = View::new(&eye, &lens(USUAL), 500.0);
+        let mut cached = CachedSight::new(view, ground);
+        cached.update(view, ground, 2);
+        let sun = GlobalTransform::from(todays_sun());
+        let mut turned = todays_sun();
+        turned.rotate_y(0.7);
+        let turned = GlobalTransform::from(turned);
+        let slice = Slice {
+            near_m: 0.0,
+            far_m: 180.0,
+            margin_m: 2.0,
+        };
+        let wider = Slice {
+            margin_m: 3.0,
+            ..slice
+        };
+        let first = cached.planes(0, slice, &sun);
+        assert!(first.is_some());
+        assert_eq!(cached.planes(0, slice, &sun), first);
+        let changed = cached.planes(0, wider, &sun);
+        assert_ne!(changed, first);
+        assert_eq!(changed, caster_planes(&cached.sight, wider, &sun));
+        let other_light = cached.planes(0, wider, &turned);
+        assert_ne!(other_light, changed);
+        assert_eq!(other_light, caster_planes(&cached.sight, wider, &turned));
+        assert_eq!(cached.planes(1, slice, &sun), first);
+
+        let wide = View::new(&eye, &lens(VERY_WIDE), 500.0);
+        cached.update(wide, ground, 1);
+        assert_eq!(cached.outlines.len(), 1);
+        assert!(cached.outlines[0].is_none());
+        let expected = caster_planes(&Sight::of(&wide, ground), wider, &turned);
+        assert_eq!(cached.planes(0, wider, &turned), expected);
     }
 
     #[test]

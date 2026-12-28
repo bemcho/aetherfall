@@ -20,7 +20,7 @@ use super::{
     GardenState, ReleaseCheck,
     layout::{GardenRelease, PerTier, Plant, SpeciesBounds},
     plant_the_gardens,
-    planting::{GardenRoot, GardenSpecies, Ranging, chunk_plans_of, spawn_chunk},
+    planting::{GardenRoot, GardenSpecies, Ranging, for_each_chunk, spawn_chunk},
     tiers::ViewLines,
 };
 use crate::{
@@ -39,7 +39,7 @@ use crate::{
 pub(in crate::home) struct InHouse(pub(in crate::home) Vec3);
 
 /// On the gardens' root: the places of the houses whose plants were set under it, or refused.
-#[derive(Component, Clone, Default, PartialEq)]
+#[derive(Component)]
 struct HousesSeen(Vec<Vec3>);
 
 pub(super) fn add(app: &mut App) {
@@ -83,14 +83,14 @@ fn plant_the_houses(
     ) else {
         return;
     };
-    let seen = seen.cloned().unwrap_or_default();
-    let now = HousesSeen(houses.iter().map(|house| house.0).collect());
-    if now == seen {
+    let seen = seen.map_or(&[][..], |seen| seen.0.as_slice());
+    if houses.iter().map(|house| house.0).eq(seen.iter().copied()) {
         return;
     }
+    let now = HousesSeen(houses.iter().map(|house| house.0).collect());
     let ranging = Ranging::new(release, garden.choice, *gardens.lines, &garden.close);
-    let meshes = gardens.species.for_planting();
-    for plot in now.0.iter().filter(|plot| !seen.0.contains(plot)) {
+    let meshes = std::cell::LazyCell::new(|| gardens.species.for_planting());
+    for plot in now.0.iter().filter(|plot| !seen.contains(plot)) {
         let plants = match plants_at(plot - city.translation, &list.0, release) {
             Ok(plants) => plants,
             Err(MissingSpecies(names)) => {
@@ -101,10 +101,10 @@ fn plant_the_houses(
                 continue;
             }
         };
-        for chunk in chunk_plans_of(&plants, release, ranging) {
+        for_each_chunk(&plants, release, ranging, |chunk| {
             let chunk = spawn_chunk(&mut commands, root, chunk, &meshes);
             commands.entity(chunk).insert(InHouse(*plot));
-        }
+        });
     }
     commands.entity(root).insert(now);
 }
@@ -247,7 +247,17 @@ mod tests {
 
         let house = stand_a_house(&mut app, PLOT);
         assert_eq!(planted_in_houses(&mut app), BOTH_FORMS);
+        let last_plan = |app: &mut App| {
+            let world = app.world_mut();
+            world
+                .query::<Ref<HousesSeen>>()
+                .single(world)
+                .unwrap()
+                .last_changed()
+        };
+        let written = last_plan(&mut app);
         app.update();
+        assert_eq!(last_plan(&mut app), written);
         assert_eq!(planted_in_houses(&mut app), BOTH_FORMS, "planted once");
 
         app.world_mut().entity_mut(house).despawn();

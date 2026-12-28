@@ -90,22 +90,10 @@ const LEAST_SEEN_SHARE: f32 = 1.0 / 90.0;
 
 /// Whether each party of the street life shows, by its number. Empty until the first are chosen.
 #[derive(Resource, Default)]
-struct ShownParties(Vec<bool>);
-
-impl ShownParties {
-    /// Shows the parties that are `due` and hides the others. One that is `seen` stays as it is, so
-    /// that nobody appears or vanishes before the eye. Before the first choice nobody is seen.
-    fn choose(&mut self, due: Vec<bool>, seen: &[bool]) {
-        if self.0.is_empty() {
-            self.0 = due;
-            return;
-        }
-        for ((shows, due), &is_seen) in self.0.iter_mut().zip(due).zip(seen) {
-            if !is_seen {
-                *shows = due;
-            }
-        }
-    }
+struct ShownParties {
+    shown: Vec<bool>,
+    /// Scratch for switches delayed until everybody in a party leaves the picture.
+    seen: Vec<bool>,
 }
 
 /// The meshes the walkers share, and one cloak for each of `table.ron`'s `faction_colours`.
@@ -312,8 +300,23 @@ fn choose_shown_parties(
         game.sim.phase(),
         tick_of_day(game.sim.tick()),
     );
-    let due: Vec<bool> = streets.parties_among(people).collect();
-    let mut seen = vec![false; due.len()];
+    // On the first picture nobody has been seen. Once all parties have their
+    // requested visibility, no camera motion can change the decision.
+    if parties.shown.is_empty() {
+        parties.shown.extend(streets.parties_among(people));
+        return;
+    }
+    if parties
+        .shown
+        .iter()
+        .copied()
+        .eq(streets.parties_among(people))
+    {
+        return;
+    }
+    let ShownParties { shown, seen } = &mut *parties;
+    seen.clear();
+    seen.resize(shown.len(), false);
     if let Ok((camera, eye)) = cameras.single() {
         let picture = picture_of(camera, eye);
         for (walker, transform) in &walkers {
@@ -324,7 +327,13 @@ fn choose_shown_parties(
             }
         }
     }
-    parties.choose(due, &seen);
+    // Keep checking delayed switches even on a held tick. A party must only
+    // appear or vanish when every one of its members is out of sight.
+    for (index, due) in streets.parties_among(people).enumerate() {
+        if !seen[index] {
+            shown[index] = due;
+        }
+    }
 }
 
 /// How much of the picture's height somebody `height_m` tall takes with their feet at `feet`.
@@ -359,7 +368,9 @@ fn place_street_walkers(
             .step_height_m(moment.at)
             .map_or(altitude, |height_m| table.root_height_m() + height_m);
         let is_out = moment.state.activity != Activity::Inside;
-        visibility.set_if_neq(shown_if(is_out && parties.0[streets.party_of(walker.id)]));
+        visibility.set_if_neq(shown_if(
+            is_out && parties.shown[streets.party_of(walker.id)],
+        ));
         let stood = stood_at(*transform, moment.at, altitude).with_rotation(facing(moment.facing));
         transform.set_if_neq(stood);
     }

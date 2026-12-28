@@ -281,7 +281,7 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
   only the desktop storage-buffer path (`DESKTOP_DEVICE`); the WebGL path is unvalidated.
 - **Where:** `bevy_pbr-0.20.1/src/light_probe.wesl:213` (under
   `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/`); our side
-  `crates/aetherfall/src/home/art/water.rs:626-633` (`DESKTOP_DEVICE` and its comment).
+  `crates/aetherfall/src/home/art/water.rs` (`DESKTOP_DEVICE` and its comment).
 - **Found:** 21/12/2026, integration gate `b1fe67c578e64ad79f16738a10a78407` (after the
   city-flow-harden-shader-test review).
 - **Suggested fix:** Nothing to fix in the game today: it targets desktop only. Revisit when
@@ -337,46 +337,6 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 - **Suggested fix:** Drop the cure when Bevy's loader awaits its images instead of blocking, or its
   scope runs only its own tasks. Walk `tools/walk_few_threads.sh` must pass without the cure first.
 - **Owner:** Agent 4.
-
-## City flow water: `FrameReadings` field `flow` is bound as `water` (city-flow-harden NIT-1)
-
-- **What:** The destructuring binds the field `flow` as `water`, and the name `flow` is then
-  reused for the `FlowProgress`. One name carries two meanings in one function.
-- **Where:** `crates/aetherfall/src/home/art/city.rs:873-878` (the `FrameReadings`
-  destructuring, `flow: water`) and `:913` (`let flow = city.flow_progress(&water)`).
-- **Found:** 21/12/2026, city-flow-harden review (`reports/city-flow-harden-review1.md`, NIT-1).
-- **Suggested fix:** Give each name one meaning: bind the field as `flow_readings` (or rename
-  the field) and call the progress `flow_progress`.
-- **Owner:** Agent 2.
-
-## City flow water: a `sheets_bound` that ignored the material would stay green (city-flow-harden NIT-2)
-
-- **What:** The bound test cannot tell "bound" from "has meshes". The material swap takes
-  one 100 ms frame, which is under the 0.4 s settle, so a `sheets_bound` that ignored the
-  material would still pass.
-- **Where:** `crates/aetherfall/src/home/art/city/tests.rs:1128`
-  (`a_release_with_water_is_shown_only_once_its_flow_is_bound_and_its_shaders_are_quiet`,
-  sheets spawned by `spawn_flow_sheets` at `:1108`) with
-  `crates/aetherfall/src/home/art/water.rs:166` (`sheets_bound`; `progress` at `:142`).
-- **Found:** 21/12/2026, city-flow-harden review (NIT-2).
-- **Suggested fix:** Add a direct `FlowReadings::progress` test: a sheet with
-  `StandardMaterial` gives `Loading`, a sheet with `FlowMaterial` gives `Bound`.
-- **Owner:** Agent 2.
-
-## City flow water: shader-test comment nits, `MULTISAMPLED` and the WebGL revisit (shader-test NIT-1, NIT-2)
-
-- **What:** Two comment gaps in `shader_check`. (1) `MULTISAMPLED` in `PLAIN_VIEW` cannot
-  make any test fail on this shader path; it is there to mirror the live pipeline, and the
-  doc comment should say so. (2) The comment on `DESKTOP_DEVICE` says the WebGL path is
-  unvalidated because of Bevy's bug but gives no condition for revisiting it.
-- **Where:** `crates/aetherfall/src/home/art/water.rs:638-645` (`PLAIN_VIEW`, with
-  `MULTISAMPLED` at `:644`) and `:626-633` (the Bevy-bug comment by `DESKTOP_DEVICE`).
-- **Found:** 21/12/2026, city-flow-harden-shader-test review
-  (`reports/city-flow-harden-shader-test-review1.md`, NIT-1 and NIT-2).
-- **Suggested fix:** Add "`MULTISAMPLED` is here to mirror the live pipeline, not to catch a
-  fault" to the `PLAIN_VIEW` doc, and "revisit when Bevy fixes `light_probe.wesl:213`
-  (see the Bevy 0.20.1 entry in `todo-issues.md`)" to the `DESKTOP_DEVICE` comment.
-- **Owner:** Agent 2.
 
 ## RC-11 routes: 18 bindings (10 distinct keys) and 11 walks still need floor data or geometry
 
@@ -1436,13 +1396,6 @@ meets none of these cases.
 - **Where:** `check_renderer` in `crates/aetherfall/src/scene/cover.rs`.
 - **Found:** 22/12/2026, task `city-r8-pin` (read only).
 - **Suggested fix:** Subtract the stranded pipelines there too.
-
-## `darkness(&HomeGame)` is written twice
-
-- **What and how it shows:** The same function stands in the metals and in the hall windows.
-- **Where:** `crates/aetherfall/src/home/art/metal.rs` and `hall_lights.rs` beside it.
-- **Found:** 22/12/2026, task `city-r8-pin`.
-- **Suggested fix:** One function in `crates/aetherfall/src/home/light.rs`.
 
 ## No walk pictures the hall windows by day, dusk and night
 

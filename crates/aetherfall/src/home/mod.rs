@@ -1,6 +1,7 @@
 //! Home entry and the Rock City preview.
 
 mod art {
+    mod active_eyes;
     mod arcade_bays;
     #[cfg_attr(
         not(test),

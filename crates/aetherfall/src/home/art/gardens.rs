@@ -122,6 +122,7 @@ use self::{
     warming::{PipelineSample, Warmth},
     wind::{BREEZE, GardenMaterial, GardenShader, Plants, SHADER_PATH, WindClock, add_wind_clock},
 };
+use super::active_eyes::ActiveEyes;
 use crate::{
     AppState,
     home::{
@@ -950,29 +951,6 @@ fn note_whether_the_plants_sway(
     mut wind: ResMut<WindClock>,
 ) {
     wind.sways = row.0.breeze() > 0.0 && gardens.iter().any(|shown| shown.get());
-}
-
-/// Each system keeps its own last sample, including when there was no active camera.
-#[derive(SystemParam)]
-struct ActiveEyes<'w, 's> {
-    cameras: Query<'w, 's, (&'static Camera, &'static GlobalTransform), With<Camera3d>>,
-    current: Local<'s, Vec<Vec3>>,
-    previous: Local<'s, Vec<Vec3>>,
-}
-
-impl ActiveEyes<'_, '_> {
-    /// Reuse both buffers. Compare exact positions so even a small camera step counts.
-    fn sample(&mut self) -> (&[Vec3], &[Vec3]) {
-        std::mem::swap(&mut *self.current, &mut *self.previous);
-        self.current.clear();
-        self.current.extend(
-            self.cameras
-                .iter()
-                .filter(|(camera, _)| camera.is_active)
-                .map(|(_, transform)| transform.translation()),
-        );
-        (&self.current, &self.previous)
-    }
 }
 
 /// Hides each chunk that no active camera is within reach of.

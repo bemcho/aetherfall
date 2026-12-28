@@ -1114,6 +1114,22 @@ fn a_city_that_fails_at_twenty_pictures_a_second_names_the_limit_itself() {
 }
 
 #[test]
+fn a_shown_city_preserves_its_change_tick_until_a_part_is_lost() {
+    let scratch = Scratch::new("city-quiet");
+    let mut app = shown_city(&scratch);
+    let written = |app: &App| app.world().resource_ref::<NewCity>().last_changed();
+    let settled = written(&app);
+    for _ in 0..3 {
+        app.update();
+        assert_eq!(written(&app), settled);
+    }
+    card_with(&mut app, 0..PARTS.len() - 1);
+    app.update();
+    assert_ne!(written(&app), settled);
+    assert!(matches!(city(&app).phase, Phase::Failed));
+}
+
+#[test]
 fn a_shown_city_has_forgotten_how_long_it_was_waited_for() {
     let scratch = Scratch::new("city-wait-forgotten");
 

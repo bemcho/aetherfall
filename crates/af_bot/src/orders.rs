@@ -2,7 +2,9 @@
 
 use af_sim::{
     Action, CELL_LEN, Cell, Dest, IslandId, Layer, Len, Order, Pos2, Sim, Squad, SquadId,
-    data::UnitDef, grid::Grid, isqrt, metres,
+    data::UnitDef,
+    grid::{Grid, nearest_walkable},
+    isqrt, metres,
 };
 
 use crate::{rules::BotRules, search::search_points};
@@ -118,16 +120,27 @@ impl Orders {
     /// One action for each wish, without the squads `accepts` refuses it for, and how many
     /// those were.
     pub(crate) fn into_accepted(self, accepts: impl Fn(&Action) -> bool) -> (Vec<Action>, u32) {
-        let mut actions = Vec::new();
+        let mut actions = Vec::with_capacity(self.groups.len());
         let mut left_out = 0;
-        for (wish, mut squads) in self.groups {
-            if !accepts(&wish.action(squads.clone())) {
-                let asked = squads.len();
-                squads.retain(|&squad| accepts(&wish.action(vec![squad])));
-                left_out += asked - squads.len();
+        for (wish, squads) in self.groups {
+            let mut action = wish.action(squads);
+            if accepts(&action) {
+                actions.push(action);
+                continue;
             }
+            let squads = match &mut action {
+                Action::Move { squads, .. } | Action::Stop { squads } => squads,
+                _ => unreachable!("a wish only moves or stops squads"),
+            };
+            if squads.len() == 1 {
+                left_out += 1;
+                continue;
+            }
+            let asked = squads.len();
+            squads.retain(|&squad| accepts(&wish.action(vec![squad])));
+            left_out += asked - squads.len();
             if !squads.is_empty() {
-                actions.push(wish.action(squads));
+                actions.push(action);
             }
         }
         (actions, u32::try_from(left_out).unwrap_or(u32::MAX))
@@ -243,17 +256,10 @@ fn on_the_deck(grid: &Grid, pos: Pos2) -> Pos2 {
 /// the opponent where unseen ones stand.
 fn walkable_near(grid: &Grid, pos: Pos2) -> Cell {
     let pos = on_the_deck(grid, pos);
-    let under = grid
-        .cell_at(pos)
-        .expect("a position on the deck has a cell");
-    if grid.walkable(under) {
-        return under;
-    }
-    (0..grid.rows())
-        .flat_map(|row| (0..grid.cols()).map(move |col| Cell { col, row }))
-        .filter(|&cell| grid.walkable(cell))
-        .min_by_key(|&cell| (grid.centre(cell).dist2(pos), cell.row, cell.col))
-        .unwrap_or(under)
+    nearest_walkable(grid, pos).unwrap_or_else(|| {
+        grid.cell_at(pos)
+            .expect("a position on the deck has a cell")
+    })
 }
 
 #[cfg(test)]
@@ -281,6 +287,20 @@ mod tests {
                 other => panic!("not on the ground: {other:?}"),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_rejected_single_order_is_only_checked_once() {
+        let mut orders = Orders::new(&rules());
+        orders.give(SquadId(1), Wish::Stand);
+        let calls = std::cell::Cell::new(0);
+        let (actions, withheld) = orders.into_accepted(|_| {
+            calls.set(calls.get() + 1);
+            false
+        });
+        assert_eq!(calls.get(), 1);
+        assert_eq!(withheld, 1);
+        assert!(actions.is_empty());
     }
 
     #[test]

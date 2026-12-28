@@ -52,23 +52,23 @@ impl Search {
         reaches: impl Fn(SquadId, Dest) -> bool,
     ) -> Vec<Wish> {
         let arrived_within = length(rules.arrived_within_m);
-        let (goal, going) = self.leg(sim, field, party, arrived_within, reaches);
-        let point = field.grid(sim).centre(goal.cell);
-        let slowest = going
+        let (goal, distances) = self.leg(sim, field, party, arrived_within, reaches);
+        let slowest = distances
             .iter()
-            .map(|member| distance(member.pos, point))
+            .flatten()
+            .copied()
             .max()
             .unwrap_or_default();
         party
             .iter()
-            .map(|member| {
+            .zip(distances)
+            .map(|(member, distance_left)| {
                 // Two limits, so that a squad does not stop and start at every thought.
                 let patience = match member.squad.order {
                     Order::Idle | Order::Hold => rules.walk_again_within_m,
                     _ => rules.wait_beyond_m,
                 };
-                let is_going = going.iter().any(|other| other.squad.id == member.squad.id);
-                if is_going && slowest - distance(member.pos, point) > length(patience) {
+                if distance_left.is_some_and(|left| slowest - left > length(patience)) {
                     Wish::Stand
                 } else {
                     Wish::Walk(goal)
@@ -77,42 +77,53 @@ impl Search {
             .collect()
     }
 
-    /// Where the search makes for now and the squads that can get there. A point all of those
-    /// have reached is done with, and one that none can reach is passed over.
-    fn leg<'a>(
+    /// Keep one distance per squad in party order, with None for an unreachable goal.
+    fn leg(
         &mut self,
         sim: &Sim,
         field: Field,
-        party: &[Member<'a>],
+        party: &[Member<'_>],
         arrived_within: Len,
         reaches: impl Fn(SquadId, Dest) -> bool,
-    ) -> (Dest, Vec<Member<'a>>) {
-        let able = |goal: Dest| -> Vec<Member<'a>> {
-            party
-                .iter()
-                .copied()
-                .filter(|member| reaches(member.squad.id, goal))
-                .collect()
-        };
+    ) -> (Dest, Vec<Option<Len>>) {
+        let mut distances = Vec::with_capacity(party.len());
+        let measure =
+            |goal: Dest, distances: &mut Vec<Option<Len>>| {
+                let point = field.grid(sim).centre(goal.cell);
+                distances.clear();
+                distances.extend(party.iter().map(|member| {
+                    reaches(member.squad.id, goal).then(|| distance(member.pos, point))
+                }));
+            };
         let mut goal = field.dest(sim, self.point());
         let point = field.grid(sim).centre(goal.cell);
-        let mut going = able(goal);
-        let arrived = |member: &Member<'_>| member.pos.dist2(point) <= arrived_within.pow(2);
-        if !going.is_empty() && going.iter().all(arrived) {
+        measure(goal, &mut distances);
+        // Use the unrounded squared distance for arrival, as for the original search.
+        if distances.iter().any(Option::is_some)
+            && party.iter().zip(&distances).all(|(member, left)| {
+                left.is_none() || member.pos.dist2(point) <= arrived_within.pow(2)
+            })
+        {
             self.reached += 1;
             goal = field.dest(sim, self.point());
-            going = able(goal);
+            measure(goal, &mut distances);
         }
-        // One whole round is enough to know there is no point any of them can reach.
-        for _ in 0..self.round.len() {
-            if !going.is_empty() {
+        // After the special far-side goal, a full turn ends back at the first
+        // rejected point. Advance the cursor as usual but do not validate it twice.
+        let first = goal;
+        let on_round = self.reached > 0;
+        for step in 1..=self.round.len() {
+            if distances.iter().any(Option::is_some) {
                 break;
             }
             self.reached += 1;
+            if on_round && step == self.round.len() {
+                return (first, distances);
+            }
             goal = field.dest(sim, self.point());
-            going = able(goal);
+            measure(goal, &mut distances);
         }
-        (goal, going)
+        (goal, distances)
     }
 
     fn point(&self) -> Pos2 {
@@ -200,6 +211,28 @@ mod tests {
             });
             assert_eq!(calls.get(), expected);
         }
+    }
+
+    #[test]
+    fn an_unreachable_round_keeps_its_cursor_but_checks_each_stop_once() {
+        let (sim, _) = staged(&[(Seat::West, "Bulwark Squad", BELLWETHER, Layer::Deck, 3, 37)]);
+        let squad = sim.squads().next().unwrap();
+        let Place::Ground { pos, .. } = squad.place else {
+            panic!("on deck")
+        };
+        let party = [Member { squad, pos }];
+        let rules = BotRules::builtin().unwrap();
+        let mut search = Search::new(&sim, DECK, Seat::West, &party, &rules);
+        search.reached = 1;
+        let start = DECK.dest(&sim, search.point());
+        let calls = std::cell::Cell::new(0);
+        let wishes = search.wishes(&sim, DECK, &party, &rules, |_, _| {
+            calls.set(calls.get() + 1);
+            false
+        });
+        assert_eq!(calls.get(), search.round.len());
+        assert_eq!(search.reached, 1 + search.round.len());
+        assert_eq!(wishes, [Wish::Walk(start)]);
     }
 
     #[test]
