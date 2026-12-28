@@ -5,6 +5,7 @@ import hashlib
 from io import StringIO
 import json
 from pathlib import Path
+import shutil
 import struct
 import sys
 import tempfile
@@ -16,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bake_walk_tiles as baker
 from test_cut_weigh_house_rooms import solid, walking_model
 from test_walk_water import slab
+from walk_water import BODY_HEIGHT
 
 STONE, WATER = "Houses | Stone", "Pond | Still water"
 NO_FLOW = np.zeros((1, 3, 3), "<f4")
@@ -194,6 +196,30 @@ class Tiles(unittest.TestCase):
         rooms = self.rooms_of(index)
         posts = [(abs(rooms[:, :, 2] - south) < 0.01).all(1).sum() for south in (near, far, -12)]
         self.assertEqual(posts, [2, 0, 0])
+
+    def test_the_rooms_file_holds_the_city_on_every_side_of_the_house(self):
+        inside, reach = 0.1, baker.BORDER
+        sides = dict(west=slab(-60, -32 - inside, -30, -20, 57), east=slab(36 + inside, 60, -30, -20, 57),
+                     north=slab(-8, 12, -60, -39 - inside, 57), above=slab(-8, 12, -30, -20, 88.4 + reach + BODY_HEIGHT - inside),
+                     below=slab(-8, 12, -30, -20, 56.5 - BODY_HEIGHT - reach + inside))
+        index = self.bake_house(*house(), *((STONE, faces) for faces in sides.values()))
+        rooms = self.rooms_of(index)
+        for side, faces in sides.items():
+            found = [np.abs(rooms - face).max((1, 2)).min() < 0.01 for face in faces]
+            self.assertTrue(all(found), side)
+        self.assertEqual(index["rooms"]["asked_low"], [-32 - reach, 56.5 - BODY_HEIGHT, -39 - reach])
+        np.testing.assert_allclose(index["rooms"]["asked_high"], [36 + reach, 88.4 + reach, -4.8 + reach], atol=1e-4)
+
+    def test_water_before_the_house_has_its_rim_in_the_rooms_file_too(self):
+        dry = self.rooms_of(self.bake_house(name="dry"), "dry")
+        shutil.rmtree(self.city)
+        index = self.bake_house(*house(), (WATER, slab(-6, 10, -8, -5, 58)))
+        self.assertGreater(index["rim_triangles"], 0)
+        self.assertEqual(len(self.rooms_of(index)), len(dry) + index["rim_triangles"])
+
+    def test_the_entry_names_the_walking_model(self):
+        index = self.bake_house()
+        self.assertEqual(index["rooms"]["walking_sha256"], hashlib.sha256(rooms_file(self.root).read_bytes()).hexdigest())
 
     def test_other_rooms_change_their_own_file_alone(self):
         self.bake_house(name="first")

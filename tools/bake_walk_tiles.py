@@ -17,9 +17,10 @@ cell has at most 65,536 corners, else 32-bit. All numbers are little-endian. Wat
 With --rooms the great gate stands open in the cells and the Weigh House's rooms go into ROOMS, a file
 of the same kind that belongs to no cell. CITY has to be one that cut_weigh_house_rooms.py has been
 through. The game asks that file, and no cell, while the feet are between `asked_low` and `asked_high`
-of cells.json: the rooms' own box, `low` to `high`, and a body's width around it. It also holds the
-city's stone before the glass that a body meets there. So the feet change from one file to the other
-on the landing, where both know all that is near, and another set of rooms changes ROOMS alone.
+of cells.json: the rooms' own box, `low` to `high`, a body's width around it and a body's height below.
+It also holds all that the cells hold there and as far as a body reaches from there, but for the city's
+stone that stands in a room behind the glass. So a body meets the same on both sides of the change, and
+another set of rooms changes ROOMS alone.
 """
 
 import argparse
@@ -35,7 +36,8 @@ import numpy as np
 from bake_walk_solid import (GLASS_SOUTH, BakeError, Box, Obstacles, part_faces, read_rooms,
                              registered_parts)
 from check_city_full_release import require
-from walk_water import FLOW, UNITS_PER_M, Square, WaterRim, water_faces
+from cut_weigh_house_rooms import walked_rooms
+from walk_water import BODY_HEIGHT, FLOW, UNITS_PER_M, Square, WaterRim, water_faces
 
 MAGIC = b"AFCELL01"
 # magic, register, cell east and south, corners, triangles, low corner, step
@@ -48,6 +50,10 @@ INDEX = "cells.json"
 ROOMS = "rooms.solid"
 # Stands in the file of the rooms where a cell has its numbers.
 NO_CELL = (-2**31, -2**31)
+
+
+def file_name(cell):
+    return ROOMS if cell == NO_CELL else "{}_{}.solid".format(*cell)
 
 
 def cells_near(faces):
@@ -101,7 +107,7 @@ def packed(faces, digest, cell):
     if not len(index):
         return None
     if step.max() > COARSEST_STEP:
-        raise BakeError(f"cell {cell}: a step of {step.max() / UNITS_PER_M * 1000:.1f} real mm")
+        raise BakeError(f"{file_name(cell)}: a step of {step.max() / UNITS_PER_M * 1000:.1f} real mm")
     header = HEADER.pack(MAGIC, digest, *cell, len(shared), len(index), *low, *step)
     return header + shared.tobytes() + index.astype(index_type(len(shared))).tobytes()
 
@@ -128,27 +134,41 @@ def unpacked(raw, digest, cell):
     return (low + grid.astype("<f4") * step)[index]
 
 
+def written(out, cell, raw):
+    """What cells.json says of every file."""
+    (out / file_name(cell)).write_bytes(raw)
+    return dict(file=file_name(cell), triangles=triangles_in(raw), bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest())
+
+
 class House:
-    """The Weigh House's rooms, and what of the city a body meets on its way into them."""
+    """The Weigh House's rooms, and what of the city a body meets in and around their box."""
 
     def __init__(self, walking):
-        self.rooms = read_rooms(walking).faces
-        self.low, self.high = self.rooms.min((0, 1)).astype(float), self.rooms.max((0, 1)).astype(float)
-        self.asked = Box(self.low - BORDER, self.high + BORDER)
-        self.before_the_glass = []
+        raw = walking.read_bytes()
+        self.walking_sum = hashlib.sha256(raw).hexdigest()
+        self.rooms = walked_rooms(raw)
+        self.stone = read_rooms(walking).faces
+        self.low, self.high = self.stone.min((0, 1)).astype(float), self.stone.max((0, 1)).astype(float)
+        self.asked = Box(self.low - (BORDER, BODY_HEIGHT, BORDER), self.high + BORDER)
+        self.met = Box(self.asked.low - BORDER, self.asked.high + (BORDER, BODY_HEIGHT, BORDER))
+        self.city = []
 
     def add(self, faces):
-        low, high = self.asked.low - BORDER, self.asked.high + BORDER
-        near = ((faces.max(1) >= (low[0], low[1], GLASS_SOUTH)) & (faces.min(1) <= high)).all(1)
-        self.before_the_glass.append(faces[near])
+        faces = faces[((faces.max(1) >= self.met.low) & (faces.min(1) <= self.met.high)).all(1)]
+        behind_the_glass = faces[:, :, 2].max(1) < GLASS_SOUTH
+        self.city += [faces[~behind_the_glass], self.outside_the_rooms(faces[behind_the_glass])]
+
+    def outside_the_rooms(self, faces):
+        for room in self.rooms:
+            faces = faces[~room.holds(faces.astype(float))]
+        return faces
 
     def write(self, out, digest):
         """The entry of cells.json."""
-        raw = packed(np.concatenate([self.rooms, *self.before_the_glass]), digest, NO_CELL)
-        (out / ROOMS).write_bytes(raw)
-        return dict(file=ROOMS, triangles=triangles_in(raw), bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest(),
-                    low=self.low.tolist(), high=self.high.tolist(), glass_south=GLASS_SOUTH,
-                    asked_low=self.asked.low.tolist(), asked_high=self.asked.high.tolist())
+        raw = packed(np.concatenate([self.stone, *self.city]), digest, NO_CELL)
+        return written(out, NO_CELL, raw) | dict(
+            walking_sha256=self.walking_sum, low=self.low.tolist(), high=self.high.tolist(), glass_south=GLASS_SOUTH,
+            asked_low=self.asked.low.tolist(), asked_high=self.asked.high.tolist())
 
 
 def heap_up(city, heaps, house=None):
@@ -202,15 +222,14 @@ def bake_into(city, out, heaps, house=None):
     digest = heap_up(city, heaps, house)
     rim = rim_of_the_water(city, heaps)
     heaps.add(rim)
+    if house:
+        house.add(rim)
     files = []
     for cell in sorted(heaps.cells):
         raw = packed(heaps.faces(cell), digest, cell)
         if raw is None:
             continue
-        name = "{}_{}.solid".format(*cell)
-        (out / name).write_bytes(raw)
-        files.append(dict(file=name, east=cell[0], south=cell[1], triangles=triangles_in(raw), bytes=len(raw),
-                          sha256=hashlib.sha256(raw).hexdigest()))
+        files.append(written(out, cell, raw) | dict(east=cell[0], south=cell[1]))
     index = dict(format=MAGIC.decode(), register_sha256=digest.hex(), flow_sha256=flow_sum(city), cell_units=CELL,
                  border_units=BORDER, rim_triangles=len(rim), cells=files)
     if house:
