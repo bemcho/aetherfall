@@ -6,6 +6,7 @@ use std::{
     fmt,
     fs::File,
     io::{self, Read},
+    mem,
     path::{Path, PathBuf},
 };
 
@@ -35,6 +36,16 @@ const READ_RINGS: i32 = 1;
 const KEPT_RINGS: u32 = 2;
 /// A neighbour is ahead if it lies within 60 degrees of the heading.
 const AHEAD_COS: f32 = 0.5;
+/// `SolidMesh::step` looks a little past the capsule: its slide's cast and its tread probes.
+const BEYOND_THE_BODY: f32 = 0.1;
+/// A SHA-256 as the index writes it.
+const SUM_DIGITS: usize = 64;
+
+#[cfg(test)]
+thread_local! {
+    /// The meshes this thread has handed to the pool: a test cannot see where a mesh is freed.
+    static HANDED_TO_THE_POOL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// A cell's number east and south.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -171,9 +182,10 @@ impl Ground {
             blocked: false,
         };
         // A cell knows what stands within the border of it: a longer piece could pass a wall.
-        let longest = self.border_units - body.radius_m;
+        let longest = self.border_units - body.radius_m - BEYOND_THE_BODY;
         let pieces = (along.length() / longest).ceil();
-        if !(longest > 0.0 && pieces.is_finite()) {
+        // Also false where the number of pieces is not finite or a `u32` cannot count it.
+        if !(longest > 0.0 && pieces < u32::MAX as f32) {
             result.blocked = true;
             return result;
         }
@@ -318,8 +330,21 @@ impl Ground {
     }
 }
 
+impl Drop for Ground {
+    /// Leaving the walk. A read that has finished is taken first, for it holds a mesh too; one
+    /// under way is dropped with `coming`, which cancels it.
+    fn drop(&mut self) {
+        self.take_the_finished_read();
+        mem::take(&mut self.held)
+            .into_values()
+            .for_each(free_off_the_picture);
+    }
+}
+
 /// A big mesh takes long to free.
 fn free_off_the_picture(mesh: SolidMesh) {
+    #[cfg(test)]
+    HANDED_TO_THE_POOL.set(HANDED_TO_THE_POOL.get() + 1);
     AsyncComputeTaskPool::get()
         .spawn(async move { drop(mesh) })
         .detach();
@@ -362,6 +387,9 @@ fn sources(
         if !is_plain_name(&entry.file) {
             return Err(GroundError::OutsideFolder);
         }
+        if !is_sum(&entry.sha256) {
+            return Err(GroundError::DamagedIndex);
+        }
         let cell = Cell {
             east: entry.east,
             south: entry.south,
@@ -383,6 +411,10 @@ fn is_plain_name(file: &str) -> bool {
     Path::new(file)
         .file_name()
         .is_some_and(|name| name == std::ffi::OsStr::new(file))
+}
+
+fn is_sum(text: &str) -> bool {
+    text.len() == SUM_DIGITS && text.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn read_at_most(path: &Path, limit: u64) -> Result<Vec<u8>, GroundError> {
@@ -488,10 +520,12 @@ fn decode(
             low + grid * step + Vec3::Y * root
         })
         .collect();
-    numbers
-        .chunks_exact(3 * width)
-        .map(|triangle| face(triangle, width, &corners))
-        .collect()
+    // The count is checked against the length of the file above.
+    let mut faces = Vec::with_capacity(triangles);
+    for triangle in numbers.chunks_exact(3 * width) {
+        faces.push(face(triangle, width, &corners)?);
+    }
+    Ok(faces)
 }
 
 fn face(numbers: &[u8], width: usize, corners: &[Vec3]) -> Result<[Vec3; 3], GroundError> {
@@ -551,4 +585,11 @@ impl fmt::Display for GroundError {
     }
 }
 
-impl std::error::Error for GroundError {}
+impl std::error::Error for GroundError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Mesh(error) => Some(error),
+            _ => None,
+        }
+    }
+}

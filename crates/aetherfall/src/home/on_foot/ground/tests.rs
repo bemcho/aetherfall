@@ -1,6 +1,8 @@
 use std::{
+    error::Error as _,
     f32::consts::{FRAC_1_SQRT_2, FRAC_PI_4},
     fs,
+    sync::mpsc,
     time::{Duration, Instant},
 };
 
@@ -34,6 +36,47 @@ const WAIT: Duration = Duration::from_secs(30);
 
 const HOME: Cell = Cell { east: 0, south: 0 };
 const EAST: Cell = Cell { east: 1, south: 0 };
+
+// The format, written out: a test that took it from the reader could not see it change.
+const MAGIC: &[u8; 8] = b"AFCELL01";
+const INDEX_NAME: &str = "cells.json";
+const MOST_CORNERS_NAMED_SHORT: usize = 65_536;
+
+/// The coarsest steps measured on the 690 cells of r14: 1.63 real mm in plan, 1.42 in height.
+const PLAN_STEP: f32 = 1.63 * MM;
+const HEIGHT_STEP: f32 = 1.42 * MM;
+/// A shared corner lies at most 1.42 real mm higher in one cell than in its neighbour; the rest is
+/// f32 at a height of 1600 units (0.04 real mm).
+const ROUNDING: f32 = 1.5 * MM;
+const HIGH_ROOT: f32 = 1600.;
+/// Nearly half a step: as far as rounding moves a place, and clear of the tie.
+const NEARLY_HALF: f32 = 0.48;
+/// Over a slope of 1 in 4, each corner a whole number of height steps high.
+const RISE_IN_TWO: f32 = 117. * HEIGHT_STEP;
+/// A step edge that the body may climb, a whole number of height steps high.
+const KERB: f32 = 140. * HEIGHT_STEP;
+/// To and fro over the border at x = 32, then weaving over it along it, past the one at z = 32.
+const AROUND_THE_BORDER: [(Vec2, u8); 7] = [
+    (Vec2::new(RUN, 0.), 12),
+    (Vec2::new(-RUN, 0.), 12),
+    (Vec2::new(RUN, 0.), 5),
+    (Vec2::new(0.3, 0.55), 4),
+    (Vec2::new(-0.3, 0.55), 8),
+    (Vec2::new(0.3, 0.55), 8),
+    (Vec2::new(-0.3, 0.55), 4),
+];
+
+/// The cell size and border of a small city.
+#[derive(Clone, Copy)]
+struct Sizes {
+    cell: f32,
+    border: f32,
+}
+
+const USUAL: Sizes = Sizes {
+    cell: CELL,
+    border: BORDER,
+};
 
 fn register() -> String {
     "1a".repeat(32)
@@ -71,55 +114,124 @@ fn open_country() -> Vec<Face> {
     ground_tiles(-30., 92., 2.)
 }
 
-/// The open country with an upright wall across the way east, at `x`.
+/// An upright wall from the ground, in 30 pieces from `start`.
+fn wall(start: Vec3, piece: Vec3, height: f32) -> Vec<Face> {
+    let up = Vec3::Y * height;
+    (0..30_u8)
+        .flat_map(|number| {
+            let a = start + piece * f32::from(number);
+            quad(a, a + piece, a + piece + up, a + up)
+        })
+        .collect()
+}
+
+/// The open country with a wall across the way east, at `x`.
 fn with_wall_at(x: f32) -> Vec<Face> {
     let mut faces = open_country();
-    let up = Vec3::Y * 6.;
-    for piece in 0..30_u8 {
-        let north = -10. + 2. * f32::from(piece);
-        let (a, b) = (at(x, north), at(x, north + 2.));
-        faces.extend(quad(a, b, b + up, a + up));
-    }
+    faces.extend(wall(at(x, -10.), Vec3::Z * 2., 6.));
     faces
 }
 
-fn cells_near(face: &Face) -> Vec<Cell> {
-    let number = |units: f32| (units / CELL).floor() as i32;
+/// The open country, rising east at 1 in 4, level with the ground at x = 32.
+fn slope() -> Vec<Face> {
+    let risen = |corner: Vec3| corner.with_y((corner.x - CELL) / 2. * RISE_IN_TWO);
+    open_country()
+        .into_iter()
+        .map(|face| face.map(risen))
+        .collect()
+}
+
+/// The open country, a kerb higher east of x = 32.
+fn kerb_on_the_border() -> Vec<Face> {
+    let mut faces: Vec<Face> = open_country()
+        .into_iter()
+        .map(|face| {
+            let east = face.iter().all(|corner| corner.x >= CELL);
+            face.map(|corner| corner + Vec3::Y * if east { KERB } else { 0. })
+        })
+        .collect();
+    faces.extend(wall(at(CELL, -10.), Vec3::Z * 2., KERB));
+    faces
+}
+
+fn cells_near(face: &Face, sizes: Sizes) -> Vec<Cell> {
+    let number = |units: f32| (units / sizes.cell).floor() as i32;
     let low = face[0].min(face[1]).min(face[2]);
     let high = face[0].max(face[1]).max(face[2]);
-    (number(low.x - BORDER)..=number(high.x + BORDER))
+    (number(low.x - sizes.border)..=number(high.x + sizes.border))
         .flat_map(|east| {
-            (number(low.z - BORDER)..=number(high.z + BORDER))
+            (number(low.z - sizes.border)..=number(high.z + sizes.border))
                 .map(move |south| Cell { east, south })
         })
         .collect()
 }
 
-/// A cell's file as `tools/bake_walk_tiles.py` writes it, but with no corner shared.
-fn packed(faces: &[Face], cell: Cell) -> Vec<u8> {
-    let corners: Vec<Vec3> = faces.iter().flatten().copied().collect();
-    let low = corners.iter().copied().fold(Vec3::INFINITY, Vec3::min);
-    let high = corners.iter().copied().fold(Vec3::NEG_INFINITY, Vec3::max);
-    let step = (high - low).max(Vec3::splat(1e-3)) / f32::from(u16::MAX);
-    let mut bytes = FORMAT.as_bytes().to_vec();
+/// Where the 16-bit numbers of a cell's corners stand.
+struct Grid {
+    low: Vec3,
+    step: Vec3,
+}
+
+impl Grid {
+    /// The finest grid that holds the corners, as the baker chooses it.
+    fn around(corners: &[Vec3]) -> Self {
+        let low = corners.iter().copied().fold(Vec3::INFINITY, Vec3::min);
+        let high = corners.iter().copied().fold(Vec3::NEG_INFINITY, Vec3::max);
+        let step = (high - low).max(Vec3::splat(1e-3)) / f32::from(u16::MAX);
+        Self { low, step }
+    }
+
+    fn number(&self, corner: Vec3) -> [u16; 3] {
+        let number = ((corner - self.low) / self.step).round();
+        assert!(
+            number.min_element() >= 0. && number.max_element() <= f32::from(u16::MAX),
+            "{corner} lies off the grid"
+        );
+        number.to_array().map(|steps| steps as u16)
+    }
+}
+
+/// The coarsest grids of r14, moved against each other: an even cell puts the place `anchor` this
+/// share of a step farther along each axis, an odd cell the same short of it.
+#[derive(Clone, Copy)]
+struct Coarse {
+    anchor: Vec3,
+    even_cells: Vec3,
+}
+
+impl Coarse {
+    fn grid(self, cell: Cell) -> Grid {
+        let numbers_below_the_anchor = Vec3::splat(32_768.);
+        let step = Vec3::new(PLAN_STEP, HEIGHT_STEP, PLAN_STEP);
+        let odd = (cell.east + cell.south).rem_euclid(2) == 1;
+        let moved = if odd {
+            -self.even_cells
+        } else {
+            self.even_cells
+        };
+        Grid {
+            low: self.anchor - (numbers_below_the_anchor - moved) * step,
+            step,
+        }
+    }
+}
+
+/// A cell's file as `tools/bake_walk_tiles.py` writes it.
+fn packed_mesh(corners: &[Vec3], triangles: &[[u32; 3]], cell: Cell, grid: &Grid) -> Vec<u8> {
+    let mut bytes = MAGIC.to_vec();
     bytes.extend([0x1a; 32]);
     bytes.extend(cell.east.to_le_bytes());
     bytes.extend(cell.south.to_le_bytes());
     bytes.extend((corners.len() as u32).to_le_bytes());
-    bytes.extend((faces.len() as u32).to_le_bytes());
-    for vector in [low, step] {
+    bytes.extend((triangles.len() as u32).to_le_bytes());
+    for vector in [grid.low, grid.step] {
         bytes.extend(vector.to_array().into_iter().flat_map(f32::to_le_bytes));
     }
-    for corner in &corners {
-        let grid = ((*corner - low) / step).round();
-        bytes.extend(
-            grid.to_array()
-                .into_iter()
-                .flat_map(|steps| (steps as u16).to_le_bytes()),
-        );
+    for &corner in corners {
+        bytes.extend(grid.number(corner).into_iter().flat_map(u16::to_le_bytes));
     }
-    for number in 0..corners.len() as u32 {
-        if corners.len() <= SHORT_CORNERS {
+    for &number in triangles.iter().flatten() {
+        if corners.len() <= MOST_CORNERS_NAMED_SHORT {
             bytes.extend((number as u16).to_le_bytes());
         } else {
             bytes.extend(number.to_le_bytes());
@@ -134,17 +246,30 @@ fn sum(bytes: &[u8]) -> String {
 
 /// Writes the cells of a city of `faces` and their index into a scratch folder.
 fn baked(test: &str, faces: &[Face]) -> Scratch {
+    baked_with(test, faces, USUAL, |_, corners| Grid::around(corners))
+}
+
+fn baked_with(
+    test: &str,
+    faces: &[Face],
+    sizes: Sizes,
+    grid_of: impl Fn(Cell, &[Vec3]) -> Grid,
+) -> Scratch {
     let scratch = Scratch::new(&format!("ground-{test}"));
     let mut cells = BTreeMap::<Cell, Vec<Face>>::new();
     for face in faces {
-        for cell in cells_near(face) {
+        for cell in cells_near(face, sizes) {
             cells.entry(cell).or_default().push(*face);
         }
     }
     let entries: Vec<Value> = cells
         .iter()
         .map(|(&cell, faces)| {
-            let bytes = packed(faces, cell);
+            let corners = faces.as_flattened();
+            let triangles: Vec<[u32; 3]> = (0..faces.len() as u32)
+                .map(|face| [3 * face, 3 * face + 1, 3 * face + 2])
+                .collect();
+            let bytes = packed_mesh(corners, &triangles, cell, &grid_of(cell, corners));
             let file = format!("{}_{}.solid", cell.east, cell.south);
             fs::write(scratch.0.join(&file), &bytes).unwrap();
             json!({
@@ -154,10 +279,11 @@ fn baked(test: &str, faces: &[Face]) -> Scratch {
         })
         .collect();
     let index = json!({
-        "format": FORMAT, "register_sha256": register(), "flow_sha256": "",
-        "cell_units": CELL, "border_units": BORDER, "rim_triangles": 0, "cells": entries,
+        "format": "AFCELL01", "register_sha256": register(), "flow_sha256": "",
+        "cell_units": sizes.cell, "border_units": sizes.border, "rim_triangles": 0,
+        "cells": entries,
     });
-    fs::write(scratch.0.join(INDEX), index.to_string()).unwrap();
+    fs::write(scratch.0.join(INDEX_NAME), index.to_string()).unwrap();
     scratch
 }
 
@@ -206,9 +332,17 @@ fn settle(ground: &mut Ground, feet: Vec3) -> Vec<Cell> {
 }
 
 fn never_arriving(cell: Cell) -> Coming {
+    never_arriving_with(cell, ())
+}
+
+/// A read that never ends and keeps `kept` for as long as it is not let go.
+fn never_arriving_with(cell: Cell, kept: impl Send + 'static) -> Coming {
     Coming {
         cell,
-        read: AsyncComputeTaskPool::get().spawn(std::future::pending()),
+        read: AsyncComputeTaskPool::get().spawn(async move {
+            let _kept = kept;
+            std::future::pending().await
+        }),
     }
 }
 
@@ -233,6 +367,131 @@ fn walk_alike(ground: &Ground, whole: &SolidMesh, start: Vec3, legs: &[(Vec2, u8
         }
     }
     here
+}
+
+/// A small city of coarse cells that stands high, and the same as one exact mesh.
+fn coarse_city(test: &str, faces: &[Face], coarse: Coarse) -> (Scratch, Ground, SolidMesh) {
+    let scratch = baked_with(test, faces, USUAL, |cell, _| coarse.grid(cell));
+    let ground = open_at(&scratch.0, HIGH_ROOT).unwrap();
+    let raised: Vec<Face> = faces
+        .iter()
+        .map(|face| face.map(|corner| corner + Vec3::Y * HIGH_ROOT))
+        .collect();
+    (scratch, ground, SolidMesh::new(&raised).unwrap())
+}
+
+/// Walks coarse cells and one exact mesh side by side: the cells may round, not catch. Gives the
+/// place on the cells after each picture.
+fn walk_beside(ground: &Ground, whole: &SolidMesh, start: Vec3, legs: &[(Vec2, u8)]) -> Vec<Vec3> {
+    let (mut here, mut there) = (start, start);
+    let mut path = Vec::new();
+    for &(way, pictures) in legs {
+        for picture in 0..pictures {
+            let cells = ground.step(here, way, BODY, LIMITS);
+            let mesh = whole.step(there, way, BODY, LIMITS);
+            (here, there) = (cells.feet, mesh.feet);
+            assert!(
+                mesh.blocked || !cells.blocked,
+                "{way} picture {picture}: caught at {here}, one mesh goes on to {there}"
+            );
+            assert!(
+                (here.y - there.y).abs() <= ROUNDING,
+                "{way} picture {picture}: {here} on the cells, {there} on one mesh"
+            );
+            path.push(here);
+        }
+    }
+    path
+}
+
+#[test]
+fn a_run_on_a_slope_round_a_border_of_coarse_cells_is_as_on_one_mesh() {
+    let coarse = Coarse {
+        anchor: Vec3::ZERO,
+        even_cells: Vec3::new(NEARLY_HALF, -NEARLY_HALF, NEARLY_HALF),
+    };
+    let (_scratch, mut ground, whole) = coarse_city("coarse-slope", &slope(), coarse);
+    let start = Vec3::new(28., HIGH_ROOT - 2. * RISE_IN_TWO, 24.);
+    settle(&mut ground, start);
+
+    let path = walk_beside(&ground, &whole, start, &AROUND_THE_BORDER);
+
+    let end = path[path.len() - 1];
+    assert!(end.z > 36. && (end.x - 31.4).abs() < 0.1, "{end}");
+}
+
+/// The edge stands on the plan grid of every cell: a round foot turns a moved edge into more
+/// height than the move, by the grid's own error and not the border's.
+#[test]
+fn a_run_on_a_kerb_round_a_border_of_coarse_cells_is_as_on_one_mesh() {
+    let coarse = Coarse {
+        anchor: Vec3::new(CELL, 0., 0.),
+        even_cells: Vec3::new(0., -NEARLY_HALF, 0.),
+    };
+    let (_scratch, mut ground, whole) = coarse_city("coarse-kerb", &kerb_on_the_border(), coarse);
+    let start = Vec3::new(28., HIGH_ROOT, 24.);
+    settle(&mut ground, start);
+
+    let path = walk_beside(&ground, &whole, start, &AROUND_THE_BORDER);
+
+    let highest = path.iter().map(|feet| feet.y).fold(f32::MIN, f32::max);
+    let end = path[path.len() - 1];
+    assert!(highest > HIGH_ROOT + KERB - ROUNDING, "{highest}");
+    assert!(end.z > 36. && (end.x - 31.4).abs() < 0.1, "{end}");
+}
+
+#[test]
+fn a_body_sliding_along_a_wall_of_coarse_cells_stays_clear_past_the_border() {
+    let mut faces = open_country();
+    faces.extend(wall(at(-10., 20.), Vec3::X * 2., 6.));
+    // The eastern cell has the floor lower and the wall nearer to the body.
+    let coarse = Coarse {
+        anchor: Vec3::new(0., 0., 20.),
+        even_cells: Vec3::new(0., NEARLY_HALF, NEARLY_HALF),
+    };
+    let (_scratch, mut ground, whole) = coarse_city("coarse-wall", &faces, coarse);
+    let start = Vec3::new(28., HIGH_ROOT, 17.5);
+    settle(&mut ground, start);
+    let (from, to) = (
+        Vec3::new(31., HIGH_ROOT + 1.5, 18.),
+        Vec3::new(31., HIGH_ROOT + 1.5, 22.),
+    );
+    let way_in = |cell: Cell| ground.held[&cell].ball_way(from, to, 0.3);
+    let nearer_in_the_east = (way_in(HOME) - way_in(EAST)) * (to.z - from.z);
+    assert!(nearer_in_the_east > 1.2 * MM, "{nearer_in_the_east}");
+
+    let path = walk_beside(&ground, &whole, start, &[(Vec2::new(0.5, 0.45), 16)]);
+
+    let end = path[path.len() - 1];
+    assert!(end.x > 35.5 && (end.z - 19.1).abs() < 0.01, "{end}");
+    for feet in path.into_iter().filter(|feet| feet.x >= CELL) {
+        assert!(
+            ground.is_clear(feet, BODY),
+            "in the wall or floor at {feet}"
+        );
+    }
+}
+
+/// The step that crosses a border is taken in the cell it starts in, and leaves the feet on that
+/// cell's floor.
+#[test]
+fn a_body_is_clear_where_a_step_onto_a_higher_cell_leaves_it() {
+    let coarse = Coarse {
+        anchor: Vec3::ZERO,
+        even_cells: Vec3::new(0., -NEARLY_HALF, 0.),
+    };
+    let (_scratch, mut ground, _) = coarse_city("coarse-floor", &open_country(), coarse);
+    let start = Vec3::new(31., HIGH_ROOT, 16.);
+    settle(&mut ground, start);
+    let border = Vec3::new(CELL, HIGH_ROOT, 16.);
+    let floor_of = |cell: Cell| ground.held[&cell].floor(border, 1., 1.).unwrap().0;
+    let higher_in_the_east = floor_of(EAST) - floor_of(HOME);
+    assert!(higher_in_the_east > 1.2 * MM, "{higher_in_the_east}");
+
+    let feet = walk(&ground, start, Vec2::X * RUN, 2);
+
+    assert!(feet.x > CELL, "{feet}");
+    assert!(ground.is_clear(feet, BODY), "in the floor at {feet}");
 }
 
 #[test]
@@ -298,6 +557,22 @@ fn a_long_step_is_cut_before_it_passes_what_its_cell_knows() {
     assert!(stepped.blocked);
 }
 
+/// A piece is the border less the body less the margin: 1 here, not 1.1.
+#[test]
+fn a_piece_leaves_room_in_the_border_for_what_a_step_looks_at_past_the_body() {
+    let (_scratch, mut ground) = city_of("margin", &open_country());
+    settle(&mut ground, at(28., 16.));
+    ground.held.remove(&EAST);
+
+    let stepped = ground.step(at(31., 16.), Vec2::X * 2.1, BODY, LIMITS);
+
+    // Three pieces of 0.7, the second past the border. Two of 1.05 would leave the body at 31.
+    assert!(
+        stepped.blocked && (stepped.feet.x - 31.7).abs() < 0.01,
+        "{stepped:?}"
+    );
+}
+
 #[test]
 fn a_late_cell_stops_the_body_until_it_is_there() {
     let (_scratch, mut ground) = city_of("late", &open_country());
@@ -341,17 +616,20 @@ fn a_roll_over_the_corner_of_four_cells_is_a_roll_on_one_mesh() {
 }
 
 #[test]
-fn a_body_wider_than_the_border_and_numbers_that_are_none_stay() {
+fn a_body_too_wide_for_the_border_and_ways_that_cannot_be_walked_stay() {
     let (_scratch, mut ground) = city_of("refused-step", &open_country());
     let feet = at(16., 16.);
     settle(&mut ground, feet);
-    let wide = BodySize {
-        radius_m: BORDER,
-        ..BODY
+    let wide = |radius_m| BodySize {
+        radius_m,
+        height_m: 8.,
     };
 
     for stepped in [
-        ground.step(feet, Vec2::X, wide, LIMITS),
+        ground.step(feet, Vec2::X, wide(BORDER), LIMITS),
+        ground.step(feet, Vec2::X, wide(BORDER + 1.), LIMITS),
+        // More pieces than a `u32` counts.
+        ground.step(feet, Vec2::X * 1e10, BODY, LIMITS),
         ground.step(feet, Vec2::new(f32::NAN, 0.), BODY, LIMITS),
         ground.step(feet, Vec2::new(f32::INFINITY, 0.), BODY, LIMITS),
     ] {
@@ -369,6 +647,7 @@ fn only_held_ground_is_floor_and_room() {
     assert_eq!(ground.state_at(feet), CellState::Coming);
     assert!(!ground.is_clear(feet, BODY));
     assert_eq!(ground.floor(feet, 1., 1.), None);
+    assert_eq!(ground.ball_way(Vec3::NAN, feet, 0.3), 0.0);
 
     settle(&mut ground, feet);
 
@@ -449,7 +728,6 @@ fn a_ball_meets_a_wall_of_the_next_cell() {
         way < 0.75 && (way - whole.ball_way(from, to, 0.3)).abs() < 1e-4,
         "{way}"
     );
-    assert_eq!(ground.ball_way(Vec3::NAN, to, 0.3), 0.0);
 }
 
 #[test]
@@ -469,15 +747,53 @@ fn a_wall_held_by_two_cells_stops_a_ball_where_one_mesh_does() {
 }
 
 #[test]
-fn a_cell_with_more_than_65536_corners_is_read_with_long_numbers() {
-    let faces = ground_tiles(2., 28., 0.2);
-    assert!(faces.len() * 3 > SHORT_CORNERS);
-    let (_scratch, mut ground) = city_of("long-numbers", &faces);
+fn a_cell_of_65536_corners_has_short_numbers_and_one_more_has_long_ones() {
+    let triangle = [Vec3::ZERO, Vec3::Z * 10., Vec3::X * 10.];
+    for count in [65_536, 65_537] {
+        let mut corners = vec![Vec3::ZERO; count];
+        corners[1] = triangle[1];
+        corners[count - 1] = triangle[2];
+        let grid = Grid::around(&corners);
+        let bytes = packed_mesh(&corners, &[[0, 1, count as u32 - 1]], HOME, &grid);
 
-    settle(&mut ground, at(16., 16.));
+        let faces = decode(&bytes, &register(), HOME, 0.).unwrap();
 
-    let end = walk(&ground, at(16., 16.), Vec2::X * RUN, 8);
-    assert!((end.x - 21.4).abs() < 0.01 && end.y.abs() < MM, "{end}");
+        assert!(
+            faces.len() == 1
+                && faces[0]
+                    .iter()
+                    .zip(triangle)
+                    .all(|(read, written)| read.distance(written) < MM),
+            "{count}: {faces:?}"
+        );
+    }
+}
+
+#[test]
+fn the_cells_have_the_size_and_border_that_the_index_names() {
+    let sizes = Sizes {
+        cell: 16.,
+        border: 3.,
+    };
+    let scratch = baked_with("other-sizes", &open_country(), sizes, |_, corners| {
+        Grid::around(corners)
+    });
+    let mut ground = open(&scratch.0).unwrap();
+    // Too wide for a border of 2.
+    let wide = BodySize {
+        radius_m: 2.5,
+        height_m: 6.,
+    };
+
+    let mut feet = at(10., 8.);
+    for _ in 0..40 {
+        settle(&mut ground, feet);
+        let stepped = ground.step(feet, Vec2::X * RUN, wide, LIMITS);
+        assert!(!stepped.blocked, "{stepped:?}");
+        feet = stepped.feet;
+    }
+
+    assert!((feet.x - 37.).abs() < 0.01 && feet.y.abs() < MM, "{feet}");
 }
 
 #[test]
@@ -502,10 +818,77 @@ fn a_failed_cell_is_asked_for_once_and_stops_the_body() {
     assert!(walk(&ground, feet, Vec2::NEG_X * RUN, 4).x < feet.x - 2.);
 }
 
+#[test]
+fn a_failed_cell_is_read_again_only_by_a_ground_opened_anew() {
+    let scratch = baked("put-right", &open_country());
+    let path = scratch.0.join("1_0.solid");
+    let sound = fs::read(&path).unwrap();
+    fs::write(&path, &sound[1..]).unwrap();
+    let mut ground = open(&scratch.0).unwrap();
+    settle(&mut ground, at(28., 16.));
+    fs::write(&path, &sound).unwrap();
+
+    // Away and back, so that every other cell is read a second time.
+    settle(&mut ground, at(400., 16.));
+    let reads = settle(&mut ground, at(28., 16.));
+
+    assert!(reads.contains(&HOME) && !reads.contains(&EAST), "{reads:?}");
+    assert_eq!(ground.state_at(at(34., 16.)), CellState::Failed);
+    let mut anew = open(&scratch.0).unwrap();
+    settle(&mut anew, at(28., 16.));
+    assert_eq!(anew.state_at(at(34., 16.)), CellState::Held);
+}
+
+#[test]
+fn leaving_the_walk_gives_every_held_mesh_to_the_task_pool() {
+    let (_scratch, mut ground) = city_of("leaving", &open_country());
+    settle(&mut ground, at(28., 16.));
+    assert_eq!(ground.held.len(), 9);
+    let before = HANDED_TO_THE_POOL.get();
+
+    drop(ground);
+
+    assert_eq!(HANDED_TO_THE_POOL.get() - before, 9);
+}
+
+#[test]
+fn leaving_the_walk_also_gives_away_the_mesh_of_a_read_that_has_finished() {
+    let (_scratch, mut ground) = city_of("leaving-finished", &open_country());
+    ground.hold_around(at(16., 16.), Vec2::ZERO);
+    let began = Instant::now();
+    while !ground
+        .coming
+        .as_ref()
+        .is_some_and(|coming| coming.read.is_finished())
+    {
+        assert!(began.elapsed() < WAIT, "the read does not finish");
+        std::thread::yield_now();
+    }
+    let before = HANDED_TO_THE_POOL.get();
+
+    drop(ground);
+
+    assert_eq!(HANDED_TO_THE_POOL.get() - before, 1);
+}
+
+#[test]
+fn leaving_the_walk_lets_go_of_a_read_under_way() {
+    let (_scratch, mut ground) = city_of("leaving-under-way", &open_country());
+    let (kept, let_go) = mpsc::channel::<()>();
+    ground.coming = Some(never_arriving_with(EAST, kept));
+
+    drop(ground);
+
+    assert_eq!(
+        let_go.recv_timeout(WAIT),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+}
+
 /// Why an index, changed by `change`, is refused.
 fn refused_index(test: &str, change: impl FnOnce(&mut Value)) -> Option<GroundError> {
     let scratch = baked(test, &ground_tiles(2., 28., 2.));
-    let path = scratch.0.join(INDEX);
+    let path = scratch.0.join(INDEX_NAME);
     let mut index: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     change(&mut index);
     fs::write(&path, index.to_string()).unwrap();
@@ -558,12 +941,36 @@ fn an_index_with_impossible_numbers_is_refused() {
 }
 
 #[test]
+fn a_sum_that_is_none_is_a_damaged_index() {
+    for (test, digits) in [
+        ("capital-sum", "AB".repeat(32)),
+        ("short-sum", "ab".repeat(31)),
+        ("wordy-sum", "gh".repeat(32)),
+    ] {
+        let refused = refused_index(test, |index| index["cells"][0]["sha256"] = json!(digits));
+        assert!(
+            matches!(refused, Some(GroundError::DamagedIndex)),
+            "{digits}: {refused:?}"
+        );
+    }
+}
+
+#[test]
+fn an_unusable_mesh_names_its_cause() {
+    let error = GroundError::Mesh(SolidMeshError::Empty);
+
+    let cause = error.source().map(ToString::to_string);
+
+    assert_eq!(cause, Some(SolidMeshError::Empty.to_string()));
+}
+
+#[test]
 fn a_folder_without_an_index_names_it() {
     let scratch = Scratch::new("ground-no-index");
 
     let refused = open(&scratch.0).err();
 
-    let index = scratch.0.join(INDEX);
+    let index = scratch.0.join(INDEX_NAME);
     assert!(
         matches!(&refused, Some(GroundError::Unreadable(path, io::ErrorKind::NotFound)) if *path == index),
         "{refused:?}"
@@ -621,7 +1028,7 @@ fn a_header_of_another_cell_city_or_kind_is_refused() {
 
 #[test]
 fn a_corner_number_past_the_last_corner_is_refused() {
-    let refused = refused_content("corner", |bytes| {
+    let refused = refused_content("corner-number", |bytes| {
         let last = bytes.len() - 2;
         bytes[last..].copy_from_slice(&u16::MAX.to_le_bytes());
     });
