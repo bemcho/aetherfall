@@ -31,6 +31,7 @@ use crate::{
 };
 
 mod in_the_city;
+mod looking_out;
 
 #[test]
 fn the_walk_takes_the_named_place_then_the_citys_then_the_data_folders() {
@@ -827,6 +828,66 @@ fn an_old_settings_file_keeps_its_keys_and_the_walk_has_them_too() {
         (Action::Group2, KeyCode::Digit2),
     ];
     for (action, code) in old.into_iter().chain(OWN_KEYS) {
+        assert_eq!(bindings.binding(action), Binding::Key(code), "{action:?}");
+    }
+}
+
+#[test]
+fn a_full_settings_file_from_before_the_walks_keys_moves_no_key() {
+    let stored = [
+        ("settings", Action::Pause, KeyCode::Escape),
+        ("stop", Action::Stop, KeyCode::KeyS),
+        ("attack_move", Action::AttackMove, KeyCode::KeyA),
+        ("hold", Action::Hold, KeyCode::KeyH),
+        ("follow", Action::Follow, KeyCode::KeyF),
+        (
+            "group_modifier",
+            Action::GroupModifier,
+            KeyCode::ControlLeft,
+        ),
+        ("group_1", Action::Group1, KeyCode::Digit1),
+        ("group_2", Action::Group2, KeyCode::Digit2),
+        ("group_3", Action::Group3, KeyCode::Digit3),
+        ("group_4", Action::Group4, KeyCode::Digit4),
+        ("group_5", Action::Group5, KeyCode::Digit5),
+        ("group_6", Action::Group6, KeyCode::Digit6),
+        ("group_7", Action::Group7, KeyCode::Digit7),
+        ("group_8", Action::Group8, KeyCode::Digit8),
+        ("group_9", Action::Group9, KeyCode::Digit9),
+        ("home_alerts", Action::HomeAlerts, KeyCode::Tab),
+        ("home_pause", Action::HomePause, KeyCode::Space),
+        ("home_normal", Action::HomeNormal, KeyCode::Digit0),
+        ("home_slower", Action::HomeDouble, KeyCode::Minus),
+        ("home_faster", Action::HomeTriple, KeyCode::Equal),
+        ("watch_stair", Action::WatchStair, KeyCode::KeyV),
+    ];
+    let lines = stored.map(|(name, _, code)| format!("keys.{name} = {code:?}\n"));
+    let scratch = Scratch::new("foot-keys-full-file");
+    std::fs::write(
+        scratch.0.join("settings.txt"),
+        format!("version = 1\n{}", lines.concat()),
+    )
+    .unwrap();
+    let app = live_home_app(&scratch, |_| {});
+    let bindings = app.world().resource::<Bindings<Action>>();
+    let old = stored.map(|(_, action, code)| (action, code));
+    for (action, code) in old.into_iter().chain(OWN_KEYS) {
+        assert_eq!(bindings.binding(action), Binding::Key(code), "{action:?}");
+    }
+}
+
+#[test]
+fn a_crouch_key_from_before_the_rolls_stays_and_the_roll_moves() {
+    let scratch = Scratch::new("foot-keys-crouch-file");
+    let stored = "version = 1\nkeys.foot_crouch = Digit2\n";
+    std::fs::write(scratch.0.join("settings.txt"), stored).unwrap();
+    let app = live_home_app(&scratch, |_| {});
+    let bindings = app.world().resource::<Bindings<Action>>();
+    for (action, code) in [
+        (Action::FootCrouch, KeyCode::Digit2),
+        (Action::FootRollAhead, KeyCode::KeyC),
+        (Action::FootRollBack, KeyCode::Digit3),
+    ] {
         assert_eq!(bindings.binding(action), Binding::Key(code), "{action:?}");
     }
 }
