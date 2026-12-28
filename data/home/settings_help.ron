@@ -312,7 +312,7 @@
     ),
     (
         row: Action("foot_jump"),
-        about: "On a walk through the city, jumps 0.7 m high, from standing, walking or running. The keys still steer in the air.",
+        about: "On a walk through the city, jumps 0.7 m high, from standing, walking or running. The keys bend the jump a little.",
     ),
     (
         row: Action("foot_crouch"),

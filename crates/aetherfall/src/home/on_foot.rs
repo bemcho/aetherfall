@@ -611,10 +611,12 @@ fn read(
     }
     walk.steering = steering(&keys);
     walk.steering.crouches |= actions.pressed(Action::FootCrouch);
-    walk.steering.jumps = actions.just_pressed(Action::FootJump);
+    // A press in the picture that starts the walk or ends a menu belonged to what was there before.
+    let pressed = |action| was_active && actions.just_pressed(action);
+    walk.steering.jumps = pressed(Action::FootJump);
     walk.steering.rolls = RollDirection::ALL
         .into_iter()
-        .find(|&way| actions.just_pressed(roll_action(way)));
+        .find(|&way| pressed(roll_action(way)));
     walk.steering.roll_keys = RollDirection::ALL.map(|way| KeyState {
         held: actions.pressed(roll_action(way)),
         released: actions.just_released(roll_action(way)),

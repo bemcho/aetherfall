@@ -27,6 +27,7 @@
     jump: (
         height_m: 0.68,
         seconds: 0.74,
+        bend_m_s2: 3.0,
         deepest_fall_m: 3.0,
     ),
 )

@@ -1,7 +1,7 @@
 //! A jump: how it leaves the ground and goes through the air, and how the figure shows it.
 
 use bevy::prelude::*;
-use gt_collision::{Flown, RollDirection, SolidMesh};
+use gt_collision::{Flown, RollDirection, SolidMesh, Support};
 use serde::Deserialize;
 
 use super::{
@@ -17,6 +17,8 @@ const RISE_S: f32 = 0.6;
 pub(super) struct JumpRules {
     pub(super) height_m: f32,
     pub(super) seconds: f32,
+    /// How fast the keys bend the way through the air.
+    pub(super) bend_m_s2: f32,
     /// Whoever comes down deeper than this below the take-off is put back there.
     pub(super) deepest_fall_m: f32,
 }
@@ -35,41 +37,57 @@ impl JumpRules {
 pub(super) struct Jump {
     pub(super) from: Vec3,
     rises_m_s: f32,
+    /// The level velocity as the keys want it to go on, whatever a wall takes of it meanwhile: over
+    /// the top of the wall it is there again.
+    level_m_s: Vec2,
     /// Steering takes nobody beyond this.
     fastest_m_s: f32,
-    lasts_s: f32,
+    flown_s: f32,
     /// A roll asked for in the air waits for the ground.
     pub(super) then_rolls: Option<RollDirection>,
 }
 
 impl Jump {
-    /// From feet that stand at `from` and go on at `velocity_m_s`.
-    pub(super) fn new(from: Vec3, velocity_m_s: Vec2, rules: &WalkRules) -> Self {
+    /// From feet that stand at `from` and go on at `velocity_m_s`, or at a walk where the keys mean
+    /// `heading` and something holds the feet up.
+    pub(super) fn new(from: Vec3, velocity_m_s: Vec2, heading: Vec2, rules: &WalkRules) -> Self {
+        let is_held_up = heading != Vec2::ZERO && velocity_m_s.length() < rules.walk_m_s;
         Self {
             from,
+            level_m_s: if is_held_up {
+                heading * rules.walk_m_s
+            } else {
+                velocity_m_s
+            },
             rises_m_s: rules.jump.take_off_m_s(),
             fastest_m_s: velocity_m_s.length().max(rules.walk_m_s),
-            lasts_s: 0.,
+            flown_s: 0.,
             then_rolls: None,
         }
     }
 
-    /// The level velocity after `seconds` of keys that mean `heading`. Without keys it stays.
+    /// The level velocity after `seconds` of keys that mean `heading`, and the way of that time, in
+    /// real metres. Without keys it stays `velocity_m_s`.
     pub(super) fn steer(
-        &self,
+        &mut self,
         velocity_m_s: Vec2,
         heading: Vec2,
         rules: &WalkRules,
         seconds: f32,
-    ) -> Vec2 {
-        if heading == Vec2::ZERO {
-            return velocity_m_s;
-        }
-        velocity_m_s.move_towards(heading * self.fastest_m_s, rules.speed_up_m_s2 * seconds)
+    ) -> (Vec2, Vec2) {
+        let (from, to) = if heading == Vec2::ZERO {
+            (velocity_m_s, velocity_m_s)
+        } else {
+            let (wanted, most) = (heading * self.fastest_m_s, rules.jump.bend_m_s2 * seconds);
+            (self.level_m_s, self.level_m_s.move_towards(wanted, most))
+        };
+        self.level_m_s = to;
+        (to, from.midpoint(to) * seconds)
     }
 
     /// Goes on from `feet` for `seconds`, covering `way` unless something stops it. Nothing if that
-    /// leads too deep, as it does where there is no ground at all.
+    /// leads too deep, as it does where there is no ground at all, or into a cleft between steep
+    /// faces, where nobody can stand or walk.
     pub(super) fn fly(
         &mut self,
         solid: &SolidMesh,
@@ -88,13 +106,14 @@ impl Jump {
             rules.limits(),
         )?;
         self.rises_m_s = rules.scale.real(flown.velocity.y);
-        self.lasts_s += seconds - flown.seconds_left;
+        self.flown_s += seconds - flown.seconds_left;
         let fallen_m = rules.scale.real(self.from.y - flown.feet.y);
-        (fallen_m <= rules.jump.deepest_fall_m).then_some(flown)
+        let can_go_on = fallen_m <= rules.jump.deepest_fall_m && flown.support != Support::Wedged;
+        can_go_on.then_some(flown)
     }
 
-    pub(super) fn lasts_s(&self) -> f32 {
-        self.lasts_s
+    pub(super) fn flown_s(&self) -> f32 {
+        self.flown_s
     }
 }
 
@@ -136,7 +155,7 @@ impl JumpShow {
             seconds / blend_s
         };
         self.running += (running - self.running).clamp(-most, most);
-        self.show.tumble(share, seconds);
+        self.show.tumble_on(share, seconds);
     }
 
     /// For somebody who stands where they came down: the knees give way and straighten.

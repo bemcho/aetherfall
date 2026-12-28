@@ -467,7 +467,7 @@ impl Gait {
         match walker.posture {
             Posture::InTheAir(jump) => {
                 let running = run_share(walker.velocity_m_s.length(), rules);
-                let share = jump.lasts_s() / lengths_s.air;
+                let share = jump.flown_s() / lengths_s.air;
                 self.jump.fly(share, running, BLEND_S, seconds);
             }
             Posture::Standing if !moving => self.jump.land(seconds),
@@ -806,7 +806,7 @@ mod tests {
                 (gait.weights().jump.unwrap(), gait.phase)
             };
             let (_, before) = show(Posture::Standing, 20);
-            let jump = Jump::new(Vec3::ZERO, Vec2::NEG_Y * pace_m_s, &rules);
+            let jump = Jump::new(Vec3::ZERO, Vec2::NEG_Y * pace_m_s, Vec2::ZERO, &rules);
             let (weights, after) = show(Posture::InTheAir(jump), 30);
             assert_eq!(
                 (weights.air, weights.run, weights.land),
@@ -821,6 +821,37 @@ mod tests {
             assert_eq!(weights.land > 0.9, pace_m_s == 0., "{}", weights.land);
             let (weights, _) = show(Posture::Standing, 60);
             assert_eq!((weights.air, weights.run, weights.land), (0., 0., 0.));
+        }
+    }
+
+    #[test]
+    fn a_jump_right_after_a_landing_on_the_move_does_not_show_the_knees() {
+        let rules = WalkRules::trial();
+        for pace_m_s in [1.4, 4.5] {
+            for between in 1..=8 {
+                let mut gait = whole_gait();
+                let mut walker = Walker {
+                    velocity_m_s: Vec2::NEG_Y * pace_m_s,
+                    ..default()
+                };
+                let jump = Jump::new(Vec3::ZERO, walker.velocity_m_s, Vec2::ZERO, &rules);
+                let mut show = |posture, pictures| {
+                    walker.posture = posture;
+                    for _ in 0..pictures {
+                        let before = gait.weights().jump.unwrap();
+                        gait.advance(&walker, true, &rules, 1. / 60.);
+                        let jump = gait.weights().jump.unwrap();
+                        assert_eq!(jump.land, 0., "{pace_m_s} m/s, {between} pictures");
+                        for (now, last) in [(jump.air, before.air), (jump.run, before.run)] {
+                            assert!((now - last).abs() < 0.15, "{last} {now}");
+                        }
+                    }
+                };
+                show(Posture::Standing, 20);
+                show(Posture::InTheAir(jump), 44);
+                show(Posture::Standing, between);
+                show(Posture::InTheAir(jump), 44);
+            }
         }
     }
 

@@ -134,6 +134,19 @@ impl RollShow {
         self.weight = (self.weight + melt).min(1.);
     }
 
+    /// The tumble as far as `share`, or as far as it already shows: it never springs back in view.
+    pub(super) fn tumble_on(&mut self, share: f32, seconds: f32) {
+        let shows = self.weights().tumble > 0.;
+        self.tumble(
+            if shows {
+                share.max(self.tumbled)
+            } else {
+                share
+            },
+            seconds,
+        );
+    }
+
     /// For somebody who stands there: they get up in full before the roll melts away.
     pub(super) fn get_up(&mut self, rise_length_s: f32, seconds: f32) {
         self.rise(rise_length_s, seconds);

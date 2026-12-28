@@ -263,7 +263,12 @@ impl Walker {
             self.rest_s = if roll.was_stopped() { MELT_S } else { 0. };
         }
         if steering.jumps && self.posture == Posture::Standing {
-            let mut jump = Jump::new(self.feet, self.velocity_m_s, rules);
+            let mut jump = Jump::new(
+                self.feet,
+                self.velocity_m_s,
+                heading(steering, view_yaw),
+                rules,
+            );
             jump.then_rolls = steering.rolls;
             self.posture = Posture::InTheAir(jump);
         } else if let Some(direction) = steering.rolls
@@ -319,10 +324,7 @@ impl Walker {
                 let way_m = roll.advance(&steering.roll_keys, heading, &rules.roll, seconds);
                 (way_m / seconds.max(f32::EPSILON), way_m)
             }
-            Posture::InTheAir(jump) => {
-                let velocity = jump.steer(self.velocity_m_s, heading, rules, seconds);
-                (velocity, velocity * seconds)
-            }
+            Posture::InTheAir(jump) => jump.steer(self.velocity_m_s, heading, rules, seconds),
             Posture::Standing | Posture::Crouched => {
                 let wanted = self.wanted_velocity(steering, view_yaw, rules);
                 changed_pace(self.velocity_m_s, wanted, rules, seconds)
@@ -372,13 +374,12 @@ impl Walker {
         self.flown_up_m = rules.scale.real(delta.y);
         self.walked_m += rules.scale.real(delta.xz().length());
         self.velocity_m_s = flown.velocity.xz() * rules.scale.real(1.);
-        self.turn_to(delta.xz(), seconds);
+        let faced = self.facing;
+        self.turn_to(delta.xz(), seconds - flown.seconds_left);
         self.posture = match (flown.support, jump.then_rolls) {
             (Support::Air, _) => Posture::InTheAir(jump),
-            (Support::Floor { .. } | Support::Wedged, None) => Posture::Standing,
-            (Support::Floor { .. } | Support::Wedged, Some(direction)) => {
-                Posture::Rolling(Roll::new(direction, self.facing))
-            }
+            (_, None) => Posture::Standing,
+            (_, Some(direction)) => Posture::Rolling(Roll::new(direction, faced)),
         };
         if self.posture == Posture::Standing {
             let left_s = flown.seconds_left;
@@ -776,6 +777,48 @@ mod tests {
     }
 
     #[test]
+    fn the_keys_bend_a_running_jump_but_do_not_turn_it_round() {
+        for rate in [20, 60, 144] {
+            let mut back = running();
+            jump(&mut back, &yard_with(&[]), held(&[KeyCode::KeyS]), rate);
+            // 3.33 m less half of 3 m/s2 for 0.74 s.
+            assert!((back.feet.z + 2.51).abs() < 0.12, "{rate}: {}", back.feet);
+            let mut aside = running();
+            jump(&mut aside, &yard_with(&[]), held(&[KeyCode::KeyD]), rate);
+            assert!((aside.feet.x - 0.58).abs() < 0.12, "{rate}: {}", aside.feet);
+            assert!(aside.feet.z < -2.6, "{rate}: {}", aside.feet);
+        }
+    }
+
+    #[test]
+    fn whoever_jumps_into_a_cleft_where_nobody_can_stand_is_put_back() {
+        // Two faces of 60 degrees that meet 1.7 m below the take-off's edge.
+        let (near, far, low) = (-1., -3., -1.732);
+        let leaf = |a: [f32; 2], b: [f32; 2]| {
+            let at = |x: f32, [y, z]: [f32; 2]| Vec3::new(x, y, z);
+            [
+                [at(-5., a), at(5., a), at(5., b)],
+                [at(-5., a), at(5., b), at(-5., b)],
+            ]
+        };
+        let faces = [
+            ground(0., 5., near),
+            leaf([0., near], [low, -2.]),
+            leaf([low, -2.], [0., far]),
+        ];
+        let solid = SolidMesh::new(&faces.concat()).unwrap();
+        for rate in [20, 60, 144] {
+            let mut walker = Walker {
+                velocity_m_s: Vec2::NEG_Y * 2.7,
+                ..default()
+            };
+            let (seconds, _) = jump(&mut walker, &solid, default(), rate);
+            assert!(seconds < 2., "{rate}: {}", walker.feet);
+            assert_eq!(walker.feet, Vec3::ZERO, "{rate}");
+        }
+    }
+
+    #[test]
     fn from_standing_before_it_a_jump_leads_onto_a_bench() {
         let bench = [face(-0.5, 0., 0.45), ground(0.45, -0.5, -3.)];
         let mut walker = Walker::default();
@@ -818,8 +861,12 @@ mod tests {
                 feet: Vec3::NEG_Z * 1.2,
                 ..default()
             };
-            // The step may refuse the way off a wall that is touched.
+            // The step refuses the way off a wall that is touched.
             go(&mut walker, &wall, &away, rate, 0.1);
+            assert_eq!(
+                walker.feet.z, -1.2,
+                "the step let it go, so this proves nothing"
+            );
             jump(&mut walker, &wall, held(&away), rate);
             go(&mut walker, &wall, &away, rate, 0.5);
             assert!(walker.feet.z > -0.7, "{rate}: {}", walker.feet);
@@ -858,7 +905,8 @@ mod tests {
 
     /// A known limit of `gt_collision` (its `todo-issues.md`): beside a wall, over a slope, a body
     /// without a key held may hang before it lands. Counted on 28/12/2026 at three times as many
-    /// places and on four slopes: 15 late of 7,200, one of them for good, and none with a key.
+    /// places, on level floor and four slopes: 15 late of 7,200, one of them for good, and none with a
+    /// key.
     #[test]
     fn beside_a_wall_a_jump_lands_in_time_but_for_a_few_on_slopes_without_a_key() {
         const MOST_LATE_WITHOUT_A_KEY: usize = 3;
@@ -879,7 +927,7 @@ mod tests {
             &[KeyCode::KeyD, KeyCode::KeyW],
             &[KeyCode::KeyA],
         ];
-        let mut late_without_a_key = Vec::new();
+        let (mut late_without_a_key, mut never_land) = (Vec::new(), 0);
         for degrees in [0_f32, 10., 30.] {
             for codes in keys {
                 let floors = [Vec2::NEG_Y, Vec2::Y, Vec2::X, Vec2::NEG_X].into_iter();
@@ -915,6 +963,7 @@ mod tests {
                                      {rate} a second: {late_s} s"
                                 );
                                 assert!(degrees > 0. && codes.is_empty(), "{case}");
+                                never_land += u8::from(seconds > NEVER_LANDS_S);
                                 late_without_a_key.push(case);
                             }
                         }
@@ -923,7 +972,7 @@ mod tests {
             }
         }
         assert!(
-            late_without_a_key.len() <= MOST_LATE_WITHOUT_A_KEY,
+            late_without_a_key.len() <= MOST_LATE_WITHOUT_A_KEY && never_land <= 1,
             "{late_without_a_key:#?}"
         );
     }
@@ -958,9 +1007,13 @@ mod tests {
                 ..default()
             };
             walker.follow_keys(up, 0., &solid, &rules);
+            // Two seconds: the landing was due after 0.74.
             for picture in 0..40 {
-                // Two seconds: long after the landing that was due.
                 let keys = if picture < 34 { default() } else { held(codes) };
+                if picture == 34 {
+                    let hangs = matches!(walker.posture, Posture::InTheAir(_));
+                    assert!(hangs, "it landed by itself, so this proves nothing");
+                }
                 walker.follow_keys(keys, 0., &solid, &rules);
                 let way = walker.pace(keys, 0., ANY_VELOCITY, &rules, 0.05);
                 walker.step(&solid, way, &rules, 0.05);

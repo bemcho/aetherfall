@@ -1522,6 +1522,25 @@ fn a_held_space_jumps_once() {
 }
 
 #[test]
+fn a_space_in_the_picture_that_ends_a_menu_does_not_jump() {
+    let scratch = Scratch::new("foot-jump-first-picture");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    let dialog = app.world_mut().spawn(Dialog::default()).id();
+    updates(&mut app, 2);
+    app.world_mut().despawn(dialog);
+    key(&mut app, KeyCode::Space, Pressed);
+    for _ in 0..3 {
+        app.update();
+        assert!(!is_in_the_air(&app));
+    }
+    key(&mut app, KeyCode::Space, Released);
+    app.update();
+    tap(&mut app, KeyCode::Space);
+    assert!(is_in_the_air(&app), "the next one does");
+}
+
+#[test]
 fn a_menu_and_lost_focus_hold_a_jump_and_it_lands_after_them() {
     let scratch = Scratch::new("foot-jump-held-up");
     let (mut app, win) = trial(&scratch);
