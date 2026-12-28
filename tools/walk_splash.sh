@@ -122,9 +122,13 @@ start() {
     label=$1
     size=$2
     : > "$XAUTHORITY"
+    # Show a manual ceiling alongside the detected card on the narrowest screen.
+    local preset=auto
+    if [ "$label" = small ]; then preset=4; fi
     # Keep the picture and the brass count repeatable across graphics profiles.
     walk_settings 'display.mode = windowed' "display.size = $size" \
-        'display.reduce_motion = off' "$news" 'game.gfx_aa = smaa' 'game.gardens = off' > "$settings"
+        'display.reduce_motion = off' "$news" 'game.gfx_aa = smaa' 'game.gardens = off' \
+        "game.gfx_memory = $preset" > "$settings"
     # The closure log comes one presented frame early. 0.5 s covers frames up to 250 ms.
     # Allow a cold city load even when the picture was skipped. Check the fade separately.
     home="waitlog:^Home\scapture\sunlocked$:300 sleep:0.5 shot:$label-home"
@@ -143,6 +147,10 @@ start() {
         -r 'Splash picture shown after ' -i "sleep:0.5 $steps $quit"
     log="$out/$label.log"
     cp "$out/game.log" "$log"
+    if [ "$label" = small ]; then
+        grep -Eq 'Startup graphics: .* requested=4 detected_gb=(4|6|8|12|16) active_gb=4([[:space:]]|$)' "$log" ||
+            fail "Small splash did not apply the 4 GB GPU preset in $log"
+    fi
     grep -Fq "Display settings: file=$settings mode=windowed size=$size window=$size" "$log" &&
         grep -Fq 'Home view: live Home' "$log" &&
         grep -Fq 'Home news: source set' "$log" && grep -Fxq 'Splash walk clean exit' "$log" ||

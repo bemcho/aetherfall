@@ -84,7 +84,7 @@ capture rock-city 1920x1080
                 if status:
                     self.assertIn("was black (window not yet presented), twice", result.stderr)
 
-    def test_each_start_stores_smaa(self):
+    def test_each_start_stores_smaa_and_only_small_limits_the_gpu_preset(self):
         walk = Path(__file__).with_name("walk_splash.sh").read_text()
         start = walk[walk.index("start() {"):walk.index("\ncapture rock-city")]
         script = """
@@ -93,14 +93,18 @@ set -eu
 out=$1 tag=test settings=$1/settings.txt XAUTHORITY=$1/xauthority
 news='game.news_from_web = off' walk=false tree=$1 launcher=launch quit=quit
 """ + start + """
-start rock-city 1920x1080
+start "$3" "$4"
 """
         with tempfile.TemporaryDirectory() as out:
             flags = Path(__file__).with_name("walk_flags.sh")
-            subprocess.run(["bash", "-c", script, "test", out, flags], capture_output=True, check=False)
-            stored = Path(out, "settings.txt").read_text().splitlines()
-            self.assertIn("game.gfx_aa = smaa", stored)
-            self.assertIn("game.clouds = off", stored)
+            for label, size, preset in (("rock-city", "1920x1080", "auto"), ("small", "720x400", "4")):
+                with self.subTest(label=label):
+                    subprocess.run(["bash", "-c", script, "test", out, flags, label, size],
+                                   capture_output=True, check=False)
+                    stored = Path(out, "settings.txt").read_text().splitlines()
+                    self.assertIn("game.gfx_aa = smaa", stored)
+                    self.assertIn("game.clouds = off", stored)
+                    self.assertIn(f"game.gfx_memory = {preset}", stored)
 
     def test_skip_waits_for_picture_and_home(self):
         walk = Path(__file__).with_name("walk_splash.sh").read_text()
