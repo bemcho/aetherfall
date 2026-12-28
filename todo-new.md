@@ -257,6 +257,7 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ### Rock City names and light, follow-ups (agent4, 2026-12-18)
 
+- [ ] **[agent3]** **After a walk on foot the city's name labels stand in other places than before it.** `home/on_foot.rs` (`leave`), the label fan in `widgets.rs`. S. Enter the walk with the Walk button, leave it with G: the camera is back at the same view, the names are not. Seen in the game on 28/12/2026 (`/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/walk-default/played-28-12/walk.png`). Wanted: the same view has the same places.
 - [ ] **[agent3]** **Hidden district names still take room in the label fan.** `widgets.rs` (where the fan's labels are gathered), `home/districts.rs`. S. The six district blocks start hidden and their names with them, but the fan still places those names, so a visible chip can stand further from its building than it must (in the opening view two hidden ones have a place: The Roots and The Stillworks). Wanted: a hidden district name takes no room, and pressing F2 gives it one without the other names jumping. Then `walk_city_visit.sh` and `walk_home_new_city.sh` expect fewer (`--expect-shown`). Found in `city-blocks-hidden`, 22/12/2026.
 - [ ] **[agent4]** **The cloud sea and sky cards take no fog.** `table_clouds.wgsl`. S. The shader never applies fog, so the sunset haze of the city light step (`task/city-look-light`) stops at the city's edge and the sea behind it stays clear. Wanted: a distance haze in `FOG_COLOUR`, the same colour and reach as the city's. Source: the report of fix round 1 of `city-look-light`. `pwq verify` → a Rock City picture where the far clouds take the haze.
 - [ ] **[agent4]** **L can collide with a rebound action in Settings.** `lib.rs` (`Action` bindings), `home/art/city/names.rs`. S. The place names toggle on `KeyCode::KeyL`, which `gt_settings` lists as a bindable key. A player who rebinds another action to L gets that action and the names toggle together; F2 and F3 are not bindable that way. Found in the review of `city-names` (finding 9, `reports/city-names-review.md`). Wanted: reserve L for the Rock City names (Settings refuses it), or let Settings warn when a key is bound to L. `lib.rs` is a reserved file, so this is its own task.
@@ -431,6 +432,26 @@ Use deterministic Home reports from R053–R058 for the Say matrix, staged saves
 **M18 deferred battle scope.** Once live match returns work, collect real full-Month playtests and measures including five new testers for T9 and the learning test, T10 coverage from real Months, and the human T11 and T14 verdicts. Retain the planned full-Month listening at 1× and 3×, both battle crossfades, battle bed isolation and live return, and any replay transition proof that requires real battle. Fixture walks can prove Home behavior and the measures format only.
 
 ## Low priority
+
+### Garden beds planted in portions, what stays open (agent4, 28/12/2026)
+
+Found by the two reviews of `task/bed-in-portions`; not seen in the game.
+
+- [ ] **[agent4]** **The whole new garden is shown in one picture.** `home/art/gardens/swap.rs:1079`, `:1192`. M. The player may
+  see one short stop when it appears after a change of the Gardens row or when the fine plants arrive. Wanted, only if so:
+  hand over cell by cell, which gives up "the whole garden at once" and so needs the owner's word. Waits for: the owner's
+  playtest of the steps for garden beds in portions.
+- [ ] **[agent4]** **The camera's height map walks every garden plant up to three times per change of a bed.**
+  `home/cover_map.rs:911`. S. The player may notice longer pictures at that moment. Wanted: one walk, over the shown bed only.
+  Waits for: a free `cover_map.rs` (rust-perf-audit).
+- [ ] **[agent4]** **A changed camera look, for example antialiasing, hides the old garden until the new one is planted.**
+  `home/art/gardens/warming.rs:419`. S. In the seconds of a takeover the player sees the city without gardens. Wanted: the
+  outgoing bed shows again once the pipelines are warm. Waits for: the owner's playtest of the same steps.
+- [ ] **[agent4]** **Birds on garden plants fall silent while a new bed is planted.** `home/nature/mod.rs:190`. S. Wanted: keep
+  the old perches until the new bed shows. Waits for: the second item, which needs the same signal.
+- [ ] **[agent4]** **The recorded sun counts the plants of a bed that is being removed.** `home/art/sun_record.rs:287`. S. After
+  a refusal of the gardens the recorded shadows may start to load and be dropped again; the player sees nothing. Wanted:
+  count only the plants of a standing bed. Waits for: the next change in that file.
 
 ### Plain green ground in gardens and lawns, close up (agent2, 23/12/2026)
 

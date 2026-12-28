@@ -17,7 +17,7 @@ use super::{
         city_with_gardens_in, close_file, compiling, files_loaded_but_the_close_meshes,
         files_loaded_but_the_maps_of, fit, fitted_bed, garden_root_shown, logged_by, refusal,
         refused_error, release_with_close_models, release_with_models, run_until, samples_drawn,
-        set_frame_time,
+        set_frame_time, set_portion,
     },
     tests::{INFILL_COVER, count, hidden_modules, shown_replacements},
     warming::PipelineSample,
@@ -154,6 +154,33 @@ fn assert_the_gardens_stand(app: &mut App) {
     assert!(garden_root_shown(app), "the plants show");
     assert_eq!(hidden_modules(app), SUPERSEDED, "the old trees are gone");
     assert_eq!(shown_replacements(app), REPLACED);
+}
+
+#[test]
+fn behind_the_cover_a_bed_goes_in_whole_and_once_the_city_shows_in_portions() {
+    let scratch = Scratch::new("gardens-first-portions");
+    let (mut app, _source) = launch(&scratch, Source::default());
+    set_portion(&mut app, 1);
+    let whole = 2 * fixtures::PLANTS.len();
+
+    set_frame_time(&mut app, Duration::ZERO);
+    run_until(&mut app, "the plants", |app| {
+        count::<GardenDecoration>(app) > 0
+    });
+    assert_eq!(count::<GardenDecoration>(&mut app), whole, "in one picture");
+    assert!(!city_shows(&mut app));
+
+    load_the_files(&mut app);
+    frames_until_the_city_shows(&mut app, RETURN_FRAMES);
+    choose(&mut app, GardenChoice::Off);
+    run_until(&mut app, "the removal", |app| {
+        count::<GardenDecoration>(app) == 0
+    });
+    choose(&mut app, GardenChoice::High);
+    run_until(&mut app, "the next plants", |app| {
+        count::<GardenDecoration>(app) > 0
+    });
+    assert!(count::<GardenDecoration>(&mut app) < whole, "a portion");
 }
 
 #[test]

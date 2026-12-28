@@ -114,12 +114,15 @@ struct FilePin<'a> {
 /// own. The floor, the water and the quays are R9's.
 /// R13 is R12 with the rock and the ground of both big gardens mended, and with the lit hall
 /// behind the glass of the Weigh House's three gates. Its table and its floor are its own.
+/// R14 is R13 with the bare ground of the west garden's yard, the boulder at the west house's door
+/// and leftover shards of old rock mended in stone. The table, the floor, the water and the maps
+/// are R13's.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r13/city",
+    folder_in_data: "release-2c4e6706-r14/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "6767b514b0f911a577ad8b64e292eda30517df8eae641ab8833bb1f9cbb0c8d7",
-        register_pin: "a69647834b5f120469ddbeba3e98e13e5587c2b3b177765116f574178cb77688",
+        placement_pin: "abbba6c4edac0e3d047bb4a723ea7718fcd64d475baf90563d402bbdc0411982",
+        register_pin: "b994f420f8e92c81b491363e75a734ab6b92763507ddf179a1f498bdedfc13af",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",

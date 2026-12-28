@@ -66,13 +66,13 @@ arguments after `--` with any of these commands.
 ### The city files
 
 The models of the city and its gardens are not in this repository. They come as
-one archive in three pieces. Download `aetherfall-city-r13.zip.1`,
-`aetherfall-city-r13.zip.2` and `aetherfall-city-r13.zip.3` from the
-[city-r13 release](https://github.com/bemcho/aetherfall/releases/tag/city-r13)
+one archive in three pieces. Download `aetherfall-city-r14.zip.1`,
+`aetherfall-city-r14.zip.2` and `aetherfall-city-r14.zip.3` from the
+[city-r14 release](https://github.com/bemcho/aetherfall/releases/tag/city-r14)
 and join them in your Downloads folder. On macOS and Linux:
-`cat aetherfall-city-r13.zip.1 aetherfall-city-r13.zip.2 aetherfall-city-r13.zip.3 > aetherfall-city-r13.zip`.
+`cat aetherfall-city-r14.zip.1 aetherfall-city-r14.zip.2 aetherfall-city-r14.zip.3 > aetherfall-city-r14.zip`.
 On Windows, in the Command Prompt:
-`copy /b aetherfall-city-r13.zip.1+aetherfall-city-r13.zip.2+aetherfall-city-r13.zip.3 aetherfall-city-r13.zip`.
+`copy /b aetherfall-city-r14.zip.1+aetherfall-city-r14.zip.2+aetherfall-city-r14.zip.3 aetherfall-city-r14.zip`.
 With the joined archive in your Downloads folder, run `sh tools/install_city.sh` (Windows:
 `powershell -ExecutionPolicy Bypass -File tools\install_city.ps1`). If it is
 somewhere else, add its path. The script checks every file and refuses a city
@@ -80,7 +80,7 @@ that belongs to another version of the game.
 
 To install without the script, unpack the archive into the data folder below and
 keep the name of its single folder, so that you end up with
-`aetherfall/release-2c4e6706-r13/city` and `aetherfall/release-2c4e6706-r13/gardens`.
+`aetherfall/release-2c4e6706-r14/city` and `aetherfall/release-2c4e6706-r14/gardens`.
 
 | System | Data folder |
 |---|---|
@@ -110,7 +110,7 @@ The current version has not been tried on a Mac yet.
 2. Delete the data folder (table above). It holds the city, your settings and your
    saves. **This deletes them.** On macOS an earlier version used
    `~/.local/share/aetherfall`: delete that folder too, if you have it.
-3. Delete `aetherfall-city-r13.zip` and its three pieces from Downloads, if you put
+3. Delete `aetherfall-city-r14.zip` and its three pieces from Downloads, if you put
    them there.
 4. Only if nothing else uses Rust: `rustup self uninstall`. If Rust stays, remove
    the version the game used with `rustup toolchain uninstall 1.100.0`, unless
