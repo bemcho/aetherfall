@@ -12,6 +12,9 @@ use super::{
 /// How long the figure takes to come upright again from a jump on the spot.
 const RISE_S: f32 = 0.6;
 
+/// A steep face or a wall may slow a fall by so much. Whoever is in the air even longer hangs there.
+const SLOWED: f32 = 1.2;
+
 /// In real metres and seconds, over level ground.
 #[derive(Clone, Copy, Deserialize)]
 pub(super) struct JumpRules {
@@ -30,6 +33,13 @@ impl JumpRules {
 
     fn gravity_m_s2(&self) -> f32 {
         8. * self.height_m / (self.seconds * self.seconds)
+    }
+
+    /// How long a jump may take that ends as deep as it may: 1.5 s, where a free fall needs 1.23.
+    fn longest_s(&self) -> f32 {
+        let from_the_top_m = self.height_m + self.deepest_fall_m;
+        let falls_s = (2. * from_the_top_m / self.gravity_m_s2()).sqrt();
+        (0.5 * self.seconds + falls_s) * SLOWED
     }
 }
 
@@ -87,7 +97,8 @@ impl Jump {
 
     /// Goes on from `feet` for `seconds`, covering `way` unless something stops it. Nothing if that
     /// leads too deep, as it does where there is no ground at all, or into a cleft between steep
-    /// faces, where nobody can stand or walk.
+    /// faces, where nobody can stand or walk, or if it
+    /// takes longer than any fall.
     pub(super) fn fly(
         &mut self,
         solid: &SolidMesh,
@@ -108,8 +119,12 @@ impl Jump {
         self.rises_m_s = rules.scale.real(flown.velocity.y);
         self.flown_s += seconds - flown.seconds_left;
         let fallen_m = rules.scale.real(self.from.y - flown.feet.y);
-        let can_go_on = fallen_m <= rules.jump.deepest_fall_m && flown.support != Support::Wedged;
-        can_go_on.then_some(flown)
+        let can_go_on = match flown.support {
+            Support::Air => self.flown_s <= rules.jump.longest_s(),
+            Support::Floor { .. } => true,
+            Support::Wedged => false,
+        };
+        (can_go_on && fallen_m <= rules.jump.deepest_fall_m).then_some(flown)
     }
 
     pub(super) fn flown_s(&self) -> f32 {

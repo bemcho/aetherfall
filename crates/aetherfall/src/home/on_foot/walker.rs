@@ -906,7 +906,7 @@ mod tests {
     /// A known limit of `gt_collision` (its `todo-issues.md`): beside a wall, over a slope, a body
     /// without a key held may hang before it lands. Counted on 28/12/2026 at three times as many
     /// places, on level floor and four slopes: 15 late of 7,200, one of them for good, and none with a
-    /// key.
+    /// key. Whoever hangs for good is put back at the take-off.
     #[test]
     fn beside_a_wall_a_jump_lands_in_time_but_for_a_few_on_slopes_without_a_key() {
         const MOST_LATE_WITHOUT_A_KEY: usize = 3;
@@ -927,7 +927,7 @@ mod tests {
             &[KeyCode::KeyD, KeyCode::KeyW],
             &[KeyCode::KeyA],
         ];
-        let (mut late_without_a_key, mut never_land) = (Vec::new(), 0);
+        let (mut late_without_a_key, mut put_back) = (Vec::new(), 0);
         for degrees in [0_f32, 10., 30.] {
             for codes in keys {
                 let floors = [Vec2::NEG_Y, Vec2::Y, Vec2::X, Vec2::NEG_X].into_iter();
@@ -948,11 +948,11 @@ mod tests {
                                 velocity_m_s: Vec2::X * 1.4,
                                 ..default()
                             };
-                            let from = walker.feet.y;
+                            let start = walker.feet;
                             let (seconds, _) =
                                 jump_by(&rules, &mut walker, &solid, held(codes), rate);
                             // So long takes the fall to where the feet came down, and a picture more.
-                            let higher = rules.scale.real(walker.feet.y - from);
+                            let higher = rules.scale.real(walker.feet.y - start.y);
                             let due = (rise + (rise * rise - 2. * fall * higher).max(0.).sqrt())
                                 / fall
                                 + 1. / f32::from(rate);
@@ -963,7 +963,7 @@ mod tests {
                                      {rate} a second: {late_s} s"
                                 );
                                 assert!(degrees > 0. && codes.is_empty(), "{case}");
-                                never_land += u8::from(seconds > NEVER_LANDS_S);
+                                put_back += u8::from(walker.feet == start);
                                 late_without_a_key.push(case);
                             }
                         }
@@ -972,7 +972,7 @@ mod tests {
             }
         }
         assert!(
-            late_without_a_key.len() <= MOST_LATE_WITHOUT_A_KEY && never_land <= 1,
+            late_without_a_key.len() <= MOST_LATE_WITHOUT_A_KEY && put_back <= 1,
             "{late_without_a_key:#?}"
         );
     }
@@ -990,6 +990,8 @@ mod tests {
             velocity_m_s: Vec2::X * 1.4,
             ..default()
         };
+        let (seconds, _) = jump_by(&rules, &mut start.clone(), &solid, default(), 20);
+        assert!((1.45..1.6).contains(&seconds), "without a key: {seconds} s");
         let ways: [&[KeyCode]; 8] = [
             &[KeyW],
             &[KeyW, KeyD],
@@ -1007,10 +1009,10 @@ mod tests {
                 ..default()
             };
             walker.follow_keys(up, 0., &solid, &rules);
-            // Two seconds: the landing was due after 0.74.
-            for picture in 0..40 {
-                let keys = if picture < 34 { default() } else { held(codes) };
-                if picture == 34 {
+            // The landing was due after 0.74 s. The body is put back after 1.5.
+            for picture in 0..29 {
+                let keys = if picture < 20 { default() } else { held(codes) };
+                if picture == 20 {
                     let hangs = matches!(walker.posture, Posture::InTheAir(_));
                     assert!(hangs, "it landed by itself, so this proves nothing");
                 }
@@ -1018,6 +1020,7 @@ mod tests {
                 let way = walker.pace(keys, 0., ANY_VELOCITY, &rules, 0.05);
                 walker.step(&solid, way, &rules, 0.05);
             }
+            assert_ne!(walker.feet, start.feet, "{codes:?} did not free it");
             assert_eq!(walker.posture, Posture::Standing, "{codes:?}");
         }
     }
@@ -1108,6 +1111,26 @@ mod tests {
                 walker.flown_up_m, 0.,
                 "the eye does not follow the way back"
             );
+        }
+    }
+
+    #[test]
+    fn a_fall_as_deep_as_it_may_be_is_not_taken_for_hanging() {
+        for rate in [20, 60, 144] {
+            for pace_m_s in [1.4, 4.5] {
+                let mut walker = Walker {
+                    velocity_m_s: Vec2::NEG_Y * pace_m_s,
+                    feet: Vec3::NEG_Z * 0.6,
+                    ..default()
+                };
+                let (seconds, _) = jump(&mut walker, &terrace(2.99), default(), rate);
+                assert!(
+                    (walker.feet.y + 2.99).abs() < 0.01,
+                    "{rate}: {}",
+                    walker.feet
+                );
+                assert!((1.2..1.3).contains(&seconds), "{rate}: {seconds} s");
+            }
         }
     }
 
