@@ -974,12 +974,21 @@ fn whoever_lies_down_on_rising_ground_comes_to_lie_along_it() {
     let (mut app, _) = trial(&scratch);
     begin(&mut app);
     let at = feet(&app);
-    let (x, up_north) = (Vec3::X * 100., Vec3::new(0., 0.3, -1.) * 100.);
-    let mesh = SolidMesh::new(&[
-        [at - x - up_north, at + x - up_north, at + x + up_north],
-        [at - x - up_north, at + x + up_north, at - x + up_north],
-    ])
-    .unwrap();
+    // Small triangles, 2 units long: parry's touch test goes wrong with huge ones (todo-new.md).
+    let on = |east: i8, north: i8| {
+        at + (Vec3::X * f32::from(east) + Vec3::new(0., 0.3, -1.) * f32::from(north)) * 2.
+    };
+    let faces: Vec<_> = (-10..10)
+        .flat_map(|east| (-10..10).map(move |north| (east, north)))
+        .flat_map(|(east, north)| {
+            let far = on(east + 1, north + 1);
+            [
+                [on(east, north), on(east + 1, north), far],
+                [on(east, north), far, on(east, north + 1)],
+            ]
+        })
+        .collect();
+    let mesh = SolidMesh::new(&faces).unwrap();
     app.insert_resource(Stone::Square(Square {
         mesh,
         ..Square::flat(at)
