@@ -129,12 +129,23 @@ impl House {
         self.gate.holds_an_eye()
     }
 
+    pub(super) fn eye_is_indoors(&self) -> bool {
+        self.eye_indoors
+    }
+
     #[cfg(test)]
     pub(super) fn ready() -> Self {
         Self {
             furnished: true,
             ..default()
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn open_to_the_square() -> Self {
+        let mut house = Self::ready();
+        house.gate.step(0., 0.1);
+        house
     }
 
     #[cfg(test)]
@@ -367,7 +378,7 @@ fn way_to_the_gate_m(feet: Vec3, root_m: f32, scale: PeopleScale) -> f32 {
     scale.real(feet.distance(GATEWAY.closest_point(feet)))
 }
 
-fn swing(
+pub(super) fn swing(
     mut house: ResMut<House>,
     walk: Res<OnFoot>,
     look: Res<HomeLook>,
@@ -395,7 +406,7 @@ fn swing(
     }
 }
 
-fn look_in(
+pub(super) fn look_in(
     mut house: ResMut<House>,
     walk: Option<Res<OnFoot>>,
     square: Option<Res<Square>>,

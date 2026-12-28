@@ -1,13 +1,20 @@
 //! The great hall's own light all round, as it was recorded in the hall by day and in the evening.
 //!
-//! - **Two probes in one box.** A reflection probe lights only what stands in its box, so the city
-//!   outside keeps its sky. The two share a surface by weight and Bevy divides the sum by the
-//!   weights (`environment_map.wesl`), so each carries twice its strength.
+//! - **Two probes in one box.** A reflection probe lights only what stands in its box. The two
+//!   share a surface by weight and Bevy divides the sum by the weights (`environment_map.wesl`), so
+//!   each carries twice its strength.
+//! - **The box's top follows the eye.** The box alone is not enough to leave the city its sky: the
+//!   house's drum wall and rock stand in it, all above 102.4 units. Indoors and within 8 m of the
+//!   gateway it is whole, so that the hall is seen lit through the gate from the start. From 11 m on
+//!   its top stands at 101, below that wall: from there the gateway and the lobby hide what lies
+//!   higher. In between it moves evenly, so that nothing jumps. The owner judges this in the game;
+//!   the three numbers are in `great_hall_light.ron`.
 //! - **Both or none.** One probe alone would keep its doubled strength, so they hang only when all
 //!   four pictures are there.
-//! - **Only beside a sky map.** A view's first environment map changes the pipelines of every mesh
-//!   (`MeshPipelineKey::ENVIRONMENT_MAP`), and plants vanish while those compile. So the probes hang
-//!   only while the camera has a map of its own, and nothing here puts one on it.
+//! - **Gone, not dark.** A probe of strength 0 still takes the sky's place. So the probes hang only
+//!   while the house is open, and only beside a sky map: a view's first environment map changes the
+//!   pipelines of every mesh (`MeshPipelineKey::ENVIRONMENT_MAP`), and plants vanish while those
+//!   compile. Nothing here puts a map on the camera.
 //! - **Checked before the graphics card.** A picture stays in main memory until it has shown to be
 //!   a whole half-float cube: any other would stop the game on its way to the card.
 //! - **`gt_*`.** None fits: the template has no light probe.
@@ -16,29 +23,73 @@ use std::{fmt, sync::Arc};
 
 use bevy::{
     asset::{AssetLoadError, LoadState, RenderAssetUsages},
+    ecs::system::SystemParam,
     image::ImageLoaderSettings,
     light::{EnvironmentMapLight, LightProbe},
     prelude::*,
     render::render_resource::{TextureFormat, TextureViewDimension},
 };
 use gt_camera::OrbitCamera;
+use serde::Deserialize;
 
 use super::{DayNight, HallStrengths};
 use crate::home::{
     HomeScene,
     art::windows::ShownHour,
+    city_scale::CityScale,
     driver::HomeLook,
-    on_foot::{OnFoot, OnFootSystems, Square, rooms, walking},
+    on_foot::{
+        OnFoot, OnFootSystems, Square,
+        gate::GATEWAY,
+        rooms::{self, House},
+        walking,
+    },
 };
 
 /// The box the pictures were recorded for, in city units from the city's root.
 const MIDDLE: Vec3 = Vec3::new(1.6, 90.5, -108.);
 const SIZE: Vec3 = Vec3::new(80., 69., 80.);
+const BOTTOM: f32 = MIDDLE.y - SIZE.y / 2.;
+const TOP: f32 = MIDDLE.y + SIZE.y / 2.;
 /// The share of the box, along each axis, over which the light ends.
 const FALLOFF: f32 = 0.02;
 
 const BYTES_A_TEXEL: usize = 8;
 const FACES: u32 = 6;
+
+/// How low the box's top goes, and between which distances of the eye from the gate.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BoxTop {
+    /// Its height over the city's root, in city units.
+    pub(super) low: f32,
+    /// Real metres from the middle of the gateway.
+    pub(super) whole_within_m: f32,
+    pub(super) low_beyond_m: f32,
+}
+
+impl BoxTop {
+    /// Whether the low top leaves a box, and none higher than the recorded one.
+    pub(super) fn is_inside_the_box(self) -> bool {
+        self.low > BOTTOM && self.low <= TOP
+    }
+
+    /// The top of the box for an eye outdoors, `from_gate_m` real metres from the gateway.
+    fn seen_from(self, from_gate_m: f32) -> f32 {
+        let way = self.low_beyond_m - self.whole_within_m;
+        let lowered = ((from_gate_m - self.whole_within_m) / way).clamp(0., 1.);
+        TOP.lerp(self.low, lowered)
+    }
+}
+
+/// The box with its top at `top`; its floor and sides stay. The pictures are laid out for the whole
+/// box, so under a lower top they are read a little off. `ParallaxCorrection::Custom` cannot mend
+/// that: its half extents lie around the probe's own middle, which has moved down.
+fn box_up_to(top: f32, root_m: f32) -> Transform {
+    let size = SIZE.with_y(top - BOTTOM);
+    let middle = MIDDLE.with_y(BOTTOM + size.y / 2.) + Vec3::Y * root_m;
+    Transform::from_translation(middle).with_scale(size)
+}
 
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Recorded {
@@ -239,11 +290,19 @@ pub(super) fn add(app: &mut App) {
             (keep_the_probes, follow_the_hour)
                 .chain()
                 .in_set(HangOrDrop)
+                .after(rooms::swing)
                 .run_if(walking),
             take_down.run_if(resource_removed::<OnFoot>),
         )
             .chain()
             .in_set(OnFootSystems::Pose),
+    )
+    .add_systems(
+        PostUpdate,
+        set_the_top
+            .run_if(walking)
+            .after(rooms::look_in)
+            .before(TransformSystems::Propagate),
     );
 }
 
@@ -253,9 +312,22 @@ fn request_the_pictures(mut commands: Commands, server: Res<AssetServer>, square
     }
 }
 
+/// What has to be so in the walk, beside the pictures, for the probes to hang.
+#[derive(SystemParam)]
+struct ViewOfTheHall<'w, 's> {
+    house: Res<'w, House>,
+    sky_maps: Query<'w, 's, (), (With<OrbitCamera>, With<EnvironmentMapLight>)>,
+}
+
+impl ViewOfTheHall<'_, '_> {
+    fn takes_the_probes(&self) -> bool {
+        self.house.is_open() && !self.sky_maps.is_empty()
+    }
+}
+
 fn keep_the_probes(
     mut commands: Commands,
-    sky_maps: Query<(), (With<OrbitCamera>, With<EnvironmentMapLight>)>,
+    view: ViewOfTheHall,
     probes: Query<Entity, With<Recorded>>,
     pictures: Option<ResMut<RecordedPictures>>,
     server: Res<AssetServer>,
@@ -265,22 +337,22 @@ fn keep_the_probes(
     let Some(mut pictures) = pictures else {
         return;
     };
-    let is_wanted = pictures.are_complete(&server, &images) && !sky_maps.is_empty();
+    let is_wanted = pictures.are_complete(&server, &images) && view.takes_the_probes();
     if !is_wanted {
         for probe in &probes {
             commands.entity(probe).try_despawn();
         }
     } else if probes.is_empty() {
         pictures.send_to_the_graphics_card(&mut images);
-        let middle = MIDDLE + Vec3::Y * look.table.root_height_m();
+        let whole = box_up_to(TOP, look.table.root_height_m());
         for kind in Recorded::BOTH {
-            commands.spawn(probe(kind, pictures.of(kind), middle));
+            commands.spawn(probe(kind, pictures.of(kind), whole));
         }
     }
 }
 
-/// A probe, dark until the hour is known.
-fn probe(kind: Recorded, cubes: &Cubes, middle: Vec3) -> impl Bundle + use<> {
+/// A probe, dark until [`follow_the_hour`] has run, later in the same frame.
+fn probe(kind: Recorded, cubes: &Cubes, place: Transform) -> impl Bundle + use<> {
     (
         HomeScene,
         kind,
@@ -293,8 +365,30 @@ fn probe(kind: Recorded, cubes: &Cubes, middle: Vec3) -> impl Bundle + use<> {
             intensity: 0.,
             ..default()
         },
-        Transform::from_translation(middle).with_scale(SIZE),
+        place,
     )
+}
+
+fn set_the_top(
+    house: Res<House>,
+    eye: Single<&Transform, (With<OrbitCamera>, Without<Recorded>)>,
+    strengths: Res<HallStrengths>,
+    look: Res<HomeLook>,
+    scale: Res<CityScale>,
+    mut probes: Query<&mut Transform, With<Recorded>>,
+) {
+    let root_m = look.table.root_height_m();
+    let top = if house.eye_is_indoors() {
+        TOP
+    } else {
+        let gate = GATEWAY.center() + Vec3::Y * root_m;
+        let from_gate_m = scale.real(eye.translation.distance(gate));
+        strengths.box_top.seen_from(from_gate_m)
+    };
+    let wanted = box_up_to(top, root_m);
+    for mut place in &mut probes {
+        place.set_if_neq(wanted);
+    }
 }
 
 fn follow_the_hour(
@@ -392,7 +486,21 @@ mod tests {
         folder
     }
 
-    /// A walk that has begun, with `folder` as the house's files and a camera without a sky map.
+    fn root_m(app: &App) -> f32 {
+        app.world().resource::<HomeLook>().table.root_height_m()
+    }
+
+    /// Stands the eye on the square, `from_gate_m` real metres from the middle of the gateway.
+    fn put_the_eye(app: &mut App, camera: Entity, from_gate_m: f32) {
+        let gate = GATEWAY.center() + Vec3::Y * root_m(app);
+        let way = Vec3::Z * CityScale::default().metres(from_gate_m);
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(Transform::from_translation(gate + way));
+    }
+
+    /// A walk that has begun at the open gate, with `folder` as the house's files and a camera
+    /// without a sky map.
     fn walk(folder: Dir) -> (App, Entity) {
         let mut app = App::new();
         app.register_asset_source(
@@ -410,12 +518,67 @@ mod tests {
                 text: HomeText::builtin().expect("Home's words"),
             })
             .insert_resource(ShownHour::at(NOON))
-            .add_systems(Update, (keep_the_probes, follow_the_hour).chain());
+            .insert_resource(House::open_to_the_square())
+            .init_resource::<CityScale>()
+            .add_systems(Update, (keep_the_probes, follow_the_hour).chain())
+            .add_systems(PostUpdate, set_the_top);
         let server = app.world().resource::<AssetServer>();
         let pictures = RecordedPictures::request(server);
         app.insert_resource(pictures);
         let camera = app.world_mut().spawn(OrbitCamera::default()).id();
+        put_the_eye(&mut app, camera, 0.);
         (app, camera)
+    }
+
+    /// A walk in which the probes hang.
+    fn walk_with_probes() -> (App, Entity) {
+        let (mut app, camera) = walk(all_four());
+        settle(&mut app);
+        give_a_sky_map(&mut app, camera);
+        (app, camera)
+    }
+
+    /// The top of each probe's box, over the city's root.
+    fn tops(app: &mut App) -> Vec<f32> {
+        let root_m = root_m(app);
+        let world = app.world_mut();
+        world
+            .query_filtered::<&Transform, With<Recorded>>()
+            .iter(world)
+            .map(|place| place.translation.y + place.scale.y / 2. - root_m)
+            .collect()
+    }
+
+    fn assert_tops(app: &mut App, wanted: f32) {
+        let tops = tops(app);
+        assert_eq!(tops.len(), 2);
+        for top in tops {
+            assert!((top - wanted).abs() < 1e-3, "{top} is not {wanted}");
+        }
+    }
+
+    /// Whether every probe's box holds a point given in city units from the root.
+    fn every_box_holds(app: &mut App, point: Vec3) -> bool {
+        let at = point + Vec3::Y * root_m(app);
+        let world = app.world_mut();
+        let mut boxes = world.query_filtered::<&Transform, With<Recorded>>();
+        assert_eq!(boxes.iter(world).count(), 2);
+        boxes
+            .iter(world)
+            .all(|place| ((at - place.translation) / place.scale).abs().max_element() < 0.5)
+    }
+
+    fn maps(app: &mut App) -> Vec<(Handle<Image>, Handle<Image>)> {
+        let world = app.world_mut();
+        let mut maps: Vec<_> = world
+            .query_filtered::<(&Recorded, &EnvironmentMapLight), With<LightProbe>>()
+            .iter(world)
+            .map(|(&kind, light)| (kind, light.diffuse_map.clone(), light.specular_map.clone()))
+            .collect();
+        maps.sort_by_key(|&(kind, ..)| kind == Recorded::Evening);
+        maps.into_iter()
+            .map(|(_, diffuse, specular)| (diffuse, specular))
+            .collect()
     }
 
     /// Runs frames until every picture has arrived or failed, and one more.
@@ -478,7 +641,8 @@ mod tests {
         settle(&mut app);
         assert!(probes(&mut app).is_empty());
         give_a_sky_map(&mut app, camera);
-        let noon = [(Recorded::Day, 2000.), (Recorded::Evening, 0.)];
+        let day = 2. * HallStrengths::built_in().recorded.day;
+        let noon = [(Recorded::Day, day), (Recorded::Evening, 0.)];
         let hung = probes(&mut app);
         assert_eq!(hung.len(), noon.len());
         for ((kind, strength), (wanted_kind, wanted)) in hung.into_iter().zip(noon) {
@@ -499,6 +663,127 @@ mod tests {
             .remove::<EnvironmentMapLight>();
         app.update();
         assert!(probes(&mut app).is_empty());
+    }
+
+    /// Fails if a probe hangs beside a shut house, stays when the gate shuts, or comes back only
+    /// with pictures asked for anew.
+    #[test]
+    fn the_probes_hang_only_while_the_house_is_open() {
+        let (mut app, camera) = walk(all_four());
+        app.insert_resource(House::ready());
+        settle(&mut app);
+        give_a_sky_map(&mut app, camera);
+        assert!(probes(&mut app).is_empty());
+        app.insert_resource(House::open_to_the_square());
+        app.update();
+        let first = maps(&mut app);
+        assert_eq!(first.len(), 2);
+        app.insert_resource(House::ready());
+        app.update();
+        assert!(probes(&mut app).is_empty());
+        app.insert_resource(House::open_to_the_square());
+        app.update();
+        assert_eq!(maps(&mut app), first);
+    }
+
+    /// Fails if the top stays up over the drum wall for an eye far off, comes down near the gate or
+    /// indoors, or the distance is not counted in real metres.
+    #[test]
+    fn the_top_of_the_box_follows_the_eye() {
+        let (mut app, camera) = walk_with_probes();
+        for (from_gate_m, top) in [
+            (50., 101.),
+            (11., 101.),
+            (9.5, 113.),
+            (8., 125.),
+            (0., 125.),
+        ] {
+            put_the_eye(&mut app, camera, from_gate_m);
+            app.update();
+            assert_tops(&mut app, top);
+        }
+        put_the_eye(&mut app, camera, 50.);
+        app.insert_resource(House::seen_from_inside());
+        app.update();
+        assert_tops(&mut app, 125.);
+    }
+
+    /// Fails if the top jumps anywhere on the way to the gate, or sinks on it.
+    #[test]
+    fn the_top_rises_evenly_on_the_way_to_the_gate() {
+        let top = HallStrengths::built_in().box_top;
+        let mut last = top.seen_from(12.);
+        for step in 1..=50_u8 {
+            let next = top.seen_from(12. - f32::from(step) * 0.1);
+            assert!((0. ..=0.801).contains(&(next - last)), "{last} to {next}");
+            last = next;
+        }
+        assert_eq!(last, TOP);
+    }
+
+    /// Fails if the low box reaches the drum wall, or loses the hall's floor or lower wall.
+    #[test]
+    fn the_low_box_holds_the_floor_and_the_lower_wall_and_nothing_above_them() {
+        let (mut app, camera) = walk_with_probes();
+        put_the_eye(&mut app, camera, 50.);
+        app.update();
+        for point in [
+            Vec3::new(1.6, 57.1, -108.),
+            Vec3::new(40.5, 80., -108.),
+            Vec3::new(1.6, 100.5, -146.9),
+        ] {
+            assert!(every_box_holds(&mut app, point), "the hall's {point}");
+        }
+        for height in [101.01, 102.4, 124.] {
+            let point = Vec3::new(1.6, height, -108.);
+            assert!(!every_box_holds(&mut app, point), "above, {point}");
+        }
+    }
+
+    /// Fails if a walk past the gate marks the house changed, which would have the city's stone
+    /// looked through on every frame.
+    #[test]
+    fn an_eye_that_only_moves_leaves_the_house_unchanged() {
+        #[derive(Resource, Default)]
+        struct Changes(usize);
+        let (mut app, camera) = walk_with_probes();
+        app.init_resource::<Changes>()
+            .add_systems(PostUpdate, rooms::look_in.before(set_the_top))
+            .add_systems(Last, |house: Res<House>, mut changes: ResMut<Changes>| {
+                changes.0 += usize::from(house.is_changed());
+            });
+        app.update();
+        let before = app.world().resource::<Changes>().0;
+        for from_gate_m in [9., 10., 30.] {
+            put_the_eye(&mut app, camera, from_gate_m);
+            app.update();
+        }
+        assert_tops(&mut app, 101.);
+        assert_eq!(app.world().resource::<Changes>().0, before);
+    }
+
+    /// Fails if a box whose top stays put is written again, which would mark it changed.
+    #[test]
+    fn a_top_that_stays_put_rewrites_no_transform() {
+        #[derive(Resource, Default)]
+        struct Written(usize);
+        let (mut app, camera) = walk_with_probes();
+        app.init_resource::<Written>().add_systems(
+            Last,
+            |probes: Query<(), (With<Recorded>, Changed<Transform>)>,
+             mut written: ResMut<Written>| written.0 += probes.iter().count(),
+        );
+        put_the_eye(&mut app, camera, 20.);
+        app.update();
+        let written = app.world().resource::<Written>().0;
+        app.update();
+        put_the_eye(&mut app, camera, 30.);
+        app.update();
+        assert_eq!(app.world().resource::<Written>().0, written);
+        put_the_eye(&mut app, camera, 9.5);
+        app.update();
+        app.update();
+        assert_eq!(app.world().resource::<Written>().0, written + 2);
     }
 
     /// Fails if a sky map on anything but the walk's camera counts.
@@ -586,31 +871,22 @@ mod tests {
     /// Fails if the box moves or shrinks off the hall, or grows out to the front or the square.
     #[test]
     fn the_box_holds_the_hall_and_leaves_out_the_front_and_the_square() {
-        let (mut app, camera) = walk(all_four());
-        settle(&mut app);
-        give_a_sky_map(&mut app, camera);
-        let root = app.world().resource::<HomeLook>().table.root_height_m();
+        let (mut app, _) = walk_with_probes();
         let world = app.world_mut();
-        let mut boxes = world.query_filtered::<(&Transform, &LightProbe), With<Recorded>>();
-        assert_eq!(boxes.iter(world).count(), 2);
-        for (place, probe) in boxes.iter(world) {
+        let mut probes = world.query_filtered::<&LightProbe, With<Recorded>>();
+        for probe in probes.iter(world) {
             assert_eq!(probe.falloff, Vec3::splat(0.02));
-            let holds = |point: Vec3| {
-                let inside = (point + Vec3::Y * root - place.translation) / place.scale;
-                inside.abs().max_element() < 0.5
-            };
-            let hall = [
-                Vec3::new(1.6, 57.1, -108.),
-                Vec3::new(40.5, 80., -108.),
-                Vec3::new(1.6, 80., -146.9),
-                Vec3::new(1.6, 124., -108.),
-            ];
-            for point in hall {
-                assert!(holds(point), "the hall's {point}");
-            }
-            for point in [Vec3::new(2., 58., -12.), Vec3::new(3., 60., 100.)] {
-                assert!(!holds(point), "outside, {point}");
-            }
+        }
+        for point in [
+            Vec3::new(1.6, 57.1, -108.),
+            Vec3::new(40.5, 80., -108.),
+            Vec3::new(1.6, 80., -146.9),
+            Vec3::new(1.6, 124., -108.),
+        ] {
+            assert!(every_box_holds(&mut app, point), "the hall's {point}");
+        }
+        for point in [Vec3::new(2., 58., -12.), Vec3::new(3., 60., 100.)] {
+            assert!(!every_box_holds(&mut app, point), "outside, {point}");
         }
     }
 

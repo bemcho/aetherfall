@@ -7,15 +7,16 @@
 //!   stand before the ten opal windows, one for each neighbouring pair.
 //! - **The light all round** is in `recorded_light`. While it hangs, the five burn lower.
 //! - **The strengths** are in `data/home/great_hall_light.ron`. A changed copy of that file, in the
-//!   player's data folder, is read when a walk begins.
+//!   player's data folder or named by a variable, is read when a walk begins.
 //! - **`gt_*`.** None fits: the template has no glass that follows an hour.
 //!
-//! All colours and strengths here are first values, to be judged in the game.
+//! The colours of the glass and the lights are first values, to be judged in the game.
 
 mod recorded_light;
 
 use std::{
     collections::BTreeMap,
+    ffi::OsString,
     fmt, fs, io,
     path::{Path, PathBuf},
 };
@@ -23,7 +24,7 @@ use std::{
 use bevy::{gltf::GltfMaterialName, prelude::*};
 use serde::Deserialize;
 
-use self::recorded_light::Recorded;
+use self::recorded_light::{BoxTop, Recorded};
 use super::{
     OnFoot, OnFootSystems,
     rooms::{House, HouseModel, belongs_to},
@@ -127,6 +128,7 @@ struct WindowStrengths {
 #[serde(deny_unknown_fields)]
 pub(super) struct HallStrengths {
     recorded: DayNight,
+    box_top: BoxTop,
     hall_takes: f32,
     windows: WindowStrengths,
     wall_lamps: f32,
@@ -139,6 +141,8 @@ enum StrengthsError {
     Syntax(ron::error::SpannedError),
     NoStrength { name: &'static str, value: f32 },
     MoreThanAll(f32),
+    NoWayDown(BoxTop),
+    OutsideTheBox(f32),
 }
 
 impl fmt::Display for StrengthsError {
@@ -150,6 +154,14 @@ impl fmt::Display for StrengthsError {
                 write!(formatter, "{name} is {value}, not a number of 0 or more")
             }
             Self::MoreThanAll(share) => write!(formatter, "hall_takes is {share}, more than 1"),
+            Self::NoWayDown(top) => write!(
+                formatter,
+                "box_top.whole_within_m is {}, not less than low_beyond_m, {}",
+                top.whole_within_m, top.low_beyond_m
+            ),
+            Self::OutsideTheBox(low) => {
+                write!(formatter, "box_top.low is {low}, not inside the box")
+            }
         }
     }
 }
@@ -189,6 +201,9 @@ impl HallStrengths {
         let numbers = [
             ("recorded.day", self.recorded.day),
             ("recorded.night", self.recorded.night),
+            ("box_top.low", self.box_top.low),
+            ("box_top.whole_within_m", self.box_top.whole_within_m),
+            ("box_top.low_beyond_m", self.box_top.low_beyond_m),
             ("hall_takes", self.hall_takes),
             ("windows.beside_the_record.day", beside_the_record.day),
             ("windows.beside_the_record.night", beside_the_record.night),
@@ -206,40 +221,69 @@ impl HallStrengths {
         if self.hall_takes > 1. {
             return Err(StrengthsError::MoreThanAll(self.hall_takes));
         }
+        if self.box_top.whole_within_m >= self.box_top.low_beyond_m {
+            return Err(StrengthsError::NoWayDown(self.box_top));
+        }
+        if !self.box_top.is_inside_the_box() {
+            return Err(StrengthsError::OutsideTheBox(self.box_top.low));
+        }
         Ok(self)
     }
 
-    /// The strengths of the file at `path`, or none where there is no such file.
-    fn read(path: &Path) -> Result<Option<Self>, StrengthsError> {
-        match fs::read_to_string(path) {
-            Ok(text) => Self::parse(&text).map(Some),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(StrengthsError::Unreadable(error)),
-        }
+    fn read(path: &Path) -> Result<Self, StrengthsError> {
+        let text = fs::read_to_string(path).map_err(StrengthsError::Unreadable)?;
+        Self::parse(&text)
     }
 }
 
 /// Where a changed file of strengths would be.
-#[derive(Resource)]
-struct ChangedStrengths(Option<PathBuf>);
+#[derive(Resource, Debug, PartialEq)]
+enum ChangedStrengths {
+    /// Named on purpose, so it has to be there.
+    Named(PathBuf),
+    /// In the player's data folder, which ordinarily holds none.
+    InTheDataFolder(PathBuf),
+    Nowhere,
+}
 
 impl ChangedStrengths {
     fn of_the_player() -> Self {
-        let named = std::env::var_os(STRENGTHS_VARIABLE).map(PathBuf::from);
-        Self(named.or_else(|| {
-            gt_settings::data_folder(crate::GAME_ID)
-                .ok()
-                .map(|folder| folder.join(STRENGTHS_IN_DATA))
-        }))
+        Self::at(
+            std::env::var_os(STRENGTHS_VARIABLE),
+            gt_settings::data_folder(crate::GAME_ID).ok(),
+        )
+    }
+
+    fn at(named: Option<OsString>, data_folder: Option<PathBuf>) -> Self {
+        match (named, data_folder) {
+            (Some(path), _) => Self::Named(path.into()),
+            (None, Some(folder)) => Self::InTheDataFolder(folder.join(STRENGTHS_IN_DATA)),
+            (None, None) => Self::Nowhere,
+        }
+    }
+
+    /// The changed file's strengths, or none where no file was asked for and none is there.
+    fn changed(&self) -> Result<Option<(&Path, HallStrengths)>, (&Path, StrengthsError)> {
+        let (path, has_to_be_there) = match self {
+            Self::Named(path) => (path, true),
+            Self::InTheDataFolder(path) => (path, false),
+            Self::Nowhere => return Ok(None),
+        };
+        match HallStrengths::read(path) {
+            Ok(changed) => Ok(Some((path, changed))),
+            Err(StrengthsError::Unreadable(error))
+                if !has_to_be_there && error.kind() == io::ErrorKind::NotFound =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err((path, error)),
+        }
     }
 
     /// The changed file's strengths where there is a good one, else the built-in ones.
     fn strengths(&self) -> HallStrengths {
-        let Some(path) = &self.0 else {
-            return HallStrengths::built_in();
-        };
-        match HallStrengths::read(path) {
-            Ok(Some(changed)) => {
+        match self.changed() {
+            Ok(Some((path, changed))) => {
                 info!(
                     "Walk on foot: the great hall's light as {} says",
                     path.display()
@@ -247,7 +291,7 @@ impl ChangedStrengths {
                 changed
             }
             Ok(None) => HallStrengths::built_in(),
-            Err(error) => {
+            Err((path, error)) => {
                 warn!(
                     "Walk on foot: the great hall keeps its built-in light, {}: {error}",
                     path.display()
@@ -738,11 +782,16 @@ mod tests {
         assert_eq!(
             HallStrengths::built_in(),
             HallStrengths {
-                recorded: pair(1000., 1000.),
+                recorded: pair(700., 800.),
+                box_top: BoxTop {
+                    low: 101.,
+                    whole_within_m: 8.,
+                    low_beyond_m: 11.,
+                },
                 hall_takes: 1.,
                 windows: WindowStrengths {
                     beside_the_record: pair(300_000., 80_000.),
-                    alone: pair(13_000_000., 3_700_000.),
+                    alone: pair(35_000_000., 10_000_000.),
                     range: 60.,
                     radius: 6.,
                     inward: 14.,
@@ -755,7 +804,7 @@ mod tests {
     fn changed_file(scratch: &Scratch, text: &str) -> ChangedStrengths {
         let path = scratch.0.join("great_hall_light.ron");
         std::fs::write(&path, text).expect("a changed file");
-        ChangedStrengths(Some(path))
+        ChangedStrengths::Named(path)
     }
 
     /// Fails if a changed file is not taken, or not read anew at the next walk.
@@ -780,10 +829,8 @@ mod tests {
     fn no_file_a_damaged_one_and_bad_numbers_leave_the_built_in_strengths() {
         let scratch = Scratch::new("hall-light-bad");
         let built_in = HallStrengths::built_in();
-        let none = ChangedStrengths(Some(scratch.0.join("none.ron")));
-        assert_eq!(none.strengths(), built_in);
-        assert_eq!(ChangedStrengths(None).strengths(), built_in);
-        let folder = ChangedStrengths(Some(scratch.0.clone()));
+        assert_eq!(ChangedStrengths::Nowhere.strengths(), built_in);
+        let folder = ChangedStrengths::Named(scratch.0.clone());
         assert_eq!(folder.strengths(), built_in);
         let with = |old: &str, new: &str| BUILT_IN_STRENGTHS.replacen(old, new, 1);
         for bad in [
@@ -794,13 +841,71 @@ mod tests {
             with("radius: 6.0,", "radius: 6.0, shadows: 1.0,"),
             with("night: 80000.0", "night: -1.0"),
             with("inward: 14.0", "inward: inf"),
-            with("day: 1000.0", "day: NaN"),
+            with("day: 700.0", "day: NaN"),
             with("hall_takes: 1.0", "hall_takes: 1.5"),
         ] {
             assert_ne!(bad, BUILT_IN_STRENGTHS);
             assert!(HallStrengths::parse(&bad).is_err(), "{bad}");
             assert_eq!(changed_file(&scratch, &bad).strengths(), built_in);
         }
+    }
+
+    /// Fails if a missing file that was named goes unreported, or the data folder's does not.
+    #[test]
+    fn only_the_data_folder_may_be_without_the_file_in_silence() {
+        let scratch = Scratch::new("hall-light-missing");
+        let missing = scratch.0.join("none.ron");
+        let named = ChangedStrengths::Named(missing.clone());
+        assert!(matches!(
+            named.changed(),
+            Err((path, StrengthsError::Unreadable(_))) if path == missing
+        ));
+        assert_eq!(named.strengths(), HallStrengths::built_in());
+        let in_the_folder = ChangedStrengths::InTheDataFolder(missing);
+        assert!(matches!(in_the_folder.changed(), Ok(None)));
+        assert_eq!(in_the_folder.strengths(), HallStrengths::built_in());
+        let damaged = scratch.0.join("damaged.ron");
+        std::fs::write(&damaged, "(").expect("a damaged file");
+        let damaged = ChangedStrengths::InTheDataFolder(damaged);
+        assert!(matches!(
+            damaged.changed(),
+            Err((_, StrengthsError::Syntax(_)))
+        ));
+    }
+
+    /// Fails if the variable no longer wins over the data folder, or names a file that may be missing.
+    #[test]
+    fn a_named_file_comes_before_the_data_folders() {
+        let folder = PathBuf::from("data");
+        let named = ChangedStrengths::at(Some("light.ron".into()), Some(folder.clone()));
+        assert_eq!(named, ChangedStrengths::Named("light.ron".into()));
+        assert_eq!(
+            ChangedStrengths::at(None, Some(folder.clone())),
+            ChangedStrengths::InTheDataFolder(folder.join(STRENGTHS_IN_DATA))
+        );
+        assert_eq!(ChangedStrengths::at(None, None), ChangedStrengths::Nowhere);
+    }
+
+    /// Fails if a top that has no way down, or lies outside the box, is let through.
+    #[test]
+    fn a_box_top_that_cannot_be_is_refused() {
+        let parse = |old: &str, new: &str| {
+            assert!(BUILT_IN_STRENGTHS.contains(old), "{old}");
+            HallStrengths::parse(&BUILT_IN_STRENGTHS.replacen(old, new, 1))
+        };
+        for within in ["whole_within_m: 11.0", "whole_within_m: 12.0"] {
+            assert!(matches!(
+                parse("whole_within_m: 8.0", within),
+                Err(StrengthsError::NoWayDown(_))
+            ));
+        }
+        for low in ["low: 0.0", "low: 56.0", "low: 125.5"] {
+            assert!(matches!(
+                parse("low: 101.0", low),
+                Err(StrengthsError::OutsideTheBox(_))
+            ));
+        }
+        assert!(parse("low: 101.0", "low: 125.0").is_ok());
     }
 
     /// Fails if the error no longer says which number is wrong.
