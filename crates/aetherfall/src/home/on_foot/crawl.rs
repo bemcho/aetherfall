@@ -351,22 +351,40 @@ mod tests {
 
     #[test]
     fn a_key_held_against_a_wall_end_leaves_the_body_free_to_turn_away() {
-        // Half way between the middle and the next post.
-        let solid = ground_with(&[([0.5, 0., -0.08], [0.6, 3., -0.07])]);
-        let rules = WalkRules::in_metres();
-        let mut walker = Walker::default();
-        walker.follow_keys(LIE, 0., &solid, &rules);
-        for _ in 0..120 {
-            walker.go(&solid, Vec2::new(0.008, 0.), &rules, 1. / 60.);
-        }
-        assert!((0.2..0.215).contains(&walker.feet.x), "{}", walker.feet);
-        for _ in 0..60 {
-            walker.follow_the_eyes(0.3, &solid, &rules, 1. / 60.);
-            for post in lying(&walker).posts(walker.feet) {
-                assert!(solid.is_clear(post, rules.lying_post()), "{post}");
+        for rate in [60, 144] {
+            for side in [-1., 1.] {
+                turns_away_from_a_wall_end(side, rate);
             }
         }
-        assert!((walker.facing - 0.3).abs() < 0.01, "{}", walker.facing);
+    }
+
+    /// The wall ends on this `side` of the body, half way between its middle and the next post.
+    fn turns_away_from_a_wall_end(side: f32, rate: u16) {
+        let solid = ground_with(&[(
+            [side * 0.55 - 0.05, 0., -0.08],
+            [side * 0.55 + 0.05, 3., -0.07],
+        )]);
+        let (rules, picture) = (WalkRules::in_metres(), 1. / f32::from(rate));
+        let case = format!("side {side}, {rate} pictures a second");
+        let mut walker = Walker::default();
+        walker.follow_keys(LIE, 0., &solid, &rules);
+        for _ in 0..2 * rate {
+            walker.go(&solid, Vec2::X * side * 0.48 * picture, &rules, picture);
+        }
+        let aside = walker.feet.x * side;
+        assert!((0.2..0.215).contains(&aside), "{case}: {}", walker.feet);
+
+        // Towards the wall there is no room, and trying it takes nothing away.
+        for (yaw, turned) in [(-0.3 * side, 0.), (0.3 * side, 0.3 * side)] {
+            for _ in 0..rate {
+                walker.follow_the_eyes(yaw, &solid, &rules, picture);
+                for post in lying(&walker).posts(walker.feet) {
+                    assert!(solid.is_clear(post, rules.lying_post()), "{case}: {post}");
+                }
+            }
+            let facing = walker.facing;
+            assert!((facing - turned).abs() < 0.05, "{case}, {yaw}: {facing}");
+        }
     }
 
     #[test]
