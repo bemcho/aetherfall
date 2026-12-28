@@ -1,4 +1,4 @@
-use super::super::super::walker::{ANY_VELOCITY, PeopleScale};
+use super::super::super::walker::ANY_VELOCITY;
 use super::*;
 
 const FILE_NAME: &str = "deep.water";
@@ -67,10 +67,7 @@ fn pond_of(centimetres: f32) -> Pond {
 
 /// Walks east at 1.4 real metres a second and jumps from `start`: where the feet are after it.
 fn after_a_jump(mut ground: Ground, start: Vec3) -> Vec3 {
-    let rules = WalkRules {
-        scale: PeopleScale::of(3.),
-        ..WalkRules::trial()
-    };
+    let rules = WalkRules::trial();
     settle(&mut ground, start);
     let stone = Stone::City(ground);
     let mut walker = Walker {
