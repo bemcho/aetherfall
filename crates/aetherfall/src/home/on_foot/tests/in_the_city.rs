@@ -180,6 +180,17 @@ fn cells_that_cannot_be_walked_leave_the_square() {
 }
 
 #[test]
+fn the_house_has_rooms_where_the_citys_index_names_them() {
+    let cells = baked("walk-has-rooms", &paving(0.));
+    let has_rooms = || stone_of(Some(&cells.0), &cells.0, 0.).unwrap().has_rooms();
+    assert!(!has_rooms());
+
+    add_rooms(&cells, &paving(0.), HOUSE);
+
+    assert!(has_rooms());
+}
+
+#[test]
 fn the_mark_waits_for_the_ground_under_the_pointer() {
     let mut town = town("late-mark", paving);
     let app = &mut town.app;

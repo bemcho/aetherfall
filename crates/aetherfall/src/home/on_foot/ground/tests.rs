@@ -543,6 +543,24 @@ fn a_late_cell_stops_the_body_until_it_is_there() {
 }
 
 #[test]
+fn a_roll_at_eight_metres_a_second_stops_before_a_cell_that_is_not_there() {
+    // 8 real metres a second at 20 pictures a second.
+    let roll = Vec2::X * 1.2;
+    let (_scratch, mut ground) = city_of("late-roll", &open_country());
+    settle(&mut ground, at(28., 16.));
+    ground.held.remove(&EAST_TILE);
+
+    let mut feet = at(28., 16.);
+    for _ in 0..6 {
+        let stepped = ground.step(feet, roll, BODY, LIMITS);
+        assert_eq!(stepped.blocked, feet.x + roll.x >= CELL, "{feet}");
+        feet = stepped.feet;
+        assert!(feet.x < CELL && feet.y.abs() < MM, "{feet}");
+    }
+    assert!(feet.x > CELL - roll.x, "{feet}");
+}
+
+#[test]
 fn a_roll_over_the_corner_of_four_cells_is_a_roll_on_one_mesh() {
     let (_scratch, mut ground, whole) = city_and_mesh("corner", &open_country(), 0.);
     settle(&mut ground, at(28., 28.));
