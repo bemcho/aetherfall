@@ -123,6 +123,10 @@ pub enum Action {
     HomeTriple,
     WatchStair,
     FootCrouch,
+    FootRollAhead,
+    FootRollBack,
+    FootRollLeft,
+    FootRollRight,
 }
 
 impl Action {
@@ -442,6 +446,34 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
             Binding::Key(KeyCode::KeyC),
         )
         .label("foot_crouch", "Hold to crouch")
+        .action_in(
+            "On foot",
+            "foot_roll_ahead",
+            Action::FootRollAhead,
+            Binding::Key(KeyCode::Digit2),
+        )
+        .label("foot_roll_ahead", "Roll ahead")
+        .action_in(
+            "On foot",
+            "foot_roll_back",
+            Action::FootRollBack,
+            Binding::Key(KeyCode::Digit3),
+        )
+        .label("foot_roll_back", "Roll back")
+        .action_in(
+            "On foot",
+            "foot_roll_left",
+            Action::FootRollLeft,
+            Binding::Key(KeyCode::KeyQ),
+        )
+        .label("foot_roll_left", "Roll left")
+        .action_in(
+            "On foot",
+            "foot_roll_right",
+            Action::FootRollRight,
+            Binding::Key(KeyCode::KeyE),
+        )
+        .label("foot_roll_right", "Roll right")
         .graphics_presets(&DEFAULT_LADDER.map(|rung| rung.name))
         .volume_channel(ui_feedback::UI, "UI")
         .volume_channel(ambience::AMBIENCE, "Ambience")

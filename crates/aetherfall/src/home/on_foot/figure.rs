@@ -1,10 +1,11 @@
 use super::{
     OnFoot, OnFootSystems,
+    roll::{RollShow, Rolled},
     walker::{Posture, WalkRules, Walker},
     walking,
 };
 use bevy::{
-    animation::graph::AnimationNodeIndex,
+    animation::{RepeatAnimation, graph::AnimationNodeIndex},
     asset::io::{AssetSourceBuilder, file::FileAssetReader},
     camera::visibility::{VisibilitySystems, VisibleEntities},
     gltf::Gltf,
@@ -95,7 +96,7 @@ impl Figure {
         matches!(self, Self::Moves | Self::WalkRun)
     }
 
-    fn can_crouch(self) -> bool {
+    fn can_crouch_and_roll(self) -> bool {
         self == Self::Moves
     }
 
@@ -121,6 +122,7 @@ struct Clips<T> {
     walk: T,
     run: Option<T>,
     crouched: Option<Crouched<T>>,
+    roll: Option<Rolled<T>>,
 }
 
 #[derive(Clone, Copy)]
@@ -139,6 +141,7 @@ impl<T> Clips<T> {
                 idle: change(low.idle),
                 walk: change(low.walk),
             }),
+            roll: self.roll.map(|roll| roll.map(change)),
         }
     }
 }
@@ -239,14 +242,23 @@ fn model(
             .cloned()
             .ok_or(ModelError::MissingClip)
     };
+    let has_every_move = loading.figure.can_crouch_and_roll();
     let clips = Clips {
         idle: clip("Idle")?,
         walk: clip("Walk")?,
         run: loading.figure.has_run().then(|| clip("Run")).transpose()?,
-        crouched: if loading.figure.can_crouch() {
+        crouched: if has_every_move {
             Some(Crouched {
                 idle: clip("CrouchIdle")?,
                 walk: clip("CrouchWalk")?,
+            })
+        } else {
+            None
+        },
+        roll: if has_every_move {
+            Some(Rolled {
+                tumble: clip("Roll")?,
+                rise: clip("RollUp")?,
             })
         } else {
             None
@@ -313,6 +325,7 @@ struct Gait {
     /// 0 upright, 1 crouched.
     lowered: f32,
     idle_s: f32,
+    roll: RollShow,
 }
 
 impl Gait {
@@ -327,6 +340,7 @@ impl Gait {
             running: 0.,
             lowered: 0.,
             idle_s: 0.,
+            roll: RollShow::default(),
         }
     }
 
@@ -339,15 +353,18 @@ impl Gait {
 
     /// How much of each clip shows. Together they are 1.
     fn weights(&self) -> Clips<f32> {
-        let (moving, upright) = (self.weight, 1. - self.lowered);
+        let shown = self.roll.leaves();
+        let (upright, low) = (shown * (1. - self.lowered), shown * self.lowered);
+        let moving = self.weight;
         Clips {
             idle: (1. - moving) * upright,
             walk: moving * upright * (1. - self.running),
             run: Some(moving * upright * self.running),
             crouched: Some(Crouched {
-                idle: (1. - moving) * self.lowered,
-                walk: moving * self.lowered,
+                idle: (1. - moving) * low,
+                walk: moving * low,
             }),
+            roll: Some(self.roll.weights()),
         }
     }
 
@@ -371,9 +388,46 @@ impl Gait {
         if let Some(((clip, length_s), weight)) = low {
             go(clip.walk, length_s.walk, weight.walk);
         }
+        let roll = clips.roll.zip(lengths_s.roll).zip(weights.roll);
+        if let Some(((clip, lengths_s), weight)) = roll {
+            let at_s = self.roll.moments(lengths_s);
+            hold_last_pose(player, clip.tumble, at_s.tumble, weight.tumble);
+            hold_last_pose(player, clip.rise, at_s.rise, weight.rise);
+        }
     }
 
     fn advance(&mut self, walker: &Walker, moving: bool, rules: &WalkRules, seconds: f32) {
+        // The clips below a roll wait for its end.
+        if !self.show_a_roll(walker, moving, rules, seconds) {
+            self.blend(walker, moving, rules, seconds);
+        }
+        let distance = walker.walked_m - self.walked_m;
+        self.phase = gt_anim::advance_phase(self.phase, self.cycle_m(), [distance, 0.], [1., 0.]);
+        self.walked_m = walker.walked_m;
+        self.idle_s += seconds;
+    }
+
+    /// Whether the walker is in a roll that this figure can show.
+    fn show_a_roll(
+        &mut self,
+        walker: &Walker,
+        moving: bool,
+        rules: &WalkRules,
+        seconds: f32,
+    ) -> bool {
+        let Some(lengths_s) = self.lengths_s.roll else {
+            return false;
+        };
+        if let Posture::Rolling(roll) = walker.posture {
+            self.roll.tumble(roll.share(&rules.roll), seconds);
+            return true;
+        }
+        let stays = !moving && walker.posture == Posture::Standing;
+        self.roll.get_up(stays, lengths_s.rise, seconds);
+        false
+    }
+
+    fn blend(&mut self, walker: &Walker, moving: bool, rules: &WalkRules, seconds: f32) {
         let step = seconds / BLEND_S;
         if moving && self.clips.run.is_some() {
             let wanted = run_share(walker.velocity_m_s.length(), rules);
@@ -386,10 +440,6 @@ impl Gait {
             let step = seconds / LOWER_S;
             self.lowered += (wanted - self.lowered).clamp(-step, step);
         }
-        let distance = walker.walked_m - self.walked_m;
-        self.phase = gt_anim::advance_phase(self.phase, self.cycle_m(), [distance, 0.], [1., 0.]);
-        self.walked_m = walker.walked_m;
-        self.idle_s += seconds;
         let blend = if moving { step } else { -step };
         self.weight = (self.weight + blend).clamp(0., 1.);
     }
@@ -437,8 +487,8 @@ fn bind(
             None => "without a run, so the walk clip runs too",
         };
         let crouch = match rig.clips.crouched {
-            Some(_) => "with the crouch",
-            None => "without a crouch, so it stays upright",
+            Some(_) => "with the crouch and the rolls",
+            None => "without a crouch and rolls, so it stays upright",
         };
         info!("Walk figure: {}, {run}, {crouch}", rig.figure.file());
         commands.entity(root).remove::<PendingRig>();
@@ -447,6 +497,16 @@ fn bind(
             Gait::new(rig.clips, rig.lengths_s, rig.figure.walk_cycle_m()),
         ));
     }
+}
+
+/// Shows one moment of a clip that is played once. It never goes round to its first pose.
+fn hold_last_pose(player: &mut AnimationPlayer, clip: AnimationNodeIndex, at_s: f32, weight: f32) {
+    player
+        .play(clip)
+        .set_repeat(RepeatAnimation::Never)
+        .pause()
+        .set_seek_time(at_s)
+        .set_weight(weight);
 }
 
 /// Shows one moment of a clip with this weight.
@@ -517,6 +577,7 @@ mod tests {
             walk: default(),
             run,
             crouched: None,
+            roll: None,
         };
         let lengths_s = clips.map(|_| 1.);
         let mut gait = Gait::new(clips, lengths_s, FIGURE_CYCLE_M);
@@ -541,6 +602,7 @@ mod tests {
             walk: default(),
             run: Some(default()),
             crouched,
+            roll: None,
         };
         let mut gait = Gait::new(clips, clips.map(|_| 1.), FIGURE_CYCLE_M);
         let mut shown_after = |posture, speed_m_s| {
@@ -556,6 +618,7 @@ mod tests {
                     walk,
                     run: Some(run),
                     crouched: Some(low),
+                    ..
                 } = gait.weights()
                 else {
                     panic!("every clip has a weight");

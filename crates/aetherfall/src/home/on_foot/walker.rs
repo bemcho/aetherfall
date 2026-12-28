@@ -1,8 +1,10 @@
 use std::f32::consts::{PI, TAU};
 
 use bevy::prelude::*;
-use gt_collision::{BodySize, SolidMesh, StepLimits};
+use gt_collision::{BodySize, RollDirection, RollRules, SolidMesh, StepLimits};
 use serde::Deserialize;
+
+use super::roll::{Roll, RollKeys, RollNumbers};
 
 pub(super) use crate::home::city_scale::CityScale as PeopleScale;
 
@@ -10,6 +12,10 @@ pub(super) use crate::home::city_scale::CityScale as PeopleScale;
 const LONGEST_PICTURE_S: f32 = 0.25;
 /// A speed this little over the walk's pace still is the walk's pace.
 const SAME_PACE_M_S: f32 = 0.001;
+/// How fast the body turns to where it goes, in radians a second.
+const TURN_RATE: f32 = 2. * TAU;
+/// In a roll it is turned round before the tumble shows.
+const ROLL_TURN_RATE: f32 = PI / 0.12;
 /// Crouches beside the key that the player chose for it.
 pub(super) const CROUCH_TOO: KeyCode = KeyCode::AltLeft;
 pub(super) const CROUCH_TOO_NAME: &str = "Left Alt";
@@ -35,11 +41,12 @@ pub(super) const ANY_VELOCITY: Rect = Rect {
 };
 
 /// How the walker holds the body. Each has a height, an eye and a pace of its own.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum Posture {
     #[default]
     Standing,
     Crouched,
+    Rolling(Roll),
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -61,6 +68,10 @@ pub(super) struct WalkRules {
     eye_height_m: f32,
     crouched_height_m: f32,
     crouched_eye_height_m: f32,
+    rolling_height_m: f32,
+    rolling_eye_height_m: f32,
+    #[serde(with = "RollNumbers")]
+    pub(super) roll: RollRules,
 }
 
 impl Default for WalkRules {
@@ -95,6 +106,7 @@ impl WalkRules {
         match posture {
             Posture::Standing => self.eye_height_m,
             Posture::Crouched => self.crouched_eye_height_m,
+            Posture::Rolling(_) => self.rolling_eye_height_m,
         }
     }
 
@@ -107,6 +119,7 @@ impl WalkRules {
         let height_m = match posture {
             Posture::Standing => self.height_m,
             Posture::Crouched => self.crouched_height_m,
+            Posture::Rolling(_) => self.rolling_height_m,
         };
         BodySize {
             radius_m: self.scale.metres(self.radius_m),
@@ -129,9 +142,12 @@ pub(super) struct Steering {
     pub(super) right: f32,
     pub(super) runs: bool,
     pub(super) crouches: bool,
+    /// A roll asked for in this very picture.
+    pub(super) rolls: Option<RollDirection>,
+    pub(super) roll_keys: RollKeys,
 }
 
-/// The keys that are the same for every player. The player's own crouch key comes on top.
+/// The keys that are the same for every player. The player's own keys come on top.
 pub(super) fn steering(keys: &ButtonInput<KeyCode>) -> Steering {
     let held = |key| f32::from(keys.pressed(key) as u8);
     Steering {
@@ -139,7 +155,22 @@ pub(super) fn steering(keys: &ButtonInput<KeyCode>) -> Steering {
         right: held(RIGHT) - held(LEFT),
         runs: keys.any_pressed(RUN_KEYS),
         crouches: keys.pressed(CROUCH_TOO),
+        ..default()
     }
+}
+
+/// The level direction, on (x, z), of somebody who faces `yaw`.
+pub(super) fn direction_of(yaw: f32) -> Vec2 {
+    Vec2::new(-yaw.sin(), -yaw.cos())
+}
+
+pub(super) fn yaw_of(direction: Vec2) -> f32 {
+    (-direction.x).atan2(-direction.y)
+}
+
+/// The shorter way round, in radians.
+pub(super) fn turn_between(from: f32, to: f32) -> f32 {
+    (to - from + PI).rem_euclid(TAU) - PI
 }
 
 /// The level direction that the keys mean, of length 1, or nothing.
@@ -196,15 +227,49 @@ pub(super) struct Walker {
 }
 
 impl Walker {
-    /// Down at once, up again only where the standing body fits.
-    pub(super) fn take_posture(&mut self, crouches: bool, solid: &SolidMesh, rules: &WalkRules) {
+    /// Down at once, up again only where the standing body fits. A roll is not left before it is
+    /// over, and then goes on at the pace that the keys ask for.
+    pub(super) fn take_posture(
+        &mut self,
+        steering: Steering,
+        view_yaw: f32,
+        solid: &SolidMesh,
+        rules: &WalkRules,
+    ) {
+        let after_a_roll = match self.posture {
+            Posture::Rolling(roll) if !roll.is_over(&rules.roll) => return,
+            Posture::Rolling(_) => true,
+            Posture::Standing | Posture::Crouched => false,
+        };
         let has_to_stay_low =
-            || self.posture == Posture::Crouched && !solid.is_clear(self.feet, rules.body());
-        self.posture = if crouches || has_to_stay_low() {
+            || self.posture != Posture::Standing && !solid.is_clear(self.feet, rules.body());
+        self.posture = if steering.crouches || has_to_stay_low() {
             Posture::Crouched
         } else {
             Posture::Standing
         };
+        if after_a_roll {
+            self.velocity_m_s = self.wanted_velocity(steering, view_yaw, rules);
+        }
+        if let Some(direction) = steering.rolls {
+            self.posture = Posture::Rolling(Roll::new(direction, self.facing));
+        }
+    }
+
+    /// Something that the solid does not know stands in the way of a roll.
+    pub(super) fn stop_roll(&mut self) {
+        if let Posture::Rolling(roll) = &mut self.posture {
+            roll.stop();
+        }
+    }
+
+    fn wanted_velocity(&self, steering: Steering, view_yaw: f32, rules: &WalkRules) -> Vec2 {
+        let speed = match self.posture {
+            Posture::Crouched => rules.crouch_m_s,
+            _ if steering.runs => rules.run_m_s,
+            _ => rules.walk_m_s,
+        };
+        heading(steering, view_yaw) * speed
     }
 
     /// Brings the velocity one picture nearer to what the keys ask for, within `allowed`, and
@@ -218,13 +283,14 @@ impl Walker {
         seconds: f32,
     ) -> Vec2 {
         let seconds = counted(seconds);
-        let speed = match self.posture {
-            Posture::Crouched => rules.crouch_m_s,
-            Posture::Standing if steering.runs => rules.run_m_s,
-            Posture::Standing => rules.walk_m_s,
+        let (velocity, way_m) = if let Posture::Rolling(roll) = &mut self.posture {
+            let wanted = heading(steering, view_yaw);
+            let way_m = roll.advance(&steering.roll_keys, wanted, &rules.roll, seconds);
+            (way_m / seconds.max(f32::EPSILON), way_m)
+        } else {
+            let wanted = self.wanted_velocity(steering, view_yaw, rules);
+            changed_pace(self.velocity_m_s, wanted, rules, seconds)
         };
-        let wanted = heading(steering, view_yaw) * speed;
-        let (velocity, way_m) = changed_pace(self.velocity_m_s, wanted, rules, seconds);
         self.velocity_m_s = velocity.clamp(allowed.min, allowed.max);
         way_m.clamp(allowed.min * seconds, allowed.max * seconds) * rules.scale.metres(1.)
     }
@@ -249,12 +315,15 @@ impl Walker {
         if landing.blocked {
             let covered = delta.xz() * rules.scale.real(1.) / counted(seconds);
             self.velocity_m_s = covered.clamp_length_max(self.velocity_m_s.length());
+            self.stop_roll();
         }
         if delta.xz() != Vec2::ZERO {
-            let target = (-delta.x).atan2(-delta.z);
-            let turn = (target - self.facing + PI).rem_euclid(TAU) - PI;
-            let limit = 2.0 * TAU * counted(seconds);
-            self.facing += turn.clamp(-limit, limit);
+            let rate = match self.posture {
+                Posture::Rolling(_) => ROLL_TURN_RATE,
+                Posture::Standing | Posture::Crouched => TURN_RATE,
+            };
+            let limit = rate * counted(seconds);
+            self.facing += turn_between(self.facing, yaw_of(delta.xz())).clamp(-limit, limit);
         }
     }
 }
@@ -262,6 +331,7 @@ impl Walker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gt_collision::KeyState;
     use std::f32::consts::FRAC_PI_2;
 
     /// The walk's way of one picture: at once, at one speed. The walk must stay this.
@@ -299,7 +369,7 @@ mod tests {
     fn go(walker: &mut Walker, solid: &SolidMesh, codes: &[KeyCode], rate: u16, seconds: f32) {
         let (rules, picture) = (WalkRules::in_metres(), 1. / f32::from(rate));
         for _ in 0..(seconds * f32::from(rate)).round() as u32 {
-            walker.take_posture(held(codes).crouches, solid, &rules);
+            walker.take_posture(held(codes), 0., solid, &rules);
             let way = walker.pace(held(codes), 0., ANY_VELOCITY, &rules, picture);
             walker.step(solid, way, &rules, picture);
         }
@@ -381,6 +451,121 @@ mod tests {
         let mut walker = Walker::default();
         go(&mut walker, &low_passage(1.3), &CROUCH, 20, 5.);
         assert!(walker.feet.z > -2., "{}", walker.feet);
+    }
+
+    /// Pictures from the press of a roll's key until the roll is over. Returns the seconds.
+    fn roll(walker: &mut Walker, solid: &SolidMesh, steering: Steering, rate: u16) -> f32 {
+        let (rules, picture) = (WalkRules::in_metres(), 1. / f32::from(rate));
+        let mut seconds = 0.;
+        let mut asked = Steering {
+            rolls: Some(RollDirection::Forward),
+            ..steering
+        };
+        loop {
+            walker.take_posture(asked, 0., solid, &rules);
+            asked = steering;
+            if !matches!(walker.posture, Posture::Rolling(_)) {
+                return seconds;
+            }
+            let way = walker.pace(steering, 0., ANY_VELOCITY, &rules, picture);
+            walker.step(solid, way, &rules, picture);
+            seconds += picture;
+        }
+    }
+
+    fn long() -> Steering {
+        Steering {
+            roll_keys: [KeyState {
+                held: true,
+                released: false,
+            }; 4],
+            ..default()
+        }
+    }
+
+    #[test]
+    fn a_roll_covers_its_way_and_leaves_nobody_sliding() {
+        let solid = SolidMesh::new(&ground(0., 5., -20.)).unwrap();
+        for rate in [20, 60, 144] {
+            for (steering, way_m) in [(Steering::default(), 2.), (long(), 6.)] {
+                let mut walker = Walker::default();
+                paced(&mut walker, &RUN, rate, 0.5);
+                roll(&mut walker, &solid, steering, rate);
+                assert!((walker.feet.z + way_m).abs() < 0.01, "{}", walker.feet);
+                assert_eq!(walker.posture, Posture::Standing);
+                go(&mut walker, &solid, &[], rate, 0.5);
+                assert!((walker.feet.z + way_m).abs() < 0.01, "{}", walker.feet);
+            }
+        }
+    }
+
+    #[test]
+    fn a_run_goes_on_at_its_speed_after_a_roll() {
+        let solid = SolidMesh::new(&ground(0., 5., -20.)).unwrap();
+        let mut walker = Walker::default();
+        roll(&mut walker, &solid, held(&RUN), 60);
+        assert!((walker.velocity_m_s - Vec2::new(0., -4.5)).length() < 1e-4);
+    }
+
+    #[test]
+    fn a_wall_ends_a_roll_before_it() {
+        let mut faces = ground(0., 5., -9.).to_vec();
+        faces.extend(face(-1.5, 0., 3.));
+        let solid = SolidMesh::new(&faces).unwrap();
+        let mut walker = Walker::default();
+        let seconds = roll(&mut walker, &solid, long(), 60);
+        assert!(seconds < 0.5, "{seconds}");
+        assert!((walker.feet.z + 1.2).abs() < 0.02, "{}", walker.feet);
+        assert_eq!(walker.posture, Posture::Standing);
+    }
+
+    #[test]
+    fn a_roll_goes_up_stairs_and_stops_before_a_drop() {
+        let mut walker = Walker::default();
+        roll(&mut walker, &stairs(0.18), long(), 60);
+        assert!(walker.feet.y > 0.5, "{}", walker.feet);
+
+        let mut faces = ground(0., 5., -2.).to_vec();
+        faces.extend(ground(-1., -2., -9.));
+        let ledge = SolidMesh::new(&faces).unwrap();
+        let mut walker = Walker::default();
+        roll(&mut walker, &ledge, long(), 60);
+        assert!(walker.feet.y > -0.01, "{}", walker.feet);
+        assert!(walker.feet.z > -2.4, "{}", walker.feet);
+    }
+
+    #[test]
+    fn under_a_roof_too_low_to_stand_a_roll_ends_in_a_crouch() {
+        // The short roll ends at -2.6, below the roof.
+        let solid = low_passage(1.5);
+        let mut walker = Walker {
+            feet: Vec3::new(0., 0., -0.6),
+            ..default()
+        };
+        roll(&mut walker, &solid, Steering::default(), 60);
+        assert_eq!(walker.posture, Posture::Crouched, "{}", walker.feet);
+        go(&mut walker, &solid, &[KeyCode::KeyW], 60, 2.5);
+        assert_eq!(walker.posture, Posture::Standing, "{}", walker.feet);
+    }
+
+    #[test]
+    fn a_body_is_turned_round_early_in_a_roll_back() {
+        let (rules, solid) = (
+            WalkRules::in_metres(),
+            SolidMesh::new(&ground(0., 9., -9.)).unwrap(),
+        );
+        let mut walker = Walker::default();
+        let back = Steering {
+            rolls: Some(RollDirection::Back),
+            ..default()
+        };
+        walker.take_posture(back, 0., &solid, &rules);
+        for _ in 0..8 {
+            let way = walker.pace(default(), 0., ANY_VELOCITY, &rules, 1. / 60.);
+            walker.step(&solid, way, &rules, 1. / 60.);
+        }
+        assert!(walker.feet.z > 0.4, "{}", walker.feet);
+        assert!(turn_between(walker.facing, PI).abs() < 0.01);
     }
 
     fn quad(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> [[Vec3; 3]; 2] {

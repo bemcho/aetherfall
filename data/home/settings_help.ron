@@ -302,4 +302,20 @@
         row: Action("foot_crouch"),
         about: "On a walk through the city, hold it to crouch: slower, and low enough for a low roof. Left Alt does the same.",
     ),
+    (
+        row: Action("foot_roll_ahead"),
+        about: "On a walk through the city, rolls the way you face. A tap rolls 2 m, a held key up to 6 m.",
+    ),
+    (
+        row: Action("foot_roll_back"),
+        about: "On a walk through the city, turns you round and rolls back. Hold it for a long roll.",
+    ),
+    (
+        row: Action("foot_roll_left"),
+        about: "On a walk through the city, rolls to your left. Hold it for a long roll.",
+    ),
+    (
+        row: Action("foot_roll_right"),
+        about: "On a walk through the city, rolls to your right. Hold it for a long roll.",
+    ),
 ]
