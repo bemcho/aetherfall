@@ -1,10 +1,12 @@
 """Small made-up ground only. No city, garden or furniture file is read."""
 
 from contextlib import redirect_stderr, redirect_stdout
+import hashlib
 from io import StringIO
 import json
 import math
 from pathlib import Path
+import struct
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -168,22 +170,96 @@ class PlantTests(unittest.TestCase):
             ("low crown", model(height=5.0, base=ways.HEAD - 0.1), True),
         ):
             with self.subTest(name):
-                circle = ways.plant_circle(plant(), species, 0.0)
+                circle = ways.plant_circle(plant(), species, None, 0.0)
                 self.assertEqual(circle is not None, is_in_the_way)
 
     def test_a_plants_scale_and_the_ground_under_people_count(self):
         species = model(height=1.0)
-        self.assertEqual(ways.plant_circle(plant(scale=(1.5, 1.0)), species, 0.0).radius, 3.0)
-        self.assertIsNone(ways.plant_circle(plant(scale=(1.0, 0.5)), species, 0.0))
+        self.assertEqual(ways.plant_circle(plant(scale=(1.5, 1.0)), species, None, 0.0).radius, 3.0)
+        self.assertIsNone(ways.plant_circle(plant(scale=(1.0, 0.5)), species, None, 0.0))
         # The same plant with its foot below the paving no longer reaches a shin.
-        self.assertIsNone(ways.plant_circle(plant(elevation=-0.5), species, 0.0))
+        self.assertIsNone(ways.plant_circle(plant(elevation=-0.5), species, None, 0.0))
 
     def test_a_plant_beside_the_walk_map_counts_from_its_own_foot(self):
-        self.assertIsNotNone(ways.plant_circle(plant(elevation=40.0), model(1.0), None))
+        self.assertIsNotNone(ways.plant_circle(plant(elevation=40.0), model(1.0), None, None))
 
     def test_the_sheets_of_the_beds_are_no_plants(self):
-        layout = {"plants": [plant("bed-earth-m1p0")], "species": {}}
-        self.assertEqual(ways.plant_circles(layout, ground()), [])
+        self.assertEqual(ways.plant_circles([plant("bed-earth-m1p0")], {}, {}, ground()), [])
+
+
+# A trunk one half wide up to a height of 3, a crown three wide from 4 to 9, and a branch from the
+# trunk's top to the crown's edge.
+TREE_CORNERS = [(0.5, 0, 0), (0, 0, 0.5), (0.5, 3, 0), (3, 4, 0), (0, 4, 3), (0, 9, 0)]
+TREE_FACES = [(0, 1, 2), (2, 3, 4), (3, 4, 5)]
+TREE = {"detail": {"base": 0.0, "height": 9.0, "radius": 3.0}}
+
+
+def glb(corners, faces):
+    points = np.array(corners, "<f4").tobytes()
+    indices = np.array(faces, "<u4").tobytes()
+    document = {
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": len(corners), "type": "VEC3"},
+            {"bufferView": 1, "componentType": 5125, "count": 3 * len(faces), "type": "SCALAR"},
+        ],
+        "bufferViews": [
+            {"buffer": 0, "byteLength": len(points)},
+            {"buffer": 0, "byteOffset": len(points), "byteLength": len(indices)},
+        ],
+    }
+    text = json.dumps(document).encode()
+    text += b" " * (-len(text) % 4)
+    data = points + indices
+    chunks = struct.pack("<I4s", len(text), b"JSON") + text
+    chunks += struct.pack("<I4s", len(data), b"BIN\0") + data
+    return struct.pack("<4sII", b"glTF", 2, 12 + len(chunks)) + chunks
+
+
+class TreeTests(unittest.TestCase):
+    def test_a_crown_begins_with_the_lowest_face_that_reaches_past_the_trunk(self):
+        crown = ways.Crown.of(np.array(TREE_CORNERS, float), np.array(TREE_FACES))
+        self.assertEqual(crown, ways.Crown(begins=3.0, trunk=0.5))
+
+    def test_a_crown_over_the_head_is_walked_under_and_one_that_hangs_lower_is_not(self):
+        crown = ways.Crown(begins=3.0, trunk=0.5)
+        over_the_head = ways.HEAD / crown.begins
+        for name, high, known, radius in (
+            ("over the head", over_the_head, crown, 0.5),
+            ("lower", over_the_head * 0.99, crown, 3.0),
+            ("not known", over_the_head, None, 3.0),
+        ):
+            with self.subTest(name):
+                circle = ways.plant_circle(plant(scale=(2.0, high)), TREE, known, 0.0)
+                self.assertAlmostEqual(circle.radius, 2.0 * radius)
+
+    def test_the_foot_of_a_tree_counts_for_the_height_of_its_crown(self):
+        crown = ways.Crown(begins=3.0, trunk=0.5)
+        tree = plant(elevation=1.0, scale=(1.0, (ways.HEAD - 1.0) / crown.begins))
+        self.assertEqual(ways.plant_circle(tree, TREE, crown, 0.0).radius, 0.5)
+        self.assertEqual(ways.plant_circle(tree, TREE, crown, 1.0).radius, 3.0)
+
+    def test_the_crown_is_read_from_the_model_and_unknown_without_one(self):
+        with TemporaryDirectory() as folder:
+            models = Path(folder) / "species" / "detail"
+            models.mkdir(parents=True)
+            (models / "oak.glb").write_bytes(glb(TREE_CORNERS, TREE_FACES))
+            crowns = ways.crowns_in(Path(folder), {"species": {"oak": TREE, "elm": TREE}})
+        self.assertEqual(crowns, {"oak": ways.Crown(3.0, 0.5), "elm": None})
+
+    def test_a_tree_among_the_furniture_is_a_plant_of_its_species(self):
+        row = dict(id="01-O-1", piece="O", east="4", south="5", elevation="2")
+        row |= dict(height_m="6.0", lateral_scale="1.5")
+        bench = dict(id="01-B-1", piece="B1")
+        (tree,) = ways.trees_among([bench, row], {"holm-oak-wide": TREE})
+        self.assertEqual((tree["east"], tree["south"]), (4.0, 5.0))
+        self.assertEqual(tree["elevation"], {"detail": 2.0})
+        self.assertEqual(tree["scale"], {"detail": [1.5, 6.0 * ways.UNITS_PER_M / 9.0]})
+
+    def test_a_tree_without_a_height_is_refused_by_name(self):
+        row = dict(id="01-O-1", piece="O", east="4", south="5", elevation="2", height_m="")
+        with self.assertRaisesRegex(ways.CannotFindWays, "01-O-1"):
+            ways.trees_among([row], {"holm-oak-wide": TREE})
 
 
 class NetTests(unittest.TestCase):
@@ -200,6 +276,38 @@ class NetTests(unittest.TestCase):
         site = ways.Site.of(ground(rows=2 * ways.WAY_CELLS + 1, columns=120), [])
         line = ways.Line(0, ORIGIN[1] + ways.WAY_CELLS, ORIGIN[0] + 5, ORIGIN[0] + 114)
         self.assertEqual(ways.places_on(site, [line]), (0, 0))
+
+    def test_only_places_that_a_trip_leads_to_are_counted(self):
+        def stop(along, lane=0, node=(0, 0)):
+            return ways.Stop(ways.Place((along, 0), (along, 9), ways.PARTY_REACH), lane, node)
+
+        first, near, far, far_too = stop(0), stop(10), stop(20), stop(24)
+        joined = ways.joined_by_trips([first, near, far, far_too])
+        self.assertCountEqual(joined, [first, far, far_too])
+        self.assertEqual(ways.joined_by_trips([first, near]), [])
+
+    def test_a_trip_round_a_corner_needs_room_on_both_sides_of_it(self):
+        def stop(turn, lane):
+            return ways.Stop(ways.Place(turn, turn, ways.PARTY_REACH), lane, (0, 0))
+
+        round_the_corner = stop((0, 10), 1)
+        self.assertTrue(stop((10, 0), 0).is_a_trip_to(round_the_corner))
+        self.assertFalse(stop((9, 0), 0).is_a_trip_to(round_the_corner))
+
+    def test_nobody_turns_off_a_short_line_before_its_end(self):
+        for length, places in ((21, 3), (22, 5)):
+            with self.subTest(length=length):
+                line = ways.Line(0, 0, 0, length)
+                self.assertEqual(len(ways.places_at_end(line, line.end)), places)
+
+    def test_a_thing_is_measured_from_where_people_wait_and_not_from_the_cell(self):
+        land = ground(rows=60)
+        place = ways.Place((-70, -30), (-70, -20.5), ways.PARTY_REACH)
+        keeps = ways.PARTY_REACH + ways.BETWEEN_PARTIES
+        for apart, is_carried in ((keeps + 0.01, True), (keeps - 0.1, False)):
+            with self.subTest(apart=apart):
+                circle = ways.Circle(-70.0, -20.5 + apart + 1.0, 1.0)
+                self.assertEqual(ways.Site.of(land, [circle]).carries(place), is_carried)
 
     def test_runs_side_by_side_leave_room_between_them(self):
         runs = runs_on(ground(rows=50), people=4)
@@ -242,6 +350,12 @@ class ProgramTests(unittest.TestCase):
         self.assertIn("((3, 50), (3, 295)),", out)
         self.assertIn("in_the_way: [", out)
         self.assertIn("the meadow: 4 people", err)
+
+    def test_the_file_names_what_it_was_made_from(self):
+        _, out, _ = self.run_tool()
+        for path in (self.root / "city" / "heights.bin", self.layout, self.furniture):
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            self.assertIn(f"// {path.name} {digest}\n", out)
 
     def test_missing_files_and_gardens_without_plants_write_nothing(self):
         self.layout.write_text("{}")

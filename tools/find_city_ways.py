@@ -13,20 +13,25 @@ ways of the square before the Weigh House were laid by hand and are written as t
 A way is a straight run over whole map cells, east or south. Every cell of it has ground without a
 step for WAY_CELLS to each side and nothing in the way. In the way are furniture, playgrounds and
 each plant that reaches between a person's shin and the top of their head. Lower plants are walked
-through, and a crown higher up is walked under. A plant counts as a circle as wide as its model, so
-a round crown counts at all heights as wide as at its widest. The sheets of earth and moss of the
+through. One rule holds for all trees, those of the gardens and those of the furniture's table: a
+crown that begins above a person's head is walked under, and only the trunk is in the way. Where a
+crown begins is read from the model. One that hangs lower, or whose model is not there, is in the
+way as a whole: as a circle as wide as the model at its widest. The sheets of earth and moss of the
 beds are not looked at: the layout says neither where they lie nor how high.
 
 A run ends on another run or where a party has room to wait. From each longer stretch of open ground
 one net of runs is begun and grown, each time by the longest run that joins it. The net that gives
-the area's people the most places to wait is taken. The places are counted by the game's own rules
-and named on standard error, with a warning where they are too few for the area's people.
+the area's people the most places to wait is taken. The places are counted by the game's own rules,
+and only those that a trip leads to from another. They are named on standard error, with a warning
+where they are too few for the area's people.
 
 What stands near the ways is written as circles, so that the game lets nobody wait there. The game
-proves each area again and says what it carries.
+proves each area again and says what it carries. The file names the SHA-256 of the walk map, the
+gardens' layout and the furniture's table it was made from, and a test of the game compares the
+first two with the installed city.
 
-Needs NumPy and about a minute. Errors end it with one line and exit code 2, before anything is
-written.
+Needs NumPy and about a minute and a half. Errors end it with one line and exit code 2, before
+anything is written.
 """
 
 from __future__ import annotations
@@ -41,6 +46,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
+
+from check_garden_layout import glb_json, sha256_of
 
 # The city's walk map as crates/aetherfall/src/home/crowd/city.rs has it.
 NORTH_WEST = (-492, -380)
@@ -63,9 +70,18 @@ CLEAR_OF_A_CORNER = 2 * WAY_CELLS + 1
 # The body of a plant is in the way between these heights over the ground.
 SHIN = 0.3 * UNITS_PER_M
 HEAD = 2.3 * UNITS_PER_M
+# A tree's crown begins where its model first reaches farther from its middle than this share of its
+# widest. The trunks and branches below the crowns of oaks and olives stay within it.
+TRUNK_SHARE = 0.2
+# The pieces of the furniture's table that are trees, with the garden species they are made as.
+TREES = {"O": "holm-oak-wide"}
 # The shortest run or piece of one past a crossing, and how near two that lie side by side may be.
 LEAST_RUN = 12
 LEAST_APART = 20
+# From one place's turn-off to the next on a trip along one run, and from a corner to each of the
+# two on a trip round it: `is_a_trip` in crowd.rs.
+LEAST_TRIP = 4 * WAY_CELLS
+LEAST_TRIP_TO_A_CORNER = 2 * WAY_CELLS
 MOST_RUNS = 5
 ROUNDING = 1e-4
 # A thing farther from every way than this can touch nobody who waits beside it.
@@ -197,43 +213,122 @@ def rectangle_circles(
     ]
 
 
-def plant_circles(layout: dict, ground: Ground) -> list[Circle]:
+@dataclass(frozen=True)
+class Crown:
+    """Where a tree's crown begins and how wide its trunk is below that, in its model's units."""
+
+    begins: float
+    trunk: float
+
+    @staticmethod
+    def of(corners: np.ndarray, faces: np.ndarray) -> Crown:
+        """From the model's corners (x, y, z) and the three corners of each face."""
+        height = corners[:, 1]
+        off = np.hypot(corners[:, 0], corners[:, 2])
+        of_the_crown = (off[faces] > TRUNK_SHARE * off.max()).any(axis=1)
+        begins = float(height[faces[of_the_crown]].min())
+        return Crown(begins, float(off[height < begins].max(initial=0.0)))
+
+    @staticmethod
+    def read(model: Path) -> Crown | None:
+        """The crown of a plant's model, or none where there is no such file."""
+        if not model.is_file():
+            return None
+        data = model.read_bytes()
+        document = glb_json(data)
+        (mesh,) = document["meshes"]
+        (primitive,) = mesh["primitives"]
+        corners = accessor(document, data, primitive["attributes"]["POSITION"])
+        return Crown.of(corners, accessor(document, data, primitive["indices"]).reshape(-1, 3))
+
+
+def accessor(document: dict, data: bytes, index: int) -> np.ndarray:
+    """The rows of a GLB's accessor. The plants' models have only these two number types."""
+    of = document["accessors"][index]
+    kind = {5125: "<u4", 5126: "<f4"}[of["componentType"]]
+    width = {"SCALAR": 1, "VEC3": 3}[of["type"]]
+    view = document["bufferViews"][of["bufferView"]]
+    json_bytes = int.from_bytes(data[12:16], "little")
+    # Past the file's head, the JSON and the heads of the two chunks.
+    start = 28 + json_bytes + view.get("byteOffset", 0) + of.get("byteOffset", 0)
+    stride = view.get("byteStride", 4 * width)
+    return np.ndarray((of["count"], width), kind, data, start, (stride, 4))
+
+
+def crowns_in(gardens: Path, layout: dict) -> dict[str, Crown | None]:
+    models = gardens / "species" / "detail"
+    return {name: Crown.read(models / f"{name}.glb") for name in layout["species"]}
+
+
+def trees_among(rows: list[dict[str, str]], species: dict) -> list[dict]:
+    """The trees of the furniture's table as plants of the gardens."""
+    return [
+        tree_of(row, TREES[row["piece"]], species) for row in rows if row.get("piece") in TREES
+    ]
+
+
+def tree_of(row: dict[str, str], name: str, species: dict) -> dict:
+    try:
+        high = float(row["height_m"]) * UNITS_PER_M / species[name]["detail"]["height"]
+        return {
+            "species": name,
+            "east": float(row["east"]),
+            "south": float(row["south"]),
+            "elevation": {"detail": float(row["elevation"])},
+            "scale": {"detail": [float(row["lateral_scale"]), high]},
+        }
+    except (KeyError, TypeError, ValueError) as error:
+        fault = f"the tree {row.get('id', 'without a name')} is not readable: {error!r}"
+        raise CannotFindWays(fault) from error
+
+
+def plant_circles(
+    plants: list[dict], species: dict, crowns: dict[str, Crown | None], ground: Ground
+) -> list[Circle]:
     """The ground under each plant whose body is in a person's way."""
     circles = []
-    for plant in layout["plants"]:
-        if plant["species"].startswith("bed-"):
+    for plant in plants:
+        name = plant["species"]
+        if name.startswith("bed-"):
             continue
         height = ground.height_at(plant["east"], plant["south"])
-        circle = plant_circle(plant, layout["species"][plant["species"]], height)
+        circle = plant_circle(plant, species[name], crowns[name], height)
         if circle is not None:
             circles.append(circle)
     return circles
 
 
-def plant_circle(plant: dict, species: dict, ground_height: float | None) -> Circle | None:
-    """A plant's circle, or none where people walk through or under it.
+def plant_circle(
+    plant: dict, species: dict, crown: Crown | None, ground_height: float | None
+) -> Circle | None:
+    """A plant's circle, or none where people walk through or under all of it.
 
     A plant beside the walk map, such as in a raised bed, is judged by its own foot.
     """
     model = species["detail"]
     wide, high = plant["scale"]["detail"]
     foot = plant["elevation"]["detail"]
-    stands_on = foot if ground_height is None else ground_height
-    lowest = foot + model["base"] * high - stands_on
+    over_ground = foot - (foot if ground_height is None else ground_height)
+    lowest = over_ground + model["base"] * high
     highest = lowest + model["height"] * high
     if highest <= SHIN or lowest >= HEAD:
         return None
-    return Circle(plant["east"], plant["south"], model["radius"] * wide)
+    is_walked_under = crown is not None and over_ground + crown.begins * high >= HEAD
+    radius = crown.trunk if is_walked_under else model["radius"]
+    return Circle(plant["east"], plant["south"], radius * wide)
 
 
-def nothing_within(keeps: float, ground: Ground, circles: list[Circle]) -> np.ndarray:
-    """The cells that lie `keeps` or more from every circle."""
+def nothing_within(
+    keeps: float, ground: Ground, circles: list[Circle], off_cell: Point = (0.0, 0.0)
+) -> np.ndarray:
+    """The cells that lie `keeps` or more from every circle, measured from the point `off_cell` in
+    each."""
     free = np.ones(ground.heights_cm.shape, bool)
     rows, columns = free.shape
     for circle in circles:
         reach = circle.radius + keeps
-        east = circle.east - ground.north_west[0]
-        south = circle.south - ground.north_west[1]
+        east = circle.east - ground.north_west[0] - off_cell[0]
+        south = circle.south - ground.north_west[1] - off_cell[1]
         first_row = max(0, math.ceil(south - reach))
         last_row = min(rows - 1, math.floor(south + reach))
         first = max(0, math.ceil(east - reach))
@@ -387,14 +482,20 @@ def places_beside(line: Line, along: float, reach: float) -> list[Place]:
     ]
 
 
+def has_room_before_its_end(line: Line) -> bool:
+    """Whether a party may turn off ROW before one end without coming too near to the other."""
+    return ROW <= line.length - CLEAR_OF_A_CORNER
+
+
 def places_at_end(line: Line, end: int) -> list[Place]:
-    """Where the game tries to let a party wait at a dead end: past it, then beside it and beside
-    the line a little before it, on the right hand first."""
+    """Where the game tries to let a party wait at a dead end: past it, then beside it and, on a
+    longer line, beside that a little before its end, on the right hand first."""
     out = 1 if end == line.end else -1
     places = [Place(line.point(end), line.point(end + out * ROW), PARTY_REACH)]
     # Seen from the end the right hand is south of a line that leads east from it.
     right_is_first = (out == 1) == (line.along == 0)
-    for back in (0, ROW):
+    backs = (0, ROW) if has_room_before_its_end(line) else (0,)
+    for back in backs:
         beside = places_beside(line, end - out * back, PARTY_REACH)
         places += beside if right_is_first else beside[::-1]
     return places
@@ -413,13 +514,15 @@ class Footing:
 class Site:
     """Where in the city ways and places may lie."""
 
-    north_west: Cell
+    ground: Ground
+    circles: list[Circle]
     # By reach: a party has a way's half width to each side of its way in, somebody alone only
     # their own reach.
     footings: dict[float, Footing]
-    # The answers of `carried_at_end` so far. A line's length does not change them: no run is
-    # shorter than the way back from its end to the farthest place.
-    known: dict[tuple[int, int, int, bool], list[Place]] = field(default_factory=dict)
+    # The maps of `_is_clear_at` so far.
+    clear: dict[tuple[float, Point], np.ndarray] = field(default_factory=dict)
+    # The answers of `carried_at_end` so far.
+    known: dict[tuple[int, int, int, bool, bool], list[Place]] = field(default_factory=dict)
 
     @staticmethod
     def of(ground: Ground, circles: list[Circle]) -> Site:
@@ -437,7 +540,7 @@ class Site:
                 level_ground(ground, alone),
             ),
         }
-        return Site(ground.north_west, footings)
+        return Site(ground, circles, footings)
 
     @property
     def open(self) -> np.ndarray:
@@ -445,20 +548,32 @@ class Site:
         return self.footings[PARTY_REACH].open
 
     def carries(self, place: Place) -> bool:
-        """Whether the ground carries people on their way in and level in their place."""
+        """Whether the ground carries people on their way in and level in their place, and nothing
+        there touches them."""
         footing = self.footings[place.reach]
         level = tuple(math.floor(part + 0.5) for part in place.at)
         return self._has(footing.level, level) and all(
             self._has(footing.open, cell) for cell in cells_between(place.turn, place.at)
-        )
+        ) and self._is_clear_at(place)
+
+    def _is_clear_at(self, place: Place) -> bool:
+        """Whether everything keeps its room to where people wait. That lies between the cells, but
+        there are few ways to lie: one map of free cells answers for all that lie alike."""
+        cell = tuple(math.floor(part) for part in place.at)
+        off_cell = tuple(round(part - whole, 6) for part, whole in zip(place.at, cell))
+        key = (place.reach, off_cell)
+        if key not in self.clear:
+            keeps = place.reach + BETWEEN_PARTIES
+            self.clear[key] = nothing_within(keeps, self.ground, self.circles, off_cell)
+        return self._has(self.clear[key], cell)
 
     def _has(self, cells: np.ndarray, cell: Cell) -> bool:
-        column, row = cell[0] - self.north_west[0], cell[1] - self.north_west[1]
+        column, row = (cell[axis] - self.ground.north_west[axis] for axis in (0, 1))
         rows, columns = cells.shape
         return 0 <= row < rows and 0 <= column < columns and bool(cells[row, column])
 
     def carried_at_end(self, line: Line, end: int) -> list[Place]:
-        key = (line.along, line.at, end, end == line.end)
+        key = (line.along, line.at, end, end == line.end, has_room_before_its_end(line))
         if key not in self.known:
             self.known[key] = [place for place in places_at_end(line, end) if self.carries(place)]
         return self.known[key]
@@ -480,41 +595,85 @@ def is_off_ways(place: Place, net: list[Line]) -> bool:
     return all(line.distance_to(place.at) >= apart for line in net)
 
 
-def places_on(site: Site, net: list[Line]) -> tuple[int, int]:
-    """How many places for parties and for people alone the game finds on the net, by its own order
-    and rules in berths.rs. None at all when a dead end has no place left."""
-    taken: list[Place] = []
+@dataclass(frozen=True)
+class Stop:
+    """A place with the lane it lies beside and the end of the lane it is reached from."""
 
-    def take(places: list[Place]) -> int:
-        before = len(taken)
+    place: Place
+    lane: int
+    node: Cell
+
+    def is_a_trip_to(self, other: Stop) -> bool:
+        """The game's rule for which places a trip may join."""
+        turns = self.place.turn, other.place.turn
+        if self.lane == other.lane:
+            return math.dist(*turns) >= LEAST_TRIP
+        if self.node == other.node:
+            return all(math.dist(self.node, turn) >= LEAST_TRIP_TO_A_CORNER for turn in turns)
+        return True
+
+
+def places_on(site: Site, net: list[Line]) -> tuple[int, int]:
+    """How many places for parties and for people alone the game finds on the net that a trip leads
+    to. None at all when a dead end has no place left."""
+    stops = stops_on(site, net)
+    for_parties = joined_by_trips([stop for stop in stops if stop.place.reach == PARTY_REACH])
+    for_alone = [
+        stop
+        for stop in stops
+        if stop.place.reach == ALONE_REACH and any(map(stop.is_a_trip_to, for_parties))
+    ]
+    return len(for_parties), len(for_alone)
+
+
+def joined_by_trips(stops: list[Stop]) -> list[Stop]:
+    """The most stops of which each can be reached from each other by trips. One that no trip
+    leads to is not even joined to itself."""
+    left, most = list(stops), []
+    while left:
+        joined = [left.pop()]
+        for stop in joined:
+            near = [other for other in left if stop.is_a_trip_to(other)]
+            left = [other for other in left if other not in near]
+            joined += near
+        if len(joined) > max(1, len(most)):
+            most = joined
+    return most
+
+
+def stops_on(site: Site, net: list[Line]) -> list[Stop]:
+    """The places the game finds on the net, by its own order and rules in berths.rs. None at all
+    when a dead end has no place left."""
+    stops: list[Stop] = []
+
+    def take(places: list[Place], lane: int, node: Cell) -> bool:
+        before = len(stops)
         for place in places:
-            is_free = is_off_ways(place, net) and all(place.is_clear_of(one) for one in taken)
+            is_free = is_off_ways(place, net) and all(
+                place.is_clear_of(stop.place) for stop in stops
+            )
             if is_free and site.carries(place):
-                taken.append(place)
-        return len(taken) - before
+                stops.append(Stop(place, lane, node))
+        return len(stops) > before
 
     lanes = [piece for line in in_order(net) for piece in line.pieces(net)]
     nodes = list(dict.fromkeys(cell for lane in lanes for cell in lane.run))
     dead = {node for node in nodes if sum(node in lane.run for lane in lanes) == 1}
     for node in (node for node in nodes if node in dead):
-        lane = next(lane for lane in lanes if node in lane.run)
-        if not take(site.carried_at_end(lane, lane.ends[lane.run.index(node)])):
-            return 0, 0
-    counts = []
+        index, lane = next((i, lane) for i, lane in enumerate(lanes) if node in lane.run)
+        end = lane.ends[lane.run.index(node)]
+        if not take(site.carried_at_end(lane, end), index, node):
+            return []
     for reach in (PARTY_REACH, ALONE_REACH):
-        before = len(taken)
-        for lane in lanes:
+        for index, lane in enumerate(lanes):
             turns = range(lane.start + CLEAR_OF_A_CORNER, lane.end - CLEAR_OF_A_CORNER + 1)
             # The game goes along a lane from the end that is not a dead one.
             is_reversed = lane.run[0] in dead
             for along in reversed(turns) if is_reversed else turns:
                 places = places_beside(lane, along, reach)
                 is_left_first = is_reversed == (lane.along == 0)
-                take(places[::-1] if is_left_first else places)
-        counts.append(len(taken) - before)
-        if reach == PARTY_REACH:
-            counts[0] = len(taken)
-    return counts[0], counts[1]
+                take(places[::-1] if is_left_first else places, index, lane.run[is_reversed])
+    return stops
 
 
 def in_order(net: list[Line]) -> list[Line]:
@@ -524,7 +683,7 @@ def in_order(net: list[Line]) -> list[Line]:
 def stretches_in(site: Site, area: Area) -> list[Line]:
     """Every stretch of open cells in the area's box that is long enough for a run."""
     west, north, east, south = area.box
-    column, row = site.north_west
+    column, row = site.ground.north_west
     cells = site.open[north - row : south - row + 1, west - column : east - column + 1]
     ways = ((cells, north, west), (cells.T, west, north))
     return [
@@ -604,9 +763,10 @@ def is_apart(line: Line, other: Line) -> bool:
 def leaves_room(site: Site, net: list[Line]) -> bool:
     """Whether a party may wait at every end of the net that lies on no other way."""
     return all(
-        site.has_room_at(line, end, net)
+        site.has_room_at(piece, end, net)
         for line in net
-        for end in line.ends
+        for piece in line.pieces(net)
+        for end in piece.ends
         if not any(other.crosses(line) and other.at == end for other in net)
     )
 
@@ -715,11 +875,14 @@ HEADER = """\
 // The game proves each area by itself on the installed city. One that is not carried stays empty,
 // and the log names it. The first area is the great stair's, and its people are numbered first:
 // what follows it moves none of them.
+//
+// Made from these files, by SHA-256. A test compares the installed city's with them.
 """
 
 
-def streets_ron(found: list[AreaWays]) -> str:
-    lines = [HEADER + "(", "    areas: ["]
+def streets_ron(found: list[AreaWays], sources: list[Path]) -> str:
+    made_from = [f"// {path.name} {sha256_of(path)}" for path in sources]
+    lines = [HEADER + "\n".join(made_from), "(", "    areas: ["]
     for ways in found:
         lines += ["        (", f'            name: "{ways.area.name}",']
         lines += [f"            people: {ways.area.people},", "            runs: ["]
@@ -755,19 +918,25 @@ def main(arguments: list[str]) -> int:
     parser.add_argument("--gardens", type=Path, help="folder with garden-layout.json")
     options = parser.parse_args(arguments)
     gardens = options.gardens or options.city.parent / "gardens"
+    heights, layout_file = options.city / "heights.bin", gardens / "garden-layout.json"
     try:
-        ground = Ground.read(options.city / "heights.bin")
+        ground = Ground.read(heights)
         with options.furniture.open(encoding="utf-8", newline="") as file:
-            circles = furniture_circles(list(csv.DictReader(file)))
-        circles += plant_circles(read_layout(gardens / "garden-layout.json"), ground)
+            furniture = list(csv.DictReader(file))
+        layout = read_layout(layout_file)
+        species = layout["species"]
+        plants = layout["plants"] + trees_among(furniture, species)
+        circles = furniture_circles(furniture)
+        circles += plant_circles(plants, species, crowns_in(gardens, layout), ground)
         found = find_ways(ground, circles, AREAS)
+        text = streets_ron(found, [heights, layout_file, options.furniture])
     except (OSError, ValueError, KeyError, CannotFindWays) as error:
         print(f"find_city_ways: {type(error).__name__}: {error}", file=sys.stderr)
         return 2
     for ways in found:
         if ways.places is not None:
             print(places_line(ways), file=sys.stderr)
-    sys.stdout.write(streets_ron(found))
+    sys.stdout.write(text)
     return 0
 
 
