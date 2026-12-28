@@ -9,7 +9,7 @@ use bevy::{
 use super::solid::Extent;
 
 /// Where the lobby ends and the ways to the north begin.
-const LOBBY_NORTH: f32 = -39.2;
+pub(super) const LOBBY_NORTH: f32 = -39.2;
 /// The lobby's side walls, whose stone ends at -32.32 and 36.32. The rooms north of it reach
 /// farther to both sides, and the open square goes on beside the lobby.
 const LOBBY_WEST: f32 = -32.4;
