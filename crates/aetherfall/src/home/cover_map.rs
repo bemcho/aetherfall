@@ -430,8 +430,46 @@ fn detail_module<'a>(path: &'a AssetPath) -> Option<&'a str> {
     path.path().to_str()?.strip_prefix(folder)
 }
 
-fn is_island(path: &AssetPath) -> bool {
-    detail_module(path) == Some("island.glb")
+/// What the ground is read from: the opaque faces of the island and of its seams, a part of their
+/// own that is cut out of it. Alone, either has gaps where the other lies.
+#[derive(Default)]
+struct Island {
+    faces: Vec<ground::Face>,
+    /// None until the island itself is read: its seams alone are no ground.
+    origin_m: Option<f32>,
+}
+
+impl Island {
+    /// Takes the part's faces if it is one of the two, in whichever order they come. None where the
+    /// part cannot be read.
+    fn take(
+        &mut self,
+        part: &AssetPath,
+        glb: &PartModel<'_>,
+        placed: Affine3A,
+        turning: &TurningParts,
+    ) -> Option<()> {
+        match detail_module(part) {
+            Some("island.glb") => self.origin_m = Some(placed.translation.y),
+            Some("island-seams.glb") => {}
+            _ => return Some(()),
+        }
+        self.gather(ground::island_faces(glb, placed, turning)?);
+        Some(())
+    }
+
+    /// The fewer faces move in with the more: the island has millions, its seams a small share.
+    fn gather(&mut self, mut faces: Vec<ground::Face>) {
+        if self.faces.len() < faces.len() {
+            std::mem::swap(&mut self.faces, &mut faces);
+        }
+        self.faces.reserve_exact(faces.len());
+        self.faces.append(&mut faces);
+    }
+
+    fn ground(&self, city_foot_m: f32) -> Option<Ground> {
+        Ground::of(&self.faces, self.origin_m?, city_foot_m)
+    }
 }
 
 fn is_replacement(path: &AssetPath) -> bool {
@@ -884,7 +922,7 @@ async fn read_map(
     let mut map = HeightMap::default();
     let mut city_foot_m = f32::MAX;
     let mut triangles = 0;
-    let mut island = None;
+    let mut island = Island::default();
     for part in &scenery.parts {
         faces.clear();
         let bytes = read_file(&server, &part.path).await?;
@@ -896,11 +934,9 @@ async fn read_map(
             file: part.path.to_string(),
         };
         let glb = add_faces(&bytes, part.placed, &turning, &mut faces).ok_or_else(malformed)?;
-        if is_island(&part.path) {
-            let island_faces =
-                ground::island_faces(&glb, part.placed, &turning).ok_or_else(malformed)?;
-            island = Some((island_faces, part.placed.translation.y));
-        }
+        island
+            .take(&part.path, &glb, part.placed, &turning)
+            .ok_or_else(malformed)?;
         triangles += faces.len();
         city_foot_m = city_foot_m.min(map.add_part(&faces)?);
     }
@@ -910,8 +946,7 @@ async fn read_map(
     );
     drop(faces);
     let map = map.finish(&scenery.crowns)?;
-    let ground = island
-        .and_then(|(island_faces, origin_m)| Ground::of(&island_faces, origin_m, city_foot_m));
+    let ground = island.ground(city_foot_m);
     if let (Some(entry), Some(ground)) = (cache, &ground)
         && let Err(error) = entry.store(&map, ground, triangles)
     {
@@ -1206,9 +1241,16 @@ mod made {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::{
+        collections::BTreeMap,
+        path::{Path, PathBuf},
+    };
 
-    use bevy::{ecs::system::RunSystemOnce, world_serialization::WorldAsset};
+    use bevy::{
+        asset::io::{AssetSourceBuilder, memory::MemoryAssetReader},
+        ecs::system::RunSystemOnce,
+        world_serialization::WorldAsset,
+    };
 
     use super::super::art::gardens::{InstalledPlant, installed_plants, swaying_tree_box};
     use super::{
@@ -1657,13 +1699,8 @@ mod tests {
         TurningParts::about(&[])
     }
 
-    #[test]
-    fn a_checked_scene_can_reopen_both_grids_without_decoding_the_model_again() {
-        use bevy::asset::io::{AssetSourceBuilder, memory::MemoryAssetReader};
-        use sha2::{Digest, Sha256};
-
-        let scratch = crate::tests::Scratch::new("camera-cache");
-        let glb = small_glb();
+    /// An app whose city and gardens are the files put into the reader.
+    fn city_in_memory() -> (App, MemoryAssetReader) {
         let files = MemoryAssetReader::default();
         let mut app = App::new();
         for name in ["city", "gardens"] {
@@ -1674,6 +1711,16 @@ mod tests {
             );
         }
         app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()));
+        (app, files)
+    }
+
+    #[test]
+    fn a_checked_scene_can_reopen_both_grids_without_decoding_the_model_again() {
+        use sha2::{Digest, Sha256};
+
+        let scratch = crate::tests::Scratch::new("camera-cache");
+        let glb = small_glb();
+        let (app, files) = city_in_memory();
         let server = app.world().resource::<AssetServer>();
         let path = AssetPath::from("city://modules/detail/island.glb");
         let grove = AssetPath::from("gardens://replacements/detail/grove.glb");
@@ -2406,6 +2453,246 @@ mod tests {
         assert_eq!(count(with_glass), 2, "a look goes on through glass");
     }
 
+    const ISLAND: &str = "city://modules/detail/island.glb";
+    const SEAMS: &str = "city://modules/detail/island-seams.glb";
+    // The strips of a plate of rock.
+    const WEST: u8 = 0;
+    const SEAM: u8 = 1;
+    const EAST: u8 = 2;
+    const PLATE: [u8; 3] = [WEST, SEAM, EAST];
+
+    /// A GLB of these strips of the plate, each one cell of the ground wide and deep, with its top
+    /// 12 m and its underside 4 m over the origin.
+    fn plate_of(strips: &[u8]) -> Vec<u8> {
+        let faces: Vec<String> = strips
+            .iter()
+            .flat_map(|&strip| strip_faces(strip))
+            .collect();
+        let children: Vec<usize> = (1..=faces.len()).collect();
+        glb_of(&format!(
+            r#"[{{"children": {children:?}}}, {}]"#,
+            faces.join(", ")
+        ))
+    }
+
+    /// The nodes that lay mesh 0's triangle down as the two halves of a strip's top and underside.
+    fn strip_faces(strip: u8) -> [String; 4] {
+        const WIDE_M: f32 = 8.0;
+        let west = f32::from(strip) * WIDE_M;
+        let near = |height_m| Vec3::new(west, height_m, 0.0);
+        let far = |height_m| Vec3::new(west + WIDE_M, height_m, WIDE_M);
+        let [east, south] = [Vec3::X * WIDE_M, Vec3::Z * WIDE_M];
+        [
+            (near(12.0), south, east),
+            (far(12.0), -south, -east),
+            (near(4.0), east, south),
+            (far(4.0), -east, -south),
+        ]
+        .map(|(corner, first, second)| {
+            let up = first.cross(second).normalize();
+            let laid = Mat4::from_cols(
+                first.extend(0.0),
+                second.extend(0.0),
+                up.extend(0.0),
+                corner.extend(1.0),
+            );
+            format!(r#"{{"mesh": 0, "matrix": {:?}}}"#, laid.to_cols_array())
+        })
+    }
+
+    /// What the game reads from a city of these parts, in this order, each at its own height.
+    fn read_of(parts: &[(&'static str, f32, Vec<u8>)]) -> Read {
+        let (app, files) = city_in_memory();
+        let mut scenery = Scenery::default();
+        for (path, height_m, glb) in parts {
+            let path = AssetPath::from(*path);
+            files.root.insert_asset(path.path(), glb.clone());
+            scenery.parts.push(PartFile {
+                path,
+                placed: Affine3A::from_translation(Vec3::Y * *height_m),
+                digest: None,
+            });
+        }
+        let server = app.world().resource::<AssetServer>().clone();
+        block_on(read_map(server, Arc::new(scenery), nothing_turns(), None)).unwrap()
+    }
+
+    /// Per cell of the ground, east and south, the heights where looks end in it: none where it is
+    /// open, one where it is only covered, three where it is trusted as rock.
+    fn cells_of(ground: &Ground) -> BTreeMap<(i32, i32), Vec<f32>> {
+        let mut bytes = Vec::new();
+        ground.encode(&mut bytes);
+        let word = |at: usize| -> [u8; 4] { bytes[at..at + 4].try_into().unwrap() };
+        let [east, south, wide, deep] = [0, 4, 8, 12].map(|at| i32::from_le_bytes(word(at)));
+        let places = (south..south + deep).flat_map(|z| (east..east + wide).map(move |x| (x, z)));
+        // The grid's highest and lowest height lie before the cells.
+        let mut at = 24;
+        places
+            .map(|place| {
+                let heights = [0, 1, 3][usize::from(bytes[at])];
+                let first = at + 1;
+                at = first + 4 * heights;
+                let ends = (0..heights).map(|n| f32::from_le_bytes(word(first + 4 * n)));
+                (place, ends.collect())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_island_with_its_seams_in_a_file_of_their_own_keeps_its_ground_cell_for_cell() {
+        let whole = read_of(&[(ISLAND, 0.0, plate_of(&PLATE))]);
+        let whole_ground = whole.ground.unwrap();
+        let rock = vec![12.0, 4.0, 12.0];
+        assert_eq!(cells_of(&whole_ground)[&(1, 0)], rock, "the seam's cell");
+
+        let island = (ISLAND, 0.0, plate_of(&[WEST, EAST]));
+        let seams = (SEAMS, 0.0, plate_of(&[SEAM]));
+        for parts in [
+            [seams.clone(), island.clone()],
+            [island.clone(), seams.clone()],
+        ] {
+            let cut = read_of(&parts);
+            assert_eq!(cut.triangles, whole.triangles, "{} first", parts[0].0);
+            assert_eq!(
+                cut.ground.as_ref(),
+                Some(&whole_ground),
+                "{} first",
+                parts[0].0
+            );
+        }
+
+        let alone = read_of(&[island]).ground.unwrap();
+        assert!(cells_of(&alone)[&(1, 0)].is_empty(), "a gap at the seam");
+        assert!(read_of(&[seams]).ground.is_none(), "seams are no island");
+    }
+
+    #[test]
+    fn the_ground_takes_every_face_of_the_island_and_its_seams_and_no_other_part() {
+        let count = |parts: &[(&'static str, &[u8])]| {
+            let mut island = Island::default();
+            for (path, strips) in parts {
+                let bytes = plate_of(strips);
+                let glb = PartModel::parse(&bytes).unwrap();
+                island
+                    .take(
+                        &AssetPath::from(*path),
+                        &glb,
+                        Affine3A::IDENTITY,
+                        &nothing_turns(),
+                    )
+                    .unwrap();
+            }
+            island.faces.len()
+        };
+        let whole = count(&[(ISLAND, &PLATE)]);
+        assert!(whole > 0);
+        assert_eq!(count(&[(SEAMS, &[SEAM]), (ISLAND, &[WEST, EAST])]), whole);
+        assert_eq!(count(&[(ISLAND, &[WEST, EAST]), (SEAMS, &[SEAM])]), whole);
+        assert_eq!(count(&[("city://modules/detail/cliff.glb", &PLATE)]), 0);
+        assert_eq!(
+            count(&[("city://modules/distance/island-seams.glb", &PLATE)]),
+            0
+        );
+    }
+
+    #[test]
+    fn the_lowest_place_goes_by_the_islands_own_height_whichever_part_comes_first() {
+        let island = (ISLAND, 1_000.0, plate_of(&[WEST, EAST]));
+        let seams = (SEAMS, 2_000.0, plate_of(&[SEAM]));
+        let alone = read_of(std::slice::from_ref(&island)).ground.unwrap();
+        for parts in [[seams.clone(), island.clone()], [island, seams]] {
+            let ground = read_of(&parts).ground.unwrap();
+            assert_eq!(ground.lowest_m(), alone.lowest_m(), "{} first", parts[0].0);
+        }
+    }
+
+    #[test]
+    fn a_city_without_the_seams_part_keeps_the_ground_of_its_island_alone() {
+        let bytes = plate_of(&PLATE);
+        let faces = ground::island_faces(
+            &PartModel::parse(&bytes).unwrap(),
+            Affine3A::IDENTITY,
+            &nothing_turns(),
+        )
+        .unwrap();
+        let cliff = ("city://modules/detail/cliff.glb", -500.0, small_glb());
+        let read = read_of(&[cliff, (ISLAND, 0.0, bytes)]);
+        assert_eq!(read.ground, Ground::of(&faces, 0.0, -500.0));
+    }
+
+    /// What the ground of a city's detail folder is read from, and that ground.
+    struct MeasuredIsland {
+        faces: usize,
+        /// Of all its faces that hold the eye.
+        area_m2: f64,
+        ground: Ground,
+    }
+
+    impl MeasuredIsland {
+        fn in_folder(folder: &Path) -> Self {
+            let mut island = Island::default();
+            let mut triangles = Vec::new();
+            for path in [ISLAND, SEAMS].map(AssetPath::from) {
+                let file = folder.join(path.path().file_name().unwrap());
+                if !file.is_file() {
+                    println!("{} has no {path}", folder.display());
+                    continue;
+                }
+                let bytes = std::fs::read(file).unwrap();
+                let placed = Affine3A::IDENTITY;
+                let turning = TurningParts::shipped();
+                let glb = add_faces(&bytes, placed, &turning, &mut triangles).unwrap();
+                island.take(&path, &glb, placed, &turning).unwrap();
+            }
+            let areas = triangles
+                .iter()
+                .map(|[a, b, c]| f64::from((b - a).cross(c - a).length()) / 2.0);
+            Self {
+                faces: island.faces.len(),
+                area_m2: areas.sum(),
+                ground: island.ground(0.0).expect("the folder holds an island"),
+            }
+        }
+    }
+
+    /// Run by hand with the `modules/detail` folders of a city before and after its seams became a
+    /// part of their own, and the number of opaque triangles the city tool added on the way:
+    /// `AETHERFALL_ISLAND_BEFORE`, `AETHERFALL_ISLAND_AFTER`, `AETHERFALL_ISLAND_ADDED`.
+    #[test]
+    #[ignore = "reads two real cities named by environment variables"]
+    fn a_real_island_keeps_its_ground_when_its_seams_move_to_a_part_of_their_own() {
+        // A cut triangle reaches less far down its slope, so a column's lowest height over it may
+        // come out higher, by no more than a steep slope falls in half a column.
+        const ENDS_WITHIN_M: f32 = 0.25;
+
+        let given =
+            |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
+        let measured = |name: &str| MeasuredIsland::in_folder(Path::new(&given(name)));
+        let before = measured("AETHERFALL_ISLAND_BEFORE");
+        let after = measured("AETHERFALL_ISLAND_AFTER");
+        let added: usize = given("AETHERFALL_ISLAND_ADDED").parse().unwrap();
+
+        let [were, are] = [&before, &after].map(|island| cells_of(&island.ground));
+        assert!(were.keys().eq(are.keys()), "another grid");
+        let mut moved_too_far = 0;
+        for ((place, was), is) in were.iter().zip(are.values()) {
+            if was == is {
+                continue;
+            }
+            println!("cell {place:?} ended looks at {was:?}, now at {is:?}");
+            let near = |(was, is): (&f32, &f32)| (was - is).abs() <= ENDS_WITHIN_M;
+            let same_kind = was.len() == is.len();
+            moved_too_far += usize::from(!same_kind || !was.iter().zip(is).all(near));
+        }
+        println!(
+            "{} faces before, {} after; {} m2 before, {} after",
+            before.faces, after.faces, before.area_m2, after.area_m2
+        );
+        assert_eq!(moved_too_far, 0, "cells of another kind or end");
+        assert_eq!(after.faces, before.faces + added);
+        assert!((after.area_m2 / before.area_m2 - 1.0).abs() < 1e-4);
+    }
+
     #[test]
     fn a_map_that_cannot_be_read_stands_nowhere() {
         let mut app = reading_app();
@@ -2460,7 +2747,7 @@ mod tests {
         let mut largest = 0;
         let mut scene = Scenery::default();
         let mut foot = f32::MAX;
-        let mut island = None;
+        let mut island = Island::default();
         let mut modules = installed_modules(&city, 1600.0);
         modules.sort_by(|a, b| a.0.cmp(&b.0));
         for (file, placed) in &modules {
@@ -2471,12 +2758,7 @@ mod tests {
             ));
             let start = all.len();
             let model = add_faces(&bytes, *placed, &turning, &mut all).unwrap();
-            if is_island(&path) {
-                island = Some((
-                    ground::island_faces(&model, *placed, &turning).unwrap(),
-                    placed.translation.y,
-                ));
-            }
+            island.take(&path, &model, *placed, &turning).unwrap();
             scene.parts.push(PartFile {
                 path,
                 placed: *placed,
@@ -2487,8 +2769,7 @@ mod tests {
         }
         let streamed = streamed.finish(&[]).unwrap();
         let reference = HeightMap::of(&all, &[]).unwrap();
-        let (faces, origin) = island.unwrap();
-        let ground = Ground::of(&faces, origin, foot).unwrap();
+        let ground = island.ground(foot).unwrap();
         let scratch = crate::tests::Scratch::new("cover-cache-installed");
         let entry = cache::Entry::new(scratch.0.clone(), &scene, &turning).unwrap();
         entry.store(&streamed, &ground, all.len()).unwrap();
