@@ -233,9 +233,11 @@ fn a_roll_ends_before_a_cell_that_cannot_be_read() {
     start(app);
 
     key(app, KeyCode::Digit2, Pressed);
-    updates(app, 60);
+    // A roll that nothing stops takes twice as long.
+    updates(app, 8);
 
-    assert!(feet(app).z >= 96., "{}", feet(app));
+    let at = feet(app);
+    assert!((96. ..99.).contains(&at.z), "{at}");
     let posture = app.world().resource::<OnFoot>().walker.posture;
     assert_eq!(posture, Posture::Standing);
 }
@@ -270,7 +272,7 @@ fn a_greenhouse_that_is_built_during_a_walk_stops_the_walker_too() {
     let plot = town.at - Vec3::Z * 15.;
     let app = &mut town.app;
     start(app);
-    let house = app.world_mut().spawn(StandingHouse(plot)).id();
+    app.world_mut().spawn(StandingHouse(plot));
     until(app, |app| {
         let body = app.world().resource::<OnFoot>().rules.body();
         let glass_behind = plot - Vec3::Z * HALF_DEEP;
@@ -278,11 +280,40 @@ fn a_greenhouse_that_is_built_during_a_walk_stops_the_walker_too() {
         stone.knows(glass_behind) && !stone.is_clear(glass_behind, body)
     });
 
-    // The picture may take it away and set it anew.
-    app.world_mut().despawn(house);
-    app.world_mut().spawn(StandingHouse(plot));
-
     check_the_glass_behind_stops(app, plot);
+}
+
+#[test]
+fn a_greenhouse_could_hide_the_street_from_the_pointer() {
+    let mut town = town("greenhouse-sight", paving);
+    add_greenhouse(&town.cells);
+    let (street, plot) = (town.at, town.at - Vec3::Z * 7.5);
+    let app = &mut town.app;
+    tap(app, KeyCode::KeyG);
+    until(app, mark_is_shown);
+    app.world_mut().spawn(StandingHouse(plot));
+    app.update();
+    let world = app.world();
+    let Stone::City(ground) = world.resource::<Stone>() else {
+        panic!("the city has cells");
+    };
+    let eye = street + Vec3::new(0., 12., -30.);
+    let ray = Ray3d::new(eye, Dir3::new(street - eye).unwrap());
+    let (rules, table) = (
+        world.resource::<Trial>().rules,
+        &world.resource::<HomeLook>().table,
+    );
+
+    let places = stone::sight_of_the_street(ray, &rules, table, None, ground).unwrap();
+
+    let over_the_street = |place: &&Vec3| place.y > street.y + rules.limits().up_m + 0.1;
+    let hidden: Vec<_> = places.iter().filter(over_the_street).collect();
+    assert!(!hidden.is_empty(), "{places:?}");
+    assert!(
+        hidden
+            .iter()
+            .all(|place| (place.z - plot.z).abs() <= HALF_DEEP)
+    );
 }
 
 #[test]

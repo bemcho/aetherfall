@@ -342,7 +342,7 @@ impl Ground {
     }
 
     /// Puts `houses` into the held stone and takes all others out, once every held tile that this
-    /// changes has been read.
+    /// changes has been read. One that could not be read again keeps its old stone.
     fn change_houses(&mut self, houses: &[Vec3]) {
         if self.solid_houses == houses {
             return;
@@ -351,7 +351,7 @@ impl Ground {
             .held
             .keys()
             .copied()
-            .filter(|&tile| !self.is_held_with(tile, houses))
+            .filter(|&tile| !self.failed.contains(&tile) && !self.is_held_with(tile, houses))
             .collect();
         if !changed
             .iter()
@@ -609,7 +609,7 @@ impl Ground {
         free_off_the_picture(replaced.into_iter().collect(), None);
     }
 
-    /// The city is walked without it.
+    /// The city is walked without it. No tile holds it yet: once read, its stone is kept.
     fn lose_the_greenhouse(&mut self, error: &GroundError) {
         if let Some(greenhouse) = self.greenhouse.take() {
             let path = greenhouse.path().display();
@@ -689,16 +689,21 @@ impl Ground {
         (rooms.distance(feet) <= wanted_units).then_some(Rank::RoomsNearBy)
     }
 
-    /// `tile` is one of the sources. If it is held it is read as it shall be with `houses`, else as
-    /// the stone beside it is.
-    fn read_off_the_picture(&self, tile: Tile, houses: &[Vec3]) -> Coming {
+    /// The houses that `tile` is read with: those that are `wanted` where it is held already, else
+    /// those that the stone beside it has.
+    fn houses_to_read_with(&self, tile: Tile, wanted: &[Vec3]) -> Vec<Vec3> {
+        let is_held = self.held.contains_key(&tile);
+        self.houses_in(tile, if is_held { wanted } else { &self.solid_houses })
+    }
+
+    /// `tile` is one of the sources.
+    fn read_off_the_picture(&self, tile: Tile, wanted: &[Vec3]) -> Coming {
         let (source, register, root) = (
             self.sources[&tile].clone(),
             self.register.clone(),
             self.root,
         );
-        let is_held = self.held.contains_key(&tile);
-        let houses = self.houses_in(tile, if is_held { houses } else { &self.solid_houses });
+        let houses = self.houses_to_read_with(tile, wanted);
         let built = self
             .greenhouse
             .as_ref()

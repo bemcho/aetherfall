@@ -10,7 +10,8 @@ const HIGH: f32 = 6.;
 const PLOT: Vec3 = Vec3::new(30., 0., 14.);
 /// South of its open side.
 const BEFORE_IT: Vec3 = Vec3::new(30., 0., 26.);
-const OTHER_PLOT: Vec3 = Vec3::new(30., 0., 48.);
+/// Its house reaches a cell that the other one reaches too.
+const OTHER_PLOT: Vec3 = Vec3::new(48., 0., 14.);
 
 pub(super) fn list() -> String {
     "4d".repeat(32)
@@ -49,11 +50,7 @@ fn country_with_a_greenhouse(test: &str) -> (Scratch, Ground) {
 }
 
 fn stops_a_body(ground: &Ground) -> bool {
-    stops_a_body_on(ground, PLOT)
-}
-
-fn stops_a_body_on(ground: &Ground, plot: Vec3) -> bool {
-    let beside = plot - Vec3::X * (HALF_WIDE + 2.);
+    let beside = PLOT - Vec3::X * (HALF_WIDE + 2.);
     ground.step(beside, Vec2::X * 3., BODY, LIMITS).blocked
 }
 
@@ -230,9 +227,12 @@ fn a_house_that_goes_while_it_is_read_never_comes() {
     ground.show_houses_on(vec![PLOT]);
     ground.hold_around(BEFORE_IT, Vec2::ZERO);
     ground.show_houses_on(Vec::new());
-    settle(&mut ground, BEFORE_IT);
+    hold_until(&mut ground, BEFORE_IT, Vec2::ZERO, |ground| {
+        assert!(!stops_a_body(ground));
+        ground.coming.is_none()
+    });
 
-    assert!(!stops_a_body(&ground) && ground.is_held_at(&[BEFORE_IT]));
+    assert!(ground.is_held_at(&[BEFORE_IT]));
 }
 
 #[test]
@@ -240,7 +240,8 @@ fn both_plots_have_their_house_in_whatever_order_the_world_names_them() {
     let (_scratch, mut ground) = country_with_a_greenhouse("greenhouse-two");
     ground.show_houses_on(vec![PLOT, OTHER_PLOT]);
     settle(&mut ground, BEFORE_IT);
-    assert!(stops_a_body(&ground) && stops_a_body_on(&ground, OTHER_PLOT));
+    let wests = [PLOT, OTHER_PLOT].map(|plot| plot - Vec3::X * HALF_WIDE);
+    assert!(wests.iter().all(|&wall| !ground.is_clear(wall, BODY)));
 
     ground.show_houses_on(vec![OTHER_PLOT, PLOT]);
 
@@ -283,4 +284,131 @@ fn another_house_than_the_drawn_one_stops_nobody() {
     settle(&mut ground, BEFORE_IT);
 
     assert!(ground.is_held_at(&[BEFORE_IT]) && !stops_a_body(&ground));
+}
+
+#[test]
+fn a_house_does_not_rise_into_a_body_beside_its_wall() {
+    let (_scratch, mut ground) = country_with_a_greenhouse("greenhouse-beside");
+    let beside = PLOT - Vec3::X * (HALF_WIDE + BODY.radius_m / 2.);
+    settle(&mut ground, beside);
+
+    ground.show_houses_on(vec![PLOT]);
+    settle(&mut ground, beside);
+
+    assert!(ground.is_clear(beside, BODY));
+}
+
+#[test]
+fn a_house_waits_while_the_other_one_comes() {
+    let (_scratch, mut ground) = country_with_a_greenhouse("greenhouse-one-waits");
+    let in_the_first = PLOT - Vec3::X * 3.;
+    settle(&mut ground, in_the_first);
+
+    ground.show_houses_on(vec![PLOT, OTHER_PLOT]);
+    settle(&mut ground, in_the_first);
+
+    assert!(!ground.is_clear(OTHER_PLOT + Vec3::X * HALF_WIDE, BODY));
+    assert!(ground.is_clear(PLOT - Vec3::X * HALF_WIDE, BODY));
+}
+
+#[test]
+fn a_house_comes_into_kept_cells_that_are_no_longer_read_ahead() {
+    let (_scratch, mut ground) = country_with_a_greenhouse("greenhouse-kept");
+    let two_cells_on = at(70., 16.);
+    settle(&mut ground, BEFORE_IT);
+    settle(&mut ground, two_cells_on);
+
+    ground.show_houses_on(vec![PLOT]);
+    settle(&mut ground, two_cells_on);
+
+    for tile in [HOME_TILE, EAST_TILE] {
+        assert_eq!(ground.held[&tile].houses, [PLOT], "{tile:?}");
+    }
+}
+
+#[test]
+fn a_new_cell_that_was_read_before_a_house_came_gets_it_too() {
+    let (_scratch, mut ground) = country_with_a_greenhouse("greenhouse-stale");
+    ground.coming = Some(ground.read_off_the_picture(HOME_TILE, &[]));
+    ground.show_houses_on(vec![PLOT]);
+    ground.change_houses(&[PLOT]);
+
+    settle(&mut ground, BEFORE_IT);
+
+    assert!(stops_a_body(&ground));
+}
+
+#[test]
+fn a_cell_that_cannot_be_read_again_does_not_keep_the_house_from_the_others() {
+    let (scratch, mut ground) = country_with_a_greenhouse("greenhouse-failed-cell");
+    settle(&mut ground, BEFORE_IT);
+    fs::write(scratch.0.join("1_0.solid"), b"other").unwrap();
+
+    ground.show_houses_on(vec![PLOT]);
+    settle(&mut ground, BEFORE_IT);
+
+    assert_eq!(ground.held[&HOME_TILE].houses, [PLOT]);
+    assert_eq!(ground.state_at(at(40., 16.)), GroundState::Held);
+}
+
+#[test]
+fn the_stone_of_a_house_is_read_only_once() {
+    let (scratch, mut ground) = country_with_a_greenhouse("greenhouse-kept-stone");
+    ground.show_houses_on(vec![PLOT]);
+    settle(&mut ground, BEFORE_IT);
+    fs::remove_file(scratch.0.join(FILE)).unwrap();
+
+    ground.show_houses_on(vec![PLOT, OTHER_PLOT]);
+    settle(&mut ground, BEFORE_IT);
+
+    assert!(!ground.is_clear(OTHER_PLOT + Vec3::X * HALF_WIDE, BODY));
+}
+
+#[test]
+fn leaving_the_walk_in_the_middle_of_a_change_frees_all_its_stone() {
+    let (_scratch, mut ground) = country_with_a_greenhouse("greenhouse-leaving");
+    settle(&mut ground, BEFORE_IT);
+    ground.show_houses_on(vec![PLOT]);
+    hold_until(&mut ground, BEFORE_IT, Vec2::ZERO, |ground| {
+        ground.staged.len() == 1
+    });
+    let all = ground.held.len() + 1 + usize::from(ground.coming.is_some());
+    let before = FREED_OFF_THE_PICTURE.get();
+
+    drop(ground);
+
+    assert_eq!(FREED_OFF_THE_PICTURE.get() - before, all);
+}
+
+#[test]
+#[ignore = "needs the installed city's cells, baked with its greenhouse"]
+fn both_real_houses_are_entered_by_their_open_side_and_have_walls() {
+    let folder = PathBuf::from(
+        std::env::var_os("AETHERFALL_WALK_CELLS").expect("AETHERFALL_WALK_CELLS names the cells"),
+    );
+    AsyncComputeTaskPool::get_or_init(TaskPool::default);
+    let mut ground = block_on(Ground::open(folder, CityPins::installed(), 0.)).unwrap();
+    let plots = [Vec3::new(-309., 1.62, -241.), Vec3::new(-251., 1.6, -241.)];
+    ground.show_houses_on(plots.to_vec());
+    for plot in plots {
+        let street = plot + Vec3::Z * 10.;
+        settle(&mut ground, street);
+        let (floor, _) = ground.floor(street, 2., 2.).unwrap();
+
+        let inside = walk(&ground, street.with_y(floor), Vec2::NEG_Y * RUN, 60);
+        let west = walk(&ground, inside, Vec2::NEG_X * RUN, 60);
+        let east = walk(&ground, inside, Vec2::X * RUN, 60);
+
+        println!("{plot}: in at {inside}, west {west}, east {east}");
+        assert!(inside.z < plot.z + 5., "{inside}");
+        assert!(
+            west.x > plot.x - 11.6 && east.x < plot.x + 11.6,
+            "{west} {east}"
+        );
+        assert!(
+            [inside, west, east]
+                .iter()
+                .all(|&at| ground.is_clear(at, BODY))
+        );
+    }
 }

@@ -276,7 +276,7 @@ impl Stone {
 /// Where stone could hide the street from a pointer whose ray is `ray`: the places on the ray under
 /// the height map, which keeps room over all stone, and those in a greenhouse, which it does not know.
 /// From the street back to the eye. None where the ray meets no street.
-fn sight_of_the_street(
+pub(super) fn sight_of_the_street(
     ray: Ray3d,
     rules: &WalkRules,
     table: &TableLayout,

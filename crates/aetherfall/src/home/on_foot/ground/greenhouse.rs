@@ -1,6 +1,8 @@
 //! The greenhouse that a player builds on a Plot: its stone joins the cells it reaches when they
 //! are read, so that a body meets one mesh there.
 
+use std::sync::{Arc, OnceLock};
+
 use bevy::prelude::*;
 use serde::Deserialize;
 
@@ -20,14 +22,19 @@ pub(super) struct GreenhouseEntry {
 /// The one model that stands on every Plot whose shelf is built.
 pub(super) struct Greenhouse {
     source: Source,
+    stone: KeptStone,
     low: Vec3,
     high: Vec3,
 }
 
+/// Its triangles once they are read, for every tile that it reaches.
+type KeptStone = Arc<OnceLock<Vec<[Vec3; 3]>>>;
+
 /// The greenhouses that a tile is read with.
 pub(super) struct Built {
-    pub(super) source: Source,
-    pub(super) plots: Vec<Vec3>,
+    source: Source,
+    stone: KeptStone,
+    plots: Vec<Vec3>,
 }
 
 impl Greenhouse {
@@ -41,6 +48,7 @@ impl Greenhouse {
         }
         Ok(Self {
             source: entry.file.source(folder, NO_CELL)?,
+            stone: KeptStone::default(),
             low,
             high,
         })
@@ -49,6 +57,7 @@ impl Greenhouse {
     pub(super) fn on(&self, plots: Vec<Vec3>) -> Built {
         Built {
             source: self.source.clone(),
+            stone: self.stone.clone(),
             plots,
         }
     }
@@ -75,7 +84,13 @@ impl Greenhouse {
 impl Built {
     /// The stone of all of them, in the world.
     pub(super) fn faces(&self, register: &str) -> Result<Vec<[Vec3; 3]>, GroundError> {
-        let house = read_faces(&self.source, register, 0.0)?;
+        let house = match self.stone.get() {
+            Some(house) => house,
+            None => {
+                let read = read_faces(&self.source, register, 0.0)?;
+                self.stone.get_or_init(|| read)
+            }
+        };
         Ok(self
             .plots
             .iter()
