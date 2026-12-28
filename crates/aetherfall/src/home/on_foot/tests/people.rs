@@ -26,6 +26,9 @@ const RATES: [u16; 3] = [20, 60, 144];
 const APART_M: f32 = 0.65;
 /// A millimetre.
 const NEARLY: f32 = 0.001;
+/// `TOUCH_M` of `gt_collision`, which keeps it to itself: what a body presses into a wall by less than
+/// this only touches it. In the units that the stone is given, here metres.
+const STONES_TOUCH: f32 = 0.002;
 const NORTH: Steering = Steering {
     forward: 1.,
     right: 0.,
@@ -721,6 +724,7 @@ fn drawn(number: u16) -> f32 {
 /// through a wall.
 #[test]
 fn in_made_up_crowds_between_walls_nobody_is_stuck_or_led_back_or_through_a_wall() {
+    let mut nearest_to_a_wall = f32::MAX;
     for scene in 0..24_u16 {
         let draw = |nth: u16| drawn(1 + scene * 17 + nth);
         let people: Vec<Somebody> = (0..1 + scene % 5)
@@ -747,8 +751,9 @@ fn in_made_up_crowds_between_walls_nobody_is_stuck_or_led_back_or_through_a_wall
             for (inwards, away) in walls {
                 let room = |feet: &Vec3| feet.xz().dot(inwards) + away;
                 let least = way.iter().map(room).fold(f32::MAX, f32::min);
+                nearest_to_a_wall = nearest_to_a_wall.min(least);
                 assert!(
-                    least > 0.3 - NEARLY,
+                    least > 0.3 - STONES_TOUCH,
                     "scene {scene}, {heading}: {least} m of 0.3 m to a wall"
                 );
             }
@@ -756,6 +761,7 @@ fn in_made_up_crowds_between_walls_nobody_is_stuck_or_led_back_or_through_a_wall
         }
         assert!(farthest > 0.6, "scene {scene}: {farthest} m in a second");
     }
+    println!("the body of 0.3 m came as near as {nearest_to_a_wall} m to a wall");
 }
 
 /// Somebody in the city's units, so far from the walker's feet.
