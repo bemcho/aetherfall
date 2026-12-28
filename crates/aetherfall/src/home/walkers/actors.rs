@@ -32,7 +32,7 @@ use super::{
     AppState, HomeGame, HomeScene, HomeSystems, WalkClock, WalkerAssets,
     clothes::{ClothesRules, FigureClothes, Outfit},
     figure_scale,
-    figures::{Figure, Kind, ResidentRules},
+    figures::{Figure, FigureRange, Kind, ResidentRules},
     life::{
         Activity, Foot, Gait, HALT_LASTS, LifeState, Role, SET_OFF_LASTS, Side, Talk, TurnClip,
         Walker,
@@ -44,7 +44,8 @@ use crate::home::{
 };
 
 /// The most people and dogs drawn as detailed residents, the nearest ones first. The city has more:
-/// from far enough away the farthest stay simple figures, and a test holds them to 40 real metres.
+/// from far enough away the farthest stay simple figures. A test holds them to 40 real metres in
+/// nine views: the opening one, four over the square and four on it.
 const MAX_RIGS: usize = 80;
 /// How far round the middle of somebody the picture is asked for them, in their own heights: far
 /// enough for their shadow, so that it does not go while its thrower is just outside.
@@ -753,12 +754,24 @@ pub(super) fn holds_some_of(picture: &Frustum, feet: Vec3, height_m: f32) -> boo
     picture.intersects_sphere(&around, false)
 }
 
-/// Walker ids are assigned consecutively for each visit. Reuse the two buffers
+/// Walker ids are small, with a gap for each area that stays empty. Reuse the two buffers
 /// and partition by distance only when there are more candidates than rigs.
 #[derive(Default)]
 struct RigSelection {
     candidates: Vec<(f32, u16)>,
     chosen: Vec<bool>,
+}
+
+/// The order in which residents become detailed, the lowest first, for somebody at this squared
+/// distance from the eye. None beyond the range of the figures.
+fn rank_for_a_rig(distance_squared: f32, has_a_rig: bool, range: &FigureRange) -> Option<f32> {
+    // A small preference for existing rigs avoids churn at the budget boundary.
+    let (range_m, preference) = if has_a_rig {
+        (range.kept_m, 0.85)
+    } else {
+        (range.new_m, 1.0)
+    };
+    (distance_squared < range_m * range_m).then_some(distance_squared * preference)
 }
 
 impl RigSelection {
@@ -801,25 +814,19 @@ fn show(
     let near = &mut *sight.near;
     for person in &residents {
         let point = person.transform.translation;
-        let active = person.actor.rig.is_some();
-        let distance = eye.translation().distance_squared(point);
-        let range_m = if active {
-            sight.rules.figure_range.kept_m
-        } else {
-            sight.rules.figure_range.new_m
-        };
+        let rank = rank_for_a_rig(
+            eye.translation().distance_squared(point),
+            person.actor.rig.is_some(),
+            &sight.rules.figure_range,
+        );
         let surface_can_be_drawn = person.walker.role == Role::Dog || sight.cloth_lost.is_none();
-        if *person.visibility != Visibility::Hidden
+        if let Some(rank) = rank
+            && *person.visibility != Visibility::Hidden
             && surface_can_be_drawn
             && !person.actor.failed
-            && distance < range_m * range_m
             && holds_some_of(&picture, point, person.walker.height_m)
         {
-            // A small preference for existing rigs avoids churn at the budget boundary.
-            near.candidates.push((
-                distance * if active { 0.85 } else { 1.0 },
-                person.walker.id.0,
-            ));
+            near.candidates.push((rank, person.walker.id.0));
         }
     }
     near.choose();
@@ -1285,16 +1292,9 @@ mod tests {
                 .map(|(walker, feet)| (walker.id.0, self.eye.distance(*feet)))
                 .collect();
             for &(id, away_m) in &in_picture {
-                let (range_m, preference) = if self.near.contains(id) {
-                    (rules.figure_range.kept_m, 0.85)
-                } else {
-                    (rules.figure_range.new_m, 1.0)
-                };
-                if away_m < range_m {
-                    self.near
-                        .candidates
-                        .push((away_m * away_m * preference, id));
-                }
+                let has_a_rig = self.near.contains(id);
+                let rank = rank_for_a_rig(away_m * away_m, has_a_rig, &rules.figure_range);
+                self.near.candidates.extend(rank.map(|rank| (rank, id)));
             }
             self.near.choose();
             let simple = in_picture.iter().filter(|(id, _)| !self.near.contains(*id));

@@ -124,6 +124,8 @@ SQUARE = Area(
         ((-32, 111), (47, 111)),
     ),
 )
+# Another number of people in one area gives everybody in the areas after it another number, and so
+# other trips: then the stays of all of them are to be counted again (`home::` tests).
 AREAS = (
     SQUARE,
     Area("the north-west field", 30, (-445, -330, -190, -181)),
@@ -257,7 +259,10 @@ def accessor(document: dict, data: bytes, index: int) -> np.ndarray:
 
 def crowns_in(gardens: Path, layout: dict) -> dict[str, Crown | None]:
     models = gardens / "species" / "detail"
-    return {name: Crown.read(models / f"{name}.glb") for name in layout["species"]}
+    crowns = {name: Crown.read(models / f"{name}.glb") for name in layout["species"]}
+    for name in (name for name, crown in crowns.items() if crown is None):
+        print(f"find_city_ways: no model of {name}: it counts with its whole width", file=sys.stderr)
+    return crowns
 
 
 def trees_among(rows: list[dict[str, str]], species: dict) -> list[dict]:
@@ -876,7 +881,8 @@ HEADER = """\
 // and the log names it. The first area is the great stair's, and its people are numbered first:
 // what follows it moves none of them.
 //
-// Made from these files, by SHA-256. A test compares the installed city's with them.
+// Made from these files, by SHA-256. A test compares the installed city's ground and gardens with
+// them, not its furniture.
 """
 
 

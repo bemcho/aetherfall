@@ -2418,6 +2418,13 @@ impl StreetLife {
         self.areas.iter().flat_map(|area| &area.residents)
     }
 
+    /// The numbers after the last walker's, for those who do not walk the streets. How many walkers
+    /// there are does not say: an area that stays empty leaves a gap in their numbers.
+    pub fn free_ids(&self) -> impl Iterator<Item = WalkerId> + use<> {
+        let first = self.walkers().last().map_or(0, |last| last.id.0 + 1);
+        (first..).map(WalkerId)
+    }
+
     pub fn headcount(&self) -> Headcount {
         let people = self.areas.iter().map(AreaLife::people).sum();
         let parties = self.areas.iter().flat_map(|area| &area.parties);

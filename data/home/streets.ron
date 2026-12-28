@@ -10,7 +10,8 @@
 // and the log names it. The first area is the great stair's, and its people are numbered first:
 // what follows it moves none of them.
 //
-// Made from these files, by SHA-256. A test compares the installed city's with them.
+// Made from these files, by SHA-256. A test compares the installed city's ground and gardens with
+// them, not its furniture.
 // heights.bin a8aae30a7ffe93e0dc62ffb1762c27553bb768e36e95e90908c02319d52db2d4
 // garden-layout.json 968b94383ae3fa86286c39040ae8c8a4f4bac50b20cce4caf362b3de48c83efd
 // placements.csv 481af01fdbf8c49a909be8eab833b38b6fd8f3242daa449b3006c4027086fee6

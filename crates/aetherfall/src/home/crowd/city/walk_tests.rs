@@ -848,6 +848,15 @@ fn whether_an_area_lives_or_fails_the_others_are_the_same_to_the_bit() {
     }
 }
 
+/// Fails if the free numbers start at the number of walkers: the empty area's are missing there.
+#[test]
+fn nobody_gets_a_number_twice_after_an_area_that_stays_empty() {
+    let life = flat_life(&meadows_with_a_middle("((300, 50), (300, 111))"));
+    let taken: BTreeSet<_> = life.walkers().map(|walker| walker.id).collect();
+    assert_eq!(names_of(&life).len(), 2);
+    assert!(life.free_ids().take(40).all(|id| !taken.contains(&id)));
+}
+
 #[test]
 fn an_area_with_as_many_groups_as_places_for_them_stays_empty() {
     let mut table = flat_table();
@@ -863,8 +872,12 @@ fn an_area_with_as_many_groups_as_places_for_them_stays_empty() {
     let berth = ResidentRules::shipped().berth;
     let mut areas = proven_areas(&table, &berth, &meadow(2)).expect("a carried meadow");
     let streets = areas.remove(0).streets.expect("a carried meadow");
-    let waits = streets.stops.iter().filter_map(|stop| stop.berth);
-    let places = waits.filter(|berth| berth.size == BerthSize::Party).count();
+    // A party may also go to a bench, but none of those places counts for a group.
+    let [waits, _] = places_of(&streets);
+    let places = waits
+        .iter()
+        .filter(|berth| berth.size == BerthSize::Party)
+        .count();
     let refusal = NoStopLeft::ForAnyGroupToGoTo {
         groups: places,
         places,

@@ -244,8 +244,11 @@ class TreeTests(unittest.TestCase):
             models = Path(folder) / "species" / "detail"
             models.mkdir(parents=True)
             (models / "oak.glb").write_bytes(glb(TREE_CORNERS, TREE_FACES))
-            crowns = ways.crowns_in(Path(folder), {"species": {"oak": TREE, "elm": TREE}})
+            with redirect_stderr(StringIO()) as said:
+                crowns = ways.crowns_in(Path(folder), {"species": {"oak": TREE, "elm": TREE}})
         self.assertEqual(crowns, {"oak": ways.Crown(3.0, 0.5), "elm": None})
+        self.assertIn("no model of elm", said.getvalue())
+        self.assertNotIn("oak", said.getvalue())
 
     def test_a_tree_among_the_furniture_is_a_plant_of_its_species(self):
         row = dict(id="01-O-1", piece="O", east="4", south="5", elevation="2")
