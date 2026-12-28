@@ -39,15 +39,20 @@ const READ_RINGS: i32 = 1;
 const KEPT_RINGS: u32 = 2;
 /// A neighbour is ahead if it lies within 60 degrees of the heading.
 const AHEAD_COS: f32 = 0.5;
-/// `SolidMesh::step` looks a little past the capsule: its slide's cast and its tread probes.
+/// `SolidMesh::step` looks a little past the capsule: its slide's cast and its tread probes. A step
+/// down beside a leaning wall may push the body aside by more, up to what it comes down.
 const BEYOND_THE_BODY: f32 = 0.1;
+/// Shorter pieces would make one picture's way endless work.
+const SHORTEST_PIECE: f32 = 0.1;
+/// Up to here a corner on the common grid is exact in 32 bits.
+const FARTHEST_CORNER: f32 = 65_536.0;
 /// A SHA-256 as the index writes it.
 const SUM_DIGITS: usize = 64;
 
 #[cfg(test)]
 thread_local! {
-    /// The meshes this thread has handed to the pool: a test cannot see where a mesh is freed.
-    static HANDED_TO_THE_POOL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How often this thread called `free_off_the_picture`: a test cannot see where memory is freed.
+    static FREED_OFF_THE_PICTURE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// A cell's number east and south.
@@ -100,6 +105,7 @@ struct Coming {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CellState {
     Held,
+    /// Read as soon as the walker is near it.
     Coming,
     Failed,
     NotInCity,
@@ -191,7 +197,7 @@ impl Ground {
         let longest = self.border_units - body.radius_m - BEYOND_THE_BODY;
         let pieces = (along.length() / longest).ceil();
         // Also false where the number of pieces is not finite or a `u32` cannot count it.
-        if !(longest > 0.0 && pieces < u32::MAX as f32) {
+        if !(longest >= SHORTEST_PIECE && pieces < u32::MAX as f32) {
             result.blocked = true;
             return result;
         }
@@ -223,10 +229,13 @@ impl Ground {
         self.mesh_under(stepped.feet).map(|_| stepped)
     }
 
-    /// Whether the body fits here. Nobody fits where the ground is not held.
+    /// Whether the body fits here. Nobody fits where the ground is not held, nor a body that
+    /// reaches past what the cell knows.
     pub(super) fn is_clear(&self, feet: Vec3, body: BodySize) -> bool {
-        self.mesh_under(feet)
-            .is_some_and(|mesh| mesh.is_clear(feet, body))
+        body.radius_m <= self.border_units
+            && self
+                .mesh_under(feet)
+                .is_some_and(|mesh| mesh.is_clear(feet, body))
     }
 
     /// As `SolidMesh::floor`, in the cell under `at`.
@@ -337,22 +346,18 @@ impl Ground {
 }
 
 impl Drop for Ground {
-    /// Leaving the walk. A read that has finished is taken first, for it holds a mesh too; one
-    /// under way is dropped with `coming`, which cancels it.
+    /// Leaving the walk. Dropping a read cancels it, or frees the mesh it has finished.
     fn drop(&mut self) {
-        self.take_the_finished_read();
-        mem::take(&mut self.held)
-            .into_values()
-            .for_each(free_off_the_picture);
+        free_off_the_picture((mem::take(&mut self.held), self.coming.take()));
     }
 }
 
 /// A big mesh takes long to free.
-fn free_off_the_picture(mesh: SolidMesh) {
+fn free_off_the_picture(meshes: impl Send + 'static) {
     #[cfg(test)]
-    HANDED_TO_THE_POOL.set(HANDED_TO_THE_POOL.get() + 1);
+    FREED_OFF_THE_PICTURE.set(FREED_OFF_THE_PICTURE.get() + 1);
     AsyncComputeTaskPool::get()
-        .spawn(async move { drop(mesh) })
+        .spawn(async move { drop(meshes) })
         .detach();
 }
 
@@ -479,6 +484,57 @@ impl Fields<'_> {
     }
 }
 
+/// What a cell's header says of the corners and triangles behind it.
+struct Header {
+    corners: usize,
+    triangles: usize,
+    low: Vec3,
+    step: Vec3,
+}
+
+impl Header {
+    /// Refuses the file of another city or place, and one that is not on the common grid.
+    fn read(fields: &mut Fields, register: &str, cell: Cell) -> Result<Self, GroundError> {
+        if fields.bytes::<8>()? != *FORMAT.as_bytes() {
+            return Err(GroundError::UnknownFormat);
+        }
+        let city: String = fields
+            .bytes::<32>()?
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        if city != register {
+            return Err(GroundError::WrongCity);
+        }
+        let place = Cell {
+            east: fields.whole()?,
+            south: fields.whole()?,
+        };
+        if place != cell {
+            return Err(GroundError::WrongPlace);
+        }
+        let header = Self {
+            corners: fields.count()?,
+            triangles: fields.count()?,
+            low: fields.vector()?,
+            step: fields.vector()?,
+        };
+        if !(header.low.is_finite() && header.step.is_finite()) {
+            return Err(GroundError::DamagedCell);
+        }
+        if !header.is_on_the_common_grid() {
+            return Err(GroundError::OffTheGrid);
+        }
+        Ok(header)
+    }
+
+    fn is_on_the_common_grid(&self) -> bool {
+        self.step == Vec3::splat(GRID_STEP)
+            && (self.low / GRID_STEP).fract() == Vec3::ZERO
+            && self.low.abs().max_element() <= FARTHEST_CORNER
+    }
+}
+
 /// The triangles of the file of `cell`, raised by `root`.
 fn decode(
     bytes: &[u8],
@@ -487,32 +543,12 @@ fn decode(
     root: f32,
 ) -> Result<Vec<[Vec3; 3]>, GroundError> {
     let mut fields = Fields(bytes);
-    if fields.bytes::<8>()? != *FORMAT.as_bytes() {
-        return Err(GroundError::UnknownFormat);
-    }
-    let city: String = fields
-        .bytes::<32>()?
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    if city != register {
-        return Err(GroundError::WrongCity);
-    }
-    let place = Cell {
-        east: fields.whole()?,
-        south: fields.whole()?,
-    };
-    if place != cell {
-        return Err(GroundError::WrongPlace);
-    }
-    let (corners, triangles) = (fields.count()?, fields.count()?);
-    let (low, step) = (fields.vector()?, fields.vector()?);
-    if !(low.is_finite() && step.is_finite()) {
-        return Err(GroundError::DamagedCell);
-    }
-    if !is_on_the_common_grid(low, step) {
-        return Err(GroundError::OffTheGrid);
-    }
+    let Header {
+        corners,
+        triangles,
+        low,
+        step,
+    } = Header::read(&mut fields, register, cell)?;
     let (grid, numbers) = corners
         .checked_mul(CORNER_BYTES)
         .and_then(|length| fields.0.split_at_checked(length))
@@ -538,10 +574,6 @@ fn decode(
         faces.push(face(triangle, width, &corners)?);
     }
     Ok(faces)
-}
-
-fn is_on_the_common_grid(low: Vec3, step: Vec3) -> bool {
-    step == Vec3::splat(GRID_STEP) && (low / GRID_STEP).fract() == Vec3::ZERO
 }
 
 fn face(numbers: &[u8], width: usize, corners: &[Vec3]) -> Result<[Vec3; 3], GroundError> {

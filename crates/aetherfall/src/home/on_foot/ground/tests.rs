@@ -552,6 +552,8 @@ fn a_body_too_wide_for_the_border_and_ways_that_cannot_be_walked_stay() {
 
     for stepped in [
         ground.step(feet, Vec2::X, wide(BORDER), LIMITS),
+        // In `f32` a hair is left of the border here: millions of pieces.
+        ground.step(feet, Vec2::X, wide(BORDER - 0.1), LIMITS),
         ground.step(feet, Vec2::X, wide(BORDER + 1.), LIMITS),
         // More pieces than a `u32` counts.
         ground.step(feet, Vec2::X * 1e10, BODY, LIMITS),
@@ -562,6 +564,8 @@ fn a_body_too_wide_for_the_border_and_ways_that_cannot_be_walked_stay() {
     }
     let nowhere = ground.step(Vec3::NAN, Vec2::X, BODY, LIMITS);
     assert!(nowhere.blocked, "{nowhere:?}");
+    let free = feet + Vec3::Y * 20.;
+    assert!(ground.is_clear(free, wide(BORDER)) && !ground.is_clear(free, wide(BORDER + 1.)));
 }
 
 #[test]
@@ -581,6 +585,7 @@ fn only_held_ground_is_floor_and_room() {
     assert!(ground.is_clear(feet, BODY));
     assert_eq!(ground.state_at(feet), CellState::Held);
     assert_eq!(ground.state_at(at(400., 16.)), CellState::NotInCity);
+    assert_eq!(ground.state_at(at(f32::NAN, 16.)), CellState::NotInCity);
 }
 
 #[test]
@@ -623,8 +628,10 @@ fn a_walk_to_and_fro_over_a_border_reads_no_cell_twice() {
     let columns: BTreeSet<i32> = ground.held.keys().map(|cell| cell.east).collect();
     assert_eq!(columns, BTreeSet::from([0, 1, 2]));
 
+    let (held, before) = (ground.held.len(), FREED_OFF_THE_PICTURE.get());
     settle(&mut ground, at(400., 16.));
     assert!(ground.held.is_empty());
+    assert_eq!(FREED_OFF_THE_PICTURE.get() - before, held);
 }
 
 #[test]
@@ -762,35 +769,14 @@ fn a_failed_cell_is_read_again_only_by_a_ground_opened_anew() {
 }
 
 #[test]
-fn leaving_the_walk_gives_every_held_mesh_to_the_task_pool() {
+fn leaving_the_walk_frees_its_cells_off_the_picture() {
     let (_scratch, mut ground) = city_of("leaving", &open_country());
     settle(&mut ground, at(28., 16.));
-    assert_eq!(ground.held.len(), 9);
-    let before = HANDED_TO_THE_POOL.get();
+    let before = FREED_OFF_THE_PICTURE.get();
 
     drop(ground);
 
-    assert_eq!(HANDED_TO_THE_POOL.get() - before, 9);
-}
-
-#[test]
-fn leaving_the_walk_also_gives_away_the_mesh_of_a_read_that_has_finished() {
-    let (_scratch, mut ground) = city_of("leaving-finished", &open_country());
-    ground.hold_around(at(16., 16.), Vec2::ZERO);
-    let began = Instant::now();
-    while !ground
-        .coming
-        .as_ref()
-        .is_some_and(|coming| coming.read.is_finished())
-    {
-        assert!(began.elapsed() < WAIT, "the read does not finish");
-        std::thread::yield_now();
-    }
-    let before = HANDED_TO_THE_POOL.get();
-
-    drop(ground);
-
-    assert_eq!(HANDED_TO_THE_POOL.get() - before, 1);
+    assert_eq!(FREED_OFF_THE_PICTURE.get() - before, 1);
 }
 
 #[test]
@@ -869,7 +855,11 @@ fn an_index_with_impossible_numbers_is_refused() {
     let no_size = refused_index("no-size", |index| index["cell_units"] = json!(-32));
     let endless = refused_index("endless", |index| index["cell_units"] = json!(1e39));
 
-    for refused in [twice, no_border, no_size, endless] {
+    let grid_in_words = refused_index("grid-in-words", |index| {
+        index["steps_per_unit"] = json!("fine");
+    });
+
+    for refused in [twice, no_border, no_size, endless, grid_in_words] {
         assert!(
             matches!(refused, Some(GroundError::DamagedIndex)),
             "{refused:?}"
@@ -1017,6 +1007,14 @@ fn a_cell_whose_low_is_off_the_grid_on_any_axis_is_refused() {
 }
 
 #[test]
+fn a_cell_too_far_out_for_exact_corners_is_refused() {
+    let refused = refused_content("far-low", |bytes| {
+        put(bytes, 56, 1_048_576_f32.to_le_bytes());
+    });
+    assert!(matches!(refused, GroundError::OffTheGrid), "{refused:?}");
+}
+
+#[test]
 fn an_index_may_not_ask_for_an_endless_file() {
     let (_scratch, ground) = city_of("endless-file", &ground_tiles(2., 28., 2.));
     let mut source = ground.cells[&HOME].clone();
@@ -1028,7 +1026,7 @@ fn an_index_may_not_ask_for_an_endless_file() {
 }
 
 #[test]
-#[ignore = "needs the baked cells of r14"]
+#[ignore = "needs the installed city's cells, baked on the common grid"]
 fn every_baked_cell_is_read_and_the_square_has_floor() {
     let folder = PathBuf::from(
         std::env::var_os("AETHERFALL_WALK_CELLS").expect("AETHERFALL_WALK_CELLS names the cells"),
