@@ -5,6 +5,34 @@
 
 use super::heading;
 use crate::home::crowd::{Point, Route, between, distance};
+use std::ops::RangeInclusive;
+
+/// The cosine of 150°. Round a sharper corner the two places a companion looks from and to pass so
+/// close by each other that the way between them would whirl round.
+const ABOUT_TURN_COS: f32 = -0.866;
+
+/// A first or last leg shorter than this share of the swing is a shuffle on the spot: nobody turns
+/// about for it, and the swing reaches past it.
+const SHUFFLE_SHARE: f32 = 0.25;
+
+/// How far `to` lies to the left of `from`, the shorter way round: counterclockwise seen from above.
+pub(super) fn left_angle([east, south]: Point, [to_east, to_south]: Point) -> f32 {
+    let left = south * to_east - east * to_south;
+    let ahead = east * to_east + south * to_south;
+    left.atan2(ahead)
+}
+
+/// `facing` turned by `angle` radians to its left.
+pub(super) fn turned([east, south]: Point, angle: f32) -> Point {
+    let (sin, cos) = angle.sin_cos();
+    [east * cos + south * sin, south * cos - east * sin]
+}
+
+/// `place` moved by the step from `from` to `to`, that step turned by `angle` radians to its left.
+fn walked_on(place: Point, from: Point, to: Point, angle: f32) -> Point {
+    let step = turned([to[0] - from[0], to[1] - from[1]], angle);
+    [place[0] + step[0], place[1] + step[1]]
+}
 
 #[derive(Clone, Copy, Debug)]
 struct Knot {
@@ -156,7 +184,8 @@ impl Track {
     }
 
     /// The way from `swing_m` behind `walked_m` to `swing_m` ahead of it, both on this way: it
-    /// swings round a corner as the companion passes it.
+    /// swings round a corner as the companion passes it. About-turns it swings round evenly over the
+    /// same stretch, whatever other corners lie close by.
     pub fn swung_heading_at(&self, walked_m: f32, swing_m: f32) -> Point {
         let ends_m =
             [walked_m - swing_m, walked_m + swing_m].map(|end_m| end_m.clamp(0.0, self.length_m()));
@@ -165,7 +194,60 @@ impl Track {
             // Its own heading, free of what rounding adds to two places on it.
             return self.legs[behind];
         }
-        let [from, to] = ends_m.map(|end_m| self.place_at(end_m));
-        heading(from, to).unwrap_or_else(|| self.heading_at(walked_m))
+        let ends = ends_m.map(|end_m| self.place_at(end_m));
+        let corners = behind + 1..=ahead;
+        let turns_about = corners
+            .clone()
+            .any(|corner| self.about_turn_at(corner, swing_m).is_some());
+        let swung = if turns_about {
+            self.swung_round_about_turns(corners, ends, walked_m, swing_m)
+        } else {
+            let [from, to] = ends;
+            heading(from, to)
+        };
+        swung.unwrap_or_else(|| self.heading_at(walked_m))
+    }
+
+    /// How far to its left the way turns at the knot `corner`, if it turns about there.
+    fn about_turn_at(&self, corner: usize, swing_m: f32) -> Option<f32> {
+        let is_shuffle = |leg: usize| {
+            let is_at_an_end = leg == 0 || leg + 1 == self.legs.len();
+            let leg_m = self.knots[leg + 1].walked_m - self.knots[leg].walked_m;
+            is_at_an_end && leg_m < swing_m * SHUFFLE_SHARE
+        };
+        if [corner - 1, corner].into_iter().any(is_shuffle) {
+            return None;
+        }
+        let [before, after] = [corner - 1, corner].map(|leg| self.legs[leg]);
+        let ahead = before[0] * after[0] + before[1] * after[1];
+        (ahead < ABOUT_TURN_COS).then(|| left_angle(before, after))
+    }
+
+    /// The way from one place to the other as if each about-turn at a corner between them were
+    /// folded open, so that it does not bring the two close to each other. The about-turns are
+    /// added again by how much of the swing about `walked_m` lies past them.
+    fn swung_round_about_turns(
+        &self,
+        corners: RangeInclusive<usize>,
+        [from, to]: [Point; 2],
+        walked_m: f32,
+        swing_m: f32,
+    ) -> Option<Point> {
+        let mut unfolded = [0.0, 0.0];
+        let mut reached = from;
+        let mut folded = 0.0;
+        let mut swung = 0.0;
+        for corner in corners {
+            let knot = self.knots[corner];
+            unfolded = walked_on(unfolded, reached, knot.at, -folded);
+            reached = knot.at;
+            if let Some(angle) = self.about_turn_at(corner, swing_m) {
+                let over_m = [knot.walked_m - swing_m, knot.walked_m + swing_m];
+                folded += angle;
+                swung += angle * share_between(over_m, walked_m);
+            }
+        }
+        unfolded = walked_on(unfolded, reached, to, -folded);
+        heading([0.0, 0.0], unfolded).map(|ahead| turned(ahead, swung))
     }
 }

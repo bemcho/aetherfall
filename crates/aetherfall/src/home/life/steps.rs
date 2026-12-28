@@ -7,7 +7,7 @@ use std::f32::consts::{FRAC_PI_2, PI};
 use super::{
     Activity, Pose,
     row::{HALT_COVERS, RowWalk, SET_OFF_COVERS, halt_way, set_off_way, share_at},
-    track::{Track, share_between},
+    track::{Track, left_angle, share_between, turned},
 };
 use crate::home::crowd::Point;
 
@@ -117,11 +117,7 @@ pub(super) struct Turn {
 
 impl Turn {
     pub fn between(from: Point, to: Point) -> Self {
-        let [east, south] = from;
-        let [to_east, to_south] = to;
-        let left = south * to_east - east * to_south;
-        let ahead = east * to_east + south * to_south;
-        let angle = left.atan2(ahead);
+        let angle = left_angle(from, to);
         Self {
             from,
             to,
@@ -166,12 +162,6 @@ impl Turn {
         };
         (turned(self.from, self.angle * smooth(done)), Some(turning))
     }
-}
-
-/// `facing` turned by `angle` radians to its left.
-fn turned([east, south]: Point, angle: f32) -> Point {
-    let (sin, cos) = angle.sin_cos();
-    [east * cos + south * sin, south * cos - east * sin]
 }
 
 fn smooth(share: f32) -> f32 {
