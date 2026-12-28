@@ -120,6 +120,46 @@ fn unused_far_meshes_in_a_shared_file_are_released_without_rereading_it() {
 }
 
 #[test]
+fn an_auto_layout_sends_only_the_selected_far_meshes_to_the_renderer() {
+    use bevy::{
+        asset::{AssetPath, RenderAssetUsages},
+        gltf::GltfAssetLabel,
+    };
+
+    let scratch = Scratch::new("gardens-far-upload");
+    let folder = release_with_far_shapes(&scratch, &far_model(3));
+    let (mut app, source) = city_with_gardens(&folder, Source::default());
+    app.world_mut().resource_mut::<GardenState>().profile = StartupGraphics::Compact;
+    let path = AssetPath::from(fixtures::FAR_FILE).with_source(GARDENS_SOURCE);
+    let unused = GltfAssetLabel::Primitive {
+        mesh: 2,
+        primitive: 0,
+    }
+    .from_asset(path);
+    let mut observed = false;
+    run_until(&mut app, "the Auto fit", |app| {
+        let server = app.world().resource::<AssetServer>();
+        let meshes = app.world().resource::<Assets<Mesh>>();
+        if let Some(handle) = server.get_handle::<Mesh>(unused.clone())
+            && let Some(mesh) = meshes.get(&handle)
+        {
+            observed = true;
+            assert_eq!(mesh.asset_usage, RenderAssetUsages::MAIN_WORLD);
+        }
+        count::<Fitted>(app) > 0
+    });
+    assert!(observed, "the file included an unused primitive");
+    let meshes = app.world().resource::<Assets<Mesh>>();
+    let far = app.world().resource::<FarGreen>();
+    assert_eq!(far.meshes().count(), 2);
+    for handle in far.meshes() {
+        let usage = meshes.get(handle).expect("a retained far mesh").asset_usage;
+        assert!(usage.contains(RenderAssetUsages::RENDER_WORLD));
+    }
+    assert_eq!(source.times_read(fixtures::FAR_FILE), 1);
+}
+
+#[test]
 fn low_lets_go_of_the_far_shapes_and_high_brings_them_back() {
     let scratch = Scratch::new("gardens-far-low-and-back");
     let (mut app, source) = city_with_far_shapes(&scratch, Source::default());
