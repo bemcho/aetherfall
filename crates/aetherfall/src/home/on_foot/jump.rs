@@ -1,7 +1,7 @@
 //! A jump: how it leaves the ground and goes through the air, and how the figure shows it.
 
 use bevy::prelude::*;
-use gt_collision::{Flown, RollDirection, Support};
+use gt_collision::{Flown, RollDirection, StepLimits, Support};
 use serde::Deserialize;
 
 use super::{
@@ -116,14 +116,22 @@ impl Jump {
         seconds: f32,
     ) -> Option<Flown> {
         let level = way / seconds;
-        let flown = solid.step_in_air(
-            feet,
-            Vec3::new(level.x, rules.scale.metres(self.rises_m_s), level.y),
-            rules.scale.metres(rules.jump.gravity_m_s2()),
-            seconds,
-            rules.body(),
-            rules.limits(),
-        )?;
+        let velocity = Vec3::new(level.x, rules.scale.metres(self.rises_m_s), level.y);
+        let gravity = rules.scale.metres(rules.jump.gravity_m_s2());
+        let (body, limits) = (rules.body(), rules.limits());
+        let sweep = |limits| solid.step_in_air(feet, velocity, gravity, seconds, body, limits);
+        let mut flown = sweep(limits)?;
+        // The ball that bridges cracks can find floor just beyond a step down. If the walk
+        // cannot stand on the lip, sweep the same time again with closer support. One radius
+        // still reaches the floor under a round foot on the steepest walkable slope (45°).
+        if matches!(flown.support, Support::Floor { .. })
+            && solid.step(flown.feet, Vec2::ZERO, body, limits).blocked
+        {
+            flown = sweep(StepLimits {
+                down_m: limits.down_m.min(body.radius_m),
+                ..limits
+            })?;
+        }
         self.rises_m_s = rules.scale.real(flown.velocity.y);
         // A leaning wall can also turn a fall into sideways speed. Let the sweep resolve that
         // contact, then steer afresh instead of carrying the deflection past the wall or roof.
