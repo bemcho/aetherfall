@@ -40,13 +40,13 @@ fn without_visits_the_timetable_is_the_same_to_the_bit_as_without_benches() {
     let (mut with, residents) = life_in(&table);
     assert_eq!(residents.benches.visits_pm, 0, "the figures have no clips");
     let benches = |life: &StreetLife| {
-        let stops = life.town.streets.stops.iter();
+        let stops = life.first().town.streets.stops.iter();
         stops.filter(|stop| stop.is_before_a_bench()).count()
     };
     assert!(benches(&with) > 0);
     let mut streets = tests_steps::ways_of(&table, &residents);
     streets.stops.retain(|stop| !stop.is_before_a_bench());
-    let mut without = StreetLife::on(&table, streets, &residents).unwrap();
+    let mut without = StreetLife::on(&table, vec![Area::whole(streets)], &residents).unwrap();
     for half_second in 0..=1_200_u16 {
         let clock_s = f32::from(half_second) * 0.5;
         with.advance(clock_s);
@@ -134,7 +134,7 @@ fn first_to_sit(life: &mut StreetLife) -> usize {
             let sat_s = clock_s - party.trip.departs_s - party.trip.closed_s;
             party.trip.activity == Activity::Sit && sat_s > SIT_DOWN_S
         };
-        if let Some(index) = life.parties.iter().position(sits) {
+        if let Some(index) = life.first().parties.iter().position(sits) {
             return index;
         }
     }
@@ -149,7 +149,7 @@ fn who_finds_no_free_way_sits_on_by_whole_pieces_then_gets_up_and_stands() {
     let (mut life, residents) = life_with_many_visits(&table);
     let most_pieces = residents.benches.most_pieces;
     let index = first_to_sit(&mut life);
-    let trip = &mut life.parties[index].trip;
+    let trip = &mut life.first_mut().parties[index].trip;
     let pieces = |trip: &Trip| (trip.ends_s - trip.closed_s - SIT_DOWN_S) / PIECE_S;
 
     while trip.activity == Activity::Sit {
@@ -184,9 +184,9 @@ fn who_finds_no_free_way_sits_on_by_whole_pieces_then_gets_up_and_stands() {
     assert!(matches!(gait_at(up_s + 0.1), Gait::Stands { .. }));
 
     // They are on their feet as they go, however long they still wait.
-    let number = life.parties[index].trip.number;
+    let number = life.first().parties[index].trip.number;
     let mut clock_s = up_s;
-    while life.parties[index].trip.number == number {
+    while life.first().parties[index].trip.number == number {
         clock_s += PICTURE_S;
         assert!(clock_s < up_s + 600.0, "they never left");
         life.advance(clock_s);

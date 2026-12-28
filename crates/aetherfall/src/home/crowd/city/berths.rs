@@ -9,13 +9,15 @@
 //! is left beside the lanes, such as a landing of the great stair.
 //!
 //! The benches stand where they are, so the places before them are taken before all of these, and
-//! every berth keeps out of them and of the ways in to them.
+//! every berth keeps out of them and of the ways in to them. Whatever else stands beside the ways
+//! has its place before anybody, and nobody waits there or comes past it.
 
 use std::{fmt, iter, ops::RangeInclusive};
 
 use super::{
     super::{
-        Berth, BerthRoom, BerthSize, Block, Point, Stop, StopKind, Streets, distance, off_path_m,
+        Berth, BerthRoom, BerthSize, Block, Circle, Point, Stop, StopKind, Streets, distance,
+        off_path_m,
     },
     Cell,
     benches::{Bench, Benches},
@@ -198,6 +200,14 @@ struct Spot {
 }
 
 impl Spot {
+    /// The place of a thing. It has no way in.
+    fn of_a_thing(thing: &Circle) -> Self {
+        Self {
+            way_in: [thing.at; 2],
+            reach_m: thing.radius_m,
+        }
+    }
+
     fn at(&self) -> Point {
         self.way_in[1]
     }
@@ -383,7 +393,7 @@ pub(super) fn places(
         north_west_m,
         streets,
         room,
-        spots: Vec::new(),
+        spots: streets.in_the_way.iter().map(Spot::of_a_thing).collect(),
         stops: Vec::new(),
     };
     let mut bench_stops = Vec::new();
