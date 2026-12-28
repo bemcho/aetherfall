@@ -6,7 +6,7 @@
 // Only the continuous choruses and nightjar bouts need more than the cut's own fade.
 // A shared solo group allows only one of its members to sing at a time.
 (
-    water_release: "release-2c4e6706-r15/city",
+    water_release: "release-2c4e6706-r16/city",
     singers: [
         (name: "blackbird", clips: [("blackbird",3)],
          reach_m: 60, volume_db: 0, perch: Plants(["cypress","roof-cypress"],0.8),

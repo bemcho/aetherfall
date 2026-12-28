@@ -11,11 +11,17 @@ City preview shows the city with a Home overview and the Science Bench.
 
 ## Install and play
 
-On macOS and Linux, one command gets the game and its city, builds it and offers to start it:
+On macOS and Linux, one command gets the public game and its own published city,
+builds it and offers to start it:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/bemcho/aetherfall/main/install.sh | sh
 ```
+
+The source that this page belongs to is newer. This checkout needs the unpublished
+city-r16 archive. Before you run `sh install.sh` in its folder, join the
+[city's three pieces](#the-city-files) and put `aetherfall-city-r16.zip` into your
+Downloads folder. Without the city the script stops before the build.
 
 On Debian and Ubuntu, if the terminal says that `curl` is not found, run
 `sudo apt-get install curl` first.
@@ -26,8 +32,8 @@ command-line tools opens. Run the command again when that window is done.
 If you already have the source, run `sh install.sh` in its folder.
 
 The script says what is missing and asks before it installs any tool. The city is
-a 4.9 GB download and 7.6 GB unpacked. Keep about 18 GB free for the city, as the
-download is also joined and unpacked, and several GB more for the first build,
+a 5.4 GB archive and 8.4 GB unpacked. Keep about 20 GB free for the city, as its
+pieces are also joined and unpacked, and several GB more for the first build,
 which takes long. At the end it asks, one by one, whether to delete downloaded
 city archives, other city versions and build leftovers. Enter means no. Saves and
 settings are never touched.
@@ -51,7 +57,9 @@ deletes. `--into FOLDER` says where to put the game, for example
 2. Install Rust from <https://rustup.rs>. The version in
    [rust-toolchain.toml](rust-toolchain.toml) is fetched by the first build.
    Then close the terminal and open a new one, so that it finds `cargo`.
-3. Get the source: `git clone https://github.com/bemcho/aetherfall.git`, then `cd aetherfall`.
+3. Open a terminal in this checkout. If you got the public version with
+   `git clone https://github.com/bemcho/aetherfall.git`, follow the README in that
+   folder from here on.
 4. Put [the city files](#the-city-files) in place.
 5. Start the game: `cargo run --release -p aetherfall`.
 
@@ -66,13 +74,14 @@ arguments after `--` with any of these commands.
 ### The city files
 
 The models of the city and its gardens are not in this repository. They come as
-one archive in three pieces. Download `aetherfall-city-r14.zip.1`,
-`aetherfall-city-r14.zip.2` and `aetherfall-city-r14.zip.3` from the
-[city-r14 release](https://github.com/bemcho/aetherfall/releases/tag/city-r14)
-and join them in your Downloads folder. On macOS and Linux:
-`cat aetherfall-city-r14.zip.1 aetherfall-city-r14.zip.2 aetherfall-city-r14.zip.3 > aetherfall-city-r14.zip`.
+one archive in three pieces, the release city-r16. It is not published yet: the game
+can be installed only with pieces that you already have. Put
+`aetherfall-city-r16.zip.1`, `aetherfall-city-r16.zip.2` and
+`aetherfall-city-r16.zip.3` into your Downloads folder and join them there, in this
+order. On macOS and Linux:
+`cat aetherfall-city-r16.zip.1 aetherfall-city-r16.zip.2 aetherfall-city-r16.zip.3 > aetherfall-city-r16.zip`.
 On Windows, in the Command Prompt:
-`copy /b aetherfall-city-r14.zip.1+aetherfall-city-r14.zip.2+aetherfall-city-r14.zip.3 aetherfall-city-r14.zip`.
+`copy /b aetherfall-city-r16.zip.1+aetherfall-city-r16.zip.2+aetherfall-city-r16.zip.3 aetherfall-city-r16.zip`.
 With the joined archive in your Downloads folder, run `sh tools/install_city.sh` (Windows:
 `powershell -ExecutionPolicy Bypass -File tools\install_city.ps1`). If it is
 somewhere else, add its path. The script checks every file and refuses a city
@@ -80,7 +89,7 @@ that belongs to another version of the game.
 
 To install without the script, unpack the archive into the data folder below and
 keep the name of its single folder, so that you end up with
-`aetherfall/release-2c4e6706-r14/city` and `aetherfall/release-2c4e6706-r14/gardens`.
+`aetherfall/release-2c4e6706-r16/city` and `aetherfall/release-2c4e6706-r16/gardens`.
 
 | System | Data folder |
 |---|---|
@@ -110,7 +119,7 @@ The current version has not been tried on a Mac yet.
 2. Delete the data folder (table above). It holds the city, your settings and your
    saves. **This deletes them.** On macOS an earlier version used
    `~/.local/share/aetherfall`: delete that folder too, if you have it.
-3. Delete `aetherfall-city-r14.zip` and its three pieces from Downloads, if you put
+3. Delete `aetherfall-city-r16.zip` and its three pieces from Downloads, if you put
    them there.
 4. Only if nothing else uses Rust: `rustup self uninstall`. If Rust stays, remove
    the version the game used with `rustup toolchain uninstall 1.100.0`, unless
@@ -187,13 +196,16 @@ the screen edge and middle drag pan; the wheel zooms. Escape opens Pause.
 | Left click on the tree-wall board | Open or close the tree wall. |
 | Drag a tree-wall card | Drop it on a Bench hall on the Table, or on a hall target at the bottom of the panel, to assign it. |
 | Right click on a tree-wall card | Assign it to the one selected Bench. |
-| G, or **Walk** beside the date | Walk on foot on the square by the Weigh House: click clear paving to start, right click to cancel. W, A, S and D walk, Shift held runs, Space jumps, C or Left Alt held crouches, Left Ctrl held crawls, 2, 3, Q and E roll ahead, back, left and right (hold for a long roll), the mouse turns, G leaves. The keys of the jump, the crouch (C), the crawl and the rolls are yours to change in Settings, Controls, On foot. |
+| G, or **Walk** beside the date | Walk on foot through the city: click any clear street to start, right click to cancel. W, A, S and D walk, Shift held runs, Space jumps, C or Left Alt held crouches, Left Ctrl held crawls, 2, 3, Q and E roll ahead, back, left and right (hold for a long roll), the mouse turns, G leaves. The keys of the jump, the crouch (C), the crawl and the rolls are yours to change in Settings, Controls, On foot. |
 
-Walking is a trial, not a finished feature. It needs a walking file,
-`walk/square.solid`: the game looks beside the `city` folder that it uses, then in
-the [data folder](#the-city-files). The city download of this version does not
-hold it yet. Without it the game says so and stays as it is. Starts with
-`--bot`, `--paused-start`, `--home-replay` or a battle flag have no walk.
+Walking needs the city's `walk` folder, which this version's city archive holds beside
+`city`: `walk/cells` is the ground of the whole city, `walk/square.solid` only the square
+by the Weigh House. The game takes the cells, and the square where they are missing or
+belong to another city. It looks for each of the two in this order: the place that
+`AETHERFALL_WALK_CELLS` (a folder) or `AETHERFALL_WALK_SOLID` (a file) names, then
+beside the `city` folder that it uses, then in `walk` in the
+[data folder](#the-city-files). With neither the game says so and stays as it is.
+Starts with `--bot`, `--paused-start`, `--home-replay` or a battle flag have no walk.
 
 Live Home saves to `home/save.ron` in the [data folder](#the-city-files), with the
 player's save slots in `home/save-slots` beside it, or to `--home-save FILE`, at
