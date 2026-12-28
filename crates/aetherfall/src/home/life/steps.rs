@@ -6,6 +6,7 @@ use std::f32::consts::{FRAC_PI_2, PI};
 
 use super::{
     Activity, Pose,
+    bench::{BenchPlace, GET_UP_S, TURN_ROUND_S, TurnRound},
     row::{HALT_COVERS, RowWalk, SET_OFF_COVERS, halt_way, set_off_way, share_at},
     track::{Track, left_angle, share_between, turned},
 };
@@ -70,8 +71,38 @@ pub enum Gait {
         first: Foot,
         done: f32,
     },
+    /// Turning its back to a bench by `angle` radians, as in `Turns`, and stepping back to the seat.
+    TurnsToSit {
+        angle: f32,
+        done: f32,
+    },
+    SitsDown {
+        done: f32,
+    },
+    /// Seated: how much of a piece of the visit has passed.
+    Sits {
+        done: f32,
+    },
+    /// From a bench.
+    GetsUp {
+        done: f32,
+    },
     /// Its stride follows the way it covers: dogs, players, a hall's crew.
     Follows,
+}
+
+impl Gait {
+    /// The same for somebody who stays on their feet where others sit.
+    pub fn without_a_seat(self) -> Self {
+        match self {
+            Self::TurnsToSit { angle, done } => Self::Turns { angle, done },
+            Self::SitsDown { .. } | Self::Sits { .. } | Self::GetsUp { .. } => Self::Stands {
+                for_s: 0.0,
+                left_s: 0.0,
+            },
+            other => other,
+        }
+    }
 }
 
 /// How far round a turn clip turns.
@@ -164,7 +195,7 @@ impl Turn {
     }
 }
 
-fn smooth(share: f32) -> f32 {
+pub(super) fn smooth(share: f32) -> f32 {
     share * share * (3.0 - 2.0 * share)
 }
 
@@ -284,6 +315,24 @@ impl Walk {
     }
 }
 
+/// How somebody turns once at its place.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Arriving {
+    /// To its companions.
+    Turns(Turn),
+    /// Its back to the bench it will sit on.
+    TurnsToSit(TurnRound),
+}
+
+impl Arriving {
+    pub fn lasts_s(&self) -> f32 {
+        match self {
+            Self::Turns(turn) => turn.lasts_s(),
+            Self::TurnsToSit(_) => TURN_ROUND_S,
+        }
+    }
+}
+
 /// One companion's trip: its own way, its walks on it between the party's waits, and the turns at
 /// both ends.
 #[derive(Debug)]
@@ -294,8 +343,10 @@ pub(super) struct Itinerary {
     /// How far ahead and behind it looks as it walks, so that it swings round a corner.
     swing_m: f32,
     pub walks: Vec<Walk>,
+    /// How long it takes to get up from a bench before it leaves, else 0.
+    gets_up_s: f32,
     pub leaving: Turn,
-    pub arriving: Turn,
+    pub arriving: Arriving,
 }
 
 impl Itinerary {
@@ -318,12 +369,32 @@ impl Itinerary {
             (Turn::none(first_way), Turn::none(last_way))
         };
         Self {
+            gets_up_s: 0.0,
             leaving,
-            arriving,
+            arriving: Arriving::Turns(arriving),
             track,
             stepper,
             swing_m,
             walks: Vec::new(),
+        }
+    }
+
+    /// The same trip for somebody who gets up from a bench first.
+    pub fn leaving_a_bench(self) -> Self {
+        Self {
+            gets_up_s: GET_UP_S,
+            ..self
+        }
+    }
+
+    /// The same trip for somebody who will sit on a bench, at `place`.
+    pub fn reaching_a_bench(self, place: BenchPlace) -> Self {
+        let came = self
+            .track
+            .swung_heading_at(self.track.length_m(), self.swing_m);
+        Self {
+            arriving: Arriving::TurnsToSit(TurnRound::after(came, place)),
+            ..self
         }
     }
 
@@ -348,10 +419,10 @@ impl Itinerary {
         self.walks.push(Walk::of(&self.track, row, self.stepper));
     }
 
-    /// How long it turns before the walk that it takes next: only its first begins with a turn.
+    /// How long it gets up and turns before the walk that it takes next: only its first begins so.
     pub fn turns_first_s(&self) -> f32 {
         if self.walks.is_empty() {
-            self.leaving.lasts_s()
+            self.gets_up_s + self.leaving.lasts_s()
         } else {
             0.0
         }
@@ -408,9 +479,15 @@ impl Itinerary {
         let leaves_s = self.leaves_s();
         let turns_from_s = leaves_s - self.leaving.lasts_s();
         let (facing, turning) = self.leaving.at(turns_from_s, at_s);
-        let stands = Gait::Stands {
-            for_s: at_s,
-            left_s: turns_from_s - at_s,
+        let on_its_feet = if at_s < self.gets_up_s {
+            Gait::GetsUp {
+                done: (at_s / self.gets_up_s).max(0.0),
+            }
+        } else {
+            Gait::Stands {
+                for_s: at_s - self.gets_up_s,
+                left_s: turns_from_s - at_s,
+            }
         };
         Pose {
             at: self.track.place_at(0.0),
@@ -419,7 +496,7 @@ impl Itinerary {
             speed_m_s: 0.0,
             starts_s: 0.0,
             ends_s: leaves_s,
-            gait: turning.unwrap_or(stands),
+            gait: turning.unwrap_or(on_its_feet),
         }
     }
 
@@ -456,13 +533,19 @@ impl Itinerary {
     /// On its seat, until the last of its party has turned to the others.
     fn arrived(&self, at_s: f32, closed_s: f32) -> Pose {
         let seated_s = self.seated_s();
-        let (facing, turning) = self.arriving.at(seated_s, at_s);
+        let (at, facing, turning) = match &self.arriving {
+            Arriving::Turns(turn) => {
+                let (facing, turning) = turn.at(seated_s, at_s);
+                (self.track.next_seat(), facing, turning)
+            }
+            Arriving::TurnsToSit(turn) => turn.at(at_s - seated_s),
+        };
         let stands = Gait::Stands {
             for_s: at_s - seated_s - self.arriving.lasts_s(),
             left_s: closed_s - at_s,
         };
         Pose {
-            at: self.track.next_seat(),
+            at,
             facing,
             activity: Activity::Wait,
             speed_m_s: 0.0,

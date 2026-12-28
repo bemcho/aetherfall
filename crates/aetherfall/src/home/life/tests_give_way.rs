@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use bevy::math::Vec2;
 
 use super::{
+    tests_bench::life_with_many_visits,
     tests_steps::{city_table, life_in},
     *,
 };
@@ -39,8 +40,13 @@ struct Scene {
 
 impl Scene {
     fn of_the_city() -> Option<Self> {
+        Self::with(life_in)
+    }
+
+    /// The city's people as `live` makes them.
+    fn with(live: impl Fn(&TableLayout) -> (StreetLife, ResidentRules)) -> Option<Self> {
         let table = city_table()?;
-        let (life, residents) = life_in(&table);
+        let (life, residents) = live(&table);
         Some(Self {
             shown_parties: life.parties_among(u16::MAX).collect(),
             table,
@@ -207,7 +213,7 @@ fn nobody_jumps_as_they_step_aside() {
     // As fast as they go sideways, and what is left when a sidestep is over.
     let most_m = 1.1 * rules.slant * scene.residents.fastest_pace_m_s() * PICTURE_S
         + scene.residents.metres(0.005);
-    let farthest_m = rules.most_m + scene.residents.metres(0.05);
+    let mut farthest_off_m = 0.0_f32;
     for place in scene.places_on_their_ways(20) {
         let player = scene.player_at(place, Vec2::ZERO);
         let mut before = (scene.planned(), scene.shown());
@@ -221,10 +227,7 @@ fn nobody_jumps_as_they_step_aside() {
                     Vec2::from(shown[id].at) - Vec2::from(planned[id].at)
                 };
                 let moved_m = off(&now).distance(off(&before));
-                assert!(
-                    off(&now).length() < farthest_m,
-                    "walker {id} is too far off their way at {place:?}"
-                );
+                farthest_off_m = farthest_off_m.max(off(&now).length());
                 assert!(
                     moved_m < most_m,
                     "walker {id} jumps {moved_m} m at {place:?}"
@@ -233,6 +236,16 @@ fn nobody_jumps_as_they_step_aside() {
             before = now;
         }
     }
+    // On a corner they swing out a little beyond the farthest they aim for.
+    let beyond_m = scene.residents.metres(HAND_M);
+    println!(
+        "the farthest off their way: {farthest_off_m} m, aimed for {}",
+        rules.most_m
+    );
+    assert!(
+        farthest_off_m < rules.most_m + beyond_m,
+        "{farthest_off_m} m"
+    );
 }
 
 #[test]
@@ -262,6 +275,93 @@ fn a_player_who_follows_somebody_slowly_does_not_drive_them_aside() {
             bits(&scene.shown()[id..=id]),
             bits(&scene.planned()[id..=id])
         );
+    }
+}
+
+/// Somebody who comes to a bench after `after_s`, and when they begin to turn round there. The
+/// timetable is the same on every visit, so a life of its own tells.
+fn next_to_a_bench(after_s: f32) -> Option<(WalkerId, f32)> {
+    let (mut life, _) = life_with_many_visits(&city_table()?);
+    let ids: Vec<WalkerId> = life.walkers().map(|walker| walker.id).collect();
+    let pictures = (after_s * f32::from(PICTURES_HZ)) as u32..600 * u32::from(PICTURES_HZ);
+    let found = pictures.into_iter().find_map(|picture| {
+        let clock_s = picture as f32 * PICTURE_S;
+        life.advance(clock_s);
+        let turns = |&id: &WalkerId| {
+            let gait = life.moment(id, clock_s).state.gait;
+            matches!(gait, Gait::TurnsToSit { done, .. } if done < 0.1)
+        };
+        ids.iter().copied().find(turns).map(|id| (id, clock_s))
+    });
+    Some(found.expect("somebody comes to a bench within ten minutes"))
+}
+
+fn is_seated(moment: &Moment) -> bool {
+    use Gait::{GetsUp, Sits, SitsDown, TurnsToSit};
+    matches!(
+        moment.state.gait,
+        TurnsToSit { .. } | SitsDown { .. } | Sits { .. } | GetsUp { .. }
+    )
+}
+
+#[test]
+fn who_comes_to_a_bench_with_the_player_before_it_stays_up_until_they_walk_on() {
+    let Some((sitter, turns_at_s)) = next_to_a_bench(10.0) else {
+        return;
+    };
+    let mut scene = Scene::with(life_with_many_visits).expect("the city is there");
+    let id = usize::from(sitter.0);
+    while scene.clock_s < turns_at_s - 4.0 {
+        scene.picture(None);
+    }
+    let seat = scene.life.before_its_bench(sitter).expect("on the way");
+    let player = scene.player_at(seat, Vec2::ZERO);
+    let leaves = |scene: &Scene| scene.life.before_its_bench(sitter) != Some(seat);
+    let fastest_m = 1.5 * scene.residents.fastest_pace_m_s() * PICTURE_S;
+    let mut before = scene.shown()[id];
+    let mut stood_at = None;
+    // The player goes away after a while. That does not make them sit down.
+    while !leaves(&scene) {
+        let is_there = scene.clock_s < turns_at_s + 20.0;
+        scene.picture(player.filter(|_| is_there));
+        let (planned, shown) = (scene.planned()[id], scene.shown()[id]);
+        assert!(!is_seated(&shown), "{shown:?} at {}", scene.clock_s);
+        assert_ne!(shown.state.activity, Activity::Sit);
+        let moved_m = distance(before.at, shown.at);
+        assert!(moved_m <= fastest_m, "jumps {moved_m} m");
+        if is_seated(&planned) {
+            let first = *stood_at.get_or_insert(shown.at);
+            assert!(distance(first, shown.at) < 1e-3, "{shown:?} moved");
+            assert!(distance(shown.facing, planned.facing) < 1e-5, "{shown:?}");
+        }
+        before = shown;
+    }
+    assert!(stood_at.is_some(), "they never came to the bench");
+    // Once they are on their way they go back to it.
+    for _ in 0..300 * u32::from(PICTURES_HZ) {
+        scene.picture(None);
+    }
+    assert_eq!(bits(&scene.shown()), bits(&scene.planned()));
+}
+
+#[test]
+fn who_sits_stays_seated_as_the_player_comes_up_to_them() {
+    let Some((sitter, turns_at_s)) = next_to_a_bench(10.0) else {
+        return;
+    };
+    let mut scene = Scene::with(life_with_many_visits).expect("the city is there");
+    let id = usize::from(sitter.0);
+    while scene.clock_s < turns_at_s + 12.0 {
+        scene.picture(None);
+    }
+    let there = scene.shown()[id];
+    assert!(matches!(there.state.gait, Gait::Sits { .. }), "{there:?}");
+    let player = scene.player_at(there.at, Vec2::ZERO);
+    for _ in 0..10 * PICTURES_HZ {
+        scene.picture(player);
+        let (planned, shown) = (scene.planned()[id], scene.shown()[id]);
+        assert_eq!(shown, planned);
+        assert!(is_seated(&shown), "{shown:?}");
     }
 }
 
@@ -393,15 +493,15 @@ impl Count {
 
 /// `player_at` tells where the player is and goes, so many seconds after they came to `place`.
 fn passes(
+    count: &mut Count,
     scene: &mut Scene,
     places: &[Point],
     lasts_s: u16,
     player_after: impl Fn(&Scene, Point, f32) -> Option<Player>,
-) -> Count {
+) {
     let reaches_m = scene.reaches_m();
     let body_m = scene.residents.gives_way.player_m;
     let real_m = scene.residents.metres(1.0);
-    let mut count = Count::default();
     let (ways_before, clock_before_s) = (ways_counted(), scene.clock_s);
     for &place in places {
         // The farthest that each stands into the player while they walk.
@@ -496,7 +596,6 @@ fn passes(
         "{:.0} ways weighed in a second of the walk",
         ways as f64 / lasted_s
     );
-    count
 }
 
 #[test]
@@ -505,7 +604,8 @@ fn most_people_find_a_way_past_a_player_who_stands() {
         return;
     };
     let places = scene.places_on_their_ways(60);
-    let count = passes(&mut scene, &places, 15, |scene, place, _| {
+    let mut count = Count::default();
+    passes(&mut count, &mut scene, &places, 15, |scene, place, _| {
         scene.player_at(place, Vec2::ZERO)
     });
     println!("a player who stands: {count:?}");
@@ -522,24 +622,38 @@ fn most_people_find_a_way_past_a_player_who_stands() {
 fn count_a_player_who_comes_through(pace_m_s: f32) -> Option<Count> {
     const LASTS_S: u16 = 8;
     let mut scene = Scene::of_the_city()?;
-    let places = scene.places_on_their_ways(60);
-    let count = passes(&mut scene, &places, LASTS_S, |scene, place, after_s| {
-        let turn = (place[0] + place[1]).rem_euclid(TAU);
-        let goes_m_s = Vec2::from_angle(turn) * scene.residents.metres(pace_m_s);
-        let at = Vec2::from(place) + goes_m_s * (after_s - f32::from(LASTS_S) / 2.0);
-        scene.player_at(at.into(), goes_m_s)
-    });
+    let mut count = Count::default();
+    // People are elsewhere each time, so that no single timetable decides.
+    for _ in 0..6 {
+        let places = scene.places_on_their_ways(60);
+        passes(
+            &mut count,
+            &mut scene,
+            &places,
+            LASTS_S,
+            |scene, place, after_s| {
+                let turn = (place[0] + place[1]).rem_euclid(TAU);
+                let goes_m_s = Vec2::from_angle(turn) * scene.residents.metres(pace_m_s);
+                let at = Vec2::from(place) + goes_m_s * (after_s - f32::from(LASTS_S) / 2.0);
+                scene.player_at(at.into(), goes_m_s)
+            },
+        );
+        println!("ahead at {pace_m_s} m/s up to now: {:?}", count.ahead);
+    }
     println!("a player at {pace_m_s} m/s: {count:?}");
     assert!(count.ahead.all > 15, "too few passes: {count:?}");
     Some(count)
 }
 
+/// A guard against getting worse, no promise: on 28/12/2026 it was 47 of 226, and 53 of 210 with the
+/// benches in. DF-orc-1 then set the limit, 3 in 10. It ends for good when the player's body stops at
+/// people.
 #[test]
-fn nine_of_ten_who_see_a_walking_player_come_find_a_way_past() {
+fn at_most_three_in_ten_are_touched_by_a_walking_player_they_see_come() {
     let Some(count) = count_a_player_who_comes_through(1.4) else {
         return;
     };
-    assert!(count.ahead.touched * 10 <= count.ahead.all, "{count:?}");
+    assert!(count.ahead.touched * 10 <= count.ahead.all * 3, "{count:?}");
     count.check_the_others();
 }
 

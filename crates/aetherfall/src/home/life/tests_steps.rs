@@ -375,9 +375,17 @@ pub(super) fn city_table() -> Option<TableLayout> {
 /// The residents as shipped in the city of `table`.
 pub(super) fn life_in(table: &TableLayout) -> (StreetLife, ResidentRules) {
     let residents = ResidentRules::shipped();
-    let streets = walking_ways(table, &residents.berth).unwrap_or_else(|error| panic!("{error}"));
-    let life = StreetLife::on(table, streets, &residents).unwrap_or_else(|error| panic!("{error}"));
-    (life, residents)
+    (life_of(table, &residents), residents)
+}
+
+/// `residents` in the city of `table`.
+pub(super) fn life_of(table: &TableLayout, residents: &ResidentRules) -> StreetLife {
+    StreetLife::on(table, ways_of(table, residents), residents)
+        .unwrap_or_else(|error| panic!("{error}"))
+}
+
+pub(super) fn ways_of(table: &TableLayout, residents: &ResidentRules) -> Streets {
+    walking_ways(table, &residents.berth).unwrap_or_else(|error| panic!("{error}"))
 }
 
 fn city_life() -> Option<(StreetLife, ResidentRules)> {
@@ -477,7 +485,7 @@ fn a_lengthened_stay_is_stood_anew_and_greets_no_more() {
     let party = &mut parties[0];
     party.trip.activity = Activity::Greet;
     let ended_s = party.trip.ends_s;
-    party.trip.stay_on(2.0);
+    party.trip.stay_on(2.0, town.benches.most_pieces);
     let pose = party.band.pose(town, &party.trip, 0, ended_s + 0.5);
     assert_eq!(pose.activity, Activity::Stand);
     let Gait::Stands { for_s, left_s } = pose.gait else {

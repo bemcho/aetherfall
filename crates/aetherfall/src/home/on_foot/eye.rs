@@ -4,7 +4,7 @@ use bevy::{ecs::system::SystemParam, prelude::*};
 use gt_camera::OrbitCamera;
 use gt_settings::ReduceMotion;
 
-use super::{OnFoot, Square, gate, rooms::House, walker::PeopleScale};
+use super::{OnFoot, gate, rooms::House, stone::Stone, walker::PeopleScale};
 use crate::home::{cover_map::CoverMap, driver::HomeLook};
 
 const JOIN_M: f32 = 5.;
@@ -257,7 +257,7 @@ impl Eye {
 /// What the eye may not go through, and what it goes over.
 #[derive(SystemParam)]
 pub(super) struct Surroundings<'w> {
-    square: Res<'w, Square>,
+    stone: Res<'w, Stone>,
     house: Res<'w, House>,
     look: Res<'w, HomeLook>,
     cover: Res<'w, CoverMap>,
@@ -265,7 +265,7 @@ pub(super) struct Surroundings<'w> {
 
 impl Surroundings<'_> {
     fn way(&self, from: Vec3, to: Vec3, radius: f32) -> f32 {
-        let before_the_walls = self.square.mesh.ball_way(from, to, radius);
+        let before_the_walls = self.stone.ball_way(from, to, radius);
         let root = Vec3::Y * self.look.table.root_height_m();
         let before_the_leaves = gate::way_before_the_leaves(from - root, to - root, radius);
         before_the_walls.min(1_f32.lerp(before_the_leaves, self.house.holds_an_eye()))
@@ -290,11 +290,11 @@ pub(super) fn place(
     let wanted_m = walk.rules.eye_height_m(walk.walker.posture);
     let height_m = walk.eye.follow_height(wanted_m, seconds, reduced);
     let pivot = walk.walker.feet + Vec3::Y * scale.metres(height_m);
-    let square = &around.square;
-    let has_the_house_behind = square.leads_indoors(pivot, walk.eye.wheels_place(pivot, scale));
+    let stone = &around.stone;
+    let has_the_house_behind = stone.leads_indoors(pivot, walk.eye.wheels_place(pivot, scale));
     walk.eye
-        .follow_out(square.is_indoors(walk.walker.feet), has_the_house_behind);
-    let room_m = square.reach_m(walk.walker.feet);
+        .follow_out(stone.is_indoors(walk.walker.feet), has_the_house_behind);
+    let room_m = stone.reach_m(walk.walker.feet);
     let behind_somebody_who_left = walk.eye.follows_out.then_some(COMPANION_M);
     walk.eye
         .settle_into(room_m.or(behind_somebody_who_left), seconds, reduced);
@@ -304,7 +304,7 @@ pub(super) fn place(
         scale,
         |from, to, radius| around.way(from, to, radius),
         |at| {
-            if square.bounds.contains(at.xz()) || may_be_indoors && square.is_indoors(at) {
+            if stone.knows(at) || may_be_indoors && stone.is_indoors(at) {
                 None
             } else {
                 around.cover.standing()?.height_m(at)

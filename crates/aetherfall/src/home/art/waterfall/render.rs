@@ -12,7 +12,8 @@
 //!   ([`sight_of`]). A view that can show none of a box records no pass that paints there, and the
 //!   light grid is filled while it can show either. Nothing of the fall is kept from frame to
 //!   frame, so the first frame that can show a part draws it whole. Each paint keeps to the
-//!   rectangle of its box.
+//!   rectangle of its box. From an eye in the house that can show nothing of the outside
+//!   ([`LookOut`]) both boxes are out of view.
 
 use std::iter;
 
@@ -68,6 +69,8 @@ use bevy::{
     },
     shader::{Shader, ShaderDefVal},
 };
+
+use crate::home::look_out::{LookOut, unjittered_clip_from_root, unjittered_clip_from_world};
 
 use super::{
     super::{
@@ -260,11 +263,6 @@ impl FallUniform {
             forward: view.world_from_view.forward().extend(0.0),
         }
     }
-}
-
-/// The view's camera without TAA's jitter.
-fn unjittered_clip_from_world(view: &ExtractedView) -> Mat4 {
-    view.clip_from_view * view.world_from_view.to_matrix().inverse()
 }
 
 /// Which pixel of its block a texel marches: another one each `gathered` frame of TAA, so that the
@@ -935,10 +933,18 @@ impl FallViewItem<'_, '_> {
         eye.distance(LIP) < DROPS_WITHIN_M
     }
 
-    fn sight(&self) -> FallSight {
-        let clip_from_root =
-            unjittered_clip_from_world(self.view) * Mat4::from_translation(self.fall.root);
-        sight_of(clip_from_root, self.view.viewport.zw())
+    fn sight(&self, look_out: LookOut) -> FallSight {
+        let clip_from_root = unjittered_clip_from_root(self.view, self.fall.root);
+        sight_looking_out(look_out, clip_from_root, self.view.viewport.zw())
+    }
+}
+
+/// What a view sees of the fall, which is all outside: nothing where it can see none of that.
+fn sight_looking_out(look_out: LookOut, clip_from_root: Mat4, picture: UVec2) -> FallSight {
+    if look_out.shows_the_outside(clip_from_root, picture) {
+        sight_of(clip_from_root, picture)
+    } else {
+        FallSight::NOTHING
     }
 }
 
@@ -1112,7 +1118,12 @@ impl FallResources<'_> {
 
 /// Fills the light grid for itself and for the march, and wets the stone before the weather covers
 /// it.
-fn soak_the_stone(view: ViewQuery<FallView>, resources: FallResources, mut ctx: RenderContext) {
+fn soak_the_stone(
+    view: ViewQuery<FallView>,
+    resources: FallResources,
+    look_out: Res<LookOut>,
+    mut ctx: RenderContext,
+) {
     let view = view.into_inner();
     let Some(frame) = resources.frame(&view) else {
         return;
@@ -1121,7 +1132,7 @@ fn soak_the_stone(view: ViewQuery<FallView>, resources: FallResources, mut ctx: 
     else {
         return;
     };
-    let sight = view.sight();
+    let sight = view.sight(*look_out);
     if !sight.reads_the_light_grid() {
         return;
     }
@@ -1140,6 +1151,7 @@ fn soak_the_stone(view: ViewQuery<FallView>, resources: FallResources, mut ctx: 
 fn draw_the_fall(
     view: ViewQuery<FallView>,
     resources: FallResources,
+    look_out: Res<LookOut>,
     mut in_frame: ResMut<FallInFrame>,
     mut ctx: RenderContext,
 ) {
@@ -1147,7 +1159,7 @@ fn draw_the_fall(
     let Some(frame) = resources.frame(&view) else {
         return;
     };
-    in_frame.0 = show_the_fall(view.sight().water, |within| {
+    in_frame.0 = show_the_fall(view.sight(*look_out).water, |within| {
         paint_the_fall(&mut ctx, &view, &frame, within);
     });
 }
@@ -1319,7 +1331,11 @@ fn hold_the_depth(ctx: &mut RenderContext, prepass: &ViewPrepassTextures, frame:
 
 #[cfg(test)]
 mod tests {
-    use bevy::{platform::collections::HashSet, shader::ShaderCacheError};
+    use bevy::{
+        camera::CameraProjection, platform::collections::HashSet, shader::ShaderCacheError,
+    };
+
+    use crate::home::look_out::RootBox;
 
     use super::{
         super::{FallMaps, FallStage},
@@ -1351,6 +1367,24 @@ mod tests {
             .filter_map(|line| line.split_once(':').map(|(name, _)| name))
             .collect();
         assert_eq!(fields, FallUniform::FIELDS);
+    }
+
+    /// Fails if [`sight_looking_out`] does not ask where the eye can look out. What the fall's two
+    /// passes hand to it is not held.
+    #[test]
+    fn an_eye_closed_in_away_from_its_opening_sees_nothing_of_the_fall() {
+        let picture = UVec2::new(2560, 1440);
+        let camera = Transform::from_xyz(222.0, 60.0, 150.0).looking_at(LIP, Vec3::Y);
+        let clip_from_root =
+            PerspectiveProjection::default().get_clip_from_view() * camera.to_matrix().inverse();
+        // Behind the eye, which looks south at the lip.
+        let opening = RootBox {
+            low: Vec3::new(221.0, 59.0, 49.0),
+            high: Vec3::new(223.0, 61.0, 51.0),
+        };
+        let sight = |look_out| sight_looking_out(look_out, clip_from_root, picture);
+        assert_ne!(sight(LookOut::Everywhere).water, Sight::OutOfView);
+        assert_eq!(sight(LookOut::OnlyThrough(opening)), FallSight::NOTHING);
     }
 
     #[test]

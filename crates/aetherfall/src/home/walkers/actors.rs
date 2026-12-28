@@ -391,6 +391,11 @@ pub(super) fn pose(
             over_rest(clip, at_s, eased(for_s, left_s))
         }
         Gait::Turns { angle, done } => turning(angle, done),
+        Gait::TurnsToSit { angle, done } => turning(angle, done),
+        // The figures have no clips for a bench yet, so nobody goes to one: `visits_pm` is 0.
+        Gait::SitsDown { .. } | Gait::Sits { .. } | Gait::GetsUp { .. } => {
+            over_rest(Clip::Idle, 0.0, 0.0)
+        }
         Gait::SetsOff { first, done } => {
             let clip = match first {
                 Foot::Left => Clip::SetOffLeft,

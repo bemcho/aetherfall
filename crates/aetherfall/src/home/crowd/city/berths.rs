@@ -7,14 +7,19 @@
 //!
 //! The berths for parties are found first. Smaller ones for somebody who walks alone then fill what
 //! is left beside the lanes, such as a landing of the great stair.
+//!
+//! The benches stand where they are, so the places before them are taken before all of these, and
+//! every berth keeps out of them and of the ways in to them.
 
-use std::iter;
+use std::{fmt, iter, ops::RangeInclusive};
 
 use super::{
     super::{
         Berth, BerthRoom, BerthSize, Block, Point, Stop, StopKind, Streets, distance, off_path_m,
     },
-    Cell, envelope, supported,
+    Cell,
+    benches::{Bench, Benches},
+    envelope, supported,
 };
 use crate::home::ground::StreetGrid;
 
@@ -107,6 +112,18 @@ impl LaneFrom {
         self.length_m - streets.half_width_m * 2.0 - PAST_THE_CORNER_M
     }
 
+    /// The place `at` before a bench whose people turn off the lane as near to it as `turns_m`
+    /// from its end lets them.
+    fn before_a_bench(&self, at: Point, turns_m: RangeInclusive<f32>) -> Option<Berth> {
+        let along_m = [0, 1]
+            .map(|axis| (at[axis] - self.from[axis]) * self.ahead[axis])
+            .iter()
+            .sum::<f32>();
+        let [nearest_m, farthest_m] = [*turns_m.start(), *turns_m.end()];
+        (nearest_m <= farthest_m)
+            .then(|| self.berth(at, along_m.clamp(nearest_m, farthest_m), BerthSize::Party))
+    }
+
     /// A berth of `size` at `at` whose party turns off the lane `along_m` from its end.
     fn berth(&self, at: Point, along_m: f32, size: BerthSize) -> Berth {
         Berth {
@@ -132,39 +149,99 @@ impl LaneFrom {
     }
 }
 
+/// The nearest to a corner that a party may turn off a lane.
+fn nearest_turn_m(streets: &Streets) -> f32 {
+    streets.half_width_m * 2.0 + PAST_THE_CORNER_M
+}
+
+/// The end of the lane numbered `index` that its places are reached from: not its dead end, where
+/// it has one.
+fn end_reached_from(streets: &Streets, index: usize, dead_ends: &[DeadEnd]) -> usize {
+    let [first, second] = streets.lanes[index].ends;
+    if is_dead(first, dead_ends) {
+        second
+    } else {
+        first
+    }
+}
+
+fn is_dead(node: usize, dead_ends: &[DeadEnd]) -> bool {
+    dead_ends.iter().any(|end| end.node == node)
+}
+
 /// The berths of `size` to try beside every lane, away from both its ends, each with the node it is
-/// reached from: not the lane's dead end, where it has one.
+/// reached from.
 fn along_the_lanes<'a>(
     streets: &'a Streets,
     room: &'a BerthRoom,
     dead_ends: &'a [DeadEnd],
     size: BerthSize,
 ) -> impl Iterator<Item = (usize, Berth)> + 'a {
-    streets
-        .lanes
-        .iter()
-        .enumerate()
-        .flat_map(move |(index, lane)| {
-            let [first, second] = lane.ends;
-            let is_dead = dead_ends.iter().any(|end| end.node == first);
-            let from = if is_dead { second } else { first };
-            let lane = LaneFrom::of(streets, index, from);
-            let nearest_m = streets.half_width_m * 2.0 + PAST_THE_CORNER_M;
-            let farthest_m = lane.farthest_turn_m(streets) + ROUNDING_M;
-            (0_u16..)
-                .map(move |step| nearest_m + f32::from(step) * STEP_ALONG_M)
-                .take_while(move |&along_m| along_m <= farthest_m)
-                .flat_map(move |along_m| lane.beside(streets, room, along_m, size))
-                .map(move |berth| (from, berth))
-        })
+    (0..streets.lanes.len()).flat_map(move |index| {
+        let from = end_reached_from(streets, index, dead_ends);
+        let lane = LaneFrom::of(streets, index, from);
+        let nearest_m = nearest_turn_m(streets);
+        let farthest_m = lane.farthest_turn_m(streets) + ROUNDING_M;
+        (0_u16..)
+            .map(move |step| nearest_m + f32::from(step) * STEP_ALONG_M)
+            .take_while(move |&along_m| along_m <= farthest_m)
+            .flat_map(move |along_m| lane.beside(streets, room, along_m, size))
+            .map(move |berth| (from, berth))
+    })
 }
 
-/// The stops of the berths taken so far.
+/// A place that is taken, and the way into it.
+#[derive(Clone, Copy)]
+struct Spot {
+    way_in: [Point; 2],
+    reach_m: f32,
+}
+
+impl Spot {
+    fn at(&self) -> Point {
+        self.way_in[1]
+    }
+
+    /// Whether those in either place keep `between_m` from those in the other, and out of the way
+    /// in to it.
+    fn is_clear_of(&self, other: &Self, between_m: f32) -> bool {
+        let reaches_m = self.reach_m + other.reach_m;
+        distance(self.at(), other.at()) >= reaches_m + between_m
+            && off_path_m(&other.way_in, self.at()) >= reaches_m - ROUNDING_M
+            && off_path_m(&self.way_in, other.at()) >= reaches_m - ROUNDING_M
+    }
+}
+
+/// Why nobody goes to a bench.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BenchRefusal {
+    /// No lane has room to turn off to it.
+    NoWayIn,
+    /// The place before it lies in a lane or too near a bench already taken, or its way in does.
+    InTheWay,
+    /// The ground before it or on its way in has a hole.
+    NoGround,
+    NotLevel,
+}
+
+impl fmt::Display for BenchRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NoWayIn => "no lane has room to turn off to it",
+            Self::InTheWay => "its place or the way in is in the way of others",
+            Self::NoGround => "the ground before it or on the way in has a hole",
+            Self::NotLevel => "the ground before it is not level",
+        })
+    }
+}
+
+/// The stops of the benches and berths taken so far.
 struct Taken<'a> {
     grid: &'a StreetGrid,
     north_west_m: Cell,
     streets: &'a Streets,
     room: &'a BerthRoom,
+    spots: Vec<Spot>,
     stops: Vec<Stop>,
 }
 
@@ -173,92 +250,150 @@ fn way_in(berth: Berth) -> [Point; 2] {
     [berth.turn, berth.at]
 }
 
+fn stop(node: usize, kind: StopKind, berth: Berth) -> Stop {
+    Stop {
+        node,
+        kind,
+        berth: Some(berth),
+    }
+}
+
 impl Taken<'_> {
     /// Takes `berth`, reached from `node`, unless it has no room beside those taken.
     fn take(&mut self, (node, berth): (usize, Berth)) {
-        if self.is_apart(berth)
-            && self.is_off_the_lanes(berth)
-            && self.is_off_the_ways_in(berth)
-            && self.carries(berth)
-            && is_level(self.grid, self.streets, berth, self.room)
-        {
-            self.stops.push(Stop {
-                node,
-                kind: StopKind::StreetEnd,
-                berth: Some(berth),
-            });
+        let spot = Spot {
+            way_in: way_in(berth),
+            reach_m: self.room.reach_of_m(berth.size),
+        };
+        if self.is_free(&spot) && self.carries(berth) && self.is_level_within(berth, spot.reach_m) {
+            self.spots.push(spot);
+            self.stops.push(stop(node, StopKind::StreetEnd, berth));
         }
     }
 
-    fn berths(&self) -> impl Iterator<Item = Berth> + '_ {
-        self.stops.iter().filter_map(|stop| stop.berth)
+    /// Takes the place before `bench` and gives its stop.
+    fn take_bench(
+        &mut self,
+        benches: &Benches,
+        bench: Bench,
+        dead_ends: &[DeadEnd],
+    ) -> Result<Stop, BenchRefusal> {
+        let (node, berth) = self
+            .way_to_a_bench(benches.stand_at(bench), dead_ends)
+            .ok_or(BenchRefusal::NoWayIn)?;
+        let spot = Spot {
+            way_in: way_in(berth),
+            reach_m: benches.reach_m,
+        };
+        if !self.is_free(&spot) {
+            return Err(BenchRefusal::InTheWay);
+        }
+        if !self.carries_to_a_side(berth, benches.side_m) {
+            return Err(BenchRefusal::NoGround);
+        }
+        if !self.is_level_within(berth, benches.side_m) {
+            return Err(BenchRefusal::NotLevel);
+        }
+        self.spots.push(spot);
+        Ok(stop(node, StopKind::Bench(benches.seat_of(bench)), berth))
     }
 
-    /// How far the middles of two berths are apart when those in them just touch.
-    fn reaches_m(&self, one: Berth, other: Berth) -> f32 {
-        self.room.reach_of_m(one.size) + self.room.reach_of_m(other.size)
-    }
-
-    fn is_apart(&self, berth: Berth) -> bool {
-        self.berths().all(|other| {
-            let apart_m = self.reaches_m(berth, other) + self.room.between_parties_m;
-            distance(other.at, berth.at) >= apart_m
+    /// The shortest way in to a bench's place `at`, with the node it is reached from. People turn
+    /// off a lane at its dead end or clear of the corner. Of two as short, the first lane's counts.
+    fn way_to_a_bench(&self, at: Point, dead_ends: &[DeadEnd]) -> Option<(usize, Berth)> {
+        let streets = self.streets;
+        let ways = (0..streets.lanes.len()).filter_map(|index| {
+            let node = end_reached_from(streets, index, dead_ends);
+            let lane = LaneFrom::of(streets, index, node);
+            let is_dead_beyond = streets.lanes[index]
+                .beyond(node)
+                .is_some_and(|beyond| is_dead(beyond, dead_ends));
+            let farthest_m = if is_dead_beyond {
+                lane.length_m
+            } else {
+                lane.farthest_turn_m(streets)
+            };
+            let berth = lane.before_a_bench(at, nearest_turn_m(streets)..=farthest_m)?;
+            Some((node, berth))
+        });
+        ways.min_by(|(_, one), (_, other)| {
+            let [one_m, other_m] = [one, other].map(|berth| distance(berth.turn, berth.at));
+            one_m.total_cmp(&other_m)
         })
     }
 
-    /// Whether a party in `berth` keeps out of every lane.
-    fn is_off_the_lanes(&self, berth: Berth) -> bool {
-        let reach_m = self.room.reach_of_m(berth.size);
-        let off_middle_m = self.streets.half_width_m + reach_m - ROUNDING_M;
-        self.streets
-            .lanes
-            .iter()
-            .all(|lane| off_path_m(&lane.path, berth.at) >= off_middle_m)
-    }
-
-    /// Whether a party in `berth` keeps out of every accepted way into a berth, and every accepted
-    /// berth keeps out of the way into this one.
-    fn is_off_the_ways_in(&self, berth: Berth) -> bool {
-        self.berths().all(|other| {
-            let off_middle_m = self.reaches_m(berth, other) - ROUNDING_M;
-            off_path_m(&way_in(other), berth.at) >= off_middle_m
-                && off_path_m(&way_in(berth), other.at) >= off_middle_m
-        })
+    /// Whether those in `spot` keep out of every lane and clear of everybody in a place taken.
+    fn is_free(&self, spot: &Spot) -> bool {
+        let off_middle_m = self.streets.half_width_m + spot.reach_m - ROUNDING_M;
+        let mut lanes = self.streets.lanes.iter();
+        lanes.all(|lane| off_path_m(&lane.path, spot.at()) >= off_middle_m)
+            && self
+                .spots
+                .iter()
+                .all(|other| spot.is_clear_of(other, self.room.between_parties_m))
     }
 
     /// Whether the walk map carries a party on its way in and in its berth. A party has the lane's
     /// half width to each side of its way, somebody alone only their own reach.
     fn carries(&self, berth: Berth) -> bool {
-        let [turn, at] = way_in(berth).map(|point| Block {
-            min: point,
-            max: point,
-        });
         let reach_m = self.room.reach_of_m(berth.size);
         let side_m = match berth.size {
             BerthSize::Party => self.streets.half_width_m.max(reach_m),
             BerthSize::Alone => reach_m,
         };
+        self.carries_to_a_side(berth, side_m)
+    }
+
+    fn carries_to_a_side(&self, berth: Berth, side_m: f32) -> bool {
+        let [turn, at] = way_in(berth).map(|point| Block {
+            min: point,
+            max: point,
+        });
         let area = envelope(turn, at).grown([side_m; 2]);
         supported(self.grid, self.north_west_m, &[area])
     }
+
+    /// Whether those within `reach_m` of `berth` stand level there: on the drawn stair where the
+    /// ways climb it, and on the walk map elsewhere.
+    fn is_level_within(&self, berth: Berth, reach_m: f32) -> bool {
+        let most_cm = (self.room.level_m * 100.0).round();
+        level_cm(self.grid, self.streets, berth.at, reach_m).is_some_and(|cm| cm <= most_cm)
+    }
 }
 
-/// A stop for every berth of `room` at the dead ends of `streets` and beside its lanes, those for
-/// parties first, or the first dead end with no room for a party.
-pub(super) fn stops(
+/// The places found on the ways.
+pub(super) struct Places {
+    pub benches: Vec<Stop>,
+    pub benches_left_out: Vec<(Bench, BenchRefusal)>,
+    pub berths: Vec<Stop>,
+}
+
+/// The places before `benches`, then a stop for every berth of `room` at the dead ends of `streets`
+/// and beside its lanes, those for parties first, or the first dead end with no room for a party.
+pub(super) fn places(
     grid: &StreetGrid,
     north_west_m: Cell,
     streets: &Streets,
     room: &BerthRoom,
-) -> Result<Vec<Stop>, Point> {
+    benches: &Benches,
+) -> Result<Places, Point> {
     let dead_ends: Vec<DeadEnd> = DeadEnd::all(streets).collect();
     let mut taken = Taken {
         grid,
         north_west_m,
         streets,
         room,
+        spots: Vec::new(),
         stops: Vec::new(),
     };
+    let mut bench_stops = Vec::new();
+    let mut benches_left_out = Vec::new();
+    for &bench in &benches.all {
+        match taken.take_bench(benches, bench, &dead_ends) {
+            Ok(stop) => bench_stops.push(stop),
+            Err(refusal) => benches_left_out.push((bench, refusal)),
+        }
+    }
     for end in &dead_ends {
         let before = taken.stops.len();
         for berth in end.candidates(streets, room) {
@@ -273,15 +408,11 @@ pub(super) fn stops(
             taken.take(berth);
         }
     }
-    Ok(taken.stops)
-}
-
-/// Whether those in `berth` stand level there: on the drawn stair where the ways climb it, and on
-/// the walk map elsewhere.
-fn is_level(grid: &StreetGrid, streets: &Streets, berth: Berth, room: &BerthRoom) -> bool {
-    let most_cm = (room.level_m * 100.0).round();
-    let reach_m = room.reach_of_m(berth.size);
-    level_cm(grid, streets, berth.at, reach_m).is_some_and(|cm| cm <= most_cm)
+    Ok(Places {
+        benches: bench_stops,
+        benches_left_out,
+        berths: taken.stops,
+    })
 }
 
 /// By how many centimetres the ground differs under a party that reaches `reach_m` from `at`; none

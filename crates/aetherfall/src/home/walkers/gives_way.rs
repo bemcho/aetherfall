@@ -6,6 +6,9 @@
 //! steps aside now, and only when neither is free it looks for another way past, some on the left
 //! and some on the right. A party that another one's sidestep crowds does the same, by less. Where
 //! only people who walk are in the way past, they are asked for room in the same look.
+//!
+//! Whoever sits on a bench stays there. Who comes to one beside their own line, or while the player
+//! stands where they would sit, stays on their feet for that visit.
 
 use std::collections::BTreeMap;
 
@@ -14,7 +17,7 @@ use serde::Deserialize;
 
 use super::{
     figures::ResidentRules,
-    life::{Activity, Moment, StreetLife, Walker, WalkerId},
+    life::{Activity, Gait, Moment, StreetLife, Walker, WalkerId},
 };
 use crate::home::{
     crowd::{Point, off_path_m, walker_altitude_m},
@@ -46,6 +49,8 @@ const OVERTAKES_BY_M_S: f32 = 1.0;
 /// Who comes nearer than this to a stranger's body counts as stepping into them, for the looks
 /// ahead are a little rough. In real metres.
 const ROOM_TO_A_STRANGER_M: f32 = 0.05;
+/// Who comes to a bench farther than this beside their seat does not sit on it. In real metres.
+const OFF_SEAT_M: f32 = 0.05;
 /// What two distances may lose to rounding.
 const ROUNDING_M: f32 = 1e-3;
 
@@ -166,6 +171,8 @@ struct Sidestep {
     velocity_m_s: Vec2,
     /// How far to their right they want to be.
     aim_m: f32,
+    /// Where they stand while the others of their party sit, until they walk on.
+    stays_up_at: Option<Vec2>,
 }
 
 impl Sidestep {
@@ -199,6 +206,46 @@ impl Sidestep {
         Self {
             by: self.by + velocity_m_s * lasts_s,
             velocity_m_s,
+            ..self
+        }
+    }
+}
+
+impl Sidestep {
+    /// The same for somebody who goes to a bench or is on one by their timetable. Nobody sits beside the seat or
+    /// steps back or sits down into the player: they turn round where they are and stand there until
+    /// they walk on. Of two, the first may wait for the second with the player before the seat.
+    fn before_a_bench(self, moment: &Moment, player_is_in_the_way: bool, off_seat_m: f32) -> Self {
+        let is_beside = self.by.length() > off_seat_m;
+        let must_stay_up = match moment.state.gait {
+            Gait::TurnsToSit { .. } => player_is_in_the_way || is_beside,
+            Gait::Stands { .. } => player_is_in_the_way,
+            Gait::SitsDown { .. } | Gait::Sits { .. } => is_beside,
+            _ => false,
+        };
+        let here = Vec2::from(moment.at) + self.by;
+        let stays_up_at = self.stays_up_at.or(must_stay_up.then_some(here));
+        Self {
+            stays_up_at,
+            ..self
+        }
+        .staying_up(moment)
+    }
+
+    /// The same as whoever stays up keeps their place, until they walk on.
+    fn staying_up(self, moment: &Moment) -> Self {
+        let Some(stays_at) = self.stays_up_at else {
+            return self;
+        };
+        if walks(moment) {
+            return Self {
+                stays_up_at: None,
+                ..self
+            };
+        }
+        Self {
+            by: stays_at - Vec2::from(moment.at),
+            velocity_m_s: Vec2::ZERO,
             ..self
         }
     }
@@ -242,7 +289,43 @@ impl GivesWay {
             let moment = around.streets.moment(WalkerId(walker), clock_s);
             *sidestep = sidestep.later(&moment, lasts_s, around.residents);
         }
+        self.keep_off_the_seats(around, player);
         self.sidesteps.retain(|_, sidestep| !sidestep.is_over());
+    }
+
+    /// Who has come to a bench beside their own line, or with the player where they would sit, stays
+    /// on their feet.
+    fn keep_off_the_seats(&mut self, around: Surroundings, player: Option<Player>) {
+        let Surroundings {
+            table,
+            streets,
+            residents,
+            ..
+        } = around;
+        let off_seat_m = residents.metres(OFF_SEAT_M);
+        for walker in streets.walkers().filter(|walker| around.shows(walker.id)) {
+            let Some(seat) = streets.before_its_bench(walker.id) else {
+                // They have left the bench, or never went to one.
+                if let Some(sidestep) = self.sidesteps.get_mut(&walker.id.0) {
+                    let moment = streets.moment(walker.id, self.clock_s);
+                    *sidestep = sidestep.staying_up(&moment);
+                }
+                continue;
+            };
+            let is_in_the_way = player.is_some_and(|player| {
+                let rules = &residents.gives_way;
+                Vec2::from(seat).distance(player.at) < walker.reach_m + rules.player_m
+                    && walker_altitude_m(table, seat, || 0.0)
+                        .is_some_and(|m| (m - player.altitude_m).abs() < rules.storey_m)
+            });
+            let now = self.sidesteps.get(&walker.id.0).copied();
+            let moment = streets.moment(walker.id, self.clock_s);
+            let now = now.unwrap_or_default();
+            let then = now.before_a_bench(&moment, is_in_the_way, off_seat_m);
+            if then != now {
+                self.sidesteps.insert(walker.id.0, then);
+            }
+        }
     }
 
     /// `moment` of `walker` with the sidestep: beside the planned place, turned the way they go.
@@ -251,10 +334,17 @@ impl GivesWay {
             return moment;
         };
         let ahead = Vec2::from(moment.facing) * pace_m_s + sidestep.velocity_m_s;
+        let mut state = moment.state;
+        if sidestep.stays_up_at.is_some() {
+            state.gait = state.gait.without_a_seat();
+            if state.activity == Activity::Sit {
+                state.activity = Activity::Stand;
+            }
+        }
         Moment {
+            state,
             at: (Vec2::from(moment.at) + sidestep.by).into(),
             facing: ahead.try_normalize().map_or(moment.facing, Into::into),
-            ..moment
         }
     }
 
@@ -845,7 +935,7 @@ pub(in crate::home) mod tests {
     use super::*;
     use crate::home::{
         layout::builtin_table,
-        walkers::life::{Gait, LifeState, Side, Talk},
+        walkers::life::{LifeState, Side, Talk},
     };
 
     thread_local! {
@@ -1041,5 +1131,74 @@ pub(in crate::home) mod tests {
             assert!(aim_m(look, 0).abs() > look.residents.gives_way.neighbour_m);
             assert!(is_past(look, 0));
         });
+    }
+
+    /// Somebody at a bench by their timetable, `at` there.
+    fn at_a_bench(at: Vec2, gait: Gait) -> Moment {
+        let who_stands = Someone {
+            at,
+            pace_m_s: 0.0,
+            now: Sidestep::default(),
+        };
+        let mut moment = who_stands.planned(0)[0];
+        moment.state.gait = gait;
+        moment
+    }
+
+    const TURNS: Gait = Gait::TurnsToSit {
+        angle: 3.0,
+        done: 0.5,
+    };
+
+    #[test]
+    fn who_is_beside_the_seat_stays_where_they_are_until_they_walk_on() {
+        let beside = Sidestep {
+            by: Vec2::new(0.4, 0.0),
+            ..Sidestep::default()
+        };
+        let [arrives, stands] = [Vec2::ZERO, Vec2::new(0.0, 0.5)];
+
+        let stays = beside.before_a_bench(&at_a_bench(arrives, TURNS), false, OFF_SEAT_M);
+        let still = stays.before_a_bench(&at_a_bench(stands, TURNS), false, OFF_SEAT_M);
+
+        assert_eq!(stays.stays_up_at, Some(Vec2::new(0.4, 0.0)));
+        assert_eq!(stands + still.by, Vec2::new(0.4, 0.0));
+        let walks_on = Someone::who_walks(0.0).planned(0)[0];
+        let leaves = still.before_a_bench(&walks_on, false, OFF_SEAT_M);
+        assert_eq!((leaves.stays_up_at, leaves.by), (None, still.by));
+    }
+
+    #[test]
+    fn nobody_steps_back_into_the_player_and_who_sits_already_stays_seated() {
+        let on_their_line = Sidestep::default();
+        let turns = at_a_bench(Vec2::ZERO, TURNS);
+        let sits = at_a_bench(Vec2::ZERO, Gait::Sits { done: 0.5 });
+        let stays_up = |moment: &Moment, player_is_in_the_way: bool| {
+            let then = on_their_line.before_a_bench(moment, player_is_in_the_way, OFF_SEAT_M);
+            then.stays_up_at.is_some()
+        };
+        assert!(stays_up(&turns, true));
+        assert!(!stays_up(&turns, false));
+        // The first of two waits there for the second.
+        let waits = at_a_bench(
+            Vec2::ZERO,
+            Gait::Stands {
+                for_s: 0.5,
+                left_s: 1.0,
+            },
+        );
+        assert!(stays_up(&waits, true));
+        assert!(!stays_up(&waits, false));
+        assert!(!stays_up(&sits, true));
+    }
+
+    #[test]
+    fn a_hair_beside_the_seat_is_no_reason_to_stand() {
+        let nearly = Sidestep {
+            by: Vec2::new(0.9 * OFF_SEAT_M, 0.0),
+            ..Sidestep::default()
+        };
+        let turns = at_a_bench(Vec2::ZERO, TURNS);
+        assert_eq!(nearly.before_a_bench(&turns, false, OFF_SEAT_M), nearly);
     }
 }

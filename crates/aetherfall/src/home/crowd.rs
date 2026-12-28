@@ -231,14 +231,25 @@ fn loop_point(width: f32, depth: f32, along: f32) -> [f32; 2] {
     }
 }
 
+/// The seat of a bench on the map.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BenchSeat {
+    /// The middle of its front edge.
+    pub edge: Point,
+    /// The way a seated person looks, one long.
+    pub looks: Point,
+}
+
 /// Where a trip may end.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum StopKind {
     StreetEnd,
     /// Beside a Bench hall's loop, where the street comes nearest to it.
     Hall,
     /// The plaza's gate, from which a party goes on to its own spot.
     Plaza,
+    /// Before a bench, for a party that will sit on it.
+    Bench(BenchSeat),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -248,6 +259,12 @@ pub struct Stop {
     /// A stop with a berth is one party's at a time. Without one, the parties that come to a stop
     /// meet on its node.
     pub berth: Option<Berth>,
+}
+
+impl Stop {
+    pub fn is_before_a_bench(&self) -> bool {
+        matches!(self.kind, StopKind::Bench(_))
+    }
 }
 
 /// Where one party stands: beside a lane or beyond its end, off every lane.
@@ -893,6 +910,14 @@ fn nearest_on_leg(at: Point, a: Point, b: Point) -> Point {
         0.0
     };
     between(a, b, fraction.clamp(0.0, 1.0))
+}
+
+/// The point of the spot `[right_m, ahead_m]` round `middle`, seen along the way `[east, south]`.
+pub fn on_spot(middle: Point, [east, south]: Point, [right_m, ahead_m]: [f32; 2]) -> Point {
+    [
+        middle[0] - south * right_m + east * ahead_m,
+        middle[1] + east * right_m + south * ahead_m,
+    ]
 }
 
 pub fn between(from: Point, to: Point, fraction: f32) -> Point {
