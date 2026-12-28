@@ -159,7 +159,7 @@ tips! {
     FreeUseBuild = "free_use.build" [],
     FreeUseLater = "free_use.later" [],
     MonthClose = "month.close" [],
-    MonthMenu = "month.menu" [],
+    MonthNew = "month.new" [],
     MonthBack = "month.back" [],
     WeighingGo = "weighing.go" [],
     WeighingBack = "weighing.back" [],

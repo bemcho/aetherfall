@@ -204,7 +204,7 @@ fn add_fixed_words(app: &mut App) {
     fixed::<CloseDialog>(app, Tip::MonthWindow);
     fixed::<SummaryDialog>(app, Tip::MonthWindow);
     fixed::<CloseMonthButton>(app, Tip::MonthClose);
-    fixed::<NewMonthButton>(app, Tip::MonthMenu);
+    fixed::<NewMonthButton>(app, Tip::MonthNew);
     fixed::<BackToTheSavedMonthButton>(app, Tip::MonthBack);
     fixed::<WeighingNotFinishedCard>(app, Tip::WeighingUnfinished);
     fixed::<GoToTheCradleButton>(app, Tip::WeighingGo);
