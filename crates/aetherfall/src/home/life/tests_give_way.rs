@@ -213,8 +213,7 @@ fn nobody_jumps_as_they_step_aside() {
     // As fast as they go sideways, and what is left when a sidestep is over.
     let most_m = 1.1 * rules.slant * scene.residents.fastest_pace_m_s() * PICTURE_S
         + scene.residents.metres(0.005);
-    // On a corner they swing out a little: 0.051 m beyond it on 28/12/2026.
-    let farthest_m = rules.most_m + scene.residents.metres(0.06);
+    let mut farthest_off_m = 0.0_f32;
     for place in scene.places_on_their_ways(20) {
         let player = scene.player_at(place, Vec2::ZERO);
         let mut before = (scene.planned(), scene.shown());
@@ -228,14 +227,7 @@ fn nobody_jumps_as_they_step_aside() {
                     Vec2::from(shown[id].at) - Vec2::from(planned[id].at)
                 };
                 let moved_m = off(&now).distance(off(&before));
-                assert!(
-                    off(&now).length() < farthest_m,
-                    "walker {id} is {} m off their way at {place:?}, {farthest_m} m at the most: {:?} \
-                     instead of {:?}",
-                    off(&now).length(),
-                    now.1[id],
-                    now.0[id]
-                );
+                farthest_off_m = farthest_off_m.max(off(&now).length());
                 assert!(
                     moved_m < most_m,
                     "walker {id} jumps {moved_m} m at {place:?}"
@@ -244,6 +236,16 @@ fn nobody_jumps_as_they_step_aside() {
             before = now;
         }
     }
+    // On a corner they swing out a little beyond the farthest they aim for.
+    let beyond_m = scene.residents.metres(HAND_M);
+    println!(
+        "the farthest off their way: {farthest_off_m} m, aimed for {}",
+        rules.most_m
+    );
+    assert!(
+        farthest_off_m < rules.most_m + beyond_m,
+        "{farthest_off_m} m"
+    );
 }
 
 #[test]
