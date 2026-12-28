@@ -1667,6 +1667,12 @@ fn a_middle_form_is_loaded_and_planted_at_ultra_alone() {
 
     fit_ultra_without_a_hole(&mut app, &[fixtures::CLOSE_SPECIES], "with a middle form");
 
+    let reads = Tier::EVERY_FORM
+        .map(|tier| source.times_read(&layout::species_file(tier, fixtures::CLOSE_SPECIES)));
+    assert_eq!(
+        reads, [1; 4],
+        "one GLB read supplies both mesh and material"
+    );
     assert_eq!(samples(&mut app).len(), EVERY_SAMPLE_AT_ULTRA + 1);
     let levels = planted_levels(&mut app);
     for (id, species, ..) in fixtures::PLANTS {
