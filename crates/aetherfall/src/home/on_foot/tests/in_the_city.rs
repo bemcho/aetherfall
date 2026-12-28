@@ -204,7 +204,8 @@ fn ending_at_the_water(height: f32) -> Vec<Face> {
     [bed, across_the_edge(height - 1., 5.5)].concat()
 }
 
-fn check_a_long_roll_at(name: &str, faces: fn(f32) -> Vec<Face>) {
+/// `apart` is how far from each other a run and a roll may end there.
+fn check_a_long_roll_at(name: &str, faces: fn(f32) -> Vec<Face>, apart: f32) {
     let keys = [KeyCode::KeyW, KeyCode::ShiftLeft];
     let run = stop_north(&format!("run-{name}"), faces, &keys);
     let roll = stop_north(&format!("roll-{name}"), faces, &[KeyCode::Digit2]);
@@ -213,14 +214,30 @@ fn check_a_long_roll_at(name: &str, faces: fn(f32) -> Vec<Face>) {
         run.z > NORTH_EDGE - 0.1 && run.z < NORTH_EDGE + 2.,
         "{name}: {run}"
     );
-    assert!(roll.distance(run) < 0.1, "{name}: {roll}, the run {run}");
+    assert!(roll.distance(run) < apart, "{name}: {roll}, the run {run}");
 }
 
 #[test]
 fn a_long_roll_stops_at_a_wall_a_rim_and_the_water_where_a_run_does() {
-    check_a_long_roll_at("wall", ending_at_a_wall);
-    check_a_long_roll_at("rim", ending_at_a_rim);
-    check_a_long_roll_at("water", ending_at_the_water);
+    check_a_long_roll_at("wall", ending_at_a_wall, 0.1);
+    // No wall holds the body there: it stops up to one piece of its way before the rim.
+    check_a_long_roll_at("rim", ending_at_a_rim, 0.5);
+    check_a_long_roll_at("water", ending_at_the_water, 0.1);
+}
+
+#[test]
+fn a_roll_ends_before_a_cell_that_cannot_be_read() {
+    let mut town = town("roll-failed", paving);
+    std::fs::write(town.cells.0.join("0_2.solid"), b"other").unwrap();
+    let app = &mut town.app;
+    start(app);
+
+    key(app, KeyCode::Digit2, Pressed);
+    updates(app, 60);
+
+    assert!(feet(app).z >= 96., "{}", feet(app));
+    let posture = app.world().resource::<OnFoot>().walker.posture;
+    assert_eq!(posture, Posture::Standing);
 }
 
 #[test]
@@ -232,6 +249,10 @@ fn a_greenhouse_that_the_picture_shows_stops_the_walker() {
     let app = &mut town.app;
     start(app);
 
+    check_the_glass_behind_stops(app, plot);
+}
+
+fn check_the_glass_behind_stops(app: &mut App, plot: Vec3) {
     key(app, KeyCode::KeyW, Pressed);
     key(app, KeyCode::ShiftLeft, Pressed);
     updates(app, 200);
@@ -240,6 +261,28 @@ fn a_greenhouse_that_the_picture_shows_stops_the_walker() {
     let glass_behind = plot.z - HALF_DEEP;
     let gap = feet(app).z - glass_behind;
     assert!((gap - body).abs() < 0.1, "{gap} from the glass");
+}
+
+#[test]
+fn a_greenhouse_that_is_built_during_a_walk_stops_the_walker_too() {
+    let mut town = town("greenhouse-built", paving);
+    add_greenhouse(&town.cells);
+    let plot = town.at - Vec3::Z * 15.;
+    let app = &mut town.app;
+    start(app);
+    let house = app.world_mut().spawn(StandingHouse(plot)).id();
+    until(app, |app| {
+        let body = app.world().resource::<OnFoot>().rules.body();
+        let glass_behind = plot - Vec3::Z * HALF_DEEP;
+        let stone = app.world().resource::<Stone>();
+        stone.knows(glass_behind) && !stone.is_clear(glass_behind, body)
+    });
+
+    // The picture may take it away and set it anew.
+    app.world_mut().despawn(house);
+    app.world_mut().spawn(StandingHouse(plot));
+
+    check_the_glass_behind_stops(app, plot);
 }
 
 #[test]

@@ -504,6 +504,7 @@ fn the_baked_rooms_are_read_and_the_gateway_leads_into_the_hall() {
     let pins = CityPins {
         register: named("register_sha256"),
         flow: named("flow_sha256"),
+        greenhouse: None,
     };
     let register = pins.register.clone();
     AsyncComputeTaskPool::get_or_init(TaskPool::default);

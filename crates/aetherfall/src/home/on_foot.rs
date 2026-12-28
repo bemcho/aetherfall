@@ -618,6 +618,7 @@ fn step(
     let walk = &mut *person;
     if !walk.active {
         walk.moving = false;
+        *was_lost_ahead = false;
         return;
     }
     let seconds = time.delta_secs();

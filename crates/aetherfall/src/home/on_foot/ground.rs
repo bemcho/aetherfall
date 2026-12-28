@@ -1,6 +1,7 @@
 //! The solid stone of the whole city, in the cells of `tools/bake_walk_tiles.py` and its one file
 //! of the Weigh House's rooms. The stone round the walker is held and read off the main thread. Where
-//! it is not held, a body stops.
+//! it is not held, a body stops. The greenhouses that the picture shows are part of it: a house
+//! comes into all held cells it reaches, or goes from them, in one picture and never round the walker.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -24,7 +25,7 @@ mod rooms;
 #[cfg(test)]
 pub(super) mod tests;
 
-use super::super::art::city;
+use super::super::art::{city, greenhouse as drawn_greenhouse};
 use greenhouse::{Built, Greenhouse, GreenhouseEntry};
 use rooms::{Rooms, RoomsEntry};
 
@@ -159,6 +160,8 @@ pub(super) struct CityPins {
     pub(super) register: String,
     /// The SHA-256 of its flowing water, which is not in the register.
     pub(super) flow: String,
+    /// The SHA-256 of the list of the greenhouse that the picture shows. None where it shows none.
+    pub(super) greenhouse: Option<String>,
 }
 
 impl CityPins {
@@ -166,6 +169,7 @@ impl CityPins {
         Self {
             register: city::installed_register_digest().to_owned(),
             flow: city::installed_flow_digest().to_owned(),
+            greenhouse: drawn_greenhouse::installed_list_digest().map(str::to_owned),
         }
     }
 }
@@ -177,12 +181,16 @@ pub(super) struct Ground {
     border_units: f32,
     /// None where the city was baked without them.
     rooms: Option<Rooms>,
-    /// None where the city was baked without one.
+    /// None where the cells know none, or not the one that the picture shows.
     greenhouse: Option<Greenhouse>,
     /// The Plots on which the picture shows a greenhouse.
-    built_plots: Vec<Vec3>,
+    shown_houses: Vec<Vec3>,
+    /// The Plots whose greenhouse is in the held stone.
+    solid_houses: Vec<Vec3>,
     sources: BTreeMap<Tile, Source>,
     held: BTreeMap<Tile, Held>,
+    /// Held tiles as they will be, until all that a house reaches are read.
+    staged: BTreeMap<Tile, Held>,
     coming: Option<Coming>,
     failed: BTreeSet<Tile>,
 }
@@ -224,8 +232,15 @@ impl Ground {
         };
         let greenhouse = index
             .greenhouse
+            .filter(|entry| pins.greenhouse.as_ref() == Some(&entry.list_sha256))
             .map(|entry| Greenhouse::checked(entry, folder))
             .transpose()?;
+        if greenhouse.is_none() && pins.greenhouse.is_some() {
+            warn!(
+                "Walk on foot: a built greenhouse stops nobody: the walking cells do not know the one \
+                 that is drawn."
+            );
+        }
         Ok(Self {
             register: pins.register,
             root,
@@ -233,18 +248,20 @@ impl Ground {
             border_units: index.border_units,
             rooms,
             greenhouse,
-            built_plots: Vec::new(),
+            shown_houses: Vec::new(),
+            solid_houses: Vec::new(),
             sources,
             held: BTreeMap::new(),
+            staged: BTreeMap::new(),
             coming: None,
             failed: BTreeSet::new(),
         })
     }
 
-    /// Takes the middles of the Plots, in the world, on which a greenhouse stands now. The tiles
-    /// they reach are read again, and answer as before until then.
-    pub(super) fn build_on(&mut self, plots: Vec<Vec3>) {
-        self.built_plots = plots;
+    /// Takes the middles of the Plots, in the world, on which a greenhouse stands now. The held
+    /// tiles they reach are read again, and answer as before until all of them are there.
+    pub(super) fn show_houses_on(&mut self, plots: Vec<Vec3>) {
+        self.shown_houses = in_order(plots);
     }
 
     /// Called once a picture. Never waits: takes a read that has finished, lets go of the stone
@@ -256,10 +273,12 @@ impl Ground {
         };
         // After the take, so that what arrives too late is let go at once.
         self.keep_near(feet, under, &[]);
+        let houses = self.houses_round(feet);
+        self.change_houses(&houses);
         if self.coming.is_none() {
             self.coming = self
-                .next_to_read(under, feet, heading, Some(feet))
-                .map(|tile| self.read_off_the_picture(tile, Some(feet)));
+                .next_to_read(under, feet, heading, &houses)
+                .map(|tile| self.read_off_the_picture(tile, &houses));
         }
     }
 
@@ -275,48 +294,106 @@ impl Ground {
         };
         let wanted: Vec<Tile> = self.tiles_at(places).take(TILES_IN_SIGHT).collect();
         self.keep_near(end, under, &wanted);
+        // Nobody walks yet whom a house could catch.
+        let houses = self.shown_houses.clone();
+        self.change_houses(&houses);
         if self.coming.is_none() {
             self.coming = wanted
                 .into_iter()
-                .find(|&tile| self.is_to_be_read(tile, None))
-                .or_else(|| self.next_to_read(under, end, Vec2::ZERO, None))
-                .map(|tile| self.read_off_the_picture(tile, None));
+                .find(|&tile| self.is_to_be_read(tile, &houses))
+                .or_else(|| self.next_to_read(under, end, Vec2::ZERO, &houses))
+                .map(|tile| self.read_off_the_picture(tile, &houses));
         }
     }
 
     /// Whether all the stone that could stand at `places` is held, as the picture shows it.
     pub(super) fn is_held_at(&self, places: &[Vec3]) -> bool {
-        self.tiles_at(places)
-            .all(|tile| self.is_held_as_built(tile, None) || !self.sources.contains_key(&tile))
+        self.tiles_at(places).all(|tile| {
+            !self.sources.contains_key(&tile)
+                || self.held.contains_key(&tile) && self.is_held_with(tile, &self.shown_houses)
+        })
     }
 
-    fn is_held_as_built(&self, tile: Tile, walker: Option<Vec3>) -> bool {
-        self.held
-            .get(&tile)
-            .is_some_and(|held| held.houses == self.houses_in(tile, walker))
+    /// Whether `at` could be in the stone of a greenhouse that the picture shows.
+    pub(super) fn is_in_a_house(&self, at: Vec3) -> bool {
+        self.greenhouse.as_ref().is_some_and(|greenhouse| {
+            let mut plots = self.shown_houses.iter();
+            plots.any(|&plot| greenhouse.is_within(plot, at, 0.0))
+        })
     }
 
-    fn is_to_be_read(&self, tile: Tile, walker: Option<Vec3>) -> bool {
+    /// The houses that the stone shall have while the walker is at `feet`: a house that they stand
+    /// in or close by neither comes nor goes. Its walls would hold them fast, or its floor be gone.
+    fn houses_round(&self, feet: Vec3) -> Vec<Vec3> {
+        let Some(greenhouse) = &self.greenhouse else {
+            return Vec::new();
+        };
+        let stays_as_it_is = |plot: Vec3| greenhouse.is_within(plot, feet, self.border_units);
+        let gone = self
+            .solid_houses
+            .iter()
+            .filter(|plot| !self.shown_houses.contains(plot))
+            .filter(|&&plot| stays_as_it_is(plot));
+        let stand = self
+            .shown_houses
+            .iter()
+            .filter(|&&plot| self.solid_houses.contains(&plot) || !stays_as_it_is(plot));
+        in_order(stand.chain(gone).copied().collect())
+    }
+
+    /// Puts `houses` into the held stone and takes all others out, once every held tile that this
+    /// changes has been read.
+    fn change_houses(&mut self, houses: &[Vec3]) {
+        if self.solid_houses == houses {
+            return;
+        }
+        let changed: Vec<Tile> = self
+            .held
+            .keys()
+            .copied()
+            .filter(|&tile| !self.is_held_with(tile, houses))
+            .collect();
+        if !changed
+            .iter()
+            .all(|&tile| self.is_staged_with(tile, houses))
+        {
+            return;
+        }
+        for tile in changed {
+            if let Some(after) = self.staged.remove(&tile) {
+                let before = self.held.insert(tile, after);
+                free_off_the_picture(before.into_iter().collect(), None);
+            }
+        }
+        self.solid_houses = houses.to_vec();
+    }
+
+    fn is_held_with(&self, tile: Tile, houses: &[Vec3]) -> bool {
+        let held = self.held.get(&tile);
+        held.is_some_and(|held| held.houses == self.houses_in(tile, houses))
+    }
+
+    fn is_staged_with(&self, tile: Tile, houses: &[Vec3]) -> bool {
+        let staged = self.staged.get(&tile);
+        staged.is_some_and(|staged| staged.houses == self.houses_in(tile, houses))
+    }
+
+    fn is_to_be_read(&self, tile: Tile, houses: &[Vec3]) -> bool {
         self.sources.contains_key(&tile)
             && !self.failed.contains(&tile)
-            && !self.is_held_as_built(tile, walker)
+            && !self.is_held_with(tile, houses)
+            && !self.is_staged_with(tile, houses)
     }
 
-    /// The Plots of the greenhouses that belong into `tile`. A house that is built round the walker
-    /// waits until they are out of it, or its walls would hold them fast.
-    fn houses_in(&self, tile: Tile, walker: Option<Vec3>) -> Vec<Vec3> {
+    /// Those of `houses` that belong into `tile`.
+    fn houses_in(&self, tile: Tile, houses: &[Vec3]) -> Vec<Vec3> {
         let (Some(greenhouse), Tile::Cell(cell)) = (&self.greenhouse, tile) else {
             return Vec::new();
         };
-        let waits = |plot: Vec3| {
-            walker.is_some_and(|feet| greenhouse.would_catch(plot, feet, self.border_units))
-                && !self.held.values().any(|held| held.houses.contains(&plot))
-        };
-        self.built_plots
+        houses
             .iter()
             .copied()
             .filter(|&plot| greenhouse.reaches(plot, cell, self.cell_units, self.border_units))
-            .filter(|&plot| !waits(plot))
             .collect()
     }
 
@@ -508,12 +585,8 @@ impl Ground {
         let (tile, houses) = (coming.tile, mem::take(&mut coming.houses));
         self.coming = None;
         match outcome {
-            Ok(mesh) => {
-                let before = self.held.insert(tile, Held { mesh, houses });
-                if let Some(before) = before {
-                    free_off_the_picture(BTreeMap::from([(tile, before)]), None);
-                }
-            }
+            Ok(mesh) => self.take(tile, Held { mesh, houses }),
+            Err(GroundError::Greenhouse(error)) => self.lose_the_greenhouse(&error),
             Err(error) => {
                 if let Some(source) = self.sources.get(&tile) {
                     error!("Walk on foot: {}: {error}", source.path.display());
@@ -523,23 +596,47 @@ impl Ground {
         }
     }
 
+    /// A tile that is held already waits for the others that change with it. A new one has to fit
+    /// the stone beside it, else it is read once more.
+    fn take(&mut self, tile: Tile, read: Held) {
+        let replaced = if self.held.contains_key(&tile) {
+            self.staged.insert(tile, read)
+        } else if read.houses == self.houses_in(tile, &self.solid_houses) {
+            self.held.insert(tile, read)
+        } else {
+            Some(read)
+        };
+        free_off_the_picture(replaced.into_iter().collect(), None);
+    }
+
+    /// The city is walked without it.
+    fn lose_the_greenhouse(&mut self, error: &GroundError) {
+        if let Some(greenhouse) = self.greenhouse.take() {
+            let path = greenhouse.path().display();
+            error!("Walk on foot: a built greenhouse stops nobody: {path}: {error}");
+        }
+    }
+
     /// Lets go of what is far from `feet` and not among `wanted`.
     fn keep_near(&mut self, feet: Vec3, under: Cell, wanted: &[Tile]) {
         let rooms = self.rooms.as_ref();
         let kept_units = KEPT_RINGS as f32 * self.cell_units;
-        let far: BTreeMap<Tile, Held> = self
-            .held
-            .extract_if(.., |&tile, _| {
-                let is_far = match tile {
-                    Tile::Cell(cell) => cell.rings_from(under) > KEPT_RINGS,
-                    Tile::Rooms => rooms.is_some_and(|rooms| rooms.distance(feet) > kept_units),
-                };
-                is_far && !wanted.contains(&tile)
-            })
-            .collect();
-        if !far.is_empty() {
-            free_off_the_picture(far, None);
+        let goes = |tile: Tile| {
+            let is_far = match tile {
+                Tile::Cell(cell) => cell.rings_from(under) > KEPT_RINGS,
+                Tile::Rooms => rooms.is_some_and(|rooms| rooms.distance(feet) > kept_units),
+            };
+            is_far && !wanted.contains(&tile)
+        };
+        let mut far = Vec::new();
+        for tiles in [&mut self.held, &mut self.staged] {
+            far.extend(
+                tiles
+                    .extract_if(.., |&tile, _| goes(tile))
+                    .map(|(_, held)| held),
+            );
         }
+        free_off_the_picture(far, None);
     }
 
     /// The lowest rank first, within a rank the nearest.
@@ -548,7 +645,7 @@ impl Ground {
         under: Cell,
         feet: Vec3,
         heading: Vec2,
-        walker: Option<Vec3>,
+        houses: &[Vec3],
     ) -> Option<Tile> {
         let heading = heading.normalize_or_zero();
         let cells = under.and_round_it(READ_RINGS).map(|cell| {
@@ -564,9 +661,15 @@ impl Ground {
         let rooms = self
             .rank_of_the_rooms(feet)
             .map(|rank| (rank, 0.0, Tile::Rooms));
+        // A house waits for all of them, also for those that are kept but no longer read ahead.
+        let held = self.held.keys().filter_map(|&tile| match tile {
+            Tile::Cell(cell) => Some((Rank::Beside, self.plan_distance(feet.xz(), cell), tile)),
+            Tile::Rooms => None,
+        });
         cells
             .chain(rooms)
-            .filter(|&(.., tile)| self.is_to_be_read(tile, walker))
+            .chain(held)
+            .filter(|&(.., tile)| self.is_to_be_read(tile, houses))
             .min_by(|(a, near, _), (b, far, _)| a.cmp(b).then(near.total_cmp(far)))
             .map(|(.., tile)| tile)
     }
@@ -586,14 +689,16 @@ impl Ground {
         (rooms.distance(feet) <= wanted_units).then_some(Rank::RoomsNearBy)
     }
 
-    /// `tile` is one of the sources.
-    fn read_off_the_picture(&self, tile: Tile, walker: Option<Vec3>) -> Coming {
+    /// `tile` is one of the sources. If it is held it is read as it shall be with `houses`, else as
+    /// the stone beside it is.
+    fn read_off_the_picture(&self, tile: Tile, houses: &[Vec3]) -> Coming {
         let (source, register, root) = (
             self.sources[&tile].clone(),
             self.register.clone(),
             self.root,
         );
-        let houses = self.houses_in(tile, walker);
+        let is_held = self.held.contains_key(&tile);
+        let houses = self.houses_in(tile, if is_held { houses } else { &self.solid_houses });
         let built = self
             .greenhouse
             .as_ref()
@@ -611,12 +716,23 @@ impl Ground {
 impl Drop for Ground {
     /// Leaving the walk. Dropping a read cancels it, or frees the mesh it has finished.
     fn drop(&mut self) {
-        free_off_the_picture(mem::take(&mut self.held), self.coming.take());
+        let tiles = [&mut self.held, &mut self.staged].map(mem::take);
+        let tiles = tiles.into_iter().flat_map(BTreeMap::into_values);
+        free_off_the_picture(tiles.collect(), self.coming.take());
     }
 }
 
+/// The world gives its houses in any order, and lists of them are compared.
+fn in_order(mut plots: Vec<Vec3>) -> Vec<Vec3> {
+    plots.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.z.total_cmp(&b.z)));
+    plots
+}
+
 /// A big mesh takes long to free.
-fn free_off_the_picture(held: BTreeMap<Tile, Held>, coming: Option<Coming>) {
+fn free_off_the_picture(held: Vec<Held>, coming: Option<Coming>) {
+    if held.is_empty() && coming.is_none() {
+        return;
+    }
     #[cfg(test)]
     FREED_OFF_THE_PICTURE
         .set(FREED_OFF_THE_PICTURE.get() + held.len() + usize::from(coming.is_some()));
@@ -727,7 +843,8 @@ fn read_tile(
 ) -> Result<SolidMesh, GroundError> {
     let mut faces = read_faces(source, register, root)?;
     if let Some(built) = built {
-        faces.extend(built.faces(register)?);
+        let stone = built.faces(register);
+        faces.extend(stone.map_err(|error| GroundError::Greenhouse(Box::new(error)))?);
     }
     SolidMesh::new(&faces).map_err(GroundError::Mesh)
 }
@@ -892,6 +1009,8 @@ pub(super) enum GroundError {
     OffTheGrid,
     CornerOutOfRange,
     Mesh(SolidMeshError),
+    /// The greenhouse's file is at fault, not the tile's.
+    Greenhouse(Box<GroundError>),
 }
 
 impl fmt::Display for GroundError {
@@ -921,6 +1040,7 @@ impl fmt::Display for GroundError {
                 f.write_str("A walking file names a corner that it does not have.")
             }
             Self::Mesh(error) => write!(f, "A walking file is unusable ({error})."),
+            Self::Greenhouse(error) => error.fmt(f),
         }
     }
 }
@@ -929,6 +1049,7 @@ impl std::error::Error for GroundError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Mesh(error) => Some(error),
+            Self::Greenhouse(error) => Some(error),
             _ => None,
         }
     }

@@ -11,6 +11,8 @@ use super::{Cell, FileEntry, GroundError, NO_CELL, Source, read_faces};
 pub(super) struct GreenhouseEntry {
     #[serde(flatten)]
     file: FileEntry,
+    /// The sum of the list of the house that it was baked from.
+    pub(super) list_sha256: String,
     low: [f32; 3],
     high: [f32; 3],
 }
@@ -59,10 +61,14 @@ impl Greenhouse {
         low.cmple(cell_high + border).all() && high.cmpge(cell_low - border).all()
     }
 
-    /// Whether a body at `feet` could be caught in the house if it rose on `plot` now.
-    pub(super) fn would_catch(&self, plot: Vec3, feet: Vec3, border: f32) -> bool {
-        let feet = feet - plot;
-        feet.cmpge(self.low - border).all() && feet.cmple(self.high + border).all()
+    /// Whether `at` lies in the box of the house on `plot`, or within `border` of it.
+    pub(super) fn is_within(&self, plot: Vec3, at: Vec3, border: f32) -> bool {
+        let at = at - plot;
+        at.cmpge(self.low - border).all() && at.cmple(self.high + border).all()
+    }
+
+    pub(super) fn path(&self) -> &std::path::Path {
+        &self.source.path
     }
 }
 

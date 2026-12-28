@@ -10,6 +10,11 @@ const HIGH: f32 = 6.;
 const PLOT: Vec3 = Vec3::new(30., 0., 14.);
 /// South of its open side.
 const BEFORE_IT: Vec3 = Vec3::new(30., 0., 26.);
+const OTHER_PLOT: Vec3 = Vec3::new(30., 0., 48.);
+
+pub(super) fn list() -> String {
+    "4d".repeat(32)
+}
 
 fn walls() -> Vec<Face> {
     let corner = Vec3::new(-HALF_WIDE, 0., -HALF_DEEP);
@@ -31,7 +36,7 @@ pub(in super::super::super) fn add_greenhouse(scratch: &Scratch) {
     change_index(scratch, |index| {
         index["greenhouse"] = json!({
             "file": FILE, "triangles": faces.len(), "bytes": bytes.len(), "sha256": sum(&bytes),
-            "low": [-HALF_WIDE, 0., -HALF_DEEP], "high": [HALF_WIDE, HIGH, HALF_DEEP],
+            "list_sha256": list(), "low": [-HALF_WIDE, 0., -HALF_DEEP], "high": [HALF_WIDE, HIGH, HALF_DEEP],
         });
     });
 }
@@ -44,7 +49,11 @@ fn country_with_a_greenhouse(test: &str) -> (Scratch, Ground) {
 }
 
 fn stops_a_body(ground: &Ground) -> bool {
-    let beside = PLOT - Vec3::X * (HALF_WIDE + 2.);
+    stops_a_body_on(ground, PLOT)
+}
+
+fn stops_a_body_on(ground: &Ground, plot: Vec3) -> bool {
+    let beside = plot - Vec3::X * (HALF_WIDE + 2.);
     ground.step(beside, Vec2::X * 3., BODY, LIMITS).blocked
 }
 
@@ -59,7 +68,7 @@ fn a_greenhouse_is_no_stone_before_it_is_built() {
 #[test]
 fn a_built_greenhouse_is_walked_into_as_one_mesh_with_the_ground() {
     let (_scratch, mut ground) = country_with_a_greenhouse("greenhouse-walked");
-    ground.build_on(vec![PLOT]);
+    ground.show_houses_on(vec![PLOT]);
     settle(&mut ground, BEFORE_IT);
     let mut stone = open_country();
     stone.extend(
@@ -91,7 +100,7 @@ fn the_ground_carries_the_walker_while_a_greenhouse_rises_beside_them() {
     let (_scratch, mut ground) = country_with_a_greenhouse("greenhouse-rises");
     settle(&mut ground, BEFORE_IT);
 
-    ground.build_on(vec![PLOT]);
+    ground.show_houses_on(vec![PLOT]);
     ground.hold_around(BEFORE_IT, Vec2::ZERO);
 
     assert_eq!(ground.state_at(BEFORE_IT), GroundState::Held);
@@ -109,7 +118,7 @@ fn a_greenhouse_does_not_rise_round_the_walker() {
     let in_its_wall = PLOT - Vec3::X * HALF_WIDE;
     settle(&mut ground, in_its_wall);
 
-    ground.build_on(vec![PLOT]);
+    ground.show_houses_on(vec![PLOT]);
     settle(&mut ground, in_its_wall);
     assert!(ground.is_clear(in_its_wall, BODY));
 
@@ -122,10 +131,10 @@ fn a_greenhouse_does_not_rise_round_the_walker() {
 #[test]
 fn a_greenhouse_that_is_gone_stops_nobody() {
     let (_scratch, mut ground) = country_with_a_greenhouse("greenhouse-gone");
-    ground.build_on(vec![PLOT]);
+    ground.show_houses_on(vec![PLOT]);
     settle(&mut ground, BEFORE_IT);
 
-    ground.build_on(Vec::new());
+    ground.show_houses_on(Vec::new());
     settle(&mut ground, BEFORE_IT);
 
     assert!(!stops_a_body(&ground));
@@ -136,7 +145,7 @@ fn only_the_cells_that_a_greenhouse_reaches_are_read_again() {
     let (_scratch, mut ground) = country_with_a_greenhouse("greenhouse-reads");
     settle(&mut ground, BEFORE_IT);
 
-    ground.build_on(vec![PLOT]);
+    ground.show_houses_on(vec![PLOT]);
     let mut reads = settle(&mut ground, BEFORE_IT);
     reads.sort_unstable();
 
@@ -154,12 +163,124 @@ fn an_index_with_an_impossible_greenhouse_is_refused() {
 }
 
 #[test]
-fn ground_whose_greenhouse_cannot_be_read_is_not_walked() {
+fn a_house_waits_if_the_walker_got_into_its_way_while_it_was_read() {
+    let (_scratch, mut ground) = country_with_a_greenhouse("greenhouse-late");
+    let in_its_wall = PLOT - Vec3::X * HALF_WIDE;
+    settle(&mut ground, BEFORE_IT);
+
+    ground.show_houses_on(vec![PLOT]);
+    hold_until(&mut ground, BEFORE_IT, Vec2::ZERO, |ground| {
+        ground.staged.len() == 1
+    });
+    settle(&mut ground, in_its_wall);
+    assert!(ground.is_clear(in_its_wall, BODY));
+
+    settle(&mut ground, BEFORE_IT);
+    assert!(stops_a_body(&ground));
+}
+
+#[test]
+fn a_house_comes_into_all_its_cells_in_one_picture() {
+    let (_scratch, mut ground) = country_with_a_greenhouse("greenhouse-at-once");
+    settle(&mut ground, BEFORE_IT);
+    let holds = |ground: &Ground, tile| !ground.held[&tile].houses.is_empty();
+    let before = FREED_OFF_THE_PICTURE.get();
+
+    ground.show_houses_on(vec![PLOT]);
+    hold_until(&mut ground, BEFORE_IT, Vec2::ZERO, |ground| {
+        assert_eq!(holds(ground, HOME_TILE), holds(ground, EAST_TILE));
+        holds(ground, HOME_TILE)
+    });
+
+    assert!(ground.staged.is_empty());
+    assert_eq!(FREED_OFF_THE_PICTURE.get() - before, 2, "the old stone");
+}
+
+#[test]
+fn a_house_that_goes_stays_solid_while_the_walker_is_in_it() {
+    let (_scratch, mut ground) = country_with_a_greenhouse("greenhouse-goes-late");
+    ground.show_houses_on(vec![PLOT]);
+    settle(&mut ground, BEFORE_IT);
+
+    ground.show_houses_on(Vec::new());
+    settle(&mut ground, PLOT);
+    assert!(stops_a_body(&ground));
+
+    settle(&mut ground, BEFORE_IT);
+    assert!(!stops_a_body(&ground));
+}
+
+#[test]
+fn a_walker_far_below_a_plot_does_not_keep_its_house_waiting() {
+    let (_scratch, mut ground) = country_with_a_greenhouse("greenhouse-below");
+    let below = PLOT - Vec3::Y * 20.;
+    settle(&mut ground, below);
+
+    ground.show_houses_on(vec![PLOT]);
+    settle(&mut ground, below);
+
+    assert!(stops_a_body(&ground));
+}
+
+#[test]
+fn a_house_that_goes_while_it_is_read_never_comes() {
+    let (_scratch, mut ground) = country_with_a_greenhouse("greenhouse-changed");
+    settle(&mut ground, BEFORE_IT);
+
+    ground.show_houses_on(vec![PLOT]);
+    ground.hold_around(BEFORE_IT, Vec2::ZERO);
+    ground.show_houses_on(Vec::new());
+    settle(&mut ground, BEFORE_IT);
+
+    assert!(!stops_a_body(&ground) && ground.is_held_at(&[BEFORE_IT]));
+}
+
+#[test]
+fn both_plots_have_their_house_in_whatever_order_the_world_names_them() {
+    let (_scratch, mut ground) = country_with_a_greenhouse("greenhouse-two");
+    ground.show_houses_on(vec![PLOT, OTHER_PLOT]);
+    settle(&mut ground, BEFORE_IT);
+    assert!(stops_a_body(&ground) && stops_a_body_on(&ground, OTHER_PLOT));
+
+    ground.show_houses_on(vec![OTHER_PLOT, PLOT]);
+
+    assert_eq!(settle(&mut ground, BEFORE_IT), []);
+}
+
+#[test]
+fn a_walk_can_begin_behind_a_house_only_once_its_stone_is_known() {
+    let (_scratch, mut ground) = country_with_a_greenhouse("greenhouse-sight");
+    let over_its_floor = PLOT + Vec3::Y;
+    assert!(!ground.is_in_a_house(over_its_floor));
+
+    ground.show_houses_on(vec![PLOT]);
+
+    assert!(ground.is_in_a_house(over_its_floor));
+    assert!(!ground.is_in_a_house(PLOT + Vec3::Y * (HIGH + 1.)));
+}
+
+#[test]
+fn the_city_is_walked_without_a_greenhouse_that_cannot_be_read() {
     let (scratch, mut ground) = country_with_a_greenhouse("greenhouse-damaged");
     fs::write(scratch.0.join(FILE), b"other").unwrap();
-    ground.build_on(vec![PLOT]);
+    ground.show_houses_on(vec![PLOT]);
 
     settle(&mut ground, BEFORE_IT);
 
-    assert_eq!(ground.state_at(BEFORE_IT), GroundState::Failed);
+    assert_eq!(ground.state_at(BEFORE_IT), GroundState::Held);
+    assert!(ground.is_held_at(&[BEFORE_IT]) && !stops_a_body(&ground));
+}
+
+#[test]
+fn another_house_than_the_drawn_one_stops_nobody() {
+    let (scratch, _) = country_with_a_greenhouse("greenhouse-other");
+    change_index(&scratch, |index| {
+        index["greenhouse"]["list_sha256"] = json!("5e".repeat(32));
+    });
+    let mut ground = open(&scratch.0).unwrap();
+    ground.show_houses_on(vec![PLOT]);
+
+    settle(&mut ground, BEFORE_IT);
+
+    assert!(ground.is_held_at(&[BEFORE_IT]) && !stops_a_body(&ground));
 }

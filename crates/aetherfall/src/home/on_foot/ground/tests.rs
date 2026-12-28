@@ -98,6 +98,7 @@ pub(in super::super) fn pins() -> CityPins {
     CityPins {
         register: register(),
         flow: flow(),
+        greenhouse: Some(greenhouse::list()),
     }
 }
 
