@@ -14,7 +14,8 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bake_walk_tiles as baker
 import check_walk_tiles as checker
-from test_bake_walk_tiles import STONE, WATER, build_city
+from test_bake_walk_tiles import STONE, WATER, build_city, front, house, rooms_file
+from test_cut_weigh_house_rooms import solid
 from test_walk_water import slab
 from walk_water import Square
 
@@ -95,6 +96,24 @@ class Reach(unittest.TestCase):
             floors = checker.standing_places(solid.astype(float), square, [slab(0, 32, 0, 32, height).astype(float)])
             self.assertAlmostEqual(floors.depth.max(), depth, places=5)
             self.assertAlmostEqual(floors.depth[floors.up == 0].max(), depth if len(solid) == 2 else 0, places=5)
+
+    def hall_faults(self, *more, rooms=True, **groups):
+        city, tiles = build_city(self.root, *house(), *more), self.root / "tiles"
+        baker.bake(city, tiles, rooms_file(self.root, **groups) if rooms else None)
+        places = {} if rooms else checker.IN_THE_ROOMS
+        faults = checker.check(city, tiles, (3.5, 57, 30.5), places)[0]
+        self.setUp()
+        return faults
+
+    def test_the_walk_goes_through_the_open_gate_into_the_hall(self):
+        self.assertEqual(self.hall_faults(), [])
+        self.assertEqual(self.hall_faults(rooms=False), ["not reached: the Weigh House's hall"])
+
+    def test_what_stands_in_the_gateway_or_behind_it_stops_the_body(self):
+        shut = ["not reached: the Weigh House's hall"]
+        for south in (-8.9, -5, -2.9, -2.5):
+            self.assertEqual(self.hall_faults((STONE, front(-60, 60, south))), shut, south)
+        self.assertEqual(self.hall_faults(Screen=[solid((-32, 57, -14), (36, 88, -13.5))]), shut)
 
     def test_a_file_that_is_not_named_is_refused(self):
         self.bake(GROUND)
