@@ -716,6 +716,10 @@ impl Footing for AsTheGateStands<'_> {
     fn is_clear(&self, feet: Vec3, body: BodySize) -> bool {
         self.stone.is_clear(feet, body)
     }
+
+    fn is_in_deep_water(&self, feet: Vec3) -> bool {
+        self.stone.is_in_deep_water(feet)
+    }
 }
 
 fn step(

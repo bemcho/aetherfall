@@ -24,6 +24,7 @@ mod greenhouse;
 mod rooms;
 #[cfg(test)]
 pub(super) mod tests;
+mod water;
 
 use super::{
     super::art::{city, greenhouse as drawn_greenhouse},
@@ -31,6 +32,7 @@ use super::{
 };
 use greenhouse::{Built, Greenhouse, GreenhouseEntry};
 use rooms::{Rooms, RoomsEntry};
+use water::DeepWater;
 
 pub(super) const INDEX: &str = "cells.json";
 const FORMAT: &str = "AFCELL01";
@@ -186,6 +188,8 @@ pub(super) struct Ground {
     rooms: Option<Rooms>,
     /// None where the cells know none, or not the one that the picture shows.
     greenhouse: Option<Greenhouse>,
+    /// None where the cells have no usable file of it: then a jump may end in it.
+    water: Option<DeepWater>,
     /// The Plots on which the picture shows a greenhouse.
     shown_houses: Vec<Vec3>,
     /// The Plots whose greenhouse is in the held stone.
@@ -244,6 +248,9 @@ impl Ground {
                  that is drawn."
             );
         }
+        let water = DeepWater::read(folder, &pins, root)
+            .inspect_err(|error| warn!("Walk on foot: a jump may end in deep water. {error}"))
+            .ok();
         Ok(Self {
             register: pins.register,
             root,
@@ -251,6 +258,7 @@ impl Ground {
             border_units: index.border_units,
             rooms,
             greenhouse,
+            water,
             shown_houses: Vec::new(),
             solid_houses: Vec::new(),
             sources,
@@ -315,6 +323,11 @@ impl Ground {
             !self.sources.contains_key(&tile)
                 || self.held.contains_key(&tile) && self.is_held_with(tile, &self.shown_houses)
         })
+    }
+
+    /// Whether whoever stands at `feet` stands in water too deep to walk in.
+    pub(super) fn is_in_deep_water(&self, feet: Vec3) -> bool {
+        self.water.as_ref().is_some_and(|water| water.is_over(feet))
     }
 
     /// Whether `at` could be in the stone of a greenhouse that the picture shows.
@@ -932,6 +945,12 @@ impl Fields<'_> {
         self.bytes().map(f32::from_le_bytes)
     }
 
+    /// A SHA-256 as the index writes it.
+    fn sum(&mut self) -> Result<String, GroundError> {
+        let bytes = self.bytes::<32>()?;
+        Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    }
+
     fn vector(&mut self) -> Result<Vec3, GroundError> {
         Ok(Vec3::new(self.real()?, self.real()?, self.real()?))
     }
@@ -951,12 +970,7 @@ impl Header {
         if fields.bytes::<8>()? != *FORMAT.as_bytes() {
             return Err(GroundError::UnknownFormat);
         }
-        let city: String = fields
-            .bytes::<32>()?
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        if city != register {
+        if fields.sum()? != register {
             return Err(GroundError::WrongCity);
         }
         let place = Cell {
