@@ -354,7 +354,8 @@ fn every_place_in_the_installed_city_is_level_on_the_drawn_stair() {
         return;
     };
     let grid = table.street_grid.as_ref().expect("a city has a walk map");
-    let places: Vec<_> = streets.stops.iter().filter_map(|stop| stop.berth).collect();
+    let stops = streets.stops.iter().chain(&streets.benches);
+    let places: Vec<_> = stops.filter_map(|stop| stop.berth).collect();
     let room = ResidentRules::shipped().berth;
     for place in &places {
         let reach_m = room.reach_of_m(place.size);
@@ -371,14 +372,24 @@ fn every_place_in_the_installed_city_is_level_on_the_drawn_stair() {
     ));
 }
 
-/// How many places of `before` have no place of their size within a real metre in `after`.
+/// How many places of `before` have none of their own within a real metre in `after`.
 fn gone_from(before: &[Berth], after: &[Berth]) -> usize {
     let near_m = CityScale::shipped().metres(1.0);
-    let stays = |place: &&Berth| {
-        let mut same_size = after.iter().filter(|other| other.size == place.size);
-        same_size.any(|other| distance(other.at, place.at) <= near_m)
-    };
-    before.len() - before.iter().filter(stays).count()
+    let mut left = after.to_vec();
+    let mut gone = 0;
+    for place in before {
+        let off_m = |other: &Berth| distance(other.at, place.at);
+        let same_size = left.iter().enumerate();
+        let same_size = same_size.filter(|(_, other)| other.size == place.size);
+        let nearest = same_size.min_by(|(_, one), (_, other)| off_m(one).total_cmp(&off_m(other)));
+        match nearest.filter(|(_, other)| off_m(other) <= near_m) {
+            Some((index, _)) => {
+                left.swap_remove(index);
+            }
+            None => gone += 1,
+        }
+    }
+    gone
 }
 
 #[test]
@@ -400,14 +411,19 @@ fn the_benches_of_the_installed_city_leave_the_parties_places_enough() {
     let [before, after] = [&without.berths, &streets.stops].map(|stops| places(stops.as_slice()));
     say(&format!(
         "installed city: {} benches; {} places to wait, {} without the benches; {} of those have \
-         none within a metre now",
+         none within a metre now; nobody goes to a bench yet",
         streets.benches.len(),
         after.len(),
         before.len(),
         gone_from(&before, &after),
     ));
     assert_eq!(streets.benches.len(), Benches::shipped().all.len());
-    assert!(after.len() + streets.benches.len() >= before.len());
+    let life = StreetLife::on(&table, streets, &ResidentRules::shipped())
+        .unwrap_or_else(|error| panic!("{error}"));
+    let walkers = life.walkers();
+    let parties: BTreeSet<usize> = walkers.map(|walker| life.party_of(walker.id)).collect();
+    let for_parties = after.iter().filter(|place| place.size == BerthSize::Party);
+    assert!(for_parties.count() >= parties.len());
 }
 
 #[test]

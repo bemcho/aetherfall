@@ -114,11 +114,16 @@ impl Benches {
 mod tests {
     use super::*;
 
-    fn text(front_edge_m: &str, looks: &str) -> String {
-        format!(
-            "(front_edge_m: {front_edge_m}, stands_m: 0.4, side_m: 1.0, reach_m: 1.4, \
-             benches: [(at: (10.0, 20.0), looks: {looks})])"
-        )
+    const LENGTHS: [&str; 4] = ["front_edge_m", "stands_m", "side_m", "reach_m"];
+
+    /// A file with one bench, whose `odd` length is `length` and every other 1 m.
+    fn text(odd: &str, length: &str, looks: &str) -> String {
+        let lengths = LENGTHS.map(|name| {
+            let value = if name == odd { length } else { "1.0" };
+            format!("{name}: {value}, ")
+        });
+        let lengths = lengths.concat();
+        format!("({lengths}benches: [(at: (10.0, 20.0), looks: {looks})])")
     }
 
     #[test]
@@ -128,6 +133,9 @@ mod tests {
 
         let benches = Benches::shipped();
 
+        let scale = CityScale::shipped();
+        assert_eq!(benches.side_m, scale.metres(written.side_m));
+        assert_eq!(benches.reach_m, scale.metres(written.reach_m));
         assert!(!benches.all.is_empty());
         for &bench in &benches.all {
             let [east_m, south_m] =
@@ -139,19 +147,21 @@ mod tests {
 
     #[test]
     fn a_length_that_is_none_is_refused() {
-        for length in ["0.0", "-0.2", "inf", "NaN"] {
-            let refused = Benches::parse(&text(length, "(1.0, 0.0)"));
-            assert!(
-                matches!(refused, Err(BenchesError::NotALength(_))),
-                "{length}: {refused:?}"
-            );
+        for name in LENGTHS {
+            for length in ["0.0", "-0.2", "inf", "NaN"] {
+                let refused = Benches::parse(&text(name, length, "(1.0, 0.0)"));
+                assert!(
+                    matches!(refused, Err(BenchesError::NotALength(_))),
+                    "{name} {length}: {refused:?}"
+                );
+            }
         }
     }
 
     #[test]
     fn a_bench_that_looks_nowhere_is_refused() {
         for looks in ["(0.0, 0.0)", "(1.0, 1.0)", "(NaN, 0.0)"] {
-            let refused = Benches::parse(&text("0.2", looks));
+            let refused = Benches::parse(&text("reach_m", "1.4", looks));
             assert!(
                 matches!(refused, Err(BenchesError::LooksNowhere(_))),
                 "{looks}: {refused:?}"

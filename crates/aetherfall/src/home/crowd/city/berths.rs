@@ -11,7 +11,7 @@
 //! The benches stand where they are, so the places before them are taken before all of these, and
 //! every berth keeps out of them and of the ways in to them.
 
-use std::iter;
+use std::{fmt, iter, ops::RangeInclusive};
 
 use super::{
     super::{
@@ -112,19 +112,14 @@ impl LaneFrom {
         self.length_m - streets.half_width_m * 2.0 - PAST_THE_CORNER_M
     }
 
-    /// The place before `bench` whose people turn off the lane as near to it as they may. They turn
-    /// off at a dead end or clear of the corner, as for a berth.
-    fn before_a_bench(&self, streets: &Streets, at: Point, is_dead_end: bool) -> Option<Berth> {
-        let nearest_m = if is_dead_end {
-            0.0
-        } else {
-            nearest_turn_m(streets)
-        };
-        let farthest_m = self.farthest_turn_m(streets);
+    /// The place `at` before a bench whose people turn off the lane as near to it as `turns_m`
+    /// from its end lets them.
+    fn before_a_bench(&self, at: Point, turns_m: RangeInclusive<f32>) -> Option<Berth> {
         let along_m = [0, 1]
             .map(|axis| (at[axis] - self.from[axis]) * self.ahead[axis])
             .iter()
             .sum::<f32>();
+        let [nearest_m, farthest_m] = [*turns_m.start(), *turns_m.end()];
         (nearest_m <= farthest_m)
             .then(|| self.berth(at, along_m.clamp(nearest_m, farthest_m), BerthSize::Party))
     }
@@ -159,41 +154,50 @@ fn nearest_turn_m(streets: &Streets) -> f32 {
     streets.half_width_m * 2.0 + PAST_THE_CORNER_M
 }
 
+/// The end of the lane numbered `index` that its places are reached from: not its dead end, where
+/// it has one.
+fn end_reached_from(streets: &Streets, index: usize, dead_ends: &[DeadEnd]) -> usize {
+    let [first, second] = streets.lanes[index].ends;
+    if is_dead(first, dead_ends) {
+        second
+    } else {
+        first
+    }
+}
+
+fn is_dead(node: usize, dead_ends: &[DeadEnd]) -> bool {
+    dead_ends.iter().any(|end| end.node == node)
+}
+
 /// The berths of `size` to try beside every lane, away from both its ends, each with the node it is
-/// reached from: not the lane's dead end, where it has one.
+/// reached from.
 fn along_the_lanes<'a>(
     streets: &'a Streets,
     room: &'a BerthRoom,
     dead_ends: &'a [DeadEnd],
     size: BerthSize,
 ) -> impl Iterator<Item = (usize, Berth)> + 'a {
-    streets
-        .lanes
-        .iter()
-        .enumerate()
-        .flat_map(move |(index, lane)| {
-            let [first, second] = lane.ends;
-            let is_dead = dead_ends.iter().any(|end| end.node == first);
-            let from = if is_dead { second } else { first };
-            let lane = LaneFrom::of(streets, index, from);
-            let nearest_m = nearest_turn_m(streets);
-            let farthest_m = lane.farthest_turn_m(streets) + ROUNDING_M;
-            (0_u16..)
-                .map(move |step| nearest_m + f32::from(step) * STEP_ALONG_M)
-                .take_while(move |&along_m| along_m <= farthest_m)
-                .flat_map(move |along_m| lane.beside(streets, room, along_m, size))
-                .map(move |berth| (from, berth))
-        })
+    (0..streets.lanes.len()).flat_map(move |index| {
+        let from = end_reached_from(streets, index, dead_ends);
+        let lane = LaneFrom::of(streets, index, from);
+        let nearest_m = nearest_turn_m(streets);
+        let farthest_m = lane.farthest_turn_m(streets) + ROUNDING_M;
+        (0_u16..)
+            .map(move |step| nearest_m + f32::from(step) * STEP_ALONG_M)
+            .take_while(move |&along_m| along_m <= farthest_m)
+            .flat_map(move |along_m| lane.beside(streets, room, along_m, size))
+            .map(move |berth| (from, berth))
+    })
 }
 
 /// A place that is taken, and the way into it.
 #[derive(Clone, Copy)]
-struct Room {
+struct Spot {
     way_in: [Point; 2],
     reach_m: f32,
 }
 
-impl Room {
+impl Spot {
     fn at(&self) -> Point {
         self.way_in[1]
     }
@@ -208,14 +212,36 @@ impl Room {
     }
 }
 
+/// Why nobody goes to a bench.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BenchRefusal {
+    /// No lane has room to turn off to it.
+    NoWayIn,
+    /// The place before it lies in a lane or too near a bench already taken, or its way in does.
+    InTheWay,
+    /// The ground before it or on its way in has a hole.
+    NoGround,
+    NotLevel,
+}
+
+impl fmt::Display for BenchRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NoWayIn => "no lane has room to turn off to it",
+            Self::InTheWay => "its place or the way in is in the way of others",
+            Self::NoGround => "the ground before it or on the way in has a hole",
+            Self::NotLevel => "the ground before it is not level",
+        })
+    }
+}
+
 /// The stops of the benches and berths taken so far.
 struct Taken<'a> {
     grid: &'a StreetGrid,
     north_west_m: Cell,
     streets: &'a Streets,
     room: &'a BerthRoom,
-    benches: Vec<Stop>,
-    bench_reach_m: f32,
+    spots: Vec<Spot>,
     stops: Vec<Stop>,
 }
 
@@ -224,87 +250,87 @@ fn way_in(berth: Berth) -> [Point; 2] {
     [berth.turn, berth.at]
 }
 
+fn stop(node: usize, berth: Berth) -> Stop {
+    Stop {
+        node,
+        kind: StopKind::StreetEnd,
+        berth: Some(berth),
+    }
+}
+
 impl Taken<'_> {
     /// Takes `berth`, reached from `node`, unless it has no room beside those taken.
     fn take(&mut self, (node, berth): (usize, Berth)) {
-        let room = self.room_of(berth);
-        if self.is_free(&room) && self.carries(berth) && self.is_level_within(berth, room.reach_m) {
-            self.stops.push(Stop {
-                node,
-                kind: StopKind::StreetEnd,
-                berth: Some(berth),
-            });
+        let spot = Spot {
+            way_in: way_in(berth),
+            reach_m: self.room.reach_of_m(berth.size),
+        };
+        if self.is_free(&spot) && self.carries(berth) && self.is_level_within(berth, spot.reach_m) {
+            self.spots.push(spot);
+            self.stops.push(stop(node, berth));
         }
     }
 
-    /// Takes the place before `bench`, unless it has no room beside those taken, no whole ground or
-    /// no way in from the nearest lane. Says whether it did.
-    fn take_bench(&mut self, benches: &Benches, bench: Bench, dead_ends: &[DeadEnd]) -> bool {
-        let at = benches.stand_at(bench);
-        let ways_m = self.ways_to_a_bench(at, dead_ends);
-        let nearest = ways_m.min_by(|(_, one), (_, other)| {
-            let [one_m, other_m] = [one, other].map(|berth| distance(berth.turn, berth.at));
-            one_m.total_cmp(&other_m)
-        });
-        let Some((node, berth)) = nearest else {
-            return false;
-        };
-        let room = Room {
+    /// Takes the place before `bench` and gives its stop.
+    fn take_bench(
+        &mut self,
+        benches: &Benches,
+        bench: Bench,
+        dead_ends: &[DeadEnd],
+    ) -> Result<Stop, BenchRefusal> {
+        let (node, berth) = self
+            .way_to_a_bench(benches.stand_at(bench), dead_ends)
+            .ok_or(BenchRefusal::NoWayIn)?;
+        let spot = Spot {
             way_in: way_in(berth),
             reach_m: benches.reach_m,
         };
-        let fits = self.is_free(&room)
-            && self.carries_to_a_side(berth, benches.side_m)
-            && self.is_level_within(berth, benches.side_m);
-        if fits {
-            self.benches.push(Stop {
-                node,
-                kind: StopKind::StreetEnd,
-                berth: Some(berth),
-            });
+        if !self.is_free(&spot) {
+            return Err(BenchRefusal::InTheWay);
         }
-        fits
+        if !self.carries_to_a_side(berth, benches.side_m) {
+            return Err(BenchRefusal::NoGround);
+        }
+        if !self.is_level_within(berth, benches.side_m) {
+            return Err(BenchRefusal::NotLevel);
+        }
+        self.spots.push(spot);
+        Ok(stop(node, berth))
     }
 
-    /// The way in to a bench's place `at` from each lane, with the node it is reached from.
-    fn ways_to_a_bench<'b>(
-        &'b self,
-        at: Point,
-        dead_ends: &'b [DeadEnd],
-    ) -> impl Iterator<Item = (usize, Berth)> + 'b {
+    /// The shortest way in to a bench's place `at`, with the node it is reached from. People turn
+    /// off a lane at its dead end or clear of the corner. Of two as short, the first lane's counts.
+    fn way_to_a_bench(&self, at: Point, dead_ends: &[DeadEnd]) -> Option<(usize, Berth)> {
         let streets = self.streets;
-        let lanes = streets.lanes.iter().enumerate();
-        lanes.flat_map(move |(index, lane)| {
-            lane.ends.into_iter().filter_map(move |node| {
-                let is_dead_end = dead_ends.iter().any(|end| end.node == node);
-                let lane = LaneFrom::of(streets, index, node);
-                let berth = lane.before_a_bench(streets, at, is_dead_end)?;
-                Some((node, berth))
-            })
+        let ways = (0..streets.lanes.len()).filter_map(|index| {
+            let node = end_reached_from(streets, index, dead_ends);
+            let lane = LaneFrom::of(streets, index, node);
+            let is_dead_beyond = streets.lanes[index]
+                .beyond(node)
+                .is_some_and(|beyond| is_dead(beyond, dead_ends));
+            let farthest_m = if is_dead_beyond {
+                lane.length_m
+            } else {
+                lane.farthest_turn_m(streets)
+            };
+            let berth = lane.before_a_bench(at, nearest_turn_m(streets)..=farthest_m)?;
+            Some((node, berth))
+        });
+        ways.min_by(|(_, one), (_, other)| {
+            let [one_m, other_m] = [one, other].map(|berth| distance(berth.turn, berth.at));
+            one_m.total_cmp(&other_m)
         })
     }
 
-    fn room_of(&self, berth: Berth) -> Room {
-        Room {
-            way_in: way_in(berth),
-            reach_m: self.room.reach_of_m(berth.size),
-        }
-    }
-
-    /// Whether those in `room` keep out of every lane and clear of everybody in a place taken.
-    fn is_free(&self, room: &Room) -> bool {
-        let off_middle_m = self.streets.half_width_m + room.reach_m - ROUNDING_M;
+    /// Whether those in `spot` keep out of every lane and clear of everybody in a place taken.
+    fn is_free(&self, spot: &Spot) -> bool {
+        let off_middle_m = self.streets.half_width_m + spot.reach_m - ROUNDING_M;
         let mut lanes = self.streets.lanes.iter();
-        let berths = self.stops.iter().filter_map(|stop| stop.berth);
-        let benches = self.benches.iter().filter_map(|stop| stop.berth);
-        let mut taken = berths
-            .map(|berth| self.room_of(berth))
-            .chain(benches.map(|berth| Room {
-                way_in: way_in(berth),
-                reach_m: self.bench_reach_m,
-            }));
-        lanes.all(|lane| off_path_m(&lane.path, room.at()) >= off_middle_m)
-            && taken.all(|other| room.is_clear_of(&other, self.room.between_parties_m))
+        lanes.all(|lane| off_path_m(&lane.path, spot.at()) >= off_middle_m)
+            && self
+                .spots
+                .iter()
+                .all(|other| spot.is_clear_of(other, self.room.between_parties_m))
     }
 
     /// Whether the walk map carries a party on its way in and in its berth. A party has the lane's
@@ -338,8 +364,7 @@ impl Taken<'_> {
 /// The places found on the ways.
 pub(super) struct Places {
     pub benches: Vec<Stop>,
-    /// The benches there is no way to.
-    pub benches_left_out: Vec<Bench>,
+    pub benches_left_out: Vec<(Bench, BenchRefusal)>,
     pub berths: Vec<Stop>,
 }
 
@@ -358,12 +383,17 @@ pub(super) fn places(
         north_west_m,
         streets,
         room,
-        benches: Vec::new(),
-        bench_reach_m: benches.reach_m,
+        spots: Vec::new(),
         stops: Vec::new(),
     };
-    let mut benches_left_out = benches.all.clone();
-    benches_left_out.retain(|&bench| !taken.take_bench(benches, bench, &dead_ends));
+    let mut bench_stops = Vec::new();
+    let mut benches_left_out = Vec::new();
+    for &bench in &benches.all {
+        match taken.take_bench(benches, bench, &dead_ends) {
+            Ok(stop) => bench_stops.push(stop),
+            Err(refusal) => benches_left_out.push((bench, refusal)),
+        }
+    }
     for end in &dead_ends {
         let before = taken.stops.len();
         for berth in end.candidates(streets, room) {
@@ -379,7 +409,7 @@ pub(super) fn places(
         }
     }
     Ok(Places {
-        benches: taken.benches,
+        benches: bench_stops,
         benches_left_out,
         berths: taken.stops,
     })

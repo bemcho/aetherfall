@@ -455,12 +455,20 @@ fn places(
     if benches.all.is_empty() {
         return find(benches);
     }
-    let places = find(benches).or_else(|at| {
-        warn!("Home life: nobody goes to a bench, for they leave no room to wait at {at:?}");
-        find(&Benches::none())
-    })?;
-    for bench in &places.benches_left_out {
-        warn!("Home life: no way to the bench at {:?}", bench.at);
+    let places = match find(benches) {
+        Ok(places) => places,
+        Err(at) => {
+            let without = find(&Benches::none())?;
+            let number = benches.all.len();
+            warn!("Home life: no bench of {number} is used, they leave no room to wait at {at:?}");
+            return Ok(without);
+        }
+    };
+    for (bench, refusal) in &places.benches_left_out {
+        warn!(
+            "Home life: nobody goes to the bench at {:?}: {refusal}",
+            bench.at
+        );
     }
     Ok(places)
 }
@@ -787,6 +795,59 @@ mod tests {
         }
     }
 
+    /// The point `share` of the way in to `berth`.
+    fn along(berth: &Berth, share: f32) -> Point {
+        [0, 1].map(|axis| berth.turn[axis] + (berth.at[axis] - berth.turn[axis]) * share)
+    }
+
+    #[test]
+    fn people_turn_off_to_a_bench_at_a_dead_end_or_clear_of_the_corners_and_cross_no_other_lane() {
+        let streets = ways_with_benches(|_| false);
+        let lanes_at = |node: usize| {
+            let lanes = streets.lanes.iter();
+            lanes.filter(|lane| lane.ends.contains(&node)).count()
+        };
+        let corners = (0..streets.nodes.len()).filter(|&node| lanes_at(node) > 1);
+        let corners: Vec<Point> = corners.map(|node| streets.nodes[node]).collect();
+        for bench in berths_of(&streets.benches) {
+            for &corner in &corners {
+                let off_m = distance(bench.turn, corner);
+                assert!(off_m > HALF_WIDTH_M * 2.0, "{bench:?} at {corner:?}");
+            }
+            for (index, lane) in streets.lanes.iter().enumerate() {
+                if index == bench.lane {
+                    continue;
+                }
+                for step in 0..=20_u8 {
+                    let share = f32::from(step) / 20.0;
+                    let on_the_way = along(&bench, share);
+                    let off_m = super::super::off_path_m(&lane.path, on_the_way);
+                    assert!(off_m > HALF_WIDTH_M, "{bench:?} crosses {:?}", lane.path);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_bench_with_a_hole_on_the_way_to_it_is_left_out() {
+        let shipped = Benches::shipped();
+        let first = shipped.stand_at(shipped.all[0]);
+        let ways = ways_with_benches(|_| false);
+        let ways = berths_of(&ways.benches);
+        let way = ways.iter().find(|bench| bench.at == first).expect("a way");
+        // Past the lane's edge, and too far from the bench to lie under those who stand there.
+        let past_the_edge = (HALF_WIDTH_M + 2.0) / distance(way.turn, way.at);
+        let hole = along(way, past_the_edge);
+        assert!(distance(hole, way.at) > shipped.side_m * 2.0);
+        let hole = hole.map(|m| m.floor() as i32);
+
+        let streets = ways_with_benches(|cell| cell == hole);
+
+        let benches = berths_of(&streets.benches);
+        assert_eq!(benches.len(), shipped.all.len() - 1);
+        assert!(benches.iter().all(|bench| bench.at != first));
+    }
+
     #[test]
     fn a_bench_without_ground_before_it_is_left_out_and_the_others_stay() {
         let shipped = Benches::shipped();
@@ -812,6 +873,8 @@ mod tests {
         benches.all[0].at =
             [0, 1].map(|axis| benches.all[0].at[axis] + past[axis] - to_the_place[axis]);
         let lanes = proven_lanes(&grid, origin, &CITY_RUNS).unwrap();
+        let with_the_bench = berths::places(&grid, origin, &lanes, &room(), &benches);
+        assert_eq!(with_the_bench.err(), Some([3.0, 295.0]));
 
         let streets = with_places(&grid, origin, lanes, &room(), &benches).unwrap();
 
