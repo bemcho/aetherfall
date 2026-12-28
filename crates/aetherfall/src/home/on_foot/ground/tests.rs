@@ -14,6 +14,7 @@ use super::super::walker::{Posture, Steering, WalkRules, Walker};
 use super::*;
 use crate::tests::Scratch;
 
+pub(in super::super) mod greenhouse;
 pub(in super::super) mod rooms;
 
 type Face = [Vec3; 3];
@@ -44,6 +45,11 @@ const EAST_TILE: Tile = Tile::Cell(EAST);
 
 // The format, written out: a test that took it from the reader could not see it change.
 const MAGIC: &[u8; 8] = b"AFCELL01";
+/// The cell numbers in the header of a file that belongs to no cell.
+const NO_PLACE: Cell = Cell {
+    east: i32::MIN,
+    south: i32::MIN,
+};
 const INDEX_NAME: &str = "cells.json";
 const MOST_CORNERS_NAMED_SHORT: usize = 65_536;
 
@@ -92,6 +98,7 @@ pub(in super::super) fn pins() -> CityPins {
     CityPins {
         register: register(),
         flow: flow(),
+        greenhouse: Some(greenhouse::list()),
     }
 }
 
@@ -217,6 +224,21 @@ fn packed_mesh(corners: &[Vec3], triangles: &[[u32; 3]], cell: Cell) -> Vec<u8> 
     bytes
 }
 
+/// As `packed_mesh`, for a file that belongs to no cell, each face with corners of its own.
+fn packed_apart(faces: &[Face]) -> Vec<u8> {
+    let triangles: Vec<[u32; 3]> = (0..faces.len() as u32)
+        .map(|face| [3 * face, 3 * face + 1, 3 * face + 2])
+        .collect();
+    packed_mesh(faces.as_flattened(), &triangles, NO_PLACE)
+}
+
+fn change_index(scratch: &Scratch, change: impl FnOnce(&mut Value)) {
+    let path = scratch.0.join(INDEX_NAME);
+    let mut index: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    change(&mut index);
+    fs::write(&path, index.to_string()).unwrap();
+}
+
 fn sum(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -311,6 +333,7 @@ fn never_arriving(tile: Tile) -> Coming {
 fn never_arriving_with(tile: Tile, kept: impl Send + 'static) -> Coming {
     Coming {
         tile,
+        houses: Vec::new(),
         read: AsyncComputeTaskPool::get().spawn(async move {
             let _kept = kept;
             std::future::pending().await
@@ -699,7 +722,10 @@ fn a_walk_to_and_fro_over_a_border_reads_no_cell_twice() {
     let columns: BTreeSet<i32> = ground
         .held
         .keys()
-        .map(|tile| tile.written_place().east)
+        .filter_map(|tile| match tile {
+            Tile::Cell(cell) => Some(cell.east),
+            Tile::Rooms => None,
+        })
         .collect();
     assert_eq!(columns, BTreeSet::from([0, 1, 2]));
 
@@ -727,7 +753,7 @@ fn a_ball_meets_a_wall_of_the_next_cell() {
     let whole = SolidMesh::new(&faces).unwrap();
     settle(&mut ground, at(28., 16.));
     let (from, to) = (Vec3::new(28., 1.5, 16.), Vec3::new(44., 1.5, 16.));
-    assert_eq!(ground.held[&HOME_TILE].ball_way(from, to, 0.3), 1.0);
+    assert_eq!(ground.held[&HOME_TILE].mesh.ball_way(from, to, 0.3), 1.0);
 
     let way = ground.ball_way(from, to, 0.3);
 
@@ -991,7 +1017,7 @@ fn refused_file(test: &str, change: impl FnOnce(&mut Vec<u8>)) -> GroundError {
     let mut bytes = fs::read(&source.path).unwrap();
     change(&mut bytes);
     fs::write(&source.path, bytes).unwrap();
-    read_tile(source, &register(), 0.).unwrap_err()
+    read_tile(source, &register(), 0., None).unwrap_err()
 }
 
 /// The same for a file whose size and sum the index was told.
@@ -1002,7 +1028,7 @@ fn refused_content(test: &str, change: impl FnOnce(&mut Vec<u8>)) -> GroundError
     change(&mut bytes);
     (source.bytes, source.sha256) = (bytes.len() as u64, sum(&bytes));
     fs::write(&source.path, bytes).unwrap();
-    read_tile(&source, &register(), 0.).unwrap_err()
+    read_tile(&source, &register(), 0., None).unwrap_err()
 }
 
 fn put(bytes: &mut [u8], at: usize, word: [u8; 4]) {
@@ -1100,7 +1126,7 @@ fn an_index_may_not_ask_for_an_endless_file() {
     let mut source = ground.sources[&HOME_TILE].clone();
     source.bytes = u64::MAX;
 
-    let refused = read_tile(&source, &register(), 0.).unwrap_err();
+    let refused = read_tile(&source, &register(), 0., None).unwrap_err();
 
     assert!(matches!(refused, GroundError::DamagedIndex), "{refused:?}");
 }
@@ -1116,7 +1142,7 @@ fn every_baked_cell_is_read_and_the_square_has_floor() {
     let mut ground = block_on(Ground::open(folder, CityPins::installed(), 0.)).unwrap();
     assert!(!ground.sources.is_empty());
     for source in ground.sources.values() {
-        if let Err(error) = read_tile(source, register, 0.) {
+        if let Err(error) = read_tile(source, register, 0., None) {
             panic!("{}: {error}", source.path.display());
         }
     }

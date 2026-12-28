@@ -14,14 +14,17 @@ use serde_json::{Value, json};
 
 use super::super::{
     ground::tests::{
-        baked, ground_tiles, pins,
+        baked,
+        greenhouse::{HALF_DEEP, add_greenhouse},
+        ground_tiles, pins,
         rooms::{HOUSE, add_rooms},
         wall,
     },
     solid,
-    stone::{self, StoneFiles},
+    stone::{self, Footing, StoneFiles},
 };
 use super::*;
+use crate::home::art::greenhouse::StandingHouse;
 
 type Face = [Vec3; 3];
 
@@ -201,7 +204,8 @@ fn ending_at_the_water(height: f32) -> Vec<Face> {
     [bed, across_the_edge(height - 1., 5.5)].concat()
 }
 
-fn check_a_long_roll_at(name: &str, faces: fn(f32) -> Vec<Face>) {
+/// `apart` is how far from each other a run and a roll may end there.
+fn check_a_long_roll_at(name: &str, faces: fn(f32) -> Vec<Face>, apart: f32) {
     let keys = [KeyCode::KeyW, KeyCode::ShiftLeft];
     let run = stop_north(&format!("run-{name}"), faces, &keys);
     let roll = stop_north(&format!("roll-{name}"), faces, &[KeyCode::Digit2]);
@@ -210,14 +214,106 @@ fn check_a_long_roll_at(name: &str, faces: fn(f32) -> Vec<Face>) {
         run.z > NORTH_EDGE - 0.1 && run.z < NORTH_EDGE + 2.,
         "{name}: {run}"
     );
-    assert!(roll.distance(run) < 0.1, "{name}: {roll}, the run {run}");
+    assert!(roll.distance(run) < apart, "{name}: {roll}, the run {run}");
 }
 
 #[test]
 fn a_long_roll_stops_at_a_wall_a_rim_and_the_water_where_a_run_does() {
-    check_a_long_roll_at("wall", ending_at_a_wall);
-    check_a_long_roll_at("rim", ending_at_a_rim);
-    check_a_long_roll_at("water", ending_at_the_water);
+    check_a_long_roll_at("wall", ending_at_a_wall, 0.1);
+    // No wall holds the body there: it stops up to one piece of its way before the rim.
+    check_a_long_roll_at("rim", ending_at_a_rim, 0.5);
+    check_a_long_roll_at("water", ending_at_the_water, 0.1);
+}
+
+#[test]
+fn a_roll_ends_before_a_cell_that_cannot_be_read() {
+    let mut town = town("roll-failed", paving);
+    std::fs::write(town.cells.0.join("0_2.solid"), b"other").unwrap();
+    let app = &mut town.app;
+    start(app);
+
+    key(app, KeyCode::Digit2, Pressed);
+    // A roll that nothing stops takes twice as long.
+    updates(app, 8);
+
+    let at = feet(app);
+    assert!((96. ..99.).contains(&at.z), "{at}");
+    let posture = app.world().resource::<OnFoot>().walker.posture;
+    assert_eq!(posture, Posture::Standing);
+}
+
+#[test]
+fn a_greenhouse_that_the_picture_shows_stops_the_walker() {
+    let mut town = town("greenhouse", paving);
+    add_greenhouse(&town.cells);
+    let plot = town.at - Vec3::Z * 15.;
+    town.app.world_mut().spawn(StandingHouse(plot));
+    let app = &mut town.app;
+    start(app);
+
+    check_the_glass_behind_stops(app, plot);
+}
+
+fn check_the_glass_behind_stops(app: &mut App, plot: Vec3) {
+    key(app, KeyCode::KeyW, Pressed);
+    key(app, KeyCode::ShiftLeft, Pressed);
+    updates(app, 200);
+
+    let body = app.world().resource::<OnFoot>().rules.body().radius_m;
+    let glass_behind = plot.z - HALF_DEEP;
+    let gap = feet(app).z - glass_behind;
+    assert!((gap - body).abs() < 0.1, "{gap} from the glass");
+}
+
+#[test]
+fn a_greenhouse_that_is_built_during_a_walk_stops_the_walker_too() {
+    let mut town = town("greenhouse-built", paving);
+    add_greenhouse(&town.cells);
+    let plot = town.at - Vec3::Z * 15.;
+    let app = &mut town.app;
+    start(app);
+    app.world_mut().spawn(StandingHouse(plot));
+    until(app, |app| {
+        let body = app.world().resource::<OnFoot>().rules.body();
+        let glass_behind = plot - Vec3::Z * HALF_DEEP;
+        let stone = app.world().resource::<Stone>();
+        stone.knows(glass_behind) && !stone.is_clear(glass_behind, body)
+    });
+
+    check_the_glass_behind_stops(app, plot);
+}
+
+#[test]
+fn a_greenhouse_could_hide_the_street_from_the_pointer() {
+    let mut town = town("greenhouse-sight", paving);
+    add_greenhouse(&town.cells);
+    let (street, plot) = (town.at, town.at - Vec3::Z * 7.5);
+    let app = &mut town.app;
+    tap(app, KeyCode::KeyG);
+    until(app, mark_is_shown);
+    app.world_mut().spawn(StandingHouse(plot));
+    app.update();
+    let world = app.world();
+    let Stone::City(ground) = world.resource::<Stone>() else {
+        panic!("the city has cells");
+    };
+    let eye = street + Vec3::new(0., 12., -30.);
+    let ray = Ray3d::new(eye, Dir3::new(street - eye).unwrap());
+    let (rules, table) = (
+        world.resource::<Trial>().rules,
+        &world.resource::<HomeLook>().table,
+    );
+
+    let places = stone::sight_of_the_street(ray, &rules, table, None, ground).unwrap();
+
+    let over_the_street = |place: &&Vec3| place.y > street.y + rules.limits().up_m + 0.1;
+    let hidden: Vec<_> = places.iter().filter(over_the_street).collect();
+    assert!(!hidden.is_empty(), "{places:?}");
+    assert!(
+        hidden
+            .iter()
+            .all(|place| (place.z - plot.z).abs() <= HALF_DEEP)
+    );
 }
 
 #[test]
