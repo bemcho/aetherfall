@@ -120,19 +120,23 @@ struct FilePin<'a> {
 /// R14 is R13 with the bare ground of the west garden's yard, the boulder at the west house's door
 /// and leftover shards of old rock mended in stone. The table, the floor, the water and the maps
 /// are R13's.
+/// R15 is R14 with the torn blades of rock beside the ways taken away or covered, three stairs in the
+/// west side's banks (`garden-stairs`), and benches, tables, gazebos and play pieces
+/// (`people-places`), so 205 parts. Its maps, table and floor are its own. The water and the
+/// quays are R9's.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r14/city",
+    folder_in_data: "release-2c4e6706-r15/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "abbba6c4edac0e3d047bb4a723ea7718fcd64d475baf90563d402bbdc0411982",
-        register_pin: "b994f420f8e92c81b491363e75a734ab6b92763507ddf179a1f498bdedfc13af",
+        placement_pin: "bd58090c24ce8f6d47c4258f80d1ff68ca9cdf70606d5be1621bdec7bafad09d",
+        register_pin: "5886446f41221b70335dfa026e97f82c1f48d83ca1e87d762c2e6489b88cd538",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
         }),
     },
-    table_pin: "12d42bb0973037bfc7cd36e38992b8f95764d15b4c00902d02aa21c58f375c8e",
-    heights_pin: "a8aae30a7ffe93e0dc62ffb1762c27553bb768e36e95e90908c02319d52db2d4",
+    table_pin: "ac173baefa988853689f9b523d17cf3a1aefbdd5775a6221357d2051561566b8",
+    heights_pin: "1b5e3fdea936c623485240fb6973a595d76c8be1ae92638020a0d7191307c30b",
 };
 
 /// The release the game checks and shows.

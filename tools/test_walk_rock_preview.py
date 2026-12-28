@@ -41,7 +41,7 @@ PREVIEW_MESSAGES = (
 )
 FIRST_SHOWN = "Battle shown after 432 ms"
 RETURN_SHOWN = "Battle shown after 0 ms"
-REWARM = "New Rock City shown: 203 parts"
+REWARM = "New Rock City shown: 205 parts"
 OVERVIEW_CLOSED = "Home overview closed"
 HELD = "Home speed: paused"
 RUNNING = "Home speed: 1x"

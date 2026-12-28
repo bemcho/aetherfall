@@ -10,7 +10,7 @@
 # their Original picture by no more than still noise and a margin (LIGHT_RETURN_MEAN_MAX below).
 # Step 2c adds the place names over the new city (L shows and hides them, owner decision 2026-12-18).
 # Run 1 starts with --rock-city on the owner's local city folder and fails unless the log says
-# "New Rock City shown: 203 parts". It takes sixteen pictures at 1280x720, the game window's settings
+# "New Rock City shown: 205 parts". It takes sixteen pictures at 1280x720, the game window's settings
 # default (the walker's -S sizes the display, not the window, as in walk_rock_preview.sh): the opening
 # view (970 m) with the names, the opening view with L pressed (the names off; L is pressed again before
 # the next picture) and the three lights of the opening view (-dawn, -night, -original-again), 222 m
@@ -269,8 +269,8 @@ LIGHT_PICTURES = (
     ("city-40m", "city-40m-dawn"),
     ("city-orbit", "city-orbit-dawn"),
 )
-LOADING = "New Rock City checked: 203 parts, loading"
-SHOWN = "New Rock City shown: 203 parts"
+LOADING = "New Rock City checked: 205 parts, loading"
+SHOWN = "New Rock City shown: 205 parts"
 HOME_SHOWN = r"Home shown after \d+ ms"
 LIVE_VIEW = r"Home view: live Home at tick \d+ hash [0-9a-f]{16}"
 ROCK_VIEW = r"Home view: Rock City at tick \d+ hash [0-9a-f]{16}"
@@ -537,7 +537,7 @@ visit city-visit "$city_steps" --rock-city
 visit city-preview "$preview_steps"
 visit city-missing "$missing_steps" --rock-city
 
-printf '%s\n' 'Rock City opened with 203 parts. F2 showed the district blocks and hid them again, and F4 cycled the light.' \
+printf '%s\n' 'Rock City opened with 205 parts. F2 showed the district blocks and hid them again, and F4 cycled the light.' \
     'In both the opening preview and F3, L hid all thirteen names; no district name was shown.' \
     'Both walked the names at five poses (labels-*); the game counted every name in the picture placed, none overlapping. Check the labels-* pictures.' \
     'F3 switched live Home to Rock City. The wheel and right-drag moved the view through 222 m, 40 m, 2,400 m and orbit.' \
