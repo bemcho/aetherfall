@@ -849,14 +849,20 @@ mod tests {
         SolidMesh::new(&faces).unwrap()
     }
 
-    /// `gt_collision` may let a body hang over a sloping floor beside a wall before it lands (its
-    /// `todo-issues.md`). This says for how long in the game.
-    #[test]
-    fn beside_a_wall_a_jump_lands_on_a_slope_almost_in_time() {
-        let rules = WalkRules {
+    fn rules_in_the_city() -> WalkRules {
+        WalkRules {
             scale: PeopleScale::of(3.),
             ..WalkRules::trial()
-        };
+        }
+    }
+
+    /// A known limit of `gt_collision` (its `todo-issues.md`): beside a wall, over a slope, a body
+    /// without a key held may hang before it lands. Counted on 28/12/2026 at three times as many
+    /// places and on four slopes: 15 late of 7,200, one of them for good, and none with a key.
+    #[test]
+    fn beside_a_wall_a_jump_lands_in_time_but_for_a_few_on_slopes_without_a_key() {
+        const MOST_LATE_WITHOUT_A_KEY: usize = 3;
+        let rules = rules_in_the_city();
         let (height, time) = (rules.jump.height_m, rules.jump.seconds);
         let (rise, fall) = (4. * height / time, 8. * height / time.powi(2));
         // Such a landing is rare and hangs on the last digits, so each is tried at many places.
@@ -873,9 +879,9 @@ mod tests {
             &[KeyCode::KeyD, KeyCode::KeyW],
             &[KeyCode::KeyA],
         ];
+        let mut late_without_a_key = Vec::new();
         for degrees in [0_f32, 10., 30.] {
             for codes in keys {
-                let mut worst_s = 0_f32;
                 let floors = [Vec2::NEG_Y, Vec2::Y, Vec2::X, Vec2::NEG_X].into_iter();
                 for (uphill, (at, farther)) in
                     floors.flat_map(|uphill| places.clone().map(move |place| (uphill, place)))
@@ -903,16 +909,63 @@ mod tests {
                                 / fall
                                 + 1. / f32::from(rate);
                             let late_s = seconds - due;
-                            worst_s = worst_s.max(late_s);
+                            if late_s > 0.03 {
+                                let case = format!(
+                                    "{degrees} degrees, {codes:?}, uphill {uphill}, {at}, lean {lean}, \
+                                     {rate} a second: {late_s} s"
+                                );
+                                assert!(degrees > 0. && codes.is_empty(), "{case}");
+                                late_without_a_key.push(case);
+                            }
                         }
                     }
                 }
-                let latest_s = if degrees == 0. { 0.03 } else { 0.1 };
-                assert!(
-                    worst_s < latest_s,
-                    "{degrees} degrees, {codes:?}: {worst_s} s"
-                );
             }
+        }
+        assert!(
+            late_without_a_key.len() <= MOST_LATE_WITHOUT_A_KEY,
+            "{late_without_a_key:#?}"
+        );
+    }
+
+    #[test]
+    fn any_direction_key_frees_the_body_that_hangs_over_a_slope_for_good() {
+        use KeyCode::{KeyA, KeyD, KeyS, KeyW};
+        let rules = rules_in_the_city();
+        let at = Vec3::new(175., 1600., 485.);
+        let solid = slope_beside_a_wall(at, 10_f32.to_radians(), Vec2::NEG_Y, 1.435, 0.);
+        let start = Walker {
+            feet: solid
+                .step(at, Vec2::ZERO, rules.body(), rules.limits())
+                .feet,
+            velocity_m_s: Vec2::X * 1.4,
+            ..default()
+        };
+        let ways: [&[KeyCode]; 8] = [
+            &[KeyW],
+            &[KeyW, KeyD],
+            &[KeyD],
+            &[KeyD, KeyS],
+            &[KeyS],
+            &[KeyS, KeyA],
+            &[KeyA],
+            &[KeyA, KeyW],
+        ];
+        for codes in ways {
+            let mut walker = start;
+            let up = Steering {
+                jumps: true,
+                ..default()
+            };
+            walker.follow_keys(up, 0., &solid, &rules);
+            for picture in 0..40 {
+                // Two seconds: long after the landing that was due.
+                let keys = if picture < 34 { default() } else { held(codes) };
+                walker.follow_keys(keys, 0., &solid, &rules);
+                let way = walker.pace(keys, 0., ANY_VELOCITY, &rules, 0.05);
+                walker.step(&solid, way, &rules, 0.05);
+            }
+            assert_eq!(walker.posture, Posture::Standing, "{codes:?}");
         }
     }
 
