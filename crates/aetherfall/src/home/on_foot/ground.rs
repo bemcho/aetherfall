@@ -105,6 +105,14 @@ enum Tile {
 }
 
 impl Tile {
+    fn is_cell(self) -> bool {
+        matches!(self, Self::Cell(_))
+    }
+
+    fn is_rooms(self) -> bool {
+        self == Self::Rooms
+    }
+
     /// The cell that the header of its file names.
     fn written_place(self) -> Cell {
         match self {
@@ -293,18 +301,38 @@ impl Ground {
         self.mesh_under(at)?.floor(at, up, down)
     }
 
-    /// As `SolidMesh::ball_way`: from where the rooms answer through them alone, also for the part
-    /// of the way beyond their box; from anywhere else through all the held cells.
+    /// As `SolidMesh::ball_way`: the part of the way in the rooms' box is asked of the rooms, the
+    /// parts before and behind it of all the held cells.
     pub(super) fn ball_way(&self, from: Vec3, to: Vec3, radius: f32) -> f32 {
         if !(from.is_finite() && to.is_finite() && radius.is_finite()) {
             return 0.0;
         }
-        let from_the_rooms = self.tile_of(from) == Some(Tile::Rooms);
-        self.held
-            .iter()
-            .filter(|&(&tile, _)| (tile == Tile::Rooms) == from_the_rooms)
-            .map(|(_, mesh)| mesh.ball_way(from, to, radius))
-            .fold(1.0, f32::min)
+        let (enter, leave) = self
+            .rooms
+            .as_ref()
+            .and_then(|rooms| rooms.part_of_way(from, to))
+            .unwrap_or((1.0, 1.0));
+        let parts: [(f32, f32, fn(Tile) -> bool); 3] = [
+            (0.0, enter, Tile::is_cell),
+            (enter, leave, Tile::is_rooms),
+            (leave, 1.0, Tile::is_cell),
+        ];
+        for (start, end, is_asked) in parts {
+            if start >= end {
+                continue;
+            }
+            let (from, to) = (from.lerp(to, start), from.lerp(to, end));
+            let way = self
+                .held
+                .iter()
+                .filter(|&(&tile, _)| is_asked(tile))
+                .map(|(_, mesh)| mesh.ball_way(from, to, radius))
+                .fold(1.0, f32::min);
+            if way < 1.0 {
+                return start.lerp(end, way);
+            }
+        }
+        1.0
     }
 
     pub(super) fn state_at(&self, at: Vec3) -> CellState {

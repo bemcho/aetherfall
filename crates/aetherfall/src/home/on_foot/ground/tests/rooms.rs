@@ -234,39 +234,54 @@ fn in_the_box_only_the_stone_of_the_rooms_is_met() {
 }
 
 #[test]
-fn a_ball_from_inside_meets_the_rooms_alone_also_beyond_their_box() {
+fn a_ball_from_the_hall_meets_the_rooms_in_their_box_and_the_city_behind_it() {
     let (_scratch, mut ground) = house("ball-inside");
     settle(&mut ground, at(16., 12.));
-    let eye = Vec3::new(16., 1.5, 10.);
-    let through_the_halls_wall = Vec3::new(30., 1.5, 10.);
+    let person = Vec3::new(16., 1.5, 10.);
     let through_the_citys_wall = Vec3::new(16., 1.5, 14.);
-    let out_past_the_wall_in_the_square = Vec3::new(16., 1.5, 40.);
 
-    let way = ground.ball_way(eye, through_the_halls_wall, 0.3);
-
-    let rooms = solid(&rooms_stone()).ball_way(eye, through_the_halls_wall, 0.3);
-    assert!(way < 0.5 && (way - rooms).abs() < 1e-4, "{way}");
-    assert_eq!(ground.ball_way(eye, through_the_citys_wall, 0.3), 1.0);
-    assert_eq!(
-        ground.ball_way(eye, out_past_the_wall_in_the_square, 0.3),
-        1.0
-    );
+    for (eye, stone) in [
+        // The hall's wall at x = 21.
+        (Vec3::new(30., 1.5, 10.), 4.7 / 14.),
+        // The wall in the square at z = 36.
+        (Vec3::new(16., 1.5, 40.), 25.7 / 30.),
+    ] {
+        let way = ground.ball_way(person, eye, 0.3);
+        assert!((way - stone).abs() < 0.01, "{eye}: {way}");
+    }
+    assert_eq!(ground.ball_way(person, through_the_citys_wall, 0.3), 1.0);
 }
 
 #[test]
-fn a_ball_from_outside_the_box_meets_the_cells() {
+fn a_ball_from_the_square_meets_the_city_before_the_box_and_the_rooms_in_it() {
     let (_scratch, mut ground) = house("ball-outside");
     settle(&mut ground, at(16., 30.));
-    let eye = Vec3::new(16., 1.5, 30.);
-    let through_the_citys_wall = Vec3::new(16., 1.5, 10.);
-    let beside = Vec3::new(30., 1.5, 10.);
-    let into_the_hall = Vec3::new(16., 1.5, 10.);
+    let in_the_hall = Vec3::new(16., 1.5, 10.);
 
-    let way = ground.ball_way(eye, through_the_citys_wall, 0.3);
+    for (person, stone) in [
+        // The hall's wall at x = 21, then the wall in the square at z = 36.
+        (Vec3::new(30., 1.5, 10.), 8.7 / 14.),
+        (Vec3::new(16., 1.5, 40.), 3.7 / 30.),
+    ] {
+        let way = ground.ball_way(person, in_the_hall, 0.3);
+        assert!((way - stone).abs() < 0.01, "{person}: {way}");
+    }
+    // The city's wall across the hall stands in the box: it is not met.
+    let before_the_gate = Vec3::new(16., 1.5, 30.);
+    assert_eq!(ground.ball_way(before_the_gate, in_the_hall, 0.3), 1.0);
+}
 
-    let cells = solid(&cell_stone()).ball_way(eye, through_the_citys_wall, 0.3);
-    assert!(way < 1. && (way - cells).abs() < 1e-4, "{way}");
-    assert_eq!(ground.ball_way(beside, into_the_hall, 0.3), 1.0);
+#[test]
+fn a_ball_through_the_whole_box_meets_the_city_on_the_far_side() {
+    let (_scratch, mut ground) = house("ball-across");
+    settle(&mut ground, at(16., 30.));
+    // Over the hall's walls, 6 high, and through the box, which ends at 8.
+    let (north, south) = (Vec3::new(16., 7., -4.), Vec3::new(16., 7., 40.));
+
+    assert_eq!(ground.ball_way(north, south, 0.3), 1.0);
+    // Down to the wall in the square, met only behind the box.
+    let way = ground.ball_way(north, Vec3::new(16., 4., 40.), 0.3);
+    assert!((way - 39.7 / 44.).abs() < 0.01, "{way}");
 }
 
 #[test]
