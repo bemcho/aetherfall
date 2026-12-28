@@ -8,10 +8,13 @@ use bevy::{prelude::*, render::RenderApp, ui::FocusPolicy, window::PrimaryWindow
 use gt_settings::ReduceMotion;
 use gt_splash::{Splash, SplashClosed, SplashPlugin, SplashReady, SplashSystems};
 
+mod loading;
+
 use crate::{
     AppState, GAME_ID,
     args::Flags,
     camera::SKY,
+    graphics::{DetectedPreset, StartupGraphics},
     scene::{Cover, HomeCover},
     text,
     ui_theme::{UiFont, UiTheme},
@@ -89,7 +92,11 @@ pub(crate) fn add_splash(app: &mut App, flags: &Flags) {
     }
     app.add_plugins(SplashPlugin)
         .add_systems(Startup, spawn)
-        .add_systems(Update, place_caption.run_if(any_with_component::<Caption>));
+        .add_systems(Update, place_caption.run_if(any_with_component::<Caption>))
+        .add_systems(
+            Update,
+            loading::update.run_if(any_with_component::<Loading>),
+        );
     if flags.short_splash {
         // Extraction can release Home after Last. The next First already belongs to the walker.
         app.add_systems(
@@ -222,6 +229,8 @@ fn spawn(
     assets: Res<AssetServer>,
     theme: Res<UiTheme>,
     folder: Option<Res<SplashFolder>>,
+    detected: Res<DetectedPreset>,
+    active: Res<StartupGraphics>,
 ) {
     let name = choose(folder.as_deref());
     commands.insert_resource(PictureName(name));
@@ -241,7 +250,8 @@ fn spawn(
         ))
         .with_children(|root| {
             root.spawn(shade());
-            caption(root, &theme);
+            let preset = format!("GPU preset · Detected {} · Active {}", detected.0, *active);
+            caption(root, &theme, preset);
         });
 }
 
@@ -252,7 +262,7 @@ fn shade() -> impl Bundle {
             left: px(0),
             bottom: px(0),
             width: px(680),
-            height: px(290),
+            height: px(330),
             ..default()
         },
         BackgroundGradient::from(RadialGradient::new(
@@ -268,7 +278,7 @@ fn shade() -> impl Bundle {
     )
 }
 
-fn caption(root: &mut ChildSpawnerCommands, theme: &UiTheme) {
+fn caption(root: &mut ChildSpawnerCommands, theme: &UiTheme, preset: String) {
     root.spawn((
         Caption,
         Node {
@@ -276,7 +286,9 @@ fn caption(root: &mut ChildSpawnerCommands, theme: &UiTheme) {
             flex_direction: FlexDirection::Column,
             align_items: AlignItems::Start,
             row_gap: px(4),
-            height: px(96),
+            height: px(140),
+            width: px(410),
+            max_width: vw(82),
             ..default()
         },
         Pickable::IGNORE,
@@ -288,13 +300,7 @@ fn caption(root: &mut ChildSpawnerCommands, theme: &UiTheme) {
             TextColor(UiTheme::PRIMARY_TEXT),
             Pickable::IGNORE,
         ));
-        caption.spawn((
-            Loading,
-            Text::new(text::SPLASH_LOADING),
-            theme.font(UiFont::Body, 20.),
-            TextColor(UiTheme::PRIMARY_TEXT),
-            Pickable::IGNORE,
-        ));
+        loading::spawn(caption, theme, preset);
     });
 }
 
@@ -448,22 +454,23 @@ pub(crate) mod tests {
 
     #[test]
     fn the_splash_goes_after_the_home_cover() {
-        for expiry in [false, true] {
+        for slow in [false, true] {
             let scratch = Scratch::new("splash-cover");
             let mut app = loaded_home(&scratch);
             assert!(has::<Loading>(&mut app));
             assert!(!has::<SplashReady>(&mut app));
-            if expiry {
-                // `scene::cover`'s limit for Home.
-                advance(&mut app, 20_000);
-            } else {
-                uncover(&mut app);
+            if slow {
+                advance(&mut app, 90_000);
+                assert!(has::<Cover>(&mut app));
+                assert!(has::<Loading>(&mut app));
+                assert!(!has::<SplashReady>(&mut app));
             }
+            uncover(&mut app);
             assert!(!has::<Cover>(&mut app));
             advance(&mut app, 0);
             assert!(has::<SplashReady>(&mut app));
             assert!(!has::<Loading>(&mut app));
-            if !expiry {
+            if !slow {
                 advance(&mut app, 2600);
             }
             advance(&mut app, 200);
@@ -638,6 +645,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_splash_distinguishes_the_detected_tier_from_the_active_preset() {
+        let scratch = Scratch::new("splash-preset");
+        fs::write(scratch.0.join("settings.txt"), "game.gfx_memory = 4\n").unwrap();
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |app| {
+            mock_renderer(app);
+            app.insert_resource(crate::graphics::StartupGraphics::Compact);
+        });
+        app.update();
+        let world = app.world_mut();
+        assert!(
+            world
+                .query::<&Text>()
+                .iter(world)
+                .any(|line| { line.0 == "GPU preset · Detected 6 GB · Active 4 GB" })
+        );
+    }
+
+    #[test]
     fn the_words_stay_inside_small_windows() {
         let scratch = Scratch::new("splash-layout");
         let mut app = launch_app_with(&scratch, &["--rock-city"], |app| {
@@ -668,21 +693,36 @@ pub(crate) mod tests {
                 .unwrap();
             let caption = Rect::from_center_size(transform.translation, node.size());
             assert!((height - caption.max.y - inset).abs() <= 1.);
+            let track = world
+                .query_filtered::<&ChildOf, With<loading::Fill>>()
+                .single(world)
+                .unwrap()
+                .parent();
+            let track_size = world.get::<ComputedNode>(track).unwrap().size();
+            let position = world.get::<UiGlobalTransform>(track).unwrap().translation;
+            let bar = Rect::from_center_size(position, track_size);
+            assert!(track_size.x >= 300. && track_size.y >= 4.);
+            assert!(bar.min.x >= inset - 1. && bar.max.x <= width - inset + 1.);
+            assert!(bar.max.y <= height - inset + 1.);
             let mut seen = 0;
             for (text, node, transform) in world
                 .query::<(&Text, &ComputedNode, &UiGlobalTransform)>()
                 .iter(world)
             {
-                if !matches!(text.0.as_str(), "AETHERFALL" | "Loading…") {
+                let preset = text.0 == "GPU preset · Detected 16 GB · Active 16 GB";
+                if !preset && !matches!(text.0.as_str(), "AETHERFALL" | "Loading…") {
                     continue;
                 }
                 let rect = Rect::from_center_size(transform.translation, node.size());
+                if preset {
+                    assert!(rect.min.y >= bar.max.y && node.size().y < 30.);
+                }
                 assert!(node.size().min_element() > 0. && rect.min.y >= 0. && rect.max.x <= width);
                 assert!((rect.min.x - inset).abs() <= 1.);
                 assert!(rect.max.y <= height - inset + 1.);
                 seen += 1;
             }
-            assert_eq!(seen, 2);
+            assert_eq!(seen, 3);
         }
     }
 }

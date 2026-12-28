@@ -57,7 +57,7 @@ pub(in crate::home) use pond_water::{PondMaterial, ponds_pending};
 #[path = "stone.rs"]
 mod stone;
 pub(super) use stone::release_held_map;
-pub(in crate::home) use stone::{StoneMaterial, border_pending};
+pub(in crate::home) use stone::{StoneMaterial, stone_pending};
 #[cfg(test)]
 pub(in crate::home) use stone::{test_bordered_stone_material, test_stone_material};
 
@@ -288,7 +288,7 @@ pub(super) enum FlowProgress {
     /// The scene cannot load, for this reason.
     Failed(String),
     /// Bevy queues a pipeline of the flow shader again each frame, for this reason: an import or
-    /// the shader itself has not arrived yet. The city times it out (`FLOW_SHADER_RETRY_LIMIT_S`).
+    /// the shader itself has not arrived yet. This is still a pending load.
     ShaderRetrying(String),
     /// A pipeline of the flow shader cannot be built, for this reason.
     ShaderFailed(String),

@@ -34,7 +34,7 @@ walk_omit_flag() {
 }
 
 # Prints a walk's settings file: the walk's own lines, one an argument, and Clouds and Tooltips off
-# unless one of them names a value. A new player starts with Clouds Ultra and with Tooltips; the
+# unless one of them names a value. A new player starts with preset clouds and with Tooltips; the
 # walks keep their pictures and times under today's sky, with no box where the pointer rests. A walk
 # with Clouds Ultra has the same sun every day unless it names Clouds over the city, which need Ultra.
 walk_settings() {
