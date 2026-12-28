@@ -12,6 +12,9 @@ The body stands on a floor of at most 45 degrees where there is room for it betw
 and its own, both within 3 real cm. It goes on to the next column of the grid where the floors differ
 by at most a step. The grid is one unit, a third of a real metre: a gap narrower than about a real metre
 may be missed. So a place that is reached can be walked to; one that is not needs a look at the place.
+
+Where the tiles have the Weigh House's rooms, the feet change to their file as in the game, and the
+hall is one more place to reach.
 """
 
 import argparse
@@ -26,7 +29,7 @@ import numpy as np
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
-from bake_walk_tiles import BORDER, INDEX, flow_sum, unpacked
+from bake_walk_tiles import BORDER, INDEX, NO_CELL, flow_sum, unpacked
 from check_city_full_release import MIB, RC_REGISTER, load, read, require
 from walk_water import ALMOST_UPRIGHT, BODY_HEIGHT, DEEP, PROBE, UNITS_PER_M, Square, surfaces, water_faces
 
@@ -58,6 +61,7 @@ PLACES = {
     "the west edge": (-430, 7.6, 0),
     "the east edge": (442, 3.8, 0),
 }
+IN_THE_ROOMS = {"the Weigh House's hall": (2, 57, -25)}
 
 
 class Floors(NamedTuple):
@@ -185,25 +189,51 @@ def is_reached(floors, place):
     return bool((np.abs(floors.up[near] - up) <= STEP).any())
 
 
-def read_tiles(city, folder):
-    """Each cell's triangles and its square, every file checked against cells.json."""
+def read_index(city, folder):
+    """cells.json, and the sum of the register that every file has to name."""
     index = json.loads(load(folder / INDEX))
     digest = hashlib.sha256(load(city / RC_REGISTER)).digest()
     require(index["register_sha256"] == digest.hex() and index["flow_sha256"] == flow_sum(city),
             "the tiles belong to another city")
-    require({path.name for path in folder.glob("*.solid")} == {cell["file"] for cell in index["cells"]},
+    files = index["cells"] + ([index["rooms"]] if "rooms" in index else [])
+    require({path.name for path in folder.glob("*.solid")} == {entry["file"] for entry in files},
             "files that cells.json does not name, or names without a file")
-    size = index["cell_units"]
+    return index, digest
+
+
+def triangles_of(folder, entry, digest, cell):
+    raw = read(folder / entry["file"], entry["sha256"], entry["bytes"], CELL_LIMIT)
+    return unpacked(raw, digest, cell).astype(float)
+
+
+def are_asked_of(rooms, floors):
+    """Whether the game asks the rooms' file at these floors, and not the cell."""
+    feet = np.stack([floors.east + 0.5, floors.up, floors.south + 0.5], 1)
+    return ((feet >= rooms["asked_low"]) & (feet <= rooms["asked_high"])).all(1)
+
+
+def all_standing_places(city, folder, index, digest):
+    """Of each cell, and of the rooms where the game asks them."""
+    water, size, rooms = list(water_faces(city)), index["cell_units"], index.get("rooms")
     for cell in index["cells"]:
-        raw = read(folder / cell["file"], cell["sha256"], cell["bytes"], CELL_LIMIT)
         square = Square(cell["east"] * size, cell["south"] * size, size, size)
-        yield unpacked(raw, digest, (cell["east"], cell["south"])).astype(float), square
+        faces = triangles_of(folder, cell, digest, (cell["east"], cell["south"]))
+        floors = standing_places(faces, square, water_over(water, square))
+        yield floors.where(~are_asked_of(rooms, floors)) if rooms else floors
+    if rooms:
+        (west, _, north), (east, _, south) = np.floor(rooms["asked_low"]), np.ceil(rooms["asked_high"])
+        square = Square(int(west), int(north), int(east - west), int(south - north))
+        faces = triangles_of(folder, rooms, digest, NO_CELL)
+        floors = standing_places(faces, square, water_over(water, square))
+        yield floors.where(are_asked_of(rooms, floors))
 
 
 def check(city, folder, start=START, places=PLACES):
     """What is wrong, line by line, and the floors that the body reaches."""
-    water = list(water_faces(city))
-    found = [standing_places(faces, square, water_over(water, square)) for faces, square in read_tiles(city, folder)]
+    index, digest = read_index(city, folder)
+    found = list(all_standing_places(city, folder, index, digest))
+    if "rooms" in index:
+        places = places | IN_THE_ROOMS
     reached = reached_from(Floors(*map(np.concatenate, zip(*found))), start)
     depth = reached.depth
     faults = [f"not reached: {name}" for name, place in places.items() if not is_reached(reached, place)]
@@ -232,7 +262,7 @@ def main(argv=None):
     except (OSError, ValueError, KeyError, TypeError, IndexError, struct.error) as error:
         print(f"Cannot check the walking tiles: {error}", file=sys.stderr)
         return 1
-    print(f"{square_metres(len(reached.up)):.0f} real m2 of floor reached, {len(PLACES)} places asked for")
+    print(f"{square_metres(len(reached.up)):.0f} real m2 of floor reached")
     for fault in faults:
         print(f"FAULT {fault}")
     return int(bool(faults))

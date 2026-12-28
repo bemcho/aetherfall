@@ -2,6 +2,7 @@
     start_yaw_deg: 0.0,
     walk_m_s: 1.4,
     run_m_s: 4.5,
+    crouch_m_s: 1.0,
     speed_up_m_s2: 15.0,
     slow_down_m_s2: 20.0,
     radius_m: 0.30,
@@ -10,4 +11,6 @@
     step_down_m: 0.40,
     steepest_deg: 45.0,
     eye_height_m: 1.62,
+    crouched_height_m: 1.40,
+    crouched_eye_height_m: 1.28,
 )

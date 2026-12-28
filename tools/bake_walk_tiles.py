@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Bake what stops a walking body in the whole city, in cells that the game loads around the walker.
 
-    python3 -B tools/bake_walk_tiles.py CITY OUT
+    python3 -B tools/bake_walk_tiles.py CITY OUT [--rooms Walking.glb]
 
 OUT is a new folder. It gets one file EAST_SOUTH.solid for each cell with anything solid in it, and
 cells.json with the sums of the city's register and flowing water, and each file's triangles, size
@@ -10,9 +10,17 @@ and SHA-256. The same city gives the same bytes. Coordinates are east, up from t
 
 A cell holds every whole triangle that comes within a body's width of it, so that a body near its
 border meets the same walls from either side. Its file is a header (`HEADER`), its corners as three
-16-bit numbers from `low` in steps of `step`, and three corner numbers a triangle: 16-bit where the
+16-bit numbers from `low` in steps of `step`, the same in every file, and three corner numbers a triangle: 16-bit where the
 cell has at most 65,536 corners, else 32-bit. All numbers are little-endian. Water deeper than
 10 real cm has the unseen rim of walk_water.py.
+
+With --rooms the great gate stands open in the cells and the Weigh House's rooms go into ROOMS, a file
+of the same kind that belongs to no cell. CITY has to be one that cut_weigh_house_rooms.py has been
+through. The game asks that file, and no cell, while the feet are between `asked_low` and `asked_high`
+of cells.json: the rooms' own box, `low` to `high`, a body's width around it and a body's height below.
+It also holds all that the cells hold there and as far as a body reaches from there, but for the city's
+stone that stands in a room behind the glass. So a body meets the same on both sides of the change, and
+another set of rooms changes ROOMS alone.
 """
 
 import argparse
@@ -25,9 +33,11 @@ import tempfile
 
 import numpy as np
 
-from bake_walk_solid import BakeError, Box, Obstacles, part_faces, registered_parts
+from bake_walk_solid import (GLASS_SOUTH, BakeError, Box, Obstacles, part_faces, read_rooms,
+                             registered_parts)
 from check_city_full_release import require
-from walk_water import FLOW, UNITS_PER_M, Square, WaterRim, water_faces
+from cut_weigh_house_rooms import walked_rooms
+from walk_water import BODY_HEIGHT, FLOW, Square, WaterRim, water_faces
 
 MAGIC = b"AFCELL01"
 # magic, register, cell east and south, corners, triangles, low corner, step
@@ -35,8 +45,18 @@ HEADER = struct.Struct("<8s32s2i2I3f3f")
 CELL = 32
 BORDER = 2.0
 TOP = 65535
-COARSEST_STEP = 0.003 * UNITS_PER_M
+# One grid for the whole city: a corner has the same bits in every file that holds it, so a wall or a
+# floor goes on over a border without a step. 2.6 real mm.
+STEPS_PER_UNIT = 128
+STEP = 3 * (1 / STEPS_PER_UNIT,)
 INDEX = "cells.json"
+ROOMS = "rooms.solid"
+# Stands in the file of the rooms where a cell has its numbers.
+NO_CELL = (-2**31, -2**31)
+
+
+def file_name(cell):
+    return ROOMS if cell == NO_CELL else "{}_{}.solid".format(*cell)
 
 
 def cells_near(faces):
@@ -78,21 +98,20 @@ class Heaps:
 
 
 def packed(faces, digest, cell):
-    """The bytes of a cell's file, or None where no triangle is left."""
-    corners = faces.reshape(-1, 3).astype(float)
-    low = corners.min(0).astype("<f4")
-    step = (np.maximum(corners.max(0) - low, 1e-3) / TOP).astype("<f4")
-    grid = np.clip(np.rint((corners - low) / step), 0, TOP).astype("<u2")
-    shared, index = np.unique(grid, axis=0, return_inverse=True)
+    """The bytes of a cell's file, or None where no triangle with an area is left."""
+    corners = faces.reshape(-1, 3).astype(float) * STEPS_PER_UNIT
+    low = np.floor(corners.min(0))
+    grid = (np.rint(corners) - low).astype(int)
+    if grid.max() > TOP:
+        raise BakeError(f"{file_name(cell)}: longer than {(TOP + 1) // STEPS_PER_UNIT} units")
+    grid, index = np.unique(grid, axis=0, return_inverse=True)
     index = index.reshape(-1, 3)
-    a, b, c = index.T
-    index = np.unique(index[(a != b) & (b != c) & (c != a)], axis=0)
+    a, b, c = (grid[corner] for corner in index.T)
+    index = np.unique(index[np.cross(b - a, c - a).any(1)], axis=0)
     if not len(index):
         return None
-    if step.max() > COARSEST_STEP:
-        raise BakeError(f"cell {cell}: a step of {step.max() / UNITS_PER_M * 1000:.1f} real mm")
-    header = HEADER.pack(MAGIC, digest, *cell, len(shared), len(index), *low, *step)
-    return header + shared.tobytes() + index.astype(index_type(len(shared))).tobytes()
+    header = HEADER.pack(MAGIC, digest, *cell, len(grid), len(index), *low / STEPS_PER_UNIT, *STEP)
+    return header + grid.astype("<u2").tobytes() + index.astype(index_type(len(grid))).tobytes()
 
 
 def index_type(corners):
@@ -108,6 +127,8 @@ def unpacked(raw, digest, cell):
     require(len(raw) >= HEADER.size, "short cell file")
     magic, own_digest, east, south, corners, triangles, *box = HEADER.unpack_from(raw)
     require(magic == MAGIC and own_digest == digest and (east, south) == cell, "cell of another city or place")
+    on_the_grid = all((low * STEPS_PER_UNIT).is_integer() for low in box[:3])
+    require(tuple(box[3:]) == STEP and on_the_grid, "cell of another grid")
     kind = np.dtype(index_type(corners))
     require(len(raw) == HEADER.size + 6 * corners + 3 * kind.itemsize * triangles, "cell file length")
     grid = np.frombuffer(raw, "<u2", 3 * corners, HEADER.size).reshape(-1, 3)
@@ -117,19 +138,62 @@ def unpacked(raw, digest, cell):
     return (low + grid.astype("<f4") * step)[index]
 
 
-def heap_up(city, heaps):
+def written(out, cell, raw):
+    """What cells.json says of every file."""
+    (out / file_name(cell)).write_bytes(raw)
+    return dict(file=file_name(cell), triangles=triangles_in(raw), bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest())
+
+
+class House:
+    """The Weigh House's rooms, and what of the city a body meets in and around their box."""
+
+    def __init__(self, walking):
+        raw = walking.read_bytes()
+        self.walking_sum = hashlib.sha256(raw).hexdigest()
+        self.rooms = walked_rooms(raw)
+        self.stone = read_rooms(walking).faces
+        self.low, self.high = self.stone.min((0, 1)).astype(float), self.stone.max((0, 1)).astype(float)
+        self.asked = Box(self.low - (BORDER, BODY_HEIGHT, BORDER), self.high + BORDER)
+        self.met = Box(self.asked.low - BORDER, self.asked.high + (BORDER, BODY_HEIGHT, BORDER))
+        self.city = []
+
+    def add(self, faces):
+        faces = faces[((faces.max(1) >= self.met.low) & (faces.min(1) <= self.met.high)).all(1)]
+        behind_the_glass = faces[:, :, 2].max(1) < GLASS_SOUTH
+        self.city += [faces[~behind_the_glass], self.outside_the_rooms(faces[behind_the_glass])]
+
+    def outside_the_rooms(self, faces):
+        """Without the faces that lie wholly in one room. What only reaches into a room stands outside too."""
+        for room in self.rooms:
+            beyond = faces.astype(float) @ room.planes[:, :3].T + room.planes[:, 3]
+            faces = faces[(beyond > 0).any((1, 2))]
+        return faces
+
+    def write(self, out, digest):
+        """The entry of cells.json."""
+        raw = packed(np.concatenate([self.stone, *self.city]), digest, NO_CELL)
+        return written(out, NO_CELL, raw) | dict(
+            walking_sha256=self.walking_sum, low=self.low.tolist(), high=self.high.tolist(), glass_south=GLASS_SOUTH,
+            asked_low=self.asked.low.tolist(), asked_high=self.asked.high.tolist())
+
+
+def heap_up(city, heaps, house=None):
     """All solid triangles of the city into their cells. Gives the register's sum."""
     digest, parts = registered_parts(city)
     everywhere = Box(np.full(3, -np.inf), np.full(3, np.inf))
-    obstacles = Obstacles(with_rooms=False)
+    obstacles = Obstacles(with_rooms=house is not None)
     for part in parts:
         try:
             for faces in part_faces(city, part, obstacles, everywhere):
                 heaps.add(faces)
+                if house:
+                    house.add(faces)
         except (ValueError, KeyError, TypeError, IndexError, struct.error) as error:
             raise BakeError(f"{part['id']}: {error}") from error
     if not heaps.cells:
         raise BakeError("nothing in this city is solid")
+    if house and not obstacles.hidden_nodes:
+        raise BakeError("stone fills the rooms of this city: run cut_weigh_house_rooms.py on it first")
     return digest
 
 
@@ -146,34 +210,36 @@ def flow_sum(city):
     return hashlib.sha256((city / FLOW).read_bytes()).hexdigest()
 
 
-def bake(city, out):
+def bake(city, out, walking=None):
     """`out` appears only when all of it is there."""
     require(not out.exists(), f"{out} exists already")
+    house = House(walking) if walking else None
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent, prefix=f"{out.name}-") as folder:
         baked, plain = (Path(folder) / name for name in ("baked", "plain"))
         baked.mkdir()
         plain.mkdir()
-        index = bake_into(city, baked, Heaps(plain))
+        index = bake_into(city, baked, Heaps(plain), house)
         baked.rename(out)
     return index
 
 
-def bake_into(city, out, heaps):
-    digest = heap_up(city, heaps)
+def bake_into(city, out, heaps, house=None):
+    digest = heap_up(city, heaps, house)
     rim = rim_of_the_water(city, heaps)
     heaps.add(rim)
+    if house:
+        house.add(rim)
     files = []
     for cell in sorted(heaps.cells):
         raw = packed(heaps.faces(cell), digest, cell)
         if raw is None:
             continue
-        name = "{}_{}.solid".format(*cell)
-        (out / name).write_bytes(raw)
-        files.append(dict(file=name, east=cell[0], south=cell[1], triangles=triangles_in(raw), bytes=len(raw),
-                          sha256=hashlib.sha256(raw).hexdigest()))
+        files.append(written(out, cell, raw) | dict(east=cell[0], south=cell[1]))
     index = dict(format=MAGIC.decode(), register_sha256=digest.hex(), flow_sha256=flow_sum(city), cell_units=CELL,
-                 border_units=BORDER, rim_triangles=len(rim), cells=files)
+                 border_units=BORDER, steps_per_unit=STEPS_PER_UNIT, rim_triangles=len(rim), cells=files)
+    if house:
+        index["rooms"] = house.write(out, digest)
     (out / INDEX).write_text(json.dumps(index, indent=1) + "\n")
     return index
 
@@ -182,9 +248,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("city", type=Path)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--rooms", type=Path, help="Walking.glb: the rooms of the Weigh House")
     args = parser.parse_args(argv)
     try:
-        index = bake(args.city, args.out)
+        index = bake(args.city, args.out, args.rooms)
     except (OSError, ValueError, KeyError, TypeError, IndexError, struct.error) as error:
         print(f"Cannot bake the walking tiles: {error}", file=sys.stderr)
         return 1
