@@ -84,7 +84,7 @@
     ),
     (
         row: Game("gfx_memory"),
-        about: "The number in parentheses is the active preset. Apply and restart to change textures and defaults. Saved Gardens, Clouds and shadow settings take priority. Low memory can reduce the active preset.",
+        about: "Apply and restart to load new textures and defaults. The active preset in parentheses can be lower when memory is limited. Saved Gardens, Clouds and shadow settings take priority.",
         choices: [
             ("auto", "Choose at startup using the graphics memory available to the game."),
             ("4", "Small textures, Low gardens, clouds off and coarse shadows."),

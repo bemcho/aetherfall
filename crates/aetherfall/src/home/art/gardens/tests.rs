@@ -678,6 +678,11 @@ fn a_small_budget_changes_the_gardens_default_without_storing_a_choice() {
             gardens_row(&text, GardenChoice::unchosen(profile)).default,
             expected.word()
         );
+        let tips = app.world().resource::<OpeningLines>();
+        let warning = matches!(profile, StartupGraphics::Minimum | StartupGraphics::Compact)
+            .then(|| text.line("gardens.ultra_memory"));
+        assert_eq!(tips.line_of(GARDENS_SETTING, "ultra"), warning);
+        assert_eq!(tips.line_of(GARDENS_SETTING, "high"), None);
         assert_eq!(
             app.world()
                 .resource::<Settings>()
