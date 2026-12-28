@@ -857,7 +857,14 @@ mod tests {
         };
         let (height, time) = (rules.jump.height_m, rules.jump.seconds);
         let (rise, fall) = (4. * height / time, 8. * height / time.powi(2));
-        let at = Vec3::new(900., 1600., 900.);
+        // Such a landing is rare and hangs on the last digits, so each is tried at eight places.
+        let places = (0_u8..8).map(|place| {
+            let on = f32::from(place);
+            (
+                Vec3::new(on * 119. - 420., 1600., 900. - on * 83.),
+                on * 0.043,
+            )
+        });
         let keys: [&[KeyCode]; 4] = [
             &[],
             &[KeyCode::KeyD],
@@ -867,11 +874,14 @@ mod tests {
         for degrees in [0_f32, 10., 30.] {
             for codes in keys {
                 let (mut worst_s, mut late, mut all) = (0_f32, 0, 0);
-                for uphill in [Vec2::NEG_Y, Vec2::Y, Vec2::X, Vec2::NEG_X] {
+                let floors = [Vec2::NEG_Y, Vec2::Y, Vec2::X, Vec2::NEG_X].into_iter();
+                for (uphill, (at, farther)) in
+                    floors.flat_map(|uphill| places.clone().map(move |place| (uphill, place)))
+                {
                     for (lean, gap) in [(0_f32, 0.02), (0., 0.3), (5., 0.1), (20., 0.1), (35., 0.1)]
                     {
                         // The round foot of 0.9 beside the leaning face, over the slope.
-                        let off = 1.2 / lean.to_radians().cos() + gap;
+                        let off = 1.2 / lean.to_radians().cos() + gap + farther;
                         let slope = degrees.to_radians();
                         let solid = slope_beside_a_wall(at, slope, uphill, off, lean.to_radians());
                         for rate in [20, 60, 144] {

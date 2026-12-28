@@ -1471,17 +1471,16 @@ fn returning_from_f9_recalls_the_view_from_before_the_walk() {
     assert!(!app.world().contains_resource::<OnFoot>());
 }
 
-/// The walker 4 m before the great gate, turned away from it, on a floor that goes on through it.
 fn is_in_the_air(app: &App) -> bool {
     matches!(posture(app), Posture::InTheAir(_))
 }
 
-/// Goes on until the feet stand again. Returns how high they came, in real metres.
-fn height_until_landed(app: &mut App) -> f32 {
-    let (from, mut highest) = (feet(app).y, 0_f32);
+/// Goes on until the feet stand again. Returns the height of the highest feet.
+fn highest_until_landed(app: &mut App) -> f32 {
+    let mut highest = feet(app).y;
     for _ in 0..40 {
         app.update();
-        highest = highest.max((feet(app).y - from) / 3.);
+        highest = highest.max(feet(app).y);
         if !is_in_the_air(app) {
             return highest;
         }
@@ -1499,7 +1498,7 @@ fn space_jumps_in_the_walk_and_is_the_citys_again_after_it() {
     let from = feet(&app);
     tap(&mut app, KeyCode::Space);
     assert!(is_in_the_air(&app));
-    let height_m = height_until_landed(&mut app);
+    let height_m = (highest_until_landed(&mut app) - from.y) / 3.;
     assert!((height_m - 0.68).abs() < 0.01, "{height_m}");
     assert!(feet(&app).distance(from) < 0.02);
     assert_eq!(speed(&app), before, "the month is as it was");
@@ -1515,7 +1514,7 @@ fn a_held_space_jumps_once() {
     begin(&mut app);
     key(&mut app, KeyCode::Space, Pressed);
     app.update();
-    height_until_landed(&mut app);
+    highest_until_landed(&mut app);
     for _ in 0..10 {
         app.update();
         assert!(!is_in_the_air(&app));
@@ -1542,7 +1541,7 @@ fn a_menu_and_lost_focus_hold_a_jump_and_it_lands_after_them() {
     updates(&mut app, 30);
     assert_eq!(feet(&app), at, "it waits");
     app.world_mut().despawn(dialog);
-    height_until_landed(&mut app);
+    highest_until_landed(&mut app);
 }
 
 #[test]
@@ -1550,12 +1549,14 @@ fn a_running_jump_into_the_shut_leaves_ends_before_them() {
     let scratch = Scratch::new("foot-jump-gate");
     let (mut app, _) = trial(&scratch);
     before_the_gate(&mut app);
-    key(&mut app, KeyCode::ShiftLeft, Pressed);
-    key(&mut app, KeyCode::KeyW, Pressed);
+    // Turned away from the gate, S leads to it.
+    for code in [KeyCode::ShiftLeft, KeyCode::KeyS] {
+        key(&mut app, code, Pressed);
+    }
     updates(&mut app, 5);
     tap(&mut app, KeyCode::Space);
     assert!(is_in_the_air(&app));
-    height_until_landed(&mut app);
+    highest_until_landed(&mut app);
     updates(&mut app, 20);
     let stopped = feet(&app);
     assert!((stopped.z + 6.7).abs() < 0.05, "{stopped}");
@@ -1570,13 +1571,15 @@ fn the_eye_follows_a_jump_softly_and_stands_where_it_was_after_it() {
     let over_the_feet = |app: &mut App| view(app).0.focus[1] - feet(app).y;
     let standing = over_the_feet(&mut app);
     tap(&mut app, KeyCode::Space);
+    // The key's press and release are the first 0.1 s, in which the feet rise by 0.32 m.
     let behind_m = (standing - over_the_feet(&mut app)) / 3.;
-    assert!((0.02..0.15).contains(&behind_m), "{behind_m}");
-    height_until_landed(&mut app);
+    assert!((0.1..0.25).contains(&behind_m), "{behind_m}");
+    highest_until_landed(&mut app);
     updates(&mut app, 30);
     assert!((over_the_feet(&mut app) - standing).abs() < 0.001);
 }
 
+/// The walker 4 m before the great gate, turned away from it, on a floor that goes on through it.
 fn before_the_gate(app: &mut App) -> f32 {
     begin(app);
     stand_before_the_gate(app)
