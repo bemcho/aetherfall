@@ -8,6 +8,7 @@
 mod files;
 mod graphics_memory;
 mod hide;
+mod maps;
 mod names;
 #[cfg(test)]
 mod tests;
@@ -17,6 +18,7 @@ pub(super) use self::graphics_memory::MemoryMoment;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use bevy::{
@@ -47,6 +49,7 @@ use super::water::{FlowProgress, FlowReadings, SHADER_PATH as FLOW_SHADER};
 use crate::{
     AppState,
     args::Flags,
+    graphics::StartupGraphics,
     home::{
         HomeMode, HomeSystems,
         driver::{HomeActivity, HomeLook, SaveWriter},
@@ -148,22 +151,10 @@ const GREENHOUSE_FOLDER: &str = "greenhouse";
 const WALK_FOLDER: &str = "walk";
 /// The log line a walk waits for.
 const SHOWN_LINE: &str = "New Rock City shown";
-/// Logged when the city shows without waiting longer for the rest of its first picture.
-pub(super) const HOLD_GIVEN_UP_LINE: &str = "Home: the city waits no longer for its first picture";
-/// Maximum combined check, streaming and warm-up time, as `counted_wait_s` counts it. Cold starts
-/// still need measurement.
-const WAIT_LIMIT_S: f32 = 60.0;
-/// How long, as `counted_wait_s` counts it, the city may be held for the rest of Home's first
-/// picture once its own is complete. With r12's gardens that picture stood 12 and 16 s after Home's
-/// cover rose, so this is about twice the worst. `WAIT_LIMIT_S` ends a hold too.
-pub(super) const HOLD_LIMIT_S: f32 = 30.0;
-/// The most waiting one frame may count towards `WAIT_LIMIT_S`, `HOLD_LIMIT_S` and
-/// `FLOW_SHADER_RETRY_LIMIT_S`: the city loads frame by frame, and a dark screen, a hidden window or
-/// a sleeping computer lets hardly any through.
+/// Cap the time credited to optional material retries when a frame is suspended.
 const MOST_WAIT_PER_FRAME_S: f32 = 0.1;
-/// How long, as `counted_wait_s` counts it, Bevy may keep queueing a flow, stone, metal, windows
-/// or ponds pipeline whose shader or import has not loaded before it is given up, well inside
-/// `WAIT_LIMIT_S`.
+/// How long the optional material effects may retry a shader before falling back to
+/// their plain material. Loading the required city and its water has no deadline.
 pub(super) const FLOW_SHADER_RETRY_LIMIT_S: f32 = 10.0;
 /// Anisotropic filtering of the shared maps, which keeps ground seen at a low angle sharp.
 const MAP_ANISOTROPY: u16 = 16;
@@ -289,6 +280,9 @@ pub(in crate::home) fn prepare_table(app: &mut App, flags: &Flags) -> Option<Tab
     match table {
         Ok(table) => {
             app.insert_resource(city);
+            if flags.agent_playtest {
+                app.add_systems(Update, report_stalled_load.after(CityUpdate));
+            }
             Some(table)
         }
         Err(problem) => {
@@ -304,17 +298,18 @@ enum Phase {
     /// Not asked for yet.
     Idle,
     /// Every file is being checked against the register, off the main thread.
-    Checking(Task<Result<files::CheckedCity, CityProblem>>),
+    Checking {
+        task: Task<Result<files::CheckedCity, CityProblem>>,
+        checks: Arc<files::FileChecks>,
+    },
     /// Keep the checked parts back until every shared image is loaded.
     Maps(Vec<CityPart>),
     /// The parts are loading and landing on the graphics card.
     Streaming,
     /// Draw under the splash or Home cover until shaders are quiet.
     Warming(WarmUp),
-    /// The city's own picture is complete under Home's loading cover, and someone is still
-    /// preparing their part of it (`FirstPictureHold`). Carries the hold's counted seconds, which
-    /// `HOLD_LIMIT_S` ends.
-    Holding(f32),
+    /// The city is ready but the gardens still have work under Home's cover.
+    Holding,
     Shown,
     /// Terminal until restart.
     Failed,
@@ -328,15 +323,35 @@ struct Part {
     bounds: Bounds,
 }
 
+/// What the player can see while Home is still covered. Counts are work completed,
+/// except for the shader queue, which can grow as new materials arrive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LoadingStep {
+    Starting,
+    Validating(usize, usize),
+    Textures(usize, usize),
+    CityParts(usize, usize),
+    Assembling,
+    Water,
+    Shaders(usize),
+    OpeningHome,
+    CheckingGardens,
+    Gardens,
+    PlantSurfaces(usize, usize),
+    GardenShaders(usize),
+    FirstFrame,
+}
+
+#[cfg(test)]
 impl Phase {
     fn name(&self) -> &'static str {
         match self {
             Self::Idle => "waiting to start",
-            Self::Checking(_) => "checking the files",
+            Self::Checking { .. } => "checking the files",
             Self::Maps(_) => "loading the shared maps",
             Self::Streaming => "loading the parts",
             Self::Warming(_) => "warming up the shaders",
-            Self::Holding(_) => "waiting for the rest of the first picture",
+            Self::Holding => "waiting for the rest of the first picture",
             Self::Shown => "shown",
             Self::Failed => "failed",
         }
@@ -356,15 +371,9 @@ pub(crate) struct NewCity {
     /// Some GLBs declare maps that no material binds. Their loader drops those temporary
     /// handles before another GLB necessarily asks for the same path.
     shared_maps: Vec<Handle<Image>>,
-    /// What of the view's wait for the city counts, which `WAIT_LIMIT_S` ends.
-    counted_waited_s: f32,
-    /// The seconds the view has really waited for the city: only the failure's text names them.
-    real_waited_s: f32,
-    /// Counted seconds (`counted_wait_s`) the flow shader has been retried without a break, which
-    /// `FLOW_SHADER_RETRY_LIMIT_S` ends.
-    shader_retry_s: f32,
-    /// The city has been held on this visit to Home, which it is once at most: a hold it gave up
-    /// on must not start again while the cover is still lifting.
+    /// Updated in the same pass that counts the textures, models and pending shaders.
+    loading: LoadingStep,
+    /// Prepare the first picture at most once per visit, even while the cover is lifting.
     held_this_visit: bool,
 }
 
@@ -402,13 +411,37 @@ impl StrandedPipelines {
     }
 }
 
+/// Abandoned optional materials can leave permanent entries in Bevy's pipeline queue.
+/// The final image must use the same exemption as the city that it covers.
+pub(crate) fn stranded_pipelines(world: &World) -> usize {
+    if world.get_resource::<State<AppState>>().map(State::get) != Some(&AppState::Home) {
+        return 0;
+    }
+    world.get_resource::<StrandedPipelines>().map_or(0, |p| p.0)
+}
+
+#[derive(SystemParam)]
+pub(super) struct CityShaders<'w> {
+    backlog: Option<Res<'w, PipelineBacklog>>,
+    stranded: Option<Res<'w, StrandedPipelines>>,
+}
+
+impl CityShaders<'_> {
+    pub(super) fn pending(&self) -> usize {
+        let waiting = self.backlog.as_deref().map_or(0, PipelineBacklog::pending);
+        self.stranded
+            .as_ref()
+            .map_or(waiting, |s| s.still_compiling(waiting))
+    }
+}
+
 /// Set while someone still has something to put into Home's first picture. The city, drawn under
-/// the loading cover, waits for it, at most for `HOLD_LIMIT_S`.
+/// the loading cover, waits for it to be ready or explicitly refused.
 #[derive(Resource, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct FirstPictureHold(pub(super) bool);
 
 /// On a mesh Home's loading cover does not wait for: its owner holds the city through
-/// `FirstPictureHold` instead, which gives up in time.
+/// `FirstPictureHold` instead.
 #[derive(Component)]
 pub(in crate::home) struct HeldForFirstPicture;
 
@@ -466,9 +499,7 @@ impl NewCity {
             parts: Vec::new(),
             digests: BTreeMap::new(),
             shared_maps: Vec::new(),
-            counted_waited_s: 0.0,
-            real_waited_s: 0.0,
-            shader_retry_s: 0.0,
+            loading: LoadingStep::Starting,
             held_this_visit: false,
         }
     }
@@ -511,7 +542,7 @@ impl NewCity {
     fn draws(&self) -> bool {
         matches!(
             self.phase,
-            Phase::Warming(_) | Phase::Holding(_) | Phase::Shown
+            Phase::Warming(_) | Phase::Holding | Phase::Shown
         )
     }
 
@@ -523,7 +554,7 @@ impl NewCity {
 
     /// Every part, shader and sheet of water of the city's own is ready.
     fn own_picture_complete(&self) -> bool {
-        matches!(self.phase, Phase::Holding(_) | Phase::Shown)
+        matches!(self.phase, Phase::Holding | Phase::Shown)
     }
 
     fn awaited(&self) -> bool {
@@ -540,30 +571,18 @@ impl NewCity {
         matches!(self.phase, Phase::Streaming) || self.draws()
     }
 
-    /// Whether counting a frame that took `frame_s` runs the limit out. Ask before it is counted.
-    fn runs_out_with(&self, frame_s: f32) -> bool {
-        self.counted_waited_s + counted_wait_s(frame_s) >= WAIT_LIMIT_S
-    }
-
-    /// Counts a frame that took `frame_s`. The city fails when the limit has run out, unless its
-    /// own picture is complete: then it is a hold that ran out.
-    fn wait(&mut self, frame_s: f32, writer: Option<&mut SaveWriter>) {
-        let runs_out = self.runs_out_with(frame_s);
-        self.counted_waited_s += counted_wait_s(frame_s);
-        self.real_waited_s += frame_s;
-        if runs_out {
-            if self.own_picture_complete() {
-                self.give_up_the_hold();
-                return;
+    fn loading_step(&self) -> Option<LoadingStep> {
+        Some(match &self.phase {
+            Phase::Idle => LoadingStep::Starting,
+            Phase::Checking { checks, .. } => {
+                let (done, total) = checks.progress();
+                LoadingStep::Validating(done, total)
             }
-            self.fail(
-                &CityProblem::TooSlow {
-                    phase: self.phase.name(),
-                    waited_s: self.real_waited_s as u64,
-                },
-                writer,
-            );
-        }
+            Phase::Maps(_) | Phase::Streaming | Phase::Warming(_) => self.loading,
+            Phase::Holding => LoadingStep::Gardens,
+            Phase::Shown => LoadingStep::FirstFrame,
+            Phase::Failed => return None,
+        })
     }
 
     fn fail(&mut self, problem: &CityProblem, writer: Option<&mut SaveWriter>) {
@@ -579,6 +598,7 @@ impl NewCity {
             | CityProblem::MissingFile(_)
             | CityProblem::NoDataFolder
             | CityProblem::Layout { missing: true, .. } => "missing",
+            CityProblem::Incomplete { .. } => "residency",
             _ => "invalid",
         };
         let folder = self.folder.as_ref().map_or_else(
@@ -600,12 +620,13 @@ impl NewCity {
         models: &mut StreamedModels,
         writer: Option<&mut SaveWriter>,
         state: impl Fn(AssetId<Image>) -> LoadState,
+        prepare: impl FnOnce(&[Handle<Image>]),
     ) {
-        let mut waiting = false;
+        let mut loaded = 0;
         for handle in &self.shared_maps {
             match state(handle.id()) {
-                LoadState::Loaded => {}
-                LoadState::Loading | LoadState::NotLoaded => waiting = true,
+                LoadState::Loaded => loaded += 1,
+                LoadState::Loading | LoadState::NotLoaded => {}
                 LoadState::Failed(error) => {
                     let problem = CityProblem::Unreadable {
                         file: handle
@@ -618,7 +639,12 @@ impl NewCity {
                 }
             }
         }
-        if !waiting && let Phase::Maps(parts) = &mut self.phase {
+        self.loading = LoadingStep::Textures(loaded, self.shared_maps.len());
+        if loaded == self.shared_maps.len()
+            && let Phase::Maps(parts) = &mut self.phase
+        {
+            // These are still MAIN_WORLD images. The first model to use each map uploads it.
+            prepare(&self.shared_maps);
             let parts = std::mem::take(parts);
             self.start_streaming(parts, models);
         }
@@ -647,6 +673,7 @@ impl NewCity {
             })
             .collect();
         info!("New Rock City checked: {} parts, loading", self.parts.len());
+        self.loading = LoadingStep::CityParts(0, self.parts.len());
         self.phase = Phase::Streaming;
     }
 
@@ -660,14 +687,24 @@ impl NewCity {
     }
 
     fn advance(&mut self, progress: &Progress, writer: Option<&mut SaveWriter>) {
-        let counted_s = counted_wait_s(progress.delta_s);
-        if let Some(problem) = self.flow_problem(&progress.flow, counted_s) {
-            // Like a missing part: the city fails at once instead of waiting out its limit.
+        if let Some(problem) = Self::flow_problem(&progress.flow) {
             self.fail(&problem, writer);
             return;
         }
+        self.loading = if progress.missing > 0 {
+            LoadingStep::CityParts(
+                self.parts.len().saturating_sub(progress.missing),
+                self.parts.len(),
+            )
+        } else if !progress.settled {
+            LoadingStep::Assembling
+        } else if !progress.flow.settled() {
+            LoadingStep::Water
+        } else {
+            LoadingStep::Shaders(progress.pipelines_waiting)
+        };
         match self.phase {
-            Phase::Warming(_) | Phase::Holding(_) | Phase::Shown if progress.missing > 0 => {
+            Phase::Warming(_) | Phase::Holding | Phase::Shown if progress.missing > 0 => {
                 self.fail(
                     &CityProblem::Incomplete {
                         missing: progress.missing,
@@ -677,7 +714,7 @@ impl NewCity {
                 );
             }
             Phase::Warming(_) => self.warm_up(progress),
-            Phase::Holding(_) => self.wait_for_the_holder(progress, counted_s),
+            Phase::Holding if !progress.held && progress.quiet() => self.show(),
             // Shown before Home was entered, as under the splash: Home's cover can still wait.
             Phase::Shown if progress.held && !self.held_this_visit => {
                 self.hold();
@@ -689,27 +726,21 @@ impl NewCity {
         }
     }
 
-    /// A flow that cannot load, a flow shader that cannot be built, or one Bevy has retried for
-    /// longer than `FLOW_SHADER_RETRY_LIMIT_S`. Each retry is timed from its own start.
-    fn flow_problem(&mut self, flow: &FlowProgress, counted_s: f32) -> Option<CityProblem> {
-        let shader_failed = |reason: &String| CityProblem::FlowShader {
-            shader: FLOW_SHADER.to_owned(),
-            reason: reason.clone(),
-        };
-        if !matches!(flow, FlowProgress::ShaderRetrying(_)) {
-            self.shader_retry_s = 0.0;
-        }
+    /// A queued shader import is still loading. Only an actual error stops the city.
+    fn flow_problem(flow: &FlowProgress) -> Option<CityProblem> {
         match flow {
             FlowProgress::Failed(reason) => Some(CityProblem::Unreadable {
                 file: files::FLOW_FILE.to_owned(),
                 reason: reason.clone(),
             }),
-            FlowProgress::ShaderFailed(reason) => Some(shader_failed(reason)),
-            FlowProgress::ShaderRetrying(reason) => {
-                self.shader_retry_s += counted_s;
-                (self.shader_retry_s >= FLOW_SHADER_RETRY_LIMIT_S).then(|| shader_failed(reason))
-            }
-            FlowProgress::NoWater | FlowProgress::Loading | FlowProgress::Bound => None,
+            FlowProgress::ShaderFailed(reason) => Some(CityProblem::FlowShader {
+                shader: FLOW_SHADER.to_owned(),
+                reason: reason.clone(),
+            }),
+            FlowProgress::NoWater
+            | FlowProgress::Loading
+            | FlowProgress::ShaderRetrying(_)
+            | FlowProgress::Bound => None,
         }
     }
 
@@ -734,37 +765,11 @@ impl NewCity {
 
     fn hold(&mut self) {
         self.held_this_visit = true;
-        self.phase = Phase::Holding(0.0);
-    }
-
-    /// The hold ends when its owner is done and all is quiet again. At `HOLD_LIMIT_S` it ends
-    /// whatever still compiles: the city's own picture was complete before the hold.
-    fn wait_for_the_holder(&mut self, progress: &Progress, counted_s: f32) {
-        let Phase::Holding(held_s) = &mut self.phase else {
-            return;
-        };
-        *held_s += counted_s;
-        let held_s = *held_s;
-        let done = !progress.held && progress.quiet();
-        if done {
-            info!(
-                "Home: the city was held {held_s:.1} s of {HOLD_LIMIT_S} s for its first picture"
-            );
-            self.show();
-        } else if held_s >= HOLD_LIMIT_S {
-            self.give_up_the_hold();
-        }
-    }
-
-    fn give_up_the_hold(&mut self) {
-        warn!("{HOLD_GIVEN_UP_LINE}: the wait for it ran out");
-        self.show();
+        self.phase = Phase::Holding;
     }
 
     fn show(&mut self) {
         info!("{SHOWN_LINE}: {} parts", self.parts.len());
-        self.counted_waited_s = 0.0;
-        self.real_waited_s = 0.0;
         self.phase = Phase::Shown;
     }
 
@@ -842,6 +847,15 @@ impl CityWait<'_> {
         self.city.as_deref().is_some_and(NewCity::awaited)
     }
 
+    pub(crate) fn loading_step(&self) -> Option<LoadingStep> {
+        let city = self.city.as_deref()?;
+        // The garden hold can change in PostUpdate, before the next city update.
+        if matches!(city.phase, Phase::Shown | Phase::Holding) && self.first_picture_held() {
+            return Some(LoadingStep::Gardens);
+        }
+        city.loading_step()
+    }
+
     /// The city cannot be shown in this launch.
     pub(crate) fn has_failed(&self) -> bool {
         self.city
@@ -849,8 +863,7 @@ impl CityWait<'_> {
             .is_some_and(|city| matches!(city.phase, Phase::Failed))
     }
 
-    /// Someone still has something to put into the first picture, also after the city gave up
-    /// waiting for it.
+    /// The gardens still have something to put into the first picture.
     pub(crate) fn first_picture_held(&self) -> bool {
         self.hold.as_deref().is_some_and(|hold| hold.0)
     }
@@ -1082,7 +1095,12 @@ fn install_streaming(app: &mut App) {
     #[derive(States, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
     struct CityStreaming;
     app.init_state::<CityStreaming>()
+        .init_resource::<StartupGraphics>()
         .insert_resource(RenderErrorHandler(recover_from_out_of_memory))
+        .add_systems(
+            PostUpdate,
+            maps::limit_garden_images.after(bevy::asset::AssetEventSystems),
+        )
         .add_plugins((
             PipelineBacklogPlugin,
             StreamPlugin {
@@ -1106,7 +1124,6 @@ fn add_streaming_systems<Marker>(app: &mut App, in_home: impl SystemCondition<Ma
         .add_systems(
             Update,
             (
-                limit_the_wait,
                 finish_checking,
                 ensure_root.run_if(streaming),
                 stream_city.run_if(streaming),
@@ -1169,26 +1186,35 @@ pub(super) fn counted_wait_s(frame_s: f32) -> f32 {
     frame_s.min(MOST_WAIT_PER_FRAME_S)
 }
 
-/// Fails the city when the view has waited for it too long.
-fn limit_the_wait(
-    mut city: ResMut<NewCity>,
+/// Diagnostic for --agent-playtest only. The external walk sets its own deadline.
+/// Do not end a load, change the save state, or assume a particular disk or GPU speed.
+fn report_stalled_load(
+    city: Res<NewCity>,
     time: Res<Time<Real>>,
-    writer: Option<ResMut<SaveWriter>>,
+    mut last: Local<Option<(LoadingStep, f32)>>,
     models: Res<StreamedModels>,
     instances: CityInstances,
     server: Option<Res<AssetServer>>,
     materials: Option<Res<Assets<StandardMaterial>>>,
 ) {
-    if city.awaited() && !matches!(city.phase, Phase::Failed) {
-        let frame_s = time.delta_secs();
-        if city.runs_out_with(frame_s) && !city.own_picture_complete() {
-            instances.log_wait(&city.parts, &models);
-            if let (Some(server), Some(materials)) = (server, materials) {
-                log_pending_assets(&city.parts, &server, &materials);
-            }
+    let Some(step) = city.loading_step().filter(|_| city.awaited()) else {
+        *last = None;
+        return;
+    };
+    let now = time.elapsed_secs();
+    if let Some((previous, since)) = *last
+        && previous == step
+    {
+        if now - since < 60.0 {
+            return;
         }
-        city.wait(frame_s, writer.map(ResMut::into_inner));
+        warn!("Rock City still loading at {step:?}");
+        instances.log_wait(&city.parts, &models);
+        if let (Some(server), Some(materials)) = (server, materials) {
+            log_pending_assets(&city.parts, &server, &materials);
+        }
     }
+    *last = Some((step, now));
 }
 
 /// Match Bevy's dependency warnings to paths without retaining any extra handles.
@@ -1251,9 +1277,11 @@ fn begin_checking(mut city: ResMut<NewCity>, writer: Option<ResMut<SaveWriter>>)
     match city.folder.clone() {
         Ok(folder) => {
             let art = city.art;
-            let check = AsyncComputeTaskPool::get()
-                .spawn(async move { files::check_for_streaming(&folder, art) });
-            city.phase = Phase::Checking(check);
+            let checks = Arc::new(files::FileChecks::default());
+            let worker = Arc::clone(&checks);
+            let task = AsyncComputeTaskPool::get()
+                .spawn(async move { files::check_for_streaming(&folder, art, &worker) });
+            city.phase = Phase::Checking { task, checks };
         }
         Err(problem) => city.fail(&problem, writer.map(ResMut::into_inner)),
     }
@@ -1287,28 +1315,45 @@ fn card_reads(maps: &[SharedMap], card: Option<&CompressedImageFormatSupport>) -
     reads_bc || maps.iter().all(|map| map.format == MapFormat::Png)
 }
 
+#[derive(SystemParam)]
+struct MapAssets<'w> {
+    server: Option<Res<'w, AssetServer>>,
+    sampler: Option<Res<'w, DefaultGltfImageSampler>>,
+    card: Option<Res<'w, CompressedImageFormatSupport>>,
+    images: Option<ResMut<'w, Assets<Image>>>,
+    graphics: Option<Res<'w, StartupGraphics>>,
+}
+
 fn finish_checking(
     mut city: ResMut<NewCity>,
     mut models: ResMut<StreamedModels>,
     writer: Option<ResMut<SaveWriter>>,
-    server: Option<Res<AssetServer>>,
-    sampler: Option<Res<DefaultGltfImageSampler>>,
-    card: Option<Res<CompressedImageFormatSupport>>,
+    maps: MapAssets,
 ) {
     if matches!(city.phase, Phase::Maps(_)) {
-        let server = server.expect("the shared maps were requested from this server");
-        city.wait_for_maps(&mut models, writer.map(ResMut::into_inner), |id| {
-            server.load_state(id)
-        });
+        let server = maps
+            .server
+            .expect("the shared maps were requested from this server");
+        city.wait_for_maps(
+            &mut models,
+            writer.map(ResMut::into_inner),
+            |id| server.load_state(id),
+            |handles| {
+                if let Some(edge) = maps.graphics.and_then(|g| g.city_map_edge()) {
+                    let mut images = maps.images.expect("the city's loaded images");
+                    maps::limit_size(handles, &mut images, edge);
+                }
+            },
+        );
         return;
     }
     // Polling the task alone changes no city data. Publishing its answer below does.
-    let Phase::Checking(check) = &mut city.bypass_change_detection().phase else {
+    let Phase::Checking { task, .. } = &mut city.bypass_change_detection().phase else {
         return;
     };
-    let finished = block_on(poll_once(check));
+    let finished = block_on(poll_once(task));
     match finished {
-        Some(Ok(checked)) if !card_reads(&checked.maps, card.as_deref()) => city.fail(
+        Some(Ok(checked)) if !card_reads(&checked.maps, maps.card.as_deref()) => city.fail(
             &CityProblem::NoBlockCompression,
             writer.map(ResMut::into_inner),
         ),
@@ -1316,8 +1361,10 @@ fn finish_checking(
             city.start_streaming(checked.parts, &mut models)
         }
         Some(Ok(checked)) => {
-            let server = server.expect("city maps need the asset server");
-            let sampler = sampler.map_or_else(ImageSamplerDescriptor::linear, |s| s.get());
+            let server = maps.server.expect("city maps need the asset server");
+            let sampler = maps
+                .sampler
+                .map_or_else(ImageSamplerDescriptor::linear, |s| s.get());
             city.shared_maps = checked
                 .maps
                 .into_iter()
@@ -1332,6 +1379,7 @@ fn finish_checking(
                         .load(path)
                 })
                 .collect();
+            city.loading = LoadingStep::Textures(0, city.shared_maps.len());
             city.phase = Phase::Maps(checked.parts);
         }
         Some(Err(problem)) => city.fail(&problem, writer.map(ResMut::into_inner)),
@@ -1425,7 +1473,7 @@ impl CityInstances<'_, '_> {
             "fixed"
         };
         warn!(
-            "City stream timeout: settled={} used={} resident={} budget={} source={source} driver_usage={:?} missing={missing:?} unready={unready:?}",
+            "City stream diagnostics: settled={} used={} resident={} budget={} source={source} driver_usage={:?} missing={missing:?} unready={unready:?}",
             models.settled(),
             models.used(),
             models.resident_bytes(),
@@ -1447,8 +1495,7 @@ fn stream_city(
 ) {
     let FrameReadings {
         models,
-        backlog,
-        stranded,
+        shaders,
         time,
         flow_readings,
         hold,
@@ -1497,24 +1544,17 @@ fn stream_city(
     let held = hold.0 && !covers.is_empty();
     // Keep checking residency and water failures. A settled picture needs no
     // instance readiness sweep or writes to NewCity (which move the name anchors).
-    if city.shows()
-        && missing == 0
-        && flow_progress.settled()
-        && city.shader_retry_s == 0.0
-        && (!held || city.held_this_visit)
-    {
+    if city.shows() && missing == 0 && flow_progress.settled() && (!held || city.held_this_visit) {
         return;
     }
     let settled =
         city.has_what_it_streams(&models) && (missing > 0 || instances.complete(city.parts.len()));
-    let waiting = backlog.pending();
     city.advance(
         &Progress {
             missing,
             first_missing,
             settled,
-            pipelines_waiting: stranded
-                .map_or(waiting, |stranded| stranded.still_compiling(waiting)),
+            pipelines_waiting: shaders.pending(),
             flow: flow_progress,
             held,
             delta_s: time.delta_secs(),
@@ -1527,8 +1567,7 @@ fn stream_city(
 #[derive(SystemParam)]
 struct FrameReadings<'w, 's> {
     models: Res<'w, StreamedModels>,
-    backlog: Res<'w, PipelineBacklog>,
-    stranded: Option<Res<'w, StrandedPipelines>>,
+    shaders: CityShaders<'w>,
     time: Res<'w, Time<Real>>,
     flow_readings: FlowReadings<'w, 's>,
     hold: Res<'w, FirstPictureHold>,
