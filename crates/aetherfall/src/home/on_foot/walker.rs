@@ -10,11 +10,21 @@ pub(super) use crate::home::city_scale::CityScale as PeopleScale;
 const LONGEST_PICTURE_S: f32 = 0.25;
 /// A speed this little over the walk's pace still is the walk's pace.
 const SAME_PACE_M_S: f32 = 0.001;
+/// Crouches beside the key that the player chose for it.
+pub(super) const CROUCH_TOO: KeyCode = KeyCode::AltLeft;
 /// No limit on the velocity.
 pub(super) const ANY_VELOCITY: Rect = Rect {
     min: Vec2::MIN,
     max: Vec2::MAX,
 };
+
+/// How the walker holds the body. Each has a height, an eye and a pace of its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Posture {
+    #[default]
+    Standing,
+    Crouched,
+}
 
 #[derive(Clone, Copy, Deserialize)]
 pub(super) struct WalkRules {
@@ -24,6 +34,7 @@ pub(super) struct WalkRules {
     pub(super) start_yaw_deg: f32,
     pub(super) walk_m_s: f32,
     pub(super) run_m_s: f32,
+    pub(super) crouch_m_s: f32,
     speed_up_m_s2: f32,
     pub(super) slow_down_m_s2: f32,
     radius_m: f32,
@@ -32,6 +43,8 @@ pub(super) struct WalkRules {
     step_down_m: f32,
     steepest_deg: f32,
     eye_height_m: f32,
+    crouched_height_m: f32,
+    crouched_eye_height_m: f32,
 }
 
 impl Default for WalkRules {
@@ -55,14 +68,33 @@ impl WalkRules {
         }
     }
 
+    /// Of somebody who stands.
+    #[cfg(test)]
     pub(super) fn eye_height(self) -> f32 {
         self.scale.metres(self.eye_height_m)
     }
 
+    /// Over the feet, in real metres.
+    pub(super) fn eye_height_m(&self, posture: Posture) -> f32 {
+        match posture {
+            Posture::Standing => self.eye_height_m,
+            Posture::Crouched => self.crouched_eye_height_m,
+        }
+    }
+
+    /// Of somebody who stands.
     pub(super) fn body(self) -> BodySize {
+        self.body_in(Posture::Standing)
+    }
+
+    fn body_in(self, posture: Posture) -> BodySize {
+        let height_m = match posture {
+            Posture::Standing => self.height_m,
+            Posture::Crouched => self.crouched_height_m,
+        };
         BodySize {
             radius_m: self.scale.metres(self.radius_m),
-            height_m: self.scale.metres(self.height_m),
+            height_m: self.scale.metres(height_m),
         }
     }
 
@@ -80,14 +112,17 @@ pub(super) struct Steering {
     pub(super) forward: f32,
     pub(super) right: f32,
     pub(super) runs: bool,
+    pub(super) crouches: bool,
 }
 
+/// The keys that are the same for every player. The player's own crouch key comes on top.
 pub(super) fn steering(keys: &ButtonInput<KeyCode>) -> Steering {
     let held = |key| f32::from(keys.pressed(key) as u8);
     Steering {
         forward: held(KeyCode::KeyW) - held(KeyCode::KeyS),
         right: held(KeyCode::KeyD) - held(KeyCode::KeyA),
         runs: keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]),
+        crouches: keys.pressed(CROUCH_TOO),
     }
 }
 
@@ -141,9 +176,21 @@ pub(super) struct Walker {
     pub(super) walked_m: f32,
     /// Level, in real metres a second, on (x, z).
     pub(super) velocity_m_s: Vec2,
+    pub(super) posture: Posture,
 }
 
 impl Walker {
+    /// Down at once, up again only where the standing body fits.
+    pub(super) fn take_posture(&mut self, crouches: bool, solid: &SolidMesh, rules: &WalkRules) {
+        let has_to_stay_low =
+            || self.posture == Posture::Crouched && !solid.is_clear(self.feet, rules.body());
+        self.posture = if crouches || has_to_stay_low() {
+            Posture::Crouched
+        } else {
+            Posture::Standing
+        };
+    }
+
     /// Brings the velocity one picture nearer to what the keys ask for, within `allowed`, and
     /// returns the level way of this picture, in city units.
     pub(super) fn pace(
@@ -155,10 +202,10 @@ impl Walker {
         seconds: f32,
     ) -> Vec2 {
         let seconds = counted(seconds);
-        let speed = if steering.runs {
-            rules.run_m_s
-        } else {
-            rules.walk_m_s
+        let speed = match self.posture {
+            Posture::Crouched => rules.crouch_m_s,
+            Posture::Standing if steering.runs => rules.run_m_s,
+            Posture::Standing => rules.walk_m_s,
         };
         let wanted = heading(steering, view_yaw) * speed;
         let (velocity, way_m) = changed_pace(self.velocity_m_s, wanted, rules, seconds);
@@ -175,7 +222,8 @@ impl Walker {
         if way == Vec2::ZERO {
             return;
         }
-        let landing = solid.step(self.feet, way, rules.body(), rules.limits());
+        let body = rules.body_in(self.posture);
+        let landing = solid.step(self.feet, way, body, rules.limits());
         let delta = landing.feet - self.feet;
         self.feet = landing.feet;
         self.walked_m += rules.scale.real(delta.length());
@@ -235,9 +283,71 @@ mod tests {
     fn go(walker: &mut Walker, solid: &SolidMesh, codes: &[KeyCode], rate: u16, seconds: f32) {
         let (rules, picture) = (WalkRules::in_metres(), 1. / f32::from(rate));
         for _ in 0..(seconds * f32::from(rate)).round() as u32 {
+            walker.take_posture(held(codes).crouches, solid, &rules);
             let way = walker.pace(held(codes), 0., ANY_VELOCITY, &rules, picture);
             walker.step(solid, way, &rules, picture);
         }
+    }
+
+    const CROUCH: [KeyCode; 2] = [KeyCode::KeyW, CROUCH_TOO];
+
+    /// Level ground with a roof at `height` from z = -2 to z = -4.
+    fn low_passage(height: f32) -> SolidMesh {
+        let mut faces = ground(0., 5., -9.).to_vec();
+        faces.extend(ground(height, -2., -4.));
+        faces.extend(face(-2., height, 3.));
+        faces.extend(face(-4., height, 3.));
+        SolidMesh::new(&faces).unwrap()
+    }
+
+    #[test]
+    fn a_crouch_goes_at_a_metre_a_second_also_with_shift() {
+        let solid = low_passage(1.5);
+        for codes in [
+            &CROUCH[..],
+            &[KeyCode::KeyW, CROUCH_TOO, KeyCode::ShiftLeft],
+        ] {
+            let mut walker = Walker::default();
+            go(&mut walker, &solid, codes, 20, 1.);
+            assert!((walker.feet.z + 1.).abs() < 0.01, "{}", walker.feet);
+        }
+    }
+
+    #[test]
+    fn a_run_slows_down_into_the_crouch() {
+        let mut walker = Walker::default();
+        paced(&mut walker, &RUN, 20, 1.);
+        walker.posture = Posture::Crouched;
+        paced(&mut walker, &CROUCH, 20, 0.05);
+        assert!((walker.velocity_m_s.length() - 3.5).abs() < 0.01);
+        paced(&mut walker, &CROUCH, 20, 0.5);
+        assert_eq!(walker.velocity_m_s, Vec2::new(0., -1.));
+    }
+
+    #[test]
+    fn under_a_low_roof_only_a_crouch_goes_and_it_stands_up_behind_it() {
+        let solid = low_passage(1.5);
+        let mut upright = Walker::default();
+        go(&mut upright, &solid, &[KeyCode::KeyW], 20, 5.);
+        assert!(upright.feet.z > -2., "{}", upright.feet);
+
+        let mut walker = Walker::default();
+        go(&mut walker, &solid, &CROUCH, 20, 3.);
+        assert!((walker.feet.z + 3.).abs() < 0.05, "{}", walker.feet);
+        go(&mut walker, &solid, &[], 20, 1.);
+        assert_eq!(walker.posture, Posture::Crouched, "the roof is too low");
+        go(&mut walker, &solid, &[KeyCode::KeyW], 20, 0.5);
+        assert_eq!(walker.posture, Posture::Crouched);
+        go(&mut walker, &solid, &[KeyCode::KeyW], 20, 1.5);
+        assert_eq!(walker.posture, Posture::Standing);
+        assert!(walker.feet.z < -4., "{}", walker.feet);
+    }
+
+    #[test]
+    fn a_roof_lower_than_the_crouch_stops_it() {
+        let mut walker = Walker::default();
+        go(&mut walker, &low_passage(1.3), &CROUCH, 20, 5.);
+        assert!(walker.feet.z > -2., "{}", walker.feet);
     }
 
     fn quad(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> [[Vec3; 3]; 2] {

@@ -4,9 +4,9 @@ use bevy::input::mouse::MouseMotion;
 use bevy::tasks::AsyncComputeTaskPool;
 use bevy::ui_widgets::ButtonPlugin;
 use gt_collision::SolidMesh;
-use gt_settings::{Binding, Bindings, Dialog, SettingsOpen};
+use gt_settings::{Binding, Bindings, Dialog, Rebind, SettingsOpen};
 
-use super::*;
+use super::{walker::Posture, *};
 use crate::{
     Action,
     home::{
@@ -14,8 +14,11 @@ use crate::{
         driver::{ChosenMonth, HomeGame, HomeSpeed},
         ground::StreetGrid,
         hud::{ClockButtons, ClockPanel, DateText},
+        hud_alerts::AlertButton,
         input::{ShelfTool, test_view},
-        live_home_app, live_home_app_with, reach_tick,
+        live_home_app, live_home_app_with,
+        news_panel::{NewsButton, NewsSwitchButton},
+        reach_tick,
         tests::stand_the_clock_at,
         walkers::WalkClock,
         watch::WatchView,
@@ -569,7 +572,9 @@ fn the_walk_shows_only_its_keys_and_the_size_stays() {
         .iter(world)
         .map(|text| text.0.clone())
         .collect();
-    assert!(words.iter().any(|text| text == KEYS_WHILE_WALKING));
+    let keys = keys_while_walking(Binding::Key(KeyCode::KeyC));
+    assert!(words.contains(&keys));
+    assert!(!words.iter().any(|text| text == LIVE_TO_BATTLE));
     assert!(!words.iter().any(|text| text.contains("m tall")));
     let before = view(&mut app);
     for code in [
@@ -585,6 +590,216 @@ fn the_walk_shows_only_its_keys_and_the_size_stays() {
         Vec3::splat(3.)
     );
     assert_eq!(view(&mut app), before);
+}
+
+fn posture(app: &App) -> Posture {
+    app.world().resource::<OnFoot>().walker.posture
+}
+
+#[test]
+fn c_and_left_alt_crouch_and_the_eye_goes_down_and_up_again() {
+    for code in [KeyCode::KeyC, KeyCode::AltLeft] {
+        let scratch = Scratch::new("foot-crouch");
+        let (mut app, _) = trial(&scratch);
+        begin(&mut app);
+        let eyes_over_the_feet = |app: &mut App| view(app).0.focus[1] - feet(app).y;
+        app.update();
+        let standing = eyes_over_the_feet(&mut app);
+        key(&mut app, KeyCode::KeyW, Pressed);
+        key(&mut app, code, Pressed);
+        app.update();
+        let sinking = eyes_over_the_feet(&mut app);
+        assert!(standing - 1.02 < sinking && sinking < standing, "{sinking}");
+        updates(&mut app, 30);
+        assert_eq!(posture(&app), Posture::Crouched, "{code:?}");
+        assert!((speed_m_s(&app) - 1.).abs() < 1e-4, "{code:?}");
+        assert!((standing - eyes_over_the_feet(&mut app) - 1.02).abs() < 0.01);
+        key(&mut app, code, Released);
+        updates(&mut app, 30);
+        assert_eq!(posture(&app), Posture::Standing, "{code:?}");
+        assert!((speed_m_s(&app) - 1.4).abs() < 1e-4, "{code:?}");
+        assert!((standing - eyes_over_the_feet(&mut app)).abs() < 0.01);
+    }
+}
+
+#[test]
+fn the_crouch_keys_do_nothing_else_while_walking_whatever_the_player_put_on_them() {
+    let scratch = Scratch::new("foot-crouch-keys");
+    let (mut app, _) = trial(&scratch);
+    for (action, code) in [
+        (Action::HomeDouble, KeyCode::KeyC),
+        (Action::HomePause, KeyCode::AltLeft),
+    ] {
+        let binding = Binding::Key(code);
+        app.world_mut().write_message(Rebind { action, binding });
+    }
+    app.update();
+    let speed = |app: &App| app.world().resource::<HomeGame>().speed;
+    let before = speed(&app);
+    begin(&mut app);
+    for code in [KeyCode::KeyC, KeyCode::AltLeft] {
+        tap(&mut app, code);
+        assert_eq!(speed(&app), before, "{code:?}");
+        tap(&mut app, KeyCode::KeyG);
+        tap(&mut app, code);
+        assert_ne!(speed(&app), before, "{code:?} is the city's again");
+        app.world_mut().resource_mut::<HomeGame>().speed = before;
+        begin(&mut app);
+    }
+}
+
+#[test]
+fn lost_focus_lets_go_of_the_crouch() {
+    for code in [KeyCode::KeyC, KeyCode::AltLeft] {
+        let scratch = Scratch::new("foot-crouch-focus");
+        let (mut app, win) = trial(&scratch);
+        begin(&mut app);
+        key(&mut app, code, Pressed);
+        app.update();
+        assert_eq!(posture(&app), Posture::Crouched, "{code:?}");
+        app.world_mut().get_mut::<Window>(win).unwrap().focused = false;
+        app.update();
+        app.world_mut().get_mut::<Window>(win).unwrap().focused = true;
+        updates(&mut app, 2);
+        assert_eq!(posture(&app), Posture::Standing, "{code:?}");
+    }
+}
+
+#[test]
+fn a_menu_lets_go_of_the_crouch() {
+    let scratch = Scratch::new("foot-crouch-menu");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    key(&mut app, KeyCode::KeyC, Pressed);
+    app.update();
+    assert_eq!(posture(&app), Posture::Crouched);
+    tap(&mut app, KeyCode::Escape);
+    app.update();
+    assert_eq!(posture(&app), Posture::Standing);
+}
+
+#[test]
+fn an_old_settings_file_keeps_its_c_and_the_crouch_has_one_too() {
+    let scratch = Scratch::new("foot-crouch-file");
+    let stored = "version = 1\nkeys.watch_stair = KeyC\nkeys.hold = KeyJ\n";
+    std::fs::write(scratch.0.join("settings.txt"), stored).unwrap();
+    let app = live_home_app(&scratch, |_| {});
+    let bindings = app.world().resource::<Bindings<Action>>();
+    for (action, code) in [
+        (Action::WatchStair, KeyCode::KeyC),
+        (Action::Hold, KeyCode::KeyJ),
+        (Action::FootCrouch, KeyCode::KeyC),
+    ] {
+        assert_eq!(bindings.binding(action), Binding::Key(code), "{action:?}");
+    }
+}
+
+fn corner_words(app: &mut App) -> String {
+    let world = app.world_mut();
+    let children = world
+        .query_filtered::<&Children, With<LiveHint>>()
+        .single(world)
+        .unwrap();
+    world.get::<Text>(children[0]).unwrap().0.clone()
+}
+
+#[test]
+fn the_corner_names_the_walks_keys_as_they_are_bound_and_then_the_citys_again() {
+    let scratch = Scratch::new("foot-corner");
+    let (mut app, _) = trial(&scratch);
+    assert_eq!(corner_words(&mut app), LIVE_TO_BATTLE);
+    begin(&mut app);
+    assert!(corner_words(&mut app).contains(" C or Left Alt crouch "));
+    app.world_mut().write_message(Rebind {
+        action: Action::FootCrouch,
+        binding: Binding::Key(KeyCode::KeyX),
+    });
+    updates(&mut app, 2);
+    assert!(corner_words(&mut app).contains(" X or Left Alt crouch "));
+    tap(&mut app, KeyCode::KeyG);
+    app.update();
+    assert_eq!(corner_words(&mut app), LIVE_TO_BATTLE);
+}
+
+/// Room for the names of the jump, the rolls and the crawl.
+const ROOM_FOR_MORE_KEYS_PX: f32 = 250.;
+
+#[test]
+fn the_walks_keys_stand_whole_in_the_corner_and_cover_nothing() {
+    let scratch = Scratch::new("foot-corner-place");
+    let mut screen = Entity::PLACEHOLDER;
+    let mut app = live_home_app(&scratch, |app| {
+        add_ui_layout(app);
+        app.add_plugins(ButtonPlugin);
+        screen = open_the_screen(app);
+    });
+    load_theme_fonts(&mut app);
+    let orbit = view(&mut app).0;
+    let figure = app.world_mut().spawn_empty().id();
+    let world = app.world_mut();
+    let at = Vec3::new(3., world.resource::<HomeLook>().table.root_height_m(), 100.);
+    world.insert_resource(Square::flat(at));
+    world.insert_resource(OnFoot {
+        walker: Walker {
+            feet: at,
+            ..default()
+        },
+        rules: WalkRules::trial(),
+        saved: SavedView {
+            orbit,
+            transform: default(),
+            grab_cursor: false,
+        },
+        figure,
+        eye: eye::Eye::behind(0.),
+        steering: default(),
+        active: false,
+        moving: false,
+        leave: false,
+    });
+    for (size, scale) in [
+        (SCREEN, 1.),
+        (UVec2::new(1920, 1080), 1.),
+        (UVec2::new(1920, 1080), 1.25),
+    ] {
+        resize_view(&mut app, screen, size, scale);
+        settle(&mut app);
+        assert!(corner_words(&mut app).starts_with("W A S D walk"));
+        let world = app.world_mut();
+        let (hint, words) = world
+            .query_filtered::<(Entity, &Children), With<LiveHint>>()
+            .single(world)
+            .map(|(hint, children)| (hint, children[0]))
+            .unwrap();
+        let others: Vec<Entity> = world
+            .query_filtered::<Entity, Or<(
+                With<NewsButton>,
+                With<NewsSwitchButton>,
+                With<ClockPanel>,
+                With<TimeButton>,
+                With<AlertButton>,
+            )>>()
+            .iter(world)
+            .collect();
+        assert!(others.len() > 4, "the news, the clock and its buttons");
+        let (hint, words) = (rect_on_screen(&app, hint), rect_on_screen(&app, words));
+        let at = format!("{size} x{scale}: {hint:?}");
+        assert!(
+            hint.contains(words.min) && hint.contains(words.max),
+            "{at} cuts {words:?}"
+        );
+        let right_edge = size.x as f32;
+        assert!(
+            hint.max.x <= right_edge && hint.max.y <= size.y as f32,
+            "{at}"
+        );
+        let free = right_edge * 0.9 - hint.width();
+        assert!(free > ROOM_FOR_MORE_KEYS_PX * scale, "{at} leaves {free}");
+        for other in others {
+            let other = rect_on_screen(&app, other);
+            assert!(hint.intersect(other).is_empty(), "{at} over {other:?}");
+        }
+    }
 }
 
 #[test]

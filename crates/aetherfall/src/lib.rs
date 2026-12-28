@@ -122,6 +122,7 @@ pub enum Action {
     HomeDouble,
     HomeTriple,
     WatchStair,
+    FootCrouch,
 }
 
 #[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -402,6 +403,14 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
             Binding::Key(KeyCode::KeyV),
         )
         .label("watch_stair", "Hold to look from the Watch Stair")
+        // A group of its own: a new key here cannot clash with one the player has stored elsewhere.
+        .action_in(
+            "On foot",
+            "foot_crouch",
+            Action::FootCrouch,
+            Binding::Key(KeyCode::KeyC),
+        )
+        .label("foot_crouch", "Hold to crouch")
         .graphics_presets(&DEFAULT_LADDER.map(|rung| rung.name))
         .volume_channel(ui_feedback::UI, "UI")
         .volume_channel(ambience::AMBIENCE, "Ambience")
