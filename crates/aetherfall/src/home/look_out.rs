@@ -42,9 +42,14 @@ impl ExtractResource<RenderApp> for LookOut {
     }
 }
 
-/// What takes a place from the city root `root` into the view's clip space, without TAA's jitter.
+/// The view's camera without TAA's jitter: from a place in the world into its clip space.
+pub(super) fn unjittered_clip_from_world(view: &ExtractedView) -> Mat4 {
+    view.clip_from_view * view.world_from_view.to_matrix().inverse()
+}
+
+/// [`unjittered_clip_from_world`] for a place from the city root `root`.
 pub(super) fn unjittered_clip_from_root(view: &ExtractedView, root: Vec3) -> Mat4 {
-    view.clip_from_view * view.world_from_view.to_matrix().inverse() * Mat4::from_translation(root)
+    unjittered_clip_from_world(view) * Mat4::from_translation(root)
 }
 
 /// A box from the city root that something to be seen stays in.

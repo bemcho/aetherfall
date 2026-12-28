@@ -20,7 +20,8 @@ fn shows(look_out: LookOut, eye: Vec3, at: Vec3) -> bool {
     look_out.shows_the_outside(clip_from_root, PICTURE)
 }
 
-/// Fails if a closed eye sees everywhere, or if the answer is kept from one picture to the next.
+/// Fails if a closed eye sees everywhere, or sees nothing through its opening. Each answer is asked
+/// of its own view alone.
 #[test]
 fn from_the_halls_middle_the_back_wall_shows_nothing_and_the_gate_does_at_once() {
     let look_out = LookOut::OnlyThrough(gate::opening());
@@ -29,7 +30,6 @@ fn from_the_halls_middle_the_back_wall_shows_nothing_and_the_gate_does_at_once()
     let the_gate = gate::GATEWAY.center() + Vec3::Y * EYE_OVER_FLOOR;
     assert!(!shows(look_out, eye, back_wall));
     assert!(shows(look_out, eye, the_gate));
-    assert!(!shows(look_out, eye, back_wall), "turned away again");
 }
 
 /// Fails if the box of the opening is as flat as the gateway's floor line.
@@ -57,7 +57,8 @@ fn closed_in(scratch: &Scratch) -> App {
     app
 }
 
-/// Fails if a walk closes the eye in wherever it is, or never does.
+/// Fails if a walk closes the eye in wherever it is. That a walk closes it in at all is asserted
+/// by [`closed_in`].
 #[test]
 fn an_eye_outside_looks_everywhere() {
     let scratch = Scratch::new("foot-look-out-outside");

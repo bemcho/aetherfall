@@ -70,7 +70,7 @@ use bevy::{
     shader::{Shader, ShaderDefVal},
 };
 
-use crate::home::look_out::{LookOut, unjittered_clip_from_root};
+use crate::home::look_out::{LookOut, unjittered_clip_from_root, unjittered_clip_from_world};
 
 use super::{
     super::{
@@ -263,11 +263,6 @@ impl FallUniform {
             forward: view.world_from_view.forward().extend(0.0),
         }
     }
-}
-
-/// The view's camera without TAA's jitter.
-fn unjittered_clip_from_world(view: &ExtractedView) -> Mat4 {
-    view.clip_from_view * view.world_from_view.to_matrix().inverse()
 }
 
 /// Which pixel of its block a texel marches: another one each `gathered` frame of TAA, so that the
