@@ -4,9 +4,10 @@
     python3 -B tools/check_walk_tiles.py CITY TILES
 
 TILES is a folder of bake_walk_tiles.py. The check fails when a file is not the one that cells.json
-names, when the tiles belong to another city, when the body reaches a floor under water that is
-deeper than 10 real cm, or when it does not reach one of PLACES. Still water is known only by the
-word "water" in the last part of its material's name, here as in the bake: look at a new city's pools by eye.
+names, when the tiles belong to another city, when deep.water is missing or not that of these tiles,
+when the body reaches a floor under water that is deeper than 10 real cm, or when it does not reach
+one of PLACES. Still water is known only by the word "water" in the last part of its material's name,
+here as in the bake: look at a new city's pools by eye.
 
 The body stands on a floor of at most 45 degrees where there is room for it between a step's height
 and its own, both within 3 real cm. It goes on to the next column of the grid where the floors differ
@@ -29,7 +30,7 @@ import numpy as np
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
-from bake_walk_tiles import BORDER, INDEX, NO_CELL, flow_sum, unpacked
+from bake_walk_tiles import BORDER, INDEX, NO_CELL, WATER_FILE, deep_water_of, flow_sum, unpacked
 from check_city_full_release import MIB, RC_REGISTER, load, read, require
 from walk_water import ALMOST_UPRIGHT, BODY_HEIGHT, DEEP, PROBE, UNITS_PER_M, Square, surfaces, water_faces
 
@@ -235,12 +236,20 @@ def check_greenhouse(folder, entry, digest):
             "cells.json names another box than the greenhouse has")
 
 
+def check_deep_water(city, folder):
+    """Without this file the game plays on, and a jump can end in deep water: only this check tells."""
+    path = folder / WATER_FILE
+    require(path.is_file(), f"no {WATER_FILE}: bake_walk_tiles.py CITY TILES --only-water writes it")
+    require(path.read_bytes() == deep_water_of(city, folder), f"{WATER_FILE} is not that of these tiles")
+
+
 def check(city, folder, start=START, places=PLACES):
     """What is wrong, line by line, and the floors that the body reaches."""
     index, digest = read_index(city, folder)
     if "greenhouse" in index:
         check_greenhouse(folder, index["greenhouse"], digest)
     found = list(all_standing_places(city, folder, index, digest))
+    check_deep_water(city, folder)
     if "rooms" in index:
         places = places | IN_THE_ROOMS
     reached = reached_from(Floors(*map(np.concatenate, zip(*found))), start)

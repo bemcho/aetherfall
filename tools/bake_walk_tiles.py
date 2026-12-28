@@ -223,8 +223,8 @@ def flow_sum(city):
     return hashlib.sha256((city / FLOW).read_bytes()).hexdigest()
 
 
-def add_water(city, out):
-    """Writes the city's deep water beside its finished cells in `out`, and gives back the file's bytes."""
+def deep_water_of(city, out):
+    """The bytes of WATER_FILE for the city's finished cells in `out`."""
     index = json.loads((out / INDEX).read_text())
     register, flow = registered_parts(city)[0], flow_sum(city)
     require((index["register_sha256"], index["flow_sha256"]) == (register.hex(), flow), "cells of another city")
@@ -237,7 +237,12 @@ def add_water(city, out):
         raw = (out / entry["file"]).read_bytes()
         require(hashlib.sha256(raw).hexdigest() == entry["sha256"], f"{entry['file']} is damaged")
         rim.lay_ground(unpacked(raw, register, cell), square)
-    raw = rim.deep_water(register, bytes.fromhex(flow))
+    return rim.deep_water(register, bytes.fromhex(flow))
+
+
+def add_water(city, out):
+    """Writes the city's deep water beside its finished cells in `out`, and gives back the file's bytes."""
+    raw = deep_water_of(city, out)
     (out / WATER_FILE).write_bytes(raw)
     return raw
 
