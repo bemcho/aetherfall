@@ -5,6 +5,10 @@ the ground below it. Ground that rises over the water counts as dry, and so does
 it too low for a body to wade below: a low deck, a rail. The rim goes round such a piece and never
 across it. It stands at most half a unit on the deep side of the true line: less than a body's radius,
 so no body's middle comes into deep water.
+
+Two waters over one place, a fall into a pool too, are refused: the rim has one height there. Where
+deep water meets deep water of another height there is no rim between them, so a body below the
+higher one could come into the lower one: check_walk_tiles.py finds that.
 """
 
 import hashlib
@@ -27,7 +31,8 @@ WADING_ROOM = BODY_HEIGHT - DEEP
 # The rim is drawn through a grid of half a unit, close beside its deep points.
 FINE = 2
 BESIDE_THE_DEEP_POINT = 0.002
-# Level waters of one column that differ by more than this are two waters.
+# Level water that lies more than this under other water is a second water. The upward share is that
+# of a surface in the finer grid, twice as wide as it is: level is all up to about 44 degrees.
 ONE_WATER = 1.0
 LEVEL = 0.9
 # Where in its square a column of the grid is looked at. The city's edges lie on round numbers, and a
@@ -144,8 +149,7 @@ class WaterRim:
         self.require_one_level(water)
 
     def require_one_level(self, water):
-        """A column has one rim, so a pool over another one cannot be fenced. Only falling
-        water is steep, and it may hang over other water."""
+        """Only level water is asked: the city's own falls lie over themselves where they are steep."""
         for faces in water:
             for east, south, height in fine_surfaces(faces, self.square, LEVEL):
                 lower = height < self.level[self.at(east, south)] - ONE_WATER
@@ -173,11 +177,12 @@ class WaterRim:
         is_deep[wet] = self.level[wet] - self.ground[wet] > DEEP
         lines = shoreline(is_deep)
         row, column = np.floor((lines[:, :2] + lines[:, 2:]) / 2).astype(int).T
-        water = np.maximum.reduce([self.level[row + r, column + c] for r in (0, 1) for c in (0, 1)])
+        beside = np.stack([self.level[row + r, column + c] for r in (0, 1) for c in (0, 1)])
+        lowest = np.where(np.isfinite(beside), beside, np.inf).min(0)
         ends = [np.stack([(lines[:, i + 1] + PROBE) / FINE + self.square.west, np.zeros(len(lines)),
                           (lines[:, i] + PROBE) / FINE + self.square.north], 1) for i in (0, 2)]
         up = np.array([[0, 1, 0]])
-        foot, top = (water[:, None] + over for over in (-RIM_UNDER_WATER, RIM_OVER_WATER))
+        foot, top = lowest[:, None] - RIM_UNDER_WATER, beside.max(0)[:, None] + RIM_OVER_WATER
         (low_a, high_a), (low_b, high_b) = ((end + up * foot, end + up * top) for end in ends)
         return np.concatenate([np.stack([low_a, low_b, high_b], 1),
                                np.stack([low_a, high_b, high_a], 1)]).astype("<f4")

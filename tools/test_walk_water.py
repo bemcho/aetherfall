@@ -72,8 +72,19 @@ class Rim(unittest.TestCase):
         np.testing.assert_array_equal(halves.faces(), rim(WATER, slab(0, 20, 0, 20, 5), slab(20, 40, 0, 20, 2)))
 
     def test_a_pool_over_another_is_refused(self):
-        with self.assertRaisesRegex(BakeError, "water over water"):
-            WaterRim([WATER, slab(5, 10, 5, 10, 20)])
+        for other in (slab(5, 10, 5, 10, 20), slab(10, 12, 0, 20, 15, 5)):
+            with self.assertRaisesRegex(BakeError, "water over water"):
+                WaterRim([WATER, other])
+
+    def test_beside_higher_water_it_still_reaches_down_to_the_lower(self):
+        laid = WaterRim([slab(0, 20, 0, 40, 0), slab(20, 30, 0, 40, 20)])
+        for ground in (slab(0, 20, 0, 40, -1), slab(20, 40, 0, 40, 0), slab(20, 30, 0, 40, 19.8)):
+            laid.lay_ground(ground, PLAN)
+        faces = laid.faces()
+        between = faces[(faces[:, :, 0].min(1) > 19) & (faces[:, :, 2].min(1) > 2) & (faces[:, :, 2].max(1) < 38)]
+        self.assertTrue(len(between))
+        self.assertLess(between[:, :, 1].min(1).max(), 0)
+        self.assertGreaterEqual(between[:, :, 1].max(1).min(), RIM_OVER_WATER)
 
     def test_the_line_is_closed_round_every_deep_place(self):
         is_deep = np.random.default_rng(7).choice([False, True], (40, 40))

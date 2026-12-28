@@ -105,8 +105,9 @@ class Reach(unittest.TestCase):
         self.bake(GROUND)
         index = self.tiles / baker.INDEX
         kept = index.read_text()
-        index.write_text(json.dumps(json.loads(kept) | dict(register_sha256="0" * 64)))
-        self.assertIn("another city", self.refusal())
+        for name in ("register_sha256", "flow_sha256"):
+            index.write_text(json.dumps(json.loads(kept) | {name: "0" * 64}))
+            self.assertIn("another city", self.refusal())
         index.write_text(kept)
         cell = self.tiles / "0_0.solid"
         cell.write_bytes(cell.read_bytes()[:-1] + b"\x7f")
