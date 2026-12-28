@@ -704,20 +704,30 @@ mod tests {
     /// Jumps once and goes on until the feet stand. Returns for how long they were in the air, up to
     /// one picture more, and how high they came.
     fn jump(walker: &mut Walker, solid: &SolidMesh, steering: Steering, rate: u16) -> (f32, f32) {
-        let (rules, picture) = (WalkRules::in_metres(), 1. / f32::from(rate));
+        jump_by(&WalkRules::in_metres(), walker, solid, steering, rate)
+    }
+
+    fn jump_by(
+        rules: &WalkRules,
+        walker: &mut Walker,
+        solid: &SolidMesh,
+        steering: Steering,
+        rate: u16,
+    ) -> (f32, f32) {
+        let picture = 1. / f32::from(rate);
         let (from_m, mut seconds, mut height_m) = (walker.feet.y, 0., 0_f32);
         let mut asked = Steering {
             jumps: true,
             ..steering
         };
         loop {
-            walker.follow_keys(asked, 0., solid, &rules);
+            walker.follow_keys(asked, 0., solid, rules);
             asked = steering;
             if !matches!(walker.posture, Posture::InTheAir(_)) {
                 return (seconds, height_m);
             }
-            let way = walker.pace(steering, 0., ANY_VELOCITY, &rules, picture);
-            walker.step(solid, way, &rules, picture);
+            let way = walker.pace(steering, 0., ANY_VELOCITY, rules, picture);
+            walker.step(solid, way, rules, picture);
             seconds += picture;
             height_m = height_m.max(walker.feet.y - from_m);
         }
@@ -794,6 +804,108 @@ mod tests {
             "{}",
             walker.velocity_m_s
         );
+    }
+
+    #[test]
+    fn whoever_stands_in_touch_with_a_wall_jumps_away_from_it() {
+        let wall = yard_with(&[face(-1.5, 0., 4.)]);
+        let away = [KeyCode::KeyS];
+        for rate in [20, 60, 144] {
+            let mut walker = Walker {
+                feet: Vec3::NEG_Z * 1.2,
+                ..default()
+            };
+            // The step may refuse the way off a wall that is touched.
+            go(&mut walker, &wall, &away, rate, 0.1);
+            jump(&mut walker, &wall, held(&away), rate);
+            go(&mut walker, &wall, &away, rate, 0.5);
+            assert!(walker.feet.z > -0.7, "{rate}: {}", walker.feet);
+        }
+    }
+
+    /// A floor in the city that rises by `slope` towards `uphill`, and a wall to the east, `off` the
+    /// middle of the floor and leaning away by `lean`. All in small triangles.
+    fn slope_beside_a_wall(at: Vec3, slope: f32, uphill: Vec2, off: f32, lean: f32) -> SolidMesh {
+        let floor = |east: i8, south: i8| {
+            let level = Vec2::new(f32::from(east), f32::from(south)) * 3.;
+            at + Vec3::new(level.x, level.dot(uphill) * slope.tan(), level.y)
+        };
+        let wall = |up: i8, south: i8| {
+            let up = f32::from(up) * 3.;
+            at + Vec3::new(off + up * lean.tan(), up, f32::from(south) * 3.)
+        };
+        let cells = (-5..5).flat_map(|i| (-5..5).map(move |k| (i, k)));
+        let faces: Vec<_> = cells
+            .flat_map(|(i, k)| {
+                let of = |p: &dyn Fn(i8, i8) -> Vec3| {
+                    quad(p(i, k), p(i + 1, k), p(i + 1, k + 1), p(i, k + 1))
+                };
+                [of(&floor), of(&wall)].concat()
+            })
+            .collect();
+        SolidMesh::new(&faces).unwrap()
+    }
+
+    /// `gt_collision` may let a body hang over a sloping floor beside a wall before it lands (its
+    /// `todo-issues.md`). This says for how long in the game.
+    #[test]
+    fn beside_a_wall_a_jump_lands_on_a_slope_almost_in_time() {
+        const LATEST_S: f32 = 0.6;
+        let rules = WalkRules {
+            scale: PeopleScale::of(3.),
+            ..WalkRules::trial()
+        };
+        let (height, time) = (rules.jump.height_m, rules.jump.seconds);
+        let (rise, fall) = (4. * height / time, 8. * height / time.powi(2));
+        let at = Vec3::new(900., 1600., 900.);
+        let keys: [&[KeyCode]; 4] = [
+            &[],
+            &[KeyCode::KeyD],
+            &[KeyCode::KeyD, KeyCode::KeyW],
+            &[KeyCode::KeyA],
+        ];
+        for degrees in [0_f32, 10., 30.] {
+            for codes in keys {
+                let (mut worst_s, mut late, mut all) = (0_f32, 0, 0);
+                for uphill in [Vec2::NEG_Y, Vec2::Y, Vec2::X, Vec2::NEG_X] {
+                    for (lean, gap) in [(0_f32, 0.02), (0., 0.3), (5., 0.1), (20., 0.1), (35., 0.1)]
+                    {
+                        // The round foot of 0.9 beside the leaning face, over the slope.
+                        let off = 1.2 / lean.to_radians().cos() + gap;
+                        let slope = degrees.to_radians();
+                        let solid = slope_beside_a_wall(at, slope, uphill, off, lean.to_radians());
+                        for rate in [20, 60, 144] {
+                            let mut walker = Walker {
+                                feet: solid
+                                    .step(at, Vec2::ZERO, rules.body(), rules.limits())
+                                    .feet,
+                                velocity_m_s: Vec2::X * 1.4,
+                                ..default()
+                            };
+                            let from = walker.feet.y;
+                            let (seconds, _) =
+                                jump_by(&rules, &mut walker, &solid, held(codes), rate);
+                            // So long takes the fall to where the feet came down, and a picture more.
+                            let higher = rules.scale.real(walker.feet.y - from);
+                            let due = (rise + (rise * rise - 2. * fall * higher).max(0.).sqrt())
+                                / fall
+                                + 1. / f32::from(rate);
+                            let late_s = seconds - due;
+                            all += 1;
+                            late += u32::from(late_s > 0.03);
+                            worst_s = worst_s.max(late_s);
+                        }
+                    }
+                }
+                println!(
+                    "{degrees} degrees, {codes:?}: {late} of {all} over 30 ms late, at most {worst_s} s"
+                );
+                assert!(
+                    worst_s < LATEST_S,
+                    "{degrees} degrees, {codes:?}: {worst_s} s"
+                );
+            }
+        }
     }
 
     #[test]
