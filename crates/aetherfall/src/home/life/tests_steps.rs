@@ -492,7 +492,7 @@ fn on_the_table_nobody_jumps_snaps_round_or_skips_a_step() {
 #[test]
 fn a_lengthened_stay_is_stood_anew_and_greets_no_more() {
     let mut life = StreetLife::of(&builtin_table(), &planner_residents());
-    let StreetLife { town, parties, .. } = &mut life;
+    let AreaLife { town, parties, .. } = life.first_mut();
     let party = &mut parties[0];
     party.trip.activity = Activity::Greet;
     let ended_s = party.trip.ends_s;

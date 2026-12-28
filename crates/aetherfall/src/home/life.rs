@@ -2946,7 +2946,7 @@ mod tests {
     fn residents_walk_at_the_real_pace_with_the_true_lag() {
         let residents = ResidentRules::as_written();
         assert!((residents.pace_of_m_s(residents.pace_height_m) - 1.4).abs() < 1e-6);
-        assert!((life().town.spacing.lag_m - 0.6).abs() < 1e-6);
+        assert!((life().first().town.spacing.lag_m - 0.6).abs() < 1e-6);
     }
 
     #[test]
@@ -3467,7 +3467,7 @@ mod tests {
         let town = |parties_keep_apart| {
             let mut streets = Streets::of(&table);
             streets.parties_keep_apart = parties_keep_apart;
-            Town::of(&table, streets, &residents)
+            Town::of(&table, "the only area".to_owned(), streets, &residents)
         };
         let [city, table_town] = [town(true), town(false)];
         assert_eq!(city.rules.activities.stand_s, residents.city_stays.stand_s);
