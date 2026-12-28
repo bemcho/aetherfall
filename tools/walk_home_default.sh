@@ -9,7 +9,7 @@ walk_omit_flag --no-sky-flashes
 # card, presses Begin with the pointer and plays 60 ticks before F12 quits. The second run uses the
 # same command and the same data folder: it must load that save, then goes to the preview and back
 # with the clock running. No walk settings file is written here: the first run is a new player's, so
-# its log and pictures show what a new player gets, Clouds Ultra.
+# its log and pictures show the defaults selected for the GPU.
 set -eu
 export LC_ALL=C
 
@@ -48,13 +48,19 @@ require_shots() {
     done
 }
 
-# The line of a start with no Clouds stored: Ultra's sea, or the plain reason it stayed away.
+# A fresh start must draw the clouds selected for the active GPU preset.
 require_the_default_clouds() {
-    local ultra='first frame drawn quality=Ultra '
-    local small_card='the graphics card has under 5 GiB of memory, so Clouds starts Off'
-    local cannot_draw='Clouds Ultra[^:]* cannot draw: '
-    grep -Em 1 "Home weather: ($ultra|$small_card|$cannot_draw)" "$log" >&2 ||
-        fail "the new player's log names neither Clouds Ultra nor why it stayed away: $log"
+    local startup expected
+    startup=$(grep -m 1 'Startup graphics:' "$log") || fail "missing GPU preset in $log"
+    case "$startup" in
+        *'profile=Minimum '*) expected='limited graphics memory, so Clouds starts Off' ;;
+        *'profile=Compact '*) expected='first frame drawn quality=High |Clouds High[^:]* cannot draw: ' ;;
+        *'profile=Balanced '*|*'profile=High '*|*'profile=Full '*)
+            expected='first frame drawn quality=Ultra |Clouds Ultra[^:]* cannot draw: ' ;;
+        *) fail "unknown GPU preset in $startup" ;;
+    esac
+    grep -Em 1 "Home weather: ($expected)" "$log" >&2 ||
+        fail "missing weather evidence for $startup in $log"
 }
 
 # Begin spans about y 367-411 and still covers (640, 374) on the start card at 1280x720 (hud.rs spawn_start_card).

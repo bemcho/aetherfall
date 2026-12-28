@@ -52,7 +52,7 @@ use bevy::{
     prelude::*,
     render::{camera::TemporalJitter, view::Msaa},
 };
-use gt_gpu::{PipelineBacklog, WarmUp, WarmUpRules};
+use gt_gpu::{WarmUp, WarmUpRules};
 
 use super::{
     GardenChoice,
@@ -405,7 +405,7 @@ pub(super) fn keep_warm(
     mut commands: Commands,
     mut warmth: ResMut<Warmth>,
     time: Res<Time<Real>>,
-    backlog: Res<PipelineBacklog>,
+    shaders: city::CityShaders,
     cameras: Query<LookingCamera, With<Camera3d>>,
     samples: Query<(), With<PipelineSample>>,
     fitted: Query<Entity, With<Fitted>>,
@@ -421,7 +421,7 @@ pub(super) fn keep_warm(
             commands.entity(root).remove::<Fitted>();
         }
     } else if !samples.is_empty() {
-        warmth.count(time.delta_secs(), backlog.pending() > 0);
+        warmth.count(time.delta_secs(), shaders.pending() > 0);
     }
 }
 

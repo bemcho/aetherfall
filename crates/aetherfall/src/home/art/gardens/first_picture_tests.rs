@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use bevy::{
     asset::io::{AssetSourceBuilder, AssetSourceId},
+    ecs::system::RunSystemOnce,
     shader::{Shader, ShaderLoader},
 };
 
@@ -122,8 +123,12 @@ fn go_to(app: &mut App, state: AppState) {
     app.update();
 }
 
-fn cap_frames() -> usize {
-    (city::HOLD_LIMIT_S / TEST_FRAME.as_secs_f32()) as usize
+/// Simulate a long load without allowing a partial first picture.
+fn wait_a_minute(app: &mut App) {
+    for _ in 0..(60. / TEST_FRAME.as_secs_f32()) as usize {
+        app.update();
+        assert!(!city_shows(app));
+    }
 }
 
 /// Runs the frames in which a city nothing holds would have shown, and checks that this one is
@@ -141,12 +146,6 @@ fn run_into_the_hold(app: &mut App) {
     assert!(!city_shows(app), "the city is held");
     assert!(app.world().resource::<FirstPictureHold>().0);
     assert!(count::<HeldForFirstPicture>(app) > 0);
-}
-
-/// How often the city says that it gave up its hold while `run` plays.
-fn give_ups_logged_by(scratch: &Scratch, app: &mut App, run: impl FnOnce(&mut App)) -> usize {
-    let log = logged_by(scratch, || run(app));
-    log.matches(city::HOLD_GIVEN_UP_LINE).count()
 }
 
 /// What a picture of Home has when the gardens are in it.
@@ -189,11 +188,7 @@ fn the_first_picture_of_a_launch_has_the_gardens() {
     let (mut app, _source) = launch(&scratch, Source::default());
     load_the_files(&mut app);
 
-    let give_ups = give_ups_logged_by(&scratch, &mut app, |app| {
-        frames_until_the_city_shows(app, RETURN_FRAMES);
-    });
-
-    assert_eq!(give_ups, 0, "the hold ended with its owner");
+    frames_until_the_city_shows(&mut app, RETURN_FRAMES);
     assert_the_gardens_stand(&mut app);
 }
 
@@ -235,7 +230,7 @@ fn the_gardens_plant_while_the_city_warms_and_sample_once_its_own_picture_is_com
 }
 
 #[test]
-fn a_file_that_never_arrives_holds_the_city_no_longer_than_the_cap() {
+fn a_slow_garden_file_is_in_the_first_picture() {
     let scratch = Scratch::new("gardens-first-late");
     let held = Source {
         held: &[INFILL_MAP],
@@ -243,19 +238,8 @@ fn a_file_that_never_arrives_holds_the_city_no_longer_than_the_cap() {
     };
     let (mut app, source) = launch(&scratch, held);
 
-    let mut frames = 0;
-    let give_ups = give_ups_logged_by(&scratch, &mut app, |app| {
-        frames = frames_until_the_city_shows(app, cap_frames() + UNHELD_FRAMES);
-        for _ in 0..UNHELD_FRAMES {
-            app.update();
-        }
-    });
-
-    assert!(
-        frames + UNHELD_FRAMES >= cap_frames(),
-        "held to the cap: {frames}"
-    );
-    assert_eq!(give_ups, 1, "the city says once that it gave up");
+    run_into_the_hold(&mut app);
+    wait_a_minute(&mut app);
     assert_nothing_has_swapped(&mut app);
     source.let_go(INFILL_MAP);
     fit(&mut app);
@@ -263,7 +247,7 @@ fn a_file_that_never_arrives_holds_the_city_no_longer_than_the_cap() {
 }
 
 #[test]
-fn a_late_close_file_holds_the_city_neither_before_nor_after_it_comes_in() {
+fn a_playtests_deadline_opens_the_city_without_a_late_close_file_which_comes_in_later() {
     let scratch = Scratch::new("gardens-first-close-late");
     let folder = release_with_close_models(&scratch);
     let close = close_file();
@@ -281,13 +265,9 @@ fn a_late_close_file_holds_the_city_neither_before_nor_after_it_comes_in() {
     });
     set_frame_time(&mut app, TEST_FRAME);
 
-    let give_ups = give_ups_logged_by(&scratch, &mut app, |app| {
-        frames_until_the_city_shows(app, cap_frames() + UNHELD_FRAMES);
-    });
-
-    assert_eq!(
-        give_ups, 0,
-        "the close mesh is done without before the city's hold"
+    frames_until_the_city_shows(
+        &mut app,
+        (CLOSE_WAIT_LIMIT_S / TEST_FRAME.as_secs_f32()) as usize + RETURN_FRAMES,
     );
     assert_the_gardens_stand(&mut app);
 
@@ -302,19 +282,38 @@ fn a_late_close_file_holds_the_city_neither_before_nor_after_it_comes_in() {
 }
 
 #[test]
-fn a_garden_pipeline_that_never_finishes_holds_the_city_no_longer_than_the_cap() {
+fn a_slow_garden_pipeline_finishes_before_the_city_is_shown() {
     let scratch = Scratch::new("gardens-first-stuck");
     let (mut app, _source) = launch(&scratch, Source::default());
     load_the_files(&mut app);
     samples_drawn(&mut app);
     compiling(&app, 1);
 
-    let give_ups = give_ups_logged_by(&scratch, &mut app, |app| {
-        frames_until_the_city_shows(app, cap_frames() + UNHELD_FRAMES);
-    });
-
-    assert_eq!(give_ups, 1, "the city says once that it gave up");
+    wait_a_minute(&mut app);
     assert_nothing_has_swapped(&mut app);
+    compiling(&app, 0);
+    frames_until_the_city_shows(&mut app, RETURN_FRAMES);
+    assert_the_gardens_stand(&mut app);
+}
+
+#[test]
+fn garden_progress_and_readiness_ignore_the_same_abandoned_shader() {
+    let scratch = Scratch::new("gardens-stranded");
+    let (mut app, _source) = launch(&scratch, Source::default());
+    load_the_files(&mut app);
+    samples_drawn(&mut app);
+    app.insert_resource(city::StrandedPipelines(1));
+    compiling(&app, 2);
+    let step = app
+        .world_mut()
+        .run_system_once(|loading: GardenLoading| loading.step())
+        .unwrap();
+    assert_eq!(step, LoadingStep::GardenShaders(1));
+    wait_a_minute(&mut app);
+    assert_nothing_has_swapped(&mut app);
+    compiling(&app, 1);
+    frames_until_the_city_shows(&mut app, RETURN_FRAMES);
+    assert_the_gardens_stand(&mut app);
 }
 
 #[test]

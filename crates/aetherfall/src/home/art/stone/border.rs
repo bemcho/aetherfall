@@ -273,7 +273,7 @@ mod tests {
         log_on_this_thread, logged_by, noted, plain_of, stone_app, stone_of, switch, weathered,
     };
     use super::super::{
-        ShaderReport, ShaderWatch, Stone, StoneMaterial, StoneShader, blocks, border_pending,
+        ShaderReport, ShaderWatch, Stone, StoneMaterial, StoneShader, blocks, stone_pending,
     };
     use super::*;
     use crate::tests::Scratch;
@@ -552,18 +552,18 @@ mod tests {
         named(&mut app, &unmarked, "Warm paving");
         app.update();
         assert!(
-            !border_pending(app.world()),
+            !stone_pending(app.world()),
             "an unmarked one is not waited for"
         );
 
         let (paved, _) = paving(&mut app);
         app.update();
-        assert!(border_pending(app.world()), "while the shader loads");
+        assert!(stone_pending(app.world()), "while the shader loads");
 
         app.world_mut().remove_resource::<StoneShader>();
         app.update();
         assert!(stone_of(&app, paved).is_some());
-        assert!(!border_pending(app.world()));
+        assert!(!stone_pending(app.world()));
     }
 
     #[test]
@@ -572,14 +572,14 @@ mod tests {
         app.insert_resource(StoneShader(Handle::default()));
         paving(&mut app);
         app.update();
-        assert!(border_pending(app.world()));
+        assert!(stone_pending(app.world()));
 
         app.world()
             .resource::<ShaderWatch<Stone>>()
             .publish(ShaderReport::Failed("boom".into()));
         app.update();
 
-        assert!(!border_pending(app.world()));
+        assert!(!stone_pending(app.world()));
     }
 
     #[test]
