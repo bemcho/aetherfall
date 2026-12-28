@@ -7,8 +7,9 @@ use super::{
     far::FarGroup,
     layout::{Refusal, fixtures},
     swap_tests::{
-        HeldReader, INFILL_MAP, Source, choose, city_with_gardens, container, fit,
+        HeldReader, INFILL_MAP, Source, choose, city_with_gardens, container, fit, fitted_bed,
         garden_root_shown, refusal, refused_error, release_with_close_models, run_until,
+        set_portion,
     },
     tests::count,
     warming::PipelineSample,
@@ -102,6 +103,26 @@ fn low_lets_go_of_the_far_shapes_and_high_brings_them_back() {
     fit_at(&mut app, GardenChoice::High);
     assert_eq!(count::<FarGroup>(&mut app), 2);
     assert_eq!(source.times_read(fixtures::FAR_FILE), 2);
+}
+
+#[test]
+fn a_bed_planted_in_portions_stands_with_every_far_shape() {
+    let scratch = Scratch::new("gardens-far-portions");
+    let (mut app, _source) = city_with_far_shapes(&scratch, Source::default());
+    fit(&mut app);
+    set_portion(&mut app, 1);
+
+    fit_at(&mut app, GardenChoice::Ultra);
+
+    let bed = fitted_bed(&mut app);
+    let world = app.world_mut();
+    let beds: Vec<Entity> = world
+        .query_filtered::<&ChildOf, With<FarGroup>>()
+        .iter(world)
+        .map(ChildOf::parent)
+        .filter(|&parent| parent == bed)
+        .collect();
+    assert_eq!(beds.len(), 2, "the far shapes of the bed that stands");
 }
 
 #[test]

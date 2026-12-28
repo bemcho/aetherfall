@@ -3,6 +3,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ops::Range,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -18,20 +19,21 @@ use bevy::{
     },
     camera::{
         Hdr,
+        primitives::Aabb,
         visibility::{NoFrustumCulling, VisibilityRange},
     },
     core_pipeline::{
         prepass::{DepthPrepass, MotionVectorPrepass, NormalPrepass},
         tonemapping::Tonemapping,
     },
-    ecs::schedule::SingleThreadedExecutor,
+    ecs::{schedule::SingleThreadedExecutor, system::RunSystemOnce},
     gltf::{
         GltfMaterial, GltfPlugin,
         extensions::{ErasedGltfExtensionHandler, GltfExtensionHandler, GltfExtensionHandlers},
         gltf,
     },
     image::{CompressedImageFormatSupport, CompressedImageFormats, ImageLoader},
-    light::{EnvironmentMapLight, NotShadowCaster},
+    light::{EnvironmentMapLight, NotShadowCaster, TransmittedShadowReceiver},
     mesh::{
         Indices, MeshPlugin, MeshTag, MeshVertexBufferLayoutRef, MeshVertexBufferLayouts,
         PrimitiveTopology, VertexAttributeValues, morph::MorphAttributes,
@@ -51,7 +53,7 @@ use super::{
     changing::ChangesInTime,
     layout::{Refusal, fixtures},
     planting::{GardenDecoration, SpeciesMeshes},
-    swap::{CloseLoad, Fitted, GardenBytes, LateSpecies, OutgoingBed},
+    swap::{CloseLoad, Fitted, GardenBytes, LateSpecies, OutgoingBed, Uprooted},
     tests::{INFILL_COVER, count, hidden_modules, shown_replacements, stand_the_city},
     warming::{PipelineSample, three_corners},
     *,
@@ -1391,14 +1393,15 @@ pub(super) fn fitted_bed(app: &mut App) -> Entity {
         .expect("one fitted garden")
 }
 
-/// The fitted garden shows and no other, and the city stays swapped for it.
+/// The fitted garden shows and no other, not even one on its way out, and the city stays
+/// swapped for it.
 pub(super) fn assert_one_garden_is_shown(app: &mut App) {
     let fitted = fitted_bed(app);
     let world = app.world_mut();
     let shown: Vec<Entity> = world
-        .query_filtered::<(Entity, &Visibility), With<GardenBed>>()
+        .query_filtered::<(Entity, &Visibility), Or<(With<GardenBed>, With<Uprooted>)>>()
         .iter(world)
-        .filter(|(_, visibility)| **visibility == Visibility::Inherited)
+        .filter(|(_, visibility)| **visibility != Visibility::Hidden)
         .map(|(bed, _)| bed)
         .collect();
     assert_eq!(shown, [fitted], "the gardens shown");
@@ -1414,11 +1417,12 @@ fn assert_stays_fitted(app: &mut App, bed: Entity) {
     }
 }
 
-/// Runs until another garden than `opened` is fitted, holding every frame to one shown garden.
+/// Runs until another garden than `opened` is fitted and nothing of that one is left, holding every
+/// frame to one shown garden.
 fn run_until_planted_anew(app: &mut App, opened: Entity) {
     run_until(app, "the fit of the garden planted anew", |app| {
         assert_one_garden_is_shown(app);
-        fitted_bed(app) != opened
+        fitted_bed(app) != opened && count::<Uprooted>(app) == 0
     });
 }
 
@@ -2595,4 +2599,461 @@ fn a_plant_shader_that_is_retried_and_then_built_swaps_as_ever() {
     assert!(garden_root_shown(&mut app));
     assert_eq!(hidden_modules(&mut app), SUPERSEDED);
     assert_eq!(shown_replacements(&mut app), REPLACED);
+}
+
+/// The plant meshes of the fixture at High: a detail and a distance mesh for each plant.
+const MESHES_AT_HIGH: usize = 2 * fixtures::PLANTS.len();
+/// The meshes of the fixture's largest cell at High; the two others hold two each.
+const LARGEST_CELL_AT_HIGH: usize = 4;
+
+/// Sets how many meshes a picture may plant or remove once the city shows.
+pub(super) fn set_portion(app: &mut App, meshes: usize) {
+    app.world_mut().resource_mut::<Portion>().size = meshes;
+}
+
+/// How many plant meshes each bed holds, one on its way out too.
+fn meshes_by_bed(app: &mut App) -> BTreeMap<Entity, usize> {
+    let world = app.world_mut();
+    let chunks: Vec<Entity> = world
+        .query_filtered::<&ChildOf, With<GardenDecoration>>()
+        .iter(world)
+        .map(ChildOf::parent)
+        .collect();
+    let mut beds = BTreeMap::new();
+    for chunk in chunks {
+        let bed = world
+            .get::<ChildOf>(chunk)
+            .expect("a chunk under its bed")
+            .parent();
+        *beds.entry(bed).or_default() += 1;
+    }
+    beds
+}
+
+/// How many meshes `now` holds that `before` did not, bed by bed.
+fn gained(before: &BTreeMap<Entity, usize>, now: &BTreeMap<Entity, usize>) -> usize {
+    now.iter()
+        .map(|(bed, &meshes)| meshes.saturating_sub(before.get(bed).copied().unwrap_or(0)))
+        .sum()
+}
+
+/// Runs pictures until `done`, telling it how many meshes each one planted and removed.
+fn run_pictures_until(
+    app: &mut App,
+    what: &str,
+    mut done: impl FnMut(&mut App, usize, usize) -> bool,
+) {
+    let mut before = meshes_by_bed(app);
+    run_until(app, what, |app| {
+        let now = meshes_by_bed(app);
+        let (planted, removed) = (gained(&before, &now), gained(&now, &before));
+        before = now;
+        done(app, planted, removed)
+    });
+}
+
+fn largest_chunk(app: &mut App) -> usize {
+    let world = app.world_mut();
+    world
+        .query_filtered::<&Children, With<GardenChunk>>()
+        .iter(world)
+        .map(|plants| plants.len())
+        .max()
+        .expect("a chunk")
+}
+
+fn beds_shown(app: &mut App) -> usize {
+    let world = app.world_mut();
+    world
+        .query_filtered::<&Visibility, With<GardenBed>>()
+        .iter(world)
+        .filter(|visibility| **visibility != Visibility::Hidden)
+        .count()
+}
+
+#[test]
+fn a_bed_goes_in_a_portion_a_picture_and_is_not_shown_until_it_is_whole() {
+    // Chunks of 2, 4 and 2 meshes: a chunk larger than the portion takes a picture of its own.
+    for (portion, pictures) in [(1, 3), (6, 2)] {
+        let scratch = Scratch::new(&format!("gardens-portions-{portion}"));
+        let folder = release_with_models(&scratch, &[INFILL_COVER]);
+        let (mut app, _source) = city_with_gardens(&folder, Source::default());
+        set_portion(&mut app, portion);
+        let most = portion.max(LARGEST_CELL_AT_HIGH);
+        let (mut meshes, mut planting_pictures) = (0, 0);
+
+        let log = logged_by(&scratch, || {
+            run_pictures_until(&mut app, "the whole bed", |app, planted, _| {
+                assert!(planted <= most, "{planted} meshes in one picture");
+                meshes += planted;
+                planting_pictures += usize::from(planted > 0);
+                if meshes < MESHES_AT_HIGH {
+                    assert_eq!(beds_shown(app), 0, "half a bed");
+                    assert_eq!(count::<GardenRoot>(app), 0, "not whole");
+                    assert_nothing_has_swapped(app);
+                }
+                count::<Fitted>(app) > 0
+            });
+        });
+
+        assert_eq!((meshes, planting_pictures), (MESHES_AT_HIGH, pictures));
+        let line = format!("Home gardens: planted in {pictures} pictures, ");
+        assert_eq!(log.matches(&line).count(), 1, "{log}");
+    }
+}
+
+/// A plant mesh's place in its chunk, where it fades in and out, its chunk's place, reach and roots, and
+/// whether it changes in time and takes shadows on its back.
+type Placed = (Transform, [Range<f32>; 2], Transform, f32, Aabb, bool, bool);
+
+/// Every plant mesh by its name.
+fn planted_places(app: &mut App) -> BTreeMap<String, Placed> {
+    let world = app.world_mut();
+    let mut plants = world.query::<(
+        &GardenDecoration,
+        &Transform,
+        &VisibilityRange,
+        &ChildOf,
+        Has<ChangesInTime>,
+        Has<TransmittedShadowReceiver>,
+    )>();
+    let mut places = BTreeMap::new();
+    for (name, place, range, chunk, changes, lit) in plants.iter(world) {
+        let chunk = world.entity(chunk.parent());
+        let of_chunk = chunk.get::<GardenChunk>().expect("a chunk");
+        let at = *chunk.get::<Transform>().expect("a chunk's place");
+        let placed = (
+            *place,
+            [range.start_margin.clone(), range.end_margin.clone()],
+            at,
+            of_chunk.reach_m,
+            of_chunk.roots,
+            changes,
+            lit,
+        );
+        assert!(places.insert(name.0.clone(), placed).is_none());
+    }
+    places
+}
+
+/// The fitted Ultra bed, planted a `portion` a picture, its picture's height turning to `lines`
+/// once the first chunk is in.
+fn ultra_bed(name: &str, portion: usize, lines: ViewLines) -> BTreeMap<String, Placed> {
+    let scratch = Scratch::new(name);
+    let folder = release_with_close_models(&scratch);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    set_portion(&mut app, portion);
+    choose(&mut app, GardenChoice::Ultra);
+    run_until(&mut app, "the first chunk", |app| {
+        count::<GardenDecoration>(app) > 0
+    });
+    app.insert_resource(lines);
+    fit(&mut app);
+    planted_places(&mut app)
+}
+
+#[test]
+fn a_bed_planted_in_portions_is_the_one_planted_in_one_go() {
+    let at_once = ultra_bed("gardens-portions-at-once", usize::MAX, ViewLines::L720);
+    let in_portions = ultra_bed("gardens-portions-one-by-one", 1, ViewLines::L720);
+
+    assert_eq!(in_portions, at_once);
+}
+
+#[test]
+fn a_picture_height_changed_mid_planting_leaves_every_chunk_with_the_new_ranges() {
+    // Planted in one go, the whole bed is there before the height turns, and is ranged anew.
+    let before = ultra_bed(
+        "gardens-portions-height-before",
+        usize::MAX,
+        ViewLines::L720,
+    );
+    let at_once = ultra_bed(
+        "gardens-portions-height-at-once",
+        usize::MAX,
+        ViewLines::L2160,
+    );
+    let in_portions = ultra_bed("gardens-portions-height-in-portions", 1, ViewLines::L2160);
+
+    assert_ne!(at_once, before, "the height changes the ranges");
+    assert_eq!(in_portions, at_once);
+}
+
+#[test]
+fn a_takeover_shows_one_bed_in_every_picture_and_removes_the_old_one_in_portions() {
+    let scratch = Scratch::new("gardens-portions-takeover");
+    let folder = release_with_two_close_models(&scratch);
+    let file = other_close_file();
+    let files = [file.as_str()];
+    let (mut app, source) = city_with_gardens(&folder, Served::Never.source(&files));
+    fit(&mut app);
+    wait_out_the_close_file(&mut app);
+    let opened = fitted_bed(&mut app);
+    let portion = largest_chunk(&mut app);
+    set_portion(&mut app, portion);
+    source.let_go(&file);
+    let (mut most, mut removing_pictures) = (0, 0);
+
+    run_pictures_until(&mut app, "the old bed removed", |app, planted, removed| {
+        assert_one_garden_is_shown(app);
+        most = most.max(planted + removed);
+        removing_pictures += usize::from(removed > 0);
+        fitted_bed(app) != opened && count::<Uprooted>(app) == 0
+    });
+
+    assert!(most <= portion.max(largest_chunk(&mut app)), "{most}");
+    assert!(removing_pictures > 1, "{removing_pictures}");
+    assert_eq!(count::<GardenBed>(&mut app), 1);
+    assert_eq!(meshes_by_bed(&mut app).len(), 1);
+}
+
+/// A High bed with its first chunk in and more to come, a chunk a picture.
+fn mid_planting(scratch: &Scratch) -> App {
+    let folder = release_with_models(scratch, &[INFILL_COVER]);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    set_portion(&mut app, 1);
+    run_until(&mut app, "the first chunk", |app| {
+        count::<GardenDecoration>(app) > 0
+    });
+    assert!(count::<GardenDecoration>(&mut app) < MESHES_AT_HIGH);
+    app
+}
+
+fn run_until_nothing_is_uprooted(app: &mut App) {
+    run_until(app, "the removal", |app| count::<Uprooted>(app) == 0);
+}
+
+fn assert_no_bed_and_no_plant(app: &mut App) {
+    for _ in 0..QUIET_FRAMES {
+        assert_eq!(count::<GardenBed>(app), 0);
+        assert_eq!(count::<Uprooted>(app), 0);
+        assert_eq!(count::<GardenChunk>(app), 0);
+        assert_eq!(count::<GardenDecoration>(app), 0);
+        app.update();
+    }
+}
+
+#[test]
+fn a_new_quality_mid_planting_leaves_nothing_of_the_half_bed() {
+    let scratch = Scratch::new("gardens-portions-new-quality");
+    let mut app = mid_planting(&scratch);
+
+    choose(&mut app, GardenChoice::Low);
+    fit(&mut app);
+    run_until_nothing_is_uprooted(&mut app);
+
+    assert_eq!(count::<GardenBed>(&mut app), 1);
+    assert_eq!(count::<GardenDecoration>(&mut app), fixtures::PLANTS.len());
+    assert_the_gardens_are_whole(&mut app, "Low");
+}
+
+#[test]
+fn the_next_bed_is_whole_before_anything_of_the_last_one_is_removed() {
+    let scratch = Scratch::new("gardens-portions-next-first");
+    let folder = release_with_models(&scratch, &[INFILL_COVER]);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    fit(&mut app);
+    let last = count::<GardenDecoration>(&mut app);
+    set_portion(&mut app, 1);
+
+    choose(&mut app, GardenChoice::Low);
+    app.update();
+    run_until(&mut app, "the next bed", |app| {
+        count::<GardenRoot>(app) == 1
+    });
+
+    assert_eq!(count::<Uprooted>(&mut app), 1);
+    assert_eq!(
+        count::<GardenDecoration>(&mut app),
+        last + fixtures::PLANTS.len()
+    );
+}
+
+#[test]
+fn a_bed_on_its_way_out_is_no_bed_to_anyone() {
+    let scratch = Scratch::new("gardens-portions-off");
+    let mut app = mid_planting(&scratch);
+    app.update();
+
+    choose(&mut app, GardenChoice::Off);
+    app.update();
+
+    assert_eq!(count::<Uprooted>(&mut app), 1, "still being removed");
+    assert!(count::<GardenDecoration>(&mut app) > 0);
+    assert_eq!(count::<GardenBed>(&mut app), 0);
+    assert_eq!(count::<GardenRoot>(&mut app), 0);
+    assert_eq!(count::<GardenChunk>(&mut app), 0);
+    let world = app.world_mut();
+    let shown = world
+        .query_filtered::<&Visibility, With<Uprooted>>()
+        .single(world)
+        .expect("the bed on its way out");
+    assert_eq!(*shown, Visibility::Hidden);
+    assert_nothing_has_swapped(&mut app);
+    run_until_nothing_is_uprooted(&mut app);
+    assert_no_bed_and_no_plant(&mut app);
+    assert_the_city_is_as_it_was(&mut app);
+}
+
+#[test]
+fn leaving_home_takes_the_half_bed_and_the_one_on_its_way_out_at_once() {
+    let scratch = Scratch::new("gardens-portions-leave");
+    let mut app = mid_planting(&scratch);
+    app.update();
+    // The High bed is on its way out and the Low one is laid out.
+    choose(&mut app, GardenChoice::Low);
+    app.update();
+    assert_eq!(count::<Uprooted>(&mut app), 1);
+    assert_eq!(count::<GardenBed>(&mut app), 1);
+
+    app.world_mut()
+        .resource_mut::<NextState<AppState>>()
+        .set(AppState::Match);
+    app.update();
+
+    assert_no_bed_and_no_plant(&mut app);
+}
+
+#[test]
+fn a_refused_release_mid_planting_ends_it() {
+    let scratch = Scratch::new("gardens-portions-refused");
+    let mut app = mid_planting(&scratch);
+
+    let reason = "failed mid planting".to_owned();
+    plant_shader_reads(&app, ShaderReport::Failed(reason));
+    // One picture refuses, the next takes the gardens away.
+    app.update();
+    app.update();
+    run_until_nothing_is_uprooted(&mut app);
+
+    assert_no_bed_and_no_plant(&mut app);
+    assert_the_city_is_as_it_was(&mut app);
+}
+
+#[test]
+fn a_close_mesh_late_mid_planting_starts_the_bed_anew_without_it() {
+    let scratch = Scratch::new("gardens-portions-lost-close");
+    let folder = release_with_two_close_models(&scratch);
+    let file = other_close_file();
+    let files = [file.as_str()];
+    let (mut app, _source) = city_with_gardens(&folder, Served::Never.source(&files));
+    fit(&mut app);
+    set_portion(&mut app, 1);
+    choose(&mut app, GardenChoice::Ultra);
+    run_pictures_until(&mut app, "a chunk of the Ultra bed", |_, planted, _| {
+        planted > 0
+    });
+    let half: Vec<Entity> = meshes_by_bed(&mut app).into_keys().collect();
+    assert_eq!(count::<GardenRoot>(&mut app), 0, "still being planted");
+
+    app.insert_resource(CloseWaitLimit(0.0));
+    fit(&mut app);
+    run_until_nothing_is_uprooted(&mut app);
+
+    assert!(half.iter().all(|&bed| app.world().get_entity(bed).is_err()));
+    assert_eq!(count::<GardenBed>(&mut app), 1);
+    assert!(late_close_meshes(&app).contains(&fixtures::OTHER_SPECIES.to_owned()));
+}
+
+#[test]
+fn a_city_lost_mid_planting_takes_the_half_bed_with_it() {
+    let scratch = Scratch::new("gardens-portions-lost-city");
+    let mut app = mid_planting(&scratch);
+
+    let world = app.world_mut();
+    let city = world
+        .query_filtered::<Entity, With<CityRoot>>()
+        .single(world)
+        .expect("the city");
+    world.despawn(city);
+    app.update();
+
+    assert_no_bed_and_no_plant(&mut app);
+}
+
+#[test]
+fn a_city_that_stops_mid_planting_lets_go_of_the_half_bed() {
+    let scratch = Scratch::new("gardens-portions-stopped-city");
+    let mut app = mid_planting(&scratch);
+
+    app.world_mut()
+        .run_system_once(super::swap::uproot_the_unfinished)
+        .expect("the system runs");
+
+    assert_eq!(count::<GardenBed>(&mut app), 0);
+    assert_eq!(count::<Uprooted>(&mut app), 1);
+}
+
+#[test]
+fn two_beds_going_at_once_and_a_third_choice_leave_nothing() {
+    let scratch = Scratch::new("gardens-portions-two-going");
+    let folder = release_with_two_close_models(&scratch);
+    let file = other_close_file();
+    let files = [file.as_str()];
+    let (mut app, source) = city_with_gardens(&folder, Served::Never.source(&files));
+    fit(&mut app);
+    open_ultra_without_waiting(&mut app);
+    set_portion(&mut app, 1);
+    source.let_go(&file);
+    run_until(&mut app, "the next bed's first chunk", |app| {
+        meshes_by_bed(app).len() == 2
+    });
+
+    choose(&mut app, GardenChoice::High);
+    app.update();
+    assert_eq!(count::<Uprooted>(&mut app), 2);
+    assert_eq!(count::<GardenBed>(&mut app), 1, "the High one");
+    choose(&mut app, GardenChoice::Off);
+    app.update();
+    run_until_nothing_is_uprooted(&mut app);
+
+    assert_no_bed_and_no_plant(&mut app);
+    assert_the_city_is_as_it_was(&mut app);
+    choose(&mut app, GardenChoice::High);
+    fit(&mut app);
+    assert_eq!(count::<GardenBed>(&mut app), 1);
+    assert_eq!(meshes_by_bed(&mut app).len(), 1);
+}
+
+#[test]
+fn a_late_file_still_awaited_after_a_minute_is_named_once() {
+    let scratch = Scratch::new("gardens-late-a-minute");
+    let folder = release_with_two_close_models(&scratch);
+    let file = other_close_file();
+    let files = [file.as_str()];
+    let (mut app, _source) = city_with_gardens(&folder, Served::Never.source(&files));
+    fit(&mut app);
+    wait_out_the_close_file(&mut app);
+    let waited = "Home gardens: still waiting for";
+    let line = format!("{waited} 1 close files after 60 s: {file}");
+
+    let early = logged_by(&scratch, || {
+        for _ in 0..500 {
+            app.update();
+        }
+    });
+    let later = logged_by(&scratch, || {
+        for _ in 0..620 {
+            app.update();
+        }
+    });
+
+    assert!(!early.contains(waited), "{early}");
+    assert_eq!(later.matches(&line).count(), 1, "{later}");
+    assert_eq!(later.matches(waited).count(), 1, "{later}");
+    assert_eq!(late_close_meshes(&app), [fixtures::OTHER_SPECIES]);
+}
+
+#[test]
+fn the_line_about_a_long_wait_names_ten_files_at_most() {
+    let awaited: Vec<(Tier, String)> = (0..12)
+        .map(|number| (Tier::Close, format!("kind-{number:02}")))
+        .collect();
+
+    let line = super::swap::long_wait_line(&awaited);
+
+    let start = "Home gardens: still waiting for 12 close files after 60 s: \
+                 species/close/kind-00.glb, ";
+    assert!(line.starts_with(start), "{line}");
+    assert!(line.ends_with(", species/close/kind-09.glb"), "{line}");
 }

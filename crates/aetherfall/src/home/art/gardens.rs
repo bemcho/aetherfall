@@ -49,6 +49,11 @@
 //!   chunks, decoration only. Each tier shows over the distances its projected size gives it
 //!   (`tiers.rs`), crossfading at the switch. They show in Home's city view only, hide with the
 //!   city and leave with Home.
+//! - **No long picture.** Once the city shows, a picture plants or removes `MESHES_PER_PICTURE`
+//!   meshes at most, in whole chunks. A bed goes in hidden and is a `GardenRoot` when whole; one
+//!   that goes is out of the picture at once (`Uprooted`) and removed portion by portion, after any
+//!   planting. Behind the loading cover a bed goes in whole, and leaving Home takes all at
+//!   once.
 //! - **The far shapes** (`far.rs`), if the release has some: from its distance on, one simple mesh
 //!   stands for all plants of a small cell, at High and Ultra.
 //! - **Home's first picture** has them. They are planted and warmed while the city is made ready
@@ -120,7 +125,7 @@ use self::{
     layout::{
         GardenError, GardenRelease, Tier, discover_gardens_folder, read_release, species_file,
     },
-    planting::{GardenChunk, GardenSpecies, MeshRequests},
+    planting::{BedBeingPlanted, GardenChunk, GardenSpecies, MeshRequests, Stock},
     swap::{CloseLoad, Fitted, GardenScenes, LateSpecies, OutgoingBed, Superseded},
     tiers::ViewLines,
     warming::{PipelineSample, Warmth},
@@ -254,6 +259,61 @@ struct GardenFolder(Result<PathBuf, GardenError>);
 #[derive(Resource, Clone, Copy, Debug)]
 struct CloseWaitLimit(f32);
 
+/// The most plant meshes that one picture plants or removes once the city shows. By the game's
+/// measure of 28/12/2026 (2560x1440, 391,155 meshes: 0.7 to 0.9 µs a mesh to plan and spawn, 1.3
+/// with all that follows in the picture) that adds 11 to 20 ms to a picture. A chunk goes in
+/// whole; the installed city's largest holds 8,922 meshes.
+const MESHES_PER_PICTURE: usize = 15_000;
+
+/// What this picture may still plant or remove of the gardens' beds.
+#[derive(Resource)]
+struct Portion {
+    /// The most meshes of a picture once the city shows; a test sets a small one.
+    size: usize,
+    /// The most meshes of this picture.
+    limit: usize,
+    taken: usize,
+}
+
+impl Default for Portion {
+    fn default() -> Self {
+        Self {
+            size: MESHES_PER_PICTURE,
+            limit: MESHES_PER_PICTURE,
+            taken: 0,
+        }
+    }
+}
+
+impl Portion {
+    fn open_for_a_picture(&mut self, limit: usize) {
+        self.limit = limit;
+        self.taken = 0;
+    }
+
+    /// Takes `meshes` from this picture's portion, or says that they wait for a later one. The
+    /// first take of a picture is always granted, so that a chunk larger than the portion goes in
+    /// a picture of its own.
+    fn take(&mut self, meshes: usize) -> bool {
+        let wanted = self.taken.saturating_add(meshes);
+        let granted = meshes == 0 || self.taken == 0 || wanted <= self.limit;
+        if granted {
+            self.taken = wanted;
+        }
+        granted
+    }
+
+    fn taken(&self) -> usize {
+        self.taken
+    }
+}
+
+/// Behind the loading cover no picture is seen, so a bed goes in whole there.
+fn open_the_portion(In(city_shows): In<bool>, mut portion: ResMut<Portion>) {
+    let limit = if city_shows { portion.size } else { usize::MAX };
+    portion.open_for_a_picture(limit);
+}
+
 /// The city child that holds the file requests open for this choice. It becomes a `GardenRoot`
 /// only when we know which tiers to plant, so a pending check needs no throwaway plant entities.
 #[derive(Component)]
@@ -369,6 +429,7 @@ fn add_planting(app: &mut App) {
         .init_resource::<CloseLoad>()
         .init_resource::<LateSpecies>()
         .init_resource::<GardenSpecies>()
+        .init_resource::<Portion>()
         .init_resource::<FarGreen>()
         .init_resource::<GardenScenes>()
         .init_resource::<Warmth>()
@@ -397,6 +458,8 @@ fn add_planting(app: &mut App) {
                     .chain()
                     .run_if(gardens_wanted),
                 uproot_changed_gardens,
+                swap::uproot_the_unfinished.run_if(city::stopped),
+                city::ready.pipe(open_the_portion),
                 swap::load_the_close_files
                     .run_if(gardens_standing)
                     .run_if(ultra_chosen)
@@ -407,11 +470,15 @@ fn add_planting(app: &mut App) {
                 read_the_far_files.run_if(gardens_standing),
                 (
                     swap::take_over_the_city.run_if(not(any_with_component::<Superseded>)),
-                    plant_the_gardens.run_if(not(any_with_component::<GardenRoot>)),
+                    lay_out_the_bed.run_if(not(any_with_component::<GardenRoot>)),
+                    plant_the_gardens,
                 )
                     .chain()
                     .run_if(gardens_standing)
                     .run_if(city::drawn),
+                // After the planting, which so has the portion first: the city is without its
+                // gardens until the next bed is whole, while the one that goes is hidden.
+                swap::remove_the_uprooted,
                 // Fitting requires all held surfaces to have been adopted. A new quality or
                 // a replant removes the fitted root before new requests are made, but for the
                 // one that brings in the late meshes: its bed stays beside the next.
@@ -457,7 +524,7 @@ fn add_planting(app: &mut App) {
         )
         .add_systems(
             OnExit(AppState::Home),
-            (swap::uproot_the_gardens, end_the_visit),
+            (swap::take_the_gardens_away, end_the_visit),
         )
         // In every state: Home's entry asks before the first frame there.
         .add_systems(
@@ -827,7 +894,7 @@ fn uproot_changed_gardens(
 ) {
     for (entity, garden) in &gardens {
         if garden.0 != row.0 {
-            commands.entity(entity).despawn();
+            swap::uproot(&mut commands, entity);
         }
     }
 }
@@ -848,9 +915,12 @@ fn read_the_far_files(
     }
 }
 
-/// What planting reads and writes besides the commands.
+type BedsToPlant<'w, 's> =
+    Query<'w, 's, (Entity, Has<BedBeingPlanted>), (With<GardenBed>, Without<OutgoingBed>)>;
+
+/// What laying out a bed reads and writes besides the commands.
 #[derive(SystemParam)]
-struct Planting<'w, 's> {
+struct Laying<'w, 's> {
     state: Res<'w, GardenState>,
     row: Res<'w, GardenRow>,
     wind: Res<'w, WindClock>,
@@ -858,17 +928,17 @@ struct Planting<'w, 's> {
     materials: ResMut<'w, Assets<GardenMaterial>>,
     species: ResMut<'w, GardenSpecies>,
     far: ResMut<'w, FarGreen>,
-    lines: Res<'w, ViewLines>,
     cities: Query<'w, 's, Entity, With<CityRoot>>,
-    /// The bed to plant into. One that is on its way out has its plants.
-    beds: Query<'w, 's, Entity, (With<GardenBed>, Without<OutgoingBed>)>,
+    /// The bed to plant into, and whether its planting has begun. One that is on its way out has
+    /// its plants.
+    beds: BedsToPlant<'w, 's>,
 }
 
-/// Plants the checked release under the city root as the row asks, asking first for the species
-/// meshes it holds, with the wind and the light through the leaves the row asks for. It waits for
-/// the far shapes' files.
-fn plant_the_gardens(mut commands: Commands, planting: Planting) {
-    let Planting {
+/// Lays the bed the row asks for under the city root: asks for the species meshes it holds, with
+/// the wind and the light through the leaves the row asks for, and once every one is asked for
+/// begins its planting. It waits for the far shapes' files.
+fn lay_out_the_bed(mut commands: Commands, laying: Laying) {
+    let Laying {
         state,
         row,
         wind,
@@ -876,17 +946,16 @@ fn plant_the_gardens(mut commands: Commands, planting: Planting) {
         mut materials,
         mut species,
         mut far,
-        lines,
         cities,
         beds,
-    } = planting;
+    } = laying;
     let (ReleaseCheck::Ready(release), Ok(city)) = (&state.release, cities.single()) else {
         return;
     };
     if row.0.draws_far_shapes() && !far.files_have_answered(&server) {
         return;
     }
-    let bed = beds.single().unwrap_or_else(|_| {
+    let (bed, begun) = beds.single().unwrap_or_else(|_| {
         MeshRequests {
             release,
             choice: row.0,
@@ -897,12 +966,42 @@ fn plant_the_gardens(mut commands: Commands, planting: Planting) {
         }
         .every_species_meshes();
         far.ask(release, row.0, &wind.buffer, &server, &mut materials);
-        commands.spawn((GardenBed(row.0), ChildOf(city))).id()
+        let bed = commands.spawn((GardenBed(row.0), ChildOf(city))).id();
+        (bed, false)
     });
-    if row.0 == GardenChoice::Ultra && !species.all_close_requested(release) {
+    if begun || (row.0 == GardenChoice::Ultra && !species.all_close_requested(release)) {
         return;
     }
-    planting::plant(&mut commands, bed, release, row.0, *lines, &species, &far);
+    planting::begin(
+        &mut commands,
+        bed,
+        BedBeingPlanted::new(release, row.0, &species),
+    );
+}
+
+/// Plants into the bed as many chunks as this picture's portion still holds.
+fn plant_the_gardens(
+    mut commands: Commands,
+    state: Res<GardenState>,
+    species: Res<GardenSpecies>,
+    far: Res<FarGreen>,
+    lines: Res<ViewLines>,
+    mut portion: ResMut<Portion>,
+    mut beds: Query<(Entity, &mut BedBeingPlanted)>,
+) {
+    let ReleaseCheck::Ready(release) = &state.release else {
+        return;
+    };
+    let stock = Stock {
+        release,
+        lines: *lines,
+        species: &species,
+        far: &far,
+    };
+    for (bed, mut being_planted) in &mut beds {
+        being_planted.plant_a_portion(&mut commands, bed, &stock, &mut portion);
+        planting::close_the_portion(&mut commands, bed);
+    }
 }
 
 fn adopt_the_surfaces(

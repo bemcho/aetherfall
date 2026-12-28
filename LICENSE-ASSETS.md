@@ -8,7 +8,8 @@ sounds under `assets/`.
 
 It also covers the city files that are shared separately from this repository
 (the archives named `aetherfall-city-….zip`, whole or in pieces): the models,
-textures and layout of the city, its gardens and its greenhouse.
+textures and layout of the city, its gardens and its greenhouse, and the files for
+walking through it on foot: the surfaces to walk on and the player's figure.
 
 This includes the original [Rock City residents](assets/models/residents/SOURCES.md)
 and their animations.
@@ -43,7 +44,9 @@ To ask, open an issue in this repository.
   (`assets/models/residents`) is made from
   [The 100STYLE Dataset - Ian Mason](https://zenodo.org/records/8127870), under the
   [CC BY 4.0 licence](https://creativecommons.org/licenses/by/4.0/). Changed: one step cycle
-  averaged, fitted to each figure, steps lengthened, arms swing wider.
+  averaged, fitted to each figure, steps lengthened, arms swing wider. The run of the
+  player's figure in the city files is made from the Universal Animation Library by
+  [Quaternius](https://quaternius.com), free for any use (CC0).
 - **Third-party parts:** the FluidR3 sounds used in some music are under the MIT
   License, see `assets/audio/SOURCES.md`. Any other file whose `SOURCES.md` names
   another author keeps that author's terms.
