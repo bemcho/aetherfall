@@ -354,11 +354,14 @@ fn every_place_in_the_installed_city_is_level_on_the_drawn_stair() {
         return;
     };
     let grid = table.street_grid.as_ref().expect("a city has a walk map");
-    let stops = streets.stops.iter().chain(&streets.benches);
-    let places: Vec<_> = stops.filter_map(|stop| stop.berth).collect();
     let room = ResidentRules::shipped().berth;
-    for place in &places {
-        let reach_m = room.reach_of_m(place.size);
+    let waits = streets.stops.iter().filter_map(|stop| stop.berth);
+    let waits = waits.map(|place| (place, room.reach_of_m(place.size)));
+    // Two stand before a bench, who reach less far than a party that waits.
+    let benches = streets.benches.iter().filter_map(|stop| stop.berth);
+    let benches = benches.map(|place| (place, Benches::shipped().side_m));
+    let places: Vec<(Berth, f32)> = waits.chain(benches).collect();
+    for &(place, reach_m) in &places {
         let differs_cm = berths::level_cm(grid, &streets, place.at, reach_m);
         assert!(
             differs_cm.is_some_and(|cm| cm <= (room.level_m * 100.0).round()),
