@@ -51,7 +51,8 @@ const SUM_DIGITS: usize = 64;
 
 #[cfg(test)]
 thread_local! {
-    /// How often this thread called `free_off_the_picture`: a test cannot see where memory is freed.
+    /// The cells this thread gave to `free_off_the_picture`: a test cannot see where memory is
+    /// freed.
     static FREED_OFF_THE_PICTURE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -298,16 +299,12 @@ impl Ground {
     }
 
     fn release_the_far_cells(&mut self, under: Cell) {
-        let far: Vec<Cell> = self
+        let far: BTreeMap<Cell, SolidMesh> = self
             .held
-            .keys()
-            .copied()
-            .filter(|cell| cell.rings_from(under) > KEPT_RINGS)
+            .extract_if(.., |cell, _| cell.rings_from(under) > KEPT_RINGS)
             .collect();
-        for cell in far {
-            if let Some(mesh) = self.held.remove(&cell) {
-                free_off_the_picture(mesh);
-            }
+        if !far.is_empty() {
+            free_off_the_picture(far, None);
         }
     }
 
@@ -348,16 +345,17 @@ impl Ground {
 impl Drop for Ground {
     /// Leaving the walk. Dropping a read cancels it, or frees the mesh it has finished.
     fn drop(&mut self) {
-        free_off_the_picture((mem::take(&mut self.held), self.coming.take()));
+        free_off_the_picture(mem::take(&mut self.held), self.coming.take());
     }
 }
 
 /// A big mesh takes long to free.
-fn free_off_the_picture(meshes: impl Send + 'static) {
+fn free_off_the_picture(held: BTreeMap<Cell, SolidMesh>, coming: Option<Coming>) {
     #[cfg(test)]
-    FREED_OFF_THE_PICTURE.set(FREED_OFF_THE_PICTURE.get() + 1);
+    FREED_OFF_THE_PICTURE
+        .set(FREED_OFF_THE_PICTURE.get() + held.len() + usize::from(coming.is_some()));
     AsyncComputeTaskPool::get()
-        .spawn(async move { drop(meshes) })
+        .spawn(async move { drop((held, coming)) })
         .detach();
 }
 

@@ -552,6 +552,7 @@ fn a_body_too_wide_for_the_border_and_ways_that_cannot_be_walked_stay() {
 
     for stepped in [
         ground.step(feet, Vec2::X, wide(BORDER), LIMITS),
+        ground.step(feet, Vec2::X, wide(BORDER - 0.15), LIMITS),
         // In `f32` a hair is left of the border here: millions of pieces.
         ground.step(feet, Vec2::X, wide(BORDER - 0.1), LIMITS),
         ground.step(feet, Vec2::X, wide(BORDER + 1.), LIMITS),
@@ -772,11 +773,13 @@ fn a_failed_cell_is_read_again_only_by_a_ground_opened_anew() {
 fn leaving_the_walk_frees_its_cells_off_the_picture() {
     let (_scratch, mut ground) = city_of("leaving", &open_country());
     settle(&mut ground, at(28., 16.));
+    assert_eq!(ground.held.len(), 9);
+    ground.coming = Some(never_arriving(EAST));
     let before = FREED_OFF_THE_PICTURE.get();
 
     drop(ground);
 
-    assert_eq!(FREED_OFF_THE_PICTURE.get() - before, 1);
+    assert_eq!(FREED_OFF_THE_PICTURE.get() - before, 10);
 }
 
 #[test]
@@ -1008,10 +1011,10 @@ fn a_cell_whose_low_is_off_the_grid_on_any_axis_is_refused() {
 
 #[test]
 fn a_cell_too_far_out_for_exact_corners_is_refused() {
-    let refused = refused_content("far-low", |bytes| {
-        put(bytes, 56, 1_048_576_f32.to_le_bytes());
-    });
-    assert!(matches!(refused, GroundError::OffTheGrid), "{refused:?}");
+    for (test, low) in [("far-east", 1_048_576_f32), ("far-west", -1_048_576.)] {
+        let refused = refused_content(test, |bytes| put(bytes, 56, low.to_le_bytes()));
+        assert!(matches!(refused, GroundError::OffTheGrid), "{refused:?}");
+    }
 }
 
 #[test]
