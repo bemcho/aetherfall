@@ -911,7 +911,8 @@ mod tests {
                             if late_s > 0.03 {
                                 let mut asked = held(codes);
                                 asked.jumps = true;
-                                let (mut hung, mut most) = (0, f32::MIN);
+                                let mut hangs: Vec<(f32, f32, u32)> = Vec::new();
+                                let mut top = f32::MIN;
                                 for _ in 0..5 * rate {
                                     let picture = 1. / f32::from(rate);
                                     again.follow_keys(asked, 0., &solid, &rules);
@@ -922,17 +923,27 @@ mod tests {
                                     let way = again.pace(asked, 0., ANY_VELOCITY, &rules, picture);
                                     let before = again.feet.y;
                                     again.step(&solid, way, &rules, picture);
-                                    if (before - again.feet.y).abs() < 0.001 {
-                                        let floor = solid.floor(again.feet, 0.1, 3.).unwrap();
-                                        let rest = 0.9 * (1. / floor.1.y - 1.);
-                                        hung += 1;
-                                        most = most.max(again.feet.y - floor.0 - rest);
+                                    top = top.max(again.feet.y);
+                                    let falls = again.feet.y < top - 0.1;
+                                    if falls && (before - again.feet.y).abs() < 0.001 {
+                                        let (y, normal) =
+                                            solid.floor(again.feet, 0.1, 9.).unwrap_or_default();
+                                        let over = again.feet.y - y;
+                                        let rest = 0.9 * (1. / normal.y - 1.);
+                                        match hangs.last_mut() {
+                                            Some((last, _, count))
+                                                if (*last - over).abs() < 0.001 =>
+                                            {
+                                                *count += 1;
+                                            }
+                                            _ => hangs.push((over, over - rest, 1)),
+                                        }
                                     }
                                 }
                                 println!(
                                     "LATE {late_s} s: {degrees} degrees, {codes:?}, uphill {uphill}, \
                                      at {at}, lean {lean}, gap {gap}+{farther}, {rate} a second, \
-                                     hangs {hung} pictures, {most} over its rest"
+                                     over the floor, over its rest, pictures: {hangs:?}"
                                 );
                             }
                             worst_s = worst_s.max(late_s);
