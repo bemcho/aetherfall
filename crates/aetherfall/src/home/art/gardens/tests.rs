@@ -661,6 +661,7 @@ fn a_small_budget_changes_the_gardens_default_without_storing_a_choice() {
         (StartupGraphics::Minimum, GardenChoice::Low),
         (StartupGraphics::Compact, GardenChoice::High),
         (StartupGraphics::Balanced, GardenChoice::High),
+        (StartupGraphics::High, GardenChoice::Ultra),
         (StartupGraphics::Full, GardenChoice::Ultra),
     ] {
         let scratch = Scratch::new("gardens-startup");

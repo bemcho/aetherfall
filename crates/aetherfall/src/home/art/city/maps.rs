@@ -14,7 +14,7 @@ pub(super) fn limit_garden_images(
     server: Res<AssetServer>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    let Some(edge) = graphics.city_map_edge() else {
+    let Some(edge) = graphics.garden_map_edge() else {
         return;
     };
     for event in events.read() {

@@ -331,18 +331,28 @@ when the game assembles the city, prepares water and shaders, validates gardens,
 loads plant materials, plants the gardens and renders the first frame.
 The bar measures work completed. A slow load can
 wait at one step without timing out. A missing or unreadable file still gets
-an error message.
+an error message. Below the bar, **Detected** shows the card's memory tier.
+**Active** shows the preset for this launch after accounting for available
+memory and any lower limit you chose. A busy 6 GB card can run the 4 GB
+preset even on Auto. Shared or unknown memory uses the 4 GB tier.
 
-At startup the game checks the graphics memory available to it. It selects a
-texture level before uploading Rock City and sets defaults for choices you
-haven't made. It keeps your saved settings and the installed city files intact.
+In Settings → Graphics, **GPU preset** shows the active tier in parentheses.
+Auto checks the driver's available graphics memory on each launch. Pick a
+smaller tier to leave more room for other programs. Choose Apply and restart
+to load the new textures. A higher saved tier never overrides a smaller
+available budget. Your individual Gardens, Clouds and shadow settings still
+take priority. The installed files stay at full resolution.
 
-| Available GPU memory | Longest edge of city and garden textures | Gardens | Clouds | Auto shadows |
-|---|---|---|---|---|
-| Below 5 GiB, shared memory or unknown budget | 512 | Low | Off | 1024 |
-| 5 to under 7 GiB | 1024 | High | Ultra | 2048 |
-| 7 to under 10 GiB | 2048 | High | Ultra | 2048 |
-| 10 GiB or more | Original | Ultra | Ultra | 4096 |
+| GPU preset | Available memory on Auto | City texture limit | Garden texture limit | Gardens | Clouds | Auto shadows |
+|---|---|---|---|---|---|---|
+| 4 GB | Below 5 GiB, shared memory or unknown budget | 512 | 512 | Low | Off | 1024 |
+| 6 GB | 5 to under 7 GiB | 1024 | 1024 | High | High | 2048 |
+| 8 GB | 7 to under 10 GiB | 2048 | 2048 | High | Ultra | 2048 |
+| 12 GB | 10 to under 14 GiB | 4096 | 2048 | Ultra | Ultra | 4096 |
+| 16 GB | 14 GiB or more | Original | Original | Ultra | Ultra | 4096 |
+
+Texture limits apply to the longest edge in pixels. The game selects an
+existing mip level before upload. It never stretches a smaller image.
 
 Other graphics presets set the size of shadow maps in Home and Rock City to
 4096 texels for High and Extended, 2048 for Balanced and Reduced, and 1024 for

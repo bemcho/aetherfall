@@ -1092,16 +1092,6 @@ meets none of these cases.
   the owner switch to TAA in Settings on their own screen. `graphics-tab` of the render scale walk
   shows the row.
 
-## Home's cover says "city border" also when it waits for the stone
-
-- **What and how it shows:** The cover's list of missing things says `city border` while the stone's
-  shader loads or its pipelines wait, also in a city without a border. The log then points at the
-  wrong part.
-- **Where:** `border_pending` in `crates/aetherfall/src/home/art/stone.rs`, its label in
-  `crates/aetherfall/src/home/picture.rs`.
-- **Found:** 22/12/2026, review of `city-stone-default-strong`.
-- **Fix:** Name both after the stone, for example `stone_pending` and `city stone`.
-
 ## The gardens and clouds measurements have their own card arithmetic
 
 - **What and how it shows:** `tools/speed/gardens.sh` and `tools/speed/clouds.sh` read the card log, check the
@@ -1387,15 +1377,6 @@ meets none of these cases.
   `crates/aetherfall/src/home/art/gardens/swap.rs`.
 - **Found:** 22/12/2026, task `city-r8-pin` (read only).
 - **Suggested fix:** Note the metal surface there as the stone's is noted.
-
-## Home's loading cover waits for stuck pipelines
-
-- **What and how it shows:** The city stops counting the pipelines of a shader that was given up
-  (`StrandedPipelines`), the cover does not: it waits for no pipeline at all, so by the code a
-  later cover stands until it expires. Not reproduced.
-- **Where:** `check_renderer` in `crates/aetherfall/src/scene/cover.rs`.
-- **Found:** 22/12/2026, task `city-r8-pin` (read only).
-- **Suggested fix:** Subtract the stranded pipelines there too.
 
 ## No walk pictures the hall windows by day, dusk and night
 

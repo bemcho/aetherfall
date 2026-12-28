@@ -183,7 +183,7 @@ impl GardenChoice {
         match graphics {
             StartupGraphics::Minimum => Self::Low,
             StartupGraphics::Compact | StartupGraphics::Balanced => Self::High,
-            StartupGraphics::Full => Self::DEFAULT,
+            StartupGraphics::High | StartupGraphics::Full => Self::DEFAULT,
         }
     }
 

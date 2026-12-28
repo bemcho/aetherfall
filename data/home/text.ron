@@ -288,6 +288,8 @@
     "antialiasing.label": (text: "Antialiasing", draft: true, source: "GFX-01"),
     "antialiasing.choice.smaa": (text: "SMAA", draft: true, source: "GFX-01"),
     "antialiasing.choice.taa": (text: "TAA", draft: true, source: "GFX-01"),
+    "gpu_memory.label": (text: "GPU preset", draft: true, source: "Owner 2026-12-28"),
+    "gpu_memory.auto": (text: "Auto", draft: true, source: "Owner 2026-12-28"),
     // The Settings row of live Home's look, on the Game tab (LOOK-02, home/art/look.rs). Off by default.
     "home_look.golden_light_label": (text: "Golden light in Home", draft: true, source: "LOOK-02"),
     "home_look.golden_light.on": (text: "On", draft: true, source: "LOOK-02"),
