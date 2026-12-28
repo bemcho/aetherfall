@@ -5,7 +5,7 @@
 
 No face is lost: triangles go into nodes of their own, with their corners to the bit, so the house
 looks the same from outside. `PART | behind the gate` is what stands in the hall behind the glass,
-`PART | in the rooms` what stands in the stair and the upper rooms. Only what runs through the front
+`PART | in the rooms` what stands in the great hall and the other rooms. Only what runs through the front
 into the hall is cut, a column's foot or the end of a rail, and that in the plane of the glass, where
 the wall covers the cut.
 CITY_COPY is a private copy. Its files may be hard links: each is written new. The gardens beside it
@@ -37,8 +37,8 @@ KEPT = {"Weigh House | Hall glass", "Meridian | Lit glass"}
 FLOORS = {"Floor", "Landing", "Half landing", "Tread"}
 CEILINGS = {"Ceiling"}
 CORNERS = 8
-# City units, three to a real metre. The hall is the tallest room.
-TALLEST_ROOM = 32.0
+# City units, three to a real metre. The great hall is the tallest room.
+TALLEST_ROOM = 69.0
 # A face on a room's wall would flicker against it, so the rooms reach this far into their walls.
 INTO_THE_WALL = 0.05
 # What reaches no farther through a plane than this touches it.
