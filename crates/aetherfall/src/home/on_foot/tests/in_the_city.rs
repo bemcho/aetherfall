@@ -21,7 +21,7 @@ use super::super::{
         wall,
     },
     solid,
-    stone::{self, StoneFiles},
+    stone::{self, Footing, StoneFiles},
 };
 use super::*;
 use crate::home::art::greenhouse::StandingHouse;
