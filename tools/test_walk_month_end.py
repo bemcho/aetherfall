@@ -25,7 +25,8 @@ EVENTS = (
 PICTURES = {
     MONTH: ("call", "call-banner", "battle-start", "surrender-question", "result", "home-after",
             "stores", "card-proof-hall-failure", "benches-idle",
-            *(f"card-{event}" for event, _ in EVENTS[1:]), "close", "closed", "new-month"),
+            *(f"card-{event}" for event, _ in EVENTS[1:]), "close", "closed", "new-month",
+            "new-month-runs"),
     RELOAD: ("second-start",),
 }
 
@@ -65,15 +66,16 @@ def month_lines(save):
         "Home 0: DayBegan { day: 1 }",
         "Home 0: PromptOpened(StartCard)",
         "Home shown after 1889 ms",
-        f"Home 1: saved {save} hash 0123456789abcdef",
+        "Home 60 hash 0123456789abcdef",
+        f"Home 61: saved {save} hash 0123456789abcdef",
     ]
 
 
 def reload_lines(save):
     return [
-        f"Home 1: loaded {save} hash 0123456789abcdef",
+        f"Home 61: loaded {save} hash 0123456789abcdef",
         "Home shown after 0 ms",
-        f"Home 1: saved {save} hash 0123456789abcdef",
+        f"Home 61: saved {save} hash 0123456789abcdef",
     ]
 
 
@@ -155,6 +157,8 @@ for step in steps:
             draw.rectangle((500, 530, 780, 568), fill=BRASS)
         if not fault.get("no_start_card"):
             draw.rectangle((600, 367, 681, 410), fill=BRASS)
+    if shot == "new-month-runs" and fault.get("start_card_stays"):
+        draw.rectangle((600, 367, 681, 410), fill=BRASS)
     if shot != "call":
         if not fault.get("same_day"):
             at = 640 if shot == "new-month" and not fault.get("same_new_day") else 600
@@ -244,7 +248,8 @@ def bad_walks():
     yield ("a panic", "no error and no panic", {"change": adding(MONTH, "thread 'main' panicked at x")})
     for tag, shot in ((MONTH, "call"), (MONTH, "battle-start"), (MONTH, "result"),
                       (MONTH, "home-after"), (MONTH, "card-fever-on-a-terrace"), (MONTH, "close"),
-                      (MONTH, "closed"), (MONTH, "new-month"), (RELOAD, "second-start")):
+                      (MONTH, "closed"), (MONTH, "new-month"),
+                      (MONTH, "new-month-runs"), (RELOAD, "second-start")):
         yield f"no picture {shot}", f"-{shot}.png", {"fault": {"no_picture": shot}}
     yield "a dark result card", "Back to the Table", {"fault": {"dark_result": True}}
     yield "the same day", "the day on the date line", {"fault": {"same_day": True}}
@@ -252,6 +257,7 @@ def bad_walks():
     yield "a dark closing page", "closing page", {"fault": {"dark_close": True}}
     yield "the summary still there", "no closing page", {"fault": {"summary_stays": True}}
     yield "no start card", "the start card's Begin", {"fault": {"no_start_card": True}}
+    yield "a start card that stays", "no start card's Begin", {"fault": {"start_card_stays": True}}
     yield "the closed day still there", "the day on the date line", {"fault": {"same_new_day": True}}
     yield "no kept Month", "one finished Month kept", {"change": keeping(None)}
     yield ("a kept Month left open", "closed: true",
@@ -329,7 +335,7 @@ class WalkMonthEndTest(unittest.TestCase):
             ("an error", "no error and no panic",
              {"change": adding(MONTH, "x ERROR wgpu: lost"), "fault": {"hang_in": MONTH}}),
             ("a stopped game", "the game stopped before the walk was done",
-             {"fault": {"hang_in": MONTH, "game_dies": True, "no_picture": "new-month"}}),
+             {"fault": {"hang_in": MONTH, "game_dies": True, "no_picture": "new-month-runs"}}),
         ):
             with self.subTest(name), tempfile.TemporaryDirectory() as directory:
                 walk = Walk(Path(directory), **how)

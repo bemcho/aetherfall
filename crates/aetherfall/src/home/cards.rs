@@ -2992,7 +2992,7 @@ fn show_the_summary_dialog(
             commands
                 .spawn((
                     ChildOf(actions),
-                    widgets::button(&theme, look.text.line("main_menu"), NewMonthButton),
+                    widgets::button(&theme, look.text.line("start_a_new_month"), NewMonthButton),
                     DefaultButton,
                 ))
                 .observe(start_a_new_month_from_the_summary);
