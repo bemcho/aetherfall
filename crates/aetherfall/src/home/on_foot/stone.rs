@@ -19,6 +19,7 @@ use super::{
     walker::{ANY_VELOCITY, WalkRules},
 };
 use crate::home::{
+    art::greenhouse::StandingHouse,
     cover_map::{CoverMap, HeightMap},
     driver::HomeLook,
     layout::TableLayout,
@@ -214,7 +215,7 @@ impl Stone {
         map: Option<&HeightMap>,
     ) -> Option<Vec3> {
         if let Self::City(ground) = self
-            && !ground.is_held_at(&sight_of_the_street(ray, &rules, table, map)?)
+            && !ground.is_held_at(&sight_of_the_street(ray, &rules, table, map, ground)?)
         {
             return None;
         }
@@ -257,7 +258,7 @@ impl Stone {
         map: Option<&HeightMap>,
     ) {
         if let Self::City(ground) = self
-            && let Some(places) = sight_of_the_street(ray, rules, table, map)
+            && let Some(places) = sight_of_the_street(ray, rules, table, map, ground)
         {
             ground.hold_in_sight(&places);
         }
@@ -273,13 +274,14 @@ impl Stone {
 }
 
 /// Where stone could hide the street from a pointer whose ray is `ray`: the places on the ray under
-/// the height map, which keeps room over all stone, from the street back to the eye. None where the
-/// ray meets no street.
-fn sight_of_the_street(
+/// the height map, which keeps room over all stone, and those in a greenhouse, which it does not know.
+/// From the street back to the eye. None where the ray meets no street.
+pub(super) fn sight_of_the_street(
     ray: Ray3d,
     rules: &WalkRules,
     table: &TableLayout,
     map: Option<&HeightMap>,
+    ground: &Ground,
 ) -> Option<Vec<Vec3>> {
     if ray.direction.y >= 0.0 {
         return None;
@@ -292,7 +294,8 @@ fn sight_of_the_street(
         let is_at_the_street = over_the_street <= rules.limits().up_m;
         let could_be_in_stone = map
             .and_then(|map| map.height_m(at))
-            .is_some_and(|height_m| at.y <= height_m);
+            .is_some_and(|height_m| at.y <= height_m)
+            || ground.is_in_a_house(at);
         if is_at_the_street || could_be_in_stone {
             places.push(at);
         }
@@ -302,6 +305,13 @@ fn sight_of_the_street(
         }
     }
     None
+}
+
+/// Before `hold`: a greenhouse that the picture shows is stone too. The square's one file knows none.
+pub(super) fn take_in_the_greenhouses(stone: Option<ResMut<Stone>>, houses: Query<&StandingHouse>) {
+    if let Some(Stone::City(ground)) = stone.map(ResMut::into_inner) {
+        ground.show_houses_on(houses.iter().map(|house| house.0).collect());
+    }
 }
 
 /// Before `Step`: the stone round the walker, or on the way of the pointer's ray while the start
