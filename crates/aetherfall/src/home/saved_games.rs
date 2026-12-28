@@ -972,6 +972,12 @@ impl Opening<'_, '_> {
 /// The line of a load that was given up because the Month to be left could not be saved.
 const NOT_SAVED_FIRST: &str = "saves.not_saved_first";
 
+/// Logs why the finished Month to be left was not kept, and gives the key of the line that says so.
+fn nothing_loaded(error: SaveError) -> &'static str {
+    warn!("Home: nothing was loaded: {error}");
+    NOT_SAVED_FIRST
+}
+
 /// The button of the plain summary writes the closed Month (HA 3.16), keeps it for the Load window
 /// and opens a new one at once. When either fails there is one alert, and the player stays on the
 /// summary to press again.
@@ -1062,7 +1068,9 @@ fn pick_a_slot(
     opening: &mut Opening,
 ) -> Result<(), &'static str> {
     if list == SlotList::Load {
-        opening.keep_a_finished_month_left(game)?;
+        opening
+            .keep_a_finished_month_left(game)
+            .map_err(nothing_loaded)?;
     }
     requests.pick(list, slot, &game.save_path);
     Ok(())
@@ -1085,10 +1093,7 @@ fn look_at(
     if saved.game.sim.ledger().closed {
         opening
             .keep_a_finished_month_left(&saved.game)
-            .map_err(|error| {
-                warn!("Home: nothing was loaded: {error}");
-                NOT_SAVED_FIRST
-            })?;
+            .map_err(nothing_loaded)?;
     } else {
         opening.save_first(&saved.game, &saved.look.text)?;
     }
