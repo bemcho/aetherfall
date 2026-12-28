@@ -325,6 +325,8 @@ SIDE_RAIL_PART = "side-rails"
 SHORT_STEP_PART = "short-steps"
 ROOF_GARDEN_PART = "roof-garden"
 DOOR_PART = "great-doors"
+GARDEN_STAIR_PART = "garden-stairs"
+PLACES_PART = "people-places"
 UNTURNED = [0, 0, 0, 1]
 ARCADE_BAYS = 19
 # The only nodes of a part without turned copies that may hold others, by what they hold: the levels
@@ -391,6 +393,10 @@ LEVEL_FAMILIES = MappingProxyType({
                                      "stair-post")},
                     **dict.fromkeys(("bars-all", "beams-all", "glass-all", "paving-all",
                                      "treads-all", "walls-all"), EVERY_DISTANCE)},
+    "garden-stair-": {**ONE_LEVEL_EACH, "body": EVERY_DISTANCE},
+    "place-furniture-": ONE_LEVEL_EACH,
+    "place-climbing-": ONE_LEVEL_EACH,
+    "place-gazebo-": ONE_LEVEL_EACH,
 })
 
 
@@ -457,7 +463,7 @@ class PartRules(NamedTuple):
 class Version(NamedTuple):
     """One RC-09 release this checker knows: the pins of its own bytes and the rules of its form.
     R8_FORM, R8E_FORM, R8E_WINDOWS_FORM, R8E_ROOFS_FORM, R8E_LANTERNS_FORM, R10_FORM, R11_FORM,
-    R12_FORM and R13_FORM hold the rules alone, their pins being None."""
+    R12_FORM, R13_FORM and R15_FORM hold the rules alone, their pins being None."""
     name: str
     # placement, flow, maps, water, checkpoints and heights; a draft of R8e's form pins the
     # waterfall's maps too.
@@ -484,6 +490,7 @@ class Version(NamedTuple):
     lantern_part: Optional[str] = None  # the part of the stair lanterns, beside them too
     levelled_parts: frozenset = frozenset()  # the LEVELLED_KINDS it holds, beside them too
     dome_parts: frozenset = frozenset()  # the DOME_KINDS it holds, beside them too
+    named_parts: frozenset = frozenset()  # the NAMED_KINDS it holds, beside them too
 
     @property
     def turned_parts(self):
@@ -494,7 +501,8 @@ class Version(NamedTuple):
     def added_parts(self):
         """Every part beside the RC_PARTS."""
         lanterns = frozenset(filter(None, (self.lantern_part,)))
-        return self.turned_parts | lanterns | self.levelled_parts | self.dome_parts
+        return (self.turned_parts | lanterns | self.levelled_parts | self.dome_parts
+                | self.named_parts)
 
     @property
     def part_count(self):
@@ -516,6 +524,10 @@ class Version(NamedTuple):
             kind = LEVELLED_KINDS[part]
             return PartRules(r8_model, partial(levelled_boxes, kind=kind),
                              partial(levelled_places, kind=kind), placed_indices)
+        if part in self.named_parts:
+            kind = NAMED_KINDS[part]
+            return PartRules(r8_model, partial(named_boxes, kind=kind),
+                             partial(named_places, kind=kind), placed_indices)
         return PartRules(self.model_audit, self.part_boxes, self.tier_places, mesh_indices)
 
     @property
@@ -543,6 +555,8 @@ class Version(NamedTuple):
 
     @property
     def form_name(self):
+        if self.named_parts:
+            return "R15's form with the garden stairs and the people's places"
         if SIDE_RAIL_PART in self.levelled_parts:
             return "R13's form with the side stairs' railings"
         if TOWER_DOME_PART in self.dome_parts:
@@ -1560,7 +1574,7 @@ def levelled_boxes(doc, name, kind):
 
 def levelled_node_boxes(doc, node):
     """The box of each primitive that `node` places, in its size, its turn and at its place."""
-    size, rotation = node["scale"][0], node.get("rotation", UNTURNED)
+    size, rotation = node.get("scale", (1,))[0], node.get("rotation", UNTURNED)
     if rotation != UNTURNED:
         turn = turn_upright(rotation, node["name"])
         return upright_node_boxes(doc, node, node["translation"], turn, size)
@@ -1574,6 +1588,97 @@ def levelled_places(raw, name, kind):
     doc, _ = glb_chunks(raw, name)
     _, stands = levelled_pieces(doc, kind)
     return sorted(stands.items())
+
+
+class NamedKind(NamedTuple):
+    """What a part of named pieces stands. Both tiers hold the same: each node places one level of
+    one piece, under the name `PIECE | LEVEL`, and a body is one mesh for every distance."""
+    noun: str           # one piece
+    piece: re.Pattern   # a piece's name
+    families: tuple     # what the names of the level meshes begin with, as the game's families do
+    count: int          # the pieces with levels
+    bodies: int = 0     # the pieces with one mesh for every distance
+    turned: bool = False  # whether a piece may be turned upright
+
+
+NAMED_KINDS = MappingProxyType({
+    GARDEN_STAIR_PART: NamedKind(
+        "piece of the garden stairs",
+        re.compile(r"(?:roof|shelf|west) \| (?:(?:stone|post|bars|rail)-[0-9]+"
+                   r"|Limestone, pier and coping)"),
+        ("garden-stair",), 168, bodies=3),
+    # A swing's seats, a roundabout's top and a seesaw's board are pieces of their own.
+    PLACES_PART: NamedKind(
+        "piece of the people's places", re.compile(r"[A-Za-z0-9-]+(?: \| [A-Za-z0-9 -]+)+"),
+        ("place-furniture", "place-climbing", "place-gazebo"), 112, turned=True),
+})
+BODY = "body"
+
+
+def named_stand(node, kind, label):
+    """Where a piece's node stands and how far it is turned."""
+    require(set(node) - {"rotation"} == {"name", "mesh", "translation"},
+            f"{label}: its node does not hold just a name, a mesh and its stand")
+    vector(node["translation"])
+    rotation = node.get("rotation", UNTURNED)
+    require(rotation == UNTURNED or kind.turned, f"{label}: turned")
+    return tuple(node["translation"]), turn_upright(rotation, label)
+
+
+def named_level(doc, node, kind, label):
+    """The family and the level of the mesh that `node` places, and the piece it is a level of."""
+    piece, _, level = node.get("name", "").rpartition(" | ")
+    require(kind.piece.fullmatch(piece), f"{label}: no name of a {kind.noun}")
+    mesh = node.get("mesh")
+    require(type(mesh) is int and 0 <= mesh < len(doc["meshes"]), f"{label}: places no mesh")
+    drawn = re.fullmatch(rf"({'|'.join(kind.families)})-({'|'.join((*DISTANCES, BODY))})-[0-9]+",
+                         doc["meshes"][mesh].get("name", ""))
+    require(drawn and level == (DISTANCES[0] if drawn[2] == BODY else drawn[2]),
+            f"{label}: does not place a mesh of its level")
+    return *drawn.groups(), piece
+
+
+def named_pieces(doc, kind):
+    """Each piece by its name, with its levels and the one family and stand of them all."""
+    levels, stands = defaultdict(list), {}
+    for node in doc["nodes"]:
+        label = f"{kind.noun} {node.get('name')}"
+        family, level, piece = named_level(doc, node, kind, label)
+        stand = family, *named_stand(node, kind, label)
+        require(stands.setdefault(piece, stand) == stand,
+                f"{label}: stands apart from the rest of its piece")
+        levels[piece].append(level)
+    return levels, stands
+
+
+def require_no_piece_twice(doc, kind):
+    """No two nodes lay one mesh at one place and turn, so that a doubled piece cannot hide a
+    lost one."""
+    laid = Counter((node["mesh"], *named_stand(node, kind, node["name"])) for node in doc["nodes"])
+    require(max(laid.values(), default=1) == 1, f"a {kind.noun} is laid twice")
+
+
+def named_boxes(doc, name, kind):
+    """The form of a part of named pieces: every piece whole, and every mesh placed."""
+    levels, _ = named_pieces(doc, kind)
+    require_no_piece_twice(doc, kind)
+    bodies = [piece for piece, held in levels.items() if held == [BODY]]
+    for piece, held in levels.items():
+        require(held == [BODY] or sorted(held) == sorted(DISTANCES),
+                f"{kind.noun} {piece}: not one level each for {', '.join(DISTANCES)}")
+    found = len(levels) - len(bodies), len(bodies)
+    require(found == (kind.count, kind.bodies), f"{found[0]} times {kind.noun} and {found[1]} "
+            f"bodies, not {kind.count} and {kind.bodies}: {name}")
+    require({node["mesh"] for node in doc["nodes"]} == set(range(len(doc["meshes"]))),
+            f"a mesh that no node places {name}")
+    return [box for node in doc["nodes"] for box in levelled_node_boxes(doc, node)]
+
+
+def named_places(raw, name, kind):
+    """What the two tiers of such a part have alike: each piece, its levels and where it stands."""
+    doc, _ = glb_chunks(raw, name)
+    levels, stands = named_pieces(doc, kind)
+    return sorted((piece, sorted(levels[piece]), stand) for piece, stand in stands.items())
 
 
 def index_count(doc, mesh):
@@ -2759,6 +2864,9 @@ R12_FORM = R11_FORM._replace(dome_parts=frozenset(DOME_KINDS),
                              levelled_parts=R11_FORM.levelled_parts | {DOOR_PART})
 # The same with the owner's railing on the side stairs.
 R13_FORM = R12_FORM._replace(levelled_parts=R12_FORM.levelled_parts | {SIDE_RAIL_PART})
+# The same with three stairs in the west side's banks, and with benches, tables, gazebos and play
+# pieces.
+R15_FORM = R13_FORM._replace(named_parts=frozenset(NAMED_KINDS))
 R8_KTX2 = R8_FORM._replace(
     name="2c4e6706-r8-ktx2", pins=R8_KTX2_PINS,
     register="1897f39a470192e59a3c69fb91b1ee9c5e355cb9d58e07860ed2326a4a5b31d1",
@@ -2861,13 +2969,16 @@ def holds_part(city, part):
 
 
 def draft_form(city, maps):
-    """R13's form where the copy holds the side stairs' railings. Without them R12's form where it
+    """R15's form where the copy holds the garden stairs or the people's places. Without them R13's
+    where it holds the side stairs' railings. Without them R12's form where it
     holds the towers' domes or the doors. Without them R11's form where it holds a part that only
     R11 has, R10's where it holds a part of pieces with levels without one. Without any of these,
     R8e's form with windows, roofs and stair lanterns where the copy holds the lanterns' part, with
     windows and roofs where it holds the roofs' without them, and with tall windows where it holds
     theirs alone. Otherwise R8e's form where the copy holds anything only R8e has, so that half an
     R8e is judged as one and told what it lacks; otherwise R8's."""
+    if any(holds_part(city, part) for part in R15_FORM.named_parts):
+        return R15_FORM
     if holds_part(city, SIDE_RAIL_PART):
         return R13_FORM
     if any(holds_part(city, part) for part in R12_FORM.added_parts - R11_FORM.added_parts):

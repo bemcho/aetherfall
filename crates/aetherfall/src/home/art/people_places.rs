@@ -9,35 +9,25 @@
 
 use super::levels::{Family, Level};
 
-const MESHES: &[(&str, Level)] = &[
-    ("near", Level::Near),
-    ("middle", Level::Middle),
-    ("far", Level::Far),
-];
-
 /// Benches, tables, swings, roundabouts, seesaws and the two railings.
-pub(super) const FURNITURE: Family = Family {
-    prefix: "place-furniture-",
-    meshes: MESHES,
-    middle_from_m: 85.0,
-    far_from_m: 200.0,
-};
-
+pub(super) const FURNITURE: Family = three_levels("place-furniture-", 85.0, 200.0);
 /// The slide and the climbing rocks. The slide's far form is coarse, so it waits for the city view.
-pub(super) const CLIMBING: Family = Family {
-    prefix: "place-climbing-",
-    meshes: MESHES,
-    middle_from_m: 185.0,
-    far_from_m: 1050.0,
-};
-
+pub(super) const CLIMBING: Family = three_levels("place-climbing-", 185.0, 1050.0);
 /// The two gazebos, whose fine ironwork stands against the sky.
-pub(super) const GAZEBO: Family = Family {
-    prefix: "place-gazebo-",
-    meshes: MESHES,
-    middle_from_m: 445.0,
-    far_from_m: 500.0,
-};
+pub(super) const GAZEBO: Family = three_levels("place-gazebo-", 445.0, 500.0);
+
+const fn three_levels(prefix: &'static str, middle_from_m: f32, far_from_m: f32) -> Family {
+    Family {
+        prefix,
+        meshes: &[
+            ("near", Level::Near),
+            ("middle", Level::Middle),
+            ("far", Level::Far),
+        ],
+        middle_from_m,
+        far_from_m,
+    }
+}
 
 #[cfg(test)]
 mod tests {

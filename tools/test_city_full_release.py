@@ -5190,6 +5190,106 @@ class PiecesOfR12(PieceRules, TowersCity):
                            lambda nodes: nodes[0].update(rotation=[0.5 ** 0.5, 0, 0, 0.5 ** 0.5]))
 
 
+class NamedPieces(unittest.TestCase):
+    """The garden stairs and the people's places: named pieces with a near, a middle and a far
+    form each, and bodies that always draw."""
+    PART = "modules/detail/people-places.glb"
+
+    def setUp(self):
+        self.kind = release.NAMED_KINDS[release.PLACES_PART]._replace(count=2)
+        self.meshes = [f"place-furniture-{level}-{number}"
+                       for number, level in enumerate(ALL_LEVELS, 1)]
+        self.nodes = [{"name": f"0{piece}-B1-1 | post-1 | {level}", "mesh": mesh,
+                       "translation": [4.0 * piece, 0.0, 0.0], "rotation": [0, 0.6, 0, 0.8]}
+                      for piece in (1, 2) for mesh, level in enumerate(ALL_LEVELS)]
+
+    def boxes(self):
+        corners = [{"min": [0, 0, 0], "max": [1, 1, 1]}]
+        meshes = [{"name": name, "primitives": [{"attributes": {"POSITION": 0}}]}
+                  for name in self.meshes]
+        doc = {"nodes": self.nodes, "meshes": meshes, "accessors": corners}
+        return release.named_boxes(doc, self.PART, self.kind)
+
+    def refuse(self, reason):
+        with self.assertRaisesRegex(ValueError, reason):
+            self.boxes()
+
+    def add_body(self):
+        self.kind = release.NAMED_KINDS[release.GARDEN_STAIR_PART]._replace(count=1, bodies=1)
+        self.meshes = [f"garden-stair-{level}-{number}"
+                       for number, level in enumerate((*ALL_LEVELS, "body"), 1)]
+        names = ("stone-104", "stone-104", "stone-104", "Limestone, pier and coping")
+        self.nodes = [{"name": f"roof | {name} | {level}", "mesh": mesh,
+                       "translation": [0.0, 0.0, 0.0]}
+                      for mesh, (name, level) in enumerate(zip(names, (*ALL_LEVELS, "near")))]
+
+    def test_whole_pieces_pass_and_each_level_has_its_box(self):
+        self.assertEqual(len(self.boxes()), 6)
+
+    def test_a_stair_with_its_body_passes(self):
+        self.add_body()
+        self.assertEqual(len(self.boxes()), 4)
+
+    def test_a_lost_body_is_refused(self):
+        self.add_body()
+        self.nodes.pop(), self.meshes.pop()
+        self.refuse("1 times .* and 0 bodies, not 1 and 1")
+
+    def test_a_stair_is_not_turned(self):
+        self.add_body()
+        self.nodes[0]["rotation"] = [0, 0.6, 0, 0.8]
+        self.refuse(": turned$")
+
+    def test_a_lost_level_is_refused(self):
+        self.nodes.pop()
+        self.refuse("02-B1-1 . post-1: not one level each for near, middle, far")
+
+    def test_a_lost_piece_is_refused(self):
+        del self.nodes[3:]
+        self.refuse("1 times .* and 0 bodies, not 2 and 0")
+
+    def test_a_piece_laid_twice_is_refused_under_a_name_of_its_own_too(self):
+        for node in self.nodes[3:]:
+            node["translation"] = list(self.nodes[0]["translation"])
+        self.refuse("laid twice")
+
+    def test_the_levels_of_a_piece_stand_as_one(self):
+        self.nodes[1]["translation"] = [4.0, 0.1, 0.0]
+        self.refuse("stands apart from the rest of its piece")
+
+    def test_a_node_places_a_mesh_of_its_own_level(self):
+        self.nodes[0]["mesh"] = 2
+        self.refuse("does not place a mesh of its level")
+
+    def test_a_mesh_of_another_family_is_refused(self):
+        self.meshes[0] = "garden-stair-near-1"
+        self.refuse("does not place a mesh of its level")
+
+    def test_a_name_without_a_piece_is_refused(self):
+        self.nodes[0]["name"] = "near"
+        self.refuse("no name of a")
+
+    def test_a_node_holds_nothing_more(self):
+        self.nodes[0]["scale"] = [1, 1, 1]
+        self.refuse("does not hold just a name")
+
+    def test_a_piece_is_turned_upright_only(self):
+        for node in self.nodes[:3]:
+            node["rotation"] = [0.6, 0, 0, 0.8]
+        self.refuse("not an upright turn")
+
+    def test_a_mesh_that_no_node_places_is_refused(self):
+        self.meshes.append("place-furniture-near-9")
+        self.refuse("a mesh that no node places")
+
+    def test_only_a_city_from_r15_on_holds_them(self):
+        form, before = release.R15_FORM, release.R13_FORM
+        self.assertEqual({field for field in form._fields
+                          if getattr(form, field) != getattr(before, field)}, {"named_parts"})
+        self.assertEqual(form.added_parts - before.added_parts, set(release.NAMED_KINDS))
+        self.assertEqual((before.part_count, form.part_count), (203, 205))
+
+
 class PiecesOfR13(PieceRules, TowersCity):
     """R13 has the great stair's railing on the side stairs' landings too, a whole bay in one
     piece."""
