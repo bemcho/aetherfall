@@ -915,6 +915,13 @@ fn read_the_far_files(
     }
 }
 
+type BedsToPlant<'w, 's> = Query<
+    'w,
+    's,
+    (Entity, Has<BedBeingPlanted>),
+    (With<GardenBed>, Without<OutgoingBed>),
+>;
+
 /// What laying out a bed reads and writes besides the commands.
 #[derive(SystemParam)]
 struct Laying<'w, 's> {
@@ -928,7 +935,7 @@ struct Laying<'w, 's> {
     cities: Query<'w, 's, Entity, With<CityRoot>>,
     /// The bed to plant into, and whether its planting has begun. One that is on its way out has
     /// its plants.
-    beds: Query<'w, 's, (Entity, Has<BedBeingPlanted>), (With<GardenBed>, Without<OutgoingBed>)>,
+    beds: BedsToPlant<'w, 's>,
 }
 
 /// Lays the bed the row asks for under the city root: asks for the species meshes it holds, with

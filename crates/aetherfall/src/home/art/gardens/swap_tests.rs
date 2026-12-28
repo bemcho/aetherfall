@@ -4,6 +4,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    ops::Range,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -2700,9 +2701,9 @@ fn a_bed_goes_in_a_portion_a_picture_and_is_not_shown_until_it_is_whole() {
     }
 }
 
-/// A plant mesh's place in its chunk and where it shows, its chunk's place, reach and roots, and
+/// A plant mesh's place in its chunk, where it fades in and out, its chunk's place, reach and roots, and
 /// whether it changes in time and takes shadows on its back.
-type Placed = (Transform, VisibilityRange, Transform, f32, Aabb, bool, bool);
+type Placed = (Transform, [Range<f32>; 2], Transform, f32, Aabb, bool, bool);
 
 /// Every plant mesh by its name.
 fn planted_places(app: &mut App) -> BTreeMap<String, Placed> {
@@ -2722,7 +2723,7 @@ fn planted_places(app: &mut App) -> BTreeMap<String, Placed> {
         let at = *chunk.get::<Transform>().expect("a chunk's place");
         let placed = (
             *place,
-            range.clone(),
+            [range.start_margin.clone(), range.end_margin.clone()],
             at,
             of_chunk.reach_m,
             of_chunk.roots,
