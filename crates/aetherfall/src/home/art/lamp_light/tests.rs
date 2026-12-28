@@ -275,7 +275,81 @@ fn each_cell_has_its_nearest_lamps_and_none_out_of_reach() {
         }
     }
     assert!(contested > 0, "no cell was contested");
-    assert_eq!(overfull(&cells), contested);
+    assert_eq!(full_cells_with_more(&cells), contested);
+}
+
+/// How many cells more lamps reach than they hold.
+fn full_cells_with_more(cells: &[Nearest<'_>]) -> usize {
+    cells.iter().filter(|cell| cell.left_out.is_some()).count()
+}
+
+/// The greenhouse's lamps as the installed house places them, from the root.
+fn greenhouse_lamps() -> [Vec3; 8] {
+    std::array::from_fn(|place| Vec3::new(-9.345 + 2.67 * place as f32, 8.35, 5.37))
+}
+
+/// What the lamps' systems log as lamps of these names stand at these places from the root.
+fn log_of_lamps(scratch_name: &str, lamps: &[(&str, Vec3)]) -> String {
+    let scratch = Scratch::new(scratch_name);
+    logged_by(&scratch, || {
+        let mut app = lamp_app();
+        app.edit_schedule(PostUpdate.intern(), |schedule| {
+            schedule.set_executor(SingleThreadedExecutor::new());
+        });
+        for (number, &(node, place)) in lamps.iter().enumerate() {
+            spawn_node(&mut app, &format!("{node}{number}"), ROOT + place);
+        }
+        app.update();
+        app.update();
+    })
+}
+
+#[test]
+fn the_greenhouses_eight_lamps_raise_no_warning() {
+    let lamps = greenhouse_lamps().map(|place| ("greenhouse-lamp-near-", place));
+
+    let log = log_of_lamps("greenhouse-lamps", &lamps);
+
+    assert!(log.contains("8 greenhouse-lamp-near-"), "{log}");
+    assert!(!log.contains("end in a line"), "{log}");
+}
+
+#[test]
+fn the_greenhouses_left_out_lamps_go_unmissed_wherever_the_cells_lie() {
+    let table = table();
+    let grid = Grid::of_root(ROOT);
+    let quarters = [0.0, 0.5, 1.0, 1.5];
+    let shifts = quarters
+        .into_iter()
+        .flat_map(|east| quarters.map(|south| Vec3::new(east, 0.0, south)));
+    for shift in shifts {
+        let flames = greenhouse_lamps().map(|place| Flame {
+            at: ROOT + place + shift,
+            kind: kind("greenhouse-lamp-near-"),
+        });
+
+        let cells = nearest_by_cell(&table, grid, &flames);
+
+        assert!(full_cells_with_more(&cells) > 0, "{shift}: no cell is full");
+        assert_eq!(cells_missing_light(&table, &cells), 0, "{shift}");
+    }
+}
+
+#[test]
+fn a_strong_lamp_left_out_of_a_full_cell_is_warned_of() {
+    let street = "city-lamp-street-near-";
+    let lamps = [
+        (street, Vec3::new(0.5, 0.0, 0.5)),
+        (street, Vec3::new(1.5, 0.0, 0.5)),
+        (street, Vec3::new(0.5, 0.0, 1.5)),
+        (street, Vec3::new(1.5, 0.0, 1.5)),
+        ("stair-lantern-near-", Vec3::new(5.0, 0.0, 1.0)),
+    ];
+
+    let log = log_of_lamps("strong-lamp-left-out", &lamps);
+
+    assert!(log.contains("WARN"), "{log}");
+    assert!(log.contains("end in a line"), "{log}");
 }
 
 #[test]
@@ -451,6 +525,7 @@ fn the_shader_and_the_game_lay_the_map_out_alike() {
         ("CELL_COLUMNS", CELL_COLUMNS as f32),
         ("CELL_ROWS", CELL_ROWS as f32),
         ("LAMPS_PER_CELL", LAMPS_PER_CELL as f32),
+        ("CORE_M", CORE_M),
         ("CANDELA_PER_UNIT", CANDELA_PER_UNIT),
     ] {
         assert_eq!(shader_number(name), value, "{name}");
@@ -530,7 +605,10 @@ fn the_installed_lamps_lie_inside_the_map_and_no_cell_lacks_one_that_reaches_it(
     let inside = |flame: &&Flame| grid.holds(flame.at.xz(), table.kinds[flame.kind].reach_m);
 
     assert_eq!(flames.iter().filter(inside).count(), flames.len());
-    assert_eq!(overfull(&nearest_by_cell(&table, grid, &flames)), 0);
+    assert_eq!(
+        full_cells_with_more(&nearest_by_cell(&table, grid, &flames)),
+        0
+    );
 }
 
 #[test]
