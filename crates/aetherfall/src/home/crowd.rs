@@ -7,10 +7,13 @@ mod city;
 #[cfg(test)]
 pub(in crate::home) use city::HALF_WIDTH_M as CITY_HALF_WIDTH_M;
 
+use std::fmt;
+
 use af_home::{
     ledger::Bench,
     time::{DayPhase, HomeTick, TICKS_PER_DAY},
 };
+use bevy::log::{error, warn};
 use serde::Deserialize;
 
 use super::{
@@ -145,15 +148,48 @@ pub fn visible_walkers(crowd: &Crowding, phase: DayPhase, tick_of_day: HomeTick)
     u16::try_from(shown).expect("a share of the walkers fits their count")
 }
 
-/// The ways the walkers walk. A city's are proven against its walk map, with places of `room` for
-/// the parties; a Table without one is walked along its own lanes.
+/// Ways with people of their own, who never leave them.
+#[derive(Debug)]
+pub struct Area {
+    /// As the log calls it.
+    pub name: String,
+    /// How many people walk there; none for as many as `residents.ron` says.
+    pub people: Option<u16>,
+    /// None where the city does not carry its ways. Nobody walks there, and still its people count,
+    /// so that those of the other areas are the same with and without it.
+    pub streets: Option<Streets>,
+}
+
+impl Area {
+    /// The one area of a town that has no others.
+    pub fn whole(streets: Streets) -> Self {
+        Self {
+            name: "the town".to_owned(),
+            people: None,
+            streets: Some(streets),
+        }
+    }
+}
+
+/// Says that nobody lives in the area numbered `index`, and why. The first one is the great
+/// stair's square, the only one the game must not be without.
+pub(super) fn report_empty(index: usize, name: &str, reason: &dyn fmt::Display) {
+    if index == 0 {
+        error!("Home life: nobody lives in the area {name}: {reason}");
+    } else {
+        warn!("Home life: nobody lives in the area {name}: {reason}");
+    }
+}
+
+/// The ways the walkers walk, area by area. A city's are proven against its walk map, with places
+/// of `room` for the parties; a Table without one is walked along its own lanes.
 pub(super) fn walking_ways(
     table: &TableLayout,
     room: &BerthRoom,
-) -> Result<Streets, city::WaysError> {
+) -> Result<Vec<Area>, city::WaysError> {
     match table.street_grid {
-        Some(_) => city::city_streets(table, room),
-        None => Ok(Streets::of(table)),
+        Some(_) => city::city_areas(table, room),
+        None => Ok(vec![Area::whole(Streets::of(table))]),
     }
 }
 
@@ -314,6 +350,23 @@ impl Lane {
     }
 }
 
+/// Ground that something stands on.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(from = "[f32; 3]")]
+pub struct Circle {
+    pub at: Point,
+    pub radius_m: f32,
+}
+
+impl From<[f32; 3]> for Circle {
+    fn from([east, south, radius_m]: [f32; 3]) -> Self {
+        Self {
+            at: [east, south],
+            radius_m,
+        }
+    }
+}
+
 /// The walkable network: the stair-streets led round every Place, and spurs from them to the
 /// Bench halls and into the plaza.
 #[derive(Debug)]
@@ -322,6 +375,8 @@ pub struct Streets {
     pub nodes: Vec<Point>,
     pub lanes: Vec<Lane>,
     pub stops: Vec<Stop>,
+    /// What stands beside the lanes, where nobody waits.
+    in_the_way: Vec<Circle>,
     /// Whether a party waits for its last member before each junction. It waits in its lane, so
     /// only lanes with room to pass a standing party may ask for it.
     pub halts_at_junctions: bool,
@@ -387,6 +442,7 @@ impl Streets {
                 .collect(),
             lanes,
             stops,
+            in_the_way: Vec::new(),
             halts_at_junctions: true,
             parties_keep_apart: false,
             strips: segments

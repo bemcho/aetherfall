@@ -3,7 +3,10 @@
 // read for them. Every length and speed here is in real metres; in the city each follows from
 // `city_scale.ron`.
 (
-    people: 60,      // owner: about 60 on the square and the great stair
+    // Owner: about 60 on the square and the great stair. The city's other areas have people besides
+    // these; `streets.ron` says how many each has, and the square's number stands there too. The
+    // shares in `visible` count for every area.
+    people: 60,
     // A real walking pace: that of a grown person `pace_height_m` tall. Every other's is in step
     // with their height, and a party keeps the pace of its shortest person.
     pace_m_s: 1.4,
