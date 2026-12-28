@@ -30,6 +30,9 @@ const AIMS_A_SIDE: u16 = 18;
 const EASES_FOR_S: f32 = 0.4;
 /// Two ways past this near in how crowded they are, are as good as each other. In real metres.
 const AS_GOOD_M: f32 = 0.03;
+/// The room kept to the player beyond their body, for the looks ahead are a little rough. In real
+/// metres.
+const ROOM_TO_THE_PLAYER_M: f32 = 0.05;
 /// Who steps aside goes back only where this much more room is left. In real metres.
 const ROOM_TO_GO_BACK_M: f32 = 0.05;
 /// A sidestep this small is over. In real metres.
@@ -240,7 +243,7 @@ struct Companion {
     now: Sidestep,
     planned: Vec<Moment>,
     way: Vec<Vec2>,
-    /// Whether the player is on their storey.
+    /// Whether the player is on their storey and does not just follow them.
     heeds_the_player: bool,
 }
 
@@ -266,13 +269,14 @@ impl Companion {
         let altitude_m = walker_altitude_m(table, here.at, || 0.0);
         let is_on_their_storey = altitude_m
             .is_some_and(|altitude_m| (altitude_m - player.altitude_m).abs() < rules.storey_m);
+        let is_followed = is_left_behind(player, player.at, here, now.by, residents);
         Self {
             walker: walker.id.0,
             reach_m: walker.reach_m,
             now,
             way: way_of(now, &planned, residents),
             planned,
-            heeds_the_player: is_on_their_storey,
+            heeds_the_player: is_on_their_storey && !is_followed,
         }
     }
 
@@ -284,6 +288,20 @@ impl Companion {
 fn is_behind(player: Vec2, moment: &Moment, sidestep: Vec2) -> bool {
     let to_the_player = player - (Vec2::from(moment.at) + sidestep);
     to_the_player.dot(Vec2::from(moment.facing)) < 0.0
+}
+
+/// Whether `player` is at `from` behind somebody who walks, and does not overtake them.
+fn is_left_behind(
+    player: Player,
+    from: Vec2,
+    moment: &Moment,
+    sidestep: Vec2,
+    residents: &ResidentRules,
+) -> bool {
+    let closing_m_s = player.goes_m_s.dot(Vec2::from(moment.facing)) - moment.state.speed_mps;
+    walks(moment)
+        && is_behind(from, moment, sidestep)
+        && closing_m_s < residents.metres(OVERTAKES_BY_M_S)
 }
 
 /// Where somebody will be at each look.
@@ -478,28 +496,21 @@ impl LookAhead<'_> {
         if !companion.heeds_the_player {
             return 0.0;
         }
-        let needed_m = companion.reach_m + self.around.residents.gives_way.player_m + room_m;
+        let residents = self.around.residents;
+        let kept_m = residents.metres(ROOM_TO_THE_PLAYER_M) + room_m;
+        let needed_m = companion.reach_m + residents.gives_way.player_m + kept_m;
         let looks = way.windows(2).zip(&companion.planned).enumerate();
         looks
             .map(|(look, (leg, moment))| {
                 let from = self.player_at(look);
                 let sidestep = leg[0] - Vec2::from(moment.at);
-                if self.is_left_behind(from, moment, sidestep) {
+                if is_left_behind(self.player, from, moment, sidestep, residents) {
                     return 0.0;
                 }
                 let to = self.player_at(look + 1);
                 needed_m - off_path_m(&[(leg[0] - from).into(), (leg[1] - to).into()], [0.0; 2])
             })
             .fold(0.0, f32::max)
-    }
-
-    /// Whether the player, at `from`, is behind somebody who walks and does not overtake them.
-    fn is_left_behind(&self, from: Vec2, moment: &Moment, sidestep: Vec2) -> bool {
-        let facing = Vec2::from(moment.facing);
-        let closing_m_s = self.player.goes_m_s.dot(facing) - moment.state.speed_mps;
-        walks(moment)
-            && is_behind(from, moment, sidestep)
-            && closing_m_s < self.around.residents.metres(OVERTAKES_BY_M_S)
     }
 
     fn player_at(&self, look: usize) -> Vec2 {

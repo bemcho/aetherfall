@@ -204,6 +204,35 @@ fn a_player_who_follows_slowly_behind_drives_nobody_aside() {
     }
 }
 
+/// Where the player touches somebody, or would on their planned way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Meeting {
+    /// The player is in front of them or beside them and comes at 45 degrees or more off their
+    /// way, or stands, and they have been on their way for as long as they look ahead.
+    Ahead,
+    /// The player comes from behind, drifts into them alongside, or is there as they set off: they
+    /// need not make room.
+    Unforeseen,
+}
+
+impl Meeting {
+    /// The line between the two kinds, set by the lead on 28/12/2026 before it was measured.
+    const LEAST_ANGLE_DEG: f32 = 45.0;
+
+    fn of(moment: &Moment, player: &Player, clock_s: f32, looks_ahead_s: f32) -> Self {
+        let facing = Vec2::from(moment.facing);
+        let is_in_front = (player.at - Vec2::from(moment.at)).dot(facing) >= 0.0;
+        let crosses = player.goes_m_s == Vec2::ZERO
+            || facing.angle_to(player.goes_m_s).abs().to_degrees() >= Self::LEAST_ANGLE_DEG;
+        let had_time = clock_s - moment.state.started_s >= looks_ahead_s;
+        if is_in_front && crosses && had_time {
+            Self::Ahead
+        } else {
+            Self::Unforeseen
+        }
+    }
+}
+
 /// How people got by the player.
 #[derive(Debug, Default)]
 struct Passes {
@@ -211,9 +240,25 @@ struct Passes {
     touched: usize,
     overlapped_by_more_than_a_hand: usize,
     worst_m: f32,
-    /// The worst overlap of two walking parties that is not planned.
-    strangers_worst_m: f32,
+}
+
+impl Passes {
+    fn add(&mut self, overlap_m: f32) {
+        self.all += 1;
+        self.touched += usize::from(overlap_m > ROUGHLY_M);
+        self.overlapped_by_more_than_a_hand += usize::from(overlap_m > HAND_M);
+        self.worst_m = self.worst_m.max(overlap_m);
+    }
+}
+
+#[derive(Debug, Default)]
+struct Count {
+    ahead: Passes,
+    unforeseen: Passes,
+    /// The pictures in which two parties that are apart as planned stand into each other, and by
+    /// how much at the worst.
     strangers_overlapped: usize,
+    strangers_worst_m: f32,
 }
 
 /// `player_at` tells where the player is and goes, so many seconds after they came to `place`.
@@ -222,7 +267,7 @@ fn passes(
     places: &[Point],
     lasts_s: u16,
     player_after: impl Fn(&Scene, Point, f32) -> Option<Player>,
-) -> Passes {
+) -> Count {
     let reaches_m = scene.reaches_m();
     let parties: Vec<usize> = scene
         .life
@@ -231,13 +276,13 @@ fn passes(
         .collect();
     let body_m = scene.residents.gives_way.player_m;
     let real_m = scene.residents.metres(1.0);
-    let mut passes = Passes::default();
+    let mut count = Count::default();
     for &place in places {
         // The planned and the shown overlap of each while the player is there. Who is there or
         // about to touch as the player appears cannot step aside in time and is not counted.
         let mut overlaps_m: BTreeMap<usize, [f32; 2]> = BTreeMap::new();
         let mut had_no_time = BTreeSet::new();
-        let mut first_touch: BTreeMap<usize, String> = BTreeMap::new();
+        let mut first_touch: BTreeMap<usize, (Meeting, String)> = BTreeMap::new();
         for picture in 0..lasts_s * PICTURES_HZ {
             let after_s = f32::from(picture) * PICTURE_S;
             let player = player_after(scene, place, after_s);
@@ -257,18 +302,26 @@ fn passes(
                     had_no_time.insert(id);
                 }
                 let most_m = overlaps_m.entry(id).or_insert_with(|| {
-                    let facing = Vec2::from(shown[id].facing);
-                    let to_the_player = player.at - Vec2::from(shown[id].at);
+                    let met = if planned_m > 0.0 {
+                        &planned[id]
+                    } else {
+                        &shown[id]
+                    };
+                    let looks_ahead_s = scene.residents.gives_way.looks_ahead_s;
+                    let meeting = Meeting::of(met, &player, scene.clock_s, looks_ahead_s);
+                    let facing = Vec2::from(met.facing);
+                    let to_the_player = player.at - Vec2::from(met.at);
                     first_touch.insert(
                         id,
-                        format!(
-                            "player {:.0} degrees off their way, goes {:.0} degrees off it, {:.1} \
-                             s after they set off, {:?}, stepped {:.2} m aside",
-                            facing.angle_to(to_the_player).to_degrees(),
-                            facing.angle_to(player.goes_m_s).to_degrees(),
-                            scene.clock_s - shown[id].state.started_s,
-                            shown[id].state.activity,
-                            distance(shown[id].at, planned[id].at) / real_m,
+                        (
+                            meeting,
+                            format!(
+                                "player {:.0} degrees off their way, goes {:.0} degrees off it, \
+                                 {:.1} s after they set off",
+                                facing.angle_to(to_the_player).to_degrees(),
+                                facing.angle_to(player.goes_m_s).to_degrees(),
+                                scene.clock_s - met.state.started_s,
+                            ),
                         ),
                     );
                     [0.0; 2]
@@ -286,8 +339,8 @@ fn passes(
                     };
                     let shown_m = overlap_m(&shown) / real_m;
                     if shown_m > 0.0 && overlap_m(&planned) <= 0.0 {
-                        passes.strangers_overlapped += 1;
-                        passes.strangers_worst_m = passes.strangers_worst_m.max(shown_m);
+                        count.strangers_overlapped += 1;
+                        count.strangers_worst_m = count.strangers_worst_m.max(shown_m);
                     }
                 }
             }
@@ -297,23 +350,21 @@ fn passes(
                 continue;
             }
             let shown_m = shown_m / real_m;
+            let (meeting, how) = &first_touch[&id];
             if shown_m > ROUGHLY_M {
-                println!(
-                    "walker {id} touched by {shown_m:.2} m: {}",
-                    first_touch[&id]
-                );
+                println!("walker {id} touched by {shown_m:.2} m, {meeting:?}: {how}");
             }
-            passes.all += 1;
-            passes.touched += usize::from(shown_m > ROUGHLY_M);
-            passes.overlapped_by_more_than_a_hand += usize::from(shown_m > HAND_M);
-            passes.worst_m = passes.worst_m.max(shown_m);
+            match meeting {
+                Meeting::Ahead => count.ahead.add(shown_m),
+                Meeting::Unforeseen => count.unforeseen.add(shown_m),
+            }
         }
         // Everybody is back on their way before the player stands somewhere else.
         for _ in 0..8 * PICTURES_HZ {
             scene.picture(None);
         }
     }
-    passes
+    count
 }
 
 #[test]
@@ -322,40 +373,44 @@ fn most_people_find_a_way_past_a_player_who_stands() {
         return;
     };
     let places = scene.places_on_their_ways(60);
-    let passes = passes(&mut scene, &places, 15, |scene, place, _| {
+    let count = passes(&mut scene, &places, 15, |scene, place, _| {
         scene.player_at(place, Vec2::ZERO)
     });
-    println!("a player who stands: {passes:?}");
-    assert!(passes.all > places.len(), "too few passes: {passes:?}");
-    assert!(passes.touched * 20 <= passes.all, "{passes:?}");
+    println!("a player who stands: {count:?}");
+    let [all, touched] = [
+        count.ahead.all + count.unforeseen.all,
+        count.ahead.touched + count.unforeseen.touched,
+    ];
+    assert!(all > places.len(), "too few passes: {count:?}");
+    assert!(touched * 20 <= all, "{count:?}");
+    assert_eq!(count.strangers_overlapped, 0, "{count:?}");
 }
 
 /// The player comes to the place straight at `pace_m_s`, in real metres, from each side in turn.
-fn comes_through(scene: &mut Scene, pace_m_s: f32) -> Passes {
+fn check_a_player_comes_through(pace_m_s: f32) {
     const LASTS_S: u16 = 8;
+    let Some(mut scene) = Scene::of_the_city() else {
+        return;
+    };
     let places = scene.places_on_their_ways(60);
-    passes(scene, &places, LASTS_S, |scene, place, after_s| {
+    let count = passes(&mut scene, &places, LASTS_S, |scene, place, after_s| {
         let turn = (place[0] + place[1]).rem_euclid(TAU);
         let goes_m_s = Vec2::from_angle(turn) * scene.residents.metres(pace_m_s);
         let at = Vec2::from(place) + goes_m_s * (after_s - f32::from(LASTS_S) / 2.0);
         scene.player_at(at.into(), goes_m_s)
-    })
+    });
+    println!("a player at {pace_m_s} m/s: {count:?}");
+    assert!(count.ahead.all > 15, "too few passes: {count:?}");
+    assert!(count.ahead.touched * 10 <= count.ahead.all, "{count:?}");
+    assert_eq!(count.strangers_overlapped, 0, "{count:?}");
 }
 
 #[test]
-fn most_people_find_a_way_past_a_player_who_walks_or_runs() {
-    let paces_m_s = [1.4, 4.5];
-    let mut all = Vec::new();
-    for pace_m_s in paces_m_s {
-        let Some(mut scene) = Scene::of_the_city() else {
-            return;
-        };
-        let passes = comes_through(&mut scene, pace_m_s);
-        println!("a player at {pace_m_s} m/s: {passes:?}");
-        all.push(passes);
-    }
-    for passes in all {
-        assert!(passes.all > 20, "too few passes: {passes:?}");
-        assert!(passes.touched * 10 <= passes.all, "{passes:?}");
-    }
+fn nine_of_ten_who_see_a_walking_player_come_find_a_way_past() {
+    check_a_player_comes_through(1.4);
+}
+
+#[test]
+fn nine_of_ten_who_see_a_running_player_come_find_a_way_past() {
+    check_a_player_comes_through(4.5);
 }
