@@ -10,8 +10,9 @@ origin is at ground level.
 ## The city's people and dogs
 
 `f01` to `f06` (women), `m01` to `m06` (men), `child01`, `dog01` and `dog02`
-are Tripo models made on the owner's account. Their joints and all clips but the
-people's walk were made locally. The people's four talking walks have the legs of
+were generated on 16/12/2026 with the project owner's Tripo Pro subscription, then
+fitted and rigged locally. `m04` is also the figure the player walks with. All clips
+but the people's walk were made locally. The people's four talking walks have the legs of
 their walk and the chest, head and arms carried over from `rock-city-adult.glb`
 and `rock-city-child.glb`.
 
