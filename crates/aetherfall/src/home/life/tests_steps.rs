@@ -8,7 +8,7 @@ use bevy::prelude::{Quat, Vec3};
 use super::{
     row::{halt_way, set_off_way},
     steps::Walk,
-    track::share_between,
+    track::{left_angle, share_between},
     *,
 };
 use crate::home::{
@@ -146,6 +146,31 @@ fn a_way_with_just_room_for_both_steps_has_a_place_and_a_stride_in_every_picture
                 "{gait:?} after {walked_m} m of {length_m} m"
             );
         }
+    }
+}
+
+/// A place at a stop may lie a little back along the way that leads there.
+#[test]
+fn somebody_who_goes_back_the_way_they_came_swings_round_evenly() {
+    const WALKS_ON_M: f32 = 1.4 / PICTURES_HZ;
+    let route = Route::through(vec![[0.0, 0.0], [10.0, 0.0]]);
+    for aside_m in [0.012, 0.0, -0.012] {
+        let track = Track::past_the_ends(&route, 0.0, [[0.0, 0.0], [9.0, aside_m]]);
+        let pictures = (track.length_m() / WALKS_ON_M) as u16;
+        let facings: Vec<Point> = (0..=pictures)
+            .map(|picture| track.swung_heading_at(f32::from(picture) * WALKS_ON_M, SWING_M))
+            .collect();
+        let most_deg = facings
+            .windows(2)
+            .map(|pair| left_angle(pair[0], pair[1]).abs().to_degrees())
+            .fold(0.0, f32::max);
+        assert!(
+            (3.0..4.0).contains(&most_deg),
+            "{aside_m} m aside: {most_deg}° from one picture to the next"
+        );
+        assert!(facings[0][0] > 0.999, "{:?}", facings[0]);
+        let last = facings[facings.len() - 1];
+        assert!(last[0] < -0.99, "{last:?}");
     }
 }
 

@@ -6,6 +6,27 @@
 use super::heading;
 use crate::home::crowd::{Point, Route, between, distance};
 
+/// The cosine of 150°. Round a sharper corner the two places a companion looks from and to pass so
+/// close by each other that the way between them would whirl round.
+const ABOUT_TURN_COS: f32 = -0.866;
+
+/// How far `to` lies to the left of `from`, the shorter way round: counterclockwise seen from above.
+pub(super) fn left_angle([east, south]: Point, [to_east, to_south]: Point) -> f32 {
+    let left = south * to_east - east * to_south;
+    let ahead = east * to_east + south * to_south;
+    left.atan2(ahead)
+}
+
+/// `facing` turned by `angle` radians to its left.
+pub(super) fn turned([east, south]: Point, angle: f32) -> Point {
+    let (sin, cos) = angle.sin_cos();
+    [east * cos + south * sin, south * cos - east * sin]
+}
+
+fn is_about_turn(before: Point, after: Point) -> bool {
+    before[0] * after[0] + before[1] * after[1] < ABOUT_TURN_COS
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Knot {
     along_m: f32,
@@ -156,7 +177,8 @@ impl Track {
     }
 
     /// The way from `swing_m` behind `walked_m` to `swing_m` ahead of it, both on this way: it
-    /// swings round a corner as the companion passes it.
+    /// swings round a corner as the companion passes it. An about-turn it swings round evenly over
+    /// the same stretch.
     pub fn swung_heading_at(&self, walked_m: f32, swing_m: f32) -> Point {
         let ends_m =
             [walked_m - swing_m, walked_m + swing_m].map(|end_m| end_m.clamp(0.0, self.length_m()));
@@ -164,6 +186,12 @@ impl Track {
         if behind == ahead {
             // Its own heading, free of what rounding adds to two places on it.
             return self.legs[behind];
+        }
+        let [before, after] = [behind, ahead].map(|leg| self.legs[leg]);
+        if ahead == behind + 1 && is_about_turn(before, after) {
+            let corner_m = self.knots[ahead].walked_m;
+            let swung = share_between([corner_m - swing_m, corner_m + swing_m], walked_m);
+            return turned(before, left_angle(before, after) * swung);
         }
         let [from, to] = ends_m.map(|end_m| self.place_at(end_m));
         heading(from, to).unwrap_or_else(|| self.heading_at(walked_m))

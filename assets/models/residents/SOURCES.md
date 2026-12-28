@@ -20,7 +20,9 @@ from the Aetherfall art team (3d_assets). Each of the eleven of them that are no
 `child02` or `child03` has the clips of one of the earlier people, fitted to it. The
 eight clips that `child02` and `child03` lacked are `child01`'s, with the thighs turned
 out by at most 3.15 degrees. A few points at the upper rims of `f11`'s legs were moved
-under the skirt. Their models are copies of these, unchanged:
+under the skirt. In the four turns of all thirteen the legs were worked out anew, so
+that a foot which stands does not slide on their own, wider or narrower stance; the
+rest of each file is that of the packs. Their models come from these:
 
 | Here | Pack | Name there |
 | --- | --- | --- |
