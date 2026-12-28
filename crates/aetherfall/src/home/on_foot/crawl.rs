@@ -26,10 +26,10 @@ const ALL_POSTS: usize = 1 + 2 * POSTS;
 const FEELER: f32 = 0.96;
 /// The post that a wall turns aside may send another one into a wall: so often the way is tried anew.
 const TRIES: u8 = 4;
-/// Ways to try in turn, in radians aside of the wanted one. A flat way along a wall can end too near
-/// to it for a post to be put there, and `is_clear` answers only to about 0.0005 beside a slanting
-/// wall. Without the turned ways the wall would hold the body.
-const ASIDE_RAD: [f32; 7] = [0., 0.3, -0.3, 0.6, -0.6, 0.9, -0.9];
+/// A way along a wall can end too near to it for a post to be put there, and `is_clear` answers only
+/// to about 0.0005 beside a slanting wall. Then what is left of the way is tried turned by these, in
+/// radians, or the wall would hold the body. Turning the wanted way instead makes it sway.
+const ASIDE_RAD: [f32; 4] = [0.2, -0.2, 0.5, -0.5];
 
 /// Where the posts of a lying body stand, from the one next to its middle to the one at its end. The
 /// middle is the walker's place.
@@ -127,27 +127,27 @@ fn way_for_all(
     (possible, posts.map(|post| step(post, possible)))
 }
 
-/// All posts moved by `way`, or along the walls that they meet, and how the middle landed. Nothing
-/// where one of them has no room.
+/// All posts moved by `way`, or along the walls that they meet, and how the middle landed. Where one
+/// of them has no room, the error is what the walls leave of the way.
 fn all_moved(
     posts: &[Vec3; ALL_POSTS],
     way: Vec2,
     solid: &impl Footing,
     rules: &WalkRules,
-) -> Option<(Stepped, [Vec3; ALL_POSTS])> {
+) -> Result<(Stepped, [Vec3; ALL_POSTS]), Vec2> {
     let step = |post, way| solid.step(post, way, rules.lying_post(), rules.limits());
     let (possible, landed) = way_for_all(posts, way, step);
     let blocked = possible != way || landed.iter().any(|post| post.blocked);
     let mut moved = *posts;
     for (post, landed) in moved.iter_mut().zip(&landed) {
-        *post = standing_at(post.xz() + possible, landed.feet, solid, rules)?;
+        *post = standing_at(post.xz() + possible, landed.feet, solid, rules).ok_or(possible)?;
     }
     let middle = Stepped {
         feet: moved[0],
         blocked,
         ..landed[0]
     };
-    Some((middle, moved))
+    Ok((middle, moved))
 }
 
 impl Lying {
@@ -169,20 +169,24 @@ impl Lying {
         rules: &WalkRules,
     ) -> (Stepped, Self) {
         let posts = self.posts(middle);
-        let moved = ASIDE_RAD.into_iter().find_map(|aside| {
-            let turned = Vec2::from_angle(aside).rotate(way);
-            let (landed, posts) = all_moved(&posts, turned, solid, rules)?;
-            let blocked = landed.blocked || aside != 0.;
-            Some((Stepped { blocked, ..landed }, Self::of_posts(&posts)))
-        });
-        moved.unwrap_or_else(|| {
+        let beside_the_wall = |left| {
+            let mut aside = ASIDE_RAD.into_iter().map(Vec2::from_angle);
+            aside.find_map(|turn| {
+                let (landed, posts) = all_moved(&posts, turn.rotate(left), solid, rules).ok()?;
+                let blocked = true;
+                Some((Stepped { blocked, ..landed }, posts))
+            })
+        };
+        let moved = all_moved(&posts, way, solid, rules).map_or_else(beside_the_wall, Some);
+        let Some((stepped, moved)) = moved else {
             let stays = Stepped {
                 feet: middle,
                 blocked: true,
                 ..solid.step(middle, Vec2::ZERO, rules.lying_post(), rules.limits())
             };
-            (stays, self)
-        })
+            return (stays, self);
+        };
+        (stepped, Self::of_posts(&moved))
     }
 
     /// The middle first, then those ahead, then those behind.
@@ -503,6 +507,64 @@ mod tests {
                     feet.distance(held_at) > 0.3
                 });
                 assert!(gets_away, "{rate} pictures a second, {yaw}: {held_at}");
+            }
+        }
+    }
+
+    /// An upright wall from `a` to `b`, 3 m high and in pieces of 1.5 m or less.
+    fn upright(a: Vec2, b: Vec2) -> Vec<[Vec3; 3]> {
+        let pieces = (a.distance(b) / 1.5).ceil() as u8;
+        let at = |piece: u8, y| {
+            a.lerp(b, f32::from(piece) / f32::from(pieces))
+                .extend(y)
+                .xzy()
+        };
+        (0..pieces)
+            .flat_map(|piece| {
+                let (low, far) = (at(piece, 0.), at(piece + 1, 3.));
+                [[low, at(piece + 1, 0.), far], [low, far, at(piece, 3.)]]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn whoever_crawls_straight_at_a_wall_or_into_a_corner_does_not_sway() {
+        // The wall and the corner stand 3 m ahead, turned by an angle that no box runs along.
+        for turned in [0., 0.4, 1.9] {
+            for corner in [false, true] {
+                let ahead = direction_of(turned);
+                let (tip, side) = (ahead * 3., ahead.perp());
+                let back = if corner { ahead * -4. } else { Vec2::ZERO };
+                let mut faces = block([-20., -1., -20.], [20., 0., 20.]);
+                faces.extend(upright(tip, tip + side * 4. + back));
+                faces.extend(upright(tip, tip - side * 4. + back));
+                let solid = SolidMesh::new(&faces).unwrap();
+                for rate in [20_u16, 60, 144] {
+                    for off in [0., 0.02, -0.05, 0.1] {
+                        let mut walker = Walker {
+                            facing: turned,
+                            ..default()
+                        };
+                        let yaw = turned + off;
+                        go(&mut walker, &solid, CRAWL, yaw, rate, 5.);
+                        let (mut left_m, mut right_m) = (0_f32, 0_f32);
+                        for _ in 0..2 * rate {
+                            let before = walker.feet;
+                            go(&mut walker, &solid, CRAWL, yaw, rate, 1. / f32::from(rate));
+                            let aside = (walker.feet - before).xz().dot(side);
+                            left_m += (-aside).max(0.);
+                            right_m += aside.max(0.);
+                        }
+                        let case = format!(
+                            "turned {turned}, corner {corner}, {rate} pictures, {off} off: \
+                             {left_m} m left, {right_m} m right"
+                        );
+                        assert!(left_m.min(right_m) < 0.002, "{case}");
+                        // No farther than the keys lead along the wall, and not at all in a corner.
+                        let along = if corner { 0. } else { 1.4 * off.abs().sin() };
+                        assert!(left_m.max(right_m) < along + 0.03, "{case}");
+                    }
+                }
             }
         }
     }
