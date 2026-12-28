@@ -573,6 +573,8 @@ mod tests {
         let low_walk = shown_after(Posture::Crouched, 1.);
         assert_eq!(low_walk, ([0., 0., 0., 1.], CROUCH_CYCLE_M));
         assert_eq!(shown_after(Posture::Crouched, 0.).0, [0., 0., 1., 0.]);
+        shown_after(Posture::Standing, 4.5);
+        assert_eq!(shown_after(Posture::Crouched, 1.).0, [0., 0., 0., 1.]);
         let upright = shown_after(Posture::Standing, 1.4);
         assert_eq!(upright, ([0., 1., 0., 0.], FIGURE_CYCLE_M));
     }

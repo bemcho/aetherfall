@@ -12,6 +12,22 @@ const LONGEST_PICTURE_S: f32 = 0.25;
 const SAME_PACE_M_S: f32 = 0.001;
 /// Crouches beside the key that the player chose for it.
 pub(super) const CROUCH_TOO: KeyCode = KeyCode::AltLeft;
+pub(super) const CROUCH_TOO_NAME: &str = "Left Alt";
+const AHEAD: KeyCode = KeyCode::KeyW;
+const LEFT: KeyCode = KeyCode::KeyA;
+const BACK: KeyCode = KeyCode::KeyS;
+const RIGHT: KeyCode = KeyCode::KeyD;
+const RUN_KEYS: [KeyCode; 2] = [KeyCode::ShiftLeft, KeyCode::ShiftRight];
+/// Every key that is the same for all players.
+pub(super) const FIXED_KEYS: [KeyCode; 7] = [
+    AHEAD,
+    LEFT,
+    BACK,
+    RIGHT,
+    RUN_KEYS[0],
+    RUN_KEYS[1],
+    CROUCH_TOO,
+];
 /// No limit on the velocity.
 pub(super) const ANY_VELOCITY: Rect = Rect {
     min: Vec2::MIN,
@@ -119,9 +135,9 @@ pub(super) struct Steering {
 pub(super) fn steering(keys: &ButtonInput<KeyCode>) -> Steering {
     let held = |key| f32::from(keys.pressed(key) as u8);
     Steering {
-        forward: held(KeyCode::KeyW) - held(KeyCode::KeyS),
-        right: held(KeyCode::KeyD) - held(KeyCode::KeyA),
-        runs: keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]),
+        forward: held(AHEAD) - held(BACK),
+        right: held(RIGHT) - held(LEFT),
+        runs: keys.any_pressed(RUN_KEYS),
         crouches: keys.pressed(CROUCH_TOO),
     }
 }
@@ -341,6 +357,23 @@ mod tests {
         go(&mut walker, &solid, &[KeyCode::KeyW], 20, 1.5);
         assert_eq!(walker.posture, Posture::Standing);
         assert!(walker.feet.z < -4., "{}", walker.feet);
+    }
+
+    #[test]
+    fn it_stands_up_on_stairs_and_close_to_a_wall() {
+        let against = |z| {
+            let mut faces = ground(0., 5., -9.).to_vec();
+            faces.extend(face(z, 0., 3.));
+            SolidMesh::new(&faces).unwrap()
+        };
+        for (name, solid) in [("stairs", stairs(0.18)), ("wall", against(-1.5))] {
+            let mut walker = Walker::default();
+            go(&mut walker, &solid, &CROUCH, 20, 2.);
+            assert!(walker.feet.z < -1., "{name}: {}", walker.feet);
+            assert_eq!(walker.posture, Posture::Crouched);
+            go(&mut walker, &solid, &[], 20, 0.05);
+            assert_eq!(walker.posture, Posture::Standing, "{name}");
+        }
     }
 
     #[test]

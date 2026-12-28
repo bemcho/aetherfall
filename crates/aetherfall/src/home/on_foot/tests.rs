@@ -649,6 +649,126 @@ fn the_crouch_keys_do_nothing_else_while_walking_whatever_the_player_put_on_them
 }
 
 #[test]
+fn a_menu_key_put_on_the_crouch_opens_no_menu_while_walking() {
+    let scratch = Scratch::new("foot-crouch-pause");
+    let (mut app, _) = trial(&scratch);
+    for (action, code) in [
+        (Action::Pause, KeyCode::KeyC),
+        (Action::Hold, KeyCode::Escape),
+    ] {
+        let binding = Binding::Key(code);
+        app.world_mut().write_message(Rebind { action, binding });
+    }
+    app.update();
+    begin(&mut app);
+    let menus = |app: &mut App| {
+        let world = app.world_mut();
+        world.query::<&Dialog>().iter(world).count()
+    };
+    key(&mut app, KeyCode::KeyC, Pressed);
+    updates(&mut app, 2);
+    assert_eq!((menus(&mut app), posture(&app)), (0, Posture::Crouched));
+    key(&mut app, KeyCode::KeyC, Released);
+    app.update();
+    tap(&mut app, KeyCode::KeyG);
+    tap(&mut app, KeyCode::KeyC);
+    app.update();
+    assert_eq!(menus(&mut app), 1, "outside the walk it is the menu's");
+}
+
+#[test]
+fn the_walks_action_is_refused_on_every_key_that_does_something_else() {
+    let scratch = Scratch::new("foot-crouch-refused");
+    let mut app = live_home_app(&scratch, |_| {});
+    let crouch = |app: &App| {
+        app.world()
+            .resource::<Bindings<Action>>()
+            .binding(Action::FootCrouch)
+    };
+    for binding in taken_keys().chain([Binding::Key(WALK_KEY)]) {
+        app.world_mut().write_message(Rebind {
+            action: Action::FootCrouch,
+            binding,
+        });
+        app.update();
+        assert_eq!(crouch(&app), Binding::Key(KeyCode::KeyC), "{binding:?}");
+    }
+}
+
+#[test]
+fn what_a_player_put_on_a_key_of_the_city_stays_there() {
+    const ACTIONS: [(&str, Action); 21] = [
+        ("settings", Action::Pause),
+        ("stop", Action::Stop),
+        ("attack_move", Action::AttackMove),
+        ("hold", Action::Hold),
+        ("follow", Action::Follow),
+        ("group_modifier", Action::GroupModifier),
+        ("group_1", Action::Group1),
+        ("group_2", Action::Group2),
+        ("group_3", Action::Group3),
+        ("group_4", Action::Group4),
+        ("group_5", Action::Group5),
+        ("group_6", Action::Group6),
+        ("group_7", Action::Group7),
+        ("group_8", Action::Group8),
+        ("group_9", Action::Group9),
+        ("home_alerts", Action::HomeAlerts),
+        ("home_pause", Action::HomePause),
+        ("home_normal", Action::HomeNormal),
+        ("home_slower", Action::HomeDouble),
+        ("home_faster", Action::HomeTriple),
+        ("watch_stair", Action::WatchStair),
+    ];
+    // Keys that nothing has by default, the reserved ones first.
+    let keys = [
+        KeyCode::F1,
+        KeyCode::F2,
+        KeyCode::F3,
+        KeyCode::F4,
+        KeyCode::F5,
+        KeyCode::F6,
+        KeyCode::F7,
+        KeyCode::F8,
+        KeyCode::F9,
+        KeyCode::KeyL,
+        KeyCode::KeyW,
+        KeyCode::KeyD,
+        KeyCode::ShiftLeft,
+        KeyCode::ShiftRight,
+        KeyCode::AltLeft,
+    ];
+    for (round, actions) in ACTIONS.chunks(keys.len()).enumerate() {
+        let scratch = Scratch::new(&format!("foot-old-keys-{round}"));
+        let stored: String = actions
+            .iter()
+            .zip(keys)
+            .map(|((name, _), code)| format!("keys.{name} = {code:?}\n"))
+            .collect();
+        std::fs::write(
+            scratch.0.join("settings.txt"),
+            format!("version = 1\n{stored}"),
+        )
+        .unwrap();
+        let app = live_home_app(&scratch, |_| {});
+        let bindings = app.world().resource::<Bindings<Action>>();
+        for ((name, action), code) in actions.iter().zip(keys) {
+            assert_eq!(bindings.binding(*action), Binding::Key(code), "{name}");
+        }
+    }
+}
+
+#[test]
+fn the_help_and_the_corner_name_the_second_crouch_key_alike() {
+    let help = include_str!("../../../../../data/home/settings_help.ron");
+    let second = key_cap(Binding::Key(walker::CROUCH_TOO));
+    assert!(
+        help.contains(&format!("{second} does the same")),
+        "{second}"
+    );
+}
+
+#[test]
 fn lost_focus_lets_go_of_the_crouch() {
     for code in [KeyCode::KeyC, KeyCode::AltLeft] {
         let scratch = Scratch::new("foot-crouch-focus");
@@ -674,7 +794,11 @@ fn a_menu_lets_go_of_the_crouch() {
     app.update();
     assert_eq!(posture(&app), Posture::Crouched);
     tap(&mut app, KeyCode::Escape);
-    app.update();
+    updates(&mut app, 5);
+    assert_eq!(posture(&app), Posture::Crouched, "held as it was, unseen");
+    key(&mut app, KeyCode::KeyC, Released);
+    tap(&mut app, KeyCode::Escape);
+    updates(&mut app, 2);
     assert_eq!(posture(&app), Posture::Standing);
 }
 

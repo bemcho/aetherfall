@@ -125,6 +125,34 @@ pub enum Action {
     FootCrouch,
 }
 
+impl Action {
+    /// All but the walk's own. They may hold every key that the city reads by itself, as a player
+    /// may have stored one of them long ago.
+    const BESIDE_THE_WALK: [Self; 21] = [
+        Self::Pause,
+        Self::Stop,
+        Self::AttackMove,
+        Self::Hold,
+        Self::Follow,
+        Self::GroupModifier,
+        Self::Group1,
+        Self::Group2,
+        Self::Group3,
+        Self::Group4,
+        Self::Group5,
+        Self::Group6,
+        Self::Group7,
+        Self::Group8,
+        Self::Group9,
+        Self::HomeAlerts,
+        Self::HomePause,
+        Self::HomeNormal,
+        Self::HomeDouble,
+        Self::HomeTriple,
+        Self::WatchStair,
+    ];
+}
+
 #[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum MatchSystems {
     Input,
@@ -323,7 +351,10 @@ fn apply_preset(mut changed: MessageReader<PresetChanged>, mut ceiling: ResMut<Q
 }
 
 pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
-    SettingsPlugin::from_args(args, GAME_ID)
+    home::on_foot::taken_keys()
+        .fold(SettingsPlugin::from_args(args, GAME_ID), |settings, key| {
+            settings.reserve_except(key, &Action::BESIDE_THE_WALK)
+        })
         .reduce_motion_row(true)
         .reserve(&[Binding::Key(home::on_foot::WALK_KEY)])
         // Keep the saved binding for the old direct Settings shortcut.

@@ -42,7 +42,7 @@ use crate::{
     widgets,
 };
 use solid::{SolidError, Square};
-use walker::{CROUCH_TOO, Steering, WalkRules, Walker, steering};
+use walker::{CROUCH_TOO, CROUCH_TOO_NAME, FIXED_KEYS, Steering, WalkRules, Walker, steering};
 
 #[derive(Resource, Default)]
 pub(super) struct Trial {
@@ -146,6 +146,7 @@ pub(super) fn add(app: &mut App) {
         .add_systems(
             PreUpdate,
             keep_the_walks_keys
+                .in_set(WalkTakesItsKeys)
                 .after(SettingsSystems::Actions)
                 .run_if(|walk: Option<Res<OnFoot>>| walk.is_some_and(|walk| walk.active)),
         )
@@ -162,6 +163,37 @@ pub(super) fn add(app: &mut App) {
     figure::add(app);
     rooms::add(app);
 }
+
+/// Whoever reads an action before `Update` comes after this, or one press does two things.
+#[derive(SystemSet, Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct WalkTakesItsKeys;
+
+/// Keys that the city reads by themselves, not as an action, also while somebody walks.
+const CITY_KEYS: [KeyCode; 11] = [
+    KeyCode::Escape,
+    KeyCode::F1,
+    KeyCode::F2,
+    KeyCode::F3,
+    KeyCode::F4,
+    KeyCode::F5,
+    KeyCode::F6,
+    KeyCode::F7,
+    KeyCode::F8,
+    KeyCode::F9,
+    KeyCode::KeyL,
+];
+
+/// What no action of the walk can be put on, for it would do two things at once.
+pub(crate) fn taken_keys() -> impl Iterator<Item = Binding> {
+    CITY_KEYS
+        .into_iter()
+        .chain(FIXED_KEYS)
+        .map(Binding::Key)
+        .chain([Binding::Mouse(LOOK_AROUND)])
+}
+
+/// Held, the mouse turns the view and not the walk.
+const LOOK_AROUND: MouseButton = MouseButton::Right;
 
 /// The key that does what the Walk button does. It is kept from the actions of the key table.
 pub(crate) const WALK_KEY: KeyCode = KeyCode::KeyG;
@@ -263,7 +295,7 @@ impl Looking<'_> {
 fn keys_while_walking(crouch: Binding) -> String {
     let crouch = key_cap(crouch);
     format!(
-        "W A S D walk · Shift run · {crouch} or Left Alt crouch · mouse turn · \
+        "W A S D walk · Shift run · {crouch} or {CROUCH_TOO_NAME} crouch · mouse turn · \
          right button look around · wheel closer · G leave · Esc Menu"
     )
 }
@@ -495,15 +527,7 @@ fn read(
     if !walk.active {
         walk.walker.halt();
         if !access.windows.single().is_ok_and(|win| win.focused) {
-            for key in [
-                KeyCode::KeyW,
-                KeyCode::KeyA,
-                KeyCode::KeyS,
-                KeyCode::KeyD,
-                KeyCode::ShiftLeft,
-                KeyCode::ShiftRight,
-                CROUCH_TOO,
-            ] {
+            for key in FIXED_KEYS {
                 keys.reset(key);
             }
             match bindings.binding(Action::FootCrouch) {
@@ -522,7 +546,7 @@ fn read(
     };
     let farthest_m = walk.rules.scale.real(walk.saved.orbit.max_distance);
     looking.zoom(&mut walk.eye, farthest_m);
-    if access.mouse.pressed(MouseButton::Right) {
+    if access.mouse.pressed(LOOK_AROUND) {
         walk.eye.look_aside(delta);
     } else {
         looking.come_back(&mut walk.eye);
@@ -542,8 +566,10 @@ fn step(
     let gate_is_open = house.lets_a_body_through();
     let allowed =
         edge::velocities_before_the_edge(walk.walker.feet, &square, gate_is_open, &walk.rules);
-    walk.walker
-        .take_posture(walk.steering.crouches, &square.mesh, &walk.rules);
+    if walk.active {
+        walk.walker
+            .take_posture(walk.steering.crouches, &square.mesh, &walk.rules);
+    }
     let mut way = walk.walker.pace(
         walk.steering,
         walk.eye.way_yaw(),
