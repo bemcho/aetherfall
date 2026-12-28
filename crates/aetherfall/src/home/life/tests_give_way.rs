@@ -1,9 +1,16 @@
 //! People step aside for the player in the installed city. How often they find a way past is
 //! measured in `most_people_find_a_way_past_a_player_who_stands`.
+//!
+//! Most counts have a player who goes straight on whoever is there. They judge the people alone: how
+//! much room they make. What the player meets is counted with the body that stops at people, in
+//! `a_player_whose_body_stops_goes_into_nobody`.
 
-use std::collections::BTreeMap;
+use std::{cell::RefCell, collections::BTreeMap};
 
-use bevy::math::Vec2;
+use bevy::{
+    math::{Vec2, Vec3, Vec3Swizzles},
+    prelude::Transform,
+};
 
 use super::{
     tests_bench::life_with_many_visits,
@@ -12,7 +19,11 @@ use super::{
 };
 use crate::home::{
     crowd::walker_altitude_m,
-    walkers::gives_way::{GivesWay, Player, Surroundings, tests::ways_counted},
+    on_foot::step_in_the_open,
+    walkers::{
+        facing,
+        gives_way::{GivesWay, Player, Surroundings, tests::ways_counted},
+    },
 };
 
 const PICTURES_HZ: u16 = 30;
@@ -646,8 +657,8 @@ fn count_a_player_who_comes_through(pace_m_s: f32) -> Option<Count> {
 }
 
 /// A guard against getting worse, no promise: on 28/12/2026 it was 47 of 226, and 53 of 210 with the
-/// benches in. DF-orc-1 then set the limit, 3 in 10. It ends for good when the player's body stops at
-/// people.
+/// benches in. DF-orc-1 then set the limit, 3 in 10. The player here goes on through people, so it
+/// says how much room they make and not what the player feels.
 #[test]
 fn at_most_three_in_ten_are_touched_by_a_walking_player_they_see_come() {
     let Some(count) = count_a_player_who_comes_through(1.4) else {
@@ -657,10 +668,112 @@ fn at_most_three_in_ten_are_touched_by_a_walking_player_they_see_come() {
     count.check_the_others();
 }
 
-/// How many the runner touches is printed only: the player's body does not stop at theirs yet.
+/// How many the runner touches is printed only: this one goes on through people.
 #[test]
 fn nobody_steps_into_somebody_else_for_a_running_player() {
     if let Some(count) = count_a_player_who_comes_through(4.5) {
         count.check_the_others();
     }
+}
+
+/// A player who holds one key and whose body stops at people.
+#[derive(Default)]
+struct StoppingPlayer {
+    feet: Vec3,
+    steps: usize,
+    /// Those that led deeper into somebody, as only people who leave no way out allow.
+    steps_deeper: usize,
+    /// The pictures in a row without a tenth of the way that the key asks for, now and at the most.
+    held_for: u16,
+    held_for_most: u16,
+}
+
+impl StoppingPlayer {
+    /// The way of one picture among the people whom the picture before showed. Gives the velocity.
+    fn go(&mut self, scene: &Scene, wants_m_s: Vec2) -> Vec2 {
+        let people: Vec<(&Walker, Gait, Transform)> = scene
+            .life
+            .walkers()
+            .zip(scene.shown())
+            .filter_map(|(walker, shown)| {
+                let altitude_m = walker_altitude_m(&scene.table, shown.at, || 0.0)?;
+                let stands = Transform::from_xyz(shown.at[0], altitude_m, shown.at[1]);
+                let stands = stands.with_rotation(facing(shown.facing));
+                Some((walker, shown.state.gait, stands))
+            })
+            .collect();
+        let along = wants_m_s * PICTURE_S;
+        let from = self.feet;
+        self.feet = step_in_the_open(people.iter().copied(), from, along);
+        let is_deeper = people.iter().any(|(walker, _, stands)| {
+            let away_m = |feet: Vec3| feet.xz().distance(stands.translation.xz());
+            let touches_m = walker.reach_m + scene.residents.gives_way.player_m;
+            let is_beside = (stands.translation.y - from.y).abs() < walker.height_m;
+            is_beside && away_m(self.feet) < away_m(from).min(touches_m) - 1e-3
+        });
+        let went = (self.feet - from).xz();
+        let is_held = went.length() < 0.1 * along.length();
+        self.held_for = if is_held { self.held_for + 1 } else { 0 };
+        self.held_for_most = self.held_for_most.max(self.held_for);
+        self.steps += 1;
+        self.steps_deeper += usize::from(is_deeper);
+        went / PICTURE_S
+    }
+}
+
+/// As `count_a_player_who_comes_through`, with the body that stops. The limits are guards that were
+/// set before a first run: read the printed numbers and draw them closer.
+fn check_a_stopping_player_at(pace_m_s: f32) {
+    const LASTS_S: u16 = 8;
+    let Some(mut scene) = Scene::of_the_city() else {
+        return;
+    };
+    let mut count = Count::default();
+    let player = RefCell::new(StoppingPlayer::default());
+    for _ in 0..2 {
+        let places = scene.places_on_their_ways(60);
+        passes(
+            &mut count,
+            &mut scene,
+            &places,
+            LASTS_S,
+            |scene, place, after_s| {
+                let mut player = player.borrow_mut();
+                let turn = (place[0] + place[1]).rem_euclid(TAU);
+                let wants_m_s = Vec2::from_angle(turn) * scene.residents.metres(pace_m_s);
+                if after_s == 0.0 {
+                    let start = Vec2::from(place) - wants_m_s * f32::from(LASTS_S) / 2.0;
+                    player.feet = Vec3::new(start.x, 0.0, start.y);
+                    player.held_for = 0;
+                }
+                let at = player.feet.xz().into();
+                player.feet.y = walker_altitude_m(&scene.table, at, || 0.0)?;
+                let goes_m_s = player.go(scene, wants_m_s);
+                scene.player_at(player.feet.xz().into(), goes_m_s)
+            },
+        );
+    }
+    let player = player.into_inner();
+    println!("a player at {pace_m_s} m/s whose body stops: {count:?}");
+    println!(
+        "{} of {} steps lead deeper into somebody, held for {:.1} s at the most",
+        player.steps_deeper,
+        player.steps,
+        f32::from(player.held_for_most) * PICTURE_S
+    );
+    assert!(count.ahead.all > 5, "too few passes: {count:?}");
+    assert!(count.ahead.touched * 10 <= count.ahead.all * 3, "{count:?}");
+    assert!(player.steps_deeper * 100 <= player.steps);
+    count.check_the_others();
+}
+
+/// Fails if the body stops at places other than those where people are shown.
+#[test]
+fn a_player_whose_body_stops_goes_into_nobody() {
+    check_a_stopping_player_at(1.4);
+}
+
+#[test]
+fn a_runner_whose_body_stops_goes_into_nobody() {
+    check_a_stopping_player_at(4.5);
 }

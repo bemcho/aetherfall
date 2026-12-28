@@ -49,6 +49,8 @@ use crate::{
     ui_theme::{UiFont, UiTheme},
     widgets,
 };
+#[cfg(test)]
+pub(super) use people::step_in_the_open;
 use people::{AmongPeople, People};
 use solid::SolidError;
 use stone::Stone;

@@ -1436,7 +1436,7 @@ pub(in crate::home) mod tests {
     fn ways_weighed_once_lead_everybody_where_ways_weighed_anew_do_to_the_bit() {
         let mut others_asked = 0;
         for scene in 0..200 {
-            let (once, asked) = decided(scene, LookAhead::decide);
+            let (once, asked) = decided(scene, |look, index| look.decide(index));
             let (anew, _) = decided(scene, anew::decide);
             assert_eq!(once, anew, "scene {scene}");
             others_asked += asked;

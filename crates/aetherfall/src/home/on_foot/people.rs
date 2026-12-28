@@ -314,3 +314,36 @@ impl<S: Footing> Footing for AmongPeople<'_, S> {
         self.solid.is_clear(feet, body)
     }
 }
+
+/// Where a step over open, level ground leads among `people`, in the city's units.
+#[cfg(test)]
+pub(in crate::home) fn step_in_the_open<'p>(
+    people: impl Iterator<Item = (&'p life::Walker, Gait, Transform)>,
+    feet: Vec3,
+    along: Vec2,
+) -> Vec3 {
+    struct OpenGround;
+
+    impl Footing for OpenGround {
+        fn step(&self, feet: Vec3, along: Vec2, _: BodySize, _: StepLimits) -> Stepped {
+            Stepped {
+                feet: feet + Vec3::new(along.x, 0., along.y),
+                ground_normal: Vec3::Y,
+                blocked: false,
+            }
+        }
+
+        fn is_clear(&self, _: Vec3, _: BodySize) -> bool {
+            true
+        }
+    }
+
+    let rules = WalkRules::trial();
+    let near = rules.scale.metres(NEAR_M);
+    let posts = people
+        .filter(|(_, _, stands)| stands.translation.distance(feet) < near)
+        .flat_map(|(walker, gait, stands)| Post::row_of(walker, gait, &stands))
+        .collect();
+    let among = AmongPeople::of(posts, &OpenGround);
+    among.step(feet, along, rules.body(), rules.limits()).feet
+}
