@@ -109,8 +109,8 @@ subprocess.run([sys.executable, "-B", os.environ["WALKER_STEPS"], "names", value
 settings = out / "data/aetherfall/settings.txt"
 stored = dict(line.split(" = ") for line in settings.read_text().splitlines())
 assert stored.get("game.steam") == "off", "plumes would move in the compared pictures"
-profile = {"compact": "Compact", "minimum": "Minimum"}.get(fault, "Full")
-default = {"Compact": "high", "Minimum": "low", "Full": "ultra"}[profile]
+profile = fault.title() if fault in ("minimum", "compact", "balanced", "high") else "Full"
+default = {"Minimum": "low", "Compact": "high", "Balanced": "high", "High": "ultra", "Full": "ultra"}[profile]
 quality = stored.get("game.gardens", default)
 # The game draws the golden light only when it is stored on.
 lit = stored.get("game.gfx_home_look", "off") == "on" or fault == f"lit-{run}"
@@ -575,7 +575,7 @@ class GardensTree(unittest.TestCase):
 
 class WalkHomeGardens(GardensTree):
     def test_an_unset_choice_follows_the_startup_profile(self):
-        for profile in ("compact", "minimum"):
+        for profile in ("minimum", "compact", "balanced", "high"):
             with self.subTest(profile=profile):
                 self.run_through(profile)
 

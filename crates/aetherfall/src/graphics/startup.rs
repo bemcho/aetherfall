@@ -6,21 +6,61 @@ use bevy::{
     render::renderer::{RenderAdapterInfo, RenderDevice},
 };
 use gt_gpu::{Adapter, DEFAULT_LADDER, DEFAULT_START, Kind};
+use gt_settings::{GameChoice, GameRow, GameRows, Settings};
 use gt_stream::{VramReading, read_vram};
 
-const GIB: u64 = 1 << 30;
+use crate::home::text::HomeText;
 
-/// One decision per launch. An app with no renderer (for example a rule test) keeps its defaults.
-#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+const GIB: u64 = 1 << 30;
+const MEMORY_SETTING: &str = "gfx_memory";
+const AUTO: &str = "auto";
+
+/// Smallest first. A saved preference may lower the working set, even on a different card.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum StartupGraphics {
     Minimum,
     Compact,
     Balanced,
+    High,
     #[default]
     Full,
 }
 
 impl StartupGraphics {
+    const ALL: [Self; 5] = [
+        Self::Minimum,
+        Self::Compact,
+        Self::Balanced,
+        Self::High,
+        Self::Full,
+    ];
+
+    fn setting(self) -> &'static str {
+        match self {
+            Self::Minimum => "4",
+            Self::Compact => "6",
+            Self::Balanced => "8",
+            Self::High => "12",
+            Self::Full => "16",
+        }
+    }
+
+    fn limited_to(self, requested: &str) -> Self {
+        if requested == AUTO {
+            return self;
+        }
+        match Self::ALL
+            .into_iter()
+            .find(|tier| tier.setting() == requested)
+        {
+            Some(limit) => self.min(limit),
+            None => {
+                warn!("Unknown GPU preset {requested:?}, using Auto");
+                self
+            }
+        }
+    }
+
     /// The installed city's shared maps take 2.3 GiB at full size, 1.1 GiB at 2048,
     /// 367 MiB at 1024 and 100 MiB at 512. Leave room for meshes, gardens, the display
     /// and the streamer's own safety margin. Shared system RAM isn't dedicated VRAM.
@@ -39,6 +79,7 @@ impl StartupGraphics {
             0..=4 => Self::Minimum,
             5..=6 => Self::Compact,
             7..=9 => Self::Balanced,
+            10..=13 => Self::High,
             _ => Self::Full,
         }
     }
@@ -48,7 +89,16 @@ impl StartupGraphics {
             Self::Minimum => Some(512),
             Self::Compact => Some(1024),
             Self::Balanced => Some(2048),
+            Self::High => Some(4096),
             Self::Full => None,
+        }
+    }
+
+    /// Leave room for the extra close-up meshes that Ultra gardens bring in at 12 GB.
+    pub(crate) fn garden_map_edge(self) -> Option<u32> {
+        match self {
+            Self::High => Some(2048),
+            _ => self.city_map_edge(),
         }
     }
 
@@ -56,6 +106,7 @@ impl StartupGraphics {
         match self {
             Self::Minimum => 0,
             Self::Compact | Self::Balanced => DEFAULT_START,
+            Self::High => DEFAULT_LADDER.len() - 2,
             Self::Full => DEFAULT_LADDER.len() - 1,
         }
     }
@@ -63,17 +114,35 @@ impl StartupGraphics {
 
 pub(crate) fn add_startup_graphics(app: &mut App) {
     app.init_resource::<StartupGraphics>()
-        .add_systems(PreStartup, detect.run_if(resource_exists::<RenderDevice>));
+        .add_systems(PreStartup, detect)
+        .add_systems(
+            Startup,
+            register_memory_row
+                .after(super::antialiasing::register_antialiasing_row)
+                .run_if(resource_exists::<GameRows>)
+                .run_if(resource_exists::<HomeText>),
+        );
 }
 
 fn detect(
-    device: Res<RenderDevice>,
-    info: Res<RenderAdapterInfo>,
+    device: Option<Res<RenderDevice>>,
+    info: Option<Res<RenderAdapterInfo>>,
+    settings: Option<Res<Settings>>,
     mut graphics: ResMut<StartupGraphics>,
 ) {
+    let requested = settings
+        .as_deref()
+        .and_then(|settings| settings.game_value(MEMORY_SETTING))
+        .unwrap_or(AUTO);
+    let (Some(device), Some(info)) = (device, info) else {
+        // A renderer-free app can supply its own card for the same settings path.
+        *graphics = graphics.limited_to(requested);
+        return;
+    };
     let adapter = Adapter::from(&*info);
     let reading = read_vram(&device);
-    *graphics = StartupGraphics::select(adapter.kind, reading);
+    let detected = StartupGraphics::select(adapter.kind, reading);
+    *graphics = detected.limited_to(requested);
     let memory = reading.map_or_else(
         || "driver budget unavailable".to_owned(),
         |r| {
@@ -86,12 +155,40 @@ fn detect(
         },
     );
     info!(
-        "Startup graphics: adapter={} kind={:?} {memory} profile={:?} auto_shadows={}",
+        "Startup graphics: adapter={} kind={:?} {memory} profile={:?} auto_shadows={} requested={requested} detected_gb={} active_gb={}",
         adapter.name,
         adapter.kind,
         *graphics,
         DEFAULT_LADDER[graphics.auto_ceiling()].shadow_map_size,
+        detected.setting(),
+        graphics.setting(),
     );
+}
+
+fn register_memory_row(
+    text: Res<HomeText>,
+    graphics: Res<StartupGraphics>,
+    mut rows: ResMut<GameRows>,
+) {
+    let mut choices = vec![GameChoice {
+        value: AUTO.to_owned(),
+        label: text.line("gpu_memory.auto").to_owned(),
+    }];
+    choices.extend(StartupGraphics::ALL.map(|tier| GameChoice {
+        value: tier.setting().to_owned(),
+        label: format!("{} GB", tier.setting()),
+    }));
+    rows.register_graphics_row(GameRow {
+        key: MEMORY_SETTING.to_owned(),
+        label: format!(
+            "{} ({} GB)",
+            text.line("gpu_memory.label"),
+            graphics.setting()
+        ),
+        choices,
+        default: AUTO.to_owned(),
+    })
+    .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
 }
 
 #[cfg(test)]
@@ -101,9 +198,11 @@ mod tests {
     #[test]
     fn startup_counts_only_memory_the_game_can_still_use() {
         use StartupGraphics::*;
-        let card = 12 * GIB;
+        let card = 16 * GIB;
         for (budget, usage, expected) in [
-            (12 * GIB, 2 * GIB, Full),
+            (16 * GIB, 2 * GIB, Full),
+            (14 * GIB, 1, High),
+            (12 * GIB, 2 * GIB, High),
             (10 * GIB, 1, Balanced),
             (8 * GIB, GIB, Balanced),
             (8 * GIB, GIB + 1, Compact),
@@ -131,6 +230,30 @@ mod tests {
             StartupGraphics::select(Kind::Discrete, Some(small)),
             Minimum
         );
+    }
+
+    #[test]
+    fn saved_presets_limit_the_working_set_without_overriding_the_driver() {
+        use StartupGraphics::*;
+        for (profile, setting, city, gardens, shadow) in [
+            (Minimum, "4", Some(512), Some(512), 1024),
+            (Compact, "6", Some(1024), Some(1024), 2048),
+            (Balanced, "8", Some(2048), Some(2048), 2048),
+            (High, "12", Some(4096), Some(2048), 4096),
+            (Full, "16", None, None, 4096),
+        ] {
+            assert_eq!(Full.limited_to(setting), profile);
+            assert_eq!(profile.limited_to(AUTO), profile);
+            assert_eq!(profile.limited_to("16"), profile);
+            assert_eq!(profile.city_map_edge(), city);
+            assert_eq!(profile.garden_map_edge(), gardens);
+            assert_eq!(
+                DEFAULT_LADDER[profile.auto_ceiling()].shadow_map_size,
+                shadow
+            );
+        }
+        assert_eq!(Compact.limited_to("12"), Compact);
+        assert_eq!(Compact.limited_to("unknown"), Compact);
     }
 
     #[test]
