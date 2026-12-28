@@ -545,7 +545,7 @@ impl Census {
     fn settle(&mut self, household: HouseholdId, room: usize, most_dogs: usize, rules: &LifeRules) {
         let draw = Draw::of(Topic::Household).nth(household.0.into());
         let size = (1 + draw.on(Topic::Size).pick(&rules.household_size_pm)).min(room);
-        // At most one: there is one child's figure, and nobody has a twin beside them.
+        // At most one child, so a party needs only one child's figure to dress it.
         let children = usize::from((1..size).any(|member| {
             let child = draw.on(Topic::Children).nth(member as u64);
             child.chance(rules.child_pm)

@@ -524,7 +524,7 @@ mod tests {
     }
 
     #[test]
-    fn sixty_people_walk_at_a_real_pace_as_twelve_adults_a_child_and_two_dogs() {
+    fn sixty_people_walk_at_a_real_pace_as_twenty_one_adults_six_children_and_two_dogs() {
         let rules = ResidentRules::as_written();
         assert_eq!(rules.people, 60);
         assert!((rules.pace_m_s - 1.4).abs() < 1e-6);
@@ -536,10 +536,22 @@ mod tests {
         };
         assert_eq!(
             files(Kind::Woman),
-            ["f01", "f02", "f03", "f04", "f05", "f06"]
+            [
+                "f01", "f02", "f03", "f04", "f05", "f06", "f07", "f08", "f09", "f10", "f11"
+            ]
         );
-        assert_eq!(files(Kind::Man), ["m01", "m02", "m03", "m04", "m05", "m06"]);
-        assert_eq!(files(Kind::Child), ["child01"]);
+        assert_eq!(
+            files(Kind::Man),
+            [
+                "m01", "m02", "m03", "m04", "m05", "m06", "m07", "m08", "m09", "m10"
+            ]
+        );
+        assert_eq!(
+            files(Kind::Child),
+            [
+                "child01", "child02", "child03", "child04", "child05", "child06"
+            ]
+        );
         assert_eq!(files(Kind::Dog), ["dog01", "dog02"]);
     }
 
@@ -717,11 +729,16 @@ mod tests {
         assert!(refused("height_m: 1.6785", "height_m: -1.0").contains("f01"));
         assert!(refused("reach_m: 0.3002", "reach_m: 0.0").contains("f01"));
         assert!(refused("\"f02\"", "\"f01\"").contains("twice"));
-        assert!(refused("\"child01\", kind: Child", "\"child01\", kind: Man").contains("Child"));
         assert!(refused("people: 60,", "people: 60, scale: 4,").contains("scale"));
-        // One woman fewer still dresses a party of five. Two fewer do not.
-        let two_fewer = RESIDENTS_RON.replacen("kind: Woman", "kind: Man", 2);
-        let fault = ResidentRules::parse(&two_fewer).expect_err("four women");
+        let no_child = RESIDENTS_RON.replace("kind: Child", "kind: Man");
+        let fault = ResidentRules::parse(&no_child).expect_err("no child");
+        assert!(fault.to_string().contains("Child"), "{fault}");
+        // As many women as the largest party has people dress it. One fewer do not.
+        let spare = RESIDENTS_RON.matches("kind: Woman").count() - MAX_GROUP;
+        let just_enough = RESIDENTS_RON.replacen("kind: Woman", "kind: Man", spare);
+        assert!(ResidentRules::parse(&just_enough).is_ok());
+        let too_few = RESIDENTS_RON.replacen("kind: Woman", "kind: Man", spare + 1);
+        let fault = ResidentRules::parse(&too_few).expect_err("four women");
         assert!(fault.to_string().contains("Woman"), "{fault}");
     }
 }
