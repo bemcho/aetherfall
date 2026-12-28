@@ -4,7 +4,10 @@
 
 use std::collections::BTreeMap;
 
-use super::{is_soil_sheet, layout::Plant};
+use super::{
+    is_soil_sheet,
+    layout::{Plant, Tier},
+};
 use crate::graphics::StartupGraphics;
 
 const MINIMUM_DETAIL: [&str; 55] = [
@@ -97,8 +100,16 @@ const COMPACT_CLOSE: [&str; 29] = [
     "wormwood",
 ];
 
-pub(super) fn detail(profile: StartupGraphics, name: &str) -> bool {
-    profile != StartupGraphics::Minimum || MINIMUM_DETAIL.binary_search(&name).is_ok()
+/// R13 built simplified vegetation into its distance earth. That mesh would
+/// reintroduce plants excluded by Auto. The fitted detail earth is also smaller.
+pub(super) fn base_tiers(profile: StartupGraphics, name: &str) -> &'static [Tier] {
+    if profile != StartupGraphics::Full && name.starts_with("bed-earth-") {
+        &[Tier::Detail]
+    } else if profile == StartupGraphics::Minimum && MINIMUM_DETAIL.binary_search(&name).is_err() {
+        &[Tier::Distance]
+    } else {
+        &Tier::EVERY_PLANT
+    }
 }
 
 pub(super) fn close(profile: StartupGraphics, name: &str) -> bool {
@@ -394,7 +405,7 @@ mod tests {
                 reduced
                     .species
                     .keys()
-                    .filter(|name| reduced.uses_detail(name))
+                    .filter(|name| reduced.base_tiers(name).contains(&Tier::Detail))
                     .count(),
                 details,
                 "{profile}"
@@ -406,6 +417,16 @@ mod tests {
                     .filter(|name| reduced.has_usable_close(name))
                     .count(),
                 close,
+                "{profile}"
+            );
+            let distance = reduced
+                .species
+                .keys()
+                .filter(|name| reduced.base_tiers(name).contains(&Tier::Distance))
+                .count();
+            assert_eq!(
+                distance,
+                if profile == Full { 212 } else { 166 },
                 "{profile}"
             );
             assert_eq!(reduced.far_shapes().len(), far, "{profile}");

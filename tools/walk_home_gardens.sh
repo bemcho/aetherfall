@@ -904,7 +904,7 @@ def require_unstored_gardens(run):
 # close meshes and complete far groups, in that order. Beds are extra placements.
 R13_LAYOUT = "20c0b6b2d102ca9e351440c1fd49ed5c821a106317848abf0365eeae921355b2"
 AUTO_GARDENS = {
-    "Minimum": (4, 15, (19543, 55, 0, 0)),
+    "Minimum": (4, 15, (19543, 101, 0, 0)),  # 55 plants and 46 earth sheets
     "Compact": (6, 20, (26058, 212, 29, 344)),
     "Balanced": (8, 50, (65146, 212, 120, 553)),
     "High": (12, 80, (104234, 212, 120, 927)),
@@ -1085,11 +1085,11 @@ def check_auto_switch():
     log = log_of(run)
     if "profile=Minimum " not in log or "gardens unavailable" in log:
         fail("the automatic 4 GB planting was unavailable")
+    require_close_meshes_drawn(run, projection.SIZE[1])
     count = check_auto_gardens(run, "Minimum", log, visits=2)
     fits = re.findall(r"Home gardens: fitted plants=.*? mesh_bytes=", log)
     if fits != [fit_line(count), fit_line(), fit_line(count)]:
         fail(f"Ultra must restore the full planting between the two Auto fits: {fits}")
-    require_close_meshes_drawn(run, projection.SIZE[1])
     settings = (run_folder(run) / "data/aetherfall/settings.txt").read_text().splitlines()
     if "game.gardens = auto" not in settings:
         fail("Gardens Auto was not saved")

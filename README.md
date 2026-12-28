@@ -358,7 +358,10 @@ waterfall still take priority. The installed files stay at full resolution.
 | 12 GB | 10 to under 14 GiB | 4096 / 2048 | 80% · 104,234 | All original plant close-ups | Ultra | 4096 | On |
 | 16 GB | 14 GiB or more | Original | 100% · 130,293 | Full release including close-up beds | Ultra | 4096 | On |
 
-All five presets keep the 92 ground sheets. Packed models keep the original
+All five presets keep the 92 ground sheets. At 4–12 GB, Auto uses the fitted
+earth surface at every distance. The distant R13 earth model includes
+extra plant shapes that would reappear when zooming out.
+Packed models keep the original
 vertex positions and texture coordinates. They use less space for directions,
 colors and indices. Live sun sizes are in texels with Graphics set to Auto.
 Turning on live shadows at 4 GB uses a 1024-texel map.
