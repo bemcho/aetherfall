@@ -11,7 +11,7 @@
 #     close, answering the card of each event by its button. Idle Benches open no panel on the way;
 #   - runs at --speed 8, eight times a player's pace, so the last 30 days take 75 s;
 #   - closes the Month and presses the button of the closing page, which opens day 1 of a new Month
-#     at once; the closed Month lies kept in the slots' folder.
+#     at once, presses Begin and lets that Month run; the closed Month lies kept in the slots' folder.
 # A second start on the same save must find that new Month running: the game never opens a closed
 # Month again (home architecture H15).
 # An ERROR line, a panic, or a game that stops before a run's last picture ends the walk at once.
@@ -53,6 +53,7 @@ three_times=868:28
 close_the_month=640:517
 # The lit button at the foot of the closing page.
 start_a_new_month=640:549
+begin=640:374
 
 fail() {
     printf 'month-end: %s\n' "$*" >&2
@@ -165,10 +166,13 @@ plan_the_new_month() {
     await_line 'Home\s0:\sDayBegan\s\{\sday:\s1\s\}' 30
     await_line 'Home\sshown\safter' 60
     take_picture 2 new-month
+    press "$begin"
+    await_line 'Home\s60\shash\s' 45
+    take_picture 1 new-month-runs
 }
 
 plan_the_second_start() {
-    await_line 'Home\s1:\sloaded\s.*\.ron\shash\s' 60
+    await_line 'Home\s[0-9]+:\sloaded\s.*\.ron\shash\s' 60
     take_picture 2 second-start
 }
 
@@ -282,7 +286,7 @@ check_the_kept_month() {
 
 check_the_second_start() {
     local log="$reload_out/game.log"
-    require_once "$log" "Home 1: loaded $save hash "
+    require_once "$log" ": loaded $save hash "
     ! grep -Fq -- 'the saved Month was closed' "$log" ||
         fail "expected the new Month in the save, not a closed one, in $log"
 }
@@ -360,6 +364,7 @@ expect_brass("closed", (440, 440, 840, 720), 1000, "the closing page's button")
 expect_no_brass("new-month", (405, 527, 875, 571), 1000, "closing page's button")
 expect_brass("new-month", (598, 366, 684, 412), 2000, "the start card's Begin")
 expect_change("closed", "new-month", (480, 20, 720, 36), "the day on the date line")
+expect_no_brass("new-month-runs", (598, 366, 684, 412), 1000, "start card's Begin")
 PY
 }
 

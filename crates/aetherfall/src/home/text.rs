@@ -383,7 +383,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("summary_quiet_say", &["topic", "area"]),
     ("summary_measures_head", &[]),
     ("summary_aims_head", &[]),
-    ("main_menu", &[]),
+    ("start_a_new_month", &[]),
     // M16 Task 7's summary lines (HA 4.7).
     ("aim_question", &[]),
     ("sealed_line", &["name"]),
@@ -2334,7 +2334,7 @@ pub fn summary_text(
         ]
         .concat(),
         tallis: (line("tallis_speaker"), line("tallis")),
-        buttons: [line("main_menu"), line("summary_card.quit")],
+        buttons: [line("start_a_new_month"), line("summary_card.quit")],
     }
 }
 

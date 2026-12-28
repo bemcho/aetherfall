@@ -36,7 +36,7 @@ use super::{
     art::city,
     driver::{
         ChosenMonth, HomeActivity, HomeGame, HomeLook, HomePack, HomeReplay, SaveWriter,
-        write_the_save_now,
+        alert_save_failed, write_the_save_now,
     },
     finished_months::{self, KeptMonth},
     hud_alerts::HomeAlerts,
@@ -949,7 +949,7 @@ impl Opening<'_, '_> {
 
     /// Keeps a finished Month that the player leaves for another one: the save it was closed with
     /// may have failed, and then it lies in no file. `HomeGame::save_no_more` ends that.
-    fn keep_a_finished_month_left(&mut self, left: &HomeGame) -> Result<(), &'static str> {
+    fn keep_a_finished_month_left(&mut self, left: &HomeGame) -> Result<(), SaveError> {
         let Some(writer) = &mut self.writer else {
             return Ok(());
         };
@@ -958,22 +958,34 @@ impl Opening<'_, '_> {
         }
         // That write may be keeping a Month of its own, which takes the next number.
         writer.finish_the_write_in_flight();
-        finished_months::keep_the_month_left(left.save_job()).map_err(|error: SaveError| {
-            warn!("Home: nothing was loaded: {error}");
-            NOT_SAVED_FIRST
-        })
+        finished_months::keep_the_month_left(left.save_job())
+    }
+
+    /// Lets no write of the Month with `hash` come later: the player deletes it.
+    fn forget(&mut self, hash: u64) {
+        if let Some(writer) = &mut self.writer {
+            writer.forget(hash);
+        }
     }
 }
 
 /// The line of a load that was given up because the Month to be left could not be saved.
 const NOT_SAVED_FIRST: &str = "saves.not_saved_first";
 
-/// The button of the plain summary writes the closed Month (HA 3.16) and opens a new one at once.
-/// A failed write has raised its alert, and the player stays on the summary to press again.
+/// The button of the plain summary writes the closed Month (HA 3.16), keeps it for the Load window
+/// and opens a new one at once. When either fails there is one alert, and the player stays on the
+/// summary to press again.
 pub(super) fn start_a_new_month(left: Res<HomeGame>, look: Res<HomeLook>, mut opening: Opening) {
-    if opening.save_first(&left, &look.text).is_ok() {
-        opening.enter_home_on(ChosenMonth::AfterTheClose);
+    if opening.save_first(&left, &look.text).is_err() {
+        return;
     }
+    if let Err(error) = opening.keep_a_finished_month_left(&left) {
+        if let Some(alerts) = opening.alerts.as_deref_mut() {
+            alert_save_failed(alerts, &look.text, left.sim.tick(), &error);
+        }
+        return;
+    }
+    opening.enter_home_on(ChosenMonth::AfterTheClose);
 }
 
 /// "Back" on the summary of a Month that was only looked at: the saved Month is opened again, or
@@ -1071,7 +1083,12 @@ fn look_at(
         "saves.load_failed"
     })?;
     if saved.game.sim.ledger().closed {
-        opening.keep_a_finished_month_left(&saved.game)?;
+        opening
+            .keep_a_finished_month_left(&saved.game)
+            .map_err(|error| {
+                warn!("Home: nothing was loaded: {error}");
+                NOT_SAVED_FIRST
+            })?;
     } else {
         opening.save_first(&saved.game, &saved.look.text)?;
     }
@@ -1084,7 +1101,7 @@ fn delete_finished(
     saved: &SavedGames,
     opening: &mut Opening,
 ) -> Result<(), &'static str> {
-    opening.writer.forget(month.hash);
+    opening.forget(month.hash);
     saved.delete_finished(month)?;
     let hash = month.hash;
     opening

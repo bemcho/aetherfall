@@ -1348,7 +1348,12 @@ fn save_on_quit(
 }
 
 /// A failed write is one alert; Home keeps running.
-fn alert_save_failed(alerts: &mut HomeAlerts, text: &HomeText, tick: HomeTick, error: &SaveError) {
+pub(super) fn alert_save_failed(
+    alerts: &mut HomeAlerts,
+    text: &HomeText,
+    tick: HomeTick,
+    error: &SaveError,
+) {
     raise_alert(alerts, save_failed_line(error, text), day_of(tick));
 }
 
@@ -3343,6 +3348,21 @@ mod tests {
         let sim = &game(&app).sim;
         assert!(sim.day() == 2 && !sim.ledger().closed, "day {}", sim.day());
         assert_eq!(home_cameras(&mut app), 1);
+    }
+
+    #[test]
+    fn a_month_whose_write_at_the_close_failed_is_in_the_list_after_the_button() {
+        let scratch = Scratch::new("home-new-month-late-write");
+        let (mut app, save) = at_the_summary(&scratch, &["--home", "--continue"], &[]);
+        until_the_writer_is_idle(&mut app);
+        let finished = fs::read_to_string(&save).unwrap();
+        // As if that write had failed: the file still holds the running Month.
+        fs::copy(Path::new(STAGED_SAVES).join("free_use_d46.ron"), &save).unwrap();
+
+        press_the_new_month_button(&mut app);
+
+        assert_a_new_month_is_on_the_screen(&mut app);
+        assert_kept(&save, &finished);
     }
 
     #[test]
