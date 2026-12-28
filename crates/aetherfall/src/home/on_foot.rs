@@ -7,6 +7,7 @@ mod great_hall;
 mod ground;
 mod house_lamps;
 mod indoors;
+mod people;
 mod roll;
 mod rooms;
 mod solid;
@@ -48,6 +49,7 @@ use crate::{
     ui_theme::{UiFont, UiTheme},
     widgets,
 };
+use people::{AmongPeople, People};
 use solid::SolidError;
 use stone::Stone;
 use walker::{CROUCH_TOO, CROUCH_TOO_NAME, FIXED_KEYS, Steering, WalkRules, Walker, steering};
@@ -651,7 +653,7 @@ fn read(
 
 fn step(
     mut person: ResMut<OnFoot>,
-    stone: Res<Stone>,
+    (stone, people): (Res<Stone>, People),
     house: Res<rooms::House>,
     look: Res<HomeLook>,
     time: Res<Time<Real>>,
@@ -688,7 +690,8 @@ fn step(
         }
     }
     let before = walk.walker.walked_m;
-    walk.walker.step(&*stone, way, &walk.rules, seconds);
+    let among_people = AmongPeople::near(walk.walker.feet, &people, &*stone, &walk.rules);
+    walk.walker.step(&among_people, way, &walk.rules, seconds);
     walk.moving = walk.walker.walked_m > before;
     // Asked a body's width ahead: right at the stop the feet still creep now and then.
     let is_lost_ahead = stone.is_lost_ahead(walk.walker.feet, way, walk.rules.body().radius_m);

@@ -1,0 +1,678 @@
+//! The body among people. Most tests ask the walker over made-up stone, one picture after the
+//! other, with everybody where the picture before drew them.
+
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
+
+use serde_json::Value;
+
+use super::{
+    super::{
+        people::{AmongPeople, Post},
+        stone::Footing,
+        walker::ANY_VELOCITY,
+    },
+    *,
+};
+use crate::home::{
+    city_scale::CityScale,
+    walkers::{
+        figures::{Kind, ResidentRules},
+        life::{Gait, LifeState, Role, Walker as Resident, WalkerId, crew_member, crew_state},
+    },
+};
+
+const RATES: [u16; 3] = [20, 60, 144];
+/// The player's body and somebody's, side by side.
+const APART_M: f32 = 0.65;
+/// A millimetre.
+const NEARLY: f32 = 0.001;
+const NORTH: Steering = Steering {
+    forward: 1.,
+    right: 0.,
+    runs: false,
+    crouches: false,
+    rolls: None,
+    roll_keys: [KeyState {
+        held: false,
+        released: false,
+    }; 4],
+};
+const RUN_NORTH: Steering = Steering {
+    runs: true,
+    ..NORTH
+};
+const NO_KEY: Steering = Steering {
+    forward: 0.,
+    ..NORTH
+};
+
+#[derive(Clone)]
+struct Somebody {
+    who: Resident,
+    gait: Gait,
+    stands: Transform,
+}
+
+impl Somebody {
+    /// A grown person who looks north, 0.35 m wide to a side.
+    fn at(x: f32, z: f32) -> Self {
+        let residents = ResidentRules::as_written();
+        Self {
+            who: Resident {
+                height_m: 1.8,
+                reach_m: 0.35,
+                size: 1.,
+                ..crew_member(WalkerId(0), &residents)
+            },
+            gait: Gait::Follows,
+            stands: Transform::from_xyz(x, 0., z),
+        }
+    }
+
+    fn child(x: f32, z: f32) -> Self {
+        let mut child = Self::at(x, z);
+        child.who.role = Role::Child;
+        child.who.height_m = 1.15;
+        child.who.reach_m = 0.21;
+        child
+    }
+
+    fn dog(x: f32, z: f32) -> Self {
+        let mut dog = Self::at(x, z);
+        dog.who.role = Role::Dog;
+        dog.who.height_m = 0.68;
+        dog.who.reach_m = 0.28;
+        dog
+    }
+
+    fn sits(self) -> Self {
+        Self {
+            gait: Gait::Sits { done: 0.5 },
+            ..self
+        }
+    }
+
+    fn turned(mut self, yaw: f32) -> Self {
+        self.stands.rotation = Quat::from_rotation_y(yaw);
+        self
+    }
+
+    fn on_ground_at(mut self, y: f32) -> Self {
+        self.stands.translation.y = y;
+        self
+    }
+
+    fn posts(&self) -> Vec<Post> {
+        Post::row_of(&self.who, self.gait, &self.stands)
+    }
+
+    fn away_from(&self, feet: Vec3) -> f32 {
+        self.stands.translation.xz().distance(feet.xz())
+    }
+}
+
+fn posts_of(people: &[Somebody]) -> Vec<Post> {
+    people.iter().flat_map(Somebody::posts).collect()
+}
+
+type Face = [Vec3; 3];
+
+fn quad([a, b, c, d]: [Vec3; 4]) -> [Face; 2] {
+    [[a, b, c], [a, c, d]]
+}
+
+/// Level ground at `y` between two corners on (x, z).
+fn floor(y: f32, west_north: Vec2, east_south: Vec2) -> [Face; 2] {
+    let ([west, north], [east, south]) = (west_north.to_array(), east_south.to_array());
+    quad([
+        Vec3::new(west, y, south),
+        Vec3::new(east, y, south),
+        Vec3::new(east, y, north),
+        Vec3::new(west, y, north),
+    ])
+}
+
+/// An upright wall between two places on (x, z).
+fn wall(from: Vec2, to: Vec2, low: f32, high: f32) -> [Face; 2] {
+    let at = |place: Vec2, y| Vec3::new(place.x, y, place.y);
+    quad([at(from, low), at(to, low), at(to, high), at(from, high)])
+}
+
+fn stone(faces: impl IntoIterator<Item = [Face; 2]>) -> SolidMesh {
+    let faces: Vec<Face> = faces.into_iter().flatten().collect();
+    SolidMesh::new(&faces).unwrap()
+}
+
+fn open_ground() -> [Face; 2] {
+    floor(0., Vec2::splat(-12.), Vec2::splat(12.))
+}
+
+/// The walk with `keys` held for `seconds`, and where the feet were after each picture. `people`
+/// says where everybody stands after so many seconds.
+fn walk(
+    walker: &mut Walker,
+    solid: &SolidMesh,
+    people: impl Fn(f32) -> Vec<Somebody>,
+    keys: Steering,
+    rate: u16,
+    seconds: f32,
+) -> Vec<Vec3> {
+    let (rules, picture) = (WalkRules::in_metres(), 1. / f32::from(rate));
+    let mut way = vec![walker.feet];
+    for count in 0..(seconds * f32::from(rate)).round() as u16 {
+        let steering = Steering {
+            rolls: keys.rolls.filter(|_| count == 0),
+            ..keys
+        };
+        let everybody = posts_of(&people(f32::from(count) * picture));
+        let among = AmongPeople::of(everybody, solid);
+        walker.follow_keys(steering, 0., &among, &rules);
+        let along = walker.pace(steering, 0., ANY_VELOCITY, &rules, picture);
+        walker.step(&among, along, &rules, picture);
+        way.push(walker.feet);
+    }
+    way
+}
+
+fn walker_at(x: f32, z: f32) -> Walker {
+    Walker {
+        feet: Vec3::new(x, 0., z),
+        ..default()
+    }
+}
+
+/// The most that any picture led back against the held key.
+fn led_back(way: &[Vec3], heading: Vec2) -> f32 {
+    way.windows(2)
+        .map(|pair| (pair[0] - pair[1]).xz().dot(heading))
+        .fold(0., f32::max)
+}
+
+fn all_round() -> impl Iterator<Item = Vec2> {
+    (0..12_u8).map(|part| Vec2::from_angle(TAU * f32::from(part) / 12.))
+}
+
+fn keys_for(heading: Vec2) -> Steering {
+    Steering {
+        forward: -heading.y,
+        right: heading.x,
+        ..NORTH
+    }
+}
+
+/// How far the best of twelve held directions leads in a second at the walk's pace.
+fn way_out_m(from: Vec3, solid: &SolidMesh, people: &[Somebody]) -> f32 {
+    all_round()
+        .map(|heading| {
+            let mut walker = walker_at(from.x, from.z);
+            walk(
+                &mut walker,
+                solid,
+                |_| people.to_vec(),
+                keys_for(heading),
+                20,
+                1.,
+            );
+            walker.feet.distance(from)
+        })
+        .fold(0., f32::max)
+}
+
+// 1. Into somebody.
+
+/// Fails if people do not count, if the body is pushed out of them, or if it creeps at rest.
+#[test]
+fn a_run_straight_into_somebody_stops_at_them_and_stays_still() {
+    let solid = stone([open_ground()]);
+    for rate in RATES {
+        let mut walker = walker_at(0., 0.);
+        let one = || vec![Somebody::at(0., -3.)];
+        let way = walk(&mut walker, &solid, |_| one(), RUN_NORTH, rate, 2.);
+        assert_eq!(led_back(&way, Vec2::NEG_Y), 0., "{rate} pictures a second");
+        let stop = Vec3::new(0., 0., -3. + APART_M);
+        assert!(walker.feet.distance(stop) < NEARLY, "{}", walker.feet);
+        assert!(walker.velocity_m_s.length() < 0.02, "the legs stand");
+        let at_rest = &way[way.len() - usize::from(rate) / 2..];
+        assert!(at_rest.iter().all(|feet| *feet == at_rest[0]), "{rate}");
+    }
+}
+
+/// Fails if the body only stops, if it is turned back and forth, or if a picture leaps.
+#[test]
+fn a_run_past_somebodys_side_slides_round_them() {
+    let solid = stone([open_ground()]);
+    for rate in RATES {
+        for beside in [0.1, 0.3, 0.5] {
+            let mut walker = walker_at(beside, 0.);
+            let one = Somebody::at(0., -3.);
+            let way = walk(
+                &mut walker,
+                &solid,
+                |_| vec![one.clone()],
+                RUN_NORTH,
+                rate,
+                2.5,
+            );
+            let case = format!("{beside} m beside, {rate} pictures a second");
+            assert!(walker.feet.z < -4., "{case}: {}", walker.feet);
+            assert_eq!(led_back(&way, Vec2::NEG_Y), 0., "{case}");
+            assert!(led_back(&way, Vec2::X) < 1e-4, "{case}: to one side only");
+            let run_m = WalkRules::in_metres().run_m_s / f32::from(rate);
+            for pair in way.windows(2) {
+                assert!(pair[0].distance(pair[1]) < run_m + NEARLY, "{case}");
+                assert!(one.away_from(pair[1]) > APART_M - NEARLY, "{case}");
+            }
+        }
+    }
+}
+
+/// Fails if the body gives way to somebody who walks into it, or holds itself to them.
+#[test]
+fn somebody_who_walks_into_a_standing_player_moves_nobody_and_lets_go() {
+    let solid = stone([open_ground()]);
+    let comes = |seconds: f32| vec![Somebody::at(0.05, -1.5 + 1.4 * seconds)];
+    let mut walker = walker_at(0., 0.);
+    let way = walk(&mut walker, &solid, comes, NO_KEY, 20, 1.);
+    assert!(way.iter().all(|feet| *feet == Vec3::ZERO));
+    // They stand 0.1 m from the player's middle now.
+    let stay = |_| comes(1.);
+    let mut deeper = walker;
+    walk(&mut deeper, &solid, stay, NORTH, 20, 0.05);
+    let before = comes(1.)[0].away_from(Vec3::ZERO);
+    assert!(comes(1.)[0].away_from(deeper.feet) >= before - NEARLY);
+    walk(&mut walker, &solid, stay, keys_for(Vec2::Y), 20, 1.);
+    assert!(walker.feet.z > 1.3, "{}", walker.feet);
+}
+
+/// Fails if somebody who comes the other way throws the body back.
+#[test]
+fn somebody_who_comes_the_other_way_never_leads_the_player_back() {
+    let solid = stone([open_ground()]);
+    for rate in RATES {
+        for beside in [0., 0.05, 0.3] {
+            let comes = |seconds: f32| vec![Somebody::at(beside, -4. + 1.4 * seconds)];
+            let way = walk(&mut walker_at(0., 0.), &solid, comes, NORTH, rate, 4.);
+            assert_eq!(led_back(&way, Vec2::NEG_Y), 0., "{beside} at {rate}");
+            let end = way.last().unwrap();
+            assert!(end.z < -3., "{beside} at {rate}: past them, {end}");
+        }
+    }
+}
+
+// 2. Never stuck.
+
+/// Fails if two who hold the body from two sides leave it no way.
+#[test]
+fn between_two_people_there_is_a_way_out_within_a_second() {
+    let solid = stone([open_ground()]);
+    let two = [Somebody::at(-0.3, -2.), Somebody::at(0.3, -2.)];
+    let mut walker = walker_at(0., 0.);
+    let way = walk(&mut walker, &solid, |_| two.to_vec(), RUN_NORTH, 60, 2.);
+    assert_eq!(led_back(&way, Vec2::NEG_Y), 0.);
+    assert!(walker.feet.z > -2., "they stand too close to pass");
+    assert!(way_out_m(walker.feet, &solid, &two) > 0.9);
+    // Both have come to stand in the player.
+    assert!(way_out_m(Vec3::new(0., 0., -2.), &solid, &two) > 0.9);
+}
+
+/// Fails without the rule that people who leave no way out do not count.
+#[test]
+fn inside_a_family_of_three_there_is_a_way_out_within_a_second() {
+    let solid = stone([open_ground()]);
+    for apart in [0.3, 0.55, 0.7] {
+        let family: Vec<Somebody> = [0., 1., 2.]
+            .map(|part| Vec2::from_angle(TAU * part / 3.) * apart)
+            .map(|at| Somebody::at(at.x, at.y))
+            .to_vec();
+        let out_m = way_out_m(Vec3::ZERO, &solid, &family);
+        assert!(out_m > 0.9, "{apart} m from the middle: {out_m}");
+    }
+}
+
+/// Fails if whoever is shut in between people and walls stays there, or leaves through a wall.
+#[test]
+fn in_a_corner_behind_people_there_is_a_way_out_and_it_is_not_the_wall() {
+    let corner = Vec2::splat(-0.35);
+    let solid = stone([
+        open_ground(),
+        wall(corner, Vec2::new(-0.35, 8.), 0., 3.),
+        wall(corner, Vec2::new(8., -0.35), 0., 3.),
+    ]);
+    let ahead = Somebody::at(0.45, 0.45);
+    let two = [Somebody::at(0.6, 0.), Somebody::at(0., 0.6)];
+    for people in [&[ahead][..], &two] {
+        assert!(way_out_m(Vec3::ZERO, &solid, people) > 0.6);
+        for heading in all_round() {
+            let mut walker = walker_at(0., 0.);
+            let keys = keys_for(heading);
+            let way = walk(&mut walker, &solid, |_| people.to_vec(), keys, 20, 1.);
+            for feet in way {
+                assert!(feet.x > -0.055 && feet.z > -0.055, "{heading}: {feet}");
+            }
+        }
+    }
+}
+
+// 3. The stone has the last word.
+
+/// Fails if a way round somebody is taken without asking the stone.
+#[test]
+fn a_wall_behind_or_beside_somebody_holds_as_ever() {
+    // In a passage just wider than the body.
+    let along = |x| wall(Vec2::new(x, -8.), Vec2::new(x, 8.), 0., 3.);
+    let solid = stone([open_ground(), along(-0.4), along(0.4)]);
+    for x in [-0.3, -0.05, 0.3] {
+        for rate in RATES {
+            let one = Somebody::at(x, -2.);
+            let mut walker = walker_at(0., 0.);
+            let way = walk(
+                &mut walker,
+                &solid,
+                |_| vec![one.clone()],
+                RUN_NORTH,
+                rate,
+                2.,
+            );
+            assert_eq!(led_back(&way, Vec2::NEG_Y), 0., "{x} at {rate}");
+            for feet in &way {
+                assert!(feet.x.abs() < 0.1 + NEARLY, "{x} at {rate}: {feet}");
+                assert!(one.away_from(*feet) > APART_M - NEARLY, "{x} at {rate}");
+            }
+        }
+    }
+}
+
+/// Fails if somebody at an edge, or before a block, leads the body off the one or up the other.
+#[test]
+fn round_somebody_at_an_edge_and_a_block_the_feet_stay_on_their_ground() {
+    // The ground ends at x = 0.5, over a drop of 4 m or before a block 1 m high.
+    let [north_edge, south_edge] = [Vec2::new(0.5, -12.), Vec2::new(0.5, 12.)];
+    let ground = floor(0., Vec2::splat(-12.), south_edge);
+    let beside = |y| floor(y, north_edge, Vec2::splat(12.));
+    let drop = stone([ground, beside(-4.)]);
+    let block = stone([ground, beside(1.), wall(north_edge, south_edge, 0., 1.)]);
+    for solid in [&drop, &block] {
+        for x in [-0.3, -0.1, 0.2] {
+            for rate in RATES {
+                let one = |_| vec![Somebody::at(x, -2.)];
+                let way = walk(&mut walker_at(0., 0.), solid, one, RUN_NORTH, rate, 2.);
+                assert_eq!(led_back(&way, Vec2::NEG_Y), 0., "{x} at {rate}");
+                for feet in way {
+                    assert!(feet.y.abs() < 0.01, "{x} at {rate}: {feet}");
+                }
+            }
+        }
+    }
+}
+
+// 4. Rolling and crouching onto somebody, and standing over them.
+
+/// Fails if a roll goes on against somebody, or leaves the body in them.
+#[test]
+fn a_roll_ends_at_somebody_and_the_walker_stands_up_there() {
+    let solid = stone([open_ground()]);
+    let roll = Steering {
+        rolls: Some(RollDirection::Forward),
+        ..NO_KEY
+    };
+    for rate in RATES {
+        let one = |_| vec![Somebody::at(0., -1.5)];
+        let mut walker = walker_at(0., 0.);
+        let way = walk(&mut walker, &solid, one, roll, rate, 1.5);
+        assert_eq!(led_back(&way, Vec2::NEG_Y), 0., "{rate}");
+        assert_eq!(walker.posture, Posture::Standing, "{rate}");
+        assert!((walker.feet.z + 1.5 - APART_M).abs() < NEARLY, "{rate}");
+        assert_eq!(walker.velocity_m_s, Vec2::ZERO, "{rate}");
+    }
+}
+
+/// Fails if a crouched body passes through people, or if they keep it down.
+#[test]
+fn a_crouch_stops_at_somebody_and_stands_up_beside_them() {
+    let solid = stone([open_ground()]);
+    let one = |_| vec![Somebody::at(0., -1.5)];
+    let mut walker = walker_at(0., 0.);
+    let crouch = Steering {
+        crouches: true,
+        ..NORTH
+    };
+    walk(&mut walker, &solid, one, crouch, 20, 2.);
+    assert_eq!(walker.posture, Posture::Crouched);
+    assert!((walker.feet.z + 1.5 - APART_M).abs() < NEARLY);
+    walk(&mut walker, &solid, one, NO_KEY, 20, 0.1);
+    assert_eq!(walker.posture, Posture::Standing);
+}
+
+/// Fails if whoever is on another storey counts, or somebody a step higher or lower does not.
+#[test]
+fn feet_above_a_head_are_inside_nobody_and_another_storey_does_not_count() {
+    let solid = stone([open_ground()]);
+    let grown = Somebody::at(0., -1.5);
+    let child = Somebody::child(0., -1.5);
+    for (somebody, stops) in [
+        (child.clone().on_ground_at(-1.2), false),
+        (child.on_ground_at(-0.3), true),
+        (grown.clone().on_ground_at(-1.8), false),
+        (grown.clone().on_ground_at(-1.7), true),
+        (grown.clone().on_ground_at(0.3), true),
+        (grown.on_ground_at(1.75), false),
+    ] {
+        let mut walker = walker_at(0., 0.);
+        let one = |_| vec![somebody.clone()];
+        walk(&mut walker, &solid, one, NORTH, 20, 2.);
+        let height = somebody.stands.translation.y;
+        assert_eq!(walker.feet.z > -1., stops, "at {height}: {}", walker.feet);
+    }
+}
+
+/// What a landing on somebody ends in. Fails if they throw the body out, or hold it.
+#[test]
+fn whoever_came_down_onto_somebody_stands_there_and_every_way_leads_off() {
+    let solid = stone([open_ground()]);
+    let one = |_| vec![Somebody::at(0., 0.)];
+    let way = walk(&mut walker_at(0., 0.), &solid, one, NO_KEY, 20, 1.);
+    assert!(way.iter().all(|feet| *feet == Vec3::ZERO));
+    for heading in all_round() {
+        let mut walker = walker_at(0., 0.);
+        walk(&mut walker, &solid, one, keys_for(heading), 20, 1.);
+        assert!(walker.feet.length() > 1.3, "{heading}: {}", walker.feet);
+    }
+}
+
+// 5. A child and a dog.
+
+/// How far south of somebody at z = -3 a walk straight north stops.
+fn stops_before_m(somebody: &Somebody) -> f32 {
+    let solid = stone([open_ground()]);
+    let mut walker = walker_at(0., 0.);
+    walk(
+        &mut walker,
+        &solid,
+        |_| vec![somebody.clone()],
+        NORTH,
+        20,
+        3.,
+    );
+    walker.feet.z + 3.
+}
+
+/// Fails if a child or a dog is passed through, or if a dog is as short as it is wide.
+#[test]
+fn a_child_and_a_dog_stop_the_body_at_their_own_size() {
+    let dog = Somebody::dog(0., -3.);
+    let across = dog.clone().turned(FRAC_PI_2);
+    for (somebody, stops_m) in [
+        (Somebody::child(0., -3.), 0.3 + 0.21),
+        (dog, 0.3 + 0.28 * 1.9),
+        (across.clone(), 0.3 + 0.28),
+    ] {
+        let before_m = stops_before_m(&somebody);
+        assert!((before_m - stops_m).abs() < NEARLY, "{before_m}, {stops_m}");
+    }
+    // Past the end of a dog that stands across the way: clear of its middle, not of its head.
+    let solid = stone([open_ground()]);
+    let mut walker = walker_at(0.7, 0.);
+    walk(&mut walker, &solid, |_| vec![across.clone()], NORTH, 60, 4.);
+    assert!(
+        walker.feet.z < -4. && walker.feet.x > 0.8,
+        "{}",
+        walker.feet
+    );
+}
+
+/// Fails if a new dog is longer or shorter than the posts that stand for it.
+#[test]
+fn a_dogs_posts_are_as_long_as_its_model() {
+    let dogs = ResidentRules::as_written()
+        .figures
+        .into_iter()
+        .filter(|figure| figure.kind == Kind::Dog);
+    for figure in dogs {
+        let mut dog = Somebody::dog(0., -3.);
+        dog.who.reach_m = figure.reach_m;
+        let half_long_m = stops_before_m(&dog) - 0.3;
+        let model_m = half_length_m(&figure.file);
+        assert!(
+            (half_long_m - model_m).abs() < 0.05,
+            "{}: {half_long_m} for {model_m}",
+            figure.file
+        );
+    }
+}
+
+/// How far the model reaches along its way from its middle.
+fn half_length_m(file: &str) -> f32 {
+    let path = format!(
+        "{}/../../assets/models/residents/{file}.glb",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let glb = std::fs::read(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
+    let length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let model: Value = serde_json::from_slice(&glb[20..20 + length]).unwrap();
+    let ends = ["min", "max"].map(|end| {
+        model["meshes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|mesh| mesh["primitives"].as_array().unwrap())
+            .map(|part| part["attributes"]["POSITION"].as_u64().unwrap())
+            .map(|index| &model["accessors"][usize::try_from(index).unwrap()][end][2])
+            .map(|z| z.as_f64().unwrap() as f32)
+            .fold(0., |most: f32, z| most.max(z.abs()))
+    });
+    ends[0].max(ends[1])
+}
+
+// 6. Who sits.
+
+/// Fails if whoever sits counts only where they stood before the bench.
+#[test]
+fn somebody_who_sits_is_met_on_the_seat_and_before_it() {
+    let sitter = Somebody::at(0., -3.);
+    let from_behind_m = stops_before_m(&sitter.clone().sits());
+    assert!((from_behind_m - APART_M - 0.3).abs() < NEARLY);
+    let from_ahead_m = stops_before_m(&sitter.clone().turned(PI).sits());
+    assert!((from_ahead_m - APART_M).abs() < NEARLY);
+    assert!((stops_before_m(&sitter) - APART_M).abs() < NEARLY, "stands");
+}
+
+// All of it.
+
+/// Fails if people far away change the walk by a single bit.
+#[test]
+fn with_nobody_near_a_step_is_the_stones_to_the_bit() {
+    let solid = stone([
+        open_ground(),
+        wall(Vec2::new(-5., -0.5), Vec2::new(5., -0.5), 0., 3.),
+        floor(0.2, Vec2::new(0.4, -0.5), Vec2::new(5., 5.)),
+    ]);
+    let far = posts_of(&[Somebody::at(3., 0.), Somebody::dog(-3., 1.)]);
+    let among = AmongPeople::of(far, &solid);
+    let rules = WalkRules::in_metres();
+    let (body, limits) = (rules.body(), rules.limits());
+    for heading in all_round() {
+        for length in [0.01, 0.07, 0.225, 1.1] {
+            let [with, without] = [
+                Footing::step(&among, Vec3::ZERO, heading * length, body, limits),
+                Footing::step(&solid, Vec3::ZERO, heading * length, body, limits),
+            ];
+            let bits = |feet: Vec3| feet.to_array().map(f32::to_bits);
+            assert_eq!(bits(with.feet), bits(without.feet), "{heading} {length}");
+            assert_eq!(with.blocked, without.blocked);
+            assert_eq!(with.ground_normal, without.ground_normal);
+        }
+    }
+}
+
+/// From 0 to 1, spread evenly and always the same.
+fn drawn(number: u16) -> f32 {
+    (f32::from(number) * 0.618_034).fract()
+}
+
+/// Fails if any of 24 made-up crowds between two walls holds the body, shakes it or leads it
+/// through a wall.
+#[test]
+fn in_made_up_crowds_between_walls_nobody_is_stuck_or_led_back_or_through_a_wall() {
+    for scene in 0..24_u16 {
+        let draw = |nth: u16| drawn(1 + scene * 17 + nth);
+        let people: Vec<Somebody> = (0..1 + scene % 5)
+            .map(|one| {
+                let [x, z] = [2 * one, 2 * one + 1].map(|nth| draw(nth) * 2.4 - 1.2);
+                Somebody::at(x, z)
+            })
+            .collect();
+        let walls = [11, 13].map(|nth| {
+            let inwards = Vec2::from_angle(draw(nth) * TAU);
+            (inwards, 0.32 + 0.5 * draw(nth + 1))
+        });
+        let faces = walls.map(|(inwards, away)| {
+            let [middle, side] = [-inwards * away, inwards.perp() * 12.];
+            wall(middle - side, middle + side, 0., 3.)
+        });
+        let solid = stone([open_ground(), faces[0], faces[1]]);
+        let mut farthest = 0_f32;
+        for heading in all_round() {
+            let mut walker = walker_at(0., 0.);
+            let keys = keys_for(heading);
+            let way = walk(&mut walker, &solid, |_| people.clone(), keys, 20, 1.);
+            assert!(led_back(&way, heading) < 1e-5, "scene {scene}, {heading}");
+            for (inwards, away) in walls {
+                let room = |feet: &Vec3| feet.xz().dot(inwards) + away;
+                assert!(way.iter().all(|feet| room(feet) > 0.3 - NEARLY), "{scene}");
+            }
+            farthest = farthest.max(walker.feet.length());
+        }
+        assert!(farthest > 0.6, "scene {scene}: {farthest} m in a second");
+    }
+}
+
+/// Somebody in the city's units, 6 units north of where the walk starts.
+fn stand_in_the_way(app: &mut App, visibility: Visibility) {
+    let residents = ResidentRules::as_written().in_city(CityScale::shipped());
+    let who = Resident {
+        reach_m: residents.metres(0.35),
+        ..crew_member(WalkerId(0), &residents)
+    };
+    let state: LifeState = crew_state(false, 0., 1., 1.);
+    let stands = Transform::from_translation(feet(app) - Vec3::Z * 6.);
+    app.world_mut().spawn((who, state, stands, visibility));
+}
+
+/// Fails if the walk does not ask for the people who are drawn, or asks for hidden ones.
+#[test]
+fn in_the_game_the_walk_stops_at_somebody_shown_and_not_at_somebody_hidden() {
+    for (visibility, covers) in [
+        (Visibility::Inherited, 6. - 3. * APART_M),
+        (Visibility::Hidden, 8.4),
+    ] {
+        let scratch = Scratch::new("foot-somebody");
+        let (mut app, _) = trial(&scratch);
+        begin(&mut app);
+        stand_in_the_way(&mut app, visibility);
+        let from = feet(&app);
+        key(&mut app, KeyCode::KeyW, Pressed);
+        updates(&mut app, 40);
+        let covered = from.z - feet(&app).z;
+        assert!((covered - covers).abs() < 0.02, "{visibility:?}: {covered}");
+    }
+}
