@@ -684,6 +684,22 @@ class ShadowLengthTests(unittest.TestCase):
 
 
 class CloseTierTests(unittest.TestCase):
+    def test_only_a_marked_close_soil_or_moss_sheet_can_omit_wind_weights(self):
+        primitive = {"attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2}}
+        for tier, name, marked, allowed in (
+            ("close", "bed-earth-p0p0", True, True),
+            ("close", "bed-moss-p0p0", True, True),
+            ("close", "bed-moss-p0p0", False, False),
+            ("detail", "bed-earth-p0p0", True, False),
+            ("close", "cypress", True, False),
+        ):
+            file = f"species/{tier}/{name}.glb"
+            primitive["extras"] = {"stationaryBed": marked}
+            self.release.write(file, pack({"meshes": [{"primitives": [primitive]}], "materials": [{}]}))
+            problems = []
+            check_garden_layout.check_glb(self.release.folder, file, {}, problems)
+            self.assertEqual(problems, [] if allowed else [f"{file}: lacks TEXCOORD_1"])
+
     def setUp(self):
         self.scratch = tempfile.TemporaryDirectory()
         self.release = Release(Path(self.scratch.name))

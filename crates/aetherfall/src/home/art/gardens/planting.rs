@@ -30,9 +30,10 @@ use bevy::{
         visibility::{NoAutoAabb, VisibilityRange},
     },
     ecs::bundle::NoBundleEffect,
-    gltf::GltfAssetLabel,
+    gltf::{GltfAssetLabel, GltfLoaderSettings},
     light::TransmittedShadowReceiver,
     math::{FloatOrd, Vec3A},
+    mesh::{AttributeQuantization, MeshAttributeCompressionFlags, MeshCompressionArgs},
     platform::collections::HashMap,
     prelude::*,
 };
@@ -152,6 +153,10 @@ impl<'a> Ranging<'a> {
 /// is as high as they are, and no plant stands up in it.
 pub(in crate::home) fn is_soil_sheet(species: &str) -> bool {
     species.starts_with(SOIL_SHEET)
+}
+
+fn is_close_bed(tier: Tier, species: &str) -> bool {
+    tier == Tier::Close && (species.starts_with("bed-earth-") || species.starts_with("bed-moss-"))
 }
 
 /// What a planted mesh's range is made from, besides its root's choice and the picture's lines.
@@ -452,7 +457,13 @@ impl MeshRequests<'_> {
         let Some(bounds) = self.release.bounds_of(name, tier) else {
             return;
         };
-        let wind = WindUniform::of_species(bounds, self.choice.breeze()).with_crown_of(name);
+        let mut wind = WindUniform::of_species(bounds, self.choice.breeze()).with_crown_of(name);
+        // A compact bed can omit its all-zero TEXCOORD_1. Without weights
+        // the shader defaults to full bend, including for recorded sunlight.
+        if is_close_bed(tier, name) {
+            wind.breeze = 0.0;
+            wind.contact_gain = 0.0;
+        }
         let meshes = self
             .species
             .0
@@ -480,6 +491,22 @@ fn species_material(species: &str, wind: WindUniform, clock: Handle<Image>) -> G
     }
 }
 
+/// Only the close bed sheets. Keep positions and tiled UVs exact: two layers can be
+/// millimetres apart, and a single sheet spans many repeats. The stones' colours
+/// exceed 1, so ordinary normalized colour packing would clip their highlights.
+pub(super) fn bed_compression(tier: Tier, species: &str) -> Option<MeshCompressionArgs> {
+    is_close_bed(tier, species).then(|| MeshCompressionArgs {
+        compress_indices: true,
+        compress_attributes: MeshAttributeCompressionFlags::COMPRESS_NORMAL
+            | MeshAttributeCompressionFlags::COMPRESS_TANGENT,
+        quantize_attributes: (&[
+            (Mesh::ATTRIBUTE_COLOR.id, AttributeQuantization::Float16),
+            (Mesh::ATTRIBUTE_UV_1.id, AttributeQuantization::Float16),
+        ])
+            .into(),
+    })
+}
+
 fn species_meshes(
     tier: Tier,
     species: &str,
@@ -489,15 +516,27 @@ fn species_meshes(
     materials: &mut Assets<GardenMaterial>,
 ) -> SpeciesMeshes {
     let file = species_asset(tier, species);
+    // Either label can start the GLB load. Pack before Bevy publishes the mesh
+    // so there is no full-size render asset, even during the swap.
+    let request = || {
+        let builder = server.load_builder();
+        if let Some(args) = bed_compression(tier, species) {
+            builder.with_settings(move |settings: &mut GltfLoaderSettings| {
+                settings.mesh_compression = Some(args.clone());
+            })
+        } else {
+            builder
+        }
+    };
     SpeciesMeshes {
-        mesh: server.load(
+        mesh: request().load(
             GltfAssetLabel::Primitive {
                 mesh: 0,
                 primitive: 0,
             }
             .from_asset(file.clone()),
         ),
-        surface: server.load(file.with_label(surface_label())),
+        surface: request().load(file.with_label(surface_label())),
         material: materials.add(species_material(species, wind, clock)),
         leaf_light: 0.0,
         full_glow: LinearRgba::BLACK,

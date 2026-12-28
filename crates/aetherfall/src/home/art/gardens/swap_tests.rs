@@ -984,6 +984,67 @@ fn a_sample_needs_only_three_corners_of_a_large_mesh() {
 }
 
 #[test]
+fn only_close_sheets_pack_and_warm_the_same_layout() {
+    let name = "bed-earth-p0p0";
+    for tier in [Tier::Middle, Tier::Detail, Tier::Distance] {
+        assert!(planting::bed_compression(tier, name).is_none());
+    }
+    assert!(planting::bed_compression(Tier::Close, "cypress").is_none());
+    assert!(planting::bed_compression(Tier::Close, "bed-other").is_none());
+    for (sheet, coloured, weighted, stride) in [
+        (name, true, true, 40),
+        (name, true, false, 36),
+        ("bed-moss-p0p0", false, false, 28),
+    ] {
+        let mut mesh = many_corners();
+        let count = mesh.count_vertices();
+        if coloured {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1., 2., 4., 1.]; count]);
+        } else {
+            mesh.remove_attribute(Mesh::ATTRIBUTE_COLOR);
+        }
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[-9.25, 11.5]; count]);
+        if weighted {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0., 0.]; count]);
+        } else {
+            mesh.remove_attribute(Mesh::ATTRIBUTE_UV_1);
+        }
+        mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, vec![[1., 0., 0., -1.]; count]);
+        let before = mesh.clone();
+        let packing = planting::bed_compression(Tier::Close, sheet).expect("a close bed");
+        mesh.compress_mesh(&packing).expect("supported formats");
+        assert_eq!(mesh.get_vertex_size(), stride);
+        for attr in [Mesh::ATTRIBUTE_POSITION, Mesh::ATTRIBUTE_UV_0] {
+            assert_eq!(mesh.attribute(attr), before.attribute(attr));
+        }
+        assert!(matches!(mesh.indices(), Some(Indices::U16(_))));
+        assert!(
+            mesh.indices()
+                .expect("packed indices")
+                .iter()
+                .eq(before.indices().expect("source indices").iter())
+        );
+        if weighted {
+            assert!(matches!(mesh.attribute(Mesh::ATTRIBUTE_UV_1),
+                Some(VertexAttributeValues::Float16x2(weights)) if weights[0].map(|v| v.to_f32()) == [0., 0.]));
+        }
+        assert!(matches!(mesh.attribute(Mesh::ATTRIBUTE_TANGENT),
+            Some(VertexAttributeValues::Snorm16x2(tangents)) if tangents[0][1] < 0));
+        if coloured {
+            assert!(matches!(mesh.attribute(Mesh::ATTRIBUTE_COLOR),
+                Some(VertexAttributeValues::Float16x4(colours)) if colours[0][2].to_f32() == 4.));
+        }
+        let sample = three_corners(&mesh).expect("no whole-sheet warm-up");
+        assert_eq!(sample.count_vertices(), 3);
+        let mut layouts = MeshVertexBufferLayouts::default();
+        assert_eq!(
+            drawn_like(&sample, &mut layouts),
+            drawn_like(&mesh, &mut layouts)
+        );
+    }
+}
+
+#[test]
 fn a_corner_format_no_plant_has_is_not_guessed() {
     let corners = many_corners().count_vertices();
     let packed = many_corners().with_inserted_attribute(
@@ -2239,6 +2300,63 @@ fn stored(app: &App, mesh: AssetId<Mesh>, map: AssetId<Image>) -> (bool, bool) {
         world.resource::<Assets<Mesh>>().contains(mesh),
         world.resource::<Assets<Image>>().contains(map),
     )
+}
+
+#[test]
+fn a_close_bed_arrives_packed_and_still_and_leaves_with_ultra() {
+    let scratch = Scratch::new("gardens-packed-bed");
+    let folder = release_with_close_models(&scratch);
+    let name = "bed-moss-p0p0";
+    let layout = fixtures::close_layout()
+        .to_string()
+        .replace(fixtures::CLOSE_SPECIES, name);
+    fixtures::write(&folder, "garden-layout.json", layout.as_bytes());
+    for tier in Tier::ALL {
+        std::fs::rename(
+            folder.join(layout::species_file(tier, fixtures::CLOSE_SPECIES)),
+            folder.join(layout::species_file(tier, name)),
+        )
+        .expect("a bed in place of the fixture tree");
+    }
+    fixtures::seal(&folder);
+    let (mut app, reader) = city_with_gardens(&folder, Source::default());
+    fit(&mut app);
+    assert_eq!(
+        reader.times_read(&layout::species_file(Tier::Close, name)),
+        0
+    );
+    fit_anew(&mut app, GardenChoice::Ultra);
+    let world = app.world();
+    let species = world.resource::<GardenSpecies>();
+    let close = &species.0[&(Tier::Close, name.to_owned())];
+    let id = close.mesh.id();
+    let meshes = world.resource::<Assets<Mesh>>();
+    // The test GLB has no wind stream. Bevy generates its normals.
+    let mesh = meshes.get(id).expect("the packed close mesh");
+    assert!(matches!(
+        mesh.attribute(Mesh::ATTRIBUTE_NORMAL),
+        Some(VertexAttributeValues::Snorm16x2(_))
+    ));
+    assert_eq!(mesh.get_vertex_size(), 12 + 4 + 8);
+    let detail = &species.0[&(Tier::Detail, name.to_owned())];
+    assert_eq!(
+        meshes
+            .get(&detail.mesh)
+            .expect("the detail mesh")
+            .get_vertex_size(),
+        12 + 12 + 8
+    );
+    let wind = world
+        .resource::<Assets<GardenMaterial>>()
+        .get(&close.material)
+        .expect("the close bed material")
+        .extension
+        .wind;
+    assert_eq!((wind.breeze, wind.contact_gain), (0., 0.));
+    fit_anew(&mut app, GardenChoice::High);
+    run_until(&mut app, "close bed released", |app| {
+        !app.world().resource::<Assets<Mesh>>().contains(id)
+    });
 }
 
 #[test]

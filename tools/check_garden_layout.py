@@ -113,7 +113,9 @@ own: it is placed as the detail mesh is.
 `species/<tier>/<species>.glb`
     One file per species and tier: one mesh with one primitive and one material, and the
     attributes POSITION, NORMAL, TEXCOORD_0 and TEXCOORD_1 (the wind weights: x the bend share,
-    y the leaf flutter, as the study's garden-motion.wgsl reads them). No other GLB may stand in
+    y the leaf flutter, as the study's garden-motion.wgsl reads them). Only close bed-earth-*
+    and bed-moss-* sheets marked with extras.stationaryBed = true on their primitive may omit
+    TEXCOORD_1. The game holds them still even without weights. No other GLB may stand in
     `species/`.
     The bounds tell the game which way the wind bends a species: one with more than a fifth of its
     height below its origin hangs from there, and is built with the rock behind it, at -Z. No mesh
@@ -706,7 +708,11 @@ def check_glb(folder: Path, name: str, sums: dict[str, str], problems: list[str]
         problems.append(f"{name}: needs exactly one mesh, one primitive and one material")
         return
     attributes = primitives[0].get("attributes")
+    extras = primitives[0].get("extras")
+    stationary = (name.startswith(("species/close/bed-earth-", "species/close/bed-moss-"))
+                  and isinstance(extras, dict) and extras.get("stationaryBed") is True)
     missing = [key for key in GLB_ATTRIBUTES
+               if not (stationary and key == "TEXCOORD_1")
                if not isinstance(attributes, dict) or key not in attributes]
     if missing:
         problems.append(f"{name}: lacks {', '.join(missing)}")
