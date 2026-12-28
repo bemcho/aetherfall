@@ -325,7 +325,7 @@ fn no_walk_begins_in_the_hall_that_the_picture_shows_shut() {
     table.street_grid = None;
     let start_under = |south| {
         let pointer = Ray3d::new(Vec3::new(16., 5., south), Dir3::NEG_Y);
-        stone.paving(pointer, WalkRules::trial(), &table)
+        stone.paving(pointer, WalkRules::trial(), &table, None)
     };
 
     assert_eq!(start_under(10.), None);
