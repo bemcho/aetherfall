@@ -52,8 +52,7 @@ pub(super) struct Jump {
     /// The level velocity as the keys want it to go on, whatever a wall takes of it meanwhile: over
     /// the top of the wall it is there again.
     level_m_s: Vec2,
-    /// What the rim of a drop or a slope gave to it, level. No key holds against that, or the round foot
-    /// would stay on the rim.
+    /// Outward speed from rolling off a lip. Steering along the edge must not cancel it.
     pushed_m_s: Vec2,
     /// Steering takes nobody beyond this.
     fastest_m_s: f32,
@@ -126,7 +125,13 @@ impl Jump {
             rules.limits(),
         )?;
         self.rises_m_s = rules.scale.real(flown.velocity.y);
-        self.pushed_m_s += push(level, flown.velocity.xz()) * rules.scale.real(1.);
+        // A leaning wall can also turn a fall into sideways speed. Let the sweep resolve that
+        // contact, then steer afresh instead of carrying the deflection past the wall or roof.
+        if flown.met_wall || flown.met_roof {
+            self.pushed_m_s = Vec2::ZERO;
+        } else {
+            self.pushed_m_s += push(level, flown.velocity.xz()) * rules.scale.real(1.);
+        }
         self.flown_s += seconds - flown.seconds_left;
         let fallen_m = rules.scale.real(self.from.y - flown.feet.y);
         let can_go_on = match flown.support {
