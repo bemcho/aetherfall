@@ -2368,6 +2368,25 @@ mod tests {
     }
 
     #[test]
+    fn changing_plant_budgets_waits_for_the_new_layout_before_reading_the_city() {
+        use crate::home::art::city::stand_in::hold_first_picture;
+
+        let mut gardens = Gardens::planted();
+        gardens.show();
+        gardens.assert_reads(REPLACED, 1);
+        gardens.app.world_mut().resource_mut::<CoverMap>().standing = small_island().standing;
+        // Switching between Auto and Ultra briefly shows the original modules
+        // before any replacement exists. The last fitted map can still hold the eye.
+        hold_first_picture(&mut gardens.app, true);
+        gardens.uproot();
+        assert_eq!(gardens.reading(), None, "read the temporary city");
+        assert_eq!(gardens.reading(), None);
+        // Off or a refusal ends the hold and now the originals really are needed.
+        hold_first_picture(&mut gardens.app, false);
+        gardens.assert_reads(ORIGINALS, 0);
+    }
+
+    #[test]
     fn while_the_gardens_fit_the_last_map_holds_and_it_stays_until_the_next_one_stands() {
         let mut gardens = Gardens::planted();
         let last = CoverMap::of_boxes(&[([0.0, 0.0, 0.0], [4.0, 8.0, 4.0])]).standing;
