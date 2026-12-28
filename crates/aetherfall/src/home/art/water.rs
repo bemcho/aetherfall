@@ -288,7 +288,7 @@ pub(super) enum FlowProgress {
     /// The scene cannot load, for this reason.
     Failed(String),
     /// Bevy queues a pipeline of the flow shader again each frame, for this reason: an import or
-    /// the shader itself has not arrived yet. The city times it out (`FLOW_SHADER_RETRY_LIMIT_S`).
+    /// the shader itself has not arrived yet. This is still a pending load.
     ShaderRetrying(String),
     /// A pipeline of the flow shader cannot be built, for this reason.
     ShaderFailed(String),

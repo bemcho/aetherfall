@@ -398,7 +398,7 @@ pub(super) fn city_with_gardens_in(
     .insert_state(AppState::Home)
     .insert_resource(GardenFolder(Ok(folder.to_owned())));
     add_wind_clock(&mut app);
-    add_planting(&mut app);
+    add_planting(&mut app, false);
     // Files load on other threads in real time, so the close meshes get all the game time that
     // passes meanwhile; the tests of the limit set it.
     app.insert_resource(CloseWaitLimit(f32::INFINITY));
