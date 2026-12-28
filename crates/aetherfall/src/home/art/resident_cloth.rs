@@ -231,7 +231,7 @@ mod tests {
     }
 
     #[test]
-    fn every_person_has_a_mask_that_loads_as_data_in_ten_sizes() {
+    fn every_person_has_a_mask_that_loads_as_data_down_to_128_px() {
         let mut app = App::new();
         app.add_plugins((
             MinimalPlugins,
@@ -260,7 +260,7 @@ mod tests {
             let image = app.world().resource::<Assets<Image>>().get(&mask).unwrap();
             let descriptor = &image.texture_descriptor;
             assert_eq!(descriptor.format, TextureFormat::Bc7RgbaUnorm, "{file}");
-            assert_eq!(descriptor.mip_level_count, 10, "{file}");
+            assert_eq!(descriptor.mip_level_count, 3, "{file}");
             assert_eq!(image.size(), UVec2::splat(512), "{file}");
         }
     }

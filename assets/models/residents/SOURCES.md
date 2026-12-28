@@ -57,7 +57,8 @@ made by the Aetherfall art team (3d_assets, pack `clothes-colours`, 28/12/2026) 
 the unchanged UVs of the models above. Red, green, blue and alpha select the coat,
 the lower garment, the boots and the trim; skin and hair are in none of them, and
 the four never add up to more than one. Each is 512 px, BC7 UNORM (linear data, not
-sRGB) with ten sizes. `f02`, `f04`, `m01`, `m02`, `m03` and `m04` are from the
+sRGB) with three sizes, 512 to 128 px as the models' maps: in smaller ones the parts
+of the UV layout run into each other. `f02`, `f04`, `m01`, `m02`, `m03` and `m04` are from the
 pack's `v4`; the other seven are from its `v3`. The colours that go with them stand
 in [`data/home/clothes.ron`](../../../data/home/clothes.ron). The
 [Aetherfall asset licence](../../../LICENSE-ASSETS.md) covers the masks too.
