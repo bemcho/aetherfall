@@ -413,8 +413,8 @@ fn add_planting(app: &mut App, playtest: bool) {
         .add_systems(
             Update,
             (
-                swap::uproot_the_gardens.run_if(not(gardens_standing)),
-                drop_the_files.run_if(not(gardens_standing)),
+                swap::uproot_the_gardens.run_if(clear_previous_planting),
+                drop_the_files.run_if(clear_previous_planting),
                 restart_the_close_try.run_if(not(ultra_chosen)),
                 drop_the_close_files.run_if(not(ultra_chosen)),
             )
@@ -597,13 +597,15 @@ fn ultra_chosen(row: Res<GardenRow>) -> bool {
     row.0 == GardenChoice::Ultra
 }
 
-/// A pending first request also signals that any previous planting must go.
+/// Keep the loading cover from opening on the original city even before
+/// the first Home update can ask for the release.
 fn gardens_standing(row: Res<GardenRow>, state: Res<GardenState>) -> bool {
-    row.0 != GardenChoice::Off
-        && matches!(
-            state.release,
-            ReleaseCheck::Checking(_) | ReleaseCheck::Ready(_)
-        )
+    row.0 != GardenChoice::Off && !matches!(state.release, ReleaseCheck::Refused(_))
+}
+
+/// A new layout invalidates the previous bed even if both use the same quality.
+fn clear_previous_planting(row: Res<GardenRow>, state: Res<GardenState>) -> bool {
+    matches!(state.release, ReleaseCheck::NotAsked) || !gardens_standing(row, state)
 }
 
 /// Read the same files and shader samples that the first picture is waiting for.

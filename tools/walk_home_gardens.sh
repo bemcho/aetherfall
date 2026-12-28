@@ -1085,6 +1085,9 @@ def check_auto_switch():
     log = log_of(run)
     if "profile=Minimum " not in log or "gardens unavailable" in log:
         fail("the automatic 4 GB planting was unavailable")
+    first_map = log.find("Home camera map: reading ")
+    if first_map < 0 or first_map < log.find("Home gardens: fitted plants="):
+        fail("camera map missing or started before the gardens were fitted")
     require_close_meshes_drawn(run, projection.SIZE[1])
     count = check_auto_gardens(run, "Minimum", log, visits=2)
     fits = re.findall(r"Home gardens: fitted plants=.*? mesh_bytes=", log)
