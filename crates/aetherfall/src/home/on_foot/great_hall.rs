@@ -366,7 +366,12 @@ pub(super) fn add(app: &mut App) {
                 )
                     .in_set(OnFootSystems::Pose),
                 // Not in the walk's sets, which close when Home is left in the middle of a walk.
-                take_down.run_if(resource_removed::<OnFoot>),
+                // After them all the same: asked before `Read` has had its sync point, the condition
+                // would still see a walk that ends in this frame, and its lights would stay for one
+                // picture over the city's view.
+                take_down
+                    .run_if(resource_removed::<OnFoot>)
+                    .after(OnFootSystems::Pose),
             ),
         );
     recorded_light::add(app);
