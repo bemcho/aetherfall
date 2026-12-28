@@ -291,8 +291,10 @@ pub(super) struct GardenRelease {
     stray_close: Vec<String>,
     /// The species whose close mesh is given up, each with why.
     lost_close: BTreeMap<String, GardenError>,
-    /// The species whose late close file has been given its second try.
-    retried_close: BTreeSet<String>,
+    /// The species whose close mesh is late: not drawn from until all that is late has settled.
+    late_close: BTreeSet<String>,
+    /// The species whose middle form is late, likewise.
+    late_middle: BTreeSet<String>,
     /// The middle forms that can be used, by species.
     middle: BTreeMap<String, MiddleForm>,
     /// The species whose middle form's files did not pass the check, each with why.
@@ -308,16 +310,21 @@ impl GardenRelease {
     /// Whether `species` has a close mesh that can be used: the one answer to which species Ultra
     /// draws from a close mesh.
     pub(super) fn has_usable_close(&self, species: &str) -> bool {
-        self.close_pins.contains_key(species) && !self.lost_close.contains_key(species)
+        self.close_pins.contains_key(species)
+            && !self.lost_close.contains_key(species)
+            && !self.late_close.contains(species)
     }
 
     /// The metres to which the middle form of `species` shows, if it has one that can be used.
     pub(super) fn middle_until_m(&self, species: &str) -> Option<f32> {
-        self.middle.get(species).map(|form| form.until_m)
+        self.middle
+            .get(species)
+            .filter(|_| !self.late_middle.contains(species))
+            .map(|form| form.until_m)
     }
 
     /// The bounds of the mesh of `species` in `tier`, if it has one there; of a middle form only
-    /// while it can be used.
+    /// while it is not given up, late or not.
     pub(super) fn bounds_of(&self, species: &str, tier: Tier) -> Option<&SpeciesBounds> {
         match tier {
             Tier::Middle => self.middle.get(species).map(|form| &form.bounds),
@@ -328,6 +335,7 @@ impl GardenRelease {
     /// Gives up the middle form of `species`: it is drawn as without one.
     pub(super) fn lose_middle(&mut self, species: &str) {
         self.middle.remove(species);
+        self.late_middle.remove(species);
     }
 
     /// The species whose middle form's files did not pass the check, each with why.
@@ -351,9 +359,11 @@ impl GardenRelease {
     }
 
     /// Gives up the close mesh of `species` for what is wrong with its file. The first reason
-    /// stays.
+    /// stays. Its middle form is no longer awaited either.
     pub(super) fn lose_close(&mut self, species: &str, why: GardenError) {
         self.lost_close.entry(species.to_owned()).or_insert(why);
+        self.late_close.remove(species);
+        self.late_middle.remove(species);
     }
 
     /// The species whose close mesh is given up, each with why.
@@ -361,13 +371,33 @@ impl GardenRelease {
         &self.lost_close
     }
 
-    /// Takes back each close mesh that was given up only because its file was late, once a
-    /// species.
-    pub(super) fn retry_late_close(&mut self) {
-        let retried = &mut self.retried_close;
-        self.lost_close.retain(|species, why| {
-            !matches!(why, GardenError::NotInTime { .. }) || !retried.insert(species.clone())
-        });
+    /// Notes that the gardens are planted without the close mesh or the middle form of `species`,
+    /// which is late.
+    pub(super) fn note_late(&mut self, tier: Tier, species: &str) {
+        let late = match tier {
+            Tier::Close => &mut self.late_close,
+            Tier::Middle => &mut self.late_middle,
+            Tier::Detail | Tier::Distance => return,
+        };
+        late.insert(species.to_owned());
+    }
+
+    pub(super) fn late_close(&self) -> &BTreeSet<String> {
+        &self.late_close
+    }
+
+    pub(super) fn late_middle(&self) -> &BTreeSet<String> {
+        &self.late_middle
+    }
+
+    pub(super) fn has_late(&self) -> bool {
+        !(self.late_close.is_empty() && self.late_middle.is_empty())
+    }
+
+    /// Nothing is late any more: all of it has settled, or is to be waited for anew.
+    pub(super) fn end_lateness(&mut self) {
+        self.late_close.clear();
+        self.late_middle.clear();
     }
 
     /// How far the shadow of `plant` goes, and the direction to the sun for which that holds.
@@ -464,11 +494,6 @@ pub(super) enum GardenError {
         module: String,
         cover: String,
     },
-    /// The file of a close mesh or a middle form, or the folder of the close meshes' maps, that
-    /// kept the gardens waiting for too long.
-    NotInTime {
-        file: String,
-    },
     /// The plants' shader is there and a pipeline of it cannot be built.
     BrokenShader {
         reason: String,
@@ -489,7 +514,6 @@ impl GardenError {
             | Self::Plan(_)
             | Self::DoesNotLoad { .. }
             | Self::LostCover { .. }
-            | Self::NotInTime { .. }
             | Self::BrokenShader { .. } => Refusal::Invalid,
         }
     }
@@ -538,9 +562,6 @@ impl fmt::Display for GardenError {
                 formatter,
                 "the replacement of {module} does not show its cover {cover:?}"
             ),
-            Self::NotInTime { file } => {
-                write!(formatter, "the gardens file {file} did not load in time")
-            }
             Self::BrokenShader { reason } => {
                 write!(formatter, "the plants' shader cannot be built: {reason}")
             }
@@ -595,7 +616,8 @@ pub(super) fn read_release(folder: &Path) -> Result<GardenRelease, GardenError> 
         close_map_pins,
         stray_close,
         lost_close,
-        retried_close: BTreeSet::new(),
+        late_close: BTreeSet::new(),
+        late_middle: BTreeSet::new(),
         middle,
         faulty_middle,
     })
@@ -2196,29 +2218,51 @@ mod tests {
     }
 
     #[test]
-    fn a_late_close_file_is_given_one_more_try_and_no_other_fault_is() {
-        let (_scratch, folder) = two_close_release_in("gardens-layout-retry");
+    fn a_late_close_mesh_is_not_used_and_not_lost_until_the_lateness_ends() {
+        let (_scratch, folder) = two_close_release_in("gardens-layout-late");
         let mut release = read_release(&folder).expect("the fixture release");
-        let late = || GardenError::NotInTime {
-            file: species_file(Tier::Close, CLOSE_SPECIES),
-        };
-        release.lose_close(CLOSE_SPECIES, late());
-        release.lose_close(
-            OTHER_SPECIES,
-            GardenError::PinMismatch {
-                file: species_file(Tier::Close, OTHER_SPECIES),
-            },
-        );
 
-        release.retry_late_close();
+        release.note_late(Tier::Close, CLOSE_SPECIES);
+
+        assert!(!release.has_usable_close(CLOSE_SPECIES));
+        assert!(release.has_usable_close(OTHER_SPECIES));
+        assert!(release.has_late());
+        assert!(release.lost_close().is_empty());
+
+        release.end_lateness();
 
         assert!(release.has_usable_close(CLOSE_SPECIES));
-        assert!(!release.has_usable_close(OTHER_SPECIES));
+        assert!(!release.has_late());
+    }
 
-        release.lose_close(CLOSE_SPECIES, late());
-        release.retry_late_close();
+    #[test]
+    fn a_late_close_mesh_that_is_lost_is_late_no_more() {
+        let (_scratch, folder) = two_close_release_in("gardens-layout-late-lost");
+        let mut release = read_release(&folder).expect("the fixture release");
+        release.note_late(Tier::Close, CLOSE_SPECIES);
+        release.note_late(Tier::Middle, CLOSE_SPECIES);
 
-        assert!(!release.has_usable_close(CLOSE_SPECIES), "one try more");
+        let file = species_file(Tier::Close, CLOSE_SPECIES);
+        release.lose_close(CLOSE_SPECIES, GardenError::PinMismatch { file });
+
+        assert!(!release.has_late());
+        assert!(!release.has_usable_close(CLOSE_SPECIES));
+    }
+
+    #[test]
+    fn a_late_middle_form_is_not_ranged_and_keeps_its_bounds_to_be_asked_for() {
+        let (_scratch, folder) = middle_release_in("gardens-layout-late-middle");
+        let mut release = read_release(&folder).expect("the fixture release");
+
+        release.note_late(Tier::Middle, CLOSE_SPECIES);
+
+        assert_eq!(release.middle_until_m(CLOSE_SPECIES), None);
+        assert!(release.bounds_of(CLOSE_SPECIES, Tier::Middle).is_some());
+        assert!(release.has_usable_close(CLOSE_SPECIES));
+
+        release.end_lateness();
+
+        assert!(release.middle_until_m(CLOSE_SPECIES).is_some());
     }
 
     #[test]

@@ -40,6 +40,7 @@ use super::{
 use crate::{
     AppState,
     driver::LookAt,
+    time_buttons::BESIDE_PX,
     ui_feedback::{Interactive, Lift, LiftVisual, Skin, UiFeedbackSystems},
     ui_theme::{
         ACTION_GAP_PX, ACTION_HEIGHT_PX, DIALOG_INSET_PX, DISABLED_TEXT, FOCUS_RING_PX, FirstLine,
@@ -129,30 +130,56 @@ pub(super) enum ClockButtons {
 #[derive(Component)]
 pub(super) struct ClockButtonRow;
 
+/// The size of the clock's buttons, and how far right of the middle its panel stands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ClockPlace {
+    buttons: ClockButtons,
+    shift_px: f32,
+}
+
 /// The widest buttons that leave the clock panel its place between the purse and the board.
-/// `row_px` is the width that the buttons take in `clock` now, where there are any.
-fn clock_buttons_for(view: Vec2, clock: Option<Rect>, row_px: Option<f32>) -> ClockButtons {
+/// With `beside_px` more after the time buttons the panel grows to the right, as far as there is
+/// room, so that the date and those buttons keep their places. `row_px` is the width that the
+/// buttons take in `clock` now, where there are any.
+fn clock_place_for(
+    view: Vec2,
+    clock: Option<Rect>,
+    row_px: Option<f32>,
+    beside_px: f32,
+) -> ClockPlace {
+    // A low window has the frame rate at the clock's right, so there the row ends where it ended
+    // and the rest moves left.
+    let compact = ClockPlace {
+        buttons: ClockButtons::Compact,
+        shift_px: -beside_px / 2.,
+    };
     if view.y <= super::SHORT_VIEW_PX {
-        return ClockButtons::Compact;
+        return compact;
     }
     let Some(clock) = clock else {
-        return ClockButtons::Full;
+        return ClockPlace {
+            buttons: ClockButtons::Full,
+            shift_px: beside_px / 2.,
+        };
     };
     let board =
         PROVED_LINE_WIDTH_PX + 2. * (widgets::PANEL_PAD_PX + crate::ui_theme::SURFACE_BORDER_PX);
     let date = clock.width() - row_px.unwrap_or(0.);
-    let fits = |buttons: f32| date + buttons + 2. * (board + widgets::PANEL_MARGIN_PX) <= view.x;
+    let free_px = |buttons: f32| {
+        view.x - date - buttons - beside_px - 2. * (board + widgets::PANEL_MARGIN_PX)
+    };
     let (full, slim) = match row_px {
         Some(_) => (time_buttons::FULL_ROW_PX, time_buttons::SLIM_ROW_PX),
         None => (0., 0.),
     };
-    if fits(full) {
-        ClockButtons::Full
-    } else if fits(slim) {
-        ClockButtons::Slim
-    } else {
-        ClockButtons::Compact
-    }
+    [(ClockButtons::Full, full), (ClockButtons::Slim, slim)]
+        .into_iter()
+        .map(|(buttons, row_px)| (buttons, free_px(row_px)))
+        .find(|&(_, free_px)| free_px >= 0.)
+        .map_or(compact, |(buttons, free_px)| ClockPlace {
+            buttons,
+            shift_px: beside_px.min(free_px) / 2.,
+        })
 }
 
 #[derive(Component)]
@@ -1553,17 +1580,19 @@ fn fit_windows(
     mut commands: Commands,
     edges: Res<widgets::HudEdges>,
     button_rows: Query<&ComputedNode, With<ClockButtonRow>>,
+    beside: Query<(), With<time_buttons::BesideTheTimeButtons>>,
     mut windows: FittedWindows,
 ) {
     let row_px = button_rows
         .single()
         .ok()
         .map(|row| row.size().x * row.inverse_scale_factor());
+    let beside_px = beside.iter().count() as f32 * BESIDE_PX;
     let clock_bottom = edges.clock.map_or(0., |r| r.max.y.ceil());
     for (entity, target, size, mut node, window, cap, clock, tender, buttons) in &mut windows {
         let view = target.logical_size();
-        let wanted = clock_buttons_for(view, edges.clock, row_px);
-        let compact = wanted == ClockButtons::Compact;
+        let place = clock_place_for(view, edges.clock, row_px, beside_px);
+        let compact = place.buttons == ClockButtons::Compact;
         let mut fitted = node.clone();
         if clock {
             let frame = if buttons.is_some() {
@@ -1575,7 +1604,8 @@ fn fit_windows(
             fitted.top = px(top);
             fitted.padding = padding;
             if let Some(mut buttons) = buttons {
-                buttons.set_if_neq(wanted);
+                buttons.set_if_neq(place.buttons);
+                fitted.margin.left = px(place.shift_px);
             }
         } else if window == Some(&Draggable("aether")) && node.left == px(widgets::PANEL_MARGIN_PX)
         {

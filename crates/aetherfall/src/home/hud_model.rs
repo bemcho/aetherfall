@@ -14,6 +14,7 @@ use super::{
         due_line, faction_card_lines, faction_name, holders_line, measure_name, nets_detail,
         no_cause_line, peg_label, question_detail, research_detail, use_object_name,
     },
+    views::shelf_line,
 };
 use af_cards::{
     tree::TreeEntry,
@@ -21,9 +22,9 @@ use af_cards::{
 };
 use af_home::{
     command::{HomeEvent, Prompt},
-    data::HomeData,
+    data::{HomeData, ShelfRules},
     docket::{CovenantView, PegMark, projected_end},
-    ids::{BenchId, ProjectId},
+    ids::{BenchId, PlotId, ProjectId},
     ledger::{Bench, DiscoveryState, HomeState, Job, Ledger, Project},
     measures::cause_of,
     sim::HomeSim,
@@ -413,7 +414,7 @@ fn selection_view(
     match (selection.place, selection.benches.first()) {
         (Some(Place::BenchHall(bench)), _) => bench_selection(sim, text, bench),
         (Some(Place::WeighHouse), _) => Some(weigh_house_selection(sim, text)),
-        (Some(place), _) => Some(place_selection(place, text)),
+        (Some(place), _) => Some(place_selection(sim, text, place)),
         (None, Some(&bench)) => bench_selection(sim, text, bench),
         (None, None) => None,
     }
@@ -547,18 +548,39 @@ fn faction_card(faction: Faction, text: &HomeText) -> FactionCard {
     }
 }
 
-/// The Tally Wall bears the Nine Falls; every other place has one line.
-fn place_selection(place: Place, text: &HomeText) -> SelectionView {
-    let key = place.key();
-    let lines = if place == Place::TallyWall {
-        owned_list("nine_falls", text)
-    } else {
-        vec![text.line(&format!("place_lines.{key}")).to_owned()]
+/// The Tally Wall bears the Nine Falls, a Plot says what stands on it; every other place has one
+/// line.
+fn place_selection(sim: &HomeSim, text: &HomeText, place: Place) -> SelectionView {
+    let lines = match place {
+        Place::TallyWall => owned_list("nine_falls", text),
+        Place::Plot(plot) => plot_lines(sim, text, plot),
+        _ => vec![fixed_place_line(place, text)],
     };
     SelectionView::Place {
-        title: text.line(&format!("places.{key}")).to_owned(),
+        title: text.line(&format!("places.{}", place.key())).to_owned(),
         lines,
     }
+}
+
+fn fixed_place_line(place: Place, text: &HomeText) -> String {
+    text.line(&format!("place_lines.{}", place.key()))
+        .to_owned()
+}
+
+fn plot_lines(sim: &HomeSim, text: &HomeText, plot: PlotId) -> Vec<String> {
+    let rules = &sim.data().shelf;
+    match sim.ledger().shelves.iter().find(|shelf| shelf.plot == plot) {
+        None => vec![fixed_place_line(Place::Plot(plot), text)],
+        Some(shelf) if shelf.built => {
+            vec![shelf_line(shelf, rules, text), shelf_gift_line(rules, text)]
+        }
+        Some(shelf) => vec![shelf_line(shelf, rules, text)],
+    }
+}
+
+fn shelf_gift_line(rules: &ShelfRules, text: &HomeText) -> String {
+    text.line("shelf.gives")
+        .replace("{hearth}", &signed(rules.hearth.into()))
 }
 
 fn owned_list(prefix: &str, text: &HomeText) -> Vec<String> {
@@ -834,7 +856,11 @@ mod tests {
         ids::{PlotId, ProjectId},
         ledger::{Away, AwayReason},
         measures::{Cause, CauseLine},
-        testkit::{Staged, act, home, refusal, staged, start_day1},
+        sim::HomeSetup,
+        testkit::{
+            Staged, act, act_nothing, dismiss_start_card, home, home_with, refusal, run_to_tick,
+            staged, start_day1,
+        },
         time::dawn_of,
     };
     use af_sim::fixed::aether;
@@ -1176,6 +1202,84 @@ mod tests {
                 "Ember Shelf",
             ]
         );
+    }
+
+    const PLOTS: [PlotId; 2] = [PlotId(0), PlotId(1)];
+    const FREE_PLOT: &str = "A free Plot: press B, then click it, to place a Garden shelf";
+
+    fn plot_panel_lines(sim: &HomeSim, plot: PlotId) -> Vec<String> {
+        match model_of(sim, &at(Place::Plot(plot))).selection {
+            Some(SelectionView::Place { lines, .. }) => lines,
+            other => panic!("expected a Plot panel, got {other:?}"),
+        }
+    }
+
+    fn with_a_placed_shelf(mut sim: HomeSim, plot: PlotId) -> HomeSim {
+        dismiss_start_card(&mut sim);
+        act(&mut sim, HomeAction::PlaceShelf { plot });
+        sim
+    }
+
+    fn with_a_built_shelf(sim: HomeSim, plot: PlotId) -> HomeSim {
+        let mut sim = with_a_placed_shelf(sim, plot);
+        run_to_tick(&mut sim, dawn_of(5));
+        act_nothing(&mut sim);
+        sim
+    }
+
+    #[test]
+    fn a_plot_with_no_shelf_says_how_to_place_one() {
+        for plot in PLOTS {
+            assert_eq!(plot_panel_lines(&home(), plot), [FREE_PLOT]);
+        }
+    }
+
+    #[test]
+    fn a_plot_with_a_placed_shelf_names_the_day_it_is_ready() {
+        for plot in PLOTS {
+            let sim = with_a_placed_shelf(home(), plot);
+
+            assert_eq!(
+                plot_panel_lines(&sim, plot),
+                ["Garden shelf: ready on day 5"]
+            );
+        }
+    }
+
+    #[test]
+    fn a_plot_with_a_built_shelf_says_what_it_gives() {
+        for plot in PLOTS {
+            let sim = with_a_built_shelf(home(), plot);
+
+            assert_eq!(
+                plot_panel_lines(&sim, plot),
+                ["Garden shelf", "Gives Hearth +1"]
+            );
+        }
+    }
+
+    #[test]
+    fn what_a_built_shelf_gives_is_read_from_the_data() {
+        let mut data = HomeData::builtin().unwrap();
+        data.shelf.hearth = 3;
+        let setup = HomeSetup {
+            age_seed: 1,
+            fast_from_start: false,
+        };
+
+        let sim = with_a_built_shelf(home_with(data, setup, None), PlotId(0));
+
+        assert_eq!(plot_panel_lines(&sim, PlotId(0))[1], "Gives Hearth +3");
+    }
+
+    #[test]
+    fn a_shelf_on_plot_1_leaves_plot_2_free() {
+        for sim in [
+            with_a_placed_shelf(home(), PlotId(0)),
+            with_a_built_shelf(home(), PlotId(0)),
+        ] {
+            assert_eq!(plot_panel_lines(&sim, PlotId(1)), [FREE_PLOT]);
+        }
     }
 
     #[test]
