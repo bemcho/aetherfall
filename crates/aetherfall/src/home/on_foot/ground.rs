@@ -26,6 +26,8 @@ const FORMAT: &str = "AFCELL01";
 const MAX_INDEX_BYTES: u64 = 4 << 20;
 /// The bound of `tools/check_walk_tiles.py`.
 const MAX_CELL_BYTES: u64 = 64 << 20;
+/// One grid for all cells: a cell on a grid of its own would hold a body fast at its border.
+const GRID_STEP: f32 = 1.0 / 128.0;
 /// A corner is three 16-bit numbers.
 const CORNER_BYTES: usize = 6;
 /// A cell with more corners names them with 32 bits.
@@ -502,6 +504,9 @@ fn decode(
     if !(low.is_finite() && step.is_finite()) {
         return Err(GroundError::DamagedCell);
     }
+    if !is_on_the_common_grid(low, step) {
+        return Err(GroundError::OffTheGrid);
+    }
     let (grid, numbers) = corners
         .checked_mul(CORNER_BYTES)
         .and_then(|length| fields.0.split_at_checked(length))
@@ -517,6 +522,7 @@ fn decode(
         .map(|&[a, b, c, d, e, f]| {
             let steps = |first, second| f32::from(u16::from_le_bytes([first, second]));
             let grid = Vec3::new(steps(a, b), steps(c, d), steps(e, f));
+            // The root comes last: the sum before it is exact, the same in every cell.
             low + grid * step + Vec3::Y * root
         })
         .collect();
@@ -526,6 +532,10 @@ fn decode(
         faces.push(face(triangle, width, &corners)?);
     }
     Ok(faces)
+}
+
+fn is_on_the_common_grid(low: Vec3, step: Vec3) -> bool {
+    step == Vec3::splat(GRID_STEP) && (low / GRID_STEP).fract() == Vec3::ZERO
 }
 
 fn face(numbers: &[u8], width: usize, corners: &[Vec3]) -> Result<[Vec3; 3], GroundError> {
@@ -551,6 +561,7 @@ pub(super) enum GroundError {
     WrongSum,
     WrongPlace,
     DamagedCell,
+    OffTheGrid,
     CornerOutOfRange,
     Mesh(SolidMeshError),
 }
@@ -577,6 +588,7 @@ impl fmt::Display for GroundError {
             Self::WrongSum => f.write_str("A walking cell was changed after it was made."),
             Self::WrongPlace => f.write_str("A walking cell belongs to another place."),
             Self::DamagedCell => f.write_str("A walking cell is damaged."),
+            Self::OffTheGrid => f.write_str("A walking cell does not fit the cells beside it."),
             Self::CornerOutOfRange => {
                 f.write_str("A walking cell names a corner that it does not have.")
             }
