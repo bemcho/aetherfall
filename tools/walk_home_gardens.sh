@@ -3,6 +3,7 @@
 set -eu
 export LC_ALL=C
 . "$(dirname "${BASH_SOURCE[0]}")/walk_flags.sh"
+# --auto-switch runs only the 4 GB Auto → Ultra → Auto visit at the East Exchange.
 # Home gardens walk (veg-01). pwq verify supplies the playtest binary. It judges pictures,
 # behaviour and faults only. tools/speed/gardens.sh, which is no part of the playtest, sources
 # this file for its steps, its runs and the judging code that both need.
@@ -201,8 +202,8 @@ choose_gardens() {
     printf '%s' 'key:Escape:0.1 sleep:0.5 at:640:467 drag:1:0:0:0.1 sleep:0.5'
     printf '%s' ' at:790:48 drag:1:0:0:0.1 sleep:0.5'
     press Down 3
-    press Right "$1"
-    printf '%s' ' shot:settings'
+    press "${2:-Right}" "$1"
+    printf ' shot:%s' "${3:-settings}"
     press Up 5
     printf ' key:Return:0.1 %s' "$fitted"
     printf '%s' ' sleep:0.5 key:Escape:0.1 sleep:0.5 key:Escape:0.1 sleep:0.5'
@@ -249,6 +250,8 @@ play() {
         'game.steam = off' "game.gfx_home_look = $light" > "$settings"
     if [ "$light" = off ]; then echo 'game.gfx_aa = smaa'; else echo 'game.gfx_aa = taa'; fi >> "$settings"
     [ -z "$stored" ] || printf 'game.gardens = %s\n' "$stored" >> "$settings"
+
+    if [[ -n ${7:-} ]]; then printf 'game.gfx_memory = %s\n' "$7" >> "$settings"; fi
 
     AETHERFALL_CITY_DIR="$city_dir" ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1 \
         RUST_LOG='warn,aetherfall=info,gt_playtest=info' \
@@ -310,6 +313,14 @@ run_ultra_pictures() {
     visit ultra "$city" off "$steps"
     visit ultra-copies "$releases/copies/city" off "$steps"
     visit_large ultra-large ultra
+}
+
+# The row wraps in both directions. Use just one visit, without a change of camera.
+run_auto_switch() {
+    local steps="$clear_table ${exchange/settle:exchange/settle:automatic}"
+    steps+=" $(choose_gardens 1 Left choose-ultra) sleep:1 settle:full"
+    steps+=" $(choose_gardens 1 Right choose-auto) sleep:1 settle:restored"
+    play_or_fail auto-switch "$city" auto off "$steps" 1280x720 4
 }
 
 run_pictures() {
@@ -638,15 +649,20 @@ PY
 # Runs the shared judging code with the Python on stdin after it.
 judge_gardens() {
     { gardens_judge_source; cat; } | PYTHONPATH="$tools" python3 -B - \
-        "$base" "$gardens" "$AETHERFALL_CITY_LAYOUT_DIR" "$large_size"
+        "$base" "$gardens" "$AETHERFALL_CITY_LAYOUT_DIR" "$large_size" "$@"
 }
 
 main() {
-    [ "$#" -eq 0 ] || fail 'the gardens walk takes no arguments'
+    [[ $# == 0 || ( $# == 1 && $1 == --auto-switch ) ]] || fail 'expected no arguments or --auto-switch'
     enter_tree
-    stage_stand_ins
-    run_pictures
-    judge_gardens <<'PY'
+    if [[ $# == 1 ]]; then
+        has_close_meshes || { echo 'home-gardens: no close tier, Auto switch skipped'; return; }
+        run_auto_switch
+    else
+        stage_stand_ins
+        run_pictures
+    fi
+    judge_gardens "$@" <<'PY'
 import hashlib
 import math
 
@@ -895,12 +911,12 @@ AUTO_GARDENS = {
 }
 
 
-def check_auto_gardens(profile, log):
+def check_auto_gardens(run, profile, log, visits=1):
     gb, percent, measured = AUTO_GARDENS[profile]
     chosen = re.findall(rf"Home garden preset: {gb} GB plants=(\d+) beds=(\d+) "
                         r"detail=(\d+) close=(\d+) far=(\d+)", log)
-    if len(chosen) != 1:
-        fail(f"run {NEW_PLAYER} expected one Auto selection for {profile}")
+    if len(chosen) != visits or len(set(chosen)) != 1:
+        fail(f"run {run} expected {visits} matching Auto selections for {profile}")
     count, beds, detail, close, far = map(int, chosen[0])
     raw = (gardens / "garden-layout.json").read_bytes()
     layout = json.loads(raw)
@@ -908,13 +924,13 @@ def check_auto_gardens(profile, log):
     sheets = sum(p["species"].startswith("bed-") for p in plants)
     total = len(plants) - sheets
     if beds != sheets or not max(total * percent // 100, sum(map(always_kept, plants))) <= count <= total:
-        fail(f"run {NEW_PLAYER} has the wrong number of plants or beds on {profile}")
+        fail(f"run {run} has the wrong number of plants or beds on {profile}")
     if hashlib.sha256(raw).hexdigest() == R13_LAYOUT and (count, detail, close, far) != measured:
-        fail(f"run {NEW_PLAYER} does not match the measured R13 selection for {profile}")
+        fail(f"run {run} does not match the measured R13 selection for {profile}")
     expected = f"Home gardens: Auto fitted {gb} GB detail={detail} close={close} far={far}"
-    if log.count(expected) != 1 or "Home: garden close mesh unavailable" in log:
-        fail(f"run {NEW_PLAYER} did not fit the selected models: {expected}")
-    require_fitted_gardens(NEW_PLAYER, 1, count + beds)
+    if log.count(expected) != visits or "Home: garden close mesh unavailable" in log:
+        fail(f"run {run} did not fit the selected models: {expected}")
+    return count + beds
 
 
 def check_new_player():
@@ -926,7 +942,8 @@ def check_new_player():
         fail(f"run {NEW_PLAYER} did not identify its startup graphics profile")
     reduced = profile[1] != "Full"
     if reduced:
-        check_auto_gardens(profile[1], log)
+        count = check_auto_gardens(NEW_PLAYER, profile[1], log)
+        require_fitted_gardens(NEW_PLAYER, 1, count)
     else:
         require_fitted_gardens(NEW_PLAYER, 1)
         if "Home gardens: Ultra draws " not in log:
@@ -1063,6 +1080,24 @@ def check_ultra():
     require_new_plants_nearer("off-large", ULTRA_LARGE_RUNS)
 
 
+def check_auto_switch():
+    run = "auto-switch"
+    log = log_of(run)
+    if "profile=Minimum " not in log or "gardens unavailable" in log:
+        fail("the automatic 4 GB planting was unavailable")
+    count = check_auto_gardens(run, "Minimum", log, visits=2)
+    fits = re.findall(r"Home gardens: fitted plants=.*? mesh_bytes=", log)
+    if fits != [fit_line(count), fit_line(), fit_line(count)]:
+        fail(f"Ultra must restore the full planting between the two Auto fits: {fits}")
+    require_close_meshes_drawn(run, projection.SIZE[1])
+    settings = (run_folder(run) / "data/aetherfall/settings.txt").read_text().splitlines()
+    if "game.gardens = auto" not in settings:
+        fail("Gardens Auto was not saved")
+    require_other((run, "automatic"), (run, "full"), "Ultra showed no extra plants")
+    require_same((run, "automatic"), (run, "restored"), "Auto did not restore the original planting")
+    print(f"home-gardens: Auto restored all {count} placements after full Ultra")
+
+
 def judge_the_walk():
     check_logs()
     check_pictures()
@@ -1081,7 +1116,7 @@ def judge_the_walk():
 
 
 if __name__ == "__main__":
-    judge(judge_the_walk)
+    judge(check_auto_switch if sys.argv[5:] == ["--auto-switch"] else judge_the_walk)
 PY
 }
 
