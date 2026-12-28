@@ -278,6 +278,18 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
   `SitsDown`, `Sits` and `GetsUp`. Whoever comes along a bench turns a quarter, not a half. Then set the share. M.
 - [ ] **[agent2]** **Families on the benches.** A party with a child or a dog passes every bench. A grown person could sit
   while the child stands or plays beside them; an own piece after step 3. M.
+- [ ] **[agent2]** **A jump goes through people** (`home/on_foot/people.rs`; needs `task/walk-jump`). `Jump::fly` asks
+  `SolidMesh::step_in_air` itself, and `Footing` has no step through the air, so people do not count until the feet are
+  down. Give `Footing` that step and let `AmongPeople` shorten its level part. Feet above a head already count as free, and
+  whoever comes down in somebody can go every way that leads off. Test: a jump onto somebody ends beside them. M.
+- [ ] **[agent2]** **A lying body among people** (`home/on_foot/people.rs`; needs `task/walk-crawl`). Whether people leave a
+  way out is asked for the first of its posts only, and `is_clear` does not know people, so a turn can sweep a leg through
+  somebody. Test: lying between two people, and turning beside one, there is a way out within a second. S.
+- [ ] **[agent2]** **A neighbour can still step into the player when somebody else crowds them first**
+  (`home/walkers/gives_way.rs`, `decide`). A walks at 0 and B at 1.0 m, people stand at (0, 3.3) and (-0.8, 3.3), the
+  player at (1.7, 3.3): A's own choice already comes 0.15 m too near to B, so B is worse off than before and may be
+  moved 0.33 m toward the player, 0.23 m into their body. By calculation, not seen in the game. It follows from
+  "strangers before the player"; decide whether it is wanted. S.
 
 ### Time buttons, follow-up (23/12/2026)
 
