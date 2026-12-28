@@ -581,7 +581,10 @@ pub(super) fn files_loaded_but_the_close_meshes(app: &App) -> bool {
 fn is_loaded(app: &App, meshes: &SpeciesMeshes) -> bool {
     let server = app.world().resource::<AssetServer>();
     server.is_loaded_with_dependencies(&meshes.mesh)
-        && server.is_loaded_with_dependencies(&meshes.surface)
+        && meshes
+            .surface
+            .as_ref()
+            .is_some_and(|surface| server.is_loaded_with_dependencies(surface))
 }
 
 /// The gardens have asked for species meshes, and each of them in `tiers` is loaded.
@@ -972,6 +975,70 @@ fn a_sample_needs_only_three_corners_of_a_large_mesh() {
         drawn_like(&corners, &mut layouts),
         drawn_like(&whole, &mut layouts)
     );
+}
+
+#[test]
+fn packed_close_plants_still_warm_from_three_corners() {
+    let mut whole = many_corners();
+    let vertices = whole.count_vertices();
+    whole.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[5.5, 0.5, 0.0, 1.0]; vertices]);
+    let original = whole.get_vertex_buffer_size();
+    let args = planting::close_compression(StartupGraphics::Compact).unwrap();
+    whole.compress_mesh(&args).unwrap();
+    assert_eq!(whole.get_vertex_buffer_size(), vertices * 44);
+    assert_eq!(original, vertices * 72);
+    assert!(matches!(whole.indices(), Some(Indices::U16(_))));
+    let Some(VertexAttributeValues::Float16x4(colors)) = whole.attribute(Mesh::ATTRIBUTE_COLOR)
+    else {
+        panic!("bright vertex colors must retain their range");
+    };
+    assert_eq!(colors[0][0].to_f32().to_bits(), 5.5_f32.to_bits());
+    let mut layouts = MeshVertexBufferLayouts::default();
+    let corners = three_corners(&whole).expect("a small sample for a packed plant");
+    assert_eq!(corners.count_vertices(), 3);
+    assert_eq!(
+        drawn_like(&corners, &mut layouts),
+        drawn_like(&whole, &mut layouts)
+    );
+}
+
+#[test]
+fn only_small_presets_pack_close_plants_and_leave_other_tiers_unchanged() {
+    use StartupGraphics::{Balanced, Compact, Full, High, Minimum};
+
+    let scratch = Scratch::new("gardens-small-presets");
+    let folder = release_with_a_middle_model(&scratch);
+    for preset in [Minimum, Compact, Balanced, High, Full] {
+        let (mut app, source) = city_with_gardens(&folder, Source::default());
+        app.insert_resource(preset);
+        choose(&mut app, GardenChoice::Ultra);
+        fit(&mut app);
+
+        let species = app.world().resource::<GardenSpecies>();
+        let meshes = app.world().resource::<Assets<Mesh>>();
+        for tier in Tier::EVERY_FORM {
+            let plant = &species.0[&(tier, fixtures::CLOSE_SPECIES.to_owned())];
+            let mesh = meshes.get(&plant.mesh).unwrap();
+            let packed = matches!(
+                mesh.attribute(Mesh::ATTRIBUTE_NORMAL),
+                Some(VertexAttributeValues::Snorm16x2(_))
+            );
+            assert_eq!(
+                packed,
+                tier == Tier::Close && matches!(preset, Minimum | Compact),
+                "{preset} {tier:?}"
+            );
+            assert!(matches!(
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION),
+                Some(VertexAttributeValues::Float32x3(_))
+            ));
+            assert!(matches!(
+                mesh.attribute(Mesh::ATTRIBUTE_UV_0),
+                Some(VertexAttributeValues::Float32x2(_))
+            ));
+        }
+        assert_eq!(source.times_read(&close_file()), 1);
+    }
 }
 
 #[test]
@@ -1667,6 +1734,12 @@ fn a_middle_form_is_loaded_and_planted_at_ultra_alone() {
 
     fit_ultra_without_a_hole(&mut app, &[fixtures::CLOSE_SPECIES], "with a middle form");
 
+    let reads = Tier::EVERY_FORM
+        .map(|tier| source.times_read(&layout::species_file(tier, fixtures::CLOSE_SPECIES)));
+    assert_eq!(
+        reads, [1; 4],
+        "one GLB read supplies both mesh and material"
+    );
     assert_eq!(samples(&mut app).len(), EVERY_SAMPLE_AT_ULTRA + 1);
     let levels = planted_levels(&mut app);
     for (id, species, ..) in fixtures::PLANTS {

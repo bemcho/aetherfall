@@ -315,14 +315,29 @@ pub(in crate::home::art) fn three_corners(mesh: &Mesh) -> Option<Mesh> {
     }
     let mut corners = Mesh::new(mesh.primitive_topology(), RenderAssetUsages::default());
     for (attribute, values) in mesh.try_attributes().ok()? {
+        // The layout includes Bevy's compression flags as well as the formats.
+        // Set them on the tiny sample before copying the actual packed vectors.
+        if matches!(values, VertexAttributeValues::Snorm16x2(_)) {
+            if attribute.id == Mesh::ATTRIBUTE_NORMAL.id {
+                corners.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; 3]);
+                corners.compress_normals().ok()?;
+            } else if attribute.id == Mesh::ATTRIBUTE_TANGENT.id {
+                corners.insert_attribute(Mesh::ATTRIBUTE_TANGENT, vec![[1.0, 0.0, 0.0, 1.0]; 3]);
+                corners.compress_tangents().ok()?;
+            } else {
+                return None;
+            }
+        }
         corners.insert_attribute(*attribute, first_three(values)?);
     }
     Some(corners.with_inserted_indices(Indices::U32(vec![0, 1, 2])))
 }
 
 fn first_three(values: &VertexAttributeValues) -> Option<VertexAttributeValues> {
-    use VertexAttributeValues::{Float32x2, Float32x3, Float32x4};
+    use VertexAttributeValues::{Float16x4, Float32x2, Float32x3, Float32x4, Snorm16x2};
     Some(match values {
+        Float16x4(values) => Float16x4(values.get(..3)?.to_vec()),
+        Snorm16x2(values) => Snorm16x2(values.get(..3)?.to_vec()),
         Float32x2(values) => Float32x2(values.get(..3)?.to_vec()),
         Float32x3(values) => Float32x3(values.get(..3)?.to_vec()),
         Float32x4(values) => Float32x4(values.get(..3)?.to_vec()),
