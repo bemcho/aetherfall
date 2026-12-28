@@ -4,7 +4,7 @@
     python3 -B tools/bake_walk_tiles.py CITY OUT
 
 OUT is a new folder. It gets one file EAST_SOUTH.solid for each cell with anything solid in it, and
-cells.json with the city's register sum and each file's size and SHA-256. The same city gives the
+cells.json with the city's register sum and each file's triangles, size and SHA-256. The same city gives the
 same bytes. Coordinates are east, up from the city root, south, 3 to a real metre.
 
 A cell holds every whole triangle that comes within a body's width of it, so that a body near its
@@ -98,6 +98,10 @@ def index_type(corners):
     return "<u2" if corners <= TOP + 1 else "<u4"
 
 
+def triangles_in(raw):
+    return HEADER.unpack_from(raw)[5]
+
+
 def unpacked(raw, digest, cell):
     """The triangles of a cell's file, as the game will see them."""
     require(len(raw) >= HEADER.size, "short cell file")
@@ -151,7 +155,7 @@ def bake(city, out):
                 continue
             name = "{}_{}.solid".format(*cell)
             (out / name).write_bytes(raw)
-            files.append(dict(file=name, east=cell[0], south=cell[1], bytes=len(raw),
+            files.append(dict(file=name, east=cell[0], south=cell[1], triangles=triangles_in(raw), bytes=len(raw),
                               sha256=hashlib.sha256(raw).hexdigest()))
     index = dict(format=MAGIC.decode(), register_sha256=digest.hex(), cell_units=CELL,
                  border_units=BORDER, rim_triangles=len(rim), cells=files)

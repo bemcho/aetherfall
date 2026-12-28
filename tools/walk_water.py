@@ -18,11 +18,15 @@ BODY_HEIGHT = 1.74 * UNITS_PER_M
 DEEP = 0.10 * UNITS_PER_M
 RIM_OVER_WATER = 1.5 * UNITS_PER_M
 RIM_UNDER_WATER = 1.0
-# The rim is drawn through a grid of half a unit. Between deep and dry it keeps to the deep side,
-# within 2 real cm of it, so that it does not stand on the edge of a deck.
+# The rim is drawn through a grid of half a unit. On a slope it stands where the water is DEEP. Where
+# the depth jumps by more than JUMP, at a deck or a quay, it keeps to the deep point.
 FINE = 2
-DEEPEST_TOLD_APART = 1.0
-DRY = -6.0
+JUMP = 0.8
+BESIDE_THE_DEEP_POINT = 0.002
+FAR = 100.0
+# Where in its square a column of the grid is looked at. The city's edges lie on round numbers, and a
+# column on such an edge can fall between two pieces that touch.
+PROBE = 0.5137
 ALMOST_UPRIGHT = 0.02
 AT_ONCE = 10_000
 FLOW = "water/flow.glb"
@@ -65,7 +69,7 @@ def water_faces(city):
 
 
 def surfaces(faces, square, steepest):
-    """Every surface over the middles of a square's columns: column east and south, height.
+    """Every surface over a square's columns: column east and south, height.
     `steepest` is the smallest upward share of a surface's normal that still counts."""
     faces = faces.astype(float)
     a, b, c = faces.transpose(1, 0, 2)
@@ -74,8 +78,8 @@ def surfaces(faces, square, steepest):
     faces = faces[(np.abs(normal[:, 1]) >= steepest * length) & (length > 0)]
     plan = faces[:, :, [0, 2]]
     first = (square.west, square.north)
-    low = np.maximum(np.ceil(plan.min(1) - 0.5), first).astype(int)
-    high = np.minimum(np.floor(plan.max(1) - 0.5), np.add(first, (square.wide, square.deep)) - 1).astype(int)
+    low = np.maximum(np.ceil(plan.min(1) - PROBE), first).astype(int)
+    high = np.minimum(np.floor(plan.max(1) - PROBE), np.add(first, (square.wide, square.deep)) - 1).astype(int)
     span = np.maximum(high - low + 1, 0)
     copies = span.prod(1)
     which = np.repeat(np.arange(len(faces)), copies)
@@ -83,7 +87,7 @@ def surfaces(faces, square, steepest):
     east = low[which, 0] + step % span[which, 0]
     south = low[which, 1] + step // span[which, 0]
     a, b, c = faces[which].transpose(1, 0, 2)
-    u, v, p = b - a, c - a, np.stack([east + 0.5, south + 0.5], 1) - a[:, [0, 2]]
+    u, v, p = b - a, c - a, np.stack([east + PROBE, south + PROBE], 1) - a[:, [0, 2]]
     area = u[:, 0] * v[:, 2] - u[:, 2] * v[:, 0]
     s = (p[:, 0] * v[:, 2] - p[:, 1] * v[:, 0]) / area
     t = (u[:, 0] * p[:, 1] - u[:, 2] * p[:, 0]) / area
@@ -134,13 +138,13 @@ class WaterRim:
         if not self.square:
             return np.zeros((0, 3, 3), "<f4")
         wet = np.isfinite(self.level)
-        depth = np.full(self.level.shape, DRY)
-        depth[wet] = np.clip(self.level[wet] - self.ground[wet], DRY, DEEPEST_TOLD_APART)
+        depth = np.full(self.level.shape, -FAR)
+        depth[wet] = np.clip(self.level[wet] - self.ground[wet], -FAR, FAR)
         lines = shoreline(depth)
         row, column = np.floor(lines[:, :2]).astype(int).T
         water = np.maximum.reduce([self.level[row + r, column + c] for r in (0, 1) for c in (0, 1)])
-        ends = [np.stack([(lines[:, i + 1] + 0.5) / FINE + self.square.west, np.zeros(len(lines)),
-                          (lines[:, i] + 0.5) / FINE + self.square.north], 1) for i in (0, 2)]
+        ends = [np.stack([(lines[:, i + 1] + PROBE) / FINE + self.square.west, np.zeros(len(lines)),
+                          (lines[:, i] + PROBE) / FINE + self.square.north], 1) for i in (0, 2)]
         up = np.array([[0, 1, 0]])
         foot, top = (water[:, None] + over for over in (-RIM_UNDER_WATER, RIM_OVER_WATER))
         (low_a, high_a), (low_b, high_b) = ((end + up * foot, end + up * top) for end in ends)
@@ -163,6 +167,12 @@ CROSSINGS = {1: [(3, 0)], 2: [(0, 1)], 3: [(3, 1)], 4: [(1, 2)], 5: [(3, 0), (1,
              13: [(1, 0)], 14: [(0, 3)]}
 
 
+def crossing(here, there):
+    """How far the line crosses from one point to the next; exactly one of the two is deep."""
+    beside = np.where(here > DEEP, BESIDE_THE_DEEP_POINT, 1 - BESIDE_THE_DEEP_POINT)
+    return np.where(np.abs(there - here) > JUMP, beside, (DEEP - here) / (there - here))
+
+
 def shoreline(depth):
     """Segments (row, column, row, column) that part the deep points of a grid from the others."""
     rows, columns = np.array(depth.shape) - 1
@@ -176,7 +186,7 @@ def shoreline(depth):
             for side in pair:
                 one, next_one = side, (side + 1) % 4
                 here, there = values[one][row, column], values[next_one][row, column]
-                share = (DEEP - here) / (there - here)
+                share = crossing(here, there)
                 ends += [start + CORNERS[one][i] + share * (CORNERS[next_one][i] - CORNERS[one][i])
                          for i, start in enumerate((row, column))]
             found.append(np.stack(ends, 1))

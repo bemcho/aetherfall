@@ -1,0 +1,77 @@
+"""The rim round deep water, on small pieces of plan."""
+
+from itertools import product
+from pathlib import Path
+import sys
+import unittest
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from walk_water import DEEP, RIM_OVER_WATER, Square, WaterRim, shoreline
+
+PLAN = Square(0, 0, 64, 64)
+
+
+def slab(west, east, north, south, *heights):
+    """A level piece, or one that slants from its height in the west to the one in the east."""
+    first, last = heights if len(heights) == 2 else heights * 2
+    a, b = (west, first, north), (east, last, north)
+    c, d = (east, last, south), (west, first, south)
+    return np.array([[a, b, c], [a, c, d]], "<f4")
+
+
+def rim(water, *ground):
+    laid = WaterRim([water])
+    for faces in ground:
+        laid.lay_ground(faces, PLAN)
+    return laid.faces()
+
+
+WATER = slab(0, 40, 0, 20, 5)
+BED = slab(0, 40, 0, 20, 2)
+
+
+class Rim(unittest.TestCase):
+    def test_on_a_beach_it_stands_where_the_water_is_ten_centimetres_deep(self):
+        faces = rim(WATER, slab(0, 40, 0, 20, 7, 3))
+        inland = faces[(faces[:, :, 2].min(1) > 2) & (faces[:, :, 2].max(1) < 18) & (faces[:, :, 0].max(1) < 38)]
+        self.assertTrue(len(inland))
+        np.testing.assert_allclose(inland[:, :, 0], 20 + DEEP * 10, atol=0.01)
+
+    def test_it_reaches_from_under_the_water_to_a_metre_and_a_half_over_it(self):
+        heights = rim(WATER, BED)[:, :, 1]
+        self.assertLess(heights.min(), 5)
+        self.assertAlmostEqual(heights.max(), 5 + RIM_OVER_WATER, places=5)
+
+    def test_shallow_water_and_a_city_without_water_have_none(self):
+        self.assertEqual(rim(WATER, slab(0, 40, 0, 20, 5 - 0.9 * DEEP)).shape, (0, 3, 3))
+        self.assertEqual(WaterRim([]).faces().shape, (0, 3, 3))
+
+    def test_a_high_bridge_changes_nothing(self):
+        np.testing.assert_array_equal(rim(WATER, BED), rim(WATER, BED, slab(10, 20, 0, 20, 12)))
+
+    def test_it_never_stands_on_a_low_deck(self):
+        for shift, top in product(np.linspace(0, 0.5, 11), (5.2, 6.5, 9)):
+            west, east = 10 + shift, 13 + shift
+            faces = rim(WATER, BED, slab(west, east, -2, 22, top)).astype(float)
+            middle = faces[(faces[:, :, 2].min(1) > 1) & (faces[:, :, 2].max(1) < 19)]
+            on_deck = (middle[:, :, 0] > west + 0.001) & (middle[:, :, 0] < east - 0.001)
+            self.assertTrue(len(middle))
+            self.assertFalse(on_deck.any(), f"deck from {west} at {top}")
+
+    def test_ground_counts_only_in_its_own_square(self):
+        laid = WaterRim([WATER])
+        laid.lay_ground(BED, PLAN)
+        laid.lay_ground(slab(0, 40, 0, 20, 5), Square(100, 0, 64, 64))
+        np.testing.assert_array_equal(laid.faces(), rim(WATER, BED))
+
+    def test_the_line_is_closed_round_every_deep_place(self):
+        depth = np.random.default_rng(7).choice([-1.0, 1.0], (40, 40))
+        depth[[0, -1]] = depth[:, [0, -1]] = -1
+        ends = shoreline(depth).reshape(-1, 2).round(9)
+        self.assertTrue((np.unique(ends, axis=0, return_counts=True)[1] == 2).all())
+
+
+if __name__ == "__main__":
+    unittest.main()

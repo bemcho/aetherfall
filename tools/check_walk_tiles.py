@@ -25,14 +25,13 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
 from bake_walk_tiles import BORDER, INDEX, unpacked
-from check_city_full_release import RC_REGISTER, load, read, require
-from walk_water import BODY_HEIGHT, DEEP, UNITS_PER_M, Square, surfaces, water_faces
+from check_city_full_release import MIB, RC_REGISTER, load, read, require
+from walk_water import BODY_HEIGHT, DEEP, PROBE, UNITS_PER_M, Square, surfaces, water_faces
 
+CELL_LIMIT = 64 * MIB
 RADIUS = 0.30 * UNITS_PER_M
 STEP = 0.35 * UNITS_PER_M
 STEEPEST = np.cos(np.radians(45))
-# Surfaces of one column that lie closer together than a hand are one floor.
-HAND = 0.15
 # Water that hangs higher over a floor than this has a floor of its own between them.
 WATER_ABOVE = 12.0
 # The body's room is looked up in small boxes of this size in plan and in height. Every surface is
@@ -72,10 +71,11 @@ class Floors(NamedTuple):
         return self.where(np.lexsort((self.up, self.south, self.east)))
 
 
-def one_floor_a_hand(floors):
+def without_covered(floors):
+    """A floor with another one at most a step over it is not stood on: the body stands on the upper."""
     floors = floors.in_order()
     beside = [np.diff(line, append=np.inf) for line in floors]
-    return floors.where((beside[0] != 0) | (beside[1] != 0) | (beside[2] > HAND))
+    return floors.where((beside[0] != 0) | (beside[1] != 0) | (beside[2] > STEP))
 
 
 def points_on(faces):
@@ -104,8 +104,8 @@ def room_for_a_body(faces, floors, square):
         at = at[((at >= 0) & (at < (wide, tall, deep))).all(1)]
         taken[at[:, 0], at[:, 2], at[:, 1]] = True
     below = np.concatenate([np.zeros((wide, deep, 1), np.int32), np.cumsum(taken, 2, dtype=np.int32)], 2)
-    column_east = ((floors.east + 0.5 - corner[0]) / PLAN).astype(int)
-    column_south = ((floors.south + 0.5 - corner[2]) / PLAN).astype(int)
+    column_east = ((floors.east + PROBE - corner[0]) / PLAN).astype(int)
+    column_south = ((floors.south + PROBE - corner[2]) / PLAN).astype(int)
     knee = np.ceil((floors.up + STEP - corner[1]) / UP).astype(int)
     head = np.floor((floors.up + BODY_HEIGHT - corner[1]) / UP).astype(int)
     free = np.ones(len(floors.up), bool)
@@ -119,7 +119,7 @@ def room_for_a_body(faces, floors, square):
 
 
 def standing_places(faces, square):
-    floors = one_floor_a_hand(Floors(*surfaces(faces, square, STEEPEST)))
+    floors = without_covered(Floors(*surfaces(faces, square, STEEPEST)))
     return floors.where(room_for_a_body(faces, floors, square)) if len(floors.up) else floors
 
 
@@ -177,7 +177,7 @@ def read_tiles(city, folder):
     require(index["register_sha256"] == digest.hex(), "the tiles belong to another city")
     size = index["cell_units"]
     for cell in index["cells"]:
-        raw = read(folder / cell["file"], cell["sha256"], cell["bytes"])
+        raw = read(folder / cell["file"], cell["sha256"], cell["bytes"], CELL_LIMIT)
         square = Square(cell["east"] * size, cell["south"] * size, size, size)
         yield unpacked(raw, digest, (cell["east"], cell["south"])).astype(float), square
 
