@@ -29,6 +29,8 @@ use crate::home::art::greenhouse::StandingHouse;
 type Face = [Vec3; 3];
 
 const WAIT: Duration = Duration::from_secs(30);
+/// Eight units north of the place under the pointer, over a border of cells.
+const NORTH_EDGE: f32 = 92.;
 const CITY_WORDS: &str = "Click any clear street to start. Right click to cancel.";
 
 /// Level paving at `height` over the city's root, round the place under the test's pointer. Two
@@ -153,6 +155,60 @@ fn a_city_with_cells_is_walked_over_their_border() {
     until(app, |app| feet(app).z < 90.);
 
     assert!((feet(app).y - town.at.y).abs() < 0.02, "{}", feet(app));
+}
+
+/// Where the walker of a new town of `faces` has got to north with these keys held down.
+fn stop_north(test: &str, faces: impl FnOnce(f32) -> Vec<Face>, codes: &[KeyCode]) -> Vec3 {
+    let mut town = town(test, faces);
+    let at = town.at;
+    let app = &mut town.app;
+    start(app);
+    until(app, |app| is_held(app, at - Vec3::Z * 6.));
+    for &code in codes {
+        key(app, code, Pressed);
+    }
+    updates(app, 200);
+    feet(app)
+}
+
+/// `paving` with `change` done to each corner north of the edge at z = 92.
+fn paving_with_north(height: f32, change: impl Fn(Vec3) -> Vec3) -> Vec<Face> {
+    let is_north = |face: &Face| face.iter().all(|corner| corner.z <= NORTH_EDGE);
+    paving(height)
+        .into_iter()
+        .map(|face| {
+            if is_north(&face) {
+                face.map(&change)
+            } else {
+                face
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn a_long_roll_stops_at_a_wall_a_rim_and_the_water_where_a_run_does() {
+    let across = |bottom, high| wall(Vec3::new(-9., bottom, NORTH_EDGE), Vec3::X * 0.8, high);
+    let at_a_wall = |height: f32| [paving(height), across(height, 6.)].concat();
+    let at_a_rim = |height| paving_with_north(height, |corner| corner - Vec3::Y * 12.);
+    // Its bed alone would let a body step down: the baker's unseen band stops it.
+    let at_the_water = |height: f32| {
+        let bed = paving_with_north(height, |corner| corner - Vec3::Y * 0.6);
+        [bed, across(height - 1., 5.5)].concat()
+    };
+    let places: [(&str, &dyn Fn(f32) -> Vec<Face>); 3] = [
+        ("wall", &at_a_wall),
+        ("rim", &at_a_rim),
+        ("water", &at_the_water),
+    ];
+    for (name, faces) in places {
+        let run = [KeyCode::KeyW, KeyCode::ShiftLeft];
+        let run = stop_north(&format!("run-{name}"), faces, &run);
+        let roll = stop_north(&format!("roll-{name}"), faces, &[KeyCode::Digit2]);
+
+        assert!(run.z > NORTH_EDGE - 0.1 && run.z < 94., "{name}: {run}");
+        assert!(roll.distance(run) < 0.1, "{name}: {roll}, the run {run}");
+    }
 }
 
 #[test]
