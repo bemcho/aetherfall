@@ -1,9 +1,12 @@
 use std::f32::consts::{PI, TAU};
 
 use bevy::prelude::*;
-use gt_collision::{BodySize, SolidMesh, StepLimits};
+#[cfg(test)]
+use gt_collision::SolidMesh;
+use gt_collision::{BodySize, StepLimits};
 use serde::Deserialize;
 
+use super::stone::Footing;
 pub(super) use crate::home::city_scale::CityScale as PeopleScale;
 
 /// A picture counts as at most this long, so that a stall does not throw the walker far.
@@ -197,7 +200,7 @@ pub(super) struct Walker {
 
 impl Walker {
     /// Down at once, up again only where the standing body fits.
-    pub(super) fn take_posture(&mut self, crouches: bool, solid: &SolidMesh, rules: &WalkRules) {
+    pub(super) fn take_posture(&mut self, crouches: bool, solid: &impl Footing, rules: &WalkRules) {
         let has_to_stay_low =
             || self.posture == Posture::Crouched && !solid.is_clear(self.feet, rules.body());
         self.posture = if crouches || has_to_stay_low() {
@@ -234,7 +237,13 @@ impl Walker {
         self.velocity_m_s = Vec2::ZERO;
     }
 
-    pub(super) fn step(&mut self, solid: &SolidMesh, way: Vec2, rules: &WalkRules, seconds: f32) {
+    pub(super) fn step(
+        &mut self,
+        solid: &impl Footing,
+        way: Vec2,
+        rules: &WalkRules,
+        seconds: f32,
+    ) {
         if way == Vec2::ZERO {
             return;
         }

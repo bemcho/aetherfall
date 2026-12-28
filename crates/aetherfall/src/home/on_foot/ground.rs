@@ -21,15 +21,16 @@ use sha2::{Digest, Sha256};
 
 mod rooms;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
+use super::super::art::city;
 use rooms::{Rooms, RoomsEntry};
 
-const INDEX: &str = "cells.json";
+pub(super) const INDEX: &str = "cells.json";
 const FORMAT: &str = "AFCELL01";
 const MAX_INDEX_BYTES: u64 = 4 << 20;
-/// The bound of `tools/check_walk_tiles.py`.
-const MAX_CELL_BYTES: u64 = 64 << 20;
+/// The bound of `tools/check_walk_tiles.py`, for a cell's file and the rooms' alike.
+const MAX_TILE_BYTES: u64 = 64 << 20;
 /// One grid for all cells: a cell on a grid of its own would hold a body fast at its border.
 const STEPS_PER_UNIT: f32 = 128.0;
 const GRID_STEP: f32 = 1.0 / STEPS_PER_UNIT;
@@ -148,7 +149,24 @@ pub(super) enum GroundState {
     NotInCity,
 }
 
-#[derive(Resource)]
+/// What the index must say of the city for its cells to be walked.
+#[derive(Clone)]
+pub(super) struct CityPins {
+    /// The SHA-256 of its part register.
+    pub(super) register: String,
+    /// The SHA-256 of its flowing water, which is not in the register.
+    pub(super) flow: String,
+}
+
+impl CityPins {
+    pub(super) fn installed() -> Self {
+        Self {
+            register: city::installed_register_digest().to_owned(),
+            flow: city::installed_flow_digest().to_owned(),
+        }
+    }
+}
+
 pub(super) struct Ground {
     register: String,
     root: f32,
@@ -163,22 +181,22 @@ pub(super) struct Ground {
 }
 
 impl Ground {
-    /// Reads the index of the cells in `folder`, for the city that `register` names, whose root
-    /// stands at the height `root`.
+    /// Reads the index of the cells in `folder`, for the city of `pins`, whose root stands at the
+    /// height `root`.
     pub(super) fn open(
         folder: PathBuf,
-        register: String,
+        pins: CityPins,
         root: f32,
     ) -> Task<Result<Self, GroundError>> {
-        AsyncComputeTaskPool::get().spawn(async move { Self::from_index(&folder, register, root) })
+        AsyncComputeTaskPool::get().spawn(async move { Self::from_index(&folder, pins, root) })
     }
 
-    fn from_index(folder: &Path, register: String, root: f32) -> Result<Self, GroundError> {
+    fn from_index(folder: &Path, pins: CityPins, root: f32) -> Result<Self, GroundError> {
         let index = IndexFile::read(&folder.join(INDEX))?;
         if index.format != FORMAT {
             return Err(GroundError::UnknownFormat);
         }
-        if index.register_sha256 != register {
+        if index.register_sha256 != pins.register || index.flow_sha256 != pins.flow {
             return Err(GroundError::WrongCity);
         }
         if index.steps_per_unit != Some(STEPS_PER_UNIT) {
@@ -198,7 +216,7 @@ impl Ground {
             None => None,
         };
         Ok(Self {
-            register,
+            register: pins.register,
             root,
             cell_units: index.cell_units,
             border_units: index.border_units,
@@ -343,6 +361,10 @@ impl Ground {
             Some(tile) if self.sources.contains_key(&tile) => GroundState::Coming,
             _ => GroundState::NotInCity,
         }
+    }
+
+    pub(super) fn has_rooms(&self) -> bool {
+        self.rooms.is_some()
     }
 
     /// Whether `at` is in the house, behind the glass of its front.
@@ -497,6 +519,7 @@ fn free_off_the_picture(held: BTreeMap<Tile, SolidMesh>, coming: Option<Coming>)
 struct IndexFile {
     format: String,
     register_sha256: String,
+    flow_sha256: String,
     cell_units: f32,
     border_units: f32,
     /// Cells made before there was one common grid do not name it.
@@ -584,7 +607,7 @@ fn read_at_most(path: &Path, limit: u64) -> Result<Vec<u8>, GroundError> {
 }
 
 fn read_tile(source: &Source, register: &str, root: f32) -> Result<SolidMesh, GroundError> {
-    if source.bytes > MAX_CELL_BYTES {
+    if source.bytes > MAX_TILE_BYTES {
         return Err(GroundError::DamagedIndex);
     }
     // One byte more, to see a file that has grown.
@@ -604,7 +627,7 @@ struct Fields<'a>(&'a [u8]);
 
 impl Fields<'_> {
     fn bytes<const N: usize>(&mut self) -> Result<[u8; N], GroundError> {
-        let (head, rest) = self.0.split_first_chunk().ok_or(GroundError::DamagedCell)?;
+        let (head, rest) = self.0.split_first_chunk().ok_or(GroundError::DamagedTile)?;
         self.0 = rest;
         Ok(*head)
     }
@@ -662,7 +685,7 @@ impl Header {
             step: fields.vector()?,
         };
         if !(header.low.is_finite() && header.step.is_finite()) {
-            return Err(GroundError::DamagedCell);
+            return Err(GroundError::DamagedTile);
         }
         if !header.is_on_the_common_grid() {
             return Err(GroundError::OffTheGrid);
@@ -694,10 +717,10 @@ fn decode(
     let (grid, numbers) = corners
         .checked_mul(CORNER_BYTES)
         .and_then(|length| fields.0.split_at_checked(length))
-        .ok_or(GroundError::DamagedCell)?;
+        .ok_or(GroundError::DamagedTile)?;
     let width = if corners <= SHORT_CORNERS { 2 } else { 4 };
     if triangles.checked_mul(3 * width) != Some(numbers.len()) {
-        return Err(GroundError::DamagedCell);
+        return Err(GroundError::DamagedTile);
     }
     let corners: Vec<Vec3> = grid
         .as_chunks::<CORNER_BYTES>()
@@ -740,7 +763,7 @@ pub(super) enum GroundError {
     WrongLength,
     WrongSum,
     WrongPlace,
-    DamagedCell,
+    DamagedTile,
     OffTheGrid,
     CornerOutOfRange,
     Mesh(SolidMeshError),
@@ -767,7 +790,7 @@ impl fmt::Display for GroundError {
             Self::WrongLength => f.write_str("A walking file has the wrong size."),
             Self::WrongSum => f.write_str("A walking file was changed after it was made."),
             Self::WrongPlace => f.write_str("A walking file belongs to another place."),
-            Self::DamagedCell => f.write_str("A walking file is damaged."),
+            Self::DamagedTile => f.write_str("A walking file is damaged."),
             Self::OffTheGrid => f.write_str("The walking cells do not fit together."),
             Self::CornerOutOfRange => {
                 f.write_str("A walking file names a corner that it does not have.")

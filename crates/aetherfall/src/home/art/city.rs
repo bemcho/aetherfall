@@ -234,6 +234,15 @@ pub(in crate::home) const fn installed_register_digest() -> &'static str {
     INSTALLED.art.register_pin
 }
 
+/// The SHA-256 of the installed city's flowing water, which its register does not name. Empty for
+/// a release without water: what is made of a city names its water, so nothing fits that one.
+pub(in crate::home) const fn installed_flow_digest() -> &'static str {
+    match INSTALLED.art.water {
+        Some(water) => water.sha256,
+        None => "",
+    }
+}
+
 fn locate() -> Result<PathBuf, CityProblem> {
     let folder = folder_of_this_launch()?;
     if folder.is_dir() {

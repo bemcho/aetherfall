@@ -1,7 +1,11 @@
 //! The made-up house: a front across the way north with a gateway in it, and a hall behind.
 
-use super::super::super::solid::{Extent, Square};
+use super::super::super::{
+    solid::{Extent, Square},
+    walker::WalkRules,
+};
 use super::*;
+use crate::home::layout::builtin_table;
 
 /// The cell numbers in the header of the rooms' file, written out.
 const ROOMS_PLACE: Cell = Cell {
@@ -16,12 +20,12 @@ const SPEEDS: [f32; 3] = [0.21, RUN, ROLL];
 
 /// What a house's rooms reach over, heights from the city's root.
 #[derive(Clone, Copy)]
-struct Reach {
+pub(in super::super::super) struct Reach {
     low: Vec3,
     high: Vec3,
 }
 
-const HOUSE: Reach = Reach {
+pub(in super::super::super) const HOUSE: Reach = Reach {
     low: Vec3::new(11., 0., 4.),
     high: Vec3::new(21., 6., 22.),
 };
@@ -84,7 +88,7 @@ fn stone_as_walked() -> Vec<Face> {
 }
 
 /// Writes the rooms' file into a baked city and names it in the index, as the baker does.
-fn add_rooms(scratch: &Scratch, faces: &[Face], reach: Reach) {
+pub(in super::super::super) fn add_rooms(scratch: &Scratch, faces: &[Face], reach: Reach) {
     let triangles: Vec<[u32; 3]> = (0..faces.len() as u32)
         .map(|face| [3 * face, 3 * face + 1, 3 * face + 2])
         .collect();
@@ -301,6 +305,34 @@ fn a_ball_past_the_box_or_along_its_face_goes_all_the_way() {
 }
 
 #[test]
+fn a_ball_beside_the_box_and_parallel_to_it_meets_the_city() {
+    let (_scratch, mut ground) = house("ball-beside");
+    settle(&mut ground, at(16., 30.));
+    let (east, west) = (Vec3::new(30., 1.5, 36.), Vec3::new(0., 1.5, 36.));
+
+    // The wall in the square ends at x = 20.
+    let way = ground.ball_way(east, west, 0.3);
+
+    assert!((way - 9.7 / 30.).abs() < 0.01, "{way}");
+}
+
+#[test]
+fn no_walk_begins_in_the_hall_that_the_picture_shows_shut() {
+    let (_scratch, mut ground) = house("start-indoors");
+    settle(&mut ground, at(16., 12.));
+    let stone = Stone::City(ground);
+    let mut table = builtin_table();
+    table.street_grid = None;
+    let start_under = |south| {
+        let pointer = Ray3d::new(Vec3::new(16., 5., south), Dir3::NEG_Y);
+        stone.paving(pointer, WalkRules::trial(), &table)
+    };
+
+    assert_eq!(start_under(10.), None);
+    assert!(start_under(26.).is_some());
+}
+
+#[test]
 fn while_the_rooms_are_not_held_a_ball_meets_the_front_of_the_house() {
     let (_scratch, mut ground) = house("ball-late-rooms");
     settle(&mut ground, at(16., 30.));
@@ -483,9 +515,14 @@ fn the_baked_rooms_are_read_and_the_gateway_leads_into_the_hall() {
     );
     // The cells may be those of a city that is not installed yet.
     let index: Value = serde_json::from_slice(&fs::read(folder.join(INDEX_NAME)).unwrap()).unwrap();
-    let register = index["register_sha256"].as_str().unwrap().to_owned();
+    let named = |sum: &str| index[sum].as_str().unwrap().to_owned();
+    let pins = CityPins {
+        register: named("register_sha256"),
+        flow: named("flow_sha256"),
+    };
+    let register = pins.register.clone();
     AsyncComputeTaskPool::get_or_init(TaskPool::default);
-    let mut ground = block_on(Ground::open(folder, register.clone(), 0.)).unwrap();
+    let mut ground = block_on(Ground::open(folder, pins, 0.)).unwrap();
     read_tile(&ground.sources[&Tile::Rooms], &register, 0.).unwrap();
     // Before the great gate, and in the hall, where no cell has a floor.
     let square = Vec3::new(2., 57., 2.);

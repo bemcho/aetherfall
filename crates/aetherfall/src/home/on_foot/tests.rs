@@ -6,7 +6,7 @@ use bevy::ui_widgets::ButtonPlugin;
 use gt_collision::SolidMesh;
 use gt_settings::{Binding, Bindings, Dialog, Rebind, SettingsOpen};
 
-use super::{walker::Posture, *};
+use super::{solid::Square, walker::Posture, *};
 use crate::{
     Action,
     home::{
@@ -30,6 +30,8 @@ use crate::{
     },
 };
 
+mod in_the_city;
+
 #[test]
 fn the_walk_takes_the_named_place_then_the_citys_then_the_data_folders() {
     let scratch = Scratch::new("walk-places");
@@ -43,7 +45,11 @@ fn the_walk_takes_the_named_place_then_the_citys_then_the_data_folders() {
 }
 
 fn trial(scratch: &Scratch) -> (App, Entity) {
-    let mut app = live_home_app(scratch, |_| {});
+    trial_with(scratch, |_| {})
+}
+
+fn trial_with(scratch: &Scratch, prepare: impl FnOnce(&mut App)) -> (App, Entity) {
+    let mut app = live_home_app(scratch, prepare);
     stand_the_clock_at(&mut app, 2);
     let window = test_view(&mut app);
     let world = app.world_mut();
@@ -60,7 +66,7 @@ fn trial(scratch: &Scratch) -> (App, Entity) {
     let mut win = world.get_mut::<Window>(window).unwrap();
     win.focused = true;
     win.set_cursor_position(Some(point));
-    world.insert_resource(Square::flat(at));
+    world.insert_resource(Stone::Square(Square::flat(at)));
     (app, window)
 }
 
@@ -100,7 +106,7 @@ fn live_home_without_a_flag_has_the_button_and_nothing_of_a_walk() {
     app.update();
     assert_eq!(walk_buttons(&mut app), 1);
     let world = app.world();
-    assert!(!world.contains_resource::<Square>());
+    assert!(!world.contains_resource::<Stone>());
     assert!(!world.contains_resource::<OnFoot>(), "no figure");
     let trial = world.resource::<Trial>();
     assert!(trial.loading.is_none() && trial.mark.is_none());
@@ -862,7 +868,7 @@ fn the_walks_keys_stand_whole_in_the_corner_and_cover_nothing() {
     let figure = app.world_mut().spawn_empty().id();
     let world = app.world_mut();
     let at = Vec3::new(3., world.resource::<HomeLook>().table.root_height_m(), 100.);
-    world.insert_resource(Square::flat(at));
+    world.insert_resource(Stone::Square(Square::flat(at)));
     world.insert_resource(OnFoot {
         walker: Walker {
             feet: at,
@@ -1074,11 +1080,11 @@ fn a_roof_and_a_steep_slope_are_no_place_to_start() {
     };
     tap(&mut app, KeyCode::KeyG);
     for wrong in [Square::flat(paving + Vec3::Y * 12.), slope] {
-        app.insert_resource(wrong);
+        app.insert_resource(Stone::Square(wrong));
         click(&mut app);
         assert!(!app.world().contains_resource::<OnFoot>());
     }
-    app.insert_resource(Square::flat(paving));
+    app.insert_resource(Stone::Square(Square::flat(paving)));
     click(&mut app);
     assert!(app.world().contains_resource::<OnFoot>());
 }
@@ -1250,7 +1256,7 @@ fn stand_before_the_gate(app: &mut App) -> f32 {
         low: Vec3::new(-50., root_m + 56., -160.),
         high: Vec3::new(50., root_m + 106., -4.8),
     });
-    world.insert_resource(square);
+    world.insert_resource(Stone::Square(square));
     let mut walk = world.resource_mut::<OnFoot>();
     walk.walker.feet = at;
     walk.eye = eye::Eye::behind(std::f32::consts::PI);
@@ -1404,7 +1410,7 @@ fn an_eye_far_behind_somebody_outside_goes_over_the_house() {
     let over = view(&mut app).1.translation;
     assert!(over.z < -12. && over.y > roof_m, "{over}");
     let world = app.world();
-    assert!(world.resource::<Square>().is_indoors(over));
+    assert!(world.resource::<Stone>().is_indoors(over));
     let shows_the_rock = world.resource::<rooms::House>().shows_the_rock();
     assert!(shows_the_rock, "above a low roof one is not in a room");
 

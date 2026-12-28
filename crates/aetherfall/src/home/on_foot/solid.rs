@@ -7,17 +7,10 @@ use std::{
 
 use bevy::{
     prelude::*,
-    shape::{Aabb3d, IntersectsVolume, Ray3d, RayCast3d},
-    tasks::{AsyncComputeTaskPool, Task},
+    shape::{Aabb3d, IntersectsVolume, RayCast3d},
 };
 use gt_collision::{SolidMesh, SolidMeshError};
 
-use super::{
-    super::{art::city, layout::TableLayout},
-    walker::WalkRules,
-};
-
-#[derive(Resource)]
 pub(super) struct Square {
     pub(super) mesh: SolidMesh,
     pub(super) bounds: Rect,
@@ -69,36 +62,6 @@ impl Square {
         })
     }
 
-    pub(super) fn load(root: f32) -> Task<Result<Self, SolidError>> {
-        AsyncComputeTaskPool::get().spawn(async move {
-            let path =
-                super::place_of("AETHERFALL_WALK_SOLID", "square.solid", "walk/square.solid")
-                    .ok_or(SolidError::NoFolder)?;
-            read_solid(&path, city::installed_register_digest(), root)
-        })
-    }
-
-    pub(super) fn paving(&self, ray: Ray3d, rules: WalkRules, table: &TableLayout) -> Option<Vec3> {
-        let reach = crate::camera::FAR_M;
-        let way = self.mesh.ball_way(ray.origin, ray.get_point(reach), 0.01);
-        let hit = ray.get_point(way * reach);
-        if way >= 1.0 || !self.bounds.contains(hit.xz()) {
-            return None;
-        }
-        let (y, normal) = self.mesh.floor(hit, 0.05, 0.05)?;
-        if normal.y < rules.limits().steepest_rad.cos() {
-            return None;
-        }
-        // A flat roof can take a capsule too. Start only at the street level.
-        if table.street_grid.is_some()
-            && (table.ground_height_m(hit.xz().to_array()) - y).abs() > rules.limits().up_m
-        {
-            return None;
-        }
-        let feet = hit.with_y(y);
-        self.mesh.is_clear(feet, rules.body()).then_some(feet)
-    }
-
     #[cfg(test)]
     pub(super) fn flat(at: Vec3) -> Self {
         let x = Vec3::X * 100.;
@@ -145,7 +108,7 @@ const ROOMS_COUNT: usize = 4;
 const FACE: usize = 36;
 const MAX_BYTES: usize = HEADER + ROOMS_COUNT + 1_500_000 * FACE;
 
-fn read_solid(path: &Path, register: &str, root: f32) -> Result<Square, SolidError> {
+pub(super) fn read_solid(path: &Path, register: &str, root: f32) -> Result<Square, SolidError> {
     let file = File::open(path).map_err(|_| SolidError::Missing(path.into()))?;
     let mut bytes = Vec::new();
     file.take(MAX_BYTES as u64 + 1)
@@ -253,11 +216,11 @@ fn rim(faces: &[[Vec3; 3]]) -> Option<(Rect, usize)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::tests::Scratch;
 
-    fn file() -> Vec<u8> {
+    pub(in super::super) fn file() -> Vec<u8> {
         file_with_rooms(&[])
     }
 

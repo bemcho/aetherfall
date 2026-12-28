@@ -1,0 +1,296 @@
+//! What the walk stands on and goes round: the solid stone of the whole city where the installed
+//! city has its cells, else the square by the Weigh House. Nobody outside asks which of the two.
+
+use std::path::PathBuf;
+
+use bevy::{
+    prelude::*,
+    tasks::{AsyncComputeTaskPool, Task},
+    window::PrimaryWindow,
+};
+use gt_camera::OrbitCamera;
+use gt_collision::{BodySize, SolidMesh, StepLimits, Stepped};
+
+use super::{
+    OnFoot, Trial, edge,
+    ground::{self, CityPins, Ground, GroundState},
+    solid::{self, SolidError, Square},
+    walker::{ANY_VELOCITY, WalkRules},
+};
+use crate::home::{
+    cover_map::{CoverMap, HeightMap},
+    layout::TableLayout,
+};
+
+/// The march over the height map only finds what to read. The stone itself says where the pointer is.
+const MARCH_UNITS: f32 = 1.0;
+/// The size of what looks for the place under the pointer.
+const POINTER_BALL: f32 = 0.01;
+/// How far above and below the point that the pointer meets its floor is looked for.
+const FLOOR_NEAR: f32 = 0.05;
+
+/// What a body stands on and goes round.
+pub(super) trait Footing {
+    /// As `SolidMesh::step`.
+    fn step(&self, feet: Vec3, along: Vec2, body: BodySize, limits: StepLimits) -> Stepped;
+    /// Whether the body fits here.
+    fn is_clear(&self, feet: Vec3, body: BodySize) -> bool;
+}
+
+impl Footing for SolidMesh {
+    fn step(&self, feet: Vec3, along: Vec2, body: BodySize, limits: StepLimits) -> Stepped {
+        SolidMesh::step(self, feet, along, body, limits)
+    }
+
+    fn is_clear(&self, feet: Vec3, body: BodySize) -> bool {
+        SolidMesh::is_clear(self, feet, body)
+    }
+}
+
+#[derive(Resource)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "there is one at a time, in the world's resources"
+)]
+pub(super) enum Stone {
+    /// Lives while the start mark or the walk does.
+    City(Ground),
+    /// Stays once it is read.
+    Square(Square),
+}
+
+impl Footing for Stone {
+    fn step(&self, feet: Vec3, along: Vec2, body: BodySize, limits: StepLimits) -> Stepped {
+        match self {
+            Self::City(ground) => ground.step(feet, along, body, limits),
+            Self::Square(square) => square.mesh.step(feet, along, body, limits),
+        }
+    }
+
+    fn is_clear(&self, feet: Vec3, body: BodySize) -> bool {
+        match self {
+            Self::City(ground) => ground.is_clear(feet, body),
+            Self::Square(square) => square.mesh.is_clear(feet, body),
+        }
+    }
+}
+
+/// Where the walk's stone lies, and the city that it has to be of. A resource only where that is not
+/// where this launch has it.
+#[derive(Resource, Clone)]
+pub(super) struct StoneFiles {
+    /// The folder of the city's cells.
+    pub(super) cells: Option<PathBuf>,
+    pub(super) square: Option<PathBuf>,
+    pub(super) city: CityPins,
+}
+
+impl StoneFiles {
+    fn of_this_launch() -> Self {
+        Self {
+            cells: super::place_of("AETHERFALL_WALK_CELLS", "cells", "walk/cells"),
+            square: super::place_of("AETHERFALL_WALK_SOLID", "square.solid", "walk/square.solid"),
+            city: CityPins::installed(),
+        }
+    }
+}
+
+/// The stone of `named`, else of this launch, read off the picture's thread.
+pub(super) fn load(named: Option<&StoneFiles>, root: f32) -> Task<Result<Stone, SolidError>> {
+    let named = named.cloned();
+    AsyncComputeTaskPool::get().spawn(async move {
+        let files = named.unwrap_or_else(StoneFiles::of_this_launch);
+        Stone::read(files, root).await
+    })
+}
+
+impl Stone {
+    /// The city's cells where there are some that fit it, else the square. The heights count from
+    /// `root`.
+    pub(super) async fn read(files: StoneFiles, root: f32) -> Result<Self, SolidError> {
+        let StoneFiles {
+            cells,
+            square,
+            city,
+        } = files;
+        let register = city.register.clone();
+        if let Some(folder) = cells.filter(|folder| folder.join(ground::INDEX).is_file()) {
+            match Ground::open(folder, city, root).await {
+                Ok(ground) => return Ok(Self::City(ground)),
+                Err(error) => warn!("Walk on foot: only the square can be walked. {error}"),
+            }
+        }
+        let path = square.ok_or(SolidError::NoFolder)?;
+        solid::read_solid(&path, &register, root).map(Self::Square)
+    }
+
+    /// As `SolidMesh::ball_way`.
+    pub(super) fn ball_way(&self, from: Vec3, to: Vec3, radius: f32) -> f32 {
+        match self {
+            Self::City(ground) => ground.ball_way(from, to, radius),
+            Self::Square(square) => square.mesh.ball_way(from, to, radius),
+        }
+    }
+
+    fn floor(&self, at: Vec3, up: f32, down: f32) -> Option<(f32, Vec3)> {
+        match self {
+            Self::City(ground) => ground.floor(at, up, down),
+            Self::Square(square) => square.mesh.floor(at, up, down),
+        }
+    }
+
+    /// Whether the stone at `at` is here. Past it the height map keeps the eye over the roofs, and
+    /// no walk begins.
+    pub(super) fn knows(&self, at: Vec3) -> bool {
+        match self {
+            Self::City(ground) => ground.state_at(at) == GroundState::Held,
+            Self::Square(square) => square.bounds.contains(at.xz()),
+        }
+    }
+
+    /// Whether the way leads from `feet` to stone that cannot be read.
+    pub(super) fn is_lost_ahead(&self, feet: Vec3, way: Vec2) -> bool {
+        match self {
+            Self::City(ground) => {
+                way != Vec2::ZERO
+                    && ground.state_at(feet + Vec3::new(way.x, 0., way.y)) == GroundState::Failed
+            }
+            Self::Square(_) => false,
+        }
+    }
+
+    pub(super) fn is_indoors(&self, at: Vec3) -> bool {
+        match self {
+            Self::City(ground) => ground.is_indoors(at),
+            Self::Square(square) => square.is_indoors(at),
+        }
+    }
+
+    /// Whether the straight way from one place to the other leads through the house's rooms.
+    pub(super) fn leads_indoors(&self, from: Vec3, to: Vec3) -> bool {
+        match self {
+            Self::City(ground) => ground.leads_indoors(from, to),
+            Self::Square(square) => square.leads_indoors(from, to),
+        }
+    }
+
+    /// The eye's farthest distance from a person at `at`, in real metres, where a room limits it.
+    pub(super) fn reach_m(&self, at: Vec3) -> Option<f32> {
+        match self {
+            Self::City(ground) => ground.reach_m(at),
+            Self::Square(square) => square.reach_m(at),
+        }
+    }
+
+    /// Whether the Weigh House's rooms belong to this stone.
+    pub(super) fn has_rooms(&self) -> bool {
+        match self {
+            Self::City(ground) => ground.has_rooms(),
+            Self::Square(square) => square.rooms.is_some(),
+        }
+    }
+
+    /// The velocities, in real metres a second, that somebody at `feet` may have.
+    pub(super) fn velocities(&self, feet: Vec3, gate_is_open: bool, rules: &WalkRules) -> Rect {
+        match self {
+            Self::City(_) => ANY_VELOCITY,
+            Self::Square(square) => {
+                edge::velocities_before_the_edge(feet, square, gate_is_open, rules)
+            }
+        }
+    }
+
+    /// Where a walk can begin under a pointer whose ray is `ray`: on known stone out of doors, level
+    /// enough, on the street and with room for a body.
+    pub(super) fn paving(&self, ray: Ray3d, rules: WalkRules, table: &TableLayout) -> Option<Vec3> {
+        let reach = crate::camera::FAR_M;
+        let way = self.ball_way(ray.origin, ray.get_point(reach), POINTER_BALL);
+        let hit = ray.get_point(way * reach);
+        // Through the open gateway of the stone the pointer would find the hall behind the gate
+        // that the picture shows shut.
+        if way >= 1.0 || !self.knows(hit) || self.is_indoors(hit) {
+            return None;
+        }
+        let (y, normal) = self.floor(hit, FLOOR_NEAR, FLOOR_NEAR)?;
+        if normal.y < rules.limits().steepest_rad.cos() {
+            return None;
+        }
+        // A flat roof can take a capsule too. Start only at the street level.
+        if table.street_grid.is_some()
+            && (table.ground_height_m(hit.xz().to_array()) - y).abs() > rules.limits().up_m
+        {
+            return None;
+        }
+        let feet = hit.with_y(y);
+        self.is_clear(feet, rules.body()).then_some(feet)
+    }
+
+    /// Called once a picture: reads and lets go of the stone round `feet`. Never waits.
+    fn hold_around(&mut self, feet: Vec3, heading: Vec2) {
+        // The square is all there from the start.
+        if let Self::City(ground) = self {
+            ground.hold_around(feet, heading);
+        }
+    }
+
+    /// As `hold_around`, round the place that the pointer's ray comes to.
+    fn hold_under(&mut self, ray: Ray3d, map: &HeightMap) {
+        if let Self::City(ground) = self
+            && let Some(place) = place_under(ray, map)
+        {
+            ground.hold_around(place, Vec2::ZERO);
+        }
+    }
+
+    /// What a player reads who shall point at a place to start.
+    pub(super) fn point_words(&self) -> &'static str {
+        match self {
+            Self::City(_) => "Click any clear street to start. Right click to cancel.",
+            Self::Square(_) => "Click clear paving by the Weigh House. Right click to cancel.",
+        }
+    }
+}
+
+/// About where the ray first goes under the height map, which keeps room over all stone: what the
+/// ray meets lies there or behind it.
+fn place_under(ray: Ray3d, map: &HeightMap) -> Option<Vec3> {
+    (1..=(crate::camera::FAR_M / MARCH_UNITS) as u32)
+        .map(|step| ray.get_point(step as f32 * MARCH_UNITS))
+        .find(|&at| map.height_m(at).is_some_and(|height_m| at.y <= height_m))
+}
+
+/// Before `Step`: the stone round the walker, or round the place under the pointer while the start
+/// mark is out. Step, eye and mark of one picture then meet the same stone.
+pub(super) fn hold(
+    stone: Option<ResMut<Stone>>,
+    walk: Option<Res<OnFoot>>,
+    trial: Res<Trial>,
+    cover: Res<CoverMap>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    cameras: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
+) {
+    let Some(mut stone) = stone else {
+        return;
+    };
+    if let Some(walk) = walk {
+        stone.hold_around(walk.walker.feet, walk.walker.velocity_m_s);
+        return;
+    }
+    if trial.mark.is_none() {
+        return;
+    }
+    let pointer = windows.single().ok().and_then(Window::cursor_position);
+    let ray = pointer
+        .zip(cameras.single().ok())
+        .and_then(|(at, (camera, eye))| camera.viewport_to_world(eye, at).ok());
+    if let Some((ray, map)) = ray.zip(cover.standing()) {
+        stone.hold_under(ray, map);
+    }
+}
+
+/// The city's stone goes with the start mark and with the walk: the next one reads it anew.
+pub(super) fn let_go_of_the_city(world: &mut World) {
+    if matches!(world.get_resource::<Stone>(), Some(Stone::City(_))) {
+        world.remove_resource::<Stone>();
+    }
+}

@@ -1,0 +1,370 @@
+//! The walk on the cells of a made-up city, through the whole app.
+
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
+
+use bevy::{
+    tasks::{TaskPool, block_on},
+    world_serialization::{WorldAsset, WorldAssetRoot, WorldInstanceSpawner},
+};
+use serde_json::{Value, json};
+
+use super::super::{
+    ground::tests::{
+        baked, ground_tiles, pins,
+        rooms::{HOUSE, add_rooms},
+        wall,
+    },
+    solid,
+    stone::{self, StoneFiles},
+};
+use super::*;
+
+type Face = [Vec3; 3];
+
+const WAIT: Duration = Duration::from_secs(30);
+const CITY_WORDS: &str = "Click any clear street to start. Right click to cancel.";
+
+/// Level paving at `height` over the city's root, round the place under the test's pointer. Two
+/// cells meet in it at z = 96.
+fn paving(height: f32) -> Vec<Face> {
+    let centre = Vec3::new(0., height, 100.);
+    ground_tiles(-30., 30., 2.)
+        .into_iter()
+        .map(|face| face.map(|corner| corner + centre))
+        .collect()
+}
+
+/// `trial` with no stone yet: the cells of a city round the place under the pointer are still to
+/// be read.
+struct Town {
+    app: App,
+    /// The place under the pointer.
+    at: Vec3,
+    cells: Scratch,
+    _home: Scratch,
+}
+
+fn town(test: &str, faces: impl FnOnce(f32) -> Vec<Face>) -> Town {
+    town_with(test, faces, |_| {})
+}
+
+/// `faces` gets the height of the street over the city's root.
+fn town_with(
+    test: &str,
+    faces: impl FnOnce(f32) -> Vec<Face>,
+    prepare: impl FnOnce(&mut App),
+) -> Town {
+    let home = Scratch::new(&format!("walk-town-{test}"));
+    let (mut app, _) = trial_with(&home, prepare);
+    let table = &app.world().resource::<HomeLook>().table;
+    let at = Vec3::new(3., table.ground_height_m([3., 100.]), 100.);
+    let cells = baked(
+        &format!("walk-{test}"),
+        &faces(at.y - table.root_height_m()),
+    );
+    app.world_mut().remove_resource::<Stone>();
+    app.insert_resource(StoneFiles {
+        cells: Some(cells.0.clone()),
+        square: None,
+        city: pins(),
+    });
+    app.insert_resource(CoverMap::of_boxes(&[(
+        [-30., at.y - 1., 70.],
+        [30., at.y, 130.],
+    )]));
+    Town {
+        app,
+        at,
+        cells,
+        _home: home,
+    }
+}
+
+/// Pictures until `done`, however long the reads off the picture's thread take.
+fn until(app: &mut App, mut done: impl FnMut(&mut App) -> bool) {
+    let began = Instant::now();
+    while !done(app) {
+        assert!(began.elapsed() < WAIT, "still waiting");
+        app.update();
+        std::thread::yield_now();
+    }
+}
+
+fn mark_is_shown(app: &mut App) -> bool {
+    let mark = app.world().resource::<Trial>().mark;
+    mark.and_then(|mark| app.world().get::<Visibility>(mark)) == Some(&Visibility::Visible)
+}
+
+fn is_held(app: &App, at: Vec3) -> bool {
+    app.world()
+        .get_resource::<Stone>()
+        .is_some_and(|stone| stone.knows(at))
+}
+
+/// Presses Walk and starts the walk as soon as the mark shows.
+fn start(app: &mut App) -> Entity {
+    tap(app, KeyCode::KeyG);
+    until(app, mark_is_shown);
+    click(app);
+    app.world().resource::<OnFoot>().figure
+}
+
+fn stone_of(cells: Option<&Path>, square: &Path, root: f32) -> Result<Stone, SolidError> {
+    AsyncComputeTaskPool::get_or_init(TaskPool::default);
+    let files = StoneFiles {
+        cells: cells.map(Path::to_path_buf),
+        square: Some(square.into()),
+        city: pins(),
+    };
+    block_on(Stone::read(files, root))
+}
+
+fn house_models(app: &mut App) -> usize {
+    let world = app.world_mut();
+    world
+        .query::<&WorldAssetRoot>()
+        .iter(world)
+        .filter(|root| {
+            root.0
+                .path()
+                .is_some_and(|path| path.source().as_str() == Some("house"))
+        })
+        .count()
+}
+
+#[test]
+fn a_city_with_cells_is_walked_over_their_border() {
+    let mut town = town("border", paving);
+    let app = &mut town.app;
+    tap(app, KeyCode::KeyG);
+    until(app, mark_is_shown);
+    assert!(says(app, CITY_WORDS));
+    click(app);
+
+    key(app, KeyCode::KeyW, Pressed);
+    key(app, KeyCode::ShiftLeft, Pressed);
+    until(app, |app| feet(app).z < 90.);
+
+    assert!((feet(app).y - town.at.y).abs() < 0.02, "{}", feet(app));
+}
+
+#[test]
+fn cells_that_cannot_be_walked_leave_the_square() {
+    let scratch = Scratch::new("walk-town-refused");
+    let square = scratch.0.join("square.solid");
+    let mut bytes = solid::tests::file();
+    bytes[8..40].fill(0x1a);
+    std::fs::write(&square, bytes).unwrap();
+    let cells = baked("walk-refused", &paving(0.));
+    let is_square = |folder| matches!(stone_of(folder, &square, 0.), Ok(Stone::Square(_)));
+    let sound_city = stone_of(Some(&cells.0), &square, 0.);
+    assert!(matches!(sound_city, Ok(Stone::City(_))));
+    assert!(is_square(None));
+    assert!(is_square(Some(&scratch.0)), "a folder without an index");
+
+    let index = cells.0.join("cells.json");
+    let sound = std::fs::read(&index).unwrap();
+    for (field, other) in [
+        ("register_sha256", json!("3c".repeat(32))),
+        ("flow_sha256", json!("3c".repeat(32))),
+        ("steps_per_unit", json!(64)),
+    ] {
+        let mut changed: Value = serde_json::from_slice(&sound).unwrap();
+        changed[field] = other;
+        std::fs::write(&index, changed.to_string()).unwrap();
+        assert!(is_square(Some(&cells.0)), "{field}");
+    }
+}
+
+#[test]
+fn the_mark_waits_for_the_ground_under_the_pointer() {
+    let mut town = town("late-mark", paving);
+    let app = &mut town.app;
+    key(app, KeyCode::KeyG, Pressed);
+    app.update();
+
+    until(app, |app| app.world().contains_resource::<Stone>());
+
+    assert!(!mark_is_shown(app), "nothing is held yet");
+    until(app, mark_is_shown);
+}
+
+#[test]
+fn no_mark_shows_where_a_body_has_no_room() {
+    let mut town = town("no-room", |height| {
+        let mut faces = paving(height);
+        // So low that the pointer looks over it, half a unit beside its place.
+        faces.extend(wall(Vec3::new(2.5, height, 95.), Vec3::Z * 0.35, 0.5));
+        faces
+    });
+    let at = town.at;
+    let app = &mut town.app;
+    tap(app, KeyCode::KeyG);
+
+    until(app, |app| is_held(app, at));
+    app.update();
+
+    assert!(!mark_is_shown(app));
+}
+
+#[test]
+fn the_stone_is_held_before_the_step_and_before_the_mark_of_the_same_picture() {
+    fn between_the_step_and_the_hold() {}
+    fn between_the_mark_and_the_hold() {}
+    let scratch = Scratch::new("walk-town-step-order");
+    let mut app = live_home_app(&scratch, |_| {});
+    assert!(!has_an_order_with(
+        &mut app,
+        between_the_step_and_the_hold
+            .after(OnFootSystems::Step)
+            .before(stone::hold)
+    ));
+    let scratch = Scratch::new("walk-town-mark-order");
+    let mut app = live_home_app(&scratch, |_| {});
+    assert!(!has_an_order_with(
+        &mut app,
+        between_the_mark_and_the_hold
+            .after(point)
+            .before(stone::hold)
+    ));
+}
+
+#[test]
+fn leaving_takes_the_citys_stone_and_the_next_walk_reads_it_again() {
+    let with_scenes = |app: &mut App| {
+        app.init_asset::<WorldAsset>()
+            .init_resource::<WorldInstanceSpawner>();
+    };
+    let mut town = town_with("again", paving, with_scenes);
+    add_rooms(&town.cells, &paving(0.), HOUSE);
+    let app = &mut town.app;
+    for walk in ["first", "second"] {
+        let figure = start(app);
+        assert_eq!(house_models(app), 3, "{walk}");
+
+        tap(app, KeyCode::KeyG);
+
+        assert!(!app.world().contains_resource::<Stone>(), "{walk}");
+        assert!(app.world().get_entity(figure).is_err(), "{walk}");
+        assert_eq!(house_models(app), 0, "{walk}");
+    }
+}
+
+#[test]
+fn a_right_click_on_the_mark_takes_the_citys_stone() {
+    let mut town = town("right-click", paving);
+    let app = &mut town.app;
+    tap(app, KeyCode::KeyG);
+    until(app, mark_is_shown);
+
+    mouse(app, MouseButton::Right, Pressed);
+    app.update();
+
+    assert!(app.world().resource::<Trial>().mark.is_none());
+    assert!(!app.world().contains_resource::<Stone>());
+}
+
+#[test]
+fn leaving_home_takes_the_citys_stone() {
+    let mut town = town("leave-home", paving);
+    let app = &mut town.app;
+    start(app);
+
+    tap(app, KeyCode::F9);
+
+    assert!(!app.world().contains_resource::<OnFoot>());
+    assert!(!app.world().contains_resource::<Stone>());
+}
+
+#[test]
+fn the_square_stays_when_a_walk_ends() {
+    let scratch = Scratch::new("walk-town-square-stays");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+
+    tap(&mut app, KeyCode::KeyG);
+
+    assert!(!app.world().contains_resource::<OnFoot>());
+    assert!(matches!(
+        app.world().get_resource::<Stone>(),
+        Some(Stone::Square(_))
+    ));
+}
+
+#[test]
+fn a_cell_that_cannot_be_read_says_so_once_where_it_stops_the_body() {
+    let mut town = town("failed", paving);
+    let north = town.cells.0.join("0_2.solid");
+    let mut bytes = std::fs::read(&north).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::write(&north, bytes).unwrap();
+    let app = &mut town.app;
+    start(app);
+
+    key(app, KeyCode::KeyW, Pressed);
+    until(app, |app| says(app, NOT_WALKED_YET));
+
+    assert!((96. ..96.25).contains(&feet(app).z), "{}", feet(app));
+    let world = app.world_mut();
+    let mut notices = world.query_filtered::<&mut Text, With<HomeNotice>>();
+    for mut notice in notices.iter_mut(world) {
+        notice.0.clear();
+    }
+    updates(app, 20);
+    assert!(!says(app, NOT_WALKED_YET));
+}
+
+#[test]
+fn the_eye_asks_the_height_map_only_past_the_cells_that_are_held() {
+    let mut town = town("eye", paving);
+    let at = town.at;
+    let app = &mut town.app;
+    start(app);
+    // A roof far over the whole street.
+    app.insert_resource(CoverMap::of_boxes(&[(
+        [-60., at.y, 40.],
+        [60., at.y + 60., 400.],
+    )]));
+    updates(app, 10);
+    let near = view(app).1.translation;
+    assert!(near.y < at.y + 30., "{near}");
+
+    // Behind the cells of this city.
+    app.world_mut().resource_mut::<OnFoot>().eye.arm_m = 40.;
+    updates(app, 10);
+
+    let far = view(app).1.translation;
+    assert!(far.y > at.y + 60., "{far}");
+}
+
+#[test]
+fn in_the_city_too_the_shut_gate_stops_body_and_eye() {
+    let scratch = Scratch::new("walk-town-gate");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    let root_m = stand_before_the_gate(&mut app);
+    // The paving goes on through the gateway, at the height of the hall's floor.
+    let floor: Vec<Face> = ground_tiles(-32., 32., 2.)
+        .into_iter()
+        .map(|face| face.map(|corner| corner + Vec3::Y * 57.))
+        .collect();
+    let cells = baked("walk-gate", &floor);
+    app.insert_resource(stone_of(Some(&cells.0), &cells.0, root_m).unwrap());
+    let behind_the_gate = Vec3::new(2., root_m + 57., -12.);
+    until(&mut app, |app| is_held(app, behind_the_gate));
+    updates(&mut app, 3);
+    let eye = view(&mut app).1.translation;
+    assert!((-7.6..0.).contains(&eye.z), "before the leaves: {eye}");
+
+    key(&mut app, KeyCode::KeyS, Pressed);
+    updates(&mut app, 200);
+
+    let stopped = feet(&app);
+    assert!((-7.6..-5.).contains(&stopped.z), "{stopped}");
+    app.insert_resource(rooms::House::ready());
+    updates(&mut app, 200);
+    assert!(feet(&app).z < -9.2, "{}", feet(&app));
+}

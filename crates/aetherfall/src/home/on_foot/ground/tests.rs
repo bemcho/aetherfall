@@ -9,11 +9,12 @@ use std::{
 use bevy::tasks::{TaskPool, block_on};
 use serde_json::{Value, json};
 
-use super::super::super::art::city;
+use super::super::stone::Stone;
+use super::super::walker::{Posture, WalkRules, Walker};
 use super::*;
 use crate::tests::Scratch;
 
-mod rooms;
+pub(in super::super) mod rooms;
 
 type Face = [Vec3; 3];
 
@@ -79,8 +80,19 @@ const USUAL: Sizes = Sizes {
     border: BORDER,
 };
 
-fn register() -> String {
+pub(in super::super) fn register() -> String {
     "1a".repeat(32)
+}
+
+fn flow() -> String {
+    "2b".repeat(32)
+}
+
+pub(in super::super) fn pins() -> CityPins {
+    CityPins {
+        register: register(),
+        flow: flow(),
+    }
 }
 
 fn at(x: f32, z: f32) -> Vec3 {
@@ -92,7 +104,7 @@ fn quad(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> [Face; 2] {
 }
 
 /// Level ground at height 0 from `low` to `high`, east and south, in tiles of side `tile`.
-fn ground_tiles(low: f32, high: f32, tile: f32) -> Vec<Face> {
+pub(in super::super) fn ground_tiles(low: f32, high: f32, tile: f32) -> Vec<Face> {
     let count = ((high - low) / tile).round() as u16;
     let line = |number: u16| low + f32::from(number) * tile;
     (0..count)
@@ -116,7 +128,7 @@ fn open_country() -> Vec<Face> {
 }
 
 /// An upright wall from the ground, in 30 pieces from `start`.
-fn wall(start: Vec3, piece: Vec3, height: f32) -> Vec<Face> {
+pub(in super::super) fn wall(start: Vec3, piece: Vec3, height: f32) -> Vec<Face> {
     let up = Vec3::Y * height;
     (0..30_u8)
         .flat_map(|number| {
@@ -210,7 +222,7 @@ fn sum(bytes: &[u8]) -> String {
 }
 
 /// Writes the cells of a city of `faces` and their index into a scratch folder.
-fn baked(test: &str, faces: &[Face]) -> Scratch {
+pub(in super::super) fn baked(test: &str, faces: &[Face]) -> Scratch {
     baked_with(test, faces, USUAL)
 }
 
@@ -239,7 +251,7 @@ fn baked_with(test: &str, faces: &[Face], sizes: Sizes) -> Scratch {
         })
         .collect();
     let index = json!({
-        "format": "AFCELL01", "register_sha256": register(), "flow_sha256": "",
+        "format": "AFCELL01", "register_sha256": register(), "flow_sha256": flow(),
         "cell_units": sizes.cell, "border_units": sizes.border, "steps_per_unit": 128,
         "rim_triangles": 0, "cells": entries,
     });
@@ -249,7 +261,7 @@ fn baked_with(test: &str, faces: &[Face], sizes: Sizes) -> Scratch {
 
 fn open_at(folder: &Path, root: f32) -> Result<Ground, GroundError> {
     AsyncComputeTaskPool::get_or_init(TaskPool::default);
-    block_on(Ground::open(folder.into(), register(), root))
+    block_on(Ground::open(folder.into(), pins(), root))
 }
 
 fn open(folder: &Path) -> Result<Ground, GroundError> {
@@ -992,7 +1004,7 @@ fn counts_and_numbers_that_cannot_be_are_damage() {
     let header = refused_content("header", |bytes| bytes.truncate(20));
 
     for refused in [corners, triangles, step, low, header] {
-        assert!(matches!(refused, GroundError::DamagedCell), "{refused:?}");
+        assert!(matches!(refused, GroundError::DamagedTile), "{refused:?}");
     }
 }
 
@@ -1050,7 +1062,7 @@ fn every_baked_cell_is_read_and_the_square_has_floor() {
     );
     AsyncComputeTaskPool::get_or_init(TaskPool::default);
     let register = city::installed_register_digest();
-    let mut ground = block_on(Ground::open(folder, register.to_owned(), 0.)).unwrap();
+    let mut ground = block_on(Ground::open(folder, CityPins::installed(), 0.)).unwrap();
     assert!(!ground.sources.is_empty());
     for source in ground.sources.values() {
         if let Err(error) = read_tile(source, register, 0.) {
@@ -1063,4 +1075,53 @@ fn every_baked_cell_is_read_and_the_square_has_floor() {
     settle(&mut ground, square);
 
     assert!(ground.floor(square, 2., 2.).is_some());
+}
+
+#[test]
+fn only_a_failed_cell_ahead_is_lost_a_late_one_is_not() {
+    let scratch = baked("lost-ahead", &open_country());
+    let east = scratch.0.join("1_0.solid");
+    let mut bytes = fs::read(&east).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(&east, bytes).unwrap();
+    let mut failed = open(&scratch.0).unwrap();
+    settle(&mut failed, at(28., 16.));
+    let (_late_scratch, mut late) = city_of("late-ahead", &open_country());
+    settle(&mut late, at(28., 16.));
+    late.held.remove(&EAST_TILE);
+    let feet = at(31.8, 16.);
+
+    let failed = Stone::City(failed);
+
+    assert!(failed.is_lost_ahead(feet, Vec2::X * RUN));
+    assert!(!failed.is_lost_ahead(feet, Vec2::NEG_X * RUN));
+    assert!(!Stone::City(late).is_lost_ahead(feet, Vec2::X * RUN));
+}
+
+#[test]
+fn under_a_low_roof_on_a_border_or_off_the_held_ground_one_stays_down() {
+    let roof = |x, z| Vec3::new(x, 4.5, z);
+    let mut faces = open_country();
+    faces.extend(quad(
+        roof(28., 10.),
+        roof(36., 10.),
+        roof(36., 22.),
+        roof(28., 22.),
+    ));
+    let (_scratch, mut ground) = city_of("low-roof", &faces);
+    settle(&mut ground, at(28., 16.));
+    let stone = Stone::City(ground);
+    let posture_at = |feet| {
+        let mut walker = Walker {
+            feet,
+            posture: Posture::Crouched,
+            ..default()
+        };
+        walker.take_posture(false, &stone, &WalkRules::trial());
+        walker.posture
+    };
+
+    assert_eq!(posture_at(at(CELL, 16.)), Posture::Crouched, "under it");
+    assert_eq!(posture_at(at(CELL, 30.)), Posture::Standing);
+    assert_eq!(posture_at(at(400., 16.)), Posture::Crouched, "not held");
 }
