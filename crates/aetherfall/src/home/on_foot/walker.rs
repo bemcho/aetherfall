@@ -1031,10 +1031,9 @@ mod tests {
         }
     }
 
-    /// A known limit of `gt_collision` (its `todo-issues.md`): beside a wall, over a slope, a body may
-    /// hang before it lands. Counted on 28/12/2026 at three times as many places, on level floor and
-    /// four slopes, of 7,200 landings each: 15 late without a key, one of them for good, and 27 with
-    /// S, by 0.68 s at the most. Whoever hangs for good is put back at the take-off.
+    /// A known limit of `gt_collision`: beside a wall, over a slope, a body may hang before it lands.
+    /// Of these 7,200 starts before the rim repair, three were late without a key and eleven with S.
+    /// One hung until the return to take-off. No other key or level floor had a late landing.
     #[test]
     fn beside_a_wall_a_jump_lands_in_time_but_for_a_few_on_slopes() {
         const MOST_LATE: usize = 14;
@@ -1102,6 +1101,10 @@ mod tests {
                 }
             }
         }
+        println!(
+            "Wall landings over 30 ms late: {}, put back: {put_back}",
+            late.len()
+        );
         assert!(late.len() <= MOST_LATE && put_back <= 1, "{late:#?}");
     }
 
@@ -1264,35 +1267,87 @@ mod tests {
         }
     }
 
-    /// The round foot comes down on the rim of the terrace, its middle already past it.
+    /// A round foot can rest on the lip with its middle already past it. Check the actual contact
+    /// against the edge at y = 0, z = -1, then walk out under the same controls as on level ground.
+    fn walk_off_the_lip(
+        walker: &mut Walker,
+        solid: &SolidMesh,
+        drop_m: f32,
+        rate: u16,
+        case: &str,
+    ) {
+        let feet = walker.feet;
+        let radius = WalkRules::in_metres().body().radius_m;
+        let to_edge = (feet.y + radius).hypot(feet.z + 1.);
+        assert!(
+            feet.z < -1. && feet.y >= -radius && (to_edge - radius).abs() < 0.005,
+            "unsupported: {case}"
+        );
+
+        go(walker, solid, &[KeyCode::KeyW], rate, 0.6);
+        assert!(
+            walker.feet.z < feet.z - 0.4,
+            "no progress from {case}: {}",
+            walker.feet
+        );
+        assert!(
+            (walker.feet.y + drop_m).abs() < 0.01,
+            "still on the lip after {case}: {}",
+            walker.feet
+        );
+    }
+
+    /// At each height, start 1–28 cm past the rim at three picture rates. Only a low lip can
+    /// support the foot with a walkable step down to the lower floor.
     #[test]
-    fn whoever_comes_down_on_a_rim_while_they_go_along_it_rolls_off_it() {
-        const WALK: [KeyCode; 1] = [KeyCode::KeyD];
-        const RUN_ALONG: [KeyCode; 2] = [KeyCode::KeyD, KeyCode::ShiftLeft];
-        const INTO_IT: [KeyCode; 2] = [KeyCode::KeyD, KeyCode::KeyS];
-        for drop_m in [0.45, 2., 2.9] {
-            for past_m in [0.01, 0.02, 0.06, 0.12] {
-                for (codes, pace_m_s) in [(&WALK[..], 1.4), (&RUN_ALONG, 4.5), (&INTO_IT, 1.4)] {
+    fn whoever_comes_down_on_a_rim_can_walk_off_or_lands_below() {
+        use KeyCode::{KeyD, KeyS, KeyW, ShiftLeft};
+        let rules = WalkRules::in_metres();
+        let ways: [(&[KeyCode], f32); 5] = [
+            (&[], rules.walk_m_s),
+            (&[KeyD], rules.walk_m_s),
+            (&[KeyD, ShiftLeft], rules.run_m_s),
+            (&[KeyD, KeyS], rules.walk_m_s),
+            (&[KeyD, KeyW], rules.walk_m_s),
+        ];
+        for drop_m in [0.30, 0.45, 1., 2., 2.9] {
+            let solid = long_terrace(drop_m);
+            for (codes, pace_m_s) in ways {
+                let (mut advanced, mut on_lip) = (0, 0);
+                for cm in 1_u8..=28 {
                     for rate in [20, 60, 144] {
-                        let start = Vec3::new(-4.9, 0., -1. - past_m);
+                        let start = Vec3::new(-4.9, 0., -1. - f32::from(cm) * 0.01);
                         let mut walker = Walker {
                             feet: start,
                             velocity_m_s: Vec2::X * pace_m_s,
                             ..default()
                         };
-                        let solid = long_terrace(drop_m);
-                        let (seconds, _) = jump(&mut walker, &solid, held(codes), rate);
+                        let (seconds, _) = jump_by(&rules, &mut walker, &solid, held(codes), rate);
                         let feet = walker.feet;
                         let case = format!(
-                            "{drop_m} m, {past_m} m past, {codes:?}, {rate}: {feet} after {seconds} s"
+                            "{drop_m} m, {cm} cm past, {codes:?}, {rate}: {feet} after {seconds} s"
                         );
-                        println!("{case}");
-                        let is_down = (feet.y + drop_m).abs() < 0.01;
-                        // S leads back onto the terrace.
-                        let is_up = codes == INTO_IT && feet.y.abs() < 0.01 && feet.x > -4.;
-                        assert!(is_down || is_up, "{case}");
+                        assert_eq!(walker.posture, Posture::Standing, "{case}");
+                        // Even a diagonal jump must advance along the edge and cover a walking jump.
+                        assert!(
+                            feet.x > start.x + 0.7 && feet.xz().distance(start.xz()) > 0.9,
+                            "{case}"
+                        );
+                        if codes.contains(&KeyS) {
+                            assert!(feet.z > -1. && feet.y.abs() < 0.01, "{case}");
+                        } else if (feet.y + drop_m).abs() < 0.01 {
+                            assert!(feet.z < -1., "{case}");
+                        } else {
+                            assert!(drop_m <= 0.45 && !codes.contains(&KeyW), "{case}");
+                            walk_off_the_lip(&mut walker, &solid, drop_m, rate, &case);
+                            on_lip += 1;
+                        }
+                        advanced += 1;
                     }
                 }
+                println!(
+                    "Rim {drop_m} m, {codes:?}: {advanced} advanced, {on_lip} walked off the lip"
+                );
             }
         }
     }
