@@ -97,8 +97,7 @@ impl Jump {
 
     /// Goes on from `feet` for `seconds`, covering `way` unless something stops it. Nothing if that
     /// leads too deep, as it does where there is no ground at all, or into a cleft between steep
-    /// faces, where nobody can stand or walk, or if it
-    /// takes longer than any fall.
+    /// faces, where nobody can stand or walk, or if it takes longer than any fall.
     pub(super) fn fly(
         &mut self,
         solid: &SolidMesh,
