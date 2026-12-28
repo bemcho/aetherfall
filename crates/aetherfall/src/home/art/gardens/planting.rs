@@ -263,7 +263,7 @@ pub(in crate::home) struct GardenDecoration(#[cfg(test)] pub(in crate::home) Str
 pub(super) struct SpeciesMeshes {
     pub(super) mesh: Handle<Mesh>,
     /// The file's own surface, copied into `material` once it has loaded.
-    pub(super) surface: Handle<StandardMaterial>,
+    pub(super) surface: Option<Handle<StandardMaterial>>,
     pub(super) material: Handle<GardenMaterial>,
     /// The share of light through the leaves the material is to have.
     leaf_light: f32,
@@ -465,9 +465,9 @@ fn species_meshes(
                 mesh: 0,
                 primitive: 0,
             }
-            .from_asset(file.clone()),
+            .from_asset(file),
         ),
-        surface: server.load(file.with_label(surface_label())),
+        surface: None,
         material: materials.add(species_material(species, wind, clock)),
         leaf_light: 0.0,
         full_glow: LinearRgba::BLACK,
@@ -481,12 +481,31 @@ pub(super) fn species_asset(tier: Tier, species: &str) -> AssetPath<'static> {
 }
 
 /// The label Bevy's glTF loader gives a file's first material as a `StandardMaterial`.
-fn surface_label() -> String {
+pub(super) fn surface_label() -> String {
     let material = GltfAssetLabel::Material {
         index: 0,
         is_scale_inverted: false,
     };
     format!("{material}/std")
+}
+
+/// Loading two labels concurrently makes Bevy read and decode the GLB twice.
+/// Once the primitive arrives, its sibling material is already registered. Asking
+/// for that label now keeps it alive and still reports a missing label as a failure.
+pub(super) fn retain_species_surfaces(
+    server: Res<AssetServer>,
+    meshes: Res<Assets<Mesh>>,
+    mut species: ResMut<GardenSpecies>,
+) {
+    if species.0.is_empty() {
+        return;
+    }
+    for ((tier, name), plant) in &mut species.0 {
+        if plant.surface.is_none() && meshes.contains(&plant.mesh) {
+            let path = species_asset(*tier, name).with_label(surface_label());
+            plant.surface = Some(server.load(path));
+        }
+    }
 }
 
 /// Copies each loaded species surface into its garden material, made matte and with the light
@@ -497,7 +516,10 @@ pub(super) fn adopt_surfaces(
     materials: &mut Assets<GardenMaterial>,
 ) {
     for meshes in species.0.values_mut().filter(|meshes| !meshes.adopted) {
-        if let Some(surface) = surfaces.get(&meshes.surface)
+        if let Some(surface) = meshes
+            .surface
+            .as_ref()
+            .and_then(|handle| surfaces.get(handle))
             && let Some(mut material) = materials.get_mut(&meshes.material)
         {
             material.base = surface.clone();
@@ -1069,7 +1091,7 @@ mod tests {
         };
         let meshes = SpeciesMeshes {
             mesh: Handle::default(),
-            surface: surfaces.add(glass),
+            surface: Some(surfaces.add(glass)),
             material: materials.add(species_material("olive", wind, Handle::default())),
             leaf_light: 0.0,
             full_glow: LinearRgba::BLACK,

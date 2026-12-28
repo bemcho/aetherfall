@@ -335,7 +335,12 @@ impl Arrivals {
 
     fn note_species(&mut self, files: &DrawnFiles, meshes: &SpeciesMeshes) {
         self.note_mesh(files, meshes.mesh.id());
-        self.note_surface(files, &files.materials, meshes.surface.id(), |plain| plain);
+        if let Some(surface) = &meshes.surface {
+            self.note_surface(files, &files.materials, surface.id(), |plain| plain);
+        } else if files.meshes.contains(&meshes.mesh) {
+            // A mesh already resident when requested gets its surface next PreUpdate.
+            self.waiting = true;
+        }
     }
 
     /// Every mesh `choice` holds but those Ultra alone draws, which `note_close` notes.
