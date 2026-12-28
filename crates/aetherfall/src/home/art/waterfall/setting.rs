@@ -216,6 +216,24 @@ mod tests {
     }
 
     #[test]
+    fn only_the_two_smallest_presets_start_with_the_city_waterfall() {
+        use crate::graphics::StartupGraphics::*;
+        for (profile, expected) in [
+            (Minimum, RealWaterfall::Off),
+            (Compact, RealWaterfall::Off),
+            (Balanced, RealWaterfall::On),
+            (High, RealWaterfall::On),
+            (Full, RealWaterfall::On),
+        ] {
+            let mut world = World::new();
+            world.insert_resource(profile);
+            world.insert_resource(RealWaterfall::On);
+            world.run_system_once(read_the_setting).unwrap();
+            assert_eq!(*world.resource::<RealWaterfall>(), expected, "{profile:?}");
+        }
+    }
+
+    #[test]
     fn a_changed_setting_counts_at_once_and_a_missing_one_is_on() {
         let mut world = World::new();
         world.insert_resource(RealWaterfall::Off);
