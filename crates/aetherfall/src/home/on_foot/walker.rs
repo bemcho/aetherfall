@@ -224,7 +224,7 @@ pub(super) struct Walker {
     pub(super) velocity_m_s: Vec2,
     pub(super) posture: Posture,
     /// Until the figure is out of a roll that something stopped, no other one starts.
-    rest_s: f32,
+    pub(super) rest_s: f32,
 }
 
 impl Walker {
