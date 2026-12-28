@@ -4,10 +4,13 @@ mod eye;
 mod figure;
 mod gate;
 mod great_hall;
+mod ground;
 mod house_lamps;
+mod indoors;
 mod roll;
 mod rooms;
 mod solid;
+mod stone;
 #[cfg(test)]
 mod tests;
 mod walker;
@@ -33,6 +36,7 @@ use super::{
     HomeMode, HomeScene, HomeSystems, LIVE_TO_BATTLE, LiveHint,
     art::city,
     city_ready,
+    cover_map::CoverMap,
     driver::{HomeGame, HomeLook},
     hud::{ClockButtonRow, HomeHud, HomeNotice, show_in_notice},
     time_buttons::{BesideTheTimeButtons, ClockHold, ClockHolds, add_buttons_beside_the_date},
@@ -44,14 +48,15 @@ use crate::{
     ui_theme::{UiFont, UiTheme},
     widgets,
 };
-use solid::{SolidError, Square};
+use solid::SolidError;
+use stone::Stone;
 use walker::{CROUCH_TOO, CROUCH_TOO_NAME, FIXED_KEYS, Steering, WalkRules, Walker, steering};
 
 #[derive(Resource, Default)]
 pub(super) struct Trial {
     toggle: bool,
     mark: Option<Entity>,
-    loading: Option<Task<Result<Square, SolidError>>>,
+    loading: Option<Task<Result<Stone, SolidError>>>,
     rules: WalkRules,
 }
 
@@ -134,7 +139,13 @@ pub(super) fn add(app: &mut App) {
                 add_button
                     .after(add_buttons_beside_the_date)
                     .in_set(HomeSystems::Sync),
-                (choose_start.after(crate::pause::act_on_pause), point, read)
+                (
+                    choose_start.after(crate::pause::act_on_pause),
+                    stone::take_in_the_greenhouses,
+                    stone::hold,
+                    point,
+                    read,
+                )
                     .chain()
                     .in_set(Read),
                 step.in_set(Step).run_if(walking),
@@ -269,7 +280,9 @@ struct Access<'w, 's> {
     city: Option<Res<'w, super::art::city::NewCity>>,
     mouse: ResMut<'w, ButtonInput<MouseButton>>,
     look: Res<'w, HomeLook>,
-    square: Option<Res<'w, Square>>,
+    stone: Option<Res<'w, Stone>>,
+    files: Option<Res<'w, stone::StoneFiles>>,
+    cover: Res<'w, CoverMap>,
 }
 
 impl Access<'_, '_> {
@@ -332,7 +345,7 @@ fn keys_while_walking(bindings: &Bindings<Action>) -> String {
 }
 
 const CLOSE_FIRST: &str = "Close the open card or window first, then walk.";
-const POINT_AT_PAVING: &str = "Click clear paving by the Weigh House. Right click to cancel.";
+const NOT_WALKED_YET: &str = "This part of the city cannot be walked yet.";
 
 type CityView<'w, 's> = Query<
     'w,
@@ -378,7 +391,7 @@ fn choose_start(
     } else if toggle {
         trial.arm(&mut commands, &access, &mut notices);
     }
-    trial.take_the_loaded_square(&mut commands, &mut notices);
+    trial.take_the_loaded_stone(&mut commands, &mut notices);
 }
 
 fn leave(commands: &mut Commands, person: &OnFoot, cameras: &mut CityView) {
@@ -389,16 +402,18 @@ fn leave(commands: &mut Commands, person: &OnFoot, cameras: &mut CityView) {
     }
     commands.entity(person.figure).try_despawn();
     commands.remove_resource::<OnFoot>();
+    commands.queue(stone::let_go_of_the_city);
 }
 
 impl Trial {
     fn arm(&mut self, commands: &mut Commands, access: &Access, notices: &mut Notice) {
         self.mark = Some(commands.spawn(start_mark()).id());
-        if access.square.is_some() {
-            show_in_notice(notices, POINT_AT_PAVING);
+        if let Some(stone) = &access.stone {
+            show_in_notice(notices, stone.point_words());
         } else {
-            self.loading = Some(Square::load(access.look.table.root_height_m()));
-            show_in_notice(notices, "Preparing the walking square…");
+            let root = access.look.table.root_height_m();
+            self.loading = Some(stone::load(access.files.as_deref(), root));
+            show_in_notice(notices, "Preparing the walk…");
         }
     }
 
@@ -407,9 +422,10 @@ impl Trial {
         if let Some(mark) = self.mark.take() {
             commands.entity(mark).try_despawn();
         }
+        commands.queue(stone::let_go_of_the_city);
     }
 
-    fn take_the_loaded_square(&mut self, commands: &mut Commands, notices: &mut Notice) {
+    fn take_the_loaded_stone(&mut self, commands: &mut Commands, notices: &mut Notice) {
         let Some(result) = self
             .loading
             .as_mut()
@@ -419,9 +435,9 @@ impl Trial {
         };
         self.loading = None;
         match result {
-            Ok(square) => {
-                commands.insert_resource(square);
-                show_in_notice(notices, POINT_AT_PAVING);
+            Ok(stone) => {
+                show_in_notice(notices, stone.point_words());
+                commands.insert_resource(stone);
             }
             Err(error) => {
                 warn!("Walk on foot: {error}");
@@ -467,7 +483,7 @@ fn point(
         &mut OrbitControls,
     )>,
 ) {
-    let (Some(mark), Some(square)) = (trial.mark, access.square.as_deref()) else {
+    let (Some(mark), Some(stone)) = (trial.mark, access.stone.as_deref()) else {
         return;
     };
     let Ok((mut node, mut shown)) = marks.get_mut(mark) else {
@@ -492,7 +508,8 @@ fn point(
         return;
     };
     let rules = trial.rules;
-    let Some(feet) = square.paving(ray, rules, &access.look.table) else {
+    let map = access.cover.standing();
+    let Some(feet) = stone.paving(ray, rules, &access.look.table, map) else {
         return;
     };
     node.left = px(at.x - 11.);
@@ -592,22 +609,24 @@ fn read(
 
 fn step(
     mut person: ResMut<OnFoot>,
-    square: Res<Square>,
+    stone: Res<Stone>,
     house: Res<rooms::House>,
     look: Res<HomeLook>,
     time: Res<Time<Real>>,
+    mut notices: Notice,
+    mut was_lost_ahead: Local<bool>,
 ) {
     let walk = &mut *person;
     if !walk.active {
         walk.moving = false;
+        *was_lost_ahead = false;
         return;
     }
     let seconds = time.delta_secs();
     let gate_is_open = house.lets_a_body_through();
-    let allowed =
-        edge::velocities_before_the_edge(walk.walker.feet, &square, gate_is_open, &walk.rules);
+    let allowed = stone.velocities(walk.walker.feet, gate_is_open, &walk.rules);
     walk.walker
-        .follow_keys(walk.steering, walk.eye.way_yaw(), &square.mesh, &walk.rules);
+        .follow_keys(walk.steering, walk.eye.way_yaw(), &*stone, &walk.rules);
     let mut way = walk.walker.pace(
         walk.steering,
         walk.eye.way_yaw(),
@@ -627,8 +646,14 @@ fn step(
         }
     }
     let before = walk.walker.walked_m;
-    walk.walker.step(&square.mesh, way, &walk.rules, seconds);
+    walk.walker.step(&*stone, way, &walk.rules, seconds);
     walk.moving = walk.walker.walked_m > before;
+    // Asked a body's width ahead: right at the stop the feet still creep now and then.
+    let is_lost_ahead = stone.is_lost_ahead(walk.walker.feet, way, walk.rules.body().radius_m);
+    if is_lost_ahead && !*was_lost_ahead {
+        show_in_notice(&mut notices, NOT_WALKED_YET);
+    }
+    *was_lost_ahead = is_lost_ahead;
     if walk.eye.arm_m == 0. {
         walk.walker.facing = walk.eye.way_yaw();
     }
@@ -673,6 +698,7 @@ fn exit(
     trial.mark = None;
     trial.loading = None;
     trial.toggle = false;
+    commands.queue(stone::let_go_of_the_city);
     if let Some(person) = walk {
         if *state.get() == AppState::Match {
             commands.insert_resource(super::travel::HomeView(person.saved.orbit));

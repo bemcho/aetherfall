@@ -39,9 +39,10 @@ use crate::home::{
     city_scale::CityScale,
     driver::HomeLook,
     on_foot::{
-        OnFoot, OnFootSystems, Square,
+        OnFoot, OnFootSystems,
         gate::GATEWAY,
         rooms::{self, House},
+        stone::Stone,
         walking,
     },
 };
@@ -321,8 +322,8 @@ pub(super) fn add(app: &mut App) {
     );
 }
 
-fn request_the_pictures(mut commands: Commands, server: Res<AssetServer>, square: Res<Square>) {
-    if square.rooms.is_some() {
+fn request_the_pictures(mut commands: Commands, server: Res<AssetServer>, stone: Res<Stone>) {
+    if stone.has_rooms() {
         commands.insert_resource(RecordedPictures::request(&server));
     }
 }
@@ -457,7 +458,7 @@ mod tests {
             layout::builtin_table,
             on_foot::{
                 SavedView, Trial, exit, eye,
-                solid::Extent,
+                solid::{Extent, Square},
                 walker::{Steering, WalkRules, Walker},
             },
             text::HomeText,
@@ -1008,7 +1009,7 @@ mod tests {
                     .run_if(in_state(AppState::Home)),
             )
             .init_resource::<Trial>()
-            .insert_resource(square)
+            .insert_resource(Stone::Square(square))
             .add_systems(OnExit(AppState::Home), exit)
             .add_systems(Update, end_the_walk_when_asked.in_set(OnFootSystems::Read));
         add_the_hall(&mut app);

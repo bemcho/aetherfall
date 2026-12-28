@@ -26,10 +26,11 @@ use bevy::{
 use gt_camera::OrbitCamera;
 
 use super::{
-    OnFoot, OnFootSystems, Square, eye,
+    OnFoot, OnFootSystems, eye,
     gate::{GATEWAY, Gate},
     great_hall::HallStrengths,
     house_lamps,
+    stone::Stone,
     walker::PeopleScale,
     walking,
 };
@@ -236,10 +237,10 @@ pub(super) fn belongs_to<F: bevy::ecs::query::QueryFilter>(
 fn furnish(
     mut commands: Commands,
     server: Res<AssetServer>,
-    square: Res<Square>,
+    stone: Res<Stone>,
     look: Res<HomeLook>,
 ) {
-    if square.rooms.is_none() {
+    if !stone.has_rooms() {
         return;
     }
     let root_m = look.table.root_height_m();
@@ -409,11 +410,11 @@ pub(super) fn swing(
 pub(super) fn look_in(
     mut house: ResMut<House>,
     walk: Option<Res<OnFoot>>,
-    square: Option<Res<Square>>,
+    stone: Option<Res<Stone>>,
     eyes: Query<&Transform, With<OrbitCamera>>,
 ) {
-    let indoors = walk.zip(square).is_some_and(|(walk, square)| {
-        walk.eye.may_be_indoors() && eyes.iter().any(|eye| square.is_indoors(eye.translation))
+    let indoors = walk.zip(stone).is_some_and(|(walk, stone)| {
+        walk.eye.may_be_indoors() && eyes.iter().any(|eye| stone.is_indoors(eye.translation))
     });
     if house.eye_indoors != indoors {
         house.eye_indoors = indoors;

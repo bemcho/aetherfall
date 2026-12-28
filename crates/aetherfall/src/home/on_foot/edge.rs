@@ -1,4 +1,5 @@
-//! The edge of the walking square brakes a runner. It goes once the whole city can be walked.
+//! The edge of the walking square brakes a runner. It goes with the square, once every city has its
+//! ground cells.
 
 use bevy::prelude::*;
 
@@ -17,7 +18,7 @@ pub(super) fn velocities_before_the_edge(
     gate_is_open: bool,
     rules: &WalkRules,
 ) -> Rect {
-    if square.is_indoors(feet) {
+    if square.indoors().is_some_and(|house| house.is_at(feet)) {
         return ANY_VELOCITY;
     }
     let fastest = |to_the_side: f32| {
