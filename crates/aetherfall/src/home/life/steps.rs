@@ -380,7 +380,7 @@ impl Itinerary {
     }
 
     /// The same trip for somebody who gets up from a bench first.
-    pub fn from_a_bench(self) -> Self {
+    pub fn leaving_a_bench(self) -> Self {
         Self {
             gets_up_s: GET_UP_S,
             ..self
@@ -388,7 +388,7 @@ impl Itinerary {
     }
 
     /// The same trip for somebody who will sit on a bench, at `place`.
-    pub fn to_a_bench(self, place: BenchPlace) -> Self {
+    pub fn reaching_a_bench(self, place: BenchPlace) -> Self {
         let came = self
             .track
             .swung_heading_at(self.track.length_m(), self.swing_m);

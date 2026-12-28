@@ -1597,7 +1597,7 @@ impl OnBenches {
         if self.left.is_some() && gets_up {
             itineraries = itineraries
                 .into_iter()
-                .map(Itinerary::from_a_bench)
+                .map(Itinerary::leaving_a_bench)
                 .collect();
         }
         let Some(places) = &self.reached else {
@@ -1605,7 +1605,7 @@ impl OnBenches {
         };
         let reached = itineraries.into_iter().zip(places);
         reached
-            .map(|(itinerary, &place)| itinerary.to_a_bench(place))
+            .map(|(itinerary, &place)| itinerary.reaching_a_bench(place))
             .collect()
     }
 }

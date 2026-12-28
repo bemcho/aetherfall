@@ -336,7 +336,6 @@ impl GivesWay {
             state,
             at: (Vec2::from(moment.at) + sidestep.by).into(),
             facing: ahead.try_normalize().map_or(moment.facing, Into::into),
-            ..moment
         }
     }
 
