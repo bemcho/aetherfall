@@ -113,7 +113,10 @@ own: it is placed as the detail mesh is.
 `species/<tier>/<species>.glb`
     One file per species and tier: one mesh with one primitive and one material, and the
     attributes POSITION, NORMAL, TEXCOORD_0 and TEXCOORD_1 (the wind weights: x the bend share,
-    y the leaf flutter, as the study's garden-motion.wgsl reads them). No other GLB may stand in
+    y the leaf flutter, as the study's garden-motion.wgsl reads them). Only close bed-earth-*
+    and bed-moss-* sheets marked with extras.stationaryBed = true on their primitive may omit
+    TEXCOORD_1. The game holds all close earth and moss sheets still, so any weights
+    they supply must be zero, even without the marker. No other GLB may stand in
     `species/`.
     The bounds tell the game which way the wind bends a species: one with more than a fifth of its
     height below its origin hangs from there, and is built with the rock behind it, at -Z. No mesh
@@ -693,7 +696,8 @@ def check_glb(folder: Path, name: str, sums: dict[str, str], problems: list[str]
         problems.append(f"{name}: missing")
         return
     try:
-        gltf = glb_json(path.read_bytes())
+        data = path.read_bytes()
+        gltf = glb_json(data)
         meshes = objects(gltf, "meshes")
         primitives = objects(meshes[0], "primitives") if len(meshes) == 1 else []
         materials = objects(gltf, "materials")
@@ -706,10 +710,52 @@ def check_glb(folder: Path, name: str, sums: dict[str, str], problems: list[str]
         problems.append(f"{name}: needs exactly one mesh, one primitive and one material")
         return
     attributes = primitives[0].get("attributes")
+    extras = primitives[0].get("extras")
+    close_bed = name.startswith(("species/close/bed-earth-", "species/close/bed-moss-"))
+    stationary = close_bed and isinstance(extras, dict) and extras.get("stationaryBed") is True
     missing = [key for key in GLB_ATTRIBUTES
+               if not (stationary and key == "TEXCOORD_1")
                if not isinstance(attributes, dict) or key not in attributes]
     if missing:
         problems.append(f"{name}: lacks {', '.join(missing)}")
+    elif close_bed and "TEXCOORD_1" in attributes:
+        try:
+            check_bed_weights(data, gltf, attributes)
+        except ValueError as error:
+            problems.append(f"{name}: {error}")
+
+
+def check_bed_weights(data: bytes, gltf: dict, attributes: dict) -> None:
+    """Check the actual dense UV1 stream. Accessor min/max may be absent or stale."""
+    accessors = objects(gltf, "accessors")
+    weights = named_by(accessors, attributes["TEXCOORD_1"], "TEXCOORD_1 accessor")
+    positions = named_by(accessors, attributes["POSITION"], "POSITION accessor")
+    view = named_by(objects(gltf, "bufferViews"), weights.get("bufferView"), "TEXCOORD_1 view")
+    buffer = named_by(objects(gltf, "buffers"), 0, "TEXCOORD_1 buffer")
+    chunk = 20 + struct.unpack_from("<I", data, 12)[0]
+    if chunk + 8 > len(data) or data[chunk + 4:chunk + 8] != b"BIN\0":
+        raise ValueError("missing TEXCOORD_1 binary chunk")
+    size = struct.unpack_from("<I", data, chunk)[0]
+    count = weights.get("count")
+    start, length = view.get("byteOffset", 0), view.get("byteLength")
+    offset = weights.get("byteOffset", 0)
+    component = weights.get("componentType")
+    if not whole(component) or component not in (5121, 5123, 5126):
+        raise ValueError("unsupported TEXCOORD_1 component")
+    pair = struct.Struct({5121: "<2B", 5123: "<2H", 5126: "<2f"}[component])
+    stride = view.get("byteStride", pair.size)
+    limit = buffer.get("byteLength")
+    if not (weights.get("type") == "VEC2" and "sparse" not in weights
+            and weights.get("normalized", False) is (component != 5126)
+            and view.get("buffer") == 0 and "uri" not in buffer
+            and all(whole(v) and v >= 0 for v in (count, start, length, offset, stride, limit))
+            and count == positions.get("count") and count > 0 and stride >= pair.size
+            and offset + (count - 1) * stride + pair.size <= length
+            and start + length <= limit <= size <= len(data) - chunk - 8):
+        raise ValueError("invalid or unsupported TEXCOORD_1 stream")
+    first = chunk + 8 + start + offset
+    if any(pair.unpack_from(data, first + i * stride) != (0, 0) for i in range(count)):
+        raise ValueError("non-zero TEXCOORD_1 on a stationary close bed")
 
 
 def named_uris(gltf: dict) -> list:
