@@ -8,6 +8,7 @@ mod great_hall;
 mod ground;
 mod house_lamps;
 mod indoors;
+mod jump;
 mod people;
 mod roll;
 mod rooms;
@@ -30,7 +31,7 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
 use gt_camera::{Orbit, OrbitCamera, OrbitCameraSystems, OrbitControls};
-use gt_collision::{BodySize, KeyState, RollDirection, StepLimits, Stepped};
+use gt_collision::{BodySize, Flown, KeyState, RollDirection, StepLimits, Stepped};
 use gt_hud::WorldInput;
 use gt_settings::{Actions, Binding, Bindings, Dialog, ReduceMotion, SettingsSystems};
 
@@ -261,7 +262,8 @@ pub(crate) fn taken_keys() -> impl Iterator<Item = Binding> {
 }
 
 /// What the player can put on other keys, each a row of On foot in Settings.
-const WALK_ACTIONS: [Action; 6] = [
+const WALK_ACTIONS: [Action; 7] = [
+    Action::FootJump,
     Action::FootCrouch,
     Action::FootCrawl,
     Action::FootRollAhead,
@@ -386,13 +388,13 @@ fn keys_while_walking(bindings: &Bindings<Action>) -> String {
         Binding::Key(KeyCode::ControlLeft) => "Left Ctrl".to_owned(),
         other => key_cap(other),
     };
-    let [crouch, crawl] = [Action::FootCrouch, Action::FootCrawl].map(key);
+    let [jump, crouch, crawl] = [Action::FootJump, Action::FootCrouch, Action::FootCrawl].map(key);
     let rolls = RollDirection::ALL
         .map(|way| key(roll_action(way)))
         .join(" ");
     format!(
-        "W A S D walk · Shift run · {crouch} or {CROUCH_TOO_NAME} crouch · {crawl} crawl · {rolls} roll · mouse turn · \
-         right button look around · wheel closer · G leave · Esc Menu"
+        "W A S D walk · Shift run · {jump} jump · {crouch} or {CROUCH_TOO_NAME} crouch · {crawl} crawl · \
+         {rolls} roll · mouse turn · right button look around · wheel closer · G leave · Esc Menu"
     )
 }
 
@@ -638,9 +640,12 @@ fn read(
     walk.steering = steering(&keys);
     walk.steering.crouches |= actions.pressed(Action::FootCrouch);
     walk.steering.crawls = actions.pressed(Action::FootCrawl);
+    // A press in the picture that starts the walk or ends a menu belonged to what was there before.
+    let pressed = |action| was_active && actions.just_pressed(action);
+    walk.steering.jumps = pressed(Action::FootJump);
     walk.steering.rolls = RollDirection::ALL
         .into_iter()
-        .find(|&way| actions.just_pressed(roll_action(way)));
+        .find(|&way| pressed(roll_action(way)));
     walk.steering.roll_keys = RollDirection::ALL.map(|way| KeyState {
         held: actions.pressed(roll_action(way)),
         released: actions.just_released(roll_action(way)),
@@ -668,21 +673,48 @@ struct AsTheGateStands<'a> {
     root: Vec3,
 }
 
-impl Footing for AsTheGateStands<'_> {
-    fn step(&self, feet: Vec3, along: Vec2, body: BodySize, limits: StepLimits) -> Stepped {
+impl AsTheGateStands<'_> {
+    /// The share of a level way that the leaves leave.
+    fn share_of(&self, feet: Vec3, along: Vec2, body: BodySize) -> f32 {
         if self.is_open {
-            return self.stone.step(feet, along, body, limits);
+            return 1.;
         }
         let from = feet - self.root;
         let to = from + Vec3::new(along.x, 0., along.y);
+        gate::way_before_the_leaves(from, to, body.radius_m)
+    }
+}
+
+impl Footing for AsTheGateStands<'_> {
+    fn step(&self, feet: Vec3, along: Vec2, body: BodySize, limits: StepLimits) -> Stepped {
         // Along the leaves the walker still gets on.
-        let share = gate::way_before_the_leaves(from, to, body.radius_m);
+        let share = self.share_of(feet, along, body);
         let possible = Vec2::new(along.x, along.y * share);
         let landed = self.stone.step(feet, possible, body, limits);
         Stepped {
             blocked: landed.blocked || share < 1.,
             ..landed
         }
+    }
+
+    fn step_in_air(
+        &self,
+        feet: Vec3,
+        velocity: Vec3,
+        gravity: f32,
+        seconds: f32,
+        body: BodySize,
+        limits: StepLimits,
+    ) -> Option<Flown> {
+        let share = self.share_of(feet, velocity.xz() * seconds, body);
+        let possible = Vec3::new(velocity.x, velocity.y, velocity.z * share);
+        let flown = self
+            .stone
+            .step_in_air(feet, possible, gravity, seconds, body, limits)?;
+        Some(Flown {
+            met_wall: flown.met_wall || share < 1.,
+            ..flown
+        })
     }
 
     fn is_clear(&self, feet: Vec3, body: BodySize) -> bool {
