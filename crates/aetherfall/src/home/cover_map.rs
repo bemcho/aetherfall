@@ -1010,9 +1010,11 @@ fn start_reading(
     mut cover: ResMut<CoverMap>,
     server: Option<Res<AssetServer>>,
     turning: Res<TurningParts>,
+    city: super::CityWait,
 ) {
-    // While the gardens fit what they put in the parts' place, the last map holds.
-    let waits = cover.gardens_arriving && cover.standing.is_some();
+    // Switching layouts can temporarily expose the original modules before
+    // replacements exist. Keep the last map until planting or refusal settles.
+    let waits = cover.standing.is_some() && (cover.gardens_arriving || city.first_picture_held());
     if waits || cover.reading.is_some() || cover.settled() {
         return;
     }

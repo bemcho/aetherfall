@@ -1088,6 +1088,9 @@ def check_auto_switch():
     first_map = log.find("Home camera map: reading ")
     if first_map < 0 or first_map < log.find("Home gardens: fitted plants="):
         fail("camera map missing or started before the gardens were fitted")
+    parts = re.findall(r"Home camera map: reading (\d+) parts", log)
+    if len(set(parts)) != 1:
+        fail(f"camera read the temporary city during the switch: {parts}")
     require_close_meshes_drawn(run, projection.SIZE[1])
     count = check_auto_gardens(run, "Minimum", log, visits=2)
     fits = re.findall(r"Home gardens: fitted plants=.*? mesh_bytes=", log)

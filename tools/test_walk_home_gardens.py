@@ -126,6 +126,8 @@ if run == "auto-switch":
     if fault == "early-map":
         lines.insert(1, "Home camera map: reading 200 parts")
     lines.insert(5, "Home camera map: reading 167 parts")
+    if fault == "temporary-map":
+        lines.insert(6, "Home camera map: reading 200 parts")
     (out / "game.log").write_text("\n".join(lines))
     for shot in (s.split(":")[1] for s in steps if s.startswith("settle:")):
         green = shot == "full" or (shot == "restored" and fault == "not-restored")
@@ -942,7 +944,7 @@ class WalkHomeGardensAtUltra(GardensTree):
     def test_one_visit_can_check_auto_to_ultra_and_back(self):
         for fault, reason in [("", ""), ("limited-ultra", "full planting"),
                               ("late-ultra", "lost a close mesh"), ("early-map", "before the gardens"),
-                              ("not-restored", "did not restore")]:
+                              ("temporary-map", "temporary city"), ("not-restored", "did not restore")]:
             with self.subTest(fault=fault):
                 run = subprocess.run(["bash", str(WALK), "--auto-switch"],
                                      env=self.environment(fault), capture_output=True, text=True)
