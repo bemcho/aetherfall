@@ -392,15 +392,20 @@ fn both_real_houses_are_entered_by_their_open_side_and_have_walls() {
     let plots = [Vec3::new(-309., 1.62, -241.), Vec3::new(-251., 1.6, -241.)];
     ground.show_houses_on(plots.to_vec());
     for plot in plots {
-        let street = plot + Vec3::Z * 10.;
-        settle(&mut ground, street);
-        let (floor, _) = ground.floor(street, 2., 2.).unwrap();
-
-        let reached = places_reached_in(&ground, plot, street.with_y(floor));
-
-        print_plan(plot, &reached);
+        settle(&mut ground, plot + Vec3::Z * 10.);
+        let [west, east] = [-1., 1.].map(|side| {
+            let street = plot + Vec3::new(side * 3., 0., 10.);
+            let (floor, _) = ground.floor(street, 2., 2.).unwrap();
+            let reached = places_reached_in(&ground, plot, street.with_y(floor));
+            println!("in on side {side}");
+            print_plan(plot, &reached);
+            reached
+        });
         let is_on_the_upper_beds = |at: &Vec3| at.y > plot.y + 2.5 && at.z < plot.z - 2.;
-        assert!(reached.iter().any(is_on_the_upper_beds), "no way up");
+        for reached in [&west, &east] {
+            assert!(reached.iter().any(is_on_the_upper_beds), "no way up");
+        }
+        let reached = [west, east].concat();
         for (way, near) in [(Vec2::X, 9.), (Vec2::NEG_X, 9.), (Vec2::NEG_Y, 3.5)] {
             let is_near_the_wall =
                 |at: &&Vec3| at.z < plot.z + 4. && (**at - plot).xz().dot(way) > near;
@@ -417,7 +422,8 @@ fn both_real_houses_are_entered_by_their_open_side_and_have_walls() {
     }
 }
 
-/// Every place between the house's end walls that a walker gets to from the street.
+/// Every place between the house's end walls that a walker gets to from the street, going in on that
+/// side of the front's middle column where `street` lies.
 fn places_reached_in(ground: &Ground, plot: Vec3, street: Vec3) -> Vec<Vec3> {
     const STRIDE: f32 = 0.25;
     let place = |at: Vec3| ((at - plot) / STRIDE).round().as_ivec3();
@@ -430,7 +436,9 @@ fn places_reached_in(ground: &Ground, plot: Vec3, street: Vec3) -> Vec<Vec3> {
             let way = Vec2::from_angle(f32::from(eighth) * FRAC_PI_4) * STRIDE;
             let at = ground.step(from, way, BODY, LIMITS).feet;
             let off = at - plot;
-            let is_in_front_or_in = off.x.abs() < 11. && off.z < 10.5;
+            let is_in = off.z < 4.9;
+            let is_on_its_side = off.x * (street - plot).x > 0.;
+            let is_in_front_or_in = off.x.abs() < 11. && off.z < 10.5 && (is_in || is_on_its_side);
             if is_in_front_or_in && seen.insert(place(at).to_array()) {
                 reached.push(at);
             }

@@ -70,6 +70,7 @@ mod districts;
 pub mod ground;
 pub mod layout;
 mod light;
+mod look_out;
 mod people_shadow;
 mod picture;
 #[cfg(test)]

@@ -127,6 +127,8 @@ pub(super) fn register_source(app: &mut App) {
 pub(super) fn add(app: &mut App) {
     use OnFootSystems::*;
     app.init_resource::<Trial>()
+        // The camera makes it too, but a Home without one can offer the walk as well.
+        .init_resource::<CoverMap>()
         .configure_sets(
             Update,
             (Read, Step, Pose)

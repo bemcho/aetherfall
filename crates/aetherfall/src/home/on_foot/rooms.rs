@@ -27,7 +27,7 @@ use gt_camera::OrbitCamera;
 
 use super::{
     OnFoot, OnFootSystems, eye,
-    gate::{GATEWAY, Gate},
+    gate::{self, GATEWAY, Gate},
     great_hall::HallStrengths,
     house_lamps,
     stone::Stone,
@@ -35,7 +35,8 @@ use super::{
     walking,
 };
 use crate::home::{
-    HomeScene, art::gardens::GardenDecoration, driver::HomeLook, preview_light::PreviewSun,
+    HomeScene, art::gardens::GardenDecoration, driver::HomeLook, look_out::LookOut,
+    preview_light::PreviewSun,
 };
 
 pub(super) const SOURCE: &str = "house";
@@ -76,6 +77,8 @@ pub(super) fn register_source(app: &mut App) {
 
 pub(super) fn add(app: &mut App) {
     app.init_resource::<House>()
+        .init_resource::<LookOut>()
+        .add_systems(PostUpdate, say_where_to_look_out.after(look_in))
         .add_systems(Update, (note_the_citys_stone, let_the_sun_see_the_rock))
         .add_systems(Update, swing.in_set(OnFootSystems::Pose).run_if(walking))
         .add_systems(
@@ -421,6 +424,29 @@ pub(super) fn look_in(
     }
 }
 
+/// Runs in every picture and asks for the walk itself: whether [`look_in`] has put the eye out of
+/// the house in the picture that ends a walk hangs on its run condition.
+///
+/// The eye is closed in only behind somebody who is indoors too: the box of the back rooms is wider
+/// than their walls, and somebody on the terrace east of the house has the eye in it under the open
+/// sky.
+fn say_where_to_look_out(
+    walk: Option<Res<OnFoot>>,
+    stone: Option<Res<Stone>>,
+    house: Res<House>,
+    mut look_out: ResMut<LookOut>,
+) {
+    let is_closed_in = house.eye_indoors
+        && walk
+            .zip(stone)
+            .is_some_and(|(walk, stone)| stone.is_indoors(walk.walker.feet));
+    look_out.set_if_neq(if is_closed_in {
+        LookOut::OnlyThrough(gate::opening())
+    } else {
+        LookOut::Everywhere
+    });
+}
+
 fn show(house: Res<House>, mut pieces: Query<(&Piece, &mut Visibility)>) {
     for (&piece, mut seen) in &mut pieces {
         seen.set_if_neq(if house.shows(piece) {
@@ -466,7 +492,16 @@ fn show_the_rock(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    use super::{
+        super::{
+            SavedView,
+            solid::{Extent, Square},
+            walker::{Steering, WalkRules, Walker},
+        },
+        *,
+    };
 
     fn house(furnished: bool, gate_open: bool, eye_indoors: bool) -> House {
         let mut gate = Gate::default();
@@ -477,6 +512,85 @@ mod tests {
             furnished,
             gate,
             eye_indoors,
+        }
+    }
+
+    /// Fails for certain if the order of the two is lost: only then does a system fit after the
+    /// saying and before the looking.
+    #[test]
+    fn where_the_eye_looks_out_is_said_after_the_eye_is_looked_for_indoors() {
+        fn between() {}
+        fn has_an_order(app: &mut App) -> bool {
+            app.world_mut()
+                .schedule_scope(PostUpdate, |world, picture| {
+                    picture.initialize(world).is_ok()
+                })
+        }
+        let mut app = App::new();
+        add(&mut app);
+        assert!(has_an_order(&mut app));
+        app.add_systems(
+            PostUpdate,
+            between.after(say_where_to_look_out).before(look_in),
+        );
+        assert!(!has_an_order(&mut app));
+    }
+
+    /// The Weigh House's real rooms and their glass, heights with the city's root at 0.
+    fn weigh_house() -> Stone {
+        let mut square = Square::flat(Vec3::ZERO);
+        square.bounds.min.y = -9.2;
+        square.rooms = Some(Extent {
+            low: Vec3::new(-37.4, 56.41, -147.),
+            high: Vec3::new(40.63, 124.92, -4.8),
+        });
+        Stone::Square(square)
+    }
+
+    fn somebody_at(feet: Vec3) -> OnFoot {
+        OnFoot {
+            walker: Walker { feet, ..default() },
+            rules: WalkRules::default(),
+            saved: SavedView {
+                orbit: OrbitCamera::default().0,
+                transform: Transform::IDENTITY,
+                grab_cursor: false,
+            },
+            figure: Entity::PLACEHOLDER,
+            eye: eye::Eye::default(),
+            steering: Steering::default(),
+            active: false,
+            moving: false,
+            leave: false,
+        }
+    }
+
+    /// Fails if the rooms that limit the eye's reach and those that shut the outside away differ.
+    #[test]
+    fn the_eye_is_kept_near_and_shut_in_in_the_same_rooms() {
+        let mut world = World::new();
+        world.insert_resource(weigh_house());
+        world.insert_resource(House::seen_from_inside());
+        world.init_resource::<LookOut>();
+        for (place, feet, reach_m) in [
+            ("lobby", Vec3::new(1.6, 57., -20.), Some(5.)),
+            ("beside the lobby", Vec3::new(38., 57., -11.), None),
+            ("in the glass", Vec3::new(30., 57., -9.2), None),
+            ("great hall", Vec3::new(1.6, 57., -108.), Some(5.)),
+            ("broad way", Vec3::new(1.6, 57., -55.), Some(5.)),
+            ("small way", Vec3::new(-20., 57., -55.), Some(1.6)),
+            ("terrace east", Vec3::new(46.5, 97.5, -75.5), None),
+        ] {
+            world.insert_resource(somebody_at(feet));
+
+            world.run_system_once(say_where_to_look_out).unwrap();
+
+            let looks_out = match reach_m {
+                Some(_) => LookOut::OnlyThrough(gate::opening()),
+                None => LookOut::Everywhere,
+            };
+            assert_eq!(world.resource::<Stone>().reach_m(feet), reach_m, "{place}");
+            assert_eq!(*world.resource::<LookOut>(), looks_out, "{place}");
         }
     }
 
