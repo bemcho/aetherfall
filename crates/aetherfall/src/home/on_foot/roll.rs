@@ -153,7 +153,7 @@ impl RollShow {
         self.risen_s = (self.risen_s + seconds).min(rise_length_s);
     }
 
-    fn melt_away(&mut self, seconds: f32) {
+    pub(super) fn melt_away(&mut self, seconds: f32) {
         self.weight = (self.weight - seconds / MELT_S).max(0.);
     }
 

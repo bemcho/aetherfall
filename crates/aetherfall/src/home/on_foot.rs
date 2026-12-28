@@ -5,6 +5,7 @@ mod figure;
 mod gate;
 mod great_hall;
 mod house_lamps;
+mod jump;
 mod roll;
 mod rooms;
 mod solid;
@@ -242,7 +243,8 @@ pub(crate) fn taken_keys() -> impl Iterator<Item = Binding> {
 }
 
 /// What the player can put on other keys, each a row of On foot in Settings.
-const WALK_ACTIONS: [Action; 5] = [
+const WALK_ACTIONS: [Action; 6] = [
+    Action::FootJump,
     Action::FootCrouch,
     Action::FootRollAhead,
     Action::FootRollBack,
@@ -361,13 +363,14 @@ impl Looking<'_> {
 
 fn keys_while_walking(bindings: &Bindings<Action>) -> String {
     let key = |action| key_cap(bindings.binding(action));
+    let jump = key(Action::FootJump);
     let crouch = key(Action::FootCrouch);
     let rolls = RollDirection::ALL
         .map(|way| key(roll_action(way)))
         .join(" ");
     format!(
-        "W A S D walk · Shift run · {crouch} or {CROUCH_TOO_NAME} crouch · {rolls} roll · mouse turn · \
-         right button look around · wheel closer · G leave · Esc Menu"
+        "W A S D walk · Shift run · {jump} jump · {crouch} or {CROUCH_TOO_NAME} crouch · {rolls} roll · \
+         mouse turn · right button look around · wheel closer · G leave · Esc Menu"
     )
 }
 
@@ -608,6 +611,7 @@ fn read(
     }
     walk.steering = steering(&keys);
     walk.steering.crouches |= actions.pressed(Action::FootCrouch);
+    walk.steering.jumps = actions.just_pressed(Action::FootJump);
     walk.steering.rolls = RollDirection::ALL
         .into_iter()
         .find(|&way| actions.just_pressed(roll_action(way)));
