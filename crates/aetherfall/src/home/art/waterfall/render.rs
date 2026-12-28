@@ -1369,7 +1369,8 @@ mod tests {
         assert_eq!(fields, FallUniform::FIELDS);
     }
 
-    /// Fails if the fall does not ask where the eye can look out.
+    /// Fails if [`sight_looking_out`] does not ask where the eye can look out. What the fall's two
+    /// passes hand to it is not held.
     #[test]
     fn an_eye_closed_in_away_from_its_opening_sees_nothing_of_the_fall() {
         let picture = UVec2::new(2560, 1440);

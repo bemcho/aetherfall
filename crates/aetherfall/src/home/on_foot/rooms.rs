@@ -426,14 +426,24 @@ pub(super) fn look_in(
 
 /// Runs in every picture and asks for the walk itself: whether [`look_in`] has put the eye out of
 /// the house in the picture that ends a walk hangs on its run condition.
+///
+/// The eye is closed in only behind somebody who is indoors too: the box of the back rooms is wider
+/// than their walls, and somebody on the terrace east of the house has the eye in it under the open
+/// sky.
 fn say_where_to_look_out(
     walk: Option<Res<OnFoot>>,
+    stone: Option<Res<Stone>>,
     house: Res<House>,
     mut look_out: ResMut<LookOut>,
 ) {
-    look_out.set_if_neq(match walk {
-        Some(_) if house.eye_indoors => LookOut::OnlyThrough(gate::opening()),
-        _ => LookOut::Everywhere,
+    let is_closed_in = house.eye_indoors
+        && walk
+            .zip(stone)
+            .is_some_and(|(walk, stone)| stone.is_indoors(walk.walker.feet));
+    look_out.set_if_neq(if is_closed_in {
+        LookOut::OnlyThrough(gate::opening())
+    } else {
+        LookOut::Everywhere
     });
 }
 
@@ -494,6 +504,27 @@ mod tests {
             gate,
             eye_indoors,
         }
+    }
+
+    /// Fails for certain if the order of the two is lost: only then does a system fit after the
+    /// saying and before the looking.
+    #[test]
+    fn where_the_eye_looks_out_is_said_after_the_eye_is_looked_for_indoors() {
+        fn between() {}
+        fn has_an_order(app: &mut App) -> bool {
+            app.world_mut()
+                .schedule_scope(PostUpdate, |world, picture| {
+                    picture.initialize(world).is_ok()
+                })
+        }
+        let mut app = App::new();
+        add(&mut app);
+        assert!(has_an_order(&mut app));
+        app.add_systems(
+            PostUpdate,
+            between.after(say_where_to_look_out).before(look_in),
+        );
+        assert!(!has_an_order(&mut app));
     }
 
     #[test]

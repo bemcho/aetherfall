@@ -23,7 +23,7 @@ fn shows(look_out: LookOut, eye: Vec3, at: Vec3) -> bool {
 /// Fails if a closed eye sees everywhere, or sees nothing through its opening. Each answer is asked
 /// of its own view alone.
 #[test]
-fn from_the_halls_middle_the_back_wall_shows_nothing_and_the_gate_does_at_once() {
+fn from_the_halls_middle_the_back_wall_shows_nothing_and_the_gate_does() {
     let look_out = LookOut::OnlyThrough(gate::opening());
     let eye = HALL_MIDDLE + Vec3::Y * EYE_OVER_FLOOR;
     let back_wall = eye - Vec3::Z * WALL_RADIUS;
@@ -47,11 +47,24 @@ fn look_out(app: &App) -> LookOut {
     *app.world().resource::<LookOut>()
 }
 
-/// A walk whose eye has followed the walker back through the gate into the hall.
-fn closed_in(scratch: &Scratch) -> App {
+fn eye_is_indoors(app: &App) -> bool {
+    app.world().resource::<rooms::House>().eye_is_indoors()
+}
+
+/// A walk before the open gate: the walker on the square, the eye behind them already in the hall.
+fn eye_in_the_hall(scratch: &Scratch) -> App {
     let (mut app, _) = trial(scratch);
     before_the_gate(&mut app);
     app.insert_resource(rooms::House::ready());
+    updates(&mut app, 60);
+    assert!(eye_is_indoors(&app));
+    app
+}
+
+/// The same walk after the walker has followed the eye through the gate into the hall.
+fn closed_in(scratch: &Scratch) -> App {
+    let mut app = eye_in_the_hall(scratch);
+    app.world_mut().resource_mut::<OnFoot>().walker.feet.z = -20.;
     updates(&mut app, 60);
     assert_eq!(look_out(&app), LookOut::OnlyThrough(gate::opening()));
     app
@@ -70,6 +83,27 @@ fn an_eye_outside_looks_everywhere() {
         LookOut::Everywhere,
         "before the shut leaves"
     );
+}
+
+/// Fails if `say_where_to_look_out` closes the eye in without asking where the walker stands.
+#[test]
+fn an_eye_indoors_behind_somebody_outside_looks_everywhere() {
+    let scratch = Scratch::new("foot-look-out-behind-outsider");
+    let app = eye_in_the_hall(&scratch);
+    assert_eq!(look_out(&app), LookOut::Everywhere);
+}
+
+/// Fails if `say_where_to_look_out` runs before `look_in`, but not for certain: without the order
+/// between them the schedule may still happen to run them the right way round.
+#[test]
+fn the_picture_in_which_the_eye_leaves_the_hall_looks_everywhere() {
+    let scratch = Scratch::new("foot-look-out-eye-leaves");
+    let mut app = closed_in(&scratch);
+    // Turned round, the eye is south of the walker, out through the gate.
+    app.world_mut().resource_mut::<OnFoot>().eye = eye::Eye::behind(0.);
+    app.update();
+    assert!(!eye_is_indoors(&app));
+    assert_eq!(look_out(&app), LookOut::Everywhere);
 }
 
 /// Fails if `say_where_to_look_out` runs only while somebody walks.
@@ -97,7 +131,7 @@ fn without_a_walk_a_house_that_still_has_the_eye_indoors_closes_nothing_in() {
         .resource_mut::<rooms::House>()
         .bypass_change_detection() = rooms::House::seen_from_inside();
     app.update();
-    assert!(app.world().resource::<rooms::House>().eye_is_indoors());
+    assert!(eye_is_indoors(&app));
     assert_eq!(look_out(&app), LookOut::Everywhere);
 }
 
