@@ -21,6 +21,8 @@ from walk_water import BODY_HEIGHT
 
 STONE, WATER = "Houses | Stone", "Pond | Still water"
 NO_FLOW = np.zeros((1, 3, 3), "<f4")
+# The rim cuts each corner of a square pond by a third of a real mm, which the grid makes one line.
+SLIVERS = 4 * 2
 
 
 def model(faces, material, node="stone"):
@@ -135,7 +137,7 @@ class Tiles(unittest.TestCase):
         bed, water = slab(0, 30, 0, 30, 0), slab(5, 25, 5, 25, 3)
         still = self.bake((STONE, bed), (WATER, water))
         self.assertGreater(still["rim_triangles"], 0)
-        self.assertEqual(len(self.cell(still, 0, 0)), len(bed) + still["rim_triangles"])
+        self.assertEqual(len(self.cell(still, 0, 0)), len(bed) + still["rim_triangles"] - SLIVERS)
         for name in (None, "Foam"):
             with tempfile.TemporaryDirectory() as folder:
                 city = build_city(Path(folder), (STONE, bed), flow=water, flow_material=name)
@@ -153,7 +155,7 @@ class Tiles(unittest.TestCase):
             baker.bake(city, self.root / "tiles")
 
     def test_a_cell_too_large_for_sixteen_bits_is_refused(self):
-        with self.assertRaisesRegex(ValueError, "real mm"):
+        with self.assertRaisesRegex(ValueError, r"\.solid: longer than 512 units"):
             self.bake((STONE, slab(0, 1000, 0, 30, 0)))
 
     def test_more_corners_than_sixteen_bits_count(self):
@@ -161,12 +163,35 @@ class Tiles(unittest.TestCase):
                                  for i in range(130) for j in range(130)])
         self.assertEqual(len(self.cell(self.bake((STONE, strips)), 0, 0)), len(strips))
 
+    def test_a_corner_has_the_same_bits_in_every_cell_that_holds_it(self):
+        # Crosses the border at 32; more stone gives each cell a low corner and a length of its own.
+        crossing = np.array([[(30.123, 5.777, 3.331), (33.456, 5.779, 9.997), (31.999, 9.013, 4.444)]], "<f4")
+        index = self.bake((STONE, crossing), (STONE, slab(-25.3, 3.1, 1.7, 9.2, -7.31)), (STONE, slab(40.2, 171.9, 2.2, 3.3, 77.7)))
+        self.assertEqual(index["steps_per_unit"], baker.STEPS_PER_UNIT)
+        lows = [self.cell(index, east, 0).min((0, 1)).tolist() for east in (0, 1)]
+        self.assertNotEqual(*lows)
+        for root in (0, 1600):
+            held = [self.cell(index, east, 0) + np.float32([0, root, 0]) for east in (0, 1)]
+            near = [cell[np.abs(cell - crossing - np.float32([0, root, 0])).max((1, 2)) < 0.01] for cell in held]
+            self.assertEqual([part.shape[0] for part in near], [1, 1])
+            self.assertEqual(*(sorted(part.reshape(-1, 3).tolist()) for part in near))
+
+    def test_a_triangle_that_the_grid_makes_flat_is_left_out_and_the_floor_stays_closed(self):
+        # Two strips with a gapless seam of slivers between them, far thinner than the grid.
+        seam = 10.0011
+        floor = np.concatenate([slab(0, 10, 0, 20, 1), slab(10, seam, 0, 20, 1), slab(seam, 20, 0, 20, 1)])
+        cell = self.cell(self.bake((STONE, floor)), 0, 0)
+        self.assertEqual(len(cell), 4)
+        ways = np.cross(cell[:, 1] - cell[:, 0], cell[:, 2] - cell[:, 0])
+        self.assertEqual(np.abs(ways[:, 1]).sum() / 2, 400)
+
     def test_a_damaged_or_foreign_cell_is_refused(self):
         index = self.bake((STONE, slab(0, 30, 0, 30, 0)))
         raw, digest = (self.out / "0_0.solid").read_bytes(), bytes.fromhex(index["register_sha256"])
         for damaged, register, cell in ((raw[:-1], digest, (0, 0)), (raw[:20], digest, (0, 0)),
                                         (raw, bytes(32), (0, 0)), (raw, digest, (0, 1)),
-                                        (raw[:-2] + b"\xff\xff", digest, (0, 0))):
+                                        (raw[:-2] + b"\xff\xff", digest, (0, 0)),
+                                        (raw.replace(struct.pack("<f", 1 / 128), struct.pack("<f", 1 / 100)), digest, (0, 0))):
             with self.assertRaises(ValueError):
                 baker.unpacked(damaged, register, cell)
 
@@ -215,7 +240,7 @@ class Tiles(unittest.TestCase):
         shutil.rmtree(self.city)
         index = self.bake_house(*house(), (WATER, slab(-6, 10, -8, -5, 58)))
         self.assertGreater(index["rim_triangles"], 0)
-        self.assertEqual(len(self.rooms_of(index)), len(dry) + index["rim_triangles"])
+        self.assertEqual(len(self.rooms_of(index)), len(dry) + index["rim_triangles"] - SLIVERS)
 
     def test_the_entry_names_the_walking_model(self):
         index = self.bake_house()

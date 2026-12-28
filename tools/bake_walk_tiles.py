@@ -10,7 +10,7 @@ and SHA-256. The same city gives the same bytes. Coordinates are east, up from t
 
 A cell holds every whole triangle that comes within a body's width of it, so that a body near its
 border meets the same walls from either side. Its file is a header (`HEADER`), its corners as three
-16-bit numbers from `low` in steps of `step`, and three corner numbers a triangle: 16-bit where the
+16-bit numbers from `low` in steps of `step`, the same in every file, and three corner numbers a triangle: 16-bit where the
 cell has at most 65,536 corners, else 32-bit. All numbers are little-endian. Water deeper than
 10 real cm has the unseen rim of walk_water.py.
 
@@ -37,7 +37,7 @@ from bake_walk_solid import (GLASS_SOUTH, BakeError, Box, Obstacles, part_faces,
                              registered_parts)
 from check_city_full_release import require
 from cut_weigh_house_rooms import walked_rooms
-from walk_water import BODY_HEIGHT, FLOW, UNITS_PER_M, Square, WaterRim, water_faces
+from walk_water import BODY_HEIGHT, FLOW, Square, WaterRim, water_faces
 
 MAGIC = b"AFCELL01"
 # magic, register, cell east and south, corners, triangles, low corner, step
@@ -45,7 +45,10 @@ HEADER = struct.Struct("<8s32s2i2I3f3f")
 CELL = 32
 BORDER = 2.0
 TOP = 65535
-COARSEST_STEP = 0.003 * UNITS_PER_M
+# One grid for the whole city: a corner has the same bits in every file that holds it, so a wall or a
+# floor goes on over a border without a step. 2.6 real mm.
+STEPS_PER_UNIT = 128
+STEP = 3 * (1 / STEPS_PER_UNIT,)
 INDEX = "cells.json"
 ROOMS = "rooms.solid"
 # Stands in the file of the rooms where a cell has its numbers.
@@ -95,21 +98,20 @@ class Heaps:
 
 
 def packed(faces, digest, cell):
-    """The bytes of a cell's file, or None where no triangle is left."""
-    corners = faces.reshape(-1, 3).astype(float)
-    low = corners.min(0).astype("<f4")
-    step = (np.maximum(corners.max(0) - low, 1e-3) / TOP).astype("<f4")
-    grid = np.clip(np.rint((corners - low) / step), 0, TOP).astype("<u2")
-    shared, index = np.unique(grid, axis=0, return_inverse=True)
+    """The bytes of a cell's file, or None where no triangle with an area is left."""
+    corners = faces.reshape(-1, 3).astype(float) * STEPS_PER_UNIT
+    low = np.floor(corners.min(0))
+    grid = (np.rint(corners) - low).astype(int)
+    if grid.max() > TOP:
+        raise BakeError(f"{file_name(cell)}: longer than {(TOP + 1) // STEPS_PER_UNIT} units")
+    grid, index = np.unique(grid, axis=0, return_inverse=True)
     index = index.reshape(-1, 3)
-    a, b, c = index.T
-    index = np.unique(index[(a != b) & (b != c) & (c != a)], axis=0)
+    a, b, c = (grid[corner] for corner in index.T)
+    index = np.unique(index[np.cross(b - a, c - a).any(1)], axis=0)
     if not len(index):
         return None
-    if step.max() > COARSEST_STEP:
-        raise BakeError(f"{file_name(cell)}: a step of {step.max() / UNITS_PER_M * 1000:.1f} real mm")
-    header = HEADER.pack(MAGIC, digest, *cell, len(shared), len(index), *low, *step)
-    return header + shared.tobytes() + index.astype(index_type(len(shared))).tobytes()
+    header = HEADER.pack(MAGIC, digest, *cell, len(grid), len(index), *low / STEPS_PER_UNIT, *STEP)
+    return header + grid.astype("<u2").tobytes() + index.astype(index_type(len(grid))).tobytes()
 
 
 def index_type(corners):
@@ -125,6 +127,7 @@ def unpacked(raw, digest, cell):
     require(len(raw) >= HEADER.size, "short cell file")
     magic, own_digest, east, south, corners, triangles, *box = HEADER.unpack_from(raw)
     require(magic == MAGIC and own_digest == digest and (east, south) == cell, "cell of another city or place")
+    require(tuple(box[3:]) == STEP, "cell of another grid")
     kind = np.dtype(index_type(corners))
     require(len(raw) == HEADER.size + 6 * corners + 3 * kind.itemsize * triangles, "cell file length")
     grid = np.frombuffer(raw, "<u2", 3 * corners, HEADER.size).reshape(-1, 3)
@@ -231,7 +234,7 @@ def bake_into(city, out, heaps, house=None):
             continue
         files.append(written(out, cell, raw) | dict(east=cell[0], south=cell[1]))
     index = dict(format=MAGIC.decode(), register_sha256=digest.hex(), flow_sha256=flow_sum(city), cell_units=CELL,
-                 border_units=BORDER, rim_triangles=len(rim), cells=files)
+                 border_units=BORDER, steps_per_unit=STEPS_PER_UNIT, rim_triangles=len(rim), cells=files)
     if house:
         index["rooms"] = house.write(out, digest)
     (out / INDEX).write_text(json.dumps(index, indent=1) + "\n")
