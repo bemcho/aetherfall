@@ -6,6 +6,7 @@ mod gate;
 mod great_hall;
 mod ground;
 mod house_lamps;
+mod roll;
 mod rooms;
 mod solid;
 mod stone;
@@ -26,6 +27,7 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
 use gt_camera::{Orbit, OrbitCamera, OrbitCameraSystems, OrbitControls};
+use gt_collision::{KeyState, RollDirection};
 use gt_hud::WorldInput;
 use gt_settings::{Actions, Binding, Bindings, Dialog, ReduceMotion, SettingsSystems};
 
@@ -208,6 +210,24 @@ pub(crate) fn taken_keys() -> impl Iterator<Item = Binding> {
         .chain([Binding::Mouse(LOOK_AROUND)])
 }
 
+/// What the player can put on other keys, each a row of On foot in Settings.
+const WALK_ACTIONS: [Action; 5] = [
+    Action::FootCrouch,
+    Action::FootRollAhead,
+    Action::FootRollBack,
+    Action::FootRollLeft,
+    Action::FootRollRight,
+];
+
+fn roll_action(direction: RollDirection) -> Action {
+    match direction {
+        RollDirection::Forward => Action::FootRollAhead,
+        RollDirection::Back => Action::FootRollBack,
+        RollDirection::Left => Action::FootRollLeft,
+        RollDirection::Right => Action::FootRollRight,
+    }
+}
+
 /// Held, the mouse turns the view and not the walk.
 const LOOK_AROUND: MouseButton = MouseButton::Right;
 
@@ -310,10 +330,14 @@ impl Looking<'_> {
     }
 }
 
-fn keys_while_walking(crouch: Binding) -> String {
-    let crouch = key_cap(crouch);
+fn keys_while_walking(bindings: &Bindings<Action>) -> String {
+    let key = |action| key_cap(bindings.binding(action));
+    let crouch = key(Action::FootCrouch);
+    let rolls = RollDirection::ALL
+        .map(|way| key(roll_action(way)))
+        .join(" ");
     format!(
-        "W A S D walk · Shift run · {crouch} or {CROUCH_TOO_NAME} crouch · mouse turn · \
+        "W A S D walk · Shift run · {crouch} or {CROUCH_TOO_NAME} crouch · {rolls} roll · mouse turn · \
          right button look around · wheel closer · G leave · Esc Menu"
     )
 }
@@ -522,13 +546,9 @@ fn point(
 
 /// While somebody walks, their keys do nothing else in the city, whatever the player has put on them.
 fn keep_the_walks_keys(mut actions: ResMut<Actions<Action>>, bindings: Res<Bindings<Action>>) {
-    let taken = [
-        bindings.binding(Action::FootCrouch),
-        Binding::Key(CROUCH_TOO),
-    ];
-    actions.retain(|action| {
-        action == Action::FootCrouch || !taken.contains(&bindings.binding(action))
-    });
+    let own = WALK_ACTIONS.map(|action| bindings.binding(action));
+    let is_taken = |key| key == Binding::Key(CROUCH_TOO) || own.contains(&key);
+    actions.retain(|action| WALK_ACTIONS.contains(&action) || !is_taken(bindings.binding(action)));
 }
 
 fn read(
@@ -552,15 +572,24 @@ fn read(
             for key in FIXED_KEYS {
                 keys.reset(key);
             }
-            match bindings.binding(Action::FootCrouch) {
-                Binding::Key(key) => keys.reset(key),
-                Binding::Mouse(button) => access.mouse.reset(button),
+            for action in WALK_ACTIONS {
+                match bindings.binding(action) {
+                    Binding::Key(key) => keys.reset(key),
+                    Binding::Mouse(button) => access.mouse.reset(button),
+                }
             }
         }
         return;
     }
     walk.steering = steering(&keys);
     walk.steering.crouches |= actions.pressed(Action::FootCrouch);
+    walk.steering.rolls = RollDirection::ALL
+        .into_iter()
+        .find(|&way| actions.just_pressed(roll_action(way)));
+    walk.steering.roll_keys = RollDirection::ALL.map(|way| KeyState {
+        held: actions.pressed(roll_action(way)),
+        released: actions.just_released(roll_action(way)),
+    });
     let delta = if was_active {
         looking.motion.delta
     } else {
@@ -586,13 +615,15 @@ fn step(
     mut was_lost_ahead: Local<bool>,
 ) {
     let walk = &mut *person;
+    if !walk.active {
+        walk.moving = false;
+        return;
+    }
     let seconds = time.delta_secs();
     let gate_is_open = house.lets_a_body_through();
     let allowed = stone.velocities(walk.walker.feet, gate_is_open, &walk.rules);
-    if walk.active {
-        walk.walker
-            .take_posture(walk.steering.crouches, &*stone, &walk.rules);
-    }
+    walk.walker
+        .follow_keys(walk.steering, walk.eye.way_yaw(), &*stone, &walk.rules);
     let mut way = walk.walker.pace(
         walk.steering,
         walk.eye.way_yaw(),
@@ -607,6 +638,9 @@ fn step(
         let share = gate::way_before_the_leaves(from, to, walk.rules.body().radius_m);
         way.y *= share;
         walk.walker.velocity_m_s.y *= share;
+        if share < 1. {
+            walk.walker.stop_roll();
+        }
     }
     let before = walk.walker.walked_m;
     walk.walker.step(&*stone, way, &walk.rules, seconds);
@@ -682,7 +716,7 @@ fn name_the_keys(
     mut texts: Query<&mut Text>,
 ) {
     let words = match walk {
-        Some(_) => keys_while_walking(bindings.binding(Action::FootCrouch)),
+        Some(_) => keys_while_walking(&bindings),
         None => LIVE_TO_BATTLE.to_owned(),
     };
     for children in &hints {
