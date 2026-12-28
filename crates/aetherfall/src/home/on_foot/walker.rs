@@ -46,6 +46,15 @@ impl WalkRules {
             .expect("built-in walk trial rules")
     }
 
+    /// The trial's rules where a city unit is a metre.
+    #[cfg(test)]
+    pub(super) fn in_metres() -> Self {
+        Self {
+            scale: PeopleScale::of(1.0),
+            ..Self::trial()
+        }
+    }
+
     pub(super) fn eye_height(self) -> f32 {
         self.scale.metres(self.eye_height_m)
     }
@@ -172,8 +181,10 @@ impl Walker {
         self.walked_m += rules.scale.real(delta.length());
         // Against a wall or before an edge only the speed of what was covered is left, so that the
         // legs do not run on the spot.
+        // A push out of a wall gives no speed.
         if landing.blocked {
-            self.velocity_m_s = delta.xz() * rules.scale.real(1.) / counted(seconds);
+            let covered = delta.xz() * rules.scale.real(1.) / counted(seconds);
+            self.velocity_m_s = covered.clamp_length_max(self.velocity_m_s.length());
         }
         if delta.xz() != Vec2::ZERO {
             let target = (-delta.x).atan2(-delta.z);
@@ -208,13 +219,21 @@ mod tests {
     fn paced(walker: &mut Walker, codes: &[KeyCode], rate: u16, seconds: f32) -> Vec2 {
         let picture = 1. / f32::from(rate);
         (0..(seconds * f32::from(rate)).round() as u32)
-            .map(|_| walker.pace(held(codes), 0., ANY_VELOCITY, &unit_rules(), picture))
+            .map(|_| {
+                walker.pace(
+                    held(codes),
+                    0.,
+                    ANY_VELOCITY,
+                    &WalkRules::in_metres(),
+                    picture,
+                )
+            })
             .sum()
     }
 
     /// Pictures over `solid`.
     fn go(walker: &mut Walker, solid: &SolidMesh, codes: &[KeyCode], rate: u16, seconds: f32) {
-        let (rules, picture) = (unit_rules(), 1. / f32::from(rate));
+        let (rules, picture) = (WalkRules::in_metres(), 1. / f32::from(rate));
         for _ in 0..(seconds * f32::from(rate)).round() as u32 {
             let way = walker.pace(held(codes), 0., ANY_VELOCITY, &rules, picture);
             walker.step(solid, way, &rules, picture);
@@ -275,7 +294,13 @@ mod tests {
                 &[],
                 &[KeyCode::KeyA],
             ] {
-                let way = walker.pace(held(codes), 0.3, ANY_VELOCITY, &unit_rules(), picture);
+                let way = walker.pace(
+                    held(codes),
+                    0.3,
+                    ANY_VELOCITY,
+                    &WalkRules::in_metres(),
+                    picture,
+                );
                 let expected = level_way(held(codes), 0.3, 1.4, picture);
                 assert!(way.distance(expected) < 1e-6, "{codes:?}: {way} {expected}");
                 if codes.is_empty() {
@@ -429,13 +454,6 @@ mod tests {
         })
     }
 
-    fn unit_rules() -> WalkRules {
-        WalkRules {
-            scale: PeopleScale::of(1.0),
-            ..WalkRules::trial()
-        }
-    }
-
     fn yard() -> SolidMesh {
         let p = Vec3::new;
         SolidMesh::new(&[
@@ -454,7 +472,7 @@ mod tests {
             walker.step(
                 &yard(),
                 level_way(forward(), 0., 1.4, 1. / rate),
-                &unit_rules(),
+                &WalkRules::in_metres(),
                 1. / rate,
             );
             assert!((walker.feet.z + expected).abs() < 0.001);
@@ -472,7 +490,7 @@ mod tests {
             let mut walker = Walker::default();
             for _ in 0..2 * rate {
                 let way = level_way(slanting, 0., 1.4, seconds);
-                walker.step(&yard(), way, &unit_rules(), seconds);
+                walker.step(&yard(), way, &WalkRules::in_metres(), seconds);
             }
             walker.feet
         };
@@ -493,7 +511,7 @@ mod tests {
         walker.step(
             &floor,
             level_way(steering(&keys), 0., 1.4, 0.05),
-            &unit_rules(),
+            &WalkRules::in_metres(),
             0.05,
         );
         let feet = walker.feet;
@@ -501,7 +519,7 @@ mod tests {
         walker.step(
             &floor,
             level_way(steering(&keys), 0., 1.4, 0.05),
-            &unit_rules(),
+            &WalkRules::in_metres(),
             0.05,
         );
         assert_eq!(walker.feet, feet);
@@ -542,7 +560,7 @@ mod tests {
     fn against_a_wall_no_ground_is_walked() {
         let mut walker = Walker::default();
         let floor = yard();
-        let rules = unit_rules();
+        let rules = WalkRules::in_metres();
         walker.step(&floor, Vec2::NEG_Y, &rules, 0.25);
         let stopped = walker.walked_m;
         for _ in 0..60 {
@@ -556,7 +574,7 @@ mod tests {
         let mut walker = Walker::default();
         let way = level_way(forward(), 0., 5., 0.5);
         assert_eq!(way.length(), 1.25);
-        walker.step(&yard(), way, &unit_rules(), 0.5);
+        walker.step(&yard(), way, &WalkRules::in_metres(), 0.5);
         assert!((walker.feet.z + 0.70).abs() < 0.01);
     }
 

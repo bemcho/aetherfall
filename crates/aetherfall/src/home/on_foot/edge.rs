@@ -45,14 +45,7 @@ pub(super) fn velocities_before_the_edge(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::home::on_foot::walker::{PeopleScale, Steering, Walker};
-
-    fn unit_rules() -> WalkRules {
-        WalkRules {
-            scale: PeopleScale::of(1.0),
-            ..WalkRules::trial()
-        }
-    }
+    use crate::home::on_foot::walker::{Steering, Walker};
 
     fn square(sides: Rect) -> Square {
         Square {
@@ -63,7 +56,7 @@ mod tests {
 
     #[test]
     fn a_runner_comes_to_the_side_of_the_square_at_the_walks_pace() {
-        let (rules, picture) = (unit_rules(), 1. / 60.);
+        let (rules, picture) = (WalkRules::in_metres(), 1. / 60.);
         let square = square(Rect::new(-5., -5., 5., 5.));
         let right = Steering {
             right: 1.,
@@ -88,7 +81,7 @@ mod tests {
     fn along_the_side_the_run_goes_on_and_inwards_nothing_holds_it() {
         let square = square(Rect::new(-5., -5., 5., 5.));
         let at = Vec3::new(4.7, 0., 0.);
-        let allowed = velocities_before_the_edge(at, &square, false, &unit_rules());
+        let allowed = velocities_before_the_edge(at, &square, false, &WalkRules::in_metres());
         let held = |velocity: Vec2| velocity.clamp(allowed.min, allowed.max);
         assert_eq!(held(Vec2::new(4.5, -4.5)), Vec2::new(1.4, -4.5));
         assert_eq!(held(Vec2::new(-4.5, 4.5)), Vec2::new(-4.5, 4.5));
@@ -99,7 +92,7 @@ mod tests {
         let square = square(Rect::new(-90., -9.2, 90., 90.));
         let north = |x, gate_is_open| {
             let at = Vec3::new(x, 0., -8.9);
-            velocities_before_the_edge(at, &square, gate_is_open, &unit_rules())
+            velocities_before_the_edge(at, &square, gate_is_open, &WalkRules::in_metres())
                 .min
                 .y
         };
