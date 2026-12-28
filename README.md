@@ -11,11 +11,17 @@ City preview shows the city with a Home overview and the Science Bench.
 
 ## Install and play
 
-On macOS and Linux, one command gets the game and its city, builds it and offers to start it:
+On macOS and Linux, one command gets the public game and its own published city,
+builds it and offers to start it:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/bemcho/aetherfall/main/install.sh | sh
 ```
+
+The source that this page belongs to is newer. It needs the city city-r16, which
+is not published yet. Before you run `sh install.sh` in its folder, join the
+[city's three pieces](#the-city-files) and put `aetherfall-city-r16.zip` into your
+Downloads folder. Without the city the script stops before the build.
 
 On Debian and Ubuntu, if the terminal says that `curl` is not found, run
 `sudo apt-get install curl` first.
@@ -26,8 +32,8 @@ command-line tools opens. Run the command again when that window is done.
 If you already have the source, run `sh install.sh` in its folder.
 
 The script says what is missing and asks before it installs any tool. The city is
-a 5.4 GB download and 8.4 GB unpacked. Keep about 20 GB free for the city, as the
-download is also joined and unpacked, and several GB more for the first build,
+a 5.4 GB archive and 8.4 GB unpacked. Keep about 20 GB free for the city, as its
+pieces are also joined and unpacked, and several GB more for the first build,
 which takes long. At the end it asks, one by one, whether to delete downloaded
 city archives, other city versions and build leftovers. Enter means no. Saves and
 settings are never touched.
