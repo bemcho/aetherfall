@@ -122,19 +122,18 @@ start() {
     label=$1
     size=$2
     : > "$XAUTHORITY"
-    # SMAA, stored by the walk itself, so the default does not matter: under TAA no two captures of
-    # one view are alike. Gardens Off: the brass count and the splash's time limits were set without
-    # the plants that Ultra, the default, now loads and draws.
+    # Keep the picture and the brass count repeatable across graphics profiles.
     walk_settings 'display.mode = windowed' "display.size = $size" \
         'display.reduce_motion = off' "$news" 'game.gfx_aa = smaa' 'game.gardens = off' > "$settings"
     # The closure log comes one presented frame early. 0.5 s covers frames up to 250 ms.
-    home="waitlog:^Home\scapture\sunlocked$:30 sleep:0.5 shot:$label-home"
+    # Allow a cold city load even when the picture was skipped. Check the fade separately.
+    home="waitlog:^Home\scapture\sunlocked$:300 sleep:0.5 shot:$label-home"
     if [ "$label" = skip ]; then
         # Keep synchronous capture out of the Escape delay. F1 only works with Pause closed.
         shots="$label-home"
         steps="key:Escape:0.1 $home key:F1:0.15 waitlog:Home\swindows:\sHidden:30"
     else
-        steps="shot:$label waitlog:Splash\s(fading|closed\safter):30 shot:$label-fade $home"
+        steps="shot:$label waitlog:Splash\s(fading|closed\safter):300 shot:$label-fade $home"
         shots="$label $label-fade $label-home"
     fi
     # The picture log comes one presented frame early. 0.5 s covers frames up to 250 ms.

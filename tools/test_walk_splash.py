@@ -19,6 +19,11 @@ class SplashTiming(unittest.TestCase):
         self.assertIn("key:Up:0.2 sleep:0.5 key:Return:", walk)
         self.assertIn('-S "$size" -F 0', walk)
 
+    def test_slow_load_can_finish_before_home_or_a_skipped_splash(self):
+        walk = Path(__file__).with_name("walk_splash.sh").read_text()
+        self.assertIn(r"waitlog:^Home\scapture\sunlocked$:300 ", walk)
+        self.assertIn(r"waitlog:Splash\s(fading|closed\safter):300 ", walk)
+
     def test_first_shot_must_come_before_the_fade(self):
         walk = Path(__file__).with_name("walk_splash.sh").read_text()
         late_check = walk.split("<<'LATE'\n")[1].split("\nLATE\n")[0]
