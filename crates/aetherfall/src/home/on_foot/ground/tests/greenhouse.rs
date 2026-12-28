@@ -246,6 +246,7 @@ fn both_plots_have_their_house_in_whatever_order_the_world_names_them() {
     ground.show_houses_on(vec![OTHER_PLOT, PLOT]);
 
     assert_eq!(settle(&mut ground, BEFORE_IT), []);
+    assert!(ground.is_held_at(&[at(40., 16.)]));
 }
 
 #[test]
@@ -391,23 +392,64 @@ fn both_real_houses_are_entered_by_their_open_side_and_have_walls() {
     let plots = [Vec3::new(-309., 1.62, -241.), Vec3::new(-251., 1.6, -241.)];
     ground.show_houses_on(plots.to_vec());
     for plot in plots {
-        // Between the column in the middle and the next one.
-        let street = plot + Vec3::new(1.2, 0., 10.);
+        let street = plot + Vec3::Z * 10.;
         settle(&mut ground, street);
         let (floor, _) = ground.floor(street, 2., 2.).unwrap();
 
-        let inside = walk(&ground, street.with_y(floor), Vec2::NEG_Y * 0.2, 27);
-        let west = walk(&ground, inside, Vec2::NEG_X * RUN, 60);
-        let east = walk(&ground, inside, Vec2::X * RUN, 60);
-        let before_the_stair = walk(&ground, inside, Vec2::NEG_X * 0.1, 12);
-        let up = walk(&ground, before_the_stair, Vec2::NEG_Y * RUN, 30);
+        let reached = places_reached_in(&ground, plot, street.with_y(floor));
 
-        println!("{plot}: in {inside}, west {west}, east {east}, up {up}");
-        assert!((plot.z + 3.5..plot.z + 5.).contains(&inside.z), "{inside}");
-        assert!(west.x > plot.x - 11.6 && west.x < plot.x - 9., "{west}");
-        assert!(east.x < plot.x + 11.6 && east.x > plot.x + 9., "{east}");
-        assert!(up.y > plot.y + 2.5, "the upper beds: {up}");
-        let places = [inside, west, east, up];
-        assert!(places.iter().all(|&at| ground.is_clear(at, BODY)));
+        print_plan(plot, &reached);
+        let is_on_the_upper_beds = |at: &Vec3| at.y > plot.y + 2.5 && at.z < plot.z - 2.;
+        assert!(reached.iter().any(is_on_the_upper_beds), "no way up");
+        for way in [Vec2::X, Vec2::NEG_X, Vec2::NEG_Y] {
+            for &from in reached.iter().filter(|at| at.z < plot.z + 4.) {
+                let off = walk(&ground, from, way * RUN, 40) - plot;
+                assert!(
+                    off.x.abs() < 11.6 && off.z > -5.6,
+                    "out at {off} from {from}"
+                );
+            }
+        }
+    }
+}
+
+/// Every place between the house's end walls that a walker gets to from the street.
+fn places_reached_in(ground: &Ground, plot: Vec3, street: Vec3) -> Vec<Vec3> {
+    const STRIDE: f32 = 0.25;
+    let place = |at: Vec3| ((at - plot) / STRIDE).round().as_ivec3();
+    let mut seen = BTreeSet::from([place(street).to_array()]);
+    let mut reached = vec![street];
+    let mut next = 0;
+    while let Some(&from) = reached.get(next) {
+        next += 1;
+        for eighth in 0..8_u8 {
+            let way = Vec2::from_angle(f32::from(eighth) * FRAC_PI_4) * STRIDE;
+            let at = ground.step(from, way, BODY, LIMITS).feet;
+            let off = at - plot;
+            let is_in_front_or_in = off.x.abs() < 11. && off.z < 10.5;
+            if is_in_front_or_in && seen.insert(place(at).to_array()) {
+                reached.push(at);
+            }
+        }
+    }
+    reached
+}
+
+/// The highest floor reached in each square of one unit, in whole units over the plot.
+fn print_plan(plot: Vec3, reached: &[Vec3]) {
+    println!("{plot}: {} places", reached.len());
+    for south in -6..=10_i8 {
+        let row: String = (-11..=11_i8)
+            .map(|east| {
+                let square = Vec2::new(east.into(), south.into());
+                reached
+                    .iter()
+                    .filter(|&&at| (at - plot).xz().round() == square)
+                    .map(|at| at.y - plot.y)
+                    .reduce(f32::max)
+                    .map_or("  .".into(), |up| format!("{up:3.0}"))
+            })
+            .collect();
+        println!("{south:4} {row}");
     }
 }
