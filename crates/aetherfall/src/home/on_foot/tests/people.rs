@@ -746,7 +746,11 @@ fn in_made_up_crowds_between_walls_nobody_is_stuck_or_led_back_or_through_a_wall
             assert!(led_back(&way, heading) < 1e-5, "scene {scene}, {heading}");
             for (inwards, away) in walls {
                 let room = |feet: &Vec3| feet.xz().dot(inwards) + away;
-                assert!(way.iter().all(|feet| room(feet) > 0.3 - NEARLY), "{scene}");
+                let least = way.iter().map(room).fold(f32::MAX, f32::min);
+                assert!(
+                    least > 0.3 - NEARLY,
+                    "scene {scene}, {heading}: {least} m of 0.3 m to a wall"
+                );
             }
             farthest = farthest.max(walker.feet.length());
         }

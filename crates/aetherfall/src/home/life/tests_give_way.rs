@@ -729,8 +729,8 @@ impl StoppingPlayer {
     }
 }
 
-/// As `count_a_player_who_comes_through`, with the body that stops. The limits are guards that were
-/// set before a first run: read the printed numbers and draw them closer.
+/// As `count_a_player_who_comes_through`, with the body that stops. Whoever still touches the player walked
+/// into them: counted in the city r14, 7 of 72 who saw a walking player come and 11 of 47 at a run.
 fn check_a_stopping_player_at(pace_m_s: f32) {
     const LASTS_S: u16 = 8;
     let Some(mut scene) = Scene::of_the_city() else {
@@ -769,17 +769,17 @@ fn check_a_stopping_player_at(pace_m_s: f32) {
     assert_eq!(player.steps_without_a_way_out, 0);
     assert!(count.ahead.all > 5, "too few passes: {count:?}");
     assert!(count.ahead.touched * 10 <= count.ahead.all * 3, "{count:?}");
-    assert!(player.steps_deeper * 100 <= player.steps);
+    assert_eq!(player.steps_deeper, 0);
     count.check_the_others();
 }
 
 /// Fails if the body stops at places other than those where people are shown.
 #[test]
-fn a_player_whose_body_stops_seldom_goes_deeper_into_anybody_and_is_never_shut_in() {
+fn a_player_whose_body_stops_never_goes_deeper_into_anybody_and_is_never_shut_in() {
     check_a_stopping_player_at(1.4);
 }
 
 #[test]
-fn a_runner_whose_body_stops_seldom_goes_deeper_into_anybody_and_is_never_shut_in() {
+fn a_runner_whose_body_stops_never_goes_deeper_into_anybody_and_is_never_shut_in() {
     check_a_stopping_player_at(4.5);
 }
