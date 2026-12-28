@@ -990,8 +990,10 @@ mod tests {
             velocity_m_s: Vec2::X * 1.4,
             ..default()
         };
-        let (seconds, _) = jump_by(&rules, &mut start.clone(), &solid, default(), 20);
+        let mut without_a_key = start;
+        let (seconds, _) = jump_by(&rules, &mut without_a_key, &solid, default(), 20);
         assert!((1.45..1.6).contains(&seconds), "without a key: {seconds} s");
+        assert_eq!(without_a_key.feet, start.feet);
         let ways: [&[KeyCode]; 8] = [
             &[KeyW],
             &[KeyW, KeyD],
