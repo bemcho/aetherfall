@@ -305,6 +305,8 @@ pub struct Streets {
     pub nodes: Vec<Point>,
     pub lanes: Vec<Lane>,
     pub stops: Vec<Stop>,
+    /// The places before the benches there is a way to. Nobody goes to one yet.
+    pub benches: Vec<Stop>,
     /// Whether a party waits for its last member before each junction. It waits in its lane, so
     /// only lanes with room to pass a standing party may ask for it.
     pub halts_at_junctions: bool,
@@ -370,6 +372,7 @@ impl Streets {
                 .collect(),
             lanes,
             stops,
+            benches: Vec::new(),
             halts_at_junctions: true,
             parties_keep_apart: false,
             strips: segments

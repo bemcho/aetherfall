@@ -11,11 +11,14 @@ use std::{
 };
 
 use super::{
-    super::{Berth, BerthSize, Point, Streets, distance},
-    CITY_RUNS, berths, city_streets, proven_ways, stair,
+    super::{Berth, BerthSize, Point, Stop, Streets, distance},
+    CITY_NORTH_WEST, CITY_RUNS,
+    benches::Benches,
+    berths, city_streets, proven_ways, stair,
     tests::square_map,
 };
 use crate::home::{
+    city_scale::CityScale,
     ground::StreetGrid,
     layout::{TableLayout, builtin_table},
     walkers::{
@@ -366,6 +369,45 @@ fn every_place_in_the_installed_city_is_level_on_the_drawn_stair() {
         "installed city: {} places, all level",
         places.len()
     ));
+}
+
+/// How many places of `before` have no place of their size within a real metre in `after`.
+fn gone_from(before: &[Berth], after: &[Berth]) -> usize {
+    let near_m = CityScale::shipped().metres(1.0);
+    let stays = |place: &&Berth| {
+        let mut same_size = after.iter().filter(|other| other.size == place.size);
+        same_size.any(|other| distance(other.at, place.at) <= near_m)
+    };
+    before.len() - before.iter().filter(stays).count()
+}
+
+#[test]
+fn the_benches_of_the_installed_city_leave_the_parties_places_enough() {
+    let Some((table, streets)) = installed_ways() else {
+        return;
+    };
+    let grid = table.street_grid.as_ref().expect("a city has a walk map");
+    let without = berths::places(
+        grid,
+        CITY_NORTH_WEST,
+        &streets,
+        &ResidentRules::shipped().berth,
+        &Benches::none(),
+    )
+    .unwrap_or_else(|at| panic!("no room to wait at {at:?}"));
+    let places =
+        |stops: &[Stop]| -> Vec<Berth> { stops.iter().filter_map(|stop| stop.berth).collect() };
+    let [before, after] = [&without.berths, &streets.stops].map(|stops| places(stops.as_slice()));
+    say(&format!(
+        "installed city: {} benches; {} places to wait, {} without the benches; {} of those have \
+         none within a metre now",
+        streets.benches.len(),
+        after.len(),
+        before.len(),
+        gone_from(&before, &after),
+    ));
+    assert_eq!(streets.benches.len(), Benches::shipped().all.len());
+    assert!(after.len() + streets.benches.len() >= before.len());
 }
 
 #[test]

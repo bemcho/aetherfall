@@ -2,6 +2,7 @@
 //! up the great stair, turned into lanes and proven against the city's walk map. No way leads to a
 //! hall or into the plaza yet.
 
+mod benches;
 mod berths;
 pub(super) mod stair;
 #[cfg(test)]
@@ -12,12 +13,15 @@ use std::{
     fmt,
 };
 
+use bevy::log::{info, warn};
+
+use self::{benches::Benches, berths::Places};
+#[cfg(test)]
+use super::{Berth, BerthSize, SAME_POINT_M, Stop, StopKind, mitre};
 use super::{
     BerthRoom, Block, Corners, Lane, Point, Route, Streets, TableLayout, between, distance,
     map_point,
 };
-#[cfg(test)]
-use super::{BerthSize, SAME_POINT_M, Stop, StopKind, mitre};
 use crate::home::ground::StreetGrid;
 
 type Cell = [i32; 2];
@@ -374,7 +378,8 @@ pub(super) fn split_crossings(
     supported(grid, north_west_m, &boxes).then_some(edges)
 }
 
-/// The ways over the square and up the great stair with places of `room`, all of them or none.
+/// The ways over the square and up the great stair with places of `room`, all of them or none, and
+/// the places before the square's benches.
 pub(super) fn city_streets(table: &TableLayout, room: &BerthRoom) -> Result<Streets, WaysError> {
     let grid = table.street_grid.as_ref().ok_or(WaysError::NoWalkMap)?;
     let mut stairs = table.stair_segments.clone();
@@ -390,10 +395,12 @@ pub(super) fn city_streets(table: &TableLayout, room: &BerthRoom) -> Result<Stre
         climbs_the_drawn_stair: true,
         ..streets
     };
-    with_berths(grid, CITY_NORTH_WEST, climbing, room)
+    let streets = with_places(grid, CITY_NORTH_WEST, climbing, room, &Benches::shipped())?;
+    info!("Home life: ways to {} benches", streets.benches.len());
+    Ok(streets)
 }
 
-/// The ways of `runs` over a map that has no drawn stair, proven as the city's are.
+/// The ways of `runs` over a map that has no drawn stair and no benches, proven as the city's are.
 #[cfg(test)]
 fn proven_ways(
     grid: &StreetGrid,
@@ -401,7 +408,8 @@ fn proven_ways(
     runs: &[Run],
     room: &BerthRoom,
 ) -> Result<Streets, WaysError> {
-    with_berths(grid, origin, proven_lanes(grid, origin, runs)?, room)
+    let lanes = proven_lanes(grid, origin, runs)?;
+    with_places(grid, origin, lanes, room, &Benches::none())
 }
 
 /// The lanes of `runs`, only if the map carries every run and join of them.
@@ -414,14 +422,17 @@ fn proven_lanes(grid: &StreetGrid, origin: Cell, runs: &[Run]) -> Result<Streets
     Ok(streets)
 }
 
-/// `streets` with their berths, only if there is room for a party at every end.
-fn with_berths(
+/// `streets` with their berths and `benches`, only if there is room for a party at every end.
+fn with_places(
     grid: &StreetGrid,
     origin: Cell,
     mut streets: Streets,
     room: &BerthRoom,
+    benches: &Benches,
 ) -> Result<Streets, WaysError> {
-    streets.stops = berths::stops(grid, origin, &streets, room).map_err(WaysError::NoRoomToWait)?;
+    let places = places(grid, origin, &streets, room, benches).map_err(WaysError::NoRoomToWait)?;
+    streets.stops = places.berths;
+    streets.benches = places.benches;
     if streets.stops.len() < 2 {
         return Err(WaysError::Joins);
     }
@@ -429,6 +440,29 @@ fn with_berths(
     streets.halts_at_junctions = false;
     streets.parties_keep_apart = true;
     Ok(streets)
+}
+
+/// The places of `streets`. People come before benches: where the benches take the last room of an
+/// end, nobody goes to any of them.
+fn places(
+    grid: &StreetGrid,
+    origin: Cell,
+    streets: &Streets,
+    room: &BerthRoom,
+    benches: &Benches,
+) -> Result<Places, Point> {
+    let find = |benches: &Benches| berths::places(grid, origin, streets, room, benches);
+    if benches.all.is_empty() {
+        return find(benches);
+    }
+    let places = find(benches).or_else(|at| {
+        warn!("Home life: nobody goes to a bench, for they leave no room to wait at {at:?}");
+        find(&Benches::none())
+    })?;
+    for bench in &places.benches_left_out {
+        warn!("Home life: no way to the bench at {:?}", bench.at);
+    }
+    Ok(places)
 }
 
 /// The lanes of `runs`, without any stop yet.
@@ -449,6 +483,7 @@ fn lanes(grid: &StreetGrid, origin: Cell, runs: &[Run], half_width_m: f32) -> Op
         nodes: corners.0,
         lanes,
         stops: Vec::new(),
+        benches: Vec::new(),
         halts_at_junctions: true,
         parties_keep_apart: false,
         strips: Vec::new(), // Grid heights replace the old raised strips.
@@ -712,6 +747,77 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The ways with the shipped benches over a flat square but for the cells `is_missing` picks.
+    fn ways_with_benches(is_missing: impl Fn(Cell) -> bool) -> Streets {
+        let (grid, origin) = square_map(is_missing);
+        let lanes = proven_lanes(&grid, origin, &CITY_RUNS).unwrap();
+        with_places(&grid, origin, lanes, &room(), &Benches::shipped()).unwrap()
+    }
+
+    fn berths_of(stops: &[Stop]) -> Vec<Berth> {
+        stops.iter().filter_map(|stop| stop.berth).collect()
+    }
+
+    #[test]
+    fn there_is_a_way_to_every_shipped_bench_clear_of_all_who_wait() {
+        let streets = ways_with_benches(|_| false);
+        let room = room();
+        let shipped = Benches::shipped();
+        let benches = berths_of(&streets.benches);
+        assert_eq!(benches.len(), shipped.all.len());
+        let waiting = berths_of(&streets.stops);
+        let waiting = waiting.iter().map(|one| (*one, room.reach_of_m(one.size)));
+        let everybody: Vec<(Berth, f32)> = benches
+            .iter()
+            .map(|&bench| (bench, shipped.reach_m))
+            .chain(waiting)
+            .collect();
+        for (index, bench) in benches.iter().enumerate() {
+            assert!(streets.off_lane_m(bench.at) >= HALF_WIDTH_M + shipped.reach_m - 1e-3);
+            let others = everybody.iter().enumerate();
+            for (_, (other, reach_m)) in others.filter(|&(other, _)| other != index) {
+                let reaches_m = shipped.reach_m + reach_m - 1e-3;
+                let ways = [[bench.turn, bench.at], [other.turn, other.at]];
+                let off_m = [(ways[0], other.at), (ways[1], bench.at)]
+                    .map(|(way, at)| super::super::off_path_m(&way, at));
+                assert!(off_m.iter().all(|&m| m >= reaches_m), "{bench:?} {other:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_bench_without_ground_before_it_is_left_out_and_the_others_stay() {
+        let shipped = Benches::shipped();
+        let at = shipped.stand_at(shipped.all[0]);
+        let under_it = at.map(|m| m.floor() as i32);
+
+        let streets = ways_with_benches(|cell| cell == under_it);
+
+        let benches = berths_of(&streets.benches);
+        assert_eq!(benches.len(), shipped.all.len() - 1);
+        assert!(benches.iter().all(|bench| bench.at != at));
+    }
+
+    #[test]
+    fn benches_that_take_the_last_room_of_an_end_are_all_left_out() {
+        // One bench on the only place where a party can wait at the head of the stair.
+        let is_missing = |[x, z]: Cell| z > 270 && (x == -6 || x == 12);
+        let (grid, origin) = square_map(is_missing);
+        let mut benches = Benches::shipped();
+        benches.all.truncate(1);
+        let to_the_place = benches.stand_at(benches.all[0]);
+        let past = [3.0, 295.0 + room().row_m];
+        benches.all[0].at =
+            [0, 1].map(|axis| benches.all[0].at[axis] + past[axis] - to_the_place[axis]);
+        let lanes = proven_lanes(&grid, origin, &CITY_RUNS).unwrap();
+
+        let streets = with_places(&grid, origin, lanes, &room(), &benches).unwrap();
+
+        assert!(streets.benches.is_empty());
+        let without = city_ways(is_missing).unwrap();
+        assert_eq!(berths_of(&streets.stops), berths_of(&without.stops));
     }
 
     #[test]
