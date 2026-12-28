@@ -4,6 +4,8 @@
 
 use bevy::prelude::*;
 
+use crate::home::look_out::RootBox;
+
 /// The gateway's floor between its jambs, from the city's root.
 pub(super) const GATEWAY: Segment3d = Segment3d {
     vertices: [Vec3::new(-8.05, 57., -9.2), Vec3::new(12.05, 57., -9.2)],
@@ -11,6 +13,10 @@ pub(super) const GATEWAY: Segment3d = Segment3d {
 const HEIGHT: f32 = 28.7;
 /// From the glass to the front of the handles.
 const HALF_DEPTH: f32 = 1.6;
+/// How far the box of the opening reaches past the leaves' frame. The stone round it is the city's
+/// and the rooms' models, not this frame: a sky drawn that need not be costs one picture's time, a
+/// sky that is missing beside a jamb is seen.
+const OPENING_MARGIN: f32 = 2.;
 
 /// How near the walker comes, in real metres, before the gate opens.
 const OPENS_WITHIN_M: f32 = 5.;
@@ -72,6 +78,17 @@ impl Gate {
     }
 }
 
+/// The gateway as a box to look out through. The leaves are of clear glass, so it is the same open
+/// and shut.
+pub(super) fn opening() -> RootBox {
+    let [west, east] = GATEWAY.vertices;
+    let leaves = RootBox {
+        low: west - Vec3::Z * HALF_DEPTH,
+        high: east + Vec3::new(0., HEIGHT, HALF_DEPTH),
+    };
+    leaves.grown(OPENING_MARGIN)
+}
+
 /// How far a ball gets from `from` toward `to` before the shut leaves stop it, as a share of the
 /// way. Both places count from the city's root.
 pub(super) fn way_before_the_leaves(from: Vec3, to: Vec3, radius: f32) -> f32 {
@@ -94,6 +111,15 @@ pub(super) fn way_before_the_leaves(from: Vec3, to: Vec3, radius: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_opening_holds_the_whole_gateway_with_room_to_spare() {
+        let RootBox { low, high } = opening();
+        let [west, east] = GATEWAY.vertices;
+        assert!(low.x < west.x && high.x > east.x, "{low} {high}");
+        assert!(low.y < west.y && high.y > west.y + HEIGHT, "{low} {high}");
+        assert!(low.z < west.z - HALF_DEPTH && high.z > west.z + HALF_DEPTH);
+    }
 
     #[test]
     fn the_shut_leaves_stop_a_ball_from_either_side() {

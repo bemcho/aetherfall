@@ -27,7 +27,7 @@ use gt_camera::OrbitCamera;
 
 use super::{
     OnFoot, OnFootSystems, eye,
-    gate::{GATEWAY, Gate},
+    gate::{self, GATEWAY, Gate},
     great_hall::HallStrengths,
     house_lamps,
     stone::Stone,
@@ -35,7 +35,8 @@ use super::{
     walking,
 };
 use crate::home::{
-    HomeScene, art::gardens::GardenDecoration, driver::HomeLook, preview_light::PreviewSun,
+    HomeScene, art::gardens::GardenDecoration, driver::HomeLook, look_out::LookOut,
+    preview_light::PreviewSun,
 };
 
 pub(super) const SOURCE: &str = "house";
@@ -76,6 +77,8 @@ pub(super) fn register_source(app: &mut App) {
 
 pub(super) fn add(app: &mut App) {
     app.init_resource::<House>()
+        .init_resource::<LookOut>()
+        .add_systems(PostUpdate, say_where_to_look_out.after(look_in))
         .add_systems(Update, (note_the_citys_stone, let_the_sun_see_the_rock))
         .add_systems(Update, swing.in_set(OnFootSystems::Pose).run_if(walking))
         .add_systems(
@@ -419,6 +422,19 @@ pub(super) fn look_in(
     if house.eye_indoors != indoors {
         house.eye_indoors = indoors;
     }
+}
+
+/// Runs in every picture and asks for the walk itself: whether [`look_in`] has put the eye out of
+/// the house in the picture that ends a walk hangs on its run condition.
+fn say_where_to_look_out(
+    walk: Option<Res<OnFoot>>,
+    house: Res<House>,
+    mut look_out: ResMut<LookOut>,
+) {
+    look_out.set_if_neq(match walk {
+        Some(_) if house.eye_indoors => LookOut::OnlyThrough(gate::opening()),
+        _ => LookOut::Everywhere,
+    });
 }
 
 fn show(house: Res<House>, mut pieces: Query<(&Piece, &mut Visibility)>) {
