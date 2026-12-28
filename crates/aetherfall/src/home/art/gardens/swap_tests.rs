@@ -2855,6 +2855,7 @@ fn the_next_bed_is_whole_before_anything_of_the_last_one_is_removed() {
     set_portion(&mut app, 1);
 
     choose(&mut app, GardenChoice::Low);
+    app.update();
     run_until(&mut app, "the next bed", |app| {
         count::<GardenRoot>(app) == 1
     });
