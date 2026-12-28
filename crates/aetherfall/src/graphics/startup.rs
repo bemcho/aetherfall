@@ -26,7 +26,7 @@ pub(crate) enum StartupGraphics {
     Full,
 }
 
-/// Auto's recommendation before applying the player's preferred limit.
+/// The card's tier before the current memory budget or the player's limit reduces it.
 #[derive(Resource)]
 pub(crate) struct DetectedPreset(pub(crate) StartupGraphics);
 
@@ -74,18 +74,22 @@ impl StartupGraphics {
     /// The installed city's shared maps take 2.3 GiB at full size, 1.1 GiB at 2048,
     /// 367 MiB at 1024 and 100 MiB at 512. Leave room for meshes, gardens, the display
     /// and the streamer's own safety margin. Shared system RAM isn't dedicated VRAM.
-    fn select(kind: Kind, reading: Option<VramReading>) -> Self {
+    fn select(kind: Kind, reading: Option<VramReading>) -> (Self, Self) {
         let Some(reading) = reading else {
-            return Self::Minimum;
+            return (Self::Minimum, Self::Minimum);
         };
         if matches!(kind, Kind::Integrated | Kind::Cpu) {
-            return Self::Minimum;
+            return (Self::Minimum, Self::Minimum);
         }
         let free = reading
             .card
             .min(reading.budget)
             .saturating_sub(reading.usage);
-        match free / GIB {
+        (Self::tier(reading.card), Self::tier(free))
+    }
+
+    fn tier(bytes: u64) -> Self {
+        match bytes / GIB {
             0..=4 => Self::Minimum,
             5..=6 => Self::Compact,
             7..=9 => Self::Balanced,
@@ -148,11 +152,11 @@ fn detect(
     // A renderer-free app can supply its own card for the same settings path.
     let adapter = info.as_deref().map(Adapter::from);
     let reading = device.as_deref().and_then(read_vram);
-    let detected = adapter.as_ref().map_or(*graphics, |adapter| {
+    let (detected, available) = adapter.as_ref().map_or((*graphics, *graphics), |adapter| {
         StartupGraphics::select(adapter.kind, reading)
     });
     commands.insert_resource(DetectedPreset(detected));
-    *graphics = detected.limited_to(requested);
+    *graphics = available.limited_to(requested);
     let Some(adapter) = adapter else { return };
     let memory = reading.map_or_else(
         || "driver budget unavailable".to_owned(),
@@ -225,9 +229,18 @@ mod tests {
             };
             assert_eq!(
                 StartupGraphics::select(Kind::Discrete, Some(reading)),
-                expected
+                (Full, expected)
             );
         }
+        let busy = VramReading {
+            card: 6 * GIB,
+            budget: 3849 << 20,
+            usage: 64 << 20,
+        };
+        assert_eq!(
+            StartupGraphics::select(Kind::Discrete, Some(busy)),
+            (Compact, Minimum)
+        );
         let small = VramReading {
             card: 4 * GIB,
             budget: card,
@@ -235,7 +248,7 @@ mod tests {
         };
         assert_eq!(
             StartupGraphics::select(Kind::Discrete, Some(small)),
-            Minimum
+            (Minimum, Minimum)
         );
     }
 
@@ -273,12 +286,12 @@ mod tests {
         for kind in [Kind::Cpu, Kind::Integrated] {
             assert_eq!(
                 StartupGraphics::select(kind, Some(shared)),
-                StartupGraphics::Minimum
+                (StartupGraphics::Minimum, StartupGraphics::Minimum)
             );
         }
         assert_eq!(
             StartupGraphics::select(Kind::Discrete, None),
-            StartupGraphics::Minimum
+            (StartupGraphics::Minimum, StartupGraphics::Minimum)
         );
     }
 }
