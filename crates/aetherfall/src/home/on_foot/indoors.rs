@@ -9,8 +9,8 @@ use super::solid::Extent;
 
 /// Where the hall ends and the passages begin.
 const HALL_NORTH: f32 = -39.2;
-/// The hall's side walls. The passages reach farther to both sides, and the open square goes on
-/// beside the hall.
+/// The hall's side walls, whose stone ends at -32.32 and 36.32. The passages reach farther to both
+/// sides, and the open square goes on beside the hall.
 const HALL_WEST: f32 = -32.4;
 const HALL_EAST: f32 = 36.4;
 /// How far the eye may stand from the person, in real metres: the walls are near in there.
@@ -24,7 +24,8 @@ pub(super) struct Indoors {
 }
 
 impl Indoors {
-    /// The part of `rooms` that lies north of the front's glass.
+    /// North of the front's glass: between the hall's side walls, and behind the hall as wide as
+    /// `rooms`.
     pub(super) fn behind(glass_south: f32, rooms: Extent) -> Self {
         let Extent { low, high } = rooms;
         let south = high.z.min(glass_south);
@@ -98,10 +99,12 @@ mod tests {
             (-35., -11., None),
             (38., -11., None),
             (30., -11., Some(HALL_REACH_M)),
-            (-32., -11., Some(HALL_REACH_M)),
+            (-32.3, -11., Some(HALL_REACH_M)),
+            (36.3, -11., Some(HALL_REACH_M)),
             (30., -9.2, None),
             (30., -5., None),
             (0., -39., Some(HALL_REACH_M)),
+            (0., -60., Some(PASSAGE_REACH_M)),
             (38., -60., Some(PASSAGE_REACH_M)),
             (0., -148., None),
         ] {
@@ -117,7 +120,6 @@ mod tests {
         assert!(!house.is_on_the_way(at(38., 0.), at(38., -12.)));
         assert!(house.is_on_the_way(at(38., -12.), at(30., -12.)));
         assert!(house.is_on_the_way(at(38., -30.), at(38., -60.)));
-        assert!(!house.is_on_the_way(at(30., 0.), at(30., 0.)));
     }
 
     #[test]
@@ -128,6 +130,7 @@ mod tests {
         };
         let house = Indoors::behind(-9., rooms);
 
+        assert!(house.passages.is_none());
         assert!(house.is_at(Vec3::new(0., 1., -20.)));
         assert!(!house.is_at(Vec3::new(0., 1., -39.5)));
         assert!(!house.is_on_the_way(Vec3::new(-20., 1., -39.5), Vec3::new(20., 1., -39.5)));

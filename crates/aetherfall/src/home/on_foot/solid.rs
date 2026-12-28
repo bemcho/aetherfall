@@ -24,8 +24,7 @@ pub(super) struct Extent {
 }
 
 impl Square {
-    /// The square ends at the glass of the house's front: what lies beyond it, as far as the rooms
-    /// reach, is indoors.
+    /// The square ends at the glass of the house's front.
     pub(super) fn indoors(&self) -> Option<Indoors> {
         self.rooms
             .map(|rooms| Indoors::behind(self.bounds.min.y, rooms))
