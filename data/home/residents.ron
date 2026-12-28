@@ -33,6 +33,15 @@
     // How long a party stays in a place of the city, in seconds, and how long when it greets
     // somebody. The old Table has stays of its own.
     city_stays: (stand_s: (5, 20), greet_s: (4, 10)),
+    // How people on their way step aside for the player on foot: `most_m` at the most, and
+    // `neighbour_m` for somebody else who steps aside. `player_m` is the player's body from its
+    // middle. The ground under a sidestep differs by `level_m` at the most, and who is `storey_m`
+    // above or below the player goes their way. They look `looks_ahead_s` seconds ahead and go
+    // `slant` metres sideways for each metre of their way.
+    gives_way: (
+        most_m: 0.9, neighbour_m: 0.5, player_m: 0.3, level_m: 0.2, storey_m: 1.5,
+        looks_ahead_s: 2.5, slant: 0.35,
+    ),
     // How near the eye somebody is drawn as their figure: somebody not yet so drawn, and somebody
     // who is.
     figure_range: (new_m: 250.0, kept_m: 280.0),
