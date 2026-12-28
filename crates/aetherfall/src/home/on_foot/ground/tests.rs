@@ -13,6 +13,8 @@ use super::super::super::art::city;
 use super::*;
 use crate::tests::Scratch;
 
+mod rooms;
+
 type Face = [Vec3; 3];
 
 const CELL: f32 = 32.;
@@ -36,6 +38,8 @@ const WAIT: Duration = Duration::from_secs(30);
 
 const HOME: Cell = Cell { east: 0, south: 0 };
 const EAST: Cell = Cell { east: 1, south: 0 };
+const HOME_TILE: Tile = Tile::Cell(HOME);
+const EAST_TILE: Tile = Tile::Cell(EAST);
 
 // The format, written out: a test that took it from the reader could not see it change.
 const MAGIC: &[u8; 8] = b"AFCELL01";
@@ -264,15 +268,15 @@ fn hold_until(
     feet: Vec3,
     heading: Vec2,
     done: impl Fn(&Ground) -> bool,
-) -> Vec<Cell> {
+) -> Vec<Tile> {
     let began = Instant::now();
     let mut reads = Vec::new();
     loop {
         ground.hold_around(feet, heading);
         if let Some(coming) = &ground.coming
-            && reads.last() != Some(&coming.cell)
+            && reads.last() != Some(&coming.tile)
         {
-            reads.push(coming.cell);
+            reads.push(coming.tile);
         }
         if done(ground) {
             return reads;
@@ -283,18 +287,18 @@ fn hold_until(
 }
 
 /// Holds at `feet` until nothing is left to read there.
-fn settle(ground: &mut Ground, feet: Vec3) -> Vec<Cell> {
+fn settle(ground: &mut Ground, feet: Vec3) -> Vec<Tile> {
     hold_until(ground, feet, Vec2::ZERO, |ground| ground.coming.is_none())
 }
 
-fn never_arriving(cell: Cell) -> Coming {
-    never_arriving_with(cell, ())
+fn never_arriving(tile: Tile) -> Coming {
+    never_arriving_with(tile, ())
 }
 
 /// A read that never ends and keeps `kept` for as long as it is not let go.
-fn never_arriving_with(cell: Cell, kept: impl Send + 'static) -> Coming {
+fn never_arriving_with(tile: Tile, kept: impl Send + 'static) -> Coming {
     Coming {
-        cell,
+        tile,
         read: AsyncComputeTaskPool::get().spawn(async move {
             let _kept = kept;
             std::future::pending().await
@@ -489,7 +493,7 @@ fn a_long_step_is_cut_before_it_passes_what_its_cell_knows() {
 fn a_piece_leaves_room_in_the_border_for_what_a_step_looks_at_past_the_body() {
     let (_scratch, mut ground) = city_of("margin", &open_country());
     settle(&mut ground, at(28., 16.));
-    ground.held.remove(&EAST);
+    ground.held.remove(&EAST_TILE);
 
     let stepped = ground.step(at(31., 16.), Vec2::X * 2.1, BODY, LIMITS);
 
@@ -504,8 +508,8 @@ fn a_piece_leaves_room_in_the_border_for_what_a_step_looks_at_past_the_body() {
 fn a_late_cell_stops_the_body_until_it_is_there() {
     let (_scratch, mut ground) = city_of("late", &open_country());
     settle(&mut ground, at(28., 16.));
-    ground.held.remove(&EAST);
-    ground.coming = Some(never_arriving(EAST));
+    ground.held.remove(&EAST_TILE);
+    ground.coming = Some(never_arriving(EAST_TILE));
 
     let mut feet = at(28., 16.);
     let mut blocked = false;
@@ -595,19 +599,22 @@ fn one_read_at_a_time_the_cell_under_the_feet_first_then_the_one_ahead() {
     // The western neighbour is the nearer one, the walker goes east.
     let feet = at(33., 16.);
 
-    let coming = |ground: &Ground| ground.coming.as_ref().map(|coming| coming.cell);
+    let coming = |ground: &Ground| ground.coming.as_ref().map(|coming| coming.tile);
 
     ground.hold_around(feet, Vec2::X);
     assert!(ground.held.is_empty(), "the picture waited for a read");
-    assert_eq!(coming(&ground), Some(EAST));
+    assert_eq!(coming(&ground), Some(EAST_TILE));
     hold_until(&mut ground, feet, Vec2::X, |ground| !ground.held.is_empty());
-    assert_eq!(coming(&ground), Some(Cell { east: 2, south: 0 }));
+    assert_eq!(
+        coming(&ground),
+        Some(Tile::Cell(Cell { east: 2, south: 0 }))
+    );
 
     // Outside the cells wanted here, so that only a second read could take its place.
-    let outside = Cell {
+    let outside = Tile::Cell(Cell {
         east: -1,
         south: -1,
-    };
+    });
     ground.coming = Some(never_arriving(outside));
     ground.hold_around(feet, Vec2::X);
     assert_eq!(coming(&ground), Some(outside));
@@ -622,11 +629,15 @@ fn a_walk_to_and_fro_over_a_border_reads_no_cell_twice() {
         reads.extend(settle(&mut ground, at(x, 16.)));
     }
 
-    let different: BTreeSet<Cell> = reads.iter().copied().collect();
+    let different: BTreeSet<Tile> = reads.iter().copied().collect();
     assert_eq!((reads.len(), different.len()), (12, 12), "{reads:?}");
 
     settle(&mut ground, at(80., 16.));
-    let columns: BTreeSet<i32> = ground.held.keys().map(|cell| cell.east).collect();
+    let columns: BTreeSet<i32> = ground
+        .held
+        .keys()
+        .map(|tile| tile.written_place().east)
+        .collect();
     assert_eq!(columns, BTreeSet::from([0, 1, 2]));
 
     let (held, before) = (ground.held.len(), FREED_OFF_THE_PICTURE.get());
@@ -653,7 +664,7 @@ fn a_ball_meets_a_wall_of_the_next_cell() {
     let whole = SolidMesh::new(&faces).unwrap();
     settle(&mut ground, at(28., 16.));
     let (from, to) = (Vec3::new(28., 1.5, 16.), Vec3::new(44., 1.5, 16.));
-    assert_eq!(ground.held[&HOME].ball_way(from, to, 0.3), 1.0);
+    assert_eq!(ground.held[&HOME_TILE].ball_way(from, to, 0.3), 1.0);
 
     let way = ground.ball_way(from, to, 0.3);
 
@@ -739,7 +750,7 @@ fn a_failed_cell_is_asked_for_once_and_stops_the_body() {
     reads.extend(settle(&mut ground, at(16., 16.)));
     reads.extend(settle(&mut ground, at(28., 16.)));
 
-    assert_eq!(reads.iter().filter(|&&cell| cell == EAST).count(), 1);
+    assert_eq!(reads.iter().filter(|&&tile| tile == EAST_TILE).count(), 1);
     assert_eq!(ground.held.len(), 8);
     assert_eq!(ground.state_at(at(34., 16.)), CellState::Failed);
     let feet = walk(&ground, at(28., 16.), Vec2::X * RUN, 12);
@@ -762,7 +773,10 @@ fn a_failed_cell_is_read_again_only_by_a_ground_opened_anew() {
     settle(&mut ground, at(400., 16.));
     let reads = settle(&mut ground, at(28., 16.));
 
-    assert!(reads.contains(&HOME) && !reads.contains(&EAST), "{reads:?}");
+    assert!(
+        reads.contains(&HOME_TILE) && !reads.contains(&EAST_TILE),
+        "{reads:?}"
+    );
     assert_eq!(ground.state_at(at(34., 16.)), CellState::Failed);
     let mut anew = open(&scratch.0).unwrap();
     settle(&mut anew, at(28., 16.));
@@ -774,7 +788,7 @@ fn leaving_the_walk_frees_its_cells_off_the_picture() {
     let (_scratch, mut ground) = city_of("leaving", &open_country());
     settle(&mut ground, at(28., 16.));
     assert_eq!(ground.held.len(), 9);
-    ground.coming = Some(never_arriving(EAST));
+    ground.coming = Some(never_arriving(EAST_TILE));
     let before = FREED_OFF_THE_PICTURE.get();
 
     drop(ground);
@@ -786,7 +800,7 @@ fn leaving_the_walk_frees_its_cells_off_the_picture() {
 fn leaving_the_walk_lets_go_of_a_read_under_way() {
     let (_scratch, mut ground) = city_of("leaving-under-way", &open_country());
     let (kept, let_go) = mpsc::channel::<()>();
-    ground.coming = Some(never_arriving_with(EAST, kept));
+    ground.coming = Some(never_arriving_with(EAST_TILE, kept));
 
     drop(ground);
 
@@ -910,7 +924,7 @@ fn a_folder_without_an_index_names_it() {
 /// Why the file of the first cell, changed by `change`, is refused.
 fn refused_file(test: &str, change: impl FnOnce(&mut Vec<u8>)) -> GroundError {
     let (_scratch, ground) = city_of(test, &ground_tiles(2., 28., 2.));
-    let source = &ground.cells[&HOME];
+    let source = &ground.sources[&HOME_TILE];
     let mut bytes = fs::read(&source.path).unwrap();
     change(&mut bytes);
     fs::write(&source.path, bytes).unwrap();
@@ -920,7 +934,7 @@ fn refused_file(test: &str, change: impl FnOnce(&mut Vec<u8>)) -> GroundError {
 /// The same for a file whose size and sum the index was told.
 fn refused_content(test: &str, change: impl FnOnce(&mut Vec<u8>)) -> GroundError {
     let (_scratch, ground) = city_of(test, &ground_tiles(2., 28., 2.));
-    let mut source = ground.cells[&HOME].clone();
+    let mut source = ground.sources[&HOME_TILE].clone();
     let mut bytes = fs::read(&source.path).unwrap();
     change(&mut bytes);
     (source.bytes, source.sha256) = (bytes.len() as u64, sum(&bytes));
@@ -1020,7 +1034,7 @@ fn a_cell_too_far_out_for_exact_corners_is_refused() {
 #[test]
 fn an_index_may_not_ask_for_an_endless_file() {
     let (_scratch, ground) = city_of("endless-file", &ground_tiles(2., 28., 2.));
-    let mut source = ground.cells[&HOME].clone();
+    let mut source = ground.sources[&HOME_TILE].clone();
     source.bytes = u64::MAX;
 
     let refused = read_cell(&source, &register(), 0.).unwrap_err();
@@ -1037,8 +1051,8 @@ fn every_baked_cell_is_read_and_the_square_has_floor() {
     AsyncComputeTaskPool::get_or_init(TaskPool::default);
     let register = city::installed_register_digest();
     let mut ground = block_on(Ground::open(folder, register.to_owned(), 0.)).unwrap();
-    assert!(!ground.cells.is_empty());
-    for source in ground.cells.values() {
+    assert!(!ground.sources.is_empty());
+    for source in ground.sources.values() {
         if let Err(error) = read_cell(source, register, 0.) {
             panic!("{}: {error}", source.path.display());
         }

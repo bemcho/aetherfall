@@ -1,5 +1,6 @@
-//! The solid stone of the whole city, in the cells of `tools/bake_walk_tiles.py`. The cells round
-//! the walker are held and read off the main thread. Where a cell is not held, a body stops.
+//! The solid stone of the whole city, in the cells of `tools/bake_walk_tiles.py` and its one file
+//! of the Weigh House's rooms. The stone round the walker is held and read off the main thread. Where
+//! it is not held, a body stops.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -18,8 +19,11 @@ use gt_collision::{BodySize, SolidMesh, SolidMeshError, StepLimits, Stepped};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+mod rooms;
 #[cfg(test)]
 mod tests;
+
+use rooms::{Rooms, RoomsEntry};
 
 const INDEX: &str = "cells.json";
 const FORMAT: &str = "AFCELL01";
@@ -48,6 +52,11 @@ const SHORTEST_PIECE: f32 = 0.1;
 const FARTHEST_CORNER: f32 = 65_536.0;
 /// A SHA-256 as the index writes it.
 const SUM_DIGITS: usize = 64;
+/// Stands in the header of the rooms' file where a cell has its numbers.
+const NO_CELL: Cell = Cell {
+    east: i32::MIN,
+    south: i32::MIN,
+};
 
 #[cfg(test)]
 thread_local! {
@@ -88,17 +97,44 @@ impl Cell {
     }
 }
 
-/// What the index says of one cell's file.
+/// What answers for a place: a cell of the city, or the Weigh House's rooms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Tile {
+    Cell(Cell),
+    Rooms,
+}
+
+impl Tile {
+    /// The cell that the header of its file names.
+    fn written_place(self) -> Cell {
+        match self {
+            Self::Cell(cell) => cell,
+            Self::Rooms => NO_CELL,
+        }
+    }
+}
+
+/// The order of reading: the first of these first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Rank {
+    RoomsRoundTheFeet,
+    UnderTheFeet,
+    Ahead,
+    RoomsNearBy,
+    Beside,
+}
+
+/// What the index says of one file.
 #[derive(Clone)]
-struct CellSource {
-    cell: Cell,
+struct Source {
+    tile: Tile,
     path: PathBuf,
     bytes: u64,
     sha256: String,
 }
 
 struct Coming {
-    cell: Cell,
+    tile: Tile,
     read: Task<Result<SolidMesh, GroundError>>,
 }
 
@@ -118,10 +154,12 @@ pub(super) struct Ground {
     root: f32,
     cell_units: f32,
     border_units: f32,
-    cells: BTreeMap<Cell, CellSource>,
-    held: BTreeMap<Cell, SolidMesh>,
+    /// None where the city was baked without them.
+    rooms: Option<Rooms>,
+    sources: BTreeMap<Tile, Source>,
+    held: BTreeMap<Tile, SolidMesh>,
     coming: Option<Coming>,
-    failed: BTreeSet<Cell>,
+    failed: BTreeSet<Tile>,
 }
 
 impl Ground {
@@ -150,36 +188,46 @@ impl Ground {
         if !(is_length(index.cell_units) && is_length(index.border_units)) {
             return Err(GroundError::DamagedIndex);
         }
+        let mut sources = cell_sources(folder, index.cells)?;
+        let rooms = match index.rooms {
+            Some(entry) => {
+                let rooms = Rooms::checked(&entry, root)?;
+                sources.insert(Tile::Rooms, entry.file.source(folder, Tile::Rooms)?);
+                Some(rooms)
+            }
+            None => None,
+        };
         Ok(Self {
             register,
             root,
             cell_units: index.cell_units,
             border_units: index.border_units,
-            cells: sources(folder, index.cells)?,
+            rooms,
+            sources,
             held: BTreeMap::new(),
             coming: None,
             failed: BTreeSet::new(),
         })
     }
 
-    /// Called once a picture. Never waits: takes a read that has finished, lets go of the cells
+    /// Called once a picture. Never waits: takes a read that has finished, lets go of the stone
     /// far from `feet` and starts the next read, one at a time.
     pub(super) fn hold_around(&mut self, feet: Vec3, heading: Vec2) {
         self.take_the_finished_read();
         let Some(under) = self.cell_of(feet) else {
             return;
         };
-        // After the take, so that a cell that arrives too late is let go at once.
-        self.release_the_far_cells(under);
+        // After the take, so that what arrives too late is let go at once.
+        self.release_what_is_far(feet, under);
         if self.coming.is_none() {
             self.coming = self
-                .next_to_read(under, feet.xz(), heading)
+                .next_to_read(under, feet, heading)
                 .map(|source| self.read_off_the_picture(source));
         }
     }
 
-    /// As `SolidMesh::step`, over the cells: each piece of the way is asked of the cell under the
-    /// feet, and is taken only if it ends on held ground, so that the feet never leave it.
+    /// As `SolidMesh::step`, over the ground: each piece of the way is asked of what answers at
+    /// the feet, and is taken only if it ends on held ground, so that the feet never leave it.
     pub(super) fn step(
         &self,
         feet: Vec3,
@@ -194,7 +242,8 @@ impl Ground {
                 .map_or(Vec3::Y, |(_, normal)| normal),
             blocked: false,
         };
-        // A cell knows what stands within the border of it: a longer piece could pass a wall.
+        // A file knows what stands within the border of where it is asked: a longer piece could
+        // pass a wall.
         let longest = self.border_units - body.radius_m - BEYOND_THE_BODY;
         let pieces = (along.length() / longest).ceil();
         // Also false where the number of pieces is not finite or a `u32` cannot count it.
@@ -239,29 +288,51 @@ impl Ground {
                 .is_some_and(|mesh| mesh.is_clear(feet, body))
     }
 
-    /// As `SolidMesh::floor`, in the cell under `at`.
+    /// As `SolidMesh::floor`, in what answers at `at`.
     pub(super) fn floor(&self, at: Vec3, up: f32, down: f32) -> Option<(f32, Vec3)> {
         self.mesh_under(at)?.floor(at, up, down)
     }
 
-    /// As `SolidMesh::ball_way`, through all the held cells.
+    /// As `SolidMesh::ball_way`: from where the rooms answer through them alone, also for the part
+    /// of the way beyond their box; from anywhere else through all the held cells.
     pub(super) fn ball_way(&self, from: Vec3, to: Vec3, radius: f32) -> f32 {
         if !(from.is_finite() && to.is_finite() && radius.is_finite()) {
             return 0.0;
         }
+        let from_the_rooms = self.tile_of(from) == Some(Tile::Rooms);
         self.held
-            .values()
-            .map(|mesh| mesh.ball_way(from, to, radius))
+            .iter()
+            .filter(|&(&tile, _)| (tile == Tile::Rooms) == from_the_rooms)
+            .map(|(_, mesh)| mesh.ball_way(from, to, radius))
             .fold(1.0, f32::min)
     }
 
     pub(super) fn state_at(&self, at: Vec3) -> CellState {
-        match self.cell_of(at) {
-            Some(cell) if self.held.contains_key(&cell) => CellState::Held,
-            Some(cell) if self.failed.contains(&cell) => CellState::Failed,
-            Some(cell) if self.cells.contains_key(&cell) => CellState::Coming,
+        match self.tile_of(at) {
+            Some(tile) if self.held.contains_key(&tile) => CellState::Held,
+            Some(tile) if self.failed.contains(&tile) => CellState::Failed,
+            Some(tile) if self.sources.contains_key(&tile) => CellState::Coming,
             _ => CellState::NotInCity,
         }
+    }
+
+    /// Whether `at` is in the house, behind the glass of its front.
+    pub(super) fn is_indoors(&self, at: Vec3) -> bool {
+        self.rooms
+            .as_ref()
+            .is_some_and(|rooms| rooms.is_indoors(at))
+    }
+
+    /// Whether the straight way from one place to the other leads through the house's rooms.
+    pub(super) fn leads_indoors(&self, from: Vec3, to: Vec3) -> bool {
+        self.rooms
+            .as_ref()
+            .is_some_and(|rooms| rooms.leads_indoors(from, to))
+    }
+
+    /// The eye's farthest distance from a person at `at`, in real metres, where a room limits it.
+    pub(super) fn reach_m(&self, at: Vec3) -> Option<f32> {
+        self.rooms.as_ref()?.reach_m(at)
     }
 
     fn cell_of(&self, at: Vec3) -> Option<Cell> {
@@ -272,8 +343,22 @@ impl Ground {
         })
     }
 
+    /// Where the rooms answer, only they do; anywhere else only the cell.
+    fn tile_of(&self, at: Vec3) -> Option<Tile> {
+        let cell = self.cell_of(at)?;
+        let in_the_rooms = self
+            .rooms
+            .as_ref()
+            .is_some_and(|rooms| rooms.answers_at(at));
+        Some(if in_the_rooms {
+            Tile::Rooms
+        } else {
+            Tile::Cell(cell)
+        })
+    }
+
     fn mesh_under(&self, at: Vec3) -> Option<&SolidMesh> {
-        self.held.get(&self.cell_of(at)?)
+        self.held.get(&self.tile_of(at)?)
     }
 
     fn take_the_finished_read(&mut self) {
@@ -283,59 +368,79 @@ impl Ground {
         let Some(outcome) = check_ready(&mut coming.read) else {
             return;
         };
-        let cell = coming.cell;
+        let tile = coming.tile;
         self.coming = None;
         match outcome {
             Ok(mesh) => {
-                self.held.insert(cell, mesh);
+                self.held.insert(tile, mesh);
             }
             Err(error) => {
-                if let Some(source) = self.cells.get(&cell) {
+                if let Some(source) = self.sources.get(&tile) {
                     error!("Walk on foot: {}: {error}", source.path.display());
                 }
-                self.failed.insert(cell);
+                self.failed.insert(tile);
             }
         }
     }
 
-    fn release_the_far_cells(&mut self, under: Cell) {
-        let far: BTreeMap<Cell, SolidMesh> = self
+    fn release_what_is_far(&mut self, feet: Vec3, under: Cell) {
+        let rooms = self.rooms.as_ref();
+        let kept_units = KEPT_RINGS as f32 * self.cell_units;
+        let far: BTreeMap<Tile, SolidMesh> = self
             .held
-            .extract_if(.., |cell, _| cell.rings_from(under) > KEPT_RINGS)
+            .extract_if(.., |&tile, _| match tile {
+                Tile::Cell(cell) => cell.rings_from(under) > KEPT_RINGS,
+                Tile::Rooms => rooms.is_some_and(|rooms| rooms.distance(feet) > kept_units),
+            })
             .collect();
         if !far.is_empty() {
             free_off_the_picture(far, None);
         }
     }
 
-    /// The cell under the feet first, then those ahead, then the rest, each the nearest first.
-    fn next_to_read(&self, under: Cell, feet: Vec2, heading: Vec2) -> Option<CellSource> {
+    /// The lowest rank first, within a rank the nearest.
+    fn next_to_read(&self, under: Cell, feet: Vec3, heading: Vec2) -> Option<Source> {
         let heading = heading.normalize_or_zero();
-        let urgency = |cell: Cell| {
-            let rank: u8 = if cell == under {
-                0
+        let cells = under.and_round_it(READ_RINGS).map(|cell| {
+            let rank = if cell == under {
+                Rank::UnderTheFeet
             } else if cell.direction_from(under).dot(heading) > AHEAD_COS {
-                1
+                Rank::Ahead
             } else {
-                2
+                Rank::Beside
             };
-            let low = Vec2::new(cell.east as f32, cell.south as f32) * self.cell_units;
-            let nearest = feet.clamp(low, low + Vec2::splat(self.cell_units));
-            (rank, feet.distance(nearest))
-        };
-        under
-            .and_round_it(READ_RINGS)
-            .filter(|cell| !self.held.contains_key(cell) && !self.failed.contains(cell))
-            .filter_map(|cell| self.cells.get(&cell))
-            .map(|source| (urgency(source.cell), source))
-            .min_by(|(a, _), (b, _)| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)))
-            .map(|(_, source)| source.clone())
+            (rank, self.plan_distance(feet.xz(), cell), Tile::Cell(cell))
+        });
+        let rooms = self
+            .rank_of_the_rooms(feet)
+            .map(|rank| (rank, 0.0, Tile::Rooms));
+        cells
+            .chain(rooms)
+            .filter(|(.., tile)| !self.held.contains_key(tile) && !self.failed.contains(tile))
+            .filter_map(|(rank, distance, tile)| Some((rank, distance, self.sources.get(&tile)?)))
+            .min_by(|(a, near, _), (b, far, _)| a.cmp(b).then(near.total_cmp(far)))
+            .map(|(.., source)| source.clone())
     }
 
-    fn read_off_the_picture(&self, source: CellSource) -> Coming {
+    fn plan_distance(&self, from: Vec2, cell: Cell) -> f32 {
+        let low = Vec2::new(cell.east as f32, cell.south as f32) * self.cell_units;
+        from.distance(from.clamp(low, low + Vec2::splat(self.cell_units)))
+    }
+
+    /// None where the rooms are not wanted: farther from their box than the cells are read ahead.
+    fn rank_of_the_rooms(&self, feet: Vec3) -> Option<Rank> {
+        let rooms = self.rooms.as_ref()?;
+        if rooms.answers_at(feet) {
+            return Some(Rank::RoomsRoundTheFeet);
+        }
+        let wanted_units = READ_RINGS as f32 * self.cell_units;
+        (rooms.distance(feet) <= wanted_units).then_some(Rank::RoomsNearBy)
+    }
+
+    fn read_off_the_picture(&self, source: Source) -> Coming {
         let (register, root) = (self.register.clone(), self.root);
         Coming {
-            cell: source.cell,
+            tile: source.tile,
             read: AsyncComputeTaskPool::get()
                 .spawn(async move { read_cell(&source, &register, root) }),
         }
@@ -350,7 +455,7 @@ impl Drop for Ground {
 }
 
 /// A big mesh takes long to free.
-fn free_off_the_picture(held: BTreeMap<Cell, SolidMesh>, coming: Option<Coming>) {
+fn free_off_the_picture(held: BTreeMap<Tile, SolidMesh>, coming: Option<Coming>) {
     #[cfg(test)]
     FREED_OFF_THE_PICTURE
         .set(FREED_OFF_THE_PICTURE.get() + held.len() + usize::from(coming.is_some()));
@@ -368,15 +473,40 @@ struct IndexFile {
     /// Cells made before there was one common grid do not name it.
     steps_per_unit: Option<f32>,
     cells: Vec<IndexEntry>,
+    rooms: Option<RoomsEntry>,
 }
 
 #[derive(Deserialize)]
 struct IndexEntry {
-    file: String,
     east: i32,
     south: i32,
+    #[serde(flatten)]
+    file: FileEntry,
+}
+
+/// What the index says of a file, a cell's or the rooms'.
+#[derive(Deserialize)]
+struct FileEntry {
+    file: String,
     bytes: u64,
     sha256: String,
+}
+
+impl FileEntry {
+    fn source(self, folder: &Path, tile: Tile) -> Result<Source, GroundError> {
+        if !is_plain_name(&self.file) {
+            return Err(GroundError::OutsideFolder);
+        }
+        if !is_sum(&self.sha256) {
+            return Err(GroundError::DamagedIndex);
+        }
+        Ok(Source {
+            tile,
+            path: folder.join(self.file),
+            bytes: self.bytes,
+            sha256: self.sha256,
+        })
+    }
 }
 
 impl IndexFile {
@@ -389,33 +519,18 @@ impl IndexFile {
     }
 }
 
-fn sources(
+fn cell_sources(
     folder: &Path,
     entries: Vec<IndexEntry>,
-) -> Result<BTreeMap<Cell, CellSource>, GroundError> {
-    let mut cells = BTreeMap::new();
-    for entry in entries {
-        if !is_plain_name(&entry.file) {
-            return Err(GroundError::OutsideFolder);
-        }
-        if !is_sum(&entry.sha256) {
-            return Err(GroundError::DamagedIndex);
-        }
-        let cell = Cell {
-            east: entry.east,
-            south: entry.south,
-        };
-        let source = CellSource {
-            cell,
-            path: folder.join(entry.file),
-            bytes: entry.bytes,
-            sha256: entry.sha256,
-        };
-        if cells.insert(cell, source).is_some() {
+) -> Result<BTreeMap<Tile, Source>, GroundError> {
+    let mut sources = BTreeMap::new();
+    for IndexEntry { east, south, file } in entries {
+        let tile = Tile::Cell(Cell { east, south });
+        if sources.insert(tile, file.source(folder, tile)?).is_some() {
             return Err(GroundError::DamagedIndex);
         }
     }
-    Ok(cells)
+    Ok(sources)
 }
 
 fn is_plain_name(file: &str) -> bool {
@@ -439,7 +554,7 @@ fn read_at_most(path: &Path, limit: u64) -> Result<Vec<u8>, GroundError> {
     Ok(bytes)
 }
 
-fn read_cell(source: &CellSource, register: &str, root: f32) -> Result<SolidMesh, GroundError> {
+fn read_cell(source: &Source, register: &str, root: f32) -> Result<SolidMesh, GroundError> {
     if source.bytes > MAX_CELL_BYTES {
         return Err(GroundError::DamagedIndex);
     }
@@ -451,7 +566,7 @@ fn read_cell(source: &CellSource, register: &str, root: f32) -> Result<SolidMesh
     if format!("{:x}", Sha256::digest(&bytes)) != source.sha256 {
         return Err(GroundError::WrongSum);
     }
-    let faces = decode(&bytes, register, source.cell, root)?;
+    let faces = decode(&bytes, register, source.tile.written_place(), root)?;
     SolidMesh::new(&faces).map_err(GroundError::Mesh)
 }
 
