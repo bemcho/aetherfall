@@ -601,13 +601,8 @@ fn a_jump_into_deep_water_leads_back_to_the_take_off() {
         let app = &mut town.app;
         let street = town.at.y - app.world().resource::<HomeLook>().table.root_height_m();
         if is_there_water {
-            let pond = Pond {
-                low: Vec2::new(-20., 75.),
-                high: Vec2::new(20., 98.5),
-                surface: street + 0.6,
-                bed: street,
-            };
-            std::fs::write(town.cells.0.join(FILE_NAME), water_file(&[pond])).unwrap();
+            let north = Vec2::new(-20., 75.)..Vec2::new(20., 98.5);
+            flood(&town.cells, street, 0.6, north);
         }
         start(app);
         until(app, |app| is_held(app, town.at - Vec3::Z * 6.));
@@ -623,5 +618,36 @@ fn a_jump_into_deep_water_leads_back_to_the_take_off() {
         } else {
             assert!(end.z < 98., "{end}");
         }
+    }
+}
+
+/// Water so deep over the street, in city units.
+fn flood(cells: &Scratch, street: f32, depth: f32, plan: std::ops::Range<Vec2>) {
+    let pond = Pond {
+        low: plan.start,
+        high: plan.end,
+        surface: street + depth,
+        bed: street,
+    };
+    std::fs::write(cells.0.join(FILE_NAME), water_file(&[pond])).unwrap();
+}
+
+#[test]
+fn a_walk_begins_in_shallow_water_and_never_in_deep() {
+    for (centimetres, begins) in [(9_u8, true), (11, false)] {
+        let mut town = town(&format!("begins-{centimetres}"), paving);
+        let app = &mut town.app;
+        let street = town.at.y - app.world().resource::<HomeLook>().table.root_height_m();
+        let everywhere = Vec2::new(-20., 80.)..Vec2::new(20., 120.);
+        flood(
+            &town.cells,
+            street,
+            f32::from(centimetres) * 0.03,
+            everywhere,
+        );
+        tap(app, KeyCode::KeyG);
+        until(app, |app| is_held(app, town.at));
+        updates(app, 5);
+        assert_eq!(mark_is_shown(app), begins, "{centimetres} cm");
     }
 }

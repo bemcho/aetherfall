@@ -292,7 +292,10 @@ impl Stone {
             return None;
         }
         let feet = hit.with_y(y);
-        self.is_clear(feet, rules.body()).then_some(feet)
+        // Whoever began in a pond would come back into it with every jump.
+        let can_begin =
+            self.is_clear(feet, rules.body()) && !self.is_in_deep_water(feet, rules.limits());
+        can_begin.then_some(feet)
     }
 
     /// Called once a picture: reads and lets go of the stone round `feet`. Never waits.
