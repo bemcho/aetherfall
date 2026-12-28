@@ -356,7 +356,7 @@ fn no_person_jumps_or_slides_as_they_turn_set_off_and_halt() {
 }
 
 /// The installed city's table, or a line that says there is none.
-pub(super) fn city_table() -> Option<TableLayout> {
+pub(in crate::home) fn city_table() -> Option<TableLayout> {
     let installed = || {
         let data = std::env::home_dir()?.join(".local/share/aetherfall");
         Some(data.join(INSTALLED.folder_in_data))
@@ -372,20 +372,27 @@ pub(super) fn city_table() -> Option<TableLayout> {
     Some(TableLayout::of_installed_city(&city).expect("the installed city's table"))
 }
 
-/// The residents as shipped in the city of `table`.
+/// The residents of the square as shipped in the city of `table`. The limits of these tests were
+/// measured there. What the people of every area keep to is tested beside the ways.
 pub(super) fn life_in(table: &TableLayout) -> (StreetLife, ResidentRules) {
     let residents = ResidentRules::shipped();
     (life_of(table, &residents), residents)
 }
 
-/// `residents` in the city of `table`.
+/// `residents` on the square in the city of `table`.
 pub(super) fn life_of(table: &TableLayout, residents: &ResidentRules) -> StreetLife {
-    StreetLife::on(table, ways_of(table, residents), residents)
-        .unwrap_or_else(|error| panic!("{error}"))
+    StreetLife::on(
+        table,
+        vec![Area::whole(ways_of(table, residents))],
+        residents,
+    )
+    .unwrap_or_else(|error| panic!("{error}"))
 }
 
 pub(super) fn ways_of(table: &TableLayout, residents: &ResidentRules) -> Streets {
-    walking_ways(table, &residents.berth).unwrap_or_else(|error| panic!("{error}"))
+    let mut areas = walking_ways(table, &residents.berth).unwrap_or_else(|error| panic!("{error}"));
+    let square = areas.swap_remove(0);
+    square.streets.expect("the city carries its square")
 }
 
 fn city_life() -> Option<(StreetLife, ResidentRules)> {
@@ -467,7 +474,12 @@ fn in_the_city_nobody_jumps_snaps_round_or_skips_a_step() {
 fn on_the_table_nobody_jumps_snaps_round_or_skips_a_step() {
     let residents = planner_residents();
     let life = StreetLife::of(&builtin_table(), &residents);
-    assert!(life.parties.iter().any(|party| party.trip.stages.len() > 1));
+    assert!(
+        life.first()
+            .parties
+            .iter()
+            .any(|party| party.trip.stages.len() > 1)
+    );
     // Its players run about in no steps.
     let grown_ups: Vec<WalkerId> = life
         .walkers()
@@ -481,7 +493,7 @@ fn on_the_table_nobody_jumps_snaps_round_or_skips_a_step() {
 #[test]
 fn a_lengthened_stay_is_stood_anew_and_greets_no_more() {
     let mut life = StreetLife::of(&builtin_table(), &planner_residents());
-    let StreetLife { town, parties, .. } = &mut life;
+    let AreaLife { town, parties, .. } = life.first_mut();
     let party = &mut parties[0];
     party.trip.activity = Activity::Greet;
     let ended_s = party.trip.ends_s;
@@ -546,7 +558,7 @@ fn in_the_city_a_party_keeps_together_from_its_first_step_to_its_last() {
     let mut compared = 0;
     for half_minute in 0..10_u8 {
         life.advance(f32::from(half_minute) * 30.0);
-        let parties = life.parties.iter();
+        let parties = life.first().parties.iter();
         compared += parties.map(check_the_party_keeps_together).sum::<usize>();
     }
     assert!(compared > 0);

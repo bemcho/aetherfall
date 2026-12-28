@@ -1,0 +1,308 @@
+//! The areas of the city that people walk in, from `data/home/streets.ron`: the ways of each, how
+//! many people it has and what stands beside its ways. `tools/find_city_ways.py` writes the file.
+//! Whether the installed city carries an area is for `city.rs` to say.
+
+use std::fmt;
+
+use serde::Deserialize;
+
+use super::{
+    super::{Circle, off_path_m},
+    Cell, HALF_WIDTH_M, Point, Run,
+    benches::Benches,
+    map_point,
+};
+
+pub(super) const STREETS_RON: &str = include_str!("../../../../../../data/home/streets.ron");
+/// How far from the ways of their area people may stand, beside a way or past its end. Areas are
+/// never compared with each other, so between two of them there is room for the people of both.
+pub(super) const REACHES_M: f32 = 15.0;
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AreaPlan {
+    /// As the log calls it.
+    pub name: String,
+    pub people: u16,
+    pub runs: Vec<Run>,
+    /// What stands so near to the ways that somebody who waits could touch it.
+    #[serde(default)]
+    pub in_the_way: Vec<Circle>,
+}
+
+impl AreaPlan {
+    /// How far `at` is from the nearest of its ways.
+    fn off_ways_m(&self, at: Point) -> f32 {
+        let runs = self.runs.iter();
+        runs.map(|run| off_path_m(&run.map(map_point), at))
+            .fold(f32::INFINITY, f32::min)
+    }
+
+    /// Whether one of its ways, `side_m` wide to each side, touches the strip along `run`.
+    pub fn comes_within(&self, side_m: f32, run: Run) -> bool {
+        self.runs.iter().any(|&own| gap_m(own, run) < side_m)
+    }
+
+    /// What is wrong with it by itself.
+    fn fault(&self) -> Option<AreaFault> {
+        let is_straight = |&&[from, to]: &&Run| (from[0] == to[0]) != (from[1] == to[1]);
+        let blocks = |circle: &&Circle| {
+            let is_a_circle = circle.radius_m.is_finite() && circle.radius_m > 0.0;
+            !is_a_circle || self.off_ways_m(circle.at) < HALF_WIDTH_M + circle.radius_m
+        };
+        if self.people == 0 {
+            Some(AreaFault::NoPeople)
+        } else if self.runs.is_empty() {
+            Some(AreaFault::NoWays)
+        } else if let Some(&run) = self.runs.iter().find(|run| !is_straight(run)) {
+            Some(AreaFault::NotStraight(run))
+        } else {
+            let circle = self.in_the_way.iter().find(blocks)?;
+            Some(AreaFault::BlocksAWay(*circle))
+        }
+    }
+}
+
+/// The room between two runs, each straight east or south.
+fn gap_m(one: Run, other: Run) -> f32 {
+    let [across, along] = [0, 1].map(|axis| {
+        let ends = |run: Run| {
+            let [from, to] = run.map(|cell: Cell| cell[axis]);
+            [from.min(to), from.max(to)]
+        };
+        let ([low, high], [other_low, other_high]) = (ends(one), ends(other));
+        (other_low - high).max(low - other_high).max(0) as f32
+    });
+    across.hypot(along)
+}
+
+/// What is wrong with one area of the file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum AreaFault {
+    NoPeople,
+    NoWays,
+    NotStraight(Run),
+    BlocksAWay(Circle),
+}
+
+impl fmt::Display for AreaFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoPeople => write!(f, "has no people"),
+            Self::NoWays => write!(f, "has no ways"),
+            Self::NotStraight([from, to]) => write!(
+                f,
+                "has a way from {from:?} to {to:?}, which leads neither east nor south"
+            ),
+            Self::BlocksAWay(Circle { at, radius_m }) => write!(
+                f,
+                "has a thing of radius {radius_m} at {at:?}, which is none or stands in a way"
+            ),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(super) enum AreasError {
+    Syntax(ron::error::SpannedError),
+    NoAreas,
+    /// The area with this index has no name.
+    NoName(usize),
+    NameTwice(String),
+    Area(String, AreaFault),
+    /// People of these two could walk into each other.
+    TooNear([String; 2]),
+}
+
+impl fmt::Display for AreasError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Syntax(error) => write!(f, "{error}"),
+            Self::NoAreas => write!(f, "there is no area"),
+            Self::NoName(index) => write!(f, "area {index} has no name"),
+            Self::NameTwice(name) => write!(f, "two areas are called {name}"),
+            Self::Area(name, fault) => write!(f, "{name} {fault}"),
+            Self::TooNear([one, other]) => write!(
+                f,
+                "{one} and {other} are nearer to each other than {} m",
+                REACHES_M * 2.0
+            ),
+        }
+    }
+}
+
+impl std::error::Error for AreasError {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StreetsFile {
+    areas: Vec<AreaPlan>,
+}
+
+/// The areas that `text` lists, in its order.
+pub(super) fn parse(text: &str) -> Result<Vec<AreaPlan>, AreasError> {
+    let StreetsFile { areas } = ron::from_str(text).map_err(AreasError::Syntax)?;
+    if areas.is_empty() {
+        return Err(AreasError::NoAreas);
+    }
+    for (index, area) in areas.iter().enumerate() {
+        if area.name.trim().is_empty() {
+            return Err(AreasError::NoName(index));
+        }
+        if let Some(fault) = area.fault() {
+            return Err(AreasError::Area(area.name.clone(), fault));
+        }
+        for before in &areas[..index] {
+            if before.name == area.name {
+                return Err(AreasError::NameTwice(area.name.clone()));
+            }
+            let is_near = |&run: &Run| before.comes_within(REACHES_M * 2.0, run);
+            if area.runs.iter().any(is_near) {
+                let names = [before, area].map(|area| area.name.clone());
+                return Err(AreasError::TooNear(names));
+            }
+        }
+    }
+    Ok(areas)
+}
+
+/// The areas the game is built with. Their test reads them, so a fault never ships.
+pub(super) fn shipped() -> Vec<AreaPlan> {
+    parse(STREETS_RON).unwrap_or_else(|error| panic!("streets.ron: {error}"))
+}
+
+/// Those of `benches` that are nearer to the area numbered `index` than to any other of `areas`.
+pub(super) fn benches_of(index: usize, areas: &[AreaPlan], benches: &Benches) -> Benches {
+    let nearest = |at: Point| {
+        let distances = areas.iter().map(|area| area.off_ways_m(at)).enumerate();
+        distances
+            .min_by(|(_, one), (_, other)| one.total_cmp(other))
+            .map(|(nearest, _)| nearest)
+    };
+    let mut own = benches.clone();
+    own.all.retain(|bench| nearest(bench.at) == Some(index));
+    own
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::home::walkers::figures::ResidentRules;
+
+    const MEADOW: &str = r#"(name: "meadow", people: 4, runs: [((0, 0), (40, 0))])"#;
+
+    /// Why a file of these areas is refused.
+    fn refusal(areas: &[&str]) -> AreasError {
+        parse(&format!("(areas: [{}])", areas.join(", "))).expect_err("a refused file")
+    }
+
+    fn fault(area: &str) -> AreaFault {
+        match refusal(&[area]) {
+            AreasError::Area(name, fault) => {
+                assert_eq!(name, "meadow");
+                fault
+            }
+            other => panic!("{other}"),
+        }
+    }
+
+    #[test]
+    fn the_shipped_areas_are_the_square_and_the_five_new_ones() {
+        let people: Vec<(String, u16)> = shipped()
+            .into_iter()
+            .map(|area| (area.name, area.people))
+            .collect();
+        let expected = [
+            ("the square", 60),
+            ("the north-west field", 30),
+            ("the west field", 15),
+            ("the north-east terrace", 6),
+            ("the court before the Cradle", 3),
+            ("the south-west water side", 7),
+        ];
+        assert_eq!(
+            people,
+            expected.map(|(name, count)| (name.to_owned(), count))
+        );
+        // The people who show are counted out of those `residents.ron` has, which are the square's.
+        assert_eq!(people[0].1, ResidentRules::shipped().people);
+    }
+
+    #[test]
+    fn nobody_can_stand_farther_from_a_way_than_the_areas_allow_for() {
+        let room = ResidentRules::shipped().berth;
+        assert!(HALF_WIDTH_M.max(room.reach_m) + room.reach_m * 2.0 <= REACHES_M);
+        assert!(room.row_m + room.reach_m <= REACHES_M);
+    }
+
+    #[test]
+    fn every_shipped_bench_belongs_to_the_square() {
+        let (areas, benches) = (shipped(), Benches::shipped());
+        assert_eq!(benches_of(0, &areas, &benches).all, benches.all);
+        assert!((1..areas.len()).all(|index| benches_of(index, &areas, &benches).all.is_empty()));
+    }
+
+    #[test]
+    fn a_file_that_is_no_list_of_areas_is_refused() {
+        for text in ["", "(areas: 1)", "(areas: [], more: 1)"] {
+            assert!(matches!(parse(text), Err(AreasError::Syntax(_))), "{text}");
+        }
+        let with_a_typo = MEADOW.replace("people", "peple");
+        assert!(matches!(refusal(&[&with_a_typo]), AreasError::Syntax(_)));
+        assert!(matches!(refusal(&[]), AreasError::NoAreas));
+    }
+
+    #[test]
+    fn an_area_needs_a_name_of_its_own() {
+        let nameless = MEADOW.replace("meadow", " ");
+        assert!(matches!(refusal(&[&nameless]), AreasError::NoName(0)));
+        let far = MEADOW.replace("0)", "90)");
+        let twice = refusal(&[MEADOW, &far]);
+        assert!(matches!(&twice, AreasError::NameTwice(name) if name == "meadow"));
+    }
+
+    #[test]
+    fn an_area_needs_people_and_straight_ways() {
+        let nobody = MEADOW.replace("people: 4", "people: 0");
+        assert_eq!(fault(&nobody), AreaFault::NoPeople);
+        let no_ways = MEADOW.replace("((0, 0), (40, 0))", "");
+        assert_eq!(fault(&no_ways), AreaFault::NoWays);
+        for (east, south) in [(40, 3), (0, 0)] {
+            let run = MEADOW.replace("(40, 0)", &format!("({east}, {south})"));
+            assert_eq!(fault(&run), AreaFault::NotStraight([[0, 0], [east, south]]));
+        }
+    }
+
+    #[test]
+    fn a_thing_beside_a_way_is_read_and_one_in_it_is_refused() {
+        let with = |thing: &str| MEADOW.replace("])", &format!("], in_the_way: [{thing}])"));
+        let areas = parse(&format!("(areas: [{}])", with("(20.0, 7.5, 2.5)"))).unwrap();
+        let beside = Circle {
+            at: [20.0, 7.5],
+            radius_m: 2.5,
+        };
+        assert_eq!(areas[0].in_the_way, [beside]);
+        for thing in ["(20.0, 7.4, 2.5)", "(20.0, 30.0, 0.0)"] {
+            let fault = fault(&with(thing));
+            assert!(
+                matches!(fault, AreaFault::BlocksAWay(_)),
+                "{thing}: {fault}"
+            );
+        }
+    }
+
+    #[test]
+    fn areas_whose_people_could_meet_are_refused() {
+        let beside = |south: i32| {
+            MEADOW
+                .replace("meadow", "pasture")
+                .replace("(0, 0), (40, 0)", &format!("(0, {south}), (40, {south})"))
+        };
+        assert!(parse(&format!("(areas: [{MEADOW}, {}])", beside(30))).is_ok());
+        let near = refusal(&[MEADOW, &beside(29)]);
+        assert!(
+            matches!(&near, AreasError::TooNear([one, other]) if one == "meadow" && other == "pasture"),
+            "{near}"
+        );
+    }
+}

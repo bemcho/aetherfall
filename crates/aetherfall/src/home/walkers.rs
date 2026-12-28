@@ -41,9 +41,7 @@ use actors::{HomeCamera, holds_some_of, picture_of};
 use clothes::{ClothesRules, CoatColour, Outfit};
 use figures::ResidentRules;
 use gives_way::{GivesWay, Player, Surroundings};
-use life::{
-    Activity, Headcount, LifeState, Role, StreetLife, Walker, WalkerId, crew_member, crew_state,
-};
+use life::{Activity, Headcount, LifeState, Role, StreetLife, Walker, crew_member, crew_state};
 
 // The stair-street strips' height, `STAIR_STRIP_HEIGHT_M` in `scene.rs`.
 const STREET_TOP_M: f32 = 1.0;
@@ -280,12 +278,10 @@ fn spawn_walkers(
             let figure = assets.figure(walker.clone(), cloak, outfit, state);
             crowd.spawn((StreetWalker, figure));
         }
-        // The crews' ids follow the street walkers'.
-        let crew_ids = (0..).map(WalkerId).skip(streets.walkers().count());
         let benches = game.sim.ledger().benches.iter().map(|bench| bench.id);
         let per_hall = crew_size(table);
         let posts = benches.flat_map(|bench| (0..per_hall).map(move |slot| (bench, slot)));
-        for ((bench, slot), id) in posts.zip(crew_ids) {
+        for ((bench, slot), id) in posts.zip(streets.free_ids()) {
             let state = hall_state(table, residents.pace_m_s, bench, false, 0.0);
             let member = crew_member(id, &residents);
             let rust = assets.cloaks[table.hall_crew_cloak()].clone();
@@ -589,7 +585,10 @@ mod tests {
     use bevy::camera::CameraProjection;
     use gt_settings::SettingsOpen;
 
-    use super::{life::MAX_GROUP, *};
+    use super::{
+        life::{MAX_GROUP, WalkerId},
+        *,
+    };
     use crate::{
         home::{
             crowd::PhaseCounts, driver::HomeSpeed, ground::StreetGrid, home_app_mounting,
