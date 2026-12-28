@@ -2,14 +2,13 @@
 //! three sets of dyes its mask takes, and which of the four each walker wears.
 //!
 //! - **The outfit** follows from the walker's number and party alone, so it is the same on every
-//!   visit. No two of a party wear one coat colour, and at most one of them the model's own
-//!   clothes, as most of the models' coats are cream. Dogs keep their colours, and a Bench hall's
-//!   crew the model's clothes.
+//!   visit. No two of a party wear coats that look alike, the models' own cream ones included.
+//!   Dogs keep their colours, and a Bench hall's crew the model's clothes.
 //! - **`gt_*`.** None fits: the template has no character looks.
 
 use std::{collections::BTreeMap, fmt};
 
-use bevy::prelude::*;
+use bevy::{color::color_difference::EuclideanDistance, prelude::*};
 use serde::Deserialize;
 
 use super::{
@@ -18,6 +17,12 @@ use super::{
 };
 
 const CLOTHES_RON: &str = include_str!("../../../../../data/home/clothes.ron");
+
+/// Coats nearer to each other than this in Oklab look alike on the street. It lies above the pairs
+/// of the table that look like one: two teals (0.068), two navies (0.070), m04's olive beside sage
+/// (0.058) and the models' cream coats (under 0.04). From 0.081 on, some party of the most people
+/// could no longer be dressed apart.
+const ALIKE_COATS_OKLAB: f32 = 0.08;
 
 /// What a person wears: the model's own clothes, or one of the three sets of dyes.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -173,59 +178,86 @@ fn is_a_share(value: &f32) -> bool {
 
 impl Row {
     fn into_clothes(self, file: &str) -> Result<FigureClothes, ClothesError> {
-        let file = || file.to_owned();
         if !self.original_coat.iter().all(is_a_share) {
-            return Err(ClothesError::OriginalCoat { file: file() });
+            return Err(ClothesError::OriginalCoat {
+                file: file.to_owned(),
+            });
         }
-        let ClothRow {
+        let cloth = self.cloth.into_shares(file)?;
+        Ok(FigureClothes {
+            original_coat: self.original_coat,
+            cloth,
+            dyes: into_dye_sets(self.dyes, &cloth, file)?,
+        })
+    }
+}
+
+impl ClothRow {
+    /// The shares in the order of `Garment::ALL`.
+    fn into_shares(self, file: &str) -> Result<[f32; 4], ClothesError> {
+        let Self {
             coat,
             trousers,
             boots,
             trim,
-        } = self.cloth;
-        let cloth = [coat, trousers, boots, trim];
-        if let Some((garment, _)) = Garment::ALL
+        } = self;
+        let shares = [coat, trousers, boots, trim];
+        match Garment::ALL
             .into_iter()
-            .zip(&cloth)
+            .zip(&shares)
             .find(|(_, share)| !is_a_share(share))
         {
-            return Err(ClothesError::Cloth {
-                file: file(),
+            Some((garment, _)) => Err(ClothesError::Cloth {
+                file: file.to_owned(),
                 garment,
-            });
+            }),
+            None => Ok(shares),
         }
-        let found = self.dyes.len();
-        let rows: [DyeRow; 3] = self.dyes.try_into().map_err(|_| ClothesError::DyeSets {
-            file: file(),
-            found,
-        })?;
-        let mut dyes = [[None; 4]; 3];
-        for (dyed, row) in dyes.iter_mut().zip(rows) {
-            let written = [Some(row.coat), row.trousers, row.boots, row.trim];
-            for ((dye, text), (garment, &share)) in dyed
-                .iter_mut()
-                .zip(written)
-                .zip(Garment::ALL.into_iter().zip(&cloth))
-            {
-                let Some(text) = text else {
-                    continue;
-                };
-                if share == 0.0 {
-                    return Err(ClothesError::DyeOverNoCloth {
-                        file: file(),
-                        garment,
-                    });
-                }
-                *dye = Some(
-                    Dye::parse(&text).ok_or_else(|| ClothesError::Colour { file: file(), text })?,
-                );
+    }
+}
+
+fn into_dye_sets(
+    rows: Vec<DyeRow>,
+    cloth: &[f32; 4],
+    file: &str,
+) -> Result<[[Option<Dye>; 4]; 3], ClothesError> {
+    let found = rows.len();
+    let rows: [DyeRow; 3] = rows.try_into().map_err(|_| ClothesError::DyeSets {
+        file: file.to_owned(),
+        found,
+    })?;
+    let mut sets = [[None; 4]; 3];
+    for (set, row) in sets.iter_mut().zip(rows) {
+        *set = row.into_dyes(cloth, file)?;
+    }
+    Ok(sets)
+}
+
+impl DyeRow {
+    /// The dyes by garment, none of them over a garment that has no `cloth`.
+    fn into_dyes(self, cloth: &[f32; 4], file: &str) -> Result<[Option<Dye>; 4], ClothesError> {
+        let written = [Some(self.coat), self.trousers, self.boots, self.trim];
+        let mut dyes = [None; 4];
+        for ((dye, text), (garment, &share)) in dyes
+            .iter_mut()
+            .zip(written)
+            .zip(Garment::ALL.into_iter().zip(cloth))
+        {
+            let Some(text) = text else {
+                continue;
+            };
+            if share == 0.0 {
+                return Err(ClothesError::DyeOverNoCloth {
+                    file: file.to_owned(),
+                    garment,
+                });
             }
+            *dye = Some(Dye::parse(&text).ok_or_else(|| ClothesError::Colour {
+                file: file.to_owned(),
+                text,
+            })?);
         }
-        Ok(FigureClothes {
-            original_coat: self.original_coat,
-            cloth,
-            dyes,
-        })
+        Ok(dyes)
     }
 }
 
@@ -304,12 +336,9 @@ impl ClothesRules {
     /// What each member of one party wears, given their numbers and figures, in the order given.
     fn dress_party(&self, party: &[(WalkerId, usize)]) -> Vec<Outfit> {
         let mut worn = Vec::with_capacity(party.len());
-        if self.dress_the_rest(party, &mut worn) {
-            worn
-        } else {
-            // No two of a party have one figure, so the models' own clothes always differ.
-            vec![Outfit::AS_MODELLED; party.len()]
-        }
+        self.dress_the_rest(party, &mut worn)
+            .then_some(worn)
+            .expect("the built-in clothes dress every party of unlike figures apart, as tested")
     }
 
     /// Dresses the members of `party` after those in `worn`, going back where a later one finds
@@ -344,12 +373,14 @@ impl ClothesRules {
             return outfit == Outfit::AS_MODELLED;
         };
         party.iter().zip(worn).all(|(&(_, other), &theirs)| {
-            self.coat(other, theirs).is_none_or(|their_coat| {
-                let both_as_modelled =
-                    outfit == Outfit::AS_MODELLED && theirs == Outfit::AS_MODELLED;
-                coat != their_coat && !both_as_modelled
-            })
+            self.coat(other, theirs)
+                .is_none_or(|their_coat| !self.look_alike(coat, their_coat))
         })
+    }
+
+    fn look_alike(&self, one: CoatColour, other: CoatColour) -> bool {
+        let in_oklab = |coat| Oklaba::from(self.colour(coat));
+        in_oklab(one).distance(&in_oklab(other)) < ALIKE_COATS_OKLAB
     }
 }
 
@@ -494,14 +525,36 @@ mod tests {
     }
 
     #[test]
-    fn no_two_of_a_party_wear_one_coat_colour_nor_both_the_models_clothes() {
+    fn coats_that_were_seen_as_one_are_alike_and_the_nearest_pairs_over_them_are_not() {
+        let clothes = ClothesRules::as_written();
+        let dyed = |text| CoatColour::Dyed(Dye::parse(text).unwrap());
+        let own = |file| CoatColour::Own(figure_of_file(file));
+        for (one, other) in [
+            (dyed("#286767"), dyed("#487977")),
+            (dyed("#344764"), dyed("#495780")),
+            (own("m04"), dyed("#839075")),
+            (own("f01"), own("m01")),
+            (own("m02"), own("m04")),
+        ] {
+            assert!(clothes.look_alike(one, other), "{one:?} {other:?}");
+        }
+        for (one, other) in [
+            (own("f04"), own("f06")),
+            (dyed("#286767"), dyed("#495780")),
+            (own("f01"), own("m05")),
+        ] {
+            assert!(!clothes.look_alike(one, other), "{one:?} {other:?}");
+        }
+    }
+
+    #[test]
+    fn no_two_of_a_party_wear_coats_that_look_alike() {
         let clothes = ClothesRules::as_written();
         for table in tables() {
             // The city's 60, and a planner's 200 for more parties.
             for residents in [ResidentRules::as_written(), planner_residents()] {
                 let (streets, outfits) = dressed(&table, &residents);
-                let mut coats = BTreeSet::new();
-                let mut own = BTreeSet::new();
+                let mut coats: BTreeMap<usize, Vec<CoatColour>> = BTreeMap::new();
                 for walker in streets.walkers() {
                     let party = streets.party_of(walker.id);
                     let outfit = outfits[&walker.id];
@@ -509,10 +562,12 @@ mod tests {
                         assert_eq!(outfit, Outfit::AS_MODELLED, "a dyed dog");
                         continue;
                     };
-                    assert!(coats.insert((party, coat)), "party {party}: {coat:?} twice");
-                    if outfit == Outfit::AS_MODELLED {
-                        assert!(own.insert(party), "party {party}: two as modelled");
+                    let beside = coats.entry(party).or_default();
+                    for &other in beside.iter() {
+                        let alike = clothes.look_alike(coat, other);
+                        assert!(!alike, "party {party}: {coat:?} beside {other:?}");
                     }
+                    beside.push(coat);
                 }
             }
         }

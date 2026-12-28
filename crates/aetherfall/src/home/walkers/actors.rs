@@ -582,6 +582,7 @@ fn confirm_draw(world: &mut World, ready: impl Fn(Entity) -> bool) {
 enum Unbindable {
     NoPlayerOrSkin,
     NoSurface,
+    SeveralSurfaces,
 }
 
 impl fmt::Display for Unbindable {
@@ -589,6 +590,7 @@ impl fmt::Display for Unbindable {
         formatter.write_str(match self {
             Self::NoPlayerOrSkin => "has no player or skin",
             Self::NoSurface => "has no surface to make its cloth of",
+            Self::SeveralSurfaces => "has skins of different surfaces, which one cloth cannot wear",
         })
     }
 }
@@ -684,21 +686,37 @@ impl Instances<'_, '_> {
         Ok(())
     }
 
-    /// A new cloth of the surface that `skins` came with.
+    /// A new cloth of the one surface that `skins` came with.
     fn cloth_of(
         &mut self,
         skins: &[Entity],
         wardrobe: &Wardrobe,
     ) -> Result<Handle<ClothMaterial>, Unbindable> {
-        let surface = skins
-            .iter()
-            .find_map(|&skin| self.skins.get(skin).ok().flatten())
-            .and_then(|surface| self.surfaces.get(&surface.0))
+        let came_with = skins.iter().map(|&skin| {
+            let surface = self.skins.get(skin).ok().flatten();
+            surface.map(|surface| surface.0.id())
+        });
+        let surface = self
+            .surfaces
+            .get(the_one_surface(came_with)?)
             .ok_or(Unbindable::NoSurface)?;
         let cloth =
             resident_cloth::cloth_material(surface, &wardrobe.clothes, wardrobe.mask.clone());
         Ok(self.cloths.add(cloth))
     }
+}
+
+/// The surface that every skin of a figure came with, as its cloth is made of one.
+fn the_one_surface<S: PartialEq>(
+    mut came_with: impl Iterator<Item = Option<S>>,
+) -> Result<S, Unbindable> {
+    let first = came_with.next().flatten().ok_or(Unbindable::NoSurface)?;
+    for other in came_with {
+        if other.ok_or(Unbindable::NoSurface)? != first {
+            return Err(Unbindable::SeveralSurfaces);
+        }
+    }
+    Ok(first)
 }
 
 pub(super) type HomeCamera<'w, 's> =
@@ -784,9 +802,9 @@ fn show(
         } else {
             sight.rules.figure_range.new_m
         };
-        let has_its_surface = person.walker.role == Role::Dog || sight.cloth_lost.is_none();
+        let surface_can_be_drawn = person.walker.role == Role::Dog || sight.cloth_lost.is_none();
         if *person.visibility != Visibility::Hidden
-            && has_its_surface
+            && surface_can_be_drawn
             && !person.actor.failed
             && distance < range_m * range_m
             && holds_some_of(&picture, point, person.walker.height_m)
@@ -1245,6 +1263,11 @@ mod tests {
     impl Street {
         /// Built and run until every figure's files have come.
         fn loaded() -> Self {
+            Self::loaded_after(|_, _| {})
+        }
+
+        /// As `loaded`, with `change` made to what was asked for before any of it has come.
+        fn loaded_after(change: fn(&AssetServer, &mut Models)) -> Self {
             let mut app = App::new();
             app.add_plugins((
                 MinimalPlugins,
@@ -1269,7 +1292,16 @@ mod tests {
             .insert_resource(ResidentRules::as_written())
             .insert_resource(ClothesRules::as_written())
             .add_observer(surface_the_skin)
-            .add_systems(Startup, request)
+            .add_systems(
+                Startup,
+                (
+                    request,
+                    move |server: Res<AssetServer>, mut models: ResMut<Models>| {
+                        change(&server, &mut models);
+                    },
+                )
+                    .chain(),
+            )
             .add_systems(Update, (resolve, show).chain());
             app.finish();
             app.cleanup();
@@ -1419,6 +1451,41 @@ mod tests {
         let world = street.app.world();
         for person in &street.residents[..2] {
             assert!(world.get::<Mesh3d>(*person).is_some());
+        }
+    }
+
+    #[test]
+    fn without_its_mask_a_person_stays_their_simple_figure_and_the_cover_lifts() {
+        let mut street = Street::loaded_after(|server, models| {
+            let adult = walker(Role::Adult, 0).figure;
+            let File::Loading {
+                wardrobe: Some(wardrobe),
+                ..
+            } = &mut models.files[adult]
+            else {
+                panic!("a person on the way");
+            };
+            wardrobe.mask = server.load("models/residents/masks/no-such-figure.ktx2");
+        });
+
+        assert!(!pending(street.app.world()));
+        let [adult, child, dog] = street.skins();
+        assert_eq!(adult, None);
+        assert!(child.is_some() && dog.is_some());
+        let world = street.app.world();
+        assert!(world.get::<Mesh3d>(street.residents[0]).is_some());
+    }
+
+    #[test]
+    fn one_cloth_is_made_only_of_one_surface_that_every_skin_came_with() {
+        let of = |came_with: &[Option<u8>]| the_one_surface(came_with.iter().copied());
+        assert!(matches!(of(&[Some(1), Some(1)]), Ok(1)));
+        assert!(matches!(
+            of(&[Some(1), Some(2)]),
+            Err(Unbindable::SeveralSurfaces)
+        ));
+        for bare in [&[None, Some(1)][..], &[Some(1), None], &[]] {
+            assert!(matches!(of(bare), Err(Unbindable::NoSurface)), "{bare:?}");
         }
     }
 
