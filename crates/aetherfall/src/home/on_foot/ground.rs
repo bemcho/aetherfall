@@ -23,7 +23,7 @@ mod rooms;
 #[cfg(test)]
 pub(super) mod tests;
 
-use super::super::art::city;
+use super::{super::art::city, indoors::Indoors};
 use rooms::{Rooms, RoomsEntry};
 
 pub(super) const INDEX: &str = "cells.json";
@@ -407,23 +407,8 @@ impl Ground {
         self.rooms.is_some()
     }
 
-    /// Whether `at` is in the house, behind the glass of its front.
-    pub(super) fn is_indoors(&self, at: Vec3) -> bool {
-        self.rooms
-            .as_ref()
-            .is_some_and(|rooms| rooms.is_indoors(at))
-    }
-
-    /// Whether the straight way from one place to the other leads through the house's rooms.
-    pub(super) fn leads_indoors(&self, from: Vec3, to: Vec3) -> bool {
-        self.rooms
-            .as_ref()
-            .is_some_and(|rooms| rooms.leads_indoors(from, to))
-    }
-
-    /// The eye's farthest distance from a person at `at`, in real metres, where a room limits it.
-    pub(super) fn reach_m(&self, at: Vec3) -> Option<f32> {
-        self.rooms.as_ref()?.reach_m(at)
+    pub(super) fn indoors(&self) -> Option<Indoors> {
+        self.rooms.as_ref().map(|rooms| rooms.indoors)
     }
 
     fn cell_of(&self, at: Vec3) -> Option<Cell> {

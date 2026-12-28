@@ -14,6 +14,7 @@ use gt_collision::{BodySize, SolidMesh, StepLimits, Stepped};
 use super::{
     OnFoot, Trial, edge,
     ground::{self, CityPins, Ground, GroundState},
+    indoors::Indoors,
     solid::{self, SolidError, Square},
     walker::{ANY_VELOCITY, WalkRules},
 };
@@ -163,27 +164,26 @@ impl Stone {
         }
     }
 
-    pub(super) fn is_indoors(&self, at: Vec3) -> bool {
+    fn indoors(&self) -> Option<Indoors> {
         match self {
-            Self::City(ground) => ground.is_indoors(at),
-            Self::Square(square) => square.is_indoors(at),
+            Self::City(ground) => ground.indoors(),
+            Self::Square(square) => square.indoors(),
         }
+    }
+
+    pub(super) fn is_indoors(&self, at: Vec3) -> bool {
+        self.indoors().is_some_and(|house| house.is_at(at))
     }
 
     /// Whether the straight way from one place to the other leads through the house's rooms.
     pub(super) fn leads_indoors(&self, from: Vec3, to: Vec3) -> bool {
-        match self {
-            Self::City(ground) => ground.leads_indoors(from, to),
-            Self::Square(square) => square.leads_indoors(from, to),
-        }
+        self.indoors()
+            .is_some_and(|house| house.is_on_the_way(from, to))
     }
 
     /// The eye's farthest distance from a person at `at`, in real metres, where a room limits it.
     pub(super) fn reach_m(&self, at: Vec3) -> Option<f32> {
-        match self {
-            Self::City(ground) => ground.reach_m(at),
-            Self::Square(square) => square.reach_m(at),
-        }
+        self.indoors()?.reach_m(at)
     }
 
     /// Whether the Weigh House's rooms belong to this stone.
