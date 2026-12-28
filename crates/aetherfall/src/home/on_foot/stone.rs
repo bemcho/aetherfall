@@ -18,6 +18,7 @@ use super::{
     walker::{ANY_VELOCITY, WalkRules},
 };
 use crate::home::{
+    art::greenhouse::StandingHouse,
     cover_map::{CoverMap, HeightMap},
     driver::HomeLook,
     layout::TableLayout,
@@ -302,6 +303,13 @@ fn sight_of_the_street(
         }
     }
     None
+}
+
+/// Before `hold`: a greenhouse that the picture shows is stone too. The square's one file knows none.
+pub(super) fn take_in_the_greenhouses(stone: Option<ResMut<Stone>>, houses: Query<&StandingHouse>) {
+    if let Some(Stone::City(ground)) = stone.map(ResMut::into_inner) {
+        ground.build_on(houses.iter().map(|house| house.0).collect());
+    }
 }
 
 /// Before `Step`: the stone round the walker, or on the way of the pointer's ray while the start

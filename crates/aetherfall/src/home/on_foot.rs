@@ -138,6 +138,7 @@ pub(super) fn add(app: &mut App) {
                     .in_set(HomeSystems::Sync),
                 (
                     choose_start.after(crate::pause::act_on_pause),
+                    stone::take_in_the_greenhouses,
                     stone::hold,
                     point,
                     read,

@@ -19,11 +19,13 @@ use gt_collision::{BodySize, SolidMesh, SolidMeshError, StepLimits, Stepped};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+mod greenhouse;
 mod rooms;
 #[cfg(test)]
 pub(super) mod tests;
 
 use super::super::art::city;
+use greenhouse::{Built, Greenhouse, GreenhouseEntry};
 use rooms::{Rooms, RoomsEntry};
 
 pub(super) const INDEX: &str = "cells.json";
@@ -56,7 +58,7 @@ const SHORTEST_PIECE: f32 = 0.1;
 const FARTHEST_CORNER: f32 = 65_536.0;
 /// A SHA-256 as the index writes it.
 const SUM_DIGITS: usize = 64;
-/// Stands in the header of the rooms' file where a cell has its numbers.
+/// Stands in the header of a file that belongs to no cell, the rooms' or the greenhouse's.
 const NO_CELL: Cell = Cell {
     east: i32::MIN,
     south: i32::MIN,
@@ -108,16 +110,6 @@ enum Tile {
     Rooms,
 }
 
-impl Tile {
-    /// The cell that the header of its file names.
-    fn written_place(self) -> Cell {
-        match self {
-            Self::Cell(cell) => cell,
-            Self::Rooms => NO_CELL,
-        }
-    }
-}
-
 /// The order of reading: the first of these first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Rank {
@@ -131,14 +123,22 @@ enum Rank {
 /// What the index says of one file.
 #[derive(Clone)]
 struct Source {
-    tile: Tile,
+    /// The cell that its header names.
+    place: Cell,
     path: PathBuf,
     bytes: u64,
     sha256: String,
 }
 
+/// The stone of a tile, and the Plots of the greenhouses in it.
+struct Held {
+    mesh: SolidMesh,
+    houses: Vec<Vec3>,
+}
+
 struct Coming {
     tile: Tile,
+    houses: Vec<Vec3>,
     read: Task<Result<SolidMesh, GroundError>>,
 }
 
@@ -177,8 +177,12 @@ pub(super) struct Ground {
     border_units: f32,
     /// None where the city was baked without them.
     rooms: Option<Rooms>,
+    /// None where the city was baked without one.
+    greenhouse: Option<Greenhouse>,
+    /// The Plots on which the picture shows a greenhouse.
+    built_plots: Vec<Vec3>,
     sources: BTreeMap<Tile, Source>,
-    held: BTreeMap<Tile, SolidMesh>,
+    held: BTreeMap<Tile, Held>,
     coming: Option<Coming>,
     failed: BTreeSet<Tile>,
 }
@@ -213,22 +217,34 @@ impl Ground {
         let rooms = match index.rooms {
             Some(entry) => {
                 let rooms = Rooms::checked(&entry, root)?;
-                sources.insert(Tile::Rooms, entry.file.source(folder, Tile::Rooms)?);
+                sources.insert(Tile::Rooms, entry.file.source(folder, NO_CELL)?);
                 Some(rooms)
             }
             None => None,
         };
+        let greenhouse = index
+            .greenhouse
+            .map(|entry| Greenhouse::checked(entry, folder))
+            .transpose()?;
         Ok(Self {
             register: pins.register,
             root,
             cell_units: index.cell_units,
             border_units: index.border_units,
             rooms,
+            greenhouse,
+            built_plots: Vec::new(),
             sources,
             held: BTreeMap::new(),
             coming: None,
             failed: BTreeSet::new(),
         })
+    }
+
+    /// Takes the middles of the Plots, in the world, on which a greenhouse stands now. The tiles
+    /// they reach are read again, and answer as before until then.
+    pub(super) fn build_on(&mut self, plots: Vec<Vec3>) {
+        self.built_plots = plots;
     }
 
     /// Called once a picture. Never waits: takes a read that has finished, lets go of the stone
@@ -242,8 +258,8 @@ impl Ground {
         self.keep_near(feet, under, &[]);
         if self.coming.is_none() {
             self.coming = self
-                .next_to_read(under, feet, heading)
-                .map(|source| self.read_off_the_picture(source));
+                .next_to_read(under, feet, heading, Some(feet))
+                .map(|tile| self.read_off_the_picture(tile, Some(feet)));
         }
     }
 
@@ -261,18 +277,47 @@ impl Ground {
         self.keep_near(end, under, &wanted);
         if self.coming.is_none() {
             self.coming = wanted
-                .iter()
-                .filter(|&tile| !self.held.contains_key(tile) && !self.failed.contains(tile))
-                .find_map(|tile| self.sources.get(tile).cloned())
-                .or_else(|| self.next_to_read(under, end, Vec2::ZERO))
-                .map(|source| self.read_off_the_picture(source));
+                .into_iter()
+                .find(|&tile| self.is_to_be_read(tile, None))
+                .or_else(|| self.next_to_read(under, end, Vec2::ZERO, None))
+                .map(|tile| self.read_off_the_picture(tile, None));
         }
     }
 
-    /// Whether all the stone that could stand at `places` is held.
+    /// Whether all the stone that could stand at `places` is held, as the picture shows it.
     pub(super) fn is_held_at(&self, places: &[Vec3]) -> bool {
         self.tiles_at(places)
-            .all(|tile| self.held.contains_key(&tile) || !self.sources.contains_key(&tile))
+            .all(|tile| self.is_held_as_built(tile, None) || !self.sources.contains_key(&tile))
+    }
+
+    fn is_held_as_built(&self, tile: Tile, walker: Option<Vec3>) -> bool {
+        self.held
+            .get(&tile)
+            .is_some_and(|held| held.houses == self.houses_in(tile, walker))
+    }
+
+    fn is_to_be_read(&self, tile: Tile, walker: Option<Vec3>) -> bool {
+        self.sources.contains_key(&tile)
+            && !self.failed.contains(&tile)
+            && !self.is_held_as_built(tile, walker)
+    }
+
+    /// The Plots of the greenhouses that belong into `tile`. A house that is built round the walker
+    /// waits until they are out of it, or its walls would hold them fast.
+    fn houses_in(&self, tile: Tile, walker: Option<Vec3>) -> Vec<Vec3> {
+        let (Some(greenhouse), Tile::Cell(cell)) = (&self.greenhouse, tile) else {
+            return Vec::new();
+        };
+        let waits = |plot: Vec3| {
+            walker.is_some_and(|feet| greenhouse.would_catch(plot, feet, self.border_units))
+                && !self.held.values().any(|held| held.houses.contains(&plot))
+        };
+        self.built_plots
+            .iter()
+            .copied()
+            .filter(|&plot| greenhouse.reaches(plot, cell, self.cell_units, self.border_units))
+            .filter(|&plot| !waits(plot))
+            .collect()
     }
 
     /// The tiles that answer at `places`, each run of the same one once.
@@ -362,7 +407,8 @@ impl Ground {
             .rooms
             .as_ref()
             .and_then(|rooms| rooms.part_of_way(from, to));
-        let Some((in_the_box, (enter, leave))) = self.held.get(&Tile::Rooms).zip(part) else {
+        let rooms = self.held.get(&Tile::Rooms).map(|held| &held.mesh);
+        let Some((in_the_box, (enter, leave))) = rooms.zip(part) else {
             return self.way_among_cells(from, to, radius);
         };
         for (start, end, rooms) in [
@@ -390,7 +436,7 @@ impl Ground {
         self.held
             .iter()
             .filter(|&(&tile, _)| tile != Tile::Rooms)
-            .map(|(_, mesh)| mesh.ball_way(from, to, radius))
+            .map(|(_, held)| held.mesh.ball_way(from, to, radius))
             .fold(1.0, f32::min)
     }
 
@@ -449,7 +495,7 @@ impl Ground {
     }
 
     fn mesh_under(&self, at: Vec3) -> Option<&SolidMesh> {
-        self.held.get(&self.tile_of(at)?)
+        Some(&self.held.get(&self.tile_of(at)?)?.mesh)
     }
 
     fn take_the_finished_read(&mut self) {
@@ -459,11 +505,14 @@ impl Ground {
         let Some(outcome) = check_ready(&mut coming.read) else {
             return;
         };
-        let tile = coming.tile;
+        let (tile, houses) = (coming.tile, mem::take(&mut coming.houses));
         self.coming = None;
         match outcome {
             Ok(mesh) => {
-                self.held.insert(tile, mesh);
+                let before = self.held.insert(tile, Held { mesh, houses });
+                if let Some(before) = before {
+                    free_off_the_picture(BTreeMap::from([(tile, before)]), None);
+                }
             }
             Err(error) => {
                 if let Some(source) = self.sources.get(&tile) {
@@ -478,7 +527,7 @@ impl Ground {
     fn keep_near(&mut self, feet: Vec3, under: Cell, wanted: &[Tile]) {
         let rooms = self.rooms.as_ref();
         let kept_units = KEPT_RINGS as f32 * self.cell_units;
-        let far: BTreeMap<Tile, SolidMesh> = self
+        let far: BTreeMap<Tile, Held> = self
             .held
             .extract_if(.., |&tile, _| {
                 let is_far = match tile {
@@ -494,7 +543,13 @@ impl Ground {
     }
 
     /// The lowest rank first, within a rank the nearest.
-    fn next_to_read(&self, under: Cell, feet: Vec3, heading: Vec2) -> Option<Source> {
+    fn next_to_read(
+        &self,
+        under: Cell,
+        feet: Vec3,
+        heading: Vec2,
+        walker: Option<Vec3>,
+    ) -> Option<Tile> {
         let heading = heading.normalize_or_zero();
         let cells = under.and_round_it(READ_RINGS).map(|cell| {
             let rank = if cell == under {
@@ -511,10 +566,9 @@ impl Ground {
             .map(|rank| (rank, 0.0, Tile::Rooms));
         cells
             .chain(rooms)
-            .filter(|(.., tile)| !self.held.contains_key(tile) && !self.failed.contains(tile))
-            .filter_map(|(rank, distance, tile)| Some((rank, distance, self.sources.get(&tile)?)))
+            .filter(|&(.., tile)| self.is_to_be_read(tile, walker))
             .min_by(|(a, near, _), (b, far, _)| a.cmp(b).then(near.total_cmp(far)))
-            .map(|(.., source)| source.clone())
+            .map(|(.., tile)| tile)
     }
 
     fn plan_distance(&self, from: Vec2, cell: Cell) -> f32 {
@@ -532,12 +586,24 @@ impl Ground {
         (rooms.distance(feet) <= wanted_units).then_some(Rank::RoomsNearBy)
     }
 
-    fn read_off_the_picture(&self, source: Source) -> Coming {
-        let (register, root) = (self.register.clone(), self.root);
+    /// `tile` is one of the sources.
+    fn read_off_the_picture(&self, tile: Tile, walker: Option<Vec3>) -> Coming {
+        let (source, register, root) = (
+            self.sources[&tile].clone(),
+            self.register.clone(),
+            self.root,
+        );
+        let houses = self.houses_in(tile, walker);
+        let built = self
+            .greenhouse
+            .as_ref()
+            .filter(|_| !houses.is_empty())
+            .map(|greenhouse| greenhouse.on(houses.clone()));
         Coming {
-            tile: source.tile,
+            tile,
+            houses,
             read: AsyncComputeTaskPool::get()
-                .spawn(async move { read_tile(&source, &register, root) }),
+                .spawn(async move { read_tile(&source, &register, root, built.as_ref()) }),
         }
     }
 }
@@ -550,7 +616,7 @@ impl Drop for Ground {
 }
 
 /// A big mesh takes long to free.
-fn free_off_the_picture(held: BTreeMap<Tile, SolidMesh>, coming: Option<Coming>) {
+fn free_off_the_picture(held: BTreeMap<Tile, Held>, coming: Option<Coming>) {
     #[cfg(test)]
     FREED_OFF_THE_PICTURE
         .set(FREED_OFF_THE_PICTURE.get() + held.len() + usize::from(coming.is_some()));
@@ -570,6 +636,7 @@ struct IndexFile {
     steps_per_unit: Option<f32>,
     cells: Vec<IndexEntry>,
     rooms: Option<RoomsEntry>,
+    greenhouse: Option<GreenhouseEntry>,
 }
 
 #[derive(Deserialize)]
@@ -580,7 +647,7 @@ struct IndexEntry {
     file: FileEntry,
 }
 
-/// What the index says of a file, a cell's or the rooms'.
+/// What the index says of a file.
 #[derive(Deserialize)]
 struct FileEntry {
     file: String,
@@ -589,7 +656,7 @@ struct FileEntry {
 }
 
 impl FileEntry {
-    fn source(self, folder: &Path, tile: Tile) -> Result<Source, GroundError> {
+    fn source(self, folder: &Path, place: Cell) -> Result<Source, GroundError> {
         if !is_plain_name(&self.file) {
             return Err(GroundError::OutsideFolder);
         }
@@ -597,7 +664,7 @@ impl FileEntry {
             return Err(GroundError::DamagedIndex);
         }
         Ok(Source {
-            tile,
+            place,
             path: folder.join(self.file),
             bytes: self.bytes,
             sha256: self.sha256,
@@ -621,8 +688,9 @@ fn cell_sources(
 ) -> Result<BTreeMap<Tile, Source>, GroundError> {
     let mut sources = BTreeMap::new();
     for IndexEntry { east, south, file } in entries {
-        let tile = Tile::Cell(Cell { east, south });
-        if sources.insert(tile, file.source(folder, tile)?).is_some() {
+        let cell = Cell { east, south };
+        let source = file.source(folder, cell)?;
+        if sources.insert(Tile::Cell(cell), source).is_some() {
             return Err(GroundError::DamagedIndex);
         }
     }
@@ -650,7 +718,21 @@ fn read_at_most(path: &Path, limit: u64) -> Result<Vec<u8>, GroundError> {
     Ok(bytes)
 }
 
-fn read_tile(source: &Source, register: &str, root: f32) -> Result<SolidMesh, GroundError> {
+/// The stone of a tile, with that of the greenhouses `built` in it.
+fn read_tile(
+    source: &Source,
+    register: &str,
+    root: f32,
+    built: Option<&Built>,
+) -> Result<SolidMesh, GroundError> {
+    let mut faces = read_faces(source, register, root)?;
+    if let Some(built) = built {
+        faces.extend(built.faces(register)?);
+    }
+    SolidMesh::new(&faces).map_err(GroundError::Mesh)
+}
+
+fn read_faces(source: &Source, register: &str, root: f32) -> Result<Vec<[Vec3; 3]>, GroundError> {
     if source.bytes > MAX_TILE_BYTES {
         return Err(GroundError::DamagedIndex);
     }
@@ -662,8 +744,7 @@ fn read_tile(source: &Source, register: &str, root: f32) -> Result<SolidMesh, Gr
     if format!("{:x}", Sha256::digest(&bytes)) != source.sha256 {
         return Err(GroundError::WrongSum);
     }
-    let faces = decode(&bytes, register, source.tile.written_place(), root)?;
-    SolidMesh::new(&faces).map_err(GroundError::Mesh)
+    decode(&bytes, register, source.place, root)
 }
 
 /// What is left to read of a cell's header, little-endian.

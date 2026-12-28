@@ -14,7 +14,9 @@ use serde_json::{Value, json};
 
 use super::super::{
     ground::tests::{
-        baked, ground_tiles, pins,
+        baked,
+        greenhouse::{HALF_DEEP, add_greenhouse},
+        ground_tiles, pins,
         rooms::{HOUSE, add_rooms},
         wall,
     },
@@ -22,6 +24,7 @@ use super::super::{
     stone::{self, StoneFiles},
 };
 use super::*;
+use crate::home::art::greenhouse::StandingHouse;
 
 type Face = [Vec3; 3];
 
@@ -150,6 +153,25 @@ fn a_city_with_cells_is_walked_over_their_border() {
     until(app, |app| feet(app).z < 90.);
 
     assert!((feet(app).y - town.at.y).abs() < 0.02, "{}", feet(app));
+}
+
+#[test]
+fn a_greenhouse_that_the_picture_shows_stops_the_walker() {
+    let mut town = town("greenhouse", paving);
+    add_greenhouse(&town.cells);
+    let plot = town.at - Vec3::Z * 15.;
+    town.app.world_mut().spawn(StandingHouse(plot));
+    let app = &mut town.app;
+    start(app);
+
+    key(app, KeyCode::KeyW, Pressed);
+    key(app, KeyCode::ShiftLeft, Pressed);
+    updates(app, 200);
+
+    let body = app.world().resource::<OnFoot>().rules.body().radius_m;
+    let glass_behind = plot.z - HALF_DEEP;
+    let gap = feet(app).z - glass_behind;
+    assert!((gap - body).abs() < 0.1, "{gap} from the glass");
 }
 
 #[test]

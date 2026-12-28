@@ -7,11 +7,6 @@ use super::super::super::{
 use super::*;
 use crate::home::layout::builtin_table;
 
-/// The cell numbers in the header of the rooms' file, written out.
-const ROOMS_PLACE: Cell = Cell {
-    east: i32::MIN,
-    south: i32::MIN,
-};
 const ROOMS_FILE: &str = "rooms.solid";
 const GLASS: f32 = 20.;
 const BODY_HEIGHT: f32 = 6.;
@@ -89,10 +84,7 @@ fn stone_as_walked() -> Vec<Face> {
 
 /// Writes the rooms' file into a baked city and names it in the index, as the baker does.
 pub(in super::super::super) fn add_rooms(scratch: &Scratch, faces: &[Face], reach: Reach) {
-    let triangles: Vec<[u32; 3]> = (0..faces.len() as u32)
-        .map(|face| [3 * face, 3 * face + 1, 3 * face + 2])
-        .collect();
-    let bytes = packed_mesh(faces.as_flattened(), &triangles, ROOMS_PLACE);
+    let bytes = packed_apart(faces);
     fs::write(scratch.0.join(ROOMS_FILE), &bytes).unwrap();
     let asked_low = reach.low - Vec3::new(BORDER, BODY_HEIGHT, BORDER);
     let asked_high = reach.high + Vec3::splat(BORDER);
@@ -104,13 +96,6 @@ pub(in super::super::super) fn add_rooms(scratch: &Scratch, faces: &[Face], reac
             "asked_low": asked_low.to_array(), "asked_high": asked_high.to_array(),
         });
     });
-}
-
-fn change_index(scratch: &Scratch, change: impl FnOnce(&mut Value)) {
-    let path = scratch.0.join(INDEX_NAME);
-    let mut index: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    change(&mut index);
-    fs::write(&path, index.to_string()).unwrap();
 }
 
 fn baked_house(test: &str, reach: Reach) -> Scratch {
@@ -221,7 +206,7 @@ fn in_the_box_only_the_stone_of_the_rooms_is_met() {
     let (_scratch, mut ground) = house("only-rooms");
     settle(&mut ground, at(16., 12.));
     let (at_the_citys_wall, at_the_halls_wall) = (at(16., 12.), at(20.5, 10.));
-    let cell = &ground.held[&HOME_TILE];
+    let cell = &ground.held[&HOME_TILE].mesh;
     assert!(!cell.is_clear(at_the_citys_wall, BODY) && cell.is_clear(at_the_halls_wall, BODY));
 
     assert!(ground.is_clear(at_the_citys_wall, BODY));
@@ -523,7 +508,7 @@ fn the_baked_rooms_are_read_and_the_gateway_leads_into_the_hall() {
     let register = pins.register.clone();
     AsyncComputeTaskPool::get_or_init(TaskPool::default);
     let mut ground = block_on(Ground::open(folder, pins, 0.)).unwrap();
-    read_tile(&ground.sources[&Tile::Rooms], &register, 0.).unwrap();
+    read_tile(&ground.sources[&Tile::Rooms], &register, 0., None).unwrap();
     // Before the great gate, and in the hall, where no cell has a floor.
     let square = Vec3::new(2., 57., 2.);
     settle(&mut ground, square);
