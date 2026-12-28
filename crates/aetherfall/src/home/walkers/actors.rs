@@ -32,7 +32,7 @@ use super::{
     AppState, HomeGame, HomeScene, HomeSystems, WalkClock, WalkerAssets,
     clothes::{ClothesRules, FigureClothes, Outfit},
     figure_scale,
-    figures::{Figure, Kind, ResidentRules},
+    figures::{Figure, FigureRange, Kind, ResidentRules},
     life::{
         Activity, Foot, Gait, HALT_LASTS, LifeState, Role, SET_OFF_LASTS, Side, Talk, TurnClip,
         Walker,
@@ -43,7 +43,9 @@ use crate::home::{
     people_shadow::ThrowsPeopleShadow,
 };
 
-/// Room for all the city's residents and their dogs, so that nobody close by stays a simple figure.
+/// The most people and dogs drawn as detailed residents, the nearest ones first. The city has more:
+/// from far enough away the farthest stay simple figures. A test holds them to 40 real metres in
+/// nine views: the opening one, four over the square and four on it.
 const MAX_RIGS: usize = 80;
 /// How far round the middle of somebody the picture is asked for them, in their own heights: far
 /// enough for their shadow, so that it does not go while its thrower is just outside.
@@ -752,12 +754,24 @@ pub(super) fn holds_some_of(picture: &Frustum, feet: Vec3, height_m: f32) -> boo
     picture.intersects_sphere(&around, false)
 }
 
-/// Walker ids are assigned consecutively for each visit. Reuse the two buffers
+/// Walker ids are small, with a gap for each area that stays empty. Reuse the two buffers
 /// and partition by distance only when there are more candidates than rigs.
 #[derive(Default)]
 struct RigSelection {
     candidates: Vec<(f32, u16)>,
     chosen: Vec<bool>,
+}
+
+/// The order in which residents become detailed, the lowest first, for somebody at this squared
+/// distance from the eye. None beyond the range of the figures.
+fn rank_for_a_rig(distance_squared: f32, has_a_rig: bool, range: &FigureRange) -> Option<f32> {
+    // A small preference for existing rigs avoids churn at the budget boundary.
+    let (range_m, preference) = if has_a_rig {
+        (range.kept_m, 0.85)
+    } else {
+        (range.new_m, 1.0)
+    };
+    (distance_squared < range_m * range_m).then_some(distance_squared * preference)
 }
 
 impl RigSelection {
@@ -800,25 +814,19 @@ fn show(
     let near = &mut *sight.near;
     for person in &residents {
         let point = person.transform.translation;
-        let active = person.actor.rig.is_some();
-        let distance = eye.translation().distance_squared(point);
-        let range_m = if active {
-            sight.rules.figure_range.kept_m
-        } else {
-            sight.rules.figure_range.new_m
-        };
+        let rank = rank_for_a_rig(
+            eye.translation().distance_squared(point),
+            person.actor.rig.is_some(),
+            &sight.rules.figure_range,
+        );
         let surface_can_be_drawn = person.walker.role == Role::Dog || sight.cloth_lost.is_none();
-        if *person.visibility != Visibility::Hidden
+        if let Some(rank) = rank
+            && *person.visibility != Visibility::Hidden
             && surface_can_be_drawn
             && !person.actor.failed
-            && distance < range_m * range_m
             && holds_some_of(&picture, point, person.walker.height_m)
         {
-            // A small preference for existing rigs avoids churn at the budget boundary.
-            near.candidates.push((
-                distance * if active { 0.85 } else { 1.0 },
-                person.walker.id.0,
-            ));
+            near.candidates.push((rank, person.walker.id.0));
         }
     }
     near.choose();
@@ -909,7 +917,10 @@ fn show(
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::{
+        io::Write,
+        time::{Duration, Instant},
+    };
 
     use bevy::{
         asset::AssetPlugin,
@@ -920,11 +931,12 @@ mod tests {
         world_serialization::WorldSerializationPlugin,
     };
 
-    use super::super::life::{StreetLife, WalkerId, crew_state, planner_residents};
+    use super::super::life::{StreetLife, WalkerId, city_table, crew_state, planner_residents};
     use super::*;
     use crate::home::{
-        crowd::Route,
-        layout::{TableLayout, builtin_table},
+        city_scale::CityScale,
+        crowd::{Route, walker_altitude_m, walking_ways},
+        layout::{TableLayout, builtin_table, table_orbit},
         people_shadow::assert_throws_a_peoples_shadow,
     };
 
@@ -1236,6 +1248,146 @@ mod tests {
                     reference.iter().any(|&(_, other)| id == other)
                 );
             }
+        }
+    }
+
+    /// One place to look from, with the residents chosen for the last picture there. The rest is
+    /// the worst of all its pictures: who is in them is a detailed resident or a simple figure.
+    struct View {
+        name: String,
+        eye: Vec3,
+        picture: Frustum,
+        near: RigSelection,
+        most_detailed: usize,
+        most_simple: usize,
+        /// Infinite while there is none.
+        nearest_simple_m: f32,
+    }
+
+    impl View {
+        fn new(name: String, eye: Vec3, looks_at: Vec3) -> Self {
+            let lens = PerspectiveProjection {
+                aspect_ratio: 16.0 / 9.0,
+                ..default()
+            };
+            let mut camera = Camera::default();
+            camera.computed.clip_from_view = lens.get_clip_from_view();
+            let stands = Transform::from_translation(eye).looking_at(looks_at, Vec3::Y);
+            Self {
+                name,
+                eye,
+                picture: picture_of(&camera, &stands.into()),
+                near: RigSelection::default(),
+                most_detailed: 0,
+                most_simple: 0,
+                nearest_simple_m: f32::INFINITY,
+            }
+        }
+
+        /// Chooses among `people` with their feet where they are, as `show` does.
+        fn look(&mut self, people: &[(Walker, Vec3)], rules: &ResidentRules) {
+            let in_picture: Vec<(u16, f32)> = people
+                .iter()
+                .filter(|(walker, feet)| holds_some_of(&self.picture, *feet, walker.height_m))
+                .map(|(walker, feet)| (walker.id.0, self.eye.distance(*feet)))
+                .collect();
+            for &(id, away_m) in &in_picture {
+                let has_a_rig = self.near.contains(id);
+                let rank = rank_for_a_rig(away_m * away_m, has_a_rig, &rules.figure_range);
+                self.near.candidates.extend(rank.map(|rank| (rank, id)));
+            }
+            self.near.choose();
+            let simple = in_picture.iter().filter(|(id, _)| !self.near.contains(*id));
+            let simple_m: Vec<f32> = simple.map(|&(_, away_m)| away_m).collect();
+            let detailed = in_picture.len() - simple_m.len();
+            self.most_detailed = self.most_detailed.max(detailed);
+            self.most_simple = self.most_simple.max(simple_m.len());
+            self.nearest_simple_m = simple_m.into_iter().fold(self.nearest_simple_m, f32::min);
+        }
+    }
+
+    /// The opening view, the square from 50 real metres and somebody's eyes on it, the last two in
+    /// the four directions.
+    fn views_of_the_city(table: &TableLayout, scale: CityScale) -> Vec<View> {
+        /// Between the ways of the square, and so among its people.
+        const ON_THE_SQUARE: [f32; 2] = [20.0, 90.0];
+        /// Of the figure on foot, in real metres: `walk_trial.ron`.
+        const EYE_HEIGHT_M: f32 = 1.62;
+        let opening = table_orbit(table);
+        let [east, south] = ON_THE_SQUARE;
+        let ground_m =
+            walker_altitude_m(table, ON_THE_SQUARE, || 0.0).expect("the square's ground");
+        let ground = Vec3::new(east, ground_m, south);
+        let mut views = vec![View::new(
+            "the opening view".to_owned(),
+            opening.eye().into(),
+            opening.focus.into(),
+        )];
+        for (turns, side) in ["north", "west", "south", "east"].into_iter().enumerate() {
+            let turn = turns as f32 * PI / 2.0;
+            let mut over_the_square = opening;
+            over_the_square.focus = ground.into();
+            over_the_square.distance = scale.metres(50.0);
+            over_the_square.yaw += turn;
+            views.push(View::new(
+                format!("the square at 50 m, turned {turns} times"),
+                over_the_square.eye().into(),
+                ground,
+            ));
+            let eyes = ground + Vec3::Y * scale.metres(EYE_HEIGHT_M);
+            let ahead = Quat::from_rotation_y(turn) * Vec3::NEG_Z;
+            views.push(View::new(
+                format!("on foot to the {side}"),
+                eyes,
+                eyes + ahead,
+            ));
+        }
+        views
+    }
+
+    #[test]
+    fn nobody_nearer_than_40_real_metres_stays_a_simple_figure_in_the_installed_city() {
+        let Some(table) = city_table() else {
+            return;
+        };
+        let (rules, scale) = (ResidentRules::shipped(), CityScale::shipped());
+        let ways = walking_ways(&table, &rules.berth).unwrap_or_else(|error| panic!("{error}"));
+        let mut streets =
+            StreetLife::on(&table, ways, &rules).unwrap_or_else(|error| panic!("{error}"));
+        let walkers: Vec<Walker> = streets.walkers().cloned().collect();
+        let mut views = views_of_the_city(&table, scale);
+        // Everybody shows, as at dawn and in the evening.
+        for second in 0..=600_u16 {
+            let clock_s = f32::from(second);
+            streets.advance(clock_s);
+            let people: Vec<(Walker, Vec3)> = walkers
+                .iter()
+                .filter_map(|walker| {
+                    let [east, south] = streets.moment(walker.id, clock_s).at;
+                    let up = walker_altitude_m(&table, [east, south], || 0.0)?;
+                    Some((walker.clone(), Vec3::new(east, up, south)))
+                })
+                .collect();
+            for view in &mut views {
+                view.look(&people, &rules);
+            }
+        }
+        for view in &views {
+            writeln!(
+                std::io::stderr(),
+                "{}: of {} people and dogs at most {} detailed and {} simple, the nearest of \
+                 those {:.0} real metres away",
+                view.name,
+                walkers.len(),
+                view.most_detailed,
+                view.most_simple,
+                scale.real(view.nearest_simple_m),
+            )
+            .expect("the error stream takes a line");
+        }
+        for view in &views {
+            let nearest_m = scale.real(view.nearest_simple_m);
+            assert!(nearest_m >= 40.0, "{}: {nearest_m} m", view.name);
         }
     }
 
