@@ -62,6 +62,10 @@ impl Cover {
         &self.missing
     }
 
+    pub(crate) fn checked_a_frame(&self) -> bool {
+        self.frames > 0
+    }
+
     fn has_expired(&self, now: Duration) -> bool {
         now - self.limit_from >= self.view.limit()
     }
@@ -247,9 +251,10 @@ fn check_renderer(
 ) {
     // gt_gpu::PipelineBacklog publishes the same count at no fixed point in the frame.
     // It may still read zero as pipelines queue, so read PipelineCache after the frame ends.
+    let ignored = home::stranded_pipelines(&main);
     check_picture(
         &mut main,
-        || pipelines.waiting_pipelines().next().is_none(),
+        || pipelines.waiting_pipelines().nth(ignored).is_none(),
         |id| images.get(id).is_some(),
         |mesh| meshes.get(mesh).is_some(),
         |material| materials.get(material).is_some(),

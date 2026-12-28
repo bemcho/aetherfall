@@ -314,7 +314,10 @@ pub(crate) enum LoadingStep {
     Water,
     Shaders(usize),
     OpeningHome,
+    CheckingGardens,
     Gardens,
+    PlantSurfaces(usize, usize),
+    GardenShaders(usize),
     FirstFrame,
 }
 
@@ -384,6 +387,30 @@ impl StrandedPipelines {
     /// Those of the `waiting` pipelines that may still be built.
     pub(super) fn still_compiling(self, waiting: usize) -> usize {
         waiting.saturating_sub(self.0)
+    }
+}
+
+/// Abandoned optional materials can leave permanent entries in Bevy's pipeline queue.
+/// The final image must use the same exemption as the city that it covers.
+pub(crate) fn stranded_pipelines(world: &World) -> usize {
+    if world.get_resource::<State<AppState>>().map(State::get) != Some(&AppState::Home) {
+        return 0;
+    }
+    world.get_resource::<StrandedPipelines>().map_or(0, |p| p.0)
+}
+
+#[derive(SystemParam)]
+pub(super) struct CityShaders<'w> {
+    backlog: Option<Res<'w, PipelineBacklog>>,
+    stranded: Option<Res<'w, StrandedPipelines>>,
+}
+
+impl CityShaders<'_> {
+    pub(super) fn pending(&self) -> usize {
+        let waiting = self.backlog.as_deref().map_or(0, PipelineBacklog::pending);
+        self.stranded
+            .as_ref()
+            .map_or(waiting, |s| s.still_compiling(waiting))
     }
 }
 
@@ -800,7 +827,12 @@ impl CityWait<'_> {
     }
 
     pub(crate) fn loading_step(&self) -> Option<LoadingStep> {
-        self.city.as_deref()?.loading_step()
+        let city = self.city.as_deref()?;
+        // The garden hold can change in PostUpdate, before the next city update.
+        if matches!(city.phase, Phase::Shown | Phase::Holding) && self.first_picture_held() {
+            return Some(LoadingStep::Gardens);
+        }
+        city.loading_step()
     }
 
     /// The city cannot be shown in this launch.
@@ -1043,6 +1075,10 @@ fn install_streaming(app: &mut App) {
     struct CityStreaming;
     app.init_state::<CityStreaming>()
         .insert_resource(RenderErrorHandler(recover_from_out_of_memory))
+        .add_systems(
+            PostUpdate,
+            maps::limit_garden_images.after(bevy::asset::AssetEventSystems),
+        )
         .add_plugins((
             PipelineBacklogPlugin,
             StreamPlugin {
@@ -1437,8 +1473,7 @@ fn stream_city(
 ) {
     let FrameReadings {
         models,
-        backlog,
-        stranded,
+        shaders,
         time,
         flow_readings,
         hold,
@@ -1492,14 +1527,12 @@ fn stream_city(
     }
     let settled =
         city.has_what_it_streams(&models) && (missing > 0 || instances.complete(city.parts.len()));
-    let waiting = backlog.pending();
     city.advance(
         &Progress {
             missing,
             first_missing,
             settled,
-            pipelines_waiting: stranded
-                .map_or(waiting, |stranded| stranded.still_compiling(waiting)),
+            pipelines_waiting: shaders.pending(),
             flow: flow_progress,
             held,
             delta_s: time.delta_secs(),
@@ -1512,8 +1545,7 @@ fn stream_city(
 #[derive(SystemParam)]
 struct FrameReadings<'w, 's> {
     models: Res<'w, StreamedModels>,
-    backlog: Res<'w, PipelineBacklog>,
-    stranded: Option<Res<'w, StrandedPipelines>>,
+    shaders: CityShaders<'w>,
     time: Res<'w, Time<Real>>,
     flow_readings: FlowReadings<'w, 's>,
     hold: Res<'w, FirstPictureHold>,

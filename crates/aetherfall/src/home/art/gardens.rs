@@ -128,7 +128,7 @@ use crate::{
     home::{
         TableLight,
         art::{
-            city::{self, CityRoot, FirstPictureHold},
+            city::{self, CityRoot, FirstPictureHold, LoadingStep},
             glow::lamp_share,
             sky::{HomeCameraRiding, SkyPrepasses, WeatherClock},
             water::ShaderWatch,
@@ -545,6 +545,40 @@ fn ultra_chosen(row: Res<GardenRow>) -> bool {
 /// The gardens are wanted and nothing has refused them.
 fn gardens_standing(row: Res<GardenRow>, state: Res<GardenState>) -> bool {
     row.0 != GardenChoice::Off && !matches!(state.release, ReleaseCheck::Refused(_))
+}
+
+/// Read the same files and shader samples that the first picture is waiting for.
+/// The splash also runs in headless tests without the gardens plugin.
+#[derive(SystemParam)]
+pub(crate) struct GardenLoading<'w, 's> {
+    state: Option<Res<'w, GardenState>>,
+    row: Option<Res<'w, GardenRow>>,
+    species: Option<Res<'w, GardenSpecies>>,
+    samples: Query<'w, 's, (), With<PipelineSample>>,
+    shaders: city::CityShaders<'w>,
+}
+
+impl GardenLoading<'_, '_> {
+    pub(crate) fn step(&self) -> LoadingStep {
+        if self.state.as_ref().is_some_and(|s| {
+            matches!(
+                s.release,
+                ReleaseCheck::NotAsked | ReleaseCheck::Checking(_)
+            )
+        }) {
+            return LoadingStep::CheckingGardens;
+        }
+        if !self.samples.is_empty() {
+            return LoadingStep::GardenShaders(self.shaders.pending());
+        }
+        if let (Some(row), Some(species)) = (&self.row, &self.species) {
+            let (done, total) = species.surface_progress(row.0);
+            if done < total {
+                return LoadingStep::PlantSurfaces(done, total);
+            }
+        }
+        LoadingStep::Gardens
+    }
 }
 
 /// Holds the city back from Home's first picture while wanted gardens have yet to stand in it.
