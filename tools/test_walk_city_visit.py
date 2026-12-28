@@ -30,7 +30,7 @@ PREVIEW_SHOTS = (
 ) + LABEL_SHOTS
 SHOWN = "New Rock City shown: 205 parts"
 MAP_LINE = r"Home\scamera\smap:\s(?:[0-9]+\striangles|not\smade|the\sroof\sboxes\sstay)"
-SHOWN_OR_MAP = rf"waitlog:(?:(?:^|:\s)New\sRock\sCity\sshown:\s203\sparts$|{MAP_LINE}):300"
+SHOWN_OR_MAP = rf"waitlog:(?:(?:^|:\s)New\sRock\sCity\sshown:\s205\sparts$|{MAP_LINE}):300"
 READY_OR_MAP = rf"waitlog:(?:(?:^|:\s)Home:\snew\scity\sready$|{MAP_LINE}):60"
 
 BLOCKS_SHOWN_WAIT = r"waitlog:(?:^|:\s)District\sblocks:\sShown$:30"
