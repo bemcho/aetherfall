@@ -78,6 +78,7 @@ pub(crate) fn add_pause(app: &mut App) {
             PreUpdate,
             open_pause
                 .after(SettingsSystems::Actions)
+                .after(crate::home::on_foot::WalkTakesItsKeys)
                 .before(PickingSystems::Hover)
                 .run_if(state_exists::<MatchPhase>)
                 .run_if(settings_closed()),
