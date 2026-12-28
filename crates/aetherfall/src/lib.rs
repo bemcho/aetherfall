@@ -158,6 +158,9 @@ impl Plugin for AetherfallPlugin {
         let flags = self
             .launch_flags()
             .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
+        if flags.walk_trial {
+            info!("--walk-trial changes nothing: walking on foot is always there in live Home");
+        }
         if let Some(board) = flags.mock_board {
             mock_ui::add_mock_board(app, board)
                 .unwrap_or_else(|error| panic!("aetherfall cannot start: {error}"));
@@ -321,6 +324,7 @@ fn apply_preset(mut changed: MessageReader<PresetChanged>, mut ceiling: ResMut<Q
 pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
     SettingsPlugin::from_args(args, GAME_ID)
         .reduce_motion_row(true)
+        .reserve(&[Binding::Key(home::on_foot::WALK_KEY)])
         // Keep the saved binding for the old direct Settings shortcut.
         .action("settings", Action::Pause, Binding::Key(KeyCode::Escape))
         .label("settings", text::PAUSE_CONTROL)

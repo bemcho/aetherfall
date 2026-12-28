@@ -201,7 +201,7 @@ fn run(plugin: AetherfallPlugin) -> Result<AppExit, String> {
     }
     // The new Rock City's files are an asset source of their own, built with `DefaultPlugins`.
     home::register_city_source(&mut app);
-    if flags.walk_trial {
+    if flags.offers_walk() {
         home::register_figure_source(&mut app);
     }
     app.add_plugins(plugins);

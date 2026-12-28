@@ -287,7 +287,7 @@ pub fn add_home(app: &mut App, flags: &Flags) -> bool {
         light::add_light(app);
         hud::add_hud(app);
         time_buttons::add_time_buttons(app);
-        if flags.walk_trial {
+        if flags.offers_walk() {
             on_foot::add(app);
         }
         audio::add_home_audio(app, flags);

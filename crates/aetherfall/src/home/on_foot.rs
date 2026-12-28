@@ -17,6 +17,7 @@ use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollPixelsPerLine},
     prelude::*,
     tasks::{Task, block_on, poll_once},
+    text::LineHeight,
     ui_widgets::Activate,
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
@@ -30,10 +31,11 @@ use super::{
     city_ready,
     driver::{HomeGame, HomeLook},
     hud::{ClockButtonRow, HomeHud, HomeNotice, show_in_notice},
-    time_buttons::ClockHolds,
+    time_buttons::{BesideTheTimeButtons, ClockHold, ClockHolds, add_buttons_beside_the_date},
 };
 use crate::{
     AppState,
+    time_buttons::BUTTON_PX,
     ui_theme::{UiFont, UiTheme},
     widgets,
 };
@@ -124,7 +126,10 @@ pub(super) fn add(app: &mut App) {
         .add_systems(
             Update,
             (
-                add_button.in_set(HomeSystems::Sync),
+                // After the row's maker, or the button comes a frame later than its row.
+                add_button
+                    .after(add_buttons_beside_the_date)
+                    .in_set(HomeSystems::Sync),
                 (choose_start.after(crate::pause::act_on_pause), point, read)
                     .chain()
                     .in_set(Read),
@@ -146,8 +151,14 @@ pub(super) fn add(app: &mut App) {
     rooms::add(app);
 }
 
+/// The key that does what the Walk button does. It is kept from the actions of the key table.
+pub(crate) const WALK_KEY: KeyCode = KeyCode::KeyG;
+/// The word's line, which also fits the low button of a low window.
+const WORD_LINE_PX: f32 = 16.;
+
 #[derive(Component)]
-struct WalkButton;
+#[require(BesideTheTimeButtons)]
+pub(super) struct WalkButton;
 
 fn add_button(
     mut commands: Commands,
@@ -155,11 +166,21 @@ fn add_button(
     theme: Res<UiTheme>,
 ) {
     for row in &rows {
+        let word = (
+            widgets::label(
+                &theme,
+                "Walk",
+                UiTheme::HUD_SMALL_PX,
+                UiFont::BodyMedium,
+                UiTheme::PRIMARY_TEXT,
+            ),
+            LineHeight::Px(WORD_LINE_PX),
+        );
         commands
             .spawn((
                 ChildOf(row),
                 HomeHud,
-                widgets::secondary_button(&theme, "Walk", WalkButton),
+                widgets::icon_button(WalkButton, BUTTON_PX, word),
             ))
             .observe(|_: On<Activate>, mut trial: ResMut<Trial>| trial.toggle = true);
     }
@@ -194,6 +215,17 @@ impl Access<'_, '_> {
             && city_ready(self.city.as_ref().map(Res::clone))
             && self.holds.hold(&self.game).is_none()
     }
+
+    /// What a player reads who presses Walk while it is not `open`.
+    fn refusal(&self) -> &'static str {
+        if !city_ready(self.city.as_ref().map(Res::clone)) {
+            "The city is still loading."
+        } else if self.holds.hold(&self.game) == Some(ClockHold::ClosedMonth) {
+            "This Month is over. Start a new one to walk."
+        } else {
+            CLOSE_FIRST
+        }
+    }
 }
 
 #[derive(SystemParam)]
@@ -218,6 +250,7 @@ impl Looking<'_> {
 
 const KEYS_WHILE_WALKING: &str =
     "W A S D walk · mouse turn · right button look around · wheel closer · G leave";
+const CLOSE_FIRST: &str = "Close the open card or window first, then walk.";
 const POINT_AT_PAVING: &str = "Click clear paving by the Weigh House. Right click to cancel.";
 
 type CityView<'w, 's> = Query<
@@ -242,7 +275,7 @@ fn choose_start(
 ) {
     let pressed = std::mem::take(&mut trial.toggle)
         || ((walk.is_some() || trial.mark.is_some() || access.world.keys)
-            && keys.just_pressed(KeyCode::KeyG));
+            && keys.just_pressed(WALK_KEY));
     let elsewhere = *access.mode != HomeMode::Live;
     if let Some(person) = walk {
         if pressed && access.may_leave() || person.leave || elsewhere {
@@ -253,6 +286,9 @@ fn choose_start(
         return;
     }
     let toggle = pressed && access.open();
+    if pressed && !toggle && !elsewhere {
+        show_in_notice(&mut notices, access.refusal());
+    }
     if trial.mark.is_some() {
         if toggle || access.mouse.just_pressed(MouseButton::Right) || elsewhere {
             trial.disarm(&mut commands);
