@@ -162,7 +162,7 @@ pub(super) mod paired {
     };
 
     pub(super) const RC09_PINS: ReleasePins<'static> = ReleasePins {
-        table_pin: "88f0190a45ab0d5dd2915f996d4ce3be4c180e900cc153758acafa5a02e47101",
+        table_pin: "92126047f679ac0e66c9449788f7c781b4aa9a48a799c1509ea47d778589b757",
         heights_pin: "1b5e3fdea936c623485240fb6973a595d76c8be1ae92638020a0d7191307c30b",
         floor: &RC09_FLOOR,
     };
