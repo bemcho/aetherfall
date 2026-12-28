@@ -190,7 +190,7 @@ class FakeGame:
         self.inputs("sleep:1")
         self.shot("night")
         self.f3("Rock City", night)
-        self.inputs("sleep:2")
+        self.inputs("sleep:8")
         self.shot("rock-city")
         self.f3("live Home", night)
         self.inputs("sleep:1")
