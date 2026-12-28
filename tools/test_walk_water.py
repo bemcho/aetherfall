@@ -1,6 +1,7 @@
 """The rim round deep water, on small pieces of plan."""
 
 from itertools import product
+import hashlib
 from pathlib import Path
 import sys
 import unittest
@@ -9,7 +10,8 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bake_walk_solid import BakeError
-from walk_water import BODY_HEIGHT, DEEP, RIM_OVER_WATER, RIM_UNDER_WATER, Square, WaterRim, shoreline
+from walk_water import (BODY_HEIGHT, DEEP, FINE, HEIGHT_STEPS, HEIGHTS, PROBE, RIM_OVER_WATER, RIM_UNDER_WATER, RUN,
+                        WATER_HEADER, WATER_MAGIC, Square, WaterRim, shoreline)
 
 PLAN = Square(0, 0, 64, 64)
 
@@ -91,6 +93,53 @@ class Rim(unittest.TestCase):
         is_deep[[0, -1]] = is_deep[:, [0, -1]] = False
         ends = shoreline(is_deep).reshape(-1, 2).round(9)
         self.assertTrue((np.unique(ends, axis=0, return_counts=True)[1] == 2).all())
+
+
+def deep_points(raw):
+    """{(east, south): (surface, ground)} of a file of deep water."""
+    magic, _, _, fine, probe, steps, runs, points = WATER_HEADER.unpack_from(raw)
+    assert (magic, fine, steps) == (WATER_MAGIC, FINE, HEIGHT_STEPS) and abs(probe - PROBE) < 1e-6
+    assert hashlib.sha256(raw[:-32]).digest() == raw[-32:]
+    run = np.frombuffer(raw, RUN, runs, WATER_HEADER.size)
+    heights = np.frombuffer(raw, HEIGHTS, points, WATER_HEADER.size + run.nbytes)
+    assert len(raw) == WATER_HEADER.size + run.nbytes + heights.nbytes + 32
+    places = [((column + step + PROBE) / FINE, (row + PROBE) / FINE)
+              for row, column, count in run.tolist() for step in range(count)]
+    assert len(set(places)) == points
+    return dict(zip(places, ((surface / steps, ground / steps) for surface, ground in heights.tolist())))
+
+
+class DeepWater(unittest.TestCase):
+    def points(self, *water, ground):
+        laid = WaterRim(water)
+        for faces in ground:
+            laid.lay_ground(faces, Square(-64, -64, 128, 128))
+        return deep_points(laid.deep_water(b"r" * 32, b"f" * 32))
+
+    def test_eleven_centimetres_are_deep_and_nine_are_not(self):
+        for centimetres, count in ((11, 40 * 20 * FINE**2), (9, 0)):
+            found = self.points(WATER, ground=[slab(0, 40, 0, 20, 5 - centimetres * 0.03)])
+            self.assertEqual(len(found), count, centimetres)
+
+    def test_two_ponds_keep_their_own_heights_west_and_east_of_nought(self):
+        found = self.points(slab(-30, -20, -10, 0, 5), slab(10, 20, -10, 0, 9.25),
+                            ground=[slab(-30, -20, -10, 0, 2), slab(10, 20, -10, 0, 8)])
+        self.assertEqual({heights for (east, _), heights in found.items() if east < 0}, {(5, 2)})
+        self.assertEqual({heights for (east, _), heights in found.items() if east > 0}, {(9.25, 8)})
+        self.assertEqual(len(found), 2 * 100 * FINE**2)
+        self.assertTrue(all(-10 < south < 0 for _, south in found))
+
+    def test_water_in_a_high_channel_has_its_own_ground_and_not_the_street_below(self):
+        found = self.points(slab(0, 10, 0, 10, 30), ground=[slab(0, 10, 0, 10, 28), slab(0, 40, 0, 40, 2)])
+        self.assertEqual(set(found.values()), {(30, 28)})
+
+    def test_a_low_deck_and_water_without_ground_have_no_points(self):
+        found = self.points(WATER, ground=[slab(0, 20, 0, 20, 2), slab(5, 10, 0, 20, 5.2)])
+        self.assertTrue(found)
+        self.assertFalse(any(5 < east < 10 or east > 20 for east, _ in found))
+
+    def test_a_city_without_water_has_an_empty_file(self):
+        self.assertEqual(self.points(ground=[BED]), {})
 
 
 if __name__ == "__main__":
