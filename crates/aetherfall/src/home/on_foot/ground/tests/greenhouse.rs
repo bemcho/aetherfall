@@ -391,24 +391,23 @@ fn both_real_houses_are_entered_by_their_open_side_and_have_walls() {
     let plots = [Vec3::new(-309., 1.62, -241.), Vec3::new(-251., 1.6, -241.)];
     ground.show_houses_on(plots.to_vec());
     for plot in plots {
-        let street = plot + Vec3::Z * 10.;
+        // Between the column in the middle and the next one.
+        let street = plot + Vec3::new(1.2, 0., 10.);
         settle(&mut ground, street);
         let (floor, _) = ground.floor(street, 2., 2.).unwrap();
 
-        let inside = walk(&ground, street.with_y(floor), Vec2::NEG_Y * RUN, 60);
+        let inside = walk(&ground, street.with_y(floor), Vec2::NEG_Y * 0.2, 27);
         let west = walk(&ground, inside, Vec2::NEG_X * RUN, 60);
         let east = walk(&ground, inside, Vec2::X * RUN, 60);
+        let before_the_stair = walk(&ground, inside, Vec2::NEG_X * 0.1, 12);
+        let up = walk(&ground, before_the_stair, Vec2::NEG_Y * RUN, 30);
 
-        println!("{plot}: in at {inside}, west {west}, east {east}");
-        assert!(inside.z < plot.z + 5., "{inside}");
-        assert!(
-            west.x > plot.x - 11.6 && east.x < plot.x + 11.6,
-            "{west} {east}"
-        );
-        assert!(
-            [inside, west, east]
-                .iter()
-                .all(|&at| ground.is_clear(at, BODY))
-        );
+        println!("{plot}: in {inside}, west {west}, east {east}, up {up}");
+        assert!((plot.z + 3.5..plot.z + 5.).contains(&inside.z), "{inside}");
+        assert!(west.x > plot.x - 11.6 && west.x < plot.x - 9., "{west}");
+        assert!(east.x < plot.x + 11.6 && east.x > plot.x + 9., "{east}");
+        assert!(up.y > plot.y + 2.5, "the upper beds: {up}");
+        let places = [inside, west, east, up];
+        assert!(places.iter().all(|&at| ground.is_clear(at, BODY)));
     }
 }
