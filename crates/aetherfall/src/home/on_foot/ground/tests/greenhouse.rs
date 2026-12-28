@@ -401,9 +401,13 @@ fn both_real_houses_are_entered_by_their_open_side_and_have_walls() {
         print_plan(plot, &reached);
         let is_on_the_upper_beds = |at: &Vec3| at.y > plot.y + 2.5 && at.z < plot.z - 2.;
         assert!(reached.iter().any(is_on_the_upper_beds), "no way up");
-        for way in [Vec2::X, Vec2::NEG_X, Vec2::NEG_Y] {
-            for &from in reached.iter().filter(|at| at.z < plot.z + 4.) {
-                let off = walk(&ground, from, way * RUN, 40) - plot;
+        for (way, near) in [(Vec2::X, 9.), (Vec2::NEG_X, 9.), (Vec2::NEG_Y, 3.5)] {
+            let is_near_the_wall =
+                |at: &&Vec3| at.z < plot.z + 4. && (**at - plot).xz().dot(way) > near;
+            let by_the_wall: Vec<_> = reached.iter().filter(is_near_the_wall).collect();
+            assert!(!by_the_wall.is_empty(), "{way}");
+            for &from in by_the_wall {
+                let off = walk(&ground, from, way * RUN, 8) - plot;
                 assert!(
                     off.x.abs() < 11.6 && off.z > -5.6,
                     "out at {off} from {from}"

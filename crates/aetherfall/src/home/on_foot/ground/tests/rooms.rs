@@ -407,9 +407,7 @@ fn a_city_without_rooms_is_asked_of_its_cells_everywhere() {
     assert!(!reads.contains(&Tile::Rooms), "{reads:?}");
     assert_eq!(ground.state_at(inside), GroundState::Held);
     assert!(!ground.is_clear(at(16., 12.), BODY));
-    assert!(!ground.is_indoors(inside));
-    assert!(!ground.leads_indoors(at(16., 30.), inside));
-    assert_eq!(ground.reach_m(inside), None);
+    assert!(ground.indoors().is_none());
 }
 
 #[test]
@@ -423,6 +421,7 @@ fn the_indoor_questions_are_answered_as_the_square_answers_them() {
         low: DEEP_HOUSE.low + up,
         high: DEEP_HOUSE.high + up,
     });
+    let (ground, square) = (ground.indoors().unwrap(), square.indoors().unwrap());
     let mut places = Vec::new();
     for x in [5., 11., 16., 25.] {
         for y in [-1., 0., 4., 9., 10.] {
@@ -435,16 +434,12 @@ fn the_indoor_questions_are_answered_as_the_square_answers_them() {
     let mut ways_through = BTreeSet::new();
 
     for &place in &places {
-        assert_eq!(
-            ground.is_indoors(place),
-            square.is_indoors(place),
-            "{place}"
-        );
+        assert_eq!(ground.is_at(place), square.is_at(place), "{place}");
         assert_eq!(ground.reach_m(place), square.reach_m(place), "{place}");
         reaches.insert(format!("{:?}", ground.reach_m(place)));
         for &to in &places {
-            let leads = square.leads_indoors(place, to);
-            assert_eq!(ground.leads_indoors(place, to), leads, "{place} to {to}");
+            let leads = square.is_on_the_way(place, to);
+            assert_eq!(ground.is_on_the_way(place, to), leads, "{place} to {to}");
             ways_through.insert(leads);
         }
     }
@@ -516,7 +511,10 @@ fn the_baked_rooms_are_read_and_the_gateway_leads_into_the_hall() {
 
     let hall = walk(&ground, square, Vec2::NEG_Y * RUN, 33);
 
-    assert!(ground.is_indoors(hall) && hall.z < -19., "{hall}");
+    assert!(
+        ground.indoors().unwrap().is_at(hall) && hall.z < -19.,
+        "{hall}"
+    );
     let out = walk(&ground, hall, Vec2::Y * RUN, 33);
     assert!((out.z - square.z).abs() < 0.5, "{out}");
 }

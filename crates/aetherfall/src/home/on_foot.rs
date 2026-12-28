@@ -6,6 +6,7 @@ mod gate;
 mod great_hall;
 mod ground;
 mod house_lamps;
+mod indoors;
 mod roll;
 mod rooms;
 mod solid;
