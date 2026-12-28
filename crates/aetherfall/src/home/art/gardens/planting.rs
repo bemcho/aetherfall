@@ -15,7 +15,10 @@
 //! rewrites the ranges and nothing else. A plant whose release knows how far its shadow goes gives
 //! each of its meshes that length (`shadow_maps.rs`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::{Duration, Instant},
+};
 
 use bevy::{
     asset::AssetPath,
@@ -311,6 +314,29 @@ impl GardenSpecies {
     /// Low and High check this every frame to release the Ultra meshes when leaving Ultra.
     pub(super) fn has_close_meshes(&self) -> bool {
         self.close_species().next().is_some()
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Moves the mesh of `species` in `tier`, if it has been asked for, to `other`, handles and all.
+    pub(super) fn hand_over(&mut self, tier: Tier, species: &str, other: &mut Self) {
+        let key = (tier, species.to_owned());
+        if let Some(meshes) = self.0.remove(&key) {
+            other.0.insert(key, meshes);
+        }
+    }
+
+    /// Takes every mesh of `other`, handles and all.
+    pub(super) fn take_all(&mut self, other: &mut Self) {
+        self.0.append(&mut other.0);
+    }
+
+    /// How many species it has a mesh of.
+    pub(super) fn species_count(&self) -> usize {
+        let names: BTreeSet<&String> = self.0.keys().map(|(_, species)| species).collect();
+        names.len()
     }
 
     /// Lets go of the meshes Ultra alone draws.
@@ -799,6 +825,8 @@ pub(super) fn plant(
     species: &GardenSpecies,
     far: &FarGreen,
 ) {
+    let planning = Instant::now();
+    commands.queue(start_the_spawning_clock);
     let close = species.close_species().cloned().collect();
     let ranging = Ranging::new(release, choice, lines, &close);
     let meshes = species.for_planting();
@@ -819,6 +847,29 @@ pub(super) fn plant(
         Visibility::Hidden,
     ));
     far.plant(commands, root, release);
+    log_the_planting_time(commands, planning.elapsed());
+}
+
+/// When the commands of a planting began to be applied.
+#[derive(Resource)]
+struct SpawningSince(Instant);
+
+fn start_the_spawning_clock(world: &mut World) {
+    world.insert_resource(SpawningSince(Instant::now()));
+}
+
+/// Logs what a planting cost: the planning, and after it the spawning, which happens only when the
+/// commands queued before this one are applied.
+fn log_the_planting_time(commands: &mut Commands, planned: Duration) {
+    commands.queue(move |world: &mut World| {
+        if let Some(SpawningSince(since)) = world.remove_resource::<SpawningSince>() {
+            info!(
+                "Home gardens: planting took {:.1} ms to plan and {:.1} ms to spawn",
+                planned.as_secs_f64() * 1e3,
+                since.elapsed().as_secs_f64() * 1e3
+            );
+        }
+    });
 }
 
 /// Spawns the plants of `chunk` under the gardens' `root`, and says which entity holds them. A mesh
@@ -1231,9 +1282,7 @@ mod tests {
         let mut without_close = whole.clone();
         without_close.lose_close(
             fixtures::CLOSE_SPECIES,
-            GardenError::NotInTime {
-                file: species_file(Tier::Close, fixtures::CLOSE_SPECIES),
-            },
+            GardenError::MissingFile(species_file(Tier::Close, fixtures::CLOSE_SPECIES)),
         );
         for (release, choice) in [&whole, &without_close]
             .into_iter()

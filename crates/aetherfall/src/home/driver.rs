@@ -52,7 +52,8 @@ use super::{
     pick::HomeSelection,
     save_folder,
     save_slot::{
-        NEW_AFTER_CLOSED_LINE, Opened, SaveError, SaveJob, loaded_line, open_home, written_line,
+        NEW_AFTER_CLOSED_LINE, Opened, SaveError, SaveJob, loaded_line, new_month, open_home,
+        written_line,
     },
     text::{HomeText, save_failed_line, set_aside_line},
     travel::CradleReached,
@@ -293,8 +294,12 @@ impl HomeStart {
         {
             activity.renames += 1;
         }
-        if let Some(replay) = self.replay {
-            world.insert_resource(replay);
+        match self.replay {
+            Some(replay) => world.insert_resource(replay),
+            // The Month that follows a replayed one is played, not replayed.
+            None => {
+                world.remove_resource::<HomeReplay>();
+            }
         }
         if let Some(notice) = self.notice {
             world.insert_resource(notice);
@@ -374,17 +379,42 @@ fn open_month(
     pack: Option<SlicePack>,
     save_path: PathBuf,
 ) -> Result<HomeStart, HomeStartError> {
-    let film_seed = flags.capture.is_some().then_some(FILM_AGE_SEED);
-    let chosen_seed = flags.age_seed.or(film_seed);
-    let setup = HomeSetup {
-        age_seed: age_seed_for(chosen_seed, unix_nanos()?, std::process::id()),
-        fast_from_start: flags.home_debug,
-    };
+    let setup = new_setup(flags)?;
     let (sim, opened) = open_home(&save_path, reads_the_save(flags), data, &setup, pack)?;
     if matches!(opened, Opened::Loaded { .. }) {
         return Ok(resume_month(flags, sim, opened, save_path));
     }
-    let game = HomeGame {
+    let game = new_game(flags, sim, save_path, new_recording(flags)?);
+    let notice = reads_the_save(flags).then_some(OpenedNotice {
+        opened,
+        record_ignored: false,
+        seed_ignored: false,
+    });
+    Ok(HomeStart {
+        game,
+        replay: None,
+        notice,
+    })
+}
+
+/// The setup of a new Month, on `--age-seed`'s seed or one of its own; a film's is always the same.
+fn new_setup(flags: &Flags) -> Result<HomeSetup, String> {
+    let film_seed = flags.capture.is_some().then_some(FILM_AGE_SEED);
+    let chosen_seed = flags.age_seed.or(film_seed);
+    Ok(HomeSetup {
+        age_seed: age_seed_for(chosen_seed, unix_nanos()?, std::process::id()),
+        fast_from_start: flags.home_debug,
+    })
+}
+
+/// A new Month before its first step, its clock at 1x.
+fn new_game(
+    flags: &Flags,
+    sim: HomeSim,
+    save_path: PathBuf,
+    recording: Option<HomeRecording>,
+) -> HomeGame {
+    HomeGame {
         steps: default(),
         // A film's clock stands while it loads, so it must not wait for a first dawn.
         new_player_month: flags.home_script.is_none() && flags.capture.is_none(),
@@ -395,17 +425,25 @@ fn open_month(
         speed: HomeSpeed::One,
         save_path,
         is_never_saved: false,
-        recording: new_recording(flags)?,
-    };
-    let notice = reads_the_save(flags).then_some(OpenedNotice {
-        opened,
-        record_ignored: false,
-        seed_ignored: false,
-    });
+        recording,
+    }
+}
+
+const NEXT_MONTH_NOT_RECORDED_LINE: &str =
+    "Home: --home-record keeps the closed Month's recording; the new Month is not recorded";
+
+/// The Month after the one the player closed. It is new however the game was started: no save is
+/// read, so neither the closed Month nor a staged one opens again, a replay is not played a second
+/// time, and nothing is written over the closed Month's recording.
+fn next_month(flags: &Flags, pack: Option<SlicePack>) -> Result<HomeStart, HomeStartError> {
+    let sim = new_month(home_data(flags)?, &new_setup(flags)?, pack)?;
+    if flags.home_record.is_some() {
+        info!("{NEXT_MONTH_NOT_RECORDED_LINE}");
+    }
     Ok(HomeStart {
-        game,
+        game: new_game(flags, sim, save_path_in_use(flags), None),
         replay: None,
-        notice,
+        notice: None,
     })
 }
 
@@ -614,8 +652,9 @@ pub(super) fn register_slots(app: &mut App, flags: &Flags) {
     app.world_mut().remove_resource::<HomeGame>();
 }
 
-/// "Main menu" on the summary leaves the closed Month (M14 Task 10, HA 3.16): the menu holds no
-/// `HomeGame`. A Month that is not closed stays, as the Home clock only stops outside Home.
+/// The menu holds no closed `HomeGame` (M14 Task 10, HA 3.16); a Month that is not closed stays,
+/// as the Home clock only stops outside Home. Nothing draws the menu yet, so no player is sent
+/// there until it is built (B108).
 fn drop_a_closed_month(mut commands: Commands, game: Res<HomeGame>) {
     if game.sim.ledger().closed {
         commands.remove_resource::<HomeGame>();
@@ -629,6 +668,8 @@ pub(super) enum ChosenMonth {
     Read { sim: Box<HomeSim>, path: PathBuf },
     /// The one a start of the game would open.
     AsAtStart,
+    /// The new Month that follows the closed one, in the view the player has.
+    AfterTheClose,
 }
 
 /// Home entered from any state with no `HomeGame` (M14 Task 10, HA 3.26): Home is built as at
@@ -638,8 +679,11 @@ pub(super) enum ChosenMonth {
 /// and what opening the save found. Home's build errors are fatal here as at start-up.
 fn open_the_month_for_the_table(world: &mut World) {
     let chosen = world.remove_resource::<ChosenMonth>();
-    if chosen.is_some() {
-        // Under F3's preview the clock of the Month just loaded would stand still.
+    // Under F3's preview the clock of a Month from the Load window would stand still.
+    if matches!(
+        chosen,
+        Some(ChosenMonth::Read { .. } | ChosenMonth::AsAtStart)
+    ) {
         world.insert_resource(HomeMode::Live);
     }
     let flags = &world.resource::<GameFlags>().0;
@@ -647,7 +691,10 @@ fn open_the_month_for_the_table(world: &mut World) {
         Some(ChosenMonth::Read { sim, path }) => {
             let hash = sim.state_hash();
             let opened = Opened::Loaded { path, hash };
-            resume_month(flags, *sim, opened, save_path_in_use(flags))
+            Ok(resume_month(flags, *sim, opened, save_path_in_use(flags)))
+        }
+        Some(ChosenMonth::AfterTheClose) => {
+            next_month(flags, world.resource::<HomePack>().installed())
         }
         Some(ChosenMonth::AsAtStart) | None => home_data(flags)
             .map_err(HomeStartError::from)
@@ -658,10 +705,11 @@ fn open_the_month_for_the_table(world: &mut World) {
                     data,
                     &world.resource::<HomeLook>().table,
                 )
-            })
-            .unwrap_or_else(|error| refuse_to_start(&error)),
+            }),
     };
-    start.insert_into(world);
+    start
+        .unwrap_or_else(|error| refuse_to_start(&error))
+        .insert_into(world);
     forget_the_old_month(world);
 }
 
@@ -1300,7 +1348,12 @@ fn save_on_quit(
 }
 
 /// A failed write is one alert; Home keeps running.
-fn alert_save_failed(alerts: &mut HomeAlerts, text: &HomeText, tick: HomeTick, error: &SaveError) {
+pub(super) fn alert_save_failed(
+    alerts: &mut HomeAlerts,
+    text: &HomeText,
+    tick: HomeTick,
+    error: &SaveError,
+) {
     raise_alert(alerts, save_failed_line(error, text), day_of(tick));
 }
 
@@ -1384,6 +1437,7 @@ mod tests {
     use gt_settings::SettingsOpen;
 
     use super::*;
+    use crate::home::HomeScene;
     use crate::{
         args,
         driver::{self as battle, build_match},
@@ -2985,7 +3039,7 @@ mod tests {
     }
 
     // M14 Task 10 (R090): the save at the close, the summary in the log, a closed save starting a
-    // new Month, and "Main menu" then "The Table".
+    // new Month, and the button of the summary.
 
     fn closed(path: &Path) -> bool {
         read_save(path).unwrap().state.ledger.closed
@@ -3111,56 +3165,234 @@ mod tests {
         app.update();
     }
 
-    /// The menu has no rows on this base: "The Table" is the move to Home it makes (R075).
-    fn choose_the_table(app: &mut App) {
-        go_to(app, AppState::Home);
-    }
-
     fn state(app: &App) -> AppState {
         *app.world().resource::<State<AppState>>().get()
     }
 
-    #[test]
-    fn main_menu_then_the_table_starts_a_new_month() {
-        use crate::home::cards::{CloseMonthButton, MainMenuButton, SummaryDialog};
+    /// The end of a Month on the staged `free_use_d46`: a live Home started with `start` and `extra`
+    /// flags, at the summary after "Close the Month" was pressed.
+    fn at_the_summary(scratch: &Scratch, start: &[&str], extra: &[&str]) -> (App, PathBuf) {
+        let save = staged_copy(scratch, "free_use_d46");
+        let home = ["--home-save", save.to_str().unwrap()];
+        let args = [start, &home[..], extra].concat();
+        let mut app = launch_app_with(scratch, &args, |_| {});
+        frames(&mut app, 2);
+        assert!(game(&app).sim.ledger().prompts.contains(&Prompt::Close));
+        close_the_month(&mut app);
+        (app, save)
+    }
 
-        let scratch = Scratch::new("home-main-menu-table");
-        let save = staged_copy(&scratch, "free_use_d46");
+    fn close_the_month(app: &mut App) {
+        use crate::home::cards::{CloseMonthButton, SummaryDialog};
+
+        let close = the_one::<CloseMonthButton>(app);
+        app.world_mut().trigger(Activate { entity: close });
+        frames(app, 2);
+        assert!(game(app).sim.ledger().closed);
+        assert_eq!(count::<SummaryDialog>(app), 1);
+    }
+
+    fn press_the_new_month_button(app: &mut App) {
+        use crate::home::cards::NewMonthButton;
+
+        let button = the_one::<NewMonthButton>(app);
+        app.world_mut().trigger(Activate { entity: button });
+        frames(app, 2);
+    }
+
+    /// Home on a new Month of day 1: not closed, with no summary and nothing told about a save.
+    fn assert_a_new_month_is_on_the_screen(app: &mut App) {
+        use crate::home::cards::SummaryDialog;
+
+        assert_eq!(state(app), AppState::Home);
+        assert!(!app.world().contains_resource::<OpenedNotice>());
+        let sim = &game(app).sim;
+        assert!(sim.tick() <= 1 && sim.day() == 1);
+        assert!(!sim.ledger().closed);
+        assert_eq!(count::<SummaryDialog>(app), 0);
+        assert_eq!(home_cameras(app), 1);
+    }
+
+    fn home_cameras(app: &mut App) -> usize {
+        let world = app.world_mut();
+        world
+            .query_filtered::<(), (With<Camera3d>, With<HomeScene>)>()
+            .iter(world)
+            .count()
+    }
+
+    fn home_scene(app: &mut App) -> Vec<Entity> {
+        let world = app.world_mut();
+        world
+            .query_filtered::<Entity, With<HomeScene>>()
+            .iter(world)
+            .collect()
+    }
+
+    #[test]
+    fn the_button_of_the_summary_opens_a_new_month_at_once() {
+        let scratch = Scratch::new("home-new-month-button");
+        let (mut app, save) = at_the_summary(&scratch, &["--home", "--continue"], &[]);
+        let old_scene = home_scene(&mut app);
+
+        press_the_new_month_button(&mut app);
+
+        assert_a_new_month_is_on_the_screen(&mut app);
+        assert_eq!(game(&app).speed, HomeSpeed::One);
+        assert!(
+            old_scene
+                .iter()
+                .all(|&entity| app.world().get_entity(entity).is_err())
+        );
+        reach_tick(&mut app, 1);
+        assert!(game(&app).sim.ledger().prompts.contains(&Prompt::StartCard));
+        // The closed save stays until the new Month's first save replaces it.
+        assert!(closed(&save));
+    }
+
+    #[test]
+    fn a_new_month_after_a_start_with_new_or_no_flag_is_a_new_one() {
+        for start in [&["--home", "--new"][..], &["--home"], &[]] {
+            let scratch = Scratch::new(&format!("home-new-month-{}", start.len()));
+            let save = staged_copy(&scratch, "free_use_d46");
+            let args = [start, &["--home-save", save.to_str().unwrap()][..]].concat();
+            let mut app = launch_app_with(&scratch, &args, |_| {});
+            frames(&mut app, 2);
+            stand_at(&mut app, loaded(&save), HomeSpeed::Paused);
+            frames(&mut app, 2);
+            close_the_month(&mut app);
+
+            press_the_new_month_button(&mut app);
+
+            assert_a_new_month_is_on_the_screen(&mut app);
+        }
+    }
+
+    #[test]
+    fn a_new_month_after_a_replay_is_played_not_replayed() {
+        let scratch = Scratch::new("home-new-month-replay");
+        // Copied without its hashes, whose last line would end the replay before the close.
+        let log = scratch.0.join("close.log");
+        fs::copy(FREE_USE_CLOSE_LOG, &log).unwrap();
+        let save = scratch.0.join("save.ron");
         let args = [
-            "--home",
-            "--continue",
+            "--home-replay",
+            log.to_str().unwrap(),
             "--home-save",
             save.to_str().unwrap(),
         ];
         let mut app = launch_app_with(&scratch, &args, |_| {});
         frames(&mut app, 2);
-        assert_eq!(state(&app), AppState::Home);
-        assert!(game(&app).sim.ledger().prompts.contains(&Prompt::Close));
+        let game_mut = app.world_mut().resource_mut::<HomeGame>().into_inner();
+        replay_steps(&mut game_mut.sim, &game_mut.log, FREE_USE_CLOSE, |_, _| {});
+        frames(&mut app, 3 * FIXED_STEPS_PER_HOME_TICK);
+        assert!(game(&app).sim.ledger().closed);
 
-        let close = the_one::<CloseMonthButton>(&mut app);
-        app.world_mut().trigger(Activate { entity: close });
+        press_the_new_month_button(&mut app);
+
+        assert_a_new_month_is_on_the_screen(&mut app);
+        assert!(!app.world().contains_resource::<HomeReplay>());
+        reach_tick(&mut app, 1);
+        assert!(game(&app).sim.ledger().prompts.contains(&Prompt::StartCard));
+    }
+
+    #[test]
+    fn a_new_month_after_a_recorded_one_leaves_its_recording_alone() {
+        let scratch = Scratch::new("home-new-month-record");
+        let record = scratch.0.join("month.log");
+        let save = scratch.0.join("save.ron");
+        let args = [
+            "--home",
+            "--new",
+            "--home-save",
+            save.to_str().unwrap(),
+            "--home-record",
+            record.to_str().unwrap(),
+        ];
+        let mut app = launch_app_with(&scratch, &args, |_| {});
         frames(&mut app, 2);
+        let finished = Path::new(STAGED_SAVES).join("free_use_d46.ron");
+        stand_at(&mut app, loaded(&finished), HomeSpeed::Paused);
+        fs::write(&record, "the closed Month's log").unwrap();
+        frames(&mut app, 2);
+        close_the_month(&mut app);
+
+        press_the_new_month_button(&mut app);
+        begin(&mut app);
+        reach_tick(
+            &mut app,
+            HomeData::builtin().unwrap().clock.hash_every_ticks,
+        );
+
+        assert_eq!(
+            fs::read_to_string(&record).unwrap(),
+            "the closed Month's log"
+        );
+    }
+
+    #[test]
+    fn a_new_month_in_rock_city_stays_in_rock_city() {
+        let scratch = Scratch::new("home-new-month-rock-city");
+        let mut app = launch_app_with(&scratch, &["--rock-city"], |_| {});
+        frames(&mut app, 2);
+        let finished = Path::new(STAGED_SAVES).join("free_use_d46.ron");
+        stand_at(&mut app, loaded(&finished), HomeSpeed::Paused);
+        frames(&mut app, 2);
+        close_the_month(&mut app);
+
+        press_the_new_month_button(&mut app);
+
+        assert_eq!(state(&app), AppState::Home);
+        assert_eq!(*app.world().resource::<HomeMode>(), HomeMode::RockCity);
+        // Seeded as a `--rock-city` start seeds its Month.
+        let sim = &game(&app).sim;
+        assert!(sim.day() == 2 && !sim.ledger().closed, "day {}", sim.day());
+        assert_eq!(home_cameras(&mut app), 1);
+    }
+
+    #[test]
+    fn a_month_whose_write_at_the_close_failed_is_in_the_list_after_the_button() {
+        let scratch = Scratch::new("home-new-month-late-write");
+        let (mut app, save) = at_the_summary(&scratch, &["--home", "--continue"], &[]);
+        until_the_writer_is_idle(&mut app);
+        let finished = fs::read_to_string(&save).unwrap();
+        // As if that write had failed: the file still holds the running Month.
+        fs::copy(Path::new(STAGED_SAVES).join("free_use_d46.ron"), &save).unwrap();
+
+        press_the_new_month_button(&mut app);
+
+        assert_a_new_month_is_on_the_screen(&mut app);
+        assert_kept(&save, &finished);
+    }
+
+    #[test]
+    fn a_failed_write_keeps_the_player_on_the_summary_with_one_alert() {
+        use crate::home::cards::SummaryDialog;
+
+        let scratch = Scratch::new("home-new-month-not-saved");
+        // The finished Month cannot be kept, so the save that holds it is not replaced.
+        fs::write(scratch.0.join("save-slots"), "a file, not a folder").unwrap();
+        let (mut app, save) = at_the_summary(&scratch, &["--home", "--continue"], &[]);
+        until_the_writer_is_idle(&mut app);
+        let finished = fs::read_to_string(&save).unwrap();
+        assert!(closed(&save));
+
+        press_the_new_month_button(&mut app);
+
+        assert_eq!(state(&app), AppState::Home);
         assert!(game(&app).sim.ledger().closed);
         assert_eq!(count::<SummaryDialog>(&mut app), 1);
-
-        let main_menu = the_one::<MainMenuButton>(&mut app);
-        app.world_mut().trigger(Activate { entity: main_menu });
-        // The flush wrote the closed save before Home was left.
-        assert!(closed(&save));
-        app.update();
-        assert_eq!(state(&app), AppState::Menu);
-        assert!(!app.world().contains_resource::<HomeGame>());
-        assert_eq!(count::<SummaryDialog>(&mut app), 0);
-
-        choose_the_table(&mut app);
-        assert_eq!(state(&app), AppState::Home);
-        assert!(!app.world().contains_resource::<OpenedNotice>());
-        let sim = &game(&app).sim;
-        assert!(sim.tick() <= 1 && sim.day() == 1);
-        assert!(!sim.ledger().closed);
-        assert_eq!(count::<SummaryDialog>(&mut app), 0);
-        // The closed save stays until the new Month's first save replaces it.
-        assert!(closed(&save));
+        let not_kept = "The finished Month could not be kept, so the Table was not saved:";
+        let alerts = alert_texts(&app);
+        assert_eq!(
+            alerts
+                .iter()
+                .filter(|alert| alert.starts_with(not_kept))
+                .count(),
+            1,
+            "{alerts:?}"
+        );
+        assert_eq!(fs::read_to_string(&save).unwrap(), finished);
     }
 
     /// Leaves a closed Month for the menu, which drops it, then enters Home from `source`.
@@ -3252,30 +3484,22 @@ mod tests {
     }
 
     #[test]
-    fn rule_2_main_menu_after_the_summary_keeps_the_month() {
-        use crate::home::cards::{CloseMonthButton, MainMenuButton};
+    fn rule_2_the_button_of_the_summary_keeps_the_month() {
+        let scratch = Scratch::new("home-finished-new-month-button");
+        let (mut app, save) = at_the_summary(&scratch, &["--home", "--continue"], &[]);
 
-        let scratch = Scratch::new("home-finished-main-menu");
-        let save = staged_copy(&scratch, "free_use_d46");
-        let args = [
-            "--home",
-            "--continue",
-            "--home-save",
-            save.to_str().unwrap(),
-        ];
-        let mut app = launch_app_with(&scratch, &args, |_| {});
-        frames(&mut app, 2);
-        let close = the_one::<CloseMonthButton>(&mut app);
-        app.world_mut().trigger(Activate { entity: close });
-        frames(&mut app, 2);
+        press_the_new_month_button(&mut app);
 
-        let main_menu = the_one::<MainMenuButton>(&mut app);
-        app.world_mut().trigger(Activate { entity: main_menu });
-        frames(&mut app, 2);
-
-        assert_eq!(state(&app), AppState::Menu);
+        let finished = fs::read_to_string(&save).unwrap();
         assert!(closed(&save));
-        assert_kept(&save, &fs::read_to_string(&save).unwrap());
+        assert_kept(&save, &finished);
+
+        stand_at(&mut app, before_the_dawn_of_day_2(), HomeSpeed::One);
+        reach_tick(&mut app, dawn_of(2) + 1);
+        until_the_writer_is_idle(&mut app);
+
+        assert_kept(&save, &finished);
+        assert!(!closed(&save));
     }
 
     #[test]

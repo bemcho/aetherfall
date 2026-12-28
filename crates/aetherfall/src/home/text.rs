@@ -203,6 +203,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("leads_close", &[]),
     ("shelf.placed", &["day"]),
     ("shelf.built", &[]),
+    ("shelf.gives", &["hearth"]),
     // M16 Task 10's reading strings (V3 L6058 to L6064, MOCK Library).
     ("real_science", &[]),
     ("primer_label", &[]),
@@ -383,7 +384,7 @@ const HUD_LINES: &[(&str, &[&str])] = &[
     ("summary_quiet_say", &["topic", "area"]),
     ("summary_measures_head", &[]),
     ("summary_aims_head", &[]),
-    ("main_menu", &[]),
+    ("start_a_new_month", &[]),
     // M16 Task 7's summary lines (HA 4.7).
     ("aim_question", &[]),
     ("sealed_line", &["name"]),
@@ -2313,7 +2314,7 @@ pub struct SummaryText {
     pub lines: Vec<String>,
     /// Dr. Tallis's name, then the line they speak.
     pub tallis: (String, String),
-    /// "Main menu", then "Quit".
+    /// "Start a new Month", then "Quit".
     pub buttons: [String; 2],
 }
 
@@ -2334,7 +2335,7 @@ pub fn summary_text(
         ]
         .concat(),
         tallis: (line("tallis_speaker"), line("tallis")),
-        buttons: [line("main_menu"), line("summary_card.quit")],
+        buttons: [line("start_a_new_month"), line("summary_card.quit")],
     }
 }
 
@@ -3057,6 +3058,10 @@ mod tests {
             "Garden shelf: ready on day 5"
         );
         assert_eq!(text.line("shelf.built"), "Garden shelf");
+        assert_eq!(
+            filled(&text, "shelf.gives", &[("hearth", "+1")]),
+            "Gives Hearth +1"
+        );
     }
 
     #[test]
@@ -3078,6 +3083,7 @@ mod tests {
             "tree_wall.target",
             "shelf.placed",
             "shelf.built",
+            "shelf.gives",
         ] {
             assert!(text.entry(key).draft, "{key}");
         }
@@ -4756,7 +4762,7 @@ mod tests {
                 "Under the plaster of the Tally Wall, Dr. Tallis has found older names.".to_owned()
             )
         );
-        assert_eq!(card.buttons, ["Main menu", "Quit"]);
+        assert_eq!(card.buttons, ["Start a new Month", "Quit"]);
     }
 
     #[test]

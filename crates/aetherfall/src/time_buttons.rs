@@ -25,6 +25,8 @@ pub(crate) const COMPACT_BUTTON_HEIGHT_PX: f32 = 20.0;
 const SIGN_PX: f32 = 18.0;
 const SIGN_GAP_PX: f32 = 2.0;
 const BUTTON_GAP_PX: f32 = 4.0;
+/// The room that one more button takes after the three.
+pub(crate) const BESIDE_PX: f32 = BUTTON_GAP_PX + BUTTON_PX;
 
 /// The room the buttons have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -274,18 +276,7 @@ pub(crate) struct TimeButtonNodes<'w, 's> {
 impl TimeButtonNodes<'_, '_> {
     /// Gives `button`, the entity `entity`, its size in `room`.
     pub(crate) fn fit(&mut self, entity: Entity, button: TimeButton, room: ButtonRoom) {
-        let Ok(faces) = self.children.get(entity) else {
-            return;
-        };
-        let (width, height) = (button.width(room), room.height());
-        // The hit target and the face inside it.
-        for part in std::iter::once(entity).chain(faces.iter()) {
-            if let Ok(mut node) = self.nodes.get_mut(part)
-                && (node.min_width, node.min_height) != (px(width), px(height))
-            {
-                (node.min_width, node.min_height) = (px(width), px(height));
-            }
-        }
+        self.resize(entity, button.width(room), room.height());
         // Where there is no room for both, the number tells more than its arrow.
         let sign = if room == ButtonRoom::Slim && button != TimeButton::PausePlay {
             Display::None
@@ -298,6 +289,25 @@ impl TimeButtonNodes<'_, '_> {
             {
                 node.map_unchanged(|node| &mut node.display)
                     .set_if_neq(sign);
+            }
+        }
+    }
+
+    /// Gives a button with a word, which stands after the three, its size in `room`.
+    pub(crate) fn fit_beside(&mut self, entity: Entity, room: ButtonRoom) {
+        self.resize(entity, BUTTON_PX, room.height());
+    }
+
+    /// Sizes the hit target of a button and the face inside it.
+    fn resize(&mut self, entity: Entity, width: f32, height: f32) {
+        let Ok(faces) = self.children.get(entity) else {
+            return;
+        };
+        for part in std::iter::once(entity).chain(faces.iter()) {
+            if let Ok(mut node) = self.nodes.get_mut(part)
+                && (node.min_width, node.min_height) != (px(width), px(height))
+            {
+                (node.min_width, node.min_height) = (px(width), px(height));
             }
         }
     }

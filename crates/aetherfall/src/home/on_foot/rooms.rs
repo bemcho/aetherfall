@@ -76,6 +76,7 @@ pub(super) fn add(app: &mut App) {
             PostUpdate,
             (look_in, (show, show_the_rock))
                 .chain()
+                .run_if(walking.or_else(house_or_its_stone_changed))
                 .after(eye::place)
                 .before(VisibilitySystems::VisibilityPropagate),
         );
@@ -92,6 +93,12 @@ pub(super) fn add(app: &mut App) {
         );
     }
     house_lamps::add(app);
+}
+
+/// Without a walk the city's stone has to be drawn anew only after `clear_out`, which can come a
+/// frame later than the end of the walk, and when the city brings some.
+fn house_or_its_stone_changed(house: Res<House>, stone: Query<(), Added<Piece>>) -> bool {
+    house.is_changed() || !stone.is_empty()
 }
 
 /// What the walk knows of the house at this moment.
@@ -615,6 +622,50 @@ mod tests {
         assert_eq!(world.get(stone), Some(&Visibility::Inherited));
         assert_eq!(world.get(surface), Some(&RenderLayers::default()));
         assert!(world.resource::<House>().gate.is_shut());
+    }
+
+    fn city_without_a_walk() -> (App, Entity) {
+        let mut app = App::new();
+        add(&mut app);
+        let stone = Name::new("weigh-house | behind the gate");
+        let stone = app.world_mut().spawn((stone, Visibility::Hidden)).id();
+        app.update();
+        app.update();
+        (app, stone)
+    }
+
+    fn seen(app: &App, stone: Entity) -> Visibility {
+        *app.world().get(stone).unwrap()
+    }
+
+    #[test]
+    fn without_a_walk_only_new_stone_is_looked_through() {
+        let (mut app, stone) = city_without_a_walk();
+        assert_eq!(seen(&app, stone), Visibility::Inherited);
+
+        app.world_mut().entity_mut(stone).insert(Visibility::Hidden);
+        app.update();
+        assert_eq!(seen(&app, stone), Visibility::Hidden, "nobody looked");
+
+        let glass = app
+            .world_mut()
+            .spawn((Piece::StoneBehindTheGate, Visibility::Hidden))
+            .id();
+        app.update();
+        assert_eq!(seen(&app, glass), Visibility::Inherited);
+    }
+
+    #[test]
+    fn the_citys_gate_is_back_when_the_house_is_cleared_out_after_the_walk() {
+        let (mut app, stone) = city_without_a_walk();
+        app.insert_resource(house(true, true, true));
+        app.update();
+        app.update();
+        assert_eq!(seen(&app, stone), Visibility::Hidden);
+
+        app.world_mut().run_system_cached(clear_out).unwrap();
+        app.update();
+        assert_eq!(seen(&app, stone), Visibility::Inherited);
     }
 
     #[test]

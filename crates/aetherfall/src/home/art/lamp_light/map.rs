@@ -4,7 +4,11 @@ use std::ops::Range;
 
 use bevy::prelude::*;
 
-use super::{LampPixels, lamps::Flame, table::LampTable};
+use super::{
+    LampPixels,
+    lamps::Flame,
+    table::{LampKind, LampTable},
+};
 
 // The head's points, as `lamp_light.wesl` has them.
 pub(super) const SHARE_AT: usize = 0;
@@ -20,13 +24,24 @@ pub(super) const SOUTH_M: i16 = 381;
 pub(super) const CELL_M: f32 = 2.0;
 pub(super) const CELL_COLUMNS: usize = cells_between(WEST_M, EAST_M);
 pub(super) const CELL_ROWS: usize = cells_between(NORTH_M, SOUTH_M);
-/// As many as reach any one cell of the city; [`overfull`] counts the cells where more do.
+/// As many as reach any one cell of the city; [`cells_missing_light`] counts the cells that miss
+/// those left out.
 pub(super) const LAMPS_PER_CELL: usize = 4;
 /// The cells stand side by side once for each of their lamps, below the head's row.
 pub(super) const MAP_WIDTH: usize = LAMPS_PER_CELL * CELL_COLUMNS;
 pub(super) const MAP_HEIGHT: usize = 1 + CELL_ROWS;
 /// Four half floats.
 pub(super) const TEXEL_BYTES: usize = 8;
+
+/// The lamp's own size, as `lamp_light.wesl` has it: much nearer than this the light grows no more.
+pub(super) const CORE_M: f32 = 1.5;
+/// How far below its flame a lamp's light is judged, as a part of its reach: the greenhouse's
+/// paving lies 8.4 m below lamps that reach 11 m (`lamp_light.ron`). Street lamps stand nearer
+/// their ground, so cells full of those would be judged too dark; none is full today.
+const GROUND_BELOW_PER_REACH: f32 = 0.75;
+/// What a cell's left-out lamps may add unwarned, as a part of what its held lamps give: the
+/// greenhouse's add 0.065, and no line shows there (pictures of 27/12/2026).
+const UNSEEN_SHARE: f32 = 0.1;
 
 const fn cells_between(from_m: i16, to_m: i16) -> usize {
     (to_m - from_m).unsigned_abs().div_ceil(CELL_M as u16) as usize
@@ -88,23 +103,53 @@ fn cells_about(from_edge: f32, reach: f32, count: usize) -> Range<usize> {
 #[derive(Clone, Copy, Default)]
 pub(super) struct Nearest<'a> {
     kept: [Option<(f32, &'a Flame)>; LAMPS_PER_CELL],
-    /// Whether a lamp that reaches the cell found no place.
-    has_dropped: bool,
+    /// What the lamps that reach the cell and found no place would light, if there are any.
+    pub(super) left_out: Option<f32>,
 }
 
 impl<'a> Nearest<'a> {
-    fn offer(&mut self, distance: f32, flame: &'a Flame) {
+    /// Keeps the lamp if it is among the nearest, and gives back the lamp that has no place now.
+    fn offer(&mut self, distance: f32, flame: &'a Flame) -> Option<(f32, &'a Flame)> {
         let mut offered = (distance, flame);
         for place in &mut self.kept {
             if place.is_none_or(|(held, _)| offered.0 < held) {
-                match place.replace(offered) {
-                    Some(farther) => offered = farther,
-                    None => return,
-                }
+                offered = place.replace(offered)?;
             }
         }
-        self.has_dropped = true;
+        Some(offered)
     }
+
+    fn leave_out(&mut self, light: f32) {
+        *self.left_out.get_or_insert(0.0) += light;
+    }
+
+    fn misses_light(&self, table: &LampTable) -> bool {
+        let held: f32 = self
+            .kept
+            .iter()
+            .flatten()
+            .map(|&(distance, flame)| light_on_the_ground(&table.kinds[flame.kind], distance))
+            .sum();
+        self.left_out
+            .is_some_and(|left_out| left_out > UNSEEN_SHARE * held)
+    }
+}
+
+/// What a lamp lights the level ground below it with, `across_square` being the squared distance
+/// over the ground: `from_lamp` of `lamp_light.wesl`, whose other factors are 1 there.
+fn light_on_the_ground(kind: &LampKind, across_square: f32) -> f32 {
+    let below = kind.reach_m * GROUND_BELOW_PER_REACH;
+    let distance_square = across_square + below * below;
+    let facing = below / distance_square.sqrt();
+    let fading = range_falloff(distance_square, kind.reach_m);
+    kind.light.element_sum() * facing * fading / (distance_square + CORE_M * CORE_M)
+}
+
+/// `getRangeFalloff` of Bevy's `pbr_lighting.wesl`.
+fn range_falloff(distance_square: f32, reach: f32) -> f32 {
+    let factor = distance_square / (reach * reach);
+    let smooth = (1.0 - factor * factor).clamp(0.0, 1.0);
+    smooth * smooth
 }
 
 /// Every cell's nearest lamps among those that reach it, row by row.
@@ -118,15 +163,18 @@ pub(super) fn nearest_by_cell<'a>(
         let place = flame.at.xz();
         for (column, row) in grid.cells_within(place, table.kinds[flame.kind].reach_m) {
             let distance = grid.middle(column, row).distance_squared(place);
-            cells[row * CELL_COLUMNS + column].offer(distance, flame);
+            let cell = &mut cells[row * CELL_COLUMNS + column];
+            if let Some((distance, lamp)) = cell.offer(distance, flame) {
+                cell.leave_out(light_on_the_ground(&table.kinds[lamp.kind], distance));
+            }
         }
     }
     cells
 }
 
-/// How many cells more lamps reach than they hold: there the light can end in a straight line.
-pub(super) fn overfull(cells: &[Nearest<'_>]) -> usize {
-    cells.iter().filter(|cell| cell.has_dropped).count()
+/// How many cells leave out enough light that it can end there in a straight line.
+pub(super) fn cells_missing_light(table: &LampTable, cells: &[Nearest<'_>]) -> usize {
+    cells.iter().filter(|cell| cell.misses_light(table)).count()
 }
 
 /// The map's texels, row by row.

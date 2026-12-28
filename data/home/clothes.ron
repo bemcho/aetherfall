@@ -1,0 +1,74 @@
+// The clothes of the people of the city, for `data/home/residents.ron`'s figures. Packed by
+// 3d_assets (pack clothes-colours v4, 28/12/2026) with the masks in `assets/models/residents/masks`.
+//
+// `original_coat` is the linear colour of the figure's own coat: what somebody in choice 0 wears
+// from afar. `cloth` is the mean linear luminance of the colour map under each channel of the mask.
+// `dyes` are choices 1 to 3, as sRGB; a `None` garment keeps its own colour.
+#![enable(implicit_some)]
+{
+  "f01": (original_coat: (0.6336029, 0.5432809, 0.4421558), cloth: (coat: 0.5551822, trousers: 0.4781925, boots: 0.0407865, trim: 0.0263204), dyes: [
+    (coat: "#286767", trousers: "#C3A677", boots: None, trim: "#B88737"),
+    (coat: "#9C4B38", trousers: "#4D5866", boots: None, trim: "#E5D7BD"),
+    (coat: "#495780", trousers: "#968775", boots: None, trim: "#C19A55"),
+  ]),
+  "f02": (original_coat: (0.5528113, 0.4724418, 0.3817698), cloth: (coat: 0.4829818, trousers: 0.0000000, boots: 0.0463608, trim: 0.2525012), dyes: [
+    (coat: "#803C4D", trousers: None, boots: None, trim: "#C3A677"),
+    (coat: "#839075", trousers: None, boots: None, trim: "#AE603E"),
+    (coat: "#344764", trousers: None, boots: None, trim: "#B88737"),
+  ]),
+  "f03": (original_coat: (0.2222930, 0.2943672, 0.3479110), cloth: (coat: 0.2829101, trousers: 0.7090548, boots: 0.1240457, trim: 0.6820788), dyes: [
+    (coat: "#B88737", trousers: "#4D5866", boots: None, trim: "#286767"),
+    (coat: "#68445B", trousers: "#C3A677", boots: None, trim: "#E5D7BD"),
+    (coat: "#697044", trousers: "#293A43", boots: None, trim: "#9C4B38"),
+  ]),
+  "f04": (original_coat: (0.6250411, 0.4977328, 0.3851083), cloth: (coat: 0.5166671, trousers: 0.1079523, boots: 0.0432030, trim: 0.0433721), dyes: [
+    (coat: "#495780", trousers: "#968775", boots: None, trim: "#B88737"),
+    (coat: "#286767", trousers: "#E5D7BD", boots: None, trim: "#803C4D"),
+    (coat: "#AE603E", trousers: "#534644", boots: None, trim: "#344764"),
+  ]),
+  "f05": (original_coat: (0.5907626, 0.5345375, 0.4768697), cloth: (coat: 0.5423274, trousers: 0.5558941, boots: 0.0213957, trim: 0.0439130), dyes: [
+    (coat: "#697044", trousers: "#4D5866", boots: None, trim: "#C19A55"),
+    (coat: "#803C4D", trousers: "#968775", boots: None, trim: "#E5D7BD"),
+    (coat: "#487977", trousers: "#C3A677", boots: None, trim: "#293A43"),
+  ]),
+  "f06": (original_coat: (0.4561767, 0.3643875, 0.2665665), cloth: (coat: 0.3768392, trousers: 0.0000000, boots: 0.0334530, trim: 0.0557017), dyes: [
+    (coat: "#68445B", trousers: None, boots: None, trim: "#B88737"),
+    (coat: "#344764", trousers: None, boots: None, trim: "#AE603E"),
+    (coat: "#B88737", trousers: None, boots: None, trim: "#286767"),
+  ]),
+  "m01": (original_coat: (0.6157425, 0.5394648, 0.4603018), cloth: (coat: 0.5499659, trousers: 0.3304555, boots: 0.0389690, trim: 0.0897949), dyes: [
+    (coat: "#9C4B38", trousers: "#968775", boots: None, trim: "#E5D7BD"),
+    (coat: "#286767", trousers: "#4D5866", boots: None, trim: "#B88737"),
+    (coat: "#495780", trousers: "#C3A677", boots: None, trim: "#AE603E"),
+  ]),
+  "m02": (original_coat: (0.3761270, 0.2381488, 0.1305879), cloth: (coat: 0.2597171, trousers: 0.4540007, boots: 0.0629702, trim: 0.2594169), dyes: [
+    (coat: "#344764", trousers: "#968775", boots: None, trim: "#C19A55"),
+    (coat: "#697044", trousers: "#C3A677", boots: None, trim: "#9C4B38"),
+    (coat: "#803C4D", trousers: "#4D5866", boots: None, trim: "#E5D7BD"),
+  ]),
+  "m03": (original_coat: (0.5348271, 0.4770818, 0.4407021), cloth: (coat: 0.4867319, trousers: 0.5821771, boots: 0.0091652, trim: 0.0229023), dyes: [
+    (coat: "#487977", trousers: "#293A43", boots: None, trim: "#C3A677"),
+    (coat: "#AE603E", trousers: "#968775", boots: None, trim: "#344764"),
+    (coat: "#68445B", trousers: "#534644", boots: None, trim: "#C19A55"),
+  ]),
+  "m04": (original_coat: (0.1931518, 0.2034112, 0.1487901), cloth: (coat: 0.1972865, trousers: 0.6795555, boots: 0.0768428, trim: 0.5111311), dyes: [
+    (coat: "#495780", trousers: "#E5D7BD", boots: None, trim: "#B88737"),
+    (coat: "#9C4B38", trousers: "#968775", boots: None, trim: "#487977"),
+    (coat: "#286767", trousers: "#C3A677", boots: None, trim: "#803C4D"),
+  ]),
+  "m05": (original_coat: (0.1730479, 0.1686055, 0.1716024), cloth: (coat: 0.1697663, trousers: 0.0221683, boots: 0.0256089, trim: 0.0261600), dyes: [
+    (coat: "#B88737", trousers: "#4D5866", boots: None, trim: "#293A43"),
+    (coat: "#68445B", trousers: "#534644", boots: None, trim: "#839075"),
+    (coat: "#AE603E", trousers: "#293A43", boots: None, trim: "#E5D7BD"),
+  ]),
+  "m06": (original_coat: (0.5665589, 0.5315688, 0.4595706), cloth: (coat: 0.5338094, trousers: 0.3884663, boots: 0.0490322, trim: 0.1406464), dyes: [
+    (coat: "#803C4D", trousers: "#968775", boots: None, trim: "#C3A677"),
+    (coat: "#286767", trousers: "#293A43", boots: None, trim: "#C19A55"),
+    (coat: "#344764", trousers: "#C3A677", boots: None, trim: "#9C4B38"),
+  ]),
+  "child01": (original_coat: (0.0682162, 0.1096025, 0.1086286), cloth: (coat: 0.1007334, trousers: 0.0237175, boots: 0.0439078, trim: 0.5627430), dyes: [
+    (coat: "#AE603E", trousers: "#344764", boots: None, trim: "#C19A55"),
+    (coat: "#495780", trousers: "#968775", boots: None, trim: "#E5D7BD"),
+    (coat: "#697044", trousers: "#534644", boots: None, trim: "#B88737"),
+  ]),
+}

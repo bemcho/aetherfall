@@ -187,6 +187,13 @@ the screen edge and middle drag pan; the wheel zooms. Escape opens Pause.
 | Left click on the tree-wall board | Open or close the tree wall. |
 | Drag a tree-wall card | Drop it on a Bench hall on the Table, or on a hall target at the bottom of the panel, to assign it. |
 | Right click on a tree-wall card | Assign it to the one selected Bench. |
+| G, or **Walk** beside the date | Walk on foot on the square by the Weigh House: click clear paving to start, right click to cancel. W, A, S and D walk, Shift held runs, the mouse turns, G leaves. |
+
+Walking is a trial, not a finished feature. It needs a walking file,
+`walk/square.solid`: the game looks beside the `city` folder that it uses, then in
+the [data folder](#the-city-files). The city download of this version does not
+hold it yet. Without it the game says so and stays as it is. Starts with
+`--bot`, `--paused-start`, `--home-replay` or a battle flag have no walk.
 
 Live Home saves to `home/save.ron` in the [data folder](#the-city-files), with the
 player's save slots in `home/save-slots` beside it, or to `--home-save FILE`, at
@@ -367,7 +374,7 @@ from the environment and drop the old `--show-frame-rate` flag before starting.
 | `--new` | Open live Home on a new Month. |
 | `--continue` | Open live Home on the saved Month, as a launch without flags does. |
 | `--rock-city` | Temporary. Open the Rock City preview on a sample Month, without reading or writing the Home save. |
-| `--walk-trial` | A trial, not a finished feature: walk on foot on the square by the Weigh House, in live Home. It needs a walking file, `walk/square.solid`: the game looks beside the `city` folder that it uses, then in the [data folder](#the-city-files). The city download of this version does not hold it yet. Without it the game says so and stays as it is. |
+| `--walk-trial` | Not needed any more: walking on foot is always there in live Home. The flag is accepted and changes nothing. |
 | `--seat west` or `--seat east` | Choose the human seat. Defaults to west. |
 | `--bot` | Let the seat you do not play give its own orders. Cannot be combined with `--replay`. |
 | `--seed N` | Set the match seed. Defaults to 1. |

@@ -1,15 +1,19 @@
+use bevy::ecs::system::ScheduleSystem;
 use bevy::input::ButtonState::{Pressed, Released};
 use bevy::input::mouse::MouseMotion;
 use bevy::tasks::AsyncComputeTaskPool;
+use bevy::ui_widgets::ButtonPlugin;
 use gt_collision::SolidMesh;
-use gt_settings::{Dialog, SettingsOpen};
+use gt_settings::{Binding, Bindings, Dialog, SettingsOpen};
 
 use super::*;
 use crate::{
+    Action,
     home::{
         cover_map::CoverMap,
         driver::{ChosenMonth, HomeGame, HomeSpeed},
         ground::StreetGrid,
+        hud::{ClockButtons, ClockPanel, DateText},
         input::{ShelfTool, test_view},
         live_home_app, live_home_app_with, reach_tick,
         tests::stand_the_clock_at,
@@ -17,6 +21,10 @@ use crate::{
         watch::WatchView,
     },
     tests::{Scratch, key, mouse, tap},
+    time_buttons::TimeButton,
+    widgets::ui_fixtures::{
+        SCREEN, add_ui_layout, load_theme_fonts, open_the_screen, rect_on_screen, resize_view,
+    },
 };
 
 #[test]
@@ -32,7 +40,7 @@ fn the_walk_takes_the_named_place_then_the_citys_then_the_data_folders() {
 }
 
 fn trial(scratch: &Scratch) -> (App, Entity) {
-    let mut app = live_home_app_with(scratch, &["--walk-trial"], |_| {});
+    let mut app = live_home_app(scratch, |_| {});
     stand_the_clock_at(&mut app, 2);
     let window = test_view(&mut app);
     let world = app.world_mut();
@@ -76,15 +84,157 @@ fn feet(app: &App) -> Vec3 {
     app.world().resource::<OnFoot>().walker.feet
 }
 
+fn walk_buttons(app: &mut App) -> usize {
+    let world = app.world_mut();
+    world.query::<&WalkButton>().iter(world).count()
+}
+
 #[test]
-fn without_the_flag_there_is_no_button_and_no_system() {
-    let scratch = Scratch::new("foot-off");
+fn live_home_without_a_flag_has_the_button_and_nothing_of_a_walk() {
+    let scratch = Scratch::new("foot-unasked");
     let mut app = live_home_app(&scratch, |_| {});
     stand_the_clock_at(&mut app, 2);
-    tap(&mut app, KeyCode::KeyG);
+    app.update();
+    assert_eq!(walk_buttons(&mut app), 1);
+    let world = app.world();
+    assert!(!world.contains_resource::<Square>());
+    assert!(!world.contains_resource::<OnFoot>(), "no figure");
+    let trial = world.resource::<Trial>();
+    assert!(trial.loading.is_none() && trial.mark.is_none());
+}
+
+/// Whether the frame's systems can still be put in an order after `system` has joined them.
+fn has_an_order_with<M>(
+    app: &mut App,
+    system: impl IntoScheduleConfigs<ScheduleSystem, M>,
+) -> bool {
+    app.add_systems(Update, system)
+        .world_mut()
+        .schedule_scope(Update, |world, frame| frame.initialize(world).is_ok())
+}
+
+#[test]
+fn the_walk_button_never_runs_before_the_row_that_it_stands_in() {
+    fn row_first() {}
+    fn button_first() {}
+    let scratch = Scratch::new("foot-button-order");
+    let mut app = live_home_app(&scratch, |_| {});
+    assert!(has_an_order_with(
+        &mut app,
+        row_first
+            .after(add_buttons_beside_the_date)
+            .before(add_button)
+    ));
+    assert!(!has_an_order_with(
+        &mut app,
+        button_first
+            .after(add_button)
+            .before(add_buttons_beside_the_date)
+    ));
+}
+
+#[test]
+fn the_walk_button_comes_in_the_same_frame_as_its_row() {
+    #[derive(Resource, Default)]
+    struct RowsWithoutIt(usize);
+    fn count(
+        rows: Query<Entity, With<ClockButtonRow>>,
+        buttons: Query<&ChildOf, With<WalkButton>>,
+        mut missing: ResMut<RowsWithoutIt>,
+    ) {
+        missing.0 += rows
+            .iter()
+            .filter(|&row| buttons.iter().all(|button| button.parent() != row))
+            .count();
+    }
+    let scratch = Scratch::new("foot-button-frame");
+    let mut app = live_home_app(&scratch, |app| {
+        app.init_resource::<RowsWithoutIt>()
+            .add_systems(Last, count);
+    });
+    stand_the_clock_at(&mut app, 2);
     let world = app.world_mut();
-    assert!(!world.contains_resource::<Trial>());
-    assert_eq!(world.query::<&WalkButton>().iter(world).count(), 0);
+    let row = world
+        .query_filtered::<Entity, With<ClockButtonRow>>()
+        .single(world)
+        .unwrap();
+    let panel = world.get::<ChildOf>(row).unwrap().parent();
+    world.despawn(row);
+    // The panel appears again, as it does after a load.
+    world
+        .entity_mut(panel)
+        .remove::<ClockPanel>()
+        .insert(ClockPanel);
+    app.update();
+    assert_eq!(walk_buttons(&mut app), 1);
+    assert_eq!(app.world().resource::<RowsWithoutIt>().0, 0);
+}
+
+#[test]
+fn a_start_that_is_paused_or_has_a_battle_flag_has_no_button_and_no_walk() {
+    for flags in [&["--paused-start"][..], &["--speed", "2"]] {
+        let scratch = Scratch::new("foot-refused-start");
+        let mut app = live_home_app_with(&scratch, flags, |_| {});
+        stand_the_clock_at(&mut app, 2);
+        tap(&mut app, KeyCode::KeyG);
+        assert_eq!(walk_buttons(&mut app), 0, "{flags:?}");
+        assert!(!app.world().contains_resource::<Trial>(), "{flags:?}");
+    }
+}
+
+fn launch(words: &str) -> crate::args::Flags {
+    let args: Vec<String> = words.split_whitespace().map(str::to_owned).collect();
+    crate::args::parse(&args).unwrap()
+}
+
+#[test]
+fn walking_is_offered_in_live_home_as_the_player_plays_it_and_nowhere_else() {
+    for words in [
+        "",
+        "--home",
+        "--continue",
+        "--new",
+        "--home-save s.ron",
+        "--home --data d",
+        "--agent-playtest",
+    ] {
+        assert!(launch(words).offers_walk(), "{words}");
+    }
+    for words in [
+        "--rock-city",
+        "--mock-board 1",
+        "--home-replay r.log",
+        "--bot",
+        "--paused-start",
+        "--skip-menu",
+        "--scenario a.ron",
+        "--replay r.log",
+        "--trace-frames f.csv",
+        "--speed 2",
+        "--home --seat east",
+    ] {
+        assert!(!launch(words).offers_walk(), "{words}");
+    }
+}
+
+#[test]
+fn the_walk_trial_flag_is_accepted_and_changes_nothing() {
+    for words in [
+        "",
+        "--rock-city",
+        "--mock-board 1",
+        "--home-replay r.log",
+        "--bot",
+        "--paused-start",
+        "--skip-menu",
+        "--speed 2",
+        "--trace-frames f.csv",
+    ] {
+        let mut with_it = launch(&format!("--walk-trial {words}"));
+        assert!(with_it.walk_trial);
+        with_it.walk_trial = false;
+        assert_eq!(with_it, launch(words), "{words}");
+    }
 }
 
 #[test]
@@ -118,6 +268,115 @@ fn w_moves_the_figure_and_the_camera_in_the_same_update() {
         feet(&app)
     );
     assert!((view(&mut app).1.translation - camera.translation).distance(delta) < 0.001);
+}
+
+fn speed_m_s(app: &App) -> f32 {
+    app.world()
+        .resource::<OnFoot>()
+        .walker
+        .velocity_m_s
+        .length()
+}
+
+#[test]
+fn either_shift_runs_and_shift_alone_does_not_move() {
+    for shift in [KeyCode::ShiftLeft, KeyCode::ShiftRight] {
+        let scratch = Scratch::new("foot-shift");
+        let (mut app, _) = trial(&scratch);
+        begin(&mut app);
+        let at = feet(&app);
+        key(&mut app, shift, Pressed);
+        updates(&mut app, 10);
+        assert_eq!(feet(&app), at, "{shift:?} alone");
+        key(&mut app, KeyCode::KeyW, Pressed);
+        updates(&mut app, 10);
+        assert!((speed_m_s(&app) - 4.5).abs() < 1e-4, "{shift:?}");
+    }
+}
+
+#[test]
+fn the_eye_keeps_up_with_a_run() {
+    let scratch = Scratch::new("foot-run-eye");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    app.update();
+    let rules = WalkRules::trial();
+    // What a picture of the fixture's twentieth of a second may cover at the run's pace.
+    let farthest = rules.scale.metres(rules.run_m_s) * 0.05 + 0.001;
+    let away = |app: &mut App| {
+        let pivot = feet(app) + Vec3::Y * rules.eye_height();
+        view(app).1.translation.distance(pivot)
+    };
+    let distance = away(&mut app);
+    let (mut last_eye, mut last_feet) = (view(&mut app).1.translation, feet(&app));
+    key(&mut app, KeyCode::ShiftLeft, Pressed);
+    // Starting and running, turning back, stopping.
+    for (pressed, released, pictures) in [
+        (Some(KeyCode::KeyW), None, 20),
+        (Some(KeyCode::KeyS), Some(KeyCode::KeyW), 20),
+        (None, Some(KeyCode::KeyS), 10),
+    ] {
+        if let Some(code) = released {
+            key(&mut app, code, Released);
+        }
+        if let Some(code) = pressed {
+            key(&mut app, code, Pressed);
+        }
+        for _ in 0..pictures {
+            app.update();
+            let (eye, now) = (view(&mut app).1.translation, feet(&app));
+            let way = now - last_feet;
+            assert!(way.length() <= farthest, "{way}");
+            assert!((eye - last_eye).distance(way) < 0.001, "{eye} {way}");
+            assert!((away(&mut app) - distance).abs() < 0.001);
+            (last_eye, last_feet) = (eye, now);
+        }
+    }
+    assert_eq!(speed_m_s(&app), 0.);
+}
+
+#[test]
+fn a_card_in_the_middle_of_a_run_leaves_no_speed() {
+    let scratch = Scratch::new("foot-run-card");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    for code in [KeyCode::ShiftLeft, KeyCode::KeyW] {
+        key(&mut app, code, Pressed);
+    }
+    updates(&mut app, 10);
+    assert!(speed_m_s(&app) > 4.);
+    let at = feet(&app);
+    let card = app
+        .world_mut()
+        .spawn(crate::home::cards::BenchPanelCard {
+            picks: [None, None],
+        })
+        .id();
+    app.update();
+    assert_eq!((feet(&app), speed_m_s(&app)), (at, 0.));
+    for code in [KeyCode::ShiftLeft, KeyCode::KeyW] {
+        key(&mut app, code, Released);
+    }
+    app.update();
+    app.world_mut().despawn(card);
+    updates(&mut app, 10);
+    assert_eq!(feet(&app), at, "no sliding on");
+}
+
+#[test]
+fn a_run_into_the_shut_leaves_stops_there() {
+    let scratch = Scratch::new("foot-run-gate");
+    let (mut app, _) = trial(&scratch);
+    before_the_gate(&mut app);
+    // Turned away from the gate, S leads to it.
+    for code in [KeyCode::ShiftLeft, KeyCode::KeyS] {
+        key(&mut app, code, Pressed);
+    }
+    updates(&mut app, 100);
+    let stopped = feet(&app);
+    // The leaves' front and the body's radius before the gateway.
+    assert!((stopped.z + 6.7).abs() < 0.05, "{stopped}");
+    assert!(speed_m_s(&app) < 0.05);
 }
 
 #[test]
@@ -329,16 +588,6 @@ fn the_walk_shows_only_its_keys_and_the_size_stays() {
 }
 
 #[test]
-fn the_walk_trial_is_only_for_live_home() {
-    use crate::args::parse;
-    assert!(parse(&["--walk-trial".into()]).unwrap().walk_trial);
-    assert!(parse(&["--walk-trial".into(), "--speed".into(), "2".into()]).is_err());
-    for other in ["--rock-city", "--skip-menu", "--bot"] {
-        assert!(parse(&[other.into(), "--walk-trial".into()]).is_err());
-    }
-}
-
-#[test]
 fn f9_frees_the_pointer_before_battle() {
     let scratch = Scratch::new("foot-f9");
     let (mut app, win) = trial(&scratch);
@@ -506,12 +755,39 @@ fn a_square_that_cannot_be_used_says_why_and_takes_the_mark_away() {
         app.update();
     }
     assert!(app.world().resource::<Trial>().mark.is_none());
+    assert!(says(&mut app, &SolidError::WrongCity.to_string()));
+}
+
+fn says(app: &mut App, words: &str) -> bool {
     let world = app.world_mut();
-    let said = world
-        .query_filtered::<&Text, With<HomeNotice>>()
-        .iter(world)
-        .any(|text| text.0 == SolidError::WrongCity.to_string());
-    assert!(said);
+    let mut notices = world.query_filtered::<&Text, With<HomeNotice>>();
+    notices.iter(world).any(|text| text.0 == words)
+}
+
+#[test]
+fn a_press_on_walk_under_a_window_says_what_to_do() {
+    let scratch = Scratch::new("foot-under-a-window");
+    let (mut app, _) = trial(&scratch);
+    app.world_mut().spawn(Dialog::default());
+    app.world_mut().resource_mut::<Trial>().toggle = true;
+    app.update();
+    assert!(app.world().resource::<Trial>().mark.is_none());
+    assert!(says(&mut app, CLOSE_FIRST));
+}
+
+#[test]
+fn an_action_that_a_settings_file_puts_on_the_walks_key_goes_back_to_its_own() {
+    let scratch = Scratch::new("foot-key");
+    let stored = "version = 1\nkeys.follow = KeyG\nkeys.hold = KeyJ\n";
+    std::fs::write(scratch.0.join("settings.txt"), stored).unwrap();
+    let app = live_home_app(&scratch, |_| {});
+    let bindings = app.world().resource::<Bindings<Action>>();
+    for (action, code) in [
+        (Action::Follow, KeyCode::KeyF),
+        (Action::Hold, KeyCode::KeyJ),
+    ] {
+        assert_eq!(bindings.binding(action), Binding::Key(code), "{action:?}");
+    }
 }
 
 #[test]
@@ -820,4 +1096,105 @@ fn without_its_rooms_nobody_walks_through_the_shut_gate() {
     app.insert_resource(rooms::House::ready());
     updates(&mut app, 200);
     assert!(feet(&app).z < -9.2);
+}
+
+struct ClockRow {
+    buttons: ClockButtons,
+    date: Rect,
+    /// Pause/play, 2x and 3x.
+    time_buttons: [Rect; 3],
+}
+
+fn settle(app: &mut App) {
+    for _ in 0..4 {
+        app.update();
+    }
+}
+
+fn clock_row(app: &mut App) -> ClockRow {
+    let world = app.world_mut();
+    let buttons = *world.query::<&ClockButtons>().single(world).unwrap();
+    let date = world
+        .query_filtered::<Entity, With<DateText>>()
+        .single(world)
+        .unwrap();
+    let found: Vec<(Entity, TimeButton)> = world
+        .query::<(Entity, &TimeButton)>()
+        .iter(world)
+        .map(|(entity, &button)| (entity, button))
+        .collect();
+    ClockRow {
+        buttons,
+        date: rect_on_screen(app, date),
+        time_buttons: TimeButton::ALL.map(|kind| {
+            let (entity, _) = found.iter().find(|(_, button)| *button == kind).unwrap();
+            rect_on_screen(app, *entity)
+        }),
+    }
+}
+
+/// Live Home's clock row at `size`, the walk button on it, and the row as it is without that
+/// button.
+fn with_and_without_the_walk_button(size: UVec2) -> (ClockRow, Rect, ClockRow) {
+    let scratch = Scratch::new("foot-clock-row");
+    let mut screen = Entity::PLACEHOLDER;
+    let mut app = live_home_app(&scratch, |app| {
+        add_ui_layout(app);
+        app.add_plugins(ButtonPlugin);
+        screen = open_the_screen(app);
+    });
+    load_theme_fonts(&mut app);
+    resize_view(&mut app, screen, size, 1.);
+    settle(&mut app);
+    let world = app.world_mut();
+    let button = world
+        .query_filtered::<Entity, With<WalkButton>>()
+        .single(world)
+        .unwrap();
+    let with_it = clock_row(&mut app);
+    let walk = rect_on_screen(&app, button);
+    app.world_mut().despawn(button);
+    settle(&mut app);
+    (with_it, walk, clock_row(&mut app))
+}
+
+#[test]
+fn the_walk_button_stands_after_3x_and_moves_neither_the_date_nor_a_time_button() {
+    for size in [SCREEN, UVec2::new(1920, 1080)] {
+        let (with_it, walk, without) = with_and_without_the_walk_button(size);
+        assert_eq!(with_it.buttons, ClockButtons::Full, "{size}");
+        assert_eq!(with_it.date, without.date, "{size}");
+        assert_eq!(with_it.time_buttons, without.time_buttons, "{size}");
+        let triple = with_it.time_buttons[2];
+        assert!(walk.min.x > triple.max.x, "{size}: {walk:?} {triple:?}");
+        assert_eq!((walk.min.y, walk.max.y), (triple.min.y, triple.max.y));
+        assert!(walk.max.x <= size.x as f32, "{size}: {walk:?}");
+    }
+}
+
+/// The walks click these points (`tools/walk_settings_help.sh`, `tools/walk_month_end.sh`).
+#[test]
+fn at_1280_by_720_the_time_buttons_are_where_the_walks_click_them() {
+    let (row, walk, _) = with_and_without_the_walk_button(SCREEN);
+    let middles = row.time_buttons.map(|button| button.center());
+    for (middle, x) in middles.into_iter().zip([768., 816., 868.]) {
+        assert!(middle.distance(Vec2::new(x, 28.)) <= 1., "{middle}");
+    }
+    assert!(
+        walk.center().distance(Vec2::new(916., 28.)) <= 1.,
+        "{walk:?}"
+    );
+}
+
+#[test]
+fn in_a_low_window_the_row_with_the_walk_button_ends_where_it_ended_without_it() {
+    let (with_it, walk, without) = with_and_without_the_walk_button(UVec2::new(720, 400));
+    assert_eq!(with_it.buttons, ClockButtons::Compact);
+    assert!(
+        (walk.max.x - without.time_buttons[2].max.x).abs() <= 1.,
+        "{walk:?}"
+    );
+    let triple = with_it.time_buttons[2];
+    assert_eq!((walk.min.y, walk.max.y), (triple.min.y, triple.max.y));
+    assert!(with_it.date.min.x >= 0. && with_it.date.max.x <= with_it.time_buttons[0].min.x);
 }
