@@ -721,7 +721,10 @@ fn a_walk_to_and_fro_over_a_border_reads_no_cell_twice() {
     let columns: BTreeSet<i32> = ground
         .held
         .keys()
-        .map(|tile| tile.written_place().east)
+        .filter_map(|tile| match tile {
+            Tile::Cell(cell) => Some(cell.east),
+            Tile::Rooms => None,
+        })
         .collect();
     assert_eq!(columns, BTreeSet::from([0, 1, 2]));
 
