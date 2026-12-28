@@ -1,3 +1,4 @@
+use bevy::ecs::system::ScheduleSystem;
 use bevy::input::ButtonState::{Pressed, Released};
 use bevy::input::mouse::MouseMotion;
 use bevy::tasks::AsyncComputeTaskPool;
@@ -12,7 +13,7 @@ use crate::{
         cover_map::CoverMap,
         driver::{ChosenMonth, HomeGame, HomeSpeed},
         ground::StreetGrid,
-        hud::{ClockButtons, DateText},
+        hud::{ClockButtons, ClockPanel, DateText},
         input::{ShelfTool, test_view},
         live_home_app, live_home_app_with, reach_tick,
         tests::stand_the_clock_at,
@@ -100,6 +101,73 @@ fn live_home_without_a_flag_has_the_button_and_nothing_of_a_walk() {
     assert!(!world.contains_resource::<OnFoot>(), "no figure");
     let trial = world.resource::<Trial>();
     assert!(trial.loading.is_none() && trial.mark.is_none());
+}
+
+/// Whether the frame's systems can still be put in an order after `system` has joined them.
+fn has_an_order_with<M>(
+    app: &mut App,
+    system: impl IntoScheduleConfigs<ScheduleSystem, M>,
+) -> bool {
+    app.add_systems(Update, system)
+        .world_mut()
+        .schedule_scope(Update, |world, frame| frame.initialize(world).is_ok())
+}
+
+#[test]
+fn the_walk_button_never_runs_before_the_row_that_it_stands_in() {
+    fn row_first() {}
+    fn button_first() {}
+    let scratch = Scratch::new("foot-button-order");
+    let mut app = live_home_app(&scratch, |_| {});
+    assert!(has_an_order_with(
+        &mut app,
+        row_first
+            .after(add_buttons_beside_the_date)
+            .before(add_button)
+    ));
+    assert!(!has_an_order_with(
+        &mut app,
+        button_first
+            .after(add_button)
+            .before(add_buttons_beside_the_date)
+    ));
+}
+
+#[test]
+fn the_walk_button_comes_in_the_same_frame_as_its_row() {
+    #[derive(Resource, Default)]
+    struct RowsWithoutIt(usize);
+    fn count(
+        rows: Query<Entity, With<ClockButtonRow>>,
+        buttons: Query<&ChildOf, With<WalkButton>>,
+        mut missing: ResMut<RowsWithoutIt>,
+    ) {
+        missing.0 += rows
+            .iter()
+            .filter(|&row| buttons.iter().all(|button| button.parent() != row))
+            .count();
+    }
+    let scratch = Scratch::new("foot-button-frame");
+    let mut app = live_home_app(&scratch, |app| {
+        app.init_resource::<RowsWithoutIt>()
+            .add_systems(Last, count);
+    });
+    stand_the_clock_at(&mut app, 2);
+    let world = app.world_mut();
+    let row = world
+        .query_filtered::<Entity, With<ClockButtonRow>>()
+        .single(world)
+        .unwrap();
+    let panel = world.get::<ChildOf>(row).unwrap().parent();
+    world.despawn(row);
+    // The panel appears again, as it does after a load.
+    world
+        .entity_mut(panel)
+        .remove::<ClockPanel>()
+        .insert(ClockPanel);
+    app.update();
+    assert_eq!(walk_buttons(&mut app), 1);
+    assert_eq!(app.world().resource::<RowsWithoutIt>().0, 0);
 }
 
 #[test]
