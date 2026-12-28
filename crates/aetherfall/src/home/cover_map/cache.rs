@@ -148,11 +148,22 @@ impl Entry {
         for height in &map.heights {
             payload.extend(height.to_le_bytes());
         }
-        fs::create_dir_all(self.path.parent().expect("a file inside the cache folder"))?;
-        // Never truncate the earlier file, including when another launch is reading it.
-        let temp = self
-            .path
-            .with_extension(format!("{}.tmp", std::process::id()));
+        // A killed writer releases the lock. Its unfinished file can be discarded
+        // by the next writer, while concurrent readers still see a complete map.
+        let folder = self.path.parent().expect("a file inside the cache folder");
+        fs::create_dir_all(folder)?;
+        let lock = File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(folder.join("camera.lock"))?;
+        lock.try_lock()?;
+        let temp = folder.join("camera.tmp");
+        if let Err(error) = fs::remove_file(&temp)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            return Err(error);
+        }
         let mut file = File::create_new(&temp)?;
         let write = || {
             file.write_all(&Sha256::digest(&payload))?;
@@ -249,6 +260,30 @@ mod tests {
         scene.parts[0].path = "gardens://replacements/detail/island.glb".into();
         assert_eq!(entry(&scene).path, gardens.path);
         assert_ne!(entry(&scene).key, bare.key);
+    }
+
+    #[test]
+    fn a_second_writer_leaves_a_busy_cache_alone_then_recovers_an_interrupted_write() {
+        let scratch = Scratch::new("camera-cache-lock");
+        let entry = Entry::new(scratch.0.clone(), &landscape(), &TurningParts::shipped()).unwrap();
+        let island = CoverMap::of_island(&[[Vec3::ZERO, Vec3::Z, Vec3::X]]);
+        let map = island.standing().unwrap();
+        let ground = island.ground.as_ref().unwrap();
+        entry.store(map, ground, 1).unwrap();
+        let lock = File::options()
+            .write(true)
+            .open(scratch.0.join("camera.lock"))
+            .unwrap();
+        lock.try_lock().unwrap();
+        let temp = scratch.0.join("camera.tmp");
+        fs::write(&temp, b"partial").unwrap();
+        assert!(entry.store(map, ground, 2).is_err());
+        assert_eq!(fs::read(&temp).unwrap(), b"partial");
+        assert_eq!(entry.load(Instant::now()).unwrap().triangles, 1);
+        drop(lock);
+        entry.store(map, ground, 2).unwrap();
+        assert!(!temp.exists());
+        assert_eq!(entry.load(Instant::now()).unwrap().triangles, 2);
     }
 
     #[test]

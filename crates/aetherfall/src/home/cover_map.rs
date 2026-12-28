@@ -1642,23 +1642,30 @@ mod tests {
         let scratch = crate::tests::Scratch::new("camera-cache");
         let glb = small_glb();
         let files = MemoryAssetReader::default();
-        let source = files.clone();
         let mut app = App::new();
-        app.register_asset_source(
-            "city",
-            AssetSourceBuilder::new(move || Box::new(source.clone())),
-        )
-        .add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()));
+        for name in ["city", "gardens"] {
+            let source = files.clone();
+            app.register_asset_source(
+                name,
+                AssetSourceBuilder::new(move || Box::new(source.clone())),
+            );
+        }
+        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()));
         let server = app.world().resource::<AssetServer>();
         let path = AssetPath::from("city://modules/detail/island.glb");
+        let grove = AssetPath::from("gardens://replacements/detail/grove.glb");
         files.root.insert_asset(path.path(), glb.clone());
+        files.root.insert_asset(grove.path(), glb.clone());
         let mut scenery = Scenery {
-            parts: vec![PartFile {
-                path: path.clone(),
-                placed: Affine3A::IDENTITY,
-                digest: Some(format!("{:x}", Sha256::digest(&glb))),
-            }],
-            crowns: Vec::new(),
+            parts: [path.clone(), grove.clone()]
+                .into_iter()
+                .map(|path| PartFile {
+                    path,
+                    placed: Affine3A::IDENTITY,
+                    digest: Some(format!("{:x}", Sha256::digest(&glb))),
+                })
+                .collect(),
+            crowns: crowns_of("cypress", Vec3::new(1.0, 15.0, 3.0)),
         };
         let read = |scene: &Scenery, turning| {
             block_on(read_map(
@@ -1670,7 +1677,10 @@ mod tests {
         };
         let fresh = read(&scenery, nothing_turns()).unwrap();
         assert!(fresh.ground.is_some());
+        assert_eq!(fresh.triangles, 2);
+        assert_eq!(scenery.crowns.len(), 1);
         files.root.remove_asset(path.path()).unwrap();
+        files.root.remove_asset(grove.path()).unwrap();
         // The first loader already validated the release. A hit needs no second file read.
         let restored = read(&scenery, nothing_turns()).unwrap();
         assert_eq!(fresh.ground, restored.ground);
@@ -1679,6 +1689,10 @@ mod tests {
         assert_eq!(fresh.map.size, restored.map.size);
         assert_eq!(fresh.map.heights, restored.map.heights);
 
+        let saved_crown = scenery.crowns[0];
+        scenery.crowns[0].middle[1] += 1.0;
+        assert!(read(&scenery, nothing_turns()).is_err());
+        scenery.crowns[0] = saved_crown;
         assert!(read(&scenery, TurningParts::about(&[("wheel", Vec3::Z)])).is_err());
         scenery.parts[0].placed.translation.x += 1.0;
         assert!(read(&scenery, nothing_turns()).is_err());
@@ -1687,7 +1701,8 @@ mod tests {
         assert!(read(&scenery, nothing_turns()).is_err());
         // If a file changes after the pin check we can use its geometry now, but
         // may never keep that geometry under the digest of the earlier file.
-        files.root.insert_asset(path.path(), glb);
+        files.root.insert_asset(path.path(), glb.clone());
+        files.root.insert_asset(grove.path(), glb);
         assert!(read(&scenery, nothing_turns()).is_ok());
         files.root.remove_asset(path.path()).unwrap();
         assert!(read(&scenery, nothing_turns()).is_err());
