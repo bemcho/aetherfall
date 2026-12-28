@@ -190,13 +190,13 @@ R14_KTX2_CANAL = MappingProxyType({
 # R15 has R14's water and quays. Its places, maps, floor, table and island are its own.
 R15_KTX2_PINS = MappingProxyType({
     **R14_KTX2_PINS,
-    "threshold/placement.json": "1c845ec97358c8681170ca9df84d11346ce3a35195d829a785069acf26db7c7c",
-    "modules/maps.json": "6809e09208fa8a2d294ccdea49f9a5a6437737f2f3857bbbce918b4c3d672b88",
+    "threshold/placement.json": "98ba97d08562ca00d6f54e13b75a45a40d55b4f3e6d35a55c45ec36902f9d86b",
+    "modules/maps.json": "2ff60f69697bb012be366180f137664d9bb2e6b0c355602cbd8b99598c5c02c9",
     "heights.bin": "1b5e3fdea936c623485240fb6973a595d76c8be1ae92638020a0d7191307c30b",
 })
 R15_KTX2_CANAL = MappingProxyType({
     **R14_KTX2_CANAL,
-    "island": "616bde2b7fd93efd671ce724e183ca2d42093a43bce16e2c4104e19d2b2ee644",
+    "island": "de229a73c3994e886f26e4c52d20a56ce595e4ba9ab7c79fbf8793ee22066ddb",
 })
 TIERS = ("detail", "distance")
 # The only models of a compressed release whose images may be PNG.
@@ -2950,12 +2950,12 @@ R14_KTX2 = R13_FORM._replace(
     map_count=335)
 R15_KTX2 = R15_FORM._replace(
     name="2c4e6706-r15-ktx2", pins=R15_KTX2_PINS,
-    register="ef48e7433f4770d5d9c89ef5233ab4666fde3463efaa9a3ff93aac6765edc96e",
-    register_size=169986, readme=RC_README_PIN,
-    table="88f0190a45ab0d5dd2915f996d4ce3be4c180e900cc153758acafa5a02e47101",
-    distance_bounds="36ab6d045e49dbc393cc6628c746c08ae89da79c6e9c808b997dc5984b65e31d",
+    register="846152c77932200723952d24f967a217e552ca415d90c05481a683bbf60feb2d",
+    register_size=169987, readme=RC_README_PIN,
+    table="92126047f679ac0e66c9449788f7c781b4aa9a48a799c1509ea47d778589b757",
+    distance_bounds="a9658c9a71bbbe41a6fc832f51fdf25b0136c5c4d1dafb8a254e42aedca50e27",
     canal=R15_KTX2_CANAL,
-    sums="88166addbd6669ec9fea935a479533607924eb318249c73aafce30f31f0e78e3",
+    sums="72615416d9ba3ba4ebb2fd679b077789e07a7dd6bd20a0269605496bf8d44816",
     map_count=363)
 # The release the game reads, for the tools that look at the installed city alone.
 INSTALLED = R15_KTX2

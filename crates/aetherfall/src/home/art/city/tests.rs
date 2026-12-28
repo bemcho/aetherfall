@@ -1547,14 +1547,14 @@ fn the_installed_release_is_compressed_r15_in_its_own_folder_with_one_flow_pin()
     assert_eq!(INSTALLED.art.register, "release-2c4e6706/parts.json");
     assert_eq!(
         INSTALLED.art.placement_pin,
-        "1c845ec97358c8681170ca9df84d11346ce3a35195d829a785069acf26db7c7c"
+        "98ba97d08562ca00d6f54e13b75a45a40d55b4f3e6d35a55c45ec36902f9d86b"
     );
     assert_eq!(
         INSTALLED.art.register_pin,
-        "ef48e7433f4770d5d9c89ef5233ab4666fde3463efaa9a3ff93aac6765edc96e"
+        "846152c77932200723952d24f967a217e552ca415d90c05481a683bbf60feb2d"
     );
     assert_eq!(
-        INSTALLED.table_pin, "88f0190a45ab0d5dd2915f996d4ce3be4c180e900cc153758acafa5a02e47101",
+        INSTALLED.table_pin, "92126047f679ac0e66c9449788f7c781b4aa9a48a799c1509ea47d778589b757",
         "R15's own table: ten houses stand on pressed ground"
     );
     assert_eq!(

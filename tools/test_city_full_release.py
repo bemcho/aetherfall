@@ -1990,21 +1990,21 @@ class R6Ktx2Release(SyntheticCity):
         self.assertEqual(r15.name, "2c4e6706-r15-ktx2")
         self.assertEqual({name: r15.pins[name] for name in r15.pins
                           if r15.pins[name] != r14.pins.get(name)}, {
-            release.PLACEMENT: "1c845ec97358c8681170ca9df84d11346ce3a35195d829a785069acf26db7c7c",
-            release.MAPS: "6809e09208fa8a2d294ccdea49f9a5a6437737f2f3857bbbce918b4c3d672b88",
+            release.PLACEMENT: "98ba97d08562ca00d6f54e13b75a45a40d55b4f3e6d35a55c45ec36902f9d86b",
+            release.MAPS: "2ff60f69697bb012be366180f137664d9bb2e6b0c355602cbd8b99598c5c02c9",
             "heights.bin": "1b5e3fdea936c623485240fb6973a595d76c8be1ae92638020a0d7191307c30b",
         })
         self.assertEqual((r15.register, r15.register_size),
-                         ("ef48e7433f4770d5d9c89ef5233ab4666fde3463efaa9a3ff93aac6765edc96e",
-                          169986))
+                         ("846152c77932200723952d24f967a217e552ca415d90c05481a683bbf60feb2d",
+                          169987))
         self.assertEqual(r15.table,
-                         "88f0190a45ab0d5dd2915f996d4ce3be4c180e900cc153758acafa5a02e47101")
+                         "92126047f679ac0e66c9449788f7c781b4aa9a48a799c1509ea47d778589b757")
         self.assertEqual(r15.distance_bounds,
-                         "36ab6d045e49dbc393cc6628c746c08ae89da79c6e9c808b997dc5984b65e31d")
+                         "a9658c9a71bbbe41a6fc832f51fdf25b0136c5c4d1dafb8a254e42aedca50e27")
         self.assertEqual(r15.sums,
-                         "88166addbd6669ec9fea935a479533607924eb318249c73aafce30f31f0e78e3")
+                         "72615416d9ba3ba4ebb2fd679b077789e07a7dd6bd20a0269605496bf8d44816")
         self.assertEqual(dict(r15.canal), {
-            "island": "616bde2b7fd93efd671ce724e183ca2d42093a43bce16e2c4104e19d2b2ee644",
+            "island": "de229a73c3994e886f26e4c52d20a56ce595e4ba9ab7c79fbf8793ee22066ddb",
             "rc-70-quays": r14.canal["rc-70-quays"],
         })
         self.assertEqual((r15.map_count, r15.part_count), (363, 205))
