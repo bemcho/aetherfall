@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""Check a city's walking tiles on paper: where does a body get to from the square?
+
+    python3 -B tools/check_walk_tiles.py CITY TILES
+
+TILES is a folder of bake_walk_tiles.py. The check fails when a file is not the one that cells.json
+names, when the tiles belong to another city, when the body reaches a floor under water that is
+deeper than 10 real cm, or when it does not reach one of PLACES.
+
+The body stands on a floor of at most 45 degrees where there is room for it between a step's height
+and its own. It goes on to the next column of the grid where the floors differ by at most a step.
+The grid is one unit, a third of a real metre: a gap that is only just wide enough may be missed.
+"""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import struct
+import sys
+from typing import NamedTuple
+
+import numpy as np
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
+
+from bake_walk_tiles import BORDER, INDEX, unpacked
+from check_city_full_release import RC_REGISTER, load, read, require
+from walk_water import BODY_HEIGHT, DEEP, UNITS_PER_M, Square, surfaces, water_faces
+
+RADIUS = 0.30 * UNITS_PER_M
+STEP = 0.35 * UNITS_PER_M
+STEEPEST = np.cos(np.radians(45))
+# Surfaces of one column that lie closer together than a hand are one floor.
+HAND = 0.15
+# Water that hangs higher over a floor than this has a floor of its own between them.
+WATER_ABOVE = 12.0
+# The body's room is looked up in small boxes of this size in plan and in height. Every surface is
+# walked over in steps that miss no box.
+PLAN, UP, SAMPLE = 0.5, 0.25, 0.4
+POINTS_AT_ONCE = 2_000_000
+START = (3.0, 36.0, 100.0)
+# Places that a walker must reach: east, up, south.
+PLACES = {
+    "the great stair's top, at the Weigh House door": (0, 57, -3),
+    "the great stair's foot": (0, 1.3, 330),
+    "the west garden": (-50, -0.5, 285),
+    "the east garden": (60, -0.3, 290),
+    "the greenhouse's first plot": (-309, 1.6, -241),
+    "the greenhouse's second plot": (-251, 1.6, -241),
+    "the canal bridge's west end": (165, 3.6, 200),
+    "the canal bridge's middle": (200, 11.3, 196),
+    "the canal bridge's east end": (232, 3, 192),
+    "the canal's bank": (170, 3.8, 230),
+    "the terrace in the south-west": (-152, -3.6, 329),
+    "the north rim": (50, 8.2, -330),
+    "the west edge": (-430, 7.6, 0),
+    "the east edge": (442, 3.8, 0),
+}
+
+
+class Floors(NamedTuple):
+    """Places to stand: the grid's column east and south, and the height."""
+    east: np.ndarray
+    south: np.ndarray
+    up: np.ndarray
+
+    def where(self, chosen):
+        return Floors(*(line[chosen] for line in self))
+
+    def in_order(self):
+        return self.where(np.lexsort((self.up, self.south, self.east)))
+
+
+def one_floor_a_hand(floors):
+    floors = floors.in_order()
+    beside = [np.diff(line, append=np.inf) for line in floors]
+    return floors.where((beside[0] != 0) | (beside[1] != 0) | (beside[2] > HAND))
+
+
+def points_on(faces):
+    longest = np.linalg.norm(faces - np.roll(faces, 1, 1), axis=2).max(1)
+    parts = np.ceil(longest / SAMPLE).astype(int).clip(1)
+    for n in np.unique(parts):
+        i, j = np.meshgrid(np.arange(n + 1), np.arange(n + 1))
+        inside = i + j <= n
+        s, t = i[inside] / n, j[inside] / n
+        group = faces[parts == n]
+        at_once = max(1, POINTS_AT_ONCE // len(s))
+        for start in range(0, len(group), at_once):
+            a, b, c = group[start:start + at_once].transpose(1, 0, 2)
+            yield (a[:, None] + s[None, :, None] * (b - a)[:, None]
+                   + t[None, :, None] * (c - a)[:, None]).reshape(-1, 3)
+
+
+def room_for_a_body(faces, floors, square):
+    """Which floors have it. `faces` reach BORDER beyond the square."""
+    corner = np.array([square.west - BORDER, floors.up.min() - 1, square.north - BORDER])
+    wide, deep = (int((size + 2 * BORDER) / PLAN) for size in (square.wide, square.deep))
+    tall = int((floors.up.max() + BODY_HEIGHT + 1 - corner[1]) / UP) + 2
+    taken = np.zeros((wide, deep, tall), bool)
+    for points in points_on(faces):
+        at = np.floor((points - corner) / (PLAN, UP, PLAN)).astype(int)
+        at = at[((at >= 0) & (at < (wide, tall, deep))).all(1)]
+        taken[at[:, 0], at[:, 2], at[:, 1]] = True
+    below = np.concatenate([np.zeros((wide, deep, 1), np.int32), np.cumsum(taken, 2, dtype=np.int32)], 2)
+    column_east = ((floors.east + 0.5 - corner[0]) / PLAN).astype(int)
+    column_south = ((floors.south + 0.5 - corner[2]) / PLAN).astype(int)
+    knee = np.ceil((floors.up + STEP - corner[1]) / UP).astype(int)
+    head = np.floor((floors.up + BODY_HEIGHT - corner[1]) / UP).astype(int)
+    free = np.ones(len(floors.up), bool)
+    reach = int(np.ceil(RADIUS / PLAN))
+    for east in range(-reach, reach):
+        for south in range(-reach, reach):
+            if np.hypot(east + 0.5, south + 0.5) * PLAN <= RADIUS:
+                i, j = column_east + east, column_south + south
+                free &= below[i, j, head] == below[i, j, knee]
+    return free
+
+
+def standing_places(faces, square):
+    floors = one_floor_a_hand(Floors(*surfaces(faces, square, STEEPEST)))
+    return floors.where(room_for_a_body(faces, floors, square)) if len(floors.up) else floors
+
+
+def reached_from(floors, start):
+    """The floors that are one with the floor nearest to `start`, in order."""
+    floors = floors.in_order()
+    long = int(np.ptp(floors.south)) + 3
+    column = (floors.east - floors.east.min()) * long + floors.south - floors.south.min()
+    pairs = []
+    for east, south in ((1, 0), (0, 1), (1, 1), (1, -1)):
+        wanted = column + east * long + south
+        first, last = (np.searchsorted(column, wanted, side) for side in ("left", "right"))
+        for level in range(int((last - first).max(initial=0))):
+            here = np.flatnonzero(first + level < last)
+            there = first[here] + level
+            near = np.abs(floors.up[here] - floors.up[there]) <= STEP * np.hypot(east, south)
+            pairs.append(np.stack([here[near], there[near]]))
+    here, there = np.concatenate(pairs, 1)
+    graph = coo_matrix((np.ones(len(here), bool), (here, there)), (len(column),) * 2)
+    piece = connected_components(graph, directed=False)[1]
+    away = np.linalg.norm(np.stack(floors, 1) + (0.5, 0.5, 0) - np.array(start)[[0, 2, 1]], axis=1)
+    require(away.min() <= 2 * STEP, "no floor at the start")
+    return floors.where(piece == piece[np.argmin(away)])
+
+
+def under_water(floors, water):
+    """How deep each floor lies under water; `floors` are in order."""
+    depth = np.zeros(len(floors.up))
+    west, north = floors.east.min(), floors.south.min()
+    long = int(np.ptp(floors.south)) + 1
+    square = Square(int(west), int(north), int(np.ptp(floors.east)) + 1, long)
+    column = (floors.east - west) * long + floors.south - north
+    for faces in water:
+        east, south, up = surfaces(faces, square, STEEPEST)
+        wanted = (east - west) * long + south - north
+        first, last = (np.searchsorted(column, wanted, side) for side in ("left", "right"))
+        for level in range(int((last - first).max(initial=0))):
+            wet = np.flatnonzero(first + level < last)
+            at = first[wet] + level
+            over = up[wet] - floors.up[at]
+            np.maximum.at(depth, at, np.where(over < WATER_ABOVE, over, 0))
+    return depth
+
+
+def is_reached(floors, place):
+    east, up, south = place
+    near = np.hypot(floors.east + 0.5 - east, floors.south + 0.5 - south) <= 2
+    return bool((np.abs(floors.up[near] - up) <= STEP).any())
+
+
+def read_tiles(city, folder):
+    """Each cell's triangles and its square, every file checked against cells.json."""
+    index = json.loads(load(folder / INDEX))
+    digest = hashlib.sha256(load(city / RC_REGISTER)).digest()
+    require(index["register_sha256"] == digest.hex(), "the tiles belong to another city")
+    size = index["cell_units"]
+    for cell in index["cells"]:
+        raw = read(folder / cell["file"], cell["sha256"], cell["bytes"])
+        square = Square(cell["east"] * size, cell["south"] * size, size, size)
+        yield unpacked(raw, digest, (cell["east"], cell["south"])).astype(float), square
+
+
+def check(city, folder, start=START, places=PLACES):
+    """What is wrong, line by line, and the floors that the body reaches."""
+    found = [standing_places(faces, square) for faces, square in read_tiles(city, folder)]
+    reached = reached_from(Floors(*map(np.concatenate, zip(*found))), start)
+    depth = under_water(reached, water_faces(city))
+    faults = [f"not reached: {name}" for name, place in places.items() if not is_reached(reached, place)]
+    if (depth > DEEP).any():
+        worst = np.argmax(depth)
+        faults.append(f"{square_metres((depth > DEEP).sum()):.0f} real m2 of reached floor lie under water, "
+                      f"deepest {depth[worst] / UNITS_PER_M * 100:.0f} real cm at "
+                      f"({reached.east[worst]}, {reached.up[worst]:.1f}, {reached.south[worst]})")
+    return faults, reached
+
+
+def square_metres(columns):
+    return columns / UNITS_PER_M ** 2
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("city", type=Path)
+    parser.add_argument("tiles", type=Path)
+    parser.add_argument("--reached", type=Path, help="write the reached floors here, as an .npz")
+    args = parser.parse_args(argv)
+    try:
+        faults, reached = check(args.city, args.tiles)
+        if args.reached:
+            np.savez_compressed(args.reached, **reached._asdict())
+    except (OSError, ValueError, KeyError, TypeError, IndexError, struct.error) as error:
+        print(f"Cannot check the walking tiles: {error}", file=sys.stderr)
+        return 1
+    print(f"{square_metres(len(reached.up)):.0f} real m2 of floor reached, {len(PLACES)} places asked for")
+    for fault in faults:
+        print(f"FAULT {fault}")
+    return int(bool(faults))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

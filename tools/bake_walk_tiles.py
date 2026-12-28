@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Bake what stops a walking body in the whole city, in cells that the game loads around the walker.
+
+    python3 -B tools/bake_walk_tiles.py CITY OUT
+
+OUT is a new folder. It gets one file EAST_SOUTH.solid for each cell with anything solid in it, and
+cells.json with the city's register sum and each file's size and SHA-256. The same city gives the
+same bytes. Coordinates are east, up from the city root, south, 3 to a real metre.
+
+A cell holds every whole triangle that comes within a body's width of it, so that a body near its
+border meets the same walls from either side. Its file is a header (`HEADER`), its corners as three
+16-bit numbers from `low` in steps of `step`, and three corner numbers a triangle: 16-bit where the
+cell has at most 65,536 corners, else 32-bit. All numbers are little-endian. Water deeper than
+10 real cm has the unseen rim of walk_water.py.
+"""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import struct
+import sys
+import tempfile
+
+import numpy as np
+
+from bake_walk_solid import BakeError, Box, Obstacles, part_faces, registered_parts
+from check_city_full_release import require
+from walk_water import UNITS_PER_M, Square, WaterRim, water_faces
+
+MAGIC = b"AFCELL01"
+# magic, register, cell east and south, corners, triangles, low corner, step
+HEADER = struct.Struct("<8s32s2i2I3f3f")
+CELL = 64
+BORDER = 2.0
+TOP = 65535
+COARSEST_STEP = 0.003 * UNITS_PER_M
+INDEX = "cells.json"
+
+
+def cells_near(faces):
+    """Pairs of (triangle, cell east, cell south) that lie within BORDER of each other in plan."""
+    plan = faces[:, :, [0, 2]].astype(float)
+    low = np.floor((plan.min(1) - BORDER) / CELL).astype(int)
+    high = np.floor((plan.max(1) + BORDER) / CELL).astype(int)
+    wide, deep = (high - low + 1).T
+    copies = wide * deep
+    which = np.repeat(np.arange(len(faces)), copies)
+    step = np.arange(len(which)) - np.repeat(np.cumsum(copies) - copies, copies)
+    return which, low[which, 0] + step % wide[which], low[which, 1] + step // wide[which]
+
+
+class Heaps:
+    """The plain triangles of each cell, on the disk: the whole city does not fit into memory."""
+
+    def __init__(self, folder):
+        self.folder = folder
+        self.cells = set()
+
+    def add(self, faces):
+        which, east, south = cells_near(faces)
+        order = np.lexsort((east, south))
+        which, east, south = which[order], east[order], south[order]
+        borders = np.flatnonzero((np.diff(east) != 0) | (np.diff(south) != 0)) + 1
+        for own in np.split(np.arange(len(which)), borders):
+            if len(own):
+                cell = int(east[own[0]]), int(south[own[0]])
+                self.cells.add(cell)
+                with self.path(cell).open("ab") as stream:
+                    faces[which[own]].astype("<f4").tofile(stream)
+
+    def path(self, cell):
+        return self.folder / "{}_{}.f32".format(*cell)
+
+    def faces(self, cell):
+        return np.fromfile(self.path(cell), "<f4").reshape(-1, 3, 3)
+
+
+def packed(faces, digest, cell):
+    """The bytes of a cell's file, or None where no triangle is left."""
+    corners = faces.reshape(-1, 3).astype(float)
+    low = corners.min(0).astype("<f4")
+    step = (np.maximum(corners.max(0) - low, 1e-3) / TOP).astype("<f4")
+    grid = np.clip(np.rint((corners - low) / step), 0, TOP).astype("<u2")
+    shared, index = np.unique(grid, axis=0, return_inverse=True)
+    index = index.reshape(-1, 3)
+    a, b, c = index.T
+    index = np.unique(index[(a != b) & (b != c) & (c != a)], axis=0)
+    if not len(index):
+        return None
+    if step.max() > COARSEST_STEP:
+        raise BakeError(f"cell {cell}: a step of {step.max() / UNITS_PER_M * 1000:.1f} real mm")
+    header = HEADER.pack(MAGIC, digest, *cell, len(shared), len(index), *low, *step)
+    return header + shared.tobytes() + index.astype(index_type(len(shared))).tobytes()
+
+
+def index_type(corners):
+    return "<u2" if corners <= TOP + 1 else "<u4"
+
+
+def unpacked(raw, digest, cell):
+    """The triangles of a cell's file, as the game will see them."""
+    require(len(raw) >= HEADER.size, "short cell file")
+    magic, own_digest, east, south, corners, triangles, *box = HEADER.unpack_from(raw)
+    require(magic == MAGIC and own_digest == digest and (east, south) == cell, "cell of another city or place")
+    kind = np.dtype(index_type(corners))
+    require(len(raw) == HEADER.size + 6 * corners + 3 * kind.itemsize * triangles, "cell file length")
+    grid = np.frombuffer(raw, "<u2", 3 * corners, HEADER.size).reshape(-1, 3)
+    index = np.frombuffer(raw, kind, 3 * triangles, HEADER.size + 6 * corners).reshape(-1, 3)
+    require(index.max(initial=0) < corners, "corner number")
+    low, step = np.array(box[:3], "<f4"), np.array(box[3:], "<f4")
+    return (low + grid.astype("<f4") * step)[index]
+
+
+def heap_up(city, heaps):
+    """All solid triangles of the city into their cells. Gives the register's sum."""
+    digest, parts = registered_parts(city)
+    everywhere = Box(np.full(3, -np.inf), np.full(3, np.inf))
+    obstacles = Obstacles(with_rooms=False)
+    for part in parts:
+        try:
+            for faces in part_faces(city, part, obstacles, everywhere):
+                heaps.add(faces)
+        except (ValueError, KeyError, TypeError, IndexError, struct.error) as error:
+            raise BakeError(f"{part['id']}: {error}") from error
+    if not heaps.cells:
+        raise BakeError("nothing in this city is solid")
+    return digest
+
+
+def rim_of_the_water(city, heaps):
+    rim = WaterRim(water_faces(city))
+    for cell in sorted(heaps.cells):
+        east, south = cell
+        rim.lay_ground(heaps.faces(cell), Square(east * CELL, south * CELL, CELL, CELL))
+    return rim.faces()
+
+
+def bake(city, out):
+    out.mkdir(parents=True)
+    with tempfile.TemporaryDirectory(dir=out, prefix="heaps-") as folder:
+        heaps = Heaps(Path(folder))
+        digest = heap_up(city, heaps)
+        rim = rim_of_the_water(city, heaps)
+        if len(rim):
+            heaps.add(rim)
+        files = []
+        for cell in sorted(heaps.cells):
+            raw = packed(heaps.faces(cell), digest, cell)
+            if raw is None:
+                continue
+            name = "{}_{}.solid".format(*cell)
+            (out / name).write_bytes(raw)
+            files.append(dict(file=name, east=cell[0], south=cell[1], bytes=len(raw),
+                              sha256=hashlib.sha256(raw).hexdigest()))
+    index = dict(format=MAGIC.decode(), register_sha256=digest.hex(), cell_units=CELL,
+                 border_units=BORDER, rim_triangles=len(rim), cells=files)
+    (out / INDEX).write_text(json.dumps(index, indent=1) + "\n")
+    return index
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("city", type=Path)
+    parser.add_argument("out", type=Path)
+    args = parser.parse_args(argv)
+    try:
+        index = bake(args.city, args.out)
+    except (OSError, ValueError, KeyError, TypeError, IndexError, struct.error) as error:
+        print(f"Cannot bake the walking tiles: {error}", file=sys.stderr)
+        return 1
+    total = sum(cell["bytes"] for cell in index["cells"])
+    print(f"{len(index['cells'])} cells, {total / 1e6:.0f} MB, {index['rim_triangles']} triangles of rim")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
