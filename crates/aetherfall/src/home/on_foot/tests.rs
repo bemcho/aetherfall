@@ -572,7 +572,7 @@ fn the_walk_shows_only_its_keys_and_the_size_stays() {
         .iter(world)
         .map(|text| text.0.clone())
         .collect();
-    let keys = keys_while_walking(Binding::Key(KeyCode::KeyC));
+    let keys = keys_while_walking(world.resource());
     assert!(words.contains(&keys));
     assert!(!words.iter().any(|text| text == LIVE_TO_BATTLE));
     assert!(!words.iter().any(|text| text.contains("m tall")));
@@ -673,15 +673,18 @@ fn a_menu_key_put_on_the_crouch_opens_no_menu_while_walking() {
     assert_eq!(menus(&mut app), 1, "outside the walk it is the menu's");
 }
 
+const OWN_KEYS: [(Action, KeyCode); 5] = [
+    (Action::FootCrouch, KeyCode::KeyC),
+    (Action::FootRollAhead, KeyCode::Digit2),
+    (Action::FootRollBack, KeyCode::Digit3),
+    (Action::FootRollLeft, KeyCode::KeyQ),
+    (Action::FootRollRight, KeyCode::KeyE),
+];
+
 #[test]
-fn the_walks_action_is_refused_on_every_key_that_does_something_else() {
-    let scratch = Scratch::new("foot-crouch-refused");
+fn the_walks_actions_are_refused_on_every_key_that_does_something_else() {
+    let scratch = Scratch::new("foot-refused");
     let mut app = live_home_app(&scratch, |_| {});
-    let crouch = |app: &App| {
-        app.world()
-            .resource::<Bindings<Action>>()
-            .binding(Action::FootCrouch)
-    };
     // Written out, so that a key lost from the list fails here.
     use KeyCode::*;
     let keys = [
@@ -689,13 +692,13 @@ fn the_walks_action_is_refused_on_every_key_that_does_something_else() {
         Numpad6, KeyW, KeyA, KeyS, KeyD, ShiftLeft, ShiftRight, AltLeft, KeyG,
     ];
     let right_button = Binding::Mouse(MouseButton::Right);
-    for binding in keys.map(Binding::Key).into_iter().chain([right_button]) {
-        app.world_mut().write_message(Rebind {
-            action: Action::FootCrouch,
-            binding,
-        });
-        app.update();
-        assert_eq!(crouch(&app), Binding::Key(KeyCode::KeyC), "{binding:?}");
+    for (action, own) in OWN_KEYS {
+        for binding in keys.map(Binding::Key).into_iter().chain([right_button]) {
+            app.world_mut().write_message(Rebind { action, binding });
+            app.update();
+            let bound = app.world().resource::<Bindings<Action>>().binding(action);
+            assert_eq!(bound, Binding::Key(own), "{action:?} on {binding:?}");
+        }
     }
 }
 
@@ -803,18 +806,185 @@ fn a_menu_lets_go_of_the_crouch() {
 }
 
 #[test]
-fn an_old_settings_file_keeps_its_c_and_the_crouch_has_one_too() {
-    let scratch = Scratch::new("foot-crouch-file");
-    let stored = "version = 1\nkeys.watch_stair = KeyC\nkeys.hold = KeyJ\n";
+fn an_old_settings_file_keeps_its_keys_and_the_walk_has_them_too() {
+    let scratch = Scratch::new("foot-keys-file");
+    let stored = "version = 1\nkeys.watch_stair = KeyC\nkeys.hold = KeyQ\nkeys.home_slower = KeyE\n\
+                  keys.follow = KeyJ\n";
     std::fs::write(scratch.0.join("settings.txt"), stored).unwrap();
     let app = live_home_app(&scratch, |_| {});
     let bindings = app.world().resource::<Bindings<Action>>();
-    for (action, code) in [
+    let old = [
         (Action::WatchStair, KeyCode::KeyC),
-        (Action::Hold, KeyCode::KeyJ),
-        (Action::FootCrouch, KeyCode::KeyC),
-    ] {
+        (Action::Hold, KeyCode::KeyQ),
+        (Action::HomeDouble, KeyCode::KeyE),
+        (Action::Follow, KeyCode::KeyJ),
+        (Action::Group2, KeyCode::Digit2),
+    ];
+    for (action, code) in old.into_iter().chain(OWN_KEYS) {
         assert_eq!(bindings.binding(action), Binding::Key(code), "{action:?}");
+    }
+}
+
+fn is_rolling(app: &App) -> bool {
+    matches!(posture(app), Posture::Rolling(_))
+}
+
+/// The way of a roll, in real metres, once it is over.
+fn rolled(app: &mut App, code: KeyCode) -> Vec3 {
+    let from = feet(app);
+    tap(app, code);
+    assert!(is_rolling(app), "{code:?}");
+    updates(app, 60);
+    assert_eq!(posture(app), Posture::Standing, "{code:?}");
+    (feet(app) - from) / 3.
+}
+
+#[test]
+fn each_roll_key_rolls_two_metres_its_own_way() {
+    let ways = [
+        (KeyCode::Digit2, Vec3::NEG_Z),
+        (KeyCode::Digit3, Vec3::Z),
+        (KeyCode::KeyQ, Vec3::NEG_X),
+        (KeyCode::KeyE, Vec3::X),
+    ];
+    for (code, way) in ways {
+        let scratch = Scratch::new("foot-roll");
+        let (mut app, _) = trial(&scratch);
+        begin(&mut app);
+        let covered = rolled(&mut app, code);
+        assert!(covered.distance(way * 2.) < 0.02, "{code:?}: {covered}");
+        assert_eq!(speed_m_s(&app), 0., "{code:?}: nobody slides on");
+    }
+}
+
+#[test]
+fn a_held_key_rolls_far_and_only_once() {
+    let scratch = Scratch::new("foot-roll-held");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    let from = feet(&app);
+    key(&mut app, KeyCode::Digit2, Pressed);
+    updates(&mut app, 100);
+    assert_eq!(posture(&app), Posture::Standing);
+    let covered = (feet(&app) - from) / 3.;
+    assert!((covered.z + 6.).abs() < 0.02, "{covered}");
+}
+
+#[test]
+fn the_eye_goes_down_with_a_roll_and_up_again() {
+    let scratch = Scratch::new("foot-roll-eye");
+    let (mut app, _) = trial(&scratch);
+    begin(&mut app);
+    updates(&mut app, 5);
+    let over_the_feet = |app: &mut App| view(app).0.focus[1] - feet(app).y;
+    let standing = over_the_feet(&mut app);
+    key(&mut app, KeyCode::Digit2, Pressed);
+    let mut lowest = standing;
+    for _ in 0..60 {
+        app.update();
+        lowest = lowest.min(over_the_feet(&mut app));
+    }
+    let sunk_m = (standing - lowest) / 3.;
+    assert!(sunk_m > 0.7 && sunk_m < 0.83, "{sunk_m}");
+    assert!((over_the_feet(&mut app) - standing).abs() < 0.01);
+}
+
+#[test]
+fn a_menu_and_lost_focus_hold_a_roll_and_it_ends_after_them() {
+    let scratch = Scratch::new("foot-roll-held-up");
+    let (mut app, win) = trial(&scratch);
+    begin(&mut app);
+    let from = feet(&app);
+    tap(&mut app, KeyCode::Digit2);
+    let focus = |app: &mut App, on| app.world_mut().get_mut::<Window>(win).unwrap().focused = on;
+    focus(&mut app, false);
+    app.update();
+    let at = feet(&app);
+    updates(&mut app, 30);
+    assert!(is_rolling(&app));
+    assert_eq!(feet(&app), at, "it waits");
+    focus(&mut app, true);
+    app.update();
+    let dialog = app.world_mut().spawn(Dialog::default()).id();
+    app.update();
+    let at = feet(&app);
+    tap(&mut app, KeyCode::KeyQ);
+    updates(&mut app, 30);
+    assert_eq!(feet(&app), at, "it waits");
+    app.world_mut().despawn(dialog);
+    updates(&mut app, 60);
+    assert_eq!(posture(&app), Posture::Standing);
+    let covered = (feet(&app) - from) / 3.;
+    assert!((covered - Vec3::NEG_Z * 2.).length() < 0.02, "{covered}");
+}
+
+#[test]
+fn a_roll_into_the_shut_leaves_ends_there() {
+    let scratch = Scratch::new("foot-roll-gate");
+    let (mut app, _) = trial(&scratch);
+    before_the_gate(&mut app);
+    key(&mut app, KeyCode::Digit2, Pressed);
+    let mut pictures = 0;
+    app.update();
+    while is_rolling(&app) {
+        app.update();
+        pictures += 1;
+        assert!(pictures < 100);
+    }
+    let stopped = feet(&app);
+    assert!((stopped.z + 6.7).abs() < 0.05, "{stopped}");
+    let rolled_s = pictures as f32 * picture_s(&app);
+    assert!(
+        rolled_s < 0.7,
+        "not on the spot until the key is let go: {rolled_s}"
+    );
+}
+
+fn picture_s(app: &App) -> f32 {
+    app.world().resource::<Time<Real>>().delta_secs()
+}
+
+#[test]
+fn lost_focus_lets_go_of_a_roll_key() {
+    let scratch = Scratch::new("foot-roll-focus");
+    let (mut app, win) = trial(&scratch);
+    begin(&mut app);
+    let from = feet(&app);
+    key(&mut app, KeyCode::Digit2, Pressed);
+    app.update();
+    app.world_mut().get_mut::<Window>(win).unwrap().focused = false;
+    app.update();
+    app.world_mut().get_mut::<Window>(win).unwrap().focused = true;
+    updates(&mut app, 100);
+    let covered = (feet(&app) - from) / 3.;
+    assert!((covered.z + 2.).abs() < 0.02, "a short roll: {covered}");
+}
+
+#[test]
+fn the_roll_keys_do_nothing_else_while_walking() {
+    let scratch = Scratch::new("foot-roll-keys");
+    let (mut app, _) = trial(&scratch);
+    let codes = [KeyCode::KeyQ, KeyCode::KeyE];
+    for (action, code) in [Action::HomeDouble, Action::HomePause]
+        .into_iter()
+        .zip(codes)
+    {
+        let binding = Binding::Key(code);
+        app.world_mut().write_message(Rebind { action, binding });
+    }
+    app.update();
+    let speed = |app: &App| app.world().resource::<HomeGame>().speed;
+    let before = speed(&app);
+    begin(&mut app);
+    for code in codes {
+        rolled(&mut app, code);
+        assert_eq!(speed(&app), before, "{code:?}");
+    }
+    tap(&mut app, KeyCode::KeyG);
+    for code in codes {
+        tap(&mut app, code);
+        assert_ne!(speed(&app), before, "{code:?} is the city's again");
+        app.world_mut().resource_mut::<HomeGame>().speed = before;
     }
 }
 
@@ -833,20 +1003,24 @@ fn the_corner_names_the_walks_keys_as_they_are_bound_and_then_the_citys_again() 
     let (mut app, _) = trial(&scratch);
     assert_eq!(corner_words(&mut app), LIVE_TO_BATTLE);
     begin(&mut app);
-    assert!(corner_words(&mut app).contains(" C or Left Alt crouch "));
+    assert!(corner_words(&mut app).contains(" C or Left Alt crouch · 2 3 Q E roll "));
     app.world_mut().write_message(Rebind {
         action: Action::FootCrouch,
         binding: Binding::Key(KeyCode::KeyX),
     });
+    app.world_mut().write_message(Rebind {
+        action: Action::FootRollLeft,
+        binding: Binding::Key(KeyCode::KeyR),
+    });
     updates(&mut app, 2);
-    assert!(corner_words(&mut app).contains(" X or Left Alt crouch "));
+    assert!(corner_words(&mut app).contains(" X or Left Alt crouch · 2 3 R E roll "));
     tap(&mut app, KeyCode::KeyG);
     app.update();
     assert_eq!(corner_words(&mut app), LIVE_TO_BATTLE);
 }
 
-/// Room for the names of the jump, the rolls and the crawl.
-const ROOM_FOR_MORE_KEYS_PX: f32 = 250.;
+/// Room for the names of the jump and the crawl.
+const ROOM_FOR_MORE_KEYS_PX: f32 = 150.;
 
 #[test]
 fn the_walks_keys_stand_whole_in_the_corner_and_cover_nothing() {
