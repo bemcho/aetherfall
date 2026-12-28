@@ -1,6 +1,6 @@
 // The clothes of the people of the city, for `data/home/residents.ron`'s figures. Packed by
 // 3d_assets (28/12/2026) with the masks in `assets/models/residents/masks`: the rows of f07 to
-// f11, m07 to m10 and child04 to child06 in pack second-set-dyes, the others in clothes-colours v4.
+// f11, m07 to m09 and child04 to child06 in pack second-set-dyes, the others in clothes-colours v4.
 //
 // `original_coat` is the linear colour of the figure's own coat: what somebody in choice 0 wears
 // from afar. `cloth` is the mean linear luminance of the colour map under each channel of the mask.
@@ -106,11 +106,6 @@
     (coat: "#9C4B38", trousers: "#534644", boots: None, trim: None),
     (coat: "#697044", trousers: "#4D5866", boots: None, trim: None),
     (coat: "#344764", trousers: "#968775", boots: None, trim: None),
-  ]),
-  "m10": (original_coat: (0.0361007, 0.0210614, 0.0368985), cloth: (coat: 0.0254022, trousers: 0.0495461, boots: 0.0326888, trim: 0.0366556), dyes: [
-    (coat: "#344764", trousers: "#534644", boots: None, trim: "#B88737"),
-    (coat: "#697044", trousers: "#293A43", boots: None, trim: "#C19A55"),
-    (coat: "#9C4B38", trousers: "#4D5866", boots: None, trim: "#C3A677"),
   ]),
   "child01": (original_coat: (0.0682162, 0.1096025, 0.1086286), cloth: (coat: 0.1007334, trousers: 0.0237175, boots: 0.0439078, trim: 0.5627430), dyes: [
     (coat: "#AE603E", trousers: "#344764", boots: None, trim: "#C19A55"),

@@ -524,7 +524,7 @@ mod tests {
     }
 
     #[test]
-    fn sixty_people_walk_at_a_real_pace_as_twenty_one_adults_six_children_and_two_dogs() {
+    fn sixty_people_walk_at_a_real_pace_as_twenty_adults_six_children_and_two_dogs() {
         let rules = ResidentRules::as_written();
         assert_eq!(rules.people, 60);
         assert!((rules.pace_m_s - 1.4).abs() < 1e-6);
@@ -543,7 +543,7 @@ mod tests {
         assert_eq!(
             files(Kind::Man),
             [
-                "m01", "m02", "m03", "m04", "m05", "m06", "m07", "m08", "m09", "m10"
+                "m01", "m02", "m03", "m04", "m05", "m06", "m07", "m08", "m09"
             ]
         );
         assert_eq!(
