@@ -5,15 +5,25 @@
 //!   of the city burns all night, so the lamps' share is what the day leaves.
 //! - **The lights.** Glowing panes light nothing by themselves. Five soft lights without shadows
 //!   stand before the ten opal windows, one for each neighbouring pair.
+//! - **The light all round** is in `recorded_light`. While it hangs, the five burn lower.
+//! - **The strengths** are in `data/home/great_hall_light.ron`. A changed copy of that file, in the
+//!   player's data folder, is read when a walk begins.
 //! - **`gt_*`.** None fits: the template has no glass that follows an hour.
 //!
 //! All colours and strengths here are first values, to be judged in the game.
 
-use std::collections::BTreeMap;
+mod recorded_light;
+
+use std::{
+    collections::BTreeMap,
+    fmt, fs, io,
+    path::{Path, PathBuf},
+};
 
 use bevy::{gltf::GltfMaterialName, prelude::*};
 use serde::Deserialize;
 
+use self::recorded_light::Recorded;
 use super::{
     OnFoot, OnFootSystems,
     rooms::{House, HouseModel, belongs_to},
@@ -25,15 +35,15 @@ use crate::home::{HomeScene, art::windows::ShownHour, driver::HomeLook};
 const PICTURE_TO_GAME: f32 = 1.0;
 const UNEXPOSED: f32 = 0.0;
 
-const DAY_LUMENS: f32 = 1_500_000.;
-const NIGHT_LUMENS: f32 = 400_000.;
+const BUILT_IN_STRENGTHS: &str = include_str!("../../../../../data/home/great_hall_light.ron");
+/// Names a changed file of strengths, instead of the one in the player's data folder.
+const STRENGTHS_VARIABLE: &str = "AETHERFALL_HALL_LIGHT";
+const STRENGTHS_IN_DATA: &str = "walk/great_hall_light.ron";
+
 const LIGHT_COLOUR: ByDay = ByDay {
     day: LinearRgba::rgb(1.0, 0.90, 0.72),
     night: LinearRgba::rgb(1.0, 0.34, 0.075),
 };
-/// In city units, as all places here.
-const LIGHT_RANGE: f32 = 60.;
-const LIGHT_RADIUS: f32 = 6.;
 
 /// A colour by day, and in the evening and all night.
 #[derive(Clone, Copy)]
@@ -86,6 +96,168 @@ impl Pane {
     }
 }
 
+/// A strength by day, and in the evening and all night.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct DayNight {
+    day: f32,
+    night: f32,
+}
+
+impl DayNight {
+    /// The strength when `day` of the day's light is left, from 0 to 1.
+    fn at(self, day: f32) -> f32 {
+        self.night.lerp(self.day, day)
+    }
+}
+
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct WindowStrengths {
+    beside_the_record: DayNight,
+    alone: DayNight,
+    range: f32,
+    radius: f32,
+    /// How far a light stands from the wall.
+    inward: f32,
+}
+
+/// How strong each light of the hall is, as `great_hall_light.ron` says.
+#[derive(Resource, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct HallStrengths {
+    recorded: DayNight,
+    hall_takes: f32,
+    windows: WindowStrengths,
+    wall_lamps: f32,
+}
+
+/// Why a file of strengths cannot be used.
+#[derive(Debug)]
+enum StrengthsError {
+    Unreadable(io::Error),
+    Syntax(ron::error::SpannedError),
+    NoStrength { name: &'static str, value: f32 },
+    MoreThanAll(f32),
+}
+
+impl fmt::Display for StrengthsError {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Unreadable(error) => write!(formatter, "{error}"),
+            Self::Syntax(error) => write!(formatter, "{error}"),
+            Self::NoStrength { name, value } => {
+                write!(formatter, "{name} is {value}, not a number of 0 or more")
+            }
+            Self::MoreThanAll(share) => write!(formatter, "hall_takes is {share}, more than 1"),
+        }
+    }
+}
+
+impl std::error::Error for StrengthsError {}
+
+impl HallStrengths {
+    pub(super) fn built_in() -> Self {
+        Self::parse(BUILT_IN_STRENGTHS).unwrap_or_else(|error| {
+            panic!("aetherfall cannot start: great_hall_light.ron: {error}")
+        })
+    }
+
+    /// The share of the light all round that the hall's own surfaces take, from 0 to 1.
+    pub(super) fn hall_takes(&self) -> f32 {
+        self.hall_takes
+    }
+
+    /// The lumens of each lamp on the hall's wall.
+    pub(super) fn wall_lamps(&self) -> f32 {
+        self.wall_lamps
+    }
+
+    fn parse(text: &str) -> Result<Self, StrengthsError> {
+        let strengths: Self = ron::from_str(text).map_err(StrengthsError::Syntax)?;
+        strengths.checked()
+    }
+
+    fn checked(self) -> Result<Self, StrengthsError> {
+        let WindowStrengths {
+            beside_the_record,
+            alone,
+            range,
+            radius,
+            inward,
+        } = self.windows;
+        let numbers = [
+            ("recorded.day", self.recorded.day),
+            ("recorded.night", self.recorded.night),
+            ("hall_takes", self.hall_takes),
+            ("windows.beside_the_record.day", beside_the_record.day),
+            ("windows.beside_the_record.night", beside_the_record.night),
+            ("windows.alone.day", alone.day),
+            ("windows.alone.night", alone.night),
+            ("windows.range", range),
+            ("windows.radius", radius),
+            ("windows.inward", inward),
+            ("wall_lamps", self.wall_lamps),
+        ];
+        let is_a_strength = |value: f32| value.is_finite() && value >= 0.;
+        if let Some(&(name, value)) = numbers.iter().find(|(_, value)| !is_a_strength(*value)) {
+            return Err(StrengthsError::NoStrength { name, value });
+        }
+        if self.hall_takes > 1. {
+            return Err(StrengthsError::MoreThanAll(self.hall_takes));
+        }
+        Ok(self)
+    }
+
+    /// The strengths of the file at `path`, or none where there is no such file.
+    fn read(path: &Path) -> Result<Option<Self>, StrengthsError> {
+        match fs::read_to_string(path) {
+            Ok(text) => Self::parse(&text).map(Some),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(StrengthsError::Unreadable(error)),
+        }
+    }
+}
+
+/// Where a changed file of strengths would be.
+#[derive(Resource)]
+struct ChangedStrengths(Option<PathBuf>);
+
+impl ChangedStrengths {
+    fn of_the_player() -> Self {
+        let named = std::env::var_os(STRENGTHS_VARIABLE).map(PathBuf::from);
+        Self(named.or_else(|| {
+            gt_settings::data_folder(crate::GAME_ID)
+                .ok()
+                .map(|folder| folder.join(STRENGTHS_IN_DATA))
+        }))
+    }
+
+    /// The changed file's strengths where there is a good one, else the built-in ones.
+    fn strengths(&self) -> HallStrengths {
+        let Some(path) = &self.0 else {
+            return HallStrengths::built_in();
+        };
+        match HallStrengths::read(path) {
+            Ok(Some(changed)) => {
+                info!(
+                    "Walk on foot: the great hall's light as {} says",
+                    path.display()
+                );
+                changed
+            }
+            Ok(None) => HallStrengths::built_in(),
+            Err(error) => {
+                warn!(
+                    "Walk on foot: the great hall keeps its built-in light, {}: {error}",
+                    path.display()
+                );
+                HallStrengths::built_in()
+            }
+        }
+    }
+}
+
 /// The hall's panes that have arrived, and the day they are lit for.
 #[derive(Resource, Default)]
 struct Glazing {
@@ -100,8 +272,6 @@ struct HallWindows {
     /// The middle of the floor.
     centre: Vec3,
     wall_radius: f32,
-    /// How far a light stands from the wall.
-    inward: f32,
     /// The windows' middle over the floor.
     window_middle: f32,
     /// The bearings of the windows, two neighbours to a light.
@@ -119,30 +289,41 @@ impl HallWindows {
         self.centre + level + Vec3::Y * self.window_middle
     }
 
-    fn light_places(&self) -> impl Iterator<Item = Vec3> {
-        self.pairs.iter().map(|&(first, second)| {
+    fn light_places(&self, inward: f32) -> impl Iterator<Item = Vec3> {
+        self.pairs.iter().map(move |&(first, second)| {
             let between = f32::midpoint(first, second);
-            self.at_bearing(between, self.wall_radius - self.inward)
+            self.at_bearing(between, self.wall_radius - inward)
         })
     }
 }
 
-/// A light of the hall, at its place from the city's root.
+/// A light before a pair of the hall's windows.
 #[derive(Component)]
-struct HallLight(Vec3);
+struct HallLight;
 
 pub(super) fn add(app: &mut App) {
     app.insert_resource(HallWindows::of_the_house())
+        .insert_resource(HallStrengths::built_in())
+        .insert_resource(ChangedStrengths::of_the_player())
         .init_resource::<Glazing>()
         .add_systems(
             Update,
             (
-                hang.run_if(resource_added::<OnFoot>),
-                light_the_hall.run_if(super::walking),
-                take_down.run_if(resource_removed::<OnFoot>),
-            )
-                .in_set(OnFootSystems::Pose),
+                // A step before the lamps are hung, so that they hang with these numbers.
+                read_the_strengths
+                    .run_if(resource_added::<OnFoot>)
+                    .in_set(OnFootSystems::Step),
+                (
+                    hang.run_if(resource_added::<OnFoot>),
+                    light_the_hall
+                        .after(recorded_light::HangOrDrop)
+                        .run_if(super::walking),
+                    take_down.run_if(resource_removed::<OnFoot>),
+                )
+                    .in_set(OnFootSystems::Pose),
+            ),
         );
+    recorded_light::add(app);
     if app.world().contains_resource::<Assets<StandardMaterial>>() {
         app.add_systems(
             Update,
@@ -198,37 +379,62 @@ fn light_the_glass(
     glazing.lit_for = Some(day);
 }
 
-fn hang(mut commands: Commands, hall: Res<HallWindows>) {
-    for place in hall.light_places() {
+fn read_the_strengths(changed: Res<ChangedStrengths>, mut strengths: ResMut<HallStrengths>) {
+    *strengths = changed.strengths();
+}
+
+fn hang(
+    mut commands: Commands,
+    hall: Res<HallWindows>,
+    strengths: Res<HallStrengths>,
+    look: Res<HomeLook>,
+) {
+    let windows = strengths.windows;
+    let root = Vec3::Y * look.table.root_height_m();
+    for place in hall.light_places(windows.inward) {
         commands.spawn((
             HomeScene,
-            HallLight(place),
+            HallLight,
             PointLight {
                 intensity: 0.,
-                range: LIGHT_RANGE,
-                radius: LIGHT_RADIUS,
+                range: windows.range,
+                radius: windows.radius,
                 shadow_maps_enabled: false,
                 ..default()
             },
+            Transform::from_translation(place + root),
             Visibility::Hidden,
         ));
+    }
+}
+
+/// The one place that chooses between the windows' two strengths: the lower one while the recorded
+/// light hangs, so that the two are never added.
+fn window_lumens(windows: WindowStrengths, recorded: &Query<(), With<Recorded>>) -> DayNight {
+    if recorded.is_empty() {
+        windows.alone
+    } else {
+        windows.beside_the_record
     }
 }
 
 fn light_the_hall(
     house: Res<House>,
     hour: Option<Res<ShownHour>>,
-    look: Res<HomeLook>,
-    mut lights: Query<(&HallLight, &mut PointLight, &mut Transform, &mut Visibility)>,
+    strengths: Res<HallStrengths>,
+    recorded: Query<(), With<Recorded>>,
+    mut lights: Query<(&mut PointLight, &mut Visibility), With<HallLight>>,
 ) {
     let Some(day) = hour.and_then(|hour| hour.daylight_in_rooms()) else {
         return;
     };
-    let root = Vec3::Y * look.table.root_height_m();
-    for (&HallLight(at), mut light, mut place, mut seen) in &mut lights {
-        light.color = LIGHT_COLOUR.at(day).into();
-        light.intensity = NIGHT_LUMENS.lerp(DAY_LUMENS, day);
-        place.translation = at + root;
+    let colour = Color::from(LIGHT_COLOUR.at(day));
+    let lumens = window_lumens(strengths.windows, &recorded).at(day);
+    for (mut light, mut seen) in &mut lights {
+        if light.color != colour || light.intensity != lumens {
+            light.color = colour;
+            light.intensity = lumens;
+        }
         seen.set_if_neq(if house.is_open() {
             Visibility::Inherited
         } else {
@@ -254,7 +460,10 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
     use super::*;
-    use crate::home::{layout::builtin_table, text::HomeText};
+    use crate::{
+        home::{layout::builtin_table, text::HomeText},
+        tests::Scratch,
+    };
 
     const MIDNIGHT: f32 = 0.;
     const NOON: f32 = 120.;
@@ -365,7 +574,8 @@ mod tests {
             .flat_map(|&(first, second)| [first, second])
             .map(|bearing| hall.at_bearing(bearing, hall.wall_radius))
             .collect();
-        let lights: Vec<Vec3> = hall.light_places().collect();
+        let inward = HallStrengths::built_in().windows.inward;
+        let lights: Vec<Vec3> = hall.light_places(inward).collect();
         assert_eq!((lights.len(), windows.len()), (5, 10));
         for (light, pair) in lights.iter().zip(windows.chunks(2)) {
             assert!((*light - hall.centre).xz().length() < hall.wall_radius);
@@ -376,10 +586,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_lights_show_in_an_open_house_only_and_go_with_the_walk() {
+    fn hall_at_midnight() -> App {
         let mut app = App::new();
         app.insert_resource(HallWindows::of_the_house())
+            .insert_resource(HallStrengths::built_in())
             .insert_resource(HomeLook {
                 table: builtin_table(),
                 text: HomeText::builtin().expect("Home's words"),
@@ -387,8 +597,32 @@ mod tests {
             .insert_resource(House::default())
             .insert_resource(ShownHour::at(MIDNIGHT))
             .init_resource::<Glazing>();
+        app.world_mut()
+            .run_system_once(hang)
+            .expect("the lights hang");
+        app
+    }
+
+    fn assert_burning_at(app: &mut App, lumens: f32) {
         let world = app.world_mut();
-        world.run_system_once(hang).expect("the lights hang");
+        world
+            .run_system_once(light_the_hall)
+            .expect("the hall is lit");
+        let mut lights = world.query_filtered::<&PointLight, With<HallLight>>();
+        assert_eq!(lights.iter(world).count(), 5);
+        for light in lights.iter(world) {
+            assert!(
+                (light.intensity - lumens).abs() < 1.,
+                "{} is not {lumens}",
+                light.intensity
+            );
+        }
+    }
+
+    #[test]
+    fn the_lights_show_in_an_open_house_only_and_go_with_the_walk() {
+        let mut app = hall_at_midnight();
+        let world = app.world_mut();
         let mut lights = world.query::<(&PointLight, &Visibility)>();
 
         world.run_system_once(light_the_hall).expect("a shut house");
@@ -405,10 +639,178 @@ mod tests {
         for (light, seen) in lights.iter(world) {
             assert_eq!(*seen, Visibility::Inherited);
             assert_colour(light.color.into(), LIGHT_COLOUR.night);
-            assert!((light.intensity - NIGHT_LUMENS).abs() < 1.);
         }
 
         world.run_system_once(take_down).expect("the walk ends");
         assert_eq!(lights.iter(world).count(), 0);
+    }
+
+    /// Fails if the two pairs of strengths are swapped or added, or if the choice follows anything
+    /// but the recorded light that hangs.
+    #[test]
+    fn the_windows_burn_alone_or_beside_the_record_never_both() {
+        let mut app = hall_at_midnight();
+        let windows = HallStrengths::built_in().windows;
+        assert_burning_at(&mut app, windows.alone.night);
+        let probe = app.world_mut().spawn(Recorded::Day).id();
+        assert_burning_at(&mut app, windows.beside_the_record.night);
+        app.insert_resource(ShownHour::at(NOON));
+        assert_burning_at(&mut app, windows.beside_the_record.day);
+        app.world_mut().despawn(probe);
+        assert_burning_at(&mut app, windows.alone.day);
+    }
+
+    /// Fails if the windows learn of the probes only a frame after they come or go.
+    #[test]
+    fn the_windows_change_over_in_the_frame_the_probes_come_or_go() {
+        #[derive(Resource)]
+        struct Wanted(bool);
+        fn hang_or_drop(
+            mut commands: Commands,
+            wanted: Res<Wanted>,
+            probes: Query<Entity, With<Recorded>>,
+        ) {
+            if wanted.0 {
+                commands.spawn(Recorded::Day);
+            } else {
+                for probe in &probes {
+                    commands.entity(probe).despawn();
+                }
+            }
+        }
+        let mut app = hall_at_midnight();
+        app.insert_resource(Wanted(true)).add_systems(
+            Update,
+            (
+                hang_or_drop.in_set(recorded_light::HangOrDrop),
+                light_the_hall.after(recorded_light::HangOrDrop),
+            ),
+        );
+        let windows = HallStrengths::built_in().windows;
+        for (wanted, lumens) in [
+            (true, windows.beside_the_record.night),
+            (false, windows.alone.night),
+        ] {
+            app.insert_resource(Wanted(wanted));
+            app.update();
+            let world = app.world_mut();
+            let mut lights = world.query_filtered::<&PointLight, With<HallLight>>();
+            assert!(
+                lights
+                    .iter(world)
+                    .all(|light| (light.intensity - lumens).abs() < 1.)
+            );
+        }
+    }
+
+    /// Fails if the five lights lose their range, radius or distance from the wall to the file.
+    #[test]
+    fn the_window_lights_take_their_shape_from_the_file() {
+        let mut app = hall_at_midnight();
+        let hall = HallWindows::of_the_house();
+        let root = app.world().resource::<HomeLook>().table.root_height_m();
+        let world = app.world_mut();
+        let mut lights = world.query_filtered::<(&PointLight, &Transform), With<HallLight>>();
+        for (light, place) in lights.iter(world) {
+            assert_eq!((light.range, light.radius), (60., 6.));
+            let from_centre = (place.translation - Vec3::Y * root - hall.centre).xz();
+            assert!((from_centre.length() - (hall.wall_radius - 14.)).abs() < 1e-3);
+        }
+    }
+
+    /// Fails if a still hour writes the lights again, which would mark them changed.
+    #[test]
+    fn a_still_hour_writes_no_light() {
+        let mut app = hall_at_midnight();
+        app.add_systems(Update, light_the_hall);
+        app.update();
+        app.world_mut().clear_trackers();
+        app.update();
+        let world = app.world_mut();
+        let mut written = world.query_filtered::<(), Changed<PointLight>>();
+        assert_eq!(written.iter(world).count(), 0);
+    }
+
+    /// Fails if a number of the file that is built in changes without this test.
+    #[test]
+    fn the_built_in_strengths_are_the_ones_of_the_file() {
+        let pair = |day, night| DayNight { day, night };
+        assert_eq!(
+            HallStrengths::built_in(),
+            HallStrengths {
+                recorded: pair(1000., 1000.),
+                hall_takes: 1.,
+                windows: WindowStrengths {
+                    beside_the_record: pair(300_000., 80_000.),
+                    alone: pair(13_000_000., 3_700_000.),
+                    range: 60.,
+                    radius: 6.,
+                    inward: 14.,
+                },
+                wall_lamps: 250_000.,
+            }
+        );
+    }
+
+    fn changed_file(scratch: &Scratch, text: &str) -> ChangedStrengths {
+        let path = scratch.0.join("great_hall_light.ron");
+        std::fs::write(&path, text).expect("a changed file");
+        ChangedStrengths(Some(path))
+    }
+
+    /// Fails if a changed file is not taken, or not read anew at the next walk.
+    #[test]
+    fn a_changed_file_wins_and_is_read_anew_at_each_start() {
+        let scratch = Scratch::new("hall-light-changed");
+        let mut app = App::new();
+        app.insert_resource(HallStrengths::built_in());
+        for (number, lamps) in [("1234.0", 1234.), ("5678.0", 5678.)] {
+            let text = BUILT_IN_STRENGTHS.replace("250000.0", number);
+            app.insert_resource(changed_file(&scratch, &text));
+            app.world_mut()
+                .run_system_once(read_the_strengths)
+                .expect("a walk begins");
+            let strengths = app.world().resource::<HallStrengths>();
+            assert_eq!(strengths.wall_lamps(), lamps);
+        }
+    }
+
+    /// Fails if no file, or a bad one, gives anything but the built-in numbers.
+    #[test]
+    fn no_file_a_damaged_one_and_bad_numbers_leave_the_built_in_strengths() {
+        let scratch = Scratch::new("hall-light-bad");
+        let built_in = HallStrengths::built_in();
+        let none = ChangedStrengths(Some(scratch.0.join("none.ron")));
+        assert_eq!(none.strengths(), built_in);
+        assert_eq!(ChangedStrengths(None).strengths(), built_in);
+        let folder = ChangedStrengths(Some(scratch.0.clone()));
+        assert_eq!(folder.strengths(), built_in);
+        let with = |old: &str, new: &str| BUILT_IN_STRENGTHS.replacen(old, new, 1);
+        for bad in [
+            String::new(),
+            "(recorded: (day: 1.0".to_owned(),
+            with("wall_lamps: 250000.0,", ""),
+            with("wall_lamps", "wall_lamp"),
+            with("radius: 6.0,", "radius: 6.0, shadows: 1.0,"),
+            with("night: 80000.0", "night: -1.0"),
+            with("inward: 14.0", "inward: inf"),
+            with("day: 1000.0", "day: NaN"),
+            with("hall_takes: 1.0", "hall_takes: 1.5"),
+        ] {
+            assert_ne!(bad, BUILT_IN_STRENGTHS);
+            assert!(HallStrengths::parse(&bad).is_err(), "{bad}");
+            assert_eq!(changed_file(&scratch, &bad).strengths(), built_in);
+        }
+    }
+
+    /// Fails if the error no longer says which number is wrong.
+    #[test]
+    fn a_refused_number_is_named() {
+        let text = BUILT_IN_STRENGTHS.replace("radius: 6.0", "radius: -6.0");
+        let error = HallStrengths::parse(&text).expect_err("a negative radius");
+        assert_eq!(
+            error.to_string(),
+            "windows.radius is -6, not a number of 0 or more"
+        );
     }
 }

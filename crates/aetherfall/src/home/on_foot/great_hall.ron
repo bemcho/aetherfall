@@ -3,7 +3,6 @@
 (
     centre: (1.6, 57.0, -108.0),
     wall_radius: 39.0,
-    inward: 3.0,
     window_middle: 28.5,
     pairs: [
         (18.0, 54.0),

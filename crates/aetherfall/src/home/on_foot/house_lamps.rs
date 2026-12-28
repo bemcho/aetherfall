@@ -1,5 +1,5 @@
-//! The lamps of the Weigh House, in its lobby and around its great hall. The ones nearest to the
-//! walker give light.
+//! The lamps of the Weigh House, in its lobby and around its great hall. Every one of them gives
+//! light, without a shadow, while the house is open.
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -8,14 +8,14 @@ use bevy::{
 };
 use serde::Deserialize;
 
-use super::{OnFoot, OnFootSystems, rooms::House};
+use super::{OnFoot, OnFootSystems, great_hall::HallStrengths, rooms::House};
 use crate::home::{HomeScene, driver::HomeLook};
 
-const BURNING: usize = 8;
-/// A lamp goes out over this way before a nearer one takes its light.
-const FADE_M: f32 = 4.;
 const COLOUR: Color = Color::srgb(1.0, 0.72, 0.45);
 const RADIUS_M: f32 = 0.6;
+const PENDANT_LUMENS: f32 = 1_200_000.;
+const PENDANT_RANGE_M: f32 = 34.;
+const HALL_LAMP_RANGE_M: f32 = 18.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Lamp {
@@ -24,58 +24,42 @@ struct Lamp {
     range_m: f32,
 }
 
-#[derive(Deserialize)]
+#[derive(Resource, Deserialize)]
 struct Places {
     pendants: Vec<Vec3>,
     /// On the wall of the great hall.
     hall_lamps: Vec<Vec3>,
 }
 
-#[derive(Resource)]
-struct Lamps(Vec<Lamp>);
-
-impl Lamps {
+impl Places {
     fn of_the_house() -> Self {
-        let places: Places =
-            ron::from_str(include_str!("house_lamps.ron")).expect("built-in lamps of the house");
-        let pendants = places.pendants.into_iter().map(|place| Lamp {
-            place,
-            lumens: 1_200_000.,
-            range_m: 34.,
-        });
-        let hall_lamps = places.hall_lamps.into_iter().map(|place| Lamp {
-            place,
-            lumens: 250_000.,
-            range_m: 18.,
-        });
-        Self(pendants.chain(hall_lamps).collect())
+        ron::from_str(include_str!("house_lamps.ron")).expect("built-in lamps of the house")
     }
 
-    /// The lamps nearest to `feet` with their share of light. The first one that finds no light has
-    /// none left, so no light jumps.
-    fn nearest(&self, feet: Vec3) -> impl Iterator<Item = (Lamp, f32)> {
-        let mut lamps: Vec<_> = self
-            .0
-            .iter()
-            .map(|&lamp| (lamp, lamp.place.distance(feet)))
-            .collect();
-        lamps.sort_by(|a, b| a.1.total_cmp(&b.1));
-        let next_m = lamps.get(BURNING).map_or(f32::INFINITY, |next| next.1);
-        lamps
-            .into_iter()
-            .take(BURNING)
-            .map(move |(lamp, way_m)| (lamp, ((next_m - way_m) / FADE_M).min(1.)))
+    fn lamps(&self, hall_lamp_lumens: f32) -> impl Iterator<Item = Lamp> {
+        let pendants = self.pendants.iter().map(|&place| Lamp {
+            place,
+            lumens: PENDANT_LUMENS,
+            range_m: PENDANT_RANGE_M,
+        });
+        let hall_lamps = self.hall_lamps.iter().map(move |&place| Lamp {
+            place,
+            lumens: hall_lamp_lumens,
+            range_m: HALL_LAMP_RANGE_M,
+        });
+        pendants.chain(hall_lamps)
     }
 }
 
 pub(super) fn add(app: &mut App) {
-    app.insert_resource(Lamps::of_the_house()).add_systems(
+    app.insert_resource(Places::of_the_house()).add_systems(
         Update,
         (
             hang.run_if(resource_added::<OnFoot>),
-            light.run_if(super::walking),
+            show_in_an_open_house.run_if(super::walking),
             take_down.run_if(resource_removed::<OnFoot>),
         )
+            .chain()
             .in_set(OnFootSystems::Pose),
     );
 }
@@ -83,41 +67,39 @@ pub(super) fn add(app: &mut App) {
 #[derive(Component)]
 struct HouseLight;
 
-fn hang(mut commands: Commands) {
-    for _ in 0..BURNING {
+fn hang(
+    mut commands: Commands,
+    places: Res<Places>,
+    strengths: Res<HallStrengths>,
+    look: Res<HomeLook>,
+) {
+    let root = Vec3::Y * look.table.root_height_m();
+    for lamp in places.lamps(strengths.wall_lamps()) {
         commands.spawn((
             HomeScene,
             HouseLight,
             PointLight {
                 color: COLOUR,
-                intensity: 0.,
+                intensity: lamp.lumens,
+                range: lamp.range_m,
                 radius: RADIUS_M,
                 shadow_maps_enabled: false,
                 ..default()
             },
+            Transform::from_translation(lamp.place + root),
             Visibility::Hidden,
         ));
     }
 }
 
-fn light(
-    walk: Res<OnFoot>,
-    house: Res<House>,
-    lamps: Res<Lamps>,
-    look: Res<HomeLook>,
-    mut lights: Query<(&mut PointLight, &mut Transform, &mut Visibility), With<HouseLight>>,
-) {
-    let root = Vec3::Y * look.table.root_height_m();
-    let burning = lamps.nearest(walk.walker.feet - root);
-    for ((mut light, mut place, mut seen), (lamp, share)) in lights.iter_mut().zip(burning) {
-        light.intensity = lamp.lumens * share;
-        light.range = lamp.range_m;
-        place.translation = lamp.place + root;
-        seen.set_if_neq(if house.is_open() {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
+fn show_in_an_open_house(house: Res<House>, mut lamps: Query<&mut Visibility, With<HouseLight>>) {
+    let wanted = if house.is_open() {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    for mut seen in &mut lamps {
+        seen.set_if_neq(wanted);
     }
 }
 
@@ -140,41 +122,93 @@ pub(super) fn flat_occlusion(share: u8) -> Image {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
 
+    use super::*;
+    use crate::home::{layout::builtin_table, text::HomeText};
+
+    fn hung_house() -> World {
+        let mut world = World::new();
+        world.insert_resource(Places::of_the_house());
+        world.insert_resource(HallStrengths::built_in());
+        world.insert_resource(HomeLook {
+            table: builtin_table(),
+            text: HomeText::builtin().expect("Home's words"),
+        });
+        world.insert_resource(House::default());
+        world.run_system_once(hang).expect("the lamps hang");
+        world
+    }
+
+    /// Fails if a lamp gets no light of its own, or one lies anywhere but at its lamp.
     #[test]
-    fn a_light_changes_its_lamp_only_when_it_is_out() {
-        let lamps = Lamps::of_the_house();
-        let mut before: Vec<_> = lamps.nearest(Vec3::new(2., 57., -12.)).collect();
-        // From the lobby across the great hall, a tenth of a unit at a time.
-        for step in 1..1300 {
-            let feet = Vec3::new(2., 57., -12. - 0.1 * step as f32);
-            let now: Vec<_> = lamps.nearest(feet).collect();
-            for (lamp, share) in &before {
-                let after = now.iter().find(|(other, _)| other == lamp);
-                let left = after.map_or(0., |(_, share)| *share);
-                assert!((share - left).abs() < 0.06, "{lamp:?} jumps at {feet}");
-            }
-            before = now;
+    fn every_lamp_gives_its_light_at_its_own_place() {
+        let mut world = hung_house();
+        let root = world.resource::<HomeLook>().table.root_height_m();
+        let lamps: Vec<Lamp> = world
+            .resource::<Places>()
+            .lamps(HallStrengths::built_in().wall_lamps())
+            .collect();
+        assert_eq!(lamps.len(), 30);
+        let mut lights = world.query_filtered::<(&PointLight, &Transform), With<HouseLight>>();
+        let lights: Vec<_> = lights.iter(&world).collect();
+        assert_eq!(lights.len(), lamps.len());
+        for lamp in lamps {
+            let at = lamp.place + Vec3::Y * root;
+            let found = lights.iter().any(|(light, place)| {
+                place.translation == at
+                    && light.intensity == lamp.lumens
+                    && light.range == lamp.range_m
+                    && !light.shadow_maps_enabled
+            });
+            assert!(found, "{lamp:?}");
         }
+    }
+
+    /// Fails if the wall's lamps do not take the number of the file, or a pendant does.
+    #[test]
+    fn the_halls_lamps_take_the_walls_lumens() {
+        let places = Places::of_the_house();
+        let lamps: Vec<Lamp> = places.lamps(77.).collect();
+        let of_the_wall = lamps.iter().filter(|lamp| lamp.lumens == 77.);
+        assert_eq!(of_the_wall.count(), places.hall_lamps.len());
+        assert!(
+            lamps[..places.pendants.len()]
+                .iter()
+                .all(|lamp| lamp.lumens == PENDANT_LUMENS)
+        );
+    }
+
+    /// Fails if a lamp is lit while the house is shut, or stays dark in an open one.
+    #[test]
+    fn no_lamp_is_lit_while_the_house_is_shut_and_all_go_with_the_walk() {
+        let mut world = hung_house();
+        let mut seen = world.query_filtered::<&Visibility, With<HouseLight>>();
+        for (house, wanted) in [
+            (House::default(), Visibility::Hidden),
+            (House::seen_from_inside(), Visibility::Inherited),
+            (House::ready(), Visibility::Hidden),
+        ] {
+            world.insert_resource(house);
+            world
+                .run_system_once(show_in_an_open_house)
+                .expect("the house is looked at");
+            assert!(seen.iter(&world).all(|seen| *seen == wanted));
+        }
+        world.run_system_once(take_down).expect("the walk ends");
+        assert_eq!(seen.iter(&world).count(), 0);
     }
 
     #[test]
     fn past_the_lobby_every_lamp_hangs_on_the_great_halls_wall() {
-        let lamps = Lamps::of_the_house();
+        let places = Places::of_the_house();
         let middle = Vec2::new(1.6, -108.);
-        let beyond = lamps.0.iter().filter(|lamp| lamp.place.z < -35.);
-        assert_eq!(beyond.clone().count(), 20);
+        let beyond = places.lamps(1.).filter(|lamp| lamp.place.z < -35.);
+        let mut count = 0;
         for lamp in beyond {
             assert!(lamp.place.xz().distance(middle) < 39., "{lamp:?}");
+            count += 1;
         }
-    }
-
-    #[test]
-    fn somebody_by_the_halls_wall_has_a_burning_lamp_near() {
-        let lamps = Lamps::of_the_house();
-        let feet = Vec3::new(7.2, 57., -141.);
-        let (lamp, share) = lamps.nearest(feet).next().unwrap();
-        assert!(lamp.place.distance(feet) < 12. && share == 1.);
+        assert_eq!(count, 20);
     }
 }
