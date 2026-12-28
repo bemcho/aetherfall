@@ -308,6 +308,13 @@ impl GardenSpecies {
         self.held_at(choice).all(|(_, meshes)| meshes.adopted)
     }
 
+    pub(super) fn surface_progress(&self, choice: GardenChoice) -> (usize, usize) {
+        self.held_at(choice)
+            .fold((0, 0), |(ready, total), (_, meshes)| {
+                (ready + usize::from(meshes.adopted), total + 1)
+            })
+    }
+
     /// Low and High check this every frame to release the Ultra meshes when leaving Ultra.
     pub(super) fn has_close_meshes(&self) -> bool {
         self.close_species().next().is_some()

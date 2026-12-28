@@ -327,8 +327,9 @@ why. The file stores it as `game.real_waterfall`.
 
 The startup bar shows which step is running. It counts files as they pass
 validation, textures as they load and city parts as they arrive. It also shows
-when the game assembles the city, prepares water and shaders, plants the gardens
-and renders the first frame. The bar measures work completed. A slow load can
+when the game assembles the city, prepares water and shaders, validates gardens,
+loads plant materials, plants the gardens and renders the first frame.
+The bar measures work completed. A slow load can
 wait at one step without timing out. A missing or unreadable file still gets
 an error message.
 
@@ -336,7 +337,7 @@ At startup the game checks the graphics memory available to it. It selects a
 texture level before uploading Rock City and sets defaults for choices you
 haven't made. It keeps your saved settings and the installed city files intact.
 
-| Available GPU memory | Longest edge of city textures | Gardens | Clouds | Auto shadows |
+| Available GPU memory | Longest edge of city and garden textures | Gardens | Clouds | Auto shadows |
 |---|---|---|---|---|
 | Below 5 GiB, shared memory or unknown budget | 512 | Low | Off | 1024 |
 | 5 to under 7 GiB | 1024 | High | Ultra | 2048 |

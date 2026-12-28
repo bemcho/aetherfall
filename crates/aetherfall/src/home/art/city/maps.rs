@@ -3,6 +3,32 @@
 
 use bevy::{prelude::*, render::render_resource::TextureDimension};
 
+use super::{GARDENS_SOURCE, StartupGraphics};
+
+/// Garden GLBs load their maps as dependencies, without the city's pre-load pass.
+/// The renderer reads the same Added event after PostUpdate. Edit in place before
+/// extraction, without a second change event or another upload on the next frame.
+pub(super) fn limit_garden_images(
+    graphics: Res<StartupGraphics>,
+    mut events: MessageReader<AssetEvent<Image>>,
+    server: Res<AssetServer>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let Some(edge) = graphics.city_map_edge() else {
+        return;
+    };
+    for event in events.read() {
+        if let AssetEvent::Added { id } = *event
+            && let Some(path) = server.get_path(id)
+            && path.source().as_str() == Some(GARDENS_SOURCE)
+            && let Some(image) = images.get_mut_untracked(id)
+            && let Some(saved) = drop_large_mips(image, edge)
+        {
+            debug!("Garden map: {path} reduced to {edge} or smaller, saved {saved} bytes");
+        }
+    }
+}
+
 pub(super) fn limit_size(handles: &[Handle<Image>], images: &mut Assets<Image>, edge: u32) {
     let mut saved = 0;
     let mut changed = 0;
@@ -58,9 +84,55 @@ fn drop_large_mips(image: &mut Image, edge: u32) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use bevy::render::render_resource::{Extent3d, TextureFormat};
+    use std::time::{Duration, Instant};
+
+    use bevy::{
+        image::{CompressedImageFormats, ImageLoader},
+        render::render_resource::{Extent3d, TextureFormat},
+    };
 
     use super::*;
+
+    #[test]
+    fn only_garden_dependencies_shrink_in_the_frame_they_arrive() {
+        let mut app = App::new();
+        let folder = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/models/table/textures"
+        );
+        super::super::register_folder(&mut app, GARDENS_SOURCE, folder.into());
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin {
+                file_path: folder.into(),
+                ..default()
+            },
+        ))
+        .init_asset::<Image>()
+        .register_asset_loader(ImageLoader::new(CompressedImageFormats::BC))
+        .insert_resource(StartupGraphics::Minimum)
+        .add_systems(
+            PostUpdate,
+            limit_garden_images.after(bevy::asset::AssetEventSystems),
+        );
+        let server = app.world().resource::<AssetServer>();
+        let plant = server.load::<Image>("gardens://metal_base.ktx2");
+        let table = server.load::<Image>("metal_base.ktx2");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            app.update();
+            let images = app.world().resource::<Assets<Image>>();
+            if let Some(image) = images.get(&plant) {
+                assert_eq!(image.width(), 512);
+                if let Some(original) = images.get(&table) {
+                    assert_eq!(original.width(), 2048);
+                    break;
+                }
+            }
+            assert!(Instant::now() < deadline, "the table maps did not load");
+            std::thread::yield_now();
+        }
+    }
 
     fn city_map() -> Image {
         let mut image = Image::default();

@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use super::Loading;
 use crate::{
     AppState,
-    home::{CityWait, LoadingStep},
+    home::{CityWait, GardenLoading, LoadingStep},
     scene::{Cover, HomeCover},
     text,
     ui_theme::{UiFont, UiTheme},
@@ -83,6 +83,7 @@ pub(super) fn spawn(caption: &mut ChildSpawnerCommands, theme: &UiTheme) {
 /// the first Home frame can request another group of assets. Never rewind the bar.
 pub(super) fn update(
     city: CityWait,
+    gardens: GardenLoading,
     state: Res<State<AppState>>,
     covers: Query<&Cover, With<HomeCover>>,
     mut last: Local<Option<(LoadingStep, Option<&'static str>)>>,
@@ -92,13 +93,19 @@ pub(super) fn update(
     let Some(mut step) = city.loading_step() else {
         return;
     };
-    if step == LoadingStep::FirstFrame && *state.get() == AppState::Loading {
-        step = LoadingStep::OpeningHome;
+    let cover = covers.single().ok();
+    if matches!(step, LoadingStep::FirstFrame | LoadingStep::Gardens) {
+        step = if *state.get() == AppState::Loading {
+            LoadingStep::OpeningHome
+        } else if step == LoadingStep::Gardens {
+            gardens.step()
+        } else if cover.is_some_and(|c| !c.checked_a_frame()) {
+            LoadingStep::OpeningHome
+        } else {
+            LoadingStep::FirstFrame
+        };
     }
-    let pending = covers
-        .single()
-        .ok()
-        .and_then(|cover| cover.missing().first().copied());
+    let pending = cover.and_then(|cover| cover.missing().first().copied());
     if *last == Some((step, pending)) {
         return;
     }
@@ -144,7 +151,11 @@ fn describe(step: LoadingStep, pending: Option<&str>) -> (String, String, f32) {
         Shaders(0) => stage("Finishing shaders", 85.),
         Shaders(n) => ("Preparing shaders".into(), format!("{n} pending"), 80.),
         OpeningHome => stage("Opening Home", 87.),
-        Gardens => stage("Planting gardens", 90.),
+        CheckingGardens => stage("Validating gardens", 88.),
+        Gardens => stage("Planting gardens", 92.),
+        PlantSurfaces(done, total) => counted("Loading plant materials", done, total, 89., 92.),
+        GardenShaders(0) => stage("Finishing garden shaders", 94.),
+        GardenShaders(n) => ("Garden shaders".into(), format!("{n} pending"), 93.),
         FirstFrame => match pending {
             Some("pipelines") => stage("Preparing shaders", 96.),
             Some(part) => stage(&format!("Preparing {part}"), 95.),
@@ -171,7 +182,11 @@ mod tests {
             Shaders(17),
             Shaders(0),
             OpeningHome,
+            CheckingGardens,
+            PlantSurfaces(2, 4),
             Gardens,
+            GardenShaders(4),
+            GardenShaders(0),
             FirstFrame,
         ] {
             let (name, _, fraction) = describe(step, None);
@@ -182,6 +197,7 @@ mod tests {
         assert_eq!(describe(Validating(2, 4), None).2, 15.);
         assert_eq!(describe(Textures(3, 5), None).1, "3 / 5");
         assert_eq!(describe(Shaders(12), None).1, "12 pending");
+        assert_eq!(describe(PlantSurfaces(22, 38), None).1, "22 / 38");
         assert_eq!(describe(FirstFrame, Some("sky")).0, "Preparing sky");
     }
 }

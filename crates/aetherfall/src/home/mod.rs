@@ -73,7 +73,8 @@ mod people_shadow;
 mod picture;
 #[cfg(test)]
 pub(crate) use art::city::NewCity;
-pub(crate) use art::city::{CityWait, LoadingStep, ready as city_ready};
+pub(crate) use art::city::{CityWait, LoadingStep, ready as city_ready, stranded_pipelines};
+pub(crate) use art::gardens::GardenLoading;
 pub(crate) use picture::{picture_pending, picture_prepared};
 mod preview;
 mod preview_light;

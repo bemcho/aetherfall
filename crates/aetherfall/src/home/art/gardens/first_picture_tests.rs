@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use bevy::{
     asset::io::{AssetSourceBuilder, AssetSourceId},
+    ecs::system::RunSystemOnce,
     shader::{Shader, ShaderLoader},
 };
 
@@ -254,6 +255,26 @@ fn a_slow_garden_pipeline_finishes_before_the_city_is_shown() {
     wait_a_minute(&mut app);
     assert_nothing_has_swapped(&mut app);
     compiling(&app, 0);
+    frames_until_the_city_shows(&mut app, RETURN_FRAMES);
+    assert_the_gardens_stand(&mut app);
+}
+
+#[test]
+fn garden_progress_and_readiness_ignore_the_same_abandoned_shader() {
+    let scratch = Scratch::new("gardens-stranded");
+    let (mut app, _source) = launch(&scratch, Source::default());
+    load_the_files(&mut app);
+    samples_drawn(&mut app);
+    app.insert_resource(city::StrandedPipelines(1));
+    compiling(&app, 2);
+    let step = app
+        .world_mut()
+        .run_system_once(|loading: GardenLoading| loading.step())
+        .unwrap();
+    assert_eq!(step, LoadingStep::GardenShaders(1));
+    wait_a_minute(&mut app);
+    assert_nothing_has_swapped(&mut app);
+    compiling(&app, 1);
     frames_until_the_city_shows(&mut app, RETURN_FRAMES);
     assert_the_gardens_stand(&mut app);
 }
