@@ -31,6 +31,7 @@ const NORTH: Steering = Steering {
     right: 0.,
     runs: false,
     crouches: false,
+    crawls: false,
     rolls: None,
     roll_keys: [KeyState {
         held: false,
@@ -463,6 +464,75 @@ fn a_crouch_stops_at_somebody_and_stands_up_beside_them() {
     assert!((walker.feet.z + 1.5 - APART_M).abs() < NEARLY);
     walk(&mut walker, &solid, one, NO_KEY, 20, 0.1);
     assert_eq!(walker.posture, Posture::Standing);
+}
+
+const CRAWL_NORTH: Steering = Steering {
+    crawls: true,
+    ..NORTH
+};
+const LIE: Steering = Steering {
+    forward: 0.,
+    ..CRAWL_NORTH
+};
+
+/// Somebody who lies with the head to the north, their middle at the origin.
+fn lying(solid: &SolidMesh) -> Walker {
+    let mut walker = walker_at(0., 0.);
+    walk(&mut walker, solid, |_| vec![], LIE, 20, 0.1);
+    assert!(is_lying(&walker));
+    walker
+}
+
+fn is_lying(walker: &Walker) -> bool {
+    matches!(walker.posture, Posture::Lying(_))
+}
+
+/// Fails if only the middle of a lying body meets people: its head would go through them.
+#[test]
+fn a_crawl_stops_with_its_head_at_somebody() {
+    let solid = stone([open_ground()]);
+    let mut walker = lying(&solid);
+    let one = |_| vec![Somebody::at(0., -3.)];
+    let way = walk(&mut walker, &solid, one, CRAWL_NORTH, 20, 4.);
+    assert!(led_back(&way, Vec2::NEG_Y) < 1e-5);
+    let head = walker.feet.z - WalkRules::in_metres().lying_ahead_m;
+    assert!((head + 3. - APART_M).abs() < 0.005, "{head}");
+    assert!(is_lying(&walker));
+}
+
+/// Fails if the body lies down onto somebody, or never lies down once they have gone.
+#[test]
+fn nobody_lies_down_onto_somebody_who_stands_before_them() {
+    let solid = stone([open_ground()]);
+    let mut walker = walker_at(0., 0.);
+    let one = |_| vec![Somebody::at(0., -1.2)];
+    walk(&mut walker, &solid, one, LIE, 20, 0.2);
+    assert_eq!(walker.posture, Posture::Crouched);
+    walk(&mut walker, &solid, |_| vec![], LIE, 20, 0.1);
+    assert!(is_lying(&walker));
+}
+
+/// Fails if people beside a lying body hold it, or if whoever stands on its legs does. Standing up
+/// is a way out too.
+#[test]
+fn a_lying_body_gets_out_between_people_and_from_under_them() {
+    let solid = stone([open_ground()]);
+    let beside = vec![Somebody::at(-0.7, 0.), Somebody::at(0.7, 0.)];
+    let on_the_legs = vec![Somebody::at(0.1, 0.5)];
+    let west = keys_for(Vec2::NEG_X);
+    for (people, forward, right) in [(beside, 1., 0.), (on_the_legs, west.forward, west.right)] {
+        let mut walker = lying(&solid);
+        let keys = Steering {
+            forward,
+            right,
+            ..CRAWL_NORTH
+        };
+        walk(&mut walker, &solid, |_| people.clone(), keys, 20, 1.);
+        let covered = walker.feet.length();
+        assert!(covered > 0.4, "{covered} m in a second");
+        walk(&mut walker, &solid, |_| people.clone(), NO_KEY, 20, 0.1);
+        assert_eq!(walker.posture, Posture::Standing);
+    }
 }
 
 /// Fails if whoever is on another storey counts, or somebody a step higher or lower does not.
