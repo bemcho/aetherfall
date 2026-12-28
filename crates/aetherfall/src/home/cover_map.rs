@@ -875,30 +875,66 @@ async fn read_map(
 ) -> Result<Read, CoverError> {
     // Timed here: a battle holds the system that takes the map, not this task.
     let started = Instant::now();
-    let mut cache = folder.and_then(|folder| cache::Entry::new(folder, &scenery, &turning));
-    if let Some(read) = cache.as_ref().and_then(|entry| entry.load(started)) {
+    let mut cache = folder.and_then(|folder| cache::Cache::new(folder, &scenery, &turning));
+    if let Some(read) = cache
+        .as_ref()
+        .and_then(|entries| entries.finished.load(started))
+    {
         info!("Home camera map cache: restored heights and ground");
         return Ok(read);
     }
+
+    let before_crowns = cache
+        .as_ref()
+        .and_then(|entries| entries.before_crowns.as_ref());
+    let mut read = if let Some(read) = before_crowns.and_then(|entry| entry.load(started)) {
+        info!("Home camera map cache: restored parts and ground before applying crowns");
+        read
+    } else {
+        let read = read_parts(&server, &scenery.parts, &turning, &mut cache).await?;
+        if let Some(entry) = cache
+            .as_ref()
+            .and_then(|entries| entries.before_crowns.as_ref())
+        {
+            entry.save(&read);
+        }
+        read
+    };
+    read.map = read.map.finish(&scenery.crowns)?;
+    if let Some(entries) = cache {
+        entries.finished.save(&read);
+    }
+    read.seconds = started.elapsed().as_secs_f32();
+    Ok(read)
+}
+
+/// Build the unsmoothed grid. A file that no longer matches its launch digest
+/// disqualifies both entries, even if the remaining models are still valid.
+async fn read_parts(
+    server: &AssetServer,
+    parts: &[PartFile],
+    turning: &TurningParts,
+    cache: &mut Option<cache::Cache>,
+) -> Result<Read, CoverError> {
     let mut faces = Vec::new();
     let mut map = HeightMap::default();
     let mut city_foot_m = f32::MAX;
     let mut triangles = 0;
     let mut island = None;
-    for part in &scenery.parts {
+    for part in parts {
         faces.clear();
-        let bytes = read_file(&server, &part.path).await?;
+        let bytes = read_file(server, &part.path).await?;
         // A file replaced after the release check must never populate the old key.
         if cache.is_some() && !cache::matches_file(part, &bytes) {
-            cache = None;
+            *cache = None;
         }
         let malformed = || CoverError::Malformed {
             file: part.path.to_string(),
         };
-        let glb = add_faces(&bytes, part.placed, &turning, &mut faces).ok_or_else(malformed)?;
+        let glb = add_faces(&bytes, part.placed, turning, &mut faces).ok_or_else(malformed)?;
         if is_island(&part.path) {
             let island_faces =
-                ground::island_faces(&glb, part.placed, &turning).ok_or_else(malformed)?;
+                ground::island_faces(&glb, part.placed, turning).ok_or_else(malformed)?;
             island = Some((island_faces, part.placed.translation.y));
         }
         triangles += faces.len();
@@ -909,19 +945,13 @@ async fn read_map(
         faces.capacity()
     );
     drop(faces);
-    let map = map.finish(&scenery.crowns)?;
     let ground = island
         .and_then(|(island_faces, origin_m)| Ground::of(&island_faces, origin_m, city_foot_m));
-    if let (Some(entry), Some(ground)) = (cache, &ground)
-        && let Err(error) = entry.store(&map, ground, triangles)
-    {
-        debug!("Home camera map cache: could not store the map: {error}");
-    }
     Ok(Read {
         map,
         ground,
         triangles,
-        seconds: started.elapsed().as_secs_f32(),
+        seconds: 0.0,
     })
 }
 
@@ -1733,9 +1763,14 @@ mod tests {
         assert_ne!(fresh.map.first, reference.map.first);
         files.root.remove_asset(path.path()).unwrap();
         files.root.remove_asset(grove.path()).unwrap();
-        // The release was already validated. Neither hit needs another model read.
-        let restored = read(&scenery, nothing_turns()).unwrap();
-        assert_same_grids(&fresh, &restored);
+        // A corrupt intermediate grid cannot spoil a finished hit or supply
+        // a different planting when there are no models to rebuild it from.
+        let parts = scratch.0.join("camera-garden-parts.bin");
+        let saved = std::fs::read(&parts).unwrap();
+        std::fs::write(&parts, b"interrupted").unwrap();
+        assert_same_grids(&fresh, &read(&scenery, nothing_turns()).unwrap());
+        assert!(read(&changed, nothing_turns()).is_err());
+        std::fs::write(&parts, saved).unwrap();
         let replanted = read(&changed, nothing_turns()).expect("reuse the unchanged parts");
         assert_same_grids(&reference, &replanted);
         assert_same_grids(&fresh, &read(&scenery, nothing_turns()).unwrap());
@@ -2514,7 +2549,9 @@ mod tests {
         let (faces, origin) = island.unwrap();
         let ground = Ground::of(&faces, origin, foot).unwrap();
         let scratch = crate::tests::Scratch::new("cover-cache-installed");
-        let entry = cache::Entry::new(scratch.0.clone(), &scene, &turning).unwrap();
+        let entry = cache::Cache::new(scratch.0.clone(), &scene, &turning)
+            .unwrap()
+            .finished;
         entry.store(&streamed, &ground, all.len()).unwrap();
         let cached = entry.load(Instant::now()).unwrap();
         assert_eq!(cached.triangles, all.len());
