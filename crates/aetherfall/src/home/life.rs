@@ -2329,20 +2329,20 @@ pub(in crate::home) fn check_party_schedule(
     required_pauses_m: [&[f32]; 2],
     supported: impl Fn(Point) -> bool,
 ) {
-    let residents = planner_residents();
+    let rules = planner_residents();
     let town = Town {
         pulls: stop_pulls(&streets, &table.walkers.life.trips, 0),
-        benches: residents.benches,
+        benches: rules.benches,
         streets,
         spots: Vec::new(),
-        spacing: Spacing::of(&table.walkers.life, &residents),
+        spacing: Spacing::of(&table.walkers.life, &rules),
         rules: table.walkers.life.clone(),
-        fastest_m_s: residents.fastest_pace_m_s(),
+        fastest_m_s: rules.fastest_pace_m_s(),
     };
     let stops = &town.streets.stops;
     assert_eq!(stops.len(), 2);
     assert!(stops.iter().all(|stop| stop.kind == StopKind::StreetEnd));
-    let (residents, lists) = Census::take(&residents, &town.rules).into_town(&residents);
+    let (residents, lists) = Census::take(&rules, &town.rules).into_town(&rules);
     let list = lists
         .iter()
         .find(|list| !list.dogs.is_empty())
@@ -2360,7 +2360,7 @@ pub(in crate::home) fn check_party_schedule(
     for (from, stop) in stops.iter().enumerate() {
         assert_eq!(town.streets.nodes[stop.node], points[0]);
         // There is no plaza. Zero departure keeps boundary clocks exact.
-        let band = Band::of(&walkers, None, &town.spacing);
+        let band = Band::of(&walkers, None, &town.spacing, &rules);
         let trip = Planner {
             town: &town,
             band: &band,
