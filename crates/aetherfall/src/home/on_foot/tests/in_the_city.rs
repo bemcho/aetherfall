@@ -201,21 +201,23 @@ fn ending_at_the_water(height: f32) -> Vec<Face> {
     [bed, across_the_edge(height - 1., 5.5)].concat()
 }
 
+fn check_a_long_roll_at(name: &str, faces: fn(f32) -> Vec<Face>) {
+    let keys = [KeyCode::KeyW, KeyCode::ShiftLeft];
+    let run = stop_north(&format!("run-{name}"), faces, &keys);
+    let roll = stop_north(&format!("roll-{name}"), faces, &[KeyCode::Digit2]);
+
+    assert!(
+        run.z > NORTH_EDGE - 0.1 && run.z < NORTH_EDGE + 2.,
+        "{name}: {run}"
+    );
+    assert!(roll.distance(run) < 0.1, "{name}: {roll}, the run {run}");
+}
+
 #[test]
 fn a_long_roll_stops_at_a_wall_a_rim_and_the_water_where_a_run_does() {
-    let places: [(&str, fn(f32) -> Vec<Face>); 3] = [
-        ("wall", ending_at_a_wall),
-        ("rim", ending_at_a_rim),
-        ("water", ending_at_the_water),
-    ];
-    for (name, faces) in places {
-        let run = [KeyCode::KeyW, KeyCode::ShiftLeft];
-        let run = stop_north(&format!("run-{name}"), faces, &run);
-        let roll = stop_north(&format!("roll-{name}"), faces, &[KeyCode::Digit2]);
-
-        assert!(run.z > NORTH_EDGE - 0.1 && run.z < 94., "{name}: {run}");
-        assert!(roll.distance(run) < 0.1, "{name}: {roll}, the run {run}");
-    }
+    check_a_long_roll_at("wall", ending_at_a_wall);
+    check_a_long_roll_at("rim", ending_at_a_rim);
+    check_a_long_roll_at("water", ending_at_the_water);
 }
 
 #[test]
