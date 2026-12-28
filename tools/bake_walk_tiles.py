@@ -5,8 +5,8 @@
 
 OUT is a new folder. It gets one file EAST_SOUTH.solid for each cell with anything solid in it, and
 cells.json with the sums of the city's register and flowing water, and each file's triangles, size
-and SHA-256. The same city gives the same bytes. Coordinates are east, up from the city root, south,
-3 to a real metre. In it are the registered parts as they stand once the gardens of GARDENS are planted,
+and SHA-256. The same city and gardens give the same bytes. Coordinates are east, up from the city
+root, south, 3 to a real metre. In it are the registered parts as they stand once the gardens of GARDENS are planted,
 and the trunks of its trees (walk_gardens.py). A greenhouse is not: the player builds it.
 
 A cell holds every whole triangle that comes within a body's width of it, so that a body near its
@@ -214,8 +214,8 @@ def flow_sum(city):
     return hashlib.sha256((city / FLOW).read_bytes()).hexdigest()
 
 
-def bake(city, out, walking=None, planted=None):
-    """`out` appears only when all of it is there. `planted` is the folder of the city's gardens."""
+def bake(city, out, walking=None, gardens_folder=None):
+    """`out` appears only when all of it is there. `gardens_folder` is the folder of the city's gardens."""
     require(not out.exists(), f"{out} exists already")
     house = House(walking) if walking else None
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -223,14 +223,16 @@ def bake(city, out, walking=None, planted=None):
         baked, plain = (Path(folder) / name for name in ("baked", "plain"))
         baked.mkdir()
         plain.mkdir()
-        index = bake_into(city, baked, Heaps(plain), house, planted)
+        index = bake_into(city, baked, Heaps(plain), house, gardens_folder)
         baked.rename(out)
     return index
 
 
-def bake_into(city, out, heaps, house=None, planted=None):
+def bake_into(city, out, heaps, house=None, gardens_folder=None):
     digest, parts = registered_parts(city)
-    gardens = Gardens(planted, digest) if planted else None
+    gardens = Gardens(gardens_folder, digest) if gardens_folder else None
+    if gardens:
+        gardens.check_parts(parts)
     heap_up(city, parts, heaps, house, gardens)
     rim = rim_of_the_water(city, heaps)
     for faces in (rim, gardens.trunks()) if gardens else (rim,):
