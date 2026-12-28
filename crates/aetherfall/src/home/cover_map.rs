@@ -1657,6 +1657,22 @@ mod tests {
         TurningParts::about(&[])
     }
 
+    fn assert_same_grids(expected: &Read, actual: &Read) {
+        assert_eq!(expected.ground, actual.ground);
+        assert_eq!(expected.triangles, actual.triangles);
+        assert_eq!(expected.map.first, actual.map.first);
+        assert_eq!(expected.map.size, actual.map.size);
+        assert_eq!(expected.map.heights.len(), actual.map.heights.len());
+        assert!(
+            expected
+                .map
+                .heights
+                .iter()
+                .zip(&actual.map.heights)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+    }
+
     #[test]
     fn a_checked_scene_can_reopen_both_grids_without_decoding_the_model_again() {
         use bevy::asset::io::{AssetSourceBuilder, memory::MemoryAssetReader};
@@ -1702,20 +1718,28 @@ mod tests {
         assert!(fresh.ground.is_some());
         assert_eq!(fresh.triangles, 2);
         assert_eq!(scenery.crowns.len(), 1);
+        let mut changed = scenery.clone();
+        // Move the tree beyond the old grid and lower it. Reusing the finished
+        // map would retain both its old crown and the slope leading up to it.
+        changed.crowns[0].middle[0] -= 80.0;
+        changed.crowns[0].middle[1] -= 2.0;
+        let reference = block_on(read_map(
+            server.clone(),
+            Arc::new(changed.clone()),
+            nothing_turns(),
+            None,
+        ))
+        .unwrap();
+        assert_ne!(fresh.map.first, reference.map.first);
         files.root.remove_asset(path.path()).unwrap();
         files.root.remove_asset(grove.path()).unwrap();
-        // The first loader already validated the release. A hit needs no second file read.
+        // The release was already validated. Neither hit needs another model read.
         let restored = read(&scenery, nothing_turns()).unwrap();
-        assert_eq!(fresh.ground, restored.ground);
-        assert_eq!(fresh.triangles, restored.triangles);
-        assert_eq!(fresh.map.first, restored.map.first);
-        assert_eq!(fresh.map.size, restored.map.size);
-        assert_eq!(fresh.map.heights, restored.map.heights);
+        assert_same_grids(&fresh, &restored);
+        let replanted = read(&changed, nothing_turns()).expect("reuse the unchanged parts");
+        assert_same_grids(&reference, &replanted);
+        assert_same_grids(&fresh, &read(&scenery, nothing_turns()).unwrap());
 
-        let saved_crown = scenery.crowns[0];
-        scenery.crowns[0].middle[1] += 1.0;
-        assert!(read(&scenery, nothing_turns()).is_err());
-        scenery.crowns[0] = saved_crown;
         assert!(read(&scenery, TurningParts::about(&[("wheel", Vec3::Z)])).is_err());
         scenery.parts[0].placed.translation.x += 1.0;
         assert!(read(&scenery, nothing_turns()).is_err());
