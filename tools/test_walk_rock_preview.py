@@ -43,6 +43,8 @@ FIRST_SHOWN = "Battle shown after 432 ms"
 RETURN_SHOWN = "Battle shown after 0 ms"
 REWARM = "New Rock City shown: 203 parts"
 OVERVIEW_CLOSED = "Home overview closed"
+HELD = "Home speed: paused"
+RUNNING = "Home speed: 1x"
 # The clock's day the walk waits for, and F5's a day later. The printed log sequence lists neither.
 CLOCK_DAY = (
     "Home 420: BenchDay { bench: BenchId(0), project: ProjectId(2) }",
@@ -57,9 +59,10 @@ HOME_RETURN_WAITS = [
     r"waitlog:Home\sready:30",
 ]
 MARKERS = (
-    "Agent playtest quit shortcut: F12", REWARM, "Home ready", *LIGHT_MESSAGES,
-    "Home sky disabled", "Home sky enabled", "Home overview opened", OVERVIEW_CLOSED, *CLOCK_DAY,
-    "Science Bench opened", "Science Bench advanced", *F5_DAY, "Science Bench closed",
+    "Agent playtest quit shortcut: F12", REWARM, "Home ready", HELD, RUNNING, HELD, *LIGHT_MESSAGES,
+    "Home sky disabled", "Home sky enabled", "Home overview opened", OVERVIEW_CLOSED,
+    RUNNING, *CLOCK_DAY, HELD,
+    "Science Bench opened", RUNNING, "Science Bench advanced", *F5_DAY, HELD, "Science Bench closed",
     "Home light dawn", "Home light night",
     "Game ready", FIRST_SHOWN, BOX_SELECTED, REWARM, "Home ready",
     RETURN_SHOWN, "Game ready", REWARM, "Home ready",
@@ -250,7 +253,7 @@ class RockPreviewWalkTests(unittest.TestCase):
         self.assertEqual([
             "-t", "rock-preview", "-c", args[3],
             "-b", "target/playtest/aetherfall", "-S", "1280x720", "-r", "Home ready", "-F", "0", "-i", steps,
-            "--", "--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound", "--rock-city",
+            "--", "--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound", "--still-people", "--rock-city",
         ], args)
 
         def light_step(message):
@@ -265,11 +268,13 @@ class RockPreviewWalkTests(unittest.TestCase):
         def take(shot):
             return burst(shot) if shot in BURST_SHOTS else [f"shot:{shot}"]
 
+        hold = ["key:space:0.1", r"waitlog:(?:^|:\s)Home\sspeed:\spaused$:15"]
+        resume = ["key:space:0.1", r"waitlog:(?:^|:\s)Home\sspeed:\s1x$:15"]
         expected = [
-            r"waitlog:Home\sready:30", "sleep:1", "shot:home-warmup-early",
+            r"waitlog:Home\sready:30", *hold, "sleep:1", "shot:home-warmup-early",
             "sleep:2", "shot:home-warmup-later", "sleep:2", *take("home-start"), "sleep:2", *take("home-start-later"),
-            "key:Escape:0.2", "sleep:1", *take("home-pause"), "sleep:2", *take("home-pause-later"),
-            "key:Escape:0.2", "sleep:1", *take("home-resumed"),
+            *resume, "key:Escape:0.2", "sleep:1", *take("home-pause"), "sleep:2", *take("home-pause-later"),
+            "key:Escape:0.2", *hold, "sleep:1", *take("home-resumed"),
         ]
         for message, shot in zip(LIGHT_MESSAGES, LIGHT_SHOTS, strict=True):
             expected += [*light_step(message), "sleep:1", *take(shot)]
@@ -279,9 +284,13 @@ class RockPreviewWalkTests(unittest.TestCase):
             strict=True,
         ):
             pattern = message.replace(" ", r"\s")
+            if key == "F5":
+                expected += resume
             expected += [f"key:{key}:0.2", rf"waitlog:(?:^|:\s){pattern}$:30"]
             if message == OVERVIEW_CLOSED:
-                expected.append(CLOCK_DAY_WAIT)
+                expected += [*resume, CLOCK_DAY_WAIT, *hold]
+            if key == "F5":
+                expected += hold
             if shot:
                 expected += ["sleep:1", *take(shot)]
         expected += [
@@ -448,13 +457,12 @@ class RockPreviewWalkTests(unittest.TestCase):
                 self.assertNotIn("rock-preview-battle-1.png", evidence)
 
     def test_bench_shots_wait_for_the_clocks_day_after_the_overview_closes(self):
-        closed = MARKERS.index(OVERVIEW_CLOSED)
-        opened = MARKERS.index("Science Bench opened")
-        before, after = MARKERS[:closed + 1], MARKERS[opened:]
+        first = MARKERS.index(CLOCK_DAY[0])
+        before, after = MARKERS[:first], MARKERS[first + 2:]
         cases = {
             "no day": (*before, *after),
             "only Bench 1's line": (*before, CLOCK_DAY[0], *after),
-            "a day before the overview closed": (*before[:-1], *CLOCK_DAY, before[-1], *after),
+            "a day before the overview closed": (*before[:-2], *CLOCK_DAY, *before[-2:], *after),
         }
         for name, markers in cases.items():
             with self.subTest(name=name):

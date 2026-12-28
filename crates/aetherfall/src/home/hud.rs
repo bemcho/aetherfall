@@ -1055,6 +1055,10 @@ pub(super) fn update_hud_state(
     look: Res<HomeLook>,
     mut state: ResMut<HudState>,
 ) {
+    // A held action or a loaded Month can change the ledger without advancing the tick.
+    if state.0.is_some() && !game.is_changed() && !look.is_changed() && !selection.is_changed() {
+        return;
+    }
     let mut model = hud_model(&game.sim, &look.text, &look.table, &selection);
     if lamp_is_out(game.sim.ledger()) {
         show_the_lamp_out(&mut model, &look.text);
@@ -3381,6 +3385,25 @@ mod tests {
             tick: 1,
             action: HomeAction::Dismiss(Prompt::StartCard),
         }]
+    }
+
+    #[test]
+    fn a_paused_hud_reuses_its_model_until_the_selection_changes() {
+        let scratch = Scratch::new("home-hud-still");
+        let mut app = live_home_app(&scratch, |_| {});
+        app.world_mut().resource_mut::<HomeGame>().speed = HomeSpeed::Paused;
+        app.update();
+        let updated = |app: &App| app.world().resource_ref::<HudState>().last_changed();
+        let paused = updated(&app);
+        for _ in 0..5 {
+            app.update();
+            assert_eq!(updated(&app), paused);
+        }
+        app.world_mut()
+            .resource_mut::<HomeSelection>()
+            .set_changed();
+        app.update();
+        assert_ne!(updated(&app), paused);
     }
 
     #[test]

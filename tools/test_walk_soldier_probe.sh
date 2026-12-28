@@ -98,14 +98,15 @@ if [[ ${REAL_SUMMARY:-} == yes ]]; then
     if [[ $option == f ]]; then frames=yes; fi
   done
   shift "$((OPTIND - 1))"
-  [[ $frames == yes && $# == 13 &&
+  [[ $frames == yes && $# == 14 &&
     $1 == --no-frame-rate && $2 == --reduce-motion && $3 == --no-edge-pan &&
     $4 == --short-splash && $5 == --no-sky-flashes && $6 == --no-sound &&
-    $7 == --skip-menu && $8 == --settings && $9 == "$out/settings-run.txt" &&
-    ${10} == --gpu-quality && ${11} == 2 && ${12} == --soldier-probe ]] || exit 99
+    $7 == --still-people && $8 == --skip-menu &&
+    $9 == --settings && ${10} == "$out/settings-run.txt" &&
+    ${11} == --gpu-quality && ${12} == 2 && ${13} == --soldier-probe ]] || exit 99
   IFS=' ' read -r -a variants <<< "${EVIDENCE_CASES:-complete}"
   order=${tag#*-o}
-  python3 -B - "$out" "$AETHERFALL_SOLDIER_PROBE_TRACE" "${13}" "${variants[${order%%-*}]:-complete}" <<'PY' || exit 99
+  python3 -B - "$out" "$AETHERFALL_SOLDIER_PROBE_TRACE" "${14}" "${variants[${order%%-*}]:-complete}" <<'PY' || exit 99
 import os
 from pathlib import Path
 import sys

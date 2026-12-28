@@ -137,7 +137,7 @@ class ShellCloseWalkTests(unittest.TestCase):
             "-t", "shell-close", "-c", str(self.tree), "-b", "target/playtest/aetherfall",
             "-S", "1280x720", "-r", "Game ready", "-f", "-i", steps, "--",
             "--no-frame-rate", "--reduce-motion", "--no-edge-pan",
-            "--short-splash", "--no-sky-flashes", "--no-sound",
+            "--short-splash", "--no-sky-flashes", "--no-sound", "--still-people",
             "--skip-menu", "--seat", "west", "--seed", "1", "--speed", "1",
             "--scenario", str(SCENARIO), "--soldiers", "full", "--record", str(self.out / "close.log"),
         ], args)

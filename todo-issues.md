@@ -969,18 +969,19 @@ meets none of these cases.
 - **Suggested fix:** Judge the `move-15x` video of `tools/walk_render_scale.sh`. Only if the
   crawl matters, draw the shown picture with a filter of its own.
 
-## Render scale: what the walk and the tests do not prove
+## Render scale transitions and moving edges need closer checks
 
-- **What and how it shows:** `tools/walk_render_scale.sh` picks no building at 1.5x, cannot see a
-  single wrong frame when the scale changes, and prints the colour difference of 1x and 2x
-  without judging it. Its moves run in live Home and are compared by eye only, since
-  drags do not land alike in every run. No move runs in Rock City, so edge crawl and GPU time
-  above 1x with its SMAA look are not seen. No test asserts that an unknown value or the texture
-  limit warns once, or that nothing is marked changed at 1x.
-- **Where:** `tools/walk_render_scale.sh`, the tests in `crates/aetherfall/src/present.rs`.
+- **What and how it shows:** A wrong frame when the scale changes can pass between screenshots.
+  The walk prints the colour difference between 1x and 2x without judging it. Its moves run
+  only in live Home and are compared by eye since drags land differently on each run.
+  A recording can start during the handoff from the loading cover to the city. In the 1.5x
+  and 2x recordings of job `2cc5d463f77244e683485e85154fb0f0` on 27/12/2026, the camera
+  audit saw the cover in the first frame and a partial transition in the second.
+- **Where:** `tools/walk_render_scale.sh`, the move videos and Settings pictures.
 - **Found:** 22/12/2026, `gfx-05-render-scale`, review 1.
-- **Suggested fix:** Judge the walk's stills and videos by eye at each run. Add the two tests
-  with the next change to `present.rs`.
+- **Suggested fix:** Check the settled footage separately from the loading transition.
+  Capture the scale change frame by frame and compare a repeatable camera move in both
+  live Home and Rock City.
 
 ## The Render scale row is missing in battle-only launches
 
@@ -1130,17 +1131,6 @@ meets none of these cases.
 - **Suggested fix:** Run `check` and `test`, then run the walk. Judge `owner-*` first, and have
   the owner switch to TAA in Settings on their own screen. `graphics-tab` of the render scale walk
   shows the row.
-
-## The render scale walk's header says its runs draw with TAA
-
-- **What and how it shows:** The header says live Home and Rock City smooth edges with TAA unless
-  SMAA is chosen, and that no run chooses. SMAA is the default since `task/taa-todays-light`, so
-  every run now draws with SMAA and the walk pictures TAA at no render scale. `walk_taa.sh` still
-  runs TAA at 1x and 1.5x.
-- **Where:** the header of `tools/walk_render_scale.sh`.
-- **Found:** 22/12/2026, task `taa-todays-light` (the file was closed to it).
-- **Suggested fix:** Say that the runs store no choice and so draw with the default. Store
-  `game.gfx_aa` if a run must show TAA.
 
 ## Home's cover says "city border" also when it waits for the stone
 

@@ -125,6 +125,10 @@ fn give_the_leaves_their_edge(
     shadows: Res<LeafShadows>,
     mut materials: ResMut<Assets<GardenMaterial>>,
 ) {
+    // A material can arrive after the setting, including a twin for a shadow fade.
+    if !shadows.is_changed() && !materials.is_changed() {
+        return;
+    }
     let softness = shadows.softness();
     let to_change: Vec<_> = materials
         .iter()
@@ -229,6 +233,34 @@ mod tests {
         let materials = app.world().resource::<Assets<GardenMaterial>>();
         let material = materials.get(plant).expect("the plant's material");
         material.extension.wind.leaf_shadow_softness
+    }
+
+    #[test]
+    fn a_late_material_gets_the_stored_edge_without_a_setting_change() {
+        let scratch = Scratch::new("leaf-shadows-late");
+        let mut app = live_home(
+            &scratch,
+            "game.gardens = off\ngame.gfx_leaf_shadows = soft\n",
+        );
+        for _ in 0..3 {
+            app.update();
+        }
+        let last_write = |app: &App| {
+            app.world()
+                .resource_ref::<Assets<GardenMaterial>>()
+                .last_changed()
+        };
+        let idle = last_write(&app);
+        app.update();
+        assert_eq!(last_write(&app), idle);
+        let wind = WindUniform::new(1.0, BREEZE);
+        let plant = app
+            .world_mut()
+            .resource_mut::<Assets<GardenMaterial>>()
+            .add(garden_material(default(), wind, Handle::default()));
+        assert_eq!(edge_of(&app, &plant), 0.0);
+        app.update();
+        assert_eq!(edge_of(&app, &plant), 1.0);
     }
 
     #[test]

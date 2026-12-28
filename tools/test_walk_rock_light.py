@@ -25,8 +25,8 @@ tree = Path.cwd()
 args = sys.argv[1:]
 tag = args[1]
 assert tag.startswith("rock-light.")
-assert args[-8:] == ["--", "--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound", "--rock-city"], args
-assert args[:-9] == [
+assert args[-9:] == ["--", "--no-frame-rate", "--reduce-motion", "--no-edge-pan", "--short-splash", "--no-sky-flashes", "--no-sound", "--still-people", "--rock-city"], args
+assert args[:-10] == [
     "-t", tag, "-c", str(tree), "-b", "target/playtest/aetherfall",
     "-S", "1920x1080", "-r", "Home ready", "-i",
 ], args
@@ -42,7 +42,7 @@ assert sorted((out / "data").rglob("*")) == [stored.parent, stored]
 assert stored.read_text() == "game.clouds = off\ngame.tooltips = off\n"
 start = (out / ".capture-start").stat().st_mtime_ns
 mode = os.environ["STUB_MODE"]
-steps = iter(args[-9].split())
+steps = iter(args[-10].split())
 lines = []
 
 

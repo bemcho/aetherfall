@@ -31,7 +31,9 @@ use bevy::{
             VisibilitySystems,
         },
     },
-    light::{CascadeShadowConfig, Cascades, SimulationLightSystems, cascade::Cascade},
+    light::{
+        CascadeShadowConfig, Cascades, NotShadowCaster, SimulationLightSystems, cascade::Cascade,
+    },
     math::{Affine3A, Vec3A},
     prelude::*,
 };
@@ -148,7 +150,7 @@ type Plants<'w, 's> = Query<
         Option<&'static ShadowedBy>,
         Option<&'static TracedShadow>,
     ),
-    With<GardenDecoration>,
+    (With<GardenDecoration>, Without<NotShadowCaster>),
 >;
 
 fn choose_the_casters(
@@ -165,6 +167,12 @@ fn choose_the_casters(
     plants: Plants,
     mut stand_ins: Query<&mut ViewVisibility, With<StandIn>>,
 ) {
+    // Bevy already excludes NotShadowCaster. From above the gardens there are usually
+    // no plant casters at all, so leave the city's lists alone.
+    if plants.is_empty() {
+        return;
+    }
+    let has_stand_ins = !stand_ins.is_empty();
     let record = record
         .index()
         .zip(look.map(|look| look.table.root_height_m()))
@@ -184,63 +192,72 @@ fn choose_the_casters(
                 continue;
             };
             for (map, (list, cascade)) in lists.iter_mut().zip(maps).enumerate() {
-                if let Some(record) = record {
-                    leave_out_plants(&mut list.entities, &plants, |stands, bounds, traced| {
-                        record.tells_all_of(stands, bounds, traced, to_sun)
-                    });
+                if list.entities.is_empty() {
+                    continue;
                 }
-                if !far_maps.as_ref().is_some_and(|far| far.keeps(map)) {
-                    let read = ReadPart::of_map(map, cascade, config, camera, lens);
-                    leave_out_plants(&mut list.entities, &plants, |stands, bounds, traced| {
-                        !read.can_be_shaded(stands, bounds, traced, to_sun)
-                    });
-                }
-                if map >= FIRST_COARSE_MAP {
-                    put_in_the_stand_ins(&mut list.entities, &plants, &mut stand_ins);
-                }
+                let kept = far_maps.as_ref().is_some_and(|far| far.keeps(map));
+                let read = (!kept && to_sun.y > LOWEST_SUN)
+                    .then(|| ReadPart::of_map(map, cascade, config, camera, lens));
+                let substitute = has_stand_ins && map >= FIRST_COARSE_MAP;
+                select_casters(
+                    &mut list.entities,
+                    &plants,
+                    substitute.then_some(&mut stand_ins),
+                    record,
+                    read.as_ref(),
+                    to_sun,
+                );
             }
         }
     }
 }
 
-/// Leaves out the plants that a map has no use for. What is no plant stays.
-fn leave_out_plants(
+/// Look up each caster once. Only a plant that survives both tests can show its stand-in.
+fn select_casters(
     casters: &mut Vec<Entity>,
     plants: &Plants,
-    is_of_no_use: impl Fn(&GlobalTransform, &Aabb, Option<&TracedShadow>) -> bool,
+    mut stand_ins: Option<&mut Query<&mut ViewVisibility, With<StandIn>>>,
+    record: Option<&RecordOverTheCity>,
+    read: Option<&ReadPart>,
+    to_sun: Vec3A,
 ) {
-    casters.retain(|&caster| {
-        !plants
-            .get(caster)
-            .is_ok_and(|(stands, bounds, _, traced)| is_of_no_use(stands, bounds, traced))
-    });
-}
-
-fn put_in_the_stand_ins(
-    casters: &mut [Entity],
-    plants: &Plants,
-    stand_ins: &mut Query<&mut ViewVisibility, With<StandIn>>,
-) {
-    for caster in &mut *casters {
-        if let Ok((_, _, Some(&ShadowedBy(stand_in)), _)) = plants.get(*caster)
+    if record.is_none() && read.is_none() && stand_ins.is_none() {
+        return;
+    }
+    let mut replaced = false;
+    casters.retain_mut(|caster| {
+        let Ok((stands, bounds, shadow, traced)) = plants.get(*caster) else {
+            return true;
+        };
+        if record.is_some() || read.is_some() {
+            let way = ShadowWay::of(stands, bounds, traced, to_sun);
+            if record.is_some_and(|record| record.tells_all_of(stands, bounds, &way))
+                || read.is_some_and(|read| !read.can_be_shaded(&way))
+            {
+                return false;
+            }
+        }
+        if let Some(&ShadowedBy(stand_in)) = shadow
+            && let Some(stand_ins) = &mut stand_ins
             && let Ok(mut drawn) = stand_ins.get_mut(stand_in)
         {
             // Without this Bevy does not hand it to the renderer.
             drawn.set_visible();
             *caster = stand_in;
+            replaced = true;
         }
+        true
+    });
+    // Bevy sorted the list. Retaining a subset preserves its order, replacing IDs may not.
+    if replaced {
+        casters.sort_unstable();
     }
-    // As Bevy leaves them: the renderer compares each list with the last one in order.
-    casters.sort_unstable();
 }
 
 /// The part of the view that is read from one map, in the camera's own space.
 struct ReadPart {
     camera_from_world: Affine3A,
-    near_m: f32,
-    far_m: f32,
-    half_width: f32,
-    half_height: f32,
+    planes: [(Vec3A, f32); 6],
     look_aside_m: f32,
 }
 
@@ -258,47 +275,28 @@ impl ReadPart {
             (1.0 - config.overlap_proportion) * config.bounds[ends]
         });
         let half_height = (0.5 * lens.fov).tan();
+        let half_width = half_height * lens.aspect_ratio;
+        let side = |x: f32, y: f32, half: f32| (Vec3A::new(x, y, half).normalize(), 0.0);
         Self {
             camera_from_world: camera.affine().inverse(),
-            near_m,
-            far_m: config.bounds[map],
-            half_width: half_height * lens.aspect_ratio,
-            half_height,
+            planes: [
+                (Vec3A::Z, -near_m),
+                (Vec3A::NEG_Z, config.bounds[map]),
+                side(1.0, 0.0, half_width),
+                side(-1.0, 0.0, half_width),
+                side(0.0, 1.0, half_height),
+                side(0.0, -1.0, half_height),
+            ],
             look_aside_m: LOOK_ASIDE_M + LOOK_ASIDE_TEXELS * cascade.texel_size,
         }
     }
 
-    /// Whether the shadow of a plant with these bounds can fall into the part.
-    fn can_be_shaded(
-        &self,
-        stands: &GlobalTransform,
-        bounds: &Aabb,
-        traced: Option<&TracedShadow>,
-        to_sun: Vec3A,
-    ) -> bool {
-        if to_sun.y <= LOWEST_SUN {
-            return true;
-        }
-        let way = ShadowWay::of(stands, bounds, traced, to_sun);
-        self.is_touched(way.from, way.to, way.radius_m + self.look_aside_m)
-    }
-
     /// Whether a ball that moves from one place to the other can touch the part. In doubt yes: it
     /// is no only where the ball stays on the far side of one of the part's planes.
-    fn is_touched(&self, from: Vec3A, to: Vec3A, radius_m: f32) -> bool {
-        let ends = [from, to].map(|end| self.camera_from_world.transform_point3a(end));
-        // Each way out of the part, and how far out the plane lies.
-        let side = |x: f32, y: f32, half: f32| (Vec3A::new(x, y, half).normalize(), 0.0);
-        [
-            (Vec3A::Z, -self.near_m),
-            (Vec3A::NEG_Z, self.far_m),
-            side(1.0, 0.0, self.half_width),
-            side(-1.0, 0.0, self.half_width),
-            side(0.0, 1.0, self.half_height),
-            side(0.0, -1.0, self.half_height),
-        ]
-        .into_iter()
-        .all(|(outward, plane_m)| {
+    fn can_be_shaded(&self, way: &ShadowWay) -> bool {
+        let ends = [way.from, way.to].map(|end| self.camera_from_world.transform_point3a(end));
+        let radius_m = way.radius_m + self.look_aside_m;
+        self.planes.iter().all(|&(outward, plane_m)| {
             ends.iter()
                 .any(|end| end.dot(outward) - plane_m <= radius_m)
         })
@@ -355,14 +353,7 @@ struct RecordOverTheCity<'a> {
 
 impl RecordOverTheCity<'_> {
     /// Whether the record alone lights all that a plant with these bounds can shade, itself too.
-    fn tells_all_of(
-        &self,
-        stands: &GlobalTransform,
-        bounds: &Aabb,
-        traced: Option<&TracedShadow>,
-        to_sun: Vec3A,
-    ) -> bool {
-        let way = ShadowWay::of(stands, bounds, traced, to_sun);
+    fn tells_all_of(&self, stands: &GlobalTransform, bounds: &Aabb, way: &ShadowWay) -> bool {
         fits_the_records_reach(way.length_m(), 2.0 * way.radius_m)
             && is_wholly_recorded(self.index, self.city_level_m, stands, bounds)
     }
@@ -375,7 +366,7 @@ mod tests {
     use bevy::{
         camera::visibility::{RenderLayers, VisibleMeshEntities},
         ecs::system::RunSystemOnce,
-        light::{LightPlugin, NotShadowCaster},
+        light::LightPlugin,
     };
     use gt_synth::XorShift64;
     use serde_json::json;
@@ -455,7 +446,7 @@ mod tests {
     fn shades(map: usize, from_the_eye: Vec3, to_sun: Vec3A) -> bool {
         let read = ReadPart::of_map(map, &cascade(), &config(), &camera(), &lens());
         let stands = GlobalTransform::from_translation(EYE + from_the_eye);
-        read.can_be_shaded(&stands, &plant_bounds(), None, to_sun)
+        read.can_be_shaded(&ShadowWay::of(&stands, &plant_bounds(), None, to_sun))
     }
 
     #[test]
@@ -517,7 +508,12 @@ mod tests {
 
     #[test]
     fn under_a_sun_on_the_horizon_every_plant_is_kept() {
-        assert!(shades(0, Vec3::new(500.0, 0.0, 500.0), Vec3A::X));
+        let mut world = World::new();
+        let plant = plant_at(&mut world, Vec3::new(500.0, 0.0, 500.0));
+        let view = sun_over(&mut world, &[plant]);
+        turn_the_sun(&mut world, Vec3A::X);
+        world.run_system_once(choose_the_casters).unwrap();
+        assert_eq!(lists_of(&mut world, view), vec![vec![plant]; 4]);
     }
 
     /// The places a ray meets on its way through the plant and on are never missed: whatever is
@@ -560,12 +556,14 @@ mod tests {
         sun_over_an_eye(world, plants, camera())
     }
 
-    /// The same sun over another camera.
+    /// The same sun over another camera. Bevy sorts each list after merging its thread queues.
     fn sun_over_an_eye(world: &mut World, plants: &[Entity], eye: GlobalTransform) -> Entity {
         let view = world.spawn((eye, Projection::Perspective(lens()))).id();
+        let mut entities = plants.to_vec();
+        entities.sort_unstable();
         let lists = (0..4)
             .map(|_| VisibleMeshEntities {
-                entities: plants.to_vec(),
+                entities: entities.clone(),
             })
             .collect();
         let sun = Transform::from_rotation(Quat::from_rotation_x(-FRAC_PI_2));
@@ -602,6 +600,45 @@ mod tests {
             .iter()
             .map(|list| list.entities.clone())
             .collect()
+    }
+
+    #[test]
+    fn distant_gardens_leave_bevys_city_lists_untouched() {
+        let mut world = World::new();
+        let plant = plant_at(&mut world, Vec3::NEG_Z * 100.0);
+        world.entity_mut(plant).insert(NotShadowCaster);
+        let wall = world.spawn_empty().id();
+        let view = sun_over(&mut world, &[wall]);
+        world.clear_trackers();
+
+        world.run_system_once(choose_the_casters).unwrap();
+
+        let mut suns = world.query::<Ref<CascadesVisibleEntities>>();
+        assert!(!suns.single(&world).unwrap().is_changed());
+        assert_eq!(lists_of(&mut world, view), vec![vec![wall]; 4]);
+    }
+
+    #[test]
+    fn replacing_a_plant_restores_order_and_leaves_a_missing_stand_in_alone() {
+        let mut world = World::new();
+        let plant = plant_at(&mut world, Vec3::NEG_Z * 6.0);
+        let wall = world.spawn_empty().id();
+        let other = plant_at(&mut world, Vec3::NEG_Z * 7.0);
+        let stand_in = world.spawn((StandIn, ViewVisibility::default())).id();
+        world.entity_mut(plant).insert(ShadowedBy(stand_in));
+        world
+            .entity_mut(other)
+            .insert(ShadowedBy(Entity::PLACEHOLDER));
+        let view = sun_over(&mut world, &[plant, wall, other]);
+        let before = lists_of(&mut world, view);
+        world.run_system_once(choose_the_casters).unwrap();
+
+        let after = lists_of(&mut world, view);
+        assert_eq!(after[0], before[0]);
+        let mut expected = vec![wall, other, stand_in];
+        expected.sort_unstable();
+        assert_eq!(after[1], expected);
+        assert!(world.get::<ViewVisibility>(stand_in).unwrap().get());
     }
 
     #[test]
@@ -966,6 +1003,7 @@ mod tests {
             let mut sun = suns.single_mut(&mut self.world).unwrap();
             for list in sun.entities.get_mut(&self.view).unwrap() {
                 list.entities.clone_from(&self.casters);
+                list.entities.sort_unstable();
             }
             self.world.run_system_once(choose_the_casters).unwrap();
             lists_of(&mut self.world, self.view)
@@ -1278,7 +1316,8 @@ mod tests {
                 index: &index,
                 city_level_m: city_level_m(),
             };
-            if !record.tells_all_of(&stands, &bounds, traced.as_ref(), to_sun) {
+            let way = ShadowWay::of(&stands, &bounds, traced.as_ref(), to_sun);
+            if !record.tells_all_of(&stands, &bounds, &way) {
                 continue;
             }
             taken_out += 1;

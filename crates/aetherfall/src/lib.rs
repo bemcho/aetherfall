@@ -302,7 +302,7 @@ pub(crate) fn add_game(app: &mut App, flags: Flags, game: Match) {
     sync::add_sync(app);
     order_marks::add_order_marks(app);
     hud::add_hud(app);
-    show::add_show(app, first_state);
+    show::add_show(app);
     app.add_systems(
         PreUpdate,
         (move |mut next: ResMut<NextState<AppState>>| next.set(first_state))

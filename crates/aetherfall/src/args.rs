@@ -67,6 +67,8 @@ pub struct Flags {
     pub reduce_motion: bool,
     pub no_edge_pan: bool,
     pub short_splash: bool,
+    /// `--still-people`: everybody of the city stands where their walk begins, for still pictures.
+    pub still_people: bool,
     pub agent_playtest: bool,
     /// `--paused-start`: a battle waits for its player even where it would run at once.
     pub paused_start: bool,
@@ -184,6 +186,7 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
         reduce_motion: false,
         no_edge_pan: false,
         short_splash: false,
+        still_people: false,
         agent_playtest: false,
         paused_start: false,
         fade_rock: false,
@@ -405,6 +408,10 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
             }
             "--short-splash" => {
                 flags.short_splash = true;
+                continue;
+            }
+            "--still-people" => {
+                flags.still_people = true;
                 continue;
             }
             _ => continue,
@@ -1139,6 +1146,7 @@ mod tests {
             assert!(!flags.reduce_motion);
             assert!(!flags.no_edge_pan);
             assert!(!flags.short_splash);
+            assert!(!flags.still_people);
         }
         let flags = parse(&argv(["aetherfall", "--no-sky"])).unwrap();
         assert!(flags.no_sky && !flags.battle_requested);
@@ -1152,6 +1160,8 @@ mod tests {
         assert!(flags.no_edge_pan && !flags.battle_requested);
         let flags = parse(&argv(["aetherfall", "--short-splash"])).unwrap();
         assert!(flags.short_splash && !flags.battle_requested);
+        let flags = parse(&argv(["aetherfall", "--still-people"])).unwrap();
+        assert!(flags.still_people && !flags.battle_requested);
     }
 
     #[test]

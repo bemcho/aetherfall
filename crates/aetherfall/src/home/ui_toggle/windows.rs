@@ -72,6 +72,10 @@ enum PutAway {
 pub(super) struct PutAwayWindows(BTreeMap<&'static str, PutAway>);
 
 impl PutAwayWindows {
+    pub(super) fn hides_any(&self) -> bool {
+        self.0.values().any(|state| *state == PutAway::Hidden)
+    }
+
     pub(super) fn hides(&self, window: Draggable) -> bool {
         self.0.get(window.0) == Some(&PutAway::Hidden)
     }

@@ -715,9 +715,17 @@ fn step_home(
 ) {
     let logged = game.log.commands.len();
     let called = if game.speed == HomeSpeed::Paused {
+        if game.outbox.is_empty() {
+            return;
+        }
         apply_the_held_outbox(&mut game, writer.as_deref_mut(), &mut messages)
     } else {
-        step_the_due_ticks(&mut game, writer.as_deref_mut(), &mut messages)
+        // Advancing the fractional clock alone changes nothing the HUD can display.
+        let due = game.bypass_change_detection().steps_due();
+        if due == 0 {
+            return;
+        }
+        step_the_due_ticks(&mut game, writer.as_deref_mut(), &mut messages, due)
     };
     if called {
         run_to_gate(&mut game, &mut messages);
@@ -751,9 +759,6 @@ fn apply_the_held_outbox(
     writer: Option<&mut SaveWriter>,
     messages: &mut MessageWriter<HomeEventMsg>,
 ) -> bool {
-    if game.outbox.is_empty() {
-        return false;
-    }
     game.apply_held(messages);
     after_the_step(game, writer);
     raised_called(game.sim.events())
@@ -765,8 +770,9 @@ fn step_the_due_ticks(
     game: &mut HomeGame,
     mut writer: Option<&mut SaveWriter>,
     messages: &mut MessageWriter<HomeEventMsg>,
+    due: u32,
 ) -> bool {
-    for _ in 0..game.steps_due() {
+    for _ in 0..due {
         let called = step_once(game, messages);
         after_the_step(game, writer.as_deref_mut());
         if called {
@@ -887,11 +893,13 @@ fn step_replay(
     mut progress: Local<ReplayProgress>,
     mut messages: MessageWriter<HomeEventMsg>,
 ) {
-    game.outbox.clear();
+    if !game.outbox.is_empty() {
+        game.outbox.clear();
+    }
     if progress.finished {
         return;
     }
-    for _ in 0..game.steps_due() {
+    for _ in 0..game.bypass_change_detection().steps_due() {
         let tick = game.sim.tick();
         if replay.until == Some(tick) || progress.attempted == Some(tick) {
             break;
