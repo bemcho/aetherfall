@@ -29,7 +29,7 @@ export ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1
 export RUST_LOG='warn,aetherfall=info,gt_playtest=info'
 
 # The Settings window of these two sizes, in pixels: 560 wide in the middle, rows 25 inside its
-# edges, its top 1% down, for both windows are too low for the whole Controls page, 1630 high. Value rows are 50 apart, binding rows 48.
+# edges, its top 1% down, for both windows are too low for the whole Controls page, 1678 high. Value rows are 50 apart, binding rows 48.
 layout() {
     local width=${1%x*} height=${1#*x}
     content_left=$(((width - 560) / 2 + 25))

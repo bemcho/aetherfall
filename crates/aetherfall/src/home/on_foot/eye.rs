@@ -25,6 +25,9 @@ const CLOSES_PER_S: f32 = 6.;
 const OPENS_PER_S: f32 = 3.;
 /// About two thirds of the way down to a crouch, or up again, are done in this time.
 const SINK_S: f32 = 0.10;
+/// How far the eye stays behind a jump: about two thirds of the way after it are made up for in this
+/// time.
+const TRAILS_S: f32 = 0.10;
 /// The eye looks over the shoulder only where a room lets it stand farther off than this.
 const NARROW_M: f32 = 1.6;
 
@@ -78,6 +81,8 @@ pub(super) struct Eye {
     limited_m: Option<f32>,
     /// Of the person's eyes over the feet, on its way to where the posture has them.
     height_m: Option<f32>,
+    /// How far below them it still is on the way up of a jump, and above them on the way down.
+    behind_m: f32,
     /// The person is in the house, or has come out of it and still has it behind them.
     follows_out: bool,
 }
@@ -160,6 +165,22 @@ impl Eye {
         };
         self.height_m = Some(height_m);
         height_m
+    }
+
+    /// Softens a jump that led up by `up_m` in these `seconds`. Returns how far the eye is below the
+    /// person's eyes, in real metres. On the ground it makes up for that, and then keeps to them.
+    pub(super) fn trail(&mut self, up_m: f32, seconds: f32, reduced: bool) -> f32 {
+        if seconds > 0. {
+            let left = (-seconds / TRAILS_S).exp();
+            let behind_m = self.behind_m * left + up_m * (1. - left) * TRAILS_S / seconds;
+            let has_caught_up = up_m == 0. && behind_m.abs() < 0.001;
+            self.behind_m = if reduced || has_caught_up {
+                0.
+            } else {
+                behind_m
+            };
+        }
+        self.behind_m
     }
 
     /// In a room the wheel goes on from the distance that is seen. It also sends an eye that
@@ -289,7 +310,15 @@ pub(super) fn place(
     let reduced = reduced.is_some_and(|motion| motion.on());
     let wanted_m = walk.rules.eye_height_m(walk.walker.posture);
     let height_m = walk.eye.follow_height(wanted_m, seconds, reduced);
-    let pivot = walk.walker.feet + Vec3::Y * scale.metres(height_m);
+    let eyes = walk.walker.feet + Vec3::Y * scale.metres(height_m);
+    let behind_m = walk.eye.trail(walk.walker.flown_up_m, seconds, reduced);
+    let pivot = if behind_m == 0. {
+        eyes
+    } else {
+        // Above somebody who comes down there may be a beam that they have just passed.
+        let trailing = eyes - Vec3::Y * scale.metres(behind_m);
+        eyes.lerp(trailing, around.way(eyes, trailing, scale.metres(BALL_M)))
+    };
     let stone = &around.stone;
     let has_the_house_behind = stone.leads_indoors(pivot, walk.eye.wheels_place(pivot, scale));
     walk.eye
@@ -407,6 +436,29 @@ mod tests {
         assert_eq!(shoulder(1.5), Vec2::new(0.45, 0.15));
         assert_eq!(shoulder(6.), shoulder(1.5));
         assert_eq!(shoulder(12.), Vec2::ZERO);
+    }
+
+    #[test]
+    fn the_eye_trails_a_jump_alike_at_every_picture_rate_and_catches_up() {
+        for rate in [20_u16, 60, 200] {
+            let (mut eye, picture) = (Eye::default(), 1. / f32::from(rate));
+            let mut trail = |up_m_s: f32, seconds: f32, reduced| {
+                let pictures = (seconds * f32::from(rate)).round() as u32;
+                (0..pictures).fold(0., |_, _| eye.trail(up_m_s * picture, picture, reduced))
+            };
+            let behind_m = trail(2., 0.3, false);
+            assert!((behind_m - 0.19).abs() < 0.001, "{rate}: {behind_m}");
+            assert!(
+                trail(-2., 0.3, false) < -0.17,
+                "{rate}: above on the way down"
+            );
+            assert_eq!(
+                trail(0., 1., false),
+                0.,
+                "{rate}: on the ground it is exact"
+            );
+            assert_eq!(trail(2., 0.3, true), 0., "{rate}: Reduce Motion");
+        }
     }
 
     #[test]

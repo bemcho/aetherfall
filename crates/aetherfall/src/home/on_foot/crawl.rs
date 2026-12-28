@@ -240,6 +240,7 @@ mod tests {
         runs: true,
         crouches: false,
         crawls: true,
+        jumps: false,
         rolls: None,
         roll_keys: [gt_collision::KeyState {
             held: false,

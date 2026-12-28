@@ -8,7 +8,7 @@
 use std::{cell::OnceCell, f32::consts::TAU};
 
 use bevy::prelude::*;
-use gt_collision::{BodySize, StepLimits, Stepped};
+use gt_collision::{BodySize, Flown, StepLimits, Stepped};
 
 use super::{stone::Footing, walker::WalkRules};
 use crate::home::walkers::life::{self, Gait, LifeState, Role};
@@ -215,11 +215,14 @@ impl<'a, S: Footing> AmongPeople<'a, S> {
 
     /// Whether a step along `along` that ends at `to` neither leads back nor deeper into anybody.
     fn is_fair(&self, from: Vec3, to: Vec3, along: Vec2, body: BodySize) -> bool {
-        (to - from).xz().dot(along) >= 0.
-            && self.beside(to.y, body).all(|post| {
-                post.room_to(to.xz(), self.radius)
-                    >= post.room_to(from.xz(), self.radius).min(0.) - ROUNDING
-            })
+        (to - from).xz().dot(along) >= 0. && self.is_no_deeper(from, to, body)
+    }
+
+    fn is_no_deeper(&self, from: Vec3, to: Vec3, body: BodySize) -> bool {
+        self.beside(to.y, body).all(|post| {
+            post.room_to(to.xz(), self.radius)
+                >= post.room_to(from.xz(), self.radius).min(0.) - ROUNDING
+        })
     }
 
     fn step_on_the_solid(
@@ -335,6 +338,39 @@ impl<S: Footing> Footing for AmongPeople<'_, S> {
         self.step_past(feet, along, body, limits)
     }
 
+    /// Round people as on the ground, and down in any case, so nobody can be shut in here. Feet over a
+    /// head pass above it. Where the stone would lead the body into somebody it only falls.
+    fn step_in_air(
+        &self,
+        feet: Vec3,
+        velocity: Vec3,
+        gravity: f32,
+        seconds: f32,
+        body: BodySize,
+        limits: StepLimits,
+    ) -> Option<Flown> {
+        let fly = |level: Vec2| {
+            let velocity = Vec3::new(level.x, velocity.y, level.y);
+            self.solid
+                .step_in_air(feet, velocity, gravity, seconds, body, limits)
+        };
+        let along = velocity.xz() * seconds;
+        let free = self.way_past(feet, along, body);
+        let is_turned = free != along;
+        let level = if is_turned {
+            free / seconds
+        } else {
+            velocity.xz()
+        };
+        let flown = fly(level)?;
+        let is_led_in = !self.is_no_deeper(feet, flown.feet, body);
+        let flown = if is_led_in { fly(Vec2::ZERO)? } else { flown };
+        Some(Flown {
+            met_wall: flown.met_wall || is_turned || is_led_in,
+            ..flown
+        })
+    }
+
     /// People keep nobody down: a body that stands up grows higher, not wider, and so comes no
     /// deeper into anybody.
     fn is_clear(&self, feet: Vec3, body: BodySize) -> bool {
@@ -358,6 +394,18 @@ pub(in crate::home) fn step_in_the_open<'p>(
                 ground_normal: Vec3::Y,
                 blocked: false,
             }
+        }
+
+        fn step_in_air(
+            &self,
+            _: Vec3,
+            _: Vec3,
+            _: f32,
+            _: f32,
+            _: BodySize,
+            _: StepLimits,
+        ) -> Option<Flown> {
+            None
         }
 
         fn is_clear(&self, _: Vec3, _: BodySize) -> bool {
