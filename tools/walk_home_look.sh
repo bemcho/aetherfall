@@ -215,7 +215,8 @@ date_the_pictures
 run_to_night
 steps+=' sleep:1 shot:night'
 to_rock_city
-steps+=' sleep:2 shot:rock-city'
+# Like walk_city_visit.sh, allow the uncovered F3 preview to finish drawing roofs.
+steps+=' sleep:8 shot:rock-city'
 to_live_home
 steps+=' sleep:1 shot:night-again'
 hours=$steps
