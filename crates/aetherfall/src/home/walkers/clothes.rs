@@ -573,6 +573,24 @@ mod tests {
         }
     }
 
+    /// Every choice of `size` of `figures`, each in their order.
+    fn choices(figures: &[usize], size: usize) -> Vec<Vec<usize>> {
+        if size == 0 {
+            return vec![Vec::new()];
+        }
+        figures
+            .iter()
+            .enumerate()
+            .flat_map(|(place, &first)| {
+                let others = choices(&figures[place + 1..], size - 1).into_iter();
+                others.map(move |mut chosen| {
+                    chosen.insert(0, first);
+                    chosen
+                })
+            })
+            .collect()
+    }
+
     #[test]
     fn every_party_of_figures_can_be_dressed_apart() {
         let clothes = ClothesRules::as_written();
@@ -580,16 +598,16 @@ mod tests {
             .filter(|&figure| clothes.of(figure).is_some())
             .collect();
         // Every party of the largest size; a smaller one is a part of one of these.
-        for chosen in 0u32..1 << people.len() {
-            if chosen.count_ones() as usize != MAX_GROUP {
-                continue;
-            }
-            let figures = people
-                .iter()
-                .enumerate()
-                .filter(|&(place, _)| chosen & (1 << place) != 0);
-            let party: Vec<(WalkerId, usize)> = figures
-                .map(|(place, &figure)| (WalkerId(chosen as u16 ^ place as u16), figure))
+        let parties = choices(&people, MAX_GROUP);
+        let how_many = (0..MAX_GROUP).fold(1_usize, |count, taken| {
+            count * (people.len() - taken) / (taken + 1)
+        });
+        assert_eq!(parties.len(), how_many);
+        for (number, figures) in parties.iter().enumerate() {
+            // Numbers that differ, so that the members like the outfits in different orders.
+            let party: Vec<(WalkerId, usize)> = (0..)
+                .zip(figures)
+                .map(|(place, &figure)| (WalkerId(number as u16 ^ place), figure))
                 .collect();
             let mut worn = Vec::new();
             assert!(clothes.dress_the_rest(&party, &mut worn), "{party:?}");
