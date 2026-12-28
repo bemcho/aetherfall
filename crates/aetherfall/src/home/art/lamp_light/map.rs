@@ -36,7 +36,8 @@ pub(super) const TEXEL_BYTES: usize = 8;
 /// The lamp's own size, as `lamp_light.wesl` has it: much nearer than this the light grows no more.
 pub(super) const CORE_M: f32 = 1.5;
 /// How far below its flame a lamp's light is judged, as a part of its reach: the greenhouse's
-/// paving lies 8.4 m below lamps that reach 11 m (`lamp_light.ron`).
+/// paving lies 8.4 m below lamps that reach 11 m (`lamp_light.ron`). Street lamps stand nearer
+/// their ground, so cells full of those would be judged too dark; none is full today.
 const GROUND_BELOW_PER_REACH: f32 = 0.75;
 /// What a cell's left-out lamps may add unwarned, as a part of what its held lamps give: the
 /// greenhouse's add 0.065, and no line shows there (pictures of 27/12/2026).

@@ -336,6 +336,27 @@ fn the_greenhouses_left_out_lamps_go_unmissed_wherever_the_cells_lie() {
 }
 
 #[test]
+fn what_a_cell_leaves_out_does_not_depend_on_the_lamps_order() {
+    let table = table();
+    let grid = Grid::of_root(ROOT);
+    let flames = greenhouse_lamps().map(|place| Flame {
+        at: ROOT + place,
+        kind: kind("greenhouse-lamp-near-"),
+    });
+    let mut from_the_east = flames;
+    from_the_east.reverse();
+
+    let cells = nearest_by_cell(&table, grid, &flames);
+    let turned_round = nearest_by_cell(&table, grid, &from_the_east);
+
+    assert!(full_cells_with_more(&cells) > 0, "no cell is full");
+    for (cell, turned) in cells.iter().zip(&turned_round) {
+        let [light, other] = [cell, turned].map(|cell| cell.left_out.unwrap_or_default());
+        assert!((light - other).abs() <= 1e-4 * light, "{light} and {other}");
+    }
+}
+
+#[test]
 fn a_strong_lamp_left_out_of_a_full_cell_is_warned_of() {
     let street = "city-lamp-street-near-";
     let lamps = [
