@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bake_walk_tiles as baker
 from test_walk_gardens import planted
 from test_cut_weigh_house_rooms import solid, walking_model
-from test_walk_water import slab
+from test_walk_water import deep_points, slab
 from walk_water import BODY_HEIGHT
 
 STONE, WATER = "Houses | Stone", "Pond | Still water"
@@ -144,6 +144,35 @@ class Tiles(unittest.TestCase):
                 city = build_city(Path(folder), (STONE, bed), flow=water, flow_material=name)
                 flowing = baker.bake(city, Path(folder) / "tiles")
             self.assertEqual(flowing["rim_triangles"], still["rim_triangles"])
+
+    def test_the_deep_water_stands_beside_the_cells_and_can_be_added_later(self):
+        index = self.bake((STONE, slab(-40, 40, 0, 40, 0)), (WATER, slab(-10, 10, 10, 20, 3)),
+                          flow=slab(-35, -30, 5, 35, 2))
+        file, text = self.out / baker.WATER_FILE, (self.out / baker.INDEX).read_bytes()
+        self.assertNotIn(baker.WATER_FILE.encode(), text)
+        raw = file.read_bytes()
+        points = deep_points(raw)
+        self.assertEqual(set(points.values()), {(3, 0), (2, 0)})
+        self.assertEqual(len(points), (20 * 10 + 5 * 30) * 4)
+        self.assertIn(bytes.fromhex(index["register_sha256"]), raw)
+        self.assertIn(bytes.fromhex(index["flow_sha256"]), raw)
+        file.unlink()
+        with redirect_stdout(StringIO()):
+            self.assertEqual(baker.main([str(self.city), str(self.out), "--only-water"]), 0)
+        self.assertEqual(file.read_bytes(), raw)
+        self.assertEqual((self.out / baker.INDEX).read_bytes(), text)
+
+    def test_deep_water_is_never_added_to_another_citys_or_damaged_cells(self):
+        index = self.bake((STONE, slab(0, 20, 0, 20, 0)), (WATER, slab(5, 10, 5, 10, 3)))
+        cell = self.out / index["cells"][0]["file"]
+        whole = cell.read_bytes()
+        cell.write_bytes(whole[:-1] + bytes([whole[-1] ^ 1]))
+        with self.assertRaisesRegex(ValueError, "damaged"):
+            baker.add_water(self.city, self.out)
+        cell.write_bytes(whole)
+        (self.city / "water/flow.glb").write_bytes(model(slab(0, 1, 0, 1, 1), None))
+        with self.assertRaisesRegex(ValueError, "another city"):
+            baker.add_water(self.city, self.out)
 
     def test_water_that_cannot_be_told_is_refused(self):
         with self.assertRaisesRegex(ValueError, "without a material"):

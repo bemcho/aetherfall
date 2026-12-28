@@ -124,18 +124,20 @@ struct FilePin<'a> {
 /// west side's banks (`garden-stairs`), and benches, tables, gazebos and play pieces
 /// (`people-places`), so 205 parts. Its maps, table and floor are its own. The water and the
 /// quays are R9's.
+/// R16 is R15 with the small compass and its needle on the roof beside the Compass Vault (rc-42). Its
+/// maps and table are its own, the floor, the water and the island are R15's.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r15/city",
+    folder_in_data: "release-2c4e6706-r16/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "98ba97d08562ca00d6f54e13b75a45a40d55b4f3e6d35a55c45ec36902f9d86b",
-        register_pin: "846152c77932200723952d24f967a217e552ca415d90c05481a683bbf60feb2d",
+        placement_pin: "9733c3b40be8c97a024b117cfb9abc085f1f418feafa85c081adaaac8a5b0a37",
+        register_pin: "ec5ec2df74d5a3366fe3867ca5ff78abc0864f18f6bfad7a2914e94d36f9b49e",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
         }),
     },
-    table_pin: "92126047f679ac0e66c9449788f7c781b4aa9a48a799c1509ea47d778589b757",
+    table_pin: "0ac6644ec17bbbbcc9c5dad8d52f27be147bf1074150749c85225aea20271266",
     heights_pin: "1b5e3fdea936c623485240fb6973a595d76c8be1ae92638020a0d7191307c30b",
 };
 
