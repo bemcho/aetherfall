@@ -4,10 +4,15 @@
 //! metre. A marked mesh wears `StoneMaterial` whether the weathering is on or off, with the other
 //! side's colour map beside its own, and `city_border.wesl` and `city_stone.wesl` mix the two.
 //!
+//! The seams part of the island (`island-seams.glb`) holds the meshes along the lines where a floor
+//! meets a rock. There a material's name says what lies across the line (`Rock floor | to rift`) and
+//! each point how far the line is, and the shader makes the border from that ([`Side::Meets`],
+//! [`Side::DarkRock`], [`Side::SandyDarkRock`]).
+//!
 //! A release without marks (R6 and before) loads and draws nothing more. A marked mesh that cannot
 //! be blended (no vertex colour, no city root, or the city does not list the other map) keeps the
-//! hard seam and says so once. Grey rock also needs its second texture coordinate: without it the
-//! seam stays hard and nothing is said.
+//! hard seam and says so once, and so does a mesh of the seams part with an unknown name. Grey rock
+//! also needs its second texture coordinate: without it the seam stays hard and nothing is said.
 
 use std::path::Path;
 
@@ -20,7 +25,9 @@ use bevy::{
     shader::{Shader, ShaderDefVal},
 };
 
-use super::{Laying, MAP_FOLDERS, MODEL_FOLDERS, family_laying, is_in};
+use super::{
+    Laying, MAP_FOLDERS, MODEL_FOLDERS, family_laying, is_in, joints::has_a_free_emissive_slot,
+};
 use crate::home::art::city::{CityRoot, NewCity};
 
 /// The border's shader, compiled into the game: the stone's main pass imports it, and a marked
@@ -35,6 +42,52 @@ pub(super) const SOURCE: &str = include_str!("../../../../../../assets/shaders/c
 /// Set on the pipelines of marked meshes that have the other side's map.
 pub(super) const BLEND_DEF: &str = "BORDER_BLEND";
 
+/// A stone that can lie across a border.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Family {
+    Flags,
+    RockFloor,
+    BankRock,
+    Rift,
+}
+
+/// How a family lies in the city.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Looks {
+    /// The name its shared maps begin with.
+    maps: &'static str,
+    /// What its colour map is tinted with: its material's factor times its mean corner tint on level
+    /// ground. The installed city decides it.
+    pub(super) tint: Vec3,
+    /// How far one repeat of the map reaches, in the city's units, three to a real metre.
+    pub(super) repeat: f32,
+    /// A rock's map is laid on from three sides, a floor's from above.
+    pub(super) from_three_sides: bool,
+}
+
+impl Family {
+    pub(super) fn looks(self) -> Looks {
+        let floor = |maps, tint| Looks {
+            maps,
+            tint,
+            repeat: 24.0,
+            from_three_sides: false,
+        };
+        let rock = |maps, tint| Looks {
+            maps,
+            tint,
+            repeat: 17.5,
+            from_three_sides: true,
+        };
+        match self {
+            Self::Flags => floor("flags", Vec3::new(0.695, 0.690, 0.488)),
+            Self::RockFloor => floor("rock-floor", Vec3::new(0.875, 0.870, 0.851)),
+            Self::BankRock => rock("bank-rock", Vec3::new(0.372, 0.279, 0.193)),
+            Self::Rift => rock("rift", Vec3::new(0.091, 0.084, 0.083)),
+        }
+    }
+}
+
 /// Which side of a border a marked mesh is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Side {
@@ -42,14 +95,30 @@ pub(super) enum Side {
     Rock,
     /// The grey rock, over which the sand rock runs out.
     GreyRock,
+    /// A floor or the pale rock at its line to this stone. The vertex alpha says how far that is.
+    Meets(Family),
+    /// The dark rock at its line to this floor. The second texture coordinate says how far that is.
+    DarkRock(Family),
+    /// The same, with the sand rock running out over it by the vertex alpha.
+    SandyDarkRock(Family),
 }
 
 impl Side {
-    /// The family of the other side's colour map.
-    fn incoming_family(self) -> &'static str {
+    /// The stone across the border.
+    pub(super) fn neighbour(self) -> Family {
         match self {
-            Self::Paving | Self::GreyRock => "bank-rock",
-            Self::Rock => "flags",
+            Self::Paving | Self::GreyRock => Family::BankRock,
+            Self::Rock => Family::Flags,
+            Self::Meets(family) | Self::DarkRock(family) | Self::SandyDarkRock(family) => family,
+        }
+    }
+
+    /// The family of the colour map bound beside the mesh's own: the neighbour's, but the sand's on
+    /// the sandy dark rock.
+    fn incoming_family(self) -> Family {
+        match self {
+            Self::SandyDarkRock(_) => Family::BankRock,
+            _ => self.neighbour(),
         }
     }
 
@@ -59,17 +128,23 @@ impl Side {
             Self::Paving => 0,
             Self::Rock => 1,
             Self::GreyRock => 2,
+            Self::Meets(_) => 3,
+            Self::DarkRock(_) => 4,
+            Self::SandyDarkRock(_) => 5,
         }
     }
 
-    /// How the other side's map is laid, which its weathering goes by.
+    /// How the neighbour's map is laid, which its weathering goes by.
     pub(super) fn incoming_laying(self) -> Laying {
-        family_laying(self.incoming_family()).unwrap_or(Laying::Unbroken)
+        family_laying(self.neighbour().looks().maps).unwrap_or(Laying::Unbroken)
     }
 }
 
+/// The part of the island that holds the measured lines.
+const SEAMS_PART: &str = "island-seams.glb";
+
 /// The marked materials: the model's file name, the material's exact name in it, and its side.
-const MARKS: [(&str, &str, Side); 4] = [
+const MARKS: [(&str, &str, Side); 14] = [
     ("island.glb", "Warm paving | bank", Side::Paving),
     (
         "street-slopes-and-retaining-edges.glb",
@@ -78,6 +153,56 @@ const MARKS: [(&str, &str, Side); 4] = [
     ),
     ("island.glb", "Sunwarmed rift | bank", Side::Rock),
     ("island.glb", "Basalt | sand", Side::GreyRock),
+    (
+        SEAMS_PART,
+        "Rock floor | to bank-rock",
+        Side::Meets(Family::BankRock),
+    ),
+    (
+        SEAMS_PART,
+        "Warm paving | to bank-rock",
+        Side::Meets(Family::BankRock),
+    ),
+    (
+        SEAMS_PART,
+        "Rock floor | to rift",
+        Side::Meets(Family::Rift),
+    ),
+    (
+        SEAMS_PART,
+        "Warm paving | to rift",
+        Side::Meets(Family::Rift),
+    ),
+    (
+        SEAMS_PART,
+        "Sunwarmed rift | to rock-floor",
+        Side::Meets(Family::RockFloor),
+    ),
+    (
+        SEAMS_PART,
+        "Sunwarmed rift | to flags",
+        Side::Meets(Family::Flags),
+    ),
+    (
+        SEAMS_PART,
+        "Basalt | to flags",
+        Side::DarkRock(Family::Flags),
+    ),
+    (
+        SEAMS_PART,
+        "Basalt | to rock-floor",
+        Side::DarkRock(Family::RockFloor),
+    ),
+    (
+        SEAMS_PART,
+        "Basalt | sand | to flags",
+        Side::SandyDarkRock(Family::Flags),
+    ),
+    (
+        SEAMS_PART,
+        "Basalt | sand | to rock-floor",
+        Side::SandyDarkRock(Family::RockFloor),
+    ),
 ];
 
 fn is_model(source: &AssetPath, model: &str) -> bool {
@@ -101,8 +226,9 @@ fn mark_of(source: &AssetPath, name: &str) -> Option<Side> {
 /// The city's folder of shared maps.
 const CITY_MAPS: &str = MAP_FOLDERS[0];
 
-/// Where the other side's map is: beside the material's own shared maps, with their extension.
-fn incoming_path(material: &StandardMaterial, side: Side) -> Option<AssetPath<'static>> {
+/// Where the colour map of `family` is: beside the material's own shared maps, with their
+/// extension.
+fn colour_map_path(material: &StandardMaterial, family: Family) -> Option<AssetPath<'static>> {
     let own = [
         &material.base_color_texture,
         &material.metallic_roughness_texture,
@@ -113,7 +239,7 @@ fn incoming_path(material: &StandardMaterial, side: Side) -> Option<AssetPath<'s
     .filter_map(|texture| texture.path())
     .find(|path| path.label().is_none() && path.path().parent() == Some(Path::new(CITY_MAPS)))?;
     let extension = own.path().extension()?.to_str()?;
-    let file = format!("{CITY_MAPS}/{}-colour.{extension}", side.incoming_family());
+    let file = format!("{CITY_MAPS}/{}-colour.{extension}", family.looks().maps);
     Some(AssetPath::from(file).with_source(own.source().clone_owned()))
 }
 
@@ -130,6 +256,9 @@ pub(super) struct Seam {
 pub(super) struct Border {
     pub(super) seam: Seam,
     pub(super) incoming: Handle<Image>,
+    /// The colour map of the floor beside sandy dark rock, whose `incoming` is the sand's. It goes
+    /// into the material's emissive slot.
+    pub(super) floor: Option<Handle<Image>>,
 }
 
 /// Whether the release marks the material `name` of the model that `source` was loaded from.
@@ -150,7 +279,8 @@ pub(super) struct Borders<'w, 's> {
 impl Borders<'_, '_> {
     /// The border of a mesh that wears `material` of the handle `source` under the glTF name
     /// `name`. `None` for every unmarked material, and, with a warning, for a marked one in a city
-    /// without its one root or without the other map in its list.
+    /// without its one root or without the other map in its list, and for an unknown one of the
+    /// seams part.
     pub(super) fn of(
         &self,
         source: &Handle<StandardMaterial>,
@@ -158,24 +288,67 @@ impl Borders<'_, '_> {
         name: Option<&str>,
     ) -> Option<Border> {
         let model = source.path()?;
-        let side = mark_of(model, name?)?;
+        let name = name?;
+        let Some(side) = mark_of(model, name) else {
+            if is_model(model, SEAMS_PART) {
+                warn_once!("City border: {model} has no line known as {name:?}, it stays hard");
+            }
+            return None;
+        };
         let Ok(root) = self.roots.single() else {
             warn_once!("City border: the city has no one root, the seam of {model} stays hard");
             return None;
         };
-        let city_root = root.translation;
-        let incoming =
-            incoming_path(material, side).and_then(|path| self.city.as_ref()?.shared_map(&path));
-        if incoming.is_none() {
+        let incoming = self.colour_map(material, side.incoming_family(), model)?;
+        let (side, floor) = match side {
+            Side::SandyDarkRock(family) => self.with_its_floor(material, family, model),
+            _ => (side, None),
+        };
+        Some(Border {
+            seam: Seam {
+                side,
+                city_root: root.translation,
+            },
+            incoming,
+            floor,
+        })
+    }
+
+    /// The sandy dark rock beside the floor `family`, with the floor's map. Where that cannot be
+    /// bound the rock keeps its sand, and its line to the floor stays hard.
+    fn with_its_floor(
+        &self,
+        material: &StandardMaterial,
+        family: Family,
+        model: &AssetPath,
+    ) -> (Side, Option<Handle<Image>>) {
+        if !has_a_free_emissive_slot(material) {
+            warn_once!(
+                "City border: a sandy rock of {model} glows, its line to the floor stays hard"
+            );
+            return (Side::GreyRock, None);
+        }
+        self.colour_map(material, family, model)
+            .map_or((Side::GreyRock, None), |map| {
+                (Side::SandyDarkRock(family), Some(map))
+            })
+    }
+
+    fn colour_map(
+        &self,
+        material: &StandardMaterial,
+        family: Family,
+        model: &AssetPath,
+    ) -> Option<Handle<Image>> {
+        let map = colour_map_path(material, family)
+            .and_then(|path| self.city.as_ref()?.shared_map(&path));
+        if map.is_none() {
             warn_once!(
                 "City border: the city lists no {}-colour map for {model}, its seam stays hard",
-                side.incoming_family()
+                family.looks().maps
             );
         }
-        Some(Border {
-            seam: Seam { side, city_root },
-            incoming: incoming?,
-        })
+        map
     }
 }
 
@@ -200,7 +373,7 @@ pub(super) fn specialize(
     }
 }
 
-/// The maps that the city's stone adds to the materials made so far, the other side's of a border,
+/// The maps that the city's stone adds to the materials made so far, those of a border's other side,
 /// the joints' reliefs and the grain's two, that may still be held back.
 #[derive(Resource, Default)]
 pub(super) struct IncomingMaps(pub(super) Vec<Handle<Image>>);
@@ -259,6 +432,7 @@ pub(super) fn add_shader(shaders: &mut Assets<Shader>) {
 
 #[cfg(test)]
 mod tests {
+    use af_home::time::{DUSK_TICK, HomeTick};
     use bevy::{
         asset::{RenderAssetUsages, uuid::Uuid},
         gltf::GltfMaterialName,
@@ -273,16 +447,49 @@ mod tests {
         log_on_this_thread, logged_by, noted, plain_of, stone_app, stone_of, switch, weathered,
     };
     use super::super::{
-        ShaderReport, ShaderWatch, Stone, StoneMaterial, StoneShader, blocks, stone_pending,
+        DeepJoints, ShaderReport, ShaderWatch, Stone, StoneGrain, StoneKey, StoneMaterial,
+        StoneShader, blocks, near::ReachMaterials, stone_pending,
     };
     use super::*;
-    use crate::tests::Scratch;
+    use crate::{
+        home::{
+            light::DUSK_FADE_TICKS,
+            live_home_app,
+            tests::{add_headless_visibility, stand_the_clock_at},
+        },
+        tests::Scratch,
+    };
+
+    const MAIN_PASS: &str = include_str!("../../../../../../assets/shaders/city_stone.wesl");
 
     const ISLAND: &str = "city://modules/detail/island.glb";
     const SLOPES: &str = "city://modules/distance/street-slopes-and-retaining-edges.glb";
     const PAVING: &str = "Warm paving | bank";
     const RIFT: &str = "Sunwarmed rift | bank";
     const GREY: &str = "Basalt | sand";
+
+    const SEAMS: &str = "city://modules/detail/island-seams.glb";
+    const FAR_SEAMS: &str = "city://modules/distance/island-seams.glb";
+    const SANDY_ROCK: &str = "Basalt | sand | to rock-floor";
+    /// The names in the seams part: the floors, the pale rock and the dark rock.
+    const MEASURED: [(&str, Side); 10] = [
+        ("Rock floor | to bank-rock", Side::Meets(Family::BankRock)),
+        ("Warm paving | to bank-rock", Side::Meets(Family::BankRock)),
+        ("Rock floor | to rift", Side::Meets(Family::Rift)),
+        ("Warm paving | to rift", Side::Meets(Family::Rift)),
+        (
+            "Sunwarmed rift | to rock-floor",
+            Side::Meets(Family::RockFloor),
+        ),
+        ("Sunwarmed rift | to flags", Side::Meets(Family::Flags)),
+        ("Basalt | to flags", Side::DarkRock(Family::Flags)),
+        ("Basalt | to rock-floor", Side::DarkRock(Family::RockFloor)),
+        (
+            "Basalt | sand | to flags",
+            Side::SandyDarkRock(Family::Flags),
+        ),
+        (SANDY_ROCK, Side::SandyDarkRock(Family::RockFloor)),
+    ];
 
     fn path(text: &str) -> AssetPath<'static> {
         AssetPath::from(text.to_owned())
@@ -300,16 +507,20 @@ mod tests {
             .spawn((CityRoot, Transform::from_xyz(0.0, 1600.0, 0.0)));
     }
 
+    fn colour_map(family: &str) -> String {
+        format!("city://modules/maps/{family}-colour.png")
+    }
+
+    /// A city that lists the colour map of every stone that meets another at a border.
+    fn list_every_map(app: &mut App) {
+        let maps = ["flags", "rock-floor", "bank-rock", "rift"].map(colour_map);
+        city_holding(app, &maps.each_ref().map(String::as_str));
+    }
+
     /// The stone pieces with a city that lists the maps both sides need.
     fn city_app(args: &[&str]) -> App {
         let mut app = stone_app(args);
-        city_holding(
-            &mut app,
-            &[
-                "city://modules/maps/bank-rock-colour.png",
-                "city://modules/maps/flags-colour.png",
-            ],
-        );
+        list_every_map(&mut app);
         app
     }
 
@@ -357,6 +568,32 @@ mod tests {
         (named(app, &source, RIFT), source)
     }
 
+    /// A mesh of the seams part under `name`, whose material there has this `number`.
+    fn seam(app: &mut App, number: u8, name: &str) -> (Entity, Handle<StandardMaterial>) {
+        let family = match name.split(" | ").next() {
+            Some("Warm paving") => "flags",
+            Some("Rock floor") => "rock-floor",
+            Some("Sunwarmed rift") => "bank-rock",
+            _ => "rift",
+        };
+        let source = material_of(app, SEAMS, number, &colour_map(family));
+        (named(app, &source, name), source)
+    }
+
+    fn sandy_rock(app: &mut App) -> (Entity, Handle<StandardMaterial>) {
+        seam(app, 1, SANDY_ROCK)
+    }
+
+    type PutUp = fn(&mut App) -> (Entity, Handle<StandardMaterial>);
+    /// One mesh that is marked by its alpha alone and one of the seams part.
+    const MARKED: [PutUp; 2] = [paving, sandy_rock];
+
+    /// What the material binds where a glow's map would be.
+    fn slot_of(stone: &StoneMaterial) -> Option<String> {
+        let map = stone.base.emissive_texture.as_ref()?;
+        map.path().map(ToString::to_string)
+    }
+
     fn incoming_of(app: &App, mesh: Entity) -> String {
         let incoming = weathered(app, mesh).extension.second_map();
         incoming
@@ -400,11 +637,74 @@ mod tests {
     }
 
     #[test]
+    fn a_name_of_the_seams_part_gives_its_side_and_family_in_that_part_alone() {
+        for (name, side) in MEASURED {
+            for model in [SEAMS, FAR_SEAMS] {
+                assert_eq!(mark_of(&path(model), name), Some(side), "{model} {name}");
+            }
+            for model in [
+                ISLAND,
+                "city://modules/detail/cliff.glb",
+                "city://modules/detail/island-seams-2.glb",
+                "gardens://replacements/detail/island-seams.glb",
+            ] {
+                assert_eq!(mark_of(&path(model), name), None, "{model} {name}");
+            }
+        }
+        for name in [
+            "Rock floor",
+            "Basalt",
+            "Rock floor | to",
+            "Rock floor | to sea",
+            "Rock floor | to rift ",
+            "Rock floor | to rift | sand",
+            "Cold Rock floor | to rift",
+            "Basalt | to rift",
+            PAVING,
+            GREY,
+        ] {
+            assert_eq!(mark_of(&path(SEAMS), name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_dark_rocks_names_give_the_rock_side_the_floors_family_and_sand_where_it_is_named() {
+        const PLAIN: u32 = 4;
+        const SANDY: u32 = 5;
+        for (name, number, floor, second_map) in [
+            ("Basalt | to flags", PLAIN, Family::Flags, Family::Flags),
+            (
+                "Basalt | to rock-floor",
+                PLAIN,
+                Family::RockFloor,
+                Family::RockFloor,
+            ),
+            (
+                "Basalt | sand | to flags",
+                SANDY,
+                Family::Flags,
+                Family::BankRock,
+            ),
+            (
+                "Basalt | sand | to rock-floor",
+                SANDY,
+                Family::RockFloor,
+                Family::BankRock,
+            ),
+        ] {
+            let side = mark_of(&path(SEAMS), name).expect(name);
+            assert_eq!(side.in_shader(), number, "{name}");
+            assert_eq!(side.neighbour(), floor, "{name}");
+            assert_eq!(side.incoming_family(), second_map, "{name}");
+        }
+    }
+
+    #[test]
     fn the_other_map_lies_beside_the_materials_own_with_their_extension() {
         let app = stone_app(&[]);
         let shared = |map: &str| Some(image(&app, map));
-        let other = |material: &StandardMaterial, side| {
-            incoming_path(material, side).map(|path| path.to_string())
+        let other = |material: &StandardMaterial, side: Side| {
+            colour_map_path(material, side.incoming_family()).map(|path| path.to_string())
         };
         let png = StandardMaterial {
             base_color_texture: shared("city://modules/maps/flags-colour.png"),
@@ -429,6 +729,10 @@ mod tests {
             other(&embedded, Side::GreyRock).as_deref(),
             Some("city://modules/maps/bank-rock-colour.ktx2")
         );
+        assert_eq!(
+            other(&png, Side::Meets(Family::Rift)).as_deref(),
+            Some("city://modules/maps/rift-colour.png")
+        );
         assert_eq!(other(&StandardMaterial::default(), Side::Paving), None);
     }
 
@@ -437,6 +741,13 @@ mod tests {
         assert_eq!(Side::Paving.incoming_laying(), Laying::Unbroken);
         assert_eq!(Side::Rock.incoming_laying(), blocks(7, 8));
         assert_eq!(Side::GreyRock.incoming_laying(), Laying::Unbroken);
+        for (name, side) in MEASURED {
+            let laying = match side.neighbour() {
+                Family::Flags => blocks(7, 8),
+                Family::RockFloor | Family::BankRock | Family::Rift => Laying::Unbroken,
+            };
+            assert_eq!(side.incoming_laying(), laying, "{name}");
+        }
     }
 
     #[test]
@@ -545,41 +856,45 @@ mod tests {
 
     #[test]
     fn the_cover_waits_while_a_noted_marked_mesh_still_wears_plain() {
-        let mut app = city_app(&[]);
-        app.insert_resource(StoneShader(Handle::default()));
-        let colour = "city://modules/maps/flags-colour.png";
-        let unmarked = material_of(&mut app, ISLAND, 0, colour);
-        named(&mut app, &unmarked, "Warm paving");
-        app.update();
-        assert!(
-            !stone_pending(app.world()),
-            "an unmarked one is not waited for"
-        );
+        for put_up in MARKED {
+            let mut app = city_app(&[]);
+            app.insert_resource(StoneShader(Handle::default()));
+            let colour = "city://modules/maps/flags-colour.png";
+            let unmarked = material_of(&mut app, ISLAND, 0, colour);
+            named(&mut app, &unmarked, "Warm paving");
+            app.update();
+            assert!(
+                !stone_pending(app.world()),
+                "an unmarked one is not waited for"
+            );
 
-        let (paved, _) = paving(&mut app);
-        app.update();
-        assert!(stone_pending(app.world()), "while the shader loads");
+            let (marked, _) = put_up(&mut app);
+            app.update();
+            assert!(stone_pending(app.world()), "while the shader loads");
 
-        app.world_mut().remove_resource::<StoneShader>();
-        app.update();
-        assert!(stone_of(&app, paved).is_some());
-        assert!(!stone_pending(app.world()));
+            app.world_mut().remove_resource::<StoneShader>();
+            app.update();
+            assert!(stone_of(&app, marked).is_some());
+            assert!(!stone_pending(app.world()));
+        }
     }
 
     #[test]
     fn a_broken_shader_ends_the_wait_for_the_marked_meshes() {
-        let mut app = city_app(&[]);
-        app.insert_resource(StoneShader(Handle::default()));
-        paving(&mut app);
-        app.update();
-        assert!(stone_pending(app.world()));
+        for put_up in MARKED {
+            let mut app = city_app(&[]);
+            app.insert_resource(StoneShader(Handle::default()));
+            put_up(&mut app);
+            app.update();
+            assert!(stone_pending(app.world()));
 
-        app.world()
-            .resource::<ShaderWatch<Stone>>()
-            .publish(ShaderReport::Failed("boom".into()));
-        app.update();
+            app.world()
+                .resource::<ShaderWatch<Stone>>()
+                .publish(ShaderReport::Failed("boom".into()));
+            app.update();
 
-        assert!(!stone_pending(app.world()));
+            assert!(!stone_pending(app.world()));
+        }
     }
 
     #[test]
@@ -627,6 +942,8 @@ mod tests {
         assert!(rock.is_none());
     }
 
+    /// The one test in which a map is missing: the game says so once in a launch, and all tests share
+    /// one.
     #[test]
     fn a_marked_mesh_whose_other_map_is_not_listed_keeps_the_hard_seam_with_one_warning() {
         let scratch = Scratch::new("city-border-missing-map");
@@ -635,6 +952,52 @@ mod tests {
         city_holding(&mut app, &["city://modules/maps/flags-colour.png"]);
         let (first, source) = paving(&mut app);
         let second = named(&mut app, &source, PAVING);
+        let (floor, floors_own) = seam(&mut app, 0, "Rock floor | to rift");
+        let (rock, rocks_own) = sandy_rock(&mut app);
+
+        let log = logged_by(&scratch, || {
+            app.update();
+            app.update();
+        });
+
+        for (mesh, own) in [
+            (first, &source),
+            (second, &source),
+            (floor, &floors_own),
+            (rock, &rocks_own),
+        ] {
+            assert_eq!(plain_of(&app, mesh), Some(own.id()));
+        }
+        assert_eq!(noted(&app), 0);
+        assert_eq!(log.matches("City border:").count(), 1, "{log}");
+
+        // Only the floor's map is missing here: the rock keeps its sand.
+        let mut app = stone_app(&[]);
+        city_holding(&mut app, &["city://modules/maps/bank-rock-colour.png"]);
+        let (rock, _) = sandy_rock(&mut app);
+        app.update();
+        assert_keeps_only_its_sand(&app, rock);
+        assert_eq!(slot_of(weathered(&app, rock)), None);
+    }
+
+    /// Sandy dark rock that is drawn as the sandy grey rock is, with a hard line to its floor.
+    fn assert_keeps_only_its_sand(app: &App, rock: Entity) {
+        let stone = &weathered(app, rock).extension;
+        assert_eq!(stone.seam.map(|seam| seam.side), Some(Side::GreyRock));
+        assert_eq!(stone.floor, None);
+        assert_eq!(
+            incoming_of(app, rock),
+            "city://modules/maps/bank-rock-colour.png"
+        );
+    }
+
+    #[test]
+    fn an_unknown_name_in_the_seams_part_stays_plain_with_one_warning() {
+        let scratch = Scratch::new("city-border-unknown-name");
+        let mut app = city_app(&[]);
+        log_on_this_thread(&mut app);
+        let (first, source) = seam(&mut app, 0, "Rock floor | to sea");
+        let second = named(&mut app, &source, "Rock floor");
 
         let log = logged_by(&scratch, || {
             app.update();
@@ -644,8 +1007,161 @@ mod tests {
         for mesh in [first, second] {
             assert_eq!(plain_of(&app, mesh), Some(source.id()));
         }
-        assert_eq!(noted(&app), 0);
         assert_eq!(log.matches("City border:").count(), 1, "{log}");
+    }
+
+    #[test]
+    fn the_floors_map_lies_in_the_slot_of_sandy_dark_rock_alone_through_every_switch() {
+        let mut app = city_app(&[]);
+        let meshes: Vec<_> = (0_u8..)
+            .zip(MEASURED)
+            .map(|(number, (name, side))| (name, side, seam(&mut app, number, name).0))
+            .collect();
+
+        for detail in [
+            SurfaceDetail::Classic,
+            SurfaceDetail::Procedural,
+            SurfaceDetail::Unfiltered,
+            SurfaceDetail::Classic,
+        ] {
+            for (joints, grain) in [
+                (DeepJoints::On, StoneGrain::On),
+                (DeepJoints::Off, StoneGrain::On),
+                (DeepJoints::Off, StoneGrain::Off),
+                (DeepJoints::On, StoneGrain::Off),
+            ] {
+                app.insert_resource(joints).insert_resource(grain);
+                switch(&mut app, detail);
+
+                for &(name, side, mesh) in &meshes {
+                    let floor = match side {
+                        Side::SandyDarkRock(family) => Some(colour_map(family.looks().maps)),
+                        _ => None,
+                    };
+                    let stone = weathered(&app, mesh);
+                    let why = format!("{name}, {detail:?}, {joints:?}, {grain:?}");
+                    assert_eq!(slot_of(stone), floor, "{why}");
+                    assert_eq!(stone.base.emissive, LinearRgba::BLACK, "{why}");
+                    let awaited: Vec<_> = stone.extension.further_maps().collect();
+                    assert!(
+                        awaited.contains(stone.extension.second_map().expect("a second map")),
+                        "{why}"
+                    );
+                    let mut bound = stone.base.emissive_texture.iter();
+                    assert!(bound.all(|map| awaited.contains(map)), "{why}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_floors_map_stays_in_the_slot_from_any_distance() {
+        let mut app = stone_app(&[]);
+        let grain = ["near-stone-relief", "near-stone-surface"]
+            .map(|map| format!("city://modules/maps/{map}.ktx2"));
+        let colours = ["rock-floor", "bank-rock"].map(colour_map);
+        let maps: Vec<&str> = grain.iter().chain(&colours).map(String::as_str).collect();
+        city_holding(&mut app, &maps);
+        let (rock, _) = sandy_rock(&mut app);
+        switch(&mut app, SurfaceDetail::Procedural);
+        let by_reach = app.world().get::<ReachMaterials>(rock);
+        let by_reach = by_reach.expect("a material for each reach").clone();
+
+        for joints in [DeepJoints::On, DeepJoints::Off] {
+            for grain in [StoneGrain::On, StoneGrain::Off] {
+                app.insert_resource(joints).insert_resource(grain);
+                app.update();
+
+                let made = app.world().resource::<Assets<StoneMaterial>>();
+                for stone in [&by_reach.near, &by_reach.middle, &by_reach.far] {
+                    let stone = made.get(stone).expect("the material");
+                    assert_eq!(slot_of(stone), Some(colour_map("rock-floor")));
+                    assert_eq!(stone.base.emissive, LinearRgba::BLACK);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_sandy_rock_that_glows_or_whose_slot_is_taken_keeps_a_hard_line_with_one_warning() {
+        let scratch = Scratch::new("city-border-taken-slot");
+        let mut app = city_app(&[]);
+        log_on_this_thread(&mut app);
+        let (lit, glowing) = seam(&mut app, 1, SANDY_ROCK);
+        let (mapped, taken) = seam(&mut app, 2, SANDY_ROCK);
+        let glow = LinearRgba::rgb(0.0, 0.2, 0.0);
+        let own = "city://modules/maps/lamp-glow.ktx2";
+        let map = image(&app, own);
+        let mut materials = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+        materials.get_mut(&glowing).expect("the source").emissive = glow;
+        materials
+            .get_mut(&taken)
+            .expect("the source")
+            .emissive_texture = Some(map);
+
+        let log = logged_by(&scratch, || {
+            app.update();
+            app.update();
+        });
+
+        for rock in [lit, mapped] {
+            assert_keeps_only_its_sand(&app, rock);
+        }
+        assert_eq!(weathered(&app, lit).base.emissive, glow);
+        assert_eq!(slot_of(weathered(&app, lit)), None);
+        assert_eq!(slot_of(weathered(&app, mapped)).as_deref(), Some(own));
+        assert_eq!(log.matches("City border:").count(), 1, "{log}");
+    }
+
+    /// In live Home, with every system that follows the hour.
+    #[test]
+    fn the_dark_rocks_never_glow_by_day_at_dusk_or_at_night() {
+        const DAY: HomeTick = 100;
+        const DUSK: HomeTick = DUSK_TICK + DUSK_FADE_TICKS / 2;
+        const NIGHT: HomeTick = DUSK_TICK + DUSK_FADE_TICKS;
+
+        let scratch = Scratch::new("city-border-no-glow");
+        let mut app = live_home_app(&scratch, |app| {
+            add_headless_visibility(app);
+            app.init_asset::<StandardMaterial>();
+        });
+        list_every_map(&mut app);
+        let rocks: Vec<_> = (0_u8..)
+            .zip(MEASURED)
+            .filter(|(_, (_, side))| !matches!(side, Side::Meets(_)))
+            .map(|(number, (name, _))| (name, seam(&mut app, number, name)))
+            .collect();
+        assert_eq!(rocks.len(), 4);
+        let lights = ["Lantern | Glass", "Works | Room1"].map(|name| {
+            let glowing = StandardMaterial {
+                emissive: LinearRgba::rgb(3.0, 1.2, 0.3),
+                ..default()
+            };
+            let mut materials = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+            let glowing = materials.add(glowing);
+            named(&mut app, &glowing, name);
+            glowing
+        });
+        app.update();
+
+        let glow_of = |app: &App, material: &Handle<StandardMaterial>| {
+            let materials = app.world().resource::<Assets<StandardMaterial>>();
+            materials.get(material).expect("the material").emissive
+        };
+        let mut shone = Vec::new();
+        for hour in [DAY, DUSK, NIGHT] {
+            stand_the_clock_at(&mut app, hour);
+
+            for (name, (mesh, source)) in &rocks {
+                let stone = weathered(&app, *mesh);
+                assert_eq!(stone.base.emissive, LinearRgba::BLACK, "{name} at {hour}");
+                assert_eq!(glow_of(&app, source), LinearRgba::BLACK, "{name} at {hour}");
+            }
+            shone.push(lights.each_ref().map(|light| glow_of(&app, light)));
+        }
+        for light in [0, 1] {
+            assert_ne!(shone[0][light], shone[2][light], "a control: the hour came");
+        }
     }
 
     #[test]
@@ -755,6 +1271,9 @@ mod tests {
             ("PAVING_SIDE", Side::Paving),
             ("ROCK_SIDE", Side::Rock),
             ("GREY_SIDE", Side::GreyRock),
+            ("MEETS_SIDE", Side::Meets(Family::Rift)),
+            ("DARK_SIDE", Side::DarkRock(Family::Flags)),
+            ("SANDY_DARK_SIDE", Side::SandyDarkRock(Family::Flags)),
         ] {
             let line = format!("const {name}: u32 = {}u;", side.in_shader());
             assert!(SOURCE.contains(&line), "{line}");
@@ -777,6 +1296,11 @@ mod tests {
         );
         assert_eq!(plain_of(&app, elsewhere), Some(source.id()));
         assert_eq!(wearing_border(&mut app), 1);
+
+        switch(&mut app, SurfaceDetail::Procedural);
+        let elsewhere = &weathered(&app, elsewhere).extension;
+        assert!(!StoneKey::from(elsewhere).bordered);
+        assert_eq!((elsewhere.second_map(), &elsewhere.floor), (None, &None));
     }
 
     /// `faded` of city_border.wesl.
@@ -793,6 +1317,9 @@ mod tests {
             Side::Rock => faded(paving, rock) * ((up - 0.15) * 1.75).clamp(0.0, 1.0),
             Side::Paving => faded(1.0 - paving, rock),
             Side::GreyRock => 0.0,
+            Side::Meets(_) | Side::DarkRock(_) | Side::SandyDarkRock(_) => {
+                panic!("a measured line has no fade")
+            }
         }
     }
 
@@ -820,7 +1347,6 @@ mod tests {
     /// The mix with the mapped normal needs the face seen, which Bevy turns the mapped one to.
     #[test]
     fn each_pass_reads_the_surface_by_its_own_normal_and_mixes_towards_the_face_seen() {
-        let main = include_str!("../../../../../../assets/shaders/city_stone.wesl");
         for line in [
             "let face = face_normal(authored, pbr_input.flags, pbr_input.material.flags, is_front);",
             "let rock = border_rock(instance, stone, metres, ddx, ddy, authored);",
@@ -829,12 +1355,12 @@ mod tests {
             "pbr_input.N = normalize(mix(face, pbr_input.N, rock_left));",
             "pbr_input.N = normalize(mix(plain.N, pbr_input.N, rock_left));",
         ] {
-            assert!(main.contains(line), "{line}");
+            assert!(MAIN_PASS.contains(line), "{line}");
         }
         for line in [
             "let face = face_normal(authored, mesh[in.instance_index].flags, flags, is_front);",
             "let rock = border_rock(in.instance_index, stone, metres, ddx, ddy, authored);",
-            "let amount = border_amount(stone, rock, authored, in.color.a);",
+            "amount = border_amount(stone, rock, authored, in.color.a);",
             "normal = normalize(mix(face, normalize(normal), relief_left(stone, amount)));",
             "if double_sided && !front {",
         ] {
@@ -890,13 +1416,12 @@ mod tests {
 
     #[test]
     fn rock_laid_on_again_is_as_light_as_the_two_layers_it_mixes() {
-        let main = include_str!("../../../../../../assets/shaders/city_stone.wesl");
         for line in [
             "let both = 0.5 * (map_light(pbr_input, in) + dot(rock.colour, LUMINANCE));",
             "let share = patch_share(nearness, both);",
             "/ max(dot(tint, LUMINANCE), 1.0e-4);",
         ] {
-            assert!(main.contains(line), "{line}");
+            assert!(MAIN_PASS.contains(line), "{line}");
         }
 
         let lights = [0.1, 0.3, 0.45, 0.6, 0.9];
@@ -928,7 +1453,6 @@ mod tests {
         }
         assert!(sand_at(0.6, 0.9) > sand_at(0.6, 0.1), "light rock first");
 
-        let main = include_str!("../../../../../../assets/shaders/city_stone.wesl");
         for line in [
             "const SAND_REACH_M: f32 = 1.2;",
             "const SAND_ALPHA_M: f32 = 16.0;",
@@ -938,7 +1462,262 @@ mod tests {
             "let light = clamp(2.0 * (rock_light - ROCK_GREY), -1.0, 1.0);",
             "return smoothstep(0.25, 0.75, nearness + light * PATCH_RAGGED * 0.5 * open);",
         ] {
-            assert!(main.contains(line), "{line}");
+            assert!(MAIN_PASS.contains(line), "{line}");
         }
+    }
+
+    fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
+        let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    /// `shows` of gt_surface: how much of the band a pixel this wide still sees.
+    fn band_seen(pixel: f32) -> f32 {
+        1.0 - smoothstep(0.25, 0.5, pixel / 1.2)
+    }
+
+    /// `floor_share` of city_border.wesl. `wave` and `wear` are its two noises, -1 to 1.
+    fn floor_share(distance: f32, wave: f32, wear: f32, pixel: f32) -> f32 {
+        let plain = if distance > 0.0 { 1.0 } else { 0.0 };
+        let seen = band_seen(pixel);
+        if distance.abs() >= 0.75 || seen <= 0.0 {
+            return plain;
+        }
+        let near = (0.5 + (distance + 0.225 * wave) / 1.2).clamp(0.0, 1.0);
+        let worn = smoothstep(0.25, 0.75, near + wear * 0.45 * 4.0 * near * (1.0 - near));
+        plain + (worn - plain) * seen
+    }
+
+    const CLOSE_BY: f32 = 0.005;
+    /// Both ends and the middle of either noise.
+    const NOISES: [f32; 3] = [-1.0, 0.0, 1.0];
+
+    fn every_noise() -> impl Iterator<Item = (f32, f32)> {
+        NOISES
+            .into_iter()
+            .flat_map(|wave| NOISES.map(|wear| (wave, wear)))
+    }
+
+    /// The body of a function of city_border.wesl.
+    fn body_of(function: &str) -> &'static str {
+        let (_, from) = SOURCE.split_once(function).expect(function);
+        from.split_once("\n}\n").expect("its end").0
+    }
+
+    #[test]
+    fn the_mirror_of_the_floors_share_is_the_shaders() {
+        for line in [
+            "const BAND: f32 = 1.2;",
+            "const WAVE: f32 = 0.225;",
+            "const BAND_REACH: f32 = 0.75;",
+            "const WEAR: f32 = 0.45;",
+            "const WAVE_PERIOD: f32 = 2.4;",
+            "const WEAR_PERIOD: f32 = 0.45;",
+            "const WEAR_AT: vec2<f32> = vec2<f32>(31.7, 11.3);",
+            "const LINE_OCTAVES: i32 = 3;",
+            "const LINE_NOISE_SPAN: f32 = 0.35;",
+            "return clamp(fbm(place, period, LINE_OCTAVES, pixel).x / LINE_NOISE_SPAN, -1.0, 1.0);",
+        ] {
+            assert!(SOURCE.contains(line), "{line}");
+        }
+        let sum = body_of("fn floor_share(");
+        for line in [
+            "let plain = select(0.0, 1.0, distance > 0.0);",
+            "let seen = shows(BAND, pixel);",
+            "if abs(distance) >= BAND_REACH || seen <= 0.0 {\n        return plain;",
+            "let wave = WAVE * line_noise(place, WAVE_PERIOD, pixel);",
+            "let near = clamp(0.5 + (distance + wave) / BAND, 0.0, 1.0);",
+            "let wear = line_noise(place + WEAR_AT, WEAR_PERIOD, pixel);",
+            "let worn = smoothstep(0.25, 0.75, near + wear * WEAR * 4.0 * near * (1.0 - near));",
+            "return mix(plain, worn, seen);",
+        ] {
+            assert!(sum.contains(line), "{line}");
+        }
+        let filter = gt_surface::SHADER_LIBRARY
+            .into_iter()
+            .find(|module| module.import.ends_with("filter"))
+            .expect("the template's filters");
+        assert!(
+            filter
+                .source
+                .contains("return 1.0 - smoothstep(0.25, 0.5, w / period);")
+        );
+    }
+
+    /// The numbers of the city's own drawing of the border: `border_share.py` with the worn line of
+    /// `shared_wear.py`, at the four places it names.
+    #[test]
+    fn the_floors_share_is_the_one_the_border_was_approved_with() {
+        for (wave, wear, shares) in [
+            (0.3318, -0.1985, [0.0, 0.423, 1.0]),
+            (0.4831, -0.0744, [0.0404, 0.6714, 1.0]),
+            (-0.5641, 1.0, [0.1374, 1.0, 1.0]),
+            (0.676, -0.5945, [0.0, 0.1594, 1.0]),
+        ] {
+            for (distance, expected) in [-0.3, 0.0, 0.3].into_iter().zip(shares) {
+                let share = floor_share(distance, wave, wear, CLOSE_BY);
+                assert!((share - expected).abs() < 1.0e-3, "{distance}: {share}");
+            }
+        }
+    }
+
+    #[test]
+    fn past_the_bands_reach_each_side_is_whole_whatever_waves_and_wear_do_and_without_a_step() {
+        assert!(near(floor_share(0.0, 0.0, 0.0, CLOSE_BY), 0.5));
+        for (wave, wear) in every_noise() {
+            for metres in [0.7499, 0.75, 2.0] {
+                let [floor, rock] =
+                    [metres, -metres].map(|at| floor_share(at, wave, wear, CLOSE_BY));
+                assert!(near(floor, 1.0), "{metres}, {wave}, {wear}: {floor}");
+                assert!(near(rock, 0.0), "{metres}, {wave}, {wear}: {rock}");
+            }
+        }
+    }
+
+    #[test]
+    fn far_away_the_plain_line_is_left() {
+        for (wave, wear) in every_noise() {
+            // 20 and 25 real centimetres.
+            for pixel in [0.6, 0.75] {
+                for (distance, expected) in [(-0.1, 0.0), (0.0, 0.0), (0.1, 1.0)] {
+                    assert_eq!(floor_share(distance, wave, wear, pixel), expected);
+                }
+            }
+        }
+        let halfway = floor_share(0.1, -1.0, 0.0, 0.45);
+        let whole = floor_share(0.1, -1.0, 0.0, CLOSE_BY);
+        assert!(near(halfway, 0.5 * (1.0 + whole)), "{halfway} of {whole}");
+    }
+
+    #[test]
+    fn steep_rock_takes_no_floor() {
+        let taken = |up: f32| ((up - 0.15) / 0.35).clamp(0.0, 1.0);
+        assert_eq!([0.0, 0.15].map(taken), [0.0; 2], "a wall");
+        assert_eq!([0.5, 1.0].map(taken), [1.0; 2], "a slope one can walk");
+
+        let amount = body_of("fn measured_amount(");
+        let line = "return share * clamp((authored.y - 0.15) / 0.35, 0.0, 1.0);";
+        assert!(amount.contains(line), "{line}");
+    }
+
+    #[test]
+    fn the_floors_share_knows_no_colour_and_no_map() {
+        let named = "fn floor_share(distance: f32, place: vec2<f32>, pixel: f32) -> f32 {";
+        assert!(SOURCE.contains(named), "{named}");
+        for function in ["fn floor_share(", "fn line_noise("] {
+            let body = body_of(function);
+            for word in ["texture", "colour", "LUMINANCE", "light"] {
+                assert!(!body.contains(word), "{function} has {word}");
+            }
+        }
+    }
+
+    /// `line_distance` of city_border.wesl on a mesh with a second texture coordinate.
+    fn line_distance(side: Side, alpha: f32, mark: f32) -> f32 {
+        if side.in_shader() == 3 {
+            (alpha - 0.5) * 128.0
+        } else {
+            mark
+        }
+    }
+
+    #[test]
+    fn a_place_has_one_share_by_the_floors_alpha_and_by_the_dark_rocks_mark() {
+        let distance_of = body_of("fn line_distance(");
+        assert!(SOURCE.contains("const ALPHA_SPAN: f32 = 128.0;"));
+        assert!(
+            distance_of.contains(
+                "if stone.side == MEETS_SIDE {\n        return (alpha - 0.5) * ALPHA_SPAN;"
+            )
+        );
+        assert!(distance_of.contains("@if(VERTEX_UVS_B)\n    return mark;"));
+
+        let floor = Side::Meets(Family::Rift);
+        let pale_rock = Side::Meets(Family::Flags);
+        let sands_alpha = 1.0;
+        for beyond in [0.0, 0.1, 0.3, 0.7] {
+            for (distance, (wave, wear)) in [beyond, -beyond]
+                .into_iter()
+                .flat_map(|at| every_noise().map(move |n| (at, n)))
+            {
+                let share = |side, alpha, mark| {
+                    let distance = line_distance(side, alpha, mark);
+                    floor_share(distance, wave, wear, CLOSE_BY)
+                };
+                let alpha = 0.5 + distance / 128.0;
+                let by_floor = share(floor, alpha, -1.0);
+                for (rock, alpha) in [
+                    (pale_rock, alpha),
+                    (Side::DarkRock(Family::Flags), 1.0),
+                    (Side::SandyDarkRock(Family::Flags), sands_alpha),
+                ] {
+                    let by_rock = share(rock, alpha, distance);
+                    assert!(
+                        near(by_floor, by_rock),
+                        "{rock:?} at {distance}: {by_floor} and {by_rock}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_floor_lays_the_rock_by_what_the_share_leaves() {
+        let amount = body_of("fn measured_amount(");
+        let share = "let share = floor_share(line_distance(stone, alpha, mark), metres.xz, pixel);";
+        assert!(amount.contains(share), "{share}");
+        assert!(
+            amount.contains("if stone.incoming_from_sides != 0u {\n        return 1.0 - share;")
+        );
+        for (name, side) in MEASURED {
+            let is_floor = name.starts_with("Rock floor") || name.starts_with("Warm paving");
+            let looks = side.neighbour().looks();
+            assert_eq!(looks.from_three_sides, is_floor, "{name}");
+        }
+    }
+
+    /// `rock_brightness` of city_border.wesl.
+    fn rock_brightness(mark: f32) -> f32 {
+        if mark < 0.0 { -mark } else { 1.0 }
+    }
+
+    #[test]
+    fn a_floors_mark_scales_the_rocks_tint_and_none_is_the_rocks_mean() {
+        assert_eq!(rock_brightness(-1.4), 1.4);
+        assert_eq!(rock_brightness(-0.6), 0.6);
+        assert_eq!(rock_brightness(0.0), 1.0);
+        assert!(SOURCE.contains("return select(1.0, -mark, mark < 0.0);"));
+        let laid = "BorderLayer(rock * stone.incoming_tint * rock_brightness(mark), amount)";
+        assert!(MAIN_PASS.contains(laid), "{laid}");
+    }
+
+    /// Both numbers of the second coordinate are clamped to 0 and more before they are used, so the
+    /// floor's (0, -ratio) and the dark rock's distance bring nothing with them.
+    #[test]
+    fn a_mark_of_nothing_or_less_brings_neither_moss_nor_earth_nor_the_rock_over_its_jumps() {
+        for number in ["x", "y"] {
+            let gone = format!(
+                "let nearness = saturate(in.uv_b.{number});\n    if nearness <= 0.0 {{\n        \
+                 return pbr_input;"
+            );
+            assert!(MAIN_PASS.contains(&gone), "{gone}");
+        }
+    }
+
+    #[test]
+    fn only_a_side_with_sand_runs_the_sand_and_the_floor_lies_over_it() {
+        let sand_runs =
+            "if stone.side == GREY_SIDE || stone.side == SANDY_DARK_SIDE {\n        let sides";
+        assert!(MAIN_PASS.contains(sand_runs), "{sand_runs}");
+        let runs = MAIN_PASS.matches("sand_over_grey(in, stone").count();
+        assert_eq!(runs, 1, "the sand is laid in one place");
+        let in_order = "    if stone.side == SANDY_DARK_SIDE {\n        \
+                        pbr_input = laid_over(pbr_input, sand);\n    }\n    \
+                        pbr_input = laid_over(pbr_input, over);";
+        assert!(MAIN_PASS.contains(in_order), "{in_order}");
+        // With no share of the floor what the sand left is drawn.
+        let nothing = "if amount <= 0.0 {\n        return BorderLayer(vec3<f32>(0.0), 0.0);";
+        assert!(MAIN_PASS.contains(nothing), "{nothing}");
+        assert!(MAIN_PASS.contains("vec4<f32>(mix(colour, layer.colour, layer.amount), 1.0)"));
     }
 }
