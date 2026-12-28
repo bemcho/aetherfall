@@ -38,6 +38,7 @@ use bevy::{
 
 use super::{
     CloseWaitLimit, GardenBed, GardenChoice, GardenFolder, GardenRow, GardenState, ReleaseCheck,
+    StartupGraphics,
     far::FarGreen,
     give_up_close, give_up_middle,
     layout::{
@@ -662,7 +663,7 @@ fn unchecked(file: String, reason: &str) -> GardenError {
 /// What loading the close files reads and writes.
 #[derive(SystemParam)]
 pub(super) struct CloseFiles<'w> {
-    graphics: Res<'w, super::StartupGraphics>,
+    graphics: Res<'w, StartupGraphics>,
     folder: Res<'w, GardenFolder>,
     row: Res<'w, GardenRow>,
     wind: Res<'w, WindClock>,
@@ -726,7 +727,11 @@ pub(super) fn load_the_close_files(mut state: ResMut<GardenState>, files: CloseF
                     materials: &mut materials,
                     species: &mut species,
                 };
-                requests.mesh(Tier::Close, &name, close_compression(*graphics));
+                requests.mesh(
+                    Tier::Close,
+                    &name,
+                    close_compression(*graphics, release.profile),
+                );
                 requests.mesh(Tier::Middle, &name, None);
             }
             Poll::Ready(Err(why)) => give_up_close(release, &name, why),
@@ -912,13 +917,28 @@ pub(super) fn tell_the_fit(
         return;
     }
     state.told_fit = Some(choice);
-    if choice == GardenChoice::Ultra
+    if state.profile != StartupGraphics::Full {
+        info!(
+            "Home gardens: Auto fitted {} detail={} close={} far={}",
+            state.profile,
+            species
+                .held_at(choice)
+                .filter(|((tier, _), _)| *tier == Tier::Detail)
+                .count(),
+            garden.close.len(),
+            far.meshes().count()
+        );
+    } else if choice == GardenChoice::Ultra
         && let ReleaseCheck::Ready(release) = &state.release
     {
         tell_what_ultra_draws(release, garden.close.len(), *lines);
     }
     moments.write(MemoryMoment::GardensFitted {
-        quality: choice.word(),
+        quality: if state.profile == StartupGraphics::Full {
+            choice.word()
+        } else {
+            super::AUTO
+        },
         plant_bytes: plant_bytes(&files, &species, &far, choice),
     });
 }

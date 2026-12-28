@@ -983,7 +983,8 @@ fn packed_close_plants_still_warm_from_three_corners() {
     let vertices = whole.count_vertices();
     whole.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[5.5, 0.5, 0.0, 1.0]; vertices]);
     let original = whole.get_vertex_buffer_size();
-    let args = planting::close_compression(StartupGraphics::Compact).unwrap();
+    let args =
+        planting::close_compression(StartupGraphics::Compact, StartupGraphics::Full).unwrap();
     whole.compress_mesh(&args).unwrap();
     assert_eq!(whole.get_vertex_buffer_size(), vertices * 44);
     assert_eq!(original, vertices * 72);

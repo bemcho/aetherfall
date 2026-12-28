@@ -118,8 +118,8 @@ impl StartupGraphics {
 
     pub(crate) fn auto_ceiling(self) -> usize {
         match self {
-            Self::Minimum => 0,
-            Self::Compact | Self::Balanced => DEFAULT_START,
+            Self::Minimum | Self::Compact => 0,
+            Self::Balanced => DEFAULT_START,
             Self::High => DEFAULT_LADDER.len() - 2,
             Self::Full => DEFAULT_LADDER.len() - 1,
         }
