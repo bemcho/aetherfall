@@ -186,20 +186,30 @@ fn paving_with_north(height: f32, change: impl Fn(Vec3) -> Vec3) -> Vec<Face> {
         .collect()
 }
 
+fn across_the_edge(bottom: f32, high: f32) -> Vec<Face> {
+    wall(Vec3::new(-9., bottom, NORTH_EDGE), Vec3::X * 0.8, high)
+}
+
+fn ending_at_a_wall(height: f32) -> Vec<Face> {
+    [paving(height), across_the_edge(height, 6.)].concat()
+}
+
+fn ending_at_a_rim(height: f32) -> Vec<Face> {
+    paving_with_north(height, |corner| corner - Vec3::Y * 12.)
+}
+
+/// Its bed alone would let a body step down: the baker's unseen band stops it.
+fn ending_at_the_water(height: f32) -> Vec<Face> {
+    let bed = paving_with_north(height, |corner| corner - Vec3::Y * 0.6);
+    [bed, across_the_edge(height - 1., 5.5)].concat()
+}
+
 #[test]
 fn a_long_roll_stops_at_a_wall_a_rim_and_the_water_where_a_run_does() {
-    let across = |bottom, high| wall(Vec3::new(-9., bottom, NORTH_EDGE), Vec3::X * 0.8, high);
-    let at_a_wall = |height: f32| [paving(height), across(height, 6.)].concat();
-    let at_a_rim = |height| paving_with_north(height, |corner| corner - Vec3::Y * 12.);
-    // Its bed alone would let a body step down: the baker's unseen band stops it.
-    let at_the_water = |height: f32| {
-        let bed = paving_with_north(height, |corner| corner - Vec3::Y * 0.6);
-        [bed, across(height - 1., 5.5)].concat()
-    };
-    let places: [(&str, &dyn Fn(f32) -> Vec<Face>); 3] = [
-        ("wall", &at_a_wall),
-        ("rim", &at_a_rim),
-        ("water", &at_the_water),
+    let places: [(&str, fn(f32) -> Vec<Face>); 3] = [
+        ("wall", ending_at_a_wall),
+        ("rim", ending_at_a_rim),
+        ("water", ending_at_the_water),
     ];
     for (name, faces) in places {
         let run = [KeyCode::KeyW, KeyCode::ShiftLeft];
