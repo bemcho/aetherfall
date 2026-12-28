@@ -745,6 +745,12 @@ mod tests {
         assert!(is_high(&mut world, above));
         assert!(!is_high(&mut world, Vec3::new(2., 62., 13.)), "behind them");
         assert!(is_high(&mut world, above));
+        // At z 5 the limit lies 102.2 over the root.
+        let in_the_gap = Vec3::new(2., 104., 5.);
+        assert!(is_high(&mut world, in_the_gap), "coming from above");
+        assert!(!is_high(&mut world, Vec3::new(2., 62., 13.)));
+        assert!(!is_high(&mut world, in_the_gap), "coming from below");
+        assert!(is_high(&mut world, above));
         let in_the_hall = Vec3::new(1.6, 65., -108.);
         assert!(!is_high(&mut world, in_the_hall), "indoors");
         assert!(is_high(&mut world, above));

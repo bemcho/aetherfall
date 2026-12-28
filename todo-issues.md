@@ -1659,3 +1659,17 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
 - **Found** on 25/12/2026 by walk 57 (`tools/walk_city_visit.sh`), whose picture came 2 s after
   F3; it now waits 8 s. Seen with city r9 and with r8e1.
 - **Suggested fix:** None planned: it goes away with the F3 view.
+
+## The box that counts as indoors also holds roof terrace under the open sky
+
+- **What:** `Indoors` (`crates/aetherfall/src/home/on_foot/indoors.rs`) is a box up to y 124.92 from
+  the city's root. North of the lobby about 190 m2 of level roof terrace round the round roof (y 91
+  to 107) lies in it. An eye there counts as indoors: no clouds, the house's rooms drawn, the rock in
+  them gone. A person there would have their eye held close.
+- **Not reachable today:** no floor, covered stairs included, joins that terrace to the gate or to the
+  city round it, with steps of 35 cm or of 70 cm, and a walk begins only at street level outside the
+  box. An eye that follows somebody who walks elsewhere can still get there.
+- **Found** on 28/12/2026 by the check of city r15's walk cells, and in the review of
+  `task/hall-from-above`.
+- **Suggested fix:** Before a stair or a roof garden opens up there, let the box end below the terrace
+  or ask for the floor's height under the feet, with a test that stands somebody there.

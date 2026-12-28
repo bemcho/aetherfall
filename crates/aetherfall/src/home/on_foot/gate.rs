@@ -4,6 +4,7 @@
 
 use bevy::prelude::*;
 
+use super::indoors::LOBBY_NORTH;
 use crate::home::look_out::RootBox;
 
 /// The gateway's floor between its jambs, from the city's root.
@@ -11,8 +12,6 @@ pub(super) const GATEWAY: Segment3d = Segment3d {
     vertices: [Vec3::new(-8.05, 57., -9.2), Vec3::new(12.05, 57., -9.2)],
 };
 const HEIGHT: f32 = 28.7;
-/// Where the lobby behind the gate ends, at the broad way's door.
-const LOBBY_ENDS_Z: f32 = -39.2;
 /// How far over the last view past the lobby an eye rises before it counts as high, a real metre.
 /// It is low again only in that view, so that an eye at the limit does not flicker.
 const HIGH_FROM: f32 = 3.;
@@ -96,6 +95,7 @@ pub(super) fn opening() -> RootBox {
 
 /// Whether an eye outdoors stands so high that, through the gateway and the panes beside it, it
 /// meets nothing behind the lobby.
+/// True as well of a low eye north of the lobby, which has no view through the front.
 pub(super) fn is_eye_high(eye: Vec3, was_high: bool) -> bool {
     over_the_last_view_past_the_lobby(eye) > if was_high { 0. } else { HIGH_FROM }
 }
@@ -104,7 +104,7 @@ pub(super) fn is_eye_high(eye: Vec3, was_high: bool) -> bool {
 /// Whoever looks from over it through the front meets the lobby's floor.
 fn over_the_last_view_past_the_lobby(eye: Vec3) -> f32 {
     let top = GATEWAY.center().with_y(opening().high.y);
-    let foot = GATEWAY.center().with_z(LOBBY_ENDS_Z);
+    let foot = GATEWAY.center().with_z(LOBBY_NORTH);
     let down = foot - top;
     (eye - top).dot(Vec3::new(0., -down.z, down.y).normalize())
 }
@@ -156,7 +156,7 @@ mod tests {
                     let through = Vec3::new(top.x + east, through_y, top.z);
                     let way = through - eye_at(height);
                     let floor = through + way * ((through_y - GATEWAY.center().y) / -way.y);
-                    assert!(floor.z > LOBBY_ENDS_Z, "{away} {east} {through_y}: {floor}");
+                    assert!(floor.z > LOBBY_NORTH, "{away} {east} {through_y}: {floor}");
                 }
             }
         }
