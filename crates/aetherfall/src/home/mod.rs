@@ -15,6 +15,7 @@ mod art {
     pub(super) mod barrel_roofs;
     pub(super) mod city;
     mod flywheels;
+    mod garden_stairs;
     pub(super) mod gardens;
     pub(super) mod glow;
     pub(crate) mod greenhouse;
@@ -42,6 +43,7 @@ mod art {
         reason = "pilot preparation and live LOD updates await the retained baseline"
     )]
     mod pilot;
+    mod people_places;
     mod planets;
     pub(super) mod registration;
     pub(super) mod resident_cloth;
