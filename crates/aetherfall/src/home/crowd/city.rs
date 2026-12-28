@@ -829,6 +829,29 @@ mod tests {
     }
 
     #[test]
+    fn a_bench_before_uneven_ground_is_left_out_as_not_level() {
+        let shipped = Benches::shipped();
+        let under_it = shipped.stand_at(shipped.all[0]).map(|m| m.floor() as i32);
+        let step_m = room().level_m + 0.01;
+        let (grid, origin) = square_map_of(|cell| {
+            let off = [0, 1].map(|axis| cell[axis].abs_diff(under_it[axis]));
+            Some(match off[0].max(off[1]) {
+                0 => step_m,
+                1 => step_m * 0.5,
+                _ => 0.0,
+            })
+        });
+        let lanes = proven_lanes(&grid, origin, &CITY_RUNS).unwrap();
+
+        let places = berths::places(&grid, origin, &lanes, &room(), &shipped).unwrap();
+
+        assert_eq!(
+            places.benches_left_out,
+            [(shipped.all[0], berths::BenchRefusal::NotLevel)]
+        );
+    }
+
+    #[test]
     fn a_bench_with_a_hole_on_the_way_to_it_is_left_out() {
         let shipped = Benches::shipped();
         let first = shipped.stand_at(shipped.all[0]);
