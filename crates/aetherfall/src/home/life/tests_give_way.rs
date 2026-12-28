@@ -18,7 +18,7 @@ const PICTURES_HZ: u16 = 30;
 const PICTURE_S: f32 = 1.0 / PICTURES_HZ as f32;
 /// What a way past may be too narrow by, for the looks ahead are farther apart than pictures.
 const ROUGHLY_M: f32 = 0.05;
-/// The most that a body may stand into the player's where there is no way past: a hand's breadth.
+/// A hand's breadth. Whoever stands farther into the player than this is counted by themselves.
 const HAND_M: f32 = 0.10;
 
 /// The city's people and a player among them.
@@ -51,8 +51,7 @@ impl Scene {
             streets: &self.life,
             residents: &self.residents,
         };
-        self.gives_way
-            .go_on(around, player, self.clock_s, PICTURE_S);
+        self.gives_way.bring_to(self.clock_s, around, player);
     }
 
     fn planned(&self) -> Vec<Moment> {
@@ -151,12 +150,17 @@ fn nobody_jumps_as_they_step_aside() {
     let Some(mut scene) = Scene::of_the_city() else {
         return;
     };
-    let most_m = scene.residents.metres(0.05) + scene.residents.fastest_pace_m_s() * PICTURE_S;
+    let rules = scene.residents.gives_way;
+    // As fast as they go sideways, and what is left when a sidestep is over.
+    let most_m = 1.1 * rules.slant * scene.residents.fastest_pace_m_s() * PICTURE_S
+        + scene.residents.metres(0.005);
+    let farthest_m = rules.most_m + scene.residents.metres(0.05);
     for place in scene.places_on_their_ways(20) {
         let player = scene.player_at(place, Vec2::ZERO);
         let mut before = (scene.planned(), scene.shown());
-        for _ in 0..12 * PICTURES_HZ {
-            scene.picture(player);
+        // Whoever stands beside their place as the player leaves comes back when they walk on.
+        for picture in 0..32 * PICTURES_HZ {
+            scene.picture(player.filter(|_| picture < 12 * PICTURES_HZ));
             let now = (scene.planned(), scene.shown());
             for id in 0..now.1.len() {
                 // Only the sidestep is asked: how far the shown place moved off the planned one.
@@ -164,6 +168,10 @@ fn nobody_jumps_as_they_step_aside() {
                     Vec2::from(shown[id].at) - Vec2::from(planned[id].at)
                 };
                 let moved_m = off(&now).distance(off(&before));
+                assert!(
+                    off(&now).length() < farthest_m,
+                    "walker {id} is too far off their way at {place:?}"
+                );
                 assert!(
                     moved_m < most_m,
                     "walker {id} jumps {moved_m} m at {place:?}"
@@ -175,7 +183,7 @@ fn nobody_jumps_as_they_step_aside() {
 }
 
 #[test]
-fn a_player_who_follows_slowly_behind_drives_nobody_aside() {
+fn a_player_who_follows_somebody_slowly_does_not_drive_them_aside() {
     let Some(mut scene) = Scene::of_the_city() else {
         return;
     };
@@ -255,10 +263,48 @@ impl Passes {
 struct Count {
     ahead: Passes,
     unforeseen: Passes,
+    /// Those who walk up to the player and stop there by their timetable, while they still walk.
+    halted: Passes,
+    /// Those who stand there or are about to touch as the player appears.
+    left_out: usize,
     /// The pictures in which two parties that are apart as planned stand into each other, and by
     /// how much at the worst.
     strangers_overlapped: usize,
     strangers_worst_m: f32,
+    /// How often somebody beside their way has no ground below them.
+    without_ground: usize,
+}
+
+impl Count {
+    fn look_for_strangers(&mut self, scene: &Scene, planned: &[Moment], shown: &[Moment]) {
+        let walkers: Vec<(usize, f32)> = scene
+            .life
+            .walkers()
+            .map(|walker| (scene.life.party_of(walker.id), walker.reach_m))
+            .collect();
+        for one in 0..shown.len() {
+            if planned[one].at == shown[one].at {
+                continue;
+            }
+            if walker_altitude_m(&scene.table, shown[one].at, || 0.0).is_none() {
+                self.without_ground += 1;
+            }
+            for other in 0..shown.len() {
+                let both_step_aside = planned[other].at != shown[other].at;
+                if walkers[one].0 == walkers[other].0 || both_step_aside && other < one {
+                    continue;
+                }
+                let overlap_m = |moments: &[Moment]| {
+                    walkers[one].1 + walkers[other].1 - distance(moments[one].at, moments[other].at)
+                };
+                let shown_m = overlap_m(shown) / scene.residents.metres(1.0);
+                if shown_m > 0.0 && overlap_m(planned) <= 0.0 {
+                    self.strangers_overlapped += 1;
+                    self.strangers_worst_m = self.strangers_worst_m.max(shown_m);
+                }
+            }
+        }
+    }
 }
 
 /// `player_at` tells where the player is and goes, so many seconds after they came to `place`.
@@ -269,19 +315,14 @@ fn passes(
     player_after: impl Fn(&Scene, Point, f32) -> Option<Player>,
 ) -> Count {
     let reaches_m = scene.reaches_m();
-    let parties: Vec<usize> = scene
-        .life
-        .walkers()
-        .map(|walker| scene.life.party_of(walker.id))
-        .collect();
     let body_m = scene.residents.gives_way.player_m;
     let real_m = scene.residents.metres(1.0);
     let mut count = Count::default();
     for &place in places {
-        // The planned and the shown overlap of each while the player is there. Who is there or
-        // about to touch as the player appears cannot step aside in time and is not counted.
-        let mut overlaps_m: BTreeMap<usize, [f32; 2]> = BTreeMap::new();
-        let mut had_no_time = BTreeSet::new();
+        // The farthest that each stands into the player while they walk.
+        let mut overlaps_m: BTreeMap<usize, f32> = BTreeMap::new();
+        let mut left_out = BTreeSet::new();
+        let mut halted = BTreeSet::new();
         let mut first_touch: BTreeMap<usize, (Meeting, String)> = BTreeMap::new();
         for picture in 0..lasts_s * PICTURES_HZ {
             let after_s = f32::from(picture) * PICTURE_S;
@@ -298,8 +339,17 @@ fn passes(
                 if planned_m <= 0.0 && shown_m <= 0.0 {
                     continue;
                 }
-                if after_s < scene.residents.gives_way.looks_ahead_s || !walks(&shown[id]) {
-                    had_no_time.insert(id);
+                let is_first = !overlaps_m.contains_key(&id) && !left_out.contains(&id);
+                let had_no_time = after_s < scene.residents.gives_way.looks_ahead_s;
+                if is_first && (had_no_time || !walks(&planned[id])) {
+                    left_out.insert(id);
+                }
+                if left_out.contains(&id) {
+                    continue;
+                }
+                if !walks(&planned[id]) {
+                    halted.insert(id);
+                    continue;
                 }
                 let most_m = overlaps_m.entry(id).or_insert_with(|| {
                     let met = if planned_m > 0.0 {
@@ -324,44 +374,35 @@ fn passes(
                             ),
                         ),
                     );
-                    [0.0; 2]
+                    0.0
                 });
-                *most_m = [most_m[0].max(planned_m), most_m[1].max(shown_m)];
+                *most_m = shown_m.max(*most_m);
             }
-            for one in 0..shown.len() {
-                for other in one + 1..shown.len() {
-                    if parties[one] == parties[other] {
-                        continue;
-                    }
-                    let overlap_m = |moments: &[Moment]| {
-                        reaches_m[one] + reaches_m[other]
-                            - distance(moments[one].at, moments[other].at)
-                    };
-                    let shown_m = overlap_m(&shown) / real_m;
-                    if shown_m > 0.0 && overlap_m(&planned) <= 0.0 {
-                        count.strangers_overlapped += 1;
-                        count.strangers_worst_m = count.strangers_worst_m.max(shown_m);
-                    }
-                }
-            }
+            count.look_for_strangers(scene, &planned, &shown);
         }
-        for (id, [_, shown_m]) in overlaps_m {
-            if had_no_time.contains(&id) {
-                continue;
-            }
+        count.left_out += left_out.len();
+        for (id, shown_m) in overlaps_m {
             let shown_m = shown_m / real_m;
             let (meeting, how) = &first_touch[&id];
             if shown_m > ROUGHLY_M {
-                println!("walker {id} touched by {shown_m:.2} m, {meeting:?}: {how}");
+                let stops = if halted.contains(&id) {
+                    ", stops there"
+                } else {
+                    ""
+                };
+                println!("walker {id} touched by {shown_m:.2} m, {meeting:?}{stops}: {how}");
             }
-            match meeting {
-                Meeting::Ahead => count.ahead.add(shown_m),
-                Meeting::Unforeseen => count.unforeseen.add(shown_m),
-            }
+            let passes = match meeting {
+                _ if halted.contains(&id) => &mut count.halted,
+                Meeting::Ahead => &mut count.ahead,
+                Meeting::Unforeseen => &mut count.unforeseen,
+            };
+            passes.add(shown_m);
         }
-        // Everybody is back on their way before the player stands somewhere else.
+        // Who walks is back on their way before the player stands somewhere else.
         for _ in 0..8 * PICTURES_HZ {
             scene.picture(None);
+            count.look_for_strangers(scene, &scene.planned(), &scene.shown());
         }
     }
     count
@@ -384,6 +425,7 @@ fn most_people_find_a_way_past_a_player_who_stands() {
     assert!(all > places.len(), "too few passes: {count:?}");
     assert!(touched * 20 <= all, "{count:?}");
     assert_eq!(count.strangers_overlapped, 0, "{count:?}");
+    assert_eq!(count.without_ground, 0, "{count:?}");
 }
 
 /// The player comes to the place straight at `pace_m_s`, in real metres, from each side in turn.
@@ -403,6 +445,7 @@ fn check_a_player_comes_through(pace_m_s: f32) {
     assert!(count.ahead.all > 15, "too few passes: {count:?}");
     assert!(count.ahead.touched * 10 <= count.ahead.all, "{count:?}");
     assert_eq!(count.strangers_overlapped, 0, "{count:?}");
+    assert_eq!(count.without_ground, 0, "{count:?}");
 }
 
 #[test]

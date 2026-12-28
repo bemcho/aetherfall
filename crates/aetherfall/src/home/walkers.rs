@@ -24,7 +24,7 @@ use super::{
     },
     driver::{HomeGame, HomeLook},
     layout::{Place, TableLayout},
-    on_foot::OnFoot,
+    on_foot::{OnFoot, OnFootSystems},
 };
 use crate::{AppState, pause::pause_closed};
 
@@ -199,7 +199,13 @@ pub fn add_walkers(app: &mut App) {
                     .run_if(settings_closed())
                     .run_if(not(resource_exists::<StillPeople>)),
                 (
-                    (choose_shown_parties, give_way_on_foot, place_street_walkers).chain(),
+                    (
+                        choose_shown_parties,
+                        bring_the_streets_on,
+                        give_way_on_foot.after(OnFootSystems::Step),
+                        place_street_walkers,
+                    )
+                        .chain(),
                     place_hall_walkers,
                 ),
             )
@@ -384,35 +390,35 @@ fn share_of_picture(camera: &Camera, eye: Vec3, feet: Vec3, height_m: f32) -> f3
     height_m * picture_heights_per_m_at_1_m / eye.distance(feet)
 }
 
-/// Brings the street life to this picture and lets it step aside for whoever is on foot.
+fn bring_the_streets_on(clock: Res<WalkClock>, mut streets: ResMut<StreetLife>) {
+    streets.advance(clock.0);
+}
+
+/// Lets people step aside for whoever is on foot.
 fn give_way_on_foot(
     clock: Res<WalkClock>,
     look: Res<HomeLook>,
     residents: Res<ResidentRules>,
     walk: Option<Res<OnFoot>>,
-    mut streets: ResMut<StreetLife>,
+    streets: Res<StreetLife>,
     mut gives_way: ResMut<GivesWay>,
-    mut last_s: Local<f32>,
 ) {
-    let clock_s = clock.0;
-    streets.advance(clock_s);
-    // A new visit starts the clock again.
-    let lasts_s = (clock_s - *last_s).max(0.0);
-    *last_s = clock_s;
-    let player = walk.map(|walk| {
-        let feet = walk.feet();
-        Player {
-            at: Vec2::new(feet.x, feet.z),
-            altitude_m: feet.y,
-            goes_m_s: walk.goes_m_s() * residents.metres(1.0),
-        }
-    });
+    let player = walk.map(|walk| player_on(&walk, &residents));
     let around = Surroundings {
         table: &look.table,
         streets: &streets,
         residents: &residents,
     };
-    gives_way.go_on(around, player, clock_s, lasts_s);
+    gives_way.bring_to(clock.0, around, player);
+}
+
+fn player_on(walk: &OnFoot, residents: &ResidentRules) -> Player {
+    let feet = walk.feet();
+    Player {
+        at: Vec2::new(feet.x, feet.z),
+        altitude_m: feet.y,
+        goes_m_s: walk.goes_m_s() * residents.metres(1.0),
+    }
 }
 
 fn place_street_walkers(
@@ -690,6 +696,59 @@ mod tests {
             .filter(|(walker, _)| walker.bench == bench)
             .map(|(_, visibility)| *visibility)
             .collect()
+    }
+
+    /// Where every street walker stands on the map, by number.
+    fn street_places(app: &mut App) -> BTreeMap<u16, [f32; 2]> {
+        let world = app.world_mut();
+        world
+            .query_filtered::<(&Walker, &Transform), With<StreetWalker>>()
+            .iter(world)
+            .map(|(walker, place)| (walker.id.0, [place.translation.x, place.translation.z]))
+            .collect()
+    }
+
+    fn planned_places(app: &App) -> BTreeMap<u16, [f32; 2]> {
+        let streets = streets(app);
+        streets
+            .walkers()
+            .map(|walker| (walker.id.0, streets.moment(walker.id, walked_s(app)).at))
+            .collect()
+    }
+
+    #[test]
+    fn whoever_is_on_foot_is_stepped_aside_for_in_the_running_home() {
+        let mut app = day_one_app();
+        app.update();
+        assert_eq!(street_places(&mut app), planned_places(&app));
+        let somebody = streets(&app)
+            .walkers()
+            .map(|walker| streets(&app).foreseen(walker.id, walked_s(&app) + 2.0))
+            .find(|moment| moment.state.activity == Activity::Walk);
+        let at = somebody.expect("somebody is on their way").at;
+        let table = &app.world().resource::<HomeLook>().table;
+        let altitude_m = walker_altitude_m(table, at, || 0.0).expect("people walk on ground");
+        let feet = Vec3::new(at[0], altitude_m, at[1]);
+        app.insert_resource(OnFoot::at(feet, Vec2::ZERO));
+
+        let steps_aside = (0..200).any(|_| {
+            app.update();
+            street_places(&mut app) != planned_places(&app)
+        });
+
+        assert!(steps_aside, "nobody after {} s", walked_s(&app));
+    }
+
+    #[test]
+    fn the_player_goes_in_the_maps_metres() {
+        let app = day_one_app();
+        let residents = app.world().resource::<ResidentRules>();
+        let feet = Vec3::new(3.0, 57.0, -4.0);
+
+        let player = player_on(&OnFoot::at(feet, Vec2::new(1.5, 0.0)), residents);
+
+        assert_eq!((player.at, player.altitude_m), (Vec2::new(3.0, -4.0), 57.0));
+        assert_eq!(player.goes_m_s, Vec2::new(residents.metres(1.5), 0.0));
     }
 
     #[test]
