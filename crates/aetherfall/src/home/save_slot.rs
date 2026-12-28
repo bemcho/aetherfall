@@ -99,7 +99,7 @@ fn save_exists(path: &Path) -> Result<bool, String> {
         .map_err(|error| format!("could not look for save {}: {error}", path.display()))
 }
 
-fn new_month(
+pub fn new_month(
     data: HomeData,
     setup: &HomeSetup,
     pack: Option<SlicePack>,

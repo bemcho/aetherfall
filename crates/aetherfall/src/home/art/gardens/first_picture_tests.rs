@@ -13,10 +13,11 @@ use super::{
     planting::GardenDecoration,
     swap_tests::{
         HeldReader, INFILL_MAP, REPLACED, SUPERSEDED, Source, TEST_FRAME,
-        assert_nothing_has_swapped, choose, city_with_gardens, city_with_gardens_in, close_file,
-        compiling, files_loaded_but_the_close_meshes, files_loaded_but_the_maps_of, fit,
-        garden_root_shown, logged_by, refusal, refused_error, release_with_close_models,
-        release_with_models, run_until, samples_drawn, set_frame_time,
+        assert_nothing_has_swapped, assert_one_garden_is_shown, choose, city_with_gardens,
+        city_with_gardens_in, close_file, compiling, files_loaded_but_the_close_meshes,
+        files_loaded_but_the_maps_of, fit, fitted_bed, garden_root_shown, logged_by, refusal,
+        refused_error, release_with_close_models, release_with_models, run_until, samples_drawn,
+        set_frame_time,
     },
     tests::{INFILL_COVER, count, hidden_modules, shown_replacements},
     warming::PipelineSample,
@@ -235,7 +236,7 @@ fn a_file_that_never_arrives_holds_the_city_no_longer_than_the_cap() {
 }
 
 #[test]
-fn a_late_close_file_is_given_up_before_the_citys_hold_when_all_else_is_quick() {
+fn a_late_close_file_holds_the_city_neither_before_nor_after_it_comes_in() {
     let scratch = Scratch::new("gardens-first-close-late");
     let folder = release_with_close_models(&scratch);
     let close = close_file();
@@ -243,7 +244,7 @@ fn a_late_close_file_is_given_up_before_the_citys_hold_when_all_else_is_quick() 
         held: &[&close],
         ..default()
     };
-    let (mut app, _source) = city_with_gardens(&folder, held);
+    let (mut app, source) = city_with_gardens(&folder, held);
     stand_in::stream_into(&mut app, &scratch.0.join("city"));
     app.insert_resource(CloseWaitLimit(CLOSE_WAIT_LIMIT_S));
     choose(&mut app, GardenChoice::Ultra);
@@ -259,9 +260,18 @@ fn a_late_close_file_is_given_up_before_the_citys_hold_when_all_else_is_quick() 
 
     assert_eq!(
         give_ups, 0,
-        "the close mesh is given up before the city's hold"
+        "the close mesh is done without before the city's hold"
     );
     assert_the_gardens_stand(&mut app);
+
+    let opened = fitted_bed(&mut app);
+    source.let_go(&close);
+    run_until(&mut app, "the late close mesh planted", |app| {
+        assert!(city_shows(app), "no loading cover comes back");
+        assert!(!app.world().resource::<FirstPictureHold>().0);
+        assert_one_garden_is_shown(app);
+        fitted_bed(app) != opened
+    });
 }
 
 #[test]
