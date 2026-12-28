@@ -25,7 +25,7 @@ EVENTS = (
 PICTURES = {
     MONTH: ("call", "call-banner", "battle-start", "surrender-question", "result", "home-after",
             "stores", "card-proof-hall-failure", "benches-idle",
-            *(f"card-{event}" for event, _ in EVENTS[1:]), "close", "closed"),
+            *(f"card-{event}" for event, _ in EVENTS[1:]), "close", "closed", "new-month"),
     RELOAD: ("second-start",),
 }
 
@@ -60,14 +60,20 @@ def month_lines(save):
         "Home 10800: PromptOpened(Close)",
         "Home 10800: MonthClosed",
         f"Home 10800: saved {save} hash fedcba9876543210",
+        "Home: the finished Month was kept as /slots/finished-1-fedcba9876543210.ron",
+        f"Home 10800: saved {save} hash fedcba9876543210",
+        "Home 0: DayBegan { day: 1 }",
+        "Home 0: PromptOpened(StartCard)",
+        "Home shown after 1889 ms",
+        f"Home 1: saved {save} hash 0123456789abcdef",
     ]
 
 
 def reload_lines(save):
     return [
-        "Home: the saved Month was closed; a new Month begins",
-        "Home 0: DayBegan { day: 1 }",
-        f"Home 0: saved {save} hash 0123456789abcdef",
+        f"Home 1: loaded {save} hash 0123456789abcdef",
+        "Home shown after 0 ms",
+        f"Home 1: saved {save} hash 0123456789abcdef",
     ]
 
 
@@ -76,9 +82,13 @@ REQUIRED = {
     MONTH: ("loaded ", "Home: to the Weighing, seed 1", "Game ready", "Home: the Weighing is recorded",
             "DayBegan { day: 16 }", "PromptOpened(Say)", "Bench panel reopened",
             *(answered(event, choice) for event, choice in EVENTS),
-            "PromptOpened(Close)", ": MonthClosed"),
-    RELOAD: ("the saved Month was closed", "DayBegan { day: 1 }"),
+            "PromptOpened(Close)", ": MonthClosed", "the finished Month was kept", "DayBegan { day: 1 }"),
+    RELOAD: ("loaded ",),
 }
+
+# The save of the new Month, and the closed Month as the game keeps it.
+NEW_MONTH = "state: ( closed: false, ) a new Month"
+KEPT_MONTH = "state: ( weighing: ( result: Some(SetDown), ), closed: true, )"
 
 # Plays the game's part of one run: a stand-in game process, its log lines, its save and the
 # pictures. FAULT holds the one thing that goes wrong, or nothing.
@@ -122,8 +132,12 @@ lines = [line.format_map({"save": save}) if "{save}" in line else line for line 
 if tag == "month-end":
     assert save.read_text() == "state: ( closed: false, )"
     save.write_text(run["save"])
+    if run["kept"] is not None:
+        slots = save.parent / "month-end-slots"
+        slots.mkdir(exist_ok=True)
+        (slots / "finished-1-fedcba9876543210.ron").write_text(run["kept"])
 else:
-    save.write_text("state: ( closed: false, ) a new Month")
+    assert save.read_text() == run["save"]
 
 BRASS = (213, 168, 71)
 for step in steps:
@@ -136,9 +150,15 @@ for step in steps:
         draw.rectangle((713, 429, 874, 472), fill=BRASS)
     if shot == "closed" and not fault.get("dark_close"):
         draw.rectangle((500, 530, 780, 568), fill=BRASS)
+    if shot == "new-month":
+        if fault.get("summary_stays"):
+            draw.rectangle((500, 530, 780, 568), fill=BRASS)
+        if not fault.get("no_start_card"):
+            draw.rectangle((600, 367, 681, 410), fill=BRASS)
     if shot != "call":
         if not fault.get("same_day"):
-            draw.rectangle((600, 22, 620, 32), fill=(230, 230, 230))
+            at = 640 if shot == "new-month" and not fault.get("same_new_day") else 600
+            draw.rectangle((at, 22, at + 20, 32), fill=(230, 230, 230))
         if not fault.get("same_stores"):
             draw.rectangle((60, 40, 120, 52), fill=(230, 230, 230))
     picture.save(out / f"{tag}-{shot}.png")
@@ -174,9 +194,8 @@ class Walk:
         walker.chmod(0o755)
         self.save = self.out(MONTH).resolve() / "month-end.ron"
         runs = {
-            MONTH: {"lines": month_lines(self.save),
-                    "save": "state: ( weighing: ( result: Some(SetDown), ), closed: true, )"},
-            RELOAD: {"lines": reload_lines(self.save)},
+            MONTH: {"lines": month_lines(self.save), "save": NEW_MONTH, "kept": KEPT_MONTH},
+            RELOAD: {"lines": reload_lines(self.save), "save": NEW_MONTH},
         }
         if change:
             change(runs, self.save)
@@ -205,9 +224,9 @@ def adding(tag, line):
     return change
 
 
-def saving(text):
+def keeping(text):
     def change(runs, _save):
-        runs[MONTH]["save"] = text
+        runs[MONTH]["kept"] = text
     return change
 
 
@@ -225,18 +244,23 @@ def bad_walks():
     yield ("a panic", "no error and no panic", {"change": adding(MONTH, "thread 'main' panicked at x")})
     for tag, shot in ((MONTH, "call"), (MONTH, "battle-start"), (MONTH, "result"),
                       (MONTH, "home-after"), (MONTH, "card-fever-on-a-terrace"), (MONTH, "close"),
-                      (MONTH, "closed"), (RELOAD, "second-start")):
+                      (MONTH, "closed"), (MONTH, "new-month"), (RELOAD, "second-start")):
         yield f"no picture {shot}", f"-{shot}.png", {"fault": {"no_picture": shot}}
     yield "a dark result card", "Back to the Table", {"fault": {"dark_result": True}}
     yield "the same day", "the day on the date line", {"fault": {"same_day": True}}
     yield "the same stores", "the stores to change", {"fault": {"same_stores": True}}
     yield "a dark closing page", "closing page", {"fault": {"dark_close": True}}
-    yield ("a save left open", "closed: true",
-           {"change": saving("state: ( weighing: ( result: Some(SetDown), ), closed: false, )")})
-    yield ("a save without the result", "result: Some(SetDown)",
-           {"change": saving("state: ( weighing: ( result: None, ), closed: true, )")})
-    yield ("the old Month loaded again", "no load of the closed Month",
-           {"change": lambda runs, save: runs[RELOAD]["lines"].append(f"Home 10800: loaded {save} hash 0")})
+    yield "the summary still there", "no closing page", {"fault": {"summary_stays": True}}
+    yield "no start card", "the start card's Begin", {"fault": {"no_start_card": True}}
+    yield "the closed day still there", "the day on the date line", {"fault": {"same_new_day": True}}
+    yield "no kept Month", "one finished Month kept", {"change": keeping(None)}
+    yield ("a kept Month left open", "closed: true",
+           {"change": keeping("state: ( weighing: ( result: Some(SetDown), ), closed: false, )")})
+    yield ("a kept Month without the result", "result: Some(SetDown)",
+           {"change": keeping("state: ( weighing: ( result: None, ), closed: true, )")})
+    for tag, words in ((MONTH, "no word of a closed save"), (RELOAD, "not a closed one")):
+        yield (f"a closed save told in {tag}", words,
+               {"change": adding(tag, "Home: the saved Month was closed; a new Month begins")})
     yield ("a save somewhere else", "expected no save but",
            {"change": adding(MONTH, "Home 10800: saved /elsewhere/save.ron hash 0123456789abcdef")})
     yield ("a Bench at work after day 20", "both Benches idle",
@@ -268,9 +292,9 @@ class WalkMonthEndTest(unittest.TestCase):
             self.assertNotIn("--home-script", call["game"])
             self.assertEqual([step[5:] for step in call["steps"] if step.startswith("shot:")],
                              list(PICTURES[tag]))
-        closed = walk.out(MONTH) / "closed-month.ron"
-        self.assertIn("closed: true", closed.read_text(), "the closed Month is kept")
-        self.assertIn("a new Month", walk.save.read_text())
+        kept = list((walk.out(MONTH) / "month-end-slots").glob("finished-*.ron"))
+        self.assertEqual([month.read_text() for month in kept], [KEPT_MONTH], "the closed Month is kept")
+        self.assertEqual(walk.save.read_text(), NEW_MONTH)
 
     def test_every_wait_has_a_limit_and_matches_the_log_in_order(self):
         walk = Walk(self.scratch)
@@ -305,7 +329,7 @@ class WalkMonthEndTest(unittest.TestCase):
             ("an error", "no error and no panic",
              {"change": adding(MONTH, "x ERROR wgpu: lost"), "fault": {"hang_in": MONTH}}),
             ("a stopped game", "the game stopped before the walk was done",
-             {"fault": {"hang_in": MONTH, "game_dies": True, "no_picture": "closed"}}),
+             {"fault": {"hang_in": MONTH, "game_dies": True, "no_picture": "new-month"}}),
         ):
             with self.subTest(name), tempfile.TemporaryDirectory() as directory:
                 walk = Walk(Path(directory), **how)

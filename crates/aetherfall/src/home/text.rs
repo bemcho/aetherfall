@@ -2313,7 +2313,7 @@ pub struct SummaryText {
     pub lines: Vec<String>,
     /// Dr. Tallis's name, then the line they speak.
     pub tallis: (String, String),
-    /// "Main menu", then "Quit".
+    /// "Start a new Month", then "Quit".
     pub buttons: [String; 2],
 }
 
@@ -4756,7 +4756,7 @@ mod tests {
                 "Under the plaster of the Tally Wall, Dr. Tallis has found older names.".to_owned()
             )
         );
-        assert_eq!(card.buttons, ["Main menu", "Quit"]);
+        assert_eq!(card.buttons, ["Start a new Month", "Quit"]);
     }
 
     #[test]

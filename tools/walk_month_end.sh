@@ -10,9 +10,10 @@
 #   - passes the Say of day 16, leaves the Benches idle, presses 2x, pause and 3x, and runs to the
 #     close, answering the card of each event by its button. Idle Benches open no panel on the way;
 #   - runs at --speed 8, eight times a player's pace, so the last 30 days take 75 s;
-#   - closes the Month.
-# A second start on the same save must find it closed and begin a new Month: the game never opens a
-# closed Month again (home architecture H15). The closed save is kept beside it.
+#   - closes the Month and presses the button of the closing page, which opens day 1 of a new Month
+#     at once; the closed Month lies kept in the slots' folder.
+# A second start on the same save must find that new Month running: the game never opens a closed
+# Month again (home architecture H15).
 # An ERROR line, a panic, or a game that stops before a run's last picture ends the walk at once.
 # The walk reads pictures only for brass and for change: their words are for the reviewer's eye.
 set -eu
@@ -27,7 +28,8 @@ month_out="$tree/target/playtest/walk-month-end"
 reload_out="$tree/target/playtest/walk-month-end-reload"
 # A scratch save: the player's own save is never written.
 save="$month_out/month-end.ron"
-closed_save="$month_out/closed-month.ron"
+# The slots' folder of that save, where a finished Month is kept.
+slots="$month_out/month-end-slots"
 # A line of the game log that ends the walk.
 trouble=' ERROR |panicked'
 # How many half seconds the walker has to end by itself once the game is gone.
@@ -49,6 +51,8 @@ pause_play=768:28
 two_times=816:28
 three_times=868:28
 close_the_month=640:517
+# The lit button at the foot of the closing page.
+start_a_new_month=640:549
 
 fail() {
     printf 'month-end: %s\n' "$*" >&2
@@ -155,8 +159,16 @@ plan_the_rest_of_the_month() {
     take_picture 2 closed
 }
 
+# The first day's log line comes under the loading picture, which lifts after it.
+plan_the_new_month() {
+    press "$start_a_new_month"
+    await_line 'Home\s0:\sDayBegan\s\{\sday:\s1\s\}' 30
+    await_line 'Home\sshown\safter' 60
+    take_picture 2 new-month
+}
+
 plan_the_second_start() {
-    await_line 'Home:\sthe\ssaved\sMonth\swas\sclosed' 60
+    await_line 'Home\s1:\sloaded\s.*\.ron\shash\s' 60
     take_picture 2 second-start
 }
 
@@ -243,9 +255,12 @@ check_the_month() {
     local log="$month_out/game.log" line
     for line in "Home 3361: loaded $save hash " 'Home: to the Weighing, seed 1' 'Game ready' \
         'Home: the Weighing is recorded' 'Home 3600: DayBegan { day: 16 }' 'PromptOpened(Say)' \
-        'Bench panel reopened' "${answers[@]}" 'PromptOpened(Close)' ': MonthClosed'; do
+        'Bench panel reopened' "${answers[@]}" 'PromptOpened(Close)' ': MonthClosed' \
+        'Home: the finished Month was kept as ' 'Home 0: DayBegan { day: 1 }'; do
         require_once "$log" "$line"
     done
+    ! grep -Fq -- 'the saved Month was closed' "$log" ||
+        fail "expected no word of a closed save after the button in $log"
 }
 
 # Both Benches were left idle on day 20, so none works a day after the panel opened for them.
@@ -255,18 +270,21 @@ check_the_idle_benches() {
         fail "expected both Benches idle after day 20 in $log"
 }
 
-check_the_closed_save() {
-    local field
+check_the_kept_month() {
+    local kept field
+    kept=("$slots"/finished-*.ron)
+    [ "${#kept[@]}" = 1 ] && [ -f "${kept[0]}" ] ||
+        fail "expected one finished Month kept in $slots, got ${kept[*]}"
     for field in 'closed: true' 'result: Some(SetDown)'; do
-        grep -Fqs -- "$field" "$closed_save" || fail "expected $field in the closed save $closed_save"
+        grep -Fqs -- "$field" "${kept[0]}" || fail "expected $field in the kept Month ${kept[0]}"
     done
 }
 
 check_the_second_start() {
     local log="$reload_out/game.log"
-    require_once "$log" 'Home: the saved Month was closed; a new Month begins'
-    require_once "$log" 'Home 0: DayBegan { day: 1 }'
-    ! grep -Fq -- "loaded $save hash " "$log" || fail "expected no load of the closed Month in $log"
+    require_once "$log" "Home 1: loaded $save hash "
+    ! grep -Fq -- 'the saved Month was closed' "$log" ||
+        fail "expected the new Month in the save, not a closed one, in $log"
 }
 
 # Every save either run wrote is the scratch save.
@@ -299,8 +317,8 @@ for shot in shots:
 PY
 }
 
-# What the player sees: the result card's lit button, the day and the stores after the return, and
-# the closing page's lit button.
+# What the player sees: the result card's lit button, the day and the stores after the return, the
+# closing page's lit button, and after it day 1 with the start card in the summary's place.
 check_what_is_seen() {
     python3 -B - "$tree/tools" "$month_out/month-end" <<'PY'
 import sys
@@ -323,6 +341,12 @@ def expect_brass(shot, box, least, what):
         sys.exit(f"month-end: expected {what} in {run}-{shot}.png, got {brass} brass pixels of {least}")
 
 
+def expect_no_brass(shot, box, most, what):
+    brass = brass_pixels(seen(shot), box)
+    if brass > most:
+        sys.exit(f"month-end: expected no {what} in {run}-{shot}.png, got {brass} brass pixels of {most}")
+
+
 def expect_change(before, after, box, what):
     difference = ImageChops.difference(seen(before).crop(box), seen(after).crop(box))
     if difference.getbbox() is None:
@@ -333,26 +357,28 @@ expect_brass("result", (720, 435, 870, 465), 2000, "the result card's Back to th
 expect_change("call", "stores", (480, 20, 720, 36), "the day on the date line")
 expect_change("call", "stores", (16, 16, 193, 87), "the stores")
 expect_brass("closed", (440, 440, 840, 720), 1000, "the closing page's button")
+expect_no_brass("new-month", (405, 527, 875, 571), 1000, "closing page's button")
+expect_brass("new-month", (598, 366, 684, 412), 2000, "the start card's Begin")
+expect_change("closed", "new-month", (480, 20, 720, 36), "the day on the date line")
 PY
 }
 
 [ -s "$staged" ] || fail "missing or empty staged save: $staged"
 mkdir -p -- "$month_out"
 # A save the game could not load would be renamed to month-end.bad*.ron, so old ones go too.
-rm -f -- "$save" "$closed_save" "$month_out"/month-end.bad*.ron
+rm -f -- "$save" "$slots"/finished-*.ron "$month_out"/month-end.bad*.ron
 cp -- "$staged" "$save"
 
 plan_the_battle
 plan_the_return
 plan_the_rest_of_the_month
+plan_the_new_month
 play_run month-end
 check_the_month
 check_the_idle_benches
 check_the_pictures month-end
 check_what_is_seen
-# The second run's quit writes its new Month over the save.
-cp -- "$save" "$closed_save"
-check_the_closed_save
+check_the_kept_month
 
 steps=
 plan_the_second_start
@@ -361,5 +387,5 @@ check_the_second_start
 check_the_pictures month-end-reload
 check_where_it_saved
 
-printf 'month-end: the Call, a surrendered Weighing, day 16 at Home, %s cards and the close; the second start found the Month closed; %s s\n' \
+printf 'month-end: the Call, a surrendered Weighing, day 16 at Home, %s cards and the close; the new Month from the closing page, found again by a second start; %s s\n' \
     "${#answers[@]}" "$SECONDS"
