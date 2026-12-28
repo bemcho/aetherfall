@@ -1846,8 +1846,8 @@ mod tests {
             let rows = children_of(app, children_of(app, viewport)[0]);
             let visible = assert_whole_rows(app, viewport, footer);
             if tab == "Controls" {
-                assert_eq!(rows.len(), 24);
-                assert_eq!(rect_on_screen(app, rows[23]).height(), 36.);
+                assert_eq!(rows.len(), 28);
+                assert_eq!(rect_on_screen(app, rows[27]).height(), 36.);
                 assert_eq!(
                     visible,
                     match size.y {
@@ -2243,7 +2243,7 @@ mod tests {
             wheel_past_the_end(&mut app, window, view);
             assert_eq!(
                 check_controls(&mut app, body, count, ACTION_HEIGHT_PX, true),
-                24 - count
+                28 - count
             );
         }
     }
@@ -2481,10 +2481,10 @@ mod tests {
         let fixed = footer(&app);
         visible_control(&app, body, 0);
         // The keys pass over the heading On foot.
-        let below_the_first = (1..21).chain([22, 23]);
+        let below_the_first = (1..21).chain(22..28);
         for (key, index) in below_the_first
             .map(|i| (KeyCode::ArrowDown, i))
-            .chain([(KeyCode::ArrowUp, 22)])
+            .chain((22..27).rev().map(|i| (KeyCode::ArrowUp, i)))
             .chain((0..21).rev().map(|i| (KeyCode::ArrowUp, i)))
         {
             tap(&mut app, key);
@@ -2497,12 +2497,12 @@ mod tests {
         }
         scroll_to_end(&mut app, window, body);
         let binding = |app: &App| {
-            let row = visible_control(app, body, 22);
+            let row = visible_control(app, body, 26);
             let value = children_of(app, children_of(app, row)[2])[0];
             app.world().get::<Text>(value).unwrap().0.clone()
         };
         let original = binding(&app);
-        let last = visible_control(&app, body, 22);
+        let last = visible_control(&app, body, 26);
         settings_click(&mut app, last);
         assert_eq!(binding(&app), original);
         let note = children_of(&app, parent(&app, body))[1];
@@ -2517,9 +2517,9 @@ mod tests {
         assert_eq!(fixed.min.y - footer(&app).min.y, 48. - 36.);
         tap(&mut app, KeyCode::KeyK);
         assert_eq!(binding(&app), "K");
-        let reset = visible_control(&app, body, 23);
+        let reset = visible_control(&app, body, 27);
         settings_click(&mut app, reset);
-        visible_control(&app, body, 23);
+        visible_control(&app, body, 27);
         assert_eq!(binding(&app), original);
     }
 
