@@ -44,6 +44,9 @@ LAUNCH = """
 import os, signal, sys
 signal.signal(signal.SIGINT, signal.SIG_DFL)
 signal.signal(signal.SIGHUP, signal.SIG_DFL)
+signal.signal(signal.SIGQUIT, signal.SIG_DFL)
+if os.environ.get("IGNORE_TERM"):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 if sys.argv[1]:
     os.open(sys.argv[1], os.O_RDWR)
 os.execvp(sys.argv[2], sys.argv[2:])
@@ -967,23 +970,28 @@ class CleaningUp(Installation):
         run = self.clean_up(dict.fromkeys(CLEAN_UP_QUESTIONS, b"\x04"))
         self.assertEqual(set(self.what_is_left().values()), {True}, run.output)
 
-    def test_ctrl_c_at_a_question_that_holds_the_lock_releases_it(self):
-        run = self.install(answers={ARCHIVE_QUESTION: b"\x03"})
-        self.assertEqual(run.code, 130, run.output)
+    def assert_interrupted_question(self, reply, code):
+        run = self.install(answers={ARCHIVE_QUESTION: reply})
+        self.assertEqual(run.code, code, run.output)
         self.assertFalse((self.data / ".install-lock").exists())
         self.assertTrue(run.terminal_reads_lines)
         self.assertTrue(all(self.what_is_left().values()), run.output)
         self.assertEqual(self.snapshot(), self.protected, run.output)
 
+    def test_ctrl_c_at_a_question_that_holds_the_lock_releases_it(self):
+        self.assert_interrupted_question(b"\x03", 130)
+
+    def test_ctrl_c_also_stops_a_reader_that_ignores_term(self):
+        self.environment["IGNORE_TERM"] = "yes"
+        self.assert_interrupted_question(b"\x03", 130)
+
+    def test_ctrl_backslash_at_a_question_releases_the_lock(self):
+        self.assert_interrupted_question(b"\x1c", 131)
+
     def test_signalling_only_the_installer_at_a_question_releases_the_lock(self):
-        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGQUIT):
             with self.subTest(signal=sig):
-                run = self.install(answers={ARCHIVE_QUESTION: sig})
-                self.assertEqual(run.code, 128 + sig, run.output)
-                self.assertFalse((self.data / ".install-lock").exists())
-                self.assertTrue(run.terminal_reads_lines)
-                self.assertTrue(all(self.what_is_left().values()), run.output)
-                self.assertEqual(self.snapshot(), self.protected, run.output)
+                self.assert_interrupted_question(sig, 128 + sig)
 
     def test_a_lock_of_another_run_keeps_the_downloaded_files(self):
         (self.data / ".install-lock").mkdir()

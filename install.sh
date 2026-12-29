@@ -27,7 +27,7 @@ give_up() {
     status=$1
     shift
     case $status in
-        129 | 130 | 143) exit "$status" ;;
+        129 | 130 | 131 | 143) exit "$status" ;;
     esac
     stop "$@"
 }
@@ -35,16 +35,18 @@ give_up() {
 finish() {
     status=$?
     # A closed window sends its signal twice, and the second one would stop this.
-    trap '' HUP INT TERM
-    if [ -n "$prompt_reader" ]; then
-        kill -TERM "$prompt_reader" 2>/dev/null || :
-        wait "$prompt_reader" 2>/dev/null || :
+    trap '' HUP INT QUIT TERM
+    # A trap can run before the first assignment after '&'. Only a new
+    # $! belongs to this question. The reader can inherit ignored TERM.
+    if [ -n "$before_reader" ] && [ "${!:-none}" != "$before_reader" ]; then
+        kill -KILL "$!" 2>/dev/null || :
+        wait "$!" 2>/dev/null || :
     fi
     release_lock
     [ -z "$temporary" ] || rm -f -- "${temporary:?}"
     restore_terminal
     case $status in
-        0 | 1 | 129 | 130 | 143) exit "$status" ;;
+        0 | 1 | 129 | 130 | 131 | 143) exit "$status" ;;
     esac
     printf 'install: stopped, see the message above. Run this again when that is solved.\n' >&2
     exit 1
@@ -103,21 +105,21 @@ discard_typed_input() {
 }
 
 # A signal just as the shell enters read can leave it waiting for a key.
-# Waiting on the reader lets the installer run its traps immediately, even
-# when only the installer received the signal. Only an explicit yes succeeds.
+# Wait lets the installer run its traps. The background reader ignores
+# Ctrl+C, so finish ends it. Only an explicit yes succeeds.
 read_yes() {
-    printf '%s [y/N] ' "$1" > /dev/tty
+    before_reader=${!:-none}
     (
+        printf '%s [y/N] ' "$1" > /dev/tty || exit 1
         read -r answer < /dev/tty || exit 1
         case $answer in
             [Yy] | [Yy][Ee][Ss]) exit 0 ;;
             *) exit 1 ;;
         esac
     ) &
-    prompt_reader=$!
     reply_status=0
-    wait "$prompt_reader" || reply_status=$?
-    prompt_reader=
+    wait "$!" || reply_status=$?
+    before_reader=
     return "$reply_status"
 }
 
@@ -777,11 +779,12 @@ main() {
     unset CDPATH
     temporary=
     lock_held=
-    prompt_reader=
+    before_reader=
     terminal_settings=
     trap finish EXIT
     trap 'exit 129' HUP
     trap 'exit 130' INT
+    trap 'exit 131' QUIT
     trap 'exit 143' TERM
     read_options "$@"
     look_for_terminal
