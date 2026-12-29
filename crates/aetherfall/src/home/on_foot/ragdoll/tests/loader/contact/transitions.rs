@@ -44,7 +44,7 @@ impl Move {
 #[ignore = "samples the displayed skins at 60 Hz through the transitions"]
 fn loaded_crawl_and_grip_transitions_clear_the_stone() {
     let mut bad = Vec::new();
-    for source in [Source::Tidewarden, Source::Missing] {
+    for source in [Source::Tidewarden, Source::Missing, Source::CityAdult] {
         let (mut app, _file) = loaded(source);
         let mesh = Soles::sample(app.world_mut(), f32::INFINITY);
         for action in [Move::Crawl, Move::Pull, Move::Drop, Move::Kick] {

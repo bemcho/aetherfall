@@ -191,6 +191,39 @@ fn walker_at(x: f32, z: f32) -> Walker {
     }
 }
 
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+#[test]
+fn grip_waits_when_somebody_steps_onto_the_landing() {
+    let rules = WalkRules::in_metres();
+    let on = climb::stone(&climb::obstacle(2.28, 3., 0.));
+    let mut w = climb::ready();
+    w.balance.ready = true;
+    w.feet.z = -0.44;
+    climb::space(&mut w, &on);
+    for _ in 0..60 {
+        climb::advance(&mut w, &on, 1. / 60.);
+    }
+    let hanging = |w: Walker| matches!(w.posture, Posture::Climbing(c) if c.hanging());
+    assert!(hanging(w));
+    let adult = Somebody::at(0.1, -1.67).on_ground_at(2.28);
+    let crowd = AmongPeople::of(adult.posts(), rules.body().radius_m, &on);
+    let feet = w.feet;
+    w.follow_keys(NORTH, 0., &crowd, &rules);
+    assert!(
+        hanging(w) && w.feet == feet,
+        "pulled through the new arrival"
+    );
+    w.follow_keys(NORTH, 0., &on, &rules);
+    assert!(!hanging(w));
+    for _ in 0..180 {
+        climb::advance(&mut w, &on, 1. / 60.);
+        if w.posture == Posture::Standing {
+            break;
+        }
+    }
+    assert!(w.posture == Posture::Standing && (w.feet.y - 2.28).abs() < 0.01);
+}
+
 #[test]
 fn a_person_on_the_far_side_prevents_a_climb_even_after_takeoff() {
     let on = climb::rail();

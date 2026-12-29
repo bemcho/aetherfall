@@ -131,6 +131,67 @@ fn s_releases_a_hanging_body_but_a_fresh_space_pushes_off_the_wall() {
 }
 
 #[test]
+fn a_running_jump_along_the_wall_keeps_its_sideways_momentum() {
+    // At sprint speed the body would travel farther along the wall
+    // than either arm can reach before the grip closes.
+    let on = stone(&obstacle(2.28, 3., 0.));
+    let speed = WalkRules::in_metres().run_m_s;
+    for hz in [20, 60, 144] {
+        let mut w = at_face();
+        w.feet.x = -1.85;
+        w.velocity_m_s = Vec2::X * speed;
+        w.facing = -std::f32::consts::FRAC_PI_2;
+        for i in 0..hz {
+            let keys = Steering {
+                jumps: i == 0,
+                right: 1.,
+                runs: true,
+                ..default()
+            };
+            next(&mut w, &on, keys, 1. / hz as f32);
+            assert!(!held(&w), "caught a passing runner at {hz} Hz, step {i}");
+        }
+        assert!(w.feet.x > 2.4 && w.posture == Posture::Standing);
+    }
+}
+
+#[test]
+fn focus_and_menu_hold_the_grip_and_resume_needs_a_fresh_jump() {
+    let scratch = Scratch::new("foot-grip-paused");
+    let (mut app, win) = trial(&scratch);
+    begin(&mut app);
+    let on = stone(&obstacle(2.28, 3., 0.));
+    let w = jump_at(&on, 60, true, false);
+    assert!(held(&w));
+    app.insert_resource(on);
+    {
+        let mut walk = app.world_mut().resource_mut::<OnFoot>();
+        walk.rules = WalkRules::in_metres();
+        walk.walker = w;
+    }
+    app.update();
+    let mark = (feet(&app), posture(&app));
+    assert!(matches!(mark.1, Posture::Climbing(c) if c.hanging()));
+    app.world_mut().get_mut::<Window>(win).unwrap().focused = false;
+    updates(&mut app, 8);
+    assert_eq!((feet(&app), posture(&app)), mark);
+    app.world_mut().get_mut::<Window>(win).unwrap().focused = true;
+    updates(&mut app, 3);
+    let dialog = app.world_mut().spawn(Dialog::default()).id();
+    updates(&mut app, 8);
+    assert_eq!((feet(&app), posture(&app)), mark);
+    app.world_mut().despawn(dialog);
+    key(&mut app, KeyCode::Space, Pressed);
+    updates(&mut app, 2);
+    key(&mut app, KeyCode::Space, Released);
+    app.update();
+    assert_eq!((feet(&app), posture(&app)), mark);
+    tap(&mut app, KeyCode::Space);
+    assert!(is_in_the_air(&app));
+    assert!(feet(&app).z > mark.0.z);
+}
+
+#[test]
 fn a_jump_needs_both_handholds_and_clear_space_above() {
     let mut roof = obstacle(2.2, 3., 0.);
     roof.extend(floor(3.55, -0.5, 3.));
