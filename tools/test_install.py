@@ -822,22 +822,54 @@ printf '%s\n' "$name"
         self.assertEqual(self.called("rustup-init"), [])
         self.assertEqual(list((self.scratch / "tmp").iterdir()), [])
 
-    def test_interruption_before_rmdir_starts_releases_our_lock_on_exit(self):
+    def interrupt_first_lock_removal(self, *, nonempty=False):
+        lock = self.data / ".install-lock"
+        self.environment["LOCK"] = str(lock)
+        self.environment["NONEMPTY"] = "yes" if nonempty else "no"
         self.wrap_tool("rmdir", '''if [ "$1" = "$LOCK" ] && [ ! -e "$SCRATCH/first" ]; then
     : > "$SCRATCH/first"
+    if [ "$NONEMPTY" = yes ]; then : > "$LOCK/keep"; fi
     kill -INT "$PPID"
     exit 130
 fi
 exec "$REAL_RMDIR" "$@"
 ''')
-        lock = self.data / ".install-lock"
-        self.environment["LOCK"] = str(lock)
+        return lock
+
+    def test_interruption_before_rmdir_starts_releases_our_lock_on_exit(self):
+        lock = self.interrupt_first_lock_removal()
         run = self.install()
         self.assertEqual(run.code, 130, run.output)
         self.assertTrue((self.scratch / "first").exists())
         self.assertFalse(lock.exists(), run.output)
         self.assertNotIn("by hand", run.output)
         self.assert_done(self.install())
+
+    def interrupt_twice_during_release(self, *, nonempty):
+        # A child interrupted before it removes the lock leaves cleanup to the
+        # exit trap. Send a different signal just before cleanup masks signals.
+        script = self.checkout / "install.sh"
+        source = script.read_text()
+        mask = "    trap '' HUP INT QUIT TERM\n"
+        self.assertEqual(source.count(mask), 1)
+        script.write_text(source.replace(mask, '    kill -TERM "$$"\n' + mask))
+        lock = self.interrupt_first_lock_removal(nonempty=nonempty)
+        run = self.install()
+        self.assertTrue((self.scratch / "first").exists(), run.output)
+        self.assertTrue(run.terminal_reads_lines)
+        return lock, run
+
+    def test_a_second_signal_on_exit_cannot_strand_our_lock(self):
+        lock, run = self.interrupt_twice_during_release(nonempty=False)
+        self.assertFalse(lock.exists(), run.output)
+        self.assertNotIn("by hand", run.output)
+        self.assertEqual(run.code, 130, run.output)
+
+    def test_a_second_signal_cannot_hide_a_lock_that_really_needs_attention(self):
+        lock, run = self.interrupt_twice_during_release(nonempty=True)
+        self.assertTrue((lock / "keep").exists(), run.output)
+        self.assertEqual(run.output.count(f"Delete the folder {lock} by hand."), 1, run.output)
+        self.assertEqual(run.code, 130, run.output)
 
     def test_interrupt_during_release_leaves_the_next_installers_lock_alone(self):
         self.wrap_tool("rmdir", '''"$REAL_RMDIR" "$@" || exit
