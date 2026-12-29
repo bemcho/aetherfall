@@ -108,7 +108,11 @@ impl Somebody {
     }
 
     fn posts(&self) -> Vec<Post> {
-        Post::row_of(&self.who, self.gait, &self.stands)
+        let state = LifeState {
+            gait: self.gait,
+            ..crew_state(false, 0., 1., 1.)
+        };
+        Post::row_of(&self.who, &state, &self.stands)
     }
 
     fn away_from(&self, feet: Vec3) -> f32 {
@@ -620,6 +624,61 @@ fn in_a_corner_behind_people_there_is_a_way_out_and_it_is_not_the_wall() {
                 assert!(feet.x > -0.055 && feet.z > -0.055, "{heading}: {feet}");
             }
         }
+    }
+}
+
+/// The body in the middle of two people, 1 cm into each, with a dog lengthways before and behind it.
+/// Whoever's place is in `walk_on` walks, the others stand. Gives where each way of 10 cm leads.
+fn steps_between_two_people_and_two_dogs(walk_on: &[usize]) -> Vec<(Vec2, Vec3)> {
+    use bevy::ecs::system::SystemState;
+    let between = [
+        Somebody::at(-0.64, 0.),
+        Somebody::at(0.64, 0.),
+        Somebody::dog(0., -0.57).turned(FRAC_PI_2),
+        Somebody::dog(0., 0.57).turned(FRAC_PI_2),
+    ];
+    let mut world = World::new();
+    for (place, somebody) in between.into_iter().enumerate() {
+        let state = crew_state(walk_on.contains(&place), 0., 1., 1.4);
+        world.spawn((somebody.who, state, somebody.stands, Visibility::Visible));
+    }
+    let mut query = SystemState::<People>::new(&mut world);
+    let people = query.get(&world).unwrap();
+    let (solid, rules) = (stone([open_ground()]), WalkRules::in_metres());
+    all_round()
+        .map(|heading| {
+            // The people of one picture, as the walk asks for them.
+            let among = AmongPeople::near(Vec3::ZERO, &people, &solid, &rules);
+            let step = among.step(Vec3::ZERO, heading * 0.1, rules.body(), rules.limits());
+            (heading, step.feet)
+        })
+        .collect()
+}
+
+/// Fails if people who walk on count as holding the body for good: then nobody stops it for that
+/// picture, and it goes into them.
+#[test]
+fn whoever_walks_on_does_not_shut_the_body_in_and_it_waits_for_them() {
+    const EVERYBODY: &[usize] = &[0, 1, 2, 3];
+    const ONE_DOG: &[usize] = &[3];
+    for walk_on in [EVERYBODY, ONE_DOG] {
+        for (heading, feet) in steps_between_two_people_and_two_dogs(walk_on) {
+            for east in [-0.64, 0.64] {
+                let away_m = feet.xz().distance(Vec2::new(east, 0.));
+                assert!(away_m > 0.64 - NEARLY, "{walk_on:?}, {heading}: {feet}");
+            }
+        }
+    }
+}
+
+/// Fails if the body is held for good by people and dogs who all stand.
+#[test]
+fn whoever_stands_all_round_the_body_lets_it_through() {
+    for (heading, feet) in steps_between_two_people_and_two_dogs(&[]) {
+        assert!(
+            feet.xz().distance(heading * 0.1) < NEARLY,
+            "{heading}: {feet}"
+        );
     }
 }
 

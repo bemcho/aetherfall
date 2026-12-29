@@ -2,7 +2,7 @@
 
 use super::{
     bench::{GET_UP_S, SIT_DOWN_S},
-    tests_steps::{city_table, life_in, life_of},
+    tests_steps::{city_table, life_of},
     *,
 };
 
@@ -37,8 +37,8 @@ fn without_visits_the_timetable_is_the_same_to_the_bit_as_without_benches() {
     let Some(table) = city_table() else {
         return;
     };
-    let (mut with, residents) = life_in(&table);
-    assert_eq!(residents.benches.visits_pm, 0, "the figures have no clips");
+    let residents = with_visits(0);
+    let mut with = life_of(&table, &residents);
     let benches = |life: &StreetLife| {
         let stops = life.first().town.streets.stops.iter();
         stops.filter(|stop| stop.is_before_a_bench()).count()
@@ -123,6 +123,76 @@ fn a_visit_goes_from_walking_up_to_walking_off_without_a_jump() {
     }
     println!("visits: turned, sat down, sat, got up {begins:?}");
     assert!(begins.iter().all(|&times| times > 0), "{begins:?}");
+}
+
+/// Everybody at every half second of ten minutes with many visits, and the party each belongs to.
+/// None without a city.
+fn half_seconds_with_many_visits() -> Option<impl Iterator<Item = Vec<(usize, Moment)>>> {
+    let (mut life, _) = life_with_many_visits(&city_table()?);
+    let ids: Vec<WalkerId> = life.walkers().map(|walker| walker.id).collect();
+    let everybody_at = move |half_second: u16| -> Vec<(usize, Moment)> {
+        let clock_s = f32::from(half_second) * 0.5;
+        life.advance(clock_s);
+        let everybody = ids.iter();
+        let everybody = everybody.map(|&id| (life.party_of(id), life.moment(id, clock_s)));
+        everybody.collect()
+    };
+    Some((0..1_200).map(everybody_at))
+}
+
+/// Only the clip to the left steps back to a seat. A bench whose way in slants so far that the way
+/// round to the right is much shorter needs another one.
+#[test]
+fn everybody_turns_to_the_left_before_the_benches_of_the_city() {
+    let Some(moments) = half_seconds_with_many_visits() else {
+        return;
+    };
+    let mut turning = 0;
+    for (_, moment) in moments.flatten() {
+        if let Gait::TurnsToSit { angle, .. } = moment.state.gait {
+            assert!(angle > 0.0, "{moment:?}");
+            turning += 1;
+        }
+    }
+    assert!(turning > 0);
+}
+
+#[test]
+fn of_two_on_a_bench_each_is_on_the_side_of_the_other_that_they_talk_from() {
+    let Some(moments) = half_seconds_with_many_visits() else {
+        return;
+    };
+    let mut talking = 0;
+    for now in moments {
+        let sitting: Vec<&(usize, Moment)> = now
+            .iter()
+            .filter(|(_, moment)| matches!(moment.state.gait, Gait::Sits { .. }))
+            .collect();
+        for (party, one) in &sitting {
+            let mut others = sitting.iter().filter(|(theirs, _)| theirs == party);
+            let Some((_, other)) = others.find(|(_, other)| other.at != one.at) else {
+                assert_eq!(one.state.talk, Talk::Silent, "alone: {one:?}");
+                continue;
+            };
+            let [ahead_east, ahead_south] = one.facing;
+            let [east, south] = [0, 1].map(|axis| other.at[axis] - one.at[axis]);
+            let to_the_right = south * ahead_east - east * ahead_south;
+            let sits_on = if to_the_right > 0.0 {
+                Side::Left
+            } else {
+                Side::Right
+            };
+            assert_eq!(one.state.side, sits_on, "{one:?} beside {other:?}");
+            let answers = match one.state.talk {
+                Talk::Speaker => Talk::Listener,
+                Talk::Listener => Talk::Speaker,
+                Talk::Silent => Talk::Silent,
+            };
+            assert_eq!(other.state.talk, answers, "{one:?} beside {other:?}");
+            talking += usize::from(one.state.talk == Talk::Speaker);
+        }
+    }
+    assert!(talking > 0, "nobody said anything");
 }
 
 /// The number of a party that sits, once one does.
