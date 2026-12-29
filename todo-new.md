@@ -203,12 +203,6 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ### Home loading cover
 
-- [ ] **Keep the splash over the first Home picture.** On 29/12/2026 the owner
-  saw a grey window with bare panels and no text between two pictures of the
-  splash on `0140ee42`. Check the UI pipeline at the change from the loading
-  camera to the Home camera, including TAA, golden light and 2× render scale.
-  Keep the existing skip, fade and readiness rules.
-
 - [ ] **[agent4]** **B126 Set Home's loading cover limit from measured start times.** `scene/cover.rs`. The limit is 20 s since 23/12/2026, because the cover also waits for the real waterfall: in 10 starts with empty shader caches it stood 8.1 to 10.8 s after `New Rock City shown` (8.08, 8.55, 9.26, 9.41, 9.46, 9.69, 10.03, 10.08, 10.21, 10.83 s), above the old 10 s estimate. Before the new city, the longest start seen hit an older limit at 4.2 s, and all 120 cold starts on `cce4af73` took 0.7 to 1.2 s. Still open: 20 s rests on those 10 starts alone. Measure time to a complete picture in the new Rock City, on slower machines too, then set the limit. Count `Home loading cover expired` warnings before every merge. The new city's cover wait has its own limit, `WAIT_LIMIT_S` of 60 s in `home/art/city.rs`, after which the city fails and the old city shows. It is an estimate until the same measurement sets it. S.
 - [ ] **[agent4]** **Count the wait for the close garden plants from the last file that arrived.** `home/art/gardens.rs` (`CLOSE_WAIT_LIMIT_S`), `home/art/gardens/swap.rs`. S. The wait counts from its start, so on 4 threads beside a compile 59 plant models "did not load in time" while files were still arriving. `pwq test` → a slow but steady load keeps every close mesh; a load that stops still gives up.
   - On 29/12/2026, R13 East Exchange, 4 GB Auto → explicit Ultra on an RTX 2060, job `50700884ffa94088b2d28af3af2d745d` lost 109 of 212 close models to the playtest deadline despite restoring all placements. The same binary fitted 212 on the isolated repeat `6256adceaa6a4ffcb472679f02b48aa0`. Keep the timed and untimed cases distinct.
