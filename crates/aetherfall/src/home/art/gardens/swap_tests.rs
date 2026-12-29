@@ -1857,6 +1857,7 @@ fn a_late_close_mesh_is_planted_once_when_it_arrives_and_no_frame_lacks_a_garden
     let file = other_close_file();
     let files = [file.as_str()];
     let (mut app, source) = city_with_gardens(&folder, Served::Never.source(&files));
+    app.insert_resource(StartupGraphics::Compact);
     fit(&mut app);
     let both = [fixtures::CLOSE_SPECIES, fixtures::OTHER_SPECIES];
 
@@ -1883,6 +1884,7 @@ fn a_late_close_mesh_is_planted_once_when_it_arrives_and_no_frame_lacks_a_garden
     assert_eq!(late_close_meshes(&app), Vec::<String>::new());
     assert_eq!(source.times_read(&close_file()), 1);
     assert_eq!(source.times_read(&file), 1);
+    assert_packed_normals(&app, fixtures::OTHER_SPECIES);
     assert_eq!(log.matches(&late_line(1)).count(), 1, "{log}");
     assert_eq!(log.matches(&planted_anew_line(1)).count(), 1, "{log}");
     assert!(!log.contains(UNAVAILABLE), "{log}");
@@ -2448,7 +2450,24 @@ fn a_close_bed_arrives_packed_and_still_and_leaves_with_ultra() {
 
 fn check_loaded_bed(name: &str, legacy: bool, stride: u64, preset: StartupGraphics) {
     let scratch = Scratch::new("gardens-packed-bed");
-    let folder = release_with_close_models(&scratch);
+    let folder = release_with_bed(&scratch, name, legacy);
+    let (mut app, reader) = city_with_gardens(&folder, Source::default());
+    app.insert_resource(preset);
+    fit(&mut app);
+    assert_eq!(
+        reader.times_read(&layout::species_file(Tier::Close, name)),
+        0
+    );
+    fit_anew(&mut app, GardenChoice::Ultra);
+    assert_eq!(
+        reader.times_read(&layout::species_file(Tier::Close, name)),
+        1
+    );
+    check_packed_bed_and_release(&mut app, name, legacy, stride);
+}
+
+fn release_with_bed(scratch: &Scratch, name: &str, legacy: bool) -> PathBuf {
+    let folder = release_with_close_models(scratch);
     fixtures::write(&folder, &close_file(), &close_bed_glb(name, legacy));
     let layout = fixtures::close_layout()
         .to_string()
@@ -2462,18 +2481,10 @@ fn check_loaded_bed(name: &str, legacy: bool, stride: u64, preset: StartupGraphi
         .expect("a bed in place of the fixture tree");
     }
     fixtures::seal(&folder);
-    let (mut app, reader) = city_with_gardens(&folder, Source::default());
-    app.insert_resource(preset);
-    fit(&mut app);
-    assert_eq!(
-        reader.times_read(&layout::species_file(Tier::Close, name)),
-        0
-    );
-    fit_anew(&mut app, GardenChoice::Ultra);
-    assert_eq!(
-        reader.times_read(&layout::species_file(Tier::Close, name)),
-        1
-    );
+    folder
+}
+
+fn check_packed_bed_and_release(app: &mut App, name: &str, legacy: bool, stride: u64) {
     let world = app.world();
     let species = world.resource::<GardenSpecies>();
     let close = &species.0[&(Tier::Close, name.to_owned())];
@@ -2532,10 +2543,96 @@ fn check_loaded_bed(name: &str, legacy: bool, stride: u64, preset: StartupGraphi
     assert!(material.base.base_color_texture.is_some());
     let wind = material.extension.wind;
     assert_eq!((wind.breeze, wind.contact_gain), (0., 0.));
-    fit_anew(&mut app, GardenChoice::High);
-    run_until(&mut app, "close bed released", |app| {
+    fit_anew(app, GardenChoice::High);
+    run_until(app, "close bed released", |app| {
         !app.world().resource::<Assets<Mesh>>().contains(id)
     });
+}
+
+fn assert_packed_normals(app: &App, name: &str) {
+    let world = app.world();
+    let key = (Tier::Close, name.to_owned());
+    let plant = &world.resource::<GardenSpecies>().0[&key];
+    let mesh = world.resource::<Assets<Mesh>>().get(&plant.mesh).unwrap();
+    assert!(
+        matches!(
+            mesh.attribute(Mesh::ATTRIBUTE_NORMAL),
+            Some(VertexAttributeValues::Snorm16x2(_))
+        ),
+        "{name} lost its packed normals"
+    );
+}
+
+/// During gradual removal the old entities can hold their mesh past the surface's lifetime.
+fn return_with_old_mesh(folder: &Path, name: &str, preset: StartupGraphics) {
+    let (mut app, reader) = city_with_gardens(folder, Source::default());
+    app.insert_resource(preset);
+    choose(&mut app, GardenChoice::Ultra);
+    fit(&mut app);
+    assert_packed_normals(&app, name);
+    let key = (Tier::Close, name.to_owned());
+    let close = &app.world().resource::<GardenSpecies>().0[&key];
+    let held = close.mesh.clone();
+    let surface = close.surface.as_ref().unwrap().id();
+    fit_anew(&mut app, GardenChoice::High);
+    run_until(&mut app, "the old material to leave", |app| {
+        !app.world()
+            .resource::<Assets<StandardMaterial>>()
+            .contains(surface)
+    });
+    assert!(app.world().resource::<Assets<Mesh>>().contains(&held));
+    fit_anew(&mut app, GardenChoice::Ultra);
+    assert_eq!(
+        app.world().resource::<GardenSpecies>().0[&key].mesh.id(),
+        held.id()
+    );
+    assert_packed_normals(&app, name);
+    assert_eq!(
+        reader.times_read(&layout::species_file(Tier::Close, name)),
+        2
+    );
+}
+
+#[test]
+fn returning_to_ultra_keeps_the_old_bed_mesh_packed() {
+    let scratch = Scratch::new("gardens-return-packed-bed");
+    let name = "bed-earth-p0p0";
+    let folder = release_with_bed(&scratch, name, false);
+    return_with_old_mesh(&folder, name, StartupGraphics::Full);
+}
+
+#[test]
+fn returning_to_ultra_keeps_the_old_plant_mesh_packed_on_compact() {
+    let scratch = Scratch::new("gardens-return-packed-plant");
+    let folder = release_with_close_models(&scratch);
+    return_with_old_mesh(&folder, fixtures::CLOSE_SPECIES, StartupGraphics::Compact);
+}
+
+#[test]
+fn detail_that_finishes_on_low_keeps_its_surface_for_high() {
+    let scratch = Scratch::new("gardens-finish-detail-on-low");
+    let folder = release_with_close_models(&scratch);
+    let name = fixtures::CLOSE_SPECIES;
+    let file = layout::species_file(Tier::Detail, name);
+    let key = (Tier::Detail, name.to_owned());
+    let (mut app, source) = city_with_gardens(&folder, Served::Never.source(&[&file]));
+    run_until(&mut app, "High to request detail", |app| {
+        app.world().resource::<GardenSpecies>().0.contains_key(&key)
+    });
+    fit_anew(&mut app, GardenChoice::Low);
+    source.let_go(&file);
+    run_until(&mut app, "the detail primitive on Low", |app| {
+        let plant = &app.world().resource::<GardenSpecies>().0[&key];
+        app.world().resource::<Assets<Mesh>>().contains(&plant.mesh)
+    });
+    app.update();
+    assert!(
+        app.world().resource::<GardenSpecies>().0[&key]
+            .surface
+            .is_some()
+    );
+    fit_anew(&mut app, GardenChoice::High);
+    assert_eq!(source.times_read(&file), 1);
 }
 
 #[test]
