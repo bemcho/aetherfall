@@ -478,9 +478,15 @@ impl Walker {
             let end = (self.feet.xz() + way).extend(landing.feet.y).xzy();
             if self.can_cross_rim(landing.feet, end, solid, rules) {
                 let body = rules.body();
-                // Lower the full capsule by one radius. Its widest section
-                // must fit between the rims, even when the centre is over air.
-                if solid.is_clear(end - Vec3::Y * body.radius_m, body) {
+                // A round foot slides off the trailing lip. Check the full
+                // width here and just beyond that lip, along this stride.
+                // The actual descent still sweeps the body from here.
+                let below = end - Vec3::Y * body.radius_m;
+                let clear_of_lip = body.radius_m / rules.limits().steepest_rad.sin();
+                let forward = (end - landing.feet).normalize_or_zero();
+                if solid.is_clear(below, body)
+                    || solid.is_clear(below + forward * clear_of_lip, body)
+                {
                     self.posture =
                         Posture::InTheAir(Jump::fall(landing.feet, self.velocity_m_s, rules));
                 }
