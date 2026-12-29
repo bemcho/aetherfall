@@ -1699,3 +1699,11 @@ These two older paths in `install.sh` run before the deletion questions.
 Reproductions are in `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/r12/installer-ctrl-c/`
 in `lead-lock-start.py` and `lead-clone-ctrl-c.py`. BusyBox can run its own
 `mkdir` and bypass the PATH fixture. Exercise that shell separately.
+
+## Terminal cleanup after QUIT and after the installer's parent exits
+
+The final review of `4094e3cd` on 29/12/2026 found that Ctrl+\\ during extraction
+in `tools/install_city.sh` could leave a partial `.install-city.*` directory.
+Handle QUIT during unpack and cleanup and test the next run. The ordinary
+`tools/test_install.py` terminal harness also hangs up any orphaned reader when
+the installer exits. Keep the terminal session alive to catch that regression.
