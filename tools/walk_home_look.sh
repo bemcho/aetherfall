@@ -100,13 +100,8 @@ click_at() {
     steps+=" at:$1 drag:1:0:0:0.1 sleep:0.5"
 }
 
-# Settings' places at 2560x1440, computed and not seen at this size; the walks that click here were
-# measured at 1280x720. The Pause menu is centred and Settings, its fifth row, is about 107 px under
-# the middle (walk_home_news_europe.sh). Settings' window is 560 px wide and starts 73 px down
-# (ui_theme/template_surfaces.rs): the tabs are centred at 114, the Game tab 150 px right of the
-# middle.
+# Pause is centred at 2560x1440. Its Settings button is 107 px below the middle.
 pause_settings=1280:827
-game_tab=1430:114
 # The Game tab opens on its first row. Sun shadows is this many rows under it.
 sun_shadows_row=1
 
@@ -130,7 +125,10 @@ step_the_sun_shadows_row_to() {
     esac
     steps+=' key:Escape:0.1 sleep:0.5'
     click_at "$pause_settings"
-    click_at "$game_tab"
+    # The tab strip moves when the panel changes height. Keep the pointer off the
+    # rows and step from Display through Audio, Graphics and Controls to Game.
+    steps+=' at:0:0 sleep:0.2'
+    press_in_settings Tab 4
     press_in_settings Down "$sun_shadows_row"
     press_in_settings "$key" 1
 }

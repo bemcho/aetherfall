@@ -1,16 +1,5 @@
 # Open issues
 
-## Home lighting walk selects Resolution instead of Sun shadows
-
-On 29/12/2026, the R19 pre smoke on `c9d74e0c` stopped in group 64.
-At 2560 × 1440 the old Game tab click at (1430, 114) missed the tab and
-the next keys changed the display size. The walk timed out waiting for
-`Home sun shadows: On`. The fake game accepted the same obsolete click.
-Use keyboard tab navigation in `tools/walk_home_look.sh` and check the
-input sequence in `tools/test_walk_home_look.py`. Keep all the choices,
-waits, comparisons and reset checks. See
-[/home/bemcho/.local/state/roadside-queue/a5d736d7646d4952bfdaf5d0d739359f/verify-group-37.log](/home/bemcho/.local/state/roadside-queue/a5d736d7646d4952bfdaf5d0d739359f/verify-group-37.log).
-
 ## Compare all paths before accepting a pocket behind furniture
 
 On 29/12/2026 the west pond bench change exposed a gap in
