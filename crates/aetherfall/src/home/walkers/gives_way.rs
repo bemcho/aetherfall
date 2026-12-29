@@ -949,7 +949,8 @@ impl LookAhead<'_> {
     }
 
     /// How far the party numbered `index` steps aside at the most: far only for the player, and to
-    /// get round somebody who stands on its way and cannot make room.
+    /// get round somebody who stands on its way and cannot make room. Who had to go that far has
+    /// the same choice until they are back, for the way on may lie out there.
     fn farthest_m(&self, index: usize) -> f32 {
         let rules = &self.residents.gives_way;
         let strangers = self.strangers_of(index).filter(|other| !other.walks());
@@ -961,8 +962,10 @@ impl LookAhead<'_> {
                     .iter()
                     .any(|other| !self.crowding_by(companion, &way, other).is_free())
         };
+        let far_m = rules.neighbour_m + ROUNDING_M;
+        let is_far_aside = |companion: &Companion| companion.now.by.length() > far_m;
         let mut companions = self.parties[index].companions.iter();
-        if companions.any(meets_who_makes_no_room) {
+        if companions.any(|one| is_far_aside(one) || meets_who_makes_no_room(one)) {
             rules.most_m
         } else {
             rules.neighbour_m
