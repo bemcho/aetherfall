@@ -1774,8 +1774,118 @@ mod tests {
                     }
                     assert!(walker.feet.z < -1. - past, "{case}: {walker:?}");
                     go(&mut walker, &solid, &[], rate, 3.);
+                    if walker.feet.y > -1. {
+                        // On a steep bank a round sole can still touch the lip.
+                        // Prove actual contact, then walk off without jumping.
+                        assert!(slope > 0., "{case}: {walker:?}");
+                        let rules = WalkRules::in_metres();
+                        let sole = walker.feet + Vec3::Y * rules.body().radius_m;
+                        let distance = sole.distance(Vec3::NEG_Z);
+                        assert!((distance - rules.body().radius_m).abs() < 0.002, "{case}");
+                        let step =
+                            solid.step(walker.feet, Vec2::ZERO, rules.body(), rules.limits());
+                        assert!(!step.blocked, "{case}: {walker:?}");
+                        go(&mut walker, &solid, &[KeyCode::KeyW], rate, 0.5);
+                        go(&mut walker, &solid, &[], rate, 3.);
+                    }
                     assert!((walker.feet.y + 12.).abs() < 0.01, "{case}: {walker:?}");
                     assert_eq!(walker.posture, Posture::Standing);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn falls_off_an_oblique_edge_continue_when_the_keys_are_released() {
+        let wide = |point: Vec3| point.with_x(point.x * 4.);
+        let faces = [ground(0., 5., -1.), ground(-12., -1., -30.)]
+            .concat()
+            .into_iter()
+            .map(|face| face.map(wide))
+            .collect::<Vec<_>>();
+        let solid = SolidMesh::new(&faces).unwrap();
+        let rules = WalkRules::in_metres();
+        for rate in [20, 60, 144] {
+            let dt = 1. / f32::from(rate);
+            for angle in [60_f32, 70., 80.] {
+                for past in [0.1, 0.2] {
+                    let mut walker = Walker {
+                        feet: Vec3::NEG_Z * 0.95,
+                        ..default()
+                    };
+                    for _ in 0..rate * 2 {
+                        let yaw = angle.to_radians();
+                        walker.follow_keys(forward(), yaw, &solid, &rules);
+                        let way = walker.pace(forward(), yaw, ANY_VELOCITY, &rules, dt);
+                        walker.step(&solid, way, &rules, dt);
+                        if walker.feet.z < -1. - past {
+                            break;
+                        }
+                    }
+                    go(&mut walker, &solid, &[], rate, 3.);
+                    assert!(
+                        (walker.feet.y + 12.).abs() < 0.01,
+                        "{rate} Hz, {angle} degrees, {past} m: {walker:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn falls_require_an_open_path_to_the_gap() {
+        let wall = SolidMesh::new(&[ground(0., 5., -1.), face(-1.38, -12., 3.)].concat()).unwrap();
+        for rate in [20, 60, 144] {
+            let mut walker = Walker::default();
+            for _ in 0..rate * 2 {
+                go(
+                    &mut walker,
+                    &wall,
+                    &[KeyCode::KeyW],
+                    rate,
+                    1. / f32::from(rate),
+                );
+                assert!(
+                    walker.feet.z >= -1.081 && walker.feet.y.abs() < 0.01,
+                    "{walker:?}"
+                );
+                assert_eq!(walker.posture, Posture::Standing);
+            }
+        }
+    }
+
+    #[test]
+    fn falls_through_a_short_opening_can_start_before_the_opposite_lip() {
+        for width in [0.70, 0.80] {
+            let solid = SolidMesh::new(
+                &[
+                    ground(0., 5., -1.),
+                    ground(0., -1. - width, -12.),
+                    ground(-4., 5., -12.),
+                ]
+                .concat(),
+            )
+            .unwrap();
+            for rate in [20, 60, 144] {
+                for past in [0.1, 0.2] {
+                    let mut walker = Walker::default();
+                    for _ in 0..rate * 2 {
+                        go(
+                            &mut walker,
+                            &solid,
+                            &[KeyCode::KeyW],
+                            rate,
+                            1. / f32::from(rate),
+                        );
+                        if walker.feet.z < -1. - past {
+                            break;
+                        }
+                    }
+                    go(&mut walker, &solid, &[], rate, 2.);
+                    assert!(
+                        (walker.feet.y + 4.).abs() < 0.01,
+                        "{rate} Hz, {width} m opening, {past} m: {walker:?}"
+                    );
                 }
             }
         }
