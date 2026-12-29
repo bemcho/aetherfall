@@ -209,6 +209,82 @@ fn installed_tidewarden_braces_and_gets_back_up() {
     }
 }
 
+/// The first six seconds of the owner's 17:44 capture show a face-down
+/// traveller straddling a paving lip. Separate that case from a whole flight.
+#[test]
+#[ignore = "uses the owner's private Roadside figure"]
+fn tidewarden_can_get_up_across_a_kerb_and_stair_treads() {
+    let dir = std::path::PathBuf::from(std::env::var_os("AETHERFALL_RAGDOLL_DIR").unwrap());
+    let mut model = Model::open(dir.join("Tidewarden-Bevy.glb"));
+    let (skin, indices) = model.rig(true);
+    let goal = model.sample("CrouchIdle", 0., &skin.bind, &indices);
+    let jump = model.sample("JumpFall", 0.7, &skin.bind, &indices);
+    let mut failures = Vec::new();
+    for (name, height, depth, count, z, along, facing) in [
+        ("kerb", 0.06, 1., 1, -0.10, 0., 0.),
+        (
+            "kerb across",
+            0.08,
+            1.,
+            1,
+            0.07,
+            0.,
+            std::f32::consts::FRAC_PI_2,
+        ),
+        ("up", 0.18, 0.46, 5, -0.20, 1.4, 0.),
+        ("down", -0.18, 0.46, 5, -0.30, 1.4, 0.),
+        (
+            "across",
+            0.18,
+            0.46,
+            5,
+            0.16,
+            0.,
+            std::f32::consts::FRAC_PI_2,
+        ),
+        ("large step", 0.30, 0.68, 3, -0.07, 0.5, 0.),
+    ] {
+        let stone = treads(height, depth, count);
+        let street = street(&stone);
+        let start = Vec3::new(0., 0.65 + if z > 0. { height } else { 0. }, z);
+        let launch = Launch {
+            velocity: Vec3::new(0., -7., along),
+            shove: Vec3::ZERO,
+            safe: Vec3::new(0., 0., -0.1),
+        };
+        let actor = Transform::from_translation(start).with_rotation(Quat::from_rotation_y(facing));
+        let mut fall = Fall::new(&skin, &street, launch, actor, &jump, None, 0.).unwrap();
+        let mut w = Walker {
+            feet: start,
+            ..default()
+        };
+        let mut result = Outcome::Down;
+        let mut elapsed = 0.;
+        for frame in 1..=240 {
+            result = fall.advance(&skin, &street, &mut w, &goal, Vec3::ZERO, 1. / 60.);
+            elapsed = frame as f32 / 60.;
+            if result != Outcome::Down {
+                break;
+            }
+        }
+        let clear = result == Outcome::Up && street.supported(w.feet, Posture::Crouched).is_some();
+        println!(
+            "tread {name} {result:?} {elapsed:.3}s, feet {:?}, {:?}, clear={clear}",
+            w.feet, fall.trace
+        );
+        if !clear {
+            println!(
+                "blocked {name}, first obstacle {:?}, rest {:?}, load {}",
+                fall.terrain.first_obstruction.get(),
+                fall.body.rig.hips(fall.app.world()),
+                fall.body.support(fall.app.world())
+            );
+            failures.push(name);
+        }
+    }
+    assert!(failures.is_empty(), "no safe crouch on {failures:?}");
+}
+
 #[test]
 #[ignore = "opens the installed walk/cells and walk/figures/m04-moves.glb"]
 fn installed_m04_lands_on_the_actual_compass_paving() {

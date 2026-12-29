@@ -13,6 +13,30 @@ fn square() -> Stone {
     Stone::Square(Square::flat(Vec3::ZERO))
 }
 
+/// A continuous strip with landings before and after the steps. Perpendicular
+/// to the edge is +Z. Positive height goes uphill. The risers are solid, too.
+fn treads(height: f32, depth: f32, count: i32) -> Stone {
+    let mut paving = Square::flat(Vec3::ZERO);
+    let mut faces = Vec::new();
+    let mut last = Vec3::new(0., -(count / 2) as f32 * height, -10.);
+    let side = Vec3::X * 5.;
+    let mut join = |next| {
+        let [a, b, c, d] = [last - side, last + side, next + side, next - side];
+        faces.extend([[a, c, b], [a, d, c]]);
+        last = next;
+    };
+    for edge in 0..count {
+        let z = (edge - count / 2) as f32 * depth;
+        let y = (edge - count / 2) as f32 * height;
+        join(Vec3::new(0., y, z));
+        join(Vec3::new(0., y + height, z));
+    }
+    join(Vec3::new(0., (count - count / 2) as f32 * height, 10.));
+    paving.mesh = gt_collision::SolidMesh::new(&faces).unwrap();
+    paving.faces = faces;
+    Stone::Square(paving)
+}
+
 #[test]
 fn the_same_shove_can_be_caught_on_paving_or_against_a_wall_but_not_over_a_drop() {
     use super::catch::Landing;
@@ -252,6 +276,58 @@ fn drop_at(skin: &Skin, street: &Street, at: Vec3, velocity: Vec3) -> Fall {
         0.,
     )
     .unwrap()
+}
+
+#[test]
+fn the_legs_take_the_landing_and_the_braking_load_without_moving_the_ankles() {
+    let skin = m04();
+    let stone = square();
+    let sample = |height: f32, speed: f32| {
+        let mut walk = OnFoot::at(Vec3::ZERO, Vec2::ZERO);
+        walk.rules = WalkRules::in_metres();
+        walk.walker.balance.ready = true;
+        let mut before = walk.walker;
+        before.velocity_m_s = Vec2::NEG_Y * speed;
+        if height > 0. {
+            let mut drop = Jump::fall(Vec3::Y * height, Vec2::ZERO, &walk.rules);
+            drop.rises_m_s = -(2. * walk.rules.jump.gravity_m_s2() * height).sqrt();
+            before.posture = Posture::InTheAir(drop);
+        }
+        let mut peak = 0_f32;
+        let mut lost = 0_f32;
+        let mut flex = 0_f32;
+        let mut last = 0_f32;
+        for _ in 0..90 {
+            react(&mut walk, before, &stone, 1. / 60.);
+            let mut shown = skin.bind.clone();
+            skin.loading(&mut shown, walk.walker.balance, walk.walker.facing);
+            let ankle = |local: &[Transform], i: usize| {
+                (local[15] * local[0] * local[i] * local[i + 1] * local[i + 2]).translation
+            };
+            for thigh in [9, 12] {
+                lost = lost.max(ankle(&shown, thigh).distance(ankle(&skin.bind, thigh)));
+                flex = flex.max(
+                    shown[thigh + 1]
+                        .rotation
+                        .angle_between(skin.bind[thigh + 1].rotation),
+                );
+            }
+            last = skin.bind[0].translation.y - shown[0].translation.y;
+            peak = peak.max(last);
+            before = walk.walker;
+        }
+        println!(
+            "weight drop {height}, stop {speed}, squat {peak:.3}, slip {lost:.3}, knee {flex:.3}, last {last:.3}"
+        );
+        assert!(lost < 0.015 && last.abs() < 0.005, "{lost} / {last}");
+        (peak, flex)
+    };
+    let (hop, hop_knee) = sample(0.68, 0.);
+    let (deeper, knee) = sample(1.7, 0.);
+    let (brake, stop_knee) = sample(0., 4.5);
+    assert!(hop > 0.045 && deeper > hop + 0.035 && deeper < 0.35);
+    assert!(hop_knee > 0.25 && knee > hop_knee);
+    assert!(brake > 0.02 && stop_knee > 0.15);
 }
 
 #[test]
@@ -515,6 +591,47 @@ fn a_contact_on_the_paving_is_not_a_ceiling_and_cannot_mask_a_wall() {
         radius: 0.11,
     };
     assert!(!test(&mut world, ceiling, &head));
+}
+
+#[test]
+fn the_collision_patch_changes_at_the_room_tiles_edge_on_both_crossings() {
+    use crate::home::on_foot::ground::{Ground, tests as city};
+    use bevy::tasks::{AsyncComputeTaskPool, TaskPool, block_on};
+    use gt_ragdoll::Envelope;
+    use std::time::{Duration, Instant};
+    let mut floor = city::ground_tiles(0., 32., 2.);
+    let folder = city::baked("ragdoll-threshold", &floor);
+    // Only the replacement tile has this wall. Its boundary is z=24,
+    // a few steps in front of the glass at z=20.
+    floor.extend(city::wall(Vec3::new(13., 0., 22.), Vec3::X * 0.2, 5.));
+    city::rooms::add_rooms(&folder, &floor, city::rooms::HOUSE);
+    AsyncComputeTaskPool::get_or_init(TaskPool::default);
+    let mut ground = block_on(Ground::open(folder.0.clone(), city::pins(), 0.)).unwrap();
+    let outside = Vec3::new(16., 0., 24.1);
+    let inside = outside.with_z(23.9);
+    let start = Instant::now();
+    while !ground.is_held_at(&[outside, inside]) {
+        assert!(start.elapsed() < Duration::from_secs(30));
+        ground.hold_around(outside, Vec2::NEG_Y);
+        std::thread::yield_now();
+    }
+    let stone = Stone::City(ground);
+    assert_eq!(stone.is_indoors(outside), stone.is_indoors(inside));
+    let street = Street {
+        rules: WalkRules::trial(),
+        ..street(&stone)
+    };
+    let mut world = World::new();
+    let mut patch = terrain::Terrain::spawn(&mut world, &street, outside).unwrap();
+    let bar = Envelope {
+        from: patch.space.metres(Vec3::new(16., 1., 22.)),
+        to: patch.space.metres(Vec3::new(16., 1.4, 22.)),
+        radius: 0.1,
+    };
+    for (at, free) in [(outside, true), (inside, false), (outside, true)] {
+        patch.update(&mut world, &street, at).unwrap();
+        assert_eq!(patch.room_for(&street, &bar, at), free, "at {at:?}");
+    }
 }
 
 #[test]

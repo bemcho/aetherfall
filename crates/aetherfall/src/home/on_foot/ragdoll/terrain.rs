@@ -131,6 +131,8 @@ impl Street<'_> {
 
 pub(super) struct Terrain {
     pub space: Space,
+    #[cfg(test)]
+    pub first_obstruction: std::cell::Cell<Option<(Envelope, Vec3, Vec3)>>,
     patch: Collider,
     at: Vec3,
     rock: Entity,
@@ -194,6 +196,8 @@ impl Terrain {
             .id();
         let mut terrain = Self {
             space,
+            #[cfg(test)]
+            first_obstruction: default(),
             patch,
             at: origin,
             rock,
@@ -301,8 +305,14 @@ impl Terrain {
                     return true;
                 }
             }
-            query::intersection_test(&frame, &face, &frame, &section)
-                .is_ok_and(|hit| !hit.intersecting)
+            let clear = query::intersection_test(&frame, &face, &frame, &section)
+                .is_ok_and(|hit| !hit.intersecting);
+            #[cfg(test)]
+            if !clear && self.first_obstruction.get().is_none() {
+                self.first_obstruction
+                    .set(Some((*bar, face.a, face.normal().unwrap_or_default())));
+            }
+            clear
         })
     }
 }

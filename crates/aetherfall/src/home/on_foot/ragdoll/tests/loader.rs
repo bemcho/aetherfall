@@ -125,6 +125,131 @@ fn loaded(source: Source) -> (App, Handle<Gltf>) {
 }
 
 #[test]
+#[ignore = "uses the private Roadside figure and the installed fallback"]
+fn pausing_during_a_stumble_keeps_the_weight_on_the_same_leg() {
+    for source in [Source::Tidewarden, Source::Missing] {
+        let (mut app, _file) = loaded(source);
+        let walk = app.world().resource::<OnFoot>();
+        let spine = app.world().get::<Skin>(walk.figure).unwrap().nodes[1];
+        let upright = app.world().get::<Transform>(spine).unwrap().rotation;
+        app.world_mut().resource_mut::<OnFoot>().walker.balance.lean = Vec2::X * 0.20;
+        app.update();
+        let tilted = *app.world().get::<Transform>(spine).unwrap();
+        assert!(upright.angle_between(tilted.rotation) > 0.1);
+        app.world_mut().resource_mut::<OnFoot>().active = false;
+        for _ in 0..5 {
+            app.update();
+            assert_eq!(
+                app.world().get::<Transform>(spine),
+                Some(&tilted),
+                "{source:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "uses the private Roadside figure"]
+fn releasing_the_crawl_hands_the_visible_hips_to_a_fall() {
+    let (mut app, _file) = loaded(Source::Tidewarden);
+    let walk = app.world().resource::<OnFoot>();
+    let hip = app.world().get::<Skin>(walk.figure).unwrap().nodes[0];
+    let actor = walk.figure;
+    let unit = walk.rules.scale.metres(1.);
+    let prone =
+        crate::home::on_foot::crawl::room_to_lie(Vec3::ZERO, 0., &square(), &walk.rules).unwrap();
+    let base = crate::home::on_foot::figure_place(Vec3::ZERO, 0., default(), unit);
+    *app.world_mut().get_mut::<Transform>(actor).unwrap() = base;
+    app.world_mut().resource_mut::<OnFoot>().walker.posture = Posture::Lying(prone);
+    for _ in 0..26 {
+        app.update();
+    }
+    app.world_mut().resource_mut::<OnFoot>().walker.posture = Posture::Crouched;
+    app.update();
+    let hip_pose = |app: &App| {
+        app.world()
+            .get::<GlobalTransform>(hip)
+            .unwrap()
+            .compute_transform()
+    };
+    let before = hip_pose(&app);
+    let mut walk = app.world_mut().resource_mut::<OnFoot>();
+    walk.walker.balance.read(true, true);
+    assert!(takes_over(&mut walk, &square(), 1. / 60.));
+    app.update();
+    let after = hip_pose(&app);
+    assert!(
+        before.translation.distance(after.translation) < 0.2 * unit,
+        "{before:?} -> {after:?}"
+    );
+    assert!(before.rotation.angle_between(after.rotation) < 0.32);
+    // The animation is now upright underneath. Only the private skeleton should steer the visible hip.
+    for _ in 0..22 {
+        app.update();
+        let shown = hip_pose(&app);
+        let actor = app.world().get::<Transform>(actor).unwrap();
+        let joint = app.world().get::<Transform>(hip).unwrap();
+        let expected = actor.rotation * joint.rotation;
+        assert!(
+            shown.rotation.angle_between(expected) < 0.002,
+            "{shown:?} vs {expected:?}"
+        );
+    }
+}
+
+/// Measure the displayed ankles, not a phase or a target passed to IK.
+#[test]
+#[ignore = "uses the private Roadside figure and the installed m04 moves"]
+fn both_walkers_take_narrow_steps_and_have_a_hand_climb() {
+    for source in [Source::Missing, Source::Tidewarden] {
+        let (mut app, _file) = loaded(source);
+        let walk = app.world().resource::<OnFoot>();
+        let unit = walk.rules.scale.metres(1.);
+        let skin = app.world().get::<Skin>(walk.figure).unwrap();
+        let indices = if skin.roadside { [15, 18] } else { [11, 14] };
+        let [left, right] = indices.map(|i| skin.nodes[i]);
+        let speeds = [walk.rules.walk_m_s, walk.rules.run_m_s];
+        for speed in speeds {
+            let mut smallest = f32::INFINITY;
+            let mut widest = 0_f32;
+            let mut stride = 0_f32;
+            let mut lowest = f32::INFINITY;
+            for frame in 0..96 {
+                {
+                    let mut walk = app.world_mut().resource_mut::<OnFoot>();
+                    walk.moving = true;
+                    walk.walker.walked_m += speed / 60.;
+                    walk.walker.velocity_m_s = Vec2::NEG_Y * speed;
+                }
+                app.update();
+                if frame < 24 {
+                    continue;
+                }
+                let point = |e| app.world().get::<GlobalTransform>(e).unwrap().translation() / unit;
+                let [a, b] = [point(left), point(right)];
+                let span = (a.x - b.x).abs();
+                smallest = smallest.min(span);
+                widest = widest.max(span);
+                stride = stride.max((a.z - b.z).abs());
+                lowest = lowest.min(a.y.min(b.y));
+            }
+            println!(
+                "gait {source:?} at {speed} m/s, ankles {smallest:.3} to {widest:.3} m, stride {stride:.3}, low {lowest:.3}"
+            );
+            assert!(
+                smallest > 0.075 && widest < 0.24,
+                "{source:?}: {smallest} to {widest}"
+            );
+            assert!(stride > 0.35, "short or missing step {stride} m");
+        }
+        assert!(
+            app.world().resource::<OnFoot>().walker.has_climb,
+            "{source:?} must use the installed ClimbUp track"
+        );
+    }
+}
+
+#[test]
 #[ignore = "uses the private KTX2 figure and the installed m04 fallback"]
 fn real_loader_binds_tidewarden_then_falls_back_to_m04() {
     for source in [Source::Tidewarden, Source::Missing, Source::WrongRig] {
