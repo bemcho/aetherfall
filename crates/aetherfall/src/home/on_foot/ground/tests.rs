@@ -436,6 +436,28 @@ fn a_running_jump_over_a_border_is_a_jump_on_one_mesh_at_every_picture_rate() {
 }
 
 #[test]
+fn falls_continue_past_the_last_mapped_tile_into_empty_space() {
+    let (_scratch, mut ground) = city_of("end-of-city", &ground_tiles(3., 29., 2.));
+    let start = at(27., 16.);
+    settle(&mut ground, start);
+    assert_eq!(ground.state_at(start), GroundState::Held);
+    assert_eq!(ground.state_at(at(33., 16.)), GroundState::NotInCity);
+    let mut feet = start;
+    let mut speed = LEAP;
+    for _ in 0..60 {
+        let flight = ground
+            .step_in_air(feet, speed, GRAVITY, 0.05, BODY, LIMITS)
+            .unwrap();
+        assert_eq!(flight.support, Support::Air);
+        assert!(!flight.met_wall && !flight.met_roof);
+        assert!(flight.feet.x > feet.x && flight.feet.is_finite());
+        feet = flight.feet;
+        speed = flight.velocity;
+    }
+    assert!(feet.x > CELL && feet.y < -50.);
+}
+
+#[test]
 fn a_jump_stops_before_a_cell_that_is_not_there_and_comes_down() {
     let (_scratch, mut ground) = city_of("late-leap", &open_country());
     settle(&mut ground, at(28., 16.));
