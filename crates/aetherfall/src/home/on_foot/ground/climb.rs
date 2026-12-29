@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 use gt_collision::{BodySize, Over, OverLimits};
 
-use super::{Cell, Ground, Tile};
+use super::{super::stone::ClimbCheck, Cell, Ground, Tile};
 
 impl Ground {
     /// Near a seam the first mesh may stop before the far landing. Try the mesh on the
@@ -30,6 +30,7 @@ impl Ground {
         from: Vec3,
         to: Vec3,
         body: BodySize,
+        check: ClimbCheck,
     ) -> bool {
         if self.water.is_none() || body.radius_m > self.border_units {
             return false;
@@ -54,7 +55,16 @@ impl Ground {
         (first.south..=last.south).all(|south| {
             (first.east..=last.east).all(|east| {
                 let tile = Tile::Cell(Cell { east, south });
-                !self.failed.contains(&tile) && self.is_held_with(tile, &self.shown_houses)
+                match check {
+                    ClimbCheck::Launch => {
+                        !self.failed.contains(&tile) && self.is_held_with(tile, &self.shown_houses)
+                    }
+                    // A failed refresh leaves the old mesh intact, as does a
+                    // house finishing too close to the walker to replace it.
+                    ClimbCheck::Crossing | ClimbCheck::AfterCrowdWait => {
+                        self.held.contains_key(&tile)
+                    }
+                }
             })
         })
     }

@@ -16,7 +16,7 @@ use super::{
     ground::{self, CityPins, Ground, GroundState},
     indoors::Indoors,
     solid::{self, SolidError, Square},
-    walker::{ANY_VELOCITY, WalkRules},
+    walker::{ANY_VELOCITY, Posture, WalkRules},
 };
 use crate::home::{
     art::greenhouse::StandingHouse,
@@ -32,6 +32,15 @@ const MARCH_UNITS: f32 = 1.0;
 const POINTER_BALL: f32 = 0.01;
 /// How far above and below the point that the pointer meets its floor is looked for.
 const FLOOR_NEAR: f32 = 0.05;
+
+/// A new crossing needs the latest layout. One already under way keeps
+/// its checked stone. Only a late bystander can be given a time limit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ClimbCheck {
+    Launch,
+    Crossing,
+    AfterCrowdWait,
+}
 
 /// What a body stands on and goes round.
 pub(super) trait Footing {
@@ -58,7 +67,7 @@ pub(super) trait Footing {
     }
 
     /// Check the occupied corridor again as people, doors and held cells change.
-    fn free_for_climb(&self, _from: Vec3, _to: Vec3, _body: BodySize) -> bool {
+    fn free_for_climb(&self, _from: Vec3, _to: Vec3, _body: BodySize, _check: ClimbCheck) -> bool {
         false
     }
 }
@@ -146,12 +155,12 @@ impl Footing for Stone {
         Some(self)
     }
 
-    fn free_for_climb(&self, from: Vec3, to: Vec3, body: BodySize) -> bool {
+    fn free_for_climb(&self, from: Vec3, to: Vec3, body: BodySize, check: ClimbCheck) -> bool {
         let margin = Vec2::splat(body.radius_m);
         let low = from.xz().min(to.xz()) - margin;
         let high = from.xz().max(to.xz()) + margin;
         match self {
-            Self::City(ground) => ground.covers_climb(low, high, from, to, body),
+            Self::City(ground) => ground.covers_climb(low, high, from, to, body, check),
             Self::Square(square) => square.bounds.contains(low) && square.bounds.contains(high),
         }
     }
@@ -423,7 +432,11 @@ pub(super) fn hold(
         return;
     };
     if let Some(walk) = walk {
-        stone.hold_around(walk.walker.feet, walk.walker.velocity_m_s);
+        // The entire route was loaded and swept at takeoff. Delay swapping
+        // in a new greenhouse or evicting tiles until the feet are down.
+        if !matches!(walk.walker.posture, Posture::Climbing(_)) {
+            stone.hold_around(walk.walker.feet, walk.walker.velocity_m_s);
+        }
         return;
     }
     if trial.mark.is_none() {

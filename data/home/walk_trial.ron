@@ -46,5 +46,7 @@
         thickest_m: 0.7,
         aside_m: 0.4,
         rise_m_s: 1.2,
+        // Give a late passer-by this long to clear the way if neither exit is open.
+        crowd_wait_s: 1.0,
     ),
 )
