@@ -5,6 +5,9 @@
 //! thin wall, on the floor there however far down.
 use super::{grip::face_at, *};
 
+/// The steepest top a hand holds for now, 23 degrees: a walkable one, up to 45,
+/// would let wild rock be climbed, which waits for the owner's word (30/12/2026).
+const HOLD_TOP_NORMAL_Y: f32 = 0.92;
 /// How far past the face plane a palm may rest: the length of a hand, in the
 /// order tried. The last is for a bar thinner than the first.
 const PALM_DEPTHS_M: [f32; 6] = [FIRST_PALM_M, 0.08, 0.12, 0.16, 0.20, 0.02];
@@ -79,7 +82,7 @@ pub(super) fn palm(
         // A floor found from inside the stone, or under a lid, holds no hand.
         let above = at.with_y(high_y + m(0.03));
         let open = stone.ball_way(above, at.with_y(y + m(0.015)), m(0.01)) >= 1.;
-        open.then_some((at.with_y(y), depth))
+        open.then_some((at.with_y(y), depth, normal.y))
     });
     let slope = rules.limits().steepest_rad.tan();
     holds
@@ -93,6 +96,15 @@ pub(super) fn palm(
                 None => Refusal::NoPalmTop { side },
             })
         })
+        .and_then(level_enough_for_now)
+}
+
+/// The hold, unless its top is steeper than a hand takes for now.
+fn level_enough_for_now((palm, depth, normal_y): (Vec3, f32, f32)) -> Option<(Vec3, f32)> {
+    if normal_y < HOLD_TOP_NORMAL_Y {
+        return refuse(|| Refusal::SlopedTop { normal_y });
+    }
+    Some((palm, depth))
 }
 
 /// Where the walker goes once the arms have it: `exit` is over the standing

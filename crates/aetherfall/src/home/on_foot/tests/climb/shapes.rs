@@ -114,7 +114,7 @@ fn climbs_from_the_front(on: &Stone, top: f32) {
 }
 
 #[test]
-fn a_rounded_lip_holds_the_hands_below_its_crown() {
+fn a_rounded_lip_is_not_held_for_now() {
     let on = block(&[
         (0., 0.),
         (0., 2.10),
@@ -123,13 +123,13 @@ fn a_rounded_lip_holds_the_hands_below_its_crown() {
         (0.24, 2.28),
         (BACK, 2.28),
     ]);
-    climbs_from_the_front(&on, 2.28);
+    refuses(&on, |why| matches!(why, ClimbRefusal::SlopedTop { .. }));
 }
 
 #[test]
-fn a_top_that_rises_behind_the_lip_is_climbed_onto() {
+fn a_top_sloping_30_degrees_is_not_held_for_now() {
     let on = block(&[(0., 0.), (0., 2.15), (0.50, 2.44), (BACK, 2.44)]);
-    climbs_from_the_front(&on, 2.44);
+    refuses(&on, |why| matches!(why, ClimbRefusal::SlopedTop { .. }));
 }
 
 #[test]
@@ -236,6 +236,37 @@ fn a_rail_over_a_wall_is_the_hold_and_the_floor_behind_the_finish() {
     faces.extend(bar((0.05, 0.13), (1.50, 1.55)));
     let w = climbs(&stone(&faces), SHORT_OF_THE_FACE, 0.);
     assert!((w.feet.y - 1.10).abs() < 0.01 && w.feet.z < -1.4, "{w:?}");
+}
+
+/// A bar at the front plane that climbs `rise` metres a metre across it.
+fn climbing_bar(rise: f32) -> Vec<Face> {
+    let (near, far) = (-FRONT, -(FRONT + 0.08));
+    let sheet = |(y0, z0): (f32, f32), (y1, z1): (f32, f32)| {
+        let at = |x: f32, y: f32, z: f32| Vec3::new(x, y + rise * x, z);
+        quad(
+            at(-1., y0, z0),
+            at(1., y0, z0),
+            at(1., y1, z1),
+            at(-1., y1, z1),
+        )
+    };
+    [
+        sheet((1.52, near), (1.55, near)),
+        sheet((1.52, far), (1.55, far)),
+        sheet((1.52, near), (1.52, far)),
+        sheet((1.55, near), (1.55, far)),
+    ]
+    .concat()
+}
+
+/// The handrail on the stairs climbs 0.30 m a metre: its top is 0.956 up,
+/// inside what a hand takes.
+#[test]
+fn a_rail_that_climbs_with_the_stairs_is_caught() {
+    let mut faces = floor(0., -5., 6.).to_vec();
+    faces.extend(climbing_bar(0.30));
+    let w = jump_from(&stone(&faces), SHORT_OF_THE_FACE, 0.);
+    assert!(held(&w), "{w:?}: {:?}", take_refusals());
 }
 
 /// The floor in front, to just past a bar over it.
