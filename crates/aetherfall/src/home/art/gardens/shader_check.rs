@@ -768,11 +768,16 @@ fn a_mesh_with_colours_alone_compiles_for_every_pass() {
         "VERTEX_COLORS",
         "VERTEX_OUTPUT_INSTANCE_INDEX",
     ];
-    for pass in PASSES.into_iter().chain([&[FORWARD, &[LEAF]].concat()[..]]) {
-        for form in FORMS {
-            let flags = [pass, form].concat();
-            check_mesh(&shader_source(), &coloured, &flags)
-                .unwrap_or_else(|error| panic!("{flags:?}: {error}"));
+    let source = shader_source();
+    let packed = ["VERTEX_POSITIONS_COMPRESSED", "VERTEX_NORMALS_COMPRESSED"];
+    for extra in [&[][..], &packed[..]] {
+        let mesh = [&coloured[..], extra].concat();
+        for pass in PASSES.into_iter().chain([&[FORWARD, &[LEAF]].concat()[..]]) {
+            for form in FORMS {
+                let flags = [pass, form].concat();
+                check_mesh(&source, &mesh, &flags)
+                    .unwrap_or_else(|error| panic!("{mesh:?} {flags:?}: {error}"));
+            }
         }
     }
 }
