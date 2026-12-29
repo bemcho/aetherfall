@@ -26,6 +26,8 @@ use bevy::{
 use super::*;
 use crate::home::on_foot::{city, figure};
 
+mod contact;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Source {
     Tidewarden,
