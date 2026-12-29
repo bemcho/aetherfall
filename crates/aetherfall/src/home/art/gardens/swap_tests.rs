@@ -1863,6 +1863,40 @@ fn choose_ultra_for_one_frame(app: &mut App) {
 }
 
 #[test]
+fn ultra_leaves_the_bed_empty_while_a_verified_mesh_is_still_decoding() {
+    let scratch = Scratch::new("gardens-wait-for-decoding");
+    let folder = release_with_two_close_models(&scratch);
+    let late = other_close_file();
+    // The disk checks pass. Only Bevy's asset reader is delayed.
+    let (mut app, source) = city_with_gardens(
+        &folder,
+        Source {
+            held: &[&late],
+            ..default()
+        },
+    );
+    fit(&mut app);
+    choose(&mut app, GardenChoice::Ultra);
+    run_until(
+        &mut app,
+        "one close model loaded and one still decoding",
+        |app| close_meshes_asked_for(app).len() == 2 && is_loaded(app, close_species(app)),
+    );
+    assert_stays_unswapped(&mut app);
+    assert_eq!(count::<GardenBed>(&mut app), 1);
+    assert_eq!(count::<GardenChunk>(&mut app), 0);
+    assert_eq!(count::<GardenDecoration>(&mut app), 0);
+    source.let_go(&late);
+    fit(&mut app);
+    assert_every_plant_is_drawn_whole(
+        &mut app,
+        &[fixtures::CLOSE_SPECIES, fixtures::OTHER_SPECIES],
+        "after the last model arrived",
+    );
+    assert_eq!(source.times_read(&late), 1);
+}
+
+#[test]
 fn ultra_waits_for_the_last_close_check_before_planting_any_chunks() {
     let scratch = Scratch::new("gardens-plant-once");
     let folder = release_with_two_close_models(&scratch);
