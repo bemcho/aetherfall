@@ -36,8 +36,9 @@
 # 9,5). Check that picture's framing.
 # A city that marks a border between rock and paving (R7) gets two more views in both picture runs,
 # border-near and border-far. Every run's last "City border: meshes with the border material=N"
-# must count exactly the marked primitives of the detail tier, which is the one the game loads, and
-# there may be no other "City border:" line. The pictures are only recorded: whether the seam looks
+# must count exactly the marked primitives of the detail tier, which is the one the game loads, those
+# of the seams part (island-seams.glb) included where the city's register names it, and there may be
+# no other "City border:" line. The pictures are only recorded: whether the seam looks
 # soft is for the eye. An unmarked city (R6) is walked as before and must log no "City border:" line
 # at all.
 set -eu
@@ -50,7 +51,8 @@ fail() {
     exit 1
 }
 
-# The primitives of the detail tier that wear a material marked for city_border.wesl to mix.
+# The primitives of the detail tier that wear a material marked for city_border.wesl to mix. A model
+# that is missing, broken or not in the city's register ends the walk.
 marked_primitives() {
     python3 -B - "$AETHERFALL_CITY_DIR" <<'PYTHON'
 import json
@@ -59,31 +61,74 @@ import struct
 import sys
 
 # The marked materials of home/art/stone/border.rs, by module file and exact name.
-MARKS = [
-    ("island.glb", "Warm paving | bank"),
-    ("street-slopes-and-retaining-edges.glb", "Warm paving | bank"),
-    ("island.glb", "Sunwarmed rift | bank"),
-    ("island.glb", "Basalt | sand"),
-]
+MARKS = {
+    "island.glb": ["Warm paving | bank", "Sunwarmed rift | bank", "Basalt | sand"],
+    "street-slopes-and-retaining-edges.glb": ["Warm paving | bank"],
+    "island-seams.glb": [
+        "Rock floor | to bank-rock",
+        "Warm paving | to bank-rock",
+        "Rock floor | to rift",
+        "Warm paving | to rift",
+        "Sunwarmed rift | to rock-floor",
+        "Sunwarmed rift | to flags",
+        "Basalt | to flags",
+        "Basalt | to rock-floor",
+        "Basalt | sand | to flags",
+        "Basalt | sand | to rock-floor",
+    ],
+}
+# A city from before the seams part (r17 and older) has none, on disk or in its register.
+SEAMS_PART = "island-seams.glb"
+HEADER = struct.Struct("<4sIII4s")
+
+
+def registered_models(city):
+    """The file names of the detail models the city's register names: the game loads no others."""
+    registers = list(city.glob("release-*/parts.json"))
+    if len(registers) != 1:
+        raise ValueError(f"expected one register, found {len(registers)}")
+    try:
+        parts = json.loads(registers[0].read_bytes())["parts"]
+        return {Path(part["detail"]["file"]).name for part in parts}
+    except (ValueError, LookupError, TypeError) as error:
+        raise ValueError(f"{registers[0]}: {error!r}") from error
 
 
 def primitive_materials(path):
     """The material name of each primitive of a glTF binary, from its JSON chunk alone."""
-    with path.open("rb") as model:
-        *_, length, _ = struct.unpack("<4sIII4s", model.read(20))
-        doc = json.loads(model.read(length))
-    materials = doc.get("materials", [])
-    return [materials[primitive["material"]].get("name")
-            for mesh in doc.get("meshes", [])
-            for primitive in mesh["primitives"] if "material" in primitive]
+    try:
+        with path.open("rb") as model:
+            magic, version, size, length, kind = HEADER.unpack(model.read(HEADER.size))
+            if (magic, version, kind) != (b"glTF", 2, b"JSON"):
+                raise ValueError("no glTF 2.0 binary")
+            if size != path.stat().st_size or HEADER.size + length > size:
+                raise ValueError("not as long as its header says")
+            document = json.loads(model.read(length))
+        names = dict(enumerate(material.get("name") for material in document.get("materials", [])))
+        return [names[primitive["material"]]
+                for mesh in document["meshes"]
+                for primitive in mesh["primitives"] if "material" in primitive]
+    except (ValueError, LookupError, TypeError, AttributeError, struct.error) as error:
+        raise ValueError(f"{path}: {error!r}") from error
+
+
+def count_marked(city):
+    registered = registered_models(city)
+    count = 0
+    for file, materials in MARKS.items():
+        path = city / "modules/detail" / file
+        if file not in registered:
+            if file == SEAMS_PART and not path.exists():
+                continue
+            raise ValueError(f"the register does not name {file}")
+        count += sum(name in materials for name in primitive_materials(path))
+    return count
 
 
 city = Path(sys.argv[1])
 try:
-    print(sum((file, name) in MARKS
-              for file in {file for file, _ in MARKS}
-              for name in primitive_materials(city / "modules/detail" / file)))
-except (OSError, ValueError, LookupError, struct.error) as error:
+    print(count_marked(city))
+except (OSError, ValueError) as error:
     sys.exit(f"Cannot read the city's models at {city}: {error}")
 PYTHON
 }

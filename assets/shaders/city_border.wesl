@@ -3,6 +3,11 @@
 // release's shader contract (evidence/shader-contract.md). On the grey rock the sand rock runs out
 // instead, which city_stone.wesl draws; here it only keeps its own relief.
 //
+// A mesh of the city's seams part says instead how far each point lies from the line where a floor
+// and a rock meet. Band, waves and worn edge are made from that here, by one sum for both sides
+// (`floor_share`), so that they agree wherever they touch. No map has a say in it, nor has the
+// surface's own tilt.
+//
 // Compiled into the game. The stone's main pass (city_stone.wesl) imports the material's bindings
 // and the mix from here. In a normal prepass this module is the marked mesh's fragment shader, so
 // that screen-space occlusion sees the surface that is drawn: a camera with that prepass takes its
@@ -21,6 +26,9 @@ import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d
 
 @if(BORDER_BLEND)
 import bevy_pbr::render::{pbr_functions, pbr_types};
+
+@if(BORDER_BLEND)
+import gt_surface::plugin::{filter::shows, noise::fbm};
 
 @if(BORDER_BLEND && PREPASS_PIPELINE && NORMAL_PREPASS)
 import bevy_pbr::{
@@ -48,12 +56,24 @@ struct StoneUniform {
     incoming_columns: f32,
     incoming_rows: f32,
     city_root: vec3<f32>,
+    // The stone across the border: its tint, how far one repeat of its map reaches, and whether it
+    // is rock, laid on from three sides, or a floor, laid on from above. The first three sides have
+    // tints and layings of their own and read only the repeat, for the other side's blocks.
+    incoming_tint: vec3<f32>,
+    incoming_repeat: f32,
+    incoming_from_sides: u32,
 }
 
 // The sides of a border: `Side::in_shader` of home/art/stone/border.rs holds their numbers.
 const PAVING_SIDE: u32 = 0u;
 const ROCK_SIDE: u32 = 1u;
 const GREY_SIDE: u32 = 2u;
+// From here on each point says how far it lies from the line: a floor and the pale rock in the
+// vertex alpha, the dark rock in its second texture coordinate, because the alpha of the sandy one
+// is the sand's.
+const MEETS_SIDE: u32 = 3u;
+const DARK_SIDE: u32 = 4u;
+const SANDY_DARK_SIDE: u32 = 5u;
 
 // One entry for each binding of the extension, used or not: the game fills all four.
 @if(BINDLESS)
@@ -74,7 +94,8 @@ struct StoneIndices {
 @group(constants::MATERIAL_BIND_GROUP) @binding(50) var<uniform> stone_uniform: StoneUniform;
 
 // The other side's colour map: the sand rock's for the paving and the grey rock, the paving's for
-// the rock side.
+// the rock side, and across a measured line the stone that lies there. The sandy dark rock has the
+// sand rock's here and its floor's in the emissive slot.
 @if(BORDER_BLEND && !BINDLESS)
 @group(constants::MATERIAL_BIND_GROUP) @binding(51) var incoming_texture: texture_2d<f32>;
 
@@ -85,6 +106,11 @@ struct StoneIndices {
 @if(BINDLESS)
 fn stone_slot(instance: u32) -> u32 {
     return mesh[instance].material_and_lightmap_bind_group_slot & 0xffffu;
+}
+
+@if(!BINDLESS)
+fn stone_slot(instance: u32) -> u32 {
+    return 0u;
 }
 
 @if(BINDLESS)
@@ -107,6 +133,27 @@ const PAVING_ON_ROCK: vec3<f32> = vec3<f32>(0.695, 0.690, 0.488);
 // How sharply the box projection passes from one face to the next.
 const BOX_BLEND: f32 = 0.28;
 const ROCK_LUMINANCE: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
+
+// The measured line, in the city's units, three to a real metre. The vertex alpha is 0.5 on it and
+// spans this far.
+const ALPHA_SPAN: f32 = 128.0;
+// The whole width of the band in which the stones mix. Waves swing it at most this far to either
+// side, and past its reach each side is wholly itself, whatever waves and wear do.
+const BAND: f32 = 1.2;
+const WAVE: f32 = 0.225;
+const BAND_REACH: f32 = 0.75;
+// The coarsest waves. The finer ones of the worn edge move it by a share of the band; their noise is
+// read at another place than the waves'.
+const WAVE_PERIOD: f32 = 2.4;
+const WEAR: f32 = 0.45;
+const WEAR_PERIOD: f32 = 0.45;
+const WEAR_AT: vec2<f32> = vec2<f32>(31.7, 11.3);
+const LINE_OCTAVES: i32 = 3;
+// The noise value that takes a full swing.
+const LINE_NOISE_SPAN: f32 = 0.35;
+// How flat a ray from the eye may count, as the share of it that goes down. Seen from the side, a
+// pixel on level ground would have no end.
+const LEAST_UP: f32 = 0.05;
 
 // The point in the contract's metres: from the city's root, x east, y up, z south.
 @if(BORDER_BLEND)
@@ -198,10 +245,7 @@ fn border_rock(
     if stone.side == GREY_SIDE {
         return vec3<f32>(0.0);
     }
-@if(BINDLESS)
     let slot = stone_slot(instance);
-@else
-    let slot = 0u;
     let p = blender(metres);
     let px = blender(ddx);
     let py = blender(ddy);
@@ -223,6 +267,93 @@ fn faded(share: f32, rock: vec3<f32>) -> f32 {
     return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
 }
 
+@if(BORDER_BLEND)
+fn measures_its_line(stone: StoneUniform) -> bool {
+    return stone.side >= MEETS_SIDE;
+}
+
+// How far a point lies from the line, more than 0 on the floor and less on the rock. `mark` is the
+// second number of the second texture coordinate.
+@if(BORDER_BLEND)
+fn line_distance(stone: StoneUniform, alpha: f32, mark: f32) -> f32 {
+    if stone.side == MEETS_SIDE {
+        return (alpha - 0.5) * ALPHA_SPAN;
+    }
+@if(VERTEX_UVS_B)
+    return mark;
+@else
+    // Dark rock without that coordinate knows no line and keeps its hard edge.
+    return -ALPHA_SPAN;
+}
+
+// How large a pixel is at a point, by the point's place and the camera alone. The screen derivatives
+// hold the surface's tilt too, and would give a level floor and a leaning rock two sizes at one point
+// of their line.
+@if(BORDER_BLEND)
+struct PixelSize {
+    // Square to the ray from the eye.
+    away: f32,
+    // On level ground, where a low view draws it out.
+    on_level: f32,
+}
+
+@if(BORDER_BLEND)
+fn pixel_at(world_position: vec3<f32>) -> PixelSize {
+    let ray = world_position - view.world_position;
+    let reach = length(ray);
+    let away = 2.0 * reach / (view.clip_from_view[1][1] * view.viewport.w);
+    return PixelSize(away, away / max(abs(ray.y) / reach, LEAST_UP));
+}
+
+@if(BORDER_BLEND)
+fn line_noise(place: vec2<f32>, period: f32, pixel: f32) -> f32 {
+    return clamp(fbm(place, period, LINE_OCTAVES, pixel).x / LINE_NOISE_SPAN, -1.0, 1.0);
+}
+
+// How much of the floor shows `distance` from the line, at `place` east and south of the city's root:
+// the same on both sides, whichever way each of them leans. The band fades to the plain line as it
+// gets too narrow to see, so it stays soft at a low view. The noise fades by the pixel on level
+// ground, so that it does not sparkle there.
+@if(BORDER_BLEND)
+fn floor_share(distance: f32, place: vec2<f32>, pixel: PixelSize) -> f32 {
+    let plain = select(0.0, 1.0, distance > 0.0);
+    let seen = shows(BAND, pixel.away);
+    if abs(distance) >= BAND_REACH || seen <= 0.0 {
+        return plain;
+    }
+    let wave = WAVE * line_noise(place, WAVE_PERIOD, pixel.on_level);
+    let near = clamp(0.5 + (distance + wave) / BAND, 0.0, 1.0);
+    let wear = line_noise(place + WEAR_AT, WEAR_PERIOD, pixel.on_level);
+    let worn = smoothstep(0.25, 0.75, near + wear * WEAR * 4.0 * near * (1.0 - near));
+    return mix(plain, worn, seen);
+}
+
+// How much of the stone across a measured line shows. Where that is rock the mesh is a floor, and
+// gives up what the sum does not leave it. A rock takes floor only where it faces up.
+@if(BORDER_BLEND)
+fn measured_amount(
+    stone: StoneUniform,
+    world_position: vec4<f32>,
+    authored: vec3<f32>,
+    alpha: f32,
+    mark: f32,
+) -> f32 {
+    let place = city_metres(world_position, stone).xz;
+    let pixel = pixel_at(world_position.xyz);
+    let share = floor_share(line_distance(stone, alpha, mark), place, pixel);
+    if stone.incoming_from_sides != 0u {
+        return 1.0 - share;
+    }
+    return share * clamp((authored.y - 0.15) / 0.35, 0.0, 1.0);
+}
+
+// How bright the rock across the line is beside this point of a floor, against its mean. The floor
+// carries it as a negative `mark`: a positive one is moss, and none at all is the mean.
+@if(BORDER_BLEND)
+fn rock_brightness(mark: f32) -> f32 {
+    return select(1.0, -mark, mark < 0.0);
+}
+
 // Which normal a use takes. What the surface is (the rock's box projection, its mirrored U, the
 // rock side's up-facing gate) goes by `authored`, the mesh's own vertex normal, so that nothing
 // changes with where it is seen from. The mix with the mapped normal goes by the face seen: on the
@@ -242,7 +373,7 @@ fn face_normal(
     return authored;
 }
 
-// How much of the other side shows. `alpha` is the vertex colour's: 1 on paving, 0 on rock. The
+// How much of the other side shows where the vertex alpha is the mix: 1 on paving, 0 on rock. The
 // rock takes paving only where it faces up.
 @if(BORDER_BLEND)
 fn border_amount(stone: StoneUniform, rock: vec3<f32>, authored: vec3<f32>, alpha: f32) -> f32 {
@@ -257,10 +388,70 @@ fn border_amount(stone: StoneUniform, rock: vec3<f32>, authored: vec3<f32>, alph
 }
 
 // How much of the mesh's own relief is left under `amount` of the other side. The two rocks share
-// one relief map, so the grey rock keeps all of it.
+// one relief map, so the grey rock keeps all of it, and the sand on dark rock takes none: there
+// `amount` is the floor's alone.
 @if(BORDER_BLEND)
 fn relief_left(stone: StoneUniform, amount: f32) -> f32 {
     return select(1.0 - amount, 1.0, stone.side == GREY_SIDE);
+}
+
+// The floor's map that a rock binds.
+@if(BORDER_BLEND && BINDLESS)
+fn floor_sample(
+    slot: u32,
+    stone: StoneUniform,
+    uv: vec2<f32>,
+    ddx: vec2<f32>,
+    ddy: vec2<f32>,
+) -> vec3<f32> {
+    var texture_id = stone_indices[slot].incoming;
+    var sampler_id = stone_indices[slot].incoming_sampler;
+    if stone.side == SANDY_DARK_SIDE {
+        texture_id = material_indices[slot].emissive_texture;
+        sampler_id = material_indices[slot].emissive_sampler;
+    }
+    return textureSampleGrad(
+        bindless_textures_2d[texture_id],
+        bindless_samplers_filtering[sampler_id],
+        uv,
+        ddx,
+        ddy,
+    ).rgb;
+}
+
+@if(BORDER_BLEND && !BINDLESS)
+fn floor_sample(
+    slot: u32,
+    stone: StoneUniform,
+    uv: vec2<f32>,
+    ddx: vec2<f32>,
+    ddy: vec2<f32>,
+) -> vec3<f32> {
+    if stone.side == SANDY_DARK_SIDE {
+        return textureSampleGrad(
+            pbr_bindings::emissive_texture,
+            pbr_bindings::emissive_sampler,
+            uv,
+            ddx,
+            ddy,
+        ).rgb;
+    }
+    return textureSampleGrad(incoming_texture, incoming_sampler, uv, ddx, ddy).rgb;
+}
+
+// A floor laid on from above, `repeat` metres to one repeat of its map.
+@if(BORDER_BLEND)
+fn floor_from_above(
+    instance: u32,
+    stone: StoneUniform,
+    metres: vec3<f32>,
+    ddx: vec3<f32>,
+    ddy: vec3<f32>,
+    repeat: f32,
+) -> vec3<f32> {
+    let bias = exp2(view.mip_bias) / repeat;
+    let uv = metres.xz / repeat;
+    return floor_sample(stone_slot(instance), stone, uv, ddx.xz * bias, ddy.xz * bias);
 }
 
 // The other side's colour, tinted: the rock on the paving side, the paving on the rock side.
@@ -273,23 +464,7 @@ fn incoming_colour(
     ddx: vec3<f32>,
     ddy: vec3<f32>,
 ) -> vec3<f32> {
-    let bias = exp2(view.mip_bias) / PAVING_REPEAT_M;
-    let uv = metres.xz / PAVING_REPEAT_M;
-    let uv_ddx = ddx.xz * bias;
-    let uv_ddy = ddy.xz * bias;
-@if(BINDLESS) {
-    let slot = stone_slot(instance);
-    let paving = textureSampleGrad(
-        bindless_textures_2d[stone_indices[slot].incoming],
-        bindless_samplers_filtering[stone_indices[slot].incoming_sampler],
-        uv,
-        uv_ddx,
-        uv_ddy,
-    ).rgb;
-}
-@else {
-    let paving = textureSampleGrad(incoming_texture, incoming_sampler, uv, uv_ddx, uv_ddy).rgb;
-}
+    let paving = floor_from_above(instance, stone, metres, ddx, ddy, PAVING_REPEAT_M);
     if stone.side == ROCK_SIDE {
         return paving * PAVING_ON_ROCK;
     }
@@ -343,8 +518,16 @@ fn fragment(
     let metres = city_metres(in.world_position, stone);
     let ddx = dpdx(metres);
     let ddy = dpdy(metres);
-    let rock = border_rock(in.instance_index, stone, metres, ddx, ddy, authored);
-    let amount = border_amount(stone, rock, authored, in.color.a);
+    var amount = 0.0;
+    if measures_its_line(stone) {
+        var mark = 0.0;
+@if(VERTEX_UVS_B)
+        mark = in.uv_b.y;
+        amount = measured_amount(stone, in.world_position, authored, in.color.a, mark);
+    } else {
+        let rock = border_rock(in.instance_index, stone, metres, ddx, ddy, authored);
+        amount = border_amount(stone, rock, authored, in.color.a);
+    }
 
     if (flags & pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
 @if(VERTEX_UVS && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP) {

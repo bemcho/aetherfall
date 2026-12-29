@@ -271,6 +271,9 @@ pub(in crate::home) struct StoneVariation {
     #[texture(51)]
     #[sampler(52)]
     incoming: Option<Handle<Image>>,
+    /// The floor's colour map beside sandy dark rock, whose `incoming` is the sand's. The base
+    /// material binds it, in its emissive slot (`bind_the_floor`).
+    floor: Option<Handle<Image>>,
     joints: DeepJoints,
     /// What the joints can be drawn deep by, known whether they are or not.
     relief: Option<Relief>,
@@ -307,6 +310,7 @@ impl StoneVariation {
         let grain = self.drawn_grain().into_iter().flat_map(GrainMaps::both);
         self.second_map()
             .into_iter()
+            .chain(&self.floor)
             .chain(relief)
             .chain(grain)
             .cloned()
@@ -371,6 +375,9 @@ struct StoneUniform {
     incoming_columns: f32,
     incoming_rows: f32,
     city_root: Vec3,
+    incoming_tint: Vec3,
+    incoming_repeat: f32,
+    incoming_from_sides: u32,
 }
 
 impl Laying {
@@ -399,6 +406,7 @@ impl From<&StoneVariation> for StoneUniform {
         let seam = variation.seam;
         let (incoming_columns, incoming_rows) =
             seam.map_or((0.0, 0.0), |seam| seam.side.incoming_laying().grid());
+        let neighbour = seam.map(|seam| seam.side.neighbour().looks());
         Self {
             columns,
             rows,
@@ -412,6 +420,9 @@ impl From<&StoneVariation> for StoneUniform {
             incoming_columns,
             incoming_rows,
             city_root: seam.map_or(Vec3::ZERO, |seam| seam.city_root),
+            incoming_tint: neighbour.map_or(Vec3::ZERO, |stone| stone.tint),
+            incoming_repeat: neighbour.map_or(0.0, |stone| stone.repeat),
+            incoming_from_sides: neighbour.map_or(0, |stone| u32::from(stone.from_three_sides)),
         }
     }
 }
@@ -917,6 +928,7 @@ impl Look<'_> {
     ) -> Option<StoneVariation> {
         let plain = border.is_none() && *self.detail == SurfaceDetail::Classic;
         let stone = laying.or(border.as_ref().map(|_| Laying::Unbroken));
+        let floor = border.as_ref().and_then(|border| border.floor.clone());
         let (seam, incoming) = border.map(|border| (border.seam, border.incoming)).unzip();
         stone.filter(|_| !plain).map(|laying| StoneVariation {
             detail: *self.detail,
@@ -924,6 +936,7 @@ impl Look<'_> {
             laying,
             seam,
             incoming,
+            floor,
             joints: *self.joints,
             relief,
             grain: *self.grain,
@@ -1096,10 +1109,21 @@ fn weathered_copy(source: &StandardMaterial, variation: StoneVariation) -> Stone
     stone
 }
 
-/// Puts the maps of what is drawn close by into the slots that the stone's own maps leave free.
+/// Puts the floor's map of a border and the maps of what is drawn close by into the slots that the
+/// stone's own maps leave free.
 fn bind_the_drawn_maps(stone: &mut StoneMaterial) {
+    bind_the_floor(stone);
     bind_the_drawn_relief(stone);
     bind_the_drawn_grain(stone);
+}
+
+/// Fills the emissive slot with the floor's map beside sandy dark rock, at every detail and from any
+/// distance. `border` gives such a map only to a stone that does not glow, and the dark rock has no
+/// joints whose relief would want the slot.
+fn bind_the_floor(stone: &mut StoneMaterial) {
+    if let Some(floor) = &stone.extension.floor {
+        stone.base.emissive_texture = Some(floor.clone());
+    }
 }
 
 /// Fills the emissive slot with the relief while the joints are drawn deep, and empties it while
@@ -1263,6 +1287,7 @@ pub(in crate::home) fn test_stone_material() -> StoneMaterial {
         laying: Laying::Unbroken,
         seam: None,
         incoming: None,
+        floor: None,
         joints: DeepJoints::default(),
         relief: None,
         grain: StoneGrain::default(),
@@ -1304,7 +1329,7 @@ mod tests {
     };
     use serde_json::Value;
 
-    use super::*;
+    use super::{border::Family, *};
     use crate::tests::Scratch;
 
     const ASHLAR: &str = "modules/maps/ashlar-colour.ktx2";
@@ -1925,19 +1950,94 @@ mod tests {
         }
     }
 
-    fn uniform(strength: StoneStrength, laying: Laying) -> StoneUniform {
-        StoneUniform::from(&StoneVariation {
+    /// Stone on, without a seam, a relief or a grain.
+    fn variation(strength: StoneStrength, laying: Laying) -> StoneVariation {
+        StoneVariation {
             detail: SurfaceDetail::Procedural,
             strength,
             laying,
             seam: None,
             incoming: None,
+            floor: None,
             joints: DeepJoints::default(),
             relief: None,
             grain: StoneGrain::default(),
             grain_maps: None,
             lamps: lamp_light::MAP,
-        })
+        }
+    }
+
+    fn uniform(strength: StoneStrength, laying: Laying) -> StoneUniform {
+        StoneUniform::from(&variation(strength, laying))
+    }
+
+    #[test]
+    fn the_sides_marked_by_alpha_tell_the_shader_what_they_told_it_before() {
+        let city_root = Vec3::new(0.0, 1600.0, 0.0);
+        let plain = variation(StoneStrength::Strong, blocks(7, 8));
+        // The other side's blocks were counted by the paving's repeat of 24 m.
+        for (side, number, [columns, rows, repeat]) in [
+            (border::Side::Paving, 0, [0.0, 0.0, 17.5]),
+            (border::Side::Rock, 1, [7.0, 8.0, 24.0]),
+            (border::Side::GreyRock, 2, [0.0, 0.0, 17.5]),
+        ] {
+            let told = StoneUniform::from(&StoneVariation {
+                seam: Some(Seam { side, city_root }),
+                ..plain.clone()
+            });
+            let before = StoneUniform {
+                side: number,
+                incoming_columns: columns,
+                incoming_rows: rows,
+                city_root,
+                // No branch of these three sides reads the two that are taken as they are.
+                incoming_tint: told.incoming_tint,
+                incoming_from_sides: told.incoming_from_sides,
+                incoming_repeat: repeat,
+                ..StoneUniform::from(&plain)
+            };
+            assert_eq!(told, before, "{side:?}");
+        }
+    }
+
+    #[test]
+    fn stone_without_a_seam_asks_for_the_pipelines_and_the_bindings_it_asked_for() {
+        use bevy::render::render_resource::BindlessResourceType::{
+            DataBuffer, SamplerFiltering, Texture2d,
+        };
+
+        let on = [gt_surface::PROCEDURAL, lamp_light::SHADER_DEF];
+        let unfiltered = [
+            gt_surface::PROCEDURAL,
+            gt_surface::UNFILTERED,
+            lamp_light::SHADER_DEF,
+        ];
+        for (detail, defines) in [
+            (SurfaceDetail::Classic, &[][..]),
+            (SurfaceDetail::Procedural, &on[..]),
+            (SurfaceDetail::Unfiltered, &unfiltered[..]),
+        ] {
+            let key = StoneKey::from(&StoneVariation {
+                detail,
+                ..variation(StoneStrength::Strong, blocks(7, 8))
+            });
+            let before = StoneKey {
+                surface: detail.into(),
+                bordered: false,
+                joint_sheet: None,
+                grained: false,
+            };
+            assert_eq!(key, before, "{detail:?}");
+            let defines: Vec<_> = defines.iter().copied().map(ShaderDefVal::from).collect();
+            assert_eq!(defines_of(key), defines, "{detail:?}");
+        }
+
+        let bound = StoneVariation::bindless_descriptor().expect("bindless");
+        // Its uniform, the second map with its sampler, and the lamps' map.
+        assert_eq!(
+            bound.resources[50..],
+            [DataBuffer, Texture2d, SamplerFiltering, Texture2d]
+        );
     }
 
     #[test]
@@ -2638,6 +2738,21 @@ mod tests {
                 );
             }
         }
+        for (family, material) in [
+            (Family::Flags, "Warm paving"),
+            (Family::RockFloor, "Rock floor"),
+            (Family::BankRock, "Sunwarmed rift"),
+            (Family::Rift, "Basalt"),
+        ] {
+            let drawn = family.looks().tint.as_dvec3().to_array();
+            let worn = mean_tint(&island, material);
+            for (drawn, worn) in drawn.into_iter().zip(worn) {
+                assert!(
+                    (drawn / worn - 1.0).abs() < 0.05,
+                    "{material} wears {worn:.3}, not {drawn:.3}"
+                );
+            }
+        }
     }
 
     /// The shader as Bevy would build it: see `shader_build` in water.rs.
@@ -2646,6 +2761,7 @@ mod tests {
 
         use super::super::super::shader_build;
         use super::super::{AS_DRAWN_DEF, SHADER_PATH, StoneUniform, border, grain, joints};
+        use super::Family;
         use crate::home::art::lamp_light;
         use bevy::reflect::{TypeInfo, Typed};
 
@@ -2667,13 +2783,9 @@ mod tests {
         const VIEWS: [&[&str]; 2] = [shader_build::PLAIN_VIEW, shader_build::CITY_LOOK];
         const BINDINGS: [&[&str]; 2] = [&[], &["BINDLESS"]];
 
-        fn compile(
-            shader: &str,
-            detail: &[&str],
-            view: &[&str],
-            binding: &[&str],
-        ) -> Result<String, String> {
-            let libraries: Vec<_> = SHADER_LIBRARY
+        /// The modules of the template and of the game that the stone's shaders import from.
+        fn libraries() -> Vec<(&'static str, &'static str)> {
+            SHADER_LIBRARY
                 .into_iter()
                 .map(|module| (module.import, module.source))
                 .chain([
@@ -2682,12 +2794,20 @@ mod tests {
                     (grain::IMPORT, grain::SOURCE),
                     (lamp_light::IMPORT, lamp_light::SOURCE),
                 ])
-                .collect();
+                .collect()
+        }
+
+        fn compile(
+            shader: &str,
+            detail: &[&str],
+            view: &[&str],
+            binding: &[&str],
+        ) -> Result<String, String> {
             shader_build::compile(
                 SHADER_PATH,
                 shader,
                 &[CITY_MESH, detail, view, binding],
-                &libraries,
+                &libraries(),
             )
         }
 
@@ -2750,7 +2870,54 @@ mod tests {
                     assert!(wgsl.contains("border_rock") && wgsl.contains("border_amount"));
                     assert!(wgsl.contains("textureSampleGrad"));
                     let weathered = !detail.is_empty();
-                    assert_eq!(wgsl.contains("fbm"), weathered, "{detail:?}");
+                    assert_eq!(wgsl.contains("block_values"), weathered, "{detail:?}");
+                }
+            }
+        }
+
+        /// Names of the measured line that neither the stone nor Bevy has any like.
+        const LINE_WORDS: [&str; 3] = ["floor_share", "over_the_line", "neighbour_rock"];
+
+        #[test]
+        fn a_measured_line_compiles_on_every_marked_mesh_and_costs_an_unmarked_one_nothing() {
+            for detail in DETAILS {
+                for coordinate in [&[][..], &[JUMPS_DEF][..]] {
+                    let unmarked = [detail, coordinate].concat();
+                    let marked = [&unmarked[..], &[border::BLEND_DEF]].concat();
+                    let (with_line, without) = (each_build(&marked), each_build(&unmarked));
+                    for word in LINE_WORDS {
+                        assert!(
+                            with_line.iter().all(|wgsl| wgsl.contains(word)),
+                            "{marked:?} lacks {word}"
+                        );
+                        assert!(
+                            !without.iter().any(|wgsl| wgsl.contains(word)),
+                            "{unmarked:?} has {word}"
+                        );
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn a_family_repeats_across_the_line_as_it_does_on_its_own_side() {
+            let stone = shader_build::source(SHADER_PATH);
+            for (source, constant, families) in [
+                (
+                    border::SOURCE,
+                    "PAVING_REPEAT_M",
+                    [Family::Flags, Family::RockFloor],
+                ),
+                (
+                    stone.as_str(),
+                    "SEAMLESS_REPEAT_M",
+                    [Family::BankRock, Family::Rift],
+                ),
+            ] {
+                for family in families {
+                    let repeat = family.looks().repeat;
+                    let line = format!("const {constant}: f32 = {repeat:.1};");
+                    assert!(source.contains(&line), "{family:?}: {line}");
                 }
             }
         }
@@ -2921,12 +3088,13 @@ mod tests {
                         "shaders/city_border.wesl",
                         source,
                         &[CITY_MESH, PREPASS, extra, binding],
-                        &[],
+                        &libraries(),
                     )
                     .unwrap_or_else(|error| panic!("{extra:?} {binding:?}: {error}"));
                     assert!(wgsl.contains("@fragment"));
                     assert!(wgsl.contains("apply_normal_mapping"));
                     assert!(wgsl.contains("border_amount"));
+                    assert!(wgsl.contains("floor_share"));
                 }
             }
             assert!(
