@@ -7,6 +7,7 @@ use gt_collision::{BodySize, RollDirection, RollRules, StepLimits, Support};
 use serde::Deserialize;
 
 use super::{
+    climb::{Climb, ClimbRules},
     crawl::{Lying, Slope, room_to_lie},
     jump::{Jump, JumpRules},
     roll::{MELT_S, Roll, RollKeys, RollNumbers},
@@ -60,6 +61,7 @@ pub(super) enum Posture {
     Rolling(Roll),
     Lying(Lying),
     InTheAir(Jump),
+    Climbing(Climb),
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -90,6 +92,7 @@ pub(super) struct WalkRules {
     #[serde(with = "RollNumbers")]
     pub(super) roll: RollRules,
     pub(super) jump: JumpRules,
+    pub(super) climb: ClimbRules,
 }
 
 impl Default for WalkRules {
@@ -122,7 +125,7 @@ impl WalkRules {
     /// Over the feet, in real metres.
     pub(super) fn eye_height_m(&self, posture: Posture) -> f32 {
         match posture {
-            Posture::Standing | Posture::InTheAir(_) => self.eye_height_m,
+            Posture::Standing | Posture::InTheAir(_) | Posture::Climbing(_) => self.eye_height_m,
             Posture::Crouched => self.crouched_eye_height_m,
             Posture::Rolling(_) => self.rolling_eye_height_m,
             Posture::Lying(_) => self.lying_eye_height_m,
@@ -136,7 +139,7 @@ impl WalkRules {
 
     fn body_in(self, posture: Posture) -> BodySize {
         let height_m = match posture {
-            Posture::Standing | Posture::InTheAir(_) => self.height_m,
+            Posture::Standing | Posture::InTheAir(_) | Posture::Climbing(_) => self.height_m,
             // As high as the crouch, so that whoever gets up from a roll fits there.
             Posture::Crouched | Posture::Rolling(_) => self.crouched_height_m,
             Posture::Lying(_) => return self.lying_post(),
@@ -256,6 +259,8 @@ pub(super) struct Walker {
     /// Level, in real metres a second, on (x, z).
     pub(super) velocity_m_s: Vec2,
     pub(super) posture: Posture,
+    /// Set only after the actual skin and its optional ClimbUp clip are bound.
+    pub(super) has_climb: bool,
     /// After a roll that something stopped, no other one starts until its pose has melted into the
     /// getting up. From there a tumble can start without a jump.
     pub(super) rest_s: f32,
@@ -276,7 +281,16 @@ impl Walker {
         solid: &impl Footing,
         rules: &WalkRules,
     ) {
+        // As with an ordinary landing, a held direction can lead away from
+        // a person who came underneath the fall on the first grounded step.
+        if let Posture::Climbing(climb) = self.posture
+            && climb.landed()
+            && heading(steering, view_yaw) != Vec2::ZERO
+        {
+            self.posture = Posture::Standing;
+        }
         let ended = match &mut self.posture {
+            Posture::Climbing(_) => return,
             Posture::InTheAir(jump) => {
                 jump.then_rolls = steering.rolls.or(jump.then_rolls);
                 return;
@@ -291,6 +305,23 @@ impl Walker {
             self.rest_s = if roll.was_stopped() { MELT_S } else { 0. };
         }
         if steering.jumps && self.posture == Posture::Standing {
+            if self.has_climb && steering.rolls.is_none() {
+                let direction = heading(steering, view_yaw);
+                let forward = if direction == Vec2::ZERO {
+                    self.velocity_m_s
+                        .try_normalize()
+                        .unwrap_or_else(|| direction_of(self.facing))
+                } else {
+                    direction
+                };
+                if let Some(climb) =
+                    Climb::find(self.feet, forward, self.velocity_m_s.length(), solid, rules)
+                {
+                    self.posture = Posture::Climbing(climb);
+                    self.facing = yaw_of(climb.forward.xz());
+                    return;
+                }
+            }
             let mut jump = Jump::new(
                 self.feet,
                 self.velocity_m_s,
@@ -364,6 +395,7 @@ impl Walker {
         self.rest_s = (self.rest_s - seconds).max(0.);
         let heading = heading(steering, view_yaw);
         let (velocity, way_m) = match &mut self.posture {
+            Posture::Climbing(_) => return Vec2::ZERO,
             Posture::Rolling(roll) => {
                 let way_m = roll.advance(&steering.roll_keys, heading, &rules.roll, seconds);
                 (way_m / seconds.max(f32::EPSILON), way_m)
@@ -381,7 +413,7 @@ impl Walker {
     /// Whatever held the play also took the speed, but a jump goes on after it as it was.
     pub(super) fn halt(&mut self) {
         self.flown_up_m = 0.;
-        if !matches!(self.posture, Posture::InTheAir(_)) {
+        if !matches!(self.posture, Posture::InTheAir(_) | Posture::Climbing(_)) {
             self.velocity_m_s = Vec2::ZERO;
         }
     }
@@ -411,10 +443,49 @@ impl Walker {
         seconds: f32,
     ) -> Vec2 {
         self.flown_up_m = 0.;
-        if let Posture::InTheAir(jump) = self.posture {
-            self.fly(jump, solid, way, rules, counted(seconds))
+        match self.posture {
+            Posture::InTheAir(jump) => self.fly(jump, solid, way, rules, counted(seconds)),
+            Posture::Climbing(climb) => self.climb(climb, solid, rules, counted(seconds)),
+            _ => self.go_on_the_ground(solid, way, rules, seconds),
+        }
+    }
+
+    fn climb(
+        &mut self,
+        mut climb: Climb,
+        solid: &impl Footing,
+        rules: &WalkRules,
+        seconds: f32,
+    ) -> Vec2 {
+        if seconds == 0. {
+            return Vec2::ZERO;
+        }
+        let Some(feet) = climb.advance(self.feet, solid, rules, seconds) else {
+            // The way back and the original standing place were checked
+            // against the people and stone of this very picture.
+            self.feet = climb.from;
+            self.posture = Posture::Standing;
+            self.velocity_m_s = Vec2::ZERO;
+            return Vec2::ZERO;
+        };
+        let delta = feet - self.feet;
+        self.feet = feet;
+        self.walked_m += rules.scale.real(delta.xz().length());
+        self.flown_up_m = rules.scale.real(delta.y);
+        self.velocity_m_s = delta.xz() * (rules.scale.real(1.) / seconds);
+        self.posture = if climb.finished() {
+            self.velocity_m_s = Vec2::ZERO;
+            Posture::Standing
         } else {
-            self.go_on_the_ground(solid, way, rules, seconds)
+            Posture::Climbing(climb)
+        };
+        delta.xz()
+    }
+
+    pub(super) fn shown_feet(&self, rules: &WalkRules) -> Vec3 {
+        match self.posture {
+            Posture::Climbing(climb) => climb.shown(self.feet, rules),
+            _ => self.feet,
         }
     }
 
@@ -464,7 +535,7 @@ impl Walker {
         if way == Vec2::ZERO {
             return Vec2::ZERO;
         }
-        let landing = if let Posture::Lying(lying) = &mut self.posture {
+        let mut landing = if let Posture::Lying(lying) = &mut self.posture {
             let (landing, moved) = lying.crawl(self.feet, way, solid, rules);
             *lying = moved;
             landing
@@ -472,18 +543,98 @@ impl Walker {
             let body = rules.body_in(self.posture);
             solid.step(self.feet, way, body, rules.limits())
         };
-        let delta = landing.feet - self.feet;
+        if self.posture == Posture::Standing {
+            // A walking step refuses both a wall and a missing tread.
+            // Sweep the remaining stride before letting the feet leave a lip.
+            let end = (self.feet.xz() + way).extend(landing.feet.y).xzy();
+            let last = landing.feet;
+            let over = landing.blocked && self.can_cross_rim(last, end, solid, rules);
+            if over {
+                landing.feet = end;
+                landing.blocked = false;
+            }
+            // A rounded toe can touch a bank as it steps down yet be too
+            // far past the lip to stand there on the following picture.
+            let sliding = !over
+                && last.y < self.feet.y
+                && solid
+                    .step(last, Vec2::ZERO, rules.body(), rules.limits())
+                    .blocked;
+            if (over || sliding) && Self::room_to_fall(landing.feet, solid, rules) {
+                self.posture = Posture::InTheAir(Jump::fall(last, self.velocity_m_s, rules));
+            }
+        }
+        let from = self.feet;
+        let delta = landing.feet - from;
         self.feet = landing.feet;
         self.walked_m += rules.scale.real(delta.length());
-        // Against a wall or before an edge only the speed of what was covered is left, so that the
+        // Against a wall only the speed of what was covered is left, so that the
         // legs do not run on the spot.
         // A push out of a wall adds no speed.
         if landing.blocked {
-            let covered = delta.xz() * rules.scale.real(1.) / counted(seconds);
+            let mut covered = delta.xz() * rules.scale.real(1.) / counted(seconds);
+            if self.posture == Posture::Standing && solid.meets_person(from, way, rules.body()) {
+                // Keep the part of the pace along the requested stride.
+                // The sidestep round a bystander belongs to this picture
+                // only. Carrying it onward can send a runner over a lip.
+                let ahead = way.normalize_or_zero();
+                covered = ahead * covered.dot(ahead).max(0.);
+            }
             self.velocity_m_s = covered.clamp_length_max(self.velocity_m_s.length());
             self.stop_roll();
         }
         delta.xz()
+    }
+
+    /// A blocked but unsupported destination can be a step down into air.
+    fn can_cross_rim(&self, from: Vec3, to: Vec3, solid: &impl Footing, rules: &WalkRules) -> bool {
+        let (body, limits) = (rules.body(), rules.limits());
+        let way = to - from;
+        if way.xz().dot((to - self.feet).xz()) <= 0.
+            || !solid.is_clear(to, body)
+            || !solid.step(to, Vec2::ZERO, body, limits).blocked
+            || solid.is_in_deep_water(to, limits)
+        {
+            return false;
+        }
+        Self::clear_stride(from, to, solid, rules)
+    }
+
+    /// The widest part of the capsule must fit through the gap. A sole still
+    /// touching the departing lip can slide off it in any direction, even
+    /// when the last stride was almost parallel to the edge. Never move the
+    /// walker to a probe point. The air sweep controls the entire descent.
+    fn room_to_fall(at: Vec3, solid: &impl Footing, rules: &WalkRules) -> bool {
+        let body = rules.body();
+        let below = at - Vec3::Y * body.radius_m;
+        if solid.is_clear(below, body) {
+            return true;
+        }
+        let open = |offset: Vec3| {
+            solid.is_clear(below + offset, body)
+                && Self::clear_stride(at, at + offset, solid, rules)
+        };
+        [Vec3::X, Vec3::Z, Vec3::X + Vec3::Z, Vec3::X - Vec3::Z]
+            .into_iter()
+            .any(|axis| {
+                let offset = axis * body.radius_m;
+                open(offset) || open(-offset)
+            })
+    }
+
+    /// The small lift keeps the horizontal sweep off the departing floor.
+    fn clear_stride(from: Vec3, to: Vec3, solid: &impl Footing, rules: &WalkRules) -> bool {
+        let (body, limits) = (rules.body(), rules.limits());
+        let way = to - from;
+        let lift = Vec3::Y * rules.scale.metres(0.002);
+        solid
+            .step_in_air(from + lift, way * 60., 0., 1. / 60., body, limits)
+            .is_some_and(|sweep| {
+                !sweep.met_wall
+                    && !sweep.met_roof
+                    && sweep.support == Support::Air
+                    && sweep.feet.distance(to + lift) < rules.scale.metres(0.001)
+            })
     }
 
     fn is_lying(&self) -> bool {
@@ -509,6 +660,9 @@ impl Walker {
         rules: &WalkRules,
         seconds: f32,
     ) {
+        if matches!(self.posture, Posture::Climbing(_)) {
+            return;
+        }
         if self.is_lying() {
             self.turn(yaw, solid, rules, seconds);
         } else {
@@ -519,6 +673,7 @@ impl Walker {
     /// Turns the body on the spot towards `yaw`. Lying it stays as it is where it has no room for that.
     fn turn(&mut self, yaw: f32, solid: &impl Footing, rules: &WalkRules, seconds: f32) {
         let rate = match self.posture {
+            Posture::Climbing(_) => return,
             Posture::Rolling(_) => ROLL_TURN_RATE,
             Posture::Standing | Posture::Crouched | Posture::InTheAir(_) => TURN_RATE,
             Posture::Lying(_) => LYING_TURN_RATE,
@@ -1231,24 +1386,103 @@ mod tests {
     }
 
     #[test]
-    fn a_jump_leads_two_metres_down_but_no_deeper_than_three() {
-        let mut walker = running();
-        jump(&mut walker, &terrace(2.), held(&RUN), 60);
-        assert!((walker.feet.y + 2.).abs() < 0.01, "{}", walker.feet);
-        for rate in [20, 60, 144] {
-            let mut walker = running();
-            jump(&mut walker, &terrace(3.2), held(&RUN), rate);
-            assert_eq!(walker.feet, Vec3::ZERO, "back where it took off");
-            assert_eq!(walker.velocity_m_s, Vec2::ZERO);
-            assert_eq!(
-                walker.flown_up_m, 0.,
-                "the eye does not follow the way back"
-            );
+    fn falls_after_a_jump_reach_the_lower_street_even_beyond_three_metres() {
+        for drop in [2., 3.2, 12., 40.] {
+            let faces = [ground(0., 5., -1.), ground(-drop, 5., -40.)].concat();
+            let solid = SolidMesh::new(&faces).unwrap();
+            for rate in [20, 60, 144] {
+                let mut walker = running();
+                let (seconds, height) = jump(&mut walker, &solid, held(&RUN), rate);
+                assert_eq!(
+                    matches!(walker.posture, Posture::Rolling(_)),
+                    drop + 0.68 >= 5.
+                );
+                assert!(
+                    !matches!(walker.posture, Posture::InTheAir(_)),
+                    "{rate} Hz, {drop} m"
+                );
+                assert!((walker.feet.y + drop).abs() < 0.01, "{walker:?}");
+                assert!(walker.feet.z < -3. && walker.velocity_m_s.y < -4.);
+                assert!((height - 0.68).abs() < 0.01);
+                let gravity = 8. * 0.68 / 0.74_f32.powi(2);
+                let flight = 0.37 + (2. * (drop + 0.68) / gravity).sqrt();
+                assert!((seconds - flight).abs() <= 1. / f32::from(rate) + 0.001);
+            }
         }
     }
 
     #[test]
-    fn a_fall_as_deep_as_it_may_be_is_not_taken_for_hanging() {
+    fn falls_trigger_a_forward_roll_from_five_metres_including_the_apex() {
+        for rate in [20, 60, 144] {
+            for drop in [4.99, 5., 5.01, 8.] {
+                let solid = terrace(drop);
+                let mut walker = Walker::default();
+                let mut left = false;
+                for _ in 0..rate * 4 {
+                    go(
+                        &mut walker,
+                        &solid,
+                        &[KeyCode::KeyW],
+                        rate,
+                        1. / f32::from(rate),
+                    );
+                    if matches!(walker.posture, Posture::InTheAir(_)) {
+                        left = true;
+                    } else if left {
+                        break;
+                    }
+                }
+                assert!(
+                    left && (walker.feet.y + drop).abs() < 0.001,
+                    "{drop} m at {rate} Hz: {walker:?}"
+                );
+                assert_eq!(
+                    matches!(walker.posture, Posture::Rolling(_)),
+                    drop >= 5.,
+                    "{drop} m at {rate} Hz"
+                );
+                let landed = walker.feet;
+                go(&mut walker, &solid, &[], rate, 0.75);
+                assert_eq!(walker.posture, Posture::Standing);
+                if drop >= 5. {
+                    assert!((landed.z - walker.feet.z - 2.).abs() < 0.1);
+                    assert!((landed.x - walker.feet.x).abs() < 0.001);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn falls_count_the_jump_apex_and_the_roll_stops_at_stone() {
+        for rate in [20, 60, 144] {
+            for (drop, rolls) in [(4.31, false), (4.32, true), (4.33, true)] {
+                let mut walker = running();
+                jump(&mut walker, &terrace(drop), held(&RUN), rate);
+                assert_eq!(
+                    matches!(walker.posture, Posture::Rolling(_)),
+                    rolls,
+                    "{walker:?}"
+                );
+            }
+            let solid = SolidMesh::new(
+                &[
+                    ground(0., 5., -1.),
+                    ground(-6., 5., -16.),
+                    face(-3.75, -6., -3.),
+                ]
+                .concat(),
+            )
+            .unwrap();
+            let mut walker = Walker::default();
+            go(&mut walker, &solid, &[KeyCode::KeyW], rate, 3.);
+            assert!((walker.feet.y + 6.).abs() < 0.001);
+            assert!((-3.46..-3.4).contains(&walker.feet.z), "{walker:?}");
+            assert_eq!(walker.posture, Posture::Standing);
+        }
+    }
+
+    #[test]
+    fn a_normal_fall_is_not_taken_for_hanging() {
         for rate in [20, 60, 144] {
             for pace_m_s in [1.4, 4.5] {
                 let mut walker = Walker {
@@ -1365,12 +1599,30 @@ mod tests {
     }
 
     #[test]
-    fn whoever_jumps_off_all_ground_is_put_back() {
-        let mut walker = running();
+    fn falls_without_a_floor_continue_after_the_original_jump_timeout() {
         let island = SolidMesh::new(&ground(0., 5., -1.)).unwrap();
-        jump(&mut walker, &island, held(&RUN), 60);
-        assert_eq!(walker.feet, Vec3::ZERO);
-        assert_eq!(walker.posture, Posture::Standing);
+        for rate in [20, 60, 144] {
+            for jumped in [false, true] {
+                let mut walker = running();
+                if jumped {
+                    walker.follow_keys(
+                        Steering {
+                            jumps: true,
+                            ..default()
+                        },
+                        0.,
+                        &island,
+                        &WalkRules::in_metres(),
+                    );
+                }
+                go(&mut walker, &island, &RUN, rate, 4.);
+                assert!(matches!(walker.posture, Posture::InTheAir(_)), "{walker:?}");
+                assert!(walker.feet.y < -55. && walker.feet.z < -16.);
+                let before = walker.feet;
+                go(&mut walker, &island, &RUN, rate, 1.);
+                assert!(walker.feet.is_finite() && walker.feet.y < before.y - 20.);
+            }
+        }
     }
 
     #[test]
@@ -1572,20 +1824,294 @@ mod tests {
     }
 
     #[test]
-    fn a_deep_edge_stops_the_run_as_it_stops_the_walk() {
-        let mut faces = ground(0., 5., -2.).to_vec();
-        faces.extend(ground(-0.5, -2., -9.));
-        let ledge = SolidMesh::new(&faces).unwrap();
-        for codes in [&RUN[..], &[KeyCode::KeyW]] {
+    fn falls_start_without_space_at_a_clear_edge_but_never_on_an_ordinary_step() {
+        for drop in [0.35, 0.45, 0.5, 4.62, 12.] {
+            let ledge =
+                SolidMesh::new(&[ground(0., 5., -2.), ground(-drop, -2., -30.)].concat()).unwrap();
+            for codes in [&RUN[..], &[KeyCode::KeyW]] {
+                for rate in [20, 60, 144] {
+                    let mut walker = Walker::default();
+                    let mut airborne = false;
+                    for _ in 0..4 * rate {
+                        let before = walker.feet;
+                        go(&mut walker, &ledge, codes, rate, 1. / f32::from(rate));
+                        airborne |= matches!(walker.posture, Posture::InTheAir(_));
+                        assert!(
+                            walker.feet.y <= before.y + 0.001,
+                            "a walk-off cannot launch upwards"
+                        );
+                        assert!(walker.feet.z <= before.z + 0.001, "sent back to the ledge");
+                    }
+                    assert_eq!(airborne, drop > 0.40, "{drop} m, {rate} Hz, {codes:?}");
+                    assert_eq!(walker.posture, Posture::Standing);
+                    assert!(
+                        (walker.feet.y + drop).abs() < 0.01 && walker.feet.z < -5.,
+                        "{walker:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn falls_keep_going_when_w_is_released_just_past_a_lip() {
+        let steep = 12. / 3_f32.sqrt();
+        for slope in [0., steep] {
+            let mut faces = ground(0., 5., -1.).to_vec();
+            faces.extend(quad(
+                Vec3::new(-5., 0., -1.),
+                Vec3::new(5., 0., -1.),
+                Vec3::new(5., -12., -1. - slope),
+                Vec3::new(-5., -12., -1. - slope),
+            ));
+            faces.extend(ground(-12., -1. - slope, -30.));
+            let solid = SolidMesh::new(&faces).unwrap();
+            for rate in [20, 60, 144] {
+                for past in [0.10, 0.20, 0.29] {
+                    let mut walker = Walker::default();
+                    let case = format!("{rate} Hz, {past} m past, slope length {slope}");
+                    for _ in 0..rate * 2 {
+                        go(
+                            &mut walker,
+                            &solid,
+                            &[KeyCode::KeyW],
+                            rate,
+                            1. / f32::from(rate),
+                        );
+                        if walker.feet.z < -1. - past {
+                            break;
+                        }
+                    }
+                    assert!(walker.feet.z < -1. - past, "{case}: {walker:?}");
+                    go(&mut walker, &solid, &[], rate, 3.);
+                    if walker.feet.y > -1. {
+                        // On a steep bank a round sole can still touch the lip.
+                        // Prove actual contact, then walk off without jumping.
+                        assert!(slope > 0., "{case}: {walker:?}");
+                        let rules = WalkRules::in_metres();
+                        let sole = walker.feet + Vec3::Y * rules.body().radius_m;
+                        let distance = sole.distance(Vec3::NEG_Z);
+                        assert!((distance - rules.body().radius_m).abs() < 0.002, "{case}");
+                        let step =
+                            solid.step(walker.feet, Vec2::ZERO, rules.body(), rules.limits());
+                        assert!(!step.blocked, "{case}: {walker:?}");
+                        go(&mut walker, &solid, &[KeyCode::KeyW], rate, 0.5);
+                        go(&mut walker, &solid, &[], rate, 3.);
+                    }
+                    assert!((walker.feet.y + 12.).abs() < 0.01, "{case}: {walker:?}");
+                    assert_eq!(walker.posture, Posture::Standing);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn falls_off_an_oblique_edge_continue_when_the_keys_are_released() {
+        let wide = |point: Vec3| point.with_x(point.x * 4.);
+        let faces = [ground(0., 5., -1.), ground(-12., -1., -30.)]
+            .concat()
+            .into_iter()
+            .map(|face| face.map(wide))
+            .collect::<Vec<_>>();
+        let solid = SolidMesh::new(&faces).unwrap();
+        let rules = WalkRules::in_metres();
+        for rate in [20, 60, 144] {
+            let dt = 1. / f32::from(rate);
+            for angle in [60_f32, 70., 80.] {
+                for past in [0.1, 0.2] {
+                    let mut walker = Walker {
+                        feet: Vec3::NEG_Z * 0.95,
+                        ..default()
+                    };
+                    for _ in 0..rate * 2 {
+                        let yaw = angle.to_radians();
+                        walker.follow_keys(forward(), yaw, &solid, &rules);
+                        let way = walker.pace(forward(), yaw, ANY_VELOCITY, &rules, dt);
+                        walker.step(&solid, way, &rules, dt);
+                        if walker.feet.z < -1. - past {
+                            break;
+                        }
+                    }
+                    go(&mut walker, &solid, &[], rate, 3.);
+                    assert!(
+                        (walker.feet.y + 12.).abs() < 0.01,
+                        "{rate} Hz, {angle} degrees, {past} m: {walker:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn falls_require_an_open_path_to_the_gap() {
+        let wall = SolidMesh::new(&[ground(0., 5., -1.), face(-1.38, -12., 3.)].concat()).unwrap();
+        for rate in [20, 60, 144] {
             let mut walker = Walker::default();
-            go(&mut walker, &ledge, codes, 30, 4.);
-            assert!(walker.feet.y.abs() < 0.01, "{codes:?}: {}", walker.feet);
+            for _ in 0..rate * 2 {
+                go(
+                    &mut walker,
+                    &wall,
+                    &[KeyCode::KeyW],
+                    rate,
+                    1. / f32::from(rate),
+                );
+                assert!(
+                    walker.feet.z >= -1.081 && walker.feet.y.abs() < 0.01,
+                    "{walker:?}"
+                );
+                assert_eq!(walker.posture, Posture::Standing);
+            }
+        }
+    }
+
+    #[test]
+    fn falls_through_a_short_opening_can_start_before_the_opposite_lip() {
+        for width in [0.70, 0.80] {
+            let solid = SolidMesh::new(
+                &[
+                    ground(0., 5., -1.),
+                    ground(0., -1. - width, -12.),
+                    ground(-4., 5., -12.),
+                ]
+                .concat(),
+            )
+            .unwrap();
+            for rate in [20, 60, 144] {
+                for past in [0.1, 0.2] {
+                    let mut walker = Walker::default();
+                    for _ in 0..rate * 2 {
+                        go(
+                            &mut walker,
+                            &solid,
+                            &[KeyCode::KeyW],
+                            rate,
+                            1. / f32::from(rate),
+                        );
+                        if walker.feet.z < -1. - past {
+                            break;
+                        }
+                    }
+                    go(&mut walker, &solid, &[], rate, 2.);
+                    assert!(
+                        (walker.feet.y + 4.).abs() < 0.01,
+                        "{rate} Hz, {width} m opening, {past} m: {walker:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    fn opening(half_width: f32) -> SolidMesh {
+        let rim = |outer: f32, inner: f32| {
+            quad(
+                Vec3::new(outer, 0., -1.),
+                Vec3::new(inner, 0., -1.),
+                Vec3::new(inner, 0., -6.),
+                Vec3::new(outer, 0., -6.),
+            )
+        };
+        SolidMesh::new(
+            &[
+                ground(0., 5., -1.),
+                rim(-5., -half_width),
+                rim(half_width, 5.),
+                ground(0., -6., -12.),
+                ground(-4., 5., -12.),
+            ]
+            .concat(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn falls_through_a_hole_need_room_for_the_entire_capsule() {
+        let rules = WalkRules::in_metres();
+        let radius = rules.body().radius_m;
+        for rate in [20, 60, 144] {
+            for (half, x, fits) in [(0.29, 0., false), (0.32, 0., true), (0.36, 0.14, false)] {
+                let solid = opening(half);
+                let mut walker = Walker {
+                    feet: Vec3::X * x,
+                    ..default()
+                };
+                for _ in 0..rate * 3 {
+                    go(
+                        &mut walker,
+                        &solid,
+                        &[KeyCode::KeyW],
+                        rate,
+                        1. / f32::from(rate),
+                    );
+                    if walker.feet.y < -radius {
+                        assert!(
+                            walker.feet.x.abs() + radius <= half + 0.002,
+                            "passed through the side"
+                        );
+                    }
+                    assert!(solid.is_clear(walker.feet, rules.body()), "{walker:?}");
+                }
+                let floor = if fits { -4. } else { 0. };
+                assert!(
+                    (walker.feet.y - floor).abs() < 0.01,
+                    "{half} at {x}, {rate} Hz: {walker:?}"
+                );
+                assert_eq!(walker.posture, Posture::Standing);
+                assert!(
+                    walker.feet.z < -3.5,
+                    "a narrow slot is still walkable: {walker:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn falls_do_not_start_when_the_body_spans_a_slot_and_stops() {
+        let narrow = opening(0.29);
+        for rate in [20, 60, 144] {
+            let mut walker = Walker::default();
+            go(&mut walker, &narrow, &[KeyCode::KeyW], rate, 1.);
+            go(&mut walker, &narrow, &[], rate, 3.);
             assert!(
-                (-2.01..-1.8).contains(&walker.feet.z),
-                "{codes:?}: {}",
-                walker.feet
+                walker.feet.z < -1.2 && walker.feet.y.abs() < 0.01,
+                "{walker:?}"
             );
-            assert!(walker.velocity_m_s.length() < 0.05, "{codes:?}");
+            assert_eq!(walker.posture, Posture::Standing);
+        }
+    }
+
+    #[test]
+    fn falls_after_a_jump_also_need_the_full_width_of_a_hole() {
+        let rules = WalkRules::in_metres();
+        let body = rules.body();
+        for rate in [20, 60, 144] {
+            for half in [0.29, 0.32] {
+                let solid = opening(half);
+                let mut walker = Walker {
+                    velocity_m_s: Vec2::NEG_Y * 2.4,
+                    ..default()
+                };
+                let frame = 1. / f32::from(rate);
+                walker.follow_keys(
+                    Steering {
+                        jumps: true,
+                        ..forward()
+                    },
+                    0.,
+                    &solid,
+                    &rules,
+                );
+                assert!(matches!(walker.posture, Posture::InTheAir(_)));
+                for _ in 0..rate * 2 {
+                    go(&mut walker, &solid, &[KeyCode::KeyW], rate, frame);
+                    if half < body.radius_m {
+                        assert!(walker.feet.y > -body.radius_m, "{rate} Hz: {walker:?}");
+                    }
+                }
+                assert!(walker.feet.z < -2., "{half} at {rate} Hz: {walker:?}");
+                if half > body.radius_m {
+                    assert!((walker.feet.y + 4.).abs() < 0.01, "{rate} Hz: {walker:?}");
+                }
+            }
         }
     }
 

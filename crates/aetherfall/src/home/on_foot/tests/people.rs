@@ -187,6 +187,248 @@ fn walker_at(x: f32, z: f32) -> Walker {
     }
 }
 
+#[test]
+fn a_person_on_the_far_side_prevents_a_climb_even_after_takeoff() {
+    let on = climb::rail();
+    let rules = WalkRules::in_metres();
+    let adult = Somebody::at(0.1, -1.75);
+    let among = AmongPeople::of(adult.posts(), rules.body().radius_m, &on);
+    let mut walker = climb::ready();
+    climb::space(&mut walker, &among);
+    assert!(matches!(walker.posture, Posture::InTheAir(_)));
+    let mut walker = climb::ready();
+    climb::space(&mut walker, &on);
+    climb::advance(&mut walker, &on, 0.2);
+    assert!(matches!(walker.posture, Posture::Climbing(_)));
+    climb::advance(&mut walker, &among, 0.2);
+    assert_eq!(walker.posture, Posture::Standing);
+    assert_eq!(walker.feet, Vec3::ZERO);
+    assert_eq!(walker.velocity_m_s, Vec2::ZERO);
+}
+
+/// Start on clear stone, then let somebody enter the old or the remaining
+/// corridor at a particular point in the measured one-metre climb.
+fn partway(on: &Stone, rate: u16, seconds: f32) -> Walker {
+    let mut walker = climb::ready();
+    climb::space(&mut walker, on);
+    for _ in 0..(seconds * f32::from(rate)).ceil() as u16 {
+        climb::advance(&mut walker, on, 1. / f32::from(rate));
+    }
+    assert!(matches!(walker.posture, Posture::Climbing(_)), "{walker:?}");
+    walker
+}
+
+#[test]
+fn rails_repair_somebody_behind_cannot_recall_the_walker() {
+    let on = climb::rail();
+    for rate in RATES {
+        for seconds in [0.51, 0.95] {
+            for behind in [0., 0.30] {
+                let mut walker = partway(&on, rate, seconds);
+                let adult = Somebody::at(0., behind);
+                let among = AmongPeople::of(adult.posts(), 0.30, &on);
+                let last = walker.feet;
+                for _ in 0..rate * 2 {
+                    climb::advance(&mut walker, &among, 1. / f32::from(rate));
+                    assert!(
+                        walker.feet.z <= last.z + NEARLY,
+                        "{rate} Hz, {seconds}: {walker:?}"
+                    );
+                    assert!(adult.away_from(walker.feet) >= APART_M - NEARLY);
+                    if walker.posture == Posture::Standing {
+                        break;
+                    }
+                }
+                assert_eq!(walker.posture, Posture::Standing);
+                assert!(walker.feet.z < -1.60 && walker.feet.y.abs() < NEARLY);
+            }
+        }
+    }
+}
+
+#[test]
+fn rails_repair_a_bystander_entering_the_four_metre_query_during_a_drop() {
+    use bevy::ecs::system::SystemState;
+    let on = climb::stone(&climb::obstacle(1., 0.07, 2.9));
+    let mut world = World::new();
+    let person = Somebody::at(0., -2.98).on_ground_at(-2.9);
+    world.spawn((
+        person.who,
+        crew_state(false, 0., 1., 1.),
+        person.stands,
+        Visibility::Visible,
+    ));
+    let mut query = SystemState::<People>::new(&mut world);
+    let people = query.get(&world).unwrap();
+    let rules = WalkRules::in_metres();
+    for rate in RATES {
+        let mut walker = climb::ready();
+        let near = |feet| AmongPeople::near(feet, &people, &on, &rules);
+        let initial = near(walker.feet);
+        climb::space(&mut walker, &initial);
+        assert!(matches!(walker.posture, Posture::Climbing(_)));
+        for _ in 0..rate * 3 {
+            let among = near(walker.feet);
+            climb::advance(&mut walker, &among, 1. / f32::from(rate));
+            if walker.posture == Posture::Standing {
+                break;
+            }
+        }
+        assert_eq!(walker.posture, Posture::Standing);
+        assert!(
+            (walker.feet.y + 2.9).abs() < 0.01 && walker.feet.z < -1.6,
+            "{rate} Hz: {walker:?}"
+        );
+    }
+}
+
+#[test]
+fn rails_repair_a_known_occupied_landing_beyond_four_metres_refuses_at_launch() {
+    use bevy::ecs::system::RunSystemOnce;
+    let home = Scratch::new("climb-known-landing");
+    let (mut app, _) = trial(&home);
+    begin(&mut app);
+    app.insert_resource(climb::stone(&climb::obstacle(1., 0.07, 2.9)));
+    let from = Vec3::Z * 0.75;
+    let adult = Somebody::at(0., -2.18).on_ground_at(-2.9);
+    assert!(adult.stands.translation.distance(from) > 4.);
+    assert!(adult.away_from(Vec3::NEG_Z * 1.676_378) < APART_M);
+    let world = app.world_mut();
+    world.spawn((
+        adult.who,
+        crew_state(false, 0., 1., 1.),
+        adult.stands,
+        Visibility::Visible,
+    ));
+    {
+        let mut walk = world.resource_mut::<OnFoot>();
+        walk.rules = WalkRules::in_metres();
+        walk.walker = Walker {
+            feet: from,
+            velocity_m_s: Vec2::NEG_Y * 4.5,
+            ..climb::ready()
+        };
+        walk.active = true;
+        walk.steering = Steering {
+            jumps: true,
+            ..RUN_NORTH
+        };
+    }
+    world.run_system_once(super::super::step).unwrap();
+    assert!(
+        matches!(posture(&app), Posture::InTheAir(_)),
+        "{:?}",
+        posture(&app)
+    );
+}
+
+#[test]
+fn rails_repair_if_both_ends_fill_wait_for_either_to_clear() {
+    let on = climb::rail();
+    let origin = Somebody::at(0., 0.22);
+    let exit = Somebody::at(0., -1.76);
+    let both = AmongPeople::of(posts_of(&[origin.clone(), exit.clone()]), 0.30, &on);
+    for rate in RATES {
+        for clear_exit in [true, false] {
+            let dt = 1. / f32::from(rate);
+            let mut walker = partway(&on, rate, 0.21);
+            let held = walker.feet;
+            assert!(origin.away_from(held) > APART_M);
+            for _ in 0..rate / 2 {
+                climb::advance(&mut walker, &both, dt);
+                assert_eq!(walker.feet, held, "the way back is occupied");
+                assert!(matches!(walker.posture, Posture::Climbing(_)));
+            }
+            let stays = if clear_exit { &origin } else { &exit };
+            let among = AmongPeople::of(stays.posts(), 0.30, &on);
+            for _ in 0..rate * 2 {
+                climb::advance(&mut walker, &among, dt);
+                assert!(stays.away_from(walker.feet) >= APART_M - NEARLY);
+                if walker.posture == Posture::Standing {
+                    break;
+                }
+            }
+            assert_eq!(walker.posture, Posture::Standing);
+            if clear_exit {
+                assert!(walker.feet.z < -1.6);
+            } else {
+                assert_eq!(walker.feet, Vec3::ZERO);
+            }
+        }
+    }
+}
+
+#[test]
+fn rails_final_a_late_bystander_cannot_hold_the_climber_in_the_air_forever() {
+    let on = climb::rail();
+    let origin = Somebody::at(0., 0.22);
+    let exit = Somebody::at(0.10, -1.676_378);
+    let among = AmongPeople::of(posts_of(&[origin, exit.clone()]), 0.30, &on);
+    let rules = WalkRules::in_metres();
+    for rate in RATES {
+        let dt = 1. / f32::from(rate);
+        for elapsed in [0.21, 0.55] {
+            let mut walker = partway(&on, rate, elapsed);
+            let waiting = walker.feet;
+            for frame in 0..3 * rate {
+                let before = walker.feet;
+                climb::advance(&mut walker, &among, dt);
+                if frame < rate / 2 {
+                    assert_eq!(walker.feet, waiting);
+                }
+                assert!(walker.feet.xz().distance(before.xz()) <= 4. * dt);
+                if walker.posture == Posture::Standing {
+                    break;
+                }
+            }
+            assert_eq!(walker.posture, Posture::Standing, "{elapsed}s at {rate} Hz");
+            assert!(walker.feet.z < -1.6 && walker.feet.y.abs() < 0.0001);
+            let away = keys_for(Vec2::NEG_X);
+            let before = exit.away_from(walker.feet);
+            walker.follow_keys(away, 0., &among, &rules);
+            let way = walker.pace(away, 0., ANY_VELOCITY, &rules, dt);
+            walker.step(&among, way, &rules, dt);
+            assert!(exit.away_from(walker.feet) > before);
+        }
+    }
+}
+
+/// As for the ordinary jump, a person arriving directly underneath cannot
+/// suspend a fall. The player can leave that contact on the very next step.
+#[test]
+fn rails_repair_a_late_arrival_below_the_fall_allows_immediate_walk_out() {
+    let on = climb::rail();
+    let at = Somebody::at(0.10, -1.676_378);
+    let both = AmongPeople::of(posts_of(&[Somebody::at(0., 0.), at.clone()]), 0.30, &on);
+    let rules = WalkRules::in_metres();
+    for rate in RATES {
+        let dt = 1. / f32::from(rate);
+        let mut walker = partway(&on, rate, 0.96);
+        let mut last = walker.feet;
+        for _ in 0..rate {
+            climb::advance(&mut walker, &both, dt);
+            assert!(
+                walker.feet.z < -1.6 && walker.feet.y <= last.y + NEARLY,
+                "{rate}: {walker:?}"
+            );
+            last = walker.feet;
+            if walker.feet.y.abs() < 0.0001 {
+                break;
+            }
+        }
+        assert!(walker.feet.y.abs() < 0.0001);
+        let away = keys_for(Vec2::NEG_X);
+        for _ in 0..rate {
+            let before = at.away_from(walker.feet);
+            walker.follow_keys(away, 0., &both, &rules);
+            let way = walker.pace(away, 0., ANY_VELOCITY, &rules, dt);
+            walker.step(&both, way, &rules, dt);
+            assert!(at.away_from(walker.feet) > before, "{rate} Hz: {walker:?}");
+        }
+        assert!(walker.feet.x < -1.);
+    }
+}
+
 /// The most that any picture led back against the held key.
 fn led_back(way: &[Vec3], heading: Vec2) -> f32 {
     way.windows(2)

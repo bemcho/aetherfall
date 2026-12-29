@@ -688,7 +688,11 @@ mod tests {
     #[test]
     fn whoever_lets_go_gets_up_as_far_as_the_roof_allows() {
         for (height, stays_down) in [(0.8, true), (1.5, false)] {
-            let solid = ground_with(&[([-5., height, -6.], [5., 3., -2.])]);
+            // After leaving the roof, six seconds of walking carries us past z = -20.
+            let solid = ground_with(&[
+                ([-5., height, -6.], [5., 3., -2.]),
+                ([-20., -1., -50.], [20., 0., -20.]),
+            ]);
             let mut walker = Walker::default();
             go(&mut walker, &solid, CRAWL, 0., 60, 5.);
             go(&mut walker, &solid, LET_GO, 0., 60, 0.1);

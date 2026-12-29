@@ -500,7 +500,7 @@ impl MeshRequests<'_> {
                 }
                 .from_asset(species_asset(tier, name));
                 SpeciesMeshes {
-                    mesh: load_label(self.server, path, compression.clone()),
+                    mesh: load_species_label(self.server, path, compression.clone()),
                     compression,
                     surface: None,
                     material: self.materials.add(species_material(name, wind, clock)),
@@ -558,23 +558,9 @@ pub(super) fn species_compression(
     })
 }
 
-/// A species file as the gardens' asset source names it.
-pub(super) fn species_asset(tier: Tier, species: &str) -> AssetPath<'static> {
-    AssetPath::from(species_file(tier, species)).with_source(GARDENS_SOURCE)
-}
-
-/// The label Bevy's glTF loader gives a file's first material as a `StandardMaterial`.
-pub(super) fn surface_label() -> String {
-    let material = GltfAssetLabel::Material {
-        index: 0,
-        is_scale_inverted: false,
-    };
-    format!("{material}/std")
-}
-
-/// A read for a missing material can also replace a still-live mesh. Both
-/// requests must therefore use the same compression settings.
-fn load_label<A: Asset>(
+/// Either label may be the one that causes Bevy to decode the entire GLB.
+/// A surviving primitive must keep its vertex format if its material is reloaded.
+fn load_species_label<A: Asset>(
     server: &AssetServer,
     path: AssetPath<'static>,
     compression: Option<MeshCompressionArgs>,
@@ -588,6 +574,20 @@ fn load_label<A: Asset>(
             .load(path),
         None => server.load(path),
     }
+}
+
+/// A species file as the gardens' asset source names it.
+pub(super) fn species_asset(tier: Tier, species: &str) -> AssetPath<'static> {
+    AssetPath::from(species_file(tier, species)).with_source(GARDENS_SOURCE)
+}
+
+/// The label Bevy's glTF loader gives a file's first material as a `StandardMaterial`.
+pub(super) fn surface_label() -> String {
+    let material = GltfAssetLabel::Material {
+        index: 0,
+        is_scale_inverted: false,
+    };
+    format!("{material}/std")
 }
 
 /// Retain the material when its mesh arrives, before Bevy drops the scene.
@@ -607,7 +607,8 @@ pub(super) fn retain_species_surfaces(
         for ((tier, name), plant) in &mut requests.0 {
             if ready(plant) {
                 let path = species_asset(*tier, name).with_label(surface_label());
-                plant.surface = Some(load_label(&server, path, plant.compression.clone()));
+                // Reuse the original request, including the static bed's packed UVs.
+                plant.surface = Some(load_species_label(&server, path, plant.compression.clone()));
             }
         }
     };

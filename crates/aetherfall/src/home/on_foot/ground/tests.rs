@@ -326,6 +326,86 @@ fn settle(ground: &mut Ground, feet: Vec3) -> Vec<Tile> {
     hold_until(ground, feet, Vec2::ZERO, |ground| ground.coming.is_none())
 }
 
+/// A rail on the join, at city scale and away from the origin. Its rear landing
+/// lies beyond the two-unit overlap of the cell where the jump begins.
+#[test]
+fn climbing_a_rail_across_cells_needs_both_tiles_a_clear_exit_and_dry_ground() {
+    use super::super::{
+        tests::climb::obstacle,
+        walker::{ANY_VELOCITY, Posture, Steering, Walker},
+    };
+    let start = Vec3::new(CELL - 0.79 * 3., HIGH_ROOT, 16.);
+    let offset = start.with_y(0.);
+    let rules = WalkRules::trial();
+    for (name, blocked, wet, missing) in [
+        ("clear", false, false, false),
+        ("wall", true, false, false),
+        ("pond", false, true, false),
+        ("lost", false, false, true),
+    ] {
+        let mut faces: Vec<_> = obstacle(1., 0.07, 0.)
+            .into_iter()
+            .map(|face| face.map(|p| offset + Vec3::new(-p.z, p.y, p.x) * 3.))
+            .collect();
+        if blocked {
+            // Only the next tile sees this wall.
+            faces.extend(wall(at(CELL + 2.5, 0.), Vec3::Z, 9.));
+        }
+        let scratch = baked(&format!("climb-seam-{name}"), &faces);
+        let ponds = if wet {
+            vec![water::Pond {
+                low: Vec2::new(33., 14.),
+                high: Vec2::new(37., 18.),
+                surface: 0.45,
+                bed: 0.,
+            }]
+        } else {
+            vec![]
+        };
+        fs::write(scratch.0.join(water::FILE_NAME), water::water_file(&ponds)).unwrap();
+        let mut ground = open_at(&scratch.0, HIGH_ROOT).unwrap();
+        settle(&mut ground, start);
+        if missing {
+            assert!(ground.held.remove(&EAST_TILE).is_some());
+        }
+        let on = Stone::City(ground);
+        let mut walker = Walker {
+            feet: start,
+            has_climb: true,
+            facing: -std::f32::consts::FRAC_PI_2,
+            ..default()
+        };
+        walker.follow_keys(
+            Steering {
+                jumps: true,
+                ..default()
+            },
+            0.,
+            &on,
+            &rules,
+        );
+        if blocked || wet || missing {
+            assert!(
+                matches!(walker.posture, Posture::InTheAir(_)),
+                "{name}: {walker:?}"
+            );
+            continue;
+        }
+        assert!(
+            matches!(walker.posture, Posture::Climbing(_)),
+            "{name}: {walker:?}"
+        );
+        for _ in 0..120 {
+            walker.follow_keys(default(), 0., &on, &rules);
+            let way = walker.pace(default(), 0., ANY_VELOCITY, &rules, 1. / 60.);
+            walker.step(&on, way, &rules, 1. / 60.);
+        }
+        assert_eq!(walker.posture, Posture::Standing);
+        assert!(walker.feet.x > CELL + BORDER, "{walker:?}");
+        assert!((walker.feet.y - start.y).abs() < MM);
+    }
+}
+
 fn never_arriving(tile: Tile) -> Coming {
     never_arriving_with(tile, ())
 }
@@ -433,6 +513,91 @@ fn a_running_jump_over_a_border_is_a_jump_on_one_mesh_at_every_picture_rate() {
             assert!(landed.feet.x > CELL, "{name} {rate}: {landed:?}");
         }
     }
+}
+
+/// The south railing on the west landing of the Weigh House stair.
+/// The compass plaza is 5.21 m below the rail at the owner's recorded jump.
+#[test]
+#[ignore = "reads the installed city walking cells and water"]
+fn falls_from_the_weigh_house_rail_reach_the_compass_plaza() {
+    use super::super::walker::{ANY_VELOCITY, yaw_of};
+    let folder = std::env::var_os("AETHERFALL_WALK_CELLS")
+        .map(PathBuf::from)
+        .or_else(|| city::walk_folder().map(|dir| dir.join("cells")))
+        .expect("installed walking cells");
+    AsyncComputeTaskPool::get_or_init(TaskPool::default);
+    let mut ground = block_on(Ground::open(folder, CityPins::installed(), HIGH_ROOT)).unwrap();
+    assert!(ground.water.is_some());
+    let start = Vec3::new(-6.5, HIGH_ROOT + 51.640_625, 38.);
+    settle(&mut ground, start);
+    let stone = Stone::City(ground);
+    let rules = WalkRules::trial();
+    let south = yaw_of(Vec2::Y);
+    for rate in [20_u16, 60, 144] {
+        let dt = 1. / f32::from(rate);
+        for runs in [false, true] {
+            let speed = if runs { rules.run_m_s } else { rules.walk_m_s };
+            for jumps in [true, false] {
+                let mut walker = Walker {
+                    feet: start,
+                    velocity_m_s: Vec2::Y * speed,
+                    facing: south,
+                    ..default()
+                };
+                let mut airborne = false;
+                for frame in 0..3 * rate {
+                    let keys = Steering {
+                        forward: 1.,
+                        jumps: jumps && frame == 0,
+                        runs,
+                        ..default()
+                    };
+                    let before = walker.feet;
+                    walker.follow_keys(keys, south, &stone, &rules);
+                    let way = walker.pace(keys, south, ANY_VELOCITY, &rules, dt);
+                    walker.step(&stone, way, &rules, dt);
+                    assert!(walker.feet.z >= before.z - MM, "returned to the railing");
+                    if matches!(walker.posture, Posture::InTheAir(_)) {
+                        airborne = true;
+                    } else if airborne {
+                        break;
+                    }
+                }
+                println!(
+                    "Plaza {rate} Hz, jump={jumps}, run={runs}, feet {:?}",
+                    walker.feet - Vec3::Y * HIGH_ROOT
+                );
+                assert!(matches!(walker.posture, Posture::Rolling(_)), "{walker:?}");
+                assert!((walker.feet.y - HIGH_ROOT - 36.).abs() < 0.02);
+                if jumps {
+                    let expected = if runs { 57.7 } else { 44.1 };
+                    assert!((walker.feet.z - expected).abs() < 0.8);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn falls_continue_past_the_last_mapped_tile_into_empty_space() {
+    let (_scratch, mut ground) = city_of("end-of-city", &ground_tiles(3., 29., 2.));
+    let start = at(27., 16.);
+    settle(&mut ground, start);
+    assert_eq!(ground.state_at(start), GroundState::Held);
+    assert_eq!(ground.state_at(at(33., 16.)), GroundState::NotInCity);
+    let mut feet = start;
+    let mut speed = LEAP;
+    for _ in 0..60 {
+        let flight = ground
+            .step_in_air(feet, speed, GRAVITY, 0.05, BODY, LIMITS)
+            .unwrap();
+        assert_eq!(flight.support, Support::Air);
+        assert!(!flight.met_wall && !flight.met_roof);
+        assert!(flight.feet.x > feet.x && flight.feet.is_finite());
+        feet = flight.feet;
+        speed = flight.velocity;
+    }
+    assert!(feet.x > CELL && feet.y < -50.);
 }
 
 #[test]
@@ -1227,6 +1392,100 @@ fn an_index_may_not_ask_for_an_endless_file() {
     assert!(matches!(refused, GroundError::DamagedIndex), "{refused:?}");
 }
 
+/// Two actual rounded handrails south of the great stair, plus the much
+/// deeper drop from the west side stair. Coordinates are relative to the city.
+#[test]
+#[ignore = "requires the installed walking cells and deep.water"]
+fn the_installed_stair_rails_have_two_safe_exits_and_a_deep_refusal() {
+    use super::super::{
+        stone::Footing,
+        walker::{ANY_VELOCITY, yaw_of},
+    };
+    let folder = std::env::var_os("AETHERFALL_WALK_CELLS")
+        .map(PathBuf::from)
+        .or_else(|| city::walk_folder().map(|dir| dir.join("cells")))
+        .expect("installed walk/cells or AETHERFALL_WALK_CELLS");
+    AsyncComputeTaskPool::get_or_init(TaskPool::default);
+    let mut ground = block_on(Ground::open(folder, CityPins::installed(), HIGH_ROOT)).unwrap();
+    assert!(ground.water.is_some(), "the landing rule must be active");
+    let rules = WalkRules::trial();
+    let cases = [
+        (
+            "west",
+            Vec3::new(-6.90, 2.398_437_5, 294.60),
+            Vec2::NEG_X,
+            true,
+        ),
+        ("east", Vec3::new(10.90, 2.398_437_5, 294.60), Vec2::X, true),
+        ("deep", Vec3::new(-84., 22.476_563, 78.9), Vec2::Y, false),
+    ];
+    for (name, local, direction, crosses) in cases {
+        let at = local + Vec3::Y * HIGH_ROOT;
+        settle(&mut ground, at);
+        let on = Stone::City(ground);
+        let stood = on.step(at, Vec2::ZERO, rules.body(), rules.limits());
+        assert!(
+            !stood.blocked && stood.feet.distance(at) < 0.05,
+            "{name} {stood:?}"
+        );
+        for rate in [20, 60, 144] {
+            let mut walker = Walker {
+                feet: stood.feet,
+                facing: yaw_of(direction),
+                has_climb: true,
+                ..default()
+            };
+            walker.follow_keys(
+                Steering {
+                    jumps: true,
+                    ..default()
+                },
+                0.,
+                &on,
+                &rules,
+            );
+            if !crosses {
+                assert!(
+                    matches!(walker.posture, Posture::InTheAir(_)),
+                    "{name}: {walker:?}"
+                );
+                println!("Installed stair {name} at {rate} Hz kept the normal jump");
+                continue;
+            }
+            assert!(
+                matches!(walker.posture, Posture::Climbing(_)),
+                "{name}: {walker:?}"
+            );
+            let dt = 1. / rate as f32;
+            for _ in 0..rate * 3 {
+                walker.follow_keys(default(), 0., &on, &rules);
+                let way = walker.pace(default(), 0., ANY_VELOCITY, &rules, dt);
+                walker.step(&on, way, &rules, dt);
+                assert!(
+                    on.is_clear(walker.feet, rules.body()),
+                    "{name} {rate} {walker:?}"
+                );
+                if walker.posture == Posture::Standing {
+                    break;
+                }
+            }
+            let distance = rules.scale.real((walker.feet - at).xz().dot(direction));
+            let end_y = walker.feet.y - HIGH_ROOT;
+            assert_eq!(walker.posture, Posture::Standing, "{name} at {rate} Hz");
+            assert!((1.60..1.76).contains(&distance), "{name} {rate} {walker:?}");
+            assert!((end_y - 1.6875).abs() < 0.05, "{name} {rate} {walker:?}");
+            assert!(!on.is_in_deep_water(walker.feet, rules.limits()));
+            println!(
+                "Installed stair {name} at {rate} Hz crossed {distance:.3} m to floor {end_y:.4}"
+            );
+        }
+        let Stone::City(loaded) = on else {
+            unreachable!()
+        };
+        ground = loaded;
+    }
+}
+
 #[test]
 #[ignore = "needs the installed city's cells, baked on the common grid"]
 fn every_baked_cell_is_read_and_the_square_has_floor() {
@@ -1248,6 +1507,214 @@ fn every_baked_cell_is_read_and_the_square_has_floor() {
     settle(&mut ground, square);
 
     assert!(ground.floor(square, 2., 2.).is_some());
+}
+
+#[test]
+#[ignore = "requires the installed walking cells and deep.water"]
+fn rails_repair_installed_contact_starts_at_both_south_curbs() {
+    use super::super::figure::tests::climb_from_a_stop;
+    let folder = std::env::var_os("AETHERFALL_WALK_CELLS")
+        .map(PathBuf::from)
+        .or_else(|| city::walk_folder().map(|dir| dir.join("cells")))
+        .expect("installed walk/cells or AETHERFALL_WALK_CELLS");
+    AsyncComputeTaskPool::get_or_init(TaskPool::default);
+    let rules = WalkRules::trial();
+    for (name, x, direction) in [("west", -6.90, Vec2::NEG_X), ("east", 10.90, Vec2::X)] {
+        let mut ground = block_on(Ground::open(
+            folder.clone(),
+            CityPins::installed(),
+            HIGH_ROOT,
+        ))
+        .unwrap();
+        assert!(ground.water.is_some());
+        let at = Vec3::new(x, HIGH_ROOT + 2.398_437_5, 294.60);
+        settle(&mut ground, at);
+        let on = Stone::City(ground);
+        for rate in [20, 60, 144] {
+            let end = climb_from_a_stop(&on, at, direction, &rules, rate);
+            let progress = rules.scale.real((end.feet - at).xz().dot(direction));
+            let height = end.feet.y - HIGH_ROOT;
+            assert!(
+                (1.60..1.76).contains(&progress) && (height - 1.6875).abs() < 0.05,
+                "{name} {rate} {end:?}"
+            );
+            println!("Installed contact {name} at {rate} Hz on floor {height:.4}");
+        }
+    }
+}
+
+/// Use the same two held cells for the launch and the landing. A change to
+/// the requested house list must prevent a new launch while the actual stone
+/// continues carrying someone already on the way.
+fn finish_on_held_stone(test: &str, change: fn(&mut Ground, Vec3)) {
+    use super::super::{
+        tests::climb::obstacle,
+        walker::{ANY_VELOCITY, yaw_of},
+    };
+    let start = at(CELL - 0.79 * 3., 16.);
+    let faces: Vec<_> = obstacle(1., 0.07, 0.)
+        .into_iter()
+        .map(|face| face.map(|p| start + Vec3::new(-p.z, p.y, p.x) * 3.))
+        .collect();
+    let scratch = baked(test, &faces);
+    greenhouse::add_greenhouse(&scratch);
+    fs::write(scratch.0.join(water::FILE_NAME), water::water_file(&[])).unwrap();
+    let rules = WalkRules::trial();
+    let launch = |on: &Stone| {
+        let mut walker = Walker {
+            feet: start,
+            has_climb: true,
+            facing: yaw_of(Vec2::X),
+            ..default()
+        };
+        walker.follow_keys(
+            Steering {
+                jumps: true,
+                ..default()
+            },
+            0.,
+            on,
+            &rules,
+        );
+        walker
+    };
+    for rate in [20_u16, 60, 144] {
+        let dt = 1. / f32::from(rate);
+        let step = |walker: &mut Walker, on: &Stone| {
+            walker.follow_keys(default(), 0., on, &rules);
+            let way = walker.pace(default(), 0., ANY_VELOCITY, &rules, dt);
+            walker.step(on, way, &rules, dt);
+        };
+        for elapsed in [0.20_f32, 0.96] {
+            let mut ground = open(&scratch.0).unwrap();
+            settle(&mut ground, start);
+            let mut on = Stone::City(ground);
+            let mut walker = launch(&on);
+            for _ in 0..(elapsed / dt).ceil() as usize {
+                step(&mut walker, &on);
+            }
+            assert!(matches!(walker.posture, Posture::Climbing(_)), "{walker:?}");
+            let Stone::City(ground) = &mut on else {
+                unreachable!()
+            };
+            change(ground, walker.feet);
+            assert!(ground.held.contains_key(&EAST_TILE));
+            assert!(matches!(launch(&on).posture, Posture::InTheAir(_)));
+            for _ in 0..2 * rate {
+                step(&mut walker, &on);
+            }
+            assert_eq!(walker.posture, Posture::Standing, "{elapsed}s at {rate} Hz");
+            assert!(
+                walker.feet.x > CELL + BORDER && walker.feet.y.abs() < MM,
+                "{walker:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn rails_final_a_greenhouse_finishing_beside_the_climb_cannot_freeze_it() {
+    finish_on_held_stone("rail-house", |ground, feet| {
+        ground.show_houses_on(vec![at(CELL, 16.)]);
+        settle(ground, feet);
+        assert_eq!(ground.state_at(feet), GroundState::Held);
+        assert!(!ground.is_held_at(&[feet]));
+    });
+}
+
+#[test]
+fn rails_final_a_failed_reread_keeps_the_held_crossing() {
+    finish_on_held_stone("rail-failed-reread", |ground, _| {
+        ground.failed.insert(EAST_TILE);
+    });
+}
+
+#[test]
+fn rails_repair_lost_ground_cannot_authorise_a_return_or_recall_a_fall() {
+    use super::super::{
+        tests::climb::obstacle,
+        walker::{ANY_VELOCITY, yaw_of},
+    };
+    let start = at(CELL - 0.79 * 3., 16.);
+    let faces: Vec<_> = obstacle(1., 0.07, 0.)
+        .into_iter()
+        .map(|face| face.map(|p| start + Vec3::new(-p.z, p.y, p.x) * 3.))
+        .collect();
+    let scratch = baked("climb-lost-both", &faces);
+    fs::write(scratch.0.join(water::FILE_NAME), water::water_file(&[])).unwrap();
+    let mut ground = open(&scratch.0).unwrap();
+    settle(&mut ground, start);
+    let mut on = Stone::City(ground);
+    let rules = WalkRules::trial();
+    let go = |walker: &mut Walker, on: &Stone, seconds| {
+        walker.follow_keys(default(), 0., on, &rules);
+        let way = walker.pace(default(), 0., ANY_VELOCITY, &rules, seconds);
+        walker.step(on, way, &rules, seconds);
+    };
+    let mut walker = Walker {
+        feet: start,
+        has_climb: true,
+        facing: yaw_of(Vec2::X),
+        ..default()
+    };
+    walker.follow_keys(
+        Steering {
+            jumps: true,
+            ..default()
+        },
+        0.,
+        &on,
+        &rules,
+    );
+    go(&mut walker, &on, 0.2);
+    assert!(matches!(walker.posture, Posture::Climbing(_)));
+    let held = walker.feet;
+    let Stone::City(ground) = &mut on else {
+        unreachable!()
+    };
+    let near = ground.held.remove(&HOME_TILE).unwrap();
+    let far = ground.held.remove(&EAST_TILE).unwrap();
+    go(&mut walker, &on, 0.1);
+    assert_eq!(walker.feet, held, "the return floor is unavailable too");
+    let Stone::City(ground) = &mut on else {
+        unreachable!()
+    };
+    ground.held.insert(HOME_TILE, near);
+    go(&mut walker, &on, 0.1);
+    assert_eq!(walker.feet, start);
+    assert_eq!(walker.posture, Posture::Standing);
+    let Stone::City(ground) = &mut on else {
+        unreachable!()
+    };
+    ground.held.insert(EAST_TILE, far);
+    walker.follow_keys(
+        Steering {
+            jumps: true,
+            ..default()
+        },
+        0.,
+        &on,
+        &rules,
+    );
+    for _ in 0..55 {
+        go(&mut walker, &on, 1. / 60.);
+    }
+    assert!(
+        walker.feet.x > CELL + BORDER && walker.feet.y > 1.,
+        "{walker:?}"
+    );
+    let Stone::City(ground) = &mut on else {
+        unreachable!()
+    };
+    ground.held.remove(&HOME_TILE);
+    for _ in 0..60 {
+        go(&mut walker, &on, 1. / 60.);
+    }
+    assert_eq!(walker.posture, Posture::Standing);
+    assert!(
+        walker.feet.x > CELL + BORDER && walker.feet.y.abs() < MM,
+        "{walker:?}"
+    );
 }
 
 #[test]

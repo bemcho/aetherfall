@@ -219,11 +219,44 @@ fn check_a_long_roll_at(name: &str, faces: fn(f32) -> Vec<Face>, apart: f32) {
 }
 
 #[test]
-fn a_long_roll_stops_at_a_wall_a_rim_and_the_water_where_a_run_does() {
+fn a_long_roll_stops_at_a_wall_and_the_water_where_a_run_does() {
     check_a_long_roll_at("wall", ending_at_a_wall, 0.1);
-    // No wall holds the body there: it stops up to one piece of its way before the rim.
-    check_a_long_roll_at("rim", ending_at_a_rim, 0.5);
     check_a_long_roll_at("water", ending_at_the_water, 0.1);
+}
+
+#[test]
+fn a_roll_stops_at_a_rim_but_a_runner_lands_in_the_lower_yard() {
+    let roll = stop_north("roll-rim", ending_at_a_rim, &[KeyCode::Digit2]);
+    assert!(
+        (NORTH_EDGE - 0.1..NORTH_EDGE + 0.5).contains(&roll.z),
+        "{roll}"
+    );
+
+    let mut town = town("run-rim", ending_at_a_rim);
+    let at = town.at;
+    let app = &mut town.app;
+    start(app);
+    until(app, |app| is_held(app, at - Vec3::Z * 6.));
+    key(app, KeyCode::KeyW, Pressed);
+    key(app, KeyCode::ShiftLeft, Pressed);
+    // Stop at first contact, before a long run would leave this test's lower yard too.
+    for _ in 0..200 {
+        app.update();
+        if feet(app).y < at.y - 11.99
+            && app.world().resource::<OnFoot>().walker.posture == Posture::Standing
+        {
+            break;
+        }
+    }
+    let run = feet(app);
+    assert!(
+        run.z < NORTH_EDGE && (run.y - at.y + 12.).abs() < 0.01,
+        "{run}"
+    );
+    assert_eq!(
+        app.world().resource::<OnFoot>().walker.posture,
+        Posture::Standing
+    );
 }
 
 #[test]
@@ -650,4 +683,32 @@ fn a_walk_begins_in_shallow_water_and_never_in_deep() {
         updates(app, 5);
         assert_eq!(mark_is_shown(app), begins, "{centimetres} cm");
     }
+}
+
+#[test]
+fn space_takes_a_fitted_climb_across_a_seam_and_a_menu_holds_it() {
+    let mut town = town("climb-space", |height| {
+        let at = Vec3::new(3., height, 100.);
+        climb::obstacle(1., 0.07, 0.)
+            .into_iter()
+            .map(|face| face.map(|p| at + p * 3.))
+            .collect()
+    });
+    std::fs::write(town.cells.0.join(FILE_NAME), water_file(&[])).unwrap();
+    let app = &mut town.app;
+    start(app);
+    until(app, |app| is_held(app, town.at - Vec3::Z * 7.));
+    app.world_mut().resource_mut::<OnFoot>().walker.has_climb = true;
+    tap(app, KeyCode::Space);
+    let held = posture(app);
+    assert!(matches!(held, Posture::Climbing(_)), "{held:?}");
+    tap(app, KeyCode::Escape);
+    let mark = (feet(app), posture(app));
+    updates(app, 12);
+    assert_eq!((feet(app), posture(app)), mark);
+    tap(app, KeyCode::Escape);
+    updates(app, 100);
+    assert_eq!(posture(app), Posture::Standing);
+    let end = feet(app);
+    assert!(end.z < 96. && (end.y - town.at.y).abs() < 0.02, "{end}");
 }
