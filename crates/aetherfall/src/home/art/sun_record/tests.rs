@@ -899,8 +899,21 @@ fn the_decal_goes_in_the_frame_the_record_may_no_longer_be_used() {
         fall_away(&mut app);
         assert!(record_decals(&mut app).is_empty(), "{case}");
 
-        // It is read again.
+        // A change of camera can invalidate the fit. This fixture has no
+        // meshes to warm, so supply the refit that a real bed would get.
         come_back(&mut app);
+        let world = app.world_mut();
+        let root = world
+            .query_filtered::<Entity, With<GardenRoot>>()
+            .single(world)
+            .unwrap();
+        if world.get::<FittedGarden>(root).is_none() {
+            world
+                .entity_mut(root)
+                .insert(FittedGarden { full_ultra: true });
+            app.update();
+            assert_eq!(judged_gardens(&app), UltraGardens::ToCome, "{case}");
+        }
         app.update();
     }
 }
@@ -1536,6 +1549,7 @@ fn resting_on_the_row(scratch: &Scratch, sources: RecordSources, card: Card) -> 
     fs::write(scratch.0.join("settings.txt"), settings).expect("a settings file");
     let mut app = live_home_app(scratch, |app| {
         add_ui_layout(app);
+        app.init_asset::<WorldAsset>();
         app.add_plugins(ButtonPlugin);
         open_the_screen(app);
         app.insert_resource(sources);
