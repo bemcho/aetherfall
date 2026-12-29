@@ -325,7 +325,8 @@ impl StartupGraphics {
     fn unchosen_clouds(self) -> CloudQuality {
         match self {
             Self::Minimum => CloudQuality::Off,
-            Self::Compact => CloudQuality::High,
+            Self::Compact => CloudQuality::Low,
+            Self::Balanced => CloudQuality::High,
             _ => CloudQuality::DEFAULT,
         }
     }
@@ -3290,8 +3291,8 @@ mod tests {
     fn only_the_minimum_profile_starts_with_todays_sky() {
         for (profile, unchosen) in [
             (StartupGraphics::Minimum, CloudQuality::Off),
-            (StartupGraphics::Compact, CloudQuality::High),
-            (StartupGraphics::Balanced, CloudQuality::Ultra),
+            (StartupGraphics::Compact, CloudQuality::Low),
+            (StartupGraphics::Balanced, CloudQuality::High),
             (StartupGraphics::High, CloudQuality::Ultra),
             (StartupGraphics::Full, CloudQuality::Ultra),
         ] {
@@ -3317,10 +3318,20 @@ mod tests {
             small_card_report(None, small).as_deref(),
             Some("Home weather: limited graphics memory, so Clouds starts Off")
         );
+        for (profile, quality) in [
+            (StartupGraphics::Compact, "Low"),
+            (StartupGraphics::Balanced, "High"),
+        ] {
+            assert_eq!(
+                small_card_report(None, profile),
+                Some(format!(
+                    "Home weather: limited graphics memory, so Clouds starts {quality}"
+                ))
+            );
+        }
         for (stored, card) in [
             (Some("off"), small),
             (Some("ultra"), small),
-            (None, StartupGraphics::Balanced),
             (None, StartupGraphics::Full),
         ] {
             assert_eq!(small_card_report(stored, card), None, "{stored:?} {card:?}");

@@ -987,15 +987,39 @@ fn a_sample_needs_only_three_corners_of_a_large_mesh() {
 }
 
 #[test]
+fn balanced_auto_packs_close_plants_but_manual_ultra_uses_the_full_profile() {
+    use StartupGraphics::{Balanced, Compact, Full, High, Minimum};
+    for (graphics, profile, packed) in [
+        (Minimum, Full, true),
+        (Compact, Full, true),
+        (Balanced, Balanced, true),
+        (Balanced, Full, false),
+        (High, High, false),
+        (Full, Full, false),
+    ] {
+        let close = |name| planting::species_compression(Tier::Close, name, graphics, profile);
+        assert_eq!(
+            close("cypress").is_some(),
+            packed,
+            "{graphics:?} {profile:?}"
+        );
+        assert!(close("bed-earth-p0p0").is_some());
+        assert!(close("bed-moss-p0p0").is_some());
+        assert!(
+            planting::species_compression(Tier::Middle, "cypress", graphics, profile).is_none()
+        );
+    }
+}
+
+#[test]
 fn only_close_sheets_pack_and_warm_the_same_layout() {
+    use StartupGraphics::{Compact, Full};
     let name = "bed-earth-p0p0";
     for tier in [Tier::Middle, Tier::Detail, Tier::Distance] {
-        assert!(planting::species_compression(tier, name, StartupGraphics::Compact).is_none());
+        assert!(planting::species_compression(tier, name, Compact, Full).is_none());
     }
-    assert!(planting::species_compression(Tier::Close, "cypress", StartupGraphics::Full).is_none());
-    assert!(
-        planting::species_compression(Tier::Close, "bed-other", StartupGraphics::Full).is_none()
-    );
+    assert!(planting::species_compression(Tier::Close, "cypress", Full, Full).is_none());
+    assert!(planting::species_compression(Tier::Close, "bed-other", Full, Full).is_none());
     for (sheet, coloured, weighted, stride) in [
         (name, true, true, 40),
         (name, true, false, 36),
@@ -1016,8 +1040,8 @@ fn only_close_sheets_pack_and_warm_the_same_layout() {
         }
         mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, vec![[1., 0., 0., -1.]; count]);
         let before = mesh.clone();
-        let packing = planting::species_compression(Tier::Close, sheet, StartupGraphics::Full)
-            .expect("a close bed");
+        let packing =
+            planting::species_compression(Tier::Close, sheet, Full, Full).expect("a close bed");
         mesh.compress_mesh(&packing).expect("supported formats");
         assert_eq!(mesh.get_vertex_size(), stride);
         for attr in [Mesh::ATTRIBUTE_POSITION, Mesh::ATTRIBUTE_UV_0] {
@@ -1056,8 +1080,13 @@ fn packed_close_plants_still_warm_from_three_corners() {
     let vertices = whole.count_vertices();
     whole.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[5.5, 0.5, 0.0, 1.0]; vertices]);
     let original = whole.get_vertex_buffer_size();
-    let args =
-        planting::species_compression(Tier::Close, "cypress", StartupGraphics::Compact).unwrap();
+    let args = planting::species_compression(
+        Tier::Close,
+        "cypress",
+        StartupGraphics::Compact,
+        StartupGraphics::Full,
+    )
+    .unwrap();
     whole.compress_mesh(&args).unwrap();
     assert_eq!(whole.get_vertex_buffer_size(), vertices * 44);
     assert_eq!(original, vertices * 72);
@@ -2178,6 +2207,40 @@ fn choose_ultra_for_one_frame(app: &mut App) {
 }
 
 #[test]
+fn ultra_leaves_the_bed_empty_while_a_verified_mesh_is_still_decoding() {
+    let scratch = Scratch::new("gardens-wait-for-decoding");
+    let folder = release_with_two_close_models(&scratch);
+    let late = other_close_file();
+    // The disk checks pass. Only Bevy's asset reader is delayed.
+    let (mut app, source) = city_with_gardens(
+        &folder,
+        Source {
+            held: &[&late],
+            ..default()
+        },
+    );
+    fit(&mut app);
+    choose(&mut app, GardenChoice::Ultra);
+    run_until(
+        &mut app,
+        "one close model loaded and one still decoding",
+        |app| close_meshes_asked_for(app).len() == 2 && is_loaded(app, close_species(app)),
+    );
+    assert_stays_unswapped(&mut app);
+    assert_eq!(count::<GardenBed>(&mut app), 1);
+    assert_eq!(count::<GardenChunk>(&mut app), 0);
+    assert_eq!(count::<GardenDecoration>(&mut app), 0);
+    source.let_go(&late);
+    fit(&mut app);
+    assert_every_plant_is_drawn_whole(
+        &mut app,
+        &[fixtures::CLOSE_SPECIES, fixtures::OTHER_SPECIES],
+        "after the last model arrived",
+    );
+    assert_eq!(source.times_read(&late), 1);
+}
+
+#[test]
 fn ultra_waits_for_the_last_close_check_before_planting_any_chunks() {
     let scratch = Scratch::new("gardens-plant-once");
     let folder = release_with_two_close_models(&scratch);
@@ -3228,6 +3291,46 @@ fn assert_no_bed_and_no_plant(app: &mut App) {
 }
 
 #[test]
+fn changing_auto_profiles_mid_planting_keeps_only_the_final_bed() {
+    let scratch = Scratch::new("gardens-auto-half-bed");
+    let folder = release_with_two_close_models(&scratch);
+    let (mut app, _) = city_with_gardens(&folder, Source::default());
+    set_portion(&mut app, 1);
+    // Both profiles request Ultra. Changing the plant list must replace
+    // a partial bed even when the row's effective quality is unchanged.
+    for profile in [
+        StartupGraphics::Balanced,
+        StartupGraphics::Full,
+        StartupGraphics::Balanced,
+    ] {
+        app.insert_resource(profile);
+        app.world_mut()
+            .run_system_once(read_the_gardens_row)
+            .unwrap();
+        app.update();
+        run_until(&mut app, "a partial Ultra bed", |app| {
+            count::<BedBeingPlanted>(app) > 0 && count::<GardenChunk>(app) > 0
+        });
+        assert_eq!(count::<GardenRoot>(&mut app), 0);
+        let ReleaseCheck::Ready(release) = &app.world().resource::<GardenState>().release else {
+            panic!("a partial bed has a checked release");
+        };
+        assert_eq!(release.profile, profile);
+        if profile == StartupGraphics::Balanced {
+            assert_packed_normals(&app, fixtures::CLOSE_SPECIES);
+        }
+    }
+    fit(&mut app);
+    run_until_nothing_is_uprooted(&mut app);
+    assert_eq!(count::<GardenBed>(&mut app), 1);
+    assert_every_plant_is_drawn_whole(
+        &mut app,
+        &[fixtures::CLOSE_SPECIES, fixtures::OTHER_SPECIES],
+        "back on Balanced Auto",
+    );
+}
+
+#[test]
 fn a_new_quality_mid_planting_leaves_nothing_of_the_half_bed() {
     let scratch = Scratch::new("gardens-portions-new-quality");
     let mut app = mid_planting(&scratch);
@@ -3328,7 +3431,16 @@ fn a_refused_release_mid_planting_ends_it() {
 fn a_close_mesh_late_mid_planting_starts_the_bed_anew_without_it() {
     let scratch = Scratch::new("gardens-portions-lost-close");
     let folder = release_with_two_close_models(&scratch);
-    let file = other_close_file();
+    // Planting waits for decoded geometry. A texture can still be outstanding
+    // when the first chunk is planted. Delay only the second model's map.
+    let model = glb(
+        &[fixtures::OTHER_SPECIES],
+        ColourMap::Beside("maps/leaf.ktx2"),
+    );
+    fixtures::write(&folder, &other_close_file(), &model);
+    let file = close_map();
+    fixtures::write(&folder, &file, &ktx2());
+    fixtures::seal(&folder);
     let files = [file.as_str()];
     let (mut app, _source) = city_with_gardens(&folder, Served::Never.source(&files));
     fit(&mut app);
@@ -3338,6 +3450,7 @@ fn a_close_mesh_late_mid_planting_starts_the_bed_anew_without_it() {
         planted > 0
     });
     let half: Vec<Entity> = meshes_by_bed(&mut app).into_keys().collect();
+    assert!(!half.is_empty());
     assert_eq!(count::<GardenRoot>(&mut app), 0, "still being planted");
 
     app.insert_resource(CloseWaitLimit(0.0));
@@ -3346,7 +3459,8 @@ fn a_close_mesh_late_mid_planting_starts_the_bed_anew_without_it() {
 
     assert!(half.iter().all(|&bed| app.world().get_entity(bed).is_err()));
     assert_eq!(count::<GardenBed>(&mut app), 1);
-    assert!(late_close_meshes(&app).contains(&fixtures::OTHER_SPECIES.to_owned()));
+    assert_eq!(late_close_meshes(&app), [fixtures::OTHER_SPECIES]);
+    assert_every_plant_is_drawn_whole(&mut app, &[fixtures::CLOSE_SPECIES], "after the timeout");
 }
 
 #[test]

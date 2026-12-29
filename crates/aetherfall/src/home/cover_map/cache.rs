@@ -1,6 +1,7 @@
-//! The finished camera and shadow grids for a checked scene. The city and its garden
-//! replacements already carry file digests. A hit can skip opening the models entirely.
-//! One file per garden state bounds disk use. Losing either file only costs a rebuild.
+//! The two finished maps (city or gardens) and one intermediate garden grid.
+//! All three include the island ground. The intermediate grid has no crowns,
+//! clearance or slope, so another planting can reuse only the checked parts.
+//! Fixed filenames bound disk use. Losing a file only costs a rebuild.
 
 use std::{
     fs::{self, File},
@@ -16,7 +17,8 @@ use super::{Ground, HeightMap, MOST_CELLS, PartFile, Read, Scenery, TurningParts
 
 /// Bump for a change to the format or geometry rules, including which materials,
 /// levels and swept faces count, sampling, clearance, slope or ground coverage.
-const VERSION: &[u8] = b"aetherfall-camera-map-v1";
+// Ground now includes both the island and its separate paving seams.
+const VERSION: &[u8] = b"aetherfall-camera-map-v2";
 /// The height grid needs four bytes per cell. The island has at most one cell per
 /// 256 columns, with a tag and at most three heights per cell.
 const MAX_BYTES: usize = MOST_CELLS * 4 + MOST_CELLS / 256 * 13 + 128;
@@ -37,12 +39,17 @@ pub(super) fn matches_file(part: &PartFile, bytes: &[u8]) -> bool {
         .is_some_and(|digest| *digest == format!("{:x}", Sha256::digest(bytes)))
 }
 
+pub(super) struct Cache {
+    pub(super) finished: Entry,
+    pub(super) before_crowns: Option<Entry>,
+}
+
 pub(super) struct Entry {
     path: PathBuf,
     key: [u8; 32],
 }
 
-impl Entry {
+impl Cache {
     pub(super) fn new(folder: PathBuf, scenery: &Scenery, turning: &TurningParts) -> Option<Self> {
         let mut hash = Sha256::new();
         hash.update(VERSION);
@@ -60,6 +67,13 @@ impl Entry {
                 hash.update(value.to_le_bytes());
             }
         }
+        // Preserve the finished keys. The intermediate grid has its own tag
+        // in place of the crown count and still depends on the turning axes.
+        let before_crowns = (!scenery.crowns.is_empty()).then(|| {
+            let mut parts = hash.clone();
+            parts.update(b"before-crowns");
+            Entry::new(folder.join("camera-garden-parts.bin"), parts, turning)
+        });
         hash.update(scenery.crowns.len().to_le_bytes());
         for crown in &scenery.crowns {
             for value in crown
@@ -67,13 +81,6 @@ impl Entry {
                 .into_iter()
                 .chain([crown.radius_m, crown.half_height_m])
             {
-                hash.update(value.to_le_bytes());
-            }
-        }
-        for (node, axis) in turning.axes() {
-            hash.update(node.len().to_le_bytes());
-            hash.update(node);
-            for value in axis.to_array() {
                 hash.update(value.to_le_bytes());
             }
         }
@@ -85,9 +92,25 @@ impl Entry {
             "camera-city.bin"
         });
         Some(Self {
+            finished: Entry::new(path, hash, turning),
+            before_crowns,
+        })
+    }
+}
+
+impl Entry {
+    fn new(path: PathBuf, mut hash: Sha256, turning: &TurningParts) -> Self {
+        for (node, axis) in turning.axes() {
+            hash.update(node.len().to_le_bytes());
+            hash.update(node);
+            for value in axis.to_array() {
+                hash.update(value.to_le_bytes());
+            }
+        }
+        Self {
             path,
             key: hash.finalize().into(),
-        })
+        }
     }
 
     pub(super) fn load(&self, started: Instant) -> Option<Read> {
@@ -131,6 +154,17 @@ impl Entry {
             triangles,
             seconds: started.elapsed().as_secs_f32(),
         })
+    }
+
+    pub(super) fn save(&self, read: &Read) {
+        if let Some(ground) = &read.ground
+            && let Err(error) = self.store(&read.map, ground, read.triangles)
+        {
+            debug!(
+                "Home camera map cache: could not store {}: {error}",
+                self.path.display()
+            );
+        }
     }
 
     pub(super) fn store(
@@ -247,25 +281,32 @@ mod tests {
     fn a_changed_crown_replaces_only_the_garden_cache() {
         let scratch = Scratch::new("cover-cache-crowns");
         let turning = TurningParts::shipped();
-        let entry = |scene: &Scenery| Entry::new(scratch.0.clone(), scene, &turning).unwrap();
+        let cache = |scene: &Scenery| Cache::new(scratch.0.clone(), scene, &turning).unwrap();
         let mut scene = landscape();
-        let gardens = entry(&scene);
+        let gardens = cache(&scene);
+        let parts = gardens.before_crowns.unwrap();
         scene.crowns[0].radius_m += 0.001;
-        let wider = entry(&scene);
-        assert_ne!(gardens.key, wider.key);
-        assert_eq!(gardens.path, wider.path);
+        let wider = cache(&scene);
+        assert_ne!(gardens.finished.key, wider.finished.key);
+        assert_eq!(gardens.finished.path, wider.finished.path);
+        assert_eq!(parts.key, wider.before_crowns.unwrap().key);
+        assert_ne!(parts.path, gardens.finished.path);
         scene.crowns.clear();
-        let bare = entry(&scene);
-        assert_ne!(bare.path, gardens.path);
+        let bare = cache(&scene);
+        assert!(bare.before_crowns.is_none());
+        assert_ne!(bare.finished.path, gardens.finished.path);
+        assert_ne!(bare.finished.key, parts.key);
         scene.parts[0].path = "gardens://replacements/detail/island.glb".into();
-        assert_eq!(entry(&scene).path, gardens.path);
-        assert_ne!(entry(&scene).key, bare.key);
+        assert_eq!(cache(&scene).finished.path, gardens.finished.path);
+        assert_ne!(cache(&scene).finished.key, bare.finished.key);
     }
 
     #[test]
     fn a_second_writer_leaves_a_busy_cache_alone_then_recovers_an_interrupted_write() {
         let scratch = Scratch::new("camera-cache-lock");
-        let entry = Entry::new(scratch.0.clone(), &landscape(), &TurningParts::shipped()).unwrap();
+        let entry = Cache::new(scratch.0.clone(), &landscape(), &TurningParts::shipped())
+            .unwrap()
+            .finished;
         let island = CoverMap::of_island(&[[Vec3::ZERO, Vec3::Z, Vec3::X]]);
         let map = island.standing().unwrap();
         let ground = island.ground.as_ref().unwrap();
@@ -289,7 +330,9 @@ mod tests {
     #[test]
     fn truncated_damaged_or_oversized_grids_are_cache_misses() {
         let scratch = Scratch::new("cover-cache-damage");
-        let entry = Entry::new(scratch.0.clone(), &landscape(), &TurningParts::shipped()).unwrap();
+        let entry = Cache::new(scratch.0.clone(), &landscape(), &TurningParts::shipped())
+            .unwrap()
+            .finished;
         let island = CoverMap::of_island(&[[Vec3::ZERO, Vec3::Z, Vec3::X]]);
         let map = island.standing().unwrap();
         let ground = island.ground.as_ref().unwrap();

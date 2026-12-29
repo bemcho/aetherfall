@@ -170,6 +170,7 @@ class WalkFlagsTests(unittest.TestCase):
                     self.assertRegex(source, r"(?m)^require_the_default_clouds$")
                     self.assertIn("first frame drawn quality=Ultra", source)
                     self.assertIn("first frame drawn quality=High", source)
+                    self.assertIn("first frame drawn quality=Low", source)
                     self.assertIn("Clouds starts Off", source)
                     continue
                 self.assertRegex(source, r"(?m)^\s*walk_settings\b")
