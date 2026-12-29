@@ -1110,6 +1110,28 @@ fn garden_switch_does_not_reuse_handles_for_a_different_sealed_release() {
 }
 
 #[test]
+fn garden_switch_rejects_bad_close_maps_and_checks_a_new_manifest_independently() {
+    for changed_manifest in [false, true] {
+        let scratch = Scratch::new("gardens-switch-new-map");
+        let folder = release_with_a_shared_close_map(&scratch);
+        let (mut app, source) = city_with_gardens(&folder, Source::default());
+        request_profile(&mut app, StartupGraphics::Minimum);
+        fit(&mut app);
+        if changed_manifest {
+            // The old pin would still pass, but the new manifest no longer lists this file.
+            fixtures::unlist(&folder, &close_map());
+        } else {
+            fixtures::write(&folder, &close_map(), b"changed after the Auto fit");
+        }
+        request_profile(&mut app, StartupGraphics::Full);
+        fit(&mut app);
+        assert!(close_meshes_asked_for(&app).is_empty());
+        assert_eq!(source.times_read(&close_file()), 0);
+        assert!(garden_root_shown(&mut app));
+    }
+}
+
+#[test]
 fn a_reloaded_surface_keeps_the_live_close_mesh_packed() {
     let scratch = Scratch::new("gardens-live-packed-mesh");
     let folder = release_with_close_models(&scratch);
