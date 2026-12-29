@@ -1,5 +1,18 @@
 # Open issues
 
+## A wall-gap survey misses the owner's marked openings
+
+On 29/12/2026 while checking the r18 garden survey, the private detector in
+`/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/r12/gaps/`
+found only one weak match in six r14 marks at the original camera. None
+survived at the planned survey resolution. The proposed search windows also
+miss the wall itself. See `b-1/marks-r14.txt` in that directory.
+
+Before using a city-wide count, check foreground depth and material selection
+in `openings.py`, compare both model tiers and correct the bounds in `survey.py`.
+Verify all six marked exposures independently, the repaired edge on r18
+and a second viewpoint withheld from calibration. Preserve the failed run.
+
 ## B035 marker checker accepts unreadable badges
 
 During branch recovery on 2026-12-16, the review of `1fa87fa` showed that
