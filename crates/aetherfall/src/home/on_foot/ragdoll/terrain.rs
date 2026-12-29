@@ -298,9 +298,9 @@ impl Terrain {
         Some(())
     }
 
-    /// The small vertical face joining two walkable treads belongs to the
-    /// floor. Require broad support at both sides and match its actual top
-    /// and bottom. A short triangle in a wall does not meet those conditions.
+    /// The Great Stair riser is split into narrow strips and a projecting
+    /// lip. Each strip must lie inside the height change between two real
+    /// treads. A wall standing on level paving has no such change.
     fn part_of_step(
         &self,
         street: &Street,
@@ -317,9 +317,16 @@ impl Terrain {
         let point = space.city(face.project_local_point(near, true).point);
         let tolerance = 0.012 * space.unit;
         if n.y.abs() >= limits.steepest_rad.cos() {
-            return street
-                .tread(stand, point)
-                .is_some_and(|y| (y - point.y).abs() <= tolerance);
+            // At a shared edge the ray can choose the lower face. Probe on
+            // both sides of that edge too. The lip can be only 3 mm wide.
+            return [Vec3::ZERO, Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z]
+                .into_iter()
+                .any(|offset| {
+                    let at = point + offset * (0.035 * space.unit);
+                    street
+                        .tread(stand, at)
+                        .is_some_and(|y| point.y <= y + tolerance)
+                });
         }
         let high = space.city(face.a.max(face.b).max(face.c)).y;
         let low = space.city(face.a.min(face.b).min(face.c)).y;
@@ -335,8 +342,8 @@ impl Terrain {
         };
         (a - b).abs() > tolerance
             && (a - b).abs() <= limits.up_m + tolerance
-            && (a.max(b) - high).abs() <= tolerance
-            && (a.min(b) - low).abs() <= tolerance
+            && high <= a.max(b) + tolerance
+            && low >= a.min(b) - tolerance
     }
 
     /// The bar is in the solver's metre frame. The floor may carry it. A side or a ceiling

@@ -1,7 +1,7 @@
 //! Weight transfer while the walk still owns the player's feet. The vertical
 //! spring measures travel in metres. The lean follows the velocity lost in
 //! each direction. Neither can move the walker's collision body.
-use super::{Balance, RULES, Skin};
+use super::{Balance, RULES, Skin, Stone, WalkRules};
 use bevy::prelude::*;
 
 impl Balance {
@@ -86,6 +86,54 @@ impl Skin {
         local[c].rotation = gt_anim::aim_end(turns, end.rotation, local[c].rotation, aim);
         local[a].rotation = first;
         local[b].rotation = second;
+    }
+
+    /// Correct the *blended* feet before physics reads them. Two clips
+    /// that individually plant can still rotate a toe through the pavement
+    /// between them. Measure in actor metres, then probe the actual tread.
+    pub(super) fn seat_boots(
+        &self,
+        local: &mut [Transform],
+        stone: &Stone,
+        rules: &WalkRules,
+        actor: Transform,
+    ) {
+        let limits = rules.limits();
+        // Heel, ball and toe in the bind pose, measured from the ankle.
+        // Each height is the clearance above the sole in that skin.
+        let samples = if self.roadside {
+            [(-0.09, 0.005), (0.115, 0.), (0.201, 0.016)]
+        } else {
+            [(-0.065, 0.005), (0.112, 0.004), (0.189, 0.012)]
+        };
+        for leg in self.layout().legs {
+            let foot = leg[2];
+            let rest = self.joint(&self.bind, foot);
+            let ankle = self.joint(local, foot);
+            let delta = ankle.rotation * rest.rotation.inverse();
+            let mut raise = 0_f32;
+            for (along, above) in samples {
+                let offset = Vec3::new(0., above - rest.translation.y, along);
+                let at = actor.transform_point(ankle.translation + delta * offset);
+                let probe = at.with_y(actor.translation.y);
+                if let Some((floor, normal)) = stone.floor(probe, limits.up_m, limits.down_m)
+                    && normal.y >= limits.steepest_rad.cos()
+                {
+                    raise = raise.max(rules.scale.real(floor - at.y));
+                }
+            }
+            if raise <= 0.002 {
+                continue;
+            }
+            let held = ankle.translation + Vec3::Y * raise.min(rules.scale.real(limits.up_m));
+            let hip = self.joint(local, leg[0]).translation;
+            let knee = self.joint(local, leg[1]).translation;
+            let axis = (ankle.translation - hip).normalize_or_zero();
+            let bend = knee - hip;
+            let pole = bend - axis * bend.dot(axis);
+            let forward = if pole.z > 0.015 { pole } else { Vec3::Z };
+            self.plant(local, leg, held, forward, ankle.rotation);
+        }
     }
 
     /// Keep a planted foot in the tread's frame, with its own heel height.

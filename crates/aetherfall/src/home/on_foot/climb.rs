@@ -236,7 +236,16 @@ impl Climb {
         // The back of the wider check starts at the back of the capsule.
         // Rechecking the original takeoff would let a passer-by pull us back.
         let inset = Self::envelope(rules).radius_m - body.radius_m;
-        self.clear_ahead(from + self.forward * inset, solid, rules, check)
+        // A short foot-led step ends at the far check. Near its end the
+        // shoulder inset can otherwise point *past* the checked exit and
+        // ask for an unloaded tile the actual path will never enter.
+        let left = (self.exit - from).dot(self.forward) + self.reach_past(rules);
+        self.clear_ahead(
+            from + self.forward * inset.min(left.max(0.)),
+            solid,
+            rules,
+            check,
+        )
     }
 
     /// Before lifting off the near side, a clear path back can end the

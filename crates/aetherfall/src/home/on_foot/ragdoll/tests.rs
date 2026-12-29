@@ -611,6 +611,22 @@ fn only_a_riser_with_a_real_tread_on_each_side_belongs_to_the_floor() {
         patch.room_for(&street, &boot, Vec3::NEG_Z * 0.4)
     };
     assert!(permits(treads(0.18, 1., 1)));
+    // At south 241.75 on the real flight each riser is made of many
+    // strips. None of the strips has a whole step's height.
+    let Stone::Square(mut tiled) = treads(0.18, 1., 1) else {
+        unreachable!()
+    };
+    tiled.faces.drain(2..4);
+    for (low, high) in [(0., 0.13), (0.13, 0.163), (0.163, 0.18)] {
+        let a = Vec3::new(-5., low, 0.);
+        let b = Vec3::new(5., low, 0.);
+        let edge = Vec3::Y * (high - low);
+        tiled
+            .faces
+            .extend([[a, b, a + edge], [b, b + edge, a + edge]]);
+    }
+    tiled.mesh = gt_collision::SolidMesh::new(&tiled.faces).unwrap();
+    assert!(permits(Stone::Square(tiled)));
     assert!(!permits(treads(0.65, 1., 1)));
     let mut wall = Square::flat(Vec3::ZERO);
     let [a, b] = [-Vec3::X, Vec3::X];

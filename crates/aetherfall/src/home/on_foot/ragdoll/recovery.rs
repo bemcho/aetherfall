@@ -5,7 +5,7 @@ use gt_ragdoll::{ResponseRules, Rise, RiseStep, getup_facing};
 
 use super::super::walker::Posture;
 use super::{
-    RULES,
+    RULES, Skin,
     body::Body,
     terrain::{Street, Terrain},
 };
@@ -47,7 +47,7 @@ impl Recovery {
         world: &mut World,
         terrain: &Terrain,
         street: &Street,
-        goal: &[Transform],
+        goal: (&Skin, &[Transform]),
         intent: Vec3,
     ) -> bool {
         let Some(hips) = body.rig.hips(world) else {
@@ -62,15 +62,31 @@ impl Recovery {
             return false;
         };
         let (_, yaw) = getup_facing(basis);
+        // The last physical pose and the first crouch must agree about
+        // the tread underneath each boot, including after a turn.
+        let (skin, clip) = goal;
+        let mut target = clip.to_vec();
+        let actor = Transform::from_translation(feet)
+            .with_rotation(Quat::from_rotation_y(yaw))
+            .with_scale(Vec3::splat(space.unit));
+        skin.seat_boots(&mut target, street.stone, &street.rules, actor);
         // Keep the entire world pose while the actor moves from under the old feet
         // to the support beneath the displaced hips.
         let mut root = world.get_mut::<Transform>(body.root).unwrap();
         root.translation = space.metres(feet);
         root.rotation = Quat::from_rotation_y(yaw);
         body.rig.write_pose(world, 1.);
-        let Ok(path) =
-            body.rig
-                .begin_rise(world, basis, body.take_pose(goal), ResponseRules::default())
+        // An extended limb may span several treads. The template ignores
+        // corrections beyond its default 18 cm. Only the connected tread
+        // query below may supply the larger rise. Retain the 3 cm limit
+        // on actual joint travel and recheck all solids at every sample.
+        let fit = ResponseRules {
+            max_ground_fit: street.rules.scale.real(street.rules.body().height_m) * 0.5,
+            ..default()
+        };
+        let Ok(path) = body
+            .rig
+            .begin_rise(world, basis, body.take_pose(&target), fit)
         else {
             return false;
         };

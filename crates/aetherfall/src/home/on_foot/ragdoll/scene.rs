@@ -159,6 +159,16 @@ pub(super) fn pose(
         skin.loading(&mut clip, walk.walker.balance, walk.walker.facing);
         if let Posture::Climbing(climb) = walk.walker.posture {
             climb.plant_step(skin, &mut clip, &walk.rules);
+        } else if matches!(walk.walker.posture, Posture::Standing | Posture::Crouched)
+            && let Some(stone) = view.stone.as_deref()
+        {
+            let actor = super::super::figure_place(
+                walk.walker.feet,
+                walk.walker.facing,
+                walk.walker.slope,
+                walk.rules.scale.metres(1.),
+            );
+            skin.seat_boots(&mut clip, stone, &walk.rules, actor);
         }
         if let Some(brace) = walk.walker.balance.brace {
             let yaw = walk.walker.facing + std::f32::consts::PI;
@@ -363,7 +373,7 @@ impl Fall {
                     }
                 }
             }
-            if self.tick(street, w, goal, intent).is_none() {
+            if self.tick(street, w, (skin, goal), intent).is_none() {
                 return Outcome::Unsafe;
             }
         }
@@ -379,7 +389,7 @@ impl Fall {
         &mut self,
         street: &Street,
         w: &mut super::Walker,
-        goal: &[Transform],
+        goal: (&Skin, &[Transform]),
         intent: Vec3,
     ) -> Option<()> {
         let space = self.terrain.space;
