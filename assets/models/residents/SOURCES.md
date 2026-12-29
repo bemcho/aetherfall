@@ -23,8 +23,8 @@ from the Aetherfall art team (3d_assets). Each of the eleven of them that are no
 eight clips that `child02` and `child03` lacked are `child01`'s, with the thighs turned
 out by at most 3.15 degrees. A few points at the upper rims of `f11`'s legs were moved
 under the skirt. In the four turns of all thirteen the legs were worked out anew, so
-that a foot which stands does not slide on their own, wider or narrower stance; the
-rest of each file is that of the packs. Their models come from these:
+that a foot which stands does not slide on their own, wider or narrower stance, and
+the clips for a bench were added; the rest of each file is that of the packs. Their models come from these:
 
 | Here | Pack | Name there |
 | --- | --- | --- |
@@ -63,6 +63,11 @@ in [`data/home/residents.ron`](../../../data/home/residents.ron).
 | `WalkTalkL`, `WalkListenL`, `WalkTalkR`, `WalkListenR`, 4 s each | yes | no |
 | `StopL`, `StopR` 0.8 s, `GoL`, `GoR` 0.85 s | yes | no |
 | `TurnL90`, `TurnR90` 0.9 s, `TurnL180`, `TurnR180` 1.5 s | yes | no |
+| `TurnRound` 1.5 s | all but `m05` | no |
+| `SitDown.H` 2.2 s, `StandUp.H` 1.9 s | grown but `m05` | no |
+| `Sit.H`, `SitListenL.H`, `SitListenR.H`, `SitTalkL.H`, `SitTalkR.H`, 6 s each | grown but `m05` | no |
+| `BenchUp` 2 s, `BenchDown` 1.8 s | children | no |
+| `BenchSit`, `BenchListenL`, `BenchListenR`, `BenchTalkL`, `BenchTalkR`, 6 s each | children | no |
 
 A talking walk runs over four walk cycles. L and R are the companion's side
 from the walker's view.
@@ -73,6 +78,37 @@ and join them without a gap: `StopL` begins at the walk's 0 and `StopR` at 0.5,
 `GoL` ends at 0.25 and `GoR` at 0.75, and the other ends are the first picture of
 `Idle`. In the turns the figure steps round to its left or right while the game
 turns it; they begin and end in the first picture of `Idle`.
+
+The clips for a bench are made for a seat 0.45 m high. `H` is `160`, `189` or `230`: the
+clip fits a person drawn 1.60, 1.89 or 2.30 m tall, and heights between are a mix of two.
+The share of the two is even in 1 / height, not in height. A child has one fit, for its own
+height, and its feet hang. "Size" is how much larger a figure is drawn than its model.
+`TurnRound` starts facing the bench, 0.26 m times the size before the seat's front edge.
+While it plays, the game turns the figure by 180 degrees to its left and moves it 0.16 m
+times the size towards the seat, both by u * u * (3 - 2 * u) of the clip's share u: with
+another curve the standing foot slides. It ends 0.10 m times the size before the edge.
+People drawn taller than 1.75 m do all this further from the bench, by 0.33 m for each
+metre over that, or their backs go into the backrest. L and R are the companion's side
+from the walker's view.
+
+`StopL` is the last step of a walk and `GoL` the first: L and R there are the foot
+that stands or steps first. They are made from each figure's own `Walk` and `Idle`
+and join them without a gap: `StopL` begins at the walk's 0 and `StopR` at 0.5,
+`GoL` ends at 0.25 and `GoR` at 0.75, and the other ends are the first picture of
+`Idle`. In the turns the figure steps round to its left or right while the game
+turns it; they begin and end in the first picture of `Idle`.
+
+The clips for a bench are made for a seat 0.45 m high. `H` is `160`, `189` or `230`: the
+clip fits a person drawn 1.60, 1.89 or 2.30 m tall, and heights between are a mix of two.
+A child has one fit, for its own height, and its feet hang. In `TurnRound` a figure that
+faces the bench steps round until its back is to it, while the game turns it by 180
+degrees to its left and moves it back by 0.16 m, times how much larger it is drawn than
+its model. It then stands 0.10 m, times the same, before the seat's front edge; tall
+people stand further forward, or their backs go into the backrest. L and R are the
+neighbour's side from the sitter's view. All sitting clips of one fit begin and end in
+the same pose, and the feet stay where they are from `SitDown` to `StandUp`. `m05` has
+none of these clips: when he sits, his trousers come through his robe. The game does not
+play these clips yet.
 
 ## Clothing masks
 
