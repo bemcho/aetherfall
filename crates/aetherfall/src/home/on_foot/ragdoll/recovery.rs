@@ -123,12 +123,8 @@ impl GettingUp {
         let next = (self.fraction + dt / RULES.rise_s).min(1.);
         let height = |_: &World, xz: Vec2| {
             let at = space.city(xz.extend(space.metres(self.feet).y).xzy());
-            street
-                .stone
-                .floor(at, 0.34 * space.unit, 0.45 * space.unit)
-                .map_or(space.metres(self.feet).y, |(y, _)| {
-                    (y - space.origin.y) / space.unit
-                })
+            let y = street.tread(self.feet, at).unwrap_or(self.feet.y);
+            (y - space.origin.y) / space.unit
         };
         match self.path.sample(&body.rig, world, next, height, |_, bar| {
             terrain.room_for(street, bar, self.feet)

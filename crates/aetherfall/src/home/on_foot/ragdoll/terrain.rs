@@ -118,6 +118,37 @@ impl Street<'_> {
         None
     }
 
+    /// Follow the ground out from the selected crouch. Feet, knees and hands
+    /// can rest on different treads. A ceiling or the far side of a gap must
+    /// never become support because it happened to be under one body part.
+    pub fn tread(&self, stand: Vec3, point: Vec3) -> Option<f32> {
+        let limits = self.rules.limits();
+        let delta = point.xz() - stand.xz();
+        let span = self.rules.scale.metres(0.20);
+        let sample = |at| {
+            self.stone
+                .floor(at, limits.up_m, limits.down_m)
+                .filter(|(_, n)| n.y >= limits.steepest_rad.cos())
+                .map(|(y, _)| y)
+        };
+        let probe = point.with_y(stand.y);
+        if let Some(y) = sample(probe)
+            && ((y - stand.y).abs() <= self.rules.scale.metres(0.035)
+                || delta.length_squared() <= span * span)
+        {
+            return Some(y);
+        }
+        // A body can span two or three treads. Only take an extra step
+        // through stone continuously known to the walker.
+        let steps = (delta.length() / span).ceil().clamp(1., 16.) as u32;
+        let mut y = stand.y;
+        for i in 1..=steps {
+            let at = stand.lerp(point, i as f32 / steps as f32).with_y(y);
+            y = sample(at)?;
+        }
+        Some(y)
+    }
+
     fn in_gate(&self, at: Vec3, radius: f32) -> bool {
         self.closed_gate.is_some_and(|root| {
             let (centre, size) = gate::closed_solid();
@@ -267,6 +298,47 @@ impl Terrain {
         Some(())
     }
 
+    /// The small vertical face joining two walkable treads belongs to the
+    /// floor. Require broad support at both sides and match its actual top
+    /// and bottom. A short triangle in a wall does not meet those conditions.
+    fn part_of_step(
+        &self,
+        street: &Street,
+        stand: Vec3,
+        face: &avian3d::parry::shape::Triangle,
+        near: Vec3,
+    ) -> bool {
+        use avian3d::parry::query::PointQuery;
+        let Some(n) = face.normal() else {
+            return false;
+        };
+        let space = self.space;
+        let limits = street.rules.limits();
+        let point = space.city(face.project_local_point(near, true).point);
+        let tolerance = 0.012 * space.unit;
+        if n.y.abs() >= limits.steepest_rad.cos() {
+            return street
+                .tread(stand, point)
+                .is_some_and(|y| (y - point.y).abs() <= tolerance);
+        }
+        let high = space.city(face.a.max(face.b).max(face.c)).y;
+        let low = space.city(face.a.min(face.b).min(face.c)).y;
+        if high - low > limits.up_m + tolerance {
+            return false;
+        }
+        let offset = n.xz().normalize_or_zero().extend(0.).xzy() * (0.075 * space.unit);
+        let Some(a) = street.tread(stand, point + offset) else {
+            return false;
+        };
+        let Some(b) = street.tread(stand, point - offset) else {
+            return false;
+        };
+        (a - b).abs() > tolerance
+            && (a - b).abs() <= limits.up_m + tolerance
+            && (a.max(b) - high).abs() <= tolerance
+            && (a.min(b) - low).abs() <= tolerance
+    }
+
     /// The bar is in the solver's metre frame. The floor may carry it. A side or a ceiling
     /// that invades it must interrupt the rise. The upper and lower storeys stay separate.
     pub fn room_for(&self, street: &Street, bar: &Envelope, stand: Vec3) -> bool {
@@ -300,13 +372,13 @@ impl Terrain {
                 let y = mid.y - (mid - face.a).dot(n) / n.y;
                 // The selected paving can have another walkable layer just
                 // below it. Neither layer is an overhead obstruction. Compare
-                // the upper side only. Vertical faces and real shelves block.
+                // the upper side only. Check actual risers separately below.
                 if y <= floor + 0.035 {
                     return true;
                 }
             }
             let clear = query::intersection_test(&frame, &face, &frame, &section)
-                .is_ok_and(|hit| !hit.intersecting);
+                .is_ok_and(|hit| !hit.intersecting || self.part_of_step(street, stand, &face, mid));
             #[cfg(test)]
             if !clear && self.first_obstruction.get().is_none() {
                 self.first_obstruction

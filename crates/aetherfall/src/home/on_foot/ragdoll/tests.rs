@@ -587,6 +587,42 @@ fn a_second_layer_below_the_compass_cannot_prevent_a_rise() {
 }
 
 #[test]
+fn only_a_riser_with_a_real_tread_on_each_side_belongs_to_the_floor() {
+    use gt_ragdoll::Envelope;
+    let permits = |stone: Stone| {
+        let street = street(&stone);
+        let mut world = World::new();
+        let patch = terrain::Terrain::spawn(&mut world, &street, Vec3::ZERO).unwrap();
+        let boot = Envelope {
+            from: Vec3::new(0., 0.22, -0.05),
+            to: Vec3::new(0., 0.22, -0.03),
+            radius: 0.07,
+        };
+        patch.room_for(&street, &boot, Vec3::NEG_Z * 0.4)
+    };
+    assert!(permits(treads(0.18, 1., 1)));
+    assert!(!permits(treads(0.65, 1., 1)));
+    let mut wall = Square::flat(Vec3::ZERO);
+    let [a, b] = [-Vec3::X, Vec3::X];
+    let h = Vec3::Y * 0.18;
+    wall.faces.extend([[a, b, a + h], [b, b + h, a + h]]);
+    wall.mesh = gt_collision::SolidMesh::new(&wall.faces).unwrap();
+    assert!(!permits(Stone::Square(wall)));
+}
+
+#[test]
+fn a_rise_can_reach_over_multiple_treads_without_using_a_shelf_as_a_floor() {
+    let stairs = treads(0.18, 0.46, 5);
+    let site = street(&stairs);
+    let from = Vec3::NEG_Z * 0.15;
+    let across = Vec3::Z * 0.72;
+    let y = site.tread(from, across).unwrap();
+    assert!((y - 0.36).abs() < 0.001);
+    let wall = treads(0.50, 1., 1);
+    assert!(street(&wall).tread(from, across).is_none());
+}
+
+#[test]
 fn a_contact_on_the_paving_is_not_a_ceiling_and_cannot_mask_a_wall() {
     use gt_ragdoll::Envelope;
     let mut paving = Square::flat(Vec3::ZERO);
