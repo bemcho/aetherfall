@@ -17,6 +17,7 @@ use bevy::{
     prelude::*,
     render::render_resource::TextureFormat,
     ui_widgets::ButtonPlugin,
+    world_serialization::WorldAsset,
 };
 use gt_settings::{
     MissingHelp, OpenSettings, RowHelp, RowHelps, RowId, SetGameValue, rows_without_help,
@@ -680,6 +681,8 @@ fn unstarted_home(scratch: &Scratch, sources: RecordSources) -> App {
     let flags = ["--home", "--new", "--home-save", save, "--agent-playtest"];
     let mut app = launch_app_with(scratch, &flags, |app| {
         add_headless_visibility(app);
+        // A fitted garden reports the assets it holds, including replacement scenes.
+        app.init_asset::<WorldAsset>();
         app.insert_resource(sources);
     });
     app.edit_schedule(PostUpdate, |schedule| {
@@ -919,6 +922,8 @@ fn wait_a_second(app: &mut App) {
 fn home_without_room(scratch: &Scratch) -> App {
     let made_up = MadeUp::in_scratch(scratch);
     let mut app = unstarted_home(scratch, made_up.sources());
+    // Let the first camera initialise its pipelines before fitting the mock bed.
+    app.update();
     app.insert_resource(Card {
         free_bytes: Some(0),
         ..card()
