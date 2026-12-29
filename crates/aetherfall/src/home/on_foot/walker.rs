@@ -1238,7 +1238,11 @@ mod tests {
             for rate in [20, 60, 144] {
                 let mut walker = running();
                 let (seconds, height) = jump(&mut walker, &solid, held(&RUN), rate);
-                assert_eq!(walker.posture, Posture::Standing, "{rate} Hz, {drop} m");
+                assert_eq!(matches!(walker.posture, Posture::Rolling(_)), drop > 5.);
+                assert!(
+                    !matches!(walker.posture, Posture::InTheAir(_)),
+                    "{rate} Hz, {drop} m"
+                );
                 assert!((walker.feet.y + drop).abs() < 0.01, "{walker:?}");
                 assert!(walker.feet.z < -3. && walker.velocity_m_s.y < -4.);
                 assert!((height - 0.68).abs() < 0.01);
@@ -1246,6 +1250,76 @@ mod tests {
                 let flight = 0.37 + (2. * (drop + 0.68) / gravity).sqrt();
                 assert!((seconds - flight).abs() <= 1. / f32::from(rate) + 0.001);
             }
+        }
+    }
+
+    #[test]
+    fn falls_trigger_a_forward_roll_only_after_more_than_five_metres() {
+        for rate in [20, 60, 144] {
+            for drop in [4.99, 5., 5.01, 8.] {
+                let solid = terrace(drop);
+                let mut walker = Walker::default();
+                let mut left = false;
+                for _ in 0..rate * 4 {
+                    go(
+                        &mut walker,
+                        &solid,
+                        &[KeyCode::KeyW],
+                        rate,
+                        1. / f32::from(rate),
+                    );
+                    if matches!(walker.posture, Posture::InTheAir(_)) {
+                        left = true;
+                    } else if left {
+                        break;
+                    }
+                }
+                assert!(
+                    left && (walker.feet.y + drop).abs() < 0.001,
+                    "{drop} m at {rate} Hz: {walker:?}"
+                );
+                assert_eq!(
+                    matches!(walker.posture, Posture::Rolling(_)),
+                    drop > 5.,
+                    "{drop} m at {rate} Hz"
+                );
+                let landed = walker.feet;
+                go(&mut walker, &solid, &[], rate, 0.75);
+                assert_eq!(walker.posture, Posture::Standing);
+                if drop > 5. {
+                    assert!((landed.z - walker.feet.z - 2.).abs() < 0.1);
+                    assert!((landed.x - walker.feet.x).abs() < 0.001);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn falls_count_the_jump_apex_and_the_roll_stops_at_stone() {
+        for rate in [20, 60, 144] {
+            for (drop, rolls) in [(4.31, false), (4.33, true)] {
+                let mut walker = running();
+                jump(&mut walker, &terrace(drop), held(&RUN), rate);
+                assert_eq!(
+                    matches!(walker.posture, Posture::Rolling(_)),
+                    rolls,
+                    "{walker:?}"
+                );
+            }
+            let solid = SolidMesh::new(
+                &[
+                    ground(0., 5., -1.),
+                    ground(-6., 5., -16.),
+                    face(-3.75, -6., -3.),
+                ]
+                .concat(),
+            )
+            .unwrap();
+            let mut walker = Walker::default();
+            go(&mut walker, &solid, &[KeyCode::KeyW], rate, 3.);
+            assert!((walker.feet.y + 6.).abs() < 0.001);
+            assert!((-3.46..-3.4).contains(&walker.feet.z), "{walker:?}");
+            assert_eq!(walker.posture, Posture::Standing);
         }
     }
 
