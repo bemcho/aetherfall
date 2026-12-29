@@ -63,7 +63,10 @@ import sys
 # The marked materials of home/art/stone/border.rs, by module file and exact name.
 MARKS = {
     "island.glb": ["Warm paving | bank", "Sunwarmed rift | bank", "Basalt | sand"],
-    "street-slopes-and-retaining-edges.glb": ["Warm paving | bank"],
+    "street-slopes-and-retaining-edges.glb": [
+        "Warm paving | bank",
+        "Sunwarmed rift | to rock-floor",
+    ],
     "island-seams.glb": [
         "Rock floor | to bank-rock",
         "Warm paving | to bank-rock",

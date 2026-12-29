@@ -26,8 +26,8 @@ LARGE_WINDOW = ["display.mode = windowed", "display.size = 1920x1080"]
 WALK = TOOLS / "walk_city_stone.sh"
 ISLAND, SLOPES, SEAMS = "island", "street-slopes-and-retaining-edges", "island-seams"
 # The marked primitives of the detail tier in the made-up marked cities. The first is marked as R7:
-# two of the island's, one of the slopes'. The second wears each of the 14 marks once.
-MARKED_PRIMITIVES = {"city-marked": 3, "city-seams": 14}
+# two of the island's, one of the slopes'. The second wears each of the 15 marks once.
+MARKED_PRIMITIVES = {"city-marked": 3, "city-seams": 15}
 # The marked primitives of the installed releases: r18 is the first with the seams part.
 SEALED_PRIMITIVES = {"release-2c4e6706-r16": 153, "release-2c4e6706-r17": 153,
                      "release-2c4e6706-r18": 282, "release-2c4e6706-r19": 286}
@@ -247,7 +247,7 @@ def border_lines(marked, case):
         return [count(3)]
     if not marked or case == "marked-hard":
         return []
-    last = {"marked-partial": 2, "marked-over": 4, "seams-hard": 4}.get(case, marked)
+    last = {"marked-partial": 2, "marked-over": 4, "seams-hard": 5}.get(case, marked)
     lines = [count(1), count(last)]
     if case == "marked-warning":
         lines.append(f"WARN {prefix}City border: the city lists no bank-rock-colour map for x, "
@@ -381,8 +381,8 @@ class StoneWalk(unittest.TestCase):
                 "marked-warning": "unexpected City border: the city lists no bank-rock-colour map",
                 "seams": None,
                 # Only the four marks from before the seams part are drawn.
-                "seams-hard": "expected 'meshes with the border material=14', one for each marked "
-                              "primitive, saw 'meshes with the border material=4'",
+                "seams-hard": "expected 'meshes with the border material=15', one for each marked "
+                              "primitive, saw 'meshes with the border material=5'",
                 "unmarked-blend": "unexpected City border: meshes with the border material=3",
                 "no-models": "Cannot read the city's models",
                 "stored-ignored": "expected 'City stone: stored choice off'",
@@ -548,8 +548,13 @@ class MarkedPrimitives(unittest.TestCase):
                 "Rock floor", "Rock floor | to flags"]
         self.assert_counts(self.city("near", {**UNMARKED_MODELS, SEAMS: near}), 0)
 
+    def test_only_the_bank_with_a_measured_floor_edge_counts_on_the_slopes(self):
+        banks = ["Sunwarmed rift", "Sunwarmed rift | to rock-floor", "Sunwarmed rift | to flags"]
+        self.assert_counts(self.city("banks", {**UNMARKED_MODELS, SLOPES: banks}), 1)
+
     def test_a_city_from_before_the_seams_part_counts_without_it(self):
-        old = [(file, material) for file, material in walk_marks() if file != f"{SEAMS}.glb"]
+        old = [(file, material) for file, material in walk_marks()
+               if file != f"{SEAMS}.glb" and material != "Sunwarmed rift | to rock-floor"]
         self.assert_counts(self.city("old", models_of(old)), 4)
 
     def test_a_missing_model_is_refused(self):
@@ -620,7 +625,8 @@ class MarkedPrimitives(unittest.TestCase):
         document = {"materials": [{}, {"name": "Rock floor | to rift"}],
                     "meshes": [{"primitives": [{}, {"material": 0}, {"material": 1}]}]}
         (city / f"modules/detail/{SEAMS}.glb").write_bytes(glb(json.dumps(document).encode()))
-        self.assert_counts(city, 4 + 1)
+        # Three island and two slope marks survive the replacement of the seams model.
+        self.assert_counts(city, 5 + 1)
 
     def test_the_sealed_cities_keep_their_count(self):
         installed = {release: wanted for release, wanted in SEALED_PRIMITIVES.items()
