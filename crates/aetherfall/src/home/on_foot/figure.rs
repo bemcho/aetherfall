@@ -888,6 +888,74 @@ pub(super) mod tests {
         assert_eq!(player.animation(clip).unwrap().weight(), 0.);
     }
 
+    #[test]
+    fn rails_final_holding_forward_blends_into_the_first_walking_step() {
+        use super::super::{
+            roll::MELT_S,
+            tests::climb,
+            walker::{ANY_VELOCITY, Steering},
+        };
+        let rules = WalkRules::in_metres();
+        let forward = Steering {
+            forward: 1.,
+            ..default()
+        };
+        for depth in [0.07, 3.] {
+            let on = climb::stone(&climb::obstacle(1., depth, 0.));
+            for rate in [20_u16, 60, 144] {
+                let dt = 1. / f32::from(rate);
+                let mut walker = climb::ready();
+                let mut gait = whole_gait();
+                let mut player = AnimationPlayer::default();
+                let jump = gait.clips.jump.unwrap();
+                let clips = [
+                    gait.clips.climb.unwrap(),
+                    jump.air,
+                    jump.land,
+                    gait.clips.walk,
+                    gait.clips.idle,
+                ];
+                climb::space(&mut walker, &on);
+                let mut last = [0.; 5];
+                let mut walking_s = 0.;
+                for _ in 0..3 * rate {
+                    let before = walker.feet;
+                    let walked = walker.walked_m;
+                    walker.follow_keys(forward, 0., &on, &rules);
+                    let way = walker.pace(forward, 0., ANY_VELOCITY, &rules, dt);
+                    walker.step(&on, way, &rules, dt);
+                    gait.advance(&walker, walker.walked_m > walked, &rules, dt);
+                    gait.show_on(&mut player);
+                    let total: f32 = player
+                        .playing_animations()
+                        .map(|(_, clip)| clip.weight())
+                        .sum();
+                    assert!((total - 1.).abs() < 1e-5);
+                    let weights = clips.map(|node| player.animation(node).unwrap().weight());
+                    if walker.posture == Posture::Standing {
+                        assert!(walker.feet.z < before.z, "control on the first step");
+                        if walking_s == 0. {
+                            assert!(last[0] + last[1] + last[2] > 0.99);
+                        }
+                        for (a, b) in last.into_iter().zip(weights) {
+                            assert!(
+                                (a - b).abs() <= dt / MELT_S + 1e-5,
+                                "{depth} m at {rate} Hz: {last:?} to {weights:?}"
+                            );
+                        }
+                        walking_s += dt;
+                        if walking_s > MELT_S + dt {
+                            assert_eq!(&weights[..3], &[0.; 3]);
+                            break;
+                        }
+                    }
+                    last = weights;
+                }
+                assert!(walking_s > MELT_S, "{walker:?}");
+            }
+        }
+    }
+
     /// Walk up until stone stops the body, release the key, then press Space.
     /// Exercise the actual gait, including phase wrap, during the alignment.
     pub(in super::super) fn climb_from_a_stop(

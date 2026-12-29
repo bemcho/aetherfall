@@ -40,7 +40,7 @@ pub(in super::super) fn obstacle(height: f32, depth: f32, drop: f32) -> Vec<Face
     .concat()
 }
 
-pub(super) fn stone(faces: &[Face]) -> Stone {
+pub(in super::super) fn stone(faces: &[Face]) -> Stone {
     Stone::Square(Square {
         mesh: SolidMesh::new(faces).unwrap(),
         bounds: Rect::from_center_size(Vec2::ZERO, Vec2::splat(12.)),
@@ -256,6 +256,49 @@ fn a_real_fall_after_the_rail_obeys_the_original_three_metre_limit() {
         assert!((walker.feet.y + 2.9).abs() < 0.01);
         assert!((1.85..2.05).contains(&seconds), "{rate}: {seconds}");
     }
+}
+
+#[test]
+fn rails_final_waiting_cannot_open_a_shut_gate() {
+    let stone = rail();
+    let closed = AsTheGateStands {
+        stone: &stone,
+        is_open: false,
+        root: Vec3::new(0., -57., 9.2 - 1.4),
+    };
+    let mut walker = ready();
+    space(&mut walker, &stone);
+    for _ in 0..33 {
+        advance(&mut walker, &stone, 1. / 60.);
+    }
+    let held = walker.feet;
+    for _ in 0..120 {
+        advance(&mut walker, &closed, 1. / 60.);
+        assert_eq!(walker.feet, held);
+    }
+    finish(&mut walker, &stone, 60);
+    assert!(walker.feet.z < -1.6);
+}
+
+#[test]
+fn rails_final_land_on_the_actual_floor_at_the_three_metre_limit() {
+    for drop in [2.9999, 3.] {
+        let on = stone(&obstacle(1., 0.07, drop));
+        for rate in [20, 60, 144] {
+            let mut walker = ready();
+            space(&mut walker, &on);
+            finish(&mut walker, &on, rate);
+            assert!(walker.feet.z < -1.6 && walker.feet.y >= -3., "{walker:?}");
+            assert!(
+                (walker.feet.y + drop).abs() < 0.0001,
+                "{rate} Hz: {walker:?}"
+            );
+        }
+    }
+
+    let mut walker = ready();
+    space(&mut walker, &stone(&obstacle(1., 0.07, 3.0001)));
+    assert!(matches!(walker.posture, Posture::InTheAir(_)));
 }
 
 #[test]

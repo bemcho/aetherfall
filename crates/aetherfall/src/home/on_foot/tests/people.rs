@@ -358,6 +358,41 @@ fn rails_repair_if_both_ends_fill_wait_for_either_to_clear() {
     }
 }
 
+#[test]
+fn rails_final_a_late_bystander_cannot_hold_the_climber_in_the_air_forever() {
+    let on = climb::rail();
+    let origin = Somebody::at(0., 0.22);
+    let exit = Somebody::at(0.10, -1.676_378);
+    let among = AmongPeople::of(posts_of(&[origin, exit.clone()]), 0.30, &on);
+    let rules = WalkRules::in_metres();
+    for rate in RATES {
+        let dt = 1. / f32::from(rate);
+        for elapsed in [0.21, 0.55] {
+            let mut walker = partway(&on, rate, elapsed);
+            let waiting = walker.feet;
+            for frame in 0..3 * rate {
+                let before = walker.feet;
+                climb::advance(&mut walker, &among, dt);
+                if frame < rate / 2 {
+                    assert_eq!(walker.feet, waiting);
+                }
+                assert!(walker.feet.xz().distance(before.xz()) <= 4. * dt);
+                if walker.posture == Posture::Standing {
+                    break;
+                }
+            }
+            assert_eq!(walker.posture, Posture::Standing, "{elapsed}s at {rate} Hz");
+            assert!(walker.feet.z < -1.6 && walker.feet.y.abs() < 0.0001);
+            let away = keys_for(Vec2::NEG_X);
+            let before = exit.away_from(walker.feet);
+            walker.follow_keys(away, 0., &among, &rules);
+            let way = walker.pace(away, 0., ANY_VELOCITY, &rules, dt);
+            walker.step(&among, way, &rules, dt);
+            assert!(exit.away_from(walker.feet) > before);
+        }
+    }
+}
+
 /// As for the ordinary jump, a person arriving directly underneath cannot
 /// suspend a fall. The player can leave that contact on the very next step.
 #[test]

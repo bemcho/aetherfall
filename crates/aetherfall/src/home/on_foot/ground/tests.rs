@@ -1458,6 +1458,92 @@ fn rails_repair_installed_contact_starts_at_both_south_curbs() {
     }
 }
 
+/// Use the same two held cells for the launch and the landing. A change to
+/// the requested house list must prevent a new launch while the actual stone
+/// continues carrying someone already on the way.
+fn finish_on_held_stone(test: &str, change: fn(&mut Ground, Vec3)) {
+    use super::super::{
+        tests::climb::obstacle,
+        walker::{ANY_VELOCITY, yaw_of},
+    };
+    let start = at(CELL - 0.79 * 3., 16.);
+    let faces: Vec<_> = obstacle(1., 0.07, 0.)
+        .into_iter()
+        .map(|face| face.map(|p| start + Vec3::new(-p.z, p.y, p.x) * 3.))
+        .collect();
+    let scratch = baked(test, &faces);
+    greenhouse::add_greenhouse(&scratch);
+    fs::write(scratch.0.join(water::FILE_NAME), water::water_file(&[])).unwrap();
+    let rules = WalkRules::trial();
+    let launch = |on: &Stone| {
+        let mut walker = Walker {
+            feet: start,
+            has_climb: true,
+            facing: yaw_of(Vec2::X),
+            ..default()
+        };
+        walker.follow_keys(
+            Steering {
+                jumps: true,
+                ..default()
+            },
+            0.,
+            on,
+            &rules,
+        );
+        walker
+    };
+    for rate in [20_u16, 60, 144] {
+        let dt = 1. / f32::from(rate);
+        let step = |walker: &mut Walker, on: &Stone| {
+            walker.follow_keys(default(), 0., on, &rules);
+            let way = walker.pace(default(), 0., ANY_VELOCITY, &rules, dt);
+            walker.step(on, way, &rules, dt);
+        };
+        for elapsed in [0.20_f32, 0.96] {
+            let mut ground = open(&scratch.0).unwrap();
+            settle(&mut ground, start);
+            let mut on = Stone::City(ground);
+            let mut walker = launch(&on);
+            for _ in 0..(elapsed / dt).ceil() as usize {
+                step(&mut walker, &on);
+            }
+            assert!(matches!(walker.posture, Posture::Climbing(_)), "{walker:?}");
+            let Stone::City(ground) = &mut on else {
+                unreachable!()
+            };
+            change(ground, walker.feet);
+            assert!(ground.held.contains_key(&EAST_TILE));
+            assert!(matches!(launch(&on).posture, Posture::InTheAir(_)));
+            for _ in 0..2 * rate {
+                step(&mut walker, &on);
+            }
+            assert_eq!(walker.posture, Posture::Standing, "{elapsed}s at {rate} Hz");
+            assert!(
+                walker.feet.x > CELL + BORDER && walker.feet.y.abs() < MM,
+                "{walker:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn rails_final_a_greenhouse_finishing_beside_the_climb_cannot_freeze_it() {
+    finish_on_held_stone("rail-house", |ground, feet| {
+        ground.show_houses_on(vec![at(CELL, 16.)]);
+        settle(ground, feet);
+        assert_eq!(ground.state_at(feet), GroundState::Held);
+        assert!(!ground.is_held_at(&[feet]));
+    });
+}
+
+#[test]
+fn rails_final_a_failed_reread_keeps_the_held_crossing() {
+    finish_on_held_stone("rail-failed-reread", |ground, _| {
+        ground.failed.insert(EAST_TILE);
+    });
+}
+
 #[test]
 fn rails_repair_lost_ground_cannot_authorise_a_return_or_recall_a_fall() {
     use super::super::{
