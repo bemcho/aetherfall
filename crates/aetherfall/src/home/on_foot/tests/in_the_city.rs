@@ -219,11 +219,44 @@ fn check_a_long_roll_at(name: &str, faces: fn(f32) -> Vec<Face>, apart: f32) {
 }
 
 #[test]
-fn a_long_roll_stops_at_a_wall_a_rim_and_the_water_where_a_run_does() {
+fn a_long_roll_stops_at_a_wall_and_the_water_where_a_run_does() {
     check_a_long_roll_at("wall", ending_at_a_wall, 0.1);
-    // No wall holds the body there: it stops up to one piece of its way before the rim.
-    check_a_long_roll_at("rim", ending_at_a_rim, 0.5);
     check_a_long_roll_at("water", ending_at_the_water, 0.1);
+}
+
+#[test]
+fn a_roll_stops_at_a_rim_but_a_runner_lands_in_the_lower_yard() {
+    let roll = stop_north("roll-rim", ending_at_a_rim, &[KeyCode::Digit2]);
+    assert!(
+        (NORTH_EDGE - 0.1..NORTH_EDGE + 0.5).contains(&roll.z),
+        "{roll}"
+    );
+
+    let mut town = town("run-rim", ending_at_a_rim);
+    let at = town.at;
+    let app = &mut town.app;
+    start(app);
+    until(app, |app| is_held(app, at - Vec3::Z * 6.));
+    key(app, KeyCode::KeyW, Pressed);
+    key(app, KeyCode::ShiftLeft, Pressed);
+    // Stop at first contact, before a long run would leave this test's lower yard too.
+    for _ in 0..200 {
+        app.update();
+        if feet(app).y < at.y - 11.99
+            && app.world().resource::<OnFoot>().walker.posture == Posture::Standing
+        {
+            break;
+        }
+    }
+    let run = feet(app);
+    assert!(
+        run.z < NORTH_EDGE && (run.y - at.y + 12.).abs() < 0.01,
+        "{run}"
+    );
+    assert_eq!(
+        app.world().resource::<OnFoot>().walker.posture,
+        Posture::Standing
+    );
 }
 
 #[test]

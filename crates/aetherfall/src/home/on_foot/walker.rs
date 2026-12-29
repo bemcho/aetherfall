@@ -1798,6 +1798,39 @@ mod tests {
     }
 
     #[test]
+    fn falls_after_a_jump_also_need_the_full_width_of_a_hole() {
+        let body = WalkRules::in_metres().body();
+        for rate in [20, 60, 144] {
+            for half in [0.29, 0.32] {
+                let solid = opening(half);
+                let mut walker = Walker {
+                    velocity_m_s: Vec2::NEG_Y * 2.4,
+                    ..default()
+                };
+                let frame = 1. / f32::from(rate);
+                go(
+                    &mut walker,
+                    &solid,
+                    &[KeyCode::KeyW, KeyCode::Space],
+                    rate,
+                    frame,
+                );
+                assert!(matches!(walker.posture, Posture::InTheAir(_)));
+                for _ in 0..rate * 2 {
+                    go(&mut walker, &solid, &[KeyCode::KeyW], rate, frame);
+                    if half < body.radius_m {
+                        assert!(walker.feet.y > -body.radius_m, "{rate} Hz: {walker:?}");
+                    }
+                }
+                assert!(walker.feet.z < -2., "{half} at {rate} Hz: {walker:?}");
+                if half > body.radius_m {
+                    assert!((walker.feet.y + 4.).abs() < 0.01, "{rate} Hz: {walker:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn shift_alone_asks_for_no_way() {
         let mut walker = Walker::default();
         let way = paced(&mut walker, &[KeyCode::ShiftLeft], 20, 1.);
