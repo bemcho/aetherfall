@@ -131,12 +131,14 @@ struct FilePin<'a> {
 /// R18 is R17 with soft seams where paving meets rock: the island is cut along them, and their
 /// stones stand in a part of their own (`island-seams`), so 206 parts. The maps, the table, the
 /// floor, the water and the quays are R17's.
+/// R19 moves one bench to the river and two to the rock beside the west pond's oak. The stone
+/// around them and the walking ground change. The floor, table, maps and water still match R18.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r18/city",
+    folder_in_data: "release-2c4e6706-r19/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "e4798785513c79ecaab0973da43e277476b32ac92e36ce0dcd8cbdb432f55b07",
-        register_pin: "e4b73514a2ec725744404a4aa3d68a8d28d82555cdf24b8760db604977cf916b",
+        placement_pin: "0778d6dd290ae7324a820a7185ab9b9119e7ffd39bb402dd78e07f83d6b6151d",
+        register_pin: "c8391349f24f9f24fd63895288662d56a102c4ed2b77e7c6938d60b1f49bd671",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
