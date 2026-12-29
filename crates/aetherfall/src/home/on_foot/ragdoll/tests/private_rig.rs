@@ -394,6 +394,112 @@ fn tidewarden_can_get_up_across_a_kerb_and_stair_treads() {
     assert!(failures.is_empty(), "no safe crouch on {failures:?}");
 }
 
+/// Use the actual tiled stair, including its joints, trim and alternate
+/// stone layers. A flat fixture cannot vouch for a prone body on the flight.
+#[test]
+#[ignore = "opens R19 cells, m04 moves and the private Roadside figure"]
+fn the_real_great_stair_gives_the_walker_control_after_release() {
+    use super::super::motion::Motion;
+    use crate::home::on_foot::ground::{CityPins, Ground};
+    use bevy::tasks::{AsyncComputeTaskPool, TaskPool, block_on};
+    use std::{path::PathBuf, time::Instant};
+    AsyncComputeTaskPool::get_or_init(TaskPool::default);
+    let cells = PathBuf::from(std::env::var_os("AETHERFALL_WALK_CELLS").unwrap());
+    let dir = PathBuf::from(std::env::var_os("AETHERFALL_RAGDOLL_DIR").unwrap());
+    let mut model = Model::open(cells.parent().unwrap().join("figures/m04-moves.glb"));
+    let (compact, indices) = model.rig(false);
+    let (full, _) = Model::open(dir.join("Tidewarden-Bevy.glb")).rig(true);
+    let motion = Motion::new(compact.clone(), &full);
+    let jump = model.sample("JumpAir", 0.30, &compact.bind, &indices);
+    let crouch = model.sample("CrouchIdle", 0., &compact.bind, &indices);
+    let root = 1600.;
+    let mut traps = Vec::new();
+    for (name, z, y) in [("upper", 18.1, 41.4), ("lower", 241.25, 9.1)] {
+        let at = Vec3::new(1.1, root + y, z);
+        let mut ground =
+            block_on(Ground::open(cells.clone(), CityPins::installed(), root)).unwrap();
+        let start = Instant::now();
+        let cover = [
+            at,
+            at + Vec3::X * 9.,
+            at - Vec3::X * 9.,
+            at + Vec3::Z * 10.,
+            at - Vec3::Z * 10.,
+        ];
+        while !ground.is_held_at(&cover) {
+            assert!(
+                start.elapsed().as_secs() < 30,
+                "waiting for great stair {name}"
+            );
+            ground.hold_around(at, Vec2::Y);
+            std::thread::yield_now();
+        }
+        let stone = Stone::City(ground);
+        let street = Street {
+            rules: WalkRules::trial(),
+            ..street(&stone)
+        };
+        let (floor, normal) = stone
+            .floor(at, 0.55, 0.55)
+            .expect("stair at a measured height");
+        assert!(normal.y > 0.70);
+        let stand = at.with_y(floor);
+        let unit = street.rules.scale.metres(1.);
+        let from = stand + Vec3::Y * (0.6 * unit);
+        for skin in [&compact, &full] {
+            let pose = |clip: &[Transform]| {
+                if skin.roadside {
+                    motion.transfer(skin, clip)
+                } else {
+                    clip.to_vec()
+                }
+            };
+            let goal = pose(&crouch);
+            let launch = Launch {
+                velocity: Vec3::new(0., -5., 0.6),
+                shove: Vec3::ZERO,
+                safe: stand,
+            };
+            let mut fall = Fall::new(
+                skin,
+                &street,
+                launch,
+                Transform::from_translation(from),
+                &pose(&jump),
+                None,
+                0.,
+            )
+            .unwrap();
+            let mut w = Walker {
+                feet: from,
+                ..default()
+            };
+            let mut out = Outcome::Down;
+            let mut when = 0.;
+            for frame in 1..=360 {
+                w.balance.read(false, frame <= 120);
+                out = fall.advance(skin, &street, &mut w, &goal, Vec3::ZERO, 1. / 60.);
+                if out != Outcome::Down {
+                    assert!(frame > 120, "rose while held");
+                    when = (frame - 120) as f32 / 60.;
+                    break;
+                }
+            }
+            println!(
+                "Great stair {name} full={} {out:?} {when:.3}s after release, feet {:?}, {:?}, first obstruction {:?}",
+                skin.roadside,
+                w.feet,
+                fall.trace,
+                fall.terrain.first_obstruction.get()
+            );
+            if out != Outcome::Up || street.supported(w.feet, Posture::Crouched).is_none() {
+                traps.push((name, skin.roadside));
+            }
+        }
+    }
+    assert!(traps.is_empty(), "{traps:?}");
+}
+
 #[test]
 #[ignore = "opens the installed walk/cells and walk/figures/m04-moves.glb"]
 fn installed_m04_lands_on_the_actual_compass_paving() {
