@@ -279,11 +279,11 @@ recordists and licences. Select a row for its source and edits.
 The [audio sources](assets/audio/SOURCES.md#nature-in-rock-city) include links
 for all 20 recordings.
 
-**Settings → Game → Sun shadows** offers Recorded, Live and Off. Live, the
-default, lets buildings, trees and lamps cast shadows in the sun in live Home,
-drawn anew as the game runs, with a softer shade. Recorded shows finer
-shadows of plants and houses in parts of the city, recorded beforehand;
-everywhere else they are drawn live. Off gives even light without shadows. The row has no effect
+**Settings → Game → Sun shadows** offers Recorded, Live and Off. The 4 GB
+preset starts with shadows off. Other presets start with Live, which draws
+shadows of buildings, trees and lamps as the game runs. Recorded uses finer
+shadows of plants and houses in parts of the city. Everywhere else it draws
+shadows live. Off gives even light without shadows. The row has no effect
 while Golden light in Home (on the same tab) is on, since that light has its own
 shadows, and it does not change Rock City or battle. The file stores it as
 `game.gfx_sun_shadows` = `recorded`, `on` (Live) or `off`, and the log says
@@ -293,8 +293,8 @@ Recorded needs a recording of this city, made by `tools/sun_record`. Name its
 folder in `AETHERFALL_SUN_RECORD_DIR`; without the variable nothing is read and
 Recorded is as Live. At the start the game reads only its index,
 `sun-record.json`. It reads the pictures, about 3 GB of graphics memory, while
-Recorded is chosen in live Home with Golden light off and Gardens planted at
-Ultra, on a card that takes 16-bit pictures that large, uses clustered decals
+Recorded is chosen in live Home with Golden light off and the full planting
+(Gardens Ultra or 16 GB Auto), on a card that takes 16-bit pictures that large, uses clustered decals
 (Macs do not) and has 1 GiB free beside them: about 4 GB in all. The log says
 `Home: recorded shadows ready: N squares in S s`, or
 `Home: recorded shadows unused: <why>` each time the reason changes. While
@@ -312,14 +312,21 @@ they dim the moon. On is the default. It needs Clouds on Ultra. Reduce Motion
 keeps the shade in its place. The file stores it as `game.gfx_city_clouds`.
 
 **Settings → Game → Gardens** draws trees, bushes and flowers in live Home and
-Rock City. Choose Off, Low, High or Ultra. The file stores it as `game.gardens`.
-Ultra also draws the finest leaves and
-flowers close up where the garden files beside the city hold those meshes, and
-needs more graphics memory. Without them it draws as High. With no garden files
-at all, the city shows its usual trees.
+Rock City. **Auto** follows the active GPU preset. The same trees, large plants,
+rare species and garden beds stay in place as you move to lower presets.
+Each larger preset keeps the plants from the smaller ones and adds more.
+The percentages below count outdoor plants in the installed R13 layout.
+How many you see depends on the camera.
 
-**Settings → Game → Real waterfall** is on by default: the canal falls over the
-city's edge as real water, a clear sheet that tears into foam and mist. Off
+**Low**, **High** and **Ultra** keep the full planting at any GPU preset.
+Low uses simpler models. High adds detail and wind. Ultra also loads every
+available close-up model, including the ground meshes. On smaller cards
+that can exhaust graphics memory. **Off** leaves the city's usual trees.
+Choose Auto again to restore the reduced planting. The file stores this
+choice as `game.gardens`. A missing entry also means Auto.
+
+**Settings → Game → Real waterfall** starts on from 8 GB. The canal falls over
+the city's edge as a clear sheet that tears into foam and mist. Off
 shows the simpler painted fall and uses less graphics power and memory. The row
 is there only when the installed city holds the waterfall's maps
 (`water/fall/`). Without them the city keeps its painted fall and the log says
@@ -340,16 +347,24 @@ In Settings → Graphics, **GPU preset** shows the active tier in parentheses.
 Auto checks the driver's available graphics memory on each launch. Pick a
 smaller tier to leave more room for other programs. Choose Apply and restart
 to load the new textures. A higher saved tier never overrides a smaller
-available budget. Your individual Gardens, Clouds and shadow settings still
-take priority. The installed files stay at full resolution.
+available budget. Your choices for Gardens, Clouds, shadows and the
+waterfall still take priority. The installed files stay at full resolution.
 
-| GPU preset | Available memory on Auto | City texture limit | Garden texture limit | Gardens | Clouds | Auto shadows |
-|---|---|---|---|---|---|---|
-| 4 GB | Below 5 GiB, shared memory or unknown budget | 512 | 512 | Low | Off | 1024 |
-| 6 GB | 5 to under 7 GiB | 1024 | 1024 | High | High | 2048 |
-| 8 GB | 7 to under 10 GiB | 2048 | 2048 | High | Ultra | 2048 |
-| 12 GB | 10 to under 14 GiB | 4096 | 2048 | Ultra | Ultra | 4096 |
-| 16 GB | 14 GiB or more | Original | Original | Ultra | Ultra | 4096 |
+| GPU preset | Available memory on Auto | City / garden texture limit | Auto plants | Finest plant models | Clouds | Live sun | Real waterfall |
+|---|---|---|---|---|---|---|---|
+| 4 GB | Below 5 GiB, shared or unknown | 512 / 512 | 15% · 19,543 | Detail on 55 species | Off | Off | Off |
+| 6 GB | 5 to under 7 GiB | 1024 / 1024 | 20% · 26,058 | Detail plus 29 packed close-ups | Low | 1024 | Off |
+| 8 GB | 7 to under 10 GiB | 2048 / 2048 | 50% · 65,146 | All packed plant close-ups | High | 2048 | On |
+| 12 GB | 10 to under 14 GiB | 4096 / 2048 | 80% · 104,234 | All original plant close-ups | Ultra | 4096 | On |
+| 16 GB | 14 GiB or more | Original | 100% · 130,293 | Full release including close-up beds | Ultra | 4096 | On |
+
+All five presets keep the 92 ground sheets. At 4–12 GB, Auto uses the fitted
+earth surface at every distance. The distant R13 earth model includes
+extra plant shapes that would reappear when zooming out.
+Packed models keep the original
+vertex positions and texture coordinates. They use less space for directions,
+colors and indices. Live sun sizes are in texels with Graphics set to Auto.
+Turning on live shadows at 4 GB uses a 1024-texel map.
 
 Texture limits apply to the longest edge in pixels. The game selects an
 existing mip level before upload. It never stretches a smaller image.

@@ -488,8 +488,13 @@ SMAA_CHOSEN = "City look antialiasing: Smaa"
 TAA_CHOSEN = "City look antialiasing: Taa"
 REQUIRED_LINES = {}
 FORBIDDEN_LINES = {}
-# Where the city is in every view, in a picture BOX_WIDTH wide.
+# The fine-detail camera check uses the same region for all views.
 CITY_BOX = (320, 280, 960, 520)
+# At 1198 m the island narrows above the bottom of CITY_BOX. Compare the
+# central plaza and roofs for lighting, excluding the moving sky below them.
+# R13 job 7d960ddf: High clouds alone changed these pixels by 2.66 and
+# switching the light changed them by 12.62. The camera check stays separate.
+FAR_LIGHT_BOX = (400, 160, 880, 360)
 # The least mean difference the golden light makes in the city, as walk_home_look.sh holds it. Kept
 # stills at noon differ by 26 to 88 of 255 with it on and off, and by 1 to 7 with High clouds alone.
 GOLDEN_SHOWS_MEAN_MIN = 3.0
@@ -611,12 +616,12 @@ def check_required_lines(run, lines):
     failures.extend(f"{run}: a '{line}' line in its log" for line in FORBIDDEN_LINES.get(run, ()) if line in text)
 
 
-def city(image):
-    return image.reduce(image.width // BOX_WIDTH).crop(CITY_BOX)
+def city(image, box=CITY_BOX):
+    return image.reduce(image.width // BOX_WIDTH).crop(box)
 
 
-def city_difference(first, second):
-    return mean_difference(city(first), city(second))
+def city_difference(first, second, box):
+    return mean_difference(city(first, box), city(second, box))
 
 
 def fine_detail(image):
@@ -664,9 +669,11 @@ def check_golden_light(pictures, off, off_golden, high, high_golden):
     """The log says what was asked for; the stills show that the light was drawn. Off's golden still
     differs from Off's, and High's golden still is nearer to that than to High's."""
     for view, lit_off in pictures[off_golden].items():
-        lit = city_difference(pictures[off][view], lit_off)
+        box = FAR_LIGHT_BOX if view == "far" else CITY_BOX
+        lit = city_difference(pictures[off][view], lit_off, box)
         plain_high, lit_high = pictures[high][view], pictures[high_golden][view]
-        to_off, to_high = city_difference(lit_off, lit_high), city_difference(plain_high, lit_high)
+        to_off = city_difference(lit_off, lit_high, box)
+        to_high = city_difference(plain_high, lit_high, box)
         print(f"home-weather: {view}: the golden light changes Off's city by {lit:.2f}; High's golden city"
               f" differs from Off's golden one by {to_off:.2f}, from High's by {to_high:.2f}")
         if lit < GOLDEN_SHOWS_MEAN_MIN:

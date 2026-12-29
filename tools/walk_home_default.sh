@@ -54,8 +54,9 @@ require_the_default_clouds() {
     startup=$(grep -m 1 'Startup graphics:' "$log") || fail "missing GPU preset in $log"
     case "$startup" in
         *'profile=Minimum '*) expected='limited graphics memory, so Clouds starts Off' ;;
-        *'profile=Compact '*) expected='first frame drawn quality=High |Clouds High[^:]* cannot draw: ' ;;
-        *'profile=Balanced '*|*'profile=High '*|*'profile=Full '*)
+        *'profile=Compact '*) expected='first frame drawn quality=Low |Clouds Low[^:]* cannot draw: ' ;;
+        *'profile=Balanced '*) expected='first frame drawn quality=High |Clouds High[^:]* cannot draw: ' ;;
+        *'profile=High '*|*'profile=Full '*)
             expected='first frame drawn quality=Ultra |Clouds Ultra[^:]* cannot draw: ' ;;
         *) fail "unknown GPU preset in $startup" ;;
     esac
