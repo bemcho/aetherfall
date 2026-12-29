@@ -376,6 +376,10 @@ impl<S: Footing> Footing for AmongPeople<'_, S> {
     fn is_clear(&self, feet: Vec3, body: BodySize) -> bool {
         self.solid.is_clear(feet, body)
     }
+
+    fn is_in_deep_water(&self, feet: Vec3, limits: StepLimits) -> bool {
+        self.solid.is_in_deep_water(feet, limits)
+    }
 }
 
 /// Where a step over open, level ground leads among `people`, in the city's units.
@@ -410,6 +414,10 @@ pub(in crate::home) fn step_in_the_open<'p>(
 
         fn is_clear(&self, _: Vec3, _: BodySize) -> bool {
             true
+        }
+
+        fn is_in_deep_water(&self, _: Vec3, _: StepLimits) -> bool {
+            false
         }
     }
 
