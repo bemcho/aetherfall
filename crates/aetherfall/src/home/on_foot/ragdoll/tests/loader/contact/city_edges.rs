@@ -140,8 +140,16 @@ fn jump_from_the_paving_between_the_trees_without_the_left_stone() {
         for (x, z, angle) in [(-110.98, -130.93, -79.6_f32), (-109.40, -131.48, -90.)] {
             let at = Vec3::new(x, ground_y, z);
             let stone = app.world().resource::<Stone>();
-            let floor = stone.step(at, Vec2::ZERO, rules.body(), rules.limits());
-            assert!(!floor.blocked && (floor.feet.y - ground_y).abs() < 0.02);
+            // The camera log rounds to centimetres in city units. Walk
+            // the last short stride so the body reaches actual contact
+            // instead of spawning exactly on a rounded collision plane.
+            let floor = stone.step(
+                at - Vec3::X * 0.45,
+                Vec2::X * 0.45,
+                rules.body(),
+                rules.limits(),
+            );
+            assert!(floor.feet.distance(at) < 0.02, "{at:?} -> {:?}", floor.feet);
             {
                 let mut walk = app.world_mut().resource_mut::<OnFoot>();
                 let reach = walk.walker.balance.reach;

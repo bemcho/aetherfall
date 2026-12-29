@@ -354,6 +354,15 @@ impl Walker {
                     self.facing = yaw_of(climb.forward.xz());
                     return;
                 }
+                #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+                if self.balance.ready
+                    && let Some((jump, velocity)) =
+                        Climb::reaching_jump(self, forward, direction, solid, rules)
+                {
+                    self.velocity_m_s = velocity;
+                    self.posture = Posture::InTheAir(jump);
+                    return;
+                }
             }
             let mut jump = Jump::new(
                 self.feet,

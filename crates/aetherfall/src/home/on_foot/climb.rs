@@ -26,6 +26,8 @@ pub(super) struct ClimbRules {
     #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
     grip_distance_m: f32,
     #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    reach_jump_m: f32,
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
     pull_m_s: f32,
     #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
     kick_away_m_s: f32,

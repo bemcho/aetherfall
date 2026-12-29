@@ -43,6 +43,27 @@ pub(super) struct Grip {
     wait_for_w: bool,
 }
 
+const PROBE_HEIGHT_M: f32 = 0.76;
+
+fn face_at(stone: &Stone, from: Vec3, along: Vec3, range: f32, radius: f32) -> Option<Vec3> {
+    let fraction = stone.ball_way(from, from + along * range, radius);
+    (fraction > 0. && fraction < 1.).then_some(from + along * (fraction * range + radius))
+}
+
+impl ArmReach {
+    fn hanging_height(self, gap: f32) -> Option<f32> {
+        let elbow = self.length_m - 0.017;
+        let across = gap - WRIST_BEHIND_M;
+        if across >= elbow {
+            return None;
+        }
+        Some(
+            self.shoulder_m + RAISE_SHOULDERS_M + (elbow * elbow - across * across).sqrt()
+                - self.glove_m,
+        )
+    }
+}
+
 impl Climb {
     pub(in super::super) fn hanging(&self) -> bool {
         self.grip.is_some_and(|g| !g.pulling)
@@ -66,7 +87,7 @@ impl Climb {
             if w.velocity_m_s.dot(ahead) < -0.5 {
                 continue;
             }
-            if let Some(grab) = Self::at_wall(w, jump, stone, ahead.extend(0.).xzy(), rules)
+            if let Some(grab) = Self::at_wall(w, jump.from, stone, ahead.extend(0.).xzy(), rules)
                 && grab.can_pull(solid, rules)
             {
                 return Some(grab);
@@ -75,9 +96,71 @@ impl Climb {
         None
     }
 
+    /// A deliberate jump towards a lip can put a little of the takeoff
+    /// into forward motion and a stronger push from the toes. Test the
+    /// same hands, clearance and exit as a catch, from a possible apex.
+    /// No grip is stored. The moving body must reach it again under gravity.
+    pub(in super::super) fn reaching_jump(
+        w: &Walker,
+        aim: Vec2,
+        input: Vec2,
+        solid: &impl Footing,
+        rules: &WalkRules,
+    ) -> Option<(Jump, Vec2)> {
+        let stone = solid.climbing_stone()?;
+        let scale = rules.scale;
+        let m = |v| scale.metres(v);
+        let gravity = rules.jump.gravity_m_s2();
+        let max_rise = rules.climb.reach_jump_m;
+        let seconds = (2. * max_rise / gravity).sqrt();
+        let reach = w.balance.reach;
+        let goal_gap = scale.real(rules.body().radius_m) + 0.025;
+        let forward = aim.extend(0.).xzy();
+        let high = w.feet + Vec3::Y * m(max_rise);
+        let from = high + Vec3::Y * m(PROBE_HEIGHT_M);
+        let distance = goal_gap + rules.walk_m_s * seconds;
+        let face = face_at(stone, from, forward, m(distance), m(0.012))?;
+        let advance = (scale.real(from.distance(face)) - goal_gap).max(0.);
+        let apex = high + forward * m(advance);
+        let projected = Walker { feet: apex, ..*w };
+        let hold = Self::at_wall(&projected, w.feet, stone, forward, rules)?;
+        let gap = scale.real((hold.grip?.edge - w.feet).dot(hold.forward));
+        let height = scale.real(hold.exit.y - w.feet.y);
+        // Keep ordinary takeoffs, including a stationary sideways grab.
+        if gap <= rules.climb.grip_distance_m
+            && reach
+                .hanging_height(gap.max(goal_gap))
+                .is_some_and(|h| height <= h + rules.jump.height_m)
+        {
+            return None;
+        }
+        let body = rules.body();
+        if hold.forward.dot(forward) < 0.85
+            || !solid.free_for_climb(w.feet, apex, body, ClimbCheck::Launch)
+            || !unobstructed(stone, w.feet, apex, body, rules)
+            || !hold.can_pull(solid, rules)
+        {
+            return None;
+        }
+        // Clear the rim with the palm. Aiming never adds a second impulse
+        // in flight or takes away an existing running start.
+        let rise =
+            (scale.real(hold.start.y - w.feet.y) + 0.05).clamp(rules.jump.height_m, max_rise);
+        let up = (2. * gravity * rise).sqrt();
+        let speed = (advance * gravity / up).min(rules.walk_m_s);
+        let velocity = if input == Vec2::ZERO && w.velocity_m_s.length() < speed {
+            aim * speed
+        } else {
+            w.velocity_m_s
+        };
+        let mut jump = Jump::new(w.feet, velocity, input, rules);
+        jump.rises_m_s = up;
+        Some((jump, velocity))
+    }
+
     fn at_wall(
         w: &Walker,
-        jump: Jump,
+        takeoff: Vec3,
         stone: &Stone,
         direction: Vec3,
         rules: &WalkRules,
@@ -87,12 +170,8 @@ impl Climb {
         let reach = w.balance.reach;
         let side = Vec3::Y.cross(direction);
         let range = m(rules.climb.grip_distance_m);
-        let cast = |start: Vec3, along: Vec3| {
-            let r = m(0.012);
-            let f = stone.ball_way(start, start + along * range, r);
-            (f > 0. && f < 1.).then_some(start + along * (f * range + r))
-        };
-        let base = w.feet + Vec3::Y * m(0.76);
+        let cast = |start, along| face_at(stone, start, along, range, m(0.012));
+        let base = w.feet + Vec3::Y * m(PROBE_HEIGHT_M);
         cast(base, direction)?;
         // Two separate probes give the face normal even if the player
         // approaches obliquely. A post narrower than the wrists cannot hold.
@@ -109,19 +188,12 @@ impl Climb {
         {
             return None;
         }
-        let elbow = reach.length_m - 0.017;
-        let across = gap - WRIST_BEHIND_M;
-        if across >= elbow {
-            return None;
-        }
-        let hanging_m =
-            reach.shoulder_m + RAISE_SHOULDERS_M + (elbow * elbow - across * across).sqrt()
-                - reach.glove_m;
+        let hanging_m = reach.hanging_height(gap)?;
         let near = front + forward * m(0.05);
         let high = w.feet.y + m(hanging_m);
         let (y, normal) = stone.floor(near.with_y(high), 0., m(hanging_m - 0.82))?;
         let edge = front.with_y(y);
-        if normal.y < 0.92 || y - jump.from.y <= rules.body().height_m * rules.climb.height_share {
+        if normal.y < 0.92 || y - takeoff.y <= rules.body().height_m * rules.climb.height_share {
             return None;
         }
         let lateral = Vec3::Y.cross(forward);
@@ -149,7 +221,7 @@ impl Climb {
                 return None;
             }
         }
-        let stand_y = (y - m(hanging_m)).max(jump.from.y + m(0.045));
+        let stand_y = (y - m(hanging_m)).max(takeoff.y + m(0.045));
         let at = (edge - forward * m(gap)).with_y(stand_y);
         let exit = edge + forward * m(TRAVEL_M - FRONT_M);
         if !unobstructed(stone, w.feet, at, rules.body(), rules) {
@@ -164,7 +236,7 @@ impl Climb {
                 pulling: false,
                 wait_for_w: w.balance.forward_held,
             }),
-            from: jump.from,
+            from: takeoff,
             takeoff: at,
             start: at,
             exit,
