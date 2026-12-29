@@ -33,8 +33,9 @@ give_up() {
 }
 
 finish() {
-    status=$?
-    # A closed window sends its signal twice, and the second one would stop this.
+    # A closed terminal can signal twice. Save the first status and defer
+    # another interrupt in the same command, before the traps can be disabled.
+    status=$? changing_lock=yes
     trap '' HUP INT QUIT TERM
     # Only a new $! belongs to this question. The reader can inherit
     # ignored TERM and ignores keyboard interrupts in the background.

@@ -1,18 +1,5 @@
 # Open issues
 
-## Two interruptions just as the installer exits can leave its lock behind
-
-The final review of `c351a304` on 29/12/2026 found a narrow window at the start
-of `finish` in `install.sh`. A second signal after the exit code is saved but
-before the traps are disabled can cut cleanup short. A failed removal may also
-lose the message explaining how to clear the lock. The single-interrupt tests
-and the handoff to another installer pass.
-
-Exercise both signals in an isolated terminal. Protect entry into cleanup while
-preserving the first exit status, then check that a genuine removal failure
-with a nonempty lock prints the instruction exactly once. Preserve the test
-where a second installer has taken the lock.
-
 ## B035 marker checker accepts unreadable badges
 
 During branch recovery on 2026-12-16, the review of `1fa87fa` showed that
