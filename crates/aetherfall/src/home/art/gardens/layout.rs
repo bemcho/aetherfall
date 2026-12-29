@@ -276,6 +276,8 @@ struct FloweringFile {
 /// A checked release: its species, its plants, and what it changes in the city.
 #[derive(Clone, Debug)]
 pub(super) struct GardenRelease {
+    /// Identifies the verified models, textures and placements as a set.
+    pub(super) manifest: [u8; 32],
     pub(super) profile: StartupGraphics,
     pub(super) species: BTreeMap<String, PerTier<SpeciesBounds>>,
     pub(super) plants: Vec<Plant>,
@@ -627,7 +629,8 @@ pub(super) fn read_release(folder: &Path) -> Result<GardenRelease, GardenError> 
     if !folder.is_dir() {
         return Err(GardenError::MissingFolder(folder.to_owned()));
     }
-    let sums = read_sums(folder)?;
+    let manifest = read_text(folder, SUMS)?;
+    let sums = parse_sums(&manifest)?;
     for required in [LAYOUT, SUBTRACTIONS, FLOWERING] {
         listed(&sums, required)?;
     }
@@ -644,6 +647,7 @@ pub(super) fn read_release(folder: &Path) -> Result<GardenRelease, GardenError> 
     let traced_to_sun = sun_of_usable_lengths(layout.shadows.as_ref(), &layout.plants);
     let (middle, faulty_middle) = check_middle_files(folder, layout.middle, &sums);
     Ok(GardenRelease {
+        manifest: Sha256::digest(manifest.as_bytes()).into(),
         profile: StartupGraphics::Full,
         species: layout.species,
         plants: layout.plants,
@@ -848,8 +852,7 @@ fn stray_close_files(
 }
 
 /// `SHA256SUMS`: one `<sha256>  <path>` line per file, `*` and a leading `./` accepted.
-fn read_sums(folder: &Path) -> Result<BTreeMap<String, String>, GardenError> {
-    let text = read_text(folder, SUMS)?;
+fn parse_sums(text: &str) -> Result<BTreeMap<String, String>, GardenError> {
     let mut sums = BTreeMap::new();
     for (number, line) in text
         .lines()

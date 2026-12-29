@@ -457,16 +457,7 @@ impl MeshRequests<'_> {
                     primitive: 0,
                 }
                 .from_asset(species_asset(tier, name));
-                let mesh = match compression {
-                    Some(args) => self
-                        .server
-                        .load_builder()
-                        .with_settings(move |settings: &mut GltfLoaderSettings| {
-                            settings.mesh_compression = Some(args.clone());
-                        })
-                        .load(path),
-                    None => self.server.load(path),
-                };
+                let mesh = load_species_label(self.server, path, compression);
                 SpeciesMeshes {
                     mesh,
                     surface: None,
@@ -513,6 +504,24 @@ pub(super) fn close_compression(
     )
 }
 
+/// Either label may be the one that causes Bevy to decode the entire GLB.
+/// A surviving primitive must keep its vertex format if its material is reloaded.
+fn load_species_label<A: Asset>(
+    server: &AssetServer,
+    path: AssetPath<'static>,
+    compression: Option<MeshCompressionArgs>,
+) -> Handle<A> {
+    match compression {
+        Some(args) => server
+            .load_builder()
+            .with_settings(move |settings: &mut GltfLoaderSettings| {
+                settings.mesh_compression = Some(args.clone());
+            })
+            .load(path),
+        None => server.load(path),
+    }
+}
+
 /// A species file as the gardens' asset source names it.
 pub(super) fn species_asset(tier: Tier, species: &str) -> AssetPath<'static> {
     AssetPath::from(species_file(tier, species)).with_source(GARDENS_SOURCE)
@@ -532,6 +541,8 @@ pub(super) fn surface_label() -> String {
 /// for that label now keeps it alive and still reports a missing label as a failure.
 pub(super) fn retain_species_surfaces(
     server: Res<AssetServer>,
+    graphics: Res<StartupGraphics>,
+    state: Res<super::GardenState>,
     meshes: Res<Assets<Mesh>>,
     mut species: ResMut<GardenSpecies>,
 ) {
@@ -541,7 +552,12 @@ pub(super) fn retain_species_surfaces(
     for ((tier, name), plant) in &mut species.0 {
         if plant.surface.is_none() && meshes.contains(&plant.mesh) {
             let path = species_asset(*tier, name).with_label(surface_label());
-            plant.surface = Some(server.load(path));
+            let compression = if *tier == Tier::Close {
+                close_compression(*graphics, state.profile)
+            } else {
+                None
+            };
+            plant.surface = Some(load_species_label(&server, path, compression));
         }
     }
 }
