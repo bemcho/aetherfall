@@ -111,3 +111,109 @@ fn loaded_crawl_and_grip_transitions_clear_the_stone() {
     }
     assert!(bad.is_empty(), "penetration or a one-frame jump in {bad:?}");
 }
+
+/// A wrist can be on target while its sleeve spins. Subtract the swing
+/// that took the joint to its new direction to isolate twist on the bone.
+#[derive(Clone, Copy)]
+struct Segment {
+    axis: Vec3,
+    rotation: Quat,
+}
+
+impl Segment {
+    fn twist(self, next: Self) -> f32 {
+        let swing = Quat::from_rotation_arc(self.axis, next.axis);
+        (swing * self.rotation)
+            .angle_between(next.rotation)
+            .to_degrees()
+    }
+}
+
+struct SampledPose {
+    arms: [[Segment; 2]; 2],
+    knees: [f32; 2],
+}
+
+impl SampledPose {
+    fn read(world: &World) -> Self {
+        let skin = world
+            .get::<Skin>(world.resource::<OnFoot>().figure)
+            .unwrap();
+        let global = |i: usize| world.get::<GlobalTransform>(skin.nodes[i]).unwrap();
+        let rig = skin.layout();
+        let arms = rig.arms.map(|[a, b, c]| {
+            [(a, b), (b, c)].map(|(from, to)| {
+                let bone = global(from);
+                Segment {
+                    axis: (global(to).translation() - bone.translation()).normalize(),
+                    rotation: bone.rotation(),
+                }
+            })
+        });
+        // The fixture faces north. Remove any movement of the pelvis.
+        let knees = rig
+            .legs
+            .map(|[upper, knee, _]| global(knee).translation().x - global(upper).translation().x);
+        Self { arms, knees }
+    }
+}
+
+#[test]
+#[ignore = "uses the three fitted skins at 60 Hz to measure axial and lateral changes"]
+fn sleeves_follow_the_elbow_and_the_landing_keeps_the_knee_in_its_plane() {
+    let mut failures = Vec::new();
+    for source in [Source::Tidewarden, Source::Missing, Source::CityAdult] {
+        let (mut app, _file) = loaded(source);
+        for action in [Move::Pull, Move::Drop, Move::ShortDrop, Move::Kick] {
+            prepare(
+                &mut app,
+                climb::stone(&climb::obstacle(action.wall(), 3., 0.)),
+            );
+            app.world_mut().resource_mut::<OnFoot>().walker.feet.z = -0.44;
+            let mut last = SampledPose::read(app.world());
+            let mut roll = (0_f32, 0);
+            let mut shift = (0_f32, 0);
+            let mut hung = false;
+            let frames = if action == Move::Pull { 210 } else { 145 };
+            for tick in 0..frames {
+                frame(&mut app, action.keys(tick));
+                let world = app.world();
+                let walk = world.resource::<OnFoot>();
+                hung |= crate::home::on_foot::hanging(walk);
+                let next = SampledPose::read(world);
+                if hung {
+                    for (a, b) in last
+                        .arms
+                        .into_iter()
+                        .flatten()
+                        .zip(next.arms.into_iter().flatten())
+                    {
+                        let turn = a.twist(b);
+                        assert!(turn.is_finite());
+                        if turn > roll.0 {
+                            roll = (turn, tick);
+                        }
+                    }
+                    if walk.walker.posture == Posture::Standing {
+                        for (a, b) in last.knees.into_iter().zip(next.knees) {
+                            if (a - b).abs() > shift.0 {
+                                shift = ((a - b).abs(), tick);
+                            }
+                        }
+                    }
+                }
+                last = next;
+            }
+            println!(
+                "handoff {source:?} {action:?} max twist deg {roll:?}, lateral knee m {shift:?}"
+            );
+            assert!(hung && app.world().resource::<OnFoot>().walker.posture == Posture::Standing);
+            // Pose regression bounds at 60 Hz. The older 25 cm
+            // joint check missed a 91 degree spin and a 16 cm knee shift.
+            if roll.0 > 35. || shift.0 > 0.06 {
+                failures.push((source, action));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "sleeve or knee snaps {failures:?}");
+}
