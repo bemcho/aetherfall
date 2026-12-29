@@ -139,7 +139,7 @@ fn held_forward_carries_the_player_off_the_top_but_releasing_leaves_them_there()
                 w.follow_keys(keys, 0., &ledge, &rules);
                 let way = w.pace(keys, 0., ANY_VELOCITY, &rules, dt);
                 w.step(&ledge, way, &rules, dt);
-                if matches!(w.posture,Posture::Climbing(c) if c.landed()) {
+                if matches!(w.posture, Posture::Climbing(c) if c.landed()) {
                     on_top = true;
                 }
                 if let Posture::InTheAir(fall) = w.posture {
@@ -149,11 +149,36 @@ fn held_forward_carries_the_player_off_the_top_but_releasing_leaves_them_there()
                         "{w:?}"
                     );
                     let before = w.feet;
-                    let travel = w.velocity_m_s * dt;
-                    w.step(&ledge, travel, &rules, dt);
+                    // The air sweep leaves a 0.5 mm contact gap. At 144 Hz
+                    // that is larger than gravity's first displacement.
+                    // Check the velocity sign immediately and the actual
+                    // descent across the same quarter second at all rates.
+                    let mut high = before.y;
+                    for _ in 0..rate / 4 {
+                        let last = w.feet;
+                        w.follow_keys(keys, 0., &ledge, &rules);
+                        let way = w.pace(keys, 0., ANY_VELOCITY, &rules, dt);
+                        w.step(&ledge, way, &rules, dt);
+                        high = high.max(w.feet.y);
+                        assert!(
+                            w.feet.z < last.z && w.velocity_m_s.y < -1.,
+                            "lost forward speed {w:?}"
+                        );
+                        assert!(
+                            matches!(w.posture, Posture::InTheAir(j) if j.rises_m_s <= 0.),
+                            "lifted from the edge {w:?}"
+                        );
+                    }
+                    let travel = before - w.feet;
+                    println!(
+                        "edge {rate} Hz, 0.25 s forward {:.3} m, down {:.3} m, contact lift {:.6} m",
+                        travel.z,
+                        travel.y,
+                        high - before.y
+                    );
                     assert!(
-                        w.feet.z < before.z && w.feet.y <= before.y,
-                        "lost the stride {w:?}"
+                        high - before.y <= 0.0005 && travel.z > 0.30 && travel.y > 0.20,
+                        "{w:?}"
                     );
                     over = true;
                     break;
