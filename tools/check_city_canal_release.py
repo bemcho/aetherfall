@@ -1,10 +1,10 @@
 """Read-only canal substitution check. Run with CITY_DIR ASSEMBLY_JSON for 51e4bd78,
 or --version 2c4e6706 CITY_DIR for the full separate-flow release, or --version
-2c4e6706-r18-ktx2 CITY_DIR for the compressed release the game reads (2c4e6706-r6-ktx2,
+2c4e6706-r19-ktx2 CITY_DIR for the compressed release the game reads (2c4e6706-r6-ktx2,
 2c4e6706-r7-ktx2, 2c4e6706-r8-ktx2, 2c4e6706-r8e1-ktx2, 2c4e6706-r9-ktx2,
 2c4e6706-r10-ktx2, 2c4e6706-r11-ktx2, 2c4e6706-r12-ktx2, 2c4e6706-r13-ktx2,
-2c4e6706-r14-ktx2, 2c4e6706-r15-ktx2 and 2c4e6706-r16-ktx2 for the retired ones. R17's city is
-R16's, file for file, so it is checked as 2c4e6706-r16-ktx2).
+2c4e6706-r14-ktx2, 2c4e6706-r15-ktx2, 2c4e6706-r16-ktx2 and 2c4e6706-r18-ktx2 for the retired ones.
+R17's city is R16's, file for file, so it is checked as 2c4e6706-r16-ktx2).
 --version 2c4e6706-r8-draft CITY_DIR judges an unsealed draft by R8's form and its own bytes
 and approves nothing.
 
