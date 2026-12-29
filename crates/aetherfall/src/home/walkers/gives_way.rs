@@ -1245,6 +1245,114 @@ pub(in crate::home) mod tests {
         });
     }
 
+    /// People abreast who walk north to a corner and round it to the east or the west, level on both
+    /// legs. The corner of the middle one is at 0.
+    #[derive(Clone, Copy)]
+    struct RoundACorner {
+        /// How far to the right of the middle each walks.
+        files_m: &'static [f32],
+        /// 1 to the east, -1 to the west.
+        turns_right: f32,
+    }
+
+    impl RoundACorner {
+        const FIRST_LEG_M: f32 = 6.0;
+        /// As the city's ways swing round a corner.
+        const SWING_M: f32 = 0.6;
+
+        fn at(self, file_m: f32, walked_m: f32) -> Vec2 {
+            let corner = Vec2::new(file_m, self.turns_right * file_m);
+            let to_the_corner_m = Self::FIRST_LEG_M - corner.y - walked_m;
+            if to_the_corner_m > 0.0 {
+                corner + Vec2::new(0.0, to_the_corner_m)
+            } else {
+                corner - Vec2::new(self.turns_right * to_the_corner_m, 0.0)
+            }
+        }
+
+        fn moment(self, file_m: f32, clock_s: f32) -> Moment {
+            let walked_m = PACE_M_S * clock_s;
+            let [behind, ahead] =
+                [-Self::SWING_M, Self::SWING_M].map(|by_m| self.at(file_m, walked_m + by_m));
+            Moment {
+                at: self.at(file_m, walked_m).into(),
+                facing: (ahead - behind).normalize().into(),
+                ..Someone::who_walks(0.0).planned(0)[0]
+            }
+        }
+
+        /// How far the deepest of them comes into a player who stands `beyond_m` after the corner,
+        /// from long before they see them until all are past. Less than 0 is room.
+        fn deepest_into_the_player_m(self, beyond_m: f32) -> f32 {
+            const PICTURE_S: f32 = 1.0 / 30.0;
+            const PICTURES_A_LOOK: u16 = 3;
+            let table = builtin_table();
+            let residents = ResidentRules::as_written();
+            let rules = &residents.gives_way;
+            let player = Player {
+                at: Vec2::new(self.turns_right * beyond_m, 0.0),
+                altitude_m: table.root_height_m(),
+                goes_m_s: Vec2::ZERO,
+            };
+            let looks = (rules.looks_ahead_s / LOOK_STEP_S).ceil() as u16;
+            let mut sidesteps = vec![Sidestep::default(); self.files_m.len()];
+            let mut deepest_m = f32::NEG_INFINITY;
+            for picture in 0..240_u16 {
+                let clock_s = f32::from(picture) * PICTURE_S;
+                if picture.is_multiple_of(PICTURES_A_LOOK) {
+                    let companions = (0..).zip(self.files_m).zip(&sidesteps);
+                    let companions = companions.map(|((number, &file_m), &now)| {
+                        let planned = (0..=looks)
+                            .map(|look| {
+                                self.moment(file_m, clock_s + f32::from(look) * LOOK_STEP_S)
+                            })
+                            .collect();
+                        let around = (&table, &residents);
+                        Companion::who_goes((number, REACH_M), now, planned, around, Some(player))
+                    });
+                    let mut look = LookAhead {
+                        table: &table,
+                        residents: &residents,
+                        player: Some(player),
+                        parties: vec![Nearby {
+                            companions: companions.collect(),
+                        }],
+                    };
+                    look.decide(0);
+                    let companions = &look.parties[0].companions;
+                    sidesteps = companions.iter().map(|one| one.now).collect();
+                }
+                for (&file_m, sidestep) in self.files_m.iter().zip(&mut sidesteps) {
+                    let moment = self.moment(file_m, clock_s);
+                    let away_m = (Vec2::from(moment.at) + sidestep.by).distance(player.at);
+                    deepest_m = deepest_m.max(REACH_M + rules.player_m - away_m);
+                    *sidestep = sidestep.later(&moment, PICTURE_S, &residents);
+                }
+            }
+            deepest_m
+        }
+    }
+
+    /// Fails if a sidestep taken before a corner does not lead past the player behind it.
+    #[test]
+    fn a_player_who_stands_just_round_a_corner_is_passed_and_not_touched() {
+        const ALONE: &[f32] = &[0.0];
+        const ABREAST: &[f32] = &[-0.35, 0.35];
+        for (files_m, beyond_m) in [(ALONE, 0.7), (ALONE, 1.0), (ABREAST, 0.7), (ABREAST, 0.9)] {
+            for turns_right in [1.0, -1.0] {
+                let party = RoundACorner {
+                    files_m,
+                    turns_right,
+                };
+                let into_m = party.deepest_into_the_player_m(beyond_m);
+                assert!(
+                    into_m <= 0.0,
+                    "{files_m:?} turn {turns_right}, {beyond_m} m on: {into_m} m into the player"
+                );
+            }
+        }
+    }
+
     /// The look ahead with every way built and weighed anew for each question, once for everybody
     /// and once for who stands: what weighing them once has to come to.
     mod anew {
