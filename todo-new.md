@@ -99,6 +99,8 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ## High priority
 
+- [ ] **[DF-orc-1] Continuous falls.** On 29/12/2026 the owner showed a jump over a railing resetting above the compass plaza and asked to walk off a high step without pressing Space. Keep falling to the first real floor even over a void. Use the full upright body to test openings. Preserve wall, gate and water collisions.
+
 ### Selection follow-up · [known limits](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/select-fix-rereview3.md)
 
 ### [M3](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m3-squads-fire-sight.md)
