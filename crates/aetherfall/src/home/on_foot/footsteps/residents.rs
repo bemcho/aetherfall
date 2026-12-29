@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use bevy::prelude::*;
 
-use super::{Contact, Ground, REACH_M, Tread, foot_at, plants};
+use super::{Contact, Ground, Listener, REACH_M, Tread, foot_at, plants};
 use crate::home::walkers::life::{Activity, Gait, LifeState, Role, Talk, Walker};
 
 pub(super) type Neighbours<'w, 's> = Query<
@@ -25,6 +25,7 @@ struct Previous {
     at: Vec3,
     phase: f32,
     stride: bool,
+    talking_until: f64,
     tread: Tread,
 }
 
@@ -69,12 +70,13 @@ impl Locals {
     pub fn hear(
         &mut self,
         neighbours: &Neighbours,
-        focus: Vec3,
+        listener: Listener,
         root: Vec3,
-        unit: f32,
+        now: f64,
         marks: [f32; 2],
         steps: &mut Vec<Contact>,
     ) -> Option<Vec3> {
+        let Listener { focus, unit, .. } = listener;
         let mut people = Vec::new();
         self.last.retain(|id, _| neighbours.contains(*id));
         for (id, walker, state, transform, shown) in neighbours {
@@ -86,12 +88,6 @@ impl Locals {
                 self.last.remove(&id);
                 continue;
             }
-            if walker.role != Role::Dog {
-                people.push(Person {
-                    at,
-                    speaking: state.talk == Talk::Speaker || state.activity == Activity::Greet,
-                });
-            }
             let cycle = match state.gait {
                 Gait::Walks { cycles, .. } => Some(cycles.rem_euclid(1.)),
                 _ => None,
@@ -101,8 +97,19 @@ impl Locals {
                 at,
                 phase: starting_phase,
                 stride: cycle.is_some(),
+                talking_until: 0.,
                 tread: Tread::default(),
             });
+            if walker.role != Role::Dog {
+                if state.talk == Talk::Speaker || state.activity == Activity::Greet {
+                    // Allow a short conversational pause while the pair stays together.
+                    previous.talking_until = now + 2.5;
+                }
+                people.push(Person {
+                    at,
+                    speaking: now < previous.talking_until,
+                });
+            }
             let from = previous.at;
             previous.at = at;
             let way = (at - from).xz();
