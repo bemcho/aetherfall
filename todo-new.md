@@ -178,6 +178,8 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ### Movement and city checks held on 29/12/2026
 
+- [ ] **[DF-orc-1] Hairline in the rock floor near the old west pond seat.** Moving 08-B1-2 lets a low camera see an existing seam near east −64.33, south 277.81. The R18 and R19 floor triangles there are identical. The opening measures about 0.35 mm across from that view. Check for a flickering pixel before the next ground update and preserve both clear paths. See [/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/bench-tree-pair/delivery.md](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/bench-tree-pair/delivery.md).
+
 - [ ] **[DF-orc-1] Rail climb: rare cases without a test.** No affected city rail is known. Cover starting a second climb during the 0.12 s landing fade, a newly closed gate while waiting for a bystander and the system that defers tile swaps. See [/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/rails-animation-confirm.md](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/rails-animation-confirm.md).
 
 - [ ] **[agent4] Crawling on steps.** The contact check on `5dd5ba9c` still reports 9.44 cm of slip at a stop and 14 cm of boot penetration on rising. Preserve the 2 cm limit and the same 123 stair edges. A further repair needs the owner's decision.
