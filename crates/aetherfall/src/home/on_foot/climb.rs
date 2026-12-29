@@ -49,6 +49,13 @@ pub(super) struct ClimbRules {
     crowd_wait_s: f32,
 }
 
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+impl ClimbRules {
+    pub(super) fn reach_jump_m(&self) -> f32 {
+        self.reach_jump_m
+    }
+}
+
 // The fitted m04 ClimbUp. The clip has no net root travel. Measurements of the
 // skin at 240 Hz are in the private over-rails-1 handoff, in real metres.
 const FRONT_M: f32 = 0.790;

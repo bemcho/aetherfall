@@ -102,10 +102,47 @@ impl Default for WalkRules {
     }
 }
 
+/// Why a text holds no rules to walk by.
+#[derive(Debug)]
+pub(super) enum RulesError {
+    Syntax(ron::error::SpannedError),
+    /// A reaching jump pushes harder than an ordinary one, never less.
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    ReachUnderTheJump {
+        reach_m: f32,
+        jump_m: f32,
+    },
+}
+
+impl std::fmt::Display for RulesError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Syntax(error) => write!(f, "{error}"),
+            #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+            Self::ReachUnderTheJump { reach_m, jump_m } => write!(
+                f,
+                "reach_jump_m is {reach_m} m, under the jump's height of {jump_m} m"
+            ),
+        }
+    }
+}
+
 impl WalkRules {
     pub(super) fn trial() -> Self {
-        ron::from_str(include_str!("../../../../../data/home/walk_trial.ron"))
-            .expect("built-in walk trial rules")
+        Self::read(include_str!("../../../../../data/home/walk_trial.ron"))
+            .unwrap_or_else(|error| panic!("built-in walk trial rules: {error}"))
+    }
+
+    fn read(text: &str) -> Result<Self, RulesError> {
+        let rules: Self = ron::from_str(text).map_err(RulesError::Syntax)?;
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if rules.climb.reach_jump_m() < rules.jump.height_m {
+            return Err(RulesError::ReachUnderTheJump {
+                reach_m: rules.climb.reach_jump_m(),
+                jump_m: rules.jump.height_m,
+            });
+        }
+        Ok(rules)
     }
 
     /// The trial's rules where a city unit is a metre.
@@ -2347,6 +2384,18 @@ mod tests {
         assert_eq!(way.length(), 1.25);
         walker.step(&yard(), way, &WalkRules::in_metres(), 0.5);
         assert!((walker.feet.z + 0.70).abs() < 0.01);
+    }
+
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    #[test]
+    fn rules_with_a_reach_under_the_jump_are_refused() {
+        let text = include_str!("../../../../../data/home/walk_trial.ron");
+        let short = text.replace("reach_jump_m: 0.84", "reach_jump_m: 0.60");
+        assert_ne!(short, text, "the shipped reach has changed");
+        assert!(matches!(
+            WalkRules::read(&short),
+            Err(RulesError::ReachUnderTheJump { .. })
+        ));
     }
 
     #[test]
