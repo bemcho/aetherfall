@@ -9,8 +9,8 @@ source tools/walk_flags.sh
 walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
 export CARGO_HOME=${CARGO_HOME:-$HOME/.cargo} RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}
 export CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0
-export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-${PWQ_JOBS:?}}
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_BUILD_TARGET
+unset CARGO_PROFILE_RELEASE_CODEGEN_UNITS
 mkdir -- "$out"
 export HOME="$out/home" XDG_DATA_HOME="$out/data"
 mkdir -p "$HOME" "$XDG_DATA_HOME/aetherfall"
@@ -26,13 +26,13 @@ trap 'unlink "$target"' EXIT
 for pass in first repeat; do
     setsid -w sh install.sh </dev/null | tee "$out/$pass.log"
 done
-grep -Eq 'Release build: CPU native,|built already. CPU native[.]' "$out/first.log"
+grep -Eq 'Release build: CPU native,|built already[.] CPU native[.]' "$out/first.log"
 grep -Fq 'built already. CPU native.' "$out/repeat.log"
 read -r revision identity digest <target/release/.install-sh
 [[ $revision == "$(git rev-parse HEAD)" && $identity =~ ^[0-9a-f]{64}$ ]]
 printf '%s  target/release/aetherfall\n' "$digest" | sha256sum --check
 cp target/release/.install-sh "$out/stamp.txt"
-CARGO_BUILD_RUSTFLAGS="-Ctarget-cpu=native -Cmetadata=af$identity" \
+CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_BUILD_RUSTFLAGS="-Ctarget-cpu=native -Cmetadata=af$identity" \
     cargo test --release -p af_sim -p af_home --test golden -- --format=pretty
 
 export NO_COLOR=1 RUST_LOG=warn,aetherfall=info,gt_playtest=info

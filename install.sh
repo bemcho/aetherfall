@@ -645,8 +645,8 @@ say_room_for_the_build() {
     fi
 }
 
-# Leave 2 GiB for other work and allow roughly 2 GiB per compiler. These are
-# scheduling hints. Neither a busy computer nor a new GPU changes the binary.
+# Aim for 2 GiB per compiler with 2 GiB left over. Keep at least two jobs
+# on a multicore host unless the caller has set CARGO_BUILD_JOBS.
 build_jobs() {
     case $system in
         Darwin)
@@ -661,7 +661,7 @@ build_jobs() {
     [ "$cores" -gt 0 ] && [ "$bytes" -gt 0 ] || return 1
     awk -v cores="$cores" -v bytes="$bytes" 'BEGIN {
         jobs = int(bytes / 2147483648) - 1
-        if (jobs < 1) jobs = 1
+        if (jobs < 2) jobs = 2
         print jobs < cores ? jobs : cores
     }'
 }
@@ -670,6 +670,9 @@ build_jobs() {
 # features in Cargo's fingerprint too: the word "native" alone never changes.
 build_identity() {
     compiler=$(rustc -vV 2>/dev/null) || compiler=
+    # Split large crates for parallel LLVM work too. A fixed count lets Cargo
+    # reuse the same result when available RAM and the job count change.
+    codegen_units=${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-8}
     mode=portable
     native_cpu=
     features=
@@ -685,7 +688,7 @@ build_identity() {
             if [ -n "$native_cpu" ] && [ -n "$features" ]; then mode=native; fi
         fi
     fi
-    identity=$(printf '%s\n' "$mode" "$compiler" "$native_cpu" "$features" \
+    identity=$(printf '%s\n' "$mode" "$compiler" "$native_cpu" "$features" "$codegen_units" \
         "${RUSTFLAGS:-}" "${CARGO_ENCODED_RUSTFLAGS:-}" \
         "${CARGO_BUILD_RUSTFLAGS:-}" | sum_of -)
     [ "${#identity}" -eq 64 ] || stop 'could not identify the compiler settings'
@@ -699,7 +702,8 @@ compile_game() (
     if [ -z "${CARGO_BUILD_JOBS:-}" ] && jobs=$(build_jobs); then
         export CARGO_BUILD_JOBS="$jobs"
     fi
-    say "Release build: CPU $mode, compiler jobs ${CARGO_BUILD_JOBS:-automatic}."
+    export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="$codegen_units"
+    say "Release build: CPU $mode, compiler jobs ${CARGO_BUILD_JOBS:-automatic}, codegen units $codegen_units."
     export CARGO_TARGET_DIR="$checkout/target" CARGO_BUILD_BUILD_DIR="$checkout/target"
     exec cargo build --release -p aetherfall < /dev/null
 )

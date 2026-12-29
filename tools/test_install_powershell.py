@@ -39,6 +39,7 @@ function cargo {
         Flags = $env:CARGO_BUILD_RUSTFLAGS
         Custom = $env:RUSTFLAGS
         Jobs = $env:CARGO_BUILD_JOBS
+        Units = $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
     }
     if ($script:fail) { $global:LASTEXITCODE = 101; return }
     $folder = Join-Path $env:CARGO_TARGET_DIR release
@@ -57,7 +58,8 @@ Build-Game $root
 Build-Game $root
 Assert ($builds.Count -eq 1) 'unchanged release rebuilt'
 Assert ($builds[0].Flags -match 'target-cpu=native') 'missing native flag'
-Assert ($builds[0].Jobs -eq '1') 'RAM-aware job limit missing'
+Assert ($builds[0].Jobs -eq [Math]::Min(2, [Environment]::ProcessorCount)) 'multicore job limit missing'
+Assert ($builds[0].Units -eq '8' -and !$env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS) 'parallel codegen missing or leaked'
 Assert ($env:CARGO_TARGET_DIR -eq 'original' -and !$env:CARGO_BUILD_RUSTFLAGS) 'leaked build environment'
 $cpu = 'second'
 Build-Game $root
@@ -78,6 +80,10 @@ $env:RUSTFLAGS = '-Copt-level=2'
 $env:CARGO_BUILD_JOBS = '2'
 Build-Game $root
 Assert ($builds[-1].Custom -eq $env:RUSTFLAGS -and !$builds[-1].Flags -and $builds[-1].Jobs -eq 2) 'custom flags changed'
+$env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '4'
+Build-Game $root
+Assert ($builds[-1].Units -eq '4' -and $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS -eq '4') 'codegen override ignored'
+Remove-Item Env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS
 Remove-Item Env:RUSTFLAGS
 $env:CARGO_BUILD_TARGET = 'aarch64-pc-windows-msvc'
 $rejected = $false

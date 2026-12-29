@@ -45,7 +45,10 @@ deletes. `--into FOLDER` says where to put the game, for example
 ### Building for this computer
 
 The installers ask Rust to tune the release for this CPU. They use the
-processor count and memory to limit parallel compiler jobs. The game checks
+processor count and memory to choose parallel compiler jobs, with at least
+two on a multicore machine. Large crates also split into eight code generation
+units so that LLVM can work on them in parallel. Some compiler phases still
+use one core. The game checks
 RAM and the selected graphics device again at launch. Changing displays,
 graphics settings or available memory does not require recompiling.
 
@@ -62,7 +65,9 @@ build. A failed CPU probe falls back to a portable build.
 
 Existing `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS` or `CARGO_BUILD_RUSTFLAGS`
 take precedence in both modes. Keep these unset for automatic CPU tuning.
-Use `CARGO_BUILD_JOBS` to choose a job count. The installers expect a host
+Use `CARGO_BUILD_JOBS` to choose a job count. On a machine that runs out of
+memory, try `CARGO_BUILD_JOBS=1 sh install.sh`. You can also override the
+split with `CARGO_PROFILE_RELEASE_CODEGEN_UNITS`. The installers expect a host
 build with Cargo's default target. Running Cargo by hand keeps its usual
 settings.
 
