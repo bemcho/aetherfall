@@ -1,5 +1,18 @@
 # Open issues
 
+## Compare all paths before accepting a pocket behind furniture
+
+On 29/12/2026 the west pond bench change exposed a gap in
+`/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/bench-tree-pair/ground-proof/causes.py`.
+Its neighbour check can miss a cut through route when every neighbour was also lost.
+A synthetic wall with its gap blocked grew a 3.7 m walk to 12.6 m with no warning.
+The separate review of all pairs of 2,977 shared locations found no actual
+disconnect in the current tiles. The largest detour there was 0.86 m.
+Before using that checker on another city, incorporate the independent
+pair check and the blocked-gap case from
+`/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/bench-tree-pair/ground-proof-review.md`.
+Flag any disconnected pair and report the largest detours explicitly.
+
 ## Rock survey can change a distant score after an unrelated mesh edit
 
 On 29/12/2026, moving bench 09-B1-1 changed two rock scores even though the
