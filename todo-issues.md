@@ -1689,3 +1689,13 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
 - Keep expiry distinct from a successful frame. Have the walk report the expiry and
   pending pipelines immediately, and test the delayed case without treating Game ready
   as proof that the picture was drawn.
+
+## The walking check counts a floor by the slope of single triangles
+
+Found on 29/12/2026 while two bakes of the same stone were compared (city r17, and r18 whose seams are cut
+into smaller triangles). At (-412, 159) two sheets lie 2.5 real cm over each other. The upper one's triangle
+slopes 45.8 degrees in r17 and, cut smaller and rounded to 1/128 unit, 44.8 in r18. So `surfaces` in
+`tools/walk_water.py`, asked by `tools/check_walk_tiles.py` with `STEEPEST`, counts it as floor in one city only.
+One floor of 333,753 moved, and no place was lost by it. The room of a body no longer hangs on the cutting
+(`tools/walk_clearance.py`); the slope still does. A cure would judge the slope over a foot's width instead of
+one triangle. Before that, look at how many floors stand within a degree of the limit.

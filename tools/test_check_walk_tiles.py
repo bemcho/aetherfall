@@ -17,10 +17,43 @@ import check_walk_tiles as checker
 from test_bake_walk_tiles import STONE, WATER, build_city, front, house, rooms_file
 from test_cut_weigh_house_rooms import solid
 from test_walk_water import slab
+import walk_clearance as clearance
 from walk_water import Square
 
 START = (5.5, 0, 30.5)
+# The rock over a narrow way in the city, in 1/128 unit: the same stone,
+# cut once into large and once into small triangles.
+LARGE_TRIANGLES = np.array([
+    [[-20549, 1297, 16223], [-20291, 1301, 16256], [-20244, 1239, 16188]],
+    [[-20508, 1228, 16159], [-20549, 1297, 16223], [-20244, 1239, 16188]],
+    [[-20508, 1228, 16159], [-20244, 1239, 16188], [-20551, 1173, 16120]],
+    [[-20244, 1239, 16188], [-19982, 1304, 16237], [-19890, 1155, 16131]],
+    [[-19982, 1304, 16237], [-20244, 1239, 16188], [-20291, 1301, 16256]],
+    [[-19982, 1304, 16237], [-19732, 1263, 16211], [-19890, 1155, 16131]],
+    [[-19890, 1155, 16131], [-20551, 1173, 16120], [-20244, 1239, 16188]]]) / 128
+SMALL_TRIANGLES = np.array([
+    [[-20508, 1228, 16159], [-20244, 1239, 16188], [-20493, 1207, 16147]],
+    [[-20397, 1206, 16154], [-20244, 1239, 16188], [-20243, 1201, 16156]],
+    [[-20396, 1268, 16206], [-20244, 1239, 16188], [-20484, 1256, 16188]],
+    [[-20267, 1270, 16222], [-20244, 1239, 16188], [-20312, 1277, 16225]],
+    [[-20244, 1239, 16188], [-20508, 1228, 16159], [-20484, 1256, 16188]],
+    [[-20244, 1239, 16188], [-20397, 1206, 16154], [-20493, 1207, 16147]],
+    [[-20244, 1239, 16188], [-20396, 1268, 16206], [-20312, 1277, 16225]],
+    [[-20244, 1239, 16188], [-20267, 1270, 16222], [-20223, 1274, 16223]],
+    [[-20244, 1239, 16188], [-20113, 1271, 16212], [-20016, 1240, 16191]],
+    [[-20244, 1239, 16188], [-19890, 1155, 16131], [-20243, 1201, 16156]],
+    [[-20113, 1271, 16212], [-20244, 1239, 16188], [-20223, 1274, 16223]],
+    [[-20113, 1271, 16212], [-19982, 1304, 16237], [-20016, 1240, 16191]],
+    [[-19982, 1304, 16237], [-19936, 1229, 16184], [-20016, 1240, 16191]],
+    [[-19936, 1229, 16184], [-19982, 1304, 16237], [-19732, 1263, 16211]],
+    [[-19936, 1229, 16184], [-19890, 1155, 16131], [-20016, 1240, 16191]],
+    [[-19890, 1155, 16131], [-20244, 1239, 16188], [-20016, 1240, 16191]],
+    [[-19890, 1155, 16131], [-19936, 1229, 16184], [-19732, 1263, 16211]]]) / 128
 GROUND = slab(0, 50, 0, 60, 0)
+
+BODY = clearance.Body(radius=0.9, step=1.0, height=5.0)
+FOOT = np.zeros((1, 3))
+STREWN = 60
 
 
 def barrier(east, bottom, top, north=0, south=60):
@@ -62,6 +95,12 @@ class Reach(unittest.TestCase):
 
     def test_a_wall_just_over_a_step_stops_the_body(self):
         self.assertEqual(self.faults(GROUND, barrier(20.3, 0, 1.2)), ["not reached: there"])
+
+    def test_the_same_stone_leaves_the_same_room_however_it_is_cut(self):
+        floors = checker.Floors(np.array([-158, -157]), np.array([125, 125]), np.array([8.5225, 8.56454]), np.zeros(2))
+        for stone in (LARGE_TRIANGLES, SMALL_TRIANGLES):
+            # 29.5 real cm to the rock at the first place, 30.8 at the second.
+            self.assertEqual(checker.room_for_a_body(stone, floors).tolist(), [False, True])
 
     def test_a_low_ceiling_stops_and_a_high_one_does_not(self):
         for height in (4, 5.1):
@@ -149,6 +188,126 @@ class Reach(unittest.TestCase):
         with redirect_stderr(said), redirect_stdout(StringIO()):
             self.assertEqual(checker.main([str(self.city), str(self.tiles)]), 1)
         return said.getvalue()
+
+
+def room(*faces, feet=FOOT):
+    return clearance.have_room(np.array(faces, float), np.array(feet, float), BODY).tolist()
+
+
+def distance(face, low=1.0, high=5.0):
+    return clearance.distances(np.array([face], float), FOOT, np.array([low]), np.array([high]))[0]
+
+
+def strewn_points(face):
+    """Many points of the triangle, and a length within which each of its points has one of them."""
+    i, j = np.meshgrid(np.arange(STREWN + 1), np.arange(STREWN + 1))
+    inside = i + j <= STREWN
+    s, t = i[inside] / STREWN, j[inside] / STREWN
+    a, b, c = face
+    longest = max(np.linalg.norm(b - a), np.linalg.norm(c - b), np.linalg.norm(a - c))
+    points = a + s[:, None] * (b - a) + t[:, None] * (c - a)
+    return points, longest / STREWN
+
+
+def nearest_of(points, low, high):
+    kept = points[(points[:, 1] >= low) & (points[:, 1] <= high)]
+    return np.hypot(kept[:, 0], kept[:, 2]).min() if len(kept) else np.inf
+
+
+class Room(unittest.TestCase):
+    """The room of a body beside stone, against answers known by hand."""
+
+    def test_an_upright_wall_stops_a_body_nearer_than_its_radius(self):
+        def wall(east):
+            return (east, 0, -9), (east, 0, 9), (east, 9, 0)
+        self.assertEqual(room(wall(0.89)), [False])
+        self.assertEqual(room(wall(0.9)), [True])
+        self.assertEqual(room(wall(-0.91)), [True])
+
+    def test_stone_inside_the_body_that_touches_neither_axis_nor_side_is_met(self):
+        self.assertEqual(room(((0.3, 2, 0.3), (0.4, 2, 0.3), (0.3, 2.1, 0.4))), [False])
+
+    def test_stone_on_every_side_is_met(self):
+        for east, south in ((0.8, 0), (-0.8, 0), (0, 0.8), (0, -0.8)):
+            chip = np.array([(0, 2, 0), (0.01, 2, 0), (0, 2, 0.01)]) + (east, 0, south)
+            self.assertEqual(room(chip), [False], (east, south))
+            self.assertEqual(room(chip + (east / 4, 0, south / 4)), [True], (east, south))
+
+    def test_a_large_ceiling_is_met_though_all_its_edges_are_far_away(self):
+        def ceiling(height):
+            return (-50, height, -50), (50, height, -50), (0, height, 90)
+        self.assertEqual(room(ceiling(3)), [False])
+        self.assertEqual(room(ceiling(1)), [True], "a step's height is stepped on")
+        self.assertEqual(room(ceiling(5)), [True], "the head's height is free")
+
+    def test_a_slope_is_met_only_where_it_lies_between_step_and_head(self):
+        def slope(foot):
+            """Rises to the east by its own width, at `foot` on the ground."""
+            return (foot - 9, -9, -50), (foot - 9, -9, 50), (foot + 20, 20, 0)
+        # At the step's height it stands one unit east of its foot.
+        self.assertEqual(room(slope(-0.2)), [False])
+        self.assertEqual(room(slope(-0.05)), [True])
+        # At the head's height it stands five units east of its foot.
+        self.assertEqual(room(slope(-5.8)), [False])
+        self.assertEqual(room(slope(-5.95)), [True])
+
+    def test_only_an_edge_or_a_corner_reaches_in(self):
+        self.assertEqual(room(((0.8, 2, -9), (0.8, 2, 9), (9, 2, 0))), [False])
+        self.assertEqual(room(((0.8, 2, 0), (9, 2, -1), (9, 2, 1))), [False])
+        self.assertEqual(room(((0.95, 2, 0), (9, 2, -1), (9, 2, 1))), [True])
+
+    def test_each_foot_is_asked_for_itself_at_its_own_height(self):
+        ceiling = (-50, 6, -50), (50, 6, -50), (0, 6, 90)
+        feet = (0, 0, 0), (0, 2, 0), (0, 5.5, 0), (200, 2, 0)
+        self.assertEqual(room(ceiling, feet=feet), [True, False, True, True])
+
+    def test_many_faces_are_asked_in_portions_and_none_is_left_out(self):
+        feet = np.stack([np.arange(40.0), np.zeros(40), np.zeros(40)], 1)
+        posts = [((e, 2, 0), (e + 0.05, 2, 0), (e, 3, 0.05)) for e in range(0, 40, 4)]
+        whole = room(*posts, feet=feet)
+        self.assertEqual(whole, [e % 4 != 0 for e in range(40)])
+        before, clearance.PAIRS_AT_ONCE = clearance.PAIRS_AT_ONCE, 3
+        self.addCleanup(setattr, clearance, "PAIRS_AT_ONCE", before)
+        self.assertEqual(room(*posts, feet=feet), whole)
+
+    def test_no_stone_and_no_feet(self):
+        self.assertEqual(clearance.have_room(np.zeros((0, 3, 3)), FOOT, BODY).tolist(), [True])
+        self.assertEqual(room(((0, 2, 0), (1, 2, 0), (0, 2, 1)), feet=np.zeros((0, 3))), [])
+
+
+class Distances(unittest.TestCase):
+    """Of a body to one triangle, against points strewn over it too."""
+
+    def test_a_triangle_without_a_part_between_the_heights_is_nowhere(self):
+        self.assertEqual(distance(((0, 6, 0), (1, 7, 0), (0, 8, 1))), np.inf)
+        self.assertEqual(distance(((0, 0, 0), (1, 0.5, 0), (0, 0.9, 1))), np.inf)
+
+    def test_a_triangle_without_width_is_a_line(self):
+        self.assertAlmostEqual(distance(((2, 2, -1), (2, 2, 0), (2, 2, 1))), 2)
+        self.assertAlmostEqual(distance(((3, 2, 4), (3, 2, 4), (3, 2, 4))), 5)
+
+    def test_points_strewn_over_the_triangle_agree(self):
+        chance = np.random.default_rng(18)
+        found = 0
+        for size in (0.5, 2, 12):
+            for _ in range(400):
+                face = chance.uniform(-size, size, (3, 3)) + chance.uniform(-2, 2, 3) + (0, 3, 0)
+                exact = distance(face)
+                points, apart = strewn_points(face)
+                self.assertLessEqual(exact, nearest_of(points, 1, 5) + 1e-9, face)
+                if np.isfinite(exact):
+                    found += 1
+                    self.assertGreaterEqual(exact + apart, nearest_of(points, 1 - apart, 5 + apart), face)
+        self.assertTrue(600 < found < 1200, found)
+
+    def test_a_triangle_cut_in_four_keeps_its_distance(self):
+        chance = np.random.default_rng(17)
+        for _ in range(300):
+            a, b, c = face = chance.uniform(-4, 4, (3, 3)) + (0, 3, 0)
+            ab, bc, ca = (a + b) / 2, (b + c) / 2, (c + a) / 2
+            pieces = (a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca)
+            whole, least = distance(face), min(map(distance, pieces))
+            self.assertTrue(whole == least or abs(whole - least) < 1e-9, (whole, least))
 
 
 if __name__ == "__main__":
