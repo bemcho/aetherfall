@@ -35,6 +35,10 @@
         height_m: 0.68,
         seconds: 0.74,
         bend_m_s2: 3.0,
+        // The 3 m reference is for a hand-assisted crossing and stuck detection.
+        // A free fall continues to the floor, however far below.
         deepest_fall_m: 3.0,
+        roll_after_m: 5.0,
+        terminal_m_s: 55.0,
     ),
 )

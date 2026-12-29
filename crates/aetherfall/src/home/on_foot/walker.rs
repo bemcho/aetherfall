@@ -464,7 +464,7 @@ impl Walker {
         if way == Vec2::ZERO {
             return Vec2::ZERO;
         }
-        let landing = if let Posture::Lying(lying) = &mut self.posture {
+        let mut landing = if let Posture::Lying(lying) = &mut self.posture {
             let (landing, moved) = lying.crawl(self.feet, way, solid, rules);
             *lying = moved;
             landing
@@ -472,10 +472,26 @@ impl Walker {
             let body = rules.body_in(self.posture);
             solid.step(self.feet, way, body, rules.limits())
         };
+        if landing.blocked && self.posture == Posture::Standing {
+            // A walking step refuses both a wall and a missing tread.
+            // Sweep the remaining stride before letting the feet leave a lip.
+            let end = (self.feet.xz() + way).extend(landing.feet.y).xzy();
+            if self.can_cross_rim(landing.feet, end, solid, rules) {
+                let body = rules.body();
+                // Lower the full capsule by one radius. Its widest section
+                // must fit between the rims, even when the centre is over air.
+                if solid.is_clear(end - Vec3::Y * body.radius_m, body) {
+                    self.posture =
+                        Posture::InTheAir(Jump::fall(landing.feet, self.velocity_m_s, rules));
+                }
+                landing.feet = end;
+                landing.blocked = false;
+            }
+        }
         let delta = landing.feet - self.feet;
         self.feet = landing.feet;
         self.walked_m += rules.scale.real(delta.length());
-        // Against a wall or before an edge only the speed of what was covered is left, so that the
+        // Against a wall only the speed of what was covered is left, so that the
         // legs do not run on the spot.
         // A push out of a wall adds no speed.
         if landing.blocked {
@@ -484,6 +500,29 @@ impl Walker {
             self.stop_roll();
         }
         delta.xz()
+    }
+
+    /// A blocked but unsupported destination can be a step down into air.
+    /// The small lift keeps the horizontal sweep off the departing floor.
+    fn can_cross_rim(&self, from: Vec3, to: Vec3, solid: &impl Footing, rules: &WalkRules) -> bool {
+        let (body, limits) = (rules.body(), rules.limits());
+        let way = to - from;
+        if way.xz().dot((to - self.feet).xz()) <= 0.
+            || !solid.is_clear(to, body)
+            || !solid.step(to, Vec2::ZERO, body, limits).blocked
+            || solid.is_in_deep_water(to, limits)
+        {
+            return false;
+        }
+        let lift = Vec3::Y * rules.scale.metres(0.002);
+        solid
+            .step_in_air(from + lift, way * 60., 0., 1. / 60., body, limits)
+            .is_some_and(|sweep| {
+                !sweep.met_wall
+                    && !sweep.met_roof
+                    && sweep.support == Support::Air
+                    && sweep.feet.distance(to + lift) < rules.scale.metres(0.001)
+            })
     }
 
     fn is_lying(&self) -> bool {

@@ -474,8 +474,8 @@ impl Ground {
     }
 
     /// As `SolidMesh::step_in_air`, over the ground: each piece of the flight is asked of what
-    /// answers at the feet. Ground that is not held is a wall: before it the body only falls.
-    /// `None` also where the feet are not over held ground or the body is too wide for the border.
+    /// answers at the feet. An unindexed cell is empty air. A cell that is
+    /// still loading has geometry we cannot safely cross yet.
     pub(super) fn step_in_air(
         &self,
         feet: Vec3,
@@ -498,11 +498,7 @@ impl Ground {
             let fastest = velocity.xz().length() + velocity.y.abs() + gravity.abs() * left_s;
             let pieces = (fastest * left_s / longest).ceil().max(1.);
             let piece_s = left_s / pieces;
-            let fly = |velocity| {
-                self.mesh_under(feet)?
-                    .step_in_air(feet, velocity, gravity, piece_s, body, limits)
-                    .filter(|flown| self.mesh_under(flown.feet).is_some())
-            };
+            let fly = |velocity| self.air_piece(feet, velocity, gravity, piece_s, body, limits);
             let flown = fly(velocity).or_else(|| {
                 met_wall = true;
                 fly(Vec3::Y * velocity.y)
@@ -520,6 +516,48 @@ impl Ground {
             }
             from = (flown.feet, flown.velocity);
         }
+    }
+
+    /// Each piece is shorter than the tile overlap. When re-entering the
+    /// city from a void the destination mesh covers the whole sweep.
+    fn air_piece(
+        &self,
+        feet: Vec3,
+        velocity: Vec3,
+        gravity: f32,
+        seconds: f32,
+        body: BodySize,
+        limits: StepLimits,
+    ) -> Option<Flown> {
+        let mesh = match self.state_at(feet) {
+            GroundState::Held => self.mesh_under(feet)?,
+            GroundState::Coming | GroundState::Failed => return None,
+            GroundState::NotInCity => {
+                let change = Vec3::NEG_Y * gravity * seconds;
+                let end = feet + (velocity + 0.5 * change) * seconds;
+                if !end.is_finite() {
+                    return None;
+                }
+                if self.state_at(end) == GroundState::NotInCity {
+                    return Some(Flown {
+                        feet: end,
+                        velocity: velocity + change,
+                        support: Support::Air,
+                        met_wall: false,
+                        met_roof: false,
+                        seconds_left: 0.,
+                    });
+                }
+                self.mesh_under(end)?
+            }
+        };
+        mesh.step_in_air(feet, velocity, gravity, seconds, body, limits)
+            .filter(|flown| {
+                matches!(
+                    self.state_at(flown.feet),
+                    GroundState::Held | GroundState::NotInCity
+                )
+            })
     }
 
     fn piece(
