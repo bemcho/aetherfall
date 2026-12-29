@@ -1,5 +1,18 @@
 # Open issues
 
+## Garden checks after the second main sync
+
+On 29/12/2026, combined r18 revision `d7388c9b` failed in jobs `99b75ebf`
+and `15c50135`. The held model in `gardens/swap_tests.rs` prevents the
+partial planting that the cancellation test needs. Delay a texture of one
+decoded mesh instead and keep the empty-bed rule for models still decoding.
+
+The installed test in `gardens/preset.rs` expects 19,543 outdoor plants on
+Minimum but the r18 layout selects 19,556. `tools/walk_home_gardens.sh` checks
+exact counts only for r13 and the README shows those older numbers. Recompute
+all five selections independently, compare the selected IDs and intact far
+groups, and test that the walk rejects incorrect counts on the new layout.
+
 ## B035 marker checker accepts unreadable badges
 
 During branch recovery on 2026-12-16, the review of `1fa87fa` showed that
