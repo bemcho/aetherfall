@@ -5,6 +5,7 @@ mod body;
 mod catch;
 mod drive;
 mod load;
+mod motion;
 mod recovery;
 mod scene;
 mod terrain;
@@ -23,6 +24,7 @@ use super::{
 };
 
 pub(super) use body::Skin;
+pub(super) use motion::MotionSource;
 
 #[derive(Deserialize)]
 struct Rules {

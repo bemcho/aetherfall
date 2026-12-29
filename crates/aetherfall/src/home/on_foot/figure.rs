@@ -74,14 +74,6 @@ pub(super) fn add(app: &mut App) {
             .run_if(walking),
     );
     if app.world().contains_resource::<Assets<Gltf>>() {
-        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
-        app.add_systems(
-            Update,
-            tidewarden_prone
-                .after(animate)
-                .in_set(OnFootSystems::Pose)
-                .run_if(walking),
-        );
         app.add_systems(
             Update,
             (request, resolve, bind, animate)
@@ -97,6 +89,8 @@ pub(super) fn add(app: &mut App) {
 enum Figure {
     #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
     Tidewarden,
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    Resident(usize),
     Moves,
     WalkRun,
     NaturalWalk,
@@ -108,6 +102,8 @@ impl Figure {
         match self {
             #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
             Self::Tidewarden => TIDEWARDEN,
+            #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+            Self::Resident(i) => &RESIDENTS[i].file,
             Self::Moves => MOVES,
             Self::WalkRun => WALK_RUN,
             Self::NaturalWalk => NATURAL_WALK,
@@ -119,7 +115,7 @@ impl Figure {
     fn stand_in(self) -> Option<Self> {
         match self {
             #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
-            Self::Tidewarden => Some(Self::Moves),
+            Self::Tidewarden | Self::Resident(_) => Some(Self::Moves),
             Self::Moves => Some(Self::WalkRun),
             Self::WalkRun => Some(Self::NaturalWalk),
             Self::NaturalWalk => Some(Self::Adult),
@@ -133,13 +129,13 @@ impl Figure {
     }
 
     fn has_every_move(self) -> bool {
-        self == Self::Moves || self.roadside()
+        self == Self::Moves || self.uses_motion_source()
     }
 
-    fn roadside(self) -> bool {
+    fn uses_motion_source(self) -> bool {
         #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
         {
-            self == Self::Tidewarden
+            matches!(self, Self::Tidewarden | Self::Resident(_))
         }
         #[cfg(not(all(feature = "walk-ragdoll", not(target_arch = "wasm32"))))]
         {
@@ -150,7 +146,7 @@ impl Figure {
     fn walk_cycle_m(self) -> f32 {
         match self {
             #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
-            Self::Tidewarden => 1.5,
+            Self::Tidewarden | Self::Resident(_) => FIGURE_CYCLE_M,
             Self::Moves | Self::WalkRun | Self::NaturalWalk => FIGURE_CYCLE_M,
             Self::Adult => ADULT_CYCLE_M,
         }
@@ -160,10 +156,47 @@ impl Figure {
         match self {
             #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
             Self::Tidewarden => 1.84,
+            #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+            Self::Resident(i) => RESIDENTS[i].scale,
             Self::Moves | Self::WalkRun | Self::NaturalWalk => 1.,
             Self::Adult => ADULT_SCALE,
         }
     }
+}
+
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+struct Resident {
+    code: String,
+    file: String,
+    scale: f32,
+}
+
+/// A named adult can wear the same motion set without changing the resident
+/// scene or its crowd. Keep the existing player clearance height.
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+static RESIDENTS: std::sync::LazyLock<Vec<Resident>> = std::sync::LazyLock::new(|| {
+    use crate::home::walkers::figures::{Kind, ResidentRules};
+    ResidentRules::as_written()
+        .figures
+        .into_iter()
+        .filter(|f| matches!(f.kind, Kind::Woman | Kind::Man))
+        .map(|f| Resident {
+            file: format!("models/residents/{}.glb", f.file),
+            code: f.file,
+            scale: 1.74 / f.height_m,
+        })
+        .collect()
+});
+
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+fn resident(code: &str) -> Option<Figure> {
+    if code == "m04" {
+        return Some(Figure::Moves);
+    }
+    RESIDENTS
+        .iter()
+        .position(|f| f.code == code)
+        .map(Figure::Resident)
 }
 
 /// One thing for each clip that moves the figure.
@@ -213,6 +246,8 @@ impl<T> Clips<T> {
 #[derive(Component)]
 struct Loading {
     file: Handle<Gltf>,
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    motion: Option<Handle<Gltf>>,
     figure: Figure,
 }
 
@@ -220,6 +255,8 @@ impl Loading {
     fn of(server: &AssetServer, figure: Figure) -> Self {
         Self {
             file: server.load(figure.file()),
+            #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+            motion: figure.uses_motion_source().then(|| server.load(MOVES)),
             figure,
         }
     }
@@ -257,11 +294,16 @@ fn request(mut commands: Commands, server: Res<AssetServer>, walk: Res<OnFoot>) 
     if walk.is_added() {
         let figure = Figure::Moves;
         #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
-        let figure = if tidewarden_folder().is_some() {
-            Figure::Tidewarden
-        } else {
-            figure
-        };
+        let figure = std::env::var("AETHERFALL_WALKER")
+            .ok()
+            .map(|code| resident(&code).unwrap_or(Figure::Moves))
+            .unwrap_or_else(|| {
+                if tidewarden_folder().is_some() {
+                    Figure::Tidewarden
+                } else {
+                    figure
+                }
+            });
         commands
             .entity(walk.figure)
             .insert(Loading::of(&server, figure));
@@ -270,6 +312,8 @@ fn request(mut commands: Commands, server: Res<AssetServer>, walk: Res<OnFoot>) 
 
 #[derive(Component)]
 struct PendingRig {
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    motion: Option<super::ragdoll::MotionSource>,
     graph: Handle<AnimationGraph>,
     clips: Clips<AnimationNodeIndex>,
     lengths_s: Clips<f32>,
@@ -314,6 +358,17 @@ fn model(
         return Ok(None);
     }
     file.skins.first().ok_or(ModelError::MissingSkin)?;
+    // A fitted mesh and its movements are independent. Shared tracks
+    // use the same metre cadence and contact times on each player.
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    let file = if let Some(source) = &loading.motion {
+        if !ready(server, source)? {
+            return Ok(None);
+        }
+        files.get(source).ok_or(ModelError::Failed)?
+    } else {
+        file
+    };
     let clip = |name: &str| {
         file.named_animations
             .get(name)
@@ -321,7 +376,6 @@ fn model(
             .ok_or(ModelError::MissingClip)
     };
     let has_every_move = loading.figure.has_every_move();
-    let roadside = loading.figure.roadside();
     let low = |idle, walk| {
         has_every_move
             .then(|| {
@@ -337,20 +391,20 @@ fn model(
         walk: clip("Walk")?,
         run: loading.figure.has_run().then(|| clip("Run")).transpose()?,
         crouched: low("CrouchIdle", "CrouchWalk")?,
-        lying: low(if roadside { "Crawl" } else { "Lie" }, "Crawl")?,
+        lying: low("Lie", "Crawl")?,
         roll: has_every_move
             .then(|| {
                 Ok::<_, ModelError>(Rolled {
                     tumble: clip("Roll")?,
-                    rise: clip(if roadside { "CrouchIdle" } else { "RollUp" })?,
+                    rise: clip("RollUp")?,
                 })
             })
             .transpose()?,
         jump: has_every_move
             .then(|| {
                 Ok::<_, ModelError>(Jumped {
-                    air: clip(if roadside { "Jump" } else { "JumpAir" })?,
-                    run: clip(if roadside { "JumpFall" } else { "RunAir" })?,
+                    air: clip("JumpAir")?,
+                    run: clip("RunAir")?,
                     land: clip("JumpLand")?,
                 })
             })
@@ -365,23 +419,51 @@ fn model(
     Ok(Some((scene.clone(), clips)))
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+struct RigFiles<'w> {
+    files: Res<'w, Assets<Gltf>>,
+    clips: Res<'w, Assets<AnimationClip>>,
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    nodes: Option<Res<'w, Assets<bevy::gltf::GltfNode>>>,
+}
+
 fn resolve(
     mut commands: Commands,
     walk: Res<OnFoot>,
     loading: Query<&Loading>,
     server: Res<AssetServer>,
-    files: Res<Assets<Gltf>>,
-    clip_files: Res<Assets<AnimationClip>>,
+    assets: RigFiles,
     mut graphs: ResMut<Assets<AnimationGraph>>,
 ) {
     let Ok(load) = loading.get(walk.figure) else {
         return;
     };
-    let (scene, mut animations) = match model(&server, &files, load) {
+    let (scene, mut animations) = match model(&server, &assets.files, load) {
         Ok(None) => return,
         Err(error) => return Loading::retry(&mut commands, &server, &walk, load.figure, error),
         Ok(Some(model)) => model,
     };
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    let motion = if let Some(source) = &load.motion {
+        let Some(reference) = assets
+            .files
+            .get(source)
+            .zip(assets.nodes.as_deref())
+            .and_then(|(file, nodes)| super::ragdoll::MotionSource::read(file, nodes))
+        else {
+            return Loading::retry(
+                &mut commands,
+                &server,
+                &walk,
+                load.figure,
+                ModelError::MissingSkin,
+            );
+        };
+        Some(reference)
+    } else {
+        None
+    };
+    let clip_files = &assets.clips;
     animations.climb = animations.climb.filter(|clip| {
         clip_files
             .get(clip)
@@ -400,6 +482,8 @@ fn resolve(
         Transform::from_scale(Vec3::splat(load.figure.scale())),
         Visibility::default(),
         PendingRig {
+            #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+            motion,
             graph: graphs.add(graph),
             clips,
             lengths_s,
@@ -419,7 +503,6 @@ pub(super) struct Gait {
     clips: Clips<AnimationNodeIndex>,
     lengths_s: Clips<f32>,
     walk_cycle_m: f32,
-    roadside: bool,
     walked_m: f32,
     phase: f32,
     /// 0 standing, 1 on the move.
@@ -447,7 +530,6 @@ impl Gait {
             clips,
             lengths_s,
             walk_cycle_m,
-            roadside: false,
             walked_m: 0.,
             phase: 0.,
             weight: 0.,
@@ -464,11 +546,8 @@ impl Gait {
     /// The ground that the two steps cover as they are blended now.
     fn cycle_m(&self) -> f32 {
         self.walk_cycle_m
-            .lerp(if self.roadside { 2.7 } else { RUN_CYCLE_M }, self.running)
-            .lerp(
-                if self.roadside { 0.9 } else { CROUCH_CYCLE_M },
-                self.lowered,
-            )
+            .lerp(RUN_CYCLE_M, self.running)
+            .lerp(CROUCH_CYCLE_M, self.lowered)
             .lerp(CRAWL_CYCLE_M, self.lain)
     }
 
@@ -515,15 +594,11 @@ impl Gait {
             clips.crouched.zip(lengths_s.crouched).zip(weights.crouched),
             clips.lying.zip(lengths_s.lying).zip(weights.lying),
         ];
-        for (i, pair) in low.into_iter().enumerate() {
+        for pair in low {
             let Some(((clip, length_s), weight)) = pair else {
                 continue;
             };
-            let idle_at = if self.roadside && i == 1 {
-                self.phase * length_s.idle
-            } else {
-                self.idle_s % length_s.idle
-            };
+            let idle_at = self.idle_s % length_s.idle;
             hold_clip(player, clip.idle, idle_at, weight.idle);
         }
         let mut go = |clip, length_s, weight| {
@@ -558,16 +633,8 @@ impl Gait {
                     self.climb.land / weight.land,
                 );
             }
-            if self.roadside {
-                let elapsed = at_s.tumble / lengths_s.air;
-                let fall = (elapsed * 2.5).clamp(0., 1.);
-                let total = weight.air + weight.run;
-                hold_played_once(player, clip.air, at_s.tumble, total * (1. - fall));
-                hold_played_once(player, clip.run, fall * lengths_s.run, total * fall);
-            } else {
-                hold_played_once(player, clip.air, at_s.tumble, weight.air);
-                hold_clip(player, clip.run, self.phase * lengths_s.run, weight.run);
-            }
+            hold_played_once(player, clip.air, at_s.tumble, weight.air);
+            hold_clip(player, clip.run, self.phase * lengths_s.run, weight.run);
             hold_played_once(player, clip.land, at_s.rise, weight.land);
         }
         if let Some(((clip, length_s), weight)) =
@@ -747,12 +814,17 @@ fn bind(
                 bones,
                 &joints,
                 rig.figure.scale(),
-                rig.figure.roadside(),
+                rig.figure == Figure::Tidewarden,
             ) {
+                if let Some(source) = &rig.motion {
+                    let motion = source.attach(&mut commands, player, &skin);
+                    commands.entity(walk.figure).insert(motion);
+                    info!("Walk figure: shared m04 motion");
+                }
                 commands.entity(walk.figure).insert(skin);
                 walk.walker.balance.ready = true;
                 info!("Walk figure: active ragdoll ready");
-            } else if rig.figure.roadside() {
+            } else if rig.figure.uses_motion_source() {
                 commands.entity(root).despawn();
                 Loading::retry(
                     &mut commands,
@@ -771,12 +843,7 @@ fn bind(
             info!("Walk figure: ClimbUp ready");
         }
         commands.entity(root).remove::<PendingRig>();
-        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
-        if rig.figure.roadside() {
-            commands.entity(root).insert(TidewardenModel(player));
-        }
-        let mut gait = Gait::new(rig.clips, rig.lengths_s, rig.figure.walk_cycle_m());
-        gait.roadside = rig.figure.roadside();
+        let gait = Gait::new(rig.clips, rig.lengths_s, rig.figure.walk_cycle_m());
         commands
             .entity(player)
             .insert((AnimationGraphHandle(rig.graph.clone()), gait));
@@ -819,23 +886,6 @@ fn animate(
             gait.advance(&walk.walker, walk.moving, &walk.rules, seconds);
         }
         gait.show_on(&mut player);
-    }
-}
-
-#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
-#[derive(Component)]
-struct TidewardenModel(Entity);
-
-/// Roadside's Crawl is a vertical rig pitched about the model origin. Apply that
-/// convention only to this figure, after gait blending. The actor still owns the slope.
-#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
-fn tidewarden_prone(mut models: Query<(&TidewardenModel, &mut Transform)>, gaits: Query<&Gait>) {
-    for (model, mut transform) in &mut models {
-        if let Ok(gait) = gaits.get(model.0) {
-            let down = gait.lain;
-            transform.rotation = Quat::from_rotation_x(82_f32.to_radians() * down);
-            transform.translation = Vec3::new(0., 0.22, -0.85) * down;
-        }
     }
 }
 

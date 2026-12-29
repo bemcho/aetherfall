@@ -138,6 +138,90 @@ fn value<T: serde::de::DeserializeOwned>(node: &Value, key: &str, initial: T) ->
         .unwrap_or(initial)
 }
 
+/// Treat the installed walker as a motion library. Every adult wears the
+/// same walk and climb without changing the length of a limb or adding a mesh.
+#[test]
+#[ignore = "uses the installed m04 movements and the supplied Roadside mesh"]
+fn one_motion_set_fits_the_citys_adult_walkers_and_the_surveyor() {
+    use super::super::motion::Motion;
+    use crate::home::walkers::figures::{Kind, ResidentRules};
+    use std::path::PathBuf;
+    let cells = PathBuf::from(std::env::var_os("AETHERFALL_WALK_CELLS").unwrap());
+    let mut reference = Model::open(cells.parent().unwrap().join("figures/m04-moves.glb"));
+    let (source, indices) = reference.rig(false);
+    let residents = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/models/residents");
+    let primary = PathBuf::from(std::env::var_os("AETHERFALL_RAGDOLL_DIR").unwrap())
+        .join("Tidewarden-Bevy.glb");
+    let adults = ResidentRules::as_written()
+        .figures
+        .into_iter()
+        .filter(|f| matches!(f.kind, Kind::Woman | Kind::Man))
+        .map(|f| {
+            (
+                residents.join(format!("{}.glb", f.file)),
+                false,
+                1.74 / f.height_m,
+            )
+        });
+    let mut count = 0;
+    for (path, full, scale) in adults.chain([(primary, true, 1.84)]) {
+        let model = Model::open(path.clone());
+        let (mut skin, _) = model.rig(full);
+        skin.scale = scale;
+        let rig = skin.layout();
+        let donor = Motion::new(source.clone(), &skin);
+        let mut world = World::new();
+        let body = skin
+            .copy_into(&mut world)
+            .unwrap_or_else(|| panic!("no physical fit for {path:?}"));
+        assert_eq!(body.rig.body().parts.len(), if full { 19 } else { 15 });
+        let mut planted = 0_f32;
+        let mut hand = 0_f32;
+        let mut across = 0_f32;
+        for clip in ["Walk", "Run", "ClimbUp"] {
+            for i in 0..=48 {
+                let t = i as f32 / 48.;
+                let motion = reference.sample(clip, t, &source.bind, &indices);
+                let pose = donor.transfer(&skin, &motion);
+                for (j, at) in pose.iter().enumerate() {
+                    assert!(
+                        at.rotation.is_normalized() && at.translation.is_finite(),
+                        "{path:?} {clip} {i} {j}"
+                    );
+                    if j != 0 {
+                        assert_eq!(at.translation, skin.bind[j].translation);
+                    }
+                }
+                let position = |index| skin.joint(&pose, index).translation;
+                if clip == "ClimbUp" {
+                    if (0.25..0.39).contains(&t) {
+                        let original = source
+                            .joint(&motion, source.layout().arms[0][2])
+                            .translation;
+                        hand = hand.max(position(rig.arms[0][2]).distance(original));
+                    }
+                } else {
+                    let [left, right] = rig.legs.map(|leg| position(leg[2]));
+                    across = across.max((left.x - right.x).abs());
+                    for (reference_leg, leg) in source.layout().legs.into_iter().zip(rig.legs) {
+                        let original = source.joint(&motion, reference_leg[2]).translation;
+                        if original.y < 0.105 {
+                            planted = planted.max((original.z - position(leg[2]).z).abs());
+                        }
+                    }
+                }
+            }
+        }
+        println!("transfer {path:?} width={across:.3} plant={planted:.3} climb_wrist={hand:.3}");
+        assert!(
+            across < 0.24 && planted < 0.035 && hand < 0.065,
+            "{path:?}, {across} / {planted} / {hand}"
+        );
+        count += 1;
+    }
+    assert_eq!(count, 21);
+}
+
 #[test]
 #[ignore = "reads the private Tidewarden GLB from AETHERFALL_RAGDOLL_DIR"]
 fn installed_tidewarden_braces_and_gets_back_up() {

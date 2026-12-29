@@ -8,7 +8,7 @@ use gt_ragdoll::{
 
 use super::anatomy::{ELBOW, HIP, KNEE, Layout, tidewarden};
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 pub(in super::super) struct Skin {
     pub(super) nodes: Vec<Entity>,
     pub(super) bind: Vec<Transform>,

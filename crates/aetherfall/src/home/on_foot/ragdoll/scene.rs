@@ -103,7 +103,7 @@ impl View<'_> {
 pub(super) fn pose(
     mut stage: NonSendMut<Stage>,
     walk: Option<ResMut<OnFoot>>,
-    skins: Query<&Skin>,
+    skins: Query<(&Skin, Option<&super::motion::Motion>)>,
     view: View,
     mut entities: ParamSet<(Query<&mut Transform>, People)>,
 ) {
@@ -119,10 +119,14 @@ pub(super) fn pose(
             ..default()
         };
     }
-    let Ok(skin) = skins.get(walk.figure) else {
+    let Ok((skin, motion)) = skins.get(walk.figure) else {
         return;
     };
-    let Some(mut clip) = skin.read(&entities.p0()) else {
+    let sample = match motion {
+        Some(source) => source.read(skin, &entities.p0()),
+        None => skin.read(&entities.p0()),
+    };
+    let Some(mut clip) = sample else {
         walk.walker.balance.ready = false;
         if stage.fall.is_some() {
             walk.leave = true;
