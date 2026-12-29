@@ -712,6 +712,7 @@ fn compact_auto_limits_only_the_default_and_can_be_reselected_after_ultra() {
     let mut app = gardens_app_with(&scratch, folder, NO_GARDENS_ROW, |app| {
         app.insert_resource(StartupGraphics::Compact);
     });
+    let mut shared_tree = None;
     for (setting, expected) in [
         (None, vec!["cypress"]),
         (Some("ultra"), vec!["cypress", "dandelion"]),
@@ -726,6 +727,9 @@ fn compact_auto_limits_only_the_default_and_can_be_reselected_after_ultra() {
         assert!(garden_root_shown(&mut app), "{setting:?}");
         assert_eq!(close_meshes_held(&app), expected, "{setting:?}");
         assert_eq!(plants(&mut app).len(), 8 + 2 * expected.len());
+        let tree = &app.world().resource::<GardenSpecies>().0[&(Tier::Detail, "cypress".into())];
+        let handles = (tree.mesh.id(), tree.material.id());
+        assert_eq!(*shared_tree.get_or_insert(handles), handles, "{setting:?}");
     }
 }
 
