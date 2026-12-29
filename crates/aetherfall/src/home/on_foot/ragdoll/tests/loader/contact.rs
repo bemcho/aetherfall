@@ -1,6 +1,7 @@
 //! The lowest visible point of a boot can be several centimetres from
 //! the ankle or the physics capsule. Check the real skin in the headless app.
 use super::*;
+mod follow;
 use crate::home::on_foot::{
     tests::climb,
     walker::{ANY_VELOCITY, Steering},
@@ -23,6 +24,10 @@ struct Soles {
 
 impl Soles {
     fn new(world: &mut World) -> Self {
+        Self::sample(world, 0.08)
+    }
+
+    fn sample(world: &mut World, limit: f32) -> Self {
         let (mesh, skin) = world
             .query::<(&Mesh3d, &SkinnedMesh)>()
             .single(world)
@@ -54,7 +59,7 @@ impl Soles {
             .iter()
             .enumerate()
             .step_by((positions.len() / 40_000).max(1))
-            .filter(|(_, p)| p[1] * scale < 0.08)
+            .filter(|(_, p)| p[1] * scale < limit)
             .map(|(i, &p)| Sample {
                 rest: p.into(),
                 bones: bones[i],
@@ -131,6 +136,7 @@ fn drive_walker(
     walk.walker.follow_keys(keys, 0., &*ground, &rules);
     let way = walk.walker.pace(keys, 0., ANY_VELOCITY, &rules, dt);
     walk.walker.step(&*ground, way, &rules, dt);
+    walk.walker.settle(&rules, dt);
     react(&mut walk, before, &*ground, dt);
     walk.moving = walk.walker.walked_m > before.walked_m;
     let w = walk.walker;
