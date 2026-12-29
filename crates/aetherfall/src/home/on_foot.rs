@@ -4,6 +4,7 @@ mod crawl;
 mod edge;
 mod eye;
 mod figure;
+pub(crate) mod footsteps;
 mod gate;
 mod great_hall;
 mod ground;

@@ -16,7 +16,7 @@ use serde::Deserialize;
 use self::{
     climate::{air, solar_hour},
     perches::{Perches, Plant, Point},
-    players::{Listening, View},
+    players::View,
     singers::{Activity, Cut, Perch, Singer},
     timetable::Timetable,
 };
@@ -33,6 +33,11 @@ use super::{
 use crate::{AppState, args::Flags, scene::HomeCover};
 
 pub(crate) const NATURE: &str = "nature";
+
+pub(super) use players::Listening;
+
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct HeardView;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -110,6 +115,7 @@ pub(super) fn add_nature(app: &mut App, flags: &Flags) {
     app.add_systems(
         Update,
         read_city
+            .in_set(HeardView)
             .after(HomeSystems::Sync)
             .before(players::mix)
             .run_if(in_state(AppState::Home))

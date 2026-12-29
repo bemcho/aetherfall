@@ -357,7 +357,7 @@ fn run_share(speed_m_s: f32, rules: &WalkRules) -> f32 {
 }
 
 #[derive(Component)]
-struct Gait {
+pub(super) struct Gait {
     clips: Clips<AnimationNodeIndex>,
     lengths_s: Clips<f32>,
     walk_cycle_m: f32,
@@ -378,6 +378,11 @@ struct Gait {
 }
 
 impl Gait {
+    /// The sound of a foot taking weight follows the same cycle as the picture.
+    pub(super) fn stride(&self) -> (f32, f32) {
+        (self.phase, self.running)
+    }
+
     fn new(clips: Clips<AnimationNodeIndex>, lengths_s: Clips<f32>, walk_cycle_m: f32) -> Self {
         Self {
             clips,

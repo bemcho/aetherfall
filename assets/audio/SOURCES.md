@@ -100,3 +100,9 @@ missing rows to the existing list.
 ```sh
 python3 tools/cut_footsteps.py "$LISTENING_TEST" "$OUTPUT" --report "$REPORT" --credits data/home/credits.ron
 ```
+
+### Conversations in the square
+
+The [three crowd sounds](crowd/README.md) are short cuts of original ambience created
+with Sound for this game on 29/12/2026. They play near groups of residents. The
+Ambience volume adjusts these voices independently of Footsteps and Nature.
