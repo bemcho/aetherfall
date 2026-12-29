@@ -294,9 +294,10 @@ impl Terrain {
                 && n.y.abs() >= street.rules.limits().steepest_rad.cos()
             {
                 let y = mid.y - (mid - face.a).dot(n) / n.y;
-                // Only the walkable contact patch beside the selected feet is
-                // ground. A shelf, a different storey and the risers still block.
-                if (y - floor).abs() <= 0.035 {
+                // The selected paving can have another walkable layer just
+                // below it. Neither layer is an overhead obstruction. Compare
+                // the upper side only. Vertical faces and real shelves block.
+                if y <= floor + 0.035 {
                     return true;
                 }
             }

@@ -450,6 +450,33 @@ fn a_low_ceiling_keeps_the_rise_down() {
 }
 
 #[test]
+fn a_second_layer_below_the_compass_cannot_prevent_a_rise() {
+    use gt_ragdoll::Envelope;
+    // Recorded in the installed compass patch, expressed around the launch point
+    // in metres. The lower face is 3.905 cm below the chosen paving surface.
+    let origin = Vec3::Y * 0.70;
+    let mut paving = Square::flat(Vec3::ZERO);
+    paving.faces.push(
+        [
+            Vec3::new(29.833_334, -0.739_054_4, -1.333_333_4),
+            Vec3::new(-24.166_666, -0.739_054_4, -1.333_333_4),
+            Vec3::new(-24.166_666, -0.739_054_4, 6.666_666_5),
+        ]
+        .map(|p| p + origin),
+    );
+    let stone = Stone::Square(paving);
+    let street = street(&stone);
+    let mut world = World::new();
+    let terrain = terrain::Terrain::spawn(&mut world, &street, origin).unwrap();
+    let boot = Envelope {
+        from: Vec3::new(-1.476_806_4, -0.678_627, 2.071_175_6),
+        to: Vec3::new(-1.443_624_7, -0.597_522_85, 2.015_165_8),
+        radius: 0.069_134_84,
+    };
+    assert!(terrain.room_for(&street, &boot, Vec3::ZERO));
+}
+
+#[test]
 fn a_contact_on_the_paving_is_not_a_ceiling_and_cannot_mask_a_wall() {
     use gt_ragdoll::Envelope;
     let mut paving = Square::flat(Vec3::ZERO);

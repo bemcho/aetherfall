@@ -200,7 +200,9 @@ fn installed_tidewarden_braces_and_gets_back_up() {
         println!("Tidewarden {clip} {:?}", fall.trace);
         assert!(up, "{clip} at {:?}, {:?}", w.feet, fall.body.rig.metrics());
         assert!(
-            fall.trace.last_sole_depth_m <= 0.01,
+            fall.trace.last_sole_depth_m <= 0.01
+                && fall.trace.max_sole_depth_m <= 0.05
+                && fall.body.rig.metrics().max_joint_gap < 0.02,
             "{clip}: {:?}",
             fall.trace
         );
@@ -295,7 +297,9 @@ fn installed_m04_lands_on_the_actual_compass_paving() {
         }
         println!("m04 plaza {hz} Hz {:?}", fall.trace);
         assert!(
-            fall.trace.last_sole_depth_m <= 0.01,
+            fall.trace.last_sole_depth_m <= 0.01
+                && fall.trace.max_sole_depth_m <= 0.05
+                && fall.body.rig.metrics().max_joint_gap < 0.02,
             "{hz}: {:?}",
             fall.trace
         );

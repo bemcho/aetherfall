@@ -16,7 +16,11 @@ use super::{
     terrain::{Street, Terrain},
 };
 
-const TICK: Duration = Duration::from_nanos(8_333_333);
+// At 7 m/s one control tick takes a boot through more than its radius.
+// Refresh contacts in between, instead of revisiting the same stale contacts
+// in more solver substeps. Only this small world uses the faster clock.
+const CONTACTS_PER_STEP: u32 = 3;
+const CONTACT_TICK: Duration = Duration::from_nanos(2_777_778);
 const STEP: f32 = 1. / 120.;
 
 #[derive(Default)]
@@ -223,14 +227,14 @@ pub(super) enum Outcome {
 fn physics(gravity: f32) -> App {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, TransformPlugin, PhysicsPlugins::default()))
-        .insert_resource(Time::<Fixed>::from_duration(TICK))
+        .insert_resource(Time::<Fixed>::from_duration(CONTACT_TICK))
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO))
-        .insert_resource(SubstepCount(6))
+        .insert_resource(SubstepCount(4))
         .insert_resource(Gravity(Vec3::NEG_Y * gravity));
     app.finish();
     app.cleanup();
     app.update();
-    app.insert_resource(TimeUpdateStrategy::ManualDuration(TICK));
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(CONTACT_TICK));
     app
 }
 
@@ -361,7 +365,32 @@ impl Fall {
         let world = self.app.world_mut();
         let supported = self.body.support(world);
         self.drive.step(world, intent, supported, STEP);
-        self.app.update();
+        let mut impact = None;
+        for _ in 0..CONTACTS_PER_STEP {
+            self.app.update();
+            let world = self.app.world();
+            if self.age - self.last_impact > 0.22
+                && let Some((point, impulse)) = self.body.impact(world)
+                && impact.is_none_or(|(_, largest)| impulse > largest)
+            {
+                impact = Some((point, impulse));
+            }
+            #[cfg(test)]
+            {
+                let at = space.city(self.body.rig.hips(world)?.translation);
+                if let Some((height, _)) =
+                    street.stone.floor(at, 0.04 * space.unit, 1.35 * space.unit)
+                {
+                    // Measure the actual collider at every contact update. The
+                    // envelope for the rise extends past the physical sole.
+                    let deepest = self
+                        .drive
+                        .boot_depth(world, (height - space.origin.y) / space.unit);
+                    self.trace.max_sole_depth_m = self.trace.max_sole_depth_m.max(deepest);
+                    self.trace.last_sole_depth_m = deepest;
+                }
+            }
+        }
         let world = self.app.world_mut();
         self.body.rig.sample(world);
         let hips = self.body.rig.hips(world)?.translation;
@@ -370,15 +399,6 @@ impl Fall {
             return None;
         }
         let floor = street.stone.floor(at, 0.04 * space.unit, 1.35 * space.unit);
-        #[cfg(test)]
-        if let Some((height, _)) = floor {
-            // Exact lower support of each physical boot in the flat test cases.
-            // Measure separately from the larger get-up clearance envelope.
-            let level = (height - space.origin.y) / space.unit;
-            let deepest = self.drive.boot_depth(world, level);
-            self.trace.max_sole_depth_m = self.trace.max_sole_depth_m.max(deepest);
-            self.trace.last_sole_depth_m = deepest;
-        }
         let feet = at.with_y(floor.map_or(at.y - 0.65 * space.unit, |(h, _)| h));
         if street.stone.is_in_deep_water(feet, street.rules.limits()) {
             return None;
@@ -387,8 +407,7 @@ impl Fall {
         // Follow the displaced player while the solver remains in its original frame.
         // write_pose will put the bones back in their exact world positions.
         world.get_mut::<Transform>(self.body.root)?.translation = space.metres(feet);
-        if self.age - self.last_impact > 0.22
-            && let Some((point, impulse)) = self.body.impact(world)
+        if let Some((point, impulse)) = impact
             && impulse > 0.22 * super::RULES.mass_kg
         {
             self.last_impact = self.age;
