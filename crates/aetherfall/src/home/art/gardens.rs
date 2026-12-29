@@ -281,9 +281,19 @@ enum ReleaseCheck {
     Refused(GardenError),
 }
 
+/// Only fitted base models and replacement scenes can cross a layout change.
+/// The new layout still checks every pin. Close forms have their own checks
+/// and compression rules, and far groups depend on the exact placement set.
+struct SharedFiles {
+    manifest: [u8; 32],
+    species: GardenSpecies,
+    scenes: GardenScenes,
+}
+
 #[derive(Resource)]
 struct GardenState {
     release: ReleaseCheck,
+    shared: Option<SharedFiles>,
     /// Manual choices always use Full here, regardless of the texture budget.
     profile: StartupGraphics,
     /// The settings name a quality themselves: the default does not stand in for one.
@@ -373,6 +383,7 @@ fn add_planting(app: &mut App, playtest: bool) {
     app.insert_resource(GardenRow(GardenChoice::DEFAULT))
         .insert_resource(GardenState {
             release: ReleaseCheck::NotAsked,
+            shared: None,
             profile: StartupGraphics::Full,
             quality_stored: false,
             warned_unknown: false,
@@ -404,10 +415,17 @@ fn add_planting(app: &mut App, playtest: bool) {
         // was left while the file was loading.
         .add_systems(
             PreUpdate,
-            planting::retain_species_surfaces
+            (
+                // Retire handles from a different release before asset tracking.
+                // A same-frame load in Update can otherwise revive an old label.
+                finish_the_check
+                    .run_if(in_state(AppState::Home))
+                    .run_if(gardens_wanted),
+                planting::retain_species_surfaces.run_if(not(any_with_component::<Fitted>)),
+            )
+                .chain()
                 .after(handle_internal_asset_events)
-                .before(AssetTrackingSystems)
-                .run_if(not(any_with_component::<Fitted>)),
+                .before(AssetTrackingSystems),
         )
         // In every state: Off chosen in battle lets go of the files there.
         .add_systems(
@@ -423,9 +441,7 @@ fn add_planting(app: &mut App, playtest: bool) {
         .add_systems(
             Update,
             (
-                (ask_for_the_release, finish_the_check)
-                    .chain()
-                    .run_if(gardens_wanted),
+                ask_for_the_release.run_if(gardens_wanted),
                 uproot_changed_gardens,
                 swap::load_the_close_files
                     .run_if(gardens_standing)
@@ -553,6 +569,8 @@ fn read_the_gardens_row(
     mut state: ResMut<GardenState>,
     mut row: ResMut<GardenRow>,
     mut close: ResMut<CloseLoad>,
+    mut species: ResMut<GardenSpecies>,
+    mut scenes: ResMut<GardenScenes>,
 ) {
     let value = settings
         .as_deref()
@@ -579,6 +597,22 @@ fn read_the_gardens_row(
     // the old bed and pending reads before asking for the other layout, even on
     // a direct switch from Auto to Ultra. A refused release stays refused.
     if choice != GardenChoice::Off && state.profile != profile {
+        state.shared = match (&state.release, state.told_fit) {
+            (ReleaseCheck::Ready(release), Some(previous)) => {
+                let mut shared = std::mem::take(&mut *species);
+                shared.0.retain(|(tier, name), _| {
+                    previous.held_tiers().contains(tier)
+                        && choice.held_tiers().contains(tier)
+                        && preset::base_tiers(profile, name).contains(tier)
+                });
+                Some(SharedFiles {
+                    manifest: release.manifest,
+                    species: shared,
+                    scenes: std::mem::take(&mut *scenes),
+                })
+            }
+            _ => None,
+        };
         state.profile = profile;
         if !matches!(state.release, ReleaseCheck::Refused(_)) {
             state.release = ReleaseCheck::NotAsked;
@@ -653,16 +687,22 @@ fn hold_the_first_picture(
     hold.set_if_neq(FirstPictureHold(missing));
 }
 
-/// Lets go of every species mesh, material and replacement scene, and of the samples that draw
-/// them; a later choice loads them again.
+/// Drop the old planting and samples. Off and a refused release also
+/// release any files held over for the next layout.
 fn drop_the_files(
     mut commands: Commands,
+    row: Res<GardenRow>,
     mut state: ResMut<GardenState>,
     mut species: ResMut<GardenSpecies>,
     mut far: ResMut<FarGreen>,
     mut scenes: ResMut<GardenScenes>,
     samples: Query<Entity, With<PipelineSample>>,
 ) {
+    if state.shared.is_some()
+        && (row.0 == GardenChoice::Off || matches!(&state.release, ReleaseCheck::Refused(_)))
+    {
+        state.shared = None;
+    }
     if state.told_fit.is_some() {
         state.told_fit = None;
     }
@@ -863,15 +903,31 @@ fn ask_for_the_release(folder: Res<GardenFolder>, mut state: ResMut<GardenState>
     };
 }
 
-fn finish_the_check(mut state: ResMut<GardenState>) {
+fn finish_the_check(
+    mut state: ResMut<GardenState>,
+    mut species: ResMut<GardenSpecies>,
+    mut scenes: ResMut<GardenScenes>,
+) {
     let ReleaseCheck::Checking(task) = &mut state.release else {
         return;
     };
     let Some(checked) = block_on(poll_once(task)) else {
         return;
     };
+    let shared = state.shared.take();
     state.release = match checked {
         Ok(release) => {
+            if let Some(shared) = shared
+                && shared.manifest == release.manifest
+            {
+                info!(
+                    "Home gardens: reusing {} species models and {} replacement scenes",
+                    shared.species.0.len(),
+                    shared.scenes.0.len()
+                );
+                *species = shared.species;
+                *scenes = shared.scenes;
+            }
             log_what_the_check_left_out(&release);
             ReleaseCheck::Ready(Box::new(release))
         }
