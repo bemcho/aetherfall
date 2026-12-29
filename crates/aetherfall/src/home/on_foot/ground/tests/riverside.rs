@@ -6,7 +6,7 @@ use super::super::super::{
 };
 use super::*;
 
-/// Hold W with the real standing capsule. Never step up onto the seat.
+/// Hold W with the real standing capsule and reject a climb onto the seat.
 fn approach(stone: &Stone, from: Vec3, heading: Vec2, rate: u16) -> Vec3 {
     let rules = WalkRules::trial();
     let step = stone.step(from, Vec2::ZERO, rules.body(), rules.limits());
@@ -144,14 +144,32 @@ fn the_oak_benches_leave_both_paths_open_and_stop_the_walker_at_each_seat() {
                 walk_past_the_oak(&stone, south, heading, rate);
             }
         }
-        for east in [-72.30, -63.65] {
+        for (east, level) in [(-72.30, 0.52), (-63.65, 0.31)] {
             let from = footing(&stone, east, 289.72);
             let end = approach(&stone, from, Vec2::Y, rate);
             assert!(
-                end.z > from.z && end.z < 291.5 - 1.0,
+                end.z > from.z && end.z < 291.5 - 1.0 && end.y < HIGH_ROOT + level + 0.9,
                 "expected the seat in front of {from} at {rate} Hz: {end}"
             );
         }
         println!("West pond {rate} Hz: eight passages clear, two seats solid");
+    }
+}
+
+#[test]
+#[ignore = "reads the installed west pond walking cells"]
+fn the_east_bench_no_longer_blocks_the_old_spot_on_the_garden_path() {
+    let mut ground = installed_ground();
+    settle(&mut ground, Vec3::new(-62.5, HIGH_ROOT, 279.5));
+    let stone = Stone::City(ground);
+    // The light path through the old western seat misses the eastern one.
+    // Cross its short axis, from the path towards the garden.
+    let from = footing(&stone, -62.5, 282.5);
+    for rate in [20, 60, 144] {
+        let end = approach(&stone, from, Vec2::NEG_Y, rate);
+        assert!(
+            end.z < 278.5 && (end.x - from.x).abs() < 0.02 && end.y < HIGH_ROOT + 1.,
+            "old east seat at 279.5, {rate} Hz: {from} to {end}"
+        );
     }
 }
