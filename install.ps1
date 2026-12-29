@@ -393,17 +393,19 @@ function Say-RoomForTheBuild([string]$Root) {
 function Get-BuildJobs {
     if ($env:CARGO_BUILD_JOBS) { return $env:CARGO_BUILD_JOBS }
     try {
-        # FreePhysicalMemory is in KiB. Reserve 2 GiB and allow 2 GiB per compiler.
+        # FreePhysicalMemory is in KiB. Aim for 2 GiB per compiler and keep two
+        # jobs on a multicore machine unless the caller chooses otherwise.
         $free = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).FreePhysicalMemory
         if ($free -gt 0) {
             $jobs = [int][Math]::Floor($free / 2MB) - 1
-            return [Math]::Max(1, [Math]::Min([Environment]::ProcessorCount, $jobs))
+            return [Math]::Min([Environment]::ProcessorCount, [Math]::Max(2, $jobs))
         }
     } catch { return $null }
 }
 
 function Get-BuildIdentity {
     $compiler = $cpuName = $features = ''
+    $units = if ($env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS) { $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS } else { '8' }
     $mode = 'portable'
     try {
         $compiler = (& rustc -vV 2>$null) -join "`n"
@@ -420,12 +422,12 @@ function Get-BuildIdentity {
             }
         }
     } catch { $mode = 'portable' }
-    $inputs = @($mode, $compiler, $cpuName, $features,
+    $inputs = @($mode, $compiler, $cpuName, $features, $units,
                 $env:RUSTFLAGS, $env:CARGO_ENCODED_RUSTFLAGS, $env:CARGO_BUILD_RUSTFLAGS) -join "`n"
     $sha = [Security.Cryptography.SHA256]::Create()
     try { $key = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($inputs))).Replace('-', '') }
     finally { $sha.Dispose() }
-    return @{ Mode = $mode; Key = $key; Compiler = $compiler }
+    return @{ Mode = $mode; Key = $key; Compiler = $compiler; Units = $units }
 }
 
 function Build-Game([string]$Root) {
@@ -453,7 +455,8 @@ function Build-Game([string]$Root) {
     $jobs = Get-BuildJobs
     if ($jobs) { $variables.CARGO_BUILD_JOBS = "$jobs" }
     else { $jobs = 'automatic' }
-    Say "Release build: CPU $($plan.Mode), compiler jobs $jobs."
+    $variables.CARGO_PROFILE_RELEASE_CODEGEN_UNITS = $plan.Units
+    Say "Release build: CPU $($plan.Mode), compiler jobs $jobs, codegen units $($plan.Units)."
     Invoke-WithEnvironment $variables {
         & cargo build --release -p aetherfall
         if ($LASTEXITCODE -ne 0) {

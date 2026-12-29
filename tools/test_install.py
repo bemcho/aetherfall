@@ -89,6 +89,7 @@ esac""",
     clone) cp -R "$TEMPLATE" "$3" ;;
 esac""",
     "cargo": """echo "compiler ${CARGO_BUILD_RUSTFLAGS:-}|${RUSTFLAGS:-}|${CARGO_ENCODED_RUSTFLAGS:-}|${CARGO_BUILD_JOBS:-}" >> "$CALLS"
+echo "codegen ${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-}" >> "$CALLS"
 [ -z "${FAKE_BUILD_STATUS:-}" ] || exit "$FAKE_BUILD_STATUS"
 [ -z "${FAKE_NO_PROGRAM:-}" ] || exit 0
 mkdir -p "$CARGO_TARGET_DIR/release/deps" "$CARGO_TARGET_DIR/release/build" \\
@@ -431,6 +432,31 @@ class InstallCases:
         self.assert_done(self.install())
         self.assertEqual(self.called("compiler ")[-1].split("|")[-1], "8")
 
+    def test_build_uses_multiple_jobs_on_multicore_hosts_even_when_ram_is_tight(self):
+        self.environment.update(FAKE_SYSTEM="Darwin", FAKE_HOST="aarch64-apple-darwin",
+                                FAKE_MACHINE="arm64", FAKE_RAM=str(4 << 30),
+                                FAKE_CHANGES=" M src/main.rs")
+        for cores, jobs in [(8, 2), (2, 2), (1, 1)]:
+            self.environment["FAKE_CORES"] = str(cores)
+            run = self.install()
+            self.assert_done(run)
+            self.assertEqual(self.called("compiler ")[-1].split("|")[-1], str(jobs))
+            self.assertIn(f"compiler jobs {jobs}", run.output)
+
+    def test_linux_build_splits_large_crates_and_respects_both_cargo_overrides(self):
+        self.environment.update(FAKE_CORES="2")
+        run = self.install()
+        self.assert_done(run)
+        self.assertEqual(self.called("compiler ")[0].split("|")[-1], "2")
+        self.assertIn("codegen units 8", run.output)
+        self.environment.update(CARGO_BUILD_JOBS="1", CARGO_PROFILE_RELEASE_CODEGEN_UNITS="4")
+        self.assert_done(self.install())
+        self.assert_done(self.install())
+        self.assertEqual(self.called("codegen "), ["codegen 8", "codegen 4"])
+        self.assertEqual(self.called("compiler ")[-1].split("|")[-1], "1")
+        self.assert_done(self.install("--portable"))
+        self.assertEqual(self.called("codegen ")[-1], "codegen 4")
+
     def test_intel_mac_can_build_natively_and_rosetta_uses_a_portable_fallback(self):
         self.environment.update(FAKE_SYSTEM="Darwin", FAKE_MACHINE="x86_64",
                                 FAKE_HOST="x86_64-apple-darwin")
@@ -441,6 +467,17 @@ class InstallCases:
         self.assertIn("Rosetta", run.output)
         self.assertEqual(["target-cpu=native" in row for row in self.called("compiler ")],
                          [True, False])
+
+    def test_native_apple_silicon_terminal_with_intel_rust_skips_cpu_tuning(self):
+        self.environment.update(FAKE_SYSTEM="Darwin", FAKE_MACHINE="arm64",
+                                FAKE_HOST="x86_64-apple-darwin")
+        run = self.install()
+        self.assert_done(run)
+        self.assertIn("Intel Rust on Apple Silicon", run.output)
+        self.assertNotIn("target-cpu=native", self.called("compiler ")[0])
+        self.environment.update(FAKE_HOST="aarch64-apple-darwin", FAKE_CPU="apple-m4")
+        self.assert_done(self.install())
+        self.assertIn("target-cpu=native", self.called("compiler ")[-1])
 
     def test_caller_flags_and_jobs_win_without_exposing_them_in_the_stamp(self):
         self.environment.update(RUSTFLAGS="-Clink-arg=custom-input", CARGO_BUILD_JOBS="2")
@@ -705,10 +742,11 @@ class InstallWithBusyboxSh(InstallCases, Installation):
 
     def setUp(self):
         super().setUp()
-        # Some ash builds run their own uname and sysctl before looking on PATH.
+        # Some ash builds choose their own applets before looking on PATH.
         script = self.checkout / "install.sh"
         script.write_text('uname() { "$SCRATCH/programs/uname" "$@"; }\n'
                           'sysctl() { "$SCRATCH/programs/sysctl" "$@"; }\n'
+                          'nproc() { "$SCRATCH/programs/nproc" "$@"; }\n'
                           + script.read_text())
 
 

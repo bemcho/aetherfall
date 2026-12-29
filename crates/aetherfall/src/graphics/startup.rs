@@ -118,8 +118,8 @@ impl StartupGraphics {
         }
     }
 
-    /// The installed city's shared maps take 2.3 GiB at full size, 1.1 GiB at 2048,
-    /// 367 MiB at 1024 and 100 MiB at 512. Leave room for meshes, gardens, the display
+    /// R19's 369 shared maps take 2,440 MiB at full size, 1,244 MiB at 2048,
+    /// 407 MiB at 1024 and 163 MiB at 512. Leave room for meshes, gardens, the display
     /// and the streamer's own safety margin. Shared system RAM isn't dedicated VRAM.
     fn select(kind: Kind, reading: Option<VramReading>) -> (Self, Self) {
         let Some(reading) = reading else {
@@ -311,7 +311,8 @@ fn log_hardware(device: &RenderDevice, ram: Option<HostMemory>, batch: CityMapBa
     };
     let features = device.features();
     info!(
-        "Startup hardware: cpu_threads={} {memory} city_map_batch={maps} max_texture_2d={} bc={} timestamp_queries={}",
+        "Startup hardware: arch={} cpu_threads={} {memory} city_map_batch={maps} max_texture_2d={} bc={} timestamp_queries={}",
+        std::env::consts::ARCH,
         bevy::tasks::available_parallelism(),
         device.limits().max_texture_dimension_2d,
         features.contains(WgpuFeatures::TEXTURE_COMPRESSION_BC),
