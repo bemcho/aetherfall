@@ -11,7 +11,7 @@ use bevy::prelude::*;
 use gt_collision::{BodySize, Flown, StepLimits, Stepped};
 
 use super::{
-    stone::{Footing, Stone},
+    stone::{ClimbCheck, Footing, Stone},
     walker::WalkRules,
 };
 use crate::home::walkers::life::{self, Gait, LifeState, Role};
@@ -406,7 +406,7 @@ impl<S: Footing> Footing for AmongPeople<'_, S> {
         self.solid.climbing_stone()
     }
 
-    fn free_for_climb(&self, from: Vec3, to: Vec3, body: BodySize) -> bool {
+    fn free_for_climb(&self, from: Vec3, to: Vec3, body: BodySize, check: ClimbCheck) -> bool {
         let way = (to - from).xz();
         let clear = |post: &Post| {
             if post.top <= from.y.min(to.y) || post.soles >= from.y.max(to.y) + body.height_m {
@@ -416,8 +416,11 @@ impl<S: Footing> Footing for AmongPeople<'_, S> {
             let nearest = from.xz() + way * along.clamp(0., 1.);
             post.room_to(nearest, body.radius_m) > 0.
         };
-        self.posts.iter().chain(&self.climb_only).all(clear)
-            && self.solid.free_for_climb(from, to, body)
+        // Someone who arrives after takeoff cannot hold the body in the
+        // air indefinitely. Doors and stone always have the last word.
+        (check == ClimbCheck::AfterCrowdWait
+            || self.posts.iter().chain(&self.climb_only).all(clear))
+            && self.solid.free_for_climb(from, to, body, check)
     }
 }
 

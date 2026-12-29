@@ -6,7 +6,8 @@ use gt_collision::{BodySize, Over, OverLimits, Support};
 use serde::Deserialize;
 
 use super::{
-    stone::{Footing, Stone},
+    roll::MELT_S,
+    stone::{ClimbCheck, Footing, Stone},
     walker::WalkRules,
 };
 
@@ -19,6 +20,7 @@ pub(super) struct ClimbRules {
     thickest_m: f32,
     aside_m: f32,
     rise_m_s: f32,
+    crowd_wait_s: f32,
 }
 
 // The fitted m04 ClimbUp. The clip has no net root travel. Measurements of the
@@ -52,6 +54,7 @@ pub(super) struct Climb {
     approach_s: f32,
     rise_s: f32,
     elapsed_s: f32,
+    waiting_s: f32,
     down_m_s: f32,
     landed_s: Option<f32>,
 }
@@ -164,6 +167,7 @@ impl Climb {
             approach_s,
             rise_s: rise_m / rules.climb.rise_m_s,
             elapsed_s: 0.,
+            waiting_s: 0.,
             down_m_s: 0.,
             landed_s: None,
         })
@@ -173,8 +177,12 @@ impl Climb {
     /// into the street below. A bystander beyond the landing can stand there.
     fn free(&self, solid: &impl Footing, rules: &WalkRules) -> bool {
         let back = self.takeoff - self.forward * rules.scale.metres(BACK_M);
-        solid.free_for_climb(self.from, self.takeoff, Self::envelope(rules))
-            && self.clear_ahead(back, solid, rules)
+        solid.free_for_climb(
+            self.from,
+            self.takeoff,
+            Self::envelope(rules),
+            ClimbCheck::Launch,
+        ) && self.clear_ahead(back, solid, rules, ClimbCheck::Launch)
     }
 
     fn envelope(rules: &WalkRules) -> BodySize {
@@ -184,24 +192,34 @@ impl Climb {
         }
     }
 
-    fn clear_ahead(&self, from: Vec3, solid: &impl Footing, rules: &WalkRules) -> bool {
+    fn clear_ahead(
+        &self,
+        from: Vec3,
+        solid: &impl Footing,
+        rules: &WalkRules,
+        check: ClimbCheck,
+    ) -> bool {
         let wide = Self::envelope(rules);
         let far = self.exit + self.forward * rules.scale.metres(0.70);
-        solid.free_for_climb(from, far, wide) && solid.free_for_climb(self.exit, self.landing, wide)
+        solid.free_for_climb(from, far, wide, check)
+            && solid.free_for_climb(self.exit, self.landing, wide, check)
     }
 
     fn remaining_clear(&self, feet: Vec3, solid: &impl Footing, rules: &WalkRules) -> bool {
-        let body = rules.body();
         if self.phase() >= 1. {
-            // Once falling, only the landing tile must stay available.
-            // step_in_air handles a late arrival just as on an ordinary jump.
-            return solid
-                .climbing_stone()
-                .is_some_and(|stone| stone.free_for_climb(feet, self.landing, body));
+            // The fall is vertical. The air sweep uses the held floor
+            // directly, including while a replacement is pending.
+            return true;
         }
+        let body = rules.body();
+        let check = if self.waiting_s >= rules.climb.crowd_wait_s {
+            ClimbCheck::AfterCrowdWait
+        } else {
+            ClimbCheck::Crossing
+        };
         let mut from = feet;
         if self.elapsed_s < self.approach_s {
-            if !solid.free_for_climb(feet, self.takeoff, body) {
+            if !solid.free_for_climb(feet, self.takeoff, body, check) {
                 return false;
             }
             from = self.takeoff;
@@ -209,7 +227,7 @@ impl Climb {
         // The back of the wider check starts at the back of the capsule.
         // Rechecking the original takeoff would let a passer-by pull us back.
         let inset = Self::envelope(rules).radius_m - body.radius_m;
-        self.clear_ahead(from + self.forward * inset, solid, rules)
+        self.clear_ahead(from + self.forward * inset, solid, rules, check)
     }
 
     /// Before lifting off the near side, a clear path back can end the
@@ -223,8 +241,8 @@ impl Climb {
         };
         let body = rules.body();
         let ground = feet.with_y(self.from.y);
-        solid.free_for_climb(feet, self.from, body)
-            && solid.free_for_climb(self.from, self.from, body)
+        solid.free_for_climb(feet, self.from, body, ClimbCheck::Crossing)
+            && solid.free_for_climb(self.from, self.from, body, ClimbCheck::Crossing)
             && stone.is_clear(self.from, body)
             && !stone
                 .step(self.from, Vec2::ZERO, body, rules.limits())
@@ -355,12 +373,18 @@ impl Climb {
         if self.remaining_clear(feet, solid, rules)
             && let Some(here) = next.move_on(feet, solid, rules, seconds)
         {
+            // Once committed after the wait, finish the stride without
+            // making the same bystander stop each subsequent picture.
+            if self.waiting_s < rules.climb.crowd_wait_s {
+                next.waiting_s = 0.;
+            }
             *self = next;
             return Some(here);
         }
         if self.can_return(feet, solid, rules) {
             return None;
         }
+        self.waiting_s = (self.waiting_s + seconds).min(rules.climb.crowd_wait_s);
         Some(feet)
     }
 
@@ -402,12 +426,10 @@ impl Climb {
             rules.body(),
             rules.limits(),
         )?;
-        if fall.met_wall
-            || fall.met_roof
-            || self.from.y - fall.feet.y > rules.scale.metres(rules.jump.deepest_fall_m)
-        {
+        if fall.met_wall || fall.met_roof {
             return None;
         }
+        let mut landed = fall.feet;
         match fall.support {
             Support::Air if self.elapsed_s - end_s < 2. => {
                 self.down_m_s = -rules.scale.real(fall.velocity.y);
@@ -420,12 +442,14 @@ impl Climb {
                 if normal == Vec3::Y
                     && let Some(stone) = solid.climbing_stone()
                 {
-                    return Some(self.settle_on_flat_stone(stone, fall.feet, rules));
+                    landed = self.settle_on_flat_stone(stone, fall.feet, rules);
                 }
             }
             _ => return None,
         }
-        Some(fall.feet)
+        // A contact can be a fraction of a millimetre inside level stone.
+        // Compare the confirmed footing with the same strict limit as launch.
+        (self.from.y - landed.y <= rules.scale.metres(rules.jump.deepest_fall_m)).then_some(landed)
     }
 
     /// The air cast can stop a fraction of a millimetre inside level paving.
@@ -511,6 +535,22 @@ pub(super) struct ClimbPose {
 }
 
 impl ClimbPose {
+    /// Movement resumes at contact. Fade the last mixture of clips together
+    /// so the first walking step can play without cutting off the landing.
+    pub(super) fn melt_away(&mut self, seconds: f32) {
+        let weight = self.up + self.air + self.land;
+        let loss = seconds / MELT_S;
+        if weight <= loss {
+            *self = Self::default();
+            return;
+        }
+        let keep = 1. - loss / weight;
+        self.up *= keep;
+        self.air *= keep;
+        self.land *= keep;
+        self.landing_s += seconds;
+    }
+
     pub(super) fn leaves(self) -> f32 {
         (1. - self.up - self.air - self.land).max(0.)
     }

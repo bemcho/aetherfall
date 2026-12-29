@@ -57,7 +57,7 @@ use crawl::Slope;
 pub(super) use people::step_in_the_open;
 use people::{AmongPeople, People};
 use solid::SolidError;
-use stone::{Footing, Stone};
+use stone::{ClimbCheck, Footing, Stone};
 use walker::{CROUCH_TOO, CROUCH_TOO_NAME, FIXED_KEYS, Steering, WalkRules, Walker, steering};
 
 #[derive(Resource, Default)]
@@ -730,9 +730,9 @@ impl Footing for AsTheGateStands<'_> {
         Some(self.stone)
     }
 
-    fn free_for_climb(&self, from: Vec3, to: Vec3, body: BodySize) -> bool {
+    fn free_for_climb(&self, from: Vec3, to: Vec3, body: BodySize, check: ClimbCheck) -> bool {
         self.share_of(from, (to - from).xz(), body) == 1.
-            && self.stone.free_for_climb(from, to, body)
+            && self.stone.free_for_climb(from, to, body, check)
     }
 }
 

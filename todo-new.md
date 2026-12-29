@@ -178,7 +178,6 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ### Movement and city checks held on 29/12/2026
 
-- [ ] **[agent3] Rail climbing.** Review of `753f4828` found a possible permanent hold when a greenhouse appears during a crossing or the loaded floor changes. Holding a direction can also cut from landing to walking in a single frame. Keep the 3 m drop limit, immediate control and all eight regression cases. A further repair needs the owner's decision.
 - [ ] **[agent4] Crawling on steps.** The contact check on `5dd5ba9c` still reports 9.44 cm of slip at a stop and 14 cm of boot penetration on rising. Preserve the 2 cm limit and the same 123 stair edges. A further repair needs the owner's decision.
 - [ ] **[agent5, 3d_assets] Pale stone at the east house.** The 29/12/2026 whole-city check of the frozen H043-pale pair against r18 lost 24 standing positions and 85 links and gained two positions and 13 links. All 15 destinations and the 48-step northern route stayed open. The table minimum also differs by 7.58 cm. Keep the selected shape unchanged and outside the release until the access loss and the table discrepancy are resolved. Exclude the wider and green trials. See `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/torn-sheets/h043-r18-reach/REPORT-9bc55ffc.md`.
 

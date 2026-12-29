@@ -486,10 +486,12 @@ impl Gait {
 
     fn advance(&mut self, walker: &Walker, moving: bool, rules: &WalkRules, seconds: f32) {
         let is_hidden = self.on_foot() == 0.;
-        self.climb = match walker.posture {
-            Posture::Climbing(climb) if self.clips.climb.is_some() => climb.pose(rules),
-            _ => ClimbPose::default(),
-        };
+        match walker.posture {
+            Posture::Climbing(climb) if self.clips.climb.is_some() => {
+                self.climb = climb.pose(rules)
+            }
+            _ => self.climb.melt_away(seconds),
+        }
         self.show_roll(walker, moving, rules, seconds);
         self.show_jump(walker, moving, rules, seconds);
         // Below a roll the other clips wait. Once it is over they are at once as the walker is now,
