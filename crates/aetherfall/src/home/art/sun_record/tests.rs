@@ -654,8 +654,15 @@ fn a_wrong_sum_a_short_file_and_a_missing_file_are_refused() {
     ));
 }
 
+// Log capture is local to the test thread. Otherwise another test polling
+// Bevy's shared task pool can run this fixture's PostUpdate and log its reason.
+fn keep_record_logs_on_this_thread(app: &mut App) {
+    app.edit_schedule(PostUpdate, |schedule| {
+        schedule.set_executor(SingleThreadedExecutor::new());
+    });
+}
+
 /// Live Home with Recorded chosen, before its first frame, that looks for a record in `sources`.
-/// It logs from this thread.
 fn unstarted_home(scratch: &Scratch, sources: RecordSources) -> App {
     let settings = format!("game.{SUN_SHADOWS_SETTING} = recorded\n");
     fs::write(scratch.0.join("settings.txt"), settings).expect("a settings file");
@@ -666,9 +673,7 @@ fn unstarted_home(scratch: &Scratch, sources: RecordSources) -> App {
         add_headless_visibility(app);
         app.insert_resource(sources);
     });
-    app.edit_schedule(PostUpdate, |schedule| {
-        schedule.set_executor(SingleThreadedExecutor::new());
-    });
+    keep_record_logs_on_this_thread(&mut app);
     // These apps have no engine shader to answer.
     app.insert_resource(ShadowShader::ReadsTheRecord);
     app
@@ -1489,6 +1494,7 @@ fn resting_on_the_row(scratch: &Scratch, sources: RecordSources, card: Card) -> 
     let settings = format!("game.{SUN_SHADOWS_SETTING} = recorded\n");
     fs::write(scratch.0.join("settings.txt"), settings).expect("a settings file");
     let mut app = live_home_app(scratch, |app| {
+        keep_record_logs_on_this_thread(app);
         add_ui_layout(app);
         app.add_plugins(ButtonPlugin);
         open_the_screen(app);
@@ -1513,6 +1519,24 @@ fn resting_on_the_row(scratch: &Scratch, sources: RecordSources, card: Card) -> 
 
 fn says(line: &str) -> String {
     format!("Recorded: {line} {RECORDED_SAYS}")
+}
+
+#[test]
+fn the_settings_row_logs_its_card_shortage_on_the_calling_thread() {
+    let scratch = Scratch::new("sun-record-settings-log");
+    let made_up = MadeUp::in_scratch(&scratch);
+    let no_room = Card {
+        free_bytes: Some(0),
+        ..card()
+    };
+    let logged = logged_by(&scratch, || {
+        let _app = resting_on_the_row(&scratch, made_up.sources(), no_room);
+    });
+
+    let needed = SPARE_BYTES + u64::from(SIDE * SIDE) * 18;
+    let reason = Unused::MemoryShort { needed };
+    let warning = format!("Home: recorded shadows unused: {reason}");
+    assert_eq!(logged.matches(&warning).count(), 1, "{logged}");
 }
 
 #[test]
