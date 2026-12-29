@@ -65,3 +65,44 @@ has no separate licence.
 | [Many cicadas, Ithaca](https://commons.wikimedia.org/wiki/File:Cicadas_in_Greece.ogg) | Channel R | [Public domain](https://commons.wikimedia.org/wiki/File:Cicadas_in_Greece.ogg) | `cicada-group-ithaca` |
 | [Gentle brook](https://freesound.org/people/TRP/sounds/567730/) | TRP | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) | `brook` |
 | [Small waterfall on rock](https://freesound.org/people/Brikaro/sounds/855677/) | Brikaro | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) | `waterfall-small` |
+
+## Footsteps in Rock City
+
+The 42 effects in `footsteps/` come from the nine recordings chosen on 26 December 2026.
+Numbers follow the listening page. Every excerpt starts at zero. The last column gives
+the usable duration in seconds, limited to the approved window and available audio.
+The Freesound files are the local high-quality MP3 previews. Both BigSoundBank files
+are WAVs. The paving recording has six distinct contacts. All six are included.
+
+| No. | Recording and source | Recordist | Licence | Output group and take numbers | Seconds |
+|---|---|---|---|---|---:|
+| 22 | [Stone, boots](https://freesound.org/people/Fission9/sounds/521590/) | Fission9 | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) | `paving` 1–6 | 3.500 |
+| 23 | [Stone stairs, shoes](https://bigsoundbank.com/step-shoe-on-stone-staircase-s0606.html) | Joseph Sardin | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) | `stairs` 1–8 | 22.000 |
+| 24 | [Gravel, boots](https://freesound.org/people/Fission9/sounds/521588/) | Fission9 | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) | `gravel` 1–4 | 2.700 |
+| 25 | [Gravel, outdoors](https://freesound.org/people/simonjeffery13/sounds/750797/) | simonjeffery13 | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) | `gravel` 5–6 | 22.000 |
+| 26 | [Gravel, studio](https://bigsoundbank.com/footsteps-on-gravels-2-s1117.html) | Joseph Sardin | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) | `gravel` 7–8 | 22.000 |
+| 27 | [Dirt, outdoors](https://freesound.org/people/simonjeffery13/sounds/750794/) | simonjeffery13 | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) | `earth` 1–4 | 22.000 |
+| 28 | [Hard dirt at night](https://freesound.org/people/D-Ryro/sounds/674337/) | D-Ryro | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | `earth` 5–8 | 22.000 |
+| 30 | [Grass, boots](https://freesound.org/people/Fission9/sounds/521587/) | Fission9 | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) | `grass` 1–6 | 4.352 |
+| 31 | [Planks, boots](https://freesound.org/people/Fission9/sounds/521589/) | Fission9 | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) | `planks` 1–6 | 2.500 |
+
+We isolated individual strikes, mixed to mono at 48 kHz, filtered rumble below
+55 Hz, faded both ends, added trailing silence where needed, adjusted levels and
+encoded Ogg Vorbis at quality 6. The target is −31 LUFS per effect, with at least
+3 dB of true peak headroom. There are no pitch-shifted or repeated takes.
+
+[The cutter](../../tools/cut_footsteps.py) pins the raw file hashes and gives the
+start and maximum length of each cut in milliseconds. Use a fresh output directory
+and the original local listening folder. The JSON report records the source windows,
+cut points, hashes and decoded measurements. The optional credits flag appends
+missing rows to the existing list.
+
+```sh
+python3 tools/cut_footsteps.py "$LISTENING_TEST" "$OUTPUT" --report "$REPORT" --credits data/home/credits.ron
+```
+
+### Conversations in the square
+
+The [three crowd sounds](crowd/README.md) are short cuts of original ambience created
+with Sound for this game on 29/12/2026. They play near groups of residents. The
+Ambience volume adjusts these voices independently of Footsteps and Nature.

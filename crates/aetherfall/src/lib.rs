@@ -501,6 +501,7 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
         .volume_channel(ui_feedback::UI, "UI")
         .volume_channel(ambience::AMBIENCE, "Ambience")
         .volume_channel(home::nature::NATURE, "Nature")
+        .volume_channel(home::on_foot::footsteps::FOOTSTEPS, "Footsteps")
         .defaults(Defaults {
             display: DisplaySettings {
                 mode: DisplayMode::Windowed,

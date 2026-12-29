@@ -89,11 +89,12 @@ impl View {
 }
 
 #[derive(Resource)]
-pub(super) struct Listening {
-    pub table: Timetable,
-    pub view: Option<View>,
-    pub visible: bool,
-    pub garden: Option<Entity>,
+pub(in crate::home) struct Listening {
+    pub(super) table: Timetable,
+    pub(super) view: Option<View>,
+    pub(super) visible: bool,
+    pub(super) garden: Option<Entity>,
+    last_step: Option<(Point, f64, f32)>,
     singing: Vec<Singing>,
     clips: Vec<Vec<Clip>>,
     ask_at: f64,
@@ -116,6 +117,7 @@ pub(super) fn add(app: &mut App, table: Timetable) {
     app.world_mut().spawn(ears(0.2));
     app.insert_resource(Listening {
         table,
+        last_step: None,
         clips,
         view: None,
         visible: false,
@@ -124,7 +126,10 @@ pub(super) fn add(app: &mut App, table: Timetable) {
         ask_at: 0.,
         fade: 0.,
     })
-    .add_systems(Update, mix);
+    .add_systems(
+        Update,
+        mix.after(crate::home::on_foot::footsteps::StepSounds),
+    );
 }
 
 #[derive(Clone, Copy)]
@@ -199,6 +204,25 @@ fn altitude_gain(distance: f32) -> f32 {
 }
 
 impl Listening {
+    pub(in crate::home) fn footfall(&mut self, local: Vec3, now: f64, unit: f32) {
+        self.last_step = Some((Point(local.to_array()), now + 5., (3. * unit).powi(2)));
+    }
+
+    fn quiet_cricket(&self, call: Call, now: f64) -> bool {
+        self.last_step.is_some_and(|(foot, until, radius_sq)| {
+            now < until
+                && call.at.distance_squared(foot) <= radius_sq
+                && self.table.singers[call.kind].name.ends_with("-cricket")
+        })
+    }
+
+    /// World focus, city root and camera distance shared by all city sounds.
+    pub(in crate::home) fn perspective(&self) -> Option<(Vec3, Vec3, f32)> {
+        self.view
+            .filter(|_| self.visible)
+            .map(|view| (view.focus, view.root, view.distance))
+    }
+
     pub(super) fn leave_room_for_bell(&mut self, now: f64) {
         self.ask_at = now + 3.2;
     }
@@ -263,7 +287,11 @@ pub(super) fn mix(
     let nearest = listening.table.nearest_water(moment.listener);
     let mut another = true;
     for (entity, mut voice, mut volume) in &mut voices {
-        voice.fade_old_garden(listening.garden, delta);
+        if listening.quiet_cricket(voice.call, now) {
+            voice.garden_gain = (voice.garden_gain - time.delta_secs() / 0.3).max(0.);
+        } else {
+            voice.fade_old_garden(listening.garden, delta);
+        }
         if (!audible && listening.fade <= f32::EPSILON)
             || voice.age(now) >= voice.duration + 0.1
             || voice.garden_gain <= f32::EPSILON
@@ -308,7 +336,9 @@ pub(super) fn mix(
     }
     if now >= listening.ask_at && count < LIMIT {
         listening.ask_at = now + 0.25;
-        if let Some(call) = listening.table.next(moment, &listening.singing) {
+        if let Some(call) = listening.table.next(moment, &listening.singing)
+            && !listening.quiet_cricket(call, now)
+        {
             let singer = &listening.table.singers[call.kind];
             let envelope = Envelope::Call {
                 fade_s: singer.clips[call.clip].fade_s,
@@ -536,6 +566,132 @@ mod tests {
         ] {
             assert_eq!(settings.volume(channel), Some(value));
         }
+    }
+
+    #[test]
+    fn a_cricket_falls_silent_when_one_comes_near() {
+        let scratch = Scratch::new("footsteps-cricket");
+        let mut app = audio_app(&scratch, &[]);
+        let mut listening = app.world_mut().resource_mut::<Listening>();
+        let cricket = listening
+            .table
+            .singers
+            .iter()
+            .position(|v| v.name == "field-cricket")
+            .unwrap();
+        let bird = listening
+            .table
+            .singers
+            .iter()
+            .position(|v| v.name == "blackbird")
+            .unwrap();
+        let call = Call {
+            kind: cricket,
+            clip: 0,
+            at: Point::default(),
+            volume: 1.,
+        };
+        assert!(!listening.quiet_cricket(call, 0.));
+        listening.footfall(Vec3::X * 8.9, 1., 3.);
+        assert!(listening.quiet_cricket(call, 5.99));
+        assert!(!listening.quiet_cricket(Call { kind: bird, ..call }, 5.99));
+        assert!(!listening.quiet_cricket(call, 6.));
+        listening.footfall(Vec3::X * 9.1, 6., 3.);
+        assert!(!listening.quiet_cricket(call, 6.));
+    }
+
+    #[test]
+    fn movement_audio_shares_the_listener_and_drops_steps_after_pause() {
+        use crate::ambience::AMBIENCE;
+        use crate::home::{
+            city_scale::CityScale,
+            on_foot::footsteps::{self, FOOTSTEPS},
+            walkers::{
+                figures::ResidentRules,
+                life::{WalkerId, crew_member, crew_state},
+            },
+        };
+
+        fn sources(app: &mut App, channel: &str) -> Vec<Entity> {
+            let world = app.world_mut();
+            world
+                .query::<(Entity, &VolumeChannel, &PlaybackSettings)>()
+                .iter(world)
+                .filter(|(_, row, player)| row.0 == channel && player.spatial)
+                .map(|(id, ..)| id)
+                .collect()
+        }
+
+        let scratch = Scratch::new("footsteps-mix");
+        let mut app = audio_app(&scratch, &[]);
+        app.init_resource::<CityScale>();
+        footsteps::add(&mut app, false);
+        let rules = ResidentRules::shipped();
+        let mut ids = Vec::new();
+        for id in 0..4 {
+            let mut walker = crew_member(WalkerId(id), &rules);
+            walker.gait_offset = 0.;
+            let at = view(0).focus + Vec3::X * (id as f32 * 2.);
+            ids.push(
+                app.world_mut()
+                    .spawn((
+                        walker,
+                        crew_state(true, 0., 10., 4.2),
+                        Transform::from_translation(at),
+                        Visibility::Inherited,
+                    ))
+                    .id(),
+            );
+        }
+        app.update();
+        assert!(sources(&mut app, FOOTSTEPS).is_empty());
+        assert_eq!(sources(&mut app, AMBIENCE).len(), 1);
+        assert_eq!(
+            app.world().resource::<Settings>().volume(FOOTSTEPS),
+            Some(1.)
+        );
+        for id in &ids {
+            app.world_mut()
+                .get_mut::<Transform>(*id)
+                .unwrap()
+                .translation
+                .z += 1.;
+        }
+        app.update();
+        let steps = sources(&mut app, FOOTSTEPS);
+        assert_eq!(steps.len(), 2);
+        let level = |app: &App| {
+            app.world()
+                .get::<PlaybackSettings>(steps[0])
+                .unwrap()
+                .volume
+                .to_linear()
+        };
+        assert!(level(&app) > 0.);
+        app.world_mut().write_message(SetVolume {
+            channel: FOOTSTEPS.into(),
+            value: 0.,
+        });
+        app.update();
+        assert_eq!(level(&app), 0.);
+        app.world_mut()
+            .insert_resource(State::new(MatchPhase::PauseMenu));
+        app.update();
+        assert!(sources(&mut app, FOOTSTEPS).is_empty());
+        assert!(sources(&mut app, AMBIENCE).is_empty());
+        for id in &ids {
+            app.world_mut()
+                .get_mut::<Transform>(*id)
+                .unwrap()
+                .translation
+                .z += 12.;
+        }
+        app.world_mut()
+            .insert_resource(State::new(MatchPhase::Running));
+        app.update();
+        assert!(sources(&mut app, FOOTSTEPS).is_empty());
+        let world = app.world_mut();
+        assert_eq!(world.query::<&SpatialListener>().iter(world).count(), 1);
     }
 
     #[test]

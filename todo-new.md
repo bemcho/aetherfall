@@ -389,8 +389,6 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ## Merge train
 
-- [ ] **[DF-orc-1] Movement audio.** Play the approved steps at contact for the player and nearby residents, include the jump, climb, landing, roll and crawl, and let quiet group conversation fade with distance. Check settings, mute, pause, restarting and the four-contact voice budget.
-
 Wave 1 delivered Pause (`0d150c9`), click and box selection, the playtest stack through `d46a0dd`, the corrected camera and gesture ordering. The skeleton walk exercised Pause, Settings focus and resume, deck feet and cap, Shift orbit and F follow. M3 T1–4 landed with battle fixture layout 3. Use B030 to close M3 with the firefight evidence and remaining T13 checks. Ring follow-ups can land with M3. The shared Pause fix is covered by 11 focused tests. The shared Pause and click selection are delivered, and Aetherfall pins template `00aa7ab6`. Then M3 → M3R → M4 → M5 → M6 → M7 → M8, one gate and verify per milestone using its closing walk. Include M3R T8 in the M5, M6 and M7 gates.
 
 # Line R: R&D workbench

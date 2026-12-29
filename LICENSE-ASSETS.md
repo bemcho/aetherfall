@@ -38,8 +38,9 @@ To ask, open an issue in this repository.
 - **Scans in the city files:** some stone and metal surfaces are made from scans
   by [Poly Haven](https://polyhaven.com) and [ambientCG](https://ambientcg.com).
   Those scans are free for any use (CC0).
-- The [nature recordings](assets/audio/SOURCES.md#nature-in-rock-city) keep
-  their authors’ terms.
+- The [nature recordings](assets/audio/SOURCES.md#nature-in-rock-city) and
+  [footsteps](assets/audio/SOURCES.md#footsteps-in-rock-city) keep their
+  authors’ terms.
 - **Movements:** the walk of the player's figure and of the city's people
   (`assets/models/residents`) is made from
   [The 100STYLE Dataset - Ian Mason](https://zenodo.org/records/8127870), under the
