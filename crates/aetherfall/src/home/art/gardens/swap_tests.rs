@@ -3291,6 +3291,46 @@ fn assert_no_bed_and_no_plant(app: &mut App) {
 }
 
 #[test]
+fn changing_auto_profiles_mid_planting_keeps_only_the_final_bed() {
+    let scratch = Scratch::new("gardens-auto-half-bed");
+    let folder = release_with_two_close_models(&scratch);
+    let (mut app, _) = city_with_gardens(&folder, Source::default());
+    set_portion(&mut app, 1);
+    // Both profiles request Ultra. Changing the plant list must replace
+    // a partial bed even when the row's effective quality is unchanged.
+    for profile in [
+        StartupGraphics::Balanced,
+        StartupGraphics::Full,
+        StartupGraphics::Balanced,
+    ] {
+        app.insert_resource(profile);
+        app.world_mut()
+            .run_system_once(read_the_gardens_row)
+            .unwrap();
+        app.update();
+        run_until(&mut app, "a partial Ultra bed", |app| {
+            count::<BedBeingPlanted>(app) > 0 && count::<GardenChunk>(app) > 0
+        });
+        assert_eq!(count::<GardenRoot>(&mut app), 0);
+        let ReleaseCheck::Ready(release) = &app.world().resource::<GardenState>().release else {
+            panic!("a partial bed has a checked release");
+        };
+        assert_eq!(release.profile, profile);
+        if profile == StartupGraphics::Balanced {
+            assert_packed_normals(&app, fixtures::CLOSE_SPECIES);
+        }
+    }
+    fit(&mut app);
+    run_until_nothing_is_uprooted(&mut app);
+    assert_eq!(count::<GardenBed>(&mut app), 1);
+    assert_every_plant_is_drawn_whole(
+        &mut app,
+        &[fixtures::CLOSE_SPECIES, fixtures::OTHER_SPECIES],
+        "back on Balanced Auto",
+    );
+}
+
+#[test]
 fn a_new_quality_mid_planting_leaves_nothing_of_the_half_bed() {
     let scratch = Scratch::new("gardens-portions-new-quality");
     let mut app = mid_planting(&scratch);
