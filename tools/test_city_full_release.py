@@ -5686,6 +5686,20 @@ class InstalledR16Ktx2(SealedCompressedRelease, unittest.TestCase):
     ORIGINAL_REFUSAL = "unexpected"  # Its 369 maps are more files than the original has.
 
 
+class InstalledR17Ktx2(SealedCompressedRelease, unittest.TestCase):
+    """R16's city, file for file, so its Version is R16's. The gardens' list tells the two apart."""
+
+    VERSION = release.R16_KTX2
+    PACKAGE = "release-2c4e6706-r17"
+    LABEL = "R17"
+    ORIGINAL_REFUSAL = "unexpected"  # Its 369 maps are more files than the original has.
+    GARDENS_SUMS = "9b98d017d97971d64d9243125f6f5268ad533f358e24458722ee9be1b18f8b98"
+
+    def test_the_gardens_beside_it_are_the_ones_with_the_lighter_beds(self):
+        sums = (self.city.parent / "gardens" / release.SUMS).read_bytes()
+        self.assertEqual(hashlib.sha256(sums).hexdigest(), self.GARDENS_SUMS)
+
+
 class InstalledOthers(unittest.TestCase):
     """The retired releases on disk stay distinct inputs: the installed Version refuses them."""
 

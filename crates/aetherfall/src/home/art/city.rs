@@ -126,8 +126,10 @@ struct FilePin<'a> {
 /// quays are R9's.
 /// R16 is R15 with the small compass and its needle on the roof beside the Compass Vault (rc-42). Its
 /// maps and table are its own, the floor, the water and the island are R15's.
+/// R17 is R16's city, file for file, with lighter close beds of soil and moss in the gardens beside
+/// it, so every pin here is R16's and the folder's name alone tells the two apart.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r16/city",
+    folder_in_data: "release-2c4e6706-r17/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
         placement_pin: "9733c3b40be8c97a024b117cfb9abc085f1f418feafa85c081adaaac8a5b0a37",
