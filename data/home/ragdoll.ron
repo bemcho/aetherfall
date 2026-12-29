@@ -1,6 +1,11 @@
 (
     // Metres, seconds, kilograms. The walk's CityScale converts only at the boundary.
     mass_kg: 75.0,
+    // Both legs together. Compression and return depend on mass and incoming speed.
+    leg_spring_n_m: 10500.0,
+    max_squat_m: 0.30,
+    brake_share: 0.42,
+    // Above this depth check whether either boot can still take the next step.
     fall_from_m: 2.2,
     look_ahead_s: 0.14,
     catch_m: 0.28,

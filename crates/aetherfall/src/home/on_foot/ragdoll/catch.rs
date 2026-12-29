@@ -9,6 +9,37 @@ pub(super) enum Landing {
     Fall,
 }
 
+/// Probe the next left and right plant, including the distance needed to
+/// arrest horizontal travel. A tread a normal step above or below is valid.
+/// A missing tile is still the walker's responsibility, never a new cliff.
+pub(super) fn can_plant(
+    walker: &Walker,
+    solid: &impl Footing,
+    rules: &WalkRules,
+    at: Vec3,
+) -> bool {
+    let Some(stone) = solid.climbing_stone() else {
+        return true;
+    };
+    let unit = rules.scale.metres(1.);
+    let limits = rules.limits();
+    let forward = walker
+        .velocity_m_s
+        .normalize_or(super::super::walker::direction_of(walker.facing));
+    let catch = (walker.velocity_m_s.length() * 0.10).min(RULES.catch_m);
+    let centre = at + (forward * catch * unit).extend(0.).xzy();
+    let across = (forward.perp() * 0.10 * unit).extend(0.).xzy();
+    [centre - across, centre + across].into_iter().any(|point| {
+        !stone.knows(point)
+            || stone
+                .floor(point, limits.up_m, limits.down_m)
+                .is_some_and(|(y, n)| {
+                    n.y >= limits.steepest_rad.cos()
+                        && !stone.is_in_deep_water(point.with_y(y), limits)
+                })
+    })
+}
+
 /// For a sideways perturbation, how far the next foothold needs to be from the
 /// current one. Use the extra sideways speed, not the forward speed of a healthy gait.
 pub(super) fn landing(
@@ -61,20 +92,9 @@ impl Skin {
     /// Locate the wrist with the elbow kept to its own side. Both arm bones
     /// turn in their own parent frames so this also fits the Roadside bind axes.
     pub(super) fn reach(&self, local: &mut [Transform], point: Vec3, weight: f32) {
-        let left = point.x > 0.;
-        let [arm, forearm, hand] = match (self.roadside, left) {
-            (false, true) => [3, 4, 5],
-            (false, false) => [6, 7, 8],
-            (true, true) => [6, 7, 8],
-            (true, false) => [10, 11, 12],
-        };
-        let mut frame = local[arm];
-        let mut parent = self.parents[arm];
-        while let Some(i) = parent {
-            frame = local[i] * frame;
-            parent = self.parents[i];
-        }
-        let to = point / self.scale - frame.translation;
+        let [arm, forearm, hand] = self.layout().arms[usize::from(point.x <= 0.)];
+        let frame = self.joint(local, arm);
+        let to = (point - frame.translation) / self.scale;
         let length = to.length();
         let a = local[forearm].translation;
         let b = local[hand].translation;

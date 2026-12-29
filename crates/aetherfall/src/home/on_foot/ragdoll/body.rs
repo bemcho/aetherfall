@@ -6,10 +6,7 @@ use gt_ragdoll::{
     JointLimit, PartKind, PartShape, Ragdoll, RagdollBody, RagdollPart, RagdollRules,
 };
 
-use super::{
-    Balance,
-    anatomy::{ELBOW, HIP, KNEE, tidewarden},
-};
+use super::anatomy::{ELBOW, HIP, KNEE, Layout, tidewarden};
 
 #[derive(Component)]
 pub(in super::super) struct Skin {
@@ -110,20 +107,11 @@ impl Skin {
         }
     }
 
-    /// The clip is still in charge of the feet. The trunk and head absorb a change of pace.
-    pub(super) fn loading(&self, pose: &mut [Transform], balance: Balance, yaw: f32) {
-        let lean = Vec2::from_angle(yaw + std::f32::consts::PI).rotate(balance.lean);
-        let turn =
-            Quat::from_rotation_x(lean.y + balance.bend * 0.35) * Quat::from_rotation_z(-lean.x);
-        pose[1].rotation = (turn * pose[1].rotation).normalize();
-        let head = if self.roadside { 4 } else { 2 };
-        pose[head].rotation =
-            (turn.inverse().slerp(Quat::IDENTITY, 0.4) * pose[head].rotation).normalize();
-        if balance.bend > 0.001 {
-            for i in if self.roadside { [6, 10] } else { [3, 6] } {
-                pose[i].rotation *= Quat::from_rotation_x(-balance.bend * 0.65);
-                pose[i + 1].rotation *= Quat::from_rotation_x(-balance.bend * 0.4);
-            }
+    pub(super) fn layout(&self) -> Layout {
+        if self.roadside {
+            Layout::FULL
+        } else {
+            Layout::COMPACT
         }
     }
 
@@ -173,14 +161,11 @@ impl Skin {
     /// direction from shoulder to wrist (or hip to ankle) is preserved. A flexed knee
     /// cannot ask the solver to take the whole error out in one tick.
     pub(super) fn fit_hinges(&self, local: &mut [Transform]) {
-        let joints = if self.roadside {
-            [7, 11, 14, 17]
-        } else {
-            [4, 7, 10, 13]
-        };
-        for (index, i) in joints.into_iter().enumerate() {
+        let rig = self.layout();
+        let chains = rig.arms.into_iter().chain(rig.legs);
+        for (index, [above, i, end_joint]) in chains.enumerate() {
             let a = local[i].translation;
-            let b = local[i + 1].translation;
+            let b = local[end_joint].translation;
             let end = a + local[i].rotation * b;
             let bind = self.bind[i].rotation;
             let limit = if index < 2 { ELBOW } else { KNEE };
@@ -190,10 +175,12 @@ impl Skin {
             let fitted = a + hinge * b;
             if let (Some(from), Some(to)) = (fitted.try_normalize(), end.try_normalize()) {
                 let align = Quat::from_rotation_arc(from, to);
-                local[i - 1].rotation = (local[i - 1].rotation * align).normalize();
-                local[i + 1].rotation =
-                    (hinge.inverse() * align.inverse() * local[i].rotation * local[i + 1].rotation)
-                        .normalize();
+                local[above].rotation = (local[above].rotation * align).normalize();
+                local[end_joint].rotation = (hinge.inverse()
+                    * align.inverse()
+                    * local[i].rotation
+                    * local[end_joint].rotation)
+                    .normalize();
                 local[i].rotation = hinge;
             }
         }

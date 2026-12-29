@@ -211,7 +211,7 @@ impl Terrain {
     pub fn update(&mut self, world: &mut World, street: &Street, at: Vec3) -> Option<()> {
         let space = self.space;
         if at.distance_squared(self.at) > (REFRESH_M * space.unit).powi(2)
-            || street.stone.is_indoors(at) != street.stone.is_indoors(self.at)
+            || matches!(street.stone,Stone::City(ground) if !ground.same_tile(at,self.at))
         {
             self.patch = patch(street.stone, space, at)?;
             world.entity_mut(self.rock).insert(self.patch.clone());

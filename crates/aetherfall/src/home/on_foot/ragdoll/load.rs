@@ -1,0 +1,151 @@
+//! Weight transfer while the walk still owns the player's feet. The vertical
+//! spring measures travel in metres. The lean follows the velocity lost in
+//! each direction. Neither can move the walker's collision body.
+use super::{Balance, RULES, Skin};
+use bevy::prelude::*;
+
+impl Balance {
+    pub(super) fn unload(&mut self) {
+        self.lower_m = 0.;
+        self.lowering_m_s = 0.;
+        self.lean = Vec2::ZERO;
+        self.lean_rate = Vec2::ZERO;
+    }
+
+    /// Exact critically damped response over a display frame. An impulse changes
+    /// the velocity first. Its displacement peaks later, then settles without a bounce.
+    pub(super) fn absorb(&mut self, lost: Vec2, impact: f32, mass: f32, dt: f32) {
+        let frequency = (RULES.leg_spring_n_m / mass).sqrt();
+        let decay = (-frequency * dt).exp();
+        self.lowering_m_s += impact + lost.length() * RULES.brake_share;
+        let rate = self.lowering_m_s + frequency * self.lower_m;
+        self.lower_m = ((self.lower_m + rate * dt) * decay).clamp(0., RULES.max_squat_m);
+        self.lowering_m_s = (self.lowering_m_s - frequency * rate * dt) * decay;
+        if self.lower_m >= RULES.max_squat_m {
+            self.lowering_m_s = self.lowering_m_s.min(0.);
+        }
+        self.lean_rate += lost * 1.65;
+        let rate = self.lean_rate + frequency * self.lean;
+        self.lean = ((self.lean + rate * dt) * decay).clamp_length_max(0.30);
+        self.lean_rate = (self.lean_rate - frequency * rate * dt) * decay;
+    }
+}
+
+impl Skin {
+    /// A joint in the actor's frame. All motion targets and IK are expressed
+    /// here, before city scale, facing or the camera have been applied.
+    pub(super) fn joint(&self, local: &[Transform], i: usize) -> Transform {
+        let mut frame = local[i];
+        let mut parent = self.parents[i];
+        while let Some(p) = parent {
+            frame = local[p] * frame;
+            parent = self.parents[p];
+        }
+        frame.translation *= self.scale;
+        frame
+    }
+
+    /// Preserve the angle of the sole or palm while its two supporting links
+    /// adjust to the target. Use the template's joint turns in the limb's own
+    /// bind frames so no translation or bone length needs to be edited.
+    pub(super) fn plant(
+        &self,
+        local: &mut [Transform],
+        chain: [usize; 3],
+        target: Vec3,
+        pole: Vec3,
+        aim: Quat,
+    ) {
+        let [a, b, c] = chain;
+        let [upper, lower, end] = chain.map(|i| self.joint(local, i));
+        let Some(turns) = gt_anim::solve_two_link(
+            upper.translation,
+            lower.translation,
+            end.translation,
+            target,
+            pole,
+        ) else {
+            return;
+        };
+        let [first, second] = gt_anim::turn_joints(
+            [upper.rotation, lower.rotation],
+            [local[a].rotation, local[b].rotation],
+            turns,
+        );
+        local[c].rotation = gt_anim::aim_end(turns, end.rotation, local[c].rotation, aim);
+        local[a].rotation = first;
+        local[b].rotation = second;
+    }
+
+    pub(super) fn loading(&self, pose: &mut [Transform], balance: Balance, yaw: f32) {
+        let lean = Vec2::from_angle(yaw + std::f32::consts::PI).rotate(balance.lean);
+        let lower = balance.lower_m;
+        if lower < 0.0001 && lean.length_squared() < 1e-8 {
+            return;
+        }
+        let rig = self.layout();
+        let shift = Vec3::new(0.10 * lean.x, -lower, 0.12 * lean.y - 0.42 * lower);
+        let soles = rig.legs.map(|leg| self.joint(pose, leg[2]));
+        let parent = self.parents[0].map_or(Quat::IDENTITY, |p| self.orientation(pose, p));
+        pose[0].translation += parent.inverse() * shift / self.scale;
+        for (leg, ankle) in rig.legs.into_iter().zip(soles) {
+            self.plant(pose, leg, ankle.translation, Vec3::Z, ankle.rotation);
+        }
+        // Split the forward load through the back. Let the head counter the
+        // motion and the shoulders and elbows swing a little past the stop.
+        let turn = Quat::from_rotation_x(lean.y + lower * 1.65) * Quat::from_rotation_z(-lean.x);
+        let mut share = |index: usize, weight: f32| {
+            let part = Quat::IDENTITY.slerp(turn, weight);
+            pose[index].rotation = (part * pose[index].rotation).normalize();
+        };
+        if let Some(chest) = rig.chest {
+            share(1, 0.62);
+            share(chest, 0.38);
+        } else {
+            share(1, 1.);
+        }
+        if let Some(neck) = rig.neck {
+            share(neck, -0.25);
+        }
+        share(rig.head, if rig.neck.is_some() { -0.48 } else { -0.73 });
+        for [arm, forearm, hand] in rig.arms {
+            let swing = lower * 1.4 + lean.y * 0.52;
+            let turn = Quat::from_rotation_x(-swing) * Quat::from_rotation_z(lean.x * 0.36);
+            let above = self.parents[arm].expect("attached shoulder");
+            let parent = self.orientation(pose, above);
+            pose[arm].rotation =
+                (parent.inverse() * turn * parent * pose[arm].rotation).normalize();
+            pose[forearm].rotation *= Quat::from_rotation_x(-swing * 0.55);
+            pose[hand].rotation *= Quat::from_rotation_x(swing * 0.28);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn more_weight_travels_farther_on_the_same_legs_and_time_does_not_depend_on_frame_rate() {
+        let peak = |kg, hz| {
+            let mut b = Balance::default();
+            let mut travel = 0_f32;
+            for step in 0..hz {
+                b.absorb(
+                    Vec2::ZERO,
+                    if step == 0 { 4. } else { 0. },
+                    kg,
+                    1. / hz as f32,
+                );
+                travel = travel.max(b.lower_m);
+            }
+            assert!(b.lower_m < 0.001);
+            travel
+        };
+        let light = peak(60., 120);
+        let heavy = peak(90., 120);
+        assert!(heavy > light * 1.18 && heavy < light * 1.25);
+        for hz in [20, 60, 144] {
+            assert!((peak(75., hz) - peak(75., 120)).abs() < 0.005);
+        }
+    }
+}

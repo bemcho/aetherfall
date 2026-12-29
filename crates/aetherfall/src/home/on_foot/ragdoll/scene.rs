@@ -136,7 +136,11 @@ pub(super) fn pose(
     };
     if !walk.walker.balance.down() {
         if !walk.active {
-            stage.previous = None;
+            // The player can reapply its raw clips even in a paused frame.
+            // Keep the last weighted pose until animation time advances again.
+            if let Some(held) = &stage.previous {
+                skin.write(&mut entities.p0(), held);
+            }
             return;
         }
         skin.loading(&mut clip, walk.walker.balance, walk.walker.facing);

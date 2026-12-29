@@ -115,6 +115,9 @@ fn the_air_changes_hands_before_impact_and_keeps_the_accepted_velocity() {
         .unwrap();
     assert!(matches!(would_land.support, Support::Floor { .. }));
     assert_eq!(would_land.velocity.y, 0.);
+    // With both feet supported this is a controlled squat, even above 2.2 m.
+    assert!(!begin(&mut walker, &stone, &rules, 1. / 60.));
+    walker.balance.read(true, true);
     assert!(begin(&mut walker, &stone, &rules, 1. / 60.));
     let launch = walker.balance.launch.unwrap();
     assert_eq!(launch.velocity, Vec3::new(0.7, -7., -3.));
@@ -123,9 +126,39 @@ fn the_air_changes_hands_before_impact_and_keeps_the_accepted_velocity() {
 }
 
 #[test]
+fn land_on_a_tread_unless_both_prospective_plants_miss_the_edge() {
+    let rules = WalkRules::in_metres();
+    let mut jump = Jump::fall(Vec3::Y * 3., Vec2::Y * 2., &rules);
+    jump.rises_m_s = -7.;
+    let mut w = Walker {
+        feet: Vec3::new(0., 0.4, -0.16),
+        velocity_m_s: Vec2::Y * 2.,
+        posture: Posture::InTheAir(jump),
+        ..default()
+    };
+    w.balance.ready = true;
+    for stone in [square(), treads(0.18, 0.46, 5), treads(-0.18, 0.46, 5)] {
+        assert!(!begin(&mut w, &stone, &rules, 1. / 60.));
+    }
+    let mut end = Square::flat(Vec3::ZERO);
+    for corner in end.faces.iter_mut().flatten() {
+        corner.z = corner.z.min(0.);
+    }
+    end.mesh = gt_collision::SolidMesh::new(&end.faces).unwrap();
+    assert!(begin(&mut w, &Stone::Square(end), &rules, 1. / 60.));
+    assert_eq!(w.balance.launch.unwrap().velocity, Vec3::new(0., -7., 2.));
+}
+
+#[test]
 fn an_ordinary_hop_a_long_roll_and_a_missing_skin_keep_their_controller() {
     let rules = WalkRules::in_metres();
-    for (height, speed, ready) in [(0.68, -3., true), (5., -9.7, true), (3., -7., false)] {
+    for (height, speed, ready) in [
+        (0.68, -3., true),
+        (2.2, -6., true),
+        (4.99, -9.6, true),
+        (5., -9.7, true),
+        (3., -7., false),
+    ] {
         let mut jump = Jump::fall(Vec3::Y * height, Vec2::ZERO, &rules);
         jump.rises_m_s = speed;
         let mut walker = Walker {

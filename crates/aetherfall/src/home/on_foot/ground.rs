@@ -683,6 +683,13 @@ impl Ground {
         Some(&self.held.get(&self.tile_of(at)?)?.mesh)
     }
 
+    /// The replacement tile begins in front of the glass, where the two
+    /// copies of the doorway still agree. Visibility changes farther in.
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    pub(super) fn same_tile(&self, a: Vec3, b: Vec3) -> bool {
+        self.tile_of(a) == self.tile_of(b)
+    }
+
     #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
     pub(super) fn nearby_faces(
         &self,

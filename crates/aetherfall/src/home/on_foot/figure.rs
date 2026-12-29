@@ -638,6 +638,13 @@ impl Gait {
         let Some(lengths_s) = self.lengths_s.jump else {
             return;
         };
+        // A live pair of legs will absorb the measured impact. Playing the
+        // authored deep squat as well would double the travel on a small hop.
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if walker.balance.ready && walker.posture == Posture::Standing {
+            self.jump.go_on(seconds);
+            return;
+        }
         match walker.posture {
             Posture::InTheAir(jump) => {
                 let running = run_share(walker.velocity_m_s.length(), rules);

@@ -96,6 +96,35 @@ pub(super) fn tidewarden() -> RagdollBody {
     body
 }
 
+/// Indices in the template's resolved bone order, left side first. Actors
+/// sharing a topology can have different lengths and bind axes. Only these
+/// profiles know the extra links of the full shoulder and spinal chains.
+#[derive(Clone, Copy)]
+pub(super) struct Layout {
+    pub chest: Option<usize>,
+    pub neck: Option<usize>,
+    pub head: usize,
+    pub arms: [[usize; 3]; 2],
+    pub legs: [[usize; 3]; 2],
+}
+
+impl Layout {
+    pub const COMPACT: Self = Self {
+        chest: None,
+        neck: None,
+        head: 2,
+        arms: [[3, 4, 5], [6, 7, 8]],
+        legs: [[9, 10, 11], [12, 13, 14]],
+    };
+    pub const FULL: Self = Self {
+        chest: Some(2),
+        neck: Some(3),
+        head: 4,
+        arms: [[6, 7, 8], [10, 11, 12]],
+        legs: [[13, 14, 15], [16, 17, 18]],
+    };
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Role {
     Pelvis,

@@ -4,6 +4,7 @@ mod anatomy;
 mod body;
 mod catch;
 mod drive;
+mod load;
 mod recovery;
 mod scene;
 mod terrain;
@@ -26,6 +27,9 @@ pub(super) use body::Skin;
 #[derive(Deserialize)]
 struct Rules {
     mass_kg: f32,
+    leg_spring_n_m: f32,
+    max_squat_m: f32,
+    brake_share: f32,
     fall_from_m: f32,
     look_ahead_s: f32,
     catch_m: f32,
@@ -73,7 +77,9 @@ pub(super) struct Balance {
     launch: Option<Launch>,
     // The correction left in the trunk, in world (east, south) coordinates.
     lean: Vec2,
-    bend: f32,
+    lean_rate: Vec2,
+    lower_m: f32,
+    lowering_m_s: f32,
     catch: Vec2,
     brace: Option<catch::Brace>,
     pub(super) impact: Option<(Vec3, f32)>,
@@ -104,8 +110,8 @@ impl Balance {
     }
 }
 
-/// Predict only long, unrolled drops while the sweep still has its incoming velocity.
-/// The prediction is discarded. Avian alone integrates the actual contact interval.
+/// A clear landing is the walker's. Hand a failed plant to physics while the sweep
+/// still has its incoming velocity. The prediction never moves the actor.
 fn begin(walker: &mut Walker, solid: &impl Footing, rules: &WalkRules, dt: f32) -> bool {
     let pressed = std::mem::take(&mut walker.balance.pressed);
     if walker.balance.down() {
@@ -136,6 +142,7 @@ fn begin(walker: &mut Walker, solid: &impl Footing, rules: &WalkRules, dt: f32) 
                 if !matches!(end.support, Support::Floor { .. })
                     || !(RULES.fall_from_m..rules.jump.roll_from_m).contains(&depth)
                     || solid.is_in_deep_water(end.feet, rules.limits())
+                    || catch::can_plant(walker, solid, rules, end.feet)
                 {
                     return false;
                 }
@@ -171,7 +178,7 @@ pub(super) fn takes_over(walk: &mut OnFoot, solid: &impl Footing, dt: f32) -> bo
         if !matches!(landing, catch::Landing::Fall) {
             let b = &mut w.balance;
             b.lean = impulse / RULES.mass_kg * 0.52;
-            b.bend = 0.36;
+            b.lowering_m_s = 1.65;
             b.pressed = false;
             match landing {
                 catch::Landing::Step(distance) => b.catch = distance / RULES.catch_s,
@@ -203,9 +210,6 @@ pub(super) fn react(walk: &mut OnFoot, before: Walker, solid: &impl Footing, sec
         return;
     }
     let b = &mut w.balance;
-    let fade = (-dt / 0.13).exp();
-    b.lean *= fade;
-    b.bend *= fade;
     if let Some(brace) = &mut b.brace {
         brace.age += dt;
         if brace.age >= RULES.brace_s {
@@ -213,22 +217,34 @@ pub(super) fn react(walk: &mut OnFoot, before: Walker, solid: &impl Footing, sec
         }
     }
     if w.posture != Posture::Standing {
+        b.unload();
         b.catch = Vec2::ZERO;
         b.brace = None;
         return;
     }
     let lost = before.velocity_m_s - w.velocity_m_s;
-    if before.posture == Posture::Standing {
-        b.lean = (b.lean + lost * 0.055).clamp_length_max(0.28);
-        b.bend = (b.bend + lost.length() * 0.067).min(0.52);
-    }
+    let mut impact = 0.;
     if let Posture::InTheAir(jump) = before.posture {
+        // The ground sweep has already cancelled the normal speed. Reconstruct
+        // only its last, airborne interval, including a partial landing frame.
+        let descent = walk.rules.scale.real(before.feet.y - w.feet.y);
+        let speed = (jump.rises_m_s.min(0.).powi(2)
+            + 2. * walk.rules.jump.gravity_m_s2() * descent)
+            .max(0.)
+            .sqrt();
+        let unit = walk.rules.scale.metres(1.);
+        let normal = solid
+            .climbing_stone()
+            .and_then(|stone| stone.floor(w.feet, 0.04 * unit, 0.06 * unit))
+            .map_or(Vec3::Y, |(_, n)| n);
+        let incoming = before.velocity_m_s.extend(-speed).xzy();
+        impact = (-normal.dot(incoming)).max(0.);
         let drop = jump.descent_m(w.feet, &walk.rules);
-        b.bend = (drop * 0.35).clamp(0., 0.70);
         if drop > 0.85 {
             b.catch = w.velocity_m_s.clamp_length_max(1.) * (RULES.catch_m / RULES.catch_s);
         }
     }
+    b.absorb(lost, impact, RULES.mass_kg, dt);
     if b.catch.length_squared() < 1e-4 {
         return;
     }
