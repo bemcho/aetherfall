@@ -1,5 +1,6 @@
-"""Exercise the stone walk with a local fake walker only, and compare the block grids of stone.rs
-with the joints the installed stone maps draw."""
+"""Exercise the stone walk with a local fake walker only, count the marks of made-up and installed
+cities, and compare the block grids of stone.rs with the joints the installed stone maps draw."""
+import ast
 import json
 import os
 from pathlib import Path
@@ -23,17 +24,17 @@ SMAA = "game.gfx_aa = smaa"
 STORED_OFF = "game.gfx_city_stone = off"
 LARGE_WINDOW = ["display.mode = windowed", "display.size = 1920x1080"]
 WALK = TOOLS / "walk_city_stone.sh"
-# A marked material, as border.rs and the walk each write it beside its module's file.
-MARK = r'"([a-z-]+\.glb)",\s*"([^"]+ \| (?:bank|sand))"'
-# The marked primitives of the detail tier in the made-up marked city: two of the island's, one of
-# the slopes'.
-MARKED_PRIMITIVES = 3
+ISLAND, SLOPES, SEAMS = "island", "street-slopes-and-retaining-edges", "island-seams"
+# The marked primitives of the detail tier in the made-up marked cities. The first is marked as R7:
+# two of the island's, one of the slopes'. The second wears each of the 14 marks once.
+MARKED_PRIMITIVES = {"city-marked": 3, "city-seams": 14}
+# The marked primitives of the installed releases from before the seams part.
+SEALED_PRIMITIVES = {"release-2c4e6706-r16": 153, "release-2c4e6706-r17": 153}
 # The two modules that carry marks, with the materials they have without marks (R6).
-UNMARKED_MODELS = {"island": ["Warm paving", "Sunwarmed rift"],
-                   "street-slopes-and-retaining-edges": ["Warm paving"]}
+UNMARKED_MODELS = {ISLAND: ["Warm paving", "Sunwarmed rift"], SLOPES: ["Warm paving"]}
+RELEASES = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "aetherfall"
 # R4c's PNG colour maps: the block maps the installed release's KTX2 copies were made from.
-STONE_MAPS = (Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
-              / "aetherfall/release-2c4e6706-r4c/city/modules/maps")
+STONE_MAPS = RELEASES / "release-2c4e6706-r4c/city/modules/maps"
 # A pixel belongs to a joint when it is this much darker than its surroundings, and a line is a
 # joint when most of its pixels do.
 SURROUND_PX, JOINT_DARKNESS, JOINT_SHARE = 12, 20, 0.5
@@ -188,8 +189,7 @@ def fake(args):
     assert steps[:len(prelude)] == prelude, steps[:len(prelude)]
     lines += [f"Home view: live Home at tick 1800 hash {DIGEST}", "Home: new city ready",
               "Home windows: Hidden", "City names: Hidden"]
-    marked = Path(os.environ["AETHERFALL_CITY_DIR"]).name == "city-marked"
-    lines += border_lines(marked, case)
+    lines += border_lines(marked_primitives_of_the_city(), case)
     assert value("-S") == ("1920x1080" if is_large else "1280x720")
     if is_large:
         lines.append("Display: mode=windowed size=1920x1080 window=1920x1080")
@@ -231,6 +231,10 @@ def fake_default(lines, out, tag, case):
         picture("opening", shown, case, (1920, 1080)).save(out / f"{tag}-opening-{shot}.png")
 
 
+def marked_primitives_of_the_city():
+    return MARKED_PRIMITIVES.get(Path(os.environ["AETHERFALL_CITY_DIR"]).name, 0)
+
+
 def border_lines(marked, case):
     """What the game logs about borders. The count changes as the meshes arrive."""
     prefix = "aetherfall::home::art::water::stone::border: "
@@ -242,7 +246,7 @@ def border_lines(marked, case):
         return [count(3)]
     if not marked or case == "marked-hard":
         return []
-    last = {"marked-partial": 2, "marked-over": 4}.get(case, MARKED_PRIMITIVES)
+    last = {"marked-partial": 2, "marked-over": 4, "seams-hard": 4}.get(case, marked)
     lines = [count(1), count(last)]
     if case == "marked-warning":
         lines.append(f"WARN {prefix}City border: the city lists no bank-rock-colour map for x, "
@@ -268,7 +272,7 @@ def fake_orbit(args, steps, lines, out, tag, case):
 
 def fake_views(args, steps, lines, out, tag, case, kind):
     assert "-V" not in args and "-f" not in args[:args.index("--")]
-    marked = Path(os.environ["AETHERFALL_CITY_DIR"]).name == "city-marked"
+    marked = marked_primitives_of_the_city() > 0
     views = views_of(marked)
     weigh = ["scroll:-11"]
     drag = ["at:960:540" if kind == "large" else "at:640:360", "drag:2:137:-282:0.5:0.2"]
@@ -329,9 +333,7 @@ class StoneWalk(unittest.TestCase):
 
     def test_the_marks_and_the_blend_line_are_the_games(self):
         source = BORDER_SOURCE.read_text()
-        games = set(re.findall(MARK, source))
-        self.assertEqual(len(games), 4, games)
-        self.assertEqual(set(re.findall(MARK, WALK.read_text())), games)
+        self.assertEqual(sorted(walk_marks()), sorted(game_marks(source)))
         self.assertIn('info!("City border: meshes with the border material={count}")', source)
 
     def test_the_walk(self):
@@ -351,6 +353,7 @@ class StoneWalk(unittest.TestCase):
                 part: materials + [f"{name} | bank" for name in materials]
                 for part, materials in UNMARKED_MODELS.items()
             }, distance_copies=2)
+            write_city(tree / "city-seams", models_of(walk_marks()), distance_copies=2)
             cases = {
                 "good": None,
                 "memory": None,
@@ -375,6 +378,10 @@ class StoneWalk(unittest.TestCase):
                 "marked-partial": "saw 'meshes with the border material=2'",
                 "marked-over": "saw 'meshes with the border material=4'",
                 "marked-warning": "unexpected City border: the city lists no bank-rock-colour map",
+                "seams": None,
+                # Only the four marks from before the seams part are drawn.
+                "seams-hard": "expected 'meshes with the border material=14', one for each marked "
+                              "primitive, saw 'meshes with the border material=4'",
                 "unmarked-blend": "unexpected City border: meshes with the border material=3",
                 "no-models": "Cannot read the city's models",
                 "stored-ignored": "expected 'City stone: stored choice off'",
@@ -387,7 +394,8 @@ class StoneWalk(unittest.TestCase):
             for case, failure in cases.items():
                 if case == "drift":
                     (tree / fixture).write_text("wrong")
-                city = "city-marked" if case.startswith("marked") else "city-unmarked"
+                city = {"marked": "city-marked", "seams": "city-seams"}.get(
+                    case.split("-")[0], "city-unmarked")
                 if case == "no-models":
                     city = "city-absent"
                 env = dict(os.environ, PWQ_TREE=str(tree), PWQ_OUT=str(tree), PWQ_GPU_TARGET="90",
@@ -402,7 +410,7 @@ class StoneWalk(unittest.TestCase):
                         self.assertIn(failure, output)
                     else:
                         self.check_the_report(result.stdout)
-                    if case == "marked":
+                    if case in ("marked", "seams"):
                         self.check_the_border_pictures(result.stdout)
                     if case == "unchanged":
                         self.assertIn("Retained orbit evidence at", result.stdout, "a miss stopped the walk")
@@ -437,19 +445,190 @@ class StoneWalk(unittest.TestCase):
                          r"opening: the first picture differs from off in \d+ pixels, from strong in 0")
 
 
+def game_marks(source):
+    """The (file, material) pairs of border.rs, as many as its table says it has."""
+    seams = re.search(r'const SEAMS_PART: &str = "([^"]+)";', source)[1]
+    count, table = re.search(r"const MARKS: \[[^;]+; (\d+)\] = \[(.*?)\n\];", source, re.S).groups()
+    pairs = [(seams if file == "SEAMS_PART" else file.strip('"'), material) for file, material
+             in re.findall(r'\(\s*(SEAMS_PART|"[^"]+"),\s*"([^"]+)",\s*Side::', table)]
+    assert len(pairs) == int(count), pairs
+    return pairs
+
+
+def walk_marks():
+    """The (file, material) pairs the walk counts."""
+    table = re.search(r"^MARKS = (\{.*?^\})", WALK.read_text(), re.S | re.M)[1]
+    return [(file, material) for file, materials in ast.literal_eval(table).items()
+            for material in materials]
+
+
+def models_of(pairs):
+    """The modules of a city that wears each (file, material) of `pairs` once, with the two that
+    every city has."""
+    models = {ISLAND: [], SLOPES: []}
+    for file, material in pairs:
+        models.setdefault(file.removesuffix(".glb"), []).append(material)
+    return models
+
+
+def glb(chunk, magic=b"glTF", version=2, kind=b"JSON", length=None):
+    """A glTF binary of one chunk. `length` is what its header says, if not the truth."""
+    chunk += b" " * (-len(chunk) % 4)
+    header = struct.pack("<4sII", magic, version, 20 + len(chunk) if length is None else length)
+    return header + struct.pack("<I4s", len(chunk), kind) + chunk
+
+
+def model(names, primitives):
+    return json.dumps({"materials": [{"name": name} for name in names],
+                       "meshes": [{"primitives": primitives}]}).encode()
+
+
 def write_city(city, models, distance_copies=1):
-    """The marked modules of a city in both tiers: a glTF binary holding the materials' names and
-    a primitive of each, in the distance tier `distance_copies` of each."""
+    """The marked modules of a city in both tiers, and its register. A module is a glTF binary with
+    the materials' names and a primitive of each, in the distance tier `distance_copies` of each."""
     for tier, copies in (("detail", 1), ("distance", distance_copies)):
         folder = city / "modules" / tier
         folder.mkdir(parents=True)
         for part, names in models.items():
             primitives = [{"material": index} for index in range(len(names))] * copies
-            chunk = json.dumps({"materials": [{"name": name} for name in names],
-                                "meshes": [{"primitives": primitives}]}).encode()
-            chunk += b" " * (-len(chunk) % 4)
-            header = struct.pack("<4sII", b"glTF", 2, 20 + len(chunk))
-            (folder / f"{part}.glb").write_bytes(header + struct.pack("<I4s", len(chunk), b"JSON") + chunk)
+            (folder / f"{part}.glb").write_bytes(glb(model(names, primitives)))
+    write_register(city, models)
+
+
+def write_register(city, parts, release="release-made-up"):
+    register = city / release / "parts.json"
+    register.parent.mkdir(exist_ok=True)
+    register.write_text(json.dumps({"parts": [
+        {"id": part, "detail": {"file": f"../modules/detail/{part}.glb"}} for part in parts]}))
+
+
+class MarkedPrimitives(unittest.TestCase):
+    """What the walk counts in a city's files, without a walk."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name).resolve()
+
+    def city(self, name, models=None):
+        city = self.folder / name
+        write_city(city, models_of(walk_marks()) if models is None else models)
+        return city
+
+    def count(self, city):
+        return subprocess.run(["bash", "-c", '. "$1"; marked_primitives', "count", WALK], text=True,
+                              env=dict(os.environ, AETHERFALL_CITY_WALK_DIR=str(city)),
+                              capture_output=True)
+
+    def assert_counts(self, city, wanted):
+        result = self.count(city)
+        self.assertEqual((result.returncode, result.stdout), (0, f"{wanted}\n"), result.stderr)
+
+    def assert_refused(self, city, reason):
+        result = self.count(city)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(result.stdout, "")
+        self.assertIn(f"Cannot read the city's models at {city}: ", result.stderr)
+        self.assertIn(reason, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_each_mark_counts_in_its_own_file_and_nowhere_else(self):
+        pairs = game_marks(BORDER_SOURCE.read_text())
+        self.assert_counts(self.city("all"), len(pairs))
+        for number, (file, material) in enumerate(pairs):
+            with self.subTest(file=file, material=material):
+                self.assert_counts(self.city(f"one-{number}", models_of([(file, material)] * 2)), 2)
+                strangers = [(other, material) for other in (f"{ISLAND}.glb", f"{SLOPES}.glb", f"{SEAMS}.glb")
+                             if (other, material) not in pairs]
+                self.assert_counts(self.city(f"elsewhere-{number}", models_of(strangers)), 0)
+
+    def test_only_the_exact_name_counts(self):
+        near = ["Rock floor | to rift.001", "rock floor | to rift", "Rock floor | to rift ",
+                "Rock floor", "Rock floor | to flags"]
+        self.assert_counts(self.city("near", {**UNMARKED_MODELS, SEAMS: near}), 0)
+
+    def test_a_city_from_before_the_seams_part_counts_without_it(self):
+        old = [(file, material) for file, material in walk_marks() if file != f"{SEAMS}.glb"]
+        self.assert_counts(self.city("old", models_of(old)), 4)
+
+    def test_a_missing_model_is_refused(self):
+        for part in (ISLAND, SLOPES, SEAMS):
+            with self.subTest(part=part):
+                city = self.city(f"without-{part}")
+                (city / "modules/detail" / f"{part}.glb").unlink()
+                self.assert_refused(city, f"modules/detail/{part}.glb")
+
+    def test_a_model_every_city_has_is_refused_when_the_register_leaves_it_out_too(self):
+        for part in (ISLAND, SLOPES):
+            with self.subTest(part=part):
+                models = models_of(walk_marks())
+                del models[part]
+                self.assert_refused(self.city(f"never-{part}", models),
+                                    f"the register does not name {part}.glb")
+
+    def test_a_register_that_does_not_fit_the_models_is_refused(self):
+        for part in (ISLAND, SLOPES, SEAMS):
+            with self.subTest(part=part):
+                city = self.city(f"unnamed-{part}")
+                write_register(city, [other for other in (ISLAND, SLOPES, SEAMS) if other != part])
+                self.assert_refused(city, f"the register does not name {part}.glb")
+        without = self.city("no-register")
+        (without / "release-made-up/parts.json").unlink()
+        self.assert_refused(without, "expected one register, found 0")
+        twice = self.city("two-registers")
+        write_register(twice, [ISLAND, SLOPES], "release-other")
+        self.assert_refused(twice, "expected one register, found 2")
+        for number, text in enumerate(("{", "[]", '{"parts": 3}', '{"parts": [{"id": "island"}]}')):
+            with self.subTest(register=text):
+                broken = self.city(f"broken-register-{number}")
+                (broken / "release-made-up/parts.json").write_text(text)
+                self.assert_refused(broken, "parts.json")
+
+    def test_a_malformed_model_is_refused(self):
+        names = ["Rock floor | to rift"]
+        good = model(names, [{"material": 0}])
+        whole = glb(good)
+        broken = {
+            "empty": b"",
+            "half-a-header": whole[:15],
+            "cut-off": whole[:-4],
+            "longer-than-it-says": whole + b"more",
+            "wrong-length": glb(good, length=len(whole) + 4),
+            "no-glb": glb(good, magic=b"glTX"),
+            "old-version": glb(good, version=1),
+            "no-json-first": glb(good, kind=b"BIN\0"),
+            "chunk-past-the-end": whole[:12] + struct.pack("<I", len(whole)) + whole[16:],
+            "no-json": glb(b"{"),
+            "no-text": glb(b"\xff\xfe\xff\xfe"),
+            "a-list": glb(b"[]"),
+            "no-meshes": glb(json.dumps({"materials": [{"name": names[0]}]}).encode()),
+            "meshes-no-list": glb(json.dumps({"meshes": 3}).encode()),
+            "no-primitives": glb(json.dumps({"meshes": [{}]}).encode()),
+            "material-past-the-end": glb(model(names, [{"material": 1}])),
+            "material-before-the-start": glb(model(names, [{"material": -1}])),
+            "material-no-number": glb(model(names, [{"material": "0"}])),
+        }
+        for case, data in broken.items():
+            with self.subTest(case=case):
+                city = self.city(case)
+                (city / f"modules/detail/{SEAMS}.glb").write_bytes(data)
+                self.assert_refused(city, f"modules/detail/{SEAMS}.glb")
+
+    def test_a_primitive_without_a_material_and_a_material_without_a_name_do_not_count(self):
+        city = self.city("plain")
+        document = {"materials": [{}, {"name": "Rock floor | to rift"}],
+                    "meshes": [{"primitives": [{}, {"material": 0}, {"material": 1}]}]}
+        (city / f"modules/detail/{SEAMS}.glb").write_bytes(glb(json.dumps(document).encode()))
+        self.assert_counts(city, 4 + 1)
+
+    def test_the_sealed_cities_keep_their_count(self):
+        installed = {release: wanted for release, wanted in SEALED_PRIMITIVES.items()
+                     if (RELEASES / release / "city").is_dir()}
+        if not installed:
+            self.skipTest(f"Marks not counted: none of {list(SEALED_PRIMITIVES)} is installed")
+        for release, wanted in installed.items():
+            with self.subTest(release=release):
+                self.assert_counts(RELEASES / release / "city", wanted)
 
 
 def block_grids():
