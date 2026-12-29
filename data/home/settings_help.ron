@@ -44,12 +44,16 @@
     ),
     (
         row: Volume("ambience"),
-        about: "The background music, and the pulse and bell when a new day starts in Home.",
+        about: "The background music, nearby conversations and the pulse and bell when a new day starts in Home.",
     ),
 
     (
         row: Volume("nature"),
         about: "Birds, insects, frogs, running water and the waterfall in Rock City.",
+    ),
+    (
+        row: Volume("footsteps"),
+        about: "Your steps, jumps, landings, rolls, crawling and climbing, and the steps of people nearby.",
     ),
 
     // Graphics.

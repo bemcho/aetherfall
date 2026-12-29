@@ -93,6 +93,7 @@ pub(super) struct WalkRules {
     pub(super) roll: RollRules,
     pub(super) jump: JumpRules,
     pub(super) climb: ClimbRules,
+    pub(super) foot_plants: super::footsteps::FootPlants,
 }
 
 impl Default for WalkRules {

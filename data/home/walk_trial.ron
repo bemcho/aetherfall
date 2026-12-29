@@ -4,6 +4,17 @@
     run_m_s: 4.5,
     crouch_m_s: 1.0,
     crawl_m_s: 0.7,
+    // Phase when each foot starts carrying weight in the m04 clips, left then right.
+    // Measured on the skinned soles over 120 samples per cycle.
+    foot_plants: (
+        walk: (0.050, 0.525),
+        run: (0.267, 0.758),
+        crouch: (0.033, 0.533),
+        crawl: (0.0, 0.5),
+        climb_hand: 0.24375,
+        climb_heel: 0.34375,
+        roll_shoulder: 0.56,
+    ),
     speed_up_m_s2: 15.0,
     slow_down_m_s2: 20.0,
     radius_m: 0.30,

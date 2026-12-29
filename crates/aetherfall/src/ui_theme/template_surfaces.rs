@@ -359,25 +359,36 @@ impl SettingsLayout<'_, '_> {
         };
         let gap = self.spacing.gap;
         let needed = rows.len() as f32 * (VALUE_PX + gap) - gap;
-        // Display and Audio have four fixed rows each and no viewport at 720×400.
-        let (padding, height) = if needed + ACTION_HEIGHT_PX > room {
+        // Audio has five fixed rows. At 720×400, five 26 px controls and
+        // four 5 px gaps leave exactly 44 px before Apply. Keep the text,
+        // arrow targets, panel insets and both action buttons at full size.
+        let compact_height = VALUE_PX - 8.;
+        let compact = rows.len() as f32 * (compact_height + gap) - gap;
+        let tight = rows.len() > 4 && compact + ACTION_HEIGHT_PX > room;
+        let (padding, height) = if tight {
+            (UiRect::axes(px(14), px(0)), VALUE_PX - 12.)
+        } else if needed + ACTION_HEIGHT_PX > room {
             (
                 UiRect {
                     top: px(2),
                     bottom: px(2),
                     ..super::SETTINGS_ROW_PADDING
                 },
-                VALUE_PX - 8.,
+                compact_height,
             )
         } else {
             (super::SETTINGS_ROW_PADDING, VALUE_PX)
         };
-        let actions = self.spacing.action_gap(room, height, rows.len());
-        for &row in rows {
-            if let Ok(mut node) = self.nodes.get_mut(row)
-                && node.padding != padding
-            {
-                node.padding = padding;
+        let saved = if tight { gap - 5. } else { 0. };
+        let extra = saved * rows.len().saturating_sub(1) as f32;
+        let actions = self.spacing.action_gap(room + extra, height, rows.len());
+        for (index, &row) in rows.iter().enumerate() {
+            if let Ok(mut node) = self.nodes.get_mut(row) {
+                let top = if index == 0 { px(0) } else { px(-saved) };
+                if node.padding != padding || node.margin.top != top {
+                    node.padding = padding;
+                    node.margin.top = top;
+                }
             }
         }
         for (&button, space) in [(apply, actions + note), (back, dialogs::ACTION_GAP_PX)] {
