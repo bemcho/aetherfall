@@ -10,19 +10,20 @@ use std::time::Instant;
 
 #[test]
 #[ignore = "opens R19 cells and the local trials of the surveyor, m04 and f03"]
-fn catch_and_pull_onto_the_installed_western_wall() {
-    // A flat, covered pavement and a tall retaining wall.
-    check_lip(Vec3::new(-258.47656, 9.53125, -51.47656), 2.8125);
+fn the_western_lip_has_handholds_but_no_room_to_stand() {
+    // A reachable lip alone is insufficient. The exit and the
+    // horizontal part of the transfer intersect stone here.
+    check_lip(Vec3::new(-258.47656, 9.53125, -51.47656), 2.8125, false);
 }
 
 #[test]
 #[ignore = "opens the R19 approach to the Cradle and the three fitted skins"]
 fn jump_to_the_cradle_pier_from_the_open_paving() {
     // The approach is slightly pitched and open to the sky.
-    check_lip(Vec3::new(323.5, 13.046875, 42.83203), 6.46);
+    check_lip(Vec3::new(323.5, 13.046875, 42.83203), 6.46, true);
 }
 
-fn check_lip(corner: Vec3, pavement: f32) {
+fn check_lip(corner: Vec3, pavement: f32, clear_exit: bool) {
     let rules = WalkRules::trial();
     let cells = PathBuf::from(std::env::var_os("AETHERFALL_WALK_CELLS").unwrap());
     let root = 1600.;
@@ -47,6 +48,12 @@ fn check_lip(corner: Vec3, pavement: f32) {
         let start = stone.step(at, Vec2::ZERO, rules.body(), rules.limits());
         assert!(!start.blocked && !stone.is_in_deep_water(start.feet, rules.limits()));
         let at = start.feet;
+        // The fitted hand-climb finishes 0.886 m beyond the lip.
+        // Check the installed geometry independently of the grip decision.
+        let exit = lip + Vec3::X * rules.scale.metres(0.886);
+        let top = stone.floor(exit, 0.05, 0.05).unwrap();
+        assert!((top.0 - lip.y).abs() < 0.01 && top.1.y > 0.92);
+        assert_eq!(stone.is_clear(exit, rules.body()), clear_exit);
         app.insert_resource(stone);
         {
             let mut walk = app.world_mut().resource_mut::<OnFoot>();
@@ -57,31 +64,20 @@ fn check_lip(corner: Vec3, pavement: f32) {
         }
         let mut depth = 0_f32;
         let mut held = 0;
+        let mut jumped = false;
         for i in 0..225 {
             frame(
                 &mut app,
                 Steering {
                     jumps: i == 16,
-                    forward: f32::from(i == 90),
+                    forward: f32::from(i == 90 && held > 0),
                     ..default()
                 },
             );
             let world = app.world();
             let walk = world.resource::<OnFoot>();
             held += usize::from(crate::home::on_foot::hanging(walk));
-            if i == 36 && held == 0 {
-                if let Posture::InTheAir(jump) = walk.walker.posture {
-                    crate::home::on_foot::climb::Climb::trace_city_lip(
-                        &walk.walker,
-                        jump,
-                        world.resource::<Stone>(),
-                        lip,
-                        &rules,
-                    );
-                } else {
-                    println!("city no approach {:?}", walk.walker);
-                }
-            }
+            jumped |= matches!(walk.walker.posture, Posture::InTheAir(_));
             if i >= 16 {
                 for p in mesh.displayed(world).step_by(7) {
                     let inside = (p.x - lip.x).min(lip.y - p.y);
@@ -94,8 +90,14 @@ fn check_lip(corner: Vec3, pavement: f32) {
             "city grip {corner:?} {source:?} held {held} frames, depth {depth:.4} m, feet {:?}",
             w.feet
         );
-        assert!(held > 25 && w.posture == Posture::Standing);
-        assert!((w.feet.y - lip.y).abs() < 0.02 && w.feet.x > lip.x);
+        assert!(jumped && w.posture == Posture::Standing);
+        if clear_exit {
+            assert!(held > 25);
+            assert!((w.feet.y - lip.y).abs() < 0.02 && w.feet.x > lip.x);
+        } else {
+            assert_eq!(held, 0);
+            assert!(w.feet.distance(at) < rules.scale.metres(0.01));
+        }
         assert!(depth < 0.035);
     }
 }

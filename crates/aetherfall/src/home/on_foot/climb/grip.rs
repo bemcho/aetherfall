@@ -75,66 +75,6 @@ impl Climb {
         None
     }
 
-    #[cfg(test)]
-    pub(in super::super) fn trace_city_lip(
-        w: &Walker,
-        jump: Jump,
-        stone: &Stone,
-        edge: Vec3,
-        rules: &WalkRules,
-    ) {
-        let scale = rules.scale;
-        let m = |v| scale.metres(v);
-        let reach = w.balance.reach;
-        let d = direction_of(w.facing).extend(0.).xzy();
-        let side = Vec3::Y.cross(d);
-        let base = w.feet + Vec3::Y * m(0.76);
-        let sweep = |p: Vec3| stone.ball_way(p, p + d * m(rules.climb.grip_distance_m), m(0.012));
-        let near = edge + d * m(0.05);
-        let top = stone.floor(near.with_y(w.feet.y + m(2.1)), 0., m(1.3));
-        let casts = [-0.13, 0., 0.13].map(|s| sweep(base + side * m(s)));
-        println!(
-            "city probes feet {:?} direction {d:?} velocity {:?} lift {:.3} hands {reach:?} casts {casts:?} top {top:?}",
-            w.feet, w.velocity_m_s, jump.rises_m_s
-        );
-        let Some(c) = Self::at_wall(w, jump, stone, d, rules) else {
-            for sign in [-1., 1.] {
-                let pad = edge + side * m(sign * reach.half_m);
-                let top = stone.floor(pad + d * m(0.048), m(0.025), m(0.025));
-                let from = pad - d * m(0.35) - Vec3::Y * m(0.055);
-                let shoulder = from.with_y(w.feet.y + m(reach.shoulder_m));
-                let wrist = pad - d * m(WRIST_BEHIND_M) + Vec3::Y * m(reach.glove_m);
-                println!(
-                    "city palm {sign} {top:?} front {:.4} clearance {:.4}",
-                    sweep(from),
-                    stone.ball_way(shoulder, wrist, m(0.025))
-                );
-            }
-            return;
-        };
-        let high = c.exit.y + m(CLEAR_M);
-        let up = c.start.with_y(high);
-        let across = c.exit.with_y(high);
-        let (body, wide) = (rules.body(), Self::envelope(rules));
-        let free = [
-            (w.feet, c.start, body),
-            (c.start, up, body),
-            (up, across, wide),
-            (c.exit, c.exit, wide),
-        ]
-        .map(|(a, b, size)| stone.free_for_climb(a, b, size, ClimbCheck::Launch));
-        let fit = holds_the_pose(stone, c.grip.unwrap().edge, c.forward, true, rules);
-        let deep = stone.is_in_deep_water(c.exit, rules.limits());
-        let blocked = stone.step(c.exit, Vec2::ZERO, body, rules.limits()).blocked;
-        let clear = stone.is_clear(c.exit, body);
-        let ways = [(w.feet, c.start), (c.start, up), (up, across)]
-            .map(|(a, b)| unobstructed(stone, a, b, body, rules));
-        println!(
-            "city route {:?} -> {:?} free {free:?} fit {fit} deep {deep} blocked {blocked} clear {clear} ways {ways:?}",
-            c.start, c.exit
-        );
-    }
-
     fn at_wall(
         w: &Walker,
         jump: Jump,
