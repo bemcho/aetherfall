@@ -1734,6 +1734,44 @@ mod tests {
         }
     }
 
+    #[test]
+    fn falls_keep_going_when_w_is_released_just_past_a_lip() {
+        let steep = 12. / 3_f32.sqrt();
+        for slope in [0., steep] {
+            let mut faces = ground(0., 5., -1.).to_vec();
+            faces.extend(quad(
+                Vec3::new(-5., 0., -1.),
+                Vec3::new(5., 0., -1.),
+                Vec3::new(5., -12., -1. - slope),
+                Vec3::new(-5., -12., -1. - slope),
+            ));
+            faces.extend(ground(-12., -1. - slope, -30.));
+            let solid = SolidMesh::new(&faces).unwrap();
+            for rate in [20, 60, 144] {
+                for past in [0.10, 0.20, 0.29] {
+                    let mut walker = Walker::default();
+                    let case = format!("{rate} Hz, {past} m past, slope length {slope}");
+                    for _ in 0..rate * 2 {
+                        go(
+                            &mut walker,
+                            &solid,
+                            &[KeyCode::KeyW],
+                            rate,
+                            1. / f32::from(rate),
+                        );
+                        if walker.feet.z < -1. - past {
+                            break;
+                        }
+                    }
+                    assert!(walker.feet.z < -1. - past, "{case}: {walker:?}");
+                    go(&mut walker, &solid, &[], rate, 3.);
+                    assert!((walker.feet.y + 12.).abs() < 0.01, "{case}: {walker:?}");
+                    assert_eq!(walker.posture, Posture::Standing);
+                }
+            }
+        }
+    }
+
     fn opening(half_width: f32) -> SolidMesh {
         let rim = |outer: f32, inner: f32| {
             quad(
@@ -1794,6 +1832,21 @@ mod tests {
                     "a narrow slot is still walkable: {walker:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn falls_do_not_start_when_the_body_spans_a_slot_and_stops() {
+        let narrow = opening(0.29);
+        for rate in [20, 60, 144] {
+            let mut walker = Walker::default();
+            go(&mut walker, &narrow, &[KeyCode::KeyW], rate, 1.);
+            go(&mut walker, &narrow, &[], rate, 3.);
+            assert!(
+                walker.feet.z < -1.2 && walker.feet.y.abs() < 0.01,
+                "{walker:?}"
+            );
+            assert_eq!(walker.posture, Posture::Standing);
         }
     }
 
