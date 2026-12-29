@@ -38,7 +38,7 @@ use crate::{
     home::{
         art::{
             city::{FirstPictureHold, installed_register_digest},
-            gardens::{GardenDecoration, GardenRoot, InHouse},
+            gardens::{FittedGarden, GardenDecoration, GardenRoot, InHouse},
             sky::WeatherClock,
         },
         live_home_app,
@@ -692,7 +692,9 @@ fn unstarted_home(scratch: &Scratch, sources: RecordSources) -> App {
 
 fn plant_garden(app: &mut App, name: &str) -> Entity {
     let world = app.world_mut();
-    let root = world.spawn(GardenRoot::fixture()).id();
+    let root = world
+        .spawn((GardenRoot::fixture(), FittedGarden { full_ultra: true }))
+        .id();
     world.spawn((GardenDecoration(name.to_owned()), ChildOf(root)));
     root
 }
@@ -1082,6 +1084,10 @@ fn plants_left_by_a_removed_bed_cannot_start_loading_a_recording() {
     let old = app.world_mut().spawn(Visibility::Hidden).id();
     app.world_mut()
         .spawn((GardenDecoration("olive".into()), ChildOf(old)));
+    app.update();
+    assert_ne!(judged_gardens(&app), UltraGardens::Planted);
+    app.world_mut().spawn(FittedGarden { full_ultra: false });
+    app.update();
     app.update();
     assert_ne!(judged_gardens(&app), UltraGardens::Planted);
     plant_garden(&mut app, "cypress");
@@ -1499,9 +1505,9 @@ fn the_opening_line_is_set_only_when_it_changes() {
 
 /// The tabs of the Settings screen: Display, Audio, Graphics, Controls, then Game.
 const SETTINGS_TAB_COUNT: usize = 5;
-const RECORDED_SAYS: &str = "Finer shadows of plants and houses in parts of the city, recorded \
-    beforehand; everywhere else they are drawn live. Needs Gardens on Ultra, about 4 GB of free \
-    graphics memory and a recording made for this city. Not available on Mac.";
+const RECORDED_SAYS: &str = "Shows finer shadows of plants and houses in recorded areas and live \
+    shadows elsewhere. Needs Gardens on Ultra or Auto with the 16 GB preset, about 4 GB of free \
+    graphics memory and a recording made for this city. Unavailable on Mac.";
 
 fn shows(app: &mut App, line: &str) -> bool {
     let world = app.world_mut();

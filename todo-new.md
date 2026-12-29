@@ -99,8 +99,6 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ## High priority
 
-- [ ] **[DF-orc-1] Stale garden decorations can start a shadow load.** While syncing Auto gardens on 29/12/2026, review of `d7388c9b` found that a hidden bed being removed still has its plants. On a switch to full Ultra, judge recording readiness from the fitted bed. Check the transition with a made-up scene, without producing a recording.
-
 ### Selection follow-up · [known limits](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/select-fix-rereview3.md)
 
 ### [M3](/home/bemcho/Projects/agentic/superpowers-docs/aetherfall/plans/2026-12-10-first-playable-m3-squads-fire-sight.md)

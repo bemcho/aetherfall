@@ -926,6 +926,8 @@ R15_SELECTIONS = {
 
 
 def check_measured_selection(run, profile, digest, actual):
+    if digest != R13_LAYOUT and digest not in R15_GARDEN_LAYOUTS:
+        print(f"home-gardens: no measured Auto selection for layout {digest} on {profile}")
     if digest == R13_LAYOUT and actual != AUTO_GARDENS[profile][2]:
         fail(f"run {run} does not match the measured R13 selection for {profile}")
     if digest in R15_GARDEN_LAYOUTS and actual != R15_SELECTIONS[profile]:

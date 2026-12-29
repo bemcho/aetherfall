@@ -67,7 +67,7 @@ use crate::{
             city::{
                 FirstPictureHold, folder_of_this_launch, gardens_folder, installed_register_digest,
             },
-            gardens::{GARDENS_SETTING, GardenDecoration, GardenRoot, InHouse, matches_recording},
+            gardens::{FittedGarden, GARDENS_SETTING, InHouse, matches_recording},
             look::HomeLookSetting,
             sky::WeatherClock,
         },
@@ -273,16 +273,15 @@ impl Around<'_> {
     }
 }
 
-/// Outdoor plants and far groups arrive with the root. A greenhouse adds its own chunks later.
-/// Testing `Added` on these batches avoids reading every decoration's change tick on idle frames.
-type NewPlanting = Or<(Added<GardenRoot>, Added<InHouse>)>;
+/// The outdoor bed is ready only after fitting. A greenhouse adds its own chunks later.
+type NewPlanting = Or<(Added<FittedGarden>, Added<InHouse>)>;
 
 /// The first-picture hold is updated later in the frame. Wait one frame on a new planting,
 /// including one that arrived while Recorded was off.
 fn judge_the_gardens(
     graphics: Option<Res<StartupGraphics>>,
     settings: Option<Res<Settings>>,
-    plants: Query<(), With<GardenDecoration>>,
+    fitted: Query<&FittedGarden>,
     new_plantings: Query<(), NewPlanting>,
     hold: Option<Res<FirstPictureHold>>,
     mut gardens: ResMut<UltraGardens>,
@@ -294,7 +293,9 @@ fn judge_the_gardens(
     // At the start of the game the gardens have not answered yet. Where this first runs later, a
     // refusal of theirs is told one frame late.
     let is_unanswered = hold.is_some_and(|hold| hold.is_added());
-    let is_planted = !plants.is_empty();
+    // Hidden beds keep their plants during staged removal. Their fit is
+    // removed immediately. A visible bed keeps its fit during a late replant.
+    let is_planted = fitted.iter().any(|bed| bed.full_ultra);
     let is_to_come =
         is_held || (is_planted && !new_plantings.is_empty()) || (!is_planted && is_unanswered);
     let judged = if !matches_recording(stored, graphics.as_deref().copied().unwrap_or_default())
