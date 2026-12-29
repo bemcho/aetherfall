@@ -724,20 +724,6 @@ Found on 2026-12-21 during the R4 switch at `56e3007`, independent review
 - **Suggested fix:** Read the measured Low lines. If they are too dear, either accept it as the
   owner's call or march the two at their own resolutions.
 
-## Home weather: the view path and its camera proof have not met the game
-
-- **What and how it shows:** `tools/walk_home_weather.sh` pictures five views (F1 pressed, no
-  turn; `tools/speed/clouds.sh` times the same ones) and tells each run's camera by the fine detail of a city box (`CITY_BOX`, `SAME_CAMERA_MIN` 0.6,
-  `SAME_CAMERA_ACROSS_LIGHTS_MIN` 0.15). The bars come from kept stills of other views: the same
-  camera 0.98 to 1.00, another distance under 0.05, golden on against off 0.31 to 0.82. Not read
-  yet: the box on the `far` and `low` views, walkers and steam at 40 m, TAA against TAA, the low
-  view's share of sky and cloud under High, and `GOLDEN_SHOWS_MEAN_MIN` on these views.
-- **Where:** `tools/walk_home_weather.sh` (`CAMERA_PARTNERS`, `check_golden_light`). The golden
-  views are held at tick 120, the golden light's noon, where no kept still has been compared.
-- **Found:** 22/12/2026, task `fx06-clouds-smooth`.
-- **Suggested fix:** Open the first walk's `views-*` stills and read its `city detail shared` and
-  `golden light changes` lines; move the box or a bar only on those.
-
 ## Home weather: what the smooth-clouds walk and study do not prove
 
 - **The woven-dots bar** (0.25) has read no smooth picture of the game, only the old clouds, Off
