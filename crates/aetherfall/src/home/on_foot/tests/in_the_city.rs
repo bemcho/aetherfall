@@ -19,6 +19,7 @@ use super::super::{
         ground_tiles, pins,
         rooms::{HOUSE, add_rooms},
         wall,
+        water::{FILE_NAME, Pond, water_file},
     },
     solid,
     stone::{self, Footing, StoneFiles},
@@ -590,4 +591,63 @@ fn in_the_city_too_the_shut_gate_stops_body_and_eye() {
     app.insert_resource(rooms::House::ready());
     updates(&mut app, 200);
     assert!(feet(&app).z < -9.2, "{}", feet(&app));
+}
+
+/// The whole way from the key to the water's file, with the gate and the people between.
+#[test]
+fn a_jump_into_deep_water_leads_back_to_the_take_off() {
+    for is_there_water in [true, false] {
+        let mut town = town(&format!("water-{is_there_water}"), paving);
+        let app = &mut town.app;
+        let street = town.at.y - app.world().resource::<HomeLook>().table.root_height_m();
+        if is_there_water {
+            let north = Vec2::new(-20., 75.)..Vec2::new(20., 98.5);
+            flood(&town.cells, street, 0.6, north);
+        }
+        start(app);
+        until(app, |app| is_held(app, town.at - Vec3::Z * 6.));
+        key(app, KeyCode::KeyW, Pressed);
+        updates(app, 2);
+        let from = feet(app);
+        assert!(from.z > 99., "{from}");
+        tap(app, KeyCode::Space);
+        highest_until_landed(app);
+        let end = feet(app);
+        if is_there_water {
+            assert_eq!(end, from);
+        } else {
+            assert!(end.z < 98., "{end}");
+        }
+    }
+}
+
+/// Water so deep over the street, in city units.
+fn flood(cells: &Scratch, street: f32, depth: f32, plan: std::ops::Range<Vec2>) {
+    let pond = Pond {
+        low: plan.start,
+        high: plan.end,
+        surface: street + depth,
+        bed: street,
+    };
+    std::fs::write(cells.0.join(FILE_NAME), water_file(&[pond])).unwrap();
+}
+
+#[test]
+fn a_walk_begins_in_shallow_water_and_never_in_deep() {
+    for (centimetres, begins) in [(9_u8, true), (11, false)] {
+        let mut town = town(&format!("begins-{centimetres}"), paving);
+        let app = &mut town.app;
+        let street = town.at.y - app.world().resource::<HomeLook>().table.root_height_m();
+        let everywhere = Vec2::new(-20., 80.)..Vec2::new(20., 120.);
+        flood(
+            &town.cells,
+            street,
+            f32::from(centimetres) * 0.03,
+            everywhere,
+        );
+        tap(app, KeyCode::KeyG);
+        until(app, |app| is_held(app, town.at));
+        updates(app, 5);
+        assert_eq!(mark_is_shown(app), begins, "{centimetres} cm");
+    }
 }

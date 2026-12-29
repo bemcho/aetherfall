@@ -24,6 +24,7 @@ mod greenhouse;
 mod rooms;
 #[cfg(test)]
 pub(super) mod tests;
+mod water;
 
 use super::{
     super::art::{city, greenhouse as drawn_greenhouse},
@@ -31,6 +32,7 @@ use super::{
 };
 use greenhouse::{Built, Greenhouse, GreenhouseEntry};
 use rooms::{Rooms, RoomsEntry};
+use water::DeepWater;
 
 pub(super) const INDEX: &str = "cells.json";
 const FORMAT: &str = "AFCELL01";
@@ -58,6 +60,8 @@ const AHEAD_COS: f32 = 0.5;
 const BEYOND_THE_BODY: f32 = 0.1;
 /// Shorter pieces would make one picture's way endless work.
 const SHORTEST_PIECE: f32 = 0.1;
+/// Feet may press this far into the floor that they stand on, in city units.
+const PRESSED_IN: f32 = 0.05;
 /// Up to here a corner on the common grid is exact in 32 bits.
 const FARTHEST_CORNER: f32 = 65_536.0;
 /// A SHA-256 as the index writes it.
@@ -186,6 +190,8 @@ pub(super) struct Ground {
     rooms: Option<Rooms>,
     /// None where the cells know none, or not the one that the picture shows.
     greenhouse: Option<Greenhouse>,
+    /// None where the cells have no usable file of it: then a jump may end in it.
+    water: Option<DeepWater>,
     /// The Plots on which the picture shows a greenhouse.
     shown_houses: Vec<Vec3>,
     /// The Plots whose greenhouse is in the held stone.
@@ -244,6 +250,7 @@ impl Ground {
                  that is drawn."
             );
         }
+        let water = DeepWater::read(folder, &pins, root);
         Ok(Self {
             register: pins.register,
             root,
@@ -251,6 +258,7 @@ impl Ground {
             border_units: index.border_units,
             rooms,
             greenhouse,
+            water,
             shown_houses: Vec::new(),
             solid_houses: Vec::new(),
             sources,
@@ -314,6 +322,16 @@ impl Ground {
         self.tiles_at(places).all(|tile| {
             !self.sources.contains_key(&tile)
                 || self.held.contains_key(&tile) && self.is_held_with(tile, &self.shown_houses)
+        })
+    }
+
+    /// Whether whoever came down at `feet` is in water too deep to walk in, or will be: from an edge
+    /// that holds the feet over lower floor the next step leads down.
+    pub(super) fn is_in_deep_water(&self, feet: Vec3, limits: StepLimits) -> bool {
+        self.water.as_ref().is_some_and(|water| {
+            let floor = self.floor(feet, PRESSED_IN, limits.down_m);
+            let soles = floor.map_or(feet, |(height, _)| feet.with_y(height));
+            water.is_over(soles)
         })
     }
 
@@ -910,7 +928,7 @@ fn read_faces(source: &Source, register: &str, root: f32) -> Result<Vec<[Vec3; 3
     decode(&bytes, register, source.place, root)
 }
 
-/// What is left to read of a cell's header, little-endian.
+/// What is left to read of a walking file, little-endian.
 struct Fields<'a>(&'a [u8]);
 
 impl Fields<'_> {
@@ -932,6 +950,12 @@ impl Fields<'_> {
         self.bytes().map(f32::from_le_bytes)
     }
 
+    /// A SHA-256 as the index writes it.
+    fn sum(&mut self) -> Result<String, GroundError> {
+        let bytes = self.bytes::<32>()?;
+        Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    }
+
     fn vector(&mut self) -> Result<Vec3, GroundError> {
         Ok(Vec3::new(self.real()?, self.real()?, self.real()?))
     }
@@ -951,12 +975,7 @@ impl Header {
         if fields.bytes::<8>()? != *FORMAT.as_bytes() {
             return Err(GroundError::UnknownFormat);
         }
-        let city: String = fields
-            .bytes::<32>()?
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        if city != register {
+        if fields.sum()? != register {
             return Err(GroundError::WrongCity);
         }
         let place = Cell {
