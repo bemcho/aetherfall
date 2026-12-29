@@ -320,7 +320,17 @@ impl<'a, S: Footing> AmongPeople<'a, S> {
 }
 
 impl<S: Footing> Footing for AmongPeople<'_, S> {
+    fn meets_person(&self, from: Vec3, along: Vec2, body: BodySize) -> bool {
+        self.beside(from.y, body)
+            .any(|post| post.touched(from.xz(), along, self.radius).is_some())
+    }
+
     fn step(&self, feet: Vec3, along: Vec2, body: BodySize, limits: StepLimits) -> Stepped {
+        // A step in place asks the ground for support. Nearby people can
+        // obstruct a stride but cannot take the floor away.
+        if along == Vec2::ZERO {
+            return self.solid.step(feet, along, body, limits);
+        }
         let reaches = along.length() + ROUNDING;
         let is_alone = || {
             self.posts
