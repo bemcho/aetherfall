@@ -21,7 +21,7 @@ pub(super) struct GettingUp {
     path: Rise,
     pub feet: Vec3,
     pub facing: f32,
-    fraction: f32,
+    pub(super) fraction: f32,
 }
 
 impl Recovery {

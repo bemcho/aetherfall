@@ -35,6 +35,10 @@ impl Stage {
     pub(super) fn has_player(&self) -> bool {
         self.player.is_some() || self.fall.is_some()
     }
+
+    pub(super) fn active_fall(&self) -> Option<&Fall> {
+        self.fall.as_ref()
+    }
 }
 
 pub(super) struct Fall {
@@ -56,6 +60,11 @@ pub(super) struct Fall {
 pub(super) struct Trace {
     pub first_rise_s: Option<f32>,
     pub stop_count: u32,
+    pub stable_ticks: u32,
+    pub blocked_starts: u32,
+    pub moving_ticks: u32,
+    pub unsupported_ticks: u32,
+    pub last_blocked_fraction: Option<f32>,
     pub max_sole_depth_m: f32,
     pub last_sole_depth_m: f32,
 }
@@ -333,6 +342,7 @@ impl Fall {
                         #[cfg(test)]
                         {
                             self.trace.stop_count += 1;
+                            self.trace.last_blocked_fraction = Some(rise.fraction);
                         }
                         // Re-enter at the last clear pose. Never replay the original impact.
                         let world = self.app.world_mut();
@@ -426,11 +436,26 @@ impl Fall {
             let gain = (0.35 + 0.35 * impulse / super::RULES.mass_kg).min(1.1);
             w.balance.impact = Some((space.city(point), gain));
         }
-        let quiet = !w.balance.held && self.body.support(world) && self.drive.core_quiet(world);
+        let support = self.body.support(world);
+        let quiet = !w.balance.held && support && self.drive.core_quiet(world);
+        #[cfg(test)]
+        if !w.balance.held {
+            if quiet {
+                self.trace.stable_ticks += 1;
+            } else if support {
+                self.trace.moving_ticks += 1;
+            } else {
+                self.trace.unsupported_ticks += 1;
+            }
+        }
         if self.recovery.supported(hips, quiet, STEP) {
             let began =
                 self.recovery
                     .begin(&mut self.body, world, &self.terrain, street, goal, intent);
+            #[cfg(test)]
+            if !began {
+                self.trace.blocked_starts += 1;
+            }
             if began {
                 #[cfg(test)]
                 {

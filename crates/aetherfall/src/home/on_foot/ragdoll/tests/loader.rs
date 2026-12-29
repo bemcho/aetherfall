@@ -256,6 +256,7 @@ fn both_walkers_take_narrow_steps_and_have_a_hand_climb() {
 #[test]
 #[ignore = "uses the private Roadside figure and the installed m04 moves"]
 fn both_live_figures_recover_on_uneven_stone_after_the_player_releases() {
+    let mut failures = Vec::new();
     for source in [Source::Tidewarden, Source::Missing] {
         let (mut app, _file) = loaded(source);
         for (height, count) in [(0.06, 1), (0.18, 5), (-0.18, 5)] {
@@ -303,14 +304,29 @@ fn both_live_figures_recover_on_uneven_stone_after_the_player_releases() {
             let stone = app.world().resource::<Stone>();
             let feet = walk.walker.feet;
             println!("release {source:?}, {height} m, control {elapsed:.3}s, feet {feet:?}");
-            assert!(
-                !walk.leave && !walk.walker.balance.down(),
-                "{source:?}, {height}, {feet:?}"
-            );
+            if walk.leave || walk.walker.balance.down() {
+                if let Some(fall) = app
+                    .world()
+                    .get_non_send::<scene::Stage>()
+                    .unwrap()
+                    .active_fall()
+                {
+                    println!(
+                        "release blocked {source:?} {height}, {:?}, first {:?}, load {}, hips {:?}",
+                        fall.trace,
+                        fall.terrain.first_obstruction.get(),
+                        fall.body.support(fall.app.world()),
+                        fall.body.rig.hips(fall.app.world())
+                    );
+                }
+                failures.push((source, height));
+                continue;
+            }
             assert_eq!(walk.walker.posture, Posture::Crouched);
             assert!(street(stone).supported(feet, Posture::Crouched).is_some());
         }
     }
+    assert!(failures.is_empty(), "lost control on {failures:?}");
 }
 
 #[test]
