@@ -6,7 +6,10 @@ use gt_ragdoll::{
     JointLimit, PartKind, PartShape, Ragdoll, RagdollBody, RagdollPart, RagdollRules,
 };
 
-use super::{Balance, anatomy::tidewarden};
+use super::{
+    Balance,
+    anatomy::{ELBOW, HIP, KNEE, tidewarden},
+};
 
 #[derive(Component)]
 pub(in super::super) struct Skin {
@@ -85,7 +88,17 @@ impl Skin {
     pub(super) fn read(&self, transforms: &Query<&mut Transform>) -> Option<Vec<Transform>> {
         self.nodes
             .iter()
-            .map(|&e| transforms.get(e).ok().copied())
+            .enumerate()
+            .map(|(i, &e)| {
+                let mut pose = *transforms.get(e).ok()?;
+                // The m04 clips only key the Root translation and the joint rotations.
+                // A physics write may have moved every joint since the previous frame.
+                // Never use those old offsets as the upright goal of a rise.
+                if !self.roadside && self.parents[i].is_some() {
+                    pose.translation = self.bind[i].translation;
+                }
+                (pose.translation.is_finite() && pose.rotation.is_normalized()).then_some(pose)
+            })
             .collect()
     }
 
@@ -169,15 +182,10 @@ impl Skin {
             let a = local[i].translation;
             let b = local[i + 1].translation;
             let end = a + local[i].rotation * b;
-            let (lo, hi) = match (self.roadside, index < 2) {
-                (true, true) => (-1.65, 0.25),
-                (true, false) => (-0.18, 1.65),
-                (false, true) => (-2.50, 0.06),
-                (false, false) => (-0.035, 2.54),
-            };
             let bind = self.bind[i].rotation;
-            let axis = (bind.inverse() * local[i].rotation).to_scaled_axis();
-            let angle = axis.x.clamp(lo, hi);
+            let limit = if index < 2 { ELBOW } else { KNEE };
+            let relative = bind.inverse() * local[i].rotation;
+            let angle = hinge_angle(bind.inverse() * a, b, relative, limit);
             let hinge = bind * Quat::from_rotation_x(angle);
             let fitted = a + hinge * b;
             if let (Some(from), Some(to)) = (fitted.try_normalize(), end.try_normalize()) {
@@ -207,6 +215,49 @@ impl Skin {
             })
             .collect()
     }
+
+    pub(super) fn orientation(&self, pose: &[Transform], mut index: usize) -> Quat {
+        let mut orientation = pose[index].rotation;
+        while let Some(parent) = self.parents[index] {
+            index = parent;
+            orientation = pose[index].rotation * orientation;
+        }
+        orientation.normalize()
+    }
+}
+
+/// Match reach before matching attitude. For an X hinge, a · Rx(t)b is a
+/// constant plus c cos(t) + s sin(t). Choose the closest legal solution, or
+/// the nearest attainable length at a stationary point or a stop.
+fn hinge_angle(a: Vec3, b: Vec3, relative: Quat, limit: JointLimit) -> f32 {
+    let JointLimit::Hinge { min, max } = limit else {
+        unreachable!("elbow or knee")
+    };
+    let c = a.y * b.y + a.z * b.z;
+    let s = a.z * b.y - a.y * b.z;
+    let radius = c.hypot(s);
+    let previous = relative.to_scaled_axis().x.clamp(min, max);
+    if radius < 1e-8 {
+        return previous;
+    }
+    let target = a.dot(relative * b) - a.x * b.x;
+    let phase = s.atan2(c);
+    let delta = (target / radius).clamp(-1., 1.).acos();
+    let mut best = previous;
+    let mut score = f32::INFINITY;
+    for angle in [phase - delta, phase + delta] {
+        for turn in [-std::f32::consts::TAU, 0., std::f32::consts::TAU] {
+            let t = (angle + turn).clamp(min, max);
+            let error = (c * t.cos() + s * t.sin() - target).abs();
+            if error < score - 1e-6
+                || ((error - score).abs() <= 1e-6 && (t - previous).abs() < (best - previous).abs())
+            {
+                best = t;
+                score = error;
+            }
+        }
+    }
+    best
 }
 
 /// m04 has a real wrist and ankle on each side. The fitted shin originally extended
@@ -226,10 +277,7 @@ fn fit_ends(model: &mut RagdollBody, bind: &[Transform]) {
             *length = end.y.abs();
         }
         let (kind, center, size, swing, twist) = if contact.foot {
-            limb.limit = JointLimit::Hinge {
-                min: -0.035,
-                max: 2.54,
-            };
+            limb.limit = KNEE;
             (
                 PartKind::Leg,
                 [0., 0.052 - contact.radius, 0.055],
@@ -238,10 +286,7 @@ fn fit_ends(model: &mut RagdollBody, bind: &[Transform]) {
                 0.40,
             )
         } else {
-            limb.limit = JointLimit::Hinge {
-                min: -2.50,
-                max: 0.06,
-            };
+            limb.limit = ELBOW;
             (
                 PartKind::Arm,
                 [0., -0.076, 0.014],
@@ -261,6 +306,11 @@ fn fit_ends(model: &mut RagdollBody, bind: &[Transform]) {
     }
     model.parts[2].center = [0., 0.125, 0.012];
     model.parts[2].shape = PartShape::Sphere { radius: 0.126 };
+    for part in &mut model.parts {
+        if matches!(part.bone, 9 | 12) {
+            part.limit = HIP;
+        }
+    }
 }
 
 pub(super) struct Body {
@@ -293,6 +343,30 @@ impl Body {
 
     pub fn bodies(&self) -> impl Iterator<Item = Entity> + '_ {
         self.rig.bodies()
+    }
+
+    /// Contact forces come from the solver. Ignore the joints and load exchanged
+    /// internally. Resting weight is much smaller than a genuine landing impulse.
+    pub fn impact(&self, world: &World) -> Option<(Vec3, f32)> {
+        let graph = world.get_resource::<ContactGraph>()?;
+        self.bodies()
+            .filter_map(|e| {
+                let impulse = graph
+                    .contact_pairs_with(e)
+                    .filter(|pair| pair.is_touching())
+                    .filter(|pair| {
+                        let other = if pair.collider1 == e {
+                            pair.collider2
+                        } else {
+                            pair.collider1
+                        };
+                        world.get::<RigidBody>(other) == Some(&RigidBody::Static)
+                    })
+                    .map(|pair| pair.total_normal_impulse_magnitude())
+                    .sum::<f32>();
+                (impulse > 0.).then(|| (world.get::<Position>(e).unwrap().0, impulse))
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1))
     }
 
     pub fn support(&self, world: &World) -> bool {

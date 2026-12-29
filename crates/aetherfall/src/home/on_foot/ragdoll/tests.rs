@@ -132,6 +132,52 @@ use super::{
     terrain::Street,
 };
 
+#[test]
+fn clamping_a_flexed_knee_preserves_the_ankle_target() {
+    let skin = m04();
+    let mut local = skin.bind.clone();
+    let mut worst = 0_f32;
+    for (i, bend, off_axis) in [
+        (4, -1.23, 0.28),
+        (7, -1.4, -0.23),
+        (10, 1.52, 0.39),
+        (13, 2.1, -0.26),
+    ] {
+        local[i].rotation = Quat::from_euler(EulerRot::XZY, bend, off_axis, 0.21);
+        let endpoint = |joints: &[Transform]| {
+            let upper = joints[i - 1].rotation;
+            let lower = joints[i].rotation;
+            upper * (joints[i].translation + lower * joints[i + 1].translation)
+        };
+        let was = endpoint(&local);
+        let end_rotation = local[i - 1].rotation * local[i].rotation * local[i + 1].rotation;
+        skin.fit_hinges(&mut local);
+        worst = worst.max(endpoint(&local).distance(was));
+        assert!(local[i].rotation.y.abs() < 0.0001 && local[i].rotation.z.abs() < 0.0001);
+        let after = local[i - 1].rotation * local[i].rotation * local[i + 1].rotation;
+        assert!(end_rotation.dot(after).abs() > 0.99999);
+    }
+    assert!(worst < 0.0001, "worst error {worst} m");
+}
+
+#[test]
+fn a_palms_reach_stops_on_the_detected_plane_and_the_far_arm_is_unchanged() {
+    let skin = m04();
+    for side in [-1., 1.] {
+        let mut local = skin.bind.clone();
+        let goal = Vec3::new(side * 0.52, 1.29, 0.04);
+        skin.reach(&mut local, goal, 1.);
+        let (near, far) = if side > 0. { (3, 6) } else { (6, 3) };
+        let shoulder = local[0].translation + local[1].translation + local[near].translation;
+        let elbow = local[near].rotation * local[near + 1].translation;
+        let wrist = shoulder
+            + elbow
+            + local[near].rotation * local[near + 1].rotation * local[near + 2].translation;
+        assert!((wrist.distance(goal) - 0.045).abs() < 0.001, "{wrist:?}");
+        assert_eq!(local[far], skin.bind[far]);
+    }
+}
+
 /// Bind joints in the template's m04 order. This fixture needs no art, display or renderer.
 fn m04() -> Skin {
     let parents = [

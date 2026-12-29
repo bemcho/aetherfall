@@ -133,10 +133,13 @@ impl Figure {
 
     fn roadside(self) -> bool {
         #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
-        if self == Self::Tidewarden {
-            return true;
+        {
+            self == Self::Tidewarden
         }
-        false
+        #[cfg(not(all(feature = "walk-ragdoll", not(target_arch = "wasm32"))))]
+        {
+            false
+        }
     }
 
     fn walk_cycle_m(self) -> f32 {

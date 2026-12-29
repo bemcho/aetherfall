@@ -2,6 +2,21 @@
 //! Keep all 19 links separate. Bind frames come from the supplied skin.
 use gt_ragdoll::{JointLimit, PartKind, PartShape, RagdollBody, RagdollPart};
 
+/// The surveyor's crouched walk reaches 2.34 rad at the knee in the supplied clip.
+/// The corresponding limit on Roadside's passive body was 1.65 rad.
+pub(super) const KNEE: JointLimit = JointLimit::Hinge {
+    min: -0.07,
+    max: 2.54,
+};
+pub(super) const ELBOW: JointLimit = JointLimit::Hinge {
+    min: -2.50,
+    max: 0.06,
+};
+pub(super) const HIP: JointLimit = JointLimit::Ball {
+    swing: 1.88,
+    twist: 0.45,
+};
+
 pub(super) fn tidewarden() -> RagdollBody {
     use PartKind::{Arm, Head, Leg};
     let mut body = RagdollBody::humanoid();
@@ -66,12 +81,16 @@ pub(super) fn tidewarden() -> RagdollBody {
             13 | 16 => Some(0),
             _ => Some(i - 1),
         };
-        if i == 4 {
-            p.limit = JointLimit::Ball {
+        p.limit = match i {
+            4 => JointLimit::Ball {
                 swing: 0.45,
                 twist: 0.46,
-            };
-        }
+            },
+            7 | 11 => ELBOW,
+            13 | 16 => HIP,
+            14 | 17 => KNEE,
+            _ => p.limit,
+        };
     }
     body.parts = pieces;
     body

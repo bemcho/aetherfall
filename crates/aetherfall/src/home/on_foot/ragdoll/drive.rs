@@ -88,8 +88,11 @@ impl Drive {
 
         let root = world.get::<Transform>(body.root).unwrap().rotation;
         if let Some(previous) = previous.filter(|_| (0.001..=0.10).contains(&dt)) {
-            let old = skin.centres(model, previous);
-            let new = skin.centres(model, &body.pose(world));
+            let mut last = previous.to_vec();
+            skin.fit_hinges(&mut last);
+            let now = body.pose(world);
+            let old = skin.centres(model, &last);
+            let new = skin.centres(model, &now);
             let swing: Vec<_> = old
                 .iter()
                 .zip(new)
@@ -101,8 +104,13 @@ impl Drive {
                 .map(|(link, u)| *u * link.mass)
                 .sum::<Vec3>()
                 / weight;
-            for (link, u) in links.iter().zip(swing) {
+            for ((link, part), u) in links.iter().zip(&model.parts).zip(swing) {
                 world.get_mut::<LinearVelocity>(link.entity).unwrap().0 += u - drift;
+                let delta = skin.orientation(&now, part.bone)
+                    * skin.orientation(&last, part.bone).inverse();
+                let spin = delta.normalize().to_scaled_axis() / dt;
+                world.get_mut::<AngularVelocity>(link.entity).unwrap().0 =
+                    root * spin.clamp_length_max(12.);
             }
         }
         let incoming = root.inverse() * (launch.velocity + launch.shove / weight);

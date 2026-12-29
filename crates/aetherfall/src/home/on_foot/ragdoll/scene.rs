@@ -42,8 +42,7 @@ pub(super) struct Fall {
     safe: Vec3,
     left: f32,
     age: f32,
-    touched: bool,
-    speed: f32,
+    last_impact: f32,
 }
 
 #[derive(SystemParam)]
@@ -257,8 +256,7 @@ impl Fall {
             safe: launch.safe,
             left: 0.,
             age: 0.,
-            touched: false,
-            speed: launch.velocity.length(),
+            last_impact: f32::NEG_INFINITY,
         })
     }
 
@@ -358,9 +356,16 @@ impl Fall {
             return None;
         }
         w.feet = feet;
-        if self.body.support(world) && !self.touched {
-            self.touched = true;
-            w.balance.impact = Some((feet, (0.38 + 0.10 * self.speed).min(1.1)));
+        // Follow the displaced player while the solver remains in its original frame.
+        // write_pose will put the bones back in their exact world positions.
+        world.get_mut::<Transform>(self.body.root)?.translation = space.metres(feet);
+        if self.age - self.last_impact > 0.22
+            && let Some((point, impulse)) = self.body.impact(world)
+            && impulse > 0.22 * super::RULES.mass_kg
+        {
+            self.last_impact = self.age;
+            let gain = (0.35 + 0.35 * impulse / super::RULES.mass_kg).min(1.1);
+            w.balance.impact = Some((space.city(point), gain));
         }
         let quiet = !w.balance.held && self.body.support(world) && self.drive.core_quiet(world);
         if self.recovery.supported(hips, quiet, STEP) {

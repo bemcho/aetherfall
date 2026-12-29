@@ -68,7 +68,7 @@ impl Model {
         let source = entities.clone();
         let skin = world
             .run_system_once(move |q: Query<(&Name, &Transform, &ChildOf)>| {
-                Skin::bind(source.into_iter(), &q, 1.84, true)
+                Skin::bind(source.iter().copied(), &q, 1.84, true)
             })
             .unwrap()
             .unwrap();
