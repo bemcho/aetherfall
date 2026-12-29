@@ -130,6 +130,59 @@ def level_glb(**node):
 
 
 class PlacedNodes(unittest.TestCase):
+    def test_bounds_keep_a_triangle_crossing_the_water_with_no_corner_in_the_box(self):
+        bounds = np.array([1., -1.5, 1.]), np.array([3., -0.5, 3.])
+        raw = level_glb(translation=[0, 8, 0])
+        move = (0, -9.5, 0)
+        np.testing.assert_array_equal(glb_triangles(raw, move, bounds=bounds), glb_triangles(raw, move))
+        self.assertEqual(len(glb_triangles(raw, (0, -9.51, 0), bounds=bounds)), 0)
+        self.assertEqual(len(glb_triangles(raw, (4, -9, 0), bounds=bounds)), 0)
+
+    def test_bad_indices_are_still_rejected_outside_the_water_box(self):
+        far = np.full(3, 100.0)
+        with self.assertRaisesRegex(ValueError, "invalid index"):
+            glb_triangles(triangle(indices=(0, 1, 9)), bounds=(far, far + 10))
+
+    def test_bounds_filter_faces_within_one_mesh_without_changing_the_overlap_counts(self):
+        water = sheet(-1., 1., 3., 1., 3.)
+        near = sheet(-1.005, -2., 12., -2., 12.)
+        far = sheet(10.)
+        points = np.concatenate([near, far]).reshape(-1, 3)
+        indices = np.arange(len(points))
+        bounds = np.array([1., -1.5, 1.]), np.array([3., -0.5, 3.])
+        with mock.patch.object(check_city_buildings, "accessor", side_effect=[points, indices]):
+            kept = glb_triangles(level_glb(), bounds=bounds)
+        np.testing.assert_array_equal(kept, near)
+        both = flow_overlaps(water, {"part": np.concatenate([near, far])})
+        self.assertTrue(both)
+        self.assertEqual(flow_overlaps(water, {"part": kept}), both)
+
+    def test_a_nonfinite_position_cannot_disappear_in_the_filter(self):
+        raw = triangle(corners=[(0, 0, 0), (1, float("nan"), 0), (0, 0, 1)])
+        with self.assertRaisesRegex(ValueError, "non-finite position"):
+            glb_triangles(raw, bounds=(np.zeros(3), np.ones(3)))
+
+    def test_a_distant_instance_does_not_hide_the_next_instance_of_the_same_mesh(self):
+        raw = triangle(corners=LEVEL, nodes=[{"mesh": 0, "translation": [0, 10, 0]}, {"mesh": 0}])
+        bounds = np.array([0., -1.5, 0.]), np.array([10., -0.5, 10.])
+        kept = glb_triangles(raw, (0, -1, 0), bounds=bounds)
+        np.testing.assert_array_equal(kept, glb_triangles(level_glb(), (0, -1, 0)))
+
+    def test_a_near_primitive_after_a_distant_one_still_supplies_its_own_samples(self):
+        water = sheet(-1.)
+        near = np.array([[6., -1.005, 2.], [7., -1.005, 2.], [6., -1.005, 3.]])
+        primitive = {"attributes": {"POSITION": 0}, "indices": 1}
+        raw = triangle(meshes=[{"primitives": [primitive, primitive]}])
+        bounds = np.array([0., -1.5, 0.]), np.array([10., -0.5, 10.])
+        indices = np.arange(3)
+        with mock.patch.object(check_city_buildings, "accessor",
+                               side_effect=[near + 100., indices, near, indices]):
+            kept = glb_triangles(raw, bounds=bounds)
+        # No sample of the water lies on the small face. Only its three corners and centre count.
+        [(name, gap, count)] = flow_overlaps(water, {"slab": kept})
+        self.assertEqual((name, count), ("slab", 4))
+        self.assertAlmostEqual(gap, 0.005)
+
     def assert_corners(self, raw, expected, translation=(0, 0, 0)):
         np.testing.assert_allclose(glb_triangles(raw, translation), [expected], atol=1e-6)
 
@@ -257,6 +310,17 @@ class CanalOfMovedNodes(unittest.TestCase):
 
     def test_a_node_moved_clear_below_the_water_passes(self):
         self.canal(bed_height=-1.3)
+
+    def test_only_faces_near_the_water_reach_the_spatial_index(self):
+        with mock.patch.object(check_city_buildings, "flow_overlaps", wraps=flow_overlaps) as compare:
+            self.canal(bed_height=20)
+            self.assertEqual(len(compare.call_args.args[1]["bed"]), 0)
+            self.canal(bed_height=-1.3)
+            self.assertEqual(len(compare.call_args.args[1]["bed"]), 1)
+            self.canal(bed_height=-1.5)
+            self.assertEqual(len(compare.call_args.args[1]["bed"]), 1)
+            self.canal(bed_height=-1.501)
+            self.assertEqual(len(compare.call_args.args[1]["bed"]), 0)
 
     def test_a_node_moved_onto_the_water_is_found(self):
         with self.assertRaisesRegex(ValueError, "within 20 mm of the flowing water: bed"):

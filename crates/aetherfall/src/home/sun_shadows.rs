@@ -383,7 +383,16 @@ mod tests {
     #[test]
     fn without_a_record_recorded_is_lit_as_live() {
         let scratch = Scratch::new("sun-shadows-recorded");
-        let mut app = live_home(&scratch, "off", "recorded");
+        store(&scratch, "off", "recorded");
+        let mut app = unstarted_live_home(&scratch);
+        // The missing-folder message is emitted in PostUpdate. Keep it
+        // in this test's log even while another fixture uses the task pool.
+        app.edit_schedule(PostUpdate, |schedule| {
+            schedule.set_executor(SingleThreadedExecutor::new());
+        });
+        let logged = logged_by(&scratch, || app.update());
+        let reason = "recorded shadows unused: AETHERFALL_SUN_RECORD_DIR is not set";
+        assert_eq!(logged.matches(reason).count(), 1, "{logged}");
 
         stand_the_clock_at(&mut app, NOON);
 
