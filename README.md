@@ -42,6 +42,30 @@ in the game's folder and then `sh install.sh`.
 deletes. `--into FOLDER` says where to put the game, for example
 `curl -fsSL https://raw.githubusercontent.com/bemcho/aetherfall/main/install.sh | sh -s -- --into Games/aetherfall`.
 
+### Building for this computer
+
+The installers ask Rust to tune the release for this CPU. They use the
+processor count and memory to limit parallel compiler jobs. The game checks
+RAM and the selected graphics device again at launch. Changing displays,
+graphics settings or available memory does not require recompiling.
+
+| What you want | macOS and Linux | Windows PowerShell |
+|---|---|---|
+| Tune for this computer | `sh install.sh` | `.\install.ps1` |
+| Skip CPU tuning for another computer with the same OS and architecture | `sh install.sh --portable` | `.\install.ps1 -Portable` |
+
+After moving a checkout to a different computer, **run the installer there
+before starting the game**. A native executable can use instructions missing
+on the other CPU. On a clean checkout, the installer checks the revision,
+compiler, CPU and build options, and the executable itself before skipping a
+build. A failed CPU probe falls back to a portable build.
+
+Existing `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS` or `CARGO_BUILD_RUSTFLAGS`
+take precedence in both modes. Keep these unset for automatic CPU tuning.
+Use `CARGO_BUILD_JOBS` to choose a job count. The installers expect a host
+build with Cargo's default target. Running Cargo by hand keeps its usual
+settings.
+
 ### By hand
 
 1. Install the tools.
@@ -106,12 +130,15 @@ are missing, incomplete or from another version of the game. Their licence is in
 
 ### macOS
 
-The current version has not been tried on a Mac yet.
+On Apple Silicon, use an arm64 terminal and the native Rust toolchain.
+The installer skips CPU tuning when it detects Rosetta or an Intel toolchain
+on Apple Silicon. Intel Macs can tune for their own CPU. A physical Mac
+playtest is still needed.
 
 | Problem | What to do |
 |---|---|
 | "Rock City unavailable" | Run `sh install.sh` again. It says what is missing or wrong. |
-| The game runs slowly | Choose a lower preset under Settings, Graphics, or set Clouds to High or Off under Settings, Game. The full city is made for a graphics card with 16 GB. |
+| The game runs slowly | Choose a lower GPU preset under Settings → Graphics, or lower Clouds under Settings → Game. A large memory budget alone cannot predict frame rate. |
 | F1 to F12 change brightness or sound instead | Hold Fn, or turn on the standard function keys in the Mac's keyboard settings. |
 
 ### Remove everything
@@ -372,9 +399,22 @@ to load the new textures. A higher saved tier never overrides a smaller
 available budget. Your choices for Gardens, Clouds, shadows and the
 waterfall still take priority. The installed files stay at full resolution.
 
+On Macs, Auto uses the selected Metal device's recommended working set minus
+what it has allocated. On a unified-memory Mac, Auto also limits graphics to
+half the installed RAM and reserves 4 GiB of available RAM for other work.
+The top preset requires at least **32 GiB of unified memory**, **18 GiB of
+available RAM** and **14 GiB left in Metal's recommendation**. A 128 GB Mac
+can therefore start at the top tier or step down when memory is busy.
+On an Intel Mac with a discrete GPU, the GPU's own Metal budget applies.
+
+With less than 8 GiB of available RAM the city loads shared textures eight
+at a time. From 8 to under 16 GiB it loads 32 at a time. The rest can load
+together on roomier machines. This changes peak loading demand while keeping
+the texture quality selected below.
+
 | GPU preset | Available memory on Auto | City / garden texture limit | Auto plants | Finest plant models | Clouds | Live sun | Real waterfall |
 |---|---|---|---|---|---|---|---|
-| 4 GB | Below 5 GiB, shared or unknown | 512 / 512 | 15% · 19,556 | Detail on 55 species | Off | Off | Off |
+| 4 GB | Below 5 GiB, or no usable GPU budget | 512 / 512 | 15% · 19,556 | Detail on 55 species | Off | Off | Off |
 | 6 GB | 5 to under 7 GiB | 1024 / 1024 | 20% · 26,075 | Detail plus 29 packed close-ups | Low | 1024 | Off |
 | 8 GB | 7 to under 10 GiB | 2048 / 2048 | 50% · 65,189 | All packed plant close-ups | High | 2048 | On |
 | 12 GB | 10 to under 14 GiB | 4096 / 2048 | 80% · 104,302 | All original plant close-ups | Ultra | 4096 | On |

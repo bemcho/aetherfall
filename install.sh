@@ -1,14 +1,15 @@
 #!/bin/sh
 # Install Aetherfall from nothing and offer to start it, on macOS and Linux. Windows has install.ps1.
-#   sh install.sh [--yes] [--into FOLDER]
+#   sh install.sh [--yes] [--portable] [--into FOLDER]
 #   curl -fsSL https://raw.githubusercontent.com/bemcho/aetherfall/main/install.sh | sh
 # Running it again does only what is still to do. It holds nothing but functions until the last
 # line, so that a download of this script that was cut short runs nothing.
 
 usage() {
     cat <<'EOF'
-Usage: sh install.sh [--yes] [--into FOLDER]
+Usage: sh install.sh [--yes] [--portable] [--into FOLDER]
   --yes          install missing tools without asking. Nothing is ever deleted without asking.
+  --portable     skip CPU-specific tuning, for another computer of the same architecture.
   --into FOLDER  where to put the game, when this script is run outside a copy of it.
 EOF
 }
@@ -59,10 +60,12 @@ has() {
 
 read_options() {
     assume_yes=no
+    portable=no
     into=
     while [ "$#" -gt 0 ]; do
         case $1 in
             --yes) assume_yes=yes ;;
+            --portable) portable=yes ;;
             --into)
                 case ${2:-} in
                     '' | -*) stop '--into needs a folder: sh install.sh --into FOLDER' ;;
@@ -72,7 +75,7 @@ read_options() {
             --help)
                 usage
                 exit 0 ;;
-            *) stop "unknown option $1. Use: sh install.sh [--yes] [--into FOLDER]" ;;
+            *) stop "unknown option $1. Use: sh install.sh [--yes] [--portable] [--into FOLDER]" ;;
         esac
         shift
     done
@@ -642,23 +645,87 @@ say_room_for_the_build() {
     fi
 }
 
-# A stamp names the revision that was built, so that a second run builds nothing.
+# Leave 2 GiB for other work and allow roughly 2 GiB per compiler. These are
+# scheduling hints. Neither a busy computer nor a new GPU changes the binary.
+build_jobs() {
+    case $system in
+        Darwin)
+            cores=$(sysctl -n hw.logicalcpu 2>/dev/null) || return 1
+            bytes=$(sysctl -n hw.memsize 2>/dev/null) || return 1 ;;
+        Linux)
+            cores=$(nproc 2>/dev/null) || return 1
+            bytes=$(awk '/^MemAvailable:/ {printf "%.0f", $2 * 1024}' /proc/meminfo 2>/dev/null) || return 1 ;;
+        *) return 1 ;;
+    esac
+    is_number "$cores" && is_number "$bytes" || return 1
+    [ "$cores" -gt 0 ] && [ "$bytes" -gt 0 ] || return 1
+    awk -v cores="$cores" -v bytes="$bytes" 'BEGIN {
+        jobs = int(bytes / 2147483648) - 1
+        if (jobs < 1) jobs = 1
+        print jobs < cores ? jobs : cores
+    }'
+}
+
+# Rust selects instructions for its own host. Include its CPU name and enabled
+# features in Cargo's fingerprint too: the word "native" alone never changes.
+build_identity() {
+    compiler=$(rustc -vV 2>/dev/null) || compiler=
+    mode=portable
+    native_cpu=
+    features=
+    if [ "${RUSTFLAGS+x}${CARGO_ENCODED_RUSTFLAGS+x}${CARGO_BUILD_RUSTFLAGS+x}" ]; then
+        mode=custom
+    elif [ "$portable" = no ] && [ -n "$compiler" ]; then
+        if [ "$system" = Darwin ] && { [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || :)" = 1 ] ||
+            { [ "$machine" = arm64 ] && [ "${compiler#*x86_64-apple-darwin}" != "$compiler" ]; }; }; then
+            say 'Rosetta or Intel Rust on Apple Silicon. Using a portable build. Use an arm64 terminal and native Rust to tune for Apple Silicon.'
+        elif features=$(rustc -Ctarget-cpu=native --print cfg 2>/dev/null) &&
+            cpus=$(rustc --print target-cpus 2>/dev/null); then
+            native_cpu=$(printf '%s\n' "$cpus" | awk '$1 == "native" {print; exit}')
+            if [ -n "$native_cpu" ] && [ -n "$features" ]; then mode=native; fi
+        fi
+    fi
+    identity=$(printf '%s\n' "$mode" "$compiler" "$native_cpu" "$features" \
+        "${RUSTFLAGS:-}" "${CARGO_ENCODED_RUSTFLAGS:-}" \
+        "${CARGO_BUILD_RUSTFLAGS:-}" | sum_of -)
+    [ "${#identity}" -eq 64 ] || stop 'could not identify the compiler settings'
+}
+
+# Keep all Cargo settings local to this build, including when piped into sh.
+compile_game() (
+    if [ "$mode" = native ]; then
+        export CARGO_BUILD_RUSTFLAGS="-Ctarget-cpu=native -Cmetadata=af$identity"
+    fi
+    if [ -z "${CARGO_BUILD_JOBS:-}" ] && jobs=$(build_jobs); then
+        export CARGO_BUILD_JOBS="$jobs"
+    fi
+    say "Release build: CPU $mode, compiler jobs ${CARGO_BUILD_JOBS:-automatic}."
+    export CARGO_TARGET_DIR="$checkout/target" CARGO_BUILD_BUILD_DIR="$checkout/target"
+    exec cargo build --release -p aetherfall < /dev/null
+)
+
 build_game() {
+    # A target build writes elsewhere and can leave an older host program here.
+    [ -z "${CARGO_BUILD_TARGET:-}" ] ||
+        stop 'unset CARGO_BUILD_TARGET to install for this computer. Use cargo build for a different target.'
     stamp=target/release/.install-sh
+    program=target/release/aetherfall
+    build_identity
     revision=$(clean_revision) || revision=
-    if [ -n "$revision" ] && [ -x target/release/aetherfall ] &&
-        [ "$(cat "$stamp" 2> /dev/null)" = "$revision" ]; then
-        say 'The game is built already.'
+    [ -n "$compiler" ] || revision=
+    if [ -n "$revision" ] && [ -x "$program" ] && [ -f "$stamp" ] &&
+        [ "$(cat "$stamp" 2> /dev/null)" = "$revision $identity $(sum_of "$program")" ]; then
+        say "The game is built already. CPU $mode."
         return
     fi
     say_room_for_the_build
     say 'Building the game. The first time takes long: it downloads and compiles the engine.'
-    CARGO_TARGET_DIR="$checkout/target" cargo build --release -p aetherfall < /dev/null ||
-        give_up $? 'the game did not build, see the message above. A full disk can cause this. If it asks for a newer Rust, install rustup from https://rustup.rs. Then run this again.'
+    compile_game ||
+        give_up $? 'the game did not build, see the message above. A full disk can cause this. For a CPU compatibility problem try sh install.sh --portable. If it asks for a newer Rust, install rustup from https://rustup.rs. Then run this again.'
     [ -x target/release/aetherfall ] ||
         stop 'the build ended without the program target/release/aetherfall. If you have set a build target for Cargo (build.target or CARGO_BUILD_TARGET), remove it and run this again.'
     if [ -n "$revision" ]; then
-        printf '%s\n' "$revision" > "$stamp"
+        printf '%s %s %s\n' "$revision" "$identity" "$(sum_of "$program")" > "$stamp"
     else
         rm -f -- "${stamp:?}"
     fi

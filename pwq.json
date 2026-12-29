@@ -6,7 +6,7 @@
     "check": {"run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings"]},
     "test": {
       "mem_gb": 12,
-      "run": ["if [ \"$#\" -eq 1 ] && [ \"$1\" = --cargo-startup ]; then bash tools/verify_cargo_startup.sh; elif [ \"$#\" -eq 1 ] && [ \"$1\" = --firefight-timing ]; then bash tools/verify_firefight_timing.sh; else cargo test --workspace \"$@\"; fi"]},
+      "run": ["if [ \"$#\" -eq 1 ] && [ \"$1\" = --cargo-startup ]; then bash tools/verify_cargo_startup.sh; elif [ \"$#\" -eq 1 ] && [ \"$1\" = --firefight-timing ]; then bash tools/verify_firefight_timing.sh; elif [ \"$#\" -eq 1 ] && [ \"$1\" = --native-install ]; then bash tools/verify_native_install.sh; elif [ \"${1:-}\" = --check-mac ]; then shift; cargo check -p aetherfall --all-targets --target aarch64-apple-darwin --target x86_64-apple-darwin \"$@\"; else cargo test --workspace \"$@\"; fi"]},
     "gate": {
       "mem_gb": 12,
       "run": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace", "sh tools/run_tool_tests.sh"]},

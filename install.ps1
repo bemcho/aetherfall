@@ -1,10 +1,10 @@
 # Install Aetherfall from nothing and offer to start it, on Windows. macOS and Linux have install.sh.
-#   powershell -ExecutionPolicy Bypass -File install.ps1 [-Yes] [-Into FOLDER]
+#   powershell -ExecutionPolicy Bypass -File install.ps1 [-Yes] [-Portable] [-Into FOLDER]
 #   irm https://raw.githubusercontent.com/bemcho/aetherfall/main/install.ps1 | iex
-# THIS SCRIPT HAS NEVER BEEN RUN: it was written where there is no PowerShell.
+# -Portable skips CPU-specific tuning, for another computer of the same architecture.
 # Exit codes: 0 done, 1 stopped with a reason. Ctrl+C ends it; run it again.
 # -Yes installs missing tools without asking. Nothing is ever deleted without asking.
-param([switch]$Yes, [string]$Into)
+param([switch]$Yes, [string]$Into, [switch]$Portable)
 
 function Say([string]$Text) { Write-Host "install: $Text" }
 
@@ -49,15 +49,21 @@ function Expand-Home([string]$Folder) {
     return $Folder
 }
 
-# Runs with one environment variable set, then puts it back as it was: the window is the player's.
-function Invoke-WithVariable([string]$Name, [string]$Value, [scriptblock]$Action) {
-    $before = [Environment]::GetEnvironmentVariable($Name)
-    [Environment]::SetEnvironmentVariable($Name, $Value)
-    try { & $Action }
+# Keep build and launch settings local to the command, even when it fails.
+function Invoke-WithEnvironment([hashtable]$Variables, [scriptblock]$Action) {
+    $before = @{}
+    try {
+        foreach ($name in $Variables.Keys) {
+            $before[$name] = [Environment]::GetEnvironmentVariable($name)
+            [Environment]::SetEnvironmentVariable($name, $Variables[$name])
+        }
+        & $Action
+    }
     finally {
-        # Newer PowerShell would keep an empty variable instead of none, and Cargo refuses that.
-        if ($null -eq $before) { Remove-Item -LiteralPath "Env:$Name" -ErrorAction SilentlyContinue }
-        else { [Environment]::SetEnvironmentVariable($Name, $before) }
+        foreach ($name in $before.Keys) {
+            if ($null -eq $before[$name]) { Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue }
+            else { [Environment]::SetEnvironmentVariable($name, $before[$name]) }
+        }
     }
 }
 
@@ -154,6 +160,7 @@ function Invoke-InClone {
     }
     $options = @()
     if ($Yes) { $options += '-Yes' }
+    if ($Portable) { $options += '-Portable' }
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script @options
     if ($LASTEXITCODE -ne 0) { throw 'the installation stopped, see the message above. Then run this again.' }
 }
@@ -383,26 +390,80 @@ function Say-RoomForTheBuild([string]$Root) {
     catch { Say 'A first build needs several GB of free space.' }
 }
 
-# A stamp names the revision that was built, so that a second run builds nothing.
+function Get-BuildJobs {
+    if ($env:CARGO_BUILD_JOBS) { return $env:CARGO_BUILD_JOBS }
+    try {
+        # FreePhysicalMemory is in KiB. Reserve 2 GiB and allow 2 GiB per compiler.
+        $free = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).FreePhysicalMemory
+        if ($free -gt 0) {
+            $jobs = [int][Math]::Floor($free / 2MB) - 1
+            return [Math]::Max(1, [Math]::Min([Environment]::ProcessorCount, $jobs))
+        }
+    } catch { return $null }
+}
+
+function Get-BuildIdentity {
+    $compiler = $cpuName = $features = ''
+    $mode = 'portable'
+    try {
+        $compiler = (& rustc -vV 2>$null) -join "`n"
+        if ($LASTEXITCODE -ne 0) { $compiler = '' }
+        if ((Test-Path Env:RUSTFLAGS) -or (Test-Path Env:CARGO_ENCODED_RUSTFLAGS) -or
+            (Test-Path Env:CARGO_BUILD_RUSTFLAGS)) {
+            $mode = 'custom'
+        }
+        elseif (!$Portable -and $compiler) {
+            $features = (& rustc -Ctarget-cpu=native --print cfg 2>$null) -join "`n"
+            if ($LASTEXITCODE -eq 0 -and $features) {
+                $cpuName = & rustc --print target-cpus 2>$null | Where-Object { $_ -match '^\s*native\s' }
+                if ($LASTEXITCODE -eq 0 -and $cpuName) { $mode = 'native' }
+            }
+        }
+    } catch { $mode = 'portable' }
+    $inputs = @($mode, $compiler, $cpuName, $features,
+                $env:RUSTFLAGS, $env:CARGO_ENCODED_RUSTFLAGS, $env:CARGO_BUILD_RUSTFLAGS) -join "`n"
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $key = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($inputs))).Replace('-', '') }
+    finally { $sha.Dispose() }
+    return @{ Mode = $mode; Key = $key; Compiler = $compiler }
+}
+
 function Build-Game([string]$Root) {
+    if ($env:CARGO_BUILD_TARGET) {
+        throw 'Clear CARGO_BUILD_TARGET to install for this computer. Use cargo build for a different target.'
+    }
     $program = Join-Path $Root 'target\release\aetherfall.exe'
     $stamp = Join-Path $Root 'target\release\.install-sh'
-    $revision = Get-CleanRevision
+    $plan = Get-BuildIdentity
+    $revision = if ($plan.Compiler) { Get-CleanRevision } else { '' }
+    $id = "$revision $($plan.Key)"
     if ($revision -and (Test-Path -LiteralPath $program) -and (Test-Path -LiteralPath $stamp) -and
-        (Get-Content -LiteralPath $stamp) -eq $revision) {
-        Say 'The game is built already.'
+        ([string](Get-Content -LiteralPath $stamp -Raw)).Trim() -eq "$id $((Get-FileHash -LiteralPath $program).Hash)") {
+        Say "The game is built already. CPU $($plan.Mode)."
         return
     }
     Say-RoomForTheBuild $Root
     Say 'Building the game. The first time takes long: it downloads and compiles the engine.'
-    Invoke-WithVariable 'CARGO_TARGET_DIR' (Join-Path $Root 'target') { & cargo build --release -p aetherfall }
-    if ($LASTEXITCODE -ne 0) {
-        throw 'the game did not build, see the message above. A full disk can cause this. Then run this again.'
+    $target = Join-Path $Root 'target'
+    $variables = @{ CARGO_TARGET_DIR = $target; CARGO_BUILD_BUILD_DIR = $target }
+    if ($plan.Mode -eq 'native') {
+        # Cargo's own cache must notice a different CPU even though "native" stays the same.
+        $variables.CARGO_BUILD_RUSTFLAGS = "-Ctarget-cpu=native -Cmetadata=af$($plan.Key)"
+    }
+    $jobs = Get-BuildJobs
+    if ($jobs) { $variables.CARGO_BUILD_JOBS = "$jobs" }
+    else { $jobs = 'automatic' }
+    Say "Release build: CPU $($plan.Mode), compiler jobs $jobs."
+    Invoke-WithEnvironment $variables {
+        & cargo build --release -p aetherfall
+        if ($LASTEXITCODE -ne 0) {
+            throw 'the game did not build, see the message above. A full disk can cause this. For a CPU compatibility problem try -Portable. Then run this again.'
+        }
     }
     if (-not (Test-Path -LiteralPath $program)) {
         throw "the build ended without the program $program. If you have set a build target for Cargo (build.target or CARGO_BUILD_TARGET), remove it and run this again."
     }
-    if ($revision) { Set-Content -LiteralPath $stamp -Value $revision }
+    if ($revision) { Set-Content -LiteralPath $stamp -Value "$id $((Get-FileHash -LiteralPath $program).Hash)" }
     elseif (Test-Path -LiteralPath $stamp) { Remove-Item -LiteralPath $stamp -Force }
 }
 
@@ -503,7 +564,7 @@ function Start-Game([string]$Root) {
     Say 'Aetherfall is ready. To start it later:'
     Write-Host "  cd '$($Root.Replace("'", "''"))'; `$env:BEVY_ASSET_ROOT = `$PWD; .\target\release\aetherfall.exe"
     if (-not (Read-Yes 'Start the game now?')) { return }
-    Invoke-WithVariable 'BEVY_ASSET_ROOT' $Root { & (Join-Path $Root 'target\release\aetherfall.exe') }
+    Invoke-WithEnvironment @{ BEVY_ASSET_ROOT = $Root } { & (Join-Path $Root 'target\release\aetherfall.exe') }
     if ($LASTEXITCODE -ne 0) { throw 'the game stopped with an error, see its messages above.' }
 }
 

@@ -33,6 +33,7 @@ gt_select = { workspace = true }
 gt_stream = { workspace = true }
 gt_surface = { workspace = true }
 png = { workspace = true }
+sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 
 # The free space of the disk a film is written to (`capture.rs`) and the limit of open files
 # (`main.rs`).

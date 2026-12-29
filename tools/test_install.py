@@ -68,13 +68,28 @@ sys.exit(code)
 
 FAKES = {
     "uname": """case $1 in -m) echo "${FAKE_MACHINE:-x86_64}" ;; *) echo "${FAKE_SYSTEM:-Linux}" ;; esac""",
+    "nproc": 'echo "${FAKE_CORES:-12}"',
+    "sysctl": """case "$*" in
+    *hw.logicalcpu*) echo "${FAKE_CORES:-12}" ;;
+    *hw.memsize*) echo "${FAKE_RAM:-17179869184}" ;;
+    *sysctl.proc_translated*) echo "${FAKE_ROSETTA:-0}" ;;
+    *) exit 1 ;;
+esac""",
+    "rustc": """case "$*" in
+    *-vV*) echo "rustc ${FAKE_RUSTC:-1.100.0}"; echo "host: ${FAKE_HOST:-x86_64-unknown-linux-gnu}" ;;
+    *target-cpus*) echo "    native - Select the CPU of the current host (currently ${FAKE_CPU:-skylake})." ;;
+    *target-cpu=native*) [ -z "${FAKE_NO_NATIVE:-}" ] || exit 1
+        echo 'target_arch="x86_64"'; echo "target_feature=${FAKE_FEATURE:-avx2}" ;;
+    *) exit 1 ;;
+esac""",
     "cc": "exit 0",
     "git": """case $1 in
     status) printf '%s' "${FAKE_CHANGES:-}" ;;
     rev-parse) cat "$SCRATCH/revision" ;;
     clone) cp -R "$TEMPLATE" "$3" ;;
 esac""",
-    "cargo": """[ -z "${FAKE_BUILD_STATUS:-}" ] || exit "$FAKE_BUILD_STATUS"
+    "cargo": """echo "compiler ${CARGO_BUILD_RUSTFLAGS:-}|${RUSTFLAGS:-}|${CARGO_ENCODED_RUSTFLAGS:-}|${CARGO_BUILD_JOBS:-}" >> "$CALLS"
+[ -z "${FAKE_BUILD_STATUS:-}" ] || exit "$FAKE_BUILD_STATUS"
 [ -z "${FAKE_NO_PROGRAM:-}" ] || exit 0
 mkdir -p "$CARGO_TARGET_DIR/release/deps" "$CARGO_TARGET_DIR/release/build" \\
     "$CARGO_TARGET_DIR/release/incremental" "$CARGO_TARGET_DIR/release/.fingerprint"
@@ -373,6 +388,99 @@ class Installation(unittest.TestCase):
 class InstallCases:
     """Cases that run under every shell. They fake no program that busybox has built in."""
 
+    def test_native_cpu_and_toolchain_changes_must_rebuild_even_at_one_revision(self):
+        for change in ({}, {"FAKE_CPU": "zen4"}, {"FAKE_FEATURE": "fma"},
+                       {"FAKE_RUSTC": "1.101.0"}):
+            self.environment.update(change)
+            self.assert_done(self.install())
+            self.assert_done(self.install())
+        builds = self.called("compiler ")
+        self.assertEqual(len(builds), 4, builds)
+        self.assertTrue(all("target-cpu=native" in line for line in builds))
+        # Cargo itself must see the difference if a checkout moves to a new CPU.
+        self.assertEqual(len({line.split("|")[0] for line in builds}), 4)
+
+    def test_portable_and_native_do_not_reuse_each_others_program(self):
+        self.assert_done(self.install())
+        self.assert_done(self.install("--portable"))
+        self.assert_done(self.install("--portable"))
+        self.assert_done(self.install())
+        self.assertEqual(["target-cpu=native" in row for row in self.called("compiler ")],
+                         [True, False, True])
+
+    def test_native_probe_failure_uses_portable_and_recovers(self):
+        self.environment["FAKE_NO_NATIVE"] = "1"
+        self.assert_done(self.install())
+        del self.environment["FAKE_NO_NATIVE"]
+        self.assert_done(self.install())
+        self.assertEqual(["target-cpu=native" in row for row in self.called("compiler ")],
+                         [False, True])
+
+    def test_mac_uses_native_arm_and_limits_jobs_by_memory(self):
+        self.environment.update(FAKE_SYSTEM="Darwin", FAKE_MACHINE="arm64", FAKE_CPU="apple-m4",
+                                FAKE_HOST="aarch64-apple-darwin", FAKE_RAM=str(8 << 30))
+        self.assert_done(self.install())
+        first = self.called("compiler ")[0]
+        self.assertIn("target-cpu=native", first)
+        self.assertEqual(first.split("|")[-1], "3")
+        # Available memory and core counts can change without invalidating the binary.
+        self.environment.update(FAKE_RAM=str(128 << 30), FAKE_CORES="8")
+        self.assert_done(self.install())
+        self.assertEqual(len(self.builds()), 1)
+        self.environment["FAKE_CHANGES"] = " M src/main.rs"
+        self.assert_done(self.install())
+        self.assertEqual(self.called("compiler ")[-1].split("|")[-1], "8")
+
+    def test_intel_mac_can_build_natively_and_rosetta_uses_a_portable_fallback(self):
+        self.environment.update(FAKE_SYSTEM="Darwin", FAKE_MACHINE="x86_64",
+                                FAKE_HOST="x86_64-apple-darwin")
+        self.assert_done(self.install())
+        self.environment["FAKE_ROSETTA"] = "1"
+        run = self.install()
+        self.assert_done(run)
+        self.assertIn("Rosetta", run.output)
+        self.assertEqual(["target-cpu=native" in row for row in self.called("compiler ")],
+                         [True, False])
+
+    def test_caller_flags_and_jobs_win_without_exposing_them_in_the_stamp(self):
+        self.environment.update(RUSTFLAGS="-Clink-arg=custom-input", CARGO_BUILD_JOBS="2")
+        self.assert_done(self.install())
+        self.assertEqual(self.called("compiler "), ["compiler |-Clink-arg=custom-input||2"])
+        self.environment["RUSTFLAGS"] = "-Ctarget-cpu=other"
+        self.assert_done(self.install())
+        self.assertEqual(len(self.builds()), 2)
+        self.assertNotIn("target-cpu=other",
+                         (self.checkout / "target/release/.install-sh").read_text())
+
+    def test_explicit_cargo_target_cannot_reuse_an_old_host_executable(self):
+        self.assert_done(self.install())
+        self.environment.update(CARGO_BUILD_TARGET="aarch64-apple-darwin", FAKE_NO_PROGRAM="1")
+        self.assert_stopped(self.install(), "CARGO_BUILD_TARGET")
+        self.assertEqual(len(self.builds()), 1)
+
+    def test_cargo_build_and_encoded_flags_override_automatic_tuning(self):
+        self.environment.update(CARGO_BUILD_RUSTFLAGS="-Clink-arg=mine", CARGO_BUILD_JOBS="3")
+        self.assert_done(self.install())
+        del self.environment["CARGO_BUILD_RUSTFLAGS"]
+        self.environment["CARGO_ENCODED_RUSTFLAGS"] = "-C\x1fopt-level=2"
+        self.assert_done(self.install())
+        self.assertEqual(self.called("compiler "), [
+            "compiler -Clink-arg=mine|||3", "compiler ||-C\x1fopt-level=2|3",
+        ])
+
+    def test_replaced_program_and_legacy_stamp_cannot_bypass_the_build(self):
+        self.assert_done(self.install())
+        release = self.checkout / "target/release"
+        (release / ".install-sh").write_text("revision-1\n")
+        self.assert_done(self.install())
+        (release / "aetherfall").write_text("a different executable")
+        self.assert_done(self.install())
+        self.assertEqual(len(self.builds()), 3)
+
+    def test_portable_is_forwarded_to_a_fresh_clone(self):
+        self.assert_done(self.install("--into", "fresh", "--portable", piped=True))
+        self.assertNotIn("target-cpu", self.called("compiler ")[0])
+
     def test_a_fresh_install_downloads_checks_builds_and_says_how_to_start(self):
         run = self.install()
         self.assert_done(run)
@@ -594,6 +702,14 @@ class InstallWithSh(InstallCases, Installation):
 @unittest.skipUnless(BUSYBOX, "busybox is not on this computer")
 class InstallWithBusyboxSh(InstallCases, Installation):
     shell = (BUSYBOX, "sh")
+
+    def setUp(self):
+        super().setUp()
+        # Some ash builds run their own uname and sysctl before looking on PATH.
+        script = self.checkout / "install.sh"
+        script.write_text('uname() { "$SCRATCH/programs/uname" "$@"; }\n'
+                          'sysctl() { "$SCRATCH/programs/sysctl" "$@"; }\n'
+                          + script.read_text())
 
 
 @unittest.skipUnless(BASH, "bash is not on this computer")
