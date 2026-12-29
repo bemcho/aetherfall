@@ -1575,6 +1575,16 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
 - **Where:** those tests, and `integrations/roadside/walk` in the Dark Factory repository, which looks for the name.
 - **Found:** 24/12/2026, 19:31, agent4's timing of the play log beside agent2's `windows-city-pins`.
 - **Suggested fix:** let the walker look at the program's path or size, or give the stand-ins another name.
+- **Related interruption on 29/12/2026.** The river bench proof's local owner-play
+  watcher also sees Rust test programs as the game. In the first three attempts to
+  verify the runner, the debug executables in queue jobs `24930f88`, `52474c1c`
+  and `1a6df9cd` stopped the proof despite no interactive game. The last case
+  returned 75 where the fixture expected 1. See
+  `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/bench-river-mark/rock-proof/runner-1.log.try3`.
+  For `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/r12/tools/watch_owner.sh`,
+  test the queue cgroup, executable path and job kind together. Keep real
+  playtest and release binaries visible even when launched by a file descriptor.
+  Until then reserve a window with no queue tests for the proof.
 
 ## A shader that borrows from a file nobody registers makes the game wait for ever
 
