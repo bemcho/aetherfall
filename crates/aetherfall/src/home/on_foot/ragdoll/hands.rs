@@ -57,6 +57,14 @@ fn follow_elbow(
     pose[hand].rotation = (forearm_roll.inverse() * pose[hand].rotation).normalize();
 }
 
+/// The lip as the pose sees it, each point forward and up from the feet in
+/// real metres: the face plane for the body, and each palm's own, +x first.
+#[derive(Clone, Copy, Debug)]
+pub(in super::super) struct Lips {
+    pub edge: Vec2,
+    pub hands: [Vec2; 2],
+}
+
 impl Skin {
     pub(in super::super) fn arm_reach(&self) -> ArmReach {
         let shoulders = self.layout().arms.map(|arm| {
@@ -74,10 +82,11 @@ impl Skin {
     pub(in super::super) fn hold_lip(
         &self,
         local: &mut [Transform],
-        edge: Vec2,
+        lips: Lips,
         weight: f32,
         phase: f32,
     ) {
+        let edge = lips.edge;
         let reach = self.arm_reach();
         let rig = self.layout();
         let assist = (1. - (phase / 0.48).clamp(0., 1.)) * weight;
@@ -89,7 +98,8 @@ impl Skin {
             (Quat::from_rotation_x(-0.49 * assist) * local[rig.head].rotation).normalize();
         for (i, (arm, leg)) in rig.arms.into_iter().zip(rig.legs).enumerate() {
             let sign = if i == 0 { 1. } else { -1. };
-            let wrist = Vec3::new(sign * reach.half_m, edge.y + reach.glove_m, edge.x - 0.045);
+            let lip = lips.hands[i];
+            let wrist = Vec3::new(sign * reach.half_m, lip.y + reach.glove_m, lip.x - 0.045);
             self.grip_hand(local, arm, wrist, sign, weight, phase);
             let boot = self.joint(&self.bind, leg[2]);
             let stride = if i == 0 {

@@ -9,6 +9,8 @@ use serde::Deserialize;
 mod grip;
 #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
 mod high_steps;
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+mod holds;
 mod refusal;
 #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
 pub(super) use grip::ArmReach;
@@ -638,7 +640,7 @@ impl Climb {
     pub(super) fn pose(&self, rules: &WalkRules) -> ClimbPose {
         #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
         if self.grip.is_some() {
-            return self.pull_pose();
+            return self.pull_pose(rules);
         }
         if self.is_high_step() {
             return ClimbPose::default();

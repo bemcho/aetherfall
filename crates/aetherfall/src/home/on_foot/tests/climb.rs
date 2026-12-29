@@ -7,6 +7,8 @@ use super::*;
 mod grab;
 #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
 mod high_steps;
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+mod shapes;
 
 type Face = [Vec3; 3];
 const FRONT: f32 = 0.79;

@@ -59,8 +59,7 @@ pub(in super::super) enum Refusal {
     },
     NoFallToTheFloor,
     // The handhold.
-    NoFaceAtChest,
-    NoWristFace {
+    NoFace {
         side: f32,
     },
     NoFaceDirection,
@@ -90,17 +89,15 @@ pub(in super::super) enum Refusal {
     NoPalmTop {
         side: f32,
     },
-    UnevenPalm {
-        side: f32,
-        off_m: f32,
-        normal_y: f32,
+    UnevenHands {
+        apart_m: f32,
     },
-    NoPalmFace {
-        side: f32,
+    NoFloorPastTheLip,
+    TallerPastTheLip {
+        by_m: f32,
     },
-    PalmFaceOff {
+    NoBootSpot {
         side: f32,
-        off_m: f32,
     },
     ArmThroughStone {
         side: f32,

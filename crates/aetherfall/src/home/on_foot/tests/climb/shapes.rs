@@ -1,0 +1,216 @@
+//! Shapes that are not a square wall. What decides a climb is whether each
+//! hand finds a hold, the body has room and there is a place to stand.
+use super::{
+    super::super::climb::{ClimbRefusal, take_refusals},
+    grab::{held, next},
+    *,
+};
+
+/// How far the made blocks go back from their front face.
+const BACK: f32 = 3.;
+
+/// A face `past` metres behind the front plane at each height, from x0 to x1.
+fn extruded(profile: &[(f32, f32)], x0: f32, x1: f32) -> Vec<Face> {
+    profile
+        .windows(2)
+        .flat_map(|ends| {
+            let [(da, ya), (db, yb)] = [ends[0], ends[1]];
+            let [za, zb] = [da, db].map(|past| -(FRONT + past));
+            quad(
+                Vec3::new(x0, ya, za),
+                Vec3::new(x1, ya, za),
+                Vec3::new(x1, yb, zb),
+                Vec3::new(x0, yb, zb),
+            )
+        })
+        .collect()
+}
+
+fn block(profile: &[(f32, f32)]) -> Stone {
+    let mut faces = floor(0., -5., FRONT).to_vec();
+    faces.extend(extruded(profile, -4., 4.));
+    stone(&faces)
+}
+
+/// Blocks side by side, each from its x to the next, with a top of its own.
+fn stepped(tops: &[(f32, f32)], last_x: f32) -> Stone {
+    let mut faces = floor(0., -5., FRONT).to_vec();
+    let ends = tops.iter().skip(1).map(|&(x, _)| x).chain([last_x]);
+    for (&(x0, top), x1) in tops.iter().zip(ends) {
+        faces.extend(extruded(&[(0., 0.), (0., top), (BACK, top)], x0, x1));
+    }
+    for step in tops.windows(2) {
+        let [(_, low), (x, high)] = [step[0], step[1]];
+        faces.extend(upright((x, -FRONT), (x, -FRONT - BACK), low, high));
+    }
+    stone(&faces)
+}
+
+/// A wall between two points of the ground, `(x, z)`.
+fn upright(a: (f32, f32), b: (f32, f32), low: f32, high: f32) -> [Face; 2] {
+    quad(
+        Vec3::new(a.0, low, a.1),
+        Vec3::new(b.0, low, b.1),
+        Vec3::new(b.0, high, b.1),
+        Vec3::new(a.0, high, a.1),
+    )
+}
+
+fn level(y: f32, (x0, x1): (f32, f32), (z0, z1): (f32, f32)) -> [Face; 2] {
+    quad(
+        Vec3::new(x0, y, z0),
+        Vec3::new(x1, y, z0),
+        Vec3::new(x1, y, z1),
+        Vec3::new(x0, y, z1),
+    )
+}
+
+fn jump_from(on: &Stone, feet: Vec3, facing: f32) -> Walker {
+    let mut w = ready();
+    w.balance.ready = true;
+    w.feet = feet;
+    w.facing = facing;
+    for i in 0..60 {
+        let keys = Steering {
+            jumps: i == 0,
+            ..default()
+        };
+        next(&mut w, on, keys, 1. / 60.);
+    }
+    w
+}
+
+/// Jumps from a short way in front of a block, and pulls up if the hands held.
+fn climbs(on: &Stone, feet: Vec3, facing: f32) -> Walker {
+    let mut w = jump_from(on, feet, facing);
+    let notes = take_refusals();
+    assert!(held(&w), "no hold at {w:?}: {notes:?}");
+    next(&mut w, on, Steering::default(), 1. / 60.);
+    let up = Steering {
+        forward: 1.,
+        ..default()
+    };
+    next(&mut w, on, up, 1. / 60.);
+    assert!(!held(&w), "W does not pull: {:?}", take_refusals());
+    for _ in 0..240 {
+        next(&mut w, on, Steering::default(), 1. / 60.);
+        assert!(on.is_clear(w.feet, WalkRules::in_metres().body()), "{w:?}");
+        if w.posture == Posture::Standing {
+            return w;
+        }
+    }
+    panic!("never stood: {w:?}");
+}
+
+const SHORT_OF_THE_FACE: Vec3 = Vec3::new(0., 0., -0.44);
+
+fn climbs_from_the_front(on: &Stone, top: f32) {
+    let w = climbs(on, SHORT_OF_THE_FACE, 0.);
+    assert!(
+        (w.feet.y - top).abs() < 0.03 && w.feet.z < -1.4,
+        "expected to stand {top} up: {w:?}"
+    );
+}
+
+#[test]
+fn a_rounded_lip_holds_the_hands_below_its_crown() {
+    let on = block(&[
+        (0., 0.),
+        (0., 2.10),
+        (0.04, 2.20),
+        (0.12, 2.26),
+        (0.24, 2.28),
+        (BACK, 2.28),
+    ]);
+    climbs_from_the_front(&on, 2.28);
+}
+
+#[test]
+fn a_top_that_rises_behind_the_lip_is_climbed_onto() {
+    let on = block(&[(0., 0.), (0., 2.15), (0.50, 2.44), (BACK, 2.44)]);
+    climbs_from_the_front(&on, 2.44);
+}
+
+#[test]
+fn a_steep_smooth_top_holds_nothing() {
+    let on = block(&[(0., 0.), (0., 2.15), (1.2, 4.23), (BACK, 4.23)]);
+    let w = jump_from(&on, SHORT_OF_THE_FACE, 0.);
+    let notes = take_refusals();
+    assert!(!held(&w) && w.posture == Posture::Standing, "{w:?}");
+    assert!(
+        notes
+            .iter()
+            .any(|why| matches!(why, ClimbRefusal::SlopedTop { .. })),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn each_hand_rests_at_its_own_height_on_an_uneven_top() {
+    let on = stepped(&[(-4., 2.10), (-0.10, 2.27)], 4.);
+    climbs_from_the_front(&on, 2.27);
+}
+
+#[test]
+fn the_side_of_a_stair_is_climbed_onto_its_middle_tread() {
+    let on = stepped(&[(-4., 2.10), (-0.10, 2.27), (0.35, 2.44)], 4.);
+    climbs_from_the_front(&on, 2.27);
+}
+
+#[test]
+fn hands_too_far_apart_in_height_do_not_hold() {
+    let on = stepped(&[(-4., 1.90), (-0.10, 2.25)], 4.);
+    let w = jump_from(&on, SHORT_OF_THE_FACE, 0.);
+    let notes = take_refusals();
+    assert!(!held(&w) && w.posture == Posture::Standing, "{w:?}");
+    assert!(
+        notes
+            .iter()
+            .any(|why| matches!(why, ClimbRefusal::UnevenHands { .. })),
+        "{notes:?}"
+    );
+}
+
+/// Both walls meet in front of the walker, who faces the corner of a block
+/// that fills x and z below the front plane.
+#[test]
+fn the_outer_corner_of_a_block_is_climbed_from_close_to_it() {
+    let top = 2.2;
+    let tip = -FRONT;
+    let mut faces = level(0., (-4., 4.), (4., -4.)).to_vec();
+    faces.extend(upright((-4., tip), (0., tip), 0., top));
+    faces.extend(upright((0., tip), (0., -4.), 0., top));
+    faces.extend(level(top, (-4., 0.), (tip, -4.)));
+    let off = 0.33 * std::f32::consts::FRAC_1_SQRT_2;
+    let w = climbs(
+        &stone(&faces),
+        Vec3::new(off, 0., tip + off),
+        std::f32::consts::FRAC_PI_4,
+    );
+    assert!(
+        (w.feet.y - top).abs() < 0.03 && w.feet.x < 0. && w.feet.z < tip,
+        "{w:?}"
+    );
+}
+
+/// Two walls of a block meet away from the walker, who faces into the angle.
+#[test]
+fn an_inner_corner_is_climbed_with_a_hand_on_each_wall() {
+    let top = 2.2;
+    let tip = -FRONT;
+    let mut faces = level(0., (-4., 4.), (4., -4.)).to_vec();
+    faces.extend(upright((tip, tip), (4., tip), 0., top));
+    faces.extend(upright((tip, tip), (tip, 4.), 0., top));
+    faces.extend(level(top, (-4., tip), (4., -4.)));
+    faces.extend(level(top, (tip, 4.), (tip, -4.)));
+    let off = 0.52 * std::f32::consts::FRAC_1_SQRT_2;
+    let w = climbs(
+        &stone(&faces),
+        Vec3::new(tip + off, 0., tip + off),
+        std::f32::consts::FRAC_PI_4,
+    );
+    assert!(
+        (w.feet.y - top).abs() < 0.03 && w.feet.x < tip && w.feet.z < tip,
+        "{w:?}"
+    );
+}

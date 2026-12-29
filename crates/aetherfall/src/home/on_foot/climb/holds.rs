@@ -1,0 +1,162 @@
+//! What a handhold needs of the stone, whatever it is. Each hand looks for
+//! its own face and its own top, from the top of the arm's reach down, so a
+//! rounded lip has no single height or level to answer to. The finish is a
+//! standing place found on the real surface beyond.
+use super::{grip::face_at, *};
+
+/// How far past the face plane a palm may rest: the length of a hand.
+const PALM_DEPTHS_M: [f32; 5] = [FIRST_PALM_M, 0.08, 0.12, 0.16, 0.20];
+pub(super) const FIRST_PALM_M: f32 = 0.048;
+/// One hand may rest this much lower than the other: the elbows take it up.
+pub(super) const HANDS_APART_M: f32 = 0.20;
+/// The face is looked for this often, from the reach down, so that nothing a
+/// body could hit goes unseen between two looks.
+const FACE_STEP_M: f32 = 0.06;
+/// And this far down, but never under the shins.
+const FACE_DEPTH_M: f32 = 1.6;
+const SHIN_M: f32 = 0.3;
+/// How far below the lip the top may dip where the walker is to stand.
+const DIP_M: f32 = 0.20;
+/// A top may rise this much behind the lip and still be climbed onto.
+const BEHIND_RISE_M: f32 = 0.35;
+/// Each boot's place beside the middle of the standing place.
+const BOOT_ASIDE_M: f32 = 0.14;
+
+/// The point of one column's face nearest the body: the stone it must hang in
+/// front of. `column` is at the feet; nothing is looked at above `high_y` nor
+/// farther than `range` ahead.
+pub(super) fn nearest_face(
+    stone: &Stone,
+    column: Vec3,
+    along: Vec3,
+    high_y: f32,
+    range: f32,
+    rules: &WalkRules,
+) -> Option<Vec3> {
+    let m = |v| rules.scale.metres(v);
+    let low_y = (column.y + m(SHIN_M)).max(high_y - m(FACE_DEPTH_M));
+    let looks = ((high_y - low_y) / m(FACE_STEP_M)).floor().max(0.) as u16;
+    (0..=looks)
+        .filter_map(|n| {
+            let y = high_y - f32::from(n) * m(FACE_STEP_M);
+            face_at(stone, column.with_y(y), along, range, m(0.012))
+        })
+        .min_by(|a, b| {
+            (*a - column)
+                .dot(along)
+                .total_cmp(&(*b - column).dot(along))
+        })
+}
+
+/// Where one palm rests: the first spot past the face, between the two
+/// heights, that a walker could stand on and that nothing covers. Also how
+/// far past the face it lies, in real metres. `face` is at the column's feet,
+/// moved forward to the face plane.
+pub(super) fn palm(
+    stone: &Stone,
+    face: Vec3,
+    forward: Vec3,
+    (low_y, high_y): (f32, f32),
+    side: f32,
+    rules: &WalkRules,
+) -> Option<(Vec3, f32)> {
+    let m = |v| rules.scale.metres(v);
+    let steepest = rules.limits().steepest_rad.cos();
+    let mut sloped = None;
+    for depth in PALM_DEPTHS_M {
+        let at = face + forward * m(depth);
+        let Some((y, normal)) = stone.floor(at.with_y(high_y), 0., high_y - low_y) else {
+            continue;
+        };
+        if normal.y < steepest {
+            sloped = Some(normal.y);
+            continue;
+        }
+        // A floor found from inside the stone, or under a lid, holds no hand.
+        let above = at.with_y(high_y + m(0.03));
+        if stone.ball_way(above, at.with_y(y + m(0.015)), m(0.01)) >= 1. {
+            return Some((at.with_y(y), depth));
+        }
+    }
+    refuse(|| match sloped {
+        Some(normal_y) => Refusal::SlopedTop { normal_y },
+        None => Refusal::NoPalmTop { side },
+    })
+}
+
+/// Where the walker goes once the arms have it: `exit` is over the standing
+/// place at the height the body crosses at, `landing` where it stands.
+pub(super) struct Finish {
+    pub(super) exit: Vec3,
+    pub(super) landing: Vec3,
+}
+
+/// The standing place past the lip at `edge`, found on the real surface.
+pub(super) fn finish(
+    stone: &Stone,
+    edge: Vec3,
+    forward: Vec3,
+    rules: &WalkRules,
+) -> Option<Finish> {
+    let m = |v| rules.scale.metres(v);
+    let real = |v| rules.scale.real(v);
+    let steepest = rules.limits().steepest_rad.cos();
+    let top = |at: Vec3, down: f32| stone.floor(at.with_y(edge.y + m(0.40)), 0., m(0.40) + down);
+    let past = TRAVEL_M - FRONT_M;
+    let far = edge + forward * m(past);
+    let (floor, normal) = top(far, m(DIP_M)).or_else(|| refuse(|| Refusal::NoFloorPastTheLip))?;
+    if normal.y < steepest {
+        return refuse(|| Refusal::SteepExit { normal_y: normal.y });
+    }
+    // The body crosses over the highest stone between the lip and there.
+    let side = Vec3::Y.cross(forward);
+    let looks = (past / PROBE_M).ceil() as u16;
+    let crest = (0..=looks)
+        .flat_map(|n| [-0.2, 0., 0.2].map(|aside| (n, aside)))
+        .filter_map(|(n, aside)| {
+            let along = m(past * f32::from(n) / f32::from(looks));
+            top(edge + forward * along + side * m(aside), 0.).map(|(y, _)| y)
+        })
+        .fold(edge.y, f32::max);
+    if crest - edge.y > m(BEHIND_RISE_M) {
+        return refuse(|| Refusal::TallerPastTheLip {
+            by_m: real(crest - edge.y),
+        });
+    }
+    let exit = far.with_y(crest);
+    let landing = comes_down(stone, exit, floor, rules)?;
+    for aside in [-BOOT_ASIDE_M, BOOT_ASIDE_M] {
+        let boot = landing + side * m(aside);
+        let held = stone
+            .floor(boot, m(DIP_M), m(DIP_M))
+            .is_some_and(|(_, normal)| normal.y >= steepest);
+        if !require(held, || Refusal::NoBootSpot { side: aside }) {
+            return None;
+        }
+    }
+    Some(Finish { exit, landing })
+}
+
+/// Where a body let down from over `exit` comes to stand. On level stone this
+/// is `exit` itself; on a slope or a step it rests a little over the floor.
+fn comes_down(stone: &Stone, exit: Vec3, floor: f32, rules: &WalkRules) -> Option<Vec3> {
+    let m = |v| rules.scale.metres(v);
+    if (exit.y - floor).abs() <= m(FIT_M) {
+        return Some(exit);
+    }
+    let across = exit + Vec3::Y * m(CLEAR_M);
+    let down = Vec3::Y * (floor - across.y - m(0.10));
+    let fall = stone.step_in_air(
+        across,
+        down * 60.,
+        0.,
+        1. / 60.,
+        rules.body(),
+        rules.limits(),
+    );
+    fall.filter(|fall| {
+        matches!(fall.support, Support::Floor { .. }) && !fall.met_wall && !fall.met_roof
+    })
+    .map(|fall| fall.feet)
+    .or_else(|| refuse(|| Refusal::NoFallToTheFloor))
+}

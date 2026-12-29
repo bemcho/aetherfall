@@ -4,6 +4,9 @@
 use super::{Balance, RULES, Skin, Stone, WalkRules};
 use bevy::prelude::*;
 
+/// A boot reaches this far down for lower stone; past it, it is over a drop.
+const LOWER_BOOT_M: f32 = 0.20;
+
 impl Balance {
     pub(super) fn unload(&mut self) {
         self.brake = None;
@@ -123,6 +126,29 @@ impl Skin {
         let axis = (ankle - hip).normalize_or_zero();
         let bend = knee - hip;
         bend - axis * bend.dot(axis)
+    }
+
+    /// A climb can end with one boot over lower stone. Lowers the hips until
+    /// that boot reaches it; `seat_boots` then bends the other leg.
+    pub(super) fn sink_to_the_lower_boot(
+        &self,
+        local: &mut [Transform],
+        stone: &Stone,
+        rules: &WalkRules,
+        actor: Transform,
+    ) {
+        let drop_under = |leg: [usize; 3]| -> Option<f32> {
+            let ankle = actor.transform_point(self.joint(local, leg[2]).translation);
+            let under = ankle.with_y(actor.translation.y);
+            let limits = rules.limits();
+            let (floor, _) = stone.floor(under, limits.up_m, limits.down_m)?;
+            let drop = rules.scale.real(actor.translation.y - floor);
+            (drop > 0.02 && drop <= LOWER_BOOT_M).then_some(drop)
+        };
+        let legs = self.layout().legs;
+        if let Some(drop) = legs.into_iter().filter_map(drop_under).reduce(f32::max) {
+            local[0].translation.y -= drop / self.scale;
+        }
     }
 
     /// Correct the *blended* feet before physics reads them. Two clips

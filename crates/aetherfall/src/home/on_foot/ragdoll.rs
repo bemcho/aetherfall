@@ -27,6 +27,7 @@ use super::{
 };
 
 pub(super) use body::Skin;
+pub(super) use hands::Lips;
 pub(super) use motion::MotionSource;
 
 #[derive(Clone, Copy, Default)]

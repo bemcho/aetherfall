@@ -9,14 +9,14 @@ fn at_face() -> Walker {
     w
 }
 
-fn next(w: &mut Walker, on: &Stone, keys: Steering, dt: f32) {
+pub(super) fn next(w: &mut Walker, on: &Stone, keys: Steering, dt: f32) {
     let rules = WalkRules::in_metres();
     w.follow_keys(keys, 0., on, &rules);
     let delta = w.pace(keys, 0., ANY_VELOCITY, &rules, dt);
     w.step(on, delta, &rules, dt);
 }
 
-fn held(w: &Walker) -> bool {
+pub(super) fn held(w: &Walker) -> bool {
     matches!(w.posture,Posture::Climbing(c) if c.hanging())
 }
 

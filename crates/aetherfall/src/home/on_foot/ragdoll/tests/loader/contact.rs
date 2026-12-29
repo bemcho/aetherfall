@@ -31,6 +31,11 @@ impl Soles {
     }
 
     fn sample(world: &mut World, limit: f32) -> Self {
+        Self::thinned(world, limit, 40_000)
+    }
+
+    /// Every point of the skin, or about `most` of them spread over it.
+    fn thinned(world: &mut World, limit: f32, most: usize) -> Self {
         let (mesh, skin) = world
             .query::<(&Mesh3d, &SkinnedMesh)>()
             .single(world)
@@ -61,7 +66,7 @@ impl Soles {
         let points = positions
             .iter()
             .enumerate()
-            .step_by((positions.len() / 40_000).max(1))
+            .step_by((positions.len() / most).max(1))
             .filter(|(_, p)| p[1] * scale < limit)
             .map(|(i, &p)| Sample {
                 rest: p.into(),
@@ -82,6 +87,11 @@ impl Soles {
     }
 
     fn displayed(&self, world: &World) -> impl Iterator<Item = Vec3> + '_ {
+        self.placed(self.palette(world))
+    }
+
+    /// Where each joint carries its points now.
+    fn palette(&self, world: &World) -> Vec<Mat4> {
         let actor = world.resource::<OnFoot>().figure;
         let skin = world.get::<Skin>(actor).unwrap();
         assert!(
@@ -89,11 +99,13 @@ impl Soles {
                 .iter()
                 .all(|(joint, _)| skin.nodes.contains(joint))
         );
-        let palette = self
-            .joints
+        self.joints
             .iter()
             .map(|(e, inv)| world.get::<GlobalTransform>(*e).unwrap().to_matrix() * *inv)
-            .collect::<Vec<_>>();
+            .collect()
+    }
+
+    fn placed(&self, palette: Vec<Mat4>) -> impl Iterator<Item = Vec3> + '_ {
         self.points.iter().map(move |point| {
             let mut shown = Vec3::ZERO;
             for (&bone, &weight) in point.bones.iter().zip(&point.weights) {

@@ -8,7 +8,7 @@ use gt_ragdoll::RiseStep;
 
 use super::super::{Footing, HomeLook, People, people::Post, rooms::House, walker::Posture};
 use super::{
-    Launch, OnFoot, Skin, Stone,
+    Launch, Lips, OnFoot, Skin, Stone,
     body::Body,
     drive::Drive,
     heading,
@@ -29,13 +29,15 @@ pub(in super::super) struct Stage {
     previous: Option<Vec<Transform>>,
     release: Option<Release>,
     fall: Option<Fall>,
+    /// Where the last climb put the walker down, until it moves from there.
+    climbed_to: Option<Vec3>,
 }
 
 /// A low grip can be only a few centimetres off the floor. Keep the
 /// last displayed hand targets until the fingers have withdrawn, even
 /// if the walker lands first. The released hands move with the actor.
 struct Release {
-    lip: Vec2,
+    lip: Lips,
     held: f32,
     age_s: f32,
 }
@@ -193,6 +195,7 @@ pub(super) fn pose(
             }
         }
         if let Posture::Climbing(climb) = walk.walker.posture {
+            stage.climbed_to = climb.landed().then_some(walk.walker.feet);
             climb.plant_step(skin, &mut clip, &walk.rules);
             stage.release = climb
                 .hands_at_edge(skin, &mut clip, walk.walker.feet, &walk.rules)
@@ -216,6 +219,10 @@ pub(super) fn pose(
             }
         }
         let posture = walk.walker.posture;
+        let stepped = walk.rules.scale.metres(0.01);
+        stage.climbed_to = stage
+            .climbed_to
+            .filter(|at| at.distance(walk.walker.feet) < stepped);
         // A held climb can have landed while its last clip is still
         // blending. The tread already carries the boots in that interval.
         let on_stone = matches!(posture, Posture::Standing | Posture::Crouched)
@@ -232,6 +239,9 @@ pub(super) fn pose(
                 walk.rules.scale.metres(1.),
             );
             if on_stone {
+                if stage.climbed_to.is_some() {
+                    skin.sink_to_the_lower_boot(&mut clip, stone, &walk.rules, actor);
+                }
                 skin.seat_boots(&mut clip, stone, &walk.rules, actor);
             } else {
                 skin.tuck_at_wall(&mut clip, actor, stone);

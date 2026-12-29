@@ -2,13 +2,21 @@
 //! supported pair of hands can arrest it. Walking off a drop never latches.
 use super::super::{
     jump::Jump,
-    ragdoll::Skin,
+    ragdoll::{Lips, Skin},
     walker::{Walker, direction_of},
 };
-use super::*;
+use super::{
+    holds::{FIRST_PALM_M, Finish, HANDS_APART_M, finish, nearest_face, palm},
+    *,
+};
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 
 const WRIST_BEHIND_M: f32 = 0.045;
+/// How far to each side the face's direction is read.
+const FACING_M: f32 = 0.13;
+/// The hands take lips this far under what the walker vaults: the vault
+/// needs a level top, and a rounded lip is held below its crown.
+const UNDER_THE_VAULT_M: f32 = 0.20;
 const RAISE_SHOULDERS_M: f32 = 0.075;
 const CATCH_S: f32 = 0.22;
 const REACH_S: f32 = 0.18;
@@ -37,15 +45,21 @@ impl Default for ArmReach {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Grip {
     edge: Vec3,
+    /// Where the palms rest, +lateral first.
+    palms: [Vec3; 2],
     caught: Vec3,
     age: f32,
     pulling: bool,
     wait_for_w: bool,
 }
 
-const PROBE_HEIGHT_M: f32 = 0.76;
-
-fn face_at(stone: &Stone, from: Vec3, along: Vec3, range: f32, radius: f32) -> Option<Vec3> {
+pub(super) fn face_at(
+    stone: &Stone,
+    from: Vec3,
+    along: Vec3,
+    range: f32,
+    radius: f32,
+) -> Option<Vec3> {
     let fraction = stone.ball_way(from, from + along * range, radius);
     (fraction > 0. && fraction < 1.).then_some(from + along * (fraction * range + radius))
 }
@@ -117,11 +131,13 @@ impl Climb {
         let goal_gap = scale.real(rules.body().radius_m) + 0.025;
         let forward = aim.extend(0.).xzy();
         let high = w.feet + Vec3::Y * m(max_rise);
-        let from = high + Vec3::Y * m(PROBE_HEIGHT_M);
+        let most = reach
+            .hanging_height(goal_gap)
+            .or_else(|| refuse(|| Refusal::ArmsShort { gap_m: goal_gap }))?;
         let distance = goal_gap + rules.walk_m_s * seconds;
-        let face = face_at(stone, from, forward, m(distance), m(0.012))
+        let face = nearest_face(stone, w.feet, forward, high.y + m(most), m(distance), rules)
             .or_else(|| refuse(|| Refusal::NoFaceAbove))?;
-        let advance = (scale.real(from.distance(face)) - goal_gap).max(0.);
+        let advance = (scale.real((face - w.feet).dot(forward)) - goal_gap).max(0.);
         let apex = high + forward * m(advance);
         let projected = Walker { feet: apex, ..*w };
         let hold = Self::at_wall(&projected, w.feet, stone, forward, rules)?;
@@ -168,6 +184,8 @@ impl Climb {
         Some((jump, velocity))
     }
 
+    /// The grip on the stone in `direction`: a lip for each hand, room for
+    /// the body in front of both, and a place to stand beyond.
     fn at_wall(
         w: &Walker,
         takeoff: Vec3,
@@ -178,17 +196,25 @@ impl Climb {
         let scale = rules.scale;
         let m = |v| scale.metres(v);
         let reach = w.balance.reach;
-        let side = Vec3::Y.cross(direction);
+        let close = scale.real(rules.body().radius_m) + 0.025;
+        let most = reach
+            .hanging_height(close)
+            .or_else(|| refuse(|| Refusal::ArmsShort { gap_m: close }))?;
+        let high = w.feet.y + m(most);
         let range = m(rules.climb.grip_distance_m);
-        let cast = |start, along| face_at(stone, start, along, range, m(0.012));
-        let base = w.feet + Vec3::Y * m(PROBE_HEIGHT_M);
-        cast(base, direction).or_else(|| refuse(|| Refusal::NoFaceAtChest))?;
-        // Two separate probes give the face normal even if the player
+        // A column of looks `aside_m` to the side of a body facing `along`.
+        let column = |along: Vec3, aside_m: f32| w.feet + Vec3::Y.cross(along) * m(aside_m);
+        let face = |along: Vec3, aside_m: f32| {
+            nearest_face(stone, column(along, aside_m), along, high, range, rules).or_else(|| {
+                refuse(|| Refusal::NoFace {
+                    side: aside_m.signum(),
+                })
+            })
+        };
+        // Two columns give the face its direction even if the player
         // approaches obliquely. A post narrower than the wrists cannot hold.
-        let one = cast(base - side * m(0.13), direction)
-            .or_else(|| refuse(|| Refusal::NoWristFace { side: -1. }))?;
-        let two = cast(base + side * m(0.13), direction)
-            .or_else(|| refuse(|| Refusal::NoWristFace { side: 1. }))?;
+        let one = face(direction, -FACING_M)?;
+        let two = face(direction, FACING_M)?;
         let forward = (two - one)
             .cross(Vec3::Y)
             .try_normalize()
@@ -198,41 +224,54 @@ impl Climb {
                 dot: forward.dot(direction),
             });
         }
-        let front = cast(base, forward).or_else(|| refuse(|| Refusal::NoFaceAtChest))?;
-        let distance = scale.real((front - w.feet).dot(forward));
-        let gap = distance.max(scale.real(rules.body().radius_m) + 0.025);
+        // The body hangs in front of whatever stands out farthest.
+        let middle = nearest_face(stone, w.feet, forward, high, range, rules);
+        let hands = [face(forward, -reach.half_m)?, face(forward, reach.half_m)?];
+        let distance = [Some(hands[0]), Some(hands[1]), middle]
+            .into_iter()
+            .flatten()
+            .map(|point| scale.real((point - w.feet).dot(forward)))
+            .fold(f32::INFINITY, f32::min);
+        let gap = distance.max(close);
         if distance < scale.real(rules.body().radius_m) - 0.005 || gap > rules.climb.grip_distance_m
         {
             return refuse(|| Refusal::FaceOutOfReach {
                 distance_m: distance,
             });
         }
-        let hanging_m = reach
-            .hanging_height(gap)
-            .or_else(|| refuse(|| Refusal::ArmsShort { gap_m: gap }))?;
-        let near = front + forward * m(0.05);
-        let high = w.feet.y + m(hanging_m);
-        let (y, normal) = stone
-            .floor(near.with_y(high), 0., m(hanging_m - 0.82))
-            .or_else(|| {
-                refuse(|| Refusal::NoTopWithinArms {
-                    hanging_m,
-                    top_m: stone
-                        .floor(near.with_y(w.feet.y + m(3.)), 0., m(3.))
-                        .map(|(top, _)| scale.real(top - w.feet.y)),
-                })
-            })?;
-        let edge = front.with_y(y);
-        if normal.y < 0.92 {
-            return refuse(|| Refusal::SlopedTop { normal_y: normal.y });
-        }
-        let ordinary = rules.body().height_m * rules.climb.height_share;
-        if y - takeoff.y <= ordinary {
-            return refuse(|| Refusal::LowLip {
-                rise_m: scale.real(y - takeoff.y),
-                needs_m: scale.real(ordinary),
+        let low_lip = rules.body().height_m * rules.climb.height_share - m(UNDER_THE_VAULT_M);
+        let lowest = takeoff.y + low_lip - m(HANDS_APART_M);
+        let hand = |sign: f32| {
+            let plane = column(forward, sign * reach.half_m) + forward * m(distance);
+            palm(stone, plane, forward, (lowest, high), sign, rules)
+        };
+        let (left, left_depth) = hand(1.)?;
+        let (right, right_depth) = hand(-1.)?;
+        let apart = (left.y - right.y).abs();
+        if apart > m(HANDS_APART_M) {
+            return refuse(|| Refusal::UnevenHands {
+                apart_m: scale.real(apart),
             });
         }
+        let top = left.y.max(right.y);
+        if top - takeoff.y <= low_lip {
+            return refuse(|| Refusal::LowLip {
+                rise_m: scale.real(top - takeoff.y),
+                needs_m: scale.real(low_lip),
+            });
+        }
+        // A palm farther in than on a square lip lengthens the reach.
+        let stretch = gap + left_depth.max(right_depth) - FIRST_PALM_M;
+        let hanging_m = reach
+            .hanging_height(stretch)
+            .or_else(|| refuse(|| Refusal::ArmsShort { gap_m: stretch }))?;
+        if top > w.feet.y + m(hanging_m) {
+            return refuse(|| Refusal::NoTopWithinArms {
+                hanging_m,
+                top_m: Some(scale.real(top - w.feet.y)),
+            });
+        }
+        let edge = (w.feet + forward * m(distance)).with_y(top);
         let lateral = Vec3::Y.cross(forward);
         // A running jump along a wall must keep its momentum. If the
         // shoulder will travel past the hand's whole reach before the
@@ -241,43 +280,26 @@ impl Climb {
         if sideways * CATCH_S > reach.length_m {
             return refuse(|| Refusal::MovingAlong { m_s: sideways });
         }
-        for sign in [-1., 1.] {
-            let pad = edge + lateral * m(sign * reach.half_m);
-            let (top, n) = stone
-                .floor(pad + forward * m(0.048), m(0.025), m(0.025))
-                .or_else(|| refuse(|| Refusal::NoPalmTop { side: sign }))?;
-            if (top - y).abs() > m(0.022) || n.y < 0.92 {
-                return refuse(|| Refusal::UnevenPalm {
-                    side: sign,
-                    off_m: scale.real(top - y),
-                    normal_y: n.y,
-                });
-            }
-            let feeler = pad - forward * m(distance) - Vec3::Y * m(0.055);
-            let hit =
-                cast(feeler, forward).or_else(|| refuse(|| Refusal::NoPalmFace { side: sign }))?;
-            if (hit - pad).xz().length() > m(0.05) {
-                return refuse(|| Refusal::PalmFaceOff {
-                    side: sign,
-                    off_m: scale.real((hit - pad).xz().length()),
-                });
-            }
-            let shoulder = feeler.with_y(w.feet.y + m(reach.shoulder_m));
-            let wrist = pad - forward * m(WRIST_BEHIND_M) + Vec3::Y * m(reach.glove_m);
+        for (sign, palm) in [(1., left), (-1., right)] {
+            let shoulder =
+                column(forward, sign * reach.half_m).with_y(w.feet.y + m(reach.shoulder_m));
+            let wrist =
+                palm - forward * m(FIRST_PALM_M + WRIST_BEHIND_M) + Vec3::Y * m(reach.glove_m);
             if stone.ball_way(shoulder, wrist, m(0.025)) < 1. {
                 return refuse(|| Refusal::ArmThroughStone { side: sign });
             }
         }
-        let stand_y = (y - m(hanging_m)).max(takeoff.y + m(0.045));
+        let stand_y = (top - m(hanging_m)).max(takeoff.y + m(0.045));
         let at = (edge - forward * m(gap)).with_y(stand_y);
-        let exit = edge + forward * m(TRAVEL_M - FRONT_M);
         if !unobstructed(stone, w.feet, at, rules.body(), rules) {
             return refuse(|| Refusal::WayToGripBlocked);
         }
+        let Finish { exit, landing } = finish(stone, edge, forward, rules)?;
         Some(Self {
             lead_foot: None,
             grip: Some(Grip {
                 edge,
+                palms: [left, right],
                 caught: w.feet,
                 age: 0.,
                 pulling: false,
@@ -287,7 +309,7 @@ impl Climb {
             takeoff: at,
             start: at,
             exit,
-            landing: exit,
+            landing,
             forward,
             approach_s: 0.,
             rise_s: (hanging_m / rules.climb.pull_m_s).max(1.05),
@@ -324,28 +346,24 @@ impl Climb {
             "across, people and gates",
             solid.free_for_climb(up, across, wide, launch),
         ) && may(
-            "the exit, people and gates",
-            solid.free_for_climb(self.exit, self.exit, wide, launch),
-        ) && holds_the_pose(stone, grip.edge, self.forward, true, rules)
-            && may(
-                "water at the exit",
-                !stone.is_in_deep_water(self.exit, rules.limits()),
-            )
-            && may(
-                "no standing at the exit",
-                !stone
-                    .step(self.exit, Vec2::ZERO, body, rules.limits())
-                    .blocked
-                    && stone.is_clear(self.exit, body),
-            )
-            && may(
-                "stone up the face",
-                unobstructed(stone, self.start, up, body, rules),
-            )
-            && may(
-                "stone across the top",
-                unobstructed(stone, up, across, body, rules),
-            )
+            "the way down, people and gates",
+            solid.free_for_climb(self.exit, self.landing, wide, launch),
+        ) && may(
+            "water at the landing",
+            !stone.is_in_deep_water(self.landing, rules.limits()),
+        ) && may(
+            "no standing at the landing",
+            !stone
+                .step(self.landing, Vec2::ZERO, body, rules.limits())
+                .blocked
+                && stone.is_clear(self.landing, body),
+        ) && may(
+            "stone up the face",
+            unobstructed(stone, self.start, up, body, rules),
+        ) && may(
+            "stone across the top",
+            unobstructed(stone, up, across, body, rules),
+        )
     }
 
     pub(super) fn hold(
@@ -410,26 +428,41 @@ impl Climb {
     }
 
     pub(super) fn pulled_position(&self, feet: Vec3, rules: &WalkRules) -> Vec3 {
-        if self.hanging() {
+        // Falling the last bit, the body is where the sweep has it.
+        if self.hanging() || (self.phase() >= 1. && self.drops(rules)) {
             return feet;
         }
         let edge = self.grip.unwrap().edge;
         let t = self.stroke();
+        // Where the top rises behind the lip, so does the way of the body.
         let at = edge
             + (self.forward * (TRAVEL_M * t - FRONT_M) + Vec3::Y * (t - 1.))
-                * rules.scale.metres(1.);
+                * rules.scale.metres(1.)
+            + Vec3::Y * (self.exit.y - edge.y);
         self.start.lerp(at, smooth(self.phase() / JOIN))
     }
 
-    pub(super) fn pull_pose(&self) -> ClimbPose {
+    pub(super) fn pull_pose(&self, rules: &WalkRules) -> ClimbPose {
         if self.hanging() {
             return default();
         }
         let landing_s = self.landed_s.unwrap_or_default();
+        let arrive = smooth(landing_s / FADE_S);
+        let up = smooth((self.phase() - 0.30) / 0.24) * (1. - arrive);
+        let falling_s = (self.elapsed_s - self.approach_s - self.rise_s).max(0.);
+        let drop = self.drops(rules);
+        let air = if drop { smooth(falling_s / FADE_S) } else { 0. };
+        let land = if drop {
+            arrive * (1. - smooth((landing_s - FADE_S) / FADE_S))
+        } else {
+            0.
+        };
         ClimbPose {
             phase: self.stroke(),
-            up: smooth((self.phase() - 0.30) / 0.24) * (1. - smooth(landing_s / FADE_S)),
-            ..default()
+            up: up * (1. - air),
+            air: air * (1. - arrive),
+            land,
+            landing_s: if drop { 0.5 + landing_s } else { 0. },
         }
     }
 
@@ -447,15 +480,22 @@ impl Climb {
         pose: &mut [Transform],
         feet: Vec3,
         rules: &WalkRules,
-    ) -> Option<(Vec2, f32)> {
+    ) -> Option<(Lips, f32)> {
         let grip = self.grip?;
         let phase = self.phase();
         let weight = smooth(grip.age / REACH_S) * (1. - smooth((phase - 0.50) / 0.13));
         if weight <= 0. {
             return None;
         }
-        let at = self.lip_from(grip.edge, self.shown(feet, rules), rules);
-        skin.hold_lip(pose, at, weight, phase);
-        self.hanging().then_some((at, weight))
+        let shown = self.shown(feet, rules);
+        let lips = Lips {
+            edge: self.lip_from(grip.edge, shown, rules),
+            hands: grip.palms.map(|palm| {
+                let lip = palm - self.forward * rules.scale.metres(FIRST_PALM_M);
+                self.lip_from(lip, shown, rules)
+            }),
+        };
+        skin.hold_lip(pose, lips, weight, phase);
+        self.hanging().then_some((lips, weight))
     }
 }
