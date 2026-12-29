@@ -490,7 +490,7 @@ impl Walker {
 
     #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
     fn leaving_wall(&self) -> bool {
-        matches!(self.posture, Posture::InTheAir(jump) if jump.released_lip.is_some())
+        matches!(self.posture, Posture::InTheAir(jump) if jump.from_grip)
     }
 
     /// Goes on by `way` without a turn. Returns the level way that was covered.

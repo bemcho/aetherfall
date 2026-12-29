@@ -32,15 +32,6 @@ impl Skin {
         }
     }
 
-    /// Unload in the same frame used by the catch. Taking the air clip
-    /// directly would put the wrists back at belt height in one picture.
-    pub(super) fn withdraw(&self, local: &mut [Transform], lip: Vec2, held: f32, seconds: f32) {
-        let weight = held * (1. - smooth(seconds / 0.235));
-        if weight > 0. {
-            self.hold_lip(local, lip, weight, 0.);
-        }
-    }
-
     pub(in super::super) fn hold_lip(
         &self,
         local: &mut [Transform],

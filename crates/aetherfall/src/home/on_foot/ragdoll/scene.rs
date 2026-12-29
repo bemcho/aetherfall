@@ -27,7 +27,17 @@ const STEP: f32 = 1. / 120.;
 pub(in super::super) struct Stage {
     player: Option<Entity>,
     previous: Option<Vec<Transform>>,
+    release: Option<Release>,
     fall: Option<Fall>,
+}
+
+/// A low grip can be only a few centimetres off the floor. Keep the
+/// last displayed hand targets until the fingers have withdrawn, even
+/// if the walker lands first. The released hands move with the actor.
+struct Release {
+    lip: Vec2,
+    held: f32,
+    age_s: f32,
 }
 
 #[cfg(test)]
@@ -184,11 +194,26 @@ pub(super) fn pose(
         }
         if let Posture::Climbing(climb) = walk.walker.posture {
             climb.plant_step(skin, &mut clip, &walk.rules);
-            climb.hands_at_edge(skin, &mut clip, walk.walker.feet, &walk.rules);
-        } else if let Posture::InTheAir(jump) = walk.walker.posture
-            && let Some((lip, held)) = jump.released_lip
-        {
-            skin.withdraw(&mut clip, lip, held, jump.flown_s());
+            stage.release = climb
+                .hands_at_edge(skin, &mut clip, walk.walker.feet, &walk.rules)
+                .map(|(lip, held)| Release {
+                    lip,
+                    held,
+                    age_s: 0.,
+                });
+        } else if let Some(release) = &mut stage.release {
+            release.age_s += dt;
+            let weight = release.held * (1. - super::smooth(release.age_s / 0.235));
+            if weight > 0.
+                && matches!(
+                    walk.walker.posture,
+                    Posture::InTheAir(_) | Posture::Standing | Posture::Crouched
+                )
+            {
+                skin.hold_lip(&mut clip, release.lip, weight, 0.);
+            } else {
+                stage.release = None;
+            }
         }
         let on_stone = matches!(walk.walker.posture, Posture::Standing | Posture::Crouched)
             || matches!(walk.walker.posture,Posture::Climbing(climb) if climb.is_high_step());
@@ -219,6 +244,7 @@ pub(super) fn pose(
     };
     let actor = walk.figure;
     if let Some(launch) = walk.walker.balance.launch.take() {
+        stage.release = None;
         let root =
             super::super::figure_place(walk.walker.feet, walk.walker.facing, walk.walker.slope, 1.);
         stage.fall = Fall::new(

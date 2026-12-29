@@ -1,9 +1,9 @@
 //! The lowest visible point of a boot can be several centimetres from
 //! the ankle or the physics capsule. Check the real skin in the headless app.
 use super::*;
+mod city_edges;
 mod follow;
 mod transitions;
-mod western;
 use crate::home::on_foot::{
     tests::climb,
     walker::{ANY_VELOCITY, Steering},

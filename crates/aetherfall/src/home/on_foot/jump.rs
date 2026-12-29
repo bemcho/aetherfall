@@ -50,10 +50,9 @@ impl JumpRules {
 pub(super) struct Jump {
     #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
     pub(super) may_grab: bool,
-    /// Lip in actor metres at release. The arms withdraw while the feet
-    /// fall or kick backwards. Neither action turns us into a forward jump.
+    /// Dropping or kicking backwards keeps the body facing the wall.
     #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
-    pub(super) released_lip: Option<(Vec2, f32)>,
+    pub(super) from_grip: bool,
     pub(super) from: Vec3,
     peak_y: f32,
     pub(super) rises_m_s: f32,
@@ -81,7 +80,7 @@ impl Jump {
             #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
             may_grab: true,
             #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
-            released_lip: None,
+            from_grip: false,
             level_m_s: if is_held_up {
                 heading * rules.walk_m_s
             } else {
@@ -117,7 +116,7 @@ impl Jump {
     ) -> (Vec2, Vec2) {
         // S was the release command. Only subsequent steering can add speed.
         #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
-        let heading = if self.released_lip.is_some() && self.flown_s == 0. {
+        let heading = if self.from_grip && self.flown_s == 0. {
             Vec2::ZERO
         } else {
             heading
