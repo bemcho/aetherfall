@@ -301,6 +301,52 @@ fn rails_final_land_on_the_actual_floor_at_the_three_metre_limit() {
     assert!(matches!(walker.posture, Posture::InTheAir(_)));
 }
 
+/// A thin rail with ground behind it that falls away by `tilt_deg` and lies
+/// `drop` below the takeoff where the climb comes down.
+fn rail_above_a_slope(tilt_deg: f32, drop: f32) -> Stone {
+    const LANDS_AT: f32 = 1.676_378;
+    let edge = FRONT + 0.07;
+    let height_at = |z: f32| -drop - tilt_deg.to_radians().tan() * (z - LANDS_AT);
+    let slope = quad(
+        Vec3::new(-4., height_at(FRONT), -FRONT),
+        Vec3::new(4., height_at(FRONT), -FRONT),
+        Vec3::new(4., height_at(6.), -6.),
+        Vec3::new(-4., height_at(6.), -6.),
+    );
+    stone(
+        &[
+            floor(0., -5., FRONT),
+            slope,
+            wall(FRONT, 0., 1.),
+            floor(1., FRONT, edge),
+            wall(edge, -drop, 1.),
+        ]
+        .concat(),
+    )
+}
+
+#[test]
+fn rails_final_a_slope_at_the_three_metre_limit_does_not_hold_the_walker() {
+    // The fall ends up to 0.05 mm inside nearly level stone. The last case
+    // lies closer than that to the limit and once held the walker for good.
+    for (tilt_deg, drop) in [(1., 2.999), (1., 2.9999), (1., 2.999_95), (0.25, 2.999_99)] {
+        let on = rail_above_a_slope(tilt_deg, drop);
+        for rate in [20, 60, 144] {
+            let mut walker = ready();
+            space(&mut walker, &on);
+            finish(&mut walker, &on, rate);
+            assert!(
+                (walker.feet.y + drop).abs() < 0.001,
+                "{tilt_deg} degrees, {drop} m at {rate} Hz: {walker:?}"
+            );
+        }
+    }
+
+    let mut walker = ready();
+    space(&mut walker, &rail_above_a_slope(1., 3.001));
+    assert!(matches!(walker.posture, Posture::InTheAir(_)));
+}
+
 #[test]
 fn a_high_post_beside_the_rail_cannot_clip_the_coat() {
     let mut faces = obstacle(1., 0.07, 0.);
