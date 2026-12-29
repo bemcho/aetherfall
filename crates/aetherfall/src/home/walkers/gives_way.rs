@@ -1087,6 +1087,7 @@ pub(in crate::home) mod tests {
 
     use super::*;
     use crate::home::{
+        crowd::Route,
         layout::builtin_table,
         walkers::life::{LifeState, Side, Talk},
     };
@@ -1392,8 +1393,13 @@ pub(in crate::home) mod tests {
         });
     }
 
-    /// People abreast who walk north to a corner and round it to the east or the west, level on both
-    /// legs. The corner of the middle one is at 0.
+    /// How far people walk north before they come to the corner, which is at 0.
+    const TO_THE_CORNER_M: f32 = 6.0;
+
+    /// People who walk north to a corner and round it to the east or the west, each the length of
+    /// their own line. They come abreast, and behind the corner the inner one is ahead by twice the
+    /// room between their lines: 1.4 m for two who walk 0.7 m apart. Parties of the game stay level
+    /// round a corner, as on a [`Route`].
     #[derive(Clone, Copy)]
     struct RoundACorner {
         /// How far to the right of the middle each walks.
@@ -1403,81 +1409,99 @@ pub(in crate::home) mod tests {
     }
 
     impl RoundACorner {
-        const FIRST_LEG_M: f32 = 6.0;
-        /// As the city's ways swing round a corner.
-        const SWING_M: f32 = 0.6;
-
         fn at(self, file_m: f32, walked_m: f32) -> Vec2 {
             let corner = Vec2::new(file_m, self.turns_right * file_m);
-            let to_the_corner_m = Self::FIRST_LEG_M - corner.y - walked_m;
+            let to_the_corner_m = TO_THE_CORNER_M - corner.y - walked_m;
             if to_the_corner_m > 0.0 {
                 corner + Vec2::new(0.0, to_the_corner_m)
             } else {
                 corner - Vec2::new(self.turns_right * to_the_corner_m, 0.0)
             }
         }
+    }
 
-        fn moment(self, file_m: f32, clock_s: f32) -> Moment {
-            let walked_m = PACE_M_S * clock_s;
-            let [behind, ahead] =
-                [-Self::SWING_M, Self::SWING_M].map(|by_m| self.at(file_m, walked_m + by_m));
-            Moment {
-                at: self.at(file_m, walked_m).into(),
-                facing: (ahead - behind).normalize().into(),
-                ..Someone::who_walks(0.0).planned(0)[0]
+    /// Somebody who walks a line that has them `at` a place after so many metres, at `clock_s`.
+    fn moment_on(at: impl Fn(f32) -> Vec2, clock_s: f32) -> Moment {
+        /// As the city's ways swing round a corner.
+        const SWING_M: f32 = 0.6;
+        let walked_m = PACE_M_S * clock_s;
+        let [behind, ahead] = [-SWING_M, SWING_M].map(|by_m| at(walked_m + by_m));
+        Moment {
+            at: at(walked_m).into(),
+            facing: (ahead - behind).normalize().into(),
+            ..Someone::who_walks(0.0).planned(0)[0]
+        }
+    }
+
+    /// How far the deepest of a party comes into the player, and into another of them. Less than 0
+    /// is room.
+    struct Deepest {
+        into_the_player_m: f32,
+        into_each_other_m: f32,
+    }
+
+    /// Walks a party past a player who stands at `stands_at`, from long before they see them until
+    /// all are past. `at` has the place of whoever walks in a file after so many metres.
+    fn walk_past_the_player(
+        files_m: &[f32],
+        at: impl Fn(f32, f32) -> Vec2,
+        stands_at: Vec2,
+    ) -> Deepest {
+        const PICTURE_S: f32 = 1.0 / 30.0;
+        const PICTURES_A_LOOK: u16 = 3;
+        let table = builtin_table();
+        let residents = ResidentRules::as_written();
+        let rules = &residents.gives_way;
+        let player = Player {
+            at: stands_at,
+            altitude_m: table.root_height_m(),
+            goes_m_s: Vec2::ZERO,
+        };
+        let moment = |file_m, clock_s| moment_on(|walked_m| at(file_m, walked_m), clock_s);
+        let looks = (rules.looks_ahead_s / LOOK_STEP_S).ceil() as u16;
+        let mut sidesteps = vec![Sidestep::default(); files_m.len()];
+        let mut deepest = Deepest {
+            into_the_player_m: f32::NEG_INFINITY,
+            into_each_other_m: f32::NEG_INFINITY,
+        };
+        for picture in 0..240_u16 {
+            let clock_s = f32::from(picture) * PICTURE_S;
+            if picture.is_multiple_of(PICTURES_A_LOOK) {
+                let companions = (0..).zip(files_m).zip(&sidesteps);
+                let companions = companions.map(|((number, &file_m), &now)| {
+                    let planned = (0..=looks)
+                        .map(|look| moment(file_m, clock_s + f32::from(look) * LOOK_STEP_S))
+                        .collect();
+                    let around = (&table, &residents);
+                    Companion::who_goes((number, REACH_M), now, planned, around, Some(player))
+                });
+                let mut look = LookAhead {
+                    table: &table,
+                    residents: &residents,
+                    player: Some(player),
+                    parties: vec![Nearby {
+                        companions: companions.collect(),
+                    }],
+                };
+                look.decide(0);
+                let companions = &look.parties[0].companions;
+                sidesteps = companions.iter().map(|one| one.now).collect();
+            }
+            let mut places: Vec<Vec2> = Vec::with_capacity(files_m.len());
+            for (&file_m, sidestep) in files_m.iter().zip(&mut sidesteps) {
+                let moment = moment(file_m, clock_s);
+                let place = Vec2::from(moment.at) + sidestep.by;
+                let into_the_player_m = REACH_M + rules.player_m - place.distance(player.at);
+                deepest.into_the_player_m = deepest.into_the_player_m.max(into_the_player_m);
+                for other in &places {
+                    let into_the_other_m = 2.0 * REACH_M - place.distance(*other);
+                    deepest.into_each_other_m = deepest.into_each_other_m.max(into_the_other_m);
+                }
+                places.push(place);
+                *sidestep = sidestep.later(&moment, PICTURE_S, &residents);
             }
         }
-
-        /// How far the deepest of them comes into a player who stands `beyond_m` after the corner,
-        /// from long before they see them until all are past. Less than 0 is room.
-        fn deepest_into_the_player_m(self, beyond_m: f32) -> f32 {
-            const PICTURE_S: f32 = 1.0 / 30.0;
-            const PICTURES_A_LOOK: u16 = 3;
-            let table = builtin_table();
-            let residents = ResidentRules::as_written();
-            let rules = &residents.gives_way;
-            let player = Player {
-                at: Vec2::new(self.turns_right * beyond_m, 0.0),
-                altitude_m: table.root_height_m(),
-                goes_m_s: Vec2::ZERO,
-            };
-            let looks = (rules.looks_ahead_s / LOOK_STEP_S).ceil() as u16;
-            let mut sidesteps = vec![Sidestep::default(); self.files_m.len()];
-            let mut deepest_m = f32::NEG_INFINITY;
-            for picture in 0..240_u16 {
-                let clock_s = f32::from(picture) * PICTURE_S;
-                if picture.is_multiple_of(PICTURES_A_LOOK) {
-                    let companions = (0..).zip(self.files_m).zip(&sidesteps);
-                    let companions = companions.map(|((number, &file_m), &now)| {
-                        let planned = (0..=looks)
-                            .map(|look| {
-                                self.moment(file_m, clock_s + f32::from(look) * LOOK_STEP_S)
-                            })
-                            .collect();
-                        let around = (&table, &residents);
-                        Companion::who_goes((number, REACH_M), now, planned, around, Some(player))
-                    });
-                    let mut look = LookAhead {
-                        table: &table,
-                        residents: &residents,
-                        player: Some(player),
-                        parties: vec![Nearby {
-                            companions: companions.collect(),
-                        }],
-                    };
-                    look.decide(0);
-                    let companions = &look.parties[0].companions;
-                    sidesteps = companions.iter().map(|one| one.now).collect();
-                }
-                for (&file_m, sidestep) in self.files_m.iter().zip(&mut sidesteps) {
-                    let moment = self.moment(file_m, clock_s);
-                    let away_m = (Vec2::from(moment.at) + sidestep.by).distance(player.at);
-                    deepest_m = deepest_m.max(REACH_M + rules.player_m - away_m);
-                    *sidestep = sidestep.later(&moment, PICTURE_S, &residents);
-                }
-            }
-            deepest_m
-        }
+        deepest
     }
 
     /// Fails if a sidestep taken before a corner does not lead past the player behind it.
@@ -1491,10 +1515,41 @@ pub(in crate::home) mod tests {
                     files_m,
                     turns_right,
                 };
-                let into_m = party.deepest_into_the_player_m(beyond_m);
+                let stands_at = Vec2::new(turns_right * beyond_m, 0.0);
+                let at = |file_m, walked_m| party.at(file_m, walked_m);
+                let into_m = walk_past_the_player(files_m, at, stands_at).into_the_player_m;
                 assert!(
                     into_m <= 0.0,
                     "{files_m:?} turn {turns_right}, {beyond_m} m on: {into_m} m into the player"
+                );
+            }
+        }
+    }
+
+    /// Fails if two abreast, as far apart as a party walks on the city's own way round a corner,
+    /// touch the player behind it or each other.
+    #[test]
+    fn two_abreast_on_a_route_round_a_corner_touch_neither_the_player_nor_each_other() {
+        const BEHIND_THE_CORNER_M: f32 = 10.0;
+        let shoulders_m = ResidentRules::as_written().body_room.shoulders_m;
+        let files_m = [-0.5, 0.5].map(|share: f32| share * (2.0 * REACH_M + shoulders_m));
+        for turns_right in [1.0, -1.0] {
+            let route = Route::through(vec![
+                [0.0, TO_THE_CORNER_M],
+                [0.0, 0.0],
+                [turns_right * BEHIND_THE_CORNER_M, 0.0],
+            ]);
+            let at = |file_m, walked_m| Vec2::from(route.at(walked_m, file_m).0);
+            for beyond_m in [0.7, 0.9] {
+                let stands_at = Vec2::new(turns_right * beyond_m, 0.0);
+                let Deepest {
+                    into_the_player_m,
+                    into_each_other_m,
+                } = walk_past_the_player(&files_m, at, stands_at);
+                assert!(
+                    into_the_player_m <= 0.0 && into_each_other_m <= 0.0,
+                    "turn {turns_right}, {beyond_m} m on: {into_the_player_m} m into the player, \
+                     {into_each_other_m} m into each other"
                 );
             }
         }
