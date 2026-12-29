@@ -39,6 +39,53 @@ fn a_stair_sounds_like_a_stair_up_and_down() {
 }
 
 #[test]
+fn confirmed_uneven_grass_is_not_a_stone_stair() {
+    let mut tread = Tread::default();
+    // West court, row 0, columns 81 and 89. Both bin centres are on turf.
+    let low = Vec3::new(-75.625, 1222. / 128., 160.125);
+    let high = Vec3::new(-73.625, 1236. / 128., 160.125);
+    assert_eq!(tread.surface(low, 3.), Ground::Grass);
+    assert_eq!(tread.surface(high, 3.), Ground::Grass);
+    assert_eq!(tread.surface(low, 3.), Ground::Grass);
+}
+
+#[test]
+fn changing_between_a_walk_and_run_keeps_the_feet_alternating() {
+    for hz in [20, 60, 144] {
+        let dt = 1. / hz as f32;
+        for start in 0..20 {
+            for first in [0_f32, 1.] {
+                let mut walk = OnFoot::at(Vec3::ZERO, Vec2::NEG_Y);
+                let mut steps = Personal::default();
+                let mut out = Vec::new();
+                let (mut phase, mut run) = (start as f32 / 20., first);
+                steps.follow(&walk, Some((phase, run)), Vec3::ZERO, &mut out);
+                for frame in 0..3 * hz {
+                    let target = if frame < hz * 3 / 5 {
+                        first
+                    } else {
+                        1. - first
+                    };
+                    let blend = dt / 0.15;
+                    run += (target - run).clamp(-blend, blend);
+                    let length = 1.35_f32.lerp(4.49, run);
+                    let moved = 1.4_f32.lerp(4.5, run) * dt;
+                    phase = (phase + moved / length).fract();
+                    walk.walker.walked_m += moved;
+                    steps.follow(&walk, Some((phase, run)), Vec3::ZERO, &mut out);
+                }
+                let sides = out.iter().map(|c| c.at.x.signum()).collect::<Vec<_>>();
+                assert!((5..=7).contains(&out.len()), "{sides:?}");
+                assert!(
+                    sides.windows(2).all(|pair| pair[0] != pair[1]),
+                    "{hz} Hz, phase {start}/20, run share {first}: {sides:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn adjacent_court_materials_need_their_actual_height() {
     for (x, y, z, ground) in [
         (-81.4863, 9.655451, 176.5137, Ground::Grass),
