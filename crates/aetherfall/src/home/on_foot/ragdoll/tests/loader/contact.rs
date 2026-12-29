@@ -74,6 +74,13 @@ impl Soles {
     }
 
     fn gap(&self, world: &World, height: f32) -> f32 {
+        let actor = world.resource::<OnFoot>().figure;
+        let skin = world.get::<Skin>(actor).unwrap();
+        assert!(
+            self.joints
+                .iter()
+                .all(|(joint, _)| skin.nodes.contains(joint))
+        );
         let palette = self
             .joints
             .iter()
@@ -108,28 +115,36 @@ fn prepare(app: &mut App, stone: Stone) {
     }
 }
 
-fn frame(app: &mut App, keys: Steering) {
+fn drive_walker(
+    In(keys): In<Steering>,
+    mut walk: ResMut<OnFoot>,
+    ground: Res<Stone>,
+    mut actors: Query<&mut Transform>,
+) {
     let dt = 1. / 60.;
+    let rules = walk.rules;
+    walk.steering = keys;
+    if takes_over(&mut walk, &*ground, dt) {
+        return;
+    }
+    let before = walk.walker;
+    walk.walker.follow_keys(keys, 0., &*ground, &rules);
+    let way = walk.walker.pace(keys, 0., ANY_VELOCITY, &rules, dt);
+    walk.walker.step(&*ground, way, &rules, dt);
+    react(&mut walk, before, &*ground, dt);
+    walk.moving = walk.walker.walked_m > before.walked_m;
+    let w = walk.walker;
+    *actors.get_mut(walk.figure).unwrap() =
+        crate::home::on_foot::figure_place(w.shown_feet(&rules), w.facing, w.slope, 1.);
+}
+
+fn frame(app: &mut App, keys: Steering) {
+    use bevy::ecs::system::RunSystemOnce;
     app.world_mut()
-        .resource_scope(|world, mut walk: Mut<OnFoot>| {
-            let ground = world.resource::<Stone>();
-            let rules = walk.rules;
-            walk.steering = keys;
-            if takes_over(&mut walk, ground, dt) {
-                return;
-            }
-            let before = walk.walker;
-            walk.walker.follow_keys(keys, 0., ground, &rules);
-            let way = walk.walker.pace(keys, 0., ANY_VELOCITY, &rules, dt);
-            walk.walker.step(ground, way, &rules, dt);
-            react(&mut walk, before, ground, dt);
-            walk.moving = walk.walker.walked_m > before.walked_m;
-            let w = walk.walker;
-            let actor =
-                crate::home::on_foot::figure_place(w.shown_feet(&rules), w.facing, w.slope, 1.);
-            *world.get_mut::<Transform>(walk.figure).unwrap() = actor;
-        });
+        .run_system_once_with(drive_walker, keys)
+        .unwrap();
     app.update();
+    assert_bound_once(app);
 }
 
 #[test]

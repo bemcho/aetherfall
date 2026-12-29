@@ -25,6 +25,7 @@ use bevy::{
 
 use super::*;
 use crate::home::on_foot::{city, figure};
+use bevy::ecs::system::RunSystemOnce;
 
 mod contact;
 
@@ -34,6 +35,22 @@ enum Source {
     CityAdult,
     Missing,
     WrongRig,
+}
+
+/// Taking OnFoot out with resource_scope reinserts it at a fresh change
+/// tick and can start the loader again. Drive it like the ordinary systems.
+fn assert_bound_once(app: &mut App) {
+    use bevy::mesh::skinning::SkinnedMesh;
+    let world = app.world_mut();
+    let actor = world.resource::<OnFoot>().figure;
+    let mut skeletons = world.query_filtered::<&SkinnedMesh, With<figure::FigureSkin>>();
+    let visible = skeletons
+        .single(world)
+        .expect("one visible actor throughout");
+    let skin = world.get::<Skin>(actor).unwrap();
+    assert_eq!(visible.joints.len(), skin.nodes.len());
+    assert!(skin.nodes.iter().all(|e| visible.joints.contains(e)));
+    assert_eq!(world.query::<&figure::Gait>().iter(world).count(), 1);
 }
 
 fn loaded(source: Source) -> (App, Handle<Gltf>) {
@@ -292,10 +309,11 @@ fn both_live_figures_recover_on_uneven_stone_after_the_player_releases() {
                 app.update();
             }
             app.world_mut()
-                .resource_scope(|world, mut walk: Mut<OnFoot>| {
+                .run_system_once(|mut walk: ResMut<OnFoot>, stone: Res<Stone>| {
                     walk.walker.balance.read(true, true);
-                    assert!(takes_over(&mut walk, world.resource::<Stone>(), 1. / 60.));
-                });
+                    assert!(takes_over(&mut walk, &*stone, 1. / 60.));
+                })
+                .unwrap();
             for _ in 0..120 {
                 app.update();
             }
@@ -310,6 +328,7 @@ fn both_live_figures_recover_on_uneven_stone_after_the_player_releases() {
                     break;
                 }
             }
+            assert_bound_once(&mut app);
             let walk = app.world().resource::<OnFoot>();
             let stone = app.world().resource::<Stone>();
             let feet = walk.walker.feet;
