@@ -19,8 +19,8 @@ curl -fsSL https://raw.githubusercontent.com/bemcho/aetherfall/main/install.sh |
 ```
 
 The source that this page belongs to is newer. This checkout needs the unpublished
-city-r17 archive. Before you run `sh install.sh` in this checkout's folder, join
-the [city's three pieces](#the-city-files) and put `aetherfall-city-r17.zip` into
+city-r18 archive. Before you run `sh install.sh` in this checkout's folder, join
+the [city's three pieces](#the-city-files) and put `aetherfall-city-r18.zip` into
 your Downloads folder. Without the city the script stops before the build.
 
 On Debian and Ubuntu, if the terminal says that `curl` is not found, run
@@ -74,14 +74,14 @@ arguments after `--` with any of these commands.
 ### The city files
 
 The models of the city and its gardens are not in this repository. They come as
-one archive in three pieces, the release city-r17. It is not published yet: the game
+one archive in three pieces, the release city-r18. It is not published yet: the game
 can be installed only with pieces that you already have. Put
-`aetherfall-city-r17.zip.1`, `aetherfall-city-r17.zip.2` and
-`aetherfall-city-r17.zip.3` into your Downloads folder and join them there, in this
+`aetherfall-city-r18.zip.1`, `aetherfall-city-r18.zip.2` and
+`aetherfall-city-r18.zip.3` into your Downloads folder and join them there, in this
 order. On macOS and Linux:
-`cat aetherfall-city-r17.zip.1 aetherfall-city-r17.zip.2 aetherfall-city-r17.zip.3 > aetherfall-city-r17.zip`.
+`cat aetherfall-city-r18.zip.1 aetherfall-city-r18.zip.2 aetherfall-city-r18.zip.3 > aetherfall-city-r18.zip`.
 On Windows, in the Command Prompt:
-`copy /b aetherfall-city-r17.zip.1+aetherfall-city-r17.zip.2+aetherfall-city-r17.zip.3 aetherfall-city-r17.zip`.
+`copy /b aetherfall-city-r18.zip.1+aetherfall-city-r18.zip.2+aetherfall-city-r18.zip.3 aetherfall-city-r18.zip`.
 With the joined archive in your Downloads folder, go back to this checkout's folder
 and run `sh tools/install_city.sh` (Windows:
 `powershell -ExecutionPolicy Bypass -File tools\install_city.ps1`). If the archive
@@ -90,7 +90,7 @@ that belongs to another version of the game.
 
 To install without the script, unpack the archive into the data folder below and
 keep the name of its single folder, so that you end up with
-`aetherfall/release-2c4e6706-r17/city` and `aetherfall/release-2c4e6706-r17/gardens`.
+`aetherfall/release-2c4e6706-r18/city` and `aetherfall/release-2c4e6706-r18/gardens`.
 
 | System | Data folder |
 |---|---|
@@ -120,7 +120,7 @@ The current version has not been tried on a Mac yet.
 2. Delete the data folder (table above). It holds the city, your settings and your
    saves. **This deletes them.** On macOS an earlier version used
    `~/.local/share/aetherfall`: delete that folder too, if you have it.
-3. Delete `aetherfall-city-r17.zip` and its three pieces from Downloads, if you put
+3. Delete `aetherfall-city-r18.zip` and its three pieces from Downloads, if you put
    them there.
 4. Only if nothing else uses Rust: `rustup self uninstall`. If Rust stays, remove
    the version the game used with `rustup toolchain uninstall 1.100.0`, unless
