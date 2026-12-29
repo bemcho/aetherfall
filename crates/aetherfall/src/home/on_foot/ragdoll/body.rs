@@ -105,7 +105,7 @@ impl Skin {
     pub(super) fn write(&self, transforms: &mut Query<&mut Transform>, local: &[Transform]) {
         for (&e, shown) in self.nodes.iter().zip(local) {
             if let Ok(mut node) = transforms.get_mut(e) {
-                *node = *shown;
+                node.set_if_neq(*shown);
             }
         }
     }

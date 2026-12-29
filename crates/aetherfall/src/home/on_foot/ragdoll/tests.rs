@@ -356,6 +356,12 @@ fn a_hard_landing_braces_settles_and_returns_control_on_the_paving() {
                 break;
             }
         }
+        println!("m04 {rate} Hz {:?}", fall.trace);
+        assert!(
+            fall.trace.max_sole_depth_m <= 0.05 && fall.trace.last_sole_depth_m <= 0.01,
+            "boot went through paving at {rate} Hz, {:?}",
+            fall.trace
+        );
         assert!(
             recovered,
             "{rate} Hz at {:?}, {:?}",
@@ -419,7 +425,7 @@ fn a_real_fixed_world_in_the_pose_system_pauses_and_leaves_no_actor_or_clock_beh
 }
 
 #[test]
-fn a_person_never_counts_as_the_floor_and_a_low_ceiling_keeps_the_rise_down() {
+fn a_low_ceiling_keeps_the_rise_down() {
     let stone = square();
     let street = street(&stone);
     assert!(street.supported(Vec3::Y * 0.4, Posture::Crouched).is_some());
@@ -444,7 +450,164 @@ fn a_person_never_counts_as_the_floor_and_a_low_ceiling_keeps_the_rise_down() {
 }
 
 #[test]
-fn built_up_hips_disqualify_an_arm_only_rest_and_resuming_a_held_fall_needs_support() {
+fn a_contact_on_the_paving_is_not_a_ceiling_and_cannot_mask_a_wall() {
+    use gt_ragdoll::Envelope;
+    let mut paving = Square::flat(Vec3::ZERO);
+    // Both endpoints are from the rejected 0.9% sample on the measured flat drop.
+    // The conservative bar around a boot can reach farther than the actual sole.
+    let sole = Envelope {
+        from: Vec3::new(0.216728, -0.717028, 0.028140),
+        to: Vec3::new(0.223625, -0.613266, 0.029507),
+        radius: 0.069135,
+    };
+    let mut world = World::new();
+    let test = |world: &mut World, square: Square, bar: &Envelope| {
+        let stone = Stone::Square(square);
+        let site = street(&stone);
+        let terrain = terrain::Terrain::spawn(world, &site, Vec3::Y * 0.65).unwrap();
+        terrain.room_for(&site, bar, Vec3::ZERO)
+    };
+    assert!(test(&mut world, Square::flat(Vec3::ZERO), &sole));
+    let a = Vec3::new(0.24, 0., -1.);
+    let b = Vec3::new(0.24, 0., 1.);
+    paving
+        .faces
+        .extend([[a, b, a + Vec3::Y], [b, b + Vec3::Y, a + Vec3::Y]]);
+    assert!(!test(&mut world, paving, &sole));
+    let mut ceiling = Square::flat(Vec3::ZERO);
+    for mut tri in ceiling.faces.clone() {
+        for corner in &mut tri {
+            corner.y += 0.95;
+        }
+        ceiling.faces.push(tri);
+    }
+    let head = Envelope {
+        from: Vec3::Y * 0.28,
+        to: Vec3::Y * 0.3,
+        radius: 0.11,
+    };
+    assert!(!test(&mut world, ceiling, &head));
+}
+
+#[test]
+fn a_person_or_a_closed_gate_can_interrupt_the_rise_without_moving_the_floor() {
+    use crate::home::on_foot::{gate, people::Post};
+    use crate::home::walkers::{
+        figures::ResidentRules,
+        life::{Walker as Resident, WalkerId, crew_member, crew_state},
+    };
+    let stone = square();
+    let mut scene = street(&stone);
+    let visitor = Resident {
+        height_m: 1.8,
+        reach_m: 0.35,
+        size: 1.,
+        ..crew_member(WalkerId(0), &ResidentRules::as_written())
+    };
+    let here = Vec3::Y * 0.32;
+    let feet = scene.supported(here, Posture::Crouched).unwrap();
+    let state = crew_state(false, 0., 1., 1.);
+    scene.posts = Post::row_of(&visitor, &state, &Transform::IDENTITY);
+    assert!(scene.supported(here, Posture::Crouched).is_none());
+    scene.posts = Post::row_of(&visitor, &state, &Transform::from_xyz(0., 2.1, 0.));
+    assert_eq!(scene.supported(here, Posture::Crouched), Some(feet));
+    scene.closed_gate = Some(-gate::GATEWAY.center());
+    assert!(scene.supported(here, Posture::Crouched).is_none());
+    scene.closed_gate = None;
+    assert_eq!(scene.supported(here, Posture::Crouched), Some(feet));
+}
+
+#[test]
+fn a_player_resting_next_to_a_wall_can_gather_the_feet_only_on_the_near_side() {
+    let mut paving = Square::flat(Vec3::ZERO);
+    let a = Vec3::new(0., 0., -2.);
+    let b = Vec3::new(0., 0., 2.);
+    paving.faces.extend([
+        [a, b, a + 2. * Vec3::Y],
+        [b, b + 2. * Vec3::Y, a + 2. * Vec3::Y],
+    ]);
+    paving.mesh = gt_collision::SolidMesh::new(&paving.faces).unwrap();
+    let stone = Stone::Square(paving);
+    let street = street(&stone);
+    let hips = Vec3::new(-0.15, 0.2, 0.);
+    assert!(street.supported(hips, Posture::Crouched).is_none());
+    let at = street
+        .rise_at(hips, Vec3::X)
+        .expect("free paving behind the back");
+    assert!(at.x < -0.29 && at.x >= -0.6, "{at}");
+    assert_eq!(street.supported(at, Posture::Crouched), Some(at));
+}
+
+#[test]
+fn a_fall_uses_metres_even_when_the_city_is_high_and_three_times_as_large() {
+    let skin = m04();
+    let mut traces = Vec::new();
+    for (rules, base) in [
+        (WalkRules::in_metres(), Vec3::ZERO),
+        (WalkRules::trial(), Vec3::new(-56., 1600., 82.)),
+    ] {
+        let unit = rules.scale.metres(1.);
+        let stone = Stone::Square(Square::flat(base));
+        let loaded = Street {
+            rules,
+            ..street(&stone)
+        };
+        let start = base + Vec3::Y * (0.6 * unit);
+        let mut fall = drop_at(&skin, &loaded, start, Vec3::new(1.4, -5., 0.));
+        let mut w = Walker {
+            feet: start,
+            ..default()
+        };
+        w.balance.read(false, true);
+        let mut trace = Vec::new();
+        for _ in 0..15 {
+            assert_eq!(
+                fall.advance(&skin, &loaded, &mut w, &skin.bind, Vec3::ZERO, 1. / 60.),
+                Outcome::Down
+            );
+            let hips = fall.body.rig.hips(fall.app.world()).unwrap().translation;
+            trace.push(hips);
+        }
+        traces.push(trace);
+    }
+    for (i, (a, b)) in traces[0].iter().zip(&traces[1]).enumerate() {
+        assert!(a.distance(*b) < 0.02, "frame {i}, {a} versus {b}");
+    }
+}
+
+#[test]
+fn holding_a_release_keeps_the_body_physical_then_lets_the_feet_take_over() {
+    let skin = m04();
+    let stone = square();
+    let street = street(&stone);
+    let mut fall = drop_at(&skin, &street, Vec3::ZERO, Vec3::ZERO);
+    let mut w = Walker::default();
+    w.balance.read(false, true);
+    let mut lowest_hip = 1_f32;
+    for _ in 0..180 {
+        assert_eq!(
+            fall.advance(&skin, &street, &mut w, &skin.bind, Vec3::ZERO, 1. / 60.),
+            Outcome::Down
+        );
+        lowest_hip = lowest_hip.min(fall.body.rig.hips(fall.app.world()).unwrap().translation.y);
+    }
+    assert!(lowest_hip < 0.44, "hips never dropped, lowest {lowest_hip}");
+    assert_eq!(fall.body.bodies().count(), 15);
+    w.balance.read(false, false);
+    for _ in 0..180 {
+        if fall.advance(&skin, &street, &mut w, &skin.bind, Vec3::ZERO, 1. / 60.) == Outcome::Up {
+            assert_eq!(w.posture, Posture::Crouched);
+            return;
+        }
+    }
+    panic!(
+        "still down after releasing the key, {:?}",
+        fall.body.rig.metrics()
+    );
+}
+
+#[test]
+fn drifting_hips_and_a_missing_contact_reset_the_rest_window() {
     let mut recovery = super::recovery::Recovery::default();
     for _ in 0..120 {
         assert!(!recovery.supported(Vec3::ZERO, false, 1. / 120.));

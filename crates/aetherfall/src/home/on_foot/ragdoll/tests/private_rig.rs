@@ -17,12 +17,7 @@ struct Model {
 }
 
 impl Model {
-    fn open() -> Self {
-        let path = std::path::PathBuf::from(
-            std::env::var_os("AETHERFALL_RAGDOLL_DIR")
-                .expect("AETHERFALL_RAGDOLL_DIR points to the supplied private figure"),
-        )
-        .join("Tidewarden-Bevy.glb");
+    fn open(path: std::path::PathBuf) -> Self {
         let mut file = File::open(path).unwrap();
         let mut head = [0; 20];
         file.read_exact(&mut head).unwrap();
@@ -38,7 +33,7 @@ impl Model {
         }
     }
 
-    fn rig(&self) -> (Skin, Vec<usize>) {
+    fn rig(&self, roadside: bool) -> (Skin, Vec<usize>) {
         let mut world = World::new();
         let nodes = self.json["nodes"].as_array().unwrap();
         let model = world.spawn(Transform::IDENTITY).id();
@@ -68,7 +63,12 @@ impl Model {
         let source = entities.clone();
         let skin = world
             .run_system_once(move |q: Query<(&Name, &Transform, &ChildOf)>| {
-                Skin::bind(source.iter().copied(), &q, 1.84, true)
+                Skin::bind(
+                    source.iter().copied(),
+                    &q,
+                    if roadside { 1.84 } else { 1. },
+                    roadside,
+                )
             })
             .unwrap()
             .unwrap();
@@ -141,8 +141,12 @@ fn value<T: serde::de::DeserializeOwned>(node: &Value, key: &str, initial: T) ->
 #[test]
 #[ignore = "reads the private Tidewarden GLB from AETHERFALL_RAGDOLL_DIR"]
 fn installed_tidewarden_braces_and_gets_back_up() {
-    let mut model = Model::open();
-    let (skin, indices) = model.rig();
+    let path = std::path::PathBuf::from(
+        std::env::var_os("AETHERFALL_RAGDOLL_DIR")
+            .expect("AETHERFALL_RAGDOLL_DIR points to the supplied private figure"),
+    );
+    let mut model = Model::open(path.join("Tidewarden-Bevy.glb"));
+    let (skin, indices) = model.rig(true);
     let goal = model.sample("CrouchIdle", 0., &skin.bind, &indices);
     let stone = square();
     let street = street(&stone);
@@ -152,6 +156,7 @@ fn installed_tidewarden_braces_and_gets_back_up() {
         ("JumpFall", 0.7, Vec3::NEG_Y * 7.),
     ] {
         let pose = model.sample(clip, phase, &skin.bind, &indices);
+
         let from = if clip == "JumpFall" {
             Vec3::Y * 0.6
         } else {
@@ -192,6 +197,113 @@ fn installed_tidewarden_braces_and_gets_back_up() {
                 break;
             }
         }
+        println!("Tidewarden {clip} {:?}", fall.trace);
         assert!(up, "{clip} at {:?}, {:?}", w.feet, fall.body.rig.metrics());
+        assert!(
+            fall.trace.last_sole_depth_m <= 0.01,
+            "{clip}: {:?}",
+            fall.trace
+        );
+    }
+}
+
+#[test]
+#[ignore = "opens the installed walk/cells and walk/figures/m04-moves.glb"]
+fn installed_m04_lands_on_the_actual_compass_paving() {
+    println!("M04 installed");
+    use crate::home::on_foot::{
+        city,
+        ground::{CityPins, Ground},
+    };
+    use bevy::tasks::{AsyncComputeTaskPool, TaskPool, block_on};
+    let folder = std::env::var_os("AETHERFALL_WALK_CELLS")
+        .map(std::path::PathBuf::from)
+        .or_else(|| city::walk_folder().map(|d| d.join("cells")))
+        .expect("installed walk/cells or AETHERFALL_WALK_CELLS");
+    let mut model = Model::open(folder.parent().unwrap().join("figures/m04-moves.glb"));
+    let (skin, indices) = model.rig(false);
+    let pose = model.sample("RunAir", 0.48, &skin.bind, &indices);
+    let goal = model.sample("CrouchIdle", 0., &skin.bind, &indices);
+    AsyncComputeTaskPool::get_or_init(TaskPool::default);
+    let root = 1600.;
+    let mut ground = block_on(Ground::open(folder, CityPins::installed(), root)).unwrap();
+    // At the foot of the west stair. Use the city's actual, elevated coordinates
+    // and its own scale, rather than a flat stand-in at the origin.
+    let at = Vec3::new(-6.5, root + 36., 46.);
+    let started = std::time::Instant::now();
+    let places = [
+        at,
+        at + Vec3::Z * 5.,
+        at - Vec3::Z * 5.,
+        at + Vec3::X * 10.,
+        at - Vec3::X * 10.,
+    ];
+    while !ground.is_held_at(&places) {
+        assert!(
+            started.elapsed().as_secs() < 30,
+            "waiting for installed plaza"
+        );
+        ground.hold_around(at, Vec2::Y);
+        std::thread::yield_now();
+    }
+    let stone = Stone::City(ground);
+    let street = Street {
+        stone: &stone,
+        rules: WalkRules::trial(),
+        posts: vec![],
+        closed_gate: None,
+    };
+    let (floor, _) = stone.floor(at, 0.12, 0.12).expect("compass square floor");
+    let start = at.with_y(floor) + Vec3::Y * street.rules.scale.metres(0.7);
+    for hz in [20, 60, 144] {
+        let launch = Launch {
+            velocity: Vec3::new(0., -7.5, 1.4),
+            safe: at,
+            shove: Vec3::ZERO,
+        };
+        let mut fall = Fall::new(
+            &skin,
+            &street,
+            launch,
+            Transform::from_translation(start),
+            &pose,
+            None,
+            0.,
+        )
+        .unwrap();
+        let mut w = Walker {
+            feet: start,
+            ..default()
+        };
+        let mut success = false;
+        for i in 1..=3 * hz {
+            let outcome = fall.advance(&skin, &street, &mut w, &goal, Vec3::X, 1. / hz as f32);
+            assert_ne!(outcome, Outcome::Unsafe, "{hz}, {i}, {:?}", w.feet);
+            if outcome == Outcome::Up {
+                assert!(street.supported(w.feet, Posture::Crouched).is_some());
+                assert!(w.feet.y < start.y - 1.);
+                assert!(w.feet.distance(start) < 15.);
+                println!(
+                    "installed m04, {hz} Hz, {:.3} s, feet {:?}, {:?}",
+                    i as f32 / hz as f32,
+                    w.feet,
+                    fall.body.rig.metrics()
+                );
+                success = true;
+                break;
+            }
+        }
+        println!("m04 plaza {hz} Hz {:?}", fall.trace);
+        assert!(
+            fall.trace.last_sole_depth_m <= 0.01,
+            "{hz}: {:?}",
+            fall.trace
+        );
+        assert!(
+            success,
+            "{hz} Hz, {:?}, {:?}",
+            w.feet,
+            fall.body.rig.metrics()
+        );
     }
 }

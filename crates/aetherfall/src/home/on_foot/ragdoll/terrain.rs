@@ -3,7 +3,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use avian3d::{
-    parry::{math::Pose, query, shape::Capsule},
+    parry::{
+        math::Pose,
+        query,
+        shape::{Capsule, Shape},
+    },
     prelude::*,
 };
 use bevy::prelude::*;
@@ -12,8 +16,10 @@ use gt_ragdoll::Envelope;
 use super::super::{gate, people::Post, walker::Posture};
 use super::{Footing, Stone, WalkRules};
 
-const PATCH_M: f32 = 5.;
-const REFRESH_M: f32 = 2.5;
+// Keep two real metres beyond the next refresh, enough for a stretched body.
+// Avoid building the lower streets and whole flights of stairs on the first frame.
+const PATCH_M: f32 = 3.5;
+const REFRESH_M: f32 = 1.5;
 
 #[derive(Clone, Copy)]
 pub(super) struct Space {
@@ -66,6 +72,52 @@ impl Street<'_> {
         Some(at)
     }
 
+    /// Hips can settle closer to a wall than the radius of a crouched walker. Gather
+    /// the boots within one short step. Moving the actor here leaves every world-space
+    /// bone where it was until the checked rise starts.
+    pub fn rise_at(&self, hips: Vec3, intent: Vec3) -> Option<Vec3> {
+        if let Some(at) = self.supported(hips, Posture::Crouched) {
+            return Some(at);
+        }
+        let unit = self.rules.scale.metres(1.);
+        let (floor, _) = self.stone.floor(hips, 0.12 * unit, 1.35 * unit)?;
+        let limits = self.rules.limits();
+        let heading = intent.xz().try_normalize().unwrap_or(Vec2::X);
+        for step in [0.14, 0.28, 0.42] {
+            for i in 0..12 {
+                let direction =
+                    Vec2::from_angle(std::f32::consts::TAU * i as f32 / 12.).rotate(heading);
+                let to = hips + (direction * step * unit).extend(0.).xzy();
+                let Some(at) = self.supported(to, Posture::Crouched) else {
+                    continue;
+                };
+                let on_same_step = (floor - limits.down_m..=floor + limits.up_m).contains(&at.y);
+                let clear = self.stone.ball_way(hips, to, 0.04 * unit) >= 1.
+                    && self.closed_gate.is_none_or(|root| {
+                        gate::way_before_the_leaves(hips - root, to - root, 0.04 * unit) >= 1.
+                    });
+                if on_same_step
+                    && clear
+                    && (1..=4).all(|k| {
+                        let point = hips.lerp(to, k as f32 / 4.);
+                        self.stone.knows(point)
+                            && self.clear_of_people(point, 0.04 * unit, 0.15 * unit)
+                            && self
+                                .stone
+                                .floor(point, 0.12 * unit, 1.35 * unit)
+                                .is_some_and(|(y, _)| {
+                                    (floor - limits.down_m..=floor + limits.up_m).contains(&y)
+                                        && !self.stone.is_in_deep_water(point.with_y(y), limits)
+                                })
+                    })
+                {
+                    return Some(at);
+                }
+            }
+        }
+        None
+    }
+
     fn in_gate(&self, at: Vec3, radius: f32) -> bool {
         self.closed_gate.is_some_and(|root| {
             let (centre, size) = gate::closed_solid();
@@ -88,7 +140,7 @@ pub(super) struct Terrain {
 
 fn patch(stone: &Stone, space: Space, at: Vec3) -> Option<Collider> {
     let radius = PATCH_M * space.unit;
-    let low = at - Vec3::new(radius, 2. * radius, radius);
+    let low = at - Vec3::new(radius, 4. * space.unit, radius);
     let high = at + Vec3::splat(radius);
     let mut ids = BTreeMap::new();
     let mut seen = BTreeSet::new();
@@ -133,7 +185,12 @@ impl Terrain {
         };
         let patch = patch(street.stone, space, origin)?;
         let rock = world
-            .spawn((RigidBody::Static, patch.clone(), Transform::IDENTITY))
+            .spawn((
+                RigidBody::Static,
+                patch.clone(),
+                CollisionMargin(0.006),
+                Transform::IDENTITY,
+            ))
             .id();
         let mut terrain = Self {
             space,
@@ -208,7 +265,7 @@ impl Terrain {
 
     /// The bar is in the solver's metre frame. The floor may carry it. A side or a ceiling
     /// that invades it must interrupt the rise. The upper and lower storeys stay separate.
-    pub fn room_for(&self, street: &Street, bar: &Envelope) -> bool {
+    pub fn room_for(&self, street: &Street, bar: &Envelope, stand: Vec3) -> bool {
         let space = self.space;
         let a = space.city(bar.from);
         let b = space.city(bar.to);
@@ -220,14 +277,31 @@ impl Terrain {
                 return false;
             }
         }
-        let section = Capsule::new(bar.from, bar.to, bar.radius);
+        // The envelope is deliberately wider than the fitted boot. Query only the
+        // obstacle faces. Contact *depth* against a whole two-sided triangle mesh
+        // can report the far side of the floor when a bar straddles the paving.
+        let Some(mesh) = self.patch.shape().as_trimesh() else {
+            return false;
+        };
+        let section = Capsule::new(bar.from, bar.to, (bar.radius - 0.007).max(0.001));
         let frame = Pose::identity();
-        match query::contact(&frame, self.patch.shape().as_ref(), &frame, &section, 0.) {
-            Ok(None) => true,
-            Ok(Some(contact)) => {
-                contact.dist >= -0.012 || contact.normal1.y > 0.60 && contact.dist >= -0.09
+        let bounds = section.compute_local_aabb();
+        let floor = space.metres(stand).y;
+        let mid = bar.from.midpoint(bar.to);
+        mesh.bvh().intersect_aabb(&bounds).all(|i| {
+            let face = mesh.triangle(i);
+            if let Some(n) = face.normal()
+                && n.y.abs() >= street.rules.limits().steepest_rad.cos()
+            {
+                let y = mid.y - (mid - face.a).dot(n) / n.y;
+                // Only the walkable contact patch beside the selected feet is
+                // ground. A shelf, a different storey and the risers still block.
+                if (y - floor).abs() <= 0.035 {
+                    return true;
+                }
             }
-            Err(_) => false,
-        }
+            query::intersection_test(&frame, &face, &frame, &section)
+                .is_ok_and(|hit| !hit.intersecting)
+        })
     }
 }

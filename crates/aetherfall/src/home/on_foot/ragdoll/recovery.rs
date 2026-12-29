@@ -48,6 +48,7 @@ impl Recovery {
         terrain: &Terrain,
         street: &Street,
         goal: &[Transform],
+        intent: Vec3,
     ) -> bool {
         let Some(hips) = body.rig.hips(world) else {
             return false;
@@ -57,7 +58,7 @@ impl Recovery {
         };
         let space = terrain.space;
         let at = space.city(hips.translation);
-        let Some(feet) = street.supported(at, Posture::Crouched) else {
+        let Some(feet) = street.rise_at(at, intent) else {
             return false;
         };
         let (_, yaw) = getup_facing(basis);
@@ -93,6 +94,25 @@ impl GettingUp {
         street: &Street,
         dt: f32,
     ) -> RiseStep {
+        // The fastest part is gathering the feet. Keep the 3 cm bound per
+        // checked pose even there, without losing a whole tick per correction.
+        for _ in 0..2 {
+            let result = self.half_step(body, world, terrain, street, dt * 0.5);
+            if result != RiseStep::Approaching {
+                return result;
+            }
+        }
+        RiseStep::Approaching
+    }
+
+    fn half_step(
+        &mut self,
+        body: &Body,
+        world: &mut World,
+        terrain: &Terrain,
+        street: &Street,
+        dt: f32,
+    ) -> RiseStep {
         let space = terrain.space;
         if !street
             .supported(self.feet, Posture::Crouched)
@@ -111,7 +131,7 @@ impl GettingUp {
                 })
         };
         match self.path.sample(&body.rig, world, next, height, |_, bar| {
-            terrain.room_for(street, bar)
+            terrain.room_for(street, bar, self.feet)
         }) {
             Ok(RiseStep::Reached) => {
                 self.fraction = next;

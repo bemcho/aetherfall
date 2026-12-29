@@ -43,6 +43,17 @@ pub(super) struct Fall {
     left: f32,
     age: f32,
     last_impact: f32,
+    #[cfg(test)]
+    pub trace: Trace,
+}
+
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(super) struct Trace {
+    pub first_rise_s: Option<f32>,
+    pub stop_count: u32,
+    pub max_sole_depth_m: f32,
+    pub last_sole_depth_m: f32,
 }
 
 #[derive(SystemParam)]
@@ -170,7 +181,9 @@ pub(super) fn pose(
     let intent = heading(walk.steering, walk.eye.way_yaw()).extend(0.).xzy();
     let w = &mut walk.walker;
     w.balance.impact = None;
+    let before = w.feet.y;
     let result = fall.advance(skin, &street, w, &clip, intent, dt);
+    w.flown_up_m = street.rules.scale.real(w.feet.y - before);
     let mut transforms = entities.p0();
     if result == Outcome::Unsafe {
         // A missing piece of ground, a non-finite solve or deep water uses the same
@@ -257,6 +270,8 @@ impl Fall {
             left: 0.,
             age: 0.,
             last_impact: f32::NEG_INFINITY,
+            #[cfg(test)]
+            trace: Trace::default(),
         })
     }
 
@@ -300,6 +315,10 @@ impl Fall {
                     }
                     RiseStep::Approaching => continue,
                     RiseStep::Blocked => {
+                        #[cfg(test)]
+                        {
+                            self.trace.stop_count += 1;
+                        }
                         // Re-enter at the last clear pose. Never replay the original impact.
                         let world = self.app.world_mut();
                         self.body.rig.activate(
@@ -351,6 +370,15 @@ impl Fall {
             return None;
         }
         let floor = street.stone.floor(at, 0.04 * space.unit, 1.35 * space.unit);
+        #[cfg(test)]
+        if let Some((height, _)) = floor {
+            // Exact lower support of each physical boot in the flat test cases.
+            // Measure separately from the larger get-up clearance envelope.
+            let level = (height - space.origin.y) / space.unit;
+            let deepest = self.drive.boot_depth(world, level);
+            self.trace.max_sole_depth_m = self.trace.max_sole_depth_m.max(deepest);
+            self.trace.last_sole_depth_m = deepest;
+        }
         let feet = at.with_y(floor.map_or(at.y - 0.65 * space.unit, |(h, _)| h));
         if street.stone.is_in_deep_water(feet, street.rules.limits()) {
             return None;
@@ -369,8 +397,16 @@ impl Fall {
         }
         let quiet = !w.balance.held && self.body.support(world) && self.drive.core_quiet(world);
         if self.recovery.supported(hips, quiet, STEP) {
-            self.recovery
-                .begin(&mut self.body, world, &self.terrain, street, goal);
+            let began =
+                self.recovery
+                    .begin(&mut self.body, world, &self.terrain, street, goal, intent);
+            if began {
+                #[cfg(test)]
+                {
+                    self.trace.first_rise_s.get_or_insert(self.age);
+                }
+                debug!("Walk fall: beginning rise after {:.3} s", self.age);
+            }
         }
         Some(())
     }

@@ -24,6 +24,7 @@ struct Segment {
 
 pub(super) struct Drive {
     links: Vec<Segment>,
+    torques: Vec<Vec3>,
     duration: f32,
     incoming: Vec2,
 }
@@ -53,6 +54,15 @@ impl Drive {
             .map(|(e, part)| {
                 let role = role(part.bone);
                 let mass = weight * role.mass_share(skin.roadside) / sum;
+                if role == Role::Boot && !skin.roadside {
+                    // The m04 boot runs along local Z. A rounded sole keeps a
+                    // heel strike on the upper side of thin paving. Retain the
+                    // enclosing box for get-up clearance, including the corners.
+                    let toe = Vec3::Z * 0.0755;
+                    world
+                        .entity_mut(e)
+                        .insert(Collider::capsule_endpoints(-toe, toe, 0.052));
+                }
                 let shape = world.get::<Collider>(e).expect("physical part");
                 let density = mass / shape.mass(1.);
                 let props = shape.mass_properties(density);
@@ -64,6 +74,7 @@ impl Drive {
                     ColliderDensity(density),
                     inertia,
                     ConstantTorque::default(),
+                    SweptCcd::new().with_threshold(0.18),
                 ));
                 let hinge = match part.limit {
                     JointLimit::Ball { .. } => None,
@@ -115,6 +126,7 @@ impl Drive {
         }
         let incoming = root.inverse() * (launch.velocity + launch.shove / weight);
         let mut drive = Self {
+            torques: vec![Vec3::ZERO; links.len()],
             links,
             duration: 0.,
             incoming: incoming.xz().normalize_or_zero(),
@@ -155,7 +167,8 @@ impl Drive {
         } else {
             protect.max(0.35)
         };
-        let mut torques = vec![Vec3::ZERO; self.links.len()];
+        let torques = &mut self.torques;
+        torques.fill(Vec3::ZERO);
         for (i, link) in self.links.iter().enumerate().skip(1) {
             let parent = link.parent.expect("not the pelvis");
             let above = self.links[parent].entity;
@@ -187,22 +200,30 @@ impl Drive {
             torques[i] += torque;
             torques[parent] -= torque;
         }
-        for (link, torque) in self.links.iter().zip(torques) {
-            world.get_mut::<ConstantTorque>(link.entity).unwrap().0 = torque;
+        for (link, &torque) in self.links.iter().zip(torques.iter()) {
+            world
+                .get_mut::<ConstantTorque>(link.entity)
+                .unwrap()
+                .set_if_neq(ConstantTorque(torque));
         }
     }
 
     pub fn core_quiet(&self, world: &World) -> bool {
         self.links
             .iter()
+            // A neck can still turn on an otherwise stable chest. Keep a hard
+            // linear safety bound on the head, but measure spin on the trunk.
             .filter(|l| matches!(l.kind, PartKind::Torso | PartKind::Head))
             .all(|l| {
-                world
+                let speed_sq = world
                     .get::<LinearVelocity>(l.entity)
                     .unwrap()
                     .0
-                    .length_squared()
-                    < 0.45_f32.powi(2)
+                    .length_squared();
+                if l.kind == PartKind::Head {
+                    return speed_sq < 1.;
+                }
+                speed_sq < 0.45_f32.powi(2)
                     && world
                         .get::<AngularVelocity>(l.entity)
                         .unwrap()
@@ -210,6 +231,21 @@ impl Drive {
                         .length_squared()
                         < 2.4_f32.powi(2)
             })
+    }
+
+    #[cfg(test)]
+    pub fn boot_depth(&self, world: &World, level: f32) -> f32 {
+        self.links
+            .iter()
+            .filter(|l| l.role == Role::Boot)
+            .map(|l| {
+                let pos = world.get::<Position>(l.entity).unwrap().0;
+                let rot = world.get::<Rotation>(l.entity).unwrap().0;
+                let shape = world.get::<Collider>(l.entity).unwrap().shape();
+                let pose = avian3d::parry::math::Pose::from_parts(pos, rot);
+                level - shape.compute_aabb(&pose).mins.y
+            })
+            .fold(0., f32::max)
     }
 
     #[cfg(test)]
