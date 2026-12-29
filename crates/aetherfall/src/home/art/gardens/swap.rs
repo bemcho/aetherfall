@@ -542,25 +542,12 @@ pub(super) struct CloseLoad {
 }
 
 impl CloseLoad {
-    /// Rechecking all the shared textures after the base files can take longer than the
-    /// models themselves. Start that independent read in parallel on a switch to Ultra.
-    /// The caller discards it if the manifest changes. A thread that cannot start here
-    /// gets the regular attempt when the new release is ready.
-    pub(super) fn for_switch(
-        folder: &GardenFolder,
-        release: &GardenRelease,
-        choice: GardenChoice,
-    ) -> Self {
-        let mut load = Self::default();
-        let pins = release.close_map_pins();
-        if choice == GardenChoice::Ultra
-            && !pins.is_empty()
-            && let Ok(path) = &folder.0
-            && let Ok(check) = start_maps_check(path, pins)
-        {
-            load.maps = MapsRead::Reading(check);
+    /// Begin the map check alongside the required payload on a new Ultra layout.
+    /// If the thread cannot start, the regular request will try again and report any failure.
+    pub(super) fn start_maps(&mut self, folder: &Path, pins: &BTreeMap<String, String>) {
+        if let Ok(check) = start_maps_check(folder, pins) {
+            self.maps = MapsRead::Reading(check);
         }
-        load
     }
 
     /// Gives the close meshes the whole limit again, and has maps that passed read again before

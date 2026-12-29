@@ -622,10 +622,20 @@ pub(super) fn species_file(tier: Tier, species: &str) -> String {
     format!("species/{}/{species}.glb", tier.name())
 }
 
-/// Reads and checks the release in `folder`, all but the close meshes' files; the first problem
-/// found refuses it, but for a close mesh without a line and a fault in a middle form's files,
-/// which the release records.
+/// A full fixture release without starting the optional map check.
+#[cfg(test)]
 pub(super) fn read_release(folder: &Path) -> Result<GardenRelease, GardenError> {
+    read_for_planting(folder, StartupGraphics::Full, |_| {})
+}
+
+/// Check the release and select its planting. Once the layout and declared pins are known,
+/// the caller can start reading optional maps while this worker checks the required files.
+/// No mesh is loaded until the release passes.
+pub(super) fn read_for_planting(
+    folder: &Path,
+    profile: StartupGraphics,
+    start_maps: impl FnOnce(&BTreeMap<String, String>),
+) -> Result<GardenRelease, GardenError> {
     if !folder.is_dir() {
         return Err(GardenError::MissingFolder(folder.to_owned()));
     }
@@ -634,6 +644,15 @@ pub(super) fn read_release(folder: &Path) -> Result<GardenRelease, GardenError> 
     let layout: LayoutFile = read_pinned_json(folder, LAYOUT, &sums)?;
     let subtractions: Subtractions = read_pinned_json(folder, SUBTRACTIONS, &sums)?;
     let flowering: FloweringFile = read_pinned_json(folder, FLOWERING, &sums)?;
+    check_layout(&layout, &sums)?;
+    let (close_pins, lost_close) = pin_close_meshes(&layout.species, &sums);
+    let stray_close = stray_close_files(&layout.species, &sums);
+    let close_map_pins = pin_maps(&sums, Tier::Close);
+    check_subtractions(&subtractions, &sums)?;
+    check_flowering(&flowering.keep)?;
+    if !close_map_pins.is_empty() && close_pins.keys().any(|name| preset::close(profile, name)) {
+        start_maps(&close_map_pins);
+    }
     check_pins(
         folder,
         sums.iter().filter(|(file, _)| {
@@ -641,12 +660,6 @@ pub(super) fn read_release(folder: &Path) -> Result<GardenRelease, GardenError> 
                 && !is_checked_on_its_own(file)
         }),
     )?;
-    check_layout(&layout, &sums)?;
-    let (close_pins, lost_close) = pin_close_meshes(&layout.species, &sums);
-    let stray_close = stray_close_files(&layout.species, &sums);
-    let close_map_pins = pin_maps(&sums, Tier::Close);
-    check_subtractions(&subtractions, &sums)?;
-    check_flowering(&flowering.keep)?;
     let traced_to_sun = sun_of_usable_lengths(layout.shadows.as_ref(), &layout.plants);
     let (middle, faulty_middle) = check_middle_files(folder, layout.middle, &sums);
     Ok(GardenRelease {
@@ -666,7 +679,8 @@ pub(super) fn read_release(folder: &Path) -> Result<GardenRelease, GardenError> 
         retried_close: BTreeSet::new(),
         middle,
         faulty_middle,
-    })
+    }
+    .for_profile(profile))
 }
 
 /// The sun for which the plants' `shadow_m` hold, if they were traced in the installed city.
@@ -2343,6 +2357,26 @@ mod tests {
         assert_eq!(release.close_map_pins().keys().collect::<Vec<_>>(), [&map]);
         let why = check_close_maps(&folder, release.close_map_pins()).expect_err("a bad map");
         assert_names_the_fault(&why, Refusal::Pin, "differs from");
+    }
+
+    #[test]
+    fn only_selected_close_models_start_their_maps_before_the_base_payload() {
+        let (_scratch, folder) = close_release_in("gardens-early-close-maps");
+        let map = format!("{}leaf.ktx2", close_maps_folder());
+        write(&folder, &map, b"a leaf");
+        seal(&folder);
+        read_for_planting(&folder, StartupGraphics::Minimum, |_| {
+            panic!("Minimum uses no close maps")
+        })
+        .expect("the detail planting");
+
+        let base = species_file(Tier::Detail, "cypress");
+        let result = read_for_planting(&folder, StartupGraphics::Compact, |pins| {
+            assert!(pins.contains_key(&map));
+            // The required model must still be checked after the map work starts.
+            write(&folder, &base, b"changed during the check");
+        });
+        assert_eq!(result.unwrap_err(), GardenError::PinMismatch { file: base });
     }
 
     #[test]
