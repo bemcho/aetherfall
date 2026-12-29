@@ -1,5 +1,18 @@
 # Open issues
 
+## A signal before the first exit-trap command can interrupt installer cleanup
+
+The 29/12/2026 review of `2b740439` found a smaller, earlier window in
+`install.sh`. A signal injected before the first command in `finish` can still
+skip lock, file and terminal cleanup. The case after status capture is fixed.
+The reviewer reproduced the earlier window using copied shell functions in
+Dash, Bash in POSIX mode and BusyBox sh. Frequency on real terminals is unknown.
+
+Exercise normal, failed and interrupted exits before the first command. Check
+whether masking repeated signals in `interrupted` and on deferred exits avoids
+re-entry. Preserve the first code, keep other installers' locks untouched and
+keep the single warning when an owned lock really cannot be removed.
+
 ## A wall-gap survey misses the owner's marked openings
 
 On 29/12/2026 while checking the r18 garden survey, the private detector in
