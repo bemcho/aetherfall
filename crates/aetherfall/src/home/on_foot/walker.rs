@@ -475,7 +475,7 @@ impl Walker {
         seconds: f32,
     ) {
         #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
-        let backwards = self.leaving_wall();
+        let backwards = self.leaving_wall() || self.balance.braking_backwards(self.facing);
         let covered = self.go(solid, way, rules, seconds);
         #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
         if backwards {

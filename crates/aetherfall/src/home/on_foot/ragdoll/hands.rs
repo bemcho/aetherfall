@@ -39,11 +39,15 @@ fn follow_elbow(
     let (Some(rest), Some(current)) = (planes(bind), planes(pose)) else {
         return;
     };
+    // The wrist weight already eases to zero. Keep the elbow aligned
+    // longer as the hand comes down, especially on a short drop where
+    // the landing clip is changing the shoulder at the same time.
+    let alignment = smooth(weight.sqrt());
     let turn = |child: usize, link: usize| {
         let axis = pose[child].translation.normalize();
         let (a, b) = (rest[link], current[link]);
         let angle = axis.dot(a.cross(b)).atan2(a.dot(b));
-        Quat::from_axis_angle(axis, smooth(weight) * angle)
+        Quat::from_axis_angle(axis, alignment * angle)
     };
     let (arm_roll, forearm_roll) = (turn(elbow, 0), turn(hand, 1));
     // Undo each roll in the child. Both joint positions and the glove's

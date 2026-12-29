@@ -1,6 +1,6 @@
 //! A runner plants a leading heel, carries the chest over it and brings
 //! the trailing foot forward. The same limited stride still meets the scene.
-use super::{Balance, ContactPhase, RULES, Skin, WalkRules, smooth};
+use super::{Balance, ContactPhase, RULES, Skin, WalkRules, direction_of, smooth};
 use bevy::prelude::*;
 
 #[derive(Clone, Copy, Debug)]
@@ -13,6 +13,13 @@ pub(super) struct Stop {
 }
 
 impl Balance {
+    /// A kick away from a wall ends in a backward step. Residual speed
+    /// alone should not turn the player around. Steering clears the stop.
+    pub(in super::super) fn braking_backwards(&self, yaw: f32) -> bool {
+        self.brake
+            .is_some_and(|stop| stop.along.dot(direction_of(yaw)) < 0.)
+    }
+
     pub(in super::super) fn braking_stride(
         &mut self,
         velocity: Vec2,
@@ -77,6 +84,7 @@ impl Skin {
         let mut lead_z = 0.;
         let mut back_z = 0.;
         let mut passing = 0.;
+        let backwards = balance.braking_backwards(yaw);
         if let Some(stop) = balance.brake {
             let time = stop.age;
             let weight = smooth(time / (stop.duration * 0.68))
@@ -88,8 +96,9 @@ impl Skin {
             load.lean += stop.along * (weight * 0.25);
             let close = smooth((time - stop.duration - 0.02) / 0.27);
             plant = smooth(time / (stop.duration * 0.58)) * (1. - close) * stop.strength;
-            lead_z = RULES.brace_step_m + stop.remaining.min(0.27);
-            back_z = -RULES.brace_step_m;
+            let sign = if backwards { -1. } else { 1. };
+            lead_z = sign * (RULES.brace_step_m + stop.remaining.min(0.27));
+            back_z = -sign * RULES.brace_step_m;
             passing = 0.075 * (std::f32::consts::PI * close).sin() * stop.strength;
             settle = settle.max(plant);
         } else {
@@ -99,9 +108,14 @@ impl Skin {
         if settle <= 0. && phase.jump <= 0. {
             return;
         }
+        let lead = if backwards {
+            1 - balance.lead_foot
+        } else {
+            balance.lead_foot
+        };
         for (i, (leg, ankle)) in legs.into_iter().zip(ankles).enumerate() {
             let rest = self.joint(&self.bind, leg[2]);
-            let ahead = i == balance.lead_foot;
+            let ahead = i == lead;
             let side = if i == 0 { 1. } else { -1. };
             let mut goal = ankle.translation;
             goal.x = goal.x.lerp(side * RULES.idle_foot_spacing_m * 0.5, settle);

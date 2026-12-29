@@ -124,6 +124,22 @@ fn s_releases_a_hanging_body_but_a_fresh_space_pushes_off_the_wall() {
         assert!(w.feet.y.abs() < 0.01);
         if kick {
             assert!(w.feet.z - at.z > 0.85);
+            let landed = w.feet;
+            for _ in 0..30 {
+                next(&mut w, &on, Steering::default(), 1. / 60.);
+                assert_eq!(w.facing, facing, "turning with residual kick speed");
+            }
+            assert!(w.feet.z > landed.z + 0.2 && w.velocity_m_s == Vec2::ZERO);
+            next(
+                &mut w,
+                &on,
+                Steering {
+                    right: 1.,
+                    ..default()
+                },
+                1. / 60.,
+            );
+            assert_ne!(w.facing, facing, "fresh steering should turn the body");
         } else {
             assert!((w.feet.z - at.z).abs() < 0.08);
         }
