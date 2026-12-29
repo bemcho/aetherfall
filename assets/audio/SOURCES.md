@@ -103,6 +103,9 @@ python3 tools/cut_footsteps.py "$LISTENING_TEST" "$OUTPUT" --report "$REPORT" --
 
 ### Conversations in the square
 
-The [three crowd sounds](crowd/README.md) are short cuts of original ambience created
-with Sound for this game on 29/12/2026. They play near groups of residents. The
+The [three crowd sounds](crowd/README.md) are short cuts of original AI-generated
+ambience made with OpenAI Sound for this game on 29/12/2026. See OpenAI's
+[Europe Terms of Use](https://openai.com/policies/eu-terms-of-use/) and
+[Service Terms](https://openai.com/policies/service-terms/).
+They play near groups of residents. The
 Ambience volume adjusts these voices independently of Footsteps and Nature.

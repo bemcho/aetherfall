@@ -30,6 +30,7 @@ use residents::{Locals, Neighbours};
 pub(crate) const FOOTSTEPS: &str = "footsteps";
 const MAX_STEPS: usize = 4;
 const MAX_NEIGHBOURS: usize = 2;
+const CHAT_LEVEL: f32 = 0.47;
 const REACH_M: f32 = 16.;
 
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -199,9 +200,9 @@ fn mix(
     let group = if scene.still.is_none() && listener.zoom_m < 47. {
         mix.locals.hear(
             &scene.neighbours,
-            focus,
+            listener,
             root,
-            listener.unit,
+            now,
             mix.rules.foot_plants.walk,
             &mut mix.nearby,
         )
@@ -216,6 +217,7 @@ fn mix(
             // Don't move a conversation across the map when the focus changes.
             let nearby = group.filter(|at| at.distance(position.translation) < listener.unit * 4.);
             if let Some(at) = nearby {
+                voice.level = (voice.level + scene.time.delta_secs()).min(CHAT_LEVEL);
                 position.translation = position
                     .translation
                     .lerp(at, (scene.time.delta_secs() * 5.).min(1.));
@@ -259,7 +261,7 @@ fn mix(
     {
         let murmur = Contact {
             at,
-            gain: 0.47,
+            gain: CHAT_LEVEL,
             ground: Ground::Paving,
         };
         listener.play(&mut commands, &mut bank, Source::Conversation, murmur, now);

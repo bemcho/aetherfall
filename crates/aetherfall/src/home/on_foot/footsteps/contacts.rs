@@ -54,10 +54,11 @@ impl Tread {
             .last_y
             .replace(local.y)
             .is_some_and(|last| (local.y - last).abs() > 0.03 * unit);
-        if step {
+        let surface = surface_at(local);
+        if step && surface == Ground::Paving {
             Ground::Stairs
         } else {
-            surface_at(local)
+            surface
         }
     }
 }
@@ -81,6 +82,7 @@ struct Frame {
     feet: Vec3,
     posture: Posture,
     phase: f32,
+    beat: f32,
     bound: bool,
     distance: f32,
 }
@@ -89,6 +91,23 @@ struct Frame {
 pub(super) struct Personal {
     last: Option<Frame>,
     tread: Tread,
+    // At a change of gait the heel can lift briefly after taking weight.
+    // Wait until it passes the previous furthest point before counting again.
+    retraced: f32,
+    backwards: bool,
+}
+
+/// Put the left and right touchdown at 0 and 0.5 in every gait. An
+/// unwrapped cycle then runs from just before 0 to just before 1.
+fn beat(phase: f32, [left, right]: [f32; 2]) -> f32 {
+    let span = right - left;
+    if phase < left {
+        0.5 * (phase - left) / (1. - span)
+    } else if phase < right {
+        0.5 * (phase - left) / span
+    } else {
+        0.5 + 0.5 * (phase - right) / (1. - span)
+    }
 }
 
 impl Personal {
@@ -102,11 +121,20 @@ impl Personal {
         let walker = &walk.walker;
         let marks = walk.rules.foot_plants;
         let (phase, run) = gait.unwrap_or_default();
+        let (plants_at, gain) = match walker.posture {
+            Posture::Crouched => (marks.crouch, 0.34),
+            Posture::Lying(_) => (marks.crawl, 0.27),
+            _ => (
+                std::array::from_fn(|i| marks.walk[i].lerp(marks.run[i], run)),
+                0.67 + 0.26 * run,
+            ),
+        };
         let now = Frame {
             figure: walk.figure,
             feet: walker.feet,
             posture: walker.posture,
             phase,
+            beat: beat(phase, plants_at),
             bound: gait.is_some(),
             distance: walker.walked_m,
         };
@@ -115,35 +143,39 @@ impl Personal {
             .replace(now)
             .filter(|last| last.figure == now.figure)
         else {
+            self.retraced = 0.;
             self.tread.last_y = Some(now.feet.y - root.y);
             return;
         };
         if action(last, now, walker, &walk.rules, root, out) {
+            self.retraced = 0.;
             self.tread.last_y = Some(now.feet.y - root.y);
             return;
         }
         if !now.bound || !last.bound || now.distance <= last.distance || !walk.moving {
             return;
         }
-        let (plants_at, gain) = match now.posture {
-            Posture::Standing => (
-                std::array::from_fn(|i| marks.walk[i].lerp(marks.run[i], run)),
-                0.67 + 0.26 * run,
-            ),
-            Posture::Crouched => (marks.crouch, 0.34),
-            Posture::Lying(_) => (marks.crawl, 0.27),
-            _ => return,
-        };
         let ahead = direction_of(walker.facing);
         let backwards =
             matches!(now.posture, Posture::Lying(_)) && walker.velocity_m_s.dot(ahead) < 0.;
-        let travel = if backwards {
-            -(last.phase - now.phase).rem_euclid(1.)
+        if self.backwards != backwards {
+            self.backwards = backwards;
+            self.retraced = 0.;
+        }
+        let sign = if backwards { -1. } else { 1. };
+        let wrap = if (now.phase - last.phase) * sign < 0. {
+            sign
         } else {
-            (now.phase - last.phase).rem_euclid(1.)
+            0.
         };
+        let from = last.beat + sign * self.retraced;
+        let travel = now.beat + wrap - from;
+        self.retraced = (-sign * travel).max(0.);
+        if sign * travel <= 0. {
+            return;
+        }
         let unit = walk.rules.scale.metres(1.);
-        for foot in plants(last.phase, travel, plants_at) {
+        for foot in plants(from, travel, [0., 0.5]) {
             let at = foot_at(now.feet, ahead, foot, unit);
             let support = self.tread.surface(at - root, unit);
             // Softer friction under shins and elbows, never an upright heel strike.
