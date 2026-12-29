@@ -338,13 +338,24 @@ impl GardenSpecies {
             .map(|((_, species), _)| species)
     }
 
-    /// Both maps are ordered, so waiting for the last check needs no temporary owned names.
-    pub(super) fn all_close_requested(&self, release: &GardenRelease) -> bool {
-        release
+    /// A handle can arrive well before decoding finishes. Keep the bed empty
+    /// until the optional geometry is here or fitting has dropped a failed form.
+    pub(super) fn ultra_meshes_ready(
+        &self,
+        release: &GardenRelease,
+        meshes: &Assets<Mesh>,
+    ) -> bool {
+        // Both maps are ordered, so this needs no temporary owned names.
+        let requested = release
             .species
             .keys()
             .filter(|species| release.has_usable_close(species))
-            .eq(self.close_species())
+            .eq(self.close_species());
+        requested
+            && self
+                .0
+                .iter()
+                .all(|((tier, _), model)| !tier.is_ultras_alone() || meshes.contains(&model.mesh))
     }
 
     /// The close mesh of `species`, if it has been asked for.
