@@ -7,6 +7,7 @@ use gt_collision::{BodySize, RollDirection, RollRules, StepLimits, Support};
 use serde::Deserialize;
 
 use super::{
+    climb::{Climb, ClimbRules},
     crawl::{Lying, Slope, room_to_lie},
     jump::{Jump, JumpRules},
     roll::{MELT_S, Roll, RollKeys, RollNumbers},
@@ -60,6 +61,7 @@ pub(super) enum Posture {
     Rolling(Roll),
     Lying(Lying),
     InTheAir(Jump),
+    Climbing(Climb),
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -90,6 +92,7 @@ pub(super) struct WalkRules {
     #[serde(with = "RollNumbers")]
     pub(super) roll: RollRules,
     pub(super) jump: JumpRules,
+    pub(super) climb: ClimbRules,
 }
 
 impl Default for WalkRules {
@@ -122,7 +125,7 @@ impl WalkRules {
     /// Over the feet, in real metres.
     pub(super) fn eye_height_m(&self, posture: Posture) -> f32 {
         match posture {
-            Posture::Standing | Posture::InTheAir(_) => self.eye_height_m,
+            Posture::Standing | Posture::InTheAir(_) | Posture::Climbing(_) => self.eye_height_m,
             Posture::Crouched => self.crouched_eye_height_m,
             Posture::Rolling(_) => self.rolling_eye_height_m,
             Posture::Lying(_) => self.lying_eye_height_m,
@@ -136,7 +139,7 @@ impl WalkRules {
 
     fn body_in(self, posture: Posture) -> BodySize {
         let height_m = match posture {
-            Posture::Standing | Posture::InTheAir(_) => self.height_m,
+            Posture::Standing | Posture::InTheAir(_) | Posture::Climbing(_) => self.height_m,
             // As high as the crouch, so that whoever gets up from a roll fits there.
             Posture::Crouched | Posture::Rolling(_) => self.crouched_height_m,
             Posture::Lying(_) => return self.lying_post(),
@@ -256,6 +259,8 @@ pub(super) struct Walker {
     /// Level, in real metres a second, on (x, z).
     pub(super) velocity_m_s: Vec2,
     pub(super) posture: Posture,
+    /// Set only after the actual skin and its optional ClimbUp clip are bound.
+    pub(super) has_climb: bool,
     /// After a roll that something stopped, no other one starts until its pose has melted into the
     /// getting up. From there a tumble can start without a jump.
     pub(super) rest_s: f32,
@@ -276,7 +281,16 @@ impl Walker {
         solid: &impl Footing,
         rules: &WalkRules,
     ) {
+        // As with an ordinary landing, a held direction can lead away from
+        // a person who came underneath the fall on the first grounded step.
+        if let Posture::Climbing(climb) = self.posture
+            && climb.landed()
+            && heading(steering, view_yaw) != Vec2::ZERO
+        {
+            self.posture = Posture::Standing;
+        }
         let ended = match &mut self.posture {
+            Posture::Climbing(_) => return,
             Posture::InTheAir(jump) => {
                 jump.then_rolls = steering.rolls.or(jump.then_rolls);
                 return;
@@ -291,6 +305,23 @@ impl Walker {
             self.rest_s = if roll.was_stopped() { MELT_S } else { 0. };
         }
         if steering.jumps && self.posture == Posture::Standing {
+            if self.has_climb && steering.rolls.is_none() {
+                let direction = heading(steering, view_yaw);
+                let forward = if direction == Vec2::ZERO {
+                    self.velocity_m_s
+                        .try_normalize()
+                        .unwrap_or_else(|| direction_of(self.facing))
+                } else {
+                    direction
+                };
+                if let Some(climb) =
+                    Climb::find(self.feet, forward, self.velocity_m_s.length(), solid, rules)
+                {
+                    self.posture = Posture::Climbing(climb);
+                    self.facing = yaw_of(climb.forward.xz());
+                    return;
+                }
+            }
             let mut jump = Jump::new(
                 self.feet,
                 self.velocity_m_s,
@@ -364,6 +395,7 @@ impl Walker {
         self.rest_s = (self.rest_s - seconds).max(0.);
         let heading = heading(steering, view_yaw);
         let (velocity, way_m) = match &mut self.posture {
+            Posture::Climbing(_) => return Vec2::ZERO,
             Posture::Rolling(roll) => {
                 let way_m = roll.advance(&steering.roll_keys, heading, &rules.roll, seconds);
                 (way_m / seconds.max(f32::EPSILON), way_m)
@@ -381,7 +413,7 @@ impl Walker {
     /// Whatever held the play also took the speed, but a jump goes on after it as it was.
     pub(super) fn halt(&mut self) {
         self.flown_up_m = 0.;
-        if !matches!(self.posture, Posture::InTheAir(_)) {
+        if !matches!(self.posture, Posture::InTheAir(_) | Posture::Climbing(_)) {
             self.velocity_m_s = Vec2::ZERO;
         }
     }
@@ -411,10 +443,49 @@ impl Walker {
         seconds: f32,
     ) -> Vec2 {
         self.flown_up_m = 0.;
-        if let Posture::InTheAir(jump) = self.posture {
-            self.fly(jump, solid, way, rules, counted(seconds))
+        match self.posture {
+            Posture::InTheAir(jump) => self.fly(jump, solid, way, rules, counted(seconds)),
+            Posture::Climbing(climb) => self.climb(climb, solid, rules, counted(seconds)),
+            _ => self.go_on_the_ground(solid, way, rules, seconds),
+        }
+    }
+
+    fn climb(
+        &mut self,
+        mut climb: Climb,
+        solid: &impl Footing,
+        rules: &WalkRules,
+        seconds: f32,
+    ) -> Vec2 {
+        if seconds == 0. {
+            return Vec2::ZERO;
+        }
+        let Some(feet) = climb.advance(self.feet, solid, rules, seconds) else {
+            // The way back and the original standing place were checked
+            // against the people and stone of this very picture.
+            self.feet = climb.from;
+            self.posture = Posture::Standing;
+            self.velocity_m_s = Vec2::ZERO;
+            return Vec2::ZERO;
+        };
+        let delta = feet - self.feet;
+        self.feet = feet;
+        self.walked_m += rules.scale.real(delta.xz().length());
+        self.flown_up_m = rules.scale.real(delta.y);
+        self.velocity_m_s = delta.xz() * (rules.scale.real(1.) / seconds);
+        self.posture = if climb.finished() {
+            self.velocity_m_s = Vec2::ZERO;
+            Posture::Standing
         } else {
-            self.go_on_the_ground(solid, way, rules, seconds)
+            Posture::Climbing(climb)
+        };
+        delta.xz()
+    }
+
+    pub(super) fn shown_feet(&self, rules: &WalkRules) -> Vec3 {
+        match self.posture {
+            Posture::Climbing(climb) => climb.shown(self.feet, rules),
+            _ => self.feet,
         }
     }
 
@@ -509,6 +580,9 @@ impl Walker {
         rules: &WalkRules,
         seconds: f32,
     ) {
+        if matches!(self.posture, Posture::Climbing(_)) {
+            return;
+        }
         if self.is_lying() {
             self.turn(yaw, solid, rules, seconds);
         } else {
@@ -519,6 +593,7 @@ impl Walker {
     /// Turns the body on the spot towards `yaw`. Lying it stays as it is where it has no room for that.
     fn turn(&mut self, yaw: f32, solid: &impl Footing, rules: &WalkRules, seconds: f32) {
         let rate = match self.posture {
+            Posture::Climbing(_) => return,
             Posture::Rolling(_) => ROLL_TURN_RATE,
             Posture::Standing | Posture::Crouched | Posture::InTheAir(_) => TURN_RATE,
             Posture::Lying(_) => LYING_TURN_RATE,
