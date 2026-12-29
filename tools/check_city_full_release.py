@@ -345,6 +345,7 @@ ROOF_GARDEN_PART = "roof-garden"
 DOOR_PART = "great-doors"
 GARDEN_STAIR_PART = "garden-stairs"
 PLACES_PART = "people-places"
+SEAM_PART = "island-seams"
 UNTURNED = [0, 0, 0, 1]
 ARCADE_BAYS = 19
 # The only nodes of a part without turned copies that may hold others, by what they hold: the levels
@@ -379,7 +380,8 @@ GROUPS_IN_THE_ROOMS = (BEHIND_THE_GATE, IN_THE_ROOMS)
 ONCE_ALONE = HOLDERS_WITH_A_MESH | {"north-flywheel", "south-flywheel"}
 # The ground reaches over the whole city. Uncut, all of it is drawn when a corner is in view. A
 # surface over both limits is uncut: R8e1 and R9's ground once cut have none, R9 as sealed has 54.
-GROUND_PARTS = frozenset({"island", "understory", "cliff", "street-slopes-and-retaining-edges"})
+GROUND_PARTS = frozenset({"island", SEAM_PART, "understory", "cliff",
+                          "street-slopes-and-retaining-edges"})
 GROUND_SURFACE_TRIANGLES = 10_000
 GROUND_SURFACE_WIDTH_M = 250
 EVERY_DISTANCE = "every"  # What a mesh that always draws serves.
@@ -481,7 +483,7 @@ class PartRules(NamedTuple):
 class Version(NamedTuple):
     """One RC-09 release this checker knows: the pins of its own bytes and the rules of its form.
     R8_FORM, R8E_FORM, R8E_WINDOWS_FORM, R8E_ROOFS_FORM, R8E_LANTERNS_FORM, R10_FORM, R11_FORM,
-    R12_FORM, R13_FORM and R15_FORM hold the rules alone, their pins being None."""
+    R12_FORM, R13_FORM, R15_FORM and R18_FORM hold the rules alone, their pins being None."""
     name: str
     # placement, flow, maps, water, checkpoints and heights; a draft of R8e's form pins the
     # waterfall's maps too.
@@ -509,6 +511,7 @@ class Version(NamedTuple):
     levelled_parts: frozenset = frozenset()  # the LEVELLED_KINDS it holds, beside them too
     dome_parts: frozenset = frozenset()  # the DOME_KINDS it holds, beside them too
     named_parts: frozenset = frozenset()  # the NAMED_KINDS it holds, beside them too
+    seam_part: Optional[str] = None  # the part of the island's soft seams, beside them too
 
     @property
     def turned_parts(self):
@@ -518,8 +521,8 @@ class Version(NamedTuple):
     @property
     def added_parts(self):
         """Every part beside the RC_PARTS."""
-        lanterns = frozenset(filter(None, (self.lantern_part,)))
-        return (self.turned_parts | lanterns | self.levelled_parts | self.dome_parts
+        single = frozenset(filter(None, (self.lantern_part, self.seam_part)))
+        return (self.turned_parts | single | self.levelled_parts | self.dome_parts
                 | self.named_parts)
 
     @property
@@ -546,6 +549,8 @@ class Version(NamedTuple):
             kind = NAMED_KINDS[part]
             return PartRules(r8_model, partial(named_boxes, kind=kind),
                              partial(named_places, kind=kind), placed_indices)
+        if part == self.seam_part:
+            return PartRules(self.model_audit, self.part_boxes, seam_places, mesh_indices)
         return PartRules(self.model_audit, self.part_boxes, self.tier_places, mesh_indices)
 
     @property
@@ -573,6 +578,8 @@ class Version(NamedTuple):
 
     @property
     def form_name(self):
+        if self.seam_part:
+            return "R18's form with the soft seams of paving and rock"
         if self.named_parts:
             return "R15's form with the garden stairs and the people's places"
         if SIDE_RAIL_PART in self.levelled_parts:
@@ -1697,6 +1704,43 @@ def named_places(raw, name, kind):
     doc, _ = glb_chunks(raw, name)
     levels, stands = named_pieces(doc, kind)
     return sorted((piece, sorted(levels[piece]), stand) for piece, stand in stands.items())
+
+
+# The soft seams of paving and rock are cut into cells of 60 real metres, named by their place. The
+# far island's dark rock meets the paving elsewhere, so here alone the two tiers differ in cells.
+SEAM_CELLS_IN_BOTH = frozenset(
+    {f"{SEAM_PART} {east} {south}" for east in range(-3, 3) for south in range(-2, 2)}
+    | {f"{SEAM_PART} 0 -3"}
+    | {f"{SEAM_PART} basalt {cell}"
+       for cell in ("-3 0", "-3 1", "-2 1", "0 1", "1 0", "1 1", "2 1")})
+SEAM_CELLS = MappingProxyType({
+    "detail": SEAM_CELLS_IN_BOTH | {f"{SEAM_PART} basalt -1 1", f"{SEAM_PART} basalt 2 0"},
+    "distance": SEAM_CELLS_IN_BOTH | {f"{SEAM_PART} basalt 0 2"},
+})
+
+
+def require_seam_cells(doc, cells, name):
+    """The model holds exactly `cells`, each once, with a mesh of its own and at the origin."""
+    nodes = doc["nodes"]
+    found = [node.get("name", "") for node in nodes]
+    require(set(found) == cells, f"seam cells {name}: missing {sorted(cells - set(found))}, "
+                                 f"too many {sorted(set(found) - cells)}")
+    require(len(found) == len(cells), f"a seam cell stands twice {name}")
+    for node in nodes:
+        require(node.keys() == {"name", "mesh"},
+                f"seam cell {node['name']} holds not just its mesh {name}")
+    require(sorted(node["mesh"] for node in nodes) == list(range(len(doc["meshes"]))),
+            f"a seam mesh is placed twice or never {name}")
+    scenes = doc["scenes"]
+    require(len(scenes) == 1 and sorted(scenes[0]["nodes"]) == list(range(len(nodes))),
+            f"a seam cell is not in the scene once {name}")
+
+
+def seam_places(raw, name):
+    """What the two tiers of the seams have alike once each holds its own cells: the origin."""
+    doc, _ = glb_chunks(raw, name)
+    require_seam_cells(doc, SEAM_CELLS[name.split("/")[1]], name)
+    return (0, 0, 0)
 
 
 def index_count(doc, mesh):
@@ -2885,6 +2929,8 @@ R13_FORM = R12_FORM._replace(levelled_parts=R12_FORM.levelled_parts | {SIDE_RAIL
 # The same with three stairs in the west side's banks, and with benches, tables, gazebos and play
 # pieces.
 R15_FORM = R13_FORM._replace(named_parts=frozenset(NAMED_KINDS))
+# The same with the soft seams of paving and rock in a part beside the island.
+R18_FORM = R15_FORM._replace(seam_part=SEAM_PART)
 R8_KTX2 = R8_FORM._replace(
     name="2c4e6706-r8-ktx2", pins=R8_KTX2_PINS,
     register="1897f39a470192e59a3c69fb91b1ee9c5e355cb9d58e07860ed2326a4a5b31d1",
@@ -3005,14 +3051,16 @@ def holds_part(city, part):
 
 
 def draft_form(city, maps):
-    """R15's form where the copy holds the garden stairs or the people's places. Without them R13's
-    where it holds the side stairs' railings. Without them R12's form where it
-    holds the towers' domes or the doors. Without them R11's form where it holds a part that only
+    """R18's form where the copy holds the island's seams. Without them R15's where it holds the
+    garden stairs or the people's places. Without them R13's where it holds the side stairs'
+    railings. Without them R12's form where it holds the towers' domes or the doors. Without them R11's form where it holds a part that only
     R11 has, R10's where it holds a part of pieces with levels without one. Without any of these,
     R8e's form with windows, roofs and stair lanterns where the copy holds the lanterns' part, with
     windows and roofs where it holds the roofs' without them, and with tall windows where it holds
     theirs alone. Otherwise R8e's form where the copy holds anything only R8e has, so that half an
     R8e is judged as one and told what it lacks; otherwise R8's."""
+    if holds_part(city, SEAM_PART):
+        return R18_FORM
     if any(holds_part(city, part) for part in R15_FORM.named_parts):
         return R15_FORM
     if holds_part(city, SIDE_RAIL_PART):

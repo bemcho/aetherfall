@@ -5379,6 +5379,124 @@ class NamedPieces(unittest.TestCase):
         self.assertEqual((before.part_count, form.part_count), (203, 205))
 
 
+class IslandSeams(unittest.TestCase):
+    """The soft seams of paving and rock: 34 cells near and 33 far, pinned by name."""
+
+    def setUp(self):
+        self.docs = {tier: self.seams(tier) for tier in release.TIERS}
+
+    @staticmethod
+    def seams(tier):
+        names = sorted(release.SEAM_CELLS[tier])
+        return {"nodes": [{"name": name, "mesh": mesh} for mesh, name in enumerate(names)],
+                "meshes": [{} for _ in names], "scenes": [{"nodes": list(range(len(names)))}]}
+
+    def places(self, tier, doc=None):
+        raw = packed_glb(doc or self.docs[tier], b"")
+        return release.seam_places(raw, f"modules/{tier}/island-seams.glb")
+
+    def refuse(self, reason):
+        """Refuses the near model as this case left it."""
+        with self.assertRaisesRegex(ValueError, reason):
+            self.places("detail")
+
+    @property
+    def nodes(self):
+        return self.docs["detail"]["nodes"]
+
+    def test_each_tier_passes_with_its_own_cells_and_both_stand_alike(self):
+        self.assertEqual([len(release.SEAM_CELLS[tier]) for tier in release.TIERS], [34, 33])
+        self.assertEqual(self.places("detail"), self.places("distance"))
+
+    def test_the_cells_of_one_tier_alone_are_these_three(self):
+        near, far = (release.SEAM_CELLS[tier] for tier in release.TIERS)
+        self.assertEqual(near - far, {"island-seams basalt -1 1", "island-seams basalt 2 0"})
+        self.assertEqual(far - near, {"island-seams basalt 0 2"})
+
+    def test_models_that_changed_places_are_refused(self):
+        for tier, other in (release.TIERS, release.TIERS[::-1]):
+            with (self.subTest(tier=tier),
+                  self.assertRaisesRegex(ValueError, "seam cells .*missing")):
+                self.places(tier, self.docs[other])
+
+    def test_a_missing_cell_is_refused(self):
+        gone = self.nodes.pop()["name"]
+        self.docs["detail"]["meshes"].pop()
+        self.docs["detail"]["scenes"][0]["nodes"].pop()
+        self.refuse(re.escape(f"missing ['{gone}'], too many []"))
+
+    def test_an_extra_cell_is_refused(self):
+        self.nodes.append({"name": "island-seams 5 5", "mesh": 0})
+        self.refuse(re.escape("missing [], too many ['island-seams 5 5']"))
+
+    def test_a_renamed_or_nameless_cell_is_refused(self):
+        self.nodes[0]["name"] = "island-seams basalt -1 1.001"
+        self.refuse("too many")
+        del self.nodes[0]["name"]
+        self.refuse("too many")
+
+    def test_a_cell_that_stands_twice_is_refused(self):
+        self.nodes.append(dict(self.nodes[0]))
+        self.refuse("stands twice")
+
+    def test_a_transform_is_refused_even_where_it_moves_nothing(self):
+        for transform in ({"translation": [0, 0, 0]}, {"translation": [0, 0.1, 0]},
+                          {"rotation": [0, 0, 0, 1]}, {"scale": [1, 1, 1]},
+                          {"matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]}):
+            with self.subTest(transform=transform):
+                self.docs["detail"] = self.seams("detail")
+                self.nodes[3].update(transform)
+                self.refuse("holds not just its mesh")
+
+    def test_a_cell_with_a_child_or_without_a_mesh_is_refused(self):
+        self.nodes[0]["children"] = [1]
+        self.refuse("holds not just its mesh")
+        del self.nodes[0]["children"], self.nodes[0]["mesh"]
+        self.refuse("holds not just its mesh")
+
+    def test_a_mesh_placed_twice_or_never_is_refused(self):
+        self.nodes[1]["mesh"] = 0
+        self.refuse("placed twice or never")
+        self.nodes[1]["mesh"] = 1
+        self.docs["detail"]["meshes"].append({})
+        self.refuse("placed twice or never")
+
+    def test_a_cell_outside_the_scene_is_refused(self):
+        self.docs["detail"]["scenes"][0]["nodes"].pop()
+        self.refuse("not in the scene once")
+
+    @staticmethod
+    def rule_of_places(form, part, ids):
+        places = form.rules_of(part, ids).places
+        return (places.func, places.keywords) if isinstance(places, partial) else places
+
+    def test_every_other_part_keeps_the_rule_for_equal_tiers(self):
+        form, before = release.R18_FORM, release.R15_FORM
+        ids = {"island", "cliff", *form.added_parts}
+        for part in ids - {"island-seams"}:
+            with self.subTest(part=part):
+                self.assertEqual(self.rule_of_places(form, part, ids),
+                                 self.rule_of_places(before, part, ids))
+        self.assertIs(form.rules_of("island-seams", ids).places, release.seam_places)
+        self.assertIs(before.rules_of("island-seams", ids).places, before.tier_places)
+
+    def test_only_a_city_from_r18_on_holds_them(self):
+        form, before = release.R18_FORM, release.R15_FORM
+        self.assertEqual({field for field in form._fields
+                          if getattr(form, field) != getattr(before, field)}, {"seam_part"})
+        self.assertEqual(form.added_parts - before.added_parts, {"island-seams"})
+        self.assertEqual((before.part_count, form.part_count), (205, 206))
+        self.assertTrue(all(version.seam_part is None for version in release.COMPRESSED.values()))
+
+    def test_one_file_of_the_seams_makes_a_draft_an_r18(self):
+        for tier in release.TIERS:
+            with self.subTest(tier=tier), tempfile.TemporaryDirectory() as folder:
+                model = Path(folder, f"modules/{tier}/island-seams.glb")
+                model.parent.mkdir(parents=True)
+                model.touch()
+                self.assertEqual(release.draft_form(Path(folder), {}), release.R18_FORM)
+
+
 class PiecesOfR13(PieceRules, TowersCity):
     """R13 has the great stair's railing on the side stairs' landings too, a whole bay in one
     piece."""
@@ -5477,8 +5595,8 @@ class DrawnMoreThanNeeded(SyntheticCity):
                                     "their corners counted as one, .* 12000 triangles"):
             release.require_cut_ground(doc, "island")
 
-    def test_the_ground_is_the_four_parts_r9_left_whole(self):
-        self.assertEqual(release.GROUND_PARTS, {"island", "understory", "cliff",
+    def test_the_ground_is_the_four_parts_r9_left_whole_and_the_islands_seams(self):
+        self.assertEqual(release.GROUND_PARTS, {"island", "island-seams", "understory", "cliff",
                                                 "street-slopes-and-retaining-edges"})
 
     def test_a_draft_with_uncut_ground_is_refused_naming_the_part(self):
