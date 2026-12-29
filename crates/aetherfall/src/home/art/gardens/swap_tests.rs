@@ -3391,7 +3391,16 @@ fn a_refused_release_mid_planting_ends_it() {
 fn a_close_mesh_late_mid_planting_starts_the_bed_anew_without_it() {
     let scratch = Scratch::new("gardens-portions-lost-close");
     let folder = release_with_two_close_models(&scratch);
-    let file = other_close_file();
+    // Planting waits for decoded geometry. A texture can still be outstanding
+    // when the first chunk is planted. Delay only the second model's map.
+    let model = glb(
+        &[fixtures::OTHER_SPECIES],
+        ColourMap::Beside("maps/leaf.ktx2"),
+    );
+    fixtures::write(&folder, &other_close_file(), &model);
+    let file = close_map();
+    fixtures::write(&folder, &file, &ktx2());
+    fixtures::seal(&folder);
     let files = [file.as_str()];
     let (mut app, _source) = city_with_gardens(&folder, Served::Never.source(&files));
     fit(&mut app);
@@ -3401,6 +3410,7 @@ fn a_close_mesh_late_mid_planting_starts_the_bed_anew_without_it() {
         planted > 0
     });
     let half: Vec<Entity> = meshes_by_bed(&mut app).into_keys().collect();
+    assert!(!half.is_empty());
     assert_eq!(count::<GardenRoot>(&mut app), 0, "still being planted");
 
     app.insert_resource(CloseWaitLimit(0.0));
@@ -3409,7 +3419,8 @@ fn a_close_mesh_late_mid_planting_starts_the_bed_anew_without_it() {
 
     assert!(half.iter().all(|&bed| app.world().get_entity(bed).is_err()));
     assert_eq!(count::<GardenBed>(&mut app), 1);
-    assert!(late_close_meshes(&app).contains(&fixtures::OTHER_SPECIES.to_owned()));
+    assert_eq!(late_close_meshes(&app), [fixtures::OTHER_SPECIES]);
+    assert_every_plant_is_drawn_whole(&mut app, &[fixtures::CLOSE_SPECIES], "after the timeout");
 }
 
 #[test]

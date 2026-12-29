@@ -333,11 +333,11 @@ mod tests {
         }
     }
 
-    /// Compare SHA-256 of sorted plant IDs, one per line, to the independent R13
-    /// placement study. This test never changes the installation or any settings.
+    /// Compare SHA-256 of sorted plant IDs, one per line, to a separate draw on the
+    /// installed layout. The R15 placements are shared through R18.
     #[test]
-    #[ignore = "reads the installed R13 garden release"]
-    fn installed_r13_matches_the_five_measured_plant_selections() {
+    #[ignore = "reads the installed garden release"]
+    fn installed_gardens_match_the_five_measured_plant_selections() {
         let folder = PathBuf::from(std::env::var_os("HOME").unwrap())
             .join(".local/share/aetherfall")
             .join(INSTALLED.folder_in_data)
@@ -346,43 +346,43 @@ mod tests {
         for (profile, count, details, close, far, expected) in [
             (
                 Minimum,
-                19543,
+                19556,
                 101,
                 0,
                 0,
-                "732838584e4d03a6dcd95d7dd6dbb96394c08484b7582a7b6d7d9534f475f60d",
+                "a59291a0f37a9486d70dde5749268e8d42e60cbe2d51414d46269f56bf00a8df",
             ),
             (
                 Compact,
-                26058,
+                26075,
                 212,
                 29,
-                344,
-                "e506bbc7ccbb94d8d002abb6d1c5bc6afad285821c649510e702d2e78269f18f",
+                343,
+                "36aec3a325edbc1a659424e1492aa1d07f2ab2d352f411611105313bb978a3db",
             ),
             (
                 Balanced,
-                65146,
+                65189,
                 212,
                 120,
-                553,
-                "0e4464d7a017d72171e38ddac6cd8e3baeef5502410da269fadaa64bece4d415",
+                554,
+                "1ce21692fbf318366a9cfa4a540a4f95d40b73a4eb17fd0503ab8ef923c7cf11",
             ),
             (
                 High,
-                104234,
+                104302,
                 212,
                 120,
                 927,
-                "ebaa70c51fe4cdf7d8d8ccbb078650c8e575c2f41f56ae0f8bedf08ae9237aab",
+                "7d6b34080caa29457f449908a86f1487d5921df675cd57b8ec7ba95909f40656",
             ),
             (
                 Full,
-                130293,
+                130378,
                 212,
                 212,
                 2560,
-                "c9e83b32c726b4bed633ba14e4bc183ce8c70110ba862a80510f62177066d066",
+                "bf0d8c1f0dd5f593c2e656b51b6541f763b790fb6e0f6af2a995d405053958a1",
             ),
         ] {
             let reduced = release.clone().for_profile(profile);
