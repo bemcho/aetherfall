@@ -1,6 +1,10 @@
 //! The far shapes loaded through the real glTF loader, from files written by the tests.
 
-use bevy::{asset::LoadState, light::TransmittedShadowReceiver};
+use bevy::{
+    asset::LoadState,
+    light::TransmittedShadowReceiver,
+    mesh::{MeshVertexBufferLayouts, VertexAttributeValues},
+};
 use serde_json::json;
 
 use super::{
@@ -17,6 +21,9 @@ use super::{
 };
 use crate::{home::art::city::GARDENS_SOURCE, tests::Scratch};
 
+// R13 authors the far colours as normalized unsigned shorts.
+const LEAF: [u16; 4] = [10241, 23153, 7804, 65535];
+
 /// A GLB of `meshes` far shapes: one coloured triangle each.
 fn far_model(meshes: usize) -> Vec<u8> {
     let corners = [[-1.0_f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
@@ -25,7 +32,7 @@ fn far_model(meshes: usize) -> Vec<u8> {
         .chain(&[[0.0, 0.0, 1.0]; 3])
         .flatten()
         .flat_map(|value| value.to_le_bytes())
-        .chain([40, 90, 30, 255].repeat(3))
+        .chain(LEAF.repeat(3).into_iter().flat_map(u16::to_le_bytes))
         .collect();
     let mesh = json!({"primitives": [
         {"attributes": {"POSITION": 0, "NORMAL": 1, "COLOR_0": 2}}
@@ -37,13 +44,13 @@ fn far_model(meshes: usize) -> Vec<u8> {
             {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
              "min": [-1, 0, 0], "max": [1, 1, 0]},
             {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"},
-            {"bufferView": 2, "componentType": 5121, "normalized": true, "count": 3,
+            {"bufferView": 2, "componentType": 5123, "normalized": true, "count": 3,
              "type": "VEC4"},
         ],
         "bufferViews": [
             {"buffer": 0, "byteOffset": 0, "byteLength": 36},
             {"buffer": 0, "byteOffset": 36, "byteLength": 36},
-            {"buffer": 0, "byteOffset": 72, "byteLength": 12},
+            {"buffer": 0, "byteOffset": 72, "byteLength": 24},
         ],
         "buffers": [{"byteLength": binary.len()}],
     });
@@ -75,6 +82,61 @@ fn fit_at(app: &mut App, choice: GardenChoice) {
             .iter(world)
             .any(|root| root.choice == choice)
     });
+}
+
+#[test]
+fn full_far_groups_on_small_cards_keep_their_colours_and_warm_from_three_corners() {
+    use StartupGraphics::{Balanced, Compact, Full, High, Minimum};
+    for (graphics, profile, stride) in [
+        (Minimum, Full, 20),
+        (Compact, Full, 20),
+        (Compact, Compact, 40),
+        (Balanced, Full, 40),
+        (High, Full, 40),
+        (Full, Full, 40),
+    ] {
+        let scratch = Scratch::new("gardens-far-packed");
+        let (mut app, source) = city_with_far_shapes(&scratch, Source::default());
+        app.insert_resource(graphics);
+        app.world_mut().resource_mut::<GardenState>().profile = profile;
+        fit_at(&mut app, GardenChoice::Ultra);
+        assert_eq!(source.times_read(fixtures::FAR_FILE), 1);
+        assert_eq!(count::<FarGroup>(&mut app), 2);
+        let meshes = app.world().resource::<Assets<Mesh>>();
+        let mut layouts = MeshVertexBufferLayouts::default();
+        for handle in app.world().resource::<FarGreen>().meshes() {
+            let mesh = meshes.get(handle).expect("the far group");
+            assert_eq!(
+                mesh.get_vertex_buffer_size(),
+                3 * stride,
+                "{graphics:?} {profile:?}"
+            );
+            let sample = three_corners(mesh).expect("the warmup needs only one triangle");
+            assert_eq!(
+                sample.get_mesh_vertex_buffer_layout(&mut layouts),
+                mesh.get_mesh_vertex_buffer_layout(&mut layouts)
+            );
+            if stride == 20 {
+                let Some(VertexAttributeValues::Unorm16x4(colours)) =
+                    mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+                else {
+                    panic!("expected 16-bit colours")
+                };
+                assert_eq!(colours.as_slice(), &[LEAF; 3]);
+                let Some(VertexAttributeValues::Snorm16x4(points)) =
+                    mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+                else {
+                    panic!("expected packed local positions")
+                };
+                assert_eq!(points[0], [-32767, -32767, 0, 0]);
+                assert_eq!(points[2], [0, 32767, 0, 0]);
+                let bounds = mesh.final_aabb.expect("position decode bounds");
+                assert_eq!(bounds.min.to_array(), [-1.0, 0.0, 0.0]);
+                assert_eq!(bounds.max.to_array(), [1.0, 1.0, 0.0]);
+                assert_eq!(sample.final_aabb, Some(bounds));
+            }
+        }
+    }
 }
 
 #[test]

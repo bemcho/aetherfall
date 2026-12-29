@@ -315,10 +315,21 @@ pub(in crate::home::art) fn three_corners(mesh: &Mesh) -> Option<Mesh> {
     }
     let mut corners = Mesh::new(mesh.primitive_topology(), RenderAssetUsages::default());
     for (attribute, values) in mesh.try_attributes().ok()? {
-        // Inserting the packed values alone would omit the shader's decode flags.
-        // Bevy sets these only through compression. Set them on three unit
-        // vectors, then replace those with the actual three packed directions.
-        if matches!(values, VertexAttributeValues::Snorm16x2(_)) {
+        // The layout includes Bevy's compression flags as well as the formats.
+        // Set them on the tiny sample before copying the actual packed vectors.
+        if matches!(values, VertexAttributeValues::Snorm16x4(_)) {
+            if attribute.id != Mesh::ATTRIBUTE_POSITION.id {
+                return None;
+            }
+            // Far positions decode relative to the whole group's bounds.
+            let bounds = mesh.final_aabb?;
+            let low = bounds.min.to_array();
+            corners.insert_attribute(
+                Mesh::ATTRIBUTE_POSITION,
+                vec![low, bounds.max.to_array(), low],
+            );
+            corners.compress_positions().ok()?;
+        } else if matches!(values, VertexAttributeValues::Snorm16x2(_)) {
             if attribute.id == Mesh::ATTRIBUTE_NORMAL.id {
                 corners.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0_f32, 1., 0.]; 3]);
                 corners.compress_normals().ok()?;
@@ -335,11 +346,15 @@ pub(in crate::home::art) fn three_corners(mesh: &Mesh) -> Option<Mesh> {
 }
 
 fn first_three(values: &VertexAttributeValues) -> Option<VertexAttributeValues> {
-    use VertexAttributeValues::{Float16x2, Float16x4, Float32x2, Float32x3, Float32x4, Snorm16x2};
+    use VertexAttributeValues::{
+        Float16x2, Float16x4, Float32x2, Float32x3, Float32x4, Snorm16x2, Snorm16x4, Unorm16x4,
+    };
     Some(match values {
         Float16x2(values) => Float16x2(values.get(..3)?.to_vec()),
         Float16x4(values) => Float16x4(values.get(..3)?.to_vec()),
         Snorm16x2(values) => Snorm16x2(values.get(..3)?.to_vec()),
+        Snorm16x4(values) => Snorm16x4(values.get(..3)?.to_vec()),
+        Unorm16x4(values) => Unorm16x4(values.get(..3)?.to_vec()),
         Float32x2(values) => Float32x2(values.get(..3)?.to_vec()),
         Float32x3(values) => Float32x3(values.get(..3)?.to_vec()),
         Float32x4(values) => Float32x4(values.get(..3)?.to_vec()),
