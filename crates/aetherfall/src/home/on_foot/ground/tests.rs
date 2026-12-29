@@ -1425,6 +1425,128 @@ fn every_baked_cell_is_read_and_the_square_has_floor() {
 }
 
 #[test]
+#[ignore = "requires the installed walking cells and deep.water"]
+fn rails_repair_installed_contact_starts_at_both_south_curbs() {
+    use super::super::figure::tests::climb_from_a_stop;
+    let folder = std::env::var_os("AETHERFALL_WALK_CELLS")
+        .map(PathBuf::from)
+        .or_else(|| city::walk_folder().map(|dir| dir.join("cells")))
+        .expect("installed walk/cells or AETHERFALL_WALK_CELLS");
+    AsyncComputeTaskPool::get_or_init(TaskPool::default);
+    let rules = WalkRules::trial();
+    for (name, x, direction) in [("west", -6.90, Vec2::NEG_X), ("east", 10.90, Vec2::X)] {
+        let mut ground = block_on(Ground::open(
+            folder.clone(),
+            CityPins::installed(),
+            HIGH_ROOT,
+        ))
+        .unwrap();
+        assert!(ground.water.is_some());
+        let at = Vec3::new(x, HIGH_ROOT + 2.398_437_5, 294.60);
+        settle(&mut ground, at);
+        let on = Stone::City(ground);
+        for rate in [20, 60, 144] {
+            let end = climb_from_a_stop(&on, at, direction, &rules, rate);
+            let progress = rules.scale.real((end.feet - at).xz().dot(direction));
+            let height = end.feet.y - HIGH_ROOT;
+            assert!(
+                (1.60..1.76).contains(&progress) && (height - 1.6875).abs() < 0.05,
+                "{name} {rate} {end:?}"
+            );
+            println!("Installed contact {name} at {rate} Hz on floor {height:.4}");
+        }
+    }
+}
+
+#[test]
+fn rails_repair_lost_ground_cannot_authorise_a_return_or_recall_a_fall() {
+    use super::super::{
+        tests::climb::obstacle,
+        walker::{ANY_VELOCITY, yaw_of},
+    };
+    let start = at(CELL - 0.79 * 3., 16.);
+    let faces: Vec<_> = obstacle(1., 0.07, 0.)
+        .into_iter()
+        .map(|face| face.map(|p| start + Vec3::new(-p.z, p.y, p.x) * 3.))
+        .collect();
+    let scratch = baked("climb-lost-both", &faces);
+    fs::write(scratch.0.join(water::FILE_NAME), water::water_file(&[])).unwrap();
+    let mut ground = open(&scratch.0).unwrap();
+    settle(&mut ground, start);
+    let mut on = Stone::City(ground);
+    let rules = WalkRules::trial();
+    let go = |walker: &mut Walker, on: &Stone, seconds| {
+        walker.follow_keys(default(), 0., on, &rules);
+        let way = walker.pace(default(), 0., ANY_VELOCITY, &rules, seconds);
+        walker.step(on, way, &rules, seconds);
+    };
+    let mut walker = Walker {
+        feet: start,
+        has_climb: true,
+        facing: yaw_of(Vec2::X),
+        ..default()
+    };
+    walker.follow_keys(
+        Steering {
+            jumps: true,
+            ..default()
+        },
+        0.,
+        &on,
+        &rules,
+    );
+    go(&mut walker, &on, 0.2);
+    assert!(matches!(walker.posture, Posture::Climbing(_)));
+    let held = walker.feet;
+    let Stone::City(ground) = &mut on else {
+        unreachable!()
+    };
+    let near = ground.held.remove(&HOME_TILE).unwrap();
+    let far = ground.held.remove(&EAST_TILE).unwrap();
+    go(&mut walker, &on, 0.1);
+    assert_eq!(walker.feet, held, "the return floor is unavailable too");
+    let Stone::City(ground) = &mut on else {
+        unreachable!()
+    };
+    ground.held.insert(HOME_TILE, near);
+    go(&mut walker, &on, 0.1);
+    assert_eq!(walker.feet, start);
+    assert_eq!(walker.posture, Posture::Standing);
+    let Stone::City(ground) = &mut on else {
+        unreachable!()
+    };
+    ground.held.insert(EAST_TILE, far);
+    walker.follow_keys(
+        Steering {
+            jumps: true,
+            ..default()
+        },
+        0.,
+        &on,
+        &rules,
+    );
+    for _ in 0..55 {
+        go(&mut walker, &on, 1. / 60.);
+    }
+    assert!(
+        walker.feet.x > CELL + BORDER && walker.feet.y > 1.,
+        "{walker:?}"
+    );
+    let Stone::City(ground) = &mut on else {
+        unreachable!()
+    };
+    ground.held.remove(&HOME_TILE);
+    for _ in 0..60 {
+        go(&mut walker, &on, 1. / 60.);
+    }
+    assert_eq!(walker.posture, Posture::Standing);
+    assert!(
+        walker.feet.x > CELL + BORDER && walker.feet.y.abs() < MM,
+        "{walker:?}"
+    );
+}
+
+#[test]
 fn only_a_failed_cell_ahead_is_lost_a_late_one_is_not() {
     let scratch = baked("lost-ahead", &open_country());
     let east = scratch.0.join("1_0.solid");

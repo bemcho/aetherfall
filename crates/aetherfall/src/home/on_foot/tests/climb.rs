@@ -40,7 +40,7 @@ pub(in super::super) fn obstacle(height: f32, depth: f32, drop: f32) -> Vec<Face
     .concat()
 }
 
-fn stone(faces: &[Face]) -> Stone {
+pub(super) fn stone(faces: &[Face]) -> Stone {
     Stone::Square(Square {
         mesh: SolidMesh::new(faces).unwrap(),
         bounds: Rect::from_center_size(Vec2::ZERO, Vec2::splat(12.)),

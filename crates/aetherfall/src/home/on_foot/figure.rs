@@ -702,7 +702,7 @@ fn hide_in_first_person(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use gt_collision::{RollDirection, SolidMesh};
 
     use super::{
@@ -886,6 +886,114 @@ mod tests {
         }
         assert!(hand && flight && land);
         assert_eq!(player.animation(clip).unwrap().weight(), 0.);
+    }
+
+    /// Walk up until stone stops the body, release the key, then press Space.
+    /// Exercise the actual gait, including phase wrap, during the alignment.
+    pub(in super::super) fn climb_from_a_stop(
+        on: &super::super::stone::Stone,
+        start: Vec3,
+        direction: Vec2,
+        rules: &WalkRules,
+        rate: u16,
+    ) -> Walker {
+        use super::super::walker::{ANY_VELOCITY, Steering, yaw_of};
+        let yaw = yaw_of(direction);
+        let dt = 1. / f32::from(rate);
+        let mut walker = Walker {
+            feet: start,
+            facing: yaw,
+            has_climb: true,
+            ..default()
+        };
+        let mut gait = whole_gait();
+        let step = |keys, walker: &mut Walker, gait: &mut Gait| {
+            let before = walker.walked_m;
+            walker.follow_keys(keys, yaw, on, rules);
+            let way = walker.pace(keys, yaw, ANY_VELOCITY, rules, dt);
+            walker.step(on, way, rules, dt);
+            gait.advance(walker, walker.walked_m > before, rules, dt);
+        };
+        for _ in 0..rate {
+            step(
+                Steering {
+                    forward: 1.,
+                    ..default()
+                },
+                &mut walker,
+                &mut gait,
+            );
+        }
+        let stopped = walker.feet;
+        assert!(
+            rules.scale.real(stopped.distance(start)) > 0.10,
+            "{walker:?}"
+        );
+        assert!(
+            walker.velocity_m_s.length() < 0.01,
+            "did not meet the rail: {walker:?}"
+        );
+        step(Steering::default(), &mut walker, &mut gait);
+        assert!(walker.feet.distance(stopped) < 0.005);
+        let mut retreat_m = 0.;
+        let mut forward_m = 0.;
+        for frame in 0..rate * 3 {
+            let (before, phase) = (walker.feet, gait.phase);
+            step(
+                Steering {
+                    jumps: frame == 0,
+                    ..default()
+                },
+                &mut walker,
+                &mut gait,
+            );
+            if frame == 0 {
+                assert!(
+                    matches!(walker.posture, Posture::Climbing(_)),
+                    "at contact: {walker:?}"
+                );
+            }
+            let moved = rules.scale.real((walker.feet - before).xz().dot(direction));
+            let phase_step = (gait.phase - phase + 0.5).rem_euclid(1.) - 0.5;
+            if moved < -0.0001 {
+                assert!(
+                    phase_step < 0.,
+                    "back {moved:.4} m with forward gait {phase_step:.5} at {rate} Hz"
+                );
+                retreat_m -= moved;
+            } else if moved > 0.0001 {
+                assert!(
+                    phase_step > 0.,
+                    "forward {moved:.4} m with gait {phase_step:.5} at {rate} Hz"
+                );
+                forward_m += moved;
+            }
+            if walker.posture == Posture::Standing {
+                break;
+            }
+        }
+        assert!(
+            (0.15..0.55).contains(&retreat_m),
+            "{retreat_m} m of retreat"
+        );
+        assert!(
+            forward_m > 1.6 && walker.posture == Posture::Standing,
+            "{walker:?}"
+        );
+        println!(
+            "Contact start at {rate} Hz, backed {retreat_m:.3} m and crossed {forward_m:.3} m"
+        );
+        walker
+    }
+
+    #[test]
+    fn rails_repair_a_contact_start_steps_back_with_the_gait() {
+        let on = super::super::tests::climb::rail();
+        let rules = WalkRules::in_metres();
+        for rate in [20, 60, 144] {
+            let end = climb_from_a_stop(&on, Vec3::ZERO, Vec2::NEG_Y, &rules, rate);
+            assert!(end.feet.z < -1.60 && end.feet.y.abs() < 0.01);
+        }
     }
 
     fn stopped_roll() -> Posture {
