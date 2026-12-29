@@ -1,5 +1,13 @@
 # Open issues
 
+## Recutting nature sounds can erase the walking and boot credits
+
+Found 29/12/2026 while adding movement audio. The last write in
+`tools/cut_nature_sounds.py` replaces `data/home/credits.ron` with its twenty
+nature entries. A recut to the shared file would remove the walking data
+credit and all nine boot recordings. Share a tested non-destructive credit
+writer with `tools/cut_footsteps.py` and check fresh and repeated exports.
+
 ## A signal before the first exit-trap command can interrupt installer cleanup
 
 The 29/12/2026 review of `2b740439` found a smaller, earlier window in
