@@ -36,8 +36,8 @@ finish() {
     status=$?
     # A closed window sends its signal twice, and the second one would stop this.
     trap '' HUP INT QUIT TERM
-    # A trap can run before the first assignment after '&'. Only a new
-    # $! belongs to this question. The reader can inherit ignored TERM.
+    # Only a new $! belongs to this question. The reader can inherit
+    # ignored TERM and ignores keyboard interrupts in the background.
     if [ -n "$before_reader" ] && [ "${!:-none}" != "$before_reader" ]; then
         kill -KILL "$!" 2>/dev/null || :
         wait "$!" 2>/dev/null || :
@@ -105,13 +105,17 @@ discard_typed_input() {
 }
 
 # A signal just as the shell enters read can leave it waiting for a key.
-# Wait lets the installer run its traps. The background reader ignores
-# Ctrl+C, so finish ends it. Only an explicit yes succeeds.
-read_yes() {
+# Wait lets the installer run its traps. For the folder question only,
+# return the text in a private file. Otherwise only an explicit yes succeeds.
+read_prompt() {
     before_reader=${!:-none}
     (
-        printf '%s [y/N] ' "$1" > /dev/tty || exit 1
+        printf '%s ' "$1" > /dev/tty || exit 1
         read -r answer < /dev/tty || exit 1
+        if [ "$#" -eq 2 ]; then
+            printf '%s\n' "$answer" > "$2" || exit 1
+            exit 0
+        fi
         case $answer in
             [Yy] | [Yy][Ee][Ss]) exit 0 ;;
             *) exit 1 ;;
@@ -121,6 +125,10 @@ read_yes() {
     wait "$!" || reply_status=$?
     before_reader=
     return "$reply_status"
+}
+
+read_yes() {
+    read_prompt "$1 [y/N]"
 }
 
 ask() {
@@ -272,8 +280,11 @@ choose_place_to_clone() {
     place=$into
     if [ -z "$place" ]; then
         discard_typed_input || say 'Keys pressed before this question may answer it.'
-        printf 'Where shall the game go? Press Enter for ./aetherfall: ' > /dev/tty
-        read -r place < /dev/tty || stop 'no folder was named. Run this again.'
+        temporary=$(mktemp "${TMPDIR:-/tmp}/aetherfall-folder.XXXXXX")
+        read_prompt 'Where shall the game go? Press Enter for ./aetherfall:' "$temporary" &&
+            read -r place < "$temporary" || stop 'no folder was named. Run this again.'
+        rm -f -- "$temporary"
+        temporary=
         place=${place:-aetherfall}
         case $place in
             '~/'*) place=$HOME/${place#??} ;;
@@ -559,11 +570,23 @@ find_archive() {
     download_archive
 }
 
+# If a signal arrives during mkdir, finish needs to know whether we got the lock.
+interrupted() {
+    [ -n "$taking_lock" ] || exit "$1"
+    pending_exit=$1
+}
+
 # One run at a time downloads into the data folder. tools/install_city.sh takes the same folder
 # as its lock when it runs alone. mkdir makes the folder or fails: two runs cannot both get it.
 try_lock() {
-    mkdir "$lock" 2> /dev/null || return 1
-    lock_held=$lock
+    pending_exit=
+    taking_lock=yes
+    if (trap '' HUP INT QUIT TERM; exec mkdir "$lock" 2> /dev/null); then
+        lock_held=$lock
+    fi
+    taking_lock=
+    [ -z "$pending_exit" ] || exit "$pending_exit"
+    [ -n "$lock_held" ]
 }
 
 release_lock() {
@@ -779,13 +802,14 @@ main() {
     unset CDPATH
     temporary=
     lock_held=
+    taking_lock=
     before_reader=
     terminal_settings=
     trap finish EXIT
-    trap 'exit 129' HUP
-    trap 'exit 130' INT
-    trap 'exit 131' QUIT
-    trap 'exit 143' TERM
+    trap 'interrupted 129' HUP
+    trap 'interrupted 130' INT
+    trap 'interrupted 131' QUIT
+    trap 'interrupted 143' TERM
     read_options "$@"
     look_for_terminal
     read_system
