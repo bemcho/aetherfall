@@ -234,16 +234,20 @@ impl Drive {
     }
 
     #[cfg(test)]
-    pub fn boot_depth(&self, world: &World, level: f32) -> f32 {
+    pub fn boot_depth(&self, world: &World, floor: impl Fn(Vec3) -> Option<f32>) -> f32 {
         self.links
             .iter()
             .filter(|l| l.role == Role::Boot)
-            .map(|l| {
+            .filter_map(|l| {
                 let pos = world.get::<Position>(l.entity).unwrap().0;
                 let rot = world.get::<Rotation>(l.entity).unwrap().0;
                 let shape = world.get::<Collider>(l.entity).unwrap().shape();
                 let pose = avian3d::parry::math::Pose::from_parts(pos, rot);
-                level - shape.compute_aabb(&pose).mins.y
+                let sole = shape
+                    .as_support_map()
+                    .expect("convex boot")
+                    .support_point(&pose, Vec3::NEG_Y);
+                Some(floor(sole)? - sole.y)
             })
             .fold(0., f32::max)
     }

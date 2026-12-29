@@ -346,6 +346,16 @@ fn the_legs_take_the_landing_and_the_braking_load_without_moving_the_ankles() {
                 );
             }
             last = skin.bind[0].translation.y - shown[0].translation.y;
+            if last > 0.04 {
+                for [upper, lower, _] in skin.layout().legs {
+                    let thigh = skin.joint(&shown, lower).translation
+                        - skin.joint(&shown, upper).translation;
+                    assert!(
+                        thigh.z > 0.07 && thigh.x.abs() < 0.06,
+                        "knee bent sideways at {last} m: {thigh:?}"
+                    );
+                }
+            }
             peak = peak.max(last);
             before = walk.walker;
         }

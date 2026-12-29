@@ -389,11 +389,12 @@ impl Fall {
                 if let Some((height, _)) =
                     street.stone.floor(at, 0.04 * space.unit, 1.35 * space.unit)
                 {
-                    // Measure the actual collider at every contact update. The
-                    // envelope for the rise extends past the physical sole.
-                    let deepest = self
-                        .drive
-                        .boot_depth(world, (height - space.origin.y) / space.unit);
+                    // A boot can be several steps below the hips. Compare its
+                    // lowest collider point to the tread directly underneath.
+                    let deepest = self.drive.boot_depth(world, |sole| {
+                        let y = street.tread(at.with_y(height), space.city(sole))?;
+                        Some((y - space.origin.y) / space.unit)
+                    });
                     self.trace.max_sole_depth_m = self.trace.max_sole_depth_m.max(deepest);
                     self.trace.last_sole_depth_m = deepest;
                 }

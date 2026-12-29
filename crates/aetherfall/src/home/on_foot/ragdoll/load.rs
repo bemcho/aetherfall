@@ -58,15 +58,26 @@ impl Skin {
     ) {
         let [a, b, c] = chain;
         let [upper, lower, end] = chain.map(|i| self.joint(local, i));
-        let Some(turns) = gt_anim::solve_two_link(
-            upper.translation,
-            lower.translation,
-            end.translation,
-            target,
+        // Solve in a straight reference chain, so the anatomical bend
+        // direction wins even when the bind knee is a centimetre off-axis.
+        // Preserving that lateral offset as the bend plane folds the two
+        // knees across each other on a straight-legged landing.
+        let thigh = lower.translation - upper.translation;
+        let shin = end.translation - lower.translation;
+        let (a_len, b_len) = (thigh.length(), shin.length());
+        let Some((swing, bend)) = gt_anim::solve_two_link(
+            Vec3::ZERO,
+            Vec3::NEG_Y * a_len,
+            Vec3::NEG_Y * (a_len + b_len),
+            target - upper.translation,
             pole,
         ) else {
             return;
         };
+        let high = swing * Vec3::NEG_Y;
+        let first = Quat::from_rotation_arc(thigh / a_len, high);
+        let second = Quat::from_rotation_arc(first * (shin / b_len), bend * high);
+        let turns = (first, second);
         let [first, second] = gt_anim::turn_joints(
             [upper.rotation, lower.rotation],
             [local[a].rotation, local[b].rotation],

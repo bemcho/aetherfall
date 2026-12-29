@@ -172,7 +172,9 @@ impl Motion {
                     self.fitted[c].translation.y - self.reference[reference[2]].translation.y;
                 goal += delta * Vec3::Y * extra;
             }
-            let pole = mid.translation - base.translation;
+            let direction = (end.translation - base.translation).normalize_or_zero();
+            let offset = mid.translation - base.translation;
+            let pole = offset - direction * direction.dot(offset);
             skin.plant(&mut pose, chain, goal, pole, aim);
         }
         pose

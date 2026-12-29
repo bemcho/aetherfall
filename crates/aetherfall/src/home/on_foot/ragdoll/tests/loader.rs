@@ -249,6 +249,68 @@ fn both_walkers_take_narrow_steps_and_have_a_hand_climb() {
     }
 }
 
+/// Use the actual graph on both figures. Start each fall from the blended
+/// city walking clip, keep the body down through impact and release on steps.
+#[test]
+#[ignore = "uses the private Roadside figure and the installed m04 moves"]
+fn both_live_figures_recover_on_uneven_stone_after_the_player_releases() {
+    for source in [Source::Tidewarden, Source::Missing] {
+        let (mut app, _file) = loaded(source);
+        for (height, count) in [(0.06, 1), (0.18, 5), (-0.18, 5)] {
+            let at = Vec3::new(0., 0., -0.18);
+            let mut walk = app.world_mut().resource_mut::<OnFoot>();
+            let figure = walk.figure;
+            walk.walker = Walker {
+                feet: at,
+                facing: std::f32::consts::PI,
+                ..default()
+            };
+            walk.walker.balance.ready = true;
+            walk.rules = WalkRules::in_metres();
+            walk.moving = true;
+            *app.world_mut().get_mut::<Transform>(figure).unwrap() =
+                Transform::from_translation(at);
+            let stone = treads(height, 0.46, count);
+            app.insert_resource(stone);
+            for _ in 0..22 {
+                let mut walk = app.world_mut().resource_mut::<OnFoot>();
+                walk.walker.walked_m += 1.4 / 60.;
+                walk.walker.velocity_m_s = Vec2::Y * 1.4;
+                app.update();
+            }
+            app.world_mut()
+                .resource_scope(|world, mut walk: Mut<OnFoot>| {
+                    walk.walker.balance.read(true, true);
+                    assert!(takes_over(&mut walk, world.resource::<Stone>(), 1. / 60.));
+                });
+            for _ in 0..120 {
+                app.update();
+            }
+            let mut walk = app.world_mut().resource_mut::<OnFoot>();
+            assert!(walk.walker.balance.down() && !walk.leave);
+            walk.walker.balance.read(false, false);
+            let mut elapsed = 0.;
+            for frame in 1..=240 {
+                app.update();
+                elapsed = frame as f32 / 60.;
+                if !app.world().resource::<OnFoot>().walker.balance.down() {
+                    break;
+                }
+            }
+            let walk = app.world().resource::<OnFoot>();
+            let stone = app.world().resource::<Stone>();
+            let feet = walk.walker.feet;
+            println!("release {source:?}, {height} m, control {elapsed:.3}s, feet {feet:?}");
+            assert!(
+                !walk.leave && !walk.walker.balance.down(),
+                "{source:?}, {height}, {feet:?}"
+            );
+            assert_eq!(walk.walker.posture, Posture::Crouched);
+            assert!(street(stone).supported(feet, Posture::Crouched).is_some());
+        }
+    }
+}
+
 #[test]
 #[ignore = "uses the private KTX2 figure and the installed m04 fallback"]
 fn real_loader_binds_tidewarden_then_falls_back_to_m04() {
