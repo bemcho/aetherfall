@@ -467,11 +467,18 @@ impl Gait {
         let jump = clips.jump.zip(lengths_s.jump).zip(weights.jump);
         if let Some(((clip, lengths_s), weight)) = jump {
             let mut at_s = self.jump.moments(lengths_s);
+            // The same air and landing clips may already be playing for
+            // a new jump. Give each motion its share of the seek time too.
             if self.climb.air > 0. {
-                at_s.tumble = lengths_s.air.min(0.55);
+                at_s.tumble = at_s
+                    .tumble
+                    .lerp(lengths_s.air.min(0.55), self.climb.air / weight.air);
             }
             if self.climb.land > 0. {
-                at_s.rise = self.climb.landing_s.min(lengths_s.land);
+                at_s.rise = at_s.rise.lerp(
+                    self.climb.landing_s.min(lengths_s.land),
+                    self.climb.land / weight.land,
+                );
             }
             hold_played_once(player, clip.air, at_s.tumble, weight.air);
             hold_clip(player, clip.run, self.phase * lengths_s.run, weight.run);
@@ -485,7 +492,11 @@ impl Gait {
     }
 
     fn advance(&mut self, walker: &Walker, moving: bool, rules: &WalkRules, seconds: f32) {
-        let is_hidden = self.on_foot() == 0.;
+        // The three climb weights can leave one rounding bit at contact.
+        // Prepare the held direction while its pose is still hidden. The
+        // landing then fades directly into that gait, without a second
+        // idle-to-walk transition accelerating the blend halfway through.
+        let is_hidden = self.on_foot() == 0. || self.climb.leaves() <= f32::EPSILON;
         match walker.posture {
             Posture::Climbing(climb) if self.clips.climb.is_some() => {
                 self.climb = climb.pose(rules)
