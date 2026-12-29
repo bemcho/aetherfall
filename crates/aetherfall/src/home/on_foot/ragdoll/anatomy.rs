@@ -1,0 +1,133 @@
+//! The private Tidewarden uses Roadside's original metre conversion and bone axes.
+//! Keep all 19 links separate. Bind frames come from the supplied skin.
+use gt_ragdoll::{JointLimit, PartKind, PartShape, RagdollBody, RagdollPart};
+
+pub(super) fn tidewarden() -> RagdollBody {
+    use PartKind::{Arm, Head, Leg};
+    let mut body = RagdollBody::humanoid();
+    let mut pieces = std::mem::take(&mut body.parts);
+    // Keep the template's pelvis, back and chest. Add the neck and collarbones between
+    // them and the head / upper arms. The existing parts are reordered by bone.
+    for i in [3, 5, 8, 9, 12, 15, 18] {
+        let (kind, center, shape, swing, twist) = match i {
+            3 => (
+                Head,
+                [0., 0.024, 0.],
+                PartShape::Sphere { radius: 0.032 },
+                0.38,
+                0.36,
+            ),
+            5 | 9 => (
+                Arm,
+                [0., 0.056, 0.],
+                PartShape::Capsule {
+                    radius: 0.032,
+                    length: 0.112,
+                },
+                0.38,
+                0.31,
+            ),
+            8 | 12 => (
+                Arm,
+                [0., 0.033, 0.],
+                PartShape::Box {
+                    size: [0.046, 0.084, 0.049],
+                },
+                0.85,
+                0.60,
+            ),
+            // These feet run along local +Y and slope down. Their low corner is
+            // 8.3 model centimetres beneath the ankle in the actual bind pose.
+            _ => (
+                Leg,
+                [0., 0.042, 0.014],
+                PartShape::Capsule {
+                    radius: 0.028,
+                    length: 0.138,
+                },
+                0.68,
+                0.44,
+            ),
+        };
+        pieces.push(RagdollPart {
+            bone: i,
+            parent: None,
+            center,
+            shape,
+            kind,
+            limit: JointLimit::Ball { swing, twist },
+        });
+    }
+    pieces.sort_by_key(|part| part.bone);
+    for (i, p) in pieces.iter_mut().enumerate() {
+        p.parent = match i {
+            0 => None,
+            5 | 9 => Some(2),
+            13 | 16 => Some(0),
+            _ => Some(i - 1),
+        };
+        if i == 4 {
+            p.limit = JointLimit::Ball {
+                swing: 0.45,
+                twist: 0.46,
+            };
+        }
+    }
+    body.parts = pieces;
+    body
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Role {
+    Pelvis,
+    Spine,
+    Chest,
+    Neck,
+    Head,
+    Collar,
+    UpperArm,
+    Forearm,
+    Hand,
+    Thigh,
+    Shin,
+    Boot,
+}
+
+impl Role {
+    pub fn from_name(name: &str) -> Self {
+        match name.split('.').next().unwrap() {
+            "Hips" | "hips" => Self::Pelvis,
+            "Spine" | "spine" => Self::Spine,
+            "chest" => Self::Chest,
+            "neck" => Self::Neck,
+            "Head" | "head" => Self::Head,
+            "shoulder" => Self::Collar,
+            "Arm" | "upper_arm" => Self::UpperArm,
+            "Forearm" | "forearm" => Self::Forearm,
+            "Hand" | "hand" => Self::Hand,
+            "Thigh" | "thigh" => Self::Thigh,
+            "Shin" | "shin" => Self::Shin,
+            "Foot" | "foot" => Self::Boot,
+            _ => unreachable!("no physical bone for {name}"),
+        }
+    }
+
+    pub fn mass_share(self, split_torso: bool) -> f32 {
+        match self {
+            Self::Pelvis => 14.,
+            Self::Spine if split_torso => 13.,
+            Self::Spine => 32.,
+            Self::Chest => 17.4,
+            Self::Neck => 1.2,
+            Self::Head if split_torso => 5.8,
+            Self::Head => 7.,
+            Self::Collar => 0.8,
+            Self::UpperArm => 2.7,
+            Self::Forearm => 1.6,
+            Self::Hand => 0.6,
+            Self::Thigh => 14.,
+            Self::Shin => 4.4,
+            Self::Boot => 1.4,
+        }
+    }
+}

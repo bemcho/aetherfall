@@ -1,7 +1,7 @@
 {
   "queue_only_cargo": true,
   "parallel_builds": true,
-  "readonly_data_env": ["AETHERFALL_CITY_WALK_DIR", "AETHERFALL_CITY_WALK_LAYOUT_DIR"],
+  "readonly_data_env": ["AETHERFALL_CITY_WALK_DIR", "AETHERFALL_CITY_WALK_LAYOUT_DIR", "AETHERFALL_RAGDOLL_DIR"],
   "phases": {
     "check": {"run": ["cargo fmt --all -- --check", "if [ \"$#\" -eq 1 ] && [ \"$1\" = --walk-ragdoll ]; then cargo clippy --workspace --all-targets --features aetherfall/walk-ragdoll -- -D warnings; else cargo clippy --workspace --all-targets -- -D warnings; fi"]},
     "test": {

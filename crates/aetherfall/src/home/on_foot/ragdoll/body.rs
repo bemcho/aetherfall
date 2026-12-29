@@ -6,7 +6,7 @@ use gt_ragdoll::{
     JointLimit, PartKind, PartShape, Ragdoll, RagdollBody, RagdollPart, RagdollRules,
 };
 
-use super::Balance;
+use super::{Balance, anatomy::tidewarden};
 
 #[derive(Component)]
 pub(in super::super) struct Skin {
@@ -14,6 +14,7 @@ pub(in super::super) struct Skin {
     pub(super) bind: Vec<Transform>,
     pub(super) parents: Vec<Option<usize>>,
     pub(super) scale: f32,
+    pub(super) roadside: bool,
 }
 
 impl Skin {
@@ -22,8 +23,13 @@ impl Skin {
         members: impl Iterator<Item = Entity>,
         joints: &Query<(&Name, &Transform, &ChildOf)>,
         scale: f32,
+        roadside: bool,
     ) -> Option<Self> {
-        let body = RagdollBody::compact_humanoid();
+        let body = if roadside {
+            tidewarden()
+        } else {
+            RagdollBody::compact_humanoid()
+        };
         let mut found = vec![None; body.bones.len()];
         for e in members {
             let Ok((name, pose, parent)) = joints.get(e) else {
@@ -48,6 +54,7 @@ impl Skin {
             bind,
             parents,
             scale,
+            roadside,
         };
         skin.matches(&body).then_some(skin)
     }
@@ -58,9 +65,13 @@ impl Skin {
                 && t.rotation.is_normalized()
                 && t.scale.abs_diff_eq(Vec3::ONE, 0.001)
         });
+        let root_ok = if self.roadside {
+            self.parents[0].is_none()
+        } else {
+            self.parents[15].is_none() && self.parents[0] == Some(15)
+        };
         checked
-            && self.parents[15].is_none()
-            && self.parents[0] == Some(15)
+            && root_ok
             && body.parts.iter().all(|p| {
                 p.parent
                     .is_none_or(|i| self.parents[p.bone] == Some(body.parts[i].bone))
@@ -92,10 +103,11 @@ impl Skin {
         let turn =
             Quat::from_rotation_x(lean.y + balance.bend * 0.35) * Quat::from_rotation_z(-lean.x);
         pose[1].rotation = (turn * pose[1].rotation).normalize();
-        pose[2].rotation =
-            (turn.inverse().slerp(Quat::IDENTITY, 0.4) * pose[2].rotation).normalize();
+        let head = if self.roadside { 4 } else { 2 };
+        pose[head].rotation =
+            (turn.inverse().slerp(Quat::IDENTITY, 0.4) * pose[head].rotation).normalize();
         if balance.bend > 0.001 {
-            for i in [3, 6] {
+            for i in if self.roadside { [6, 10] } else { [3, 6] } {
                 pose[i].rotation *= Quat::from_rotation_x(-balance.bend * 0.65);
                 pose[i + 1].rotation *= Quat::from_rotation_x(-balance.bend * 0.4);
             }
@@ -104,7 +116,11 @@ impl Skin {
 
     /// The ghost skeleton is world-local, never parented to the game camera or renderer.
     pub(super) fn copy_into(&self, world: &mut World) -> Option<Body> {
-        let description = RagdollBody::compact_humanoid();
+        let description = if self.roadside {
+            tidewarden()
+        } else {
+            RagdollBody::compact_humanoid()
+        };
         let root = world
             .spawn(Transform::from_scale(Vec3::splat(self.scale)))
             .id();
@@ -128,9 +144,14 @@ impl Skin {
             joint_damping: 1.8,
             ..default()
         };
-        let fitted = Ragdoll::resolve_scaled(world, root, description, rules, 1.).ok()?;
-        let mut model = fitted.body().clone();
-        fit_ends(&mut model, &self.bind);
+        let model = if self.roadside {
+            description
+        } else {
+            let fitted = Ragdoll::resolve_scaled(world, root, description, rules, 1.).ok()?;
+            let mut model = fitted.body().clone();
+            fit_ends(&mut model, &self.bind);
+            model
+        };
         let rig = Ragdoll::resolve(world, root, model, rules)?;
         Some(Body { rig, root, joints })
     }
@@ -139,18 +160,25 @@ impl Skin {
     /// direction from shoulder to wrist (or hip to ankle) is preserved. A flexed knee
     /// cannot ask the solver to take the whole error out in one tick.
     pub(super) fn fit_hinges(&self, local: &mut [Transform]) {
-        for i in [4, 7, 10, 13] {
+        let joints = if self.roadside {
+            [7, 11, 14, 17]
+        } else {
+            [4, 7, 10, 13]
+        };
+        for (index, i) in joints.into_iter().enumerate() {
             let a = local[i].translation;
             let b = local[i + 1].translation;
             let end = a + local[i].rotation * b;
-            let (lo, hi) = if i < 9 {
-                (-2.5_f32, 0.06)
-            } else {
-                (-0.035, 2.54)
+            let (lo, hi) = match (self.roadside, index < 2) {
+                (true, true) => (-1.65, 0.25),
+                (true, false) => (-0.18, 1.65),
+                (false, true) => (-2.50, 0.06),
+                (false, false) => (-0.035, 2.54),
             };
-            let axis = local[i].rotation.to_scaled_axis();
+            let bind = self.bind[i].rotation;
+            let axis = (bind.inverse() * local[i].rotation).to_scaled_axis();
             let angle = axis.x.clamp(lo, hi);
-            let hinge = Quat::from_rotation_x(angle);
+            let hinge = bind * Quat::from_rotation_x(angle);
             let fitted = a + hinge * b;
             if let (Some(from), Some(to)) = (fitted.try_normalize(), end.try_normalize()) {
                 let align = Quat::from_rotation_arc(from, to);

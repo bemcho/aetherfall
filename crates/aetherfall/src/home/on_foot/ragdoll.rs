@@ -1,6 +1,8 @@
 //! Home's temporary player body. The walk owns the feet until a physical fall starts.
 //! Only the displayed bones cross into the private metre-scale solver.
+mod anatomy;
 mod body;
+mod catch;
 mod drive;
 mod recovery;
 mod scene;
@@ -73,6 +75,7 @@ pub(super) struct Balance {
     lean: Vec2,
     bend: f32,
     catch: Vec2,
+    brace: Option<catch::Brace>,
     pub(super) impact: Option<(Vec3, f32)>,
 }
 
@@ -153,15 +156,38 @@ fn begin(walker: &mut Walker, solid: &impl Footing, rules: &WalkRules, dt: f32) 
 pub(super) fn takes_over(walk: &mut OnFoot, solid: &impl Footing, dt: f32) -> bool {
     let w = &mut walk.walker;
     let shoved = w.balance.pressed && walk.steering.runs;
+    if walk.steering.rolls.is_some() && !w.balance.pressed && !w.balance.down() {
+        return false;
+    }
+    let sign = if walk.steering.right < 0. { -1. } else { 1. };
+    let impulse = direction_of(w.facing).perp() * (sign * RULES.shove_ns);
+    if shoved
+        && w.balance.ready
+        && !w.balance.down()
+        && w.posture == Posture::Standing
+        && w.velocity_m_s.length() <= walk.rules.walk_m_s
+    {
+        let landing = catch::landing(w, solid, &walk.rules, impulse);
+        if !matches!(landing, catch::Landing::Fall) {
+            let b = &mut w.balance;
+            b.lean = impulse / RULES.mass_kg * 0.52;
+            b.bend = 0.36;
+            b.pressed = false;
+            match landing {
+                catch::Landing::Step(distance) => b.catch = distance / RULES.catch_s,
+                catch::Landing::Palm(at) => b.brace = Some(catch::Brace { at, age: 0. }),
+                catch::Landing::Fall => unreachable!(),
+            }
+            return false;
+        }
+    }
     if !begin(w, solid, &walk.rules, dt) {
         return false;
     }
     if let Some(launch) = &mut w.balance.launch
         && shoved
     {
-        let side = direction_of(w.facing).perp();
-        let sign = if walk.steering.right < 0. { -1. } else { 1. };
-        launch.shove = (side * (sign * RULES.shove_ns)).extend(0.).xzy();
+        launch.shove = impulse.extend(0.).xzy();
     }
     walk.moving = false;
     w.flown_up_m = 0.;
@@ -180,8 +206,15 @@ pub(super) fn react(walk: &mut OnFoot, before: Walker, solid: &impl Footing, sec
     let fade = (-dt / 0.13).exp();
     b.lean *= fade;
     b.bend *= fade;
+    if let Some(brace) = &mut b.brace {
+        brace.age += dt;
+        if brace.age >= RULES.brace_s {
+            b.brace = None;
+        }
+    }
     if w.posture != Posture::Standing {
         b.catch = Vec2::ZERO;
+        b.brace = None;
         return;
     }
     let lost = before.velocity_m_s - w.velocity_m_s;

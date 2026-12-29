@@ -1,5 +1,6 @@
 use super::*;
 use gt_collision::Support;
+mod private_rig;
 
 use super::super::{
     jump::Jump,
@@ -9,6 +10,59 @@ use super::super::{
 
 fn square() -> Stone {
     Stone::Square(Square::flat(Vec3::ZERO))
+}
+
+#[test]
+fn the_same_shove_can_be_caught_on_paving_or_against_a_wall_but_not_over_a_drop() {
+    use super::catch::Landing;
+    let rules = WalkRules::in_metres();
+    let w = Walker::default();
+    let push = Vec2::X * RULES.shove_ns;
+    let open = square();
+    let step = catch::landing(&w, &open, &rules, push);
+    assert!(matches!(step,Landing::Step(shift) if shift.x>0.15 && shift.x<0.30));
+    let mut wall = Square::flat(Vec3::ZERO);
+    let a = Vec3::new(0.42, 0., -2.);
+    let b = Vec3::new(0.42, 0., 2.);
+    wall.faces.extend([
+        [a, b, a + 2. * Vec3::Y],
+        [b, b + 2. * Vec3::Y, a + 2. * Vec3::Y],
+    ]);
+    wall.mesh = gt_collision::SolidMesh::new(&wall.faces).unwrap();
+    assert!(matches!(
+        catch::landing(&w, &Stone::Square(wall), &rules, push),
+        Landing::Palm(_)
+    ));
+    let mut end = Square::flat(Vec3::ZERO);
+    for corner in end.faces.iter_mut().flatten() {
+        corner.x = corner.x.min(0.001);
+    }
+    end.mesh = gt_collision::SolidMesh::new(&end.faces).unwrap();
+    assert!(matches!(
+        catch::landing(&w, &Stone::Square(end), &rules, push),
+        Landing::Fall
+    ));
+}
+
+#[test]
+fn early_countersteering_shortens_a_stumble_without_stopping_the_camera() {
+    let stone = square();
+    let distance = |counter: f32| {
+        let mut walk = OnFoot::at(Vec3::ZERO, Vec2::ZERO);
+        walk.rules = WalkRules::in_metres();
+        walk.walker.balance.ready = true;
+        walk.walker.balance.read(true, false);
+        walk.steering.runs = true;
+        assert!(!takes_over(&mut walk, &stone, 1. / 60.));
+        walk.steering.right = counter;
+        for _ in 0..45 {
+            let before = walk.walker;
+            react(&mut walk, before, &stone, 1. / 60.);
+        }
+        walk.walker.feet.x
+    };
+    assert!(distance(0.) > 0.15);
+    assert!(distance(-1.) < distance(0.) * 0.55);
 }
 
 #[test]
@@ -122,6 +176,7 @@ fn m04() -> Skin {
         bind: bind.to_vec(),
         parents: parents.to_vec(),
         scale: 1.,
+        roadside: false,
     }
 }
 
@@ -262,4 +317,97 @@ fn a_hard_landing_braces_settles_and_returns_control_on_the_paving() {
             fall.body.rig.metrics()
         );
     }
+}
+
+#[test]
+fn a_real_fixed_world_in_the_pose_system_pauses_and_leaves_no_actor_or_clock_behind() {
+    use bevy::time::TimeUpdateStrategy;
+    use std::time::Duration;
+
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, TransformPlugin))
+        .insert_resource(Time::<Fixed>::from_hz(20.))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+            1. / 60.,
+        )));
+    add(&mut app);
+    app.insert_resource(square());
+    let mut skin = m04();
+    let figure = app.world_mut().spawn(Transform::IDENTITY).id();
+    for &pose in &skin.bind {
+        skin.nodes.push(app.world_mut().spawn(pose).id());
+    }
+    let hip = skin.nodes[0];
+    app.world_mut().entity_mut(figure).insert(skin);
+    let mut walk = OnFoot::at(Vec3::ZERO, Vec2::ZERO);
+    walk.rules = WalkRules::in_metres();
+    walk.figure = figure;
+    walk.active = true;
+    walk.walker.balance.ready = true;
+    walk.walker.balance.read(true, true);
+    assert!(begin(&mut walk.walker, &square(), &walk.rules, 1. / 60.));
+    app.insert_resource(walk);
+    app.finish();
+    app.cleanup();
+    for _ in 0..15 {
+        app.update();
+    }
+    let original = app.world().resource::<Time<Fixed>>().timestep();
+    assert_eq!(original, Duration::from_millis(50));
+    assert!(app.world().resource::<OnFoot>().walker.balance.down());
+    let at = *app.world().get::<Transform>(hip).unwrap();
+    app.world_mut().resource_mut::<OnFoot>().active = false;
+    for _ in 0..8 {
+        app.update();
+    }
+    assert_eq!(*app.world().get::<Transform>(hip).unwrap(), at);
+    app.world_mut().remove_resource::<OnFoot>();
+    app.update();
+    assert!(
+        !app.world()
+            .get_non_send::<scene::Stage>()
+            .unwrap()
+            .has_player()
+    );
+    assert_eq!(app.world().resource::<Time<Fixed>>().timestep(), original);
+}
+
+#[test]
+fn a_person_never_counts_as_the_floor_and_a_low_ceiling_keeps_the_rise_down() {
+    let stone = square();
+    let street = street(&stone);
+    assert!(street.supported(Vec3::Y * 0.4, Posture::Crouched).is_some());
+    let mut low = Square::flat(Vec3::ZERO);
+    for mut face in low.faces.clone() {
+        for p in &mut face {
+            p.y += 1.05;
+        }
+        low.faces.push(face);
+    }
+    low.mesh = gt_collision::SolidMesh::new(&low.faces).unwrap();
+    let blocked = Stone::Square(low);
+    let with_beam = Street {
+        stone: &blocked,
+        ..street
+    };
+    assert!(
+        with_beam
+            .supported(Vec3::Y * 0.4, Posture::Crouched)
+            .is_none()
+    );
+}
+
+#[test]
+fn built_up_hips_disqualify_an_arm_only_rest_and_resuming_a_held_fall_needs_support() {
+    let mut recovery = super::recovery::Recovery::default();
+    for _ in 0..120 {
+        assert!(!recovery.supported(Vec3::ZERO, false, 1. / 120.));
+    }
+    for i in 0..60 {
+        assert!(!recovery.supported(Vec3::X * (i as f32) * 0.01, true, 1. / 120.));
+    }
+    for _ in 0..30 {
+        recovery.supported(Vec3::ZERO, true, 1. / 120.);
+    }
+    assert!(recovery.supported(Vec3::ZERO, true, 1. / 120.));
 }

@@ -26,6 +26,13 @@ pub(in super::super) struct Stage {
     fall: Option<Fall>,
 }
 
+#[cfg(test)]
+impl Stage {
+    pub(super) fn has_player(&self) -> bool {
+        self.player.is_some() || self.fall.is_some()
+    }
+}
+
 pub(super) struct Fall {
     pub app: App,
     pub body: Body,
@@ -119,6 +126,14 @@ pub(super) fn pose(
             return;
         }
         skin.loading(&mut clip, walk.walker.balance, walk.walker.facing);
+        if let Some(brace) = walk.walker.balance.brace {
+            let yaw = walk.walker.facing + std::f32::consts::PI;
+            let point = Quat::from_rotation_y(-yaw) * (brace.at - walk.walker.feet)
+                / walk.rules.scale.metres(1.);
+            let t = brace.age / super::RULES.brace_s;
+            let strength = (t * 5.).min((1. - t) * 3.).clamp(0., 1.);
+            skin.reach(&mut clip, point, strength);
+        }
         skin.write(&mut entities.p0(), &clip);
         stage.previous = Some(clip);
         return;

@@ -6,6 +6,7 @@ use gt_ragdoll::{JointLimit, PartKind};
 
 use super::{
     Launch, RULES,
+    anatomy::Role,
     body::{Body, Skin},
 };
 
@@ -15,7 +16,8 @@ struct Segment {
     mass: f32,
     parent: Option<usize>,
     rest: Quat,
-    bone: usize,
+    role: Role,
+    side: f32,
     kind: PartKind,
     hinge: Option<Entity>,
 }
@@ -24,23 +26,6 @@ pub(super) struct Drive {
     links: Vec<Segment>,
     duration: f32,
     incoming: Vec2,
-}
-
-fn share(bone: usize) -> f32 {
-    // Anatomical mass budget. A longer sleeve or a bigger collision box should not
-    // change the player's overall weight. Normalize before applying the fitted density.
-    match bone {
-        0 => 14.,
-        1 => 32.,
-        2 => 7.,
-        3 | 6 => 2.7,
-        4 | 7 => 1.6,
-        5 | 8 => 0.6,
-        9 | 12 => 14.,
-        10 | 13 => 4.4,
-        11 | 14 => 1.4,
-        _ => unreachable!("a model root carries no mass"),
-    }
 }
 
 impl Drive {
@@ -53,7 +38,12 @@ impl Drive {
         dt: f32,
     ) -> Self {
         let model = body.rig.body();
-        let sum: f32 = model.parts.iter().map(|p| share(p.bone)).sum();
+        let role = |i: usize| Role::from_name(&model.bones[i]);
+        let sum: f32 = model
+            .parts
+            .iter()
+            .map(|p| role(p.bone).mass_share(skin.roadside))
+            .sum();
         let weight = RULES.mass_kg;
         let mut hinges = world.query::<(Entity, &RevoluteJoint)>();
         let hinges: Vec<_> = hinges.iter(world).map(|(e, j)| (e, j.body2)).collect();
@@ -61,7 +51,8 @@ impl Drive {
             .bodies()
             .zip(&model.parts)
             .map(|(e, part)| {
-                let mass = weight * share(part.bone) / sum;
+                let role = role(part.bone);
+                let mass = weight * role.mass_share(skin.roadside) / sum;
                 let shape = world.get::<Collider>(e).expect("physical part");
                 let density = mass / shape.mass(1.);
                 let props = shape.mass_properties(density);
@@ -83,7 +74,12 @@ impl Drive {
                     mass,
                     parent: part.parent,
                     rest: skin.bind[part.bone].rotation,
-                    bone: part.bone,
+                    role,
+                    side: if model.bones[part.bone].ends_with(".L") {
+                        1.
+                    } else {
+                        -1.
+                    },
                     kind: part.kind,
                     hinge,
                 }
@@ -124,11 +120,16 @@ impl Drive {
     /// One external impulse at the upper trunk. Its line of action is above the centre
     /// of the chest, so the shoulders turn as well as travelling sideways.
     fn shove(&mut self, world: &mut World, impulse: Vec3) {
-        let link = self.links[1];
+        let link = self
+            .links
+            .iter()
+            .find(|l| l.role == Role::Chest)
+            .unwrap_or(&self.links[1]);
         let q = world.get::<Rotation>(link.entity).unwrap().0;
         let inertia = world.get::<AngularInertia>(link.entity).unwrap();
         let frame = q * inertia.local_frame;
-        let moment = (q * Vec3::Y * 0.16).cross(impulse);
+        let offset = if link.role == Role::Chest { 0.09 } else { 0.16 };
+        let moment = (q * Vec3::Y * offset).cross(impulse);
         let spin = frame * ((frame.inverse() * moment) / inertia.principal);
         world.get_mut::<LinearVelocity>(link.entity).unwrap().0 += impulse / link.mass;
         world.get_mut::<AngularVelocity>(link.entity).unwrap().0 += spin;
@@ -212,25 +213,25 @@ impl Drive {
     }
 }
 
-/// In m04's bind frame +Z is forward, +X left, with hanging arms and legs.
+/// The local bend is relative to each rig's own bind rotation.
 fn target(link: &Segment, toward: Vec2) -> (f32, f32, f32) {
-    let side = if matches!(link.bone,3..=5|9..=11) {
-        1.
-    } else {
-        -1.
-    };
+    use Role::*;
+    let side = link.side;
     let lead = (side * toward.x).max(0.);
-    match link.bone {
-        1 => (0.32 + toward.y * 0.14, -0.26 * toward.x, RULES.trunk_nm),
-        2 => (0.42, 0.12 * toward.x, RULES.extremity_nm),
-        3 | 6 => (
+    match link.role {
+        Spine => (0.25 + toward.y * 0.1, -0.21 * toward.x, RULES.trunk_nm),
+        Chest => (0.16 + toward.y * 0.09, -0.15 * toward.x, RULES.trunk_nm),
+        Neck => (0.15, 0.07 * toward.x, RULES.extremity_nm),
+        Head => (0.34, 0.12 * toward.x, RULES.extremity_nm),
+        Collar => (0.12, -side * 0.16 * lead, RULES.extremity_nm),
+        UpperArm => (
             -0.65 - 0.45 * toward.y,
             side * (0.32 + 0.65 * lead),
             RULES.limb_nm,
         ),
-        4 | 7 => (-0.82 + 0.36 * lead, 0., RULES.limb_nm),
-        9 | 12 => (-0.6 - 0.23 * lead, side * 0.10, RULES.trunk_nm),
-        10 | 13 => (1.12 - 0.22 * lead, 0., RULES.limb_nm),
-        _ => (0., 0., RULES.extremity_nm),
+        Forearm => (-0.82 + 0.36 * lead, 0., RULES.limb_nm),
+        Thigh => (-0.60 - 0.23 * lead, side * 0.10, RULES.trunk_nm),
+        Shin => (1.12 - 0.22 * lead, 0., RULES.limb_nm),
+        Hand | Boot | Pelvis => (0., 0., RULES.extremity_nm),
     }
 }
