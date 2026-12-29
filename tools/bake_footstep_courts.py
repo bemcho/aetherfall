@@ -1,6 +1,6 @@
 """Write the two court footstep grids from an existing city and its walking cells.
 
-    python3 tools/bake_footstep_courts.py ROOT data/home/footstep-courts.bin
+    python3 tools/bake_footstep_courts.py ROOT assets/audio/footstep-courts.bin
 
 ROOT contains city/ and walk/cells/. Each grid is 128 southward rows of 128
 eastward little-endian i16s. Magnitude is height above the root in 1/128 city

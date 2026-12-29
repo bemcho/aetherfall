@@ -1,13 +1,5 @@
 # Open issues
 
-## Store the two binary court grids with the audio assets
-
-On 29/12/2026, the movement sound gate 866661bb caught four 0x0d bytes in
-`data/home/footstep-courts.bin`. The two grids encode signed 16-bit heights.
-The text-only guard for data, packs and fixtures correctly rejects those bytes.
-Move the grid to `assets/audio/footstep-courts.bin`, update the baker,
-its test and the game together, and verify byte identity. Keep the guard intact.
-
 ## A signal before the first exit-trap command can interrupt installer cleanup
 
 The 29/12/2026 review of `2b740439` found a smaller, earlier window in
