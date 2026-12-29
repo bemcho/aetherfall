@@ -3,16 +3,6 @@
 //! one of its first reading, as `gt_stream` shows no later one.
 
 use bevy::prelude::*;
-use bevy::{
-    pbr::{MeshInputUniform, MeshUniform},
-    render::{
-        ExtractSchedule, MainWorld, RenderApp,
-        batching::gpu_preprocessing::BatchedInstanceBuffers,
-        mesh::allocator::{ElementClass, MeshAllocator},
-        renderer::RenderDevice,
-        slab_allocator::SlabItemLayout,
-    },
-};
 use gt_stream::{StreamedModels, VramReading};
 
 use super::{CityUpdate, NewCity};
@@ -55,8 +45,6 @@ impl MemoryMoment {
 /// The lines still to write, and the most memory the driver has reported in use.
 #[derive(Resource, Default)]
 pub(super) struct MemoryLog {
-    sample: usize,
-    followup: Option<f32>,
     /// Each with the time from which its reading is fresh.
     due: Vec<(f32, MemoryMoment)>,
     peak: Option<u64>,
@@ -150,9 +138,6 @@ fn line(moment: &str, amount: &str, bytes: u64, first: VramReading) -> String {
 }
 
 pub(super) fn add(app: &mut App) {
-    if let Some(render) = app.get_sub_app_mut(RenderApp) {
-        render.add_systems(ExtractSchedule, inspect_garden_buffers);
-    }
     app.add_message::<MemoryMoment>()
         .init_resource::<MemoryLog>()
         .add_systems(Update, tell_that_home_shows.after(CityUpdate))
@@ -193,126 +178,8 @@ fn write_memory_lines(
     } else {
         log.due_lines(usage, first, now_s)
     };
-    if !lines.is_empty() || log.followup.is_some_and(|at| now_s >= at) {
-        log.sample += 1;
-        log.followup = (!lines.is_empty()).then_some(now_s + 8.0);
-        info!("Garden audit moment={} driver={usage:?}", log.sample);
-    }
     for line in lines {
         info!("{line}");
-    }
-}
-
-// Temporary allocation census for the R13 switch. Remove after the measurement.
-fn inspect_garden_buffers(
-    main: Res<MainWorld>,
-    device: Res<RenderDevice>,
-    meshes: Res<MeshAllocator>,
-    batches: Option<Res<BatchedInstanceBuffers<MeshUniform, MeshInputUniform>>>,
-    mut last: Local<usize>,
-) {
-    use std::collections::BTreeMap;
-    let id = main.resource::<MemoryLog>().sample;
-    if *last == id {
-        return;
-    }
-    *last = id;
-    let server = main.resource::<AssetServer>();
-    let mut usage = BTreeMap::new();
-    for (key, &slab) in &meshes.key_to_slab {
-        let Some(slice) = meshes.slab_allocation_slice(key, slab) else {
-            continue;
-        };
-        let path = server.get_path(key.mesh_id);
-        let file = path.as_ref().and_then(|p| p.path().to_str()).unwrap_or("");
-        let category = if file.starts_with("species/close/") {
-            "close"
-        } else if file.starts_with("species/") {
-            "base"
-        } else if file.starts_with("far/") {
-            "far"
-        } else if file.starts_with("replacements/") {
-            "replacement"
-        } else if file.is_empty() {
-            "runtime"
-        } else {
-            "city"
-        };
-        let entry = usage.entry((slab, category)).or_insert((0usize, 0u64));
-        entry.0 += 1;
-        entry.1 += slice.range.len() as u64 * meshes.slabs[&slab].element_layout().size();
-    }
-    info!(
-        "Garden audit slabs id={id} bytes={} count={} meshes={} images={}",
-        meshes.slabs_size(),
-        meshes.slab_count(),
-        main.resource::<Assets<Mesh>>().len(),
-        main.resource::<Assets<Image>>().len()
-    );
-    for ((slab, category), (count, live)) in usage {
-        let buffer = &meshes.slabs[&slab];
-        let kind = match buffer.element_class() {
-            ElementClass::Vertex => "vertex",
-            ElementClass::Index => "index",
-            _ => "other",
-        };
-        info!(
-            "Garden audit mesh id={id} slab={slab} kind={kind} stride={} bytes={} group={category} count={count} live={live}",
-            buffer.element_layout().size(),
-            buffer.buffer_size()
-        );
-    }
-    if let Some(batches) = batches {
-        let current = batches
-            .current_input_buffer
-            .buffer()
-            .buffer()
-            .map_or(0, |b| b.size());
-        let previous = batches
-            .previous_input_buffer
-            .buffer()
-            .map_or(0, |b| b.size());
-        let phase: u64 = batches
-            .phase_instance_buffers
-            .values()
-            .map(|p| p.data_buffer.buffer().map_or(0, |b| b.size()))
-            .sum();
-        info!("Garden audit batches id={id} current={current} previous={previous} phase={phase}");
-    }
-    let Some(report) = device.wgpu_device().generate_allocator_report() else {
-        return;
-    };
-    info!(
-        "Garden audit heap id={id} allocated={} reserved={} blocks={} allocations={}",
-        report.total_allocated_bytes,
-        report.total_reserved_bytes,
-        report.blocks.len(),
-        report.allocations.len()
-    );
-    for (block, entry) in report.blocks.iter().enumerate() {
-        let allocations = &report.allocations[entry.allocations.clone()];
-        let mut groups = BTreeMap::new();
-        let mut live = 0;
-        for allocation in allocations {
-            let total = groups
-                .entry(allocation.name.as_str())
-                .or_insert((0usize, 0u64));
-            total.0 += 1;
-            total.1 += allocation.size;
-            live += allocation.size;
-        }
-        info!(
-            "Garden audit block id={id} block={block} bytes={} live={live} count={}",
-            entry.size,
-            allocations.len()
-        );
-        for (name, (count, bytes)) in groups {
-            if bytes >= MIB {
-                info!(
-                    "Garden audit allocation id={id} block={block} bytes={bytes} count={count} name={name}"
-                );
-            }
-        }
     }
 }
 
