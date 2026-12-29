@@ -319,7 +319,7 @@ run_ultra_pictures() {
 run_auto_switch() {
     local steps="$clear_table ${exchange/settle:exchange/settle:automatic}"
     steps+=" $(choose_gardens 1 Left choose-ultra) sleep:1 settle:full"
-    steps+=" $(choose_gardens 1 Right choose-auto) sleep:1 settle:restored sleep:12 settle:idle"
+    steps+=" $(choose_gardens 1 Right choose-auto) sleep:1 settle:restored"
     play_or_fail auto-switch "$city" auto off "$steps" 1280x720 4
 }
 
