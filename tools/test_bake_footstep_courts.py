@@ -74,7 +74,7 @@ class CourtCues(unittest.TestCase):
         self.assertEqual(grid[3 * 128 + 3], 0)
 
     def test_shipped_grid_at_both_sides_of_each_boundary(self):
-        raw = (Path(__file__).resolve().parents[1] / "data/home/footstep-courts.bin").read_bytes()
+        raw = (Path(__file__).resolve().parents[1] / "assets/audio/footstep-courts.bin").read_bytes()
         self.assertEqual(len(raw), 65536)
         for tile, row, col, expected in [(0, 66, 58, 1236), (0, 66, 62, -1245),
                                          (1, 70, 66, 1236), (1, 74, 66, -1248)]:
