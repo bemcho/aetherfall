@@ -425,10 +425,12 @@ pub(super) fn city_with_gardens_in(
 }
 
 /// All tests share one task pool, and a thread that waits there runs systems of other apps: their
-/// lines would land in the log that `logged_by` takes on that thread. So every app whose gardens
-/// can write a counted line runs `Update` and `PostUpdate`, where they log, on the thread that
-/// runs the app.
+/// lines would land in the log that `logged_by` takes on that thread. Keep the release check in
+/// `PreUpdate` and the later planting and fitting logs on the thread that runs the app.
 pub(super) fn run_the_logging_schedules_on_this_thread(app: &mut App) {
+    app.edit_schedule(PreUpdate, |schedule| {
+        schedule.set_executor(SingleThreadedExecutor::new());
+    });
     app.edit_schedule(Update, |schedule| {
         schedule.set_executor(SingleThreadedExecutor::new());
     });
@@ -1103,6 +1105,163 @@ fn packed_close_plants_still_warm_from_three_corners() {
         drawn_like(&corners, &mut layouts),
         drawn_like(&whole, &mut layouts)
     );
+}
+
+/// No Settings plugin in the real-loader fixture. Select the corresponding
+/// default through the regular row reader before the next planting.
+fn request_profile(app: &mut App, profile: StartupGraphics) {
+    use bevy::ecs::system::RunSystemOnce;
+
+    app.insert_resource(profile);
+    app.world_mut()
+        .run_system_once(read_the_gardens_row)
+        .unwrap();
+    app.update();
+}
+
+#[test]
+fn garden_switch_reuses_shared_files_and_releases_unselected_tiers() {
+    use StartupGraphics::{Full, Minimum};
+
+    let scratch = Scratch::new("gardens-share-on-switch");
+    let folder = release_with_two_close_models(&scratch);
+    let (mut app, source) = city_with_gardens(&folder, Source::default());
+    let shared = layout::species_file(Tier::Detail, "cypress");
+    let optional = layout::species_file(Tier::Detail, "dandelion");
+    for (profile, optional_reads) in [(Minimum, 0), (Full, 1), (Minimum, 1)] {
+        request_profile(&mut app, profile);
+        fit(&mut app);
+        let species = app.world().resource::<GardenSpecies>();
+        assert_eq!(source.times_read(&shared), 1, "{profile} tree");
+        assert_eq!(
+            source.times_read("replacements/detail/infill.glb"),
+            1,
+            "{profile} replacement"
+        );
+        assert_eq!(source.times_read(&optional), optional_reads);
+        assert_eq!(
+            species.0.contains_key(&(Tier::Detail, "dandelion".into())),
+            profile == Full
+        );
+        assert_eq!(species.has_close_meshes(), profile == Full);
+        assert!(garden_root_shown(&mut app));
+    }
+    choose(&mut app, GardenChoice::Off);
+    app.update();
+    assert!(app.world().resource::<GardenSpecies>().0.is_empty());
+    assert!(app.world().resource::<GardenScenes>().0.is_empty());
+    request_profile(&mut app, Full);
+    fit(&mut app);
+    assert_eq!(source.times_read(&shared), 2, "Off lets the tree go");
+    assert_eq!(source.times_read("replacements/detail/infill.glb"), 2);
+}
+
+#[test]
+fn garden_switch_cancelled_by_off_drops_the_pending_files() {
+    let scratch = Scratch::new("gardens-switch-off");
+    let folder = release_with_models(&scratch, &[INFILL_COVER]);
+    let (mut app, source) = city_with_gardens(&folder, Source::default());
+    request_profile(&mut app, StartupGraphics::Minimum);
+    fit(&mut app);
+    request_profile(&mut app, StartupGraphics::Full);
+    assert!(app.world().resource::<GardenState>().shared.is_some());
+    choose(&mut app, GardenChoice::Off);
+    app.update();
+    assert!(app.world().resource::<GardenState>().shared.is_none());
+    assert!(matches!(
+        app.world().resource::<GardenState>().release,
+        ReleaseCheck::NotAsked
+    ));
+    assert_the_city_is_as_it_was(&mut app);
+    request_profile(&mut app, StartupGraphics::Full);
+    fit(&mut app);
+    assert_eq!(source.times_read("species/detail/cypress.glb"), 2);
+}
+
+#[test]
+fn garden_switch_rechecks_even_the_files_it_could_reuse() {
+    let scratch = Scratch::new("gardens-switch-rechecks-shared");
+    let folder = release_with_models(&scratch, &[INFILL_COVER]);
+    let (mut app, _) = city_with_gardens(&folder, Source::default());
+    request_profile(&mut app, StartupGraphics::Minimum);
+    fit(&mut app);
+    let shared = layout::species_file(Tier::Detail, "cypress");
+    fixtures::write(&folder, &shared, b"changed without a new checksum");
+    request_profile(&mut app, StartupGraphics::Full);
+    assert_eq!(refusal(&mut app), Refusal::Pin);
+    app.update();
+    assert!(app.world().resource::<GardenSpecies>().0.is_empty());
+    assert!(app.world().resource::<GardenScenes>().0.is_empty());
+}
+
+#[test]
+fn garden_switch_does_not_reuse_handles_for_a_different_sealed_release() {
+    let scratch = Scratch::new("gardens-switch-new-seal");
+    let folder = release_with_models(&scratch, &[INFILL_COVER]);
+    let (mut app, source) = city_with_gardens(&folder, Source::default());
+    request_profile(&mut app, StartupGraphics::Minimum);
+    fit(&mut app);
+    let shared = layout::species_file(Tier::Detail, "cypress");
+    let model = glb(&["second tree"], ColourMap::Inside(&ktx2()));
+    fixtures::write(&folder, &shared, &model);
+    source.files.root.insert_asset(Path::new(&shared), model);
+    fixtures::seal(&folder);
+    request_profile(&mut app, StartupGraphics::Full);
+    fit(&mut app);
+    assert_eq!(
+        source.times_read(&shared),
+        2,
+        "a different file needs a fresh handle"
+    );
+}
+
+#[test]
+fn garden_switch_rejects_bad_close_maps_and_checks_a_new_manifest_independently() {
+    for changed_manifest in [false, true] {
+        let scratch = Scratch::new("gardens-switch-new-map");
+        let folder = release_with_a_shared_close_map(&scratch);
+        let (mut app, source) = city_with_gardens(&folder, Source::default());
+        request_profile(&mut app, StartupGraphics::Minimum);
+        fit(&mut app);
+        if changed_manifest {
+            // The old pin would still pass, but the new manifest no longer lists this file.
+            fixtures::unlist(&folder, &close_map());
+        } else {
+            fixtures::write(&folder, &close_map(), b"changed after the Auto fit");
+        }
+        request_profile(&mut app, StartupGraphics::Full);
+        fit(&mut app);
+        assert!(close_meshes_asked_for(&app).is_empty());
+        assert_eq!(source.times_read(&close_file()), 0);
+        assert!(garden_root_shown(&mut app));
+    }
+}
+
+#[test]
+fn a_reloaded_surface_keeps_the_live_close_mesh_packed() {
+    let scratch = Scratch::new("gardens-live-packed-mesh");
+    let folder = release_with_close_models(&scratch);
+    let (mut app, source) = city_with_gardens(&folder, Source::default());
+    app.insert_resource(StartupGraphics::Compact);
+    choose(&mut app, GardenChoice::Ultra);
+    fit(&mut app);
+    let close = close_species(&app);
+    let mesh = close.mesh.clone();
+    let surface = close.surface.as_ref().unwrap().id();
+    fit_anew(&mut app, GardenChoice::High);
+    run_until(&mut app, "the old source material to leave", |app| {
+        !app.world()
+            .resource::<Assets<StandardMaterial>>()
+            .contains(surface)
+    });
+    fit_anew(&mut app, GardenChoice::Ultra);
+    assert_eq!(source.times_read(&close_file()), 2);
+    assert_eq!(close_species(&app).mesh.id(), mesh.id());
+    let loaded = app.world().resource::<Assets<Mesh>>().get(&mesh).unwrap();
+    assert!(matches!(
+        loaded.attribute(Mesh::ATTRIBUTE_NORMAL),
+        Some(VertexAttributeValues::Snorm16x2(_))
+    ));
 }
 
 #[test]
