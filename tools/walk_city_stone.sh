@@ -66,6 +66,7 @@ MARKS = {
     "street-slopes-and-retaining-edges.glb": [
         "Warm paving | bank",
         "Sunwarmed rift | to rock-floor",
+        "Sandstone courses | to bank-rock",
     ],
     "island-seams.glb": [
         "Rock floor | to bank-rock",

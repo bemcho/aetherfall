@@ -11,7 +11,7 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bake_walk_solid import Box, Obstacles, registered_parts, solid_faces
+from bake_walk_solid import Box, Obstacles, registered_parts, solid_surfaces
 from check_city_full_release import INSTALLED, glb_chunks, read, size_limit
 from test_sun_record import hits
 
@@ -38,6 +38,22 @@ CREST = (
     ((-271.52, 2.85, 102.85), (-271.52, 2.85, 104.05)),
 )
 
+# The close-up also showed where the former upright rock would be visible
+# as a pale strip after lowering the crest. Sample both ends and the turn.
+CURVE = ((-276.00, 109.14), (-275.06, 104.83), (-272.55, 102.97),
+         (-269.52, 102.42), (-270.24, 101.96), (-267.59, 104.93))
+
+# The first RC-25 repair closed the central sightline but left a wedge on
+# either side of the next corner. Sample each return in three places.
+DOME_ENDS = (
+    ((-347.08358, 9.282632, -106.118832), (-347.99090, 3.554040, -106.118832)),
+    ((-345.35399, 8.870756, -106.219770), (-346.26131, 3.142164, -106.219770)),
+    ((-343.912665, 8.527526, -106.303885), (-344.819985, 2.798934, -106.303885)),
+    ((-348.898017, 9.772632, -104.981464), (-348.740463, 4.044040, -105.875000)),
+    ((-349.241270, 9.815379, -103.196699), (-348.784030, 4.647541, -105.789841)),
+    ((-349.469822, 9.846879, -102.035454), (-348.877828, 5.154581, -105.392816)),
+)
+
 
 def cuts(faces, start, end):
     """Does the finite segment hit a triangle from either direction?"""
@@ -59,20 +75,21 @@ def local_faces(city, tier, parts):
     targets = np.array([target for _, target in OPENINGS.values()] + [start for start, _ in CREST])
     bounds = Box(targets.min(0) - 12, targets.max(0) + 12)
     obstacles = Obstacles(with_rooms=False)
-    pieces = []
+    pieces, floors = [], []
     for part in parts:
         if (part["id"] not in ("island", "island-seams", "street-slopes-and-retaining-edges")
                 and not part["id"].startswith(("rc-25-", "rc-28-", "rc-35-", "rc-37-", "rc-65-", "rc-75-"))):
             continue
         raw = model_bytes(city, tier, part)
-        for faces in solid_faces(raw, part, obstacles, bounds):
+        for material, faces in solid_surfaces(raw, part, obstacles, bounds):
             low, high = faces.min(1), faces.max(1)
             keep = np.zeros(len(faces), dtype=bool)
             for target in targets:
                 keep |= ((high >= target - 12) & (low <= target + 12)).all(1)
             if keep.any():
                 pieces.append(faces[keep])
-    return np.concatenate(pieces).astype(float)
+                floors.append(np.full(len(pieces[-1]), material.split(" | ", 1)[0] == "Rock floor"))
+    return np.concatenate(pieces).astype(float), np.concatenate(floors)
 
 
 class GardenSightlines(unittest.TestCase):
@@ -94,6 +111,7 @@ class InstalledGardenEdges(unittest.TestCase):
         if not cls.city.exists() and not os.environ.get("AETHERFALL_CITY_DIR"):
             raise unittest.SkipTest("R20 is not installed")
         _, cls.parts = registered_parts(cls.city)
+        cls.surfaces = {tier: local_faces(cls.city, tier, cls.parts) for tier in ("detail", "distance")}
 
     def test_garden_banks_have_an_opaque_measured_material_in_each_tier(self):
         slopes = next(part for part in self.parts if part["id"] == "street-slopes-and-retaining-edges")
@@ -122,8 +140,7 @@ class InstalledGardenEdges(unittest.TestCase):
                 self.assertLessEqual(np.abs(distance).max(), 0.75)
 
     def test_the_eight_joints_are_backed_and_the_west_garden_has_no_raised_blade(self):
-        for tier in ("detail", "distance"):
-            faces = local_faces(self.city, tier, self.parts)
+        for tier, (faces, _) in self.surfaces.items():
             for name, (eye, target) in OPENINGS.items():
                 # The matched cameras stand 24 units away. Restrict the ray
                 # to the joint so a distant wall cannot count as a repair.
@@ -135,6 +152,42 @@ class InstalledGardenEdges(unittest.TestCase):
                     self.assertFalse(cuts(faces, start, end))
             with self.subTest(tier=tier, floor="west garden"):
                 self.assertTrue(cuts(faces, (-274, 2.16, 105), (-274, 1.98, 105)))
+
+    def test_the_exposed_shoulder_follows_the_earth_around_the_curve(self):
+        for tier, (faces, floor) in self.surfaces.items():
+            for east, south in CURVE:
+                # Check the first hit. A hidden layer of earth under an
+                # exposed rock triangle cannot satisfy this regression.
+                with self.subTest(tier=tier, curve=(east, south)):
+                    origin = np.array([east, 2.64, south])
+                    depth = hits(origin, np.array([[0., -1., 0.]]), faces)[0]
+                    self.assertLess(depth.min(), 0.85)
+                    self.assertTrue(floor[depth.argmin()])
+
+    def test_no_hairline_between_rock_and_the_former_west_paving_overhang(self):
+        # A second line of sight becomes visible once the overhang is down.
+        # Stay near the floor so the old overhang cannot hide a gap below it.
+        above = (-256.8937236235, 2.8542184056, 119.2868566216)
+        below = (-257.0982555507, 1.6822187379, 118.3733012212)
+        for tier, (faces, _) in self.surfaces.items():
+            with self.subTest(tier=tier):
+                self.assertTrue(cuts(faces, above, below))
+
+    def test_west_lodge_paving_meets_the_rock_without_a_fin(self):
+        # A vertical patch behind the original lip would close the opening
+        # but leave the raised sheet. Check the air and the return below it.
+        for tier, (faces, _) in self.surfaces.items():
+            for east in (-321.59, -320.71, -319.95):
+                with self.subTest(tier=tier, east=east):
+                    self.assertFalse(cuts(faces, (east, 3.69, -63.10), (east, 3.69, -61.72)))
+            with self.subTest(tier=tier, support="steep return"):
+                self.assertTrue(cuts(faces, (-319.94, 3.37, -62.06), (-319.94, 1.75, -62.06)))
+
+    def test_both_ends_of_the_west_dome_joint_are_closed(self):
+        for tier, (faces, _) in self.surfaces.items():
+            for start, end in DOME_ENDS:
+                with self.subTest(tier=tier, start=start):
+                    self.assertTrue(cuts(faces, start, end))
 
 
 if __name__ == "__main__":

@@ -26,8 +26,8 @@ LARGE_WINDOW = ["display.mode = windowed", "display.size = 1920x1080"]
 WALK = TOOLS / "walk_city_stone.sh"
 ISLAND, SLOPES, SEAMS = "island", "street-slopes-and-retaining-edges", "island-seams"
 # The marked primitives of the detail tier in the made-up marked cities. The first is marked as R7:
-# two of the island's, one of the slopes'. The second wears each of the 15 marks once.
-MARKED_PRIMITIVES = {"city-marked": 3, "city-seams": 15}
+# two of the island's, one of the slopes'. The second wears each of the 16 marks once.
+MARKED_PRIMITIVES = {"city-marked": 3, "city-seams": 16}
 # The marked primitives of the installed releases: r18 is the first with the seams part.
 SEALED_PRIMITIVES = {"release-2c4e6706-r16": 153, "release-2c4e6706-r17": 153,
                      "release-2c4e6706-r18": 282, "release-2c4e6706-r19": 286}
@@ -552,9 +552,13 @@ class MarkedPrimitives(unittest.TestCase):
         banks = ["Sunwarmed rift", "Sunwarmed rift | to rock-floor", "Sunwarmed rift | to flags"]
         self.assert_counts(self.city("banks", {**UNMARKED_MODELS, SLOPES: banks}), 1)
 
+    def test_only_the_measured_sandstone_return_counts_on_the_slopes(self):
+        names = ["Sandstone courses", "Sandstone courses | to bank-rock", "Sandstone courses | to rift"]
+        self.assert_counts(self.city("returns", {**UNMARKED_MODELS, SLOPES: names}), 1)
+
     def test_a_city_from_before_the_seams_part_counts_without_it(self):
         old = [(file, material) for file, material in walk_marks()
-               if file != f"{SEAMS}.glb" and material != "Sunwarmed rift | to rock-floor"]
+               if file != f"{SEAMS}.glb" and " | to " not in material]
         self.assert_counts(self.city("old", models_of(old)), 4)
 
     def test_a_missing_model_is_refused(self):
@@ -625,8 +629,9 @@ class MarkedPrimitives(unittest.TestCase):
         document = {"materials": [{}, {"name": "Rock floor | to rift"}],
                     "meshes": [{"primitives": [{}, {"material": 0}, {"material": 1}]}]}
         (city / f"modules/detail/{SEAMS}.glb").write_bytes(glb(json.dumps(document).encode()))
-        # Three island and two slope marks survive the replacement of the seams model.
-        self.assert_counts(city, 5 + 1)
+        # Only the named primitive in the replacement should add to the other models.
+        others = sum(file != f"{SEAMS}.glb" for file, _ in game_marks(BORDER_SOURCE.read_text()))
+        self.assert_counts(city, others + 1)
 
     def test_the_sealed_cities_keep_their_count(self):
         installed = {release: wanted for release, wanted in SEALED_PRIMITIVES.items()

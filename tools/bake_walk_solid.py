@@ -219,13 +219,20 @@ def part_faces(city, part, obstacles, box):
 
 def solid_faces(raw, part, obstacles, box):
     """The solid triangles of the model `raw` in the place of `part`."""
+    for _, faces in solid_surfaces(raw, part, obstacles, box):
+        yield faces
+
+
+def solid_surfaces(raw, part, obstacles, box):
+    """Yield the material name alongside each group of placed collision triangles."""
     doc, data = glb_chunks(raw, part["id"])
     for mesh, world in meshes(doc, part["translation"], obstacles):
         for primitive in mesh["primitives"]:
             require(primitive.get("mode", 4) == 4, "non-triangle primitive")
+            name = ""
             if "material" in primitive:
-                material = item(doc["materials"], primitive["material"])
-                if not obstacles.material(material.get("name", "")):
+                name = item(doc["materials"], primitive["material"]).get("name", "")
+                if not obstacles.material(name):
                     continue
             local = positions(doc, data, primitive["attributes"]["POSITION"])
             points = placed(local, world).astype("<f4")
@@ -241,7 +248,7 @@ def solid_faces(raw, part, obstacles, box):
             if (low < box.low).any() or (high > box.high).any():
                 faces = touching(faces, box)
             if len(faces):
-                yield faces
+                yield name, faces
 
 
 def registered_parts(city):

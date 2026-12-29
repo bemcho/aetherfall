@@ -8,7 +8,7 @@
 //! meets a rock. There a material's name says what lies across the line (`Rock floor | to rift`) and
 //! each point how far the line is, and the shader makes the border from that ([`Side::Meets`],
 //! [`Side::DarkRock`], [`Side::SandyDarkRock`]). The garden banks on street slopes use
-//! the same measured line in the vertex alpha where rock meets the earthen path.
+//! the same measurement where rock meets the earthen path or the sandstone below it.
 //!
 //! A release without marks (R6 and before) loads and draws nothing more. A marked mesh that cannot
 //! be blended (no vertex colour, no city root, or the city does not list the other map) keeps the
@@ -146,7 +146,7 @@ impl Side {
 const SEAMS_PART: &str = "island-seams.glb";
 
 /// The marked materials: the model's file name, the material's exact name in it, and its side.
-const MARKS: [(&str, &str, Side); 15] = [
+const MARKS: [(&str, &str, Side); 16] = [
     ("island.glb", "Warm paving | bank", Side::Paving),
     (
         "street-slopes-and-retaining-edges.glb",
@@ -157,6 +157,11 @@ const MARKS: [(&str, &str, Side); 15] = [
         "street-slopes-and-retaining-edges.glb",
         "Sunwarmed rift | to rock-floor",
         Side::Meets(Family::RockFloor),
+    ),
+    (
+        "street-slopes-and-retaining-edges.glb",
+        "Sandstone courses | to bank-rock",
+        Side::Meets(Family::BankRock),
     ),
     ("island.glb", "Sunwarmed rift | bank", Side::Rock),
     ("island.glb", "Basalt | sand", Side::GreyRock),
@@ -709,6 +714,32 @@ mod tests {
                 incoming_of(&app, bank),
                 "city://modules/maps/rock-floor-colour.png"
             );
+            assert_eq!(wearing_border(&mut app), 1);
+        }
+    }
+
+    #[test]
+    fn a_garden_wall_keeps_its_ashlar_grid_where_the_rock_fades_out() {
+        const RETURN: &str = "Sandstone courses | to bank-rock";
+        assert_eq!(mark_of(&path(ISLAND), RETURN), None);
+        assert_eq!(mark_of(&path(SEAMS), RETURN), None);
+        for model in [
+            "city://modules/detail/street-slopes-and-retaining-edges.glb",
+            SLOPES,
+        ] {
+            assert_eq!(mark_of(&path(model), "Sandstone courses"), None);
+            let mut app = city_app(&[]);
+            let map = colour_map("ashlar");
+            let source = material_of(&mut app, model, 1, &map);
+            let wall = named(&mut app, &source, RETURN);
+            app.update();
+            let stone = &weathered(&app, wall).extension;
+            assert_eq!(stone.laying, blocks(6, 12));
+            assert_eq!(
+                stone.seam.map(|seam| seam.side),
+                Some(Side::Meets(Family::BankRock))
+            );
+            assert_eq!(incoming_of(&app, wall), colour_map("bank-rock"));
             assert_eq!(wearing_border(&mut app), 1);
         }
     }
