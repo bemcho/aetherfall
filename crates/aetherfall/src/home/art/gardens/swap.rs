@@ -53,7 +53,7 @@ use super::{
     },
     planting::{
         BedBeingPlanted, BedRanging, GardenChunk, GardenRoot, GardenSpecies, MeshRequests,
-        SpeciesMeshes,
+        SpeciesMeshes, species_compression,
     },
     refused,
     subtractions::{LoadedModule, ModuleAction, plan_subtractions},
@@ -381,7 +381,12 @@ impl Arrivals {
 
     fn note_species(&mut self, files: &DrawnFiles, meshes: &SpeciesMeshes) {
         self.note_mesh(files, meshes.mesh.id());
-        self.note_surface(files, &files.materials, meshes.surface.id(), |plain| plain);
+        if let Some(surface) = &meshes.surface {
+            self.note_surface(files, &files.materials, surface.id(), |plain| plain);
+        } else if files.meshes.contains(&meshes.mesh) {
+            // A mesh already resident when requested gets its surface next PreUpdate.
+            self.waiting = true;
+        }
     }
 
     /// Every mesh `choice` holds but those Ultra alone draws, which `note_close` notes.
@@ -784,6 +789,7 @@ fn unchecked(file: String, reason: &str) -> GardenError {
 /// What loading the close files reads and writes, but for where the meshes are kept.
 #[derive(SystemParam)]
 pub(super) struct CloseFiles<'w> {
+    graphics: Res<'w, super::StartupGraphics>,
     folder: Res<'w, GardenFolder>,
     row: Res<'w, GardenRow>,
     wind: Res<'w, WindClock>,
@@ -836,8 +842,9 @@ impl CloseFiles<'_> {
                         materials: &mut self.materials,
                         species,
                     };
-                    requests.mesh(Tier::Close, name);
-                    requests.mesh(Tier::Middle, name);
+                    for tier in [Tier::Close, Tier::Middle] {
+                        requests.mesh(tier, name, species_compression(tier, name, *self.graphics));
+                    }
                 }
                 Poll::Ready(Err(why)) => give_up_close(release, name, why),
             }

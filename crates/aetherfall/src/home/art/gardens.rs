@@ -102,7 +102,7 @@ use std::{fmt, path::PathBuf};
 
 use af_home::time::{Day, day_of};
 use bevy::{
-    asset::AssetEventSystems,
+    asset::{AssetEventSystems, AssetTrackingSystems, handle_internal_asset_events},
     camera::{CameraUpdateSystems, visibility::VisibilitySystems},
     ecs::system::SystemParam,
     pbr::{MaterialPlugin, PbrPlugin},
@@ -438,6 +438,7 @@ fn add_planting(app: &mut App, playtest: bool) {
         } else {
             f32::INFINITY
         }))
+        .init_resource::<StartupGraphics>()
         .init_resource::<CloseLoad>()
         .init_resource::<LateSpecies>()
         .init_resource::<GardenSpecies>()
@@ -452,6 +453,14 @@ fn add_planting(app: &mut App, playtest: bool) {
         .init_resource::<FirstPictureHold>()
         // The city writes them to the log with the graphics memory; twice adding is harmless.
         .add_message::<city::MemoryMoment>()
+        // Keep the material label before Bevy drops the GLB scene, even if Home
+        // was left while the file was loading.
+        .add_systems(
+            PreUpdate,
+            planting::retain_species_surfaces
+                .after(handle_internal_asset_events)
+                .before(AssetTrackingSystems),
+        )
         // In every state: Off chosen in battle lets go of the files there.
         .add_systems(
             Update,
