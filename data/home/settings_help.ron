@@ -164,7 +164,7 @@
         row: Game("gfx_sun_shadows"),
         about: "The 4 GB preset starts with sun shadows off. Other presets start with live shadows. Golden light has its own shadows.",
         choices: [
-            ("recorded", "Finer shadows of plants and houses in parts of the city, recorded beforehand; everywhere else they are drawn live. Needs Gardens on Ultra, about 4 GB of free graphics memory and a recording made for this city. Not available on Mac."),
+            ("recorded", "Shows finer shadows of plants and houses in recorded areas and live shadows elsewhere. Needs Gardens on Ultra or Auto with the 16 GB preset, about 4 GB of free graphics memory and a recording made for this city. Unavailable on Mac."),
             ("on", "Shadows are drawn anew all the time as the game runs."),
             ("off", "No shadows from the sun."),
         ],

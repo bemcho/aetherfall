@@ -122,6 +122,7 @@ pub(in crate::home) use self::planting::{
 };
 #[cfg(test)]
 pub(in crate::home) use self::planting::{InstalledPlant, installed_plants, swaying_tree_box};
+pub(super) use self::swap::Fitted as FittedGarden;
 pub(super) use self::warming::three_corners;
 use self::{
     far::FarGreen,

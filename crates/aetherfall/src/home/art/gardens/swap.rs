@@ -88,7 +88,10 @@ pub(super) struct Superseded;
 /// On the garden root once everything it draws has arrived and can be drawn with the camera's
 /// present look.
 #[derive(Component)]
-pub(super) struct Fitted;
+pub(in crate::home::art) struct Fitted {
+    /// Only this layout includes every plant in the precomputed sun maps.
+    pub(in crate::home::art) full_ultra: bool,
+}
 
 /// On the bed that stays shown while the next one is planted with the late meshes. It is no longer
 /// a `GardenRoot`, so whatever plants into the gardens plants into the next one.
@@ -1084,7 +1087,9 @@ pub(super) fn fit_the_gardens(
         );
         state.weighed = Some(bytes);
     }
-    commands.entity(root).insert(Fitted);
+    commands.entity(root).insert(Fitted {
+        full_ultra: choice == GardenChoice::Ultra && state.profile == StartupGraphics::Full,
+    });
     if let Ok((bed, outgoing)) = unfitted.outgoing.single() {
         // In the same frame as the new one shows: never none, never both.
         uproot(&mut commands, bed);
