@@ -16,7 +16,7 @@ use bevy::{
             memory::{Dir, MemoryAssetReader},
         },
     },
-    gltf::GltfPlugin,
+    gltf::{Gltf, GltfMaterial, GltfMesh, GltfPlugin},
     image::{CompressedImageFormatSupport, CompressedImageFormats, ImageLoader},
     mesh::MeshPlugin,
     time::TimeUpdateStrategy,
@@ -33,7 +33,7 @@ enum Source {
     WrongRig,
 }
 
-fn loaded(source: Source) -> App {
+fn loaded(source: Source) -> (App, Handle<Gltf>) {
     let dir = PathBuf::from(
         std::env::var_os("AETHERFALL_RAGDOLL_DIR").expect("private Tidewarden folder"),
     );
@@ -101,6 +101,14 @@ fn loaded(source: Source) -> App {
     app.insert_resource(walk).insert_resource(square());
     app.finish();
     app.cleanup();
+    // Keep the source primitive and its material alive after Loading is removed.
+    // Matching the spawned mesh below proves which of the two sources won.
+    let path = if source == Source::Tidewarden {
+        "walk-trial://Tidewarden-Bevy.glb"
+    } else {
+        "figures://m04-moves.glb"
+    };
+    let file = app.world().resource::<AssetServer>().load::<Gltf>(path);
     let until = Instant::now() + Duration::from_secs(60);
     loop {
         app.update();
@@ -113,7 +121,7 @@ fn loaded(source: Source) -> App {
     for _ in 0..5 {
         app.update();
     }
-    app
+    (app, file)
 }
 
 #[test]
@@ -121,7 +129,7 @@ fn loaded(source: Source) -> App {
 fn real_loader_binds_tidewarden_then_falls_back_to_m04() {
     for source in [Source::Tidewarden, Source::Missing, Source::WrongRig] {
         let primary = source == Source::Tidewarden;
-        let mut app = loaded(source);
+        let (mut app, file) = loaded(source);
         let world = app.world_mut();
         let actor = world.resource::<OnFoot>().figure;
         let skin = world
@@ -130,17 +138,36 @@ fn real_loader_binds_tidewarden_then_falls_back_to_m04() {
         assert_eq!(skin.roadside, primary);
         assert_eq!(skin.nodes.len(), if primary { 19 } else { 16 });
         assert_eq!(world.query::<&figure::Gait>().iter(world).count(), 1);
-        let handle = world
-            .query_filtered::<&MeshMaterial3d<StandardMaterial>, With<figure::FigureSkin>>()
-            .iter(world)
-            .next()
-            .expect("material on the loaded skin")
+        let live = world
+            .query_filtered::<&Mesh3d, With<figure::FigureSkin>>()
+            .single(world)
+            .expect("one mesh on the loaded skin")
             .0
-            .clone();
-        let material = world
-            .resource::<Assets<StandardMaterial>>()
-            .get(&handle)
-            .unwrap();
+            .id();
+        let file = world
+            .resource::<Assets<Gltf>>()
+            .get(&file)
+            .expect("chosen file");
+        let meshes = world.resource::<Assets<GltfMesh>>();
+        let primitive = file
+            .meshes
+            .iter()
+            .filter_map(|m| meshes.get(m))
+            .flat_map(|m| &m.primitives)
+            .find(|p| p.mesh.id() == live)
+            .expect("the visible skin must be from the requested file");
+        // PbrPlugin attaches MeshMaterial3d in a rendered app. In this headless
+        // test use the very same conversion on the actual primitive's material.
+        let gltf_material = world
+            .resource::<Assets<GltfMaterial>>()
+            .get(
+                primitive
+                    .material
+                    .as_ref()
+                    .expect("material on the loaded skin"),
+            )
+            .expect("material resolved");
+        let material = bevy::pbr::gltf::standard_material_from_gltf_material(gltf_material);
         let images = world.resource::<Assets<Image>>();
         for texture in [
             &material.base_color_texture,
