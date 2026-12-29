@@ -281,6 +281,14 @@ impl Walker {
         solid: &impl Footing,
         rules: &WalkRules,
     ) {
+        // As with an ordinary landing, a held direction can lead away from
+        // a person who came underneath the fall on the first grounded step.
+        if let Posture::Climbing(climb) = self.posture
+            && climb.landed()
+            && heading(steering, view_yaw) != Vec2::ZERO
+        {
+            self.posture = Posture::Standing;
+        }
         let ended = match &mut self.posture {
             Posture::Climbing(_) => return,
             Posture::InTheAir(jump) => {
@@ -453,8 +461,8 @@ impl Walker {
             return Vec2::ZERO;
         }
         let Some(feet) = climb.advance(self.feet, solid, rules, seconds) else {
-            // A door closed or somebody entered the way. Use the same safe
-            // return as a jump that loses its landing.
+            // The way back and the original standing place were checked
+            // against the people and stone of this very picture.
             self.feet = climb.from;
             self.posture = Posture::Standing;
             self.velocity_m_s = Vec2::ZERO;

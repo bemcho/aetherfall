@@ -759,7 +759,12 @@ fn step(
         is_open: gate_is_open,
         root: Vec3::Y * look.table.root_height_m(),
     };
-    let among_people = AmongPeople::near(walk.walker.feet, &people, &solid, &walk.rules);
+    let mut among_people = AmongPeople::near(walk.walker.feet, &people, &solid, &walk.rules);
+    if walk.walker.has_climb
+        && (walk.steering.jumps || matches!(walk.walker.posture, walker::Posture::Climbing(_)))
+    {
+        among_people.include_climb_route(walk.walker.feet, &people, &walk.rules);
+    }
     walk.walker.follow_keys(
         walk.steering,
         walk.eye.way_yaw(),

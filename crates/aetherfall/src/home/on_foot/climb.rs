@@ -169,15 +169,68 @@ impl Climb {
         })
     }
 
-    /// Check the occupied corridor again as people, doors and held cells change.
+    /// The coat needs room across the top. Only the vertical leg goes down
+    /// into the street below. A bystander beyond the landing can stand there.
     fn free(&self, solid: &impl Footing, rules: &WalkRules) -> bool {
-        let body = BodySize {
-            radius_m: rules.scale.metres(HALF_WIDTH_M),
-            height_m: rules.body().height_m + self.exit.y - self.takeoff.y,
-        };
         let back = self.takeoff - self.forward * rules.scale.metres(BACK_M);
-        let far = self.landing + self.forward * rules.scale.metres(0.70);
-        solid.free_for_climb(self.from, self.takeoff, body) && solid.free_for_climb(back, far, body)
+        solid.free_for_climb(self.from, self.takeoff, Self::envelope(rules))
+            && self.clear_ahead(back, solid, rules)
+    }
+
+    fn envelope(rules: &WalkRules) -> BodySize {
+        BodySize {
+            radius_m: rules.scale.metres(HALF_WIDTH_M),
+            ..rules.body()
+        }
+    }
+
+    fn clear_ahead(&self, from: Vec3, solid: &impl Footing, rules: &WalkRules) -> bool {
+        let wide = Self::envelope(rules);
+        let far = self.exit + self.forward * rules.scale.metres(0.70);
+        solid.free_for_climb(from, far, wide) && solid.free_for_climb(self.exit, self.landing, wide)
+    }
+
+    fn remaining_clear(&self, feet: Vec3, solid: &impl Footing, rules: &WalkRules) -> bool {
+        let body = rules.body();
+        if self.phase() >= 1. {
+            // Once falling, only the landing tile must stay available.
+            // step_in_air handles a late arrival just as on an ordinary jump.
+            return solid
+                .climbing_stone()
+                .is_some_and(|stone| stone.free_for_climb(feet, self.landing, body));
+        }
+        let mut from = feet;
+        if self.elapsed_s < self.approach_s {
+            if !solid.free_for_climb(feet, self.takeoff, body) {
+                return false;
+            }
+            from = self.takeoff;
+        }
+        // The back of the wider check starts at the back of the capsule.
+        // Rechecking the original takeoff would let a passer-by pull us back.
+        let inset = Self::envelope(rules).radius_m - body.radius_m;
+        self.clear_ahead(from + self.forward * inset, solid, rules)
+    }
+
+    /// Before lifting off the near side, a clear path back can end the
+    /// attempt. Check the actual return as well as the old standing place.
+    fn can_return(&self, feet: Vec3, solid: &impl Footing, rules: &WalkRules) -> bool {
+        if self.phase() >= LIFTED_AT {
+            return false;
+        }
+        let Some(stone) = solid.climbing_stone() else {
+            return false;
+        };
+        let body = rules.body();
+        let ground = feet.with_y(self.from.y);
+        solid.free_for_climb(feet, self.from, body)
+            && solid.free_for_climb(self.from, self.from, body)
+            && stone.is_clear(self.from, body)
+            && !stone
+                .step(self.from, Vec2::ZERO, body, rules.limits())
+                .blocked
+            && !stone.is_in_deep_water(self.from, rules.limits())
+            && walkable(stone, ground, self.from, rules)
     }
 
     /// Check the entire route on the stone that will actually carry the walker.
@@ -284,8 +337,9 @@ impl Climb {
         }
     }
 
-    /// Carry the time left at the crest into a real fall. Only the contact
-    /// reported by the sweep ends that fall.
+    /// Advance the clock only with actual movement. If both ways are closed
+    /// hold this exact pose and try again next picture. None means a checked
+    /// retreat to the start, which is never taken from the far side.
     pub(super) fn advance(
         &mut self,
         feet: Vec3,
@@ -297,9 +351,28 @@ impl Climb {
             *s += seconds;
             return Some(feet);
         }
-        if !self.free(solid, rules) {
+        let mut next = *self;
+        if self.remaining_clear(feet, solid, rules)
+            && let Some(here) = next.move_on(feet, solid, rules, seconds)
+        {
+            *self = next;
+            return Some(here);
+        }
+        if self.can_return(feet, solid, rules) {
             return None;
         }
+        Some(feet)
+    }
+
+    /// Carry the time left at the crest into a real fall. Only the contact
+    /// reported by the sweep ends that fall.
+    fn move_on(
+        &mut self,
+        feet: Vec3,
+        solid: &impl Footing,
+        rules: &WalkRules,
+        seconds: f32,
+    ) -> Option<Vec3> {
         let end_s = self.approach_s + self.rise_s;
         let before = self.elapsed_s;
         self.elapsed_s += seconds;
@@ -348,6 +421,10 @@ impl Climb {
             _ => return None,
         }
         Some(fall.feet)
+    }
+
+    pub(super) fn landed(&self) -> bool {
+        self.landed_s.is_some()
     }
 
     pub(super) fn finished(&self) -> bool {

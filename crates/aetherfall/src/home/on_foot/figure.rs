@@ -501,11 +501,11 @@ impl Gait {
         };
         self.blend(walker, moving, rules, blended_s);
         let distance = walker.walked_m - self.walked_m;
-        // Only a lying body can go backwards, where it has no room to turn round.
+        // A crawl or the short step back to a climb's takeoff keeps its facing.
         let ahead = walker.velocity_m_s.dot(direction_of(walker.facing));
         let share = match walker.posture {
             Posture::InTheAir(_) => CADENCE_IN_THE_AIR,
-            Posture::Lying(_) if ahead < 0. => -1.,
+            Posture::Lying(_) | Posture::Climbing(_) if ahead < 0. => -1.,
             Posture::Lying(_)
             | Posture::Standing
             | Posture::Crouched
