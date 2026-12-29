@@ -189,7 +189,9 @@ impl Skin {
             // other toe during the reach, leaving the last one up at rest.
             let relax = if self.roadside {
                 if side == 0 {
-                    0.052 * (1. - smooth(walk * 3.))
+                    // Start rolling off before the reaching palm and
+                    // the opposite knee can settle on the same tick.
+                    0.052 * (1. - smooth((walk - 0.20) / 0.30))
                 } else {
                     0.
                 }

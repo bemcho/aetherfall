@@ -252,15 +252,21 @@ impl Patches {
 #[ignore = "samples the actual hands, knees and boots on both loaded skins"]
 fn crawling_shares_weight_across_four_or_five_contact_patches() {
     let mut bad = Vec::new();
-    for source in [Source::Tidewarden, Source::Missing] {
+    // The longer approach stops at the phase seen in the owner's reel.
+    // At that point the next palm and knee land almost together.
+    for (source, moving_ticks) in [
+        (Source::Tidewarden, 45..130),
+        (Source::Missing, 45..130),
+        (Source::Tidewarden, 46..218),
+    ] {
         let (mut app, _file) = loaded(source);
         let patches = Patches::new(app.world_mut());
         prepare(&mut app, square());
         let mut counts = [0usize; 7];
         let mut touched = [0usize; 6];
         let mut deepest = 0_f32;
-        for tick in 0..165 {
-            let moving = (45..130).contains(&tick);
+        for tick in 0..moving_ticks.end + 35 {
+            let moving = moving_ticks.contains(&tick);
             frame(
                 &mut app,
                 Steering {
@@ -298,7 +304,7 @@ fn crawling_shares_weight_across_four_or_five_contact_patches() {
         if counts[..4].iter().sum::<usize>() > 0
             || touched.contains(&0)
             || deepest < -0.025
-            || counts[6] > 10
+            || counts[6] != 0
         {
             bad.push(source);
         }
