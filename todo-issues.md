@@ -1634,13 +1634,20 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
   whether the name still has its last spot.
 - **Found:** 24/12/2026, agent3. `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/vigil-label-alarm/`.
 
-## The save writer's tests give up after 10 s of real time
+## Save and font tests can exceed 10 s under load
 
 - **What and how it shows:** `a_save_due_during_a_write_is_written_after_it` in
   `crates/aetherfall/src/home/driver.rs` failed with "the save writer is still busy" (`WRITER_LIMIT`).
   Its write goes through the one `IoTaskPool` that all tests of the program share, and to the disk.
 - **Found** on 25/12/2026 while pinning city r9, once in 2,447 `home::` tests (test job
   `6b5d7651f6e449099fd20f2d64314d19`), with a computer short of memory and a slow disk beside it.
+- **Repeated on 29/12/2026** while checking city r18 at `1bd9f16e`. Gate
+  `a7f2c3e1055a4b9588c22f461eb4a0de` hit the same deadline in four save tests and
+  in `finish_server_load` in `crates/aetherfall/src/widgets.rs` while waiting for
+  Space Grotesk. All five passed together in 1.21 s in `febed6ad2c0d488b802dfaaab5e198ec`.
+  The same revision passed all 5,989 Rust tests in `69d502f1c5244ec0bb40d72e612cfe5f`
+  with much less disk pressure. Neither limit changed. Measure both the pool wait
+  and the time spent reading or writing during a cold run before selecting a fix.
 - **Not known:** whether the disk was slow or another test held the pool's threads.
 - **Suggested fix:** Give the writer's tests a pool of their own or a write that needs no disk, and
   measure how long the write waits for a thread before raising the limit.
