@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+from itertools import islice
 import json
 from pathlib import Path
 import sys
@@ -240,6 +241,13 @@ class Room(unittest.TestCase):
         self.assertEqual(room(ceiling(1)), [True], "a step's height is stepped on")
         self.assertEqual(room(ceiling(5)), [True], "the head's height is free")
 
+    def test_a_wall_in_a_plane_through_the_axis_is_met_only_where_it_stands(self):
+        wall = (0.7, -4, 0.7), (3, -4, 3), (2, 0, 2)
+        # Over a step's height the wall begins 1.9 units from this foot.
+        self.assertEqual(room(wall, feet=[(0, -3, 0)]), [True])
+        self.assertEqual(room(wall, feet=[(0, -5, 0)]), [True])
+        self.assertEqual(room(wall, feet=[(0.5, -3, 0.5), (1.5, -3, 1.5)]), [True, False])
+
     def test_a_slope_is_met_only_where_it_lies_between_step_and_head(self):
         def slope(foot):
             """Rises to the east by its own width, at `foot` on the ground."""
@@ -269,6 +277,17 @@ class Room(unittest.TestCase):
         before, clearance.PAIRS_AT_ONCE = clearance.PAIRS_AT_ONCE, 3
         self.addCleanup(setattr, clearance, "PAIRS_AT_ONCE", before)
         self.assertEqual(room(*posts, feet=feet), whole)
+
+    def test_a_face_over_more_feet_than_a_portion_is_asked_whole(self):
+        before, clearance.PAIRS_AT_ONCE = clearance.PAIRS_AT_ONCE, 1
+        self.addCleanup(setattr, clearance, "PAIRS_AT_ONCE", before)
+        ceilings = np.array([((-50, up, -50), (50, up, -50), (0, up, 90)) for up in (3.0, 9.0)])
+        feet = np.array([(0, 0, 0), (1, 0, 0), (2, 2.5, 0)])
+        # One portion for each face; read no more than one too many, or a search that stands still never ends.
+        portions = list(islice(clearance.pairs_near(ceilings, feet, BODY), 3))
+        self.assertEqual([(face.tolist(), sorted(foot)) for face, foot in portions],
+                         [([0, 0, 0], [0, 1, 2]), ([1, 1, 1], [0, 1, 2])])
+        self.assertEqual(clearance.have_room(ceilings, feet, BODY).tolist(), [False, False, True])
 
     def test_no_stone_and_no_feet(self):
         self.assertEqual(clearance.have_room(np.zeros((0, 3, 3)), FOOT, BODY).tolist(), [True])

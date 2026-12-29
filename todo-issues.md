@@ -1690,12 +1690,20 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
   pending pipelines immediately, and test the delayed case without treating Game ready
   as proof that the picture was drawn.
 
-## The walking check counts a floor by the slope of single triangles
+## The walking check finds other floors when the same stone is cut into other triangles
 
-Found on 29/12/2026 while two bakes of the same stone were compared (city r17, and r18 whose seams are cut
-into smaller triangles). At (-412, 159) two sheets lie 2.5 real cm over each other. The upper one's triangle
-slopes 45.8 degrees in r17 and, cut smaller and rounded to 1/128 unit, 44.8 in r18. So `surfaces` in
-`tools/walk_water.py`, asked by `tools/check_walk_tiles.py` with `STEEPEST`, counts it as floor in one city only.
-One floor of 333,753 moved, and no place was lost by it. The room of a body no longer hangs on the cutting
-(`tools/walk_clearance.py`); the slope still does. A cure would judge the slope over a foot's width instead of
-one triangle. Before that, look at how many floors stand within a degree of the limit.
+Found on 29/12/2026 while two bakes of the same stone were compared: city r17, and r18, whose seams are cut
+into smaller triangles. The room of a body no longer hangs on the cutting (`tools/walk_clearance.py`). The
+floors still do, in `surfaces` of `tools/walk_water.py`, which `tools/check_walk_tiles.py` asks with `STEEPEST`.
+Of 338,368 reached floors 13 stand in r17 only and 5 in r18 only. No named place was lost. Two causes:
+
+- **The slope of one triangle.** Cut smaller and rounded to 1/128 unit, a triangle near 45 degrees crosses the
+  limit: 16 of the 18, such as (383, 197) with 44.94 and 45.07 degrees. At (-412, 159) two sheets lie 2.5
+  real cm over each other. The upper one slopes 45.8 degrees in r17 and 44.8 in r18, so the floor there moves up.
+- **The edge of one triangle.** `surfaces` lets a column stand outside a triangle by 1e-4 of the triangle's own
+  size, so a smaller one catches less. At (-447, -167) and (-34, 339) the column's middle lies 0.00004 units
+  outside a flat triangle, beside a steep one: a floor in r17, none in r18.
+
+A cure would measure the edge in units, and judge the slope over a foot's width. The game's own body judges the
+slope by triangle too (`gt_collision`, `sweep.rs`), so a cure of the check alone would part it from the game.
+Before that, count the floors within a degree of the limit.
