@@ -274,6 +274,8 @@ pub(in crate::home) struct GardenDecoration(#[cfg(test)] pub(in crate::home) Str
 /// The shared handles of one species in one tier.
 pub(super) struct SpeciesMeshes {
     pub(super) mesh: Handle<Mesh>,
+    /// Either label can start a fresh read when an old bed still holds just its mesh.
+    compression: Option<MeshCompressionArgs>,
     /// The file's own surface, copied into `material` once it has loaded.
     pub(super) surface: Option<Handle<StandardMaterial>>,
     pub(super) material: Handle<GardenMaterial>,
@@ -480,18 +482,9 @@ impl MeshRequests<'_> {
                     primitive: 0,
                 }
                 .from_asset(species_asset(tier, name));
-                let mesh = match compression {
-                    Some(args) => self
-                        .server
-                        .load_builder()
-                        .with_settings(move |settings: &mut GltfLoaderSettings| {
-                            settings.mesh_compression = Some(args.clone());
-                        })
-                        .load(path),
-                    None => self.server.load(path),
-                };
                 SpeciesMeshes {
-                    mesh,
+                    mesh: load_label(self.server, path, compression.clone()),
+                    compression,
                     surface: None,
                     material: self.materials.add(species_material(name, wind, clock)),
                     leaf_light: 0.0,
@@ -559,31 +552,57 @@ pub(super) fn surface_label() -> String {
     format!("{material}/std")
 }
 
-/// Loading two labels concurrently makes Bevy read and decode the GLB twice.
-/// Once the primitive arrives, its sibling material is already registered. Asking
-/// for that label now keeps it alive and still reports a missing label as a failure.
+/// A read for a missing material can also replace a still-live mesh. Both
+/// requests must therefore use the same compression settings.
+fn load_label<A: Asset>(
+    server: &AssetServer,
+    path: AssetPath<'static>,
+    compression: Option<MeshCompressionArgs>,
+) -> Handle<A> {
+    match compression {
+        Some(args) => server
+            .load_builder()
+            .with_settings(move |settings: &mut GltfLoaderSettings| {
+                settings.mesh_compression = Some(args.clone());
+            })
+            .load(path),
+        None => server.load(path),
+    }
+}
+
+/// Retain the material when its mesh arrives, before Bevy drops the scene.
+/// This shares one read on a fresh load, even if a different quality is already visible.
 pub(super) fn retain_species_surfaces(
     server: Res<AssetServer>,
     meshes: Res<Assets<Mesh>>,
     mut species: ResMut<GardenSpecies>,
     mut late: ResMut<super::LateSpecies>,
-    shown: Query<(), (With<super::Fitted>, Without<super::OutgoingBed>)>,
+    mut waiting: Local<bool>,
 ) {
+    if !species.is_changed() && !late.is_changed() && !*waiting {
+        return;
+    }
+    let ready = |plant: &SpeciesMeshes| plant.surface.is_none() && meshes.contains(&plant.mesh);
     let retain = |requests: &mut GardenSpecies| {
         for ((tier, name), plant) in &mut requests.0 {
-            if plant.surface.is_none() && meshes.contains(&plant.mesh) {
+            if ready(plant) {
                 let path = species_asset(*tier, name).with_label(surface_label());
-                plant.surface = Some(server.load(path));
+                plant.surface = Some(load_label(&server, path, plant.compression.clone()));
             }
         }
     };
-    if shown.is_empty() && !species.is_empty() {
+    // Touch a resource only for an arrival, so idle plants keep their change ticks.
+    if species.0.values().any(ready) {
         retain(&mut species);
     }
-    // A fitted garden stays visible while late close and middle meshes arrive.
-    if !late.0.is_empty() {
+    if late.0.0.values().any(ready) {
         retain(&mut late.0);
     }
+    *waiting = species
+        .0
+        .values()
+        .chain(late.0.0.values())
+        .any(|plant| plant.surface.is_none());
 }
 
 /// Copies each loaded species surface into its garden material, made matte and with the light
@@ -1374,6 +1393,7 @@ mod tests {
             ..default()
         };
         let meshes = SpeciesMeshes {
+            compression: None,
             mesh: Handle::default(),
             surface: Some(surfaces.add(glass)),
             material: materials.add(species_material("olive", wind, Handle::default())),
