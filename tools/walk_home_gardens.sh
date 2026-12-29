@@ -465,14 +465,19 @@ def log_of(run):
     return text
 
 
+def replacement_counts():
+    detail = json.loads((gardens / "subtractions.json").read_bytes())["detail"]
+    omitted = sum(entry["action"] == "omit" for entry in detail)
+    return len(detail) - omitted, omitted
+
+
 def fit_line(plant_count=None):
     """What the game logs once the whole release is in."""
     if plant_count is None:
         plant_count = len(json.loads((gardens / "garden-layout.json").read_bytes())["plants"])
-    detail = json.loads((gardens / "subtractions.json").read_bytes())["detail"]
-    omitted = sum(entry["action"] == "omit" for entry in detail)
+    replaced, omitted = replacement_counts()
     return (f"Home gardens: fitted plants={plant_count} "
-            f"replaced={len(detail) - omitted} omitted={omitted} mesh_bytes=")
+            f"replaced={replaced} omitted={omitted} mesh_bytes=")
 
 
 def require_the_fit_of(small, run):
@@ -952,6 +957,14 @@ def check_auto_gardens(run, profile, log, visits=1):
     expected = f"Home gardens: Auto fitted {gb} GB detail={detail} close={close} far={far}"
     if log.count(expected) != visits or "Home: garden close mesh unavailable" in log:
         fail(f"run {run} did not fit the selected models: {expected}")
+    if visits == 2:
+        # Ultra shares every Auto base model. The distance earth includes extra plants.
+        distance = sum(not name.startswith("bed-earth-") for name in layout["species"])
+        scenes, _ = replacement_counts()
+        reuse = f"reusing {detail + distance} species models and {scenes} replacement scenes"
+        events = re.findall(r"Home gardens: (fitted|reusing .*? replacement scenes)", log)
+        if events != ["fitted", reuse, "fitted", reuse, "fitted"]:
+            fail(f"run {run} did not reuse the shared files on both switches: {events}")
     return count + beds
 
 

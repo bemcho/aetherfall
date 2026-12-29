@@ -669,6 +669,14 @@ pub(super) struct CloseLoad {
 }
 
 impl CloseLoad {
+    /// Begin the map check alongside the required payload on a new Ultra layout.
+    /// If the thread cannot start, the regular request will try again and report any failure.
+    pub(super) fn start_maps(&mut self, folder: &Path, pins: &BTreeMap<String, String>) {
+        if let Ok(check) = start_maps_check(folder, pins) {
+            self.maps = MapsRead::Reading(check);
+        }
+    }
+
     /// Gives the close meshes the whole limit again, and has maps that passed read again before
     /// another close mesh is asked for.
     pub(super) fn restart_the_wait(&mut self) {

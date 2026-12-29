@@ -127,7 +127,7 @@ pub(super) use self::warming::three_corners;
 use self::{
     far::FarGreen,
     layout::{
-        GardenError, GardenRelease, Tier, discover_gardens_folder, read_release, species_file,
+        GardenError, GardenRelease, Tier, discover_gardens_folder, read_for_planting, species_file,
     },
     planting::{BedBeingPlanted, GardenChunk, GardenSpecies, MeshRequests, Stock},
     swap::{CloseLoad, Fitted, GardenScenes, LateSpecies, OutgoingBed, Superseded},
@@ -343,14 +343,24 @@ struct GardenBed(GardenChoice);
 /// The release is checked again when switching between a reduced and a full layout.
 enum ReleaseCheck {
     NotAsked,
-    Checking(Task<Result<GardenRelease, GardenError>>),
+    Checking(Task<Result<(GardenRelease, CloseLoad), GardenError>>),
     Ready(Box<GardenRelease>),
     Refused(GardenError),
+}
+
+/// Only fitted base models and replacement scenes can cross a layout change.
+/// The new layout still checks every pin. Close forms have their own checks
+/// and compression rules, and far groups depend on the exact placement set.
+struct SharedFiles {
+    manifest: [u8; 32],
+    species: GardenSpecies,
+    scenes: GardenScenes,
 }
 
 #[derive(Resource)]
 struct GardenState {
     release: ReleaseCheck,
+    shared: Option<SharedFiles>,
     /// Manual choices always use Full here, regardless of the texture budget.
     profile: StartupGraphics,
     /// The settings name a quality themselves: the default does not stand in for one.
@@ -440,6 +450,7 @@ fn add_planting(app: &mut App, playtest: bool) {
     app.insert_resource(GardenRow(GardenChoice::DEFAULT))
         .insert_resource(GardenState {
             release: ReleaseCheck::NotAsked,
+            shared: None,
             profile: StartupGraphics::Full,
             quality_stored: false,
             warned_unknown: false,
@@ -473,7 +484,17 @@ fn add_planting(app: &mut App, playtest: bool) {
         // was left while the file was loading.
         .add_systems(
             PreUpdate,
-            planting::retain_species_surfaces
+            (
+                // Retire handles from a different release before asset tracking.
+                // A same-frame load in Update can otherwise revive an old label.
+                finish_the_check
+                    .run_if(in_state(AppState::Home))
+                    .run_if(gardens_wanted),
+                // A fitted garden can still be waiting for late close
+                // meshes. Their material labels must survive the first read.
+                planting::retain_species_surfaces,
+            )
+                .chain()
                 .after(handle_internal_asset_events)
                 .before(AssetTrackingSystems),
         )
@@ -491,9 +512,7 @@ fn add_planting(app: &mut App, playtest: bool) {
         .add_systems(
             Update,
             (
-                (ask_for_the_release, finish_the_check)
-                    .chain()
-                    .run_if(gardens_wanted),
+                ask_for_the_release.run_if(gardens_wanted),
                 uproot_changed_gardens,
                 swap::uproot_the_unfinished.run_if(city::stopped),
                 city::ready.pipe(open_the_portion),
@@ -633,6 +652,8 @@ fn read_the_gardens_row(
     mut state: ResMut<GardenState>,
     mut row: ResMut<GardenRow>,
     mut close: ResMut<CloseLoad>,
+    mut species: ResMut<GardenSpecies>,
+    mut scenes: ResMut<GardenScenes>,
 ) {
     let value = settings
         .as_deref()
@@ -659,6 +680,22 @@ fn read_the_gardens_row(
     // the old bed and pending reads before asking for the other layout, even on
     // a direct switch from Auto to Ultra. A refused release stays refused.
     if choice != GardenChoice::Off && state.profile != profile {
+        state.shared = match (&state.release, state.told_fit) {
+            (ReleaseCheck::Ready(release), Some(previous)) => {
+                let mut shared = std::mem::take(&mut *species);
+                shared.0.retain(|(tier, name), _| {
+                    previous.held_tiers().contains(tier)
+                        && choice.held_tiers().contains(tier)
+                        && preset::base_tiers(profile, name).contains(tier)
+                });
+                Some(SharedFiles {
+                    manifest: release.manifest,
+                    species: shared,
+                    scenes: std::mem::take(&mut *scenes),
+                })
+            }
+            _ => None,
+        };
         state.profile = profile;
         if !matches!(state.release, ReleaseCheck::Refused(_)) {
             state.release = ReleaseCheck::NotAsked;
@@ -733,17 +770,26 @@ fn hold_the_first_picture(
     hold.set_if_neq(FirstPictureHold(missing));
 }
 
-/// Lets go of every species mesh, material and replacement scene, and of the samples that draw
-/// them; a later choice loads them again.
+/// Drop the old planting and samples. Off and a refused release also
+/// release any files held over for the next layout.
 fn drop_the_files(
     mut commands: Commands,
+    row: Res<GardenRow>,
     mut state: ResMut<GardenState>,
-    mut species: ResMut<GardenSpecies>,
-    mut late: ResMut<LateSpecies>,
+    (mut species, mut late): (ResMut<GardenSpecies>, ResMut<LateSpecies>),
     mut far: ResMut<FarGreen>,
     mut scenes: ResMut<GardenScenes>,
     samples: Query<Entity, With<PipelineSample>>,
 ) {
+    // A check left by a cancelled Ultra choice must not validate a subsequent visit.
+    if row.0 == GardenChoice::Off && matches!(state.release, ReleaseCheck::Checking(_)) {
+        state.release = ReleaseCheck::NotAsked;
+    }
+    if state.shared.is_some()
+        && (row.0 == GardenChoice::Off || matches!(&state.release, ReleaseCheck::Refused(_)))
+    {
+        state.shared = None;
+    }
     if state.told_fit.is_some() {
         state.told_fit = None;
     }
@@ -939,7 +985,11 @@ fn raise_the_line_once(alerts: &mut HomeAlerts, line: &str, day: Day) {
 }
 
 /// Starts the release check the first time the gardens are wanted.
-fn ask_for_the_release(folder: Res<GardenFolder>, mut state: ResMut<GardenState>) {
+fn ask_for_the_release(
+    folder: Res<GardenFolder>,
+    row: Res<GardenRow>,
+    mut state: ResMut<GardenState>,
+) {
     if !matches!(state.release, ReleaseCheck::NotAsked) {
         return;
     }
@@ -947,23 +997,51 @@ fn ask_for_the_release(folder: Res<GardenFolder>, mut state: ResMut<GardenState>
         Ok(path) => {
             let path = path.clone();
             let profile = state.profile;
+            let ultra = row.0 == GardenChoice::Ultra;
             ReleaseCheck::Checking(AsyncComputeTaskPool::get().spawn(async move {
-                read_release(&path).map(|release| release.for_profile(profile))
+                let mut close = CloseLoad::default();
+                let release = read_for_planting(&path, profile, |pins| {
+                    if ultra {
+                        close.start_maps(&path, pins);
+                    }
+                })?;
+                Ok((release, close))
             }))
         }
         Err(error) => refused(error.clone()),
     };
 }
 
-fn finish_the_check(mut state: ResMut<GardenState>) {
+fn finish_the_check(
+    mut state: ResMut<GardenState>,
+    mut species: ResMut<GardenSpecies>,
+    mut scenes: ResMut<GardenScenes>,
+    row: Res<GardenRow>,
+    mut close: ResMut<CloseLoad>,
+) {
     let ReleaseCheck::Checking(task) = &mut state.release else {
         return;
     };
     let Some(checked) = block_on(poll_once(task)) else {
         return;
     };
+    let shared = state.shared.take();
     state.release = match checked {
-        Ok(release) => {
+        Ok((release, pending)) => {
+            if row.0 == GardenChoice::Ultra {
+                *close = pending;
+            }
+            if let Some(shared) = shared
+                && shared.manifest == release.manifest
+            {
+                info!(
+                    "Home gardens: reusing {} species models and {} replacement scenes",
+                    shared.species.0.len(),
+                    shared.scenes.0.len()
+                );
+                *species = shared.species;
+                *scenes = shared.scenes;
+            }
             log_what_the_check_left_out(&release);
             ReleaseCheck::Ready(Box::new(release))
         }
