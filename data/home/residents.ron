@@ -48,15 +48,14 @@
     // Who sits down on a bench: grown people whose figure can, alone or in pairs, for `pieces` of six
     // seconds each. Whoever then finds no free way sits on, up to `most_pieces`, and stands before the
     // bench after that. `visits_pm` is how much all benches weigh against everywhere else people go,
-    // in thousandths. It is 0 until the figures have their clips, or they would stand where they
-    // should sit.
+    // in thousandths: at 100 about 25 visits in ten minutes, and nearly five parties sit at a time.
     // The two seats are `seat_m` from the bench's middle. Somebody as large as their model comes up
     // to `arrives_m` before the seat's edge, so that their toes are clear of it, and turns round to
     // `stands_m` before it. Both grow with them, and who is over `upright_to_m` tall keeps `forward`
     // metres more for each metre over it, clear of the backrest. In `silent_pm` thousandths of the
     // pieces neither of two speaks.
     benches: (
-        visits_pm: 0,
+        visits_pm: 100,
         seat_m: 0.60, arrives_m: 0.26, stands_m: 0.10, upright_to_m: 1.75, forward: 0.33,
         pieces: (10, 30), most_pieces: 40, silent_pm: 250,
     ),

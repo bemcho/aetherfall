@@ -91,24 +91,10 @@ People drawn taller than 1.75 m do all this further from the bench, by 0.33 m fo
 metre over that, or their backs go into the backrest. L and R are the companion's side
 from the walker's view.
 
-`StopL` is the last step of a walk and `GoL` the first: L and R there are the foot
-that stands or steps first. They are made from each figure's own `Walk` and `Idle`
-and join them without a gap: `StopL` begins at the walk's 0 and `StopR` at 0.5,
-`GoL` ends at 0.25 and `GoR` at 0.75, and the other ends are the first picture of
-`Idle`. In the turns the figure steps round to its left or right while the game
-turns it; they begin and end in the first picture of `Idle`.
-
-The clips for a bench are made for a seat 0.45 m high. `H` is `160`, `189` or `230`: the
-clip fits a person drawn 1.60, 1.89 or 2.30 m tall, and heights between are a mix of two.
-A child has one fit, for its own height, and its feet hang. In `TurnRound` a figure that
-faces the bench steps round until its back is to it, while the game turns it by 180
-degrees to its left and moves it back by 0.16 m, times how much larger it is drawn than
-its model. It then stands 0.10 m, times the same, before the seat's front edge; tall
-people stand further forward, or their backs go into the backrest. L and R are the
-neighbour's side from the sitter's view. All sitting clips of one fit begin and end in
-the same pose, and the feet stay where they are from `SitDown` to `StandUp`. `m05` has
-none of these clips: when he sits, his trousers come through his robe. The game does not
-play these clips yet.
+All sitting clips of one fit begin and end in the same pose, and the feet stay where they
+are from `SitDown` to `StandUp`. `m05` has none of these clips: when he sits, his trousers
+come through his robe. The game plays those of the grown people. The children's wait until
+families sit together.
 
 ## Clothing masks
 
