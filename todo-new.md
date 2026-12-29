@@ -286,11 +286,11 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ### People step aside and sit on benches, follow-up (agent2, 28/12/2026)
 
-- [ ] **[agent2]** **The figures sit on the benches** (step 3). The timetable knows the visits (`home/life/bench.rs`), and
-  `benches.visits_pm` in `data/home/residents.ron` is 0 until `walkers/actors.rs` plays the clips for `TurnsToSit`,
-  `SitsDown`, `Sits` and `GetsUp`. Whoever comes along a bench turns a quarter, not a half. Then set the share. M.
 - [ ] **[agent2]** **Families on the benches.** A party with a child or a dog passes every bench. A grown person could sit
-  while the child stands or plays beside them; an own piece after step 3. M.
+  while the child stands or plays beside them. The children's clips are in their files (`BenchUp` to `BenchDown`), and
+  nothing plays them yet. M.
+- [ ] **[agent2]** **The man in the robe sits too** (`m05`, `never_sits` in `data/home/residents.ron`). His trousers come
+  through the robe as he sits, so he has no clips for a bench. Mend the skin, make the clips, take the flag away. S.
 - [ ] **[agent2]** **A jump goes through people** (`home/on_foot/people.rs`; needs `task/walk-jump`). `Jump::fly` asks
   `SolidMesh::step_in_air` itself, and `Footing` has no step through the air, so people do not count until the feet are
   down. Give `Footing` that step and let `AmongPeople` shorten its level part. Feet above a head already count as free, and

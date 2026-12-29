@@ -6,14 +6,15 @@ use std::path::PathBuf;
 use bevy::prelude::{Quat, Vec3};
 
 use super::{
+    bench::TurnRound,
     row::{halt_way, set_off_way},
     steps::Walk,
-    track::{left_angle, share_between},
+    track::{left_angle, share_between, turned},
     *,
 };
 use crate::home::{
     art::city::INSTALLED,
-    crowd::walking_ways,
+    crowd::{BenchSeat, walking_ways},
     layout::builtin_table,
     walkers::{
         actors,
@@ -227,40 +228,52 @@ fn an_about_turn_close_to_another_corner_is_swung_round_without_a_snap() {
     }
 }
 
-/// The clips the game shows for `pose` at `at_s`, mixed as Bevy mixes them, where they put the
-/// figure's joints in the world.
-fn joints_at(skeleton: &Skeleton, pose: &Pose, at_s: f32) -> Vec<Vec3> {
-    let state = LifeState {
-        activity: pose.activity,
-        phase: 0.0,
-        speed_mps: pose.speed_m_s,
-        talk: Talk::Silent,
-        side: Side::Right,
-        is_beside: true,
-        started_s: pose.starts_s,
-        ends_s: pose.ends_s,
-        gait: pose.gait,
-    };
-    let [first, second] = actors::pose(Role::Adult, &state, 0.0, at_s, false).map(|played| {
-        (
-            skeleton.locals(played.clip.name(), played.seconds),
-            played.share,
-        )
-    });
-    let mixed: Vec<Local> = first
-        .0
-        .iter()
-        .zip(&second.0)
-        .map(|(one, other)| one.blended(other, second.1))
-        .collect();
-    // The models face +Z.
-    let turn = Quat::from_rotation_y(pose.facing[0].atan2(pose.facing[1]));
-    let root = Vec3::new(pose.at[0], 0.0, pose.at[1]);
-    skeleton
-        .joints_m(&mixed)
-        .into_iter()
-        .map(|joint| root + turn * joint)
-        .collect()
+/// A figure as somebody of a height wears it.
+struct Worn<'a> {
+    skeleton: &'a Skeleton,
+    /// In real metres.
+    height_m: f32,
+    /// How many times as large as its model.
+    size: f32,
+}
+
+impl Worn<'_> {
+    /// The clips the game shows for `pose` at `at_s`, mixed as Bevy mixes them, where they put the
+    /// figure's joints in the world.
+    fn joints_at(&self, pose: &Pose, at_s: f32) -> Vec<Vec3> {
+        let state = LifeState {
+            activity: pose.activity,
+            phase: 0.0,
+            speed_mps: pose.speed_m_s,
+            talk: Talk::Silent,
+            side: Side::Right,
+            is_beside: true,
+            started_s: pose.starts_s,
+            ends_s: pose.ends_s,
+            gait: pose.gait,
+        };
+        let played = actors::pose(Role::Adult, self.height_m, &state, 0.0, at_s, false);
+        let [first, second] = played.map(|played| {
+            (
+                self.skeleton.locals(&played.clip.name(), played.seconds),
+                played.share,
+            )
+        });
+        let mixed: Vec<Local> = first
+            .0
+            .iter()
+            .zip(&second.0)
+            .map(|(one, other)| one.blended(other, second.1))
+            .collect();
+        // The models face +Z.
+        let turn = Quat::from_rotation_y(pose.facing[0].atan2(pose.facing[1]));
+        let root = Vec3::new(pose.at[0], 0.0, pose.at[1]);
+        self.skeleton
+            .joints_m(&mixed)
+            .into_iter()
+            .map(|joint| root + turn * joint * self.size)
+            .collect()
+    }
 }
 
 /// The brief asks for 0.05 m. The `Walk` clip itself, at its own pace, moves a tall figure's
@@ -293,6 +306,11 @@ fn check_the_feet(figure: &Figure, skeleton: &Skeleton, gait_offset: f32, degree
     let closed_s = row.stands_s + itinerary.arriving.lasts_s() + STANDS_S;
     itinerary.walk_in(row);
 
+    let worn = Worn {
+        skeleton,
+        height_m: figure.height_m,
+        size: 1.0,
+    };
     let feet = ["Foot.L", "Foot.R"].map(|name| skeleton.joint(name));
     let plays_one_clip = [90.0, 179.9].contains(&degrees.abs());
     let most_slide_m = if plays_one_clip {
@@ -306,7 +324,7 @@ fn check_the_feet(figure: &Figure, skeleton: &Skeleton, gait_offset: f32, degree
     for picture in 0..pictures {
         let at_s = f32::from(picture) / PICTURES_HZ;
         let pose = itinerary.under_way(at_s, closed_s);
-        let joints = joints_at(skeleton, &pose, at_s);
+        let joints = worn.joints_at(&pose, at_s);
         if let Some((was, were)) = before {
             let body_m = Vec3::new(pose.at[0] - was.at[0], 0.0, pose.at[1] - was.at[1]);
             for (joint, (&is, &was)) in joints.iter().zip(&were).enumerate() {
@@ -351,6 +369,159 @@ fn no_person_jumps_or_slides_as_they_turn_set_off_and_halt() {
             for (degrees, gait_offset) in [(degrees, 0.1), (-degrees, 0.6)] {
                 check_the_feet(figure, &skeleton, gait_offset, degrees);
             }
+        }
+    }
+}
+
+/// Whoever comes slanting to a bench turns by more or less than the clip does. At the shipped benches
+/// the foot on the ground then slides up to 0.071 m, for a figure as large as its model.
+const MOST_SLIDE_SLANTED_M: f32 = 0.075;
+/// The feet of whoever sits hardly move, though their legs are a mix of two fits.
+const MOST_FOOT_ON_THE_SEAT_M: f32 = 0.01;
+/// Looks north.
+const BENCH: BenchSeat = BenchSeat {
+    edge: [0.0, 0.0],
+    looks: [0.0, -1.0],
+};
+
+/// Somebody at a bench who does nothing but `gait`.
+fn at_a_bench(at: Point, facing: Point, gait: Gait) -> Pose {
+    Pose {
+        at,
+        facing,
+        activity: Activity::Sit,
+        speed_m_s: 0.0,
+        starts_s: 0.0,
+        ends_s: 0.0,
+        gait,
+    }
+}
+
+/// The poses of a visit by `walker`, who comes to `BENCH` from `slant_deg` to the right of straight,
+/// picture by picture: those of the turn, and those from sitting down to standing again.
+fn visit(walker: &Walker, residents: &ResidentRules, slant_deg: f32) -> [Vec<Pose>; 2] {
+    let before = BeforeSeat::of(walker, residents).expect("a figure that sits");
+    let place = BenchPlace::of(BENCH, residents.benches.seat_m, before);
+    let round = TurnRound::after(turned([0.0, 1.0], -slant_deg.to_radians()), place);
+    let pictures = |lasts_s: f32| (0..=(lasts_s * PICTURES_HZ) as u16).map(f32::from);
+    let turn = pictures(TURN_ROUND_S).map(|picture| {
+        let (at, facing, gait) = round.at(picture / PICTURES_HZ);
+        let stands = Gait::Stands {
+            for_s: 0.0,
+            left_s: 0.0,
+        };
+        at_a_bench(at, facing, gait.unwrap_or(stands))
+    });
+    let part = |lasts_s: f32, gait: fn(f32) -> Gait| {
+        pictures(lasts_s).map(move |picture| {
+            let done = (picture / PICTURES_HZ / lasts_s).min(1.0);
+            at_a_bench(place.stands, place.looks, gait(done))
+        })
+    };
+    let seated = part(SIT_DOWN_S, |done| Gait::SitsDown { done })
+        .chain(part(PIECE_S, |done| Gait::Sits { done }))
+        .chain(part(GET_UP_S, |done| Gait::GetsUp { done }));
+    [turn.collect(), seated.collect()]
+}
+
+/// Checks that no joint jumps between two pictures of `poses`, beside the way of the body, and gives
+/// the joints in all of them.
+fn joints_without_a_jump(worn: &Worn, poses: &[Pose], said: &str) -> Vec<Vec<Vec3>> {
+    let shown = poses.iter().map(|pose| worn.joints_at(pose, 0.0));
+    let shown: Vec<Vec<Vec3>> = shown.collect();
+    for (pose, joints) in poses.windows(2).zip(shown.windows(2)) {
+        let body_m = Vec3::new(
+            pose[1].at[0] - pose[0].at[0],
+            0.0,
+            pose[1].at[1] - pose[0].at[1],
+        );
+        for (joint, (was, is)) in joints[0].iter().zip(&joints[1]).enumerate() {
+            let moved_m = (is - was - body_m).length();
+            assert!(
+                moved_m <= MOST_JOINT_M,
+                "{said}: joint {joint} moves {moved_m} m, {:?}",
+                pose[1].gait
+            );
+        }
+    }
+    shown
+}
+
+/// A visit to a bench by the figure numbered `figure`, `height_m` tall: the foot on the ground hardly
+/// slides in the turn, both feet stay where they are from sitting down to standing again, and the hips
+/// come down on the seat.
+fn check_a_visit(figure: usize, skeleton: &Skeleton, height_m: f32, slant_deg: f32) {
+    let residents = ResidentRules::as_written();
+    let walker = Walker::dressed(WalkerId(0), Role::Adult, figure, height_m, &residents);
+    let worn = Worn {
+        skeleton,
+        height_m,
+        size: walker.size,
+    };
+    let file = &residents.figures[figure].file;
+    let said = format!("{file}, {height_m} m tall, {slant_deg} degrees off straight");
+    let [turn, seated] = visit(&walker, &residents, slant_deg);
+    let feet = ["Foot.L", "Foot.R"].map(|name| skeleton.joint(name));
+
+    let shown = joints_without_a_jump(&worn, &turn, &said);
+    let slides_m = shown.windows(2).map(|pair| {
+        let up_m = |&foot: &usize| pair[0][foot].y + pair[1][foot].y;
+        let lower = feet
+            .into_iter()
+            .min_by(|one, other| up_m(one).total_cmp(&up_m(other)))
+            .expect("two feet");
+        (pair[1][lower] - pair[0][lower]).with_y(0.0).length()
+    });
+    let slid_m = slides_m.sum::<f32>() / walker.size;
+    let most_m = if slant_deg == 0.0 {
+        MOST_SLIDE_FULL_TURN_M
+    } else {
+        MOST_SLIDE_SLANTED_M
+    };
+    assert!(
+        slid_m > 0.0 && slid_m <= most_m,
+        "{said}: slides {slid_m} m"
+    );
+
+    let shown = joints_without_a_jump(&worn, &seated, &said);
+    let hips = skeleton.joint("Hips");
+    for (pose, joints) in seated.iter().zip(&shown) {
+        for foot in feet {
+            let moved_m = joints[foot].distance(shown[0][foot]);
+            assert!(
+                moved_m <= MOST_FOOT_ON_THE_SEAT_M,
+                "{said}: a foot moves {moved_m} m, {:?}",
+                pose.gait
+            );
+        }
+        if matches!(pose.gait, Gait::Sits { .. }) {
+            // The bench is south of its edge, and its seat 0.45 m high.
+            let [_, up_m, behind_m] = joints[hips].to_array();
+            assert!((0.45..0.70).contains(&up_m), "{said}: hips {up_m} m up");
+            assert!(
+                (0.08..0.28).contains(&behind_m),
+                "{said}: hips {behind_m} m behind the edge"
+            );
+        }
+    }
+}
+
+#[test]
+fn nobody_jumps_slides_or_misses_the_seat_on_a_visit_to_a_bench() {
+    let figures = ResidentRules::as_written().figures;
+    for (index, figure) in figures.iter().enumerate() {
+        if !figure.sits_on_benches() {
+            continue;
+        }
+        let skeleton = Skeleton::open(&figure.file);
+        for (height_m, slant_deg) in [
+            (1.60, 0.0),
+            (1.75, 15.0),
+            (1.887, -22.0),
+            (2.05, -41.0),
+            (2.30, 0.0),
+        ] {
+            check_a_visit(index, &skeleton, height_m, slant_deg);
         }
     }
 }
@@ -401,10 +572,19 @@ fn city_life() -> Option<(StreetLife, ResidentRules)> {
 
 /// Whether somebody who moved as `before` may move as `after` in the next picture.
 fn may_follow(before: Gait, after: Gait) -> bool {
-    use Gait::{Halts, SetsOff, Stands, Turns, Walks};
+    use Gait::{GetsUp, Halts, SetsOff, Sits, SitsDown, Stands, Turns, TurnsToSit, Walks};
     matches!(
         (before, after),
         (Stands { .. }, Stands { .. } | Turns { .. } | SetsOff { .. })
+            | (Stands { .. } | Halts { .. }, TurnsToSit { .. })
+            | (
+                TurnsToSit { .. },
+                TurnsToSit { .. } | Stands { .. } | SitsDown { .. }
+            )
+            | (Stands { .. } | SitsDown { .. }, SitsDown { .. })
+            | (SitsDown { .. } | Sits { .. }, Sits { .. })
+            | (Sits { .. } | GetsUp { .. }, GetsUp { .. })
+            | (GetsUp { .. }, Stands { .. } | Turns { .. } | SetsOff { .. })
             | (Turns { .. }, Turns { .. } | Stands { .. } | SetsOff { .. })
             | (SetsOff { .. }, SetsOff { .. } | Walks { .. })
             | (Walks { .. }, Walks { .. } | Halts { .. })

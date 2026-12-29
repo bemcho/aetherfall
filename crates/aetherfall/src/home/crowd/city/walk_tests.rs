@@ -709,6 +709,51 @@ fn the_people_of_every_area_of_the_installed_city_meet_nobody_and_none_stands_fo
     }
 }
 
+/// The ways the people of an area take: its lanes, and those that lead off them to its own benches.
+fn ways_people_take(streets: &Streets) -> Vec<Vec<Point>> {
+    let lanes = streets.lanes.iter().map(|lane| lane.path.clone());
+    let benches = streets.stops.iter().filter(|stop| stop.is_before_a_bench());
+    let to_benches = benches.filter_map(|stop| stop.berth.map(|berth| vec![berth.turn, berth.at]));
+    lanes.chain(to_benches).collect()
+}
+
+fn off_ways_m(ways: &[Vec<Point>], at: Point) -> f32 {
+    let off_each_m = ways.iter().map(|path| off_path_m(path, at));
+    off_each_m.fold(f32::INFINITY, f32::min)
+}
+
+/// Whoever sits is farther from the lanes than an area reaches, so the ways to the benches count. They
+/// may count for the square alone.
+#[test]
+fn the_ways_to_the_benches_belong_to_the_square_and_to_no_other_area() {
+    let Some(table) = installed_table() else {
+        return;
+    };
+    let streets: BTreeMap<String, Streets> = areas_on(&table)
+        .into_iter()
+        .filter_map(|area| Some((area.name, area.streets?)))
+        .collect();
+    let square = &areas::shipped()[0].name;
+    let [_, benches] = places_of(&streets[square]);
+    assert_eq!(benches.len(), Benches::shipped().all.len());
+    let mut others = 0;
+    for (name, streets) in &streets {
+        let ways = ways_people_take(streets);
+        if name == square {
+            assert!(ways.len() > streets.lanes.len());
+        } else {
+            assert_eq!(ways.len(), streets.lanes.len(), "{name} has benches");
+            others += 1;
+        }
+        for bench in &benches {
+            let off_m = off_ways_m(&ways, bench.at);
+            let is_in_the_area = off_m <= areas::REACHES_M;
+            assert_eq!(is_in_the_area, name == square, "{name}: {off_m} m");
+        }
+    }
+    assert!(others > 0);
+}
+
 #[test]
 fn everybody_in_the_installed_city_stays_in_their_area() {
     let Some(table) = installed_table() else {
@@ -716,28 +761,27 @@ fn everybody_in_the_installed_city_stays_in_their_area() {
     };
     let ways: BTreeMap<String, Vec<Vec<Point>>> = areas_on(&table)
         .into_iter()
-        .filter_map(|area| {
-            let lanes = area.streets?.lanes.into_iter();
-            Some((area.name, lanes.map(|lane| lane.path).collect()))
-        })
+        .filter_map(|area| Some((area.name, ways_people_take(&area.streets?))))
         .collect();
     let residents = ResidentRules::shipped();
     let mut life =
         StreetLife::on(&table, areas_on(&table), &residents).expect("people in the city");
     let walkers: Vec<Walker> = life.walkers().cloned().collect();
+    let mut sits = 0;
     for half_second in 0..=1_200_u16 {
         let clock_s = f32::from(half_second) * 0.5;
         life.advance(clock_s);
         for id in walkers.iter().map(|walker| walker.id) {
-            let (area, at) = (life.area_of(id), life.moment(id, clock_s).at);
-            let off_ways_m = ways[area].iter().map(|path| off_path_m(path, at));
-            let off_ways_m = off_ways_m.fold(f32::INFINITY, f32::min);
+            let (area, moment) = (life.area_of(id), life.moment(id, clock_s));
+            let off_ways_m = off_ways_m(&ways[area], moment.at);
             assert!(
                 off_ways_m <= areas::REACHES_M,
                 "{id:?} of {area} is {off_ways_m} m from its ways at {clock_s}"
             );
+            sits += usize::from(moment.state.activity == Activity::Sit);
         }
     }
+    assert!(sits > 0, "nobody sat down");
 }
 
 /// A sum over everybody of the square and all they do in ten minutes. The commit before the new

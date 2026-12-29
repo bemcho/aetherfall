@@ -1,12 +1,12 @@
 //! A visit to a bench: people come up to it, step back to the seat as they turn round, sit down
 //! together, stay for whole pieces of time, and get up when the next trip begins.
 
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::{FRAC_PI_4, PI, TAU};
 
 use serde::Deserialize;
 
 use super::{
-    Activity, Point, Pose, Role, Trip, Walker,
+    Activity, Point, Pose, Role, Side, Trip, Walker,
     steps::{Gait, smooth},
     track::{left_angle, turned},
 };
@@ -22,8 +22,10 @@ pub const SIT_DOWN_S: f32 = 2.2;
 pub const PIECE_S: f32 = 6.0;
 pub const GET_UP_S: f32 = 1.9;
 
-/// Whoever comes to a bench within this angle of straight has the choice of the way to turn round.
-const STRAIGHT_RAD: f32 = 0.2;
+/// Whoever comes to a bench within this angle of straight turns round to the left, though the other
+/// way may be shorter: the clip that steps back to a seat turns that way. With it the standing foot
+/// slides 2 cm for who comes straight, and at this angle as far as with the clips of the other side.
+const STRAIGHT_RAD: f32 = FRAC_PI_4;
 
 /// The most people on a bench: one on each outer seat.
 const MOST_PEOPLE: usize = 2;
@@ -86,7 +88,7 @@ pub(super) struct BeforeSeat {
 impl BeforeSeat {
     /// None for whoever does not sit on benches: children, dogs, and a figure that cannot.
     pub fn of(walker: &Walker, residents: &ResidentRules) -> Option<Self> {
-        let sits = walker.role == Role::Adult && !residents.figures[walker.figure].never_sits;
+        let sits = walker.role == Role::Adult && residents.figures[walker.figure].sits_on_benches();
         sits.then(|| {
             let rules = &residents.benches;
             let forward_m = rules.forward * (walker.height_m - rules.upright_to_m).max(0.0);
@@ -133,6 +135,8 @@ pub(super) struct BenchPlace {
     /// Where they stand to sit down, and as they get up.
     pub stands: Point,
     pub looks: Point,
+    /// Which side of the bench's middle it is on, as a seated person sees it.
+    pub side: Side,
 }
 
 impl BenchPlace {
@@ -143,6 +147,11 @@ impl BenchPlace {
             arrives: before_the_edge(before.arrives_m),
             stands: before_the_edge(before.stands_m),
             looks: bench.looks,
+            side: if right_m > 0.0 {
+                Side::Right
+            } else {
+                Side::Left
+            },
         }
     }
 }
@@ -157,7 +166,7 @@ pub(super) struct TurnRound {
 }
 
 impl TurnRound {
-    /// The shorter way round. Whoever came straight to the bench turns to the left.
+    /// The shorter way round. Whoever came more or less straight to the bench turns to the left.
     pub fn after(came: Point, place: BenchPlace) -> Self {
         let angle = left_angle(came, place.looks);
         let is_nearly_half = angle < STRAIGHT_RAD - PI;
@@ -365,18 +374,24 @@ mod tests {
         }
     }
 
-    fn place() -> BenchPlace {
+    fn place_at(right_m: f32) -> BenchPlace {
         let before = BeforeSeat {
             arrives_m: 0.8,
             stands_m: 0.3,
         };
-        BenchPlace::of(BENCH, 1.8, before)
+        BenchPlace::of(BENCH, right_m, before)
+    }
+
+    fn place() -> BenchPlace {
+        place_at(1.8)
     }
 
     #[test]
     fn a_place_on_the_right_is_to_the_right_of_who_sits_there() {
         assert!(near(place().stands, [11.8, 19.7]), "{:?}", place());
         assert!(near(place().arrives, [11.8, 19.2]), "{:?}", place());
+        assert_eq!(place().side, Side::Right);
+        assert_eq!(place_at(-1.8).side, Side::Left);
     }
 
     #[test]
@@ -396,6 +411,20 @@ mod tests {
             assert!(matches!(gait, Some(Gait::TurnsToSit { done: 0.5, .. })));
             let (at, facing, gait) = turn.at(TURN_ROUND_S);
             assert!(near(at, place().stands) && facing == BENCH.looks && gait.is_none());
+        }
+    }
+
+    #[test]
+    fn whoever_comes_slanting_to_a_bench_turns_to_the_left_until_that_is_far_longer() {
+        // How far to the right of straight they come, and the way they turn.
+        for (slant_deg, angle_deg) in [(15.0, 195.0), (44.0, 224.0), (46.0, -134.0), (-41.0, 139.0)]
+        {
+            let came = turned([0.0, 1.0], -f32::to_radians(slant_deg));
+            let turn = TurnRound::after(came, place());
+            assert!(
+                (turn.angle.to_degrees() - angle_deg).abs() < 0.1,
+                "{slant_deg}: {turn:?}"
+            );
         }
     }
 

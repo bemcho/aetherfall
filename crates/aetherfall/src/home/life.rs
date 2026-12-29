@@ -36,13 +36,13 @@ use self::{
         FIRST_TRIPS_LOOKED_AT, Outing, TRIPS_LOOKED_AT, WAIT_S, WAITS_BEFORE_WARNING,
         companions_meet, parties_meet,
     },
-    bench::{BeforeSeat, BenchPlace, GET_UP_S, PIECE_S},
+    bench::{BeforeSeat, BenchPlace},
     row::RowWalk,
     steps::{Arriving, Itinerary, Stepper},
     track::Track,
 };
 pub use self::{
-    bench::BenchRules,
+    bench::{BenchRules, GET_UP_S, PIECE_S, SIT_DOWN_S, TURN_ROUND_S},
     row::{HALT_LASTS, SET_OFF_LASTS},
     steps::{Foot, Gait, TurnClip},
 };
@@ -164,7 +164,8 @@ pub enum Talk {
 }
 
 /// A walker's place in its party, seen along the way it walks. The middle of a front row of three
-/// and a walker alone count as `Right`, the side everyone keeps to.
+/// and a walker alone count as `Right`, the side everyone keeps to. Two on a bench see it as they
+/// sit: a companion is on the other side of each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     Left,
@@ -1231,6 +1232,14 @@ impl Trip {
         }
     }
 
+    /// The side of the companion in `seat` during `activity`: on the bench that of their place there,
+    /// for they may have changed sides on the way.
+    fn side_of(&self, seat: usize, activity: Activity) -> Side {
+        self.bench_place(seat)
+            .filter(|_| activity == Activity::Sit)
+            .map_or(self.slots[seat].side, |place| place.side)
+    }
+
     /// Stays `by_s` longer at its stop, standing anew. A greeting is over by then. Who sits stays
     /// for one more piece of their visit, and gets up after `most_pieces` of them.
     fn stay_on(&mut self, by_s: f32, most_pieces: u16) {
@@ -1512,7 +1521,7 @@ impl Party {
                 phase: (passed_s / lasts_s).clamp(0.0, 1.0),
                 speed_mps: pose.speed_m_s,
                 talk: self.talk(town, seat, clock_s),
-                side: trip.slots[seat].side,
+                side: trip.side_of(seat, pose.activity),
                 is_beside: trip.slots[seat].is_beside,
                 started_s: trip.departs_s + pose.starts_s,
                 ends_s: trip.departs_s + pose.ends_s,
