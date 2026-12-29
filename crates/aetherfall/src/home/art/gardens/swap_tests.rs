@@ -1077,6 +1077,20 @@ fn only_close_sheets_pack_and_warm_the_same_layout() {
 }
 
 #[test]
+fn a_packed_sample_decodes_against_the_bounds_of_the_whole_group() {
+    let mut group = many_corners();
+    group.compress_positions().unwrap();
+    let sample = three_corners(&group).expect("one triangle for a distant group");
+    let positions = |mesh: &Mesh| match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
+        Some(VertexAttributeValues::Snorm16x4(points)) => points[..3].to_vec(),
+        _ => panic!("missing packed positions"),
+    };
+    assert_eq!(sample.count_vertices(), 3);
+    assert_eq!(positions(&sample), positions(&group));
+    assert_eq!(sample.final_aabb, group.final_aabb);
+}
+
+#[test]
 fn packed_close_plants_still_warm_from_three_corners() {
     let mut whole = many_corners();
     let vertices = whole.count_vertices();
