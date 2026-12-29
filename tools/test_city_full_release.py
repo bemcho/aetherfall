@@ -791,6 +791,13 @@ RETIRED_R15 = {"98ba97d08562ca00d6f54e13b75a45a40d55b4f3e6d35a55c45ec36902f9d86b
                "72615416d9ba3ba4ebb2fd679b077789e07a7dd6bd20a0269605496bf8d44816",
                "92126047f679ac0e66c9449788f7c781b4aa9a48a799c1509ea47d778589b757",
                "a9658c9a71bbbe41a6fc832f51fdf25b0136c5c4d1dafb8a254e42aedca50e27"}
+# The retired R16, whose city is R17's too: its placement, register, SHA256SUMS, distance bounds and
+# island. R18 keeps its maps.json, floor, table, quays and water, so none of these is listed.
+RETIRED_R16 = {"9733c3b40be8c97a024b117cfb9abc085f1f418feafa85c081adaaac8a5b0a37",
+               "ec5ec2df74d5a3366fe3867ca5ff78abc0864f18f6bfad7a2914e94d36f9b49e",
+               "7c6d2239915ee2b4b52a897092b16fb065e117a03c8f1649410d9567ed2bdb93",
+               "59ff822fe1f3e78a75bfe1f8649402abeacee8c082bfbbdd10b93946b6e10243",
+               "de229a73c3994e886f26e4c52d20a56ce595e4ba9ab7c79fbf8793ee22066ddb"}
 KTX2_SIGNATURE = b"\xabKTX 20\xbb\r\n\x1a\n"
 BC5_NORMAL, BC7_DATA, BC7_COLOUR, RGBA8 = 141, 145, 146, 37
 MAP_SLOTS = (("baseColorTexture", BC7_COLOUR), ("emissiveTexture", BC7_COLOUR),
@@ -2028,9 +2035,8 @@ class R6Ktx2Release(SyntheticCity):
             with self.subTest(field=field):
                 self.assertEqual(getattr(r15, field), getattr(release.R15_FORM, field))
 
-    def test_the_r16_ktx2_pins_are_fixed_and_it_is_the_installed_one(self):
+    def test_the_r16_ktx2_pins_are_fixed(self):
         r15, r16 = release.R15_KTX2, release.R16_KTX2
-        self.assertIs(release.INSTALLED, r16)
         self.assertEqual(r16.name, "2c4e6706-r16-ktx2")
         self.assertEqual({name: r16.pins[name] for name in r16.pins
                           if r16.pins[name] != r15.pins.get(name)}, {
@@ -2055,6 +2061,35 @@ class R6Ktx2Release(SyntheticCity):
                                          "distance_bounds", "sums", "map_count"}:
             with self.subTest(field=field):
                 self.assertEqual(getattr(r16, field), getattr(r15, field))
+
+    def test_the_r18_ktx2_pins_are_fixed_and_it_is_the_installed_one(self):
+        r16, r18 = release.R16_KTX2, release.R18_KTX2
+        self.assertIs(release.INSTALLED, r18)
+        self.assertEqual(r18.name, "2c4e6706-r18-ktx2")
+        self.assertEqual({name: r18.pins[name] for name in r18.pins
+                          if r18.pins[name] != r16.pins.get(name)}, {
+            release.PLACEMENT: "e4798785513c79ecaab0973da43e277476b32ac92e36ce0dcd8cbdb432f55b07",
+        })
+        self.assertEqual({name: r18.canal[name] for name in r18.canal
+                          if r18.canal[name] != r16.canal.get(name)}, {
+            "island": "5fc27e6a631943369a0b7608afb542cc88741565dbcd76f8e53af8ae3af43436",
+        })
+        self.assertEqual((r18.register, r18.register_size),
+                         ("e4b73514a2ec725744404a4aa3d68a8d28d82555cdf24b8760db604977cf916b",
+                          170811))
+        self.assertEqual(r18.distance_bounds,
+                         "3365d9b5445e73d9196c587ef0a5d657a84cdbfeea88a9248e235818a0b7dbba")
+        self.assertEqual(r18.sums,
+                         "5e1fa5a8c3ce1d88ed3013fc4e9519d4fe1d60f725c950654c83efbf4a79be32")
+        self.assertEqual((r18.map_count, r18.part_count), (369, 206))
+
+    def test_r18_differs_from_r16_only_in_what_the_soft_seams_change(self):
+        r16, r18 = release.R16_KTX2, release.R18_KTX2
+        self.assertEqual((r16.pins.keys(), r16.canal.keys()), (r18.pins.keys(), r18.canal.keys()))
+        for field in set(r18._fields) - {"name", "pins", "canal", "register", "register_size",
+                                         "distance_bounds", "sums", "seam_part"}:
+            with self.subTest(field=field):
+                self.assertEqual(getattr(r18, field), getattr(r16, field))
 
     def test_the_compressed_versions_are_distinct_from_the_original_and_the_retired(self):
         original = release.original()
@@ -2084,7 +2119,11 @@ class R6Ktx2Release(SyntheticCity):
                                   | RETIRED_R12 | RETIRED_R13 | RETIRED_R14),
                                  (release.R16_KTX2, by_r7 | RETIRED_R7 | RETIRED_R8
                                   | RETIRED_R8E1 | RETIRED_R9 | RETIRED_R10 | RETIRED_R11
-                                  | RETIRED_R12 | RETIRED_R13 | RETIRED_R14 | RETIRED_R15)):
+                                  | RETIRED_R12 | RETIRED_R13 | RETIRED_R14 | RETIRED_R15),
+                                 (release.R18_KTX2, by_r7 | RETIRED_R7 | RETIRED_R8
+                                  | RETIRED_R8E1 | RETIRED_R9 | RETIRED_R10 | RETIRED_R11
+                                  | RETIRED_R12 | RETIRED_R13 | RETIRED_R14 | RETIRED_R15
+                                  | RETIRED_R16)):
             with self.subTest(version=version.name):
                 for field in ("register", "distance_bounds", "canal"):
                     with self.subTest(field=field):
@@ -2106,7 +2145,7 @@ class R6Ktx2Release(SyntheticCity):
         for version in (release.R6_KTX2, release.R7_KTX2, release.R8_KTX2, release.R8E1_KTX2,
                         release.R9_KTX2, release.R10_KTX2, release.R11_KTX2,
                         release.R12_KTX2, release.R13_KTX2, release.R14_KTX2,
-                        release.R15_KTX2, release.R16_KTX2):
+                        release.R15_KTX2, release.R16_KTX2, release.R18_KTX2):
             with self.subTest(version=version.name):
                 with patch.object(release, "check_rc09", return_value="ab" * 32) as check, \
                         patch("sys.argv", ["check", "city", "--version", version.name]), \
@@ -4915,7 +4954,7 @@ class HouseDomes(DomesCity):
         earlier = {**release.COMPRESSED}
         self.assertEqual(earlier.pop(release.R11_KTX2.name).dome_parts, frozenset({DOMES_PART}))
         for later in (release.R12_KTX2, release.R13_KTX2, release.R14_KTX2, release.R15_KTX2,
-                      release.R16_KTX2):
+                      release.R16_KTX2, release.R18_KTX2):
             self.assertEqual(earlier.pop(later.name).dome_parts, frozenset(release.DOME_KINDS))
         for version in (release.original(), *earlier.values(), release.R8_FORM,
                         release.R8E_FORM, release.R8E_WINDOWS_FORM, release.R8E_ROOFS_FORM,
@@ -5379,6 +5418,125 @@ class NamedPieces(unittest.TestCase):
         self.assertEqual((before.part_count, form.part_count), (203, 205))
 
 
+class IslandSeams(unittest.TestCase):
+    """The soft seams of paving and rock: 34 cells near and 33 far, pinned by name."""
+
+    def setUp(self):
+        self.docs = {tier: self.seams(tier) for tier in release.TIERS}
+
+    @staticmethod
+    def seams(tier):
+        names = sorted(release.SEAM_CELLS[tier])
+        return {"nodes": [{"name": name, "mesh": mesh} for mesh, name in enumerate(names)],
+                "meshes": [{} for _ in names], "scenes": [{"nodes": list(range(len(names)))}]}
+
+    def places(self, tier, doc=None):
+        raw = packed_glb(doc or self.docs[tier], b"")
+        return release.seam_places(raw, f"modules/{tier}/island-seams.glb")
+
+    def refuse(self, reason):
+        """Refuses the near model as this case left it."""
+        with self.assertRaisesRegex(ValueError, reason):
+            self.places("detail")
+
+    @property
+    def nodes(self):
+        return self.docs["detail"]["nodes"]
+
+    def test_each_tier_passes_with_its_own_cells_and_both_stand_alike(self):
+        self.assertEqual([len(release.SEAM_CELLS[tier]) for tier in release.TIERS], [34, 33])
+        self.assertEqual(self.places("detail"), self.places("distance"))
+
+    def test_the_cells_of_one_tier_alone_are_these_three(self):
+        near, far = (release.SEAM_CELLS[tier] for tier in release.TIERS)
+        self.assertEqual(near - far, {"island-seams basalt -1 1", "island-seams basalt 2 0"})
+        self.assertEqual(far - near, {"island-seams basalt 0 2"})
+
+    def test_models_that_changed_places_are_refused(self):
+        for tier, other in (release.TIERS, release.TIERS[::-1]):
+            with (self.subTest(tier=tier),
+                  self.assertRaisesRegex(ValueError, "seam cells .*missing")):
+                self.places(tier, self.docs[other])
+
+    def test_a_missing_cell_is_refused(self):
+        gone = self.nodes.pop()["name"]
+        self.docs["detail"]["meshes"].pop()
+        self.docs["detail"]["scenes"][0]["nodes"].pop()
+        self.refuse(re.escape(f"missing ['{gone}'], too many []"))
+
+    def test_an_extra_cell_is_refused(self):
+        self.nodes.append({"name": "island-seams 5 5", "mesh": 0})
+        self.refuse(re.escape("missing [], too many ['island-seams 5 5']"))
+
+    def test_a_renamed_or_nameless_cell_is_refused(self):
+        self.nodes[0]["name"] = "island-seams basalt -1 1.001"
+        self.refuse("too many")
+        del self.nodes[0]["name"]
+        self.refuse("too many")
+
+    def test_a_cell_that_stands_twice_is_refused(self):
+        self.nodes.append(dict(self.nodes[0]))
+        self.refuse("stands twice")
+
+    def test_a_transform_is_refused_even_where_it_moves_nothing(self):
+        for transform in ({"translation": [0, 0, 0]}, {"translation": [0, 0.1, 0]},
+                          {"rotation": [0, 0, 0, 1]}, {"scale": [1, 1, 1]},
+                          {"matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]}):
+            with self.subTest(transform=transform):
+                self.docs["detail"] = self.seams("detail")
+                self.nodes[3].update(transform)
+                self.refuse("holds not just its mesh")
+
+    def test_a_cell_with_a_child_or_without_a_mesh_is_refused(self):
+        self.nodes[0]["children"] = [1]
+        self.refuse("holds not just its mesh")
+        del self.nodes[0]["children"], self.nodes[0]["mesh"]
+        self.refuse("holds not just its mesh")
+
+    def test_a_mesh_placed_twice_or_never_is_refused(self):
+        self.nodes[1]["mesh"] = 0
+        self.refuse("placed twice or never")
+        self.nodes[1]["mesh"] = 1
+        self.docs["detail"]["meshes"].append({})
+        self.refuse("placed twice or never")
+
+    def test_a_cell_outside_the_scene_is_refused(self):
+        self.docs["detail"]["scenes"][0]["nodes"].pop()
+        self.refuse("not in the scene once")
+
+    @staticmethod
+    def rule_of_places(form, part, ids):
+        places = form.rules_of(part, ids).places
+        return (places.func, places.keywords) if isinstance(places, partial) else places
+
+    def test_every_other_part_keeps_the_rule_for_equal_tiers(self):
+        form, before = release.R18_FORM, release.R15_FORM
+        ids = {"island", "cliff", *form.added_parts}
+        for part in ids - {"island-seams"}:
+            with self.subTest(part=part):
+                self.assertEqual(self.rule_of_places(form, part, ids),
+                                 self.rule_of_places(before, part, ids))
+        self.assertIs(form.rules_of("island-seams", ids).places, release.seam_places)
+        self.assertIs(before.rules_of("island-seams", ids).places, before.tier_places)
+
+    def test_only_a_city_from_r18_on_holds_them(self):
+        form, before = release.R18_FORM, release.R15_FORM
+        self.assertEqual({field for field in form._fields
+                          if getattr(form, field) != getattr(before, field)}, {"seam_part"})
+        self.assertEqual(form.added_parts - before.added_parts, {"island-seams"})
+        self.assertEqual((before.part_count, form.part_count), (205, 206))
+        self.assertEqual([name for name, version in release.COMPRESSED.items() if version.seam_part],
+                         [release.R18_KTX2.name])
+
+    def test_one_file_of_the_seams_makes_a_draft_an_r18(self):
+        for tier in release.TIERS:
+            with self.subTest(tier=tier), tempfile.TemporaryDirectory() as folder:
+                model = Path(folder, f"modules/{tier}/island-seams.glb")
+                model.parent.mkdir(parents=True)
+                model.touch()
+                self.assertEqual(release.draft_form(Path(folder), {}), release.R18_FORM)
+
+
 class PiecesOfR13(PieceRules, TowersCity):
     """R13 has the great stair's railing on the side stairs' landings too, a whole bay in one
     piece."""
@@ -5477,8 +5635,8 @@ class DrawnMoreThanNeeded(SyntheticCity):
                                     "their corners counted as one, .* 12000 triangles"):
             release.require_cut_ground(doc, "island")
 
-    def test_the_ground_is_the_four_parts_r9_left_whole(self):
-        self.assertEqual(release.GROUND_PARTS, {"island", "understory", "cliff",
+    def test_the_ground_is_the_four_parts_r9_left_whole_and_the_islands_seams(self):
+        self.assertEqual(release.GROUND_PARTS, {"island", "island-seams", "understory", "cliff",
                                                 "street-slopes-and-retaining-edges"})
 
     def test_a_draft_with_uncut_ground_is_refused_naming_the_part(self):
@@ -5700,11 +5858,18 @@ class InstalledR17Ktx2(SealedCompressedRelease, unittest.TestCase):
         self.assertEqual(hashlib.sha256(sums).hexdigest(), self.GARDENS_SUMS)
 
 
+class InstalledR18Ktx2(SealedCompressedRelease, unittest.TestCase):
+    VERSION = release.R18_KTX2
+    PACKAGE = "release-2c4e6706-r18"
+    LABEL = "R18"
+    ORIGINAL_REFUSAL = "unexpected"  # Its 369 maps are more files than the original has.
+
+
 class InstalledOthers(unittest.TestCase):
     """The retired releases on disk stay distinct inputs: the installed Version refuses them."""
 
-    def test_the_version_refuses_the_installed_r8e1_and_r9_to_r15(self):
-        for other in ("r8e1", "r9", "r10", "r11", "r12", "r13", "r14", "r15"):
+    def test_the_version_refuses_the_installed_r8e1_and_r9_to_r17(self):
+        for other in ("r8e1", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "r16", "r17"):
             city = Path(os.environ.get(f"AETHERFALL_{other.upper()}_CITY_DIR",
                                        data_home() / f"release-2c4e6706-{other}/city"))
             with self.subTest(other=other):
