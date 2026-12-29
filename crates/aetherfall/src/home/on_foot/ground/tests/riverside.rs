@@ -99,7 +99,15 @@ fn footing(stone: &Stone, east: f32, south: f32) -> Vec3 {
 
 fn walk_past_the_oak(stone: &Stone, south: f32, heading: Vec2, rate: u16) {
     let rules = WalkRules::trial();
-    let from = footing(stone, if heading.x > 0. { -81. } else { -57. }, south);
+    // At (-57, 289.60) a centre ray lands 5.3 cm below the rim of the paving.
+    // Settle the whole capsule as the walker does, without moving off the test line.
+    let floor = footing(stone, if heading.x > 0. { -81. } else { -57. }, south);
+    let stood = stone.step(floor, Vec2::ZERO, rules.body(), rules.limits());
+    let from = stood.feet;
+    assert!(
+        !stood.blocked && from.xz() == floor.xz() && (from.y - floor.y).abs() <= 0.18,
+        "expected the same spot within 6 cm of the floor at {floor}: {stood:?}"
+    );
     assert!(stone.is_clear(from, rules.body()), "start {from}");
     let yaw = yaw_of(heading);
     let mut walker = Walker {
