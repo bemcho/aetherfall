@@ -176,6 +176,12 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 - [ ] **[agent3]** **One shared type for the On/Off rows of the Game tab.** `home/art/stone/{joints,grain}.rs` and about seven more repeat the enum, its stored words, the unknown value's warning, the row and its condition almost word for word. M. Found by the review of `stone-grain`.
 
+### Movement and city checks held on 29/12/2026
+
+- [ ] **[agent3] Rail climbing.** Review of `753f4828` found a possible permanent hold when a greenhouse appears during a crossing or the loaded floor changes. Holding a direction can also cut from landing to walking in a single frame. Keep the 3 m drop limit, immediate control and all eight regression cases. A further repair needs the owner's decision.
+- [ ] **[agent4] Crawling on steps.** The contact check on `5dd5ba9c` still reports 9.44 cm of slip at a stop and 14 cm of boot penetration on rising. Preserve the 2 cm limit and the same 123 stair edges. A further repair needs the owner's decision.
+- [ ] **[agent5, 3d_assets] Pale stone at the east house.** The frozen H043-pale pair intersects 24 of 702 nearby r18 standing positions, 23 after tile rounding. The northern bypass remains clear locally. Check whole-city reach with the exact selected geometry before a release. Keep the wider and green trials out.
+
 ### From the new city and its pictures (24/12/2026)
 
 - [ ] **[agent4, agent2]** **The greenhouse row on the grey box plot.** Settled by the owner on 24/12/2026: level 1 is reference 14 (40 x 20 x 8.8 m), level 2 is 49.7 x 32 m, two houses in one row with a heated passage, the tool house moved behind it (plan: `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/garden-shelf/two-levels/PLAN-ROW.png`). Replaces `PROP_GREY` in `home/views.rs`. L. needs: the Tripo pieces, each only after its picture is liked. `pwq verify` → the plot by day and by night, built and unbuilt.
