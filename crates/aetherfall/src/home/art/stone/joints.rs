@@ -133,7 +133,7 @@ fn relief_path(family: &str) -> AssetPath<'static> {
 
 /// Whether a map in the emissive slot would change nothing of what `material` shows: it is
 /// multiplied with the emissive colour.
-fn has_a_free_emissive_slot(material: &StandardMaterial) -> bool {
+pub(super) fn has_a_free_emissive_slot(material: &StandardMaterial) -> bool {
     let glow = material.emissive;
     material.emissive_texture.is_none() && [glow.red, glow.green, glow.blue] == [0.0; 3]
 }
