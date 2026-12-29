@@ -1681,3 +1681,21 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
 - Keep expiry distinct from a successful frame. Have the walk report the expiry and
   pending pipelines immediately, and test the delayed case without treating Game ready
   as proof that the picture was drawn.
+
+## Installer can leave a new lock behind or wait at the folder question after Ctrl+C
+
+Found on 29/12/2026 while testing cleanup interruptions on `task/installer-interrupt`.
+These two older paths in `install.sh` run before the deletion questions.
+
+- In `try_lock`, SIGINT just after `mkdir` succeeds can run cleanup before
+  `lock_held` is set. Both Dash and Bash left the test lock behind when a
+  fixture sent SIGINT immediately after creating it. Delay the exit until the
+  acquisition result is known. A failed acquisition must leave another run's lock alone.
+- In `choose_place_to_clone`, the first Ctrl+C at the folder prompt left
+  4 of 20 private terminal trials waiting longer than 3 s. Use an interruptible
+  reader and keep the typed path private. Verify that interruption never clones
+  a repository or removes a file belonging to the owner.
+
+Reproductions are in `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/r12/installer-ctrl-c/`
+in `lead-lock-start.py` and `lead-clone-ctrl-c.py`. BusyBox can run its own
+`mkdir` and bypass the PATH fixture. Exercise that shell separately.
