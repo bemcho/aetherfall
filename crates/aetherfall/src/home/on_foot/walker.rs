@@ -472,26 +472,25 @@ impl Walker {
             let body = rules.body_in(self.posture);
             solid.step(self.feet, way, body, rules.limits())
         };
-        if landing.blocked && self.posture == Posture::Standing {
+        if self.posture == Posture::Standing {
             // A walking step refuses both a wall and a missing tread.
             // Sweep the remaining stride before letting the feet leave a lip.
             let end = (self.feet.xz() + way).extend(landing.feet.y).xzy();
-            if self.can_cross_rim(landing.feet, end, solid, rules) {
-                let body = rules.body();
-                // A round foot slides off the trailing lip. Check the full
-                // width here and just beyond that lip, along this stride.
-                // The actual descent still sweeps the body from here.
-                let below = end - Vec3::Y * body.radius_m;
-                let clear_of_lip = body.radius_m / rules.limits().steepest_rad.sin();
-                let forward = (end - landing.feet).normalize_or_zero();
-                if solid.is_clear(below, body)
-                    || solid.is_clear(below + forward * clear_of_lip, body)
-                {
-                    self.posture =
-                        Posture::InTheAir(Jump::fall(landing.feet, self.velocity_m_s, rules));
-                }
+            let last = landing.feet;
+            let over = landing.blocked && self.can_cross_rim(last, end, solid, rules);
+            if over {
                 landing.feet = end;
                 landing.blocked = false;
+            }
+            // A rounded toe can touch a bank as it steps down yet be too
+            // far past the lip to stand there on the following picture.
+            let sliding = !over
+                && last.y < self.feet.y
+                && solid
+                    .step(last, Vec2::ZERO, rules.body(), rules.limits())
+                    .blocked;
+            if (over || sliding) && Self::room_to_fall(landing.feet, solid, rules) {
+                self.posture = Posture::InTheAir(Jump::fall(last, self.velocity_m_s, rules));
             }
         }
         let delta = landing.feet - self.feet;
@@ -509,7 +508,6 @@ impl Walker {
     }
 
     /// A blocked but unsupported destination can be a step down into air.
-    /// The small lift keeps the horizontal sweep off the departing floor.
     fn can_cross_rim(&self, from: Vec3, to: Vec3, solid: &impl Footing, rules: &WalkRules) -> bool {
         let (body, limits) = (rules.body(), rules.limits());
         let way = to - from;
@@ -520,6 +518,35 @@ impl Walker {
         {
             return false;
         }
+        Self::clear_stride(from, to, solid, rules)
+    }
+
+    /// The widest part of the capsule must fit through the gap. A sole still
+    /// touching the departing lip can slide off it in any direction, even
+    /// when the last stride was almost parallel to the edge. Never move the
+    /// walker to a probe point. The air sweep controls the entire descent.
+    fn room_to_fall(at: Vec3, solid: &impl Footing, rules: &WalkRules) -> bool {
+        let body = rules.body();
+        let below = at - Vec3::Y * body.radius_m;
+        if solid.is_clear(below, body) {
+            return true;
+        }
+        let open = |offset: Vec3| {
+            solid.is_clear(below + offset, body)
+                && Self::clear_stride(at, at + offset, solid, rules)
+        };
+        [Vec3::X, Vec3::Z, Vec3::X + Vec3::Z, Vec3::X - Vec3::Z]
+            .into_iter()
+            .any(|axis| {
+                let offset = axis * body.radius_m;
+                open(offset) || open(-offset)
+            })
+    }
+
+    /// The small lift keeps the horizontal sweep off the departing floor.
+    fn clear_stride(from: Vec3, to: Vec3, solid: &impl Footing, rules: &WalkRules) -> bool {
+        let (body, limits) = (rules.body(), rules.limits());
+        let way = to - from;
         let lift = Vec3::Y * rules.scale.metres(0.002);
         solid
             .step_in_air(from + lift, way * 60., 0., 1. / 60., body, limits)
