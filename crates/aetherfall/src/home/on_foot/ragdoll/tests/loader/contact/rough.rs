@@ -1,4 +1,5 @@
-//! Wild rock, where the owner found no climb (30/12/2026). Each try starts on
+//! Wild rock and the railed stairs, where the owner found no climb
+//! (30/12/2026). Each try starts on
 //! the ground under the camera's focus of the owner's recording; the sweep
 //! prints the stone ahead and what refused.
 use super::*;
@@ -40,16 +41,32 @@ const ROCK: Vec3 = Vec3::new(-142.27, 1611.7, -33.9);
 /// The way the owner looked at it: toward -x.
 const INTO_THE_ROCK: f32 = std::f32::consts::FRAC_PI_2;
 
+/// The railing on the stairs, chest high over a wall.
+const RAIL: Vec3 = Vec3::new(-99.64, 1617.1, 77.62);
+const INTO_THE_RAIL: f32 = 0.;
+
 #[test]
 #[ignore = "opens the installed R19 cells and the local trial of the surveyor"]
 fn space_takes_the_wild_rock() {
+    space_takes("rock", ROCK, INTO_THE_ROCK);
+}
+
+#[test]
+#[ignore = "opens the installed R19 cells and the local trial of the surveyor"]
+fn space_takes_the_railing_on_the_stairs() {
+    space_takes("railing", RAIL, INTO_THE_RAIL);
+}
+
+/// Tries eight facings at `focus`; Space at the one the owner looked in has to
+/// climb. Prints what is ahead and what refused.
+fn space_takes(name: &str, focus: Vec3, into: f32) {
     let rules = WalkRules::trial();
     let (app, _file) = loaded(Source::Tidewarden);
     let surveyor = app.world().resource::<OnFoot>().walker;
     assert!(surveyor.has_climb && surveyor.balance.ready);
-    let stone = installed_stone(ROCK);
-    let feet = feet_under(&stone, ROCK, &rules);
-    println!("PLACE rock: focus {ROCK}, feet {feet}");
+    let stone = installed_stone(focus);
+    let feet = feet_under(&stone, focus, &rules);
+    println!("PLACE {name}: focus {focus}, feet {feet}");
     let mut climbed_from_the_front = false;
     for eighth in 0..8_u8 {
         let yaw = f32::from(eighth) * std::f32::consts::FRAC_PI_4;
@@ -61,8 +78,7 @@ fn space_takes_the_wild_rock() {
                 ..surveyor
             };
             let climbed = try_keys(start, keys, &stone, &rules);
-            climbed_from_the_front |=
-                climbed && matches!(keys, Keys::Space) && yaw == INTO_THE_ROCK;
+            climbed_from_the_front |= climbed && matches!(keys, Keys::Space) && yaw == into;
         }
     }
     assert!(climbed_from_the_front, "Space climbs nothing");
@@ -75,6 +91,13 @@ fn space_takes_the_wild_rock() {
 #[ignore = "opens the installed R19 cells and the local trial of the surveyor"]
 fn the_pull_onto_the_wild_rock_stays_out_of_the_stone() {
     pull_up_at(ROCK, INTO_THE_ROCK, 1.4);
+}
+
+/// Over the rail to the stair behind it, about 1.1 m above the start.
+#[test]
+#[ignore = "opens the installed R19 cells and the local trial of the surveyor"]
+fn the_way_over_the_railing_stays_out_of_the_stone() {
+    pull_up_at(RAIL, INTO_THE_RAIL, 0.9);
 }
 
 /// Jumps at `focus` facing `yaw`, pulls up and checks that the walker comes

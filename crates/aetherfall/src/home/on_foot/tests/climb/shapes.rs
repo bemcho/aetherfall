@@ -1,5 +1,6 @@
 //! Shapes that are not a square wall. What decides a climb is whether each
 //! hand finds a hold, the body has room and there is a place to stand.
+//! Behind a bar the walker comes down to the floor there.
 use super::{
     super::super::climb::{ClimbRefusal, take_refusals},
     grab::{held, next},
@@ -134,15 +135,7 @@ fn a_top_that_rises_behind_the_lip_is_climbed_onto() {
 #[test]
 fn a_steep_smooth_top_holds_nothing() {
     let on = block(&[(0., 0.), (0., 2.15), (1.2, 4.23), (BACK, 4.23)]);
-    let w = jump_from(&on, SHORT_OF_THE_FACE, 0.);
-    let notes = take_refusals();
-    assert!(!held(&w) && w.posture == Posture::Standing, "{w:?}");
-    assert!(
-        notes
-            .iter()
-            .any(|why| matches!(why, ClimbRefusal::SlopedTop { .. })),
-        "{notes:?}"
-    );
+    refuses(&on, |why| matches!(why, ClimbRefusal::SlopedTop { .. }));
 }
 
 #[test]
@@ -160,15 +153,7 @@ fn the_side_of_a_stair_is_climbed_onto_its_middle_tread() {
 #[test]
 fn hands_too_far_apart_in_height_do_not_hold() {
     let on = stepped(&[(-4., 1.90), (-0.10, 2.25)], 4.);
-    let w = jump_from(&on, SHORT_OF_THE_FACE, 0.);
-    let notes = take_refusals();
-    assert!(!held(&w) && w.posture == Posture::Standing, "{w:?}");
-    assert!(
-        notes
-            .iter()
-            .any(|why| matches!(why, ClimbRefusal::UnevenHands { .. })),
-        "{notes:?}"
-    );
+    refuses(&on, |why| matches!(why, ClimbRefusal::UnevenHands { .. }));
 }
 
 /// Both walls meet in front of the walker, who faces the corner of a block
@@ -213,4 +198,93 @@ fn an_inner_corner_is_climbed_with_a_hand_on_each_wall() {
         (w.feet.y - top).abs() < 0.03 && w.feet.x < tip && w.feet.z < tip,
         "{w:?}"
     );
+}
+
+/// A bar along the whole face, from `front` to `back` metres past the plane.
+fn bar((front, back): (f32, f32), (low, high): (f32, f32)) -> Vec<Face> {
+    let [near, far] = [front, back].map(|past| -(FRONT + past));
+    [
+        upright((-4., near), (4., near), low, high),
+        upright((-4., far), (4., far), low, high),
+        level(low, (-4., 4.), (near, far)),
+        level(high, (-4., 4.), (near, far)),
+    ]
+    .concat()
+}
+
+fn refuses(on: &Stone, expected: fn(&ClimbRefusal) -> bool) {
+    take_refusals();
+    let w = jump_from(on, SHORT_OF_THE_FACE, 0.);
+    let notes = take_refusals();
+    assert!(!held(&w) && w.posture == Posture::Standing, "{w:?}");
+    assert!(notes.iter().any(expected), "{notes:?}");
+}
+
+#[test]
+fn a_thin_bar_is_held_and_climbed_over_to_the_floor_behind() {
+    let mut faces = floor(0., -5., 6.).to_vec();
+    faces.extend(bar((0., 0.04), (1.52, 1.55)));
+    let w = climbs(&stone(&faces), SHORT_OF_THE_FACE, 0.);
+    assert!(w.feet.y.abs() < 0.01 && w.feet.z < -1.4, "{w:?}");
+}
+
+/// A railing on a wall, with a floor behind it higher than the one in front.
+#[test]
+fn a_rail_over_a_wall_is_the_hold_and_the_floor_behind_the_finish() {
+    let mut faces = floor(0., -5., FRONT).to_vec();
+    faces.extend(extruded(&[(0., 0.), (0., 1.10), (BACK, 1.10)], -4., 4.));
+    faces.extend(bar((0.05, 0.13), (1.50, 1.55)));
+    let w = climbs(&stone(&faces), SHORT_OF_THE_FACE, 0.);
+    assert!((w.feet.y - 1.10).abs() < 0.01 && w.feet.z < -1.4, "{w:?}");
+}
+
+/// The floor in front, to just past a bar over it.
+fn floor_to_the_bar() -> Vec<Face> {
+    let mut faces = floor(0., -5., FRONT + 0.2).to_vec();
+    faces.extend(bar((0., 0.08), (1.52, 1.55)));
+    faces
+}
+
+/// Owner, 30/12/2026: a long drop behind is no reason to refuse.
+#[test]
+fn a_bar_over_a_long_drop_is_climbed_over_and_the_body_falls() {
+    let mut faces = floor_to_the_bar();
+    faces.extend(floor(-3.2, FRONT + 0.2, 6.));
+    let w = climbs(&stone(&faces), SHORT_OF_THE_FACE, 0.);
+    assert!((w.feet.y + 3.2).abs() < 0.01 && w.feet.z < -1.0, "{w:?}");
+}
+
+#[test]
+fn a_bar_with_no_floor_at_all_behind_is_not_taken() {
+    refuses(&stone(&floor_to_the_bar()), |why| {
+        matches!(why, ClimbRefusal::NoFloorPastTheLip)
+    });
+}
+
+/// The clip stands 0.89 m past the lip. A top that ends short of that is not
+/// thrown over: it stays refused until a walker can stand nearer the lip.
+#[test]
+fn a_top_too_short_for_the_clip_with_a_drop_behind_is_not_climbed_over() {
+    let mut faces = floor(0., -5., FRONT).to_vec();
+    faces.extend(extruded(
+        &[(0., 0.), (0., 2.2), (0.7, 2.2), (0.7, -4.)],
+        -4.,
+        4.,
+    ));
+    faces.extend(floor(-4., FRONT + 0.7, 6.));
+    refuses(&stone(&faces), |why| {
+        matches!(why, ClimbRefusal::NoFloorPastTheLip)
+    });
+}
+
+#[test]
+fn a_bar_with_a_wall_close_behind_is_not_taken() {
+    let mut faces = floor(0., -5., 6.).to_vec();
+    faces.extend(bar((0., 0.08), (1.52, 1.55)));
+    // Room to stand beyond it, but no way there.
+    let wall = -(FRONT + 0.5);
+    faces.extend(upright((-4., wall), (4., wall), 0., 3.));
+    refuses(&stone(&faces), |why| {
+        matches!(why, ClimbRefusal::NoPull { .. })
+    });
 }
