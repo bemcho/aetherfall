@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@"
 # Linux integration probe. Build the installer release, check a repeat install,
 # replay the same golden logs with the native compiler flags and launch Home.
 set -euo pipefail
 tree=${PWQ_TREE:?use pwq test -- --native-install}
 out=${PWQ_OUT:?use pwq test -- --native-install}/native-install
 cd "$tree"
-source tools/walk_flags.sh
+. "$tree/tools/walk_flags.sh"
 walk="${DF_FACTORY:-$HOME/Projects/agentic/XPerimental/dark-factory}/integrations/roadside/walk/walk.sh"
 export CARGO_HOME=${CARGO_HOME:-$HOME/.cargo} RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}
 export CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0
