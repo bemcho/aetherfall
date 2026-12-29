@@ -40,8 +40,8 @@ use super::{
     planting::{GardenDecoration, PLANT_REFLECTANCE, ULTRA_SHADES_LEAF_BACKS},
     swap::{CloseLoad, GardenBytes},
     swap_tests::{
-        REPLACED, SUPERSEDED, garden_root_shown, run_the_logging_schedules_on_this_thread,
-        run_until,
+        REPLACED, SUPERSEDED, garden_root_shown, make_the_read_never_return,
+        run_the_logging_schedules_on_this_thread, run_until,
     },
     tiers::{
         Finest, SizeClass, ViewLines, far_shape_range, gone_to_its_far_shape, projected_size,
@@ -2162,6 +2162,31 @@ fn a_close_mesh_lost_while_fitting_is_named_too() {
     };
     let why = &release.lost_close()[fixtures::CLOSE_SPECIES];
     assert!(why.to_string().contains("does not load"), "{why}");
+}
+
+#[test]
+fn a_late_close_file_puts_no_line_on_the_alerts_bar_until_it_fails() {
+    let scratch = Scratch::new("gardens-close-notice-late");
+    let folder = scratch.0.join(GARDENS_FOLDER);
+    fixtures::write_close_release(&folder);
+    let mut app = live_gardens_app_on(&scratch, folder.clone());
+    let file = layout::species_file(Tier::Close, fixtures::CLOSE_SPECIES);
+    make_the_read_never_return(&folder, &file);
+    let line = close_line_naming(&app, &file);
+
+    app.insert_resource(CloseWaitLimit(0.0));
+    set_gardens(&mut app, "ultra");
+    run_until(&mut app, "the fit without the late mesh", |app| {
+        hand_over_the_files(app);
+        count::<Fitted>(app) > 0
+    });
+    for _ in 0..WARM_FRAMES {
+        app.update();
+    }
+    assert_eq!(on_the_bar(&app, &line).len(), 0, "late is not lost");
+
+    std::fs::write(folder.join(&file), b"damaged on the way").expect("the FIFO takes the bytes");
+    run_until_on_the_bar(&mut app, &line);
 }
 
 #[test]

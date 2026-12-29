@@ -9,7 +9,10 @@ use std::{collections::BTreeSet, fmt};
 use bevy::prelude::Resource;
 use serde::Deserialize;
 
-use super::life::MAX_GROUP;
+use super::{
+    gives_way::GiveWayRules,
+    life::{BenchRules, MAX_GROUP},
+};
 use crate::home::{
     city_scale::CityScale,
     crowd::{BerthRoom, Crowding, PhaseCounts},
@@ -54,6 +57,17 @@ pub struct Figure {
     pub cycle_m: f32,
     /// How far to a side of its middle line its skin reaches while it walks.
     pub reach_m: f32,
+    /// Whether it has no clips to sit on a bench with.
+    #[serde(default)]
+    pub never_sits: bool,
+}
+
+impl Figure {
+    /// Whether somebody in it may sit on a bench. Children have clips of their own, which nothing
+    /// plays yet.
+    pub fn sits_on_benches(&self) -> bool {
+        matches!(self.kind, Kind::Woman | Kind::Man) && !self.never_sits
+    }
 }
 
 /// A part of the grown people and how tall they are.
@@ -150,6 +164,8 @@ pub struct ResidentRules {
     pub body_room: BodyRoom,
     pub berth: BerthRoom,
     pub city_stays: Stays,
+    pub gives_way: GiveWayRules,
+    pub benches: BenchRules,
     pub figure_range: FigureRange,
     pub figures: Vec<Figure>,
     /// None as the file is written, in real metres.
@@ -165,6 +181,8 @@ pub enum ResidentRulesError {
     Heights,
     Room,
     Stays,
+    GivesWay,
+    Benches,
     Share(u16),
     Size { file: String },
     TwiceListed { file: String },
@@ -191,6 +209,15 @@ impl fmt::Display for ResidentRulesError {
                 f,
                 "city_stays must be ranges of seconds, each from more than 0 to no less"
             ),
+            Self::GivesWay => write!(
+                f,
+                "gives_way must be numbers over 0, and neighbour_m no more than most_m"
+            ),
+            Self::Benches => write!(
+                f,
+                "benches must have lengths over 0, arrives_m no less than stands_m, shares in \
+                 thousandths, and pieces from more than 0 up to most_pieces"
+            ),
             Self::Share(share_pm) => write!(f, "a visible share of {share_pm} is over {WHOLE_PM}"),
             Self::Size { file } => {
                 write!(
@@ -215,6 +242,10 @@ impl ResidentRules {
         rules.check_the_heights()?;
         rules.check_the_room()?;
         rules.check_the_stays()?;
+        rules.check_the_giving_way()?;
+        if !rules.benches.are_sound() {
+            return Err(ResidentRulesError::Benches);
+        }
         rules.check_the_figures()?;
         Ok(rules)
     }
@@ -249,6 +280,15 @@ impl ResidentRules {
             &mut self.berth.between_parties_m,
             &mut self.berth.row_m,
             &mut self.berth.level_m,
+            &mut self.gives_way.most_m,
+            &mut self.gives_way.neighbour_m,
+            &mut self.gives_way.player_m,
+            &mut self.gives_way.level_m,
+            &mut self.gives_way.storey_m,
+            &mut self.benches.seat_m,
+            &mut self.benches.arrives_m,
+            &mut self.benches.stands_m,
+            &mut self.benches.upright_to_m,
             &mut self.figure_range.new_m,
             &mut self.figure_range.kept_m,
         ];
@@ -360,6 +400,32 @@ impl ResidentRules {
             Ok(())
         } else {
             Err(ResidentRulesError::Stays)
+        }
+    }
+
+    fn check_the_giving_way(&self) -> Result<(), ResidentRulesError> {
+        let GiveWayRules {
+            most_m,
+            neighbour_m,
+            player_m,
+            level_m,
+            storey_m,
+            looks_ahead_s,
+            slant,
+        } = self.gives_way;
+        let values = [
+            most_m,
+            neighbour_m,
+            player_m,
+            level_m,
+            storey_m,
+            looks_ahead_s,
+            slant,
+        ];
+        if values.into_iter().all(is_a_length) && neighbour_m <= most_m {
+            Ok(())
+        } else {
+            Err(ResidentRulesError::GivesWay)
         }
     }
 
@@ -479,6 +545,19 @@ mod tests {
         (("TurnR180", 1.5), ("Idle", 0.0)),
     ];
 
+    const TURN_ROUND: (&str, f64) = ("TurnRound", 1.5);
+    /// The clips on a bench, each in every one of `FITS`.
+    const BENCH_CLIPS: [(&str, f64); 7] = [
+        ("SitDown", 2.2),
+        ("Sit", 6.0),
+        ("SitListenL", 6.0),
+        ("SitListenR", 6.0),
+        ("SitTalkL", 6.0),
+        ("SitTalkR", 6.0),
+        ("StandUp", 1.9),
+    ];
+    const FITS: [&str; 3] = ["160", "189", "230"];
+
     /// The JSON part of a shipped model.
     fn model(file: &str) -> Value {
         let path = format!(
@@ -524,7 +603,7 @@ mod tests {
     }
 
     #[test]
-    fn sixty_people_walk_at_a_real_pace_as_twelve_adults_a_child_and_two_dogs() {
+    fn sixty_people_walk_at_a_real_pace_as_twenty_adults_six_children_and_two_dogs() {
         let rules = ResidentRules::as_written();
         assert_eq!(rules.people, 60);
         assert!((rules.pace_m_s - 1.4).abs() < 1e-6);
@@ -536,10 +615,22 @@ mod tests {
         };
         assert_eq!(
             files(Kind::Woman),
-            ["f01", "f02", "f03", "f04", "f05", "f06"]
+            [
+                "f01", "f02", "f03", "f04", "f05", "f06", "f07", "f08", "f09", "f10", "f11"
+            ]
         );
-        assert_eq!(files(Kind::Man), ["m01", "m02", "m03", "m04", "m05", "m06"]);
-        assert_eq!(files(Kind::Child), ["child01"]);
+        assert_eq!(
+            files(Kind::Man),
+            [
+                "m01", "m02", "m03", "m04", "m05", "m06", "m07", "m08", "m09"
+            ]
+        );
+        assert_eq!(
+            files(Kind::Child),
+            [
+                "child01", "child02", "child03", "child04", "child05", "child06"
+            ]
+        );
         assert_eq!(files(Kind::Dog), ["dog01", "dog02"]);
     }
 
@@ -591,20 +682,72 @@ mod tests {
     }
 
     #[test]
+    fn exactly_the_grown_figures_that_sit_hold_the_clips_for_a_bench() {
+        let grown = |figure: &Figure| matches!(figure.kind, Kind::Woman | Kind::Man);
+        let figures = ResidentRules::as_written().figures;
+        for figure in figures.iter().filter(|figure| grown(figure)) {
+            let model = model(&figure.file);
+            let on_a_bench = FITS.iter().flat_map(|fit| {
+                BENCH_CLIPS.map(|(name, length_s)| (format!("{name}.{fit}"), length_s))
+            });
+            let round = (TURN_ROUND.0.to_owned(), TURN_ROUND.1);
+            for (name, length_s) in on_a_bench.chain([round]) {
+                let found_s = clip_length_s(&model, &name);
+                let is_as_played = if figure.sits_on_benches() {
+                    found_s.is_some_and(|found_s| (found_s - length_s).abs() < 1e-3)
+                } else {
+                    found_s.is_none()
+                };
+                assert!(is_as_played, "{} {name}: {found_s:?} s", figure.file);
+            }
+        }
+    }
+
+    /// Fails if any joint of the figure in `file` is a millimetre apart between two instants.
+    fn check_a_seam(file: &str, skeleton: &Skeleton, one: (&str, f32), other: (&str, f32)) {
+        let [at_one, at_other] =
+            [one, other].map(|(clip, at_s)| skeleton.joints_m(&skeleton.locals(clip, at_s)));
+        for (joint, (here, there)) in at_one.iter().zip(&at_other).enumerate() {
+            let apart_m = here.distance(*there);
+            assert!(
+                apart_m <= 1e-3,
+                "{file}: joint {joint} is {apart_m} m apart between {one:?} and {other:?}"
+            );
+        }
+    }
+
+    #[test]
     fn at_every_seam_between_two_clips_no_joint_of_a_person_is_a_millimetre_apart() {
         let figures = ResidentRules::as_written().figures;
         for figure in figures.iter().filter(|figure| figure.kind != Kind::Dog) {
             let skeleton = Skeleton::open(&figure.file);
             for (one, other) in SEAMS {
-                let [at_one, at_other] = [one, other]
-                    .map(|(clip, at_s)| skeleton.joints_m(&skeleton.locals(clip, at_s)));
-                for (joint, (here, there)) in at_one.iter().zip(&at_other).enumerate() {
-                    let apart_m = here.distance(*there);
-                    assert!(
-                        apart_m <= 1e-3,
-                        "{}: joint {joint} is {apart_m} m apart between {one:?} and {other:?}",
-                        figure.file
-                    );
+                check_a_seam(&figure.file, &skeleton, one, other);
+            }
+        }
+    }
+
+    /// Whoever sits begins every clip in the pose the one before it ended in, so any may follow.
+    #[test]
+    fn on_a_bench_no_joint_is_a_millimetre_apart_from_one_clip_to_the_next() {
+        let figures = ResidentRules::as_written().figures;
+        for figure in figures.iter().filter(|figure| figure.sits_on_benches()) {
+            let skeleton = Skeleton::open(&figure.file);
+            let check = |one: (&str, f32), other: (&str, f32)| {
+                check_a_seam(&figure.file, &skeleton, one, other);
+            };
+            let stands = ("Idle", 0.0);
+            check((TURN_ROUND.0, 0.0), stands);
+            check((TURN_ROUND.0, TURN_ROUND.1 as f32), stands);
+            for fit in FITS {
+                let seated = format!("Sit.{fit}");
+                let seated = (seated.as_str(), 0.0);
+                for (name, length_s) in BENCH_CLIPS {
+                    let clip = format!("{name}.{fit}");
+                    let begins = if name == "SitDown" { stands } else { seated };
+                    let ends = if name == "StandUp" { stands } else { seated };
+                    check((clip.as_str(), 0.0), begins);
+                    check((clip.as_str(), length_s as f32), ends);
                 }
             }
         }
@@ -713,15 +856,26 @@ mod tests {
         assert!(refused("reach_m: 1.5", "reach_m: -1.0").contains("berth"));
         assert!(refused("level_m: 0.2", "level_m: 0.0").contains("berth"));
         assert!(refused("stand_s: (5, 20)", "stand_s: (20, 5)").contains("city_stays"));
+        assert!(refused("slant: 0.35", "slant: 0.0").contains("gives_way"));
+        assert!(refused("neighbour_m: 0.5", "neighbour_m: 1.0").contains("gives_way"));
+        assert!(refused("visits_pm: 100", "visits_pm: 1000").contains("benches"));
+        assert!(refused("seat_m: 0.60", "seat_m: 0.0").contains("benches"));
+        assert!(refused("stands_m: 0.10", "stands_m: 0.30").contains("benches"));
+        assert!(refused("most_pieces: 40", "most_pieces: 29").contains("benches"));
         assert!(refused("cycle_m: 1.305", "cycle_m: 0.0").contains("f01"));
         assert!(refused("height_m: 1.6785", "height_m: -1.0").contains("f01"));
         assert!(refused("reach_m: 0.3002", "reach_m: 0.0").contains("f01"));
         assert!(refused("\"f02\"", "\"f01\"").contains("twice"));
-        assert!(refused("\"child01\", kind: Child", "\"child01\", kind: Man").contains("Child"));
         assert!(refused("people: 60,", "people: 60, scale: 4,").contains("scale"));
-        // One woman fewer still dresses a party of five. Two fewer do not.
-        let two_fewer = RESIDENTS_RON.replacen("kind: Woman", "kind: Man", 2);
-        let fault = ResidentRules::parse(&two_fewer).expect_err("four women");
+        let no_child = RESIDENTS_RON.replace("kind: Child", "kind: Man");
+        let fault = ResidentRules::parse(&no_child).expect_err("no child");
+        assert!(fault.to_string().contains("Child"), "{fault}");
+        // As many women as the largest party has people dress it. One fewer do not.
+        let spare = RESIDENTS_RON.matches("kind: Woman").count() - MAX_GROUP;
+        let just_enough = RESIDENTS_RON.replacen("kind: Woman", "kind: Man", spare);
+        assert!(ResidentRules::parse(&just_enough).is_ok());
+        let too_few = RESIDENTS_RON.replacen("kind: Woman", "kind: Man", spare + 1);
+        let fault = ResidentRules::parse(&too_few).expect_err("four women");
         assert!(fault.to_string().contains("Woman"), "{fault}");
     }
 }

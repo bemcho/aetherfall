@@ -14,8 +14,14 @@
 //! drawn (`tiers.rs`). Each plant keeps what its range was made from, so that another picture
 //! rewrites the ranges and nothing else. A plant whose release knows how far its shadow goes gives
 //! each of its meshes that length (`shadow_maps.rs`).
+//!
+//! A bed goes in a portion of chunks a picture ([`BedBeingPlanted`]), hidden, and becomes a
+//! [`GardenRoot`] when it is whole.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    time::{Duration, Instant},
+};
 
 use bevy::{
     asset::AssetPath,
@@ -33,7 +39,7 @@ use bevy::{
 };
 
 use super::{
-    GardenChoice, StartupGraphics,
+    GardenChoice, Portion, StartupGraphics,
     casting::ThrowsNoShadow,
     changing::{ChangesInTime, Part, change_in_time},
     far::FarGreen,
@@ -77,12 +83,10 @@ const SOIL_SHEET: &str = "bed-";
 /// and sun gloss lies on the leaves as a grey veil.
 pub(super) const PLANT_REFLECTANCE: f32 = 0.2;
 
-/// The gardens under the city root, planted for one choice of the row.
+/// The gardens under the city root, planted whole for one choice of the row.
 #[derive(Component, Debug)]
 pub(in crate::home) struct GardenRoot {
     pub(super) choice: GardenChoice,
-    /// The choice whose ranges the plants have ([`Ranging`]).
-    ranged_as: GardenChoice,
     /// The species whose plants have a close mesh.
     pub(super) close: BTreeSet<String>,
 }
@@ -92,11 +96,14 @@ impl GardenRoot {
     pub(in crate::home) fn fixture() -> Self {
         Self {
             choice: GardenChoice::High,
-            ranged_as: GardenChoice::High,
             close: BTreeSet::new(),
         }
     }
 }
+
+/// The choice whose ranges the plants under a bed have ([`Ranging`]), from its first chunk on.
+#[derive(Component, Clone, Copy, Debug)]
+pub(super) struct BedRanging(GardenChoice);
 
 /// What every plant's ranges are made from besides its own size.
 #[derive(Clone, Copy)]
@@ -146,6 +153,10 @@ impl<'a> Ranging<'a> {
 /// is as high as they are, and no plant stands up in it.
 pub(in crate::home) fn is_soil_sheet(species: &str) -> bool {
     species.starts_with(SOIL_SHEET)
+}
+
+fn is_close_bed(tier: Tier, species: &str) -> bool {
+    tier == Tier::Close && (species.starts_with("bed-earth-") || species.starts_with("bed-moss-"))
 }
 
 /// What a planted mesh's range is made from, besides its root's choice and the picture's lines.
@@ -267,6 +278,8 @@ pub(in crate::home) struct GardenDecoration(#[cfg(test)] pub(in crate::home) Str
 /// The shared handles of one species in one tier.
 pub(super) struct SpeciesMeshes {
     pub(super) mesh: Handle<Mesh>,
+    /// Either label can start a fresh read when an old bed still holds just its mesh.
+    compression: Option<MeshCompressionArgs>,
     /// The file's own surface, copied into `material` once it has loaded.
     pub(super) surface: Option<Handle<StandardMaterial>>,
     pub(super) material: Handle<GardenMaterial>,
@@ -323,6 +336,29 @@ impl GardenSpecies {
     /// Low and High check this every frame to release the Ultra meshes when leaving Ultra.
     pub(super) fn has_close_meshes(&self) -> bool {
         self.close_species().next().is_some()
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Moves the mesh of `species` in `tier`, if it has been asked for, to `other`, handles and all.
+    pub(super) fn hand_over(&mut self, tier: Tier, species: &str, other: &mut Self) {
+        let key = (tier, species.to_owned());
+        if let Some(meshes) = self.0.remove(&key) {
+            other.0.insert(key, meshes);
+        }
+    }
+
+    /// Takes every mesh of `other`, handles and all.
+    pub(super) fn take_all(&mut self, other: &mut Self) {
+        self.0.append(&mut other.0);
+    }
+
+    /// How many species it has a mesh of.
+    pub(super) fn species_count(&self) -> usize {
+        let names: BTreeSet<&String> = self.0.keys().map(|(_, species)| species).collect();
+        names.len()
     }
 
     /// Lets go of the meshes Ultra alone draws.
@@ -445,7 +481,13 @@ impl MeshRequests<'_> {
         let Some(bounds) = self.release.bounds_of(name, tier) else {
             return;
         };
-        let wind = WindUniform::of_species(bounds, self.choice.breeze()).with_crown_of(name);
+        let mut wind = WindUniform::of_species(bounds, self.choice.breeze()).with_crown_of(name);
+        // A compact bed can omit its all-zero TEXCOORD_1. Without weights
+        // the shader defaults to full bend, including for recorded sunlight.
+        if is_close_bed(tier, name) {
+            wind.breeze = 0.0;
+            wind.contact_gain = 0.0;
+        }
         let meshes = self
             .species
             .0
@@ -457,9 +499,9 @@ impl MeshRequests<'_> {
                     primitive: 0,
                 }
                 .from_asset(species_asset(tier, name));
-                let mesh = load_species_label(self.server, path, compression);
                 SpeciesMeshes {
-                    mesh,
+                    mesh: load_species_label(self.server, path, compression.clone()),
+                    compression,
                     surface: None,
                     material: self.materials.add(species_material(name, wind, clock)),
                     leaf_light: 0.0,
@@ -486,22 +528,34 @@ fn species_material(species: &str, wind: WindUniform, clock: Handle<Image>) -> G
     }
 }
 
-/// R13's close tier alone has over 15 million vertices. Keep positions,
-/// texture coordinates and wind weights exact. Colors can exceed 1, so the
-/// normalized colors in Bevy's regular compression would clip highlights.
-pub(super) fn close_compression(
+/// Close bed sheets are static on every preset, so their zero wind weights fit in
+/// half precision. Small cards and Balanced Auto keep full wind weights on other plants.
+/// Preserve positions, tiled UVs and the range of colours brighter than white.
+pub(super) fn species_compression(
+    tier: Tier,
+    species: &str,
     graphics: StartupGraphics,
     profile: StartupGraphics,
 ) -> Option<MeshCompressionArgs> {
-    (graphics <= StartupGraphics::Compact || profile == StartupGraphics::Balanced).then_some(
-        MeshCompressionArgs {
-            compress_indices: true,
-            quantize_attributes: (&[(Mesh::ATTRIBUTE_COLOR.id, AttributeQuantization::Float16)])
-                .into(),
-            compress_attributes: MeshAttributeCompressionFlags::COMPRESS_NORMAL
-                | MeshAttributeCompressionFlags::COMPRESS_TANGENT,
-        },
-    )
+    let quantize_attributes = if is_close_bed(tier, species) {
+        (&[
+            (Mesh::ATTRIBUTE_COLOR.id, AttributeQuantization::Float16),
+            (Mesh::ATTRIBUTE_UV_1.id, AttributeQuantization::Float16),
+        ])
+            .into()
+    } else if tier == Tier::Close
+        && (graphics <= StartupGraphics::Compact || profile == StartupGraphics::Balanced)
+    {
+        (&[(Mesh::ATTRIBUTE_COLOR.id, AttributeQuantization::Float16)]).into()
+    } else {
+        return None;
+    };
+    Some(MeshCompressionArgs {
+        compress_indices: true,
+        compress_attributes: MeshAttributeCompressionFlags::COMPRESS_NORMAL
+            | MeshAttributeCompressionFlags::COMPRESS_TANGENT,
+        quantize_attributes,
+    })
 }
 
 /// Either label may be the one that causes Bevy to decode the entire GLB.
@@ -536,30 +590,40 @@ pub(super) fn surface_label() -> String {
     format!("{material}/std")
 }
 
-/// Loading two labels concurrently makes Bevy read and decode the GLB twice.
-/// Once the primitive arrives, its sibling material is already registered. Asking
-/// for that label now keeps it alive and still reports a missing label as a failure.
+/// Retain the material when its mesh arrives, before Bevy drops the scene.
+/// This shares one read on a fresh load, even if a different quality is already visible.
 pub(super) fn retain_species_surfaces(
     server: Res<AssetServer>,
-    graphics: Res<StartupGraphics>,
-    state: Res<super::GardenState>,
     meshes: Res<Assets<Mesh>>,
     mut species: ResMut<GardenSpecies>,
+    mut late: ResMut<super::LateSpecies>,
+    mut waiting: Local<bool>,
 ) {
-    if species.0.is_empty() {
+    if !species.is_changed() && !late.is_changed() && !*waiting {
         return;
     }
-    for ((tier, name), plant) in &mut species.0 {
-        if plant.surface.is_none() && meshes.contains(&plant.mesh) {
-            let path = species_asset(*tier, name).with_label(surface_label());
-            let compression = if *tier == Tier::Close {
-                close_compression(*graphics, state.profile)
-            } else {
-                None
-            };
-            plant.surface = Some(load_species_label(&server, path, compression));
+    let ready = |plant: &SpeciesMeshes| plant.surface.is_none() && meshes.contains(&plant.mesh);
+    let retain = |requests: &mut GardenSpecies| {
+        for ((tier, name), plant) in &mut requests.0 {
+            if ready(plant) {
+                let path = species_asset(*tier, name).with_label(surface_label());
+                // Reuse the original request, including the static bed's packed UVs.
+                plant.surface = Some(load_species_label(&server, path, plant.compression.clone()));
+            }
         }
+    };
+    // Touch a resource only for an arrival, so idle plants keep their change ticks.
+    if species.0.values().any(ready) {
+        retain(&mut species);
     }
+    if late.0.0.values().any(ready) {
+        retain(&mut late.0);
+    }
+    *waiting = species
+        .0
+        .values()
+        .chain(late.0.0.values())
+        .any(|plant| plant.surface.is_none());
 }
 
 /// Copies each loaded species surface into its garden material, made matte and with the light
@@ -659,26 +723,55 @@ pub(super) fn for_each_chunk<'p>(
     ranging: Ranging<'_>,
     mut visit: impl FnMut(ChunkPlan<'p>),
 ) {
-    let mut cells: BTreeMap<(i32, i32), Vec<&Plant>> = BTreeMap::new();
-    for plant in plants {
-        let cell = cell_of(plant);
-        cells.entry((cell.x, cell.y)).or_default().push(plant);
-    }
+    let cells = by_cell(plants.into_iter().map(|plant| (plant, plant)));
     let mut plans = LevelPlans::new(ranging.choice, ranging.lines);
-    let mut meshes = 0;
-    let mut largest = 0;
+    let mut planned = PlannedMeshes::default();
     for ((x, y), plants) in cells {
         let chunk = chunk_plan(IVec2::new(x, y), &plants, release, ranging, &mut plans);
-        meshes += chunk.meshes.len();
-        largest = largest.max(chunk.meshes.len());
+        planned.count(&chunk);
         visit(chunk);
     }
-    info!(
-        "Home garden ranges: planting {meshes} meshes with {} range plans at {} lines",
-        plans.by_reach.len(),
-        ranging.lines.count(),
-    );
-    debug!("Home garden ranges: largest chunk planned {largest} meshes");
+    planned.log(&plans);
+}
+
+/// What stands for each plant, grouped by the plant's cell and ordered by it.
+fn by_cell<'p, T>(plants: impl Iterator<Item = (&'p Plant, T)>) -> BTreeMap<(i32, i32), Vec<T>> {
+    let mut cells: BTreeMap<(i32, i32), Vec<T>> = BTreeMap::new();
+    for (plant, stands_for_it) in plants {
+        let cell = cell_of(plant);
+        cells
+            .entry((cell.x, cell.y))
+            .or_default()
+            .push(stands_for_it);
+    }
+    cells
+}
+
+/// How many meshes a planting has planned, and how many its largest chunk holds.
+#[derive(Default)]
+struct PlannedMeshes {
+    all: usize,
+    largest: usize,
+}
+
+impl PlannedMeshes {
+    fn count(&mut self, chunk: &ChunkPlan<'_>) {
+        self.all += chunk.meshes.len();
+        self.largest = self.largest.max(chunk.meshes.len());
+    }
+
+    fn log(&self, plans: &LevelPlans) {
+        info!(
+            "Home garden ranges: planting {} meshes with {} range plans at {} lines",
+            self.all,
+            plans.by_reach.len(),
+            plans.lines.count(),
+        );
+        debug!(
+            "Home garden ranges: largest chunk planned {} meshes",
+            self.largest
+        );
+    }
 }
 
 pub(super) fn cell_of(plant: &Plant) -> IVec2 {
@@ -870,9 +963,194 @@ pub(in crate::home) fn installed_plants(folder: &std::path::Path) -> Vec<Install
         .collect()
 }
 
-/// Plants `release` on the city's waiting `root`, ranged for a picture `lines` high.
-/// A mesh not requested is left out. A plant whose leaves let light through takes the sun's shadows
-/// on their backs too, where [`ULTRA_SHADES_LEAF_BACKS`].
+/// What a picture's planting draws from.
+pub(super) struct Stock<'a> {
+    pub(super) release: &'a GardenRelease,
+    pub(super) lines: ViewLines,
+    pub(super) species: &'a GardenSpecies,
+    pub(super) far: &'a FarGreen,
+}
+
+/// On a bed that is being planted a portion a picture: what is left of it, and what it has cost.
+#[derive(Component)]
+pub(super) struct BedBeingPlanted {
+    choice: GardenChoice,
+    /// The species whose plants have a close mesh.
+    close: BTreeSet<String>,
+    /// The cells yet to plant, in cell order, each with the places of its plants in the release.
+    cells: VecDeque<((i32, i32), Vec<usize>)>,
+    /// The far shapes go in after the last cell.
+    far_shapes_planted: bool,
+    /// The ranges the cells share, made for the picture's height of the last portion.
+    plans: LevelPlans,
+    planned: PlannedMeshes,
+    pictures: usize,
+    planning: Duration,
+    spawning: Duration,
+}
+
+impl BedBeingPlanted {
+    /// Nothing of `release` planted yet. The close meshes are those of `species` now.
+    pub(super) fn new(
+        release: &GardenRelease,
+        choice: GardenChoice,
+        species: &GardenSpecies,
+    ) -> Self {
+        let planning = Instant::now();
+        let close = species.close_species().cloned().collect();
+        let lines = ViewLines::default();
+        let ranged_as = Ranging::new(release, choice, lines, &close).choice;
+        let cells = by_cell(release.plants.iter().zip(0_usize..));
+        Self {
+            choice,
+            close,
+            cells: cells.into_iter().collect(),
+            far_shapes_planted: false,
+            plans: LevelPlans::new(ranged_as, lines),
+            planned: PlannedMeshes::default(),
+            pictures: 0,
+            planning: planning.elapsed(),
+            spawning: Duration::ZERO,
+        }
+    }
+
+    /// Plants under `bed` the chunks that `portion` still holds, and after the last chunk the far
+    /// shapes. A mesh not requested is left out. A plant whose leaves let light through takes the
+    /// sun's shadows on their backs too, where [`ULTRA_SHADES_LEAF_BACKS`].
+    /// [`close_the_portion`] is to follow.
+    pub(super) fn plant_a_portion(
+        &mut self,
+        commands: &mut Commands,
+        bed: Entity,
+        stock: &Stock<'_>,
+        portion: &mut Portion,
+    ) {
+        let planning = Instant::now();
+        let taken_before = portion.taken();
+        commands.queue(start_the_spawning_clock);
+        self.plant_chunks(commands, bed, stock, portion);
+        self.plant_far_shapes(commands, bed, stock, portion);
+        if portion.taken() > taken_before {
+            self.pictures += 1;
+        }
+        self.planning += planning.elapsed();
+    }
+
+    fn plant_chunks(
+        &mut self,
+        commands: &mut Commands,
+        bed: Entity,
+        stock: &Stock<'_>,
+        portion: &mut Portion,
+    ) {
+        if self.plans.lines != stock.lines {
+            self.plans = LevelPlans::new(self.plans.choice, stock.lines);
+        }
+        let ranging = Ranging::new(stock.release, self.choice, stock.lines, &self.close);
+        let meshes = stock.species.for_planting();
+        while let Some(&((x, y), ref places)) = self.cells.front() {
+            let plants: Vec<&Plant> = places
+                .iter()
+                .map(|&place| &stock.release.plants[place])
+                .collect();
+            let meshes_in_cell = plants
+                .iter()
+                .map(|plant| {
+                    let reach = PlantReach::of(plant, stock.release, ranging);
+                    self.plans.for_plant(reach).len()
+                })
+                .sum();
+            if !portion.take(meshes_in_cell) {
+                return;
+            }
+            let cell = IVec2::new(x, y);
+            let chunk = chunk_plan(cell, &plants, stock.release, ranging, &mut self.plans);
+            self.planned.count(&chunk);
+            spawn_chunk(commands, bed, chunk, &meshes);
+            self.cells.pop_front();
+        }
+    }
+
+    fn plant_far_shapes(
+        &mut self,
+        commands: &mut Commands,
+        bed: Entity,
+        stock: &Stock<'_>,
+        portion: &mut Portion,
+    ) {
+        if self.cells.is_empty()
+            && !self.far_shapes_planted
+            && portion.take(stock.far.meshes().count())
+        {
+            stock.far.plant(commands, bed, stock.release);
+            self.far_shapes_planted = true;
+        }
+    }
+
+    fn is_whole(&self) -> bool {
+        self.cells.is_empty() && self.far_shapes_planted
+    }
+
+    /// Makes `bed`, which is whole, the gardens' root, and logs what it cost.
+    fn stand(self, mut bed: EntityWorldMut) {
+        self.planned.log(&self.plans);
+        info!(
+            "Home gardens: planted in {} pictures, {:.1} ms to plan and {:.1} ms to spawn",
+            self.pictures,
+            self.planning.as_secs_f64() * 1e3,
+            self.spawning.as_secs_f64() * 1e3
+        );
+        bed.insert(GardenRoot {
+            choice: self.choice,
+            close: self.close,
+        });
+    }
+}
+
+/// Makes `bed` ready to be planted: hidden until the gardens are fitted into the city (`swap.rs`).
+pub(super) fn begin(commands: &mut Commands, bed: Entity, planting: BedBeingPlanted) {
+    commands.entity(bed).insert((
+        Name::new("Gardens"),
+        BedRanging(planting.plans.choice),
+        planting,
+        Transform::IDENTITY,
+        Visibility::Hidden,
+    ));
+}
+
+/// When the commands of a picture's planting began to be applied.
+#[derive(Resource)]
+struct SpawningSince(Instant);
+
+fn start_the_spawning_clock(world: &mut World) {
+    world.insert_resource(SpawningSince(Instant::now()));
+}
+
+/// Once the commands queued before are applied, and so the portion is spawned: adds what that took
+/// to the bed's cost, and has a bed that is whole stand.
+pub(super) fn close_the_portion(commands: &mut Commands, bed: Entity) {
+    commands.queue(move |world: &mut World| {
+        let spawned = world
+            .remove_resource::<SpawningSince>()
+            .map_or(Duration::ZERO, |SpawningSince(since)| since.elapsed());
+        // A bed that went with its city in the meantime has nothing left to end.
+        let Ok(mut bed) = world.get_entity_mut(bed) else {
+            return;
+        };
+        let Some(mut planting) = bed.get_mut::<BedBeingPlanted>() else {
+            return;
+        };
+        planting.spawning += spawned;
+        if planting.is_whole()
+            && let Some(whole) = bed.take::<BedBeingPlanted>()
+        {
+            whole.stand(bed);
+        }
+    });
+}
+
+/// Plants the whole of `release` on `root` at once.
+#[cfg(test)]
 pub(super) fn plant(
     commands: &mut Commands,
     root: Entity,
@@ -882,26 +1160,18 @@ pub(super) fn plant(
     species: &GardenSpecies,
     far: &FarGreen,
 ) {
-    let close = species.close_species().cloned().collect();
-    let ranging = Ranging::new(release, choice, lines, &close);
-    let meshes = species.for_planting();
-    // The waiting bed already exists. Queue the chunks while the range plan
-    // borrows the close species, then move that set onto the same root.
-    for_each_chunk(&release.plants, release, ranging, |chunk| {
-        spawn_chunk(commands, root, chunk, &meshes);
-    });
-    commands.entity(root).insert((
-        Name::new("Gardens"),
-        GardenRoot {
-            choice,
-            ranged_as: ranging.choice,
-            close,
-        },
-        Transform::IDENTITY,
-        // Shown once the gardens are fitted into the city (`swap.rs`).
-        Visibility::Hidden,
-    ));
-    far.plant(commands, root, release);
+    let mut planting = BedBeingPlanted::new(release, choice, species);
+    let stock = Stock {
+        release,
+        lines,
+        species,
+        far,
+    };
+    let mut portion = Portion::default();
+    portion.open_for_a_picture(usize::MAX);
+    planting.plant_a_portion(commands, root, &stock, &mut portion);
+    begin(commands, root, planting);
+    close_the_portion(commands, root);
 }
 
 /// Spawns the plants of `chunk` under the gardens' `root`, and says which entity holds them. A mesh
@@ -1069,16 +1339,16 @@ type RangedPlant = (
 /// the reach that goes with it. Nothing else changes, and what stays is not written.
 pub(super) fn range_the_plants_anew(
     lines: Res<ViewLines>,
-    roots: Query<(&GardenRoot, &Children)>,
+    roots: Query<(&BedRanging, &Children)>,
     mut chunks: Query<(&mut GardenChunk, &Children)>,
     mut plants: Query<RangedPlant>,
 ) {
-    for (root, root_chunks) in &roots {
+    for (&BedRanging(ranged_as), root_chunks) in &roots {
         // Low, High and the Ultra fallback for releases without close meshes use fixed ranges.
-        if root.ranged_as != GardenChoice::Ultra {
+        if ranged_as != GardenChoice::Ultra {
             continue;
         }
-        let mut plans = LevelPlans::new(root.ranged_as, *lines);
+        let mut plans = LevelPlans::new(ranged_as, *lines);
         let mut ranged_meshes = 0;
         for &chunk in root_chunks {
             let Ok((mut chunk, chunk_plants)) = chunks.get_mut(chunk) else {
@@ -1144,6 +1414,7 @@ mod tests {
             ..default()
         };
         let meshes = SpeciesMeshes {
+            compression: None,
             mesh: Handle::default(),
             surface: Some(surfaces.add(glass)),
             material: materials.add(species_material("olive", wind, Handle::default())),
@@ -1314,9 +1585,7 @@ mod tests {
         let mut without_close = whole.clone();
         without_close.lose_close(
             fixtures::CLOSE_SPECIES,
-            GardenError::NotInTime {
-                file: species_file(Tier::Close, fixtures::CLOSE_SPECIES),
-            },
+            GardenError::MissingFile(species_file(Tier::Close, fixtures::CLOSE_SPECIES)),
         );
         for (release, choice) in [&whole, &without_close]
             .into_iter()
@@ -1459,12 +1728,7 @@ mod tests {
                 .insert_resource(ViewLines::L720)
                 .add_systems(Update, (range_the_plants_anew, change_the_forms).chain());
             let world = app.world_mut();
-            let root = GardenRoot {
-                choice: GardenChoice::Ultra,
-                ranged_as: GardenChoice::Ultra,
-                close: BTreeSet::new(),
-            };
-            let root = world.spawn(root).id();
+            let root = world.spawn(BedRanging(GardenChoice::Ultra)).id();
             let chunk = (
                 GardenChunk {
                     reach_m: 0.0,

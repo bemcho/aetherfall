@@ -1,10 +1,68 @@
 (
     start_yaw_deg: 0.0,
     walk_m_s: 1.4,
+    run_m_s: 4.5,
+    crouch_m_s: 1.0,
+    crawl_m_s: 0.7,
+    // Phase when each foot starts carrying weight in the m04 clips, left then right.
+    // Measured on the skinned soles over 120 samples per cycle.
+    foot_plants: (
+        walk: (0.050, 0.525),
+        run: (0.267, 0.758),
+        crouch: (0.033, 0.533),
+        crawl: (0.0, 0.5),
+        climb_hand: 0.24375,
+        climb_heel: 0.34375,
+        roll_shoulder: 0.56,
+    ),
+    speed_up_m_s2: 15.0,
+    slow_down_m_s2: 20.0,
     radius_m: 0.30,
     height_m: 1.74,
     step_up_m: 0.35,
     step_down_m: 0.40,
     steepest_deg: 45.0,
     eye_height_m: 1.62,
+    crouched_height_m: 1.40,
+    crouched_eye_height_m: 1.28,
+    rolling_eye_height_m: 0.80,
+    // Measured on the figure's crawl: it is 0.70 high and reaches 1.20 ahead and 0.96 back. The posts at
+    // its head and heels stand one radius nearer.
+    lying_height_m: 0.72,
+    lying_eye_height_m: 0.35,
+    lying_ahead_m: 0.90,
+    lying_back_m: 0.66,
+    // A tap rolls speed * clip_seconds / 3 = 2 m in 0.5 s, a held key speed * clip_seconds = 6 m in
+    // full_hold_seconds.
+    roll: (
+        speed: 4.0,
+        clip_seconds: 1.5,
+        tap_window: 0.1,
+        full_hold_seconds: 0.8,
+        steer_rate: 0.8,
+    ),
+    // Leaves the ground at 3.68 m/s. From the run it covers 3.3 m.
+    jump: (
+        height_m: 0.68,
+        seconds: 0.74,
+        bend_m_s2: 3.0,
+        // The 3 m reference is for a hand-assisted crossing and stuck detection.
+        // A free fall continues to the floor, however far below.
+        deepest_fall_m: 3.0,
+        // Total descent from the highest point to contact, including the jump.
+        roll_from_m: 5.0,
+        terminal_m_s: 55.0,
+    ),
+    // Space can take a standing walker over a rail when the figure has ClimbUp.
+    climb: (
+        reach_m: 0.8,
+        run_ahead_s: 0.3,
+        lowest_m: 0.4,
+        height_share: 0.86,
+        thickest_m: 0.7,
+        aside_m: 0.4,
+        rise_m_s: 1.2,
+        // Give a late passer-by this long to clear the way if neither exit is open.
+        crowd_wait_s: 1.0,
+    ),
 )

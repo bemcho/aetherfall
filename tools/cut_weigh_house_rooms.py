@@ -5,11 +5,12 @@
 
 No face is lost: triangles go into nodes of their own, with their corners to the bit, so the house
 looks the same from outside. `PART | behind the gate` is what stands in the hall behind the glass,
-`PART | in the rooms` what stands in the stair and the upper rooms. Only what runs through the front
+`PART | in the rooms` what stands in the great hall and the other rooms. Only what runs through the front
 into the hall is cut, a column's foot or the end of a rail, and that in the plane of the glass, where
 the wall covers the cut.
 CITY_COPY is a private copy. Its files may be hard links: each is written new. The gardens beside it
-draw some parts from files of their own: those are grouped too.
+draw some parts from files of their own: those are grouped too. The greenhouse beside it names the new
+city afterwards, and the game has to be told the new sum of its list.
 """
 
 import argparse
@@ -37,8 +38,8 @@ KEPT = {"Weigh House | Hall glass", "Meridian | Lit glass"}
 FLOORS = {"Floor", "Landing", "Half landing", "Tread"}
 CEILINGS = {"Ceiling"}
 CORNERS = 8
-# City units, three to a real metre. The hall is the tallest room.
-TALLEST_ROOM = 32.0
+# City units, three to a real metre. The great hall is the tallest room.
+TALLEST_ROOM = 69.0
 # A face on a room's wall would flicker against it, so the rooms reach this far into their walls.
 INTO_THE_WALL = 0.05
 # What reaches no farther through a plane than this touches it.
@@ -46,6 +47,8 @@ HAIR = 0.005
 GLASS_SOUTH = -9.2
 HALL_NORTH = -39.2
 GARDENS = "gardens"
+GREENHOUSE = "greenhouse"
+GREENHOUSE_LIST = "house.json"
 GARDEN_LAYOUT = "garden-layout.json"
 GARDEN_SUBTRACTIONS = "subtractions.json"
 THROUGH_THE_FRONT = " | cut at the glass"
@@ -347,12 +350,21 @@ def group_files(folder, names, translations, rooms):
     return files
 
 
-def layout_of(gardens, city):
-    """The gardens' layout, which has to go with this city."""
-    layout = (gardens / GARDEN_LAYOUT).read_bytes()
+def naming_this_city(book, city):
+    """The bytes of `book`, which has to go with this city."""
+    raw = book.read_bytes()
     register = digest_of(load(city / RC_REGISTER))
-    require(register.encode() in layout, "the gardens belong to another city")
-    return layout
+    require(register.encode() in raw, f"{book.parent}: made for another city")
+    return raw
+
+
+def greenhouse_files(greenhouse, city, register):
+    """The greenhouse's books, which name the city with the new `register`."""
+    raw = naming_this_city(greenhouse / GREENHOUSE_LIST, city)
+    require((greenhouse / SUMS).is_file(), f"{greenhouse}: no {SUMS} to renew")
+    raw = raw.replace(digest_of(load(city / RC_REGISTER)).encode(), digest_of(register).encode())
+    print(f"{GREENHOUSE}/{GREENHOUSE_LIST}: the game has to expect {digest_of(raw)}")
+    return with_sums(greenhouse, {GREENHOUSE_LIST: raw})
 
 
 def with_garden_books(gardens, files, layout, renewed):
@@ -396,8 +408,13 @@ def main(argv=None):
     new = {city / name: raw for name, raw in files.items()}
     if gardens.is_dir():
         renewed = {digest_of(load(city / name)): digest_of(raw) for name, raw in files.items() if name != SUMS}
-        garden_files = with_garden_books(gardens, garden_files, layout_of(gardens, city), renewed)
+        garden_files = with_garden_books(gardens, garden_files, naming_this_city(gardens / GARDEN_LAYOUT, city),
+                                         renewed)
         new.update({gardens / name: raw for name, raw in garden_files.items()})
+    greenhouse = city.with_name(GREENHOUSE)
+    if greenhouse.is_dir():
+        own_files = greenhouse_files(greenhouse, city, files[RC_REGISTER])
+        new.update({greenhouse / name: raw for name, raw in own_files.items()})
     for path in new:
         refuse_an_installed_city(path)
     for path, raw in new.items():

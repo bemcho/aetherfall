@@ -222,6 +222,7 @@
     // Garden shelves on the Plots (M10 Task 12).
     "shelf.placed": (text: "Garden shelf: ready on day {day}", draft: true, source: "V2 L1528"),
     "shelf.built": (text: "Garden shelf", draft: true, source: "V2 L1528"),
+    "shelf.gives": (text: "Gives Hearth {hearth}", draft: true, source: "V2 L1528; the number is home.ron's shelf.hearth"),
 
     // The leads card and the Library (M16 Task 10). The labels and the status are V3's; the
     // digest headings and the arXiv lines are MOCK Library's drafts.
@@ -305,7 +306,7 @@
     "weather.clouds.low": (text: "Low", draft: true, source: "FX-06"),
     "weather.clouds.high": (text: "High", draft: true, source: "FX-06"),
     "weather.clouds.ultra": (text: "Ultra", draft: true, source: "FX-06"),
-    // The Settings row of the Home gardens (veg-01, home/art/gardens.rs). Ultra by default.
+    // The Settings row of the Home gardens (veg-01, home/art/gardens.rs). Auto by default.
     "gardens.quality_label": (text: "Gardens", draft: true, source: "veg-01"),
     "gardens.quality.auto": (text: "Auto", draft: true, source: "GPU presets"),
     "gardens.quality.off": (text: "Off", draft: true, source: "veg-01"),
@@ -531,7 +532,7 @@
     "summary_quiet_say": (text: "{topic}: first used for {area}. Nobody objected.", draft: true, source: "lead 24/12/2026, H2 texts"),
     "summary_measures_head": (text: "Measure, Day 1, Day 46", source: "MOCK SummaryCard"),
     "summary_aims_head": (text: "Aims", source: "MOCK SummaryCard"),
-    "main_menu": (text: "Main menu", source: "M14 Task 10"),
+    "start_a_new_month": (text: "Start a new Month", source: "M14 Task 10"),
     // M16 Task 7: the summary's V3 lines, after M14's.
     "aim_question": (text: "A question asked and answered", source: "V3 L6060"),
     "sealed_line": (text: "Sealed for next Month: {name}", source: "V3 L6061"),

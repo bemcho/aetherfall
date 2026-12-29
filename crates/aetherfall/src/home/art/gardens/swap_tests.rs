@@ -3,6 +3,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ops::Range,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -18,23 +19,24 @@ use bevy::{
     },
     camera::{
         Hdr,
+        primitives::Aabb,
         visibility::{NoFrustumCulling, VisibilityRange},
     },
     core_pipeline::{
         prepass::{DepthPrepass, MotionVectorPrepass, NormalPrepass},
         tonemapping::Tonemapping,
     },
-    ecs::schedule::SingleThreadedExecutor,
+    ecs::{schedule::SingleThreadedExecutor, system::RunSystemOnce},
     gltf::{
         GltfMaterial, GltfPlugin,
         extensions::{ErasedGltfExtensionHandler, GltfExtensionHandler, GltfExtensionHandlers},
         gltf,
     },
     image::{CompressedImageFormatSupport, CompressedImageFormats, ImageLoader},
-    light::{EnvironmentMapLight, NotShadowCaster},
+    light::{EnvironmentMapLight, NotShadowCaster, TransmittedShadowReceiver},
     mesh::{
-        Indices, MeshPlugin, MeshTag, MeshVertexBufferLayoutRef, MeshVertexBufferLayouts,
-        PrimitiveTopology, VertexAttributeValues, morph::MorphAttributes,
+        Indices, MeshAttributeCompressionFlags, MeshPlugin, MeshTag, MeshVertexBufferLayoutRef,
+        MeshVertexBufferLayouts, PrimitiveTopology, VertexAttributeValues, morph::MorphAttributes,
     },
     pbr::{DistanceFog, ScreenSpaceAmbientOcclusion, gltf::standard_material_from_gltf_material},
     render::{camera::TemporalJitter, render_resource::TextureFormat, view::Msaa},
@@ -51,7 +53,7 @@ use super::{
     changing::ChangesInTime,
     layout::{Refusal, fixtures},
     planting::{GardenDecoration, SpeciesMeshes},
-    swap::{CloseLoad, Fitted, GardenBytes},
+    swap::{CloseLoad, Fitted, GardenBytes, LateSpecies, OutgoingBed, Uprooted},
     tests::{INFILL_COVER, count, hidden_modules, shown_replacements, stand_the_city},
     warming::{PipelineSample, three_corners},
     *,
@@ -333,6 +335,13 @@ impl HeldReader {
             .lock()
             .expect("the held files")
             .remove(Path::new(file));
+    }
+
+    /// Answers the reads of `file` that are still to come with `bytes`.
+    fn serve(&self, file: &str, bytes: &[u8]) {
+        self.files
+            .root
+            .insert_asset(Path::new(file), bytes.to_vec());
     }
 }
 
@@ -980,6 +989,94 @@ fn a_sample_needs_only_three_corners_of_a_large_mesh() {
 }
 
 #[test]
+fn balanced_auto_packs_close_plants_but_manual_ultra_uses_the_full_profile() {
+    use StartupGraphics::{Balanced, Compact, Full, High, Minimum};
+    for (graphics, profile, packed) in [
+        (Minimum, Full, true),
+        (Compact, Full, true),
+        (Balanced, Balanced, true),
+        (Balanced, Full, false),
+        (High, High, false),
+        (Full, Full, false),
+    ] {
+        let close = |name| planting::species_compression(Tier::Close, name, graphics, profile);
+        assert_eq!(
+            close("cypress").is_some(),
+            packed,
+            "{graphics:?} {profile:?}"
+        );
+        assert!(close("bed-earth-p0p0").is_some());
+        assert!(close("bed-moss-p0p0").is_some());
+        assert!(
+            planting::species_compression(Tier::Middle, "cypress", graphics, profile).is_none()
+        );
+    }
+}
+
+#[test]
+fn only_close_sheets_pack_and_warm_the_same_layout() {
+    use StartupGraphics::{Compact, Full};
+    let name = "bed-earth-p0p0";
+    for tier in [Tier::Middle, Tier::Detail, Tier::Distance] {
+        assert!(planting::species_compression(tier, name, Compact, Full).is_none());
+    }
+    assert!(planting::species_compression(Tier::Close, "cypress", Full, Full).is_none());
+    assert!(planting::species_compression(Tier::Close, "bed-other", Full, Full).is_none());
+    for (sheet, coloured, weighted, stride) in [
+        (name, true, true, 40),
+        (name, true, false, 36),
+        ("bed-moss-p0p0", false, false, 28),
+    ] {
+        let mut mesh = many_corners();
+        let count = mesh.count_vertices();
+        if coloured {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1., 2., 4., 1.]; count]);
+        } else {
+            mesh.remove_attribute(Mesh::ATTRIBUTE_COLOR);
+        }
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[-9.25, 11.5]; count]);
+        if weighted {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0., 0.]; count]);
+        } else {
+            mesh.remove_attribute(Mesh::ATTRIBUTE_UV_1);
+        }
+        mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, vec![[1., 0., 0., -1.]; count]);
+        let before = mesh.clone();
+        let packing =
+            planting::species_compression(Tier::Close, sheet, Full, Full).expect("a close bed");
+        mesh.compress_mesh(&packing).expect("supported formats");
+        assert_eq!(mesh.get_vertex_size(), stride);
+        for attr in [Mesh::ATTRIBUTE_POSITION, Mesh::ATTRIBUTE_UV_0] {
+            assert_eq!(mesh.attribute(attr), before.attribute(attr));
+        }
+        assert!(matches!(mesh.indices(), Some(Indices::U16(_))));
+        assert!(
+            mesh.indices()
+                .expect("packed indices")
+                .iter()
+                .eq(before.indices().expect("source indices").iter())
+        );
+        if weighted {
+            assert!(matches!(mesh.attribute(Mesh::ATTRIBUTE_UV_1),
+                Some(VertexAttributeValues::Float16x2(weights)) if weights[0].map(|v| v.to_f32()) == [0., 0.]));
+        }
+        assert!(matches!(mesh.attribute(Mesh::ATTRIBUTE_TANGENT),
+            Some(VertexAttributeValues::Snorm16x2(tangents)) if tangents[0][1] < 0));
+        if coloured {
+            assert!(matches!(mesh.attribute(Mesh::ATTRIBUTE_COLOR),
+                Some(VertexAttributeValues::Float16x4(colours)) if colours[0][2].to_f32() == 4.));
+        }
+        let sample = three_corners(&mesh).expect("no whole-sheet warm-up");
+        assert_eq!(sample.count_vertices(), 3);
+        let mut layouts = MeshVertexBufferLayouts::default();
+        assert_eq!(
+            drawn_like(&sample, &mut layouts),
+            drawn_like(&mesh, &mut layouts)
+        );
+    }
+}
+
+#[test]
 fn a_packed_sample_decodes_against_the_bounds_of_the_whole_group() {
     let mut group = many_corners();
     group.compress_positions().unwrap();
@@ -999,8 +1096,13 @@ fn packed_close_plants_still_warm_from_three_corners() {
     let vertices = whole.count_vertices();
     whole.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[5.5, 0.5, 0.0, 1.0]; vertices]);
     let original = whole.get_vertex_buffer_size();
-    let args =
-        planting::close_compression(StartupGraphics::Compact, StartupGraphics::Full).unwrap();
+    let args = planting::species_compression(
+        Tier::Close,
+        "cypress",
+        StartupGraphics::Compact,
+        StartupGraphics::Full,
+    )
+    .unwrap();
     whole.compress_mesh(&args).unwrap();
     assert_eq!(whole.get_vertex_buffer_size(), vertices * 44);
     assert_eq!(original, vertices * 72);
@@ -1521,7 +1623,7 @@ struct BadFile {
     reason: Refusal,
 }
 
-fn bad_files() -> [BadFile; 6] {
+fn bad_files() -> [BadFile; 5] {
     [
         BadFile {
             name: "missing",
@@ -1560,12 +1662,6 @@ fn bad_files() -> [BadFile; 6] {
             served: Served::AsItIs,
             reason: Refusal::Invalid,
         },
-        BadFile {
-            name: "times-out",
-            spoil: |_, _| {},
-            served: Served::Never,
-            reason: Refusal::Invalid,
-        },
     ]
 }
 
@@ -1599,13 +1695,88 @@ fn wait_out_the_close_file(app: &mut App) {
     app.insert_resource(CloseWaitLimit(f32::INFINITY));
 }
 
-/// Chooses Ultra and runs until its gardens are fitted, waiting out a file that is never served.
-fn fit_ultra(app: &mut App, served: Served) {
-    match served {
-        Served::Never => wait_out_the_close_file(app),
-        Served::AsItIs | Served::Absent => fit_anew(app, GardenChoice::Ultra),
+/// Chooses Ultra under no limit at all, so that it is fitted without every mesh of its own that
+/// is held. Leaves no limit behind.
+fn open_ultra_without_waiting(app: &mut App) {
+    app.insert_resource(CloseWaitLimit(0.0));
+    fit_anew(app, GardenChoice::Ultra);
+    app.insert_resource(CloseWaitLimit(f32::INFINITY));
+}
+
+/// The species whose close mesh is late, in name order.
+fn late_close_meshes(app: &App) -> Vec<String> {
+    match &app.world().resource::<GardenState>().release {
+        ReleaseCheck::Ready(release) => release.late_close().iter().cloned().collect(),
+        _ => panic!("the release is not ready"),
     }
 }
+
+fn late_close_is_loaded(app: &App, species: &str) -> bool {
+    app.world()
+        .resource::<LateSpecies>()
+        .0
+        .close_of(species)
+        .is_some_and(|meshes| is_loaded(app, meshes))
+}
+
+pub(super) fn fitted_bed(app: &mut App) -> Entity {
+    let world = app.world_mut();
+    world
+        .query_filtered::<Entity, With<Fitted>>()
+        .single(world)
+        .expect("one fitted garden")
+}
+
+/// The fitted garden shows and no other, not even one on its way out, and the city stays
+/// swapped for it.
+pub(super) fn assert_one_garden_is_shown(app: &mut App) {
+    let fitted = fitted_bed(app);
+    let world = app.world_mut();
+    let shown: Vec<Entity> = world
+        .query_filtered::<(Entity, &Visibility), Or<(With<GardenBed>, With<Uprooted>)>>()
+        .iter(world)
+        .filter(|(_, visibility)| **visibility != Visibility::Hidden)
+        .map(|(bed, _)| bed)
+        .collect();
+    assert_eq!(shown, [fitted], "the gardens shown");
+    assert_eq!(hidden_modules(app), SUPERSEDED);
+    assert_eq!(shown_replacements(app), REPLACED);
+}
+
+fn assert_stays_fitted(app: &mut App, bed: Entity) {
+    for _ in 0..QUIET_FRAMES {
+        app.update();
+        assert_one_garden_is_shown(app);
+        assert_eq!(fitted_bed(app), bed);
+    }
+}
+
+/// Runs until another garden than `opened` is fitted and nothing of that one is left, holding every
+/// frame to one shown garden.
+fn run_until_planted_anew(app: &mut App, opened: Entity) {
+    run_until(app, "the fit of the garden planted anew", |app| {
+        assert_one_garden_is_shown(app);
+        fitted_bed(app) != opened && count::<Uprooted>(app) == 0
+    });
+}
+
+/// Runs until a second garden is being fitted beside the shown one, which `compiling` holds back.
+fn run_until_two_gardens_stand(app: &mut App) {
+    run_until(app, "the second garden", |app| {
+        assert_one_garden_is_shown(app);
+        count::<OutgoingBed>(app) > 0
+    });
+}
+
+fn late_line(meshes: usize) -> String {
+    format!("Home gardens: {meshes} close meshes are late, the gardens open without them")
+}
+
+fn planted_anew_line(species: usize) -> String {
+    format!("Home gardens: the late close meshes are in, planted anew with {species} species")
+}
+
+const UNAVAILABLE: &str = "garden close mesh unavailable";
 
 fn assert_the_gardens_are_whole(app: &mut App, when: &str) {
     assert!(garden_root_shown(app), "{when}");
@@ -1747,8 +1918,9 @@ fn every_plant_is_drawn_whole_at_ultra_however_its_close_file_fares() {
     let both = [fixtures::CLOSE_SPECIES, fixtures::OTHER_SPECIES];
     let one = [fixtures::CLOSE_SPECIES];
     let present: (&str, Spoil, Served, &[&str]) = ("present", |_, _| {}, Served::AsItIs, &both);
+    let late: (&str, Spoil, Served, &[&str]) = ("late", |_, _| {}, Served::Never, &one);
     let bad = bad_files().map(|case| (case.name, case.spoil, case.served, &one[..]));
-    for (name, spoil, served, close) in [present].into_iter().chain(bad) {
+    for (name, spoil, served, close) in [present, late].into_iter().chain(bad) {
         let scratch = Scratch::new(&format!("gardens-whole-{name}"));
         let folder = release_with_two_close_models(&scratch);
         let file = other_close_file();
@@ -1815,15 +1987,14 @@ fn a_bad_close_file_costs_its_species_the_close_mesh_and_nothing_else() {
         let log = logged_by(&scratch, || {
             fit(&mut app);
             assert_the_gardens_are_whole(&mut app, name);
-            fit_ultra(&mut app, case.served);
+            fit_anew(&mut app, GardenChoice::Ultra);
             assert_the_gardens_are_whole(&mut app, name);
             assert_eq!(samples(&mut app).len(), EVERY_SAMPLE_AT_ULTRA, "{name}");
             for choice in [GardenChoice::High, GardenChoice::Low] {
                 fit_anew(&mut app, choice);
                 assert_the_gardens_are_whole(&mut app, name);
             }
-            // A late file has its second and last try here.
-            fit_ultra(&mut app, case.served);
+            fit_anew(&mut app, GardenChoice::Ultra);
             assert_the_gardens_are_whole(&mut app, name);
             for choice in [GardenChoice::High, GardenChoice::Ultra] {
                 fit_anew(&mut app, choice);
@@ -1835,8 +2006,8 @@ fn a_bad_close_file_costs_its_species_the_close_mesh_and_nothing_else() {
             "Home: garden close mesh unavailable file={file} reason={}",
             case.reason
         );
-        let tries = if case.served == Served::Never { 2 } else { 1 };
-        assert_eq!(log.matches(&line).count(), tries, "{name}: {log}");
+        assert_eq!(log.matches(&line).count(), 1, "{name}: {log}");
+        assert_eq!(late_close_meshes(&app), Vec::<String>::new(), "{name}");
         assert_eq!(
             close_meshes_asked_for(&app),
             [fixtures::CLOSE_SPECIES],
@@ -1879,6 +2050,149 @@ fn a_late_close_file_is_used_when_ultra_is_chosen_again() {
     let both = [fixtures::CLOSE_SPECIES, fixtures::OTHER_SPECIES];
     assert_eq!(close_meshes_asked_for(&app), both);
     assert_every_plant_is_drawn_whole(&mut app, &both, "tried again");
+}
+
+#[test]
+fn a_late_close_mesh_is_planted_once_when_it_arrives_and_no_frame_lacks_a_garden() {
+    let scratch = Scratch::new("gardens-late-comes-in");
+    let folder = release_with_two_close_models(&scratch);
+    let file = other_close_file();
+    let files = [file.as_str()];
+    let (mut app, source) = city_with_gardens(&folder, Served::Never.source(&files));
+    app.insert_resource(StartupGraphics::Compact);
+    fit(&mut app);
+    let both = [fixtures::CLOSE_SPECIES, fixtures::OTHER_SPECIES];
+
+    let log = logged_by(&scratch, || {
+        wait_out_the_close_file(&mut app);
+        assert_eq!(source.times_read(&close_file()), 1);
+        let one = [fixtures::CLOSE_SPECIES];
+        assert_every_plant_is_drawn_whole(&mut app, &one, "opened without the late one");
+        let opened = fitted_bed(&mut app);
+        assert_stays_fitted(&mut app, opened);
+
+        compiling(&app, 1);
+        source.let_go(&file);
+        run_until_two_gardens_stand(&mut app);
+        assert_stays_fitted(&mut app, opened);
+        compiling(&app, 0);
+        run_until_planted_anew(&mut app, opened);
+        let anew = fitted_bed(&mut app);
+        assert_stays_fitted(&mut app, anew);
+    });
+
+    assert_eq!(count::<GardenBed>(&mut app), 1);
+    assert_every_plant_is_drawn_whole(&mut app, &both, "planted anew");
+    assert_eq!(late_close_meshes(&app), Vec::<String>::new());
+    assert_eq!(source.times_read(&close_file()), 1);
+    assert_eq!(source.times_read(&file), 1);
+    assert_packed_normals(&app, fixtures::OTHER_SPECIES);
+    assert_eq!(log.matches(&late_line(1)).count(), 1, "{log}");
+    assert_eq!(log.matches(&planted_anew_line(1)).count(), 1, "{log}");
+    assert!(!log.contains(UNAVAILABLE), "{log}");
+}
+
+#[test]
+fn late_close_meshes_come_in_together_once_the_last_has_arrived() {
+    let scratch = Scratch::new("gardens-late-together");
+    let folder = release_with_two_close_models(&scratch);
+    let (first, last) = (close_file(), other_close_file());
+    let files = [first.as_str(), last.as_str()];
+    let (mut app, source) = city_with_gardens(&folder, Served::Never.source(&files));
+    fit(&mut app);
+
+    let log = logged_by(&scratch, || {
+        open_ultra_without_waiting(&mut app);
+        let opened = fitted_bed(&mut app);
+        source.let_go(&first);
+        run_until(&mut app, "the first late mesh", |app| {
+            late_close_is_loaded(app, fixtures::CLOSE_SPECIES)
+        });
+        assert_stays_fitted(&mut app, opened);
+        source.let_go(&last);
+        run_until_planted_anew(&mut app, opened);
+    });
+
+    let both = [fixtures::CLOSE_SPECIES, fixtures::OTHER_SPECIES];
+    assert_every_plant_is_drawn_whole(&mut app, &both, "both came in");
+    assert_eq!(log.matches(&late_line(2)).count(), 1, "{log}");
+    assert_eq!(log.matches(&planted_anew_line(2)).count(), 1, "{log}");
+}
+
+#[test]
+fn a_late_close_mesh_that_is_damaged_is_given_up_and_the_other_still_comes_in() {
+    let scratch = Scratch::new("gardens-late-damaged");
+    let folder = release_with_two_close_models(&scratch);
+    let (sound, damaged) = (close_file(), other_close_file());
+    let files = [sound.as_str(), damaged.as_str()];
+    let (mut app, source) = city_with_gardens(&folder, Served::Never.source(&files));
+    fit(&mut app);
+
+    let log = logged_by(&scratch, || {
+        open_ultra_without_waiting(&mut app);
+        let opened = fitted_bed(&mut app);
+        source.serve(&damaged, b"no glTF at all");
+        source.let_go(&damaged);
+        run_until(&mut app, "the damaged mesh given up", |app| {
+            late_close_meshes(app) == [fixtures::CLOSE_SPECIES]
+        });
+        assert_stays_fitted(&mut app, opened);
+        source.let_go(&sound);
+        run_until_planted_anew(&mut app, opened);
+    });
+
+    let one = [fixtures::CLOSE_SPECIES];
+    assert_every_plant_is_drawn_whole(&mut app, &one, "the sound one came in");
+    let line = format!(
+        "Home: {UNAVAILABLE} file={damaged} reason={}",
+        Refusal::Invalid
+    );
+    assert_eq!(log.matches(&line).count(), 1, "{log}");
+    assert_eq!(log.matches(&planted_anew_line(1)).count(), 1, "{log}");
+}
+
+#[test]
+fn leaving_ultra_while_a_close_mesh_is_late_leaves_nothing_of_it() {
+    let scratch = Scratch::new("gardens-late-ultra-left");
+    let folder = release_with_two_close_models(&scratch);
+    let file = other_close_file();
+    let files = [file.as_str()];
+    let (mut app, source) = city_with_gardens(&folder, Served::Never.source(&files));
+    fit(&mut app);
+    wait_out_the_close_file(&mut app);
+
+    fit_anew(&mut app, GardenChoice::High);
+
+    assert_eq!(late_close_meshes(&app), Vec::<String>::new());
+    assert!(app.world().resource::<LateSpecies>().0.is_empty());
+    assert!(!app.world().resource::<GardenSpecies>().has_close_meshes());
+    source.let_go(&file);
+    fit_anew(&mut app, GardenChoice::Ultra);
+    let both = [fixtures::CLOSE_SPECIES, fixtures::OTHER_SPECIES];
+    assert_every_plant_is_drawn_whole(&mut app, &both, "Ultra again");
+}
+
+#[test]
+fn leaving_ultra_while_the_late_meshes_are_planted_takes_both_gardens_along() {
+    let scratch = Scratch::new("gardens-late-left-planting");
+    let folder = release_with_two_close_models(&scratch);
+    let file = other_close_file();
+    let files = [file.as_str()];
+    let (mut app, source) = city_with_gardens(&folder, Served::Never.source(&files));
+    fit(&mut app);
+    wait_out_the_close_file(&mut app);
+    compiling(&app, 1);
+    source.let_go(&file);
+    run_until_two_gardens_stand(&mut app);
+
+    compiling(&app, 0);
+    fit_anew(&mut app, GardenChoice::High);
+
+    assert_eq!(count::<GardenBed>(&mut app), 1);
+    assert_eq!(count::<OutgoingBed>(&mut app), 0);
+    assert!(!app.world().resource::<GardenSpecies>().has_close_meshes());
+    assert_the_gardens_are_whole(&mut app, "High after all");
+    assert_every_plant_is_drawn_whole(&mut app, &[], "High after all");
 }
 
 fn holds_a_middle_form(app: &App) -> bool {
@@ -1953,7 +2267,7 @@ fn a_bad_middle_file_costs_the_middle_form_and_nothing_else() {
         let log = logged_by(&scratch, || {
             fit(&mut app);
             assert_the_gardens_are_whole(&mut app, name);
-            fit_ultra(&mut app, case.served);
+            fit_anew(&mut app, GardenChoice::Ultra);
             assert_the_gardens_are_whole(&mut app, name);
             assert!(planted_ranges(&mut app) == without, "{name}");
             assert_eq!(samples(&mut app).len(), EVERY_SAMPLE_AT_ULTRA, "{name}");
@@ -1978,6 +2292,35 @@ fn a_bad_middle_file_costs_the_middle_form_and_nothing_else() {
 }
 
 #[test]
+fn a_late_middle_form_is_planted_when_it_arrives() {
+    let scratch = Scratch::new("gardens-middle-late");
+    let folder = release_with_a_middle_model(&scratch);
+    let file = middle_file();
+    let files = [file.as_str()];
+    let (mut app, source) = city_with_gardens(&folder, Served::Never.source(&files));
+    fit(&mut app);
+    let has_a_middle_level = |app: &mut App| {
+        let ranges = planted_ranges(app);
+        let mut levels = ranges.values().flatten();
+        levels.any(|(tier, _)| *tier == Tier::Middle)
+    };
+
+    let log = logged_by(&scratch, || {
+        wait_out_the_close_file(&mut app);
+        assert!(!has_a_middle_level(&mut app));
+        let opened = fitted_bed(&mut app);
+        source.let_go(&file);
+        run_until_planted_anew(&mut app, opened);
+    });
+
+    assert!(has_a_middle_level(&mut app));
+    assert_eq!(source.times_read(&file), 1);
+    assert_every_plant_is_drawn_whole(&mut app, &[fixtures::CLOSE_SPECIES], "with the middle");
+    assert_eq!(log.matches(&planted_anew_line(1)).count(), 1, "{log}");
+    assert!(!log.contains("unavailable"), "{log}");
+}
+
+#[test]
 fn a_lost_close_mesh_takes_its_middle_form_along() {
     let scratch = Scratch::new("gardens-middle-close-lost");
     let folder = release_with_a_middle_model(&scratch);
@@ -1996,7 +2339,7 @@ fn a_lost_close_mesh_takes_its_middle_form_along() {
 }
 
 /// Puts a FIFO where `file` stands: opening it to read waits for a writer that never comes.
-fn make_the_read_never_return(folder: &Path, file: &str) {
+pub(super) fn make_the_read_never_return(folder: &Path, file: &str) {
     let path = folder.join(file);
     std::fs::remove_file(&path).expect("the file goes");
     let made = std::process::Command::new("mkfifo")
@@ -2024,10 +2367,11 @@ fn a_close_file_whose_read_never_returns_costs_high_and_low_nothing() {
         wait_out_the_close_file(&mut app);
     });
 
-    assert_the_gardens_are_whole(&mut app, "given up");
+    assert_the_gardens_are_whole(&mut app, "opened without it");
     assert_eq!(close_meshes_asked_for(&app), [fixtures::CLOSE_SPECIES]);
-    let line = format!("Home: garden close mesh unavailable file={file} reason=invalid");
-    assert_eq!(log.matches(&line).count(), 1, "{log}");
+    assert_eq!(late_close_meshes(&app), [fixtures::OTHER_SPECIES]);
+    assert_eq!(log.matches(&late_line(1)).count(), 1, "{log}");
+    assert!(!log.contains(UNAVAILABLE), "{log}");
 }
 
 fn choose_ultra_for_one_frame(app: &mut App) {
@@ -2110,7 +2454,7 @@ fn a_close_read_that_has_not_answered_is_kept_and_its_answer_used() {
     type TryUltra = fn(&mut App);
     let cases: [(&str, TryUltra); 2] = [
         ("left-early", choose_ultra_for_one_frame),
-        ("given-up", wait_out_the_close_file),
+        ("late", wait_out_the_close_file),
     ];
     for (name, try_ultra) in cases {
         let scratch = Scratch::new(&format!("gardens-close-kept-read-{name}"));
@@ -2185,7 +2529,13 @@ fn leaving_home_gives_a_close_mesh_the_whole_limit_again() {
 
     assert!(close_mesh_is_usable(&app), "the limit started over");
     fit(&mut app);
-    assert!(!close_mesh_is_usable(&app), "the new limit runs out too");
+    assert_eq!(
+        late_close_meshes(&app),
+        [fixtures::CLOSE_SPECIES],
+        "the new limit runs out too"
+    );
+    leave_home_and_come_back(&mut app);
+    assert!(close_mesh_is_usable(&app), "the next visit waits for it");
 }
 
 #[test]
@@ -2263,6 +2613,262 @@ fn stored(app: &App, mesh: AssetId<Mesh>, map: AssetId<Image>) -> (bool, bool) {
         world.resource::<Assets<Mesh>>().contains(mesh),
         world.resource::<Assets<Image>>().contains(map),
     )
+}
+
+/// The close sheets use authored directions, repeating UVs and u32 indices on disk.
+/// Pad the legacy case to put its last corner beyond the u16 compression limit.
+fn close_bed_glb(name: &str, legacy: bool) -> Vec<u8> {
+    let count = if legacy { 65_537_u32 } else { 3 };
+    let mut binary = Vec::new();
+    let mut views = Vec::new();
+    let mut accessors = Vec::new();
+    let mut attributes = json!({});
+    let mut stream = |key: &str, values: &[f32]| {
+        let index = views.len();
+        let start = binary.len();
+        for (corner, row) in values.chunks_exact(values.len() / 3).enumerate() {
+            let bytes: Vec<_> = row.iter().flat_map(|x| x.to_le_bytes()).collect();
+            let copies = if corner == 1 { count - 2 } else { 1 };
+            for _ in 0..copies {
+                binary.extend_from_slice(&bytes);
+            }
+        }
+        views.push(json!({"buffer": 0, "byteOffset": start, "byteLength": binary.len() - start}));
+        accessors.push(
+            json!({"bufferView": index, "componentType": 5126, "count": count,
+                              "type": format!("VEC{}", values.len() / 3)}),
+        );
+        attributes[key] = json!(index);
+    };
+    stream("POSITION", &[0., 0., 0., 1., 0., 0., 0., 1., 0.]);
+    stream("TEXCOORD_0", &[-9.25, 11.5, -9., 11.5, -9.25, 11.]);
+    stream("NORMAL", &[0., 0., 1.].repeat(3));
+    stream("TANGENT", &[1., 0., 0., -1.].repeat(3));
+    if legacy || name.starts_with("bed-earth-") {
+        stream("COLOR_0", &[1., 2., 4., 1.].repeat(3));
+    }
+    if legacy {
+        stream("TEXCOORD_1", &[0.; 6]);
+    }
+    accessors[0]["min"] = json!([0, 0, 0]);
+    accessors[0]["max"] = json!([1, 1, 0]);
+    let index = views.len();
+    views.push(json!({"buffer": 0, "byteOffset": binary.len(), "byteLength": 12}));
+    binary.extend([0, 1, count - 1].into_iter().flat_map(u32::to_le_bytes));
+    accessors
+        .push(json!({"bufferView": index, "componentType": 5125, "count": 3, "type": "SCALAR"}));
+    let mut primitive = json!({"attributes": attributes, "indices": index, "material": 0});
+    if !legacy {
+        primitive["extras"] = json!({"stationaryBed": true});
+    }
+    let map = ktx2();
+    views.push(json!({"buffer": 0, "byteOffset": binary.len(), "byteLength": map.len()}));
+    binary.extend(map);
+    let doc = json!({
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}], "meshes": [{"primitives": [primitive]}],
+        "materials": [{"name": name, "doubleSided": true,
+                       "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
+        "textures": [{"source": 0}], "images": [{"mimeType": "image/ktx2", "bufferView": index + 1}],
+        "accessors": accessors, "bufferViews": views, "buffers": [{"byteLength": binary.len()}],
+    });
+    container(doc.to_string().into_bytes(), binary)
+}
+
+#[test]
+fn a_close_bed_arrives_packed_and_still_and_leaves_with_ultra() {
+    for preset in [StartupGraphics::Compact, StartupGraphics::Full] {
+        check_loaded_bed("bed-earth-p0p0", true, 40, preset);
+        check_loaded_bed("bed-earth-p0p0", false, 36, preset);
+        check_loaded_bed("bed-moss-p0p0", false, 28, preset);
+    }
+}
+
+fn check_loaded_bed(name: &str, legacy: bool, stride: u64, preset: StartupGraphics) {
+    let scratch = Scratch::new("gardens-packed-bed");
+    let folder = release_with_bed(&scratch, name, legacy);
+    let (mut app, reader) = city_with_gardens(&folder, Source::default());
+    app.insert_resource(preset);
+    fit(&mut app);
+    assert_eq!(
+        reader.times_read(&layout::species_file(Tier::Close, name)),
+        0
+    );
+    fit_anew(&mut app, GardenChoice::Ultra);
+    assert_eq!(
+        reader.times_read(&layout::species_file(Tier::Close, name)),
+        1
+    );
+    check_packed_bed_and_release(&mut app, name, legacy, stride);
+}
+
+fn release_with_bed(scratch: &Scratch, name: &str, legacy: bool) -> PathBuf {
+    let folder = release_with_close_models(scratch);
+    fixtures::write(&folder, &close_file(), &close_bed_glb(name, legacy));
+    let layout = fixtures::close_layout()
+        .to_string()
+        .replace(fixtures::CLOSE_SPECIES, name);
+    fixtures::write(&folder, "garden-layout.json", layout.as_bytes());
+    for tier in Tier::ALL {
+        std::fs::rename(
+            folder.join(layout::species_file(tier, fixtures::CLOSE_SPECIES)),
+            folder.join(layout::species_file(tier, name)),
+        )
+        .expect("a bed in place of the fixture tree");
+    }
+    fixtures::seal(&folder);
+    folder
+}
+
+fn check_packed_bed_and_release(app: &mut App, name: &str, legacy: bool, stride: u64) {
+    let world = app.world();
+    let species = world.resource::<GardenSpecies>();
+    let close = &species.0[&(Tier::Close, name.to_owned())];
+    let id = close.mesh.id();
+    let meshes = world.resource::<Assets<Mesh>>();
+    let mesh = meshes.get(id).expect("the packed close mesh");
+    assert!(matches!(
+        mesh.attribute(Mesh::ATTRIBUTE_NORMAL),
+        Some(VertexAttributeValues::Snorm16x2(_))
+    ));
+    assert!(matches!(
+        mesh.attribute(Mesh::ATTRIBUTE_POSITION),
+        Some(VertexAttributeValues::Float32x3(_))
+    ));
+    assert!(matches!(mesh.attribute(Mesh::ATTRIBUTE_TANGENT),
+        Some(VertexAttributeValues::Snorm16x2(t)) if t[0][1] < 0));
+    assert!(matches!(mesh.attribute(Mesh::ATTRIBUTE_UV_0),
+        Some(VertexAttributeValues::Float32x2(uv)) if uv[0] == [-9.25, 11.5]));
+    if name.starts_with("bed-earth-") {
+        assert!(matches!(mesh.attribute(Mesh::ATTRIBUTE_COLOR),
+            Some(VertexAttributeValues::Float16x4(c)) if c[0][2].to_f32() == 4.));
+    } else {
+        assert!(mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_none());
+    }
+    if legacy {
+        assert!(matches!(mesh.attribute(Mesh::ATTRIBUTE_UV_1),
+            Some(VertexAttributeValues::Float16x2(w)) if w[0].map(|v| v.to_f32()) == [0., 0.]));
+        assert!(matches!(mesh.indices(), Some(Indices::U32(i)) if i == &[0, 1, 65_536]));
+    } else {
+        assert!(mesh.attribute(Mesh::ATTRIBUTE_UV_1).is_none());
+        assert!(matches!(mesh.indices(), Some(Indices::U16(i)) if i == &[0, 1, 2]));
+    }
+    assert_eq!(mesh.get_vertex_size(), stride);
+    let mut layouts = MeshVertexBufferLayouts::default();
+    let layout = mesh.get_mesh_vertex_buffer_layout(&mut layouts);
+    assert_eq!(
+        layout.0.get_attribute_compression(),
+        MeshAttributeCompressionFlags::COMPRESS_NORMAL
+            | MeshAttributeCompressionFlags::COMPRESS_TANGENT
+    );
+    let sample = three_corners(mesh).expect("a packed warm-up sample");
+    assert_eq!(sample.get_mesh_vertex_buffer_layout(&mut layouts), layout);
+    let detail = &species.0[&(Tier::Detail, name.to_owned())];
+    assert_eq!(
+        meshes
+            .get(&detail.mesh)
+            .expect("the detail mesh")
+            .get_vertex_size(),
+        12 + 12 + 8
+    );
+    let material = world
+        .resource::<Assets<GardenMaterial>>()
+        .get(&close.material)
+        .expect("the close bed material");
+    assert!(material.base.double_sided && material.base.cull_mode.is_none());
+    assert!(material.base.base_color_texture.is_some());
+    let wind = material.extension.wind;
+    assert_eq!((wind.breeze, wind.contact_gain), (0., 0.));
+    fit_anew(app, GardenChoice::High);
+    run_until(app, "close bed released", |app| {
+        !app.world().resource::<Assets<Mesh>>().contains(id)
+    });
+}
+
+fn assert_packed_normals(app: &App, name: &str) {
+    let world = app.world();
+    let key = (Tier::Close, name.to_owned());
+    let plant = &world.resource::<GardenSpecies>().0[&key];
+    let mesh = world.resource::<Assets<Mesh>>().get(&plant.mesh).unwrap();
+    assert!(
+        matches!(
+            mesh.attribute(Mesh::ATTRIBUTE_NORMAL),
+            Some(VertexAttributeValues::Snorm16x2(_))
+        ),
+        "{name} lost its packed normals"
+    );
+}
+
+/// During gradual removal the old entities can hold their mesh past the surface's lifetime.
+fn return_with_old_mesh(folder: &Path, name: &str, preset: StartupGraphics) {
+    let (mut app, reader) = city_with_gardens(folder, Source::default());
+    app.insert_resource(preset);
+    choose(&mut app, GardenChoice::Ultra);
+    fit(&mut app);
+    assert_packed_normals(&app, name);
+    let key = (Tier::Close, name.to_owned());
+    let close = &app.world().resource::<GardenSpecies>().0[&key];
+    let held = close.mesh.clone();
+    let surface = close.surface.as_ref().unwrap().id();
+    fit_anew(&mut app, GardenChoice::High);
+    run_until(&mut app, "the old material to leave", |app| {
+        !app.world()
+            .resource::<Assets<StandardMaterial>>()
+            .contains(surface)
+    });
+    assert!(app.world().resource::<Assets<Mesh>>().contains(&held));
+    fit_anew(&mut app, GardenChoice::Ultra);
+    assert_eq!(
+        app.world().resource::<GardenSpecies>().0[&key].mesh.id(),
+        held.id()
+    );
+    assert_packed_normals(&app, name);
+    assert_eq!(
+        reader.times_read(&layout::species_file(Tier::Close, name)),
+        2
+    );
+}
+
+#[test]
+fn returning_to_ultra_keeps_the_old_bed_mesh_packed() {
+    let scratch = Scratch::new("gardens-return-packed-bed");
+    let name = "bed-earth-p0p0";
+    let folder = release_with_bed(&scratch, name, false);
+    return_with_old_mesh(&folder, name, StartupGraphics::Full);
+}
+
+#[test]
+fn returning_to_ultra_keeps_the_old_plant_mesh_packed_on_compact() {
+    let scratch = Scratch::new("gardens-return-packed-plant");
+    let folder = release_with_close_models(&scratch);
+    return_with_old_mesh(&folder, fixtures::CLOSE_SPECIES, StartupGraphics::Compact);
+}
+
+#[test]
+fn detail_that_finishes_on_low_keeps_its_surface_for_high() {
+    let scratch = Scratch::new("gardens-finish-detail-on-low");
+    let folder = release_with_close_models(&scratch);
+    let name = fixtures::CLOSE_SPECIES;
+    let file = layout::species_file(Tier::Detail, name);
+    let key = (Tier::Detail, name.to_owned());
+    let (mut app, source) = city_with_gardens(&folder, Served::Never.source(&[&file]));
+    run_until(&mut app, "High to request detail", |app| {
+        app.world().resource::<GardenSpecies>().0.contains_key(&key)
+    });
+    fit_anew(&mut app, GardenChoice::Low);
+    source.let_go(&file);
+    run_until(&mut app, "the detail primitive on Low", |app| {
+        let plant = &app.world().resource::<GardenSpecies>().0[&key];
+        app.world().resource::<Assets<Mesh>>().contains(&plant.mesh)
+    });
+    app.update();
+    assert!(
+        app.world().resource::<GardenSpecies>().0[&key]
+            .surface
+            .is_some()
+    );
+    fit_anew(&mut app, GardenChoice::High);
+    assert_eq!(source.times_read(&file), 1);
 }
 
 #[test]
@@ -2485,6 +3091,7 @@ fn no_close_mesh_is_asked_for_before_the_close_maps_are_read() {
     let scratch = Scratch::new("gardens-close-map-hung-read");
     let folder = release_with_a_shared_close_map(&scratch);
     let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    let bytes = std::fs::read(folder.join(close_map())).expect("the close map");
     make_the_read_never_return(&folder, &close_map());
     fit(&mut app);
     choose(&mut app, GardenChoice::Ultra);
@@ -2500,20 +3107,21 @@ fn no_close_mesh_is_asked_for_before_the_close_maps_are_read() {
         assert_nothing_has_swapped(&mut app);
     }
 
-    // The limit on the close meshes covers their maps too, and the maps are named as late.
+    // The limit on the close meshes covers their maps too.
     app.insert_resource(CloseWaitLimit(CLOSE_WAIT_LIMIT_S));
     let log = logged_by(&scratch, || fit(&mut app));
-    assert_the_gardens_are_whole(&mut app, "given up");
+    let both = [fixtures::CLOSE_SPECIES, fixtures::OTHER_SPECIES];
+    assert_the_gardens_are_whole(&mut app, "the maps late");
     assert_eq!(close_meshes_asked_for(&app), Vec::<String>::new());
-    assert_every_plant_is_drawn_whole(&mut app, &[], "all close checks timed out");
-    for file in [close_file(), other_close_file()] {
-        let line = format!(
-            "Home: garden close mesh unavailable file={file} reason=invalid: \
-             the gardens file {} did not load in time",
-            layout::close_maps_folder()
-        );
-        assert_eq!(log.matches(&line).count(), 1, "{log}");
-    }
+    assert_every_plant_is_drawn_whole(&mut app, &[], "the maps late");
+    assert_eq!(late_close_meshes(&app), both);
+    assert_eq!(log.matches(&late_line(2)).count(), 1, "{log}");
+    assert!(!log.contains(UNAVAILABLE), "{log}");
+
+    let opened = fitted_bed(&mut app);
+    std::fs::write(folder.join(close_map()), bytes).expect("the FIFO takes the map");
+    run_until_planted_anew(&mut app, opened);
+    assert_every_plant_is_drawn_whole(&mut app, &both, "the maps came in");
 }
 
 #[test]
@@ -2621,4 +3229,512 @@ fn a_plant_shader_that_is_retried_and_then_built_swaps_as_ever() {
     assert!(garden_root_shown(&mut app));
     assert_eq!(hidden_modules(&mut app), SUPERSEDED);
     assert_eq!(shown_replacements(&mut app), REPLACED);
+}
+
+/// The plant meshes of the fixture at High: a detail and a distance mesh for each plant.
+const MESHES_AT_HIGH: usize = 2 * fixtures::PLANTS.len();
+/// The meshes of the fixture's largest cell at High; the two others hold two each.
+const LARGEST_CELL_AT_HIGH: usize = 4;
+
+/// Sets how many meshes a picture may plant or remove once the city shows.
+pub(super) fn set_portion(app: &mut App, meshes: usize) {
+    app.world_mut().resource_mut::<Portion>().size = meshes;
+}
+
+/// How many plant meshes each bed holds, one on its way out too.
+fn meshes_by_bed(app: &mut App) -> BTreeMap<Entity, usize> {
+    let world = app.world_mut();
+    let chunks: Vec<Entity> = world
+        .query_filtered::<&ChildOf, With<GardenDecoration>>()
+        .iter(world)
+        .map(ChildOf::parent)
+        .collect();
+    let mut beds = BTreeMap::new();
+    for chunk in chunks {
+        let bed = world
+            .get::<ChildOf>(chunk)
+            .expect("a chunk under its bed")
+            .parent();
+        *beds.entry(bed).or_default() += 1;
+    }
+    beds
+}
+
+/// How many meshes `now` holds that `before` did not, bed by bed.
+fn gained(before: &BTreeMap<Entity, usize>, now: &BTreeMap<Entity, usize>) -> usize {
+    now.iter()
+        .map(|(bed, &meshes)| meshes.saturating_sub(before.get(bed).copied().unwrap_or(0)))
+        .sum()
+}
+
+/// Runs pictures until `done`, telling it how many meshes each one planted and removed.
+fn run_pictures_until(
+    app: &mut App,
+    what: &str,
+    mut done: impl FnMut(&mut App, usize, usize) -> bool,
+) {
+    let mut before = meshes_by_bed(app);
+    run_until(app, what, |app| {
+        let now = meshes_by_bed(app);
+        let (planted, removed) = (gained(&before, &now), gained(&now, &before));
+        before = now;
+        done(app, planted, removed)
+    });
+}
+
+fn largest_chunk(app: &mut App) -> usize {
+    let world = app.world_mut();
+    world
+        .query_filtered::<&Children, With<GardenChunk>>()
+        .iter(world)
+        .map(|plants| plants.len())
+        .max()
+        .expect("a chunk")
+}
+
+fn beds_shown(app: &mut App) -> usize {
+    let world = app.world_mut();
+    world
+        .query_filtered::<&Visibility, With<GardenBed>>()
+        .iter(world)
+        .filter(|visibility| **visibility != Visibility::Hidden)
+        .count()
+}
+
+#[test]
+fn a_bed_goes_in_a_portion_a_picture_and_is_not_shown_until_it_is_whole() {
+    // Chunks of 2, 4 and 2 meshes: a chunk larger than the portion takes a picture of its own.
+    for (portion, pictures) in [(1, 3), (6, 2)] {
+        let scratch = Scratch::new(&format!("gardens-portions-{portion}"));
+        let folder = release_with_models(&scratch, &[INFILL_COVER]);
+        let (mut app, _source) = city_with_gardens(&folder, Source::default());
+        set_portion(&mut app, portion);
+        let most = portion.max(LARGEST_CELL_AT_HIGH);
+        let (mut meshes, mut planting_pictures) = (0, 0);
+
+        let log = logged_by(&scratch, || {
+            run_pictures_until(&mut app, "the whole bed", |app, planted, _| {
+                assert!(planted <= most, "{planted} meshes in one picture");
+                meshes += planted;
+                planting_pictures += usize::from(planted > 0);
+                if meshes < MESHES_AT_HIGH {
+                    assert_eq!(beds_shown(app), 0, "half a bed");
+                    assert_eq!(count::<GardenRoot>(app), 0, "not whole");
+                    assert_nothing_has_swapped(app);
+                }
+                count::<Fitted>(app) > 0
+            });
+        });
+
+        assert_eq!((meshes, planting_pictures), (MESHES_AT_HIGH, pictures));
+        let line = format!("Home gardens: planted in {pictures} pictures, ");
+        assert_eq!(log.matches(&line).count(), 1, "{log}");
+    }
+}
+
+/// A plant mesh's place in its chunk, where it fades in and out, its chunk's place, reach and roots, and
+/// whether it changes in time and takes shadows on its back.
+type Placed = (Transform, [Range<f32>; 2], Transform, f32, Aabb, bool, bool);
+
+/// Every plant mesh by its name.
+fn planted_places(app: &mut App) -> BTreeMap<String, Placed> {
+    let world = app.world_mut();
+    let mut plants = world.query::<(
+        &GardenDecoration,
+        &Transform,
+        &VisibilityRange,
+        &ChildOf,
+        Has<ChangesInTime>,
+        Has<TransmittedShadowReceiver>,
+    )>();
+    let mut places = BTreeMap::new();
+    for (name, place, range, chunk, changes, lit) in plants.iter(world) {
+        let chunk = world.entity(chunk.parent());
+        let of_chunk = chunk.get::<GardenChunk>().expect("a chunk");
+        let at = *chunk.get::<Transform>().expect("a chunk's place");
+        let placed = (
+            *place,
+            [range.start_margin.clone(), range.end_margin.clone()],
+            at,
+            of_chunk.reach_m,
+            of_chunk.roots,
+            changes,
+            lit,
+        );
+        assert!(places.insert(name.0.clone(), placed).is_none());
+    }
+    places
+}
+
+/// The fitted Ultra bed, planted a `portion` a picture, its picture's height turning to `lines`
+/// once the first chunk is in.
+fn ultra_bed(name: &str, portion: usize, lines: ViewLines) -> BTreeMap<String, Placed> {
+    let scratch = Scratch::new(name);
+    let folder = release_with_close_models(&scratch);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    set_portion(&mut app, portion);
+    choose(&mut app, GardenChoice::Ultra);
+    run_until(&mut app, "the first chunk", |app| {
+        count::<GardenDecoration>(app) > 0
+    });
+    app.insert_resource(lines);
+    fit(&mut app);
+    planted_places(&mut app)
+}
+
+#[test]
+fn a_bed_planted_in_portions_is_the_one_planted_in_one_go() {
+    let at_once = ultra_bed("gardens-portions-at-once", usize::MAX, ViewLines::L720);
+    let in_portions = ultra_bed("gardens-portions-one-by-one", 1, ViewLines::L720);
+
+    assert_eq!(in_portions, at_once);
+}
+
+#[test]
+fn a_picture_height_changed_mid_planting_leaves_every_chunk_with_the_new_ranges() {
+    // Planted in one go, the whole bed is there before the height turns, and is ranged anew.
+    let before = ultra_bed(
+        "gardens-portions-height-before",
+        usize::MAX,
+        ViewLines::L720,
+    );
+    let at_once = ultra_bed(
+        "gardens-portions-height-at-once",
+        usize::MAX,
+        ViewLines::L2160,
+    );
+    let in_portions = ultra_bed("gardens-portions-height-in-portions", 1, ViewLines::L2160);
+
+    assert_ne!(at_once, before, "the height changes the ranges");
+    assert_eq!(in_portions, at_once);
+}
+
+#[test]
+fn a_takeover_shows_one_bed_in_every_picture_and_removes_the_old_one_in_portions() {
+    let scratch = Scratch::new("gardens-portions-takeover");
+    let folder = release_with_two_close_models(&scratch);
+    let file = other_close_file();
+    let files = [file.as_str()];
+    let (mut app, source) = city_with_gardens(&folder, Served::Never.source(&files));
+    fit(&mut app);
+    wait_out_the_close_file(&mut app);
+    let opened = fitted_bed(&mut app);
+    let portion = largest_chunk(&mut app);
+    set_portion(&mut app, portion);
+    source.let_go(&file);
+    let (mut most, mut removing_pictures) = (0, 0);
+
+    run_pictures_until(&mut app, "the old bed removed", |app, planted, removed| {
+        assert_one_garden_is_shown(app);
+        most = most.max(planted + removed);
+        removing_pictures += usize::from(removed > 0);
+        fitted_bed(app) != opened && count::<Uprooted>(app) == 0
+    });
+
+    assert!(most <= portion.max(largest_chunk(&mut app)), "{most}");
+    assert!(removing_pictures > 1, "{removing_pictures}");
+    assert_eq!(count::<GardenBed>(&mut app), 1);
+    assert_eq!(meshes_by_bed(&mut app).len(), 1);
+}
+
+/// A High bed with its first chunk in and more to come, a chunk a picture.
+fn mid_planting(scratch: &Scratch) -> App {
+    let folder = release_with_models(scratch, &[INFILL_COVER]);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    set_portion(&mut app, 1);
+    run_until(&mut app, "the first chunk", |app| {
+        count::<GardenDecoration>(app) > 0
+    });
+    assert!(count::<GardenDecoration>(&mut app) < MESHES_AT_HIGH);
+    app
+}
+
+fn run_until_nothing_is_uprooted(app: &mut App) {
+    run_until(app, "the removal", |app| count::<Uprooted>(app) == 0);
+}
+
+fn assert_no_bed_and_no_plant(app: &mut App) {
+    for _ in 0..QUIET_FRAMES {
+        assert_eq!(count::<GardenBed>(app), 0);
+        assert_eq!(count::<Uprooted>(app), 0);
+        assert_eq!(count::<GardenChunk>(app), 0);
+        assert_eq!(count::<GardenDecoration>(app), 0);
+        app.update();
+    }
+}
+
+#[test]
+fn changing_auto_profiles_mid_planting_keeps_only_the_final_bed() {
+    let scratch = Scratch::new("gardens-auto-half-bed");
+    let folder = release_with_two_close_models(&scratch);
+    let (mut app, _) = city_with_gardens(&folder, Source::default());
+    set_portion(&mut app, 1);
+    // Both profiles request Ultra. Changing the plant list must replace
+    // a partial bed even when the row's effective quality is unchanged.
+    for profile in [
+        StartupGraphics::Balanced,
+        StartupGraphics::Full,
+        StartupGraphics::Balanced,
+    ] {
+        app.insert_resource(profile);
+        app.world_mut()
+            .run_system_once(read_the_gardens_row)
+            .unwrap();
+        app.update();
+        run_until(&mut app, "a partial Ultra bed", |app| {
+            count::<BedBeingPlanted>(app) > 0 && count::<GardenChunk>(app) > 0
+        });
+        assert_eq!(count::<GardenRoot>(&mut app), 0);
+        let ReleaseCheck::Ready(release) = &app.world().resource::<GardenState>().release else {
+            panic!("a partial bed has a checked release");
+        };
+        assert_eq!(release.profile, profile);
+        if profile == StartupGraphics::Balanced {
+            assert_packed_normals(&app, fixtures::CLOSE_SPECIES);
+        }
+    }
+    fit(&mut app);
+    run_until_nothing_is_uprooted(&mut app);
+    assert_eq!(count::<GardenBed>(&mut app), 1);
+    assert_every_plant_is_drawn_whole(
+        &mut app,
+        &[fixtures::CLOSE_SPECIES, fixtures::OTHER_SPECIES],
+        "back on Balanced Auto",
+    );
+}
+
+#[test]
+fn a_new_quality_mid_planting_leaves_nothing_of_the_half_bed() {
+    let scratch = Scratch::new("gardens-portions-new-quality");
+    let mut app = mid_planting(&scratch);
+
+    choose(&mut app, GardenChoice::Low);
+    fit(&mut app);
+    run_until_nothing_is_uprooted(&mut app);
+
+    assert_eq!(count::<GardenBed>(&mut app), 1);
+    assert_eq!(count::<GardenDecoration>(&mut app), fixtures::PLANTS.len());
+    assert_the_gardens_are_whole(&mut app, "Low");
+}
+
+#[test]
+fn the_next_bed_is_whole_before_anything_of_the_last_one_is_removed() {
+    let scratch = Scratch::new("gardens-portions-next-first");
+    let folder = release_with_models(&scratch, &[INFILL_COVER]);
+    let (mut app, _source) = city_with_gardens(&folder, Source::default());
+    fit(&mut app);
+    let last = count::<GardenDecoration>(&mut app);
+    set_portion(&mut app, 1);
+
+    choose(&mut app, GardenChoice::Low);
+    app.update();
+    run_until(&mut app, "the next bed", |app| {
+        count::<GardenRoot>(app) == 1
+    });
+
+    assert_eq!(count::<Uprooted>(&mut app), 1);
+    assert_eq!(
+        count::<GardenDecoration>(&mut app),
+        last + fixtures::PLANTS.len()
+    );
+}
+
+#[test]
+fn a_bed_on_its_way_out_is_no_bed_to_anyone() {
+    let scratch = Scratch::new("gardens-portions-off");
+    let mut app = mid_planting(&scratch);
+    app.update();
+
+    choose(&mut app, GardenChoice::Off);
+    app.update();
+
+    assert_eq!(count::<Uprooted>(&mut app), 1, "still being removed");
+    assert!(count::<GardenDecoration>(&mut app) > 0);
+    assert_eq!(count::<GardenBed>(&mut app), 0);
+    assert_eq!(count::<GardenRoot>(&mut app), 0);
+    assert_eq!(count::<GardenChunk>(&mut app), 0);
+    let world = app.world_mut();
+    let shown = world
+        .query_filtered::<&Visibility, With<Uprooted>>()
+        .single(world)
+        .expect("the bed on its way out");
+    assert_eq!(*shown, Visibility::Hidden);
+    assert_nothing_has_swapped(&mut app);
+    run_until_nothing_is_uprooted(&mut app);
+    assert_no_bed_and_no_plant(&mut app);
+    assert_the_city_is_as_it_was(&mut app);
+}
+
+#[test]
+fn leaving_home_takes_the_half_bed_and_the_one_on_its_way_out_at_once() {
+    let scratch = Scratch::new("gardens-portions-leave");
+    let mut app = mid_planting(&scratch);
+    app.update();
+    // The High bed is on its way out and the Low one is laid out.
+    choose(&mut app, GardenChoice::Low);
+    app.update();
+    assert_eq!(count::<Uprooted>(&mut app), 1);
+    assert_eq!(count::<GardenBed>(&mut app), 1);
+
+    app.world_mut()
+        .resource_mut::<NextState<AppState>>()
+        .set(AppState::Match);
+    app.update();
+
+    assert_no_bed_and_no_plant(&mut app);
+}
+
+#[test]
+fn a_refused_release_mid_planting_ends_it() {
+    let scratch = Scratch::new("gardens-portions-refused");
+    let mut app = mid_planting(&scratch);
+
+    let reason = "failed mid planting".to_owned();
+    plant_shader_reads(&app, ShaderReport::Failed(reason));
+    // One picture refuses, the next takes the gardens away.
+    app.update();
+    app.update();
+    run_until_nothing_is_uprooted(&mut app);
+
+    assert_no_bed_and_no_plant(&mut app);
+    assert_the_city_is_as_it_was(&mut app);
+}
+
+#[test]
+fn a_close_mesh_late_mid_planting_starts_the_bed_anew_without_it() {
+    let scratch = Scratch::new("gardens-portions-lost-close");
+    let folder = release_with_two_close_models(&scratch);
+    // Planting waits for decoded geometry. A texture can still be outstanding
+    // when the first chunk is planted. Delay only the second model's map.
+    let model = glb(
+        &[fixtures::OTHER_SPECIES],
+        ColourMap::Beside("maps/leaf.ktx2"),
+    );
+    fixtures::write(&folder, &other_close_file(), &model);
+    let file = close_map();
+    fixtures::write(&folder, &file, &ktx2());
+    fixtures::seal(&folder);
+    let files = [file.as_str()];
+    let (mut app, _source) = city_with_gardens(&folder, Served::Never.source(&files));
+    fit(&mut app);
+    set_portion(&mut app, 1);
+    choose(&mut app, GardenChoice::Ultra);
+    run_pictures_until(&mut app, "a chunk of the Ultra bed", |_, planted, _| {
+        planted > 0
+    });
+    let half: Vec<Entity> = meshes_by_bed(&mut app).into_keys().collect();
+    assert!(!half.is_empty());
+    assert_eq!(count::<GardenRoot>(&mut app), 0, "still being planted");
+
+    app.insert_resource(CloseWaitLimit(0.0));
+    fit(&mut app);
+    run_until_nothing_is_uprooted(&mut app);
+
+    assert!(half.iter().all(|&bed| app.world().get_entity(bed).is_err()));
+    assert_eq!(count::<GardenBed>(&mut app), 1);
+    assert_eq!(late_close_meshes(&app), [fixtures::OTHER_SPECIES]);
+    assert_every_plant_is_drawn_whole(&mut app, &[fixtures::CLOSE_SPECIES], "after the timeout");
+}
+
+#[test]
+fn a_city_lost_mid_planting_takes_the_half_bed_with_it() {
+    let scratch = Scratch::new("gardens-portions-lost-city");
+    let mut app = mid_planting(&scratch);
+
+    let world = app.world_mut();
+    let city = world
+        .query_filtered::<Entity, With<CityRoot>>()
+        .single(world)
+        .expect("the city");
+    world.despawn(city);
+    app.update();
+
+    assert_no_bed_and_no_plant(&mut app);
+}
+
+#[test]
+fn a_city_that_stops_mid_planting_lets_go_of_the_half_bed() {
+    let scratch = Scratch::new("gardens-portions-stopped-city");
+    let mut app = mid_planting(&scratch);
+
+    app.world_mut()
+        .run_system_once(super::swap::uproot_the_unfinished)
+        .expect("the system runs");
+
+    assert_eq!(count::<GardenBed>(&mut app), 0);
+    assert_eq!(count::<Uprooted>(&mut app), 1);
+}
+
+#[test]
+fn two_beds_going_at_once_and_a_third_choice_leave_nothing() {
+    let scratch = Scratch::new("gardens-portions-two-going");
+    let folder = release_with_two_close_models(&scratch);
+    let file = other_close_file();
+    let files = [file.as_str()];
+    let (mut app, source) = city_with_gardens(&folder, Served::Never.source(&files));
+    fit(&mut app);
+    open_ultra_without_waiting(&mut app);
+    set_portion(&mut app, 1);
+    source.let_go(&file);
+    run_until(&mut app, "the next bed's first chunk", |app| {
+        meshes_by_bed(app).len() == 2
+    });
+
+    choose(&mut app, GardenChoice::High);
+    app.update();
+    assert_eq!(count::<Uprooted>(&mut app), 2);
+    assert_eq!(count::<GardenBed>(&mut app), 1, "the High one");
+    choose(&mut app, GardenChoice::Off);
+    app.update();
+    run_until_nothing_is_uprooted(&mut app);
+
+    assert_no_bed_and_no_plant(&mut app);
+    assert_the_city_is_as_it_was(&mut app);
+    choose(&mut app, GardenChoice::High);
+    fit(&mut app);
+    assert_eq!(count::<GardenBed>(&mut app), 1);
+    assert_eq!(meshes_by_bed(&mut app).len(), 1);
+}
+
+#[test]
+fn a_late_file_still_awaited_after_a_minute_is_named_once() {
+    let scratch = Scratch::new("gardens-late-a-minute");
+    let folder = release_with_two_close_models(&scratch);
+    let file = other_close_file();
+    let files = [file.as_str()];
+    let (mut app, _source) = city_with_gardens(&folder, Served::Never.source(&files));
+    fit(&mut app);
+    wait_out_the_close_file(&mut app);
+    let waited = "Home gardens: still waiting for";
+    let line = format!("{waited} 1 close files after 60 s: {file}");
+
+    let early = logged_by(&scratch, || {
+        for _ in 0..500 {
+            app.update();
+        }
+    });
+    let later = logged_by(&scratch, || {
+        for _ in 0..620 {
+            app.update();
+        }
+    });
+
+    assert!(!early.contains(waited), "{early}");
+    assert_eq!(later.matches(&line).count(), 1, "{later}");
+    assert_eq!(later.matches(waited).count(), 1, "{later}");
+    assert_eq!(late_close_meshes(&app), [fixtures::OTHER_SPECIES]);
+}
+
+#[test]
+fn the_line_about_a_long_wait_names_ten_files_at_most() {
+    let awaited: Vec<(Tier, String)> = (0..12)
+        .map(|number| (Tier::Close, format!("kind-{number:02}")))
+        .collect();
+
+    let line = super::swap::long_wait_line(&awaited);
+
+    let start = "Home gardens: still waiting for 12 close files after 60 s: \
+                 species/close/kind-00.glb, ";
+    assert!(line.starts_with(start), "{line}");
+    assert!(line.ends_with(", species/close/kind-09.glb"), "{line}");
 }

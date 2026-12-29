@@ -24,7 +24,7 @@ from typing import NamedTuple
 import numpy as np
 
 from check_city_buildings import accessor, item, node_matrix, placed, read_detail
-from check_city_full_release import (PLACEMENT, RC_REGISTER, R12_KTX2, decode, glb_chunks,
+from check_city_full_release import (PLACEMENT, RC_REGISTER, INSTALLED, decode, glb_chunks,
                                      load, read, require)
 from check_city_walk_grid import NORTH, WEST, cells
 from check_city_walking_floor import heights_at_cells
@@ -214,7 +214,12 @@ def touching(faces, box):
 
 
 def part_faces(city, part, obstacles, box):
-    doc, data = glb_chunks(read_detail(city, part), part["id"])
+    yield from solid_faces(read_detail(city, part), part, obstacles, box)
+
+
+def solid_faces(raw, part, obstacles, box):
+    """The solid triangles of the model `raw` in the place of `part`."""
+    doc, data = glb_chunks(raw, part["id"])
     for mesh, world in meshes(doc, part["translation"], obstacles):
         for primitive in mesh["primitives"]:
             require(primitive.get("mode", 4) == 4, "non-triangle primitive")
@@ -244,8 +249,8 @@ def registered_parts(city):
     digest = hashlib.sha256(raw).digest()
     parts = decode(raw)["parts"]
     path = city / PLACEMENT
-    if digest.hex() == R12_KTX2.register:
-        placement = read(path, R12_KTX2.pins[PLACEMENT])
+    if digest.hex() == INSTALLED.register:
+        placement = read(path, INSTALLED.pins[PLACEMENT])
     else:
         placement = load(path)
     placements = decode(placement)["parts"]
@@ -472,9 +477,9 @@ def main(argv=None):
                 print(f"{name}: {count}", file=sys.stderr)
         else:
             heights = args.city / "heights.bin"
-            pinned = report["register_sha256"] == R12_KTX2.register
+            pinned = report["register_sha256"] == INSTALLED.register
             if heights.exists():
-                raw = read(heights, R12_KTX2.pins["heights.bin"]) if pinned else load(heights)
+                raw = read(heights, INSTALLED.pins["heights.bin"]) if pinned else load(heights)
                 check = height_check(faces, box, raw)
                 report["height_check"] = check
                 print(f"{check['measured']} measured cells, {len(check['differences'])} differ, "

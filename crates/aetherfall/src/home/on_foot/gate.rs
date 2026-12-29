@@ -4,13 +4,23 @@
 
 use bevy::prelude::*;
 
+use super::indoors::LOBBY_NORTH;
+use crate::home::look_out::RootBox;
+
 /// The gateway's floor between its jambs, from the city's root.
 pub(super) const GATEWAY: Segment3d = Segment3d {
     vertices: [Vec3::new(-8.05, 57., -9.2), Vec3::new(12.05, 57., -9.2)],
 };
 const HEIGHT: f32 = 28.7;
+/// How far over the last view past the lobby an eye rises before it counts as high, a real metre.
+/// It is low again only in that view, so that an eye at the limit does not flicker.
+const HIGH_FROM: f32 = 3.;
 /// From the glass to the front of the handles.
 const HALF_DEPTH: f32 = 1.6;
+/// How far the box of the opening reaches past the leaves' frame. The stone round it is the city's
+/// and the rooms' models, not this frame: a sky drawn that need not be costs one picture's time, a
+/// sky that is missing beside a jamb is seen.
+const OPENING_MARGIN: f32 = 2.;
 
 /// How near the walker comes, in real metres, before the gate opens.
 const OPENS_WITHIN_M: f32 = 5.;
@@ -72,6 +82,33 @@ impl Gate {
     }
 }
 
+/// The gateway as a box to look out through. The leaves are of clear glass, so it is the same open
+/// and shut.
+pub(super) fn opening() -> RootBox {
+    let [west, east] = GATEWAY.vertices;
+    let leaves = RootBox {
+        low: west - Vec3::Z * HALF_DEPTH,
+        high: east + Vec3::new(0., HEIGHT, HALF_DEPTH),
+    };
+    leaves.grown(OPENING_MARGIN)
+}
+
+/// Whether an eye outdoors stands so high that, through the gateway and the panes beside it, it
+/// meets nothing behind the lobby.
+/// True as well of a low eye north of the lobby, which has no view through the front.
+pub(super) fn is_eye_high(eye: Vec3, was_high: bool) -> bool {
+    over_the_last_view_past_the_lobby(eye) > if was_high { 0. } else { HIGH_FROM }
+}
+
+/// How far `eye` stands over the plane from the gateway's top to the foot of the lobby's far wall.
+/// Whoever looks from over it through the front meets the lobby's floor.
+fn over_the_last_view_past_the_lobby(eye: Vec3) -> f32 {
+    let top = GATEWAY.center().with_y(opening().high.y);
+    let foot = GATEWAY.center().with_z(LOBBY_NORTH);
+    let down = foot - top;
+    (eye - top).dot(Vec3::new(0., -down.z, down.y).normalize())
+}
+
 /// How far a ball gets from `from` toward `to` before the shut leaves stop it, as a share of the
 /// way. Both places count from the city's root.
 pub(super) fn way_before_the_leaves(from: Vec3, to: Vec3, radius: f32) -> f32 {
@@ -94,6 +131,65 @@ pub(super) fn way_before_the_leaves(from: Vec3, to: Vec3, radius: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_opening_holds_the_whole_gateway_with_room_to_spare() {
+        let RootBox { low, high } = opening();
+        let [west, east] = GATEWAY.vertices;
+        assert!(low.x < west.x && high.x > east.x, "{low} {high}");
+        assert!(low.y < west.y && high.y > west.y + HEIGHT, "{low} {high}");
+        assert!(low.z < west.z - HALF_DEPTH && high.z > west.z + HALF_DEPTH);
+    }
+
+    /// Fails if the limit lies so low that an eye over it still sees past the lobby.
+    #[test]
+    fn a_high_eye_meets_the_lobbys_floor_through_every_part_of_the_front() {
+        let top = GATEWAY.center().with_y(opening().high.y);
+        for away in [0.5, 3., 30., 300., 900.] {
+            let eye_at = |height: f32| top + Vec3::new(0., height, away);
+            let height = (0..20_000)
+                .map(|step| step as f32 * 0.1)
+                .find(|&height| is_eye_high(eye_at(height), true))
+                .expect("some eye is high");
+            for east in [-34., 0., 34.] {
+                for through_y in [57.5, 70., top.y] {
+                    let through = Vec3::new(top.x + east, through_y, top.z);
+                    let way = through - eye_at(height);
+                    let floor = through + way * ((through_y - GATEWAY.center().y) / -way.y);
+                    assert!(floor.z > LOBBY_NORTH, "{away} {east} {through_y}: {floor}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_eye_that_can_see_past_the_lobby_is_not_high() {
+        for eye in [
+            Vec3::new(2., 62., 13.),
+            Vec3::new(2., 95., 30.),
+            Vec3::new(40., 200., 130.),
+        ] {
+            assert!(!is_eye_high(eye, false) && !is_eye_high(eye, true), "{eye}");
+        }
+    }
+
+    /// Fails without the gap: the eye trembles by less than it at every height on the way.
+    #[test]
+    fn an_eye_that_trembles_while_it_rises_and_falls_crosses_the_limit_once_each_way() {
+        let rising = (0..400).map(|step| step as f32 * 0.25);
+        let falling = rising.clone().rev();
+        let mut high = false;
+        let mut turns = Vec::new();
+        for (step, height) in rising.chain(falling).enumerate() {
+            let trembles = if step % 2 == 0 { 0.6 } else { -0.6 };
+            let now = is_eye_high(Vec3::new(2., 60. + height + trembles, 5.), high);
+            if now != high {
+                turns.push(now);
+            }
+            high = now;
+        }
+        assert_eq!(turns, [true, false]);
+    }
 
     #[test]
     fn the_shut_leaves_stop_a_ball_from_either_side() {

@@ -79,14 +79,11 @@ use gt_settings::settings_closed;
 
 use super::{
     BELOW_TOP_ROW_PX, HomeScene, HomeSystems,
-    driver::{
-        HomeEventMsg, HomeGame, HomeLook, HomeSpeed, SaveWriter, replaying, write_the_save_now,
-    },
+    driver::{HomeEventMsg, HomeGame, HomeLook, HomeSpeed, replaying},
     escape::{ClosesOnEscape, despawn_on_escape},
     hud::fly_to,
-    hud_alerts::HomeAlerts,
     layout::{Place, TableLayout},
-    saved_games::go_back_to_the_saved_month,
+    saved_games::{go_back_to_the_saved_month, start_a_new_month},
     scene::map_point,
     text::{
         BenchPanel, BenchRow, HomeText, Pick, PickWords, QuietSayCardText, SayCardText,
@@ -99,7 +96,6 @@ use super::{
     views::confirm_label,
 };
 use crate::{
-    AppState,
     driver::LookAt,
     pause::pause_closed,
     ui_feedback::{Interactive, Lift, Skin},
@@ -264,17 +260,17 @@ pub struct CloseDialog;
 #[derive(Component)]
 pub struct CloseMonthButton;
 
-/// The plain summary of the closed Month, with "Main menu".
+/// The plain summary of the closed Month, with "Start a new Month".
 #[derive(Component)]
 pub struct SummaryDialog;
 
-/// "Back" on the summary of a Month that is only looked at, in the place of "Main menu".
+/// "Back" on the summary of a Month that is only looked at, in the place of "Start a new Month".
 #[derive(Component)]
 pub(super) struct BackToTheSavedMonthButton;
 
-/// "Main menu" on the plain summary.
+/// "Start a new Month" on the plain summary.
 #[derive(Component)]
-pub struct MainMenuButton;
+pub struct NewMonthButton;
 
 /// "The Weighing was not finished": it shows when Home opens on a gate save, until the player goes
 /// to the Cradle or the result is in.
@@ -2996,10 +2992,10 @@ fn show_the_summary_dialog(
             commands
                 .spawn((
                     ChildOf(actions),
-                    widgets::button(&theme, look.text.line("main_menu"), MainMenuButton),
+                    widgets::button(&theme, look.text.line("start_a_new_month"), NewMonthButton),
                     DefaultButton,
                 ))
-                .observe(go_to_the_main_menu);
+                .observe(start_a_new_month_from_the_summary);
         }
     }
 }
@@ -3028,28 +3024,12 @@ fn spawn_summary_dialog(commands: &mut Commands, theme: &UiTheme, lines: &[Strin
     action_section(commands, card)
 }
 
-fn go_back_from_a_finished_month(_activate: On<Activate>, mut commands: Commands) {
-    commands.run_system_cached(go_back_to_the_saved_month);
+fn start_a_new_month_from_the_summary(_activate: On<Activate>, mut commands: Commands) {
+    commands.run_system_cached(start_a_new_month);
 }
 
-/// "Main menu" writes the closed Month's save here and now, so it is on disk before Home is left
-/// (HA 3.16), then goes to the menu, which drops the closed Month. A failed write is one alert and
-/// Home stays, so the player sees it and can press again. The Rock City preview writes no save.
-fn go_to_the_main_menu(
-    _activate: On<Activate>,
-    game: Res<HomeGame>,
-    writer: Option<ResMut<SaveWriter>>,
-    alerts: Option<ResMut<HomeAlerts>>,
-    look: Res<HomeLook>,
-    mut next: ResMut<NextState<AppState>>,
-) {
-    if let Some(writer) = writer {
-        let alerts = alerts.map(ResMut::into_inner);
-        if write_the_save_now(&game, writer.into_inner(), alerts, &look.text).is_err() {
-            return;
-        }
-    }
-    next.set(AppState::Menu);
+fn go_back_from_a_finished_month(_activate: On<Activate>, mut commands: Commands) {
+    commands.run_system_cached(go_back_to_the_saved_month);
 }
 
 /// Long lines wrap at word boundaries; `widgets::label` keeps a line whole.
@@ -3215,7 +3195,7 @@ mod tests {
         *,
     };
     use crate::{
-        Action,
+        Action, AppState,
         home::{
             covenant_scene::say_homes::{SAY_FIXTURES, at_the_say, staged_save},
             event_cards::{EventCard, add_event_cards},
@@ -3866,7 +3846,7 @@ mod tests {
         let entity = the_one::<CloseMonthButton>(&mut app);
         app.world_mut().trigger(Activate { entity });
         frames(&mut app, 3);
-        check_card_wheel::<SummaryDialog, MainMenuButton>(&mut app);
+        check_card_wheel::<SummaryDialog, NewMonthButton>(&mut app);
     }
 
     /// The Say card's footer: the scrolling text above it and the ledger column beside the Cantor.
@@ -4176,7 +4156,7 @@ mod tests {
             let entity = the_one::<CloseMonthButton>(&mut app);
             app.world_mut().trigger(Activate { entity });
             frames(&mut app, 3);
-            check_card::<SummaryDialog, MainMenuButton>(&mut app, "Summary");
+            check_card::<SummaryDialog, NewMonthButton>(&mut app, "Summary");
         }
     }
 
@@ -5418,7 +5398,7 @@ mod tests {
         ] {
             assert!(texts.iter().any(|text| text == words), "{words}: {texts:?}");
         }
-        assert_eq!(texts.last().map(String::as_str), Some("Main menu"));
+        assert_eq!(texts.last().map(String::as_str), Some("Start a new Month"));
     }
 
     /// What the filing toasts up now say, one entry per toast.

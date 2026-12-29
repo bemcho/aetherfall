@@ -46,9 +46,16 @@ use crate::{
     },
 };
 
-/// The SHA-256 of the installed house's `house.json`. None until a house is delivered: then every
-/// built shelf is a grey box, and nothing is looked for.
-const INSTALLED_LIST: Option<&str> = None;
+/// The SHA-256 of the installed house's `house.json`, which names the city it was made for: a new
+/// city needs a new list. With None every built shelf is a grey box, and nothing is looked for.
+const INSTALLED_LIST: Option<&str> =
+    Some("df36a361a265890fbd3528f0daae98eaa1f9e1bd83f41096a119bc3630491f1e");
+
+/// None where no house is drawn.
+pub(in crate::home) fn installed_list_digest() -> Option<&'static str> {
+    INSTALLED_LIST
+}
+
 /// Any distance over 0 puts the house behind every part of the city.
 const BEHIND_THE_CITY_M: f32 = 1.0;
 /// How the material of its panes and of its lamps' bulbs begins.
@@ -56,6 +63,9 @@ const GLASS: &str = "Lantern | Glass";
 /// The material of its walls and paving: stone that takes the city lamps' light and else stays as
 /// its maps draw it (`stone.rs`).
 pub(super) const GREENHOUSE_STONE: &str = "Greenhouse | Terrace stone";
+/// The material of its columns' feet and its stair's posts: lit and drawn like the terrace stone, but
+/// with the maps of the pieces they belong to, which are the house's own.
+pub(super) const STONE_FOOT: &str = "Greenhouse | Stone foot";
 
 /// Its pieces. Each switches by itself, like the stair lanterns and tall windows of their size.
 pub(super) const FAMILY: Family = Family {

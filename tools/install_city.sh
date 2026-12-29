@@ -30,8 +30,14 @@ release_of_the_game() {
 }
 
 check_sums() {
-    for part in city gardens; do
-        [ -f "$1/$part/SHA256SUMS" ] || return 1
+    for part in city gardens greenhouse walk; do
+        if [ ! -f "$1/$part/SHA256SUMS" ]; then
+            # Older archives came without these two, or without their lists.
+            case $part in
+                greenhouse | walk) continue ;;
+                *) return 1 ;;
+            esac
+        fi
         # Every Mac has shasum. The options are the ones that all versions of both programs know.
         if command -v shasum > /dev/null; then
             (cd "$1/$part" && shasum -a 256 -c SHA256SUMS > /dev/null) || return 1
@@ -60,17 +66,23 @@ if [ -e "$target" ]; then
     exit 0
 fi
 
-command -v unzip > /dev/null || fail 'needs unzip. On Debian and Ubuntu: sudo apt install unzip'
+# BusyBox sh can prefer its own unzip even when the full one is on PATH.
+unzip_file() {
+    /usr/bin/env unzip "$@"
+}
 [ -f "$archive" ] || fail "no archive at $archive. Name it: sh tools/install_city.sh ARCHIVE"
-[ "$(unzip -Z1 "$archive" | sed 's|/.*||' | sort -u)" = "$release" ] ||
+listing=$(unzip_file -Z1 "$archive" 2> /dev/null) ||
+    fail "cannot list $archive. Check the archive and install unzip with -Z1 support (Info-ZIP). On Debian and Ubuntu: sudo apt install unzip. On Alpine: apk add unzip"
+[ "$(printf '%s\n' "$listing" | sed 's|/.*||' | sort -u)" = "$release" ] ||
     fail "$archive does not hold $release, the city that this version of the game needs"
+unset listing
 
 mkdir -p "$data"
 unpacked=
 lock_held=
 cleanup() {
     # A closed window sends its signal twice, and the second one would stop this.
-    trap '' HUP INT TERM
+    trap '' HUP INT QUIT TERM
     if [ -n "$unpacked" ]; then
         chmod -R u+rwX "$unpacked"
         rm -rf "${unpacked:?}"
@@ -79,20 +91,33 @@ cleanup() {
         rmdir "$lock_held"
     fi
 }
+# As in install.sh, wait for mkdir to say whose lock it is before cleaning up.
+taking_lock=
+interrupted() {
+    [ -n "$taking_lock" ] || exit "$1"
+    pending_exit=$1
+}
 trap cleanup EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+trap 'interrupted 129' HUP
+trap 'interrupted 130' INT
+trap 'interrupted 131' QUIT
+trap 'interrupted 143' TERM
 # One run at a time installs into the data folder. install.sh takes this lock itself and says so.
 if [ "${AETHERFALL_LOCK_HELD:-}" != "$lock" ]; then
-    mkdir "$lock" 2> /dev/null ||
+    pending_exit=
+    taking_lock=yes
+    if (trap '' HUP INT QUIT TERM; exec mkdir "$lock" 2> /dev/null); then
+        lock_held=$lock
+    fi
+    taking_lock=
+    [ -z "$pending_exit" ] || exit "$pending_exit"
+    [ -n "$lock_held" ] ||
         fail "cannot make the lock folder $lock. If another installation is running, wait for it. If none is, a crash or a power cut left that folder: delete it, and any folder $data/.install-city.* too, and run this again."
-    lock_held=$lock
 fi
 # Unpacked beside its final place, so that the last step is one rename.
-unpacked=$(mktemp -d "$data/.install-city.XXXXXX")
+unpacked=$(trap '' HUP INT QUIT TERM; exec mktemp -d "$data/.install-city.XXXXXX")
 printf 'install-city: unpacking %s\n' "$archive"
-unzip -q "$archive" -d "$unpacked" || fail 'the archive is damaged or the disk is full'
+unzip_file -q "$archive" -d "$unpacked" || fail 'the archive is damaged or the disk is full'
 chmod -R u+rwX "$unpacked"
 printf 'install-city: checking every file\n'
 check_sums "$unpacked/$release" || fail 'the archive is damaged: download it again'

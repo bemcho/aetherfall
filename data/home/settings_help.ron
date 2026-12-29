@@ -44,12 +44,16 @@
     ),
     (
         row: Volume("ambience"),
-        about: "The background music, and the pulse and bell when a new day starts in Home.",
+        about: "The background music, nearby conversations and the pulse and bell when a new day starts in Home.",
     ),
 
     (
         row: Volume("nature"),
         about: "Birds, insects, frogs, running water and the waterfall in Rock City.",
+    ),
+    (
+        row: Volume("footsteps"),
+        about: "Your steps, jumps, landings, rolls, crawling and climbing, and the steps of people nearby.",
     ),
 
     // Graphics.
@@ -164,7 +168,7 @@
         row: Game("gfx_sun_shadows"),
         about: "The 4 GB preset starts with sun shadows off. Other presets start with live shadows. Golden light has its own shadows.",
         choices: [
-            ("recorded", "Finer shadows of plants and houses in parts of the city, recorded beforehand; everywhere else they are drawn live. Needs Gardens on Ultra, about 4 GB of free graphics memory and a recording made for this city. Not available on Mac."),
+            ("recorded", "Shows finer shadows of plants and houses in recorded areas and live shadows elsewhere. Needs Gardens on Ultra or Auto with the 16 GB preset, about 4 GB of free graphics memory and a recording made for this city. Unavailable on Mac."),
             ("on", "Shadows are drawn anew all the time as the game runs."),
             ("off", "No shadows from the sun."),
         ],
@@ -293,7 +297,7 @@
     ),
     (
         row: Action("home_pause"),
-        about: "In Home and in battle, pauses the clock, or takes the pause off at the speed it had. In Home, some cards hold the clock until you answer them.",
+        about: "In Home and in battle, pauses the clock, or takes the pause off at the speed it had. In Home, some cards hold the clock until you answer them. On a walk, a key that it shares with Jump only jumps.",
     ),
     (
         row: Action("home_normal"),
@@ -310,5 +314,33 @@
     (
         row: Action("watch_stair"),
         about: "In Home, hold it to look from the Watch Stair. Let go to go back.",
+    ),
+    (
+        row: Action("foot_jump"),
+        about: "On a walk through the city, jumps 0.7 m high, from standing, walking or running. The keys bend the jump a little.",
+    ),
+    (
+        row: Action("foot_crouch"),
+        about: "On a walk through the city, hold it to crouch: slower, and low enough for a low roof. Left Alt does the same.",
+    ),
+    (
+        row: Action("foot_crawl"),
+        about: "On a walk through the city, hold it to lie down and crawl under what is too low to crouch. It needs 2.2 m of room.",
+    ),
+    (
+        row: Action("foot_roll_ahead"),
+        about: "On a walk through the city, rolls the way you face. A tap rolls 2 m, a held key up to 6 m.",
+    ),
+    (
+        row: Action("foot_roll_back"),
+        about: "On a walk through the city, turns you round and rolls back. Hold it for a long roll.",
+    ),
+    (
+        row: Action("foot_roll_left"),
+        about: "On a walk through the city, rolls to your left. Hold it for a long roll.",
+    ),
+    (
+        row: Action("foot_roll_right"),
+        about: "On a walk through the city, rolls to your right. Hold it for a long roll.",
     ),
 ]

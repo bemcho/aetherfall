@@ -4,6 +4,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -17,7 +18,11 @@ FILES = {"city": {"table city.ron": b"table", "modules/wall.glb": b"wall"},
          "gardens": {"garden-layout.json": b"{}"}}
 
 
-def write_archive(path, release=RELEASE, damaged=None):
+LATER_FILES = {"greenhouse": {"greenhouse.glb": b"glass"},
+               "walk": {"square.solid": b"paving", "figures/walker.glb": b"figure"}}
+
+
+def write_archive(path, release=RELEASE, damaged=None, parts=FILES):
     with zipfile.ZipFile(path, "w") as archive:
         def add(name, data, mode=0o100444):
             entry = zipfile.ZipInfo(f"{release}/{name}")
@@ -25,7 +30,7 @@ def write_archive(path, release=RELEASE, damaged=None):
             entry.external_attr = mode << 16
             archive.writestr(entry, data)
 
-        for part, files in FILES.items():
+        for part, files in parts.items():
             add(f"{part}/", b"", 0o040555)
             for name, data in files.items():
                 add(f"{part}/{name}", b"other" if name == damaged else data)
@@ -43,7 +48,7 @@ class InstallCity(unittest.TestCase):
         self.archive = self.downloads / f"aetherfall-city-{RELEASE.rsplit('-', 1)[1]}.zip"
         self.data = self.home / ".local/share/aetherfall"
 
-    def install(self, *arguments, system=None, **environment):
+    def install(self, *arguments, system=None, shell=("sh",), **environment):
         variables = {name: value for name, value in os.environ.items() if name != "XDG_DATA_HOME"}
         variables |= {"HOME": str(self.home)} | environment
         if system:
@@ -52,7 +57,7 @@ class InstallCity(unittest.TestCase):
             (programs / "uname").write_text(f"#!/bin/sh\necho {system}\n")
             (programs / "uname").chmod(0o755)
             variables["PATH"] = f"{programs}{os.pathsep}{variables['PATH']}"
-        return subprocess.run(["sh", str(SCRIPT), *map(str, arguments)], env=variables,
+        return subprocess.run([*shell, str(SCRIPT), *map(str, arguments)], env=variables,
                               capture_output=True, text=True, check=False)
 
     def assert_installed(self, run, data):
@@ -69,6 +74,38 @@ class InstallCity(unittest.TestCase):
     def test_the_archive_in_downloads_goes_to_the_linux_folder(self):
         write_archive(self.archive)
         self.assert_installed(self.install(), self.data)
+
+    @unittest.skipUnless(shutil.which("busybox"), "BusyBox is not installed")
+    def test_busybox_sh_finds_the_full_unzip_on_path(self):
+        write_archive(self.archive)
+        self.assert_installed(self.install(shell=("busybox", "sh")), self.data)
+
+    def test_an_unzip_without_zipinfo_is_reported_before_unpacking(self):
+        write_archive(self.archive)
+        programs = self.home / "bin"
+        programs.mkdir()
+        unpack = programs / "unzip"
+        unpack.write_text("#!/bin/sh\nexit 1\n")
+        unpack.chmod(0o755)
+        run = self.install(PATH=f"{programs}{os.pathsep}{os.environ['PATH']}")
+        self.assert_refused(run, "unzip with -Z")
+        self.assertFalse(self.data.exists())
+
+    def test_unzip_only_needs_to_list_and_extract_the_archive(self):
+        write_archive(self.archive)
+        programs = self.home / "bin"
+        programs.mkdir()
+        unpack = programs / "unzip"
+        unpack.write_text('''#!/bin/sh
+case "$1" in
+    -Z1|-q) exec "$REAL_UNZIP" "$@" ;;
+    *) exit 1 ;;
+esac
+''')
+        unpack.chmod(0o755)
+        run = self.install(PATH=f"{programs}{os.pathsep}{os.environ['PATH']}",
+                           REAL_UNZIP=shutil.which("unzip"))
+        self.assert_installed(run, self.data)
 
     def test_a_named_archive_goes_to_the_mac_folder(self):
         archive = self.home / "my city.zip"
@@ -103,6 +140,25 @@ class InstallCity(unittest.TestCase):
         write_archive(self.archive, damaged="modules/wall.glb")
         self.assert_refused(self.install(), "the archive is damaged")
         self.assertEqual(list(self.data.iterdir()), [])
+
+    def test_the_greenhouse_and_the_walk_are_checked_where_they_have_a_list(self):
+        for damaged in ("greenhouse.glb", "square.solid", "figures/walker.glb"):
+            with self.subTest(damaged=damaged):
+                write_archive(self.archive, damaged=damaged, parts=FILES | LATER_FILES)
+                self.assert_refused(self.install(), "the archive is damaged")
+        write_archive(self.archive, parts=FILES | LATER_FILES)
+        self.assert_installed(self.install(), self.data)
+        self.assertEqual((self.data / RELEASE / "walk/square.solid").read_bytes(), b"paving")
+
+    def test_a_greenhouse_without_a_list_is_installed(self):
+        write_archive(self.archive)
+        with zipfile.ZipFile(self.archive, "a") as archive:
+            archive.writestr(f"{RELEASE}/greenhouse/greenhouse.glb", b"glass")
+        self.assert_installed(self.install(), self.data)
+
+    def test_the_gardens_must_have_their_list(self):
+        write_archive(self.archive, parts={"city": FILES["city"]})
+        self.assert_refused(self.install(), "the archive is damaged")
 
     def test_a_held_lock_is_named_and_nothing_is_unpacked(self):
         write_archive(self.archive)

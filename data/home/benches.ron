@@ -1,0 +1,26 @@
+// The benches of the square before the Weigh House that people walk to. A bench has the place it has
+// in the city's `placements.csv`: `at` is its middle, east and south in city units, and `looks` the
+// way a seated person looks. A line taken out leaves the bench in the city, only nobody goes there.
+// The order counts: where two do not fit beside each other, the first one stays. The square's other
+// ten benches are left out because each would cost the people more of their places to stand, or has
+// no whole ground on its way in. Every other length is in real metres.
+(
+    // From the bench's middle to the front edge of its seat, measured in the model.
+    front_edge_m: 0.22,
+    // How far before that edge the middle lies between where people arrive and where they stand after
+    // they have turned round.
+    stands_m: 0.42,
+    // How far to a side of that place two people reach who stand before the outer seats.
+    side_m: 1.1,
+    // How far round that place nobody else waits: it takes in the bench.
+    reach_m: 1.4,
+    benches: [
+        (at: (-25.25, 128.55), looks: (0.0, -1.0)),  // 03-B1-3
+        (at: (29.25, 128.55), looks: (0.0, -1.0)),   // 03-B1-2
+        (at: (19.75, 128.55), looks: (0.0, -1.0)),   // 03-B1-4
+        (at: (61.5, 58.25), looks: (-1.0, 0.0)),     // 02-B1-4
+        (at: (61.5, 100.25), looks: (-1.0, 0.0)),    // 02-B1-1
+        (at: (-57.5, 100.25), looks: (1.0, 0.0)),    // 01-B1-1
+        (at: (-57.5, 109.75), looks: (1.0, 0.0)),    // 01-B1-5
+    ],
+)

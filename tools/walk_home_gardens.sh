@@ -916,8 +916,32 @@ AUTO_GARDENS = {
 }
 
 
+# R15 added 85 outdoor plants. R16 through R19 reuse those placements.
+R15_GARDEN_LAYOUTS = {
+    "4905c8be5530409e043596b87a72f5d5baba9fa524f8e49cf806243eb659cae6",
+    "2aa7275c4a42534f4c9af100326d34baaeaf0b6912fbe20c4a6ded42327cd721",
+    "1fc6508b9635ad9baeb0f1aaf4380bb42bf2823191c05f7091b3d0d87d79d6e7",
+    "b2fceeb8f851ba97a3e8d1b28797a585a8d7067480c98c53f803430442a6dc5b",
+}
+R15_SELECTIONS = {
+    "Minimum": (19556, 101, 0, 0),
+    "Compact": (26075, 212, 29, 343),
+    "Balanced": (65189, 212, 120, 554),
+    "High": (104302, 212, 120, 927),
+}
+
+
+def check_measured_selection(run, profile, digest, actual):
+    if digest != R13_LAYOUT and digest not in R15_GARDEN_LAYOUTS:
+        print(f"home-gardens: no measured Auto selection for layout {digest} on {profile}")
+    if digest == R13_LAYOUT and actual != AUTO_GARDENS[profile][2]:
+        fail(f"run {run} does not match the measured R13 selection for {profile}")
+    if digest in R15_GARDEN_LAYOUTS and actual != R15_SELECTIONS[profile]:
+        fail(f"run {run} does not match the measured R15 selection for {profile}")
+
+
 def check_auto_gardens(run, profile, log, visits=1):
-    gb, percent, measured = AUTO_GARDENS[profile]
+    gb, percent, _ = AUTO_GARDENS[profile]
     chosen = re.findall(rf"Home garden preset: {gb} GB plants=(\d+) beds=(\d+) "
                         r"detail=(\d+) close=(\d+) far=(\d+)", log)
     if len(chosen) != visits or len(set(chosen)) != 1:
@@ -930,8 +954,7 @@ def check_auto_gardens(run, profile, log, visits=1):
     total = len(plants) - sheets
     if beds != sheets or not max(total * percent // 100, sum(map(always_kept, plants))) <= count <= total:
         fail(f"run {run} has the wrong number of plants or beds on {profile}")
-    if hashlib.sha256(raw).hexdigest() == R13_LAYOUT and (count, detail, close, far) != measured:
-        fail(f"run {run} does not match the measured R13 selection for {profile}")
+    check_measured_selection(run, profile, hashlib.sha256(raw).hexdigest(), (count, detail, close, far))
     expected = f"Home gardens: Auto fitted {gb} GB detail={detail} close={close} far={far}"
     if log.count(expected) != visits or "Home: garden close mesh unavailable" in log:
         fail(f"run {run} did not fit the selected models: {expected}")

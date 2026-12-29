@@ -1,7 +1,7 @@
 //! The levels of what stands in the city many times over or is finely made, such as lanterns, windows,
 //! roofs, kerbs, the bays of the north arcade, the wheels of the engine halls, the planets, the top and
-//! the front of the Weigh House, the compass on the vault's roof and the greenhouse's pieces: which
-//! mesh draws at which camera distance.
+//! the front of the Weigh House, the compass on the vault's roof, the greenhouse's pieces, the garden
+//! stairs and what people sit and play on: which mesh draws at which camera distance.
 //!
 //! - **What.** A [`Family`] is one thing in several meshes (near, middle, far, and what always
 //!   draws), all at the same spot. A mesh is known by the name its model gives it; a number at the
@@ -29,12 +29,13 @@ use bevy::{
 };
 
 use super::{
-    arcade_bays, barrel_roofs, flywheels, greenhouse, house_domes, kerbs, lanterns, orbit_rails,
-    planets, sun, vault_compass, weigh_house_front, weigh_house_top, windows,
+    arcade_bays, barrel_roofs, flywheels, garden_stairs, greenhouse, house_domes, kerbs, lanterns,
+    orbit_rails, people_places, planets, sun, vault_compass, weigh_house_front, weigh_house_top,
+    windows,
 };
 
 /// Everything in the city that has levels.
-const FAMILIES: [&Family; 16] = [
+const FAMILIES: [&Family; 20] = [
     &lanterns::FAMILY,
     &windows::FAMILY,
     &barrel_roofs::FAMILY,
@@ -51,10 +52,18 @@ const FAMILIES: [&Family; 16] = [
     &arcade_bays::FAMILY,
     &vault_compass::FAMILY,
     &greenhouse::FAMILY,
+    &garden_stairs::FAMILY,
+    &people_places::FURNITURE,
+    &people_places::CLIMBING,
+    &people_places::GAZEBO,
 ];
 /// Sizes are told apart by hundredths: a turned node's size reads a little differently from node
 /// to node, and Bevy keeps every distinct range for good.
 const SIZE_STEPS: f32 = 100.0;
+/// Drawn points on a metre that is one metre away, at 1440 lines, a render scale of 2 and the Table's
+/// field of view of 45 degrees. What a family's distances are measured against.
+#[cfg(test)]
+pub(super) const POINTS_A_METRE_AT_1_M: f32 = 3477.0;
 
 /// One thing of the city that comes in several meshes.
 pub(super) struct Family {
@@ -216,8 +225,12 @@ mod tests {
     const BAY: &Family = &arcade_bays::FAMILY;
     const COMPASS: &Family = &vault_compass::FAMILY;
     const HOUSE: &Family = &greenhouse::FAMILY;
+    const STAIR: &Family = &garden_stairs::FAMILY;
+    const FURNITURE: &Family = &people_places::FURNITURE;
+    const CLIMBING: &Family = &people_places::CLIMBING;
+    const GAZEBO: &Family = &people_places::GAZEBO;
     /// Every mesh with levels as the city's models name it, told here once more on its own.
-    const CITY_MESHES: [(&str, &Family, Level); 54] = [
+    const CITY_MESHES: [(&str, &Family, Level); 67] = [
         ("stair-lantern-near", LANTERN, Level::Near),
         ("stair-lantern-middle", LANTERN, Level::Middle),
         ("stair-lantern-far", LANTERN, Level::Far),
@@ -272,6 +285,19 @@ mod tests {
         ("greenhouse-finial-far", HOUSE, Level::Far),
         ("greenhouse-door-middle", HOUSE, Level::Middle),
         ("greenhouse-glass-all", HOUSE, Level::Every),
+        ("garden-stair-near-4", STAIR, Level::Near),
+        ("garden-stair-middle-31", STAIR, Level::Middle),
+        ("garden-stair-far-58", STAIR, Level::Far),
+        ("garden-stair-body-80", STAIR, Level::Every),
+        ("place-furniture-near-1", FURNITURE, Level::Near),
+        ("place-furniture-middle-2", FURNITURE, Level::Middle),
+        ("place-furniture-far-3", FURNITURE, Level::Far),
+        ("place-climbing-near-1", CLIMBING, Level::Near),
+        ("place-climbing-middle-2", CLIMBING, Level::Middle),
+        ("place-climbing-far-3", CLIMBING, Level::Far),
+        ("place-gazebo-near-1", GAZEBO, Level::Near),
+        ("place-gazebo-middle-2", GAZEBO, Level::Middle),
+        ("place-gazebo-far-3", GAZEBO, Level::Far),
     ];
 
     const LEVELS: [Level; 3] = [Level::Near, Level::Middle, Level::Far];

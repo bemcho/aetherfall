@@ -331,10 +331,10 @@ pub(in crate::home::art) fn three_corners(mesh: &Mesh) -> Option<Mesh> {
             corners.compress_positions().ok()?;
         } else if matches!(values, VertexAttributeValues::Snorm16x2(_)) {
             if attribute.id == Mesh::ATTRIBUTE_NORMAL.id {
-                corners.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; 3]);
+                corners.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0_f32, 1., 0.]; 3]);
                 corners.compress_normals().ok()?;
             } else if attribute.id == Mesh::ATTRIBUTE_TANGENT.id {
-                corners.insert_attribute(Mesh::ATTRIBUTE_TANGENT, vec![[1.0, 0.0, 0.0, 1.0]; 3]);
+                corners.insert_attribute(Mesh::ATTRIBUTE_TANGENT, vec![[1.0_f32, 0., 0., 1.]; 3]);
                 corners.compress_tangents().ok()?;
             } else {
                 return None;
@@ -347,9 +347,10 @@ pub(in crate::home::art) fn three_corners(mesh: &Mesh) -> Option<Mesh> {
 
 fn first_three(values: &VertexAttributeValues) -> Option<VertexAttributeValues> {
     use VertexAttributeValues::{
-        Float16x4, Float32x2, Float32x3, Float32x4, Snorm16x2, Snorm16x4, Unorm16x4,
+        Float16x2, Float16x4, Float32x2, Float32x3, Float32x4, Snorm16x2, Snorm16x4, Unorm16x4,
     };
     Some(match values {
+        Float16x2(values) => Float16x2(values.get(..3)?.to_vec()),
         Float16x4(values) => Float16x4(values.get(..3)?.to_vec()),
         Snorm16x2(values) => Snorm16x2(values.get(..3)?.to_vec()),
         Snorm16x4(values) => Snorm16x4(values.get(..3)?.to_vec()),

@@ -653,6 +653,28 @@ fn the_blended_shadow_maps_compile_with_a_fragment_that_crossfades() {
 }
 
 #[test]
+fn packed_bed_directions_compile_in_the_garden_passes() {
+    let mut mesh = PLANT_MESH.to_vec();
+    mesh.extend([
+        "VERTEX_NORMALS_COMPRESSED",
+        "VERTEX_TANGENTS",
+        "VERTEX_TANGENTS_COMPRESSED",
+    ]);
+    mesh.push("VERTEX_COLORS");
+    for weighted in [true, false] {
+        if !weighted {
+            mesh.retain(|flag| *flag != "VERTEX_UVS_B");
+        }
+        for pass in [FORWARD, PREPASS, DEPTH_ONLY, SHADOW] {
+            for form in FORMS {
+                check_mesh(&shader_source(), &mesh, &[pass, form].concat())
+                    .unwrap_or_else(|error| panic!("{pass:?} {form:?}: {error}"));
+            }
+        }
+    }
+}
+
+#[test]
 fn a_mesh_without_wind_weights_still_compiles() {
     let without_weights: Vec<&str> = PLANT_MESH
         .iter()

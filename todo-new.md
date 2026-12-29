@@ -6,7 +6,7 @@ Game features and bugs, by priority. Work top down within your line, skipping bl
 
 | Lead | Slots | First independent work | Follow-through |
 | --- | ---: | --- | --- |
-| [agent2] | 4 | Delivered R113–R117, R125–R127 and R132, the event cards and Echo line of R123, the Home look fixes R-LOOK-4, 8, 14, 16 and 18, window minimize, hide and drag, the small-window fit of the event cards (`r-event-card-fit`) and the plain Home launch (`r-home-default`). R118, the first half of R119, R129 and the Braid rules R151 to R153 are in main. So are saves from earlier rules, the ground height (R-GROUND-2 is left) and the rules and staged evenings of the Hearth lighting (R120). Next: save and load, then R121. R-LOOK-10 waits for R131 and R-LOOK-17 for B108. Packsmith R035–R037: the owner approved the live run on 2026-12-17 (arXiv, Crossref, at most 15 dollars in AI checks); it is in work, then R040 → R104. | Home rules, saves, interactive Bench, research, digest and Braid. Own the R104 switch, Home fixtures and Packsmith R035–R040 and R148–R149. Keep signed inputs and spend records with one producer. |
+| [agent2] | 4 | Delivered R113–R117, R125–R127 and R132, the event cards and Echo line of R123, the Home look fixes R-LOOK-4, 8, 14, 16 and 18, window minimize, hide and drag, the small-window fit of the event cards (`r-event-card-fit`) and the plain Home launch (`r-home-default`). R118, the first half of R119, R129 and the Braid rules R151 to R153 are in main. So are saves from earlier rules, the ground height (R-GROUND-2 is left) and the rules and staged evenings of the Hearth lighting (R120). Next: save and load, then R121. R-LOOK-10 waits for R131. Packsmith R035–R037: the owner approved the live run on 2026-12-17 (arXiv, Crossref, at most 15 dollars in AI checks); it is in work, then R040 → R104. | Home rules, saves, interactive Bench, research, digest and Braid. Own the R104 switch, Home fixtures and Packsmith R035–R040 and R148–R149. Keep signed inputs and spend records with one producer. |
 | [agent3] | 4 | Reconcile the M013–M015 pilot with M012 framing. Resume U019 and the M005/U001 reference audit before U003. | Dressed Table M012–M021, Tally R146 and R161–R175, UI comparisons and all U boards. |
 | [agent4] | 3 | Delivered B014 to B017. BT-07 in work. BT-02 waits for DF-orc-1's word. B030 still needs the M3 Task 13 hands-on playtest. | B through B116, M011 and the live battle adapters R012–R013, R059 and R065. |
 
@@ -176,11 +176,22 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 - [ ] **[agent3]** **One shared type for the On/Off rows of the Game tab.** `home/art/stone/{joints,grain}.rs` and about seven more repeat the enum, its stored words, the unknown value's warning, the row and its condition almost word for word. M. Found by the review of `stone-grain`.
 
+### Movement and city checks held on 29/12/2026
+
+- [ ] **[DF-orc-1] Hairline in the rock floor near the old west pond seat.** Moving 08-B1-2 lets a low camera see an existing seam near east −64.33, south 277.81. The R18 and R19 floor triangles there are identical. The opening measures about 0.35 mm across from that view. Check for a flickering pixel before the next ground update and preserve both clear paths. See [/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/bench-tree-pair/delivery.md](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/bench-tree-pair/delivery.md).
+
+- [ ] **[DF-orc-1] Rail climb: rare cases without a test.** No affected city rail is known. Cover starting a second climb during the 0.12 s landing fade, a newly closed gate while waiting for a bystander and the system that defers tile swaps. See [/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/rails-animation-confirm.md](/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/rails-animation-confirm.md).
+
+- [ ] **[agent4] Crawling on steps.** The contact check on `5dd5ba9c` still reports 9.44 cm of slip at a stop and 14 cm of boot penetration on rising. Preserve the 2 cm limit and the same 123 stair edges. A further repair needs the owner's decision.
+- [ ] **[agent5, 3d_assets] Pale stone at the east house.** The 29/12/2026 whole-city check of the frozen H043-pale pair against r18 lost 24 standing positions and 85 links and gained two positions and 13 links. All 15 destinations and the 48-step northern route stayed open. The table minimum also differs by 7.58 cm. Keep the selected shape unchanged and outside the release until the access loss and the table discrepancy are resolved. Exclude the wider and green trials. See `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/torn-sheets/h043-r18-reach/REPORT-9bc55ffc.md`.
+
 ### From the new city and its pictures (24/12/2026)
 
 - [ ] **[agent4, agent2]** **The greenhouse row on the grey box plot.** Settled by the owner on 24/12/2026: level 1 is reference 14 (40 x 20 x 8.8 m), level 2 is 49.7 x 32 m, two houses in one row with a heated passage, the tool house moved behind it (plan: `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/garden-shelf/two-levels/PLAN-ROW.png`). Replaces `PROP_GREY` in `home/views.rs`. L. needs: the Tripo pieces, each only after its picture is liked. `pwq verify` → the plot by day and by night, built and unbuilt.
 - [ ] **[owner, desktop] Separate R13 garden vegetation from distance earth.** The 4 GB preview at East Exchange on `c11abfe7` showed blue and green faceted shapes where plants had been thinned. The 46 `bed-earth-*` distance models contain 77,886 repeated 11-vertex patches. Trace them to the source before removing any. Keep all real supporting soil, paving, moss and plant positions. Compare all tiers and recheck the sealed release. Reduced Auto uses the fitted detail earth in the meantime. See the 29 December desktop ground packet in the worktree reports.
 - [ ] **[agent2]** **Seams where two surfaces meet.** City files and maybe the stone and moss shaders. L. The owner, 24/12/2026: "see those textures how meet". Single paving triangles in the rock, straight borders between sand and grey rock, moss that ends at mesh edges, garden soil like a cut-out carpet. Order with places: `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/seams-24-12/ORDER.md`. needs: agent5's count and the owner's yes to the sample.
+- [ ] **[agent2]** **Check the 14 paving marks in a live city.** `tools/walk_city_stone.sh` counts 153 marked primitives in r16 and r17, or 282 with C2-seam-6. The real-island regression passed on 29/12/2026 in queue job `882c4068`. The owner still needs to compare 282 with the game's “City border: meshes with the border material” line on a city whose register names `island-seams.glb`.
+- [ ] **[agent5, agent4]** **Check the great gate and the tall shrub for black specks.** On 29/12/2026 the r17 release check found 3,327 out-of-range samples across three mip levels of `walk/house/gate-maps/front-great-gate-normal.ktx2`. Both tall shrub normal maps have earlier out-of-range samples. All three are unchanged from r16. Repair the affected samples in a separate city patch, preserve colour and placement, and check every mip level. The owner can compare the gate and shrub at close range. No visible fault has been confirmed in the game.
 - [ ] **[agent3]** **The pilaster caps at the corners of the 25 barrel roof houses do not meet.** City files. S. 1.2 m under the roof's foot each of the two pilasters at a corner has its own short brass ledge, and between them stays a ragged notch. All four corners of all 30 roofs in `2c4e6706-r8e1`. One cap round each corner, in the step that brings the new roofs. Pictures: `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/close-up/barrel-roof/calm/corner.jpg`.
 - [ ] **[agent3]** **The canal's shore foam is smooth milk at Render scale 1 and fine lace at 2**, under SMAA and TAA alike (118 m, 2560x1440). `fine_foam_share` in `assets/shaders/city_flow_prepass.wesl` fades the fine foam out as a pixel grows from 2 to 6 cm of water. S. Belongs to the clear canal water. Pictures: `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/taa-new-stone/`.
 - [ ] **[agent3]** **TAA at Render scale 2 against a truth at 4x, at the orbit view.** S. It read 4.63 levels and 2.6 % darker than the truth at 2x, and stone may shift by at most 2 %; that truth is too coarse to tell. `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/taa-new-stone/READING.md`.
@@ -261,6 +272,9 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 
 ### Rock City names and light, follow-ups (agent4, 2026-12-18)
 
+- [ ] **[agent3]** **After a walk on foot the city's name labels stand in other places than before it.** `home/on_foot.rs` (`leave`), the label fan in `widgets.rs`. S. Enter the walk with the Walk button, leave it with G: the camera is back at the same view, the names are not. Seen in the game on 28/12/2026 (`/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/walk-default/played-28-12/walk.png`). Wanted: the same view has the same places.
+- [ ] **[agent3] Crouching or crawling diagonally beside a drop.** The upright walker now falls when the body fits. Low postures can still stop instead of following the edge. Recheck against the real stone before changing these postures.
+
 - [ ] **[agent3]** **Hidden district names still take room in the label fan.** `widgets.rs` (where the fan's labels are gathered), `home/districts.rs`. S. The six district blocks start hidden and their names with them, but the fan still places those names, so a visible chip can stand further from its building than it must (in the opening view two hidden ones have a place: The Roots and The Stillworks). Wanted: a hidden district name takes no room, and pressing F2 gives it one without the other names jumping. Then `walk_city_visit.sh` and `walk_home_new_city.sh` expect fewer (`--expect-shown`). Found in `city-blocks-hidden`, 22/12/2026.
 - [ ] **[agent4]** **The cloud sea and sky cards take no fog.** `table_clouds.wgsl`. S. The shader never applies fog, so the sunset haze of the city light step (`task/city-look-light`) stops at the city's edge and the sea behind it stays clear. Wanted: a distance haze in `FOG_COLOUR`, the same colour and reach as the city's. Source: the report of fix round 1 of `city-look-light`. `pwq verify` → a Rock City picture where the far clouds take the haze.
 - [ ] **[agent4]** **L can collide with a rebound action in Settings.** `lib.rs` (`Action` bindings), `home/art/city/names.rs`. S. The place names toggle on `KeyCode::KeyL`, which `gt_settings` lists as a bindable key. A player who rebinds another action to L gets that action and the names toggle together; F2 and F3 are not bindable that way. Found in the review of `city-names` (finding 9, `reports/city-names-review.md`). Wanted: reserve L for the Rock City names (Settings refuses it), or let Settings warn when a key is bound to L. `lib.rs` is a reserved file, so this is its own task.
@@ -271,6 +285,28 @@ On Agent 4 startup, reconcile existing battle work with local main and DF receip
 - [ ] The hints of Home, Rock City and the battle say `Esc Menu`, but "Pause menu" can be put on another key in
   Settings. Then the hint names a key that no longer opens the menu. Show the bound key.
   Found in the review of `task/f3-esc-hints`.
+
+### People step aside and sit on benches, follow-up (agent2, 28/12/2026)
+
+- [ ] **[agent2]** **Families on the benches.** A party with a child or a dog passes every bench. A grown person could sit
+  while the child stands or plays beside them. The children's clips are in their files (`BenchUp` to `BenchDown`), and
+  nothing plays them yet. M.
+- [ ] **[agent2]** **The man in the robe sits too** (`m05`, `never_sits` in `data/home/residents.ron`). His trousers come
+  through the robe as he sits, so he has no clips for a bench. Mend the skin, make the clips, take the flag away. S.
+- [ ] **[agent2]** **A jump goes through people** (`home/on_foot/people.rs`; needs `task/walk-jump`). `Jump::fly` asks
+  `SolidMesh::step_in_air` itself, and `Footing` has no step through the air, so people do not count until the feet are
+  down. Give `Footing` that step and let `AmongPeople` shorten its level part. Feet above a head already count as free, and
+  whoever comes down in somebody can go every way that leads off. Test: a jump onto somebody ends beside them. M.
+- [ ] **[agent2]** **People make room for the middle of a lying player only** (`player_on` in `home/walkers.rs`,
+  `home/walkers/gives_way.rs`). They walk over the head and the legs. Two at both sides, less than 1.3 m apart, then hold
+  the body until the player lets go of Left Ctrl, and with somebody on the legs the key for one side can lead slowly to
+  the other (`way_for_all` in `on_foot/crawl.rs` never asks for the wanted way). By calculation, not seen in the game.
+  Give `Player` the body's length and let people keep off all of it. Test: nobody who walks comes over a lying player. S.
+- [ ] **[agent2]** **A neighbour can still step into the player when somebody else crowds them first**
+  (`home/walkers/gives_way.rs`, `decide`). A walks at 0 and B at 1.0 m, people stand at (0, 3.3) and (-0.8, 3.3), the
+  player at (1.7, 3.3): A's own choice already comes 0.15 m too near to B, so B is worse off than before and may be
+  moved 0.33 m toward the player, 0.23 m into their body. By calculation, not seen in the game. It follows from
+  "strangers before the player"; decide whether it is wanted. S.
 
 ### Time buttons, follow-up (23/12/2026)
 
@@ -388,7 +424,7 @@ Packsmith T8–9 and the R001–R004 fixes landed at `e56e823`. Packsmith main `
 
 - [ ] **[agent4]** **R059 Supply weighing request to B.** `flow.rs`. `pwq test` → T5 standard start. M12 T8 · 3 Tender. M. Coordinate Home call sites with [agent2].
 - [ ] **[agent4]** **The way into and out of the Weighing has no fade, and the gate reads day 16.** `home/travel.rs`, `home/hud.rs` (`clock_text`). S. The scene cuts from Home to the battle and back. While the result is awaited the date reads "day 16, Dawn", and the Docket agrees; the plan of M12 T13 wanted "day 15, Night". Ask the owner whether the fade is wanted, and keep or drop the date rule. Say on the result card when the result could not be saved. Source: review 2 of `a3-there-and-back`, 23/12/2026.
-- [ ] **[agent2]** **More residents need more streets.** `home/crowd/city.rs` (`CITY_RUNS`), `data/home/residents.ron`. M. Only the square before the Weigh House and the great stair have people: 60, in 32 parties, on ways with 53 places to wait. The rest of the city has about 7.5 km of ways; 280 more people (340 make 165 parties) need more street ends first, or nobody is spawned (`NoStopLeft`). Then measure 0, 280 and 560 more at the square and in one narrow street, with the people's shadow in, and show the owner two short films, 280 and 560, to choose from. Source: lead's order, 26/12/2026.
+- [ ] **[agent2]** **More residents need more streets.** `data/home/streets.ron`, `tools/find_city_ways.py`. M. 121 people walk in six areas: the square 60, the north-west field 30, the west field 15, the north-east terrace 6, the court before the Cradle 3, the south-west water side 7. The last three have 4, 3 and 5 places for groups, so more people there stand for minutes or find no place: the lead wanted 12 on the north-east terrace, which leaves it empty. The north-west field has room for 16 more (a replay: 57 s the longest stay), but another number there gives the four areas after it other people: count the stays of all again. More in the small areas, the gardens and the gazebos needs ways narrower than 10 city units (step 2 of `WHOLE-CITY-PEOPLE.md`). When r15 is installed: run the tool again with its heights, gardens and furniture (a test says so until then), then all `home::` tests. At most 80 people and dogs are detailed; the test in `walkers/actors.rs` prints who is not. Not proven yet: people stepping aside for the player in the new areas, and the cost of 121 people in one picture. The lead's order of 26/12/2026 still stands: then measure 0, 280 and 560 more, with the people's shadow in, and show the owner two short films to choose from.
 - [ ] **[agent4]** **R065 Expose visor lights and avatar text via B.** `readout.rs`, `data/text.ron`. `pwq verify` → visor. M12 T14 · 3 Tender. M. Coordinate Home call sites with [agent2].
 
 **M12 deferred battle scope.** Retain R053's `af_home/report.rs` work (`AnchorTally` and `report_from_match` on a real finished `Sim`), R058's `home-run --bots SEED` with a real bot Weighing, R059's standard East start and menu-start hash comparison, R065's visor work, and R066's full live `home-call` walk through surrender and return. Keep the real end-to-end proofs open, including the two result lines, exactly-once recording at day 16, live app log versus headless replay hashes, and the bot proof through tick 3,840. Test and staged Home reports are explicit fixtures. Never substitute fixture outcomes for a real battle or a live report, including on ordinary startup, at the Call or when continuing a real save.
@@ -436,6 +472,26 @@ Use deterministic Home reports from R053–R058 for the Say matrix, staged saves
 
 ## Low priority
 
+### Garden beds planted in portions, what stays open (agent4, 28/12/2026)
+
+Found by the two reviews of `task/bed-in-portions`; not seen in the game.
+
+- [ ] **[agent4]** **The whole new garden is shown in one picture.** `home/art/gardens/swap.rs:1079`, `:1192`. M. The player may
+  see one short stop when it appears after a change of the Gardens row or when the fine plants arrive. Wanted, only if so:
+  hand over cell by cell, which gives up "the whole garden at once" and so needs the owner's word. Waits for: the owner's
+  playtest of the steps for garden beds in portions.
+- [ ] **[agent4]** **The camera's height map walks every garden plant up to three times per change of a bed.**
+  `home/cover_map.rs:911`. S. The player may notice longer pictures at that moment. Wanted: one walk, over the shown bed only.
+  Waits for: a free `cover_map.rs` (rust-perf-audit).
+- [ ] **[agent4]** **A changed camera look, for example antialiasing, hides the old garden until the new one is planted.**
+  `home/art/gardens/warming.rs:419`. S. In the seconds of a takeover the player sees the city without gardens. Wanted: the
+  outgoing bed shows again once the pipelines are warm. Waits for: the owner's playtest of the same steps.
+- [ ] **[agent4]** **Birds on garden plants fall silent while a new bed is planted.** `home/nature/mod.rs:190`. S. Wanted: keep
+  the old perches until the new bed shows. Waits for: the second item, which needs the same signal.
+- [ ] **[agent4]** **The recorded sun counts the plants of a bed that is being removed.** `home/art/sun_record.rs:287`. S. After
+  a refusal of the gardens the recorded shadows may start to load and be dropped again; the player sees nothing. Wanted:
+  count only the plants of a standing bed. Waits for: the next change in that file.
+
 ### Plain green ground in gardens and lawns, close up (agent2, 23/12/2026)
 
 - [ ] **[agent2]** **The ground under the garden plants is one plain green with a hard edge, no blade and no soil; close up it looks drawn.** Seen in the flower bed beside the Weigh House at 20 m and in the two beds beside the great stairs at 40 m. Give it real turf and soil (from the Roadside set, in the city archive, no LFS), after the speed work.
@@ -447,7 +503,6 @@ Use deterministic Home reports from R053–R058 for the Say matrix, staged saves
 - [ ] **The first-card walk does not check the card that waits for dawn.** `tools/walk_home_news.sh`. S. `check_tree_wall_shots` could prove half of it.
 - [ ] **See whether banners and pond should share one small helper for their moving clock.** `home/art/banners.rs`, `home/art/pond_water.rs`. S. For their moving cloth and water clock; look whether it is worth it.
 - [ ] **[agent3]** **R-LOOK-18 Unfanned Table labels sit under HUD rows.** `widgets.rs` `place_plain_labels`. The shelf, hall-job, Vault card and prop labels keep the old rule: they avoid only `WorldAnchorExclusion`, not `KeepLabelsOff`, so in live Home the "Garden shelf" chip stands about 12 px under the "Science news from the web: On" row (`NewsSlot`). Expected: they keep off the HUD like the fanned city names, or join the fan. Seen in walk 58 `labels-opening`, verify 473c0eeb, `integration-label-fan` 75f30c9; the same at base 4410246, where the row had no exclusion at all. Found in the city-label-fan playtest, 2026-12-21.
-- [ ] **[agent2]** **R-LOOK-17 Gap: Main menu after the summary draws nothing (needs B108).** `home/cards.rs`. “Main menu” lands on `AppState::Menu`, which has no rows yet, and Escape and F9 are inert, so closing the window is the only way out. Needs B108's menu with “The Table”. R090 review, 3a17822, 2026-12-15. needs: B108.
 - [ ] **[agent2]** **The film camera says when the screen shows nothing.** `capture.rs`. S. With the screen asleep and vsync on, frames come at about one a second and `--capture` waits for minutes. Wanted: it says “the screen shows nothing” and ends. Proven 22/12/2026: `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/clouds-before-after/covered-133957/result.txt`. See also “The film camera's warm-up has no time limit and logs nothing” in `todo-issues.md`. `pwq test` → frames a second apart end the film with that message.
 
 - [ ] **[agent2]** **Film a hanging ivy in the wind on the sheltered east rim.** Once new ivy hangs there: the wind that blows into the rock is proven by tests only. Script `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/ultra-stills/wind.sh`.

@@ -23,8 +23,9 @@ SHADOWS_RUN = "shadows-off"
 SHADOW_SHOTS = ("settings-row", "opening-off", "opening-on", "close-on", "close-off", "close-on-night",
                 "close-off-night", "close-off-again-night", "opening-off-night",
                 "opening-on-night", "opening-off-again-night")
-# Where the walk clicks: Pause's Settings row and the Game tab. The keys do the rest.
-PAUSE_SETTINGS, GAME_TAB = "1280:827", "1430:114"
+# The live menu opens on Display. The height of the tab strip depends on the panel.
+PAUSE_SETTINGS = "1280:827"
+SETTINGS_TABS = ("Display", "Audio", "Graphics", "Controls", "Game")
 # The Sun shadows row's choices as the game logs them, in the row's order, and how far each key
 # steps along it. The row wraps.
 SUN_SHADOWS_ROW = ("Recorded", "On", "Off")
@@ -232,8 +233,10 @@ class FakeShadowsGame(FakeGame):
 
     def step_the_sun_shadows_row(self):
         self.inputs("key:Escape:0.1 sleep:0.5")
-        for place in (PAUSE_SETTINGS, GAME_TAB):
-            self.click(place)
+        self.click(PAUSE_SETTINGS)
+        self.inputs("at:0:0 sleep:0.2")
+        for _ in range(SETTINGS_TABS.index("Game")):
+            self.inputs("key:Tab:0.1 sleep:0.2")
         # Down from the tab's first row to Sun shadows, then one step of its choice.
         self.inputs("key:Down:0.1 sleep:0.2")
         step = ROW_STEPS[next(self.steps)]

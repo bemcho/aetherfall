@@ -1,18 +1,22 @@
 //! Detailed residents live below the same roots as the distant, instanced figures. Each is the
 //! model of its own figure, at its own size and in its own clothes. Only the walk clock drives the
 //! poses. Switching detail never resets a stride.
+//!
+//! A person's skin wears their figure's cloth material and their outfit as its `MeshTag` before it
+//! shows; a dog keeps the surface of its model.
 
-use std::f32::consts::PI;
+use std::{f32::consts::PI, fmt};
 
 use bevy::{
     animation::graph::AnimationNodeIndex,
+    asset::LoadState,
     camera::{
         primitives::{Frustum, Sphere},
         visibility::VisibilityClass,
     },
     ecs::{query::QueryData, system::SystemParam},
     gltf::Gltf,
-    mesh::skinning::SkinnedMesh,
+    mesh::{MeshTag, skinning::SkinnedMesh},
     pbr::SpecializedMaterialPipelineCache,
     prelude::*,
     render::{
@@ -25,22 +29,28 @@ use bevy::{
 use gt_settings::ReduceMotion;
 
 use super::{
-    AppState, HomeGame, HomeScene, HomeSystems, WalkClock, WalkerAssets, figure_scale,
-    figures::{Figure, Kind, ResidentRules},
+    AppState, HomeGame, HomeScene, HomeSystems, WalkClock, WalkerAssets,
+    clothes::{ClothesRules, FigureClothes, Outfit},
+    figure_scale,
+    figures::{Figure, FigureRange, Kind, ResidentRules},
     life::{
-        Activity, Foot, Gait, HALT_LASTS, LifeState, Role, SET_OFF_LASTS, Side, Talk, TurnClip,
-        Walker,
+        Activity, Foot, GET_UP_S, Gait, HALT_LASTS, LifeState, PIECE_S, Role, SET_OFF_LASTS,
+        SIT_DOWN_S, Side, TURN_ROUND_S, Talk, TurnClip, Walker,
     },
 };
-use crate::home::people_shadow::ThrowsPeopleShadow;
+use crate::home::{
+    art::resident_cloth::{self, ClothMaterial, ClothUnavailable},
+    people_shadow::ThrowsPeopleShadow,
+};
 
-/// Room for all the city's residents and their dogs, so that nobody close by stays a simple figure.
+/// The most people and dogs drawn as detailed residents, the nearest ones first. The city has more:
+/// from far enough away the farthest stay simple figures. A test holds them to 40 real metres in
+/// nine views: the opening one, four over the square and four on it.
 const MAX_RIGS: usize = 80;
 /// How far round the middle of somebody the picture is asked for them, in their own heights: far
 /// enough for their shadow, so that it does not go while its thrower is just outside.
 const LOOKED_ROUND_HEIGHTS: f32 = 2.0;
-// The dog only has the first three clips. A talk clip's direction is the companion's side; a step's
-// or a turn's is the walker's own.
+// A talk clip's direction is the companion's side; a step's or a turn's is the walker's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Clip {
     Idle,
@@ -58,36 +68,135 @@ pub(super) enum Clip {
     QuarterRight,
     HalfLeft,
     HalfRight,
+    /// Half round to the left while stepping back to the seat of a bench.
+    TurnRound,
+    OnBench(BenchClip, Fit),
     /// `Idle` held at its start, under whatever is mixed in: it breaks no seam.
     Rest,
 }
 
-/// The names of the clips in the model files, in the order of `Clip`.
-const CLIPS: [&str; 15] = [
-    "Idle",
-    "Walk",
-    "Play",
-    "WalkTalkL",
-    "WalkListenL",
-    "WalkTalkR",
-    "WalkListenR",
-    "GoL",
-    "GoR",
-    "StopL",
-    "StopR",
-    "TurnL90",
-    "TurnR90",
-    "TurnL180",
-    "TurnR180",
+/// From standing before a seat to standing there again. The feet stay where they are, and all that
+/// is played on the seat begins and ends in one pose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BenchClip {
+    SitDown,
+    Sit,
+    ListenLeft,
+    ListenRight,
+    TalkLeft,
+    TalkRight,
+    StandUp,
+}
+
+/// Whom a clip on a bench is made for. A seat is as high for everybody, so the tall bend their knees
+/// more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Fit {
+    Short,
+    Middle,
+    Tall,
+}
+
+/// What dogs play too.
+const LOOPS: [Clip; 4] = [Clip::Rest, Clip::Idle, Clip::Walk, Clip::Play];
+/// What people play on their feet besides.
+const PEOPLES_CLIPS: [Clip; 12] = [
+    Clip::TalkLeft,
+    Clip::ListenLeft,
+    Clip::TalkRight,
+    Clip::ListenRight,
+    Clip::SetOffLeft,
+    Clip::SetOffRight,
+    Clip::HaltLeft,
+    Clip::HaltRight,
+    Clip::QuarterLeft,
+    Clip::QuarterRight,
+    Clip::HalfLeft,
+    Clip::HalfRight,
 ];
 
-#[cfg(test)]
 impl Clip {
     /// Its name in the model files.
-    pub fn name(self) -> &'static str {
+    pub fn name(self) -> String {
+        let name = match self {
+            Self::Idle | Self::Rest => "Idle",
+            Self::Walk => "Walk",
+            Self::Play => "Play",
+            Self::TalkLeft => "WalkTalkL",
+            Self::ListenLeft => "WalkListenL",
+            Self::TalkRight => "WalkTalkR",
+            Self::ListenRight => "WalkListenR",
+            Self::SetOffLeft => "GoL",
+            Self::SetOffRight => "GoR",
+            Self::HaltLeft => "StopL",
+            Self::HaltRight => "StopR",
+            Self::QuarterLeft => "TurnL90",
+            Self::QuarterRight => "TurnR90",
+            Self::HalfLeft => "TurnL180",
+            Self::HalfRight => "TurnR180",
+            Self::TurnRound => "TurnRound",
+            Self::OnBench(clip, fit) => return format!("{}.{}", clip.name(), fit.name()),
+        };
+        name.to_owned()
+    }
+
+    /// Those that `figure` plays.
+    fn all_of(figure: &Figure) -> Vec<Self> {
+        let mut clips = LOOPS.to_vec();
+        if figure.kind != Kind::Dog {
+            clips.extend(PEOPLES_CLIPS);
+        }
+        if figure.sits_on_benches() {
+            clips.push(Self::TurnRound);
+            for fit in Fit::ALL {
+                clips.extend(BenchClip::ALL.map(|clip| Self::OnBench(clip, fit)));
+            }
+        }
+        clips
+    }
+}
+
+impl BenchClip {
+    const ALL: [Self; 7] = [
+        Self::SitDown,
+        Self::Sit,
+        Self::ListenLeft,
+        Self::ListenRight,
+        Self::TalkLeft,
+        Self::TalkRight,
+        Self::StandUp,
+    ];
+
+    fn name(self) -> &'static str {
         match self {
-            Self::Rest => CLIPS[Self::Idle as usize],
-            clip => CLIPS[clip as usize],
+            Self::SitDown => "SitDown",
+            Self::Sit => "Sit",
+            Self::ListenLeft => "SitListenL",
+            Self::ListenRight => "SitListenR",
+            Self::TalkLeft => "SitTalkL",
+            Self::TalkRight => "SitTalkR",
+            Self::StandUp => "StandUp",
+        }
+    }
+}
+
+impl Fit {
+    const ALL: [Self; 3] = [Self::Short, Self::Middle, Self::Tall];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Short => "160",
+            Self::Middle => "189",
+            Self::Tall => "230",
+        }
+    }
+
+    /// How tall the person is whom its clips fit, in real metres.
+    fn height_m(self) -> f32 {
+        match self {
+            Self::Short => 1.60,
+            Self::Middle => 1.887,
+            Self::Tall => 2.30,
         }
     }
 }
@@ -142,9 +251,20 @@ struct Models {
 }
 
 enum File {
-    Loading(Handle<Gltf>),
+    Loading {
+        gltf: Handle<Gltf>,
+        wardrobe: Option<Wardrobe>,
+    },
     Ready(Model),
     Failed,
+}
+
+/// What dresses a person's figure close by. A dog has none.
+struct Wardrobe {
+    clothes: FigureClothes,
+    mask: Handle<Image>,
+    /// The figure's one cloth, made from its model's surface when its first skin is bound.
+    cloth: Option<Handle<ClothMaterial>>,
 }
 
 struct Model {
@@ -152,9 +272,9 @@ struct Model {
     file: String,
     scene: Handle<WorldAsset>,
     graph: Handle<AnimationGraph>,
-    clips: Vec<AnimationNodeIndex>,
-    /// A second node of the `Idle` loop, for `Clip::Rest`.
-    rest: AnimationNodeIndex,
+    /// Its clips with their places in `graph`. `Clip::Rest` has one of its own beside that of `Idle`.
+    clips: Vec<(Clip, AnimationNodeIndex)>,
+    wardrobe: Option<Wardrobe>,
 }
 
 pub(in crate::home) fn pending(world: &World) -> bool {
@@ -163,15 +283,28 @@ pub(in crate::home) fn pending(world: &World) -> bool {
             || models
                 .files
                 .iter()
-                .any(|file| matches!(file, File::Loading(_)))
+                .any(|file| matches!(file, File::Loading { .. }))
     })
 }
 
-fn request(mut commands: Commands, server: Res<AssetServer>, residents: Res<ResidentRules>) {
+fn request(
+    mut commands: Commands,
+    server: Res<AssetServer>,
+    residents: Res<ResidentRules>,
+    clothes: Res<ClothesRules>,
+) {
     let files = residents
         .figures
         .iter()
-        .map(|figure| File::Loading(server.load(format!("models/residents/{}.glb", figure.file))));
+        .enumerate()
+        .map(|(index, figure)| File::Loading {
+            gltf: server.load(format!("models/residents/{}.glb", figure.file)),
+            wardrobe: clothes.of(index).map(|clothes| Wardrobe {
+                clothes: clothes.clone(),
+                mask: resident_cloth::load_mask(&server, &figure.file),
+                cloth: None,
+            }),
+        });
     commands.insert_resource(Models {
         files: files.collect(),
         spawning: false,
@@ -187,9 +320,25 @@ fn resolve(
 ) {
     for (slot, figure) in models.files.iter_mut().zip(&residents.figures) {
         let name = &figure.file;
-        let File::Loading(handle) = slot else {
+        let File::Loading {
+            gltf: handle,
+            wardrobe,
+        } = slot
+        else {
             continue;
         };
+        let mask = wardrobe
+            .as_ref()
+            .map(|wardrobe| server.load_state(wardrobe.mask.id()));
+        match mask {
+            Some(LoadState::Failed(_)) => {
+                error!("Home resident {name} has no clothing mask, keeping the simple figure");
+                *slot = File::Failed;
+                continue;
+            }
+            Some(LoadState::Loaded) | None => {}
+            Some(_) => continue,
+        }
         let Some((load, _, dependencies)) = server.get_load_states(handle.id()) else {
             continue;
         };
@@ -218,7 +367,10 @@ fn resolve(
                 continue;
             }
             *slot = match Model::from_file(file, scene.clone(), figure, &mut graphs) {
-                Some(model) => File::Ready(model),
+                Some(model) => File::Ready(Model {
+                    wardrobe: wardrobe.take(),
+                    ..model
+                }),
                 None => {
                     error!("Home resident {name} lacks a skin or clips, keeping the simple figure");
                     File::Failed
@@ -236,32 +388,25 @@ impl Model {
         graphs: &mut Assets<AnimationGraph>,
     ) -> Option<Self> {
         file.skins.first()?;
-        let count = if figure.kind == Kind::Dog {
-            3
-        } else {
-            CLIPS.len()
-        };
-        let mut animations = CLIPS[..count]
+        let clips = Clip::all_of(figure);
+        let animations = clips
             .iter()
-            .map(|&name| file.named_animations.get(name).cloned())
+            .map(|clip| file.named_animations.get(clip.name().as_str()).cloned())
             .collect::<Option<Vec<_>>>()?;
-        animations.push(animations[Clip::Idle as usize].clone());
-        let (graph, mut clips) = AnimationGraph::from_clips(animations);
-        let rest = clips.pop()?;
+        let (graph, nodes) = AnimationGraph::from_clips(animations);
         Some(Self {
             file: figure.file.clone(),
             scene,
             graph: graphs.add(graph),
-            clips,
-            rest,
+            clips: clips.into_iter().zip(nodes).collect(),
+            wardrobe: None,
         })
     }
 
     fn node(&self, clip: Clip) -> AnimationNodeIndex {
-        match clip {
-            Clip::Rest => self.rest,
-            clip => self.clips[clip as usize],
-        }
+        let found = self.clips.iter().find(|(listed, _)| *listed == clip);
+        let (_, node) = found.expect("a figure plays only the clips it was loaded with");
+        *node
     }
 }
 
@@ -322,10 +467,12 @@ pub(super) struct Played {
     pub share: f32,
 }
 
-/// The two clips a figure shows, with shares that make one. `cycles` is the stride of a walker whose
-/// figure follows its way, and `seconds` the time in its loop of standing.
+/// The two clips a figure shows, with shares that make one. `height_m` is how tall it is drawn, in
+/// real metres, `cycles` the stride of a walker whose figure follows its way, and `seconds` the time
+/// in its loop of standing.
 pub(super) fn pose(
     role: Role,
+    height_m: f32,
     state: &LifeState,
     cycles: f32,
     seconds: f32,
@@ -337,6 +484,17 @@ pub(super) fn pose(
             over_rest(clip, at_s, eased(for_s, left_s))
         }
         Gait::Turns { angle, done } => turning(angle, done),
+        Gait::TurnsToSit { angle, done } if angle > 0.0 => {
+            over_rest(Clip::TurnRound, done * TURN_ROUND_S, (angle / PI).min(1.0))
+        }
+        Gait::TurnsToSit { angle, done } => turning(angle, done),
+        Gait::SitsDown { .. } | Gait::Sits { .. } if reduced => {
+            on_the_bench(BenchClip::Sit, 0.0, height_m)
+        }
+        Gait::GetsUp { .. } if reduced => alone(Clip::Rest, 0.0),
+        Gait::SitsDown { done } => on_the_bench(BenchClip::SitDown, done * SIT_DOWN_S, height_m),
+        Gait::Sits { done } => on_the_bench(seated_clip(state), done * PIECE_S, height_m),
+        Gait::GetsUp { done } => on_the_bench(BenchClip::StandUp, done * GET_UP_S, height_m),
         Gait::SetsOff { first, done } => {
             let clip = match first {
                 Foot::Left => Clip::SetOffLeft,
@@ -400,6 +558,35 @@ fn turning(angle: f32, done: f32) -> [Played; 2] {
     };
     let share = (angle.abs() / turn.angle()).min(1.0);
     over_rest(clip, done * turn.lasts_s(), share)
+}
+
+/// What somebody does for a piece of their visit to a bench. Talking turns them to their companion.
+fn seated_clip(state: &LifeState) -> BenchClip {
+    match (state.talk, state.side) {
+        (Talk::Speaker, Side::Left) => BenchClip::TalkRight,
+        (Talk::Speaker, _) => BenchClip::TalkLeft,
+        (Talk::Listener, Side::Left) => BenchClip::ListenRight,
+        (Talk::Listener, _) => BenchClip::ListenLeft,
+        (Talk::Silent, _) => BenchClip::Sit,
+    }
+}
+
+/// `clip` for somebody `height_m` tall in real metres: the two fits next to them, mixed evenly in
+/// 1 / height, as the clips are made for.
+fn on_the_bench(clip: BenchClip, seconds: f32, height_m: f32) -> [Played; 2] {
+    let fits = if height_m < Fit::Middle.height_m() {
+        [Fit::Short, Fit::Middle]
+    } else {
+        [Fit::Middle, Fit::Tall]
+    };
+    let [shorter, taller] = fits.map(|fit| fit.height_m().recip());
+    let share = ((shorter - height_m.recip()) / (shorter - taller)).clamp(0.0, 1.0);
+    let [one, other] = fits.map(|fit| Clip::OnBench(clip, fit));
+    [(one, 1.0 - share), (other, share)].map(|(clip, share)| Played {
+        clip,
+        seconds,
+        share,
+    })
 }
 
 /// The walk, with `talk` mixed over it by its share.
@@ -523,6 +710,24 @@ fn confirm_draw(world: &mut World, ready: impl Fn(Entity) -> bool) {
     }
 }
 
+/// Why an instance cannot be drawn.
+#[derive(Debug)]
+enum Unbindable {
+    NoPlayerOrSkin,
+    NoSurface,
+    SeveralSurfaces,
+}
+
+impl fmt::Display for Unbindable {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::NoPlayerOrSkin => "has no player or skin",
+            Self::NoSurface => "has no surface to make its cloth of",
+            Self::SeveralSurfaces => "has skins of different surfaces, which one cloth cannot wear",
+        })
+    }
+}
+
 #[derive(QueryData)]
 #[query_data(mutable)]
 struct Resident {
@@ -532,6 +737,7 @@ struct Resident {
     transform: &'static Transform,
     visibility: &'static Visibility,
     cloak: &'static MeshMaterial3d<StandardMaterial>,
+    outfit: &'static Outfit,
     actor: &'static mut Actor,
 }
 
@@ -540,14 +746,22 @@ struct Instances<'w, 's> {
     fallback: Res<'w, WalkerAssets>,
     roots: Query<'w, 's, &'static WorldInstance>,
     spawner: Res<'w, WorldInstanceSpawner>,
-    skins: Query<'w, 's, (), With<SkinnedMesh>>,
+    skins: Query<'w, 's, Option<&'static MeshMaterial3d<StandardMaterial>>, With<SkinnedMesh>>,
     waiting: Query<'w, 's, &'static AwaitDraw>,
     players: Query<'w, 's, &'static mut AnimationPlayer>,
+    surfaces: Res<'w, Assets<StandardMaterial>>,
+    cloths: ResMut<'w, Assets<ClothMaterial>>,
 }
 
 impl Instances<'_, '_> {
     /// Wait for this particular instance, keeping the distant mesh until its skin can draw.
-    fn bind(&self, commands: &mut Commands, rig: &mut Rig, model: &Model) -> Result<(), ()> {
+    fn bind(
+        &mut self,
+        commands: &mut Commands,
+        rig: &mut Rig,
+        model: &mut Model,
+        outfit: Outfit,
+    ) -> Result<(), Unbindable> {
         let Ok(instance) = self.roots.get(rig.root) else {
             return Ok(());
         };
@@ -570,13 +784,72 @@ impl Instances<'_, '_> {
             }
         }
         if skinned.is_empty() || rig.player.is_none() {
-            return Err(());
+            return Err(Unbindable::NoPlayerOrSkin);
+        }
+        if let Some(wardrobe) = &mut model.wardrobe {
+            self.dress(commands, &skinned, wardrobe, outfit)?;
         }
         commands
             .entity(rig.root)
             .insert((Visibility::Inherited, AwaitDraw(skinned)));
         Ok(())
     }
+
+    /// Puts the figure's cloth on `skins` in place of the model's surface, worn as `outfit`.
+    fn dress(
+        &mut self,
+        commands: &mut Commands,
+        skins: &[Entity],
+        wardrobe: &mut Wardrobe,
+        outfit: Outfit,
+    ) -> Result<(), Unbindable> {
+        let cloth = match &wardrobe.cloth {
+            Some(cloth) => cloth.clone(),
+            None => {
+                let cloth = self.cloth_of(skins, wardrobe)?;
+                wardrobe.cloth.insert(cloth).clone()
+            }
+        };
+        for &skin in skins {
+            commands
+                .entity(skin)
+                .remove::<MeshMaterial3d<StandardMaterial>>()
+                .insert((MeshMaterial3d(cloth.clone()), MeshTag::new(outfit.tag())));
+        }
+        Ok(())
+    }
+
+    /// A new cloth of the one surface that `skins` came with.
+    fn cloth_of(
+        &mut self,
+        skins: &[Entity],
+        wardrobe: &Wardrobe,
+    ) -> Result<Handle<ClothMaterial>, Unbindable> {
+        let came_with = skins.iter().map(|&skin| {
+            let surface = self.skins.get(skin).ok().flatten();
+            surface.map(|surface| surface.0.id())
+        });
+        let surface = self
+            .surfaces
+            .get(the_one_surface(came_with)?)
+            .ok_or(Unbindable::NoSurface)?;
+        let cloth =
+            resident_cloth::cloth_material(surface, &wardrobe.clothes, wardrobe.mask.clone());
+        Ok(self.cloths.add(cloth))
+    }
+}
+
+/// The surface that every skin of a figure came with, as its cloth is made of one.
+fn the_one_surface<S: PartialEq>(
+    mut came_with: impl Iterator<Item = Option<S>>,
+) -> Result<S, Unbindable> {
+    let first = came_with.next().flatten().ok_or(Unbindable::NoSurface)?;
+    for other in came_with {
+        if other.ok_or(Unbindable::NoSurface)? != first {
+            return Err(Unbindable::SeveralSurfaces);
+        }
+    }
+    Ok(first)
 }
 
 pub(super) type HomeCamera<'w, 's> =
@@ -587,6 +860,7 @@ pub(super) type HomeCamera<'w, 's> =
 struct Sight<'w, 's> {
     cameras: HomeCamera<'w, 's>,
     rules: Res<'w, ResidentRules>,
+    cloth_lost: Option<Res<'w, ClothUnavailable>>,
     near: Local<'s, RigSelection>,
 }
 
@@ -606,12 +880,24 @@ pub(super) fn holds_some_of(picture: &Frustum, feet: Vec3, height_m: f32) -> boo
     picture.intersects_sphere(&around, false)
 }
 
-/// Walker ids are assigned consecutively for each visit. Reuse the two buffers
+/// Walker ids are small, with a gap for each area that stays empty. Reuse the two buffers
 /// and partition by distance only when there are more candidates than rigs.
 #[derive(Default)]
 struct RigSelection {
     candidates: Vec<(f32, u16)>,
     chosen: Vec<bool>,
+}
+
+/// The order in which residents become detailed, the lowest first, for somebody at this squared
+/// distance from the eye. None beyond the range of the figures.
+fn rank_for_a_rig(distance_squared: f32, has_a_rig: bool, range: &FigureRange) -> Option<f32> {
+    // A small preference for existing rigs avoids churn at the budget boundary.
+    let (range_m, preference) = if has_a_rig {
+        (range.kept_m, 0.85)
+    } else {
+        (range.new_m, 1.0)
+    };
+    (distance_squared < range_m * range_m).then_some(distance_squared * preference)
 }
 
 impl RigSelection {
@@ -645,31 +931,29 @@ fn show(
     mut residents: Query<Resident>,
     mut instances: Instances,
 ) {
+    let models = &mut *models;
     models.spawning = false;
     let Ok((camera, eye)) = sight.cameras.single() else {
         return;
     };
     let picture = picture_of(camera, eye);
+    let metre = sight.rules.metres(1.0);
     let near = &mut *sight.near;
     for person in &residents {
         let point = person.transform.translation;
-        let active = person.actor.rig.is_some();
-        let distance = eye.translation().distance_squared(point);
-        let range_m = if active {
-            sight.rules.figure_range.kept_m
-        } else {
-            sight.rules.figure_range.new_m
-        };
-        if *person.visibility != Visibility::Hidden
+        let rank = rank_for_a_rig(
+            eye.translation().distance_squared(point),
+            person.actor.rig.is_some(),
+            &sight.rules.figure_range,
+        );
+        let surface_can_be_drawn = person.walker.role == Role::Dog || sight.cloth_lost.is_none();
+        if let Some(rank) = rank
+            && *person.visibility != Visibility::Hidden
+            && surface_can_be_drawn
             && !person.actor.failed
-            && distance < range_m * range_m
             && holds_some_of(&picture, point, person.walker.height_m)
         {
-            // A small preference for existing rigs avoids churn at the budget boundary.
-            near.candidates.push((
-                distance * if active { 0.85 } else { 1.0 },
-                person.walker.id.0,
-            ));
+            near.candidates.push((rank, person.walker.id.0));
         }
     }
     near.choose();
@@ -693,7 +977,7 @@ fn show(
             }
             continue;
         }
-        let File::Ready(model) = &models.files[walker.figure] else {
+        let File::Ready(model) = &mut models.files[walker.figure] else {
             continue;
         };
         let turn = if walker.household.is_none() {
@@ -718,9 +1002,9 @@ fn show(
             commands.entity(rig.root).insert(local());
         }
         if rig.player.is_none() {
-            if instances.bind(&mut commands, rig, model).is_err() {
+            if let Err(fault) = instances.bind(&mut commands, rig, model, *person.outfit) {
                 error!(
-                    "Home resident {} has no player or skin, keeping the simple figure",
+                    "Home resident {} {fault}, keeping the simple figure",
                     model.file
                 );
                 actor.failed = true;
@@ -748,6 +1032,7 @@ fn show(
         {
             let played = pose(
                 walker.role,
+                walker.height_m / metre,
                 person.state,
                 actor.cycles,
                 clock.0 - person.state.started_s + walker.gait_offset,
@@ -760,24 +1045,40 @@ fn show(
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::{
+        collections::BTreeSet,
+        io::Write,
+        time::{Duration, Instant},
+    };
 
     use bevy::{
         asset::AssetPlugin,
         camera::CameraProjection,
         gltf::GltfPlugin,
-        image::{CompressedImageFormatSupport, CompressedImageFormats},
+        image::{CompressedImageFormatSupport, CompressedImageFormats, ImageLoader},
         mesh::MeshPlugin,
         world_serialization::WorldSerializationPlugin,
     };
 
-    use super::super::life::{StreetLife, WalkerId, crew_state, planner_residents};
-    use super::*;
+    use super::super::life::{StreetLife, WalkerId, city_table, crew_state, planner_residents};
+    use super::{pose as pose_at_height, *};
     use crate::home::{
-        crowd::Route,
-        layout::{TableLayout, builtin_table},
+        city_scale::CityScale,
+        crowd::{Route, walker_altitude_m, walking_ways},
+        layout::{TableLayout, builtin_table, table_orbit},
         people_shadow::assert_throws_a_peoples_shadow,
     };
+
+    /// The pose of somebody on their feet, where their height does not count.
+    fn pose(
+        role: Role,
+        state: &LifeState,
+        cycles: f32,
+        seconds: f32,
+        reduced: bool,
+    ) -> [Played; 2] {
+        pose_at_height(role, 1.75, state, cycles, seconds, reduced)
+    }
 
     /// Someone in the figure numbered `figure`.
     fn wearing(figure: usize, role: Role, id: u16) -> Walker {
@@ -1011,18 +1312,26 @@ mod tests {
 
     #[test]
     fn a_figure_is_held_on_both_clips_by_their_shares_and_on_no_other() {
-        let node = AnimationNodeIndex::new;
+        let residents = ResidentRules::as_written();
+        let mut figures = residents.figures.iter();
+        let sitter = figures.find(|figure| figure.sits_on_benches()).unwrap();
+        let clips = Clip::all_of(sitter).into_iter().enumerate();
         let model = Model {
             file: String::new(),
             scene: Handle::default(),
             graph: Handle::default(),
-            clips: (0..CLIPS.len()).map(node).collect(),
-            rest: node(CLIPS.len()),
+            clips: clips
+                .map(|(index, clip)| (clip, AnimationNodeIndex::new(index)))
+                .collect(),
+            wardrobe: None,
         };
         let mut player = AnimationPlayer::default();
         for played in [
             over_rest(Clip::Idle, 1.0, 0.25),
             over_rest(Clip::HalfLeft, 0.5, 0.75),
+            on_the_bench(BenchClip::SitDown, 0.5, 1.75),
+            on_the_bench(BenchClip::Sit, 1.5, 1.60),
+            alone(Clip::Rest, 0.0),
             alone(Clip::Walk, 0.125),
         ] {
             hold(&mut player, &model, played);
@@ -1052,6 +1361,118 @@ mod tests {
             assert!((turn.seconds - seconds).abs() < 1e-5, "{turn:?}");
             assert_eq!(rest.clip, Clip::Rest);
         }
+    }
+
+    #[test]
+    fn a_dog_needs_its_loops_a_person_the_steps_and_only_who_sits_the_clips_for_a_bench() {
+        for figure in &ResidentRules::as_written().figures {
+            let clips = Clip::all_of(figure);
+            let names: BTreeSet<String> = clips.iter().map(|clip| clip.name()).collect();
+            // `Rest` is `Idle` once more.
+            assert_eq!(names.len(), clips.len() - 1, "{}", figure.file);
+            let wanted = match figure.kind {
+                Kind::Dog => 3,
+                Kind::Woman | Kind::Man if !figure.never_sits => 15 + 1 + 3 * 7,
+                Kind::Woman | Kind::Man | Kind::Child => 15,
+            };
+            assert_eq!(names.len(), wanted, "{}", figure.file);
+        }
+    }
+
+    #[test]
+    fn whoever_steps_back_to_a_seat_plays_the_clip_made_for_it_and_to_the_right_a_turn() {
+        let mut state = crew_state(false, 0.0, 30.0, 1.4);
+        for (angle, clip, share) in [
+            (PI, Clip::TurnRound, 1.0),
+            (PI * 1.2, Clip::TurnRound, 1.0),
+            (PI * 0.75, Clip::TurnRound, 0.75),
+            (-PI / 2.0, Clip::QuarterRight, 1.0),
+            (-PI * 0.75, Clip::HalfRight, 0.75),
+        ] {
+            state.gait = Gait::TurnsToSit { angle, done: 0.5 };
+            let [turn, rest] = pose(Role::Adult, &state, 0.0, 0.0, false);
+            assert_eq!((turn.clip, rest.clip), (clip, Clip::Rest));
+            assert!((turn.share - share).abs() < 1e-5, "{turn:?}");
+            if clip == Clip::TurnRound {
+                assert!((turn.seconds - 0.75).abs() < 1e-5, "{turn:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_visit_to_a_bench_plays_its_clips_in_step_with_the_timetable() {
+        let mut state = crew_state(false, 0.0, 30.0, 1.4);
+        for (gait, clip, seconds) in [
+            (Gait::SitsDown { done: 0.5 }, BenchClip::SitDown, 1.1),
+            (Gait::Sits { done: 0.25 }, BenchClip::Sit, 1.5),
+            (Gait::GetsUp { done: 0.5 }, BenchClip::StandUp, 0.95),
+        ] {
+            state.gait = gait;
+            for one in pose_at_height(Role::Adult, 1.75, &state, 0.0, 9.0, false) {
+                assert!(matches!(one.clip, Clip::OnBench(shown, _) if shown == clip));
+                assert!((one.seconds - seconds).abs() < 1e-5, "{one:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn two_on_a_bench_turn_to_each_other_as_they_talk() {
+        let mut state = crew_state(false, 0.0, 30.0, 1.4);
+        state.gait = Gait::Sits { done: 0.5 };
+        // They sit beside each other, which keeps the hands of walkers still.
+        state.is_beside = true;
+        for (talk, side, clip) in [
+            (Talk::Speaker, Side::Left, BenchClip::TalkRight),
+            (Talk::Speaker, Side::Right, BenchClip::TalkLeft),
+            (Talk::Listener, Side::Left, BenchClip::ListenRight),
+            (Talk::Listener, Side::Right, BenchClip::ListenLeft),
+            (Talk::Silent, Side::Left, BenchClip::Sit),
+        ] {
+            (state.talk, state.side) = (talk, side);
+            let [one, _] = pose(Role::Adult, &state, 0.0, 0.0, false);
+            assert_eq!(one.clip, Clip::OnBench(clip, Fit::Short));
+        }
+    }
+
+    #[test]
+    fn a_sitter_wears_the_two_fits_next_to_their_height_with_shares_that_make_one() {
+        for (height_m, fits, share) in [
+            (1.55, [Fit::Short, Fit::Middle], 0.0),
+            (1.60, [Fit::Short, Fit::Middle], 0.0),
+            // (1 / 1.6 - 1 / 1.75) / (1 / 1.6 - 1 / 1.887), by hand.
+            (1.75, [Fit::Short, Fit::Middle], 0.5636),
+            (1.887, [Fit::Middle, Fit::Tall], 0.0),
+            // (1 / 1.887 - 1 / 2.1) / (1 / 1.887 - 1 / 2.3), by hand.
+            (2.10, [Fit::Middle, Fit::Tall], 0.5649),
+            (2.30, [Fit::Middle, Fit::Tall], 1.0),
+            (2.40, [Fit::Middle, Fit::Tall], 1.0),
+        ] {
+            let mixed = on_the_bench(BenchClip::Sit, 1.0, height_m);
+            assert_eq!(
+                mixed.map(|one| one.clip),
+                fits.map(|fit| Clip::OnBench(BenchClip::Sit, fit))
+            );
+            assert!((mixed[1].share - share).abs() < 1e-3, "{mixed:?}");
+            assert!((mixed[0].share + mixed[1].share - 1.0).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn with_reduced_motion_who_sits_is_still_and_nobody_is_seen_sitting_down_or_getting_up() {
+        let mut state = crew_state(false, 0.0, 30.0, 1.4);
+        state.talk = Talk::Speaker;
+        for gait in [Gait::SitsDown { done: 0.5 }, Gait::Sits { done: 0.5 }] {
+            state.gait = gait;
+            assert_eq!(
+                pose(Role::Adult, &state, 0.0, 9.0, true),
+                on_the_bench(BenchClip::Sit, 0.0, 1.75)
+            );
+        }
+        state.gait = Gait::GetsUp { done: 0.5 };
+        assert_eq!(
+            pose(Role::Adult, &state, 0.0, 9.0, true),
+            alone(Clip::Rest, 0.0)
+        );
     }
 
     #[test]
@@ -1089,67 +1510,408 @@ mod tests {
         }
     }
 
+    /// One place to look from, with the residents chosen for the last picture there. The rest is
+    /// the worst of all its pictures: who is in them is a detailed resident or a simple figure.
+    struct View {
+        name: String,
+        eye: Vec3,
+        picture: Frustum,
+        near: RigSelection,
+        most_detailed: usize,
+        most_simple: usize,
+        /// Infinite while there is none.
+        nearest_simple_m: f32,
+    }
+
+    impl View {
+        fn new(name: String, eye: Vec3, looks_at: Vec3) -> Self {
+            let lens = PerspectiveProjection {
+                aspect_ratio: 16.0 / 9.0,
+                ..default()
+            };
+            let mut camera = Camera::default();
+            camera.computed.clip_from_view = lens.get_clip_from_view();
+            let stands = Transform::from_translation(eye).looking_at(looks_at, Vec3::Y);
+            Self {
+                name,
+                eye,
+                picture: picture_of(&camera, &stands.into()),
+                near: RigSelection::default(),
+                most_detailed: 0,
+                most_simple: 0,
+                nearest_simple_m: f32::INFINITY,
+            }
+        }
+
+        /// Chooses among `people` with their feet where they are, as `show` does.
+        fn look(&mut self, people: &[(Walker, Vec3)], rules: &ResidentRules) {
+            let in_picture: Vec<(u16, f32)> = people
+                .iter()
+                .filter(|(walker, feet)| holds_some_of(&self.picture, *feet, walker.height_m))
+                .map(|(walker, feet)| (walker.id.0, self.eye.distance(*feet)))
+                .collect();
+            for &(id, away_m) in &in_picture {
+                let has_a_rig = self.near.contains(id);
+                let rank = rank_for_a_rig(away_m * away_m, has_a_rig, &rules.figure_range);
+                self.near.candidates.extend(rank.map(|rank| (rank, id)));
+            }
+            self.near.choose();
+            let simple = in_picture.iter().filter(|(id, _)| !self.near.contains(*id));
+            let simple_m: Vec<f32> = simple.map(|&(_, away_m)| away_m).collect();
+            let detailed = in_picture.len() - simple_m.len();
+            self.most_detailed = self.most_detailed.max(detailed);
+            self.most_simple = self.most_simple.max(simple_m.len());
+            self.nearest_simple_m = simple_m.into_iter().fold(self.nearest_simple_m, f32::min);
+        }
+    }
+
+    /// The opening view, the square from 50 real metres and somebody's eyes on it, the last two in
+    /// the four directions.
+    fn views_of_the_city(table: &TableLayout, scale: CityScale) -> Vec<View> {
+        /// Between the ways of the square, and so among its people.
+        const ON_THE_SQUARE: [f32; 2] = [20.0, 90.0];
+        /// Of the figure on foot, in real metres: `walk_trial.ron`.
+        const EYE_HEIGHT_M: f32 = 1.62;
+        let opening = table_orbit(table);
+        let [east, south] = ON_THE_SQUARE;
+        let ground_m =
+            walker_altitude_m(table, ON_THE_SQUARE, || 0.0).expect("the square's ground");
+        let ground = Vec3::new(east, ground_m, south);
+        let mut views = vec![View::new(
+            "the opening view".to_owned(),
+            opening.eye().into(),
+            opening.focus.into(),
+        )];
+        for (turns, side) in ["north", "west", "south", "east"].into_iter().enumerate() {
+            let turn = turns as f32 * PI / 2.0;
+            let mut over_the_square = opening;
+            over_the_square.focus = ground.into();
+            over_the_square.distance = scale.metres(50.0);
+            over_the_square.yaw += turn;
+            views.push(View::new(
+                format!("the square at 50 m, turned {turns} times"),
+                over_the_square.eye().into(),
+                ground,
+            ));
+            let eyes = ground + Vec3::Y * scale.metres(EYE_HEIGHT_M);
+            let ahead = Quat::from_rotation_y(turn) * Vec3::NEG_Z;
+            views.push(View::new(
+                format!("on foot to the {side}"),
+                eyes,
+                eyes + ahead,
+            ));
+        }
+        views
+    }
+
+    #[test]
+    fn nobody_nearer_than_40_real_metres_stays_a_simple_figure_in_the_installed_city() {
+        let Some(table) = city_table() else {
+            return;
+        };
+        let (rules, scale) = (ResidentRules::shipped(), CityScale::shipped());
+        let ways = walking_ways(&table, &rules.berth).unwrap_or_else(|error| panic!("{error}"));
+        let mut streets =
+            StreetLife::on(&table, ways, &rules).unwrap_or_else(|error| panic!("{error}"));
+        let walkers: Vec<Walker> = streets.walkers().cloned().collect();
+        let mut views = views_of_the_city(&table, scale);
+        // Everybody shows, as at dawn and in the evening.
+        for second in 0..=600_u16 {
+            let clock_s = f32::from(second);
+            streets.advance(clock_s);
+            let people: Vec<(Walker, Vec3)> = walkers
+                .iter()
+                .filter_map(|walker| {
+                    let [east, south] = streets.moment(walker.id, clock_s).at;
+                    let up = walker_altitude_m(&table, [east, south], || 0.0)?;
+                    Some((walker.clone(), Vec3::new(east, up, south)))
+                })
+                .collect();
+            for view in &mut views {
+                view.look(&people, &rules);
+            }
+        }
+        for view in &views {
+            writeln!(
+                std::io::stderr(),
+                "{}: of {} people and dogs at most {} detailed and {} simple, the nearest of \
+                 those {:.0} real metres away",
+                view.name,
+                walkers.len(),
+                view.most_detailed,
+                view.most_simple,
+                scale.real(view.nearest_simple_m),
+            )
+            .expect("the error stream takes a line");
+        }
+        for view in &views {
+            let nearest_m = scale.real(view.nearest_simple_m);
+            assert!(nearest_m >= 40.0, "{}: {nearest_m} m", view.name);
+        }
+    }
+
+    /// The shipped figures in a headless app, with one near grown-up, child and dog.
+    struct Street {
+        app: App,
+        eye: Entity,
+        /// The grown-up, the child and the dog, in that order.
+        residents: [Entity; 3],
+    }
+
+    /// The surface every headless skin starts with: the one Bevy's PBR would give it from its file.
+    #[derive(Resource)]
+    struct FileSurface(Handle<StandardMaterial>);
+
+    fn surface_the_skin(
+        inserted: On<Insert<SkinnedMesh>>,
+        surface: Res<FileSurface>,
+        mut commands: Commands,
+    ) {
+        commands
+            .entity(inserted.entity)
+            .insert(MeshMaterial3d(surface.0.clone()));
+    }
+
+    fn eye_at(x: f32, y: f32, z: f32) -> GlobalTransform {
+        GlobalTransform::from_xyz(x, y, z)
+    }
+
+    impl Street {
+        /// Built and run until every figure's files have come.
+        fn loaded() -> Self {
+            Self::loaded_after(|_, _| {})
+        }
+
+        /// As `loaded`, with `change` made to what was asked for before any of it has come.
+        fn loaded_after(change: fn(&AssetServer, &mut Models)) -> Self {
+            let mut app = App::new();
+            app.add_plugins((
+                MinimalPlugins,
+                AssetPlugin {
+                    file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets").to_owned(),
+                    ..default()
+                },
+                WorldSerializationPlugin,
+                MeshPlugin,
+                GltfPlugin::default(),
+            ))
+            // No card is asked here what it can read; the figures' textures are BC5 and BC7.
+            .insert_resource(CompressedImageFormatSupport(CompressedImageFormats::BC))
+            .init_asset::<Image>()
+            .register_asset_loader(ImageLoader::new(CompressedImageFormats::BC))
+            .init_asset::<AnimationClip>()
+            .init_asset::<AnimationGraph>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<ClothMaterial>()
+            .init_resource::<WalkClock>()
+            .init_resource::<ReduceMotion>()
+            .insert_resource(ResidentRules::as_written())
+            .insert_resource(ClothesRules::as_written())
+            .add_observer(surface_the_skin)
+            .add_systems(
+                Startup,
+                (
+                    request,
+                    move |server: Res<AssetServer>, mut models: ResMut<Models>| {
+                        change(&server, &mut models);
+                    },
+                )
+                    .chain(),
+            )
+            .add_systems(Update, (resolve, show).chain());
+            app.finish();
+            app.cleanup();
+
+            let mut camera = Camera::default();
+            camera.computed.clip_from_view = PerspectiveProjection::default().get_clip_from_view();
+            let world = app.world_mut();
+            let surface = world
+                .resource_mut::<Assets<StandardMaterial>>()
+                .add(StandardMaterial::default());
+            world.insert_resource(FileSurface(surface));
+            let eye = world
+                .spawn((
+                    HomeScene,
+                    Camera3d::default(),
+                    camera,
+                    eye_at(0.0, 0.0, 40.0),
+                ))
+                .id();
+            let assets = WalkerAssets {
+                person: Handle::default(),
+                dog: Handle::default(),
+                cloaks: vec![Handle::default()],
+                coats: default(),
+            };
+            let outfits = [Outfit::ALL[1], Outfit::ALL[2], Outfit::AS_MODELLED];
+            let roles = [Role::Adult, Role::Child, Role::Dog];
+            let residents = std::array::from_fn(|place| {
+                let mut root = world.spawn(assets.figure(
+                    walker(roles[place], place as u16),
+                    Handle::default(),
+                    outfits[place],
+                    crew_state(true, 0.0, 30.0, 1.4),
+                ));
+                root.insert((Visibility::Inherited, VisibilityClass::default()))
+                    .id()
+            });
+            app.insert_resource(assets);
+            let mut street = Self {
+                app,
+                eye,
+                residents,
+            };
+            street.wait_for_the_figures();
+            street
+        }
+
+        /// Runs until no figure is still on its way.
+        fn wait_for_the_figures(&mut self) {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                self.app.update();
+                if !pending(self.app.world()) {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "resident loading cover never lifted"
+                );
+                std::thread::yield_now();
+            }
+        }
+
+        fn look_from(&mut self, eye: GlobalTransform) {
+            self.app.world_mut().entity_mut(self.eye).insert(eye);
+            self.app.update();
+        }
+
+        /// The skin of each resident who is drawn as their figure.
+        fn skins(&mut self) -> [Option<Entity>; 3] {
+            let world = self.app.world_mut();
+            let skins: Vec<Entity> = world
+                .query_filtered::<Entity, With<SkinnedMesh>>()
+                .iter(world)
+                .collect();
+            self.residents.map(|resident| {
+                skins.iter().copied().find(|&skin| {
+                    std::iter::successors(Some(skin), |&entity| {
+                        world.get::<ChildOf>(entity).map(ChildOf::parent)
+                    })
+                    .any(|entity| entity == resident)
+                })
+            })
+        }
+
+        /// The tag and cloth on a person's skin.
+        fn worn(&self, skin: Entity) -> Option<(u32, Handle<ClothMaterial>)> {
+            let world = self.app.world();
+            let tag = world.get::<MeshTag>(skin)?;
+            let cloth = world.get::<MeshMaterial3d<ClothMaterial>>(skin)?;
+            Some((tag.value, cloth.0.clone()))
+        }
+
+        fn keeps_its_surface(&self, skin: Entity) -> bool {
+            let world = self.app.world();
+            world
+                .get::<MeshMaterial3d<StandardMaterial>>(skin)
+                .is_some()
+        }
+    }
+
+    #[test]
+    fn a_person_wears_their_outfit_before_their_figure_shows_and_again_on_a_second_visit() {
+        let mut street = Street::loaded();
+        let [adult, child, dog] = street.skins().map(|skin| skin.expect("a near figure"));
+        // Nobody's figure has been confirmed as drawable yet, so none of them shows alone.
+        let residents = street.residents;
+        let world = street.app.world();
+        for resident in residents {
+            assert!(world.get::<Mesh3d>(resident).is_some());
+        }
+
+        let first = [adult, child].map(|skin| street.worn(skin).expect("tag and cloth"));
+        assert_eq!(first[0].0, Outfit::ALL[1].tag());
+        assert_eq!(first[1].0, Outfit::ALL[2].tag());
+        assert_ne!(first[0].1, first[1].1, "each figure has its own cloth");
+        assert!(!street.keeps_its_surface(adult) && !street.keeps_its_surface(child));
+        assert!(street.keeps_its_surface(dog));
+        assert!(street.worn(dog).is_none());
+
+        confirm_draw(street.app.world_mut(), |_| true);
+        street.app.update();
+        street.look_from(eye_at(0.0, 0.0, 970.0));
+        assert_eq!(street.skins(), [None; 3]);
+        street.look_from(eye_at(0.0, 0.0, 40.0));
+        street.wait_for_the_figures();
+
+        let [adult, child, _] = street.skins().map(|skin| skin.expect("near again"));
+        let again = [adult, child].map(|skin| street.worn(skin).expect("tag and cloth"));
+        assert_eq!(again, first);
+        assert_eq!(
+            street.app.world().resource::<Assets<ClothMaterial>>().len(),
+            2
+        );
+    }
+
+    #[test]
+    fn without_its_shader_a_person_stays_their_simple_figure_and_a_dog_does_not() {
+        let mut street = Street::loaded();
+
+        street.app.insert_resource(ClothUnavailable);
+        street.app.update();
+
+        let [adult, child, dog] = street.skins();
+        assert_eq!([adult, child], [None; 2]);
+        assert!(dog.is_some());
+        let world = street.app.world();
+        for person in &street.residents[..2] {
+            assert!(world.get::<Mesh3d>(*person).is_some());
+        }
+    }
+
+    #[test]
+    fn without_its_mask_a_person_stays_their_simple_figure_and_the_cover_lifts() {
+        let mut street = Street::loaded_after(|server, models| {
+            let adult = walker(Role::Adult, 0).figure;
+            let File::Loading {
+                wardrobe: Some(wardrobe),
+                ..
+            } = &mut models.files[adult]
+            else {
+                panic!("a person on the way");
+            };
+            wardrobe.mask = server.load("models/residents/masks/no-such-figure.ktx2");
+        });
+
+        assert!(!pending(street.app.world()));
+        let [adult, child, dog] = street.skins();
+        assert_eq!(adult, None);
+        assert!(child.is_some() && dog.is_some());
+        let world = street.app.world();
+        assert!(world.get::<Mesh3d>(street.residents[0]).is_some());
+    }
+
+    #[test]
+    fn one_cloth_is_made_only_of_one_surface_that_every_skin_came_with() {
+        let of = |came_with: &[Option<u8>]| the_one_surface(came_with.iter().copied());
+        assert!(matches!(of(&[Some(1), Some(1)]), Ok(1)));
+        assert!(matches!(
+            of(&[Some(1), Some(2)]),
+            Err(Unbindable::SeveralSurfaces)
+        ));
+        for bare in [&[None, Some(1)][..], &[Some(1), None], &[]] {
+            assert!(matches!(of(bare), Err(Unbindable::NoSurface)), "{bare:?}");
+        }
+    }
+
     #[test]
     fn shipped_skins_replace_their_own_mesh_only_while_near() {
-        let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            AssetPlugin {
-                file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets").to_owned(),
-                ..default()
-            },
-            WorldSerializationPlugin,
-            MeshPlugin,
-            GltfPlugin::default(),
-        ))
-        // No card is asked here what it can read; the figures' textures are BC5 and BC7.
-        .insert_resource(CompressedImageFormatSupport(CompressedImageFormats::BC))
-        .init_asset::<Image>()
-        .init_asset::<AnimationClip>()
-        .init_asset::<AnimationGraph>()
-        .init_resource::<WalkClock>()
-        .init_resource::<ReduceMotion>()
-        .insert_resource(ResidentRules::as_written())
-        .add_systems(Startup, request)
-        .add_systems(Update, (resolve, show).chain());
-        app.finish();
-        app.cleanup();
-
-        let mut camera = Camera::default();
-        camera.computed.clip_from_view = PerspectiveProjection::default().get_clip_from_view();
-        let world = app.world_mut();
-        let eye = world
-            .spawn((
-                HomeScene,
-                Camera3d::default(),
-                camera,
-                GlobalTransform::from_xyz(0.0, 0.0, 40.0),
-            ))
-            .id();
-        let assets = WalkerAssets {
-            person: Handle::default(),
-            dog: Handle::default(),
-            cloaks: vec![Handle::default()],
-        };
-        let residents = [(Role::Adult, 0), (Role::Child, 1), (Role::Dog, 2)].map(|(role, id)| {
-            let mut root =
-                world.spawn(assets.figure(walker(role, id), 0, crew_state(true, 0.0, 30.0, 1.4)));
-            root.insert((Visibility::Inherited, VisibilityClass::default()))
-                .id()
-        });
-        app.insert_resource(assets);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            app.update();
-            if !pending(app.world()) {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "resident loading cover never lifted"
-            );
-            std::thread::yield_now();
-        }
+        let Street {
+            mut app,
+            eye,
+            residents,
+        } = Street::loaded();
         let world = app.world_mut();
         let figures = &world.resource::<ResidentRules>().figures;
         for (figure, file) in figures.iter().zip(&world.resource::<Models>().files) {

@@ -16,7 +16,7 @@ use serde::Deserialize;
 use self::{
     climate::{air, solar_hour},
     perches::{Perches, Plant, Point},
-    players::{Listening, View},
+    players::View,
     singers::{Activity, Cut, Perch, Singer},
     timetable::Timetable,
 };
@@ -33,6 +33,11 @@ use super::{
 use crate::{AppState, args::Flags, scene::HomeCover};
 
 pub(crate) const NATURE: &str = "nature";
+
+pub(super) use players::Listening;
+
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct HeardView;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -110,6 +115,7 @@ pub(super) fn add_nature(app: &mut App, flags: &Flags) {
     app.add_systems(
         Update,
         read_city
+            .in_set(HeardView)
             .after(HomeSystems::Sync)
             .before(players::mix)
             .run_if(in_state(AppState::Home))
@@ -250,7 +256,7 @@ fn installed_perches(singers: &[Singer]) -> Option<Perches> {
     use crate::home::art::gardens::installed_plants;
     let folder = gt_settings::data_folder(crate::GAME_ID)
         .ok()?
-        .join("release-2c4e6706-r13/gardens");
+        .join("release-2c4e6706-r19/gardens");
     if !folder.join("garden-layout.json").is_file() {
         return None;
     }
@@ -414,11 +420,11 @@ mod tests {
     }
 
     #[test]
-    fn only_r13_uses_the_fixed_water_and_swallow_sites() {
-        let r13 = singers_for("release-2c4e6706-r13/city").unwrap();
+    fn only_the_installed_release_uses_the_fixed_water_and_swallow_sites() {
+        let installed = singers_for("release-2c4e6706-r19/city").unwrap();
         let other = singers_for("another/city").unwrap();
-        assert_eq!(other.len() + 3, r13.len());
-        for singer in r13 {
+        assert_eq!(other.len() + 3, installed.len());
+        for singer in installed {
             let present = other.iter().any(|s| s.name == singer.name);
             assert_eq!(
                 present,

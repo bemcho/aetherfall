@@ -1846,8 +1846,8 @@ mod tests {
             let rows = children_of(app, children_of(app, viewport)[0]);
             let visible = assert_whole_rows(app, viewport, footer);
             if tab == "Controls" {
-                assert_eq!(rows.len(), 22);
-                assert_eq!(rect_on_screen(app, rows[21]).height(), 36.);
+                assert_eq!(rows.len(), 30);
+                assert_eq!(rect_on_screen(app, rows[29]).height(), 36.);
                 assert_eq!(
                     visible,
                     match size.y {
@@ -1862,7 +1862,7 @@ mod tests {
         } else {
             let rows = &parts[..parts.len() - 2];
             let action_gap = apply.min.y - rect_on_screen(app, *rows.last().unwrap()).max.y;
-            if tab == "Display" && size.y < SMALL_SCREEN.y {
+            if matches!(tab, "Display" | "Audio") && size.y < SMALL_SCREEN.y {
                 assert!(
                     (22.0..ACTION_HEIGHT_PX).contains(&action_gap),
                     "{action_gap}"
@@ -1872,14 +1872,22 @@ mod tests {
             }
             rows
         };
-        assert_column_gaps(app, rows, gap);
+        let compact_audio = tab == "Audio" && size.y <= SMALL_SCREEN.y;
+        if tab == "Audio" {
+            assert_eq!(rows.len(), 5);
+            let label = children_of(app, rows[4])[1];
+            assert_eq!(app.world().get::<Text>(label).unwrap().0, "Footsteps");
+        }
+        assert_column_gaps(app, rows, if compact_audio { 5. } else { gap });
         assert_eq!(
             rect_on_screen(app, rows[0]).min.y - tab_line.max.y,
             2.0 * gap
         );
         // The small window holds three fixed rows at full height. A tab with more has lower ones.
         let fixed_rows = parts.len() > 2;
-        let value_height = if size.y <= SMALL_SCREEN.y && fixed_rows && rows.len() > 3 {
+        let value_height = if compact_audio {
+            26.
+        } else if size.y <= SMALL_SCREEN.y && fixed_rows && rows.len() > 3 {
             30.
         } else {
             38.
@@ -2243,7 +2251,7 @@ mod tests {
             wheel_past_the_end(&mut app, window, view);
             assert_eq!(
                 check_controls(&mut app, body, count, ACTION_HEIGHT_PX, true),
-                22 - count
+                30 - count
             );
         }
     }
@@ -2287,6 +2295,16 @@ mod tests {
             let (mut app, _) = settings_layout(&scratch, size);
             assert_page(&mut app, "Display", size, 16., 8.);
         }
+    }
+
+    #[test]
+    fn the_fifth_audio_row_fits_at_the_smallest_display_height() {
+        let scratch = Scratch::new("five-audio-rows");
+        let size = UVec2::new(720, 380);
+        let (mut app, _) = settings_layout(&scratch, size);
+        let display = assert_page(&mut app, "Display", size, 16., 8.);
+        tap(&mut app, KeyCode::Tab);
+        assert_eq!(assert_page(&mut app, "Audio", size, 16., 8.), display);
     }
 
     #[test]
@@ -2480,8 +2498,11 @@ mod tests {
         let footer = |app: &App| rect_on_screen(app, children_of(app, body)[2]);
         let fixed = footer(&app);
         visible_control(&app, body, 0);
-        for (key, index) in (1..=21)
+        // The keys pass over the heading On foot.
+        let below_the_first = (1..21).chain(22..30);
+        for (key, index) in below_the_first
             .map(|i| (KeyCode::ArrowDown, i))
+            .chain((22..29).rev().map(|i| (KeyCode::ArrowUp, i)))
             .chain((0..21).rev().map(|i| (KeyCode::ArrowUp, i)))
         {
             tap(&mut app, key);
@@ -2494,12 +2515,12 @@ mod tests {
         }
         scroll_to_end(&mut app, window, body);
         let binding = |app: &App| {
-            let row = visible_control(app, body, 20);
+            let row = visible_control(app, body, 28);
             let value = children_of(app, children_of(app, row)[2])[0];
             app.world().get::<Text>(value).unwrap().0.clone()
         };
         let original = binding(&app);
-        let last = visible_control(&app, body, 20);
+        let last = visible_control(&app, body, 28);
         settings_click(&mut app, last);
         assert_eq!(binding(&app), original);
         let note = children_of(&app, parent(&app, body))[1];
@@ -2514,9 +2535,9 @@ mod tests {
         assert_eq!(fixed.min.y - footer(&app).min.y, 48. - 36.);
         tap(&mut app, KeyCode::KeyK);
         assert_eq!(binding(&app), "K");
-        let reset = visible_control(&app, body, 21);
+        let reset = visible_control(&app, body, 29);
         settings_click(&mut app, reset);
-        visible_control(&app, body, 21);
+        visible_control(&app, body, 29);
         assert_eq!(binding(&app), original);
     }
 
@@ -2564,10 +2585,13 @@ mod tests {
         };
         let label = assert_text(app, name, ink, UiFont::Body);
         let row = parent(app, label);
-        let padding = if children_of(app, parent(app, row)).len() == 7
-            && app.world().get::<Node>(parent(app, row)).unwrap().row_gap == px(8)
-        {
-            UiRect::axes(px(14), px(2))
+        let body = parent(app, row);
+        let padding = if app.world().get::<Node>(body).unwrap().row_gap == px(8) {
+            match children_of(app, body).len() {
+                7 => UiRect::axes(px(14), px(2)),
+                8 => UiRect::axes(px(14), px(0)),
+                _ => SETTINGS_ROW_PADDING,
+            }
         } else {
             SETTINGS_ROW_PADDING
         };

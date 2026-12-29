@@ -14,10 +14,11 @@ use super::{
     planting::GardenDecoration,
     swap_tests::{
         HeldReader, INFILL_MAP, REPLACED, SUPERSEDED, Source, TEST_FRAME,
-        assert_nothing_has_swapped, choose, city_with_gardens, city_with_gardens_in, close_file,
-        compiling, files_loaded_but_the_close_meshes, files_loaded_but_the_maps_of, fit,
-        garden_root_shown, logged_by, refusal, refused_error, release_with_close_models,
-        release_with_models, run_until, samples_drawn, set_frame_time,
+        assert_nothing_has_swapped, assert_one_garden_is_shown, choose, city_with_gardens,
+        city_with_gardens_in, close_file, compiling, files_loaded_but_the_close_meshes,
+        files_loaded_but_the_maps_of, fit, fitted_bed, garden_root_shown, logged_by, refusal,
+        refused_error, release_with_close_models, release_with_models, run_until, samples_drawn,
+        set_frame_time, set_portion,
     },
     tests::{INFILL_COVER, count, hidden_modules, shown_replacements},
     warming::PipelineSample,
@@ -155,6 +156,33 @@ fn assert_the_gardens_stand(app: &mut App) {
 }
 
 #[test]
+fn behind_the_cover_a_bed_goes_in_whole_and_once_the_city_shows_in_portions() {
+    let scratch = Scratch::new("gardens-first-portions");
+    let (mut app, _source) = launch(&scratch, Source::default());
+    set_portion(&mut app, 1);
+    let whole = 2 * fixtures::PLANTS.len();
+
+    set_frame_time(&mut app, Duration::ZERO);
+    run_until(&mut app, "the plants", |app| {
+        count::<GardenDecoration>(app) > 0
+    });
+    assert_eq!(count::<GardenDecoration>(&mut app), whole, "in one picture");
+    assert!(!city_shows(&mut app));
+
+    load_the_files(&mut app);
+    frames_until_the_city_shows(&mut app, RETURN_FRAMES);
+    choose(&mut app, GardenChoice::Off);
+    run_until(&mut app, "the removal", |app| {
+        count::<GardenDecoration>(app) == 0
+    });
+    choose(&mut app, GardenChoice::High);
+    run_until(&mut app, "the next plants", |app| {
+        count::<GardenDecoration>(app) > 0
+    });
+    assert!(count::<GardenDecoration>(&mut app) < whole, "a portion");
+}
+
+#[test]
 fn the_first_picture_of_a_launch_has_the_gardens() {
     let scratch = Scratch::new("gardens-first-launch");
     let (mut app, _source) = launch(&scratch, Source::default());
@@ -219,7 +247,7 @@ fn a_slow_garden_file_is_in_the_first_picture() {
 }
 
 #[test]
-fn a_playtest_can_set_a_deadline_for_optional_close_files() {
+fn a_playtests_deadline_opens_the_city_without_a_late_close_file_which_comes_in_later() {
     let scratch = Scratch::new("gardens-first-close-late");
     let folder = release_with_close_models(&scratch);
     let close = close_file();
@@ -227,7 +255,7 @@ fn a_playtest_can_set_a_deadline_for_optional_close_files() {
         held: &[&close],
         ..default()
     };
-    let (mut app, _source) = city_with_gardens(&folder, held);
+    let (mut app, source) = city_with_gardens(&folder, held);
     stand_in::stream_into(&mut app, &scratch.0.join("city"));
     app.insert_resource(CloseWaitLimit(CLOSE_WAIT_LIMIT_S));
     choose(&mut app, GardenChoice::Ultra);
@@ -242,6 +270,15 @@ fn a_playtest_can_set_a_deadline_for_optional_close_files() {
         (CLOSE_WAIT_LIMIT_S / TEST_FRAME.as_secs_f32()) as usize + RETURN_FRAMES,
     );
     assert_the_gardens_stand(&mut app);
+
+    let opened = fitted_bed(&mut app);
+    source.let_go(&close);
+    run_until(&mut app, "the late close mesh planted", |app| {
+        assert!(city_shows(app), "no loading cover comes back");
+        assert!(!app.world().resource::<FirstPictureHold>().0);
+        assert_one_garden_is_shown(app);
+        fitted_bed(app) != opened
+    });
 }
 
 #[test]

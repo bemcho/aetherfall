@@ -5,19 +5,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use bevy::{
-    prelude::*,
-    shape::{Aabb3d, IntersectsVolume, Ray3d, RayCast3d},
-    tasks::{AsyncComputeTaskPool, Task},
-};
+use bevy::prelude::*;
 use gt_collision::{SolidMesh, SolidMeshError};
 
-use super::{
-    super::{art::city, layout::TableLayout},
-    walker::WalkRules,
-};
+use super::indoors::Indoors;
 
-#[derive(Resource)]
 pub(super) struct Square {
     pub(super) mesh: SolidMesh,
     pub(super) bounds: Rect,
@@ -31,77 +23,11 @@ pub(super) struct Extent {
     pub(super) high: Vec3,
 }
 
-/// Where the hall ends and the passages begin.
-const HALL_NORTH: f32 = -39.2;
-/// How far the eye may stand from the person, in real metres: the walls are near in there.
-const HALL_REACH_M: f32 = 5.;
-const PASSAGE_REACH_M: f32 = 1.6;
-
 impl Square {
-    /// The square ends at the glass of the house's front: what lies beyond it, as far as the rooms
-    /// reach, is indoors.
-    pub(super) fn is_indoors(&self, at: Vec3) -> bool {
-        self.rooms.is_some_and(|Extent { low, high }| {
-            at.z < self.bounds.min.y && at.cmpge(low).all() && at.cmple(high).all()
-        })
-    }
-
-    /// Whether the straight way from one place to the other leads through the house's rooms.
-    pub(super) fn leads_indoors(&self, from: Vec3, to: Vec3) -> bool {
-        let Some((Extent { low, high }, (way, length))) =
-            self.rooms.zip(Dir3::new_and_length(to - from).ok())
-        else {
-            return false;
-        };
-        let rooms = Aabb3d {
-            min: low.into(),
-            max: high.with_z(high.z.min(self.bounds.min.y)).into(),
-        };
-        RayCast3d::new(from, way, length).intersects(&rooms)
-    }
-
-    /// The eye's farthest distance from a person at `at`, in real metres, where a room limits it.
-    pub(super) fn reach_m(&self, at: Vec3) -> Option<f32> {
-        self.is_indoors(at).then_some(if at.z > HALL_NORTH {
-            HALL_REACH_M
-        } else {
-            PASSAGE_REACH_M
-        })
-    }
-
-    pub(super) fn load(root: f32) -> Task<Result<Self, SolidError>> {
-        AsyncComputeTaskPool::get().spawn(async move {
-            let path = std::env::var_os("AETHERFALL_WALK_SOLID")
-                .map(PathBuf::from)
-                .or_else(|| {
-                    gt_settings::data_folder(crate::GAME_ID)
-                        .ok()
-                        .map(|dir| dir.join("walk/square.solid"))
-                })
-                .ok_or(SolidError::NoFolder)?;
-            read_solid(&path, city::installed_register_digest(), root)
-        })
-    }
-
-    pub(super) fn paving(&self, ray: Ray3d, rules: WalkRules, table: &TableLayout) -> Option<Vec3> {
-        let reach = crate::camera::FAR_M;
-        let way = self.mesh.ball_way(ray.origin, ray.get_point(reach), 0.01);
-        let hit = ray.get_point(way * reach);
-        if way >= 1.0 || !self.bounds.contains(hit.xz()) {
-            return None;
-        }
-        let (y, normal) = self.mesh.floor(hit, 0.05, 0.05)?;
-        if normal.y < rules.limits().steepest_rad.cos() {
-            return None;
-        }
-        // A flat roof can take a capsule too. Start only at the street level.
-        if table.street_grid.is_some()
-            && (table.ground_height_m(hit.xz().to_array()) - y).abs() > rules.limits().up_m
-        {
-            return None;
-        }
-        let feet = hit.with_y(y);
-        self.mesh.is_clear(feet, rules.body()).then_some(feet)
+    /// The square ends at the glass of the house's front.
+    pub(super) fn indoors(&self) -> Option<Indoors> {
+        self.rooms
+            .map(|rooms| Indoors::behind(self.bounds.min.y, rooms))
     }
 
     #[cfg(test)]
@@ -133,7 +59,9 @@ impl fmt::Display for SolidError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoFolder => f.write_str("Walk needs the game data folder."),
-            Self::Missing(path) => write!(f, "Walk cannot open {}.", path.display()),
+            Self::Missing(path) => {
+                write!(f, "This city has no walking file yet: {}", path.display())
+            }
             Self::WrongCity => f.write_str("The walking square belongs to another city."),
             Self::Damaged => f.write_str("The walking square is damaged."),
             Self::Mesh(error) => write!(f, "The walking square is unusable ({error})."),
@@ -148,7 +76,7 @@ const ROOMS_COUNT: usize = 4;
 const FACE: usize = 36;
 const MAX_BYTES: usize = HEADER + ROOMS_COUNT + 1_500_000 * FACE;
 
-fn read_solid(path: &Path, register: &str, root: f32) -> Result<Square, SolidError> {
+pub(super) fn read_solid(path: &Path, register: &str, root: f32) -> Result<Square, SolidError> {
     let file = File::open(path).map_err(|_| SolidError::Missing(path.into()))?;
     let mut bytes = Vec::new();
     file.take(MAX_BYTES as u64 + 1)
@@ -256,11 +184,11 @@ fn rim(faces: &[[Vec3; 3]]) -> Option<(Rect, usize)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::tests::Scratch;
 
-    fn file() -> Vec<u8> {
+    pub(in super::super) fn file() -> Vec<u8> {
         file_with_rooms(&[])
     }
 
@@ -325,6 +253,7 @@ mod tests {
             high: p(4., 9., -1.),
         };
         assert_eq!(square.rooms, Some(rooms));
+        let house = square.indoors().unwrap();
         for (at, indoors) in [
             (p(0., 0., -2.), false),
             (p(0., 0., -4.), true),
@@ -332,11 +261,8 @@ mod tests {
             (p(0., 10., -4.), false),
             (p(-7., 0., -4.), false),
         ] {
-            assert_eq!(square.is_indoors(at), indoors, "{at}");
+            assert_eq!(house.is_at(at), indoors, "{at}");
         }
-        assert_eq!(square.reach_m(p(0., 0., 5.)), None);
-        assert_eq!(square.reach_m(p(0., 0., -5.)), Some(HALL_REACH_M));
-        assert_eq!(square.reach_m(p(0., 0., -50.)), Some(PASSAGE_REACH_M));
     }
 
     #[test]

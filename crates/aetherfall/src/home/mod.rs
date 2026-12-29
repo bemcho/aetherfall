@@ -15,6 +15,7 @@ mod art {
     pub(super) mod barrel_roofs;
     pub(super) mod city;
     mod flywheels;
+    mod garden_stairs;
     pub(super) mod gardens;
     pub(super) mod glow;
     pub(crate) mod greenhouse;
@@ -36,6 +37,7 @@ mod art {
     pub(super) mod metal;
     pub(super) mod motion;
     mod orbit_rails;
+    mod people_places;
     #[cfg(test)]
     #[expect(
         dead_code,
@@ -44,6 +46,7 @@ mod art {
     mod pilot;
     mod planets;
     pub(super) mod registration;
+    pub(super) mod resident_cloth;
     pub(super) mod sky;
     #[path = "weather/storm.rs"]
     pub(super) mod storm;
@@ -69,6 +72,7 @@ mod districts;
 pub mod ground;
 pub mod layout;
 mod light;
+mod look_out;
 mod people_shadow;
 mod picture;
 #[cfg(test)]
@@ -283,11 +287,12 @@ pub fn add_home(app: &mut App, flags: &Flags) -> bool {
     people_shadow::add(app);
     script::add_home_script(app, flags);
     nature::add_nature(app, flags);
+    on_foot::footsteps::add(app, flags.no_sound);
     if mode == HomeMode::Live {
         light::add_light(app);
         hud::add_hud(app);
         time_buttons::add_time_buttons(app);
-        if flags.walk_trial {
+        if flags.offers_walk() {
             on_foot::add(app);
         }
         audio::add_home_audio(app, flags);
@@ -361,6 +366,7 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
                 // A Weighing is left by its card, never by a key.
                 .run_if(not(resource_exists::<travel::Weighing>))
                 .after(SettingsSystems::Actions)
+                .after(on_foot::WalkTakesItsKeys)
                 .run_if(pause_closed)
                 .run_if(settings_closed()),
         )
@@ -401,6 +407,7 @@ pub(crate) fn add_preview(app: &mut App, flags: &Flags) {
     art::windows::add(app);
     art::barrel_roofs::add(app);
     art::banners::add(app);
+    art::resident_cloth::add(app);
 }
 
 /// F3, temporary and for `--agent-playtest` only (owner, 2026-12-22: obsolete for players). The
@@ -419,6 +426,7 @@ fn add_rock_city_key(app: &mut App) {
         )
             .chain()
             .after(SettingsSystems::Actions)
+            .after(on_foot::WalkTakesItsKeys)
             .run_if(in_state(AppState::Home)),
     );
 }

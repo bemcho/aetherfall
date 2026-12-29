@@ -1056,6 +1056,8 @@ mod tests {
             .insert_resource(home_look());
         add(&mut app);
         add_with_a_hung_record(&mut app, full_size_index());
+        app.world_mut()
+            .spawn(super::super::FittedGarden { full_ultra: true });
         let at = at_the_plane(IN_THE_RECORD, OVER_THE_CITY_M);
         let world = app.world_mut();
         // Where the first two maps overlap.

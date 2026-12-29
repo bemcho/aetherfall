@@ -1107,6 +1107,22 @@ def the_walks_judge():
 
 
 class TheWalksViews(unittest.TestCase):
+    def test_auto_rejects_mixed_plant_and_far_counts_even_when_the_log_agrees(self):
+        judge = the_walks_judge()
+        # A complete distant mesh is only allowed if every member of its group survived.
+        check = judge["check_measured_selection"]
+        for digest, expected in [
+            ("20c0b6b2d102ca9e351440c1fd49ed5c821a106317848abf0365eeae921355b2", (26058, 212, 29, 344)),
+            ("1fc6508b9635ad9baeb0f1aaf4380bb42bf2823191c05f7091b3d0d87d79d6e7", (26075, 212, 29, 343)),
+            ("b2fceeb8f851ba97a3e8d1b28797a585a8d7067480c98c53f803430442a6dc5b", (26075, 212, 29, 343)),
+        ]:
+            check("new-player", "Compact", digest, expected)
+            for index in range(len(expected)):
+                wrong = list(expected)
+                wrong[index] += 1
+                with self.assertRaisesRegex(judge["WalkFailure"], "measured"):
+                    check("new-player", "Compact", digest, tuple(wrong))
+
     def test_the_ultra_view_is_the_games_east_exchange_stop(self):
         self.assertRegex(INPUT_RS.read_text(), r'KeyCode::Semicolon,\s*"site-18-east-exchange"')
         self.assertRegex(WALK.read_text(), r"key:semicolon:\S+ .*site-18-east-exchange")
@@ -1200,7 +1216,7 @@ class TheWalkOnTheInstalledCity(unittest.TestCase):
             self.assertEqual(hit and hit.owner, "tally_wall", (dx, dy, hit))
 
     def test_the_installed_plants_stand_in_both_judged_views(self):
-        release = Path.home() / ".local/share/aetherfall/release-2c4e6706-r13"
+        release = Path.home() / ".local/share/aetherfall/release-2c4e6706-r19"
         if not (release / "gardens/garden-layout.json").is_file():
             self.skipTest(f"the installed gardens are not at {release}")
         judge = the_walks_judge()

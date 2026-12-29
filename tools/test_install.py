@@ -44,9 +44,26 @@ LAUNCH = """
 import os, signal, sys
 signal.signal(signal.SIGINT, signal.SIG_DFL)
 signal.signal(signal.SIGHUP, signal.SIG_DFL)
+signal.signal(signal.SIGQUIT, signal.SIG_DFL)
+if os.environ.get("IGNORE_TERM"):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 if sys.argv[1]:
     os.open(sys.argv[1], os.O_RDWR)
 os.execvp(sys.argv[2], sys.argv[2:])
+"""
+
+# Keep the session leader alive. Otherwise its exit sends HUP to a reader
+# left on the terminal, hiding the leak. Every reader inherits the pipe.
+CHECK_READER = """
+import os, select, signal, subprocess, sys
+reader, writer = os.pipe()
+child = subprocess.Popen(sys.argv[1:], pass_fds=(writer,))
+os.close(writer)
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+code = child.wait()
+if not select.select([reader], [], [], 2)[0]:
+    sys.exit("A reader still holds the terminal after the installer exited")
+sys.exit(code)
 """
 
 FAKES = {
@@ -320,7 +337,10 @@ class Installation(unittest.TestCase):
             if prompt:
                 answered = prompt.end()
                 reply = next((reply for key, reply in answers.items() if key in prompt[0]), "")
-                os.write(master, reply if isinstance(reply, bytes) else f"{reply}\n".encode())
+                if isinstance(reply, signal.Signals):
+                    process.send_signal(reply)
+                else:
+                    os.write(master, reply if isinstance(reply, bytes) else f"{reply}\n".encode())
 
     def install_without_terminal(self, *options, script=None, cwd=None):
         process = self.start(self.command(options, script), "", cwd=cwd or self.scratch / "elsewhere",
@@ -518,6 +538,27 @@ class InstallCases:
         self.assert_done(self.install(piped=True, typed_ahead="typed too early\n"))
         self.assertEqual(self.called("git clone"), [
             "git clone https://github.com/bemcho/aetherfall.git ./aetherfall"])
+
+    def test_ctrl_c_at_the_folder_question_stops_before_cloning(self):
+        # A single try can miss the signal arriving just as read begins.
+        for _ in range(20):
+            run = self.install(piped=True, answers={"Where shall the game go": b"\x03"})
+            self.assertEqual(run.code, 130, run.output)
+            self.assertTrue(run.terminal_reads_lines)
+        self.assertEqual(self.called("git clone"), [])
+        self.assertEqual(list((self.scratch / "tmp").iterdir()), [])
+
+    def test_ctrl_d_at_the_folder_question_does_not_clone(self):
+        run = self.install(piped=True, answers={"Where shall the game go": b"\x04"})
+        self.assert_stopped(run, "no folder was named")
+        self.assertEqual(self.called("git clone"), [])
+        self.assertEqual(list((self.scratch / "tmp").iterdir()), [])
+
+    def test_the_folder_question_keeps_spaces_and_backslashes(self):
+        folder = r"my games\west"
+        self.assert_done(self.install(piped=True, answers={"Where shall the game go": folder}))
+        self.assertTrue((self.scratch / "elsewhere" / folder / "install.sh").is_file())
+        self.assertEqual(list((self.scratch / "tmp").iterdir()), [])
 
     def test_a_copy_of_the_script_alone_clones_into_the_named_folder(self):
         alone = self.home / "Downloads/install.sh"
@@ -753,6 +794,120 @@ class SafeStops(Installation):
         self.assertTrue(lock.is_dir())
         self.assertEqual(self.server.requests, [])
 
+    def wrap_tool(self, name, body):
+        wrapper = self.programs / name
+        self.environment[f"REAL_{name.upper()}"] = str(wrapper.resolve())
+        wrapper.unlink()
+        wrapper.write_text("#!/bin/sh\n" + body)
+        wrapper.chmod(0o755)
+
+    def test_interrupting_mktemp_leaves_no_folder_answer_or_partial_city(self):
+        self.wrap_tool("mktemp", r'''name=$("$REAL_MKTEMP" "$@") || exit
+kill -INT 0
+printf '%s\n' "$name"
+''')
+        for piped in (True, False):
+            with self.subTest(piped=piped):
+                run = self.install(piped=piped)
+                self.assertEqual(run.code, 130, run.output)
+                self.assertEqual(self.called("git clone"), [])
+                if piped:
+                    self.assertEqual(list((self.scratch / "tmp").iterdir()), [])
+                else:
+                    self.assertEqual(list(self.data.glob(".install*")), [])
+
+        (self.programs / "cargo").unlink()
+        run = self.install("--yes")
+        self.assertEqual(run.code, 130, run.output)
+        self.assertEqual(self.called("rustup-init"), [])
+        self.assertEqual(list((self.scratch / "tmp").iterdir()), [])
+
+    def interrupt_first_lock_removal(self, *, nonempty=False):
+        lock = self.data / ".install-lock"
+        self.environment["LOCK"] = str(lock)
+        self.environment["NONEMPTY"] = "yes" if nonempty else "no"
+        self.wrap_tool("rmdir", '''if [ "$1" = "$LOCK" ] && [ ! -e "$SCRATCH/first" ]; then
+    : > "$SCRATCH/first"
+    if [ "$NONEMPTY" = yes ]; then : > "$LOCK/keep"; fi
+    kill -INT "$PPID"
+    exit 130
+fi
+exec "$REAL_RMDIR" "$@"
+''')
+        return lock
+
+    def test_interruption_before_rmdir_starts_releases_our_lock_on_exit(self):
+        lock = self.interrupt_first_lock_removal()
+        run = self.install()
+        self.assertEqual(run.code, 130, run.output)
+        self.assertTrue((self.scratch / "first").exists())
+        self.assertFalse(lock.exists(), run.output)
+        self.assertNotIn("by hand", run.output)
+        self.assert_done(self.install())
+
+    def interrupt_twice_during_release(self, *, nonempty):
+        # A child interrupted before it removes the lock leaves cleanup to the
+        # exit trap. Send a different signal just before cleanup masks signals.
+        script = self.checkout / "install.sh"
+        source = script.read_text()
+        mask = "    trap '' HUP INT QUIT TERM\n"
+        self.assertEqual(source.count(mask), 1)
+        script.write_text(source.replace(mask, '    kill -TERM "$$"\n' + mask))
+        lock = self.interrupt_first_lock_removal(nonempty=nonempty)
+        run = self.install()
+        self.assertTrue((self.scratch / "first").exists(), run.output)
+        self.assertTrue(run.terminal_reads_lines)
+        return lock, run
+
+    def test_a_second_signal_on_exit_cannot_strand_our_lock(self):
+        lock, run = self.interrupt_twice_during_release(nonempty=False)
+        self.assertFalse(lock.exists(), run.output)
+        self.assertNotIn("by hand", run.output)
+        self.assertEqual(run.code, 130, run.output)
+
+    def test_a_second_signal_cannot_hide_a_lock_that_really_needs_attention(self):
+        lock, run = self.interrupt_twice_during_release(nonempty=True)
+        self.assertTrue((lock / "keep").exists(), run.output)
+        self.assertEqual(run.output.count(f"Delete the folder {lock} by hand."), 1, run.output)
+        self.assertEqual(run.code, 130, run.output)
+
+    def test_interrupt_during_release_leaves_the_next_installers_lock_alone(self):
+        self.wrap_tool("rmdir", '''"$REAL_RMDIR" "$@" || exit
+if [ "$1" = "$LOCK" ] && [ ! -e "$SCRATCH/next" ]; then
+    mkdir "$LOCK" || exit
+    : > "$SCRATCH/next"
+    kill -INT "$PPID"
+fi
+''')
+        lock = self.data / ".install-lock"
+        self.environment["LOCK"] = str(lock)
+        run = self.install()
+        self.assertEqual(run.code, 130, run.output)
+        self.assertTrue((self.scratch / "next").exists())
+        self.assertTrue(lock.is_dir(), run.output)
+
+    def test_interrupting_mkdir_releases_only_a_lock_this_run_created(self):
+        lock = self.data / ".install-lock"
+        self.wrap_tool("mkdir", '''"$REAL_MKDIR" "$@"
+code=$?
+case "$1" in */.install-lock) kill -INT "${SIGNAL_GROUP:-$PPID}" ;; esac
+exit "$code"
+''')
+        local = self.home / "Downloads" / ARCHIVE
+        local.write_bytes(self.archive)
+        for script in ("install.sh", "tools/install_city.sh"):
+            for group, already_taken in ((False, False), (False, True), (True, False), (True, True)):
+                with self.subTest(script=script, group=group, already_taken=already_taken):
+                    self.environment["SIGNAL_GROUP"] = "0" if group else ""
+                    if already_taken:
+                        lock.mkdir(exist_ok=True)
+                    run = self.install(script=self.checkout / script)
+                    self.assertEqual(run.code, 130, run.output)
+                    self.assertEqual(lock.is_dir(), already_taken)
+                    self.assertEqual(self.server.requests, [])
+                    if already_taken:
+                        lock.rmdir()
+
     def test_a_city_that_appears_while_unpacking_is_not_filled_with_a_second_one(self):
         self.environment["FAKE_CITY_APPEARS"] = str(self.city)
         self.assert_stopped(self.install(), "appeared while this run was unpacking")
@@ -760,7 +915,7 @@ class SafeStops(Installation):
         self.assertEqual(sorted(entry.name for entry in self.data.iterdir()), ["downloads", RELEASE])
 
     def test_interrupted_unpacking_leaves_no_half_city_and_the_next_run_completes(self):
-        for name, code in (("HUP", 129), ("INT", 130), ("TERM", 143)):
+        for name, code in (("HUP", 129), ("INT", 130), ("QUIT", 131), ("TERM", 143)):
             self.environment["FAKE_UNPACK_SIGNAL"] = name
             run = self.install()
             self.assertEqual(run.code, code, run.output)
@@ -786,7 +941,7 @@ class SafeStops(Installation):
         self.signalled_again = self.scratch / "signalled again"
         for tool in ("chmod", "rm", "rmdir"):
             self.signal_again_during(tool)
-            for name, code in (("HUP", 129), ("INT", 130), ("TERM", 143)):
+            for name, code in (("HUP", 129), ("INT", 130), ("QUIT", 131), ("TERM", 143)):
                 with self.subTest(tool=tool, signal=name):
                     self.environment["FAKE_UNPACK_SIGNAL"] = name
                     self.signalled_again.unlink(missing_ok=True)
@@ -947,7 +1102,7 @@ class CleaningUp(Installation):
         self.assertTrue(run.terminal_reads_lines)
 
     def test_a_signal_while_typed_keys_are_cleared_leaves_the_terminal_as_it_was(self):
-        for name, code in (("INT", 130), ("HUP", 129), ("TERM", 143)):
+        for name, code in (("INT", 130), ("HUP", 129), ("QUIT", 131), ("TERM", 143)):
             self.environment["FAKE_SIGNAL_AT_STTY"] = name
             run = self.install()
             self.assertEqual(run.code, code, run.output)
@@ -964,10 +1119,32 @@ class CleaningUp(Installation):
         run = self.clean_up(dict.fromkeys(CLEAN_UP_QUESTIONS, b"\x04"))
         self.assertEqual(set(self.what_is_left().values()), {True}, run.output)
 
-    def test_ctrl_c_at_a_question_that_holds_the_lock_releases_it(self):
-        run = self.install(answers={ARCHIVE_QUESTION: b"\x03"})
-        self.assertEqual(run.code, 130, run.output)
+    def assert_interrupted_question(self, reply, code):
+        run = self.install(answers={ARCHIVE_QUESTION: reply})
+        self.assertEqual(run.code, code, run.output)
         self.assertFalse((self.data / ".install-lock").exists())
+        self.assertTrue(run.terminal_reads_lines)
+        self.assertTrue(all(self.what_is_left().values()), run.output)
+        self.assertEqual(self.snapshot(), self.protected, run.output)
+
+    def test_ctrl_c_at_a_question_that_holds_the_lock_releases_it(self):
+        self.assert_interrupted_question(b"\x03", 130)
+
+    def test_ctrl_c_leaves_no_reader_behind_in_a_live_session(self):
+        self.shell = (sys.executable, "-I", "-c", CHECK_READER, *self.shell)
+        self.assert_interrupted_question(b"\x03", 130)
+
+    def test_ctrl_c_also_stops_a_reader_that_ignores_term(self):
+        self.environment["IGNORE_TERM"] = "yes"
+        self.assert_interrupted_question(b"\x03", 130)
+
+    def test_ctrl_backslash_at_a_question_releases_the_lock(self):
+        self.assert_interrupted_question(b"\x1c", 131)
+
+    def test_signalling_only_the_installer_at_a_question_releases_the_lock(self):
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGQUIT):
+            with self.subTest(signal=sig):
+                self.assert_interrupted_question(sig, 128 + sig)
 
     def test_a_lock_of_another_run_keeps_the_downloaded_files(self):
         (self.data / ".install-lock").mkdir()

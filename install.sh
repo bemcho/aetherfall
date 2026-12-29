@@ -27,20 +27,27 @@ give_up() {
     status=$1
     shift
     case $status in
-        129 | 130 | 143) exit "$status" ;;
+        129 | 130 | 131 | 143) exit "$status" ;;
     esac
     stop "$@"
 }
 
 finish() {
-    status=$?
-    # A closed window sends its signal twice, and the second one would stop this.
-    trap '' HUP INT TERM
+    # A closed terminal can signal twice. Save the first status and defer
+    # another interrupt in the same command, before the traps can be disabled.
+    status=$? changing_lock=yes
+    trap '' HUP INT QUIT TERM
+    # Only a new $! belongs to this question. The reader can inherit
+    # ignored TERM and ignores keyboard interrupts in the background.
+    if [ -n "$before_reader" ] && [ "${!:-none}" != "$before_reader" ]; then
+        kill -KILL "$!" 2>/dev/null || :
+        wait "$!" 2>/dev/null || :
+    fi
     release_lock
     [ -z "$temporary" ] || rm -f -- "${temporary:?}"
     restore_terminal
     case $status in
-        0 | 1 | 129 | 130 | 143) exit "$status" ;;
+        0 | 1 | 129 | 130 | 131 | 143) exit "$status" ;;
     esac
     printf 'install: stopped, see the message above. Run this again when that is solved.\n' >&2
     exit 1
@@ -98,15 +105,31 @@ discard_typed_input() {
     return "$discarded"
 }
 
-# Shows a yes or no question. True only for a yes typed in the terminal.
+# A signal just as the shell enters read can leave it waiting for a key.
+# Wait lets the installer run its traps. For the folder question only,
+# return the text in a private file. Otherwise only an explicit yes succeeds.
+read_prompt() {
+    before_reader=${!:-none}
+    (
+        printf '%s ' "$1" > /dev/tty || exit 1
+        read -r answer < /dev/tty || exit 1
+        if [ "$#" -eq 2 ]; then
+            printf '%s\n' "$answer" > "$2" || exit 1
+            exit 0
+        fi
+        case $answer in
+            [Yy] | [Yy][Ee][Ss]) exit 0 ;;
+            *) exit 1 ;;
+        esac
+    ) &
+    reply_status=0
+    wait "$!" || reply_status=$?
+    before_reader=
+    return "$reply_status"
+}
+
 read_yes() {
-    printf '%s [y/N] ' "$1" > /dev/tty
-    answer=
-    read -r answer < /dev/tty || return 1
-    case $answer in
-        [Yy] | [Yy][Ee][Ss]) return 0 ;;
-    esac
-    return 1
+    read_prompt "$1 [y/N]"
 }
 
 ask() {
@@ -236,7 +259,7 @@ install_packages() {
 install_rust() {
     may_install "Install Rust now with rustup, its official installer (https://rustup.rs)?" ||
         stop 'install Rust from https://rustup.rs, then run this again.'
-    temporary=$(mktemp "${TMPDIR:-/tmp}/aetherfall-rustup.XXXXXX")
+    temporary=$(trap '' HUP INT QUIT TERM; exec mktemp "${TMPDIR:-/tmp}/aetherfall-rustup.XXXXXX")
     curl --proto '=https' --tlsv1.2 -sSf -o "$temporary" https://sh.rustup.rs < /dev/null ||
         give_up $? 'the Rust installer could not be downloaded. Check the connection and run this again.'
     sh "$temporary" -y < /dev/null ||
@@ -258,8 +281,13 @@ choose_place_to_clone() {
     place=$into
     if [ -z "$place" ]; then
         discard_typed_input || say 'Keys pressed before this question may answer it.'
-        printf 'Where shall the game go? Press Enter for ./aetherfall: ' > /dev/tty
-        read -r place < /dev/tty || stop 'no folder was named. Run this again.'
+        # A signal must leave mktemp time to tell finish which file to remove.
+        temporary=$(trap '' HUP INT QUIT TERM; exec mktemp "${TMPDIR:-/tmp}/aetherfall-folder.XXXXXX") ||
+            stop 'cannot make a private answer file. Check TMPDIR or use --into FOLDER.'
+        read_prompt 'Where shall the game go? Press Enter for ./aetherfall:' "$temporary" &&
+            read -r place < "$temporary" || stop 'no folder was named. Run this again.'
+        rm -f -- "$temporary"
+        temporary=
         place=${place:-aetherfall}
         case $place in
             '~/'*) place=$HOME/${place#??} ;;
@@ -545,16 +573,39 @@ find_archive() {
     download_archive
 }
 
+# Finish must know who owns the lock after either mkdir or rmdir.
+interrupted() {
+    [ -n "$changing_lock" ] || exit "$1"
+    pending_exit=$1
+}
+
 # One run at a time downloads into the data folder. tools/install_city.sh takes the same folder
 # as its lock when it runs alone. mkdir makes the folder or fails: two runs cannot both get it.
 try_lock() {
-    mkdir "$lock" 2> /dev/null || return 1
-    lock_held=$lock
+    pending_exit=
+    changing_lock=yes
+    if (trap '' HUP INT QUIT TERM; exec mkdir "$lock" 2> /dev/null); then
+        lock_held=$lock
+    fi
+    changing_lock=
+    [ -z "$pending_exit" ] || exit "$pending_exit"
+    [ -n "$lock_held" ]
 }
 
 release_lock() {
-    [ -z "$lock_held" ] || rmdir "$lock_held" || say "Delete the folder $lock_held by hand." || :
-    lock_held=
+    [ -n "$lock_held" ] || return 0
+    pending_exit=
+    changing_lock=yes
+    # A group signal can stop the child before its trap runs. In that case
+    # leave our lock for finish. After a successful removal it may be someone else's.
+    if (trap '' HUP INT QUIT TERM; exec rmdir "$lock_held"); then
+        lock_held=
+    elif [ -z "$pending_exit" ]; then
+        say "Delete the folder $lock_held by hand." || :
+        lock_held=
+    fi
+    changing_lock=
+    [ -z "$pending_exit" ] || exit "$pending_exit"
 }
 
 # tools/install_city.sh owns the city: it unpacks, checks every file and leaves a good city alone.
@@ -765,11 +816,14 @@ main() {
     unset CDPATH
     temporary=
     lock_held=
+    changing_lock=
+    before_reader=
     terminal_settings=
     trap finish EXIT
-    trap 'exit 129' HUP
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
+    trap 'interrupted 129' HUP
+    trap 'interrupted 130' INT
+    trap 'interrupted 131' QUIT
+    trap 'interrupted 143' TERM
     read_options "$@"
     look_for_terminal
     read_system

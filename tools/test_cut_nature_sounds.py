@@ -1,3 +1,5 @@
+from pathlib import Path
+import tempfile
 import unittest
 
 import numpy as np
@@ -6,6 +8,21 @@ from cut_nature_sounds import RATE, TITLES, cuts_for, fade
 
 
 class TestCuts(unittest.TestCase):
+    def test_recut_preserves_every_other_credit(self):
+        from cut_nature_sounds import append_credits
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "credits.ron"
+            voice = '    ("Field cricket",),'
+            steps = '    ("Boots",),'
+            append_credits(path, [steps])
+            append_credits(path, [voice])
+            append_credits(path, [voice])
+            self.assertEqual(path.read_text().splitlines(), ["[", steps, voice, "]"])
+            path.write_text("bad list")
+            with self.assertRaises(ValueError):
+                append_credits(path, [voice])
+            self.assertEqual(path.read_text(), "bad list")
+
     @classmethod
     def setUpClass(cls):
         cls.samples = np.sin(np.arange(22 * RATE) * 0.1).astype("float32")

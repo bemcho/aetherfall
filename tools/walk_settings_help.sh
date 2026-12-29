@@ -9,7 +9,7 @@
 #                  and the wheel there still zooms the city, as city-zoomed shows.
 #   display-keys   Settings as it opens: the selected row speaks, its box right of the row.
 #   display, audio, graphics, controls, game   the pointer rests on one row of each tab.
-#   last-row-keys, last-row   the lowest row that has a tooltip (Watch Stair, Controls).
+#   last-row-keys, last-row   the lowest row that has a tooltip (Roll right, Controls).
 #   choice-off, choice-low   the pointer rests on the right arrow of Clouds (Game tab) and clicks it:
 #                  the box stays and its second line follows the new choice.
 #   *-away         the pointer has left the rows: the box is gone.
@@ -29,20 +29,19 @@ export ROADSIDE_WALK_OUT= NO_COLOR=1 WINIT_X11_SCALE_FACTOR=1
 export RUST_LOG='warn,aetherfall=info,gt_playtest=info'
 
 # The Settings window of these two sizes, in pixels: 560 wide in the middle, rows 25 inside its
-# edges, its top 1% down a window too low for the whole Controls page and centred on that page's
-# 1294 otherwise. Value rows are 50 apart, binding rows 48.
+# edges, its top 1% down, for both windows are too low for the whole Controls page, 1678 high. Value rows are 50 apart, binding rows 48.
 layout() {
     local width=${1%x*} height=${1#*x}
     content_left=$(((width - 560) / 2 + 25))
-    top=$((height > 1294 ? (height - 1294) / 2 : height / 100))
+    top=$((height / 100))
     name_x=$((content_left + 80))
     arrow_x=$((content_left + 483))
     keys_box_x=$((content_left + 524))
     double_x=$((width / 2 + 176))
-    # Watch Stair once the keys have revealed Reset all: scrolled up in the low window only.
+    # Roll right once the keys have revealed Reset all: the last but one of the whole rows in view.
     case $1 in
         1920x1080) last_row_y=830 ;;
-        2560x1440) last_row_y=$((top + 99 + 48 * 20)) ;;
+        2560x1440) last_row_y=1169 ;;
         *) fail "no layout for $1" ;;
     esac
 }

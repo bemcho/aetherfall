@@ -810,6 +810,7 @@ impl CityFlow {
 pub(super) mod shader_build {
     use std::{borrow::Cow, env, fs, path::PathBuf};
 
+    use sha2::{Digest, Sha256};
     use wesl::{
         CompileOptions, Resolver,
         error::ResolveError,
@@ -969,6 +970,15 @@ pub(super) mod shader_build {
         let engine =
             fs::read_to_string(&file).unwrap_or_else(|error| panic!("{}: {error}", file.display()));
         sun_penumbra::with_the_penumbra(&engine).unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// Holds a game shader that was written after one of Bevy's texts to that text.
+    pub(in crate::home::art) fn assert_text_of_bevys(package: &str, file: &str, sha256: &str) {
+        let path = registry_source(package).expect("Bevy's source").join(file);
+        let text =
+            fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let found = format!("{:x}", Sha256::digest(text));
+        assert_eq!(found, sha256, "{}", path.display());
     }
 
     /// The module path Bevy gives a `.wesl` asset: its asset path without the extension.

@@ -17,6 +17,7 @@ use bevy::{
     prelude::*,
     render::render_resource::TextureFormat,
     ui_widgets::ButtonPlugin,
+    world_serialization::WorldAsset,
 };
 use gt_settings::{
     MissingHelp, OpenSettings, RowHelp, RowHelps, RowId, SetGameValue, rows_without_help,
@@ -38,7 +39,7 @@ use crate::{
     home::{
         art::{
             city::{FirstPictureHold, installed_register_digest},
-            gardens::{GardenDecoration, GardenRoot, InHouse},
+            gardens::{FittedGarden, GardenDecoration, GardenRoot, InHouse},
             sky::WeatherClock,
         },
         live_home_app,
@@ -670,8 +671,15 @@ fn a_wrong_sum_a_short_file_and_a_missing_file_are_refused() {
     ));
 }
 
+// Log capture is local to the test thread. Otherwise another test polling
+// Bevy's shared task pool can run this fixture's PostUpdate and log its reason.
+fn keep_record_logs_on_this_thread(app: &mut App) {
+    app.edit_schedule(PostUpdate, |schedule| {
+        schedule.set_executor(SingleThreadedExecutor::new());
+    });
+}
+
 /// Live Home with Recorded chosen, before its first frame, that looks for a record in `sources`.
-/// It logs from this thread.
 fn unstarted_home(scratch: &Scratch, sources: RecordSources) -> App {
     let settings = format!("game.{SUN_SHADOWS_SETTING} = recorded\n");
     fs::write(scratch.0.join("settings.txt"), settings).expect("a settings file");
@@ -680,11 +688,11 @@ fn unstarted_home(scratch: &Scratch, sources: RecordSources) -> App {
     let flags = ["--home", "--new", "--home-save", save, "--agent-playtest"];
     let mut app = launch_app_with(scratch, &flags, |app| {
         add_headless_visibility(app);
+        // A fitted garden reports the assets it holds, including replacement scenes.
+        app.init_asset::<WorldAsset>();
         app.insert_resource(sources);
     });
-    app.edit_schedule(PostUpdate, |schedule| {
-        schedule.set_executor(SingleThreadedExecutor::new());
-    });
+    keep_record_logs_on_this_thread(&mut app);
     // These apps have no engine shader to answer.
     app.insert_resource(ShadowShader::ReadsTheRecord);
     app
@@ -692,7 +700,9 @@ fn unstarted_home(scratch: &Scratch, sources: RecordSources) -> App {
 
 fn plant_garden(app: &mut App, name: &str) -> Entity {
     let world = app.world_mut();
-    let root = world.spawn(GardenRoot::fixture()).id();
+    let root = world
+        .spawn((GardenRoot::fixture(), FittedGarden { full_ultra: true }))
+        .id();
     world.spawn((GardenDecoration(name.to_owned()), ChildOf(root)));
     root
 }
@@ -894,8 +904,21 @@ fn the_decal_goes_in_the_frame_the_record_may_no_longer_be_used() {
         fall_away(&mut app);
         assert!(record_decals(&mut app).is_empty(), "{case}");
 
-        // It is read again.
+        // A change of camera can invalidate the fit. This fixture has no
+        // meshes to warm, so supply the refit that a real bed would get.
         come_back(&mut app);
+        let world = app.world_mut();
+        let root = world
+            .query_filtered::<Entity, With<GardenRoot>>()
+            .single(world)
+            .unwrap();
+        if world.get::<FittedGarden>(root).is_none() {
+            world
+                .entity_mut(root)
+                .insert(FittedGarden { full_ultra: true });
+            app.update();
+            assert_eq!(judged_gardens(&app), UltraGardens::ToCome, "{case}");
+        }
         app.update();
     }
 }
@@ -917,6 +940,8 @@ fn wait_a_second(app: &mut App) {
 fn home_without_room(scratch: &Scratch) -> App {
     let made_up = MadeUp::in_scratch(scratch);
     let mut app = unstarted_home(scratch, made_up.sources());
+    // Let the first camera initialise its pipelines before fitting the mock bed.
+    app.update();
     app.insert_resource(Card {
         free_bytes: Some(0),
         ..card()
@@ -1070,6 +1095,29 @@ fn plants_new_in_a_frame_are_waited_for_though_nothing_is_held_back_yet() {
 
 fn judged_gardens(app: &App) -> UltraGardens {
     *app.world().resource::<UltraGardens>()
+}
+
+#[test]
+fn plants_left_by_a_removed_bed_cannot_start_loading_a_recording() {
+    let mut app = App::new();
+    app.init_resource::<UltraGardens>()
+        .add_systems(PostUpdate, super::judge_the_gardens);
+    // The old bed is hidden and its root and fit are gone. Its plants
+    // remain for several frames while the next Ultra layout loads.
+    let old = app.world_mut().spawn(Visibility::Hidden).id();
+    app.world_mut()
+        .spawn((GardenDecoration("olive".into()), ChildOf(old)));
+    app.update();
+    assert_ne!(judged_gardens(&app), UltraGardens::Planted);
+    app.world_mut().spawn(FittedGarden { full_ultra: false });
+    app.update();
+    app.update();
+    assert_ne!(judged_gardens(&app), UltraGardens::Planted);
+    plant_garden(&mut app, "cypress");
+    app.update();
+    assert_eq!(judged_gardens(&app), UltraGardens::ToCome);
+    app.update();
+    assert_eq!(judged_gardens(&app), UltraGardens::Planted);
 }
 
 #[test]
@@ -1480,9 +1528,9 @@ fn the_opening_line_is_set_only_when_it_changes() {
 
 /// The tabs of the Settings screen: Display, Audio, Graphics, Controls, then Game.
 const SETTINGS_TAB_COUNT: usize = 5;
-const RECORDED_SAYS: &str = "Finer shadows of plants and houses in parts of the city, recorded \
-    beforehand; everywhere else they are drawn live. Needs Gardens on Ultra, about 4 GB of free \
-    graphics memory and a recording made for this city. Not available on Mac.";
+const RECORDED_SAYS: &str = "Shows finer shadows of plants and houses in recorded areas and live \
+    shadows elsewhere. Needs Gardens on Ultra or Auto with the 16 GB preset, about 4 GB of free \
+    graphics memory and a recording made for this city. Unavailable on Mac.";
 
 fn shows(app: &mut App, line: &str) -> bool {
     let world = app.world_mut();
@@ -1505,7 +1553,9 @@ fn resting_on_the_row(scratch: &Scratch, sources: RecordSources, card: Card) -> 
     let settings = format!("game.{SUN_SHADOWS_SETTING} = recorded\n");
     fs::write(scratch.0.join("settings.txt"), settings).expect("a settings file");
     let mut app = live_home_app(scratch, |app| {
+        keep_record_logs_on_this_thread(app);
         add_ui_layout(app);
+        app.init_asset::<WorldAsset>();
         app.add_plugins(ButtonPlugin);
         open_the_screen(app);
         app.insert_resource(sources);
@@ -1529,6 +1579,24 @@ fn resting_on_the_row(scratch: &Scratch, sources: RecordSources, card: Card) -> 
 
 fn says(line: &str) -> String {
     format!("Recorded: {line} {RECORDED_SAYS}")
+}
+
+#[test]
+fn the_settings_row_logs_its_card_shortage_on_the_calling_thread() {
+    let scratch = Scratch::new("sun-record-settings-log");
+    let made_up = MadeUp::in_scratch(&scratch);
+    let no_room = Card {
+        free_bytes: Some(0),
+        ..card()
+    };
+    let logged = logged_by(&scratch, || {
+        let _app = resting_on_the_row(&scratch, made_up.sources(), no_room);
+    });
+
+    let needed = SPARE_BYTES + u64::from(SIDE * SIDE) * 18;
+    let reason = Unused::MemoryShort { needed };
+    let warning = format!("Home: recorded shadows unused: {reason}");
+    assert_eq!(logged.matches(&warning).count(), 1, "{logged}");
 }
 
 #[test]
