@@ -1875,7 +1875,8 @@ mod tests {
         let compact_audio = tab == "Audio" && size.y <= SMALL_SCREEN.y;
         if tab == "Audio" {
             assert_eq!(rows.len(), 5);
-            assert_eq!(settings_button(app, "Footsteps"), body);
+            let label = children_of(app, rows[4])[1];
+            assert_eq!(app.world().get::<Text>(label).unwrap().0, "Footsteps");
         }
         assert_column_gaps(app, rows, if compact_audio { 5. } else { gap });
         assert_eq!(
