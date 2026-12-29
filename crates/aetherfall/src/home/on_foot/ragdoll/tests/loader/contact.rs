@@ -2,6 +2,7 @@
 //! the ankle or the physics capsule. Check the real skin in the headless app.
 use super::*;
 mod follow;
+mod transitions;
 use crate::home::on_foot::{
     tests::climb,
     walker::{ANY_VELOCITY, Steering},
@@ -78,7 +79,7 @@ impl Soles {
         }
     }
 
-    fn gap(&self, world: &World, height: f32) -> f32 {
+    fn displayed(&self, world: &World) -> impl Iterator<Item = Vec3> + '_ {
         let actor = world.resource::<OnFoot>().figure;
         let skin = world.get::<Skin>(actor).unwrap();
         assert!(
@@ -91,17 +92,20 @@ impl Soles {
             .iter()
             .map(|(e, inv)| world.get::<GlobalTransform>(*e).unwrap().to_matrix() * *inv)
             .collect::<Vec<_>>();
-        self.points
-            .iter()
-            .map(|point| {
-                let mut shown = Vec3::ZERO;
-                for (&bone, &weight) in point.bones.iter().zip(&point.weights) {
-                    if weight > 0. {
-                        shown += palette[usize::from(bone)].transform_point3(point.rest) * weight;
-                    }
+        self.points.iter().map(move |point| {
+            let mut shown = Vec3::ZERO;
+            for (&bone, &weight) in point.bones.iter().zip(&point.weights) {
+                if weight > 0. {
+                    shown += palette[usize::from(bone)].transform_point3(point.rest) * weight;
                 }
-                shown.y - if shown.z < -0.79 { height } else { 0. }
-            })
+            }
+            shown
+        })
+    }
+
+    fn gap(&self, world: &World, height: f32) -> f32 {
+        self.displayed(world)
+            .map(|shown| shown.y - if shown.z < -0.79 { height } else { 0. })
             .fold(f32::INFINITY, f32::min)
     }
 }
