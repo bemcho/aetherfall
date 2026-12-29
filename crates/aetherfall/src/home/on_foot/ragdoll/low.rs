@@ -1,14 +1,9 @@
 //! Low poses in the player's frame. The hands take turns carrying weight,
 //! with the knees a quarter-cycle out of phase and the toes trailing on stone.
 use super::super::figure::CRAWL_CYCLE_M;
-use super::{ContactPhase, Skin, Stone};
+use super::{ContactPhase, Skin, Stone, smooth};
 use bevy::prelude::*;
 use std::f32::consts::{FRAC_PI_2, TAU};
-
-fn smooth(t: f32) -> f32 {
-    let t = t.clamp(0., 1.);
-    t * t * (3. - 2. * t)
-}
 
 fn swing(phase: f32) -> f32 {
     if phase < 0.5 {

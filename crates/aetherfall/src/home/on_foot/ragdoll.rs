@@ -38,6 +38,11 @@ pub(super) struct ContactPhase {
     pub(super) crouch: f32,
 }
 
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
 #[derive(Deserialize)]
 struct Rules {
     mass_kg: f32,

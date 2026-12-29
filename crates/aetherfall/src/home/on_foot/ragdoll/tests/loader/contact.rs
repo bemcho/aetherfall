@@ -3,6 +3,7 @@
 use super::*;
 mod follow;
 mod transitions;
+mod western;
 use crate::home::on_foot::{
     tests::climb,
     walker::{ANY_VELOCITY, Steering},
@@ -146,8 +147,12 @@ fn drive_walker(
     react(&mut walk, before, &*ground, dt);
     walk.moving = walk.walker.walked_m > before.walked_m;
     let w = walk.walker;
-    *actors.get_mut(walk.figure).unwrap() =
-        crate::home::on_foot::figure_place(w.shown_feet(&rules), w.facing, w.slope, 1.);
+    *actors.get_mut(walk.figure).unwrap() = crate::home::on_foot::figure_place(
+        w.shown_feet(&rules),
+        w.facing,
+        w.slope,
+        rules.scale.metres(1.),
+    );
 }
 
 fn frame(app: &mut App, keys: Steering) {

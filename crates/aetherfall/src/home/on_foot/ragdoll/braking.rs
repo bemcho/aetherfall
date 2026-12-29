@@ -1,6 +1,6 @@
 //! A runner plants a leading heel, carries the chest over it and brings
 //! the trailing foot forward. The same limited stride still meets the scene.
-use super::{Balance, ContactPhase, RULES, Skin, WalkRules};
+use super::{Balance, ContactPhase, RULES, Skin, WalkRules, smooth};
 use bevy::prelude::*;
 
 #[derive(Clone, Copy, Debug)]
@@ -10,11 +10,6 @@ pub(super) struct Stop {
     duration: f32,
     age: f32,
     remaining: f32,
-}
-
-fn smooth(t: f32) -> f32 {
-    let t = t.clamp(0., 1.);
-    t * t * (3. - 2. * t)
 }
 
 impl Balance {

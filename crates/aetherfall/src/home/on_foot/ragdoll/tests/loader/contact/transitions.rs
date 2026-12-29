@@ -9,10 +9,16 @@ enum Move {
     Crawl,
     Pull,
     Drop,
+    ShortDrop,
     Kick,
 }
 
 impl Move {
+    fn wall(self) -> f32 {
+        // At a lower lip the heels land before the hands finish withdrawing.
+        if self == Self::ShortDrop { 1.83 } else { WALL }
+    }
+
     fn keys(self, tick: usize) -> Steering {
         if self == Self::Crawl {
             return Steering {
@@ -24,7 +30,7 @@ impl Move {
             jumps: tick == 20 || (self == Self::Kick && tick == 96),
             forward: match self {
                 Self::Pull if tick == 98 => 1.,
-                Self::Drop if tick == 96 => -1.,
+                Self::Drop | Self::ShortDrop if tick == 96 => -1.,
                 _ => 0.,
             },
             ..default()
@@ -36,7 +42,7 @@ impl Move {
             return -p.y;
         }
         // The nearest way out of the lip is through its face or its top.
-        (-p.y).max((-0.79 - p.z).min(WALL - p.y))
+        (-p.y).max((-0.79 - p.z).min(self.wall() - p.y))
     }
 }
 
@@ -47,12 +53,18 @@ fn loaded_crawl_and_grip_transitions_clear_the_stone() {
     for source in [Source::Tidewarden, Source::Missing, Source::CityAdult] {
         let (mut app, _file) = loaded(source);
         let mesh = Soles::sample(app.world_mut(), f32::INFINITY);
-        for action in [Move::Crawl, Move::Pull, Move::Drop, Move::Kick] {
+        for action in [
+            Move::Crawl,
+            Move::Pull,
+            Move::Drop,
+            Move::Kick,
+            Move::ShortDrop,
+        ] {
             let crawl = action == Move::Crawl;
             let stone = if crawl {
                 square()
             } else {
-                climb::stone(&climb::obstacle(WALL, 3., 0.))
+                climb::stone(&climb::obstacle(action.wall(), 3., 0.))
             };
             prepare(&mut app, stone);
             if !crawl {
@@ -62,7 +74,8 @@ fn loaded_crawl_and_grip_transitions_clear_the_stone() {
             let mut jump = (0., 0, 0);
             let mut last = Vec::new();
             let mut held = false;
-            for tick in 0..if action == Move::Pull { 210 } else { 145 } {
+            let frames = if action == Move::Pull { 210 } else { 145 };
+            for tick in 0..frames {
                 frame(&mut app, action.keys(tick));
                 let world = app.world();
                 held |= crate::home::on_foot::hanging(world.resource::<OnFoot>());

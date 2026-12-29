@@ -1,7 +1,22 @@
 //! Pin the palms in the lip's world frame and fold the feet away from the
 //! face while the arms take load. Both the detector and pose use this fit.
-use super::{super::climb::ArmReach, Skin};
+use super::{super::climb::ArmReach, Skin, smooth};
 use bevy::prelude::*;
+
+/// Take the ankle up the face, then over the lip. The clip alone
+/// crosses the corner diagonally. A hard clamp releases it in one frame.
+fn over_lip(at: Vec3, edge: Vec2, phase: f32) -> Vec3 {
+    let toe = edge.x - 0.235;
+    let high = at.y - edge.y;
+    let near = smooth((at.z - toe + 0.15) / 0.15);
+    let lift = smooth((high + 0.38) / 0.36) * near;
+    let over = smooth((high + 0.055) / 0.22);
+    let mut goal = at;
+    goal.y = at.y.lerp(at.y.max(edge.y + 0.175), lift);
+    goal.z = at.z.min(toe).lerp(at.z, over);
+    let carrying = smooth(phase / 0.2) * (1. - smooth((phase - 0.50) / 0.11));
+    at.lerp(goal, carrying)
+}
 
 impl Skin {
     pub(in super::super) fn arm_reach(&self) -> ArmReach {
@@ -20,8 +35,7 @@ impl Skin {
     /// Unload in the same frame used by the catch. Taking the air clip
     /// directly would put the wrists back at belt height in one picture.
     pub(super) fn withdraw(&self, local: &mut [Transform], lip: Vec2, held: f32, seconds: f32) {
-        let t = (seconds / 0.235).clamp(0., 1.);
-        let weight = held * (1. - t * t * (3. - 2. * t));
+        let weight = held * (1. - smooth(seconds / 0.235));
         if weight > 0. {
             self.hold_lip(local, lip, weight, 0.);
         }
@@ -66,19 +80,13 @@ impl Skin {
             for (j, from) in leg.into_iter().zip(old) {
                 local[j].rotation = from.slerp(local[j].rotation, support).normalize();
             }
-            // Let the heel rise past the corner before the knee drives
-            // forward. Joint blending alone cuts diagonally through it.
-            let foot = self.joint(local, leg[2]);
-            let tip = edge.x - 0.235;
-            if phase > 0. && foot.translation.y < edge.y + 0.15 && foot.translation.z > tip {
-                let pole = self.knee_pole(local, leg);
-                self.plant(
-                    local,
-                    leg,
-                    foot.translation.with_z(tip),
-                    pole,
-                    foot.rotation,
-                );
+            if phase > 0. {
+                let foot = self.joint(local, leg[2]);
+                let goal = over_lip(foot.translation, edge, phase);
+                if goal.distance_squared(foot.translation) > 1e-8 {
+                    let pole = self.knee_pole(local, leg);
+                    self.plant(local, leg, goal, pole, foot.rotation);
+                }
             }
         }
     }
@@ -96,13 +104,19 @@ impl Skin {
         let before = self.joint(local, arm[2]);
         let glove = Quat::from_rotation_x(-1.48) * self.joint(&self.bind, arm[2]).rotation;
         let mut goal = before.translation.lerp(wrist, weight);
-        // Keep the glove on the near side until the palm is over the lip.
-        // On release the same arc takes the fingers out before lowering.
+        let mut turn = weight;
         if phase == 0. {
-            let clear = ((wrist.y - goal.y) / 0.13).clamp(0., 1.);
-            goal.z = goal.z.min(wrist.z - clear * 0.15);
+            // A straight line from belt to lip passes close to the
+            // shoulder and flips the elbow as the wrist passes it.
+            // Swing outside the shoulder, flatten the palm and only
+            // then reach across. Reverse this arc on release.
+            let outside = 4. * weight * (1. - weight);
+            goal.x += sign * 0.215 * outside;
+            goal.y = before.translation.y.lerp(wrist.y, (weight / 0.82).min(1.)) + 0.045 * outside;
+            goal.z = goal.z.min(wrist.z - 0.17 * smooth((1. - weight) / 0.22));
+            turn = (weight / 0.77).min(1.);
         }
-        let aim = before.rotation.slerp(glove, weight).normalize();
+        let aim = before.rotation.slerp(glove, turn).normalize();
         self.plant(local, arm, goal, Vec3::new(0.55 * sign, -0.5, -1.), aim);
         // Ease the elbow pole in and out at the free end of the reach.
         let blend = (weight * 5.).min(1.);
