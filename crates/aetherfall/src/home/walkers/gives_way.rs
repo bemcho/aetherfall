@@ -1045,6 +1045,26 @@ pub(in crate::home) mod tests {
             }
         }
 
+        /// Somebody who has stepped aside to `east`, 3.3 m to the north, and hardly walks on.
+        fn who_dawdles(east: f32) -> Self {
+            Self {
+                pace_m_s: 0.1,
+                ..Self::who_stands(east, 3.3)
+            }
+        }
+
+        /// Somebody at 0 who walks `aside_m` to the right of their line and wants to be at `aim_m`.
+        fn who_is_aside(aside_m: f32, aim_m: f32) -> Self {
+            Self {
+                now: Sidestep {
+                    by: Vec2::new(aside_m, 0.0),
+                    aim_m,
+                    ..Sidestep::default()
+                },
+                ..Self::who_walks(0.0)
+            }
+        }
+
         fn planned(&self, looks: u16) -> Vec<Moment> {
             let activity = if self.pace_m_s > 0.0 {
                 Activity::Walk
@@ -1242,6 +1262,40 @@ pub(in crate::home) mod tests {
             look.decide(0);
             assert!(aim_m(look, 0).abs() > look.residents.gives_way.neighbour_m);
             assert!(is_past(look, 0));
+        });
+    }
+
+    /// Fails if who had to go far aside for the player finds no way there once the player is gone.
+    #[test]
+    fn who_is_far_aside_still_finds_the_way_between_two_people_there() {
+        // One is on their line, and the farthest way leads into the other.
+        let people = [
+            Someone::who_is_aside(-0.61, -0.9),
+            Someone::who_dawdles(0.0),
+            Someone::who_dawdles(-1.47),
+        ];
+        with_a_look(&people, None, |look| {
+            assert!(!is_past(look, 0));
+            look.decide(0);
+            assert!(is_past(look, 0), "aims {}", aim_m(look, 0));
+        });
+    }
+
+    #[test]
+    fn who_is_not_far_aside_goes_no_farther_for_somebody_who_walks() {
+        let people = [Someone::who_is_aside(-0.3, -0.3), Someone::who_dawdles(0.0)];
+        with_a_look(&people, None, |look| {
+            look.decide(0);
+            assert!(!is_past(look, 0));
+            assert!(aim_m(look, 0).abs() <= look.residents.gives_way.neighbour_m);
+        });
+    }
+
+    #[test]
+    fn who_is_far_aside_goes_back_to_their_way_when_it_is_free() {
+        with_a_look(&[Someone::who_is_aside(-0.61, -0.9)], None, |look| {
+            look.decide(0);
+            assert_eq!(aim_m(look, 0), 0.0);
         });
     }
 
