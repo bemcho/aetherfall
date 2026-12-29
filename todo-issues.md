@@ -1670,3 +1670,14 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
 - Keep expiry distinct from a successful frame. Have the walk report the expiry and
   pending pipelines immediately, and test the delayed case without treating Game ready
   as proof that the picture was drawn.
+
+## Recorded-setting tests can write to another test's log
+
+On 29/12/2026, combined tool verification at `476b81c6` failed in queue job
+`37914b10f22d49eb97a29ae702237fff`. The no-folder test in
+`crates/aetherfall/src/home/art/sun_record/tests.rs` captured both its own
+message and a warning that the separate 20 × 20 fixture lacked 1,073,749,024 bytes.
+The no-folder app has no index from which to compute that number.
+Check the settings-row fixture's parallel PostUpdate schedule against the
+thread-local capture in `crates/aetherfall/src/lib.rs`. Isolate the fixture
+on the originating thread. Preserve the existing one-message assertion.

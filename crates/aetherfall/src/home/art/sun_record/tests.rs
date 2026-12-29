@@ -1516,6 +1516,24 @@ fn says(line: &str) -> String {
 }
 
 #[test]
+fn the_settings_row_logs_its_card_shortage_on_the_calling_thread() {
+    let scratch = Scratch::new("sun-record-settings-log");
+    let made_up = MadeUp::in_scratch(&scratch);
+    let no_room = Card {
+        free_bytes: Some(0),
+        ..card()
+    };
+    let logged = logged_by(&scratch, || {
+        resting_on_the_row(&scratch, made_up.sources(), no_room);
+    });
+
+    let needed = SPARE_BYTES + u64::from(SIDE * SIDE) * 18;
+    let reason = Unused::MemoryShort { needed };
+    let warning = format!("Home: recorded shadows unused: {reason}");
+    assert_eq!(logged.matches(&warning).count(), 1, "{logged}");
+}
+
+#[test]
 fn the_open_box_shows_the_line_as_it_comes_changes_and_goes() {
     let scratch = Scratch::new("sun-record-line-in-the-box");
     let made_up = MadeUp::in_scratch(&scratch);
