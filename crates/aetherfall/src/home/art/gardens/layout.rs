@@ -3,9 +3,8 @@
 //! The schema is the `SCHEMA` section of `tools/check_garden_layout.py`, which 3d_assets runs on a
 //! release before shipping it. That tool is stricter on purpose: it also refuses what this reader
 //! never looks at, such as an unlisted file or the inside of a species GLB. Every file the game
-//! reads is pinned by `SHA256SUMS`: a file that differs from its line is a pin mismatch. The check
-//! reads every listed file outside `species/close/`, tens of megabytes, so it runs off the main
-//! thread.
+//! reads is pinned by `SHA256SUMS`. A file that differs from its line is a pin mismatch. The check
+//! reads the whole required payload off the main thread and parses the same bytes it checked.
 //!
 //! The detail and distance tiers are every species' and every plant's. A release may also have a
 //! close tier, for the species that have a close mesh, and may give a species the share of light
@@ -59,6 +58,7 @@ const SUMS: &str = "SHA256SUMS";
 const LAYOUT: &str = "garden-layout.json";
 const SUBTRACTIONS: &str = "subtractions.json";
 const FLOWERING: &str = "flowering.json";
+const HASH_BLOCK_BYTES: usize = 1 << 20;
 /// The layout format this game reads.
 const FORMAT: u32 = 1;
 /// A species may not take the name of the study's all-near inspection assemblies.
@@ -631,13 +631,16 @@ pub(super) fn read_release(folder: &Path) -> Result<GardenRelease, GardenError> 
     }
     let manifest = read_text(folder, SUMS)?;
     let sums = parse_sums(&manifest)?;
-    for required in [LAYOUT, SUBTRACTIONS, FLOWERING] {
-        listed(&sums, required)?;
-    }
-    check_pins(folder, &sums)?;
-    let layout: LayoutFile = read_json(folder, LAYOUT)?;
-    let subtractions: Subtractions = read_json(folder, SUBTRACTIONS)?;
-    let flowering: FloweringFile = read_json(folder, FLOWERING)?;
+    let layout: LayoutFile = read_pinned_json(folder, LAYOUT, &sums)?;
+    let subtractions: Subtractions = read_pinned_json(folder, SUBTRACTIONS, &sums)?;
+    let flowering: FloweringFile = read_pinned_json(folder, FLOWERING, &sums)?;
+    check_pins(
+        folder,
+        sums.iter().filter(|(file, _)| {
+            !matches!(file.as_str(), LAYOUT | SUBTRACTIONS | FLOWERING)
+                && !is_checked_on_its_own(file)
+        }),
+    )?;
     check_layout(&layout, &sums)?;
     let (close_pins, lost_close) = pin_close_meshes(&layout.species, &sums);
     let stray_close = stray_close_files(&layout.species, &sums);
@@ -732,8 +735,9 @@ fn check_maps(
     tier: Tier,
     pins: &BTreeMap<String, String>,
 ) -> Result<(), GardenError> {
-    pins.iter()
-        .try_for_each(|(file, sha256)| check_pinned(folder, file, sha256))?;
+    if !pins.is_empty() {
+        check_pins(folder, pins)?;
+    }
     let maps = maps_folder(tier);
     let entries = match fs::read_dir(folder.join(&maps)) {
         Ok(entries) => entries,
@@ -756,11 +760,16 @@ fn is_checked_on_its_own(file: &str) -> bool {
         .any(|tier| file.starts_with(&tier_folder(tier)))
 }
 
-/// Reads every listed file against its line, but for those checked on their own.
-fn check_pins(folder: &Path, sums: &BTreeMap<String, String>) -> Result<(), GardenError> {
-    sums.iter()
-        .filter(|(file, _)| !is_checked_on_its_own(file))
-        .try_for_each(|(file, sha256)| check_pinned(folder, file, sha256))
+/// Reuse one read buffer across a batch of model and texture checks.
+fn check_pins<'a>(
+    folder: &Path,
+    pins: impl IntoIterator<Item = (&'a String, &'a String)>,
+) -> Result<(), GardenError> {
+    let mut block = vec![0; HASH_BLOCK_BYTES];
+    for (file, sha256) in pins {
+        check_pinned(folder, file, sha256, &mut block)?;
+    }
+    Ok(())
 }
 
 /// Reads the whole close mesh's file of `species` against its line `sha256`.
@@ -769,7 +778,12 @@ pub(super) fn check_close_file(
     species: &str,
     sha256: &str,
 ) -> Result<(), GardenError> {
-    check_pinned(folder, &species_file(Tier::Close, species), sha256)
+    check_pinned(
+        folder,
+        &species_file(Tier::Close, species),
+        sha256,
+        &mut vec![0; HASH_BLOCK_BYTES],
+    )
 }
 
 /// The species that declare a close mesh.
@@ -811,7 +825,12 @@ fn check_middle_file(
     maps: &BTreeMap<String, String>,
 ) -> Result<(), GardenError> {
     let file = species_file(Tier::Middle, species);
-    check_pinned(folder, &file, listed(sums, &file)?)?;
+    check_pinned(
+        folder,
+        &file,
+        listed(sums, &file)?,
+        &mut vec![0; HASH_BLOCK_BYTES],
+    )?;
     check_maps(folder, Tier::Middle, maps)
 }
 
@@ -895,8 +914,8 @@ fn listed<'a>(sums: &'a BTreeMap<String, String>, file: &str) -> Result<&'a str,
         .ok_or_else(|| GardenError::invalid(file, format!("not listed in {SUMS}")))
 }
 
-fn check_pinned(folder: &Path, file: &str, sha256: &str) -> Result<(), GardenError> {
-    if sha256_of(folder, file)? == sha256 {
+fn check_digest(file: &str, expected: &str, actual: &str) -> Result<(), GardenError> {
+    if expected == actual {
         Ok(())
     } else {
         Err(GardenError::PinMismatch {
@@ -905,16 +924,18 @@ fn check_pinned(folder: &Path, file: &str, sha256: &str) -> Result<(), GardenErr
     }
 }
 
-fn sha256_of(folder: &Path, file: &str) -> Result<String, GardenError> {
+fn check_pinned(
+    folder: &Path,
+    file: &str,
+    sha256: &str,
+    block: &mut [u8],
+) -> Result<(), GardenError> {
     let mut reader = fs::File::open(folder.join(file)).map_err(|error| io_error(file, &error))?;
     let mut hasher = Sha256::new();
-    let mut block = vec![0; 1 << 20];
     loop {
-        let read = reader
-            .read(&mut block)
-            .map_err(|error| io_error(file, &error))?;
+        let read = reader.read(block).map_err(|error| io_error(file, &error))?;
         if read == 0 {
-            return Ok(format!("{:x}", hasher.finalize()));
+            return check_digest(file, sha256, &format!("{:x}", hasher.finalize()));
         }
         hasher.update(&block[..read]);
     }
@@ -924,9 +945,17 @@ fn read_text(folder: &Path, file: &str) -> Result<String, GardenError> {
     fs::read_to_string(folder.join(file)).map_err(|error| io_error(file, &error))
 }
 
-fn read_json<T: DeserializeOwned>(folder: &Path, file: &str) -> Result<T, GardenError> {
-    serde_json::from_str(&read_text(folder, file)?)
-        .map_err(|error| GardenError::invalid(file, error.to_string()))
+fn read_pinned_json<T: DeserializeOwned>(
+    folder: &Path,
+    file: &str,
+    sums: &BTreeMap<String, String>,
+) -> Result<T, GardenError> {
+    let pin = listed(sums, file)?;
+    let bytes = fs::read(folder.join(file)).map_err(|error| io_error(file, &error))?;
+    check_digest(file, pin, &format!("{:x}", Sha256::digest(&bytes)))?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|error| io_error(file, &io::Error::new(io::ErrorKind::InvalidData, error)))?;
+    serde_json::from_str(text).map_err(|error| GardenError::invalid(file, error.to_string()))
 }
 
 fn io_error(file: &str, error: &io::Error) -> GardenError {
@@ -2435,11 +2464,25 @@ mod tests {
     }
 
     #[test]
-    fn malformed_json_is_invalid() {
-        let (_scratch, folder) = release_in("gardens-layout-json");
-        write(&folder, LAYOUT, b"{ not json");
-        seal(&folder);
-        assert_eq!(refusal(&folder).refusal(), Refusal::Invalid);
+    fn each_garden_document_must_match_its_pin_before_parsing() {
+        for file in [LAYOUT, SUBTRACTIONS, FLOWERING] {
+            let (_scratch, folder) = release_in("gardens-document-pin");
+            write(&folder, file, b"{ incomplete");
+            assert_eq!(
+                refusal(&folder),
+                GardenError::PinMismatch { file: file.into() }
+            );
+            seal(&folder);
+            assert_eq!(refusal(&folder).refusal(), Refusal::Invalid, "{file}");
+            write(&folder, file, &[0xff]);
+            seal(&folder);
+            assert!(
+                matches!(refusal(&folder), GardenError::Unreadable { .. }),
+                "{file}"
+            );
+            unlist(&folder, file);
+            assert_eq!(refusal(&folder).refusal(), Refusal::Invalid, "{file}");
+        }
     }
 
     #[test]
