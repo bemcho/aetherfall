@@ -85,6 +85,10 @@ struct Loading;
 #[derive(Component)]
 struct Caption;
 
+/// The UI variant to prepare while the loading camera still draws the splash.
+#[derive(Resource)]
+struct HomeUiWarmup(bevy::ui_render::UiPipelineKey);
+
 pub(crate) fn add_splash(app: &mut App, flags: &Flags) {
     // A film starts on the first picture of the scene, and leaves `splash.txt` alone.
     if flags.capture.is_some() || app.get_sub_app(RenderApp).is_none() {
@@ -352,6 +356,58 @@ pub(crate) mod tests {
         app.insert_sub_app(RenderApp, bevy::app::SubApp::new());
         add_splash(&mut app, &flags);
         assert!(!app.is_plugin_added::<SplashPlugin>());
+    }
+
+    #[test]
+    fn the_splash_prepares_the_home_ui_before_the_camera_changes() {
+        use crate::graphics::renderer;
+        use bevy::{
+            ecs::system::RunSystemOnce, render::render_resource::TextureFormat,
+            ui::DefaultUiCamera, window::WindowResolution,
+        };
+
+        for scale in ["1", "2"] {
+            let scratch = Scratch::new(&format!("splash-camera-{scale}"));
+            let settings = format!(
+                "game.gfx_scale = {scale}\ngame.gfx_aa = taa\ngame.gfx_home_look = on\ngame.clouds = ultra\n"
+            );
+            fs::write(scratch.0.join("settings.txt"), settings).unwrap();
+            let mut app = home::live_home_app(&scratch, |app| {
+                renderer_with_picture(app);
+                app.world_mut().spawn((
+                    Window {
+                        resolution: WindowResolution::new(1920, 1080),
+                        ..default()
+                    },
+                    PrimaryWindow,
+                ));
+            });
+            let prepared = app
+                .sub_app(RenderApp)
+                .world()
+                .get_resource::<HomeUiWarmup>()
+                .map(|request| request.0);
+            assert!(has::<Splash>(&mut app));
+            assert!(!has::<SplashReady>(&mut app));
+
+            // Read the actual UI target, including the second camera at 2×,
+            // without a window or device. The mock render app has no extractor.
+            app.remove_sub_app(RenderApp);
+            renderer::attach_to_built(&mut app);
+            let camera = app
+                .world_mut()
+                .run_system_once(|cameras: DefaultUiCamera| cameras.get())
+                .unwrap()
+                .expect("the camera showing the splash");
+            assert_eq!(app.world().get::<Camera2d>(camera).is_some(), scale == "2");
+            let first_home = renderer::draw_a_frame_of(&mut app, camera);
+            assert_eq!(first_home.ui, TextureFormat::Rgba16Float);
+            assert!(
+                prepared.is_some_and(|key| key.target_format == first_home.ui && key.anti_alias),
+                "no UI pipeline requested for {:?} at {scale}× before the handoff",
+                first_home.ui,
+            );
+        }
     }
 
     #[test]
