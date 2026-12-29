@@ -134,24 +134,27 @@ impl Skin {
             let hip = self.joint(pose, thigh).translation;
             let open = 0.37 + 0.32 * walk * (TAU * knee_phase).cos();
             let aim = Vec3::new(sign * open.sin(), 0., -open.cos());
+            let knee_lift = if self.roadside { 0.088 } else { 0.070 };
             let bend = floor.joint(
                 hip,
                 aim,
                 pose[shin].translation.length() * self.scale,
-                knee[side] + swing(knee_phase) * 0.088 * walk,
+                knee[side] + swing(knee_phase) * knee_lift * walk,
             );
-            // The heel follows while the toe drags. On the compact rig
-            // both knees can carry weight together. Unload the trailing
-            // toe while both palms are down, before the next reach.
-            let mut relax = if side == 0 {
-                0.052 * (1. - smooth(walk * 3.))
+            // The compact rig can bear on both knees at once. Roll off
+            // one toe while both hands plant. Transfer the load to the
+            // other toe during the reach, leaving the last one up at rest.
+            let relax = if self.roadside {
+                if side == 0 {
+                    0.052 * (1. - smooth(walk * 3.))
+                } else {
+                    0.
+                }
             } else {
-                0.
+                let turn = (TAU * hand_phase).cos();
+                let at_rest = f32::from(turn > 0.);
+                0.052 * at_rest.lerp(smooth(turn / 0.60), walk)
             };
-            if !self.roadside {
-                let transfer = (hand_phase - 0.50).abs();
-                relax = relax.max(0.048 * smooth((0.083 - transfer) / 0.044) * smooth(walk * 3.));
-            }
             let back = Vec3::new(-sign * 0.11, 0., -1.).normalize();
             let ankle = floor.joint(
                 bend,
