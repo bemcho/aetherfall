@@ -412,15 +412,42 @@ impl Climb {
             Support::Air if self.elapsed_s - end_s < 2. => {
                 self.down_m_s = -rules.scale.real(fall.velocity.y);
             }
-            Support::Floor { .. }
+            Support::Floor { normal }
                 if !solid.is_in_deep_water(fall.feet, rules.limits())
                     && fall.feet.distance(self.landing) <= rules.scale.metres(FIT_M) =>
             {
                 self.landed_s = Some(fall.seconds_left);
+                if normal == Vec3::Y
+                    && let Some(stone) = solid.climbing_stone()
+                {
+                    return Some(self.settle_on_flat_stone(stone, fall.feet, rules));
+                }
             }
             _ => return None,
         }
         Some(fall.feet)
+    }
+
+    /// The air cast can stop a fraction of a millimetre inside level paving.
+    /// Ask the stone for the same footing a walk would use, without moving
+    /// sideways or letting a bystander decide the height of the ground.
+    fn settle_on_flat_stone(&self, stone: &Stone, feet: Vec3, rules: &WalkRules) -> Vec3 {
+        let body = rules.body();
+        let limits = rules.limits();
+        let step = stone.step(feet, Vec2::ZERO, body, limits);
+        let mm = rules.scale.metres(0.001);
+        if !step.blocked
+            && step.ground_normal == Vec3::Y
+            && step.feet.xz() == feet.xz()
+            && (step.feet.y - feet.y).abs() <= mm
+            && step.feet.distance(self.landing) <= mm
+            && stone.is_clear(step.feet, body)
+            && !stone.is_in_deep_water(step.feet, limits)
+        {
+            feet.with_y(step.feet.y)
+        } else {
+            feet
+        }
     }
 
     pub(super) fn landed(&self) -> bool {
