@@ -9,7 +9,7 @@ use bevy::{
     window::PrimaryWindow,
 };
 use gt_camera::OrbitCamera;
-use gt_collision::{BodySize, Flown, SolidMesh, StepLimits, Stepped};
+use gt_collision::{BodySize, Flown, Over, OverLimits, SolidMesh, StepLimits, Stepped};
 
 use super::{
     OnFoot, Trial, edge,
@@ -51,6 +51,16 @@ pub(super) trait Footing {
     fn is_clear(&self, feet: Vec3, body: BodySize) -> bool;
     /// Whether whoever came down at `feet` is in water too deep to walk in.
     fn is_in_deep_water(&self, feet: Vec3, limits: StepLimits) -> bool;
+
+    /// Only a loaded square or city can vouch for a whole climb.
+    fn climbing_stone(&self) -> Option<&Stone> {
+        None
+    }
+
+    /// Check the occupied corridor again as people, doors and held cells change.
+    fn free_for_climb(&self, _from: Vec3, _to: Vec3, _body: BodySize) -> bool {
+        false
+    }
 }
 
 impl Footing for SolidMesh {
@@ -131,6 +141,20 @@ impl Footing for Stone {
             Self::Square(square) => square.mesh.is_in_deep_water(feet, limits),
         }
     }
+
+    fn climbing_stone(&self) -> Option<&Stone> {
+        Some(self)
+    }
+
+    fn free_for_climb(&self, from: Vec3, to: Vec3, body: BodySize) -> bool {
+        let margin = Vec2::splat(body.radius_m);
+        let low = from.xz().min(to.xz()) - margin;
+        let high = from.xz().max(to.xz()) + margin;
+        match self {
+            Self::City(ground) => ground.covers_climb(low, high, from, to, body),
+            Self::Square(square) => square.bounds.contains(low) && square.bounds.contains(high),
+        }
+    }
 }
 
 /// Where the walk's stone lies, and the city that it has to be of. A resource only where that is not
@@ -190,7 +214,20 @@ impl Stone {
         }
     }
 
-    fn floor(&self, at: Vec3, up: f32, down: f32) -> Option<(f32, Vec3)> {
+    pub(super) fn over(
+        &self,
+        feet: Vec3,
+        ahead: Vec2,
+        body: BodySize,
+        limits: OverLimits,
+    ) -> Option<Over> {
+        match self {
+            Self::City(ground) => ground.over(feet, ahead, body, limits),
+            Self::Square(square) => square.mesh.over(feet, ahead, body, limits),
+        }
+    }
+
+    pub(super) fn floor(&self, at: Vec3, up: f32, down: f32) -> Option<(f32, Vec3)> {
         match self {
             Self::City(ground) => ground.floor(at, up, down),
             Self::Square(square) => square.mesh.floor(at, up, down),

@@ -187,6 +187,25 @@ fn walker_at(x: f32, z: f32) -> Walker {
     }
 }
 
+#[test]
+fn a_person_on_the_far_side_prevents_a_climb_even_after_takeoff() {
+    let on = climb::rail();
+    let rules = WalkRules::in_metres();
+    let adult = Somebody::at(0.1, -1.75);
+    let among = AmongPeople::of(adult.posts(), rules.body().radius_m, &on);
+    let mut walker = climb::ready();
+    climb::space(&mut walker, &among);
+    assert!(matches!(walker.posture, Posture::InTheAir(_)));
+    let mut walker = climb::ready();
+    climb::space(&mut walker, &on);
+    climb::advance(&mut walker, &on, 0.2);
+    assert!(matches!(walker.posture, Posture::Climbing(_)));
+    climb::advance(&mut walker, &among, 0.2);
+    assert_eq!(walker.posture, Posture::Standing);
+    assert_eq!(walker.feet, Vec3::ZERO);
+    assert_eq!(walker.velocity_m_s, Vec2::ZERO);
+}
+
 /// The most that any picture led back against the held key.
 fn led_back(way: &[Vec3], heading: Vec2) -> f32 {
     way.windows(2)

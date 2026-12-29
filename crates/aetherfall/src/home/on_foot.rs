@@ -1,4 +1,5 @@
 //! The trial owns only the live Home view. All positions are in the city's world frame.
+mod climb;
 mod crawl;
 mod edge;
 mod eye;
@@ -724,6 +725,15 @@ impl Footing for AsTheGateStands<'_> {
     fn is_in_deep_water(&self, feet: Vec3, limits: StepLimits) -> bool {
         self.stone.is_in_deep_water(feet, limits)
     }
+
+    fn climbing_stone(&self) -> Option<&Stone> {
+        Some(self.stone)
+    }
+
+    fn free_for_climb(&self, from: Vec3, to: Vec3, body: BodySize) -> bool {
+        self.share_of(from, (to - from).xz(), body) == 1.
+            && self.stone.free_for_climb(from, to, body)
+    }
 }
 
 fn step(
@@ -785,12 +795,8 @@ fn step(
 
 fn pose(walk: Res<OnFoot>, mut figures: Query<&mut Transform>) {
     if let Ok(mut root) = figures.get_mut(walk.figure) {
-        let Walker {
-            feet,
-            facing,
-            slope,
-            ..
-        } = walk.walker;
+        let Walker { facing, slope, .. } = walk.walker;
+        let feet = walk.walker.shown_feet(&walk.rules);
         *root = figure_place(feet, facing, slope, walk.rules.scale.metres(1.));
     }
 }

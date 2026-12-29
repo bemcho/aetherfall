@@ -1,5 +1,6 @@
 use super::{
     OnFoot, OnFootSystems,
+    climb::ClimbPose,
     jump::{JumpShow, Jumped},
     roll::{RollShow, Rolled},
     walker::{Posture, WalkRules, Walker, direction_of},
@@ -132,6 +133,7 @@ struct Clips<T> {
     lying: Option<Low<T>>,
     roll: Option<Rolled<T>>,
     jump: Option<Jumped<T>>,
+    climb: Option<T>,
 }
 
 /// Resting and getting on, of somebody who is not upright.
@@ -159,7 +161,8 @@ impl<T> Clips<T> {
             crouched: self.crouched.map(|low| low.map(&mut change)),
             lying: self.lying.map(|low| low.map(&mut change)),
             roll: self.roll.map(|roll| roll.map(&mut change)),
-            jump: self.jump.map(|jump| jump.map(change)),
+            jump: self.jump.map(|jump| jump.map(&mut change)),
+            climb: self.climb.map(change),
         }
     }
 }
@@ -294,6 +297,12 @@ fn model(
                 })
             })
             .transpose()?,
+        // The sealed thirteen-clip pack still supplies all of its original moves.
+        climb: file
+            .named_animations
+            .get("ClimbUp")
+            .filter(|_| has_every_move)
+            .cloned(),
     };
     Ok(Some((scene.clone(), clips)))
 }
@@ -310,11 +319,16 @@ fn resolve(
     let Ok(load) = loading.get(walk.figure) else {
         return;
     };
-    let (scene, animations) = match model(&server, &files, load) {
+    let (scene, mut animations) = match model(&server, &files, load) {
         Ok(None) => return,
         Err(error) => return Loading::retry(&mut commands, &server, &walk, load.figure, error),
         Ok(Some(model)) => model,
     };
+    animations.climb = animations.climb.filter(|clip| {
+        clip_files
+            .get(clip)
+            .is_some_and(|clip| (clip.duration() - 2. / 3.).abs() < 0.001)
+    });
     let lengths_s = animations
         .clone()
         .map(|clip| clip_files.get(&clip).map_or(1., AnimationClip::duration));
@@ -360,6 +374,7 @@ struct Gait {
     idle_s: f32,
     roll: RollShow,
     jump: JumpShow,
+    climb: ClimbPose,
 }
 
 impl Gait {
@@ -377,6 +392,7 @@ impl Gait {
             idle_s: 0.,
             roll: RollShow::default(),
             jump: JumpShow::default(),
+            climb: ClimbPose::default(),
         }
     }
 
@@ -390,7 +406,7 @@ impl Gait {
 
     /// How much a roll, which lies over a jump, and that jump leave to the other clips.
     fn on_foot(&self) -> f32 {
-        self.roll.leaves() * self.jump.leaves()
+        self.roll.leaves() * self.jump.leaves() * self.climb.leaves()
     }
 
     /// How much of each clip shows. Together they are 1.
@@ -403,14 +419,19 @@ impl Gait {
             idle: (1. - moving) * of,
             walk: moving * of,
         };
+        let free = self.climb.leaves();
+        let mut jump = self.jump.weights().map(|of| of * self.roll.leaves() * free);
+        jump.air += self.climb.air;
+        jump.land += self.climb.land;
         Clips {
             idle: (1. - moving) * upright,
             walk: moving * upright * (1. - self.running),
             run: Some(moving * upright * self.running),
             crouched: Some(share(low)),
             lying: Some(share(lying)),
-            roll: Some(self.roll.weights()),
-            jump: Some(self.jump.weights().map(|of| of * self.roll.leaves())),
+            roll: Some(self.roll.weights().map(|of| of * free)),
+            jump: Some(jump),
+            climb: Some(self.climb.up),
         }
     }
 
@@ -445,15 +466,30 @@ impl Gait {
         }
         let jump = clips.jump.zip(lengths_s.jump).zip(weights.jump);
         if let Some(((clip, lengths_s), weight)) = jump {
-            let at_s = self.jump.moments(lengths_s);
+            let mut at_s = self.jump.moments(lengths_s);
+            if self.climb.air > 0. {
+                at_s.tumble = lengths_s.air.min(0.55);
+            }
+            if self.climb.land > 0. {
+                at_s.rise = self.climb.landing_s.min(lengths_s.land);
+            }
             hold_played_once(player, clip.air, at_s.tumble, weight.air);
             hold_clip(player, clip.run, self.phase * lengths_s.run, weight.run);
             hold_played_once(player, clip.land, at_s.rise, weight.land);
+        }
+        if let Some(((clip, length_s), weight)) =
+            clips.climb.zip(lengths_s.climb).zip(weights.climb)
+        {
+            hold_played_once(player, clip, self.climb.phase * length_s, weight);
         }
     }
 
     fn advance(&mut self, walker: &Walker, moving: bool, rules: &WalkRules, seconds: f32) {
         let is_hidden = self.on_foot() == 0.;
+        self.climb = match walker.posture {
+            Posture::Climbing(climb) if self.clips.climb.is_some() => climb.pose(rules),
+            _ => ClimbPose::default(),
+        };
         self.show_roll(walker, moving, rules, seconds);
         self.show_jump(walker, moving, rules, seconds);
         // Below a roll the other clips wait. Once it is over they are at once as the walker is now,
@@ -470,7 +506,11 @@ impl Gait {
         let share = match walker.posture {
             Posture::InTheAir(_) => CADENCE_IN_THE_AIR,
             Posture::Lying(_) if ahead < 0. => -1.,
-            Posture::Lying(_) | Posture::Standing | Posture::Crouched | Posture::Rolling(_) => 1.,
+            Posture::Lying(_)
+            | Posture::Standing
+            | Posture::Crouched
+            | Posture::Rolling(_)
+            | Posture::Climbing(_) => 1.,
         };
         let along = distance * share;
         self.phase = gt_anim::advance_phase(self.phase, self.cycle_m(), [along, 0.], [1., 0.]);
@@ -485,7 +525,11 @@ impl Gait {
         match walker.posture {
             Posture::Rolling(roll) => self.roll.tumble(roll.share(&rules.roll), seconds),
             Posture::Standing if !moving => self.roll.get_up(lengths_s.rise, seconds),
-            Posture::Standing | Posture::Crouched | Posture::Lying(_) | Posture::InTheAir(_) => {
+            Posture::Standing
+            | Posture::Crouched
+            | Posture::Lying(_)
+            | Posture::InTheAir(_)
+            | Posture::Climbing(_) => {
                 self.roll.go_on(lengths_s.rise, seconds);
             }
         }
@@ -502,7 +546,11 @@ impl Gait {
                 self.jump.fly(share, running, BLEND_S, seconds);
             }
             Posture::Standing if !moving => self.jump.land(seconds),
-            Posture::Standing | Posture::Crouched | Posture::Lying(_) | Posture::Rolling(_) => {
+            Posture::Standing
+            | Posture::Crouched
+            | Posture::Lying(_)
+            | Posture::Rolling(_)
+            | Posture::Climbing(_) => {
                 self.jump.go_on(seconds);
             }
         }
@@ -535,7 +583,7 @@ impl Gait {
 
 fn bind(
     mut commands: Commands,
-    walk: Res<OnFoot>,
+    mut walk: ResMut<OnFoot>,
     server: Res<AssetServer>,
     spawner: Res<WorldInstanceSpawner>,
     roots: Query<(Entity, &WorldInstance, &PendingRig)>,
@@ -579,6 +627,10 @@ fn bind(
             None => "without a crouch, rolls, a crawl and a jump, so it stays upright",
         };
         info!("Walk figure: {}, {run}, {crouch}", rig.figure.file());
+        walk.walker.has_climb = rig.clips.climb.is_some();
+        if walk.walker.has_climb {
+            info!("Walk figure: ClimbUp ready");
+        }
         commands.entity(root).remove::<PendingRig>();
         commands.entity(player).insert((
             AnimationGraphHandle(rig.graph.clone()),
@@ -678,6 +730,7 @@ mod tests {
             lying: None,
             roll: None,
             jump: None,
+            climb: None,
         };
         let lengths_s = clips.map(|_| 1.);
         let mut gait = Gait::new(clips, lengths_s, FIGURE_CYCLE_M);
@@ -705,6 +758,7 @@ mod tests {
             lying: None,
             roll: None,
             jump: None,
+            climb: None,
         };
         let mut gait = Gait::new(clips, clips.map(|_| 1.), FIGURE_CYCLE_M);
         let mut shown_after = |posture, speed_m_s| {
@@ -770,6 +824,7 @@ mod tests {
                 run: node(),
                 land: node(),
             }),
+            climb: Some(node()),
         };
         let lengths_s = Clips {
             roll: Some(Rolled {
@@ -784,6 +839,53 @@ mod tests {
             ..clips.map(|_| 1.)
         };
         Gait::new(clips, lengths_s, FIGURE_CYCLE_M)
+    }
+
+    #[test]
+    fn a_climb_plays_once_then_shows_flight_before_the_landing() {
+        use super::super::tests::climb;
+        let on = climb::rail();
+        let rules = WalkRules::in_metres();
+        let mut walker = climb::ready();
+        let mut gait = whole_gait();
+        gait.lengths_s.climb = Some(2. / 3.);
+        let mut player = AnimationPlayer::default();
+        let clip = gait.clips.climb.unwrap();
+        let jump = gait.clips.jump.unwrap();
+        let (mut hand, mut flight, mut land) = (false, false, false);
+        climb::space(&mut walker, &on);
+        for _ in 0..120 {
+            climb::advance(&mut walker, &on, 1. / 60.);
+            gait.advance(&walker, false, &rules, 1. / 60.);
+            gait.show_on(&mut player);
+            let sum: f32 = player
+                .playing_animations()
+                .map(|(_, clip)| clip.weight())
+                .sum();
+            assert!((sum - 1.).abs() < 1e-5, "{sum}");
+            let up = player.animation(clip).unwrap();
+            assert!(up.is_paused());
+            assert_eq!(up.repeat_mode(), RepeatAnimation::Never);
+            let landing = player.animation(jump.land).unwrap();
+            if let Posture::Climbing(path) = walker.posture {
+                let u = path.phase();
+                if (0.25..0.70).contains(&u) {
+                    hand = true;
+                    assert_eq!(up.weight(), 1.);
+                    assert!((up.seek_time() - u * 2. / 3.).abs() < 1e-5);
+                }
+                if player.animation(jump.air).unwrap().weight() > 0.9 {
+                    assert!(u >= 0.95);
+                    flight = true;
+                }
+                if landing.weight() > 0. {
+                    assert!(flight && walker.feet.y.abs() < 0.01);
+                    land = true;
+                }
+            }
+        }
+        assert!(hand && flight && land);
+        assert_eq!(player.animation(clip).unwrap().weight(), 0.);
     }
 
     fn stopped_roll() -> Posture {

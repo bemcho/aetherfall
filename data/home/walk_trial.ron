@@ -37,4 +37,14 @@
         bend_m_s2: 3.0,
         deepest_fall_m: 3.0,
     ),
+    // Space can take a standing walker over a rail when the figure has ClimbUp.
+    climb: (
+        reach_m: 0.8,
+        run_ahead_s: 0.3,
+        lowest_m: 0.4,
+        height_share: 0.86,
+        thickest_m: 0.7,
+        aside_m: 0.4,
+        rise_m_s: 1.2,
+    ),
 )

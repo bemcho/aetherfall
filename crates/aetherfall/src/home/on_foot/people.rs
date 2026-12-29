@@ -10,7 +10,10 @@ use std::{cell::OnceCell, f32::consts::TAU};
 use bevy::prelude::*;
 use gt_collision::{BodySize, Flown, StepLimits, Stepped};
 
-use super::{stone::Footing, walker::WalkRules};
+use super::{
+    stone::{Footing, Stone},
+    walker::WalkRules,
+};
 use crate::home::walkers::life::{self, Gait, LifeState, Role};
 
 /// Who is farther from the feet than this cannot be reached in one picture. In real metres.
@@ -379,6 +382,23 @@ impl<S: Footing> Footing for AmongPeople<'_, S> {
 
     fn is_in_deep_water(&self, feet: Vec3, limits: StepLimits) -> bool {
         self.solid.is_in_deep_water(feet, limits)
+    }
+
+    fn climbing_stone(&self) -> Option<&Stone> {
+        self.solid.climbing_stone()
+    }
+
+    fn free_for_climb(&self, from: Vec3, to: Vec3, body: BodySize) -> bool {
+        let way = (to - from).xz();
+        let clear = |post: &Post| {
+            if post.top <= from.y.min(to.y) || post.soles >= from.y.max(to.y) + body.height_m {
+                return true;
+            }
+            let along = (post.at - from.xz()).dot(way) / way.length_squared().max(f32::EPSILON);
+            let nearest = from.xz() + way * along.clamp(0., 1.);
+            post.room_to(nearest, body.radius_m) > 0.
+        };
+        self.posts.iter().all(clear) && self.solid.free_for_climb(from, to, body)
     }
 }
 

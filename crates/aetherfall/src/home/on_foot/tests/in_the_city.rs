@@ -651,3 +651,31 @@ fn a_walk_begins_in_shallow_water_and_never_in_deep() {
         assert_eq!(mark_is_shown(app), begins, "{centimetres} cm");
     }
 }
+
+#[test]
+fn space_takes_a_fitted_climb_across_a_seam_and_a_menu_holds_it() {
+    let mut town = town("climb-space", |height| {
+        let at = Vec3::new(3., height, 100.);
+        climb::obstacle(1., 0.07, 0.)
+            .into_iter()
+            .map(|face| face.map(|p| at + p * 3.))
+            .collect()
+    });
+    std::fs::write(town.cells.0.join(FILE_NAME), water_file(&[])).unwrap();
+    let app = &mut town.app;
+    start(app);
+    until(app, |app| is_held(app, town.at - Vec3::Z * 7.));
+    app.world_mut().resource_mut::<OnFoot>().walker.has_climb = true;
+    tap(app, KeyCode::Space);
+    let held = posture(app);
+    assert!(matches!(held, Posture::Climbing(_)), "{held:?}");
+    tap(app, KeyCode::Escape);
+    let mark = (feet(app), posture(app));
+    updates(app, 12);
+    assert_eq!((feet(app), posture(app)), mark);
+    tap(app, KeyCode::Escape);
+    updates(app, 100);
+    assert_eq!(posture(app), Posture::Standing);
+    let end = feet(app);
+    assert!(end.z < 96. && (end.y - town.at.y).abs() < 0.02, "{end}");
+}
