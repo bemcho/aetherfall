@@ -968,6 +968,9 @@ class CleaningUp(Installation):
         run = self.install(answers={ARCHIVE_QUESTION: b"\x03"})
         self.assertEqual(run.code, 130, run.output)
         self.assertFalse((self.data / ".install-lock").exists())
+        self.assertTrue(run.terminal_reads_lines)
+        self.assertTrue(all(self.what_is_left().values()), run.output)
+        self.assertEqual(self.snapshot(), self.protected, run.output)
 
     def test_a_lock_of_another_run_keeps_the_downloaded_files(self):
         (self.data / ".install-lock").mkdir()

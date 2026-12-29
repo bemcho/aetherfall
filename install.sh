@@ -98,8 +98,11 @@ discard_typed_input() {
     return "$discarded"
 }
 
-# Shows a yes or no question. True only for a yes typed in the terminal.
-read_yes() {
+# Keep the prompt and the read in the same foreground subshell. A single
+# Ctrl+C can then end the read even between the prompt and the blocking
+# system call. The parent owns the exit trap and releases the install lock.
+read_yes() (
+    trap - INT HUP TERM
     printf '%s [y/N] ' "$1" > /dev/tty
     answer=
     read -r answer < /dev/tty || return 1
@@ -107,7 +110,7 @@ read_yes() {
         [Yy] | [Yy][Ee][Ss]) return 0 ;;
     esac
     return 1
-}
+)
 
 ask() {
     [ "$terminal" = yes ] || return 1
