@@ -1073,6 +1073,25 @@ fn judged_gardens(app: &App) -> UltraGardens {
 }
 
 #[test]
+fn plants_left_by_a_removed_bed_cannot_start_loading_a_recording() {
+    let mut app = App::new();
+    app.init_resource::<UltraGardens>()
+        .add_systems(PostUpdate, super::judge_the_gardens);
+    // The old bed is hidden and its root and fit are gone. Its plants
+    // remain for several frames while the next Ultra layout loads.
+    let old = app.world_mut().spawn(Visibility::Hidden).id();
+    app.world_mut()
+        .spawn((GardenDecoration("olive".into()), ChildOf(old)));
+    app.update();
+    assert_ne!(judged_gardens(&app), UltraGardens::Planted);
+    plant_garden(&mut app, "cypress");
+    app.update();
+    assert_eq!(judged_gardens(&app), UltraGardens::ToCome);
+    app.update();
+    assert_eq!(judged_gardens(&app), UltraGardens::Planted);
+}
+
+#[test]
 fn greenhouse_chunks_count_as_new_for_one_frame_without_replacing_the_garden() {
     let mut app = App::new();
     app.init_resource::<UltraGardens>()
