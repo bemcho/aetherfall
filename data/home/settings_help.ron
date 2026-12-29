@@ -343,4 +343,8 @@
         row: Action("foot_roll_right"),
         about: "On a walk through the city, rolls to your right. Hold it for a long roll.",
     ),
+    (
+        row: Action("foot_fall"),
+        about: "Tap to fall or hold to stay down. Press with Shift for a sideways shove and steer to catch yourself. Release to get up when there is room.",
+    ),
 ]
