@@ -11,17 +11,16 @@ City preview shows the city with a Home overview and the Science Bench.
 
 ## Install and play
 
-On macOS and Linux, one command gets the public game and its own published city,
-builds it and offers to start it:
+On macOS and Linux, run this command to download the game and its matching
+city, build the game and choose whether to start it.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/bemcho/aetherfall/main/install.sh | sh
 ```
 
-The source that this page belongs to is newer. This checkout needs the unpublished
-city-r19 archive. Before you run `sh install.sh` in this checkout's folder, join
-the [city's three pieces](#the-city-files) and put `aetherfall-city-r19.zip` into
-your Downloads folder. Without the city the script stops before the build.
+If you already have this checkout, run `sh install.sh` from its folder.
+It downloads and checks the [R19 city files](https://github.com/bemcho/aetherfall/releases/tag/city-r19)
+automatically. You can also [install the city by hand](#the-city-files).
 
 On Debian and Ubuntu, if the terminal says that `curl` is not found, run
 `sudo apt-get install curl` first.
@@ -29,12 +28,10 @@ On Debian and Ubuntu, if the terminal says that `curl` is not found, run
 On a new Mac it takes two runs: the first ends when Apple's window for its
 command-line tools opens. Run the command again when that window is done.
 
-If you already have the source, run `sh install.sh` in its folder.
-
-The script says what is missing and asks before it installs any tool. The city of
-this checkout is a 5.4 GB archive and 8.3 GB unpacked. The published city is
-smaller. Keep about 20 GB free for the city, as its pieces are also joined and
-unpacked, and several GB more for the first build, which takes long. At the end it
+The script says what is missing and asks before it installs any tool. R19 is a
+5.4 GB download and 8.3 GB unpacked. Keep about 20 GB free for the city while
+its pieces are joined and unpacked. Allow several GB more for the first build,
+which can take a while. At the end the script
 asks, one by one, whether to delete downloaded city archives, other city versions
 and build leftovers. Enter means no. Saves and settings are never touched.
 
@@ -73,11 +70,13 @@ arguments after `--` with any of these commands.
 
 ### The city files
 
-The models of the city and its gardens are not in this repository. They come as
-one archive in three pieces. This checkout uses the private city-r19 release,
-which includes the three moved benches, walking surfaces and climbing animation.
-Put `aetherfall-city-r19.zip.1`, `aetherfall-city-r19.zip.2` and
-`aetherfall-city-r19.zip.3` in your Downloads folder. Join them in that order.
+The [city-r19 release](https://github.com/bemcho/aetherfall/releases/tag/city-r19)
+contains the city, gardens, greenhouse, walking surfaces and character animations.
+It includes the three moved benches and the hand-assisted climb.
+Download `aetherfall-city-r19.zip.1`, `aetherfall-city-r19.zip.2` and
+`aetherfall-city-r19.zip.3` into your Downloads folder. Join them in that order.
+The release also includes `aetherfall-city-r19.sha256` for checking all three
+pieces and the joined ZIP.
 
 On macOS and Linux, run
 `cat aetherfall-city-r19.zip.1 aetherfall-city-r19.zip.2 aetherfall-city-r19.zip.3 > aetherfall-city-r19.zip`.
