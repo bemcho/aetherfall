@@ -1100,6 +1100,21 @@ def the_walks_judge():
 
 
 class TheWalksViews(unittest.TestCase):
+    def test_auto_rejects_mixed_plant_and_far_counts_even_when_the_log_agrees(self):
+        judge = the_walks_judge()
+        # A complete distant mesh is only allowed if every member of its group survived.
+        check = judge["check_measured_selection"]
+        for digest, expected in [
+            ("20c0b6b2d102ca9e351440c1fd49ed5c821a106317848abf0365eeae921355b2", (26058, 212, 29, 344)),
+            ("1fc6508b9635ad9baeb0f1aaf4380bb42bf2823191c05f7091b3d0d87d79d6e7", (26075, 212, 29, 343)),
+        ]:
+            check("new-player", "Compact", digest, expected)
+            for index in range(len(expected)):
+                wrong = list(expected)
+                wrong[index] += 1
+                with self.assertRaisesRegex(judge["WalkFailure"], "measured"):
+                    check("new-player", "Compact", digest, tuple(wrong))
+
     def test_the_ultra_view_is_the_games_east_exchange_stop(self):
         self.assertRegex(INPUT_RS.read_text(), r'KeyCode::Semicolon,\s*"site-18-east-exchange"')
         self.assertRegex(WALK.read_text(), r"key:semicolon:\S+ .*site-18-east-exchange")

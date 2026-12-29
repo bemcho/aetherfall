@@ -334,7 +334,7 @@ keeps the shade in its place. The file stores it as `game.gfx_city_clouds`.
 Rock City. **Auto** follows the active GPU preset. The same trees, large plants,
 rare species and garden beds stay in place as you move to lower presets.
 Each larger preset keeps the plants from the smaller ones and adds more.
-The percentages below count outdoor plants in the installed R13 layout.
+The percentages below count the 130,378 outdoor plants in the layout used since r15.
 How many you see depends on the camera.
 
 **Low**, **High** and **Ultra** keep the full planting at any GPU preset.
@@ -371,14 +371,14 @@ waterfall still take priority. The installed files stay at full resolution.
 
 | GPU preset | Available memory on Auto | City / garden texture limit | Auto plants | Finest plant models | Clouds | Live sun | Real waterfall |
 |---|---|---|---|---|---|---|---|
-| 4 GB | Below 5 GiB, shared or unknown | 512 / 512 | 15% · 19,543 | Detail on 55 species | Off | Off | Off |
-| 6 GB | 5 to under 7 GiB | 1024 / 1024 | 20% · 26,058 | Detail plus 29 packed close-ups | Low | 1024 | Off |
-| 8 GB | 7 to under 10 GiB | 2048 / 2048 | 50% · 65,146 | All packed plant close-ups | High | 2048 | On |
-| 12 GB | 10 to under 14 GiB | 4096 / 2048 | 80% · 104,234 | All original plant close-ups | Ultra | 4096 | On |
-| 16 GB | 14 GiB or more | Original | 100% · 130,293 | Full release including close-up beds | Ultra | 4096 | On |
+| 4 GB | Below 5 GiB, shared or unknown | 512 / 512 | 15% · 19,556 | Detail on 55 species | Off | Off | Off |
+| 6 GB | 5 to under 7 GiB | 1024 / 1024 | 20% · 26,075 | Detail plus 29 packed close-ups | Low | 1024 | Off |
+| 8 GB | 7 to under 10 GiB | 2048 / 2048 | 50% · 65,189 | All packed plant close-ups | High | 2048 | On |
+| 12 GB | 10 to under 14 GiB | 4096 / 2048 | 80% · 104,302 | All original plant close-ups | Ultra | 4096 | On |
+| 16 GB | 14 GiB or more | Original | 100% · 130,378 | Full release including close-up beds | Ultra | 4096 | On |
 
 All five presets keep the 92 ground sheets. At 4–12 GB, Auto uses the fitted
-earth surface at every distance. The distant R13 earth model includes
+earth surface at every distance. The distant earth model includes
 extra plant shapes that would reappear when zooming out.
 Packed models keep the original
 vertex positions and texture coordinates. They use less space for directions,
