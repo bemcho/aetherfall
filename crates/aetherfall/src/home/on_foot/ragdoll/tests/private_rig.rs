@@ -346,6 +346,7 @@ fn tidewarden_can_get_up_across_a_kerb_and_stair_treads() {
         let mut elapsed = 0.;
         let mut deepest = 0_f32;
         let mut last = 0_f32;
+        let mut worst = None;
         for frame in 1..=240 {
             result = fall.advance(&skin, &street, &mut w, &goal, Vec3::ZERO, 1. / 60.);
             elapsed = frame as f32 / 60.;
@@ -358,19 +359,23 @@ fn tidewarden_can_get_up_across_a_kerb_and_stair_treads() {
                         .unwrap()
                         .translation,
                 );
-                last = fall
+                last = 0.;
+                for (i, p) in fall
                     .body
                     .rig
                     .recovery_points(fall.app.world())
                     .into_iter()
-                    .map(|p| space.city(p))
-                    .filter_map(|p| {
-                        street
-                            .tread(stand, p)
-                            .map(|height| (height - p.y) / space.unit)
-                    })
-                    .fold(0., f32::max);
-                deepest = deepest.max(last);
+                    .enumerate()
+                {
+                    let point = space.city(p);
+                    if let Some(y) = street.tread(stand, point) {
+                        last = last.max((y - point.y) / space.unit);
+                        if last > deepest {
+                            deepest = last;
+                            worst = Some((frame, i, point));
+                        }
+                    }
+                }
             }
             if result != Outcome::Down {
                 break;
@@ -378,7 +383,7 @@ fn tidewarden_can_get_up_across_a_kerb_and_stair_treads() {
         }
         let clear = result == Outcome::Up && street.supported(w.feet, Posture::Crouched).is_some();
         println!(
-            "tread {name} {result:?} {elapsed:.3}s, feet {:?}, {:?}, rise peak {deepest:.3}, last {last:.3}, clear={clear}",
+            "tread {name} {result:?} {elapsed:.3}s, feet {:?}, {:?}, rise peak {deepest:.3} at {worst:?}, last {last:.3}, clear={clear}",
             w.feet, fall.trace
         );
         if !clear {

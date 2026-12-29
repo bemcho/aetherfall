@@ -334,10 +334,21 @@ impl Terrain {
             return false;
         }
         let offset = n.xz().normalize_or_zero().extend(0.).xzy() * (0.075 * space.unit);
-        let Some(a) = street.tread(stand, point + offset) else {
+        // A ray between two blocks can see a much lower storey. Accept
+        // the adjacent surface only when *both* sides of a boot-width
+        // seam independently find the same tread. Never bridge a drop.
+        let along = Vec3::Y.cross(offset) / 3.;
+        let level = |at| {
+            street.tread(stand, at).or_else(|| {
+                let left = street.tread(stand, at - along)?;
+                let right = street.tread(stand, at + along)?;
+                ((left - right).abs() <= tolerance).then_some(left.midpoint(right))
+            })
+        };
+        let Some(a) = level(point + offset) else {
             return false;
         };
-        let Some(b) = street.tread(stand, point - offset) else {
+        let Some(b) = level(point - offset) else {
             return false;
         };
         (a - b).abs() > tolerance

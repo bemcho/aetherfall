@@ -159,11 +159,12 @@ pub(super) fn pose(
         skin.loading(&mut clip, walk.walker.balance, walk.walker.facing);
         if let Posture::Climbing(climb) = walk.walker.posture {
             climb.plant_step(skin, &mut clip, &walk.rules);
-        } else if matches!(walk.walker.posture, Posture::Standing | Posture::Crouched)
-            && let Some(stone) = view.stone.as_deref()
-        {
+        }
+        let on_stone = matches!(walk.walker.posture, Posture::Standing | Posture::Crouched)
+            || matches!(walk.walker.posture,Posture::Climbing(climb) if climb.is_high_step());
+        if on_stone && let Some(stone) = view.stone.as_deref() {
             let actor = super::super::figure_place(
-                walk.walker.feet,
+                walk.walker.shown_feet(&walk.rules),
                 walk.walker.facing,
                 walk.walker.slope,
                 walk.rules.scale.metres(1.),

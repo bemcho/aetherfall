@@ -636,6 +636,40 @@ fn only_a_riser_with_a_real_tread_on_each_side_belongs_to_the_floor() {
     assert!(!permits(Stone::Square(wall)));
 }
 
+/// On the lower R19 flight a ray through the joint at south 243.75
+/// sees the ground below the stairs. The adjacent blocks still carry a boot.
+#[test]
+fn a_joint_between_blocks_can_support_a_riser_but_a_missing_tread_cannot() {
+    use gt_ragdoll::Envelope;
+    let permits = |half_gap: f32| {
+        let Stone::Square(mut tiled) = treads(0.10, 1., 1) else {
+            unreachable!()
+        };
+        tiled.faces.drain(..2);
+        for (left, right) in [(-5., -half_gap), (half_gap, 5.)] {
+            let a = Vec3::new(left, 0., 0.);
+            let b = Vec3::new(right, 0., 0.);
+            let back = Vec3::NEG_Z * 3.;
+            tiled
+                .faces
+                .extend([[a, b, a + back], [b, b + back, a + back]]);
+        }
+        tiled.mesh = gt_collision::SolidMesh::new(&tiled.faces).unwrap();
+        let stone = Stone::Square(tiled);
+        let place = street(&stone);
+        let mut world = World::new();
+        let terrain = terrain::Terrain::spawn(&mut world, &place, Vec3::ZERO).unwrap();
+        let heel = Envelope {
+            from: Vec3::new(0., 0.104, 0.038),
+            to: Vec3::new(0., 0.151, 0.020),
+            radius: 0.065,
+        };
+        terrain.room_for(&place, &heel, Vec3::new(0., 0.10, 0.325))
+    };
+    assert!(permits(0.009));
+    assert!(!permits(0.08));
+}
+
 #[test]
 fn a_rise_can_reach_over_multiple_treads_without_using_a_shelf_as_a_floor() {
     let stairs = treads(0.18, 0.46, 5);
