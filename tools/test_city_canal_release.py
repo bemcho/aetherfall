@@ -315,7 +315,8 @@ class VersionedCanal(unittest.TestCase):
                               ("2c4e6706-r13-ktx2", canal.full.R13_KTX2),
                               ("2c4e6706-r14-ktx2", canal.full.R14_KTX2),
                               ("2c4e6706-r15-ktx2", canal.full.R15_KTX2),
-                              ("2c4e6706-r16-ktx2", canal.full.R16_KTX2)):
+                              ("2c4e6706-r16-ktx2", canal.full.R16_KTX2),
+                              ("2c4e6706-r18-ktx2", canal.full.R18_KTX2)):
             args = ["check", "city", "--version", name]
             with self.subTest(version=name), patch("sys.stdout", io.StringIO()) as out, \
                     patch.object(canal.full, "check_rc09") as check:
@@ -326,6 +327,20 @@ class VersionedCanal(unittest.TestCase):
                 with patch("sys.argv", ["check", "city", "assembly.json", *args[2:]]):
                     self.assertEqual(canal.main(), 1)
                 self.assertEqual(check.call_count, 1)
+
+    def test_the_help_names_the_release_the_game_reads(self):
+        self.assertIn(f"{canal.full.INSTALLED.name} CITY_DIR for the compressed release the game reads",
+                      " ".join(canal.__doc__.split()))
+
+    def test_r17_has_no_version_of_its_own_for_its_city_is_r16s(self):
+        with patch("sys.argv", ["check", "city", "--version", "2c4e6706-r17-ktx2"]), \
+                patch("sys.stderr", io.StringIO()) as said, \
+                patch.object(canal.full, "check_rc09") as check:
+            with self.assertRaises(SystemExit) as refused:
+                canal.main()
+        self.assertEqual(refused.exception.code, 2)
+        self.assertIn("invalid choice", said.getvalue())
+        check.assert_not_called()
 
     def test_the_r8_draft_is_checked_by_its_own_bytes_and_approves_nothing(self):
         args = ["check", "city", "--version", canal.full.DRAFT]

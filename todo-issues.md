@@ -1,5 +1,18 @@
 # Open issues
 
+## Two interruptions just as the installer exits can leave its lock behind
+
+The final review of `c351a304` on 29/12/2026 found a narrow window at the start
+of `finish` in `install.sh`. A second signal after the exit code is saved but
+before the traps are disabled can cut cleanup short. A failed removal may also
+lose the message explaining how to clear the lock. The single-interrupt tests
+and the handoff to another installer pass.
+
+Exercise both signals in an isolated terminal. Protect entry into cleanup while
+preserving the first exit status, then check that a genuine removal failure
+with a nonempty lock prints the instruction exactly once. Preserve the test
+where a second installer has taken the lock.
+
 ## B035 marker checker accepts unreadable badges
 
 During branch recovery on 2026-12-16, the review of `1fa87fa` showed that
@@ -1670,3 +1683,21 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
 - Keep expiry distinct from a successful frame. Have the walk report the expiry and
   pending pipelines immediately, and test the delayed case without treating Game ready
   as proof that the picture was drawn.
+
+## The walking check finds other floors when the same stone is cut into other triangles
+
+Found on 29/12/2026 while two bakes of the same stone were compared: city r17, and r18, whose seams are cut
+into smaller triangles. The room of a body no longer hangs on the cutting (`tools/walk_clearance.py`). The
+floors still do, in `surfaces` of `tools/walk_water.py`, which `tools/check_walk_tiles.py` asks with `STEEPEST`.
+Of 338,368 reached floors 13 stand in r17 only and 5 in r18 only. No named place was lost. Two causes:
+
+- **The slope of one triangle.** Cut smaller and rounded to 1/128 unit, a triangle near 45 degrees crosses the
+  limit: 16 of the 18, such as (383, 197) with 44.94 and 45.07 degrees. At (-412, 159) two sheets lie 2.5
+  real cm over each other. The upper one slopes 45.8 degrees in r17 and 44.8 in r18, so the floor there moves up.
+- **The edge of one triangle.** `surfaces` lets a column stand outside a triangle by 1e-4 of the triangle's own
+  size, so a smaller one catches less. At (-447, -167) and (-34, 339) the column's middle lies 0.00004 units
+  outside a flat triangle, beside a steep one: a floor in r17, none in r18.
+
+A cure would measure the edge in units, and judge the slope over a foot's width. The game's own body judges the
+slope by triangle too (`gt_collision`, `sweep.rs`), so a cure of the check alone would part it from the game.
+Before that, count the floors within a degree of the limit.
