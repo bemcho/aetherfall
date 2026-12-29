@@ -25,7 +25,7 @@ pub(super) struct JumpRules {
     pub(super) bend_m_s2: f32,
     /// Reference descent for the stuck timer and the maximum drop of a fitted climb.
     pub(super) deepest_fall_m: f32,
-    roll_after_m: f32,
+    roll_from_m: f32,
     terminal_m_s: f32,
 }
 
@@ -176,25 +176,23 @@ impl Jump {
                     return None;
                 }
             }
-            Support::Floor { .. } => {
+            Support::Floor { .. } | Support::Wedged => {
+                if flown.support == Support::Wedged {
+                    // A round foot can settle between two lips without the
+                    // whole body fitting. Stand across them instead of
+                    // sending the walker all the way back to takeoff.
+                    flown.feet = across_slot(solid, flown.feet, rules)?;
+                    flown.support = Support::Floor { normal: Vec3::Y };
+                }
                 if solid.is_in_deep_water(flown.feet, limits) {
                     return None;
                 }
-                // A cast can end a fraction of a millimetre inside level paving.
-                // Ask the supporting floor before comparing a borderline impact.
-                let rest = solid.step(flown.feet, Vec2::ZERO, body, limits);
-                let floor_y = if !rest.blocked
-                    && rest.feet.distance(flown.feet) <= rules.scale.metres(0.001)
-                {
-                    rest.feet.y
-                } else {
-                    flown.feet.y
-                };
-                if self.peak_y - floor_y > rules.scale.metres(rules.jump.roll_after_m) {
+                // Round away submillimetre variation in the ground sweep.
+                let drop_mm = (rules.scale.real(self.peak_y - flown.feet.y) * 1000.).round();
+                if drop_mm >= rules.jump.roll_from_m * 1000. {
                     self.then_rolls = Some(RollDirection::Forward);
                 }
             }
-            Support::Wedged => return None,
         }
         Some(flown)
     }
@@ -202,6 +200,27 @@ impl Jump {
     pub(super) fn flown_s(&self) -> f32 {
         self.flown_s
     }
+}
+
+/// Only two walkable, level rims within the footprint can carry the body.
+/// A deep crevice or a body pinned against a wall still needs recovery.
+fn across_slot(solid: &impl Footing, feet: Vec3, rules: &WalkRules) -> Option<Vec3> {
+    let body = rules.body();
+    let radius = body.radius_m;
+    let tolerance = rules.scale.metres(0.002);
+    for axis in [Vec3::X, Vec3::Z, Vec3::X + Vec3::Z, Vec3::X - Vec3::Z] {
+        let side = axis.normalize() * radius;
+        let rim = |offset| solid.step(feet + offset, Vec2::ZERO, body, rules.limits());
+        let (a, b) = (rim(side), rim(-side));
+        if a.blocked || b.blocked || (a.feet.y - b.feet.y).abs() > tolerance {
+            continue;
+        }
+        let top = feet.with_y(a.feet.y.max(b.feet.y));
+        if (0. ..=radius + tolerance).contains(&(top.y - feet.y)) && solid.is_clear(top, body) {
+            return Some(top);
+        }
+    }
+    None
 }
 
 /// What a face gave to the level velocity `wanted` that became `got`: only speed away from it. A wall
