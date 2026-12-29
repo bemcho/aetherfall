@@ -2,9 +2,11 @@
 //! Only the displayed bones cross into the private metre-scale solver.
 mod anatomy;
 mod body;
+mod braking;
 mod catch;
 mod drive;
 mod load;
+mod low;
 mod motion;
 mod recovery;
 mod scene;
@@ -26,12 +28,25 @@ use super::{
 pub(super) use body::Skin;
 pub(super) use motion::MotionSource;
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct ContactPhase {
+    pub(super) idle: f32,
+    pub(super) phase: f32,
+    pub(super) moving: f32,
+    pub(super) prone: f32,
+    pub(super) crouch: f32,
+}
+
 #[derive(Deserialize)]
 struct Rules {
     mass_kg: f32,
     leg_spring_n_m: f32,
     max_squat_m: f32,
     brake_share: f32,
+    brake_m_s2: f32,
+    brace_step_m: f32,
+    brake_sink_m: f32,
+    idle_foot_spacing_m: f32,
     fall_from_m: f32,
     look_ahead_s: f32,
     catch_m: f32,
@@ -82,6 +97,8 @@ pub(super) struct Balance {
     lean_rate: Vec2,
     lower_m: f32,
     lowering_m_s: f32,
+    lead_foot: usize,
+    brake: Option<braking::Stop>,
     catch: Vec2,
     brace: Option<catch::Brace>,
     pub(super) impact: Option<(Vec3, f32)>,
@@ -98,6 +115,7 @@ impl Balance {
     }
 
     fn start(&mut self, launch: Launch) {
+        self.brake = None;
         self.launch = Some(launch);
         self.physical = true;
         self.catch = Vec2::ZERO;

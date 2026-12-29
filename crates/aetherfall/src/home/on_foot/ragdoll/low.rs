@@ -1,0 +1,176 @@
+//! Low poses in the player's frame. The hands take turns carrying weight,
+//! with the knees a quarter-cycle out of phase and the toes trailing on stone.
+use super::super::figure::CRAWL_CYCLE_M;
+use super::{ContactPhase, Skin, Stone};
+use bevy::prelude::*;
+use std::f32::consts::{FRAC_PI_2, TAU};
+
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+fn swing(phase: f32) -> f32 {
+    if phase < 0.5 {
+        0.
+    } else {
+        (TAU * (phase - 0.5)).sin().powi(2)
+    }
+}
+
+/// During stance the palm travels back by exactly the path travelled
+/// by the walker. Bring it forward again only when it is off the ground.
+fn palm_z(t: f32) -> f32 {
+    let start = 0.885;
+    if t < 0.5 {
+        start - t * CRAWL_CYCLE_M
+    } else {
+        start - 0.5 * CRAWL_CYCLE_M * (1. - smooth(2. * t - 1.))
+    }
+}
+
+struct Floor<'a> {
+    stone: &'a Stone,
+    actor: Transform,
+}
+
+impl Floor<'_> {
+    fn height(&self, p: Vec3) -> f32 {
+        let unit = self.actor.scale.x;
+        let base = self.actor.transform_point(p.with_y(0.));
+        let up = self.actor.rotation * Vec3::Y;
+        let Some((y, n)) = self.stone.floor(base, 0.28 * unit, 0.36 * unit) else {
+            return 0.;
+        };
+        if n.y < 0.65 {
+            return 0.;
+        }
+        (y - base.y) / (unit * up.y.max(0.5))
+    }
+
+    /// Keep a full-length link when fitting its end to a particular tread.
+    fn joint(&self, from: Vec3, axis: Vec3, length: f32, above: f32) -> Vec3 {
+        let mut to = from + axis * length;
+        for _ in 0..2 {
+            let dy = (self.height(to) + above - from.y).clamp(-length, length);
+            to = from + Vec3::Y * dy + axis * (length * length - dy * dy).max(0.).sqrt();
+        }
+        to
+    }
+}
+
+impl Skin {
+    /// Hold a low centre while the squat walk's alternating contacts
+    /// take the hips gently from one supporting foot to the other.
+    pub(super) fn squat(&self, pose: &mut [Transform], phase: ContactPhase) {
+        let weight = phase.crouch;
+        if weight <= 0.001 {
+            return;
+        }
+        let rig = self.layout();
+        let soles = rig.legs.map(|leg| self.joint(pose, leg[2]));
+        let across = 0.028 * phase.moving * (TAU * (phase.phase - 0.25)).cos() * weight;
+        pose[0].translation.x += across / self.scale;
+        for (i, (leg, foot)) in rig.legs.into_iter().zip(soles).enumerate() {
+            let side = if i == 0 { 1. } else { -1. };
+            let goal = foot
+                .translation
+                .with_x(foot.translation.x.lerp(0.127 * side, weight));
+            let original = leg.map(|k| pose[k].rotation);
+            self.plant(
+                pose,
+                leg,
+                goal,
+                Vec3::new(side * 0.14, 0., 1.),
+                foot.rotation,
+            );
+            if weight < 1. {
+                for (idx, rotation) in leg.into_iter().zip(original) {
+                    pose[idx].rotation = rotation.slerp(pose[idx].rotation, weight).normalize();
+                }
+            }
+        }
+    }
+
+    pub(super) fn crawl(
+        &self,
+        pose: &mut [Transform],
+        phase: ContactPhase,
+        actor: Transform,
+        stone: &Stone,
+    ) {
+        let down = smooth((phase.prone - 0.40) / 0.60);
+        if down <= 0. {
+            return;
+        }
+        let floor = Floor { stone, actor };
+        let rig = self.layout();
+        // Heights include the glove, knee pad and toe, measured on the
+        // actual two skins with their different rest orientations.
+        let (palm, knee, toe) = if self.roadside {
+            ([0.068, 0.068], [0.111, 0.111], [0.238, 0.238])
+        } else {
+            ([0.030, 0.038], [0.139, 0.132], [0.209, 0.199])
+        };
+        let walk = phase.moving;
+        for side in 0..2 {
+            let sign = if side == 0 { 1. } else { -1. };
+            let hand_phase = (phase.phase + 0.5 * side as f32).fract();
+            let knee_phase = (hand_phase + 0.25).fract();
+            let arm = rig.arms[side];
+            let leg = rig.legs[side];
+            let old_arm = arm.map(|i| pose[i].rotation);
+            let old_leg = leg.map(|i| pose[i].rotation);
+
+            let mut wrist = Vec3::new(sign * 0.242, 0., 0.80_f32.lerp(palm_z(hand_phase), walk));
+            wrist.y = floor.height(wrist) + palm[side] + swing(hand_phase) * 0.103 * walk;
+            let rest = self.joint(&self.bind, arm[2]);
+            let glove = Quat::from_rotation_x(-1.43) * rest.rotation;
+            self.plant(pose, arm, wrist, Vec3::new(sign, 0.12, -0.52), glove);
+
+            let [thigh, shin, boot] = leg;
+            let hip = self.joint(pose, thigh).translation;
+            let open = 0.37 + 0.32 * walk * (TAU * knee_phase).cos();
+            let aim = Vec3::new(sign * open.sin(), 0., -open.cos());
+            let bend = floor.joint(
+                hip,
+                aim,
+                pose[shin].translation.length() * self.scale,
+                knee[side] + swing(knee_phase) * 0.088 * walk,
+            );
+            // The heel follows while the toe drags. At rest leave only one toe loaded.
+            let relax = if side == 0 {
+                0.052 * (1. - smooth(walk * 3.))
+            } else {
+                0.
+            };
+            let back = Vec3::new(-sign * 0.11, 0., -1.).normalize();
+            let ankle = floor.joint(
+                bend,
+                back,
+                pose[boot].translation.length() * self.scale,
+                toe[side] + relax,
+            );
+
+            for (bone, child, direction) in [(thigh, shin, bend - hip), (shin, boot, ankle - bend)]
+            {
+                let base = Quat::from_rotation_x(FRAC_PI_2) * self.joint(&self.bind, bone).rotation;
+                let axis = base * pose[child].translation;
+                let align = Quat::from_rotation_arc(axis.normalize(), direction.normalize());
+                self.face(pose, bone, align * base);
+            }
+            self.face(
+                pose,
+                boot,
+                Quat::from_rotation_x(1.25) * self.joint(&self.bind, boot).rotation,
+            );
+            if down < 1. {
+                for (ids, before) in [(arm, old_arm), (leg, old_leg)] {
+                    for (i, from) in ids.into_iter().zip(before) {
+                        pose[i].rotation = from.slerp(pose[i].rotation, down).normalize();
+                    }
+                }
+            }
+        }
+    }
+}

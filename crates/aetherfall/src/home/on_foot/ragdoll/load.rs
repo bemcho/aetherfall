@@ -6,6 +6,7 @@ use bevy::prelude::*;
 
 impl Balance {
     pub(super) fn unload(&mut self) {
+        self.brake = None;
         self.lower_m = 0.;
         self.lowering_m_s = 0.;
         self.lean = Vec2::ZERO;

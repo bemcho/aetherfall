@@ -5,6 +5,12 @@
     leg_spring_n_m: 10500.0,
     max_squat_m: 0.30,
     brake_share: 0.42,
+    // At 4.5 m/s the runner needs about 81 cm to stop. A counter-input
+    // can still choose a new direction immediately.
+    brake_m_s2: 12.5,
+    brace_step_m: 0.19,
+    brake_sink_m: 0.095,
+    idle_foot_spacing_m: 0.19,
     // Above this depth check whether either boot can still take the next step.
     fall_from_m: 2.2,
     look_ahead_s: 0.14,

@@ -113,6 +113,7 @@ pub(super) fn pose(
     mut stage: NonSendMut<Stage>,
     walk: Option<ResMut<OnFoot>>,
     skins: Query<(&Skin, Option<&super::motion::Motion>)>,
+    gaits: Query<&super::super::figure::Gait>,
     view: View,
     mut entities: ParamSet<(Query<&mut Transform>, People)>,
 ) {
@@ -156,7 +157,28 @@ pub(super) fn pose(
             }
             return;
         }
-        skin.loading(&mut clip, walk.walker.balance, walk.walker.facing);
+        let phase = gaits
+            .single()
+            .map(|gait| gait.contact_phase())
+            .unwrap_or_default();
+        let w = &mut walk.walker;
+        if w.posture == Posture::Standing {
+            skin.stance(&mut clip, &mut w.balance, w.facing, phase);
+        } else {
+            skin.loading(&mut clip, w.balance, w.facing);
+        }
+        skin.squat(&mut clip, phase);
+        if phase.prone > 0.
+            && let Some(stone) = view.stone.as_deref()
+        {
+            let actor = super::super::figure_place(
+                walk.walker.feet,
+                walk.walker.facing,
+                walk.walker.slope,
+                walk.rules.scale.metres(1.),
+            );
+            skin.crawl(&mut clip, phase, actor, stone);
+        }
         if let Posture::Climbing(climb) = walk.walker.posture {
             climb.plant_step(skin, &mut clip, &walk.rules);
         }

@@ -34,7 +34,7 @@ const ADULT_CYCLE_M: f32 = 0.75;
 /// The same for the crouched walk, also in step with the walk.
 const CROUCH_CYCLE_M: f32 = 1.30;
 /// The ground covered by one crawl clip, as its game and the film that was chosen show it: 0.7 m/s.
-const CRAWL_CYCLE_M: f32 = 0.933;
+pub(super) const CRAWL_CYCLE_M: f32 = 0.933;
 /// The legs go on more slowly in a running jump, by this share of the run.
 const CADENCE_IN_THE_AIR: f32 = 0.6;
 /// How long standing and walking take to change into each other.
@@ -539,6 +539,17 @@ impl Gait {
     /// The sound of a foot taking weight follows the same cycle as the picture.
     pub(super) fn stride(&self) -> (f32, f32) {
         (self.phase, self.running)
+    }
+
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    pub(super) fn contact_phase(&self) -> super::ragdoll::ContactPhase {
+        super::ragdoll::ContactPhase {
+            idle: self.weights().idle,
+            phase: self.phase,
+            moving: self.weight,
+            prone: self.lain * self.on_foot(),
+            crouch: self.lowered * (1. - self.lain) * self.on_foot(),
+        }
     }
 
     fn new(clips: Clips<AnimationNodeIndex>, lengths_s: Clips<f32>, walk_cycle_m: f32) -> Self {

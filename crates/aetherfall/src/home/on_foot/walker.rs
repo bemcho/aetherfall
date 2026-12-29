@@ -420,7 +420,22 @@ impl Walker {
             Posture::InTheAir(jump) => jump.steer(self.velocity_m_s, heading, rules, seconds),
             Posture::Standing | Posture::Crouched | Posture::Lying(_) => {
                 let wanted = self.wanted_velocity(steering, view_yaw, rules);
-                changed_pace(self.velocity_m_s, wanted, rules, seconds)
+                #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+                let braking = if self.posture == Posture::Standing {
+                    self.balance
+                        .braking_stride(self.velocity_m_s, wanted, rules, seconds)
+                } else {
+                    None
+                };
+                #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+                {
+                    braking
+                        .unwrap_or_else(|| changed_pace(self.velocity_m_s, wanted, rules, seconds))
+                }
+                #[cfg(not(all(feature = "walk-ragdoll", not(target_arch = "wasm32"))))]
+                {
+                    changed_pace(self.velocity_m_s, wanted, rules, seconds)
+                }
             }
         };
         self.velocity_m_s = velocity.clamp(allowed.min, allowed.max);

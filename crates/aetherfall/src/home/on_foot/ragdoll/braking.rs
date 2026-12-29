@@ -1,0 +1,144 @@
+//! A runner plants a leading heel, carries the chest over it and brings
+//! the trailing foot forward. The same limited stride still meets the scene.
+use super::{Balance, ContactPhase, RULES, Skin, WalkRules};
+use bevy::prelude::*;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Stop {
+    along: Vec2,
+    strength: f32,
+    duration: f32,
+    age: f32,
+    remaining: f32,
+    lead: usize,
+}
+
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+impl Balance {
+    pub(in super::super) fn braking_stride(
+        &mut self,
+        velocity: Vec2,
+        wanted: Vec2,
+        rules: &WalkRules,
+        seconds: f32,
+    ) -> Option<(Vec2, Vec2)> {
+        if wanted != Vec2::ZERO || !self.ready {
+            self.brake = None;
+            return None;
+        }
+        let speed = velocity.length();
+        let deceleration = RULES.brake_m_s2;
+        if self.brake.is_none() && speed > rules.walk_m_s * 1.5 {
+            self.brake = Some(Stop {
+                along: velocity / speed,
+                strength: ((speed - rules.walk_m_s) / (rules.run_m_s - rules.walk_m_s))
+                    .clamp(0., 1.),
+                duration: speed / deceleration,
+                age: 0.,
+                remaining: 0.,
+                lead: self.lead_foot,
+            });
+        }
+        let stop = self.brake.as_mut()?;
+        stop.age += seconds;
+        if stop.age > stop.duration + 0.38 {
+            self.brake = None;
+            return None;
+        }
+        // Integrate to the actual stop, including when it lands mid-frame.
+        let dt = (speed / deceleration).min(seconds);
+        let next = velocity.move_towards(Vec2::ZERO, deceleration * seconds);
+        stop.remaining = next.length_squared() / (2. * deceleration);
+        Some((next, (velocity + next) * (0.5 * dt)))
+    }
+}
+
+impl Skin {
+    pub(super) fn stance(
+        &self,
+        local: &mut [Transform],
+        balance: &mut Balance,
+        yaw: f32,
+        phase: ContactPhase,
+    ) {
+        let legs = self.layout().legs;
+        let ankles = legs.map(|leg| self.joint(local, leg[2]));
+        let mut load = *balance;
+        let mut settle = smooth(phase.idle * 1.6);
+        let mut plant = 0.;
+        let mut lead_z = 0.;
+        let mut back_z = 0.;
+        let mut passing = 0.;
+        if let Some(stop) = balance.brake {
+            let time = stop.age;
+            let weight = smooth(time / (stop.duration * 0.68))
+                * (1. - smooth((time - stop.duration + 0.04) / 0.33))
+                * stop.strength;
+            // Keep the response after controller speed reaches zero. The head
+            // trails the trunk, and the arms swing through on the release.
+            load.lower_m = (load.lower_m + weight * RULES.brake_sink_m).min(RULES.max_squat_m);
+            load.lean += stop.along * (weight * 0.25);
+            let close = smooth((time - stop.duration - 0.02) / 0.27);
+            plant = smooth(time / (stop.duration * 0.58)) * (1. - close) * stop.strength;
+            lead_z = RULES.brace_step_m + stop.remaining.min(0.27);
+            back_z = -RULES.brace_step_m;
+            passing = 0.075 * (std::f32::consts::PI * close).sin() * stop.strength;
+            settle = settle.max(plant);
+        } else {
+            balance.lead_foot = usize::from(ankles[1].translation.z > ankles[0].translation.z);
+        }
+        self.loading(local, load, yaw);
+        if settle <= 0. {
+            return;
+        }
+        for (i, (leg, ankle)) in legs.into_iter().zip(ankles).enumerate() {
+            let rest = self.joint(&self.bind, leg[2]);
+            let ahead = i == balance.lead_foot;
+            let side = if i == 0 { 1. } else { -1. };
+            let mut goal = ankle.translation;
+            goal.x = goal.x.lerp(side * RULES.idle_foot_spacing_m * 0.5, settle);
+            goal.z = goal.z.lerp(if ahead { lead_z } else { back_z }, plant);
+            goal.y = goal.y.lerp(rest.translation.y, plant) + if ahead { 0. } else { passing };
+            self.plant(
+                local,
+                leg,
+                goal,
+                Vec3::Z,
+                ankle.rotation.slerp(rest.rotation, plant),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn run_out_depends_on_speed_not_the_number_of_updates() {
+        let rules = WalkRules::in_metres();
+        for rate in [20, 60, 144] {
+            let mut b = Balance {
+                ready: true,
+                ..default()
+            };
+            let mut v = Vec2::NEG_Y * rules.run_m_s;
+            let mut travel = Vec2::ZERO;
+            for _ in 0..rate {
+                if let Some((next, delta)) =
+                    b.braking_stride(v, Vec2::ZERO, &rules, 1. / rate as f32)
+                {
+                    v = next;
+                    travel += delta;
+                }
+            }
+            assert_eq!(v, Vec2::ZERO);
+            let expected = rules.run_m_s.powi(2) / (2. * RULES.brake_m_s2);
+            assert!((travel.y + expected).abs() < 0.0001);
+            assert!(b.brake.is_none());
+        }
+    }
+}

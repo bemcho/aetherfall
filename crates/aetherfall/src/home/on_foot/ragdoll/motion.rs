@@ -174,7 +174,14 @@ impl Motion {
             }
             let direction = (end.translation - base.translation).normalize_or_zero();
             let offset = mid.translation - base.translation;
-            let pole = offset - direction * direction.dot(offset);
+            let mut pole = offset - direction * direction.dot(offset);
+            if leg {
+                // Near full extension the small lateral bind offset has no
+                // reliable information about the direction of flexion.
+                let forward = turn(0) * Vec3::Z;
+                let amount = ((pole.dot(forward) - 0.02) / 0.07).clamp(0., 1.);
+                pole = forward.lerp(pole.normalize_or_zero(), amount);
+            }
             skin.plant(&mut pose, chain, goal, pole, aim);
         }
         pose
@@ -182,7 +189,7 @@ impl Motion {
 }
 
 impl Skin {
-    fn face(&self, local: &mut [Transform], index: usize, orientation: Quat) {
+    pub(super) fn face(&self, local: &mut [Transform], index: usize, orientation: Quat) {
         let parent = self.parents[index].map_or(Quat::IDENTITY, |p| self.orientation(local, p));
         local[index].rotation = (parent.inverse() * orientation).normalize();
     }
