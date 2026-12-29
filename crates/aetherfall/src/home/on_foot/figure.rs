@@ -848,6 +848,7 @@ fn bind(
                     commands.entity(walk.figure).insert(motion);
                     info!("Walk figure: shared m04 motion");
                 }
+                walk.walker.balance.reach = skin.arm_reach();
                 commands.entity(walk.figure).insert(skin);
                 walk.walker.balance.ready = true;
                 info!("Walk figure: active ragdoll ready");

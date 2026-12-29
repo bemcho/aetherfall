@@ -5,6 +5,7 @@ mod body;
 mod braking;
 mod catch;
 mod drive;
+mod hands;
 mod load;
 mod low;
 mod motion;
@@ -87,6 +88,8 @@ struct Launch {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Balance {
+    pub(super) reach: super::climb::ArmReach,
+    pub(super) forward_held: bool,
     pub(super) ready: bool,
     pressed: bool,
     held: bool,
@@ -125,6 +128,7 @@ impl Balance {
     fn finish(&mut self) {
         *self = Self {
             ready: self.ready,
+            reach: self.reach,
             ..default()
         };
     }

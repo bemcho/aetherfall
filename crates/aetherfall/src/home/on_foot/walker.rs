@@ -284,6 +284,22 @@ impl Walker {
         solid: &impl Footing,
         rules: &WalkRules,
     ) {
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        {
+            self.balance.forward_held = steering.forward > 0.;
+            if let Posture::Climbing(climb) = &mut self.posture
+                && climb.hanging()
+            {
+                if steering.jumps || steering.forward < 0. {
+                    let (flight, velocity) = climb.let_go(self.feet, steering.jumps, rules);
+                    self.posture = Posture::InTheAir(flight);
+                    self.velocity_m_s = velocity;
+                } else {
+                    climb.request_pull(self.balance.forward_held, solid, rules);
+                }
+                return;
+            }
+        }
         // As with an ordinary landing, a held direction can lead away from
         // a person who came underneath the fall on the first grounded step.
         if let Posture::Climbing(climb) = self.posture
@@ -544,6 +560,17 @@ impl Walker {
         self.flown_up_m = rules.scale.real(delta.y);
         self.walked_m += rules.scale.real(delta.xz().length());
         self.velocity_m_s = flown.velocity.xz() * rules.scale.real(1.);
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if self.balance.ready
+            && self.has_climb
+            && flown.support == Support::Air
+            && let Some(grab) = Climb::catch_lip(self, jump, solid, rules)
+        {
+            self.facing = yaw_of(grab.forward.xz());
+            self.posture = Posture::Climbing(grab);
+            self.velocity_m_s = Vec2::ZERO;
+            return delta.xz();
+        }
         self.posture = match (flown.support, jump.then_rolls) {
             (Support::Air, _) => Posture::InTheAir(jump),
             (_, None) => Posture::Standing,

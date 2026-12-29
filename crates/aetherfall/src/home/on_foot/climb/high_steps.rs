@@ -108,6 +108,7 @@ impl Climb {
             waiting_s: 0.,
             down_m_s: 0.,
             landed_s: None,
+            grip: None,
             lead_foot: Some(usize::from(
                 (walker.walked_m / FIGURE_CYCLE_M).fract() >= 0.5,
             )),

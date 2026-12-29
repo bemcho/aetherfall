@@ -181,6 +181,7 @@ pub(super) fn pose(
         }
         if let Posture::Climbing(climb) = walk.walker.posture {
             climb.plant_step(skin, &mut clip, &walk.rules);
+            climb.hands_at_edge(skin, &mut clip, walk.walker.feet, &walk.rules);
         }
         let on_stone = matches!(walk.walker.posture, Posture::Standing | Posture::Crouched)
             || matches!(walk.walker.posture,Posture::Climbing(climb) if climb.is_high_step());

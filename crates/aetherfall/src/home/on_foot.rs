@@ -175,6 +175,11 @@ pub(super) fn register_source(app: &mut App) {
 
 pub(super) fn add(app: &mut App) {
     use OnFootSystems::*;
+    let update_guide = resource_added::<OnFoot>
+        .or_eager(resource_removed::<OnFoot>)
+        .or_eager(resource_exists_and_changed::<Bindings<Action>>);
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    let update_guide = update_guide.or_eager(grip_changed);
     app.init_resource::<Trial>()
         // The camera makes it too, but a Home without one can offer the walk as well.
         .init_resource::<CoverMap>()
@@ -203,11 +208,7 @@ pub(super) fn add(app: &mut App) {
                     .in_set(Read),
                 step.in_set(Step).run_if(walking),
                 pose.in_set(Pose).run_if(walking),
-                name_the_keys.in_set(Pose).run_if(
-                    resource_added::<OnFoot>
-                        .or_eager(resource_removed::<OnFoot>)
-                        .or_eager(resource_exists_and_changed::<Bindings<Action>>),
-                ),
+                name_the_keys.in_set(Pose).run_if(update_guide),
             ),
         )
         .add_systems(
@@ -884,6 +885,17 @@ fn exit(
     }
 }
 
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+fn hanging(walk: &OnFoot) -> bool {
+    matches!(walk.walker.posture,walker::Posture::Climbing(climb) if climb.hanging())
+}
+
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+fn grip_changed(walk: Option<Res<OnFoot>>, mut before: Local<bool>) -> bool {
+    let now = walk.as_deref().is_some_and(hanging);
+    std::mem::replace(&mut *before, now) != now
+}
+
 /// The line in the corner that names the city's keys names the walk's while somebody walks.
 fn name_the_keys(
     walk: Option<Res<OnFoot>>,
@@ -892,6 +904,11 @@ fn name_the_keys(
     mut texts: Query<&mut Text>,
 ) {
     let words = match walk {
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        Some(walk) if hanging(&walk) => format!(
+            "Hanging · W pull up · S let go · {} kick away · G leave · Esc Menu",
+            key_cap(bindings.binding(Action::FootJump))
+        ),
         Some(_) => keys_while_walking(&bindings),
         None => LIVE_TO_BATTLE.to_owned(),
     };

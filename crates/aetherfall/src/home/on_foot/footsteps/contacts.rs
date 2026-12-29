@@ -222,6 +222,10 @@ fn action(
                 emit(surface_at(last.feet - root), 0.62);
             }
         }
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        (Posture::InTheAir(_), Posture::Climbing(grip)) if grip.hanging() => {
+            emit(Ground::Paving, 0.34)
+        }
         (Posture::InTheAir(jump), _) => {
             if at.y <= last.feet.y + rules.scale.metres(0.01) {
                 let drop = jump.descent_m(at, rules);

@@ -6,7 +6,11 @@ use gt_collision::{BodySize, Over, OverLimits, Support};
 use serde::Deserialize;
 
 #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+mod grip;
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
 mod high_steps;
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+pub(super) use grip::ArmReach;
 
 use super::{
     roll::MELT_S,
@@ -19,6 +23,14 @@ pub(super) struct ClimbRules {
     reach_m: f32,
     #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
     auto_step_m: f32,
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    grip_distance_m: f32,
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    pull_m_s: f32,
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    kick_away_m_s: f32,
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    kick_up_m_s: f32,
     run_ahead_s: f32,
     lowest_m: f32,
     height_share: f32,
@@ -52,6 +64,8 @@ const PROBE_M: f32 = 0.05;
 pub(super) struct Climb {
     #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
     lead_foot: Option<usize>,
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    grip: Option<grip::Grip>,
     pub(super) from: Vec3,
     takeoff: Vec3,
     start: Vec3,
@@ -167,6 +181,8 @@ impl Climb {
         Some(Self {
             #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
             lead_foot: None,
+            #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+            grip: None,
             from,
             takeoff,
             start,
@@ -251,6 +267,10 @@ impl Climb {
     /// Before lifting off the near side, a clear path back can end the
     /// attempt. Check the actual return as well as the old standing place.
     fn can_return(&self, feet: Vec3, solid: &impl Footing, rules: &WalkRules) -> bool {
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if self.grip.is_some() {
+            return false;
+        }
         if self.phase() >= LIFTED_AT {
             return false;
         }
@@ -409,6 +429,10 @@ impl Climb {
         rules: &WalkRules,
         seconds: f32,
     ) -> Option<Vec3> {
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if self.hanging() {
+            return Some(self.hold(feet, solid, rules, seconds));
+        }
         if let Some(s) = &mut self.landed_s {
             *s += seconds;
             return Some(feet);
@@ -532,6 +556,10 @@ impl Climb {
     /// their whole contact interval with the height of the obstacle.
     pub(super) fn shown(&self, feet: Vec3, rules: &WalkRules) -> Vec3 {
         #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if self.grip.is_some() && self.landed_s.is_none() {
+            return self.pulled_position(feet, rules);
+        }
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
         if self.is_high_step() && self.elapsed_s >= self.approach_s {
             return self.step_position();
         }
@@ -554,6 +582,10 @@ impl Climb {
     }
 
     pub(super) fn pose(&self, rules: &WalkRules) -> ClimbPose {
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if self.grip.is_some() {
+            return self.pull_pose();
+        }
         if self.is_high_step() {
             return ClimbPose::default();
         }

@@ -110,11 +110,13 @@ fn prepare(app: &mut App, stone: Stone) {
     app.insert_resource(stone);
     let mut walk = app.world_mut().resource_mut::<OnFoot>();
     walk.rules = WalkRules::in_metres();
+    let reach = walk.walker.balance.reach;
     walk.walker = Walker {
         has_climb: true,
         ..default()
     };
     walk.walker.balance.ready = true;
+    walk.walker.balance.reach = reach;
     for _ in 0..15 {
         frame(app, Steering::default());
     }

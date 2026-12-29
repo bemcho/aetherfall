@@ -6,6 +6,61 @@ fn position(app: &App, e: Entity) -> Vec3 {
 }
 
 #[test]
+#[ignore = "uses the installed moves and the private Roadside skin"]
+fn both_loaded_wrists_hold_the_lip_while_the_body_hangs() {
+    for source in [Source::Tidewarden, Source::Missing, Source::CityAdult] {
+        let (mut app, _file) = loaded(source);
+        let h = 2.28;
+        prepare(&mut app, climb::stone(&climb::obstacle(h, 3., 0.)));
+        app.world_mut().resource_mut::<OnFoot>().walker.feet.z = -0.44;
+        for i in 0..65 {
+            frame(
+                &mut app,
+                Steering {
+                    jumps: i == 8,
+                    ..default()
+                },
+            );
+        }
+        assert!(
+            crate::home::on_foot::hanging(app.world().resource::<OnFoot>()),
+            "{source:?}"
+        );
+        let walk = app.world().resource::<OnFoot>();
+        let skin = app.world().get::<Skin>(walk.figure).unwrap();
+        let wrists = skin.layout().arms.map(|arm| skin.nodes[arm[2]]);
+        let held = wrists.map(|id| position(&app, id));
+        println!("grip {source:?} top {h} m at -0.79, wrists {held:?}");
+        for wrist in held {
+            assert!((wrist.y - h).abs() < 0.095 && (wrist.z + 0.79).abs() < 0.100);
+        }
+        for i in 0..145 {
+            frame(
+                &mut app,
+                Steering {
+                    forward: f32::from(i == 30),
+                    ..default()
+                },
+            );
+            if i < 30 {
+                for (id, a) in wrists.into_iter().zip(held) {
+                    assert!(
+                        a.distance(position(&app, id)) < 0.008,
+                        "moved hand {source:?}"
+                    );
+                }
+            }
+        }
+        let walk = app.world().resource::<OnFoot>();
+        assert!(
+            walk.walker.posture == Posture::Standing && (walk.walker.feet.y - h).abs() < 0.01,
+            "{source:?}: {:?}",
+            walk.walker
+        );
+    }
+}
+
+#[test]
 #[ignore = "uses the 19-joint trial and the installed movement set"]
 fn loaded_stop_follows_through_without_a_late_knee_snap() {
     let mut bad = Vec::new();

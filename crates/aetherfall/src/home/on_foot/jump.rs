@@ -48,6 +48,8 @@ impl JumpRules {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Jump {
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    pub(super) may_grab: bool,
     pub(super) from: Vec3,
     peak_y: f32,
     pub(super) rises_m_s: f32,
@@ -72,6 +74,8 @@ impl Jump {
         Self {
             from,
             peak_y: from.y,
+            #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+            may_grab: true,
             level_m_s: if is_held_up {
                 heading * rules.walk_m_s
             } else {
@@ -90,6 +94,8 @@ impl Jump {
     pub(super) fn fall(from: Vec3, velocity_m_s: Vec2, rules: &WalkRules) -> Self {
         Self {
             rises_m_s: 0.,
+            #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+            may_grab: false,
             ..Self::new(from, velocity_m_s, Vec2::ZERO, rules)
         }
     }

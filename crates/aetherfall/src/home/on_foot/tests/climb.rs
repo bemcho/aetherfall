@@ -4,6 +4,8 @@ use super::super::walker::ANY_VELOCITY;
 use super::*;
 
 #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+mod grab;
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
 mod high_steps;
 
 type Face = [Vec3; 3];
