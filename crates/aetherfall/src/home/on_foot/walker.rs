@@ -493,14 +493,22 @@ impl Walker {
                 self.posture = Posture::InTheAir(Jump::fall(last, self.velocity_m_s, rules));
             }
         }
-        let delta = landing.feet - self.feet;
+        let from = self.feet;
+        let delta = landing.feet - from;
         self.feet = landing.feet;
         self.walked_m += rules.scale.real(delta.length());
         // Against a wall only the speed of what was covered is left, so that the
         // legs do not run on the spot.
         // A push out of a wall adds no speed.
         if landing.blocked {
-            let covered = delta.xz() * rules.scale.real(1.) / counted(seconds);
+            let mut covered = delta.xz() * rules.scale.real(1.) / counted(seconds);
+            if self.posture == Posture::Standing && solid.meets_person(from, way, rules.body()) {
+                // Keep the part of the pace along the requested stride.
+                // The sidestep round a bystander belongs to this picture
+                // only. Carrying it onward can send a runner over a lip.
+                let ahead = way.normalize_or_zero();
+                covered = ahead * covered.dot(ahead).max(0.);
+            }
             self.velocity_m_s = covered.clamp_length_max(self.velocity_m_s.length());
             self.stop_roll();
         }
