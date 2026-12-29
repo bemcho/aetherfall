@@ -28,8 +28,9 @@ ISLAND, SLOPES, SEAMS = "island", "street-slopes-and-retaining-edges", "island-s
 # The marked primitives of the detail tier in the made-up marked cities. The first is marked as R7:
 # two of the island's, one of the slopes'. The second wears each of the 14 marks once.
 MARKED_PRIMITIVES = {"city-marked": 3, "city-seams": 14}
-# The marked primitives of the installed releases from before the seams part.
-SEALED_PRIMITIVES = {"release-2c4e6706-r16": 153, "release-2c4e6706-r17": 153}
+# The marked primitives of the installed releases: r18 is the first with the seams part.
+SEALED_PRIMITIVES = {"release-2c4e6706-r16": 153, "release-2c4e6706-r17": 153,
+                     "release-2c4e6706-r18": 282}
 # The two modules that carry marks, with the materials they have without marks (R6).
 UNMARKED_MODELS = {ISLAND: ["Warm paving", "Sunwarmed rift"], SLOPES: ["Warm paving"]}
 RELEASES = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "aetherfall"

@@ -41,7 +41,7 @@ PREVIEW_MESSAGES = (
 )
 FIRST_SHOWN = "Battle shown after 432 ms"
 RETURN_SHOWN = "Battle shown after 0 ms"
-REWARM = "New Rock City shown: 205 parts"
+REWARM = "New Rock City shown: 206 parts"
 OVERVIEW_CLOSED = "Home overview closed"
 HELD = "Home speed: paused"
 RUNNING = "Home speed: 1x"
@@ -55,7 +55,7 @@ CLOCK_DAY_WAIT = r"waitlog:(?:^|:\s)Home\s[0-9]+\x3a\sBenchDay\s\{\sbench\x3a\sB
 # A return re-warms the city under a cover and logs Home ready once, when
 # the cover clears.
 HOME_RETURN_WAITS = [
-    r"waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s205\sparts$:30",
+    r"waitlog:(?:^|:\s)New\sRock\sCity\sshown:\s206\sparts$:30",
     r"waitlog:Home\sready:30",
 ]
 MARKERS = (

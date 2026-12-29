@@ -2,8 +2,8 @@
 2c4e6706-r6-ktx2, --version 2c4e6706-r7-ktx2, --version 2c4e6706-r8-ktx2,
 --version 2c4e6706-r8e1-ktx2, --version 2c4e6706-r9-ktx2, --version 2c4e6706-r10-ktx2,
 --version 2c4e6706-r11-ktx2, --version 2c4e6706-r12-ktx2,
---version 2c4e6706-r13-ktx2, --version 2c4e6706-r14-ktx2, --version 2c4e6706-r15-ktx2
-or --version 2c4e6706-r16-ktx2.
+--version 2c4e6706-r13-ktx2, --version 2c4e6706-r14-ktx2, --version 2c4e6706-r15-ktx2,
+--version 2c4e6706-r16-ktx2 (R17's city too) or --version 2c4e6706-r18-ktx2.
 --version 2c4e6706-r8-draft judges an unsealed draft by R8's form and its own bytes and approves
 nothing. A draft that holds relief maps or water/fall is judged by R8e's form, which also takes
 the stone's grain maps and holds every base colour factor to 0 to 1. One that holds the part
@@ -12,7 +12,8 @@ by that form with windows and roofs. One that also holds stair-lanterns, turned 
 judged by the form with all three, one that holds flight-steps or city-lamps by R10's form, and one
 that holds house-domes, stair-rails, short-steps or roof-garden by R11's. One that holds tower-domes
 or great-doors is judged by R12's, where no level of a dome may close its windows, and one that holds side-rails
-by R13's. The windows, the roofs and the domes are the only parts whose nodes are turned by a
+by R13's, one that holds the garden stairs or the people's places by R15's, and one that holds
+island-seams by R18's. The windows, the roofs and the domes are the only parts whose nodes are turned by a
 matrix. A draft, and every version after R9, may draw no more than it needs: its ground is cut into
 cells, and every mesh named after a level or like a family of levels is one the game has a level
 for."""
@@ -80,7 +81,7 @@ RC09 = {
     "heights.bin": "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1",
 }
 # The compressed releases by the pins of their own bytes: the retired R6, R7, R8,
-# R8e1, R9, R10, R11, R12, R13, R14 and R15 and the installed R16. R7 differs from R6 in its placement, maps, register,
+# R8e1, R9, R10, R11, R12, R13, R14, R15 and R16 and the installed R18. R7 differs from R6 in its placement, maps, register,
 # island, street-slopes-and-retaining-edges and SHA256SUMS. R8 differs from R7 in many parts, 13 more
 # maps, its floor and table, and keeps its water and quays. Their history is told on INSTALLED in crates/aetherfall/src/home/art/city.rs.
 R6_KTX2_PINS = MappingProxyType({
@@ -204,6 +205,16 @@ R16_KTX2_PINS = MappingProxyType({
     **R15_KTX2_PINS,
     "threshold/placement.json": "9733c3b40be8c97a024b117cfb9abc085f1f418feafa85c081adaaac8a5b0a37",
     "modules/maps.json": "e6ab05b76cd2f1aaba391ddfade1d95002d1fe5a091dac4e02ae9ec2e4321494",
+})
+# R17 is R16's city, file for file. R18 has its floor, maps, table, water and quays. Its places and
+# its island are its own.
+R18_KTX2_PINS = MappingProxyType({
+    **R16_KTX2_PINS,
+    "threshold/placement.json": "e4798785513c79ecaab0973da43e277476b32ac92e36ce0dcd8cbdb432f55b07",
+})
+R18_KTX2_CANAL = MappingProxyType({
+    **R15_KTX2_CANAL,
+    "island": "5fc27e6a631943369a0b7608afb542cc88741565dbcd76f8e53af8ae3af43436",
 })
 TIERS = ("detail", "distance")
 # The only models of a compressed release whose images may be PNG.
@@ -3019,12 +3030,22 @@ R16_KTX2 = R15_FORM._replace(
     canal=R15_KTX2_CANAL,
     sums="7c6d2239915ee2b4b52a897092b16fb065e117a03c8f1649410d9567ed2bdb93",
     map_count=369)
+R18_KTX2 = R18_FORM._replace(
+    name="2c4e6706-r18-ktx2", pins=R18_KTX2_PINS,
+    register="e4b73514a2ec725744404a4aa3d68a8d28d82555cdf24b8760db604977cf916b",
+    register_size=170811, readme=RC_README_PIN,
+    table=R16_KTX2.table,
+    distance_bounds="3365d9b5445e73d9196c587ef0a5d657a84cdbfeea88a9248e235818a0b7dbba",
+    canal=R18_KTX2_CANAL,
+    sums="5e1fa5a8c3ce1d88ed3013fc4e9519d4fe1d60f725c950654c83efbf4a79be32",
+    map_count=369)
 # The release the game reads, for the tools that look at the installed city alone.
-INSTALLED = R16_KTX2
+INSTALLED = R18_KTX2
 COMPRESSED = MappingProxyType(
     {version.name: version
      for version in (R6_KTX2, R7_KTX2, R8_KTX2, R8E1_KTX2, R9_KTX2, R10_KTX2, R11_KTX2,
-                     R12_KTX2, R13_KTX2, R14_KTX2, R15_KTX2, R16_KTX2)})
+                     R12_KTX2, R13_KTX2, R14_KTX2, R15_KTX2, R16_KTX2,
+                     R18_KTX2)})
 
 
 # What a city that cannot be accepted raises somewhere on its way through the checks.

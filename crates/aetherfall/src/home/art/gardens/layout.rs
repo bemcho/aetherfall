@@ -1807,7 +1807,7 @@ mod tests {
         let data = Path::new("/data/aetherfall");
         assert_eq!(
             gardens_folder(&data.join(INSTALLED.folder_in_data)),
-            data.join("release-2c4e6706-r17/gardens")
+            data.join("release-2c4e6706-r18/gardens")
         );
     }
 
