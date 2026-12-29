@@ -12,9 +12,9 @@ export CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_BUILD_TARGET
 unset CARGO_PROFILE_RELEASE_CODEGEN_UNITS
 mkdir -- "$out"
-export HOME="$out/home" XDG_DATA_HOME="$out/data"
-mkdir -p "$HOME" "$XDG_DATA_HOME/aetherfall"
-target=$(sh tools/install_city.sh --target)
+export XDG_DATA_HOME="$out/data"
+mkdir -p "$out/home" "$XDG_DATA_HOME/aetherfall"
+target=$(HOME="$out/home" sh tools/install_city.sh --target)
 release=${AETHERFALL_CITY_DIR%/city}
 if [[ ! -x $walk || ! -d $release/city || $target != "$XDG_DATA_HOME/aetherfall/${release##*/}" ]]; then
     echo 'The queue walker and the matching installed city are required.' >&2
@@ -24,7 +24,9 @@ fi
 ln -s -- "$release" "$target"
 trap 'unlink "$target"' EXIT
 for pass in first repeat; do
-    setsid -w sh install.sh </dev/null | tee "$out/$pass.log"
+    # The walker resolves its X11 helpers and Python from the account home.
+    # Isolate installer downloads here and let the walker create its own XDG roots.
+    HOME="$out/home" setsid -w sh install.sh </dev/null | tee "$out/$pass.log"
 done
 grep -Eq 'Release build: CPU native,|built already[.] CPU native[.]' "$out/first.log"
 grep -Fq 'built already. CPU native.' "$out/repeat.log"
