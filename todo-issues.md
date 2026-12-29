@@ -1,5 +1,43 @@
 # Open issues
 
+## Compare all paths before accepting a pocket behind furniture
+
+On 29/12/2026 the west pond bench change exposed a gap in
+`/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/bench-tree-pair/ground-proof/causes.py`.
+Its neighbour check can miss a cut through route when every neighbour was also lost.
+A synthetic wall with its gap blocked grew a 3.7 m walk to 12.6 m with no warning.
+The separate review of all pairs of 2,977 shared locations found no actual
+disconnect in the current tiles. The largest detour there was 0.86 m.
+Before using that checker on another city, incorporate the independent
+pair check and the blocked-gap case from
+`/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/bench-tree-pair/ground-proof-review.md`.
+Flag any disconnected pair and report the largest detours explicitly.
+
+## Rock survey can change a distant score after an unrelated mesh edit
+
+On 29/12/2026, moving bench 09-B1-1 changed two rock scores even though the
+camera rays and their first faces matched r18. Four intersections had a front
+and a back at equal single-precision distance. The traversal order in
+`/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/torn-rock/src/rays.c`
+decides the result. See the controlled comparisons in
+`/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/bench-river-mark/rock-comparison/`.
+For a future scanner, compare tied hits at higher precision and define an
+order independent of the tree. Recheck the sealed baseline and use a real
+changed face as a negative control. Keep the original raw verdicts.
+
+## Splitting a seating pad can delete upright faces on its boundary
+
+On 29/12/2026 the west pond trial exposed missing stone courses after a
+cut through an upright face. The shared helper is
+`/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/r12/places-r15/grade_pads.py`.
+Also, two simultaneous `Rays` instances in the local comparison can both
+use the most recently built tree. The corrected trial in
+`/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/bench-tree-pair/prep/`
+keeps the faces, uses one tree at a time and rejects the broken output.
+Before future grading, port the split correction and its negative control
+to a new version of the shared helper. Give each ray index its own storage
+or reject a stale instance. Preserve the programs pinned by previous seals.
+
 ## A signal before the first exit-trap command can interrupt installer cleanup
 
 The 29/12/2026 review of `2b740439` found a smaller, earlier window in
@@ -1575,6 +1613,16 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
 - **Where:** those tests, and `integrations/roadside/walk` in the Dark Factory repository, which looks for the name.
 - **Found:** 24/12/2026, 19:31, agent4's timing of the play log beside agent2's `windows-city-pins`.
 - **Suggested fix:** let the walker look at the program's path or size, or give the stand-ins another name.
+- **Related interruption on 29/12/2026.** The river bench proof's local owner-play
+  watcher also sees Rust test programs as the game. In the first three attempts to
+  verify the runner, the debug executables in queue jobs `24930f88`, `52474c1c`
+  and `1a6df9cd` stopped the proof despite no interactive game. The last case
+  returned 75 where the fixture expected 1. See
+  `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/bench-river-mark/rock-proof/runner-1.log.try3`.
+  For `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/r12/tools/watch_owner.sh`,
+  test the queue cgroup, executable path and job kind together. Keep real
+  playtest and release binaries visible even when launched by a file descriptor.
+  Until then reserve a window with no queue tests for the proof.
 
 ## A shader that borrows from a file nobody registers makes the game wait for ever
 
