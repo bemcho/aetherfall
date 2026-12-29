@@ -186,6 +186,17 @@ def credit(source):
             label, url, source["page"], "cut, made mono, level adjusted, faded")
 
 
+def append_credits(path, rows):
+    """Nature, movement and walking data share a single credits list."""
+    old = path.read_text() if path.exists() else "[\n]\n"
+    if not old.startswith("[\n") or not old.endswith("\n]\n"):
+        raise ValueError("Expected a RON credit list")
+    present = set(old.splitlines())
+    missing = [row for row in dict.fromkeys(rows) if row not in present]
+    if missing:
+        path.write_text(old[:-2] + "\n".join(missing) + "\n]\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("listening_test", type=Path)
@@ -207,7 +218,7 @@ def main():
     if sum(p.stat().st_size for p in args.output.glob("*.ogg")) > 6_000_000:
         raise ValueError("Clips exceed 6 MB")
     sheet.save(args.sheet)
-    args.credits.write_text("[\n" + "\n".join(credits) + "\n]\n")
+    append_credits(args.credits, credits)
 
 
 if __name__ == "__main__":

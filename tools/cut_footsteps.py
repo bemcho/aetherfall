@@ -8,7 +8,7 @@ import re
 
 import numpy as np
 
-from cut_nature_sounds import PCM, RATE, excerpt, ffmpeg
+from cut_nature_sounds import PCM, RATE, append_credits, excerpt, ffmpeg
 
 # LISTEN.html order. Start times are milliseconds within the heard excerpt.
 # Stop before the next strike. Short tails receive silence after the fade.
@@ -128,16 +128,6 @@ def encode(path, samples):
             return stats
         gain += TARGET - stats["lufs"]
     raise ValueError(f"Cannot level {path}")
-
-
-def append_credits(path, rows):
-    # This file also contains the nature and walking credits.
-    old = path.read_text()
-    if not old.endswith("\n]\n"):
-        raise ValueError("Expected the existing RON credit list")
-    missing = [row for row in rows if row not in old.splitlines()]
-    if missing:
-        path.write_text(old[:-2] + "\n".join(missing) + "\n]\n")
 
 
 def build(folder, output, credits, report):
