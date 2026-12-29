@@ -17,7 +17,8 @@ use super::{Ground, HeightMap, MOST_CELLS, PartFile, Read, Scenery, TurningParts
 
 /// Bump for a change to the format or geometry rules, including which materials,
 /// levels and swept faces count, sampling, clearance, slope or ground coverage.
-const VERSION: &[u8] = b"aetherfall-camera-map-v1";
+// Ground now includes both the island and its separate paving seams.
+const VERSION: &[u8] = b"aetherfall-camera-map-v2";
 /// The height grid needs four bytes per cell. The island has at most one cell per
 /// 256 columns, with a tag and at most three heights per cell.
 const MAX_BYTES: usize = MOST_CELLS * 4 + MOST_CELLS / 256 * 13 + 128;
