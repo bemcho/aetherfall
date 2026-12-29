@@ -9,8 +9,12 @@ use serde::Deserialize;
 mod grip;
 #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
 mod high_steps;
+mod refusal;
 #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
 pub(super) use grip::ArmReach;
+use refusal::{Refusal, note, refuse, require};
+#[cfg(all(test, feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+pub(super) use refusal::{Refusal as ClimbRefusal, take as take_refusals};
 
 use super::{
     roll::MELT_S,
@@ -100,7 +104,7 @@ impl Climb {
         let body = rules.body();
         let stand = rules.limits();
         if !stone.step(from, ahead, body, stand).blocked {
-            return None;
+            return refuse(|| Refusal::NothingStopsAhead);
         }
         let limits = OverLimits {
             lowest_m: scale.metres(climb.lowest_m),
@@ -114,10 +118,11 @@ impl Climb {
         for aside_m in [0., climb.aside_m, -climb.aside_m] {
             let at = from + side * scale.metres(aside_m);
             let Some(over) = stone.over(at, ahead, body, limits) else {
+                note(|| Refusal::NoWayOver { aside_m });
                 continue;
             };
             if let Some(path) = Self::fit(from, over, stone, rules)
-                && path.free(solid, rules)
+                && require(path.free(solid, rules), || Refusal::NoRoom)
                 && path.proven(stone, rules)
             {
                 return Some(path);
@@ -139,7 +144,7 @@ impl Climb {
         let radius = m(0.01);
         let hit = stone.ball_way(probe, probe + seek, radius);
         if hit >= 1. {
-            return None;
+            return refuse(|| Refusal::NoFront);
         }
         let front = probe + seek * hit + forward * radius;
         // The real handrail has a rounded cap. Use its crest for clearance
@@ -149,34 +154,61 @@ impl Climb {
             .filter_map(|along| stone.floor(front + forward * m(along), m(0.05), m(0.05)))
             .filter(|(_, normal)| normal.y >= rules.limits().steepest_rad.cos())
             .map(|(height, _)| height)
-            .max_by(f32::total_cmp)?;
+            .max_by(f32::total_cmp)
+            .or_else(|| refuse(|| Refusal::NoCrest))?;
         let rise_m = scale.real(height - from.y);
         // Fitting the hand on a lower rail before it bears sinks the takeoff
         // boot into the ground. Keep the ordinary jump there.
-        if rise_m < LOWEST_FIT_M
-            || height - from.y.min(over.start.y) > rules.body().height_m * rules.climb.height_share
-            || (over.start.y - from.y).abs() > m(FIT_M)
-            || stone.is_in_deep_water(over.landing, rules.limits())
-        {
-            return None;
+        if rise_m < LOWEST_FIT_M {
+            return refuse(|| Refusal::TooLow { rise_m });
+        }
+        let climbed = height - from.y.min(over.start.y);
+        if climbed > rules.body().height_m * rules.climb.height_share {
+            return refuse(|| Refusal::TooHigh {
+                rise_m: scale.real(climbed),
+            });
+        }
+        let uneven = (over.start.y - from.y).abs();
+        if uneven > m(FIT_M) {
+            return refuse(|| Refusal::StartNotLevel {
+                by_m: scale.real(uneven),
+            });
+        }
+        if stone.is_in_deep_water(over.landing, rules.limits()) {
+            return refuse(|| Refusal::WaterBeyond);
         }
         let top = front.with_y(height);
         let takeoff = (front - forward * m(FRONT_M)).with_y(from.y);
         let start = over.start - forward * m(0.02);
         let exit = top + forward * m(TRAVEL_M - FRONT_M);
         let deep = (over.landing.y - height).abs() <= m(FIT_M);
-        let (floor, normal) = stone.floor(
-            exit,
-            m(FIT_M),
-            height - from.y + m(rules.jump.deepest_fall_m),
-        )?;
+        let (floor, normal) = stone
+            .floor(
+                exit,
+                m(FIT_M),
+                height - from.y + m(rules.jump.deepest_fall_m),
+            )
+            .or_else(|| refuse(|| Refusal::NoFloorAtExit))?;
         let landing = exit.with_y(floor);
-        if normal.y < rules.limits().steepest_rad.cos()
-            || from.y - floor > m(rules.jump.deepest_fall_m)
-            || floor > height + m(FIT_M)
-            || deep != ((height - floor).abs() <= m(FIT_M))
-            || !holds_the_pose(stone, top, forward, deep, rules)
-        {
+        if normal.y < rules.limits().steepest_rad.cos() {
+            return refuse(|| Refusal::SteepExit { normal_y: normal.y });
+        }
+        if from.y - floor > m(rules.jump.deepest_fall_m) {
+            return refuse(|| Refusal::DeepDrop {
+                drop_m: scale.real(from.y - floor),
+            });
+        }
+        if floor > height + m(FIT_M) {
+            return refuse(|| Refusal::ExitAboveTop {
+                by_m: scale.real(floor - height),
+            });
+        }
+        if deep != ((height - floor).abs() <= m(FIT_M)) {
+            return refuse(|| Refusal::HalfShelf {
+                below_top_m: scale.real(height - floor),
+            });
+        }
+        if !holds_the_pose(stone, top, forward, deep, rules) {
             return None;
         }
         let approach_s = scale.real(from.distance(takeoff)) / rules.walk_m_s;
@@ -296,24 +328,37 @@ impl Climb {
     fn proven(&self, stone: &Stone, rules: &WalkRules) -> bool {
         let m = |length| rules.scale.metres(length);
         let body = rules.body();
-        if !walkable(stone, self.from, self.takeoff, rules)
-            || !walkable(stone, self.takeoff, self.start, rules)
-            || !self.dry_below(stone, rules)
-            || !stone.is_clear(self.landing, body)
-            || stone
-                .step(self.landing, Vec2::ZERO, body, rules.limits())
-                .blocked
-            || stone.is_in_deep_water(self.landing, rules.limits())
+        if !require(walkable(stone, self.from, self.takeoff, rules), || {
+            Refusal::ApproachNotWalkable
+        }) || !require(walkable(stone, self.takeoff, self.start, rules), || {
+            Refusal::StartNotWalkable
+        }) || !require(self.dry_below(stone, rules), || Refusal::NoDryFloorBelow)
+            || !require(
+                stone.is_clear(self.landing, body)
+                    && !stone
+                        .step(self.landing, Vec2::ZERO, body, rules.limits())
+                        .blocked,
+                || Refusal::LandingTaken,
+            )
+            || !require(
+                !stone.is_in_deep_water(self.landing, rules.limits()),
+                || Refusal::WaterBeyond,
+            )
         {
             return false;
         }
         let up = self.start.with_y(self.exit.y + m(CLEAR_M));
         let across = self.exit + Vec3::Y * m(CLEAR_M);
         let lift = Vec3::Y * m(CLEAR_M);
-        if !unobstructed(stone, self.from + lift, self.takeoff + lift, body, rules)
-            || !unobstructed(stone, self.takeoff + lift, self.start + lift, body, rules)
-            || !unobstructed(stone, self.start, up, body, rules)
-            || !unobstructed(stone, up, across, body, rules)
+        let clear = |leg, from, to| {
+            require(unobstructed(stone, from, to, body, rules), || {
+                Refusal::PathObstructed { leg }
+            })
+        };
+        if !clear("to the takeoff", self.from + lift, self.takeoff + lift)
+            || !clear("to the start", self.takeoff + lift, self.start + lift)
+            || !clear("up the face", self.start, up)
+            || !clear("across the top", up, across)
         {
             return false;
         }
@@ -328,7 +373,10 @@ impl Climb {
         };
         for offset in [-0.43, 0., 0.43] {
             let by = side * m(offset);
-            if !unobstructed(stone, begin + by, end + by, guard, rules) {
+            if !require(
+                unobstructed(stone, begin + by, end + by, guard, rules),
+                || Refusal::BodyTooWide { offset_m: offset },
+            ) {
                 return false;
             }
         }
@@ -336,12 +384,16 @@ impl Climb {
         let down = self.landing - across - Vec3::Y * m(CLEAR_M);
         let Some(fall) = stone.step_in_air(across, down * 60., 0., 1. / 60., body, rules.limits())
         else {
+            note(|| Refusal::NoFallToTheFloor);
             return false;
         };
-        matches!(fall.support, Support::Floor { .. })
-            && !fall.met_wall
-            && !fall.met_roof
-            && fall.feet.distance(self.landing) <= m(FIT_M)
+        require(
+            matches!(fall.support, Support::Floor { .. })
+                && !fall.met_wall
+                && !fall.met_roof
+                && fall.feet.distance(self.landing) <= m(FIT_M),
+            || Refusal::NoFallToTheFloor,
+        )
     }
 
     /// A rail's upper bar can stand on a low curb. At liftoff the leading
@@ -682,11 +734,18 @@ fn holds_the_pose(
     let left = Vec3::Y.cross(forward);
     let supports = |side: f32, along: f32| {
         let at = front + forward * m(along) + left * m(side);
-        stone
+        let held = stone
             .floor(at, m(FIT_M), m(FIT_M))
             .is_some_and(|(y, normal)| {
                 (y - front.y).abs() <= m(FIT_M) && normal.y >= rules.limits().steepest_rad.cos()
-            })
+            });
+        require(held, || Refusal::NoHoldUnderTheClip {
+            side_m: side,
+            along_m: along,
+            found: stone
+                .floor(at, m(0.3), m(0.3))
+                .map(|(y, normal)| (rules.scale.real(y - front.y), normal.y)),
+        })
     };
     if !supports(0.247, 0.010) || !supports(-0.126, 0.013) {
         return false;
@@ -698,7 +757,9 @@ fn holds_the_pose(
     // At the end of the clip the rear boot is only 15.6 cm beyond the front.
     // Leave room for it through the change to flight.
     let rear = front + forward * m(0.13);
-    stone.floor(rear, m(FIT_M), m(0.10)).is_none()
+    require(stone.floor(rear, m(FIT_M), m(0.10)).is_none(), || {
+        Refusal::NoRoomForRearBoot
+    })
 }
 
 /// Real walking steps rule out a gap, a change in levels or a sideways slide

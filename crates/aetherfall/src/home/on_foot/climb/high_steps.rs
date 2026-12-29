@@ -22,34 +22,56 @@ impl Climb {
         let probe = from + Vec3::Y * stand.up_m;
         let along = ahead.extend(0.).xzy();
         let above = from + Vec3::Y * m(rules.climb.auto_step_m + 0.03);
-        if stone.ball_way(probe, probe + along, m(0.005)) >= 1.
-            || stone.ball_way(above, above + along, m(0.005)) < 1.
-            || !stone.step(from, ahead, body, stand).blocked
-        {
+        // Open ground is no refusal: this is asked on every step of a walk.
+        if stone.ball_way(probe, probe + along, m(0.005)) >= 1. {
             return None;
         }
-        let over = stone.over(
-            from,
-            ahead,
-            body,
-            OverLimits {
-                lowest_m: stand.up_m * 0.65,
-                highest_m: m(rules.climb.auto_step_m),
-                bent_m: body.height_m,
-                thickest_m: m(0.20),
-                deepest_m: 0.,
-                stand,
-            },
-        )?;
+        if stone.ball_way(above, above + along, m(0.005)) < 1. {
+            return refuse(|| Refusal::TallerThanAStep);
+        }
+        if !stone.step(from, ahead, body, stand).blocked {
+            return refuse(|| Refusal::NotStoppedByIt);
+        }
+        let over = stone
+            .over(
+                from,
+                ahead,
+                body,
+                OverLimits {
+                    lowest_m: stand.up_m * 0.65,
+                    highest_m: m(rules.climb.auto_step_m),
+                    bent_m: body.height_m,
+                    thickest_m: m(0.20),
+                    deepest_m: 0.,
+                    stand,
+                },
+            )
+            .or_else(|| refuse(|| Refusal::NoStepOver))?;
         let height = over.landing.y - from.y;
         let forward = (over.landing - over.start).with_y(0.).try_normalize()?;
         if height <= stand.up_m
             || (rules.scale.real(height) * 1000.).round() > rules.climb.auto_step_m * 1000.
-            || (over.top.y - over.landing.y).abs() > m(FIT_M)
-            || (over.start.y - from.y).abs() > m(FIT_M)
-            || direction.dot(forward.xz()) < 0.85
         {
-            return None;
+            return refuse(|| Refusal::StepHeight {
+                rise_m: rules.scale.real(height),
+            });
+        }
+        let over_the_top = (over.top.y - over.landing.y).abs();
+        if over_the_top > m(FIT_M) {
+            return refuse(|| Refusal::UnevenStepTop {
+                by_m: rules.scale.real(over_the_top),
+            });
+        }
+        let uneven = (over.start.y - from.y).abs();
+        if uneven > m(FIT_M) {
+            return refuse(|| Refusal::StartNotLevel {
+                by_m: rules.scale.real(uneven),
+            });
+        }
+        if direction.dot(forward.xz()) < 0.85 {
+            return refuse(|| Refusal::NotSquareToStep {
+                dot: direction.dot(forward.xz()),
+            });
         }
         // On a high ledge the fitted palm and heel can take the load. Use
         // exactly the Space path when there is room for the entire clip.
@@ -80,10 +102,19 @@ impl Climb {
         for across in [-0.17, 0., 0.17] {
             for along in [-0.22, 0., 0.22] {
                 let p = landing + side * m(across) + forward * m(along);
-                let (y, normal) = stone.floor(p, m(FIT_M), m(FIT_M))?;
-                if normal.y < rules.limits().steepest_rad.cos()
-                    || stone.is_in_deep_water(p.with_y(y), rules.limits())
-                {
+                let held = stone
+                    .floor(p, m(FIT_M), m(FIT_M))
+                    .is_some_and(|(y, normal)| {
+                        normal.y >= rules.limits().steepest_rad.cos()
+                            && !stone.is_in_deep_water(p.with_y(y), rules.limits())
+                    });
+                if !require(held, || Refusal::TreadHold {
+                    across_m: across,
+                    along_m: along,
+                    found: stone
+                        .floor(p, m(0.3), m(0.3))
+                        .map(|(y, normal)| (rules.scale.real(y - p.y), normal.y)),
+                }) {
                     return None;
                 }
             }
@@ -92,7 +123,7 @@ impl Climb {
         let start = over.start - forward * m(0.02);
         let reach = rules.scale.real((landing - start).dot(forward));
         if !(0.5..=0.88).contains(&reach) {
-            return None;
+            return refuse(|| Refusal::TreadReach { reach_m: reach });
         }
         let rise = rules.scale.real(landing.y - from.y);
         Some(Self {

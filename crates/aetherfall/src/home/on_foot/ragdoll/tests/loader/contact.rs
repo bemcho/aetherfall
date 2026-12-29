@@ -3,6 +3,7 @@
 use super::*;
 mod city_edges;
 mod follow;
+mod rough;
 mod transitions;
 use crate::home::on_foot::{
     tests::climb,
