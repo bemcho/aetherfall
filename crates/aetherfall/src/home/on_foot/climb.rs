@@ -5,6 +5,9 @@ use bevy::prelude::*;
 use gt_collision::{BodySize, Over, OverLimits, Support};
 use serde::Deserialize;
 
+#[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+mod high_steps;
+
 use super::{
     roll::MELT_S,
     stone::{ClimbCheck, Footing, Stone},
@@ -14,6 +17,8 @@ use super::{
 #[derive(Clone, Copy, Deserialize)]
 pub(super) struct ClimbRules {
     reach_m: f32,
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    auto_step_m: f32,
     run_ahead_s: f32,
     lowest_m: f32,
     height_share: f32,
@@ -45,6 +50,8 @@ const PROBE_M: f32 = 0.05;
 /// capsule finishes walking to start, rises there, then goes level to exit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Climb {
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    lead_foot: Option<usize>,
     pub(super) from: Vec3,
     takeoff: Vec3,
     start: Vec3,
@@ -158,6 +165,8 @@ impl Climb {
         }
         let approach_s = scale.real(from.distance(takeoff)) / rules.walk_m_s;
         Some(Self {
+            #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+            lead_foot: None,
             from,
             takeoff,
             start,
@@ -200,7 +209,7 @@ impl Climb {
         check: ClimbCheck,
     ) -> bool {
         let wide = Self::envelope(rules);
-        let far = self.exit + self.forward * rules.scale.metres(0.70);
+        let far = self.exit + self.forward * self.reach_past(rules);
         solid.free_for_climb(from, far, wide, check)
             && solid.free_for_climb(self.exit, self.landing, wide, check)
     }
@@ -281,7 +290,7 @@ impl Climb {
         // Sweep overlapping upright volumes over the full headroom as well.
         let side = Vec3::Y.cross(self.forward);
         let begin = self.takeoff.with_y(up.y) - self.forward * m(BACK_M);
-        let end = across + self.forward * m(0.70);
+        let end = across + self.forward * self.reach_past(rules);
         let guard = BodySize {
             radius_m: m(0.24),
             ..body
@@ -310,10 +319,16 @@ impl Climb {
     fn dry_below(&self, stone: &Stone, rules: &WalkRules) -> bool {
         let m = |length| rules.scale.metres(length);
         let toe = self.takeoff + Vec3::Y * m(0.07);
-        if stone.ball_way(toe, toe + self.forward * m(0.535), m(0.005)) < 1. {
+        if !self.is_high_step() && stone.ball_way(toe, toe + self.forward * m(0.535), m(0.005)) < 1.
+        {
             return false;
         }
-        let low = self.from.y - m(rules.jump.deepest_fall_m);
+        let low = self.from.y
+            - m(if self.is_high_step() {
+                FIT_M
+            } else {
+                rules.jump.deepest_fall_m
+            });
         let samples = (TRAVEL_M / PROBE_M).ceil() as u16;
         (0..=samples).all(|n| {
             let at = self
@@ -328,6 +343,26 @@ impl Climb {
 
     pub(super) fn phase(&self) -> f32 {
         ((self.elapsed_s - self.approach_s) / self.rise_s).clamp(0., 1.)
+    }
+
+    pub(super) fn is_high_step(&self) -> bool {
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        {
+            self.lead_foot.is_some()
+        }
+        #[cfg(not(all(feature = "walk-ragdoll", not(target_arch = "wasm32"))))]
+        {
+            false
+        }
+    }
+
+    /// A step plants both boots on the tread. Only a vault swings beyond it.
+    fn reach_past(&self, rules: &WalkRules) -> f32 {
+        if self.is_high_step() {
+            0.
+        } else {
+            rules.scale.metres(0.70)
+        }
     }
 
     fn drops(&self, rules: &WalkRules) -> bool {
@@ -487,6 +522,10 @@ impl Climb {
     /// Match the top before the hand and the heel bear instead of stretching
     /// their whole contact interval with the height of the obstacle.
     pub(super) fn shown(&self, feet: Vec3, rules: &WalkRules) -> Vec3 {
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if self.is_high_step() && self.elapsed_s >= self.approach_s {
+            return self.step_position();
+        }
         if let Some(s) = self.landed_s {
             let lift = if self.drops(rules) {
                 0.
@@ -506,6 +545,9 @@ impl Climb {
     }
 
     pub(super) fn pose(&self, rules: &WalkRules) -> ClimbPose {
+        if self.is_high_step() {
+            return ClimbPose::default();
+        }
         let phase = self.phase();
         let drop = self.drops(rules);
         let falling_s = (self.elapsed_s - self.approach_s - self.rise_s).max(0.);

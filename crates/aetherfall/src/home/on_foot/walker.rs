@@ -307,6 +307,20 @@ impl Walker {
             self.velocity_m_s = self.wanted_velocity(steering, view_yaw, rules);
             self.rest_s = if roll.was_stopped() { MELT_S } else { 0. };
         }
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if self.has_climb
+            && self.balance.ready
+            && self.posture == Posture::Standing
+            && !steering.jumps
+            && steering.rolls.is_none()
+            && !steering.crawls
+            && !steering.crouches
+            && let Some(step) = Climb::walk_up(self, heading(steering, view_yaw), solid, rules)
+        {
+            self.facing = yaw_of(step.forward.xz());
+            self.posture = Posture::Climbing(step);
+            return;
+        }
         if steering.jumps && self.posture == Posture::Standing {
             if self.has_climb && steering.rolls.is_none() {
                 let direction = heading(steering, view_yaw);

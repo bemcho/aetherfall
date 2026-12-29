@@ -88,6 +88,40 @@ impl Skin {
         local[b].rotation = second;
     }
 
+    /// Keep a planted foot in the tread's frame, with its own heel height.
+    /// The trailing knee bends after the leading heel has accepted the load.
+    pub(in super::super) fn on_tread(
+        &self,
+        pose: &mut [Transform],
+        steps: [Vec3; 2],
+        weight: f32,
+        height: f32,
+    ) {
+        let bend = (0.10 * height).min(0.08) * weight;
+        self.loading(
+            pose,
+            Balance {
+                lower_m: bend,
+                lean: Vec2::ZERO,
+                ..default()
+            },
+            0.,
+        );
+        for (leg, target) in self.layout().legs.into_iter().zip(steps) {
+            let foot = leg[2];
+            let rest = self.joint(&self.bind, foot);
+            let current = self.joint(pose, foot);
+            let goal = target + Vec3::Y * rest.translation.y;
+            self.plant(
+                pose,
+                leg,
+                current.translation.lerp(goal, weight),
+                Vec3::Z,
+                current.rotation.slerp(rest.rotation, weight),
+            );
+        }
+    }
+
     pub(super) fn loading(&self, pose: &mut [Transform], balance: Balance, yaw: f32) {
         let lean = Vec2::from_angle(yaw + std::f32::consts::PI).rotate(balance.lean);
         let lower = balance.lower_m;

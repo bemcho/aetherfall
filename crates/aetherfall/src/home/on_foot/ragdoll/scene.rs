@@ -148,6 +148,9 @@ pub(super) fn pose(
             return;
         }
         skin.loading(&mut clip, walk.walker.balance, walk.walker.facing);
+        if let Posture::Climbing(climb) = walk.walker.posture {
+            climb.plant_step(skin, &mut clip, &walk.rules);
+        }
         if let Some(brace) = walk.walker.balance.brace {
             let yaw = walk.walker.facing + std::f32::consts::PI;
             let point = Quat::from_rotation_y(-yaw) * (brace.at - walk.walker.feet)

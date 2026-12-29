@@ -242,7 +242,8 @@ fn action(
                 Posture::Climbing(previous) => (previous.phase(), previous.landed()),
                 _ => (0., false),
             };
-            if from < marks.climb_hand && climb.phase() >= marks.climb_hand {
+            if !climb.is_high_step() && from < marks.climb_hand && climb.phase() >= marks.climb_hand
+            {
                 emit(Ground::Paving, 0.24);
             }
             if from < marks.climb_heel && climb.phase() >= marks.climb_heel {

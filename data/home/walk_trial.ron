@@ -56,6 +56,9 @@
     // Space can take a standing walker over a rail when the figure has ClimbUp.
     climb: (
         reach_m: 0.8,
+        // The fitted walking trial can take a high step onto a broad dry top.
+        // A thin rail or a drop beyond the lip still needs Space.
+        auto_step_m: 1.05,
         run_ahead_s: 0.3,
         lowest_m: 0.4,
         height_share: 0.86,
