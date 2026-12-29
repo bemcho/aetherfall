@@ -346,9 +346,8 @@ def matrix_in_part(matrices, above, index):
     return matrix
 
 
-def glb_triangles(raw, translation=(0.0, 0.0, 0.0)):
-    """Every triangle of every mesh node of a GLB, placed by its node and by all nodes above it,
-    then moved by `translation` (east, up, south) in metres."""
+def glb_triangles(raw, translation=(0.0, 0.0, 0.0), *, bounds=None):
+    """Place every mesh node in metres, retaining faces whose boxes meet optional world bounds."""
     magic, version, total, length, kind = struct.unpack_from("<4sIII4s", raw)
     require((magic, version, total, kind) == (b"glTF", 2, len(raw), b"JSON"), "GLB header")
     end = 20 + length
@@ -366,10 +365,22 @@ def glb_triangles(raw, translation=(0.0, 0.0, 0.0)):
         for primitive in item(doc["meshes"], node["mesh"])["primitives"]:
             require(primitive.get("mode", 4) == 4, "non-triangle mode")
             positions = accessor(doc, data, primitive["attributes"]["POSITION"], True).astype(float)
-            indices = accessor(doc, data, primitive["indices"], False).reshape(-1)
+            indices = accessor(doc, data, primitive["indices"], False).reshape(-1, 3)
             require(indices.max() < len(positions), "invalid index")
-            points = placed(positions[indices], matrix) + np.asarray(translation, float)
-            result.append(points.reshape(-1, 3, 3))
+            points = placed(positions, matrix) + np.asarray(translation, float)
+            require(np.isfinite(points).all(), "non-finite position")
+            if bounds is None:
+                result.append(points[indices])
+                continue
+            # A small instanced model such as the tall windows expands to millions
+            # of faces. Discard distant instances before expanding their indices.
+            low, high = bounds
+            if (points.max(0) < low).any() or (points.min(0) > high).any():
+                continue
+            faces = points[indices]
+            # A large floor can cover the canal with all three corners outside.
+            keep = ((faces.max(1) >= low) & (faces.min(1) <= high)).all(axis=1)
+            result.append(faces[keep])
     return np.concatenate(result) if result else np.zeros((0, 3, 3))
 
 
@@ -390,15 +401,21 @@ def canal(city):
     require(all(p["detail"]["file"] != "../water/flow.glb" for p in parts.values()), "flow among the parts")
     flow = glb_triangles(read(city / "water/flow.glb", CANAL.flow, CANAL.flow_bytes))
     low, high = flow.reshape(-1, 3).min(0), flow.reshape(-1, 3).max(0)
+    water = sheets(flow)
+    bounds = None
+    if len(water):
+        points = water.reshape(-1, 3)
+        margin = np.array([0.0, NEAR_M, 0.0])
+        bounds = points.min(0) - margin, points.max(0) + margin
     static = {}
     for name, part in parts.items():
         box = part["bounds"]
         if all(box["min"][i] <= high[i] and low[i] <= box["max"][i] for i in (0, 2)):
             raw = read_detail(city, part)
-            static[name] = glb_triangles(raw, part["translation"])
+            static[name] = glb_triangles(raw, part["translation"], bounds=bounds)
     near = flow_overlaps(flow, static, NEAR_M)
     found = [row for row in near if row[1] < Z_FIGHT_M]
-    print(f"canal: {len(sheets(flow))} level water triangles of {len(flow)}, {len(static)} static parts "
+    print(f"canal: {len(water)} level water triangles of {len(flow)}, {len(static)} static parts "
           f"meet the water's box: {', '.join(sorted(static))}")
     for part, gap, points in near[:5]:
         print(f"canal: {part} comes {gap * 1000:.1f} mm from the water ({points} sample points within "

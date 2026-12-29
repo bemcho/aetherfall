@@ -1397,14 +1397,6 @@ meets none of these cases.
 - **Suggested fix:** Drop both modules from the next release, then the card rule and the walk's
   card count.
 
-## `test_check_city_buildings` is slow with the installed release
-
-- **What and how it shows:** With R8 installed its 19 tests took 37 s in one run and 53 s in
-  another, a large share of the two minutes of the gate's tool tests.
-- **Where:** `tools/test_check_city_buildings.py`.
-- **Found:** 22/12/2026, task `city-r8-pin`.
-- **Suggested fix:** Read the release once for the whole class, or check a few modules of it.
-
 ## The steam walk's close views still aim at the old vats
 
 - **What and how it shows:** The steep and closest views still aim where the south vats stood, and
@@ -1480,17 +1472,6 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
 - **Found:** 23/12/2026, making the loading cover wait for the real waterfall.
 - **Suggested fix:** one shared pattern, in a Python module under `tools/` that
   the walks' embedded checks import.
-
-## `tools/install_city.sh` fails under busybox when started by hand
-
-- **What and how it shows:** `busybox sh tools/install_city.sh` uses busybox's own
-  `unzip`, which has no `-Z` option. It prints its usage, and the script then says
-  that the archive does not hold the city, although it does. With `sh` and the
-  usual `unzip` it works.
-- **Where:** `tools/install_city.sh`, the `unzip` calls.
-- **Found:** 23/12/2026, task `install-sh`.
-- **Suggested fix:** none needed for a normal Linux or a Mac. For Alpine, look for a
-  full `unzip` and name the missing package.
 
 ## Two games at once save over each other
 
