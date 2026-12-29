@@ -1,6 +1,6 @@
 # Rock City conversations
 
-These are three original cuts of a 32 s Sound recording made for Aetherfall on 29/12/2026.
+These are three original cuts of a 32 s OpenAI Sound recording made for Aetherfall on 29/12/2026.
 The source is an indistinct group in an outdoor stone square. It has no scripted lines
 or music. The local inventory names the master “Rock City square murmur, original”.
 The master WAV SHA-256 is `1305cc29a7de98755fe163fc34ed57b7a4a224affbe8066cbcefa13b024e4a5b`.

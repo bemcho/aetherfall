@@ -29,4 +29,5 @@
     ("Hard dirt at night", "D-Ryro", "CC BY 4.0", "https://creativecommons.org/licenses/by/4.0/", "https://freesound.org/people/D-Ryro/sounds/674337/", "single contacts cut, mixed to mono, high-pass filtered, faded, level adjusted and encoded to Vorbis"),
     ("Grass, boots", "Fission9", "CC0", "https://creativecommons.org/publicdomain/zero/1.0/", "https://freesound.org/people/Fission9/sounds/521587/", "single contacts cut, mixed to mono, high-pass filtered, faded, level adjusted and encoded to Vorbis"),
     ("Planks, boots", "Fission9", "CC0", "https://creativecommons.org/publicdomain/zero/1.0/", "https://freesound.org/people/Fission9/sounds/521589/", "single contacts cut, mixed to mono, high-pass filtered, faded, level adjusted and encoded to Vorbis"),
+    ("Square conversations", "OpenAI Sound", "AI-generated ambience", "https://openai.com/policies/service-terms/", "https://openai.com/policies/eu-terms-of-use/", "cut into three clips, made mono, filtered, level adjusted and faded"),
 ]
