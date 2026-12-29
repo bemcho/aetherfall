@@ -126,6 +126,52 @@ fn limited_ram_prepares_each_batch_before_requesting_more_and_preserves_total_pr
 }
 
 #[test]
+fn a_late_map_failure_stops_the_next_batch_after_trimming_the_first() {
+    use bevy::image::ImageLoader;
+
+    let mut app = App::new();
+    let folder = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/models/table/textures"
+    );
+    register_folder(&mut app, SOURCE, folder.into());
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<Image>()
+        .register_asset_loader(ImageLoader::new(CompressedImageFormats::BC))
+        .insert_resource(StreamedModels::new(PLENTY))
+        .insert_resource(StartupGraphics::Minimum)
+        .add_systems(Update, finish_checking);
+    let mut pending = NewCity::awaiting();
+    let server = app.world().resource::<AssetServer>();
+    let maps = ["metal_base.ktx2", "missing.ktx2", "masonry_base.ktx2"].map(|name| SharedMap {
+        path: name.into(),
+        is_srgb: true,
+        format: MapFormat::Ktx2,
+    });
+    pending.begin_maps(
+        files::CheckedCity {
+            parts: vec![],
+            maps: maps.into(),
+        },
+        1,
+        |map| request_map(server, None, map),
+    );
+    app.insert_resource(pending);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while matches!(city(&app).phase, Phase::Maps(_)) {
+        assert!(Instant::now() < deadline, "the failed map never settled");
+        app.update();
+        std::thread::yield_now();
+    }
+    let city = city(&app);
+    assert!(matches!(city.phase, Phase::Failed));
+    assert!(city.failure.as_deref().unwrap().contains("missing.ktx2"));
+    assert_eq!(city.shared_maps.len(), 2);
+    let images = app.world().resource::<Assets<Image>>();
+    assert_eq!(images.get(&city.shared_maps[0]).unwrap().width(), 512);
+}
+
+#[test]
 fn shared_map_settings_match_the_default_gltf_sampler_and_stream_upload_policy() {
     for is_srgb in [false, true] {
         let mut settings = ImageLoaderSettings::default();

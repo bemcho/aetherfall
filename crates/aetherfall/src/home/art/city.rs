@@ -49,7 +49,7 @@ use super::water::{FlowProgress, FlowReadings, SHADER_PATH as FLOW_SHADER};
 use crate::{
     AppState,
     args::Flags,
-    graphics::StartupGraphics,
+    graphics::{CityMapBatch, StartupGraphics},
     home::{
         HomeMode, HomeSystems,
         driver::{HomeActivity, HomeLook, SaveWriter},
@@ -316,7 +316,7 @@ enum Phase {
         checks: Arc<files::FileChecks>,
     },
     /// Keep the checked parts back until every shared image is loaded.
-    Maps(Vec<CityPart>),
+    Maps(PendingMaps),
     /// The parts are loading and landing on the graphics card.
     Streaming,
     /// Draw under the splash or Home cover until shaders are quiet.
@@ -326,6 +326,28 @@ enum Phase {
     Shown,
     /// Terminal until restart.
     Failed,
+}
+
+/// The handles before `first` have already been trimmed. Keep them alive for the
+/// GLBs, but poll only the current batch while the rest wait for space in RAM.
+#[derive(Default)]
+struct PendingMaps {
+    parts: Vec<CityPart>,
+    remaining: std::vec::IntoIter<SharedMap>,
+    first: usize,
+    batch: usize,
+    savings: maps::Savings,
+}
+
+impl PendingMaps {
+    fn request_batch(
+        &mut self,
+        handles: &mut Vec<Handle<Image>>,
+        request: impl FnMut(SharedMap) -> Handle<Image>,
+    ) {
+        self.first = handles.len();
+        handles.extend(self.remaining.by_ref().take(self.batch.max(1)).map(request));
+    }
 }
 
 /// One module of the city, ready to place.
@@ -628,15 +650,38 @@ impl NewCity {
         self.phase = Phase::Failed;
     }
 
+    fn begin_maps(
+        &mut self,
+        checked: files::CheckedCity,
+        batch: usize,
+        request: impl FnMut(SharedMap) -> Handle<Image>,
+    ) {
+        self.loading = LoadingStep::Textures(0, checked.maps.len());
+        let mut pending = PendingMaps {
+            parts: checked.parts,
+            remaining: checked.maps.into_iter(),
+            batch,
+            ..default()
+        };
+        self.shared_maps.clear();
+        pending.request_batch(&mut self.shared_maps, request);
+        self.phase = Phase::Maps(pending);
+    }
+
     fn wait_for_maps(
         &mut self,
         models: &mut StreamedModels,
         writer: Option<&mut SaveWriter>,
         state: impl Fn(AssetId<Image>) -> LoadState,
-        prepare: impl FnOnce(&[Handle<Image>]),
+        prepare: impl FnOnce(&[Handle<Image>], &mut maps::Savings),
+        request: impl FnMut(SharedMap) -> Handle<Image>,
     ) {
-        let mut loaded = 0;
-        for handle in &self.shared_maps {
+        let Phase::Maps(pending) = &mut self.phase else {
+            return;
+        };
+        let batch = &self.shared_maps[pending.first..];
+        let mut loaded = pending.first;
+        for handle in batch {
             match state(handle.id()) {
                 LoadState::Loaded => loaded += 1,
                 LoadState::Loading | LoadState::NotLoaded => {}
@@ -652,15 +697,20 @@ impl NewCity {
                 }
             }
         }
-        self.loading = LoadingStep::Textures(loaded, self.shared_maps.len());
-        if loaded == self.shared_maps.len()
-            && let Phase::Maps(parts) = &mut self.phase
-        {
-            // These are still MAIN_WORLD images. The first model to use each map uploads it.
-            prepare(&self.shared_maps);
-            let parts = std::mem::take(parts);
-            self.start_streaming(parts, models);
+        self.loading =
+            LoadingStep::Textures(loaded, self.shared_maps.len() + pending.remaining.len());
+        if loaded != self.shared_maps.len() {
+            return;
         }
+        // Still MAIN_WORLD images. Drop unneeded mips before loading any more.
+        prepare(batch, &mut pending.savings);
+        if pending.remaining.len() > 0 {
+            pending.request_batch(&mut self.shared_maps, request);
+            return;
+        }
+        pending.savings.report();
+        let parts = std::mem::take(&mut pending.parts);
+        self.start_streaming(parts, models);
     }
 
     /// Takes the checked parts, tells `gt_stream` each file's size and pins them all, so the
@@ -1335,6 +1385,20 @@ struct MapAssets<'w> {
     card: Option<Res<'w, CompressedImageFormatSupport>>,
     images: Option<ResMut<'w, Assets<Image>>>,
     graphics: Option<Res<'w, StartupGraphics>>,
+    batch: Option<Res<'w, CityMapBatch>>,
+}
+
+fn request_map(
+    server: &AssetServer,
+    sampler: Option<&DefaultGltfImageSampler>,
+    map: SharedMap,
+) -> Handle<Image> {
+    let path = AssetPath::from_path_buf(map.path.into()).with_source(SOURCE);
+    let sampler = sampler.map_or_else(ImageSamplerDescriptor::linear, |s| s.get());
+    server
+        .load_builder()
+        .with_settings(move |settings| configure_map(settings, map.is_srgb, sampler.clone()))
+        .load(path)
 }
 
 fn finish_checking(
@@ -1351,12 +1415,13 @@ fn finish_checking(
             &mut models,
             writer.map(ResMut::into_inner),
             |id| server.load_state(id),
-            |handles| {
+            |handles, savings| {
                 if let Some(edge) = maps.graphics.and_then(|g| g.city_map_edge()) {
                     let mut images = maps.images.expect("the city's loaded images");
-                    maps::limit_size(handles, &mut images, edge);
+                    savings.limit_size(handles, &mut images, edge);
                 }
             },
+            |map| request_map(&server, maps.sampler.as_deref(), map),
         );
         return;
     }
@@ -1375,25 +1440,10 @@ fn finish_checking(
         }
         Some(Ok(checked)) => {
             let server = maps.server.expect("city maps need the asset server");
-            let sampler = maps
-                .sampler
-                .map_or_else(ImageSamplerDescriptor::linear, |s| s.get());
-            city.shared_maps = checked
-                .maps
-                .into_iter()
-                .map(|map| {
-                    let path = AssetPath::from_path_buf(map.path.into()).with_source(SOURCE);
-                    let sampler = sampler.clone();
-                    server
-                        .load_builder()
-                        .with_settings(move |settings| {
-                            configure_map(settings, map.is_srgb, sampler.clone())
-                        })
-                        .load(path)
-                })
-                .collect();
-            city.loading = LoadingStep::Textures(0, city.shared_maps.len());
-            city.phase = Phase::Maps(checked.parts);
+            let batch = maps.batch.map_or(usize::MAX, |batch| batch.0);
+            city.begin_maps(checked, batch, |map| {
+                request_map(&server, maps.sampler.as_deref(), map)
+            });
         }
         Some(Err(problem)) => city.fail(&problem, writer.map(ResMut::into_inner)),
         None => {}

@@ -3,17 +3,64 @@
 
 use bevy::{
     prelude::*,
-    render::renderer::{RenderAdapterInfo, RenderDevice},
+    render::{
+        renderer::{RenderAdapterInfo, RenderDevice},
+        settings::WgpuFeatures,
+    },
 };
 use gt_gpu::{Adapter, DEFAULT_LADDER, DEFAULT_START, Kind};
 use gt_settings::{GameChoice, GameRow, GameRows, Settings};
-use gt_stream::{VramReading, read_vram};
+use gt_stream::{
+    MetalWorkingSet, StreamedModels, VramReading, fallback_budget, read_metal_working_set,
+    read_vram,
+};
+use sysinfo::{MemoryRefreshKind, System};
 
 use crate::home::text::HomeText;
 
 const GIB: u64 = 1 << 30;
 const MEMORY_SETTING: &str = "gfx_memory";
 const AUTO: &str = "auto";
+
+/// Maximum number of untrimmed shared city images requested at once.
+#[derive(Resource, Clone, Copy)]
+pub(crate) struct CityMapBatch(pub(crate) usize);
+
+#[derive(Clone, Copy)]
+struct HostMemory {
+    total: u64,
+    available: u64,
+}
+
+impl HostMemory {
+    fn read() -> Option<Self> {
+        let mut system = System::new();
+        system.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
+        let mut total = system.total_memory();
+        let mut available = system.available_memory();
+        // On macOS sysinfo includes active pages in available memory. Leave the
+        // applications using those pages room to continue running.
+        if cfg!(target_os = "macos") {
+            available = available.min(total.saturating_sub(system.used_memory()));
+        }
+        if let Some(limits) = system.cgroup_limits() {
+            total = total.min(limits.total_memory);
+            available = available.min(limits.free_memory);
+        }
+        (total > 0).then_some(Self {
+            total,
+            available: available.min(total),
+        })
+    }
+
+    fn map_batch(self) -> CityMapBatch {
+        CityMapBatch(match self.available / GIB {
+            0..=7 => 8,
+            8..=15 => 32,
+            _ => usize::MAX,
+        })
+    }
+}
 
 /// Smallest first. A saved preference may lower the working set, even on a different card.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -88,13 +135,57 @@ impl StartupGraphics {
         (Self::tier(reading.card), Self::tier(free))
     }
 
+    /// Metal recommends a working set for this device. On a unified Mac, also
+    /// protect CPU allocations, including the city data held on both sides.
+    fn metal_tiers(kind: Kind, metal: MetalWorkingSet, ram: Option<HostMemory>) -> (Self, Self) {
+        let minimum = (Self::Minimum, Self::Minimum);
+        if kind == Kind::Cpu {
+            return minimum;
+        }
+        if !metal.unified {
+            return if kind == Kind::Discrete {
+                (Self::tier(metal.recommended), Self::tier(metal.remaining()))
+            } else {
+                minimum
+            };
+        }
+        let Some(ram) = ram else { return minimum };
+        // Use at most half of shared RAM. Reserve Full for 32 GiB or more,
+        // and leave another 4 GiB available for the game outside Metal.
+        let mut ceiling = metal.recommended.min(ram.total / 2);
+        if ram.total < 32 * GIB {
+            ceiling = ceiling.min(12 * GIB);
+        }
+        let free = ceiling
+            .min(metal.remaining())
+            .min(ram.available.saturating_sub(4 * GIB));
+        (Self::tier(ceiling), Self::tier(free))
+    }
+
+    fn minimum_gib(self) -> u64 {
+        match self {
+            Self::Minimum => 0,
+            Self::Compact => 5,
+            Self::Balanced => 7,
+            Self::High => 10,
+            Self::Full => 14,
+        }
+    }
+
     fn tier(bytes: u64) -> Self {
-        match bytes / GIB {
-            0..=4 => Self::Minimum,
-            5..=6 => Self::Compact,
-            7..=9 => Self::Balanced,
-            10..=13 => Self::High,
-            _ => Self::Full,
+        Self::ALL
+            .into_iter()
+            .rev()
+            .find(|tier| bytes >= tier.minimum_gib() * GIB)
+            .unwrap_or(Self::Minimum)
+    }
+
+    /// On Metal no live Vulkan reading will ever replace the streamer's 6 GB
+    /// fallback. Use only the active tier's lower bound, even on a large Mac.
+    fn set_metal_model_budget(self, models: &mut StreamedModels) {
+        let budget = fallback_budget(self.minimum_gib() as f32, 3.0, models.rules().margin_gb);
+        if budget > models.budget() {
+            models.set_budget(budget);
         }
     }
 
@@ -144,31 +235,53 @@ fn detect(
     info: Option<Res<RenderAdapterInfo>>,
     settings: Option<Res<Settings>>,
     mut graphics: ResMut<StartupGraphics>,
+    models: Option<ResMut<StreamedModels>>,
 ) {
     let requested = settings
         .as_deref()
         .and_then(|settings| settings.game_value(MEMORY_SETTING))
         .unwrap_or(AUTO);
     // A renderer-free app can supply its own card for the same settings path.
-    let adapter = info.as_deref().map(Adapter::from);
+    let Some(adapter) = info.as_deref().map(Adapter::from) else {
+        commands.insert_resource(DetectedPreset(*graphics));
+        *graphics = graphics.limited_to(requested);
+        return;
+    };
+    let ram = HostMemory::read();
+    let batch = ram.map_or(CityMapBatch(8), HostMemory::map_batch);
+    commands.insert_resource(batch);
+    let metal = device.as_deref().and_then(read_metal_working_set);
     let reading = device.as_deref().and_then(read_vram);
-    let (detected, available) = adapter.as_ref().map_or((*graphics, *graphics), |adapter| {
+    let (detected, available) = if let Some(metal) = metal {
+        StartupGraphics::metal_tiers(adapter.kind, metal, ram)
+    } else {
         StartupGraphics::select(adapter.kind, reading)
-    });
+    };
     commands.insert_resource(DetectedPreset(detected));
     *graphics = available.limited_to(requested);
-    let Some(adapter) = adapter else { return };
-    let memory = reading.map_or_else(
-        || "driver budget unavailable".to_owned(),
-        |r| {
-            format!(
-                "card_mib={} budget_mib={} used_mib={}",
-                r.card >> 20,
-                r.budget >> 20,
-                r.usage >> 20
-            )
-        },
-    );
+    if let Some(device) = device {
+        log_hardware(&device, ram, batch);
+    }
+    let memory = if let Some(metal) = metal {
+        if let Some(mut models) = models {
+            graphics.set_metal_model_budget(&mut models);
+        }
+        format!(
+            "metal_recommended_mib={} metal_allocated_mib={} unified={}",
+            metal.recommended >> 20,
+            metal.allocated >> 20,
+            metal.unified
+        )
+    } else if let Some(r) = reading {
+        format!(
+            "card_mib={} budget_mib={} used_mib={}",
+            r.card >> 20,
+            r.budget >> 20,
+            r.usage >> 20
+        )
+    } else {
+        "driver budget unavailable".to_owned()
+    };
     info!(
         "Startup graphics: adapter={} kind={:?} {memory} profile={:?} auto_shadows={} requested={requested} detected_gb={} active_gb={}",
         adapter.name,
@@ -177,6 +290,32 @@ fn detect(
         DEFAULT_LADDER[graphics.auto_ceiling()].shadow_map_size,
         detected.setting(),
         graphics.setting(),
+    );
+}
+
+fn log_hardware(device: &RenderDevice, ram: Option<HostMemory>, batch: CityMapBatch) {
+    let memory = ram.map_or_else(
+        || "RAM unavailable".to_owned(),
+        |ram| {
+            format!(
+                "ram_mib={} available_mib={}",
+                ram.total >> 20,
+                ram.available >> 20
+            )
+        },
+    );
+    let maps = if batch.0 == usize::MAX {
+        "all".to_owned()
+    } else {
+        batch.0.to_string()
+    };
+    let features = device.features();
+    info!(
+        "Startup hardware: cpu_threads={} {memory} city_map_batch={maps} max_texture_2d={} bc={} timestamp_queries={}",
+        bevy::tasks::available_parallelism(),
+        device.limits().max_texture_dimension_2d,
+        features.contains(WgpuFeatures::TEXTURE_COMPRESSION_BC),
+        features.contains(WgpuFeatures::TIMESTAMP_QUERY),
     );
 }
 
@@ -281,6 +420,22 @@ mod tests {
             StartupGraphics::metal_tiers(Kind::Integrated, discrete, ram),
             (Minimum, Minimum)
         );
+    }
+
+    #[test]
+    fn metal_streaming_uses_the_active_tiers_floor_and_keeps_the_small_card_fallback() {
+        use StartupGraphics::*;
+        for (tier, expected_mib) in [
+            (Minimum, 2560),
+            (Compact, 2560),
+            (Balanced, 3584),
+            (High, 6656),
+            (Full, 10752),
+        ] {
+            let mut models = StreamedModels::new(2560 << 20);
+            tier.set_metal_model_budget(&mut models);
+            assert_eq!(models.budget(), expected_mib << 20);
+        }
     }
 
     #[test]
