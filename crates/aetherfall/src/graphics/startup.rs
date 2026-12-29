@@ -207,6 +207,100 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unified_macs_use_the_metal_recommendation_and_leave_cpu_headroom() {
+        use StartupGraphics::*;
+        let metal = MetalWorkingSet {
+            unified: true,
+            recommended: 64 * GIB,
+            allocated: GIB,
+        };
+        for (total, available, detected, active) in [
+            (8, 7, Minimum, Minimum),
+            (16, 13, Balanced, Balanced),
+            (24, 21, High, High),
+            (31, 25, High, High),
+            (32, 18, Full, Full),
+            (128, 100, Full, Full),
+            (128, 17, Full, High),
+            (128, 10, Full, Compact),
+            (128, 2, Full, Minimum),
+        ] {
+            let ram = HostMemory {
+                total: total * GIB,
+                available: available * GIB,
+            };
+            assert_eq!(
+                StartupGraphics::metal_tiers(Kind::Integrated, metal, Some(ram)),
+                (detected, active),
+                "{total} GiB, {available} available"
+            );
+        }
+        assert_eq!(
+            StartupGraphics::metal_tiers(Kind::Integrated, metal, None),
+            (Minimum, Minimum)
+        );
+    }
+
+    #[test]
+    fn metal_usage_and_the_players_ceiling_both_limit_the_active_preset() {
+        use StartupGraphics::*;
+        let ram = Some(HostMemory {
+            total: 128 * GIB,
+            available: 96 * GIB,
+        });
+        for (allocated, expected) in [
+            (2 * GIB, Full),
+            (2 * GIB + 1, High),
+            (10 * GIB, Compact),
+            (17 * GIB, Minimum),
+        ] {
+            let reading = MetalWorkingSet {
+                recommended: 16 * GIB,
+                allocated,
+                unified: true,
+            };
+            let (detected, active) = StartupGraphics::metal_tiers(Kind::Integrated, reading, ram);
+            assert_eq!((detected, active), (Full, expected));
+            assert_eq!(active.limited_to("6"), expected.min(Compact));
+            assert_eq!(active.limited_to("16"), expected);
+            assert_eq!(
+                StartupGraphics::metal_tiers(Kind::Cpu, reading, ram),
+                (Minimum, Minimum)
+            );
+        }
+        let discrete = MetalWorkingSet {
+            recommended: 8 * GIB,
+            allocated: 2 * GIB,
+            unified: false,
+        };
+        assert_eq!(
+            StartupGraphics::metal_tiers(Kind::Discrete, discrete, None),
+            (Balanced, Compact)
+        );
+        assert_eq!(
+            StartupGraphics::metal_tiers(Kind::Integrated, discrete, ram),
+            (Minimum, Minimum)
+        );
+    }
+
+    #[test]
+    fn less_available_ram_stages_fewer_city_textures_at_a_time() {
+        let limit = |available| {
+            HostMemory {
+                total: 32 * GIB,
+                available,
+            }
+            .map_batch()
+            .0
+        };
+        assert_eq!(limit(0), 8);
+        assert_eq!(limit(8 * GIB - 1), 8);
+        assert_eq!(limit(8 * GIB), 32);
+        assert_eq!(limit(16 * GIB - 1), 32);
+        assert!(limit(16 * GIB) >= 300);
+    }
+
+    #[test]
     fn startup_counts_only_memory_the_game_can_still_use() {
         use StartupGraphics::*;
         let card = 16 * GIB;

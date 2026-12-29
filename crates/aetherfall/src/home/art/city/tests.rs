@@ -48,7 +48,7 @@ fn shared_maps_stay_alive_after_streaming_starts_and_wait_for_the_last_image() {
     let last = images.add(Image::default());
     let last_id = last.id();
     city.shared_maps = vec![first, last];
-    city.phase = Phase::Maps(Vec::new());
+    city.phase = Phase::Maps(PendingMaps::default());
     city.wait_for_maps(
         &mut models,
         None,
@@ -59,7 +59,8 @@ fn shared_maps_stay_alive_after_streaming_starts_and_wait_for_the_last_image() {
                 LoadState::Loaded
             }
         },
-        |_| panic!("one map is still loading"),
+        |_, _| panic!("one map is still loading"),
+        |_| panic!("no further maps"),
     );
     assert!(matches!(city.phase, Phase::Maps(_)));
     assert_eq!(city.loading_step(), Some(LoadingStep::Textures(1, 2)));
@@ -68,15 +69,60 @@ fn shared_maps_stay_alive_after_streaming_starts_and_wait_for_the_last_image() {
         &mut models,
         None,
         |_| LoadState::Loaded,
-        |maps| {
+        |maps, _| {
             assert_eq!(maps.len(), 2);
             prepared = true;
         },
+        |_| panic!("no further maps"),
     );
     assert!(prepared);
     assert!(matches!(city.phase, Phase::Streaming));
     assert_eq!(city.shared_maps.len(), 2);
     assert_eq!(city.shared_maps[1].id(), last_id);
+}
+
+#[test]
+fn limited_ram_prepares_each_batch_before_requesting_more_and_preserves_total_progress() {
+    let mut city = NewCity::awaiting();
+    let mut models = StreamedModels::new(PLENTY);
+    let mut images = Assets::<Image>::default();
+    let files = (0..5)
+        .map(|i| SharedMap {
+            path: format!("{i}.png"),
+            is_srgb: true,
+            format: MapFormat::Png,
+        })
+        .collect();
+    let mut request = |_: SharedMap| images.add(Image::default());
+    city.begin_maps(
+        files::CheckedCity {
+            parts: Vec::new(),
+            maps: files,
+        },
+        2,
+        &mut request,
+    );
+    assert_eq!(city.shared_maps.len(), 2);
+    assert_eq!(city.loading_step(), Some(LoadingStep::Textures(0, 5)));
+    let first = city.shared_maps[0].id();
+    let mut batches = Vec::new();
+    for (loaded, requested) in [(2, 4), (4, 5), (5, 5)] {
+        city.wait_for_maps(
+            &mut models,
+            None,
+            |_| LoadState::Loaded,
+            |handles, _| batches.push(handles.len()),
+            &mut request,
+        );
+        assert_eq!(city.shared_maps.len(), requested);
+        if loaded < 5 {
+            assert_eq!(city.loading_step(), Some(LoadingStep::Textures(loaded, 5)));
+            assert!(matches!(city.phase, Phase::Maps(_)));
+        }
+    }
+    assert_eq!(batches, [2, 2, 1]);
+    assert!(matches!(city.phase, Phase::Streaming));
+    assert_eq!(city.shared_maps[0].id(), first);
 }
 
 #[test]
