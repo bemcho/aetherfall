@@ -1397,14 +1397,6 @@ meets none of these cases.
 - **Suggested fix:** Drop both modules from the next release, then the card rule and the walk's
   card count.
 
-## `test_check_city_buildings` is slow with the installed release
-
-- **What and how it shows:** With R8 installed its 19 tests took 37 s in one run and 53 s in
-  another, a large share of the two minutes of the gate's tool tests.
-- **Where:** `tools/test_check_city_buildings.py`.
-- **Found:** 22/12/2026, task `city-r8-pin`.
-- **Suggested fix:** Read the release once for the whole class, or check a few modules of it.
-
 ## The steam walk's close views still aim at the old vats
 
 - **What and how it shows:** The steep and closest views still aim where the south vats stood, and
