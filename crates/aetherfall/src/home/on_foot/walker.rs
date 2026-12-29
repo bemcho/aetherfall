@@ -474,12 +474,23 @@ impl Walker {
         rules: &WalkRules,
         seconds: f32,
     ) {
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        let backwards = self.leaving_wall();
         let covered = self.go(solid, way, rules, seconds);
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if backwards {
+            return;
+        }
         // What is left of a way straight into a wall points anywhere.
         let is_noise = covered.length() < way.length() * NOISE;
         if covered != Vec2::ZERO && !(self.is_lying() && is_noise) {
             self.turn(yaw_of(covered), solid, rules, seconds);
         }
+    }
+
+    #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+    fn leaving_wall(&self) -> bool {
+        matches!(self.posture, Posture::InTheAir(jump) if jump.released_lip.is_some())
     }
 
     /// Goes on by `way` without a turn. Returns the level way that was covered.
@@ -720,6 +731,10 @@ impl Walker {
         seconds: f32,
     ) {
         if matches!(self.posture, Posture::Climbing(_)) {
+            return;
+        }
+        #[cfg(all(feature = "walk-ragdoll", not(target_arch = "wasm32")))]
+        if self.leaving_wall() {
             return;
         }
         if self.is_lying() {

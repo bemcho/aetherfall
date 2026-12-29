@@ -89,6 +89,15 @@ impl Skin {
         local[b].rotation = second;
     }
 
+    /// Keep a planted knee in its current bend plane while its foot
+    /// is moved clear of a surface. A straight leg has no reliable pole.
+    pub(super) fn knee_pole(&self, local: &[Transform], leg: [usize; 3]) -> Vec3 {
+        let [hip, knee, ankle] = leg.map(|i| self.joint(local, i).translation);
+        let axis = (ankle - hip).normalize_or_zero();
+        let bend = knee - hip;
+        bend - axis * bend.dot(axis)
+    }
+
     /// Correct the *blended* feet before physics reads them. Two clips
     /// that individually plant can still rotate a toe through the pavement
     /// between them. Measure in actor metres, then probe the actual tread.
@@ -127,11 +136,7 @@ impl Skin {
                 continue;
             }
             let held = ankle.translation + Vec3::Y * raise.min(rules.scale.real(limits.up_m));
-            let hip = self.joint(local, leg[0]).translation;
-            let knee = self.joint(local, leg[1]).translation;
-            let axis = (ankle.translation - hip).normalize_or_zero();
-            let bend = knee - hip;
-            let pole = bend - axis * bend.dot(axis);
+            let pole = self.knee_pole(local, leg);
             let forward = if pole.z > 0.015 { pole } else { Vec3::Z };
             self.plant(local, leg, held, forward, ankle.rotation);
         }

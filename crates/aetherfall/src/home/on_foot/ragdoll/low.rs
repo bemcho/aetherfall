@@ -92,6 +92,54 @@ impl Skin {
         }
     }
 
+    /// The standing and crawling clips have different heel heights.
+    /// Roll onto the toes continuously, then plant each sole on the stone.
+    pub(super) fn kneel(
+        &self,
+        pose: &mut [Transform],
+        prone: f32,
+        actor: Transform,
+        stone: &Stone,
+    ) {
+        let floor = Floor { stone, actor };
+        for leg in self.layout().legs {
+            let [thigh, shin, boot] = leg;
+            let rest = self.joint(&self.bind, boot);
+            let foot = self.joint(pose, boot);
+            let roll = 1.25 * smooth(prone * 1.65);
+            let rotation = Quat::from_rotation_x(roll) * rest.rotation;
+            // Keep the outside of the toe just above the tread, including
+            // the part of the arc where it is lower than in either clip.
+            let toe = if self.roadside { 0.201 } else { 0.184 };
+            let sole = rest.translation.y * roll.cos() + toe * roll.sin();
+            let at = foot.translation;
+            let target = at.with_y(at.y.max(floor.height(at) + sole));
+            let pole = self.knee_pole(pose, leg);
+            let forward = if pole.z > 0.015 { pole } else { Vec3::Z };
+            self.plant(pose, leg, target, forward, rotation);
+
+            // Once the knee bears weight, it becomes the pivot. Slide the
+            // boot back along the tread without shortening either link.
+            let knee = self.joint(pose, shin).translation;
+            if knee.y >= floor.height(knee) + 0.111 {
+                continue;
+            }
+            let hip = self.joint(pose, thigh).translation;
+            let direction = (knee - hip).with_y(0.).normalize_or(Vec3::NEG_Z);
+            let held = floor.joint(hip, direction, hip.distance(knee), 0.111);
+            let back = (target - knee).with_y(0.).normalize_or(Vec3::NEG_Z);
+            let heel = floor.joint(
+                held,
+                back,
+                knee.distance(self.joint(pose, boot).translation),
+                sole,
+            );
+            let axis = (heel - hip).normalize_or_zero();
+            let bend = held - hip;
+            self.plant(pose, leg, heel, bend - axis * bend.dot(axis), rotation);
+        }
+    }
+
     pub(super) fn crawl(
         &self,
         pose: &mut [Transform],

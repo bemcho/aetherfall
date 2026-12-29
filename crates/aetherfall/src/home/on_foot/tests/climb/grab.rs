@@ -93,6 +93,7 @@ fn s_releases_a_hanging_body_but_a_fresh_space_pushes_off_the_wall() {
         let mut w = jump_at(&on, 60, false, true);
         assert!(held(&w), "side of a tall wall: {w:?}");
         let at = w.feet;
+        let facing = w.facing;
         next(
             &mut w,
             &on,
@@ -107,11 +108,13 @@ fn s_releases_a_hanging_body_but_a_fresh_space_pushes_off_the_wall() {
         if kick {
             assert!(w.velocity_m_s.y > 2.5);
         } else {
-            assert!(w.velocity_m_s.length() < 0.1 && w.feet.y < at.y);
+            assert_eq!(w.velocity_m_s, Vec2::ZERO);
+            assert!(w.feet.y < at.y);
         }
         for _ in 0..90 {
             next(&mut w, &on, Steering::default(), 1. / 60.);
             assert!(!held(&w), "re-caught the same grip");
+            assert_eq!(w.facing, facing, "turning through the wall on release");
             if w.posture == Posture::Standing {
                 break;
             }

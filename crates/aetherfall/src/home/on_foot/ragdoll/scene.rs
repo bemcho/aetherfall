@@ -178,10 +178,17 @@ pub(super) fn pose(
                 walk.rules.scale.metres(1.),
             );
             skin.crawl(&mut clip, phase, actor, stone);
+            if phase.prone < 1. {
+                skin.kneel(&mut clip, phase.prone, actor, stone);
+            }
         }
         if let Posture::Climbing(climb) = walk.walker.posture {
             climb.plant_step(skin, &mut clip, &walk.rules);
             climb.hands_at_edge(skin, &mut clip, walk.walker.feet, &walk.rules);
+        } else if let Posture::InTheAir(jump) = walk.walker.posture
+            && let Some((lip, held)) = jump.released_lip
+        {
+            skin.withdraw(&mut clip, lip, held, jump.flown_s());
         }
         let on_stone = matches!(walk.walker.posture, Posture::Standing | Posture::Crouched)
             || matches!(walk.walker.posture,Posture::Climbing(climb) if climb.is_high_step());

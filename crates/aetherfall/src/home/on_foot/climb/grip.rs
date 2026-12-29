@@ -10,7 +10,8 @@ use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 
 const WRIST_BEHIND_M: f32 = 0.045;
 const RAISE_SHOULDERS_M: f32 = 0.075;
-const CATCH_S: f32 = 0.16;
+const CATCH_S: f32 = 0.22;
+const REACH_S: f32 = 0.18;
 const JOIN: f32 = 0.54;
 const HAND_PHASE: f32 = 0.28;
 
@@ -212,7 +213,9 @@ impl Climb {
     ) -> Vec3 {
         let grip = self.grip.as_mut().expect("holding the lip");
         grip.age = (grip.age + seconds).min(CATCH_S);
-        let candidate = grip.caught.lerp(self.start, smooth(grip.age / CATCH_S));
+        // The hands close first, then the elbows take the descending body.
+        let settle = smooth((grip.age - 0.055) / (CATCH_S - 0.055));
+        let candidate = grip.caught.lerp(self.start, settle);
         if solid.is_clear(candidate, rules.body()) {
             candidate
         } else {
@@ -250,6 +253,9 @@ impl Climb {
             Vec2::ZERO
         };
         let mut fall = Jump::fall(feet, velocity, rules);
+        fall.released_lip = self
+            .grip
+            .map(|g| (self.lip_from(g.edge, feet, rules), smooth(g.age / REACH_S)));
         fall.from = self.from;
         if kick {
             fall.rises_m_s = rules.climb.kick_up_m_s;
@@ -285,6 +291,14 @@ impl Climb {
         }
     }
 
+    fn lip_from(&self, edge: Vec3, feet: Vec3, rules: &WalkRules) -> Vec2 {
+        let to = edge - feet;
+        Vec2::new(
+            rules.scale.real(to.dot(self.forward)),
+            rules.scale.real(to.y),
+        )
+    }
+
     pub(in super::super) fn hands_at_edge(
         &self,
         skin: &Skin,
@@ -296,15 +310,11 @@ impl Climb {
             return;
         };
         let phase = self.phase();
-        let weight = smooth(grip.age / 0.115) * (1. - smooth((phase - 0.50) / 0.13));
+        let weight = smooth(grip.age / REACH_S) * (1. - smooth((phase - 0.50) / 0.13));
         if weight <= 0. {
             return;
         }
-        let to = grip.edge - self.shown(feet, rules);
-        let at = Vec2::new(
-            rules.scale.real(to.dot(self.forward)),
-            rules.scale.real(to.y),
-        );
+        let at = self.lip_from(grip.edge, self.shown(feet, rules), rules);
         skin.hold_lip(pose, at, weight, phase);
     }
 }
