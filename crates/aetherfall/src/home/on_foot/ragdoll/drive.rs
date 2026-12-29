@@ -61,7 +61,7 @@ impl Drive {
                     let toe = Vec3::Z * 0.0755;
                     world
                         .entity_mut(e)
-                        .insert(Collider::capsule_endpoints(-toe, toe, 0.052));
+                        .insert(Collider::capsule_endpoints(0.052, -toe, toe));
                 }
                 let shape = world.get::<Collider>(e).expect("physical part");
                 let density = mass / shape.mass(1.);
