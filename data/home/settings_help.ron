@@ -292,7 +292,7 @@
     ),
     (
         row: Action("home_pause"),
-        about: "In Home and in battle, pauses the clock, or takes the pause off at the speed it had. In Home, some cards hold the clock until you answer them.",
+        about: "In Home and in battle, pauses the clock, or takes the pause off at the speed it had. In Home, some cards hold the clock until you answer them. On a walk, a key that it shares with Jump only jumps.",
     ),
     (
         row: Action("home_normal"),
@@ -311,8 +311,16 @@
         about: "In Home, hold it to look from the Watch Stair. Let go to go back.",
     ),
     (
+        row: Action("foot_jump"),
+        about: "On a walk through the city, jumps 0.7 m high, from standing, walking or running. The keys bend the jump a little.",
+    ),
+    (
         row: Action("foot_crouch"),
         about: "On a walk through the city, hold it to crouch: slower, and low enough for a low roof. Left Alt does the same.",
+    ),
+    (
+        row: Action("foot_crawl"),
+        about: "On a walk through the city, hold it to lie down and crawl under what is too low to crouch. It needs 2.2 m of room.",
     ),
     (
         row: Action("foot_roll_ahead"),

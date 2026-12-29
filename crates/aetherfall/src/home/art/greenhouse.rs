@@ -49,7 +49,13 @@ use crate::{
 /// The SHA-256 of the installed house's `house.json`, which names the city it was made for: a new
 /// city needs a new list. With None every built shelf is a grey box, and nothing is looked for.
 const INSTALLED_LIST: Option<&str> =
-    Some("67d6c4846798f19a09389c18688a398ea58738391866aea9882e2999eebcda88");
+    Some("6bd9a50f3d7d7aac0b0d3c1d5bf990cf78ab5034719b6c50423b136ee31349b1");
+
+/// None where no house is drawn.
+pub(in crate::home) fn installed_list_digest() -> Option<&'static str> {
+    INSTALLED_LIST
+}
+
 /// Any distance over 0 puts the house behind every part of the city.
 const BEHIND_THE_CITY_M: f32 = 1.0;
 /// How the material of its panes and of its lamps' bulbs begins.

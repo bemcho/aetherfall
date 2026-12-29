@@ -773,6 +773,24 @@ RETIRED_R13 = {"6767b514b0f911a577ad8b64e292eda30517df8eae641ab8833bb1f9cbb0c8d7
                "a69647834b5f120469ddbeba3e98e13e5587c2b3b177765116f574178cb77688",
                "b29eb6b2458db25ce98a7e0be9dfc447c700253e0967267f46e5ebfbde38e772",
                "e15da1508be0bfc5914c7aedf2f549f4fc9327274b661d3c32f415fa3b5a352c"}
+# The retired R14: its placement, register, maps.json, SHA256SUMS, floor, table, island and
+# distance bounds. R15 keeps its quays and water, so neither is listed.
+RETIRED_R14 = {"abbba6c4edac0e3d047bb4a723ea7718fcd64d475baf90563d402bbdc0411982",
+               "b994f420f8e92c81b491363e75a734ab6b92763507ddf179a1f498bdedfc13af",
+               "8dbcb1b69066df9d1a7c31fc568910dd053f00ff8d62db5db48a7cf2e2fb6e21",
+               "117937cf0ad0683d9fcaa424149c8b223dc10e10187d0c135e0cd0b2b6ea8679",
+               "a8aae30a7ffe93e0dc62ffb1762c27553bb768e36e95e90908c02319d52db2d4",
+               "12d42bb0973037bfc7cd36e38992b8f95764d15b4c00902d02aa21c58f375c8e",
+               "bd212daf9571e2e1054795960cb153260a96b21124157d791b908311285ec129",
+               "89fdcb2f81defe9d507e07580d944d16884435928a3eb12d5c8d09351bfff319"}
+# The retired R15: its placement, register, maps.json, SHA256SUMS, table and distance bounds. R16
+# keeps its floor, island, quays and water, so none of these is listed.
+RETIRED_R15 = {"98ba97d08562ca00d6f54e13b75a45a40d55b4f3e6d35a55c45ec36902f9d86b",
+               "846152c77932200723952d24f967a217e552ca415d90c05481a683bbf60feb2d",
+               "2ff60f69697bb012be366180f137664d9bb2e6b0c355602cbd8b99598c5c02c9",
+               "72615416d9ba3ba4ebb2fd679b077789e07a7dd6bd20a0269605496bf8d44816",
+               "92126047f679ac0e66c9449788f7c781b4aa9a48a799c1509ea47d778589b757",
+               "a9658c9a71bbbe41a6fc832f51fdf25b0136c5c4d1dafb8a254e42aedca50e27"}
 KTX2_SIGNATURE = b"\xabKTX 20\xbb\r\n\x1a\n"
 BC5_NORMAL, BC7_DATA, BC7_COLOUR, RGBA8 = 141, 145, 146, 37
 MAP_SLOTS = (("baseColorTexture", BC7_COLOUR), ("emissiveTexture", BC7_COLOUR),
@@ -1950,9 +1968,8 @@ class R6Ktx2Release(SyntheticCity):
             with self.subTest(field=field):
                 self.assertEqual(getattr(r13, field), getattr(release.R13_FORM, field))
 
-    def test_the_r14_ktx2_pins_are_fixed_and_it_is_the_installed_one(self):
+    def test_the_r14_ktx2_pins_are_fixed(self):
         r13, r14 = release.R13_KTX2, release.R14_KTX2
-        self.assertIs(release.INSTALLED, r14)
         self.assertEqual(r14.name, "2c4e6706-r14-ktx2")
         self.assertEqual({name: r14.pins[name] for name in r14.pins
                           if r14.pins[name] != r13.pins.get(name)}, {
@@ -1974,6 +1991,70 @@ class R6Ktx2Release(SyntheticCity):
         for field in set(r14._fields) - {"name", "pins", "register", "canal", "sums"}:
             with self.subTest(field=field):
                 self.assertEqual(getattr(r14, field), getattr(r13, field))
+
+    def test_the_r15_ktx2_pins_are_fixed(self):
+        r14, r15 = release.R14_KTX2, release.R15_KTX2
+        self.assertEqual(r15.name, "2c4e6706-r15-ktx2")
+        self.assertEqual({name: r15.pins[name] for name in r15.pins
+                          if r15.pins[name] != r14.pins.get(name)}, {
+            release.PLACEMENT: "98ba97d08562ca00d6f54e13b75a45a40d55b4f3e6d35a55c45ec36902f9d86b",
+            release.MAPS: "2ff60f69697bb012be366180f137664d9bb2e6b0c355602cbd8b99598c5c02c9",
+            "heights.bin": "1b5e3fdea936c623485240fb6973a595d76c8be1ae92638020a0d7191307c30b",
+        })
+        self.assertEqual((r15.register, r15.register_size),
+                         ("846152c77932200723952d24f967a217e552ca415d90c05481a683bbf60feb2d",
+                          169987))
+        self.assertEqual(r15.table,
+                         "92126047f679ac0e66c9449788f7c781b4aa9a48a799c1509ea47d778589b757")
+        self.assertEqual(r15.distance_bounds,
+                         "a9658c9a71bbbe41a6fc832f51fdf25b0136c5c4d1dafb8a254e42aedca50e27")
+        self.assertEqual(r15.sums,
+                         "72615416d9ba3ba4ebb2fd679b077789e07a7dd6bd20a0269605496bf8d44816")
+        self.assertEqual(dict(r15.canal), {
+            "island": "de229a73c3994e886f26e4c52d20a56ce595e4ba9ab7c79fbf8793ee22066ddb",
+            "rc-70-quays": r14.canal["rc-70-quays"],
+        })
+        self.assertEqual((r15.map_count, r15.part_count), (363, 205))
+
+    def test_r15_keeps_r14s_water_and_is_judged_by_its_own_form(self):
+        r14, r15 = release.R14_KTX2, release.R15_KTX2
+        self.assertEqual(r14.pins.keys(), r15.pins.keys())
+        for field in ("readme", "exclusions"):
+            with self.subTest(field=field):
+                self.assertEqual(getattr(r15, field), getattr(r14, field))
+        given = {"name", "pins", "register", "register_size", "readme", "table",
+                 "distance_bounds", "canal", "sums", "map_count"}
+        for field in set(r15._fields) - given:
+            with self.subTest(field=field):
+                self.assertEqual(getattr(r15, field), getattr(release.R15_FORM, field))
+
+    def test_the_r16_ktx2_pins_are_fixed_and_it_is_the_installed_one(self):
+        r15, r16 = release.R15_KTX2, release.R16_KTX2
+        self.assertIs(release.INSTALLED, r16)
+        self.assertEqual(r16.name, "2c4e6706-r16-ktx2")
+        self.assertEqual({name: r16.pins[name] for name in r16.pins
+                          if r16.pins[name] != r15.pins.get(name)}, {
+            release.PLACEMENT: "9733c3b40be8c97a024b117cfb9abc085f1f418feafa85c081adaaac8a5b0a37",
+            release.MAPS: "e6ab05b76cd2f1aaba391ddfade1d95002d1fe5a091dac4e02ae9ec2e4321494",
+        })
+        self.assertEqual((r16.register, r16.register_size),
+                         ("ec5ec2df74d5a3366fe3867ca5ff78abc0864f18f6bfad7a2914e94d36f9b49e",
+                          169996))
+        self.assertEqual(r16.table,
+                         "0ac6644ec17bbbbcc9c5dad8d52f27be147bf1074150749c85225aea20271266")
+        self.assertEqual(r16.distance_bounds,
+                         "59ff822fe1f3e78a75bfe1f8649402abeacee8c082bfbbdd10b93946b6e10243")
+        self.assertEqual(r16.sums,
+                         "7c6d2239915ee2b4b52a897092b16fb065e117a03c8f1649410d9567ed2bdb93")
+        self.assertEqual((r16.map_count, r16.part_count), (369, 205))
+
+    def test_r16_differs_from_r15_only_in_what_the_small_compass_changes(self):
+        r15, r16 = release.R15_KTX2, release.R16_KTX2
+        self.assertEqual(r15.pins.keys(), r16.pins.keys())
+        for field in set(r16._fields) - {"name", "pins", "register", "register_size", "table",
+                                         "distance_bounds", "sums", "map_count"}:
+            with self.subTest(field=field):
+                self.assertEqual(getattr(r16, field), getattr(r15, field))
 
     def test_the_compressed_versions_are_distinct_from_the_original_and_the_retired(self):
         original = release.original()
@@ -1997,7 +2078,13 @@ class R6Ktx2Release(SyntheticCity):
                                   | RETIRED_R12),
                                  (release.R14_KTX2, by_r7 | RETIRED_R7 | RETIRED_R8
                                   | RETIRED_R8E1 | RETIRED_R9 | RETIRED_R10 | RETIRED_R11
-                                  | RETIRED_R12 | RETIRED_R13)):
+                                  | RETIRED_R12 | RETIRED_R13),
+                                 (release.R15_KTX2, by_r7 | RETIRED_R7 | RETIRED_R8
+                                  | RETIRED_R8E1 | RETIRED_R9 | RETIRED_R10 | RETIRED_R11
+                                  | RETIRED_R12 | RETIRED_R13 | RETIRED_R14),
+                                 (release.R16_KTX2, by_r7 | RETIRED_R7 | RETIRED_R8
+                                  | RETIRED_R8E1 | RETIRED_R9 | RETIRED_R10 | RETIRED_R11
+                                  | RETIRED_R12 | RETIRED_R13 | RETIRED_R14 | RETIRED_R15)):
             with self.subTest(version=version.name):
                 for field in ("register", "distance_bounds", "canal"):
                     with self.subTest(field=field):
@@ -2018,7 +2105,8 @@ class R6Ktx2Release(SyntheticCity):
     def test_the_command_line_names_the_compressed_versions_and_no_retired_one(self):
         for version in (release.R6_KTX2, release.R7_KTX2, release.R8_KTX2, release.R8E1_KTX2,
                         release.R9_KTX2, release.R10_KTX2, release.R11_KTX2,
-                        release.R12_KTX2, release.R13_KTX2, release.R14_KTX2):
+                        release.R12_KTX2, release.R13_KTX2, release.R14_KTX2,
+                        release.R15_KTX2, release.R16_KTX2):
             with self.subTest(version=version.name):
                 with patch.object(release, "check_rc09", return_value="ab" * 32) as check, \
                         patch("sys.argv", ["check", "city", "--version", version.name]), \
@@ -4826,7 +4914,8 @@ class HouseDomes(DomesCity):
     def test_no_form_or_release_before_r11_holds_domes(self):
         earlier = {**release.COMPRESSED}
         self.assertEqual(earlier.pop(release.R11_KTX2.name).dome_parts, frozenset({DOMES_PART}))
-        for later in (release.R12_KTX2, release.R13_KTX2, release.R14_KTX2):
+        for later in (release.R12_KTX2, release.R13_KTX2, release.R14_KTX2, release.R15_KTX2,
+                      release.R16_KTX2):
             self.assertEqual(earlier.pop(later.name).dome_parts, frozenset(release.DOME_KINDS))
         for version in (release.original(), *earlier.values(), release.R8_FORM,
                         release.R8E_FORM, release.R8E_WINDOWS_FORM, release.R8E_ROOFS_FORM,
@@ -5190,6 +5279,106 @@ class PiecesOfR12(PieceRules, TowersCity):
                            lambda nodes: nodes[0].update(rotation=[0.5 ** 0.5, 0, 0, 0.5 ** 0.5]))
 
 
+class NamedPieces(unittest.TestCase):
+    """The garden stairs and the people's places: named pieces with a near, a middle and a far
+    form each, and bodies that always draw."""
+    PART = "modules/detail/people-places.glb"
+
+    def setUp(self):
+        self.kind = release.NAMED_KINDS[release.PLACES_PART]._replace(count=2)
+        self.meshes = [f"place-furniture-{level}-{number}"
+                       for number, level in enumerate(ALL_LEVELS, 1)]
+        self.nodes = [{"name": f"0{piece}-B1-1 | post-1 | {level}", "mesh": mesh,
+                       "translation": [4.0 * piece, 0.0, 0.0], "rotation": [0, 0.6, 0, 0.8]}
+                      for piece in (1, 2) for mesh, level in enumerate(ALL_LEVELS)]
+
+    def boxes(self):
+        corners = [{"min": [0, 0, 0], "max": [1, 1, 1]}]
+        meshes = [{"name": name, "primitives": [{"attributes": {"POSITION": 0}}]}
+                  for name in self.meshes]
+        doc = {"nodes": self.nodes, "meshes": meshes, "accessors": corners}
+        return release.named_boxes(doc, self.PART, self.kind)
+
+    def refuse(self, reason):
+        with self.assertRaisesRegex(ValueError, reason):
+            self.boxes()
+
+    def add_body(self):
+        self.kind = release.NAMED_KINDS[release.GARDEN_STAIR_PART]._replace(count=1, bodies=1)
+        self.meshes = [f"garden-stair-{level}-{number}"
+                       for number, level in enumerate((*ALL_LEVELS, "body"), 1)]
+        names = ("stone-104", "stone-104", "stone-104", "Limestone, pier and coping")
+        self.nodes = [{"name": f"roof | {name} | {level}", "mesh": mesh,
+                       "translation": [0.0, 0.0, 0.0]}
+                      for mesh, (name, level) in enumerate(zip(names, (*ALL_LEVELS, "near")))]
+
+    def test_whole_pieces_pass_and_each_level_has_its_box(self):
+        self.assertEqual(len(self.boxes()), 6)
+
+    def test_a_stair_with_its_body_passes(self):
+        self.add_body()
+        self.assertEqual(len(self.boxes()), 4)
+
+    def test_a_lost_body_is_refused(self):
+        self.add_body()
+        self.nodes.pop(), self.meshes.pop()
+        self.refuse("1 times .* and 0 bodies, not 1 and 1")
+
+    def test_a_stair_is_not_turned(self):
+        self.add_body()
+        self.nodes[0]["rotation"] = [0, 0.6, 0, 0.8]
+        self.refuse(": turned$")
+
+    def test_a_lost_level_is_refused(self):
+        self.nodes.pop()
+        self.refuse("02-B1-1 . post-1: not one level each for near, middle, far")
+
+    def test_a_lost_piece_is_refused(self):
+        del self.nodes[3:]
+        self.refuse("1 times .* and 0 bodies, not 2 and 0")
+
+    def test_a_piece_laid_twice_is_refused_under_a_name_of_its_own_too(self):
+        for node in self.nodes[3:]:
+            node["translation"] = list(self.nodes[0]["translation"])
+        self.refuse("laid twice")
+
+    def test_the_levels_of_a_piece_stand_as_one(self):
+        self.nodes[1]["translation"] = [4.0, 0.1, 0.0]
+        self.refuse("stands apart from the rest of its piece")
+
+    def test_a_node_places_a_mesh_of_its_own_level(self):
+        self.nodes[0]["mesh"] = 2
+        self.refuse("does not place a mesh of its level")
+
+    def test_a_mesh_of_another_family_is_refused(self):
+        self.meshes[0] = "garden-stair-near-1"
+        self.refuse("does not place a mesh of its level")
+
+    def test_a_name_without_a_piece_is_refused(self):
+        self.nodes[0]["name"] = "near"
+        self.refuse("no name of a")
+
+    def test_a_node_holds_nothing_more(self):
+        self.nodes[0]["scale"] = [1, 1, 1]
+        self.refuse("does not hold just a name")
+
+    def test_a_piece_is_turned_upright_only(self):
+        for node in self.nodes[:3]:
+            node["rotation"] = [0.6, 0, 0, 0.8]
+        self.refuse("not an upright turn")
+
+    def test_a_mesh_that_no_node_places_is_refused(self):
+        self.meshes.append("place-furniture-near-9")
+        self.refuse("a mesh that no node places")
+
+    def test_only_a_city_from_r15_on_holds_them(self):
+        form, before = release.R15_FORM, release.R13_FORM
+        self.assertEqual({field for field in form._fields
+                          if getattr(form, field) != getattr(before, field)}, {"named_parts"})
+        self.assertEqual(form.added_parts - before.added_parts, set(release.NAMED_KINDS))
+        self.assertEqual((before.part_count, form.part_count), (203, 205))
+
+
 class PiecesOfR13(PieceRules, TowersCity):
     """R13 has the great stair's railing on the side stairs' landings too, a whole bay in one
     piece."""
@@ -5483,11 +5672,25 @@ class InstalledR14Ktx2(SealedCompressedRelease, unittest.TestCase):
     ORIGINAL_REFUSAL = "unexpected"  # Its 335 maps are more files than the original has.
 
 
+class InstalledR15Ktx2(SealedCompressedRelease, unittest.TestCase):
+    VERSION = release.R15_KTX2
+    PACKAGE = "release-2c4e6706-r15"
+    LABEL = "R15"
+    ORIGINAL_REFUSAL = "unexpected"  # Its 363 maps are more files than the original has.
+
+
+class InstalledR16Ktx2(SealedCompressedRelease, unittest.TestCase):
+    VERSION = release.R16_KTX2
+    PACKAGE = "release-2c4e6706-r16"
+    LABEL = "R16"
+    ORIGINAL_REFUSAL = "unexpected"  # Its 369 maps are more files than the original has.
+
+
 class InstalledOthers(unittest.TestCase):
     """The retired releases on disk stay distinct inputs: the installed Version refuses them."""
 
-    def test_the_version_refuses_the_installed_r8e1_and_r9_to_r13(self):
-        for other in ("r8e1", "r9", "r10", "r11", "r12", "r13"):
+    def test_the_version_refuses_the_installed_r8e1_and_r9_to_r15(self):
+        for other in ("r8e1", "r9", "r10", "r11", "r12", "r13", "r14", "r15"):
             city = Path(os.environ.get(f"AETHERFALL_{other.upper()}_CITY_DIR",
                                        data_home() / f"release-2c4e6706-{other}/city"))
             with self.subTest(other=other):

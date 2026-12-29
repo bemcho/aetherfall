@@ -120,19 +120,25 @@ struct FilePin<'a> {
 /// R14 is R13 with the bare ground of the west garden's yard, the boulder at the west house's door
 /// and leftover shards of old rock mended in stone. The table, the floor, the water and the maps
 /// are R13's.
+/// R15 is R14 with the torn blades of rock beside the ways taken away or covered, three stairs in the
+/// west side's banks (`garden-stairs`), and benches, tables, gazebos and play pieces
+/// (`people-places`), so 205 parts. Its maps, table and floor are its own. The water and the
+/// quays are R9's.
+/// R16 is R15 with the small compass and its needle on the roof beside the Compass Vault (rc-42). Its
+/// maps and table are its own, the floor, the water and the island are R15's.
 pub(in crate::home) const INSTALLED: CityRelease<'static> = CityRelease {
-    folder_in_data: "release-2c4e6706-r14/city",
+    folder_in_data: "release-2c4e6706-r16/city",
     art: ArtPins {
         register: "release-2c4e6706/parts.json",
-        placement_pin: "abbba6c4edac0e3d047bb4a723ea7718fcd64d475baf90563d402bbdc0411982",
-        register_pin: "b994f420f8e92c81b491363e75a734ab6b92763507ddf179a1f498bdedfc13af",
+        placement_pin: "9733c3b40be8c97a024b117cfb9abc085f1f418feafa85c081adaaac8a5b0a37",
+        register_pin: "ec5ec2df74d5a3366fe3867ca5ff78abc0864f18f6bfad7a2914e94d36f9b49e",
         water: Some(FilePin {
             bytes: 3_572_996,
             sha256: "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58",
         }),
     },
-    table_pin: "12d42bb0973037bfc7cd36e38992b8f95764d15b4c00902d02aa21c58f375c8e",
-    heights_pin: "a8aae30a7ffe93e0dc62ffb1762c27553bb768e36e95e90908c02319d52db2d4",
+    table_pin: "0ac6644ec17bbbbcc9c5dad8d52f27be147bf1074150749c85225aea20271266",
+    heights_pin: "1b5e3fdea936c623485240fb6973a595d76c8be1ae92638020a0d7191307c30b",
 };
 
 /// The release the game checks and shows.
@@ -223,6 +229,15 @@ pub(in crate::home) fn walk_folder() -> Option<PathBuf> {
 /// The SHA-256 of the installed city's part register, which names the city a release fits.
 pub(in crate::home) const fn installed_register_digest() -> &'static str {
     INSTALLED.art.register_pin
+}
+
+/// The SHA-256 of the installed city's flowing water, which its register does not name. Empty for
+/// a release without water: what is made of a city names its water, so nothing fits that one.
+pub(in crate::home) const fn installed_flow_digest() -> &'static str {
+    match INSTALLED.art.water {
+        Some(water) => water.sha256,
+        None => "",
+    }
 }
 
 fn locate() -> Result<PathBuf, CityProblem> {

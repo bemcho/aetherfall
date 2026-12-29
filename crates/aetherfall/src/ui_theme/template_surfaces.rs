@@ -19,11 +19,11 @@ use super::{
 };
 
 const LIST_CLEARANCE_PX: f32 = super::LIFT_PX + super::FOCUS_RING_PX + super::FOCUS_RING_OFFSET_PX;
-// The full Controls page has 26 bindings, the heading On foot and Reset all, each 36 px high.
+// The full Controls page has 28 bindings, the heading On foot and Reset all, each 36 px high.
 const CONTROLS_HEIGHT_PX: f32 = 2. * (DIALOG_INSET_PX + super::SURFACE_BORDER_PX)
     + TABS_PX
-    + 28. * BINDING_PX
-    + 29. * SECTION_GAP_PX
+    + 30. * BINDING_PX
+    + 31. * SECTION_GAP_PX
     + ACTION_HEIGHT_PX
     + BUTTONS_PX;
 const VALUE_PX: f32 = 38.0;

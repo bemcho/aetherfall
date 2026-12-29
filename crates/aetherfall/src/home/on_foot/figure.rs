@@ -1,7 +1,8 @@
 use super::{
     OnFoot, OnFootSystems,
+    jump::{JumpShow, Jumped},
     roll::{RollShow, Rolled},
-    walker::{Posture, WalkRules, Walker},
+    walker::{Posture, WalkRules, Walker, direction_of},
     walking,
 };
 use bevy::{
@@ -29,10 +30,16 @@ const RUN_CYCLE_M: f32 = 4.49;
 const ADULT_CYCLE_M: f32 = 0.75;
 /// The same for the crouched walk, also in step with the walk.
 const CROUCH_CYCLE_M: f32 = 1.30;
+/// The ground covered by one crawl clip, as its game and the film that was chosen show it: 0.7 m/s.
+const CRAWL_CYCLE_M: f32 = 0.933;
+/// The legs go on more slowly in a running jump, by this share of the run.
+const CADENCE_IN_THE_AIR: f32 = 0.6;
 /// How long standing and walking take to change into each other.
 const BLEND_S: f32 = 0.15;
 /// How long the figure takes to crouch and to stand up.
 const LOWER_S: f32 = 0.25;
+/// How long it takes to lie down and to get up. No clip shows that yet.
+const LIE_S: f32 = 0.35;
 
 pub(super) fn register_source(app: &mut App) {
     if let Some(dir) = super::place_of("AETHERFALL_FIGURES_DIR", "figures", "figures") {
@@ -96,7 +103,7 @@ impl Figure {
         matches!(self, Self::Moves | Self::WalkRun)
     }
 
-    fn can_crouch_and_roll(self) -> bool {
+    fn has_every_move(self) -> bool {
         self == Self::Moves
     }
 
@@ -121,14 +128,26 @@ struct Clips<T> {
     idle: T,
     walk: T,
     run: Option<T>,
-    crouched: Option<Crouched<T>>,
+    crouched: Option<Low<T>>,
+    lying: Option<Low<T>>,
     roll: Option<Rolled<T>>,
+    jump: Option<Jumped<T>>,
 }
 
+/// Resting and getting on, of somebody who is not upright.
 #[derive(Clone, Copy)]
-struct Crouched<T> {
+struct Low<T> {
     idle: T,
     walk: T,
+}
+
+impl<T> Low<T> {
+    fn map<U>(self, mut change: impl FnMut(T) -> U) -> Low<U> {
+        Low {
+            idle: change(self.idle),
+            walk: change(self.walk),
+        }
+    }
 }
 
 impl<T> Clips<T> {
@@ -137,11 +156,10 @@ impl<T> Clips<T> {
             idle: change(self.idle),
             walk: change(self.walk),
             run: self.run.map(&mut change),
-            crouched: self.crouched.map(|low| Crouched {
-                idle: change(low.idle),
-                walk: change(low.walk),
-            }),
-            roll: self.roll.map(|roll| roll.map(change)),
+            crouched: self.crouched.map(|low| low.map(&mut change)),
+            lying: self.lying.map(|low| low.map(&mut change)),
+            roll: self.roll.map(|roll| roll.map(&mut change)),
+            jump: self.jump.map(|jump| jump.map(change)),
         }
     }
 }
@@ -242,27 +260,40 @@ fn model(
             .cloned()
             .ok_or(ModelError::MissingClip)
     };
-    let has_every_move = loading.figure.can_crouch_and_roll();
+    let has_every_move = loading.figure.has_every_move();
+    let low = |idle, walk| {
+        has_every_move
+            .then(|| {
+                Ok::<_, ModelError>(Low {
+                    idle: clip(idle)?,
+                    walk: clip(walk)?,
+                })
+            })
+            .transpose()
+    };
     let clips = Clips {
         idle: clip("Idle")?,
         walk: clip("Walk")?,
         run: loading.figure.has_run().then(|| clip("Run")).transpose()?,
-        crouched: if has_every_move {
-            Some(Crouched {
-                idle: clip("CrouchIdle")?,
-                walk: clip("CrouchWalk")?,
+        crouched: low("CrouchIdle", "CrouchWalk")?,
+        lying: low("Lie", "Crawl")?,
+        roll: has_every_move
+            .then(|| {
+                Ok::<_, ModelError>(Rolled {
+                    tumble: clip("Roll")?,
+                    rise: clip("RollUp")?,
+                })
             })
-        } else {
-            None
-        },
-        roll: if has_every_move {
-            Some(Rolled {
-                tumble: clip("Roll")?,
-                rise: clip("RollUp")?,
+            .transpose()?,
+        jump: has_every_move
+            .then(|| {
+                Ok::<_, ModelError>(Jumped {
+                    air: clip("JumpAir")?,
+                    run: clip("RunAir")?,
+                    land: clip("JumpLand")?,
+                })
             })
-        } else {
-            None
-        },
+            .transpose()?,
     };
     Ok(Some((scene.clone(), clips)))
 }
@@ -324,8 +355,11 @@ struct Gait {
     running: f32,
     /// 0 upright, 1 crouched.
     lowered: f32,
+    /// 0 on the feet, 1 lying.
+    lain: f32,
     idle_s: f32,
     roll: RollShow,
+    jump: JumpShow,
 }
 
 impl Gait {
@@ -339,8 +373,10 @@ impl Gait {
             weight: 0.,
             running: 0.,
             lowered: 0.,
+            lain: 0.,
             idle_s: 0.,
             roll: RollShow::default(),
+            jump: JumpShow::default(),
         }
     }
 
@@ -349,22 +385,32 @@ impl Gait {
         self.walk_cycle_m
             .lerp(RUN_CYCLE_M, self.running)
             .lerp(CROUCH_CYCLE_M, self.lowered)
+            .lerp(CRAWL_CYCLE_M, self.lain)
+    }
+
+    /// How much a roll, which lies over a jump, and that jump leave to the other clips.
+    fn on_foot(&self) -> f32 {
+        self.roll.leaves() * self.jump.leaves()
     }
 
     /// How much of each clip shows. Together they are 1.
     fn weights(&self) -> Clips<f32> {
-        let shown = self.roll.leaves();
-        let (upright, low) = (shown * (1. - self.lowered), shown * self.lowered);
+        let shown = self.on_foot();
+        let (on_foot, lying) = (shown * (1. - self.lain), shown * self.lain);
+        let (upright, low) = (on_foot * (1. - self.lowered), on_foot * self.lowered);
         let moving = self.weight;
+        let share = |of: f32| Low {
+            idle: (1. - moving) * of,
+            walk: moving * of,
+        };
         Clips {
             idle: (1. - moving) * upright,
             walk: moving * upright * (1. - self.running),
             run: Some(moving * upright * self.running),
-            crouched: Some(Crouched {
-                idle: (1. - moving) * low,
-                walk: moving * low,
-            }),
+            crouched: Some(share(low)),
+            lying: Some(share(lying)),
             roll: Some(self.roll.weights()),
+            jump: Some(self.jump.weights().map(|of| of * self.roll.leaves())),
         }
     }
 
@@ -374,8 +420,11 @@ impl Gait {
             hold_clip(player, clip, self.idle_s % length_s, weight);
         };
         stand(clips.idle, lengths_s.idle, weights.idle);
-        let low = clips.crouched.zip(lengths_s.crouched).zip(weights.crouched);
-        if let Some(((clip, length_s), weight)) = low {
+        let low = [
+            clips.crouched.zip(lengths_s.crouched).zip(weights.crouched),
+            clips.lying.zip(lengths_s.lying).zip(weights.lying),
+        ];
+        for ((clip, length_s), weight) in low.into_iter().flatten() {
             stand(clip.idle, length_s.idle, weight.idle);
         }
         let mut go = |clip, length_s, weight| {
@@ -385,7 +434,7 @@ impl Gait {
         if let Some(((clip, length_s), weight)) = clips.run.zip(lengths_s.run).zip(weights.run) {
             go(clip, length_s, weight);
         }
-        if let Some(((clip, length_s), weight)) = low {
+        for ((clip, length_s), weight) in low.into_iter().flatten() {
             go(clip.walk, length_s.walk, weight.walk);
         }
         let roll = clips.roll.zip(lengths_s.roll).zip(weights.roll);
@@ -394,21 +443,37 @@ impl Gait {
             hold_played_once(player, clip.tumble, at_s.tumble, weight.tumble);
             hold_played_once(player, clip.rise, at_s.rise, weight.rise);
         }
+        let jump = clips.jump.zip(lengths_s.jump).zip(weights.jump);
+        if let Some(((clip, lengths_s), weight)) = jump {
+            let at_s = self.jump.moments(lengths_s);
+            hold_played_once(player, clip.air, at_s.tumble, weight.air);
+            hold_clip(player, clip.run, self.phase * lengths_s.run, weight.run);
+            hold_played_once(player, clip.land, at_s.rise, weight.land);
+        }
     }
 
     fn advance(&mut self, walker: &Walker, moving: bool, rules: &WalkRules, seconds: f32) {
-        let is_hidden = self.roll.leaves() == 0.;
+        let is_hidden = self.on_foot() == 0.;
         self.show_roll(walker, moving, rules, seconds);
+        self.show_jump(walker, moving, rules, seconds);
         // Below a roll the other clips wait. Once it is over they are at once as the walker is now,
-        // where the roll still hides them.
+        // where the roll still hides them. So they are below a jump and after it.
         let blended_s = match walker.posture {
             Posture::Rolling(_) if self.clips.roll.is_some() => 0.,
-            _ if is_hidden => BLEND_S.max(LOWER_S),
+            _ if is_hidden => BLEND_S.max(LOWER_S).max(LIE_S),
             _ => seconds,
         };
         self.blend(walker, moving, rules, blended_s);
         let distance = walker.walked_m - self.walked_m;
-        self.phase = gt_anim::advance_phase(self.phase, self.cycle_m(), [distance, 0.], [1., 0.]);
+        // Only a lying body can go backwards, where it has no room to turn round.
+        let ahead = walker.velocity_m_s.dot(direction_of(walker.facing));
+        let share = match walker.posture {
+            Posture::InTheAir(_) => CADENCE_IN_THE_AIR,
+            Posture::Lying(_) if ahead < 0. => -1.,
+            Posture::Lying(_) | Posture::Standing | Posture::Crouched | Posture::Rolling(_) => 1.,
+        };
+        let along = distance * share;
+        self.phase = gt_anim::advance_phase(self.phase, self.cycle_m(), [along, 0.], [1., 0.]);
         self.walked_m = walker.walked_m;
         self.idle_s += seconds;
     }
@@ -420,7 +485,26 @@ impl Gait {
         match walker.posture {
             Posture::Rolling(roll) => self.roll.tumble(roll.share(&rules.roll), seconds),
             Posture::Standing if !moving => self.roll.get_up(lengths_s.rise, seconds),
-            Posture::Standing | Posture::Crouched => self.roll.go_on(lengths_s.rise, seconds),
+            Posture::Standing | Posture::Crouched | Posture::Lying(_) | Posture::InTheAir(_) => {
+                self.roll.go_on(lengths_s.rise, seconds);
+            }
+        }
+    }
+
+    fn show_jump(&mut self, walker: &Walker, moving: bool, rules: &WalkRules, seconds: f32) {
+        let Some(lengths_s) = self.lengths_s.jump else {
+            return;
+        };
+        match walker.posture {
+            Posture::InTheAir(jump) => {
+                let running = run_share(walker.velocity_m_s.length(), rules);
+                let share = jump.flown_s() / lengths_s.air;
+                self.jump.fly(share, running, BLEND_S, seconds);
+            }
+            Posture::Standing if !moving => self.jump.land(seconds),
+            Posture::Standing | Posture::Crouched | Posture::Lying(_) | Posture::Rolling(_) => {
+                self.jump.go_on(seconds);
+            }
         }
     }
 
@@ -433,9 +517,16 @@ impl Gait {
             self.running = 0.;
         }
         if self.clips.crouched.is_some() {
-            let wanted = f32::from(walker.posture == Posture::Crouched);
+            // Down to the ground and up from it the figure goes through the crouch.
+            let is_low = matches!(walker.posture, Posture::Crouched | Posture::Lying(_));
+            let wanted = f32::from(is_low);
             let step = seconds / LOWER_S;
             self.lowered += (wanted - self.lowered).clamp(-step, step);
+        }
+        if self.clips.lying.is_some() {
+            let wanted = f32::from(matches!(walker.posture, Posture::Lying(_)));
+            let step = seconds / LIE_S;
+            self.lain += (wanted - self.lain).clamp(-step, step);
         }
         let blend = if moving { step } else { -step };
         self.weight = (self.weight + blend).clamp(0., 1.);
@@ -484,8 +575,8 @@ fn bind(
             None => "without a run, so the walk clip runs too",
         };
         let crouch = match rig.clips.crouched {
-            Some(_) => "with the crouch and the rolls",
-            None => "without a crouch and rolls, so it stays upright",
+            Some(_) => "with the crouch, the rolls, the crawl and the jump",
+            None => "without a crouch, rolls, a crawl and a jump, so it stays upright",
         };
         info!("Walk figure: {}, {run}, {crouch}", rig.figure.file());
         commands.entity(root).remove::<PendingRig>();
@@ -560,9 +651,12 @@ fn hide_in_first_person(
 
 #[cfg(test)]
 mod tests {
-    use gt_collision::RollDirection;
+    use gt_collision::{RollDirection, SolidMesh};
 
-    use super::{super::roll::Roll, *};
+    use super::{
+        super::{crawl::room_to_lie, jump::Jump, roll::Roll},
+        *,
+    };
     use crate::home::people_shadow::assert_throws_a_peoples_shadow;
 
     #[test]
@@ -581,7 +675,9 @@ mod tests {
             walk: default(),
             run,
             crouched: None,
+            lying: None,
             roll: None,
+            jump: None,
         };
         let lengths_s = clips.map(|_| 1.);
         let mut gait = Gait::new(clips, lengths_s, FIGURE_CYCLE_M);
@@ -597,7 +693,7 @@ mod tests {
 
     #[test]
     fn a_crouch_takes_the_place_of_the_upright_clips_and_goes_back() {
-        let crouched = Some(Crouched {
+        let crouched = Some(Low {
             idle: AnimationNodeIndex::default(),
             walk: default(),
         });
@@ -606,7 +702,9 @@ mod tests {
             walk: default(),
             run: Some(default()),
             crouched,
+            lying: None,
             roll: None,
+            jump: None,
         };
         let mut gait = Gait::new(clips, clips.map(|_| 1.), FIGURE_CYCLE_M);
         let mut shown_after = |posture, speed_m_s| {
@@ -655,7 +753,11 @@ mod tests {
             idle: node(),
             walk: node(),
             run: Some(node()),
-            crouched: Some(Crouched {
+            crouched: Some(Low {
+                idle: node(),
+                walk: node(),
+            }),
+            lying: Some(Low {
                 idle: node(),
                 walk: node(),
             }),
@@ -663,11 +765,21 @@ mod tests {
                 tumble: node(),
                 rise: node(),
             }),
+            jump: Some(Jumped {
+                air: node(),
+                run: node(),
+                land: node(),
+            }),
         };
         let lengths_s = Clips {
             roll: Some(Rolled {
                 tumble: 0.76,
                 rise: 0.44,
+            }),
+            jump: Some(Jumped {
+                air: 2.5,
+                run: 0.933,
+                land: 0.7,
             }),
             ..clips.map(|_| 1.)
         };
@@ -717,6 +829,77 @@ mod tests {
     }
 
     #[test]
+    fn a_jump_shows_the_legs_of_its_pace_and_only_the_one_on_the_spot_lands_in_the_knees() {
+        let rules = WalkRules::trial();
+        for (pace_m_s, running) in [(0., 0.), (4.5, 1.)] {
+            let (mut gait, mut player) = (whole_gait(), AnimationPlayer::default());
+            let mut walker = Walker {
+                velocity_m_s: Vec2::NEG_Y * pace_m_s,
+                ..default()
+            };
+            let mut show = |posture, pictures| {
+                walker.posture = posture;
+                for _ in 0..pictures {
+                    walker.walked_m += pace_m_s / 60.;
+                    gait.advance(&walker, pace_m_s > 0., &rules, 1. / 60.);
+                    gait.show_on(&mut player);
+                    let clips = player.playing_animations();
+                    let all: f32 = clips.map(|(_, clip)| clip.weight()).sum();
+                    assert!((all - 1.).abs() < 1e-5, "{all}");
+                }
+                (gait.weights().jump.unwrap(), gait.phase)
+            };
+            let (_, before) = show(Posture::Standing, 20);
+            let jump = Jump::new(Vec3::ZERO, Vec2::NEG_Y * pace_m_s, Vec2::ZERO, &rules);
+            let (weights, after) = show(Posture::InTheAir(jump), 30);
+            assert_eq!(
+                (weights.air, weights.run, weights.land),
+                (1. - running, running, 0.)
+            );
+            let steps = pace_m_s * 0.5 / RUN_CYCLE_M * CADENCE_IN_THE_AIR;
+            assert!(
+                ((after - before).rem_euclid(1.) - steps).abs() < 0.01,
+                "{before} {after}"
+            );
+            let (weights, _) = show(Posture::Standing, 9);
+            assert_eq!(weights.land > 0.9, pace_m_s == 0., "{}", weights.land);
+            let (weights, _) = show(Posture::Standing, 60);
+            assert_eq!((weights.air, weights.run, weights.land), (0., 0., 0.));
+        }
+    }
+
+    #[test]
+    fn a_jump_right_after_a_landing_on_the_move_does_not_show_the_knees() {
+        let rules = WalkRules::trial();
+        for pace_m_s in [1.4, 4.5] {
+            for between in 1..=8 {
+                let mut gait = whole_gait();
+                let mut walker = Walker {
+                    velocity_m_s: Vec2::NEG_Y * pace_m_s,
+                    ..default()
+                };
+                let jump = Jump::new(Vec3::ZERO, walker.velocity_m_s, Vec2::ZERO, &rules);
+                let mut show = |posture, pictures| {
+                    walker.posture = posture;
+                    for _ in 0..pictures {
+                        let before = gait.weights().jump.unwrap();
+                        gait.advance(&walker, true, &rules, 1. / 60.);
+                        let jump = gait.weights().jump.unwrap();
+                        assert_eq!(jump.land, 0., "{pace_m_s} m/s, {between} pictures");
+                        for (now, last) in [(jump.air, before.air), (jump.run, before.run)] {
+                            assert!((now - last).abs() < 0.15, "{last} {now}");
+                        }
+                    }
+                };
+                show(Posture::Standing, 20);
+                show(Posture::InTheAir(jump), 44);
+                show(Posture::Standing, between);
+                show(Posture::InTheAir(jump), 44);
+            }
+        }
+    }
+
+    #[test]
     fn whoever_stays_low_after_a_roll_is_crouched_before_the_roll_has_melted() {
         let (mut gait, rules) = (whole_gait(), WalkRules::trial());
         let mut advance = |posture, pictures| {
@@ -731,6 +914,57 @@ mod tests {
         };
         assert_eq!(advance(stopped_roll(), 10), 0.);
         assert_eq!(advance(Posture::Crouched, 1), 1.);
+    }
+
+    fn lying() -> Posture {
+        let p = |x, z| Vec3::new(x, 0., z);
+        let ground = SolidMesh::new(&[[p(-9., -9.), p(9., -9.), p(0., 9.)]]).unwrap();
+        let room = room_to_lie(Vec3::ZERO, 0., &ground, &WalkRules::in_metres());
+        Posture::Lying(room.unwrap())
+    }
+
+    #[test]
+    fn a_figure_lies_down_through_the_crouch_and_gets_up_through_it() {
+        let (mut gait, rules) = (whole_gait(), WalkRules::trial());
+        let mut shown_after = |posture, ahead_m_s: f32, pictures| {
+            let walker = Walker {
+                velocity_m_s: Vec2::NEG_Y * ahead_m_s,
+                posture,
+                ..default()
+            };
+            for _ in 0..pictures {
+                gait.advance(&walker, ahead_m_s != 0., &rules, 0.05);
+            }
+            let weights = gait.weights();
+            let (low, lying) = (weights.crouched.unwrap(), weights.lying.unwrap());
+            let all = weights.idle + weights.walk + weights.run.unwrap();
+            let all = all + low.idle + low.walk + lying.idle + lying.walk;
+            assert!((all - 1.).abs() < 1e-5, "{all}");
+            ([weights.idle, lying.idle, lying.walk], gait.cycle_m())
+        };
+        shown_after(Posture::Standing, 0., 20);
+        let ([standing, lain, _], _) = shown_after(lying(), 0., 4);
+        assert!(
+            standing < 0.1 && (0.5..0.6).contains(&lain),
+            "{standing} {lain}"
+        );
+        assert_eq!(shown_after(lying(), 0., 20).0, [0., 1., 0.]);
+        assert_eq!(shown_after(lying(), 0.7, 20), ([0., 0., 1.], CRAWL_CYCLE_M));
+        assert_eq!(shown_after(Posture::Standing, 0., 20).0, [1., 0., 0.]);
+    }
+
+    #[test]
+    fn heels_first_the_crawl_runs_backwards() {
+        let mut gait = whole_gait();
+        let mut walker = Walker {
+            velocity_m_s: Vec2::Y * 0.7,
+            posture: lying(),
+            ..default()
+        };
+        gait.advance(&walker, true, &WalkRules::trial(), 1.);
+        walker.walked_m = CRAWL_CYCLE_M / 4.;
+        gait.advance(&walker, true, &WalkRules::trial(), 0.1);
+        assert!((gait.phase - 0.75).abs() < 1e-5, "{}", gait.phase);
     }
 
     #[test]

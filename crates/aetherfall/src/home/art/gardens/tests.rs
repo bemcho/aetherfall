@@ -288,15 +288,26 @@ fn settle_the_close_checks(app: &mut App) {
     }
 }
 
+/// The source-free fixtures hand over both labels before the loader runs.
+fn supply_surface_handles(app: &mut App) {
+    let server = app.world().resource::<AssetServer>().clone();
+    for ((tier, name), plant) in &mut app.world_mut().resource_mut::<GardenSpecies>().0 {
+        plant.surface.get_or_insert_with(|| {
+            server.load(planting::species_asset(*tier, name).with_label(planting::surface_label()))
+        });
+    }
+}
+
 /// Hands every requested file over, as the glTF loader would: each species its mesh and
 /// surface, each replacement a scene with the flowers it must keep.
 fn hand_over_the_files(app: &mut App) {
+    supply_surface_handles(app);
     let species: Vec<_> = app
         .world()
         .resource::<GardenSpecies>()
         .0
         .values()
-        .map(|meshes| (meshes.mesh.id(), meshes.surface.id()))
+        .map(|meshes| (meshes.mesh.id(), meshes.surface.as_ref().unwrap().id()))
         .collect();
     let scenes: Vec<_> = app
         .world()
@@ -1197,7 +1208,12 @@ fn the_all_near_assemblies_are_never_loaded() {
     let ids: Vec<UntypedAssetId> = species
         .0
         .values()
-        .flat_map(|meshes| [meshes.mesh.id().untyped(), meshes.surface.id().untyped()])
+        .flat_map(|meshes| {
+            [
+                meshes.mesh.id().untyped(),
+                meshes.surface.as_ref().unwrap().id().untyped(),
+            ]
+        })
         .collect();
     assert_eq!(
         ids.len(),
@@ -1668,12 +1684,13 @@ fn the_gardens_weigh_each_mesh_and_texture_once_even_without_its_pixels() {
         .world_mut()
         .resource_mut::<Assets<Image>>()
         .add(uploaded_texture());
+    supply_surface_handles(&mut app);
     let surfaces: Vec<_> = app
         .world()
         .resource::<GardenSpecies>()
         .0
         .values()
-        .map(|meshes| meshes.surface.id())
+        .map(|meshes| meshes.surface.as_ref().unwrap().id())
         .collect();
     for surface in surfaces {
         hand_over(&mut app, surface, || StandardMaterial {
@@ -2367,13 +2384,14 @@ fn gardens_awaiting_files(scratch: &Scratch) -> App {
 /// Hands every surface of the glowing species over with `file_glow`; the files handed over after
 /// keep what is there.
 fn hand_over_the_glow(app: &mut App) {
+    supply_surface_handles(app);
     let surfaces: Vec<_> = app
         .world()
         .resource::<GardenSpecies>()
         .0
         .iter()
         .filter(|((_, species), _)| species == GLOWING_SPECIES)
-        .map(|(_, meshes)| meshes.surface.id())
+        .map(|(_, meshes)| meshes.surface.as_ref().unwrap().id())
         .collect();
     assert_eq!(surfaces.len(), Tier::EVERY_PLANT.len());
     for surface in surfaces {
@@ -2605,13 +2623,14 @@ fn gardens_with_far_shapes(scratch: &Scratch, quality: &str) -> App {
 
 /// Hands the glowing species' surfaces over with `file_glow`, in whatever tiers are asked for.
 fn hand_over_the_far_glow(app: &mut App) {
+    supply_surface_handles(app);
     let surfaces: Vec<_> = app
         .world()
         .resource::<GardenSpecies>()
         .0
         .iter()
         .filter(|((_, species), _)| species == GLOWING_SPECIES)
-        .map(|(_, meshes)| meshes.surface.id())
+        .map(|(_, meshes)| meshes.surface.as_ref().unwrap().id())
         .collect();
     for surface in surfaces {
         hand_over(app, surface, || StandardMaterial {

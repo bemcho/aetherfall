@@ -15,6 +15,7 @@ mod art {
     pub(super) mod barrel_roofs;
     pub(super) mod city;
     mod flywheels;
+    mod garden_stairs;
     pub(super) mod gardens;
     pub(super) mod glow;
     pub(crate) mod greenhouse;
@@ -36,6 +37,7 @@ mod art {
     pub(super) mod metal;
     pub(super) mod motion;
     mod orbit_rails;
+    mod people_places;
     #[cfg(test)]
     #[expect(
         dead_code,
@@ -70,6 +72,7 @@ mod districts;
 pub mod ground;
 pub mod layout;
 mod light;
+mod look_out;
 mod people_shadow;
 mod picture;
 #[cfg(test)]

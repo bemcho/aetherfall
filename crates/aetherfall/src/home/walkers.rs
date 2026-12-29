@@ -24,12 +24,14 @@ use super::{
     },
     driver::{HomeGame, HomeLook},
     layout::{Place, TableLayout},
+    on_foot::{OnFoot, OnFootSystems},
 };
 use crate::{AppState, pause::pause_closed};
 
 pub(super) mod actors;
 pub mod clothes;
 pub mod figures;
+pub(super) mod gives_way;
 
 // Mounted here because the walkers run it.
 #[path = "life.rs"]
@@ -38,9 +40,8 @@ pub mod life;
 use actors::{HomeCamera, holds_some_of, picture_of};
 use clothes::{ClothesRules, CoatColour, Outfit};
 use figures::ResidentRules;
-use life::{
-    Activity, Headcount, LifeState, Role, StreetLife, Walker, WalkerId, crew_member, crew_state,
-};
+use gives_way::{GivesWay, Player, Surroundings};
+use life::{Activity, Headcount, LifeState, Role, StreetLife, Walker, crew_member, crew_state};
 
 // The stair-street strips' height, `STAIR_STRIP_HEIGHT_M` in `scene.rs`.
 const STREET_TOP_M: f32 = 1.0;
@@ -181,6 +182,7 @@ pub fn add_walkers(app: &mut App) {
     actors::install(app);
     app.init_resource::<CityScale>()
         .init_resource::<WalkClock>()
+        .init_resource::<GivesWay>()
         .insert_resource(ResidentRules::as_written())
         .insert_resource(ClothesRules::as_written())
         .add_systems(
@@ -195,7 +197,13 @@ pub fn add_walkers(app: &mut App) {
                     .run_if(settings_closed())
                     .run_if(not(resource_exists::<StillPeople>)),
                 (
-                    (choose_shown_parties, place_street_walkers).chain(),
+                    (
+                        choose_shown_parties,
+                        bring_the_streets_on,
+                        give_way_on_foot.after(OnFootSystems::Step),
+                        place_street_walkers,
+                    )
+                        .chain(),
                     place_hall_walkers,
                 ),
             )
@@ -239,6 +247,7 @@ fn spawn_walkers(
     // Each visit starts its own walk clock, so it replays the same.
     commands.insert_resource(WalkClock::default());
     commands.insert_resource(ShownParties::default());
+    commands.insert_resource(GivesWay::default());
     let street_life = walking_ways(table, &residents.berth)
         .map_err(|error| format!("no ways to walk, nobody spawned: {error}"))
         .and_then(|ways| {
@@ -269,12 +278,10 @@ fn spawn_walkers(
             let figure = assets.figure(walker.clone(), cloak, outfit, state);
             crowd.spawn((StreetWalker, figure));
         }
-        // The crews' ids follow the street walkers'.
-        let crew_ids = (0..).map(WalkerId).skip(streets.walkers().count());
         let benches = game.sim.ledger().benches.iter().map(|bench| bench.id);
         let per_hall = crew_size(table);
         let posts = benches.flat_map(|bench| (0..per_hall).map(move |slot| (bench, slot)));
-        for ((bench, slot), id) in posts.zip(crew_ids) {
+        for ((bench, slot), id) in posts.zip(streets.free_ids()) {
             let state = hall_state(table, residents.pace_m_s, bench, false, 0.0);
             let member = crew_member(id, &residents);
             let rust = assets.cloaks[table.hall_crew_cloak()].clone();
@@ -379,24 +386,58 @@ fn share_of_picture(camera: &Camera, eye: Vec3, feet: Vec3, height_m: f32) -> f3
     height_m * picture_heights_per_m_at_1_m / eye.distance(feet)
 }
 
+fn bring_the_streets_on(clock: Res<WalkClock>, mut streets: ResMut<StreetLife>) {
+    streets.advance(clock.0);
+}
+
+/// Lets people step aside for whoever is on foot.
+fn give_way_on_foot(
+    clock: Res<WalkClock>,
+    look: Res<HomeLook>,
+    residents: Res<ResidentRules>,
+    walk: Option<Res<OnFoot>>,
+    parties: Res<ShownParties>,
+    streets: Res<StreetLife>,
+    mut gives_way: ResMut<GivesWay>,
+) {
+    let player = walk.map(|walk| player_on(&walk, &residents));
+    let around = Surroundings {
+        table: &look.table,
+        streets: &streets,
+        residents: &residents,
+        shown: &parties.shown,
+    };
+    gives_way.bring_to(clock.0, around, player);
+}
+
+fn player_on(walk: &OnFoot, residents: &ResidentRules) -> Player {
+    let feet = walk.feet();
+    Player {
+        at: Vec2::new(feet.x, feet.z),
+        altitude_m: feet.y,
+        goes_m_s: walk.goes_m_s() * residents.metres(1.0),
+    }
+}
+
 fn place_street_walkers(
     clock: Res<WalkClock>,
     look: Res<HomeLook>,
+    residents: Res<ResidentRules>,
+    gives_way: Res<GivesWay>,
     parties: Res<ShownParties>,
-    mut streets: ResMut<StreetLife>,
+    streets: Res<StreetLife>,
     mut walkers: Query<
         (&Walker, &mut LifeState, &mut Transform, &mut Visibility),
         With<StreetWalker>,
     >,
 ) {
     let table = &look.table;
-    streets.advance(clock.0);
+    let altitude_m = |at| walker_altitude_m(table, at, || STREET_TOP_M * streets.strip_rise(at));
     for (walker, mut state, mut transform, mut visibility) in &mut walkers {
-        let moment = streets.moment(walker.id, clock.0);
+        let planned = streets.moment(walker.id, clock.0);
+        let moment = gives_way.beside(walker.id, planned, residents.pace_m_s);
         state.set_if_neq(moment.state);
-        let Some(altitude) = walker_altitude_m(table, moment.at, || {
-            STREET_TOP_M * streets.strip_rise(moment.at)
-        }) else {
+        let Some(altitude) = altitude_m(moment.at).or_else(|| altitude_m(planned.at)) else {
             visibility.set_if_neq(Visibility::Hidden);
             continue;
         };
@@ -544,7 +585,10 @@ mod tests {
     use bevy::camera::CameraProjection;
     use gt_settings::SettingsOpen;
 
-    use super::{life::MAX_GROUP, *};
+    use super::{
+        life::{MAX_GROUP, WalkerId},
+        *,
+    };
     use crate::{
         home::{
             crowd::PhaseCounts, driver::HomeSpeed, ground::StreetGrid, home_app_mounting,
@@ -653,6 +697,48 @@ mod tests {
             .filter(|(walker, _)| walker.bench == bench)
             .map(|(_, visibility)| *visibility)
             .collect()
+    }
+
+    /// Whether every street walker stands on the map where the timetable says.
+    fn all_stand_as_planned(app: &mut App) -> bool {
+        let clock_s = walked_s(app);
+        street_places(app)
+            .into_iter()
+            .all(|(id, place)| streets(app).moment(WalkerId(id), clock_s).at == [place.x, place.z])
+    }
+
+    #[test]
+    fn whoever_is_on_foot_is_stepped_aside_for_in_the_running_home() {
+        let mut app = day_one_app();
+        app.update();
+        assert!(all_stand_as_planned(&mut app));
+        let somebody = streets(&app)
+            .walkers()
+            .map(|walker| streets(&app).foreseen(walker.id, walked_s(&app) + 2.0))
+            .find(|moment| moment.state.activity == Activity::Walk);
+        let at = somebody.expect("somebody is on their way").at;
+        let table = &app.world().resource::<HomeLook>().table;
+        let altitude_m = walker_altitude_m(table, at, || 0.0).expect("people walk on ground");
+        let feet = Vec3::new(at[0], altitude_m, at[1]);
+        app.insert_resource(OnFoot::at(feet, Vec2::ZERO));
+
+        let steps_aside = (0..200).any(|_| {
+            app.update();
+            !all_stand_as_planned(&mut app)
+        });
+
+        assert!(steps_aside, "nobody after {} s", walked_s(&app));
+    }
+
+    #[test]
+    fn the_player_goes_in_the_maps_metres() {
+        let residents = ResidentRules::as_written().in_city(CityScale::default());
+        let feet = Vec3::new(3.0, 57.0, -4.0);
+
+        let player = player_on(&OnFoot::at(feet, Vec2::new(1.5, 0.0)), &residents);
+
+        assert_eq!((player.at, player.altitude_m), (Vec2::new(3.0, -4.0), 57.0));
+        assert_eq!(player.goes_m_s, Vec2::new(4.5, 0.0));
     }
 
     #[test]

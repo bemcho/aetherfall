@@ -139,10 +139,10 @@ pub(super) mod paired {
         table_error,
     };
 
-    /// The floor of release 2c4e6706's R13 and R14, which share it and their table: the main stair of
-    /// the RC-09 refit and the mended gardens' own cells.
+    /// The floor of release 2c4e6706's R15 and R16, which share it: the main stair of the RC-09 refit, the mended gardens' own
+    /// cells, and no cell on the open water of both ponds.
     pub(super) const RC09_FLOOR: FloorProfile = FloorProfile {
-        street_cells: 227_797,
+        street_cells: 225_628,
         stair_top_cm: 3_495,
         stair_foot_cm: 79,
     };
@@ -162,8 +162,8 @@ pub(super) mod paired {
     };
 
     pub(super) const RC09_PINS: ReleasePins<'static> = ReleasePins {
-        table_pin: "12d42bb0973037bfc7cd36e38992b8f95764d15b4c00902d02aa21c58f375c8e",
-        heights_pin: "a8aae30a7ffe93e0dc62ffb1762c27553bb768e36e95e90908c02319d52db2d4",
+        table_pin: "0ac6644ec17bbbbcc9c5dad8d52f27be147bf1074150749c85225aea20271266",
+        heights_pin: "1b5e3fdea936c623485240fb6973a595d76c8be1ae92638020a0d7191307c30b",
         floor: &RC09_FLOOR,
     };
 
@@ -869,11 +869,11 @@ mod release_tests {
         assert_eq!(
             RC09_FLOOR,
             FloorProfile {
-                street_cells: 227_797,
+                street_cells: 225_628,
                 stair_top_cm: 3_495,
                 stair_foot_cm: 79,
             },
-            "R8's floor: 393 more measured cells than R7's 225,450, the same main stair"
+            "R15's floor: the ponds are no street, the same main stair"
         );
     }
 
@@ -1039,8 +1039,8 @@ mod release_tests {
         assert_eq!(RC09_PINS.floor, &RC09_FLOOR);
         assert_eq!(
             RC09_PINS.heights_pin,
-            "a8aae30a7ffe93e0dc62ffb1762c27553bb768e36e95e90908c02319d52db2d4",
-            "the heights of R13 and R14, never R7's 2f2b9d76, R5a's fb6d055c or R2's ff129580"
+            "1b5e3fdea936c623485240fb6973a595d76c8be1ae92638020a0d7191307c30b",
+            "the heights of R15 and R16, never R14's a8aae30a, R7's 2f2b9d76, R5a's fb6d055c or R2's ff129580"
         );
         // The offline control names its own digests and does not follow INSTALLED.
         assert_eq!(
@@ -1122,7 +1122,7 @@ mod release_tests {
     // or private files belong in a checkout, and this test never writes to the given folders.
     // The live loader on the installed release folder, and its refusal of the control's files.
     #[test]
-    #[ignore = "requires --skip rc09-dir=<release-2c4e6706-r14/city folder> and --skip city-dir=<51e4bd78 folder>"]
+    #[ignore = "requires --skip rc09-dir=<release-2c4e6706-r16/city folder> and --skip city-dir=<51e4bd78 folder>"]
     fn private_installed_layout_loads_through_the_live_loader_and_the_control_does_not() {
         let rc09_dir = private_dir("rc09-dir");
         let (_, heights) = private_pair(&rc09_dir, &rc09_dir);

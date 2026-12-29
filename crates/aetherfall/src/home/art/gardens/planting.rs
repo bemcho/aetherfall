@@ -30,15 +30,16 @@ use bevy::{
         visibility::{NoAutoAabb, VisibilityRange},
     },
     ecs::bundle::NoBundleEffect,
-    gltf::GltfAssetLabel,
+    gltf::{GltfAssetLabel, GltfLoaderSettings},
     light::TransmittedShadowReceiver,
     math::{FloatOrd, Vec3A},
+    mesh::{AttributeQuantization, MeshAttributeCompressionFlags, MeshCompressionArgs},
     platform::collections::HashMap,
     prelude::*,
 };
 
 use super::{
-    GardenChoice, Portion,
+    GardenChoice, Portion, StartupGraphics,
     casting::ThrowsNoShadow,
     changing::{ChangesInTime, Part, change_in_time},
     far::FarGreen,
@@ -152,6 +153,10 @@ impl<'a> Ranging<'a> {
 /// is as high as they are, and no plant stands up in it.
 pub(in crate::home) fn is_soil_sheet(species: &str) -> bool {
     species.starts_with(SOIL_SHEET)
+}
+
+fn is_close_bed(tier: Tier, species: &str) -> bool {
+    tier == Tier::Close && (species.starts_with("bed-earth-") || species.starts_with("bed-moss-"))
 }
 
 /// What a planted mesh's range is made from, besides its root's choice and the picture's lines.
@@ -269,8 +274,10 @@ pub(in crate::home) struct GardenDecoration(#[cfg(test)] pub(in crate::home) Str
 /// The shared handles of one species in one tier.
 pub(super) struct SpeciesMeshes {
     pub(super) mesh: Handle<Mesh>,
+    /// Either label can start a fresh read when an old bed still holds just its mesh.
+    compression: Option<MeshCompressionArgs>,
     /// The file's own surface, copied into `material` once it has loaded.
-    pub(super) surface: Handle<StandardMaterial>,
+    pub(super) surface: Option<Handle<StandardMaterial>>,
     pub(super) material: Handle<GardenMaterial>,
     /// The share of light through the leaves the material is to have.
     leaf_light: f32,
@@ -441,25 +448,49 @@ impl MeshRequests<'_> {
                 continue;
             }
             for name in release.species.keys() {
-                self.mesh(tier, name);
+                self.mesh(tier, name, None);
             }
         }
     }
 
     /// Asks for the mesh of one species in one tier, if it has that tier, and sets its wind and
     /// the light through its leaves.
-    pub(super) fn mesh(&mut self, tier: Tier, name: &str) {
+    pub(super) fn mesh(
+        &mut self,
+        tier: Tier,
+        name: &str,
+        compression: Option<MeshCompressionArgs>,
+    ) {
         let Some(bounds) = self.release.bounds_of(name, tier) else {
             return;
         };
-        let wind = WindUniform::of_species(bounds, self.choice.breeze()).with_crown_of(name);
+        let mut wind = WindUniform::of_species(bounds, self.choice.breeze()).with_crown_of(name);
+        // A compact bed can omit its all-zero TEXCOORD_1. Without weights
+        // the shader defaults to full bend, including for recorded sunlight.
+        if is_close_bed(tier, name) {
+            wind.breeze = 0.0;
+            wind.contact_gain = 0.0;
+        }
         let meshes = self
             .species
             .0
             .entry((tier, name.to_owned()))
             .or_insert_with(|| {
                 let clock = self.clock.clone();
-                species_meshes(tier, name, wind, clock, self.server, self.materials)
+                let path = GltfAssetLabel::Primitive {
+                    mesh: 0,
+                    primitive: 0,
+                }
+                .from_asset(species_asset(tier, name));
+                SpeciesMeshes {
+                    mesh: load_label(self.server, path, compression.clone()),
+                    compression,
+                    surface: None,
+                    material: self.materials.add(species_material(name, wind, clock)),
+                    leaf_light: 0.0,
+                    full_glow: LinearRgba::BLACK,
+                    adopted: false,
+                }
             });
         meshes.leaf_light = self.choice.leaf_light(self.release, name);
         if let Some(mut material) = self.materials.get_mut(&meshes.material) {
@@ -480,29 +511,31 @@ fn species_material(species: &str, wind: WindUniform, clock: Handle<Image>) -> G
     }
 }
 
-fn species_meshes(
+/// Close bed sheets are static on every preset, so their zero wind weights fit in
+/// half precision. Other close plants on small cards keep their full wind weights.
+/// Preserve positions, tiled UVs and the range of colours brighter than white.
+pub(super) fn species_compression(
     tier: Tier,
     species: &str,
-    wind: WindUniform,
-    clock: Handle<Image>,
-    server: &AssetServer,
-    materials: &mut Assets<GardenMaterial>,
-) -> SpeciesMeshes {
-    let file = species_asset(tier, species);
-    SpeciesMeshes {
-        mesh: server.load(
-            GltfAssetLabel::Primitive {
-                mesh: 0,
-                primitive: 0,
-            }
-            .from_asset(file.clone()),
-        ),
-        surface: server.load(file.with_label(surface_label())),
-        material: materials.add(species_material(species, wind, clock)),
-        leaf_light: 0.0,
-        full_glow: LinearRgba::BLACK,
-        adopted: false,
-    }
+    graphics: StartupGraphics,
+) -> Option<MeshCompressionArgs> {
+    let quantize_attributes = if is_close_bed(tier, species) {
+        (&[
+            (Mesh::ATTRIBUTE_COLOR.id, AttributeQuantization::Float16),
+            (Mesh::ATTRIBUTE_UV_1.id, AttributeQuantization::Float16),
+        ])
+            .into()
+    } else if tier == Tier::Close && graphics <= StartupGraphics::Compact {
+        (&[(Mesh::ATTRIBUTE_COLOR.id, AttributeQuantization::Float16)]).into()
+    } else {
+        return None;
+    };
+    Some(MeshCompressionArgs {
+        compress_indices: true,
+        compress_attributes: MeshAttributeCompressionFlags::COMPRESS_NORMAL
+            | MeshAttributeCompressionFlags::COMPRESS_TANGENT,
+        quantize_attributes,
+    })
 }
 
 /// A species file as the gardens' asset source names it.
@@ -511,12 +544,65 @@ pub(super) fn species_asset(tier: Tier, species: &str) -> AssetPath<'static> {
 }
 
 /// The label Bevy's glTF loader gives a file's first material as a `StandardMaterial`.
-fn surface_label() -> String {
+pub(super) fn surface_label() -> String {
     let material = GltfAssetLabel::Material {
         index: 0,
         is_scale_inverted: false,
     };
     format!("{material}/std")
+}
+
+/// A read for a missing material can also replace a still-live mesh. Both
+/// requests must therefore use the same compression settings.
+fn load_label<A: Asset>(
+    server: &AssetServer,
+    path: AssetPath<'static>,
+    compression: Option<MeshCompressionArgs>,
+) -> Handle<A> {
+    match compression {
+        Some(args) => server
+            .load_builder()
+            .with_settings(move |settings: &mut GltfLoaderSettings| {
+                settings.mesh_compression = Some(args.clone());
+            })
+            .load(path),
+        None => server.load(path),
+    }
+}
+
+/// Retain the material when its mesh arrives, before Bevy drops the scene.
+/// This shares one read on a fresh load, even if a different quality is already visible.
+pub(super) fn retain_species_surfaces(
+    server: Res<AssetServer>,
+    meshes: Res<Assets<Mesh>>,
+    mut species: ResMut<GardenSpecies>,
+    mut late: ResMut<super::LateSpecies>,
+    mut waiting: Local<bool>,
+) {
+    if !species.is_changed() && !late.is_changed() && !*waiting {
+        return;
+    }
+    let ready = |plant: &SpeciesMeshes| plant.surface.is_none() && meshes.contains(&plant.mesh);
+    let retain = |requests: &mut GardenSpecies| {
+        for ((tier, name), plant) in &mut requests.0 {
+            if ready(plant) {
+                let path = species_asset(*tier, name).with_label(surface_label());
+                plant.surface = Some(load_label(&server, path, plant.compression.clone()));
+            }
+        }
+    };
+    // Touch a resource only for an arrival, so idle plants keep their change ticks.
+    if species.0.values().any(ready) {
+        retain(&mut species);
+    }
+    if late.0.0.values().any(ready) {
+        retain(&mut late.0);
+    }
+    *waiting = species
+        .0
+        .values()
+        .chain(late.0.0.values())
+        .any(|plant| plant.surface.is_none());
 }
 
 /// Copies each loaded species surface into its garden material, made matte and with the light
@@ -527,7 +613,10 @@ pub(super) fn adopt_surfaces(
     materials: &mut Assets<GardenMaterial>,
 ) {
     for meshes in species.0.values_mut().filter(|meshes| !meshes.adopted) {
-        if let Some(surface) = surfaces.get(&meshes.surface)
+        if let Some(surface) = meshes
+            .surface
+            .as_ref()
+            .and_then(|handle| surfaces.get(handle))
             && let Some(mut material) = materials.get_mut(&meshes.material)
         {
             material.base = surface.clone();
@@ -1304,8 +1393,9 @@ mod tests {
             ..default()
         };
         let meshes = SpeciesMeshes {
+            compression: None,
             mesh: Handle::default(),
-            surface: surfaces.add(glass),
+            surface: Some(surfaces.add(glass)),
             material: materials.add(species_material("olive", wind, Handle::default())),
             leaf_light: 0.0,
             full_glow: LinearRgba::BLACK,

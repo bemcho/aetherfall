@@ -10,6 +10,8 @@ use bevy::{
     render::render_resource::ShaderType,
 };
 
+use crate::home::look_out::RootBox;
+
 const GRAVITY: f64 = 9.81;
 /// The table's rows: heights from the top down.
 const TOP_Y_M: f64 = 0.5;
@@ -225,31 +227,22 @@ pub(super) fn wind_gain(storm: f32) -> f32 {
 
 // ---- Where the fall can be seen ----------------------------------------------------------------
 
-/// A box from the city root that the paint of a pass stays in.
-#[derive(Clone, Copy, Debug)]
-struct PaintBox {
-    low: Vec3,
-    high: Vec3,
-}
-
 /// What the march, the upsampling and the water's depth stay in (`BOX_LOW` and `BOX_HIGH` in
 /// `home_waterfall.wesl`). The loose drops fly inside it too, which no test holds: a change to
 /// `drop_at` in `home_waterfall_upsample.wesl` has to be checked against this box.
-const MARCH_BOX: PaintBox = PaintBox {
+const MARCH_BOX: RootBox = RootBox {
     low: Vec3::new(186.0, -330.0, 274.0),
     high: Vec3::new(353.0, 1.5, 350.0),
 };
 /// Where `soak` in `home_waterfall_upsample.wesl` lays the fall's shadow on stone. It reaches past
 /// the march's box; the wet stone (`WET_LOW` to `WET_HIGH`) lies inside it.
-const SHADE_BOX: PaintBox = PaintBox {
+const SHADE_BOX: RootBox = RootBox {
     low: Vec3::new(120.0, -200.0, 220.0),
     high: Vec3::new(330.0, 2.5, 350.0),
 };
 /// How far each box grows on each side before it is looked for. Paint ends on the boxes' faces; a
 /// few metres keep a drop's streak or a rounding there from popping while the camera turns.
 const MARGIN_M: f32 = 4.0;
-/// How far each side of the view is widened: TAA moves the picture by part of a pixel.
-const SIDE_SLACK_PX: f32 = 4.0;
 /// How far the rectangle of the paint reaches past the boxes' corners: the upsampling spreads a
 /// marched texel over the pixels round its block, and TAA's jitter moves it by part of one more.
 const RECTANGLE_SLACK_PX: f32 = 8.0;
@@ -272,6 +265,12 @@ pub(super) struct FallSight {
 }
 
 impl FallSight {
+    /// For a view that can show nothing of the outside, whatever its boxes would say.
+    pub(super) const NOTHING: Self = Self {
+        water: Sight::OutOfView,
+        stone: Sight::OutOfView,
+    };
+
     /// The march and the paint on the stone both read the light grid.
     pub(super) fn reads_the_light_grid(self) -> bool {
         self.water != Sight::OutOfView || self.stone != Sight::OutOfView
@@ -282,87 +281,43 @@ impl FallSight {
 /// space of a perspective view with reversed, endless depth; `picture` is its size in pixels.
 pub(super) fn sight_of(clip_from_root: Mat4, picture: UVec2) -> FallSight {
     FallSight {
-        water: MARCH_BOX.sight(clip_from_root, picture),
-        stone: SHADE_BOX.sight(clip_from_root, picture),
+        water: sight_of_box(MARCH_BOX, clip_from_root, picture),
+        stone: sight_of_box(SHADE_BOX, clip_from_root, picture),
     }
 }
 
-impl PaintBox {
-    /// What a view sees of the box, grown by its margin.
-    fn sight(self, clip_from_root: Mat4, picture: UVec2) -> Sight {
-        let grown = self.grown(MARGIN_M);
-        let widened = Vec2::ONE + 2.0 * SIDE_SLACK_PX / picture.as_vec2();
-        if grown.is_outside_one_side(clip_from_root, widened) {
-            return Sight::OutOfView;
-        }
-        let pixels = grown.rectangle(clip_from_root, picture);
-        if pixels.is_empty() {
-            Sight::OutOfView
-        } else {
-            Sight::InView(pixels)
-        }
+/// What a view sees of one box of paint, grown by its margin.
+fn sight_of_box(paint: RootBox, clip_from_root: Mat4, picture: UVec2) -> Sight {
+    let grown = paint.grown(MARGIN_M);
+    if grown.is_out_of_view(clip_from_root, picture) {
+        return Sight::OutOfView;
     }
-
-    fn grown(self, by: f32) -> Self {
-        Self {
-            low: self.low - by,
-            high: self.high + by,
-        }
-    }
-
-    fn corners(self) -> [Vec3; 8] {
-        std::array::from_fn(|corner| {
-            let is_high = BVec3::new(corner & 1 != 0, corner & 2 != 0, corner & 4 != 0);
-            Vec3::select(is_high, self.high, self.low)
-        })
-    }
-
-    /// The pixels that hold the box, or the whole picture when a corner lies behind the eye, as
-    /// one does whenever the eye is in the box.
-    fn rectangle(self, clip_from_root: Mat4, picture: UVec2) -> URect {
-        let corners = self
-            .corners()
-            .map(|corner| clip_from_root * corner.extend(1.0));
-        if corners.iter().any(|clip| clip.w <= 0.0) {
-            return URect::from_corners(UVec2::ZERO, picture);
-        }
-        let places = corners
-            .map(|clip| (clip.xy() / clip.w * Vec2::new(0.5, -0.5) + 0.5) * picture.as_vec2());
-        let low = places.into_iter().fold(Vec2::MAX, Vec2::min) - RECTANGLE_SLACK_PX;
-        let high = places.into_iter().fold(Vec2::MIN, Vec2::max) + RECTANGLE_SLACK_PX;
-        // The casts stop at zero.
-        URect {
-            min: low.floor().as_uvec2().min(picture),
-            max: high.ceil().as_uvec2().min(picture),
-        }
-    }
-
-    /// Whether all corners lie beyond one and the same side of the view. It may say no for a box
-    /// that is out of view, and never yes for one that is in it.
-    fn is_outside_one_side(self, clip_from_root: Mat4, widened: Vec2) -> bool {
-        let shared = self
-            .corners()
-            .into_iter()
-            .map(|corner| sides_beyond(clip_from_root * corner.extend(1.0), widened))
-            .fold(u8::MAX, |shared, sides| shared & sides);
-        shared != 0
+    let pixels = rectangle(grown, clip_from_root, picture);
+    if pixels.is_empty() {
+        Sight::OutOfView
+    } else {
+        Sight::InView(pixels)
     }
 }
 
-/// One bit for each side of the view that a place in clip space lies beyond: left, right, bottom,
-/// top and behind the near plane, which reversed depth puts where `z` is `w`. Never divided by `w`,
-/// which is negative behind the eye.
-fn sides_beyond(clip: Vec4, widened: Vec2) -> u8 {
-    let reach = widened * clip.w;
-    [
-        clip.x < -reach.x,
-        clip.x > reach.x,
-        clip.y < -reach.y,
-        clip.y > reach.y,
-        clip.z > clip.w,
-    ]
-    .into_iter()
-    .fold(0, |sides, is_beyond| sides << 1 | u8::from(is_beyond))
+/// The pixels that hold the box, or the whole picture when a corner lies behind the eye, as one does
+/// whenever the eye is in the box.
+fn rectangle(paint: RootBox, clip_from_root: Mat4, picture: UVec2) -> URect {
+    let corners = paint
+        .corners()
+        .map(|corner| clip_from_root * corner.extend(1.0));
+    if corners.iter().any(|clip| clip.w <= 0.0) {
+        return URect::from_corners(UVec2::ZERO, picture);
+    }
+    let places =
+        corners.map(|clip| (clip.xy() / clip.w * Vec2::new(0.5, -0.5) + 0.5) * picture.as_vec2());
+    let low = places.into_iter().fold(Vec2::MAX, Vec2::min) - RECTANGLE_SLACK_PX;
+    let high = places.into_iter().fold(Vec2::MIN, Vec2::max) + RECTANGLE_SLACK_PX;
+    // The casts stop at zero.
+    URect {
+        min: low.floor().as_uvec2().min(picture),
+        max: high.ceil().as_uvec2().min(picture),
+    }
 }
 
 #[cfg(test)]
@@ -527,7 +482,7 @@ mod tests {
 
     #[test]
     fn the_wet_stone_lies_in_the_shades_box() {
-        let wet = PaintBox {
+        let wet = RootBox {
             low: Vec3::new(184.0, -92.0, 262.0),
             high: Vec3::new(256.0, 2.5, 304.0),
         };
@@ -641,7 +596,7 @@ mod tests {
 
         /// The eye, far north of the box, with the edge of the box that reaches farthest into this
         /// side exactly on it: the edge at the box's far end, where the view is widest.
-        fn eye_with_on_it(self, paint: PaintBox) -> Vec3 {
+        fn eye_with_on_it(self, paint: RootBox) -> Vec3 {
             let half_height = (lens().fov / 2.0).tan();
             let half_width = half_height * lens().aspect_ratio;
             let deepest = paint.high.z - NORTH_Z_M;
@@ -656,8 +611,8 @@ mod tests {
         }
     }
 
-    fn is_seen_to_the_south(paint: PaintBox, eye: Vec3) -> bool {
-        paint.sight(clip_from(eye, Vec3::Z), PICTURE) != Sight::OutOfView
+    fn is_seen_to_the_south(paint: RootBox, eye: Vec3) -> bool {
+        sight_of_box(paint, clip_from(eye, Vec3::Z), PICTURE) != Sight::OutOfView
     }
 
     #[test]
@@ -727,7 +682,7 @@ mod tests {
             (SHADE_BOX, Vec3::new(120.1, -199.9, 220.1)),
         ] {
             for way in [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z, Vec3::ONE] {
-                let sight = paint.sight(clip_from(eye, way), PICTURE);
+                let sight = sight_of_box(paint, clip_from(eye, way), PICTURE);
                 assert_eq!(sight, Sight::InView(whole), "{eye} toward {way}");
             }
         }

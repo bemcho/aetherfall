@@ -653,6 +653,28 @@ fn the_blended_shadow_maps_compile_with_a_fragment_that_crossfades() {
 }
 
 #[test]
+fn packed_bed_directions_compile_in_the_garden_passes() {
+    let mut mesh = PLANT_MESH.to_vec();
+    mesh.extend([
+        "VERTEX_NORMALS_COMPRESSED",
+        "VERTEX_TANGENTS",
+        "VERTEX_TANGENTS_COMPRESSED",
+    ]);
+    mesh.push("VERTEX_COLORS");
+    for weighted in [true, false] {
+        if !weighted {
+            mesh.retain(|flag| *flag != "VERTEX_UVS_B");
+        }
+        for pass in [FORWARD, PREPASS, DEPTH_ONLY, SHADOW] {
+            for form in FORMS {
+                check_mesh(&shader_source(), &mesh, &[pass, form].concat())
+                    .unwrap_or_else(|error| panic!("{pass:?} {form:?}: {error}"));
+            }
+        }
+    }
+}
+
+#[test]
 fn a_mesh_without_wind_weights_still_compiles() {
     let without_weights: Vec<&str> = PLANT_MESH
         .iter()
@@ -715,6 +737,25 @@ fn a_plant_says_how_it_is_turned_before_it_is_lit() {
             told.is_some() && told < lit,
             "said at {told:?}, lit at {lit:?}"
         );
+    }
+}
+
+#[test]
+fn packed_close_plants_compile_with_and_without_tangents() {
+    let source = shader_source();
+    for tangents in [false, true] {
+        let mut mesh = PLANT_MESH.to_vec();
+        mesh.extend(["VERTEX_COLORS", "VERTEX_NORMALS_COMPRESSED"]);
+        if tangents {
+            mesh.extend(["VERTEX_TANGENTS", "VERTEX_TANGENTS_COMPRESSED"]);
+        }
+        for pass in [FORWARD, PREPASS, DEPTH_ONLY, SHADOW] {
+            for form in FORMS {
+                let flags = [pass, form, &[LEAF]].concat();
+                check_mesh(&source, &mesh, &flags)
+                    .unwrap_or_else(|error| panic!("{mesh:?} {flags:?}: {error}"));
+            }
+        }
     }
 }
 

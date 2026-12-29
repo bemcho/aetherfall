@@ -3,7 +3,10 @@
 // read for them. Every length and speed here is in real metres; in the city each follows from
 // `city_scale.ron`.
 (
-    people: 60,      // owner: about 60 on the square and the great stair
+    // Owner: about 60 on the square and the great stair. The city's other areas have people besides
+    // these; `streets.ron` says how many each has, and the square's number stands there too. The
+    // shares in `visible` count for every area.
+    people: 60,
     // A real walking pace: that of a grown person `pace_height_m` tall. Every other's is in step
     // with their height, and a party keeps the pace of its shortest person.
     pace_m_s: 1.4,
@@ -33,6 +36,30 @@
     // How long a party stays in a place of the city, in seconds, and how long when it greets
     // somebody. The old Table has stays of its own.
     city_stays: (stand_s: (5, 20), greet_s: (4, 10)),
+    // How people on their way step aside for the player on foot: `most_m` at the most, and
+    // `neighbour_m` for somebody else who steps aside. `player_m` is the player's body from its
+    // middle. The ground under a sidestep differs by `level_m` at the most, and who is `storey_m`
+    // above or below the player goes their way. They look `looks_ahead_s` seconds ahead and go
+    // `slant` metres sideways for each metre of their way.
+    gives_way: (
+        most_m: 0.9, neighbour_m: 0.5, player_m: 0.3, level_m: 0.2, storey_m: 1.5,
+        looks_ahead_s: 2.5, slant: 0.35,
+    ),
+    // Who sits down on a bench: grown people whose figure can, alone or in pairs, for `pieces` of six
+    // seconds each. Whoever then finds no free way sits on, up to `most_pieces`, and stands before the
+    // bench after that. `visits_pm` is how much all benches weigh against everywhere else people go,
+    // in thousandths. It is 0 until the figures have their clips, or they would stand where they
+    // should sit.
+    // The two seats are `seat_m` from the bench's middle. Somebody as large as their model comes up
+    // to `arrives_m` before the seat's edge, so that their toes are clear of it, and turns round to
+    // `stands_m` before it. Both grow with them, and who is over `upright_to_m` tall keeps `forward`
+    // metres more for each metre over it, clear of the backrest. In `silent_pm` thousandths of the
+    // pieces neither of two speaks.
+    benches: (
+        visits_pm: 0,
+        seat_m: 0.60, arrives_m: 0.26, stands_m: 0.10, upright_to_m: 1.75, forward: 0.33,
+        pieces: (10, 30), most_pieces: 40, silent_pm: 250,
+    ),
     // How near the eye somebody is drawn as their figure: somebody not yet so drawn, and somebody
     // who is.
     figure_range: (new_m: 250.0, kept_m: 280.0),
@@ -43,7 +70,7 @@
     // height, and its walk and reach go with it. `cycle_m` is how far one cycle of its walk carries it,
     // measured from its feet.
     // `reach_m` is how far to a side of its middle line its skin reaches at any key of its walk: people
-    // abreast, and in a ring, keep clear by these.
+    // abreast, and in a ring, keep clear by these. A figure that `never_sits` has no clips for a bench.
     figures: [
         (file: "f01", kind: Woman, height_m: 1.6785, cycle_m: 1.305, reach_m: 0.3002),
         (file: "f02", kind: Woman, height_m: 1.7083, cycle_m: 1.328, reach_m: 0.3208),
@@ -60,7 +87,7 @@
         (file: "m02", kind: Man, height_m: 1.8391, cycle_m: 1.430, reach_m: 0.3947),
         (file: "m03", kind: Man, height_m: 1.7678, cycle_m: 1.375, reach_m: 0.3494),
         (file: "m04", kind: Man, height_m: 1.7362, cycle_m: 1.350, reach_m: 0.3438),
-        (file: "m05", kind: Man, height_m: 1.8069, cycle_m: 1.405, reach_m: 0.3767),
+        (file: "m05", kind: Man, height_m: 1.8069, cycle_m: 1.405, reach_m: 0.3767, never_sits: true),
         (file: "m06", kind: Man, height_m: 1.7775, cycle_m: 1.382, reach_m: 0.3564),
         (file: "m07", kind: Man, height_m: 1.8300, cycle_m: 1.423, reach_m: 0.3581),
         (file: "m08", kind: Man, height_m: 1.7700, cycle_m: 1.376, reach_m: 0.3111),

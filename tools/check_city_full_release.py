@@ -2,7 +2,8 @@
 2c4e6706-r6-ktx2, --version 2c4e6706-r7-ktx2, --version 2c4e6706-r8-ktx2,
 --version 2c4e6706-r8e1-ktx2, --version 2c4e6706-r9-ktx2, --version 2c4e6706-r10-ktx2,
 --version 2c4e6706-r11-ktx2, --version 2c4e6706-r12-ktx2,
---version 2c4e6706-r13-ktx2 or --version 2c4e6706-r14-ktx2.
+--version 2c4e6706-r13-ktx2, --version 2c4e6706-r14-ktx2, --version 2c4e6706-r15-ktx2
+or --version 2c4e6706-r16-ktx2.
 --version 2c4e6706-r8-draft judges an unsealed draft by R8's form and its own bytes and approves
 nothing. A draft that holds relief maps or water/fall is judged by R8e's form, which also takes
 the stone's grain maps and holds every base colour factor to 0 to 1. One that holds the part
@@ -79,7 +80,7 @@ RC09 = {
     "heights.bin": "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1",
 }
 # The compressed releases by the pins of their own bytes: the retired R6, R7, R8,
-# R8e1, R9, R10, R11, R12 and R13 and the installed R14. R7 differs from R6 in its placement, maps, register,
+# R8e1, R9, R10, R11, R12, R13, R14 and R15 and the installed R16. R7 differs from R6 in its placement, maps, register,
 # island, street-slopes-and-retaining-edges and SHA256SUMS. R8 differs from R7 in many parts, 13 more
 # maps, its floor and table, and keeps its water and quays. Their history is told on INSTALLED in crates/aetherfall/src/home/art/city.rs.
 R6_KTX2_PINS = MappingProxyType({
@@ -186,6 +187,23 @@ R14_KTX2_PINS = MappingProxyType({
 R14_KTX2_CANAL = MappingProxyType({
     **R13_KTX2_CANAL,
     "island": "bd212daf9571e2e1054795960cb153260a96b21124157d791b908311285ec129",
+})
+# R15 has R14's water and quays. Its places, maps, floor, table and island are its own.
+R15_KTX2_PINS = MappingProxyType({
+    **R14_KTX2_PINS,
+    "threshold/placement.json": "98ba97d08562ca00d6f54e13b75a45a40d55b4f3e6d35a55c45ec36902f9d86b",
+    "modules/maps.json": "2ff60f69697bb012be366180f137664d9bb2e6b0c355602cbd8b99598c5c02c9",
+    "heights.bin": "1b5e3fdea936c623485240fb6973a595d76c8be1ae92638020a0d7191307c30b",
+})
+R15_KTX2_CANAL = MappingProxyType({
+    **R14_KTX2_CANAL,
+    "island": "de229a73c3994e886f26e4c52d20a56ce595e4ba9ab7c79fbf8793ee22066ddb",
+})
+# R16 has R15's floor, water, quays and island. Its places, maps and table are its own.
+R16_KTX2_PINS = MappingProxyType({
+    **R15_KTX2_PINS,
+    "threshold/placement.json": "9733c3b40be8c97a024b117cfb9abc085f1f418feafa85c081adaaac8a5b0a37",
+    "modules/maps.json": "e6ab05b76cd2f1aaba391ddfade1d95002d1fe5a091dac4e02ae9ec2e4321494",
 })
 TIERS = ("detail", "distance")
 # The only models of a compressed release whose images may be PNG.
@@ -325,6 +343,8 @@ SIDE_RAIL_PART = "side-rails"
 SHORT_STEP_PART = "short-steps"
 ROOF_GARDEN_PART = "roof-garden"
 DOOR_PART = "great-doors"
+GARDEN_STAIR_PART = "garden-stairs"
+PLACES_PART = "people-places"
 UNTURNED = [0, 0, 0, 1]
 ARCADE_BAYS = 19
 # The only nodes of a part without turned copies that may hold others, by what they hold: the levels
@@ -391,6 +411,10 @@ LEVEL_FAMILIES = MappingProxyType({
                                      "stair-post")},
                     **dict.fromkeys(("bars-all", "beams-all", "glass-all", "paving-all",
                                      "treads-all", "walls-all"), EVERY_DISTANCE)},
+    "garden-stair-": {**ONE_LEVEL_EACH, "body": EVERY_DISTANCE},
+    "place-furniture-": ONE_LEVEL_EACH,
+    "place-climbing-": ONE_LEVEL_EACH,
+    "place-gazebo-": ONE_LEVEL_EACH,
 })
 
 
@@ -457,7 +481,7 @@ class PartRules(NamedTuple):
 class Version(NamedTuple):
     """One RC-09 release this checker knows: the pins of its own bytes and the rules of its form.
     R8_FORM, R8E_FORM, R8E_WINDOWS_FORM, R8E_ROOFS_FORM, R8E_LANTERNS_FORM, R10_FORM, R11_FORM,
-    R12_FORM and R13_FORM hold the rules alone, their pins being None."""
+    R12_FORM, R13_FORM and R15_FORM hold the rules alone, their pins being None."""
     name: str
     # placement, flow, maps, water, checkpoints and heights; a draft of R8e's form pins the
     # waterfall's maps too.
@@ -484,6 +508,7 @@ class Version(NamedTuple):
     lantern_part: Optional[str] = None  # the part of the stair lanterns, beside them too
     levelled_parts: frozenset = frozenset()  # the LEVELLED_KINDS it holds, beside them too
     dome_parts: frozenset = frozenset()  # the DOME_KINDS it holds, beside them too
+    named_parts: frozenset = frozenset()  # the NAMED_KINDS it holds, beside them too
 
     @property
     def turned_parts(self):
@@ -494,7 +519,8 @@ class Version(NamedTuple):
     def added_parts(self):
         """Every part beside the RC_PARTS."""
         lanterns = frozenset(filter(None, (self.lantern_part,)))
-        return self.turned_parts | lanterns | self.levelled_parts | self.dome_parts
+        return (self.turned_parts | lanterns | self.levelled_parts | self.dome_parts
+                | self.named_parts)
 
     @property
     def part_count(self):
@@ -516,6 +542,10 @@ class Version(NamedTuple):
             kind = LEVELLED_KINDS[part]
             return PartRules(r8_model, partial(levelled_boxes, kind=kind),
                              partial(levelled_places, kind=kind), placed_indices)
+        if part in self.named_parts:
+            kind = NAMED_KINDS[part]
+            return PartRules(r8_model, partial(named_boxes, kind=kind),
+                             partial(named_places, kind=kind), placed_indices)
         return PartRules(self.model_audit, self.part_boxes, self.tier_places, mesh_indices)
 
     @property
@@ -543,6 +573,8 @@ class Version(NamedTuple):
 
     @property
     def form_name(self):
+        if self.named_parts:
+            return "R15's form with the garden stairs and the people's places"
         if SIDE_RAIL_PART in self.levelled_parts:
             return "R13's form with the side stairs' railings"
         if TOWER_DOME_PART in self.dome_parts:
@@ -1560,7 +1592,7 @@ def levelled_boxes(doc, name, kind):
 
 def levelled_node_boxes(doc, node):
     """The box of each primitive that `node` places, in its size, its turn and at its place."""
-    size, rotation = node["scale"][0], node.get("rotation", UNTURNED)
+    size, rotation = node.get("scale", (1,))[0], node.get("rotation", UNTURNED)
     if rotation != UNTURNED:
         turn = turn_upright(rotation, node["name"])
         return upright_node_boxes(doc, node, node["translation"], turn, size)
@@ -1574,6 +1606,97 @@ def levelled_places(raw, name, kind):
     doc, _ = glb_chunks(raw, name)
     _, stands = levelled_pieces(doc, kind)
     return sorted(stands.items())
+
+
+class NamedKind(NamedTuple):
+    """What a part of named pieces stands. Both tiers hold the same: each node places one level of
+    one piece, under the name `PIECE | LEVEL`, and a body is one mesh for every distance."""
+    noun: str           # one piece
+    piece: re.Pattern   # a piece's name
+    families: tuple     # what the names of the level meshes begin with, as the game's families do
+    count: int          # the pieces with levels
+    bodies: int = 0     # the pieces with one mesh for every distance
+    turned: bool = False  # whether a piece may be turned upright
+
+
+NAMED_KINDS = MappingProxyType({
+    GARDEN_STAIR_PART: NamedKind(
+        "piece of the garden stairs",
+        re.compile(r"(?:roof|shelf|west) \| (?:(?:stone|post|bars|rail)-[0-9]+"
+                   r"|Limestone, pier and coping)"),
+        ("garden-stair",), 168, bodies=3),
+    # A swing's seats, a roundabout's top and a seesaw's board are pieces of their own.
+    PLACES_PART: NamedKind(
+        "piece of the people's places", re.compile(r"[A-Za-z0-9-]+(?: \| [A-Za-z0-9 -]+)+"),
+        ("place-furniture", "place-climbing", "place-gazebo"), 112, turned=True),
+})
+BODY = "body"
+
+
+def named_stand(node, kind, label):
+    """Where a piece's node stands and how far it is turned."""
+    require(set(node) - {"rotation"} == {"name", "mesh", "translation"},
+            f"{label}: its node does not hold just a name, a mesh and its stand")
+    vector(node["translation"])
+    rotation = node.get("rotation", UNTURNED)
+    require(rotation == UNTURNED or kind.turned, f"{label}: turned")
+    return tuple(node["translation"]), turn_upright(rotation, label)
+
+
+def named_level(doc, node, kind, label):
+    """The family and the level of the mesh that `node` places, and the piece it is a level of."""
+    piece, _, level = node.get("name", "").rpartition(" | ")
+    require(kind.piece.fullmatch(piece), f"{label}: no name of a {kind.noun}")
+    mesh = node.get("mesh")
+    require(type(mesh) is int and 0 <= mesh < len(doc["meshes"]), f"{label}: places no mesh")
+    drawn = re.fullmatch(rf"({'|'.join(kind.families)})-({'|'.join((*DISTANCES, BODY))})-[0-9]+",
+                         doc["meshes"][mesh].get("name", ""))
+    require(drawn and level == (DISTANCES[0] if drawn[2] == BODY else drawn[2]),
+            f"{label}: does not place a mesh of its level")
+    return *drawn.groups(), piece
+
+
+def named_pieces(doc, kind):
+    """Each piece by its name, with its levels and the one family and stand of them all."""
+    levels, stands = defaultdict(list), {}
+    for node in doc["nodes"]:
+        label = f"{kind.noun} {node.get('name')}"
+        family, level, piece = named_level(doc, node, kind, label)
+        stand = family, *named_stand(node, kind, label)
+        require(stands.setdefault(piece, stand) == stand,
+                f"{label}: stands apart from the rest of its piece")
+        levels[piece].append(level)
+    return levels, stands
+
+
+def require_no_piece_twice(doc, kind):
+    """No two nodes lay one mesh at one place and turn, so that a doubled piece cannot hide a
+    lost one."""
+    laid = Counter((node["mesh"], *named_stand(node, kind, node["name"])) for node in doc["nodes"])
+    require(max(laid.values(), default=1) == 1, f"a {kind.noun} is laid twice")
+
+
+def named_boxes(doc, name, kind):
+    """The form of a part of named pieces: every piece whole, and every mesh placed."""
+    levels, _ = named_pieces(doc, kind)
+    require_no_piece_twice(doc, kind)
+    bodies = [piece for piece, held in levels.items() if held == [BODY]]
+    for piece, held in levels.items():
+        require(held == [BODY] or sorted(held) == sorted(DISTANCES),
+                f"{kind.noun} {piece}: not one level each for {', '.join(DISTANCES)}")
+    found = len(levels) - len(bodies), len(bodies)
+    require(found == (kind.count, kind.bodies), f"{found[0]} times {kind.noun} and {found[1]} "
+            f"bodies, not {kind.count} and {kind.bodies}: {name}")
+    require({node["mesh"] for node in doc["nodes"]} == set(range(len(doc["meshes"]))),
+            f"a mesh that no node places {name}")
+    return [box for node in doc["nodes"] for box in levelled_node_boxes(doc, node)]
+
+
+def named_places(raw, name, kind):
+    """What the two tiers of such a part have alike: each piece, its levels and where it stands."""
+    doc, _ = glb_chunks(raw, name)
+    levels, stands = named_pieces(doc, kind)
+    return sorted((piece, sorted(levels[piece]), stand) for piece, stand in stands.items())
 
 
 def index_count(doc, mesh):
@@ -2759,6 +2882,9 @@ R12_FORM = R11_FORM._replace(dome_parts=frozenset(DOME_KINDS),
                              levelled_parts=R11_FORM.levelled_parts | {DOOR_PART})
 # The same with the owner's railing on the side stairs.
 R13_FORM = R12_FORM._replace(levelled_parts=R12_FORM.levelled_parts | {SIDE_RAIL_PART})
+# The same with three stairs in the west side's banks, and with benches, tables, gazebos and play
+# pieces.
+R15_FORM = R13_FORM._replace(named_parts=frozenset(NAMED_KINDS))
 R8_KTX2 = R8_FORM._replace(
     name="2c4e6706-r8-ktx2", pins=R8_KTX2_PINS,
     register="1897f39a470192e59a3c69fb91b1ee9c5e355cb9d58e07860ed2326a4a5b31d1",
@@ -2829,12 +2955,30 @@ R14_KTX2 = R13_FORM._replace(
     canal=R14_KTX2_CANAL,
     sums="117937cf0ad0683d9fcaa424149c8b223dc10e10187d0c135e0cd0b2b6ea8679",
     map_count=335)
+R15_KTX2 = R15_FORM._replace(
+    name="2c4e6706-r15-ktx2", pins=R15_KTX2_PINS,
+    register="846152c77932200723952d24f967a217e552ca415d90c05481a683bbf60feb2d",
+    register_size=169987, readme=RC_README_PIN,
+    table="92126047f679ac0e66c9449788f7c781b4aa9a48a799c1509ea47d778589b757",
+    distance_bounds="a9658c9a71bbbe41a6fc832f51fdf25b0136c5c4d1dafb8a254e42aedca50e27",
+    canal=R15_KTX2_CANAL,
+    sums="72615416d9ba3ba4ebb2fd679b077789e07a7dd6bd20a0269605496bf8d44816",
+    map_count=363)
+R16_KTX2 = R15_FORM._replace(
+    name="2c4e6706-r16-ktx2", pins=R16_KTX2_PINS,
+    register="ec5ec2df74d5a3366fe3867ca5ff78abc0864f18f6bfad7a2914e94d36f9b49e",
+    register_size=169996, readme=RC_README_PIN,
+    table="0ac6644ec17bbbbcc9c5dad8d52f27be147bf1074150749c85225aea20271266",
+    distance_bounds="59ff822fe1f3e78a75bfe1f8649402abeacee8c082bfbbdd10b93946b6e10243",
+    canal=R15_KTX2_CANAL,
+    sums="7c6d2239915ee2b4b52a897092b16fb065e117a03c8f1649410d9567ed2bdb93",
+    map_count=369)
 # The release the game reads, for the tools that look at the installed city alone.
-INSTALLED = R14_KTX2
+INSTALLED = R16_KTX2
 COMPRESSED = MappingProxyType(
     {version.name: version
      for version in (R6_KTX2, R7_KTX2, R8_KTX2, R8E1_KTX2, R9_KTX2, R10_KTX2, R11_KTX2,
-                     R12_KTX2, R13_KTX2, R14_KTX2)})
+                     R12_KTX2, R13_KTX2, R14_KTX2, R15_KTX2, R16_KTX2)})
 
 
 # What a city that cannot be accepted raises somewhere on its way through the checks.
@@ -2861,13 +3005,16 @@ def holds_part(city, part):
 
 
 def draft_form(city, maps):
-    """R13's form where the copy holds the side stairs' railings. Without them R12's form where it
+    """R15's form where the copy holds the garden stairs or the people's places. Without them R13's
+    where it holds the side stairs' railings. Without them R12's form where it
     holds the towers' domes or the doors. Without them R11's form where it holds a part that only
     R11 has, R10's where it holds a part of pieces with levels without one. Without any of these,
     R8e's form with windows, roofs and stair lanterns where the copy holds the lanterns' part, with
     windows and roofs where it holds the roofs' without them, and with tall windows where it holds
     theirs alone. Otherwise R8e's form where the copy holds anything only R8e has, so that half an
     R8e is judged as one and told what it lacks; otherwise R8's."""
+    if any(holds_part(city, part) for part in R15_FORM.named_parts):
+        return R15_FORM
     if holds_part(city, SIDE_RAIL_PART):
         return R13_FORM
     if any(holds_part(city, part) for part in R12_FORM.added_parts - R11_FORM.added_parts):

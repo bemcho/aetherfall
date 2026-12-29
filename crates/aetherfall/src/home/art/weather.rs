@@ -49,6 +49,9 @@
 //!   camera that says whether tonemapping follows, never the picture's format.
 //! - **Clouds over the city** at Ultra: most days they shade the city (`cloud_shade.rs`), by an order
 //!   that the Home's seed gives the Month (`spells.rs`).
+//! - **Indoors.** While the eye is in the house and the view can show nothing of the outside
+//!   ([`LookOut`]), no march and no composite are recorded, for the clouds or the steam. The camera
+//!   keeps the weather, its `Hdr`, its prepass and its targets, and the sea counts as drawn.
 //! - **The workshop steam** (FX-07, `steam.rs`) is the pass's second subject. It needs its
 //!   Settings row, "Workshop steam", and a shown city, nothing else, so it shows with Clouds Off
 //!   and with F6 off. With only the steam wanted no layer is marched. [`PassRequest`] is the one
@@ -102,6 +105,7 @@ use bevy::{
         camera::ExtractedCamera,
         diagnostic::RecordDiagnostics,
         extract_component::{ExtractComponent, ExtractComponentPlugin},
+        extract_resource::ExtractResourcePlugin,
         render_asset::RenderAssets,
         render_resource::{
             BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
@@ -163,7 +167,11 @@ use crate::{
     AppState,
     graphics::{StartupGraphics, WeatherNeedsHdr},
     home::{
-        TableLight, game_tab::GameTabRow, light::daylight_fraction, table_light_consumers,
+        TableLight,
+        game_tab::GameTabRow,
+        light::daylight_fraction,
+        look_out::{LookOut, unjittered_clip_from_root},
+        table_light_consumers,
         text::HomeText,
     },
     pause::pause_closed,
@@ -1751,6 +1759,9 @@ fn add_render(app: &mut App) {
         return;
     };
     render_app
+        // The walk makes the main world's. A start that offers no walk (`Flags::offers_walk`, as
+        // `--rock-city`) hands none over, and the draws ask for it in every picture.
+        .init_resource::<LookOut>()
         .init_gpu_resource::<SpecializedRenderPipelines<WeatherPipelines>>()
         .init_gpu_resource::<WeatherUniformBuffer>()
         .init_resource::<SeaInFrame>()
@@ -1775,6 +1786,7 @@ fn add_render(app: &mut App) {
                 .after(Core3dSystems::MainPass)
                 .before(Core3dSystems::EarlyPostProcess),
         );
+    app.add_plugins(ExtractResourcePlugin::<LookOut>::default());
 }
 
 /// What becomes of the cloud sea in the frame under way in the render world.
@@ -2267,20 +2279,23 @@ fn draw_home_weather(
             },
         ))
     };
-    let Some((march, upsample, depth, binding, billows, sea, steam_alone)) = parts() else {
-        return;
-    };
-    let number = frames.count();
-    let renewed = match (sea, camera.physical_viewport_size) {
-        (Some((sea, _)), Some(full)) => frames.round.turn(Picture {
-            number,
+    let of_the_sea = match (CloudWorld::of(weather), sea, camera.physical_viewport_size) {
+        (CloudWorld::Sea, Some((sea, _)), Some(full)) => Some(Picture {
+            number: frames.count(),
             kept_in: targets.radiance.texture.id(),
             full,
             world_from_view: view.world_from_view.to_matrix(),
             clip_from_view: view.clip_from_view,
             moment: sea.moment(),
         }),
-        _ => Renewed::All,
+        _ => None,
+    };
+    let clip_from_root = unjittered_clip_from_root(view, weather.origin);
+    let size = view.viewport.zw();
+    let Some(((march, upsample, depth, binding, billows, sea, steam_alone), renewed)) = frames
+        .plan_the_march_or_let_the_sea_stand(parts(), weather, clip_from_root, size, of_the_sea)
+    else {
+        return;
     };
     let frame = WeatherFrame {
         cache: &cache,
@@ -2305,11 +2320,12 @@ fn draw_home_weather(
     frames.note(weather);
 }
 
-/// What the draw says of the frames it recorded: whether the cloud sea was in this one, and in the
-/// log each visit's first with clouds and first with steam.
+/// Which pictures the draw records, and what it says of them: whether the cloud sea stands in this
+/// one, and in the log each visit's first with clouds and first with steam.
 #[derive(SystemParam)]
 struct DrawnFrames<'w, 's> {
     sea: ResMut<'w, SeaInFrame>,
+    look_out: Res<'w, LookOut>,
     first_clouds: Local<'s, FirstDrawn>,
     first_steam: Local<'s, FirstDrawn>,
     round: Local<'s, Round>,
@@ -2322,10 +2338,38 @@ impl DrawnFrames<'_, '_> {
         self.count.as_ref().map_or(0, |count| count.0)
     }
 
-    fn note(&mut self, weather: &ExtractedWeather) {
+    /// What to record of a picture: its `parts` and which rays the march renews in it. Nothing
+    /// while a part is missing, and nothing for a view that can show nothing of the outside. Such a
+    /// picture is left out on purpose and the sea still stands in it, or the painted sky would come
+    /// back behind clouds that are only not looked at.
+    ///
+    /// `of_the_sea` is the picture as the round knows it. The round is turned last, so only by a
+    /// picture that is marched: the first after some left out does not follow the last it saw.
+    fn plan_the_march_or_let_the_sea_stand<Parts>(
+        &mut self,
+        parts: Option<Parts>,
+        weather: &ExtractedWeather,
+        clip_from_root: Mat4,
+        size: UVec2,
+        of_the_sea: Option<Picture>,
+    ) -> Option<(Parts, Renewed)> {
+        let parts = parts?;
+        if !self.look_out.shows_the_outside(clip_from_root, size) {
+            self.let_the_sea_stand(weather);
+            return None;
+        }
+        let renewed = of_the_sea.map_or(Renewed::All, |picture| self.round.turn(picture));
+        Some((parts, renewed))
+    }
+
+    fn let_the_sea_stand(&mut self, weather: &ExtractedWeather) {
         if CloudWorld::of(weather) == CloudWorld::Sea {
             self.sea.0 = SeaFate::Drawn;
         }
+    }
+
+    fn note(&mut self, weather: &ExtractedWeather) {
+        self.let_the_sea_stand(weather);
         // The walks read the clock from these lines: a later visit must start later on it.
         if let Some((quality, _)) = weather.clouds
             && self.first_clouds.first_of(weather.visit)
@@ -2908,12 +2952,16 @@ mod tests {
     use std::path::PathBuf;
 
     use bevy::{
-        camera::Hdr,
+        camera::{CameraProjection, Hdr},
         core_pipeline::tonemapping::Tonemapping,
-        ecs::schedule::ScheduleBuildError,
+        ecs::{schedule::ScheduleBuildError, system::SystemState},
         input::ButtonState,
         post_process::bloom::Bloom,
-        render::{RenderApp, render_resource::encase, sync_world::RenderEntity},
+        render::{
+            RenderApp,
+            render_resource::{TextureId, encase},
+            sync_world::RenderEntity,
+        },
     };
     use gt_camera::OrbitCamera;
     use gt_settings::{GameRows, OpenSettings, SetGameValue, SetReduceMotion};
@@ -2924,6 +2972,7 @@ mod tests {
             CloudPlane, LayerKind, PaintedIsland, SkyDepthPrepass, SkyMaterial,
             steam::shader_mirror::{BANK_WIND, STEAM_CONSTANTS},
         },
+        by_turns::SeaMoment,
         clear_sky::{CLEAR_SKY_SHADER, ClearSkyCard, show_the_clear_sky},
         outlying::{LandMaterial, OutlyingIslands, ShelvesInWeather, show_the_islands},
         shader_mirror::*,
@@ -2939,6 +2988,7 @@ mod tests {
             },
             districts::DistrictBlocks,
             live_home_app, live_home_playtest_app,
+            look_out::RootBox,
         },
         tests::{Scratch, base_app, key, launch_app_with, tap},
         ui_feedback::fixtures::ui_tap,
@@ -3511,6 +3561,154 @@ mod tests {
     fn report_the_sea(app: &mut App, fate: SeaFate) {
         app.world_mut().resource_mut::<HeldSea>().hear_of(fate);
         app.update();
+    }
+
+    const DRAWN_PICTURE: UVec2 = UVec2::new(2560, 1440);
+    /// A view from the city root toward the north.
+    const LOOKING_NORTH: Vec3 = Vec3::NEG_Z;
+
+    /// An eye indoors whose one opening lies to the south.
+    fn closed_in_with_the_opening_behind() -> LookOut {
+        LookOut::OnlyThrough(RootBox {
+            low: Vec3::new(-1.0, -1.0, 49.0),
+            high: Vec3::new(1.0, 1.0, 51.0),
+        })
+    }
+
+    fn clip_looking(way: Vec3) -> Mat4 {
+        let camera = Transform::default().looking_to(way, Vec3::Y);
+        PerspectiveProjection::default().get_clip_from_view() * camera.to_matrix().inverse()
+    }
+
+    /// Live Home at Ultra with what the draw keeps of its own, which a headless app has not.
+    fn drawing_app(scratch: &Scratch) -> (App, ExtractedWeather) {
+        let mut app = live_app(scratch, "ultra");
+        let weather = the_weather(&mut app).extracted();
+        assert_eq!(CloudWorld::of(&weather), CloudWorld::Sea);
+        app.init_resource::<SeaInFrame>().init_resource::<LookOut>();
+        (app, weather)
+    }
+
+    fn fate_of_a_picture(app: &mut App, weather: &ExtractedWeather, parts: Option<()>) -> SeaFate {
+        app.insert_resource(SeaInFrame::default());
+        let mut draw = SystemState::<DrawnFrames>::new(app.world_mut());
+        let mut frames = draw.get_mut(app.world_mut()).expect("the draw's own");
+        let clip = clip_looking(LOOKING_NORTH);
+        let planned =
+            frames.plan_the_march_or_let_the_sea_stand(parts, weather, clip, DRAWN_PICTURE, None);
+        assert_eq!(planned, None, "nothing to record");
+        std::mem::take(&mut app.world_mut().resource_mut::<SeaInFrame>().0)
+    }
+
+    /// The render world's answer after one extraction. None of its passes run: they need a GPU.
+    fn look_out_after_an_extraction(app: &mut App) -> LookOut {
+        let mut render = app.remove_sub_app(RenderApp).expect("a render world");
+        render.extract(app.world_mut());
+        let look_out = *render.world().resource::<LookOut>();
+        app.insert_sub_app(RenderApp, render);
+        look_out
+    }
+
+    /// Fails if the render world is not handed the main world's answer (`ExtractResourcePlugin`),
+    /// or has none of its own while the main world has none, as in a start without a walk.
+    #[test]
+    fn the_render_world_is_handed_where_the_eye_can_look_out() {
+        let mut app = App::new();
+        renderer::attach(&mut app);
+        add_render(&mut app);
+        // The same extraction tells the main world what became of the sea.
+        app.init_resource::<HeldSea>();
+
+        assert_eq!(look_out_after_an_extraction(&mut app), LookOut::Everywhere);
+        for answer in [closed_in_with_the_opening_behind(), LookOut::Everywhere] {
+            app.insert_resource(answer);
+            assert_eq!(look_out_after_an_extraction(&mut app), answer);
+        }
+    }
+
+    /// Fails if a picture left out on purpose does not count the sea as drawn, or one that lacks a
+    /// part does.
+    #[test]
+    fn a_picture_left_out_keeps_the_sea_standing_only_where_it_could_have_been_drawn() {
+        let scratch = Scratch::new("weather-left-out");
+        let (mut app, weather) = drawing_app(&scratch);
+        app.insert_resource(closed_in_with_the_opening_behind());
+
+        let ready = fate_of_a_picture(&mut app, &weather, Some(()));
+        assert_eq!(ready, SeaFate::Drawn);
+        let not_ready = fate_of_a_picture(&mut app, &weather, None);
+        assert_eq!(not_ready, SeaFate::default());
+    }
+
+    /// A guard, which holds also without leaving any picture out. It fails if a later change lets
+    /// `ride_the_home_camera` take a closed eye for nothing wanted and strip the camera: `Hdr`
+    /// would go with the weather, and walking in or out of the house would change the picture's
+    /// tones and build pipelines anew. It stays because that is the obvious next way to save more.
+    #[test]
+    fn closed_in_the_camera_keeps_the_weather_and_its_hdr() {
+        let scratch = Scratch::new("weather-closed-in-camera");
+        let mut app = live_app(&scratch, "ultra");
+        let camera = active_perspective_camera(&mut app);
+        // Run by hand: in a whole update the walk, which is not there, would open the eye again.
+        app.insert_resource(closed_in_with_the_opening_behind());
+        app.world_mut()
+            .run_system_cached(ride_the_home_camera)
+            .expect("the rider runs");
+
+        assert!(app.world().get::<HomeWeather>(camera).is_some());
+        assert!(app.world().get::<Hdr>(camera).is_some());
+    }
+
+    /// Fails if a picture left out turns the round, or if the round takes the next picture for the
+    /// one right after the last it saw.
+    #[test]
+    fn the_first_picture_after_some_left_out_renews_all_rays() {
+        let scratch = Scratch::new("weather-after-left-out");
+        let (mut app, weather) = drawing_app(&scratch);
+        let resting = Picture {
+            number: 0,
+            kept_in: TextureId::new(),
+            full: DRAWN_PICTURE,
+            world_from_view: Mat4::IDENTITY,
+            clip_from_view: Mat4::IDENTITY,
+            moment: SeaMoment {
+                clock_s: 100.0,
+                drift_m: Vec2::ZERO,
+                is_flashing: false,
+                light: [Vec3::ONE; 4],
+                to_sun: Vec3::Y,
+                storm: 0.0,
+                closed: 0.0,
+            },
+        };
+        let mut draw = SystemState::<DrawnFrames>::new(app.world_mut());
+        let mut picture = |app: &mut App, number: u32, look_out: LookOut| -> Option<Renewed> {
+            app.insert_resource(look_out);
+            let mut frames = draw.get_mut(app.world_mut()).expect("the draw's own");
+            let clip = clip_looking(LOOKING_NORTH);
+            let of_the_sea = Some(Picture { number, ..resting });
+            frames
+                .plan_the_march_or_let_the_sea_stand(
+                    Some(()),
+                    &weather,
+                    clip,
+                    DRAWN_PICTURE,
+                    of_the_sea,
+                )
+                .map(|((), renewed)| renewed)
+        };
+
+        let shown = LookOut::Everywhere;
+        assert_eq!(picture(&mut app, 1, shown), Some(Renewed::All));
+        assert!(matches!(
+            picture(&mut app, 2, shown),
+            Some(Renewed::Places(_))
+        ));
+        for number in [3, 4] {
+            let hidden = closed_in_with_the_opening_behind();
+            assert_eq!(picture(&mut app, number, hidden), None);
+        }
+        assert_eq!(picture(&mut app, 5, shown), Some(Renewed::All));
     }
 
     fn assert_todays_sky(app: &mut App, when: &str) {

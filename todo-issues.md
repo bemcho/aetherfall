@@ -1665,6 +1665,20 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
   The preview itself still lacks a readiness signal.
 - **Suggested fix:** None planned: it goes away with the F3 view.
 
+## The box that counts as indoors also holds roof terrace under the open sky
+
+- **What:** `Indoors` (`crates/aetherfall/src/home/on_foot/indoors.rs`) is a box up to y 124.92 from
+  the city's root. North of the lobby about 190 m2 of level roof terrace round the round roof (y 91
+  to 107) lies in it. A near eye there counts as indoors: the house's rooms drawn and the rock in
+  them gone, and for somebody standing there no clouds and an eye held close.
+- **Not reachable today:** no floor, covered stairs included, joins that terrace to the gate or to the
+  city round it, with steps of 35 cm or of 70 cm, and a walk begins only at street level outside the
+  box. From the gate's floor a near eye does not rise that high.
+- **Found** on 28/12/2026 by the check of city r15's walk cells, and in the review of
+  `task/hall-from-above`.
+- **Suggested fix:** Before a stair or a roof garden opens up there, let the box end below the terrace
+  or ask for the floor's height under the feet, with a test that stands somebody there.
+
 ## Garden round trip waits for an impossible Battle readiness message after cover expiry
 
 - Found 28/12/2026 during the Compact GPU allocation audit on `2f75e8d9`, job

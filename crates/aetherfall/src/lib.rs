@@ -122,7 +122,9 @@ pub enum Action {
     HomeDouble,
     HomeTriple,
     WatchStair,
+    FootJump,
     FootCrouch,
+    FootCrawl,
     FootRollAhead,
     FootRollBack,
     FootRollLeft,
@@ -425,8 +427,7 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
             Binding::Key(KeyCode::Digit0),
         )
         .label("home_normal", "Normal speed")
-        // Settings files hold this name with Minus. Under another name 2x would clash with it there,
-        // and a clash resets every key the player chose.
+        // Settings files hold this name with the player's own key. Under another name 2x would lose it.
         .action(
             "home_slower",
             Action::HomeDouble,
@@ -446,6 +447,14 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
         )
         .label("watch_stair", "Hold to look from the Watch Stair")
         // A group of its own: a new key here cannot clash with one the player has stored elsewhere.
+        // In a walk it takes the key of Pause or play from the city.
+        .action_in(
+            "On foot",
+            "foot_jump",
+            Action::FootJump,
+            Binding::Key(KeyCode::Space),
+        )
+        .label("foot_jump", "Jump")
         .action_in(
             "On foot",
             "foot_crouch",
@@ -453,6 +462,13 @@ pub(crate) fn settings_plugin(args: Vec<String>) -> SettingsPlugin<Action> {
             Binding::Key(KeyCode::KeyC),
         )
         .label("foot_crouch", "Hold to crouch")
+        .action_in(
+            "On foot",
+            "foot_crawl",
+            Action::FootCrawl,
+            Binding::Key(KeyCode::ControlLeft),
+        )
+        .label("foot_crawl", "Hold to crawl")
         .action_in(
             "On foot",
             "foot_roll_ahead",

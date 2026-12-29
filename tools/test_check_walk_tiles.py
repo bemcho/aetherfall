@@ -115,6 +115,18 @@ class Reach(unittest.TestCase):
             self.assertEqual(self.hall_faults((STONE, front(-60, 60, south))), shut, south)
         self.assertEqual(self.hall_faults(Screen=[solid((-32, 57, -14), (36, 88, -13.5))]), shut)
 
+    def test_tiles_without_the_deep_water_or_with_an_old_one_are_refused(self):
+        self.bake(GROUND, water=[slab(30, 45, 10, 25, 0.6)])
+        path = self.tiles / baker.WATER_FILE
+        right = path.read_bytes()
+        self.assertEqual(checker.check(self.city, self.tiles, START, {})[0], [])
+        path.write_bytes(right[:-1])
+        with self.assertRaisesRegex(ValueError, "is not that of these tiles"):
+            checker.check(self.city, self.tiles, START, {})
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, "--only-water"):
+            checker.check(self.city, self.tiles, START, {})
+
     def test_a_file_that_is_not_named_is_refused(self):
         self.bake(GROUND)
         (self.tiles / "9_9.solid").write_bytes(b"left over")
