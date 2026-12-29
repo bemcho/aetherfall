@@ -238,3 +238,85 @@ fn a_jump_needs_both_handholds_and_clear_space_above() {
         assert!(!held(&w), "a deliberate walk-off cannot grab a nearby wall");
     }
 }
+
+#[test]
+fn an_aimed_jump_reaches_the_high_lip_from_a_short_step_back() {
+    let on = stone(&obstacle(2.607, 3., 0.));
+    for hz in [20, 30, 60, 144] {
+        for keep in [false, true] {
+            let mut w = at_face();
+            w.feet.z = 0.037;
+            w.facing = 10.4_f32.to_radians();
+            let from = w.feet;
+            for step in 0..hz {
+                let last = w.feet;
+                next(
+                    &mut w,
+                    &on,
+                    Steering {
+                        jumps: step == 0,
+                        forward: f32::from(keep),
+                        ..default()
+                    },
+                    1. / hz as f32,
+                );
+                assert!(w.feet.distance(last) < 4.9 / hz as f32);
+            }
+            assert!(held(&w), "{hz} Hz, W={keep}: {w:?}");
+            assert!(w.feet.z < from.z - 0.35 && w.feet.y < 0.88);
+            next(&mut w, &on, Steering::default(), 1. / hz as f32);
+            next(
+                &mut w,
+                &on,
+                Steering {
+                    forward: 1.,
+                    ..default()
+                },
+                1. / hz as f32,
+            );
+            for _ in 0..hz * 3 {
+                next(&mut w, &on, Steering::default(), 1. / hz as f32);
+                if w.posture == Posture::Standing {
+                    break;
+                }
+            }
+            assert!(w.posture == Posture::Standing && (w.feet.y - 2.607).abs() < 0.01);
+        }
+    }
+}
+
+#[test]
+fn a_jump_in_place_keeps_its_normal_launch_without_a_safe_lip_ahead() {
+    let mut roof = obstacle(2.61, 3., 0.);
+    roof.extend(floor(3.55, -0.5, 3.));
+    for (height, depth, gap, yaw) in [
+        (2.90, 3., 0.83, 0.),
+        (2.61, 0.12, 0.83, 0.),
+        (2.61, 3., 1.15, 0.),
+        (2.61, 3., 0.83, std::f32::consts::PI),
+        (0., 0., 0.83, 0.),
+    ] {
+        let on = if height == 0. {
+            stone(&roof)
+        } else {
+            stone(&obstacle(height, depth, 0.))
+        };
+        let mut w = at_face();
+        w.feet.z = gap - FRONT;
+        w.facing = yaw;
+        let from = w.feet;
+        space(&mut w, &on);
+        let Posture::InTheAir(jump) = w.posture else {
+            panic!("normal jump")
+        };
+        let rules = WalkRules::in_metres();
+        let normal = super::super::super::jump::Jump::new(from, Vec2::ZERO, Vec2::ZERO, &rules);
+        assert_eq!(jump.rises_m_s, normal.rises_m_s);
+        assert_eq!(w.velocity_m_s, Vec2::ZERO);
+        for _ in 0..60 {
+            next(&mut w, &on, Steering::default(), 1. / 60.);
+            assert!(!held(&w));
+        }
+        assert!(w.feet.distance(from) < 0.002);
+    }
+}
