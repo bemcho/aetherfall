@@ -2,8 +2,9 @@
 
 Use the same links in both scenes. Compare the returned heights and inspect
 `before.clear & ~after.clear` for newly obstructed samples. A clear sample
-checks solid ground and room for the body. Water and city-wide connectivity
-are separate checks. Sampling cannot rule out an obstruction between probes.
+has support and no triangle entering the standing body. This surface test
+cannot detect being entirely inside a solid. Check water and city-wide
+connectivity separately. Sampling can miss an obstruction between probes.
 """
 from typing import NamedTuple
 
@@ -23,7 +24,7 @@ class Samples(NamedTuple):
 
 
 def support_heights(faces, points):
-    """Find the uncovered floor nearest each probe's reference height within one step."""
+    """Find the highest uncovered floor within one step of the reference height."""
     result = np.full(len(points), np.nan)
     slopes = supporting_faces(faces, STEEPEST)
     probes, heights = [], []
@@ -38,21 +39,24 @@ def support_heights(faces, points):
     index = np.concatenate(probes)
     zeros = np.zeros(len(index))
     floors = without_covered(Floors(index, zeros, np.concatenate(heights), zeros))
-    distance = np.abs(floors.up - points[floors.east, 1])
-    order = np.lexsort((floors.up, distance, floors.east))
-    first = order[np.flatnonzero(np.diff(floors.east[order], prepend=-1))]
-    selected = first[distance[first] <= STEP]
-    result[floors.east[selected]] = floors.up[selected]
+    # Two eligible floors can be more than a step apart. Standing on the
+    # lower one would put the upper surface inside the body.
+    eligible = np.abs(floors.up - points[floors.east, 1]) <= STEP
+    np.fmax.at(result, floors.east[eligible], floors.up[eligible])
     return result
 
 
 def sample_links(faces, links, *, intervals=128):
-    """Sample straight links given as pairs of (east, up, south) points in city units.
+    """Sample links between neighbouring (east, up, south) positions in city units.
 
-    Include the full solid mesh within a body radius of each path. The endpoint
-    heights select the storey. Test the body at the actual floor under each
-    sample. Each output row includes both ends. Missing support gives NaN and
-    false. A typical one-column diagonal has probes less than 4 mm apart.
+    Add walk_water.PROBE to east and south column indices from the walking grid.
+    Include all solid faces within a body radius, including adjacent tiles.
+    Use local batches, e.g. 25 links at a time for densely layered areas.
+
+    At each sample stand on the highest uncovered floor within a step of the
+    interpolated height. Each row includes both endpoints. Missing support
+    gives NaN and false. On a one-column diagonal the default plan spacing
+    is less than 4 mm. Split longer routes into adjacent links first.
     """
     if not isinstance(intervals, (int, np.integer)) or intervals < 2:
         raise ValueError("use at least two intervals per link")

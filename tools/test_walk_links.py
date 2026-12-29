@@ -52,6 +52,19 @@ class WalkingLinks(unittest.TestCase):
         np.testing.assert_array_equal(result.height[1], 8.)
         self.assertTrue(result.clear.all())
 
+    def test_a_plank_above_a_gutter_is_the_floor_even_when_the_gutter_is_nearer(self):
+        gutter = slab(.25, .75, -.4)
+        plank = slab(.25, .75, .7)
+        floor = np.vstack((slab(-1, .25), gutter, plank, slab(.75, 2)))
+        wall = np.array([[[.48, 2., .82], [.52, 2., .82], [.5, 3., .82]]])
+        before = walk_links.sample_links(floor, [LINK], intervals=4)
+        after = walk_links.sample_links(np.vstack((wall, floor[::-1])), [LINK], intervals=4)
+        np.testing.assert_allclose(before.height, [[0., .7, .7, .7, 0.]])
+        np.testing.assert_allclose(after.height, before.height)
+        self.assertTrue(before.clear.all())
+        self.assertFalse(after.clear[0, 2])
+        self.assertTrue(after.clear[0, [0, -1]].all())
+
     def test_a_steep_face_and_a_floor_beyond_a_step_are_not_support(self):
         steep = FLAT.copy()
         steep[:, :, 1] = 2 * (steep[:, :, 0] - .5)
@@ -69,6 +82,13 @@ class WalkingLinks(unittest.TestCase):
         self.assertTrue(result.clear.all())
         self.assertTrue(walk_links.sample_links(
             np.vstack((FLAT, slab(-1, 2, walk.BODY_HEIGHT))), [LINK]).clear.all())
+
+    def test_a_covered_tread_cannot_replace_the_top_when_the_top_is_out_of_reach(self):
+        tread = slab(-1, 2, .5)
+        top = slab(-1, 2, 1.5)
+        result = walk_links.sample_links(np.vstack((top, tread)), [LINK])
+        self.assertTrue(np.isnan(result.height).all())
+        self.assertFalse(result.clear.any())
 
     def test_a_sloped_floor_matches_individual_grid_queries_at_negative_coordinates(self):
         faces = FLAT.copy()
