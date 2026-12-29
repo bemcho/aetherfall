@@ -1,17 +1,30 @@
 # Open issues
 
-## Two interruptions just as the installer exits can leave its lock behind
+## A signal before the first exit-trap command can interrupt installer cleanup
 
-The final review of `c351a304` on 29/12/2026 found a narrow window at the start
-of `finish` in `install.sh`. A second signal after the exit code is saved but
-before the traps are disabled can cut cleanup short. A failed removal may also
-lose the message explaining how to clear the lock. The single-interrupt tests
-and the handoff to another installer pass.
+The 29/12/2026 review of `2b740439` found a smaller, earlier window in
+`install.sh`. A signal injected before the first command in `finish` can still
+skip lock, file and terminal cleanup. The case after status capture is fixed.
+The reviewer reproduced the earlier window using copied shell functions in
+Dash, Bash in POSIX mode and BusyBox sh. Frequency on real terminals is unknown.
 
-Exercise both signals in an isolated terminal. Protect entry into cleanup while
-preserving the first exit status, then check that a genuine removal failure
-with a nonempty lock prints the instruction exactly once. Preserve the test
-where a second installer has taken the lock.
+Exercise normal, failed and interrupted exits before the first command. Check
+whether masking repeated signals in `interrupted` and on deferred exits avoids
+re-entry. Preserve the first code, keep other installers' locks untouched and
+keep the single warning when an owned lock really cannot be removed.
+
+## A wall-gap survey misses the owner's marked openings
+
+On 29/12/2026 while checking the r18 garden survey, the private detector in
+`/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/r12/gaps/`
+found only one weak match in six r14 marks at the original camera. None
+survived at the planned survey resolution. The proposed search windows also
+miss the wall itself. See `b-1/marks-r14.txt` in that directory.
+
+Before using a city-wide count, check foreground depth and material selection
+in `openings.py`, compare both model tiers and correct the bounds in `survey.py`.
+Verify all six marked exposures independently, the repaired edge on r18
+and a second viewpoint withheld from calibration. Preserve the failed run.
 
 ## B035 marker checker accepts unreadable badges
 
@@ -1634,13 +1647,20 @@ Since `task/f3-esc-hints` (22/12/2026) F3 works only with `--agent-playtest`.
   whether the name still has its last spot.
 - **Found:** 24/12/2026, agent3. `/home/bemcho/Projects/RustWorld/aetherfall.worktrees/reports/vigil-label-alarm/`.
 
-## The save writer's tests give up after 10 s of real time
+## Save and font tests can exceed 10 s under load
 
 - **What and how it shows:** `a_save_due_during_a_write_is_written_after_it` in
   `crates/aetherfall/src/home/driver.rs` failed with "the save writer is still busy" (`WRITER_LIMIT`).
   Its write goes through the one `IoTaskPool` that all tests of the program share, and to the disk.
 - **Found** on 25/12/2026 while pinning city r9, once in 2,447 `home::` tests (test job
   `6b5d7651f6e449099fd20f2d64314d19`), with a computer short of memory and a slow disk beside it.
+- **Repeated on 29/12/2026** while checking city r18 at `1bd9f16e`. Gate
+  `a7f2c3e1055a4b9588c22f461eb4a0de` hit the same deadline in four save tests and
+  in `finish_server_load` in `crates/aetherfall/src/widgets.rs` while waiting for
+  Space Grotesk. All five passed together in 1.21 s in `febed6ad2c0d488b802dfaaab5e198ec`.
+  The same revision passed all 5,989 Rust tests in `69d502f1c5244ec0bb40d72e612cfe5f`
+  with much less disk pressure. Neither limit changed. Measure both the pool wait
+  and the time spent reading or writing during a cold run before selecting a fix.
 - **Not known:** whether the disk was slow or another test held the pool's threads.
 - **Suggested fix:** Give the writer's tests a pool of their own or a write that needs no disk, and
   measure how long the write waits for a thread before raising the limit.
