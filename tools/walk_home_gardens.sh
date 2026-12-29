@@ -916,11 +916,12 @@ AUTO_GARDENS = {
 }
 
 
-# R15 added 85 outdoor plants. R16, R17 and R18 reuse those placements.
+# R15 added 85 outdoor plants. R16 through R19 reuse those placements.
 R15_GARDEN_LAYOUTS = {
     "4905c8be5530409e043596b87a72f5d5baba9fa524f8e49cf806243eb659cae6",
     "2aa7275c4a42534f4c9af100326d34baaeaf0b6912fbe20c4a6ded42327cd721",
     "1fc6508b9635ad9baeb0f1aaf4380bb42bf2823191c05f7091b3d0d87d79d6e7",
+    "b2fceeb8f851ba97a3e8d1b28797a585a8d7067480c98c53f803430442a6dc5b",
 }
 R15_SELECTIONS = {
     "Minimum": (19556, 101, 0, 0),

@@ -1436,25 +1436,25 @@ fn write_flow(folder: &std::path::Path, bytes: &[u8]) -> FilePin<'static> {
     }
 }
 
-/// Release 2c4e6706 as first installed: its placement and register, which R18 must not stand for.
+/// Release 2c4e6706 as first installed: its placement and register, which R19 must not stand for.
 const ORIGINAL_PLACEMENT_PIN: &str =
     "2c4e6706d343469df3bad4ab0c9d7a13975ff149dc685dc1b8c2d437c17ea769";
 const ORIGINAL_REGISTER_PIN: &str =
     "bad92f2e04ddd14297f9df86a89a2fbb1cbc66b3dba87a3307b58bdd33f3bf5c";
-/// The retired R2: its folder, placement, register and floor, which R18 must not stand for.
+/// The retired R2: its folder, placement, register and floor, which R19 must not stand for.
 const R2_FOLDER: &str = "release-2c4e6706-r2/city";
 const R2_PLACEMENT_PIN: &str = "d94c2d6d8122a3856f77864c15296123ebcee3789df27d92d7aa1ead1e62ead5";
 const R2_REGISTER_PIN: &str = "e702c2acafbfec8368ba5779d6fbba8eafdf8fdefd424f1c560d8a69b61547c4";
 const R2_HEIGHTS_PIN: &str = "ff129580b7af35000ccf443c80b147217485c8c181c2b22d359df86f076b1ff1";
-/// The retired R4: its folder, placement and register, which R18 must not stand for.
+/// The retired R4: its folder, placement and register, which R19 must not stand for.
 const R4_FOLDER: &str = "release-2c4e6706-r4/city";
 const R4_PLACEMENT_PIN: &str = "39cf52c1ecdbd0d7b6d302bce959a3c22710d571a8360dfa07a2d647bb8d03ba";
 const R4_REGISTER_PIN: &str = "bb2f567534c048076c867306490b11d9e34035496da32827a89adecd7515b3e5";
-/// The retired R4a: its folder, placement and register, which R18 must not stand for.
+/// The retired R4a: its folder, placement and register, which R19 must not stand for.
 const R4A_FOLDER: &str = "release-2c4e6706-r4a/city";
 const R4A_PLACEMENT_PIN: &str = "570332a2bf35a6977ebafda80e20bffe6d781b092a0ddc552bee1c390c4945e8";
 const R4A_REGISTER_PIN: &str = "5e4d2d2d42659350adda73b30cdd13985fb5cb11d9e69e7e1eeefb871fd4bd89";
-/// The retired R4c: its folder, placement and register, which R18 must not stand for.
+/// The retired R4c: its folder, placement and register, which R19 must not stand for.
 const R4C_FOLDER: &str = "release-2c4e6706-r4c/city";
 const R4C_PLACEMENT_PIN: &str = "bd52a849b734eb834e257d91e16001b9d53f7e78b58cbd5aa8c68619558f34a0";
 const R4C_REGISTER_PIN: &str = "6b7ab0691c753ffe42cfaa6b901d1d343d2e007c5d989161d2573f4f44d385a9";
@@ -1464,7 +1464,7 @@ const PNG_R5A_PLACEMENT_PIN: &str =
     "87b57db5045dfed44f1235a110bafbaaf9a1a84b8430d5e85c922caafb7b8e7d";
 const PNG_R5A_REGISTER_PIN: &str =
     "9248e69106fae890d707aa3bf85dacc1aa34c998a8c7ce2a26d989b0a5d04278";
-/// The retired compressed R5a: its folder, placement, register and floor, which R18 must
+/// The retired compressed R5a: its folder, placement, register and floor, which R19 must
 /// not stand for.
 const R5A_FOLDER: &str = "release-2c4e6706-r5a-ktx2/city";
 const R5A_PLACEMENT_PIN: &str = "1b0a6fd28387acfb3407fe59e23da8cb84992f964e7296939c0f2b21233a10b2";
@@ -1476,7 +1476,7 @@ const PNG_R6_PLACEMENT_PIN: &str =
     "6d2260a17b9cd658e6e3048bbdcb24f5e112581d0af76385c05a616d7a3f8a22";
 const PNG_R6_REGISTER_PIN: &str =
     "9636d8e6ecc7ea27768aed84bc17b3377e1f7be5476b85b41d37011dc7dde263";
-/// The retired compressed R6: its folder, placement and register, which R18 must not stand for.
+/// The retired compressed R6: its folder, placement and register, which R19 must not stand for.
 /// Its table and floor are R7's.
 const R6_FOLDER: &str = "release-2c4e6706-r6-look02-ktx2/city";
 const R6_PLACEMENT_PIN: &str = "ae0aecafed401cb86076dab64110be49a673330498b01e96058a9359b08582ef";
@@ -1487,83 +1487,87 @@ const PNG_R7_PLACEMENT_PIN: &str =
     "3e734966c4b358c8c625a31d54700f96e151a6799b96a94418766ab89a03a08a";
 const PNG_R7_REGISTER_PIN: &str =
     "e7f2064961c3fbb9eca3b57de7ea28606c9475abb2b3f754fb99dfc30861279a";
-/// The retired compressed R7: its folder, placement, register, table and floor, which R18 must
+/// The retired compressed R7: its folder, placement, register, table and floor, which R19 must
 /// not stand for.
 const R7_FOLDER: &str = "release-2c4e6706-r7-map38-ktx2/city";
 const R7_PLACEMENT_PIN: &str = "0528dcd3ffba0f56ab3bc39a53f77ca4e8194c222784a74c70aa10f02d6dd5cf";
 const R7_REGISTER_PIN: &str = "6fde3a20981fd43d621655ecca280d5c02483d11b51a9d55e5801418c7f11bb9";
 const R7_TABLE_PIN: &str = "b6e6d0708ee27ce3ade7e1797c5ca1ce24679986a63ad95e7b64cf9478d8c620";
 const R7_HEIGHTS_PIN: &str = "2f2b9d769af5281ca03a279cafc0e9b18abcc7b7be727865bd11c66f421bdc1e";
-/// The retired R8b: its folder, placement and register, which R18 must not stand for. Its floor
+/// The retired R8b: its folder, placement and register, which R19 must not stand for. Its floor
 /// is R12's too.
 const R8B_FOLDER: &str = "release-2c4e6706-r8b/city";
 const R8B_PLACEMENT_PIN: &str = "c02f06cb59eef6eb316870d3d43ac1e4df0040402b75871677a7c487747276f2";
 const R8B_REGISTER_PIN: &str = "1897f39a470192e59a3c69fb91b1ee9c5e355cb9d58e07860ed2326a4a5b31d1";
-/// The retired R8e1: its folder, placement and register, which R18 must not stand for.
+/// The retired R8e1: its folder, placement and register, which R19 must not stand for.
 /// Its table is R8's, its floor is R12's too.
 const R8E1_FOLDER: &str = "release-2c4e6706-r8e1/city";
 const R8E1_PLACEMENT_PIN: &str = "c714d59311f9904ce129e258aa8880fb45ec448de0ba62c9597bc4f941da3588";
 const R8E1_REGISTER_PIN: &str = "1557caca2d2294f56873bbd959e3703ce6924d3e709faeb0eeff3f9bedad18b1";
 const R8E1_TABLE_PIN: &str = "04133c4f2913c152eff6ff476f61bd1b856bbfb63e0ba5cec01d76a12944c95f";
-/// The retired R9: its folder, placement and register, which R18 must not stand for.
+/// The retired R9: its folder, placement and register, which R19 must not stand for.
 /// Its floor is R12's too, its table R10's.
 const R9_FOLDER: &str = "release-2c4e6706-r9/city";
 const R9_PLACEMENT_PIN: &str = "1568e6132b3dc9c7ca262664b122c164e4d45f6d910e87c0b40724fc5bf6505c";
 const R9_REGISTER_PIN: &str = "66916b813f8c5b7dc93dc28ae6058d133eeabb7713a844786614653788b7279c";
-/// The retired R10: its folder, placement, register and table, which R18 must not stand
+/// The retired R10: its folder, placement, register and table, which R19 must not stand
 /// for. Its floor is R12's too.
 const R10_FOLDER: &str = "release-2c4e6706-r10/city";
 const R10_PLACEMENT_PIN: &str = "32b2bc2bbbdeac680dd4b5d2399851604abf190e02bdfe08a2ee8ba807b80244";
 const R10_REGISTER_PIN: &str = "e06948a85fa4eed3404a6fbe8a2407154a1a8913e667b0a78b846a0ae73a0b2c";
 const R10_TABLE_PIN: &str = "5a5a67acad06560eed893ff22d9055d8636226c9c66f99828a5afdb870accecf";
-/// The retired R11: its folder, placement, register and table, which R18 must not stand for.
+/// The retired R11: its folder, placement, register and table, which R19 must not stand for.
 const R11_FOLDER: &str = "release-2c4e6706-r11/city";
 const R11_PLACEMENT_PIN: &str = "e842dfea72461a79a60d1987a3f71b30e27078f7590301acb0a2a74083d82a76";
 const R11_REGISTER_PIN: &str = "58259e1f71a13ccfcbd79d6441222b4de651d4f17bc1b70eb9c93f172713596d";
 const R11_TABLE_PIN: &str = "edbefa09214dc6404f61066fc49d3fb6ff1218a3838d04d973f63b2c5b3f7093";
-/// The retired R12: its folder, placement, register, table and floor, which R18 must not
+/// The retired R12: its folder, placement, register, table and floor, which R19 must not
 /// stand for.
 const R12_FOLDER: &str = "release-2c4e6706-r12/city";
 const R12_PLACEMENT_PIN: &str = "2ddffaf5b7d5622f618cc5a8de895d5dd84c6b1b83f970927764550da6dfb58f";
 const R12_REGISTER_PIN: &str = "c79c30cd0059b09fac82ad29bc3a68d64383753a103cd636d7ae91ff28fd5574";
 const R12_TABLE_PIN: &str = "b34d25700c6b61998acc76740dbf7d24b231f8ea67093bab2f2e4aa8de76a7d7";
 const R12_HEIGHTS_PIN: &str = "9c9e82f7c53e113a714d51e49fbf792aacc246042755d293ee56c1644c67f6a6";
-/// The retired R13: its folder, placement and register, which R18 must not stand for. Its
+/// The retired R13: its folder, placement and register, which R19 must not stand for. Its
 /// table and its floor are R14's too.
 const R13_FOLDER: &str = "release-2c4e6706-r13/city";
 const R13_PLACEMENT_PIN: &str = "6767b514b0f911a577ad8b64e292eda30517df8eae641ab8833bb1f9cbb0c8d7";
 const R13_REGISTER_PIN: &str = "a69647834b5f120469ddbeba3e98e13e5587c2b3b177765116f574178cb77688";
-/// The retired R14: its folder, placement, register, table and floor, which R18 must
+/// The retired R14: its folder, placement, register, table and floor, which R19 must
 /// not stand for.
 const R14_FOLDER: &str = "release-2c4e6706-r14/city";
 const R14_PLACEMENT_PIN: &str = "abbba6c4edac0e3d047bb4a723ea7718fcd64d475baf90563d402bbdc0411982";
 const R14_REGISTER_PIN: &str = "b994f420f8e92c81b491363e75a734ab6b92763507ddf179a1f498bdedfc13af";
 const R14_TABLE_PIN: &str = "12d42bb0973037bfc7cd36e38992b8f95764d15b4c00902d02aa21c58f375c8e";
 const R14_HEIGHTS_PIN: &str = "a8aae30a7ffe93e0dc62ffb1762c27553bb768e36e95e90908c02319d52db2d4";
-/// The retired R15: its folder, placement, register and table, which R18 must not stand
-/// for. Its floor is R18's too.
+/// The retired R15: its folder, placement, register and table, which R19 must not stand
+/// for. Its floor is R19's too.
 const R15_FOLDER: &str = "release-2c4e6706-r15/city";
 const R15_PLACEMENT_PIN: &str = "98ba97d08562ca00d6f54e13b75a45a40d55b4f3e6d35a55c45ec36902f9d86b";
 const R15_REGISTER_PIN: &str = "846152c77932200723952d24f967a217e552ca415d90c05481a683bbf60feb2d";
 const R15_TABLE_PIN: &str = "92126047f679ac0e66c9449788f7c781b4aa9a48a799c1509ea47d778589b757";
-/// The retired R16 and the release before, R17, which have one city: their folders, placement and
-/// register, which R18 must not stand for. Their table and floor are R18's too.
+/// R16 and R17 share one city. They have separate folders but the same placement and
+/// register, which R19 must not stand for. Their table and floor are R19's too.
 const R16_FOLDER: &str = "release-2c4e6706-r16/city";
 const R17_FOLDER: &str = "release-2c4e6706-r17/city";
 const R17_PLACEMENT_PIN: &str = "9733c3b40be8c97a024b117cfb9abc085f1f418feafa85c081adaaac8a5b0a37";
 const R17_REGISTER_PIN: &str = "ec5ec2df74d5a3366fe3867ca5ff78abc0864f18f6bfad7a2914e94d36f9b49e";
+/// R18 still has all three benches in their old places.
+const R18_FOLDER: &str = "release-2c4e6706-r18/city";
+const R18_PLACEMENT_PIN: &str = "e4798785513c79ecaab0973da43e277476b32ac92e36ce0dcd8cbdb432f55b07";
+const R18_REGISTER_PIN: &str = "e4b73514a2ec725744404a4aa3d68a8d28d82555cdf24b8760db604977cf916b";
 
 #[test]
-fn the_installed_release_is_compressed_r18_in_its_own_folder_with_one_flow_pin() {
-    assert_eq!(INSTALLED.folder_in_data, "release-2c4e6706-r18/city");
+fn the_installed_release_is_compressed_r19_in_its_own_folder_with_one_flow_pin() {
+    assert_eq!(INSTALLED.folder_in_data, "release-2c4e6706-r19/city");
     assert_eq!(INSTALLED.art.register, "release-2c4e6706/parts.json");
     assert_eq!(
         INSTALLED.art.placement_pin,
-        "e4798785513c79ecaab0973da43e277476b32ac92e36ce0dcd8cbdb432f55b07"
+        "0778d6dd290ae7324a820a7185ab9b9119e7ffd39bb402dd78e07f83d6b6151d"
     );
     assert_eq!(
         INSTALLED.art.register_pin,
-        "e4b73514a2ec725744404a4aa3d68a8d28d82555cdf24b8760db604977cf916b"
+        "c8391349f24f9f24fd63895288662d56a102c4ed2b77e7c6938d60b1f49bd671"
     );
     assert_eq!(
         INSTALLED.table_pin, "0ac6644ec17bbbbcc9c5dad8d52f27be147bf1074150749c85225aea20271266",
@@ -1583,7 +1587,7 @@ fn the_installed_release_is_compressed_r18_in_its_own_folder_with_one_flow_pin()
             3_572_996,
             "b53ec23f5cddd928287531b49105078986f0e50498c590264f275a09912cbd58"
         ),
-        "R18 keeps R7's water"
+        "R19 keeps R7's water"
     );
     assert!(
         NewCity::fixture(Err(CityProblem::NoDataFolder))
@@ -1596,7 +1600,7 @@ fn the_installed_release_is_compressed_r18_in_its_own_folder_with_one_flow_pin()
 }
 
 #[test]
-fn compressed_r18_never_stands_for_the_original_its_png_source_a_retired_release_or_the_control() {
+fn compressed_r19_never_stands_for_the_original_its_png_source_a_retired_release_or_the_control() {
     assert_ne!(INSTALLED.folder_in_data, "release-2c4e6706/city");
     assert_ne!(INSTALLED.art.placement_pin, ORIGINAL_PLACEMENT_PIN);
     assert_ne!(INSTALLED.art.register_pin, ORIGINAL_REGISTER_PIN);
@@ -1673,6 +1677,9 @@ fn compressed_r18_never_stands_for_the_original_its_png_source_a_retired_release
     assert_ne!(INSTALLED.folder_in_data, R17_FOLDER);
     assert_ne!(INSTALLED.art.placement_pin, R17_PLACEMENT_PIN);
     assert_ne!(INSTALLED.art.register_pin, R17_REGISTER_PIN);
+    assert_ne!(INSTALLED.folder_in_data, R18_FOLDER);
+    assert_ne!(INSTALLED.art.placement_pin, R18_PLACEMENT_PIN);
+    assert_ne!(INSTALLED.art.register_pin, R18_REGISTER_PIN);
     assert_ne!(
         INSTALLED.art.placement_pin,
         "51e4bd7815ca056a58159a32fd597850a29e6a9fdc678ca3416ee07ce239ff32"
